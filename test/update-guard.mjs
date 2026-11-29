@@ -76,6 +76,15 @@ const held = await answer(routed);
 check(held.status === 200 && held.data.ok === true && held.data.ready === false && held.data.code === 'EPERM', 'the route answers what the probe found');
 const broken = await answer(createUpdateReadyHandler({ probe: async () => { throw new Error('could not move back'); } }));
 check(broken.status === 500 && broken.data.ok === false, 'a probe that cannot finish is a 500');
+// While an update runs (another window's, or the one at DSH start), pnpm may
+// be replacing the folder: the route leaves it alone and says so.
+let probed = 0, running = true;
+const guarded = createUpdateReadyHandler({ probe: async () => { probed++; return { ready: true, checked: true }; }, busy: () => running });
+const whileBusy = await answer(guarded);
+check(whileBusy.status === 200 && whileBusy.data.ok === true && whileBusy.data.ready === false && whileBusy.data.checked === false && whileBusy.data.code === 'OPERATION_BUSY' && probed === 0, 'a running update keeps the folder where it is');
+running = false;
+const afterwards = await answer(guarded);
+check(afterwards.status === 200 && afterwards.data.ready === true && probed === 1, 'after the update the folder is checked again');
 
 // The plugin as the market installs it, running: a backend answering a call
 // and the stop listener up. Neither may hold its folder.

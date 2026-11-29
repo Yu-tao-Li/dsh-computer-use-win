@@ -12,6 +12,7 @@
     "mcp/background-desktop.mjs",
     "mcp/browser-bidi-dom.mjs",
     "mcp/browser-bidi.mjs",
+    "mcp/browser-check.mjs",
     "mcp/browser-frames.mjs",
     "mcp/browser-pipe.mjs",
     "mcp/browser-profile-lock.mjs",

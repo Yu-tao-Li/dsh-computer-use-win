@@ -60,6 +60,50 @@ export function geckoApplication(executable) {
   return null;
 }
 
+// An enterprise policy that turns off developer tools also keeps WebDriver
+// BiDi from listening: Firefox then prints only its headless notice, and the
+// launch would wait for the full timeout (#109). Firefox reads policies from
+// distribution\policies.json beside the program and from
+// Software\Policies\Mozilla\<application.ini Name> in HKLM and HKCU; forks
+// such as Iceweasel keep Name=Firefox, so Firefox's policies apply to them.
+export async function geckoPolicyBlock(executable, { app = geckoApplication(executable), query = regQuery } = {}) {
+  if (!app) return null;
+  const dir = path.dirname(executable);
+  for (const file of [path.join(dir, 'distribution', 'policies.json'), path.join(dir, 'browser', 'distribution', 'policies.json')]) {
+    try {
+      if (JSON.parse(readFileSync(file, 'utf8').replace(/^﻿/, ''))?.policies?.DisableDeveloperTools === true) return { source: file };
+    } catch { }
+  }
+  const name = /^[\w .-]+$/.test(app.name ?? '') ? app.name : 'Firefox';
+  for (const hive of ['HKLM', 'HKCU']) {
+    const key = `${hive}\\SOFTWARE\\Policies\\Mozilla\\${name}`;
+    if (/DisableDeveloperTools\s+REG_DWORD\s+0x0*1\s*$/mi.test(await query(['query', key, '/v', 'DisableDeveloperTools']))) return { source: key };
+  }
+  return null;
+}
+
+// Why a browser did not start, in words the agent can pass on. `reason` is for
+// the settings page's Check (mcp/browser-check.mjs).
+const DLL_NOT_FOUND = [3221225781, -1073741515]; // 0xC0000135
+const startFailure = (message, reason, extra = {}) => Object.assign(new Error(message), { reason, ...extra });
+export function geckoStartError(kind, { executable, code, error, stderr = '', label = 'Firefox' } = {}) {
+  const tail = stderr.slice(-2000);
+  if (kind === 'spawn') {
+    if (error?.code === 'ENOENT') return startFailure(`BROWSER_LANE_UNAVAILABLE: ${executable} was not found`, 'notFound');
+    if (error?.code === 'UNKNOWN') return startFailure(`BROWSER_LANE_UNAVAILABLE: Windows refused to start ${executable} (spawn UNKNOWN). Smart App Control or an application control policy may be blocking an unsigned program (Windows Security > App & browser control); use a signed browser such as Firefox, or allow this one.`, 'blocked');
+    return Object.assign(error, { reason: 'spawn' });
+  }
+  if (kind === 'exit') {
+    if (DLL_NOT_FOUND.includes(code)) return startFailure(`BROWSER_LANE_UNAVAILABLE: ${label} exited ${code} (0xC0000135: a DLL it needs is missing). Install the Microsoft Visual C++ 2015-2022 x64 runtime (vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll); some Firefox forks, such as Iceweasel, do not include it. ${tail}`.trimEnd(), 'dll', { exitCode: code });
+    return startFailure(`BROWSER_LANE_UNAVAILABLE: ${label} exited ${code}; ${tail}`, 'exited', { exitCode: code });
+  }
+  // Only the headless notice, and no listening line: what an enterprise
+  // policy against developer tools looks like when the pre-check missed it.
+  const lines = tail.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const notice = lines.length > 0 && lines.every(line => /You are running in headless mode/i.test(line));
+  return startFailure(`BROWSER_TIMEOUT: ${label} startup; ${tail}` + (notice ? ' Only the headless notice appeared: an enterprise policy (DisableDeveloperTools) may have turned off developer tools; about:policies in that browser lists the active policies.' : ''), 'timeout', { headlessOnly: notice });
+}
+
 // The Windows default browser first when it is a Firefox-family one (its
 // ProgId), then App Paths; do not require firefox.exe or browserName=firefox.
 export async function discoverGecko(env = process.env, progId, query = regQuery) {
@@ -152,10 +196,15 @@ export function geckoProfileName(executable) {
   return 'kept-firefox-' + createHash('sha1').update(path.resolve(executable).toLowerCase()).digest('hex').slice(0, 16);
 }
 
-export async function launchGecko({ executable, root, headless = true, keep = false, timeoutMs = 20000, trace = () => {}, spawnImpl = spawn, env = process.env }) {
+export async function launchGecko({ executable, root, headless = true, keep = false, timeoutMs = 20000, trace = () => {}, spawnImpl = spawn, env = process.env, policy = geckoPolicyBlock }) {
   // Native nonactivating placement is a release gate. Never silently launch a
   // visible window in the wrong monitor or downgrade the user's setting.
   if (!headless) fail('BROWSER_BIDI_VISIBLE_UNVERIFIED', 'prototype requires browserVisible=false; nonactivating visible launch is not yet validated');
+  const blocked = await policy(executable);
+  if (blocked) {
+    const name = geckoApplication(executable)?.name ?? 'this browser';
+    throw startFailure(`BROWSER_POLICY_BLOCKED: an enterprise policy (DisableDeveloperTools, in ${blocked.source}) turns off developer tools, so ${name} cannot start WebDriver BiDi and the plugin cannot control it. Remove that policy or choose another browser; about:policies in ${name} lists the active policies.`, 'policy', { source: blocked.source });
+  }
   mkdirSync(root, { recursive: true });
   const profile = keep ? path.join(root, geckoProfileName(executable)) : mkdtempSync(path.join(root, `bidi-${process.pid}-`));
   mkdirSync(profile, { recursive: true });
@@ -173,7 +222,9 @@ export async function launchGecko({ executable, root, headless = true, keep = fa
     if (!keep) rmSync(profile, { recursive: true, force: true });
     throw error;
   }
-  let stderr = '', exited = false, cleanupPromise;
+  // A program Windows refused to start emits 'error' and no 'exit': there is
+  // no process to wait for.
+  let stderr = '', exited = false, spawnFailed = false, cleanupPromise;
   const exit = new Promise(resolve => child.once('exit', (code, signal) => { exited = true; trace('exit', { pid: child.pid, code, signal }); resolve(); }));
   child.stdout.on('data', data => trace('stdout', String(data)));
   const cleanup = () => {
@@ -183,13 +234,13 @@ export async function launchGecko({ executable, root, headless = true, keep = fa
     }).catch(error => trace('cleanupError', error.message));
   };
   void exit.then(cleanup);
-  const stop = async () => { if (!exited) child.kill(); await Promise.race([exit, delay(3000, undefined, { ref: false })]); await cleanup(); };
+  const stop = async () => { if (!exited) child.kill(); if (!spawnFailed) await Promise.race([exit, delay(3000, undefined, { ref: false })]); await cleanup(); };
   try {
     const endpoint = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`BROWSER_TIMEOUT: Firefox startup; ${stderr.slice(-2000)}`)), timeoutMs);
+      const timer = setTimeout(() => reject(geckoStartError('timeout', { stderr })), timeoutMs);
       const finish = (error, url) => { clearTimeout(timer); error ? reject(error) : resolve(url); };
-      child.once('error', error => { exited = true; finish(error); });
-      child.once('exit', code => finish(new Error(`BROWSER_LANE_UNAVAILABLE: Firefox exited ${code}; ${stderr.slice(-2000)}`)));
+      child.once('error', error => { exited = true; spawnFailed = child.pid === undefined; finish(geckoStartError('spawn', { executable, error })); });
+      child.once('exit', code => finish(geckoStartError('exit', { code, stderr })));
       child.stderr.on('data', data => {
         stderr = (stderr + data).slice(-16000); trace('stderr', String(data));
         const url = /WebDriver BiDi listening on (ws:\/\/[^\s]+)/.exec(stderr)?.[1];

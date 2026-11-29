@@ -42,15 +42,17 @@
 
 #### 1.2 升级
 
-DSH 启动时按 npm 的 `latest` 自动检查。**设置 → 电脑操控** 的更新入口在标题右侧。项目说明折叠时，入口位于 GitHub 链接左边。点 **检查更新** 会立即再查，有新版时按钮变成 **更新**。通过 npm 安装且宿主提供包管理器的 DSH Desktop 会从 npm 官方源下载这个确切版本，在当前 profile 内更新。发布当天就能更新，无需等插件市场收录。标题下方显示进度，开始替换文件前可以点 **停止更新**。宿主不支持直接更新时，页面使用插件市场的更新渠道和下载区域设置，或显示手动升级说明。
+DSH 启动时按 npm 的 `latest` 自动检查。**设置 → 电脑操控** 的更新入口在标题右侧。项目说明折叠时，入口位于 GitHub 链接左边。点 **检查更新** 会立即再查，有新版时按钮变成 **更新**。点 **更新** 后，插件用 DSH 自带的 pnpm 直接从 npm 安装这个确切版本：先连 npm 官方源，连不上时改用腾讯云或 npmmirror 镜像。整个过程不经过插件市场，发布当天就能更新。标题下方显示进度，开始替换文件前可以点 **停止更新**。
 
-已经装着 0.6.4 或更早版本时，第一次升级仍由旧版页面执行，按钮可能要等市场同步。装好支持 npm 直接更新的版本并重启 DSH 后，后续版本就可以在发布当天更新。
+**从 0.6.6 起**，设置页最后的 **更新** 卡片有两个开关。**自动检查** 默认打开：DSH 启动时查一次 npm，打开设置页时如果上次检查失败或已超过 6 小时也会再查；关掉后只在点 **检查更新** 时查。**自动更新** 默认关闭：打开后，DSH 启动时查到新版就直接安装，步骤和点 **更新** 一样，只是不弹确认框；装好后标题旁显示 **已更新** 和 **重启以完成更新**，重启 DSH 后新版生效。DSH 正在执行任务、插件文件夹被占用或安装失败时，这一次不安装：标题旁显示 **更新失败** 和 **重试**，下方写明原因。**自动更新** 要靠 DSH 交给插件的包管理器：DSH Desktop 有；命令行启动的 `dsh web` 没有，那里 **自动更新** 开关是灰的，点 **更新** 打开升级说明。
+
+0.6.4 及更早版本的设置页要等插件市场收录新版本，插件市场要等新版本发布满 24 小时才收录，所以发布当天点 **更新** 会一直等插件市场。不想等，就在 DSH 终端运行上面的安装命令，再从托盘退出并重新打开 DSH Desktop：DSH 终端装插件不受这 24 小时限制。装好 0.6.5 或更新的版本后，以后的版本在设置页里发布当天就能更新。
 
 **从 0.6.3 起**，安装完成后会弹出确认。点 **立即重启**，DSH Desktop 会正常退出并自动重新打开。点 **稍后**，标题旁会保留 **重启以完成更新**，可以随时重新打开确认。
 
 **从 0.6.1 或 0.6.2 升到 0.6.3** 时，由旧版页面执行更新。先右键任务栏托盘里的 DSH 图标，选 **退出**，再打开 DSH Desktop。先别用电脑操控，直接在 **设置 → 电脑操控** 点 **更新**。如果看到 **仍要更新**，点它继续。装好后设置页会立即换成新版，后台仍运行旧版。这一次没有重启确认。请再次从托盘 **退出** 并打开 DSH Desktop，重启前先别改电脑操控设置。如果提示插件被移除，退出并打开 DSH Desktop 后可从插件市场重新安装，原来的设置会保留。
 
-也可以运行上面的安装命令，再从托盘退出并重新打开 DSH Desktop。没有可用的更新渠道或从本地文件安装时，**更新** 会打开这段说明。命令里的 `desktop` 指 DSH Desktop 使用的配置（profile）。安装到其他 profile 时，正在用的 DSH 不会有任何变化。
+也可以运行上面的安装命令，再从托盘退出并重新打开 DSH Desktop。DSH 没给插件提供包管理器，或者插件是从本地文件夹链接的开发副本时，**更新** 会打开这段说明。命令里的 `desktop` 指 DSH Desktop 使用的配置（profile）。安装到其他 profile 时，正在用的 DSH 不会有任何变化。
 
 #### 1.3 其他安装方式
 
@@ -205,7 +207,7 @@ agent 每一步都按“观察 → 定位 → 执行 → 确认”来做，开�
 
 | 设置 | 可以怎么选 |
 |---|---|
-| 更新 | 标题右侧 GitHub 左边的按钮：平时是“检查更新”，有新版本时变成“更新”，点了才安装，见 1.2 |
+| 更新 | 标题右侧 GitHub 左边的按钮：平时是“检查更新”，有新版本时变成“更新”，点了才安装。设置页最后的“更新”卡片：**自动检查**（默认开）和 **自动更新**（默认关；DSH 启动时查到新版就直接装好，重启后生效）。见 1.2 |
 | 反馈问题 | 保存诊断 TXT 到下载文件夹并打开 GitHub 新建问题页面，见 8.4 |
 | 工具加载 | 在“工作方式”卡片里，和桌面操控并排，从下拉框里选。**全部**（默认，26 个）；**精简**（12 个常用工具）；**懒启动**（开始只加载 1 个管理工具，需要时再加载，全部工具都允许；任务里要先加载工具，会多走几步）；**自定义**（逐个或整组勾选） |
 | 桌面操控 | 默认打开。关闭后仅保留浏览器能力，隐藏桌面专属工具（`launch_app`、`ocr`、`move_window`）并裁剪桌面参数，不启动 PowerShell 桌面或接管辅助进程 |
@@ -215,7 +217,7 @@ agent 每一步都按“观察 → 定位 → 执行 → 确认”来做，开�
 | 浏览器操控 | 默认打开。关闭后移除 `browserTab` 参数与网页通道引导，不启动浏览器进程，网页调用返回 `WCU_BROWSER_DISABLED` |
 | 优先用网页控件 | 默认打开。网页能直接读写时在后台完成，不动鼠标、不抢前台；桌面程序和读不到的网页内容再交给电脑操控 |
 | 显示浏览器窗口 | 默认打开，能看到 DSH 浏览器在做什么；关掉后它在后台运行，没有窗口 |
-| 浏览器 | 默认跟随 Windows 的默认浏览器，也可以选 Edge、Chrome 或 Firefox 系（实验）；默认浏览器不是 Edge 或 Chrome 时，用已安装的 Chrome 或 Edge。选 Firefox 系时先用 Windows 默认的那一个，见 [Firefox 系浏览器](docs/browser-bidi.md) |
+| 浏览器 | 默认跟随 Windows 的默认浏览器，也可以选 Edge、Chrome 或 Firefox 系（实验）；默认浏览器不是 Edge 或 Chrome 时，用已安装的 Chrome 或 Edge。选 Firefox 系时先用 Windows 默认的那一个，见 [Firefox 系浏览器](docs/browser-bidi.md)。便携版等没在 Windows 里登记的浏览器选“自定义”填路径，旁边的“检查”会按插件的方式试启动一次；见 [浏览器怎么找、起不来怎么办](docs/browser-setup.md) |
 | 保留网站登录 | 默认关闭。打开后 DSH 专用浏览器改用长期保留的配置，你在它的窗口里登录过的网站，下次还是登录状态；你自己的浏览器里不用做任何设置，也不会弹出允许提示。设置页会说明怎么登录、登录存在哪、有哪些风险，见 7.4 |
 | 连接现有浏览器（实验） | 默认关闭。打开后，agent 可以操作你自己已经打开的 Chrome 或 Edge。先在浏览器的 `chrome://inspect/#remote-debugging`（Edge 是 `edge://inspect/#remote-debugging`）里允许远程调试；之后每次连接，浏览器都会问你是否允许。只连“浏览器”里选中的浏览器，选“默认”时连 Windows 的默认浏览器；选 Firefox 系时不可用。见 7.4 |
 | 屏幕提示 | 开关屏幕边缘光晕和提示条；可以改提示文字，放在顶部或底部，并设置结束后多久收起（0.2–3 秒） |
@@ -381,7 +383,7 @@ npm ci
 npm test
 ```
 
-单独运行的 MCP 服务不依赖任何第三方包；接入 DSH 时，用的是 DSH 自带的 Schemastery 和官方 MCP 桥。开发依赖只用于测试。`npm test` 会运行 **106 套互相隔离的回归测试**，覆盖设置兼容、组件解耦、接管与停止、思考与操作浮窗、界面读取、截图、文字识别协议、输入边界、批量动作和浏览器通道。它不会发出真实的键盘鼠标输入，也不会改动你装好的 DSH 配置；需要真实界面的测试只操作专用的测试窗口和临时的浏览器配置，日志写在命令输出的临时目录里。
+单独运行的 MCP 服务不依赖任何第三方包；接入 DSH 时，用的是 DSH 自带的 Schemastery 和官方 MCP 桥。开发依赖只用于测试。`npm test` 会运行 **107 套互相隔离的回归测试**，覆盖设置兼容、组件解耦、接管与停止、思考与操作浮窗、界面读取、截图、文字识别协议、输入边界、批量动作和浏览器通道。它不会发出真实的键盘鼠标输入，也不会改动你装好的 DSH 配置；需要真实界面的测试只操作专用的测试窗口和临时的浏览器配置，日志写在命令输出的临时目录里。
 
 `node test/notepad-e2e.mjs` 是另一项会真实打字的测试，它会打开记事本，请在专门的测试桌面上运行。
 
@@ -419,19 +421,21 @@ You need a Windows computer with DSH Desktop installed. The plugin uses Windows 
    ```
 
 2. Right-click the tray icon again, choose **Quit**, then open DSH Desktop again. Closing the window is not enough: DSH keeps running in the tray and does not load the new plugin.
-3. Open **Settings → Computer Use** (the mouse icon; 电脑操控 in the Chinese interface) to look around. You don't have to change anything: by default it starts with the management tool and loads the other tools as a task needs them. Then give the agent a desktop task, such as one from [section 6](#6-try-a-task).
+3. Open **Settings → Computer Use** (the mouse icon; 电脑操控 in the Chinese interface) to look around. You don't have to change anything: by default all tools load at once. Then give the agent a desktop task, such as one from [section 6](#6-try-a-task).
 
 #### 1.2 Upgrade
 
-DSH checks npm’s `latest` at startup. In **Settings → Computer Use**, the update button is at the top right, to the left of the GitHub link when the project note is folded. Click **Check for updates** to check again immediately. When a release is available, click **Update**. For an npm installation on DSH Desktop with a host-provided package manager, the button downloads that exact version from the official npm registry and updates the active profile. You can update on release day without waiting for the market listing. Progress appears below the title, and **Stop update** is available until file replacement starts. Hosts without direct update support use the market’s update channel and download region, or show manual upgrade instructions.
+DSH checks npm’s `latest` at startup. In **Settings → Computer Use**, the update button is at the top right, to the left of the GitHub link when the project note is folded. Click **Check for updates** to check again immediately. When a release is available, click **Update**. **Update** then has the plugin install that exact version straight from npm with DSH’s own pnpm: from the official npm registry, or from the Tencent Cloud or npmmirror mirror when the registry cannot be reached. The plugin market is not involved, so you can update on release day. Progress appears below the title, and **Stop update** is available until file replacement starts.
 
-When upgrading from 0.6.4 or earlier, the installed settings page handles this first update. Its button may still have to wait for the market. After you install a version with direct npm updates and restart DSH, subsequent releases can be installed on the day they are published.
+**From 0.6.6**, the **Updates** card at the end of the settings page has two switches. **Auto-check** is on by default: DSH asks npm once at startup, and opening the settings page asks again after a failed check or one older than six hours; turned off, the plugin asks only when you click **Check for updates**. **Auto-update** is off by default: when on, a new version found at startup is installed right away, through the same steps as **Update** but without the dialog. The title then shows **Updated** and **Restart to finish**, and the new version runs after DSH restarts. If a DSH task is running, the plugin folder is in use, or the install fails, nothing is installed that time: the title shows **Update failed** and **Retry**, with the reason below. **Auto-update** needs the package manager DSH hands the plugin: DSH Desktop provides it; a `dsh web` started from the command line does not: there the **Auto-update** switch is locked, and **Update** opens the upgrade steps.
+
+The settings page of 0.6.4 and earlier waits for the plugin market to list the new version, and the market lists a release only 24 hours after it is published, so on release day **Update** keeps waiting for the market. To skip the wait, run the install command above in the DSH terminal, then quit from the tray and reopen DSH Desktop: plugins installed from the DSH terminal are not held for 24 hours. Once 0.6.5 or later is installed, later releases update from the settings page on the day they are published.
 
 **Starting with 0.6.3**, a confirmation appears when installation finishes. **Restart now** quits DSH Desktop normally and opens it again. Choose **Later** to keep working. **Restart to finish** stays beside the title and lets you reopen the confirmation any time.
 
 **Upgrading from 0.6.1 or 0.6.2 to 0.6.3** uses the old settings page. Right-click the DSH icon in the taskbar tray, choose **Quit**, and open DSH Desktop again. Go straight to **Settings → Computer Use** and click **Update** before using computer use. If offered **Update anyway**, click it to continue. After installation, the settings page switches to the new version immediately, while DSH still runs the old version in the background. This upgrade has no restart confirmation. Choose **Quit** from the tray again, reopen DSH Desktop, and leave the Computer Use settings alone until it restarts. If the plugin is reported as removed, quit and reopen DSH Desktop, then reinstall it from the plugin market. Your previous settings are kept.
 
-You can also run the install command above, then quit from the tray and reopen DSH Desktop. Without a supported updater or with a local-file install, **Update** opens these instructions. `desktop` in the command is the profile DSH Desktop uses. Installing into another profile leaves the DSH you’re using unchanged.
+You can also run the install command above, then quit from the tray and reopen DSH Desktop. When DSH gives the plugin no package manager, or the plugin is a linked working copy, **Update** opens these instructions. `desktop` in the command is the profile DSH Desktop uses. Installing into another profile leaves the DSH you’re using unchanged.
 
 #### 1.3 Other ways to install
 
@@ -586,7 +590,7 @@ Change these in **Settings → Computer Use**. As on DSH's own settings pages, a
 
 | Setting | Your choices |
 |---|---|
-| Update | The button left of the GitHub link at the top right: Check for updates, or Update when a newer version exists, which installs it only when clicked; see 1.2 |
+| Update | The button left of the GitHub link at the top right: Check for updates, or Update when a newer version exists, which installs it only when clicked. The **Updates** card at the end of the page: **Auto-check** (on by default) and **Auto-update** (off by default; installs a new version found when DSH starts, which runs after a restart). See 1.2 |
 | Report a problem | Saves a TXT to Downloads and opens GitHub’s new-issue page; see 8.4 |
 | Tool loading | In the Work mode card, beside Desktop, chosen from a list. **All** (the default; 26 tools); **Lite** (12 common tools); **Lazy** (starts with 1 management tool and loads the rest when needed, with all tools allowed; a task loads its tools first, which takes extra steps); **Custom** (pick tools one by one or by group) |
 | Desktop Computer Use | On by default. Turning it off keeps browser-capable tools only, hides desktop-only tools (`launch_app`, `ocr`, `move_window`) and desktop parameters, and spawns zero PowerShell desktop/takeover helpers |
@@ -596,7 +600,7 @@ Change these in **Settings → Computer Use**. As on DSH's own settings pages, a
 | Browser Use | On by default. Turning it off removes `browserTab` and browser routing instructions, never launches a browser, and rejects browser calls with `WCU_BROWSER_DISABLED` |
 | Prefer web page controls | On by default. Pages it can read and operate directly are handled in the background, without moving the pointer or taking the foreground; desktop apps and page content it cannot read go to Computer Use |
 | Show browser window | On by default, so you can watch the DSH browser; turn it off to run the browser in the background with no window |
-| Browser | Follows the Windows default browser, or choose Edge, Chrome or the Firefox family (experimental); when the default is neither Edge nor Chrome, an installed Chrome or Edge is used. The Firefox family starts with the Windows default one; see [Firefox-family browsers](docs/browser-bidi.md) |
+| Browser | Follows the Windows default browser, or choose Edge, Chrome or the Firefox family (experimental); when the default is neither Edge nor Chrome, an installed Chrome or Edge is used. The Firefox family starts with the Windows default one; see [Firefox-family browsers](docs/browser-bidi.md). For a portable browser that is not registered with Windows, choose Custom and enter its path; Check beside it starts the browser once, the way the plugin does. See [finding the browser and fixing startup](docs/browser-setup.md) (in Chinese) |
 | Keep website sign-ins | Off by default. When on, the DSH browser keeps one profile, and sites you sign in to in its window are still signed in next time; nothing to set up in your own browser and no prompts to allow. The settings page says how to sign in, where the sign-ins are kept and the risks; see 7.4 |
 | Connect browser (experimental) | Off by default. When on, the agent can work in the Chrome or Edge you already have open. First allow remote debugging at `chrome://inspect/#remote-debugging` (or `edge://inspect/#remote-debugging`); after that the browser asks you every time it is connected. Only the browser chosen under Browser is used, and Default means the Windows default browser; it is unavailable for the Firefox family. See 7.4 |
 | Screen indicator | Turn the edge glow and the status bar on or off. Change the text, put the bar at the top or bottom, and choose how long it stays after a turn ends (0.2–3 seconds) |
@@ -762,7 +766,7 @@ npm ci
 npm test
 ```
 
-The standalone MCP server needs no third-party packages at runtime. Inside DSH, it uses DSH's own Schemastery and the official MCP bridge. Development dependencies are only for testing. `npm test` runs **106 isolated regression suites** covering settings compatibility, component decoupling, takeover and stopping, the progress overlay, reading controls, capture, OCR protocols, input edge cases, batch actions and the browser lane. It sends no real keyboard or mouse input and does not touch your installed DSH profiles. Tests that need a real interface use only their own test windows and temporary browser profiles, and logs go to the temporary folder the command prints.
+The standalone MCP server needs no third-party packages at runtime. Inside DSH, it uses DSH's own Schemastery and the official MCP bridge. Development dependencies are only for testing. `npm test` runs **107 isolated regression suites** covering settings compatibility, component decoupling, takeover and stopping, the progress overlay, reading controls, capture, OCR protocols, input edge cases, batch actions and the browser lane. It sends no real keyboard or mouse input and does not touch your installed DSH profiles. Tests that need a real interface use only their own test windows and temporary browser profiles, and logs go to the temporary folder the command prints.
 
 `node test/notepad-e2e.mjs` is a separate test that really types. It opens Notepad, so run it on a dedicated test desktop.
 

@@ -24,6 +24,7 @@ const suites = [
   ['restart-route',process.execPath,['test/restart-route.mjs']],
   ['update-guard',process.execPath,['test/update-guard.mjs']],
   ['npm-update',process.execPath,['test/npm-update.mjs']],
+  ['browser-check',process.execPath,['test/browser-check.mjs']],
   ['visual-controls',process.execPath,['test/visual-controls.mjs']],
   ['observation-budget',process.execPath,['test/observation-budget.mjs']],
   ['input-mutex',process.execPath,['test/input-mutex.mjs']],

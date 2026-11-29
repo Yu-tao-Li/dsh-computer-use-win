@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { McpTestClient } from './mcp-test-client.mjs';
-import { BidiConnection, BidiBrowserLane, GECKO_APP_ID, geckoApplication, geckoProfileName, discoverGecko, oemText, remoteValue, localValue, keyActions, bidiUrl, launchGecko } from '../mcp/browser-bidi.mjs';
+import { BidiConnection, BidiBrowserLane, GECKO_APP_ID, geckoApplication, geckoPolicyBlock, geckoProfileName, discoverGecko, oemText, remoteValue, localValue, keyActions, bidiUrl, launchGecko } from '../mcp/browser-bidi.mjs';
 import { domElement, domOutline } from '../mcp/browser-bidi-dom.mjs';
 import { BrowserLane, appForProgId, isBrowserCall, isQuietCall } from '../mcp/browser.mjs';
 import { normalizeSettings } from '../mcp/settings.mjs';
@@ -167,6 +167,52 @@ await test('profile initialization failure releases only the newly acquired owne
     mkdirSync(profile); mkdirSync(path.join(profile, 'user.js'));
     await assert.rejects(launchGecko({ executable, root, keep: true }), /EISDIR|EPERM|EACCES/);
     assert.equal(existsSync(path.join(profile, 'dsh-bidi-owner')), false); assert.equal(existsSync(profile), true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+// #109: why a Firefox-family program did not start, said at once and in
+// words the user can act on.
+await test('a developer-tools policy stops the launch before it waits; failures name their cause', async () => {
+  const root = mkdtempSync(path.join(process.env.WCU_TEST_OUTPUT || os.tmpdir(), 'wcu-bidi-start-'));
+  try {
+    const app = path.join(root, 'App'), exe = path.join(app, 'Iceweasel.exe');
+    mkdirSync(path.join(app, 'distribution'), { recursive: true }); writeFileSync(exe, 'fixture');
+    writeFileSync(path.join(app, 'application.ini'), `[App]\nName=Firefox\nVersion=161.0\nID=${GECKO_APP_ID}\n`);
+    const noRegistry = async () => '';
+    assert.equal(await geckoPolicyBlock(exe, { query: noRegistry }), null, 'No policy, no block');
+    assert.equal(await geckoPolicyBlock(path.join(root, 'missing.exe'), { query: async () => { throw new Error('a non-Gecko program reads no policy'); } }), null);
+    const policies = path.join(app, 'distribution', 'policies.json');
+    writeFileSync(policies, '﻿{"policies":{"DisableDeveloperTools":false}}');
+    assert.equal(await geckoPolicyBlock(exe, { query: noRegistry }), null, 'The policy set to false allows BiDi');
+    writeFileSync(policies, '{"policies":{"DisableDeveloperTools":true}}');
+    assert.deepEqual(await geckoPolicyBlock(exe, { query: noRegistry }), { source: policies });
+    rmSync(policies);
+    const asked = [];
+    const registry = async args => { asked.push(args[1]); return args[1].startsWith('HKCU') ? '\r\nHKEY_CURRENT_USER\\SOFTWARE\\Policies\\Mozilla\\Firefox\r\n    DisableDeveloperTools    REG_DWORD    0x1\r\n' : ''; };
+    assert.deepEqual(await geckoPolicyBlock(exe, { query: registry }), { source: 'HKCU\\SOFTWARE\\Policies\\Mozilla\\Firefox' });
+    assert.deepEqual(asked, ['HKLM\\SOFTWARE\\Policies\\Mozilla\\Firefox', 'HKCU\\SOFTWARE\\Policies\\Mozilla\\Firefox'], 'Machine policies first; Iceweasel keeps Name=Firefox');
+    assert.equal(await geckoPolicyBlock(exe, { query: async () => '    DisableDeveloperTools    REG_DWORD    0x0\r\n' }), null);
+    let spawned = 0;
+    // A program that never started has no pid and emits only 'error', as Node's does.
+    const child = (behave, { started = true } = {}) => () => {
+      spawned++; const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); if (started) c.pid = 99992;
+      c.kill = () => c.emit('exit', null, 'SIGTERM'); queueMicrotask(() => behave(c)); return c;
+    };
+    await assert.rejects(launchGecko({ executable: exe, root, policy: async () => ({ source: 'HKLM\\SOFTWARE\\Policies\\Mozilla\\Firefox' }), spawnImpl: child(() => {}) }),
+      /BROWSER_POLICY_BLOCKED: an enterprise policy \(DisableDeveloperTools, in HKLM\\SOFTWARE\\Policies\\Mozilla\\Firefox\) .*Firefox cannot start WebDriver BiDi.*about:policies/);
+    assert.equal(spawned, 0, 'A blocked browser is not started and not waited for');
+    const none = async () => null;
+    await assert.rejects(launchGecko({ executable: exe, root, policy: none, spawnImpl: child(c => c.emit('exit', 3221225781, null)) }),
+      /Firefox exited 3221225781 \(0xC0000135: a DLL it needs is missing\)\. Install the Microsoft Visual C\+\+ 2015-2022 x64 runtime/);
+    await assert.rejects(launchGecko({ executable: exe, root, policy: none, spawnImpl: child(c => c.emit('exit', 1, null)) }), /Firefox exited 1; $/);
+    const refused = Date.now();
+    await assert.rejects(launchGecko({ executable: exe, root, policy: none, spawnImpl: child(c => c.emit('error', Object.assign(new Error('spawn UNKNOWN'), { code: 'UNKNOWN', errno: -4094 })), { started: false }) }),
+      /Windows refused to start .*Iceweasel\.exe \(spawn UNKNOWN\)\. Smart App Control or an application control policy/);
+    assert.ok(Date.now() - refused < 1500, 'A program that never started is not waited for');
+    await assert.rejects(launchGecko({ executable: exe, root, policy: none, spawnImpl: child(c => c.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' })), { started: false }) }), /Iceweasel\.exe was not found/);
+    await assert.rejects(launchGecko({ executable: exe, root, policy: none, timeoutMs: 60, spawnImpl: child(c => c.stderr.emit('data', '*** You are running in headless mode.\r\n')) }),
+      /BROWSER_TIMEOUT: Firefox startup; .*Only the headless notice appeared: an enterprise policy \(DisableDeveloperTools\) may have turned off developer tools; about:policies/s);
+    await assert.rejects(launchGecko({ executable: exe, root, policy: none, timeoutMs: 60, spawnImpl: child(c => c.stderr.emit('data', '*** You are running in headless mode.\r\nJavaScript error: x\r\n')) }),
+      error => /BROWSER_TIMEOUT/.test(error.message) && !/about:policies/.test(error.message));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 await test('URLs and keys reject desktop shortcuts and ambiguous input', () => {

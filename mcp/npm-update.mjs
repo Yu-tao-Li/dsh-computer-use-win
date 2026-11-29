@@ -13,9 +13,9 @@ import { PLUGIN_ROOT, probeReplaceable } from './update-guard.mjs';
 export const NPM_UPDATE_ROUTE = '/dsh-computer-use-win/api/npm-update';
 const name = 'dsh-computer-use-win';
 const officialRegistry = 'https://registry.npmjs.org';
-// The public mirrors DSH's market uses in mainland China. The settings page
-// finds the latest version through them when npm itself cannot be reached;
-// the install then comes from the same place.
+// Public npm mirrors in mainland China. The settings page finds the latest
+// version through them when npm itself cannot be reached; the install then
+// comes from the same place.
 const npmMirrors = ['https://mirrors.cloud.tencent.com/npm', 'https://registry.npmmirror.com'];
 const readManifest = directory => JSON.parse(readFileSync(path.join(directory, 'package.json'), 'utf8'));
 const fail = (code, message) => Object.assign(new Error(message), { updateCode: code });
@@ -126,7 +126,7 @@ function runPnpm(profile, args, { signal, progress } = {}) {
 }
 
 export function createNpmUpdateHandler({ getProfile, agentsRunning = () => false, root = PLUGIN_ROOT, registry = officialRegistry, registries, loadHost = hostTools, run = runPnpm, probe = probeReplaceable }) {
-  let operation, abort, verifiedProfile, runningVersion;
+  let operation, abort, verifiedProfile, runningVersion, profileName = null;
   const sources = registries ?? (registry === officialRegistry ? [officialRegistry, ...npmMirrors] : [registry]);
   // The first registry that answers. A mirror is asked only when the one
   // before it cannot be reached; an answer naming another version still
@@ -163,8 +163,12 @@ export function createNpmUpdateHandler({ getProfile, agentsRunning = () => false
     const spec = readManifest(profile.dir).dependencies?.[name];
     const tools = await loadHost(profile);
     const manifest = readManifest(actual);
-    if (typeof spec !== 'string' || !(tools.semver.validRange(spec) || spec === 'latest') || manifest.name !== name) return null;
+    // An npm install, or a package file such as a test build: both update from
+    // npm. A linked working copy resolves outside node_modules (refused above).
+    const updatable = typeof spec === 'string' && (tools.semver.validRange(spec) || spec === 'latest' || /^file:.+\.tgz$/i.test(spec));
+    if (!updatable || manifest.name !== name) return null;
     runningVersion ??= manifest.version;
+    profileName = typeof profile.name === 'string' ? profile.name : null;
     verifiedProfile = profile.dir;
     return { profile, ...tools };
   }
@@ -211,7 +215,7 @@ export function createNpmUpdateHandler({ getProfile, agentsRunning = () => false
       if (error.updateCode) op.failure.message = error.message;
     }
   }
-  return async (request, response) => {
+  const handler = async (request, response) => {
     const send = (status, body) => {
       response.writeHead(status, { 'content-type':'application/json; charset=utf-8', 'cache-control':'no-store' });
       response.end(JSON.stringify(body));
@@ -227,7 +231,7 @@ export function createNpmUpdateHandler({ getProfile, agentsRunning = () => false
       return send(200, { operation });
     }
     if (!['GET', 'POST'].includes(request.method)) return send(405, {});
-    const describe = version => send(200, { package: { source:'npm', installedVersion:version, runningVersion } });
+    const describe = version => send(200, { package: { source:'npm', installedVersion:version, runningVersion, profile:profileName } });
     const busy = () => request.method === 'GET' ? describe(operation.beforeVersion) : send(409, { failure:{ code:'OPERATION_BUSY' } });
     if (operation?.state === 'running') return busy();
     let context, beforeVersion;
@@ -245,4 +249,8 @@ export function createNpmUpdateHandler({ getProfile, agentsRunning = () => false
     void install(context, target, operation, abort.signal);
     return send(202, { operation });
   };
+  // True while an update runs: the folder check (mcp/update-guard.mjs) must
+  // not move the plugin's folder then.
+  handler.busy = () => operation?.state === 'running';
+  return handler;
 }

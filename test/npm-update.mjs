@@ -20,7 +20,7 @@ mkdirSync(root, { recursive:true });
 put(profileManifest, { name:'local-update-test', private:true, dependencies:{ [name]:old }, dsh:{ profile:{ bundles:[name] } } });
 put(path.join(root,'package.json'), { ...manifest, version:old });
 writeFileSync(path.join(dir,'pnpm-workspace.yaml'), 'nodeLinker: hoisted\n');
-const profile = { dir, installAnchor:process.env.WCU_TEST_DSH_ANCHOR ?? profileManifest,
+const profile = { name:'desktop', dir, installAnchor:process.env.WCU_TEST_DSH_ANCHOR ?? profileManifest,
   packageManager:{ command:process.execPath, args:[], env:{} } };
 const pnpm = process.env.WCU_TEST_PNPM_ENTRY;
 if (pnpm) {
@@ -83,8 +83,11 @@ try {
   handler=make();
   assert.equal((await fetch(url)).status,403);
   assert.equal((await fetch(url+'?version=0.9.0',{method:'POST',headers})).status,400);
+  // A working copy stays the developer's; a package file (a test build) updates from npm.
   const linked=JSON.parse(readFileSync(profileManifest));linked.dependencies[name]='file:../checkout';put(profileManifest,linked);
   assert.equal((await start()).status,404);
+  linked.dependencies[name]='file:D:/Downloads/'+name+'-'+old+'-local.1.tgz';put(profileManifest,linked);
+  assert.deepEqual((await (await fetch(url,{headers})).json()).package,{source:'npm',installedVersion:old,runningVersion:old,profile:'desktop'});
   linked.dependencies[name]=old;put(profileManifest,linked);
   handler=make({loadHost:async()=>({semver,compatible:()=>false})});
   const incompatible=await (await start()).json();
@@ -93,11 +96,15 @@ try {
   let began;
   const downloading=new Promise(resolve=>{began=resolve;});
   handler=make({run:async (_profile,_args,{signal})=>{began(); await once(signal,'abort');}});
+  assert.equal(handler.busy(),false,'No update runs before one is started');
   const stopped=await (await start()).json();
   await downloading;
+  // The folder check (update-guard) asks this while an update runs.
+  assert.equal(handler.busy(),true,'A running update says so');
   assert.equal((await start()).status,409);
   assert.equal((await fetch(url+'?cancel=1&operationId='+stopped.operation.operationId,{method:'POST',headers})).status,200);
   assert.equal((await done(stopped.operation.operationId)).state,'cancelled');
+  assert.equal(handler.busy(),false,'A finished update no longer counts as running');
   assert.equal(JSON.parse(readFileSync(path.join(root,'package.json'))).version,old);
   for (const [overrides, code] of [
     [{agentsRunning:()=>true}, 'AGENTS_RUNNING'],
@@ -133,10 +140,11 @@ try {
   assert.equal(started.status,202);
   const result=await done((await started.json()).operation.operationId);
   assert.equal(result.state,'succeeded',JSON.stringify(result));
+  assert.equal(handler.busy(),false,'A succeeded update no longer counts as running');
   assert.equal(result.installedVersion,target);
   assert.equal(result.outcome.restartRequired,true);
   const descriptor=(await (await fetch(url,{headers})).json()).package;
-  assert.deepEqual(descriptor,{source:'npm',installedVersion:target,runningVersion:old});
+  assert.deepEqual(descriptor,{source:'npm',installedVersion:target,runningVersion:old,profile:'desktop'});
   const landed=JSON.parse(readFileSync(profileManifest));
   assert.equal(landed.dependencies[name],target);
   assert.deepEqual(landed.dsh.profile.bundles,[name]);

@@ -166,6 +166,7 @@ window.__ModuleLoader__.load({
   "browserFirst": true,
   "browserVisible": true,
   "browserApp": "default",
+  "browserPath": "",
   "browserSignIn": false,
   "browserAttachUser": false,
   "progressOverlayEnabled": true,
@@ -213,7 +214,9 @@ window.__ModuleLoader__.load({
   "indicatorText": "DSH 正在控制电脑",
   "indicatorPosition": "top",
   "indicatorIdleMs": 800,
-  "stopShortcut": ""
+  "stopShortcut": "",
+  "updateCheck": true,
+  "autoUpdate": false
 };
     const settingRules = {
   "computerUseEnabled": {
@@ -254,6 +257,10 @@ window.__ModuleLoader__.load({
   },
   "browserApp": {
     "type": "enum"
+  },
+  "browserPath": {
+    "type": "text",
+    "maxLength": 1024
   },
   "browserSignIn": {
     "type": "boolean"
@@ -338,6 +345,12 @@ window.__ModuleLoader__.load({
   },
   "stopShortcut": {
     "type": "shortcut"
+  },
+  "updateCheck": {
+    "type": "boolean"
+  },
+  "autoUpdate": {
+    "type": "boolean"
   },
   "communityNote": {
     "type": "enum"
@@ -533,11 +546,35 @@ window.__ModuleLoader__.load({
     "moreInfo": "说明",
     "browserTitle": "网页与浏览器",
     "browserApp": "浏览器",
-    "browserAppHint": "DSH 自己打开的浏览器。默认跟随系统；Firefox 是实验功能。",
+    "browserAppHint": "DSH 自己打开的浏览器。默认跟随系统；Firefox 是实验功能；便携版选“自定义”。",
     "browserApp_default": "默认",
     "browserApp_edge": "Edge",
     "browserApp_chrome": "Chrome",
     "browserApp_firefox": "Firefox",
+    "browserApp_custom": "自定义",
+    "browserPath": "浏览器路径",
+    "browserPathPlaceholder": "例如 D:\\Iceweasel\\App\\Iceweasel.exe",
+    "browserPathNote": "没填路径时，按“默认”找浏览器。",
+    "browserSetupLink": "浏览器怎么找、起不来怎么办",
+    "browserCheck": "检查",
+    "browserChecking": "检查中…",
+    "browserCheckFailed": "检查没有完成，请重试。",
+    "browserCheckGecko": "Firefox 系浏览器：{name} {version}，在后台运行，没有窗口。",
+    "browserCheckChromium": "Chromium 系浏览器：{name}。",
+    "browserCheckReady": "{seconds} 秒后就绪，DSH 可以用它。",
+    "browserCheckEmpty": "先填浏览器路径。",
+    "browserCheckNotExe": "请填浏览器程序本身（.exe）的完整路径。",
+    "browserCheckNotFound": "找不到这个文件。",
+    "browserCheckUnknown": "这不是 Firefox 系或 Chromium 系浏览器。",
+    "browserCheckPolicy": "企业策略关掉了开发者工具，插件控制不了这个浏览器。",
+    "browserCheckPolicyWhere": "策略 DisableDeveloperTools 在 {source}，在这个浏览器里打开 about:policies 可以看到。",
+    "browserCheckBlocked": "Windows 拒绝启动这个程序。",
+    "browserCheckBlockedFix": "多半是智能应用控制或应用控制策略拦下了没有签名的程序，可以换一个有签名的浏览器，比如 Firefox。",
+    "browserCheckDll": "缺少 VC++ 运行库，浏览器一启动就退出了。",
+    "browserCheckDllFix": "请安装 Microsoft Visual C++ 2015–2022 x64 运行库。",
+    "browserCheckTimeout": "{seconds} 秒内没有就绪。",
+    "browserCheckHeadlessOnly": "输出里只有 headless 那一行，多半是企业策略关掉了开发者工具；在这个浏览器里打开 about:policies 看看。",
+    "browserCheckExited": "浏览器一启动就退出了（退出码 {code}）。",
     "firefoxNotice": "Firefox 目前仅实验支持，只能在后台运行、无法手动登录；要看窗口请选 Chrome 或 Edge。",
     "learnMore": "了解更多",
     "browserAppShort": "默认",
@@ -613,14 +650,12 @@ window.__ModuleLoader__.load({
     "updateRestartDesktop": "重启 DSH 后生效：右键任务栏托盘里的 DSH 图标，选“退出”，再重新打开 DSH Desktop（只关掉窗口不够）。",
     "updateRestartWeb": "重启 dsh web 后生效。",
     "updateFailed": "更新失败",
-    "updateBusy": "插件市场正忙",
+    "updateBusy": "另一次更新未完成",
     "updateRetry": "重试",
     "updateUnconfirmed": "更新状态待确认",
     "updateRecheck": "确认版本",
-    "updateSyncing": "新版本刚发布，正在等插件市场同步，通常几分钟。",
-    "updateBusyWaiting": "插件市场正在处理别的安装，完成后接着更新。",
+    "updateBusyWaiting": "另一次更新还在进行，完成后接着更新。",
     "updateAgentsRunning": "DSH 正在执行任务，这时不更新；等任务结束后点“重试”。",
-    "updateMarketWaiting": "插件市场还没同步到新版本，请稍后重试。",
     "updatePolicyRefused": "当前配置的安装策略暂不允许这个版本，请检查 pnpm 的提示。",
     "updateIncompatible": "这个版本与当前 DSH 不兼容。请先更新 DSH。",
     "updateRecoveryNeeded": "更新中断，旧版未能完全恢复。请保留备份并反馈问题。备份位置为 {path}",
@@ -645,17 +680,18 @@ window.__ModuleLoader__.load({
     "updateStageInstall": "正在安装…",
     "updateStop": "停止更新",
     "updateStopping": "正在停止…",
-    "updateStopInstallTitle": "插件市场正在替换插件文件，中途打断会弄坏插件，所以这一步不能停止。",
+    "updateStopInstallTitle": "正在替换插件文件，中途打断会弄坏插件，所以这一步不能停止。",
     "updateStopLate": "已经开始安装，来不及停止了，稍等就好。",
-    "updateStopUnsupported": "这个版本的插件市场不支持中途停止，更新会继续。",
+    "updateStopUnsupported": "这次更新已经不能停止，会继续完成。",
     "updateStopped": "已停止更新，插件还是 v{version}。",
     "updateLocked": "插件的文件夹正被别的程序占用，现在更新会失败，还可能弄坏插件，所以没有开始。请退出 DSH 再重新打开（后台桌面里的程序也会一起关掉），并关掉打开着这个文件夹的资源管理器或终端窗口，然后点“重试”。",
-    "updatePluginRemoved": "这次没有更新成功，插件市场还把插件从 DSH 里移除了。请退出 DSH 再重新打开，在插件市场搜索 dsh-computer-use-win 重新安装。",
-    "updateMarketFallback": "也可以在插件市场里更新：市场收录新版本比 npm 晚一些，可能要过一阵才看得到 v{version}。",
-    "updateOpenMarket": "打开插件市场的“已安装”",
-    "updateMarketManual": "没找到插件市场：请在 DSH 的“设置 → 插件市场 → 已安装”里更新。",
-    "updateMarketTitle": "插件市场",
-    "updateClose": "关闭",
+    "updatePluginRemoved": "这次没有更新成功，插件也不在 DSH 里了。请按“怎么更新”里的命令重新安装，原来的设置会保留。",
+    "updatesTitle": "更新",
+    "autoCheck": "自动检查",
+    "autoCheckHint": "自动看 npm 上有没有新版，有就在标题旁显示“更新”。",
+    "autoUpdate": "自动更新",
+    "autoUpdateHint": "DSH 启动时发现新版就直接装好，重启 DSH 后生效。要先打开“自动检查”。",
+    "autoUpdateManualHint": "这个 DSH 没给插件提供安装工具（如命令行版 dsh web），这里只能手动更新。",
     "report": "反馈问题",
     "reportTitle": "把诊断信息保存到下载文件夹，并打开下载文件夹和 GitHub 新建问题页面",
     "reportRunning": "导出中…",
@@ -998,11 +1034,35 @@ window.__ModuleLoader__.load({
     "moreInfo": "Details",
     "browserTitle": "Web and browser",
     "browserApp": "Browser",
-    "browserAppHint": "The browser DSH opens. Default follows your system; Firefox is experimental.",
+    "browserAppHint": "The browser DSH opens itself. Default follows Windows; Firefox is experimental; for a portable browser choose Custom and enter its path.",
     "browserApp_default": "Default",
     "browserApp_edge": "Edge",
     "browserApp_chrome": "Chrome",
     "browserApp_firefox": "Firefox",
+    "browserApp_custom": "Custom",
+    "browserPath": "Browser path",
+    "browserPathPlaceholder": "e.g. D:\\Iceweasel\\App\\Iceweasel.exe",
+    "browserPathNote": "Without a path, DSH finds the browser as for Default.",
+    "browserSetupLink": "Finding the browser and fixing startup",
+    "browserCheck": "Check",
+    "browserChecking": "Checking…",
+    "browserCheckFailed": "The check did not finish. Try again.",
+    "browserCheckGecko": "Firefox-family browser: {name} {version}; it runs in the background, with no window.",
+    "browserCheckChromium": "Chromium-family browser: {name}.",
+    "browserCheckReady": "Ready after {seconds} s; DSH can use it.",
+    "browserCheckEmpty": "Enter the browser path first.",
+    "browserCheckNotExe": "Enter the full path of the browser program itself (.exe).",
+    "browserCheckNotFound": "This file was not found.",
+    "browserCheckUnknown": "This is not a Firefox- or Chromium-family browser.",
+    "browserCheckPolicy": "An enterprise policy turns off developer tools, so the plugin cannot control this browser.",
+    "browserCheckPolicyWhere": "The DisableDeveloperTools policy is in {source}; about:policies in this browser shows it.",
+    "browserCheckBlocked": "Windows refused to start this program.",
+    "browserCheckBlockedFix": "Most likely Smart App Control or an application control policy blocked an unsigned program; a signed browser such as Firefox works.",
+    "browserCheckDll": "The Visual C++ runtime is missing, so the browser exited at once.",
+    "browserCheckDllFix": "Install the Microsoft Visual C++ 2015–2022 x64 runtime.",
+    "browserCheckTimeout": "Not ready within {seconds} s.",
+    "browserCheckHeadlessOnly": "Only the headless line was printed; an enterprise policy has probably turned off developer tools. Open about:policies in this browser.",
+    "browserCheckExited": "The browser exited at once (exit code {code}).",
     "firefoxNotice": "Firefox support is experimental and runs headless without manual sign-in. Choose Chrome or Edge for a visible window.",
     "learnMore": "Learn more",
     "browserAppShort": "Default",
@@ -1078,14 +1138,12 @@ window.__ModuleLoader__.load({
     "updateRestartDesktop": "Restart DSH to use it: right-click the DSH icon in the taskbar tray, choose Quit, then reopen DSH Desktop (closing the window is not enough).",
     "updateRestartWeb": "Restart dsh web to use it.",
     "updateFailed": "Update failed",
-    "updateBusy": "Plugin market busy",
+    "updateBusy": "Another update is running",
     "updateRetry": "Retry",
     "updateUnconfirmed": "Update status unknown",
     "updateRecheck": "Confirm version",
-    "updateSyncing": "The new version was just released. Waiting for the plugin market to pick it up, usually a few minutes.",
-    "updateBusyWaiting": "The plugin market is finishing another install; the update continues after it.",
+    "updateBusyWaiting": "Another update is still running; this one continues after it.",
     "updateAgentsRunning": "DSH is running a task, so the update waits. Choose Retry after it finishes.",
-    "updateMarketWaiting": "The plugin market has not picked up the new version yet. Try again later.",
     "updatePolicyRefused": "This profile’s installation policy does not currently allow this version. Check the pnpm error.",
     "updateIncompatible": "This release requires a different DSH version. Update DSH first.",
     "updateRecoveryNeeded": "The update stopped before the previous version could be fully restored. Keep the backup and report the problem. Backup location: {path}",
@@ -1110,17 +1168,18 @@ window.__ModuleLoader__.load({
     "updateStageInstall": "Installing…",
     "updateStop": "Stop update",
     "updateStopping": "Stopping…",
-    "updateStopInstallTitle": "The plugin market is replacing the plugin's files. Interrupting would break the plugin, so this step cannot be stopped.",
+    "updateStopInstallTitle": "The plugin's files are being replaced. Interrupting would break the plugin, so this step cannot be stopped.",
     "updateStopLate": "Installing has already begun and can no longer be stopped; it will finish shortly.",
-    "updateStopUnsupported": "This version of the plugin market cannot stop an update midway, so the update continues.",
+    "updateStopUnsupported": "This update can no longer be stopped, so it continues.",
     "updateStopped": "Update stopped. The plugin is still v{version}.",
     "updateLocked": "Another program is using the plugin's folder, so an update would fail and could break the plugin; it was not started. Quit and reopen DSH (this also closes the apps on the hidden desktop), close any File Explorer or terminal window open in that folder, then choose Retry.",
-    "updatePluginRemoved": "The update did not finish, and the plugin market also removed the plugin from DSH. Quit and reopen DSH, then search the plugin market for dsh-computer-use-win and install it again.",
-    "updateMarketFallback": "You can also update it in the plugin market, which lists new versions some time after npm, so v{version} may take a while to appear there.",
-    "updateOpenMarket": "Open Installed in the plugin market",
-    "updateMarketManual": "The plugin market was not found: update it under Settings → Plugin Market → Installed in DSH.",
-    "updateMarketTitle": "Plugin market",
-    "updateClose": "Close",
+    "updatePluginRemoved": "The update did not finish, and the plugin is no longer in DSH. Reinstall it with the command under How to update; your settings are kept.",
+    "updatesTitle": "Updates",
+    "autoCheck": "Auto-check",
+    "autoCheckHint": "Looks for a new version on npm by itself and shows Update beside the title when there is one.",
+    "autoUpdate": "Auto-update",
+    "autoUpdateHint": "When DSH starts and finds a new version, it installs it; it runs after DSH restarts. Needs Auto-check on.",
+    "autoUpdateManualHint": "This DSH gives the plugin no installer (as with a command-line dsh web), so update by hand here.",
     "report": "Report a problem",
     "reportTitle": "Save diagnostics to your Downloads folder, then open that folder and GitHub's new-issue page",
     "reportRunning": "Exporting…",
@@ -1367,12 +1426,6 @@ window.__ModuleLoader__.load({
       @keyframes wcu-indeterminate{from{left:-34%}to{left:100%}}
       @media (prefers-reduced-motion:reduce){[data-wincu-settings] .wcu-progress:not([data-determinate])>span{animation:none;width:100%;opacity:.45}}
       [data-wincu-settings] .wcu-update-progress-note{margin:8px 0 0;font-size:12px;line-height:1.5}
-      [data-wincu-settings] .wcu-link-button{padding:0;border:0;background:none;color:var(--dsw-alias-label-link,#71a7ff);font:inherit;cursor:pointer}
-      [data-wincu-settings] .wcu-link-button:hover{text-decoration:underline}
-      [data-wincu-settings] dialog.wcu-dialog.wcu-market-dialog{width:min(980px,calc(100vw - 32px));height:min(760px,calc(100vh - 48px));padding:0;display:flex;flex-direction:column;overflow:hidden}
-      [data-wincu-settings] dialog.wcu-dialog.wcu-market-dialog:not([open]){display:none}
-      [data-wincu-settings] .wcu-market-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-bottom:.5px solid var(--wcu-line)}
-      [data-wincu-settings] .wcu-market-body{flex:1;min-height:0;overflow:auto}
       [data-wincu-settings] .wcu-header-actions{display:flex;gap:0;align-items:center;margin-left:auto;padding:1px;border:.5px solid var(--wcu-line-strong);border-radius:8px;background:transparent}
             [data-wincu-settings] .wcu-project-icon{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:0 8px;height:28px;color:var(--wcu-muted);border-radius:6px;font-size:12px;text-decoration:none;white-space:nowrap}
       [data-wincu-settings] .wcu-project-icon svg{width:16px;height:16px}
@@ -1687,6 +1740,10 @@ window.__ModuleLoader__.load({
     }
     // Check environment for local icon recognition (mcp/vision-check.mjs).
     const VISION_CHECK_ROUTE='/dsh-computer-use-win/api/vision-check';
+    // Check beside a custom browser path (mcp/browser-check.mjs), and the page
+    // on finding the browser and fixing its startup (#109).
+    const BROWSER_CHECK_ROUTE='/dsh-computer-use-win/api/browser-check';
+    const BROWSER_SETUP_URL='https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/main/docs/browser-setup.md';
     // Copyable PowerShell steps. When Hugging Face cannot be reached, the last
     // part prepares the models through a mirror into the folder the plugin
     // uses by itself; the worker checks each file's SHA-256 before loading it.
@@ -1772,19 +1829,27 @@ window.__ModuleLoader__.load({
       chatSwitch:on=>drawing(box('a-desk',8,13,96,44,9),box('a-ink',17,21,56,4,2),...(on?[box('a-win a-edge',16,37,50,13,6.5),box('a-acc',21.5,40.3,5,6.4,2.5),box('a-ink2',30,41.9,22,3.2,1.6),h('path',{className:'a-caret',d:'M56.5 44.6l2.3-2.3 2.3 2.3'})]:[box('a-ghost',16,37,50,13,6.5)]),h('circle',{className:'a-acc',cx:94,cy:43.5,r:5.5})),
       // Local icon recognition: dashed boxes found around toolbar icons.
       vision:on=>drawing(box('a-desk',9,9,94,52,5),box('a-bar',9.4,9.4,93.2,13,4.6),box('a-ink2',17,13,6,6,1.5),box('a-ink2',28,13,6,6,1.5),box('a-ink2',39,13,6,6,1.5),box('a-ink',17,31,46,4,2),box('a-ink',17,40,34,4,2),...(on?[box('a-open',14.5,10.5,11,11,2),box('a-open',36,10.5,12,11,2),h('circle',{className:'a-acc',cx:49.5,cy:23.5,r:2.2})]:[])),
+      // Auto-check: this page's title and version, with Update (an
+      // up arrow) beside them once npm has a newer release; off, an empty
+      // dashed place.
+      updateCheck:on=>drawing(box('a-win',8,7,96,56,5),h('path',{className:'a-bar',d:'M8 12a5 5 0 0 1 5-5h86a5 5 0 0 1 5 5v6H8z'}),h('path',{className:'a-sep',d:'M8 18h96'}),
+        box('a-ink2',16,25,30,4,2),box('a-ink',16,33,20,3,1.5),
+        ...(on?[box('a-acc',64,23,32,14,7),h('path',{className:'a-lock',d:'M80 33.5v-7M76.5 29.5 80 26l3.5 3.5'})]:[box('a-ghost',64,23,32,14,7)]),
+        box('a-ink',16,45,76,2.6,1.3),box('a-ink',16,51,56,2.6,1.3),box('a-frame',8,7,96,56,5)),
+      // Auto-update: a new build drops into the plugin's box and a
+      // tick marks it installed; off, the arrow is only outlined.
+      autoUpdate:on=>drawing(h('path',{className:on?'a-acc':'a-ghost',d:'M51 4h10v12h7.5L56 28.5 43.5 16H51z'}),
+        box(on?'a-win a-edge':'a-win a-frame',33,31,46,31,4),h('path',{className:'a-sep',d:'M33 41h46'}),box('a-ink2',51,31,10,10,1),
+        ...(on?[h('circle',{className:'a-acc',cx:80,cy:58,r:7.5}),h('path',{className:'a-lock',d:'M76.4 58.2l2.5 2.5 4.6-4.8'})]:[])),
       lock:locked=>drawing(box(locked?'a-win a-edge':'a-win a-frame',18,12,62,45,4.5),box('a-ink',25,23,36,2.6,1.3),box('a-ink',25,30,42,2.6,1.3),box('a-ink',25,37,28,2.6,1.3),box(locked?'a-acc':'a-win',68,9,22,22,5.5),...(!locked?[box('a-frame',68,9,22,22,5.5)]:[]),h('path',{className:locked?'a-lock':'a-lock-open',d:locked?'M76 19.5v-2.2a3 3 0 0 1 6 0v2.2M74.8 19.5h8.4v6.2h-8.4z':'M76 19.5v-2.4a3 3 0 0 1 5.6-1.4M74.8 19.5h8.4v6.2h-8.4z'}),...(locked?[arrow(48,31)]:[]))
     };
 
-    // npm's latest tag supplies the target. DSH's market identifies the active
-    // profile's install and performs the install on a click. Local installs and
-    // older hosts get the upgrade instructions.
+    // npm's latest tag supplies the target, and the plugin installs it from npm
+    // itself (mcp/npm-update.mjs) with DSH's own pnpm, on the day it is
+    // released. DSH's plugin market is never asked: it lists a release a day
+    // late. A host where the plugin cannot run pnpm gets the upgrade steps.
     const UPDATE_PACKAGE='dsh-computer-use-win';
     const NPM_UPDATE_ROUTE='/dsh-computer-use-win/api/npm-update';
-    const UPDATE_SCHEMA='dsh-market/update-api/v1';
-    // The market holds a release younger than its waiting period. The click
-    // asked for the update, so it is sent once more with force; the market
-    // checks host compatibility before it gets this far.
-    const UPDATE_HOLD_CODES=['RELEASE_TOO_FRESH','VERSION_UNCHANGED'];
     const UPDATE_TERMINAL=['succeeded','failed','cancelled','rolled-back'];
     const versionParts=value=>{const m=/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(value??'').trim());return m?{core:[+m[1],+m[2],+m[3]],pre:m[4]?m[4].split('.'):[]}:null;};
     // Semantic-version order; NaN when either side is not a version.
@@ -1801,7 +1866,7 @@ window.__ModuleLoader__.load({
       }
       return 0;
     }
-    // A settings page can be reloaded while the market replaces the package.
+    // A settings page can be reloaded while the plugin replaces its package.
     // Keep the operation it accepted in this window; never send it again.
     const UPDATE_RECEIPT_KEY='dsh-computer-use-win.update.v1';
     const UPDATE_TIMEOUT_MS=15*60000;
@@ -1827,32 +1892,26 @@ window.__ModuleLoader__.load({
         return {status:response.status,ok:response.ok,data};
       }finally{if(timer)clearTimeout(timer);}
     }
-    // undefined: not asked yet; null: no usable market (asked again on the next check).
-    let updateMarket,updateChecking,updateRecoveryTimer,updateStarted=false;
-    async function discoverMarket(){
-      if(updateMarket)return updateMarket;
+    let updateChecking,updateRecoveryTimer,updateStarted=false;
+    // The installed version, from the plugin itself; null on a host where it
+    // cannot update (no package manager from DSH, or a linked working copy).
+    async function installedPackage(){
       try{
-        const {ok,data}=await requestJson(NPM_UPDATE_ROUTE);
-        if(ok&&data?.package?.source==='npm'&&versionParts(data.package.installedVersion)){
-          updateMarket={direct:true,endpoints:{updates:NPM_UPDATE_ROUTE,operations:NPM_UPDATE_ROUTE}};
-          return updateMarket;
-        }
-      }catch{}
-      try{
-        const {ok,data}=await requestJson('/dsh-market/api/v1/capabilities');
-        updateMarket=ok&&data?.schema===UPDATE_SCHEMA&&data.features?.check&&data.features?.update&&typeof data.endpoints?.updates==='string'&&typeof data.endpoints?.operations==='string'?data:null;
-      }catch{updateMarket=null;}
-      return updateMarket;
-    }
-    async function marketPackage(market,{fresh=false}={}){
-      if(!market)return null;
-      try{
-        const {status,data}=await requestJson(market.endpoints.updates+'?name='+UPDATE_PACKAGE+(fresh?'&force=1':''),{timeoutMs:30000});
-        return status===200&&versionParts(data?.package?.installedVersion)?data.package:null;
+        const {status,data}=await requestJson(NPM_UPDATE_ROUTE,{timeoutMs:30000});
+        return status===200&&data?.package?.source==='npm'&&versionParts(data.package.installedVersion)?data.package:null;
       }catch{return null;}
     }
+    // Whether the plugin can install updates itself: DSH has to hand it a
+    // package manager, and a command-line `dsh web` does not; the route then
+    // answers 404. undefined when it did not answer, which settles nothing.
+    async function probeInstallable(){
+      try{
+        const {status}=await requestJson(NPM_UPDATE_ROUTE,{timeoutMs:30000});
+        return status===200?true:status===404?false:undefined;
+      }catch{return undefined;}
+    }
     // npm's own registry first. Where it cannot be reached, the public mirrors
-    // DSH's market uses in mainland China answer instead.
+    // in mainland China (Tencent Cloud, npmmirror) answer instead.
     const UPDATE_REGISTRIES=['https://registry.npmjs.org','https://mirrors.cloud.tencent.com/npm','https://registry.npmmirror.com'];
     async function latestNpmVersion(){
       for(const registry of UPDATE_REGISTRIES){
@@ -1863,10 +1922,10 @@ window.__ModuleLoader__.load({
       }
       return null;
     }
-    async function recoverUpdateConfirmation(market,found,latest){
+    async function recoverUpdateConfirmation(found,latest){
       const receipt=updateReceipt();
-      if(!market||!receipt)return null;
-      const {status,data}=await requestJson(market.endpoints.operations+'?operationId='+encodeURIComponent(receipt.id),{timeoutMs:5000}).catch(()=>({}));
+      if(!found||!receipt)return null;
+      const {status,data}=await requestJson(NPM_UPDATE_ROUTE+'?operationId='+encodeURIComponent(receipt.id),{timeoutMs:5000}).catch(()=>({}));
       const operation=data?.operation?.operationId===receipt.id?data.operation:null;
       if(operation&&['queued','running'].includes(operation.state))return {pending:true};
       if(operation&&operation.state!=='succeeded'){updateReceipt(null);return null;}
@@ -1874,76 +1933,96 @@ window.__ModuleLoader__.load({
       if(compareVersions(verified,receipt.before)>0&&(compareVersions(verified,receipt.target)===0||
           (compareVersions(verified,receipt.target)>0&&compareVersions(latest,verified)>=0))){
         const restartRequired=operation.outcome?.restartRequired===true;
-        return {installed:verified,restartRequired,refreshRequired:operation.outcome?.refreshRequired===true&&compareVersions(verified,PLUGIN_VERSION)>0,dialog:!receipt.dismissed};
+        // An update at startup opens no dialog, after a reload either.
+        return {installed:verified,restartRequired,refreshRequired:operation.outcome?.refreshRequired===true&&compareVersions(verified,PLUGIN_VERSION)>0,dialog:!receipt.dismissed&&!receipt.auto};
       }
-      // The market can discard its in-memory operation on a host restart.
+      // The plugin keeps its operation in memory, so a host restart ends it.
       // An older client still running against a newer disk install needs a restart.
       if(compareVersions(found?.installedVersion,receipt.target)>=0&&compareVersions(found.installedVersion,found.runningVersion??PLUGIN_VERSION)>0)
-        return {restartRequired:true,refreshRequired:false,dialog:!receipt.dismissed};
+        return {restartRequired:true,refreshRequired:false,dialog:!receipt.dismissed&&!receipt.auto};
       if(status===404)updateReceipt(null);
       return null;
     }
     function settleUpdateCheck({found,latest,confirmation}){
       const installed=confirmation?.installed??found?.installedVersion??PLUGIN_VERSION;
-      const source=found?.source==='npm'?(updateMarket?.direct?'npm':'market'):'help';
+      const source=found?'npm':'help';
       // A newer version already on disk is an update waiting for a restart.
       const phase=confirmation?.pending?'updating':confirmation||compareVersions(installed,found?.runningVersion??PLUGIN_VERSION)>0?'updated':compareVersions(latest,installed)>0?'available':latest?'latest':'unknown';
       const success=phase==='updated';
       const restartRequired=confirmation?.restartRequired??success;
-      updateStore.set({phase,source,installed,latest,failure:null,waiting:null,notice:null,marketMissing:false,stage:null,bytes:null,stoppable:false,stopping:false,checkedAt:Date.now(),restartRequired,refreshRequired:confirmation?.refreshRequired??false,dialog:confirmation?.dialog??false,runtime:updateMarket?.runtime??null,restartSupported:source==='market'&&updateMarket?.restart?.supported===true&&typeof updateMarket.endpoints?.restart==='string'});
+      updateStore.set({phase,source,installed,latest,failure:null,waiting:null,notice:null,stage:null,bytes:null,stoppable:false,stopping:false,checkedAt:Date.now(),restartRequired,refreshRequired:confirmation?.refreshRequired??false,dialog:confirmation?.dialog??false,runtime:found?.profile&&found.profile!=='desktop'?'web':null});
       if(restartRequired)void probeRestart();
       if(confirmation?.pending)updateRecoveryTimer=setTimeout(()=>{void checkUpdate();},2000);
     }
     // Checks run on their own: once per DSH start, and again when the settings
-    // page opens on a result that is old or missing. "Check for updates" asks
-    // the market to skip its cache.
-    function checkUpdate({fresh=false}={}){
+    // page opens on a result that is old or missing, and on "Check for updates".
+    function checkUpdate(){
       if(updateRun||updateStore.state.phase==='updated')return Promise.resolve();
       if(updateChecking)return updateChecking;
       updateStore.set({checking:true});
       updateChecking=(async()=>{
-        const [found,latest]=await Promise.all([discoverMarket().then(market=>marketPackage(market,{fresh})),latestNpmVersion()]);
-        const confirmation=await recoverUpdateConfirmation(updateMarket,found,latest);
+        const [found,latest]=await Promise.all([installedPackage(),latestNpmVersion()]);
+        const confirmation=await recoverUpdateConfirmation(found,latest);
         settleUpdateCheck({found,latest,confirmation});
       })().finally(()=>{updateChecking=undefined;updateStore.set({checking:false});});
       return updateChecking;
+    }
+    // The saved settings, read from the settings scope once DSH has loaded it
+    // (set in apply below). DSH can hand them over a moment after this page
+    // starts, so the start waits for them, at most 30 s.
+    let readSavedSettings=null;
+    const settingsWaitMs=()=>Number.isFinite(globalThis.__wcuSettingsWaitMs)?globalThis.__wcuSettingsWaitMs:30000;
+    async function savedSettings(){
+      for(const end=Date.now()+settingsWaitMs();;){
+        let value=null;
+        try{value=readSavedSettings?.()??null;}catch{}
+        if(value||Date.now()>=end)return value;
+        await new Promise(resolve=>setTimeout(resolve,250));
+      }
+    }
+    // At DSH start, under Updates: Auto-check (on unless turned off)
+    // asks npm, and Auto-update installs what that check found, the
+    // way Update does, without the dialog; the new version runs after DSH
+    // restarts. Settings that never arrive leave the defaults: check only.
+    async function startupUpdate(){
+      const saved=await savedSettings();
+      if(saved?.updateCheck===false)return;
+      await checkUpdate();
+      const state=updateStore.state;
+      if(saved?.autoUpdate===true&&state.phase==='available'&&state.source==='npm')await startUpdate({auto:true});
     }
     function failUpdate(failure){updateStore.set({phase:'failed',percent:null,waiting:null,stage:null,bytes:null,stoppable:false,stopping:false,stopLate:false,stopUnsupported:false,notice:null,failure:{code:String(failure?.code||'UPDATE_FAILED'),message:String(failure?.message||'').slice(0,300),retryable:failure?.retryable!==false}});}
     // Stop update. Each run has its own flag, and `wake` ends the wait it is in.
     let updateRun=null;
     const nap=(run,ms)=>new Promise(resolve=>{let timer;const done=()=>{clearTimeout(timer);if(run.wake===done)run.wake=null;resolve();};timer=setTimeout(done,ms);run.wake=done;});
-    // The step the market reports. pnpm resolves, downloads, then links (it
-    // swaps the plugin's folder) and builds; before pnpm starts, the market
-    // prepares. A stop is sent only before the swap: one during it leaves the
-    // old build half removed, and the market then drops the plugin.
-    function marketStage(operation){
+    // The step the plugin reports: pnpm resolves, downloads, then links (it
+    // swaps the plugin's folder). A stop is sent only before the swap: one
+    // during it would leave the old build half removed.
+    function operationStage(operation){
       const phase=operation?.state==='running'?operation.progress?.phase:null;
       return phase==='resolving'?'resolve':phase==='downloading'?'download':phase==='linking'||phase==='building'?'install':'prepare';
     }
-    // The public update API has no cancel. The market's own Cancel button posts
-    // here, and it stops pnpm.
-    async function cancelMarket(market,id){
-      const url=market.direct?NPM_UPDATE_ROUTE+'?cancel=1&operationId='+encodeURIComponent(id):'/dsh-market/cancel';
-      try{const {status}=await requestJson(url,{method:'POST',body:{},timeoutMs:10000});return status===200?'sent':status===404||status===405?'unsupported':'retry';}
+    // Stop update: the plugin aborts pnpm, which it allows until linking starts.
+    async function cancelOperation(id){
+      try{const {status}=await requestJson(NPM_UPDATE_ROUTE+'?cancel=1&operationId='+encodeURIComponent(id),{method:'POST',body:{},timeoutMs:10000});return status===200?'sent':status===404||status===405?'unsupported':'retry';}
       catch{return 'retry';}
     }
-    // One market operation: the request, then its progress until it ends.
-    async function runUpdateOperation(market,force,run){
-      const url=market.direct?NPM_UPDATE_ROUTE+'?version='+encodeURIComponent(run.target):market.endpoints.updates;
-      const {status,data}=await requestJson(url,{method:'POST',body:market.direct?undefined:{packageName:UPDATE_PACKAGE,...(force?{force:true}:{})},timeoutMs:30000});
+    // One update operation: the request, then its progress until it ends.
+    async function runUpdateOperation(run){
+      const {status,data}=await requestJson(NPM_UPDATE_ROUTE+'?version='+encodeURIComponent(run.target),{method:'POST',timeoutMs:30000});
       let operation=data?.operation;
       if(status!==202||!operation?.operationId)return {failure:data?.failure??{code:status===409?'OPERATION_BUSY':'UPDATE_FAILED',message:data?.error||('HTTP '+status),retryable:status===409}};
       const id=operation.operationId,at=Date.now(),deadline=at+UPDATE_TIMEOUT_MS;
-      updateReceipt({id,at,before:run.before,target:run.target});
+      updateReceipt({id,at,before:run.before,target:run.target,...(run.auto?{auto:true}:{})});
       let swapping=false,cancel=null;
       const poll=async()=>{
-        const polled=await requestJson(market.endpoints.operations+'?operationId='+encodeURIComponent(id),{timeoutMs:15000}).catch(()=>null);
+        const polled=await requestJson(NPM_UPDATE_ROUTE+'?operationId='+encodeURIComponent(id),{timeoutMs:15000}).catch(()=>null);
         if(polled?.status===404)return false;
         if(polled?.data?.operation?.operationId===id)operation=polled.data.operation;
         return true;
       };
       const show=()=>{
-        const stage=marketStage(operation);
+        const stage=operationStage(operation);
         // Once the swap begins the operation stays unstoppable, a rollback included.
         if(stage==='install')swapping=true;
         const progress=operation.progress??{},size=Number(progress.size),done=Number(progress.downloaded);
@@ -1960,7 +2039,7 @@ window.__ModuleLoader__.load({
           // A fresh read right before the request: the cancel has to land before the swap.
           if(!await poll())return {failure:{code:'UPDATE_STATUS_UNKNOWN'}};
           show();
-          if(!swapping&&operation.state==='running')cancel=await cancelMarket(market,id);
+          if(!swapping&&operation.state==='running')cancel=await cancelOperation(id);
           show();
         }
         await nap(run,cancelling()?300:500);
@@ -1971,89 +2050,87 @@ window.__ModuleLoader__.load({
       if(operation.state!=='succeeded')return {failure:operation.failure??{code:'UPDATE_FAILED'}};
       return {operation};
     }
-    // Tests shorten both waits below.
-    const updateWaitMs=normal=>Number.isFinite(globalThis.__wcuUpdateSyncMs)?globalThis.__wcuUpdateSyncMs:normal;
-    // The market runs one install at a time. A busy market is waited for
-    // (every 5 s, up to 3 minutes) rather than reported.
+    // Tests shorten the wait below.
+    const updateWaitMs=normal=>Number.isFinite(globalThis.__wcuUpdateWaitMs)?globalThis.__wcuUpdateWaitMs:normal;
+    // One update runs at a time; another window may have started one. A busy
+    // plugin is waited for (every 5 s, up to 3 minutes) rather than reported.
     const UPDATE_BUSY_TRIES=36;
-    async function runWhenFree(market,force,run){
-      let result=await runUpdateOperation(market,force,run);
+    async function runWhenFree(run){
+      let result=await runUpdateOperation(run);
       for(let tries=0;result.failure?.code==='OPERATION_BUSY'&&tries<UPDATE_BUSY_TRIES;tries++){
         updateStore.set({waiting:'busy',stoppable:true});
         await nap(run,updateWaitMs(5000));
         if(run.stop)return {stopped:true};
-        result=await runUpdateOperation(market,force,run);
+        result=await runUpdateOperation(run);
       }
       updateStore.set({waiting:null});
       return result;
     }
-    // Before the market swaps the plugin's folder, nothing may hold it open; the
+    // Before pnpm swaps the plugin's folder, nothing may hold it open; the
     // plugin checks by renaming it away and back (mcp/update-guard.mjs).
     const UPDATE_READY_ROUTE='/dsh-computer-use-win/api/update-ready';
     async function checkReplaceable(){
       try{
         const {status,data}=await requestJson(UPDATE_READY_ROUTE,{method:'POST',body:{},headers:{'x-wcu-request':'1'},timeoutMs:70000});
         if(status===200&&data?.ready===true)return {};
+        // An update is already running (another window, or the one at
+        // startup): the folder was left alone, and the request below waits for it.
+        if(status===200&&data?.ready===false&&data.code==='OPERATION_BUSY')return {};
         if(status===200&&data?.ready===false)return {failure:{code:'UPDATE_LOCKED',message:String(data.code||''),retryable:true}};
         // A host that serves no plugin routes updates as before.
         if(status===404)return {};
         return {failure:{code:'UPDATE_CHECK_FAILED',message:data?.error||('HTTP '+status),retryable:true}};
       }catch{return {failure:{code:'UPDATE_CHECK_FAILED',retryable:true}};}
     }
-    // A failed or stopped run can leave the market without the plugin (it drops
-    // one whose old files were already half replaced); the page then says how
-    // to get it back.
-    async function withInstallState(market,failure){
+    // A failed or stopped run that left the profile without the plugin: the
+    // page then says how to get it back.
+    async function withInstallState(failure){
       if(failure?.code==='UPDATE_RECOVERY_REQUIRED')return failure;
-      try{const {status}=await requestJson(market.endpoints.updates+'?name='+UPDATE_PACKAGE+'&force=1',{timeoutMs:30000});if(status===404)return {code:'PLUGIN_REMOVED',message:failure?.message,retryable:false};}catch{}
+      try{const {status}=await requestJson(NPM_UPDATE_ROUTE,{timeoutMs:30000});if(status===404)return {code:'PLUGIN_REMOVED',message:failure?.message,retryable:false};}catch{}
       return failure;
     }
-    // The market installs from its own registry, a mirror in some regions, which
-    // can trail npm by a few minutes after a release. A click waits for it
-    // (up to 40 checks, 15 s apart) rather than failing.
-    const UPDATE_SYNC_CHECKS=40;
-    async function startUpdate(){
-      const state=updateStore.state,market=updateMarket;
-      if(!market||state.source==='help'||state.checking||!['available','failed'].includes(state.phase))return;
-      const before=state.installed,run={stop:false,wake:null,before};
+    // auto: started at DSH start by Auto-update (startupUpdate).
+    async function startUpdate({auto=false}={}){
+      const state=updateStore.state;
+      if(state.source!=='npm'||state.checking||!['available','failed'].includes(state.phase))return;
+      const before=state.installed,run={stop:false,wake:null,before,auto};
       updateRun=run;
       updateStore.set({phase:'updating',percent:null,failure:null,waiting:null,stage:'prepare',bytes:null,stoppable:true,stopping:false,stopLate:false,stopUnsupported:false,notice:null,restartVia:undefined});
       // Back to Update, saying the plugin is as it was.
       const stopped=()=>updateStore.set({phase:'available',percent:null,waiting:null,stage:null,bytes:null,stoppable:false,stopping:false,stopLate:false,stopUnsupported:false,notice:{kind:'stopped',version:before}});
       try{
-        const [checked,target]=await Promise.all([marketPackage(market),latestNpmVersion()]);
+        const [found,target]=await Promise.all([installedPackage(),latestNpmVersion()]);
         if(run.stop)return stopped();
         if(!target)return failUpdate({code:'NPM_CHECK_FAILED'});
-        let found=checked;
-        for(let checks=0;;checks++){
-          if(found?.source==='linked'||(found&&compareVersions(found.installedVersion,target)>=0))return settleUpdateCheck({found,latest:target});
-          if(found?.source==='npm'&&(market.direct||compareVersions(found.latestVersion,target)===0))break;
-          if(market.direct)return failUpdate({code:'UPDATE_CHECK_FAILED'});
-          if(checks>0&&!found)return failUpdate({code:'UPDATE_FAILED'});
-          // Another source, or a market ahead of npm, does not change by waiting.
-          if((found&&(found.source!=='npm'||compareVersions(found.latestVersion,target)>0))||checks>=UPDATE_SYNC_CHECKS)return failUpdate({code:'MARKET_NOT_SYNCED'});
-          if(checks>0){updateStore.set({waiting:'sync'});await nap(run,updateWaitMs(15000));if(run.stop)return stopped();}
-          found=await marketPackage(market,{fresh:true});
-          if(run.stop)return stopped();
-        }
-        updateStore.set({waiting:null,stage:'check'});
+        if(!found)return failUpdate({code:'UPDATE_CHECK_FAILED'});
+        if(compareVersions(found.installedVersion,target)>=0)return settleUpdateCheck({found,latest:target});
+        updateStore.set({stage:'check'});
         const ready=await checkReplaceable();
         if(run.stop)return stopped();
         if(ready.failure)return failUpdate(ready.failure);
         run.target=target;
         updateStore.set({stage:'prepare'});
-        let result=await runWhenFree(market,false,run);
-        if(!market.direct&&UPDATE_HOLD_CODES.includes(result.failure?.code)&&!run.stop)result=await runWhenFree(market,true,run);
+        const result=await runWhenFree(run);
         if(result.stopped)return stopped();
         if(result.cancelled){
           updateReceipt(null);
-          // The plugin must be as it was before; the market says what it has now.
-          const now=await marketPackage(market,{fresh:true});
+          // The plugin must be as it was before; it says what it has now.
+          const now=await installedPackage();
           if(now&&compareVersions(now.installedVersion,before)===0)return stopped();
-          if(!now)return failUpdate(await withInstallState(market,{code:'UPDATE_CANCELLED'}));
+          if(!now)return failUpdate(await withInstallState({code:'UPDATE_CANCELLED'}));
           return settleUpdateCheck({found:now,latest:target});
         }
-        if(result.failure){if(result.failure.code!=='UPDATE_STATUS_UNKNOWN')updateReceipt(null);return failUpdate(await withInstallState(market,result.failure));}
+        if(result.failure){
+          if(result.failure.code!=='UPDATE_STATUS_UNKNOWN')updateReceipt(null);
+          // The plugin found no newer version to install. Another window (or
+          // the update at startup) may have installed it meanwhile: then this
+          // one is done too, waiting for the same restart.
+          if(result.failure.code==='RESOLVED_VERSION_MISMATCH'){
+            const now=await installedPackage();
+            if(now&&compareVersions(now.installedVersion,target)>=0&&compareVersions(now.installedVersion,before)>0)return settleUpdateCheck({found:now,latest:target});
+          }
+          return failUpdate(await withInstallState(result.failure));
+        }
         const {operation}=result;
         // The API asks each client to compare the installed version with the
         // version it offered before it reports success or offers a restart.
@@ -2061,7 +2138,9 @@ window.__ModuleLoader__.load({
           || compareVersions(operation.installedVersion,operation.beforeVersion)<0)return failUpdate({code:'RESOLVED_VERSION_MISMATCH',message:String(operation.installedVersion??'')});
         if(compareVersions(operation.installedVersion,target)>0&&!(compareVersions(await latestNpmVersion(),operation.installedVersion)>=0))return failUpdate({code:'UPDATE_STATUS_UNKNOWN'});
         const restartRequired=operation.outcome?.restartRequired===true;
-        updateStore.set({phase:'updated',installed:operation.installedVersion,percent:null,stage:null,bytes:null,stoppable:false,stopping:false,restartRequired,refreshRequired:operation.outcome?.refreshRequired===true,dialog:true,restartFailed:false});
+        // The dialog answers a click on Update; an update at startup leaves
+        // the word Updated and the restart button beside the title.
+        updateStore.set({phase:'updated',installed:operation.installedVersion,percent:null,stage:null,bytes:null,stoppable:false,stopping:false,restartRequired,refreshRequired:operation.outcome?.refreshRequired===true,dialog:!auto,restartFailed:false});
         if(restartRequired)await probeRestart();
       }catch{failUpdate({code:'UPDATE_STATUS_UNKNOWN'});}
       finally{if(updateRun===run)updateRun=null;}
@@ -2073,35 +2152,11 @@ window.__ModuleLoader__.load({
       updateStore.set({stopping:true});
       run.wake?.();
     }
-    // The fallback when this button cannot update: the market's own panel on
-    // its Installed tab, searched for this plugin (market.render, the market's
-    // public client service). Without that service, its entry in the settings
-    // navigation and then its Installed tab.
-    let pageCtx=null;
-    function marketService(){
-      try{const market=pageCtx?.reflect?.get?.('market');return market&&typeof market.render==='function'?market:null;}catch{return null;}
-    }
-    const MARKET_LABELS=['插件市场','Plugin Market'],MARKET_INSTALLED=['已安装','Installed'];
-    function openMarketInstalled(){
-      if(marketService()){updateStore.set({marketDialog:true});return true;}
-      const nav=[...document.querySelectorAll('button[class*="navCell"]')].find(button=>MARKET_LABELS.includes(button.textContent.trim()));
-      if(!nav)return false;
-      nav.click();
-      let tries=0;
-      const timer=setInterval(()=>{
-        const tab=[...document.querySelectorAll('button,[role=tab]')].find(node=>!node.closest('[data-wincu-settings]')&&MARKET_INSTALLED.includes(node.textContent.trim()));
-        if(tab)tab.click();
-        if(tab||++tries>=40)clearInterval(timer);
-      },50);
-      return true;
-    }
     const formatBytes=value=>value<1024?value+' B':value<1048576?Math.round(value/1024)+' KB':(value/1048576).toFixed(1)+' MB';
-    // Who runs "Restart now": the plugin market, which restarts a host nothing
-    // supervises, else this plugin, which restarts DSH Desktop (mcp/restart.mjs).
-    // null: neither can, and the page says how to restart by hand.
+    // Who runs "Restart now": this plugin, which restarts DSH Desktop
+    // (mcp/restart.mjs). null: it cannot, and the page says how to restart by hand.
     const RESTART_ROUTE='/dsh-computer-use-win/api/restart';
     async function probeRestart(){
-      if(updateStore.state.restartSupported){updateStore.set({restartVia:'market'});return;}
       let via=null;
       try{
         const {status,data}=await requestJson(RESTART_ROUTE,{headers:{'x-wcu-request':'1'},timeoutMs:5000});
@@ -2119,8 +2174,7 @@ window.__ModuleLoader__.load({
       updateStore.set({restarting:true,restartFailed:false});
       let ok=true;
       try{
-        const url=restartVia==='market'?updateMarket?.endpoints?.restart:RESTART_ROUTE;
-        ({ok}=await requestJson(url,{method:'POST',body:{},headers:restartVia==='plugin'?{'x-wcu-request':'1'}:{},timeoutMs:15000}));
+        ({ok}=await requestJson(RESTART_ROUTE,{method:'POST',body:{},headers:{'x-wcu-request':'1'},timeoutMs:15000}));
       }catch{/* A restart under way may close the connection before it replies. */}
       if(!ok){updateStore.set({restarting:false,restartFailed:true});return;}
       setTimeout(()=>{if(updateStore.state.restarting)updateStore.set({restarting:false,restartFailed:true});},restartWaitMs());
@@ -2131,18 +2185,19 @@ window.__ModuleLoader__.load({
     // Left of the GitHub link, one transparent button: "Check for updates", or
     // "Update" when a newer version can be installed; a word or two while
     // either runs and after it. Versions sit in the tooltips.
-    function UpdateInline({t}){
+    function UpdateInline({t,autoCheck=true}){
       const state=React.useSyncExternalStore(listener=>updateStore.subscribe(listener),()=>updateStore.state);
       // What a check the user asked for found, shown for a moment before the
       // button returns; null when nothing was asked.
       const [asked,setAsked]=React.useState(null),resultTimer=React.useRef();
-      // DSH can stay open for days: an old or failed check is repeated when
-      // the page opens.
-      React.useEffect(()=>{const current=updateStore.state;if((current.phase==='idle'&&updateReceipt())||current.phase==='unknown'||(['latest','available'].includes(current.phase)&&Date.now()-(current.checkedAt??0)>UPDATE_STALE_MS))void checkUpdate();return ()=>clearTimeout(resultTimer.current);},[]);
+      // DSH can stay open for days: with Auto-check on, an old or
+      // failed check is repeated when the page opens. An update this window
+      // started is looked up again either way.
+      React.useEffect(()=>{const current=updateStore.state;if((current.phase==='idle'&&updateReceipt())||(autoCheck&&(current.phase==='unknown'||(['latest','available'].includes(current.phase)&&Date.now()-(current.checkedAt??0)>UPDATE_STALE_MS))))void checkUpdate();return ()=>clearTimeout(resultTimer.current);},[]);
       const checkNow=async()=>{
         clearTimeout(resultTimer.current);setAsked('checking');
-        // A check already running may have read the market's cache: ask again.
-        try{await updateChecking;await checkUpdate({fresh:true});}catch{}
+        // A check already running may have started before the click: ask again.
+        try{await updateChecking;await checkUpdate();}catch{}
         const phase=updateStore.state.phase;
         if(phase!=='latest'&&phase!=='unknown'){setAsked(null);return;}
         setAsked(phase);resultTimer.current=setTimeout(()=>setAsked(null),updateResultMs());
@@ -2158,7 +2213,7 @@ window.__ModuleLoader__.load({
         ?small(t('updateNow'),{'data-wincu-update-now':true,disabled:state.checking,title:fill(t('updateAvailable'),{version:state.latest}),onClick:()=>{void startUpdate();}})
         :h('a',{className:'wcu-update-link',href:t('updateHelpUrl'),target:'_blank',rel:'noopener noreferrer',title:fill(t('updateAvailable'),{version:state.latest})+' · '+t('updateHow'),'data-wincu-update-help':true},t('updateNow')));
       if(state.phase==='updating')return wrap('',h('span',{className:'wcu-spinner','aria-hidden':true}),h('span',null,t('updateRunning')+(state.percent!=null?' '+state.percent+'%':'')));
-      // What finishes it comes from the market: a restart, a page reload, or
+      // What finishes it comes from the operation: a restart, a page reload, or
       // nothing. The dialog opens when an update the user started succeeds;
       // until DSH restarts, a button here opens it again (or, without a
       // one-click restart, the note below the title says what to do).
@@ -2170,8 +2225,8 @@ window.__ModuleLoader__.load({
       if(state.phase==='failed'){
         const code=state.failure?.code;
         return wrap('error',h('span',null,t(code==='OPERATION_BUSY'?'updateBusy':code==='UPDATE_STATUS_UNKNOWN'?'updateUnconfirmed':'updateFailed')),
-          code==='UPDATE_STATUS_UNKNOWN'?small(t('updateRecheck'),{'data-wincu-update-recheck':true,disabled:state.checking,onClick:()=>{void checkUpdate({fresh:true});}})
-          :state.failure?.retryable&&updateMarket&&state.source!=='help'?small(t('updateRetry'),{'data-wincu-update-retry':true,onClick:()=>{void startUpdate();}}):null);
+          code==='UPDATE_STATUS_UNKNOWN'?small(t('updateRecheck'),{'data-wincu-update-recheck':true,disabled:state.checking,onClick:()=>{void checkUpdate();}})
+          :state.failure?.retryable&&state.source==='npm'?small(t('updateRetry'),{'data-wincu-update-retry':true,onClick:()=>{void startUpdate();}}):null);
       }
       return null;
     }
@@ -2274,13 +2329,13 @@ window.__ModuleLoader__.load({
       return h(React.Fragment,null,button,state.dialog?h(ReportDialog,{t,dialog:state.dialog,onClose:()=>setState(current=>({...current,dialog:null}))}):null);
     }
     // While an update runs: the step it is on, a bar (bytes while the package
-    // downloads, moving otherwise), and Stop update until the market starts
+    // downloads, moving otherwise), and Stop update until pnpm starts
     // replacing the plugin's files.
     function UpdateProgress({t,state}){
-      const stage=state.waiting==='sync'?'sync':state.waiting==='busy'?'busy':state.stage||'prepare';
-      const text=t({sync:'updateSyncing',busy:'updateBusyWaiting',check:'updateStageCheck',prepare:'updateStagePrepare',resolve:'updateStageResolve',download:'updateStageDownload',install:'updateStageInstall'}[stage]||'updateRunning');
+      const stage=state.waiting==='busy'?'busy':state.stage||'prepare';
+      const text=t({busy:'updateBusyWaiting',check:'updateStageCheck',prepare:'updateStagePrepare',resolve:'updateStageResolve',download:'updateStageDownload',install:'updateStageInstall'}[stage]||'updateRunning');
       const bytes=stage==='download'?state.bytes:null;
-      return h('div',{className:'wcu-update-note wcu-update-progress','data-wincu-update-note':stage==='sync'?'syncing':stage==='busy'?'busy':'progress','data-wincu-update-stage':stage},
+      return h('div',{className:'wcu-update-note wcu-update-progress','data-wincu-update-note':stage==='busy'?'busy':'progress','data-wincu-update-stage':stage},
         h('div',{className:'wcu-update-progress-row'},
           h('span',{role:'status'},text,bytes?h('span',{className:'wcu-update-bytes','data-wincu-update-bytes':true},' '+formatBytes(bytes.done)+' / '+formatBytes(bytes.total)):null),
           h('button',{type:'button',className:'wcu-small','data-wincu-update-stop':true,disabled:state.stopping||!state.stoppable,title:stage==='install'?t('updateStopInstallTitle'):undefined,onClick:stopUpdate},t(state.stopping?'updateStopping':'updateStop'))),
@@ -2289,51 +2344,22 @@ window.__ModuleLoader__.load({
         state.stopLate?h('p',{className:'wcu-update-progress-note','data-wincu-update-stop-late':true},t('updateStopLate')):null,
         state.stopUnsupported?h('p',{className:'wcu-update-progress-note','data-wincu-update-stop-unsupported':true},t('updateStopUnsupported')):null);
     }
-    // The market's own panel in a dialog, on its Installed tab, searched for
-    // this plugin. Closing it checks the version again.
-    function MarketDialog({t}){
-      const ref=React.useRef(null);
-      React.useEffect(()=>{
-        const node=ref.current;if(!node)return;
-        const closed=()=>{updateStore.set({marketDialog:false});void checkUpdate({fresh:true});};
-        node.addEventListener('close',closed);
-        try{if(!node.open)node.showModal();}catch{node.setAttribute('open','');}
-        return ()=>node.removeEventListener('close',closed);
-      },[]);
-      const dismiss=()=>{const node=ref.current;if(node&&typeof node.close==='function'&&node.open)node.close();else{updateStore.set({marketDialog:false});void checkUpdate({fresh:true});}};
-      let panel=null;
-      try{panel=marketService()?.render({preferredSubsectionId:'installed:'+UPDATE_PACKAGE})??null;}catch{}
-      return h('dialog',{ref,className:'wcu-dialog wcu-market-dialog','data-wincu-market-dialog':true,'aria-label':t('updateMarketTitle')},
-        h('div',{className:'wcu-market-head'},h('strong',null,t('updateMarketTitle')),h('button',{type:'button',className:'wcu-small','data-wincu-market-close':true,onClick:dismiss},t('updateClose'))),
-        h('div',{className:'wcu-market-body'},panel));
-    }
     // The one line below the title: the progress of an update, a step it needs
-    // from the user (a restart the market does not run), or why it did not finish.
+    // from the user (a restart the plugin cannot run), or why it did not finish.
     function UpdateNote({t}){
       const state=React.useSyncExternalStore(listener=>updateStore.subscribe(listener),()=>updateStore.state);
-      const dialog=state.marketDialog?h(MarketDialog,{t}):null;
-      const note=(()=>{
-        if(state.phase==='updating')return h(UpdateProgress,{t,state});
-        if(state.phase==='available'&&state.notice?.kind==='stopped')return h('p',{className:'wcu-update-note','data-wincu-update-note':'stopped',role:'status'},fill(t('updateStopped'),{version:state.notice.version??PLUGIN_VERSION}));
-        if(state.phase==='updated'&&state.restartRequired&&state.restartVia===null)return h('p',{className:'wcu-update-note','data-wincu-update-note':'restart'},t(state.runtime==='web'?'updateRestartWeb':'updateRestartDesktop'));
-        // One plain sentence; the market's own message is in the tooltip. When
-        // this button could not update, the market's Installed tab is offered
-        // too; it lists a release some time after npm does.
-        if(state.phase==='failed'&&!['OPERATION_BUSY','UPDATE_STATUS_UNKNOWN'].includes(state.failure?.code)){
-          const code=state.failure.code;
-          const hint={AGENTS_RUNNING:'updateAgentsRunning',RESOLVED_VERSION_MISMATCH:'updateMismatch',MARKET_NOT_SYNCED:'updateMarketWaiting',NPM_CHECK_FAILED:'updateNpmUnavailable',NPM_POLICY_REFUSED:'updatePolicyRefused',INCOMPATIBLE_HOST:'updateIncompatible',UPDATE_LOCKED:'updateLocked',PLUGIN_REMOVED:'updatePluginRemoved'}[code]||'updateFailedHint';
-          const recovery=code==='UPDATE_RECOVERY_REQUIRED';
-          const explanation=recovery?fill(t('updateRecoveryNeeded'),{path:state.failure.message}):t(hint);
-          const fallback=!recovery&&!['AGENTS_RUNNING','UPDATE_LOCKED','PLUGIN_REMOVED'].includes(code);
-          return h('div',{className:'wcu-update-note','data-tone':'error','data-wincu-update-note':'failed','data-wincu-update-failure':code,title:state.failure.message||undefined},
-            h('p',null,explanation+' ',h('a',{href:t('updateHelpUrl'),target:'_blank',rel:'noopener noreferrer'},t('updateHow'))),
-            fallback?h('p',{'data-wincu-update-fallback':true},fill(t('updateMarketFallback'),{version:state.latest??''})+' ',
-              h('button',{type:'button',className:'wcu-link-button','data-wincu-open-market':true,onClick:()=>{if(!openMarketInstalled())updateStore.set({marketMissing:true});}},t('updateOpenMarket')),
-              state.marketMissing?h('span',{'data-wincu-market-missing':true},' '+t('updateMarketManual')):null):null);
-        }
-        return null;
-      })();
-      return dialog?h(React.Fragment,null,note,dialog):note;
+      if(state.phase==='updating')return h(UpdateProgress,{t,state});
+      if(state.phase==='available'&&state.notice?.kind==='stopped')return h('p',{className:'wcu-update-note','data-wincu-update-note':'stopped',role:'status'},fill(t('updateStopped'),{version:state.notice.version??PLUGIN_VERSION}));
+      if(state.phase==='updated'&&state.restartRequired&&state.restartVia===null)return h('p',{className:'wcu-update-note','data-wincu-update-note':'restart'},t(state.runtime==='web'?'updateRestartWeb':'updateRestartDesktop'));
+      // One plain sentence and the upgrade steps; pnpm's own message is in the tooltip.
+      if(state.phase==='failed'&&!['OPERATION_BUSY','UPDATE_STATUS_UNKNOWN'].includes(state.failure?.code)){
+        const code=state.failure.code;
+        const hint={AGENTS_RUNNING:'updateAgentsRunning',RESOLVED_VERSION_MISMATCH:'updateMismatch',NPM_CHECK_FAILED:'updateNpmUnavailable',NPM_POLICY_REFUSED:'updatePolicyRefused',INCOMPATIBLE_HOST:'updateIncompatible',UPDATE_LOCKED:'updateLocked',PLUGIN_REMOVED:'updatePluginRemoved'}[code]||'updateFailedHint';
+        const explanation=code==='UPDATE_RECOVERY_REQUIRED'?fill(t('updateRecoveryNeeded'),{path:state.failure.message}):t(hint);
+        return h('div',{className:'wcu-update-note','data-tone':'error','data-wincu-update-note':'failed','data-wincu-update-failure':code,title:state.failure.message||undefined},
+          h('p',null,explanation+' ',h('a',{href:t('updateHelpUrl'),target:'_blank',rel:'noopener noreferrer'},t('updateHow'))));
+      }
+      return null;
     }
 
     function Card({scope,t,savePatch,supportsSetting,resetSettings,userKeys,as='li',idPrefix='wincu',view}) {
@@ -2348,7 +2374,7 @@ window.__ModuleLoader__.load({
     // Settings that restart the plugin's tools when they change
     // (toolSelectionKey in mcp/settings.mjs); the browser ones also close the
     // DSH browser. The page says so when it saves one of them.
-    const BROWSER_KEYS=['browserEnabled','browserFirst','browserVisible','browserApp','browserSignIn','browserAttachUser'];
+    const BROWSER_KEYS=['browserEnabled','browserFirst','browserVisible','browserApp','browserPath','browserSignIn','browserAttachUser'];
     const RESET_SKIP=['resumeToken','previewToken','progressPreviewToken'];
     const RESTART_KEYS=['computerUseEnabled','toolPreset','enabledTools','mode','desktopTarget','vmBackend','hypervVm','remoteHost','visualControlsEnabled','visualPython'];
     // A virtual machine needs its name (Hyper-V) or address (Remote Windows)
@@ -2452,6 +2478,17 @@ window.__ModuleLoader__.load({
       const [hypervConfiguring,setHypervConfiguring] = React.useState(false), [hypervMessage,setHypervMessage] = React.useState('');
       const [vmProbes,setVmProbes] = React.useState({});
       const [vision,setVision] = React.useState({phase:'idle'});
+      const [browserCheck,setBrowserCheck] = React.useState({phase:'idle'});
+      // Auto-update installs nothing where the plugin cannot install (a
+      // command-line `dsh web`), so the switch locks there. Asked only with
+      // Auto-check on: with it off, the switch is locked anyway.
+      const [installable,setInstallable] = React.useState(true);
+      React.useEffect(()=>{
+        if(view.updateCheck===false)return;
+        let live=true;
+        void probeInstallable().then(answer=>{if(live&&answer!==undefined)setInstallable(answer);});
+        return ()=>{live=false;};
+      },[view.updateCheck]);
       React.useEffect(()=>{
         if(!view.computerUseEnabled||view.desktopTarget!=='hyperv'){setVmProbes({});return;}
         const backend=view.vmBackend||'hyperv';
@@ -2496,6 +2533,12 @@ window.__ModuleLoader__.load({
         if(!('visualPython' in typed))return;
         const value=typed.visualPython.trim();untype('visualPython');
         if(value!==view.visualPython)commit({visualPython:value});
+      };
+      // A path copied with Explorer's "Copy as path" comes in quotes.
+      const applyBrowserPath=()=>{
+        if(!('browserPath' in typed))return;
+        const value=typed.browserPath.trim().replace(/^"(.*)"$/,'$1').trim();untype('browserPath');
+        if(value!==view.browserPath){setBrowserCheck({phase:'idle'});commit({browserPath:value});}
       };
       // Work mode and its virtual machine. A machine still missing its name or
       // address is shown with its setup but not saved yet.
@@ -2598,6 +2641,37 @@ window.__ModuleLoader__.load({
           setVision(status===200&&data?.ok?{phase:'done',result:data}:{phase:'failed'});
         }catch{setVision({phase:'failed'});}
       };
+      // Check the custom browser: what the program is and whether it starts as
+      // DSH starts it. A path still being typed applies first.
+      const checkCustomBrowser=async()=>{
+        const waiting='browserPath' in typed||Object.keys(queue.current.patch).length>0;
+        applyBrowserPath();
+        setBrowserCheck({phase:'running'});
+        await new Promise(resolve=>setTimeout(resolve,0));
+        if(waiting){await flush();await new Promise(resolve=>setTimeout(resolve,500));}
+        try{
+          const {status,data}=await requestJson(BROWSER_CHECK_ROUTE,{method:'POST',body:{},headers:{'x-wcu-request':'1'},timeoutMs:70000});
+          setBrowserCheck(status===200&&data?.ok?{phase:'done',result:data}:{phase:'failed'});
+        }catch{setBrowserCheck({phase:'failed'});}
+      };
+      // One line for what the program is, one for how it started or why not;
+      // the plugin's own words stay in the tooltip.
+      const browserLines=result=>{
+        const lines=[],failure=result.failure;
+        if(result.engine==='gecko')lines.push({tone:'success',text:fill(t('browserCheckGecko'),{name:result.name??'Firefox',version:result.version??''}).replace(/\s+([，,])/,'$1')});
+        if(result.engine==='chromium')lines.push({tone:'success',text:fill(t('browserCheckChromium'),{name:result.name??''})});
+        if(result.started)lines.push({tone:'success',text:fill(t('browserCheckReady'),{seconds:result.seconds??'?'})});
+        if(failure){
+          // The cause in red, then what to do on a line of its own, so each
+          // breaks between sentences.
+          const key={empty:'browserCheckEmpty',notExe:'browserCheckNotExe',notFound:'browserCheckNotFound',unknownEngine:'browserCheckUnknown',policy:'browserCheckPolicy',blocked:'browserCheckBlocked',dll:'browserCheckDll',timeout:'browserCheckTimeout',exited:'browserCheckExited'}[failure.reason]||'browserCheckFailed';
+          const fix={policy:failure.source?'browserCheckPolicyWhere':null,blocked:'browserCheckBlockedFix',dll:'browserCheckDllFix',timeout:failure.headlessOnly?'browserCheckHeadlessOnly':null}[failure.reason];
+          const values={source:failure.source??'',seconds:20,code:failure.exitCode??''};
+          lines.push({tone:'error',text:fill(t(key),values),title:failure.message});
+          if(fix)lines.push({tone:'hint',text:fill(t(fix),values)});
+        }
+        return lines;
+      };
       const visionLines=result=>{
         const python=result.python??{},lines=[];
         lines.push(!python.found?{tone:'error',text:t('visionPythonMissing')}
@@ -2672,6 +2746,7 @@ window.__ModuleLoader__.load({
             button(recording?'cancelRecord':view.stopShortcut?'rerecord':'record',{'data-wincu-record':true,title:t(recording?'listeningCancel':'shortcutHint'),disabled:!writable||!view.computerUseEnabled,onClick:()=>{setRecordMessage('');setRecording(!recording);}}),
             view.stopShortcut&&!recording&&button('clearShortcut',{'data-wincu-clear-stop':true,title:t('clearShortcutTitle'),disabled:stopDisabled,onClick:()=>{setRecordMessage('');commit({stopShortcut:''});}}))));
       const visionResult=vision.phase==='done'?visionLines(vision.result):null;
+      const browserResult=browserCheck.phase==='done'?browserLines(browserCheck.result):null;
       const visionInVm=view.desktopTarget==='hyperv';
       const onPluginPage=idPrefix==='wincu-plugin';
       return h(as,{'data-wincu-settings':'true',ref:rootRef,'data-narrow':narrow||undefined},h('style',null,css),
@@ -2687,7 +2762,7 @@ window.__ModuleLoader__.load({
           // On the Plugins page DSH already shows the name and a description
           // right above this card, so the card shows only its version there.
           h('div',{className:'wcu-title-row'},!onPluginPage&&h('h2',null,t('title')),h('span',{className:'wcu-version','data-wincu-version':true},onPluginPage?fill(t('updateCurrent'),{version:PLUGIN_VERSION}):'v'+PLUGIN_VERSION),
-            h('div',{className:'wcu-title-end'},h(UpdateInline,{t}),h(ReportButton,{t}),noteCompact&&h('div',{className:'wcu-header-actions','data-compact':true},h('a',{href:'https://github.com/Yu-tao-Li/dsh-computer-use-win',target:'_blank',rel:'noopener noreferrer',className:'wcu-project-icon',title:t('projectTitle'),'aria-label':t('projectTitle')},linkIcon('github'),h('span',null,'GitHub')),noteToggle))),
+            h('div',{className:'wcu-title-end'},h(UpdateInline,{t,autoCheck:view.updateCheck!==false}),h(ReportButton,{t}),noteCompact&&h('div',{className:'wcu-header-actions','data-compact':true},h('a',{href:'https://github.com/Yu-tao-Li/dsh-computer-use-win',target:'_blank',rel:'noopener noreferrer',className:'wcu-project-icon',title:t('projectTitle'),'aria-label':t('projectTitle')},linkIcon('github'),h('span',null,'GitHub')),noteToggle))),
           h(UpdateNote,{t}),
           !onPluginPage&&h('p',null,t('intro')),
           !writable&&h('p',{className:'wcu-notice',role:'status','data-tone':'error','data-wincu-readonly':true},t(available?'unavailable':'notLoaded')),
@@ -2782,11 +2857,20 @@ window.__ModuleLoader__.load({
             item(h('label',{className:'wcu-art',htmlFor:idPrefix+'-browserApp','aria-hidden':true},arts.app(view.browserApp==='default'?t('browserAppShort'):view.browserApp==='firefox'?'Firefox':t('browserApp_'+view.browserApp))),
               h('div',{className:'wcu-item-head'},title(t('browserApp'),'browserAppHint',{htmlFor:idPrefix+'-browserApp'}),
                 h('select',{className:'wcu-control',id:idPrefix+'-browserApp',value:view.browserApp,disabled:disabled||browserDisabled,onChange:e=>chooseBrowserApp(e.target.value)},
-                  ...['default','edge','chrome','firefox'].map(app=>h('option',{key:app,value:app},t('browserApp_'+app)))))),
+                  ...['default','edge','chrome','firefox','custom'].map(app=>h('option',{key:app,value:app,disabled:app==='custom'&&!supportsSetting('browserPath')},t('browserApp_'+app)))))),
             switchItem('browserVisible','browserVisible','browserVisibleHint',arts.browserVisible(view.browserVisible),browserDisabled||view.browserApp==='firefox',view.browserVisible),
             switchItem('browserSignIn','browserSignIn','browserSignInHint',arts.signIn(view.browserSignIn),browserDisabled,view.browserSignIn),
             switchItem('browserAttachUser','browserAttachUser','browserAttachUserHint',arts.app(t('myBrowser')),browserDisabled||view.browserApp==='firefox'||view.desktopTarget==='hyperv',view.browserAttachUser,
               view.browserEnabled&&view.desktopTarget==='hyperv'&&view.browserApp!=='firefox'?h('p',{className:'wcu-hint','data-wincu-attach-isolated':true},t('attachIsolatedNote')):caption(null,true))),
+          // Custom: the browser program's path, and a check that starts it the
+          // way DSH does and says why it did not start (#109).
+          view.browserEnabled&&view.browserApp==='custom'&&h('div',{className:'wcu-notice','data-wincu-browser-custom':true},
+            field(title(t('browserPath'),null,{htmlFor:idPrefix+'-browserPath'}),h(React.Fragment,null,
+              h('input',{className:'wcu-control wcu-path',id:idPrefix+'-browserPath',type:'text',maxLength:1024,placeholder:t('browserPathPlaceholder'),disabled:disabled||!supportsSetting('browserPath'),...typedProps('browserPath',applyBrowserPath)}),
+              button(browserCheck.phase==='running'?'browserChecking':'browserCheck',{className:'wcu-small','data-wincu-browser-check':true,disabled:disabled||browserCheck.phase==='running'||!supportsSetting('browserPath'),onClick:()=>{void checkCustomBrowser();}}))),
+            browserCheck.phase==='failed'&&h('p',{className:'wcu-hint',role:'status','data-tone':'error','data-wincu-browser-result':'failed'},t('browserCheckFailed')),
+            browserResult&&h('ul',{className:'wcu-check','data-wincu-browser-lines':true},...browserResult.map((line,i)=>h('li',{key:i,'data-check':line.tone,title:line.title||undefined},line.text))),
+            h('p',{className:'wcu-hint'},t('browserPathNote'),' ',h('a',{href:BROWSER_SETUP_URL,target:'_blank',rel:'noopener noreferrer','data-wincu-browser-setup':true},t('browserSetupLink')))),
           view.browserEnabled&&view.browserAttachUser&&view.browserApp!=='firefox'&&h('div',{className:'wcu-notice','data-wincu-attach-notice':true},
             h('strong',null,t('attachSetup')),h('ol',null,h('li',null,t('attachStep1'),...['chrome://inspect/#remote-debugging','edge://inspect/#remote-debugging'].map(url=>h('span',{className:'wcu-address',key:url},h('code',null,url),h(CopyButton,{text:url,t})))),h('li',null,t('attachStep2'))),
             h('strong',null,t('attachRisks')),h('ul',null,h('li',null,t('attachRisk1')),h('li',null,t('attachRisk2')))),
@@ -2841,7 +2925,16 @@ window.__ModuleLoader__.load({
                     :visionResult&&visionResult.every(line=>line.tone==='success')?h('span',{role:'status','data-tone':'success','data-wincu-vision-result':'ready'},t('visionReady')):null),
                 visionResult&&!visionInVm&&h('ul',{className:'wcu-check','data-wincu-vision-lines':true},...visionResult.map((line,i)=>h('li',{key:i,'data-check':line.tone,title:line.title||undefined},line.text)))),
               h(VisionSetup,{t})))),
-        // 6. Restore defaults, at the bottom right; it asks once before it clears.
+        // 6. Updates, last: whether the plugin looks for a new release by
+        // itself, and whether it installs one when DSH starts. The second
+        // needs the first, so it reads off while the first is off, and where the
+        // plugin cannot install.
+        h('section',{className:'wcu-section','data-wincu-updates':true,'aria-labelledby':idPrefix+'-updates-title'},
+          head(idPrefix+'-updates-title','updatesTitle'),
+          h('div',{className:'wcu-grid'},
+            switchItem('updateCheck','autoCheck','autoCheckHint',arts.updateCheck(view.updateCheck),false),
+            switchItem('autoUpdate','autoUpdate',installable?'autoUpdateHint':'autoUpdateManualHint',arts.autoUpdate(view.updateCheck&&view.autoUpdate&&installable),!view.updateCheck||!installable,view.updateCheck&&view.autoUpdate&&installable))),
+        // 7. Restore defaults, at the bottom right; it asks once before it clears.
         h('div',{className:'wcu-reset-row','data-wincu-reset-row':true},
           confirmReset?[
             h('span',{key:'question'},t('resetConfirm')),
@@ -3001,18 +3094,19 @@ window.__ModuleLoader__.load({
     }
     function apply(ctx) {
       const globalCapsStore=createGlobalCapsStore();
-      pageCtx=ctx;ctx.effect(()=>()=>{if(pageCtx===ctx)pageCtx=null;});
       ctx.effect(()=>ctx.locale.register(NS,dictionaries));
       ctx.effect(()=>watchNavIcon([dictionaries.zh.nav,dictionaries.en.nav]));
       // One update check per DSH start, a few seconds in, so it never competes
-      // with the start itself. A second apply in the same page does not repeat it.
+      // with the start itself; with Auto-update on, the install of
+      // what it found. A second apply in the same page does not repeat it.
       ctx.effect(()=>{
         const delay=Number.isFinite(globalThis.__wcuUpdateDelayMs)?globalThis.__wcuUpdateDelayMs:8000;
-        // Tests set the delay; they also get a way back to a fresh, unchecked state.
-        if(Number.isFinite(globalThis.__wcuUpdateDelayMs))globalThis.__wcuUpdateTest={check:()=>checkUpdate(),state:()=>updateStore.state,reset:({keepReceipt=false}={})=>{clearTimeout(updateRecoveryTimer);if(!keepReceipt)updateReceipt(null);updateMarket=undefined;updateChecking=undefined;updateStore.set({phase:'idle',checking:false,waiting:null,checkedAt:undefined,failure:null,percent:null,installed:undefined,latest:undefined,source:undefined,runtime:null,restartSupported:false,restartVia:undefined,restarting:false,restartFailed:false,dialog:false,restartRequired:false,refreshRequired:false,stage:null,bytes:null,stoppable:false,stopping:false,stopLate:false,stopUnsupported:false,notice:null,marketDialog:false,marketMissing:false});}};
+        // Tests set the delay; they also get a way back to a fresh, unchecked
+        // state, and can run the start's steps again.
+        if(Number.isFinite(globalThis.__wcuUpdateDelayMs))globalThis.__wcuUpdateTest={check:()=>checkUpdate(),startup:()=>startupUpdate(),state:()=>updateStore.state,reset:({keepReceipt=false}={})=>{clearTimeout(updateRecoveryTimer);if(!keepReceipt)updateReceipt(null);updateChecking=undefined;updateStore.set({phase:'idle',checking:false,waiting:null,checkedAt:undefined,failure:null,percent:null,installed:undefined,latest:undefined,source:undefined,runtime:null,restartVia:undefined,restarting:false,restartFailed:false,dialog:false,restartRequired:false,refreshRequired:false,stage:null,bytes:null,stoppable:false,stopping:false,stopLate:false,stopUnsupported:false,notice:null});}};
         if(updateStarted||delay<0||typeof setTimeout!=='function'||typeof fetch!=='function')return ()=>{};
         updateStarted=true;
-        const timer=setTimeout(()=>{void checkUpdate();},delay);
+        const timer=setTimeout(()=>{void startupUpdate().catch(()=>{});},delay);
         return ()=>clearTimeout(timer);
       });
       registerActivity(ctx);
@@ -3177,6 +3271,8 @@ window.__ModuleLoader__.load({
       ctx.inject(['remote','remote.settings'],owner=>{modernRemote=owner.remote.settings;return ()=>{modernRemote=undefined;};});
       const mount=(scope,owner,namespace)=>{
       if(mounted)return;mounted=true;
+      // The update switches, for the check at DSH start (startupUpdate).
+      readSavedSettings=()=>{const snap=scope.getSnapshot();return snap?.value&&(snap.status===undefined||snap.status==='ready')?snap.value:null;};
       const syncGlobalCaps=()=>{
         const snap=scope.getSnapshot();
         if(!snap?.value||(snap.status!==undefined&&snap.status!=='ready'))return;

@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { TakeoverControl, STOPPED, IN_WSL, linuxPath, windowsEnv, windowsScript, DEFAULT_POWERSHELL, WORK_DIR } from './takeover.mjs';
 import { backgroundDesktopArgs, backgroundRequestFile, startBackgroundDesktop } from './background-desktop.mjs';
 import { TOOL_NAMES,LITE_TOOL_NAMES,normalizeEnabledTools,buildServerInstructions } from './settings.mjs';
-import { BrowserLane } from './browser.mjs';
+import { BrowserLane, isGeckoExecutable } from './browser.mjs';
 import { LocalVisualParser, VisualControls } from './visual-controls.mjs';
 import { DESKTOP_ONLY_TOOLS,pruneToolSchemaForComponents,isBrowserCall,isQuietCall,isToolAvailableForComponents,NEW_TAB,USER_CONNECT,ELEMENT_ID,BACKGROUND_FIRST,INTERRUPTIBLE_ACTIONS,INPUT_ACTIONS,toolAnnotations } from './catalog.mjs';
 import { assertOperation, collectApprovalRequirements, consumeGrant } from './policy.mjs';
@@ -768,8 +768,11 @@ const enabledTools = new Set(initialNames);
 // enabling one is refused, and saying otherwise contradicts the user's setting.
 const hasActionTools = [...allowedTools].some(name => name !== discoveryName);
 const managementOnly = initialNames.length === 1 && initialNames[0] === discoveryName && hasActionTools;
+// A Firefox-family program set as the browser (a custom path, or
+// WCU_BROWSER_EXE) runs in the headless Gecko lane, so the agent is told what
+// the Firefox lane can do, whichever browser the setting names.
 const serverInstructions = buildServerInstructions(
-  { ...startupSettings, computerUseEnabled, browserEnabled },
+  { ...startupSettings, computerUseEnabled, browserEnabled, ...(isGeckoExecutable(process.env.WCU_BROWSER_EXE) ? { browserApp: 'firefox' } : {}) },
   [...allowedTools].map(name => name.slice(prefix.length)),
   { managementOnly },
 );

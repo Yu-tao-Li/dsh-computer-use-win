@@ -62,6 +62,7 @@ export function normalizeSettings(input = {}) {
   if(value.browserApp==='firefox'||value.desktopTarget==='hyperv')value.browserAttachUser=false;
   value.hypervVm=value.hypervVm.trim();
   value.remoteHost=value.remoteHost.trim();
+  value.browserPath=value.browserPath.trim();
   value.stopShortcut=normalizeStopShortcut(value.stopShortcut);
   value.progressLockShortcut=normalizeStopShortcut(value.progressLockShortcut);
   if(value.progressLockShortcut&&value.progressLockShortcut===value.stopShortcut)throw new Error('progressLockShortcut must differ from the stop shortcut');
@@ -90,6 +91,7 @@ export function toolSelectionKey(input = {}) {
     browserFirst:settings.browserEnabled?settings.browserFirst:null,
     browserVisible:settings.browserEnabled?settings.browserVisible:null,
     browserApp:settings.browserEnabled?settings.browserApp:null,
+    browserPath:settings.browserEnabled&&settings.browserApp==='custom'?settings.browserPath:null,
     browserSignIn:settings.browserEnabled?settings.browserSignIn:null,
     browserAttachUser:settings.browserEnabled?settings.browserAttachUser:null,
     desktopTarget:settings.computerUseEnabled&&settings.desktopTarget==='hyperv'?'hyperv':'local',

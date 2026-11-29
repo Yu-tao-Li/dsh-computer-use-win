@@ -3,7 +3,8 @@
 import {TOOL_NAMES} from './catalog.mjs';
 import {OVERLAY_STRINGS} from './overlay-strings.mjs';
 
-export const BROWSER_APPS = Object.freeze(['default', 'edge', 'chrome', 'firefox']);
+// custom: the program in browserPath (#109), a Firefox- or Chromium-family one.
+export const BROWSER_APPS = Object.freeze(['default', 'edge', 'chrome', 'firefox', 'custom']);
 export const STOP_SHORTCUT_PATTERN = /^(?:(?:Ctrl\+)?(?:Alt\+)?(?:Shift\+)?(?:Win\+)?(?:[A-Z0-9]|F(?:[1-9]|1[0-9]|2[0-4])|Space|Enter|Tab|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Up|Down|Left|Right|Pause|CapsLock|NumLock|ScrollLock))?$/;
 const toggle = (value, description) => ({type:'boolean', default:value, description});
 const choice = (values, value, description, extra={}) => ({type:'enum', values:Object.freeze(values), default:value, description, ...extra});
@@ -24,6 +25,7 @@ export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   browserFirst: toggle(true, '网页优先使用浏览器通道 / Prefer browser use for web pages'),
   browserVisible: toggle(true, '显示DSH浏览器窗口 / Show the DSH browser'),
   browserApp: choice(BROWSER_APPS, 'default', '使用的浏览器 / Browser'),
+  browserPath: {type:'text',default:'',maxLength:1024,allowEmpty:true,description:'自定义浏览器路径 / Custom browser executable'},
   browserSignIn: toggle(false, '记住登录 / Keep sign-ins'),
   browserAttachUser: toggle(false, '连接我自己的浏览器 / Attach to my own browser'),
   progressOverlayEnabled: toggle(true, '思考与操作浮窗 / Progress overlay'),
@@ -47,6 +49,10 @@ export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   indicatorPosition: choice(['top','bottom'],'top','提示位置 / Banner position'),
   indicatorIdleMs: integer(200,3000,800,'结束后隐藏延时（毫秒） / Hide delay (ms)'),
   stopShortcut: shortcut('自定义停止快捷键 / Custom stop shortcut'),
+  // Read by the page (client/src/main.js) when DSH starts: the check for a
+  // newer npm release, and with autoUpdate its install through mcp/npm-update.mjs.
+  updateCheck: toggle(true, '自动检查更新 / Auto-check for updates'),
+  autoUpdate: toggle(false, '启动时自动更新 / Auto-update at startup'),
   communityNote: choice(['full','link'],'full','项目支持说明 / Project support note',{draft:false}),
   // Legacy command compatibility only; it cannot grant input permission.
   resumeToken: command(),

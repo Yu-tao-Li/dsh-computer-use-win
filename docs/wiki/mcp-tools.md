@@ -522,9 +522,9 @@ The outline header reminds the model that page content is untrusted. The Chromiu
 | Variable | Effect |
 |---|---|
 | `WCU_BROWSER_LANE=off` | Turn the lane off; `browserTab` and page ids fail with `BROWSER_LANE_UNAVAILABLE`. |
-| `WCU_BROWSER_APP` | `default`, `edge` or `chrome`: the browser the lane runs. DSH setting `browserApp` sets it. |
+| `WCU_BROWSER_APP` | `default`, `edge`, `chrome`, `firefox` (the experimental Firefox-family lane) or `custom`: the browser the lane runs. DSH setting `browserApp` sets it; with `custom`, the setting `browserPath` becomes `WCU_BROWSER_EXE`, and an empty path means `default`. |
 | `WCU_BROWSER_SIGNIN=1` | The agent browser keeps one profile per browser (`kept-edge`, `kept-chrome` under `WCU_BROWSER_PROFILE`), so sites signed in to there stay signed in. DSH setting `browserSignIn` sets it; off by default. |
-| `WCU_BROWSER_EXE` | The browser executable the agent browser runs, overriding `WCU_BROWSER_APP`. |
+| `WCU_BROWSER_EXE` | The browser executable the agent browser runs, overriding `WCU_BROWSER_APP`. A Firefox-family program (its `application.ini` carries the Firefox App.ID) runs in the headless Firefox-family lane, and the agent's instructions describe that lane; another program runs as a Chromium browser. Set by the DSH setting `browserPath` when `browserApp` is `custom`. |
 | `WCU_BROWSER_HEADLESS=1` | Opt in to headless agent browsing. Default is visible (`0`). DSH setting `browserVisible` controls this value. |
 | `WCU_BROWSER_PROFILE` | Where agent profiles are created, kept ones included. |
 | `WCU_BROWSER_DOWNLOADS` | Where the agent browser saves downloads. |

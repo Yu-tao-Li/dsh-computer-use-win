@@ -911,6 +911,20 @@ const SCROLL_POSITION = `function () {
   return null;
 }`;
 
+// Whether a program is a Firefox-family one: its application.ini carries the
+// Firefox App.ID. Read without loading the optional Gecko module.
+export function isGeckoExecutable(executable) {
+  if (!executable) return false;
+  for (const relative of ['application.ini', 'browser/application.ini']) {
+    try {
+      const ini = readFileSync(path.join(path.dirname(executable), relative), 'utf8');
+      const app = /(?:^|\r?\n)\[App\]\s*\r?\n([\s\S]*?)(?=\r?\n\[|$)/i.exec(ini)?.[1] ?? '';
+      if (/^ID=\{ec8030f7-c20a-464f-9b0e-13a3a9e97384\}\s*$/mi.test(app)) return true;
+    } catch { }
+  }
+  return false;
+}
+
 export class BrowserLane {
   constructor({ env = process.env } = {}) {
     this.frames=new BrowserFrames(this);
@@ -948,14 +962,7 @@ export class BrowserLane {
     this.bidiReady ??= (async () => {
       // Keep Chromium-only deployments and test fixtures independent of the
       // optional Gecko module. Probe the engine ID before dynamically importing.
-      let customGecko = false;
-      if (this.env.WCU_BROWSER_EXE) for (const relative of ['application.ini', 'browser/application.ini']) {
-        try {
-          const ini = readFileSync(path.join(path.dirname(this.env.WCU_BROWSER_EXE), relative), 'utf8');
-          const app = /(?:^|\r?\n)\[App\]\s*\r?\n([\s\S]*?)(?=\r?\n\[|$)/i.exec(ini)?.[1] ?? '';
-          if (/^ID=\{ec8030f7-c20a-464f-9b0e-13a3a9e97384\}\s*$/mi.test(app)) customGecko = true;
-        } catch { }
-      }
+      const customGecko = isGeckoExecutable(this.env.WCU_BROWSER_EXE);
       if (!this.env.WCU_BROWSER_BIDI_URL && this.env.WCU_BROWSER_EXE && !customGecko) return null;
       // The experimental lane is opt-in: a Firefox OS default keeps the
       // visible Chromium browser rather than switching to headless Gecko.

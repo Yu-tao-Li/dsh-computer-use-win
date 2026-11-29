@@ -4,7 +4,7 @@ This experimental backend implements the optional browser lane requested in #56.
 
 ## Automatic isolated launch
 
-In Computer Use settings select **Firefox family (experimental)**, or set `WCU_BROWSER_APP=firefox`. The Firefox that the plugin starts always runs headless: the settings page turns **Show the browser window** off while Firefox is selected, and `health` and `list_windows` report `visible: false`. Use `WCU_BROWSER_EXE` for a particular Firefox-family executable.
+In Computer Use settings select **Firefox family (experimental)**, or set `WCU_BROWSER_APP=firefox`. The Firefox that the plugin starts always runs headless: the settings page turns **Show the browser window** off while Firefox is selected, and `health` and `list_windows` report `visible: false`. For a particular Firefox-family executable choose **Custom** and enter its path, or set `WCU_BROWSER_EXE`; a portable build is not registered with Windows, so discovery cannot find it. **Check** beside the path starts it once the way the plugin does.
 
 Discovery tries the Windows default browser first when its ProgId is a Firefox one (`FirefoxURL-…`), so a fork set as the default, such as Vantage, wins over a plain Firefox installed beside it. Then it reads the registered App Paths. Each candidate must carry the Firefox App.ID in its `application.ini`; neither the executable name nor the reported `browserName` has to be `firefox`. Registry output is decoded in the OEM code page, so browsers installed under Chinese or other non-ASCII folders are found.
 
@@ -22,7 +22,15 @@ Use the same tools: `set_value` on `new-tab` opens a URL; `list_windows` lists t
 
 The outline is based on DOM heuristics, not a native accessibility tree. Links, buttons, headings, cells and paragraphs are named by their text; lists, rows, tables and other containers only by text that no listed element inside them shows, so each text appears once. Tab ids carry 64 random bits, as in the Chromium lane. Iframe contents, closed shadow roots, canvas hit testing, file upload/download handling, blue status indicators, cross-MCP session sharing and automatic crash recovery are not implemented. Screenshots currently retain viewport size even if `maxWidth` is smaller; the result states this limitation. Scrolling uses DOM scrolling; Firefox 158's headless native wheel was observed to report success without changing scroll position. Do not interpret dispatched input as task success: inspect the resulting page.
 
-The shipped tests cover a real Firefox 158 headless local fixture and a separately managed headless endpoint. Other Firefox forks, older ESR releases and visible endpoint focus behavior still need testing. Successful cookie persistence is not evidence that an interactive login flow has been tested.
+The shipped tests cover a real Firefox 158 headless local fixture and a separately managed headless endpoint. Firefox 161.0 and Iceweasel 161.0 passed the full live tests in Windows Sandbox on 2026-11-29; Iceweasel is listed as tested, not recommended, because it is unsigned and built with Firefox's sandbox disabled. Other forks, older ESR releases and visible endpoint focus behavior still need testing.
+
+## When it does not start
+
+Three causes were reproduced for #109; the plugin names each instead of waiting for the startup timeout. [browser-setup.md](browser-setup.md) (in Chinese) has the details and the tested versions.
+
+- The enterprise policy `DisableDeveloperTools`, from `distribution\policies.json` beside the program or from `Software\Policies\Mozilla\<application.ini Name>` in HKLM or HKCU, also keeps WebDriver BiDi from listening: Firefox prints only its headless notice. The plugin checks both places before it starts the browser (`BROWSER_POLICY_BLOCKED`). `about:policies` in the browser lists the active policies.
+- Exit code 3221225781 (0xC0000135) means a DLL is missing; some forks, Iceweasel among them, need the Microsoft Visual C++ 2015-2022 x64 runtime.
+- `spawn UNKNOWN` usually means Smart App Control or an application control policy refused an unsigned program. Successful cookie persistence is not evidence that an interactive login flow has been tested.
 
 ## Tests
 
