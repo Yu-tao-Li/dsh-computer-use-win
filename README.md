@@ -44,7 +44,7 @@
 
 DSH 启动时按 npm 的 `latest` 自动检查。**设置 → 电脑操控** 的更新入口在标题右侧。项目说明折叠时，入口位于 GitHub 链接左边。点 **检查更新** 会立即再查，有新版时按钮变成 **更新**。通过 npm 安装且宿主提供包管理器的 DSH Desktop 会从 npm 官方源下载这个确切版本，在当前 profile 内更新。发布当天就能更新，无需等插件市场收录。标题下方显示进度，开始替换文件前可以点 **停止更新**。宿主不支持直接更新时，页面使用插件市场的更新渠道和下载区域设置，或显示手动升级说明。
 
-已经装着 0.6.4 或更早版本时，第一次升级仍由旧版页面执行，按钮可能要等市场同步。装好支持 npm 直接更新的版本并重启 DSH 后，后续版本就可以在发布当天更新。
+0.6.4 及更早版本的设置页要等插件市场收录新版本，插件市场要等新版本发布满 24 小时才收录，所以发布当天点 **更新** 会一直等插件市场。不想等，就在 DSH 终端运行上面的安装命令，再从托盘退出并重新打开 DSH Desktop：DSH 终端装插件不受这 24 小时限制。装好 0.6.5 或更新的版本后，以后的版本在设置页里发布当天就能更新。
 
 **从 0.6.3 起**，安装完成后会弹出确认。点 **立即重启**，DSH Desktop 会正常退出并自动重新打开。点 **稍后**，标题旁会保留 **重启以完成更新**，可以随时重新打开确认。
 
@@ -425,7 +425,7 @@ You need a Windows computer with DSH Desktop installed. The plugin uses Windows 
 
 DSH checks npm’s `latest` at startup. In **Settings → Computer Use**, the update button is at the top right, to the left of the GitHub link when the project note is folded. Click **Check for updates** to check again immediately. When a release is available, click **Update**. For an npm installation on DSH Desktop with a host-provided package manager, the button downloads that exact version from the official npm registry and updates the active profile. You can update on release day without waiting for the market listing. Progress appears below the title, and **Stop update** is available until file replacement starts. Hosts without direct update support use the market’s update channel and download region, or show manual upgrade instructions.
 
-When upgrading from 0.6.4 or earlier, the installed settings page handles this first update. Its button may still have to wait for the market. After you install a version with direct npm updates and restart DSH, subsequent releases can be installed on the day they are published.
+The settings page of 0.6.4 and earlier waits for the plugin market to list the new version, and the market lists a release only 24 hours after it is published, so on release day **Update** keeps waiting for the market. To skip the wait, run the install command above in the DSH terminal, then quit from the tray and reopen DSH Desktop: plugins installed from the DSH terminal are not held for 24 hours. Once 0.6.5 or later is installed, later releases update from the settings page on the day they are published.
 
 **Starting with 0.6.3**, a confirmation appears when installation finishes. **Restart now** quits DSH Desktop normally and opens it again. Choose **Later** to keep working. **Restart to finish** stays beside the title and lets you reopen the confirmation any time.
 
