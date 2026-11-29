@@ -10,6 +10,7 @@
 - #107：启用本地视觉识别后，缺少控件的窗口会自动补充 OCR 文字和图标。也可用 `snapshot(vision: true)` 查找“撤销”等无文字按钮。21 种标准符号优先匹配 Windows 字形。窗口平移后可继续点击，图标重排后会要求重新观察。设置页新增“检测环境”，列出所选 Python 的版本、还缺的依赖和模型从哪里来，并指出该做哪一步；连不上 Hugging Face 时，可按页面上的命令经镜像把模型准备到本机，加载前逐个核对 SHA-256。
 - #108：在 125%、150% 等缩放下，后台截取不支持高分屏的旧程序窗口（比如 Windows PowerShell 里的 WinForms 窗口）时，画面只占图片左上角约三分之二，其余是空白，按截图算出的点击位置会偏（150% 时窗口右下角偏约 120 像素）。现在先按窗口自己的尺寸截图，再放大到它在屏幕上的实际大小，截图里的像素又和屏幕像素一一对应（imageScale 仍为 1）。
 - 检查更新经国内镜像查到新版本时，安装也从同一个镜像下载；以前安装只走 npm 官方源，官方源连不上时只能去插件市场更新。
+- 测试：新增五态 Chromium 页面内容 benchmark（rich、long、shell、canvas、image），在同一 Electron fixture 上交替测当前实现与 `WCU_BASELINE_ROOT` 基线，记录 `contentState`、hint 和墙钟中位数；墙钟用相对阈值，不写死绝对毫秒。用于补齐 PR #85 当时没有复测的性能证据。/ Test: add a five-state Chromium page-content benchmark (rich, long, shell, canvas, image), alternating the current implementation with a `WCU_BASELINE_ROOT` baseline on the same Electron fixture and recording `contentState`, hints and median wall time. The wall-clock gate uses a relative threshold rather than absolute milliseconds, closing the performance evidence gap left by PR #85.
 
 ## 0.6.4 — 2026-11-25
 
