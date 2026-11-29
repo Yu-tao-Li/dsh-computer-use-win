@@ -40,9 +40,10 @@ const legacyPersistence = Boolean(persistencePlugin.JsonlSessionPersistence);
 const FileSettings = legacyPersistence ? (await load('@deepseek-ai/dsh-settings-file')).default : undefined;
 const commandsInvariant = legacyPersistence ? await load('@deepseek-ai/dsh-commands/invariant') : undefined;
 const eventsOf = session => session.snapshotEvents?.() ?? session.events;
+// Every host this suite runs on (0.1.0-rc.6 and 0.2.x) takes
+// (agent, line, attachments, signal); rc.6 also has the legacy persistence.
 function executeCommand(runtime, agent, line) {
-  const signal = new AbortController().signal;
-  return legacyPersistence ? runtime.execute(agent, line, signal) : runtime.execute(agent, line, [], signal);
+  return runtime.execute(agent, line, [], new AbortController().signal);
 }
 // Command rows are written in DSH's language. This harness has no DSH locale,
 // so the plugin reads the system language: English on CI, Chinese on a Chinese

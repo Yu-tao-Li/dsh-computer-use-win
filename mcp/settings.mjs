@@ -127,7 +127,7 @@ export function browserRoutingInstructions(settings = {}, allowed = enabledTools
     windowDiscovery +
     (!allowed.includes('set_value') ? 'Opening a new browser tab is unavailable because set_value is disabled; explain this limitation instead of calling a disabled tool. '
       : browserSignIn ? 'For a new web task use set_value elementId "new-tab" with the URL; it opens a background tab in the DSH browser, whose profile is kept: sites the user signed in to there are still signed in. When a page asks to sign in, never type passwords or codes yourself: ask the user to sign in once in the DSH browser window (the window with the blue frame), wait until they say they are done, then read the page again. ' +
-        (browserVisible ? '' : 'The DSH browser window is hidden now, so first ask the user to turn on "Show the DSH browser window" under Browser Use in DSH settings. ') +
+        (browserVisible ? '' : 'The DSH browser window is hidden now, so first ask the user to turn on "Show browser window" (显示浏览器窗口) under Web and browser (网页与浏览器) in DSH Settings → Computer Use. ') +
         'Signed in, you act as the user: before sending, posting, buying, deleting or changing account settings, ask the user unless they asked for exactly that step. '
       : 'For a new public web task use set_value elementId "new-tab" with the URL; it opens an isolated DSH browser without the user\'s sign-ins. ') +
     'Send only elementId and value for new-tab, then use opened.id as browserTab. ' +
