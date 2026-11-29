@@ -1,12 +1,12 @@
 {
     "schemaVersion":  1,
-    "version":  "0.6.4",
+    "version":  "0.6.5",
     "runtime":  "netfx-clr4",
     "helpers":  {
                     "native":  {
                                    "file":  "wcu-native-netfx.dll",
-                                   "sourceHash":  "e4adea7e47772275",
-                                   "sha256":  "8614a8d526c4fdb13f866a97c327ca572caa470e37a51ed8973bc66342a01751"
+                                   "sourceHash":  "a63d06acba0a4897",
+                                   "sha256":  "c8fb271d2f6effd006889972794cd900f320aefae8eccfb7d6faa098d302c8ed"
                                },
                     "ocr":  {
                                 "file":  "wcu-ocr-netfx.dll",

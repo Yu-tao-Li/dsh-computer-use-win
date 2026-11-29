@@ -51,7 +51,7 @@ await writeFile(path.join(local, 'Microsoft', 'Edge', 'User Data', 'DevToolsActi
 const clients = [];
 // Browser processes (not their helpers) started on a profile under the test root.
 const browsersOn = dir => Number(execFileSync('powershell.exe', ['-NoProfile', '-Command',
-  `@(Get-CimInstance Win32_Process -Filter "Name='chrome.exe' or Name='msedge.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${dir}') -and -not $_.CommandLine.Contains('--type=') }).Count`], { encoding: 'utf8' }).trim());
+  `@(Get-CimInstance Win32_Process -Filter "Name='chrome.exe' or Name='msedge.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${dir}') -and -not $_.CommandLine.Contains('--type=') }).Count`], { encoding: 'utf8', windowsHide: true }).trim());
 try {
   async function server(env = {}) {
     const client = new McpTestClient(process.execPath, [path.join(import.meta.dirname, '../mcp/server.mjs')], {

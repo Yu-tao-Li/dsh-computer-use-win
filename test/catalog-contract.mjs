@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
-import {TOOL_CATALOG,TOOL_NAMES,LITE_TOOL_NAMES,INPUT_ACTIONS,isQuietCall,toolAnnotations} from '../mcp/catalog.mjs';
+import {TOOL_CATALOG,TOOL_NAMES,LITE_TOOL_NAMES,DESKTOP_ONLY_TOOLS,BROWSER_CAPABLE_TOOLS,INPUT_ACTIONS,isQuietCall,isToolAvailableForComponents,toolAnnotations} from '../mcp/catalog.mjs';
 import {McpTestClient} from './mcp-test-client.mjs';
 assert.equal(TOOL_NAMES.length,26);assert.equal(new Set(TOOL_NAMES).size,26);assert.equal(LITE_TOOL_NAMES.length,12);
+assert.equal(DESKTOP_ONLY_TOOLS.size,3);assert.equal(BROWSER_CAPABLE_TOOLS.size,22);
+assert.equal(isToolAvailableForComponents('launch_app',{computerUseEnabled:false,browserEnabled:true}),false);
+assert.equal(isToolAvailableForComponents('set_value',{computerUseEnabled:false,browserEnabled:true}),true);
+assert.equal(isToolAvailableForComponents('set_value',{computerUseEnabled:false,browserEnabled:false}),false);
+assert.equal(isToolAvailableForComponents('tools',{computerUseEnabled:false,browserEnabled:false}),true);
 assert(LITE_TOOL_NAMES.includes('screenshot'));
 const backend=await readFile(new URL('../scripts/windows-uia.ps1',import.meta.url),'utf8');
 const guard=backend.match(/if \(\$Action -in @\(([^)]+)\) -or \(Get-Prop \$inputObject 'activate' \$false\)\) \{\s+\$inputLease = Enter-DesktopInput/);

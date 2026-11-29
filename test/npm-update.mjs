@@ -1,0 +1,160 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { execFile, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import semver from 'semver';
+import { createNpmUpdateHandler, NPM_UPDATE_ROUTE } from '../mcp/npm-update.mjs';
+
+const name = 'dsh-computer-use-win', old = '1.0.0', target = '1.0.1';
+const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'wcu-npm-update-')));
+const root = path.join(dir, 'node_modules', name);
+const profileManifest = path.join(dir, 'package.json');
+const manifest = { name, version:target, main:'index.js', dsh:{ bundle:{ patch:'./cordis.patch.yml' } } };
+const put = (file, value) => writeFileSync(file, JSON.stringify(value));
+mkdirSync(root, { recursive:true });
+put(profileManifest, { name:'local-update-test', private:true, dependencies:{ [name]:old }, dsh:{ profile:{ bundles:[name] } } });
+put(path.join(root,'package.json'), { ...manifest, version:old });
+writeFileSync(path.join(dir,'pnpm-workspace.yaml'), 'nodeLinker: hoisted\n');
+const profile = { dir, installAnchor:process.env.WCU_TEST_DSH_ANCHOR ?? profileManifest,
+  packageManager:{ command:process.execPath, args:[], env:{} } };
+const pnpm = process.env.WCU_TEST_PNPM_ENTRY;
+if (pnpm) {
+  assert.ok(process.env.WCU_TEST_DSH_ANCHOR, 'Set WCU_TEST_DSH_ANCHOR to the DSH host anchor when testing its pnpm.');
+  profile.packageManager.args = [pnpm, '--config.minimumReleaseAge=0', '--store-dir='+path.join(dir,'store')];
+}
+let address, handler;
+const releases = new Map();
+const server = createServer((req, res) => {
+  if (req.url.startsWith(NPM_UPDATE_ROUTE)) return void handler(req, res);
+  const archive = [...releases.values()].find(release=>req.url===new URL(release.metadata.dist.tarball).pathname);
+  if (archive) return res.end(archive.bytes);
+  const published = releases.get(manifest.version)?.metadata ?? manifest;
+  res.setHeader('content-type','application/json');
+  if (req.url === '/' + name + '/latest') return res.end(JSON.stringify(published));
+  if (req.url === '/' + name) return res.end(JSON.stringify({name, 'dist-tags':{latest:published.version},
+    versions:Object.fromEntries([...releases].map(([version,release])=>[version,release.metadata])),
+    time:Object.fromEntries([...releases].map(([version,release])=>[version,release.at]))}));
+  res.writeHead(404); res.end('{}');
+});
+server.listen(0,'127.0.0.1');
+await once(server,'listening');
+address = 'http://127.0.0.1:'+server.address().port;
+const url=address+NPM_UPDATE_ROUTE;
+const headers={'x-wcu-request':'1'};
+const start=(version=target)=>fetch(url+'?version='+version,{method:'POST',headers});
+async function done(id) {
+  const deadline=Date.now()+90000;
+  while(Date.now()<deadline) {
+    const {operation}=await (await fetch(url+'?operationId='+id,{headers})).json();
+    if(operation.state!=='running')return operation;
+    await new Promise(resolve=>setTimeout(resolve,25));
+  }
+  throw new Error('Update timed out');
+}
+const calls=[];
+const fakeRun=async (_profile,args) => {
+  calls.push(args);
+  if(args[0]==='add'){
+    put(path.join(root,'package.json'),manifest);
+    const current=JSON.parse(readFileSync(profileManifest));current.dependencies[name]=target;put(profileManifest,current);
+  }
+};
+const make=(overrides={})=>createNpmUpdateHandler({ getProfile:()=>profile,root,registry:address,
+  loadHost:async()=>({semver,compatible:()=>true,withFileLock:(_file,fn)=>fn()}),run:fakeRun,...overrides });
+function publishFixture(version) {
+  manifest.version=version;
+  const source=path.join(dir,'build','package');
+  mkdirSync(source,{recursive:true});
+  put(path.join(source,'package.json'),manifest);
+  writeFileSync(path.join(source,'index.js'),'module.exports = 1;');
+  writeFileSync(path.join(source,'cordis.patch.yml'),'[]\n');
+  const file=path.join(dir, version+'.tgz');
+  assert.equal(spawnSync('tar.exe',['-czf',file,'-C',path.dirname(source),'package'],{windowsHide:true}).status,0);
+  const bytes=readFileSync(file);
+  const dist={tarball:address+'/'+name+'/-/'+version+'.tgz',integrity:'sha512-'+createHash('sha512').update(bytes).digest('base64')};
+  releases.set(version,{bytes,metadata:{...manifest,dist},at:new Date().toISOString()});
+}
+try {
+  handler=make();
+  assert.equal((await fetch(url)).status,403);
+  assert.equal((await fetch(url+'?version=0.9.0',{method:'POST',headers})).status,400);
+  const linked=JSON.parse(readFileSync(profileManifest));linked.dependencies[name]='file:../checkout';put(profileManifest,linked);
+  assert.equal((await start()).status,404);
+  linked.dependencies[name]=old;put(profileManifest,linked);
+  handler=make({loadHost:async()=>({semver,compatible:()=>false})});
+  const incompatible=await (await start()).json();
+  assert.equal((await done(incompatible.operation.operationId)).failure.code,'INCOMPATIBLE_HOST');
+  assert.equal(calls.length,0);
+  let began;
+  const downloading=new Promise(resolve=>{began=resolve;});
+  handler=make({run:async (_profile,_args,{signal})=>{began(); await once(signal,'abort');}});
+  const stopped=await (await start()).json();
+  await downloading;
+  assert.equal((await start()).status,409);
+  assert.equal((await fetch(url+'?cancel=1&operationId='+stopped.operation.operationId,{method:'POST',headers})).status,200);
+  assert.equal((await done(stopped.operation.operationId)).state,'cancelled');
+  assert.equal(JSON.parse(readFileSync(path.join(root,'package.json'))).version,old);
+  for (const [overrides, code] of [
+    [{agentsRunning:()=>true}, 'AGENTS_RUNNING'],
+    [{probe:async()=>({ready:false})}, 'UPDATE_LOCKED'],
+  ]) {
+    handler=make({...overrides,run:async (_profile,args)=>assert.equal(args[0],'store')});
+    const attempt=await (await start()).json();
+    assert.equal((await done(attempt.operation.operationId)).failure.code,code);
+  }
+  const marker=path.join(root,'old.txt');
+  const policy=path.join(dir,'pnpm-workspace.yaml');
+  const lock=path.join(dir,'pnpm-lock.yaml');
+  writeFileSync(marker,'original package contents');
+  const files=[marker,path.join(root,'package.json'),profileManifest,policy];
+  const original=files.map(file=>readFileSync(file));
+  handler=make({run:async (_profile,args)=>{
+    if(args[0]!=='add')return;
+    unlinkSync(marker);
+    for(const file of files.slice(1))writeFileSync(file,'partially replaced');
+    writeFileSync(lock,'incomplete transaction');
+    throw new Error('simulated linking failure');
+  }});
+  const broken=await (await start()).json();
+  assert.equal((await done(broken.operation.operationId)).state,'failed');
+  for(const [i,file] of files.entries())assert.deepEqual(readFileSync(file),original[i]);
+  assert.equal(existsSync(lock),false);
+  assert.ok(!readdirSync(dir).some(item=>item.startsWith('.wcu-update-')));
+  if(pnpm){
+    publishFixture(target);
+    handler=make({run:undefined,loadHost:undefined});
+  }else handler=make();
+  const started=await start();
+  assert.equal(started.status,202);
+  const result=await done((await started.json()).operation.operationId);
+  assert.equal(result.state,'succeeded',JSON.stringify(result));
+  assert.equal(result.installedVersion,target);
+  assert.equal(result.outcome.restartRequired,true);
+  const descriptor=(await (await fetch(url,{headers})).json()).package;
+  assert.deepEqual(descriptor,{source:'npm',installedVersion:target,runningVersion:old});
+  const landed=JSON.parse(readFileSync(profileManifest));
+  assert.equal(landed.dependencies[name],target);
+  assert.deepEqual(landed.dsh.profile.bundles,[name]);
+  if(pnpm) {
+    const lock=readFileSync(path.join(dir,'pnpm-lock.yaml'),'utf8');
+    assert.ok(lock.includes(name+'@'+target) && lock.includes('  .:'));
+    const workspace=readFileSync(path.join(dir,'pnpm-workspace.yaml'),'utf8');
+    assert.equal(workspace,original[3].toString(),'DSH supplies the policy for this operation without editing profile policy');
+    publishFixture('1.0.2');
+    const next=await (await start('1.0.2')).json();
+    const second=await done(next.operation.operationId);
+    assert.equal(second.state,'succeeded',JSON.stringify(second));
+    // A subsequent host operation must accept the lockfile even on release day.
+    await promisify(execFile)(profile.packageManager.command,[...profile.packageManager.args,'install','--registry='+address,'--offline','--frozen-lockfile','--ignore-scripts'],{cwd:dir,windowsHide:true,timeout:30000});
+    assert.deepEqual(readFileSync(policy),original[3]);
+  }
+  console.log(JSON.stringify({passed:true, realPnpm:Boolean(pnpm), releases:pnpm?[target,'1.0.2']:[target], frozenLockfile:Boolean(pnpm), rollbackVerified:true, profile:dir}));
+}finally{
+  server.closeAllConnections();
+  await new Promise(resolve=>server.close(resolve));
+}

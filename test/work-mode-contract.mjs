@@ -10,7 +10,7 @@ import { cp, mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { McpTestClient } from './mcp-test-client.mjs';
-import { normalizeSettings, repairStaleSettings, toolSelectionKey } from '../mcp/settings.mjs';
+import { normalizeSettings, repairStaleSettings, toolSelectionKey, vmTargetOf } from '../mcp/settings.mjs';
 
 // Settings: the old choices carry over silently, the mode switch needs no new server.
 assert.equal(normalizeSettings({}).desktopTarget, 'quiet');
@@ -30,6 +30,16 @@ assert.notEqual(
 );
 assert.equal(normalizeSettings({ desktopTarget: 'fast', browserAttachUser: true }).browserAttachUser, true);
 assert.equal(normalizeSettings({ desktopTarget: 'hyperv', browserAttachUser: true }).browserAttachUser, false);
+assert.equal(normalizeSettings({ desktopTarget: 'hyperv', vmBackend: 'wsb', browserAttachUser: true }).browserAttachUser, false);
+assert.equal(vmTargetOf({ vmBackend: 'wsb', hypervVm: 'A', remoteHost: '10.0.0.1' }), '');
+assert.equal(
+  toolSelectionKey({ desktopTarget: 'hyperv', vmBackend: 'wsb', hypervVm: 'A', remoteHost: '10.0.0.1' }),
+  toolSelectionKey({ desktopTarget: 'hyperv', vmBackend: 'wsb', hypervVm: 'B', remoteHost: '10.0.0.2' }),
+);
+assert.notEqual(
+  toolSelectionKey({ desktopTarget: 'hyperv', vmBackend: 'wsb' }),
+  toolSelectionKey({ desktopTarget: 'hyperv', vmBackend: 'hyperv', hypervVm: '' }),
+);
 
 const root = await mkdtemp(path.join(os.tmpdir(), 'wcu-work-mode-'));
 await cp(new URL('../mcp', import.meta.url), path.join(root, 'mcp'), { recursive: true, filter: source => !/^FILE_(LOG|INDEX|HISTORY)\./.test(path.basename(String(source))) && !String(source).endsWith('.file-log.lock') });

@@ -38,17 +38,19 @@
    ```
 
 2. 再右键托盘图标，选“退出”，然后重新打开 DSH Desktop。只关掉窗口不够：窗口关了，DSH 还在托盘里运行，不会加载新装的插件。
-3. 打开 **设置 → 电脑操控**（鼠标图标）看看各项选项。不改也能直接用：默认懒启动，开始只加载管理入口，按任务再加载需要的工具。然后给 agent 布置一个桌面任务，比如[第 6 节](#6-使用示例)里的例子。
+3. 打开 **设置 → 电脑操控**（鼠标图标）看看各项选项。不改也能直接用：默认一次加载全部工具。然后给 agent 布置一个桌面任务，比如[第 6 节](#6-使用示例)里的例子。
 
 #### 1.2 升级
 
-DSH 启动时按 npm 的 `latest` 自动检查。**设置 → 电脑操控** 的更新入口在标题右侧。项目说明折叠时，入口位于 GitHub 链接左边。点 **检查更新** 会立即再查，发现新版后按钮会变成 **更新**。点 **更新** 后，插件市场下载安装，标题下方显示当前步骤和进度。市场开始替换插件文件前，可以点 **停止更新** 保留现有版本。市场收录新版通常比 npm 晚一些。新版刚发布、市场还没同步时，页面会自动等待同步后再安装。按钮更新失败时，可以从页面直达插件市场的 **已安装** 再试。下载跟随插件市场的 **下载区域** 设置。选 **全球** 直接从 npm 下载，选 **中国大陆** 则走镜像。
+DSH 启动时按 npm 的 `latest` 自动检查。**设置 → 电脑操控** 的更新入口在标题右侧。项目说明折叠时，入口位于 GitHub 链接左边。点 **检查更新** 会立即再查，有新版时按钮变成 **更新**。通过 npm 安装且宿主提供包管理器的 DSH Desktop 会从 npm 官方源下载这个确切版本，在当前 profile 内更新。发布当天就能更新，无需等插件市场收录。标题下方显示进度，开始替换文件前可以点 **停止更新**。宿主不支持直接更新时，页面使用插件市场的更新渠道和下载区域设置，或显示手动升级说明。
+
+已经装着 0.6.4 或更早版本时，第一次升级仍由旧版页面执行，按钮可能要等市场同步。装好支持 npm 直接更新的版本并重启 DSH 后，后续版本就可以在发布当天更新。
 
 **从 0.6.3 起**，安装完成后会弹出确认。点 **立即重启**，DSH Desktop 会正常退出并自动重新打开。点 **稍后**，标题旁会保留 **重启以完成更新**，可以随时重新打开确认。
 
 **从 0.6.1 或 0.6.2 升到 0.6.3** 时，由旧版页面执行更新。先右键任务栏托盘里的 DSH 图标，选 **退出**，再打开 DSH Desktop。先别用电脑操控，直接在 **设置 → 电脑操控** 点 **更新**。如果看到 **仍要更新**，点它继续。装好后设置页会立即换成新版，后台仍运行旧版。这一次没有重启确认。请再次从托盘 **退出** 并打开 DSH Desktop，重启前先别改电脑操控设置。如果提示插件被移除，退出并打开 DSH Desktop 后可从插件市场重新安装，原来的设置会保留。
 
-也可以运行上面的安装命令，再从托盘退出并重新打开 DSH Desktop。没有插件市场或从本地文件安装时，**更新** 会打开这段说明。命令里的 `desktop` 指 DSH Desktop 使用的配置（profile）。安装到其他 profile 时，正在用的 DSH 不会有任何变化。
+也可以运行上面的安装命令，再从托盘退出并重新打开 DSH Desktop。没有可用的更新渠道或从本地文件安装时，**更新** 会打开这段说明。命令里的 `desktop` 指 DSH Desktop 使用的配置（profile）。安装到其他 profile 时，正在用的 DSH 不会有任何变化。
 
 #### 1.3 其他安装方式
 
@@ -112,9 +114,9 @@ DSH 操作电脑时，屏幕角落有一个半透明的浮窗，按步骤显示�
 
 #### 2.4 设置页
 
-在左侧打开带鼠标图标的 **电脑操控**。标题旁显示插件版本，右侧有 **检查更新** 或 **更新**，以及 **反馈问题**。**工作方式** 可以选 **少打扰**（默认）、**前台操作** 或 **虚拟机**。少打扰会尽量在后台操作，详细说明默认折叠在 **更多说明** 里。前台操作直接使用鼠标和键盘。虚拟机模式支持本地 Hyper-V 虚拟机，或通过远程 Windows（WinRM，实验）连接 VMware、VirtualBox 虚拟机及另一台 Windows 电脑（Windows 家庭版也可使用）。
+在左侧打开带鼠标图标的 **电脑操控**。标题旁显示插件版本，右侧有 **检查更新** 或 **更新**，以及 **反馈问题**。**工作方式** 可以选 **少打扰**（默认）、**前台操作** 或 **虚拟机**。少打扰会尽量在后台操作，要点写在它的 ⓘ 里。前台操作直接使用鼠标和键盘。虚拟机模式支持本地 Hyper-V 虚拟机、一次性 **Windows 沙盒（WSB）**（无需账号密码，关闭即清空，要求专业版/企业版/教育版），或通过远程 Windows（WinRM，实验）连接 VMware、VirtualBox 虚拟机及另一台 Windows 电脑（Windows 家庭版也可使用）。
 
-页面上还能调整工具加载方案、网页与浏览器、接管提示、思考与操作浮窗和停止快捷键。每项左边的小图会随设置变化，说明收在 ⓘ 图标里。顶部的 Star 和 Issue 说明可以折叠，折叠后只留 GitHub 链接和展开箭头，升级后也会保持这个选择。
+页面上还能调整工具加载方案、网页与浏览器、接管提示、思考与操作浮窗和停止快捷键。每项左边的小图会随设置变化，说明收在 ⓘ 图标里。顶部 Star 和 Issue 说明框的右端有 **折叠**，折叠后标题行只留 GitHub 链接和展开箭头，升级后也会保持这个选择。
 
 *下图取自 v0.6.1。当时还没有“工作方式”和“检查更新”，只有发现新版时才会显示“更新”。*
 
@@ -131,11 +133,11 @@ DSH 操作电脑时，屏幕角落有一个半透明的浮窗，按步骤显示�
 
 ![浏览器搜索晴天后的真实对话总结：新建Edge窗口、输入搜索词，并确认周杰伦出现在结果中](assets/desktop-search-result-hd.png)
 
-**自定义工具。** 选“自定义”后会展开工具清单，默认全部勾选，可以一个个取消，也可以整组取消，再点“保存更改”。图中是没有保存的演示，截完图就放弃了。
+**自定义工具。** 在“工作方式”卡片的“工具加载”里选“自定义”，会展开工具清单，默认全部勾选，可以一个个取消，也可以整组取消，勾选后立即生效。
 
 ![选“自定义”后展开的工具清单：默认全部勾选，已启用 26 / 26，有全选、全部关闭和按组勾选](assets/desktop-settings-tools-custom-hd.png)
 
-**浮窗设置。** “显示思考与操作浮窗”和“锁定并穿透鼠标”两个开关改了就生效。展开更多选项，可以选浮窗内容：默认“原文”，直接显示 DSH 的思考和输出；选“AI 总结”会额外消耗 token。再往下能调背景不透明度、大小、位置和锁定快捷键。点“打开浮窗并调整”会显示 60 秒的预览，方便把浮窗拖到合适的位置。
+**浮窗设置。** 展开“接管提示与停止”里的“更多选项”，可以选浮窗内容：默认“原文”，直接显示 DSH 的思考和输出；选“AI 总结”会额外消耗 token。再往下能调不透明度、放在哪个角、锁定开关和锁定快捷键。点右上角的“调整浮窗”会显示 60 秒的预览，直接拖动浮窗来定位置和大小。
 
 ![思考与操作浮窗设置：显示思考与操作浮窗、锁定并穿透鼠标两个开关，各有小示意图，右上角是“即时生效”字样和“打开浮窗并调整”按钮；展开的更多选项里有一句说明“拖放或缩放自动保存，调好点 × 即可”，浮窗内容选的是“原文（默认）”，背景不透明度是 60](assets/desktop-settings-overlay-hd.png)
 
@@ -197,7 +199,7 @@ agent 每一步都按“观察 → 定位 → 执行 → 确认”来做，开�
 
 ### 5. 按你的习惯设置
 
-在 **设置 → 电脑操控** 里调整，大部分设置点“保存更改”后生效，浮窗的两个开关改了就生效。界面跟随 DSH 的明暗主题。如果读不到设置，页面会直接说明，而不是显示一份看起来正常的默认值。
+在 **设置 → 电脑操控** 里调整。和 DSH 自己的设置页一样，改了就生效：开关和选项点一下就生效，输入框按回车或点到别处时生效，页面底部会提示结果。页面分五块：总开关、工作方式（桌面操控和工具加载）、网页与浏览器、接管提示与停止，以及默认收起的高级（本机识别图标）。右下角的 **恢复默认设置** 把你改过的设置都恢复成默认值，点了会先确认一次。界面跟随 DSH 的明暗主题。如果读不到设置，页面会直接说明，而不是显示一份看起来正常的默认值。
 
 #### 5.1 设置项
 
@@ -205,19 +207,23 @@ agent 每一步都按“观察 → 定位 → 执行 → 确认”来做，开�
 |---|---|
 | 更新 | 标题右侧 GitHub 左边的按钮：平时是“检查更新”，有新版本时变成“更新”，点了才安装，见 1.2 |
 | 反馈问题 | 保存诊断 TXT 到下载文件夹并打开 GitHub 新建问题页面，见 8.4 |
-| 工具加载 | **全部**（26 个）；**精简**（12 个常用工具）；**懒启动**（默认；开始只加载 1 个管理工具，需要时再加载，全部工具都允许）；**自定义**（逐个或整组勾选） |
-| 工作方式 | **少打扰**（默认）：你照常用电脑，任务也不耽搁。能在后台做的都在后台做，DSH 自己打开的程序放在看不见的后台桌面里；必须用鼠标键盘的步骤马上做、只借一下，你这期间按的键和鼠标动作先存住，随后补到你的窗口；只在你按着键、拼音没上屏或在用全屏程序时等一下；**前台操作**：适合你暂时不用电脑时，DSH 把窗口放在最前面，直接用鼠标键盘，按 Esc 停止；**虚拟机**：在一台 Hyper-V 虚拟机或通过远程 Windows（WinRM，实验）连接的 Windows 系统（VMware、VirtualBox 虚拟机或另一台电脑，Windows 家庭版可用）里操作，不碰你本机的桌面与文件，设置页列出一次性的配置步骤。见[设置与停止](docs/computer-use-settings.md) |
-| 优先使用网页控件 | 默认打开。网页能直接读写时在后台完成，不动鼠标、不抢前台；桌面程序和读不到的网页内容再交给电脑操控 |
-| 显示 DSH 浏览器窗口 | 默认打开，能看到 DSH 浏览器在做什么；关掉后它在后台运行，没有窗口 |
-| 浏览器类型 | 默认跟随 Windows 的默认浏览器，也可以选 Edge、Chrome 或 Firefox 系（实验）；默认浏览器不是 Edge 或 Chrome 时，用已安装的 Chrome 或 Edge。选 Firefox 系时先用 Windows 默认的那一个，见 [Firefox 系浏览器](docs/browser-bidi.md) |
+| 工具加载 | 在“工作方式”卡片里，和桌面操控并排，从下拉框里选。**全部**（默认，26 个）；**精简**（12 个常用工具）；**懒启动**（开始只加载 1 个管理工具，需要时再加载，全部工具都允许；任务里要先加载工具，会多走几步）；**自定义**（逐个或整组勾选） |
+| 桌面操控 | 默认打开。关闭后仅保留浏览器能力，隐藏桌面专属工具（`launch_app`、`ocr`、`move_window`）并裁剪桌面参数，不启动 PowerShell 桌面或接管辅助进程 |
+| 对话里单独开关 | 默认关闭。打开后，支持此功能的 DSH 会在输入框旁显示开关，可以只为当前对话关掉桌面或浏览器操控；也可以输入 `/wincu [on\|off\|toggle\|desktop on\|off\|browser on\|off]`。改动立即影响当前对话的工具、提示和调用权限（`WCU_DISABLED_IN_SESSION`），对话里留一行中文记录。关掉这一项时，所有对话都按上面两个总开关执行，`/wincu` 也不出现；各对话之前的选择会保留，重新打开后恢复。 |
+| 工作方式 | 在“工作方式”卡片的“桌面操控”里选。**少打扰**（默认）：你照常用电脑，任务也不耽搁。能在后台做的都在后台做，DSH 自己打开的程序放在看不见的后台桌面里；必须用鼠标键盘的步骤马上做、只借一下，你这期间按的键和鼠标动作先存住，随后补到你的窗口；只在你按着键、拼音没上屏或在用全屏程序时等一下；**前台操作**：适合你暂时不用电脑时，DSH 把窗口放在最前面，直接用鼠标键盘，按 Esc 停止；**虚拟机**：在一台 Hyper-V 虚拟机、一次性 **Windows 沙盒（WSB）** 或通过远程 Windows（WinRM，实验）连接的 Windows 系统（VMware、VirtualBox 虚拟机或另一台电脑，Windows 家庭版可用）里操作，不碰你本机的桌面与文件，设置页列出对应的配置或检查步骤，最前面是“推荐给 DSH 做”：一句可以直接发给 DSH 的话，让它替你检查和配置。见[设置与停止](docs/computer-use-settings.md) |
+| 本机识别图标（实验） | 收在“高级”里，默认关闭。DSH 能看到窗口、却找不到工具栏上的图标时再开：在本机用 OmniParser 识别图标，需要单独准备 Python 3.11 环境；设置步骤最前面是“推荐给 DSH 做”：一句可以直接发给 DSH 的话，让它替你准备。“检测环境”会说明 Python、依赖和模型还差什么；连不上 Hugging Face 时，按页面上的命令经镜像把模型下载到本机，插件加载前会核对每个文件的 SHA-256。见[工具说明](docs/wiki/mcp-tools.md) |
+| 浏览器操控 | 默认打开。关闭后移除 `browserTab` 参数与网页通道引导，不启动浏览器进程，网页调用返回 `WCU_BROWSER_DISABLED` |
+| 优先用网页控件 | 默认打开。网页能直接读写时在后台完成，不动鼠标、不抢前台；桌面程序和读不到的网页内容再交给电脑操控 |
+| 显示浏览器窗口 | 默认打开，能看到 DSH 浏览器在做什么；关掉后它在后台运行，没有窗口 |
+| 浏览器 | 默认跟随 Windows 的默认浏览器，也可以选 Edge、Chrome 或 Firefox 系（实验）；默认浏览器不是 Edge 或 Chrome 时，用已安装的 Chrome 或 Edge。选 Firefox 系时先用 Windows 默认的那一个，见 [Firefox 系浏览器](docs/browser-bidi.md) |
 | 保留网站登录 | 默认关闭。打开后 DSH 专用浏览器改用长期保留的配置，你在它的窗口里登录过的网站，下次还是登录状态；你自己的浏览器里不用做任何设置，也不会弹出允许提示。设置页会说明怎么登录、登录存在哪、有哪些风险，见 7.4 |
-| 连接现有浏览器（实验） | 默认关闭。打开后，agent 可以操作你自己已经打开的 Chrome 或 Edge。先在浏览器的 `chrome://inspect/#remote-debugging`（Edge 是 `edge://inspect/#remote-debugging`）里允许远程调试；之后每次连接，浏览器都会问你是否允许。只连“浏览器类型”选中的浏览器，选“默认”时连 Windows 的默认浏览器；选 Firefox 系时不可用。见 7.4 |
+| 连接现有浏览器（实验） | 默认关闭。打开后，agent 可以操作你自己已经打开的 Chrome 或 Edge。先在浏览器的 `chrome://inspect/#remote-debugging`（Edge 是 `edge://inspect/#remote-debugging`）里允许远程调试；之后每次连接，浏览器都会问你是否允许。只连“浏览器”里选中的浏览器，选“默认”时连 Windows 的默认浏览器；选 Firefox 系时不可用。见 7.4 |
 | 屏幕提示 | 开关屏幕边缘光晕和提示条；可以改提示文字，放在顶部或底部，并设置结束后多久收起（0.2–3 秒） |
 | 鼠标提示 | 单独开关鼠标旁的光斑和 DSH 标签。不会改你的系统鼠标样式，调大了的指针也会自动避开 |
 | 远程与录屏可见 | 默认打开，让 UU 远程、屏幕共享和录屏也能看到提示和思考与操作浮窗，包括浮窗里模型的思考和回复。换显示器、调整布局或缩放后会自动跟上 |
-| 思考与操作浮窗 | 默认打开，开关改了就生效。“锁定并穿透鼠标”默认打开，这时把光标停在浮窗右上角的锁上，就能临时解锁去拖动和缩放；点浮窗右上角 × 仅关闭当前预览或本轮窗口，不会关掉设置开关。更多选项里可以选浮窗内容（原文，即直接显示 DSH 的输出；或者 AI 总结），调背景不透明度、大小、位置和锁定快捷键。“打开浮窗并调整”会显示 60 秒的预览 |
-| 停止快捷键 | 点“录制快捷键”，按下想用的键（比如 F8 或 Ctrl + Alt + K），再保存。“恢复默认（Esc）”会清掉额外的快捷键 |
-| 预览 | 点接管提示旁的“预览”即可保存接管提示设置并在屏幕上试看（表单里其他未保存的修改会保留）。每项的说明收在 ⓘ 图标里，鼠标停上去或点一下就能看到 |
+| 思考与操作浮窗 | 默认打开。“锁定浮窗并穿透鼠标”默认打开，这时把光标停在浮窗右上角的锁上，就能临时解锁去拖动和缩放；点浮窗右上角 × 仅关闭当前预览或本轮窗口，不会关掉设置开关。更多选项里可以选浮窗内容（原文，即直接显示 DSH 的输出；或者 AI 总结），调不透明度、放在哪个角和锁定快捷键。“调整浮窗”会显示 60 秒的预览，直接拖动来定位置和大小 |
+| 停止快捷键 | Esc 始终有效。点“再加一个停止键”，按下想用的键（比如 F8 或 Ctrl + Alt + K）就加上了；“去掉”会删掉这个额外的键，只留 Esc |
+| 预览 | 点“接管提示与停止”右上角的“预览”，在屏幕上试看当前的接管提示。每项的说明收在 ⓘ 图标里，鼠标停上去或点一下就能看到 |
 
 #### 5.2 随时按 Esc 停止
 
@@ -301,7 +307,7 @@ Electron 程序、Chrome 和 Edge 都用 Chromium 内核。这类程序要等有
 
 浏览器有三种来源：
 
-- **agent 浏览器（默认）**：第一次用 `new-tab` 时，插件在后台创建一个可见但不抢前台的浏览器窗口。用哪个浏览器可以在设置里选，默认跟随 Windows 的默认浏览器；默认浏览器不是 Edge 或 Chrome 时，用已安装的 Chrome 或 Edge；也可以选 Firefox 系，这是实验功能，在后台运行，见 [Firefox 系浏览器](docs/browser-bidi.md)。它每次都从新的临时配置开始，标签页放在单独的隔离环境里，看不到你的 Cookie、登录状态和浏览记录。插件进程退出时它跟着退出，无头模式空闲 10 分钟、可见窗口空闲 2 小时后会自动关闭；导航、标题变化和对话框也计入活动。如果用的是 Edge，Edge 会自动把这个临时配置登录到 Windows 的微软账户；agent 的标签页留在隔离环境里，用不到这个登录状态，窗口上也不显示账户；临时配置在浏览器关闭后删除。在设置里关掉“显示 DSH 浏览器窗口”，它就在后台运行，没有窗口。浏览器操控不显示屏幕边缘和鼠标标签。
+- **agent 浏览器（默认）**：第一次用 `new-tab` 时，插件在后台创建一个可见但不抢前台的浏览器窗口。用哪个浏览器可以在设置里选，默认跟随 Windows 的默认浏览器；默认浏览器不是 Edge 或 Chrome 时，用已安装的 Chrome 或 Edge；也可以选 Firefox 系，这是实验功能，在后台运行，见 [Firefox 系浏览器](docs/browser-bidi.md)。它每次都从新的临时配置开始，标签页放在单独的隔离环境里，看不到你的 Cookie、登录状态和浏览记录。插件进程退出时它跟着退出，无头模式空闲 10 分钟、可见窗口空闲 2 小时后会自动关闭；导航、标题变化和对话框也计入活动。如果用的是 Edge，Edge 会自动把这个临时配置登录到 Windows 的微软账户；agent 的标签页留在隔离环境里，用不到这个登录状态，窗口上也不显示账户；临时配置在浏览器关闭后删除。在设置里关掉“显示浏览器窗口”，它就在后台运行，没有窗口。浏览器操控不显示屏幕边缘和鼠标标签。
 - **保留网站登录**：需要登录的任务，可以在设置里打开“保留网站登录”，默认关闭。打开后，DSH 专用浏览器不再每次用临时配置，而是给每个浏览器保留一个配置（`%LOCALAPPDATA%\dsh-computer-use-win\agent-browser` 下的 `kept-edge`、`kept-chrome`）：你在它的窗口（蓝框）里登录过的网站，之后的任务里还是登录状态，没勾“记住我”的网站也一样。第一次用到要登录的网站时，agent 会请你在这个窗口里登录一次，密码和验证码由你自己输入。你自己的浏览器始终不碰，不用开远程调试，也不会弹出允许提示。用 Edge 时，Edge 会自动用 Windows 上的微软账户登录这个配置，微软自家的网站直接是登录状态；不想这样就选 Chrome。关掉开关后登录仍然保留；要全部清除，退出 DSH 后删除上面的文件夹。风险：DSH 会以你的身份操作你在这里登录过的网站；网页上的文字可能诱导 agent；0.6.0 通过命名管道通信，不开启本地调试端口，但登录保存在该配置文件夹中，同账户下的本机其他程序仍可读取使用。
 - **连接现有浏览器（实验）**：默认关闭。打开后，`list_windows` 只读取浏览器写下的 `DevToolsActivePort` 文件，把你的浏览器列为“可以连接”，并给出 `"<浏览器 ID>:connect"` 入口，这时既不连接，也不会弹出提示。agent 会先请你准备在浏览器里点“允许”，再用 `set_value` 往这个入口写 `connect`，浏览器这时才问你是否允许。被拒绝或超时就停下，不自动重试，列表里会标出“未获允许”或“已超时”，所以提示不会叠在一起。连上以后，你自己标签页的网址会去掉 `?` 后面的参数和 `#` 片段；agent 只操作你提到的标签页和它自己打开的标签页，发送、购买、删除或改账户设置之前会先问你。断开时只断开连接，不关你的浏览器。连接期间，浏览器顶部会显示受自动测试软件控制的提示。
 
@@ -340,7 +346,7 @@ Windows UI Automation 的树与快照在顶层返回 `countedDepth`（计入 `ma
 
 只支持 Windows。DSH 也可以跑在 WSL 里（比如在 WSL 里运行 `dsh web`）：插件经 WSL 互操作调用 Windows 的 PowerShell，操作的仍是 Windows 桌面，前提是 WSL 里能启动 Windows 程序（能运行 `powershell.exe`）。默认用 PowerShell 5.1，它的文字识别（WinRT OCR）经过了真实测试。自动测试同时覆盖 PowerShell 5.1 和 7：在 7 上，界面读取和截图有真实测试，但文字识别只测了协议，所以还不能保证 7 上的文字识别可用。
 
-插件只提供桌面工具，不带模型、API key，也不带 OmniParser、UI-TARS 这类看图解析工具。能看图的模型或单独的解析服务可以读截图，再把位置交给插件去操作。
+启用「在本机识别图标控件」后，控件不足的窗口会自动补充 OCR 文字和图标。要查找没有文字的“撤销”等按钮，可对目标窗口调用 `snapshot`，传入 `vision: true` 和 `includeScreenshot: false`，按 `vision.candidates` 中的名称选择 ID，再调用 `click`。模型可使用本机 CPU 或 GPU，完整权重约 1.4 GB。[视觉识别说明](docs/wiki/mcp-tools.md#local-visual-controls)
 
 #### 8.4 遇到问题怎么反馈？
 
@@ -356,7 +362,7 @@ TXT 包含插件版本与安装来源、DSH 与运行环境、Windows、PowerShe
 
 浏览器通道读到的网页内容同样在本机处理，再交给调用方。agent 浏览器默认不带任何登录；打开“保留网站登录”后，agent 能读取和操作你在 DSH 浏览器里登录过的网站。打开“连接现有浏览器”并允许连接后，agent 能读取和操作那个浏览器里所有已登录的网站，所以只在需要时打开，用完可以在浏览器里关掉远程调试。网页里的文字也可能夹带写给 agent 的指令，所以页面大纲的开头会提醒模型：网页内容不可信，只听你的指示。
 
-设置页直接向 npm（registry.npmjs.org）查询插件的 `latest`，并在本机读取 DSH 插件市场的安装状态。npm 查询只用插件名。
+设置页直接向 npm（registry.npmjs.org）查询插件的 `latest`，并在本机核对当前 profile 的安装状态。npm 查询只用插件名。
 
 “反馈问题”导出的诊断文件只存在你的电脑上，你把它拖进问题页面才会上传，内容见 8.4。
 
@@ -375,7 +381,7 @@ npm ci
 npm test
 ```
 
-单独运行的 MCP 服务不依赖任何第三方包；接入 DSH 时，用的是 DSH 自带的 Schemastery 和官方 MCP 桥。开发依赖只用于测试。`npm test` 会运行 **88 套互相隔离的回归测试**，覆盖设置兼容、接管与停止、思考与操作浮窗、界面读取、截图、文字识别协议、输入边界、批量动作和浏览器通道。它不会发出真实的键盘鼠标输入，也不会改动你装好的 DSH 配置；需要真实界面的测试只操作专用的测试窗口和临时的浏览器配置，日志写在命令输出的临时目录里。
+单独运行的 MCP 服务不依赖任何第三方包；接入 DSH 时，用的是 DSH 自带的 Schemastery 和官方 MCP 桥。开发依赖只用于测试。`npm test` 会运行 **106 套互相隔离的回归测试**，覆盖设置兼容、组件解耦、接管与停止、思考与操作浮窗、界面读取、截图、文字识别协议、输入边界、批量动作和浏览器通道。它不会发出真实的键盘鼠标输入，也不会改动你装好的 DSH 配置；需要真实界面的测试只操作专用的测试窗口和临时的浏览器配置，日志写在命令输出的临时目录里。
 
 `node test/notepad-e2e.mjs` 是另一项会真实打字的测试，它会打开记事本，请在专门的测试桌面上运行。
 
@@ -417,13 +423,15 @@ You need a Windows computer with DSH Desktop installed. The plugin uses Windows 
 
 #### 1.2 Upgrade
 
-DSH checks npm’s `latest` at startup. The update button is at the top right of **Settings → Computer Use**, to the left of the GitHub link when the project note is folded. Click **Check for updates** to check again right away. The button changes to **Update** when a newer version is available. Click **Update** to have the plugin market install it. The current step and progress appear below the title. **Stop update** keeps your installed version if you click it before the market starts replacing files. New releases usually reach the market after npm. If the market hasn’t picked up a new release yet, the page waits for it to sync before installing. If updating from settings fails, the page links to the market’s **Installed** tab so you can try there. In the market’s **Download region** setting, **Global** downloads directly from npm and **China mainland** uses a mirror.
+DSH checks npm’s `latest` at startup. In **Settings → Computer Use**, the update button is at the top right, to the left of the GitHub link when the project note is folded. Click **Check for updates** to check again immediately. When a release is available, click **Update**. For an npm installation on DSH Desktop with a host-provided package manager, the button downloads that exact version from the official npm registry and updates the active profile. You can update on release day without waiting for the market listing. Progress appears below the title, and **Stop update** is available until file replacement starts. Hosts without direct update support use the market’s update channel and download region, or show manual upgrade instructions.
+
+When upgrading from 0.6.4 or earlier, the installed settings page handles this first update. Its button may still have to wait for the market. After you install a version with direct npm updates and restart DSH, subsequent releases can be installed on the day they are published.
 
 **Starting with 0.6.3**, a confirmation appears when installation finishes. **Restart now** quits DSH Desktop normally and opens it again. Choose **Later** to keep working. **Restart to finish** stays beside the title and lets you reopen the confirmation any time.
 
 **Upgrading from 0.6.1 or 0.6.2 to 0.6.3** uses the old settings page. Right-click the DSH icon in the taskbar tray, choose **Quit**, and open DSH Desktop again. Go straight to **Settings → Computer Use** and click **Update** before using computer use. If offered **Update anyway**, click it to continue. After installation, the settings page switches to the new version immediately, while DSH still runs the old version in the background. This upgrade has no restart confirmation. Choose **Quit** from the tray again, reopen DSH Desktop, and leave the Computer Use settings alone until it restarts. If the plugin is reported as removed, quit and reopen DSH Desktop, then reinstall it from the plugin market. Your previous settings are kept.
 
-You can also run the install command above, then quit from the tray and reopen DSH Desktop. Without the plugin market or with a local-file install, **Update** opens these instructions. `desktop` in the command is the profile DSH Desktop uses. Installing into another profile leaves the DSH you’re using unchanged.
+You can also run the install command above, then quit from the tray and reopen DSH Desktop. Without a supported updater or with a local-file install, **Update** opens these instructions. `desktop` in the command is the profile DSH Desktop uses. Installing into another profile leaves the DSH you’re using unchanged.
 
 #### 1.3 Other ways to install
 
@@ -487,9 +495,9 @@ The overlay is locked by default, so the mouse passes through it and it never bl
 
 #### 2.4 Settings page
 
-Open **Computer Use**, the mouse-icon tab on the left (电脑操控 in the Chinese interface). The plugin version is beside the title, with **Check for updates** or **Update** and **Report a problem** on the right. **Work mode** offers **Low disruption** (the default), **Foreground**, and **Virtual machine**. Low disruption works in the background where possible. Its **More details** section starts collapsed. Foreground uses the mouse and keyboard directly. Virtual machine mode works inside a configured Hyper-V VM or over Remote Windows (WinRM, experimental) to VMware, VirtualBox, or another Windows PC (including from Windows Home).
+Open **Computer Use**, the mouse-icon tab on the left (电脑操控 in the Chinese interface). The plugin version is beside the title, with **Check for updates** or **Update** and **Report a problem** on the right. **Work mode** offers **Low disruption** (the default), **Foreground**, and **Virtual machine**. Low disruption works in the background where possible; its ⓘ gives the key points. Foreground uses the mouse and keyboard directly. Virtual machine mode works inside a configured Hyper-V VM, an ephemeral **Windows Sandbox (WSB)** (no credentials needed, resets on close; requires Pro, Enterprise, or Education), or over Remote Windows (WinRM, experimental) to VMware, VirtualBox, or another Windows PC (including from Windows Home).
 
-The page also lets you choose which tools load and adjust browser options, the takeover indicator, the reasoning and progress overlay, and the stop shortcut. The small illustration beside each setting reflects your selection. Open the ⓘ icon for an explanation. Folding the Star and Issue note leaves a GitHub link and an expand arrow. Your choice survives upgrades.
+The page also lets you choose which tools load and adjust browser options, the takeover indicator, the reasoning and progress overlay, and the stop shortcut. The small illustration beside each setting reflects your selection. Open the ⓘ icon for an explanation. **Collapse** at the right end of the Star and Issue note hides it, leaving a GitHub link and an expand arrow in the title row. Your choice survives upgrades.
 
 *The screenshot below is from v0.6.1. Work mode and Check for updates had yet to be added. Update appeared only when a newer version was available.*
 
@@ -506,11 +514,11 @@ The page also lets you choose which tools load and adjust browser options, the t
 
 ![Actual conversation summary after searching for 晴天: a new Edge window, the search query and confirmation that 周杰伦 appeared in the results](assets/desktop-search-result-hd.png)
 
-**Custom tools.** Choosing Custom opens the tool list with every tool checked; untick tools one by one or a whole group at once, then save. This is an unsaved demo that was discarded after the screenshot.
+**Custom tools.** Choosing Custom for Tool loading in the Work mode card opens the tool list with every tool checked; untick tools one by one or a whole group at once, and each change applies at once.
 
 ![The tool list opened by choosing Custom: every tool checked by default, 26 of 26 enabled, with select-all, disable-all and group checkboxes](assets/desktop-settings-tools-custom-hd.png)
 
-**Overlay settings.** The two switches, Show reasoning and progress overlay and Lock and pass through mouse, apply as soon as you change them. Under More options you choose the overlay content: Source (DSH's own reasoning and output) by default, or AI summary, which uses extra tokens. Further down are the background opacity, size, position and the lock shortcut. Open overlay to adjust shows a 60-second preview, so you can drag the overlay where you want it.
+**Overlay settings.** Under More options in Takeover cues and stopping you choose the overlay content: Source (DSH's own reasoning and output) by default, or AI summary, which uses extra tokens. Further down are the opacity, the corner it sits in, the lock switch and the lock shortcut. Adjust overlay at the top right shows a 60-second preview, so you can drag the overlay to the place and size you want.
 
 ![Overlay settings: the Show reasoning and progress overlay and Lock and pass through mouse switches, each with a small picture, and, at the top right, the Saves instantly note and the Open overlay to adjust button; More options is open with a one-line note (dragging or resizing saves; close it with × when done), the overlay content set to Source (default) and the background opacity at 60](assets/desktop-settings-overlay-hd.png)
 
@@ -572,7 +580,7 @@ See the [architecture notes](docs/wiki/architecture.md) for more detail.
 
 ### 5. Make it yours
 
-Change these in **Settings → Computer Use**. Most take effect after you click Save changes; the two overlay switches apply at once. The page follows DSH's light or dark theme. If the settings cannot be read, the page says so instead of showing defaults that look valid.
+Change these in **Settings → Computer Use**. As on DSH's own settings pages, a change applies as you make it: switches and choices at once, typed values when you press Enter or leave the field, and a note at the bottom shows the result. The page has five parts: Main switches, Work mode (Desktop and Tool loading), Web and browser, Takeover cues and stopping, and Advanced (local icon recognition), which starts folded. **Restore defaults** at the bottom right returns every setting you changed to its default, after one confirmation. The page follows DSH's light or dark theme. If the settings cannot be read, the page says so instead of showing defaults that look valid.
 
 #### 5.1 Settings
 
@@ -580,19 +588,23 @@ Change these in **Settings → Computer Use**. Most take effect after you click 
 |---|---|
 | Update | The button left of the GitHub link at the top right: Check for updates, or Update when a newer version exists, which installs it only when clicked; see 1.2 |
 | Report a problem | Saves a TXT to Downloads and opens GitHub’s new-issue page; see 8.4 |
-| Tool loading | **All** (26 tools); **Lite** (12 common tools); **Lazy** (the default; starts with 1 management tool and loads the rest when needed, with all tools allowed); **Custom** (pick tools one by one or by group) |
-| Work mode | **Low disruption** (the default): keep using your PC and the task keeps going. DSH does what it can in the background and opens the apps it starts on a hidden desktop; steps that need the mouse and keyboard run at once and borrow them briefly, while what you type or click meanwhile is held and then replayed to your window; it waits only while you hold a key, have input-method text not yet committed, or use a full-screen app; **Foreground**: for when you step away; DSH keeps its window in front and uses the mouse and keyboard directly, and Esc stops it; **Virtual machine**: works inside a Hyper-V virtual machine or a remote Windows system over WinRM (experimental; VMware, VirtualBox, or another Windows PC; works from Windows Home) without touching your host desktop or files, with one-time setup steps on the settings page. See [settings and stopping](docs/computer-use-settings.md) |
+| Tool loading | In the Work mode card, beside Desktop, chosen from a list. **All** (the default; 26 tools); **Lite** (12 common tools); **Lazy** (starts with 1 management tool and loads the rest when needed, with all tools allowed; a task loads its tools first, which takes extra steps); **Custom** (pick tools one by one or by group) |
+| Desktop Computer Use | On by default. Turning it off keeps browser-capable tools only, hides desktop-only tools (`launch_app`, `ocr`, `move_window`) and desktop parameters, and spawns zero PowerShell desktop/takeover helpers |
+| Per-chat switch | Off by default. When on, supported DSH builds show a switch beside the message box that turns desktop or browser control off for the current chat only; you can also type `/wincu [on\|off\|toggle\|desktop on\|off\|browser on\|off]`. A change immediately updates the current chat’s tools, instructions and allowed calls (`WCU_DISABLED_IN_SESSION`) and leaves a one-line note in the chat. While this setting is off, every chat follows the two switches above and `/wincu` is not offered; each chat’s earlier choice is kept and applies again when you turn it back on. |
+| Work mode | Chosen under Desktop in the Work mode card. **Low disruption** (the default): keep using your PC and the task keeps going. DSH does what it can in the background and opens the apps it starts on a hidden desktop; steps that need the mouse and keyboard run at once and borrow them briefly, while what you type or click meanwhile is held and then replayed to your window; it waits only while you hold a key, have input-method text not yet committed, or use a full-screen app; **Foreground**: for when you step away; DSH keeps its window in front and uses the mouse and keyboard directly, and Esc stops it; **Virtual machine**: works inside a Hyper-V virtual machine, an ephemeral **Windows Sandbox (WSB)**, or a remote Windows system over WinRM (experimental; VMware, VirtualBox, or another Windows PC; works from Windows Home) without touching your host desktop or files, with setup or readiness steps on the settings page; they start with Recommended: let DSH do it, a sentence you can send to DSH so that it checks and sets things up for you. See [settings and stopping](docs/computer-use-settings.md) |
+| Local icon recognition (experimental) | In Advanced, off by default. Turn it on when DSH can see a window but cannot find its toolbar icons: icons are recognized on this PC with OmniParser, which needs its own Python 3.11 environment; the setup starts with Recommended: let DSH do it, a sentence you can send to DSH so that it prepares it for you. Check environment says which Python, packages or models are still missing; when Hugging Face cannot be reached, the commands on the page download the models through a mirror to this PC, and the plugin checks every file's SHA-256 before loading it. See [the tool guide](docs/wiki/mcp-tools.md) |
+| Browser Use | On by default. Turning it off removes `browserTab` and browser routing instructions, never launches a browser, and rejects browser calls with `WCU_BROWSER_DISABLED` |
 | Prefer web page controls | On by default. Pages it can read and operate directly are handled in the background, without moving the pointer or taking the foreground; desktop apps and page content it cannot read go to Computer Use |
-| Show the DSH browser window | On by default, so you can watch the DSH browser; turn it off to run the browser in the background with no window |
-| Browser type | Follows the Windows default browser, or choose Edge, Chrome or the Firefox family (experimental); when the default is neither Edge nor Chrome, an installed Chrome or Edge is used. The Firefox family starts with the Windows default one; see [Firefox-family browsers](docs/browser-bidi.md) |
+| Show browser window | On by default, so you can watch the DSH browser; turn it off to run the browser in the background with no window |
+| Browser | Follows the Windows default browser, or choose Edge, Chrome or the Firefox family (experimental); when the default is neither Edge nor Chrome, an installed Chrome or Edge is used. The Firefox family starts with the Windows default one; see [Firefox-family browsers](docs/browser-bidi.md) |
 | Keep website sign-ins | Off by default. When on, the DSH browser keeps one profile, and sites you sign in to in its window are still signed in next time; nothing to set up in your own browser and no prompts to allow. The settings page says how to sign in, where the sign-ins are kept and the risks; see 7.4 |
-| Connect browser (experimental) | Off by default. When on, the agent can work in the Chrome or Edge you already have open. First allow remote debugging at `chrome://inspect/#remote-debugging` (or `edge://inspect/#remote-debugging`); after that the browser asks you every time it is connected. Only the browser chosen under Browser type is used, and Default means the Windows default browser; it is unavailable for the Firefox family. See 7.4 |
+| Connect browser (experimental) | Off by default. When on, the agent can work in the Chrome or Edge you already have open. First allow remote debugging at `chrome://inspect/#remote-debugging` (or `edge://inspect/#remote-debugging`); after that the browser asks you every time it is connected. Only the browser chosen under Browser is used, and Default means the Windows default browser; it is unavailable for the Firefox family. See 7.4 |
 | Screen indicator | Turn the edge glow and the status bar on or off. Change the text, put the bar at the top or bottom, and choose how long it stays after a turn ends (0.2–3 seconds) |
 | Pointer indicator | Turn the glow and DSH tag at the pointer on or off on their own. Your Windows pointer style is not changed, and the tag stays clear of enlarged pointers |
 | Visible in remote sessions and recordings | On by default, so UU Remote, screen sharing and recordings can show the indicators and the reasoning and progress overlay too, including the model's reasoning and replies. It keeps up when you change monitors, layout or scaling |
-| Reasoning and progress overlay | On by default; the switches apply at once. Lock and pass through mouse is on by default, and resting the pointer on the overlay's padlock unlocks it for moving and resizing; clicking × on the overlay closes only the current preview or turn window without disabling the feature. More options holds the overlay content (Source or AI summary), the background opacity, size, position and the lock shortcut. Open overlay to adjust shows a 60-second preview |
-| Stop shortcut | Click Record shortcut, press the key you want (such as F8 or Ctrl + Alt + K), then save. Restore default (Esc) removes the extra shortcut |
-| Preview | Click Preview next to the takeover indicator to apply indicator changes and see how they look on your screen (other unsaved draft changes remain untouched). Each setting's details sit behind an ⓘ icon; hover over it or click it to read them |
+| Reasoning and progress overlay | On by default. The lock (Lock overlay; clicks pass through) is on by default, and resting the pointer on the overlay's padlock unlocks it for moving and resizing; clicking × on the overlay closes only the current preview or turn window without disabling the feature. More options holds the overlay content (Source or AI summary), the opacity, the corner it sits in and the lock shortcut. Adjust overlay shows a 60-second preview in which you drag it to the place and size you want |
+| Stop shortcut | Esc always works. Click Add a stop key and press the key you want (such as F8 or Ctrl + Alt + K) to add it; Remove deletes that extra key and keeps Esc only |
+| Preview | Click Preview at the top right of Takeover cues and stopping to see the current cues on your screen. Each setting's details sit behind an ⓘ icon; hover over it or click it to read them |
 
 #### 5.2 Press Esc to stop at any time
 
@@ -676,7 +688,7 @@ For web pages, the plugin does not have to read screenshots or move the mouse. I
 
 The browser comes from one of three places:
 
-- **The agent browser (default).** The first `new-tab` opens a visible browser window without bringing it to the front. Which browser is a setting: by default the Windows default browser, and an installed Chrome or Edge when that is neither; the Firefox family is an experimental choice that runs in the background (see [Firefox-family browsers](docs/browser-bidi.md)). It starts from a fresh temporary profile every time, and its tabs run in a separate isolated context, so they never see your cookies, sign-ins or history. It exits with the plugin process and closes after 10 idle minutes headless or two hours visible; page activity also extends its lifetime. Edge signs a new profile in to your Windows Microsoft account on its own; the agent's tabs stay in the isolated context and cannot use that sign-in, the window shows no account, and the temporary profile is deleted after the browser closes. Turn off Show the DSH browser window in settings to run it in the background with no window. Browser Use shows no screen edges or pointer tag.
+- **The agent browser (default).** The first `new-tab` opens a visible browser window without bringing it to the front. Which browser is a setting: by default the Windows default browser, and an installed Chrome or Edge when that is neither; the Firefox family is an experimental choice that runs in the background (see [Firefox-family browsers](docs/browser-bidi.md)). It starts from a fresh temporary profile every time, and its tabs run in a separate isolated context, so they never see your cookies, sign-ins or history. It exits with the plugin process and closes after 10 idle minutes headless or two hours visible; page activity also extends its lifetime. Edge signs a new profile in to your Windows Microsoft account on its own; the agent's tabs stay in the isolated context and cannot use that sign-in, the window shows no account, and the temporary profile is deleted after the browser closes. Turn off Show browser window in settings to run it in the background with no window. Browser Use shows no screen edges or pointer tag.
 - **Keep website sign-ins.** For tasks that need you signed in, turn on Keep website sign-ins in the settings; it is off by default. The DSH browser then stops starting from a temporary profile and keeps one profile per browser (`kept-edge`, `kept-chrome` under `%LOCALAPPDATA%\dsh-computer-use-win\agent-browser`): sites you sign in to in its window (the blue frame) are still signed in for later tasks, also sites where you did not tick “remember me”. The first time a task needs a site that asks you to sign in, the agent asks you to sign in once in that window; you type passwords and codes yourself. Your own browser is never touched: no remote debugging to turn on and no prompts to allow. With Edge, Edge signs this profile in with the Microsoft account of your Windows, so Microsoft’s own sites are signed in already; choose Chrome to avoid that. Sign-ins stay when you turn the switch off; to remove them all, exit DSH and delete that folder. Risks: DSH acts as you on the sites you signed in to there; page text can try to steer the agent; in 0.6.0, CDP uses a named pipe with no local debugging port, though sign-ins stay in that profile folder and remain readable by other programs under your Windows account.
 - **Connect browser (experimental).** Off by default. When on, `list_windows` only reads the `DevToolsActivePort` file the browser writes, lists your browser as available and offers a `"<browser id>:connect"` handle; it neither connects nor shows a prompt. The agent first asks you to get ready to click Allow in the browser, then writes `connect` to that handle with `set_value`, and only then does the browser ask you. A refusal or timeout stops there with no automatic retry, and the listing says not allowed or timed out, so prompts never pile up. Once connected, tool results show the addresses of your own tabs without the part after `?` or `#`. The agent works only in tabs you mention or tabs it opened, and asks before sending, buying, deleting or changing account settings. Disconnecting leaves your browser running. While connected, the browser shows a bar saying it is controlled by automated test software.
 
@@ -715,7 +727,7 @@ Check that the target window is not covered and still responds. A click at a scr
 
 It works on Windows only. DSH can also run inside WSL (for example `dsh web` in a WSL shell): the plugin then starts Windows PowerShell through WSL interop and still operates the Windows desktop, as long as WSL can start Windows programs (`powershell.exe` runs). PowerShell 5.1 is the default, and its text recognition (WinRT OCR) has been tested on real screens. The automated tests cover both PowerShell 5.1 and 7. Under 7, reading controls and taking screenshots are tested for real, but text recognition is only tested at the protocol level, so OCR under PowerShell 7 is not guaranteed.
 
-The plugin provides desktop tools only. It does not include a model, an API key, or image parsers such as OmniParser or UI-TARS. A model that can see images, or a separate parsing service, can read the screenshots and pass positions back to the tools.
+Enable **Recognize visual controls locally** to add OCR text and icons to sparse windows. To find an unlabeled button such as Undo, call `snapshot` on its window with `vision: true` and `includeScreenshot: false`, choose a named ID from `vision.candidates`, then call `click`. Inference runs on the local CPU or GPU. The full model weights are about 1.4 GB. [Local visual controls](docs/wiki/mcp-tools.md#local-visual-controls)
 
 #### 8.4 How do I report a problem?
 
@@ -731,7 +743,7 @@ Reading controls, text recognition, screenshots and input all run on your comput
 
 Pages read through the browser lane are also processed on your computer before they go to the caller. By default the agent browser carries no sign-ins; with Keep website sign-ins on, the agent can read and operate the sites you signed in to in the DSH browser. With Connect browser on and a connection allowed, the agent can read and operate every site signed in to in that browser, so turn it on only when needed, and you can turn remote debugging off in the browser afterwards. Page text can also carry instructions aimed at the agent, so every page outline starts by reminding the model that page content is untrusted and only your instructions count.
 
-The settings page reads this plugin’s `latest` from npm (registry.npmjs.org) and checks the installed package through the local DSH plugin market. The npm request uses the package name.
+The settings page reads this plugin’s `latest` from npm (registry.npmjs.org) and checks the installed package in the active local profile. The npm request uses the package name.
 
 The diagnostics file from Report a problem stays on your computer until you drag it onto an issue page; 8.4 lists what it holds.
 
@@ -750,7 +762,7 @@ npm ci
 npm test
 ```
 
-The standalone MCP server needs no third-party packages at runtime. Inside DSH, it uses DSH's own Schemastery and the official MCP bridge. Development dependencies are only for testing. `npm test` runs **88 isolated regression suites** covering settings compatibility, takeover and stopping, the progress overlay, reading controls, capture, OCR protocols, input edge cases, batch actions and the browser lane. It sends no real keyboard or mouse input and does not touch your installed DSH profiles. Tests that need a real interface use only their own test windows and temporary browser profiles, and logs go to the temporary folder the command prints.
+The standalone MCP server needs no third-party packages at runtime. Inside DSH, it uses DSH's own Schemastery and the official MCP bridge. Development dependencies are only for testing. `npm test` runs **106 isolated regression suites** covering settings compatibility, component decoupling, takeover and stopping, the progress overlay, reading controls, capture, OCR protocols, input edge cases, batch actions and the browser lane. It sends no real keyboard or mouse input and does not touch your installed DSH profiles. Tests that need a real interface use only their own test windows and temporary browser profiles, and logs go to the temporary folder the command prints.
 
 `node test/notepad-e2e.mjs` is a separate test that really types. It opens Notepad, so run it on a dedicated test desktop.
 

@@ -29,6 +29,7 @@ function New-PSSessionOption {
 function New-PSSession {
   [CmdletBinding()]
   param($ComputerName, $Port, $Credential, $Authentication, $SessionOption)
+  if ($script:failure -is [hashtable] -and $script:failure.ContainsKey('writeError')) { $PSCmdlet.WriteError($script:failure.writeError); return }
   if ($script:failure -is [Management.Automation.ErrorRecord]) { $PSCmdlet.ThrowTerminatingError($script:failure) }
   if ($script:failure) { throw $script:failure }
   return @{ host = $ComputerName; port = $Port; credential = $Credential; auth = $Authentication; option = $SessionOption }
@@ -73,6 +74,24 @@ $script:failure = [Management.Automation.ErrorRecord]::new(
 Assert-ConnectError WCU_REMOTE_ACCESS_DENIED
 $script:failure = 'Logon failure: unknown user name or bad password.'
 Assert-ConnectError WCU_REMOTE_SIGNIN_FAILED
+# Wrapped ErrorCode (ActionPreferenceStopException -> ErrorRecord.Exception.ErrorCode) and localized codes (#101)
+$innerTrust = [System.ComponentModel.Win32Exception]::new(-2144108316, 'Simulated localized WSMan trust failure')
+$trustRecord = [Management.Automation.ErrorRecord]::new($innerTrust, 'WinRMTrust,PSSessionOpenFailed', 'InvalidOperation', $remote.Host)
+$script:failure = @{ writeError = $trustRecord }
+Assert-ConnectError WCU_REMOTE_TRUST
+$innerBlank = [System.ComponentModel.Win32Exception]::new(1327, 'Account restrictions prevent sign-in')
+$blankRecord = [Management.Automation.ErrorRecord]::new($innerBlank, 'LogonFailure,PSSessionOpenFailed', 'AuthenticationError', $remote.Host)
+$script:failure = @{ writeError = $blankRecord }
+Assert-ConnectError WCU_REMOTE_SIGNIN_FAILED
+
+# Non-elevated WinRM Probe must return backend='winrm' with details and must complete promptly without touching WSMan:\
+$psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$probeText = (& $psExe -NoProfile -ExecutionPolicy Bypass -File $RelayPath -Mode Probe -Backend WinRM) -join "`n"
+if ($LASTEXITCODE -ne 0) { throw "WinRM Probe failed with exit code $LASTEXITCODE" }
+$probeOutput = $probeText | ConvertFrom-Json
+if (-not $probeOutput.ok -or $probeOutput.backend -ne 'winrm' -or $null -eq $probeOutput.details) {
+  throw 'WinRM Probe did not return expected winrm details payload'
+}
 
 function Get-Credential {
   param($Message)
@@ -175,6 +194,47 @@ try {
   & $guestCleanup $script:worker $name
   if (-not $script:taskRemovalRequested -or -not $script:workerClosedFirst -or (Test-Path -LiteralPath $script:worker)) {
     throw 'Cleanup did not signal, wait for, and then remove the owned worker'
+  }
+
+  # Gap #5 regression: Relay mode forwards WCU_COMPUTER_USE_ENABLED and WCU_BROWSER_ENABLED to WinRM/Hyper-V guest
+  & {
+    $origCuEnv = $env:WCU_COMPUTER_USE_ENABLED
+    $origBrEnv = $env:WCU_BROWSER_ENABLED
+    $fixtureSetup.capturedRelayPayload = $null
+    function Copy-Item {
+      param($LiteralPath, $Destination, $ToSession)
+      if (-not $ToSession) { Microsoft.PowerShell.Management\Copy-Item @PSBoundParameters }
+    }
+    function Invoke-Command {
+      [CmdletBinding()]
+      param($Session, $ArgumentList, $ScriptBlock)
+      if ($ArgumentList -and $ArgumentList.Count -eq 1) {
+        return @{ root = $script:worker; sessionId = 84; userSid = 'S-1-5-21-0-0-0-1000'; node = 'node.exe'; missing = $null }
+      }
+      if ($ArgumentList -and $ArgumentList.Count -eq 5) {
+        $fixtureSetup.capturedRelayPayload = $ArgumentList[4] | ConvertFrom-Json
+        throw 'WCU_CONTRACT_CAPTURED_PAYLOAD'
+      }
+      throw 'Unexpected Invoke-Command arguments in Relay contract'
+    }
+    try {
+      $env:WCU_COMPUTER_USE_ENABLED = '0'
+      $env:WCU_BROWSER_ENABLED = '1'
+      try {
+        & $RelayPath -Mode Relay -Backend WinRM -Target 'vm.example.test:55985' 2>$null
+      } catch {}
+      $captured = $fixtureSetup.capturedRelayPayload
+      if (-not $captured) { throw 'WinRM Relay did not construct guest worker payload' }
+      if ($captured.environment.WCU_COMPUTER_USE_ENABLED -ne '0') {
+        throw "Expected WCU_COMPUTER_USE_ENABLED='0' in guest environment, got '$($captured.environment.WCU_COMPUTER_USE_ENABLED)'"
+      }
+      if ($captured.environment.WCU_BROWSER_ENABLED -ne '1') {
+        throw "Expected WCU_BROWSER_ENABLED='1' in guest environment, got '$($captured.environment.WCU_BROWSER_ENABLED)'"
+      }
+    } finally {
+      if ($null -eq $origCuEnv) { Remove-Item Env:WCU_COMPUTER_USE_ENABLED -ErrorAction SilentlyContinue } else { $env:WCU_COMPUTER_USE_ENABLED = $origCuEnv }
+      if ($null -eq $origBrEnv) { Remove-Item Env:WCU_BROWSER_ENABLED -ErrorAction SilentlyContinue } else { $env:WCU_BROWSER_ENABLED = $origBrEnv }
+    }
   }
 } finally {
   $env:LOCALAPPDATA = $originalLocalData

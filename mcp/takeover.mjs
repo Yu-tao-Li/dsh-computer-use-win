@@ -148,12 +148,13 @@ export async function atomicJsonAsync(file, value) {
 export class TakeoverControl {
   constructor({ powershell = DEFAULT_POWERSHELL, onStop = () => {}, configFile = process.env.WCU_CONFIG_FILE,
     stateFile = process.env.WCU_STATE_FILE, activityFile=process.env.WCU_ACTIVITY_FILE,testMode = false, config = {}, locale,
-    helperIdleMs = HELPER_IDLE_MS } = {}) {
+    helperIdleMs = HELPER_IDLE_MS, computerUseDisabled = false } = {}) {
     this.powershell = powershell; this.onStop = onStop; this.configFile = configFile; this.stateFile = stateFile;
     // The overlay's language: the DSH interface language the host writes into
     // the activity file, unless a caller fixes one; standalone, the system's.
     this.fixedLocale = locale; this.locale = overlayLocale(locale ?? systemLocale());
     this.testMode = testMode; this.config = normalizeSettings(config); this.active = 0; this.shown = 0; this.paused = false;
+    this.computerUseDisabled = Boolean(computerUseDisabled);
     this.layoutFile=process.env.WCU_LAYOUT_FILE;
     this.layoutWrite=Promise.resolve();
     this.progressPreviewToken=this.config.progressPreviewToken;
@@ -179,7 +180,7 @@ export class TakeoverControl {
     } catch (error) { if (this.stateFile && error.code !== 'ENOENT') throw error; }
     if (configFile||activityFile) this.pollControls();
   }
-  get helperDisabled() { return this.backgroundOnly || this.disabledForTest; }
+  get helperDisabled() { return this.backgroundOnly || this.disabledForTest || this.computerUseDisabled || this.config.computerUseEnabled === false; }
   get seriesNeedsHelper() {
     return this.seriesHeld && this.seriesIndicator && (
       this.config.indicatorEnabled || this.config.cursorIndicatorEnabled || this.config.progressOverlayEnabled ||

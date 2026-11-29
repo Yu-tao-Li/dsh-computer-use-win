@@ -3,6 +3,7 @@ import path from 'node:path';
 import {realpathSync, readFileSync, statSync, openSync, writeFileSync, closeSync, unlinkSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {atomicJson} from './takeover.mjs';
+import {DESKTOP_ONLY_TOOLS, isBrowserCall} from './catalog.mjs';
 import {formatText, overlayStrings, systemLocale} from './overlay-strings.mjs';
 
 const short = name => String(name ?? '').replace(/^(?:mcp__[^_]+__|web:)?windows_computer_use_/, '');
@@ -522,8 +523,66 @@ export function sessionSkipsApproval(ctx, exec) {
   } catch { return false; }
 }
 
+const NATIVE_TARGET_KEYS = ['windowTitle', 'processId', 'nativeWindowHandle'];
+
+export function checkSessionToolAccess(name, args = {}, sessionState) {
+  if (!isWincuTool(name) || !sessionState || typeof sessionState !== 'object') return null;
+  const computerUse = sessionState.computerUse !== false;
+  const browser = sessionState.browser !== false;
+  if (computerUse && browser) return null;
+  if (!computerUse && !browser) {
+    return 'WCU_DISABLED_IN_SESSION: Windows Computer Use and Browser Use are disabled for this conversation.';
+  }
+  const action = short(name);
+  const input = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+  if (action === 'tools') {
+    if (!computerUse && input.operation === 'enable' && Array.isArray(input.names)) {
+      if (input.names.some(item => DESKTOP_ONLY_TOOLS.has(short(item)))) {
+        return 'WCU_DISABLED_IN_SESSION: Desktop Computer Use is disabled for this conversation.';
+      }
+    }
+    return null;
+  }
+  if (action === 'batch') {
+    const steps = Array.isArray(input.steps) ? input.steps : [];
+    const hasBrowserStep = isBrowserCall(input) || steps.some(step => {
+      const stepArgs = step?.arguments && typeof step.arguments === 'object' ? step.arguments : {};
+      return isBrowserCall({ ...(input.browserTab ? { browserTab: input.browserTab } : {}), ...stepArgs });
+    });
+    if (!browser && hasBrowserStep) {
+      return 'WCU_DISABLED_IN_SESSION: Browser Use is disabled for this conversation.';
+    }
+    if (!computerUse) {
+      const hasDesktopTarget = input.browserTab === 'desktop' || NATIVE_TARGET_KEYS.some(key => input[key] !== undefined);
+      const hasDesktopStep = !input.browserTab || input.browserTab === 'desktop' || steps.some(step => {
+        const stepAction = short(step?.action ?? step?.tool);
+        if (DESKTOP_ONLY_TOOLS.has(stepAction)) return true;
+        if (stepAction === 'wait') return false;
+        const stepArgs = step?.arguments && typeof step.arguments === 'object' ? step.arguments : {};
+        if (NATIVE_TARGET_KEYS.some(key => stepArgs[key] !== undefined)) return true;
+        return !isBrowserCall({ ...(input.browserTab ? { browserTab: input.browserTab } : {}), ...stepArgs });
+      });
+      if (hasDesktopTarget || hasDesktopStep) {
+        return 'WCU_DISABLED_IN_SESSION: Desktop Computer Use is disabled for this conversation.';
+      }
+    }
+    return null;
+  }
+  const browserCall = isBrowserCall(input);
+  if (!browser && browserCall) {
+    return 'WCU_DISABLED_IN_SESSION: Browser Use is disabled for this conversation.';
+  }
+  if (!computerUse) {
+    if (DESKTOP_ONLY_TOOLS.has(action) || (!['health', 'list_windows', 'wait'].includes(action) && !browserCall)) {
+      return 'WCU_DISABLED_IN_SESSION: Desktop Computer Use is disabled for this conversation.';
+    }
+  }
+  return null;
+}
+
 export function installHostPolicy(ctx, runtime) {
   const gated = new WeakMap();
+  const sessionScoped = new WeakMap();
   const env = () => ({
     ...(runtime.usesGuestLoopback?.() ? {} : {
       WCU_HOST_PORTS: (runtime.hostPorts ?? []).join('|'),
@@ -534,26 +593,59 @@ export function installHostPolicy(ctx, runtime) {
   });
   const disposePreExecute = ctx.on('tools/pre-execute', async (exec, next) => {
     if (!isWincuTool(exec.name)) return next();
-    if (runtime.desktopRoutePending?.()) return verdict('deny', 'WCU_DESKTOP_SWITCHING: wait for the chosen desktop to connect before running Computer Use again.');
     const args = parseArguments(exec.arguments);
-    if (Object.hasOwn(args, '_wcuApproval')) return verdict('deny', 'WCU_POLICY_DENIED: approval credentials cannot be supplied by a tool caller.');
+    if (Object.hasOwn(args, '_wcuApproval') || Object.hasOwn(args, '_wcuSessionTools')) {
+      return verdict('deny', 'WCU_POLICY_DENIED: approval credentials cannot be supplied by a tool caller.');
+    }
+    const sessionState = runtime.sessionToolsFor?.(exec.agent);
+    const sessionDenial = checkSessionToolAccess(exec.name, args, sessionState);
+    if (sessionDenial) return verdict('deny', sessionDenial);
+    if (runtime.desktopRoutePending?.()) return verdict('deny', 'WCU_DESKTOP_SWITCHING: wait for the chosen desktop to connect before running Computer Use again.');
     const currentEnv = env();
     const decision = classifyOperation(exec.name, args, currentEnv, currentEnv.WCU_LOCALE);
     if (decision.kind === 'ask') gated.set(exec, stable(args));
     if (decision.kind === 'deny') return decision;
+    if (sessionState && (sessionState.computerUse === false || sessionState.browser === false)) {
+      sessionScoped.set(exec, {
+        computerUse: sessionState.computerUse !== false,
+        browser: sessionState.browser !== false,
+      });
+    }
     const downstream = await next();
     if (decision.kind !== 'ask' || downstream.kind !== 'allow') return downstream;
     // The grant is still minted in tools/execute, bound to these arguments.
     return sessionSkipsApproval(ctx, exec) ? downstream : decision;
   }, {global: true});
   ctx.on('tools/execute', async (exec, next) => {
-    if (!gated.has(exec)) return next();
-    const approvedArguments = gated.get(exec);
-    gated.delete(exec);
+    if (!isWincuTool(exec?.name)) return next();
+    const isGated = gated.has(exec);
+    const initialScope = sessionScoped.get(exec);
+    if (initialScope) sessionScoped.delete(exec);
+    const liveState = runtime.sessionToolsFor?.(exec.agent);
+    if (!isGated && !initialScope && !liveState) return next();
     const previous = exec.arguments;
     const args = parseArguments(previous);
-    if (stable(args) !== approvedArguments) throw Error('WCU_APPROVAL_REQUIRED: arguments changed after the approval request.');
-    exec.arguments = {...args, _wcuApproval: mintGrant(exec.name, args, runtime.approvalSecret)};
+    if (isGated) {
+      const approvedArguments = gated.get(exec);
+      gated.delete(exec);
+      if (stable(args) !== approvedArguments) throw Error('WCU_APPROVAL_REQUIRED: arguments changed after the approval request.');
+    }
+    if (liveState) {
+      const liveDenial = checkSessionToolAccess(exec.name, args, liveState);
+      if (liveDenial) throw Error(liveDenial);
+    }
+    const scopedTools = liveState
+      ? (liveState.computerUse === false || liveState.browser === false
+        ? { computerUse: liveState.computerUse !== false, browser: liveState.browser !== false }
+        : undefined)
+      : (initialScope && (initialScope.computerUse === false || initialScope.browser === false)
+        ? initialScope
+        : undefined);
+    if (!isGated && !scopedTools) return next();
+    const nextArgs = { ...args };
+    if (isGated) nextArgs._wcuApproval = mintGrant(exec.name, args, runtime.approvalSecret);
+    if (scopedTools) nextArgs._wcuSessionTools = scopedTools;
+    exec.arguments = nextArgs;
     try { return await next(); } finally { exec.arguments = previous; }
   }, {global: true});
   return {disposePreExecute};

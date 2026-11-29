@@ -19,6 +19,13 @@ for(const key of ['communityNote','mode','resumeToken','previewToken','progressP
 let boundaryCases=0;
 for(const [key,field]of Object.entries(SETTINGS_SCHEMA)){
   assert.deepEqual(SettingsConfig({})[key],DEFAULT_SETTINGS[key],key+' host default');
+  if(field.type==='boolean'){
+    assert.throws(()=>normalizeSettings({[key]:'true'}));
+    assert.throws(()=>normalizeSettings({[key]:null}));
+    assert.equal(normalizeSettings({[key]:undefined})[key],DEFAULT_SETTINGS[key]);
+    assert.throws(()=>SettingsConfig({[key]:'true'}));
+    assert.equal(Config['~standard'].validate({[key]:'true'}).issues,undefined);boundaryCases++;
+  }
   if(field.type==='integer'){
     assert.equal(ui.settingRules[key].min,field.min);assert.equal(ui.settingRules[key].max,field.max);
     for(const value of [field.min,field.max]){

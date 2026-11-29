@@ -10,13 +10,29 @@ import {createSettingsFields} from './settings-schema.mjs';
 import { atomicJson, atomicJsonAsync } from './takeover.mjs';
 import { installActivity } from './activity.mjs';
 import { systemLocale } from './overlay-strings.mjs';
-import { randomBytes } from 'node:crypto';
-import { installHostPolicy } from './policy.mjs';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { DESKTOP_ONLY_TOOLS } from './catalog.mjs';
+import { installHostPolicy, isWincuTool } from './policy.mjs';
+import {
+  SESSION_TOOLS_ROUTE,
+  shortWincuName,
+  parseWincuCommandArgs,
+  foldWincuSessionEvents,
+  createSessionToolsProjectionUnit,
+  filterAssemblyForSession,
+  sessionToolDefinitions,
+  formatSessionToolsStatus,
+  wincuUsageText,
+  effectiveSessionView,
+  createSessionToolsHandler,
+} from './session-tools.mjs';
 import { settingsMode,findOwnEntry,bridgeSupport,bridgeDiagnostics } from './host-compat.mjs';
 import { installCallLog, createDiagnosticsHandler, exportDiagnostics, DIAGNOSTICS_ROUTE, readInstallSpec } from './diagnostics.mjs';
 import { createHypervSetupHandler, HYPERV_ROUTE } from './hyperv-relay.mjs';
 import { createRestartHandler, RESTART_ROUTE } from './restart.mjs';
 import { createUpdateReadyHandler, UPDATE_READY_ROUTE } from './update-guard.mjs';
+import { createNpmUpdateHandler, NPM_UPDATE_ROUTE } from './npm-update.mjs';
+import { createVisionCheckHandler, VISION_CHECK_ROUTE } from './vision-check.mjs';
 import { backgroundRequestFile, startBackgroundDesktop } from './background-desktop.mjs';
 
 export const name = 'windows-computer-use';
@@ -136,18 +152,21 @@ export function readDshLocale(settings) {
 }
 export function bridgeConfig(config = {}, runtime = {}) {
   const settings = normalizeSettings(config);
-  const isolated = settings.desktopTarget === 'hyperv';
+  const isolated = settings.computerUseEnabled && settings.desktopTarget === 'hyperv';
   const entry = fileURLToPath(new URL(isolated ? './hyperv-relay.mjs' : './server.mjs', import.meta.url));
   const toolMode = settings.toolPreset === 'lazy' ? 'lazy' : settings.mode === 'lite' ? 'lite' : 'full';
   return {
     serverName: 'wincu', transport: 'stdio', command: process.execPath, args: [entry],
-    env: { ELECTRON_RUN_AS_NODE: '1', WCU_IMAGE_MODE: 'file', WCU_BROWSER_ATTACH_USER: settings.browserAttachUser?'1':'0', WCU_BROWSER_HEADLESS: settings.browserVisible?'0':'1', WCU_BROWSER_APP: settings.browserApp, WCU_BROWSER_SIGNIN: settings.browserSignIn?'1':'0', WCU_TOOL_MODE: toolMode, WCU_ENABLED_TOOLS: JSON.stringify(enabledToolsForSettings(settings)), WCU_SETTINGS_JSON: JSON.stringify(settings),
+    env: { ELECTRON_RUN_AS_NODE: '1', WCU_IMAGE_MODE: 'file', WCU_COMPUTER_USE_ENABLED: settings.computerUseEnabled?'1':'0', WCU_BROWSER_ENABLED: settings.browserEnabled?'1':'0', WCU_BROWSER_ATTACH_USER: settings.browserAttachUser?'1':'0', WCU_BROWSER_HEADLESS: settings.browserVisible?'0':'1', WCU_BROWSER_APP: settings.browserApp, WCU_BROWSER_SIGNIN: settings.browserSignIn?'1':'0', WCU_TOOL_MODE: toolMode, WCU_ENABLED_TOOLS: JSON.stringify(enabledToolsForSettings(settings)), WCU_SETTINGS_JSON: JSON.stringify(settings),
       ...(runtime.backgroundFile && !isolated ? {WCU_BACKGROUND_FILE:runtime.backgroundFile} : {}),
       ...(runtime.approvalSecret ? {WCU_APPROVAL_SECRET: runtime.approvalSecret,WCU_APPROVAL_LEDGER:runtime.approvalLedger, WCU_HOST_PID: String(process.pid),WCU_HOST_EXECUTABLE:process.execPath, WCU_HOST_PORTS: (runtime.hostPorts ?? []).join('|'), WCU_HOST_PORT_FILE:runtime.hostPortFile, WCU_USER_TABS_FILE:runtime.userTabsFile} : {}),
       ...(runtime.configFile ? { WCU_CONFIG_FILE: runtime.configFile, WCU_STATE_FILE: runtime.stateFile } : {}),
+      ...(!isolated && settings.visualControlsEnabled ? Object.fromEntries(
+        ['WCU_VISION_PYTHON','WCU_VISION_MODELS','WCU_VISION_DEVICE'].filter(key=>process.env[key]).map(key=>[key,process.env[key]])
+      ) : {}),
       ...(runtime.activityFile ? {WCU_ACTIVITY_FILE:runtime.activityFile}: {}),
       ...(runtime.layoutFile ? {WCU_LAYOUT_FILE:runtime.layoutFile}: {}),
-      ...(isolated ? { WCU_VM_BACKEND: settings.vmBackend, ...(settings.vmBackend === 'winrm' ? { WCU_REMOTE_HOST: settings.remoteHost } : { WCU_HYPERV_VM: settings.hypervVm }) } : {}),
+      ...(isolated ? { WCU_VM_BACKEND: settings.vmBackend, ...(settings.vmBackend === 'winrm' ? { WCU_REMOTE_HOST: settings.remoteHost } : settings.vmBackend === 'hyperv' ? { WCU_HYPERV_VM: settings.hypervVm } : {}) } : {}),
       ...(runtime.notices ? {WCU_ADAPTER_NOTICES:JSON.stringify(runtime.notices)}: {}) },
     toolCallTimeoutMs: config.toolCallTimeoutMs ?? 90000,
     failOnStartupError: config.failOnStartupError ?? false
@@ -181,6 +200,255 @@ export async function apply(ctx, config) {
       dshLocale: getLocale(), installSpec: readInstallSpec(pluginRoot, current?.dir),
       secrets: [runtime.approvalSecret], serverPath: fileURLToPath(new URL('./server.mjs', import.meta.url)) });
   };
+  let desired = normalizeSettings(config), desiredJson = JSON.stringify(desired), desiredKey = toolSelectionKey(desired), lastWrittenConfigJson = desiredJson;
+  const sessionOverrides = new Map();
+  const sessionQueues = new Map();
+  const trackedSessions = new Map();
+  const trackedAgents = new Set();
+  const trackedAgentSet = new WeakSet();
+  const trackedAgentRefs = new WeakMap();
+  const agentRestrictions = new WeakMap();
+  const syncingAgents = new WeakSet();
+  const enqueueSessionMutation = (sessionId, fn) => {
+    if (!sessionId) return Promise.resolve().then(fn);
+    const prev = sessionQueues.get(sessionId);
+    if (!prev) {
+      let result;
+      try {
+        result = fn();
+      } catch (error) {
+        return Promise.reject(error);
+      }
+      if (result && typeof result.then === 'function') {
+        const tail = result.then(() => {}, () => {});
+        sessionQueues.set(sessionId, tail);
+        tail.finally(() => {
+          if (sessionQueues.get(sessionId) === tail) sessionQueues.delete(sessionId);
+        });
+      }
+      return Promise.resolve(result);
+    }
+    const run = prev.then(() => fn());
+    const tail = run.then(() => {}, () => {});
+    sessionQueues.set(sessionId, tail);
+    tail.finally(() => {
+      if (sessionQueues.get(sessionId) === tail) sessionQueues.delete(sessionId);
+    });
+    return run;
+  };
+  const sessionEvents = session => session?.snapshotEvents?.() ?? session?.events ?? [];
+  const findOpenWincuCommandId = (session, rawInput) => {
+    const events = sessionEvents(session);
+    if (!Array.isArray(events) || events.length === 0) return undefined;
+    const doneIds = new Set();
+    for (let i = events.length - 1; i >= 0; i--) {
+      const ev = events[i];
+      if (ev?.type === 'command/done' && ev?.data?.commandId) {
+        doneIds.add(ev.data.commandId);
+        continue;
+      }
+      if (ev?.type === 'command/run' && ev?.data?.name === 'wincu') {
+        const cid = ev?.data?.commandId;
+        if (!cid || doneIds.has(cid) || String(cid).startsWith('wcu-http-')) continue;
+        if (String(ev.data.args ?? '') === String(rawInput ?? '')) {
+          return cid;
+        }
+      }
+    }
+    return undefined;
+  };
+  const trackSession = session => {
+    if (session && typeof session.id === 'string' && session.id) {
+      trackedSessions.set(session.id, new WeakRef(session));
+    }
+  };
+  const findSession = sessionId => {
+    if (!sessionId) return undefined;
+    try {
+      const fromStore = ctx.get?.('sessions')?.get?.(sessionId);
+      if (fromStore) return fromStore;
+    } catch {}
+    const ref = trackedSessions.get(sessionId);
+    const live = ref?.deref();
+    if (ref && !live) trackedSessions.delete(sessionId);
+    return live;
+  };
+  const trackAgent = agent => {
+    if (!agent || typeof agent !== 'object') return;
+    if (agent.session) trackSession(agent.session);
+    if (trackedAgentSet.has(agent)) return;
+    trackedAgentSet.add(agent);
+    const ref = new WeakRef(agent);
+    trackedAgentRefs.set(agent, ref);
+    trackedAgents.add(ref);
+  };
+  // Settings decide; a conversation's own choice narrows them only while the
+  // chat switch is on in settings (effectiveSessionView).
+  const viewForOverride = override => effectiveSessionView(override, desired);
+  // Command rows read in DSH's language. getLocale is declared further down;
+  // a call that comes before it exists reads the system language.
+  const statusLocale = () => { try { return getLocale(); } catch { return systemLocale(); } };
+  const statusFor = view => formatSessionToolsStatus(view, desired, statusLocale());
+  const resolveSessionState = ({ sessionId, session, agent, excludeCommandId, excludeOpenSlashCommands } = {}) => {
+    const resolvedSession = session ?? agent?.session ?? (sessionId ? findSession(sessionId) : undefined);
+    const resolvedId = sessionId ?? resolvedSession?.id ?? agent?.id;
+    if (resolvedSession) trackSession(resolvedSession);
+    let override = resolvedId ? sessionOverrides.get(resolvedId) : undefined;
+    if (override === undefined && resolvedSession) {
+      const projected = !excludeCommandId && !excludeOpenSlashCommands
+        ? ctx.get?.('sessionProjections')?.stateOf?.(resolvedSession, 'wincu')
+        : undefined;
+      const folded = projected ?? foldWincuSessionEvents(sessionEvents(resolvedSession), desired, { excludeCommandId, excludeOpenSlashCommands });
+      if (folded.computerUse !== null || folded.browser !== null) {
+        override = folded;
+        if (resolvedId) sessionOverrides.set(resolvedId, folded);
+      }
+    }
+    const { computerUse, browser } = viewForOverride(override);
+    return { computerUse, browser };
+  };
+  const resolveSessionToolsView = sessionId => {
+    resolveSessionState({ sessionId });
+    return viewForOverride(sessionId ? sessionOverrides.get(sessionId) : undefined);
+  };
+  const syncAgentRestriction = agent => {
+    const unchanged = () => ({ changed: false, ready: agent ? agentRestrictions.get(agent)?.ready : undefined });
+    if (!agent || syncingAgents.has(agent)) return unchanged();
+    if (!agent.ctx || typeof ctx.tools?.schemas !== 'function') return unchanged();
+    if (typeof ctx.tools?.restrict !== 'function' && typeof agent.ctx.tools?.restrict !== 'function') return unchanged();
+    const canInject = typeof agent.ctx.inject === 'function';
+    if (!canInject && typeof agent.ctx.tools?.restrict !== 'function') return unchanged();
+    syncingAgents.add(agent);
+    try {
+      const { computerUse, browser } = resolveSessionState({ agent, session: agent.session, sessionId: agent.session?.id ?? agent.id });
+      const registeredWincu = ctx.tools.schemas().map(t => t.name).filter(isWincuTool);
+      let denyList = [];
+      if (!computerUse && !browser) {
+        denyList = registeredWincu;
+      } else if (!computerUse && browser) {
+        denyList = registeredWincu.filter(name => DESKTOP_ONLY_TOOLS.has(shortWincuName(name)));
+      }
+      denyList.sort();
+      const denyKey = denyList.join(',');
+      const prev = agentRestrictions.get(agent);
+      if (prev ? prev.denyKey === denyKey : denyList.length === 0) return unchanged();
+      if (prev) {
+        agentRestrictions.delete(agent);
+        try { prev.dispose?.(); } catch {}
+      }
+      if (denyList.length > 0) {
+        const entry = { dispose: () => {}, denyKey, ready: undefined };
+        agentRestrictions.set(agent, entry);
+        try {
+          if (canInject) {
+            const fork = agent.ctx.inject(['tools'], scopedCtx => scopedCtx.tools.restrict({ deny: denyList }));
+            entry.dispose = () => fork?.dispose?.();
+            entry.ready = Promise.resolve(fork).catch(() => {});
+          } else {
+            const dispose = agent.ctx.tools.restrict({ deny: denyList });
+            entry.dispose = typeof dispose === 'function' ? dispose : () => {};
+          }
+        } catch (error) {
+          agentRestrictions.delete(agent);
+          ctx.logger?.warn?.('dsh-computer-use-win: failed to restrict session tools: %s', error?.message ?? error);
+          return { changed: false, ready: undefined };
+        }
+        return { changed: true, ready: entry.ready };
+      }
+      return { changed: true, ready: undefined };
+    } finally {
+      syncingAgents.delete(agent);
+    }
+  };
+  const syncAllAgents = filterSessionId => {
+    try {
+      for (const agent of ctx.get?.('agents')?.list?.() ?? []) trackAgent(agent);
+    } catch {}
+    for (const ref of [...trackedAgents]) {
+      const agent = ref.deref();
+      if (!agent) { trackedAgents.delete(ref); continue; }
+      const id = agent.session?.id ?? agent.id;
+      if (!filterSessionId || id === filterSessionId) syncAgentRestriction(agent);
+    }
+  };
+  const setSessionTools = (sessionId, patch) => enqueueSessionMutation(sessionId, async () => {
+    resolveSessionState({ sessionId, excludeOpenSlashCommands: true });
+    const prevOverride = sessionOverrides.get(sessionId);
+    const nextOverride = {
+      computerUse: typeof patch.computerUse === 'boolean' ? patch.computerUse : (prevOverride?.computerUse ?? null),
+      browser: typeof patch.browser === 'boolean' ? patch.browser : (prevOverride?.browser ?? null),
+    };
+    sessionOverrides.set(sessionId, nextOverride);
+    const session = findSession(sessionId);
+    if (session && typeof session.append === 'function') {
+      const folded = foldWincuSessionEvents(sessionEvents(session), desired, { excludeOpenSlashCommands: true });
+      if (folded.computerUse !== nextOverride.computerUse || folded.browser !== nextOverride.browser) {
+        const commandId = `wcu-http-${randomUUID()}`;
+        try {
+          await Promise.resolve(session.append('command/run', {
+            commandId,
+            name: 'wincu',
+            args: ' ' + JSON.stringify(nextOverride),
+            source: { kind: 'user' },
+          }));
+          await Promise.resolve(session.append('command/done', {
+            commandId,
+            kind: 'success',
+            text: statusFor(viewForOverride(nextOverride)),
+          }));
+        } catch (error) {
+          ctx.logger?.warn?.('dsh-computer-use-win: failed to append session toggle event: %s', error?.message ?? error);
+        }
+      }
+    }
+    syncAllAgents(sessionId);
+    return viewForOverride(nextOverride);
+  });
+  const disposedAgents = new WeakSet();
+  runtime.sessionToolsFor = agent => {
+    if (!agent) return undefined;
+    trackAgent(agent);
+    const sessionId = agent.session?.id ?? agent.id;
+    if (!sessionId && !agent.session) return undefined;
+    return resolveSessionState({ agent, session: agent.session, sessionId });
+  };
+  ctx.inject(['tools'], owner => {
+    const registry = owner.tools;
+    // 0.2.2 executors read declarations from definitions(scope, toolSet) outside
+    // the prompt waterfall. Preserve the host's admitted set and executable lookup.
+    if (typeof registry.setExecutor !== 'function' || typeof registry.definitions !== 'function') return;
+    const previous = Object.getOwnPropertyDescriptor(registry, 'definitions');
+    const read = registry.definitions;
+    let sessionFor = runtime.sessionToolsFor;
+    function definitions(scope, toolSet) {
+      const admitted = read.call(this, scope, toolSet);
+      const state = scope?.session && !disposedAgents.has(scope) && sessionFor?.(scope);
+      return state ? sessionToolDefinitions(admitted, state) : admitted;
+    }
+    Object.defineProperty(registry, 'definitions', { configurable: true, writable: true, value: definitions });
+    return () => {
+      sessionFor = undefined;
+      if (Object.getOwnPropertyDescriptor(registry, 'definitions')?.value !== definitions) return;
+      if (previous) Object.defineProperty(registry, 'definitions', previous);
+      else delete registry.definitions;
+    };
+  });
+  ctx.effect(() => () => {
+    for (const ref of trackedAgents) {
+      const agent = ref.deref();
+      if (!agent) continue;
+      const entry = agentRestrictions.get(agent);
+      if (entry) {
+        agentRestrictions.delete(agent);
+        try { entry.dispose?.(); } catch {}
+      }
+    }
+    trackedAgents.clear();
+    trackedSessions.clear();
+    sessionOverrides.clear();
+    sessionQueues.clear();
+  });
+
   ctx.inject(['webServer'], owner => {
     webServerSeen=true;clearTimeout(settleNoWebServer);if(!owner.webServer.port)atomicJson(runtime.hostPortFile,{ports:[],pending:true});
     let timer;
@@ -216,7 +484,203 @@ export async function apply(ctx, config) {
       try { return owner.webServer.register({ kind: 'exact', path: UPDATE_READY_ROUTE, handler: createUpdateReadyHandler({ logger: owner.logger }) }); }
       catch (error) { owner.logger.warn('dsh-computer-use-win: the update check route is unavailable: %s', error?.message ?? error); return () => {}; }
     });
+    if (typeof owner.webServer.register === 'function') owner.effect(() => {
+      try { return owner.webServer.register({ kind: 'exact', path: VISION_CHECK_ROUTE, handler: createVisionCheckHandler({ settings: () => desired }) }); }
+      catch (error) { owner.logger.warn('dsh-computer-use-win: the icon recognition check route is unavailable: %s', error?.message ?? error); return () => {}; }
+    });
+    if (typeof owner.webServer.register === 'function') owner.effect(() => owner.webServer.register({
+      kind: 'exact', path: NPM_UPDATE_ROUTE,
+      handler: createNpmUpdateHandler({
+        getProfile: () => owner.get('profileContext'),
+        agentsRunning: () => owner.get('agents')?.list().some(agent => agent?.status === 'running') ?? false,
+      }),
+    }));
+    if (typeof owner.webServer.register === 'function') owner.effect(() => {
+      try {
+        return owner.webServer.register({
+          kind: 'exact',
+          path: SESSION_TOOLS_ROUTE,
+          handler: createSessionToolsHandler({
+            getSessionTools: sessionId => resolveSessionToolsView(sessionId),
+            setSessionTools: (sessionId, patch) => setSessionTools(sessionId, patch),
+            getGlobalDefaults: () => desired,
+          }),
+        });
+      } catch (error) {
+        owner.logger.warn('dsh-computer-use-win: the session-tools route is unavailable: %s', error?.message ?? error);
+        return () => {};
+      }
+    });
   });
+  ctx.inject(['sessionProjections'], owner => {
+    if (typeof owner.sessionProjections?.register === 'function') owner.effect(() => {
+      try { return owner.sessionProjections.register(createSessionToolsProjectionUnit(() => desired)); }
+      catch (error) { owner.logger.warn('dsh-computer-use-win: session projection registration unavailable: %s', error?.message ?? error); return () => {}; }
+    });
+  });
+  // /wincu exists while the chat switch is on in settings. With it off every
+  // conversation follows the settings, so there is nothing to switch; turning
+  // it on in settings registers the command again (syncWincuCommand runs on
+  // each settings change).
+  let wincuCommandsOwner, wincuCommandDispose;
+  const syncWincuCommand = () => {
+    const owner = wincuCommandsOwner;
+    const wanted = Boolean(owner) && desired.showChatControls === true;
+    if (wanted === Boolean(wincuCommandDispose)) return;
+    if (!wanted) {
+      const dispose = wincuCommandDispose;
+      wincuCommandDispose = undefined;
+      try { dispose?.(); } catch (error) { ctx.logger?.warn?.('dsh-computer-use-win: /wincu command removal failed: %s', error?.message ?? error); }
+      return;
+    }
+    try {
+      wincuCommandDispose = owner.effect(() => {
+        try { return owner.commands.register(wincuCommand); }
+        catch (error) { owner.logger.warn('dsh-computer-use-win: /wincu command registration unavailable: %s', error?.message ?? error); return () => {}; }
+      });
+    } catch (error) {
+      wincuCommandDispose = undefined;
+      ctx.logger?.warn?.('dsh-computer-use-win: /wincu command registration unavailable: %s', error?.message ?? error);
+    }
+  };
+  const wincuCommand = {
+          name: 'wincu',
+          description: 'Toggle Windows Computer Use or Browser Use for this conversation',
+          input: { hint: '[on|off|toggle|desktop on|off|browser on|off]' },
+          handler: ({ commandId, agent, rawInput }) => {
+            const session = agent?.session;
+            const sessionId = session?.id ?? agent?.id;
+            return enqueueSessionMutation(sessionId, () => {
+              if (agent) trackAgent(agent);
+              if (session) trackSession(session);
+              const activeCommandId = commandId ?? findOpenWincuCommandId(session, rawInput);
+              const current = resolveSessionState({ sessionId, session, agent, excludeCommandId: activeCommandId, excludeOpenSlashCommands: true });
+              const trimmed = String(rawInput ?? '').trim();
+              if (!trimmed || trimmed === 'status' || trimmed === '?') {
+                return { kind: 'success', text: statusFor(current) };
+              }
+              const currentOverride = sessionId ? sessionOverrides.get(sessionId) : undefined;
+              const base = {
+                computerUse: currentOverride?.computerUse ?? null,
+                browser: currentOverride?.browser ?? null,
+              };
+              const next = parseWincuCommandArgs(rawInput, base, desired);
+              if (!next) {
+                return { kind: 'error', text: wincuUsageText(statusLocale()) };
+              }
+              if (sessionId) sessionOverrides.set(sessionId, next);
+              syncAllAgents(sessionId);
+              const statusText = statusFor(viewForOverride(next));
+              const events = sessionEvents(session);
+              let hasHttpAfterActive = false;
+              if (activeCommandId && Array.isArray(events)) {
+                const activeIdx = events.findIndex(ev => ev?.type === 'command/run' && ev?.data?.commandId === activeCommandId);
+                if (activeIdx >= 0) {
+                  hasHttpAfterActive = events.slice(activeIdx + 1).some(
+                    ev => ev?.type === 'command/run' && ev?.data?.name === 'wincu' && String(ev?.data?.commandId ?? '').startsWith('wcu-http-'),
+                  );
+                }
+              }
+              if (hasHttpAfterActive && session && typeof session.append === 'function') {
+                const folded = foldWincuSessionEvents(events, desired);
+                if (folded.computerUse !== next.computerUse || folded.browser !== next.browser) {
+                  const reconcileId = `wcu-http-${randomUUID()}`;
+                  return (async () => {
+                    try {
+                      await Promise.resolve(session.append('command/run', {
+                        commandId: reconcileId,
+                        name: 'wincu',
+                        args: ' ' + JSON.stringify({ computerUse: next.computerUse, browser: next.browser }),
+                        source: { kind: 'user' },
+                      }));
+                      await Promise.resolve(session.append('command/done', {
+                        commandId: reconcileId,
+                        kind: 'success',
+                        text: statusText,
+                      }));
+                    } catch (error) {
+                      ctx.logger?.warn?.('dsh-computer-use-win: failed to reconcile session toggle event: %s', error?.message ?? error);
+                    }
+                    return { kind: 'success', text: statusText };
+                  })();
+                }
+              }
+              return { kind: 'success', text: statusText };
+            });
+          },
+  };
+  ctx.inject(['commands'], owner => {
+    if (typeof owner.commands?.register !== 'function') return;
+    wincuCommandsOwner = owner;
+    syncWincuCommand();
+    // The owner's disposal removes a registration it holds.
+    return () => { if (wincuCommandsOwner === owner) { wincuCommandsOwner = undefined; wincuCommandDispose = undefined; } };
+  });
+  ctx.inject(['agents'], owner => {
+    try {
+      for (const agent of owner.agents?.list?.() ?? []) {
+        trackAgent(agent);
+        syncAgentRestriction(agent);
+      }
+      owner.on?.('agent/created', payload => {
+        const agent = payload?.agent ?? payload;
+        if (!agent) return;
+        disposedAgents.delete(agent);
+        trackAgent(agent);
+        syncAgentRestriction(agent);
+      }, { global: true });
+      owner.on?.('agent/disposed', payload => {
+        const agent = payload?.agent ?? payload;
+        if (!agent) return;
+        disposedAgents.add(agent);
+        const entry = agentRestrictions.get(agent);
+        if (entry) {
+          agentRestrictions.delete(agent);
+          try { entry.dispose?.(); } catch {}
+        }
+        const ref = trackedAgentRefs.get(agent);
+        if (ref) {
+          trackedAgentRefs.delete(agent);
+          trackedAgents.delete(ref);
+        }
+        trackedAgentSet.delete(agent);
+      }, { global: true });
+    } catch (error) {
+      owner.logger.warn('dsh-computer-use-win: agent tracking unavailable: %s', error?.message ?? error);
+    }
+  });
+  try {
+    ctx.on?.('tools/change', () => { syncAllAgents(); }, { global: true });
+  } catch {}
+  try {
+    ctx.on?.('system-prompt/assemble', async (assembly, context, next) => {
+      const agent = context?.agent ?? context?.scope;
+      const session = agent?.session ?? context?.session;
+      const sessionId = session?.id ?? agent?.id ?? context?.sessionId;
+      if (agent) trackAgent(agent);
+      if (session) trackSession(session);
+      const { changed: restrictionChanged, ready: restrictionReady } = agent && sessionId
+        ? syncAgentRestriction(agent)
+        : { changed: false, ready: undefined };
+      if (restrictionReady) {
+        try { await restrictionReady; } catch {}
+      }
+      const assembled = await next();
+      if (!sessionId) return assembled;
+      const sessionState = resolveSessionState({ sessionId, session, agent });
+      let sdkSectionText;
+      const hasSdkSection = Array.isArray(assembled?.sections) && assembled.sections.some(sec => sec?.name === 'tools:sdk');
+      if (hasSdkSection && agent && (restrictionChanged || !sessionState.computerUse || !sessionState.browser)) {
+        const sdkSecDef = typeof ctx.tools?.sdkSection === 'function' ? ctx.tools.sdkSection() : undefined;
+        if (typeof sdkSecDef?.text === 'function') {
+          try {
+            sdkSectionText = sdkSecDef.text({ ...context, scope: context?.scope ?? agent });
+          } catch {}
+        }
+      }
+      return filterAssemblyForSession(assembled, { sessionState, globalSettings: desired, sdkSectionText });
+    }, { global: true });
+  } catch {}
   installHostPolicy(ctx, runtime);
   // The MCP server polls these files until DSH has closed its connection, which
   // runs alongside this adapter's disposal, and its next write would recreate a
@@ -238,12 +702,11 @@ export async function apply(ctx, config) {
   }
   liveAdapters.add(self); ctx.effect(() => () => { liveAdapters.delete(self); });
   if (liveAdapters.size > 1) ctx.logger.warn('dsh-computer-use-win: %d entries of this plugin run in one profile, and DSH keeps only one set of mcp__wincu tools. Remove the extra entry from dsh.profile.bundles in the profile package.json or from its cordis.patch.yml.', liveAdapters.size);
-  let desired = normalizeSettings(config), desiredJson = JSON.stringify(desired), desiredKey = toolSelectionKey(desired), lastWrittenConfigJson = desiredJson;
   let runningSelection, connection, stopped = false;
-  const desktopRoute = settings => JSON.stringify(settings.desktopTarget === 'hyperv' ? ['hyperv', settings.vmBackend, vmTargetOf(settings)] : ['local', '']);
+  const desktopRoute = settings => JSON.stringify(!settings.computerUseEnabled ? ['disabled', ''] : settings.desktopTarget === 'hyperv' ? ['hyperv', settings.vmBackend, vmTargetOf(settings)] : ['local', '']);
   let runningDesktop;
   runtime.desktopRoutePending = () => runningDesktop !== desktopRoute(desired);
-  runtime.usesGuestLoopback = () => desired.desktopTarget === 'hyperv';
+  runtime.usesGuestLoopback = () => desired.computerUseEnabled && desired.desktopTarget === 'hyperv';
   const writeConfigIfChanged = (settings, json = JSON.stringify(settings)) => {
     if (json === lastWrittenConfigJson) return;
     atomicJson(runtime.configFile, settings);
@@ -322,9 +785,13 @@ export async function apply(ctx, config) {
   }
   let saveOverlayPatch, settingsSource = 'entry', namespaceScope, layoutId, layoutStatKey = '', layoutSaving = false, layoutRetry = { id: undefined, at: 0, delay: 0 };
   let selectionPending=0,selectionRetry={at:0,delay:0};
+  // The settings page applies each change as it is made. A burst of changes
+  // (a few switches within a second) restarts the tools once, after the last.
+  const SETTINGS_SETTLE_MS = 700;
+  let settingsChangedAt = 0;
   atomicJson(runtime.configFile, desired);
   ctx.effect(() => () => { stopped = true; void closeBackground(); });
-  const isSelectedVm = ({ target, backend }) => desired.desktopTarget === 'hyperv' && desired.vmBackend === backend && vmTargetOf(desired) === target;
+  const isSelectedVm = ({ target, backend }) => desired.computerUseEnabled && desired.desktopTarget === 'hyperv' && desired.vmBackend === backend && vmTargetOf(desired) === target;
   const applySettings = (next, nextJson, reconnectVm) => {
     const nextSettings = next === desired ? desired : normalizeSettings(next);
     const json = next === desired ? desiredJson : (nextJson ?? JSON.stringify(nextSettings));
@@ -338,12 +805,16 @@ export async function apply(ctx, config) {
       desired = nextSettings;
       desiredJson = json;
       desiredKey = toolSelectionKey(desired);
+      settingsChangedAt = Date.now();
+      syncAllAgents();
+      syncWincuCommand();
     }
     selectionPending++;
     const pending = updates.then(async () => {try{
       if (!connection || stopped || (reconnectVm && !isSelectedVm(reconnectVm))) return;
-      const nextSelection = desiredKey;
-      if (!reconnectVm && runningSelection === nextSelection) return;
+      if (!reconnectVm && runningSelection === desiredKey) return;
+      while (!reconnectVm && !stopped && Date.now() - settingsChangedAt < SETTINGS_SETTLE_MS) await new Promise(resolve => setTimeout(resolve, 100));
+      if (stopped || (!reconnectVm && runningSelection === desiredKey)) return;
       const deadline = Date.now() + 65000;
       while (runningDesktop !== undefined) {
         let active = false;
@@ -367,11 +838,12 @@ export async function apply(ctx, config) {
       const nextBridge = await prepareBridge(nextConfig);
       if (stopped) return;
       // The virtual machine cannot reach the hidden desktop's apps: choosing it
-      // closes them, whether or not the machine connects.
-      if (latest.desktopTarget === 'hyperv') await closeBackground();
+      // (or disabling Computer Use) closes them, whether or not the machine connects.
+      if (latest.desktopTarget === 'hyperv' || !latest.computerUseEnabled) await closeBackground();
       runningSelection = runningDesktop = undefined;
       await replaceBridge(nextBridge);
       runningSelection = latestSelection; runningDesktop = desktopRoute(latest);selectionRetry={at:0,delay:0};
+      syncAllAgents();
     }catch(error){
       const delay=Math.min((selectionRetry.delay||250)*2,60000);selectionRetry={at:Date.now()+delay,delay};throw error;
     }finally{selectionPending--;}
@@ -415,7 +887,7 @@ export async function apply(ctx, config) {
       try {
         if (existsSync(backgroundRequest)) {
           rmSync(backgroundRequest, { force: true });
-          if (!backgroundOwner && desired.desktopTarget !== 'hyperv' && !stopped) openBackground();
+          if (!backgroundOwner && desired.computerUseEnabled && desired.desktopTarget !== 'hyperv' && !stopped) openBackground();
         }
       } catch (error) { logError(error); }
       // Older validators keep plain values rather than volatile references.
@@ -459,6 +931,7 @@ export async function apply(ctx, config) {
     settingsContext.effect(() => () => { settingsSource = 'entry';namespaceScope=undefined;saveOverlayPatch=undefined; });
     saveOverlayPatch=patch=>scope.update(patch);
     desired = normalizeSettings(scope.get()); desiredJson = JSON.stringify(desired); desiredKey = toolSelectionKey(desired); writeConfigIfChanged(desired, desiredJson);
+    syncAllAgents(); syncWincuCommand();
     settingsContext.effect(() => scope.watch(next => {
       try { return applySettings(next).catch(logError); }
       catch (error) { logError(error); }
@@ -474,6 +947,7 @@ export async function apply(ctx, config) {
   }).then(() => {
     runningSelection = initialSelection;
     runningDesktop = desktopRoute(initial);
+    syncAllAgents();
   }).finally(() => { firstBridgeStartupMs = Math.round(performance.now() - startupAt); });
   updates = startup.catch(() => {});
   await startup;

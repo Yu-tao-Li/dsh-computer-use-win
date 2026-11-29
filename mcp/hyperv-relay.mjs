@@ -13,7 +13,22 @@ const pngHeader = Buffer.from('89504e470d0a1a0a', 'hex');
 const ownPng = /^[a-f0-9-]{36}\.png$/;
 let nextSweep = 0;
 
-export function createHypervSetupHandler({ settings, reconnect, setup = (target, backendId = 'hyperv') => vmBackend(backendId).configure(target), probe = () => vmBackend('hyperv').probe() }) {
+const targetForBackend = (config, backendId) => (
+  backendId === 'winrm' ? config.remoteHost
+    : backendId === 'hyperv' ? config.hypervVm
+      : ''
+);
+
+export function createHypervSetupHandler({
+  settings,
+  reconnect,
+  setup = (target, backendId = 'hyperv') => vmBackend(backendId).configure(target),
+  probe = async (backendId = 'hyperv') => {
+    const backend = vmBackend(backendId);
+    const result = await backend.probe();
+    return { capabilities: backend.capabilities, ...result, backend: result?.backend ?? backendId };
+  },
+}) {
   let active = false;
   return async (request, response) => {
     const send = (status, data) => {
@@ -22,7 +37,10 @@ export function createHypervSetupHandler({ settings, reconnect, setup = (target,
     };
     if (request.method === 'GET') {
       if (!trustedRequest(request)) return send(403, { ok: false });
-      try { return send(200, await probe()); }
+      const backendId = new URL(request.url || HYPERV_ROUTE, 'http://127.0.0.1').searchParams.get('backend') || 'hyperv';
+      try { vmBackend(backendId); }
+      catch (error) { return send(400, { ok: false, error: String(error.message || error).slice(0, 400) }); }
+      try { return send(200, await probe(backendId)); }
       catch (error) { return send(500, { ok: false, error: String(error.message || error).slice(0, 400) }); }
     }
     if (request.method !== 'POST') return send(405, { ok: false });
@@ -30,13 +48,18 @@ export function createHypervSetupHandler({ settings, reconnect, setup = (target,
     if (active) return send(409, { ok: false });
     const config = settings();
     const backendId = config.vmBackend ?? 'hyperv';
-    const target = backendId === 'winrm' ? config.remoteHost : config.hypervVm;
-    if (!target) return send(400, { ok: false, error: backendId === 'winrm' ? 'WCU_REMOTE_HOST_REQUIRED' : 'WCU_HYPERV_VM_REQUIRED' });
+    try { vmBackend(backendId); }
+    catch (error) { return send(400, { ok: false, error: String(error.message || error).slice(0, 400) }); }
+    const target = targetForBackend(config, backendId);
+    if (backendId !== 'wsb' && !target) {
+      return send(400, { ok: false, error: backendId === 'winrm' ? 'WCU_REMOTE_HOST_REQUIRED' : 'WCU_HYPERV_VM_REQUIRED' });
+    }
     active = true;
     try {
       const result = await setup(target, backendId);
       const latest = settings();
-      if (result.ok && !result.missing && (latest.vmBackend ?? 'hyperv') === backendId && (backendId === 'winrm' ? latest.remoteHost : latest.hypervVm) === target) {
+      const latestBackend = latest.vmBackend ?? 'hyperv';
+      if (result.ok && !result.missing && latestBackend === backendId && targetForBackend(latest, latestBackend) === target) {
         await reconnect?.(target, backendId);
       }
       send(200, result);
@@ -100,7 +123,7 @@ async function deliverImages(message, outputDir) {
 
 async function relay() {
   const backendId = process.env.WCU_VM_BACKEND || 'hyperv';
-  const target = backendId === 'winrm' ? process.env.WCU_REMOTE_HOST : process.env.WCU_HYPERV_VM;
+  const target = backendId === 'winrm' ? process.env.WCU_REMOTE_HOST : backendId === 'hyperv' ? process.env.WCU_HYPERV_VM : '';
   const { WCU_APPROVAL_SECRET: hostSecret, WCU_APPROVAL_LEDGER: hostLedger } = process.env;
   const guestSecret = hostSecret ? randomBytes(32).toString('base64url') : '';
   const worker = vmBackend(backendId).start('Relay', target, { ...process.env, WCU_APPROVAL_SECRET: guestSecret });
@@ -146,13 +169,17 @@ async function relay() {
         send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid MCP request' } }); continue;
       }
       if (message?.method === 'tools/call' && message.params?.arguments?._wcuApproval !== undefined) {
-        const { _wcuApproval: token, ...args } = message.params.arguments;
+        const { _wcuApproval: token, _wcuSessionTools: sessionTools, ...args } = message.params.arguments;
         try {
           if (!hostLedger || !consumeGrant(token, message.params.name, args, hostSecret, usedGrants, Date.now(), hostLedger)) {
             throw new Error('WCU_POLICY_DENIED: invalid, expired or already used approval for the isolated desktop.');
           }
         } catch (error) { failResult(message.id, error.message); continue; }
-        message.params.arguments = { ...args, _wcuApproval: mintGrant(message.params.name, args, guestSecret) };
+        message.params.arguments = {
+          ...args,
+          _wcuApproval: mintGrant(message.params.name, args, guestSecret),
+          ...(sessionTools !== undefined ? { _wcuSessionTools: sessionTools } : {}),
+        };
       }
       if (Object.hasOwn(message, 'id')) pending.add(message.id);
       worker.stdin.write(JSON.stringify(message) + '\n');

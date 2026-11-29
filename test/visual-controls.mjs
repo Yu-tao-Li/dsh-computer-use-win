@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict';
+import {mkdtemp, mkdir, writeFile, rm} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {LocalVisualParser, VisualControls} from '../mcp/visual-controls.mjs';
+
+if (process.platform === 'win32') {
+  const originalLocal = process.env.LOCALAPPDATA;
+  const scratch = await mkdtemp(path.join(os.tmpdir(), 'wcu-vision-python-'));
+  try {
+    process.env.LOCALAPPDATA = scratch;
+    assert.equal(new LocalVisualParser().python, 'python');
+    const prepared = path.join(scratch, 'dsh-vision', 'Scripts', 'python.exe');
+    await mkdir(path.dirname(prepared), {recursive:true});
+    await writeFile(prepared, '');
+    assert.equal(new LocalVisualParser().python, prepared);
+    assert.equal(new LocalVisualParser('custom-python.exe').python, 'custom-python.exe');
+  } finally {
+    if (originalLocal === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = originalLocal;
+    await rm(scratch, {recursive:true, force:true});
+  }
+}
+
+const bytes=Buffer.from('89504e470d0a1a0a0000','hex');
+const original={nativeWindowHandle:123,processId:45};
+const bounds={x:-1600,y:130,width:800,height:400};
+let hwnd=123, count=0;
+const raw=()=>({windowObservation:{hwnd,processId:45,token:'current'},screenshot:{
+  base64:bytes.toString('base64'),method:'printwindow',bounds:{...bounds},imageScale:0.5}});
+const parser={parse:async()=>{count++; return {device:'cpu',controls:[
+  {bbox:[0.2,0.2,0.3,0.4],name:'Search'},
+  {bbox:[0.45,0.2,0.55,0.4],name:'Save'},
+  {bbox:[0.7,0.2,0.8,0.4],name:'Print'},
+  {bbox:[0.23,0.26,0.27,0.34],name:'Search glyph'},
+  {bbox:[0.05,0.15,0.95,0.45],name:'Toolbar'},
+  {bbox:[1.1,0,1.5,1],name:'Invalid'}
+]};}};
+const native={tree:{controlType:'Window',boundingBox:bounds,children:[{controlType:'Button',name:'Save',boundingBox:{x:-1240,y:210,width:80,height:80}}]}};
+const readOcr=async()=>({lines:[{text:'Print',boundingBox:{x:-1040,y:210,width:80,height:80}}]});
+const visual=new VisualControls(parser,raw,{readOcr});
+const view=await visual.observe(native,original);
+assert.deepEqual(view.controls.map(c=>[c.name,c.source]),[['Print','ocr'],['Search','vision']]);
+assert.deepEqual((await visual.observe(native,original)).controls,view.controls);
+assert.equal(count,1);
+const region=[0,0,0.5,0.5];
+const cropped=await visual.observe(native,original,undefined,region,false);
+assert.equal(count,2);
+assert.deepEqual(cropped.controls[0].boundingBox,{x:-1520,y:170,width:40,height:40});
+assert.ok(cropped.controls.every(c=>c.source==='vision'));
+const id=view.controls[1].id;
+const resolved=await visual.resolve('click',{elementId:id});
+const {_visualGuard,...coordinates}=resolved.args;
+assert.deepEqual(coordinates,{...original,x:-1400,y:250,observationToken:'current',dispatch:'background'});
+assert.match(_visualGuard.digest,/^[0-9a-f]{64}$/);
+assert.equal(_visualGuard.dx,200);
+assert.equal((await visual.resolve('click',{elementId:id,dispatch:'foreground'})).args.dispatch,'foreground');
+await assert.rejects(visual.resolve('click',{elementId:id,processId:99}),/STALE/);
+await assert.rejects(visual.resolve('set_value',{elementId:id}),/VISUAL_ACTION/);
+bounds.x+=100;
+assert.equal((await visual.resolve('click',{elementId:id})).args.x,-1300);
+assert.equal((await visual.resolve('element_info',{elementId:id})).control.boundingBox.x,-1340);
+bounds.width++;
+await assert.rejects(visual.resolve('click',{elementId:id}),/STALE/);
+bounds.width--;
+bounds.x-=100;
+bytes[9]++;
+await assert.rejects(visual.resolve('click',{elementId:id}),/STALE/);
+hwnd++;
+assert.equal((await visual.observe(native,original)).status,'unavailable');
+let finish;
+const delayed=new VisualControls({parse:()=>new Promise(resolve=>{finish=resolve;})},raw,{waitMs:2});
+const target={...original,nativeWindowHandle:hwnd};
+assert.equal((await delayed.observe(native,target)).status,'loading');
+finish({device:'cuda',controls:[]});
+assert.equal((await delayed.observe(native,target)).status,'ready');
+const bad=new VisualControls({parse:async()=>{throw Error('missing local weights');}},raw);
+assert.match((await bad.observe(native,target)).reason,/missing local weights/);
+const occluded=new VisualControls(parser,()=>{const shot=raw();shot.screenshot.occludedPossible=true;return shot;});
+assert.equal((await occluded.observe(native,target)).status,'unavailable');
+console.log(JSON.stringify({passed:true,screenMapping:true,mergedSources:true,staleRefusal:true,cache:true}));

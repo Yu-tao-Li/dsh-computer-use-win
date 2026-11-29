@@ -1,16 +1,20 @@
 import { spawn } from 'node:child_process';
+import { isIP } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('../scripts/hyperv-desktop.ps1', import.meta.url));
+const wsbScript = fileURLToPath(new URL('../scripts/wsb-desktop.ps1', import.meta.url));
 const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
 const scriptArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script];
+const wsbScriptArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', wsbScript];
 
 const REMOTE_HOST_ERROR = 'WCU_REMOTE_HOST_REQUIRED: enter the remote Windows address (IP or computer name, optional :port) in Computer Use settings.';
 
 // Pluggable VM backend interface (#101): Hyper-V covers local Hyper-V VMs,
-// while WinRM covers VMware, VirtualBox, and other Windows machines with
-// WinRM enabled (including Windows Home hosts). Every backend implements:
+// Windows Sandbox (wsb) covers ephemeral local sandboxes, and WinRM covers
+// VMware, VirtualBox, and other Windows machines with WinRM enabled (including
+// Windows Home hosts). Every backend implements:
 // { id, capabilities, start(mode, target, env), configure(target), probe() }.
 export function parseRemoteHost(text) {
   if (typeof text !== 'string') throw new Error(REMOTE_HOST_ERROR);
@@ -23,7 +27,7 @@ export function parseRemoteHost(text) {
   if (bracketed) {
     host = bracketed[1];
     portText = bracketed[2];
-    if (!host.includes(':')) throw new Error(REMOTE_HOST_ERROR);
+    if (isIP(host) !== 6) throw new Error(REMOTE_HOST_ERROR);
   } else {
     const simple = trimmed.match(/^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(?::(\d+))?$/);
     if (!simple) throw new Error(REMOTE_HOST_ERROR);
@@ -55,6 +59,30 @@ function makeConfigure(startFn, fallbackError = 'The VM connection could not be 
   });
 }
 
+function runProbe(targetScriptArgs, extraArgs, backendId, timeoutError, failError, parseError, env) {
+  return new Promise(resolve => {
+    const worker = spawn(powershell, [...targetScriptArgs, ...extraArgs], {
+      windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...(env ? { env } : {}),
+    });
+    let stdout = '', stderr = '';
+    let timedOut = false;
+    const deadline = setTimeout(() => { timedOut = true; worker.kill(); }, 20_000);
+    worker.stdout.setEncoding('utf8').on('data', chunk => { stdout = (stdout + chunk).slice(-8192); });
+    worker.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-2048); });
+    worker.once('error', error => {
+      clearTimeout(deadline);
+      resolve({ ok: false, backend: backendId, error: String(error.message || error) });
+    });
+    worker.once('close', code => {
+      clearTimeout(deadline);
+      if (timedOut) { resolve({ ok: false, backend: backendId, error: timeoutError }); return; }
+      if (code !== 0) { resolve({ ok: false, backend: backendId, error: stderr.trim() || failError }); return; }
+      try { resolve(JSON.parse(stdout.trim().split(/\r?\n/).at(-1))); }
+      catch { resolve({ ok: false, backend: backendId, error: parseError }); }
+    });
+  });
+}
+
 function startHyperv(mode, name, env = process.env) {
   if (process.platform !== 'win32') throw new Error('WCU_HYPERV_UNAVAILABLE: use a native Windows DSH host to run in Hyper-V.');
   // A saved name controls one exact VM. Nothing from a tool request becomes a command.
@@ -68,27 +96,39 @@ function startHyperv(mode, name, env = process.env) {
 
 function probeHyperv() {
   if (process.platform !== 'win32') return Promise.resolve({ ok: true, backend: 'hyperv', available: false, reason: 'platform' });
-  return new Promise(resolve => {
-    const worker = spawn(powershell, [...scriptArgs, '-Mode', 'Probe'], {
-      windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let stdout = '', stderr = '';
-    let timedOut = false;
-    const deadline = setTimeout(() => { timedOut = true; worker.kill(); }, 20_000);
-    worker.stdout.setEncoding('utf8').on('data', chunk => { stdout = (stdout + chunk).slice(-8192); });
-    worker.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-2048); });
-    worker.once('error', error => {
-      clearTimeout(deadline);
-      resolve({ ok: false, backend: 'hyperv', error: String(error.message || error) });
-    });
-    worker.once('close', code => {
-      clearTimeout(deadline);
-      if (timedOut) { resolve({ ok: false, backend: 'hyperv', error: 'Hyper-V availability check timed out.' }); return; }
-      if (code !== 0) { resolve({ ok: false, backend: 'hyperv', error: stderr.trim() || 'Could not check Hyper-V availability.' }); return; }
-      try { resolve(JSON.parse(stdout.trim().split(/\r?\n/).at(-1))); }
-      catch { resolve({ ok: false, backend: 'hyperv', error: 'Windows did not return a Hyper-V availability result.' }); }
-    });
+  return runProbe(
+    scriptArgs,
+    ['-Mode', 'Probe', '-Backend', 'HyperV'],
+    'hyperv',
+    'Hyper-V availability check timed out.',
+    'Could not check Hyper-V availability.',
+    'Windows did not return a Hyper-V availability result.',
+  );
+}
+
+function wsbEnv(env = process.env) {
+  if (env.WCU_HOST_NODE || path.basename(process.execPath).toLowerCase() !== 'node.exe') return env;
+  return { ...env, WCU_HOST_NODE: process.execPath };
+}
+
+function startWsb(mode, _target, env = process.env) {
+  if (process.platform !== 'win32') throw new Error('WCU_WSB_UNAVAILABLE: use a native Windows DSH host to run in Windows Sandbox.');
+  return spawn(powershell, [...wsbScriptArgs, '-Mode', mode], {
+    windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: wsbEnv(env),
   });
+}
+
+function probeWsb(env = process.env) {
+  if (process.platform !== 'win32') return Promise.resolve({ ok: true, backend: 'wsb', available: false, reason: 'platform' });
+  return runProbe(
+    wsbScriptArgs,
+    ['-Mode', 'Probe'],
+    'wsb',
+    'Windows Sandbox availability check timed out.',
+    'Could not check Windows Sandbox availability.',
+    'Windows did not return a Windows Sandbox availability result.',
+    wsbEnv(env),
+  );
 }
 
 function startWinrm(mode, target, env = process.env) {
@@ -100,12 +140,15 @@ function startWinrm(mode, target, env = process.env) {
 }
 
 function probeWinrm() {
-  return Promise.resolve({
-    ok: true,
-    backend: 'winrm',
-    available: process.platform === 'win32',
-    reason: process.platform === 'win32' ? null : 'platform',
-  });
+  if (process.platform !== 'win32') return Promise.resolve({ ok: true, backend: 'winrm', available: false, reason: 'platform' });
+  return runProbe(
+    scriptArgs,
+    ['-Mode', 'Probe', '-Backend', 'WinRM'],
+    'winrm',
+    'WinRM availability check timed out.',
+    'Could not check WinRM availability.',
+    'Windows did not return a WinRM availability result.',
+  );
 }
 
 export const hypervBackend = Object.freeze({
@@ -118,6 +161,20 @@ export const hypervBackend = Object.freeze({
   start: startHyperv,
   configure: makeConfigure(startHyperv, 'The Hyper-V connection could not be configured.'),
   probe: probeHyperv,
+});
+
+export const wsbBackend = Object.freeze({
+  id: 'wsb',
+  capabilities: Object.freeze({
+    isolatedDesktop: true,
+    needsSignedInDesktop: false,
+    ephemeral: true,
+    requiresHostNode: true,
+    guestNodeMajor: 22,
+  }),
+  start: startWsb,
+  configure: makeConfigure(startWsb, 'Windows Sandbox could not be configured.'),
+  probe: probeWsb,
 });
 
 export const winrmBackend = Object.freeze({
@@ -133,10 +190,14 @@ export const winrmBackend = Object.freeze({
   probe: probeWinrm,
 });
 
-export const VM_BACKENDS = Object.freeze({ hyperv: hypervBackend, winrm: winrmBackend });
+export const VM_BACKENDS = Object.freeze(Object.assign(Object.create(null), {
+  hyperv: hypervBackend,
+  wsb: wsbBackend,
+  winrm: winrmBackend,
+}));
 
 export function vmBackend(id = 'hyperv') {
-  const backend = VM_BACKENDS[id];
+  const backend = typeof id === 'string' && Object.hasOwn(VM_BACKENDS, id) ? VM_BACKENDS[id] : null;
   if (!backend) throw new Error(`WCU_VM_BACKEND_UNKNOWN: unsupported VM backend '${id}'.`);
   return backend;
 }

@@ -68,6 +68,7 @@ function Get-RootWindowAt {param($X,$Y) return 7}
 function Get-ElementWindow {param($Element) return 0}
 function Assert-PointOnTarget {param($X,$Y,$Target,$State)}
 function Confirm-ElementPoint {param($Point)}
+function Confirm-VisualPoint {param($InputObject,$Point,$Foreground)}
 function Assert-InputAllowed {param($What)}
 function Get-PointFromArgs {param($InputObject) return @{x=1;y=2;elementId=$null}}
 function Get-ObservationWindow {param($InputObject,$Scope) return $null}

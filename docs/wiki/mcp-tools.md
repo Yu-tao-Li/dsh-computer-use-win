@@ -32,7 +32,35 @@ After a coordinate click, type_text preserves focus. Explicit focusMode:main req
 
 Tree watchdogs allow treeTimeoutMs + 10 seconds. A timeout retires the worker; an independently captured image remains supplemental to the explicit UIA error. Input is never replayed. Queue deadlines begin at actual dispatch. Observed RuntimeIds are cached for five minutes, at most 6000 references, with native owner checks; unknown/stale ids require a scoped re-observation.
 
-No visual model is bundled. A vision-capable caller or external parser can consume screenshot content and send coordinates to the guarded input tools.
+### Local visual controls
+
+The detector and icon captioner are published by Microsoft. This integration uses the V3 detector. [OmniParser](https://github.com/microsoft/OmniParser) · [Model weights and licenses](https://huggingface.co/microsoft/OmniParser-v2.0)
+
+在电脑操控设置底部的「高级」里开启「本机识别图标（实验）」，开关立即生效。默认关闭。设置页的“如何设置和验证图标识别”最前面是“推荐给 DSH 做”：一句可以直接发给 DSH 的话，请它替你准备 Python 环境和依赖。按需下载时，检测模型约 281 MB，遇到需要生成描述的图标时再加载约 1.08 GB 的模型。支持 CUDA 的 PyTorch 会自动使用 NVIDIA GPU，其他情况使用 CPU。虚拟机内的后端使用客机自己的 Python、模型和依赖。截图由本地 Python 进程读取。
+
+首次设置可展开「如何设置和验证图标识别」。按引导创建的专用环境会自动识别，路径可以留空。使用其他环境时，填写该环境的 python.exe 路径（回车即保存）。点「检测环境」会列出所选 Python 的版本、还缺的依赖和模型从哪里来，并指出对应的步骤。识别完成时，工具结果里的 `vision.status` 为 `ready`，同时显示所用设备。出现 `loading` 时稍等后再观察同一个窗口；出现 `unavailable` 时可查看 `reason`，核实所选环境及模型文件。
+
+Expand **Set up and check icon recognition** in settings for copyable PowerShell steps and a read-only test request. **Check environment** lists the selected Python's version, the packages still missing and where the models will come from, and names the step to fix. Use Python 3.11 in the Windows environment running the desktop backend. In a new environment the first command installs a matched CPU pair. If compatible PyTorch and torchvision are already installed, keep that pair and run the second command in the same environment.
+
+```powershell
+python -m pip install torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cpu
+python -m pip install "transformers==4.46.3" "huggingface-hub>=0.26,<1" pillow numpy timm einops safetensors
+```
+
+Turn on **Local icon recognition (experimental)** under **Advanced** in settings; the switch applies at once. The setup guide on the settings page starts with Recommended: let DSH do it, a sentence you can send to DSH so that it prepares the Python environment and packages for you. A blank path uses `WCU_VISION_PYTHON` if set, then looks for the guide’s environment at `%LOCALAPPDATA%\dsh-vision\Scripts\python.exe`, then uses `python` on PATH. An explicit executable in settings takes precedence. On first use the worker loads the pinned OmniParser V3 icon detector. Windows supplies the font outlines for 21 standard symbols, including Undo and Redo. For unresolved icons it loads the Florence captioner on demand. Python exits after two idle minutes. CUDA-capable PyTorch uses an NVIDIA GPU automatically. Set `WCU_VISION_DEVICE=cpu` or `cuda` to select a device.
+
+离线使用时，在联网机器的插件目录运行 `python scripts/visual-controls.py --prepare <模型目录>`，将整个目录复制到运行桌面后端的机器，再把环境变量 `WCU_VISION_MODELS` 指向该目录。模型准备好后可以断网识别。
+
+连不上 Hugging Face 时，设置页的「连不上 Hugging Face 时」给出两行命令：经 hf-mirror.com 把模型准备到 `%LOCALAPPDATA%\dsh-vision\models`（约 1.4 GB）。这个目录里有检测模型后，插件自动使用它，不必再设 `WCU_VISION_MODELS`。加载前逐个核对固定的 SHA-256，镜像换不了模型。不建议把 `HF_ENDPOINT` 设成全局镜像：在线下载那条路径会执行下载源提供的代码。
+
+For offline use, run `python scripts/visual-controls.py --prepare <directory>` while connected and copy the prepared directory to the machine running the desktop backend. Set `WCU_VISION_MODELS` to that directory before starting the worker. Standalone MCP users can set both `WCU_VISION_PYTHON` and `WCU_VISION_MODELS` for explicit visual snapshots.
+
+When Hugging Face cannot be reached, **If Hugging Face cannot be reached** in the settings guide gives two commands that prepare the models through hf-mirror.com into `%LOCALAPPDATA%\dsh-vision\models` (about 1.4 GB). Once that folder holds the detector, the plugin uses it without `WCU_VISION_MODELS`. Every file is checked against its pinned SHA-256 before loading, so a mirror cannot swap the models. Setting `HF_ENDPOINT` to a mirror globally is not recommended: the online download path runs code supplied by the download source.
+
+* Target a native window with `snapshot`, `accessibility_tree` or `find`. Sparse or truncated UIA results trigger local recognition. A `visualRegion` such as `[0,0,1,0.25]` explicitly inspects the top quarter of the window. Coordinates are fractions from the top left.
+* During model startup or inference, native results remain available with a `vision.status`. Repeat the observation for the same window. Added tree nodes use `source: "ocr"` or `"vision"`. Native controls take priority when boxes overlap.
+* Use `snapshot` with `vision: true, includeScreenshot: false` for a text-only list in `vision.candidates`, including on a dense native window. Each candidate has an ID, bounding box and label source (`ocr`, `windowsGlyph` or `caption`). A fresh explicit snapshot replaces the IDs for that cached observation. With `vision: false` that snapshot skips visual recognition.
+* Pass a returned ID to `element_info`, `click` or `double_click`. Background dispatch is the default. On the current desktop `dispatch: "foreground"` explicitly requests guarded pointer input. The backend checks the window again immediately before sending input. A window can move with its contents intact. Resizing, rearranged icons and changed pixels require a fresh observation. Verify the effect in the application.
 
 ## Foreground, pointer and the takeover indicator
 
@@ -52,7 +80,7 @@ Reads, list_windows, wait, background dispatch and element actions that start in
 
 ### tools — discovery and on-demand loading
 
-The DSH bundle defaults to Lazy: management alone at startup, with all 25 desktop/action tools allowed on demand; a saved preset or custom list is kept. All loads the 25 tools plus management. Lite includes eleven common tools plus management; Custom loads the user's selection. Standalone MCP defaults to All. `windows_computer_use_tools` accepts `operation: list | describe | enable | disable | reset` and optional `names`, an array of short or complete tool names. `describe` requires exactly one name and returns its original full description and schema. `enable`/`disable` require names and send a tool-list change notification on changes. `reset` takes no names and restores the user's startup set. Invalid names never partially change the list. Discovery does not start PowerShell.
+The DSH bundle defaults to All: the 25 tools plus management; a saved preset or custom list is kept. Lazy starts with management alone, with all 25 desktop/action tools allowed on demand. Lite includes eleven common tools plus management; Custom loads the user's selection. Standalone MCP defaults to All. `windows_computer_use_tools` accepts `operation: list | describe | enable | disable | reset` and optional `names`, an array of short or complete tool names. `describe` requires exactly one name and returns its original full description and schema. `enable`/`disable` require names and send a tool-list change notification on changes. `reset` takes no names and restores the user's startup set. Invalid names never partially change the list. Discovery does not start PowerShell.
 
 When the startup set is the management entry alone and at least one desktop tool is allowed (Lazy startup), `initialize` returns `instructions` describing the desktop capability and the requirement to enable tools first; that entry's own description states the capability too. A management-only start otherwise leaves no desktop tool name from which a model can infer what this server does. Other startup sets omit `instructions`, including a Custom checklist that allows no desktop tool: enabling one there is refused, so the capability must not be claimed.
 

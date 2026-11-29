@@ -25,6 +25,7 @@ public static class WindowsComputerUseNative {
     if(h.ToInt64()==42){r=new RECT{left=93+FrameShift,top=91,right=507+FrameShift,bottom=409};return true;}
     return Bounds.TryGetValue(h.ToInt64(), out r);
   }
+  public static RECT PrintWindowRect(IntPtr hwnd, RECT outer) { return outer; }
   public static bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags) { PrintCalls++; return false; }
   public static int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out RECT r, int size) {
     r = new RECT {left=100+FrameShift,top=100,right=500+FrameShift,bottom=400}; return 0;
@@ -170,3 +171,35 @@ $shot = Capture-Screenshot -WindowElement $target -MaxWidth 0
 if ($shot.Contains('minimized')) { throw 'A capture of a shown window carries no minimized flag' }
 Write-Output 'PASS a capture of a minimized window says minimized'
 Write-Output 'PASS actual capture routing: full lower-half pixels, scaling, failed PrintWindow/unavailable WGC fallback, focus and geometry races (synthetic pixels only)'
+
+# Explicit vision may use only the requested window, even when the normal
+# screenshot command is permitted to return a flagged fallback.
+[WindowsComputerUseNative]::Foreground = 99
+try { Capture-Screenshot -WindowElement $target -WindowOnly; throw 'Expected window-only capture failure' }
+catch { if ($_.Exception.Message -notlike 'WCU_VISUAL_CAPTURE*') { throw } }
+try { Capture-Screenshot -WindowOnly; throw 'Expected missing target refusal' }
+catch { if ($_.Exception.Message -notlike 'WCU_VISUAL_CAPTURE*') { throw } }
+
+# Change the synthetic frame after Node authorized the target, before input.
+$guardDef=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Confirm-VisualPoint'},$true)
+. ([scriptblock]::Create($guardDef.Extent.Text))
+function Get-ObservationWindow { return @{nativeWindowHandle=42;processId=123} }
+$script:visualBytes=[byte[]](1,2,3)
+$script:visualMethod='printwindow'
+function Capture-Screenshot { return @{method=$script:visualMethod;bounds=@{x=-200;y=20;width=100;height=60};pngBytes=$script:visualBytes} }
+function Get-ExtendedFrameBounds { return @{x=-200;y=20;width=100;height=60} }
+$guard=@{pid=123;dx=10;dy=12;width=100;height=60;expires=[DateTimeOffset]::UtcNow.AddMinutes(1).ToUnixTimeMilliseconds()}
+$sha=[Security.Cryptography.SHA256]::Create()
+try { $guard.digest=[BitConverter]::ToString($sha.ComputeHash($script:visualBytes)).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }
+$actionArgs=@{_visualGuard=$guard;nativeWindowHandle=42}
+$point=@{x=0;y=0}
+Confirm-VisualPoint $actionArgs $point $false
+if ($point.x -ne -190 -or $point.y -ne 32) { throw 'Visual target did not follow a translated window' }
+try { Confirm-VisualPoint $actionArgs $point $true; throw 'Expected covered foreground refusal' }
+catch { if ($_.Exception.Message -notlike 'WCU_VISUAL_STALE*') { throw } }
+$script:visualMethod='screen-region'
+Confirm-VisualPoint $actionArgs $point $true
+$script:visualBytes[0]=4
+try { Confirm-VisualPoint $actionArgs $point $false; throw 'Expected stale frame refusal' }
+catch { if ($_.Exception.Message -notlike 'WCU_VISUAL_STALE*') { throw } }
+Write-Output 'PASS window-only capture, translated visual targets, guarded foreground and dispatch-time stale-frame refusal'
