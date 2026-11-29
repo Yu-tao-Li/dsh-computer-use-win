@@ -241,6 +241,20 @@ try {
   await until(()=>tools.schemas().length===1&&tools.schemas()[0].name.endsWith('windows_computer_use_wait'));
   await settings.update(entry.options.id,{toolPreset:'full'});
   await until(()=>tools.schemas().length===26);
+  // M2 component decoupling: computerUseEnabled & browserEnabled update tools.schemas() and liveFile cleanly.
+  await settings.update(entry.options.id,{computerUseEnabled:false,browserEnabled:true});
+  await until(()=>tools.schemas().length===23);
+  assert.equal(tools.schemas().some(t=>t.name.endsWith('launch_app')),false);
+  assert.equal(JSON.parse(await readFile(liveFile,'utf8')).computerUseEnabled,false);
+  await settings.update(entry.options.id,{computerUseEnabled:true,browserEnabled:false});
+  const setValueHasBrowserTab=()=>{
+    const properties=tools.schemas().find(t=>t.name.endsWith('set_value'))?.parameters?.properties;
+    return properties && Object.hasOwn(properties,'browserTab');
+  };
+  await until(()=>tools.schemas().length===26&&setValueHasBrowserTab()===false);
+  assert.equal(JSON.parse(await readFile(liveFile,'utf8')).browserEnabled,false);
+  await settings.update(entry.options.id,{computerUseEnabled:true,browserEnabled:true});
+  await until(()=>tools.schemas().length===26&&setValueHasBrowserTab()===true);
   await assert.rejects(settings.update(entry.options.id,{toolPreset:'unknown'}));
   assert.equal(fiber.uid,originalFiber,'Tool changes keep the adapter owner while refreshing its bridge');
   await settings.update(entry.options.id,{resumeToken:1,previewToken:1});
@@ -272,7 +286,7 @@ try {
   }finally{process.off('unhandledRejection',onRejection);}
   assert.deepEqual(rejected,[],'A desktop that cannot start rejects nothing outside the adapter');
   const settingsMatrix=process.env.WCU_TEST_ALL_SETTINGS==='1'
-    ?await (await import('./settings-matrix.mjs')).runSettingsMatrix({settings,namespace:entry.options.id,liveFile,documentPath:editor.documentPath,until,root}):undefined;
+    ?await (await import('./settings-matrix.mjs')).runSettingsMatrix({settings:new (await load('@deepseek-ai/dsh-api-settings-controller')).SettingsController(ctx),namespace:entry.options.id,liveFile,documentPath:editor.documentPath,until,root}):undefined;
   const report={passed:true,hostVersion:require('@deepseek-ai/dsh/package.json').version,bridgeVersion:require('@deepseek-ai/dsh-mcp-client/package.json').version,
     namespace:entry.options.id,settingsMatrix,volatileSettings:true,liveDisplayConfig:true,toolSelectionReload:[26,2,0,26],presetReload:[1,12,26,1,26,1,26,1,1,26],lazyPresetPersistence:true,lazyWorkerRestart:true,lazyDynamicRegistry:[1,3,26,1,2,1],customSelectionPreserved:true,allToolsDefault:true,toolSelectionPersistence:true,invalidToolRejected:true,
     remoteVisibilityPersistence:true,remoteVisibilityLiveConfig:true,previewAndResumeSignals:true,cursorIndicatorPersistence:true,cursorIndicatorLiveConfig:true,shortcutPersistence:true,shortcutValidation:true,shortcutClear:true,lockedConfigWriteRetried:true,unreachableDesktopContained:true,existingUserProfilesModified:false,physicalInputSent:false,profileFixture:root};

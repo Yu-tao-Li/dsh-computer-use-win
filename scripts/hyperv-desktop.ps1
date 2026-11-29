@@ -127,7 +127,8 @@ function Resolve-Guest {
   if ($trimmed -match '^\[([0-9A-Fa-f:]+)\](?::(\d+))?$') {
     $remoteHost = $Matches[1]
     $portText = $Matches[2]
-    if (-not $remoteHost.Contains(':')) { throw $err }
+    $parsedIp = $null
+    if (-not [Net.IPAddress]::TryParse($remoteHost, [ref]$parsedIp) -or $parsedIp.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetworkV6) { throw $err }
   } elseif ($trimmed -match '^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(?::(\d+))?$') {
     $remoteHost = $Matches[1]
     $portText = $Matches[2]
@@ -157,16 +158,24 @@ function Connect-Target($Guest, [pscredential]$Credential) {
     return (New-PSSession -ComputerName $Guest.Host -Port $Guest.Port -Credential $Credential -Authentication Negotiate -SessionOption $option -ErrorAction Stop)
   } catch {
     $message = [string]$_.Exception.Message
-    $code = $null
-    if ($_.Exception.PSObject.Properties['ErrorCode']) { $code = $_.Exception.ErrorCode }
-    elseif ($_.Exception.InnerException -and $_.Exception.InnerException.PSObject.Properties['ErrorCode']) { $code = $_.Exception.InnerException.ErrorCode }
-    if ($message -match 'TrustedHosts') {
+    $codes = @()
+    foreach ($ex in @(
+      $_.Exception,
+      $_.Exception.InnerException,
+      $(if ($_.Exception.PSObject.Properties['ErrorRecord'] -and $_.Exception.ErrorRecord) { $_.Exception.ErrorRecord.Exception }),
+      $(if ($_.Exception.PSObject.Properties['ErrorRecord'] -and $_.Exception.ErrorRecord -and $_.Exception.ErrorRecord.Exception) { $_.Exception.ErrorRecord.Exception.InnerException })
+    )) {
+      if (-not $ex) { continue }
+      if ($ex.PSObject.Properties['ErrorCode'] -and $null -ne $ex.ErrorCode -and $ex.ErrorCode -ne 0) { $codes += $ex.ErrorCode }
+      if ($ex.PSObject.Properties['NativeErrorCode'] -and $null -ne $ex.NativeErrorCode -and $ex.NativeErrorCode -ne 0) { $codes += $ex.NativeErrorCode }
+    }
+    if ($message -match 'TrustedHosts' -or @($codes | Where-Object { $_ -in @(-2144108316, 2150858980) }).Count -gt 0) {
       throw 'WCU_REMOTE_TRUST: add this address to WinRM TrustedHosts on this PC (see the setup step), then try again.'
     }
-    if ($code -in @(1326, 1330, 1907, -2147023570, -2147023566, -2147022989) -or $message -match '(?i)logon failure|password has expired') {
+    if (@($codes | Where-Object { $_ -in @(1326, 1327, 1330, 1331, 1907, 1909, -2147023570, -2147023569, -2147023566, -2147023565, -2147022989, -2147022987) }).Count -gt 0 -or $_.FullyQualifiedErrorId -match 'LogonFailure' -or $message -match '(?i)logon failure|password has expired') {
       throw ('WCU_REMOTE_SIGNIN_FAILED: ' + $message)
     }
-    if ($code -in @(5, -2147024891) -or $_.FullyQualifiedErrorId -match '^AccessDenied(?:,|$)' -or $message -match '(?i)access is denied') {
+    if (@($codes | Where-Object { $_ -in @(5, -2147024891) }).Count -gt 0 -or $_.FullyQualifiedErrorId -match '^AccessDenied(?:,|$)' -or $message -match '(?i)access is denied') {
       throw ('WCU_REMOTE_ACCESS_DENIED: The target refused the WinRM session. Check the account''s PowerShell remoting permissions. ' + $message)
     }
     $localWinrm = Get-Service -Name WinRM -ErrorAction SilentlyContinue
@@ -279,6 +288,50 @@ $guestCleanup = {
 }
 
 if ($Mode -eq 'Probe') {
+  if ($Backend -eq 'WinRM') {
+    $svc = Get-Service -Name WinRM -ErrorAction SilentlyContinue
+    $serviceExists = [bool]$svc
+    $serviceStatus = if ($svc) { [string]$svc.Status } else { 'Missing' }
+    $serviceRunning = [bool]($svc -and $svc.Status -eq 'Running')
+    $startType = if ($svc -and $svc.PSObject.Properties['StartType'] -and $null -ne $svc.StartType) { [string]$svc.StartType } elseif ($svc) { 'Unknown' } else { 'Missing' }
+    $hasPsSession = [bool](Get-Command New-PSSession -ErrorAction SilentlyContinue)
+    $trusted = ''
+    foreach ($regPath in @(
+      'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WSMAN\Client',
+      'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WinRM\Client'
+    )) {
+      try {
+        $props = Get-ItemProperty -LiteralPath $regPath -ErrorAction SilentlyContinue
+        if ($props) {
+          foreach ($propName in @('trusted_hosts', 'TrustedHosts', 'TrustedHostsList')) {
+            if ($props.PSObject.Properties[$propName] -and -not [string]::IsNullOrWhiteSpace([string]$props.$propName)) {
+              $trusted = [string]$props.$propName
+              break
+            }
+          }
+        }
+      } catch {}
+      if ($trusted) { break }
+    }
+    $trustedHostsConfigured = -not [string]::IsNullOrWhiteSpace($trusted)
+    $available = $serviceExists -and $hasPsSession -and ($startType -ne 'Disabled')
+    $reason = if ($available) { $null } elseif (-not $serviceExists -or -not $hasPsSession) { 'winrm-missing' } else { 'service-disabled' }
+    [Console]::WriteLine(([ordered]@{
+      ok = $true
+      backend = 'winrm'
+      available = $available
+      reason = $reason
+      details = [ordered]@{
+        serviceExists = $serviceExists
+        serviceStatus = $serviceStatus
+        serviceRunning = $serviceRunning
+        startType = $startType
+        hasPsSession = $hasPsSession
+        trustedHostsConfigured = $trustedHostsConfigured
+      }
+    } | ConvertTo-Json -Compress))
+    exit 0
+  }
   $edition = ''
   try {
     $edition = [string](Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name 'EditionID' -ErrorAction Stop)
@@ -382,7 +435,7 @@ try {
     WCU_IMAGE_MODE='inline'; WCU_BROWSER_ATTACH_USER='0'; WCU_APPROVAL_LEDGER=[IO.Path]::Combine($remote,'approvals.json')
   }
   # The guest has its own loopback interface; the host web server's port is not a guest service.
-  foreach ($key in @('WCU_TOOL_MODE','WCU_ENABLED_TOOLS','WCU_BROWSER_APP','WCU_BROWSER_HEADLESS','WCU_BROWSER_SIGNIN','WCU_SETTINGS_JSON','WCU_ADAPTER_NOTICES','WCU_APPROVAL_SECRET','WCU_LOCALE')) {
+  foreach ($key in @('WCU_TOOL_MODE','WCU_ENABLED_TOOLS','WCU_COMPUTER_USE_ENABLED','WCU_BROWSER_ENABLED','WCU_BROWSER_APP','WCU_BROWSER_HEADLESS','WCU_BROWSER_SIGNIN','WCU_SETTINGS_JSON','WCU_ADAPTER_NOTICES','WCU_APPROVAL_SECRET','WCU_LOCALE')) {
     $value = [Environment]::GetEnvironmentVariable($key)
     if ($null -ne $value) { $guestEnvironment[$key] = $value }
   }

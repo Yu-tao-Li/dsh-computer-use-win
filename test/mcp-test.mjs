@@ -9,7 +9,7 @@ const SERVER = process.argv[2] || path.join(__dirname, "..", "mcp", "server.mjs"
 const TOOL = process.argv[3] || "windows_computer_use_list_windows";
 const ARGS = process.argv[4] || JSON.stringify({ maxWindows: 5 });
 
-const child = spawn("node", [SERVER], { stdio: ["pipe", "pipe", "pipe"] });
+const child = spawn("node", [SERVER], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
 let buf = "";
 const responses = [];
 child.stdout.on("data", (d) => {

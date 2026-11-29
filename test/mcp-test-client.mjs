@@ -26,7 +26,7 @@ export class McpTestClient {
     const id=this.next++;
     return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{this.pending.delete(id);reject(new Error('MCP timeout: '+method))},timeout);this.pending.set(id,{resolve,reject,timer});this.child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n')});
   }
-  async init(){const result=await this.request('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'dsh-desktop-intake',version:'1.0.0'}});this.child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n');return result}
+  async init(timeout){const result=await this.request('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'dsh-desktop-intake',version:'1.0.0'}},timeout);this.child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n');return result}
   async call(name,args={}){const result=await this.request('tools/call',{name,arguments:args});this.transcript.push({at:new Date().toISOString(),name,args,result});return result}
   close(){this.child.stdin.end();this.child.kill()}
 }

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- 新设置页遇到旧后台时会标出需要重启的选项，其他受支持的设置仍可正常保存。图标识别增加可复制的环境配置命令和验证示例。
+
+- #101、#104、#105：修正 WinRM 的 IPv6 地址提示、对话开关的延迟刷新和新宿主的工具参数过滤。Windows 沙盒完成客户端安装后可继续原来的启动请求。
+- 设置页重新排版：6 张卡并成 5 张（总开关、工作方式、网页与浏览器、接管提示与停止、默认收起的高级；原来的“能力”改名“总开关”），设置对话框里的默认页面从约 1520 缩短到约 900 CSS 像素。“工作方式”卡片只有一行：桌面操控（少打扰、前台操作、虚拟机）和工具加载并排，下拉框和开关一样放在名字同一行的右端，原来的“更多说明”去掉；工具加载不再收在“高级”里，“高级”只剩本机识别图标。名字下面不再另写一行小字，只有实验功能留一个“实验”小标签；卡片标题不再带 ⓘ，每个 ⓘ 的说明缩成一两句。每张卡都是两个一行、没有半空的行（“优先用网页控件”移到“总开关”，紧挨着浏览器操控）；开关和名字在同一行，不再单独占一行，所有卡片的开关和下拉框都在两列的右边对齐，同一行两项的名字也在同一高度；名字缩短到设置对话框里不折行（“显示浏览器窗口”“思考与操作浮窗”“优先用网页控件”“边缘与提示条”，“浏览器类型”改成“浏览器”）；“再加一个停止键”放在名字下面一行；示意图缩小；“更多选项”里的输入框和下拉框一样宽。插件页上 DSH 已经显示名字和介绍，卡片里不再重复，只留版本和按钮；页面最宽 560 像素，插件页和设置对话框排版一致，两列不会被拉开。和 DSH 自己的设置页一样改了就生效，不再有“保存更改”栏：开关和选项点一下就生效，输入框按回车或点到别处生效。连着改几个开关时，工具只重启一次。虚拟机还缺名称或地址时先不切换，页面写明仍按哪种方式工作。浮窗的宽、高、X、Y 四个数字框去掉了，改用“调整浮窗”直接拖。虚拟机（Hyper-V、Windows 沙盒、远程 Windows）和本机识别图标的配置步骤最前面加了“推荐给 DSH 做”：一句可以直接发给 DSH 的话（带复制按钮），在新对话里发出去，DSH 会逐项检查、补上缺的步骤，需要管理员权限或重启前先问你。
+- #104：输入框旁的对话开关默认关闭，在设置页“总开关”里打开“对话里单独开关”后出现。以前关掉这一项只是隐藏按钮，之前关过的对话仍被悄悄限制；现在关掉后所有对话都按全局设置执行，`/wincu` 也不出现，各对话之前的选择保留，重新打开后恢复。对话里那行英文“Session capabilities …”改为跟随 DSH 语言的一行记录。修复新版 DSH 拒绝切换命令的问题。
+- #107：启用本地视觉识别后，缺少控件的窗口会自动补充 OCR 文字和图标。也可用 `snapshot(vision: true)` 查找“撤销”等无文字按钮。21 种标准符号优先匹配 Windows 字形。窗口平移后可继续点击，图标重排后会要求重新观察。设置页新增“检测环境”，列出所选 Python 的版本、还缺的依赖和模型从哪里来，并指出该做哪一步；连不上 Hugging Face 时，可按页面上的命令经镜像把模型准备到本机，加载前逐个核对 SHA-256。
+- #108：在 125%、150% 等缩放下，后台截取不支持高分屏的旧程序窗口（比如 Windows PowerShell 里的 WinForms 窗口）时，画面只占图片左上角约三分之二，其余是空白，按截图算出的点击位置会偏（150% 时窗口右下角偏约 120 像素）。现在先按窗口自己的尺寸截图，再放大到它在屏幕上的实际大小，截图里的像素又和屏幕像素一一对应（imageScale 仍为 1）。
+- 检查更新经国内镜像查到新版本时，安装也从同一个镜像下载；以前安装只走 npm 官方源，官方源连不上时只能去插件市场更新。
+
 ## 0.6.4 — 2026-11-25
 
 本版处理四个反馈：副屏上最大化的窗口不再被当成全屏（[#100](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/100)）；按 Esc 停止后 Esc 不会再一直算按着、让拖放失效，真实输入做到一半后端被结束时，插件按下的键和鼠标键也会被松开（[#99](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/99)）；虚拟机工作方式新增“远程 Windows（WinRM，实验）”，Windows 家庭版也能在 VMware、VirtualBox 里的 Windows 或另一台电脑上操作（[#101](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/101)）；插件更省上下文和内存：默认懒启动，接管助手只在需要时运行（[#102](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/102)）。/ This release handles four reports: a maximized window on a second monitor no longer counts as full screen ([#100](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/100)); stopping with Esc no longer leaves Esc down and drag and drop broken, and keys and mouse buttons the plugin pressed are released when a backend is stopped in the middle of real input ([#99](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/99)); Virtual machine mode adds Remote Windows (WinRM, experimental), so Windows Home can work in Windows on VMware, VirtualBox or another PC ([#101](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/101)); and the plugin takes less context and memory: Lazy loading by default, and the takeover helper runs only while it is needed ([#102](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/102)).

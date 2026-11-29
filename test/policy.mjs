@@ -91,5 +91,27 @@ const allow=async()=>({kind:'allow'});
 assert.equal((await desktopHooks['tools/pre-execute'](navigation,allow)).kind,'deny','The DSH host port remains protected on the current desktop');
 inGuest=true;
 assert.equal((await desktopHooks['tools/pre-execute'](navigation,allow)).kind,'allow','The same loopback port in a VM belongs to the guest');
+let liveSessionState={computerUse:true,browser:true};
+const toctouHooks={};
+installHostPolicy({on:(name,fn)=>toctouHooks[name]=fn},{
+  approvalSecret:key,hostPorts:[],sessionToolsFor:()=>liveSessionState,
+});
+const nonGatedShot={name:'mcp__wincu__windows_computer_use_screenshot',arguments:{},agent:{id:'toctou-agent'}};
+assert.equal((await toctouHooks['tools/pre-execute'](nonGatedShot,allow)).kind,'allow');
+liveSessionState={computerUse:false,browser:false};
+await assert.rejects(
+  toctouHooks['tools/execute'](nonGatedShot,async()=>{throw Error('Must not dispatch disabled non-gated call');}),
+  /WCU_DISABLED_IN_SESSION/,
+);
+liveSessionState={computerUse:true,browser:true};
+const origListArgs={};
+const nonGatedList={name:'mcp__wincu__windows_computer_use_list_windows',arguments:origListArgs,agent:{id:'toctou-agent'}};
+assert.equal((await toctouHooks['tools/pre-execute'](nonGatedList,allow)).kind,'allow');
+liveSessionState={computerUse:false,browser:true};
+let seenSessionTools;
+await toctouHooks['tools/execute'](nonGatedList,async()=>{seenSessionTools=nonGatedList.arguments._wcuSessionTools;return {ok:true};});
+assert.deepEqual(seenSessionTools,{computerUse:false,browser:true});
+assert.equal(nonGatedList.arguments,origListArgs);
+assert.equal(Object.hasOwn(nonGatedList.arguments,'_wcuSessionTools'),false);
 assert.equal(classifyOperation('set_value',{elementId:'t123:4',value:path.join(root,'missing-file')}).kind,'allow','A nonexistent path in a text field is not an upload');
 console.log(JSON.stringify({passed:true,tableCases:cases.length,realPathRoots:true,oneTimeExactGrant:true,persistentReplayProtection:true,lockedOrDamagedLedgerFailsClosed:true,dynamicHostPort:true,downstreamPolicyPreserved:true,changedArgumentsRefused:true}));

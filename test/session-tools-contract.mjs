@@ -1,0 +1,353 @@
+// Unit and HTTP contract tests for Issue #104 Part 2 (per-conversation session-tools toggle).
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import {
+  SESSION_TOOLS_ROUTE,
+  parseWincuCommandArgs,
+  foldWincuSessionEvents,
+  createSessionToolsProjectionUnit,
+  filterAssemblyForSession,
+  createSessionToolsHandler,
+  effectiveSessionView,
+  formatSessionToolsStatus,
+  wincuUsageText,
+} from '../mcp/session-tools.mjs';
+import { checkSessionToolAccess } from '../mcp/policy.mjs';
+import { DESKTOP_ONLY_TOOLS, pruneToolSchemaForComponents } from '../mcp/catalog.mjs';
+import { buildServerInstructions, normalizeSettings, enabledToolsForSettings } from '../mcp/settings.mjs';
+
+const PFX = 'mcp__wincu__windows_computer_use_';
+
+// 1. parseWincuCommandArgs
+assert.equal(parseWincuCommandArgs(''), null);
+assert.equal(parseWincuCommandArgs('   '), null);
+assert.equal(parseWincuCommandArgs('unknown-arg'), null);
+assert.equal(parseWincuCommandArgs('[]'), null);
+assert.equal(parseWincuCommandArgs('{"other":true}'), null);
+assert.deepEqual(parseWincuCommandArgs('off'), { computerUse: false, browser: false });
+assert.deepEqual(parseWincuCommandArgs('ON'), { computerUse: true, browser: true });
+assert.deepEqual(parseWincuCommandArgs('toggle', { computerUse: true, browser: false }), { computerUse: false, browser: false });
+assert.deepEqual(parseWincuCommandArgs('toggle', { computerUse: false, browser: false }), { computerUse: true, browser: true });
+assert.deepEqual(parseWincuCommandArgs('desktop off', { computerUse: true, browser: true }), { computerUse: false, browser: true });
+assert.deepEqual(parseWincuCommandArgs('desktop toggle', { computerUse: true, browser: true }), { computerUse: false, browser: true });
+assert.deepEqual(parseWincuCommandArgs('desktop toggle', { computerUse: false, browser: false }), { computerUse: true, browser: false });
+assert.deepEqual(parseWincuCommandArgs('computer-use on', { computerUse: false, browser: false }), { computerUse: true, browser: false });
+assert.deepEqual(parseWincuCommandArgs('browser off', { computerUse: true, browser: true }), { computerUse: true, browser: false });
+assert.deepEqual(parseWincuCommandArgs('browser toggle', { computerUse: true, browser: true }), { computerUse: true, browser: false });
+assert.deepEqual(parseWincuCommandArgs('browser toggle', { computerUse: false, browser: false }), { computerUse: false, browser: true });
+assert.deepEqual(parseWincuCommandArgs('computerUse=false browser=true'), { computerUse: false, browser: true });
+assert.deepEqual(parseWincuCommandArgs('{"computerUse":false,"browser":true}'), { computerUse: false, browser: true });
+assert.deepEqual(parseWincuCommandArgs('{"browser":false}', { computerUse: true, browser: true }), { computerUse: true, browser: false });
+
+// 2. foldWincuSessionEvents & createSessionToolsProjectionUnit
+// Per-chat choices apply while the chat switch is on in settings (it is off by
+// default; the paused case is checked further down).
+const global = normalizeSettings({ computerUseEnabled: true, browserEnabled: true, showChatControls: true });
+const unit = createSessionToolsProjectionUnit(() => global);
+assert.equal(unit.key, 'wincu');
+assert.equal(unit.stateVersion, 1);
+const s0 = unit.init();
+assert.deepEqual(s0, { computerUse: null, browser: null });
+for (const computerUse of [null, true, false]) {
+  for (const browser of [null, true, false]) {
+    const overrides = { computerUse, browser };
+    const saved = unit.stateSchema.parse(JSON.parse(JSON.stringify(overrides)));
+    assert.deepEqual(saved, overrides);
+    assert.deepEqual(unit.wire.viewSchema.parse(unit.wire.view(saved)), unit.view(overrides));
+  }
+}
+for (const invalid of [null, [], {}, { computerUse: false }, { computerUse: 0, browser: null }]) {
+  assert.throws(() => unit.stateSchema.parse(invalid), TypeError);
+}
+assert.equal(Object.is(unit.apply(s0, { type: 'user/message', data: {} }), s0), true);
+assert.equal(Object.is(unit.apply(s0, { type: 'command/run', data: { name: 'plan', args: ' off' } }), s0), true);
+assert.equal(Object.is(unit.apply(s0, { type: 'command/run', data: { name: 'wincu', args: '' } }), s0), true);
+assert.equal(Object.is(unit.apply(s0, { type: 'command/run', data: { name: 'wincu', args: ' invalid' } }), s0), true);
+
+const s1 = unit.apply(s0, { type: 'command/run', data: { name: 'wincu', args: ' off' } });
+assert.deepEqual(s1, { computerUse: false, browser: false });
+assert.equal(Object.is(unit.apply(s1, { type: 'command/run', data: { name: 'wincu', args: ' off' } }), s1), true, 'Idempotent transition preserves Object.is');
+assert.deepEqual(unit.schema.parse(unit.view(s1)), { computerUse: false, browser: false, globalComputerUse: true, globalBrowser: true, overrideComputerUse: false, overrideBrowser: false });
+
+const s2 = unit.apply(s1, { type: 'command/run', data: { name: 'wincu', args: ' browser on' } });
+assert.deepEqual(s2, { computerUse: false, browser: true });
+assert.deepEqual(foldWincuSessionEvents([
+  { type: 'command/run', data: { name: 'wincu', args: ' off' } },
+  { type: 'command/run', data: { name: 'wincu', args: ' browser on' } },
+], global), { computerUse: false, browser: true });
+assert.deepEqual(foldWincuSessionEvents([
+  { type: 'command/run', data: { commandId: 'c1', name: 'wincu', args: ' off' } },
+  { type: 'command/run', data: { commandId: 'c2', name: 'wincu', args: ' toggle' } },
+], global, { excludeCommandId: 'c2' }), { computerUse: false, browser: false });
+assert.deepEqual(foldWincuSessionEvents([
+  { type: 'command/run', data: { commandId: 'cmd-open', name: 'wincu', args: ' toggle' } },
+  { type: 'command/run', data: { commandId: 'wcu-http-1', name: 'wincu', args: ' {"computerUse":false,"browser":true}' } },
+  { type: 'command/done', data: { commandId: 'wcu-http-1', kind: 'success' } },
+], global, { excludeOpenSlashCommands: true }), { computerUse: false, browser: true });
+assert.deepEqual(foldWincuSessionEvents([
+  { type: 'command/run', data: { commandId: 'cmd-done', name: 'wincu', args: ' off' } },
+  { type: 'command/done', data: { commandId: 'cmd-done', kind: 'success' } },
+  { type: 'command/run', data: { commandId: 'cmd-open', name: 'wincu', args: ' toggle' } },
+], global, { excludeOpenSlashCommands: true }), { computerUse: false, browser: false });
+
+// Global ceiling caps view, and partial toggle under global (F, T) preserves null inheritance
+const globalCUOff = normalizeSettings({ computerUseEnabled: false, browserEnabled: true, showChatControls: true });
+const unitCUOff = createSessionToolsProjectionUnit(() => globalCUOff);
+assert.deepEqual(unitCUOff.view({ computerUse: true, browser: true }), {
+  computerUse: false,
+  browser: true,
+  globalComputerUse: false,
+  globalBrowser: true,
+  overrideComputerUse: true,
+  overrideBrowser: true,
+});
+assert.deepEqual(parseWincuCommandArgs('browser off', { computerUse: null, browser: null }, globalCUOff), {
+  computerUse: null,
+  browser: false,
+});
+assert.deepEqual(parseWincuCommandArgs('toggle', { computerUse: null, browser: false }, globalCUOff), {
+  computerUse: true,
+  browser: true,
+});
+assert.deepEqual(foldWincuSessionEvents([
+  { type: 'command/run', data: { name: 'wincu', args: ' browser off' } },
+], globalCUOff), { computerUse: null, browser: false });
+let activeGlobalForUnit = globalCUOff;
+const unitPartialInherit = createSessionToolsProjectionUnit(() => activeGlobalForUnit);
+const partialState = unitPartialInherit.apply(unitPartialInherit.init(), {
+  type: 'command/run',
+  data: { name: 'wincu', args: ' browser off' },
+});
+assert.deepEqual(partialState, { computerUse: null, browser: false });
+assert.deepEqual(unitPartialInherit.view(partialState), {
+  computerUse: false,
+  browser: false,
+  globalComputerUse: false,
+  globalBrowser: true,
+  overrideComputerUse: null,
+  overrideBrowser: false,
+});
+activeGlobalForUnit = global;
+assert.deepEqual(unitPartialInherit.view(partialState), {
+  computerUse: true,
+  browser: false,
+  globalComputerUse: true,
+  globalBrowser: true,
+  overrideComputerUse: null,
+  overrideBrowser: false,
+});
+
+// Per-chat choices apply only while the chat switch is on in settings. Off,
+// every conversation follows the settings; the choices stay recorded and
+// apply again when the switch comes back. Settings without the field keep
+// the choices active (older callers).
+const chatOff = normalizeSettings({ computerUseEnabled: true, browserEnabled: true, showChatControls: false });
+const chatOn = normalizeSettings({ computerUseEnabled: true, browserEnabled: true, showChatControls: true });
+assert.deepEqual(effectiveSessionView({ computerUse: false, browser: false }, chatOff), {
+  computerUse: true, browser: true, globalComputerUse: true, globalBrowser: true,
+  overrideComputerUse: false, overrideBrowser: false, paused: true,
+});
+assert.deepEqual(effectiveSessionView({ computerUse: false, browser: null }, chatOn), {
+  computerUse: false, browser: true, globalComputerUse: true, globalBrowser: true,
+  overrideComputerUse: false, overrideBrowser: null, paused: false,
+});
+assert.equal(effectiveSessionView({ computerUse: false, browser: false }, { computerUseEnabled: true, browserEnabled: true }).computerUse, false, 'No field: choices stay active');
+assert.equal(effectiveSessionView({ computerUse: true, browser: true }, normalizeSettings({ computerUseEnabled: false, browserEnabled: true, showChatControls: false })).computerUse, false, 'Paused choices never lift a setting');
+let unitGlobal = chatOff;
+const unitPaused = createSessionToolsProjectionUnit(() => unitGlobal);
+const offState = unitPaused.apply(unitPaused.init(), { type: 'command/run', data: { name: 'wincu', args: ' off' } });
+assert.deepEqual(offState, { computerUse: false, browser: false }, 'The choice is recorded while paused');
+assert.deepEqual([unitPaused.view(offState).computerUse, unitPaused.view(offState).browser], [true, true], 'Paused: the conversation follows the settings');
+unitGlobal = chatOn;
+assert.deepEqual([unitPaused.view(offState).computerUse, unitPaused.view(offState).browser], [false, false], 'Back on: the recorded choice applies again');
+
+// The command row reads in DSH's language; English stays the fallback.
+assert.equal(formatSessionToolsStatus({ computerUse: false, browser: true }, chatOn), 'Session capabilities — Desktop Computer Use: OFF, Browser Use: ON.');
+assert.equal(formatSessionToolsStatus({ computerUse: false, browser: true }, chatOn, 'zh-CN'), '本对话：桌面操控 关 · 浏览器操控 开');
+assert.equal(formatSessionToolsStatus({ computerUse: false, browser: true }, globalCUOff, 'zh'), '本对话：桌面操控 关（设置中已关闭） · 浏览器操控 开');
+assert.match(formatSessionToolsStatus({ computerUse: true, browser: true }, chatOff, 'zh'), /本对话按设置执行$/);
+assert.match(formatSessionToolsStatus({ computerUse: true, browser: true }, chatOff, 'en-US'), /follows the settings\.$/);
+assert.equal(wincuUsageText('ru'), 'Usage: /wincu [on|off|toggle|desktop on|off|browser on|off]');
+assert.match(wincuUsageText('zh-Hans'), /^用法：\/wincu/);
+
+// 3. filterAssemblyForSession across (T,T), (F,F), (F,T), (T,F)
+const globalInstructions = buildServerInstructions(global, enabledToolsForSettings(global));
+const sampleAssembly = {
+  tools: [
+    { name: 'shell', parameters: { type: 'object', properties: { cmd: { type: 'string' } } } },
+    { name: `${PFX}launch_app`, parameters: { type: 'object', properties: { target: { type: 'string' }, activate: { type: 'boolean' } } } },
+    { name: `${PFX}ocr`, parameters: { type: 'object', properties: { query: { type: 'string' } } } },
+    { name: `${PFX}move_window`, parameters: { type: 'object', properties: { x: { type: 'integer' } } } },
+    { name: `${PFX}set_value`, parameters: { type: 'object', properties: { elementId: { type: 'string' }, value: { type: 'string' }, browserTab: { type: 'string' }, nativeWindowHandle: { type: 'integer' }, fallbackType: { type: 'boolean' } } } },
+    { name: `${PFX}wait_for`, parameters: { type: 'object', properties: { condition: { type: 'string', enum: ['window', 'element', 'text'], default: 'window' }, scope: { type: 'string' }, browserTab: { type: 'string' } } } },
+    { name: `${PFX}tools`, parameters: { type: 'object', properties: { operation: { type: 'string' } } } },
+  ],
+  sections: [
+    { name: 'core:system', text: 'Core instructions' },
+    { name: 'mcp:wincu', text: globalInstructions },
+  ],
+  contexts: [],
+  variables: {},
+};
+
+const unchanged = filterAssemblyForSession(sampleAssembly, { sessionState: { computerUse: true, browser: true }, globalSettings: global });
+assert.equal(unchanged, sampleAssembly);
+
+const ff = filterAssemblyForSession(sampleAssembly, { sessionState: { computerUse: false, browser: false }, globalSettings: global });
+assert.deepEqual(ff.tools.map(t => t.name), ['shell']);
+assert.deepEqual(ff.sections.map(s => s.name), ['core:system']);
+
+const ft = filterAssemblyForSession(sampleAssembly, { sessionState: { computerUse: false, browser: true }, globalSettings: global });
+assert.deepEqual(ft.tools.map(t => t.name), ['shell', `${PFX}set_value`, `${PFX}wait_for`, `${PFX}tools`]);
+const ftSetVal = ft.tools.find(t => t.name === `${PFX}set_value`);
+assert.ok(ftSetVal.parameters.properties.browserTab);
+assert.equal(ftSetVal.parameters.properties.nativeWindowHandle, undefined);
+assert.equal(ftSetVal.parameters.properties.fallbackType, undefined);
+const ftWaitFor = ft.tools.find(t => t.name === `${PFX}wait_for`);
+assert.deepEqual(ftWaitFor.parameters.properties.condition.enum, ['element', 'text']);
+assert.equal(ftWaitFor.parameters.properties.scope, undefined);
+const ftSection = ft.sections.find(s => s.name === 'mcp:wincu').text;
+assert.match(ftSection, /Browser-only policy/i);
+assert.doesNotMatch(ftSection, /Excel:|Computer Use is the fallback/i);
+
+const tf = filterAssemblyForSession(sampleAssembly, { sessionState: { computerUse: true, browser: false }, globalSettings: global });
+assert.equal(tf.tools.length, sampleAssembly.tools.length);
+assert.equal(tf.tools.find(t => t.name === `${PFX}set_value`).parameters.properties.browserTab, undefined);
+const tfSection = tf.sections.find(s => s.name === 'mcp:wincu').text;
+assert.doesNotMatch(tfSection, /Browser-first policy|browserTab/i);
+assert.match(tfSection, /Excel:/);
+
+// Parity/custom mcp:wincu text preserved when at least one component is ON
+const parityAssembly = {
+  ...sampleAssembly,
+  sections: [{ name: 'mcp:wincu', text: 'Windows Computer Use MCP instructions parity section.' }],
+};
+assert.equal(
+  filterAssemblyForSession(parityAssembly, { sessionState: { computerUse: false, browser: true }, globalSettings: global }).sections[0].text,
+  'Windows Computer Use MCP instructions parity section.',
+);
+assert.equal(
+  filterAssemblyForSession(parityAssembly, { sessionState: { computerUse: false, browser: false }, globalSettings: global }).sections.length,
+  0,
+);
+
+// sdkSectionText replacement refreshes tools:sdk across (F,F), (F,T), and (T,T)
+const sdkSampleAssembly = {
+  ...sampleAssembly,
+  sections: [
+    ...sampleAssembly.sections,
+    { name: 'tools:sdk', text: 'stale sdk with launch_app and other_tool' },
+  ],
+};
+const sdkUpdatedFF = filterAssemblyForSession(sdkSampleAssembly, {
+  sessionState: { computerUse: false, browser: false },
+  globalSettings: global,
+  sdkSectionText: 'fresh sdk with other_tool only',
+});
+assert.deepEqual(sdkUpdatedFF.sections.map(s => s.name), ['core:system', 'tools:sdk']);
+assert.equal(sdkUpdatedFF.sections.find(s => s.name === 'tools:sdk').text, 'fresh sdk with other_tool only');
+const sdkUpdatedTT = filterAssemblyForSession(sdkSampleAssembly, {
+  sessionState: { computerUse: true, browser: true },
+  globalSettings: global,
+  sdkSectionText: 'restored sdk with all tools',
+});
+assert.equal(sdkUpdatedTT.sections.find(s => s.name === 'tools:sdk').text, 'restored sdk with all tools');
+
+// 4. checkSessionToolAccess
+assert.equal(checkSessionToolAccess('shell', {}, { computerUse: false, browser: false }), null);
+assert.match(checkSessionToolAccess(`${PFX}wait`, {}, { computerUse: false, browser: false }), /^WCU_DISABLED_IN_SESSION/);
+assert.match(checkSessionToolAccess(`${PFX}tools`, {}, { computerUse: false, browser: false }), /^WCU_DISABLED_IN_SESSION/);
+for (const desktopTool of DESKTOP_ONLY_TOOLS) {
+  assert.match(checkSessionToolAccess(`${PFX}${desktopTool}`, {}, { computerUse: false, browser: true }), /^WCU_DISABLED_IN_SESSION/);
+}
+assert.match(checkSessionToolAccess(`${PFX}click`, { x: 10, y: 10 }, { computerUse: false, browser: true }), /^WCU_DISABLED_IN_SESSION/);
+assert.equal(checkSessionToolAccess(`${PFX}click`, { elementId: 't1:5' }, { computerUse: false, browser: true }), null);
+assert.equal(checkSessionToolAccess(`${PFX}wait`, { milliseconds: 1 }, { computerUse: false, browser: true }), null);
+assert.equal(checkSessionToolAccess(`${PFX}tools`, { operation: 'enable', names: ['*'] }, { computerUse: false, browser: true }), null);
+assert.match(checkSessionToolAccess(`${PFX}tools`, { operation: 'enable', names: ['*'] }, { computerUse: false, browser: false }), /^WCU_DISABLED_IN_SESSION/);
+assert.match(checkSessionToolAccess(`${PFX}tools`, { operation: 'enable', names: ['launch_app'] }, { computerUse: false, browser: true }), /^WCU_DISABLED_IN_SESSION/);
+assert.equal(checkSessionToolAccess(`${PFX}tools`, { operation: 'enable', names: ['click'] }, { computerUse: false, browser: true }), null);
+assert.match(checkSessionToolAccess(`${PFX}batch`, { steps: [{ action: 'click', arguments: { x: 1, y: 1 } }] }, { computerUse: false, browser: true }), /^WCU_DISABLED_IN_SESSION/);
+assert.equal(checkSessionToolAccess(`${PFX}batch`, { browserTab: 't1', steps: [{ action: 'click', arguments: { elementId: 't1:1' } }] }, { computerUse: false, browser: true }), null);
+assert.match(checkSessionToolAccess(`${PFX}set_value`, { elementId: 'new-tab', value: 'https://example.com' }, { computerUse: true, browser: false }), /^WCU_DISABLED_IN_SESSION/);
+assert.match(checkSessionToolAccess(`${PFX}snapshot`, { browserTab: 't1' }, { computerUse: true, browser: false }), /^WCU_DISABLED_IN_SESSION/);
+assert.match(checkSessionToolAccess(`${PFX}batch`, { steps: [{ action: 'snapshot', arguments: { browserTab: 't1' } }] }, { computerUse: true, browser: false }), /^WCU_DISABLED_IN_SESSION/);
+assert.equal(checkSessionToolAccess(`${PFX}click`, { x: 10, y: 10 }, { computerUse: true, browser: false }), null);
+
+// 5. pruneToolSchemaForComponents keeps required intact
+const pruned = pruneToolSchemaForComponents({ type: 'object', required: ['elementId', 'value'], properties: { elementId: { type: 'string' }, value: { type: 'string' }, browserTab: { type: 'string' }, fallbackType: { type: 'boolean' } } }, 'set_value', { computerUseEnabled: false, browserEnabled: true });
+assert.deepEqual(pruned.required, ['elementId', 'value']);
+assert.equal(pruned.properties.fallbackType, undefined);
+assert.ok(pruned.properties.browserTab);
+
+// 6. HTTP handler contract over real loopback HTTP server (including repeated POSTs & error draining)
+const stateMap = new Map();
+const handler = createSessionToolsHandler({
+  getSessionTools: id => stateMap.get(id) ?? { computerUse: true, browser: true },
+  setSessionTools: (id, patch) => {
+    const prev = stateMap.get(id) ?? { computerUse: true, browser: true };
+    const next = {
+      computerUse: patch.computerUse ?? prev.computerUse,
+      browser: patch.browser ?? prev.browser,
+    };
+    stateMap.set(id, next);
+    return next;
+  },
+  getGlobalDefaults: () => ({ computerUseEnabled: true, browserEnabled: true }),
+});
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url || '/', 'http://127.0.0.1');
+  if (url.pathname === SESSION_TOOLS_ROUTE) return void handler(req, res);
+  res.writeHead(404);
+  res.end();
+});
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+const { port } = server.address();
+const baseUrl = `http://127.0.0.1:${port}${SESSION_TOOLS_ROUTE}`;
+try {
+  // 403 without x-wcu-request or with cross-site
+  const r403a = await fetch(baseUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: 's1', computerUse: false }) });
+  assert.equal(r403a.status, 403);
+  const r403b = await fetch(baseUrl, { method: 'POST', headers: { 'content-type': 'application/json', 'x-wcu-request': '1', 'sec-fetch-site': 'cross-site' }, body: JSON.stringify({ sessionId: 's1', computerUse: false }) });
+  assert.equal(r403b.status, 403);
+
+  // 405 DELETE
+  const r405 = await fetch(baseUrl, { method: 'DELETE', headers: { 'x-wcu-request': '1' } });
+  assert.equal(r405.status, 405);
+  assert.equal(r405.headers.get('allow'), 'GET, POST');
+
+  // 400 malformed JSON, missing sessionId, non-boolean
+  const r400a = await fetch(baseUrl, { method: 'POST', headers: { 'content-type': 'application/json', 'x-wcu-request': '1' }, body: '{bad' });
+  assert.equal(r400a.status, 400);
+  const r400b = await fetch(baseUrl, { method: 'POST', headers: { 'content-type': 'application/json', 'x-wcu-request': '1' }, body: JSON.stringify({ sessionId: '', computerUse: false }) });
+  assert.equal(r400b.status, 400);
+  const r400c = await fetch(baseUrl, { method: 'POST', headers: { 'content-type': 'application/json', 'x-wcu-request': '1' }, body: JSON.stringify({ sessionId: 's1', computerUse: 'nope' }) });
+  assert.equal(r400c.status, 400);
+
+  // 413 >64 KiB payload
+  const big = JSON.stringify({ sessionId: 's1', computerUse: false, pad: 'x'.repeat(70 * 1024) });
+  const r413 = await fetch(baseUrl, { method: 'POST', headers: { 'content-type': 'application/json', 'x-wcu-request': '1' }, body: big });
+  assert.equal(r413.status, 413);
+
+  // Rapid GET/POST round-trips (no ECONNRESET)
+  for (let i = 0; i < 10; i++) {
+    const flag = i % 2 === 0 ? false : true;
+    const postRes = await fetch(baseUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+      body: JSON.stringify({ sessionId: 's-loop', computerUse: flag, browser: flag }),
+    });
+    assert.equal(postRes.status, 200);
+    const postBody = await postRes.json();
+    assert.equal(postBody.computerUse, flag);
+    assert.equal(postBody.browser, flag);
+    const getRes = await fetch(`${baseUrl}?sessionId=s-loop`, { headers: { 'x-wcu-request': '1' } });
+    assert.equal(getRes.status, 200);
+    const getBody = await getRes.json();
+    assert.equal(getBody.computerUse, flag);
+  }
+} finally {
+  server.close();
+}
+
+console.log(JSON.stringify({ passed: true, unitAndHttpContracts: true }));

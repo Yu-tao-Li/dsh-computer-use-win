@@ -14,6 +14,7 @@ export const bytesOf = value => Buffer.byteLength(JSON.stringify(value), 'utf8')
 export function summarizeTree(node, root = true) {
   if (!node || typeof node !== 'object') return node;
   const out = { id: node.id, controlType: node.controlType };
+  if (node.source === 'vision' || node.source === 'ocr') out.source = node.source;
   if (node.name) out.name = node.name;
   if (node.isEnabled === false) out.disabled = true;
   if (node.hasKeyboardFocus === true) out.focused = true;

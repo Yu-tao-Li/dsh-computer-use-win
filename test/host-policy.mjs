@@ -70,6 +70,37 @@ try{
  for(const [action,input]of [['launch_app',args],['set_value',{elementId:'new-tab',value:pathToFileURL(uploadFixture).href}],['set_value',{elementId:'tfixture:1',value:uploadFixture}],['set_value',{elementId:'bfixture:connect',value:'connect'}]]){
   const result=await execute(input,action);assert.match(text(result),/APPROVAL_REQUIRED/);assert.equal(await readFile(marker,'utf8'),dispatchedBefore);
  }undoLater();assert.equal(asks.length,4);
- const report={fullAccessSkipsPrompt:true,restrictedNeverStillAsks:true,missingPreExecuteFailsClosed:true,laterHostDenialPreserved:true,passed:true,hostVersion:require('@deepseek-ai/dsh/package.json').version,bridgeVersion:require('@deepseek-ai/dsh-mcp-client/package.json').version,rejectedNoDispatch:true,cancelledNoDispatch:true,allowedThroughRealMcpSdk:true,forgedCredentialDenied:true,lateHostPortProtected:true,physicalInputSent:false,root};
+ // Bug #3 regression: in (F, T) lazy mode, host policy allows tools({ operation: 'enable', names: ['*'] })
+ // while still denying explicit desktop-only tools and denying ['*'] in (F, F).
+ const lazyCtx=new Context();
+ lazyCtx.provide('systemPrompt',{tools(){return ()=>{}},section(){return ()=>{}},getSectionOrder(){return 0}});
+ lazyCtx.provide('profileContext',{home:root,dir:root,name:'isolated-lazy-policy'});
+ const lazyTools=new ToolRuntime(lazyCtx);
+ lazyCtx.provide('webServer',{port:9876});
+ lazyCtx.provide('approval',{request:async ()=>'rejected',effectivePolicy:()=>'ask'});
+ lazyCtx.provide('sandboxPolicy',{resolve:()=>({mode:'workspace-write',workspaceRoot:root})});
+ try{await lazyCtx.plugin(await load('@deepseek-ai/dsh-tool-executor-native'));}catch(error){if(error.code!=='MODULE_NOT_FOUND')throw error;}
+ try{
+  // Per-conversation choices apply only with the chat switch on in settings.
+  await lazyCtx.plugin(adapter,{toolPreset:'lazy',showChatControls:true,indicatorEnabled:false,progressOverlayEnabled:false});
+  const lazyDeadline=Date.now()+30000;while(lazyTools.schemas().length!==1){if(Date.now()>lazyDeadline)throw Error('Lazy bridge did not register');await new Promise(r=>setTimeout(r,50));}
+  const execLazy=async(sessionAgent,action,input)=>{
+   const name='mcp__wincu__windows_computer_use_'+action,id='lazy-pol-'+Math.random().toString(36).slice(2,8),signal=new AbortController().signal;
+   if(typeof lazyTools.setExecutor==='function')return (await lazyTools.execute({calls:[{id,name,arguments:JSON.stringify(input)}],agent:sessionAgent,signal})).results[0].result;
+   return lazyTools.execute({callId:id,name,arguments:input,agent:sessionAgent,signal});
+  };
+  const ffAgent={id:'hp-ff',ctx:lazyCtx,session:{id:'hp-ff',events:[{type:'command/run',data:{commandId:'hp-ff-1',name:'wincu',args:' off'}}]}};
+  const ffWildcard=await execLazy(ffAgent,'tools',{operation:'enable',names:['*']});
+  assert.equal(ffWildcard.isError,true);assert.match(text(ffWildcard),/WCU_DISABLED_IN_SESSION/);
+  const ftAgent={id:'hp-ft',ctx:lazyCtx,session:{id:'hp-ft',events:[{type:'command/run',data:{commandId:'hp-ft-1',name:'wincu',args:' desktop off'}}]}};
+  const ftDesktop=await execLazy(ftAgent,'tools',{operation:'enable',names:['launch_app']});
+  assert.equal(ftDesktop.isError,true);assert.match(text(ftDesktop),/WCU_DISABLED_IN_SESSION/);
+  const ftWildcard=await execLazy(ftAgent,'tools',{operation:'enable',names:['*']});
+  assert.notEqual(ftWildcard.isError,true,text(ftWildcard));
+  const ftEnabled=JSON.parse(ftWildcard.content[0].text).enabled;
+  assert.equal(ftEnabled.length,23);
+  assert.equal(ftEnabled.some(n=>n.endsWith('_launch_app')||n.endsWith('_ocr')||n.endsWith('_move_window')),false);
+ }finally{await lazyCtx.fiber.dispose();}
+ const report={fullAccessSkipsPrompt:true,restrictedNeverStillAsks:true,missingPreExecuteFailsClosed:true,laterHostDenialPreserved:true,lazyFtWildcardAllowed:true,passed:true,hostVersion:require('@deepseek-ai/dsh/package.json').version,bridgeVersion:require('@deepseek-ai/dsh-mcp-client/package.json').version,rejectedNoDispatch:true,cancelledNoDispatch:true,allowedThroughRealMcpSdk:true,forgedCredentialDenied:true,lateHostPortProtected:true,physicalInputSent:false,root};
  await writeFile(path.join(root,'results.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report));
 }finally{delete globalThis.wcuPolicyFixture;await ctx.fiber.dispose();for(const [key,value]of Object.entries(oldEnv))if(value===undefined)delete process.env[key];else process.env[key]=value;}

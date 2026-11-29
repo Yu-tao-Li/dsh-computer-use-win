@@ -3,31 +3,44 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createHypervSetupHandler } from '../mcp/hyperv-relay.mjs';
-import { hypervBackend, winrmBackend, parseRemoteHost, vmBackend, VM_BACKENDS } from '../mcp/vm-backends.mjs';
+import { hypervBackend, wsbBackend, winrmBackend, parseRemoteHost, vmBackend, VM_BACKENDS } from '../mcp/vm-backends.mjs';
 
 assert.equal(vmBackend('hyperv'), hypervBackend);
+assert.equal(vmBackend('wsb'), wsbBackend);
 assert.equal(vmBackend('winrm'), winrmBackend);
 assert.equal(vmBackend(), hypervBackend);
 assert.equal(VM_BACKENDS.hyperv, hypervBackend);
+assert.equal(VM_BACKENDS.wsb, wsbBackend);
 assert.equal(VM_BACKENDS.winrm, winrmBackend);
 
-for (const [backend, id] of [[hypervBackend, 'hyperv'], [winrmBackend, 'winrm']]) {
+for (const [backend, id] of [[hypervBackend, 'hyperv'], [wsbBackend, 'wsb'], [winrmBackend, 'winrm']]) {
   assert.equal(backend.id, id);
   assert.equal(typeof backend.start, 'function');
   assert.equal(typeof backend.configure, 'function');
   assert.equal(typeof backend.probe, 'function');
   assert.equal(backend.capabilities.isolatedDesktop, true);
-  assert.equal(backend.capabilities.needsSignedInDesktop, true);
   assert.equal(backend.capabilities.guestNodeMajor, 22);
 }
+assert.equal(hypervBackend.capabilities.needsSignedInDesktop, true);
+assert.equal(winrmBackend.capabilities.needsSignedInDesktop, true);
 assert.equal(winrmBackend.capabilities.network, true);
+assert.deepEqual(wsbBackend.capabilities, {
+  isolatedDesktop: true,
+  needsSignedInDesktop: false,
+  ephemeral: true,
+  requiresHostNode: true,
+  guestNodeMajor: 22,
+});
 assert.throws(() => vmBackend('vmware'), /WCU_VM_BACKEND_UNKNOWN/);
+for (const badBackend of ['toString', 'constructor', '__proto__', 'valueOf', '', null]) {
+  assert.throws(() => vmBackend(badBackend), /WCU_VM_BACKEND_UNKNOWN/, `Expected reject for ${String(badBackend)}`);
+}
 
 assert.deepEqual(parseRemoteHost('192.168.56.10'), { host: '192.168.56.10', port: 5985 });
 assert.deepEqual(parseRemoteHost('vm-01:5986'), { host: 'vm-01', port: 5986 });
 assert.deepEqual(parseRemoteHost('[fe80::1]:5985'), { host: 'fe80::1', port: 5985 });
 assert.deepEqual(parseRemoteHost('win11.local'), { host: 'win11.local', port: 5985 });
-for (const bad of ['', '-x', 'a b', 'host:0', 'host:70000', 'a\nb']) {
+for (const bad of ['', '-x', 'a b', 'host:0', 'host:70000', 'a\nb', '[:::]', '[1:2:3:4:5:6:7:8:9]']) {
   assert.throws(() => parseRemoteHost(bad), /WCU_REMOTE_HOST_REQUIRED/, `Expected reject for ${JSON.stringify(bad)}`);
 }
 
@@ -45,6 +58,7 @@ const makeResponse = () => {
 };
 
 let probeCalls = 0;
+const probeBackends = [];
 const probeResult = { ok: true, backend: 'hyperv', available: false, reason: 'home-edition', edition: 'CoreCountrySpecific' };
 let currentSettings = { hypervVm: '', vmBackend: 'hyperv', remoteHost: '' };
 const setupCalls = [];
@@ -53,7 +67,11 @@ let setupResult = { ok: true, missing: null };
 let onSetup = () => {};
 const handler = createHypervSetupHandler({
   settings: () => currentSettings,
-  probe: async () => { probeCalls++; return probeResult; },
+  probe: async backendId => {
+    probeCalls++;
+    probeBackends.push(backendId);
+    return backendId === 'hyperv' ? probeResult : { ok: true, backend: backendId, available: true, reason: null, capabilities: vmBackend(backendId).capabilities };
+  },
   setup: async (target, backendId) => { setupCalls.push([target, backendId]); onSetup(); return setupResult; },
   reconnect: async (...args) => { reconnects.push(args); },
 });
@@ -63,15 +81,49 @@ await handler({ method: 'GET', headers: trustedHeaders }, res);
 assert.equal(res.status, 200);
 assert.deepEqual(JSON.parse(res.body), probeResult);
 assert.equal(probeCalls, 1);
+assert.equal(probeBackends.at(-1), 'hyperv');
+
+res = makeResponse();
+await handler({ method: 'GET', url: '/dsh-computer-use-win/api/hyperv?backend=wsb', headers: trustedHeaders }, res);
+assert.equal(res.status, 200);
+assert.equal(JSON.parse(res.body).backend, 'wsb');
+assert.deepEqual(JSON.parse(res.body).capabilities, wsbBackend.capabilities);
+assert.equal(probeBackends.at(-1), 'wsb');
+
+res = makeResponse();
+await handler({ method: 'GET', url: '/dsh-computer-use-win/api/hyperv?backend=winrm', headers: trustedHeaders }, res);
+assert.equal(res.status, 200);
+assert.equal(JSON.parse(res.body).backend, 'winrm');
+assert.equal(probeBackends.at(-1), 'winrm');
+
+const defaultSetupHandler = createHypervSetupHandler({ settings: () => currentSettings });
+for (const badBackend of ['vmware', 'toString', 'constructor', '__proto__']) {
+  res = makeResponse();
+  await handler({ method: 'GET', url: `/dsh-computer-use-win/api/hyperv?backend=${badBackend}`, headers: trustedHeaders }, res);
+  assert.equal(res.status, 400);
+  assert.match(JSON.parse(res.body).error, /WCU_VM_BACKEND_UNKNOWN/);
+  res = makeResponse();
+  await defaultSetupHandler({ method: 'GET', url: `/dsh-computer-use-win/api/hyperv?backend=${badBackend}`, headers: trustedHeaders }, res);
+  assert.equal(res.status, 400);
+  assert.match(JSON.parse(res.body).error, /WCU_VM_BACKEND_UNKNOWN/);
+}
+assert.equal(probeCalls, 3);
 
 res = makeResponse();
 await handler({ method: 'GET', headers: { ...trustedHeaders, 'x-wcu-request': undefined } }, res);
 assert.equal(res.status, 403);
-assert.equal(probeCalls, 1);
+assert.equal(probeCalls, 3);
 
 res = makeResponse();
 await handler({ method: 'PUT', headers: trustedHeaders }, res);
 assert.equal(res.status, 405);
+
+currentSettings = { vmBackend: 'wsb', remoteHost: 'ignored', hypervVm: 'ignored' };
+res = makeResponse();
+await handler({ method: 'POST', headers: trustedHeaders }, res);
+assert.equal(res.status, 200);
+assert.deepEqual(setupCalls.at(-1), ['', 'wsb']);
+assert.deepEqual(reconnects.at(-1), ['', 'wsb']);
 
 currentSettings = { vmBackend: 'winrm', remoteHost: '', hypervVm: '' };
 res = makeResponse();
@@ -84,21 +136,22 @@ res = makeResponse();
 await handler({ method: 'POST', headers: trustedHeaders }, res);
 assert.equal(res.status, 200);
 assert.deepEqual(setupCalls.at(-1), ['10.0.0.5', 'winrm']);
-assert.deepEqual(reconnects, [['10.0.0.5', 'winrm']]);
+assert.deepEqual(reconnects.at(-1), ['10.0.0.5', 'winrm']);
+const reconnectsAfterWinrm = reconnects.length;
 
 setupResult = { ok: true, missing: 'WCU_HYPERV_DESKTOP_REQUIRED' };
 res = makeResponse();
 await handler({ method: 'POST', headers: trustedHeaders }, res);
 assert.equal(res.status, 200);
 assert.deepEqual(JSON.parse(res.body), setupResult, 'A saved credential can still require a signed-in desktop');
-assert.equal(reconnects.length, 1, 'A known missing prerequisite must not start the relay');
+assert.equal(reconnects.length, reconnectsAfterWinrm, 'A known missing prerequisite must not start the relay');
 
 setupResult = { ok: true, missing: null };
 onSetup = () => { currentSettings = { vmBackend: 'hyperv', hypervVm: '10.0.0.5' }; };
 res = makeResponse();
 await handler({ method: 'POST', headers: trustedHeaders }, res);
 assert.equal(res.status, 200);
-assert.equal(reconnects.length, 1, 'An equal target name for another backend must not reconnect');
+assert.equal(reconnects.length, reconnectsAfterWinrm, 'An equal target name for another backend must not reconnect');
 
 onSetup = () => {};
 currentSettings = { vmBackend: 'hyperv', hypervVm: 'Win11VM', remoteHost: '' };
@@ -114,14 +167,30 @@ if (process.platform === 'win32') {
   assert.equal(liveProbe.backend, 'hyperv');
   assert.equal(typeof liveProbe.available, 'boolean');
   const winrmProbe = await winrmBackend.probe();
-  assert.deepEqual(winrmProbe, { ok: true, backend: 'winrm', available: true, reason: null });
+  assert.equal(winrmProbe.ok, true);
+  assert.equal(winrmProbe.backend, 'winrm');
+  assert.equal(typeof winrmProbe.available, 'boolean');
+  assert.equal(typeof winrmProbe.details?.serviceStatus, 'string');
+  assert.equal(typeof winrmProbe.details?.serviceRunning, 'boolean');
+  assert.equal(typeof winrmProbe.details?.trustedHostsConfigured, 'boolean');
+  const wsbProbe = await wsbBackend.probe();
+  assert.equal(wsbProbe.ok, true);
+  assert.equal(wsbProbe.backend, 'wsb');
+  assert.equal(typeof wsbProbe.available, 'boolean');
+  const defaultHandler = createHypervSetupHandler({ settings: () => currentSettings });
+  const defaultRes = makeResponse();
+  await defaultHandler({ method: 'GET', url: '/dsh-computer-use-win/api/hyperv?backend=wsb', headers: trustedHeaders }, defaultRes);
+  assert.equal(defaultRes.status, 200);
+  assert.deepEqual(JSON.parse(defaultRes.body).capabilities, wsbBackend.capabilities);
   const child = winrmBackend.start('Probe', 'localhost', { ...process.env, PSExecutionPolicyPreference: 'Restricted' });
   let stdout = '', stderr = '';
   child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
   child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
   const [code] = await once(child, 'close', { signal: AbortSignal.timeout(20000) });
   assert.equal(code, 0, stderr);
-  assert.equal(JSON.parse(stdout).ok, true, 'The packaged entry point runs under a restricted user policy');
+  const parsed = JSON.parse(stdout);
+  assert.equal(parsed.ok, true, 'The packaged entry point runs under a restricted user policy');
+  assert.equal(parsed.backend, 'winrm');
 }
 
 console.log(JSON.stringify({ passed: true, interface: true, parseRemoteHost: true, routeProbe: true, routeSetup: true, platformProbe: process.platform === 'win32' }));

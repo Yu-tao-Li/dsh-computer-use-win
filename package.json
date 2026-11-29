@@ -30,14 +30,22 @@
     "mcp/observation-budget.mjs",
     "mcp/restart.mjs",
     "mcp/server.mjs",
+    "mcp/session-tools.mjs",
     "mcp/settings-schema.mjs",
     "mcp/settings.mjs",
     "mcp/takeover.mjs",
     "mcp/update-guard.mjs",
+    "mcp/npm-update.mjs",
     "mcp/vm-backends.mjs",
+    "mcp/visual-controls.mjs",
+    "mcp/vision-check.mjs",
+    "scripts/visual-controls.py",
+    "scripts/vision-parser.py",
+    "scripts/vision_glyphs.py",
     "scripts/windows-uia.ps1",
     "scripts/background-desktop.ps1",
     "scripts/hyperv-desktop.ps1",
+    "scripts/wsb-desktop.ps1",
     "scripts/restart-dsh.ps1",
     "scripts/windows-takeover.ps1",
     "scripts/windows-takeover.cs",
@@ -62,7 +70,8 @@
     "client": {
       "inject": [
         "@deepseek-ai/dsh-client-locale",
-        "@deepseek-ai/dsh-client-ui-settings"
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-conversation"
       ],
       "platform": "web"
     }

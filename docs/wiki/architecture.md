@@ -28,7 +28,11 @@ mcp/browser.mjs speaks the Chrome DevTools Protocol over an inherited pipe for t
 
 ## Vision
 
-No visual model is bundled. A vision-capable caller or optional external parser such as OmniParser can consume screenshot content and return coordinates to the same guarded input tools.
+Optional local visual recognition adds OCR text and OmniParser icons to sparse window observations. A Python worker receives window images over stdio. It skips named native controls and matches local Windows font outlines before captioning unknown icons. The MCP process caches observations and resolves selected IDs. Immediately before input, the Windows backend checks the target window, frame dimensions and image digest and maps the point to the window's current position.
+
+### Local vision setup
+
+See [Local visual controls](mcp-tools.md#local-visual-controls) for the settings switch, offline preparation and text-only snapshots.
 
 ## Approval and control state
 
