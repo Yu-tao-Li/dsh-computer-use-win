@@ -1,7 +1,8 @@
 ﻿param(
   [Parameter(Mandatory = $false)]
   [string]$Action,
-  [switch]$Persistent
+  [switch]$Persistent,
+  [switch]$OcrReader
 )
 
 $ErrorActionPreference = "Stop"
@@ -2678,12 +2679,54 @@ function Get-OcrHelper {
   }
 }
 
+# Windows.Media.Ocr uses .NET Framework's WinRT projection. Keep capture and
+# window identity in the selected backend; hand only the PNG to its 5.1 reader.
+function Read-OcrWithWindowsPowerShell {
+  param([byte[]]$Bytes, [string]$Language)
+  if (-not $script:OcrProcess -or $script:OcrProcess.HasExited) {
+    if ($script:OcrProcess) { $script:OcrProcess.Dispose() }
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    foreach ($argument in @('-NoLogo','-NoProfile','-NonInteractive','-File',$PSCommandPath,'-OcrReader')) {
+      $start.ArgumentList.Add($argument)
+    }
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
+    $start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    $script:OcrProcess = [Diagnostics.Process]::Start($start)
+  }
+  try {
+    $request = @{ language=$Language; png=[Convert]::ToBase64String($Bytes) } | ConvertTo-Json -Compress
+    $script:OcrProcess.StandardInput.WriteLine($request)
+    $script:OcrProcess.StandardInput.Flush()
+    $read = $script:OcrProcess.StandardOutput.ReadLineAsync()
+    if (-not $read.Wait(20000)) { throw 'Windows OCR reader timed out.' }
+    if ($null -eq $read.Result) { throw 'Windows OCR reader exited.' }
+    $reply = ConvertFrom-Json -InputObject $read.Result
+  } catch {
+    if (-not $script:OcrProcess.HasExited) { $script:OcrProcess.Kill() }
+    $script:OcrProcess.Dispose()
+    $script:OcrProcess = $null
+    throw
+  }
+  if ($reply.error) { throw $reply.error }
+  return $reply.text
+}
+
 function Invoke-Ocr {
   # OCR a PNG file; word boxes come back in the image's pixel coordinates.
   # Language: an installed recognizer tag or its prefix; empty = Windows user languages.
   param([string]$PngPath, [string]$Language = '', [byte[]]$PngBytes = $null)
-  Get-OcrHelper
-  $raw = if ($null -ne $PngBytes) { [WindowsComputerUseOcr]::RecognizeBytes($PngBytes, $Language) } else { [WindowsComputerUseOcr]::Recognize($PngPath, $Language) }
+  if ($PSVersionTable.PSEdition -eq 'Core') {
+    if ($null -eq $PngBytes) { $PngBytes = [IO.File]::ReadAllBytes($PngPath) }
+    $raw = Read-OcrWithWindowsPowerShell -Bytes $PngBytes -Language $Language
+  } else {
+    Get-OcrHelper
+    $raw = if ($null -ne $PngBytes) { [WindowsComputerUseOcr]::RecognizeBytes($PngBytes, $Language) } else { [WindowsComputerUseOcr]::Recognize($PngPath, $Language) }
+  }
   $linesOut = New-Object System.Collections.Generic.List[object]
   $lineTexts = New-Object System.Collections.Generic.List[string]
   $lang = ""
@@ -3549,7 +3592,7 @@ function Remove-OldScreenshots {
 }
 
 function Capture-Screenshot {
-  param([object]$WindowElement = $null, [int]$MaxWidth = 1600, [bool]$IncludeImageData = ($script:WcuImageData -ne $false), [switch]$InMemory, [switch]$WindowOnly)
+  param([object]$WindowElement = $null, [int]$MaxWidth = 1600, [bool]$IncludeImageData = ($script:WcuImageData -ne $false), [switch]$InMemory, [switch]$WindowOnly, [double[]]$Region)
   $background = $env:WCU_BACKGROUND_DESKTOP -eq '1'
   if ($WindowOnly -and $null -eq $WindowElement) { throw 'WCU_VISUAL_CAPTURE: target window unavailable.' }
   if ($background -and $null -eq $WindowElement) {
@@ -3640,6 +3683,16 @@ function Capture-Screenshot {
     try { $g.CopyFromScreen($bx, $by, 0, 0, $bmp.Size) } finally { $g.Dispose() }
   }
 
+  if ($Region) {
+    try {
+      if ($Region.Count -ne 4 -or $null -eq $WindowElement -or $Region[0] -lt 0 -or $Region[1] -lt 0 -or $Region[2] -gt 1 -or $Region[3] -gt 1 -or $Region[0] -ge $Region[2] -or $Region[1] -ge $Region[3]) { throw 'Invalid window OCR region.' }
+      $left = [int][Math]::Floor($bmp.Width * $Region[0]); $top = [int][Math]::Floor($bmp.Height * $Region[1])
+      $right = [int][Math]::Ceiling($bmp.Width * $Region[2]); $bottom = [int][Math]::Ceiling($bmp.Height * $Region[3])
+      $area = [Drawing.Rectangle]::new($left,$top,($right-$left),($bottom-$top))
+      $part = $bmp.Clone($area,$bmp.PixelFormat)
+    } finally { $bmp.Dispose() }
+    $bmp = $part; $bx += $left; $by += $top; $bw = $area.Width; $bh = $area.Height
+  }
   $scale = 1.0
   if ($MaxWidth -gt 0 -and $bmp.Width -gt $MaxWidth) {
     $scale = [double]$MaxWidth / [double]$bmp.Width
@@ -4323,6 +4376,13 @@ function Invoke-Action {
       $maxDepth = [int](Get-Prop $inputObject "maxDepth" 6)
       $maxNodes = [int](Get-Prop $inputObject "maxNodes" 500)
       return (Get-TreeResult -Scope $scope -MaxDepth $maxDepth -MaxNodes $maxNodes -InputObject $inputObject)
+    }
+    "test_case_application" {
+      # Internal lookup for one resolved target. The Markdown case stores only its digest.
+      $ownerId = [uint32](Get-Prop $inputObject 'processId' 0)
+      $target = [WindowsComputerUseNative]::ReadInputProcess($ownerId,$true)
+      if ($target.Gone -or -not $target.ImagePath) { throw 'TEST_CASE_APPLICATION_UNAVAILABLE' }
+      return [ordered]@{ok=$true;application=$target.ImagePath}
     }
     "list_windows" {
       $includeInvisible = [bool](Get-Prop $inputObject "includeInvisible" $false)
@@ -5072,7 +5132,8 @@ function Invoke-Action {
         Update-WindowIdentity $inputObject $winEl
       }
       $internalOcr = [bool](Get-Prop $inputObject '_wcuInternalOcr' $false)
-      $shot = Capture-Screenshot -WindowElement $winEl -MaxWidth $maxWidth -InMemory:$internalOcr -WindowOnly:([bool](Get-Prop $inputObject '_visualWindowOnly' $false))
+      $region = Get-Prop $inputObject 'region' $null
+      $shot = Capture-Screenshot -WindowElement $winEl -MaxWidth $maxWidth -InMemory:$internalOcr -WindowOnly:([bool]$region -or [bool](Get-Prop $inputObject '_visualWindowOnly' $false)) -Region $region
       if ($shot.windowCaptureFailed) { throw "OCR target has no capturable surface (minimized/hidden?). Restore the window and retry." }
       if ($shot.minimized) { throw "OCR target window is minimized: Windows draws only its title strip, so there is no text to read. Call activate_window to restore it, then read again." }
       $origX = [int]$shot.bounds.x
@@ -5142,6 +5203,7 @@ function Invoke-Action {
       # enlarged for it (1 = read at capture size).
       $result['language'] = $ocr.language
       $result['ocrScale'] = $ocr.readScale
+      if ($region) { $result['windowObservation'] = $script:WindowCache[[string]$winEl.nativeWindowHandle] }
       $result['captureMethod'] = $shot.method
       $result['occludedPossible'] = $shot.occludedPossible
       if ([bool](Get-Prop $inputObject 'includeScreenshot' $false)) { $result['screenshot'] = $shot }
@@ -5195,6 +5257,19 @@ try {
   Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1') -ErrorAction Stop
   Write-BackendStage 'utility-import-complete'
   . $loader
+  if ($OcrReader) {
+    Get-OcrHelper
+    while ($null -ne ($line = [Console]::In.ReadLine())) {
+      try {
+        $packet = $line | ConvertFrom-Json
+        $png = [Convert]::FromBase64String($packet.png)
+        $reply = @{text=[WindowsComputerUseOcr]::RecognizeBytes($png,[string]$packet.language)}
+      } catch { $reply = @{error=$_.Exception.Message} }
+      [Console]::Out.WriteLine(($reply | ConvertTo-Json -Compress))
+      [Console]::Out.Flush()
+    }
+    exit 0
+  }
   Load-Assemblies -NativeOnly
 } catch {
   # One line the server can quote. Otherwise a startup failure reached the
@@ -5206,7 +5281,7 @@ try {
   exit 3
 }
 Write-BackendStage 'backend-ready'
-$nativeOnlyActions = @('list_windows','wait','input_state','release_input')
+$nativeOnlyActions = @('list_windows','test_case_application','wait','input_state','release_input')
 
 if ($Persistent) {
   [Console]::Out.WriteLine((@{type='ready';protocol=1;pid=$PID}|ConvertTo-Json -Compress))

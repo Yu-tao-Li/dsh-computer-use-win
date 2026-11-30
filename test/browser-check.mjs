@@ -60,7 +60,12 @@ try {
 
   // The route: the plugin's own requests only; GET reads the saved path, POST checks it once.
   let checks = 0, saved = geckoExe;
-  const handler = createBrowserCheckHandler({ settings: () => ({ browserPath: saved }), check: async ({ executable }) => { checks++; return { ok: true, path: executable, started: true }; } });
+  const gate = Promise.withResolvers();
+  const handler = createBrowserCheckHandler({ settings: () => ({ browserPath: saved }), check: async ({ executable }) => {
+    checks++;
+    if (executable === geckoExe) await gate.promise;
+    return { ok: true, path: executable, started: true };
+  } });
   const server = createServer((request, response) => void handler(request, response));
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const url = `http://127.0.0.1:${server.address().port}${BROWSER_CHECK_ROUTE}`, headers = { 'x-wcu-request': '1' };
@@ -72,6 +77,23 @@ try {
     assert.equal(checks, 0, 'GET starts nothing');
     assert.deepEqual(await (await fetch(url, { method: 'POST', headers })).json(), { ok: true, path: chromeExe, started: true });
     assert.equal(checks, 1);
+    const post = () => fetch(url, { method: 'POST', headers }).then(r => r.json());
+    // Deliver each POST before changing the saved path. The first check stays
+    // open so a second caller can join it and a different path can start.
+    saved = geckoExe;
+    let arrived = once(server, 'request');
+    const first = post();
+    await arrived;
+    arrived = once(server, 'request');
+    const joined = post();
+    await arrived;
+    saved = chromeExe;
+    arrived = once(server, 'request');
+    const other = post();
+    await arrived;
+    gate.resolve();
+    assert.deepEqual((await Promise.all([first, joined, other])).map(r => r.path), [geckoExe, geckoExe, chromeExe]);
+    assert.equal(checks, 3, 'Concurrent checks share work only for the same saved path');
   } finally { server.close(); }
   console.log(JSON.stringify({ passed: true, cases: ['inputs', 'gecko', 'policy', 'dll', 'headless-notice', 'chromium', 'blocked', 'route'] }));
 } finally { rmSync(root, { recursive: true, force: true }); }

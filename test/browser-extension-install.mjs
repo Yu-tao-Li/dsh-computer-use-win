@@ -1,0 +1,237 @@
+// The extension's per-user setup, in a temporary LOCALAPPDATA and under a
+// test-only host name, so the real registrations are never written.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { EXTENSION_IDS, REGISTRY_ROOTS, createBrowserExtensionHandler, cscPath, extensionHostState, extensionIds, extensionInProfiles, extensionPipe, extensionSetupAllowed, installExtensionHost, installedBrowsers, storeFor, uninstallExtensionHost } from '../mcp/browser-extension-install.mjs';
+
+const pluginRoot = fileURLToPath(new URL('..', import.meta.url));
+const localAppData = mkdtempSync(path.join(os.tmpdir(), 'wcu-extension-install-'));
+const hostName = `com.dsh.computer_use.test${randomBytes(4).toString('hex')}`;
+const reg = (...args) => spawnSync('reg', args, { encoding: 'utf8', windowsHide: true });
+const value = browser => /REG_SZ\s+(.+)\s*$/m.exec(reg('query', `${REGISTRY_ROOTS[browser]}\\${hostName}`, '/ve').stdout ?? '')?.[1]?.trim();
+const all = Object.keys(REGISTRY_ROOTS);
+try {
+  assert.match(extensionPipe('DOMAIN\\Someone'), /^\\\\\.\\pipe\\dsh-wincu-browser-[0-9a-f]{12}$/);
+  assert.equal(extensionPipe('domain\\someone'), extensionPipe('DOMAIN\\Someone'));
+
+  // Tests never write the real registrations: a plugin copied into the
+  // temporary folder, a DSH home there, or a git checkout is not a real install.
+  const realInstall = 'C:\\wcu-not-a-real-folder\\.dsh\\plugins\\node_modules\\dsh-computer-use-win';
+  const noSwitch = {};
+  assert.equal(extensionSetupAllowed({ pluginRoot: realInstall, home: 'C:\\wcu-not-a-real-folder\\.dsh', env: noSwitch }), true);
+  assert.equal(extensionSetupAllowed({ pluginRoot: path.join(os.tmpdir(), 'wcu-x', 'plugin'), env: noSwitch }), false, 'A plugin under TEMP is a test copy');
+  assert.equal(extensionSetupAllowed({ pluginRoot: realInstall, home: path.join(os.tmpdir(), 'wcu-home'), env: noSwitch }), false, 'A DSH home under TEMP is a test host');
+  assert.equal(extensionSetupAllowed({ pluginRoot, env: noSwitch }), false, 'A git checkout is not an install');
+  assert.equal(extensionSetupAllowed({ pluginRoot: realInstall, env: { WCU_BROWSER_EXTENSION_SETUP: '0' } }), false);
+  assert.equal(extensionSetupAllowed({ pluginRoot, env: { WCU_BROWSER_EXTENSION_SETUP: '1' } }), true);
+  assert.equal(extensionSetupAllowed({ env: noSwitch }), false);
+
+  // The adapter hands the pipe to the server only with the setting on (the
+  // default), for the local browser lane, and where the setup is allowed.
+  const { bridgeConfig } = await import('../mcp/dsh-plugin.mjs');
+  const { toolSelectionKey } = await import('../mcp/settings.mjs');
+  const runtime = { browserExtension: { pipe: '\\\\.\\pipe\\wcu-test', secretFile: 'C:\\wcu-test\\secret' } };
+  const pipeOf = settings => bridgeConfig(settings, runtime).env.WCU_BROWSER_EXTENSION_PIPE;
+  assert.equal(pipeOf({}), runtime.browserExtension.pipe, 'On by default');
+  assert.equal(bridgeConfig({}, runtime).env.WCU_BROWSER_EXTENSION_SECRET_FILE, runtime.browserExtension.secretFile);
+  for (const off of [{ browserExtension: false }, { browserEnabled: false }, { browserApp: 'firefox' }, { desktopTarget: 'hyperv' }]) assert.equal(pipeOf(off), undefined, JSON.stringify(off));
+  assert.equal(bridgeConfig({}).env.WCU_BROWSER_EXTENSION_PIPE, undefined, 'No pipe where the setup is not allowed');
+  assert.notEqual(toolSelectionKey({}), toolSelectionKey({ browserExtension: false }), 'Switching it restarts the tool server, which opens or closes the pipe');
+
+  // Only installed browsers get a registration.
+  const programs = mkdtempSync(path.join(os.tmpdir(), 'wcu-programs-'));
+  mkdirSync(path.join(programs, 'Microsoft/Edge/Application'), { recursive: true });
+  writeFileSync(path.join(programs, 'Microsoft/Edge/Application/msedge.exe'), '');
+  assert.deepEqual(installedBrowsers({ ProgramFiles: programs }), ['edge']);
+  assert.deepEqual(installedBrowsers({}), []);
+
+  const first = await installExtensionHost({ pluginRoot, localAppData, hostName, executable: 'C:\\DSH\\DSH Desktop.exe', browsers: all });
+  assert.deepEqual(first.registrations, { chrome: 'added', edge: 'added', brave: 'added', chromium: 'added' });
+  for (const browser of all) assert.equal(value(browser), first.manifest);
+  const manifest = JSON.parse(readFileSync(first.manifest, 'utf8'));
+  assert.deepEqual(manifest.allowed_origins, extensionIds().map(id => 'chrome-extension://' + id + '/'));
+  assert.equal(manifest.name, hostName);
+  assert.ok(first.extensionUpdated && existsSync(path.join(first.extension, 'sw.js')));
+  const extensionManifest = JSON.parse(readFileSync(path.join(pluginRoot, 'extension/manifest.json'), 'utf8'));
+  assert.equal(first.extensionVersion, extensionManifest.version);
+  assert.deepEqual(extensionManifest.host_permissions ?? [], [], 'The debugger-based workflow needs no site access grant');
+  assert.match(readFileSync(path.join(path.dirname(first.manifest), 'host.cmd'), 'utf8'), /^@set ELECTRON_RUN_AS_NODE=1&& "C:\\DSH\\DSH Desktop\.exe" "%~dp0host\.mjs"/);
+  const config = JSON.parse(readFileSync(path.join(path.dirname(first.manifest), 'host-config.json'), 'utf8'));
+  assert.equal(config.pipe, first.pipe); assert.equal(statSync(config.secretFile).size, 32);
+  assert.equal(config.extensionDir, first.extension, 'The host reads the copy\'s version from here');
+  const secret = readFileSync(config.secretFile);
+  // A second start changes nothing: same secret, registrations kept, no copy.
+  const second = await installExtensionHost({ pluginRoot, localAppData, hostName, executable: 'C:\\DSH\\DSH Desktop.exe', browsers: all });
+  assert.deepEqual(second.registrations, { chrome: 'kept', edge: 'kept', brave: 'kept', chromium: 'kept' });
+  assert.equal(second.extensionUpdated, false);
+  assert.ok(readFileSync(config.secretFile).equals(secret), 'The pipe secret survives restarts');
+
+  // The host program: compiled from browser-host.cs with the Windows csc,
+  // once per source (its name carries the source hash); host.cmd otherwise.
+  const hostDir = path.dirname(first.manifest), manifestPath = () => JSON.parse(readFileSync(first.manifest, 'utf8')).path;
+  if (cscPath()) {
+    assert.match(first.program, /^browser-host-[0-9a-f]{12}\.exe$/);
+    assert.equal(manifestPath(), first.program, 'The browser starts the compiled host');
+    assert.equal(second.program, first.program);
+    const built = statSync(path.join(hostDir, first.program)).mtimeMs;
+    await installExtensionHost({ pluginRoot, localAppData, hostName, executable: 'C:\\DSH\\DSH Desktop.exe', browsers: all });
+    assert.equal(statSync(path.join(hostDir, first.program)).mtimeMs, built, 'An unchanged source is not compiled again');
+  } else assert.equal(first.program, 'host.cmd');
+  const failed = await installExtensionHost({ pluginRoot, localAppData: mkdtempSync(path.join(os.tmpdir(), 'wcu-extension-nocsc-')), hostName, executable: 'C:\\DSH\\DSH Desktop.exe', browsers: [],
+    compile: async () => { throw new Error('no compiler'); } });
+  assert.equal(failed.program, 'host.cmd', 'Without a compiled host the Node one starts');
+  assert.equal(JSON.parse(readFileSync(failed.manifest, 'utf8')).path, 'host.cmd');
+
+  // A plugin update with a newer extension: the folder the browser loads
+  // from stays, its files are replaced, dropped files go, the version moves.
+  const update = mkdtempSync(path.join(os.tmpdir(), 'wcu-plugin-update-'));
+  cpSync(path.join(pluginRoot, 'extension'), path.join(update, 'extension'), { recursive: true });
+  cpSync(path.join(pluginRoot, 'extension-host'), path.join(update, 'extension-host'), { recursive: true });
+  const shipped = JSON.parse(readFileSync(path.join(update, 'extension/manifest.json'), 'utf8'));
+  writeFileSync(path.join(update, 'extension/manifest.json'), JSON.stringify({ ...shipped, version: shipped.version + '.1' }));
+  rmSync(path.join(update, 'extension/popup.js'));
+  writeFileSync(path.join(update, 'extension/added.js'), '// new in this version\n');
+  writeFileSync(path.join(first.extension, 'stale.tmp'), 'left by an old version');
+  const updated = await installExtensionHost({ pluginRoot: update, localAppData, hostName, executable: 'C:\\DSH\\DSH Desktop.exe', browsers: all });
+  assert.equal(updated.extensionUpdated, true); assert.equal(updated.extension, first.extension);
+  assert.equal(JSON.parse(readFileSync(path.join(first.extension, 'manifest.json'), 'utf8')).version, shipped.version + '.1');
+  assert.ok(existsSync(path.join(first.extension, 'added.js')) && existsSync(path.join(first.extension, 'icons', 'icon-16.png')));
+  assert.ok(!existsSync(path.join(first.extension, 'popup.js')) && !existsSync(path.join(first.extension, 'stale.tmp')), 'Files the new version dropped are removed');
+  // Changed files under the same version (a forgotten bump) still reach the copy.
+  const sameVersion = mkdtempSync(path.join(os.tmpdir(), 'wcu-plugin-same-version-'));
+  cpSync(path.join(pluginRoot, 'extension'), path.join(sameVersion, 'extension'), { recursive: true });
+  cpSync(path.join(pluginRoot, 'extension-host'), path.join(sameVersion, 'extension-host'), { recursive: true });
+  const restored = await installExtensionHost({ pluginRoot, localAppData, hostName, executable: 'C:\\DSH\\DSH Desktop.exe', browsers: all });
+  assert.equal(restored.extensionUpdated, true, 'Back to the shipped version');
+  writeFileSync(path.join(sameVersion, 'extension', 'sw.js'), readFileSync(path.join(sameVersion, 'extension', 'sw.js'), 'utf8') + '\n// changed without a version bump\n');
+  const bumpless = await installExtensionHost({ pluginRoot: sameVersion, localAppData, hostName, executable: 'C:\\DSH\\DSH Desktop.exe', browsers: all });
+  assert.equal(bumpless.extensionUpdated, true, 'Changed files are copied even under the same version');
+  assert.match(readFileSync(path.join(first.extension, 'sw.js'), 'utf8'), /changed without a version bump/);
+  await installExtensionHost({ pluginRoot, localAppData, hostName, executable: 'C:\\DSH\\DSH Desktop.exe', browsers: all });
+  assert.equal((await installExtensionHost({ pluginRoot, localAppData, hostName, executable: 'C:\\DSH\\DSH Desktop.exe', browsers: all })).extensionUpdated, false, 'Unchanged files are not copied again');
+
+  const state = await extensionHostState({ localAppData, hostName });
+  assert.deepEqual(state.registrations, { chrome: true, edge: true, brave: true, chromium: true });
+  assert.equal(state.extension, first.extension); assert.equal(state.extensionVersion, first.extensionVersion);
+  assert.deepEqual(state.seen, {}, 'No browser has connected yet');
+  writeFileSync(path.join(path.dirname(first.manifest), 'seen.json'), JSON.stringify({ edge: { product: 'Edge/158.0.0.0', extensionVersion: shipped.version, at: '2026-11-30T00:00:00.000Z' } }));
+  assert.equal((await extensionHostState({ localAppData, hostName })).seen.edge.product, 'Edge/158.0.0.0');
+
+  // The settings page's route: only the page itself may ask; it lists each
+  // browser as installed, registered, connected now (the server's state file)
+  // or seen before; POST registers the host first.
+  const stateFile = path.join(localAppData, 'browser-extension.json');
+  writeFileSync(stateFile, JSON.stringify({ browsers: [{ id: 'b1', app: 'chrome', product: 'Chrome/150.0.0.0', extensionVersion: shipped.version }] }));
+  let setups = 0;
+  const handler = createBrowserExtensionHandler({ allowed: () => true, stateFile, localAppData, hostName, browsers: () => ['edge', 'chrome'], setup: async () => { setups++; } });
+  const ask = async (method, headers = { host: '127.0.0.1:7000', 'x-wcu-request': '1' }) => {
+    const reply = {};
+    await handler({ method, headers }, { writeHead: status => { reply.status = status; }, end: text => { reply.body = JSON.parse(text); } });
+    return reply;
+  };
+  assert.equal((await ask('GET', { host: '127.0.0.1:7000' })).status, 403, 'Only the settings page asks');
+  assert.equal((await ask('GET', { host: 'evil.example', 'x-wcu-request': '1' })).status, 403);
+  const listed = await ask('GET');
+  assert.equal(listed.status, 200); assert.equal(listed.body.available, true); assert.equal(listed.body.folder, first.extension);
+  assert.deepEqual(listed.body.browsers.map(item => [item.id, item.installed, item.registered, item.connected, Boolean(item.seenAt), item.page]),
+    [['edge', true, true, false, true, 'edge://extensions'], ['chrome', true, true, true, false, 'chrome://extensions']]);
+  assert.equal(setups, 0, 'Reading sets nothing up');
+  assert.equal((await ask('POST')).status, 200); assert.equal(setups, 1, 'Install registers the host first');
+  // The page asks every few seconds while it waits: the registry once a minute, and after a setup.
+  let regCalls = 0;
+  const polled = createBrowserExtensionHandler({ allowed: () => true, stateFile, localAppData, hostName, browsers: () => ['edge'], reg: (...args) => { regCalls++; return reg(...args); } });
+  const poll = method => polled({ method, headers: { host: '127.0.0.1:7000', 'x-wcu-request': '1' } }, { writeHead: () => { }, end: () => { } });
+  await poll('GET'); await poll('GET'); await poll('GET');
+  assert.equal(regCalls, Object.keys(REGISTRY_ROOTS).length, 'Three reads ask the registry once');
+  await poll('POST');
+  assert.equal(regCalls, 2 * Object.keys(REGISTRY_ROOTS).length, 'A setup asks again');
+  // The browser's own records, read as Codex's checker reads them: Secure
+  // Preferences, then Preferences; state 0 or a disable reason is off; an
+  // unpacked copy counts by its folder, a store copy by a version folder under
+  // Extensions\<id>; only Default and Profile N are profiles.
+  const devId = EXTENSION_IDS[0], storeId = 'abcdefghijklmnopabcdefghijklmnop';
+  const stores = { chrome: null, edge: { id: storeId, listed: true } };
+  const edgeUrl = 'https://microsoftedge.microsoft.com/addons/detail/' + storeId;
+  const userData = path.join(localAppData, 'Microsoft', 'Edge', 'User Data');
+  const profile = (name, file, settings) => {
+    const dir = path.join(userData, name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'Preferences'), JSON.stringify({ browser: {} }));
+    if (file) writeFileSync(path.join(dir, file), JSON.stringify({ extensions: { settings } }));
+    return dir;
+  };
+  assert.deepEqual(await extensionInProfiles('edge', { localAppData }), { profiles: 0, installed: false, enabled: false });
+  const unpackedCopy = path.join(localAppData, 'unpacked-copy');
+  mkdirSync(unpackedCopy, { recursive: true });
+  profile('Default', 'Secure Preferences', { [devId]: { path: unpackedCopy, state: 1 } });
+  assert.deepEqual(await extensionInProfiles('edge', { localAppData }), { profiles: 1, installed: true, enabled: true });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  profile('Default', 'Secure Preferences', { [devId]: { path: unpackedCopy, disable_reasons: [1] } });
+  assert.deepEqual(await extensionInProfiles('edge', { localAppData }), { profiles: 1, installed: true, enabled: false }, 'Switched off by a disable reason; the changed file is read again');
+  rmSync(unpackedCopy, { recursive: true });
+  assert.equal((await extensionInProfiles('edge', { localAppData })).installed, false, 'An unpacked copy whose folder is gone is not installed');
+  const storeProfile = profile('Profile 2', 'Preferences', { [storeId]: { path: storeId + '\\1.0.0', state: 1 } });
+  assert.equal((await extensionInProfiles('edge', { localAppData, ids: extensionIds(stores) })).installed, false, 'A store record needs its version folder');
+  mkdirSync(path.join(storeProfile, 'Extensions', storeId, '1.0.0'), { recursive: true });
+  assert.deepEqual(await extensionInProfiles('edge', { localAppData, ids: extensionIds(stores) }), { profiles: 2, installed: true, enabled: true });
+  assert.equal((await extensionInProfiles('edge', { localAppData })).installed, false, 'Without a listing the store id is not ours');
+  // Switching from Load unpacked to the store can leave both IDs in one profile.
+  const knownIds = extensionIds(stores);
+  const readCoInstalled = () => extensionInProfiles('edge', { localAppData, ids: knownIds });
+  const securePreferences = path.join(storeProfile, 'Secure Preferences');
+  const writeSecure = settings => writeFileSync(securePreferences, JSON.stringify({ extensions: { settings } }));
+  const storeRecord = { path: storeId + '\\1.0.0', state: 1 };
+  const disabledDevelopment = { path: unpackedCopy, disable_reasons: [1] };
+  mkdirSync(unpackedCopy);
+  writeSecure({ [devId]: disabledDevelopment, [storeId]: storeRecord });
+  assert.equal((await readCoInstalled()).enabled, true, 'An enabled store version counts alongside a disabled development copy');
+  rmSync(unpackedCopy, { recursive: true });
+  assert.equal((await readCoInstalled()).enabled, true, 'An obsolete development record cannot hide a valid store installation');
+  writeSecure({ [devId]: disabledDevelopment });
+  assert.equal((await readCoInstalled()).enabled, true, 'Different known IDs can appear in different preferences files');
+  writeSecure({ [storeId]: { ...storeRecord, state: 0 } });
+  assert.deepEqual(await readCoInstalled(), { profiles: 2, installed: true, enabled: false }, 'The protected record takes precedence for the same ID');
+  writeSecure({ [devId]: disabledDevelopment, [storeId]: storeRecord });
+  mkdirSync(path.join(userData, 'System Profile'), { recursive: true });
+  writeFileSync(path.join(userData, 'System Profile', 'Preferences'), '{}');
+  assert.equal((await extensionInProfiles('edge', { localAppData, ids: extensionIds(stores) })).profiles, 2, 'Only Default and Profile N are profiles');
+  // A store listing: its id joins the host's allowed origins, and the route
+  // offers its address for that store's browsers only.
+  assert.deepEqual(extensionIds(stores), [devId, storeId]);
+  assert.deepEqual([storeFor('edge', stores)?.url, storeFor('chrome', stores), storeFor('brave', stores)], [edgeUrl, null, null]);
+  const withStore = await installExtensionHost({ pluginRoot, localAppData, hostName, browsers: [], ids: extensionIds(stores), native: false });
+  assert.deepEqual(JSON.parse(readFileSync(withStore.manifest, 'utf8')).allowed_origins, [`chrome-extension://${devId}/`, `chrome-extension://${storeId}/`]);
+  const storeRoute = createBrowserExtensionHandler({ allowed: () => true, stateFile, localAppData, hostName, browsers: () => ['edge', 'chrome'], stores });
+  const answer = {};
+  await storeRoute({ method: 'GET', headers: { 'x-wcu-request': '1' } }, { writeHead: status => { answer.status = status; }, end: text => { answer.body = JSON.parse(text); } });
+  assert.deepEqual(answer.body.browsers.map(item => [item.id, item.store, item.inProfile]), [['edge', edgeUrl, { installed: true, enabled: true }], ['chrome', null, { installed: false, enabled: false }]]);
+  const chromeDraft = { id: storeId, listed: false };
+  const draftStores = { chrome: chromeDraft, edge: null };
+  assert.deepEqual(extensionIds(draftStores), [devId, storeId], 'A private draft ID can connect');
+  const installInfo = async stores => {
+    const route = createBrowserExtensionHandler({ allowed: () => true, stateFile, localAppData, hostName, browsers: () => ['edge', 'chrome'], stores });
+    let entries;
+    await route({ method: 'GET', headers: { 'x-wcu-request': '1' } }, { writeHead() {}, end(body) { entries = JSON.parse(body).browsers; } });
+    return entries.map(({ id, store, otherStore }) => [id, store, Boolean(otherStore)]);
+  };
+  assert.deepEqual(await installInfo(draftStores), [['edge', null, false], ['chrome', null, false]]);
+  const publicStores = { chrome: { ...chromeDraft, listed: true }, edge: null };
+  const chromeUrl = 'https://chromewebstore.google.com/detail/' + storeId;
+  assert.deepEqual(await installInfo(publicStores), [['edge', chromeUrl, true], ['chrome', chromeUrl, false]]);
+  assert.deepEqual(await installInfo({ ...publicStores, edge: stores.edge }), [['edge', edgeUrl, false], ['chrome', chromeUrl, false]]);
+  const off = createBrowserExtensionHandler({ allowed: () => false });
+  const closed = {}; await off({ method: 'GET', headers: { 'x-wcu-request': '1' } }, { writeHead: status => { closed.status = status; }, end: text => { closed.body = JSON.parse(text); } });
+  assert.deepEqual(closed.body, { ok: true, available: false, browsers: [] }, 'A DSH that does not set the extension up says so');
+  const removed = await uninstallExtensionHost({ localAppData, hostName });
+  assert.deepEqual(removed, { chrome: true, edge: true, brave: true, chromium: true });
+  for (const browser of all) assert.equal(value(browser), undefined);
+  assert.deepEqual((await extensionHostState({ localAppData, hostName })).registrations, { chrome: false, edge: false, brave: false, chromium: false });
+  console.log(JSON.stringify({ passed: true, testsNeverRegister: true, installedBrowsersOnly: true, registersFourBrowsers: true, idempotent: true, secretKept: true, compiledHost: Boolean(cscPath()), updatesInPlace: true, settingsRoute: true, profileRecords: true, storeListing: true, uninstallRemovesOnlyOurs: true }));
+} finally {
+  for (const root of Object.values(REGISTRY_ROOTS)) reg('delete', `${root}\\${hostName}`, '/f');
+}

@@ -1,10 +1,10 @@
 // Update only the npm installation that supplied this running plugin, using
 // the package manager and profile selected by the DSH launcher.
 import path from 'node:path';
-import { readFileSync, realpathSync } from 'node:fs';
-import { cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm } from 'node:fs/promises';
+import { constants, createReadStream, readFileSync, realpathSync } from 'node:fs';
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, symlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { trustedRequest } from './diagnostics.mjs';
@@ -32,53 +32,99 @@ async function hostTools(profile) {
   } };
 }
 
-async function matchesBackup(current, saved) {
-  let item;
-  try { item = await lstat(current); } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
-  const old = await lstat(saved);
-  if (item.isSymbolicLink() || old.isSymbolicLink()) {
-    return item.isSymbolicLink() && old.isSymbolicLink() && await readlink(current) === await readlink(saved);
-  }
-  if (item.isDirectory() && old.isDirectory()) {
-    const names = await readdir(saved);
-    if ((await readdir(current)).length !== names.length) return false;
-    for (const child of names) if (!await matchesBackup(path.join(current,child),path.join(saved,child))) return false;
-    return true;
-  }
-  return item.isFile() && old.isFile() && item.size === old.size && (await readFile(current)).equals(await readFile(saved));
+const copyOptions = { recursive: true, mode: constants.COPYFILE_FICLONE };
+async function statIfPresent(file) {
+  try { return await lstat(file); } catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
 }
 
-// pnpm can partially replace a directory on Windows before reporting a file
-// lock. Keep the old package and profile records on the same volume until the
-// newly installed version is verified. All writers use the host manifest lock.
-async function replaceWithRecovery(profile, replace) {
-  const entry = path.join(profile.dir, 'node_modules', name);
-  const payload = realpathSync(entry);
-  const backup = await mkdtemp(path.join(profile.dir, '.wcu-update-'));
-  const items = [[payload, 'package']];
-  if ((await lstat(entry)).isSymbolicLink()) items.push([entry, 'link']);
-  for (const file of ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']) items.push([path.join(profile.dir, file), file]);
-  let keep = false;
-  const saved = [];
-  try {
-    for (const [current, key] of items) {
-      const copy = path.join(backup, key);
-      let exists = true;
-      try { await lstat(current); } catch (error) { if (error.code !== 'ENOENT') throw error; exists = false; }
-      if (exists) await cp(current, copy, { recursive:true, verbatimSymlinks:true });
-      saved.push({current, key, copy, exists});
+async function fileDigest(file) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+// A DSH desktop profile links DSH's own packages into node_modules (`link:`
+// dependencies into the DSH installation). pnpm makes each one a symbolic link
+// where the user may create one, otherwise a junction. fs.cp would recreate
+// either as a symbolic link, which most users may not create (EPERM), and no
+// update could start. The snapshot records each link's target instead, and
+// never enters a link.
+async function snapshot(current, saved, links, signal) {
+  await cp(current, saved, { ...copyOptions, async filter(item) {
+    signal.throwIfAborted();
+    if (!(await lstat(item)).isSymbolicLink()) return true;
+    links.set(item, await readlink(item));
+    return false;
+  } });
+}
+
+// A recorded link goes back the way pnpm made it: a symbolic link where
+// allowed, otherwise a junction to the same folder.
+async function restoreLink(current, target, displaced) {
+  const item = await statIfPresent(current);
+  if (item?.isSymbolicLink() && await readlink(current) === target) return;
+  if (item) await rename(current, path.join(displaced, randomUUID()));
+  await mkdir(path.dirname(current), { recursive: true });
+  try { await symlink(target, current, 'dir'); }
+  catch (error) {
+    if (error.code !== 'EPERM') throw error;
+    await symlink(path.resolve(path.dirname(current), target), current, 'junction');
+  }
+}
+
+const isInside = (folder, item) => {
+  const relative = path.relative(folder, item);
+  return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
+};
+
+// Merge the snapshot back without replacing an unchanged, possibly open DLL.
+// Never write through a pnpm hard link or follow a link during recovery.
+async function restoreEntry(current, saved, displaced, links) {
+  if (links.has(current)) return restoreLink(current, links.get(current), displaced);
+  const previous = await statIfPresent(saved), item = await statIfPresent(current);
+  if (previous && item) {
+    if (previous.isDirectory() && item.isDirectory()) {
+      const names = new Set([...await readdir(saved), ...await readdir(current)]);
+      for (const link of links.keys()) if (path.dirname(link) === current) names.add(path.basename(link));
+      for (const child of names) await restoreEntry(path.join(current, child), path.join(saved, child), displaced, links);
+      return;
     }
+    if (previous.isFile() && item.isFile() && previous.size === item.size) {
+      const equal = item.size <= 128 * 1024
+        ? (await readFile(current)).equals(await readFile(saved))
+        : await fileDigest(current) === await fileDigest(saved);
+      if (equal) return;
+    }
+  }
+  if (item) await rename(current, path.join(displaced, randomUUID()));
+  if (!previous) return;
+  await cp(saved, current, copyOptions);
+  // The snapshot holds no links: put back the ones that were inside it.
+  for (const [link, target] of links) if (isInside(current, link)) await restoreLink(link, target, displaced);
+}
+
+// pnpm can change hoisted dependencies, shims and its internal locks as well as
+// the plugin. Snapshot the profile's installed tree under its manifest lock.
+async function replaceWithRecovery(profile, signal, replace) {
+  const modules = path.join(profile.dir, 'node_modules');
+  const physicalModules = realpathSync(modules);
+  const backup = await mkdtemp(path.join(profile.dir, '.wcu-update-'));
+  const entries = [[physicalModules, 'node_modules']];
+  for (const file of ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']) entries.push([path.join(profile.dir, file), file]);
+  const links = new Map();
+  if ((await lstat(modules)).isSymbolicLink()) links.set(modules, await readlink(modules));
+  let keep = false;
+  try {
+    for (const [current, entry] of entries) {
+      if (await statIfPresent(current)) await snapshot(current, path.join(backup, entry), links, signal);
+    }
+    signal.throwIfAborted();
     try { await replace(); } catch (original) {
       try {
-        for (const { current, key, copy, exists } of saved) {
-          if (exists && await matchesBackup(current, copy)) continue;
-          const aside = path.join(backup, key + '.partial');
-          try { await rename(current, aside); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-          if (exists) {
-            await mkdir(path.dirname(current), {recursive:true});
-            await rename(copy, current);
-          }
-        }
+        const displaced = path.join(backup, '.partial');
+        await mkdir(displaced);
+        if (links.has(modules)) await restoreLink(modules, links.get(modules), displaced);
+        for (const [current, entry] of entries) await restoreEntry(current, path.join(backup, entry), displaced, links);
       } catch {
         keep = true;
         throw fail('UPDATE_RECOVERY_REQUIRED', backup);
@@ -144,7 +190,10 @@ export function createNpmUpdateHandler({ getProfile, agentsRunning = () => false
         failure = fail('NPM_CHECK_FAILED', String(error?.message ?? error).slice(0, 200));
         continue;
       }
-      if (response.status >= 500) { failure = fail('NPM_CHECK_FAILED', 'npm HTTP ' + response.status); continue; }
+      if (response.status === 408 || response.status === 429 || response.status >= 500) {
+        failure = fail('NPM_CHECK_FAILED', 'npm HTTP ' + response.status);
+        continue;
+      }
       if (!response.ok) throw fail('NPM_CHECK_FAILED', 'npm HTTP ' + response.status);
       return { manifest: await response.json(), source };
     }
@@ -156,6 +205,10 @@ export function createNpmUpdateHandler({ getProfile, agentsRunning = () => false
     if (!profile?.dir || !path.isAbsolute(profile.dir) || !path.isAbsolute(profile.packageManager?.command ?? '') ||
         !Array.isArray(profile.packageManager.args) || !profile.installAnchor) return null;
     const modules = realpathSync(path.join(profile.dir, 'node_modules'));
+    // Only this profile is locked. A shared external modules directory belongs
+    // to other writers and cannot be restored under this profile's lock.
+    const relativeModules = path.relative(realpathSync(profile.dir), modules);
+    if (!relativeModules || relativeModules.startsWith('..'+path.sep) || relativeModules === '..' || path.isAbsolute(relativeModules)) return null;
     const actual = realpathSync(path.join(modules, name));
     const relative = path.relative(modules, actual);
     if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
@@ -196,10 +249,12 @@ export function createNpmUpdateHandler({ getProfile, agentsRunning = () => false
         if (!(await probe(realpathSync(path.join(current.profile.dir, 'node_modules', name)))).ready) throw fail('UPDATE_LOCKED', 'The plugin directory is in use.');
         signal.throwIfAborted();
         if (agentsRunning()) throw fail('AGENTS_RUNNING', 'A DSH task is running.');
-        // From here on pnpm owns the profile transaction. Never interrupt linking.
-        op.progress = { phase: 'linking' };
+        op.progress = { phase: 'preparing' };
         const args = ['add', '--save-exact', '--ignore-scripts', '--prefer-offline', spec, ...flags];
-        await replaceWithRecovery(current.profile, async () => {
+        await replaceWithRecovery(current.profile, signal, async () => {
+          if (agentsRunning()) throw fail('AGENTS_RUNNING', 'A DSH task is running.');
+          // No cancellation between this point and verification or rollback.
+          op.progress = { phase: 'linking' };
           await run(current.profile, args);
           if (installed(current.profile) !== target || readManifest(current.profile.dir).dependencies?.[name] !== target) {
             throw fail('RESOLVED_VERSION_MISMATCH', 'The requested version could not be verified on disk.');

@@ -2,7 +2,7 @@
 // No mouse/keyboard events are synthesized and no user app receives input.
 import assert from 'node:assert/strict';import {cp,mkdtemp,writeFile,readFile} from 'node:fs/promises';import path from 'node:path';import os from 'node:os';import {setTimeout as delay} from 'node:timers/promises';import {McpTestClient} from './mcp-test-client.mjs';
 const root=await mkdtemp(path.join(os.tmpdir(),'wcu-cancel-event-'));
-for(const entry of ['mcp','scripts'])await cp(new URL('../'+entry,import.meta.url),path.join(root,entry),{recursive:true});
+for(const entry of ['mcp','scripts','extension','extension-host'])await cp(new URL('../'+entry,import.meta.url),path.join(root,entry),{recursive:true});
 await writeFile(path.join(root,'scripts/windows-uia.ps1'),`param([switch]$Persistent)
 [Console]::WriteLine((@{type='ready';protocol=1;pid=$PID}|ConvertTo-Json -Compress));while($null -ne ($line=[Console]::ReadLine())){
  $r=$line|ConvertFrom-Json

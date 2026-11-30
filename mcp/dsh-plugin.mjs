@@ -7,8 +7,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_SETTINGS, normalizeSettings, enabledToolsForSettings, toolSelectionKey, repairStaleSettings, vmTargetOf } from './settings.mjs';
 import {createSettingsFields} from './settings-schema.mjs';
+import { BROWSER_EXTENSION_ROUTE, createBrowserExtensionHandler, extensionPaths, extensionPipe, extensionSetupAllowed, installExtensionHost } from './browser-extension-install.mjs';
 import { atomicJson, atomicJsonAsync } from './takeover.mjs';
 import { installActivity } from './activity.mjs';
+import { installLearner, createExperienceHandler, EXPERIENCE_ROUTE } from './experience-learner.mjs';
 import { systemLocale } from './overlay-strings.mjs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { DESKTOP_ONLY_TOOLS } from './catalog.mjs';
@@ -24,6 +26,7 @@ import {
   formatSessionToolsStatus,
   wincuUsageText,
   effectiveSessionView,
+  chatStartsOn,
   createSessionToolsHandler,
 } from './session-tools.mjs';
 import { settingsMode,findOwnEntry,bridgeSupport,bridgeDiagnostics } from './host-compat.mjs';
@@ -96,6 +99,8 @@ export function limitedErrorLog(logger,windowMs=60000,now=Date.now){
 // DSH process, so a later start can tell a directory left by a crash from one
 // in use (#71). Directories from versions before 0.5.5 carry no process id.
 const CONTROL_PREFIX='dsh-wcu-control-',CONTROL_MAX_AGE_MS=7*24*3600*1000;
+// How often the adapter checks that its control files still exist (#115).
+const CONTROL_CHECK_MS=2000;
 const processAlive=pid=>{try{process.kill(pid,0);return true;}catch(error){return error.code==='EPERM';}};
 const controlPipe=dir=>'\\\\.\\pipe\\'+path.basename(dir);
 // A pipe belongs to this adapter lifetime; unlike a PID it cannot be reused
@@ -168,7 +173,14 @@ export function bridgeConfig(config = {}, runtime = {}) {
       ...(runtime.activityFile ? {WCU_ACTIVITY_FILE:runtime.activityFile}: {}),
       ...(runtime.layoutFile ? {WCU_LAYOUT_FILE:runtime.layoutFile}: {}),
       ...(isolated ? { WCU_VM_BACKEND: settings.vmBackend, ...(settings.vmBackend === 'winrm' ? { WCU_REMOTE_HOST: settings.remoteHost } : settings.vmBackend === 'hyperv' ? { WCU_HYPERV_VM: settings.hypervVm } : {}) } : {}),
-      ...(runtime.notices ? {WCU_ADAPTER_NOTICES:JSON.stringify(runtime.notices)}: {}) },
+      ...(runtime.notices ? {WCU_ADAPTER_NOTICES:JSON.stringify(runtime.notices)}: {}),
+      // #112: the server accepts the DSH browser extension on this user's pipe.
+      // Not in a VM work mode, whose browser runs in the VM, nor beside the
+      // Firefox-family lane.
+      ...(runtime.browserExtension && settings.browserEnabled && settings.browserExtension && !isolated && settings.browserApp !== 'firefox'
+        ? { WCU_BROWSER_EXTENSION_PIPE: runtime.browserExtension.pipe, WCU_BROWSER_EXTENSION_SECRET_FILE: runtime.browserExtension.secretFile,
+          ...(runtime.browserExtension.stateFile ? { WCU_BROWSER_EXTENSION_STATE_FILE: runtime.browserExtension.stateFile } : {}),
+          ...(runtime.browserExtension.seenFile ? { WCU_BROWSER_EXTENSION_SEEN_FILE: runtime.browserExtension.seenFile } : {}) } : {}) },
     toolCallTimeoutMs: config.toolCallTimeoutMs ?? 90000,
     failOnStartupError: config.failOnStartupError ?? false
   };
@@ -178,18 +190,39 @@ export async function apply(ctx, config) {
   const support = bridgeSupport();
   const root = mkdtempSync(path.join(os.tmpdir(), `${CONTROL_PREFIX}${process.pid}-`));
   // Without the pipe the directory falls back to the PID rule; never block loading.
-  const releaseControlDir=await holdControlDir(root).catch(error=>{ctx.logger.warn('dsh-computer-use-win: control directory pipe unavailable: %s',error?.message??error);return ()=>{};});
+  let pipeHeld=false;
+  const releaseControlDir=await holdControlDir(root).then(release=>{pipeHeld=true;return release;},error=>{ctx.logger.warn('dsh-computer-use-win: control directory pipe unavailable: %s',error?.message??error);return ()=>{};});
   ctx.effect(()=>releaseControlDir);
   const runtime = { configFile: path.join(root,'settings.json'), stateFile: path.join(root,'state.json'), backgroundFile: path.join(root,'background-desktop.json'), activityFile:path.join(root,'activity.json'), layoutFile:path.join(root,'overlay-layout.json'), userTabsFile:path.join(root,'user-tabs.json'), getLocale: () => getLocale() };
   runtime.approvalSecret = randomBytes(32).toString('base64url');
   runtime.approvalLedger=path.join(root,'approval-grants.json');
   runtime.hostPorts = [];
-  runtime.hostPortFile=path.join(root,'host-ports.json');atomicJson(runtime.hostPortFile,{ports:[],pending:true});let webServerSeen=false,hostPortsDisposed=false;const settleNoWebServer=setTimeout(()=>{if(!webServerSeen&&!hostPortsDisposed)atomicJsonAsync(runtime.hostPortFile,{ports:[]}).catch(()=>{});},1500);settleNoWebServer.unref?.();ctx.effect(()=>()=>{hostPortsDisposed=true;clearTimeout(settleNoWebServer);});
+  // The last body written, so a deleted file can be written again (#115).
+  const writeHostPorts=body=>{atomicJson(runtime.hostPortFile,body);runtime.hostPortBody=body;};
+  const writeHostPortsAsync=async body=>{await atomicJsonAsync(runtime.hostPortFile,body);runtime.hostPortBody=body;};
+  runtime.hostPortFile=path.join(root,'host-ports.json');writeHostPorts({ports:[],pending:true});let webServerSeen=false,hostPortsDisposed=false;const settleNoWebServer=setTimeout(()=>{if(!webServerSeen&&!hostPortsDisposed)writeHostPortsAsync({ports:[]}).catch(()=>{});},1500);settleNoWebServer.unref?.();ctx.effect(()=>()=>{hostPortsDisposed=true;clearTimeout(settleNoWebServer);});
   // "Report a problem" on the settings page: the page posts here, the export
   // writes the diagnostics file, then opens the Downloads folder and the
   // new-issue page (diagnostics.mjs).
   const callLog = installCallLog(ctx);
   const pluginRoot = fileURLToPath(new URL('..', import.meta.url));
+  // #112: the DSH browser extension needs no step from the user. This user's
+  // native host is registered (and the extension folder refreshed) in the
+  // background whenever the setting is on; a plugin that tests run is never
+  // set up (extensionSetupAllowed).
+  let profileHome; try { profileHome = ctx.get?.('profileContext')?.home; } catch {}
+  if (extensionSetupAllowed({ pluginRoot, home: profileHome })) {
+    const paths = extensionPaths();
+    runtime.browserExtension = { pipe: extensionPipe(), secretFile: paths.secretFile, seenFile: paths.seenFile, stateFile: path.join(root, 'browser-extension.json') };
+  }
+  let extensionSetup = null;
+  const setupExtensionHost = () => installExtensionHost({ pluginRoot, executable: process.execPath })
+    .then(result => { ctx.logger.info?.('dsh-computer-use-win: browser extension host %o', result.registrations); return result; });
+  const ensureExtensionHost = settings => {
+    if (!runtime.browserExtension || !settings.browserEnabled || !settings.browserExtension || extensionSetup) return;
+    extensionSetup = setupExtensionHost()
+      .catch(error => { extensionSetup = null; ctx.logger.warn('dsh-computer-use-win: browser extension host setup failed: %s', error?.message ?? error); });
+  };
   let firstBridgeStartupMs;
   const collectDiagnostics = () => {
     const profiles = ctx.get?.('desktopProfiles');
@@ -285,32 +318,56 @@ export async function apply(ctx, config) {
   };
   // Settings decide; a conversation's own choice narrows them only while the
   // chat switch is on in settings (effectiveSessionView).
-  const viewForOverride = override => effectiveSessionView(override, desired);
+  const viewForOverride = (override, fallback) => effectiveSessionView(override, desired, fallback);
   // Command rows read in DSH's language. getLocale is declared further down;
   // a call that comes before it exists reads the system language.
   const statusLocale = () => { try { return getLocale(); } catch { return systemLocale(); } };
   const statusFor = view => formatSessionToolsStatus(view, desired, statusLocale());
-  const resolveSessionState = ({ sessionId, session, agent, excludeCommandId, excludeOpenSlashCommands } = {}) => {
-    const resolvedSession = session ?? agent?.session ?? (sessionId ? findSession(sessionId) : undefined);
-    const resolvedId = sessionId ?? resolvedSession?.id ?? agent?.id;
-    if (resolvedSession) trackSession(resolvedSession);
+  // A chat's own recorded choice (null where it made none).
+  const ownOverride = ({ resolvedSession, resolvedId, excludeCommandId, excludeOpenSlashCommands, fallback }) => {
     let override = resolvedId ? sessionOverrides.get(resolvedId) : undefined;
     if (override === undefined && resolvedSession) {
       const projected = !excludeCommandId && !excludeOpenSlashCommands
         ? ctx.get?.('sessionProjections')?.stateOf?.(resolvedSession, 'wincu')
         : undefined;
-      const folded = projected ?? foldWincuSessionEvents(sessionEvents(resolvedSession), desired, { excludeCommandId, excludeOpenSlashCommands });
+      const folded = projected ?? foldWincuSessionEvents(sessionEvents(resolvedSession), desired, { excludeCommandId, excludeOpenSlashCommands, fallback });
       if (folded.computerUse !== null || folded.browser !== null) {
         override = folded;
         if (resolvedId) sessionOverrides.set(resolvedId, folded);
       }
     }
-    const { computerUse, browser } = viewForOverride(override);
-    return { computerUse, browser };
+    return override;
+  };
+  // What a chat without its own choice gets (#116). A subagent or a fork, whose
+  // header names the session it came from, follows that chat as it is now, so
+  // switching control off in a chat also covers the subagents it starts.
+  // Any other chat starts on, or off when settings say new chats start off
+  // and it was created after that choice: older chats keep what they had.
+  const chatFallback = (session, depth = 0) => {
+    const header = session?.header;
+    const parentId = typeof header?.parentSession === 'string' && header.parentSession ? header.parentSession : undefined;
+    const parent = parentId && depth < 8 ? findSession(parentId) : undefined;
+    if (parent) {
+      const parentFallback = chatFallback(parent, depth + 1);
+      const own = ownOverride({ resolvedSession: parent, resolvedId: parent.id ?? parentId, fallback: parentFallback });
+      return { computerUse: own?.computerUse ?? parentFallback.computerUse, browser: own?.browser ?? parentFallback.browser };
+    }
+    const since = desired.chatDefaultSince, createdAt = header?.createdAt;
+    const on = chatStartsOn(desired) || (since > 0 && Number.isFinite(createdAt) && createdAt < since);
+    return { computerUse: on, browser: on };
+  };
+  const resolveSessionState = ({ sessionId, session, agent, excludeCommandId, excludeOpenSlashCommands } = {}) => {
+    const resolvedSession = session ?? agent?.session ?? (sessionId ? findSession(sessionId) : undefined);
+    const resolvedId = sessionId ?? resolvedSession?.id ?? agent?.id;
+    if (resolvedSession) trackSession(resolvedSession);
+    const fallback = chatFallback(resolvedSession);
+    const override = ownOverride({ resolvedSession, resolvedId, excludeCommandId, excludeOpenSlashCommands, fallback });
+    const { computerUse, browser } = viewForOverride(override, fallback);
+    return { computerUse, browser, fallback };
   };
   const resolveSessionToolsView = sessionId => {
-    resolveSessionState({ sessionId });
-    return viewForOverride(sessionId ? sessionOverrides.get(sessionId) : undefined);
+    const { fallback } = resolveSessionState({ sessionId });
+    return viewForOverride(sessionId ? sessionOverrides.get(sessionId) : undefined, fallback);
   };
   const syncAgentRestriction = agent => {
     const unchanged = () => ({ changed: false, ready: agent ? agentRestrictions.get(agent)?.ready : undefined });
@@ -372,8 +429,15 @@ export async function apply(ctx, config) {
       if (!filterSessionId || id === filterSessionId) syncAgentRestriction(agent);
     }
   };
+  const appendSessionChoice = async (session, choice, text) => {
+    const commandId = `wcu-http-${randomUUID()}`;
+    await session.append('command/run', {
+      commandId, name: 'wincu', args: ' ' + JSON.stringify(choice), source: { kind: 'user' },
+    });
+    await session.append('command/done', { commandId, kind: 'success', text });
+  };
   const setSessionTools = (sessionId, patch) => enqueueSessionMutation(sessionId, async () => {
-    resolveSessionState({ sessionId, excludeOpenSlashCommands: true });
+    const { fallback } = resolveSessionState({ sessionId, excludeOpenSlashCommands: true });
     const prevOverride = sessionOverrides.get(sessionId);
     const nextOverride = {
       computerUse: typeof patch.computerUse === 'boolean' ? patch.computerUse : (prevOverride?.computerUse ?? null),
@@ -382,28 +446,18 @@ export async function apply(ctx, config) {
     sessionOverrides.set(sessionId, nextOverride);
     const session = findSession(sessionId);
     if (session && typeof session.append === 'function') {
-      const folded = foldWincuSessionEvents(sessionEvents(session), desired, { excludeOpenSlashCommands: true });
+      const folded = foldWincuSessionEvents(sessionEvents(session), desired, { excludeOpenSlashCommands: true, fallback });
       if (folded.computerUse !== nextOverride.computerUse || folded.browser !== nextOverride.browser) {
-        const commandId = `wcu-http-${randomUUID()}`;
         try {
-          await Promise.resolve(session.append('command/run', {
-            commandId,
-            name: 'wincu',
-            args: ' ' + JSON.stringify(nextOverride),
-            source: { kind: 'user' },
-          }));
-          await Promise.resolve(session.append('command/done', {
-            commandId,
-            kind: 'success',
-            text: statusFor(viewForOverride(nextOverride)),
-          }));
+          await appendSessionChoice(session, nextOverride, statusFor(viewForOverride(nextOverride, fallback)));
         } catch (error) {
           ctx.logger?.warn?.('dsh-computer-use-win: failed to append session toggle event: %s', error?.message ?? error);
         }
       }
     }
-    syncAllAgents(sessionId);
-    return viewForOverride(nextOverride);
+    // Every agent: the subagents of this chat follow it (#116).
+    syncAllAgents();
+    return viewForOverride(nextOverride, fallback);
   });
   const disposedAgents = new WeakSet();
   runtime.sessionToolsFor = agent => {
@@ -451,7 +505,7 @@ export async function apply(ctx, config) {
   });
 
   ctx.inject(['webServer'], owner => {
-    webServerSeen=true;clearTimeout(settleNoWebServer);if(!owner.webServer.port)atomicJson(runtime.hostPortFile,{ports:[],pending:true});
+    webServerSeen=true;clearTimeout(settleNoWebServer);if(!owner.webServer.port)writeHostPorts({ports:[],pending:true});
     let timer;
     const update=async()=>{
       const port=owner.webServer.port;
@@ -459,7 +513,7 @@ export async function apply(ctx, config) {
       if (!runtime.hostPorts.includes(String(port))) {
         const ports = [String(port)];
         if (hostPortsDisposed) return;
-        await atomicJsonAsync(runtime.hostPortFile, { ports });
+        await writeHostPortsAsync({ ports });
         if (hostPortsDisposed) return;
         runtime.hostPorts = ports;
       }
@@ -496,8 +550,23 @@ export async function apply(ctx, config) {
       catch (error) { owner.logger.warn('dsh-computer-use-win: the icon recognition check route is unavailable: %s', error?.message ?? error); return () => {}; }
     });
     if (typeof owner.webServer.register === 'function') owner.effect(() => {
-      try { return owner.webServer.register({ kind: 'exact', path: BROWSER_CHECK_ROUTE, handler: createBrowserCheckHandler({ settings: () => desired }) }); }
+      try { return owner.webServer.register({ kind: 'exact', path: BROWSER_CHECK_ROUTE, handler: createBrowserCheckHandler({ settings: readSavedConfig }) }); }
       catch (error) { owner.logger.warn('dsh-computer-use-win: the browser check route is unavailable: %s', error?.message ?? error); return () => {}; }
+    });
+    // Self-learning: the settings page lists, switches and deletes notes and
+    // asks for a review. The learner is installed below; requests come later.
+    if (typeof owner.webServer.register === 'function') owner.effect(() => {
+      try { return owner.webServer.register({ kind: 'exact', path: EXPERIENCE_ROUTE, handler: createExperienceHandler({ status: () => learner.status(), reviewNow: () => learner.reviewNow() }) }); }
+      catch (error) { owner.logger.warn('dsh-computer-use-win: the self-learning route is unavailable: %s', error?.message ?? error); return () => {}; }
+    });
+    // #112: the settings page's browser extension card.
+    if (typeof owner.webServer.register === 'function') owner.effect(() => {
+      try {
+        return owner.webServer.register({ kind: 'exact', path: BROWSER_EXTENSION_ROUTE, handler: createBrowserExtensionHandler({
+          allowed: () => Boolean(runtime.browserExtension), stateFile: runtime.browserExtension?.stateFile,
+          setup: () => { const run = setupExtensionHost(); extensionSetup = run.catch(() => { extensionSetup = null; }); return run; } }) });
+      }
+      catch (error) { owner.logger.warn('dsh-computer-use-win: the browser extension route is unavailable: %s', error?.message ?? error); return () => {}; }
     });
     if (typeof owner.webServer.register === 'function') owner.effect(() => owner.webServer.register({
       kind: 'exact', path: NPM_UPDATE_ROUTE, handler: npmUpdate,
@@ -557,7 +626,7 @@ export async function apply(ctx, config) {
           handler: ({ commandId, agent, rawInput }) => {
             const session = agent?.session;
             const sessionId = session?.id ?? agent?.id;
-            return enqueueSessionMutation(sessionId, () => {
+            return enqueueSessionMutation(sessionId, async () => {
               if (agent) trackAgent(agent);
               if (session) trackSession(session);
               const activeCommandId = commandId ?? findOpenWincuCommandId(session, rawInput);
@@ -571,13 +640,14 @@ export async function apply(ctx, config) {
                 computerUse: currentOverride?.computerUse ?? null,
                 browser: currentOverride?.browser ?? null,
               };
-              const next = parseWincuCommandArgs(rawInput, base, desired);
+              const next = parseWincuCommandArgs(rawInput, { ...base, defaultComputerUse: current.fallback.computerUse, defaultBrowser: current.fallback.browser }, desired);
               if (!next) {
                 return { kind: 'error', text: wincuUsageText(statusLocale()) };
               }
               if (sessionId) sessionOverrides.set(sessionId, next);
-              syncAllAgents(sessionId);
-              const statusText = statusFor(viewForOverride(next));
+              // Every agent: the subagents of this chat follow it (#116).
+              syncAllAgents();
+              const statusText = statusFor(viewForOverride(next, current.fallback));
               const events = sessionEvents(session);
               let hasHttpAfterActive = false;
               if (activeCommandId && Array.isArray(events)) {
@@ -588,28 +658,18 @@ export async function apply(ctx, config) {
                   );
                 }
               }
-              if (hasHttpAfterActive && session && typeof session.append === 'function') {
-                const folded = foldWincuSessionEvents(events, desired);
-                if (folded.computerUse !== next.computerUse || folded.browser !== next.browser) {
-                  const reconcileId = `wcu-http-${randomUUID()}`;
-                  return (async () => {
-                    try {
-                      await Promise.resolve(session.append('command/run', {
-                        commandId: reconcileId,
-                        name: 'wincu',
-                        args: ' ' + JSON.stringify({ computerUse: next.computerUse, browser: next.browser }),
-                        source: { kind: 'user' },
-                      }));
-                      await Promise.resolve(session.append('command/done', {
-                        commandId: reconcileId,
-                        kind: 'success',
-                        text: statusText,
-                      }));
-                    } catch (error) {
-                      ctx.logger?.warn?.('dsh-computer-use-win: failed to reconcile session toggle event: %s', error?.message ?? error);
-                    }
-                    return { kind: 'success', text: statusText };
-                  })();
+              // DSH records the word "toggle" before calling the handler. A
+              // replay has neither the old preference nor the parent's state.
+              const relative = /(?:^|\s)toggle$/i.test(trimmed);
+              const usesChatDefault = relative && (base.computerUse === null || base.browser === null)
+                && (!chatStartsOn(desired) || !!session?.header?.parentSession);
+              const folded = hasHttpAfterActive && foldWincuSessionEvents(events, desired, { fallback: current.fallback });
+              if (typeof session?.append === 'function' && (usesChatDefault ||
+                  (folded && (folded.computerUse !== next.computerUse || folded.browser !== next.browser)))) {
+                try { await appendSessionChoice(session, next, statusText); }
+                catch (error) {
+                  ctx.logger?.warn?.('dsh-computer-use-win: failed to reconcile session toggle event: %s', error?.message ?? error);
+                  throw error;
                 }
               }
               return { kind: 'success', text: statusText };
@@ -728,6 +788,7 @@ export async function apply(ctx, config) {
     return uiLocale;
   };
   const activity = installActivity(ctx,runtime.activityFile,{getSettings:()=>desired,getLocale});
+  const learner = installLearner(ctx,{getSettings:()=>desired,getLocale});
   // A new DSH language reaches the overlay while it is idle too. DSH sends its
   // change notice from inside describe(), so the language is read once that
   // call has returned.
@@ -746,11 +807,12 @@ export async function apply(ctx, config) {
   // settings). It opens when the server first asks for it (a request file next
   // to backgroundFile, which then holds its name) and closes with DSH or when
   // the virtual machine is chosen; closing it ends the apps on it.
-  let backgroundOwner;
+  // backgroundReady: the name the file holds while the desktop is open.
+  let backgroundOwner, backgroundReady;
   const backgroundRequest = backgroundRequestFile(runtime.backgroundFile);
   const closeBackground = () => {
     const owner = backgroundOwner;
-    backgroundOwner = undefined;
+    backgroundOwner = backgroundReady = undefined;
     try { rmSync(runtime.backgroundFile, { force: true }); } catch {}
     return owner?.dispose();
   };
@@ -762,7 +824,7 @@ export async function apply(ctx, config) {
     });
     backgroundOwner = owner;
     owner.ready.then(() => {
-      if (backgroundOwner === owner) atomicJson(runtime.backgroundFile, { name: owner.name });
+      if (backgroundOwner === owner) { atomicJson(runtime.backgroundFile, { name: owner.name }); backgroundReady = { name: owner.name }; }
     }).catch(error => {
       if (backgroundOwner !== owner) return;
       backgroundOwner = undefined;
@@ -770,7 +832,7 @@ export async function apply(ctx, config) {
       logError(error);
     });
   };
-  async function prepareBridge(settings) { return bridgeConfig(settings, runtime); }
+  async function prepareBridge(settings) { ensureExtensionHost(normalizeSettings(settings)); return bridgeConfig(settings, runtime); }
   // A settings change starts a new bridge rather than updating the running one.
   // cordis 4.0 (DSH Desktop 2.0) drops the promise of the restart that
   // Fiber.update() begins, so a desktop that cannot start, such as a VM whose
@@ -791,6 +853,11 @@ export async function apply(ctx, config) {
     await connection;
   }
   let saveOverlayPatch, settingsSource = 'entry', namespaceScope, layoutId, layoutStatKey = '', layoutSaving = false, layoutRetry = { id: undefined, at: 0, delay: 0 };
+  // A path can be saved and checked between two polls of the desktop backend.
+  function readSavedConfig() {
+    const raw=settingsSource==='namespace' ? namespaceScope?.get() : {...config,...repairStaleSettings(ctx.fiber.entry?.options?.config).value};
+    return raw && normalizeSettings(raw);
+  }
   let selectionPending=0,selectionRetry={at:0,delay:0};
   // The settings page applies each change as it is made. A burst of changes
   // (a few switches within a second) restarts the tools once, after the last.
@@ -858,10 +925,44 @@ export async function apply(ctx, config) {
     updates = pending.catch(() => {});
     return pending;
   };
+  // A temp-file cleanup (Storage Sense, Disk Cleanup, a third-party cleaner)
+  // can delete this folder, or single files in it, while DSH runs (#115). The
+  // server then keeps its last settings, and this writes every file the
+  // adapter owns again within CONTROL_CHECK_MS. The server writes its own
+  // files (state, overlay layout, user tabs, approvals) again itself.
+  let controlCheckAt = 0, restoreWarnedAt = 0, restoresSinceWarning = 0;
+  const restoreControlFiles = () => {
+    let present;
+    try { present = new Set(readdirSync(root)); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; present = new Set(); }
+    const restored = [];
+    let failure;
+    const restore = (name, write) => {
+      if (present.has(name)) return;
+      try { write(); restored.push(name); } catch (error) { failure ??= error; }
+    };
+    // settings.json first: its write puts the folder itself back.
+    restore('settings.json', () => { atomicJson(runtime.configFile, desired); lastWrittenConfigJson = desiredJson; });
+    if (runtime.hostPortBody) restore('host-ports.json', () => atomicJson(runtime.hostPortFile, runtime.hostPortBody));
+    restore('activity.json', () => activity.refresh());
+    if (backgroundReady) restore('background-desktop.json', () => atomicJson(runtime.backgroundFile, backgroundReady));
+    // The pipe still holds the folder; its marker keeps another DSH's sweep off it.
+    if (pipeHeld) restore('.pipe-owner', () => writeFileSync(path.join(root, '.pipe-owner'), '1'));
+    if (failure) logError(failure);
+    if (!restored.length) return;
+    if (Date.now() - restoreWarnedAt < 60000) { restoresSinceWarning++; return; }
+    ctx.logger.warn('dsh-computer-use-win: files in %s were deleted while DSH was running (a temp-file cleanup?) and were written again: %s%s', root, restored.join(', '),
+      restoresSinceWarning ? ` (${restoresSinceWarning} more times in the last minute)` : '');
+    restoreWarnedAt = Date.now(); restoresSinceWarning = 0;
+  };
   // Volatile references belong to this adapter. Keep their polling lifetime
   // with the owner rather than a settings-service injection child.
   ctx.effect(() => {
     const timer = setInterval(()=>{
+      if (Date.now() >= controlCheckAt) {
+        controlCheckAt = Date.now() + CONTROL_CHECK_MS;
+        try { restoreControlFiles(); } catch (error) { logError(error); }
+      }
       if(saveOverlayPatch&&!layoutSaving)try{
         const st = statSync(runtime.layoutFile, { bigint: true, throwIfNoEntry: false });
         const statKey = st ? `${st.ino}:${st.mtimeNs}:${st.size}` : '';
@@ -901,8 +1002,8 @@ export async function apply(ctx, config) {
       // The Loader still commits the validated raw options for those hosts.
       // The raw entry still holds any value the validator reset; reset it here too.
       try {
-        const raw=settingsSource==='namespace'?namespaceScope?.get():{...config,...repairStaleSettings(ctx.fiber.entry?.options?.config).value};
-        if(raw){const next=normalizeSettings(raw);const nextJson=JSON.stringify(next);if(nextJson!==desiredJson)applySettings(next,nextJson).catch(logError);}
+        const next=readSavedConfig();
+        if(next){const nextJson=JSON.stringify(next);if(nextJson!==desiredJson)applySettings(next,nextJson).catch(logError);}
         if(connection&&runningSelection!==desiredKey&&selectionPending===0&&Date.now()>=selectionRetry.at)applySettings(desired,desiredJson).catch(logError);
       }
       catch(error){logError(error);}

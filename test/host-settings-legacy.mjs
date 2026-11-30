@@ -5,7 +5,7 @@ const modules=process.argv[2];if(!modules)throw Error('Pass legacy host node_mod
 const require=createRequire(path.resolve(modules,'../package.json')),load=name=>import(pathToFileURL(require.resolve(name)));
 const [{Context},{ToolRuntime},{default:FileSettings}]=await Promise.all([load('@deepseek-ai/cordis'),load('@deepseek-ai/dsh-tools'),load('@deepseek-ai/dsh-settings-file')]);
 const root=await mkdtemp(path.join(os.tmpdir(),'wcu-legacy-host-')),pluginRoot=path.join(root,'plugin'),peers=path.join(pluginRoot,'node_modules/@deepseek-ai');await mkdir(peers,{recursive:true});
-for(const entry of ['mcp','scripts','package.json','docs'])await cp(new URL('../'+entry,import.meta.url),path.join(pluginRoot,entry),{recursive:true});
+for(const entry of ['mcp','scripts','extension','extension-host','package.json','docs'])await cp(new URL('../'+entry,import.meta.url),path.join(pluginRoot,entry),{recursive:true});
 for(const name of ['schemastery','cosmokit','dsh-mcp-client'])await symlink(path.dirname(require.resolve('@deepseek-ai/'+name+'/package.json')),path.join(peers,name),'junction');
 const old={TEMP:process.env.TEMP,TMP:process.env.TMP};process.env.TEMP=root;process.env.TMP=root;
 const initial={'windows-computer-use':{indicatorEnabled:false,browserFirst:false,toolPreset:'custom',enabledTools:['wait']}};

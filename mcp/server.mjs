@@ -5,6 +5,8 @@ import { readFile, mkdir, readdir, stat, unlink, writeFile } from "node:fs/promi
 import { existsSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
 import os from "node:os";
+import * as caseTools from './test-cases.mjs';
+import * as learning from './experience.mjs';
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { TakeoverControl, STOPPED, IN_WSL, linuxPath, windowsEnv, windowsScript, DEFAULT_POWERSHELL, WORK_DIR } from './takeover.mjs';
@@ -35,6 +37,9 @@ const SERVER_VERSION = (() => {
 const backendPath = path.join(pluginRoot, "scripts", "windows-uia.ps1");
 const powershell = process.env.WINDOWS_CU_POWERSHELL || DEFAULT_POWERSHELL;
 const startupSettings = (() => { try { return JSON.parse(process.env.WCU_SETTINGS_JSON || '{}'); } catch { return {}; } })();
+// Self-learning (自我学习, mcp/experience.mjs): off hides batch experience and
+// shows no notes; auto also records what each call did for the adapter.
+const learningMode = learning.learningMode(process.env.WCU_LEARNING_MODE || startupSettings.learningMode);
 const automaticVision = startupSettings.visualControlsEnabled === true;
 const offlineVision = startupSettings.visualControlsEnabled === undefined && process.env.WCU_VISION_MODELS && process.env.WCU_VISION_PYTHON;
 const visualParser = automaticVision || offlineVision ? new LocalVisualParser(startupSettings.visualPython || process.env.WCU_VISION_PYTHON) : null;
@@ -505,6 +510,7 @@ const tools = [
         scope: { type: "string", enum: ["active_window", "desktop"], default: "active_window" },
         maxWidth: { type: "integer", minimum: 0, maximum: 7680, default: 0, description: "Shrink the capture to at most this width before reading; 0 reads it at full size. Small text is enlarged automatically (ocrScale in the result)." },
         language: { type: "string", pattern: "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$", description: "Installed OCR language to read with, e.g. zh-Hans, en-US or ja; a prefix picks the matching installed one. Default: the Windows user languages. An unknown language fails and lists the installed ones." },
+        region:caseTools.windowRegionSchema,
         resolveControl: { type: "boolean", default: false },
         includeScreenshot: { type: "boolean", default: false },
         ...maxBytesProperty("Byte budget for this result (its UTF-8 JSON). Over it word boxes go first, then the joined text (the lines carry it), then lines from the end, with the whole result saved to the file named by budget.fullResultPath."),
@@ -574,8 +580,12 @@ const tools = [
 ];
 
 const batchActions = ['click','double_click','move','drag','scroll','type_text','keypress','focus','invoke','set_value','wait'];
-tools.push({ name: 'windows_computer_use_batch', description: 'Run 1–20 already-planned actions on one explicit window or browserTab, in order, then observe once. Each action retains its normal validation, enabled-tool checks, stop and input guards. Stops before the next action on error, uncertain dispatch, navigation, a dialog or new window; such a change after the last action completes the plan and is reported as afterLastStep. Do not batch a decision that depends on unseen output. Never send scripts; steps are action names and their usual arguments.',
-  inputSchema: { type: 'object', additionalProperties: false, required: ['steps'], properties: {
+// Self-learning: only when the user asks, never on the model's own initiative.
+const experienceText = learningMode === 'off' ? '' : ' experience: when the user asks you to learn or remember how this was done (学一下/记住这次的做法), save one or two short sentences on what worked (kind avoid: what failed) in this window\'s program or tab\'s site, such as which control or method; never typed text or personal data. Later observations of that app return its notes; list and forget manage them.';
+tools.push({ name: 'windows_computer_use_batch', description: 'Run 1–20 already-planned actions on one explicit window or browserTab, in order, then observe once. Each action retains its normal validation, enabled-tool checks, stop and input guards. Stops before the next action on error, uncertain dispatch, navigation, a dialog or new window; such a change after the last action completes the plan and is reported as afterLastStep. Do not batch a decision that depends on unseen output. Never send scripts; steps are action names and their usual arguments. Alternatively use testCase for saved workflows (固定工作流): list/show local Markdown cases, save a completed flow without repeating its actions (verifies the final expectation), or run one by name on a fresh explicit target. Save steps by exact name/controlType, ending in expect. Native expectText explicitly uses OCR. Supply set_value parameters only at run time.' + experienceText,
+  inputSchema: { type: 'object', additionalProperties: false, properties: {
+    testCase:caseTools.testCaseSchema,
+    ...(learningMode === 'off' ? {} : { experience: learning.experienceSchema }),
     ...windowTargetProperties, ...browserTabProperty,
     timeoutMs: { type: 'integer', minimum: 100, maximum: 60000, default: 30000 },
     steps: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', additionalProperties: false, required: ['action','arguments'], properties: {
@@ -588,7 +598,7 @@ for (const tool of tools) tool.annotations = toolAnnotations(tool.name);
 // Keep execution/validation schemas intact; only the model-facing prose is
 // shortened. The discovery tool returns the original definition on demand.
 const conciseDescriptions = {
-  batch: 'Run up to 20 actions on one target; stops on error, navigation, dialog, or new window, then observes once.',
+  batch: 'Run up to 20 guarded actions on one target, or list, save and run saved workflows (固定工作流) with testCase.' + (learningMode === 'off' ? '' : ' When the user asks to learn (学一下), save app notes with experience.'),
   launch_app: 'Launch an executable, shortcut (.lnk), or installed app (persists after exit); Low disruption opens executables on a hidden desktop. Args and shortcuts need approval.',
   health: 'Check Windows backend and browser lane status.',
   snapshot: 'Screenshot and bounded UIA tree (use OCR if UIA is sparse). browserTab: page outline and viewport.',
@@ -635,7 +645,7 @@ const browserOnlyDescriptions = {
   screenshot: ['Capture a browser tab viewport image using browserTab.', 'Capture browserTab viewport pixels.'],
   wait_for: ['Wait for an element or literal text to appear or disappear in a browser tab (with browserTab).', 'Wait for a page element or text in browserTab.'],
   close_window: ['Close a browser tab (with browserTab).', 'Close browserTab.'],
-  batch: ['Run 1–20 planned browser actions on one browserTab, in order, then observe once.', 'Run up to 20 actions on one browserTab, then observe once.']
+  batch: ['Run 1–20 planned browser actions on one browserTab, in order, then observe once.', 'Run guarded browser actions or save/run a saved workflow (固定工作流) with testCase.' + (learningMode === 'off' ? '' : ' When the user asks to learn (学一下), save site notes with experience.')]
 };
 const desktopOnlyDescriptions = {
   health: ['Check that the Windows UI Automation backend, screenshot capture, and input stack are available.', 'Check Windows backend status.'],
@@ -658,7 +668,7 @@ const desktopOnlyDescriptions = {
   screenshot: ['Capture a window or desktop without querying UIA. Returns an image plus bounds and imageScale for mapping image pixels to SCREEN coordinates: screen = bounds origin + image / imageScale.', 'Capture window/screen; SCREEN = origin + px / imageScale.'],
   wait_for: ['Wait for a window, a UIA element, or literal visible OCR text to appear/disappear. condition:\'window\' uses native window enumeration; \'element\' uses a bounded UIA query; \'text\' uses OCR without UIA.', 'Wait for window, UIA element, or literal OCR text.'],
   close_window: ['Close a window gracefully by posting WM_CLOSE (the app can veto with a save dialog).', 'Post WM_CLOSE in background.'],
-  batch: ['Run 1–20 already-planned actions on one explicit window, in order, then observe once. Each action retains its normal validation, enabled-tool checks, stop and input guards.', 'Run up to 20 actions on one window; stops on error, dialog, or new window, then observes once.']
+  batch: ['Run 1–20 already-planned actions on one explicit window, in order, then observe once. Each action retains its normal validation, enabled-tool checks, stop and input guards.', 'Run guarded window actions or save/run a saved workflow (固定工作流) with testCase.' + (learningMode === 'off' ? '' : ' When the user asks to learn (学一下), save app notes with experience.')]
 };
 const scopedConciseDescriptions = { ...conciseDescriptions };
 if (!computerUseEnabled && browserEnabled) {
@@ -1002,6 +1012,8 @@ const takeover = new TakeoverControl({ powershell, computerUseDisabled: !compute
 const browserEnv = {
   ...(backgroundDesktop ? {
     ...process.env, WCU_BROWSER_ATTACH_USER: '0', WCU_BROWSER_CDP_URL: undefined, WCU_BROWSER_BIDI_URL: undefined,
+    // The main server alone takes the extension's pipe.
+    WCU_BROWSER_EXTENSION_PIPE: undefined,
     WCU_BROWSER_PROFILE: path.join(process.env.WCU_BROWSER_PROFILE ||
       path.join(process.env.LOCALAPPDATA || os.homedir(), 'dsh-computer-use-win', 'agent-browser'), 'background-desktop'),
   } : process.env),
@@ -1011,6 +1023,9 @@ const browserLane = new BrowserLane({ env: browserEnv });
 // A tab DSH works in keeps its badge until the host ends the operation series.
 const userStopped = () => takeover.paused && takeover.pauseMessage === STOPPED;
 browserLane.seriesActive = () => takeover.seriesHeld && !userStopped();
+// Cancel on the browser's debugging bar, or Stop in the extension's popup,
+// stops this turn like the stop key; the next user turn resumes.
+browserLane.onUserStop = () => takeover.fail(new Error(STOPPED));
 
 // Browser-lane calls work inside the page in the background; the user keeps
 // the pointer, the keyboard and the foreground. They take a quiet lease: it
@@ -1027,6 +1042,7 @@ async function runBrowser(action, args, request) {
   try {
     await prepared;
     const result = await browserLane.run(action, args, request);
+    if (['tree','snapshot','find'].includes(action) && result.meta && result.meta.ok !== false) await attachExperience(result.meta, () => siteOf(result.meta), request);
     const boundary = `wcu_untrusted_${randomBytes(16).toString('hex')}`;
     const sanitizeBoundary = value => String(value ?? '').replaceAll(boundary, '[redacted-boundary]');
     result.meta.pageContentBoundary = boundary;
@@ -1267,7 +1283,15 @@ async function hiddenDesktopName(request) {
   let state = readHiddenDesktop();
   if (state?.name) return state.name;
   const requested = Date.now();
-  await writeFile(backgroundRequestFile(process.env.WCU_BACKGROUND_FILE), JSON.stringify({ at: requested }));
+  const requestFile = backgroundRequestFile(process.env.WCU_BACKGROUND_FILE), requestBody = JSON.stringify({ at: requested });
+  // A temp-file cleanup may have deleted the control folder (#115); DSH writes
+  // the desktop's name into it again within 2 s.
+  try { await writeFile(requestFile, requestBody); }
+  catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+    await mkdir(path.dirname(requestFile), { recursive: true });
+    await writeFile(requestFile, requestBody);
+  }
   while (Date.now() - requested < 20000) {
     if (request?.cancelled) throw new Error(request.stoppedByUser ? STOPPED : 'COMPUTER_USE_CANCELLED');
     await new Promise(resolve => setTimeout(resolve, 150));
@@ -1379,7 +1403,7 @@ async function runBackendOn(desk, action, args = {}, timeoutMs = 30000, request)
   desk ??= await deskFor(action, args);
   if (desk === 'background' && !hasWindowTarget(args) && !HIDDEN_FREE.has(action) && action !== 'launch_app' && followsHidden()) args = { ...args, nativeWindowHandle: lastWindow.handle };
   if (desk === 'current' && !backgroundDesktop) args = modeArgs(action, args, workMode());
-  const quiet = isQuietCall(action, args);
+  const quiet = action === 'test_case_application' || isQuietCall(action, args);
   if (backgroundDesktop || desk === 'background') {
     if (args.activate || args.scope === 'desktop' || (!quiet && !['launch_app','close_window','move_window'].includes(action))) throw new Error(HIDDEN_LIMIT);
     if (['tree','find','snapshot','screenshot','ocr','element_info','wait_for','close_window','move_window'].includes(action) && !hasWindowTarget(args)) {
@@ -1596,7 +1620,8 @@ async function callTool(name, args, request) {
         const stepArgs = step?.arguments && typeof step.arguments === 'object' ? step.arguments : {};
         return !isBrowserCall({ ...(args.browserTab ? { browserTab: args.browserTab } : {}), ...stepArgs });
       });
-      if (hasDesktopTarget || hasDesktopStep) {
+      const libraryOnly = callBrowser && (['list','show'].includes(args.testCase?.operation) || args.experience !== undefined) && !args.steps && !hasDesktopTarget;
+      if (!libraryOnly && (hasDesktopTarget || hasDesktopStep)) {
         throw new Error('WCU_COMPUTER_USE_DISABLED: Desktop Computer Use is disabled in settings.');
       }
     }
@@ -1714,7 +1739,8 @@ async function callTool(name, args, request) {
       if (!(request?.sessionScope ? request.sessionScope.computerUse : computerUseEnabled)) return nodeWait(args.milliseconds ?? 500, request);
       return backendText("wait", args, Math.max(31000, Number(args?.milliseconds || 500) + 1000), request);
     case "windows_computer_use_ocr": {
-      const result = await runBackend("ocr", args, 20000, request);
+      if(args.region && (args.scope==='desktop' || !nativeTargetKeys.some(key=>args[key]!==undefined) || args.region[0]>=args.region[2] || args.region[1]>=args.region[3])) throw Error('INVALID_ARGUMENTS: OCR region needs an explicit window and normalized [left,top,right,bottom].');
+      const result = await runBackend("ocr", request?.caseRegion ? {...args,_wcuInternalOcr:true} : args, 20000, request);
       const maxBytes = args.maxBytes ?? lazyObservationBudget;
       if (!maxBytes) return imageResult(result);
       const { screenshot, ...rest } = result;
@@ -1875,7 +1901,148 @@ async function observationText(action, args, request) {
       if (action !== 'find' || result.results.length) result.hint = 'Visual IDs support element_info and window-targeted click or double_click. Observe again after the window changes.';
     }
   }
-  return imageResult(await shapeTree(result, { ...args, maxBytes }), args.includeScreenshot ?? true, maxBytes);
+  const response = await imageResult(await shapeTree(result, { ...args, maxBytes }), args.includeScreenshot ?? true, maxBytes);
+  if (window?.processId && args.scope !== 'desktop') await attachExperience(response, () => programOf({ processId: window.processId, hwnd: window.hwnd }, request), request);
+  return response;
+}
+
+// Self-learning (自我学习). Which program or site an observation shows; that
+// app's best notes, added once per turn; and in automatic mode one line per
+// call for the adapter (mcp/experience-learner.mjs), which knows how the turn
+// ended. Notes are a help: a failure here never fails the call.
+const programs = new Map(), windowPrograms = new Map(), tabSites = new Map(), shownNotes = new Map();
+let lastLearningApp = { app: null, turn: null }, notesPresent = { checked: 0, any: false };
+// The adapter's activity file names the running DSH turn.
+function activityTurn() {
+  const file = process.env.WCU_ACTIVITY_FILE;
+  if (!file) return null;
+  try {
+    const data = JSON.parse(readFileSync(file, 'utf8'));
+    return data.active && data.sessionId && data.turn !== null && data.turn !== undefined ? `${data.sessionId}:${data.turn}` : null;
+  } catch { return null; }
+}
+async function programOf(window, request) {
+  const pid = Number(window?.processId);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  if (!programs.has(pid)) {
+    let app = null;
+    try { app = learning.appForImage((await runBackend('test_case_application', { processId: pid }, 10000, request)).application); } catch {}
+    programs.set(pid, app);
+    if (programs.size > 128) programs.delete(programs.keys().next().value);
+  }
+  const app = programs.get(pid);
+  if (app && window.hwnd !== undefined) windowPrograms.set(String(window.hwnd), app);
+  return app;
+}
+function siteOf(meta) {
+  const tab = meta?.tab ?? meta?.opened;
+  const app = learning.appForUrl(tab?.url);
+  if (app && tab?.id) tabSites.set(tab.id, app);
+  return app;
+}
+async function anyNotes() {
+  if (Date.now() - notesPresent.checked < 5000) return notesPresent.any;
+  let any = false;
+  try { any = (await readdir(path.join(learning.experienceDir(), 'apps'))).some(name => name.endsWith('.json')); } catch {}
+  notesPresent = { checked: Date.now(), any };
+  return any;
+}
+async function attachExperience(target, resolveApp, request) {
+  if (learningMode === 'off' || request?.cancelled) return;
+  try {
+    if (learningMode !== 'auto' && !(await anyNotes())) return;
+    const app = await resolveApp();
+    if (!app) return;
+    const turn = activityTurn();
+    lastLearningApp = { app, turn };
+    if (!(await anyNotes())) return;
+    const seen = shownNotes.get(app.key);
+    if (seen && (turn ? seen.turn === turn : Date.now() - seen.at < 15 * 60000)) return;
+    const { notes, block } = learning.notesForModel(await learning.readApp(app.key));
+    if (!block) return;
+    if (Array.isArray(target.content)) {
+      const part = target.content.find(item => item.type === 'text');
+      const data = part ? JSON.parse(part.text) : null;
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+      data.experience = block;
+      part.text = safeJson(data);
+    } else target.experience = block;
+    shownNotes.set(app.key, { turn, at: Date.now() });
+    await learning.appendChannel({ at: Date.now(), kind: 'shown', turn, app: app.key, ids: notes.map(note => note.id) });
+  } catch {}
+}
+// Observations and listings teach nothing by themselves.
+const LEARNING_QUIET = new Set(['health', 'tools', 'list_windows', 'wait', 'screenshot', 'snapshot', 'accessibility_tree', 'element_info']);
+function recordCall(name, args, result, error) {
+  if (learningMode !== 'auto' || typeof name !== 'string' || !name.startsWith(prefix)) return;
+  const tool = name.slice(prefix.length);
+  const plain = args && typeof args === 'object' ? args : {};
+  if (LEARNING_QUIET.has(tool) || (tool === 'batch' && plain.experience)) return;
+  void (async () => {
+    const turn = activityTurn(), data = result ? textData(result) : null;
+    const tab = plain.browserTab ?? (typeof plain.elementId === 'string' ? ELEMENT_ID.exec(plain.elementId)?.[1] : undefined);
+    let app = tab ? tabSites.get(tab) : plain.nativeWindowHandle !== undefined ? windowPrograms.get(String(plain.nativeWindowHandle)) : undefined;
+    if (!app && plain.processId !== undefined) app = programs.get(Number(plain.processId));
+    if (!app && lastLearningApp.turn === turn) app = lastLearningApp.app;
+    const base = { at: Date.now(), kind: 'call', turn, ...(app ? { app: app.key, label: app.label } : {}) };
+    const records = [];
+    if (tool === 'batch' && data?.action === 'testCase') records.push({ ...base, tool: 'testCase', ok: data.ok === true, ...(data.ok === true ? {} : { error: String(data.reason ?? 'error').slice(0, 60) }) });
+    else if (tool === 'batch' && Array.isArray(data?.steps)) for (const step of data.steps) records.push({ ...base, tool: String(step.action ?? 'batch').slice(0, 40), ok: step.ok === true, ...(step.ok === true ? {} : { error: learning.errorCode(step.error) }) });
+    else {
+      const ok = !error && result?.isError !== true;
+      const record = { ...base, tool, ok };
+      const control = ['find', 'wait_for', 'ocr'].includes(tool) ? learning.controlLabel(plain) : undefined;
+      if (control) record.control = control;
+      if (typeof data?.method === 'string') record.method = data.method;
+      if (tool === 'find' && Array.isArray(data?.results)) record.found = data.results.length;
+      if (!ok) record.error = learning.errorCode(error?.message ?? result?.content?.find?.(part => part.type === 'text')?.text);
+      records.push(record);
+    }
+    for (const record of records) await learning.appendChannel(record);
+  })().catch(() => {});
+}
+// batch experience: the model saves, lists or forgets notes. Saving needs the
+// window or tab the note is about; nothing is clicked or typed.
+async function appForTarget(target, request) {
+  if (target.browserTab) {
+    const app = learning.appForUrl((await browserLane.batchState(target, request)).url);
+    if (app) tabSites.set(target.browserTab, app);
+    return app;
+  }
+  if (target.processId !== undefined) return programOf({ processId: target.processId, hwnd: target.nativeWindowHandle }, request);
+  const listed = await runBackendOn(await deskFor('batch', target), 'list_windows', { maxWindows: 200, includeMinimized: true }, 10000, request);
+  let matches = (listed.windows ?? []).filter(window => target.nativeWindowHandle === undefined || String(window.nativeWindowHandle) === String(target.nativeWindowHandle));
+  if (target.windowTitle) {
+    const query = target.windowTitle.toLowerCase(), title = window => String(window.name ?? window.title ?? '').toLowerCase();
+    const exact = matches.filter(window => title(window) === query), start = matches.filter(window => title(window).startsWith(query));
+    matches = exact.length ? exact : start.length ? start : matches.filter(window => title(window).includes(query));
+  }
+  if (matches.length !== 1) throw new Error('BATCH_TARGET_UNAVAILABLE: target is missing or ambiguous; specify its nativeWindowHandle.');
+  return programOf({ processId: matches[0].processId, hwnd: matches[0].nativeWindowHandle }, request);
+}
+const noteView = note => ({ id: note.id, note: note.text, kind: note.kind, source: note.source, shownIn: note.shown, wentWell: note.wins, ...(note.off ? { off: true } : {}) });
+async function experienceRequest(args, request) {
+  const input = args.experience;
+  const response = data => ({ content: [{ type: 'text', text: safeJson({ action: 'experience', ...data }) }], ...(data.ok === false ? { isError: true } : {}) });
+  if (learningMode === 'off') throw new Error('WCU_LEARNING_OFF: Self-learning (自我学习) is off in settings.');
+  if (args.steps !== undefined || args.testCase !== undefined) throw new Error('INVALID_ARGUMENTS: choose steps, testCase or experience.');
+  const target = Object.fromEntries(['browserTab', 'windowTitle', 'processId', 'nativeWindowHandle'].filter(key => args[key] !== undefined).map(key => [key, args[key]]));
+  const hasTarget = Object.keys(target).length > 0;
+  if (target.browserTab && ['windowTitle', 'processId', 'nativeWindowHandle'].some(key => target[key] !== undefined)) throw new Error('INVALID_ARGUMENTS: do not mix desktop and page targets.');
+  learning.validateExperienceRequest(input, { hasTarget });
+  if (input.operation === 'forget') {
+    const app = await learning.forgetNote(input.id);
+    return response(app ? { ok: true, forgotten: input.id, app } : { ok: false, reason: 'notFound' });
+  }
+  const app = hasTarget ? await appForTarget(target, request) : null;
+  if (hasTarget && !app) return response({ ok: false, reason: 'unknownApplication', hint: 'Notes belong to a program window or an http(s) page.' });
+  if (input.operation === 'list') {
+    if (app) return response({ ok: true, app: app.label, notes: ((await learning.readApp(app.key))?.notes ?? []).map(noteView) });
+    return response({ ok: true, apps: (await learning.listApps()).map(item => ({ app: item.label, kind: item.kind, notes: item.notes.map(noteView) })) });
+  }
+  const saved = await learning.saveNote(app, { text: input.note, kind: input.kind ?? 'do', source: 'user' });
+  notesPresent = { checked: 0, any: true };
+  return response({ ok: true, saved: saved.note.id, app: saved.app, ...(saved.existed ? { existed: true } : {}), hint: 'Later observations of this app in new turns will show the note.' });
 }
 
 let batchOwner = null;
@@ -1885,13 +2052,22 @@ const batchPrevalidated = new WeakSet();
 const withoutUnsavedMark = title => String(title ?? '').replace(/^\s*[*●•]+\s*|\s*[*●•]+\s*$/g, '').replace(/\s[*●•](?=\s)/g, '');
 const textData = result => { try { return JSON.parse(result.content?.find(part => part.type === 'text')?.text); } catch { return null; } };
 async function runBatch(args, request) {
+  if (args.experience !== undefined) return experienceRequest(args, request);
+  const testCase=args.testCase;
+  const caseResponse=data=>({content:[{type:'text',text:safeJson({action:'testCase',...data})}],...(data.ok===false?{isError:true}:{})});
+  if (testCase) {
+    if (args.steps!==undefined) throw Error('INVALID_ARGUMENTS: choose steps or testCase.');
+    caseTools.validateCaseRequest(testCase);
+    if (testCase.operation==='list') return caseResponse({ok:true,...await caseTools.listCases()});
+    if (testCase.operation==='show') return caseResponse({ok:true,definition:await caseTools.getCase(testCase.name)});
+  } else if (!args.steps) throw Error('INVALID_ARGUMENTS: batch requires steps or testCase.');
   if (batchOwner || pendingToolCalls.size > 1) throw new Error('COMPUTER_USE_BUSY: Wait for the active computer-use call before starting a batch.');
   const target = Object.fromEntries(['browserTab','windowTitle','processId','nativeWindowHandle','activate'].filter(key => args[key] !== undefined).map(key => [key,args[key]]));
   if (!target.browserTab && !target.windowTitle && !target.processId && !target.nativeWindowHandle) throw new Error('INVALID_ARGUMENTS: batch needs one explicit window target or browserTab.');
   if (target.browserTab && ['windowTitle','processId','nativeWindowHandle'].some(key => target[key] !== undefined)) throw new Error('INVALID_ARGUMENTS: do not mix desktop and page targets.');
   // Validate the entire plan before its first read or action. A batch never
   // grants permission to an action disabled in settings.
-  const plan = args.steps.map((step,index) => {
+  const plan = (args.steps??[]).map((step,index) => {
     const name = prefix + step.action;
     if (!allowedTools.has(name)) throw new Error(`TOOL_DISABLED_IN_SETTINGS: batch step ${index + 1} (${step.action}).`);
     for (const key of ['browserTab',...nativeTargetKeys]) {
@@ -1920,7 +2096,7 @@ async function runBatch(args, request) {
   const totalBudgetMs = Math.min(args.timeoutMs + 15000, Number.isFinite(envBudget) && envBudget > 0 ? envBudget : 75000);
   const steps = [], content = [], deadline = Date.now() + args.timeoutMs, batchDeadline = Date.now() + totalBudgetMs;
   if (request) request.deadlineMs = batchDeadline;
-  let stopReason = 'completed', afterLastStep, message, before, nativeHandle, nativePid, lease = false;
+  let stopReason = 'completed', afterLastStep, message, before, nativeHandle, nativePid, caseResult, lease = false;
   const targetDesk = target.browserTab ? 'current' : await deskFor('batch', target);
   batchOwner = request; request.batchSuppressObservation = true;
   const state = async () => {
@@ -1946,12 +2122,33 @@ async function runBatch(args, request) {
     const found = matches[0]; nativeHandle ??= String(found.nativeWindowHandle); nativePid ??= found.processId;
     if (found.processId !== nativePid) throw new Error('BATCH_TARGET_CHANGED: target process changed.');
     // The target may itself be a dialog; only another dialog of its process blocks it.
-    return { title: withoutUnsavedMark(found.name ?? found.title), windows: windows.map(window => String(window.nativeWindowHandle)).sort(), dialog: windows.some(window => window.className === '#32770' && window.processId === nativePid && String(window.nativeWindowHandle) !== nativeHandle) };
+    return { className:found.className, title: withoutUnsavedMark(found.name ?? found.title), windows: windows.map(window => String(window.nativeWindowHandle)).sort(), dialog: windows.some(window => window.className === '#32770' && window.processId === nativePid && String(window.nativeWindowHandle) !== nativeHandle) };
   };
   try {
     await takeover.begin({ quiet: true }); lease = true;
     before = await state();
     if (before.dialog) stopReason = 'dialog';
+    if (testCase && !before.dialog && !before.closed) {
+      if (!target.browserTab) {
+        const identity = await runBackendOn(targetDesk,'test_case_application',{nativeWindowHandle:Number(nativeHandle),processId:nativePid},10000,request);
+        before.application = identity.application;
+      }
+      const call=async (action,params)=>{
+        if(request.cancelled || userStopped()) throw Error('COMPUTER_USE_CANCELLED');
+        const schema=scopedInputSchema(toolByName.get(prefix+action),action,request.sessionScope);
+        const pinned=target.browserTab?{browserTab:target.browserTab}:{nativeWindowHandle:Number(nativeHandle)};
+        const input={...pinned,...params};
+        for (const key of Object.keys(input)) if(!Object.hasOwn(schema.properties,key)) delete input[key];
+        request.caseRegion=action==='ocr'&&!!input.region;
+        let result;
+        try { result=await callTool(prefix+action,input,request); } finally { request.caseRegion=false; }
+        const data=textData(result);
+        if(!data || (result.isError && action!=='wait_for')) throw Error(result.isError && !data ? String(result.content[0]?.text??'TEST_CASE_STEP_FAILED').split(':')[0] : 'TEST_CASE_STEP_FAILED');
+        return data;
+      };
+      caseResult=await caseTools.executeCase(testCase,{first:before,state,call,allowed:tool=>allowedTools.has(prefix+tool),deadline:Math.min(deadline,batchDeadline),
+        check(){if(request.cancelled || userStopped())throw Error('COMPUTER_USE_CANCELLED');}});
+    }
     for (const [index,step] of plan.entries()) {
       if (stopReason !== 'completed') break;
       if (request.cancelled || userStopped()) { stopReason = 'cancelled'; break; }
@@ -1989,6 +2186,7 @@ async function runBatch(args, request) {
   } catch (error) { stopReason = request.cancelled ? 'cancelled' : 'error'; message = error.message; }
   finally { request.batchSuppressObservation = false; }
   try {
+    if(testCase) return caseResponse(caseResult??{ok:false,reason:message??(before?.closed?'targetClosed':stopReason)});
     const closed = stopReason === 'targetClosed' || afterLastStep === 'targetClosed';
     if (closed) content.push({ type: 'text', text: 'Final observation skipped: the target closed.' });
     else if (batchDeadline - Date.now() < 8000) content.push({ type: 'text', text: 'Final observation skipped: batch wall-clock budget reached.' });
@@ -2094,9 +2292,11 @@ async function handleRequest(message) {
     pendingToolCalls.set(id, request);
     try {
       const result = await callTool(params?.name, params?.arguments === undefined ? {} : params.arguments, request);
+      recordCall(params?.name, params?.arguments, result);
       if (request.cancelled && !request.batchResult) return { jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: request.takeoverError || "COMPUTER_USE_CANCELLED_AFTER_CURRENT_ACTION" }] } };
       return { jsonrpc: "2.0", id, result };
     } catch (error) {
+      recordCall(params?.name, params?.arguments, null, error);
       return {
         jsonrpc: "2.0",
         id,

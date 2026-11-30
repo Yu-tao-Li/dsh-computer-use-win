@@ -107,7 +107,7 @@ export async function checkBrowser({ executable = '', timeoutMs = 20000, gecko, 
 
 // GET: what the saved path is, without starting it. POST: the full check.
 export function createBrowserCheckHandler({ settings = () => ({}), check = checkBrowser } = {}) {
-  let running;
+  const running = new Map();
   return async (request, response) => {
     const send = (status, body) => {
       response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -123,8 +123,10 @@ export function createBrowserCheckHandler({ settings = () => ({}), check = check
     }
     if (request.method !== 'POST') return send(405, { ok: false });
     try {
-      running ??= check({ executable }).finally(() => { running = undefined; });
-      return send(200, await running);
+      if (!running.has(executable)) {
+        running.set(executable, check({ executable }).finally(() => running.delete(executable)));
+      }
+      return send(200, await running.get(executable));
     } catch (error) {
       return send(500, { ok: false, error: String(error?.message ?? error).slice(0, 300) });
     }

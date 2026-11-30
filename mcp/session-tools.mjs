@@ -14,21 +14,34 @@ export const shortWincuName = name => String(name ?? '').replace(/^(?:mcp__[^_]+
 // without the field (older callers and unit fixtures) keep the choices active.
 export const sessionChoicesActive = (globalSettings = {}) => globalSettings?.showChatControls !== false;
 
-export function effectiveSessionView(override, globalSettings = {}) {
+// What a chat without its own choice gets (#116): on, unless settings say new
+// chats start off. The adapter knows more per chat: a chat created before Off
+// was chosen keeps control, and a subagent or a fork follows the chat it came
+// from (dsh-plugin.mjs chatFallback). It passes that as `fallback`; without it
+// this settings-only answer applies.
+export const chatStartsOn = (globalSettings = {}) => globalSettings?.chatDefault !== 'off';
+
+export function effectiveSessionView(override, globalSettings = {}, fallback) {
   const globalComputerUse = Boolean(globalSettings?.computerUseEnabled ?? true);
   const globalBrowser = Boolean(globalSettings?.browserEnabled ?? true);
   const active = sessionChoicesActive(globalSettings);
   const overrideComputerUse = typeof override?.computerUse === 'boolean' ? override.computerUse : null;
   const overrideBrowser = typeof override?.browser === 'boolean' ? override.browser : null;
+  const startsOn = chatStartsOn(globalSettings);
+  const defaultComputerUse = typeof fallback?.computerUse === 'boolean' ? fallback.computerUse : startsOn;
+  const defaultBrowser = typeof fallback?.browser === 'boolean' ? fallback.browser : startsOn;
   return {
-    computerUse: globalComputerUse && (active ? (overrideComputerUse ?? true) : true),
-    browser: globalBrowser && (active ? (overrideBrowser ?? true) : true),
+    computerUse: globalComputerUse && (active ? (overrideComputerUse ?? defaultComputerUse) : true),
+    browser: globalBrowser && (active ? (overrideBrowser ?? defaultBrowser) : true),
     globalComputerUse,
     globalBrowser,
     // The recorded choices themselves, so a client that shows the switch can
     // apply them before the plugin has read the newest settings.
     overrideComputerUse,
     overrideBrowser,
+    // What this chat gets where it has no choice of its own.
+    defaultComputerUse,
+    defaultBrowser,
     paused: !active,
   };
 }
@@ -48,8 +61,10 @@ export function parseWincuCommandArgs(rawArgs, currentState = {}, globalSettings
   const hasGlobal = Boolean(globalSettings && typeof globalSettings === 'object');
   const globalCU = hasGlobal ? Boolean(globalSettings.computerUseEnabled ?? true) : true;
   const globalBR = hasGlobal ? Boolean(globalSettings.browserEnabled ?? true) : true;
-  const currentCU = globalCU && (baseCU ?? true);
-  const currentBR = globalBR && (baseBR ?? true);
+  // "toggle" starts from what the chat has now, its default included (#116).
+  const startsOn = hasGlobal ? chatStartsOn(globalSettings) : true;
+  const currentCU = globalCU && (baseCU ?? (typeof currentState?.defaultComputerUse === 'boolean' ? currentState.defaultComputerUse : startsOn));
+  const currentBR = globalBR && (baseBR ?? (typeof currentState?.defaultBrowser === 'boolean' ? currentState.defaultBrowser : startsOn));
 
   if (trimmed.startsWith('{')) {
     let parsed;
@@ -115,7 +130,19 @@ export function parseWincuCommandArgs(rawArgs, currentState = {}, globalSettings
   return matchedAny ? { computerUse: nextCU, browser: nextBR } : null;
 }
 
-export function foldWincuSessionEvents(events, globalSettings = {}, { excludeCommandId, excludeOpenSlashCommands } = {}) {
+// Commands from before Default off was selected used the original on default.
+// A hand-edited default with no date likewise cannot date those old commands.
+// New relative commands made under Default off record their resolved choice.
+function replayCommand(event, state, settings, fallback) {
+  const predatesDefault = settings?.chatDefault === 'off' && Number.isFinite(event.time)
+    && (!settings.chatDefaultSince || event.time < settings.chatDefaultSince);
+  const defaults = predatesDefault ? { computerUse: true, browser: true } : fallback;
+  return parseWincuCommandArgs(event.data.args, defaults ? {
+    ...state, defaultComputerUse: defaults.computerUse, defaultBrowser: defaults.browser,
+  } : state, settings);
+}
+
+export function foldWincuSessionEvents(events, globalSettings = {}, { excludeCommandId, excludeOpenSlashCommands, fallback } = {}) {
   let doneIds;
   if (excludeOpenSlashCommands) {
     doneIds = new Set();
@@ -131,7 +158,7 @@ export function foldWincuSessionEvents(events, globalSettings = {}, { excludeCom
     const cid = event?.data?.commandId;
     if (excludeCommandId && cid === excludeCommandId) continue;
     if (excludeOpenSlashCommands && cid && !String(cid).startsWith('wcu-http-') && !doneIds.has(cid)) continue;
-    const next = parseWincuCommandArgs(event.data.args, state, globalSettings);
+    const next = replayCommand(event, state, globalSettings, fallback);
     if (!next) continue;
     state = {
       computerUse: next.computerUse === undefined ? state.computerUse : next.computerUse,
@@ -196,7 +223,7 @@ export function createSessionToolsProjectionUnit(getGlobalSettings = () => ({}))
     apply: (state, event) => {
       if (event?.type !== 'command/run' || event?.data?.name !== 'wincu') return state;
       const global = getGlobalSettings?.() ?? {};
-      const next = parseWincuCommandArgs(event.data.args, state, global);
+      const next = replayCommand(event, state, global);
       if (!next) return state;
       const nextCU = next.computerUse === undefined ? state.computerUse : next.computerUse;
       const nextBR = next.browser === undefined ? state.browser : next.browser;
@@ -293,7 +320,7 @@ const STATUS_TEXT = {
   zh: {
     line: parts => `本对话：${parts.join(' · ')}`,
     desktop: '桌面操控', browser: '浏览器操控', on: '开', off: '关', offGlobal: '关（设置中已关闭）',
-    paused: '。设置里没打开“对话里单独开关”，本对话按设置执行',
+    paused: '。设置里没打开“对话开关”，本对话按设置执行',
     usage: '用法：/wincu on|off|toggle，或 /wincu desktop on|off、/wincu browser on|off',
   },
 };
@@ -443,12 +470,16 @@ export function createSessionToolsHandler({
   };
 }
 
-// Recorded choices (true, false or null for "follow the settings") and whether
-// the settings currently pause them; omitted when the caller does not know.
+// Recorded choices (true, false or null for "follow the settings"), what the
+// chat gets without a choice (#116) and whether the settings currently pause
+// the choices; omitted when the caller does not know.
 function overrideFields(state) {
   const fields = {};
   for (const key of ['overrideComputerUse', 'overrideBrowser']) {
     if (state?.[key] === null || typeof state?.[key] === 'boolean') fields[key] = state[key];
+  }
+  for (const key of ['defaultComputerUse', 'defaultBrowser']) {
+    if (typeof state?.[key] === 'boolean') fields[key] = state[key];
   }
   if (typeof state?.paused === 'boolean') fields.paused = state.paused;
   return fields;

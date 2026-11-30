@@ -5,6 +5,7 @@
 // front; Foreground keeps it in front for input; a server without DSH
 // settings behaves as before; old desktop choices read as Low disruption.
 // No desktop input.
+import { copyExtensionFixture } from './copy-extension-fixture.mjs';
 import assert from 'node:assert/strict';
 import { cp, mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -42,6 +43,7 @@ assert.notEqual(
 );
 
 const root = await mkdtemp(path.join(os.tmpdir(), 'wcu-work-mode-'));
+await copyExtensionFixture(root);
 await cp(new URL('../mcp', import.meta.url), path.join(root, 'mcp'), { recursive: true, filter: source => !/^FILE_(LOG|INDEX|HISTORY)\./.test(path.basename(String(source))) && !String(source).endsWith('.file-log.lock') });
 await mkdir(path.join(root, 'scripts'));
 const log = path.join(root, 'requests.jsonl');

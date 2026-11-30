@@ -1,5 +1,6 @@
 // Release sweep after a backend dies during real input (#99).
 // Uses a fake PowerShell backend and sends zero real input.
+import { copyExtensionFixture } from './copy-extension-fixture.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { cp, mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
@@ -24,6 +25,7 @@ async function fixture(name, { crashOnClick = false, releaseDelay = 0, signal = 
   const dir = path.join(root, name);
   await mkdir(path.join(dir, 'mcp'), { recursive: true });
   await mkdir(path.join(dir, 'scripts'));
+  await copyExtensionFixture(dir);
   await cp(path.join(source, 'mcp'), path.join(dir, 'mcp'), { recursive: true });
 
   const signature = 'function runBackend(action, args = {}, timeoutMs = 30000, request) {';

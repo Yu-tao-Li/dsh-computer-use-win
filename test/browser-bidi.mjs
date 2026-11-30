@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { McpTestClient } from './mcp-test-client.mjs';
-import { BidiConnection, BidiBrowserLane, GECKO_APP_ID, geckoApplication, geckoPolicyBlock, geckoProfileName, discoverGecko, oemText, remoteValue, localValue, keyActions, bidiUrl, launchGecko } from '../mcp/browser-bidi.mjs';
+import { BidiConnection, BidiBrowserLane, GECKO_APP_ID, geckoApplication, geckoPolicyBlock, geckoProfileBusy, geckoProfileName, discoverGecko, oemText, remoteValue, localValue, keyActions, bidiUrl, launchGecko } from '../mcp/browser-bidi.mjs';
 import { domElement, domOutline } from '../mcp/browser-bidi-dom.mjs';
 import { BrowserLane, appForProgId, isBrowserCall, isQuietCall } from '../mcp/browser.mjs';
 import { normalizeSettings } from '../mcp/settings.mjs';
@@ -169,6 +169,41 @@ await test('profile initialization failure releases only the newly acquired owne
     assert.equal(existsSync(path.join(profile, 'dsh-bidi-owner')), false); assert.equal(existsSync(profile), true);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+// #109 follow-up: a second Firefox on a profile another one still has open
+// waits without an error. The kept profile is checked first, and the launch
+// stops at once with the reason instead of a 20 s timeout.
+await test('a kept profile another Firefox still has open stops at once with the reason', async () => {
+  const root = mkdtempSync(path.join(process.env.WCU_TEST_OUTPUT || os.tmpdir(), 'wcu-bidi-busy-'));
+  try {
+    const executable = path.join(root, 'fixture.exe'), profile = path.join(root, geckoProfileName(executable));
+    let spawned = 0;
+    const spawnImpl = () => {
+      spawned++; const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.pid = 99996;
+      child.kill = () => child.emit('exit', null, 'SIGTERM');
+      queueMicrotask(() => child.stderr.emit('data', 'WebDriver BiDi listening on ws://127.0.0.1:1234\n')); return child;
+    };
+    const started = Date.now();
+    await assert.rejects(launchGecko({ executable, root, keep: true, spawnImpl, profileBusy: async () => true }),
+      error => /^BROWSER_PROFILE_IN_USE: the kept sign-in profile .* is open in another Firefox process.*end the fixture\.exe processes/s.test(error.message) && error.reason === 'profileInUse');
+    assert.ok(Date.now() - started < 1500, 'It does not wait for the startup timeout');
+    assert.equal(spawned, 0, 'No second browser is started on a busy profile');
+    assert.equal(existsSync(path.join(profile, 'dsh-bidi-owner')), false, 'The owner lock is given back');
+    const owned = await launchGecko({ executable, root, keep: true, spawnImpl, profileBusy: async () => false });
+    assert.equal(spawned, 1); await owned.stop();
+    let asked = 0;
+    const temp = await launchGecko({ executable, root, spawnImpl, profileBusy: async () => { asked++; return true; } });
+    assert.equal(asked, 0, 'A throwaway profile is new, so it is not checked'); await temp.stop();
+    // parent.lock answers EBUSY while a browser has it open; one that is
+    // closing lets go within the wait.
+    const refuse = code => () => { throw Object.assign(new Error(code), { code }); };
+    assert.equal(await geckoProfileBusy(profile), false, 'No parent.lock: not busy');
+    assert.equal(await geckoProfileBusy(profile, { waitMs: 250, open: refuse('EBUSY') }), true);
+    let tries = 0;
+    assert.equal(await geckoProfileBusy(profile, { open: () => { if (++tries < 3) refuse('EBUSY')(); return 7; }, close: () => {} }), false, 'A lock let go within the wait is not busy');
+    assert.equal(tries, 3);
+    assert.equal(await geckoProfileBusy(profile, { waitMs: 250, open: refuse('EPERM') }), false, 'Only EBUSY means another process has it open');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 // #109: why a Firefox-family program did not start, said at once and in
 // words the user can act on.
 await test('a developer-tools policy stops the launch before it waits; failures name their cause', async () => {
@@ -312,6 +347,33 @@ await test('new-tab routing, address navigation, full/diff and field verificatio
   const edit = await lane.run('set_value', { elementId: id, value: '中文' }); assert.equal(edit.meta.verifyValue, '中文'); assert.match(edit.text, /^\+ .*value="中文"/m);
   assert.equal((await lane.run('set_value', { elementId: `${tab.key}:address`, value: 'https://other.test' })).meta.pageChange, 'full');
 });
+// #109 follow-up: as in the Chromium lane, a navigation that is not
+// interactive within 15 s keeps loading in its tab and the call says so.
+await test('a navigation slower than 15 s keeps loading in its tab instead of failing', async () => {
+  const { connection, lane, tab } = fixture(); lane.navigateAnswerMs = 40;
+  const send = connection.send.bind(connection); let finishNav, failNav;
+  connection.send = (method, params, timeoutMs) => {
+    if (method !== 'browsingContext.navigate') return send(method, params);
+    connection.calls.push({ method, params, timeoutMs });
+    connection.emit('browsingContext.navigationStarted', { context: params.context, url: params.url });
+    return new Promise((resolve, reject) => { finishNav = () => resolve({ navigation: 'n', url: params.url }); failNav = reject; });
+  };
+  const slow = await lane.run('set_value', { elementId: `${tab.key}:address`, value: 'https://slow.test/issues' });
+  assert.equal(slow.meta.ok, true); assert.equal(slow.meta.stillLoading, true); assert.equal(slow.meta.navigatingTo, 'https://slow.test/issues');
+  assert.match(slow.meta.verificationNote, /has not answered within 15 s; the tab keeps loading it/);
+  assert.ok(connection.calls.at(-1).timeoutMs > 15000, 'The command stays pending past the 15 s answer');
+  const read = await lane.run('snapshot', { browserTab: tab.key });
+  assert.equal(read.meta.stillLoading, true, 'A read while it loads says so'); assert.equal(read.meta.navigatingTo, 'https://slow.test/issues');
+  finishNav(); await delay(0);
+  assert.equal(tab.navigatingTo, null, 'The late answer clears the mark');
+  assert.equal((await lane.run('snapshot', { browserTab: tab.key })).meta.stillLoading, undefined);
+  const opened = await lane.run('set_value', { elementId: 'new-tab', value: 'https://slow.test/new' });
+  assert.equal(opened.meta.stillLoading, true, 'A slow new tab is opened and reported the same way'); assert.equal(opened.meta.opened.id, opened.meta.tab.id);
+  failNav(new Error('BROWSER_TIMEOUT: browsingContext.navigate; outcome unknown')); await delay(0);
+  assert.equal(lane.tabs.get(opened.meta.opened.id).navigatingTo, null, 'A late failure only clears the mark');
+  connection.send = (method, params) => method === 'browsingContext.navigate' ? Promise.reject(new Error('BROWSER_BIDI_ERROR: unknown error: NS_ERROR_UNKNOWN_HOST')) : send(method, params);
+  await assert.rejects(lane.run('set_value', { elementId: `${tab.key}:address`, value: 'https://nohost.test/' }), /NS_ERROR_UNKNOWN_HOST/, 'A navigation that fails within the 15 s still fails');
+});
 await test('invalid mixed targets, mismatched tabs and address misuse send no commands', async () => {
   const { connection, lane, tab } = fixture();
   for (const args of [{ browserTab: tab.key, x: 10 }, { elementId: `${tab.key}:1`, browserTab: 'tab-other' }, { elementId: `${tab.key}:address` }])
@@ -416,7 +478,9 @@ await test('DOM outline heuristics label fields, omit hidden nodes, walk open sh
 await test('tab ids are short and the started Firefox is reported headless', async () => {
   const { tab } = fixture(); assert.match(tab.key, /^t[0-9a-f]{16}$/);
   const lane = new BidiBrowserLane({ env: {}, executable: { path: 'C:/fixture/firefox.exe', name: 'Firefox' } });
-  assert.equal((await lane.health()).visible, false, 'Show the browser window does not apply to the Firefox the plugin starts');
+  const health = await lane.health();
+  assert.equal(health.visible, false, 'Show the browser window does not apply to the Firefox the plugin starts');
+  assert.ok(health.limitations.some(text => text.includes('keyboard focus')));
 });
 await test('window annotation only associates owned Gecko PID and Mozilla class', async () => {
   const { lane } = fixture(); lane.owned = { child: { pid: 123 } };

@@ -3,7 +3,7 @@
 // only, and commits volatile references with DSH's own cosmokit implementation.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { cp, mkdtemp, mkdir, symlink, writeFile, readFile, readdir } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, rm, symlink, writeFile, readFile, readdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -16,9 +16,10 @@ const [{Context,resolveConfig},{ToolRuntime},{SettingsForms},{updateVolatile}] =
   load('@deepseek-ai/cordis'),load('@deepseek-ai/dsh-tools'),load('@deepseek-ai/dsh-settings'),load('@deepseek-ai/cosmokit')
 ]);
 const root=await mkdtemp(path.join(os.tmpdir(),'wcu-host-settings-'));
+process.env.WCU_TEST_CASE_DIR=path.join(root,'cases');
 const packageRoot=path.join(root,'plugin'), peerRoot=path.join(packageRoot,'node_modules/@deepseek-ai');
 await mkdir(peerRoot,{recursive:true});
-for(const entry of ['mcp','scripts','package.json','docs'])await cp(new URL('../'+entry,import.meta.url),path.join(packageRoot,entry),{recursive:true});
+for(const entry of ['mcp','scripts','extension','extension-host','package.json','docs'])await cp(new URL('../'+entry,import.meta.url),path.join(packageRoot,entry),{recursive:true});
 for(const name of ['schemastery','cosmokit','dsh-mcp-client'])await symlink(path.dirname(require.resolve('@deepseek-ai/'+name+'/package.json')),path.join(peerRoot,name),'junction');
 const adapter=await import(pathToFileURL(path.join(packageRoot,'mcp/dsh-plugin.mjs')).href);
 const previousTemp=process.env.TEMP, previousTmp=process.env.TMP;process.env.TEMP=root;process.env.TMP=root;
@@ -33,6 +34,8 @@ const editor={documentPath:path.join(root,'profile-patch.json'),entries:()=>entr
   await writeFile(editor.documentPath,JSON.stringify(raw,null,2));
 }};
 const ctx=new Context();
+const routes=new Map();
+ctx.provide('webServer',{register(route){routes.set(route.path,route.handler);return ()=>routes.delete(route.path);}});
 ctx.provide('systemPrompt',{tools(){return ()=>{}},section(){return ()=>{}},getSectionOrder(){return 0}});
 ctx.provide('profileContext',{home:root,dir:root,name:'isolated-wcu-test'});
 ctx.provide('configEditor',editor);ctx.provide('loader',{await:async()=>{}});
@@ -68,6 +71,16 @@ try {
   assert.ok(row,'Modern DSH must expose the plugin Config form');
   assert.equal(row.autoGenerate,false,'Use the purpose-built settings page');
   assert.equal(row.value.enabledTools.length,26,'Even legacy profiles default to all tools until a selection is saved');
+  // Check immediately after saving, before the desktop worker's next settings poll.
+  const missingBrowser=path.join(root,'not-installed.exe');
+  await settings.update(entry.options.id,{browserPath:missingBrowser});
+  let browserResult;
+  await routes.get('/dsh-computer-use-win/api/browser-check')({method:'POST',headers:{'x-wcu-request':'1'}},{
+    writeHead(status){assert.equal(status,200);},end(body){browserResult=JSON.parse(body);}
+  });
+  assert.equal(browserResult.path,missingBrowser);
+  assert.equal(browserResult.failure.reason,'notFound');
+  await settings.update(entry.options.id,{browserPath:''});
   // #74: the overlay follows the DSH interface language, which the real settings
   // service exposes as the `locale` entry's preference; a change is announced
   // with settings/document-updated. No choice means the system locale.
@@ -85,7 +98,8 @@ try {
   await until(()=>adapter.readDshLocale(settings)===Intl.DateTimeFormat().resolvedOptions().locale);
   localeEntry=undefined;localeFiber.dispose?.();
   const originalFiber=fiber.uid;
-  await settings.mutate(entry.options.id,[{op:'set',path:['indicatorPosition'],value:'bottom'},{op:'set',path:['indicatorIdleMs'],value:1200}],row.revision);
+  const revision=settings.describe().find(item=>item.ns===entry.options.id).revision;
+  await settings.mutate(entry.options.id,[{op:'set',path:['indicatorPosition'],value:'bottom'},{op:'set',path:['indicatorIdleMs'],value:1200}],revision);
   assert.equal(fiber.uid,originalFiber,'Volatile settings must keep the owner instance alive');
   const controlRoot=(await readdir(root)).find(x=>x.startsWith('dsh-wcu-control-'));
   assert.ok(controlRoot);
@@ -94,6 +108,24 @@ try {
   await settings.update(entry.options.id,{cursorIndicatorEnabled:false});
   await until(async()=>JSON.parse(await readFile(liveFile,'utf8')).cursorIndicatorEnabled===false);
   assert.equal(JSON.parse(await readFile(editor.documentPath,'utf8')).cursorIndicatorEnabled,false);
+  // #115: a temp-file cleanup deletes the control folder while DSH runs. The
+  // adapter writes its files again within about 2 s, with the live settings,
+  // and a settings change made meanwhile reaches the server's file.
+  const controlDir=path.join(root,controlRoot),liveSettings=await readFile(liveFile,'utf8');
+  const hostFiles=['settings.json','host-ports.json','activity.json','.pipe-owner'];
+  for(const name of hostFiles)assert.ok((await readdir(controlDir)).includes(name),name+' exists before the cleanup');
+  await rm(controlDir,{recursive:true,force:true});
+  const deletedAt=Date.now();
+  await until(async()=>{try{const present=await readdir(controlDir);return hostFiles.every(name=>present.includes(name));}catch{return false;}});
+  const restoredMs=Date.now()-deletedAt;
+  assert.ok(restoredMs<5000,'control files are back within 5 s, took '+restoredMs+' ms');
+  assert.equal(await readFile(liveFile,'utf8'),liveSettings,'the live settings are written again unchanged');
+  assert.ok(Array.isArray(JSON.parse(await readFile(path.join(controlDir,'host-ports.json'),'utf8')).ports));
+  await rm(controlDir,{recursive:true,force:true});
+  await settings.update(entry.options.id,{cursorIndicatorEnabled:true});
+  await until(async()=>{try{return JSON.parse(await readFile(liveFile,'utf8')).cursorIndicatorEnabled===true;}catch{return false;}});
+  await settings.update(entry.options.id,{cursorIndicatorEnabled:false});
+  await until(async()=>JSON.parse(await readFile(liveFile,'utf8')).cursorIndicatorEnabled===false);
   // Native movement/lock/close events use the same real DSH settings service
   // as its menu. The runtime file is only a transport, never a second source.
   const layoutFile=path.join(root,controlRoot,'overlay-layout.json');
@@ -219,6 +251,11 @@ try {
   await manage({operation:'enable',names:['*']});
   await until(()=>tools.schemas().length===26);
   // Restart a fresh official bridge from the persisted settings, not runtime state.
+  const caseTool=tools.schemas().find(tool=>tool.name.endsWith('windows_computer_use_batch'));
+  assert.ok(caseTool.parameters.properties.testCase);
+  const library=await runTool(caseTool.name,{testCase:{operation:'list'}});
+  assert.ok(!library.isError,JSON.stringify(library));
+  assert.match(JSON.stringify(library),/testCase/);
   const restarted=new Context();
   restarted.provide('systemPrompt',{tools(){return ()=>{}},section(){return ()=>{}},getSectionOrder(){return 0}});
   const restartedTools=new ToolRuntime(restarted);
@@ -294,4 +331,4 @@ try {
 } finally {await ctx.fiber.dispose();process.env.TEMP=previousTemp;process.env.TMP=previousTmp;}
 // #71: each adapter removes its control directory once its server has exited.
 await until(async()=>!(await readdir(root)).some(name=>name.startsWith('dsh-wcu-control-')));
-console.log(JSON.stringify({passed:true,loaderKeepsWrapper:keepsWrapper,overlaySaveRetried:true,controlDirsRemoved:true,hiddenDesktopOnRequest:true,hiddenDesktopClosedForVm:true}));
+console.log(JSON.stringify({passed:true,loaderKeepsWrapper:keepsWrapper,overlaySaveRetried:true,controlDirsRemoved:true,controlFilesRestored:true,hiddenDesktopOnRequest:true,hiddenDesktopClosedForVm:true}));

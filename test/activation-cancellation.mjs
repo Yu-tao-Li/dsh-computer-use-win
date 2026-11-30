@@ -1,4 +1,5 @@
 // Exercise cancellation of reads that can activate a window, without user32/input.
+import { copyExtensionFixture } from './copy-extension-fixture.mjs';
 import assert from 'node:assert/strict';
 import {cp, access, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -9,6 +10,7 @@ import { McpTestClient } from './mcp-test-client.mjs';
 const root = await mkdtemp(path.join(os.tmpdir(), 'wcu-activation-test-'));
 await mkdir(path.join(root, 'mcp'));
 await mkdir(path.join(root, 'scripts'));
+await copyExtensionFixture(root);
 await cp(new URL('../mcp',import.meta.url),path.join(root,'mcp'),{recursive:true});
 const fixturePath = root.replaceAll("'", "''");
 await writeFile(path.join(root, 'scripts/windows-uia.ps1'), `

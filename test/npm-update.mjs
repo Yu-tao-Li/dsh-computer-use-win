@@ -29,8 +29,11 @@ if (pnpm) {
 }
 let address, handler;
 const releases = new Map();
+const registryReads = [];
 const server = createServer((req, res) => {
   if (req.url.startsWith(NPM_UPDATE_ROUTE)) return void handler(req, res);
+  if (req.url.endsWith('/latest')) registryReads.push(req.url);
+  if (req.url.startsWith('/rate-limited/')) { res.writeHead(429); return res.end(); }
   const archive = [...releases.values()].find(release=>req.url===new URL(release.metadata.dist.tarball).pathname);
   if (archive) return res.end(archive.bytes);
   const published = releases.get(manifest.version)?.metadata ?? manifest;
@@ -119,27 +122,56 @@ try {
   const lock=path.join(dir,'pnpm-lock.yaml');
   writeFileSync(marker,'original package contents');
   const files=[marker,path.join(root,'package.json'),profileManifest,policy];
+  const dependency=path.join(dir,'node_modules','rollback-dependency');
+  const internalLock=path.join(dir,'node_modules','.pnpm','lock.yaml');
+  mkdirSync(dependency,{recursive:true});
+  mkdirSync(path.dirname(internalLock),{recursive:true});
+  const entry=path.join(dependency,'index.js');
+  writeFileSync(entry,'module.exports = 42;');
+  writeFileSync(internalLock,'old installed state');
+  const added=path.join(dependency,'new-only.js');
+  const asset=path.join(dependency,'large.bin'), originalAsset=Buffer.alloc(150000,42);
+  writeFileSync(asset,originalAsset);
   const original=files.map(file=>readFileSync(file));
   handler=make({run:async (_profile,args)=>{
     if(args[0]!=='add')return;
     unlinkSync(marker);
     for(const file of files.slice(1))writeFileSync(file,'partially replaced');
     writeFileSync(lock,'incomplete transaction');
+    writeFileSync(internalLock,'new installed state');
+    writeFileSync(entry,'throw Error("new dependency");');
+    writeFileSync(added,'new file');
+    writeFileSync(asset,Buffer.alloc(originalAsset.length,23));
     throw new Error('simulated linking failure');
   }});
   const broken=await (await start()).json();
   assert.equal((await done(broken.operation.operationId)).state,'failed');
   for(const [i,file] of files.entries())assert.deepEqual(readFileSync(file),original[i]);
   assert.equal(existsSync(lock),false);
+  assert.equal(existsSync(added),false);
+  assert.deepEqual(readFileSync(asset),originalAsset);
+  assert.equal(readFileSync(internalLock,'utf8'),'old installed state');
+  assert.equal(spawnSync(process.execPath,['-p','require("./node_modules/rollback-dependency")'],{cwd:dir,windowsHide:true,encoding:'utf8'}).stdout.trim(),'42');
+  // The mock lock is deliberately not a pnpm file. Let the real-pnpm case below create its own.
+  unlinkSync(internalLock);
   assert.ok(!readdirSync(dir).some(item=>item.startsWith('.wcu-update-')));
+  handler=make({registries:[address+'/not-found',address]});
+  registryReads.length=0;
+  const absent=await (await start()).json();
+  assert.equal((await done(absent.operation.operationId)).failure.code,'NPM_CHECK_FAILED');
+  assert.deepEqual(registryReads,['/not-found/'+name+'/latest']);
+  const mirrors=[address+'/rate-limited',address];
   if(pnpm){
     publishFixture(target);
-    handler=make({run:undefined,loadHost:undefined});
-  }else handler=make();
+    handler=make({registries:mirrors,run:undefined,loadHost:undefined});
+  }else handler=make({registries:mirrors});
+  registryReads.length=0;
   const started=await start();
   assert.equal(started.status,202);
   const result=await done((await started.json()).operation.operationId);
   assert.equal(result.state,'succeeded',JSON.stringify(result));
+  assert.deepEqual(registryReads.slice(0,2),['/rate-limited/'+name+'/latest','/'+name+'/latest']);
+  if(!pnpm)assert.ok(calls.slice(-2).every(args=>args.includes('--registry='+address)));
   assert.equal(handler.busy(),false,'A succeeded update no longer counts as running');
   assert.equal(result.installedVersion,target);
   assert.equal(result.outcome.restartRequired,true);

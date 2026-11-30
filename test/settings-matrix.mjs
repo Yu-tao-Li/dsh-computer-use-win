@@ -18,6 +18,9 @@ export async function runSettingsMatrix({settings,namespace,liveFile,documentPat
   assert.equal(await readFile(documentPath,'utf8'),persisted,'Refused batches must leave every preference alone');
   await mutate({showChatControls:false,browserFirst:first.value.browserFirst});
   const cases={
+    chatDefault:['off','on'],chatDefaultSince:[1800000000000,0],
+    learningMode:['auto','off','explicit'],learningFrequency:['daily','tasks20','weekly'],
+    browserExtension:[false,true],
     showChatControls:[true,false],visualControlsEnabled:[true,false],visualPython:['vision-python.exe',''],
     computerUseEnabled:[false,true],desktopTarget:['fast','hyperv','quiet'],hypervVm:['Wincu test VM',''],vmBackend:['winrm','wsb','hyperv'],remoteHost:['192.168.56.10:5985',''],
     browserEnabled:[false,true],browserFirst:[false,true],browserVisible:[false,true],browserApp:['chrome','edge','firefox','custom','default'],browserPath:['C:\\Browsers\\portable\\firefox.exe',''],browserSignIn:[true,false],browserAttachUser:[true,false],

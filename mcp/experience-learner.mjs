@@ -1,0 +1,313 @@
+// Self-learning on the DSH side (自我学习). The tool server knows apps and
+// calls (mcp/server.mjs); DSH knows turns. When a turn that used the computer
+// ends, the notes it was shown are credited or debited by how it ended, and in
+// automatic mode its record is kept. When a review is due, the next turn end
+// asks that session's own model, once, to merge the records into notes: the
+// same kind of small side request as the overlay summary
+// (mcp/progress-summary.mjs), so no DSH scheduler is involved.
+import { randomUUID } from 'node:crypto';
+import { isDesktopTool } from './activity.mjs';
+import { trustedRequest } from './diagnostics.mjs';
+import * as learning from './experience.mjs';
+import { overlayLocale, systemLocale } from './overlay-strings.mjs';
+
+export const EXPERIENCE_ROUTE = '/dsh-computer-use-win/api/experience';
+export const REVIEW_TIMEOUT_MS = 120000;
+export const REVIEW_MAX_TOKENS = 1500;
+// A failed review is not retried at every turn end.
+export const REVIEW_RETRY_MS = 3600 * 1000;
+
+const routeOf = (session) => {
+  try {
+    const config = session?.requestHeader?.()?.config;
+    return config?.provider && config?.model ? { provider: config.provider, model: config.model } : null;
+  } catch {
+    return null;
+  }
+};
+
+// One request on the session's own route, without tools, screenshots, user
+// prompts or the conversation: only the records and the current notes.
+export async function reviewWithModel(ctx, route, input, signal, locale = 'zh') {
+  signal.throwIfAborted();
+  const llm = typeof ctx.get === 'function' ? ctx.get('llm') : ctx.llm;
+  if (!llm?.prepareCall || !route?.provider || !route?.model) throw Error('The review model is unavailable');
+  const call = await llm.prepareCall(
+    { provider: route.provider, model: route.model, maxTokens: REVIEW_MAX_TOKENS },
+    signal,
+    (controls, model) => {
+      const effort = model.reasoning?.efforts?.[0]?.id;
+      return { ...controls, ...(effort === undefined ? {} : { reasoningEffort: effort }) };
+    }
+  );
+  signal.throwIfAborted();
+  const options = {
+    ...call.config,
+    ...(route.sessionId ? { sessionId: route.sessionId } : {}),
+    purpose: 'computer-use-learning',
+    signal,
+    system: learning.reviewSystemPrompt(locale),
+    messages: [
+      { id: randomUUID(), role: 'user', source: { kind: 'computer-use-learning' }, content: [{ type: 'text', text: input }] }
+    ]
+  };
+  let text = '',
+    finish;
+  for await (const chunk of call.stream(options)) {
+    signal.throwIfAborted();
+    if (chunk.type === 'text-delta') text = (text + String(chunk.text ?? '')).slice(0, 20000);
+    if (chunk.type === 'finish') finish = chunk.reason?.kind;
+  }
+  signal.throwIfAborted();
+  if (!text.trim() || !['stop', 'max-tokens'].includes(finish)) throw Error('The review did not produce a usable answer');
+  return text;
+}
+
+export function installLearner(
+  ctx,
+  { getSettings = () => ({}), getLocale = systemLocale, now = Date.now, review = reviewWithModel, timeoutMs = REVIEW_TIMEOUT_MS } = {}
+) {
+  const turns = new Map(),
+    finishing = new Set();
+  let lastRoute = null,
+    reviewing = null,
+    queued = false,
+    closed = false;
+  const mode = () => learning.learningMode(getSettings().learningMode);
+  const frequency = () =>
+    learning.LEARNING_FREQUENCIES.includes(getSettings().learningFrequency) ? getSettings().learningFrequency : 'weekly';
+  const locale = () => {
+    try {
+      return overlayLocale(getLocale());
+    } catch {
+      return 'zh';
+    }
+  };
+  const warn = (error) => {
+    try {
+      ctx.logger?.warn?.('dsh-computer-use-win: self-learning: %s', error?.message ?? error);
+    } catch {}
+  };
+
+  // Only the turn's last result matters: a turn whose final computer-use
+  // call failed did not end well, even when the model wrapped up politely.
+  ctx.on(
+    'tools/execute',
+    async (exec, next) => {
+      if (!isDesktopTool(exec.name) || mode() === 'off') return next();
+      const session = exec.agent?.session;
+      const turn = exec.agent?.phase?.kind === 'running' ? exec.agent.phase.turn : undefined;
+      if (!session?.id || turn === undefined) return next();
+      let entry = turns.get(session.id);
+      if (!entry || entry.turn !== turn) {
+        entry = { turn, startedAt: now(), failedLast: false };
+        turns.set(session.id, entry);
+        while (turns.size > 16) turns.delete(turns.keys().next().value);
+      }
+      try {
+        const result = await next();
+        entry.failedLast = result?.isError === true;
+        return result;
+      } catch (error) {
+        entry.failedLast = true;
+        throw error;
+      }
+    },
+    { global: true }
+  );
+
+  ctx.on(
+    'session/event',
+    (session, event) => {
+      if (event?.type !== 'turn/end') return;
+      const entry = turns.get(session?.id);
+      if (!entry || entry.turn !== event.data?.turn) return;
+      turns.delete(session.id);
+      const kind = event.data?.reason?.kind;
+      const outcome = kind === 'aborted' ? 'stopped' : kind === 'error' || entry.failedLast ? 'failed' : 'done';
+      const route = routeOf(session);
+      if (route) lastRoute = { ...route, sessionId: session.id };
+      const done = finish(session.id, entry, outcome)
+        .catch(warn)
+        .finally(() => finishing.delete(done));
+      finishing.add(done);
+    },
+    { global: true }
+  );
+
+  async function finish(sessionId, entry, outcome) {
+    const records = await learning.takeChannel({ turn: `${sessionId}:${entry.turn}`, since: entry.startedAt, until: now() });
+    const shown = new Map();
+    for (const record of records)
+      if (record.kind === 'shown' && Array.isArray(record.ids))
+        shown.set(record.app, [...(shown.get(record.app) ?? []), ...record.ids]);
+    for (const [key, ids] of shown) await learning.recordOutcome(key, [...new Set(ids)], outcome);
+    if (mode() !== 'auto' || closed) return;
+    await learning.appendTrace(learning.buildTrace({ records, outcome, at: now() }));
+    await startReview(false);
+  }
+
+  // Starts a review when one is due (or asked for), in the background.
+  async function startReview(force) {
+    if (reviewing) return { started: false, reason: 'running' };
+    const state = await learning.readLearningState();
+    const pending = learning.pendingTraces(await learning.readTraces(), state.reviewedUntil);
+    if (!pending.length) {
+      queued = false;
+      return { started: false, reason: 'nothingNew' };
+    }
+    if (!force && !queued) {
+      if (state.retryAfter && now() < state.retryAfter) return { started: false, reason: 'retryLater' };
+      if (!learning.reviewDue({ frequency: frequency(), lastRun: state.lastRun, pending: pending.length, now: now() }))
+        return { started: false, reason: 'notDue' };
+    }
+    // Asked from the settings page before any turn this run: the next turn
+    // end, which brings a model route, runs it.
+    if (!lastRoute) {
+      queued = true;
+      return { started: false, reason: 'nextTurn' };
+    }
+    queued = false;
+    reviewing = runReview(pending, lastRoute, state)
+      .catch(warn)
+      .finally(() => {
+        reviewing = null;
+      });
+    return { started: true, runs: pending.length };
+  }
+
+  async function runReview(pending, route, state) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    timer.unref?.();
+    try {
+      const stored = await learning.listApps();
+      const labels = Object.assign({}, ...pending.map((trace) => trace.labels ?? {}));
+      const keys = [...new Set(pending.flatMap((trace) => trace.apps))];
+      const apps = keys.map(
+        (key) =>
+          stored.find((app) => app.key === key) ?? {
+            key,
+            label: labels[key] ?? key.slice(4),
+            kind: key.startsWith('web:') ? 'site' : 'window',
+            notes: []
+          }
+      );
+      const text = await review(ctx, route, learning.reviewInput(pending, apps), controller.signal, locale());
+      const { notes, retire } = learning.parseReview(text, { apps, keys });
+      let added = 0;
+      for (const note of notes) {
+        const app = apps.find((item) => item.key === note.app);
+        try {
+          await learning.saveNote(app, { text: note.text, kind: note.kind, source: 'auto' });
+          added++;
+        } catch (error) {
+          warn(error);
+        }
+      }
+      for (const id of retire) {
+        const app = apps.find((item) => item.notes.some((note) => note.id === id));
+        if (app) await learning.setNoteOff(app.key, id, true);
+      }
+      const result = { at: now(), runs: pending.length, added, retired: retire.length };
+      await learning.writeLearningState({
+        lastRun: now(),
+        reviewedUntil: Math.max(state.reviewedUntil, ...pending.map((trace) => trace.at)),
+        lastResult: result
+      });
+      return result;
+    } catch (error) {
+      await learning.writeLearningState({
+        ...state,
+        retryAfter: now() + REVIEW_RETRY_MS,
+        lastResult: { at: now(), error: String(error?.message ?? error).slice(0, 200) }
+      });
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function status() {
+    const apps = await learning.listApps();
+    const state = await learning.readLearningState();
+    const pending = learning.pendingTraces(await learning.readTraces(), state.reviewedUntil).length;
+    return {
+      ok: true,
+      mode: mode(),
+      frequency: frequency(),
+      notes: apps.reduce((sum, app) => sum + app.notes.length, 0),
+      apps: apps.map((app) => ({
+        key: app.key,
+        label: app.label,
+        kind: app.kind,
+        notes: app.notes.map(({ id, text, kind, source, shown, wins, losses, off }) => ({
+          id,
+          text,
+          kind,
+          source,
+          shown,
+          wins,
+          losses,
+          off
+        }))
+      })),
+      pending,
+      lastRun: state.lastRun || null,
+      lastResult: state.lastResult,
+      reviewing: Boolean(reviewing),
+      queued
+    };
+  }
+
+  ctx.effect?.(() => () => {
+    closed = true;
+    turns.clear();
+  });
+
+  return {
+    status,
+    // From the settings page: review now, or at the next turn end when no
+    // model route is known yet.
+    reviewNow: () => (mode() === 'auto' ? startReview(true) : Promise.resolve({ started: false, reason: 'notAuto' })),
+    // Resolves when finished turns and a running review are written.
+    async settled() {
+      while (finishing.size) await Promise.allSettled([...finishing]);
+      await reviewing;
+    }
+  };
+}
+
+async function readJson(request, limit = 4096) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > limit) throw Error('Request too large');
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+}
+
+// The settings page: GET lists the notes and the review state; POST deletes a
+// note, switches one on or off, or asks for a review now.
+export function createExperienceHandler(learner) {
+  return async (request, response) => {
+    const send = (status, body) => {
+      response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      response.end(JSON.stringify(body));
+    };
+    if (!trustedRequest(request)) return send(403, { ok: false });
+    try {
+      if (request.method === 'GET') return send(200, await learner.status());
+      if (request.method !== 'POST') return send(405, { ok: false });
+      const body = await readJson(request);
+      if (body?.op === 'delete') return send(200, { ok: Boolean(await learning.forgetNote(body.id, body.key)) });
+      if (body?.op === 'switch') return send(200, { ok: await learning.setNoteOff(body.key, body.id, body.off === true) });
+      if (body?.op === 'review') return send(200, { ok: true, ...(await learner.reviewNow()) });
+      return send(400, { ok: false });
+    } catch (error) {
+      return send(500, { ok: false, error: String(error?.message ?? error).slice(0, 300) });
+    }
+  };
+}

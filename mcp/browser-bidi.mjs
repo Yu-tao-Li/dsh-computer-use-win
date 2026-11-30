@@ -4,7 +4,7 @@ import {assertBrowserUrl, isBlockedRuntimeRequestUrl, canonicalFileUrl, browserC
 // explicitly configured by the user. DOM semantics approximate, not replace, AX.
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes, createHash } from 'node:crypto';
-import { existsSync, readFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, openSync, closeSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -196,10 +196,24 @@ export function geckoProfileName(executable) {
   return 'kept-firefox-' + createHash('sha1').update(path.resolve(executable).toLowerCase()).digest('hex').slice(0, 16);
 }
 
-export async function launchGecko({ executable, root, headless = true, keep = false, timeoutMs = 20000, trace = () => {}, spawnImpl = spawn, env = process.env, policy = geckoPolicyBlock }) {
-  // Native nonactivating placement is a release gate. Never silently launch a
-  // visible window in the wrong monitor or downgrade the user's setting.
-  if (!headless) fail('BROWSER_BIDI_VISIBLE_UNVERIFIED', 'prototype requires browserVisible=false; nonactivating visible launch is not yet validated');
+// A Firefox that still has a profile open makes a second one on the same
+// folder wait without an error: only the headless notice, no BiDi port (#109).
+// While it runs, its parent.lock cannot be opened (EBUSY). A browser that is
+// just closing lets go within about 0.1 s, so wait a moment before saying busy.
+export async function geckoProfileBusy(profile, { waitMs = 3000, open = openSync, close = closeSync } = {}) {
+  const lock = path.join(profile, 'parent.lock'), deadline = Date.now() + waitMs;
+  for (;;) {
+    try { close(open(lock, 'r+')); return false; }
+    catch (error) { if (error?.code !== 'EBUSY') return false; }
+    if (Date.now() >= deadline) return true;
+    await delay(100);
+  }
+}
+
+export async function launchGecko({ executable, root, headless = true, keep = false, timeoutMs = 20000, trace = () => {}, spawnImpl = spawn, env = process.env, policy = geckoPolicyBlock, profileBusy = geckoProfileBusy }) {
+  // Firefox 161 activated its native startup window on Windows even with
+  // background tabs. Keep automatic Gecko launch headless (#109).
+  if (!headless) fail('BROWSER_BIDI_VISIBLE_UNVERIFIED', 'visible Firefox startup can take keyboard focus on Windows; choose Chrome or Edge for a visible window');
   const blocked = await policy(executable);
   if (blocked) {
     const name = geckoApplication(executable)?.name ?? 'this browser';
@@ -211,7 +225,15 @@ export async function launchGecko({ executable, root, headless = true, keep = fa
   // Keep the old lock path so earlier versions also see that this profile is in use.
   // A throwaway profile is already unique to the process that created it.
   const release = keep ? await acquireProfileLock(path.join(profile, 'dsh-bidi-owner'), { timeoutMs: 0 }) : async () => {};
-  const args = ['-no-remote', '-new-instance', '-profile', profile, '-headless', '--remote-debugging-port', '0', 'about:blank'];
+  // The owner lock above stops a second plugin; a browser left running by an
+  // earlier run (or started by hand on this folder) is caught here, before it
+  // would make the new one wait 20 s for nothing.
+  if (keep && await profileBusy(profile)) {
+    await release();
+    const name = geckoApplication(executable)?.name ?? 'Firefox';
+    throw startFailure(`BROWSER_PROFILE_IN_USE: the kept sign-in profile ${profile} is open in another ${name} process, perhaps one left running by an earlier DSH run. A second ${name} on the same folder would wait without an error. Close that ${name} (in Task Manager, end the ${path.basename(executable)} processes) and try again.`, 'profileInUse');
+  }
+  const args =['-no-remote', '-new-instance', '-profile', profile, '-headless', '--remote-debugging-port', '0', 'about:blank'];
   let child;
   try {
     writeFileSync(path.join(profile, 'user.js'), Object.entries(FIREFOX_PREFS).map(([k, v]) => `user_pref(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('\n') + '\n');
@@ -384,6 +406,24 @@ export class BidiBrowserLane {
     return `${tab.key}:${tab.byShared.get(sharedId)}`;
   }
   describe(tab) { return { id: tab.key, title: tab.title, url: tab.url, browser: this.key }; }
+  // As in the Chromium lane: a page that is not interactive within 15 s keeps
+  // loading in its tab, and the call says so instead of failing (#109). The
+  // command stays pending; its late answer, or its failure, only clears the
+  // mark. A navigation that fails within the 15 s still fails the call.
+  async navigate(tab, url) {
+    const answer = this.connection.send('browsingContext.navigate', { context: tab.context, url, wait: 'interactive' }, 120000).then(() => 'done');
+    answer.then(() => { if (tab.navigatingTo === url) tab.navigatingTo = null; }, () => { if (tab.navigatingTo === url) tab.navigatingTo = null; });
+    let timer;
+    const slow = new Promise(resolve => { timer = setTimeout(resolve, this.navigateAnswerMs ?? 15000, 'slow'); });
+    try {
+      const result = await Promise.race([answer, slow]);
+      tab.navigatingTo = result === 'slow' ? url : null;
+      return result;
+    } finally { clearTimeout(timer); }
+  }
+  slowNavigation(tab) {
+    return { stillLoading: true, navigatingTo: tab.navigatingTo, verification: 'sent', verificationNote: `${tab.navigatingTo} has not answered within 15 s; the tab keeps loading it. Read the tab again later or wait_for an element.` };
+  }
   async refresh() {
     const { contexts } = await this.connection.send('browsingContext.getTree', { maxDepth: 0 });
     if (contexts.some(info => !info.context)) fail('BROWSER_BIDI_CONTEXT', 'Firefox returned context=null; inspect content-process startup errors');
@@ -456,8 +496,9 @@ export class BidiBrowserLane {
       const url = bidiUrl(args.value); assertBrowserUrl(url, {env:this.env, grants:request?.approvalGrants, approved:request?.policyApproved===true}); await this.ensure(request); check(request);
       tab = this.tabFor(await this.connection.send('browsingContext.create', { type: 'tab', background: true }));
       if ((request?.policyApproved || request?.approvalGrants?.fileUrls?.size) && /^file:/i.test(url)) tab.approvedFileUrl = canonicalFileUrl(url);
-      await this.untilPrompt(tab, () => this.connection.send('browsingContext.navigate', { context: tab.context, url, wait: 'interactive' }));
+      const loaded = await this.untilPrompt(tab, () => this.navigate(tab, url));
       detail.opened = this.describe(tab);
+      if (loaded === 'slow' && !tab.dialog) return { meta: { ok: true, channel: 'browser', backend: 'bidi', action, tab: this.describe(tab), background: true, ...detail, ...this.slowNavigation(tab) } };
     } else {
       tab = this.tabs.get(match?.[1] ?? args.browserTab);
       if (!tab || tab.closed) fail('BROWSER_TAB_NOT_FOUND', 'read list_windows for current tab ids');
@@ -475,7 +516,7 @@ export class BidiBrowserLane {
       if (['tree', 'snapshot'].includes(action)) {
         const outlined = await this.outline(tab, args.maxNodes ?? 500, request);
         if (tab.dialog) return this.dialogResult(tab, action, detail);
-        const result = this.page(tab, action, outlined, {}, true);
+        const result = this.page(tab, action, outlined, tab.navigatingTo ? { stillLoading: true, navigatingTo: tab.navigatingTo } : {}, true);
         if (action === 'snapshot' && args.includeScreenshot) result.screenshot = await this.screenshot(tab, args.maxWidth, request);
         return result;
       }
@@ -489,10 +530,11 @@ export class BidiBrowserLane {
         this.tabs.delete(tab.key); this.contexts.delete(tab.context);
         return { meta: { ok: true, channel: 'browser', action, closed: true } };
       }
+      let loaded;
       await this.untilPrompt(tab, async () => {
         if (action === 'set_value' && match[2] === 'address') {
           const url = bidiUrl(args.value); assertBrowserUrl(url, {env:this.env, grants:request?.approvalGrants, approved:request?.policyApproved===true}); tab.approvedFileUrl=(request?.policyApproved||request?.approvalGrants?.fileUrls?.size)&&/^file:/i.test(url)?canonicalFileUrl(url):undefined; tab.ids.clear(); tab.byShared.clear(); tab.last = null;
-          await this.connection.send('browsingContext.navigate', { context: tab.context, url, wait: 'interactive' });
+          loaded = await this.navigate(tab, url);
         } else if (['click', 'double_click', 'invoke', 'move'].includes(action)) {
           await this.call(tab, domElement, ['prepareClick'], sharedId, request); check(request);
           const button = ({ left: 0, middle: 1, right: 2 })[args.button ?? 'left'];
@@ -518,6 +560,7 @@ export class BidiBrowserLane {
           detail.inputMethod = 'DOM scrollBy';
         } else fail('BROWSER_BIDI_UNSUPPORTED', action + ' is not supported by this prototype');
       });
+      if (loaded === 'slow' && !tab.dialog) return { meta: { ok: true, channel: 'browser', backend: 'bidi', action, tab: this.describe(tab), ...detail, ...this.slowNavigation(tab) } };
     }
     if (tab.dialog) return this.dialogResult(tab, action, detail);
     check(request);
@@ -594,7 +637,7 @@ export class BidiBrowserLane {
     if (!this.env.WCU_BROWSER_BIDI_URL) this.executable ??= await discoverGecko(this.env, this.progId);
     return { enabled: this.env.WCU_BROWSER_LANE !== 'off', app: 'firefox', resolvedApp: 'firefox', backend: 'bidi', experimental: true,
       agentBrowser: this.executable?.path ?? null, configuredEndpoint: Boolean(this.env.WCU_BROWSER_BIDI_URL), visible: this.env.WCU_BROWSER_BIDI_URL ? null : false, keepSignIns: this.env.WCU_BROWSER_SIGNIN === '1',
-      connected: this.connection && !this.connection.closed ? [{ id: this.key, source: this.owned ? 'agent' : 'configured' }] : [], limitations: ['automatic launch is headless only', 'DOM outline', 'one session per browser; no sharing or reconnect broker', 'no indicator', 'unscaled screenshots'] };
+      connected: this.connection && !this.connection.closed ? [{ id: this.key, source: this.owned ? 'agent' : 'configured' }] : [], limitations: ['automatic Firefox launch runs headless because visible startup can take keyboard focus on Windows', 'DOM outline', 'one session per browser; no sharing or reconnect broker', 'no indicator', 'unscaled screenshots'] };
   }
   async shutdown() {
     this.stopping = true;

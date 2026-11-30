@@ -14,7 +14,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { appForProgId, browserEnv, defaultProgId } from '../mcp/browser.mjs';
+import { BrowserLane, appForProgId, browserEnv, defaultProgId } from '../mcp/browser.mjs';
 import { McpTestClient } from './mcp-test-client.mjs';
 
 for (const [progId, app] of [['MSEdgeHTM', 'edge'], ['ChromeHTML', 'chrome'], ['FirefoxURL-308046B0AF4A39CB', 'firefox'], ['', null], [null, null]]) assert.equal(appForProgId(progId), app, String(progId));
@@ -24,6 +24,13 @@ const inherited = { Path: 'C:\\Windows', __COMPAT_LAYER: 'RunAsInvoker', __compa
 assert.deepEqual(browserEnv(inherited), { Path: 'C:\\Windows', WCU_X: '1' });
 assert.equal(inherited.__COMPAT_LAYER, 'RunAsInvoker', 'the server environment is left as it is');
 const progId = await defaultProgId();
+const customProfile = executable => {
+  const lane = new BrowserLane({ env: { WCU_BROWSER_EXE: executable } });
+  try { return lane.keptDir(lane.agentExecutable()); } finally { lane.close(); }
+};
+const portable = path.resolve('Portable', 'browser.exe');
+assert.equal(customProfile(portable), customProfile(portable.toUpperCase()), 'The same Windows path keeps its profile');
+assert.notEqual(customProfile(portable), customProfile(path.resolve('Other', 'browser.exe')), 'Two custom browser paths must not share sign-ins or a running browser');
 assert.ok(progId === null || /^\S+$/.test(progId), `the default browser ProgId reads as one word: ${progId}`);
 
 // /set signs in with a lasting cookie and a session cookie, as a site without

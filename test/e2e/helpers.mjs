@@ -403,7 +403,7 @@ export async function createDshHostFixture({
   const pluginRoot = path.join(root, 'plugin');
   const peers = path.join(pluginRoot, 'node_modules', '@deepseek-ai');
   await mkdir(peers, { recursive: true });
-  for (const entry of ['mcp', 'scripts', 'package.json', 'docs']) {
+  for (const entry of ['mcp', 'scripts', 'extension', 'extension-host', 'package.json', 'docs']) {
     await cp(path.join(REPO_ROOT, entry), path.join(pluginRoot, entry), {
       recursive: true,
       filter: IGNORE_FILE_LOG_FILTER,

@@ -84,6 +84,8 @@ export function toolSelectionKey(input = {}) {
   return JSON.stringify({
     allowed:enabledToolsForSettings(settings),
     lazy:settings.toolPreset==='lazy',
+    // batch describes experience unless off, and auto records each call.
+    learningMode:settings.learningMode,
     computerUseEnabled:settings.computerUseEnabled,
     visualControlsEnabled:settings.computerUseEnabled && settings.visualControlsEnabled,
     visualPython:settings.computerUseEnabled && settings.visualControlsEnabled ? settings.visualPython : '',
@@ -94,6 +96,7 @@ export function toolSelectionKey(input = {}) {
     browserPath:settings.browserEnabled&&settings.browserApp==='custom'?settings.browserPath:null,
     browserSignIn:settings.browserEnabled?settings.browserSignIn:null,
     browserAttachUser:settings.browserEnabled?settings.browserAttachUser:null,
+    browserExtension:settings.browserEnabled?settings.browserExtension:null,
     desktopTarget:settings.computerUseEnabled&&settings.desktopTarget==='hyperv'?'hyperv':'local',
     vmBackend:settings.computerUseEnabled&&settings.desktopTarget==='hyperv'?settings.vmBackend:'',
     vmTarget:settings.computerUseEnabled&&settings.desktopTarget==='hyperv'?vmTargetOf(settings):''
@@ -124,7 +127,9 @@ export function browserRoutingInstructions(settings = {}, allowed = enabledTools
       'Fall back to desktop UIA, then screenshots/OCR and coordinates, for native applications, browser chrome/native dialogs, missing CDP connections or content the page lane cannot handle. Before falling back, identify the same intended visible window and read fresh desktop state; never reuse page IDs or page pixels as desktop coordinates. Do not silently replay an action whose outcome is unknown: observe its result first. Stale IDs require re-reading the page; dialogs require handling the dialog; cancellation, user stop, permission refusal, disabled/read-only controls and invalid values are not reasons to bypass a refusal with desktop input. If the browser page is headless and desktop fallback is needed, explain that there is no visible window; do not operate an unrelated user window. Respect explicit user requests for a particular method, enabled-tool restrictions and approvals. Visible DSH browsers must not be activated or brought to the foreground unless the user asks; background page operations leave the user\'s mouse and foreground window alone during ordinary page actions. A browser-native JavaScript dialog may temporarily activate its window; report this limitation instead of promising that visible browser work can never affect focus.'
     : 'Use a connected user tab only when the task needs that existing session and the user authorized it; never substitute an unsigned-in agent tab for an authenticated workflow. Read the page with browserTab and use its element IDs for clicks, values and navigation. Screenshot when visual evidence is needed. Tool names still begin windows_computer_use_ but browserTab/page IDs route internally through CDP without moving the desktop pointer. ' +
       'Desktop Computer Use is disabled, so do not attempt desktop UIA, screenshots/OCR, coordinates, or native dialog fallback; if the page lane cannot handle a step, explain the limitation instead. Do not silently replay an action whose outcome is unknown: observe its result first. Stale IDs require re-reading the page; dialogs require handling the dialog; cancellation, user stop, permission refusal, disabled/read-only controls and invalid values are reasons to stop rather than bypass. Respect explicit user requests, enabled-tool restrictions and approvals. Visible DSH browsers must not be activated or brought to the foreground unless the user asks; background page operations leave the user\'s mouse and foreground window alone during ordinary page actions. A browser-native JavaScript dialog may temporarily activate its window; report this limitation instead of promising that visible browser work can never affect focus.';
-  return (browserAttachUser ? 'User-browser attachment is enabled. list_windows only lists the selected browser, never connects. Before explicitly connecting through set_value elementId "<browser id>:connect" value "connect", ask the user to click Allow in their browser. Do not automatically retry a refusal or timeout. Only operate tabs the user mentioned or DSH opened. Before sending, posting, buying, deleting or changing account settings, ask the user unless they asked for exactly that step. ' : '') +
+  // A browser the DSH extension connected is explained in list_windows, where
+  // it appears, so the prompt costs nothing more while none is connected.
+  return (browserAttachUser ? 'User-browser attachment is enabled. list_windows only lists the selected browser, never connects. A browser listed with status "connected" is ready, also when an earlier conversation connected it: use it without connecting or asking again. Otherwise, before explicitly connecting through set_value elementId "<browser id>:connect" value "connect", ask the user to click Allow in their browser. Do not automatically retry a refusal or timeout. Only operate tabs the user mentioned or DSH opened. Before sending, posting, buying, deleting or changing account settings, ask the user unless they asked for exactly that step. ' : '') +
     policyIntro +
     windowDiscovery +
     (!allowed.includes('set_value') ? 'Opening a new browser tab is unavailable because set_value is disabled; explain this limitation instead of calling a disabled tool. '

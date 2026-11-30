@@ -1,6 +1,7 @@
 // Cheaper observations (#97): summary trees, byte budgets for trees and OCR,
 // tree deltas, and the tools that apply them. A fake backend serves a large
 // tree and a large OCR result. No desktop input.
+import { copyExtensionFixture } from './copy-extension-fixture.mjs';
 import assert from 'node:assert/strict';
 import { cp, mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -121,6 +122,7 @@ assert.equal(deltas.entries.size, 2, 'old trees are forgotten');
 
 // Through the tools, with a fake backend serving the fixtures.
 const root = await mkdtemp(path.join(os.tmpdir(), 'wcu-observation-budget-'));
+await copyExtensionFixture(root);
 await cp(new URL('../mcp', import.meta.url), path.join(root, 'mcp'), { recursive: true, filter: source => !/^FILE_(LOG|INDEX|HISTORY)\./.test(path.basename(String(source))) && !String(source).endsWith('.file-log.lock') });
 await mkdir(path.join(root, 'scripts'));
 const fixtures = { tree: path.join(root, 'tree.json'), tree2: path.join(root, 'tree2.json'), ocr: path.join(root, 'ocr.json') };
