@@ -6,7 +6,7 @@ This notice covers the Chrome and Edge extension **dsh-computer-use-win Browser 
 
 ### What the extension does
 
-dsh-computer-use-win Browser Connector connects Chrome or Edge to version **0.6.6 or later** of the **Computer Use** plugin for DSH Desktop on Windows (npm package `dsh-computer-use-win`). Install the plugin in the DSH Desktop plugin market or from DSH Terminal. Turn on **Browser extension** in the Computer Use settings, then open the browser extension's toolbar menu. **Connected to DSH** confirms the connection. [Windows desktop download](https://github.com/anywhere-labs/dsh-desktop/releases) · [Plugin installation and versions](https://github.com/Yu-tao-Li/dsh-computer-use-win)
+dsh-computer-use-win Browser Connector connects Chrome or Edge to the **Computer Use** plugin for DSH Desktop on Windows (npm package `dsh-computer-use-win`). Chrome Web Store and developer-mode installations support desktop plugin 0.6.6 or later. The Microsoft Edge Add-ons edition requires desktop plugin 0.6.7 or later. Install the plugin in the DSH Desktop plugin market or from DSH Terminal. Turn on **Browser extension** in the Computer Use settings, then open the browser extension's toolbar menu. **Connected to DSH** confirms the connection. [Windows desktop download](https://github.com/anywhere-labs/dsh-desktop/releases) · [Plugin installation and versions](https://github.com/Yu-tao-Li/dsh-computer-use-win)
 
 Browser extension version 0.1.1 connects through the native messaging component provided by the Windows plugin. For a store installation, the store-assigned extension ID must be listed in the companion’s allowed origins.
 
@@ -19,6 +19,12 @@ When both components are enabled, they can reconnect after either app restarts. 
 - **Local storage.** Browser extension storage holds the control switch, the random profile ID and software reload bookkeeping when used. The local companion stores connection credentials and browser connection metadata. It can check this extension's installation and enablement status in local browser preferences. The extension does not maintain its own archive of page text or screenshots.
 
 ### Where the data goes
+
+**Optional browser searches.** You can search bookmarks, browsing history, recently closed pages, frequently visited sites or downloads from the extension. Each source has its own browser permission. A search you start here stays in your browser. A download result can show its actual path and reveal it in your file manager. Opening a page from the results uses the usual tab approval for DSH.
+
+With companion 0.6.7, DSH can send a source and search terms to the extension. You can decline or preview the matches locally. Choose up to ten entries and select **Share selected** to send them to the DSH conversation and potentially its configured model provider. Web results contain the displayed title and the reviewed site or path, with query strings and fragments removed. Download results share only the displayed filename and state. The selection expires after three minutes and clears when collected, stopped, paused or disconnected. Searches are unavailable in private windows.
+
+For a supported download started by DSH in an authorized tab, companion 0.6.7 can receive the suggested filename, byte count and browser-reported transfer state. You can check the final on-disk name in the extension's local download search. The browser's download destination stays under your control. You can enable the side panel and right-click search entry separately in the toolbar menu.
 
 The extension exchanges browser commands and results with the companion on your Windows computer using native messaging. DSH can include task observations, such as page text or screenshots, in your conversation and send them to the model provider you configured. Retention of chats, saved outputs and provider requests depends on your DSH settings and the provider. Websites receive actions and data submitted to them in the ordinary course of your task. The extension contains no developer analytics, advertising or data-sale service.
 
@@ -34,7 +40,7 @@ For questions about this notice, use the project's public issue tracker. Share n
 
 ### 扩展用途
 
-「dsh-computer-use-win 浏览器连接扩展」把 Chrome 或 Edge 连接到 Windows 版 DSH Desktop 的「电脑操控」插件 **0.6.6 及以上版本**（npm 包名 `dsh-computer-use-win`）。可在 DSH Desktop 的插件市场搜索安装，或从 DSH 终端安装。打开「电脑操控」设置中的「浏览器扩展」，再点浏览器工具栏中的扩展图标。菜单显示「已连上 DSH」即表示连接成功。[Windows 桌面版下载](https://github.com/anywhere-labs/dsh-desktop/releases) · [插件安装和版本说明](https://github.com/Yu-tao-Li/dsh-computer-use-win)
+「dsh-computer-use-win 浏览器连接扩展」把 Chrome 或 Edge 连接到 Windows 版 DSH Desktop 的「电脑操控」插件（npm 包名 `dsh-computer-use-win`）。Chrome 网上应用店版和开发者模式版支持桌面插件 0.6.6 及以上版本。从 Microsoft Edge 加载项商店安装的扩展需要桌面插件 0.6.7 及以上版本。可在 DSH Desktop 的插件市场搜索安装，或从 DSH 终端安装。打开「电脑操控」设置中的「浏览器扩展」，再点浏览器工具栏中的扩展图标。菜单显示「已连上 DSH」即表示连接成功。[Windows 桌面版下载](https://github.com/anywhere-labs/dsh-desktop/releases) · [插件安装和版本说明](https://github.com/Yu-tao-Li/dsh-computer-use-win)
 
 浏览器扩展 0.1.1 通过 Windows 插件提供的本机通信组件连接。通过商店安装时，对应商店分配的扩展 ID 须列入本机组件允许连接的来源。
 
@@ -47,6 +53,12 @@ For questions about this notice, use the project's public issue tracker. Share n
 - **本地存储。** 浏览器的扩展存储中保存控制开关、随机配置标识，以及需要时用于软件重新加载的记录。本机组件会保存连接凭据和浏览器连接信息，也会从本地浏览器配置中检查本扩展的安装、启用状态。扩展本身没有网页文字或截图归档功能。
 
 ### 数据去向
+
+**按需查找。** 你可以在扩展里查找书签、浏览历史、最近关闭的网页、常用站点和下载文件。每个来源分别向浏览器请求权限。自己发起的查找只在浏览器里显示。下载结果可以显示实际路径，并在资源管理器中定位文件。打开找到的网页后，DSH 仍按已有标签页的规则请求访问。
+
+搭配桌面插件 0.6.7，DSH 可以把来源和关键词发到扩展。你可以拒绝，也可以先在本地预览，勾选最多十项，再点「分享所选结果」。选中的内容会进入 DSH 对话，并可能发给你配置的模型服务。网页分享的是预览中显示的标题、网站或路径，已去掉网址查询参数和片段。下载记录分享的是显示的文件名和状态。请求三分钟后过期，领取结果、停止、暂停或断开连接都会清除相应记录。无痕窗口无法使用查找功能。
+
+DSH 在已授权的标签页内触发支持的下载时，桌面插件 0.6.7 可以收到建议文件名、字节数和浏览器报告的传输状态。实际落盘名称可在扩展的本地下载查找中核对，保存位置沿用浏览器设置。侧栏和网页右键查找入口可在扩展菜单里分别打开。
 
 扩展通过浏览器的本机通信功能与这台 Windows 电脑上的组件交换指令和结果。DSH 可以把网页文字、截图等任务结果加入对话，并发送给你在 DSH 里配置的模型服务。聊天、已保存的结果和模型请求保留多久，取决于 DSH 设置和服务提供方。你在网页上执行操作或提交资料时，目标网站会收到相应数据。扩展中没有向开发者报告使用情况、投放广告或出售数据的服务。
 
