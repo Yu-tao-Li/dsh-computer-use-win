@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.7 (unreleased)
+
+- **浏览器连接扩展 0.1.1**。在扩展里查找书签、历史、最近关闭页、常用站点或下载文件。DSH 发起查找时，先在浏览器预览，再把选中的结果分享给对话。网页下载可回报建议文件名、进度和终态。扩展可标记 DSH 的任务标签，断线时自动重试。工具栏可按需启用侧栏和右键入口。桌面插件 0.6.6 支持开发者模式版和 Chrome 商店版的网页操控。从 Microsoft Edge 加载项商店安装的扩展需要桌面插件 0.6.7 及以上版本。
+- **Browser Connector 0.1.1.** Find bookmarks, history, recently closed pages, frequently visited sites and downloaded files. Review a DSH search in your browser and share selected matches with the conversation. Supported page downloads report their suggested filename and transfer state. DSH can group its own task tabs and reconnect after losing the desktop connection. The toolbar offers optional side-panel and context-menu shortcuts. Page controls work with companion 0.6.6 for developer-mode and Chrome Web Store installations. The Microsoft Edge Add-ons edition requires desktop plugin 0.6.7 or later.
+- 已安装开发版 0.1.1 的用户可在工具栏查看新增权限并完成更新。Existing developer-mode 0.1.1 installations can review the new permissions and finish the update from the toolbar.
+
 ## 0.6.6 — 2026-12-01
 
 本版改进 Firefox 启动诊断，新增实验性浏览器扩展 `dsh-computer-use-win 浏览器连接扩展` 0.1.1、固定工作流和自我学习。临时控制目录被清理后自动恢复，新对话也可以默认关闭操控。感谢 [@xiedou9](https://github.com/xiedou9)（#109）、[@Loading51](https://github.com/Loading51)（#112）、[@BlackBearCat](https://github.com/BlackBearCat)（#114）、[@ADkun](https://github.com/ADkun)（#115）和 [@WuWorks](https://github.com/WuWorks)（#116）的反馈。

@@ -319,6 +319,18 @@ try {
   assert.equal(entry.status, 'connected');
   assert.equal(entry.connect, undefined, 'An extension browser needs no connect handle');
   const existing = entry.tabs.find(item => item.title === 'Extension fixture');
+  assert.deepEqual(entry.library.sources, ['bookmarks','history','sessions','topSites','downloads']);
+  const lookupId = entry.id + ':library-bookmarks', collectId = entry.id + ':library-result';
+  const createSearch = () => lane.run('set_value', { elementId: lookupId, value: 'fixture lookup' }, {});
+  const lookup = await createSearch();
+  assert.equal(lookup.meta.status, 'pending');
+  assert.match(lookup.meta.requestId, /^[a-f0-9-]{36}$/);
+  const duplicate = await createSearch();
+  assert.equal(duplicate.meta.status, 'busy');
+  assert.equal(duplicate.meta.requestId, undefined);
+  const pending = await lane.run('set_value', { elementId: collectId, value: lookup.meta.requestId }, {});
+  assert.equal(pending.meta.status, 'pending');
+  assert.equal(pending.text, undefined, 'Starting a search never shares a record');
   assert.ok(!existing.url.includes('token='), 'Addresses of the user\'s own tabs are listed without their query');
   assert.equal(readJson(laneEnv.WCU_USER_TABS_FILE).tabs[existing.id].requiresApproval, false, 'The desktop delegates this tab to the browser popup');
   await assert.rejects(lane.run('snapshot', { browserTab: existing.id }, {}), /TAB_APPROVAL_REQUIRED/, 'An existing tab asks in the extension before first access');

@@ -353,6 +353,14 @@ app.whenReady().then(async()=>{
   await evaluate("Object.assign(window.extensionState.browsers[0],{connected:true,product:'Edge/158.0.0.0',seenAt:'2026-11-30T05:00:00.000Z'});void 0");
   await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionConnected'");
   assert.deepEqual(await evaluate("(e=>[(t=>{const c=t.cloneNode(true);c.querySelectorAll('.wcu-tip').forEach(x=>x.remove());return c.textContent})(e.querySelector('.wcu-item-title')),!!e.querySelector('[data-wincu-extension-install]'),!!document.querySelector('[data-wincu-extension-guide]')])(document.querySelector('[data-wincu-extension-state]'))"),['已连接 Edge',false,false]);
+  await evaluate("window.extensionState.browsers[0].updatePending=true;void 0");
+  await until("document.querySelector('[data-wincu-extension-update=edge]')?.textContent.includes('Edge 扩展有更新待应用')");
+  await evaluate("Object.assign(window.extensionState.browsers[1],{connected:true,updatePending:true});void 0");
+  await until("document.querySelectorAll('[data-wincu-extension-update]').length===2");
+  await evaluate("delete window.extensionState.browsers[0].updatePending;void 0");
+  await until("!document.querySelector('[data-wincu-extension-update=edge]')&&document.querySelector('[data-wincu-extension-update=chrome]')?.textContent.includes('应用扩展更新')");
+  await evaluate("window.extensionState.browsers[1].connected=false;delete window.extensionState.browsers[1].updatePending;void 0");
+  await until("!document.querySelector('[data-wincu-extension-update]')");
   // Edge closed (or its extension off): installed, not connected, and Reinstall.
   await evaluate("window.extensionState.browsers[0].connected=false;void 0");
   await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionSeen'");

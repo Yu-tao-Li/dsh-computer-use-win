@@ -1568,6 +1568,7 @@ window.__ModuleLoader__.load({
       // off developer-mode extensions) offers the way back on. Without it, a
       // browser the extension once connected from reads as installed.
       const connectedBrowser=extension?.browsers?.find(entry=>entry.connected);
+      const pendingExtensions=(extension?.browsers??[]).filter(entry=>entry.connected&&entry.updatePending);
       const enabledBrowser=extension?.browsers?.find(entry=>entry.inProfile?.enabled);
       const offBrowser=!enabledBrowser?extension?.browsers?.find(entry=>entry.inProfile?.installed):undefined;
       const seenBrowser=enabledBrowser??extension?.browsers?.find(entry=>entry.seenAt&&!entry.inProfile);
@@ -1710,7 +1711,8 @@ window.__ModuleLoader__.load({
                   title(fill(t(extensionStatus),{browser:shownBrowser?extensionName(shownBrowser.id):''}),connectedBrowser?'extensionConnectedHint':offBrowser?'extensionDisabledHint'
                     :enabledBrowser?infoText('extension-closed',fill(t('extensionClosedHint'),{browser:extensionName(enabledBrowser.id)}))
                     :seenBrowser?infoText('extension-seen',fill(t('extensionSeenHint'),{browser:extensionName(seenBrowser.id)})):null),
-                  !connectedBrowser&&extension?.available&&!extensionGuide&&button(offBrowser?'extensionEnable':seenBrowser?'extensionReinstall':'extensionInstall',{className:'wcu-small','data-wincu-extension-install':true,disabled:disabled||!extensionOn||Boolean(extensionBlocked),onClick:()=>openExtensionGuide(offBrowser?.id)})))]:[])),
+                  !connectedBrowser&&extension?.available&&!extensionGuide&&button(offBrowser?'extensionEnable':seenBrowser?'extensionReinstall':'extensionInstall',{className:'wcu-small','data-wincu-extension-install':true,disabled:disabled||!extensionOn||Boolean(extensionBlocked),onClick:()=>openExtensionGuide(offBrowser?.id)})),
+                ...pendingExtensions.map(entry=>h('p',{key:entry.id,className:'wcu-hint','data-wincu-extension-update':entry.id},fill(t('extensionUpdatePending'),{browser:extensionName(entry.id)}))))]:[])),
           // Custom: the browser program's path, and a check that starts it the
           // way DSH does and says why it did not start (#109).
           view.browserEnabled&&view.browserApp==='custom'&&h('div',{className:'wcu-notice','data-wincu-browser-custom':true},

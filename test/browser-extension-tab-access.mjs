@@ -59,4 +59,144 @@ await checkGrant([tabView], {}, false);
 await checkGrant([toolbar, tabView], {}, false);
 await checkGrant([toolbar, tabView], { documentId: tabView.documentId }, false);
 await checkGrant([toolbar], { tab: { id: 9 } }, false);
-console.log(JSON.stringify({ passed: true, toolbarSenderCases: 6 }));
+
+// Toolbar and right-click entries open the library only on a user action.
+const entrySource = await readFile(new URL('../extension/browser-tools.js', import.meta.url), 'utf8');
+let alarmListener, addedListener, storageChange, menuListener, wakeups = 0;
+const calls = [];
+const optional = new Set();
+const event = capture => ({ addListener: capture, hasListener: () => false });
+const entryApi = {
+  alarms: {
+    create: (name, schedule) => calls.push([name, schedule.periodInMinutes]),
+    clear: name => calls.push(['clear', name]),
+    onAlarm: event(fn => { alarmListener = fn; })
+  },
+  contextMenus: {
+    update(id, options, done) { calls.push([id, options.contexts[0]]); done(); },
+    onClicked: event(fn => { menuListener = fn; })
+  },
+  permissions: { contains: async ({ permissions }) => optional.has(permissions[0]),
+    onAdded: event(fn => { addedListener = fn; }) },
+  storage: { local: { get: async () => ({}) }, onChanged: event(fn => { storageChange = fn; }) },
+  runtime: { getURL: name => 'chrome-extension://test/' + name },
+  i18n: { getMessage: key => key },
+  windows: { get: async id => ({ id, type: 'normal', incognito: id === 2 }) },
+  sidePanel: { open: async ({ windowId }) => { calls.push(['panel', windowId]); }, setOptions: async () => {} },
+  tabs: { create: async ({ windowId }) => calls.push(['tab', windowId]) }
+};
+const entryEnv = vm.createContext({ chrome: entryApi, dshDebugPolicy: { urls: url => url === 'https://fixture.test/' } });
+vm.runInContext(entrySource, entryEnv);
+const entry = entryEnv.dshBrowserTools;
+entry.installReconnect(() => { wakeups++; });
+await new Promise(resolve => setImmediate(resolve));
+assert.deepEqual(calls, []);
+optional.add('contextMenus');
+storageChange({librarySidePanel: {newValue: true}}, 'local');
+addedListener({ permissions: [...optional] });
+await new Promise(resolve => setImmediate(resolve));
+menuListener({ menuItemId: 'dsh-find-pages' }, { windowId: 2, incognito: true, url: 'https://fixture.test/' });
+menuListener({ menuItemId: 'dsh-find-pages' }, { windowId: 1, incognito: false, url: 'chrome://settings/' });
+menuListener({ menuItemId: 'dsh-find-pages' }, { windowId: 1, incognito: false, url: 'https://fixture.test/' });
+assert.deepEqual(calls.splice(0), [['dsh-find-pages', 'page'], ['panel', 1]]);
+storageChange({librarySidePanel: {newValue: false}}, 'local');
+entryApi.sidePanel.open = async () => { throw new Error('Unavailable'); };
+assert.equal(await entry.openLibrary(2), false);
+assert.equal(await entry.openLibrary(1), true);
+assert.deepEqual(calls.splice(0), [['tab', 1]]);
+entry.reconnectWhen(true);
+entry.reconnectWhen(false);
+assert.deepEqual(calls, [['dsh-native-reconnect', 1], ['clear', 'dsh-native-reconnect']]);
+alarmListener({ name: 'other' });
+alarmListener({ name: 'dsh-native-reconnect' });
+assert.equal(wakeups, 1);
+
+// The 0.6.6 and 0.6.7 development extensions both use manifest version
+// 0.1.1. Exercise the popup that ships on disk against both worker contracts.
+const updateSource = await readFile(new URL('../extension/popup-update.js', import.meta.url), 'utf8');
+const staged = JSON.parse(await readFile(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
+const old = { ...staged, permissions: ['debugger', 'storage', 'nativeMessaging', 'tabs'] };
+delete old.side_panel; delete old.optional_permissions;
+const settle = () => new Promise(resolve => setImmediate(resolve));
+async function updateFixture(options = {}) {
+  const loaded = options.loaded ?? old, worker = { state: 'connected', allowed: true, version: '0.1.1', tabs: [] };
+  const fixture = { worker, capability: options.capability, access: { pending: false }, reloads: 0 };
+  const view = {};
+  const api = {
+    i18n: { getUILanguage: () => options.lang ?? 'en' },
+    extension: { inIncognitoContext: Boolean(options.private), getViews: () => options.realPopup === false ? [] : [view] },
+    management: { getSelf: async () => ({ id: 'unit', version: loaded.version, installType: options.installType ?? 'development' }) },
+    runtime: { id: 'unit', getManifest: () => loaded, reload: () => ++fixture.reloads,
+      onMessage: { addListener: fn => { fixture.notify = fn; } },
+      sendMessage: async ({ type }) => {
+        if (type === 'status') return fixture.worker;
+        if (type === 'tab-access-status') return fixture.access;
+        if (type === 'library-pending') {
+          if (options.noReceiver) throw new Error('Could not establish connection. Receiving end does not exist.');
+          return fixture.capability;
+        }
+        throw Error('Unexpected message ' + type);
+      }
+    }
+  };
+  const elements = new Map(), doc = { visibilityState: 'visible', getElementById(id) {
+    if (!elements.has(id)) elements.set(id, { hidden: true, disabled: true, addEventListener(_, fn) { this.click = fn; } });
+    return elements.get(id);
+  } };
+  const context = vm.createContext({});
+  vm.runInContext(updateSource, context);
+  fixture.readManifest = async () => options.staged ?? staged;
+  context.dshPopupUpdate.install(api, view, doc, () => fixture.readManifest());
+  await settle();
+  return Object.assign(fixture, { doc, section: elements.get('extension-update'), button: elements.get('apply-extension-update'),
+    defer: elements.get('defer-extension-update'), explanation: elements.get('update-permissions'), hint: elements.get('update-state') });
+}
+for (const loaded of [old, staged]) {
+  const f = await updateFixture({ loaded });
+  assert.equal(f.section.hidden, false);
+  assert.equal(f.button.disabled, false);
+  assert.equal(f.reloads, 0, 'Seeing the disclosure alone does nothing');
+  await f.button.click({ isTrusted: false }); assert.equal(f.reloads, 0);
+  await f.button.click({ isTrusted: true }); assert.equal(f.reloads, 1);
+  await f.button.click({ isTrusted: true }); assert.equal(f.reloads, 1);
+}
+for (const unsupported of [{ loaded: staged, capability: { pending: false } }, { capability: { pending: true } },
+  { installType: 'normal' }, { realPopup: false }, { private: true }, { noReceiver: true }, { capability: { unknown: 1 } },
+  { staged: old }, { staged: { ...staged, permissions: [...staged.permissions, 'management'] } },
+  { staged: { ...staged, host_permissions: ['<all_urls>'] } }]) {
+  const f = await updateFixture(unsupported);
+  assert.equal(f.section.hidden, true);
+  await f.button.click({ isTrusted: true }); assert.equal(f.reloads, 0);
+}
+{
+  const f = await updateFixture({ lang: 'zh-CN' });
+  assert.equal(f.button.textContent, '应用扩展更新');
+  assert.match(f.explanation.textContent, /标签分组、浏览器侧栏和后台重连/);
+  assert.match(f.explanation.textContent, /使用时单独请求权限/);
+  f.worker.state = 'working'; f.worker.tabs = [12];
+  await f.button.click({ isTrusted: true }); assert.equal(f.reloads, 0, 'A task started between rendering and clicking');
+  assert.equal(f.button.disabled, true); assert.match(f.hint.textContent, /任务结束/);
+  f.worker.state = 'paused'; f.worker.allowed = false; f.worker.tabs = [];
+  f.notify({ type: 'changed' }); await settle();
+  assert.equal(f.button.disabled, false);
+  await f.button.click({ isTrusted: true }); assert.equal(f.reloads, 1);
+  assert.equal(f.worker.allowed, false, 'Applying leaves the control switch alone');
+}
+for (const interrupt of ['later', 'close', 'pending tab', 'invalid status']) {
+  const f = await updateFixture();
+  if (interrupt === 'later') {
+    await f.defer.click({ isTrusted: true }); f.notify({ type: 'changed' }); await settle(); assert.equal(f.section.hidden, true);
+  } else if (interrupt === 'close') f.doc.visibilityState = 'hidden';
+  else if (interrupt === 'pending tab') f.access.pending = true;
+  else f.worker = null;
+  await f.button.click({ isTrusted: true }); assert.equal(f.reloads, 0, interrupt);
+}
+{
+  const f = await updateFixture();
+  let finish;
+  f.readManifest = () => new Promise(resolve => { finish = resolve; });
+  const pending = f.button.click({ isTrusted: true });
+  await settle(); await f.defer.click({ isTrusted: true }); finish(staged);
+  await pending; assert.equal(f.reloads, 0, 'Deferring while the click is being checked cancels it');
+}
+console.log(JSON.stringify({ passed: true, toolbarSenderCases: 6, explicitUnpackedUpdate: true }));

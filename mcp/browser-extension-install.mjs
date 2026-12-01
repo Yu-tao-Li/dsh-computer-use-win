@@ -17,7 +17,7 @@ export const EXTENSION_IDS = ['pjibdllmlcihclpkkdagglpoghdnhdoi'];
 // A draft ID enables native messaging. Set listed only once the public page is live.
 export const EXTENSION_STORES = Object.freeze({
   chrome: { id: 'gkkafiaamdmjfffnegnineckhabkbmgp', listed: false },
-  edge: { id: null, listed: false },
+  edge: { id: 'jjoeekfcdjepbhjbkfaepdjoaihdnkga', listed: false },
 });
 const validStoreId = id => typeof id === 'string' && /^[a-p]{32}$/.test(id);
 export function storeFor(browser, stores = EXTENSION_STORES) {
@@ -303,6 +303,7 @@ export function createBrowserExtensionHandler({ allowed = () => false, stateFile
         const connected = live.find(item => item.app === id), seen = state.seen?.[id];
         const store = storeFor(id, stores);
         return { id, installed: installed.includes(id), registered: Boolean(state.registrations[id]), connected: Boolean(connected),
+          ...(live.some(item => item.app === id && item.updatePending === true) ? { updatePending: true } : {}),
           product: connected?.product ?? seen?.product ?? null, seenAt: seen?.at ?? null, page: EXTENSION_PAGES[id],
           inProfile: inProfiles[id] ? { installed: inProfiles[id].installed, enabled: inProfiles[id].enabled } : null,
           store: store?.url ?? null, ...(id === 'edge' && store?.name === 'chrome' ? { otherStore: true } : {}) };

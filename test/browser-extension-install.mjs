@@ -55,6 +55,9 @@ try {
   for (const browser of all) assert.equal(value(browser), first.manifest);
   const manifest = JSON.parse(readFileSync(first.manifest, 'utf8'));
   assert.deepEqual(manifest.allowed_origins, extensionIds().map(id => 'chrome-extension://' + id + '/'));
+  for (const storeId of ['gkkafiaamdmjfffnegnineckhabkbmgp', 'jjoeekfcdjepbhjbkfaepdjoaihdnkga']) {
+    assert.ok(manifest.allowed_origins.includes(`chrome-extension://${storeId}/`), 'The native host must accept both store identities');
+  }
   assert.equal(manifest.name, hostName);
   assert.ok(first.extensionUpdated && existsSync(path.join(first.extension, 'sw.js')));
   const extensionManifest = JSON.parse(readFileSync(path.join(pluginRoot, 'extension/manifest.json'), 'utf8'));
@@ -138,6 +141,11 @@ try {
   assert.equal((await ask('GET', { host: 'evil.example', 'x-wcu-request': '1' })).status, 403);
   const listed = await ask('GET');
   assert.equal(listed.status, 200); assert.equal(listed.body.available, true); assert.equal(listed.body.folder, first.extension);
+  assert.equal(listed.body.browsers.some(item => item.updatePending), false);
+  const connectedProfiles = JSON.parse(readFileSync(stateFile, 'utf8'));
+  writeFileSync(stateFile, JSON.stringify({ browsers: [...connectedProfiles.browsers, { id: 'b2', app: 'chrome', updatePending: true }] }));
+  assert.deepEqual((await ask('GET')).body.browsers.filter(item => item.updatePending).map(item => item.id), ['chrome']);
+  writeFileSync(stateFile, JSON.stringify(connectedProfiles));
   assert.deepEqual(listed.body.browsers.map(item => [item.id, item.installed, item.registered, item.connected, Boolean(item.seenAt), item.page]),
     [['edge', true, true, false, true, 'edge://extensions'], ['chrome', true, true, true, false, 'chrome://extensions']]);
   assert.equal(setups, 0, 'Reading sets nothing up');

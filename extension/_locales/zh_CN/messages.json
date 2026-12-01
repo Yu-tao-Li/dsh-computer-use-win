@@ -3,7 +3,7 @@
     "message": "dsh-computer-use-win 浏览器连接扩展"
   },
   "description": {
-    "message": "dsh-computer-use-win 浏览器连接扩展将 Chrome 或 Edge 标签页连接到 Windows 版 DSH Desktop。需要“电脑操控”插件 dsh-computer-use-win 0.6.6 及以上版本。"
+    "message": "dsh-computer-use-win 浏览器连接扩展将标签页连接到 Windows 版 DSH Desktop。需要“电脑操控”插件 0.6.6 及以上，Microsoft Edge 加载项商店版需要 0.6.7 及以上。"
   },
   "state_off": {
     "message": "没有连上 DSH"
@@ -42,11 +42,21 @@
   "popup_paused_hint": {
     "message": "打开下面的开关，DSH 才能使用这个浏览器。"
   },
+  "library_open": { "message": "查找网页和下载文件" },
+  "library_pending": { "message": "查看 DSH 的搜索请求" },
+  "library_options": { "message": "浏览器快捷入口" },
+  "library_panel": { "message": "在侧栏打开查找" },
+  "library_menu": { "message": "在右键菜单显示查找入口" },
+  "library_context": { "message": "用 DSH 查找网页和下载文件" },
+  "library_unavailable": { "message": "请在普通浏览窗口里打开此菜单。" },
   "popup_companion": {
     "message": "Windows 版 DSH Desktop 需要“电脑操控”插件"
   },
   "popup_companion_link": {
     "message": "dsh-computer-use-win 0.6.6 及以上版本"
+  },
+  "popup_companion_link_edge_store": {
+    "message": "dsh-computer-use-win 0.6.7 及以上版本"
   },
   "popup_allow_tab": {
     "message": "允许操作此标签页"

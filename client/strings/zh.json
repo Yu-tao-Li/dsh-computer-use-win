@@ -529,6 +529,7 @@
   "extensionUnavailable": "此环境不支持",
   "extensionMissing": "还没装扩展",
   "extensionConnected": "已连接 {browser}",
+  "extensionUpdatePending": "{browser} 扩展有更新待应用。请在浏览器工具栏打开连接扩展，点「应用扩展更新」。",
   "extensionConnectedHint": "DSH 操作时，浏览器顶部会提示“已开始调试此浏览器”，点“取消”立即停止。",
   "extensionSeen": "已装到 {browser}",
   "extensionSeenHint": "{browser} 没开，或扩展被停用了（比如关了开发人员模式）。",

@@ -4,6 +4,7 @@
   "description": "__MSG_description__",
   "default_locale": "zh_CN",
   "version": "0.1.1",
+  "incognito": "not_allowed",
   "minimum_chrome_version": "116",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAverdY9VvWBZT3unIqI8M6K+JX0kgK4VKM1ML3Gq40LYgdy/Y/MaMODvfPKy1Yp3V9ddKJFo4BUIVh80s5fi1Q6x5pGiiuSpAX47AgAbqBHiU8NNtWqC0S5GhSMstSrc3P9Msl6FQkpFTRs5eeIagCy/GhAirrDchw5IoOKewxEEiUTGePIjOz9ugk2QM0ZSV7SiUVVKNIIgsj350zrE6JOK+JxiNSKATYFQiKtdY4fCuuv2zmPoABoUlfd4Vs4SMDQckWaynnSUvIyuERAgNFWvBp5oq5ghY9FnlM1+x/qJxry4GOlDP2/ClPtPdXxaVa6FYOFE2+sqhlcDVUkE7hwIDAQAB",
   "icons": {
@@ -23,10 +24,15 @@
       "32": "icons/icon-32.png"
     }
   },
+  "side_panel": { "default_path": "library.html" },
+  "optional_permissions": ["bookmarks", "history", "sessions", "topSites", "downloads", "contextMenus"],
   "permissions": [
     "debugger",
     "nativeMessaging",
     "tabs",
-    "storage"
+    "storage",
+    "tabGroups",
+    "sidePanel",
+    "alarms"
   ]
 }

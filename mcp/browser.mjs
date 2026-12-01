@@ -1,4 +1,4 @@
-import {ELEMENT_ID,NEW_TAB,USER_CONNECT,isBrowserElementId,isBrowserCall,isQuietCall,BACKGROUND_FIRST} from './catalog.mjs';
+import {ELEMENT_ID,NEW_TAB,USER_CONNECT,LIBRARY_TARGET,isBrowserElementId,isBrowserCall,isQuietCall,BACKGROUND_FIRST} from './catalog.mjs';
 export {isBrowserElementId,isBrowserCall,isQuietCall,BACKGROUND_FIRST} from './catalog.mjs';
 import '../extension/page-operations.js';
 import {BrowserFrames,sameFrameNode} from './browser-frames.mjs';
@@ -446,6 +446,16 @@ const ATTACH_HINT = 'Listing makes no connection. Ask the user to allow remote d
 // A browser the user signs in to and works in: their own one, reached
 // through remote debugging or through the DSH browser extension.
 const personal = browser => browser.source === 'user' || browser.source === 'extension';
+
+function reportDownloads(tab) {
+  const items = tab.downloads.map(({ guid, ...detail }) => detail);
+  tab.downloads = tab.downloads.filter(item => item.state === 'inProgress');
+  return items;
+}
+
+function endDownloadTracking(tab) {
+  for (const item of tab.downloads) if (item.state === 'inProgress') item.state = 'trackingEnded';
+}
 const ATTACHED_HINT = 'The user\'s browser is already connected, also when an earlier conversation connected it. Use its tabs or newTab directly: do not set_value connect and do not ask the user to allow it again. Only operate tabs the user mentioned or DSH opened.';
 // Shown only while the extension has a browser connected, so the system
 // prompt does not grow for users without it.
@@ -857,6 +867,7 @@ export class BrowserLane {
   // one browser are two browsers here, and a browser update keeps the id.
   async serveExtension() {
     const { serveExtension, supportsExtensionPolicy } = await import('./browser-extension.mjs');
+    const { EXTENSION_IDS } = await import('./browser-extension-install.mjs');
     this.extensionServer = serveExtension({
       pipe: this.env.WCU_BROWSER_EXTENSION_PIPE, secretFile: this.env.WCU_BROWSER_EXTENSION_SECRET_FILE,
       onBrowser: ({ socket, hello }) => {
@@ -867,7 +878,14 @@ export class BrowserLane {
         const app = /^Edge/.test(extension.product ?? '') ? 'edge' : /^Brave/.test(extension.product ?? '') ? 'brave' : /^Chromium/.test(extension.product ?? '') ? 'chromium' : 'chrome';
         const twin = [...this.browsers.values()].some(browser => browser.source === 'extension' && browser.app === app && browser.key !== key && browser.status === 'connected');
         this.connect({ url: `extension://${key}/${++this.extensionConnections}`, cdp: new Cdp(socket), key, name: `${APPS[app]?.name ?? (app === 'brave' ? 'Brave' : 'Chromium')} (extension${twin ? ' ' + key.slice(1, 5) : ''})`, source: 'extension' }, 10000)
-          .then(browser => { browser.app = app; browser.extensionVersion = extension.version; this.extensionStateChanged(browser); return this.pages(browser); }).catch(() => { });
+          .then(browser => {
+            browser.app = app;
+            browser.extensionVersion = extension.version;
+            browser.librarySearch = extension.librarySearch === 1;
+            browser.extensionUpdatePending = EXTENSION_IDS.includes(extension.id) && extension.version === '0.1.1' && !browser.librarySearch;
+            this.extensionStateChanged(browser);
+            return this.pages(browser);
+          }).catch(() => { });
       }
     });
   }
@@ -877,7 +895,7 @@ export class BrowserLane {
   // (kept beside the host), so the page tells "not installed" from "closed".
   extensionStateChanged(connected) {
     const live = [...this.browsers.values()].filter(browser => browser.source === 'extension' && browser.status === 'connected' && !browser.cdp?.closed);
-    try { if (this.env.WCU_BROWSER_EXTENSION_STATE_FILE) writeJsonAtomic(this.env.WCU_BROWSER_EXTENSION_STATE_FILE, { browsers: live.map(browser => ({ id: browser.key, app: browser.app, product: browser.product, extensionVersion: browser.extensionVersion })) }); } catch { }
+    try { if (this.env.WCU_BROWSER_EXTENSION_STATE_FILE) writeJsonAtomic(this.env.WCU_BROWSER_EXTENSION_STATE_FILE, { browsers: live.map(browser => ({ id: browser.key, app: browser.app, product: browser.product, extensionVersion: browser.extensionVersion, ...(browser.extensionUpdatePending ? { updatePending: true } : {}) })) }); } catch { }
     const seenFile = this.env.WCU_BROWSER_EXTENSION_SEEN_FILE;
     if (!connected || !seenFile) return;
     let seen = {};
@@ -894,6 +912,7 @@ export class BrowserLane {
     // Forgotten first, so a call that starts meanwhile attaches anew instead
     // of using the session on its way out.
     const { sessionId } = tab;
+    endDownloadTracking(tab);
     tab.sessionId = null; this.bySession.delete(sessionId);
     await tab.browser.cdp.send('Target.detachFromTarget', { sessionId }, undefined, 3000).catch(() => { });
   }
@@ -1011,6 +1030,11 @@ export class BrowserLane {
       await cdp.send('Target.setDiscoverTargets', { discover: true });
       const version = await cdp.send('Browser.getVersion');
       record.product = version.product;
+      if (candidate.source === 'extension') {
+        // Opt into reports from newer connectors. Keep the browser's own
+        // download destination and Save As settings for a personal profile.
+        await cdp.send('Browser.setDownloadBehavior', { behavior: 'default', eventsEnabled: true }).catch(() => {});
+      }
       if (candidate.source === 'agent') { record.headless = /Headless/.test(version.userAgent); record.userAgent = version.userAgent.replace(/Headless/g, ''); }
       try { record.pid = (await cdp.send('SystemInfo.getProcessInfo')).processInfo.find(info => info.type === 'browser')?.id; } catch { }
       // Make a throwaway browser discoverable only after its initial context
@@ -1382,7 +1406,13 @@ export class BrowserLane {
     }
     // Cancel on the browser's "started debugging" bar, or Stop in the
     // extension's popup: the same as the stop key, for the rest of this turn.
-    if (method === 'DSH.userStopped') { if (browser.source === 'extension') this.onUserStop?.(params.reason); return; }
+    if (method === 'DSH.userStopped') {
+      if (browser.source === 'extension') {
+        for (const tab of this.tabs.values()) if (tab.browser === browser) tab.downloads = [];
+        this.onUserStop?.(params.reason);
+      }
+      return;
+    }
     if (method === 'Target.targetInfoChanged') {
       const tab = this.byTarget.get(params.targetInfo.targetId);
       if (tab) {
@@ -1400,11 +1430,28 @@ export class BrowserLane {
     if (method === 'Target.targetCrashed') { const tab = this.byTarget.get(params.targetId); if (tab) tab.crashed = true; return; }
     if (method === 'Browser.downloadWillBegin') {
       const tab = [...this.tabs.values()].find(item => item.browser === browser && item.mainFrameId === params.frameId);
-      if (tab) tab.downloads.push({ guid: params.guid, name: params.suggestedFilename, url: clip(params.url, 200), state: 'inProgress', file: path.join(browser.downloadDir, params.suggestedFilename) });
+      if (tab) {
+        const item = { guid: params.guid, state: 'inProgress' };
+        if (browser.source === 'extension') {
+          item.suggestedFilename = params.suggestedFilename;
+          tab.downloadOrigin = URL.canParse(tab.url) ? new URL(tab.url).origin : null;
+        }
+        else item.name = params.suggestedFilename;
+        if (params.url) item.url = clip(params.url, 200);
+        if (browser.downloadDir) item.file = path.join(browser.downloadDir, params.suggestedFilename);
+        tab.downloads.push(item);
+      }
       return;
     }
     if (method === 'Browser.downloadProgress') {
-      for (const tab of this.tabs.values()) for (const item of tab.downloads) if (item.guid === params.guid) { item.state = params.state; item.bytes = params.receivedBytes; if (params.filePath) item.file = params.filePath; }
+      for (const tab of this.tabs.values()) {
+        if (tab.browser !== browser) continue;
+        const item = tab.downloads.find(download => download.guid === params.guid);
+        if (!item) continue;
+        item.state = params.state;
+        item.bytes = params.receivedBytes;
+        if (params.filePath) item.file = params.filePath;
+      }
       return;
     }
     if (method === 'Target.targetDestroyed') {
@@ -1415,7 +1462,18 @@ export class BrowserLane {
       }
       return;
     }
-    if (method === 'Target.detachedFromTarget') { const tab = this.bySession.get(params.sessionId); if (tab) { tab.sessionId = null; this.bySession.delete(params.sessionId); } return; }
+    if (method === 'Target.detachedFromTarget') {
+      const tab = this.bySession.get(params.sessionId);
+      if (tab) {
+        if (browser.source === 'extension') {
+          if (params.reason === 'revoked') tab.downloads = [];
+          else endDownloadTracking(tab);
+        }
+        tab.sessionId = null;
+        this.bySession.delete(params.sessionId);
+      }
+      return;
+    }
     const tab = sessionId && this.bySession.get(sessionId);
     if (!tab) return;
     if (method === 'Fetch.requestPaused') { this.onFetchPaused(tab, sessionId, params); return; }
@@ -1430,6 +1488,10 @@ export class BrowserLane {
     } else if (method === 'Page.frameNavigated') {
       this.frames.invalidate(tab,params.frame);
       if(!params.frame.parentId){
+        if (browser.source === 'extension' && tab.downloads.length && tab.document !== params.frame.loaderId) {
+          if (tab.downloadOrigin && URL.canParse(params.frame.url) && new URL(params.frame.url).origin === tab.downloadOrigin) endDownloadTracking(tab);
+          else tab.downloads = [];
+        }
         tab.document = params.frame.loaderId; tab.navigatingTo = null; tab.crashed = false; tab.statusContextId = null;
         if (tab.approvedFileUrl && (!/^file:/i.test(params.frame.url ?? '') || canonicalFileUrl(params.frame.url)!==tab.approvedFileUrl)) {
           tab.approvedFileUrl=undefined;
@@ -1537,7 +1599,10 @@ export class BrowserLane {
       let tabs = [];
       try { tabs = (await this.pages(browser)).map(tab => { const shown = this.describeTab(tab); return { id: tab.key, title: clip(shown.title || '', 120), url: clip(shown.url || '', 200) }; }); } catch { continue; }
       listed.push({ id: browser.key, name: browser.name, source: browser.source, processId: browser.pid, ...(browser.source === 'agent' ? { visible: !browser.headless } : {}), ...(personal(browser) ? { status: 'connected' } : {}), tabs: tabs.slice(0, MAX_LISTED_TABS),
-        ...(tabs.length > MAX_LISTED_TABS ? { moreTabs: tabs.length - MAX_LISTED_TABS } : {}), newTab: `${browser.key}:${NEW_TAB_ID}` });
+        ...(tabs.length > MAX_LISTED_TABS ? { moreTabs: tabs.length - MAX_LISTED_TABS } : {}), newTab: `${browser.key}:${NEW_TAB_ID}`,
+        ...(browser.extensionUpdatePending ? { updateHint: 'Extension update pending. Ask the user to open Browser Connector in this browser’s toolbar and choose Apply extension update.' } : {}),
+        ...(browser.librarySearch ? { library: { sources: ['bookmarks','history','sessions','topSites','downloads'],
+          use: 'For a user-requested lookup, set_value with elementId "' + browser.key + ':library-<source>" and value = search words. Ask the user to review the request in the extension, then set_value "' + browser.key + ':library-result" with the requestId to collect their selection.' } } : {}) });
       for (const window of result.windows ?? []) if (browser.pid && window.processId === browser.pid) window.browser = browser.key;
     }
     const candidate = await this.userCandidate();
@@ -2094,6 +2159,10 @@ export class BrowserLane {
     const result = await this.untilDialog(tab, Promise.race([this.send(tab, 'Page.navigate', { url }, 120000), sleep(15000).then(() => 'slow')]));
     if (!result) return;
     if (result === 'slow') { tab.navigatingTo = url; return; }
+    if (tab.browser.source === 'extension' && result.isDownload === true) {
+      tab.loading = false;
+      return;
+    }
     if (result.errorText) {
       tab.loading = false;
       if (result.errorText === 'net::ERR_BLOCKED_BY_CLIENT' && tab.lastBlockedReason) {
@@ -2130,6 +2199,24 @@ export class BrowserLane {
   // Entry point for every lane-routed tool call. A call the user stopped takes
   // the badge off at once; otherwise it lingers (rest).
   async run(action, args, request) {
+    const library = LIBRARY_TARGET.exec(args.elementId ?? '');
+    if (library) {
+      if (this.disabled || action !== 'set_value' || args.browserTab || ['windowTitle','processId','nativeWindowHandle','x','y'].some(key => args[key] !== undefined))
+        fail('INVALID_ARGUMENTS', 'Use the library elementId from list_windows with set_value and only a value.');
+      const browser = [...this.browsers.values()].find(item => item.key === library[1] && item.source === 'extension' && item.librarySearch && !item.cdp?.closed && item.status === 'connected');
+      if (!browser) fail('BROWSER_ATTACH_UNAVAILABLE', 'This browser connector does not offer library search. Check list_windows.');
+      const value = typeof args.value === 'string' ? args.value.trim() : '';
+      const collect = library[2] === 'result';
+      if (collect ? !/^[a-f0-9-]{36}$/i.test(value) : value.length < 2 || value.length > 160)
+        fail('INVALID_ARGUMENTS', collect ? 'Use the requestId returned by the browser.' : 'Use 2 to 160 characters of search text.');
+      const response = await browser.cdp.send('DSH.findInLibrary', collect ? { requestId: value } : { source: library[2], query: value });
+      const { status, requestId } = response;
+      const meta = { ok: true, channel: 'browser', action, status };
+      if (requestId) meta.requestId = requestId;
+      if (status === 'pending') meta.next = 'Ask the user to review the search in the browser extension. Collect only after the user has chosen what to share.';
+      if (status === 'ready') return { meta, text: 'User-selected browser results\n' + JSON.stringify(response.results ?? []) };
+      return { meta };
+    }
     const connect = USER_CONNECT.exec(args.elementId ?? '');
     if (connect) {
       if (action !== 'set_value' || args.value !== 'connect' || args.browserTab || ['windowTitle','processId','nativeWindowHandle','x','y'].some(key => args[key] !== undefined)) fail('INVALID_ARGUMENTS', 'Connect using set_value elementId "<browser id>:connect" value "connect", without other targets.');
@@ -2208,6 +2295,7 @@ export class BrowserLane {
         const outline = await this.outline(tab, args.maxNodes, request);
         this.remember(tab, outline);
         const result = this.page({ ok: true, action, tab: this.describeTab(tab), ...(tab.navigatingTo ? { stillLoading: true, navigatingTo: tab.navigatingTo } : {}) }, `${this.header(tab)}\n${render(outline.lines)}`, outline);
+        if (tab.downloads.length) result.meta.downloads = reportDownloads(tab);
         if (action === 'snapshot' && args.includeScreenshot) {
           try { result.screenshot = await this.screenshot(tab, args.maxWidth); } catch (error) { result.meta.captureError = error.message; }
         }
@@ -2419,8 +2507,11 @@ export class BrowserLane {
     const opened = tab.openedTabs.splice(0).filter(item => !item.closed).map(item => this.describeTab(item));
     const notes = [];
     if (opened.length) { detail.openedTabs = opened; notes.push('The action opened a new tab (openedTabs); pass its id as browserTab to read it.'); }
-    const downloads = tab.downloads.splice(0).map(({ guid, ...item }) => item);
-    if (downloads.length) { detail.downloads = downloads; notes.push('The action downloaded a file (downloads: its path and state).'); }
+    const downloads = reportDownloads(tab);
+    if (downloads.length) {
+      detail.downloads = downloads;
+      notes.push('Check downloads for the state. A file path is included when known. For ongoing downloads, read the tab again.');
+    }
     if (tab.chooser) { detail.fileChooser = tab.chooser; tab.chooser = null; notes.push('A file chooser opened; set_value on the file input (fileChooser.input) with absolute file paths uploads them.'); }
     if (tab.navigatingTo) return { meta: { ok: true, action, channel: 'browser', target, ...detail, ...this.slowNavigation(tab) } };
     if (tab.loading && tab.loadSeq !== since && !tab.closed && !tab.dialog) { detail.stillLoading = true; notes.push('The page is still loading; read it again or wait_for an element.'); }

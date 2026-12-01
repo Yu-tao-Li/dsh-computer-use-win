@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
   factory: (require) => {
     const React = require('react'), h = React.createElement;
     const NS = 'windowsComputerUse.settings';
-    const PLUGIN_VERSION = '0.6.6';
+    const PLUGIN_VERSION = '0.6.7';
     const allToolNames = [
   "health",
   "snapshot",
@@ -921,6 +921,7 @@ window.__ModuleLoader__.load({
     "extensionUnavailable": "此环境不支持",
     "extensionMissing": "还没装扩展",
     "extensionConnected": "已连接 {browser}",
+    "extensionUpdatePending": "{browser} 扩展有更新待应用。请在浏览器工具栏打开连接扩展，点「应用扩展更新」。",
     "extensionConnectedHint": "DSH 操作时，浏览器顶部会提示“已开始调试此浏览器”，点“取消”立即停止。",
     "extensionSeen": "已装到 {browser}",
     "extensionSeenHint": "{browser} 没开，或扩展被停用了（比如关了开发人员模式）。",
@@ -1487,6 +1488,7 @@ window.__ModuleLoader__.load({
     "extensionUnavailable": "Not available here",
     "extensionMissing": "Not installed",
     "extensionConnected": "{browser} connected",
+    "extensionUpdatePending": "An extension update is ready for {browser}. Open Browser Connector in its toolbar and choose Apply extension update.",
     "extensionConnectedHint": "While DSH works, the browser says it started debugging this browser; Cancel there stops DSH at once.",
     "extensionSeen": "In {browser}",
     "extensionSeenHint": "{browser} is not running, or the extension is turned off (for example, Developer mode was turned off).",
@@ -3082,6 +3084,7 @@ window.__ModuleLoader__.load({
       // off developer-mode extensions) offers the way back on. Without it, a
       // browser the extension once connected from reads as installed.
       const connectedBrowser=extension?.browsers?.find(entry=>entry.connected);
+      const pendingExtensions=(extension?.browsers??[]).filter(entry=>entry.connected&&entry.updatePending);
       const enabledBrowser=extension?.browsers?.find(entry=>entry.inProfile?.enabled);
       const offBrowser=!enabledBrowser?extension?.browsers?.find(entry=>entry.inProfile?.installed):undefined;
       const seenBrowser=enabledBrowser??extension?.browsers?.find(entry=>entry.seenAt&&!entry.inProfile);
@@ -3224,7 +3227,8 @@ window.__ModuleLoader__.load({
                   title(fill(t(extensionStatus),{browser:shownBrowser?extensionName(shownBrowser.id):''}),connectedBrowser?'extensionConnectedHint':offBrowser?'extensionDisabledHint'
                     :enabledBrowser?infoText('extension-closed',fill(t('extensionClosedHint'),{browser:extensionName(enabledBrowser.id)}))
                     :seenBrowser?infoText('extension-seen',fill(t('extensionSeenHint'),{browser:extensionName(seenBrowser.id)})):null),
-                  !connectedBrowser&&extension?.available&&!extensionGuide&&button(offBrowser?'extensionEnable':seenBrowser?'extensionReinstall':'extensionInstall',{className:'wcu-small','data-wincu-extension-install':true,disabled:disabled||!extensionOn||Boolean(extensionBlocked),onClick:()=>openExtensionGuide(offBrowser?.id)})))]:[])),
+                  !connectedBrowser&&extension?.available&&!extensionGuide&&button(offBrowser?'extensionEnable':seenBrowser?'extensionReinstall':'extensionInstall',{className:'wcu-small','data-wincu-extension-install':true,disabled:disabled||!extensionOn||Boolean(extensionBlocked),onClick:()=>openExtensionGuide(offBrowser?.id)})),
+                ...pendingExtensions.map(entry=>h('p',{key:entry.id,className:'wcu-hint','data-wincu-extension-update':entry.id},fill(t('extensionUpdatePending'),{browser:extensionName(entry.id)}))))]:[])),
           // Custom: the browser program's path, and a check that starts it the
           // way DSH does and says why it did not start (#109).
           view.browserEnabled&&view.browserApp==='custom'&&h('div',{className:'wcu-notice','data-wincu-browser-custom':true},

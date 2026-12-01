@@ -2,6 +2,10 @@
 // control this browser, and Stop while DSH works in it.
 const text = (key, ...args) => chrome.i18n.getMessage(key, args) || key;
 const $ = id => document.getElementById(id);
+// Edge can install extensions from either store. Only its own store ID needs 0.6.7.
+if (chrome.runtime.id === 'jjoeekfcdjepbhjbkfaepdjoaihdnkga') {
+  document.querySelector('[data-text="popup_companion_link"]').dataset.text = 'popup_companion_link_edge_store';
+}
 for (const node of document.querySelectorAll('[data-text]')) node.textContent = text(node.dataset.text);
 document.documentElement.lang = chrome.i18n.getUILanguage();
 const [projectName, ...featureWords] = text('name').split(' ');
@@ -46,6 +50,62 @@ function show(status) {
 }
 
 const ask = message => chrome.runtime.sendMessage(message).then(show, () => { });
+const legacy = globalThis.dshPopupUpdate?.oldManifest(chrome.runtime.getManifest());
+$('library-controls').hidden = legacy !== false;
+if (legacy !== undefined && chrome.runtime.getManifest().version === '0.1.1') dshPopupUpdate.install(chrome, window, document, async () => {
+  const response = await fetch(chrome.runtime.getURL('manifest.json'), { cache: 'no-store' });
+  if (!response.ok) throw new Error('Could not read the installed manifest');
+  return response.json();
+});
+const library = $('library');
+async function refreshLibraryRequest() {
+  const state = await chrome.runtime.sendMessage({ type: 'library-pending' }).catch(() => null);
+  library.textContent = text(state?.pending ? 'library_pending' : 'library_open');
+}
+chrome.runtime.onMessage.addListener(message => { if (message?.type === 'library-state-changed') void refreshLibraryRequest(); });
+void refreshLibraryRequest();
+chrome.windows.getCurrent().then(current => {
+  if (current.type !== 'normal' || current.incognito) return;
+  for (const toggle of document.querySelectorAll('[data-entry]')) {
+    const name = toggle.dataset.entry;
+    if (name === 'sidePanel') {
+      chrome.storage.local.get('librarySidePanel').then(stored => {
+        toggle.checked = stored.librarySidePanel === true;
+        toggle.disabled = false;
+      });
+      toggle.addEventListener('change', () => {
+        chrome.storage.local.set({ librarySidePanel: toggle.checked }).catch(() => { toggle.checked = !toggle.checked; });
+      });
+      continue;
+    }
+    const permission = { permissions: [name] };
+    chrome.permissions.contains(permission).then(granted => {
+      toggle.checked = granted;
+      toggle.disabled = false;
+    });
+    toggle.addEventListener('change', async () => {
+      toggle.disabled = true;
+      try {
+        if (toggle.checked) {
+          await chrome.permissions.request(permission);
+        } else {
+          await chrome.contextMenus.remove('dsh-find-pages').catch(() => {});
+          await chrome.permissions.remove(permission);
+        }
+      } finally {
+        toggle.checked = await chrome.permissions.contains(permission);
+        toggle.disabled = false;
+      }
+    });
+  }
+  library.disabled = false;
+  library.addEventListener('click', () => {
+    dshBrowserTools.openLibrary(current.id, document.querySelector('[data-entry="sidePanel"]').checked).then(opened => {
+      if (opened) window.close();
+      else $('library-error').hidden = false;
+    }).catch(() => { $('library-error').hidden = false; });
+  });
+}).catch(() => { $('library-error').hidden = false; });
 $('allow').addEventListener('change', event => ask({ type: 'allow', value: event.target.checked }));
 $('stop').addEventListener('click', () => ask({ type: 'stop' }));
 $('allow-tab').addEventListener('click', async event => {

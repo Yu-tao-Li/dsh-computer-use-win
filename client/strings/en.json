@@ -529,6 +529,7 @@
   "extensionUnavailable": "Not available here",
   "extensionMissing": "Not installed",
   "extensionConnected": "{browser} connected",
+  "extensionUpdatePending": "An extension update is ready for {browser}. Open Browser Connector in its toolbar and choose Apply extension update.",
   "extensionConnectedHint": "While DSH works, the browser says it started debugging this browser; Cancel there stops DSH at once.",
   "extensionSeen": "In {browser}",
   "extensionSeenHint": "{browser} is not running, or the extension is turned off (for example, Developer mode was turned off).",

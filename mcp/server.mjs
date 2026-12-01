@@ -14,7 +14,7 @@ import { backgroundDesktopArgs, backgroundRequestFile, startBackgroundDesktop } 
 import { TOOL_NAMES,LITE_TOOL_NAMES,normalizeEnabledTools,buildServerInstructions } from './settings.mjs';
 import { BrowserLane, isGeckoExecutable } from './browser.mjs';
 import { LocalVisualParser, VisualControls } from './visual-controls.mjs';
-import { DESKTOP_ONLY_TOOLS,pruneToolSchemaForComponents,isBrowserCall,isQuietCall,isToolAvailableForComponents,NEW_TAB,USER_CONNECT,ELEMENT_ID,BACKGROUND_FIRST,INTERRUPTIBLE_ACTIONS,INPUT_ACTIONS,toolAnnotations } from './catalog.mjs';
+import { DESKTOP_ONLY_TOOLS,pruneToolSchemaForComponents,isBrowserCall,isQuietCall,isToolAvailableForComponents,NEW_TAB,USER_CONNECT,LIBRARY_TARGET,ELEMENT_ID,BACKGROUND_FIRST,INTERRUPTIBLE_ACTIONS,INPUT_ACTIONS,toolAnnotations } from './catalog.mjs';
 import { assertOperation, collectApprovalRequirements, consumeGrant } from './policy.mjs';
 import { budgetOcr, budgetTree, bytesOf, observationFileResult, spill, summarizeTree, TreeDeltas } from './observation-budget.mjs';
 const usedApprovalGrants = new Map();
@@ -2076,6 +2076,7 @@ async function runBatch(args, request) {
     }
     const elementId=step.arguments.elementId ?? '';
     if (NEW_TAB.test(elementId) || USER_CONNECT.test(elementId)) throw new Error('INVALID_ARGUMENTS: open or connect a browser before batching.');
+    if (LIBRARY_TARGET.test(elementId)) throw new Error('INVALID_ARGUMENTS: request or collect browser library results separately from a batch.');
     if (target.browserTab && elementId && ELEMENT_ID.exec(elementId)?.[1] !== target.browserTab) throw new Error('INVALID_ARGUMENTS: batch element belongs to another tab.');
     if (!target.browserTab && isBrowserCall(step.arguments)) throw new Error('INVALID_ARGUMENTS: a desktop batch cannot contain page elements.');
     const definition = toolByName.get(name);

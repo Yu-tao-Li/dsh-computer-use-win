@@ -9,7 +9,7 @@
 // DSH's turn ends (a quiet spell does too), so the browser's "started
 // debugging" bar shows only while DSH works. Cancel on that bar, or Stop in
 // the popup, stops DSH for the rest of its turn.
-importScripts('page-operations.js', 'debug-policy.js', 'tab-access.js');
+importScripts('page-operations.js', 'debug-policy.js', 'tab-access.js', 'task-tab-groups.js', 'browser-tools.js', 'task-downloads.js', 'library-requests.js');
 const HOST = 'com.dsh.computer_use';
 const IDLE_DETACH_MS = 60000;
 // After a stop, calls still under way in the same turn may try to attach
@@ -42,6 +42,7 @@ const emit = (method, params, sessionId) => post(sessionId ? { method, params, s
 
 function setState(next) {
   state = next;
+  dshBrowserTools.reconnectWhen(next === 'off');
   chrome.action.setBadgeText({ text: { working: '●', off: '!' }[next] ?? '' }).catch(() => { });
   chrome.action.setBadgeBackgroundColor({ color: next === 'working' ? '#1a73e8' : '#9aa0a6' }).catch(() => { });
   const title = chrome.i18n.getMessage('name') + ' · ' + (chrome.i18n.getMessage('state_' + next) || next);
@@ -125,8 +126,9 @@ async function attach(tabId) {
     try { await requireTab(tabId, epoch); }
     catch (error) { await chrome.debugger.detach({ tabId }).catch(() => {}); throw error; }
     const session = `ext-${++nextSession}`;
-    tabs.set(tabId, { session, last: Date.now() });
+    tabs.set(tabId, { session, last: Date.now(), documentVersion: 0 });
     sessions.set(session, { tabId });
+    void dshTaskTabGroups.working(tabId);
     setState('working');
     try {
       await autoAttach({ tabId });
@@ -143,6 +145,8 @@ async function attach(tabId) {
 function forget(tabId, reason) {
   if (!tabs.has(tabId)) return;
   tabs.delete(tabId);
+  dshTaskDownloads.forget(tabId);
+  void dshTaskTabGroups.release(tabId);
   for (const [sessionId, session] of sessions) {
     if (session.tabId !== tabId) continue;
     sessions.delete(sessionId);
@@ -183,6 +187,10 @@ async function detach(sessionId, reason) {
 async function browserCommand(method, params = {}) {
   if (method !== 'Target.detachFromTarget') refuseAfterStop();
   switch (method) {
+    case 'DSH.findInLibrary': {
+      const epoch = accessEpoch;
+      return dshLibraryRequests.handle(params, () => Boolean(allowed && port && accessEpoch === epoch));
+    }
     case 'Target.setDiscoverTargets': discover = Boolean(params.discover); return {};
     case 'Target.getTargets': {
       const open = new Map((await chrome.tabs.query({})).map(tab => [tab.id, tab]));
@@ -214,6 +222,7 @@ async function browserCommand(method, params = {}) {
       if (epoch !== accessEpoch) throw new Error('Browser access changed while opening the tab.');
       refuseAfterStop();
       dshTabAccess.created(tab.id);
+      await dshTaskTabGroups.created(tab);
       for (let tries = 0; tries < 60; tries++) {
         if (epoch !== accessEpoch) throw new Error('Browser access changed while opening the tab.');
         // A target can appear while its first about:blank exists only as pendingUrl.
@@ -234,7 +243,10 @@ async function browserCommand(method, params = {}) {
       await chrome.tabs.remove(id); return { success: true };
     }
     case 'Browser.getVersion': return { protocolVersion: '1.3', product: product(), revision: '', userAgent: navigator.userAgent, jsVersion: '' };
-    case 'Browser.setDownloadBehavior': return {};
+    case 'Browser.setDownloadBehavior':
+      // This is an opt-in from a compatible companion. Leave the browser's own download settings alone.
+      dshTaskDownloads.negotiate(params);
+      return {};
     default: throw new Error(`${method} is not available through the DSH browser extension`);
   }
 }
@@ -250,9 +262,21 @@ async function tabCommand(sessionId, method, params) {
   if (tab) tab.last = Date.now();
   if (method === 'Page.close' && !session.child) { await chrome.tabs.remove(session.tabId); return {}; }
   const debuggee = session.child ? { tabId: session.tabId, sessionId: session.child } : { tabId: session.tabId };
-  const result = await dshDebugPolicy.command(method, params ?? {}, (name, data) => {
+  const send = (name, data) => {
     if (accessKey(session.tabId) !== epoch || sessions.get(sessionId) !== session) throw new Error('The tab connection ended.');
     return chrome.debugger.sendCommand(debuggee, name, data);
+  };
+  const result = await dshDebugPolicy.command(method, params ?? {}, async (name, data) => {
+    if (session.child || (name !== 'Page.navigate' && name !== 'Input.dispatchMouseEvent')) return send(name, data);
+    const doc = tab.documentVersion;
+    const live = () => port && allowed && tabs.get(session.tabId) === tab && tab.documentVersion === doc &&
+      accessKey(session.tabId) === epoch && sessions.get(sessionId) === session;
+    const intent = await dshTaskDownloads.arm(session.tabId, name, data, send, live);
+    try {
+      const response = await send(name, data);
+      if (live()) dshTaskDownloads.dispatched(intent, response ?? {}, name === 'Page.navigate', emit);
+      return response;
+    } catch (error) { dshTaskDownloads.dispatched(intent, null, false, emit); throw error; }
   }, (contextId, status) => {
     if (!tab || session.child) return;
     if (status === 'working') tab.indicatorContext = contextId;
@@ -274,8 +298,11 @@ function protocolError(error) {
 async function userStop(reason) {
   const first = Date.now() - stoppedAt > 1000;
   stoppedAt = Date.now();
+  dshTaskDownloads.clear();
+  dshLibraryRequests.reset();
   accessEpoch++;
   dshTabAccess.reset();
+  void dshTaskTabGroups.reset();
   if (first) emit('DSH.userStopped', { reason });
   for (const tab of [...tabs.values()]) await detach(tab.session, reason);
 }
@@ -302,7 +329,10 @@ function control(message) {
   if (message.type === 'reset') {
     // The DSH server restarted: its sessions are gone, a new one starts over.
     accessEpoch++;
+    dshTaskDownloads.negotiate(null);
+    dshLibraryRequests.reset();
     dshTabAccess.reset();
+    void dshTaskTabGroups.reset();
     for (const tab of [...tabs.values()]) void detach(tab.session, 'reset');
     discover = false;
   } else if (message.type === 'state') {
@@ -329,6 +359,12 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     // The top document changed. Its successor gets a new isolated cursor
     // context on its first indicator update. Child navigation keeps this one.
     tab.indicatorContext = null;
+    tab.documentVersion++;
+    dshTaskDownloads.forget(source.tabId, emit);
+  }
+  if (method === 'Page.downloadWillBegin' || method === 'Page.downloadProgress') {
+    if (!source.sessionId) dshTaskDownloads.event(source.tabId, method, params, emit);
+    return;
   }
   if (method === 'Target.attachedToTarget') {
     // Auto-attach (above), not the plugin, asked for these.
@@ -382,6 +418,7 @@ chrome.tabs.onCreated.addListener(async tab => {
   if (target) emit('Target.targetCreated', { targetInfo: targetInfo(target, tab) });
 });
 chrome.tabs.onUpdated.addListener(async (tabId, change, tab) => {
+  if (change.url || tab.pendingUrl) dshTaskDownloads.onUrl(tabId, tab.pendingUrl || change.url, emit);
   if (!discover || !(change.title || change.url || change.status)) return;
   const target = (await pageTargets()).find(item => item.tabId === tabId);
   if (target) emit('Target.targetInfoChanged', { targetInfo: targetInfo(target, tab) });
@@ -397,7 +434,10 @@ chrome.tabs.onRemoved.addListener(tabId => {
 // Drops every session without telling the plugin (the port is gone).
 function dropAll() {
   accessEpoch++;
+  dshTaskDownloads.negotiate(null);
+  dshLibraryRequests.reset();
   dshTabAccess.reset();
+  void dshTaskTabGroups.reset();
   for (const tab of [...tabs.values()]) void detach(tab.session, 'disconnected');
   tabs.clear(); sessions.clear(); children.clear(); frames.clear(); discover = false;
 }
@@ -417,7 +457,7 @@ function connect() {
     setState('off');
     retryTimer = setTimeout(connect, retryMs); retryMs = Math.min(retryMs * 2, 30000);
   });
-  post({ type: 'extension-hello', id: chrome.runtime.id, version: chrome.runtime.getManifest().version, tabPolicy: 1, userAgent: navigator.userAgent, product: product(), profile });
+  post({ type: 'extension-hello', id: chrome.runtime.id, version: chrome.runtime.getManifest().version, tabPolicy: 1, librarySearch: 1, userAgent: navigator.userAgent, product: product(), profile });
   setState('waiting');
 }
 
@@ -447,6 +487,7 @@ dshTabAccess.onRevoke(tabId => {
   const tab = tabs.get(tabId);
   if (tab) void detach(tab.session, 'revoked');
 });
+dshBrowserTools.installReconnect(start);
 chrome.runtime.onStartup.addListener(start);
 chrome.runtime.onInstalled.addListener(start);
 void start();

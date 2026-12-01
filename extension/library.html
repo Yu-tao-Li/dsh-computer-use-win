@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Find a page</title>
+  <link rel="stylesheet" href="library.css">
+  <script type="module" src="library.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="icons/icon-32.png" alt="" width="28" height="28">
+      <h1 id="heading">Find a page</h1>
+    </header>
+    <section id="review" aria-labelledby="request-heading" hidden>
+      <h2 id="request-heading"></h2>
+      <p id="request-details"></p>
+      <p id="request-disclosure"></p>
+      <div class="review-actions">
+        <button type="button" id="preview"></button>
+        <button type="button" id="decline"></button>
+      </div>
+      <p id="review-state" role="status"></p>
+      <ul id="choices"></ul>
+      <button type="button" id="share" hidden disabled></button>
+    </section>
+    <p id="review-result" role="status"></p>
+    <p id="privacy"></p>
+    <nav id="sources" aria-label="Sources" hidden>
+      <button type="button" data-source="bookmarks" aria-pressed="true"></button>
+      <button type="button" data-source="history" aria-pressed="false"></button>
+      <button type="button" data-source="sessions" aria-pressed="false"></button>
+      <button type="button" data-source="topSites" aria-pressed="false"></button>
+      <button type="button" data-source="downloads" aria-pressed="false"></button>
+    </nav>
+    <form id="search" hidden>
+      <label id="label" for="query"></label>
+      <div class="inputs">
+        <input id="query" type="search" autocomplete="off" maxlength="256">
+        <button id="submit" type="submit"></button>
+      </div>
+    </form>
+    <p id="status" role="status"></p>
+    <ul id="results"></ul>
+    <button id="revoke" type="button" hidden></button>
+  </main>
+</body>
+</html>
