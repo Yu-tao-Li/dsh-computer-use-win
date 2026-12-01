@@ -22,7 +22,7 @@ export async function runSettingsMatrix({settings,namespace,liveFile,documentPat
     learningMode:['auto','off','explicit'],learningFrequency:['daily','tasks20','weekly'],
     browserExtension:[false,true],
     showChatControls:[true,false],visualControlsEnabled:[true,false],visualPython:['vision-python.exe',''],
-    computerUseEnabled:[false,true],desktopTarget:['fast','hyperv','quiet'],hypervVm:['Wincu test VM',''],vmBackend:['winrm','wsb','hyperv'],remoteHost:['192.168.56.10:5985',''],
+    computerUseEnabled:[false,true],desktopTarget:['fast','hyperv','quiet'],hypervVm:['Wincu test VM',''],virtualboxVm:['11111111-2222-4333-8444-555555555555',''],vmBackend:['winrm','wsb','virtualbox','hyperv'],remoteHost:['192.168.56.10:5985',''],
     browserEnabled:[false,true],browserFirst:[false,true],browserVisible:[false,true],browserApp:['chrome','edge','firefox','custom','default'],browserPath:['C:\\Browsers\\portable\\firefox.exe',''],browserSignIn:[true,false],browserAttachUser:[true,false],
     progressOverlayEnabled:[false,true],progressOverlayMode:['summary','source'],progressOverlayOpacity:[20,100,60],progressOverlayWidth:[240,1600,360],progressOverlayHeight:[160,1600,240],
     progressOverlayPosition:['top-left','bottom-left','bottom-right','custom','top-right'],progressOverlayX:[-500,500,80],progressOverlayY:[-500,500,80],progressOverlayLocked:[false,true],progressLockShortcut:['Ctrl+Alt+P',''],progressPreviewToken:[1,0],
@@ -38,7 +38,7 @@ export async function runSettingsMatrix({settings,namespace,liveFile,documentPat
     assert.deepEqual(JSON.parse(await readFile(documentPath,'utf8'))[key],value,'Persisted '+key);
     results.push({key,value,status:'pass'});
   }
-  const invalid={hypervVm:['a\nb','x'.repeat(121)],browserPath:['a\nb','x'.repeat(1025)],remoteHost:['a\nb','x'.repeat(256)],indicatorText:['','a\nb','x'.repeat(121)],indicatorIdleMs:[199,3001,1.5],progressOverlayOpacity:[19,101],progressOverlayWidth:[239,1601],progressOverlayHeight:[159,1601],progressOverlayX:[-32769,32768],progressOverlayY:[-32769,32768],stopShortcut:['Esc','Ctrl+Ctrl+K','F25'],progressLockShortcut:['Esc'],resumeToken:[-1,0.5],previewToken:[-1,0.5],progressPreviewToken:[-1,0.5]};
+  const invalid={hypervVm:['a\nb','x'.repeat(121)],virtualboxVm:['a\nb','x'.repeat(37)],browserPath:['a\nb','x'.repeat(1025)],remoteHost:['a\nb','x'.repeat(256)],indicatorText:['','a\nb','x'.repeat(121)],indicatorIdleMs:[199,3001,1.5],progressOverlayOpacity:[19,101],progressOverlayWidth:[239,1601],progressOverlayHeight:[159,1601],progressOverlayX:[-32769,32768],progressOverlayY:[-32769,32768],stopShortcut:['Esc','Ctrl+Ctrl+K','F25'],progressLockShortcut:['Esc'],resumeToken:[-1,0.5],previewToken:[-1,0.5],progressPreviewToken:[-1,0.5]};
   for(const [key,values]of Object.entries(invalid))for(const value of values){
     const previous=await readFile(documentPath,'utf8');
     await assert.rejects(mutate({[key]:value}));
