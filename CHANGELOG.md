@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.6.7 (unreleased)
+## 0.6.7 — 2026-12-02
+
+本版处理两个反馈：Windows 家庭版也能用本机 VirtualBox 虚拟机给 DSH 做独立的工作桌面（#101）；新安装的插件数据放进 `.dsh`，迁移 `.dsh` 时一起带走（#117）。配套的浏览器连接扩展 0.1.1 补全了功能，可以查找网页和下载过的文件，也能回报 DSH 发起的下载结果。感谢 [@yyyyyyyywsy](https://github.com/yyyyyyyywsy)（#101）和 [@halo0830](https://github.com/halo0830)（#117）的反馈。
+
+This release handles two reports: Windows Home can now give DSH its own desktop in a local VirtualBox VM (#101), and new installations keep plugin data under `.dsh`, so it moves when `.dsh` moves (#117). The companion Browser Connector 0.1.1 is complete: it finds pages and downloaded files and reports how the downloads DSH starts went. Thanks to [@yyyyyyyywsy](https://github.com/yyyyyyyywsy) (#101) and [@halo0830](https://github.com/halo0830) (#117) for the reports.
 
 - [#101](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/101) 在“虚拟机”设置中可选择本机注册的 VirtualBox Windows 客机。通过 Guest Additions 连接，无需配置 WinRM 或输入客机 IP。
 - Select a registered local VirtualBox Windows VM in the settings. Guest Additions provides the connection without a guest IP address or WinRM configuration.
