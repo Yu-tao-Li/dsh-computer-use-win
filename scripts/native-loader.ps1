@@ -1,6 +1,42 @@
 # Shared, integrity-checked helper loader. The main Win32 interop assembly
 # uses APIs shared by .NET Framework and modern .NET. The other packaged
 # helpers target .NET Framework and still need a separate Core build.
+# Keep in step with mcp/data-paths.mjs. This lookup never creates either root.
+function Get-WcuDataPath {
+  $dshHome = $env:DSH_HOME
+  if (-not $dshHome -or [IO.Path]::GetPathRoot($dshHome).Length -lt 3) {
+    $dshHome = Join-Path $env:USERPROFILE '.dsh'
+  }
+  $root = Join-Path $dshHome 'dsh-computer-use-win'
+  if (Get-Item -LiteralPath $root -Force -ErrorAction SilentlyContinue) { return $root }
+  $parent = Get-Item -LiteralPath $dshHome -Force -ErrorAction SilentlyContinue
+  if ($parent -and ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) -and -not [IO.Directory]::Exists($dshHome)) { return $root }
+  $local = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $env:USERPROFILE 'AppData\Local' }
+  $old = Join-Path $local 'dsh-computer-use-win'
+  if (Get-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue) { return $old }
+  return $root
+}
+
+function Get-WcuDataRoot {
+  $physical = Get-WcuDataPath
+  # Resolve junctions even when the plugin's own subfolder does not yet exist.
+  for ($hops = 0; $hops -lt 32; $hops++) {
+    $prefix = $physical
+    while ($prefix) {
+      $item = Get-Item -LiteralPath $prefix -Force -ErrorAction SilentlyContinue
+      if ($item -and $item.LinkType -in @('Junction','SymbolicLink')) { break }
+      $prefix = [IO.Path]::GetDirectoryName($prefix)
+    }
+    if (-not $prefix) { return $physical }
+    $target = [string](@($item.Target)[0])
+    if (-not [IO.Path]::IsPathRooted($target)) { $target = Join-Path $item.Parent.FullName $target }
+    if (-not [IO.Directory]::Exists($target)) { throw "Plugin data junction target is unavailable: $target" }
+    $tail = $physical.Substring($prefix.Length).TrimStart('\')
+    $physical = if ($tail) { [IO.Path]::Combine($target,$tail) } else { $target }
+  }
+  throw 'Too many links in the plugin data path.'
+}
+
 function Get-NativeSourceHash {
   param([string]$Source)
   $Source = $Source.Replace("`r`n", "`n").Replace("`r", "`n")
@@ -74,7 +110,7 @@ function Get-HelperCacheDir {
     if (-not [IO.Path]::IsPathRooted($configured)) { throw 'The configured TEMP path must be absolute.' }
     $dir = [IO.Path]::GetFullPath($configured)
   } else {
-    $dir = Join-Path $local 'dsh-computer-use-win\native-cache'
+    $dir = Join-Path (Get-WcuDataRoot) 'native-cache'
     if (-not [IO.Directory]::Exists($dir)) {
       $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
       try {

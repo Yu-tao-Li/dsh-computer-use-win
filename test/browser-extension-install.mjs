@@ -232,9 +232,9 @@ try {
   const chromeUrl = 'https://chromewebstore.google.com/detail/' + storeId;
   assert.deepEqual(await installInfo(publicStores), [['edge', chromeUrl, true], ['chrome', chromeUrl, false]]);
   assert.deepEqual(await installInfo({ ...publicStores, edge: stores.edge }), [['edge', edgeUrl, false], ['chrome', chromeUrl, false]]);
-  const off = createBrowserExtensionHandler({ allowed: () => false });
+  const off = createBrowserExtensionHandler({ allowed: () => false, localAppData });
   const closed = {}; await off({ method: 'GET', headers: { 'x-wcu-request': '1' } }, { writeHead: status => { closed.status = status; }, end: text => { closed.body = JSON.parse(text); } });
-  assert.deepEqual(closed.body, { ok: true, available: false, browsers: [] }, 'A DSH that does not set the extension up says so');
+  assert.deepEqual(closed.body, { ok: true, available: false, profileFolder: process.env.WCU_BROWSER_PROFILE || path.join(localAppData, 'dsh-computer-use-win', 'agent-browser'), browsers: [] });
   const removed = await uninstallExtensionHost({ localAppData, hostName });
   assert.deepEqual(removed, { chrome: true, edge: true, brave: true, chromium: true });
   for (const browser of all) assert.equal(value(browser), undefined);

@@ -1,6 +1,6 @@
 param(
   [Parameter(Mandatory)][ValidateSet('Relay','Configure','Guest','Probe')][string]$Mode,
-  [ValidateSet('HyperV','WinRM')][string]$Backend = 'HyperV',
+  [ValidateSet('HyperV','WinRM','VirtualBox')][string]$Backend = 'HyperV',
   [string]$VMName,
   [string]$Target,
   [string]$GuestRoot
@@ -114,6 +114,7 @@ function Connect-Guest($Vm, [pscredential]$Credential) {
 }
 
 function Resolve-Guest {
+  if ($Backend -eq 'VirtualBox') { return (Resolve-VBoxGuest $Target) }
   if ($Backend -eq 'HyperV') {
     $vm = Get-SelectedVm
     return [pscustomobject]@{ Kind = 'HyperV'; Key = $vm.Id.ToString('D'); Name = $vm.Name; Vm = $vm }
@@ -152,6 +153,7 @@ function Resolve-Guest {
 }
 
 function Connect-Target($Guest, [pscredential]$Credential) {
+  if ($Guest.Kind -eq 'VirtualBox') { return (Open-VBoxGuest $Guest $Credential) }
   if ($Guest.Kind -eq 'HyperV') { return (Connect-Guest $Guest.Vm $Credential) }
   $option = New-PSSessionOption -OpenTimeout 20000 -OperationTimeout 120000
   try {
@@ -287,7 +289,23 @@ $guestCleanup = {
   Remove-Item -LiteralPath $owned.FullName -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+function Invoke-GuestOperation {
+  [CmdletBinding()]
+  param($Session, [scriptblock]$ScriptBlock, [object[]]$ArgumentList)
+  if ($Backend -eq 'VirtualBox') { return (Invoke-VBoxGuest $Session $ScriptBlock $ArgumentList) }
+  Invoke-Command @PSBoundParameters
+}
+
+if ($Backend -eq 'VirtualBox') { . (Join-Path $PSScriptRoot 'virtualbox-guest.ps1') }
 if ($Mode -eq 'Probe') {
+  if ($Backend -eq 'VirtualBox') {
+    try {
+      $manager = Get-VBoxManager
+      $machines = @(if ($manager) { Get-VBoxMachines $manager })
+      [Console]::WriteLine((@{ok=$true; backend='virtualbox'; available=[bool]$manager; machines=$machines} | ConvertTo-Json -Depth 4 -Compress))
+      exit 0
+    } catch { Write-ProtocolError $_.Exception.Message; exit 1 }
+  }
   if ($Backend -eq 'WinRM') {
     $svc = Get-Service -Name WinRM -ErrorAction SilentlyContinue
     $serviceExists = [bool]$svc
@@ -371,7 +389,8 @@ $archive = $null
 $taskName = 'Wincu-Guest-' + [Guid]::NewGuid().ToString('N')
 try {
   $guest = Resolve-Guest
-  $credentialRoot = Join-Path $env:LOCALAPPDATA 'dsh-computer-use-win\hyperv'
+  . (Join-Path $PSScriptRoot 'native-loader.ps1')
+  $credentialRoot = Join-Path (Get-WcuDataRoot) 'hyperv'
   $credentialFile = Join-Path $credentialRoot ($guest.Key + '.credential.xml')
   if ($Mode -eq 'Configure') {
     $credential = Get-Credential -Message "Sign in to the Windows guest $($guest.Name) for Wincu. Use the account already signed in inside this VM."
@@ -387,7 +406,7 @@ try {
     }
     # Missing Node or a signed-in desktop is a setup step. An interrupted or
     # failed check must leave the saved connection alone.
-    try { $readiness = Invoke-Command -Session $session -ScriptBlock $guestContext -ErrorAction Stop | Select-Object -First 1 }
+    try { $readiness = Invoke-GuestOperation -Session $session -ScriptBlock $guestContext -ErrorAction Stop | Select-Object -First 1 }
     catch { throw ('WCU_HYPERV_READINESS_FAILED: could not check the Windows guest. ' + $_.Exception.Message) }
     $missing = $readiness.missing
     [void][IO.Directory]::CreateDirectory($credentialRoot)
@@ -409,7 +428,7 @@ try {
   $credential = Import-Clixml -LiteralPath $credentialFile
   if ($credential -isnot [pscredential]) { throw 'WCU_HYPERV_CONFIG_REQUIRED: configure the connection again.' }
   $session = Connect-Target $guest $credential
-  $guestInfo = Invoke-Command -Session $session -ArgumentList $taskName -ScriptBlock $guestContext
+  $guestInfo = Invoke-GuestOperation -Session $session -ArgumentList $taskName -ScriptBlock $guestContext
   if ($guestInfo.missing) { throw $guestInfo.message }
   $remote = $guestInfo.root
 
@@ -427,7 +446,9 @@ try {
       }
     }
   } finally { $zip.Dispose() }
-  Copy-Item -LiteralPath $archive -Destination ([IO.Path]::Combine($remote,'worker.zip')) -ToSession $session
+  $destination = [IO.Path]::Combine($remote,'worker.zip')
+  if ($Backend -eq 'VirtualBox') { Copy-VBoxPackage $session $archive $destination }
+  else { Copy-Item -LiteralPath $archive -Destination $destination -ToSession $session }
 
   $hostFiles = [ordered]@{ WCU_CONFIG_FILE='settings.json'; WCU_ACTIVITY_FILE='activity.json' }
   $guestFiles = [ordered]@{ WCU_STATE_FILE='state.json'; WCU_LAYOUT_FILE='overlay-layout.json' }
@@ -445,7 +466,7 @@ try {
     }
   }
   $payload = @{ sessionId=$guestInfo.sessionId; node=$guestInfo.node; environment=$guestEnvironment } | ConvertTo-Json -Compress -Depth 5
-  Invoke-Command -Session $session -ArgumentList $remote,$taskName,$guestInfo.sessionId,$guestInfo.userSid,$payload -ScriptBlock {
+  Invoke-GuestOperation -Session $session -ArgumentList $remote,$taskName,$guestInfo.sessionId,$guestInfo.userSid,$payload -ScriptBlock {
     param($root,$name,$sessionId,$sid,$payload)
     $ErrorActionPreference = 'Stop'
     $utf8 = [Text.UTF8Encoding]::new($false)
@@ -496,7 +517,7 @@ try {
       if ($updatedInputs[$hostFiles[$key]] -cne $body) { $mirrors[$hostFiles[$key]] = $body }
     }
     $chunk = if ($pending.Count) { ($pending -join "`n") + "`n" } else { '' }
-    $frame = Invoke-Command -Session $session -ArgumentList $remote,$offset,$chunk,$mirrors,$sequence -ScriptBlock {
+    $frame = Invoke-GuestOperation -Session $session -ArgumentList $remote,$offset,$chunk,$mirrors,$sequence -ScriptBlock {
       param($root,$offset,$chunk,$mirrors,$sequence)
       $utf8 = [Text.UTF8Encoding]::new($false)
       $lease = Join-Path $root 'lease'
@@ -557,7 +578,7 @@ try {
     foreach ($name in $frame.mirrored) { $updatedInputs[$name] = $mirrors[$name] }
     foreach ($key in $guestFiles.Keys) {
       $file = [Environment]::GetEnvironmentVariable($key)
-      $body = $frame.state[$guestFiles[$key]]
+      $body = if ($Backend -eq 'VirtualBox') { $frame.state.($guestFiles[$key]) } else { $frame.state[$guestFiles[$key]] }
       # Written again when a temp-file cleanup deleted the host copy (#115).
       if (-not $file -or -not $body -or ($knownOutputs[$key] -ceq $body -and [IO.File]::Exists($file))) { continue }
       $temp = $file + '.hyperv-tmp'
@@ -576,7 +597,7 @@ try {
     if ($frame.failed) { throw $frame.failed }
     if ($frame.closed -and -not $frame.bytes) { throw 'WCU_HYPERV_WORKER_STOPPED: the isolated desktop worker exited.' }
     if (-not $frame.ready -and [DateTime]::UtcNow -gt $deadline) {
-      $taskResult = Invoke-Command -Session $session -ArgumentList $taskName -ScriptBlock {
+      $taskResult = Invoke-GuestOperation -Session $session -ArgumentList $taskName -ScriptBlock {
         param($name)
         $scheduler = New-Object -ComObject 'Schedule.Service'
         $scheduler.Connect()
@@ -593,10 +614,10 @@ try {
   if ($session) {
     if ($remote) {
       try {
-        Invoke-Command -Session $session -ArgumentList $remote,$taskName -ScriptBlock $guestCleanup
+        Invoke-GuestOperation -Session $session -ArgumentList $remote,$taskName -ScriptBlock $guestCleanup
       } catch {}
     }
-    Remove-PSSession $session
+    if ($Backend -eq 'VirtualBox') { Close-VBoxGuest $session } else { Remove-PSSession $session }
   }
   if ($archive) { Remove-Item -LiteralPath $archive -ErrorAction SilentlyContinue }
 }

@@ -66,8 +66,15 @@ function runProbe(targetScriptArgs, extraArgs, backendId, timeoutError, failErro
     });
     let stdout = '', stderr = '';
     let timedOut = false;
+    let listTooLarge = false;
     const deadline = setTimeout(() => { timedOut = true; worker.kill(); }, 20_000);
-    worker.stdout.setEncoding('utf8').on('data', chunk => { stdout = (stdout + chunk).slice(-8192); });
+    worker.stdout.setEncoding('utf8').on('data', chunk => {
+      if (listTooLarge) return;
+      if (stdout.length + chunk.length > 1024 * 1024) {
+        listTooLarge = true;
+        worker.kill();
+      } else stdout += chunk;
+    });
     worker.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-2048); });
     worker.once('error', error => {
       clearTimeout(deadline);
@@ -76,6 +83,7 @@ function runProbe(targetScriptArgs, extraArgs, backendId, timeoutError, failErro
     worker.once('close', code => {
       clearTimeout(deadline);
       if (timedOut) { resolve({ ok: false, backend: backendId, error: timeoutError }); return; }
+      if (listTooLarge) { resolve({ ok: false, backend: backendId, error: 'The VM inventory exceeds the response limit.' }); return; }
       if (code !== 0) { resolve({ ok: false, backend: backendId, error: stderr.trim() || failError }); return; }
       try { resolve(JSON.parse(stdout.trim().split(/\r?\n/).at(-1))); }
       catch { resolve({ ok: false, backend: backendId, error: parseError }); }
@@ -177,6 +185,27 @@ export const wsbBackend = Object.freeze({
   probe: probeWsb,
 });
 
+function startVirtualBox(mode, id, env = process.env) {
+  if (process.platform !== 'win32') throw new Error('WCU_VBOX_UNAVAILABLE: use a Windows host for VirtualBox.');
+  if (typeof id !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) {
+    throw new Error('WCU_VBOX_VM_REQUIRED: select a registered VirtualBox VM.');
+  }
+  return spawn(powershell, [...scriptArgs, '-Mode', mode, '-Backend', 'VirtualBox', '-Target', id], {
+    windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env,
+  });
+}
+
+export const virtualBoxBackend = Object.freeze({
+  id: 'virtualbox',
+  capabilities: Object.freeze({ isolatedDesktop: true, needsSignedInDesktop: true, guestNodeMajor: 22 }),
+  start: startVirtualBox,
+  configure: makeConfigure(startVirtualBox),
+  probe: () => process.platform !== 'win32'
+    ? Promise.resolve({ ok: true, backend: 'virtualbox', available: false, machines: [] })
+    : runProbe(scriptArgs, ['-Mode', 'Probe', '-Backend', 'VirtualBox'], 'virtualbox',
+      'VirtualBox did not respond in time.', 'Could not list VirtualBox machines.', 'VirtualBox returned an invalid machine list.'),
+});
+
 export const winrmBackend = Object.freeze({
   id: 'winrm',
   capabilities: Object.freeze({
@@ -193,6 +222,7 @@ export const winrmBackend = Object.freeze({
 export const VM_BACKENDS = Object.freeze(Object.assign(Object.create(null), {
   hyperv: hypervBackend,
   wsb: wsbBackend,
+  virtualbox: virtualBoxBackend,
   winrm: winrmBackend,
 }));
 

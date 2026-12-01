@@ -2,6 +2,12 @@
 
 ## 0.6.7 (unreleased)
 
+- [#101](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/101) 在“虚拟机”设置中可选择本机注册的 VirtualBox Windows 客机。通过 Guest Additions 连接，无需配置 WinRM 或输入客机 IP。
+- Select a registered local VirtualBox Windows VM in the settings. Guest Additions provides the connection without a guest IP address or WinRM configuration.
+
+- [#117](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/117)：新安装的插件数据随 `.dsh` 或 `DSH_HOME` 存放；旧安装继续使用已有数据，[设置指南](docs/computer-use-settings.md)说明如何迁移并保留开发版扩展的安装路径。
+- New installations store plugin data under the DSH home. Existing installations keep their data; the [settings guide](docs/computer-use-settings.md) covers relocation and unpacked extensions.
+
 - **浏览器连接扩展 0.1.1**。在扩展里查找书签、历史、最近关闭页、常用站点或下载文件。DSH 发起查找时，先在浏览器预览，再把选中的结果分享给对话。网页下载可回报建议文件名、进度和终态。扩展可标记 DSH 的任务标签，断线时自动重试。工具栏可按需启用侧栏和右键入口。桌面插件 0.6.6 支持开发者模式版和 Chrome 商店版的网页操控。从 Microsoft Edge 加载项商店安装的扩展需要桌面插件 0.6.7 及以上版本。
 - **Browser Connector 0.1.1.** Find bookmarks, history, recently closed pages, frequently visited sites and downloaded files. Review a DSH search in your browser and share selected matches with the conversation. Supported page downloads report their suggested filename and transfer state. DSH can group its own task tabs and reconnect after losing the desktop connection. The toolbar offers optional side-panel and context-menu shortcuts. Page controls work with companion 0.6.6 for developer-mode and Chrome Web Store installations. The Microsoft Edge Add-ons edition requires desktop plugin 0.6.7 or later.
 - 已安装开发版 0.1.1 的用户可在工具栏查看新增权限并完成更新。Existing developer-mode 0.1.1 installations can review the new permissions and finish the update from the toolbar.

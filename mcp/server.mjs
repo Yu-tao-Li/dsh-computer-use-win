@@ -7,6 +7,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import os from "node:os";
 import * as caseTools from './test-cases.mjs';
 import * as learning from './experience.mjs';
+import { pluginDataRoot } from './data-paths.mjs';
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { TakeoverControl, STOPPED, IN_WSL, linuxPath, windowsEnv, windowsScript, DEFAULT_POWERSHELL, WORK_DIR } from './takeover.mjs';
@@ -1015,7 +1016,7 @@ const browserEnv = {
     // The main server alone takes the extension's pipe.
     WCU_BROWSER_EXTENSION_PIPE: undefined,
     WCU_BROWSER_PROFILE: path.join(process.env.WCU_BROWSER_PROFILE ||
-      path.join(process.env.LOCALAPPDATA || os.homedir(), 'dsh-computer-use-win', 'agent-browser'), 'background-desktop'),
+      path.join(pluginDataRoot(), 'agent-browser'), 'background-desktop'),
   } : process.env),
   ...(browserEnabled ? {} : { WCU_BROWSER_LANE: 'off' }),
 };

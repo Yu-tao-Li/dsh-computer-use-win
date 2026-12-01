@@ -4,6 +4,7 @@ import '../extension/page-operations.js';
 import {BrowserFrames,sameFrameNode} from './browser-frames.mjs';
 import {BrowserPipe} from './browser-pipe.mjs';
 import {profileLock} from './browser-profile-lock.mjs';
+import {pluginDataRoot} from './data-paths.mjs';
 import { assertBrowserUrl, assertUpload, canonicalizeBrowserUrl, canonicalFileUrl, isBlockedRuntimeRequestUrl, browserChildEnv as browserEnv } from './policy.mjs';
 // Browser lane: Chromium pages over the Chrome DevTools Protocol (CDP).
 // A page is read as an accessibility outline whose element ids act inside the
@@ -806,7 +807,7 @@ export class BrowserLane {
     this.keepSignIns = env.WCU_BROWSER_SIGNIN === '1';
     this.attachUser = env.WCU_BROWSER_ATTACH_USER === '1';
     this.attachAttempts = new Map(); this.attachRequests = new Set();
-    this.agentDir = env.WCU_BROWSER_PROFILE || path.join(localAppData, 'dsh-computer-use-win', 'agent-browser');
+    this.agentDir = env.WCU_BROWSER_PROFILE || path.join(pluginDataRoot(env), 'agent-browser');
     this.browsers = new Map(); // ws url -> browser record
     this.tabs = new Map(); // tab key -> tab record
     this.byTarget = new Map(); this.bySession = new Map();
@@ -1266,7 +1267,7 @@ export class BrowserLane {
   // A headless browser drops downloads. The agent's go to one folder of their
   // own, outside the browser profile, and each action reports them.
   async prepareAgent(browser) {
-    browser.downloadDir = this.env.WCU_BROWSER_DOWNLOADS || path.join(localAppData, 'dsh-computer-use-win', 'downloads');
+    browser.downloadDir = this.env.WCU_BROWSER_DOWNLOADS || path.join(pluginDataRoot(this.env), 'downloads');
     try { await browser.cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', ...(browser.contextId ? { browserContextId: browser.contextId } : {}), downloadPath: browser.downloadDir, eventsEnabled: true }); } catch { }
     return browser;
   }
