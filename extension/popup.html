@@ -26,6 +26,16 @@
   input[type=checkbox]:checked::after { left: 16px; }
   button { flex: none; padding: 2px 12px; border: 1px solid var(--line); border-radius: 13px; background: transparent; color: var(--fg); font: inherit; cursor: pointer; }
   button:hover { border-color: var(--muted); }
+  #library { margin-top: 10px; }
+  #library-error { margin: 4px 0; color: var(--muted); }
+  #extension-update { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; }
+  #extension-update p { margin: 5px 0 8px; }
+  #update-state { color: var(--muted); }
+  #update-state:empty { display: none; }
+  button:disabled { cursor: default; opacity: .65; }
+  details { margin-top: 8px; color: var(--muted); }
+  summary { cursor: pointer; }
+  details label { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; gap: 8px; }
   #tab-access { margin: 8px 0 0 15px; }
   #tab-access button { color: var(--work); }
   #tab-access p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
@@ -45,7 +55,24 @@
   <p id="tab-error" role="status" hidden></p>
 </div>
 <div class="row"><label for="allow" data-text="popup_allow"></label><input id="allow" type="checkbox" role="switch"></div>
+<section id="extension-update" aria-labelledby="update-title" hidden>
+  <strong id="update-title"></strong>
+  <p id="update-permissions"></p>
+  <p id="update-state" role="status"></p>
+  <button type="button" id="apply-extension-update" aria-describedby="update-permissions update-state" disabled></button>
+  <button type="button" id="defer-extension-update"></button>
+</section>
+<div id="library-controls" hidden>
+<button type="button" id="library" data-text="library_open" disabled></button>
+<p id="library-error" role="status" hidden data-text="library_unavailable"></p>
+<details><summary data-text="library_options"></summary>
+  <label><span data-text="library_panel"></span><input type="checkbox" role="switch" data-entry="sidePanel" disabled></label>
+  <label><span data-text="library_menu"></span><input type="checkbox" role="switch" data-entry="contextMenus" disabled></label>
+</details>
+</div>
 <footer><span data-text="popup_companion"></span><a href="https://github.com/Yu-tao-Li/dsh-computer-use-win" target="_blank" rel="noopener noreferrer" data-text="popup_companion_link"></a></footer>
+<script src="browser-tools.js"></script>
+<script src="popup-update.js"></script>
 <script src="popup.js"></script>
 </body>
 </html>

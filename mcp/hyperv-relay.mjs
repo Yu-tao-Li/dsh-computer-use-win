@@ -15,6 +15,7 @@ let nextSweep = 0;
 
 const targetForBackend = (config, backendId) => (
   backendId === 'winrm' ? config.remoteHost
+    : backendId === 'virtualbox' ? config.virtualboxVm
     : backendId === 'hyperv' ? config.hypervVm
       : ''
 );
@@ -52,7 +53,7 @@ export function createHypervSetupHandler({
     catch (error) { return send(400, { ok: false, error: String(error.message || error).slice(0, 400) }); }
     const target = targetForBackend(config, backendId);
     if (backendId !== 'wsb' && !target) {
-      return send(400, { ok: false, error: backendId === 'winrm' ? 'WCU_REMOTE_HOST_REQUIRED' : 'WCU_HYPERV_VM_REQUIRED' });
+      return send(400, { ok: false, error: backendId === 'winrm' ? 'WCU_REMOTE_HOST_REQUIRED' : backendId === 'virtualbox' ? 'WCU_VBOX_VM_REQUIRED' : 'WCU_HYPERV_VM_REQUIRED' });
     }
     active = true;
     try {
@@ -123,7 +124,7 @@ async function deliverImages(message, outputDir) {
 
 async function relay() {
   const backendId = process.env.WCU_VM_BACKEND || 'hyperv';
-  const target = backendId === 'winrm' ? process.env.WCU_REMOTE_HOST : backendId === 'hyperv' ? process.env.WCU_HYPERV_VM : '';
+  const target = backendId === 'winrm' ? process.env.WCU_REMOTE_HOST : backendId === 'virtualbox' ? process.env.WCU_VBOX_VM : backendId === 'hyperv' ? process.env.WCU_HYPERV_VM : '';
   const { WCU_APPROVAL_SECRET: hostSecret, WCU_APPROVAL_LEDGER: hostLedger } = process.env;
   const guestSecret = hostSecret ? randomBytes(32).toString('base64url') : '';
   const worker = vmBackend(backendId).start('Relay', target, { ...process.env, WCU_APPROVAL_SECRET: guestSecret });

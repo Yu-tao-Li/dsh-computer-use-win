@@ -36,7 +36,7 @@ if ($Phase -eq 'main') {
   try {
     $created = Invoke-Phase 'cache-dir'
     if (-not $created.private) { throw "The first start did not create a private native cache: $($created | ConvertTo-Json -Compress)" }
-    Write-Output 'PASS a first start with the usual TEMP creates the native cache under LocalApplicationData, private to the user and SYSTEM'
+    Write-Output 'PASS a first start with the usual TEMP creates the native cache under DSH home, private to the user and SYSTEM'
     $failure = Invoke-Phase 'compile-failure'
     if (-not $failure.cleaned) { throw 'A failed compilation left its private partial DLL' }
     Write-Output 'PASS failed compilation reports the original error and removes only its private partial DLL'
@@ -103,20 +103,19 @@ foreach ($name in 'Write-BackendStage', 'Remove-TempFile', 'Load-Assemblies', 'S
 }
 if ($Phase -eq 'cache-dir') {
   # With the usual TEMP the backend keeps its helpers in
-  # LocalApplicationData\dsh-computer-use-win\native-cache, created private on
+  # DSH_HOME\dsh-computer-use-win\native-cache, created private on
   # the first start. PowerShell 7 creates it through FileSystemAclExtensions;
   # 0.6.2 passed that call its arguments in the wrong order, so a first start
   # under pwsh failed at native-load-start. The suites set their own TEMP and
-  # never reached this branch, so LocalApplicationData points into the cache.
+  # never reached this branch. DSH_HOME keeps the test data in the fixture.
   $local = Join-Path $Cache 'local'
   [void][IO.Directory]::CreateDirectory((Join-Path $local 'Temp'))
   $local = (Get-Item -LiteralPath $local).FullName
-  $definition = (Get-Command Get-HelperCacheDir).ScriptBlock.Ast.Parent.Extent.Text
-  $redirected = $definition.Replace("[Environment]::GetFolderPath('LocalApplicationData')", "'" + $local.Replace("'", "''") + "'")
-  if ($redirected -eq $definition) { throw 'Get-HelperCacheDir no longer reads LocalApplicationData' }
-  . ([scriptblock]::Create($redirected))
-  $env:TEMP = Join-Path $local 'Temp'; $env:TMP = $env:TEMP
-  $expected = Join-Path $local 'dsh-computer-use-win\native-cache'
+  $env:LOCALAPPDATA = $local
+  $env:DSH_HOME = Join-Path $Cache '.dsh'
+  $env:TEMP = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Temp'
+  $env:TMP = $env:TEMP
+  $expected = Join-Path $env:DSH_HOME 'dsh-computer-use-win\native-cache'
   $dir = Get-HelperCacheDir
   $item = [IO.DirectoryInfo]::new($expected)
   $sections = [Security.AccessControl.AccessControlSections]::Access

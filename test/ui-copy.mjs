@@ -45,5 +45,8 @@ for (const locale of ['en', 'zh_CN']) {
   const minimumPlugin = locale === 'en' ? '0.6.6 or later' : '0.6.6 及以上';
   assert.ok(strings.description.message.includes(minimumPlugin));
   assert.ok(strings.popup_companion_link.message.includes(minimumPlugin));
+  const edgeStoreMinimum = locale === 'en' ? '0.6.7 or later' : '0.6.7 及以上';
+  assert.ok(strings.description.message.includes(edgeStoreMinimum));
+  assert.ok(strings.popup_companion_link_edge_store.message.includes(edgeStoreMinimum));
 }
 console.log(JSON.stringify({passed:true,localeKeys:Object.keys(dict.zh).length,version,copyBudgets:true}));

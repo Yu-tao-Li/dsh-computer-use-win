@@ -7,8 +7,8 @@
 // where Edge keeps its user data) is never listed or used. No desktop input.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
@@ -51,8 +51,13 @@ await new Promise(resolve => site.listen(0, '127.0.0.1', resolve));
 await new Promise(resolve => held.listen(0, '127.0.0.1', resolve));
 const origin = `http://127.0.0.1:${site.address().port}`;
 
-const root = await mkdtemp(path.join(os.tmpdir(), 'wcu-kept-'));
-const agentDir = path.join(root, 'agent'), local = path.join(root, 'local');
+// The plugin resolves its data folder to the real path, which also expands
+// 8.3 short names such as RUNNER~1 in %TEMP%; the test compares that path.
+const root = realpathSync.native(await mkdtemp(path.join(os.tmpdir(), 'wcu-kept-')));
+const local = path.join(root, 'local'), dshHome = path.join(root, '.dsh');
+const oldRoot = path.join(local, 'dsh-computer-use-win');
+let agentDir = path.join(oldRoot, 'agent-browser');
+await mkdir(oldRoot, {recursive:true});
 await mkdir(path.join(local, 'Microsoft', 'Edge', 'User Data'), { recursive: true });
 await writeFile(path.join(local, 'Microsoft', 'Edge', 'User Data', 'DevToolsActivePort'), `${held.address().port}\n/devtools/browser/held`);
 const clients = [];
@@ -62,7 +67,7 @@ const browsersOn = dir => Number(execFileSync('powershell.exe', ['-NoProfile', '
 try {
   async function server(env = {}) {
     const client = new McpTestClient(process.execPath, [path.join(import.meta.dirname, '../mcp/server.mjs')], {
-      env: { ...process.env, LOCALAPPDATA: local, WCU_BROWSER_HEADLESS: '1', WCU_BROWSER_PROFILE: agentDir, WCU_BROWSER_APP: 'edge', ...env }
+      env: { ...process.env, LOCALAPPDATA: local, DSH_HOME: dshHome, WCU_BROWSER_HEADLESS: '1', WCU_BROWSER_PROFILE: '', WCU_BROWSER_APP: 'edge', ...env }
     });
     clients.push(client);
     await client.init();
@@ -89,13 +94,19 @@ try {
   assert.ok(!listing.browsers.length && !listing.waitingForPermission, `the user's own browser is not listed or asked: ${JSON.stringify(listing)}`);
   await call(first, 'set_value', { elementId: 'new-tab', value: origin + '/set' });
   assert.ok(signedIn((await call(first, 'set_value', { elementId: 'new-tab', value: origin + '/who' })).page));
-  const [kept] = keptDir();
+  let [kept] = keptDir();
   assert.ok(kept && /kept-(edge|chrome)$/.test(kept), `one kept profile: ${readdirSync(agentDir)}`);
   assert.equal(await readFile(path.join(kept, 'dsh-server-pid'), 'utf8'), String(first.child.pid));
   await end(first);
   assert.equal(browsersOn(kept), 0, 'the browser closes with its server');
   assert.ok(!existsSync(path.join(kept, 'DevToolsActivePort')), 'the closed browser leaves no port file');
 
+  // #117: relocate the private test profile after Edge and the server exit.
+  await mkdir(dshHome, {recursive:true});
+  const newRoot = path.join(dshHome, 'dsh-computer-use-win');
+  await rename(oldRoot, newRoot);
+  agentDir = path.join(newRoot, 'agent-browser');
+  kept = path.join(agentDir, path.basename(kept));
   // A later server starts the browser again on the kept profile: still signed
   // in, session cookie included, and none of the last tabs come back. This
   // server runs under a Windows compatibility layer, which made Edge relaunch

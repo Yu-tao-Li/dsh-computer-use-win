@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readdir, link, unlink, rename, lstat } from 'node:fs/promises';
-import os from 'node:os';
+import { pluginDataRoot } from './data-paths.mjs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -55,11 +55,7 @@ const clean = (text) =>
 const digest = (text) => createHash('sha256').update(text).digest('hex');
 const folder = () =>
   process.env.WCU_TEST_CASE_DIR ||
-  path.join(
-    process.env.LOCALAPPDATA || path.join(os.homedir(), '.local', 'share'),
-    'dsh-computer-use-win',
-    'test-cases'
-  );
+  path.join(pluginDataRoot(), 'test-cases');
 function fileFor(name) {
   const readable = Array.from(name.replace(/[^\p{L}\p{N}_-]+/gu, '-'))
     .slice(0, 36)

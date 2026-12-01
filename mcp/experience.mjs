@@ -19,7 +19,7 @@
 // through calls.jsonl.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { appendFile, mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { pluginDataRoot } from './data-paths.mjs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -44,7 +44,7 @@ const DAY_MS = 24 * 3600 * 1000;
 
 export const experienceDir = () =>
   process.env.WCU_EXPERIENCE_DIR ||
-  path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '.local', 'share'), 'dsh-computer-use-win', 'experience');
+  path.join(pluginDataRoot(), 'experience');
 const appsDir = () => path.join(experienceDir(), 'apps');
 const channelFile = () => path.join(experienceDir(), 'calls.jsonl');
 const tracesFile = () => path.join(experienceDir(), 'traces.jsonl');

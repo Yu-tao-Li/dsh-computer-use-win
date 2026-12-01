@@ -75,7 +75,7 @@ export function enabledToolsForSettings(input = {}) {
   return selected.filter(name=>isToolAvailableForComponents(name,settings));
 }
 
-export const vmTargetOf = s => s.vmBackend === 'winrm' ? s.remoteHost : s.vmBackend === 'hyperv' ? s.hypervVm : '';
+export const vmTargetOf = s => s.vmBackend === 'winrm' ? s.remoteHost : s.vmBackend === 'virtualbox' ? s.virtualboxVm : s.vmBackend === 'hyperv' ? s.hypervVm : '';
 
 // Both permission and startup state matter when deciding whether to reconnect.
 // Low disruption and Foreground share one server, which reads the mode live.

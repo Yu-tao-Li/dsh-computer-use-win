@@ -6,7 +6,7 @@ import { execFile, spawn } from 'node:child_process';
 import { randomBytes, createHash } from 'node:crypto';
 import { existsSync, readFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, openSync, closeSync } from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
+import { pluginDataRoot } from './data-paths.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { domOutline, domElement, domFocused } from './browser-bidi-dom.mjs';
 import { acquireProfileLock } from './browser-profile-lock.mjs';
@@ -365,7 +365,7 @@ export class BidiBrowserLane {
         // foreground is not verified yet. Settings turn 显示浏览器窗口 off for
         // Firefox, and health and list_windows report visible:false.
         this.owned = await launchGecko({ executable: this.executable.path,
-          root: this.env.WCU_BROWSER_PROFILE || path.join(this.env.LOCALAPPDATA || os.tmpdir(), 'dsh-computer-use-win', 'agent-browser'),
+          root: this.env.WCU_BROWSER_PROFILE || path.join(pluginDataRoot(this.env), 'agent-browser'),
           headless: true, keep: this.env.WCU_BROWSER_SIGNIN === '1', trace: this.trace, env:this.env });
         endpoint = this.owned.endpoint;
       }

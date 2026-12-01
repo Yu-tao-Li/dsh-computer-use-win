@@ -51,7 +51,7 @@ app.whenReady().then(async()=>{
       "return {status:404,body:null};};fake.o=o;return fake;};"+
     // #112: the plugin's browser extension route; nothing installed yet.
     "window.extensionFolder='C:\\\\Users\\\\me\\\\AppData\\\\Local\\\\dsh-computer-use-win\\\\browser-extension';"+
-    "window.extensionState={ok:true,available:true,folder:window.extensionFolder,extensionVersion:'0.1.0',browsers:[{id:'edge',installed:true,registered:true,connected:false,product:null,seenAt:null,page:'edge://extensions'},{id:'chrome',installed:true,registered:true,connected:false,product:null,seenAt:null,page:'chrome://extensions'}]};"+
+    "window.extensionState={ok:true,available:true,profileFolder:'D:/DSH data/dsh-computer-use-win/agent-browser',folder:window.extensionFolder,extensionVersion:'0.1.0',browsers:[{id:'edge',installed:true,registered:true,connected:false,product:null,seenAt:null,page:'edge://extensions'},{id:'chrome',installed:true,registered:true,connected:false,product:null,seenAt:null,page:'chrome://extensions'}]};"+
     "window.V="+JSON.stringify(require('../package.json').version)+";window.fakeFetch=window.fakeUpdate({installed:window.V,latest:window.V});"+
     // A settings nav button like DSH's, so the update dot can be checked.
     "document.body.insertAdjacentHTML('beforeend','<div id=\"fake-nav\"><button class=\"x_navCell_1\"><svg></svg><span>电脑操控</span></button></div>');void 0;"
@@ -229,7 +229,7 @@ app.whenReady().then(async()=>{
   await evaluate("document.getElementById('wincu-page-browserSignIn').click()");
   await until("!!document.querySelector('[data-wincu-signin-notice]')&&window.snapshot.value.browserSignIn===true");
   let notice=await readNotice();
-  assert.deepEqual(notice.codes,['%LOCALAPPDATA%\\dsh-computer-use-win\\agent-browser'],'The notice shows the folder that keeps the sign-ins');
+  assert.deepEqual(notice.codes,[await evaluate('window.extensionState.profileFolder')],'The notice shows the effective profile folder supplied by the host');
   assert.equal(notice.copies,1);
   assert.ok(notice.text.includes('登录一次')&&notice.text.includes('不代填')&&notice.text.includes('以你的身份')&&notice.text.includes('本机其他程序'),'The notice says how to sign in and names the risks');
   assert.ok(!/inspect|remote-debugging|允许提示/.test(notice.text.replace('也不会弹出允许提示','')),'Nothing to set up in the user\'s own browser');
@@ -353,6 +353,14 @@ app.whenReady().then(async()=>{
   await evaluate("Object.assign(window.extensionState.browsers[0],{connected:true,product:'Edge/158.0.0.0',seenAt:'2026-11-30T05:00:00.000Z'});void 0");
   await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionConnected'");
   assert.deepEqual(await evaluate("(e=>[(t=>{const c=t.cloneNode(true);c.querySelectorAll('.wcu-tip').forEach(x=>x.remove());return c.textContent})(e.querySelector('.wcu-item-title')),!!e.querySelector('[data-wincu-extension-install]'),!!document.querySelector('[data-wincu-extension-guide]')])(document.querySelector('[data-wincu-extension-state]'))"),['已连接 Edge',false,false]);
+  await evaluate("window.extensionState.browsers[0].updatePending=true;void 0");
+  await until("document.querySelector('[data-wincu-extension-update=edge]')?.textContent.includes('Edge 扩展有更新待应用')");
+  await evaluate("Object.assign(window.extensionState.browsers[1],{connected:true,updatePending:true});void 0");
+  await until("document.querySelectorAll('[data-wincu-extension-update]').length===2");
+  await evaluate("delete window.extensionState.browsers[0].updatePending;void 0");
+  await until("!document.querySelector('[data-wincu-extension-update=edge]')&&document.querySelector('[data-wincu-extension-update=chrome]')?.textContent.includes('应用扩展更新')");
+  await evaluate("window.extensionState.browsers[1].connected=false;delete window.extensionState.browsers[1].updatePending;void 0");
+  await until("!document.querySelector('[data-wincu-extension-update]')");
   // Edge closed (or its extension off): installed, not connected, and Reinstall.
   await evaluate("window.extensionState.browsers[0].connected=false;void 0");
   await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionSeen'");
@@ -1243,6 +1251,25 @@ app.whenReady().then(async()=>{
   await evaluate("window.fakeFetch=call=>call.url.startsWith('/dsh-computer-use-win/api/hyperv')?{status:200,body:{ok:true,missing:'WCU_HYPERV_NODE_REQUIRED'}}:window.previousFetch(call);window.clickButton('配置连接')");
   await until("document.querySelector('[data-wincu-hyperv-result]')?.textContent.startsWith('登录信息已保存。还差第 3 步')");
   assert.equal(await evaluate("(li=>li.dataset.tone+'|'+[...li.parentNode.children].indexOf(li))(document.querySelector('[data-wincu-hyperv-steps] li[data-tone]'))"),'warning|2');
+  // A local VirtualBox choice stays pending until a registered UUID is selected.
+  await evaluate("window.fakeFetch=call=>call.url.endsWith('backend=virtualbox')?{status:200,body:{ok:true,available:true,machines:[{id:'11111111-2222-4333-8444-555555555555',name:'测试 Windows'}]}}:window.previousFetch(call);document.getElementById('wincu-page-vmBackend-virtualbox').click()");
+  await until("document.querySelector('[data-wincu-vbox] select')?.options.length===2");
+  assert.notEqual(await evaluate("window.snapshot.value.vmBackend"),'virtualbox');
+  await evaluate("const sel=document.querySelector('[data-wincu-vbox] select');sel.selectedIndex=1;sel.dispatchEvent(new Event('change',{bubbles:true}))");
+  await until("window.snapshot.value.vmBackend==='virtualbox'&&window.snapshot.value.virtualboxVm==='11111111-2222-4333-8444-555555555555'");
+  await evaluate("window.vboxFetch=window.fakeFetch;window.fakeFetch=call=>call.method==='POST'&&call.url==='/dsh-computer-use-win/api/hyperv'?{status:500,body:{ok:false,error:'WCU_VBOX_ADDITIONS: missing'}}:window.vboxFetch(call);window.clickButton('配置连接')");
+  await until("document.querySelector('[data-wincu-hyperv-result]')?.textContent.includes('增强功能光盘')");
+  await evaluate("window.fakeFetch=call=>call.method==='POST'&&call.url==='/dsh-computer-use-win/api/hyperv'?{status:200,body:{ok:true}}:window.vboxFetch(call);window.clickButton('配置连接')");
+  await until("document.querySelector('[data-wincu-hyperv-result]')?.textContent.includes('VirtualBox 客机桌面已就绪')");
+  // A failed list (VirtualBox older than 7.2) reads as the next step, with the raw text only as the tooltip.
+  const probeError='WCU_VBOX_VERSION: install VirtualBox 7.2 or newer.';
+  await evaluate("window.fakeFetch=call=>call.url.endsWith('backend=virtualbox')?{status:200,body:{ok:false,backend:'virtualbox',error:"+JSON.stringify(probeError)+"}}:window.vboxFetch(call);window.clickButton('刷新列表')");
+  await until("(document.querySelector('[data-wincu-vbox] p[role=status]')?.textContent||'').includes('7.2 或更高版本')");
+  assert.deepEqual(await evaluate("(p=>[p.textContent.includes('WCU_'),p.title])(document.querySelector('[data-wincu-vbox] p[role=status]'))"),[false,probeError]);
+  await evaluate("window.fakeFetch=window.vboxFetch;window.clickButton('刷新列表')");
+  await until("document.querySelector('[data-wincu-vbox] p[role=status]')?.textContent===''");
+  await evaluate("document.getElementById('wincu-page-vmBackend-hyperv').click()");
+  await until("window.snapshot.value.vmBackend==='hyperv'");
   // Remote Windows (WinRM) backend selector, setup steps, host command, IPv6, trimming, and step highlight.
   await evaluate("document.getElementById('wincu-page-vmBackend-winrm').click()");
   await until("!!document.getElementById('wincu-page-remoteHost')&&(document.querySelector('[data-wincu-vm-held]')?.textContent||'').includes('现在仍是“Hyper-V”')");

@@ -3,7 +3,7 @@
     "message": "dsh-computer-use-win Browser Connector"
   },
   "description": {
-    "message": "dsh-computer-use-win Browser Connector links tabs to DSH Desktop for Windows. Requires dsh-computer-use-win 0.6.6 or later."
+    "message": "dsh-computer-use-win Browser Connector for DSH Desktop on Windows. Requires plugin 0.6.6 or later (Edge Add-ons: 0.6.7 or later)."
   },
   "state_off": {
     "message": "Not connected to DSH"
@@ -42,11 +42,21 @@
   "popup_paused_hint": {
     "message": "Turn on the switch below to let DSH use this browser."
   },
+  "library_open": { "message": "Find pages and downloads" },
+  "library_pending": { "message": "Review DSH’s search request" },
+  "library_options": { "message": "Browser shortcuts" },
+  "library_panel": { "message": "Open search in the side panel" },
+  "library_menu": { "message": "Show search in the right-click menu" },
+  "library_context": { "message": "Find pages and downloads in DSH" },
+  "library_unavailable": { "message": "Open this menu in a regular browser window." },
   "popup_companion": {
     "message": "Requires Computer Use for DSH Desktop on Windows"
   },
   "popup_companion_link": {
     "message": "dsh-computer-use-win 0.6.6 or later"
+  },
+  "popup_companion_link_edge_store": {
+    "message": "dsh-computer-use-win 0.6.7 or later"
   },
   "popup_allow_tab": {
     "message": "Allow this tab"

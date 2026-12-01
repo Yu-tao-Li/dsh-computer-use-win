@@ -87,8 +87,9 @@ export function isToolAvailableForComponents(name,{computerUseEnabled=true,brows
 export const ELEMENT_ID = /^(?:web:)?(t[0-9a-z]+):(\d+|address)$/;
 export const NEW_TAB = /^(?:(b[0-9a-z]+):)?new-tab$/;
 export const USER_CONNECT = /^(b[0-9a-z]+):connect$/;
+export const LIBRARY_TARGET = /^(b[0-9a-z]+):library-(bookmarks|history|sessions|topSites|downloads|result)$/;
 export function isBrowserElementId(id) {
-  return typeof id==='string'&&(ELEMENT_ID.test(id)||NEW_TAB.test(id)||USER_CONNECT.test(id));
+  return typeof id==='string'&&(ELEMENT_ID.test(id)||NEW_TAB.test(id)||USER_CONNECT.test(id)||LIBRARY_TARGET.test(id));
 }
 export function isBrowserCall(args) {
   return !!args&&((args.browserTab!==undefined&&args.browserTab!=='desktop')||isBrowserElementId(args.elementId));

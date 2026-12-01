@@ -10,6 +10,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pluginDataPath, pluginDataRoot } from './data-paths.mjs';
 
 export const HOST_NAME = 'com.dsh.computer_use';
 // The unpacked development id (manifest key). Store listings add their ids.
@@ -17,7 +18,7 @@ export const EXTENSION_IDS = ['pjibdllmlcihclpkkdagglpoghdnhdoi'];
 // A draft ID enables native messaging. Set listed only once the public page is live.
 export const EXTENSION_STORES = Object.freeze({
   chrome: { id: 'gkkafiaamdmjfffnegnineckhabkbmgp', listed: false },
-  edge: { id: null, listed: false },
+  edge: { id: 'jjoeekfcdjepbhjbkfaepdjoaihdnkga', listed: false },
 });
 const validStoreId = id => typeof id === 'string' && /^[a-p]{32}$/.test(id);
 export function storeFor(browser, stores = EXTENSION_STORES) {
@@ -47,12 +48,13 @@ const BROWSER_EXES = {
 
 const defaultLocalAppData = () => process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
 
-export function extensionPaths(localAppData = defaultLocalAppData()) {
-  const base = path.join(localAppData, 'dsh-computer-use-win');
+export function extensionPaths(localAppData) {
+  const base = localAppData ? path.join(localAppData, 'dsh-computer-use-win') : pluginDataRoot();
+  const installFolder = path.join(localAppData ? base : pluginDataPath(), 'browser-extension');
   const host = path.join(base, 'browser-host');
   // seen.json: which browsers the extension has connected from, kept by the
   // server, so the settings page knows it is installed while the browser is closed.
-  return { base, extension: path.join(base, 'browser-extension'), host, secretFile: path.join(host, 'secret'), config: path.join(host, 'host-config.json'), seenFile: path.join(host, 'seen.json') };
+  return { base, installFolder, extension: path.join(base, 'browser-extension'), host, secretFile: path.join(host, 'secret'), config: path.join(host, 'host-config.json'), seenFile: path.join(host, 'seen.json') };
 }
 
 // One pipe per Windows user, so two users' DSH never meet.
@@ -124,6 +126,13 @@ const registered = async (reg, key) => /REG_SZ\s+(.+)\s*$/m.exec((await reg('que
 export async function installExtensionHost({ pluginRoot, executable = process.execPath, localAppData, hostName = HOST_NAME, ids = extensionIds(),
   browsers = installedBrowsers(), pipe = extensionPipe(), reg = runReg, native = true, compile = compileWithCsc } = {}) {
   const paths = extensionPaths(localAppData);
+  await mkdir(paths.base, { recursive: true });
+  if (process.platform === 'win32' && localAppData === undefined) {
+    const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+    const check = path.join(pluginRoot, 'scripts', 'check-extension-storage.ps1');
+    await new Promise((resolve, reject) => execFile(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', check, '-Root', realpathSync.native(paths.base)],
+      { windowsHide: true, timeout: 15000 }, (error, _stdout, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve()));
+  }
   await mkdir(paths.host, { recursive: true });
   // The extension copy changes only when the plugin brings other files: a new
   // version, or changed files under the same version (a forgotten version
@@ -142,9 +151,9 @@ export async function installExtensionHost({ pluginRoot, executable = process.ex
   }
   const write = async (file, text) => { let old = null; try { old = await readFile(file, 'utf8'); } catch { } if (old !== text) await writeFile(file, text); };
   await write(path.join(paths.host, 'host.mjs'), await readFile(path.join(pluginRoot, 'extension-host', 'host.mjs'), 'utf8'));
-  // %LOCALAPPDATA% is readable by this user (and administrators) only.
+  // Keep the native host and its secret together in the user's private plugin data.
   if (!existsSync(paths.secretFile)) await writeFile(paths.secretFile, randomBytes(32), { flag: 'wx' }).catch(error => { if (error.code !== 'EEXIST') throw error; });
-  await write(paths.config, JSON.stringify({ pipe, secretFile: paths.secretFile, extensionDir: paths.extension }, null, 1) + '\n');
+  await write(paths.config, JSON.stringify({ pipe, secretFile: paths.secretFile, extensionDir: paths.installFolder }, null, 1) + '\n');
   // DSH Desktop is Electron: ELECTRON_RUN_AS_NODE lets it run the host script.
   // That stays as the fallback; the small compiled host is preferred.
   await write(path.join(paths.host, 'host.cmd'), `@set ELECTRON_RUN_AS_NODE=1&& "${executable}" "%~dp0host.mjs" %*\r\n`);
@@ -157,7 +166,7 @@ export async function installExtensionHost({ pluginRoot, executable = process.ex
     if (await registered(reg, key) === manifest) return [browser, 'kept'];
     return [browser, (await reg('add', key, '/ve', '/t', 'REG_SZ', '/d', manifest, '/f')).status === 0 ? 'added' : 'failed'];
   })));
-  return { pipe, secretFile: paths.secretFile, manifest, program, extension: paths.extension, extensionVersion: shippedVersion, extensionUpdated, registrations };
+  return { pipe, secretFile: paths.secretFile, manifest, program, extension: paths.installFolder, extensionVersion: shippedVersion, extensionUpdated, registrations };
 }
 
 // The compiler of the .NET Framework that every Windows 10 and 11 carries.
@@ -202,7 +211,7 @@ export async function extensionHostState({ localAppData, hostName = HOST_NAME, r
   const manifest = path.join(paths.host, `${hostName}.json`);
   registrations ??= Object.fromEntries(await Promise.all(Object.keys(REGISTRY_ROOTS).map(async browser => [browser, await registered(reg, `${REGISTRY_ROOTS[browser]}\\${hostName}`) === manifest])));
   let seen = {}; try { seen = JSON.parse(await readFile(paths.seenFile, 'utf8')); } catch { }
-  return { extension: paths.extension, extensionVersion: await manifestVersion(paths.extension), registrations, seen };
+  return { extension: paths.installFolder, extensionVersion: await manifestVersion(paths.extension), registrations, seen };
 }
 
 // Where each browser keeps its profiles, under LOCALAPPDATA.
@@ -285,7 +294,8 @@ export function createBrowserExtensionHandler({ allowed = () => false, stateFile
     const { trustedRequest } = await import('./diagnostics.mjs');
     if (!trustedRequest(request)) return send(403, { ok: false });
     if (!['GET', 'POST'].includes(request.method)) return send(405, { ok: false });
-    if (!allowed()) return send(200, { ok: true, available: false, browsers: [] });
+    const profileFolder = process.env.WCU_BROWSER_PROFILE || path.join(extensionPaths(localAppData).base, 'agent-browser');
+    if (!allowed()) return send(200, { ok: true, available: false, profileFolder, browsers: [] });
     let setupError = null;
     if (request.method === 'POST') try { await setup(); } catch (error) { setupError = String(error?.message ?? error).slice(0, 300); }
     const fresh = request.method === 'POST' || !registrations || Date.now() - askedAt > REGISTRATIONS_TTL_MS;
@@ -298,11 +308,12 @@ export function createBrowserExtensionHandler({ allowed = () => false, stateFile
     // inProfile: what the browser's own profiles say (installed, switched
     // on), so a closed browser and a switched-off extension read differently.
     const inProfiles = Object.fromEntries(await Promise.all(ids.map(async id => [id, await profiles(id).catch(() => null)])));
-    return send(200, { ok: true, available: true, folder: state.extension, extensionVersion: state.extensionVersion, ...(setupError ? { setupError } : {}),
+    return send(200, { ok: true, available: true, profileFolder, folder: state.extension, extensionVersion: state.extensionVersion, ...(setupError ? { setupError } : {}),
       browsers: ids.map(id => {
         const connected = live.find(item => item.app === id), seen = state.seen?.[id];
         const store = storeFor(id, stores);
         return { id, installed: installed.includes(id), registered: Boolean(state.registrations[id]), connected: Boolean(connected),
+          ...(live.some(item => item.app === id && item.updatePending === true) ? { updatePending: true } : {}),
           product: connected?.product ?? seen?.product ?? null, seenAt: seen?.at ?? null, page: EXTENSION_PAGES[id],
           inProfile: inProfiles[id] ? { installed: inProfiles[id].installed, enabled: inProfiles[id].enabled } : null,
           store: store?.url ?? null, ...(id === 'edge' && store?.name === 'chrome' ? { otherStore: true } : {}) };

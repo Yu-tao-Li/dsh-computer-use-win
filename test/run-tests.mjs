@@ -14,6 +14,7 @@ const root = await mkdtemp(path.join(process.env.WCU_TEST_OUTPUT || os.tmpdir(),
 makePrivateTemp(root);
 if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `artifactRoot=${root}\n`);
 const suites = [
+  ['data-paths',process.execPath,['test/data-paths.mjs']],
   ['background-desktop',process.execPath,['test/background-desktop.mjs']],
   ['work-modes-live',process.execPath,['test/work-modes-live.mjs']],
   ['work-mode-contract',process.execPath,['test/work-mode-contract.mjs']],
@@ -41,6 +42,7 @@ const suites = [
   ['browser-observation',process.execPath,['test/browser-observation.mjs']],
   ['settings-schema',process.execPath,['test/settings-schema.mjs']],
   ['vm-backends',process.execPath,['test/vm-backends.mjs']],
+  ['virtualbox-contract',powershell,['-NoProfile','-File','test/virtualbox-contract.ps1']],
   ['winrm-contract',powershell,['-NoProfile','-File','test/winrm-contract.ps1']],
   ['wsb-contract',powershell,['-NoProfile','-File','test/wsb-contract.ps1']],
   ['backend-ready',process.execPath,['test/backend-ready.mjs']],
@@ -100,6 +102,9 @@ const suites = [
   ['browser-extension-install', process.execPath, ['test/browser-extension-install.mjs']],
   ['browser-extension-pipe', process.execPath, ['test/browser-extension-pipe.mjs']],
   ['browser-extension-tab-access', process.execPath, ['test/browser-extension-tab-access.mjs']],
+  ['browser-extension-downloads', process.execPath, ['test/browser-extension-downloads.mjs']],
+  ['browser-extension-groups', process.execPath, ['test/browser-extension-groups.mjs']],
+  ['browser-extension-library', process.execPath, ['test/browser-extension-library.mjs']],
   ['progress-overlay', process.execPath, ['test/progress-overlay.mjs']],
   ['progress-summary', process.execPath, ['test/progress-summary.mjs']],
   ['progress-reading', process.execPath, ['test/progress-reading.mjs']],

@@ -121,14 +121,16 @@ function New-Object {
 }
 
 $originalLocalData = $env:LOCALAPPDATA
+$originalDshHome = $env:DSH_HOME
 try {
   $temp = (Get-Item -LiteralPath ([IO.Path]::GetTempPath())).FullName
   $env:LOCALAPPDATA = Join-Path $temp ('wcu-winrm-contract-' + [Guid]::NewGuid().ToString('N'))
+  $env:DSH_HOME = Join-Path $env:LOCALAPPDATA '.dsh'
   $script:failure = ''
   $fixtureSetup = @{ credential = $credential; missing = 'WCU_HYPERV_NODE_REQUIRED'; error = ''; closedSessions = 0 }
   & $RelayPath -Mode Configure -Backend WinRM -Target 'vm.example.test:55985'
   if ($LASTEXITCODE -ne 0) { throw 'An expected guest setup step should allow saving the credential' }
-  $credentialRoot = Join-Path $env:LOCALAPPDATA 'dsh-computer-use-win\hyperv'
+  $credentialRoot = Join-Path $env:DSH_HOME 'dsh-computer-use-win\hyperv'
   $stored = Get-ChildItem -LiteralPath $credentialRoot -File -Filter '*.credential.xml'
   if (@($stored).Count -ne 1) { throw 'Expected one saved credential for the configured endpoint' }
   $savedBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($stored.FullName))
@@ -238,5 +240,6 @@ try {
   }
 } finally {
   $env:LOCALAPPDATA = $originalLocalData
+  $env:DSH_HOME = $originalDshHome
 }
 Write-Output 'PASS WinRM endpoint, error routing and owned worker shutdown'

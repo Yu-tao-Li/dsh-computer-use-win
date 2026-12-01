@@ -44,6 +44,14 @@ for (const bad of ['', '-x', 'a b', 'host:0', 'host:70000', 'a\nb', '[:::]', '[1
   assert.throws(() => parseRemoteHost(bad), /WCU_REMOTE_HOST_REQUIRED/, `Expected reject for ${JSON.stringify(bad)}`);
 }
 
+const virtualbox = vmBackend('virtualbox');
+assert.equal(virtualbox.capabilities.isolatedDesktop, true);
+if (process.platform === 'win32') {
+  for (const id of ['', 'Windows 11', '--help', 'a'.repeat(36)]) {
+    assert.throws(() => virtualbox.start('Relay', id), /WCU_VBOX_VM_REQUIRED/);
+  }
+}
+
 const trustedHeaders = {
   host: '127.0.0.1:43120',
   origin: 'http://127.0.0.1:43120',
@@ -192,5 +200,21 @@ if (process.platform === 'win32') {
   assert.equal(parsed.ok, true, 'The packaged entry point runs under a restricted user policy');
   assert.equal(parsed.backend, 'winrm');
 }
+
+currentSettings = { vmBackend: 'virtualbox', virtualboxVm: '', hypervVm: 'wrong', remoteHost: 'wrong' };
+res = makeResponse();
+await handler({ method: 'POST', headers: trustedHeaders }, res);
+assert.equal(res.status, 400);
+assert.match(res.body, /WCU_VBOX_VM_REQUIRED/);
+const id = 'a08107d8-eab8-4c14-901a-925d9f95eeb2';
+currentSettings.virtualboxVm = id;
+res = makeResponse();
+await handler({ method: 'POST', headers: trustedHeaders }, res);
+assert.deepEqual(setupCalls.at(-1), [id, 'virtualbox']);
+assert.deepEqual(reconnects.at(-1), [id, 'virtualbox']);
+const reconnectCount = reconnects.length;
+onSetup = () => { currentSettings.virtualboxVm = '6a50eb46-ffc4-4fa6-a6f4-f13b29310947'; };
+await handler({ method: 'POST', headers: trustedHeaders }, makeResponse());
+assert.equal(reconnects.length, reconnectCount);
 
 console.log(JSON.stringify({ passed: true, interface: true, parseRemoteHost: true, routeProbe: true, routeSetup: true, platformProbe: process.platform === 'win32' }));
