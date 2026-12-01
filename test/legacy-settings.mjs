@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';import {createRequire} from 'node:module';import {cp,mkdir,mkdtemp,symlink,readFile} from 'node:fs/promises';import path from 'node:path';import os from 'node:os';import {pathToFileURL} from 'node:url';
 const modules=process.argv[2];if(!modules)throw Error('Pass host node_modules');const require=createRequire(path.resolve(modules,'../package.json'));
 const root=await mkdtemp(path.join(os.tmpdir(),'wcu-legacy-settings-')),peers=path.join(root,'node_modules/@deepseek-ai');await mkdir(peers,{recursive:true});
-for(const entry of ['mcp','scripts','package.json'])await cp(new URL('../'+entry,import.meta.url),path.join(root,entry),{recursive:true});
+for(const entry of ['mcp','scripts','extension','extension-host','package.json'])await cp(new URL('../'+entry,import.meta.url),path.join(root,entry),{recursive:true});
 for(const name of ['schemastery','cosmokit','dsh-mcp-client'])await symlink(path.dirname(require.resolve('@deepseek-ai/'+name+'/package.json')),path.join(peers,name),'junction');
 const adapter=await import(pathToFileURL(path.join(root,'mcp/dsh-plugin.mjs')));
 const disposers=[],configs=[];let saved={indicatorEnabled:false,cursorIndicatorEnabled:false,browserFirst:false,toolPreset:'lite'},watcher;let failNext=0;

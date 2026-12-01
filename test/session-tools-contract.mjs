@@ -14,9 +14,10 @@ import {
 } from '../mcp/session-tools.mjs';
 import { checkSessionToolAccess } from '../mcp/policy.mjs';
 import { DESKTOP_ONLY_TOOLS, pruneToolSchemaForComponents } from '../mcp/catalog.mjs';
-import { buildServerInstructions, normalizeSettings, enabledToolsForSettings } from '../mcp/settings.mjs';
+import { buildServerInstructions, normalizeSettings, enabledToolsForSettings, DEFAULT_SETTINGS } from '../mcp/settings.mjs';
 
 const PFX = 'mcp__wincu__windows_computer_use_';
+const DEFAULTS_CHAT = { chatDefault: DEFAULT_SETTINGS.chatDefault, chatDefaultSince: DEFAULT_SETTINGS.chatDefaultSince };
 
 // 1. parseWincuCommandArgs
 assert.equal(parseWincuCommandArgs(''), null);
@@ -145,12 +146,39 @@ const chatOff = normalizeSettings({ computerUseEnabled: true, browserEnabled: tr
 const chatOn = normalizeSettings({ computerUseEnabled: true, browserEnabled: true, showChatControls: true });
 assert.deepEqual(effectiveSessionView({ computerUse: false, browser: false }, chatOff), {
   computerUse: true, browser: true, globalComputerUse: true, globalBrowser: true,
-  overrideComputerUse: false, overrideBrowser: false, paused: true,
+  overrideComputerUse: false, overrideBrowser: false, defaultComputerUse: true, defaultBrowser: true, paused: true,
 });
 assert.deepEqual(effectiveSessionView({ computerUse: false, browser: null }, chatOn), {
   computerUse: false, browser: true, globalComputerUse: true, globalBrowser: true,
-  overrideComputerUse: false, overrideBrowser: null, paused: false,
+  overrideComputerUse: false, overrideBrowser: null, defaultComputerUse: true, defaultBrowser: true, paused: false,
 });
+// #116: new chats can start off. A chat's own choice still wins, the
+// adapter's per-chat fallback (older chat, subagent) wins over the setting,
+// and with the chat switch hidden every chat follows the settings.
+const startsOff = normalizeSettings({ computerUseEnabled: true, browserEnabled: true, showChatControls: true, chatDefault: 'off' });
+assert.deepEqual(DEFAULTS_CHAT, { chatDefault: 'on', chatDefaultSince: 0 });
+assert.deepEqual(effectiveSessionView(null, startsOff), {
+  computerUse: false, browser: false, globalComputerUse: true, globalBrowser: true,
+  overrideComputerUse: null, overrideBrowser: null, defaultComputerUse: false, defaultBrowser: false, paused: false,
+});
+assert.deepEqual([effectiveSessionView({ computerUse: true, browser: null }, startsOff).computerUse, effectiveSessionView({ computerUse: true, browser: null }, startsOff).browser], [true, false], 'Own choice first, then the default');
+assert.deepEqual([effectiveSessionView(null, startsOff, { computerUse: true, browser: false }).computerUse, effectiveSessionView(null, startsOff, { computerUse: true, browser: false }).browser], [true, false], 'A per-chat fallback replaces the setting');
+assert.equal(effectiveSessionView(null, { ...startsOff, showChatControls: false }).computerUse, true, 'Switch hidden: the default does not apply');
+assert.equal(effectiveSessionView(null, { ...startsOff, computerUseEnabled: false }, { computerUse: true, browser: true }).computerUse, false, 'A fallback never lifts a setting');
+assert.deepEqual(parseWincuCommandArgs('toggle', { computerUse: null, browser: null }, startsOff), { computerUse: true, browser: true }, 'toggle in a chat that started off turns it on');
+assert.deepEqual(parseWincuCommandArgs('toggle', { computerUse: null, browser: null, defaultComputerUse: true, defaultBrowser: true }, startsOff), { computerUse: false, browser: false }, 'toggle uses the per-chat fallback');
+assert.deepEqual(parseWincuCommandArgs('browser toggle', { computerUse: null, browser: null }, startsOff), { computerUse: null, browser: true });
+assert.deepEqual(foldWincuSessionEvents([{ type: 'command/run', data: { name: 'wincu', args: 'toggle' } }], startsOff, { fallback: { computerUse: true, browser: true } }), { computerUse: false, browser: false });
+const unitStartsOff = createSessionToolsProjectionUnit(() => startsOff);
+const earlyToggle = { type: 'command/run', time: 100, data: { name: 'wincu', args: ' browser toggle' } };
+for (const since of [0, 200]) {
+  const changedDefault = { ...startsOff, chatDefaultSince: since };
+  const unit = createSessionToolsProjectionUnit(() => changedDefault);
+  const expected = { computerUse: null, browser: false };
+  assert.deepEqual(unit.apply(unit.init(), earlyToggle), expected, 'old commands keep their original on default');
+  assert.deepEqual(foldWincuSessionEvents([earlyToggle], changedDefault), expected);
+}
+assert.deepEqual([unitStartsOff.view(unitStartsOff.init()).computerUse, unitStartsOff.view(unitStartsOff.init()).overrideComputerUse], [false, null], 'The projection view shows the settings default and the missing choice');
 assert.equal(effectiveSessionView({ computerUse: false, browser: false }, { computerUseEnabled: true, browserEnabled: true }).computerUse, false, 'No field: choices stay active');
 assert.equal(effectiveSessionView({ computerUse: true, browser: true }, normalizeSettings({ computerUseEnabled: false, browserEnabled: true, showChatControls: false })).computerUse, false, 'Paused choices never lift a setting');
 let unitGlobal = chatOff;

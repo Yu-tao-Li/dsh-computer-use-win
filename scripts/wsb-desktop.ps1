@@ -515,7 +515,8 @@ try {
       $guestFile = Join-Path $relayDir $guestFiles[$key]
       if (-not [IO.File]::Exists($guestFile)) { continue }
       try { $body = [IO.File]::ReadAllText($guestFile, $utf8) } catch [IO.IOException] { continue }
-      if (-not $body -or $knownOutputs[$key] -ceq $body) { continue }
+      # Written again when a temp-file cleanup deleted the host copy (#115).
+      if (-not $body -or ($knownOutputs[$key] -ceq $body -and [IO.File]::Exists($hostFile))) { continue }
       $temp = $hostFile + '.wsb-tmp'
       try {
         [IO.File]::WriteAllText($temp, $body, $utf8)

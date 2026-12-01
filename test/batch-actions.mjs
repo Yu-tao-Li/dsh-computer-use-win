@@ -1,10 +1,12 @@
 // Public MCP batch contract against a deterministic desktop worker. No input.
+import { copyExtensionFixture } from './copy-extension-fixture.mjs';
 import assert from 'node:assert/strict';
 import { cp, mkdir, mkdtemp, writeFile, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { McpTestClient } from './mcp-test-client.mjs';
 const root = await mkdtemp(path.join(os.tmpdir(), 'wcu-batch-contract-'));
+await copyExtensionFixture(root);
 await cp(new URL('../mcp', import.meta.url), path.join(root, 'mcp'), { recursive: true, filter: source => !/^FILE_(LOG|INDEX|HISTORY)\./.test(path.basename(String(source))) && !String(source).endsWith('.file-log.lock') });
 await mkdir(path.join(root, 'scripts'));
 await writeFile(path.join(root, 'scripts/windows-uia.ps1'), `param([switch]$Persistent)

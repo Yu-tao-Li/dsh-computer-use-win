@@ -1,5 +1,6 @@
 // #54: a backend that cannot start must say why, and the shipped backend must
 // start from a helper cache that .NET Framework treats as remote. No input.
+import { copyExtensionFixture } from './copy-extension-fixture.mjs';
 import assert from 'node:assert/strict';
 import {cp, mkdtemp, mkdir, copyFile, readFile, writeFile, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -17,6 +18,7 @@ const text = result => (result.content || []).map(part => part.text || '').join(
 async function server(name, { script, temp } = {}) {
   const dir = path.join(root, name);
   await mkdir(path.join(dir, 'mcp'), { recursive: true }); await mkdir(path.join(dir, 'scripts'));
+  await copyExtensionFixture(dir);
   await cp(path.join(source,'mcp'),path.join(dir,'mcp'),{recursive:true});
   await copyFile(path.join(source, 'package.json'), path.join(dir, 'package.json'));
   if (script) await writeFile(path.join(dir, 'scripts/windows-uia.ps1'), script);

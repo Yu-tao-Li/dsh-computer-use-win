@@ -24,7 +24,7 @@ export async function makeProfile() {
   const installed = path.join(profile, 'node_modules', 'dsh-computer-use-win');
   await mkdir(installed, { recursive: true });
   await writeFile(path.join(profile, 'package.json'), '{"name":"startup-fixture","private":true}\n');
-  for (const entry of ['package.json', 'cordis.patch.yml', 'mcp', 'scripts', 'docs']) {
+  for (const entry of ['package.json', 'cordis.patch.yml', 'mcp', 'scripts', 'docs', 'extension', 'extension-host']) {
     await cp(path.join(checkout, entry), path.join(installed, entry), { recursive: true });
   }
   const peers = path.join(profile, 'node_modules', '@deepseek-ai');

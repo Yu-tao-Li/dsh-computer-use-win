@@ -1,5 +1,6 @@
 // Issue #104 Part 1 component decoupling: catalog partition, settings/bridge contracts,
 // takeover helper isolation, scoped schemas/instructions, fail-closed execution, and 0-spawn checks.
+import { copyExtensionFixture } from './copy-extension-fixture.mjs';
 import assert from 'node:assert/strict';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -105,6 +106,7 @@ assert.equal(cfgBrOff.env.WCU_BROWSER_ENABLED, '0');
 // 3. TakeoverControl isolation + Server MCP stdio isolation across all 4 modes
 const root = await mkdtemp(path.join(os.tmpdir(), 'wcu-decouple-'));
 try {
+  await copyExtensionFixture(root);
   await cp(new URL('../mcp', import.meta.url), path.join(root, 'mcp'), {
     recursive: true,
     filter: source => !/^FILE_(LOG|INDEX|HISTORY)\./.test(path.basename(String(source))) && !String(source).endsWith('.file-log.lock'),

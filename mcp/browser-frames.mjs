@@ -195,6 +195,12 @@ export class BrowserFrames {
   }
   async textContains(tab,query){
     for(const frame of await this.refresh(tab)){
+      if(tab.browser.source==='extension'){
+        const contextId=await this.world(tab,frame);
+        const result=await this.raw(tab,frame.sessionId,'DSH.containsText',{contextId,query});
+        if(result.result?.value)return {result:{value:true}};
+        continue;
+      }
       const expression=`(()=>{const safe=${readSafeValue.toString()};const values=[document.body?.innerText||''];for(const element of document.querySelectorAll('input,textarea,select')){if(element.getClientRects().length&&getComputedStyle(element).visibility!=='hidden')values.push(safe(element));}return values.join(' ').replace(/\\s+/g,'').toLowerCase().includes(${JSON.stringify(query)})})()`;
       if((await this.evaluate(tab,frame,expression)).result?.value)return {result:{value:true}};
     }

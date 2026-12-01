@@ -1,4 +1,5 @@
 // Public MCP discovery, schema parity and load/reset behavior; no desktop input.
+import { copyExtensionFixture } from './copy-extension-fixture.mjs';
 import assert from 'node:assert/strict';
 import {cp,mkdir,mkdtemp,writeFile,readFile,access} from 'node:fs/promises';
 import os from 'node:os';
@@ -7,6 +8,7 @@ import vm from 'node:vm';
 import {McpTestClient} from './mcp-test-client.mjs';
 import {TOOL_NAMES,LITE_TOOL_NAMES,normalizeEnabledTools,normalizeSettings,enabledToolsForSettings} from '../mcp/settings.mjs';
 const root=await mkdtemp(path.join(os.tmpdir(),'wcu-tool-context-'));
+await copyExtensionFixture(root);
 await cp(new URL('../mcp',import.meta.url),path.join(root,'mcp'),{recursive:true,filter:source=>!/^FILE_(LOG|INDEX|HISTORY)\./.test(path.basename(String(source)))&&!String(source).endsWith('.file-log.lock')});
 await mkdir(path.join(root,'scripts'));
 const marker=path.join(root,'started.txt').replaceAll("'","''");

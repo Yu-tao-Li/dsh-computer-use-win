@@ -10,6 +10,8 @@ import {
   installCallLog, makeRedactor, pluginLogLines, readInstallSpec, revealAndOpen, trustedRequest,
 } from '../mcp/diagnostics.mjs';
 
+assert.doesNotMatch(JSON.stringify(describeArgs({testCase:{values:{city:'private test input'}}})),/private test input/);
+
 // Absolute paths, credential headers and direct identifiers are redacted.
 const redact = makeRedactor({ user: 'Alice', host: 'DESK-42', secrets: ['approval-secret-123456'] });
 assert.equal(redact('"C:\\Users\\Alice\\AppData\\x.log" "c:/users/alice/y" "C:\\Users\\ALICE~1\\Temp\\z"'), '"<path>" "<path>" "<path>"');

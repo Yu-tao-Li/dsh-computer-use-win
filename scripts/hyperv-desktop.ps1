@@ -558,7 +558,8 @@ try {
     foreach ($key in $guestFiles.Keys) {
       $file = [Environment]::GetEnvironmentVariable($key)
       $body = $frame.state[$guestFiles[$key]]
-      if (-not $file -or -not $body -or $knownOutputs[$key] -ceq $body) { continue }
+      # Written again when a temp-file cleanup deleted the host copy (#115).
+      if (-not $file -or -not $body -or ($knownOutputs[$key] -ceq $body -and [IO.File]::Exists($file))) { continue }
       $temp = $file + '.hyperv-tmp'
       try {
         [IO.File]::WriteAllText($temp,$body,$utf8)

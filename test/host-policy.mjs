@@ -8,7 +8,7 @@ const require=createRequire(path.resolve(modules,'../package.json'));
 const load=name=>import(pathToFileURL(require.resolve(name)));
 const [{Context},{ToolRuntime}]=await Promise.all([load('@deepseek-ai/cordis'),load('@deepseek-ai/dsh-tools')]);
 const root=await mkdtemp(path.join(os.tmpdir(),'wcu-host-policy-')),pluginRoot=path.join(root,'plugin');
-for(const entry of ['mcp','scripts','package.json'])await cp(new URL('../'+entry,import.meta.url),path.join(pluginRoot,entry),{recursive:true});
+for(const entry of ['mcp','scripts','extension','extension-host','package.json'])await cp(new URL('../'+entry,import.meta.url),path.join(pluginRoot,entry),{recursive:true});
 const peers=path.join(pluginRoot,'node_modules/@deepseek-ai');await mkdir(peers,{recursive:true});
 for(const name of ['schemastery','cosmokit','dsh-mcp-client'])await symlink(path.dirname(require.resolve('@deepseek-ai/'+name+'/package.json')),path.join(peers,name),'junction');
 const adapterFile=path.join(pluginRoot,'mcp/dsh-plugin.mjs');

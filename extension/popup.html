@@ -1,0 +1,51 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title data-text="name"></title>
+<style>
+  :root { --fg: #1f1f1f; --muted: #5f6368; --line: #e3e3e3; --bg: #fff; --ok: #188038; --wait: #9aa0a6; --warn: #b06000; --work: #1a73e8; --track: #c4c7c5; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #e3e3e3; --muted: #9aa0a6; --line: #3c4043; --bg: #202124; --ok: #81c995; --warn: #fdd663; --work: #8ab4f8; --track: #5f6368; } }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); }
+  body { width: 300px; padding: 12px 14px; box-sizing: border-box; font: 13px/1.45 system-ui, "Microsoft YaHei UI", sans-serif; }
+  header { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; }
+  header img { width: 20px; height: 20px; }
+  #extension-name { overflow-wrap: anywhere; }
+  #extension-name span { display: block; }
+  header small { white-space: nowrap; font-weight: 400; color: var(--muted); font-size: 11.5px; }
+  .status { display: flex; align-items: center; gap: 8px; margin: 10px 0 2px; min-height: 26px; }
+  #state { flex: 1; display: flex; align-items: center; gap: 7px; font-weight: 500; }
+  #state::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--dot, var(--wait)); flex: none; }
+  #hint { margin: 0 0 0 15px; color: var(--muted); font-size: 12px; }
+  #hint:empty { display: none; }
+  .row { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+  .row label { flex: 1; cursor: pointer; }
+  input[type=checkbox] { appearance: none; width: 32px; height: 18px; border-radius: 9px; background: var(--track); position: relative; cursor: pointer; margin: 0; flex: none; transition: background .15s; }
+  input[type=checkbox]::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: left .15s; }
+  input[type=checkbox]:checked { background: var(--work); }
+  input[type=checkbox]:checked::after { left: 16px; }
+  button { flex: none; padding: 2px 12px; border: 1px solid var(--line); border-radius: 13px; background: transparent; color: var(--fg); font: inherit; cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  #tab-access { margin: 8px 0 0 15px; }
+  #tab-access button { color: var(--work); }
+  #tab-access p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+  #tab-origin { display: block; margin-bottom: 4px; overflow-wrap: anywhere; }
+  button[hidden] { display: none; }
+  footer { margin-top: 12px; color: var(--muted); font-size: 12px; }
+  footer a { display: block; width: fit-content; color: var(--work); }
+</style>
+</head>
+<body>
+<header><img src="icons/icon-32.png" alt=""><span id="extension-name" data-text="name"></span><small id="version"></small></header>
+<div class="status"><div id="state" role="status"></div><button id="stop" type="button" data-text="popup_stop" hidden></button></div>
+<p id="hint"></p>
+<div id="tab-access" hidden>
+  <bdi id="tab-origin" dir="ltr"></bdi>
+  <button id="allow-tab" type="button" aria-describedby="tab-origin" data-text="popup_allow_tab"></button>
+  <p id="tab-error" role="status" hidden></p>
+</div>
+<div class="row"><label for="allow" data-text="popup_allow"></label><input id="allow" type="checkbox" role="switch"></div>
+<footer><span data-text="popup_companion"></span><a href="https://github.com/Yu-tao-Li/dsh-computer-use-win" target="_blank" rel="noopener noreferrer" data-text="popup_companion_link"></a></footer>
+<script src="popup.js"></script>
+</body>
+</html>

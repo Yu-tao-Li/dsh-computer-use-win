@@ -240,6 +240,9 @@ public static class MockWindowsSandbox {
   [void][IO.Directory]::CreateDirectory((Join-Path $fakeCheckout 'scripts'))
   Copy-Item -LiteralPath (Join-Path $repoRoot 'package.json') -Destination (Join-Path $fakeCheckout 'package.json')
   Copy-Item -LiteralPath (Join-Path $repoRoot 'mcp') -Destination $fakeCheckout -Recurse
+  foreach ($directory in @('extension', 'extension-host')) {
+    Copy-Item -LiteralPath (Join-Path $repoRoot $directory) -Destination $fakeCheckout -Recurse
+  }
   Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts\wsb-desktop.ps1') -Destination (Join-Path $fakeCheckout 'scripts\wsb-desktop.ps1')
   $tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
   $fakeUia = @"

@@ -479,6 +479,8 @@ function reserveNonce(file, nonce, expires, now) {
     // Do not reclaim a stale lock: two recovering workers could otherwise
     // unlink each other's newly acquired lock. Reloading the host adapter
     // creates a fresh control directory and secret after an interrupted write.
+    // A missing folder fails closed too. After a temp-file cleanup deleted it
+    // while DSH runs (#115), the adapter writes the folder again within 2 s.
     handle = openSync(lock, 'wx');
     writeFileSync(handle, JSON.stringify({marker: 'wcu-approval', pid: process.pid}));
     let entries = [];
@@ -562,7 +564,8 @@ export function checkSessionToolAccess(name, args = {}, sessionState) {
         if (NATIVE_TARGET_KEYS.some(key => stepArgs[key] !== undefined)) return true;
         return !isBrowserCall({ ...(input.browserTab ? { browserTab: input.browserTab } : {}), ...stepArgs });
       });
-      if (hasDesktopTarget || hasDesktopStep) {
+      const libraryOnly=browser && ['list','show'].includes(input.testCase?.operation) && !input.steps && !hasDesktopTarget;
+      if (!libraryOnly && (hasDesktopTarget || hasDesktopStep)) {
         return 'WCU_DISABLED_IN_SESSION: Desktop Computer Use is disabled for this conversation.';
       }
     }

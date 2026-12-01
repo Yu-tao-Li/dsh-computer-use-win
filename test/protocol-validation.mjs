@@ -1,3 +1,4 @@
+import { copyExtensionFixture } from './copy-extension-fixture.mjs';
 import assert from 'node:assert/strict';import {cp,mkdir,mkdtemp,symlink,writeFile} from 'node:fs/promises';import os from 'node:os';import path from 'node:path';import {spawn} from 'node:child_process';
 import {McpTestClient} from './mcp-test-client.mjs';
 const root=await mkdtemp(path.join(os.tmpdir(),'wcu-protocol-')),link=path.join(root,'linked-package');
@@ -28,6 +29,7 @@ try{
  }
 }finally{client.close();}
 const broken=path.join(root,'broken');await cp(new URL('../mcp',import.meta.url),path.join(broken,'mcp'),{recursive:true});await mkdir(path.join(broken,'scripts'));
+await copyExtensionFixture(broken);
 await writeFile(path.join(broken,'scripts/windows-uia.ps1'),`param([switch]$Persistent)\n[Console]::WriteLine((@{type='ready';protocol=1;pid=$PID}|ConvertTo-Json -Compress));while($null -ne [Console]::ReadLine()){[Console]::WriteLine('not a JSON response')}`);
 const bad=new McpTestClient(process.execPath,[path.join(broken,'mcp/server.mjs')],{env});
 try{await bad.init();const start=Date.now(),result=await bad.call('windows_computer_use_wait',{milliseconds:1});assert.match(text(result),/WCU_BACKEND_PROTOCOL_ERROR/);assert(Date.now()-start<5000,'Bad response must fail promptly');}finally{bad.close();}

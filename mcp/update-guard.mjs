@@ -38,7 +38,10 @@ export async function probeReplaceable(root = PLUGIN_ROOT, { rename = fs.renameS
   }
 }
 
-export function createUpdateReadyHandler({ probe = probeReplaceable, logger } = {}) {
+// busy: an update of this plugin is already running (mcp/npm-update.mjs). Its
+// pnpm may be replacing the folder at this moment, so the folder is not moved;
+// the page then waits for that update instead of starting its own.
+export function createUpdateReadyHandler({ probe = probeReplaceable, logger, busy = () => false } = {}) {
   return async (request, response) => {
     const send = (status, data) => {
       response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -46,6 +49,7 @@ export function createUpdateReadyHandler({ probe = probeReplaceable, logger } = 
     };
     if (!trustedRequest(request)) return send(403, { ok: false });
     if (request.method !== 'POST') return send(405, { ok: false });
+    if (busy()) return send(200, { ok: true, ready: false, checked: false, code: 'OPERATION_BUSY' });
     try {
       const result = await probe(PLUGIN_ROOT, { logger });
       if (!result.ready) logger?.warn?.('dsh-computer-use-win: an update was not started: something holds the plugin folder open (%s)', result.code);

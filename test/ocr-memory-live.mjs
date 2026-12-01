@@ -5,10 +5,6 @@ import { mkdtemp,writeFile,readdir,access } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { McpTestClient } from './mcp-test-client.mjs';
-if(process.env.WINDOWS_CU_POWERSHELL&&path.basename(process.env.WINDOWS_CU_POWERSHELL).toLowerCase()!=='powershell.exe'){
-  console.log('SKIP real WinRT OCR requires Windows PowerShell 5.1; exercised in its dedicated lane');
-  process.exit(0);
-}
 const root=await mkdtemp(path.join(os.tmpdir(),'wcu-ocr-memory-'));
 const script=path.join(root,'fixture.ps1');
 await writeFile(script,`$ErrorActionPreference='Stop'

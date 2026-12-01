@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { McpTestClient } from './mcp-test-client.mjs';
-import { BidiConnection, BidiBrowserLane, GECKO_APP_ID, geckoApplication, geckoProfileName, discoverGecko, oemText, remoteValue, localValue, keyActions, bidiUrl, launchGecko } from '../mcp/browser-bidi.mjs';
+import { BidiConnection, BidiBrowserLane, GECKO_APP_ID, geckoApplication, geckoPolicyBlock, geckoProfileBusy, geckoProfileName, discoverGecko, oemText, remoteValue, localValue, keyActions, bidiUrl, launchGecko } from '../mcp/browser-bidi.mjs';
 import { domElement, domOutline } from '../mcp/browser-bidi-dom.mjs';
 import { BrowserLane, appForProgId, isBrowserCall, isQuietCall } from '../mcp/browser.mjs';
 import { normalizeSettings } from '../mcp/settings.mjs';
@@ -169,6 +169,87 @@ await test('profile initialization failure releases only the newly acquired owne
     assert.equal(existsSync(path.join(profile, 'dsh-bidi-owner')), false); assert.equal(existsSync(profile), true);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+// #109 follow-up: a second Firefox on a profile another one still has open
+// waits without an error. The kept profile is checked first, and the launch
+// stops at once with the reason instead of a 20 s timeout.
+await test('a kept profile another Firefox still has open stops at once with the reason', async () => {
+  const root = mkdtempSync(path.join(process.env.WCU_TEST_OUTPUT || os.tmpdir(), 'wcu-bidi-busy-'));
+  try {
+    const executable = path.join(root, 'fixture.exe'), profile = path.join(root, geckoProfileName(executable));
+    let spawned = 0;
+    const spawnImpl = () => {
+      spawned++; const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.pid = 99996;
+      child.kill = () => child.emit('exit', null, 'SIGTERM');
+      queueMicrotask(() => child.stderr.emit('data', 'WebDriver BiDi listening on ws://127.0.0.1:1234\n')); return child;
+    };
+    const started = Date.now();
+    await assert.rejects(launchGecko({ executable, root, keep: true, spawnImpl, profileBusy: async () => true }),
+      error => /^BROWSER_PROFILE_IN_USE: the kept sign-in profile .* is open in another Firefox process.*end the fixture\.exe processes/s.test(error.message) && error.reason === 'profileInUse');
+    assert.ok(Date.now() - started < 1500, 'It does not wait for the startup timeout');
+    assert.equal(spawned, 0, 'No second browser is started on a busy profile');
+    assert.equal(existsSync(path.join(profile, 'dsh-bidi-owner')), false, 'The owner lock is given back');
+    const owned = await launchGecko({ executable, root, keep: true, spawnImpl, profileBusy: async () => false });
+    assert.equal(spawned, 1); await owned.stop();
+    let asked = 0;
+    const temp = await launchGecko({ executable, root, spawnImpl, profileBusy: async () => { asked++; return true; } });
+    assert.equal(asked, 0, 'A throwaway profile is new, so it is not checked'); await temp.stop();
+    // parent.lock answers EBUSY while a browser has it open; one that is
+    // closing lets go within the wait.
+    const refuse = code => () => { throw Object.assign(new Error(code), { code }); };
+    assert.equal(await geckoProfileBusy(profile), false, 'No parent.lock: not busy');
+    assert.equal(await geckoProfileBusy(profile, { waitMs: 250, open: refuse('EBUSY') }), true);
+    let tries = 0;
+    assert.equal(await geckoProfileBusy(profile, { open: () => { if (++tries < 3) refuse('EBUSY')(); return 7; }, close: () => {} }), false, 'A lock let go within the wait is not busy');
+    assert.equal(tries, 3);
+    assert.equal(await geckoProfileBusy(profile, { waitMs: 250, open: refuse('EPERM') }), false, 'Only EBUSY means another process has it open');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+// #109: why a Firefox-family program did not start, said at once and in
+// words the user can act on.
+await test('a developer-tools policy stops the launch before it waits; failures name their cause', async () => {
+  const root = mkdtempSync(path.join(process.env.WCU_TEST_OUTPUT || os.tmpdir(), 'wcu-bidi-start-'));
+  try {
+    const app = path.join(root, 'App'), exe = path.join(app, 'Iceweasel.exe');
+    mkdirSync(path.join(app, 'distribution'), { recursive: true }); writeFileSync(exe, 'fixture');
+    writeFileSync(path.join(app, 'application.ini'), `[App]\nName=Firefox\nVersion=161.0\nID=${GECKO_APP_ID}\n`);
+    const noRegistry = async () => '';
+    assert.equal(await geckoPolicyBlock(exe, { query: noRegistry }), null, 'No policy, no block');
+    assert.equal(await geckoPolicyBlock(path.join(root, 'missing.exe'), { query: async () => { throw new Error('a non-Gecko program reads no policy'); } }), null);
+    const policies = path.join(app, 'distribution', 'policies.json');
+    writeFileSync(policies, '﻿{"policies":{"DisableDeveloperTools":false}}');
+    assert.equal(await geckoPolicyBlock(exe, { query: noRegistry }), null, 'The policy set to false allows BiDi');
+    writeFileSync(policies, '{"policies":{"DisableDeveloperTools":true}}');
+    assert.deepEqual(await geckoPolicyBlock(exe, { query: noRegistry }), { source: policies });
+    rmSync(policies);
+    const asked = [];
+    const registry = async args => { asked.push(args[1]); return args[1].startsWith('HKCU') ? '\r\nHKEY_CURRENT_USER\\SOFTWARE\\Policies\\Mozilla\\Firefox\r\n    DisableDeveloperTools    REG_DWORD    0x1\r\n' : ''; };
+    assert.deepEqual(await geckoPolicyBlock(exe, { query: registry }), { source: 'HKCU\\SOFTWARE\\Policies\\Mozilla\\Firefox' });
+    assert.deepEqual(asked, ['HKLM\\SOFTWARE\\Policies\\Mozilla\\Firefox', 'HKCU\\SOFTWARE\\Policies\\Mozilla\\Firefox'], 'Machine policies first; Iceweasel keeps Name=Firefox');
+    assert.equal(await geckoPolicyBlock(exe, { query: async () => '    DisableDeveloperTools    REG_DWORD    0x0\r\n' }), null);
+    let spawned = 0;
+    // A program that never started has no pid and emits only 'error', as Node's does.
+    const child = (behave, { started = true } = {}) => () => {
+      spawned++; const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); if (started) c.pid = 99992;
+      c.kill = () => c.emit('exit', null, 'SIGTERM'); queueMicrotask(() => behave(c)); return c;
+    };
+    await assert.rejects(launchGecko({ executable: exe, root, policy: async () => ({ source: 'HKLM\\SOFTWARE\\Policies\\Mozilla\\Firefox' }), spawnImpl: child(() => {}) }),
+      /BROWSER_POLICY_BLOCKED: an enterprise policy \(DisableDeveloperTools, in HKLM\\SOFTWARE\\Policies\\Mozilla\\Firefox\) .*Firefox cannot start WebDriver BiDi.*about:policies/);
+    assert.equal(spawned, 0, 'A blocked browser is not started and not waited for');
+    const none = async () => null;
+    await assert.rejects(launchGecko({ executable: exe, root, policy: none, spawnImpl: child(c => c.emit('exit', 3221225781, null)) }),
+      /Firefox exited 3221225781 \(0xC0000135: a DLL it needs is missing\)\. Install the Microsoft Visual C\+\+ 2015-2022 x64 runtime/);
+    await assert.rejects(launchGecko({ executable: exe, root, policy: none, spawnImpl: child(c => c.emit('exit', 1, null)) }), /Firefox exited 1; $/);
+    const refused = Date.now();
+    await assert.rejects(launchGecko({ executable: exe, root, policy: none, spawnImpl: child(c => c.emit('error', Object.assign(new Error('spawn UNKNOWN'), { code: 'UNKNOWN', errno: -4094 })), { started: false }) }),
+      /Windows refused to start .*Iceweasel\.exe \(spawn UNKNOWN\)\. Smart App Control or an application control policy/);
+    assert.ok(Date.now() - refused < 1500, 'A program that never started is not waited for');
+    await assert.rejects(launchGecko({ executable: exe, root, policy: none, spawnImpl: child(c => c.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' })), { started: false }) }), /Iceweasel\.exe was not found/);
+    await assert.rejects(launchGecko({ executable: exe, root, policy: none, timeoutMs: 60, spawnImpl: child(c => c.stderr.emit('data', '*** You are running in headless mode.\r\n')) }),
+      /BROWSER_TIMEOUT: Firefox startup; .*Only the headless notice appeared: an enterprise policy \(DisableDeveloperTools\) may have turned off developer tools; about:policies/s);
+    await assert.rejects(launchGecko({ executable: exe, root, policy: none, timeoutMs: 60, spawnImpl: child(c => c.stderr.emit('data', '*** You are running in headless mode.\r\nJavaScript error: x\r\n')) }),
+      error => /BROWSER_TIMEOUT/.test(error.message) && !/about:policies/.test(error.message));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 await test('URLs and keys reject desktop shortcuts and ambiguous input', () => {
   assert.equal(bidiUrl('example.com/a'), 'https://example.com/a');
   assert.throws(() => bidiUrl('搜索词'), /search URL/); assert.throws(() => bidiUrl('javascript:alert(1)'), /INVALID_ARGUMENTS/);
@@ -265,6 +346,33 @@ await test('new-tab routing, address navigation, full/diff and field verificatio
   const tab = lane.tabs.get(r.meta.opened.id); const id = (await lane.outline(tab)).rows[0].id;
   const edit = await lane.run('set_value', { elementId: id, value: '中文' }); assert.equal(edit.meta.verifyValue, '中文'); assert.match(edit.text, /^\+ .*value="中文"/m);
   assert.equal((await lane.run('set_value', { elementId: `${tab.key}:address`, value: 'https://other.test' })).meta.pageChange, 'full');
+});
+// #109 follow-up: as in the Chromium lane, a navigation that is not
+// interactive within 15 s keeps loading in its tab and the call says so.
+await test('a navigation slower than 15 s keeps loading in its tab instead of failing', async () => {
+  const { connection, lane, tab } = fixture(); lane.navigateAnswerMs = 40;
+  const send = connection.send.bind(connection); let finishNav, failNav;
+  connection.send = (method, params, timeoutMs) => {
+    if (method !== 'browsingContext.navigate') return send(method, params);
+    connection.calls.push({ method, params, timeoutMs });
+    connection.emit('browsingContext.navigationStarted', { context: params.context, url: params.url });
+    return new Promise((resolve, reject) => { finishNav = () => resolve({ navigation: 'n', url: params.url }); failNav = reject; });
+  };
+  const slow = await lane.run('set_value', { elementId: `${tab.key}:address`, value: 'https://slow.test/issues' });
+  assert.equal(slow.meta.ok, true); assert.equal(slow.meta.stillLoading, true); assert.equal(slow.meta.navigatingTo, 'https://slow.test/issues');
+  assert.match(slow.meta.verificationNote, /has not answered within 15 s; the tab keeps loading it/);
+  assert.ok(connection.calls.at(-1).timeoutMs > 15000, 'The command stays pending past the 15 s answer');
+  const read = await lane.run('snapshot', { browserTab: tab.key });
+  assert.equal(read.meta.stillLoading, true, 'A read while it loads says so'); assert.equal(read.meta.navigatingTo, 'https://slow.test/issues');
+  finishNav(); await delay(0);
+  assert.equal(tab.navigatingTo, null, 'The late answer clears the mark');
+  assert.equal((await lane.run('snapshot', { browserTab: tab.key })).meta.stillLoading, undefined);
+  const opened = await lane.run('set_value', { elementId: 'new-tab', value: 'https://slow.test/new' });
+  assert.equal(opened.meta.stillLoading, true, 'A slow new tab is opened and reported the same way'); assert.equal(opened.meta.opened.id, opened.meta.tab.id);
+  failNav(new Error('BROWSER_TIMEOUT: browsingContext.navigate; outcome unknown')); await delay(0);
+  assert.equal(lane.tabs.get(opened.meta.opened.id).navigatingTo, null, 'A late failure only clears the mark');
+  connection.send = (method, params) => method === 'browsingContext.navigate' ? Promise.reject(new Error('BROWSER_BIDI_ERROR: unknown error: NS_ERROR_UNKNOWN_HOST')) : send(method, params);
+  await assert.rejects(lane.run('set_value', { elementId: `${tab.key}:address`, value: 'https://nohost.test/' }), /NS_ERROR_UNKNOWN_HOST/, 'A navigation that fails within the 15 s still fails');
 });
 await test('invalid mixed targets, mismatched tabs and address misuse send no commands', async () => {
   const { connection, lane, tab } = fixture();
@@ -370,7 +478,9 @@ await test('DOM outline heuristics label fields, omit hidden nodes, walk open sh
 await test('tab ids are short and the started Firefox is reported headless', async () => {
   const { tab } = fixture(); assert.match(tab.key, /^t[0-9a-f]{16}$/);
   const lane = new BidiBrowserLane({ env: {}, executable: { path: 'C:/fixture/firefox.exe', name: 'Firefox' } });
-  assert.equal((await lane.health()).visible, false, 'Show the browser window does not apply to the Firefox the plugin starts');
+  const health = await lane.health();
+  assert.equal(health.visible, false, 'Show the browser window does not apply to the Firefox the plugin starts');
+  assert.ok(health.limitations.some(text => text.includes('keyboard focus')));
 });
 await test('window annotation only associates owned Gecko PID and Mozilla class', async () => {
   const { lane } = fixture(); lane.owned = { child: { pid: 123 } };

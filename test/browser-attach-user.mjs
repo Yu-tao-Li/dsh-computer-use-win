@@ -21,10 +21,18 @@ const env = { ...process.env, LOCALAPPDATA: root, WCU_BROWSER_APP: 'chrome', WCU
 delete env.WCU_BROWSER_CDP_URL;
 const lane = new BrowserLane({ env });
 try {
+  for (const [exe, expected] of [['Google/Chrome/Application/chrome.exe','chrome'], ['Microsoft/Edge/Application/msedge.exe','edge'], ['Portable/chrome.exe',null], ['Firefox/firefox.exe',null]]) {
+    const custom = new BrowserLane({ env: { ...env, WCU_BROWSER_APP:'custom', ProgramFiles:root, WCU_BROWSER_EXE:path.join(root,exe) } });
+    try {
+      const offered = await custom.userCandidate();
+      assert.equal(offered?.name ?? null, expected && expected+' (user)', 'Only the selected installation can offer a personal browser');
+    } finally { custom.close(); }
+  }
   assert.equal(bridgeConfig({ browserAttachUser: true }).env.WCU_BROWSER_ATTACH_USER, '1');
   assert.equal(normalizeSettings({ browserAttachUser: true, browserApp: 'firefox' }).browserAttachUser, false);
   assert.notEqual(toolSelectionKey({}), toolSelectionKey({ browserAttachUser: true }));
   assert.match(browserRoutingInstructions({ browserAttachUser: true }), /Only operate tabs the user mentioned/);
+  assert.match(browserRoutingInstructions({ browserAttachUser: true }), /without connecting or asking again/);
   const listed = (await lane.annotateWindows({ windows: [] })).browserLane;
   assert.equal(handshakes, 0); assert.equal(listed.browsers.length, 1);
   assert.match(listed.browsers[0].name, /chrome/); assert.equal(listed.browsers[0].status, 'available');
@@ -79,6 +87,13 @@ try {
   assert.equal(connections, 0);
   await user.run('set_value', { elementId: first.connect, value: 'connect' }, {});
   assert.equal(connections, 1);
+  // A later conversation of the same server finds it connected and is told
+  // not to ask the user to allow it again.
+  const attached = (await user.annotateWindows({ windows: [] })).browserLane;
+  assert.equal(attached.browsers[0].status, 'connected');
+  assert.equal(attached.browsers[0].connect, undefined);
+  assert.equal(attached.attachUser.connected, true);
+  assert.doesNotMatch(attached.attachUser.instruction, /Ask the user to allow/);
   await user.run('set_value', { elementId: first.connect, value: 'connect' }, {});
   assert.equal(connections,1,'An established connection is reused without a handshake');
   await assert.rejects(user.run('set_value',{elementId:first.connect,value:'connect'},{cancelled:true}),/COMPUTER_USE_CANCELLED/);
@@ -94,9 +109,25 @@ try {
   await user.run('set_value', { elementId: first.id + ':new-tab', value: url }, {});
   listed = (await user.annotateWindows({ windows: [] })).browserLane.browsers[0];
   assert.ok(listed.tabs.some(tab => tab.url.includes('token=')), 'Tabs DSH opened can retain their full URL');
+  // The browser drops the connection (it quits, or debugging is stopped
+  // there): the listing says so and connecting again makes one new handshake.
+  for (const socket of proxySockets) socket.destroy();
+  let dropped;
+  for (const until = Date.now() + 5000; Date.now() < until; await new Promise(r => setTimeout(r, 50))) {
+    dropped = (await user.annotateWindows({ windows: [] })).browserLane;
+    if (dropped.browsers[0].connect) break;
+  }
+  assert.equal(dropped.browsers[0].status, 'disconnected');
+  assert.equal(dropped.browsers[0].connect, first.connect);
+  assert.equal(dropped.attachUser.connected, undefined);
+  assert.match(dropped.attachUser.instruction, /Ask the user to allow/);
+  assert.equal(connections, 1, 'Listing after a dropped connection makes no handshake');
+  await user.run('set_value', { elementId: first.connect, value: 'connect' }, {});
+  assert.equal(connections, 2);
+  assert.equal((await user.annotateWindows({ windows: [] })).browserLane.browsers[0].status, 'connected');
   await user.shutdown();
   assert.ok((await browser.cdp.send('Browser.getVersion')).product, 'Disconnecting must leave the user browser running');
-  console.log(JSON.stringify({ passed: true, listMakesNoHandshake: true, explicitSingleHandshake: true, timeoutNoRetry: true, cancellation: true, selectedBrowserOnly: true, endpointReload: true, realBrowserSuccess: true, userBrowserSurvives: true, queryRedaction: true, root }));
+  console.log(JSON.stringify({ passed: true, listMakesNoHandshake: true, explicitSingleHandshake: true, timeoutNoRetry: true, cancellation: true, selectedBrowserOnly: true, endpointReload: true, realBrowserSuccess: true, userBrowserSurvives: true, queryRedaction: true, connectedNeedsNoNewAllow: true, droppedShowsDisconnected: true, root }));
 } finally {
   user?.close(); await owner.shutdown(); for (const socket of proxySockets) socket.destroy();
   if (proxy) await new Promise(resolve => proxy.close(resolve)); if (site) await new Promise(resolve => site.close(resolve));

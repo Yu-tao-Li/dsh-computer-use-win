@@ -1,3 +1,4 @@
+import { copyExtensionFixture } from './copy-extension-fixture.mjs';
 import assert from 'node:assert/strict';
 import {cp,mkdtemp,mkdir,copyFile,readFile,writeFile,rm} from 'node:fs/promises';
 import path from 'node:path';
@@ -11,6 +12,7 @@ const clients=[];
 const env={...process.env,NODE_ENV:'test',WCU_TEST_NO_TAKEOVER:'1',WCU_INDICATOR:'0',WINDOWS_CU_POWERSHELL:process.env.WINDOWS_CU_POWERSHELL||'powershell.exe'};
 async function fixture(name,script,shortTimeout=false){
   const dir=path.join(root,name);await mkdir(path.join(dir,'mcp'),{recursive:true});await mkdir(path.join(dir,'scripts'));
+  await copyExtensionFixture(dir);
   await cp(path.join(source,'mcp'),path.join(dir,'mcp'),{recursive:true});
   let server=await readFile(path.join(source,'mcp/server.mjs'),'utf8');
   // Only the deliberately stalled action gets an accelerated watchdog. Cold

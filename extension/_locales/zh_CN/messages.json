@@ -1,0 +1,61 @@
+{
+  "name": {
+    "message": "dsh-computer-use-win 浏览器连接扩展"
+  },
+  "description": {
+    "message": "dsh-computer-use-win 浏览器连接扩展将 Chrome 或 Edge 标签页连接到 Windows 版 DSH Desktop。需要“电脑操控”插件 dsh-computer-use-win 0.6.6 及以上版本。"
+  },
+  "state_off": {
+    "message": "没有连上 DSH"
+  },
+  "state_waiting": {
+    "message": "等待 DSH"
+  },
+  "state_connected": {
+    "message": "已连上 DSH"
+  },
+  "state_working": {
+    "message": "DSH 正在操作"
+  },
+  "state_paused": {
+    "message": "已暂停"
+  },
+  "popup_working": {
+    "message": "DSH 正在操作 $COUNT$ 个标签页",
+    "placeholders": { "count": { "content": "$1" } }
+  },
+  "popup_stop": {
+    "message": "停止"
+  },
+  "popup_allow": {
+    "message": "允许 DSH 控制这个浏览器"
+  },
+  "popup_waiting_hint": {
+    "message": "打开 DSH Desktop，并确认“电脑操控”的设置中已开启“浏览器扩展”。"
+  },
+  "popup_off_missing": {
+    "message": "打开“电脑操控”设置，开启“浏览器扩展”。"
+  },
+  "popup_off_hint": {
+    "message": "打开 DSH Desktop，在“电脑操控”设置中开启“浏览器扩展”。"
+  },
+  "popup_paused_hint": {
+    "message": "打开下面的开关，DSH 才能使用这个浏览器。"
+  },
+  "popup_companion": {
+    "message": "Windows 版 DSH Desktop 需要“电脑操控”插件"
+  },
+  "popup_companion_link": {
+    "message": "dsh-computer-use-win 0.6.6 及以上版本"
+  },
+  "popup_allow_tab": {
+    "message": "允许操作此标签页"
+  },
+  "tab_approval_hint": {
+    "message": "在此标签页打开“$NAME$”，然后点“$ACTION$”。",
+    "placeholders": { "name": { "content": "$1" }, "action": { "content": "$2" } }
+  },
+  "popup_tab_error": {
+    "message": "请回到要授权的网页，重新打开扩展菜单。"
+  }
+}

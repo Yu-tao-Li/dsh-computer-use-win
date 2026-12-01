@@ -229,7 +229,7 @@ Windows 回归由专用输入夹具和测试事件验证停止、取消与收尾
 - Edge 做专用浏览器时，标签页在 `Target.createBrowserContext` 建的隔离上下文里，窗口工具栏不显示账户头像，蓝色窗口框和标签图标正常，窗口不抢前台。临时配置在磁盘上仍被 Edge 自动登录了微软账户，浏览器关闭后随配置一起删除。
 
 做法：
-- `browserApp` 决定专用浏览器用哪个程序；默认浏览器不是 Edge 或 Chrome 时，按 Chrome、Edge 的顺序找。
+- `browserApp` 决定专用浏览器用哪个程序；默认浏览器不是 Edge 或 Chrome 时，按 Chrome、Edge 的顺序找。选 `custom` 时用 `browserPath` 填的程序（经 `WCU_BROWSER_EXE` 传给服务端）：带 Firefox 应用 ID 的按 Firefox 系启动，其余按 Chromium 系启动；路径为空时按 `default`。设置页的“检查”走 `mcp/browser-check.mjs`。
 - `browserSignIn` 打开后，`new-tab` 才去连用户正在用的那个浏览器（只看稳定版的用户数据目录），在它的默认上下文里后台开标签页。只有这些标签页加 DSH 图标和小箭头，用户原来的标签页不注入任何脚本。连接最多等 30 秒，等不到或被拒绝时，标签页改在专用浏览器里打开，结果带 `signedIn: false` 和 `signInNote`，说明原因和开启方法；之后一分钟内不再重试，直接退回。
 - 连上后不主动断开，免得每个任务都要用户再允许一次；代价是连接期间浏览器一直显示受自动测试软件控制的提示。
 - 关闭时插件完全不连用户的浏览器，即使它开着远程调试。原来“发现所有浏览器的 DevToolsActivePort 就连”的实验路径（Chrome、Edge、Brave、Chromium 各渠道）去掉了。
@@ -307,3 +307,8 @@ README 的 45.3→64.9、步骤减少 53% 是八模型、相对 GUI+batch 的完
 - 0.2.2 的 `tools.execute` 改成批量接口（`{calls:[{id,name,arguments}]}`，返回 `results[].result`），而且要先加载执行器插件 `@deepseek-ai/dsh-tool-executor-native`；fiber 的实时配置在 `effectiveConfig`。`test/host-settings-integration.mjs` 两种都兼容，用 `node test/host-settings-integration.mjs <DSH 的 node_modules>` 分别对两个版本跑；0.2.1 的模块需要用 DSH Desktop 自带的 Electron（`ELECTRON_RUN_AS_NODE=1`）运行。
 - #69：batch 在最后一步之后照样检查变化，以前会把“填表后点提交”的跳转记成失败，而 DSH 的 MCP 桥遇到 `isError` 直接抛错，工具调用记为失败。现在最后一步引起的变化写进 `afterLastStep`，中途的变化仍然停下。
 - #71：cordis 4 停止插件时并行执行所有 dispose（`_unload` 里的 `Promise.all`），适配器的清理和 MCP 连接的关闭同时进行；服务进程每 250 毫秒读一次控制目录，读不到会调用 `fail()`，写 `state.json` 时又会把目录建回来。所以在 dispose 之后 1.5 秒和 6 秒各删一次，下次启动再清理遗留目录。
+
+## 2026-12-01：运行中被删掉的控制目录（#115）、新对话默认关（#116）
+
+- #115：`%TEMP%\dsh-wcu-control-*` 在 DSH 运行时被清理工具删掉后，服务进程 `syncInner` 每次轮询都读 `settings.json`，读不到就抛错，后面的活动、浮窗和进度同步整段跳过，`presentationError` 每 10 秒记一条。DSH 侧只在设置变化时写 `settings.json`，空闲时不写活动文件，所以目录不会自己回来。现在：缺文件时服务沿用上次读到的内容，只在 stderr 记一次缺失、一次恢复；`atomicJson` 写临时文件遇到 ENOENT 当场建目录再写；适配器每 2 秒 `readdirSync` 一次控制目录，把自己写的 `settings.json`、`host-ports.json`、`activity.json`、`background-desktop.json` 和 `.pipe-owner` 补回（`host-ports.json` 写回最后一次的内容）；服务自己写的 `state.json` 由服务补回，`user-tabs.json` 在下次同步标签页时补回，Hyper-V / 沙盒中继在主机侧副本缺失时重写。批准账本（`approval-grants.json`）不自己建目录：目录缺失时照旧 `WCU_APPROVAL_STATE_UNAVAILABLE`，等适配器写回 `settings.json` 时目录一起回来。`test/control-dir-recovery.mjs` 在改前代码上两处都失败；`host-settings-integration` 在真实宿主（0.2.1-rc.2）运行中删目录，约 2 秒恢复。
+- #116：DSH 会话头里有 `createdAt`；子智能体的头里有 `parentSession` 和 `origin: "subagent"`，分叉出来的会话有 `parentSession`（`dsh-session` 的 `create` / `fork`）。适配器据此算“没在本对话选过时用什么”：有父会话就跟父会话当前的状态，否则看设置，`chatDefault: off` 且会话在 `chatDefaultSince` 之后建的才默认关。0.6.5 里子智能体的会话没有自己的选择，一律算开，父对话关掉操控管不到它，这次一并改了。会话投影的 `view(state)` 只拿得到状态本身（`dsh-session-projection` 里 `wire.view(state)`），算不出按会话而定的默认值，所以“默认关”时输入框旁的开关另外请求 `GET /session-tools`，用返回的 `defaultComputerUse` / `defaultBrowser`。按 `dsh-client-ui-conversation` 0.2.1-rc.2 的代码，新对话页（hero）在能输入时已经有 `sessionId`（没有会话时输入框是禁用的），`conversation.input.left` 照常渲染，所以发第一句话之前就能点开。定时提醒（`dsh-schedule`）绑定在建它的会话上，不会新建会话，所以“默认关”只影响之后新建的对话，旧对话里的提醒不受影响。

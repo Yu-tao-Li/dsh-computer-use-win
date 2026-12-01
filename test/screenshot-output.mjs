@@ -42,6 +42,7 @@ import {readFileSync} from 'node:fs';
 export const BACKGROUND_FIRST=new Set();
 export const isBrowserCall=args=>Boolean(args?.browserTab);
 export const isQuietCall=()=>true;
+export const isGeckoExecutable=()=>false;
 export class BrowserLane {
   async run(action,args){return {meta:{ok:args.browserTab!=='failed',action,channel:'browser'},text:'[fixture:1] heading "Fixture"',
     ...(args.includeScreenshot===false?{}:{screenshot:{base64:readFileSync(process.env.WCU_IMAGE_FIXTURE).toString('base64'),mimeType:'image/png',width:1,height:1}})};}

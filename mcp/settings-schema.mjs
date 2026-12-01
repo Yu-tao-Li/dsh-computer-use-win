@@ -3,7 +3,8 @@
 import {TOOL_NAMES} from './catalog.mjs';
 import {OVERLAY_STRINGS} from './overlay-strings.mjs';
 
-export const BROWSER_APPS = Object.freeze(['default', 'edge', 'chrome', 'firefox']);
+// custom: the program in browserPath (#109), a Firefox- or Chromium-family one.
+export const BROWSER_APPS = Object.freeze(['default', 'edge', 'chrome', 'firefox', 'custom']);
 export const STOP_SHORTCUT_PATTERN = /^(?:(?:Ctrl\+)?(?:Alt\+)?(?:Shift\+)?(?:Win\+)?(?:[A-Z0-9]|F(?:[1-9]|1[0-9]|2[0-4])|Space|Enter|Tab|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Up|Down|Left|Right|Pause|CapsLock|NumLock|ScrollLock))?$/;
 const toggle = (value, description) => ({type:'boolean', default:value, description});
 const choice = (values, value, description, extra={}) => ({type:'enum', values:Object.freeze(values), default:value, description, ...extra});
@@ -14,6 +15,12 @@ const command = () => integer(0, Number.MAX_SAFE_INTEGER, 0, undefined, {draft:f
 export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   computerUseEnabled: toggle(true, '启用桌面操控 / Enable Computer Use'),
   showChatControls: toggle(false, '对话操控按钮 / Chat control button'),
+  // #116: with the chat switch shown, whether a new chat starts with control
+  // on. 'off' applies to chats created from chatDefaultSince on, which the
+  // settings page sets when Default off is chosen; earlier chats keep control.
+  // 0 means every chat without its own choice.
+  chatDefault: choice(['on','off'], 'on', '新对话默认 / New chats start'),
+  chatDefaultSince: integer(0, Number.MAX_SAFE_INTEGER, 0, undefined),
   visualControlsEnabled: toggle(false, '本地视觉控件识别 / Local visual controls'),
   visualPython: {type:'text',default:'',maxLength:1024,allowEmpty:true,description:'视觉模型 Python 路径 / Visual model Python executable'},
   desktopTarget: choice(['quiet','fast','hyperv'], 'quiet', '工作方式 / Work mode'),
@@ -24,8 +31,11 @@ export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   browserFirst: toggle(true, '网页优先使用浏览器通道 / Prefer browser use for web pages'),
   browserVisible: toggle(true, '显示DSH浏览器窗口 / Show the DSH browser'),
   browserApp: choice(BROWSER_APPS, 'default', '使用的浏览器 / Browser'),
+  browserPath: {type:'text',default:'',maxLength:1024,allowEmpty:true,description:'自定义浏览器路径 / Custom browser executable'},
   browserSignIn: toggle(false, '记住登录 / Keep sign-ins'),
   browserAttachUser: toggle(false, '连接我自己的浏览器 / Attach to my own browser'),
+  // #112: the DSH browser extension connects the user's Chrome or Edge with no prompt.
+  browserExtension: toggle(true, '浏览器扩展 / Browser extension'),
   progressOverlayEnabled: toggle(true, '思考与操作浮窗 / Progress overlay'),
   progressOverlayMode: choice(['source','summary'], 'source', '浮窗内容：原文或 AI 总结 / Overlay content: source or AI summary'),
   progressOverlayOpacity: integer(20,100,60,'浮窗不透明度（%） / Overlay opacity (%)'),
@@ -47,6 +57,14 @@ export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   indicatorPosition: choice(['top','bottom'],'top','提示位置 / Banner position'),
   indicatorIdleMs: integer(200,3000,800,'结束后隐藏延时（毫秒） / Hide delay (ms)'),
   stopShortcut: shortcut('自定义停止快捷键 / Custom stop shortcut'),
+  // Read by the page (client/src/main.js) when DSH starts: the check for a
+  // newer npm release, and with autoUpdate its install through mcp/npm-update.mjs.
+  updateCheck: toggle(true, '自动检查更新 / Auto-check for updates'),
+  autoUpdate: toggle(false, '启动时自动更新 / Auto-update at startup'),
+  // Self-learning (mcp/experience.mjs): explicit learns only when the user
+  // asks; auto also records each turn and reviews the records at the frequency.
+  learningMode: choice(['off','explicit','auto'], 'explicit', '自我学习 / Self-learning'),
+  learningFrequency: choice(['daily','weekly','tasks20'], 'weekly', '整理频率 / Review frequency'),
   communityNote: choice(['full','link'],'full','项目支持说明 / Project support note',{draft:false}),
   // Legacy command compatibility only; it cannot grant input permission.
   resumeToken: command(),

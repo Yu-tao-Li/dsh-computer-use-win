@@ -102,6 +102,11 @@ const statVersionKey = file => {
   return st ? `${st.mtimeNs}:${st.size}` : '';
 };
 
+// A temp-file cleanup (Storage Sense, Disk Cleanup, a third-party cleaner) can
+// delete a control folder while DSH runs (#115). A write then puts the folder
+// back and goes on, instead of failing once before the next write recreates it.
+const missingFolder = error => error?.code === 'ENOENT';
+
 export function atomicJson(file, value) {
   if (!file) return;
   const dir = path.dirname(file);
@@ -110,7 +115,13 @@ export function atomicJson(file, value) {
   try {
     // A stream may temporarily end with half an emoji. Keep its original
     // buffer in memory, but send well-formed strings to the .NET JSON reader.
-    writeFileSync(temporary, serializeJsonLine(value), 'utf8');
+    const text = serializeJsonLine(value);
+    try { writeFileSync(temporary, text, 'utf8'); }
+    catch (error) {
+      if (!missingFolder(error)) throw error;
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(temporary, text, 'utf8');
+    }
     replaceFile(temporary, file);
   } catch (error) {
     ensuredDirs.delete(dir);
@@ -136,7 +147,13 @@ export async function atomicJsonAsync(file, value) {
   if (!ensuredDirs.has(dir)) { await mkdir(dir, { recursive: true }); ensuredDirs.add(dir); }
   const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temporary, serializeJsonLine(value), 'utf8');
+    const text = serializeJsonLine(value);
+    try { await writeFile(temporary, text, 'utf8'); }
+    catch (error) {
+      if (!missingFolder(error)) throw error;
+      await mkdir(dir, { recursive: true });
+      await writeFile(temporary, text, 'utf8');
+    }
     await replaceFileAsync(temporary, file);
   } catch (error) {
     ensuredDirs.delete(dir);
@@ -176,6 +193,8 @@ export class TakeoverControl {
       this.resumeToken = saved.resumeToken ?? this.resumeToken;
       this.stoppedSeriesKey=saved.stoppedSeriesKey??null;
       this.blockedSeries=new Map(Object.entries(saved.blockedSeries??(this.stoppedSeriesKey?{[this.stoppedSeriesKey]:this.pauseMessage}:{})).slice(-MAX_BLOCKED_SERIES));
+      const { updatedAt, ...body } = saved;
+      this.lastStateKey = JSON.stringify(body);
       if (saved.active > 0) this.persist('previous-worker-ended');
     } catch (error) { if (this.stateFile && error.code !== 'ENOENT') throw error; }
     if (configFile||activityFile) this.pollControls();
@@ -231,12 +250,16 @@ export class TakeoverControl {
       blockedSeries: Object.fromEntries(this.blockedSeries), pauseMessage: this.paused ? this.pauseMessage : null,
     };
     const key = JSON.stringify(body);
-    if (this.lastStateKey === key) return;
+    if (this.lastStateKey === key && !this.stateWritePending) return;
+    this.lastStateKey = key;
+    this.writeState(body);
+  }
+  writeState(body) {
     try {
       atomicJson(this.stateFile, { ...body, updatedAt: new Date().toISOString() });
-      this.lastStateKey = key;
+      this.stateWritePending = false;
     } catch (error) {
-      this.lastStateKey = undefined;
+      this.stateWritePending = true;
       this.presentationError(error);
     }
   }
@@ -264,6 +287,34 @@ export class TakeoverControl {
       this.scheduleHelperIdle();
     });
   }
+  // A temp-file cleanup can delete the control folder while DSH runs (#115).
+  // A missing file is reported once and its last contents stay in use until
+  // DSH writes it again; reading it four times a second, failing each time and
+  // logging every 10 s, stopped the overlay and never recovered.
+  async readControlFile(file, name) {
+    try {
+      const value = await readControl(file);
+      if (this.missingControls?.delete(name) && !this.missingControls.size) process.stderr.write('Computer Use control files are back.\n');
+      return { value };
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+      this.noteMissingControl(name, file);
+      return undefined;
+    }
+  }
+  noteMissingControl(name, file) {
+    this.missingControls ??= new Set();
+    if (this.missingControls.has(name)) return;
+    if (!this.missingControls.size) process.stderr.write(`Computer Use control file ${path.basename(file)} is missing (a temp-file cleanup may have deleted ${path.dirname(file)}); the last settings stay in use until DSH writes it again.\n`);
+    this.missingControls.add(name);
+  }
+  restoreState() {
+    // Retry the newest state even if a failed replacement left an older file.
+    const key = this.lastStateKey;
+    if (this.stateFile && key !== undefined && (this.stateWritePending || !statVersionKey(this.stateFile))) {
+      this.writeState(JSON.parse(key));
+    }
+  }
   async syncInner() {
     if (this.closed) return;
     // One synchronous read each: an async read keeps the file open across
@@ -271,18 +322,23 @@ export class TakeoverControl {
     // publisher here) retrying its replace synchronously would wait it out.
     if (this.configFile) {
       const configKey = statVersionKey(this.configFile);
-      if (!configKey || configKey !== this.configStatKey) {
-        this.config = normalizeSettings(await readControl(this.configFile));
-        this.configStatKey = configKey;
+      if (!configKey) this.noteMissingControl('settings', this.configFile);
+      else if (configKey !== this.configStatKey || this.missingControls?.has('settings')) {
+        const saved = await this.readControlFile(this.configFile, 'settings');
+        if (saved) { this.config = normalizeSettings(saved.value); this.configStatKey = configKey; }
       }
     }
+    this.restoreState();
     if(this.activityFile){
       const activityKey = statVersionKey(this.activityFile);
-      if (!activityKey || activityKey !== this.activityStatKey) {
-        this.cachedActivity = await readControl(this.activityFile);
-        this.activityStatKey = activityKey;
+      if (!activityKey) this.noteMissingControl('activity', this.activityFile);
+      else if (activityKey !== this.activityStatKey || this.missingControls?.has('activity')) {
+        const saved = await this.readControlFile(this.activityFile, 'activity');
+        if (saved) { this.cachedActivity = saved.value; this.activityStatKey = activityKey; }
       }
-      const activity = this.cachedActivity;
+      // Without a file the last activity stays until its lease (expiresAt) or
+      // its linger time runs out, as when DSH stops writing it.
+      const activity = this.cachedActivity ?? {};
       if(this.fixedLocale===undefined&&typeof activity.locale==='string')this.locale=overlayLocale(activity.locale);
       const now = Date.now();
       const held=activity.active===true&&Number.isFinite(activity.expiresAt)&&activity.expiresAt>now;

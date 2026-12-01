@@ -40,10 +40,11 @@ const legacyPersistence = Boolean(persistencePlugin.JsonlSessionPersistence);
 const FileSettings = legacyPersistence ? (await load('@deepseek-ai/dsh-settings-file')).default : undefined;
 const commandsInvariant = legacyPersistence ? await load('@deepseek-ai/dsh-commands/invariant') : undefined;
 const eventsOf = session => session.snapshotEvents?.() ?? session.events;
-// Every host this suite runs on (0.1.0-rc.6 and 0.2.x) takes
-// (agent, line, attachments, signal); rc.6 also has the legacy persistence.
 function executeCommand(runtime, agent, line) {
-  return runtime.execute(agent, line, [], new AbortController().signal);
+  const signal = new AbortController().signal;
+  return CommandRuntime.prototype.execute.length === 3
+    ? runtime.execute(agent, line, signal)
+    : runtime.execute(agent, line, [], signal);
 }
 // Command rows are written in DSH's language. This harness has no DSH locale,
 // so the plugin reads the system language: English on CI, Chinese on a Chinese
@@ -82,7 +83,7 @@ process.env.TEMP = root;
 process.env.TMP = root;
 
 try {
-  for (const entry of ['mcp', 'scripts', 'package.json', 'docs']) {
+  for (const entry of ['mcp', 'scripts', 'extension', 'extension-host', 'package.json', 'docs']) {
     await cp(new URL('../' + entry, import.meta.url), path.join(pluginRoot, entry), {
       recursive: true,
       filter: src => !/^FILE_(LOG|INDEX|HISTORY)\./.test(path.basename(String(src))) && !String(src).endsWith('.file-log.lock'),
@@ -165,8 +166,9 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     await until(() => tools.schemas().some(t => t.name.startsWith('mcp__wincu__')), 30000, 'MCP tools registered');
 
     const created = [];
-    const makeAgent = async id => {
-      const session = sessions.create(id);
+    // options: DSH's own creation options, e.g. { meta: { createdAt, parentSession, origin } }.
+    const makeAgent = async (id, options) => {
+      const session = options ? sessions.create(id, options) : sessions.create(id);
       const agent = { id, session };
       const scope = createScope(ctx, agent);
       agent.ctx = scope.ctx;
@@ -1112,6 +1114,88 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     await pausedHost.dispose();
   }
 
+  // === Scenario 17: new chats start with control off (#116) ===
+  // Default off counts from chatDefaultSince: a chat created before keeps
+  // control, a new one has no wincu tools until it is turned on, and a
+  // subagent follows the chat that started it.
+  {
+    const since = Date.now();
+    const offHost = await createFullHost({ toolPreset: 'full', chatDefault: 'off', chatDefaultSince: since });
+    try {
+      const wincuCount = agent => offHost.tools.schemas(agent).filter(t => t.name.startsWith('mcp__wincu__')).length;
+      const view = async id => (await fetch(`${offHost.baseUrl}/dsh-computer-use-win/api/session-tools?sessionId=${encodeURIComponent(id)}`, { headers: { 'x-wcu-request': '1' } })).json();
+      const post = async (id, body) => (await fetch(`${offHost.baseUrl}/dsh-computer-use-win/api/session-tools`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-wcu-request': '1' }, body: JSON.stringify({ sessionId: id, ...body }),
+      })).json();
+      const { agent: olderAgent } = await offHost.makeAgent('sess-older', { meta: { createdAt: since - 60000 } });
+      const { agent: newAgent, session: newSess } = await offHost.makeAgent('sess-new');
+      assert.ok(newSess.header.createdAt >= since, 'the fixture chat is newer than the choice');
+      assert.equal(wincuCount(olderAgent), 26, 'A chat from before Default off keeps control');
+      assert.equal(wincuCount(newAgent), 0, 'A new chat starts without the wincu tools');
+      const newAssembly = await offHost.systemPrompt.assemble({ agent: newAgent, scope: newAgent });
+      assert.equal(newAssembly.tools.filter(t => t.name.startsWith('mcp__wincu__')).length, 0);
+      assert.equal(newAssembly.sections.some(sec => sec?.name === 'mcp:wincu'), false, 'and without the wincu instructions');
+      const refused = await offHost.executeTool(newAgent, 'wait', { milliseconds: 1 });
+      assert.equal(refused.isError, true, 'a call from a chat that is off is refused');
+      assert.deepEqual(await view('sess-new').then(v => [v.computerUse, v.browser, v.overrideComputerUse, v.defaultComputerUse, v.defaultBrowser]), [false, false, null, false, false]);
+      assert.deepEqual(await view('sess-older').then(v => [v.computerUse, v.defaultComputerUse]), [true, true]);
+      await executeCommand(offHost.commandRuntime, olderAgent, '/wincu toggle');
+      assert.equal(wincuCount(olderAgent), 0);
+      const olderView = offHost.sessionProjections.snapshot(olderAgent.session).values.wincu;
+      assert.equal(olderView.overrideComputerUse, false, 'the recorded toggle agrees with the live older chat');
+      await offHost.saveSession(olderAgent.session);
+      // A subagent of the new chat follows it.
+      const { agent: childAgent } = await offHost.makeAgent('sess-new-child', { meta: { parentSession: 'sess-new', origin: 'subagent', delegationDepth: 1 } });
+      assert.equal(wincuCount(childAgent), 0, 'A subagent of a chat that is off has no wincu tools');
+      // Turned on in the chat (the switch beside the message box).
+      const on = await post('sess-new', { computerUse: true, browser: true });
+      assert.deepEqual([on.computerUse, on.browser, on.overrideComputerUse, on.defaultComputerUse], [true, true, true, false]);
+      assert.equal(wincuCount(newAgent), 26, 'Turned on, the chat gets the tools');
+      assert.equal(wincuCount(childAgent), 26, 'and so does its subagent');
+      // A real fork copies the parent's command history at its branch point.
+      const fork = offHost.sessions.fork(newSess, undefined, 'sess-fork');
+      assert.equal((await view(fork.id)).computerUse, true);
+      const ran = await offHost.executeTool(childAgent, 'wait', { milliseconds: 1 });
+      assert.notEqual(ran.isError, true, JSON.stringify(ran));
+      // Switched off in the chat: its subagents lose control too, which
+      // before 0.6.6 they kept (they had no choice of their own).
+      await post('sess-new', { computerUse: false, browser: false });
+      assert.equal(wincuCount(childAgent), 0, 'Switching a chat off covers its subagents');
+      assert.equal((await view(fork.id)).computerUse, true, 'the copied explicit choice belongs to the fork');
+      // A choice made in the subagent's own chat still wins.
+      await post('sess-new-child', { computerUse: true });
+      assert.equal(wincuCount(childAgent) > 0, true);
+      // /wincu toggle starts from what the chat has now, its default included.
+      const { agent: toggleAgent } = await offHost.makeAgent('sess-toggle');
+      const toggled = await executeCommand(offHost.commandRuntime, toggleAgent, '/wincu toggle');
+      assert.equal(toggled?.result?.kind ?? toggled?.kind, 'success', JSON.stringify(toggled));
+      assert.equal(wincuCount(toggleAgent), 26, 'toggle turns a chat that started off on');
+      await offHost.saveSession(toggleAgent.session);
+    } finally {
+      await offHost.dispose();
+    }
+    const reopened = await createFullHost({ toolPreset: 'full', chatDefault: 'on' });
+    try {
+      for (const [id, expected] of [['sess-older', false], ['sess-toggle', true]]) {
+        const restored = await reopened.reloadSession(id);
+        try {
+          const view = reopened.sessionProjections.snapshot(restored.session).values.wincu;
+          assert.deepEqual([view.overrideComputerUse, view.overrideBrowser], [expected, expected],
+            'the saved choice survives a restart and a change of default');
+        } finally { restored.dispose?.(); }
+      }
+    } finally { await reopened.dispose(); }
+    // Default off without a moment (set outside the settings page): every
+    // chat without a choice of its own starts off.
+    const allOffHost = await createFullHost({ toolPreset: 'full', chatDefault: 'off' });
+    try {
+      const { agent: oldAgent } = await allOffHost.makeAgent('sess-any', { meta: { createdAt: 1 } });
+      assert.equal(allOffHost.tools.schemas(oldAgent).filter(t => t.name.startsWith('mcp__wincu__')).length, 0);
+    } finally {
+      await allOffHost.dispose();
+    }
+  }
+
   console.log(JSON.stringify({
     passed: true,
     defaultInheritance: true,
@@ -1129,6 +1213,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     agentCreatedDisposedLifecycle: true,
     concurrentPostSerialized: true,
     mixedPostAndSlashCommandSerialized: true,
+    newChatsOff: true,
   }));
 } finally {
   await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
