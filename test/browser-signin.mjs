@@ -7,7 +7,7 @@
 // where Edge keeps its user data) is never listed or used. No desktop input.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
@@ -51,7 +51,9 @@ await new Promise(resolve => site.listen(0, '127.0.0.1', resolve));
 await new Promise(resolve => held.listen(0, '127.0.0.1', resolve));
 const origin = `http://127.0.0.1:${site.address().port}`;
 
-const root = await mkdtemp(path.join(os.tmpdir(), 'wcu-kept-'));
+// The plugin resolves its data folder to the real path, which also expands
+// 8.3 short names such as RUNNER~1 in %TEMP%; the test compares that path.
+const root = realpathSync.native(await mkdtemp(path.join(os.tmpdir(), 'wcu-kept-')));
 const local = path.join(root, 'local'), dshHome = path.join(root, '.dsh');
 const oldRoot = path.join(local, 'dsh-computer-use-win');
 let agentDir = path.join(oldRoot, 'agent-browser');

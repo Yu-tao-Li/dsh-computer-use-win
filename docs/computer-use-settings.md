@@ -83,7 +83,7 @@ DSH 为本次连接启动一个新沙盒。关闭沙盒后，其中的修改会�
 
 ### 本机 VirtualBox
 
-在“工作方式 → 虚拟机 → VirtualBox（本机）”选择当前 Windows 用户注册的虚拟机。启动客机，安装 Oracle Guest Additions 和 Node.js 22 或更高版本，登录要操控的 Windows 桌面。回到设置页刷新列表、选择虚拟机并保存，点“配置连接”，输入刚才登录客机的账户密码。DSH 按虚拟机 ID 连接，改名后选择仍然有效。
+在“工作方式 → 虚拟机 → VirtualBox（本机）”选择当前 Windows 用户注册的虚拟机。启动客机，安装 Oracle Guest Additions 和 Node.js 22 或更高版本，登录要操控的 Windows 桌面。回到设置页刷新列表，选择虚拟机（选中即保存），点“配置连接”，输入刚才登录客机的账户和密码。DSH 按虚拟机 ID 连接，改名后选择仍然有效。
 
 连接使用 VirtualBox 7.2 的 Guest Control，无需客机 IP、端口转发或 WinRM。关闭客机或退出该桌面会中断操控。重新登录同一账户后可再次连接。
 
@@ -252,7 +252,7 @@ DSH starts a fresh sandbox for the connection. Closing it discards changes insid
 
 ### Local VirtualBox
 
-Choose **Work mode → Virtual machine → VirtualBox (local)**. Start a Windows VM registered to your current host account, install Oracle Guest Additions and Node.js 22 or later in the guest, and sign in to its desktop. Refresh the list, select the VM, save changes, then choose **Configure connection** and enter the signed-in guest account's password. DSH saves the VM ID, so renaming the VM preserves the selection.
+Choose **Work mode → Virtual machine → VirtualBox (local)**. Start a Windows VM registered to your current host account, install Oracle Guest Additions and Node.js 22 or later in the guest, and sign in to its desktop. Refresh the list and select the VM (the choice is saved right away), then choose **Configure connection** and enter the signed-in guest account's user name and password. DSH saves the VM ID, so renaming the VM preserves the selection.
 
 The connection uses VirtualBox 7.2 Guest Control without a guest IP address, port forwarding or WinRM. Shutting down the VM or signing out interrupts desktop control. Sign in to the same account to reconnect.
 

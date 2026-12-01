@@ -1261,6 +1261,13 @@ app.whenReady().then(async()=>{
   await until("document.querySelector('[data-wincu-hyperv-result]')?.textContent.includes('增强功能光盘')");
   await evaluate("window.fakeFetch=call=>call.method==='POST'&&call.url==='/dsh-computer-use-win/api/hyperv'?{status:200,body:{ok:true}}:window.vboxFetch(call);window.clickButton('配置连接')");
   await until("document.querySelector('[data-wincu-hyperv-result]')?.textContent.includes('VirtualBox 客机桌面已就绪')");
+  // A failed list (VirtualBox older than 7.2) reads as the next step, with the raw text only as the tooltip.
+  const probeError='WCU_VBOX_VERSION: install VirtualBox 7.2 or newer.';
+  await evaluate("window.fakeFetch=call=>call.url.endsWith('backend=virtualbox')?{status:200,body:{ok:false,backend:'virtualbox',error:"+JSON.stringify(probeError)+"}}:window.vboxFetch(call);window.clickButton('刷新列表')");
+  await until("(document.querySelector('[data-wincu-vbox] p[role=status]')?.textContent||'').includes('7.2 或更高版本')");
+  assert.deepEqual(await evaluate("(p=>[p.textContent.includes('WCU_'),p.title])(document.querySelector('[data-wincu-vbox] p[role=status]'))"),[false,probeError]);
+  await evaluate("window.fakeFetch=window.vboxFetch;window.clickButton('刷新列表')");
+  await until("document.querySelector('[data-wincu-vbox] p[role=status]')?.textContent===''");
   await evaluate("document.getElementById('wincu-page-vmBackend-hyperv').click()");
   await until("window.snapshot.value.vmBackend==='hyperv'");
   // Remote Windows (WinRM) backend selector, setup steps, host command, IPv6, trimming, and step highlight.

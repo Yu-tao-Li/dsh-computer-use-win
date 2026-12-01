@@ -93,4 +93,3 @@ intent=await d.arm(9,'Page.navigate',{url:target},commands(),()=>true);
 d.dispatched(intent,{frameId:'root',isDownload:true},true,emit);fire(9,begin('navigation'));
 advance(9,progress('navigation','completed'));assert.equal(events.at(-1).params.state,'completed');
 console.log('Task downloads: negotiated, scoped top-level clicks and navigations; progress, revocation and ambiguity checked.');
-

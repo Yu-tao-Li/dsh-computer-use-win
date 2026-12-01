@@ -9,7 +9,9 @@ import { BrowserLane } from '../mcp/browser.mjs';
 import { appForUrl, readApp, saveNote } from '../mcp/experience.mjs';
 import { makePrivateTemp } from './private-temp.mjs';
 
-const scratch = mkdtempSync(path.join(os.tmpdir(), 'wcu-paths-'));
+// pluginDataRoot() returns the real path, with 8.3 short names such as
+// RUNNER~1 in %TEMP% expanded, so the expected paths start from it too.
+const scratch = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'wcu-paths-')));
 makePrivateTemp(scratch);
 const home = path.join(scratch, 'user');
 const local = path.join(home, 'AppData', 'Local');

@@ -788,7 +788,7 @@ window.__ModuleLoader__.load({
     "vboxDesktop": "请用配置连接时填写的账户登录客机桌面。",
     "vboxNode": "在客机中安装 Node.js 22 或更高版本，然后重新检查连接。",
     "vboxSetup": "连接本机 VirtualBox 虚拟机",
-    "vboxGuide": "在 VirtualBox 7.2 或更高版本中启动 Windows 虚拟机，登录要操控的桌面。在客机中安装增强功能（Guest Additions）和 Node.js 22 或更高版本。选择虚拟机、保存更改，然后点“配置连接”，输入客机的 Windows 账户密码。",
+    "vboxGuide": "在 VirtualBox 7.2 或更高版本中启动 Windows 虚拟机，登录要操控的桌面。在客机中安装增强功能（Guest Additions）和 Node.js 22 或更高版本。在下面选择虚拟机（选中即保存），然后点“配置连接”，输入客机的 Windows 账户和密码。",
     "vboxMachine": "虚拟机",
     "vboxChoose": "选择虚拟机",
     "vboxRefresh": "刷新列表",
@@ -1375,7 +1375,7 @@ window.__ModuleLoader__.load({
     "vboxDesktop": "Sign in to the guest desktop with the account used for this connection.",
     "vboxNode": "Install Node.js 22 or later inside the guest, then check the connection again.",
     "vboxSetup": "Connect to a local VirtualBox VM",
-    "vboxGuide": "Start the Windows VM in VirtualBox 7.2 or later and sign in to the desktop you want to control. Install Guest Additions and Node.js 22 or later inside the guest. Select the VM, save changes, then choose Configure connection and enter the guest Windows credentials.",
+    "vboxGuide": "Start the Windows VM in VirtualBox 7.2 or later and sign in to the desktop you want to control. Install Guest Additions and Node.js 22 or later inside the guest. Select the VM below (the choice is saved right away), then choose Configure connection and enter the guest Windows credentials.",
     "vboxMachine": "Virtual machine",
     "vboxChoose": "Select a VM",
     "vboxRefresh": "Refresh list",
@@ -3245,7 +3245,11 @@ window.__ModuleLoader__.load({
                       view.virtualboxVm&&!activeProbe?.machines?.some(vm=>vm.id===view.virtualboxVm)&&h('option',{value:view.virtualboxVm},view.virtualboxVm),
                       ...(activeProbe?.machines||[]).map(vm=>h('option',{key:vm.id,value:vm.id},vm.name)))),
                   button('vboxRefresh',{className:'wcu-small',disabled:desktopDisabled,onClick:()=>setVmRefresh(i=>i+1)}),
-                  h('p',{role:'status'},!activeProbe?t('vboxChecking'):!activeProbe.ok?(activeProbe.error||t('vboxProbeFailed')):!activeProbe.available?t('vboxMissing'):!activeProbe.machines?.length?t('vboxEmpty'):''),
+                  // A failed list reads as the next step in the page language
+                  // (VirtualBox older than 7.2, say); the raw text is the tooltip.
+                  h('p',{role:'status',title:activeProbe&&!activeProbe.ok&&activeProbe.error||undefined},!activeProbe?t('vboxChecking')
+                    :!activeProbe.ok?t(VBOX_ISSUES[String(activeProbe.error||'').match(/^WCU_VBOX_[A-Z_]+/)?.[0]]?.[0]||'vboxProbeFailed')
+                    :!activeProbe.available?t('vboxMissing'):!activeProbe.machines?.length?t('vboxEmpty'):''),
                   button(hypervConfiguring?'hypervConfiguring':'hypervConfigure',{className:'wcu-small',
                     disabled:desktopDisabled||hypervConfiguring||saved.desktopTarget!=='hyperv'||saved.vmBackend!=='virtualbox'||saved.virtualboxVm!==view.virtualboxVm||!activeProbe?.machines?.some(vm=>vm.id===saved.virtualboxVm),
                     onClick:configureHyperv}),result)

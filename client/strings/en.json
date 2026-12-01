@@ -391,7 +391,7 @@
   "vboxDesktop": "Sign in to the guest desktop with the account used for this connection.",
   "vboxNode": "Install Node.js 22 or later inside the guest, then check the connection again.",
   "vboxSetup": "Connect to a local VirtualBox VM",
-  "vboxGuide": "Start the Windows VM in VirtualBox 7.2 or later and sign in to the desktop you want to control. Install Guest Additions and Node.js 22 or later inside the guest. Select the VM, save changes, then choose Configure connection and enter the guest Windows credentials.",
+  "vboxGuide": "Start the Windows VM in VirtualBox 7.2 or later and sign in to the desktop you want to control. Install Guest Additions and Node.js 22 or later inside the guest. Select the VM below (the choice is saved right away), then choose Configure connection and enter the guest Windows credentials.",
   "vboxMachine": "Virtual machine",
   "vboxChoose": "Select a VM",
   "vboxRefresh": "Refresh list",

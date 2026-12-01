@@ -391,7 +391,7 @@
   "vboxDesktop": "请用配置连接时填写的账户登录客机桌面。",
   "vboxNode": "在客机中安装 Node.js 22 或更高版本，然后重新检查连接。",
   "vboxSetup": "连接本机 VirtualBox 虚拟机",
-  "vboxGuide": "在 VirtualBox 7.2 或更高版本中启动 Windows 虚拟机，登录要操控的桌面。在客机中安装增强功能（Guest Additions）和 Node.js 22 或更高版本。选择虚拟机、保存更改，然后点“配置连接”，输入客机的 Windows 账户密码。",
+  "vboxGuide": "在 VirtualBox 7.2 或更高版本中启动 Windows 虚拟机，登录要操控的桌面。在客机中安装增强功能（Guest Additions）和 Node.js 22 或更高版本。在下面选择虚拟机（选中即保存），然后点“配置连接”，输入客机的 Windows 账户和密码。",
   "vboxMachine": "虚拟机",
   "vboxChoose": "选择虚拟机",
   "vboxRefresh": "刷新列表",
