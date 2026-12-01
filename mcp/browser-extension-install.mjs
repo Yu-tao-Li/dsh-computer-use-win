@@ -16,7 +16,7 @@ export const HOST_NAME = 'com.dsh.computer_use';
 export const EXTENSION_IDS = ['pjibdllmlcihclpkkdagglpoghdnhdoi'];
 // A draft ID enables native messaging. Set listed only once the public page is live.
 export const EXTENSION_STORES = Object.freeze({
-  chrome: { id: null, listed: false },
+  chrome: { id: 'gkkafiaamdmjfffnegnineckhabkbmgp', listed: false },
   edge: { id: null, listed: false },
 });
 const validStoreId = id => typeof id === 'string' && /^[a-p]{32}$/.test(id);
