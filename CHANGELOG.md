@@ -6,15 +6,23 @@
 
 This release handles two reports: Windows Home can now give DSH its own desktop in a local VirtualBox VM (#101), and new installations keep plugin data under `.dsh`, so it moves when `.dsh` moves (#117). The companion Browser Connector 0.1.1 is complete: it finds pages and downloaded files and reports how the downloads DSH starts went. Thanks to [@yyyyyyyywsy](https://github.com/yyyyyyyywsy) (#101) and [@halo0830](https://github.com/halo0830) (#117) for the reports.
 
-- [#101](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/101) 在“虚拟机”设置中可选择本机注册的 VirtualBox Windows 客机。通过 Guest Additions 连接，无需配置 WinRM 或输入客机 IP。
-- Select a registered local VirtualBox Windows VM in the settings. Guest Additions provides the connection without a guest IP address or WinRM configuration.
+- [#101](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/101) 在“工作方式 → 虚拟机 → VirtualBox（本机）”选择已启动的 Windows 客机。需要宿主端安装 Oracle VirtualBox 7.2 或更新版本，客机安装 Guest Additions 和 Node.js 22 或更新版本，并登录要操控的桌面。选中虚拟机后即保存，再点“配置连接”。插件按虚拟机 ID 连接，改名后选择仍然有效。连接使用 Guest Control，无需客机 IP、端口转发或 WinRM。设置页会提示版本、开机、登录和依赖问题，并区分 Oracle VirtualBox 与 MuMu 等模拟器。
+- Under **Work mode → Virtual machine → VirtualBox (local)**, select a running Windows guest. Install Oracle VirtualBox 7.2 or later on the host, install Guest Additions and Node.js 22 or later in the guest, and sign in to its desktop. Selecting the VM saves it. Then choose **Configure connection**. The plugin connects by VM ID, so renaming the VM keeps the selection. Guest Control works without a guest IP address, port forwarding or WinRM. Settings identifies version, startup, sign-in and dependency issues and distinguishes Oracle VirtualBox from emulators such as MuMu.
 
-- [#117](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/117)：新安装的插件数据随 `.dsh` 或 `DSH_HOME` 存放；旧安装继续使用已有数据，[设置指南](docs/computer-use-settings.md)说明如何迁移并保留开发版扩展的安装路径。
-- New installations store plugin data under the DSH home. Existing installations keep their data; the [settings guide](docs/computer-use-settings.md) covers relocation and unpacked extensions.
+- [#117](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/117) 新安装使用 `.dsh` 或 `DSH_HOME` 下的 `dsh-computer-use-win` 子目录，支持通过目录联接跨盘存放。只有旧 `%LOCALAPPDATA%` 数据目录时，升级继续使用它。两处都有数据时优先读取 DSH 目录，两份数据各自保留。[设置指南](docs/computer-use-settings.md)说明怎样迁移并保留开发版扩展的安装路径。
+- New installations use the `dsh-computer-use-win` folder under `.dsh` or `DSH_HOME`, including when the DSH home is a junction to another drive. Upgrades keep using the legacy `%LOCALAPPDATA%` folder if it is the only copy. If both exist, the plugin reads the DSH copy and keeps the two copies separate. The [settings guide](docs/computer-use-settings.md) covers migration and preserving the unpacked extension's install path.
 
-- **浏览器连接扩展 0.1.1**。在扩展里查找书签、历史、最近关闭页、常用站点或下载文件。DSH 发起查找时，先在浏览器预览，再把选中的结果分享给对话。网页下载可回报建议文件名、进度和终态。扩展可标记 DSH 的任务标签，断线时自动重试。工具栏可按需启用侧栏和右键入口。桌面插件 0.6.6 支持开发者模式版和 Chrome 商店版的网页操控。从 Microsoft Edge 加载项商店安装的扩展需要桌面插件 0.6.7 及以上版本。
-- **Browser Connector 0.1.1.** Find bookmarks, history, recently closed pages, frequently visited sites and downloaded files. Review a DSH search in your browser and share selected matches with the conversation. Supported page downloads report their suggested filename and transfer state. DSH can group its own task tabs and reconnect after losing the desktop connection. The toolbar offers optional side-panel and context-menu shortcuts. Page controls work with companion 0.6.6 for developer-mode and Chrome Web Store installations. The Microsoft Edge Add-ons edition requires desktop plugin 0.6.7 or later.
-- 已安装开发版 0.1.1 的用户可在工具栏查看新增权限并完成更新。Existing developer-mode 0.1.1 installations can review the new permissions and finish the update from the toolbar.
+- **浏览器连接扩展 0.1.1**。可从 [Chrome 应用商店安装](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp)。桌面插件 0.6.6 支持开发者模式版和 Chrome 商店版的基础网页操控，本节新增功能需要 0.6.7 或更新版本。Microsoft Edge 加载项商店版需要桌面插件 0.6.7 或更新版本。
+- **Browser Connector 0.1.1** is available from the [Chrome Web Store](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp). Desktop plugin 0.6.6 supports basic page control with Developer mode and Chrome Web Store installations. The new features below require 0.6.7 or later. The Microsoft Edge Add-ons edition also requires 0.6.7 or later.
+
+- **查找和分享**。扩展可查书签、历史、最近关闭的网页、常用站点和下载文件，在使用某个来源时由浏览器请求相应权限。DSH 发起查找时，可以先在浏览器预览，再选最多 10 条分享给对话。分享的网址会去掉查询参数和锚点，下载记录只分享文件名和状态。也可以直接从工具栏打开查找，按需启用侧栏和右键入口。
+- **Search and share**. The extension can search bookmarks, history, recently closed pages, frequently visited sites and downloads. The browser requests access to each source when you use it. For a search requested by DSH, preview the results in the browser and choose up to 10 to share with the conversation. Shared URLs omit query strings and fragments, and shared download records contain the file name and state. Open search from the toolbar or enable the optional side-panel and context-menu shortcuts.
+
+- **下载、标签组与重连**。DSH 在已授权标签页点击同源下载链接时，可收到建议文件名、进度和完成或中断状态。DSH 新开的任务标签可归入蓝色的“DSH”组。连接断开后，启用中的扩展每分钟重试。
+- **Downloads, tab groups and reconnects**. When DSH clicks a same-origin download link in an allowed tab, it can receive the suggested filename, progress, and completion or interruption state. Tabs DSH opens for a task can be grouped in a blue **DSH** group. The extension retries a lost connection once a minute while enabled.
+
+- **开发版扩展升级**。如果仍在运行同版本号的旧后台，DSH 设置页会提示有扩展更新，`list_windows` 也会报告。打开浏览器工具栏的扩展菜单，查看新增权限并点“应用扩展更新”，即可继续使用。
+- **Updating an unpacked extension**. If the old background code with the same version number is still running, DSH settings and `list_windows` report the pending update. Open the extension from the browser toolbar, review the new permissions and choose **Apply extension update**.
 
 ## 0.6.6 — 2026-12-01
 
