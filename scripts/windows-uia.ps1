@@ -688,20 +688,47 @@ public static class WindowsComputerUseNative {
   static IntPtr pointerWindow; static int pointerOwner;
   // Under Foreground DSH moves the real pointer: it glides to the point, as
   // a hand would, instead of jumping (about a fifth of a second).
+  [DllImport("dwmapi.dll")] static extern int DwmFlush();
+  [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint period);
+  [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint period);
+  // The pointer's glide: 200-450 ms by distance, on a minimum-jerk curve (it
+  // speeds up and slows down smoothly, like a hand), one step per screen
+  // refresh: DwmFlush returns at the next composition.
+  public static double GlideMs(double distance) { return Math.Min(450, 200 + distance * 0.18); }
+  public static double GlideEase(double t) { return t * t * t * (10 + t * (6 * t - 15)); }
   public static void GlideCursor(int x, int y) {
     POINT from;
     if (!GetCursorPos(out from)) return;
-    double dx = x - from.x, dy = y - from.y, distance = Math.Sqrt(dx * dx + dy * dy);
+    Glide(from.x, from.y, x, y, delegate(int px, int py) { SetCursorPos(px, py); });
+  }
+  static void Glide(int fromX, int fromY, int x, int y, Action<int, int> place) {
+    double dx = x - fromX, dy = y - fromY, distance = Math.Sqrt(dx * dx + dy * dy);
     if (distance < 4) return;
-    double ms = Math.Min(260, 110 + distance * 0.12);
+    double ms = GlideMs(distance);
+    // Without DWM (or when it returns at once) sleep instead, at 1 ms timer
+    // resolution rather than the default 15.6 ms.
+    timeBeginPeriod(1);
+    try {
+      var clock = System.Diagnostics.Stopwatch.StartNew();
+      int lastX = fromX, lastY = fromY;
+      while (true) {
+        ThrowIfCancelled();
+        double t = Math.Min(1, clock.Elapsed.TotalMilliseconds / ms), e = GlideEase(t);
+        int px = (int)Math.Round(fromX + dx * e), py = (int)Math.Round(fromY + dy * e);
+        if (px != lastX || py != lastY || t >= 1) { place(px, py); lastX = px; lastY = py; }
+        if (t >= 1) return;
+        double before = clock.Elapsed.TotalMilliseconds;
+        if (DwmFlush() != 0 || clock.Elapsed.TotalMilliseconds - before < 2) System.Threading.Thread.Sleep(6);
+      }
+    } finally { timeEndPeriod(1); }
+  }
+  // Tests: the same glide, recorded instead of moving the pointer. Each step
+  // is [milliseconds, x, y].
+  public static double[] GlidePlan(int fromX, int fromY, int x, int y) {
+    var steps = new System.Collections.Generic.List<double>();
     var clock = System.Diagnostics.Stopwatch.StartNew();
-    while (true) {
-      ThrowIfCancelled();
-      double t = Math.Min(1, clock.Elapsed.TotalMilliseconds / ms), e = 1 - Math.Pow(1 - t, 3);
-      SetCursorPos((int)Math.Round(from.x + dx * e), (int)Math.Round(from.y + dy * e));
-      if (t >= 1) return;
-      System.Threading.Thread.Sleep(8);
-    }
+    Glide(fromX, fromY, x, y, delegate(int px, int py) { steps.Add(clock.Elapsed.TotalMilliseconds); steps.Add(px); steps.Add(py); });
+    return steps.ToArray();
   }
   public static void ShowAgentPointer(int helper, int x, int y, bool click) {
     if (helper <= 0) return;

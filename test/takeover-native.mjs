@@ -41,6 +41,16 @@ try {
   assert.equal(pointerOnly.pointerVisible,true,'Pointer marker must work with screen indicator off: '+JSON.stringify(pointerOnly));
   assert.equal(pointerOnly.pointerClickThrough,true,'Pointer layer must be click-through and non-activating');
   assert.equal(pointerOnly.pointerCaptureExcluded,false,'Pointer marker must be visible to remote capture by default');
+  // While the pointer glides, frames follow the screen's compositions; they
+  // stop once nothing moves.
+  const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  await control.command('test_frames');
+  await control.command('test_point_to',{x:900,y:500});
+  await pause(200);
+  const gliding=(await control.command('test_frames')).frames;
+  assert.ok(gliding>=4,`The pointer glide must be drawn frame by frame: ${gliding} frames in 200 ms`);
+  await pause(500);await control.command('test_frames');await pause(150);
+  assert.equal((await control.command('test_frames')).frames,0,'No frames are drawn while nothing moves');
   assert.equal((await control.command('test_key', { vk: 0x1b, injected: true })).paused, false, 'Agent Esc must not stop takeover');
   assert.equal((await control.command('test_key', { vk: 0x41, injected: false })).paused, false, 'Other physical keys must not stop takeover');
   const stopped = await control.command('test_key', { vk: 0x1b, injected: false });

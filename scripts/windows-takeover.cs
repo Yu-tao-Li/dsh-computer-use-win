@@ -455,21 +455,7 @@ namespace DshTakeover {
       keyboard=new KeyboardWatch(eventName,HandleKey);
       inbox=new PointerInbox(PointTo);
       timer.Interval = 35;
-      timer.Tick += delegate {
-        compact.Step();
-        // A window the user is moving or resizing goes once they are done.
-        if(progress!=null&&progressPreviewUntil!=DateTime.MaxValue&&DateTime.UtcNow>progressPreviewUntil&&!progress.Adjusting){progressPreviewUntil=DateTime.MinValue;CloseProgress();}
-        if(progressCloseWhenIdle&&progress!=null&&!progress.Adjusting)CloseProgress();
-        TrackProgressPointer();
-
-        double elapsed = hideAt == DateTime.MaxValue ? -1 : (DateTime.UtcNow - hideAt).TotalMilliseconds;
-        if (elapsed >= 160) { HideFrames(); HidePointer(); ForgetAgentPointer(); compact.Restore(); armed = false; CursorSkin.Restore(); hideAt = DateTime.MaxValue; SyncTimer(); return; }
-        byte alpha = elapsed >= 0 ? (byte)Math.Max(0, 255 * (1 - elapsed / 160)) : (byte)255;
-        if(armed&&!paused)RefreshDisplays(false);
-        UpdatePointer(alpha);
-        PresentBanner(alpha);
-        SyncTimer();
-      };
+      timer.Tick += delegate { Tick(); };
       SyncTimer();
       SystemEventsSubscribe();
       new Thread(ReadCommands) { IsBackground = true, Name = "DSH takeover control" }.Start();
@@ -478,12 +464,48 @@ namespace DshTakeover {
       // interop process that started this one (#79).
       Emit(new { kind = "ready", hookActive = keyboard.Active, monitors = displays.Length, pid = System.Diagnostics.Process.GetCurrentProcess().Id });
     }
+    void Tick() {
+      compact.Step();
+      // A window the user is moving or resizing goes once they are done.
+      if(progress!=null&&progressPreviewUntil!=DateTime.MaxValue&&DateTime.UtcNow>progressPreviewUntil&&!progress.Adjusting){progressPreviewUntil=DateTime.MinValue;CloseProgress();}
+      if(progressCloseWhenIdle&&progress!=null&&!progress.Adjusting)CloseProgress();
+      TrackProgressPointer();
+
+      double elapsed = hideAt == DateTime.MaxValue ? -1 : (DateTime.UtcNow - hideAt).TotalMilliseconds;
+      if (elapsed >= 160) { HideFrames(); HidePointer(); ForgetAgentPointer(); compact.Restore(); armed = false; CursorSkin.Restore(); hideAt = DateTime.MaxValue; SyncTimer(); return; }
+      byte alpha = elapsed >= 0 ? (byte)Math.Max(0, 255 * (1 - elapsed / 160)) : (byte)255;
+      if(armed&&!paused)RefreshDisplays(false);
+      UpdatePointer(alpha);
+      PresentBanner(alpha);
+      SyncTimer();
+    }
+    // While something moves, frames follow the screen's own beat: a thread
+    // waits for each DWM composition and asks the UI thread for one frame, so
+    // the glow keeps pace with the pointer (a WinForms timer ticks at 15.6 ms
+    // at best, out of step with the screen).
+    Thread framePump; int framePending, pumpedFrames; volatile bool framesWanted;
+    readonly AutoResetEvent frameWake = new AutoResetEvent(false);
+    void PumpFrames() {
+      while (!shuttingDown) {
+        if (!framesWanted) { frameWake.WaitOne(500); continue; }
+        if (Native.DwmFlush() != 0) Thread.Sleep(8);
+        if (!framesWanted || Interlocked.CompareExchange(ref framePending, 1, 0) != 0) continue;
+        try { dispatcher.BeginInvoke(new Action(FrameTick)); }
+        catch (InvalidOperationException) { Interlocked.Exchange(ref framePending, 0); return; }
+      }
+    }
+    void FrameTick() { Interlocked.Exchange(ref framePending, 0); if (!shuttingDown && framesWanted) { pumpedFrames++; Tick(); } }
     void SyncTimer() {
       bool active = !shuttingDown && (armed || hideAt != DateTime.MaxValue || frames.Count > 0 || pointer != null || progress != null || compact.Animating);
       // Faster frames while something moves: the pointer's glide or ring, the
       // banner sliding in, DSH's window.
-      int interval = compact.Animating || Moving() || pills.Exists(pill => pill.Sliding) ? 15 : 35;
-      if (timer.Interval != interval) timer.Interval = interval;
+      bool moving = active && (compact.Animating || Moving() || pills.Exists(pill => pill.Sliding));
+      if (moving && !framesWanted) {
+        if (framePump == null) { framePump = new Thread(PumpFrames) { IsBackground = true, Name = "DSH takeover frames" }; framePump.Start(); }
+        frameWake.Set();
+      }
+      framesWanted = moving;
+      if (timer.Interval != 35) timer.Interval = 35;
       if (active && !timer.Enabled) timer.Start();
       else if (!active && timer.Enabled) timer.Stop();
     }
@@ -691,6 +713,9 @@ namespace DshTakeover {
           testPointerPoint=new Native.Point(Get(command,"x",200),Get(command,"y",200)); agentTarget=null; UpdatePointer(255);
         } else if (action == "test_point_to" && testMode) {
           PointTo(Get(command,"x",200),Get(command,"y",200),Get(command,"click",false));
+        } else if (action == "test_frames" && testMode) {
+          int counted = pumpedFrames; pumpedFrames = 0;
+          Emit(new { id=id,ok=true,frames=counted }); return;
         } else if (action == "test_pill_scale" && testMode) {
           Emit(new { id=id,ok=true,scale=Pill.ScreenScale(Get(command,"width",1920),(float)Get(command,"scale",1.0)) }); return;
         } else if (action == "test_pointer_layout" && testMode) {
@@ -895,7 +920,7 @@ namespace DshTakeover {
     }
     protected override void Dispose(bool disposing) {
       if (disposing && !shuttingDown) {
-        shuttingDown = true; cancel.Set(); timer.Stop(); timer.Dispose(); HideFrames(); HidePointer(); CursorSkin.Restore(); CloseProgress();
+        shuttingDown = true; framesWanted = false; frameWake.Set(); cancel.Set(); timer.Stop(); timer.Dispose(); HideFrames(); HidePointer(); CursorSkin.Restore(); CloseProgress();
         compact.Restore(); FinishCompact(); if (inbox != null) inbox.Dispose();
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplaysChanged;
         Microsoft.Win32.SystemEvents.SessionSwitch -= SessionChanged;
@@ -1283,10 +1308,12 @@ namespace DshTakeover {
     // ripple: 0..1 while a click ring spreads, otherwise negative. breathe:
     // 0..1, the glow's slow pulse.
     // The picture is drawn again only when it changes; a move alone reuses it.
-    string drawn="";
+    string drawn=""; Native.Point placed; byte placedAlpha;
     internal void Update(Native.Point point, byte alpha, float ripple, float breathe, bool arrow) {
       float zoom=Zoom(point);
       string key=zoom+"|"+(ripple<0?-1:(int)(ripple*40))+"|"+(int)(breathe*24)+"|"+arrow;
+      if(key==drawn&&bitmap!=IntPtr.Zero&&point.x==placed.x&&point.y==placed.y&&alpha==placedAlpha)return;
+      placed=point;placedAlpha=alpha;
       if(key!=drawn||bitmap==IntPtr.Zero)using(var image=Draw(zoom,ripple,breathe,arrow)) {
         IntPtr next=image.GetHbitmap(Color.FromArgb(0));
         IntPtr selected=Native.SelectObject(dc,next);
@@ -1643,15 +1670,21 @@ namespace DshTakeover {
       return total;
     }
     // dot: the dot's opacity, 0..1.
+    // The dot alone, at its shade (0..1) over the pill's fill.
+    internal static void DrawDot(Graphics g, Font font, float x, float y, float scale, float dot) {
+      float border = Border(scale), middle = y + Height(font, scale) / 2, size = Dot * scale;
+      int a = (int)Math.Round(255 * Math.Max(0f, Math.Min(1f, dot)));
+      if (a == 0) return;
+      using (var fill = new SolidBrush(Color.FromArgb(a, 143, 166, 255))) g.FillEllipse(fill, x + border + PadLeft * scale, middle - size / 2, size, size);
+    }
     internal static void Draw(Graphics g, string text, Font font, float x, float y, float width, float scale, float dot) {
       float border = Border(scale), height = Height(font, scale), middle = y + height / 2;
       using (var shape = Frame.Rounded(new RectangleF(x + border / 2, y + border / 2, width - border, height - border), (height - border) / 2)) {
         using (var fill = new SolidBrush(Color.FromArgb(255, 242, 245, 255))) g.FillPath(fill, shape);
         using (var outline = new Pen(Color.FromArgb(255, 211, 221, 255), border)) g.DrawPath(outline, shape);
       }
-      float left = x + border + PadLeft * scale, size = Dot * scale;
-      using (var fill = new SolidBrush(Color.FromArgb((int)Math.Round(255 * Math.Max(0f, Math.Min(1f, dot))), 143, 166, 255))) g.FillEllipse(fill, left, middle - size / 2, size, size);
-      left += size + Gap * scale;
+      DrawDot(g, font, x, y, scale, dot);
+      float left = x + border + PadLeft * scale + Dot * scale + Gap * scale;
       // GDI+ puts the baseline one (unrounded) ascent below the box's top.
       float baseline = y + border + PadY * scale + (float)Math.Round(Ascent(font)), right = x + width - border - PadRight * scale;
       var box = new RectangleF(left, baseline - Ascent(font), Math.Max(1f, right - left + 1), LineBox(font) + 2);
@@ -1700,34 +1733,52 @@ namespace DshTakeover {
     internal bool CaptureExcluded { get { uint affinity; return Native.GetWindowDisplayAffinity(Handle, out affinity) && affinity == 0x11; } }
     internal bool ClickThrough { get { return (Native.GetWindowLong(Handle, -20) & 0x08080020) == 0x08080020; } }
     internal bool Sliding { get { return (DateTime.UtcNow - shownAt).TotalMilliseconds < SlideMs; } }
+    // Frames come as often as the screen shows them, so nothing is drawn
+    // again that would look the same: the dot's shade moves in 32 steps, and
+    // once the pill rests its text is drawn once and only the dot after.
+    const int DotSteps = 32;
+    Bitmap still; string drawn = ""; byte presented;
     internal void Present(byte alpha, long clockMs) {
       if (IsDisposed) return;
       double age = (DateTime.UtcNow - shownAt).TotalMilliseconds;
       double slide = Math.Min(1, age / SlideMs), eased = 1 - Math.Pow(1 - slide, 4), fade = Math.Min(1, age / FadeMs);
-      float dot = (float)(1 - .65 * (.5 - .5 * Math.Cos(2 * Math.PI * (clockMs % (long)PulseMs) / PulseMs)));
-      using (var image = Draw(eased, dot)) {
+      int dot = (int)Math.Round(DotSteps * (1 - .65 * (.5 - .5 * Math.Cos(2 * Math.PI * (clockMs % (long)PulseMs) / PulseMs))));
+      byte shown = (byte)Math.Round(alpha * fade);
+      string key = (slide >= 1 ? "rest" : eased.ToString("R")) + "|" + dot;
+      if (key == drawn && shown == presented && bitmap != IntPtr.Zero) return;
+      if (key != drawn || bitmap == IntPtr.Zero) using (var image = Draw(eased, dot / (float)DotSteps, slide >= 1)) {
         IntPtr next = image.GetHbitmap(Color.FromArgb(0));
         IntPtr selected = Native.SelectObject(dc, next);
         if (bitmap == IntPtr.Zero) previous = selected; else Native.DeleteObject(bitmap);
-        bitmap = next;
+        bitmap = next; drawn = key;
       }
+      presented = shown;
       var destination = new Native.Point(Left, Top); var origin = new Native.Point(0, 0); var size = new Native.Size(Width, Height);
-      var blend = new Native.Blend { op = 0, flags = 0, alpha = (byte)Math.Round(alpha * fade), format = 1 };
+      var blend = new Native.Blend { op = 0, flags = 0, alpha = shown, format = 1 };
       if (!Native.UpdateLayeredWindow(Handle, IntPtr.Zero, ref destination, ref size, dc, ref origin, 0, ref blend, 2)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Could not present takeover banner");
     }
-    Bitmap Draw(double eased, float dot) {
+    Bitmap Draw(double eased, float dot, bool resting) {
+      float rest = bottom ? Height - Pill.Top * scale - pillHeight : Pill.Top * scale;
+      float hidden = bottom ? Height + 2 : -pillHeight - 2, y = (float)(hidden + (rest - hidden) * eased);
       var image = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb);
       using (var g = Graphics.FromImage(image)) {
         g.Clear(Color.Transparent); g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-        float rest = bottom ? Height - Pill.Top * scale - pillHeight : Pill.Top * scale;
-        float hidden = bottom ? Height + 2 : -pillHeight - 2;
-        Pill.Draw(g, text, font, 2, (float)(hidden + (rest - hidden) * eased), pillWidth, scale, dot);
+        if (!resting) { Pill.Draw(g, text, font, 2, y, pillWidth, scale, dot); return image; }
+        if (still == null) {
+          still = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb);
+          using (var s = Graphics.FromImage(still)) {
+            s.Clear(Color.Transparent); s.SmoothingMode = SmoothingMode.AntiAlias; s.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            Pill.Draw(s, text, font, 2, rest, pillWidth, scale, 0f);
+          }
+        }
+        g.CompositingMode = CompositingMode.SourceCopy; g.DrawImageUnscaled(still, 0, 0);
+        g.CompositingMode = CompositingMode.SourceOver; Pill.DrawDot(g, font, 2, rest, scale, dot);
       }
       return image;
     }
     protected override void Dispose(bool disposing) {
       if (dc != IntPtr.Zero) { if (bitmap != IntPtr.Zero) { Native.SelectObject(dc, previous); Native.DeleteObject(bitmap); } Native.DeleteDC(dc); dc = IntPtr.Zero; }
-      if (disposing) font.Dispose();
+      if (disposing) { font.Dispose(); if (still != null) { still.Dispose(); still = null; } }
       base.Dispose(disposing);
     }
   }
