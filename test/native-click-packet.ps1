@@ -31,7 +31,7 @@ if($xs[-1] -ne 1000){throw 'The glide must end exactly on the target'}
 for($i=1;$i -lt $xs.Count;$i++){if($xs[$i] -lt $xs[$i-1]){throw 'The glide must not turn back'}}
 if($xs[0] -gt 10){throw 'The glide must start slowly, not jump'}
 $expected=[WindowsComputerUseNative]::GlideMs(1000)
-for($i=0;$i -lt $xs.Count-1;$i++){$ideal=1000*[WindowsComputerUseNative]::GlideEase([Math]::Min(1,$times[$i]/$expected));if([Math]::Abs($xs[$i]-$ideal) -gt 40){throw ('Glide step '+$i+' at '+$times[$i]+' ms is at '+$xs[$i]+' px, the curve says '+[Math]::Round($ideal))}}
+for($i=0;$i -lt $xs.Count-1;$i++){$ideal=1000*[WindowsComputerUseNative]::GlideEase([Math]::Min([double]1,[double]$times[$i]/$expected));if([Math]::Abs($xs[$i]-$ideal) -gt 40){throw ('Glide step '+$i+' at '+$times[$i]+' ms is at '+$xs[$i]+' px, the curve says '+[Math]::Round($ideal))}}
 if($times[-1] -lt $expected-1 -or $times[-1] -gt $expected+250){throw ('The glide took '+$times[-1]+' ms, expected about '+$expected)}
 $gaps=@();for($i=1;$i -lt $times.Count;$i++){$gaps+=$times[$i]-$times[$i-1]}
 $median=($gaps|Sort-Object)[[int][Math]::Floor($gaps.Count/2)]
