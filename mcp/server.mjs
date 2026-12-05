@@ -700,6 +700,12 @@ if (visualControls && computerUseEnabled) {
       description:'Request local visual candidates even in a dense native window. False skips local vision for this snapshot.'};
   }
 }
+// What the step is for, in the model's own words, for the user's step list
+// in the chat. Display only: it is checked like any argument, then dropped
+// before the action runs.
+const STEP_LABEL = { type: "string", maxLength: 200,
+  description: "Recommended on every call: what this step does, in the user's language and at most about 12 words, e.g. 'Open the Downloads folder'. Shown in the user's chat step list; it does not change the action." };
+for (const tool of tools) if (tool.name !== "windows_computer_use_health") tool.inputSchema.properties.step = STEP_LABEL;
 const scopedTools = tools.map(scopeToolDefinition);
 const concisePropertyDescriptions = {
   vision:'Request local icon candidates; false skips vision.',
@@ -719,7 +725,8 @@ const concisePropertyDescriptions = {
   resolveControl: 'Optional UIA hit-test (may block on documents).',
   browserTab: 'Tab ID from list_windows.',
   maxBytes: 'Byte budget; over it the result shrinks, full copy in a file.',
-  treeDeltaBase: "'start', then the treeId: changes only."
+  treeDeltaBase: "'start', then the treeId: changes only.",
+  step: "Recommended: this step in the user's language, at most ~12 words, for their chat step list. Display only."
 };
 function compactSchema(schema, key) {
   const result = {};
@@ -1654,6 +1661,7 @@ async function callTool(name, args, request) {
   }
   assertOperation(name, args, { env: process.env, grants: request?.approvalGrants });
   if (!batchPrevalidated.has(args)) args = validateArguments(scopedInputSchema(definition, shortName, sessionScope), args);
+  if (Object.hasOwn(args, 'step')) { const { step: _label, ...action } = args; args = action; }
   args = validateTargetArgs(args);
   if (name === 'windows_computer_use_batch') return runBatch(args, request);
   const actionName = name.replace("windows_computer_use_", "");

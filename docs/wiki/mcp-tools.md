@@ -2,6 +2,8 @@
 
 The Node server enforces the same schemas returned by tools/list. Unknown properties, wrong types and out-of-range values fail before backend execution. Tool names are prefixed windows_computer_use_; the DSH bridge typically adds mcp__wincu__.
 
+Every tool except health accepts an optional `step` string (at most 200 characters): what this call does, in the user's language and about 12 words. It is for display only: DSH's chat lists the calls as steps under these names, and the server drops the argument after validation, before the action runs (approval grants still cover it). The server instructions ask the model to pass it on every call; without it, the chat names the step from the action and its target.
+
 ## Observation and task verification
 
 Gecko desktop trees now apply the same depth accounting to unnamed Gecko layout panes as Chromium panes: window-scoped reads reach page content at default depths, while desktop overviews remain bounded. This is independent of the experimental browser lane; it does not claim that every Firefox/ESR provider needs Chromium-style warm-up.

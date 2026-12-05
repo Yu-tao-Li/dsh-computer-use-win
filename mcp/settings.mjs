@@ -161,6 +161,8 @@ export function buildServerInstructions(settings = {}, allowed = enabledToolsFor
   const desktopInstructions = computerUseEnabled && allowedSet.has('keypress')
     ? 'Excel: select an exact range with Ctrl+G and enter its address in the observed Go To dialog, not a worksheet cell or formula bar. For Ribbon key tips use one keypress with keys and thenKeys, e.g. keys:["alt","h"], thenKeys:[["o"],["w"]] opens Column Width without returning focus between chords; type a value such as the width only after the dialog is observed, since keys sent while a key tip did not engage land in the cell. Prefer numeric column widths or AutoFit to dragging boundaries. For long text, set bounded widths, enable Wrap Text in Format Cells > Alignment, then AutoFit Row Height; inspect the saved result.'
     : '';
-  const parts = [isManagementOnly ? capabilityInstructions : '', routingInstructions, desktopInstructions].filter(Boolean);
+  // The user's chat lists the calls as steps, named by this argument.
+  const stepInstructions = "Give every Windows Computer Use call a step argument: what the step does, in the user's language, at most about 12 words (e.g. 'Open the Downloads folder'). The user's chat lists these as the steps.";
+  const parts = [isManagementOnly ? capabilityInstructions : '', routingInstructions, desktopInstructions, stepInstructions].filter(Boolean);
   return parts.length ? parts.join('\n\n') : undefined;
 }

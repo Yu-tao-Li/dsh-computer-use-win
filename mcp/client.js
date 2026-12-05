@@ -3508,6 +3508,11 @@ window.__ModuleLoader__.load({
     // where the call says it, its target; typed text is not shown.
     const stepKeys={snapshot:'step_see',screenshot:'step_see',accessibility_tree:'step_read',list_windows:'step_windows',find:'step_find',element_info:'step_read',click:'step_click',double_click:'step_doubleClick',move:'step_move',drag:'step_drag',scroll:'step_scroll',type_text:'step_type',keypress:'step_key',focus:'step_focus',invoke:'step_invoke',set_value:'step_value',activate_window:'step_window',wait:'step_wait',ocr:'step_ocr',wait_for:'step_verify',close_window:'step_close',move_window:'step_moveWindow',launch_app:'step_launch',batch:'step_batch'};
     const quoted=(value,limit)=>{const text=String(value??'').replace(/\s+/g,' ').trim();return text?'「'+(text.length>limit?text.slice(0,limit)+'…':text)+'」':'';};
+    // What DeepSeek said the step is for (the tools' optional step argument).
+    function namedStep(call){
+      const text=String(objectArgs(call.args).step??'').replace(/\s+/g,' ').trim();
+      return text.length>48?text.slice(0,48)+'…':text;
+    }
     function stepLabel(call,t){
       const args=objectArgs(call.args),action=shortTool(call.name),data=receipt(call.message);
       let label=t(stepKeys[action]||'seriesTitle');
@@ -3525,17 +3530,20 @@ window.__ModuleLoader__.load({
       if(step==='stopped')return svg(h('circle',{cx:8,cy:8,r:6.4,fill:'none',stroke:'currentColor',strokeWidth:1.5,strokeDasharray:'2.5 2.2'}));
       return svg(h('circle',{cx:8,cy:8,r:8,fill:'currentColor'}),h('path',{className:'wcu-step-mark',d:step==='failed'?'M5.7 5.7l4.6 4.6M10.3 5.7l-4.6 4.6':'M4.7 8.3l2.2 2.2 4.4-4.7',fill:'none',strokeWidth:1.7,strokeLinecap:'round',strokeLinejoin:'round'}));
     }
-    // Finished waits are left out (unless there is nothing else), and the same
-    // finished step done again right after shares its line.
+    // Lines name what DeepSeek said each step is for, or else the action and
+    // its target. Finished waits are left out (unless there is nothing else).
+    // Calls in a row with the same description share a line, which shows the
+    // latest one's state; repeated generic actions share a line only once
+    // done, counted (×3).
     function stepRows(state,t){
       const rows=skipWaits=>{
         const out=[];
         for(const call of state.calls){
           const step=call.status==='working'&&state.ended?'stopped':call.status;
           if(skipWaits&&step==='completed'&&shortTool(call.name)==='wait')continue;
-          const label=stepLabel(call,t),last=out[out.length-1];
-          if(last&&step==='completed'&&last.step==='completed'&&last.label===label){last.count++;continue;}
-          out.push({key:call.id??call.seq,step,label,count:1});
+          const named=namedStep(call),label=named||stepLabel(call,t),last=out[out.length-1];
+          if(last&&last.label===label&&last.named===!!named&&(named||step==='completed'&&last.step==='completed')){last.count++;last.step=step;continue;}
+          out.push({key:call.id??call.seq,step,label,named:!!named,count:1});
         }
         return out;
       };
@@ -3592,7 +3600,7 @@ window.__ModuleLoader__.load({
         h('ol',null,
           hidden>0&&h('li',{key:'earlier'},h('button',{type:'button',onClick:()=>setExpanded(true)},svg(h('path',{d:'M4.5 6.5L8 10l3.5-3.5',fill:'none',stroke:'currentColor',strokeWidth:1.6,strokeLinecap:'round',strokeLinejoin:'round'})),t('stepsEarlier').replace('{count}',String(hidden)))),
           ...rows.slice(hidden).map(row=>h('li',{key:row.key,'data-step':row.step},stepIcon(row.step),h('span',null,row.label),
-            row.count>1&&h('span',{className:'wcu-step-note'},'×'+row.count),
+            row.count>1&&!row.named&&h('span',{className:'wcu-step-note'},'×'+row.count),
             (row.step==='failed'||row.step==='stopped')&&h('span',{className:'wcu-step-note'},t(row.step==='stopped'?'stoppedAction':'stepFailed'))))));
     }
     function registerActivity(ctx){

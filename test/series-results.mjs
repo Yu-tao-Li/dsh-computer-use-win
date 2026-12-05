@@ -103,6 +103,13 @@ assert.equal(step({block:{callId:'c1',name:tool('wait'),argsRaw:'{"milliseconds"
   const moves=turn(hosts['0.2'],[['c1','move',{x:1,y:2},ok],['c2','wait',{milliseconds:500},ok],['c3','move',{x:3,y:4},ok],['c4','drag',{},ok],['c5','ocr',{},stopped,true]]);
   const merged=renderToStaticMarkup(React.createElement(SeriesRow,{node:{data:moves},t}));
   assert.deepEqual([...merged.matchAll(/<li data-step="(\w+)">.*?<span>([^<]*)<\/span>(?:<span class="wcu-step-note">([^<]*)<\/span>)?/g)].map(m=>m.slice(1).filter(Boolean).join(' ')),['completed step_move ×2','completed step_drag','stopped step_ocr stoppedAction']);
+  // DeepSeek's own name for a step (the step argument) comes first; calls in a
+  // row with the same name share one line, in the latest call's state.
+  const rows=html=>[...html.matchAll(/<li data-step="(\w+)">.*?<span>([^<]*)<\/span>(?:<span class="wcu-step-note">([^<]*)<\/span>)?/g)].map(m=>m.slice(1).filter(Boolean).join(' '));
+  const named=turn(hosts['0.2'],[['c1','move',{x:1,y:2,step:'找到要拖动的图标'},ok],['c2','move',{x:3,y:4,step:' 找到要拖动的图标 '},ok],['c3','drag',{step:'把图标拖到「素材」文件夹'},ok],['c4','screenshot',{},ok]]);
+  assert.deepEqual(rows(renderToStaticMarkup(React.createElement(SeriesRow,{node:{data:named},t}))),['completed 找到要拖动的图标','completed 把图标拖到「素材」文件夹','completed step_see']);
+  const going=replay([start,{seq:10,type:'tool/call',data:{turn:1,callId:'n1',name:tool('move'),arguments:{step:'找到图标'}}},{seq:11,type:'tool/result',data:{turn:1,message:hosts['0.2']('n1',ok)}},{seq:12,type:'tool/call',data:{turn:1,callId:'n2',name:tool('move'),arguments:{step:'找到图标'}}}]);
+  assert.deepEqual(rows(renderToStaticMarkup(React.createElement(SeriesRow,{node:{data:going},t}))),['working 找到图标']);
   // After the turn, a long list keeps its last five steps.
   const long=turn(hosts['0.2'],Array.from({length:11},(_,i)=>['c'+i,'keypress',{keys:['F'+(i+1)]},ok]));
   const folded=renderToStaticMarkup(React.createElement(SeriesRow,{node:{data:long},t}));
