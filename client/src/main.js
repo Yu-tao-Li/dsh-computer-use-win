@@ -1890,6 +1890,22 @@ window.__ModuleLoader__.load({
       if(action==='find'&&args.query)label+='「'+String(args.query).slice(0,60)+'」';
       return label;
     }
+    // The step list in the chat, after the approved preview: each step a line
+    // with a ring while it runs, a green check once done. The labels name the
+    // action and, where the call says it, its target; typed text is not shown.
+    const stepKeys={snapshot:'step_see',screenshot:'step_see',accessibility_tree:'step_read',list_windows:'step_windows',find:'step_find',element_info:'step_read',click:'step_click',double_click:'step_doubleClick',move:'step_move',drag:'step_drag',scroll:'step_scroll',type_text:'step_type',keypress:'step_key',focus:'step_focus',invoke:'step_invoke',set_value:'step_value',activate_window:'step_window',wait:'step_wait',ocr:'step_ocr',wait_for:'step_verify',close_window:'step_close',move_window:'step_moveWindow',launch_app:'step_launch',batch:'step_batch'};
+    const quoted=(value,limit)=>{const text=String(value??'').replace(/\s+/g,' ').trim();return text?'「'+(text.length>limit?text.slice(0,limit)+'…':text)+'」':'';};
+    function stepLabel(call,t){
+      const args=objectArgs(call.args),action=shortTool(call.name),data=receipt(call.message);
+      let label=t(stepKeys[action]||'seriesTitle');
+      if(['activate_window','close_window','move_window'].includes(action))label+=quoted(args.windowTitle,40);
+      else if(action==='find')label+=quoted(args.query,40);
+      else if(['click','double_click','invoke','focus','set_value'].includes(action))label+=quoted(data.element?.name,30);
+      else if(action==='keypress'&&Array.isArray(args.keys))label+=' '+args.keys.map(String).join('+').slice(0,40);
+      else if(action==='launch_app'&&args.target)label+=quoted(String(args.target).split(/[\\/]/).pop().replace(/\.(?:exe|lnk|com)$/i,''),40);
+      return label;
+    }
+    const stepsCss=`.wcu-steps{color:var(--dsw-alias-label-secondary,inherit);font-size:13px;line-height:1.6;margin:6px 0}.wcu-steps>summary{cursor:pointer;display:flex;align-items:center;gap:8px;list-style:none}.wcu-steps>summary::-webkit-details-marker{display:none}.wcu-steps .wcu-steps-title{color:var(--dsw-alias-label-primary,inherit)}.wcu-steps .wcu-steps-state{font-size:12px;opacity:.72;margin-left:4px}.wcu-steps ul{list-style:none;margin:4px 0 0;padding:0}.wcu-steps li{display:flex;align-items:center;gap:8px;padding:3px 0;animation:wcu-step-in .3s ease-out}.wcu-steps li>i{width:14px;height:14px;border-radius:50%;border:2px solid #c6cbd5;flex:none;position:relative}.wcu-steps li[data-step=working]>i{border-color:#4d6bfe;border-right-color:transparent;animation:wcu-spin .8s linear infinite}.wcu-steps li[data-step=completed]>i{border-color:#1aa260;background:#1aa260}.wcu-steps li[data-step=completed]>i::after{content:"";position:absolute;left:3px;top:0;width:4px;height:7px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}.wcu-steps li[data-step=failed]>i,.wcu-steps li[data-step=stopped]>i{border-color:#d4504a;background:#d4504a}.wcu-steps li[data-step=failed]>i::after,.wcu-steps li[data-step=stopped]>i::after{content:"";position:absolute;left:3px;top:6px;width:8px;height:2px;background:#fff}@keyframes wcu-spin{to{transform:rotate(360deg)}}@keyframes wcu-step-in{from{opacity:0;transform:translateY(4px)}}@media (prefers-reduced-motion:reduce){.wcu-steps li,.wcu-steps li>i{animation:none!important}}`;
     function seriesText(calls,t){
       const textCall=calls.find(c=>c.status==='completed'&&shortTool(c.name)==='type_text'&&typeof objectArgs(c.args).text==='string');
       const query=textCall?objectArgs(textCall.args).text.trim():'';
@@ -1938,11 +1954,20 @@ window.__ModuleLoader__.load({
       match:event=>seriesEvents.includes(event.type)&&Number.isInteger(event.data?.turn)?{id:String(event.data.turn),role:event.type==='turn/start'?'start':'update'}:null,
       start:(_context,match)=>reduceSeries({calls:[],seq:match.event.seq,ended:false},match.event),
       update:(context,match)=>reduceSeries(context.state,match.event),
-      buildViewNode:context=>!context.state?.ended||!context.state.calls.length?null:{key:context.key,kind:'wincu-series',id:context.id,target:'chat',anchorSeq:context.state.calls[0].seq,location:context.start?.location??{kind:'unresolved'},visibility:'visible',data:context.state}
+      // Shown from the first step on, live, at the Turn level: a finished
+      // Turn's folded process does not hide it.
+      buildViewNode:context=>!context.state?.calls.length?null:{key:context.key,kind:'wincu-series',id:context.id,target:'chat',anchorSeq:context.state.calls[0].seq,location:context.start?.location??{kind:'unresolved'},visibility:'visible',groupTree:'turn',data:context.state}
     };
-    function SeriesRow({node,t,renderFactorySlot,loadImage}){
-      const state=node.data,status=state.reason==='aborted'||state.calls.some(c=>c.status==='stopped')?'stoppedAction':state.reason==='error'||state.calls.some(c=>c.status!=='completed')?'failedAction':'completed';
-      return h('details',{className:'wcu-activity','data-wincu-series':true},h('style',null,activityCss),h('summary',null,mouseIcon(),h('span',{className:'wcu-activity-label'},seriesText(state.calls,t)),h('span',{className:'wcu-activity-state'},t(status)+' · '+state.calls.length+' '+t('seriesCount'))),h('ol',null,...state.calls.map(call=>h('li',{key:call.id},actionText(call,t),activityBody(call,renderFactorySlot,loadImage,t)))));
+    function SeriesRow({node,t}){
+      const state=node.data,running=!state.ended;
+      const status=running?'working':state.reason==='aborted'||state.calls.some(c=>c.status==='stopped')?'stoppedAction':state.reason==='error'||state.calls.some(c=>c.status!=='completed')?'failedAction':'completed';
+      // Open while DSH works; a long finished list folds once, then stays as the user leaves it.
+      const [open,setOpen]=React.useState(true),folded=React.useRef(false);
+      React.useEffect(()=>{if(state.ended&&!folded.current){folded.current=true;if(state.calls.length>8)setOpen(false);}},[state.ended,state.calls.length]);
+      const stepState=call=>call.status==='working'&&state.ended?'stopped':call.status;
+      return h('details',{className:'wcu-steps','data-wincu-series':true,'data-wincu-running':running||undefined,open,onToggle:e=>setOpen(e.currentTarget.open)},h('style',null,stepsCss),
+        h('summary',null,mouseIcon(),h('span',{className:'wcu-steps-title'},running?t('stepsWorking'):seriesText(state.calls,t)),h('span',{className:'wcu-steps-state'},(running?'':t(status)+' · ')+state.calls.length+' '+t('seriesCount'))),
+        h('ul',null,...state.calls.map(call=>h('li',{key:call.id??call.seq,'data-step':stepState(call)},h('i',{'aria-hidden':true}),h('span',null,stepLabel(call,t))))));
     }
     function registerActivity(ctx){
       ctx.slots.inject('tool.call.toolview',function*(){for(const name of allToolNames)for(const prefix of ['mcp__wincu__windows_computer_use_','windows_computer_use_'])yield ctx.slots.register({name:'tool.call.toolview',key:prefix+name,locale:NS},MouseToolRow);});

@@ -216,7 +216,7 @@ window.__ModuleLoader__.load({
   "indicatorEnabled": true,
   "cursorIndicatorEnabled": true,
   "remoteIndicatorVisible": true,
-  "indicatorText": "DSH 正在控制电脑",
+  "indicatorText": "DeepSeek 正在使用你的电脑",
   "indicatorPosition": "top",
   "indicatorIdleMs": 800,
   "stopShortcut": "",
@@ -442,7 +442,7 @@ window.__ModuleLoader__.load({
     "escTitle": "按 Esc 停止",
     "extraStop": "停止键",
     "ms": "毫秒",
-    "indicatorDefault": "DSH 正在控制电脑",
+    "indicatorDefault": "DeepSeek 正在使用你的电脑",
     "issueBefore": "如有问题，欢迎去",
     "issueLink": "提 Issue",
     "issueAfter": "，您来许愿，我来实现！",
@@ -700,6 +700,29 @@ window.__ModuleLoader__.load({
     "searchSubmitted": "在浏览器中提交了搜索",
     "searchObserved": "在浏览器中搜索了",
     "seriesCount": "步操作",
+    "stepsWorking": "正在操作电脑",
+    "step_see": "查看屏幕",
+    "step_read": "读取界面控件",
+    "step_windows": "查看打开的窗口",
+    "step_find": "查找控件",
+    "step_click": "点击",
+    "step_doubleClick": "双击",
+    "step_move": "移动鼠标",
+    "step_drag": "拖动",
+    "step_scroll": "滚动页面",
+    "step_type": "输入文字",
+    "step_key": "按下",
+    "step_focus": "聚焦控件",
+    "step_invoke": "操作控件",
+    "step_value": "填写控件内容",
+    "step_window": "切换到窗口",
+    "step_wait": "等待界面响应",
+    "step_ocr": "识别屏幕文字",
+    "step_verify": "检查操作结果",
+    "step_close": "关闭窗口",
+    "step_moveWindow": "移动窗口",
+    "step_launch": "启动",
+    "step_batch": "连续操作",
     "stepError": "操作失败",
     "and": "，并",
     "previewTitle": "在屏幕上预览接管提示",
@@ -1031,7 +1054,7 @@ window.__ModuleLoader__.load({
     "escTitle": "Press Esc to stop",
     "extraStop": "Stop keys",
     "ms": "ms",
-    "indicatorDefault": "DSH is controlling your computer",
+    "indicatorDefault": "DeepSeek is using your computer",
     "issueBefore": "Found a problem or have a wish? ",
     "issueLink": "Open an issue",
     "issueAfter": " — you make the wish, I’ll work on it!",
@@ -1289,6 +1312,29 @@ window.__ModuleLoader__.load({
     "searchSubmitted": "Submitted a browser search for",
     "searchObserved": "Searched the browser for",
     "seriesCount": "steps",
+    "stepsWorking": "Using your computer",
+    "step_see": "Look at the screen",
+    "step_read": "Read the window's controls",
+    "step_windows": "List open windows",
+    "step_find": "Find a control",
+    "step_click": "Click",
+    "step_doubleClick": "Double-click",
+    "step_move": "Move the pointer",
+    "step_drag": "Drag",
+    "step_scroll": "Scroll",
+    "step_type": "Type text",
+    "step_key": "Press",
+    "step_focus": "Focus a control",
+    "step_invoke": "Use a control",
+    "step_value": "Fill in a control",
+    "step_window": "Switch to window",
+    "step_wait": "Wait for the window",
+    "step_ocr": "Read text on screen",
+    "step_verify": "Check the result",
+    "step_close": "Close the window",
+    "step_moveWindow": "Move the window",
+    "step_launch": "Start",
+    "step_batch": "Several actions",
     "stepError": "Action failed",
     "and": ", then ",
     "previewTitle": "Preview the takeover cues on screen",
@@ -1579,6 +1625,9 @@ window.__ModuleLoader__.load({
   }
 };
     const defaultIndicatorTexts = [
+  "DeepSeek 正在使用你的电脑",
+  "DeepSeek is using your computer",
+  "DeepSeek использует ваш компьютер",
   "DSH 正在控制电脑",
   "DSH is controlling your computer",
   "DSH управляет компьютером"
@@ -3459,6 +3508,22 @@ window.__ModuleLoader__.load({
       if(action==='find'&&args.query)label+='「'+String(args.query).slice(0,60)+'」';
       return label;
     }
+    // The step list in the chat, after the approved preview: each step a line
+    // with a ring while it runs, a green check once done. The labels name the
+    // action and, where the call says it, its target; typed text is not shown.
+    const stepKeys={snapshot:'step_see',screenshot:'step_see',accessibility_tree:'step_read',list_windows:'step_windows',find:'step_find',element_info:'step_read',click:'step_click',double_click:'step_doubleClick',move:'step_move',drag:'step_drag',scroll:'step_scroll',type_text:'step_type',keypress:'step_key',focus:'step_focus',invoke:'step_invoke',set_value:'step_value',activate_window:'step_window',wait:'step_wait',ocr:'step_ocr',wait_for:'step_verify',close_window:'step_close',move_window:'step_moveWindow',launch_app:'step_launch',batch:'step_batch'};
+    const quoted=(value,limit)=>{const text=String(value??'').replace(/\s+/g,' ').trim();return text?'「'+(text.length>limit?text.slice(0,limit)+'…':text)+'」':'';};
+    function stepLabel(call,t){
+      const args=objectArgs(call.args),action=shortTool(call.name),data=receipt(call.message);
+      let label=t(stepKeys[action]||'seriesTitle');
+      if(['activate_window','close_window','move_window'].includes(action))label+=quoted(args.windowTitle,40);
+      else if(action==='find')label+=quoted(args.query,40);
+      else if(['click','double_click','invoke','focus','set_value'].includes(action))label+=quoted(data.element?.name,30);
+      else if(action==='keypress'&&Array.isArray(args.keys))label+=' '+args.keys.map(String).join('+').slice(0,40);
+      else if(action==='launch_app'&&args.target)label+=quoted(String(args.target).split(/[\\/]/).pop().replace(/\.(?:exe|lnk|com)$/i,''),40);
+      return label;
+    }
+    const stepsCss=`.wcu-steps{color:var(--dsw-alias-label-secondary,inherit);font-size:13px;line-height:1.6;margin:6px 0}.wcu-steps>summary{cursor:pointer;display:flex;align-items:center;gap:8px;list-style:none}.wcu-steps>summary::-webkit-details-marker{display:none}.wcu-steps .wcu-steps-title{color:var(--dsw-alias-label-primary,inherit)}.wcu-steps .wcu-steps-state{font-size:12px;opacity:.72;margin-left:4px}.wcu-steps ul{list-style:none;margin:4px 0 0;padding:0}.wcu-steps li{display:flex;align-items:center;gap:8px;padding:3px 0;animation:wcu-step-in .3s ease-out}.wcu-steps li>i{width:14px;height:14px;border-radius:50%;border:2px solid #c6cbd5;flex:none;position:relative}.wcu-steps li[data-step=working]>i{border-color:#4d6bfe;border-right-color:transparent;animation:wcu-spin .8s linear infinite}.wcu-steps li[data-step=completed]>i{border-color:#1aa260;background:#1aa260}.wcu-steps li[data-step=completed]>i::after{content:"";position:absolute;left:3px;top:0;width:4px;height:7px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}.wcu-steps li[data-step=failed]>i,.wcu-steps li[data-step=stopped]>i{border-color:#d4504a;background:#d4504a}.wcu-steps li[data-step=failed]>i::after,.wcu-steps li[data-step=stopped]>i::after{content:"";position:absolute;left:3px;top:6px;width:8px;height:2px;background:#fff}@keyframes wcu-spin{to{transform:rotate(360deg)}}@keyframes wcu-step-in{from{opacity:0;transform:translateY(4px)}}@media (prefers-reduced-motion:reduce){.wcu-steps li,.wcu-steps li>i{animation:none!important}}`;
     function seriesText(calls,t){
       const textCall=calls.find(c=>c.status==='completed'&&shortTool(c.name)==='type_text'&&typeof objectArgs(c.args).text==='string');
       const query=textCall?objectArgs(textCall.args).text.trim():'';
@@ -3507,11 +3572,20 @@ window.__ModuleLoader__.load({
       match:event=>seriesEvents.includes(event.type)&&Number.isInteger(event.data?.turn)?{id:String(event.data.turn),role:event.type==='turn/start'?'start':'update'}:null,
       start:(_context,match)=>reduceSeries({calls:[],seq:match.event.seq,ended:false},match.event),
       update:(context,match)=>reduceSeries(context.state,match.event),
-      buildViewNode:context=>!context.state?.ended||!context.state.calls.length?null:{key:context.key,kind:'wincu-series',id:context.id,target:'chat',anchorSeq:context.state.calls[0].seq,location:context.start?.location??{kind:'unresolved'},visibility:'visible',data:context.state}
+      // Shown from the first step on, live, at the Turn level: a finished
+      // Turn's folded process does not hide it.
+      buildViewNode:context=>!context.state?.calls.length?null:{key:context.key,kind:'wincu-series',id:context.id,target:'chat',anchorSeq:context.state.calls[0].seq,location:context.start?.location??{kind:'unresolved'},visibility:'visible',groupTree:'turn',data:context.state}
     };
-    function SeriesRow({node,t,renderFactorySlot,loadImage}){
-      const state=node.data,status=state.reason==='aborted'||state.calls.some(c=>c.status==='stopped')?'stoppedAction':state.reason==='error'||state.calls.some(c=>c.status!=='completed')?'failedAction':'completed';
-      return h('details',{className:'wcu-activity','data-wincu-series':true},h('style',null,activityCss),h('summary',null,mouseIcon(),h('span',{className:'wcu-activity-label'},seriesText(state.calls,t)),h('span',{className:'wcu-activity-state'},t(status)+' · '+state.calls.length+' '+t('seriesCount'))),h('ol',null,...state.calls.map(call=>h('li',{key:call.id},actionText(call,t),activityBody(call,renderFactorySlot,loadImage,t)))));
+    function SeriesRow({node,t}){
+      const state=node.data,running=!state.ended;
+      const status=running?'working':state.reason==='aborted'||state.calls.some(c=>c.status==='stopped')?'stoppedAction':state.reason==='error'||state.calls.some(c=>c.status!=='completed')?'failedAction':'completed';
+      // Open while DSH works; a long finished list folds once, then stays as the user leaves it.
+      const [open,setOpen]=React.useState(true),folded=React.useRef(false);
+      React.useEffect(()=>{if(state.ended&&!folded.current){folded.current=true;if(state.calls.length>8)setOpen(false);}},[state.ended,state.calls.length]);
+      const stepState=call=>call.status==='working'&&state.ended?'stopped':call.status;
+      return h('details',{className:'wcu-steps','data-wincu-series':true,'data-wincu-running':running||undefined,open,onToggle:e=>setOpen(e.currentTarget.open)},h('style',null,stepsCss),
+        h('summary',null,mouseIcon(),h('span',{className:'wcu-steps-title'},running?t('stepsWorking'):seriesText(state.calls,t)),h('span',{className:'wcu-steps-state'},(running?'':t(status)+' · ')+state.calls.length+' '+t('seriesCount'))),
+        h('ul',null,...state.calls.map(call=>h('li',{key:call.id??call.seq,'data-step':stepState(call)},h('i',{'aria-hidden':true}),h('span',null,stepLabel(call,t))))));
     }
     function registerActivity(ctx){
       ctx.slots.inject('tool.call.toolview',function*(){for(const name of allToolNames)for(const prefix of ['mcp__wincu__windows_computer_use_','windows_computer_use_'])yield ctx.slots.register({name:'tool.call.toolview',key:prefix+name,locale:NS},MouseToolRow);});

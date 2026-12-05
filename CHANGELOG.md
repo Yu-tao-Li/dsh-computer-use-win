@@ -6,14 +6,17 @@
 
 The on-screen cues while DSH controls the computer now look closer to Claude Desktop's computer use: a pale blue pill banner, DSH's own pointer, and the DSH window moves to the top-right corner while DSH works. This applies to both the Less disruption and Foreground modes.
 
-- **提示条**：顶部（或底部）是一枚浅蓝色胶囊，圆点加粗体蓝字“DSH 正在控制电脑”，屏幕边缘的蓝色光晕更柔和。提示条不再画出 Esc 键帽和停止提示，Esc 和自定义停止键照常有效。
-- **Banner**: a pale blue pill with a dot and bold blue “DSH is controlling your computer” text at the top (or bottom), with a softer blue glow along the screen edges. The bar no longer draws the Esc keycap or stop hint; Esc and a custom stop key still work.
+- **提示条**：顶部（或底部）是一枚浅蓝色胶囊，圆点加粗体蓝字“DeepSeek 正在使用你的电脑”，两种工作方式用同一句；胶囊从屏幕边缘滑入，圆点缓慢闪烁，屏幕边缘的蓝色光晕缓慢呼吸。保存过旧默认文字“DSH 正在控制电脑”的会自动换成新文字。提示条不再画出 Esc 键帽和停止提示，Esc 和自定义停止键照常有效。
+- **Banner**: a pale blue pill with a dot and bold blue “DeepSeek is using your computer” text at the top (or bottom), the same words in both work modes. It slides in from the screen edge, its dot pulses, and the blue glow along the screen edges breathes. A saved old default (“DSH is controlling your computer”) takes the new words. The bar no longer draws the Esc keycap or stop hint; Esc and a custom stop key still work.
 
-- **DSH 光标**：原来的光斑加 DSH 标签换成深色软三角，带白色描边和蓝色光晕，倾斜角度和 Windows 箭头一致。后端每次移动或点击都把目标点告诉提示层，光标平滑滑过去，点击时有一圈波纹。少打扰方式下系统鼠标回到你那里，DSH 光标仍标出 DSH 操作的位置。
-- **DSH pointer**: the glow-and-tag pointer cue is replaced by a soft dark triangle with a white edge and a blue glow, tilted like the Windows arrow. The backend tells the overlay each point it moves to or clicks; the pointer glides there and ripples on a click. In Less disruption mode your own pointer goes back to you while the DSH pointer still marks where DSH acts.
+- **DSH 光标**：原来的光斑加 DSH 标签换成深色软三角，带白色描边和蓝色光晕，倾斜角度和 Windows 箭头一致。后端每次移动或点击都把目标点告诉提示层，光标平滑滑过去，点击时有一圈波纹。少打扰方式下系统鼠标回到你那里，DSH 光标仍标出 DSH 操作的位置。前台方式下 Windows 鼠标本身换成 DSH 的三角（光晕和波纹跟着它），并且平滑滑到要点的位置，不再瞬移；这一轮结束、按 Esc 停止或插件退出时换回你自己的鼠标样式。
+- **DSH pointer**: the glow-and-tag pointer cue is replaced by a soft dark triangle with a white edge and a blue glow, tilted like the Windows arrow. The backend tells the overlay each point it moves to or clicks; the pointer glides there and ripples on a click. In Less disruption mode your own pointer goes back to you while the DSH pointer still marks where DSH acts. In Foreground mode the Windows pointer itself takes DSH's triangle (the glow and ripple follow it) and glides to each point instead of jumping; your own pointer scheme comes back when the turn ends, when you press Esc, or when the plugin exits.
 
 - **控制时缩小 DSH 窗口**（新设置，默认打开）：一轮操作第一次用到鼠标或键盘时，DSH 窗口缩到屏幕右上角（约 400×480），不置顶、不抢焦点；这一轮结束或按 Esc 停止后回到原来的位置和大小，原来最大化的恢复最大化。用虚拟机时不缩。
 - **Shrink DSH while it works** (new setting, on by default): when a turn first uses the mouse or keyboard, the DSH window shrinks to the top-right corner (about 400×480), not always-on-top and without taking focus. When the turn ends or you press Esc it returns to its place and size, maximized again if it was. Not used with a virtual machine.
+
+- **对话里的步骤清单**：DSH 开始操作后，对话里出现一份步骤清单，每步一行，进行中显示转圈，完成后显示绿色对勾，如“切换到窗口「无标题 - 记事本」”“点击”“输入文字”“按下 Ctrl+S”。清单在这一轮的过程折叠之外，结束后仍然可见；超过 8 步时结束后自动收起。截图仍在每个工具步骤自己的行里。
+- **Step list in the chat**: once DSH starts working, the chat shows a list of its steps, one line each, with a spinning ring while it runs and a green check once done, such as “Switch to window「Untitled - Notepad」”, “Click”, “Type text”, “Press Ctrl+S”. The list stands outside the turn's folded process, so it stays visible afterwards; a list of more than 8 steps folds when the turn ends. Screenshots stay in each tool step's own row.
 
 - **思考与操作浮窗默认关闭**。之前保存过“打开”的用户仍会看到浮窗，可在设置里关闭。
 - **The reasoning and progress overlay is off by default.** If you had saved it as on, it stays on until you turn it off in settings.

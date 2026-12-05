@@ -30,7 +30,7 @@ assert.ok(series,'client.js registers the wincu-series Definition');
 const tool=name=>'mcp__wincu__windows_computer_use_'+name;
 const StepRow=views.get('tool.call.toolview:'+tool('wait')),SeriesRow=views.get('conversation.chat.node:wincu-series');
 assert.ok(StepRow&&SeriesRow,'client.js registers the step and series rows');
-const t=key=>key,state=html=>/class="wcu-activity-state">([^<]*)</.exec(html)?.[1];
+const t=key=>key,state=html=>/class="wcu-(?:activity|steps)-state">([^<]*)</.exec(html)?.[1];
 
 const hosts={
   // DSH 0.1.7 – 0.2.2
@@ -81,4 +81,19 @@ assert.equal(step({phase:'start',block:{callId:'c1',name:tool('wait'),arguments:
 assert.equal(step({block:{kind:'result',callId:'c1',call:{name:tool('wait'),argsRaw:'{"milliseconds":2500}'},content:ok,isError:false}}),'completed','0.1.5 finished step');
 assert.equal(step({block:{kind:'result',callId:'c1',call:{name:tool('wait'),argsRaw:'{}'},content:stopped,isError:true}}),'stoppedAction','0.1.5 stopped step');
 assert.equal(step({block:{callId:'c1',name:tool('wait'),argsRaw:'{"milliseconds":2500}'}}),'working','0.1.5 running step');
+// The chat's step list shows from the first step, live, at the Turn level, so
+// a finished Turn's folded process never hides it (DSH group tree).
+{
+  const start={seq:1,type:'turn/start',data:{turn:1}};
+  assert.equal(series.buildViewNode({key:'k',id:'1',state:replay([start])}),null,'No list before the first step');
+  const live=replay([start,{seq:10,type:'tool/call',data:{turn:1,step:1,callId:'c1',name:tool('activate_window'),arguments:{windowTitle:'无标题 - 记事本'}}}]);
+  const node=series.buildViewNode({key:'k',id:'1',state:live});
+  assert.equal(node.groupTree,'turn','The list stands outside the folded process');
+  const html=renderToStaticMarkup(React.createElement(SeriesRow,{node,t}));
+  assert.match(html,/data-step="working"/);assert.match(html,/step_window「无标题 - 记事本」/);assert.match(html,/stepsWorking/);
+  assert.equal(state(html),'1 seriesCount','A running list counts its steps');
+  const done=turn(hosts['0.2'],[['c1','keypress',{keys:['Ctrl','S']},ok]]);
+  const finished=renderToStaticMarkup(React.createElement(SeriesRow,{node:{data:done},t}));
+  assert.match(finished,/data-step="completed"/);assert.match(finished,/step_key Ctrl\+S/);
+}
 console.log('PASS series and step rows read DSH 0.2 and DSH 0.1.5 tool results: completed, failed, stopped and unanswered steps');

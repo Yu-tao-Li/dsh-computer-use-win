@@ -261,9 +261,9 @@ app.whenReady().then(async()=>{
   await evaluate("window.renderPage('en')");
   await until("(document.querySelector('[data-wincu-signin-notice]')?.textContent||'').includes('Risks')");
   // #74: an unchanged banner text shows in the interface language.
-  assert.equal(await evaluate("window.snapshot.value.indicatorText==='DSH 正在控制电脑'&&document.getElementById('wincu-page-text').value"),'DSH is controlling your computer');
+  assert.equal(await evaluate("window.snapshot.value.indicatorText==='DSH 正在控制电脑'&&document.getElementById('wincu-page-text').value"),'DeepSeek is using your computer');
   await evaluate("window.renderPage('zh')");
-  await until("document.getElementById('wincu-page-text').value==='DSH 正在控制电脑'");
+  await until("document.getElementById('wincu-page-text').value==='DeepSeek 正在使用你的电脑'");
   await evaluate("document.getElementById('wincu-page-browserSignIn').click()");
   await until("!document.querySelector('[data-wincu-signin-notice]')&&window.snapshot.value.browserSignIn===false");
   // #109: Custom takes a browser's path (a portable one is not registered with
@@ -691,8 +691,10 @@ app.whenReady().then(async()=>{
   assert.deepEqual(statusChecks,{failed:'failed',stopped:'stopped',unfinished:'working'});
   await until("document.body.textContent.includes('未完成')&&!document.body.textContent.includes('在浏览器中搜索了')");
   const factory=await evaluate(`(()=>{
-   const node=structuredClone(window.seriesNode);node.data.calls[2].message.content.push({type:'image',attachment:{id:'test-image',mediaType:'image/png'}});
-   window.factoryCalls=[];window.root.render(React.createElement(window.negativeRow.card,{node,t:key=>window.dictionary.zh[key],loadImage:async()=>'',renderFactorySlot:(name,props)=>{window.factoryCalls.push({name,count:props.images.length,loader:typeof props.loadImage});return React.createElement('span',{'data-image-factory':true},'image');}}));return true;
+   // Screenshots stay with each step's own row; the chat's step list shows labels only.
+   const call=structuredClone(window.seriesNode).data.calls[2];call.message.content.push({type:'image',attachment:{id:'test-image',mediaType:'image/png'}});
+   const step=window.entries.find(x=>x.entry.name==='tool.call.toolview'&&x.entry.key==='mcp__wincu__windows_computer_use_screenshot');
+   window.factoryCalls=[];window.root.render(React.createElement(step.card,{toolName:call.name,phase:'result',block:{kind:'result',call:{name:call.name,arguments:call.args},message:call.message},t:key=>window.dictionary.zh[key],loadImage:async()=>'',renderFactorySlot:(name,props)=>{window.factoryCalls.push({name,count:props.images.length,loader:typeof props.loadImage});return React.createElement('span',{'data-image-factory':true},'image');}}));return true;
   })()`);
   await until("!!document.querySelector('[data-image-factory]')");
   assert.deepEqual(await evaluate('window.factoryCalls.at(-1)'),{name:'conversation.images.content',count:1,loader:'function'});

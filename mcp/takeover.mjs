@@ -561,7 +561,10 @@ export class TakeoverControl {
     if (!['begin', 'configure', 'preview', 'progress'].includes(command)) return params;
     const sent = { ...params, strings: helperStrings(this.locale) };
     if (command !== 'progress') {
-      sent.indicatorText = indicatorText(params.indicatorText, this.locale, this.config.desktopTarget === 'fast');
+      sent.indicatorText = indicatorText(params.indicatorText, this.locale);
+      // Under Foreground DSH moves the real pointer, so the Windows pointer
+      // itself takes DSH's shape; Less disruption keeps the user's own.
+      sent.replaceCursor = this.config.cursorIndicatorEnabled !== false && this.config.desktopTarget === 'fast';
       // DSH's window shrinks only on this desktop (not for a virtual machine).
       const hostPid = Number(process.env.WCU_HOST_UI_PID) || 0;
       sent.compactWindow = this.compactWindowWanted;

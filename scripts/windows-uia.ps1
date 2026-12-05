@@ -686,6 +686,23 @@ public static class WindowsComputerUseNative {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
   static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string className, string title);
   static IntPtr pointerWindow; static int pointerOwner;
+  // Under Foreground DSH moves the real pointer: it glides to the point, as
+  // a hand would, instead of jumping (about a fifth of a second).
+  public static void GlideCursor(int x, int y) {
+    POINT from;
+    if (!GetCursorPos(out from)) return;
+    double dx = x - from.x, dy = y - from.y, distance = Math.Sqrt(dx * dx + dy * dy);
+    if (distance < 4) return;
+    double ms = Math.Min(260, 110 + distance * 0.12);
+    var clock = System.Diagnostics.Stopwatch.StartNew();
+    while (true) {
+      ThrowIfCancelled();
+      double t = Math.Min(1, clock.Elapsed.TotalMilliseconds / ms), e = 1 - Math.Pow(1 - t, 3);
+      SetCursorPos((int)Math.Round(from.x + dx * e), (int)Math.Round(from.y + dy * e));
+      if (t >= 1) return;
+      System.Threading.Thread.Sleep(8);
+    }
+  }
   public static void ShowAgentPointer(int helper, int x, int y, bool click) {
     if (helper <= 0) return;
     if (pointerOwner != helper || !IsWindow(pointerWindow)) { pointerWindow = FindWindowExW(new IntPtr(-3), IntPtr.Zero, null, "DSH-WCU-Pointer-" + helper); pointerOwner = helper; }
@@ -3207,6 +3224,8 @@ function Get-ButtonFlags {
 function Click-At {
   param([int]$X, [int]$Y, [string]$Button = "left", [int]$Count = 1)
   $flags = Get-ButtonFlags $Button
+  # Foreground: the real pointer glides there first, then the helper rings the click.
+  if (-not $script:WcuLowDisruption) { [WindowsComputerUseNative]::GlideCursor($X, $Y) }
   [WindowsComputerUseNative]::ShowAgentPointer([int]$script:TakeoverProcessId, $X, $Y, $true)
   for ($i = 0; $i -lt $Count; $i++) {
     [void](Test-Failsafe)
@@ -3224,6 +3243,7 @@ function Move-ToPoint {
   param([int]$X, [int]$Y)
   [void](Test-Failsafe)
   [WindowsComputerUseNative]::ShowAgentPointer([int]$script:TakeoverProcessId, $X, $Y, $false)
+  if (-not $script:WcuLowDisruption) { [WindowsComputerUseNative]::GlideCursor($X, $Y) }
   if (-not [WindowsComputerUseNative]::SetCursorPos($X, $Y)) { throw 'COMPUTER_USE_INPUT_UNAVAILABLE: Windows rejected cursor positioning. Restore the interactive desktop before retrying.' }
 }
 
