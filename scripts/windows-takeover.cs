@@ -480,16 +480,26 @@ namespace DshTakeover {
       PresentBanner(alpha);
       SyncTimer();
     }
-    // While something moves, frames follow the screen's own beat: a thread
-    // waits for each DWM composition and asks the UI thread for one frame, so
-    // the glow keeps pace with the pointer (a WinForms timer ticks at 15.6 ms
-    // at best, out of step with the screen).
-    Thread framePump; int framePending, pumpedFrames; volatile bool framesWanted;
-    readonly AutoResetEvent frameWake = new AutoResetEvent(false);
-    void PumpFrames() {
+    // While something moves, frames follow the screen's own beat: one thread
+    // waits for each DWM composition, another asks the UI thread for one frame
+    // at each, so the glow keeps pace with the pointer (a WinForms timer ticks
+    // at 15.6 ms at best, out of step with the screen). DWM may compose
+    // nothing for a long while (a still or locked screen); the frame thread
+    // then waits at most a frame's time.
+    Thread framePump, beat; int framePending, pumpedFrames; volatile bool framesWanted;
+    readonly ManualResetEvent frameWake = new ManualResetEvent(false);
+    readonly AutoResetEvent composed = new AutoResetEvent(false);
+    void Beat() {
       while (!shuttingDown) {
         if (!framesWanted) { frameWake.WaitOne(500); continue; }
         if (Native.DwmFlush() != 0) Thread.Sleep(8);
+        composed.Set();
+      }
+    }
+    void PumpFrames() {
+      while (!shuttingDown) {
+        if (!framesWanted) { frameWake.WaitOne(500); continue; }
+        composed.WaitOne(12);
         if (!framesWanted || Interlocked.CompareExchange(ref framePending, 1, 0) != 0) continue;
         try { dispatcher.BeginInvoke(new Action(FrameTick)); }
         catch (InvalidOperationException) { Interlocked.Exchange(ref framePending, 0); return; }
@@ -502,10 +512,13 @@ namespace DshTakeover {
       // banner sliding in, DSH's window.
       bool moving = active && (compact.Animating || Moving() || pills.Exists(pill => pill.Sliding));
       if (moving && !framesWanted) {
-        if (framePump == null) { framePump = new Thread(PumpFrames) { IsBackground = true, Name = "DSH takeover frames" }; framePump.Start(); }
-        frameWake.Set();
+        if (framePump == null) {
+          framePump = new Thread(PumpFrames) { IsBackground = true, Name = "DSH takeover frames" }; framePump.Start();
+          beat = new Thread(Beat) { IsBackground = true, Name = "DSH takeover beat" }; beat.Start();
+        }
       }
       framesWanted = moving;
+      if (moving) frameWake.Set(); else frameWake.Reset();
       if (timer.Interval != 35) timer.Interval = 35;
       if (active && !timer.Enabled) timer.Start();
       else if (!active && timer.Enabled) timer.Stop();
