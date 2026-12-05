@@ -24,13 +24,6 @@ try{
  ]){
   const result=await client.call('windows_computer_use_keypress',args);assert.equal(result.isError,true);assert.match(text(result),/INVALID_ARGUMENTS/);
  }
- // step: the model's own name for the call, for the chat's step list. Every
- // tool but health takes it; it is checked, then dropped before the action.
- for(const tool of schemas)assert.equal(Object.hasOwn(tool.inputSchema.properties??{},'step'),!['windows_computer_use_health','windows_computer_use_tools'].includes(tool.name),tool.name);
- {
-  const tooLong=await client.call('windows_computer_use_wait',{milliseconds:1,step:'x'.repeat(201)});assert.equal(tooLong.isError,true);assert.match(text(tooLong),/INVALID_ARGUMENTS.*at most 200/);
-  const named=await client.call('windows_computer_use_wait',{milliseconds:1,step:'等页面加载'});assert.notEqual(named.isError,true,text(named));
- }
  for(const [args,pattern]of [[{target:''},/at least/],[{target:'x'.repeat(40000)},/at most/],[{target:'fixture.exe',arguments:'x'.repeat(40000)},/at most/]]){
   const result=await client.call('windows_computer_use_launch_app',args);assert.equal(result.isError,true);assert.match(text(result),pattern);
  }

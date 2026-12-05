@@ -675,7 +675,8 @@ app.whenReady().then(async()=>{
   })()`);
   assert.deepEqual(roles,['1:start','1:update','1:update','1:update','1:update','1:update','1:update','1:update','1:update']);
   await until("!!document.querySelector('[data-wincu-series]')");
-  assert.equal(await evaluate("document.body.textContent.includes('按下 enter')&&!!document.querySelector('[data-wincu-series] li svg')&&document.querySelector('[data-wincu-series]').dataset.wincuStatus==='completed'"),true);
+  assert.equal(await evaluate("document.body.textContent.includes('在浏览器中搜索了「测试」')&&!!document.querySelector('[data-wincu-series] svg')"),true);
+  await evaluate("document.querySelector('[data-wincu-series]').open=true");
   assert.equal(await evaluate("document.querySelectorAll('[data-wincu-series] li').length"),3);
   const statusChecks=await evaluate(`(()=>{
    const def=window.definitions.find(d=>d.kind==='wincu-series'),row=window.entries.find(x=>x.entry.name==='conversation.chat.node'&&x.entry.key==='wincu-series');
@@ -688,12 +689,10 @@ app.whenReady().then(async()=>{
    return {failed:failedNode.data.calls[0].status,stopped:stoppedNode.data.calls[0].status,unfinished:unfinished.data.calls[2].status};
   })()`);
   assert.deepEqual(statusChecks,{failed:'failed',stopped:'stopped',unfinished:'working'});
-  await until("document.querySelector('[data-wincu-series]')?.dataset.wincuStatus==='failed'&&document.body.textContent.includes('没成功')");
+  await until("document.body.textContent.includes('未完成')&&!document.body.textContent.includes('在浏览器中搜索了')");
   const factory=await evaluate(`(()=>{
-   // Screenshots stay with each step's own row; the chat's step list shows labels only.
-   const call=structuredClone(window.seriesNode).data.calls[2];call.message.content.push({type:'image',attachment:{id:'test-image',mediaType:'image/png'}});
-   const step=window.entries.find(x=>x.entry.name==='tool.call.toolview'&&x.entry.key==='mcp__wincu__windows_computer_use_screenshot');
-   window.factoryCalls=[];window.root.render(React.createElement(step.card,{toolName:call.name,phase:'result',block:{kind:'result',call:{name:call.name,arguments:call.args},message:call.message},t:key=>window.dictionary.zh[key],loadImage:async()=>'',renderFactorySlot:(name,props)=>{window.factoryCalls.push({name,count:props.images.length,loader:typeof props.loadImage});return React.createElement('span',{'data-image-factory':true},'image');}}));return true;
+   const node=structuredClone(window.seriesNode);node.data.calls[2].message.content.push({type:'image',attachment:{id:'test-image',mediaType:'image/png'}});
+   window.factoryCalls=[];window.root.render(React.createElement(window.negativeRow.card,{node,t:key=>window.dictionary.zh[key],loadImage:async()=>'',renderFactorySlot:(name,props)=>{window.factoryCalls.push({name,count:props.images.length,loader:typeof props.loadImage});return React.createElement('span',{'data-image-factory':true},'image');}}));return true;
   })()`);
   await until("!!document.querySelector('[data-image-factory]')");
   assert.deepEqual(await evaluate('window.factoryCalls.at(-1)'),{name:'conversation.images.content',count:1,loader:'function'});
