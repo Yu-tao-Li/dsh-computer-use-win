@@ -152,6 +152,8 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("document.getElementById('wincu-page-progressOverlayEnabled').checked"),false,'Overlay is off by default');
   assert.ok(await evaluate("!!document.querySelector('[data-wincu-open-progress]')"));
   assert.equal(await evaluate("document.querySelector('[data-wincu-takeover-details]').open"),false,'More options start collapsed');
+  await evaluate("document.querySelector('[data-wincu-takeover-details]>summary').click()");
+  await until("document.querySelector('[data-wincu-takeover-details]').open");
   // A switch applies as it is clicked, and a short note confirms it.
   await evaluate("document.getElementById('wincu-page-progressOverlayEnabled').click()");
   await until("window.snapshot.value.progressOverlayEnabled===true");
@@ -175,8 +177,6 @@ app.whenReady().then(async()=>{
   await evaluate("document.getElementById('wincu-page-progressOverlayLocked').click()");
   await until("window.snapshot.value.progressOverlayLocked===true");
   // More options: a choice applies at once; a typed value on Enter or when its field is left.
-  await evaluate("document.querySelector('[data-wincu-takeover-details]>summary').click()");
-  await until("document.querySelector('[data-wincu-takeover-details]').open");
   assert.equal(await evaluate("document.getElementById('wincu-page-progressOverlayMode').value"),'source');
   assert.ok(await evaluate("document.getElementById('wincu-page-progressOverlayMode').textContent.includes('多耗 token')"));
   await evaluate("window.setSelect=(key,value)=>{const element=document.getElementById('wincu-page-'+key);Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(element,value);element.dispatchEvent(new Event('change',{bubbles:true}))};window.setSelect('progressOverlayMode','summary')");
