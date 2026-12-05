@@ -691,6 +691,8 @@ namespace DshTakeover {
           testPointerPoint=new Native.Point(Get(command,"x",200),Get(command,"y",200)); agentTarget=null; UpdatePointer(255);
         } else if (action == "test_point_to" && testMode) {
           PointTo(Get(command,"x",200),Get(command,"y",200),Get(command,"click",false));
+        } else if (action == "test_pill_scale" && testMode) {
+          Emit(new { id=id,ok=true,scale=Pill.ScreenScale(Get(command,"width",1920),(float)Get(command,"scale",1.0)) }); return;
         } else if (action == "test_pointer_layout" && testMode) {
           var bounds = PointerFrame.LayoutForPoint(new Native.Point(Get(command,"x",0),Get(command,"y",0)), new Rectangle(Get(command,"left",0),Get(command,"top",0),Get(command,"width",1920),Get(command,"height",1080)), (float)Get(command,"scale",1.0));
           Emit(new { id=id,ok=true,left=bounds.X,top=bounds.Y,width=bounds.Width,height=bounds.Height }); return;
@@ -1605,6 +1607,13 @@ namespace DshTakeover {
     internal const float Top = 14f, PadY = 8f, PadLeft = 16f, PadRight = 20f, Dot = 8f, Gap = 10f, FontPx = 15f, Spacing = .2f;
     // In pixels: a bitmap made in this DPI-aware process takes the screen's
     // DPI, so a size in points would be scaled for DPI twice.
+    // The preview drew the pill on a 1280-pixel-wide screen, so on a real
+    // screen it grows with the screen's width: at least its CSS size (the
+    // DPI scale), at most half again as large.
+    internal static float ScreenScale(int screenWidth, float dpiScale) {
+      float dpi = dpiScale > 0f ? dpiScale : 1f;
+      return Math.Max(dpi, Math.Min(dpi * 1.5f, screenWidth / 1280f));
+    }
     internal static Font NewFont(float scale) { return new Font("Microsoft YaHei UI", FontPx * scale, FontStyle.Bold, GraphicsUnit.Pixel); }
     // A 1px CSS border is one device pixel below 200% (as Chromium draws it).
     internal static float Border(float scale) { return Math.Max(1f, (float)Math.Floor(scale)); }
@@ -1670,7 +1679,7 @@ namespace DshTakeover {
     IntPtr dc, bitmap, previous;
     internal PillWindow(Rectangle display, string text, string position, bool visible, float dpiScale) {
       this.text = text; bottom = position == "bottom"; remoteVisible = visible;
-      scale = dpiScale > 0f ? dpiScale : 1f;
+      scale = Pill.ScreenScale(display.Width, dpiScale);
       font = Pill.NewFont(scale);
       using (var probe = new Bitmap(1, 1)) using (var g = Graphics.FromImage(probe)) pillWidth = (int)Pill.Width(g, text, font, scale, display.Width - 48 * scale);
       pillHeight = (int)Pill.Height(font, scale);

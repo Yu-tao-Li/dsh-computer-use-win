@@ -126,6 +126,10 @@ try {
   await control.command('test_render_pointer',{path:cursorPreview});
   const negative=await control.command('test_pointer_layout',{x:-1000,y:100,left:-1920,top:0,width:1920,height:1080,scale:1.5});
   assert.equal(negative.left+69,-1000);assert.equal(negative.top+66,100);assert.equal(negative.width,144);
+  // The banner pill follows the preview drawn on a 1280-wide screen: it grows
+  // with the screen's width, between its CSS size and 1.5 times that.
+  for(const [width,scale,want] of [[2560,1.5,2],[1920,1,1.5],[1280,1,1],[1366,1,1366/1280],[3840,1.5,2.25],[1920,1.5,1.5]])
+    assert.ok(Math.abs((await control.command('test_pill_scale',{width,scale})).scale-want)<1e-4,`pill scale for ${width}px at ${scale}`);
   const edge=await control.command('test_pointer_layout',{x:1919,y:1079,scale:2});
   assert.equal(edge.left+92,1919);assert.equal(edge.top+88,1079);
   await control.command('end');
