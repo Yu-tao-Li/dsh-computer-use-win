@@ -1580,7 +1580,7 @@ namespace DshTakeover {
       using (var font = Pill.NewFont(scale)) {
         g.Clear(Color.Transparent); DrawGlow(g, width, height, scale);
         g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-        float pillWidth = Pill.Width(g, text, font, scale, width - 48 * scale), pillHeight = Pill.Height * scale;
+        float pillWidth = Pill.Width(g, text, font, scale, width - 48 * scale), pillHeight = Pill.Height(font, scale);
         float x = (float)Math.Round((width - pillWidth) / 2), y = position == "bottom" ? height - pillHeight - Pill.Top * scale : Pill.Top * scale;
         Pill.Draw(g, text, font, x, y, pillWidth, scale, 1f);
       }
@@ -1600,28 +1600,61 @@ namespace DshTakeover {
   // #f2f5ff with a 1px #d3ddff border, 8px dot, padding 16/20, 14px from the
   // screen edge, no shadow.
   internal static class Pill {
-    internal const float Top = 14f, Height = 38f, PadLeft = 16f, PadRight = 20f, Dot = 8f, Gap = 10f;
-    internal static Font NewFont(float scale) { return new Font("Microsoft YaHei UI", 11.25f * scale, FontStyle.Bold, GraphicsUnit.Point); }
+    // CSS px, as in the preview: top 14, padding 8/20/8/16, a 1px border, an
+    // 8px dot and a 10px gap, 15px bold text with 0.2px letter spacing.
+    internal const float Top = 14f, PadY = 8f, PadLeft = 16f, PadRight = 20f, Dot = 8f, Gap = 10f, FontPx = 15f, Spacing = .2f;
+    // In pixels: a bitmap made in this DPI-aware process takes the screen's
+    // DPI, so a size in points would be scaled for DPI twice.
+    internal static Font NewFont(float scale) { return new Font("Microsoft YaHei UI", FontPx * scale, FontStyle.Bold, GraphicsUnit.Pixel); }
+    // A 1px CSS border is one device pixel below 200% (as Chromium draws it).
+    internal static float Border(float scale) { return Math.Max(1f, (float)Math.Floor(scale)); }
+    // Chromium's "line-height: normal": the font's ascent and descent, each
+    // rounded to device pixels, with the baseline one ascent below the top.
+    static float Ascent(Font font) { return font.Size * font.FontFamily.GetCellAscent(font.Style) / font.FontFamily.GetEmHeight(font.Style); }
+    static float LineBox(Font font) { return (float)(Math.Round(Ascent(font)) + Math.Round(font.Size * font.FontFamily.GetCellDescent(font.Style) / font.FontFamily.GetEmHeight(font.Style))); }
+    internal static float Height(Font font, float scale) { return (float)Math.Round(2 * PadY * scale + LineBox(font) + 2 * Border(scale)); }
     internal static float Width(Graphics g, string text, Font font, float scale, float limit) {
-      using (var measure = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces }) {
-        float fixedWidth = (PadLeft + PadRight + Dot + Gap) * scale;
-        float textWidth = Math.Min(g.MeasureString(text, font, PointF.Empty, measure).Width + 2 * scale, Math.Max(48 * scale, limit - fixedWidth));
-        return (float)Math.Ceiling(fixedWidth + textWidth);
-      }
+      float fixedWidth = (PadLeft + Dot + Gap + PadRight) * scale + 2 * Border(scale);
+      return (float)Math.Ceiling(fixedWidth + Math.Min(TextWidth(g, text, font, scale), Math.Max(48 * scale, limit - fixedWidth)));
+    }
+    static StringFormat Typographic() {
+      return new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip | StringFormatFlags.MeasureTrailingSpaces };
+    }
+    // Each character (text element) with its advance.
+    static List<KeyValuePair<string, float>> Glyphs(Graphics g, string text, Font font, StringFormat format) {
+      var glyphs = new List<KeyValuePair<string, float>>();
+      var each = System.Globalization.StringInfo.GetTextElementEnumerator(text);
+      while (each.MoveNext()) { string element = each.GetTextElement(); glyphs.Add(new KeyValuePair<string, float>(element, g.MeasureString(element, font, PointF.Empty, format).Width)); }
+      return glyphs;
+    }
+    // CSS letter spacing goes after every character, the last one too.
+    static float TextWidth(Graphics g, string text, Font font, float scale) {
+      float total = 0;
+      using (var format = Typographic()) foreach (var glyph in Glyphs(g, text, font, format)) total += glyph.Value + Spacing * scale;
+      return total;
     }
     // dot: the dot's opacity, 0..1.
     internal static void Draw(Graphics g, string text, Font font, float x, float y, float width, float scale, float dot) {
-      float height = Height * scale, middle = y + height / 2, line = Math.Max(1f, scale);
-      using (var shape = Frame.Rounded(new RectangleF(x + line / 2, y + line / 2, width - line, height - line), (height - line) / 2)) {
+      float border = Border(scale), height = Height(font, scale), middle = y + height / 2;
+      using (var shape = Frame.Rounded(new RectangleF(x + border / 2, y + border / 2, width - border, height - border), (height - border) / 2)) {
         using (var fill = new SolidBrush(Color.FromArgb(255, 242, 245, 255))) g.FillPath(fill, shape);
-        using (var outline = new Pen(Color.FromArgb(255, 211, 221, 255), line)) g.DrawPath(outline, shape);
+        using (var outline = new Pen(Color.FromArgb(255, 211, 221, 255), border)) g.DrawPath(outline, shape);
       }
-      float cursor = x + PadLeft * scale, size = Dot * scale;
-      using (var fill = new SolidBrush(Color.FromArgb((int)Math.Round(255 * Math.Max(0f, Math.Min(1f, dot))), 143, 166, 255))) g.FillEllipse(fill, cursor, middle - size / 2, size, size);
-      cursor += size + Gap * scale;
+      float left = x + border + PadLeft * scale, size = Dot * scale;
+      using (var fill = new SolidBrush(Color.FromArgb((int)Math.Round(255 * Math.Max(0f, Math.Min(1f, dot))), 143, 166, 255))) g.FillEllipse(fill, left, middle - size / 2, size, size);
+      left += size + Gap * scale;
+      // GDI+ puts the baseline one (unrounded) ascent below the box's top.
+      float baseline = y + border + PadY * scale + (float)Math.Round(Ascent(font)), right = x + width - border - PadRight * scale;
+      var box = new RectangleF(left, baseline - Ascent(font), Math.Max(1f, right - left + 1), LineBox(font) + 2);
       using (var brush = new SolidBrush(Color.FromArgb(255, 77, 107, 254)))
-      using (var format = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-        g.DrawString(text, font, brush, new RectangleF(cursor, y, Math.Max(1f, x + width - PadRight * scale - cursor + 2 * scale), height), format);
+      using (var format = Typographic()) {
+        var glyphs = Glyphs(g, text, font, format);
+        float total = 0; foreach (var glyph in glyphs) total += glyph.Value + Spacing * scale;
+        // Text too long for the screen: trimmed with an ellipsis instead.
+        if (total > box.Width + .5f) { format.Trimming = StringTrimming.EllipsisCharacter; format.FormatFlags &= ~StringFormatFlags.NoClip; g.DrawString(text, font, brush, box, format); return; }
+        float at = left;
+        foreach (var glyph in glyphs) { g.DrawString(glyph.Key, font, brush, new RectangleF(at, box.Y, glyph.Value + font.Size, box.Height), format); at += glyph.Value + Spacing * scale; }
+      }
     }
   }
 
@@ -1640,7 +1673,7 @@ namespace DshTakeover {
       scale = dpiScale > 0f ? dpiScale : 1f;
       font = Pill.NewFont(scale);
       using (var probe = new Bitmap(1, 1)) using (var g = Graphics.FromImage(probe)) pillWidth = (int)Pill.Width(g, text, font, scale, display.Width - 48 * scale);
-      pillHeight = (int)Math.Ceiling(Pill.Height * scale);
+      pillHeight = (int)Pill.Height(font, scale);
       // From the screen edge to the pill's far side, so the slide never
       // reaches past this screen.
       int reach = (int)Math.Ceiling(Pill.Top * scale) + pillHeight + 2;
