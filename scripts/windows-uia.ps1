@@ -681,6 +681,17 @@ public static class WindowsComputerUseNative {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
   public static extern bool PostMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
+  // DSH's pointer on screen: the stop listener draws it where DSH points.
+  // Its message-only window is named after its process; a post never waits.
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string className, string title);
+  static IntPtr pointerWindow; static int pointerOwner;
+  public static void ShowAgentPointer(int helper, int x, int y, bool click) {
+    if (helper <= 0) return;
+    if (pointerOwner != helper || !IsWindow(pointerWindow)) { pointerWindow = FindWindowExW(new IntPtr(-3), IntPtr.Zero, null, "DSH-WCU-Pointer-" + helper); pointerOwner = helper; }
+    if (pointerWindow != IntPtr.Zero) PostMessageW(pointerWindow, click ? 0x8052u : 0x8051u, new IntPtr(x), new IntPtr(y));
+  }
+
   [DllImport("user32.dll")]
   public static extern bool ScreenToClient(IntPtr hWnd, ref POINT lpPoint);
 
@@ -3196,6 +3207,7 @@ function Get-ButtonFlags {
 function Click-At {
   param([int]$X, [int]$Y, [string]$Button = "left", [int]$Count = 1)
   $flags = Get-ButtonFlags $Button
+  [WindowsComputerUseNative]::ShowAgentPointer([int]$script:TakeoverProcessId, $X, $Y, $true)
   for ($i = 0; $i -lt $Count; $i++) {
     [void](Test-Failsafe)
     $sent = [WindowsComputerUseNative]::SendClick($X, $Y, [uint32]$flags[0], [uint32]$flags[1])
@@ -3211,6 +3223,7 @@ function Click-At {
 function Move-ToPoint {
   param([int]$X, [int]$Y)
   [void](Test-Failsafe)
+  [WindowsComputerUseNative]::ShowAgentPointer([int]$script:TakeoverProcessId, $X, $Y, $false)
   if (-not [WindowsComputerUseNative]::SetCursorPos($X, $Y)) { throw 'COMPUTER_USE_INPUT_UNAVAILABLE: Windows rejected cursor positioning. Restore the interactive desktop before retrying.' }
 }
 

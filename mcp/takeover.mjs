@@ -200,9 +200,15 @@ export class TakeoverControl {
     if (configFile||activityFile) this.pollControls();
   }
   get helperDisabled() { return this.backgroundOnly || this.disabledForTest || this.computerUseDisabled || this.config.computerUseEnabled === false; }
+  // The DSH window is shrunk only when this server runs inside DSH's own UI
+  // (dsh-plugin.mjs passes its process id) and the desktop being driven is
+  // this one; a VM target leaves the local window alone.
+  get compactWindowWanted() {
+    return Number(process.env.WCU_HOST_UI_PID) > 0 && this.config.compactWindowEnabled !== false && this.config.desktopTarget !== 'hyperv';
+  }
   get seriesNeedsHelper() {
     return this.seriesHeld && this.seriesIndicator && (
-      this.config.indicatorEnabled || this.config.cursorIndicatorEnabled || this.config.progressOverlayEnabled ||
+      this.config.indicatorEnabled || this.config.cursorIndicatorEnabled || this.config.progressOverlayEnabled || this.compactWindowWanted ||
       this.shown > 0 || (this.child && this.armedChild === this.child)
     );
   }
@@ -378,7 +384,7 @@ export class TakeoverControl {
         this.persist();
       }
     }
-    const presentation=JSON.stringify([this.config.indicatorEnabled,this.config.cursorIndicatorEnabled,this.config.remoteIndicatorVisible,this.config.indicatorText,this.config.desktopTarget==='fast',this.config.indicatorPosition,this.config.indicatorIdleMs,this.config.stopShortcut,this.locale]);
+    const presentation=JSON.stringify([this.config.compactWindowEnabled,this.config.indicatorEnabled,this.config.cursorIndicatorEnabled,this.config.remoteIndicatorVisible,this.config.indicatorText,this.config.desktopTarget==='fast',this.config.indicatorPosition,this.config.indicatorIdleMs,this.config.stopShortcut,this.locale]);
     if (this.child && this.sentPresentation!==presentation) {
       await this.command((this.seriesNeedsHelper||this.shown>0)&&!this.paused&&!this.blockedSeries.has(this.seriesKey)?'begin':'configure', this.config);
       this.sentPresentation=presentation;
@@ -554,7 +560,13 @@ export class TakeoverControl {
   withWords(command, params) {
     if (!['begin', 'configure', 'preview', 'progress'].includes(command)) return params;
     const sent = { ...params, strings: helperStrings(this.locale) };
-    if (command !== 'progress') sent.indicatorText = indicatorText(params.indicatorText, this.locale, this.config.desktopTarget === 'fast');
+    if (command !== 'progress') {
+      sent.indicatorText = indicatorText(params.indicatorText, this.locale, this.config.desktopTarget === 'fast');
+      // DSH's window shrinks only on this desktop (not for a virtual machine).
+      const hostPid = Number(process.env.WCU_HOST_UI_PID) || 0;
+      sent.compactWindow = this.compactWindowWanted;
+      if (hostPid > 0) { sent.hostWindowPid = hostPid; sent.hostWindowImage = process.env.WCU_HOST_UI_EXE ?? ''; }
+    }
     return sent;
   }
   async command(command, params = {}) {

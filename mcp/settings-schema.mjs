@@ -37,7 +37,10 @@ export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   browserAttachUser: toggle(false, '连接我自己的浏览器 / Attach to my own browser'),
   // #112: the DSH browser extension connects the user's Chrome or Edge with no prompt.
   browserExtension: toggle(true, '浏览器扩展 / Browser extension'),
-  progressOverlayEnabled: toggle(true, '思考与操作浮窗 / Progress overlay'),
+  // 0.6.8: DSH's own window, made small in a corner, shows the progress; the
+  // separate overlay is off unless chosen.
+  compactWindowEnabled: toggle(true, '控制时缩小 DSH 窗口 / Shrink DSH while it controls the computer'),
+  progressOverlayEnabled: toggle(false, '思考与操作浮窗 / Progress overlay'),
   progressOverlayMode: choice(['source','summary'], 'source', '浮窗内容：原文或 AI 总结 / Overlay content: source or AI summary'),
   progressOverlayOpacity: integer(20,100,60,'浮窗不透明度（%） / Overlay opacity (%)'),
   progressOverlayWidth: integer(240,1600,360,'浮窗宽度 / Overlay width'),

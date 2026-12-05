@@ -174,6 +174,34 @@ namespace DshTakeover {
       return Math.Max(1f, Math.Min(2f, bounds.Width / 1920f));
     }
     internal static void KeepOnTop(IntPtr window) { SetWindowPos(window,new IntPtr(-1),0,0,0,0,0x213); }
+    [StructLayout(LayoutKind.Sequential)] internal struct Placement { public uint length, flags, showCmd; public Point minPosition, maxPosition; public Rect normal; }
+    [DllImport("user32.dll")] internal static extern bool GetWindowPlacement(IntPtr window, ref Placement placement);
+    [DllImport("user32.dll")] internal static extern bool SetWindowPlacement(IntPtr window, ref Placement placement);
+    [DllImport("user32.dll")] internal static extern bool ShowWindowAsync(IntPtr window, int command);
+    [DllImport("user32.dll")] internal static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] internal static extern bool IsWindow(IntPtr window);
+    [DllImport("user32.dll")] internal static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] internal static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] internal static extern bool IsZoomed(IntPtr window);
+    [DllImport("user32.dll")] internal static extern IntPtr GetWindow(IntPtr window, uint command);
+    [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    internal delegate bool WindowCallback(IntPtr window, IntPtr data);
+    [DllImport("user32.dll")] internal static extern bool EnumWindows(WindowCallback callback, IntPtr data);
+    [DllImport("user32.dll")] internal static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+    [DllImport("dwmapi.dll")] internal static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out Rect value, int size);
+    [DllImport("kernel32.dll", SetLastError=true)] internal static extern IntPtr OpenProcess(uint access, bool inherit, uint id);
+    [DllImport("kernel32.dll")] internal static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] internal static extern bool QueryFullProcessImageName(IntPtr process, uint flags, System.Text.StringBuilder name, ref uint size);
+    internal static string ProcessImage(uint id) {
+      IntPtr process = OpenProcess(0x1000, false, id);
+      if (process == IntPtr.Zero) return null;
+      try { var name = new System.Text.StringBuilder(1024); uint size = 1024; return QueryFullProcessImageName(process, 0, name, ref size) ? name.ToString() : null; }
+      finally { CloseHandle(process); }
+    }
+    internal static Rectangle WorkArea(IntPtr window) {
+      var info = new MonitorInfo { size = (uint)Marshal.SizeOf(typeof(MonitorInfo)) };
+      return GetMonitorInfo(MonitorFromWindow(window, 2), ref info) ? info.work.Bounds : Rectangle.Empty;
+    }
   }
 
   // Where the user's own mouse last moved, for the overlay's lock button. A
@@ -385,6 +413,17 @@ namespace DshTakeover {
     int cursorError;
     string text = "", hint = "", position = "top";
     int idleMs = 800;
+    // DSH's pointer: where DSH last pointed, the glide there and a click's
+    // ring. It shows once DSH has pointed in this series.
+    PointerInbox inbox;
+    Native.Point? agentTarget;
+    PointF agentFrom, agentShown;
+    DateTime glideAt = DateTime.MinValue, rippleAt = DateTime.MinValue;
+    const double GlideMs = 260, RippleMs = 420;
+    readonly System.Diagnostics.Stopwatch breatheClock = System.Diagnostics.Stopwatch.StartNew();
+    // DSH's own window, made small in a corner while DSH controls the computer.
+    readonly HostCompact compact = new HostCompact();
+    int hostPid; string hostImage = ""; bool compactWindow;
 
     internal Controller(string eventName, bool tests) {
       testMode = tests;
@@ -395,15 +434,17 @@ namespace DshTakeover {
         "Local\\DSH-WCU-AllStop-v1-"+WindowsIdentity.GetCurrent().User.Value;
       stopBus=new StopBus(group,()=>{if(armed&&!paused&&!shuttingDown)Stop("shared-stop",false);});
       keyboard=new KeyboardWatch(eventName,HandleKey);
+      inbox=new PointerInbox(PointTo);
       timer.Interval = 35;
       timer.Tick += delegate {
+        compact.Step();
         // A window the user is moving or resizing goes once they are done.
         if(progress!=null&&progressPreviewUntil!=DateTime.MaxValue&&DateTime.UtcNow>progressPreviewUntil&&!progress.Adjusting){progressPreviewUntil=DateTime.MinValue;CloseProgress();}
         if(progressCloseWhenIdle&&progress!=null&&!progress.Adjusting)CloseProgress();
         TrackProgressPointer();
 
         double elapsed = hideAt == DateTime.MaxValue ? -1 : (DateTime.UtcNow - hideAt).TotalMilliseconds;
-        if (elapsed >= 160) { HideFrames(); HidePointer(); armed = false; hideAt = DateTime.MaxValue; SyncTimer(); return; }
+        if (elapsed >= 160) { HideFrames(); HidePointer(); ForgetAgentPointer(); compact.Restore(); armed = false; hideAt = DateTime.MaxValue; SyncTimer(); return; }
         byte alpha = elapsed >= 0 ? (byte)Math.Max(0, 255 * (1 - elapsed / 160)) : (byte)255;
         if(armed&&!paused)RefreshDisplays(false);
         UpdatePointer(alpha);
@@ -419,7 +460,10 @@ namespace DshTakeover {
       Emit(new { kind = "ready", hookActive = keyboard.Active, monitors = displays.Length, pid = System.Diagnostics.Process.GetCurrentProcess().Id });
     }
     void SyncTimer() {
-      bool active = !shuttingDown && (armed || hideAt != DateTime.MaxValue || frames.Count > 0 || pointer != null || progress != null);
+      bool active = !shuttingDown && (armed || hideAt != DateTime.MaxValue || frames.Count > 0 || pointer != null || progress != null || compact.Animating);
+      // Faster frames while something moves: the pointer's glide or ring, DSH's window.
+      int interval = compact.Animating || Moving() ? 15 : 35;
+      if (timer.Interval != interval) timer.Interval = interval;
       if (active && !timer.Enabled) timer.Start();
       else if (!active && timer.Enabled) timer.Stop();
     }
@@ -428,7 +472,7 @@ namespace DshTakeover {
     // A pointer size or scheme change arrives as a preference change; measure the arrow again.
     void PreferencesChanged(object sender,Microsoft.Win32.UserPreferenceChangedEventArgs args) {
       if (shuttingDown) return;
-      try { dispatcher.BeginInvoke((Action)PointerFrame.ForgetPointerSize); } catch (InvalidOperationException) { }
+      // Nothing to measure: DSH's pointer does not depend on the user's arrow.
     }
     void SessionChanged(object sender,Microsoft.Win32.SessionSwitchEventArgs args) {
       lock(keyState){physicalDown.Clear();swallowed.Clear();}
@@ -502,6 +546,7 @@ namespace DshTakeover {
           bool rebuild = nextIndicator != indicator || nextText != text || nextHint != hint || nextPosition != position || prevShortcut != stopShortcut || frames.Count == 0;
           indicator = nextIndicator; text = nextText; hint = nextHint; position = nextPosition;
           idleMs = Math.Max(200, Math.Min(3000, Get(command, "indicatorIdleMs", 800)));
+          hostPid=Get(command,"hostWindowPid",0);hostImage=Get(command,"hostWindowImage","");compactWindow=Get(command,"compactWindow",false);
           bool alreadyArmed=armed;
           // Microsoft documents that Windows may remove a low-level hook that
           // overruns its timeout, without telling the owner; Esc would then stop
@@ -513,6 +558,9 @@ namespace DshTakeover {
           if (!indicator) HideFrames();
           else if (rebuild&&!displaysRebuilt) { HideFrames(); ShowFrames(); }
           else foreach (var frame in frames) frame.Present(255);
+          // A preview shows DSH's pointer gliding beside the user's own.
+          if(previewOnly&&cursorIndicator&&!agentTarget.HasValue){Native.Point here;if(Native.GetCursorPos(out here)){PointTo(here.x+40,here.y+30,false);PointTo(here.x+150,here.y+90,true);}}
+          if(action=="begin"&&compactWindow)compact.Start(hostPid,hostImage);else if(!compactWindow)compact.Restore();
           UpdatePointer(255);
         } else if (action == "progress") {
           bool enabled=Get(command,"enabled",false),preview=Get(command,"preview",false);
@@ -594,15 +642,16 @@ namespace DshTakeover {
           ConfigureShortcut(Get(command, "stopShortcut", ""));
           ConfigureVisibility(Get(command,"remoteIndicatorVisible",remoteVisible));
           cursorIndicator = Get(command, "cursorIndicatorEnabled", cursorIndicator); UpdatePointer(255);
+          compactWindow = Get(command, "compactWindow", compactWindow); if (!compactWindow) compact.Restore();
           if (prevShortcut != stopShortcut && armed && !paused && indicator && frames.Count > 0) { HideFrames(); ShowFrames(); }
         } else if (action == "end") {
           hideAt = DateTime.UtcNow.AddMilliseconds(idleMs);
         } else if (action == "stop") {
           Stop("user");
         } else if (action == "resume") {
-          paused = false; armed = false; cancel.Reset(); HideFrames(); HidePointer(); hideAt = DateTime.MaxValue;
+          paused = false; armed = false; cancel.Reset(); HideFrames(); HidePointer(); ForgetAgentPointer(); compact.Restore(); hideAt = DateTime.MaxValue;
         } else if (action == "close") {
-          cancel.Set(); ExitThread();
+          cancel.Set(); compact.Restore(); FinishCompact(); ExitThread();
         } else if (action == "test_key" && testMode) {
           bool injected=Get(command,"injected",false);
           uint flags=(uint)Get<long>(command,"flags",injected?0x10L:0L);
@@ -615,12 +664,11 @@ namespace DshTakeover {
           using (var image = Frame.Draw(1200, 675, Get(command, "indicatorText", text), Get(command, "indicatorPosition", "top"), Get(command, "stopShortcut", stopShortcut), 0f)) image.Save(Get(command, "path", ""), ImageFormat.Png);
         } else if (action == "test_render_pointer" && testMode) {
           float zoom=(float)Get(command,"scale",2.0);
-          using (var image = PointerFrame.Draw(zoom, false, false)) {
-            using (var graphics = Graphics.FromImage(image)) Cursors.Arrow.Draw(graphics, new Rectangle((int)(24*zoom),(int)(24*zoom),(int)(16*zoom),(int)(16*zoom)));
-            image.Save(Get(command, "path", ""), ImageFormat.Png);
-          }
+          using (var image = PointerFrame.Draw(zoom, (float)Get(command,"ripple",-1.0), 0f)) image.Save(Get(command, "path", ""), ImageFormat.Png);
         } else if (action == "test_pointer_source" && testMode) {
-          testPointerPoint=new Native.Point(Get(command,"x",200),Get(command,"y",200)); UpdatePointer(255);
+          testPointerPoint=new Native.Point(Get(command,"x",200),Get(command,"y",200)); agentTarget=null; UpdatePointer(255);
+        } else if (action == "test_point_to" && testMode) {
+          PointTo(Get(command,"x",200),Get(command,"y",200),Get(command,"click",false));
         } else if (action == "test_pointer_layout" && testMode) {
           var bounds = PointerFrame.LayoutForPoint(new Native.Point(Get(command,"x",0),Get(command,"y",0)), new Rectangle(Get(command,"left",0),Get(command,"top",0),Get(command,"width",1920),Get(command,"height",1080)), (float)Get(command,"scale",1.0));
           Emit(new { id=id,ok=true,left=bounds.X,top=bounds.Y,width=bounds.Width,height=bounds.Height }); return;
@@ -636,7 +684,7 @@ namespace DshTakeover {
         SyncTimer();
         if (testMode || action == "status") {
           Native.Point livePoint; bool liveCursorAvailable=Native.GetCursorPos(out livePoint);
-          Emit(new { id = id, ok = true, armed = armed, paused = paused, cancelled = cancel.WaitOne(0), consumed = consumed, keyboardInstalls = keyboard != null ? keyboard.Installs : 0, uiWindowCount=Application.OpenForms.Count, stopShortcut = stopShortcut, windows = frames.Count, progressVisible=progress!=null, progressWindow=progress!=null?progress.Handle.ToInt64():0, progressClickThrough=progress!=null&&progress.ClickThrough, progressContent=progress!=null?progress.Content:null, progressLocked=progress!=null&&progress.Locked, progressHover=progress!=null?progress.HoverStatus():null, pointerWatchActive=pointerWatch!=null&&pointerWatch.Active, progressReading=progress!=null?progress.ReadingStatus():null, progressOpacity=progress!=null?progress.BackgroundOpacity:0, progressBounds=progress!=null?new {x=progress.Left,y=progress.Top,width=progress.Width,height=progress.Height}:null, remoteIndicatorVisible=remoteVisible, overlayCaptureExcluded=frames.Count>0&&frames.TrueForAll(frame=>frame.CaptureExcluded), overlayClickThrough=frames.Count>0&&frames.TrueForAll(frame=>frame.ClickThrough), displayRevision=displayRevision, displays=Array.ConvertAll(displays,r=>new {left=r.Left,top=r.Top,width=r.Width,height=r.Height}), overlayBounds=frames.ConvertAll(frame=>new {left=frame.DisplayBounds.Left,top=frame.DisplayBounds.Top,width=frame.DisplayBounds.Width,height=frame.DisplayBounds.Height}), cursorError = cursorError, liveCursorAvailable = liveCursorAvailable, pointerSource = testPointerPoint.HasValue ? "test-seam" : "windows", pointerVisible = pointer != null, pointerClickThrough = pointer != null && pointer.ClickThrough, pointerCaptureExcluded = pointer != null && pointer.CaptureExcluded, foreground = Native.GetForegroundWindow().ToInt64() });
+          Emit(new { id = id, ok = true, armed = armed, paused = paused, cancelled = cancel.WaitOne(0), consumed = consumed, keyboardInstalls = keyboard != null ? keyboard.Installs : 0, uiWindowCount=Application.OpenForms.Count, stopShortcut = stopShortcut, windows = frames.Count, progressVisible=progress!=null, progressWindow=progress!=null?progress.Handle.ToInt64():0, progressClickThrough=progress!=null&&progress.ClickThrough, progressContent=progress!=null?progress.Content:null, progressLocked=progress!=null&&progress.Locked, progressHover=progress!=null?progress.HoverStatus():null, pointerWatchActive=pointerWatch!=null&&pointerWatch.Active, progressReading=progress!=null?progress.ReadingStatus():null, progressOpacity=progress!=null?progress.BackgroundOpacity:0, progressBounds=progress!=null?new {x=progress.Left,y=progress.Top,width=progress.Width,height=progress.Height}:null, remoteIndicatorVisible=remoteVisible, overlayCaptureExcluded=frames.Count>0&&frames.TrueForAll(frame=>frame.CaptureExcluded), overlayClickThrough=frames.Count>0&&frames.TrueForAll(frame=>frame.ClickThrough), displayRevision=displayRevision, displays=Array.ConvertAll(displays,r=>new {left=r.Left,top=r.Top,width=r.Width,height=r.Height}), overlayBounds=frames.ConvertAll(frame=>new {left=frame.DisplayBounds.Left,top=frame.DisplayBounds.Top,width=frame.DisplayBounds.Width,height=frame.DisplayBounds.Height}), cursorError = cursorError, liveCursorAvailable = liveCursorAvailable, pointerSource = testPointerPoint.HasValue ? "test-seam" : "windows", pointerVisible = pointer != null, pointerClickThrough = pointer != null && pointer.ClickThrough, pointerCaptureExcluded = pointer != null && pointer.CaptureExcluded, agentPointer = agentTarget.HasValue ? new { x = agentTarget.Value.x, y = agentTarget.Value.y, shownX = (int)Math.Round(agentShown.X), shownY = (int)Math.Round(agentShown.Y) } : null, hostCompact = compact.Active, hostCompactWindow = compact.Window.ToInt64(), foreground = Native.GetForegroundWindow().ToInt64() });
         } else {
           Emit(new { id = id, ok = true, armed = armed, paused = paused, cancelled = cancel.WaitOne(0) });
         }
@@ -717,7 +765,7 @@ namespace DshTakeover {
     void Stop(string reason, bool broadcast=true) {
       cancel.Set();paused=true;armed=false;
       if(broadcast)stopBus.Publish();
-      Action draw=()=>{hideAt=DateTime.MaxValue;HideFrames();HidePointer();SyncTimer();};
+      Action draw=()=>{hideAt=DateTime.MaxValue;HideFrames();HidePointer();ForgetAgentPointer();compact.Restore();SyncTimer();};
       if(dispatcher.InvokeRequired){
         try{dispatcher.BeginInvoke(draw);}catch(InvalidOperationException){}
         ThreadPool.QueueUserWorkItem(_=>Emit(new {kind="stopped",reason=reason}));
@@ -727,15 +775,43 @@ namespace DshTakeover {
       foreach (var bounds in displays) { var frame = new Frame(bounds, text, position, remoteVisible&&captureDepth==0, stopShortcut, Native.ScaleForDisplay(bounds)); frames.Add(frame); frame.Show(); frame.Present(255); }
     }
     void HideFrames() { foreach (var frame in frames) frame.Dispose(); frames.Clear(); }
+    // A move or click DSH reports (or a test sends): glide from where the
+    // pointer shows now; a click's ring spreads once it arrives.
+    void PointTo(int x, int y, bool click) {
+      if (shuttingDown) return;
+      var now = DateTime.UtcNow;
+      if (!agentTarget.HasValue) agentShown = new PointF(x, y);
+      agentFrom = agentShown; agentTarget = new Native.Point(x, y); glideAt = now;
+      bool still = Math.Abs(agentFrom.X - x) < 1 && Math.Abs(agentFrom.Y - y) < 1;
+      if (click) rippleAt = still ? now : now.AddMilliseconds(GlideMs);
+      UpdatePointer(255); SyncTimer();
+    }
+    void ForgetAgentPointer() { agentTarget = null; rippleAt = DateTime.MinValue; }
+    bool Moving() {
+      if (!agentTarget.HasValue) return false;
+      var now = DateTime.UtcNow;
+      return (now - glideAt).TotalMilliseconds < GlideMs || (rippleAt != DateTime.MinValue && (now - rippleAt).TotalMilliseconds < RippleMs);
+    }
     void UpdatePointer(byte alpha) {
       if (!armed || paused || !cursorIndicator) { HidePointer(); return; }
-      Native.Point point;
-      if(testMode&&testPointerPoint.HasValue)point=testPointerPoint.Value;
-      else if (!Native.GetCursorPos(out point)) { cursorError=Marshal.GetLastWin32Error(); HidePointer(); return; }
-      cursorError=0;
-      if (pointer == null) { pointer = new PointerFrame(remoteVisible&&captureDepth==0); pointer.Update(point, alpha); pointer.Show(); }
-      else pointer.Update(point, alpha);
+      if (!agentTarget.HasValue && testMode && testPointerPoint.HasValue) PointTo(testPointerPoint.Value.x, testPointerPoint.Value.y, false);
+      if (!agentTarget.HasValue) { HidePointer(); return; }
+      var now = DateTime.UtcNow; var target = agentTarget.Value;
+      double t = Math.Min(1, (now - glideAt).TotalMilliseconds / GlideMs), e = 1 - Math.Pow(1 - t, 3);
+      agentShown = new PointF((float)(agentFrom.X + (target.x - agentFrom.X) * e), (float)(agentFrom.Y + (target.y - agentFrom.Y) * e));
+      float ripple = -1;
+      if (rippleAt != DateTime.MinValue) {
+        double r = (now - rippleAt).TotalMilliseconds / RippleMs;
+        if (r > 1) rippleAt = DateTime.MinValue; else if (r >= 0) ripple = (float)r;
+      }
+      float breathe = (float)(.5 - .5 * Math.Cos(2 * Math.PI * (breatheClock.ElapsedMilliseconds % 2400) / 2400.0));
+      var point = new Native.Point((int)Math.Round(agentShown.X), (int)Math.Round(agentShown.Y));
+      cursorError = 0;
+      if (pointer == null) { pointer = new PointerFrame(remoteVisible&&captureDepth==0); pointer.Update(point, alpha, ripple, breathe); pointer.Show(); }
+      else pointer.Update(point, alpha, ripple, breathe);
     }
+    // Before the process ends: the restore runs to its end at once.
+    void FinishCompact() { for (int i = 0; i < 40 && compact.Animating; i++) { Thread.Sleep(10); compact.Step(); } }
     void HidePointer() { if (pointer != null) { pointer.Dispose(); pointer = null; } }
     void CloseProgress() {
       progressAvailable=false;
@@ -763,6 +839,7 @@ namespace DshTakeover {
     protected override void Dispose(bool disposing) {
       if (disposing && !shuttingDown) {
         shuttingDown = true; cancel.Set(); timer.Stop(); timer.Dispose(); HideFrames(); HidePointer(); CloseProgress();
+        compact.Restore(); FinishCompact(); if (inbox != null) inbox.Dispose();
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplaysChanged;
         Microsoft.Win32.SystemEvents.SessionSwitch -= SessionChanged;
         Microsoft.Win32.SystemEvents.UserPreferenceChanged -= PreferencesChanged;
@@ -1113,16 +1190,16 @@ namespace DshTakeover {
   }
 
 
-  // A small cursor-following layer. The system cursor, theme and input state
-  // remain owned by Windows; closing/crashing this process leaves no cursor changes.
+  // DSH's own pointer: a soft dark triangle with a white edge in a blue glow,
+  // drawn where DSH last pointed (the backend reports each move and click).
+  // The system cursor, theme and input state remain owned by Windows;
+  // closing/crashing this process leaves no cursor changes.
   internal sealed class PointerFrame : Form {
     IntPtr dc, bitmap, previous;
-    float scale;
-    bool flipX, flipY;
-    Rectangle lastBounds;
-    byte lastAlpha;
-    SizeF lastExtent;
     bool remoteVisible;
+    // Geometry in 96-DPI units: the canvas holds the glow, with the tip (the
+    // point DSH works on) at Hot.
+    internal const float Canvas = 96f, HotX = 46f, HotY = 44f;
     internal PointerFrame(bool visible) {
       remoteVisible=visible;
       AutoScaleMode = AutoScaleMode.None; FormBorderStyle = FormBorderStyle.None;
@@ -1138,125 +1215,179 @@ namespace DshTakeover {
     internal void SetRemoteVisible(bool visible) {remoteVisible=visible;Native.ApplyDisplayAffinity(this,visible);}
     internal bool ClickThrough { get { return (Native.GetWindowLong(Handle,-20)&0x08080020)==0x08080020; } }
     internal bool CaptureExcluded { get { uint affinity; return Native.GetWindowDisplayAffinity(Handle,out affinity)&&affinity==0x11; } }
-    // Geometry in 96-DPI units. The tag sits just past the pointer's visible
-    // extent; the canvas grows with it, and the default arrow keeps 120x84.
-    static float TagX(SizeF extent) { return Math.Max(13f,extent.Width+2); }
-    static float TagY(SizeF extent) { return Math.Max(17f,extent.Height-1); }
-    static float CanvasWidth(SizeF extent) { return Math.Max(120f,24+TagX(extent)+48); }
-    static float CanvasHeight(SizeF extent) { return Math.Max(84f,24+TagY(extent)+27); }
-    static bool FlipX(Native.Point point, Rectangle screen, float zoom, SizeF extent) { return screen.Right-point.x < (CanvasWidth(extent)-24)*zoom; }
-    static bool FlipY(Native.Point point, Rectangle screen, float zoom, SizeF extent) { return screen.Bottom-point.y < (CanvasHeight(extent)-18)*zoom; }
-    internal static Rectangle LayoutForPoint(Native.Point point, Rectangle screen, float zoom) { return LayoutForPoint(point,screen,zoom,SizeF.Empty); }
-    internal static Rectangle LayoutForPoint(Native.Point point, Rectangle screen, float zoom, SizeF extent) {
-      float canvasWidth=CanvasWidth(extent),canvasHeight=CanvasHeight(extent);
-      int width=(int)Math.Ceiling(canvasWidth*zoom),height=(int)Math.Ceiling(canvasHeight*zoom);
-      int centerX=(int)Math.Round((FlipX(point,screen,zoom,extent)?canvasWidth-24:24)*zoom),centerY=(int)Math.Round((FlipY(point,screen,zoom,extent)?canvasHeight-24:24)*zoom);
-      return new Rectangle(point.x-centerX,point.y-centerY,width,height);
+    internal static Rectangle LayoutForPoint(Native.Point point, Rectangle screen, float zoom) {
+      int size=(int)Math.Ceiling(Canvas*zoom);
+      return new Rectangle(point.x-(int)Math.Round(HotX*zoom),point.y-(int)Math.Round(HotY*zoom),size,size);
     }
-    // The user's pointer size: the arrow's visible extent past its hotspot, in
-    // 96-DPI units. Measured once, and again only after Windows reports a
-    // preference change (pointer size or cursor scheme).
-    static SizeF? pointerExtent;
-    internal static void ForgetPointerSize() { pointerExtent=null; }
-    internal static SizeF PointerExtent() {
-      if(!pointerExtent.HasValue) {
-        var measured=MeasureCursor(Native.LoadCursor(IntPtr.Zero,new IntPtr(32512)));
-        float dpi=96; try { dpi=Native.GetDpiForSystem(); } catch(EntryPointNotFoundException) { }
-        // Windows enlarges the accessibility pointer when drawing it, not in the
-        // arrow image; SPI_GETCURSORBASESIZE reports that size (32 by default).
-        int baseSize; if(!Native.SystemParametersInfo(0x2028,0,out baseSize,0)||baseSize<32)baseSize=32;
-        float factor=Math.Min(8f,baseSize/32f)/Math.Max(1f,dpi/96f);
-        pointerExtent=new SizeF(measured.Width*factor,measured.Height*factor);
-      }
-      return pointerExtent.Value;
-    }
-    // Visible pixels past the hotspot, in physical pixels.
-    internal static SizeF MeasureCursor(IntPtr cursor) {
-      Native.IconInfo info;
-      if(cursor==IntPtr.Zero||!Native.GetIconInfo(cursor,out info))return SizeF.Empty;
-      try {
-        using(var icon=Icon.FromHandle(cursor))
-        using(var image=icon.ToBitmap()) {
-          var data=image.LockBits(new Rectangle(0,0,image.Width,image.Height),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
-          int right=-1,bottom=-1;
-          try {
-            int row=Math.Abs(data.Stride)/4;var pixels=new int[row*image.Height];
-            Marshal.Copy(data.Scan0,pixels,0,pixels.Length);
-            for(int y=0;y<image.Height;y++)for(int x=0;x<image.Width;x++)if(((pixels[y*row+x]>>24)&0xff)>40){if(x>right)right=x;if(y>bottom)bottom=y;}
-          } finally { image.UnlockBits(data); }
-          // A monochrome pointer draws without alpha; size it from its cell like the arrow.
-          if(right<0)return new SizeF(Math.Max(0,image.Width*.375f-info.hotX),Math.Max(0,image.Height*.6f-info.hotY));
-          return new SizeF(Math.Max(0,right-info.hotX+1),Math.Max(0,bottom-info.hotY+1));
-        }
-      } catch(ArgumentException) { return SizeF.Empty; }
-      catch(ExternalException) { return SizeF.Empty; }
-      finally {
-        if(info.mask!=IntPtr.Zero)Native.DeleteObject(info.mask);
-        if(info.color!=IntPtr.Zero)Native.DeleteObject(info.color);
-      }
-    }
-    internal void Update(Native.Point point, byte alpha) {
-      var screen=Native.DisplayFromPoint(point);
+    static float Zoom(Native.Point point) {
       uint dpiX=96,dpiY=96; try { if(Native.GetDpiForMonitor(Native.MonitorFromPoint(point,2),0,out dpiX,out dpiY)!=0)dpiX=96; } catch(EntryPointNotFoundException) { }
-      float zoom=Math.Max(1f,Math.Min(3f,dpiX/96f));
-      var extent=PointerExtent();
-      bool nextFlipX=FlipX(point,screen,zoom,extent),nextFlipY=FlipY(point,screen,zoom,extent);
-      bool redraw=bitmap==IntPtr.Zero||Math.Abs(scale-zoom)>.01f||flipX!=nextFlipX||flipY!=nextFlipY||extent!=lastExtent;
-      if(redraw) {
-        using(var image=Draw(zoom,nextFlipX,nextFlipY,extent)) {
-          IntPtr next=image.GetHbitmap(Color.FromArgb(0));
-          IntPtr selected=Native.SelectObject(dc,next);
-          if(bitmap==IntPtr.Zero)previous=selected; else Native.DeleteObject(bitmap);
-          bitmap=next;
-        }
-        scale=zoom;flipX=nextFlipX;flipY=nextFlipY;lastExtent=extent;
+      return Math.Max(1f,Math.Min(3f,dpiX/96f));
+    }
+    // ripple: 0..1 while a click ring spreads, otherwise negative. breathe:
+    // 0..1, the glow's slow pulse.
+    internal void Update(Native.Point point, byte alpha, float ripple, float breathe) {
+      float zoom=Zoom(point);
+      using(var image=Draw(zoom,ripple,breathe)) {
+        IntPtr next=image.GetHbitmap(Color.FromArgb(0));
+        IntPtr selected=Native.SelectObject(dc,next);
+        if(bitmap==IntPtr.Zero)previous=selected; else Native.DeleteObject(bitmap);
+        bitmap=next;
       }
-      var bounds=LayoutForPoint(point,screen,zoom,extent);
-      if(!redraw&&bounds==lastBounds&&alpha==lastAlpha)return;
+      var bounds=LayoutForPoint(point,Rectangle.Empty,zoom);
       var destination=new Native.Point(bounds.X,bounds.Y);var origin=new Native.Point(0,0);var size=new Native.Size(bounds.Width,bounds.Height);
       var blend=new Native.Blend { op=0,flags=0,alpha=alpha,format=1 };
       if(!Native.UpdateLayeredWindow(Handle,IntPtr.Zero,ref destination,ref size,dc,ref origin,0,ref blend,2))throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(),"Could not present pointer indicator");
-      lastBounds=bounds;lastAlpha=alpha;
     }
-    internal static Bitmap Draw(float zoom,bool left,bool up) { return Draw(zoom,left,up,SizeF.Empty); }
-    internal static Bitmap Draw(float zoom,bool left,bool up,SizeF extent) {
-      float canvasWidth=CanvasWidth(extent),canvasHeight=CanvasHeight(extent);
-      var image=new Bitmap((int)Math.Ceiling(canvasWidth*zoom),(int)Math.Ceiling(canvasHeight*zoom),PixelFormat.Format32bppPArgb);
+    // The triangle in 96-DPI units from the tip: the left edge straight down
+    // and the head leaning right like the Windows arrow, with a notched back.
+    static readonly PointF[] Shape = { new PointF(1.2f,1.2f), new PointF(13.2f,11.6f), new PointF(5.7f,11.8f), new PointF(1.2f,17f) };
+    internal static Bitmap Draw(float zoom, float ripple, float breathe) {
+      int size=(int)Math.Ceiling(Canvas*zoom);
+      var image=new Bitmap(size,size,PixelFormat.Format32bppPArgb);
       using(var g=Graphics.FromImage(image)) {
-        g.Clear(Color.Transparent);g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;g.ScaleTransform(zoom,zoom);
-        float x=left?canvasWidth-24:24,y=up?canvasHeight-24:24;
-        // A soft spotlight under the tip instead of a hard ring.
+        g.Clear(Color.Transparent);g.SmoothingMode=SmoothingMode.AntiAlias;g.ScaleTransform(zoom,zoom);
+        // The glow centres on the triangle's body, not its tip.
+        float cx=HotX+6,cy=HotY+8,radius=34+4*breathe;
         using(var spot=new GraphicsPath()) {
-          spot.AddEllipse(x-16,y-16,32,32);
-          using(var glow=new PathGradientBrush(spot) { CenterColor=Color.FromArgb(120,86,134,254), SurroundColors=new[] { Color.FromArgb(0,86,134,254) } }) g.FillPath(glow,spot);
-        }
-        // A solid name tag just past the arrow, like collaborative cursors.
-        using(var font=new Font("Segoe UI",10,FontStyle.Bold,GraphicsUnit.Pixel))
-        using(var format=new StringFormat(StringFormat.GenericTypographic) { Alignment=StringAlignment.Center, LineAlignment=StringAlignment.Center }) {
-          float w=(float)Math.Ceiling(g.MeasureString("DSH",font,PointF.Empty,format).Width)+14,h=19;
-          // Below-right clears the pointer's whole extent; the other corners only need to clear the tip.
-          float bx=left?x-8-w:up?x+13:x+TagX(extent),by=up?y-10-h:left?y+17:y+TagY(extent);
-          using(var shadow=Frame.Rounded(new RectangleF(bx,by+1.5f,w,h),6)) using(var brush=new SolidBrush(Color.FromArgb(60,0,0,0))) g.FillPath(brush,shadow);
-          using(var shape=TagShape(new RectangleF(bx,by,w,h),left,up)) {
-            using(var fill=new SolidBrush(Color.FromArgb(255,57,100,254)))g.FillPath(fill,shape);
-            using(var outline=new Pen(Color.FromArgb(240,255,255,255),1.25f))g.DrawPath(outline,shape);
+          spot.AddEllipse(cx-radius,cy-radius,radius*2,radius*2);
+          int core=(int)(150-30*breathe);
+          using(var glow=new PathGradientBrush(spot)) {
+            glow.InterpolationColors=new ColorBlend { Colors=new[] { Color.FromArgb(0,77,107,254), Color.FromArgb(core/2,77,107,254), Color.FromArgb(core,77,130,254) }, Positions=new[] { 0f, .5f, 1f } };
+            g.FillPath(glow,spot);
           }
-          using(var brush=new SolidBrush(Color.White))g.DrawString("DSH",font,brush,new RectangleF(bx,by+.5f,w,h),format);
+        }
+        if(ripple>=0&&ripple<=1) {
+          float r=5+20*ripple;
+          using(var ring=new Pen(Color.FromArgb((int)(220*(1-ripple)),77,107,254),2f)) g.DrawEllipse(ring,HotX-r,HotY-r,r*2,r*2);
+        }
+        var points=Array.ConvertAll(Shape,p=>new PointF(HotX+p.X,HotY+p.Y));
+        using(var path=new GraphicsPath()) {
+          path.AddPolygon(points);
+          using(var edge=new Pen(Color.White,4.4f) { LineJoin=LineJoin.Round }) g.DrawPath(edge,path);
+          using(var fill=new SolidBrush(Color.FromArgb(255,21,23,28))) g.FillPath(fill,path);
+          using(var soft=new Pen(Color.FromArgb(255,21,23,28),2.2f) { LineJoin=LineJoin.Round }) g.DrawPath(soft,path);
         }
       }
       return image;
     }
-    // The corner nearest the pointer stays tight, so the tag reads as attached.
-    static GraphicsPath TagShape(RectangleF r,bool left,bool up) {
-      float topLeft=!left&&!up?2:6,topRight=left&&!up?2:6,bottomRight=left&&up?2:6,bottomLeft=!left&&up?2:6;
-      var p=new GraphicsPath();
-      p.AddArc(r.X,r.Y,topLeft*2,topLeft*2,180,90);p.AddArc(r.Right-topRight*2,r.Y,topRight*2,topRight*2,270,90);
-      p.AddArc(r.Right-bottomRight*2,r.Bottom-bottomRight*2,bottomRight*2,bottomRight*2,0,90);p.AddArc(r.X,r.Bottom-bottomLeft*2,bottomLeft*2,bottomLeft*2,90,90);
-      p.CloseFigure();return p;
-    }
     protected override void Dispose(bool disposing) {
       if(dc!=IntPtr.Zero) { if(bitmap!=IntPtr.Zero){Native.SelectObject(dc,previous);Native.DeleteObject(bitmap);}Native.DeleteDC(dc);dc=IntPtr.Zero; }
       base.Dispose(disposing);
+    }
+  }
+
+  // The backend's pointer reports: a message-only window named after this
+  // process. The backend posts each move and click to it, with the point in
+  // screen pixels; posting never waits on this process.
+  internal sealed class PointerInbox : NativeWindow, IDisposable {
+    internal const int Move = 0x8051, Click = 0x8052;
+    readonly Action<int,int,bool> report;
+    internal PointerInbox(Action<int,int,bool> report) {
+      this.report = report;
+      CreateHandle(new CreateParams { Caption = "DSH-WCU-Pointer-" + System.Diagnostics.Process.GetCurrentProcess().Id, Parent = new IntPtr(-3) });
+    }
+    protected override void WndProc(ref Message message) {
+      if (message.Msg == Move || message.Msg == Click) { report((int)message.WParam.ToInt64(), (int)message.LParam.ToInt64(), message.Msg == Click); return; }
+      base.WndProc(ref message);
+    }
+    public void Dispose() { if (Handle != IntPtr.Zero) DestroyHandle(); }
+  }
+
+  // DSH's own window while it controls the computer: smaller, in the top
+  // right corner of its screen, then back where and how it was. Only its size
+  // and place change. It is never activated, made topmost or hidden, so a
+  // point DSH works on stays reachable once that window comes forward.
+  internal sealed class HostCompact {
+    IntPtr window;
+    Native.Placement saved;
+    Rectangle original, from, to;
+    bool maximized, returning;
+    DateTime started;
+    const double Ms = 240;
+    internal bool Active { get { return window != IntPtr.Zero; } }
+    internal bool Animating { get { return window != IntPtr.Zero && started != DateTime.MinValue; } }
+    internal IntPtr Window { get { return window; } }
+    // The largest visible, unowned, non-tool top-level window of the process,
+    // when that process runs the expected program.
+    internal static IntPtr Find(int pid, string image) {
+      if (pid <= 0) return IntPtr.Zero;
+      string actual = Native.ProcessImage((uint)pid);
+      if (actual == null || (!String.IsNullOrEmpty(image) && !String.Equals(actual, image, StringComparison.OrdinalIgnoreCase))) return IntPtr.Zero;
+      IntPtr best = IntPtr.Zero; long bestArea = 0;
+      Native.EnumWindows(delegate(IntPtr candidate, IntPtr data) {
+        uint owner; Native.GetWindowThreadProcessId(candidate, out owner);
+        if (owner != (uint)pid || !Native.IsWindowVisible(candidate) || Native.GetWindow(candidate, 4) != IntPtr.Zero) return true;
+        if ((Native.GetWindowLong(candidate, -20) & 0x80) != 0) return true;
+        Native.Rect r; if (!Native.GetWindowRect(candidate, out r)) return true;
+        long area = (long)(r.right - r.left) * (r.bottom - r.top);
+        if (area > bestArea) { bestArea = area; best = candidate; }
+        return true;
+      }, IntPtr.Zero);
+      return best;
+    }
+    // The window rectangle whose visible frame (without the invisible resize
+    // border) fills target.
+    static Rectangle Outer(IntPtr window, Rectangle target) {
+      Native.Rect outer, frame;
+      if (!Native.GetWindowRect(window, out outer) || Native.DwmGetWindowAttribute(window, 9, out frame, Marshal.SizeOf(typeof(Native.Rect))) != 0) return target;
+      int left = frame.left - outer.left, top = frame.top - outer.top, right = outer.right - frame.right, bottom = outer.bottom - frame.bottom;
+      if (left < 0 || top < 0 || right < 0 || bottom < 0 || left > 32 || right > 32 || bottom > 32 || top > 32) return target;
+      return Rectangle.FromLTRB(target.Left - left, target.Top - top, target.Right + right, target.Bottom + bottom);
+    }
+    internal void Start(int pid, string image) {
+      if (window != IntPtr.Zero && !returning) return;
+      if (window != IntPtr.Zero && returning) { returning = false; Begin(Current(), to); return; }
+      IntPtr found = Find(pid, image);
+      if (found == IntPtr.Zero || Native.IsIconic(found)) return;
+      var placement = new Native.Placement { length = (uint)Marshal.SizeOf(typeof(Native.Placement)) };
+      if (!Native.GetWindowPlacement(found, ref placement)) return;
+      Rectangle work = Native.WorkArea(found);
+      Native.Rect rect; if (work.IsEmpty || !Native.GetWindowRect(found, out rect)) return;
+      window = found; saved = placement; maximized = Native.IsZoomed(found);
+      original = rect.Bounds;
+      float scale = 1f; try { uint dpi = Native.GetDpiForWindow(found); if (dpi > 0) scale = dpi / 96f; } catch (EntryPointNotFoundException) { }
+      Rectangle visible = maximized ? work : original;
+      int width = Math.Min(visible.Width, Math.Max((int)(380 * scale), Math.Min((int)(560 * scale), (int)(work.Width * .3)))),
+          height = Math.Min(visible.Height, Math.Max((int)(480 * scale), Math.Min((int)(760 * scale), (int)(work.Height * .66))));
+      int margin = (int)(16 * scale);
+      var corner = new Rectangle(work.Right - width - margin, work.Top + margin, width, height);
+      // A maximized window first returns to normal (without activation) and
+      // shrinks from the full work area.
+      if (maximized) { Native.ShowWindowAsync(found, 4); from = work; }
+      else from = original;
+      to = maximized ? corner : Outer(found, corner);
+      Begin(from, to);
+    }
+    Rectangle Current() { Native.Rect r; return Native.GetWindowRect(window, out r) ? r.Bounds : to; }
+    void Begin(Rectangle start, Rectangle end) { from = start; to = end; started = DateTime.UtcNow; Step(); }
+    internal void Restore() {
+      if (window == IntPtr.Zero || returning) return;
+      if (!Native.IsWindow(window)) { window = IntPtr.Zero; return; }
+      returning = true;
+      if (Native.IsIconic(window)) {
+        // Minimized meanwhile: it stays minimized and opens where it was.
+        var placement = saved; placement.showCmd = 7; if (maximized) placement.flags |= 2;
+        Native.SetWindowPlacement(window, ref placement); window = IntPtr.Zero; started = DateTime.MinValue; return;
+      }
+      Begin(Current(), maximized ? Native.WorkArea(window) : original);
+    }
+    // One frame of the move; true while it lasts.
+    internal bool Step() {
+      if (window == IntPtr.Zero || started == DateTime.MinValue) return false;
+      if (!Native.IsWindow(window)) { window = IntPtr.Zero; started = DateTime.MinValue; return false; }
+      double t = Math.Min(1, (DateTime.UtcNow - started).TotalMilliseconds / Ms), e = 1 - Math.Pow(1 - t, 3);
+      int x = (int)Math.Round(from.X + (to.X - from.X) * e), y = (int)Math.Round(from.Y + (to.Y - from.Y) * e);
+      int w = (int)Math.Round(from.Width + (to.Width - from.Width) * e), h = (int)Math.Round(from.Height + (to.Height - from.Height) * e);
+      // No z-order change, no activation, and posted so a busy DSH never blocks this thread.
+      Native.SetWindowPos(window, IntPtr.Zero, x, y, w, h, 0x0004 | 0x0010 | 0x0200 | 0x4000);
+      if (t < 1) return true;
+      started = DateTime.MinValue;
+      if (returning) {
+        // Maximized again, with its own restore size kept.
+        if (maximized) { var placement = saved; placement.showCmd = 3; Native.SetWindowPlacement(window, ref placement); }
+        window = IntPtr.Zero; returning = false;
+      }
+      return false;
     }
   }
 
@@ -1301,55 +1432,34 @@ namespace DshTakeover {
         // Edge glow: a bright core line that reads on dark wallpapers, then a
         // DeepSeek-blue falloff that reads on light ones.
         g.CompositingMode = CompositingMode.SourceCopy;
-        int core = (int)Math.Round(2*scale), glow = core+(int)Math.Round(18*scale);
+        int core = (int)Math.Round(2*scale), glow = core+(int)Math.Round(22*scale);
         for (int i=0;i<glow;i++) {
-          var color = i<core ? Color.FromArgb(235,150,184,255) : Color.FromArgb((int)(175*Math.Pow(1-(i-core)/(double)(glow-core),2.2)),77,124,254);
+          var color = i<core ? Color.FromArgb(200,150,184,255) : Color.FromArgb((int)(140*Math.Pow(1-(i-core)/(double)(glow-core),2.2)),77,124,254);
           using (var pen = new Pen(color,1)) g.DrawRectangle(pen,i,i,width-2*i-1,height-2*i-1);
         }
         g.CompositingMode = CompositingMode.SourceOver;
-        // Status pill: live dot, the user's text, then an Esc (or Esc / custom) keycap.
-        using (var font = new Font("Microsoft YaHei UI",10.5f*scale,FontStyle.Regular,GraphicsUnit.Point))
-        using (var keyFont = new Font("Segoe UI",8.5f*scale,FontStyle.Bold,GraphicsUnit.Point))
-        using (var hintFont = new Font("Microsoft YaHei UI",9.5f*scale,FontStyle.Regular,GraphicsUnit.Point))
+        // Status pill: a pale DeepSeek-blue capsule with a dot and the text in
+        // bold blue. Esc (and the custom shortcut) stop as before.
+        using (var font = new Font("Microsoft YaHei UI",11.25f*scale,FontStyle.Bold,GraphicsUnit.Point))
         using (var measure = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces }) {
-          string hint = Words.Get("stopHint");
-          string keyLabel = String.IsNullOrEmpty(stopShortcut) ? "Esc" : "Esc / " + stopShortcut;
-          float pillHeight=40*scale, padding=16*scale, dot=8*scale, gap=10*scale, keyHeight=20*scale;
-          float keyWidth=g.MeasureString(keyLabel,keyFont,PointF.Empty,measure).Width+12*scale;
-          float hintWidth=g.MeasureString(hint,hintFont,PointF.Empty,measure).Width;
-          float fixedWidth=padding*2+dot+gap*3+1+keyWidth+6*scale+hintWidth;
-          float textWidth=Math.Min(g.MeasureString(text,font,PointF.Empty,measure).Width,Math.Max(48*scale,width-48*scale-fixedWidth));
+          float pillHeight=38*scale, padding=18*scale, dot=8*scale, gap=10*scale;
+          float fixedWidth=padding*2+dot+gap;
+          float textWidth=Math.Min(g.MeasureString(text,font,PointF.Empty,measure).Width+2*scale,Math.Max(48*scale,width-48*scale-fixedWidth));
           float pillWidth=fixedWidth+textWidth;
           float x=(float)Math.Round((width-pillWidth)/2), y=position=="bottom"?height-pillHeight-24*scale:24*scale, middle=y+pillHeight/2;
-          for (int i=1;i<=6;i++)
+          for (int i=1;i<=5;i++)
             using (var shadow=Rounded(new RectangleF(x-i,y-i+2*scale,pillWidth+2*i,pillHeight+2*i),pillHeight/2+i))
-            using (var brush=new SolidBrush(Color.FromArgb(9,0,0,0))) g.FillPath(brush,shadow);
+            using (var brush=new SolidBrush(Color.FromArgb(6,20,30,70))) g.FillPath(brush,shadow);
           using (var shape=Rounded(new RectangleF(x,y,pillWidth,pillHeight),pillHeight/2)) {
-            using (var fill=new SolidBrush(Color.FromArgb(238,20,22,28))) g.FillPath(fill,shape);
-            using (var outline=new Pen(Color.FromArgb(40,255,255,255),1)) g.DrawPath(outline,shape);
+            using (var fill=new SolidBrush(Color.FromArgb(250,242,245,255))) g.FillPath(fill,shape);
+            using (var outline=new Pen(Color.FromArgb(255,211,221,255),Math.Max(1f,scale))) g.DrawPath(outline,shape);
           }
           float cursor=x+padding;
-          using (var halo=new SolidBrush(Color.FromArgb(64,86,134,254))) g.FillEllipse(halo,cursor-3*scale,middle-dot/2-3*scale,dot+6*scale,dot+6*scale);
-          using (var fill=new SolidBrush(Color.FromArgb(255,86,134,254))) g.FillEllipse(fill,cursor,middle-dot/2,dot,dot);
+          using (var fill=new SolidBrush(Color.FromArgb(255,143,166,255))) g.FillEllipse(fill,cursor,middle-dot/2,dot,dot);
           cursor+=dot+gap;
-          using (var brush=new SolidBrush(Color.FromArgb(255,245,247,250)))
+          using (var brush=new SolidBrush(Color.FromArgb(255,77,107,254)))
           using (var format=new StringFormat(StringFormat.GenericTypographic) { LineAlignment=StringAlignment.Center, Trimming=StringTrimming.EllipsisCharacter, FormatFlags=StringFormatFlags.NoWrap })
             g.DrawString(text,font,brush,new RectangleF(cursor,y,textWidth+1,pillHeight),format);
-          cursor+=textWidth+gap;
-          using (var line=new Pen(Color.FromArgb(56,255,255,255),1)) g.DrawLine(line,cursor,middle-8*scale,cursor,middle+8*scale);
-          cursor+=1+gap;
-          var key=new RectangleF(cursor,middle-keyHeight/2,keyWidth,keyHeight);
-          using (var shape=Rounded(key,5*scale)) {
-            using (var fill=new SolidBrush(Color.FromArgb(34,255,255,255))) g.FillPath(fill,shape);
-            using (var outline=new Pen(Color.FromArgb(64,255,255,255),1)) g.DrawPath(outline,shape);
-          }
-          using (var brush=new SolidBrush(Color.FromArgb(255,245,247,250)))
-          using (var format=new StringFormat(StringFormat.GenericTypographic) { Alignment=StringAlignment.Center, LineAlignment=StringAlignment.Center })
-            g.DrawString(keyLabel,keyFont,brush,key,format);
-          cursor+=keyWidth+6*scale;
-          using (var brush=new SolidBrush(Color.FromArgb(200,245,247,250)))
-          using (var format=new StringFormat(StringFormat.GenericTypographic) { LineAlignment=StringAlignment.Center, FormatFlags=StringFormatFlags.NoWrap })
-            g.DrawString(hint,hintFont,brush,new RectangleF(cursor,y,hintWidth+2,pillHeight),format);
         }
       }
       return image;

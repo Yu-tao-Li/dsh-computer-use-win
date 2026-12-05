@@ -173,7 +173,8 @@ window.__ModuleLoader__.load({
   "browserSignIn": false,
   "browserAttachUser": false,
   "browserExtension": true,
-  "progressOverlayEnabled": true,
+  "compactWindowEnabled": true,
+  "progressOverlayEnabled": false,
   "progressOverlayMode": "source",
   "progressOverlayOpacity": 60,
   "progressOverlayWidth": 360,
@@ -287,6 +288,9 @@ window.__ModuleLoader__.load({
     "type": "boolean"
   },
   "browserExtension": {
+    "type": "boolean"
+  },
+  "compactWindowEnabled": {
     "type": "boolean"
   },
   "progressOverlayEnabled": {
@@ -471,7 +475,7 @@ window.__ModuleLoader__.load({
     "fullNoteTitle": "展开完整的 Star 与 Issue 说明",
     "projectTitle": "在 GitHub 上打开 dsh-computer-use-win（在新窗口打开）",
     "cursorIndicator": "突出显示鼠标",
-    "cursorIndicatorHint": "在鼠标旁显示光圈和 DSH 标签。",
+    "cursorIndicatorHint": "在鼠标位置显示 DSH 自己的光标：深色三角加蓝色光晕，移动时平滑滑过去。",
     "customTools": "自定义工具清单",
     "allTools": "全选",
     "noTools": "全部关闭",
@@ -587,6 +591,8 @@ window.__ModuleLoader__.load({
     "attachRisks": "连接范围与风险",
     "attachRisk1": "DSH 会以你的身份操作已登录网站（发消息、下单、删除）；虽会尽量先问你，但不绝对保证。",
     "attachRisk2": "恶意网页可能诱导 DSH 误操作；开启远程调试期间，本机其他程序也能请求控制该浏览器。",
+    "compactWindow": "控制时缩小 DSH 窗口",
+    "compactWindowHint": "开始用鼠标键盘时，DSH 窗口缩小到屏幕右上角，结束后恢复原来的位置和大小。",
     "progressOverlay": "思考与操作浮窗",
     "progressOverlayHint": "在屏幕一角显示 DSH 正在做什么，不挡点击。",
     "openProgress": "调整浮窗",
@@ -1058,7 +1064,7 @@ window.__ModuleLoader__.load({
     "fullNoteTitle": "Expand the full Star and Issue note",
     "projectTitle": "Open dsh-computer-use-win on GitHub (opens in a new window)",
     "cursorIndicator": "Highlight the pointer",
-    "cursorIndicatorHint": "Shows a glow and a DSH tag by the pointer.",
+    "cursorIndicatorHint": "Shows DSH’s own pointer where it works: a dark triangle in a blue glow that glides from point to point.",
     "customTools": "Custom tool selection",
     "allTools": "Select all",
     "noTools": "Disable all",
@@ -1174,6 +1180,8 @@ window.__ModuleLoader__.load({
     "attachRisks": "Access and risks",
     "attachRisk1": "DSH acts as you on every signed-in site here. Told to ask before sending, paying, or deleting, though not guaranteed.",
     "attachRisk2": "Malicious pages can try to mislead DSH. While remote debugging stays on, other local apps can also request browser control.",
+    "compactWindow": "Shrink DSH while it works",
+    "compactWindowHint": "When DSH starts using the mouse and keyboard, its window moves to the top right corner at a smaller size, then returns to where it was.",
     "progressOverlay": "Reasoning and progress overlay",
     "progressOverlayHint": "Shows what DSH is doing in a screen corner; clicks pass through.",
     "openProgress": "Adjust overlay",
@@ -2120,6 +2128,9 @@ window.__ModuleLoader__.load({
       // One square per tool: filled loads at startup, dashed loads on demand, faint is off.
       tools:(loaded,allowed)=>drawing(...toolGroups.flatMap(([,entries],row)=>entries.map(([name],col)=>box(loaded.has(name)?'a-acc':allowed.has(name)?'a-open':'a-ink',15.5+col*12,12.5+row*12,9,9,2.2)))),
       esc:()=>drawing(box('a-ink2',33,19,46,34,7),box('a-win',33,16,46,34,7),box('a-frame',33,16,46,34,7),h('text',{className:'a-cap',x:56,y:37.2,textAnchor:'middle'},'Esc')),
+      // On: DSH's own window, small in the top right corner while DSH works.
+      compact:on=>drawing(...monitor(),...(on?[box('a-win',66,9,31,34,2.5),h('path',{className:'a-bar',d:'M66 11.5a2.5 2.5 0 0 1 2.5-2.5h26a2.5 2.5 0 0 1 2.5 2.5V14H66z'}),box('a-text',70,19,19,1.8,.9),box('a-text',70,24,22,1.8,.9),box('a-text',70,29,15,1.8,.9),box('a-frame',66,9,31,34,2.5),dshArrow(36,24)]
+        :[box('a-win',18,9,76,38,2.5),h('path',{className:'a-bar',d:'M18 11.5a2.5 2.5 0 0 1 2.5-2.5h71a2.5 2.5 0 0 1 2.5 2.5V14H18z'}),box('a-ink',24,21,40,2.2,1.1),box('a-ink',24,26,30,2.2,1.1),box('a-frame',18,9,76,38,2.5)])),
       progress:on=>drawing(...monitor(),box('a-win',16,13,34,24,2.5),box('a-ink',20,20,22,2.2,1.1),box('a-ink',20,25,16,2.2,1.1),box('a-frame',16,13,34,24,2.5),...(on?[box('a-pill',54,10,43,29,3.5),h('circle',{className:'a-dot',cx:59.5,cy:15.5,r:1.7}),box('a-text',63.5,14.6,22,1.8,.9),box('a-text',58,21,33,1.8,.9),box('a-text',58,26.5,27,1.8,.9),box('a-text',58,32,19,1.8,.9)]:[box('a-ghost',54,10,43,29,3.5)])),
       // Desktop Computer Use: an app window on the desktop with DSH's pointer;
       // off, the window is only outlined.
@@ -3354,6 +3365,7 @@ window.__ModuleLoader__.load({
           h('div',{className:'wcu-grid'},
             switchItem('indicatorEnabled','indicator','indicatorHint',arts.indicator(view.indicatorEnabled,view.indicatorPosition==='bottom'),!view.computerUseEnabled),
             switchItem('cursorIndicatorEnabled','cursorIndicator','cursorIndicatorHint',arts.cursor(view.cursorIndicatorEnabled,idPrefix+'-spot'),!view.computerUseEnabled),
+            switchItem('compactWindowEnabled','compactWindow','compactWindowHint',arts.compact(view.compactWindowEnabled),!view.computerUseEnabled),
             switchItem('progressOverlayEnabled','progressOverlay','progressOverlayHint',arts.progress(view.progressOverlayEnabled)),
             stopTile),
           recordMessage&&h('p',{role:'status',className:'wcu-hint'},t(recordMessage)),

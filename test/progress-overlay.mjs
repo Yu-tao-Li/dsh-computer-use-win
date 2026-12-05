@@ -10,7 +10,7 @@ const root = await mkdtemp(path.join(os.tmpdir(), 'wcu-progress-'));
 const activityFile = path.join(root, 'activity.json'), configFile = path.join(root, 'settings.json');
 const handlers = {}, disposers = [];
 const ctx = { on: (name, fn) => { handlers[name] = fn; }, effect: fn => disposers.push(fn()), logger: { error: error => { throw error; } } };
-let contentSettings={...DEFAULT_SETTINGS};
+let contentSettings={...DEFAULT_SETTINGS,progressOverlayEnabled:true};
 // The overlay follows the language the host reports; these checks read Chinese.
 let uiLocale='zh-CN';
 installActivity(ctx, activityFile,{lingerMs:1500,getSettings:()=>contentSettings,getLocale:()=>uiLocale,summaryOptions:{initialDelayMs:0,request:async()=> 'Fixture summary: reading the page.'}});
@@ -37,7 +37,7 @@ try {
   assert.ok(!status.progressContent.includes('OTHER_SESSION_SECRET'));
   const artifact = path.join(root, 'progress-preview.png');
   await control.command('test_render_progress', { path: artifact, content: status.progressContent });
-  contentSettings={...DEFAULT_SETTINGS,progressOverlayMode:'summary'};
+  contentSettings={...DEFAULT_SETTINGS,progressOverlayEnabled:true,progressOverlayMode:'summary'};
   status=await wait(value=>value.progressContent.includes('Fixture summary: reading the page.'));
   assert.ok(status.progressContent.includes('AI 总结'));
   const summaryArtifact=path.join(root,'progress-summary-preview.png');
@@ -50,7 +50,7 @@ try {
   await control.command('test_render_progress',{path:path.join(root,'progress-summary-preview-en.png'),content:status.progressContent});
   uiLocale='zh-CN';
   status=await wait(value=>value.progressContent.includes('AI 总结'));
-  contentSettings={...DEFAULT_SETTINGS};
+  contentSettings={...DEFAULT_SETTINGS,progressOverlayEnabled:true};
   await wait(value=>value.progressContent.includes('Fixture reply.')&&!value.progressContent.includes('AI 总结'));
   // DSH streams text as agent/assistant-stream frames: an abandoned attempt is
   // replaced by its retry, and another conversation's frames are ignored.
@@ -71,7 +71,7 @@ try {
   await new Promise(r => setTimeout(r, 1100));
   const activity = JSON.parse(await readFile(activityFile, 'utf8'));
   assert.equal(activity.progress.reasoning.length, 1200, 'Stream buffering must remain bounded');
-  const geometry={...DEFAULT_SETTINGS,progressOverlayOpacity:61,progressOverlayWidth:530,progressOverlayHeight:390,progressOverlayPosition:'custom',progressOverlayX:110,progressOverlayY:140,progressLockShortcut:'Ctrl+Alt+P'};
+  const geometry={...DEFAULT_SETTINGS,progressOverlayEnabled:true,progressOverlayOpacity:61,progressOverlayWidth:530,progressOverlayHeight:390,progressOverlayPosition:'custom',progressOverlayX:110,progressOverlayY:140,progressLockShortcut:'Ctrl+Alt+P'};
   atomicJson(configFile,geometry);
   status=await wait(value=>value.progressBounds?.width===530);
   assert.equal(status.progressOpacity,.61);assert.equal(status.progressBounds.x,110);
