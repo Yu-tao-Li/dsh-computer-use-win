@@ -191,7 +191,7 @@
   "attachRisk1": "DSH 会以你的身份操作已登录网站（发消息、下单、删除）；虽会尽量先问你，但不绝对保证。",
   "attachRisk2": "恶意网页可能诱导 DSH 误操作；开启远程调试期间，本机其他程序也能请求控制该浏览器。",
   "compactWindow": "控制时缩小 DSH 窗口",
-  "compactWindowHint": "开始用鼠标键盘时，DSH 窗口缩小到屏幕右上角，结束后恢复原来的位置和大小。",
+  "compactWindowHint": "开始用鼠标键盘时，DSH 窗口缩小到屏幕右上角并显示在最上面，结束后恢复原来的位置和大小。",
   "progressOverlay": "思考与操作浮窗",
   "progressOverlayHint": "在屏幕一角显示 DSH 正在做什么，不挡点击。",
   "openProgress": "调整浮窗",

@@ -15,8 +15,8 @@ The on-screen cues while DSH controls the computer now look closer to Claude Des
 - **动画跟着屏幕刷新走**：光标的光晕、波纹、胶囊滑入和 DSH 窗口缩放在动的时候每次屏幕刷新画一帧（之前约每 15 毫秒一次，和屏幕不同步，会掉帧）；胶囊上的字只画一次，之后只重画闪烁的圆点。
 - **Animation follows the screen's refresh**: while the pointer's glow, the click ripple, the pill's slide or the DSH window's shrink is moving, one frame is drawn per screen refresh (before: about every 15 ms, out of step with the screen, so frames were dropped). The pill's text is drawn once; after that only its pulsing dot is redrawn.
 
-- **控制时缩小 DSH 窗口**（新设置，默认打开）：一轮操作第一次用到鼠标或键盘时，DSH 窗口缩到屏幕右上角（约 400×480），不置顶、不抢焦点；这一轮结束或按 Esc 停止后回到原来的位置和大小，原来最大化的恢复最大化。用虚拟机时不缩。
-- **Shrink DSH while it works** (new setting, on by default): when a turn first uses the mouse or keyboard, the DSH window shrinks to the top-right corner (about 400×480), not always-on-top and without taking focus. When the turn ends or you press Esc it returns to its place and size, maximized again if it was. Not used with a virtual machine.
+- **控制时缩小 DSH 窗口**（新设置，默认打开）：一轮操作第一次用到鼠标或键盘时，DSH 窗口缩到屏幕右上角（约 400×480），显示在其他窗口上面、不抢焦点（DSH 要操作被它挡住的地方时先退到后面，操作别处时再回到最上面）；这一轮结束或按 Esc 停止后回到原来的位置和大小，原来最大化的恢复最大化。用虚拟机时不缩。
+- **Shrink DSH while it works** (new setting, on by default): when a turn first uses the mouse or keyboard, the DSH window shrinks to the top-right corner (about 400×480) and stays on top of other windows, without taking focus. When DSH must work on a spot the window covers, it steps behind until DSH works elsewhere. When the turn ends or you press Esc it returns to its place and size, maximized again if it was. Not used with a virtual machine.
 
 - **思考与操作浮窗默认关闭**。之前保存过“打开”的用户仍会看到浮窗，可在设置里关闭。
 - **The reasoning and progress overlay is off by default.** If you had saved it as on, it stays on until you turn it off in settings.

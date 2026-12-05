@@ -1896,6 +1896,26 @@ function Stop-InputHold {
   return [WcuInputHold]::End([long[]]$Windows)
 }
 
+# DSH's own window stays on top in its corner while DSH works. When it covers
+# the point DSH must use, it steps back to the bottom of the stack (and stops
+# being topmost) until the takeover helper sees DSH work somewhere else and
+# brings it forward again. The change is posted to DSH's own thread, so this
+# waits a little for it to show.
+function Step-AsideHostWindow {
+  param([long]$Hit, [int]$X, [int]$Y)
+  $hostPid = 0
+  if (-not $script:WcuHostCompact -or -not $Hit -or -not [int]::TryParse([string]$env:WCU_HOST_UI_PID, [ref]$hostPid) -or $hostPid -le 0) { return $false }
+  if ((Get-WindowProcessId $Hit) -ne [uint32]$hostPid) { return $false }
+  # The helper hears of the point first, so it keeps the window back.
+  [WindowsComputerUseNative]::ShowAgentPointer([int]$script:TakeoverProcessId, $X, $Y, $false)
+  for ($i = 0; $i -lt 30 -and (Get-RootWindowAt $X $Y) -eq $Hit; $i++) {
+    # HWND_BOTTOM; no move, size or activation; posted, and asked again if it did not take.
+    if ($i % 10 -eq 0) { [void][WindowsComputerUseNative]::SetWindowPos([IntPtr]$Hit, [IntPtr]1, 0, 0, 0, 0, [uint32]0x4013) }
+    Start-Sleep -Milliseconds 10
+  }
+  return $true
+}
+
 # Real input lands on whatever shows at the point. With the target in front,
 # the point must show the target or a window of its process (its menu, list or
 # dialog); otherwise nothing is sent. WindowFromPoint skips the DSH indicator,
@@ -1905,6 +1925,10 @@ function Assert-PointOnTarget {
   if (-not $Target) { return }
   $hit = Get-RootWindowAt $X $Y
   if (Test-InputWindow $hit $Target $State) { return }
+  if (Step-AsideHostWindow $hit $X $Y) {
+    $hit = Get-RootWindowAt $X $Y
+    if (Test-InputWindow $hit $Target $State) { return }
+  }
   $title = New-Object System.Text.StringBuilder 256
   [void][WindowsComputerUseNative]::GetWindowText([IntPtr]$hit, $title, 256)
   $class = New-Object System.Text.StringBuilder 128
@@ -4340,6 +4364,8 @@ function Invoke-Action {
   # input and replays it afterwards, and a window DSH leaves in front is
   # guarded (WcuInputHold).
   $script:WcuLowDisruption = [bool](Get-Prop $inputObject '_wcuLowDisruption' $false) -and -not $background
+  # DSH's window sits on top in its corner while it works (Step-AsideHostWindow).
+  $script:WcuHostCompact = [bool](Get-Prop $inputObject '_wcuHostCompact' $false) -and -not $background
   $script:WcuHolding = $false
   if ($background) {
     $nativeTarget = Get-Prop $inputObject 'nativeWindowHandle' $null
