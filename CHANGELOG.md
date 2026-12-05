@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+控制电脑时的界面改成更接近 Claude 桌面版电脑操控的样子：浅蓝色胶囊提示条、DSH 自己的光标，DSH 窗口在操作期间缩到右上角。少打扰和前台两种方式都适用。
+
+The on-screen cues while DSH controls the computer now look closer to Claude Desktop's computer use: a pale blue pill banner, DSH's own pointer, and the DSH window moves to the top-right corner while DSH works. This applies to both the Less disruption and Foreground modes.
+
+- **提示条**：顶部（或底部）是一枚浅蓝色胶囊，圆点加粗体蓝字“DeepSeek 正在使用你的电脑”，两种工作方式用同一句；胶囊和字的比例照预览，大小随屏幕宽度等比例变化（2560 宽的屏幕上是预览的 2 倍）；胶囊从屏幕边缘滑入，圆点缓慢闪烁，屏幕边缘的蓝色光晕缓慢呼吸。保存过旧默认文字“DSH 正在控制电脑”的会自动换成新文字。提示条不再画出 Esc 键帽和停止提示，Esc 和自定义停止键照常有效。
+- **Banner**: a pale blue pill with a dot and bold blue “DeepSeek is using your computer” text at the top (or bottom), the same words in both work modes. The pill keeps the preview's proportions and grows with the screen's width (twice the preview's size on a 2560-pixel-wide screen). It slides in from the screen edge, its dot pulses, and the blue glow along the screen edges breathes. A saved old default (“DSH is controlling your computer”) takes the new words. The bar no longer draws the Esc keycap or stop hint; Esc and a custom stop key still work.
+
+- **DSH 光标**：原来的光斑加 DSH 标签换成深色软三角，带白色描边和蓝色光晕，倾斜角度和 Windows 箭头一致。后端每次移动或点击都把目标点告诉提示层，光标平滑滑过去，点击时有一圈波纹。少打扰方式下系统鼠标回到你那里，DSH 光标仍标出 DSH 操作的位置。前台方式下 Windows 鼠标本身换成 DSH 的三角（光晕和波纹跟着它），并且平滑滑到要点的位置，不再瞬移（先慢后快再慢，按距离用 0.2 到 0.45 秒，约每毫秒更新一次位置）；这一轮结束、按 Esc 停止或插件退出时换回你自己的鼠标样式。
+- **DSH pointer**: the glow-and-tag pointer cue is replaced by a soft dark triangle with a white edge and a blue glow, tilted like the Windows arrow. The backend tells the overlay each point it moves to or clicks; the pointer glides there and ripples on a click. In Less disruption mode your own pointer goes back to you while the DSH pointer still marks where DSH acts. In Foreground mode the Windows pointer itself takes DSH's triangle (the glow and ripple follow it) and glides to each point instead of jumping (easing in and out over 0.2 to 0.45 seconds by distance, the pointer placed about every millisecond); your own pointer scheme comes back when the turn ends, when you press Esc, or when the plugin exits.
+
+- **动画跟着屏幕刷新走**：光标的光晕、波纹、胶囊滑入和 DSH 窗口缩放在动的时候每次屏幕刷新画一帧（之前约每 15 毫秒一次，和屏幕不同步，会掉帧）；胶囊上的字只画一次，之后只重画闪烁的圆点。
+- **Animation follows the screen's refresh**: while the pointer's glow, the click ripple, the pill's slide or the DSH window's shrink is moving, one frame is drawn per screen refresh (before: about every 15 ms, out of step with the screen, so frames were dropped). The pill's text is drawn once; after that only its pulsing dot is redrawn.
+
+- **控制时缩小 DSH 窗口**（新设置，默认打开）：一轮操作第一次用到鼠标或键盘时，DSH 窗口缩到屏幕右上角（约 400×480），显示在其他窗口上面、不抢焦点（DSH 要操作被它挡住的地方时先退到后面，操作别处时再回到最上面）；这一轮结束或按 Esc 停止后回到原来的位置和大小，原来最大化的恢复最大化。用虚拟机时不缩。
+- **Shrink DSH while it works** (new setting, on by default): when a turn first uses the mouse or keyboard, the DSH window shrinks to the top-right corner (about 400×480) and stays on top of other windows, without taking focus. When DSH must work on a spot the window covers, it steps behind until DSH works elsewhere. When the turn ends or you press Esc it returns to its place and size, maximized again if it was. Not used with a virtual machine.
+
+- **思考与操作浮窗默认关闭**。之前保存过“打开”的用户仍会看到浮窗，可在设置里关闭。
+- **The reasoning and progress overlay is off by default.** If you had saved it as on, it stays on until you turn it off in settings.
+
 ## 0.6.7 — 2026-12-02
 
 本版处理两个反馈：Windows 家庭版也能用本机 VirtualBox 虚拟机给 DSH 做独立的工作桌面（#101）；新安装的插件数据放进 `.dsh`，迁移 `.dsh` 时一起带走（#117）。配套的浏览器连接扩展 0.1.1 补全了功能，可以查找网页和下载过的文件，也能回报 DSH 发起的下载结果。感谢 [@yyyyyyyywsy](https://github.com/yyyyyyyywsy)（#101）和 [@halo0830](https://github.com/halo0830)（#117）的反馈。

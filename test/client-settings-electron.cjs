@@ -149,13 +149,17 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("window.fetchCalls[0].url"),'/dsh-computer-use-win/api/npm-update','The plugin itself says what is installed');
   assert.equal(await evaluate("window.fetchCalls.some(c=>c.url.startsWith('/dsh-market/'))"),false,'The plugin market is never asked');
   assert.equal(await evaluate("document.querySelector('#fake-nav button').hasAttribute('data-wincu-nav')&&!document.querySelector('#fake-nav button').hasAttribute('data-wincu-update')"),true,'No dot without an update');
-  assert.equal(await evaluate("document.getElementById('wincu-page-progressOverlayEnabled').checked"),true,'Overlay is on by default');
+  assert.equal(await evaluate("document.getElementById('wincu-page-progressOverlayEnabled').checked"),false,'Overlay is off by default');
   assert.ok(await evaluate("!!document.querySelector('[data-wincu-open-progress]')"));
   assert.equal(await evaluate("document.querySelector('[data-wincu-takeover-details]').open"),false,'More options start collapsed');
+  await evaluate("document.querySelector('[data-wincu-takeover-details]>summary').click()");
+  await until("document.querySelector('[data-wincu-takeover-details]').open");
   // A switch applies as it is clicked, and a short note confirms it.
   await evaluate("document.getElementById('wincu-page-progressOverlayEnabled').click()");
-  await until("window.snapshot.value.progressOverlayEnabled===false");
+  await until("window.snapshot.value.progressOverlayEnabled===true");
   await until("document.querySelector('[data-wincu-status]')?.textContent==='已保存'");
+  await evaluate("document.getElementById('wincu-page-progressOverlayEnabled').click()");
+  await until("window.snapshot.value.progressOverlayEnabled===false");
   // Adjust overlay opens it for dragging; it turns no switch on.
   await evaluate("document.querySelector('[data-wincu-open-progress]').click()");
   await until("window.snapshot.value.progressPreviewToken>0");
@@ -173,8 +177,6 @@ app.whenReady().then(async()=>{
   await evaluate("document.getElementById('wincu-page-progressOverlayLocked').click()");
   await until("window.snapshot.value.progressOverlayLocked===true");
   // More options: a choice applies at once; a typed value on Enter or when its field is left.
-  await evaluate("document.querySelector('[data-wincu-takeover-details]>summary').click()");
-  await until("document.querySelector('[data-wincu-takeover-details]').open");
   assert.equal(await evaluate("document.getElementById('wincu-page-progressOverlayMode').value"),'source');
   assert.ok(await evaluate("document.getElementById('wincu-page-progressOverlayMode').textContent.includes('多耗 token')"));
   await evaluate("window.setSelect=(key,value)=>{const element=document.getElementById('wincu-page-'+key);Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(element,value);element.dispatchEvent(new Event('change',{bubbles:true}))};window.setSelect('progressOverlayMode','summary')");
@@ -259,9 +261,9 @@ app.whenReady().then(async()=>{
   await evaluate("window.renderPage('en')");
   await until("(document.querySelector('[data-wincu-signin-notice]')?.textContent||'').includes('Risks')");
   // #74: an unchanged banner text shows in the interface language.
-  assert.equal(await evaluate("window.snapshot.value.indicatorText==='DSH 正在控制电脑'&&document.getElementById('wincu-page-text').value"),'DSH is controlling your computer');
+  assert.equal(await evaluate("window.snapshot.value.indicatorText==='DSH 正在控制电脑'&&document.getElementById('wincu-page-text').value"),'DeepSeek is using your computer');
   await evaluate("window.renderPage('zh')");
-  await until("document.getElementById('wincu-page-text').value==='DSH 正在控制电脑'");
+  await until("document.getElementById('wincu-page-text').value==='DeepSeek 正在使用你的电脑'");
   await evaluate("document.getElementById('wincu-page-browserSignIn').click()");
   await until("!document.querySelector('[data-wincu-signin-notice]')&&window.snapshot.value.browserSignIn===false");
   // #109: Custom takes a browser's path (a portable one is not registered with

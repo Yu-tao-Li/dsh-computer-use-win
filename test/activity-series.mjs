@@ -27,7 +27,7 @@ assert.equal(readableAbort({signal:stopButton.signal},realError),realError,'A re
 await assert.rejects(call({session:{id:'b'},phase:{kind:'running',turn:4}}),/COMPUTER_USE_BUSY/);
 handlers['session/event'](session,{type:'turn/end',data:{turn:3}});
 assert.equal(JSON.parse(await readFile(activityFile,'utf8')).active,true,'An older turn must not release the current owner');
-await writeFile(configFile,JSON.stringify({...DEFAULT_SETTINGS,indicatorIdleMs:200}));
+await writeFile(configFile,JSON.stringify({...DEFAULT_SETTINGS,progressOverlayEnabled:true,indicatorIdleMs:200}));
 const control=new TakeoverControl({activityFile,configFile,stateFile:path.join(root,'state.json'),testMode:true});
 control.disabledForTest=false;
 try{

@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 $tokens=$null; $parseErrors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../scripts/windows-uia.ps1'),[ref]$tokens,[ref]$parseErrors)
 if($parseErrors.Count){throw ($parseErrors | Out-String)}
-foreach($name in @('Get-Prop','Invoke-Safe','Convert-Rect','Get-WindowProcessId','Get-RootWindow','Get-RootWindowAt','Get-WorkWindow','Set-WorkWindow','Resolve-InputWindow','Start-Input','Assert-PointOnTarget','Complete-Input','Complete-BorrowedInput','Stop-InputHold','Assert-InFront','Assert-InputProcess','Assert-NativeInputTarget','Test-InputWindow','Invoke-Guarded','Get-KeyDestination','Get-ControlTypeName')) {
+foreach($name in @('Get-Prop','Invoke-Safe','Convert-Rect','Get-WindowProcessId','Get-RootWindow','Get-RootWindowAt','Get-WorkWindow','Set-WorkWindow','Resolve-InputWindow','Start-Input','Step-AsideHostWindow','Assert-PointOnTarget','Complete-Input','Complete-BorrowedInput','Stop-InputHold','Assert-InFront','Assert-InputProcess','Assert-NativeInputTarget','Test-InputWindow','Invoke-Guarded','Get-KeyDestination','Get-ControlTypeName')) {
   $f=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
   if($null -eq $f){throw "missing function $name"}
   . ([scriptblock]::Create($f.Extent.Text))
@@ -37,6 +37,10 @@ public static class WindowsComputerUseNative {
  public static IntPtr SendMessageTimeout(IntPtr h,uint m,UIntPtr w,IntPtr l,uint f,uint t,out UIntPtr r){r=UIntPtr.Zero;return new IntPtr(1);}
  public static int GetWindowText(IntPtr h,System.Text.StringBuilder s,int n){s.Append("Notification");return 12;}
  public static int GetClassName(IntPtr h,System.Text.StringBuilder s,int n){s.Append("ToastClass");return 10;}
+ // DSH's own window steps back when sent to the bottom, unless it is stuck.
+ public static long SentBack, Beneath; public static bool Stuck; public static int Reported;
+ public static void ShowAgentPointer(int helper,int x,int y,bool click){Reported++;}
+ public static bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int cx,int cy,uint flags){if(after.ToInt64()==1&&(flags&0x4013)==0x4013){SentBack=h.ToInt64();if(!Stuck&&AtPoint==h.ToInt64())AtPoint=Beneath;}return true;}
 }
 '@
 $N=[WindowsComputerUseNative]
@@ -158,6 +162,24 @@ $N::AtPoint=200; Assert-PointOnTarget 10 10 200
 $N::Pids[210]=2;$N::AtPoint=210; Expect-Error {Assert-PointOnTarget 10 10 200} 'POINT_COVERED'
 $N::Pids[211]=2;$N::AtPoint=211; Assert-PointOnTarget 10 10 200
 $N::Pids[500]=4;$N::AtPoint=500; Expect-Error {Assert-PointOnTarget 10 10 200} 'POINT_COVERED'; $checks+='covered point refused'
+Assert-Equal $N::SentBack 0 'windows of other programs are never moved'
+# DSH's own window (process 9), on top in its corner, steps back for a point it covers.
+$hostBefore=$env:WCU_HOST_UI_PID
+try {
+  $env:WCU_HOST_UI_PID='9'
+  # Only while DSH's window is in its corner: otherwise it is left as it is.
+  $script:WcuHostCompact=$false
+  Scene;$N::SentBack=0;$N::Stuck=$false;$N::Pids[900]=9;$N::AtPoint=900;$N::Beneath=200
+  Expect-Error {Assert-PointOnTarget 10 10 200} 'POINT_COVERED'; Assert-Equal $N::SentBack 0 'DSH outside its corner is never moved'
+  $script:WcuHostCompact=$true
+  Scene;$N::SentBack=0;$N::Stuck=$false;$N::Pids[900]=9;$N::AtPoint=900;$N::Beneath=200
+  $N::Reported=0; Assert-PointOnTarget 10 10 200; Assert-Equal $N::SentBack 900 'DSH steps back for a point it covers'; Assert-Equal $N::Reported 1 'the helper hears of the point first'
+  Scene;$N::SentBack=0;$N::Stuck=$true;$N::Pids[900]=9;$N::AtPoint=900;$N::Beneath=200
+  Expect-Error {Assert-PointOnTarget 10 10 200} 'POINT_COVERED'; Assert-Equal $N::SentBack 900 'a DSH window that stays put still refuses the point'
+  Scene;$N::SentBack=0;$N::Stuck=$false;$N::Pids[900]=9;$N::AtPoint=900;$N::Beneath=500;$N::Pids[500]=4
+  Expect-Error {Assert-PointOnTarget 10 10 200} 'POINT_COVERED'; Assert-Equal $N::SentBack 900 'what shows beneath DSH must still be the target'
+} finally { $env:WCU_HOST_UI_PID=$hostBefore; $script:WcuHostCompact=$false }
+$checks+='DSH steps aside'
 
 # 9. Keys never go to a window that took the foreground in between.
 Scene

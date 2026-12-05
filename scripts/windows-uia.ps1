@@ -681,6 +681,59 @@ public static class WindowsComputerUseNative {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
   public static extern bool PostMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
+  // DSH's pointer on screen: the stop listener draws it where DSH points.
+  // Its message-only window is named after its process; a post never waits.
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string className, string title);
+  static IntPtr pointerWindow; static int pointerOwner;
+  // Under Foreground DSH moves the real pointer: it glides to the point, as
+  // a hand would, instead of jumping (about a fifth of a second).
+  [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint period);
+  [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint period);
+  // The pointer's glide: 200-450 ms by distance, on a minimum-jerk curve (it
+  // speeds up and slows down smoothly, like a hand). The pointer is placed
+  // about every millisecond, so each screen refresh shows it where it should
+  // be then; nothing waits on the screen, which may not be redrawing at all.
+  public static double GlideMs(double distance) { return Math.Min(450, 200 + distance * 0.18); }
+  public static double GlideEase(double t) { return t * t * t * (10 + t * (6 * t - 15)); }
+  public static void GlideCursor(int x, int y) {
+    POINT from;
+    if (!GetCursorPos(out from)) return;
+    Glide(from.x, from.y, x, y, delegate(int px, int py) { SetCursorPos(px, py); });
+  }
+  static void Glide(int fromX, int fromY, int x, int y, Action<int, int> place) {
+    double dx = x - fromX, dy = y - fromY, distance = Math.Sqrt(dx * dx + dy * dy);
+    if (distance < 4) return;
+    double ms = GlideMs(distance);
+    // 1 ms timer resolution rather than the default 15.6 ms.
+    timeBeginPeriod(1);
+    try {
+      var clock = System.Diagnostics.Stopwatch.StartNew();
+      int lastX = fromX, lastY = fromY;
+      while (true) {
+        ThrowIfCancelled();
+        double t = Math.Min(1, clock.Elapsed.TotalMilliseconds / ms), e = GlideEase(t);
+        int px = (int)Math.Round(fromX + dx * e), py = (int)Math.Round(fromY + dy * e);
+        if (px != lastX || py != lastY || t >= 1) { place(px, py); lastX = px; lastY = py; }
+        if (t >= 1) return;
+        System.Threading.Thread.Sleep(1);
+      }
+    } finally { timeEndPeriod(1); }
+  }
+  // Tests: the same glide, recorded instead of moving the pointer. Each step
+  // is [milliseconds, x, y].
+  public static double[] GlidePlan(int fromX, int fromY, int x, int y) {
+    var steps = new System.Collections.Generic.List<double>();
+    var clock = System.Diagnostics.Stopwatch.StartNew();
+    Glide(fromX, fromY, x, y, delegate(int px, int py) { steps.Add(clock.Elapsed.TotalMilliseconds); steps.Add(px); steps.Add(py); });
+    return steps.ToArray();
+  }
+  public static void ShowAgentPointer(int helper, int x, int y, bool click) {
+    if (helper <= 0) return;
+    if (pointerOwner != helper || !IsWindow(pointerWindow)) { pointerWindow = FindWindowExW(new IntPtr(-3), IntPtr.Zero, null, "DSH-WCU-Pointer-" + helper); pointerOwner = helper; }
+    if (pointerWindow != IntPtr.Zero) PostMessageW(pointerWindow, click ? 0x8052u : 0x8051u, new IntPtr(x), new IntPtr(y));
+  }
+
   [DllImport("user32.dll")]
   public static extern bool ScreenToClient(IntPtr hWnd, ref POINT lpPoint);
 
@@ -1841,6 +1894,26 @@ function Stop-InputHold {
   return [WcuInputHold]::End([long[]]$Windows)
 }
 
+# DSH's own window stays on top in its corner while DSH works. When it covers
+# the point DSH must use, it steps back to the bottom of the stack (and stops
+# being topmost) until the takeover helper sees DSH work somewhere else and
+# brings it forward again. The change is posted to DSH's own thread, so this
+# waits a little for it to show.
+function Step-AsideHostWindow {
+  param([long]$Hit, [int]$X, [int]$Y)
+  $hostPid = 0
+  if (-not $script:WcuHostCompact -or -not $Hit -or -not [int]::TryParse([string]$env:WCU_HOST_UI_PID, [ref]$hostPid) -or $hostPid -le 0) { return $false }
+  if ((Get-WindowProcessId $Hit) -ne [uint32]$hostPid) { return $false }
+  # The helper hears of the point first, so it keeps the window back.
+  [WindowsComputerUseNative]::ShowAgentPointer([int]$script:TakeoverProcessId, $X, $Y, $false)
+  for ($i = 0; $i -lt 30 -and (Get-RootWindowAt $X $Y) -eq $Hit; $i++) {
+    # HWND_BOTTOM; no move, size or activation; posted, and asked again if it did not take.
+    if ($i % 10 -eq 0) { [void][WindowsComputerUseNative]::SetWindowPos([IntPtr]$Hit, [IntPtr]1, 0, 0, 0, 0, [uint32]0x4013) }
+    Start-Sleep -Milliseconds 10
+  }
+  return $true
+}
+
 # Real input lands on whatever shows at the point. With the target in front,
 # the point must show the target or a window of its process (its menu, list or
 # dialog); otherwise nothing is sent. WindowFromPoint skips the DSH indicator,
@@ -1850,6 +1923,10 @@ function Assert-PointOnTarget {
   if (-not $Target) { return }
   $hit = Get-RootWindowAt $X $Y
   if (Test-InputWindow $hit $Target $State) { return }
+  if (Step-AsideHostWindow $hit $X $Y) {
+    $hit = Get-RootWindowAt $X $Y
+    if (Test-InputWindow $hit $Target $State) { return }
+  }
   $title = New-Object System.Text.StringBuilder 256
   [void][WindowsComputerUseNative]::GetWindowText([IntPtr]$hit, $title, 256)
   $class = New-Object System.Text.StringBuilder 128
@@ -3196,6 +3273,9 @@ function Get-ButtonFlags {
 function Click-At {
   param([int]$X, [int]$Y, [string]$Button = "left", [int]$Count = 1)
   $flags = Get-ButtonFlags $Button
+  # Foreground: the real pointer glides there first, then the helper rings the click.
+  if (-not $script:WcuLowDisruption) { [WindowsComputerUseNative]::GlideCursor($X, $Y) }
+  [WindowsComputerUseNative]::ShowAgentPointer([int]$script:TakeoverProcessId, $X, $Y, $true)
   for ($i = 0; $i -lt $Count; $i++) {
     [void](Test-Failsafe)
     $sent = [WindowsComputerUseNative]::SendClick($X, $Y, [uint32]$flags[0], [uint32]$flags[1])
@@ -3211,6 +3291,8 @@ function Click-At {
 function Move-ToPoint {
   param([int]$X, [int]$Y)
   [void](Test-Failsafe)
+  [WindowsComputerUseNative]::ShowAgentPointer([int]$script:TakeoverProcessId, $X, $Y, $false)
+  if (-not $script:WcuLowDisruption) { [WindowsComputerUseNative]::GlideCursor($X, $Y) }
   if (-not [WindowsComputerUseNative]::SetCursorPos($X, $Y)) { throw 'COMPUTER_USE_INPUT_UNAVAILABLE: Windows rejected cursor positioning. Restore the interactive desktop before retrying.' }
 }
 
@@ -4280,6 +4362,8 @@ function Invoke-Action {
   # input and replays it afterwards, and a window DSH leaves in front is
   # guarded (WcuInputHold).
   $script:WcuLowDisruption = [bool](Get-Prop $inputObject '_wcuLowDisruption' $false) -and -not $background
+  # DSH's window sits on top in its corner while it works (Step-AsideHostWindow).
+  $script:WcuHostCompact = [bool](Get-Prop $inputObject '_wcuHostCompact' $false) -and -not $background
   $script:WcuHolding = $false
   if ($background) {
     $nativeTarget = Get-Prop $inputObject 'nativeWindowHandle' $null

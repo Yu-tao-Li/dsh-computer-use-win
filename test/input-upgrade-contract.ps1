@@ -22,6 +22,10 @@ public static class WindowsComputerUseNative {
  public static IntPtr GetForegroundWindow(){return IntPtr.Zero;}
  public static IntPtr FocusedWindow(IntPtr hwnd){return IntPtr.Zero;}
  public static bool SetCursorPos(int x,int y){Moves++;return Moves!=FailMoveAt;}
+ // Move-ToPoint also tells the takeover helper the point and, in Foreground mode, glides there first.
+ public static int Reported, Glides;
+ public static void ShowAgentPointer(int helper,int x,int y,bool click){Reported++;}
+ public static void GlideCursor(int x,int y){Glides++;}
  public static bool GetCursorPos(ref POINT p){return true;}
  public static uint SendMouseEvent(int x,int y,uint f,int d){if(f==2)Press++;else if(f==4)Release++;else Scroll++;return f==2048||f==4096?ScrollResult:1;}
  public static void Reset(){Moves=FailMoveAt=Press=Release=Scroll=0;ScrollResult=1;}

@@ -33,7 +33,62 @@ const powershell = process.env.WINDOWS_CU_POWERSHELL || 'powershell.exe';
 const control = new TakeoverControl({ powershell, configFile, stateFile, testMode: true });
 control.disabledForTest = false;
 try {
+  const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   const initial = await control.command('status');
+  // DSH's corner window (here a test window that never takes focus) stays on
+  // top while DSH works. After the backend sends it back for a point it
+  // covers, it stays back for points inside it and comes forward again at a
+  // point outside; at the end it is back in place and no longer on top.
+  {
+    const flag=path.join(root,'host-step-back');
+    const host=spawn(powershell,['-NoProfile','-ExecutionPolicy','Bypass','-File',fileURLToPath(new URL('./takeover-host-window.ps1',import.meta.url)),'-Flag',flag],{windowsHide:true,stdio:['ignore','pipe','pipe']});
+    let out='',err='';host.stdout.on('data',data=>{out+=data});host.stderr.on('data',data=>{err+=data});
+    const saved={pid:process.env.WCU_HOST_UI_PID,exe:process.env.WCU_HOST_UI_EXE};let onTopShown=false;
+    const until=async(test,what,ms=3000,detail=()=>'')=>{const end=Date.now()+ms;for(;;){const value=await test();if(value)return value;if(Date.now()>end)throw Error(what+' '+detail());await pause(30);}};
+    try{
+      const line=()=>/WCU_TEST_HOST (\{.*\})/.exec(out);
+      await until(()=>line()||host.exitCode!==null,'The test host window did not start',20000);
+      if(!line())throw Error('The test host window did not start: '+out+err);
+      const {hwnd,exe}=JSON.parse(line()[1]);
+      const window=()=>control.command('test_window',{hwnd});
+      const before=await window();
+      assert.equal(before.topmost,false);
+      process.env.WCU_HOST_UI_PID=String(host.pid);process.env.WCU_HOST_UI_EXE=exe;
+      await saveConfig({...DEFAULT_SETTINGS,indicatorEnabled:false,cursorIndicatorEnabled:false,indicatorIdleMs:200,compactWindowEnabled:true});await control.sync();
+      await control.begin();
+      // The helper asks for the window on top. Windows may ignore that while
+      // the user works in another program, so its effect is checked only
+      // when it shows.
+      const raises=async()=>(await control.command('status')).hostCompactRaises;
+      const shrunk=await until(async()=>{const status=await control.command('status');return status.hostCompactWindow===hwnd&&status.hostCompactRaises>=1&&status;},'The DSH window must shrink and be asked on top');
+      assert.equal(shrunk.foreground===hwnd,false,'Shrinking must not activate the DSH window');
+      // Settled: the shrink animation (240 ms) has ended.
+      let corner=await window();
+      await until(async()=>{await pause(80);const next=await window();const same=['x','y','width','height'].every(side=>next[side]===corner[side]);corner=next;return same;},'The DSH window must settle in its corner');
+      assert.ok(corner.x>before.x&&corner.width<=before.width,'In the corner: '+JSON.stringify({before,corner}));
+      onTopShown=corner.topmost;
+      // As the backend does: the point first, then the window goes back. It
+      // is not asked on top again while DSH works inside it.
+      await control.command('test_point_to',{x:corner.x+(corner.width>>1),y:corner.y+(corner.height>>1)});
+      await writeFile(flag,'');
+      await until(async()=>!(await window()).topmost,'The test host did not step back');
+      const back=await raises();await pause(400);
+      assert.equal(await raises(),back,'A point the DSH window covers keeps it back');
+      assert.equal((await window()).topmost,false,'A point the DSH window covers keeps it back');
+      await control.command('test_point_to',{x:corner.x-40,y:corner.y+10});
+      await until(async()=>await raises()>back,'A point elsewhere must ask for the DSH window on top again');
+      if(onTopShown)await until(async()=>(await window()).topmost,'A point elsewhere must bring the DSH window forward again');
+      await control.end();
+      await until(async()=>!(await control.command('status')).hostCompact,'The DSH window must return after the turn');
+      const after=await window();
+      assert.equal(after.topmost,false,'No longer on top after the turn');
+      for(const side of ['x','y','width','height'])assert.ok(Math.abs(after[side]-before[side])<=2,`Back in place (${side}): `+JSON.stringify({before,after}));
+    }finally{
+      for(const [name,value] of [['WCU_HOST_UI_PID',saved.pid],['WCU_HOST_UI_EXE',saved.exe]])if(value===undefined)delete process.env[name];else process.env[name]=value;
+      if(host.exitCode===null)host.kill();
+    }
+    await saveConfig({ ...DEFAULT_SETTINGS, indicatorEnabled: false, indicatorIdleMs: 200 });await control.sync();
+  }
   await control.command('test_pointer_source',{x:200,y:200});
   await control.begin();
   const pointerOnly=await control.command('status');assert.equal(pointerOnly.armed, true);
@@ -41,6 +96,15 @@ try {
   assert.equal(pointerOnly.pointerVisible,true,'Pointer marker must work with screen indicator off: '+JSON.stringify(pointerOnly));
   assert.equal(pointerOnly.pointerClickThrough,true,'Pointer layer must be click-through and non-activating');
   assert.equal(pointerOnly.pointerCaptureExcluded,false,'Pointer marker must be visible to remote capture by default');
+  // While the pointer glides, frames follow the screen's compositions; they
+  // stop once nothing moves.
+  await control.command('test_frames');
+  await control.command('test_point_to',{x:900,y:500});
+  await pause(200);
+  const gliding=(await control.command('test_frames')).frames;
+  assert.ok(gliding>=4,`The pointer glide must be drawn frame by frame: ${gliding} frames in 200 ms`);
+  await pause(500);await control.command('test_frames');await pause(150);
+  assert.equal((await control.command('test_frames')).frames,0,'No frames are drawn while nothing moves');
   assert.equal((await control.command('test_key', { vk: 0x1b, injected: true })).paused, false, 'Agent Esc must not stop takeover');
   assert.equal((await control.command('test_key', { vk: 0x41, injected: false })).paused, false, 'Other physical keys must not stop takeover');
   const stopped = await control.command('test_key', { vk: 0x1b, injected: false });
@@ -125,9 +189,13 @@ try {
   const cursorPreview=path.join(root,'cursor-preview.png');
   await control.command('test_render_pointer',{path:cursorPreview});
   const negative=await control.command('test_pointer_layout',{x:-1000,y:100,left:-1920,top:0,width:1920,height:1080,scale:1.5});
-  assert.equal(negative.left+36,-1000);assert.equal(negative.top+36,100);assert.equal(negative.width,180);
+  assert.equal(negative.left+69,-1000);assert.equal(negative.top+66,100);assert.equal(negative.width,144);
+  // The banner pill follows the preview drawn on a 1280-wide screen: it grows
+  // with the screen's width, between its CSS size and 1.5 times that.
+  for(const [width,scale,want] of [[2560,1.5,2],[1920,1,1.5],[1280,1,1],[1366,1,1366/1280],[3840,1.5,2.25],[1920,1.5,1.5]])
+    assert.ok(Math.abs((await control.command('test_pill_scale',{width,scale})).scale-want)<1e-4,`pill scale for ${width}px at ${scale}`);
   const edge=await control.command('test_pointer_layout',{x:1919,y:1079,scale:2});
-  assert.equal(edge.left+192,1919);assert.equal(edge.top+120,1079);
+  assert.equal(edge.left+92,1919);assert.equal(edge.top+88,1079);
   await control.command('end');
   await new Promise(resolve => setTimeout(resolve, 650));
   assert.equal((await control.command('status')).windows, 0, 'Idle overlay must fade and close');
