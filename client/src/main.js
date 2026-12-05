@@ -1890,9 +1890,10 @@ window.__ModuleLoader__.load({
       if(action==='find'&&args.query)label+='「'+String(args.query).slice(0,60)+'」';
       return label;
     }
-    // The step list in the chat, after the approved preview: each step a line
-    // with a ring while it runs, a green check once done. The labels name the
-    // action and, where the call says it, its target; typed text is not shown.
+    // The step list in the chat, after the approved preview: a light card with
+    // one grey line per step, like Claude's task list. The icons are inline SVG
+    // so DSH's own styles cannot reshape them. Labels name the action and,
+    // where the call says it, its target; typed text is not shown.
     const stepKeys={snapshot:'step_see',screenshot:'step_see',accessibility_tree:'step_read',list_windows:'step_windows',find:'step_find',element_info:'step_read',click:'step_click',double_click:'step_doubleClick',move:'step_move',drag:'step_drag',scroll:'step_scroll',type_text:'step_type',keypress:'step_key',focus:'step_focus',invoke:'step_invoke',set_value:'step_value',activate_window:'step_window',wait:'step_wait',ocr:'step_ocr',wait_for:'step_verify',close_window:'step_close',move_window:'step_moveWindow',launch_app:'step_launch',batch:'step_batch'};
     const quoted=(value,limit)=>{const text=String(value??'').replace(/\s+/g,' ').trim();return text?'「'+(text.length>limit?text.slice(0,limit)+'…':text)+'」':'';};
     function stepLabel(call,t){
@@ -1905,18 +1906,29 @@ window.__ModuleLoader__.load({
       else if(action==='launch_app'&&args.target)label+=quoted(String(args.target).split(/[\\/]/).pop().replace(/\.(?:exe|lnk|com)$/i,''),40);
       return label;
     }
-    const stepsCss=`.wcu-steps{color:var(--dsw-alias-label-secondary,inherit);font-size:13px;line-height:1.6;margin:6px 0}.wcu-steps>summary{cursor:pointer;display:flex;align-items:center;gap:8px;list-style:none}.wcu-steps>summary::-webkit-details-marker{display:none}.wcu-steps .wcu-steps-title{color:var(--dsw-alias-label-primary,inherit)}.wcu-steps .wcu-steps-state{font-size:12px;opacity:.72;margin-left:4px}.wcu-steps ul{list-style:none;margin:4px 0 0;padding:0}.wcu-steps li{display:flex;align-items:center;gap:8px;padding:3px 0;animation:wcu-step-in .3s ease-out}.wcu-steps li>i{width:14px;height:14px;border-radius:50%;border:2px solid #c6cbd5;flex:none;position:relative}.wcu-steps li[data-step=working]>i{border-color:#4d6bfe;border-right-color:transparent;animation:wcu-spin .8s linear infinite}.wcu-steps li[data-step=completed]>i{border-color:#1aa260;background:#1aa260}.wcu-steps li[data-step=completed]>i::after{content:"";position:absolute;left:3px;top:0;width:4px;height:7px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}.wcu-steps li[data-step=failed]>i,.wcu-steps li[data-step=stopped]>i{border-color:#d4504a;background:#d4504a}.wcu-steps li[data-step=failed]>i::after,.wcu-steps li[data-step=stopped]>i::after{content:"";position:absolute;left:3px;top:6px;width:8px;height:2px;background:#fff}@keyframes wcu-spin{to{transform:rotate(360deg)}}@keyframes wcu-step-in{from{opacity:0;transform:translateY(4px)}}@media (prefers-reduced-motion:reduce){.wcu-steps li,.wcu-steps li>i{animation:none!important}}`;
-    function seriesText(calls,t){
-      const textCall=calls.find(c=>c.status==='completed'&&shortTool(c.name)==='type_text'&&typeof objectArgs(c.args).text==='string');
-      const query=textCall?objectArgs(textCall.args).text.trim():'';
-      const searchWindow=calls.find(c=>c.status==='completed'&&/搜索|search|bing|google|百度/i.test(String(objectArgs(c.args).windowTitle||receipt(c.message).window?.title||'')));
-      const submitted=textCall&&calls.find(c=>c.seq>textCall.seq&&shortTool(c.name)==='keypress'&&(objectArgs(c.args).keys||[]).some(key=>/^enter$/i.test(key))&&c.status==='completed');
-      if(searchWindow&&submitted&&query&&query.length<=100&&!/[\r\n]/.test(query)){
-        const observed=calls.some(c=>c.seq>submitted.seq&&['screenshot','snapshot','ocr','wait_for'].includes(shortTool(c.name))&&c.status==='completed'&&(String(receipt(c.message).window?.title||'').includes(query)||(shortTool(c.name)==='wait_for'&&receipt(c.message).verification==='observed'&&objectArgs(c.args).query===query)));
-        return t(observed?'searchObserved':'searchSubmitted')+'「'+query+'」';
-      }
-      const actions=[...new Set(calls.filter(c=>c.status==='completed').map(c=>actionText(c,t)))];
-      return actions.slice(-3).join(t('and'))||t('seriesTitle');
+    const stepsCss=`.wcu-steps{border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:12px;padding:6px 14px;margin:8px 0;max-width:560px;font-size:14px;line-height:22px;color:var(--dsw-alias-label-secondary,#6b7079)}.wcu-steps ol{list-style:none;margin:0;padding:0}.wcu-steps li{display:flex;align-items:center;gap:10px;margin:0;padding:5px 0;animation:wcu-step-in .3s ease-out}.wcu-steps li[data-step=working]{color:var(--dsw-alias-label-primary,#1f2329)}.wcu-steps svg{flex:none;display:block;width:16px;height:16px;color:var(--dsw-alias-label-tertiary,#8b9099)}.wcu-steps li[data-step=working] svg{color:var(--dsw-alias-label-secondary,#4a4f57);animation:wcu-spin 1s linear infinite}.wcu-steps .wcu-step-mark{stroke:var(--dsw-alias-bg-base,#fff)}.wcu-steps .wcu-step-note{font-size:12.5px;color:var(--dsw-alias-label-tertiary,#9a9fa8)}.wcu-steps button{display:flex;align-items:center;gap:10px;width:100%;margin:0;padding:0;border:0;background:none;font:inherit;font-size:13px;color:var(--dsw-alias-label-tertiary,#9a9fa8);cursor:pointer;text-align:left}.wcu-steps button:hover{color:var(--dsw-alias-label-secondary,#6b7079)}@keyframes wcu-spin{to{transform:rotate(360deg)}}@keyframes wcu-step-in{from{opacity:0;transform:translateY(4px)}}@media (prefers-reduced-motion:reduce){.wcu-steps li,.wcu-steps svg{animation:none!important}}`;
+    const svg=(...children)=>h('svg',{viewBox:'0 0 16 16','aria-hidden':true},...children);
+    function stepIcon(step){
+      if(step==='working')return svg(h('circle',{cx:8,cy:8,r:6.4,fill:'none',stroke:'currentColor',strokeWidth:1.6,strokeOpacity:.25}),h('path',{d:'M8 1.6a6.4 6.4 0 1 1-6.1 4.4',fill:'none',stroke:'currentColor',strokeWidth:1.6,strokeLinecap:'round'}));
+      if(step==='stopped')return svg(h('circle',{cx:8,cy:8,r:6.4,fill:'none',stroke:'currentColor',strokeWidth:1.5,strokeDasharray:'2.5 2.2'}));
+      return svg(h('circle',{cx:8,cy:8,r:8,fill:'currentColor'}),h('path',{className:'wcu-step-mark',d:step==='failed'?'M5.7 5.7l4.6 4.6M10.3 5.7l-4.6 4.6':'M4.7 8.3l2.2 2.2 4.4-4.7',fill:'none',strokeWidth:1.7,strokeLinecap:'round',strokeLinejoin:'round'}));
+    }
+    // Finished waits are left out (unless there is nothing else), and the same
+    // finished step done again right after shares its line.
+    function stepRows(state,t){
+      const rows=skipWaits=>{
+        const out=[];
+        for(const call of state.calls){
+          const step=call.status==='working'&&state.ended?'stopped':call.status;
+          if(skipWaits&&step==='completed'&&shortTool(call.name)==='wait')continue;
+          const label=stepLabel(call,t),last=out[out.length-1];
+          if(last&&step==='completed'&&last.step==='completed'&&last.label===label){last.count++;continue;}
+          out.push({key:call.id??call.seq,step,label,count:1});
+        }
+        return out;
+      };
+      const shown=rows(true);
+      return shown.length?shown:rows(false);
     }
     function activityBody(call,renderFactorySlot,loadImage,t){
       const data=receipt(call.message),images=toolResult(call.message).content.filter(x=>x.type==='image'&&x.attachment);
@@ -1960,14 +1972,16 @@ window.__ModuleLoader__.load({
     };
     function SeriesRow({node,t}){
       const state=node.data,running=!state.ended;
-      const status=running?'working':state.reason==='aborted'||state.calls.some(c=>c.status==='stopped')?'stoppedAction':state.reason==='error'||state.calls.some(c=>c.status!=='completed')?'failedAction':'completed';
-      // Open while DSH works; a long finished list folds once, then stays as the user leaves it.
-      const [open,setOpen]=React.useState(true),folded=React.useRef(false);
-      React.useEffect(()=>{if(state.ended&&!folded.current){folded.current=true;if(state.calls.length>8)setOpen(false);}},[state.ended,state.calls.length]);
-      const stepState=call=>call.status==='working'&&state.ended?'stopped':call.status;
-      return h('details',{className:'wcu-steps','data-wincu-series':true,'data-wincu-running':running||undefined,open,onToggle:e=>setOpen(e.currentTarget.open)},h('style',null,stepsCss),
-        h('summary',null,mouseIcon(),h('span',{className:'wcu-steps-title'},running?t('stepsWorking'):seriesText(state.calls,t)),h('span',{className:'wcu-steps-state'},(running?'':t(status)+' · ')+state.calls.length+' '+t('seriesCount'))),
-        h('ul',null,...state.calls.map(call=>h('li',{key:call.id??call.seq,'data-step':stepState(call)},h('i',{'aria-hidden':true}),h('span',null,stepLabel(call,t))))));
+      const status=running?'working':state.reason==='aborted'||state.calls.some(c=>c.status==='stopped')?'stopped':state.reason==='error'||state.calls.some(c=>c.status!=='completed')?'failed':'completed';
+      // Every step while DSH works; after the turn a long list keeps its last five.
+      const [expanded,setExpanded]=React.useState(false);
+      const rows=stepRows(state,t),hidden=!running&&!expanded&&rows.length>8?rows.length-5:0;
+      return h('div',{className:'wcu-steps','data-wincu-series':true,'data-wincu-status':status},h('style',null,stepsCss),
+        h('ol',null,
+          hidden>0&&h('li',{key:'earlier'},h('button',{type:'button',onClick:()=>setExpanded(true)},svg(h('path',{d:'M4.5 6.5L8 10l3.5-3.5',fill:'none',stroke:'currentColor',strokeWidth:1.6,strokeLinecap:'round',strokeLinejoin:'round'})),t('stepsEarlier').replace('{count}',String(hidden)))),
+          ...rows.slice(hidden).map(row=>h('li',{key:row.key,'data-step':row.step},stepIcon(row.step),h('span',null,row.label),
+            row.count>1&&h('span',{className:'wcu-step-note'},'×'+row.count),
+            (row.step==='failed'||row.step==='stopped')&&h('span',{className:'wcu-step-note'},t(row.step==='stopped'?'stoppedAction':'stepFailed'))))));
     }
     function registerActivity(ctx){
       ctx.slots.inject('tool.call.toolview',function*(){for(const name of allToolNames)for(const prefix of ['mcp__wincu__windows_computer_use_','windows_computer_use_'])yield ctx.slots.register({name:'tool.call.toolview',key:prefix+name,locale:NS},MouseToolRow);});

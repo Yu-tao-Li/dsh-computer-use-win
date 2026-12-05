@@ -59,17 +59,18 @@ const turn=(make,results)=>replay([
     {seq:11+index*2,type:'tool/result',data:{turn:1,step:index+1,message:make(callId,content,isError)}}]),
   {seq:99,type:'turn/end',data:{turn:1,reason:{kind:'completed'}}}
 ]);
-const summary=calls=>state(renderToStaticMarkup(React.createElement(SeriesRow,{node:{data:calls},t})));
+const status=html=>/data-wincu-status="([^"]*)"/.exec(html)?.[1];
+const summary=calls=>status(renderToStaticMarkup(React.createElement(SeriesRow,{node:{data:calls},t})));
 
 for(const [host,make] of Object.entries(hosts)){
   const done=turn(make,[['c1','wait','{"milliseconds":2500}',ok],['c2','wait',{milliseconds:2500},ok]]);
   assert.deepEqual(done.calls.map(call=>[call.id,call.status]),[['c1','completed'],['c2','completed']],host+': both results match their calls');
-  assert.equal(summary(done),'completed · 2 seriesCount',host+': a turn whose steps all completed reads Completed');
+  assert.equal(summary(done),'completed',host+': a turn whose steps all completed reads Completed');
   const mixed=turn(make,[['c1','wait',{},ok],['c2','click',{x:1,y:2},failed,true],['c3','type_text',{text:'x'},stopped,true]]);
   assert.deepEqual(mixed.calls.map(call=>[call.id,call.status]),[['c1','completed'],['c2','failed'],['c3','stopped']],host+': failed and stopped results');
-  assert.equal(summary(mixed),'stoppedAction · 3 seriesCount',host+': a stopped step makes the turn Stopped');
+  assert.equal(summary(mixed),'stopped',host+': a stopped step makes the turn Stopped');
   const unanswered=turn(make,[['c1','wait',{},ok]]);unanswered.calls.push({id:'lost',name:tool('click'),args:{},seq:50,status:'working'});
-  assert.equal(summary(unanswered),'failedAction · 2 seriesCount',host+': a step with no result leaves the turn Incomplete');
+  assert.equal(summary(unanswered),'failed',host+': a step with no result leaves the turn Incomplete');
 }
 
 // Step rows. DSH 0.2 passes phase and a node holding the result message; DSH
@@ -90,10 +91,21 @@ assert.equal(step({block:{callId:'c1',name:tool('wait'),argsRaw:'{"milliseconds"
   const node=series.buildViewNode({key:'k',id:'1',state:live});
   assert.equal(node.groupTree,'turn','The list stands outside the folded process');
   const html=renderToStaticMarkup(React.createElement(SeriesRow,{node,t}));
-  assert.match(html,/data-step="working"/);assert.match(html,/step_window「无标题 - 记事本」/);assert.match(html,/stepsWorking/);
-  assert.equal(state(html),'1 seriesCount','A running list counts its steps');
+  assert.match(html,/data-step="working"/);assert.match(html,/step_window「无标题 - 记事本」/);
+  assert.equal(status(html),'working','A running list');
+  // Grey icons drawn as SVG, so DSH's styles cannot reshape them; no title row.
+  assert.match(html,/<li data-step="working"><svg /);assert.doesNotMatch(html,/<summary|wcu-steps-title/);
   const done=turn(hosts['0.2'],[['c1','keypress',{keys:['Ctrl','S']},ok]]);
   const finished=renderToStaticMarkup(React.createElement(SeriesRow,{node:{data:done},t}));
   assert.match(finished,/data-step="completed"/);assert.match(finished,/step_key Ctrl\+S/);
+  // Finished waits are left out and a repeated step shares its line; a stopped
+  // step says so.
+  const moves=turn(hosts['0.2'],[['c1','move',{x:1,y:2},ok],['c2','wait',{milliseconds:500},ok],['c3','move',{x:3,y:4},ok],['c4','drag',{},ok],['c5','ocr',{},stopped,true]]);
+  const merged=renderToStaticMarkup(React.createElement(SeriesRow,{node:{data:moves},t}));
+  assert.deepEqual([...merged.matchAll(/<li data-step="(\w+)">.*?<span>([^<]*)<\/span>(?:<span class="wcu-step-note">([^<]*)<\/span>)?/g)].map(m=>m.slice(1).filter(Boolean).join(' ')),['completed step_move ×2','completed step_drag','stopped step_ocr stoppedAction']);
+  // After the turn, a long list keeps its last five steps.
+  const long=turn(hosts['0.2'],Array.from({length:11},(_,i)=>['c'+i,'keypress',{keys:['F'+(i+1)]},ok]));
+  const folded=renderToStaticMarkup(React.createElement(SeriesRow,{node:{data:long},t}));
+  assert.match(folded,/stepsEarlier/);assert.equal(folded.match(/<li data-step=/g).length,5);assert.match(folded,/step_key F11/);assert.doesNotMatch(folded,/step_key F6</);
 }
 console.log('PASS series and step rows read DSH 0.2 and DSH 0.1.5 tool results: completed, failed, stopped and unanswered steps');

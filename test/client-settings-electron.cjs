@@ -675,8 +675,7 @@ app.whenReady().then(async()=>{
   })()`);
   assert.deepEqual(roles,['1:start','1:update','1:update','1:update','1:update','1:update','1:update','1:update','1:update']);
   await until("!!document.querySelector('[data-wincu-series]')");
-  assert.equal(await evaluate("document.body.textContent.includes('在浏览器中搜索了「测试」')&&!!document.querySelector('[data-wincu-series] svg')"),true);
-  await evaluate("document.querySelector('[data-wincu-series]').open=true");
+  assert.equal(await evaluate("document.body.textContent.includes('按下 enter')&&!!document.querySelector('[data-wincu-series] li svg')&&document.querySelector('[data-wincu-series]').dataset.wincuStatus==='completed'"),true);
   assert.equal(await evaluate("document.querySelectorAll('[data-wincu-series] li').length"),3);
   const statusChecks=await evaluate(`(()=>{
    const def=window.definitions.find(d=>d.kind==='wincu-series'),row=window.entries.find(x=>x.entry.name==='conversation.chat.node'&&x.entry.key==='wincu-series');
@@ -689,7 +688,7 @@ app.whenReady().then(async()=>{
    return {failed:failedNode.data.calls[0].status,stopped:stoppedNode.data.calls[0].status,unfinished:unfinished.data.calls[2].status};
   })()`);
   assert.deepEqual(statusChecks,{failed:'failed',stopped:'stopped',unfinished:'working'});
-  await until("document.body.textContent.includes('未完成')&&!document.body.textContent.includes('在浏览器中搜索了')");
+  await until("document.querySelector('[data-wincu-series]')?.dataset.wincuStatus==='failed'&&document.body.textContent.includes('没成功')");
   const factory=await evaluate(`(()=>{
    // Screenshots stay with each step's own row; the chat's step list shows labels only.
    const call=structuredClone(window.seriesNode).data.calls[2];call.message.content.push({type:'image',attachment:{id:'test-image',mediaType:'image/png'}});
