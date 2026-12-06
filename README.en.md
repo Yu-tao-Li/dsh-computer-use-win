@@ -145,7 +145,7 @@ The page also lets you choose which tools load and adjust browser options, the t
 
 ![Overlay settings: the Show reasoning and progress overlay and Lock and pass through mouse switches, each with a small picture, and, at the top right, the Saves instantly note and the Open overlay to adjust button; More options is open with a one-line note (dragging or resizing saves; close it with × when done), the overlay content set to Source (default) and the background opacity at 60](assets/desktop-settings-overlay-hd.png)
 
-**Control indicators.** While the agent uses the mouse or keyboard on the desktop, a blue glow lines the screen edges, a “DeepSeek is using your computer” bar appears at the top or bottom (in Chinese when DSH is set to Chinese), DSH's own pointer (a dark triangle with a blue glow) glides to where it acts and ripples when it clicks (in Foreground mode the Windows pointer itself takes that shape), the chat lists each step and checks it off, and the DSH window shrinks to the top-right corner until the turn ends, then returns to its place and size. The screen and pointer indicators have their own switches, and Preview shows them on your screen. Placement, text, how long they stay and remote visibility are under More options.
+**Control indicators.** While the agent uses the mouse or keyboard on the desktop, a blue glow lines the screen edges, a “DeepSeek is using your computer” bar appears at the top or bottom (in Chinese when DSH is set to Chinese), DSH's own pointer (a dark triangle with a blue glow) glides to where it acts and ripples when it clicks (in Foreground mode the Windows pointer itself takes that shape), and in Foreground mode the DSH window shrinks to the top-right corner until the turn ends, then returns to its place and size. The screen and pointer indicators have their own switches, and Preview shows them on your screen. Placement, text, how long they stay and remote visibility are under More options.
 
 ![Control indicator settings: switches for the screen edges and status bar and for highlighting the pointer, each with a small picture, and a Preview button; More options is open with top or bottom placement, the indicator text, how many milliseconds the indicator stays after an action, and remote and recording visibility](assets/desktop-settings-indicators-hd.png)
 
@@ -226,7 +226,7 @@ Change these in **Settings → Computer Use**. As on DSH's own settings pages, a
 | Browser extension (experimental) | On by default; takes effect once the “dsh-computer-use-win Browser Connector” extension is installed in your Chrome or Edge. The agent then works in your signed-in browser directly: no remote debugging to turn on, no Allow prompt, and it reconnects by itself after DSH or the browser restarts. Install on the settings page shows the steps and then says connected. When it is installed but switched off (for example after Edge’s prompt about developer-mode extensions), the card says so and **Turn on** shows how to switch it back on. See 7.4 |
 | Screen indicator | Turn the edge glow and the status bar on or off. Change the text, put the bar at the top or bottom, and choose how long it stays after a turn ends (0.2–3 seconds) |
 | Pointer indicator | Turn DSH's own pointer on or off: a dark triangle with a blue glow that glides to where DSH acts and ripples when it clicks. In Less disruption mode it shows apart from your own pointer; in Foreground mode the Windows pointer itself takes this shape for the turn and your own scheme comes back afterwards |
-| Shrink DSH while it works | On by default. When DSH starts using the mouse and keyboard, its window shrinks to the top-right corner of the screen and stays on top of other windows (without taking focus; when DSH must work on a spot the window covers, it steps behind until DSH works elsewhere), and returns to its place and size when the turn ends, maximized again if it was. Not used with a virtual machine |
+| Shrink the DSH window | On by default. In Foreground mode, when DSH starts using the mouse and keyboard, its window shrinks to the top-right corner of the screen and stays on top of other windows (without taking focus; when DSH must work on a spot the window covers, it steps behind until DSH works elsewhere), and returns to its place and size when the turn ends, maximized again if it was. Not used in Less disruption mode or with a virtual machine |
 | Visible in remote sessions and recordings | On by default, so UU Remote, screen sharing and recordings can show the indicators and the reasoning and progress overlay too, including the model's reasoning and replies. It keeps up when you change monitors, layout or scaling |
 | Reasoning and progress overlay | Off by default since 0.6.8; turn it on to follow DSH's reasoning step by step. The lock (Lock overlay; clicks pass through) is on by default, and resting the pointer on the overlay's padlock unlocks it for moving and resizing; clicking × on the overlay closes only the current preview or turn window without disabling the feature. More options holds the overlay content (Source or AI summary), the opacity, the corner it sits in and the lock shortcut. Adjust overlay shows a 60-second preview in which you drag it to the place and size you want |
 | Stop shortcut | Esc always works. Click Add a stop key and press the key you want (such as F8 or Ctrl + Alt + K) to add it; Remove deletes that extra key and keeps Esc only |
@@ -554,7 +554,7 @@ DSH 操作电脑时，屏幕角落有一个半透明的浮窗，按步骤显示�
 
 ![思考与操作浮窗设置：显示思考与操作浮窗、锁定并穿透鼠标两个开关，各有小示意图，右上角是“即时生效”字样和“打开浮窗并调整”按钮；展开的更多选项里有一句说明“拖放或缩放自动保存，调好点 × 即可”，浮窗内容选的是“原文（默认）”，背景不透明度是 60](assets/desktop-settings-overlay-hd.png)
 
-**接管提示。** agent 用鼠标键盘操作桌面时，屏幕边缘会亮起蓝色光晕，顶部或底部出现“DSH 正在控制电脑”提示条（英文界面显示英文），鼠标旁跟着一个 DSH 标签。屏幕提示和鼠标提示可以分别开关，点“预览”能在你的屏幕上试看；提示位置、文字、保留时长和远程录屏可见收在“更多选项”里。
+**接管提示。** agent 用鼠标键盘操作桌面时，屏幕边缘会亮起蓝色光晕，顶部或底部出现“DeepSeek 正在使用你的电脑”提示条（英文界面显示英文），DSH 自己的光标（深色三角加蓝色光晕）滑到它要操作的位置，点击时有一圈波纹（前台方式下 Windows 鼠标本身换成这个三角）；前台方式下 DSH 窗口缩到屏幕右上角，这一轮结束后回到原来的位置和大小。屏幕提示和鼠标提示可以分别开关，点“预览”能在你的屏幕上试看；提示位置、文字、保留时长和远程录屏可见收在“更多选项”里。
 
 ![接管提示设置：屏幕边缘与提示条、突出显示鼠标两个开关，各有小示意图，右上角是预览按钮；展开的更多选项里有提示位置（顶部或底部）、提示文字、操作后保留提示的毫秒数，以及远程与录屏可见](assets/desktop-settings-indicators-hd.png)
 
@@ -634,9 +634,10 @@ agent 每一步都按“观察 → 定位 → 执行 → 确认”来做，开�
 | 连接现有浏览器（实验） | 默认关闭。打开后，agent 可以操作你自己已经打开的 Chrome 或 Edge。先在浏览器的 `chrome://inspect/#remote-debugging`（Edge 是 `edge://inspect/#remote-debugging`）里允许远程调试；浏览器对每个新连接问一次是否允许；连上后，这条连接在 DSH 运行期间归所有对话共用，新对话不用再连。只连“浏览器”里选中的浏览器，选“默认”时连 Windows 的默认浏览器；选 Firefox 系时不可用。见 7.4 |
 | 浏览器扩展（实验） | 默认打开，在你的 Chrome 或 Edge 里装一次“dsh-computer-use-win 浏览器连接扩展”扩展后生效：agent 直接用你已登录的浏览器，不用开远程调试，浏览器也不再问“允许”，DSH 或浏览器重启后自动连上。设置页的“安装”给出步骤，装好后显示“已连接”。扩展装了但被关掉时（比如 Edge 启动时提示关闭开发人员模式扩展），卡片显示“已停用”，点“去启用”看怎么重新打开。见 7.4 |
 | 屏幕提示 | 开关屏幕边缘光晕和提示条；可以改提示文字，放在顶部或底部，并设置结束后多久收起（0.2–3 秒） |
-| 鼠标提示 | 单独开关鼠标旁的光斑和 DSH 标签。不会改你的系统鼠标样式，调大了的指针也会自动避开 |
+| 鼠标提示 | 单独开关 DSH 自己的光标：深色三角加蓝色光晕，平滑滑到 DSH 要操作的位置，点击时有一圈波纹。少打扰方式下它和你自己的鼠标分开显示；前台方式下这一轮里 Windows 鼠标本身换成这个三角，结束后换回你自己的样式 |
+| 缩小 DSH 窗口 | 默认打开。前台方式下，DSH 开始用鼠标键盘时，它的窗口缩到屏幕右上角并显示在其他窗口上面（不抢焦点；DSH 要操作被它挡住的地方时先退到后面，操作别处时再回到最上面），这一轮结束后回到原来的位置和大小，原来最大化的也会恢复最大化。少打扰方式和虚拟机不缩 |
 | 远程与录屏可见 | 默认打开，让 UU 远程、屏幕共享和录屏也能看到提示和思考与操作浮窗，包括浮窗里模型的思考和回复。换显示器、调整布局或缩放后会自动跟上 |
-| 思考与操作浮窗 | 默认打开。“锁定浮窗并穿透鼠标”默认打开，这时把光标停在浮窗右上角的锁上，就能临时解锁去拖动和缩放；点浮窗右上角 × 仅关闭当前预览或本轮窗口，不会关掉设置开关。更多选项里可以选浮窗内容（原文，即直接显示 DSH 的输出；或者 AI 总结），调不透明度、放在哪个角和锁定快捷键。“调整浮窗”会显示 60 秒的预览，直接拖动来定位置和大小 |
+| 思考与操作浮窗 | 0.6.8 起默认关闭，需要逐步看 DSH 的思考时再打开。“锁定浮窗并穿透鼠标”默认打开，这时把光标停在浮窗右上角的锁上，就能临时解锁去拖动和缩放；点浮窗右上角 × 仅关闭当前预览或本轮窗口，不会关掉设置开关。更多选项里可以选浮窗内容（原文，即直接显示 DSH 的输出；或者 AI 总结），调不透明度、放在哪个角和锁定快捷键。“调整浮窗”会显示 60 秒的预览，直接拖动来定位置和大小 |
 | 停止快捷键 | Esc 始终有效。点“再加一个停止键”，按下想用的键（比如 F8 或 Ctrl + Alt + K）就加上了；“去掉”会删掉这个额外的键，只留 Esc |
 | 预览 | 点“接管提示与停止”右上角的“预览”，在屏幕上试看当前的接管提示。每项的说明收在 ⓘ 图标里，鼠标停上去或点一下就能看到 |
 

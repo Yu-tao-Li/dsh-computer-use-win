@@ -201,10 +201,11 @@ export class TakeoverControl {
   }
   get helperDisabled() { return this.backgroundOnly || this.disabledForTest || this.computerUseDisabled || this.config.computerUseEnabled === false; }
   // The DSH window is shrunk only when this server runs inside DSH's own UI
-  // (dsh-plugin.mjs passes its process id) and the desktop being driven is
-  // this one; a VM target leaves the local window alone.
+  // (dsh-plugin.mjs passes its process id), and only under Foreground on this
+  // desktop: under Less disruption the user keeps working on the screen, and
+  // a VM target leaves the local window alone.
   get compactWindowWanted() {
-    return Number(process.env.WCU_HOST_UI_PID) > 0 && this.config.compactWindowEnabled !== false && this.config.desktopTarget !== 'hyperv';
+    return Number(process.env.WCU_HOST_UI_PID) > 0 && this.config.compactWindowEnabled !== false && this.config.desktopTarget === 'fast';
   }
   get seriesNeedsHelper() {
     return this.seriesHeld && this.seriesIndicator && (

@@ -39,7 +39,7 @@ export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   browserExtension: toggle(true, '浏览器扩展 / Browser extension'),
   // 0.6.8: DSH's own window, made small in a corner, shows the progress; the
   // separate overlay is off unless chosen.
-  compactWindowEnabled: toggle(true, '控制时缩小 DSH 窗口 / Shrink DSH while it controls the computer'),
+  compactWindowEnabled: toggle(true, '缩小 DSH 窗口（前台方式） / Shrink the DSH window (Foreground mode)'),
   progressOverlayEnabled: toggle(false, '思考与操作浮窗 / Progress overlay'),
   progressOverlayMode: choice(['source','summary'], 'source', '浮窗内容：原文或 AI 总结 / Overlay content: source or AI summary'),
   progressOverlayOpacity: integer(20,100,60,'浮窗不透明度（%） / Overlay opacity (%)'),

@@ -858,12 +858,15 @@ namespace DshTakeover {
     // The edge glow breathes (its opacity only) and the pill slides in, fades
     // in and pulses its dot; both fade out together when the series ends.
     const double BreatheMs = 2600;
+    long glowAt = -1000;
     void PresentBanner(byte alpha) {
       if (frames.Count == 0 && pills.Count == 0) return;
       long clock = breatheClock.ElapsedMilliseconds;
       double breathe = .5 - .5 * Math.Cos(2 * Math.PI * (clock % (long)BreatheMs) / BreatheMs);
       byte glow = (byte)Math.Round(alpha * (1 - .26 * breathe));
-      foreach (var frame in frames) frame.Fade(glow);
+      // Each change of the full-screen glow recomposes the whole screen, so
+      // breathing changes it about 15 times a second; fading out is not held back.
+      if (alpha < 255 || clock - glowAt >= 66) { glowAt = clock; foreach (var frame in frames) frame.Fade(glow); }
       foreach (var pill in pills) pill.Present(alpha, clock);
     }
     // A move or click DSH reports (or a test sends): glide from where the
@@ -894,12 +897,22 @@ namespace DshTakeover {
     }
     bool PointerQueued() { Native.Msg message; return inbox != null && Native.PeekMessage(out message, inbox.Handle, PointerInbox.Move, PointerInbox.Click, 0); }
     void RaiseOverlaysSoon() { DateTime soon = DateTime.UtcNow.AddMilliseconds(80); if (soon < nextDisplayPoll) nextDisplayPoll = soon; }
+    // Where the real pointer was last seen while it wears DSH's shape, and when it last moved.
+    Native.Point skinSeen; DateTime skinMovedAt = DateTime.MinValue;
     bool Moving() {
-      // The glow follows the real pointer closely while it wears DSH's shape.
-      if (SkinWanted) return true;
-      if (!agentTarget.HasValue) return false;
       var now = DateTime.UtcNow;
-      return (now - glideAt).TotalMilliseconds < GlideMs || (rippleAt != DateTime.MinValue && (now - rippleAt).TotalMilliseconds < RippleMs);
+      bool ripple = rippleAt != DateTime.MinValue && (now - rippleAt).TotalMilliseconds < RippleMs;
+      if (SkinWanted) {
+        // The glow follows the real pointer closely while it moves; a still
+        // pointer needs no frames at the screen's rate.
+        Native.Point point;
+        if (testMode && testPointerPoint.HasValue) point = testPointerPoint.Value;
+        else if (!Native.GetCursorPos(out point)) return ripple;
+        if (point.x != skinSeen.x || point.y != skinSeen.y) { skinSeen = point; skinMovedAt = now; }
+        return ripple || (now - skinMovedAt).TotalMilliseconds < 200;
+      }
+      if (!agentTarget.HasValue) return false;
+      return (now - glideAt).TotalMilliseconds < GlideMs || ripple;
     }
     void UpdatePointer(byte alpha) {
       bool skin = SkinWanted;
@@ -1804,10 +1817,23 @@ namespace DshTakeover {
       while (each.MoveNext()) { string element = each.GetTextElement(); glyphs.Add(new KeyValuePair<string, float>(element, g.MeasureString(element, font, PointF.Empty, format).Width)); }
       return glyphs;
     }
+    // Right-to-left and joined scripts (Hebrew, Arabic, Indic, Thai and the
+    // like) need the whole run shaped at once: drawn one character at a time
+    // they come out reversed or unjoined. Such text is drawn whole, without
+    // letter spacing.
+    internal static bool Shaped(string text) {
+      foreach (char c in text)
+        if ((c >= 0x0590 && c <= 0x08FF) || (c >= 0x0900 && c <= 0x0DFF) || (c >= 0x0E00 && c <= 0x0EFF) || (c >= 0x0F00 && c <= 0x109F) ||
+            (c >= 0x1780 && c <= 0x18AF) || (c >= 0xFB1D && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFF) || c == 0x200D || c == 0x200F) return true;
+      return false;
+    }
     // CSS letter spacing goes after every character, the last one too.
     static float TextWidth(Graphics g, string text, Font font, float scale) {
       float total = 0;
-      using (var format = Typographic()) foreach (var glyph in Glyphs(g, text, font, format)) total += glyph.Value + Spacing * scale;
+      using (var format = Typographic()) {
+        if (Shaped(text)) return g.MeasureString(text, font, PointF.Empty, format).Width;
+        foreach (var glyph in Glyphs(g, text, font, format)) total += glyph.Value + Spacing * scale;
+      }
       return total;
     }
     // dot: the dot's opacity, 0..1.
@@ -1831,10 +1857,14 @@ namespace DshTakeover {
       var box = new RectangleF(left, baseline - Ascent(font), Math.Max(1f, right - left + 1), LineBox(font) + 2);
       using (var brush = new SolidBrush(Color.FromArgb(255, 77, 107, 254)))
       using (var format = Typographic()) {
-        var glyphs = Glyphs(g, text, font, format);
-        float total = 0; foreach (var glyph in glyphs) total += glyph.Value + Spacing * scale;
-        // Text too long for the screen: trimmed with an ellipsis instead.
-        if (total > box.Width + .5f) { format.Trimming = StringTrimming.EllipsisCharacter; format.FormatFlags &= ~StringFormatFlags.NoClip; g.DrawString(text, font, brush, box, format); return; }
+        bool shaped = Shaped(text);
+        var glyphs = shaped ? null : Glyphs(g, text, font, format);
+        float total = 0;
+        if (shaped) total = g.MeasureString(text, font, PointF.Empty, format).Width;
+        else foreach (var glyph in glyphs) total += glyph.Value + Spacing * scale;
+        // Text too long for the screen, or shaped text: drawn whole (long text
+        // trimmed with an ellipsis).
+        if (shaped || total > box.Width + .5f) { format.Trimming = StringTrimming.EllipsisCharacter; format.FormatFlags &= ~StringFormatFlags.NoClip; g.DrawString(text, font, brush, box, format); return; }
         float at = left;
         foreach (var glyph in glyphs) { g.DrawString(glyph.Key, font, brush, new RectangleF(at, box.Y, glyph.Value + font.Size, box.Height), format); at += glyph.Value + Spacing * scale; }
       }

@@ -56,7 +56,13 @@ try {
       const before=await window();
       assert.equal(before.topmost,false);
       process.env.WCU_HOST_UI_PID=String(host.pid);process.env.WCU_HOST_UI_EXE=exe;
-      await saveConfig({...DEFAULT_SETTINGS,indicatorEnabled:false,cursorIndicatorEnabled:false,indicatorIdleMs:200,compactWindowEnabled:true});await control.sync();
+      await saveConfig({...DEFAULT_SETTINGS,desktopTarget:'quiet',indicatorEnabled:false,cursorIndicatorEnabled:false,indicatorIdleMs:200,compactWindowEnabled:true});await control.sync();
+      // Less disruption: the user keeps working on the screen, so the window stays as it is.
+      await control.begin();await pause(400);
+      assert.equal((await control.command('status')).hostCompact,false,'Less disruption leaves the DSH window alone');
+      assert.equal((await window()).width,before.width,'Less disruption leaves the DSH window alone');
+      await control.end();await pause(300);
+      await saveConfig({...DEFAULT_SETTINGS,desktopTarget:'fast',indicatorEnabled:false,cursorIndicatorEnabled:false,indicatorIdleMs:200,compactWindowEnabled:true});await control.sync();
       await control.begin();
       // The helper asks for the window on top. Windows may ignore that while
       // the user works in another program, so its effect is checked only
@@ -110,7 +116,7 @@ try {
       await until(async()=>(await window()).zoomed,'The test host window must start maximized');
       const before=await window();
       process.env.WCU_HOST_UI_PID=String(host.pid);process.env.WCU_HOST_UI_EXE=exe;
-      await saveConfig({...DEFAULT_SETTINGS,indicatorEnabled:false,cursorIndicatorEnabled:false,indicatorIdleMs:200,compactWindowEnabled:true});await control.sync();
+      await saveConfig({...DEFAULT_SETTINGS,desktopTarget:'fast',indicatorEnabled:false,cursorIndicatorEnabled:false,indicatorIdleMs:200,compactWindowEnabled:true});await control.sync();
       await control.begin();
       await until(async()=>{const status=await control.command('status');return status.hostCompactWindow===hwnd&&!(await window()).zoomed;},'The maximized DSH window must shrink');
       await until(async()=>(await readFile(hostMarker,'utf8').catch(()=>'')).startsWith(String(hwnd)+' '),'The helper must note how the DSH window was');
@@ -167,6 +173,18 @@ try {
   assert.ok(gliding>=4,`The pointer glide must be drawn frame by frame: ${gliding} frames in 200 ms`);
   await pause(500);await control.command('test_frames');await pause(150);
   assert.equal((await control.command('test_frames')).frames,0,'No frames are drawn while nothing moves');
+  // Under Foreground the Windows pointer itself wears DSH's shape: it is not
+  // redrawn at the screen's rate while it stays still, only while it moves.
+  // The turn is still running, so a changed setting reaches the helper at once.
+  await saveConfig({...DEFAULT_SETTINGS,desktopTarget:'fast',indicatorEnabled:false,indicatorIdleMs:200});await control.sync();
+  assert.equal((await control.command('status')).replaceCursor,true,'Foreground replaces the pointer');
+  await pause(400);await control.command('test_frames');await pause(150);
+  assert.equal((await control.command('test_frames')).frames,0,'Foreground: no frames while the pointer stays still');
+  await control.command('test_pointer_source',{x:640,y:420});await pause(150);
+  assert.ok((await control.command('test_frames')).frames>=2,'Foreground: frames follow the pointer while it moves');
+  await saveConfig({...DEFAULT_SETTINGS,indicatorEnabled:false,indicatorIdleMs:200});await control.sync();
+  assert.equal((await control.command('status')).replaceCursor,false);
+  await control.command('test_pointer_source',{x:200,y:200});
   assert.equal((await control.command('test_key', { vk: 0x1b, injected: true })).paused, false, 'Agent Esc must not stop takeover');
   assert.equal((await control.command('test_key', { vk: 0x41, injected: false })).paused, false, 'Other physical keys must not stop takeover');
   const stopped = await control.command('test_key', { vk: 0x1b, injected: false });
@@ -229,7 +247,7 @@ try {
   assert.equal(shown.overlayCaptureExcluded,false);assert.equal(shown.overlayClickThrough,true);
   const visibleConfig=JSON.parse(await readFile(configFile,'utf8'));
   await saveConfig({...visibleConfig,remoteIndicatorVisible:false});await control.sync();
-  const excluded=await control.command('status');assert(excluded.overlayCaptureExcluded&&excluded.pointerCaptureExcluded,'Opt-out must exclude both layers live');
+  const excluded=await control.command('status');assert(excluded.overlayCaptureExcluded&&excluded.pointerCaptureExcluded,'Opt-out must exclude both layers live: '+JSON.stringify({o:excluded.overlayCaptureExcluded,p:excluded.pointerCaptureExcluded,pv:excluded.pointerVisible,rc:excluded.replaceCursor,skin:excluded.cursorSkin,frames:excluded.windows,remote:excluded.remoteIndicatorVisible}));
   await saveConfig({...visibleConfig,remoteIndicatorVisible:true});await control.sync();
   const visible=await control.command('status');assert(!visible.overlayCaptureExcluded&&!visible.pointerCaptureExcluded);
   const captured=await control.command('capture_begin');assert(captured.overlayCaptureExcluded&&captured.pointerCaptureExcluded);
