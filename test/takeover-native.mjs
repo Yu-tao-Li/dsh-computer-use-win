@@ -121,9 +121,8 @@ try {
       assert.equal(held.hostCompactHeld,true,'A screenshot holds the DSH window back');
       assert.equal((await window()).topmost,false,'The DSH window is not on top during a screenshot');
       await control.command('capture_end');
-      const released=await control.command('status');
-      assert.equal(released.hostCompactHeld,false);
-      assert.ok(released.hostCompactRaises>raised,'After a screenshot the DSH window is asked on top again');
+      assert.equal((await control.command('status')).hostCompactHeld,false);
+      await until(async()=>(await control.command('status')).hostCompactRaises>raised,'After a screenshot the DSH window is asked on top again');
       await control.end();
       await until(async()=>!(await control.command('status')).hostCompact,'The DSH window must return after the turn');
       const after=await window();

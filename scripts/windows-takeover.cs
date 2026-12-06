@@ -1522,9 +1522,17 @@ namespace DshTakeover {
     // While a screenshot is taken the window goes to the back, so the picture
     // shows what lies under it; afterwards it comes forward again as before.
     int held;
+    // The change is posted to DSH's own thread (a busy DSH never blocks this
+    // one), so it waits a little for the window to leave the top, asking again
+    // if the request was lost; the picture is taken only after that.
     internal bool Hold() {
       if (window == IntPtr.Zero || returning || !Native.IsWindow(window) || held++ > 0) return false;
-      Native.SetWindowPos(window, new IntPtr(1), 0, 0, 0, 0, ZOnly); seenOnTop = false; return true;
+      for (int i = 0; i < 30; i++) {
+        if (i % 10 == 0) Native.SetWindowPos(window, new IntPtr(1), 0, 0, 0, 0, ZOnly);
+        if (!OnTop) break;
+        Thread.Sleep(10);
+      }
+      seenOnTop = false; return true;
     }
     internal bool Release() {
       if (held == 0 || --held > 0) return false;
