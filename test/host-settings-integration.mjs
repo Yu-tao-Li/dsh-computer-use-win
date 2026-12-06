@@ -52,10 +52,27 @@ const until=async test=>{const deadline=Date.now()+30000;while(!await test()){if
 try {
   await fiber;
   await until(()=>tools.schemas().length===26);
+  const idleSoakMs = Number(process.env.WCU_HOST_IDLE_SOAK_MS ?? 0);
+  if (idleSoakMs > 0) {
+    console.log(JSON.stringify({ idleSoakStarted: true, durationMs: idleSoakMs, fixture: root }));
+    await new Promise(resolve => setTimeout(resolve, idleSoakMs));
+    assert.equal(tools.schemas().length, 26, 'Idle DSH host must still have all expected tools');
+    console.log(JSON.stringify({ idleSoakPassed: true, durationMs: idleSoakMs }));
+  }
   const computerUseNames = scope => tools.schemas(scope).map(tool=>tool.name).filter(name=>name.startsWith('mcp__wincu__')).sort();
   const registered = computerUseNames();
   assert.equal(registered.length,26);
   assert.deepEqual(computerUseNames({}),registered,'An unrestricted Agent inherits the global computer-use tools');
+  // An exception at the HTTP boundary must remain a request failure even
+  // on a host that treats an unhandled rejection as fatal.
+  const updateHandler = routes.get('/dsh-computer-use-win/api/npm-update');
+  const recoverableResponse = {};
+  await updateHandler({method:'GET',url:'http://[',headers:{'x-wcu-request':'1'}},{
+    writeHead(status){recoverableResponse.status=status;},
+    end(body){recoverableResponse.body=JSON.parse(body);}
+  });
+  assert.deepEqual(recoverableResponse,{status:500,body:{ok:false,error:'WCU_HOST_REQUEST_FAILED'}});
+  assert.deepEqual(computerUseNames(),registered);
   if(typeof tools.restrict==='function'){
     const {createScope}=await load('@deepseek-ai/dsh-scope');
     const agent={};

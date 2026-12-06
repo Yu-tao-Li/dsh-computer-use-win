@@ -189,6 +189,7 @@ export function bridgeConfig(config = {}, runtime = {}) {
 export async function apply(ctx, config) {
   const bridge = await import('@deepseek-ai/dsh-mcp-client');
   const support = bridgeSupport();
+  const logError = limitedErrorLog(ctx.logger);
   const root = mkdtempSync(path.join(os.tmpdir(), `${CONTROL_PREFIX}${process.pid}-`));
   // Without the pipe the directory falls back to the PID rule; never block loading.
   let pipeHeld=false;
@@ -201,7 +202,7 @@ export async function apply(ctx, config) {
   // The last body written, so a deleted file can be written again (#115).
   const writeHostPorts=body=>{atomicJson(runtime.hostPortFile,body);runtime.hostPortBody=body;};
   const writeHostPortsAsync=async body=>{await atomicJsonAsync(runtime.hostPortFile,body);runtime.hostPortBody=body;};
-  runtime.hostPortFile=path.join(root,'host-ports.json');writeHostPorts({ports:[],pending:true});let webServerSeen=false,hostPortsDisposed=false;const settleNoWebServer=setTimeout(()=>{if(!webServerSeen&&!hostPortsDisposed)writeHostPortsAsync({ports:[]}).catch(()=>{});},1500);settleNoWebServer.unref?.();ctx.effect(()=>()=>{hostPortsDisposed=true;clearTimeout(settleNoWebServer);});
+  runtime.hostPortFile=path.join(root,'host-ports.json');writeHostPorts({ports:[],pending:true});let webServerSeen=false,hostPortsDisposed=false;const settleNoWebServer=setTimeout(()=>{if(!webServerSeen&&!hostPortsDisposed)void writeHostPortsAsync({ports:[]}).catch(logError);},1500);settleNoWebServer.unref?.();ctx.effect(()=>()=>{hostPortsDisposed=true;clearTimeout(settleNoWebServer);});
   // "Report a problem" on the settings page: the page posts here, the export
   // writes the diagnostics file, then opens the Downloads folder and the
   // new-issue page (diagnostics.mjs).
@@ -221,7 +222,7 @@ export async function apply(ctx, config) {
     .then(result => { ctx.logger.info?.('dsh-computer-use-win: browser extension host %o', result.registrations); return result; });
   const ensureExtensionHost = settings => {
     if (!runtime.browserExtension || !settings.browserEnabled || !settings.browserExtension || extensionSetup) return;
-    extensionSetup = setupExtensionHost()
+    extensionSetup = Promise.resolve().then(setupExtensionHost)
       .catch(error => { extensionSetup = null; ctx.logger.warn('dsh-computer-use-win: browser extension host setup failed: %s', error?.message ?? error); });
   };
   let firstBridgeStartupMs;
@@ -506,7 +507,9 @@ export async function apply(ctx, config) {
   });
 
   ctx.inject(['webServer'], owner => {
-    webServerSeen=true;clearTimeout(settleNoWebServer);if(!owner.webServer.port)writeHostPorts({ports:[],pending:true});
+    webServerSeen=true;clearTimeout(settleNoWebServer);
+    try { if(!owner.webServer.port)writeHostPorts({ports:[],pending:true}); }
+    catch (error) { logError(error); }
     let timer;
     const update=async()=>{
       const port=owner.webServer.port;
@@ -520,22 +523,33 @@ export async function apply(ctx, config) {
       }
       clearInterval(timer);timer=undefined;
     };
-    owner.effect(()=>{timer=setInterval(()=>{void update().catch(error=>owner.logger.warn(error));},250);timer.unref();return ()=>clearInterval(timer);});
-    void update().catch(error=>owner.logger.warn(error));
+    owner.effect(()=>{timer=setInterval(()=>{void update().catch(logError);},250);timer.unref();return ()=>clearInterval(timer);});
+    void update().catch(logError);
+    const registerRoute = (path, handle) => owner.effect(() => {
+      try {
+        return owner.webServer.register({ kind: 'exact', path, handler: async (request, response) => {
+          try { await handle(request, response); }
+          catch (error) {
+            logError(error);
+            if (response.destroyed || response.writableEnded) return;
+            if (response.headersSent) return response.end();
+            response.writeHead(500, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+            response.end('{"ok":false,"error":"WCU_HOST_REQUEST_FAILED"}');
+          }
+        } });
+      } catch (error) {
+        logError(error);
+        return () => {};
+      }
+    });
     if (typeof owner.webServer.register === 'function') owner.effect(() => {
       try { return owner.webServer.register({ kind: 'exact', path: DIAGNOSTICS_ROUTE, handler: createDiagnosticsHandler({ collect: collectDiagnostics, logger: owner.logger }) }); }
       catch (error) { owner.logger.warn('dsh-computer-use-win: the problem-report route is unavailable: %s', error?.message ?? error); return () => {}; }
     });
-    if (typeof owner.webServer.register === 'function') owner.effect(() => {
-      try { return owner.webServer.register({ kind: 'exact', path: HYPERV_ROUTE,
-        handler: createHypervSetupHandler({ settings: () => desired, reconnect: (target, backend) => applySettings(desired, desiredJson, { target, backend }) }),
-      }); }
-      catch (error) { owner.logger.warn('dsh-computer-use-win: the Hyper-V setup route is unavailable: %s', error?.message ?? error); return () => {}; }
-    });
-    if (typeof owner.webServer.register === 'function') owner.effect(() => {
-      try { return owner.webServer.register({ kind: 'exact', path: RESTART_ROUTE, handler: createRestartHandler({ logger: owner.logger }) }); }
-      catch (error) { owner.logger.warn('dsh-computer-use-win: the restart route is unavailable: %s', error?.message ?? error); return () => {}; }
-    });
+    if (typeof owner.webServer.register === 'function') {
+      registerRoute(HYPERV_ROUTE, createHypervSetupHandler({ settings: () => desired, reconnect: (target, backend) => applySettings(desired, desiredJson, { target, backend }) }));
+      registerRoute(RESTART_ROUTE, createRestartHandler({ logger: owner.logger }));
+    }
     // One update handler for this host: the folder check asks it whether an
     // update (started from another window, or at startup) is running.
     const npmUpdate = createNpmUpdateHandler({
@@ -561,17 +575,13 @@ export async function apply(ctx, config) {
       catch (error) { owner.logger.warn('dsh-computer-use-win: the self-learning route is unavailable: %s', error?.message ?? error); return () => {}; }
     });
     // #112: the settings page's browser extension card.
-    if (typeof owner.webServer.register === 'function') owner.effect(() => {
-      try {
-        return owner.webServer.register({ kind: 'exact', path: BROWSER_EXTENSION_ROUTE, handler: createBrowserExtensionHandler({
-          allowed: () => Boolean(runtime.browserExtension), stateFile: runtime.browserExtension?.stateFile,
-          setup: () => { const run = setupExtensionHost(); extensionSetup = run.catch(() => { extensionSetup = null; }); return run; } }) });
-      }
-      catch (error) { owner.logger.warn('dsh-computer-use-win: the browser extension route is unavailable: %s', error?.message ?? error); return () => {}; }
-    });
-    if (typeof owner.webServer.register === 'function') owner.effect(() => owner.webServer.register({
-      kind: 'exact', path: NPM_UPDATE_ROUTE, handler: npmUpdate,
-    }));
+    if (typeof owner.webServer.register === 'function') {
+      registerRoute(BROWSER_EXTENSION_ROUTE, createBrowserExtensionHandler({
+        allowed: () => Boolean(runtime.browserExtension), stateFile: runtime.browserExtension?.stateFile,
+        setup: () => { const run = setupExtensionHost(); extensionSetup = run.catch(() => { extensionSetup = null; }); return run; },
+      }));
+      registerRoute(NPM_UPDATE_ROUTE, npmUpdate);
+    }
     if (typeof owner.webServer.register === 'function') owner.effect(() => {
       try {
         return owner.webServer.register({
@@ -755,8 +765,9 @@ export async function apply(ctx, config) {
   // removed directory. Remove it once the server has had time to exit; the
   // next start sweeps whatever a crash or a quit left behind.
   ctx.effect(() => () => { for (const delay of [1500, 6000]) setTimeout(() => removeControlDir(root), delay).unref(); });
-  setTimeout(() => { void sweepControlDirs({ keep: root }).catch(()=>{}); }, 3000).unref();
-  const logError = limitedErrorLog(ctx.logger);
+  const sweepTimer = setTimeout(() => { void sweepControlDirs({ keep: root }).catch(logError); }, 3000);
+  sweepTimer.unref();
+  ctx.effect(() => () => clearTimeout(sweepTimer));
   if(!support.tested){runtime.notices={hostBridgeUnverified:support.version};ctx.logger.warn('dsh-computer-use-win: bridge %s is unverified for this release; actions requiring approval fail closed if approval is unavailable.',support.version);}
   if(support.peerMismatches.length)ctx.logger.warn('dsh-computer-use-win: bridge %s resolved DSH peer versions outside its declared requirements: %s. Use the bridge supplied with this DSH Host.',support.version,support.peerMismatches.map(({name,expected,actual})=>name+' '+actual+' (expected '+expected+')').join(', '));
   if(support.legacyApprovalUiUnverified){runtime.notices={...runtime.notices,legacyApprovalUiUnverified:support.version};ctx.logger.warn('dsh-computer-use-win: legacy bridge %s does not support interactive web approval prompts; actions requiring approval will be blocked.',support.version);}
@@ -797,7 +808,10 @@ export async function apply(ctx, config) {
   const refreshLocale = () => {
     localeReadAt = 0;
     if (localeRefresh) return;
-    localeRefresh = setTimeout(() => { localeRefresh = undefined; activity.refresh(); }, 0);
+    localeRefresh = setTimeout(() => {
+      localeRefresh = undefined;
+      try { activity.refresh(); } catch (error) { logError(error); }
+    }, 0);
     localeRefresh.unref?.();
   };
   ctx.effect(() => () => { clearTimeout(localeRefresh); localeRefresh = undefined; });
@@ -811,7 +825,7 @@ export async function apply(ctx, config) {
   // backgroundReady: the name the file holds while the desktop is open.
   let backgroundOwner, backgroundReady;
   const backgroundRequest = backgroundRequestFile(runtime.backgroundFile);
-  const closeBackground = () => {
+  const closeBackground = async () => {
     const owner = backgroundOwner;
     backgroundOwner = backgroundReady = undefined;
     try { rmSync(runtime.backgroundFile, { force: true }); } catch {}
@@ -820,7 +834,7 @@ export async function apply(ctx, config) {
   const openBackground = () => {
     const owner = startBackgroundDesktop(error => {
       if (backgroundOwner !== owner) return;
-      void closeBackground();
+      void closeBackground().catch(logError);
       logError(error);
     });
     backgroundOwner = owner;
@@ -865,7 +879,7 @@ export async function apply(ctx, config) {
   const SETTINGS_SETTLE_MS = 700;
   let settingsChangedAt = 0;
   atomicJson(runtime.configFile, desired);
-  ctx.effect(() => () => { stopped = true; void closeBackground(); });
+  ctx.effect(() => () => { stopped = true; void closeBackground().catch(logError); });
   const isSelectedVm = ({ target, backend }) => desired.computerUseEnabled && desired.desktopTarget === 'hyperv' && desired.vmBackend === backend && vmTargetOf(desired) === target;
   const applySettings = (next, nextJson, reconnectVm) => {
     const nextSettings = next === desired ? desired : normalizeSettings(next);
@@ -886,7 +900,7 @@ export async function apply(ctx, config) {
     }
     selectionPending++;
     const pending = updates.then(async () => {try{
-      if (!connection || stopped || (reconnectVm && !isSelectedVm(reconnectVm))) return;
+      if (stopped || (reconnectVm && !isSelectedVm(reconnectVm))) return;
       if (!reconnectVm && runningSelection === desiredKey) return;
       while (!reconnectVm && !stopped && Date.now() - settingsChangedAt < SETTINGS_SETTLE_MS) await new Promise(resolve => setTimeout(resolve, 100));
       if (stopped || (!reconnectVm && runningSelection === desiredKey)) return;
@@ -988,7 +1002,7 @@ export async function apply(ctx, config) {
               Promise.resolve().then(()=>saveOverlayPatch(layout.patch)).then(()=>{layoutId=layout.id;layoutRetry={id:undefined,at:0,delay:0};},error=>{
                 const delay=layoutRetry.id===layout.id?Math.min(layoutRetry.delay*2,60000):500;
                 layoutRetry={id:layout.id,at:Date.now()+delay,delay};layoutStatKey='';logError(error);
-              }).finally(()=>{layoutSaving=false;});
+              }).finally(()=>{layoutSaving=false;}).catch(logError);
             }
           }
         }
@@ -1005,7 +1019,7 @@ export async function apply(ctx, config) {
       try {
         const next=readSavedConfig();
         if(next){const nextJson=JSON.stringify(next);if(nextJson!==desiredJson)applySettings(next,nextJson).catch(logError);}
-        if(connection&&runningSelection!==desiredKey&&selectionPending===0&&Date.now()>=selectionRetry.at)applySettings(desired,desiredJson).catch(logError);
+        if(runningSelection!==desiredKey&&selectionPending===0&&Date.now()>=selectionRetry.at)applySettings(desired,desiredJson).catch(logError);
       }
       catch(error){logError(error);}
     },250);
@@ -1045,20 +1059,28 @@ export async function apply(ctx, config) {
       try { return applySettings(next).catch(logError); }
       catch (error) { logError(error); }
     }));
-    if (connection) return applySettings(desired, desiredJson);
+    if (connection) {
+      try { void applySettings(desired, desiredJson).catch(logError); }
+      catch (error) { logError(error); }
+    }
   });
   const initial = desired, initialSelection = desiredKey;
   const startupAt = performance.now();
-  const startup = prepareBridge({ ...config, ...initial }).then(options => {
+  selectionPending++;
+  const startup = prepareBridge({ ...config, ...initial }).then(async options => {
     if (stopped) return;
-    connection = ctx.plugin(bridge, options);
-    return connection;
-  }).then(() => {
+    await replaceBridge(options);
     runningSelection = initialSelection;
     runningDesktop = desktopRoute(initial);
     syncAllAgents();
-  }).finally(() => { firstBridgeStartupMs = Math.round(performance.now() - startupAt); });
-  updates = startup.catch(() => {});
+  }).catch(error => {
+    logError(error);
+    selectionRetry = { at: Date.now() + 500, delay: 500 };
+  }).finally(() => {
+    firstBridgeStartupMs = Math.round(performance.now() - startupAt);
+    selectionPending--;
+  });
+  updates = startup;
   await startup;
-  if (desiredKey !== runningSelection && !stopped) await applySettings(desired, desiredJson);
+  if (runningSelection !== undefined && desiredKey !== runningSelection && !stopped) await applySettings(desired, desiredJson).catch(logError);
 }
