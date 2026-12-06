@@ -1,3 +1,4 @@
+import {readFileSync,unwatchFile,watchFile} from 'node:fs';
 import {atomicJson} from './takeover.mjs';
 import {isQuietCall} from './catalog.mjs';
 import {createProgressSummarizer} from './progress-summary.mjs';
@@ -102,8 +103,30 @@ function addAction(progress,label){
 // is read on every call, so the setting applies at once.
 export const PLAN_REQUIRED="PLAN_REQUIRED: Nothing was done. The first Windows Computer Use call of each turn must include plan, the turn's 3–6 main tasks, short, in the user's language, and task, the 1-based plan task it serves. Repeat this call with plan and task.";
 const hasPlan=args=>Array.isArray(args.plan)&&args.plan.some(item=>typeof item==='string'&&item.trim());
-export function installActivity(ctx,file,{idleMs=ACTIVITY_IDLE_MS,lingerMs=PROGRESS_LINGER_MS,getSettings=()=>({}),getLocale=systemLocale,summaryOptions={},requirePlan=false}={}){
+// Stopping DSH's control of the desktop (Esc or the user's stop key)
+// stops the DeepSeek turn as well, as DSH's own stop button does: the turn's
+// agent is cancelled and its queued messages stay. The server records each
+// such stop in stateFile (stoppedAt), so a stop between two calls, while the
+// model is still thinking, ends the turn too.
+const STOPPED_BY_USER=/COMPUTER_USE_STOPPED_BY_USER/;
+const stoppedByUser=result=>STOPPED_BY_USER.test(result?.error?.message??'')||Array.isArray(result?.content)&&result.content.some(part=>typeof part?.text==='string'&&STOPPED_BY_USER.test(part.text));
+export function installActivity(ctx,file,{idleMs=ACTIVITY_IDLE_MS,lingerMs=PROGRESS_LINGER_MS,getSettings=()=>({}),getLocale=systemLocale,summaryOptions={},requirePlan=false,stateFile,stateIntervalMs=150}={}){
   let owner,lingering,closed=false,needsPublish=true;
+  // The agent and turn of the latest desktop call, kept until that turn ends.
+  let stopTarget;
+  const stopTurn=()=>{
+    const target=stopTarget;stopTarget=undefined;
+    const phase=target?.agent?.phase;
+    if(!target||typeof target.agent.cancel!=='function'||phase&&(phase.kind!=='running'||phase.turn!==target.turn))return;
+    try{target.agent.cancel({kind:'user'},{keepInbox:true});}catch(error){ctx.logger?.warn?.('dsh-computer-use-win: could not stop the turn: %s',error?.message??error);}
+  };
+  const readStoppedAt=()=>{try{return Number(JSON.parse(readFileSync(stateFile,'utf8')).stoppedAt)||0;}catch{return null;}};
+  let seenStoppedAt=stateFile?readStoppedAt()??0:0;
+  if(stateFile){
+    const onState=()=>{const at=readStoppedAt();if(at===null||at<=seenStoppedAt)return;seenStoppedAt=at;stopTurn();};
+    watchFile(stateFile,{interval:stateIntervalMs,persistent:false},onState);
+    ctx.effect(()=>()=>unwatchFile(stateFile,onState));
+  }
   // The turn of each session whose plan has been given.
   const planned=new Map();
   let timer,wakeAt;
@@ -182,6 +205,7 @@ export function installActivity(ctx,file,{idleMs=ACTIVITY_IDLE_MS,lingerMs=PROGR
       if(owner&&owner.id!==session.id)throw Error('COMPUTER_USE_BUSY: Another conversation is using the desktop. Wait for that operation series to finish or stop it before retrying.');
       if(!owner||owner.turn!==turn){owner={id:session.id,session,turn,pending:0,lastActive:Date.now(),desktop:false,progress:startOwner(session,turn)};lingering=undefined;}
       const current=owner;
+      if(exec.agent)stopTarget={agent:exec.agent,turn};
       // Browser-lane calls run in the background, and listing windows or waiting
       // touches nothing: they keep the series and its turn, but only a desktop
       // call turns on the screen indicator.
@@ -189,7 +213,7 @@ export function installActivity(ctx,file,{idleMs=ACTIVITY_IDLE_MS,lingerMs=PROGR
       if(!isQuietCall(tool,args))current.desktop=true;
       const action=addAction(current.progress,actionLabel(tool,args,locale())||tool);
       current.pending++;current.progress.status='acting';current.progress.tool=tool;publish();
-      try{const result=readableAbort(exec,await next());action.state=result?.isError?'error':'done';current.progress.lastAction={tool,status:result?.isError?'error':'returned'};return result;}
+      try{const result=readableAbort(exec,await next());if(result?.isError&&stoppedByUser(result))stopTurn();action.state=result?.isError?'error':'done';current.progress.lastAction={tool,status:result?.isError?'error':'returned'};return result;}
       catch(error){action.state='error';current.progress.lastAction={tool,status:'error'};throw error;}
       finally{current.pending--;current.lastActive=Date.now();if(owner===current&&current.pending===0&&!current.otherPending){current.progress.status='waiting';current.progress.tool='';current.progress.action='';}if(owner===current)publish();}
     }
@@ -200,6 +224,7 @@ export function installActivity(ctx,file,{idleMs=ACTIVITY_IDLE_MS,lingerMs=PROGR
     if(event.type==='turn/end'){
       early.delete(session.id);
       if(planned.get(session.id)===turn)planned.delete(session.id);
+      if(stopTarget?.agent?.session?.id===session.id&&stopTarget.turn===turn)stopTarget=undefined;
       if(owner?.id===session.id&&owner.turn===turn){
         const kind=event.data.reason?.kind,progress=owner.progress;
         progress.status=kind==='aborted'?'stopped':kind==='error'?'failed':'done';

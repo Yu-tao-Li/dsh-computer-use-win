@@ -794,7 +794,7 @@ export async function apply(ctx, config) {
   };
   // The plan is asked for only while the tools take it: not with the task list
   // grouping calls by itself, nor in a virtual machine, whose server may be older.
-  const activity = installActivity(ctx,runtime.activityFile,{getSettings:()=>desired,getLocale,requirePlan:()=>desired.taskListMode!=='auto'&&desired.desktopTarget!=='hyperv'});
+  const activity = installActivity(ctx,runtime.activityFile,{getSettings:()=>desired,getLocale,requirePlan:()=>desired.taskListMode!=='auto'&&desired.desktopTarget!=='hyperv',stateFile:runtime.stateFile});
   const learner = installLearner(ctx,{getSettings:()=>desired,getLocale});
   // A new DSH language reaches the overlay while it is idle too. DSH sends its
   // change notice from inside describe(), so the language is read once that

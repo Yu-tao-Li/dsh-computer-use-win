@@ -216,3 +216,31 @@ try{
  for(const dispose of disposers)dispose?.();
  console.log(JSON.stringify({planRequiredOnFirstCall:true}));
 }
+// Stopping the desktop (Esc, the user's stop key) stops the DeepSeek
+// turn too, as DSH's stop button does: the agent is cancelled with its queue
+// kept. A stopped call's result does it at once; a stop between calls is read
+// from the server's state file. An ended turn is left alone.
+{
+ const handlers={},disposers=[],stateFile=path.join(root,'stop-state.json');
+ await writeFile(stateFile,JSON.stringify({stoppedAt:0}));
+ installActivity({on:(name,fn)=>{handlers[name]=fn;},effect:fn=>disposers.push(fn()),logger:{error:error=>{throw error;}}},path.join(root,'stop-activity.json'),{stateFile,stateIntervalMs:20});
+ const cancels=[];
+ const agentFor=(id,turn)=>({session:{id},phase:{kind:'running',turn},cancel:(...args)=>cancels.push([id,turn,...args])});
+ const call=(agent,result={content:[]})=>handlers['tools/execute']({name:'mcp__wincu__windows_computer_use_click',arguments:{x:1,y:2},agent,signal:new AbortController().signal},async()=>result);
+ const a=agentFor('stop-a',1);
+ await call(a,{isError:true,content:[{type:'text',text:'Error: COMPUTER_USE_STOPPED_BY_USER: Stopped by user'}]});
+ assert.deepEqual(cancels,[['stop-a',1,{kind:'user'},{keepInbox:true}]],'A stopped call cancels its turn and keeps the queue');
+ handlers['session/event']({id:'stop-a'},{type:'turn/end',data:{turn:1,reason:{kind:'aborted'}}});
+ const b=agentFor('stop-b',2);await call(b);
+ await writeFile(stateFile,JSON.stringify({stoppedAt:Date.now()}));
+ for(let i=0;i<50&&cancels.length<2;i++)await new Promise(resolve=>setTimeout(resolve,20));
+ assert.deepEqual(cancels[1],['stop-b',2,{kind:'user'},{keepInbox:true}],'A stop between calls cancels the turn too');
+ handlers['session/event']({id:'stop-b'},{type:'turn/end',data:{turn:2,reason:{kind:'aborted'}}});
+ const c=agentFor('stop-c',3);await call(c);
+ handlers['session/event']({id:'stop-c'},{type:'turn/end',data:{turn:3,reason:{kind:'completed'}}});
+ await writeFile(stateFile,JSON.stringify({stoppedAt:Date.now()+1}));
+ await new Promise(resolve=>setTimeout(resolve,200));
+ assert.equal(cancels.length,2,'A finished turn is not cancelled');
+ for(const dispose of disposers)dispose?.();
+ console.log(JSON.stringify({stopEndsTheTurn:true}));
+}
