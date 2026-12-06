@@ -65,6 +65,11 @@ for(const [host,make] of Object.entries(hosts)){
   const done=turn(make,[['c1','wait','{"milliseconds":2500}',ok],['c2','wait',{milliseconds:2500},ok]]);
   assert.deepEqual(done.calls.map(call=>[call.id,call.status]),[['c1','completed'],['c2','completed']],host+': both results match their calls');
   assert.equal(summary(done),'completed · 2 seriesCount',host+': a turn whose steps all completed reads Completed');
+  const unconfirmed=text({ok:true,verification:'unconfirmed'});
+  const uncertain=turn(make,[['c1','type_text',{text:'x'},unconfirmed],['c2','wait',{},ok]]);
+  assert.equal(summary(uncertain),'stepUnconfirmed · 2 seriesCount',host+': uncertain delivery does not mean a failed turn');
+  const rejected=turn(make,[['c1','type_text',{text:'x'},unconfirmed],['c2','click',{},failed,true]]);
+  assert.equal(summary(rejected),'failedAction · 2 seriesCount',host+': an explicit failure takes precedence');
   const mixed=turn(make,[['c1','wait',{},ok],['c2','click',{x:1,y:2},failed,true],['c3','type_text',{text:'x'},stopped,true]]);
   assert.deepEqual(mixed.calls.map(call=>[call.id,call.status]),[['c1','completed'],['c2','failed'],['c3','stopped']],host+': failed and stopped results');
   assert.equal(summary(mixed),'stoppedAction · 3 seriesCount',host+': a stopped step makes the turn Stopped');

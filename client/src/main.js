@@ -139,7 +139,7 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-number{display:flex;gap:8px;align-items:center;color:var(--wcu-subtle);font-size:12px}
       [data-wincu-settings] .wcu-number input{width:100px}
       [data-wincu-settings] .wcu-key{flex:none;display:inline-flex;align-items:center;justify-content:center;min-width:38px;height:26px;padding:0 8px;font:600 12px/1 'Segoe UI',sans-serif;color:var(--wcu-fg);border:.5px solid var(--wcu-line-strong);border-bottom-width:2px;border-radius:6px;background:var(--wcu-control)}
-      [data-wincu-settings] .wcu-shortcut-value[data-recording=true]{padding:2px;font-size:12px;line-height:1.3;white-space:pre-line;word-break:keep-all;border-color:var(--wcu-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--wcu-accent) 22%,transparent)}
+      [data-wincu-settings] .wcu-shortcut-value[data-recording=true]{padding:2px;font-size:9px;line-height:11px;white-space:pre-line;word-break:keep-all;border-color:var(--wcu-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--wcu-accent) 14%,transparent)}
       [data-wincu-settings] button{font:inherit;font-size:13px;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:34px;padding:0 14px;border:.5px solid var(--wcu-line-strong);border-radius:var(--dsw-radius-md,12px);background:transparent;color:var(--wcu-fg);cursor:pointer;white-space:nowrap;transition:background .15s,opacity .15s}
       [data-wincu-settings] button:hover:enabled{background:var(--wcu-hover)}
       [data-wincu-settings] button.wcu-primary{background:var(--wcu-primary);border-color:transparent;color:var(--wcu-primary-fg)}
@@ -200,7 +200,11 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-item-head>input[role=switch]{margin-top:1px}
       [data-wincu-settings] .wcu-grid>.wcu-item:has(>.wcu-item-main>:nth-child(2)),[data-wincu-settings] .wcu-grid>.wcu-item:nth-child(odd):has(+.wcu-item>.wcu-item-main>:nth-child(2)),[data-wincu-settings] .wcu-grid>.wcu-item:nth-child(odd):has(>.wcu-item-main>:nth-child(2))+.wcu-item{align-items:flex-start}
       [data-wincu-settings] .wcu-item-head:has(>select){align-items:center;flex-wrap:wrap;row-gap:4px}
-      [data-wincu-settings] .wcu-item-head.wcu-stop-head{min-height:26px;align-items:center}
+      [data-wincu-settings] .wcu-item-head:is(.wcu-stop-head,.wcu-task-mode){min-height:40px;align-items:center}
+      [data-wincu-settings] .wcu-stop-head{gap:4px}
+      [data-wincu-settings] .wcu-stop-head>[data-wincu-record]{flex:none;height:24px;padding:0 7px;font-size:12px;white-space:nowrap}
+      [data-wincu-settings] .wcu-stop-actions{align-items:center;gap:0 7px}
+      [data-wincu-settings] .wcu-stop-actions>kbd{padding:1px 5px;border-radius:5px;background:var(--wcu-control);font:11px/15px 'Segoe UI',sans-serif;color:var(--wcu-muted);white-space:nowrap}
       [data-wincu-settings] .wcu-item-head.wcu-task-mode>select.wcu-control{min-width:64px}
       [data-wincu-settings] .wcu-item-head>select.wcu-control{flex:none;min-width:76px;min-height:26px;height:26px;padding:0 6px;font-size:12px}
       [data-wincu-settings] .wcu-item-head>select.wcu-control[id$="-desktopTarget"]{field-sizing:content}
@@ -289,12 +293,11 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-detail[open]>summary[data-wincu-collapse]::after{content:attr(data-wincu-collapse);float:inline-end;margin-inline-start:8px;color:var(--wcu-muted);font-size:12px;white-space:nowrap}
       [data-wincu-settings] .wcu-detail>.wcu-notice{margin-top:2px}
       [data-wincu-settings] .wcu-tool-detail{margin:12px 0 0;border:.5px solid var(--wcu-line-strong);border-radius:var(--dsw-radius-md,12px);padding:0 14px}
-      [data-wincu-settings] .wcu-shortcut-value{flex-wrap:wrap;align-content:center;gap:2px;padding:4px;font-size:12px;line-height:1.4;color:var(--wcu-muted);text-align:center}
-      [data-wincu-settings] .wcu-shortcut-value .wcu-key{min-width:22px;height:20px;padding:0 5px;font-size:10.5px}
-      [data-wincu-settings] .wcu-shortcut-value[data-keys='1']:not([data-recording=true]){flex-direction:column;flex-wrap:nowrap;gap:0;padding:2px}
-      [data-wincu-settings] .wcu-shortcut-value small{font-size:11px;line-height:14px;white-space:nowrap;color:var(--wcu-subtle)}
-      [data-wincu-settings] .wcu-shortcut-value:not([data-keys='1']):not([data-recording=true]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(0,1fr);align-content:normal;padding:2px}
-      [data-wincu-settings] .wcu-shortcut-value:not([data-keys='1']):not([data-recording=true]) .wcu-key{height:auto;min-width:0;min-height:0;max-width:100%;padding:0 1px;font-size:9px;line-height:10px;white-space:nowrap}
+      [data-wincu-settings] .wcu-shortcut-value{gap:1px;padding:2px;color:var(--wcu-muted);text-align:center}
+      [data-wincu-settings] .wcu-shortcut-value .wcu-key{min-width:21px;height:18px;padding:0 4px;font-size:10px;border-radius:4px;color:var(--wcu-muted)}
+      [data-wincu-settings] .wcu-shortcut-value[data-keys='2']:not([data-recording=true]) .wcu-key{min-width:0;max-width:50%;height:15px;padding:0 1px;font-size:8px;white-space:nowrap}
+      [data-wincu-settings] .wcu-shortcut-value:is([data-keys='3'],[data-keys='4']):not([data-recording=true]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr))}
+      [data-wincu-settings] .wcu-shortcut-value:is([data-keys='3'],[data-keys='4']):not([data-recording=true]) .wcu-key{height:auto;min-width:0;min-height:0;max-width:100%;padding:0 1px;font-size:8px;line-height:10px;white-space:nowrap}
       [data-wincu-settings] .wcu-shortcut-value .wcu-plus{display:none}
       [data-wincu-settings] select.wcu-control{width:auto;min-width:132px;min-height:30px;padding:4px 8px;cursor:pointer}
       [data-wincu-settings] .wcu-notice{margin:12px 0 2px;padding:10px 14px 4px;border-radius:var(--dsw-radius-md,12px);background:var(--wcu-sunken);border:.5px solid var(--wcu-line);font-size:12.5px;line-height:1.6;color:var(--wcu-muted)}
@@ -306,7 +309,7 @@ window.__ModuleLoader__.load({
       [data-wincu-settings][data-wide]{max-width:960px}
       [data-wincu-settings][data-narrow] .wcu-item{gap:8px}
       [data-wincu-settings][data-narrow] .wcu-art{width:46px;height:32px}
-      [data-wincu-settings][data-narrow] .wcu-shortcut-value{width:64px;height:40px}
+      [data-wincu-settings][data-narrow] .wcu-item-head:is(.wcu-stop-head,.wcu-task-mode){min-height:32px}
       [data-wincu-settings][data-narrow] .wcu-vision-tools{margin-inline-start:54px}
       [data-wincu-settings] [data-wincu-takeover] input[id$="-text"]{width:min(225px,100%)}
       [data-wincu-settings] .wcu-lane+.wcu-lane{margin-top:10px}
@@ -1583,21 +1586,23 @@ window.__ModuleLoader__.load({
       const select=(key,options,props={})=>h('select',{className:'wcu-control',id:idPrefix+'-'+key,value:view[key],disabled,onChange:e=>commit({[key]:e.target.value}),...props},...options.map(([value,label])=>h('option',{key:value,value},t(label))));
       const allowedTools=(['full','lazy'].includes(view.toolPreset)?allToolNames:activeTools).filter(toolAvailable);
       const desktopChoice=DESKTOP_OPTIONS.find(([value])=>value===view.desktopTarget)??DESKTOP_OPTIONS[0];
-      const keycap=(key,label)=>h('kbd',{className:'wcu-key',key,title:label},label.replace(/^Page(Up|Down)$/,'Pg$1').replace(/^Backspace$/,'Bksp').replace(/^Delete$/,'Del').replace(/^Insert$/,'Ins'));
+      const keyLabel=label=>label.replace(/^PageUp$/,'PgUp').replace(/^PageDown$/,'PgDn').replace(/^Backspace$/,'Bksp').replace(/^Delete$/,'Del').replace(/^Insert$/,'Ins').replace(/^Escape$/,'Esc').replace(/^PrintScreen$/,'PrtSc');
+      const keycap=(key,label)=>h('kbd',{className:'wcu-key',key,title:label},keyLabel(label));
+      const customKeys=view.stopShortcut?view.stopShortcut.split('+'):[];
       const shortcutKeys=recording?[h('span',{key:'listen'},t('listening'))]
-        :view.stopShortcut?view.stopShortcut.split('+').flatMap((key,i)=>i?[h('span',{className:'wcu-plus',key:'+'+i},' + '),keycap(i,key)]:[keycap(i,key)])
-        :[keycap('esc','Esc'),h('small',{key:'default'},t('noShortcut').slice(3))];
+        :customKeys.length?customKeys.flatMap((key,i)=>i?[h('span',{className:'wcu-plus',key:'+'+i},' + '),keycap(i,key)]:[keycap(i,key)])
+        :[keycap('esc','Esc')];
       const noteToggle=h('button',{type:'button',className:'wcu-fold','data-wincu-note-toggle':true,'aria-expanded':!noteCompact,title:t(noteCompact?'fullNoteTitle':'compactNoteTitle'),'aria-label':noteCompact?t('fullNote'):undefined,disabled:!writable,onClick:()=>commit({communityNote:noteCompact?'full':'link'})},noteCompact?h('svg',{viewBox:'0 0 16 16','aria-hidden':true,focusable:false},h('path',{d:'M4 6l4 4 4-4'})):t('compactNote'));
       const capabilityNote=!view.computerUseEnabled&&!view.browserEnabled;
       const vmHeld=Boolean(held.desktopTarget||held.vmBackend)&&!vmReady({...saved,...pending,...held});
       const savedMode=saved.desktopTarget==='hyperv'?t(VM_LABELS[saved.vmBackend]||'modeVm'):t((DESKTOP_OPTIONS.find(([value])=>value===saved.desktopTarget)??DESKTOP_OPTIONS[0])[1]);
       const stopTile=h('div',{className:'wcu-item','data-wincu-shortcut':'true'},
-        h('output',{className:'wcu-art wcu-shortcut-value','data-recording':recording,'data-keys':view.stopShortcut?view.stopShortcut.split('+').length:1,'aria-live':'polite','aria-label':t('extraStop')},...shortcutKeys),
-        h('div',{className:'wcu-item-main'},h('div',{className:'wcu-item-head wcu-stop-head'},title(t('escTitle'),'stopHint')),
-          view.stopShortcut&&!recording&&h('span',{className:'wcu-caption','data-wincu-extra-stop':true},fill(t('extraStopCaption'),{keys:view.stopShortcut.split('+').join(' + ')})),
-          h('div',{className:'wcu-stop-actions'},
-            button(recording?'cancelRecord':view.stopShortcut?'rerecord':'record',{'data-wincu-record':true,title:t(recording?'listeningCancel':'shortcutHint'),disabled:!writable||!view.computerUseEnabled,onClick:()=>{setRecordMessage('');setRecording(!recording);}}),
-            view.stopShortcut&&!recording&&button('clearShortcut',{'data-wincu-clear-stop':true,title:t('clearShortcutTitle'),disabled:stopDisabled,onClick:()=>{setRecordMessage('');commit({stopShortcut:''});}}))));
+        h('output',{className:'wcu-art wcu-shortcut-value','data-recording':recording,'data-keys':customKeys.length||1,'aria-live':'polite','aria-label':recording?t('listening'):customKeys.length?fill(t('extraStopCaption'),{keys:customKeys.join(' + ')}):t('noShortcut')},...shortcutKeys),
+        h('div',{className:'wcu-item-main'},h('div',{className:'wcu-item-head wcu-stop-head'},title(t('escTitle'),'stopHint'),
+          button(recording?'cancelRecord':customKeys.length?'rerecord':'record',{'data-wincu-record':true,title:t(recording?'listeningCancel':'shortcutHint'),disabled:!writable||!view.computerUseEnabled,onClick:()=>{setRecordMessage('');setRecording(!recording);}})),
+          customKeys.length>0&&!recording&&h('div',{className:'wcu-stop-actions'},
+            h('kbd',{'data-wincu-extra-stop':true,title:fill(t('extraStopCaption'),{keys:customKeys.join(' + ')})},customKeys.map(keyLabel).join(' + ')),
+            button('clearShortcut',{'data-wincu-clear-stop':true,title:t('clearShortcutTitle'),disabled:stopDisabled,onClick:()=>{setRecordMessage('');commit({stopShortcut:''});}}))));
       const visionResult=vision.phase==='done'?visionLines(vision.result):null;
       const browserResult=browserCheck.phase==='done'?browserLines(browserCheck.result):null;
       const visionInVm=view.desktopTarget==='hyperv';
@@ -1815,7 +1820,7 @@ window.__ModuleLoader__.load({
                   h('button',{type:'button',className:'wcu-fold','data-wincu-extension-fold':true,onClick:()=>{setExtensionGuide(false);setBrowserFallback(false);}},t('compactNote'))),
                 // Keep DSH's sentence ahead of the manual steps, matching the
                 // VM and vision guides; the store address stays at the end.
-                store&&h('details',{key:id+':prompt',className:'wcu-detail','data-wincu-extension-online-prompt':true},
+                store&&h('details',{key:id+':prompt',className:'wcu-detail',open:true,'data-wincu-extension-online-prompt':true},
                   h('summary',{'data-wincu-collapse':t('compactNote')},t('extensionOnlinePrompt')),
                   h(AskDsh,{t,kind:'extension-store',showTitle:false,prompt:fill(t('askDshExtensionStore'),values)})),
                 steps&&h('ol',{'data-wincu-extension-steps':true},...steps),
@@ -1989,7 +1994,11 @@ window.__ModuleLoader__.load({
       for(const part of toolResult(message).content)if(part.type==='text'&&typeof part.text==='string')try{return JSON.parse(part.text);}catch{}
       return {};
     }
-    const resultStatus=message=>{const result=toolResult(message);return result.isError?(result.content.some(part=>part.type==='text'&&/COMPUTER_USE_STOPPED_BY_USER/.test(part.text))?'stopped':'failed'):'completed';};
+    const resultStatus=message=>{
+      const result=toolResult(message);
+      if(result.isError)return result.content.some(part=>part.type==='text'&&/COMPUTER_USE_STOPPED_(?:BY_USER|IN_DSH)/.test(part.text))?'stopped':'failed';
+      return receipt(message).verification==='unconfirmed'?'unconfirmed':'completed';
+    };
     const mouseIcon=()=>h('svg',{viewBox:'0 0 24 24',width:17,height:17,fill:'none',stroke:'currentColor',strokeWidth:1.7,'aria-hidden':true,style:{verticalAlign:'middle',flexShrink:0}},h('rect',{x:6,y:2,width:12,height:20,rx:6}),h('path',{d:'M12 2v7M6 10h12'}));
     const activityCss=`.wcu-activity{color:var(--dsw-alias-label-secondary,inherit);font-size:13px;line-height:1.6;margin:7px 0}.wcu-activity>summary{cursor:pointer;display:flex;align-items:center;gap:8px;list-style:none}.wcu-activity>summary::-webkit-details-marker{display:none}.wcu-activity .wcu-activity-label{color:var(--dsw-alias-label-primary,inherit)}.wcu-activity .wcu-activity-state{font-size:12px;opacity:.72;margin-left:4px}.wcu-activity[open]{padding-bottom:8px}.wcu-activity ol{margin:10px 0 4px 22px;padding-left:16px}.wcu-activity li{padding:3px 0}.wcu-activity pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;max-height:240px;overflow:auto}.wcu-activity .wcu-activity-note{font-size:12px;opacity:.75}.wcu-activity button{color:inherit;background:transparent;border:1px solid var(--dsw-alias-border-l2,#8885);border-radius:6px;padding:3px 8px;cursor:pointer}`;
     function actionText(call,t){
@@ -2020,6 +2029,7 @@ window.__ModuleLoader__.load({
         /^(?:[a-z]:[\\/]|\/(?![\\/]))[^\0\r\n]*[\\/](?:windows-computer-use-[0-9a-f]{32}|dsh-wcu-(?:browser|isolated)-screenshots[\\/][0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.png$/i.test(png);
       return h(React.Fragment,null,
         ['sent','dispatched'].includes(data.verification)&&h('div',{className:'wcu-activity-note'},t('sentOnly')),
+        call.status==='unconfirmed'&&h('div',{className:'wcu-activity-note',role:'status'},t('stepUnconfirmed')),
         ['failed','stopped'].includes(call.status)&&h('div',{role:'status'},t(call.status==='stopped'?'stoppedAction':'stepError')),
         images.length>0&&renderFactorySlot&&loadImage&&renderFactorySlot('conversation.images.content',{images,loadImage,align:'start'}),
         hasScreenshot&&typeof openFile==='function'&&h('div',null,h('button',{type:'button',onClick:()=>openFile(png),'data-wincu-series-screenshot':true},t('viewScreenshot'))));
@@ -2081,7 +2091,8 @@ window.__ModuleLoader__.load({
       if(!last)return null;
       const label=stepLabel(last,t);let count=1;
       for(let i=calls.length-2;i>=0&&calls[i].status==='completed'&&stepLabel(calls[i],t)===label;i--)count++;
-      return {label:label+(count>1?' ×'+count:''),failed:taskStatus(last)==='failed'};
+      const status=taskStatus(last);
+      return {label:label+(count>1?' ×'+count:''),failed:status==='failed',unconfirmed:status==='unconfirmed'};
     }
     const taskStatus=call=>!call?'todo':call.status==='stopped'?'failed':call.status;
     function taskRows(state,t){
@@ -2110,7 +2121,7 @@ window.__ModuleLoader__.load({
         let label=verbs.length>1?verbs.slice(0,3).map(key=>t(key)).join(t('listSep')):names.length===1?names[0]:t(stepKeys[shortTool(group.calls[0].name)]||'seriesTitle');
         if(names.length===1&&group.calls.length>1)label+=' ×'+group.calls.length;
         return {key:group.key,status:running?'working':taskStatus(group.calls.at(-1)),label,
-          step:running&&step&&(step.failed||!step.label.startsWith(label))?step:null};
+          step:running&&step&&(step.failed||step.unconfirmed||!step.label.startsWith(label))?step:null};
       });
     }
     const tasksCss=`.wcu-tasks{border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.25));border-radius:12px;padding:6px 14px;margin:8px 0;max-width:560px;font-size:14px;line-height:22px;color:var(--dsw-alias-label-secondary,#6b7079)}.wcu-tasks ol{list-style:none;margin:0;padding:0}.wcu-tasks li{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:10px;align-items:center;margin:0;padding:5px 0;animation:wcu-task-in .3s ease-out}.wcu-tasks li>span{overflow-wrap:anywhere}.wcu-tasks li[data-task=completed]>span,.wcu-tasks li[data-task=todo]>span{color:var(--dsw-alias-label-tertiary,#8b9099)}.wcu-tasks li[data-task=failed]>span,.wcu-tasks li[data-task=failed] svg{color:var(--dsw-alias-state-error-primary,#c65050)}.wcu-tasks li[data-task=working]>span{color:var(--dsw-alias-label-primary,#1f2329);font-weight:600}.wcu-tasks svg{display:block;width:16px;height:16px;color:var(--dsw-alias-label-tertiary,#8b9099)}.wcu-tasks li[data-task=working] svg{color:var(--dsw-alias-label-secondary,#6b7079);animation:wcu-spin 1s linear infinite}.wcu-tasks .wcu-task-mark{stroke:var(--dsw-alias-bg-base,#fff)}.wcu-tasks .wcu-task-step{grid-column:2;font-size:12.5px;line-height:18px;color:var(--dsw-alias-label-tertiary,#8b9099);overflow-wrap:anywhere}.wcu-tasks .wcu-task-failed{margin-left:6px;color:var(--dsw-alias-label-warning,#c9822f)}@keyframes wcu-spin{to{transform:rotate(360deg)}}@keyframes wcu-task-in{from{opacity:0;transform:translateY(4px)}}@media (prefers-reduced-motion:reduce){.wcu-tasks li,.wcu-tasks svg{animation:none!important}}`;
@@ -2121,6 +2132,8 @@ window.__ModuleLoader__.load({
         h('path',{d:'M8 4.6v3.8m0 2.5h.01',stroke:'currentColor',strokeWidth:1.6,strokeLinecap:'round'}));
       if(status==='working')return taskSvg(h('circle',{cx:8,cy:8,r:6.4,fill:'none',stroke:'currentColor',strokeWidth:1.6,strokeOpacity:.25}),h('path',{d:'M8 1.6a6.4 6.4 0 1 1-6.1 4.4',fill:'none',stroke:'currentColor',strokeWidth:1.6,strokeLinecap:'round'}));
       if(status==='todo')return taskSvg(h('circle',{cx:8,cy:8,r:6.6,fill:'none',stroke:'currentColor',strokeWidth:1.4}));
+      if(status==='unconfirmed')return h('svg',{viewBox:'0 0 16 16',role:'img','aria-label':t('stepUnconfirmed')},
+        h('circle',{cx:8,cy:8,r:6.5,fill:'none',stroke:'currentColor',strokeWidth:1.5}),h('path',{d:'M6.4 6.1C6.4 4.3 10 4.3 10 6.1 10 7.6 8 7.1 8 9m0 2.4h.01',stroke:'currentColor',strokeWidth:1.4,strokeLinecap:'round',fill:'none'}));
       return taskSvg(h('circle',{cx:8,cy:8,r:8,fill:'currentColor'}),h('path',{className:'wcu-task-mark',d:'M4.7 8.3l2.2 2.2 4.4-4.7',fill:'none',strokeWidth:1.7,strokeLinecap:'round',strokeLinejoin:'round'}));
     }
     // While DSH works: the turn's tasks at the bottom of the turn, like
@@ -2133,7 +2146,7 @@ window.__ModuleLoader__.load({
         h('ol',null,
           hidden>0&&h('li',{key:'earlier','data-task':'completed'},taskIcon('completed'),h('span',null,t('stepsEarlier').replace('{count}',String(hidden)))),
           ...rows.slice(hidden).map(row=>h('li',{key:row.key,'data-task':row.status},taskIcon(row.status,t),h('span',null,row.label),
-            row.step&&h('div',{className:'wcu-task-step'},row.step.label,row.step.failed&&h('span',{className:'wcu-task-failed'},t('stepFailed')))))));
+            row.step&&h('div',{className:'wcu-task-step'},row.step.label,(row.step.failed||row.step.unconfirmed)&&h('span',{className:'wcu-task-failed'},t(row.step.failed?'stepFailed':'stepUnconfirmed')))))));
     }
     function reduceSeries(state,event){
       const data=event.data||{};
@@ -2182,7 +2195,10 @@ window.__ModuleLoader__.load({
     };
     function SeriesRow({node,t,renderFactorySlot,loadImage,openFile}){
       if(!node?.data||node.visibility==='hidden'||!node.data.calls?.length)return null;
-      const state=node.data,status=state.reason==='aborted'||state.calls.some(c=>c.status==='stopped')?'stoppedAction':state.reason==='error'||state.calls.some(c=>c.status!=='completed')?'failedAction':'completed';
+      const state=node.data;
+      const status=state.reason==='aborted'||state.calls.some(c=>c.status==='stopped')?'stoppedAction'
+        :state.reason==='error'||state.calls.some(c=>c.status==='failed'||c.status==='working')?'failedAction'
+        :state.calls.some(c=>c.status==='unconfirmed')?'stepUnconfirmed':'completed';
       return h('details',{className:'wcu-activity','data-wincu-series':true},h('style',null,activityCss),h('summary',null,mouseIcon(),h('span',{className:'wcu-activity-label'},seriesText(state.calls,t)),h('span',{className:'wcu-activity-state'},t(status)+' · '+state.calls.length+' '+t('seriesCount'))),h('ol',null,...state.calls.map(call=>h('li',{key:call.id},actionText(call,t),activityBody(call,renderFactorySlot,loadImage,openFile,t)))));
     }
     function registerActivity(ctx){

@@ -17,6 +17,9 @@ Your connected browser comes first in settings and opens new tabs by default. Wi
 - 设置对话框和插件页都检查了中英文、浅色和深色。英文对话开关、桌面方式与同排选项对齐，停止键图块完整显示默认或自定义按键。安装备用办法和保留登录说明展开时有「折叠」入口。README 使用各自语言的真实对话、设置截图和浮窗回放。
 - Checked the settings dialog and Plugins page in Chinese and English, in both light and dark themes. The Chat switch and desktop selectors stay on their label rows, and the stop-key tile shows all its keys. Expanded fallback and sign-in instructions show **Collapse**. The README uses real chats, settings screenshots, and overlay replays in each language.
 
+- 「让 DSH 协助商店安装」默认展开，打开安装引导后就能复制提示词。停止键图块与同卡片的其他图块对齐，录制按钮在标题旁。 / The store-install prompt opens by default so you can copy it as soon as you open the guide. The stop-key tile aligns with its neighbors, with the recording button next to the label.
+- 少打扰模式下，应用未确认写入时，工具回执和任务清单都会显示「结果待确认」，并请 DSH 核对内容与落盘结果。 / In Less disruption mode, actions without confirmed text changes show an unverified result in the tool receipt and task list. DSH is asked to check the field and verify what was saved.
+
 - [#120](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/120) 第一次调用桌面工具时才连接虚拟机或启动 Windows 沙盒。关闭沙盒后 MCP 连接继续可用，下一次调用才会重开。感谢 [@xiaobaijunya](https://github.com/xiaobaijunya)。
 - VM connections and Windows Sandbox start on the first desktop tool call. Closing a sandbox keeps its MCP connection available until the next tool call starts a fresh sandbox.
 - [#121](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/121) 延迟加载浏览器和视觉模块，PowerShell 桌面工作进程空闲 10 分钟后回收，下次调用自动启动。

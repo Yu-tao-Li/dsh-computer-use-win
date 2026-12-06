@@ -24,7 +24,7 @@ await writeFile(path.join(root,'scripts/windows-uia.ps1'),`param([switch]$Persis
   if($r.action -eq 'type_text'){
     $result.deliveredTo=@{title='Fixture';via='window target'}
     $result.verified=($r.args.text -eq 'observed' -or $r.args.text -eq 'changed')
-    $result.verification=if($result.verified){'observed'}else{'unconfirmed'}
+    if($r.args.text -ne 'unconfirmed without flag'){$result.verification=if($result.verified){'observed'}else{'unconfirmed'}}
     if($r.args.text -eq 'changed'){$result.note='The field holds the typed text, and the application changed it'}
     elseif(-not $result.verified){$result.note='Could not verify the edited field'}
   }
@@ -113,6 +113,8 @@ try{
   const aimed=data(await call('keypress',{keys:['f3'],nativeWindowHandle:42}));assert.equal(aimed.verification,'sent');assert.equal(aimed.deliveredTo.via,'window target');
   const verified=data(await call('type_text',{text:'observed',method:'sendinput',nativeWindowHandle:42}));assert.equal(verified.verification,'observed');assert.match(verified.verificationNote,/contained the expected text/);
   const unverified=data(await call('type_text',{text:'other',method:'sendinput',nativeWindowHandle:42}));assert.equal(unverified.verification,'unconfirmed');assert.match(unverified.verificationNote,/Could not verify/);
+  const noReport=data(await call('type_text',{text:'unconfirmed without flag',method:'background',nativeWindowHandle:42}));
+  assert.equal(noReport.verification,'unconfirmed','A queued write without readback must not look complete');
   const changed=data(await call('type_text',{text:'changed',method:'sendinput',nativeWindowHandle:42}));assert.equal(changed.verification,'observed');assert.match(changed.verificationNote,/application changed it/);
   console.log('PASS schema/default validation before worker launch, queued deadlines, OCR hit/miss provenance, explicit opt-out, compact JSON, timed-out UIA screenshot, worker recovery and key delivery verification');
 }finally{

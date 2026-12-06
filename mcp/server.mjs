@@ -1436,9 +1436,8 @@ let takeoverSetup = Promise.resolve();
 // (WCU_NEEDS_INPUT) and runs again with both.
 // A window on a hidden desktop takes UI Automation and window messages only:
 // Windows delivers real pointer and keyboard input to the desktop on screen.
-const HIDDEN_LIMIT = backgroundDesktop
-  ? 'WCU_BACKGROUND_DESKTOP_LIMIT: This desktop takes UI Automation and window-message actions only. Real pointer and keyboard input and full-screen capture need the user\'s desktop.'
-  : 'WCU_BACKGROUND_DESKTOP_LIMIT: This window is on DSH\'s hidden desktop, which takes UI Automation and window-message actions only (element ids, set_value, invoke, type_text, dispatch:"background", window screenshots). Real pointer and keyboard input and full-screen capture cannot reach it; for those, close the app and launch it again with desktop:"current".';
+const HIDDEN_LIMIT = 'WCU_BACKGROUND_DESKTOP_LIMIT: This window is on a hidden desktop. Only UI Automation, window messages and window screenshots can work here. Real keys, clicks and clipboard paste cannot reach it. If real input is needed, keep any unsaved work open and use a separate copy on desktop:"current" when the user wants to continue there.';
+const HIDDEN_TEXT_UNCONFIRMED = 'The background action was sent, but the text change or save was not confirmed. Inspect the field and verify the saved file before reporting success or repeating input. If the app needs real keys or paste, use a separate copy on desktop:"current" with the user\'s permission.';
 async function runBackend(action, args = {}, timeoutMs = 30000, request) { return runBackendOn(undefined, action, args, timeoutMs, request); }
 // runBackend with the desktop chosen by the caller (else by deskFor).
 async function runBackendOn(desk, action, args = {}, timeoutMs = 30000, request) {
@@ -1455,10 +1454,19 @@ async function runBackendOn(desk, action, args = {}, timeoutMs = 30000, request)
     try {
       const result = await runBackendOnce(action, { ...backgroundArgs, _wcuQuiet: true }, timeoutMs, request, true, desk);
       if (!backgroundDesktop && args.nativeWindowHandle != null) rememberWindow('background', args.nativeWindowHandle);
+      if ((action === 'type_text' && result.verified === false) ||
+          (action === 'set_value' && result.method === 'ValuePattern')) {
+        return { ...result, verified: false, verification: 'unconfirmed', note: HIDDEN_TEXT_UNCONFIRMED };
+      }
       return result;
     } catch (error) {
-      if (!/^WCU_NEEDS_INPUT\b/.test(error.message)) throw error;
-      throw new Error(HIDDEN_LIMIT);
+      if (/^WCU_NEEDS_INPUT\b/.test(error.message)) throw new Error(HIDDEN_LIMIT);
+      if (/^background_unavailable:/.test(error.message) && ['type_text', 'keypress'].includes(action)) {
+        const explanation = error.message.split('. Focus a field first', 1)[0]
+          .split(/\. Retry with|\. Use dispatch/, 1)[0];
+        throw new Error(explanation + '. ' + HIDDEN_LIMIT);
+      }
+      throw error;
     }
   }
   if (hasWindowTarget(args) && !HIDDEN_FREE.has(action)) rememberWindow('current', args.nativeWindowHandle);
@@ -2283,11 +2291,12 @@ async function backendText(action, args, timeoutMs, request, desk) {
     // Keys and text without a window target, before DSH has worked in any
     // window this turn, reach whatever window is in front (issue #82).
     const guessed = result.deliveredTo?.via === "front window";
-    result.verification = guessed || result.moved === false || result.posted === false || result.activated === false ? "unconfirmed" : result.verification ?? "sent";
+    result.verification = guessed || result.moved === false || result.posted === false || result.activated === false ? "unconfirmed" :
+      result.verification ?? (action === 'type_text' && result.verified === false ? 'unconfirmed' : 'sent');
     result.verificationNote = guessed ? "No window target was given and DSH had not worked in a window this turn, so this went to the window in front (deliveredTo). If another window was meant, pass its nativeWindowHandle and check that window."
       : result.verification === "observed" ? result.note ?? "The focused edit contained the expected text after input."
       : result.verification === "sent" ? "The action was dispatched. Use wait_for or a fresh observation to verify the expected effect."
-      : result.note ?? "Windows did not confirm dispatch. Inspect the warning and observe the target before retrying.";
+      : result.note ?? "Windows did not confirm the effect. Inspect the target before retrying or reporting success.";
   }
   return imageResult(result, false);
 }

@@ -133,6 +133,17 @@ const rows=node=>{
   assert.deepEqual(rows(s.node()).at(-1),['working','step_window','step_window','stepFailed'],'A failed call is visible even if the current group has the same label');
 }
 {
+  const s=session();
+  s.feed('turn/start',{});
+  const plan=Array.from({length:8},(_,i)=>'Task '+(i+1));
+  for(let i=1;i<=3;i++)s.call('p'+i,'snapshot',{plan,task:i});
+  s.call('p4','snapshot',{task:4},null);
+  assert.match(renderToStaticMarkup(React.createElement(TaskCard,{node:s.node(),t:key=>key==='stepsEarlier'?'{count} earlier done':key})),/3 earlier done/);
+  s.call('bad','type_text',{task:2},[{type:'text',text:JSON.stringify({ok:true,verification:'unconfirmed'})}]);
+  s.call('next','snapshot',{task:4},null);
+  assert.deepEqual(rows(s.node()).map(row=>row[0]).slice(0,4),['completed','unconfirmed','completed','working'],'Unconfirmed early input stays visible and has no completed mark');
+}
+{
   // A first call refused for want of a plan hides the materialized card instead
   // of withdrawing it to null; the repeat with the plan shows it again.
   const s=session();

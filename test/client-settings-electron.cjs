@@ -6,7 +6,10 @@ app.setPath('userData',path.join(process.env.WCU_SETTINGS_TEST_ROOT,'user-data')
 app.whenReady().then(async()=>{
   const win=new BrowserWindow({show:false,width:940,height:1280,webPreferences:{nodeIntegration:true,contextIsolation:false,sandbox:false,offscreen:true,backgroundThrottling:false}});
   let paintedImage,paintCount=0;win.webContents.on('paint',(_e,_d,image)=>{paintedImage=image;paintCount++});
-  const evaluate=code=>win.webContents.executeJavaScript(code);
+  const evaluate=async code=>{
+    try{return await win.webContents.executeJavaScript(code);}
+    catch(error){throw new Error('Settings renderer evaluation failed: '+code.slice(0,180),{cause:error});}
+  };
   // The saved pictures are for people, not assertions: an offscreen capture can
   // fail with UnknownVizError now and then, which must not fail the suite.
   const savePicture=async name=>{await new Promise(r=>setTimeout(r,200));const before=paintCount;win.webContents.invalidate();const deadline=Date.now()+3000;while(paintCount<=before&&Date.now()<deadline)await new Promise(r=>setTimeout(r,20));for(let attempt=1;;attempt++){try{fs.writeFileSync(path.join(process.env.WCU_SETTINGS_TEST_ROOT,name),(await win.webContents.capturePage()).toPNG());return;}catch(error){if(attempt===3){console.error('capturePage failed for '+name+': '+error.message);return;}await new Promise(r=>setTimeout(r,200));}}};
@@ -130,7 +133,7 @@ app.whenReady().then(async()=>{
   await until("document.querySelectorAll('[data-wincu-notes] li').length===2");
   assert.equal(await evaluate("document.querySelector('[data-wincu-note=\"2b3c4d5e\"]').hasAttribute('data-off')&&document.querySelector('[data-wincu-note=\"2b3c4d5e\"] small').textContent"),'自动整理 · 用过 3 次，0 次顺利 · 已停用','A note that kept failing shows as off');
   await evaluate("document.querySelector('[data-wincu-note-on=\"2b3c4d5e\"]').click()");
-  await until("!document.querySelector('[data-wincu-note=\"2b3c4d5e\"]').hasAttribute('data-off')");
+  await until("(n=>n && !n.hasAttribute('data-off') && !document.querySelector('[data-wincu-note-delete=\"1a2b3c4d\"]').disabled)(document.querySelector('[data-wincu-note=\"2b3c4d5e\"]'))");
   await evaluate("document.querySelector('[data-wincu-note-delete=\"1a2b3c4d\"]').click()");
   await until("document.querySelectorAll('[data-wincu-notes] li').length===1");
   await evaluate("document.querySelector('[data-wincu-learned-review]').click()");
@@ -428,8 +431,10 @@ app.whenReady().then(async()=>{
   await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionMissing'");
   await evaluate("document.querySelector('[data-wincu-extension-install]').click()");
   await until("document.querySelector('[data-wincu-extension-guide=edge]')?.dataset.wincuExtensionWay==='store'");
-  const storeGuide=await evaluate("(g=>({codes:[...g.querySelectorAll('[data-wincu-extension-steps] code')].map(c=>c.textContent),text:g.innerText}))(document.querySelector('[data-wincu-extension-guide]'))");
+  const storeGuide=await evaluate("(g=>({codes:[...g.querySelectorAll('[data-wincu-extension-steps] code')].map(c=>c.textContent),text:g.innerText,open:g.querySelector('[data-wincu-extension-online-prompt]').open,copyVisible:!!g.querySelector('[data-wincu-ask-dsh=extension-store] button').getClientRects().length}))(document.querySelector('[data-wincu-extension-guide]'))");
   assert.deepEqual(storeGuide.codes,[],'The default steps do not make the user paste a URL');
+  assert.equal(storeGuide.open,true,'The store prompt opens by default');
+  assert.equal(storeGuide.copyVisible,true,'The copy button is visible on first opening');
   assert.deepEqual(await evaluate("(() => { const d=document.querySelector('[data-wincu-store-address]');return [d.open,d.querySelector('a').href] })()"),[false,'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp']);
   await evaluate("window.fetchCalls=[];document.querySelector('[data-wincu-open-extension-store]').click()");
   await until("window.fetchCalls.some(c=>c.url.endsWith('?openStore=edge')&&c.method==='POST'&&c.headers['x-wcu-request']==='1')");
@@ -442,11 +447,16 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("document.querySelector('[data-wincu-extension-local] ol').offsetParent"),null,'Local instructions are hidden until explicitly chosen');
   await evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.copiedText=text}}});void 0");
   assert.ok(await evaluate("(prompt=>!!prompt&&(prompt.compareDocumentPosition(document.querySelector('[data-wincu-extension-steps]'))&4)!==0)(document.querySelector('[data-wincu-extension-online-prompt]'))"),'Store DSH prompt appears ahead of manual store steps');
-  await evaluate("document.querySelector('[data-wincu-extension-online-prompt] summary').click()");
   const onlinePrompt=await evaluate("document.querySelector('[data-wincu-ask-dsh=extension-store] code').textContent");
   assert.ok(onlinePrompt.includes('Chrome')&&onlinePrompt.includes('chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp')&&onlinePrompt.includes(zh.extensionAllowOtherStores)&&onlinePrompt.includes('允许操作此标签页')&&!onlinePrompt.includes(folder));
   await evaluate("document.querySelector('[data-wincu-ask-dsh=extension-store] button').click()");
   assert.equal(await evaluate('window.copiedText'),onlinePrompt,'The store button copies the store prompt');
+  await evaluate("document.querySelector('[data-wincu-extension-online-prompt] summary').click()");
+  await until("!document.querySelector('[data-wincu-extension-online-prompt]').open");
+  assert.equal(await evaluate("document.querySelector('[data-wincu-ask-dsh=extension-store] button').getClientRects().length"),0,'Collapsing hides the copy button');
+  await evaluate("document.querySelector('[data-wincu-extension-online-prompt] summary').click()");
+  await until("document.querySelector('[data-wincu-extension-online-prompt]').open");
+  assert.ok(await evaluate("document.querySelector('[data-wincu-ask-dsh=extension-store] button').getClientRects().length"),'Reopening reveals the copy button');
   await evaluate("document.querySelector('[data-wincu-browser-fallback] > summary').click()");
   assert.ok(await evaluate("(ask=>!!ask&&(ask.compareDocumentPosition(document.querySelector('[data-wincu-extension-local] ol'))&4)!==0)(document.querySelector('[data-wincu-extension-local] [data-wincu-ask-dsh=extension-local]'))"),'Local DSH prompt appears ahead of manual local steps');
   const localPrompt=await evaluate("document.querySelector('[data-wincu-ask-dsh=extension-local] code').textContent");
@@ -479,7 +489,7 @@ app.whenReady().then(async()=>{
   const externalLinks=await evaluate("[...document.querySelectorAll('[data-wincu-community] a')].map(a=>({icons:a.querySelectorAll('svg').length,label:a.getAttribute('aria-label'),border:getComputedStyle(a).borderTopStyle,background:getComputedStyle(a).backgroundColor,cursor:getComputedStyle(a).cursor}))");
   assert.ok(externalLinks.every(a=>a.icons===1&&a.label.includes('新窗口')&&a.border==='solid'&&a.background==='rgba(0, 0, 0, 0)'&&a.cursor==='pointer'),'Star and Issue are outlined on a transparent background, with one icon and an accessible destination');
   assert.ok(community.text.includes('您的 Star 就是我更新的动力')&&community.text.includes('您来许愿，我来实现'));
-  assert.ok(community.text.includes('再加一个停止键')&&!community.text.includes('急停')&&!community.text.includes('用鼠标停止操作'));
+  assert.ok(community.text.includes(zh.record)&&!community.text.includes('急停')&&!community.text.includes('用鼠标停止操作'));
   // Restore defaults: a small button at the bottom right that asks once, then
   // clears the changed fields (unset) and leaves the preview token alone. The
   // modern host lists changed fields in its user layer; the legacy one compares.
@@ -652,7 +662,7 @@ app.whenReady().then(async()=>{
   await until("document.querySelector('[data-wincu-status]')?.textContent==='已请求预览'");
   assert.equal(await evaluate("Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='恢复桌面控制')"),false,'A new task resumes automatically; no settings resume button is needed');
   // An extra stop key applies as soon as it is recorded; Esc always works.
-  await evaluate("window.key=init=>{if(!window.nativeRecording&&['Escape','F8'].includes(init.code)){if(init.code==='Escape')window.hostEsc++;return false}return window.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,...init}))};window.clickButton('再加一个停止键')");
+  await evaluate("window.key=init=>{if(!window.nativeRecording&&['Escape','F8'].includes(init.code)){if(init.code==='Escape')window.hostEsc++;return false}return window.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,...init}))};document.querySelector('[data-wincu-record]').click()");
   await until("document.querySelector('[data-recording=true]')!==null");
   assert.ok(await evaluate("(()=>{const o=document.querySelector('.wcu-shortcut-value[data-recording=true]'),r=o.getBoundingClientRect(),s=o.querySelector('span'),b=s.getBoundingClientRect(),line=parseFloat(getComputedStyle(s).lineHeight);return o.textContent.split('\\n').join('|')==='按下|快捷键'&&!o.querySelector('small')&&Math.round(b.height/line)===2&&b.left>=r.left&&b.right<=r.right&&b.top>=r.top&&b.bottom<=r.bottom})()"),'While recording, the picture shows the host wording 按下快捷键 as 按下 / 快捷键 on two lines, inside the picture');
   assert.equal(await evaluate("document.querySelector('[data-wincu-record]').title"),'按 Esc 取消','The Esc hint sits in the cancel button tooltip');
@@ -663,20 +673,20 @@ app.whenReady().then(async()=>{
   await evaluate("window.key({key:'F8',code:'F8'})");
   await until("window.snapshot.value.stopShortcut==='F8'&&document.querySelector('.wcu-shortcut-value').textContent==='F8'");
   assert.equal(await evaluate('window.nativeRecording'),false,'Release native shortcuts after capture');
-  assert.equal(await evaluate("document.querySelector('[data-wincu-extra-stop]').textContent"),'另加的停止键：F8');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-extra-stop]').textContent"),'F8');
   assert.equal(await evaluate("window.key({key:'k',code:'KeyK'})"),true,'Recorder must release the keyboard after capture');
-  await evaluate("window.clickButton('重新录制')");
+  await evaluate("document.querySelector('[data-wincu-record]').click()");
   await until("!!document.querySelector('[data-recording=true]')");
   await evaluate("window.key({key:'k',code:'KeyK',ctrlKey:true,altKey:true})");
-  await until("window.snapshot.value.stopShortcut==='Ctrl+Alt+K'&&document.querySelector('.wcu-shortcut-value').textContent==='Ctrl + Alt + K'");
-  await evaluate("window.clickButton('重新录制')");
+  await until("window.snapshot.value.stopShortcut==='Ctrl+Alt+K'&&[...document.querySelectorAll('.wcu-shortcut-value kbd')].map(k=>k.textContent).join('+')==='Ctrl+Alt+K'");
+  await evaluate("document.querySelector('[data-wincu-record]').click()");
   await until("!!document.querySelector('[data-recording=true]')");
   await evaluate("window.key({key:'Escape',code:'Escape'})");
   await until("!document.querySelector('[data-recording=true]')");
   assert.equal(await evaluate('window.hostEsc'),0,'Escape cancels the recorder without reaching the native modal shortcut');
   assert.equal(await evaluate('window.nativeRecording'),false);
-  assert.equal(await evaluate("document.querySelector('.wcu-shortcut-value').textContent"),'Ctrl + Alt + K');
-  await evaluate("window.clickButton('重新录制')");
+  assert.equal(await evaluate("document.querySelector('[data-wincu-extra-stop]').textContent"),'Ctrl + Alt + K');
+  await evaluate("document.querySelector('[data-wincu-record]').click()");
   await until("!!document.querySelector('[data-recording=true]')");
   await evaluate("window.dispatchEvent(new Event('blur'))");
   await until("!document.querySelector('[data-recording=true]')");
@@ -684,7 +694,14 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("window.key({key:'z',code:'KeyZ'})"),true,'Blur must remove recording listeners');
   assert.equal(await evaluate('window.snapshot.value.stopShortcut'),'Ctrl+Alt+K','A cancelled recording changes nothing');
   await evaluate("window.clickButton('去掉')");
-  await until("window.snapshot.value.stopShortcut===''&&document.querySelector('.wcu-shortcut-value').textContent==='Esc（默认）'");
+  await until("window.snapshot.value.stopShortcut===''&&document.querySelector('.wcu-shortcut-value').textContent==='Esc'");
+  await evaluate("document.getElementById('app').style.width='559px'");
+  await until("document.querySelector('[data-wincu-settings]').hasAttribute('data-narrow')");
+  assert.deepEqual(await evaluate(`(()=>{
+    const arts=[...document.querySelectorAll('[data-wincu-takeover] .wcu-grid>.wcu-item>.wcu-art')].map(el=>el.getBoundingClientRect());
+    return [arts.every(a=>a.width===46&&a.height===32),arts[4].left===arts[0].left&&arts[4].left===arts[2].left,arts[4].top===arts[5].top];
+  })()`),[true,true,true],'The stop tile shares the narrow grid dimensions and both alignments');
+  await evaluate("document.getElementById('app').style.width=''");
   assert.equal(await evaluate("[...document.querySelectorAll('button')].some(b=>b.textContent==='去掉')"),false,'Remove shows only while an extra key exists');
   assert.equal(await evaluate('window.snapshot.value.enabledTools.length'),26,'Removing the stop key must preserve selected tools');
   // The support note collapses to one project link; the choice applies at once.
@@ -811,23 +828,23 @@ app.whenReady().then(async()=>{
   // Typed lock shortcuts normalize on Enter, and the stop key cannot reuse them.
   await evaluate("window.setOverlayInput('progressLockShortcut','ctrl + shift + l');window.enterInput('progressLockShortcut')");
   await until("window.snapshot.value.progressLockShortcut==='Ctrl+Shift+L'&&document.getElementById('wincu-page-progressLockShortcut').value==='Ctrl+Shift+L'");
-  await evaluate("window.clickButton('再加一个停止键')");
+  await evaluate("document.querySelector('[data-wincu-record]').click()");
   await until("!!document.querySelector('[data-recording=true]')");
   await evaluate("window.key({key:'L',code:'KeyL',ctrlKey:true,shiftKey:true})");
   await until("!document.querySelector('[data-recording=true]')&&(document.querySelector('[data-wincu-status]')?.textContent||'').includes('锁定快捷键不能与停止快捷键相同')");
   assert.equal(await evaluate("window.snapshot.value.stopShortcut"),'','Conflicting shortcut must not be sent to host');
   await evaluate("window.setOverlayInput('progressLockShortcut','Ctrl+Alt+P');window.enterInput('progressLockShortcut')");
   await until("window.snapshot.value.progressLockShortcut==='Ctrl+Alt+P'");
-  await evaluate("window.failNativeRecording=true;window.clickButton('再加一个停止键')");
+  await evaluate("window.failNativeRecording=true;document.querySelector('[data-wincu-record]').click()");
   await until("document.body.textContent.includes('无法暂停桌面快捷键')&&!document.querySelector('[data-recording=true]')");
   assert.equal(await evaluate('window.nativeRecording'),false,'A failed native lease must cancel recording');
-  await evaluate("window.failNativeRecording=false;window.desktopBridge=window.dshDesktop;delete window.dshDesktop;window.clickButton('再加一个停止键')");
+  await evaluate("window.failNativeRecording=false;window.desktopBridge=window.dshDesktop;delete window.dshDesktop;document.querySelector('[data-wincu-record]').click()");
   await until("!!document.querySelector('[data-recording=true]')");
   await evaluate("window.key({key:'x',code:'KeyX'})");
   await until("window.snapshot.value.stopShortcut==='X'");
   await evaluate("window.clickButton('去掉');window.dshDesktop=window.desktopBridge;void 0");
   await until("window.snapshot.value.stopShortcut===''");
-  await evaluate("window.clickButton('再加一个停止键')");
+  await evaluate("document.querySelector('[data-wincu-record]').click()");
   await until("window.nativeRecording===true");
   await evaluate("window.root.render(React.createElement('span',null,'unmounted recorder'))");
   await until("window.nativeRecording===false");
@@ -1507,7 +1524,7 @@ app.whenReady().then(async()=>{
   await evaluate(`window.snapshot={...window.snapshot,value:${JSON.stringify(prevSnapshot)}};for(const fn of window.listeners)fn();window.selectDesktop('quiet')`);
   await until("document.getElementById('wincu-page-computerUseEnabled').checked&&document.getElementById('wincu-page-desktopTarget').value==='quiet'&&!document.querySelector('[data-wincu-vm-held]')");
   await evaluate("window.renderPage('en')");
-  await until("document.body.textContent.includes('Press Esc to stop')");
+  await until("document.querySelector('[data-wincu-shortcut] .wcu-item-title')?.textContent.startsWith('Esc to stop')");
   await evaluate("window.snapshot={...window.snapshot,writable:false};for(const fn of window.listeners)fn()");
   await until("document.getElementById('wincu-page-tool-click').disabled");
   // M3 Composer slot (conversation.input.left): one-click toggle, popover menu, command bridge, HTTP fallback, locked/global-off states.
