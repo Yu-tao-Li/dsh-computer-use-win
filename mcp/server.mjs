@@ -19,8 +19,9 @@ import { DESKTOP_ONLY_TOOLS,pruneToolSchemaForComponents,isBrowserCall,isQuietCa
 import { assertOperation, collectApprovalRequirements, consumeGrant } from './policy.mjs';
 import { budgetOcr, budgetTree, bytesOf, observationFileResult, spill, summarizeTree, TreeDeltas } from './observation-budget.mjs';
 const usedApprovalGrants = new Map();
+const catalogOnly = new URL(import.meta.url).searchParams.has('relay-catalog');
 const SESSION_INPUT_MARKER = '0x' + (((randomBytes(4).readUInt32BE(0) & 0x7fffffff) || 0x44534857) >>> 0).toString(16);
-process.env.WCU_INPUT_MARKER ||= SESSION_INPUT_MARKER;
+if (!catalogOnly) process.env.WCU_INPUT_MARKER ||= SESSION_INPUT_MARKER;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const pluginRoot = path.resolve(__dirname, "..");
@@ -817,7 +818,7 @@ function advertisedTools() {
   if (enabledTools.has(discoveryName)) list.push(discoveryTool);
   return list;
 }
-function manageTools(args, sessionScope) {
+function manageTools(args, sessionScope, notify = send) {
   const callComputerUse = sessionScope ? sessionScope.computerUse : computerUseEnabled;
   const callBrowser = sessionScope ? sessionScope.browser : browserEnabled;
   const sameScope = callComputerUse === computerUseEnabled && callBrowser === browserEnabled;
@@ -874,7 +875,7 @@ function manageTools(args, sessionScope) {
       enabledTools.clear(); for (const name of initialNames) enabledTools.add(name);
     } else for (const name of names) args.operation === 'enable' ? enabledTools.add(name) : enabledTools.delete(name);
     result = { mode: selectionMode, enabled: advertisedTools().map(tool => tool.name) };
-    if (before !== [...enabledTools].sort().join(',')) send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+    if (before !== [...enabledTools].sort().join(',')) notify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
   }
   return { content: [{ type: 'text', text: safeJson(result) }] };
 }
@@ -1002,7 +1003,7 @@ function requestReleaseSweep(proc) {
   })().catch(error => process.stderr.write(`[wcu] release sweep failed: ${error.message}\n`))
     .finally(() => { releaseSweep = undefined; });
 }
-const takeover = new TakeoverControl({ powershell, computerUseDisabled: !computerUseEnabled, config: startupSettings, onStop(error) {
+const takeover = catalogOnly ? null : new TakeoverControl({ powershell, computerUseDisabled: !computerUseEnabled, config: startupSettings, onStop(error) {
   const stoppedByUser = error.message === STOPPED;
   for (const request of pendingToolCalls.values()) {
     if (!stoppedByUser && !request.requiresInput) continue;
@@ -1020,13 +1021,13 @@ const browserEnv = {
   } : process.env),
   ...(browserEnabled ? {} : { WCU_BROWSER_LANE: 'off' }),
 };
-const browserLane = new BrowserLane({ env: browserEnv });
+const browserLane = catalogOnly ? null : new BrowserLane({ env: browserEnv });
 // A tab DSH works in keeps its badge until the host ends the operation series.
 const userStopped = () => takeover.paused && takeover.pauseMessage === STOPPED;
-browserLane.seriesActive = () => takeover.seriesHeld && !userStopped();
+if (browserLane) browserLane.seriesActive = () => takeover.seriesHeld && !userStopped();
 // Cancel on the browser's debugging bar, or Stop in the extension's popup,
 // stops this turn like the stop key; the next user turn resumes.
-browserLane.onUserStop = () => takeover.fail(new Error(STOPPED));
+if (browserLane) browserLane.onUserStop = () => takeover.fail(new Error(STOPPED));
 
 // Browser-lane calls work inside the page in the background; the user keeps
 // the pointer, the keyboard and the foreground. They take a quiet lease: it
@@ -1598,7 +1599,7 @@ async function callTool(name, args, request) {
   const sessionScope = { computerUse: callComputerUse, browser: callBrowser };
   if (name === discoveryName) {
     if (!allowedTools.has(name)) throw new Error('TOOL_DISABLED_IN_SETTINGS: This tool is disabled by the user in Settings > Computer Use (设置 > 电脑操控 in the Chinese interface).');
-    return manageTools(args, sessionScope);
+    return manageTools(args, sessionScope, request?.notify);
   }
   const definition = toolByName.get(name);
   if (!definition) {
@@ -2250,7 +2251,7 @@ async function backendText(action, args, timeoutMs, request, desk) {
   return imageResult(result, false);
 }
 
-async function handleRequest(message) {
+export async function handleRequest(message, notify = send) {
   if(!validateRpcEnvelope(message))return rpcError(null,-32600,'Invalid JSON-RPC request');
   const { id, method, params } = message;
   // Notifications are never tool calls and must never get a response.
@@ -2289,8 +2290,9 @@ async function handleRequest(message) {
     return { jsonrpc: "2.0", id, result: { tools: advertisedTools() } };
   }
   if (method === "tools/call") {
+    if (catalogOnly && params?.name !== discoveryName) return rpcError(id, -32601, 'Desktop calls must be handled by the isolated worker.');
     if (pendingToolCalls.has(id)) return rpcError(id, -32600, 'Duplicate in-flight request id');
-    const request = { proc: null };
+    const request = { proc: null, notify };
     pendingToolCalls.set(id, request);
     try {
       const result = await callTool(params?.name, params?.arguments === undefined ? {} : params.arguments, request);

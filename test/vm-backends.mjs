@@ -1,8 +1,10 @@
 // Pluggable VM backend registry, WinRM address parsing, and setup route (#101).
 // Read-only probe only; never touches or starts any virtual machine.
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
-import { createHypervSetupHandler } from '../mcp/hyperv-relay.mjs';
+import { EventEmitter, once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { PassThrough } from 'node:stream';
+import { createHypervSetupHandler, relay } from '../mcp/hyperv-relay.mjs';
 import { hypervBackend, wsbBackend, winrmBackend, parseRemoteHost, vmBackend, VM_BACKENDS } from '../mcp/vm-backends.mjs';
 
 assert.equal(vmBackend('hyperv'), hypervBackend);
@@ -217,4 +219,61 @@ onSetup = () => { currentSettings.virtualboxVm = '6a50eb46-ffc4-4fa6-a6f4-f13b29
 await handler({ method: 'POST', headers: trustedHeaders }, makeResponse());
 assert.equal(reconnects.length, reconnectCount);
 
-console.log(JSON.stringify({ passed: true, interface: true, parseRemoteHost: true, routeProbe: true, routeSetup: true, platformProbe: process.platform === 'win32' }));
+// The DSH discover probe, ordinary connection and lazy management must all
+// work before any guest starts. A lost guest does not close the MCP session.
+const input = new PassThrough(), output = new PassThrough();
+let launches = 0, exitGuest;
+const workerCalls = [];
+const relayFinished = relay({ input, output, start() {
+  launches++;
+  const worker = new EventEmitter();
+  worker.stdin = new PassThrough();
+  worker.stdout = new PassThrough();
+  worker.stderr = new PassThrough();
+  exitGuest = () => {
+    worker.stdout.end();
+    worker.stderr.end();
+    worker.emit('close', 0);
+  };
+  worker.stdin.once('end', exitGuest);
+  createInterface({ input: worker.stdin }).on('line', line => {
+    const message = JSON.parse(line);
+    workerCalls.push(message.method);
+    if (message.method === 'tools/call' && message.params.arguments.disconnect) return exitGuest();
+    if (Object.hasOwn(message, 'id')) worker.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { guest: launches } }) + '\n');
+  });
+  return worker;
+} });
+const replies = createInterface({ input: output });
+let requestId = 0;
+async function request(method, params) {
+  const id = ++requestId;
+  const response = once(replies, 'line', { signal: AbortSignal.timeout(10000) });
+  input.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  const [line] = await response;
+  const message = JSON.parse(line);
+  assert.equal(message.id, id);
+  return message;
+}
+try {
+  assert.equal((await request('server/discover')).error.code, -32601);
+  assert.equal((await request('initialize')).result.serverInfo.name, 'windows-computer-use');
+  assert.ok((await request('tools/list')).result.tools.some(tool => tool.name === 'windows_computer_use_tools'));
+  assert.ok(!(await request('tools/call', { name: 'windows_computer_use_tools', arguments: { operation: 'list' } })).result.isError);
+  assert.equal(launches, 0);
+  const health = { name: 'windows_computer_use_health', arguments: {} };
+  assert.equal((await request('tools/call', health)).result.guest, 1);
+  assert.deepEqual(workerCalls.slice(0, 3), ['initialize', 'notifications/initialized', 'tools/call']);
+  assert.equal((await request('tools/call', { ...health, arguments: { disconnect: true } })).error.code, -32000);
+  assert.deepEqual((await request('ping')).result, {});
+  assert.ok((await request('tools/list')).result.tools.length > 0);
+  assert.equal(launches, 1);
+  assert.equal((await request('tools/call', health)).result.guest, 2);
+} finally {
+  input.end();
+  await relayFinished;
+  replies.close();
+  output.end();
+}
+
+console.log(JSON.stringify({ passed: true, interface: true, parseRemoteHost: true, routeProbe: true, routeSetup: true, platformProbe: process.platform === 'win32', relayLazyStart: true, relaySurvivedGuestExit: true }));

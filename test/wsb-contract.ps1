@@ -8,7 +8,7 @@ $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($WsbScriptPath, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
 
-foreach ($fnName in @('New-WsbConfigXml', 'Get-WsbProbeState', 'Get-GuestLeaseState', 'Get-WsbHandoffCli')) {
+foreach ($fnName in @('New-WsbConfigXml', 'Get-WsbProbeState', 'Get-GuestLeaseState', 'Get-WsbHandoffCli', 'Find-StaleWsbProcess')) {
   $fnAst = $ast.Find({ param($node)
     $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $fnName
   }, $true)
@@ -99,6 +99,22 @@ try {
   if ((Get-GuestLeaseState $leaseFile) -ne 'active') { throw 'Fresh lease must be active' }
   [IO.File]::SetLastWriteTimeUtc($leaseFile, [DateTime]::UtcNow.AddSeconds(-60))
   if ((Get-GuestLeaseState $leaseFile) -ne 'expired') { throw 'Stale lease must be expired' }
+
+  $fixtures = @(foreach ($state in @('expired', 'active', 'foreign')) {
+    $stageName = if ($state -eq 'foreign') { 'user-sandbox' } else { 'wcu-wsb-' + [Guid]::NewGuid().ToString('N') }
+    $stage = Join-Path $tempRoot $stageName
+    $relay = Join-Path $stage 'relay'
+    [void][IO.Directory]::CreateDirectory($relay)
+    $config = Join-Path $stage 'wincu.wsb'
+    [IO.File]::WriteAllText($config, '')
+    [IO.File]::WriteAllText((Join-Path $relay 'worker.json'), '{}')
+    $lease = Join-Path $relay 'lease'
+    [IO.File]::WriteAllText($lease, '')
+    if ($state -ne 'active') { [IO.File]::SetLastWriteTimeUtc($lease, [DateTime]::UtcNow.AddSeconds(-60)) }
+    [pscustomobject]@{ Name = 'WindowsSandbox.exe'; CommandLine = ('WindowsSandbox.exe "' + $config + '"'); State = $state }
+  })
+  $stale = @(Find-StaleWsbProcess $fixtures $tempRoot)
+  if ($stale.Count -ne 1 -or $stale[0].State -ne 'expired') { throw 'Orphan detection must preserve active or user-created sandboxes' }
 
   # Compile mock WindowsSandbox.exe
   $mockBinDir = Join-Path $tempRoot 'mock-bin'

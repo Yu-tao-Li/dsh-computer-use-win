@@ -196,6 +196,23 @@ function Get-GuestLeaseState([string]$Path) {
   return 'active'
 }
 
+function Find-StaleWsbProcess($Processes, [string]$TempRoot) {
+  # The legacy executable retains the .wsb path in its command line. Restrict
+  # cleanup to this plugin's staging folders under this Windows profile's temp.
+  $prefix = [regex]::Escape([IO.Path]::GetFullPath($TempRoot).TrimEnd('\'))
+  $pattern = '(?i)(?:^|\s|")(?<file>' + $prefix + '\\wcu-wsb-[0-9a-f]{32}\\wincu\.wsb)(?:"|\s|$)'
+  foreach ($candidate in $Processes) {
+    if ($candidate.Name -ne 'WindowsSandbox.exe' -or $candidate.CommandLine -notmatch $pattern) { continue }
+    $configPath = $Matches.file
+    $stage = Split-Path -Parent $configPath
+    $stageItem = Get-Item -LiteralPath $stage -ErrorAction SilentlyContinue
+    if (-not $stageItem -or ($stageItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+    $relay = Join-Path $stage 'relay'
+    if (-not [IO.File]::Exists($configPath) -or -not [IO.File]::Exists((Join-Path $relay 'worker.json'))) { continue }
+    if ((Get-GuestLeaseState (Join-Path $relay 'lease')) -ne 'active') { $candidate }
+  }
+}
+
 function Start-WsbGuestWorker([string]$Root) {
   if ([string]::IsNullOrWhiteSpace($Root) -or -not (Test-Path -LiteralPath $Root -PathType Container)) {
     throw 'WCU_WSB_GUEST_ROOT_REQUIRED: Windows Sandbox relay folder is missing.'
@@ -334,6 +351,21 @@ $instanceId = $null
 $cli = $null
 try {
   $probe = Get-WsbProbeState
+  if ($probe.missing -eq 'WCU_WSB_ALREADY_RUNNING') {
+    $sandboxes = Get-CimInstance Win32_Process -Filter "Name='WindowsSandbox.exe'" -ErrorAction SilentlyContinue
+    $stale = @(Find-StaleWsbProcess $sandboxes ([IO.Path]::GetTempPath()))
+    foreach ($candidate in $stale) {
+      try {
+        $process = Get-Process -Id $candidate.ProcessId -ErrorAction Stop
+        if ($process.ProcessName -eq 'WindowsSandbox' -and $candidate.CreationDate -and
+            [Math]::Abs(($process.StartTime - $candidate.CreationDate).TotalSeconds) -lt 1) {
+          $process.Kill()
+          [void]$process.WaitForExit(3000)
+        }
+      } catch {}
+    }
+    if ($stale.Count -gt 0) { $probe = Get-WsbProbeState }
+  }
   if ($probe.missing) {
     $msg = switch ($probe.missing) {
       'WCU_WSB_HOME_EDITION' { 'WCU_WSB_HOME_EDITION: Windows Sandbox is not available on Windows Home.' }

@@ -79,7 +79,7 @@
 2. **本机安装 Node.js 22+**：沙盒启动时会以只读方式映射本机 Node.js 目录和插件运行文件，无需在沙盒内部重复安装 Node.js。
 3. **检查环境**：选好 Windows 沙盒后点 **检查环境**（无需填写名称或地址）。
 
-DSH 为本次连接启动一个新沙盒。关闭沙盒后，其中的修改会被清空。如果已有沙盒打开，DSH 会保留该窗口并提示你稍后重试。请先把需要保留的文件存到宿主机，再关闭原来的沙盒。
+DSH 在第一次调用沙盒里的桌面工具时启动沙盒。关闭沙盒会清空其中的修改，下一次调用桌面工具才会启动新沙盒。如果另一个沙盒还在运行，DSH 会提示你稍后重试。请先把需要保留的文件存到宿主机，再关闭沙盒。
 
 ### 本机 VirtualBox
 
@@ -248,7 +248,7 @@ Use this backend when you want a fresh disposable Windows desktop without creati
 2. **Install Node.js 22+ on this PC**: the sandbox maps your host Node.js directory and worker files read-only at startup, so no Node.js installation is needed inside the sandbox.
 3. **Check readiness**: with Windows Sandbox selected, click **Check readiness** (no VM name or address is needed).
 
-DSH starts a fresh sandbox for the connection. Closing it discards changes inside. If a sandbox is already open, DSH leaves it running and asks you to retry. Save any files you want to keep to the host PC before closing the existing sandbox.
+DSH starts the sandbox on the first desktop tool call. Closing the sandbox discards changes inside. The next desktop tool call starts a fresh sandbox. If another sandbox is running, DSH asks you to retry later. Save any files you want to keep to the host PC before closing the sandbox.
 
 ### Local VirtualBox
 
