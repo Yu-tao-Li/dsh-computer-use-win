@@ -260,6 +260,7 @@ try {
   assert.equal((await request('initialize')).result.serverInfo.name, 'windows-computer-use');
   assert.ok((await request('tools/list')).result.tools.some(tool => tool.name === 'windows_computer_use_tools'));
   assert.ok(!(await request('tools/call', { name: 'windows_computer_use_tools', arguments: { operation: 'list' } })).result.isError);
+  assert.equal((await request('tools/call', { name: 'windows_computer_use_unknown' })).result.isError, true);
   assert.equal(launches, 0);
   const health = { name: 'windows_computer_use_health', arguments: {} };
   assert.equal((await request('tools/call', health)).result.guest, 1);

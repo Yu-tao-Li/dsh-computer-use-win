@@ -313,10 +313,8 @@ try {
   assert.equal(fiber.uid,originalFiber,'Tool changes keep the adapter owner while refreshing its bridge');
   await settings.update(entry.options.id,{resumeToken:1,previewToken:1});
   await until(async()=>JSON.parse(await readFile(liveFile,'utf8')).resumeToken===1);
-  // A desktop that cannot start, here a VM no host has, is logged and retried,
-  // and nothing rejects outside the adapter: cordis 4.0 drops the restart
-  // promise of Fiber.update(), and DSH's fail-loud handler quits the host on an
-  // unhandled rejection.
+  // Switching to an unavailable VM still mounts its MCP catalog. The first
+  // desktop call reports the guest failure and keeps the bridge registered.
   const rejected=[],onRejection=error=>rejected.push(String(error?.message??error));
   process.on('unhandledRejection',onRejection);
   // Low disruption: the server asks for the hidden desktop with a request file;
@@ -332,9 +330,17 @@ try {
   try{
     const before=logged.length;
     await settings.update(entry.options.id,{desktopTarget:'hyperv',hypervVm:'wcu-unreachable-vm'});
-    await until(()=>logged.slice(before).some(text=>/WCU_HYPERV_/.test(text)));
     await until(async()=>await backgroundName()===undefined);
-    await new Promise(resolve=>setTimeout(resolve,1500));
+    await until(()=>tools.schemas().length===26);
+    assert.ok(!logged.slice(before).some(text=>/WCU_HYPERV_/.test(text)), 'Listing tools must not attempt a guest connection');
+    await until(async()=>{
+      if (tools.schemas().length!==26) return false;
+      try {
+        const result = await runTool('mcp__wincu__windows_computer_use_health',{});
+        return result.isError && /WCU_HYPERV_/.test(JSON.stringify(result));
+      } catch { return false; }
+    });
+    assert.equal(tools.schemas().length,26,'Guest failure must not unregister the MCP tools');
     await settings.update(entry.options.id,{desktopTarget:'quiet',hypervVm:''});
     await until(()=>tools.schemas().length===26);
   }finally{process.off('unhandledRejection',onRejection);}

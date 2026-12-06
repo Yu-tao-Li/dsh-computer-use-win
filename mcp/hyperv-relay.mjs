@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TOOL_NAMES } from './catalog.mjs';
 import { trustedRequest } from './diagnostics.mjs';
 import { consumeGrant, mintGrant } from './policy.mjs';
 import { validateRpcEnvelope } from './protocol.mjs';
@@ -212,7 +213,8 @@ export async function relay({
       if (worker?.pending.has(id)) {
         errorReply(id, -32600, 'Duplicate in-flight request id'); continue;
       }
-      if (typeof params?.name !== 'string' || !params.name.startsWith('windows_computer_use_')) {
+      if (typeof params?.name !== 'string' || !params.name.startsWith('windows_computer_use_') ||
+          !TOOL_NAMES.includes(params.name.slice('windows_computer_use_'.length))) {
         failResult(id, 'INVALID_ARGUMENTS: unknown tool name'); continue;
       }
       if (message?.method === 'tools/call' && message.params?.arguments?._wcuApproval !== undefined) {
