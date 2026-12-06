@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.8 (unreleased)
+
+- 「网页与浏览器」将推荐的「本地浏览器」放在前面。连上后默认用本地浏览器开新标签；没连上时用 DSH 专用浏览器，之前连过扩展时会提示本次用了独立配置。需要专用浏览器时可明确指定。
+- 浏览器扩展优先从商店安装，保留商店和本地两条安装提示词。「装不了扩展？查看备用办法」集中提供本地扩展和远程调试，可独立选择备用连接用的浏览器。
+- DSH 专用浏览器使用独立配置，保留网站登录的说明可以折叠。专用浏览器选择 Firefox 时，仍可连接本机 Chrome 或 Edge。
+- **Your browser** is the recommended option and appears first. New tabs use your connected browser before the dedicated DSH browser. DSH reports when it falls back after the extension previously connected. You can explicitly request the dedicated browser.
+- Store installation comes first, with separate prompts for store and local installation. The fallback panel groups installation from local files and remote debugging, with its own browser selector.
+- The dedicated DSH browser uses a separate profile, with collapsible sign-in instructions. Choosing Firefox there keeps the local Chrome or Edge connection available.
+- 设置对话框和插件页都检查了中英文、浅色和深色。安装备用办法和保留登录说明展开时有明确的「折叠」入口。README 按界面语言显示 0.6.8 的图片。
+- Checked the settings dialog and Plugins page in Chinese and English, in both light and dark themes. Expanded fallback and sign-in instructions show **Collapse**. Each README language uses matching 0.6.8 screenshots.
+
+- [#120](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/120) 第一次调用桌面工具时才连接虚拟机或启动 Windows 沙盒。关闭沙盒后 MCP 连接继续可用，下一次调用才会重开。感谢 [@xiaobaijunya](https://github.com/xiaobaijunya)。
+- VM connections and Windows Sandbox start on the first desktop tool call. Closing a sandbox keeps its MCP connection available until the next tool call starts a fresh sandbox.
+- [#121](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/121) 延迟加载浏览器和视觉模块，PowerShell 桌面工作进程空闲 10 分钟后回收，下次调用自动启动。
+- The browser and vision modules load on demand, and desktop PowerShell workers are reclaimed after 10 idle minutes. The next desktop call starts the worker again.
+- [#123](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/123) 将部分设置请求、后台清理和 MCP 重连异常限制在插件内，并写入 DSH 日志。
+- Settings request, background cleanup and MCP reconnection failures are contained and logged by the plugin.
+- [#124](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/124) 动态窗口里，视觉目标及其周围像素未变时仍可用原 ID 点击。目标像素变化时仍需重新观察。感谢 [@mortvyyded](https://github.com/mortvyyded)。
+- In a dynamic window, a visual ID stays usable when the control and surrounding pixels remain identical. A change to the target pixels still requires a fresh observation.
+
 ## 0.6.7 — 2026-12-02
 
 本版处理两个反馈：Windows 家庭版也能用本机 VirtualBox 虚拟机给 DSH 做独立的工作桌面（#101）；新安装的插件数据放进 `.dsh`，迁移 `.dsh` 时一起带走（#117）。配套的浏览器连接扩展 0.1.1 补全了功能，可以查找网页和下载过的文件，也能回报 DSH 发起的下载结果。感谢 [@yyyyyyyywsy](https://github.com/yyyyyyyywsy)（#101）和 [@halo0830](https://github.com/halo0830)（#117）的反馈。

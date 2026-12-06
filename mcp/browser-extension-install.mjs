@@ -4,7 +4,7 @@
 // native-messaging host with its manifest and pipe secret, and the HKCU
 // registrations that let the installed Chrome, Edge, Brave and Chromium start
 // that host for our extension ids only. Nothing here touches a browser profile.
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -17,7 +17,7 @@ export const HOST_NAME = 'com.dsh.computer_use';
 export const EXTENSION_IDS = ['pjibdllmlcihclpkkdagglpoghdnhdoi'];
 // A draft ID enables native messaging. Set listed only once the public page is live.
 export const EXTENSION_STORES = Object.freeze({
-  chrome: { id: 'gkkafiaamdmjfffnegnineckhabkbmgp', listed: false },
+  chrome: { id: 'gkkafiaamdmjfffnegnineckhabkbmgp', listed: true },
   edge: { id: 'jjoeekfcdjepbhjbkfaepdjoaihdnkga', listed: false },
 });
 const validStoreId = id => typeof id === 'string' && /^[a-p]{32}$/.test(id);
@@ -62,9 +62,24 @@ export function extensionPipe(user = `${process.env.USERDOMAIN ?? ''}\\${os.user
   return `\\\\.\\pipe\\dsh-wincu-browser-${createHash('sha1').update(user.toLowerCase()).digest('hex').slice(0, 12)}`;
 }
 
-export function installedBrowsers(env = process.env) {
+function browserExecutable(browser, env) {
+  if (!Object.hasOwn(BROWSER_EXES, browser)) return undefined;
   const roots = [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA].filter(Boolean);
-  return Object.keys(BROWSER_EXES).filter(browser => roots.some(root => existsSync(path.join(root, BROWSER_EXES[browser]))));
+  return roots.map(root => path.join(root, BROWSER_EXES[browser])).find(file => existsSync(file));
+}
+
+export function installedBrowsers(env = process.env) {
+  return Object.keys(BROWSER_EXES).filter(browser => browserExecutable(browser, env));
+}
+
+function openBrowserStore(browser, url) {
+  const file = browserExecutable(browser, process.env);
+  if (!file) throw new Error('Browser is not installed');
+  return new Promise((resolve, reject) => {
+    const child = spawn(file, [url], { detached: true, stdio: 'ignore' });
+    child.once('error', reject);
+    child.once('spawn', () => { child.unref(); resolve(); });
+  });
 }
 
 // The plugin registers the host only where DSH really runs it. A test copies
@@ -284,7 +299,7 @@ export const EXTENSION_PAGES = { edge: 'edge://extensions', chrome: 'chrome://ex
 // once a minute, and again right after a setup.
 const REGISTRATIONS_TTL_MS = 60000;
 export function createBrowserExtensionHandler({ allowed = () => false, stateFile, setup = async () => { }, localAppData, hostName = HOST_NAME, reg = runReg, browsers = () => installedBrowsers(),
-  stores = EXTENSION_STORES, profiles = browser => extensionInProfiles(browser, { localAppData, ids: extensionIds(stores) }) } = {}) {
+  stores = EXTENSION_STORES, openStore = openBrowserStore, profiles = browser => extensionInProfiles(browser, { localAppData, ids: extensionIds(stores) }) } = {}) {
   let registrations = null, askedAt = 0;
   return async (request, response) => {
     const send = (status, body) => {
@@ -296,6 +311,20 @@ export function createBrowserExtensionHandler({ allowed = () => false, stateFile
     if (!['GET', 'POST'].includes(request.method)) return send(405, { ok: false });
     const profileFolder = process.env.WCU_BROWSER_PROFILE || path.join(extensionPaths(localAppData).base, 'agent-browser');
     if (!allowed()) return send(200, { ok: true, available: false, profileFolder, browsers: [] });
+    const openIn = new URL(request.url ?? BROWSER_EXTENSION_ROUTE, 'http://localhost').searchParams.get('openStore');
+    if (openIn !== null) {
+      if (request.method !== 'POST') return send(405, { ok: false });
+      const store = browsers().includes(openIn) ? storeFor(openIn, stores) : null;
+      if (!store) return send(404, { ok: false });
+      try {
+        const ready = await setup();
+        if (ready?.registrations?.[openIn] === false) return send(503, { ok: false });
+        await openStore(openIn, store.url);
+        return send(200, { ok: true });
+      } catch {
+        return send(503, { ok: false });
+      }
+    }
     let setupError = null;
     if (request.method === 'POST') try { await setup(); } catch (error) { setupError = String(error?.message ?? error).slice(0, 300); }
     const fresh = request.method === 'POST' || !registrations || Date.now() - askedAt > REGISTRATIONS_TTL_MS;

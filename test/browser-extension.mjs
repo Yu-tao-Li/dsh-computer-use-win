@@ -339,8 +339,10 @@ try {
   const untouchedPage = await fixturePage(tools, url);
   try { assert.equal(await untouchedPage.cursor(), null, 'Nothing is injected into an unapproved page'); }
   finally { await untouchedPage.close(); }
-  const newPage = await lane.run('set_value', { elementId: `${entry.id}:new-tab`, value:url }, {});
+  // A plain new-tab opens in the user's connected browser, not the DSH browser.
+  const newPage = await lane.run('set_value', { elementId: 'new-tab', value:url }, {});
   const tab = newPage.meta.opened;
+  assert.equal(tab.browser, entry.id, 'A plain new-tab uses the browser the extension connected');
   const lanes = (await lane.annotateWindows({ windows: [] })).browserLane;
   assert.deepEqual(lanes.browsers.filter(item => item.source === 'user'), [], 'The same Edge is not offered again for remote debugging');
   assert.match(lanes.attachUser.instruction, /DSH browser extension/);

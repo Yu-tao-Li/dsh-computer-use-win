@@ -137,7 +137,18 @@ try {
   await writeFile(path.join(root,'result.txt'),'waiting for reconnected worker');
   const {meta:reconnectedButton}=await call('find',{...target,query:'Background action',ocrFallback:false});
   await call('invoke',{...target,elementId:reconnectedButton.results[0].id,fallbackClick:false});
-  assert.equal(await readFile(path.join(root,'result.txt'),'utf8'),expected+'|background edit|inherited|app');
+  // InvokePattern acknowledges dispatch. WinForms can write the result after
+  // the UIA provider returns, particularly just after a worker reconnects.
+  const resultFile = path.join(root,'result.txt');
+  const expectedReconnect = expected+'|background edit|inherited|app';
+  const resultDeadline = Date.now()+3000;
+  let reconnectedResult;
+  do {
+    reconnectedResult = await readFile(resultFile,'utf8');
+    if (reconnectedResult === expectedReconnect) break;
+    await delay(40);
+  } while (Date.now()<resultDeadline);
+  assert.equal(reconnectedResult,expectedReconnect);
   const replay=await call('batch',{...target,testCase:{operation:'run',name:'Native save',values:{message:'from replay'}}});
   assert.equal(replay.meta.completed,3);
   assert.equal(replay.meta.observations.ocr,0);

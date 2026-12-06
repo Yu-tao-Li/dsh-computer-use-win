@@ -85,7 +85,9 @@ export function isToolAvailableForComponents(name,{computerUseEnabled=true,brows
 }
 
 export const ELEMENT_ID = /^(?:web:)?(t[0-9a-z]+):(\d+|address)$/;
-export const NEW_TAB = /^(?:(b[0-9a-z]+):)?new-tab$/;
+// new-tab opens in the user's connected browser first; dsh:new-tab always
+// opens the DSH browser; <browser id>:new-tab opens in that browser.
+export const NEW_TAB = /^(?:(b[0-9a-z]+|dsh):)?new-tab$/;
 export const USER_CONNECT = /^(b[0-9a-z]+):connect$/;
 export const LIBRARY_TARGET = /^(b[0-9a-z]+):library-(bookmarks|history|sessions|topSites|downloads|result)$/;
 export function isBrowserElementId(id) {

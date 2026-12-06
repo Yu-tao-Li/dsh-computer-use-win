@@ -39,7 +39,9 @@ try {
   const pipeOf = settings => bridgeConfig(settings, runtime).env.WCU_BROWSER_EXTENSION_PIPE;
   assert.equal(pipeOf({}), runtime.browserExtension.pipe, 'On by default');
   assert.equal(bridgeConfig({}, runtime).env.WCU_BROWSER_EXTENSION_SECRET_FILE, runtime.browserExtension.secretFile);
-  for (const off of [{ browserExtension: false }, { browserEnabled: false }, { browserApp: 'firefox' }, { desktopTarget: 'hyperv' }]) assert.equal(pipeOf(off), undefined, JSON.stringify(off));
+  assert.equal(pipeOf({ browserApp: 'firefox' }), runtime.browserExtension.pipe, 'The separate Firefox browser does not turn off the personal connection');
+  assert.equal(bridgeConfig({ browserApp: 'firefox', browserAttachUser: true, browserAttachApp: 'edge' }, runtime).env.WCU_BROWSER_ATTACH_APP, 'edge');
+  for (const off of [{ browserExtension: false }, { browserEnabled: false }, { desktopTarget: 'hyperv' }]) assert.equal(pipeOf(off), undefined, JSON.stringify(off));
   assert.equal(bridgeConfig({}).env.WCU_BROWSER_EXTENSION_PIPE, undefined, 'No pipe where the setup is not allowed');
   assert.notEqual(toolSelectionKey({}), toolSelectionKey({ browserExtension: false }), 'Switching it restarts the tool server, which opens or closes the pipe');
 
@@ -231,6 +233,27 @@ try {
   const publicStores = { chrome: { ...chromeDraft, listed: true }, edge: null };
   const chromeUrl = 'https://chromewebstore.google.com/detail/' + storeId;
   assert.deepEqual(await installInfo(publicStores), [['edge', chromeUrl, true], ['chrome', chromeUrl, false]]);
+  assert.equal(storeFor('chrome')?.url,'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp');
+  const storeActions = [];
+  const openRoute = createBrowserExtensionHandler({
+    allowed: () => true, stores: publicStores, browsers: () => ['edge', 'chrome'],
+    setup: async () => { storeActions.push('setup'); },
+    openStore: async (browser, url) => { storeActions.push([browser, url]); },
+  });
+  const requestOpen = async (method, query, headers = { 'x-wcu-request': '1' }) => {
+    let result;
+    await openRoute({ method, url: '/dsh-computer-use-win/api/browser-extension?' + query, headers },
+      { writeHead(status) { result = status; }, end() {} });
+    return result;
+  };
+  assert.equal(await requestOpen('GET','openStore=chrome'),405);
+  assert.equal(await requestOpen('POST','openStore=chrome',{}),403);
+  assert.equal(await requestOpen('POST','openStore=brave'),404);
+  assert.equal(await requestOpen('POST','openStore=https%3A%2F%2Fexample.com'),404);
+  assert.deepEqual(storeActions,[]);
+  assert.equal(await requestOpen('POST','openStore=chrome'),200);
+  assert.equal(await requestOpen('POST','openStore=edge'),200);
+  assert.deepEqual(storeActions,['setup',['chrome',chromeUrl],'setup',['edge',chromeUrl]]);
   assert.deepEqual(await installInfo({ ...publicStores, edge: stores.edge }), [['edge', edgeUrl, false], ['chrome', chromeUrl, false]]);
   const off = createBrowserExtensionHandler({ allowed: () => false, localAppData });
   const closed = {}; await off({ method: 'GET', headers: { 'x-wcu-request': '1' } }, { writeHead: status => { closed.status = status; }, end: text => { closed.body = JSON.parse(text); } });

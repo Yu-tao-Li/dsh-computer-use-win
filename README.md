@@ -94,25 +94,25 @@ DSH Web 和单独的 MCP 客户端会用你电脑上的 Node.js 运行插件，�
 
 ### 2. 界面预览
 
-下面是 DSH Desktop 2.0.18 里的真实截图（中文界面），只保留了浏览器窗口、对话或设置面板，点击图片可以看原图。设置页总览截图来自 0.6.1，其他设置截图来自 0.6.0；浏览器截图来自 0.5.2，对话截图来自更早的一次搜索任务，这两处的界面到 0.6.1 都没有变。浮窗图用的是一次真实任务的记录，由插件自己的浮窗程序重新画出来。
+下图根据 0.6.8 的设置页、会话步骤和浮窗生成。连接状态和搜索内容使用示例数据。点击图片可查看原尺寸。
 
-#### 2.1 网页在 DSH 浏览器里操作
+#### 2.1 网页任务在哪个浏览器打开
 
-网页任务默认交给浏览器操控（Browser Use）。DSH 用自己的浏览器窗口工作：窗口框是 DSH 蓝，正在操作的标签页图标换成蓝色箭头，网页上一个带光晕的小箭头标出它点的位置。它通过浏览器的调试协议读网页、填表、点按钮，不移动你的鼠标，也不把窗口切到前台，你可以接着用别的程序。下图是它在后台填写一张示例报销单时的窗口（示例网页，人名是虚构的）。
+打开**网页与浏览器**，先从商店安装连接扩展。扩展连上后，DSH 新开网页会优先使用你的浏览器，并沿用已登录的网站。尚未连接时，DSH 使用专用浏览器。任务需要分开登录时，可以直接指定专用浏览器。
 
-![DSH 浏览器的真实截图：蓝色窗口框，标签页图标是蓝色箭头，示例报销单已经填好，提交按钮上有一个带光晕的小箭头](assets/desktop-browser-use-hd.png)
+![网页与浏览器设置，带推荐标记的本地浏览器在上，使用独立配置的 DSH 专用浏览器在下](assets/desktop-settings-browser-hd.png)
 
 #### 2.2 对话里能看到每一步
 
 每次桌面操作都是一行带鼠标图标的记录，比如“输入了文本”“发送了按键”“检查了操作结果”。点“查看步骤和截图”，可以看到每一步的详情和截图。
 
-![真实搜索演示：DSH对话中带鼠标图标的输入、按键、结果检查记录，以及查看步骤和截图入口](assets/desktop-search-steps-hd.png)
+![中文界面中一轮浏览器搜索的步骤卡，显示输入、按键、查看屏幕和结果](assets/desktop-search-steps-hd.png)
 
 #### 2.3 思考与操作浮窗
 
 DSH 操作电脑时，屏幕角落有一个半透明的浮窗，按步骤显示它在想什么、做了什么。每一步一个小标题，写明这一步的操作，后面是这一步的思考文字，和对话里看到的一致。任务结束后，标题变成“已完成 · 步数 · 用时”，浮窗从回复开头显示结果，再保留 20 秒。这样你不用把 DSH 窗口拉到前面查看进度，也就不会打断它的操作。浮窗、提示条和 AI 总结的文字跟着 DSH 的界面语言走：DSH 里选了哪种语言就用哪种，没选时跟系统；目前提供中文、英文和俄文，其他语言暂时显示英文。设置页在俄文环境下仍显示英文。
 
-![思考与操作浮窗的两个画面，取自一次真实的“打开浏览器搜索晴天并下滑到底”任务，由插件的浮窗程序按记录重新画出：左边是执行中，标题“DSH · 第 3 步 · 执行中”，副标题“连续执行 7 个操作：滚动页面、等待”，下面是模型这一步的思考（这个模型用英文思考）；右边是结束后，标题“DSH · 已完成 · 10 步 · 41 秒”，下面从回复开头显示“已完成：我打开了一个新的浏览器标签页，在必应上搜索「晴天」，并一直下滑到页面最底部。”；两个浮窗的右上角都是锁形按钮](assets/desktop-progress-overlay-hd.png)
+![中文浮窗示例，显示当前步骤和进度](assets/desktop-progress-overlay-hd.png)
 
 浮窗默认锁定，鼠标从它上面穿过，不会挡住你或 DSH 的点击。想换位置或大小时，把光标移到右上角的锁上停一下，浮窗就会临时解锁：拖标题移动，拖边缘缩放，光标离开后自动锁回。这个按钮只认你的鼠标，通过 UU 远程等远程控制软件操作的鼠标也算；DSH 操作时移动的光标不会触发它。浮窗默认直接显示 DSH 的输出，不额外消耗 token；也可以在设置里改成“AI 总结”，让当前对话的模型每隔一段时间写一两句进度说明，这会额外消耗 token。
 
@@ -122,36 +122,20 @@ DSH 操作电脑时，屏幕角落有一个半透明的浮窗，按步骤显示�
 
 页面上还能调整工具加载方案、网页与浏览器、接管提示、思考与操作浮窗和停止快捷键。每项左边的小图会随设置变化，说明收在 ⓘ 图标里。顶部 Star 和 Issue 说明框的右端有 **折叠**，折叠后标题行只留 GitHub 链接和展开箭头，升级后也会保持这个选择。
 
-*下图取自 v0.6.1。当时还没有“工作方式”和“检查更新”，只有发现新版时才会显示“更新”。*
-
-![v0.6.1 的电脑操控设置页，显示展开的项目说明、反馈问题按钮、工具与网页设置](assets/desktop-settings-overview-hd.png)
+![0.6.8 中文电脑操控设置，包括总开关、工作方式、网页与浏览器及接管提示](assets/desktop-settings-overview-hd.png)
 
 #### 2.5 更多截图
 
 <details>
-<summary>任务总结、自定义工具、浮窗设置、接管提示、停止设置</summary>
+<summary>自定义工具、浮窗设置、接管提示和停止</summary>
 
-*下面的自定义工具、浮窗、接管提示和停止设置截图取自 v0.6.0。*
+**自定义工具。** 在「工作方式」的「工具加载」里选「自定义」，可以按组或逐项选择工具，设置即时生效。
 
-**任务总结。** 一轮操作结束后，agent 会说明自己做了什么、在结果页里确认了什么。图中的文字由这次任务用的模型生成。
+![中文工具清单，提供全选、关闭全部和按组选择](assets/desktop-settings-tools-custom-hd.png)
 
-![浏览器搜索晴天后的真实对话总结：新建Edge窗口、输入搜索词，并确认周杰伦出现在结果中](assets/desktop-search-result-hd.png)
+**接管提示与停止。** 可分别开启屏幕提示、鼠标提示和思考与操作浮窗。按 Esc 可以停止操控，也可以另录一个快捷键。点「调整浮窗」后可以直接拖动预览的位置和大小，「更多选项」里可以切换原文或 AI 总结。
 
-**自定义工具。** 在“工作方式”卡片的“工具加载”里选“自定义”，会展开工具清单，默认全部勾选，可以一个个取消，也可以整组取消，勾选后立即生效。
-
-![选“自定义”后展开的工具清单：默认全部勾选，已启用 26 / 26，有全选、全部关闭和按组勾选](assets/desktop-settings-tools-custom-hd.png)
-
-**浮窗设置。** 展开“接管提示与停止”里的“更多选项”，可以选浮窗内容：默认“原文”，直接显示 DSH 的思考和输出；选“AI 总结”会额外消耗 token。再往下能调不透明度、放在哪个角、锁定开关和锁定快捷键。点右上角的“调整浮窗”会显示 60 秒的预览，直接拖动浮窗来定位置和大小。
-
-![思考与操作浮窗设置：显示思考与操作浮窗、锁定并穿透鼠标两个开关，各有小示意图，右上角是“即时生效”字样和“打开浮窗并调整”按钮；展开的更多选项里有一句说明“拖放或缩放自动保存，调好点 × 即可”，浮窗内容选的是“原文（默认）”，背景不透明度是 60](assets/desktop-settings-overlay-hd.png)
-
-**接管提示。** agent 用鼠标键盘操作桌面时，屏幕边缘会亮起蓝色光晕，顶部或底部出现“DSH 正在控制电脑”提示条（英文界面显示英文），鼠标旁跟着一个 DSH 标签。屏幕提示和鼠标提示可以分别开关，点“预览”能在你的屏幕上试看；提示位置、文字、保留时长和远程录屏可见收在“更多选项”里。
-
-![接管提示设置：屏幕边缘与提示条、突出显示鼠标两个开关，各有小示意图，右上角是预览按钮；展开的更多选项里有提示位置（顶部或底部）、提示文字、操作后保留提示的毫秒数，以及远程与录屏可见](assets/desktop-settings-indicators-hd.png)
-
-**停止设置。** 默认按 Esc 停止。你也可以再录一个自己的快捷键，比如 F8。
-
-![停止操作设置：按 Esc 停止始终可用；自定义停止方式里可以录制快捷键；右上角是恢复默认（Esc）](assets/desktop-settings-stop-hd.png)
+![中文接管提示与停止设置，显示屏幕提示、鼠标提示、浮窗开关和停止快捷键](assets/desktop-settings-controls-hd.png)
 
 </details>
 
@@ -203,7 +187,7 @@ agent 每一步都按“观察 → 定位 → 执行 → 确认”来做，开�
 
 ### 5. 按你的习惯设置
 
-在 **设置 → 电脑操控** 里调整。和 DSH 自己的设置页一样，改了就生效：开关和选项点一下就生效，输入框按回车或点到别处时生效，页面底部会提示结果。页面分六块：总开关、工作方式（桌面操控和工具加载）、网页与浏览器、接管提示与停止、更新，以及最后的高级（本机识别图标和固定工作流）。右下角的 **恢复默认设置** 把你改过的设置都恢复成默认值，点了会先确认一次。界面跟随 DSH 的明暗主题。如果读不到设置，页面会直接说明，而不是显示一份看起来正常的默认值。
+在 **设置 → 电脑操控** 里调整。和 DSH 自己的设置页一样，改了就生效：开关和选项点一下就生效，输入框按回车或点到别处时生效，页面底部会提示结果。页面分六块：总开关、工作方式（桌面操控和工具加载）、网页与浏览器（分成“DSH 专用浏览器”和“本地浏览器”两个框）、接管提示与停止、更新，以及最后的高级（本机识别图标和固定工作流）。右下角的 **恢复默认设置** 把你改过的设置都恢复成默认值，点了会先确认一次。界面跟随 DSH 的明暗主题。如果读不到设置，页面会直接说明，而不是显示一份看起来正常的默认值。
 
 #### 5.1 设置项
 
@@ -222,8 +206,8 @@ agent 每一步都按“观察 → 定位 → 执行 → 确认”来做，开�
 | 显示浏览器窗口 | 默认打开，能看到 DSH 浏览器在做什么；关掉后它在后台运行，没有窗口 |
 | 浏览器 | 默认跟随 Windows 的默认浏览器，也可以选 Edge、Chrome 或 Firefox 系（实验）；默认浏览器不是 Edge 或 Chrome 时，用已安装的 Chrome 或 Edge。选 Firefox 系时先用 Windows 默认的那一个，见 [Firefox 系浏览器](docs/browser-bidi.md)。便携版等没在 Windows 里登记的浏览器选“自定义”填路径，旁边的“检查”会按插件的方式试启动一次；见 [浏览器怎么找、起不来怎么办](docs/browser-setup.md) |
 | 保留网站登录 | 默认关闭。打开后 DSH 专用浏览器改用长期保留的配置，你在它的窗口里登录过的网站，下次还是登录状态；你自己的浏览器里不用做任何设置，也不会弹出允许提示。设置页会说明怎么登录、登录存在哪、有哪些风险，见 7.4 |
-| 连接现有浏览器（实验） | 默认关闭。打开后，agent 可以操作你自己已经打开的 Chrome 或 Edge。先在浏览器的 `chrome://inspect/#remote-debugging`（Edge 是 `edge://inspect/#remote-debugging`）里允许远程调试；浏览器对每个新连接问一次是否允许；连上后，这条连接在 DSH 运行期间归所有对话共用，新对话不用再连。只连“浏览器”里选中的浏览器，选“默认”时连 Windows 的默认浏览器；选 Firefox 系时不可用。见 7.4 |
-| 浏览器扩展（实验） | 默认打开，在你的 Chrome 或 Edge 里装一次“dsh-computer-use-win 浏览器连接扩展”扩展后生效：agent 直接用你已登录的浏览器，不用开远程调试，浏览器也不再问“允许”，DSH 或浏览器重启后自动连上。设置页的“安装”给出步骤，装好后显示“已连接”。扩展装了但被关掉时（比如 Edge 启动时提示关闭开发人员模式扩展），卡片显示“已停用”，点“去启用”看怎么重新打开。见 7.4 |
+| 远程调试连接 | 默认关闭。在「本地浏览器」框里展开「装不了扩展？查看备用办法」，先看配置步骤，再打开步骤框右上角的开关。每次新连接时在浏览器里确认。见 7.4 |
+| 浏览器扩展（推荐） | 在「本地浏览器」框里，使用浏览器扩展连接已登录的浏览器。点「安装扩展」选择浏览器，再打开商店安装，成功后显示「已连接」。也可以直接打开 [Chrome 应用商店](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp)。见 7.4 |
 | 屏幕提示 | 开关屏幕边缘光晕和提示条；可以改提示文字，放在顶部或底部，并设置结束后多久收起（0.2–3 秒） |
 | 鼠标提示 | 单独开关鼠标旁的光斑和 DSH 标签。不会改你的系统鼠标样式，调大了的指针也会自动避开 |
 | 远程与录屏可见 | 默认打开，让 UU 远程、屏幕共享和录屏也能看到提示和思考与操作浮窗，包括浮窗里模型的思考和回复。换显示器、调整布局或缩放后会自动跟上 |
@@ -331,8 +315,10 @@ Electron 程序、Chrome 和 Edge 都用 Chromium 内核。这类程序要等有
 
 - **agent 浏览器（默认）**：第一次用 `new-tab` 时，插件在后台创建一个可见但不抢前台的浏览器窗口。用哪个浏览器可以在设置里选，默认跟随 Windows 的默认浏览器；默认浏览器不是 Edge 或 Chrome 时，用已安装的 Chrome 或 Edge；也可以选 Firefox 系，这是实验功能，在后台运行，见 [Firefox 系浏览器](docs/browser-bidi.md)。它每次都从新的临时配置开始，标签页放在单独的隔离环境里，看不到你的 Cookie、登录状态和浏览记录。插件进程退出时它跟着退出，无头模式空闲 10 分钟、可见窗口空闲 2 小时后会自动关闭；导航、标题变化和对话框也计入活动。如果用的是 Edge，Edge 会自动把这个临时配置登录到 Windows 的微软账户；agent 的标签页留在隔离环境里，用不到这个登录状态，窗口上也不显示账户；临时配置在浏览器关闭后删除。在设置里关掉“显示浏览器窗口”，它就在后台运行，没有窗口。浏览器操控不显示屏幕边缘和鼠标标签。
 - **保留网站登录**：需要登录的任务，可以在设置里打开“保留网站登录”，默认关闭。打开后，DSH 专用浏览器不再每次用临时配置，而是给每个浏览器保留一个配置（`%USERPROFILE%\.dsh\dsh-computer-use-win\agent-browser` 下的 `kept-edge`、`kept-chrome`）：你在它的窗口（蓝框）里登录过的网站，之后的任务里还是登录状态，没勾“记住我”的网站也一样。第一次用到要登录的网站时，agent 会请你在这个窗口里登录一次，密码和验证码由你自己输入。你自己的浏览器始终不碰，不用开远程调试，也不会弹出允许提示。用 Edge 时，Edge 会自动用 Windows 上的微软账户登录这个配置，微软自家的网站直接是登录状态；不想这样就选 Chrome。关掉开关后登录仍然保留；要全部清除，退出 DSH 后删除上面的文件夹。风险：DSH 会以你的身份操作你在这里登录过的网站；网页上的文字可能诱导 agent；0.6.0 通过命名管道通信，不开启本地调试端口，但登录保存在该配置文件夹中，同账户下的本机其他程序仍可读取使用。
-- **连接现有浏览器（实验）**：默认关闭。打开后，`list_windows` 只读取浏览器写下的 `DevToolsActivePort` 文件，把你的浏览器列为“可以连接”，并给出 `"<浏览器 ID>:connect"` 入口，这时既不连接，也不会弹出提示。agent 会先请你准备在浏览器里点“允许”，再用 `set_value` 往这个入口写 `connect`，浏览器这时才问你是否允许。被拒绝或超时就停下，不自动重试，列表里会标出“未获允许”或“已超时”，所以提示不会叠在一起。连上一次，这条连接在 DSH 运行期间归所有对话共用：之后的对话里，列表直接标出已连接，agent 不再连接，也不再请你允许。DSH 或浏览器重启、在浏览器里停止调试、改了工具、浏览器或运行位置的设置、更新插件以后要重新连接，浏览器会再问一次；这个确认是浏览器按连接问的，插件没法替你记住。连上以后，你自己标签页的网址会去掉 `?` 后面的参数和 `#` 片段；agent 只操作你提到的标签页和它自己打开的标签页，发送、购买、删除或改账户设置之前会先问你。断开时只断开连接，不关你的浏览器。连接期间，浏览器顶部会显示受自动测试软件控制的提示。
-- **浏览器扩展（实验）**。在 Windows 版 DSH Desktop 安装「电脑操控」（`dsh-computer-use-win` 0.6.6 及以上），再把配套扩展 `dsh-computer-use-win 浏览器连接扩展` 装入 Chrome 或 Edge。从 Microsoft Edge 加载项商店安装的扩展需要桌面插件 0.6.7 及以上版本。以后每次打开浏览器或重启 DSH，扩展都会自动连接。DSH 为任务新开的标签页可以直接使用。要使用你已有的标签页，在那一页打开扩展，核对网站后点“允许操作此标签页”。同一连接内重复操作该页的同一来源只需同意一次。关闭标签页、切换来源、停止或断开都会清除相应授权。DSH 操作网页时，浏览器会在地址栏下方显示调试提示，网页里的蓝色指针标出操作位置。点浏览器提示栏的“取消”，或在工具栏打开扩展后点“停止”，即可停止本轮浏览器操作。“允许 DSH 控制这个浏览器”开关可以暂停连接。扩展支持跨站框架、对话框和截图，上传文件由你在文件选择窗口中选取。安装步骤在 DSH 设置的“网页与浏览器”中。商店条目公开前，按设置页提示在浏览器的扩展管理页打开开发者模式并加载指定文件夹。
+- **远程调试连接**。在设置的「本地浏览器 → 装不了扩展？查看备用办法」里，默认关闭。打开后，`list_windows` 只读取浏览器写下的 `DevToolsActivePort` 文件，把你的浏览器列为“可以连接”，并给出 `"<浏览器 ID>:connect"` 入口，这时既不连接，也不会弹出提示。agent 会先请你准备在浏览器里点“允许”，再用 `set_value` 往这个入口写 `connect`，浏览器这时才问你是否允许。被拒绝或超时就停下，不自动重试，列表里会标出“未获允许”或“已超时”，所以提示不会叠在一起。连上一次，这条连接在 DSH 运行期间归所有对话共用：之后的对话里，列表直接标出已连接，agent 不再连接，也不再请你允许。DSH 或浏览器重启、在浏览器里停止调试、改了工具、浏览器或运行位置的设置、更新插件以后要重新连接，浏览器会再问一次；这个确认是浏览器按连接问的，插件没法替你记住。连上以后，你自己标签页的网址会去掉 `?` 后面的参数和 `#` 片段；agent 只操作你提到的标签页和它自己打开的标签页，发送、购买、删除或改账户设置之前会先问你。断开时只断开连接，不关你的浏览器。连接期间，浏览器顶部会显示受自动测试软件控制的提示。
+**网页任务默认用哪个浏览器**。本地浏览器连上后，新开的网页默认去那里；没连上就使用 DSH 专用浏览器。若扩展以前连过，回退时会提示。需要独立配置时，可以直接说「用 DSH 专用浏览器」。
+
+- **浏览器扩展（推荐）**。在 Windows 版 DSH Desktop 安装「电脑操控」（`dsh-computer-use-win` 0.6.6 及以上），再把配套扩展 `dsh-computer-use-win 浏览器连接扩展` 装入 Chrome 或 Edge。从 Microsoft Edge 加载项商店安装的扩展需要桌面插件 0.6.7 及以上版本。以后每次打开浏览器或重启 DSH，扩展都会自动连接。DSH 为任务新开的标签页可以直接使用。要使用你已有的标签页，在那一页打开扩展，核对网站后点“允许操作此标签页”。同一连接内重复操作该页的同一来源只需同意一次。关闭标签页、切换来源、停止或断开都会清除相应授权。DSH 操作网页时，浏览器会在地址栏下方显示调试提示，网页里的蓝色指针标出操作位置。点浏览器提示栏的“取消”，或在工具栏打开扩展后点“停止”，即可停止本轮浏览器操作。“允许 DSH 控制这个浏览器”开关可以暂停连接。扩展支持跨站框架、对话框和截图，上传文件由你在文件选择窗口中选取。在 DSH 的设置页「网页与浏览器 → 本地浏览器 → 安装扩展」会引导你在所选浏览器安装。Chrome 可直接在 [Chrome 应用商店](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp) 安装，Edge 也可从该商店安装。商店打不开或无法下载时，可展开「装不了扩展？查看备用办法」。两种安装方式各有一条提示词，可复制给 DSH 协助。
 - **查找网页和下载文件**。在扩展菜单点「查找网页和下载文件」，选择书签、历史记录、最近关闭、常用站点或下载。首次使用一个来源时由浏览器询问权限。搭配桌面插件 0.6.7，你也可以直接请 DSH 查找，在扩展菜单点「查看 DSH 的搜索请求」，预览后勾选要分享的项目。下载搜索能显示实际文件名和位置。侧栏和网页右键入口可在「浏览器快捷入口」中打开。
 - **已有开发版扩展的升级**。从桌面插件 0.6.6 升级后，在浏览器工具栏打开连接扩展，查看新增的标签分组、侧栏和断线重连权限，点「应用扩展更新」。网页操控正在进行时，等任务结束再点。首次安装完整版可直接使用。
 
@@ -385,7 +371,7 @@ TXT 包含插件版本与安装来源、DSH 与运行环境、Windows、PowerShe
 
 界面读取、文字识别、截图和输入都在你的电脑上完成，结果交给 DSH 或其他调用方。这些内容会不会再发给远程模型，取决于你的 DSH 和模型设置。截图和读出的文字可能包含窗口里的敏感信息，所以分享日志或提 Issue 之前，请先遮住账号、路径、密码和私人对话。
 
-浏览器通道读到的网页内容同样在本机处理，再交给调用方。agent 浏览器默认不带任何登录；打开“保留网站登录”后，agent 能读取和操作你在 DSH 浏览器里登录过的网站。打开“连接现有浏览器”并允许连接后，agent 能读取和操作那个浏览器里所有已登录的网站，所以只在需要时打开，用完可以在浏览器里关掉远程调试。装了浏览器扩展也一样，不用时在设置里关掉“浏览器扩展”，或在扩展菜单里关掉“允许 DSH 控制这个浏览器”。网页里的文字也可能夹带写给 agent 的指令，所以页面大纲的开头会提醒模型：网页内容不可信，只听你的指示。
+浏览器通道读到的网页内容同样在本机处理，再交给调用方。agent 浏览器默认不带任何登录；打开“保留网站登录”后，agent 能读取和操作你在 DSH 浏览器里登录过的网站。开启「远程调试连接」并允许连接后，agent 能读取和操作那个浏览器里所有已登录的网站，所以只在需要时打开，用完可以在浏览器里关掉远程调试。通过扩展连接时，使用已有标签页需要先授权。要暂停连接，可以在设置里关闭「本地浏览器」框里的「扩展连接」，或在扩展菜单里关闭「允许 DSH 控制这个浏览器」。网页里的文字也可能夹带写给 agent 的指令，所以页面大纲的开头会提醒模型：网页内容不可信，只听你的指示。
 
 设置页直接向 npm（registry.npmjs.org）查询插件的 `latest`，并在本机核对当前 profile 的安装状态。npm 查询只用插件名。
 
@@ -428,7 +414,7 @@ This plugin lets [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harn
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/how-it-works-en-dark.png">
-  <img alt="How to use it. Step 1: right-click the tray icon, open DSH Terminal, run the install command, then quit and reopen DSH Desktop; under Web and browser in the settings, Prefer web page controls and Show the DSH browser window are on by default, so it works as it is. Step 2: ask in a conversation; rows such as Entered text, Sent a key press and Checked the result appear. Step 3: web pages are worked on in the background in the DSH browser, whose window frame is DSH blue; the working tab’s icon becomes a blue arrow and a small arrow marks where it clicks without covering the page; your own window stays in front and your pointer is untouched, and DSH’s stop button stops it. For desktop apps that need the mouse or keyboard, the screen edge glows, a “DSH is controlling the computer” bar appears and a DSH tag follows the pointer; Esc stops the turn at once. The reasoning and progress overlay in a screen corner shows DSH’s reasoning and actions step by step; the mouse passes through it, and resting the pointer on its padlock unlocks it for moving and resizing. Below is the loop of every step: look, locate, act, confirm; pages and desktop apps share the same tools, the act step can use batch to run several actions at once, and the agent looks again until the goal is met." src="assets/diagrams/how-it-works-en-light.png">
+  <img alt="How to use it. Step 1: right-click the tray icon, open DSH Terminal, run the install command, then quit and reopen DSH Desktop; under Web and browser in the settings, Prefer web controls and Show window are on by default, so it works as it is. Step 2: ask in a conversation; rows such as Entered text, Sent a key press and Checked the result appear. Step 3: web pages are worked on in the background in the DSH browser, whose window frame is DSH blue; the working tab’s icon becomes a blue arrow and a small arrow marks where it clicks without covering the page; your own window stays in front and your pointer is untouched, and DSH’s stop button stops it. For desktop apps that need the mouse or keyboard, the screen edge glows, a “DSH is controlling the computer” bar appears and a DSH tag follows the pointer; Esc stops the turn at once. The reasoning and progress overlay in a screen corner shows DSH’s reasoning and actions step by step; the mouse passes through it, and resting the pointer on its padlock unlocks it for moving and resizing. Below is the loop of every step: look, locate, act, confirm; pages and desktop apps share the same tools, the act step can use batch to run several actions at once, and the agent looks again until the goal is met." src="assets/diagrams/how-it-works-en-light.png">
 </picture>
 
 **Contents:** [1 Quick start](#1-quick-start) · [2 Interface tour](#2-interface-tour) · [3 What it can do](#3-what-it-can-do) · [4 How it works](#4-how-it-works) · [5 Settings](#5-make-it-yours) · [6 Try a task](#6-try-a-task) · [7 Tools](#7-tools-and-options) · [8 FAQ](#8-faq) · [9 Privacy](#9-data-and-privacy) · [10 Development](#10-documentation-and-development) · [简体中文](#简体中文)
@@ -502,25 +488,25 @@ Run on its own, the server loads all tools by default. Set `WCU_TOOL_MODE=lite` 
 
 ### 2. Interface tour
 
-These are real screenshots from DSH Desktop 2.0.18, with the Chinese interface. Each image shows only the browser window, the conversation or the settings panel; click one to see it at full size. The settings overview comes from 0.6.1 and the other settings screenshots from 0.6.0. The browser screenshot comes from 0.5.2 and the conversation screenshots from an earlier search task; neither part of the interface has changed since. The overlay images replay the record of a real task through the plugin's own overlay code.
+The images show the English settings, conversation steps and progress overlay in 0.6.8. Connection status and search content use sample data. Click an image to see it at full size.
 
-#### 2.1 Web pages are worked on in the DSH browser
+#### 2.1 Where web tasks open
 
-Web tasks go to Browser Use by default. DSH works in a browser window of its own: the window frame is DSH blue, the tab it works in shows a blue arrow as its icon, and a small glowing arrow on the page marks where it clicks. It reads pages, fills in forms and presses buttons through the browser's debugging protocol, without moving your pointer or bringing the window to the front, so you can keep using other apps. The screenshot shows the window while it filled in a sample expense form in the background (a demo page; the name is made up).
+Open **Web and browser** to install the browser extension from the store. Once connected, DSH opens new pages in your browser and uses your existing sign-ins. If the extension is disconnected, DSH uses its separate browser profile. You can also ask DSH to use that profile for a task that needs a separate sign-in.
 
-![Real screenshot of the DSH browser: a blue window frame, a blue arrow as the tab icon, a filled-in sample expense form and a small glowing arrow on the submit button](assets/desktop-browser-use-hd.png)
+![Web and browser settings showing Your browser as the recommended choice and the separate DSH browser below](assets/desktop-settings-browser-hd-en.png)
 
 #### 2.2 Every step shows up in the conversation
 
-Each desktop action is a row with a mouse icon, such as “Entered text”, “Sent a key press” or “Checked the result” (the screenshot shows the Chinese labels). Click **Steps and screenshots** to see the details and screenshots of each step.
+Each desktop action gets a row with a mouse icon. Open **Steps and screenshots** to inspect what DSH did and what it observed.
 
-![Real search demonstration: mouse-icon conversation rows for text input, key presses and result checks, with a steps and screenshots entry](assets/desktop-search-steps-hd.png)
+![English conversation steps showing text entry, key press, screen check and the result](assets/desktop-search-steps-hd-en.png)
 
 #### 2.3 Reasoning and progress overlay
 
 While DSH works on the computer, a translucent overlay in a corner of the screen shows what it is thinking and doing, step by step. Each step gets a heading with its action, followed by the reasoning for that step, the same text you see in the conversation. When the task ends, the heading shows that it is done, with the number of steps and the time taken, and the overlay shows the reply from its start for another 20 seconds. So you never have to bring the DSH window to the front to check on progress, which would interrupt the work. The overlay, the indicator bar and the AI summary use the DSH interface language: the language chosen in DSH, or the system's when none is chosen. Chinese, English and Russian are available for the overlay, indicator and AI summary. Other languages show English. The settings page still uses English for Russian.
 
-![Two frames of the progress overlay, redrawn by the plugin's overlay code from the record of a real task (open a browser, search for 晴天 and scroll to the end). Left, during the task: the heading reads DSH · step 3 · acting, the subheading reads run 7 actions: scroll the page, wait, and below it is the model's reasoning for that step, in English. Right, after the task: the heading reads DSH · done · 10 steps · 41 s, followed by the start of the reply. Both overlays have the padlock button in the top-right corner](assets/desktop-progress-overlay-hd.png)
+![English progress overlay showing the current step and progress](assets/desktop-progress-overlay-hd-en.png)
 
 The overlay is locked by default, so the mouse passes through it and it never blocks a click by you or by DSH. To move or resize it, rest the pointer on the padlock in its top-right corner: the overlay unlocks for a moment, you can drag the title or the edges, and it locks again after the pointer leaves. Only your mouse unlocks it, including a mouse you use through a remote-control tool such as UU Remote; the pointer DSH moves never does. By default the overlay shows DSH's own output and costs no extra tokens. You can switch it to AI summary in the settings; the conversation's model then writes a sentence or two about the progress every so often, which uses extra tokens.
 
@@ -530,36 +516,20 @@ Open **Computer Use**, the mouse-icon tab on the left (电脑操控 in the Chine
 
 The page also lets you choose which tools load and adjust browser options, the takeover indicator, the reasoning and progress overlay, and the stop shortcut. The small illustration beside each setting reflects your selection. Open the ⓘ icon for an explanation. **Collapse** at the right end of the Star and Issue note hides it, leaving a GitHub link and an expand arrow in the title row. Your choice survives upgrades.
 
-*The screenshot below is from v0.6.1. Work mode and Check for updates had yet to be added. Update appeared only when a newer version was available.*
-
-![Computer Use settings in v0.6.1, showing the expanded project note, Report a problem button, and tools and browser settings](assets/desktop-settings-overview-hd.png)
+![Computer Use settings in English, with main switches, work mode, browser settings and controls](assets/desktop-settings-overview-hd-en.png)
 
 #### 2.5 More screenshots
 
 <details>
-<summary>Task summary, custom tools, overlay settings, control indicators, stop settings</summary>
+<summary>Custom tools, progress overlay, indicators and stopping</summary>
 
-*The Custom tools, overlay, control indicator and stop settings screenshots below are from v0.6.0.*
+**Custom tools.** Under Work mode, choose Custom for Tool loading. You can select tools individually or by group. Changes apply immediately.
 
-**Task summary.** When a turn ends, the agent explains what it did and what it confirmed on the results page. The text in this image was written by the model used for the task.
+![English custom tool list with individual, group and select-all controls](assets/desktop-settings-tools-custom-hd-en.png)
 
-![Actual conversation summary after searching for 晴天: a new Edge window, the search query and confirmation that 周杰伦 appeared in the results](assets/desktop-search-result-hd.png)
+**Takeover cues and stopping.** You can enable the screen indicator, pointer highlight and progress overlay separately. Esc stops computer use, and you can also record your own shortcut. Choose Adjust overlay to move and resize the preview. Use More options to select source text or AI summary.
 
-**Custom tools.** Choosing Custom for Tool loading in the Work mode card opens the tool list with every tool checked; untick tools one by one or a whole group at once, and each change applies at once.
-
-![The tool list opened by choosing Custom: every tool checked by default, 26 of 26 enabled, with select-all, disable-all and group checkboxes](assets/desktop-settings-tools-custom-hd.png)
-
-**Overlay settings.** Under More options in Takeover cues and stopping you choose the overlay content: Source (DSH's own reasoning and output) by default, or AI summary, which uses extra tokens. Further down are the opacity, the corner it sits in, the lock switch and the lock shortcut. Adjust overlay at the top right shows a 60-second preview, so you can drag the overlay to the place and size you want.
-
-![Overlay settings: the Show reasoning and progress overlay and Lock and pass through mouse switches, each with a small picture, and, at the top right, the Saves instantly note and the Open overlay to adjust button; More options is open with a one-line note (dragging or resizing saves; close it with × when done), the overlay content set to Source (default) and the background opacity at 60](assets/desktop-settings-overlay-hd.png)
-
-**Control indicators.** While the agent uses the mouse or keyboard on the desktop, a blue glow lines the screen edges, a “DSH is controlling your computer” bar appears at the top or bottom (in Chinese when DSH is set to Chinese), and a DSH tag follows the pointer. The screen and pointer indicators have their own switches, and Preview shows them on your screen. Placement, text, how long they stay and remote visibility are under More options.
-
-![Control indicator settings: switches for the screen edges and status bar and for highlighting the pointer, each with a small picture, and a Preview button; More options is open with top or bottom placement, the indicator text, how many milliseconds the indicator stays after an action, and remote and recording visibility](assets/desktop-settings-indicators-hd.png)
-
-**Stop settings.** Esc stops the agent by default. You can also record your own shortcut, such as F8.
-
-![Stop settings: Esc always stops the turn, a custom stop shortcut can be recorded, and Restore default (Esc) sits at the top right](assets/desktop-settings-stop-hd.png)
+![English controls for the screen indicator, pointer highlight, progress overlay and stop shortcut](assets/desktop-settings-controls-hd-en.png)
 
 </details>
 
@@ -595,7 +565,7 @@ The plugin keeps two kinds of result apart. Input actions only report “sent”
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/architecture-en-dark.png">
-  <img alt="Architecture. You ask for tasks and change settings in DSH, and press Esc to stop. Inside DSH are the agent loop, the plugin adapter mcp/dsh-plugin.mjs (passes your settings on, tracks turns and hands the conversation’s reasoning and steps to the overlay), the settings page and step records mcp/client.js, and the official MCP bridge. The bridge talks MCP over stdio to the MCP server mcp/server.mjs, which offers tools by preset (All 26, Lite 12, Lazy 1, Custom), checks arguments and hands each call to one of two lanes. Browser Use: calls with browserTab or a page element ID go to the browser lane mcp/browser.mjs inside the server, which reads and acts inside pages over the Chrome DevTools Protocol (CDP), with no pointer, no foreground change and no takeover indicator. It drives the DSH browser (by default the Windows default browser with a fresh temporary profile each time, or one kept profile with Keep website sign-ins on); with the experimental Connect browser on and Allow clicked in that browser, it also works in your own open Chrome or Edge. Computer Use: all other calls go one at a time to the long-running PowerShell backend scripts/windows-uia.ps1, which works on your Windows desktop through UI Automation, mouse and keyboard, windows, capture and text recognition; the browser toolbar and page content the browser lane cannot read are handled here too. The takeover helper scripts/windows-takeover.ps1 is a separate process: it shows the screen indicators when Computer Use needs the mouse or keyboard, draws the reasoning and progress overlay step by step, and listens for Esc itself, not through DSH." src="assets/diagrams/architecture-en-light.png">
+  <img alt="Architecture. You ask for tasks and change settings in DSH, and press Esc to stop. Inside DSH are the agent loop, the plugin adapter mcp/dsh-plugin.mjs (passes your settings on, tracks turns and hands the conversation’s reasoning and steps to the overlay), the settings page and step records mcp/client.js, and the official MCP bridge. The bridge talks MCP over stdio to the MCP server mcp/server.mjs, which offers tools by preset (All 26, Lite 12, Lazy 1, Custom), checks arguments and hands each call to one of two lanes. Browser Use: calls with browserTab or a page element ID go to the browser lane mcp/browser.mjs inside the server, which reads and acts inside pages over the Chrome DevTools Protocol (CDP), with no pointer, no foreground change and no takeover indicator. It drives the DSH browser (by default the Windows default browser with a fresh temporary profile each time, or one kept profile with Keep sign-ins on); with the experimental Connect browser on and Allow clicked in that browser, it also works in your own open Chrome or Edge. Computer Use: all other calls go one at a time to the long-running PowerShell backend scripts/windows-uia.ps1, which works on your Windows desktop through UI Automation, mouse and keyboard, windows, capture and text recognition; the browser toolbar and page content the browser lane cannot read are handled here too. The takeover helper scripts/windows-takeover.ps1 is a separate process: it shows the screen indicators when Computer Use needs the mouse or keyboard, draws the reasoning and progress overlay step by step, and listens for Esc itself, not through DSH." src="assets/diagrams/architecture-en-light.png">
 </picture>
 
 The blue parts are this plugin's code, and the grey parts come from DSH, Windows or the browser. Here is what each part does:
@@ -611,7 +581,7 @@ See the [architecture notes](docs/wiki/architecture.md) for more detail.
 
 ### 5. Make it yours
 
-Change these in **Settings → Computer Use**. As on DSH's own settings pages, a change applies as you make it: switches and choices at once, typed values when you press Enter or leave the field, and a note at the bottom shows the result. The page has six parts: Main switches, Work mode (Desktop and Tool loading), Web and browser, Takeover cues and stopping, Updates, and Advanced (local icon recognition and saved workflows) at the end. **Restore defaults** at the bottom right returns every setting you changed to its default, after one confirmation. The page follows DSH's light or dark theme. If the settings cannot be read, the page says so instead of showing defaults that look valid.
+Change these in **Settings → Computer Use**. As on DSH's own settings pages, a change applies as you make it: switches and choices at once, typed values when you press Enter or leave the field, and a note at the bottom shows the result. The page has six parts: Main switches, Work mode (Desktop and Tool loading), Web and browser (two boxes: Your browser (recommended) and the DSH browser), Takeover cues and stopping, Updates, and Advanced (local icon recognition and saved workflows) at the end. **Restore defaults** at the bottom right returns every setting you changed to its default, after one confirmation. The page follows DSH's light or dark theme. If the settings cannot be read, the page says so instead of showing defaults that look valid.
 
 #### 5.1 Settings
 
@@ -626,12 +596,12 @@ Change these in **Settings → Computer Use**. As on DSH's own settings pages, a
 | Local icon recognition (experimental) | In Advanced, off by default. Turn it on when DSH can see a window but cannot find its toolbar icons: icons are recognized on this PC with OmniParser, which needs its own Python 3.11 environment; the setup starts with Recommended: let DSH do it, a sentence you can send to DSH so that it prepares it for you. Check environment says which Python, packages or models are still missing; when Hugging Face cannot be reached, the commands on the page download the models through a mirror to this PC, and the plugin checks every file's SHA-256 before loading it. See [the tool guide](docs/wiki/mcp-tools.md) |
 | Learning | In Advanced; **If asked** by default: after a task, say “learn this” or “remember how you did this”, and DSH saves one or two sentences on what worked in that program or site, to use there next time. **Auto** also records which controls and actions each task used, on this computer only (no typed text, passwords or screenshots), and at the **Review** frequency (daily, weekly or every 20 tasks; weekly by default) has the conversation’s model turn the records into notes. **Off** saves nothing new and uses no saved notes. See 6.3 |
 | Browser Use | On by default. Turning it off removes `browserTab` and browser routing instructions, never launches a browser, and rejects browser calls with `WCU_BROWSER_DISABLED` |
-| Prefer web page controls | On by default. Pages it can read and operate directly are handled in the background, without moving the pointer or taking the foreground; desktop apps and page content it cannot read go to Computer Use |
-| Show browser window | On by default, so you can watch the DSH browser; turn it off to run the browser in the background with no window |
+| Prefer web controls | On by default. Pages it can read and operate directly are handled in the background, without moving the pointer or taking the foreground; desktop apps and page content it cannot read go to Computer Use |
+| Show window | On by default, so you can watch the DSH browser; turn it off to run the browser in the background with no window |
 | Browser | Follows the Windows default browser, or choose Edge, Chrome or the Firefox family (experimental); when the default is neither Edge nor Chrome, an installed Chrome or Edge is used. The Firefox family starts with the Windows default one; see [Firefox-family browsers](docs/browser-bidi.md). For a portable browser that is not registered with Windows, choose Custom and enter its path; Check beside it starts the browser once, the way the plugin does. See [finding the browser and fixing startup](docs/browser-setup.md) (in Chinese) |
-| Keep website sign-ins | Off by default. When on, the DSH browser keeps one profile, and sites you sign in to in its window are still signed in next time; nothing to set up in your own browser and no prompts to allow. The settings page says how to sign in, where the sign-ins are kept and the risks; see 7.4 |
-| Connect browser (experimental) | Off by default. When on, the agent can work in the Chrome or Edge you already have open. First allow remote debugging at `chrome://inspect/#remote-debugging` (or `edge://inspect/#remote-debugging`); after that the browser asks you once for each new connection, and one connection serves every conversation while DSH runs. Only the browser chosen under Browser is used, and Default means the Windows default browser; it is unavailable for the Firefox family. See 7.4 |
-| Browser extension (experimental) | On by default; takes effect once the “dsh-computer-use-win Browser Connector” extension is installed in your Chrome or Edge. The agent then works in your signed-in browser directly: no remote debugging to turn on, no Allow prompt, and it reconnects by itself after DSH or the browser restarts. Install on the settings page shows the steps and then says connected. When it is installed but switched off (for example after Edge’s prompt about developer-mode extensions), the card says so and **Turn on** shows how to switch it back on. See 7.4 |
+| Keep sign-ins | Off by default. When on, the DSH browser keeps one profile, and sites you sign in to in its window are still signed in next time; nothing to set up in your own browser and no prompts to allow. The settings page says how to sign in, where the sign-ins are kept and the risks; see 7.4 |
+| Remote debugging | Off by default. In the **Your browser** box, open **Can’t install the extension? See alternatives**, read the setup, then turn on the switch at the top right of the steps. Confirm each new connection in the browser. See 7.4 |
+| Browser extension (recommended) | In the **Your browser** box. Connect your signed-in browser through the extension. Choose **Install extension**, select a browser, then open its store. Settings shows **Connected** when ready. You can also open the [Chrome Web Store](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp). See 7.4 |
 | Screen indicator | Turn the edge glow and the status bar on or off. Change the text, put the bar at the top or bottom, and choose how long it stays after a turn ends (0.2–3 seconds) |
 | Pointer indicator | Turn the glow and DSH tag at the pointer on or off on their own. Your Windows pointer style is not changed, and the tag stays clear of enlarged pointers |
 | Visible in remote sessions and recordings | On by default, so UU Remote, screen sharing and recordings can show the indicators and the reasoning and progress overlay too, including the model's reasoning and replies. It keeps up when you change monitors, layout or scaling |
@@ -737,10 +707,12 @@ For web pages, the plugin does not have to read screenshots or move the mouse. I
 
 The browser comes from one of four places:
 
-- **The agent browser (default).** The first `new-tab` opens a visible browser window without bringing it to the front. Which browser is a setting: by default the Windows default browser, and an installed Chrome or Edge when that is neither; the Firefox family is an experimental choice that runs in the background (see [Firefox-family browsers](docs/browser-bidi.md)). It starts from a fresh temporary profile every time, and its tabs run in a separate isolated context, so they never see your cookies, sign-ins or history. It exits with the plugin process and closes after 10 idle minutes headless or two hours visible; page activity also extends its lifetime. Edge signs a new profile in to your Windows Microsoft account on its own; the agent's tabs stay in the isolated context and cannot use that sign-in, the window shows no account, and the temporary profile is deleted after the browser closes. Turn off Show browser window in settings to run it in the background with no window. Browser Use shows no screen edges or pointer tag.
-- **Keep website sign-ins.** For tasks that need you signed in, turn on Keep website sign-ins in the settings; it is off by default. The DSH browser then stops starting from a temporary profile and keeps one profile per browser (`kept-edge`, `kept-chrome` under `%USERPROFILE%\.dsh\dsh-computer-use-win\agent-browser`): sites you sign in to in its window (the blue frame) are still signed in for later tasks, also sites where you did not tick “remember me”. The first time a task needs a site that asks you to sign in, the agent asks you to sign in once in that window; you type passwords and codes yourself. Your own browser is never touched: no remote debugging to turn on and no prompts to allow. With Edge, Edge signs this profile in with the Microsoft account of your Windows, so Microsoft’s own sites are signed in already; choose Chrome to avoid that. Sign-ins stay when you turn the switch off; to remove them all, exit DSH and delete that folder. Risks: DSH acts as you on the sites you signed in to there; page text can try to steer the agent; in 0.6.0, CDP uses a named pipe with no local debugging port, though sign-ins stay in that profile folder and remain readable by other programs under your Windows account.
-- **Connect browser (experimental).** Off by default. When on, `list_windows` only reads the `DevToolsActivePort` file the browser writes, lists your browser as available and offers a `"<browser id>:connect"` handle; it neither connects nor shows a prompt. The agent first asks you to get ready to click Allow in the browser, then writes `connect` to that handle with `set_value`, and only then does the browser ask you. A refusal or timeout stops there with no automatic retry, and the listing says not allowed or timed out, so prompts never pile up. One connection serves every conversation while DSH runs: later conversations see the browser listed as connected, and the agent neither connects again nor asks you. After DSH or the browser restarts, debugging is stopped in the browser, the tool, browser or run-location settings change, or the plugin updates, it has to connect again and the browser asks again; the browser asks for each connection, and the plugin cannot remember the answer for you. Once connected, tool results show the addresses of your own tabs without the part after `?` or `#`. The agent works only in tabs you mention or tabs it opened, and asks before sending, buying, deleting or changing account settings. Disconnecting leaves your browser running. While connected, the browser shows a bar saying it is controlled by automated test software.
-- **Browser extension (experimental).** Install the Computer Use plugin (`dsh-computer-use-win` 0.6.6 or later) in DSH Desktop for Windows and add its companion extension, `dsh-computer-use-win Browser Connector`, to Chrome or Edge. The Microsoft Edge Add-ons edition requires desktop plugin 0.6.7 or later. It reconnects automatically when you reopen the browser or restart DSH. DSH can use tabs it opens for a task. To use a tab you already have open, open the extension in that tab, check the site and choose **Allow this tab**. One approval covers repeated actions in that tab on the same origin during the connection. Closing the tab, changing origin, stopping or disconnecting clears the corresponding grant. While DSH operates a tab, the browser shows a debugging notice below the address bar. A blue pointer marks the action on the page. To stop this turn’s browser actions, click **Cancel** in that notice or open the extension in the toolbar and click **Stop**. Turn off **Let DSH control this browser** to pause the connection. The extension supports cross-site frames, dialogs and screenshots. You choose upload files in the browser’s file picker. For installation, open **Web pages and browser** in DSH settings. Until a public store listing is available, follow the instructions for Developer mode and **Load unpacked**.
+- **The agent browser (default).** The first `new-tab` opens a visible browser window without bringing it to the front. Which browser is a setting: by default the Windows default browser, and an installed Chrome or Edge when that is neither; the Firefox family is an experimental choice that runs in the background (see [Firefox-family browsers](docs/browser-bidi.md)). It starts from a fresh temporary profile every time, and its tabs run in a separate isolated context, so they never see your cookies, sign-ins or history. It exits with the plugin process and closes after 10 idle minutes headless or two hours visible; page activity also extends its lifetime. Edge signs a new profile in to your Windows Microsoft account on its own; the agent's tabs stay in the isolated context and cannot use that sign-in, the window shows no account, and the temporary profile is deleted after the browser closes. Turn off Show window in settings to run it in the background with no window. Browser Use shows no screen edges or pointer tag.
+- **Keep sign-ins.** For tasks that need you signed in, turn on Keep sign-ins in the settings; it is off by default. The DSH browser then stops starting from a temporary profile and keeps one profile per browser (`kept-edge`, `kept-chrome` under `%USERPROFILE%\.dsh\dsh-computer-use-win\agent-browser`): sites you sign in to in its window (the blue frame) are still signed in for later tasks, also sites where you did not tick “remember me”. The first time a task needs a site that asks you to sign in, the agent asks you to sign in once in that window; you type passwords and codes yourself. Your own browser is never touched: no remote debugging to turn on and no prompts to allow. With Edge, Edge signs this profile in with the Microsoft account of your Windows, so Microsoft’s own sites are signed in already; choose Chrome to avoid that. Sign-ins stay when you turn the switch off; to remove them all, exit DSH and delete that folder. Risks: DSH acts as you on the sites you signed in to there; page text can try to steer the agent; in 0.6.0, CDP uses a named pipe with no local debugging port, though sign-ins stay in that profile folder and remain readable by other programs under your Windows account.
+- **Remote debugging.** Find it under Your browser → Can’t install the extension? See alternatives. It is off by default. When on, `list_windows` only reads the `DevToolsActivePort` file the browser writes, lists your browser as available and offers a `"<browser id>:connect"` handle; it neither connects nor shows a prompt. The agent first asks you to get ready to click Allow in the browser, then writes `connect` to that handle with `set_value`, and only then does the browser ask you. A refusal or timeout stops there with no automatic retry, and the listing says not allowed or timed out, so prompts never pile up. One connection serves every conversation while DSH runs: later conversations see the browser listed as connected, and the agent neither connects again nor asks you. After DSH or the browser restarts, debugging is stopped in the browser, the tool, browser or run-location settings change, or the plugin updates, it has to connect again and the browser asks again; the browser asks for each connection, and the plugin cannot remember the answer for you. Once connected, tool results show the addresses of your own tabs without the part after `?` or `#`. The agent works only in tabs you mention or tabs it opened, and asks before sending, buying, deleting or changing account settings. Disconnecting leaves your browser running. While connected, the browser shows a bar saying it is controlled by automated test software.
+**Which browser opens a new task tab.** DSH uses your connected browser first and falls back to the dedicated DSH browser when it is disconnected. It reports the fallback if the extension previously connected. Ask for the DSH browser to use its separate profile.
+
+- **Browser extension (recommended).** Install the Computer Use plugin (`dsh-computer-use-win` 0.6.6 or later) in DSH Desktop for Windows and add its companion extension, `dsh-computer-use-win Browser Connector`, to Chrome or Edge. The Microsoft Edge Add-ons edition requires desktop plugin 0.6.7 or later. It reconnects automatically when you reopen the browser or restart DSH. DSH can use tabs it opens for a task. To use a tab you already have open, open the extension in that tab, check the site and choose **Allow this tab**. One approval covers repeated actions in that tab on the same origin during the connection. Closing the tab, changing origin, stopping or disconnecting clears the corresponding grant. While DSH operates a tab, the browser shows a debugging notice below the address bar. A blue pointer marks the action on the page. To stop this turn’s browser actions, click **Cancel** in that notice or open the extension in the toolbar and click **Stop**. Turn off **Let DSH control this browser** to pause the connection. The extension supports cross-site frames, dialogs and screenshots. You choose upload files in the browser’s file picker. To install, open **Web and browser → Your browser → Install extension**. Chrome and Edge can install it from the [Chrome Web Store](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp). If the store is unavailable or the download fails, expand **Can’t install from the store? Use the local extension**. Each installation method offers its own prompt to copy to DSH.
 - **Find pages and downloads.** Open **Find pages and downloads** from the extension menu and choose bookmarks, history, recently closed pages, frequently visited sites or downloads. Your browser asks for each source when you first use it. With companion 0.6.7, ask DSH to find an item, choose **Review DSH’s search request** in the extension and share the matches you select. Download search shows the actual filename and location. Enable the side panel or right-click entry under **Browser shortcuts**.
 - **Updating an existing developer-mode extension.** After upgrading the desktop plugin from 0.6.6, open Browser Connector in the browser toolbar. Review the new permissions for tab groups, the side panel and reconnecting, then choose **Apply extension update**. If a task is using the browser, wait until it finishes. A fresh installation is ready to use.
 
@@ -793,7 +765,7 @@ The TXT contains the plugin version and install source, DSH and runtime details,
 
 Reading controls, text recognition, screenshots and input all run on your computer. The results go to DSH or another caller, and whether they are then sent to a remote model depends on your DSH and model settings. Screenshots and recognized text can include sensitive content from your windows, so hide accounts, paths, passwords and private chats before you share logs or open an issue.
 
-Pages read through the browser lane are also processed on your computer before they go to the caller. By default the agent browser carries no sign-ins; with Keep website sign-ins on, the agent can read and operate the sites you signed in to in the DSH browser. With Connect browser on and a connection allowed, the agent can read and operate every site signed in to in that browser, so turn it on only when needed, and you can turn remote debugging off in the browser afterwards. The same holds once the browser extension is installed; when you do not need it, turn off Browser extension in the settings, or “Let DSH control this browser” in the extension's menu. Page text can also carry instructions aimed at the agent, so every page outline starts by reminding the model that page content is untrusted and only your instructions count.
+Pages read through the browser lane are also processed on your computer before they go to the caller. By default the agent browser carries no sign-ins; with Keep sign-ins on, the agent can read and operate the sites you signed in to in the DSH browser. With Remote debugging on and a connection allowed, the agent can read and operate every site signed in to in that browser, so turn it on only when needed, and you can turn remote debugging off in the browser afterwards. With the extension, approve access before DSH uses an existing tab. To pause the connection, turn off **Browser extension** in the **Your browser** box in settings or “Let DSH control this browser” in the extension menu. Page text can also carry instructions aimed at the agent, so every page outline starts by reminding the model that page content is untrusted and only your instructions count.
 
 The settings page reads this plugin’s `latest` from npm (registry.npmjs.org) and checks the installed package in the active local profile. The npm request uses the package name.
 

@@ -34,7 +34,8 @@ export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   browserApp: choice(BROWSER_APPS, 'default', '使用的浏览器 / Browser'),
   browserPath: {type:'text',default:'',maxLength:1024,allowEmpty:true,description:'自定义浏览器路径 / Custom browser executable'},
   browserSignIn: toggle(false, '记住登录 / Keep sign-ins'),
-  browserAttachUser: toggle(false, '连接我自己的浏览器 / Attach to my own browser'),
+  browserAttachUser: toggle(false, '远程调试连接 / Remote debugging'),
+  browserAttachApp: choice(['default','chrome','edge'], 'default', '远程调试的浏览器 / Remote debugging browser'),
   // #112: the DSH browser extension connects the user's Chrome or Edge with no prompt.
   browserExtension: toggle(true, '浏览器扩展 / Browser extension'),
   progressOverlayEnabled: toggle(true, '思考与操作浮窗 / Progress overlay'),

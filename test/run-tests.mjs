@@ -98,6 +98,7 @@ const suites = [
   ['test-cases', process.execPath, ['test/test-cases.mjs']],
   ['experience', process.execPath, ['test/experience.mjs']],
   ['browser-attach-user', process.execPath, ['test/browser-attach-user.mjs']],
+  ['browser-local-first', process.execPath, ['test/browser-local-first.mjs']],
   ['browser-extension', process.execPath, ['test/browser-extension.mjs']],
   ['browser-extension-install', process.execPath, ['test/browser-extension-install.mjs']],
   ['browser-extension-pipe', process.execPath, ['test/browser-extension-pipe.mjs']],

@@ -42,6 +42,7 @@ app.whenReady().then(async()=>{
         "if(call.method==='POST'){if(o.busy)return {status:409,body:{failure:{code:'OPERATION_BUSY'}}};if(q.get('version')===o.installed)return {status:400,body:{failure:{code:'RESOLVED_VERSION_MISMATCH'}}};n++;return {status:202,body:{operation:{operationId:'boot-update-'+n,state:'running',progress:{phase:'resolving'}}}};}"+
         "return o.absent||o.removed||!o.installed?{status:404,body:{}}:{status:200,body:{package:{source:'npm',installedVersion:o.installed,runningVersion:window.V,profile:o.profile||'desktop'}}};"+
       "}"+
+      "if(u.startsWith('/dsh-computer-use-win/api/browser-extension?openStore='))return {status:window.storeOpenStatus,body:{ok:window.storeOpenStatus===200}};"+
       "if(u==='/dsh-computer-use-win/api/browser-extension')return call.headers['x-wcu-request']==='1'?{status:200,body:JSON.parse(JSON.stringify(window.extensionState))}:{status:403,body:{}};"+
       "if(u==='/dsh-computer-use-win/api/restart')return call.method==='GET'?{status:200,body:{supported:!!o.pluginRestart}}:o.pluginRestart?{status:200,body:{ok:true}}:{status:409,body:{ok:false,error:'WCU_RESTART_UNSUPPORTED'}};"+
       "if(u==='https://registry.npmjs.org/dsh-computer-use-win/latest'&&o.npmDown)throw new TypeError('npm unreachable');"+
@@ -50,7 +51,7 @@ app.whenReady().then(async()=>{
       "if(u==='https://registry.npmjs.org/dsh-computer-use-win/latest'){const npm=o.npm===undefined?o.latest:o.npm;return npm?{status:200,body:{name:'dsh-computer-use-win',version:npm}}:{status:404,body:{error:'Not found'}};}"+
       "return {status:404,body:null};};fake.o=o;return fake;};"+
     // #112: the plugin's browser extension route; nothing installed yet.
-    "window.extensionFolder='C:\\\\Users\\\\me\\\\AppData\\\\Local\\\\dsh-computer-use-win\\\\browser-extension';"+
+    "window.storeOpenStatus=200;window.extensionFolder='C:\\\\Users\\\\me\\\\AppData\\\\Local\\\\dsh-computer-use-win\\\\browser-extension';"+
     "window.extensionState={ok:true,available:true,profileFolder:'D:/DSH data/dsh-computer-use-win/agent-browser',folder:window.extensionFolder,extensionVersion:'0.1.0',browsers:[{id:'edge',installed:true,registered:true,connected:false,product:null,seenAt:null,page:'edge://extensions'},{id:'chrome',installed:true,registered:true,connected:false,product:null,seenAt:null,page:'chrome://extensions'}]};"+
     "window.V="+JSON.stringify(require('../package.json').version)+";window.fakeFetch=window.fakeUpdate({installed:window.V,latest:window.V});"+
     // A settings nav button like DSH's, so the update dot can be checked.
@@ -104,7 +105,13 @@ app.whenReady().then(async()=>{
   // Every card holds two settings to a row with no half-empty row, each
   // switch shares its line with its name, and no name or caption wraps.
   const rows=await evaluate("JSON.stringify([...document.querySelectorAll('[data-wincu-settings] .wcu-grid')].filter(g=>g.offsetParent!==null).map(g=>g.children.length))");
-  assert.deepEqual(JSON.parse(rows),[4,2,6,4,2,4],'Capabilities and takeover each fill two full rows and web three (the extension and where it is); the work mode and tool loading share one, so do the two update switches; Advanced has local icon recognition and saved workflows, then self-learning and its review frequency');
+  assert.deepEqual(JSON.parse(rows),[4,2,2,2,4,2,4],'The DSH browser and the local browser each hold one full row; remote debugging stays folded');
+  // 网页与浏览器: two boxes, each titled with what it brings. The program is
+  // chosen on the first box's title line, at the right switch line; the
+  // extension and remote debugging sit in the local browser's box.
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-browser-policy] .wcu-lane-head')].map(h=>[...h.querySelectorAll('h4,.wcu-lane-note')].map(e=>e.textContent).join('|'))"),['本地浏览器|连接后优先使用，沿用你的登录状态','DSH 专用浏览器|使用独立配置，适合需要分开登录的任务']);
+  assert.ok(await evaluate("!!document.querySelector('[data-wincu-dedicated-browser] .wcu-lane-head select#wincu-page-browserApp')&&!!document.querySelector('[data-wincu-dedicated-browser] #wincu-page-browserSignIn')&&!!document.querySelector('[data-wincu-personal-browser] #wincu-page-browserExtension')&&!!document.querySelector('[data-wincu-personal-browser] [data-wincu-browser-fallback] #wincu-page-browserAttachUser')"),'Each setting sits in its own browser\'s box');
+  assert.ok(await evaluate("Math.abs(document.getElementById('wincu-page-browserApp').getBoundingClientRect().right-document.getElementById('wincu-page-browserSignIn').getBoundingClientRect().right)<=1"),'The program choice ends on the right switch line');
   // Self-learning: two dropdown tiles in Advanced (说了才学 by default; the
   // review frequency locked unless automatic), and under them the notes line
   // from the self-learning route: the list, a note back on, a delete, a review.
@@ -163,6 +170,16 @@ app.whenReady().then(async()=>{
   await evaluate("document.getElementById('wincu-page-progressOverlayEnabled').click()");
   await until("window.snapshot.value.progressOverlayEnabled===true");
   // Changes made together reach the host as one save; a browser change says when it applies.
+  assert.equal(await evaluate("document.querySelector('[data-wincu-browser-fallback]').open"),false,'Advanced browser connections start folded');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-attach-notice]').getClientRects().length"),0,'Remote-debugging steps are hidden by default');
+  await evaluate("document.querySelector('[data-wincu-browser-fallback] summary').click()");
+  await until("document.querySelector('[data-wincu-attach-notice]').getClientRects().length>0");
+  await evaluate("window.setSelect('browserAttachApp','chrome')");
+  await until("window.snapshot.value.browserAttachApp==='chrome'");
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-attach-notice] code')].map(x=>x.textContent)"),['chrome://inspect/#remote-debugging']);
+  assert.equal(await evaluate("document.getElementById('wincu-page-browserApp').value"),'default','The fallback selects its own browser');
+  await evaluate("window.setSelect('browserAttachApp','default')");
+  await until("window.snapshot.value.browserAttachApp==='default'");
   await evaluate("window.writes=[];document.getElementById('wincu-page-browserAttachUser').click();document.getElementById('wincu-page-progressOverlayLocked').click()");
   await until("window.snapshot.value.browserAttachUser===true&&window.snapshot.value.progressOverlayLocked===false");
   assert.equal(await evaluate('window.writes.length'),1,'Changes made together are saved in one host transaction');
@@ -170,6 +187,8 @@ app.whenReady().then(async()=>{
   await until("(document.querySelector('[data-wincu-status]')?.textContent||'').includes('关闭 DSH 浏览器')");
   await evaluate("document.getElementById('wincu-page-browserAttachUser').click()");
   await until("window.snapshot.value.browserAttachUser===false");
+  await evaluate("document.querySelector('[data-wincu-browser-fallback] summary').click()");
+  assert.equal(await evaluate("document.querySelector('[data-wincu-browser-fallback]').open"),false,'Remote-debugging setup can be collapsed again');
   await evaluate("document.getElementById('wincu-page-progressOverlayLocked').click()");
   await until("window.snapshot.value.progressOverlayLocked===true");
   // More options: a choice applies at once; a typed value on Enter or when its field is left.
@@ -207,7 +226,7 @@ app.whenReady().then(async()=>{
   assert.deepEqual(await evaluate("[...document.getElementById('wincu-page-toolPreset').options].map(x=>x.value)"),['full','lazy','lite','custom'],'All, the default, comes first');
   assert.equal(await evaluate("document.getElementById('wincu-page-tip-toolPreset').textContent"),'全部：一次加载全部 26 个工具（默认）。工具越少，越省上下文。','The hint names the choice, its count and its cost');
   // No line of small print under a setting (only the experimental tag), and no hint on a card title.
-  assert.ok(await evaluate("(c=>c.length>0&&c.every(text=>text==='实验'))([...document.querySelectorAll('[data-wincu-settings] .wcu-caption')].filter(e=>e.offsetParent!==null).map(e=>e.textContent))"),'Only the experimental tag sits under a name');
+  assert.ok(await evaluate("(c=>c.length>0&&c.every(text=>text==='实验'||text==='推荐'))([...document.querySelectorAll('[data-wincu-settings] .wcu-caption')].filter(e=>e.offsetParent!==null).map(e=>e.textContent))"),'Only the experimental tag sits under a name');
   assert.equal(await evaluate("document.querySelectorAll('[data-wincu-settings] .wcu-section-head .wcu-info').length"),0,'Card titles carry no hint');
   assert.equal(await evaluate("document.getElementById('wincu-page-caps-title').textContent"),'总开关','The first card is the main switches');
   assert.equal(await evaluate("document.getElementById('wincu-page-advanced-title').textContent"),'高级','The last card is Advanced');
@@ -235,6 +254,10 @@ app.whenReady().then(async()=>{
   assert.ok(!/inspect|remote-debugging|允许提示/.test(notice.text.replace('也不会弹出允许提示','')),'Nothing to set up in the user\'s own browser');
   assert.ok(notice.edge&&!notice.hidden,'The default browser may be Edge, so its Microsoft account sign-in is named');
   assert.ok(notice.inside&&notice.fits,'The notice fits the page');
+  await evaluate("document.querySelector('[data-wincu-signin-notice]>summary').click()");
+  assert.equal(await evaluate("document.querySelector('[data-wincu-signin-notice]').open"),false,'The sign-in guide can be folded with the setting still on');
+  assert.equal(await evaluate('window.snapshot.value.browserSignIn'),true);
+  await evaluate("document.querySelector('[data-wincu-signin-notice]>summary').click()");
   await chooseApp('firefox');
   await until("!!document.querySelector('[data-wincu-firefox-notice]')&&window.snapshot.value.browserApp==='firefox'");
   const firefoxNotice = await evaluate("document.querySelector('[data-wincu-firefox-notice]').textContent");
@@ -242,8 +265,9 @@ app.whenReady().then(async()=>{
   assert.match(firefoxNotice, /后台/);
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-signin-notice]')"),false,'Firefox must not offer Chromium visible sign-in instructions');
   assert.deepEqual(await evaluate("(()=>{const s=document.getElementById('wincu-page-browserVisible');return [s.checked,s.disabled]})()"),[false,true],'The Firefox that DSH starts has no window, so choosing Firefox turns the window switch off');
-  assert.deepEqual(await evaluate("(()=>{const art=document.querySelector('label.wcu-art[for=\"wincu-page-browserApp\"]'),cap=art.querySelector('text').getBoundingClientRect(),box=art.getBoundingClientRect();return [art.querySelector('text').textContent,cap.left>=box.left&&cap.right<=box.right]})()"),['Firefox',true],'The browser picture names Firefox inside its frame');
+  assert.deepEqual(await evaluate("(()=>{const s=document.getElementById('wincu-page-browserApp'),t=s.closest('.wcu-lane-head').querySelector('h4'),a=s.getBoundingClientRect(),b=t.getBoundingClientRect();return [s.selectedOptions[0].textContent,Math.abs((a.top+a.bottom)/2-(b.top+b.bottom)/2)<=4]})()"),['Firefox',true],'The DSH browser box names Firefox on its title line');
   assert.equal(await evaluate('window.snapshot.value.browserVisible'),false,'The window switch is saved off with Firefox');
+  assert.ok(await evaluate("!document.getElementById('wincu-page-browserExtension').disabled&&!document.getElementById('wincu-page-browserAttachUser').disabled"),'Firefox changes only the dedicated browser');
   await new Promise(resolve=>setTimeout(resolve,300));
   await savePicture('settings-firefox.png');
   await chooseApp('chrome');
@@ -324,22 +348,24 @@ app.whenReady().then(async()=>{
   const extensionState=()=>evaluate("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState");
   await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionMissing'");
   assert.equal(await evaluate("document.getElementById('wincu-page-browserExtension').checked"),true,'On by default');
-  assert.deepEqual(await evaluate("(e=>[(t=>{const c=t.cloneNode(true);c.querySelectorAll('.wcu-tip').forEach(x=>x.remove());return c.textContent})(e.querySelector('.wcu-item-title')),e.querySelector('[data-wincu-extension-install]').textContent])(document.querySelector('[data-wincu-extension-state]'))"),['还没装扩展','安装']);
+  assert.equal(await evaluate("document.querySelector('[data-wincu-personal-browser] [data-wincu-recommended]').textContent"),'推荐');
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-browser-policy] .wcu-tag')].map(t=>t.textContent)"),['推荐'],'Browser connections are no longer marked experimental; only the extension is tagged, as recommended');
+  assert.deepEqual(await evaluate("(e=>[(t=>{const c=t.cloneNode(true);c.querySelectorAll('.wcu-tip').forEach(x=>x.remove());return c.textContent})(e.querySelector('.wcu-item-title')),e.querySelector('[data-wincu-extension-install]').textContent])(document.querySelector('[data-wincu-extension-state]'))"),['还没装扩展','安装扩展']);
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-extension-guide]')"),false,'The steps stay folded until Install');
   await evaluate("window.fetchCalls=[];document.querySelector('[data-wincu-extension-install]').click()");
   await until("!!document.querySelector('[data-wincu-extension-guide=edge]')");
   await until("window.fetchCalls.some(c=>c.url==='/dsh-computer-use-win/api/browser-extension'&&c.method==='POST')");
   assert.deepEqual(await evaluate("window.fetchCalls.filter(c=>c.url==='/dsh-computer-use-win/api/browser-extension').map(c=>c.method+'|'+c.headers['x-wcu-request'])").then(calls=>calls.slice(0,1)),['POST|1'],'Install registers the host first, with the plugin header');
   const folder=await evaluate('window.extensionFolder');
-  const guide=await evaluate("(g=>({codes:[...g.querySelectorAll('code')].map(c=>c.textContent),text:g.textContent,fold:g.querySelector('[data-wincu-extension-fold]').textContent,choices:[...g.querySelectorAll('.wcu-segment label')].map(l=>l.textContent),install:!!document.querySelector('[data-wincu-extension-install]')}))(document.querySelector('[data-wincu-extension-guide]'))");
-  assert.deepEqual(guide.codes.slice(1),['edge://extensions',folder],'The address to paste, then the folder to choose');
-  assert.ok(guide.codes[0].includes(folder)&&guide.codes[0].includes('“加载解压缩的扩展”'),'The sentence for DSH names the folder and Edge\'s button');
-  assert.ok(guide.text.includes('打开“开发人员模式”，再点“加载解压缩的扩展”。')&&guide.text.includes('关掉后 DSH 就连不上了'),'Edge\'s words, and its startup prompt');
+  const guide=await evaluate("(g=>({codes:[...document.querySelectorAll('[data-wincu-extension-local]>ol code')].map(c=>c.textContent),prompt:document.querySelector('[data-wincu-ask-dsh=extension-local] code').textContent,localOpen:document.querySelector('[data-wincu-browser-fallback]').open,text:document.querySelector('[data-wincu-browser-fallback]').innerText,fold:g.querySelector('[data-wincu-extension-fold]').textContent,choices:[...g.querySelectorAll('.wcu-segment label')].map(l=>l.textContent),install:!!document.querySelector('[data-wincu-extension-install]')}))(document.querySelector('[data-wincu-extension-guide]'))");
+  assert.deepEqual(guide.codes,['edge://extensions',folder],'The address to paste, then the folder to choose');
+  assert.ok(guide.localOpen&&guide.prompt.includes(folder)&&guide.prompt.includes('“加载解压缩的扩展”'),'The sentence for DSH names the folder and Edge\'s button');
+  assert.ok(guide.text.includes('打开“开发人员模式”，再点“加载解压缩的扩展”。')&&guide.text.includes(zh.extensionRisk3),'Edge\'s words, and its startup prompt');
   assert.deepEqual(guide.choices,['Edge','Chrome'],'Both installed browsers can be chosen');
   assert.equal(guide.fold,'折叠'); assert.equal(guide.install,false,'Install hides while its steps are open');
   await evaluate("document.querySelector('[data-wincu-extension-guide] input[value=chrome]').click()");
   await until("!!document.querySelector('[data-wincu-extension-guide=chrome]')");
-  assert.ok(await evaluate("(g=>g.textContent.includes('chrome://extensions')&&g.textContent.includes('打开“开发者模式”，再点“加载未打包的扩展程序”。')&&!g.textContent.includes('Edge 启动时'))(document.querySelector('[data-wincu-extension-guide]'))"),'Chrome\'s address and words');
+  assert.ok(await evaluate("(g=>g.textContent.includes('chrome://extensions')&&g.textContent.includes('打开“开发者模式”，再点“加载未打包的扩展程序”。')&&!g.textContent.includes('Edge 启动时'))(document.querySelector('[data-wincu-browser-fallback]'))"),'Chrome\'s address and words');
   const guideLayout=await evaluate("(()=>{document.getElementById('app').style.width='559px';const g=document.querySelector('[data-wincu-extension-guide]'),head=g.querySelector('.wcu-guide-head'),s=document.querySelector('[data-wincu-settings]').getBoundingClientRect(),r=g.getBoundingClientRect(),tops=[...head.children].map(c=>Math.round(c.getBoundingClientRect().top+c.getBoundingClientRect().height/2));return {inside:r.left>=s.left-1&&r.right<=s.right+1,fits:g.scrollWidth<=g.clientWidth+1,headLine:Math.max(...tops)-Math.min(...tops)<=2,titleLines:head.querySelector('strong').getClientRects().length}})()");
   await evaluate("document.getElementById('app').style.width='';void 0");
   assert.ok(guideLayout.inside&&guideLayout.fits&&guideLayout.headLine&&guideLayout.titleLines===1,'At 559 px the steps fit and their title, browser choice and Collapse share one line: '+JSON.stringify(guideLayout));
@@ -352,7 +378,15 @@ app.whenReady().then(async()=>{
   // The user loads it: within one poll the card says so and the steps go.
   await evaluate("Object.assign(window.extensionState.browsers[0],{connected:true,product:'Edge/158.0.0.0',seenAt:'2026-11-30T05:00:00.000Z'});void 0");
   await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionConnected'");
-  assert.deepEqual(await evaluate("(e=>[(t=>{const c=t.cloneNode(true);c.querySelectorAll('.wcu-tip').forEach(x=>x.remove());return c.textContent})(e.querySelector('.wcu-item-title')),!!e.querySelector('[data-wincu-extension-install]'),!!document.querySelector('[data-wincu-extension-guide]')])(document.querySelector('[data-wincu-extension-state]'))"),['已连接 Edge',false,false]);
+  assert.ok(await evaluate("!!document.querySelector('[data-wincu-extension-guide=chrome]')"),'Edge connecting does not close Chrome setup');
+  await evaluate("document.querySelector('[data-wincu-extension-guide] input[value=edge]').click()");
+  await until("!document.querySelector('[data-wincu-extension-guide]')");
+  assert.deepEqual(await evaluate("(e=>[(t=>{const c=t.cloneNode(true);c.querySelectorAll('.wcu-tip').forEach(x=>x.remove());return c.textContent})(e.querySelector('.wcu-item-title')),!!e.querySelector('[data-wincu-extension-install]'),!!document.querySelector('[data-wincu-extension-guide]')])(document.querySelector('[data-wincu-extension-state]'))"),['已连接 Edge',true,false]);
+  assert.equal(await evaluate("document.querySelector('[data-wincu-extension-authorization]').textContent"),zh.extensionRisk1,'Existing-tab approval stays visible after connecting');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-extension-install]').textContent"),'连接其他浏览器');
+  await evaluate("document.querySelector('[data-wincu-extension-install]').click()");
+  await until("!!document.querySelector('[data-wincu-extension-guide=chrome]')");
+  await evaluate("document.querySelector('[data-wincu-extension-fold]').click()");
   await evaluate("window.extensionState.browsers[0].updatePending=true;void 0");
   await until("document.querySelector('[data-wincu-extension-update=edge]')?.textContent.includes('Edge 扩展有更新待应用')");
   await evaluate("Object.assign(window.extensionState.browsers[1],{connected:true,updatePending:true});void 0");
@@ -364,7 +398,7 @@ app.whenReady().then(async()=>{
   // Edge closed (or its extension off): installed, not connected, and Reinstall.
   await evaluate("window.extensionState.browsers[0].connected=false;void 0");
   await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionSeen'");
-  assert.deepEqual(await evaluate("(e=>[(t=>{const c=t.cloneNode(true);c.querySelectorAll('.wcu-tip').forEach(x=>x.remove());return c.textContent})(e.querySelector('.wcu-item-title')),e.querySelector('[data-wincu-extension-install]').textContent])(document.querySelector('[data-wincu-extension-state]'))"),['已装到 Edge','重新安装']);
+  assert.deepEqual(await evaluate("(e=>[(t=>{const c=t.cloneNode(true);c.querySelectorAll('.wcu-tip').forEach(x=>x.remove());return c.textContent})(e.querySelector('.wcu-item-title')),e.querySelector('[data-wincu-extension-install]').textContent])(document.querySelector('[data-wincu-extension-state]'))"),['已装到 Edge','连接帮助']);
   // The browser's own records (read as Codex does): switched off in Edge, the
   // card says so and its steps turn it back on; switched on with Edge closed,
   // it reads as installed and connects by itself.
@@ -376,21 +410,46 @@ app.whenReady().then(async()=>{
   const enableGuide=await evaluate("(g=>({codes:[...g.querySelectorAll('ol code')].map(c=>c.textContent),text:g.textContent}))(document.querySelector('[data-wincu-extension-guide]'))");
   assert.deepEqual(enableGuide.codes,['edge://extensions'],'Turning it back on needs only the extensions page');
   const enableStep = zh.extensionEnableStep2.replace('{devmode}', zh.extDevModeEdge);
-  assert.ok(enableGuide.text.includes('重新启用浏览器扩展') && enableGuide.text.includes(enableStep), 'Edge guide uses the localized extension name and developer mode switch');
+  assert.ok(enableGuide.text.includes(zh.extensionRepair) && enableGuide.text.includes(enableStep), 'Edge guide uses the localized extension name and developer mode switch');
   await evaluate("document.querySelector('[data-wincu-extension-fold]').click()");
   await until("!document.querySelector('[data-wincu-extension-guide]')");
   await evaluate("window.extensionState.browsers[0].inProfile={installed:true,enabled:true};void 0");
   await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionSeen'");
-  assert.equal(await evaluate("document.getElementById('wincu-page-tip-extension-closed').textContent"),'扩展已装好，Edge 开着时会自动连上。');
-  // A store listing (filled in once published): Install pastes its address
-  // and clicks Get, with no Developer mode and no Edge startup prompt.
-  await evaluate("Object.assign(window.extensionState.browsers[0],{inProfile:{installed:false,enabled:false},store:'https://microsoftedge.microsoft.com/addons/detail/abcdefghijklmnopabcdefghijklmnop'});void 0");
+  assert.equal(await evaluate("document.getElementById('wincu-page-tip-extension-closed').textContent"),'扩展已装好。打开安装扩展的 Edge 配置，扩展会尝试自动连接。');
+  await evaluate("document.querySelector('[data-wincu-extension-install]').click()");
+  await until("document.querySelector('[data-wincu-extension-guide=edge]')?.dataset.wincuExtensionWay==='connect'");
+  assert.ok(await evaluate("document.querySelector('[data-wincu-extension-guide]').textContent.includes('允许 DSH 控制这个浏览器')"),'Installed copies get reconnection steps');
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-open-extension-store]')"),false,'A reconnect does not offer a reinstall');
+  await evaluate("document.querySelector('[data-wincu-extension-fold]').click()");
+  // Edge can use Chrome's public listing. Keep the local copy in reserve.
+  await evaluate("Object.assign(window.extensionState.browsers[0],{inProfile:{installed:false,enabled:false},store:'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp',otherStore:true});void 0");
   await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionMissing'");
   await evaluate("document.querySelector('[data-wincu-extension-install]').click()");
   await until("document.querySelector('[data-wincu-extension-guide=edge]')?.dataset.wincuExtensionWay==='store'");
-  const storeGuide=await evaluate("(g=>({codes:[...g.querySelectorAll('ol code')].map(c=>c.textContent),text:g.textContent}))(document.querySelector('[data-wincu-extension-guide]'))");
-  assert.deepEqual(storeGuide.codes,['https://microsoftedge.microsoft.com/addons/detail/abcdefghijklmnopabcdefghijklmnop']);
-  assert.ok(storeGuide.text.includes('点“获取”，再在弹出的提示里点“添加扩展”。')&&!storeGuide.text.includes('开发人员模式')&&!storeGuide.text.includes('关掉后 DSH 就连不上了'),'Store steps leave out Developer mode and its startup prompt');
+  const storeGuide=await evaluate("(g=>({codes:[...g.querySelectorAll('[data-wincu-extension-steps] code')].map(c=>c.textContent),text:g.innerText}))(document.querySelector('[data-wincu-extension-guide]'))");
+  assert.deepEqual(storeGuide.codes,[],'The default steps do not make the user paste a URL');
+  assert.deepEqual(await evaluate("(() => { const d=document.querySelector('[data-wincu-store-address]');return [d.open,d.querySelector('a').href] })()"),[false,'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp']);
+  await evaluate("window.fetchCalls=[];document.querySelector('[data-wincu-open-extension-store]').click()");
+  await until("window.fetchCalls.some(c=>c.url.endsWith('?openStore=edge')&&c.method==='POST'&&c.headers['x-wcu-request']==='1')");
+  await until("!document.querySelector('[data-wincu-open-extension-store]').disabled");
+  await evaluate("window.storeOpenStatus=503;document.querySelector('[data-wincu-open-extension-store]').click()");
+  await until("document.querySelector('[data-wincu-store-error]')&&document.querySelector('[data-wincu-store-address]').open");
+  await evaluate("window.storeOpenStatus=200;void 0");
+  assert.ok(storeGuide.text.includes('点“添加至 Chrome”，再在弹出的提示里点“添加扩展”。')&&storeGuide.text.includes(zh.extensionAllowOtherStores)&&storeGuide.text.includes(zh.extensionRisk1)&&!storeGuide.text.includes('开发人员模式')&&!storeGuide.text.includes(folder),'Store installation asks for Edge and tab permissions and hides local steps');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-browser-fallback]').open"),false,'Opening the store failing does not switch the user to the local path');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-extension-local] ol').offsetParent"),null,'Local instructions are hidden until explicitly chosen');
+  await evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.copiedText=text}}});void 0");
+  await evaluate("document.querySelector('[data-wincu-extension-online-prompt] summary').click()");
+  const onlinePrompt=await evaluate("document.querySelector('[data-wincu-ask-dsh=extension-store] code').textContent");
+  assert.ok(onlinePrompt.includes('Chrome')&&onlinePrompt.includes('chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp')&&onlinePrompt.includes(zh.extensionAllowOtherStores)&&onlinePrompt.includes('允许操作此标签页')&&!onlinePrompt.includes(folder));
+  await evaluate("document.querySelector('[data-wincu-ask-dsh=extension-store] button').click()");
+  assert.equal(await evaluate('window.copiedText'),onlinePrompt,'The store button copies the store prompt');
+  await evaluate("document.querySelector('[data-wincu-browser-fallback] > summary').click()");
+  const localPrompt=await evaluate("document.querySelector('[data-wincu-ask-dsh=extension-local] code').textContent");
+  assert.ok(localPrompt.includes('edge://extensions')&&localPrompt.includes(folder)&&localPrompt.includes('加载解压缩的扩展')&&localPrompt.includes('允许操作此标签页')&&!localPrompt.includes('chromewebstore.google.com'));
+  await evaluate("document.querySelector('[data-wincu-ask-dsh=extension-local] button').click()");
+  assert.equal(await evaluate('window.copiedText'),localPrompt,'The local button copies the local prompt');
+  await evaluate("delete navigator.clipboard;document.querySelector('[data-wincu-browser-fallback] > summary').click();void 0");
   await evaluate("Object.assign(window.extensionState.browsers[0],{inProfile:null,store:null,seenAt:'2026-11-30T05:00:00.000Z'});void 0");
   await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionSeen'");
   await evaluate("document.querySelector('[data-wincu-extension-fold]').click()");
@@ -398,7 +457,8 @@ app.whenReady().then(async()=>{
   // Off: saved like the other browser settings, and nothing to install.
   await evaluate("document.getElementById('wincu-page-browserExtension').click()");
   await until("window.snapshot.value.browserExtension===false");
-  assert.equal(await evaluate("document.querySelector('[data-wincu-extension-install]').disabled"),true,'Install waits for the switch');
+  assert.equal(await extensionState(),'extensionPaused');
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-extension-install]')"),false,'Install waits for the switch');
   await evaluate("document.getElementById('wincu-page-browserExtension').click()");
   await until("window.snapshot.value.browserExtension===true");
   await evaluate("Object.assign(window.extensionState.browsers[0],{connected:false,product:null,seenAt:null});void 0");

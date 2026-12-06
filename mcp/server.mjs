@@ -1540,7 +1540,7 @@ function validateTargetArgs(args) {
   const nativeKeys = nativeTargetKeys.filter(key => args[key] !== undefined);
   const opener = NEW_TAB.exec(args.elementId ?? '');
   if (typeof args.elementId === 'string' && args.elementId.endsWith(':new-tab') && !opener)
-    throw new Error('INVALID_ARGUMENTS: use set_value with elementId "new-tab" and value "<url>" to start the DSH browser. A prefixed new-tab requires an actual connected browser id from list_windows.');
+    throw new Error('INVALID_ARGUMENTS: use set_value with elementId "new-tab" and value "<url>" (the user\'s connected browser first, else the DSH browser), or "dsh:new-tab" for the DSH browser. A prefixed new-tab requires an actual connected browser id from list_windows.');
   if (args.browserTab === 'desktop') {
     if (browser) throw new Error('INVALID_ARGUMENTS: desktop fallback cannot use page element ids. Use a fresh desktop snapshot with the Windows target first.');
     if (!args.windowTitle?.trim() && !args.processId && !args.nativeWindowHandle)
@@ -1549,7 +1549,7 @@ function validateTargetArgs(args) {
     return target;
   }
   if (opener && (nativeKeys.length || args.browserTab !== undefined))
-    throw new Error('INVALID_ARGUMENTS: opening a browser tab uses only set_value elementId and value. Use elementId "new-tab" for the DSH browser. Omit browserTab, windowTitle, processId and nativeWindowHandle.');
+    throw new Error('INVALID_ARGUMENTS: opening a browser tab uses only set_value elementId and value. Use elementId "new-tab" (or "dsh:new-tab" for the DSH browser). Omit browserTab, windowTitle, processId and nativeWindowHandle.');
   if (browser && nativeKeys.length)
     throw new Error(`INVALID_ARGUMENTS: mixed browser and Windows targets (${nativeKeys.join(', ')}). For a page use its browserTab or page element id alone. For desktop fallback keep the Windows target, omit browserTab and use fresh desktop element ids or coordinates.`);
   if (args.browserTab !== undefined && !args.browserTab.trim())
