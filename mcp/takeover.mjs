@@ -176,7 +176,7 @@ export class TakeoverControl {
     this.layoutWrite=Promise.resolve();
     this.progressPreviewToken=this.config.progressPreviewToken;
     this.suppressedLingerKey=null;
-    this.activityFile=activityFile;this.seriesHeld=false;this.seriesIndicator=false;this.seriesKey=null;this.stoppedSeriesKey=null;this.blockedSeries=new Map();
+    this.activityFile=activityFile;this.seriesHeld=false;this.seriesIndicator=false;this.seriesKey=null;this.stoppedSeriesKey=null;this.stopEventSeriesKey=null;this.blockedSeries=new Map();
     this.eventName = `Local\\DSH-WCU-${randomUUID()}`; this.waiters = new Map(); this.nextId = 0;
     this.armedChild = null;
     this.helperIdleMs = helperIdleMs;
@@ -192,6 +192,7 @@ export class TakeoverControl {
       this.pauseMessage = saved.pauseMessage ?? STOPPED;
       this.resumeToken = saved.resumeToken ?? this.resumeToken;
       this.stoppedSeriesKey=saved.stoppedSeriesKey??null;
+      this.stopEventSeriesKey=saved.stopEventSeriesKey??null;
       this.blockedSeries=new Map(Object.entries(saved.blockedSeries??(this.stoppedSeriesKey?{[this.stoppedSeriesKey]:this.pauseMessage}:{})).slice(-MAX_BLOCKED_SERIES));
       const { updatedAt, ...body } = saved;
       this.lastStateKey = JSON.stringify(body);
@@ -253,7 +254,7 @@ export class TakeoverControl {
   persist(reason) {
     const body = {
       pid: process.pid, paused: this.paused, active: this.active, seriesActive: this.seriesHeld, reason: reason ?? null,
-      stoppedAt: this.stoppedAt ?? 0, stopReported: this.stopReported === true, stoppedSeriesKey: this.stoppedSeriesKey,
+      stoppedAt: this.stoppedAt ?? 0, stopEventSeriesKey: this.stopEventSeriesKey, stopReported: this.stopReported === true, stoppedSeriesKey: this.stoppedSeriesKey,
       blockedSeries: Object.fromEntries(this.blockedSeries), pauseMessage: this.paused ? this.pauseMessage : null,
     };
     const key = JSON.stringify(body);
@@ -454,8 +455,10 @@ export class TakeoverControl {
     if (this.closed || this.paused) return;
     this.armedChild = null;
     this.paused = true;
-    if(error?.message === STOPPED){this.stoppedAt=Date.now();this.stopReported=false;}
     const key=this.syncKey??this.seriesKey;
+    // Preserve the identity of the last actual hotkey event, including after
+    // resume and subsequent helper failures change the current blocked series.
+    if(error?.message === STOPPED){this.stoppedAt=Date.now();this.stopEventSeriesKey=key;this.stopReported=false;}
     this.stoppedSeriesKey=key;
     this.pauseMessage = error?.message === STOPPED ? STOPPED : `COMPUTER_USE_PAUSED: ${error?.message ?? error}. Desktop input is paused for this series (reading the screen and browser-lane calls still work). Do not retry desktop input in this turn; the next user turn reconnects automatically.`;
     if(key!==null){

@@ -112,18 +112,32 @@ const STOPPED_BY_USER=/COMPUTER_USE_STOPPED_BY_USER/;
 const stoppedByUser=result=>STOPPED_BY_USER.test(result?.error?.message??'')||Array.isArray(result?.content)&&result.content.some(part=>typeof part?.text==='string'&&STOPPED_BY_USER.test(part.text));
 export function installActivity(ctx,file,{idleMs=ACTIVITY_IDLE_MS,lingerMs=PROGRESS_LINGER_MS,getSettings=()=>({}),getLocale=systemLocale,summaryOptions={},requirePlan=false,stateFile,stateIntervalMs=150}={}){
   let owner,lingering,closed=false,needsPublish=true;
-  // The agent and turn of the latest desktop call, kept until that turn ends.
-  let stopTarget;
-  const stopTurn=()=>{
-    const target=stopTarget;stopTarget=undefined;
-    const phase=target?.agent?.phase;
-    if(!target||typeof target.agent.cancel!=='function'||phase&&(phase.kind!=='running'||phase.turn!==target.turn))return;
-    try{target.agent.cancel({kind:'user'},{keepInbox:true});}catch(error){ctx.logger?.warn?.('dsh-computer-use-win: could not stop the turn: %s',error?.message??error);}
+  const stopTurn=(target,agent)=>{
+    const phase=agent?.phase;
+    if(closed||!target||owner!==target||target.stopped||agent?.session?.id!==target.id||
+      phase?.kind!=='running'||phase.turn!==target.turn||typeof agent.cancel!=='function')return;
+    target.stopped=true;
+    const warn=error=>{
+      try{ctx.logger?.warn?.('dsh-computer-use-win: could not stop the turn: %s',error?.message??error);}catch{}
+    };
+    try{Promise.resolve(agent.cancel({kind:'user'},{keepInbox:true})).catch(warn);}catch(error){warn(error);}
   };
-  const readStoppedAt=()=>{try{return Number(JSON.parse(readFileSync(stateFile,'utf8')).stoppedAt)||0;}catch{return null;}};
-  let seenStoppedAt=stateFile?readStoppedAt()??0:0;
+  const readStop=()=>{
+    if(!stateFile)return null;
+    try{
+      const {stoppedAt,stopEventSeriesKey}=JSON.parse(readFileSync(stateFile,'utf8'));
+      return Number.isFinite(stoppedAt)?{at:stoppedAt,key:stopEventSeriesKey}:null;
+    }catch{return null;}
+  };
+  let seenStoppedAt=readStop()?.at??0;
+  const consumeStop=target=>{
+    const stop=readStop();
+    if(!stop||stop.at<=seenStoppedAt)return;
+    seenStoppedAt=stop.at;
+    if(target&&target.key===stop.key&&stop.at>=target.startedAt)stopTurn(target,target.agent);
+  };
   if(stateFile){
-    const onState=()=>{const at=readStoppedAt();if(at===null||at<=seenStoppedAt)return;seenStoppedAt=at;stopTurn();};
+    const onState=()=>consumeStop(owner);
     watchFile(stateFile,{interval:stateIntervalMs,persistent:false},onState);
     ctx.effect(()=>()=>unwatchFile(stateFile,onState));
   }
@@ -203,9 +217,15 @@ export function installActivity(ctx,file,{idleMs=ACTIVITY_IDLE_MS,lingerMs=PROGR
       }
       expireIdle();
       if(owner&&owner.id!==session.id)throw Error('COMPUTER_USE_BUSY: Another conversation is using the desktop. Wait for that operation series to finish or stop it before retrying.');
-      if(!owner||owner.turn!==turn){owner={id:session.id,session,turn,pending:0,lastActive:Date.now(),desktop:false,progress:startOwner(session,turn)};lingering=undefined;}
+      if(!owner||owner.turn!==turn){
+        // Consume any older event before publishing a new desktop owner.
+        seenStoppedAt=Math.max(seenStoppedAt,readStop()?.at??0);
+        owner={id:session.id,session,turn,key:JSON.stringify([session.id,turn]),agent:exec.agent,
+          startedAt:Date.now(),pending:0,lastActive:Date.now(),desktop:false,progress:startOwner(session,turn)};
+        lingering=undefined;
+      }
       const current=owner;
-      if(exec.agent)stopTarget={agent:exec.agent,turn};
+      current.agent=exec.agent;
       // Browser-lane calls run in the background, and listing windows or waiting
       // touches nothing: they keep the series and its turn, but only a desktop
       // call turns on the screen indicator.
@@ -213,7 +233,14 @@ export function installActivity(ctx,file,{idleMs=ACTIVITY_IDLE_MS,lingerMs=PROGR
       if(!isQuietCall(tool,args))current.desktop=true;
       const action=addAction(current.progress,actionLabel(tool,args,locale())||tool);
       current.pending++;current.progress.status='acting';current.progress.tool=tool;publish();
-      try{const result=readableAbort(exec,await next());if(result?.isError&&stoppedByUser(result))stopTurn();action.state=result?.isError?'error':'done';current.progress.lastAction={tool,status:result?.isError?'error':'returned'};return result;}
+      try{
+        const result=readableAbort(exec,await next());
+        if(result?.isError&&stoppedByUser(result)&&owner===current){
+          stopTurn(current,exec.agent);
+          const stop=readStop();
+          if(stop?.key===current.key)seenStoppedAt=Math.max(seenStoppedAt,stop.at);
+        }
+        action.state=result?.isError?'error':'done';current.progress.lastAction={tool,status:result?.isError?'error':'returned'};return result;}
       catch(error){action.state='error';current.progress.lastAction={tool,status:'error'};throw error;}
       finally{current.pending--;current.lastActive=Date.now();if(owner===current&&current.pending===0&&!current.otherPending){current.progress.status='waiting';current.progress.tool='';current.progress.action='';}if(owner===current)publish();}
     }
@@ -224,7 +251,6 @@ export function installActivity(ctx,file,{idleMs=ACTIVITY_IDLE_MS,lingerMs=PROGR
     if(event.type==='turn/end'){
       early.delete(session.id);
       if(planned.get(session.id)===turn)planned.delete(session.id);
-      if(stopTarget?.agent?.session?.id===session.id&&stopTarget.turn===turn)stopTarget=undefined;
       if(owner?.id===session.id&&owner.turn===turn){
         const kind=event.data.reason?.kind,progress=owner.progress;
         progress.status=kind==='aborted'?'stopped':kind==='error'?'failed':'done';

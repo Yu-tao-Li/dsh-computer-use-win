@@ -104,9 +104,9 @@ app.whenReady().then(async()=>{
   // Every card holds two settings to a row with no half-empty row, each
   // switch shares its line with its name, and no name or caption wraps.
   const rows=await evaluate("JSON.stringify([...document.querySelectorAll('[data-wincu-settings] .wcu-grid')].filter(g=>g.offsetParent!==null).map(g=>g.children.length))");
-  // The stop key tile spans its row and carries the banner's stop-key switch, on by default.
-  assert.deepEqual(JSON.parse(await evaluate("JSON.stringify((t=>[t.classList.contains('wcu-wide'),!!t.querySelector('[data-wincu-stop-hint] input#wincu-page-indicatorStopHint:checked'),t.querySelector('[data-wincu-stop-hint]').textContent.startsWith('在提示条上显示停止键')])(document.querySelector('[data-wincu-shortcut]')))")),[true,true,true],'The stop key tile shows the banner switch');
-  assert.deepEqual(JSON.parse(rows),[4,2,6,5,2,4],'Capabilities fills two full rows, takeover two and the stop key across a third, web three (the extension and where it is); the work mode and tool loading share one, so do the two update switches; Advanced has local icon recognition and saved workflows, then self-learning and its review frequency');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-shortcut]').parentElement.lastElementChild.querySelector('select').id"),'wincu-page-taskListMode','The task list shares the last row with Esc');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-takeover-details] [data-wincu-stop-hint] input:checked').id"),'wincu-page-indicatorStopHint','The banner switch is on inside More options');
+  assert.deepEqual(JSON.parse(rows),[4,2,6,6,2,4],'Capabilities fills two full rows, takeover and web three (the extension and where it is); the work mode and tool loading share one, so do the two update switches; Advanced has local icon recognition and saved workflows, then self-learning and its review frequency');
   // Self-learning: two dropdown tiles in Advanced (说了才学 by default; the
   // review frequency locked unless automatic), and under them the notes line
   // from the self-learning route: the list, a note back on, a delete, a review.
@@ -151,17 +151,15 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("window.fetchCalls[0].url"),'/dsh-computer-use-win/api/npm-update','The plugin itself says what is installed');
   assert.equal(await evaluate("window.fetchCalls.some(c=>c.url.startsWith('/dsh-market/'))"),false,'The plugin market is never asked');
   assert.equal(await evaluate("document.querySelector('#fake-nav button').hasAttribute('data-wincu-nav')&&!document.querySelector('#fake-nav button').hasAttribute('data-wincu-update')"),true,'No dot without an update');
-  assert.equal(await evaluate("document.getElementById('wincu-page-progressOverlayEnabled').checked"),false,'Overlay is off by default');
+  assert.equal(await evaluate("document.getElementById('wincu-page-progressOverlayEnabled').checked"),true,'Overlay is on by default');
   assert.ok(await evaluate("!!document.querySelector('[data-wincu-open-progress]')"));
   assert.equal(await evaluate("document.querySelector('[data-wincu-takeover-details]').open"),false,'More options start collapsed');
   await evaluate("document.querySelector('[data-wincu-takeover-details]>summary').click()");
   await until("document.querySelector('[data-wincu-takeover-details]').open");
   // A switch applies as it is clicked, and a short note confirms it.
   await evaluate("document.getElementById('wincu-page-progressOverlayEnabled').click()");
-  await until("window.snapshot.value.progressOverlayEnabled===true");
-  await until("document.querySelector('[data-wincu-status]')?.textContent==='已保存'");
-  await evaluate("document.getElementById('wincu-page-progressOverlayEnabled').click()");
   await until("window.snapshot.value.progressOverlayEnabled===false");
+  await until("document.querySelector('[data-wincu-status]')?.textContent==='已保存'");
   // Adjust overlay opens it for dragging; it turns no switch on.
   await evaluate("document.querySelector('[data-wincu-open-progress]').click()");
   await until("window.snapshot.value.progressPreviewToken>0");

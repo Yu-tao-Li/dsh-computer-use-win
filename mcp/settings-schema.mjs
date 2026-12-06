@@ -43,7 +43,7 @@ export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   // The chat's task list: DeepSeek's own plan (the tools' plan and task
   // arguments, a few hundred bytes more per turn) or the plugin's grouping.
   taskListMode: choice(['plan','auto'], 'plan', '对话任务清单：DeepSeek 先列计划或插件自动分组 / Chat task list: DeepSeek plan or automatic grouping'),
-  progressOverlayEnabled: toggle(false, '思考与操作浮窗 / Progress overlay'),
+  progressOverlayEnabled: toggle(true, '思考与操作浮窗 / Progress overlay'),
   progressOverlayMode: choice(['source','summary'], 'source', '浮窗内容：原文或 AI 总结 / Overlay content: source or AI summary'),
   progressOverlayOpacity: integer(20,100,60,'浮窗不透明度（%） / Overlay opacity (%)'),
   progressOverlayWidth: integer(240,1600,360,'浮窗宽度 / Overlay width'),

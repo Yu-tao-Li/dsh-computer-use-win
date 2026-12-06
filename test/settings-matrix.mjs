@@ -38,7 +38,7 @@ export async function runSettingsMatrix({settings,namespace,liveFile,documentPat
     assert.deepEqual(JSON.parse(await readFile(documentPath,'utf8'))[key],value,'Persisted '+key);
     results.push({key,value,status:'pass'});
   }
-  const invalid={hypervVm:['a\nb','x'.repeat(121)],virtualboxVm:['a\nb','x'.repeat(37)],browserPath:['a\nb','x'.repeat(1025)],remoteHost:['a\nb','x'.repeat(256)],indicatorText:['','a\nb','x'.repeat(121)],indicatorIdleMs:[199,3001,1.5],progressOverlayOpacity:[19,101],progressOverlayWidth:[239,1601],progressOverlayHeight:[159,1601],progressOverlayX:[-32769,32768],progressOverlayY:[-32769,32768],stopShortcut:['Esc','Ctrl+Ctrl+K','F25'],progressLockShortcut:['Esc'],resumeToken:[-1,0.5],previewToken:[-1,0.5],progressPreviewToken:[-1,0.5]};
+  const invalid={taskListMode:['manual'],indicatorStopHint:['on'],compactWindowEnabled:['on'],hypervVm:['a\nb','x'.repeat(121)],virtualboxVm:['a\nb','x'.repeat(37)],browserPath:['a\nb','x'.repeat(1025)],remoteHost:['a\nb','x'.repeat(256)],indicatorText:['','a\nb','x'.repeat(121)],indicatorIdleMs:[199,3001,1.5],progressOverlayOpacity:[19,101],progressOverlayWidth:[239,1601],progressOverlayHeight:[159,1601],progressOverlayX:[-32769,32768],progressOverlayY:[-32769,32768],stopShortcut:['Esc','Ctrl+Ctrl+K','F25'],progressLockShortcut:['Esc'],resumeToken:[-1,0.5],previewToken:[-1,0.5],progressPreviewToken:[-1,0.5]};
   for(const [key,values]of Object.entries(invalid))for(const value of values){
     const previous=await readFile(documentPath,'utf8');
     await assert.rejects(mutate({[key]:value}));

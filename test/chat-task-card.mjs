@@ -69,9 +69,11 @@ const rows=node=>{
   s.call('c2','click',{x:1,y:2,task:2},failed,true);
   assert.deepEqual(rows(s.node()),[['completed','打开 Edge 新窗口'],['working','用必应搜索“晴天”','step_click','stepFailed'],['todo','滚动到页面最底部']],'A failed call is marked under the running task');
   for(const id of ['c3','c4','c5'])s.call(id,'scroll',{x:1,y:2,deltaY:-600,task:3});
-  assert.deepEqual(rows(s.node()),[['completed','打开 Edge 新窗口'],['completed','用必应搜索“晴天”'],['working','滚动到页面最底部','step_scroll ×3']],'Repeats are counted');
+  assert.deepEqual(rows(s.node()),[['completed','打开 Edge 新窗口'],['failed','用必应搜索“晴天”'],['working','滚动到页面最底部','step_scroll ×3']],'Failed tasks remain failed after advancing and repeats are counted');
   s.call('c6','wait_for',{query:'相关搜索',task:2,plan:['打开 Edge 新窗口','用必应搜索“晴天”','滚动到页面最底部','确认结果']});
-  assert.deepEqual(rows(s.node()).map(row=>row[0]),['completed','working','completed','todo'],'A new plan replaces the old one; a task already reached stays done');
+  assert.deepEqual(rows(s.node()).map(row=>row[0]),['completed','working','completed','todo'],'A new plan replaces the old one and a completed task stays done');
+  s.call('c7','snapshot',{task:4});
+  assert.deepEqual(rows(s.node()).map(row=>row[0]),['completed','completed','completed','working'],'A successful retry completes a formerly failed task');
   s.feed('turn/end',{reason:{kind:'completed'}});
   assert.equal(s.node(),null,'The card is gone once the turn ends');
 }
@@ -90,6 +92,26 @@ const rows=node=>{
   assert.doesNotMatch(html,/晴天/,'Typed text is never shown');
   s.feed('turn/end',{reason:{kind:'aborted'}});
   assert.equal(s.node(),null,'A stopped turn drops the card too');
+}
+{
+  const s=session();
+  s.feed('turn/start',{});
+  s.call('c1','snapshot',{plan:['Open a report','Check its date','Read its totals'],task:1});
+  s.call('c3','snapshot',{task:3});
+  assert.deepEqual(rows(s.node()).map(row=>row[0]),['completed','todo','working'],'A skipped task is still pending');
+
+  s.call('c2','click',{task:2},[{type:'text',text:'Error: COMPUTER_USE_STOPPED_BY_USER: stopped'}],true);
+  s.call('c4','snapshot',{task:3});
+  assert.deepEqual(rows(s.node()).map(row=>row[0]),['completed','failed','working'],'A stopped call never earns a check');
+}
+{
+  const s=session();
+  s.feed('turn/start',{});
+  s.call('c1','click',{},failed,true);
+  s.call('c2','list_windows',{});
+  assert.deepEqual(rows(s.node()),[['failed','step_click'],['working','step_windows']],'Automatic grouping preserves a failed earlier group');
+  s.call('c3','activate_window',{},failed,true);
+  assert.deepEqual(rows(s.node()).at(-1),['working','step_window','step_window','stepFailed'],'A failed call is visible even if the current group has the same label');
 }
 {
   // A first call refused for want of a plan is dropped; the repeat with the plan shows.
