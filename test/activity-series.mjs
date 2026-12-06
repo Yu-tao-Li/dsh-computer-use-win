@@ -3,7 +3,7 @@ import {mkdtemp,readFile,writeFile} from 'node:fs/promises';
 import {readFileSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {installActivity,readableAbort,ACTIVITY_IDLE_MS} from '../mcp/activity.mjs';
+import {installActivity,readableAbort,ACTIVITY_IDLE_MS,PLAN_REQUIRED} from '../mcp/activity.mjs';
 import {TakeoverControl} from '../mcp/takeover.mjs';
 import {DEFAULT_SETTINGS} from '../mcp/settings.mjs';
 const root=await mkdtemp(path.join(os.tmpdir(),'wcu-activity-series-'));
@@ -197,3 +197,22 @@ try{
  assert.equal(localeControl.locale,'zh','The preview is drawn in the new language');
  console.log(JSON.stringify({idleLanguageChangeReachesPreview:true}));
 }finally{await localeControl.close();for(const dispose of localeDisposers)dispose?.();}
+// DeepSeek's plan: a turn's first desktop call without one is refused before
+// it runs; once given, the turn's later calls go through. Turned off (the
+// plugin's own grouping), nothing is asked for, and the switch applies at once.
+{
+ const handlers={},disposers=[];let ask=true,ran=0;
+ installActivity({on:(name,fn)=>{handlers[name]=fn;},effect:fn=>disposers.push(fn()),logger:{error:error=>{throw error;}}},path.join(root,'plan-activity.json'),{requirePlan:()=>ask});
+ const call=(turn,args)=>handlers['tools/execute']({name:'mcp__wincu__windows_computer_use_wait',arguments:args,agent:{session:{id:'plan'},phase:{kind:'running',turn}},signal:new AbortController().signal},async()=>{ran++;return {content:[]};});
+ const health=await handlers['tools/execute']({name:'mcp__wincu__windows_computer_use_tools',arguments:{},agent:{session:{id:'plan'},phase:{kind:'running',turn:1}},signal:new AbortController().signal},async()=>'next');
+ assert.equal(health,'next','The tool loader takes no plan and is never refused');
+ const refused=await call(1,{milliseconds:1});
+ assert.equal(refused.isError,true);assert.match(refused.content[0].text,/PLAN_REQUIRED:/);assert.equal(ran,0,'A refused call does nothing');
+ await call(1,{milliseconds:1,plan:['等一下'],task:1});await call(1,{milliseconds:1,task:1});
+ assert.equal(ran,2,'After the plan, the turn goes on without repeating it');
+ assert.equal((await call(2,{milliseconds:1})).isError,true,'Each turn asks again');
+ ask=false;await call(2,{milliseconds:1});assert.equal(ran,3,'Grouping by the plugin asks for nothing');
+ assert.ok(PLAN_REQUIRED.startsWith('PLAN_REQUIRED:'));
+ for(const dispose of disposers)dispose?.();
+ console.log(JSON.stringify({planRequiredOnFirstCall:true}));
+}

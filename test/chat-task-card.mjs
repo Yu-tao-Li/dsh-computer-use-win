@@ -92,6 +92,15 @@ const rows=node=>{
   assert.equal(s.node(),null,'A stopped turn drops the card too');
 }
 {
+  // A first call refused for want of a plan is dropped; the repeat with the plan shows.
+  const s=session();
+  s.feed('turn/start',{});
+  s.call('c1','screenshot',{},[{type:'text',text:'Error: PLAN_REQUIRED: Nothing was done.'}],true);
+  assert.equal(s.node(),null,'A refused call shows no card');
+  s.call('c2','screenshot',{plan:['看屏幕','点按钮'],task:1},null);
+  assert.deepEqual(rows(s.node()),[['working','看屏幕','step_see'],['todo','点按钮']]);
+}
+{
   // A turn with no desktop call never shows a card, and its text does not churn the state.
   const s=session();
   s.feed('turn/start',{});

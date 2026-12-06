@@ -95,8 +95,17 @@ function addAction(progress,label){
 // its AI summary use it (#74). An idle publisher writes nothing, so the caller
 // asks for a write with refresh() when the language changes or before a
 // preview opens; otherwise the preview kept the language of the last series.
-export function installActivity(ctx,file,{idleMs=ACTIVITY_IDLE_MS,lingerMs=PROGRESS_LINGER_MS,getSettings=()=>({}),getLocale=systemLocale,summaryOptions={}}={}){
+// The chat's task list shows DeepSeek's own plan, so with requirePlan the
+// first computer-use call of a turn must carry one (the display-only plan
+// argument). A call without it is answered at once and nothing runs; the
+// model repeats it with a plan. The chat drops that refused call. requirePlan
+// is read on every call, so the setting applies at once.
+export const PLAN_REQUIRED="PLAN_REQUIRED: Nothing was done. The first Windows Computer Use call of each turn must include plan, the turn's 3–6 main tasks, short, in the user's language, and task, the 1-based plan task it serves. Repeat this call with plan and task.";
+const hasPlan=args=>Array.isArray(args.plan)&&args.plan.some(item=>typeof item==='string'&&item.trim());
+export function installActivity(ctx,file,{idleMs=ACTIVITY_IDLE_MS,lingerMs=PROGRESS_LINGER_MS,getSettings=()=>({}),getLocale=systemLocale,summaryOptions={},requirePlan=false}={}){
   let owner,lingering,closed=false,needsPublish=true;
+  // The turn of each session whose plan has been given.
+  const planned=new Map();
   let timer,wakeAt;
   const locale=()=>overlayLocale(getLocale());
   // A turn's text that arrived before its first computer-use call (usually the
@@ -165,6 +174,10 @@ export function installActivity(ctx,file,{idleMs=ACTIVITY_IDLE_MS,lingerMs=PROGR
     }
     if(exec.signal?.aborted)return readableAbort(exec,await next());
     if(session&&turn!==undefined){
+      if(typeof requirePlan==='function'?requirePlan():requirePlan){
+        if(hasPlan(callArguments(exec.arguments)))planned.set(session.id,turn);
+        else if(planned.get(session.id)!==turn)return {isError:true,content:[{type:'text',text:'Error: '+PLAN_REQUIRED}],error:{message:PLAN_REQUIRED}};
+      }
       expireIdle();
       if(owner&&owner.id!==session.id)throw Error('COMPUTER_USE_BUSY: Another conversation is using the desktop. Wait for that operation series to finish or stop it before retrying.');
       if(!owner||owner.turn!==turn){owner={id:session.id,session,turn,pending:0,lastActive:Date.now(),desktop:false,progress:startOwner(session,turn)};lingering=undefined;}
@@ -186,6 +199,7 @@ export function installActivity(ctx,file,{idleMs=ACTIVITY_IDLE_MS,lingerMs=PROGR
     const turn=event.data?.turn;
     if(event.type==='turn/end'){
       early.delete(session.id);
+      if(planned.get(session.id)===turn)planned.delete(session.id);
       if(owner?.id===session.id&&owner.turn===turn){
         const kind=event.data.reason?.kind,progress=owner.progress;
         progress.status=kind==='aborted'?'stopped':kind==='error'?'failed':'done';

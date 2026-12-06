@@ -35,6 +35,13 @@ try{
   const result=await client.call('windows_computer_use_launch_app',args);assert.equal(result.isError,true);assert.match(text(result),pattern);
  }
 }finally{client.close();}
+// With the task list grouping calls by itself, the tools take neither argument.
+const grouped=new McpTestClient(process.execPath,[path.join(link,'mcp/server.mjs')],{env:{...env,WCU_SETTINGS_JSON:JSON.stringify({taskListMode:'auto'})}});
+try{
+ const init=await grouped.init();
+ for(const tool of (await grouped.request('tools/list')).tools)assert.ok(!Object.hasOwn(tool.inputSchema.properties??{},'plan')&&!Object.hasOwn(tool.inputSchema.properties??{},'task'),tool.name);
+ assert.doesNotMatch(JSON.stringify(init??{}),/display-only arguments/);
+}finally{grouped.close();}
 const broken=path.join(root,'broken');await cp(new URL('../mcp',import.meta.url),path.join(broken,'mcp'),{recursive:true});await mkdir(path.join(broken,'scripts'));
 await copyExtensionFixture(broken);
 await writeFile(path.join(broken,'scripts/windows-uia.ps1'),`param([switch]$Persistent)\n[Console]::WriteLine((@{type='ready';protocol=1;pid=$PID}|ConvertTo-Json -Compress));while($null -ne [Console]::ReadLine()){[Console]::WriteLine('not a JSON response')}`);

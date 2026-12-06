@@ -192,7 +192,7 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-section-head{display:flex;align-items:center;gap:4px;min-height:30px;margin-bottom:8px}
       [data-wincu-settings] .wcu-end{margin-left:auto}
       [data-wincu-settings] .wcu-section-head>.wcu-end{display:flex;align-items:center;gap:8px}
-      [data-wincu-settings] .wcu-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(max(220px,calc(50% - 10px)),1fr));gap:12px 20px}
+      [data-wincu-settings] .wcu-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(max(220px,calc(50% - 10px)),1fr));gap:12px 20px}.wcu-grid>.wcu-wide{grid-column:1/-1}
       [data-wincu-settings] .wcu-item{display:flex;align-items:center;gap:12px;min-width:0}
       [data-wincu-settings] .wcu-item-main{flex:1;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:2px}
       [data-wincu-settings] .wcu-item-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;min-width:0;align-self:stretch}
@@ -562,6 +562,10 @@ window.__ModuleLoader__.load({
       // On: DSH's own window, small in the top right corner while DSH works.
       compact:on=>drawing(...monitor(),...(on?[box('a-win',66,9,31,34,2.5),h('path',{className:'a-bar',d:'M66 11.5a2.5 2.5 0 0 1 2.5-2.5h26a2.5 2.5 0 0 1 2.5 2.5V14H66z'}),box('a-text',70,19,19,1.8,.9),box('a-text',70,24,22,1.8,.9),box('a-text',70,29,15,1.8,.9),box('a-frame',66,9,31,34,2.5),dshArrow(36,24)]
         :[box('a-win',18,9,76,38,2.5),h('path',{className:'a-bar',d:'M18 11.5a2.5 2.5 0 0 1 2.5-2.5h71a2.5 2.5 0 0 1 2.5 2.5V14H18z'}),box('a-ink',24,21,40,2.2,1.1),box('a-ink',24,26,30,2.2,1.1),box('a-frame',18,9,76,38,2.5)])),
+      // The progress overlay: a small see-through panel in a screen corner
+      // over the window being worked on; off, only its dashed outline.
+      overlay:on=>drawing(...monitor(),box('a-win',15,14,48,30,2.5),h('path',{className:'a-bar',d:'M15 16.5a2.5 2.5 0 0 1 2.5-2.5h43a2.5 2.5 0 0 1 2.5 2.5V19H15z'}),box('a-ink',20,25,28,2.2,1.1),box('a-ink',20,30,20,2.2,1.1),box('a-frame',15,14,48,30,2.5),
+        ...(on?[box('a-pill',62,9,36,23,3),box('a-text',66,14,24,1.9,.95),box('a-text',66,19,28,1.9,.95),box('a-text',66,24,18,1.9,.95)]:[box('a-ghost',62,9,36,23,3)])),
       // Desktop Computer Use: an app window on the desktop with DSH's pointer;
       // off, the window is only outlined.
       computer:on=>drawing(...monitor(),...(on?[box('a-win',20,12,46,30,3),box('a-ink',25,19,28,3,1.5),box('a-ink',25,26,20,3,1.5),box('a-acc',25,33,14,5,2.5),box('a-frame',20,12,46,30,3),dshArrow(70,24)]:[box('a-ghost',20,12,46,30,3)])),
@@ -1554,7 +1558,7 @@ window.__ModuleLoader__.load({
       const capabilityNote=!view.computerUseEnabled&&!view.browserEnabled;
       const vmHeld=Boolean(held.desktopTarget||held.vmBackend)&&!vmReady({...saved,...pending,...held});
       const savedMode=saved.desktopTarget==='hyperv'?t(VM_LABELS[saved.vmBackend]||'modeVm'):t((DESKTOP_OPTIONS.find(([value])=>value===saved.desktopTarget)??DESKTOP_OPTIONS[0])[1]);
-      const stopTile=h('div',{className:'wcu-item','data-wincu-shortcut':'true'},
+      const stopTile=h('div',{className:'wcu-item wcu-wide','data-wincu-shortcut':'true'},
         h('output',{className:'wcu-art wcu-shortcut-value','data-recording':recording,'data-keys':view.stopShortcut?view.stopShortcut.split('+').length:1,'aria-live':'polite','aria-label':t('extraStop')},...shortcutKeys),
         h('div',{className:'wcu-item-main'},title(t('escTitle'),'stopHint'),
           view.stopShortcut&&!recording&&h('span',{className:'wcu-caption','data-wincu-extra-stop':true},fill(t('extraStopCaption'),{keys:view.stopShortcut.split('+').join(' + ')})),
@@ -1796,15 +1800,16 @@ window.__ModuleLoader__.load({
             switchItem('indicatorEnabled','indicator','indicatorHint',arts.indicator(view.indicatorEnabled,view.indicatorPosition==='bottom'),!view.computerUseEnabled),
             switchItem('cursorIndicatorEnabled','cursorIndicator','cursorIndicatorHint',arts.cursor(view.cursorIndicatorEnabled,idPrefix+'-spot'),!view.computerUseEnabled),
             switchItem('compactWindowEnabled','compactWindow','compactWindowHint',arts.compact(view.compactWindowEnabled),!view.computerUseEnabled),
+            switchItem('progressOverlayEnabled','progressOverlay','progressOverlayHint',arts.overlay(view.progressOverlayEnabled),!view.computerUseEnabled),
             stopTile),
           recordMessage&&h('p',{role:'status',className:'wcu-hint'},t(recordMessage)),
           h('details',{className:'wcu-detail','data-wincu-takeover-details':true},h('summary',null,t('appearance')),
             h('div',{className:'wcu-fields'},
+              field(title(t('taskList'),'taskListHint',{htmlFor:idPrefix+'-taskListMode'}),select('taskListMode',[['plan','taskListPlan'],['auto','taskListAuto']])),
               field(title(t('position'),null,{id:idPrefix+'-position-label'}),h('div',{className:'wcu-segment',role:'radiogroup','aria-labelledby':idPrefix+'-position-label'},radio('indicatorPosition','top',t('top')),radio('indicatorPosition','bottom',t('bottom')))),
               field(title(t('delay'),'delayHint',{htmlFor:idPrefix+'-delay'}),h('div',{className:'wcu-number'},h('input',{className:'wcu-control',id:idPrefix+'-delay',type:'number',min:settingRules.indicatorIdleMs.min,max:settingRules.indicatorIdleMs.max,step:100,disabled:indicatorDisabled,...typedProps('indicatorIdleMs',()=>applyInteger('indicatorIdleMs'))}),h('span',null,t('ms')))),
               field(title(t('text'),null,{htmlFor:idPrefix+'-text'}),h('input',{className:'wcu-control wcu-text',id:idPrefix+'-text',type:'text',maxLength:settingRules.indicatorText.maxLength,disabled:indicatorDisabled,...typedProps('indicatorText',applyIndicatorText,shownIndicatorText)})),
               field(title(t('remoteVisible'),'remoteVisibleHint',{htmlFor:idPrefix+'-remoteIndicatorVisible'}),toggle('remoteIndicatorVisible','remoteVisible')),
-              field(title(t('progressOverlay'),'progressOverlayHint',{htmlFor:idPrefix+'-progressOverlayEnabled'}),toggle('progressOverlayEnabled','progressOverlay')),
               field(title(t('progressMode'),'progressModeHint',{htmlFor:idPrefix+'-progressOverlayMode'}),select('progressOverlayMode',[['source','progressModeSource'],['summary','progressModeSummary']])),
               field(title(t('progressOpacity'),null,{htmlFor:idPrefix+'-progressOverlayOpacity'}),h('div',{className:'wcu-number'},h('input',{className:'wcu-control',id:idPrefix+'-progressOverlayOpacity',type:'number',min:settingRules.progressOverlayOpacity.min,max:settingRules.progressOverlayOpacity.max,disabled,...typedProps('progressOverlayOpacity',()=>applyInteger('progressOverlayOpacity'))}))),
               // Size and place come from dragging the overlay (Adjust overlay);
@@ -2007,7 +2012,10 @@ window.__ModuleLoader__.load({
       const data=event.data||{};
       if(event.type==='tool/call'&&desktopTool(data.name))return {...state,calls:[...state.calls,{id:data.callId,name:data.name,args:data.arguments,seq:event.seq,status:'working'}]};
       if(event.type==='tool/result'){
-        const id=toolResult(data.message).id??data.callId;
+        const result=toolResult(data.message),id=result.id??data.callId;
+        // A first call without a plan was refused before it ran; the model
+        // repeats it with one, so it is no step of its own.
+        if(result.isError&&result.content.some(part=>part.type==='text'&&/PLAN_REQUIRED:/.test(part.text)))return {...state,calls:state.calls.filter(call=>call.id!==id)};
         return {...state,calls:state.calls.map(call=>id!==undefined&&call.id===id?{...call,message:data.message,status:resultStatus(data.message)}:call)};
       }
       if(event.type==='turn/end')return {...state,ended:true,reason:data.reason?.kind||'completed'};

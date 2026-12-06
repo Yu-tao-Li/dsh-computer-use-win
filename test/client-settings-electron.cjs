@@ -104,7 +104,7 @@ app.whenReady().then(async()=>{
   // Every card holds two settings to a row with no half-empty row, each
   // switch shares its line with its name, and no name or caption wraps.
   const rows=await evaluate("JSON.stringify([...document.querySelectorAll('[data-wincu-settings] .wcu-grid')].filter(g=>g.offsetParent!==null).map(g=>g.children.length))");
-  assert.deepEqual(JSON.parse(rows),[4,2,6,4,2,4],'Capabilities and takeover each fill two full rows and web three (the extension and where it is); the work mode and tool loading share one, so do the two update switches; Advanced has local icon recognition and saved workflows, then self-learning and its review frequency');
+  assert.deepEqual(JSON.parse(rows),[4,2,6,5,2,4],'Capabilities fills two full rows, takeover two and the stop key across a third, web three (the extension and where it is); the work mode and tool loading share one, so do the two update switches; Advanced has local icon recognition and saved workflows, then self-learning and its review frequency');
   // Self-learning: two dropdown tiles in Advanced (说了才学 by default; the
   // review frequency locked unless automatic), and under them the notes line
   // from the self-learning route: the list, a note back on, a delete, a review.

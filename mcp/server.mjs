@@ -702,14 +702,17 @@ if (visualControls && computerUseEnabled) {
 }
 // The turn's main tasks, and which one a call serves, for the user's task
 // list in the chat. Display only: checked like any argument, then dropped
-// before the action runs (batch steps too), so backends never see them. The
+// before the action runs (batch steps too), so backends never see them. In
+// DSH the first call of a turn must carry a plan (mcp/activity.mjs). The
 // server instructions describe them once, so each tool's schema stays small.
-const TASK_PLAN = { type: "array", maxItems: 8, items: { type: "string", minLength: 1, maxLength: 40 } };
+// When the task list groups calls by itself (taskListMode "auto"), the tools
+// take neither.
+const TASK_PLAN = { type: "array", minItems: 1, maxItems: 8, items: { type: "string", minLength: 1, maxLength: 40 } };
 const TASK_NUMBER = { type: "integer", minimum: 1, maximum: 8 };
 const DISPLAY_ARGUMENTS = ['plan', 'task'];
 const withoutDisplayArguments = args => DISPLAY_ARGUMENTS.some(key => Object.hasOwn(args, key))
   ? Object.fromEntries(Object.entries(args).filter(([key]) => !DISPLAY_ARGUMENTS.includes(key))) : args;
-for (const tool of tools) if (!['windows_computer_use_health', 'windows_computer_use_tools'].includes(tool.name)) {
+if (startupSettings.taskListMode !== 'auto') for (const tool of tools) if (!['windows_computer_use_health', 'windows_computer_use_tools'].includes(tool.name)) {
   tool.inputSchema.properties.plan = TASK_PLAN;
   tool.inputSchema.properties.task = TASK_NUMBER;
 }
