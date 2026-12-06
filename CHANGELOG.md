@@ -2,6 +2,10 @@
 
 ## 0.6.8 (unreleased)
 
+本版把推荐的本地浏览器放在设置页前面，扩展连上后新标签优先在本地浏览器打开。Windows 沙盒和虚拟机等到第一次桌面调用再启动，空闲桌面工作进程会定时回收。窗口其他区域发生变化时，像素未变的视觉目标可以继续使用原来的 ID。感谢 [@xiaobaijunya](https://github.com/xiaobaijunya) 和 [@mortvyyded](https://github.com/mortvyyded) 的反馈。
+
+Your connected browser comes first in settings and opens new tabs by default. Windows Sandbox and virtual machine connections start with the first desktop call, and idle desktop workers exit automatically. Visual targets keep their IDs when their pixels stay the same while other parts of the window change. Thanks to [@xiaobaijunya](https://github.com/xiaobaijunya) and [@mortvyyded](https://github.com/mortvyyded) for the reports.
+
 - 「网页与浏览器」将推荐的「本地浏览器」放在前面。连上后默认用本地浏览器开新标签。扩展已装但当前未连接时，回退到 DSH 专用浏览器并说明本次用了独立配置。需要专用浏览器时可明确指定。
 - 浏览器扩展优先从商店安装，保留商店和本地两条安装提示词。「装不了扩展？查看备用办法」集中提供本地扩展和远程调试，可独立选择备用连接用的浏览器。
 - DSH 专用浏览器使用独立配置，保留网站登录的说明可以折叠。专用浏览器选择 Firefox 时，仍可连接本机 Chrome 或 Edge。

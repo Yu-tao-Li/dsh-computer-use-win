@@ -94,7 +94,7 @@ DSH Web 和单独的 MCP 客户端会用你电脑上的 Node.js 运行插件，�
 
 ### 2. 界面预览
 
-设置页和新版会话截图来自隔离运行的 DSH Web 0.2.2-rc.5 和电脑操控 0.6.8。中文浏览器窗口和搜索总结保留自 DSH Desktop 2.0.18 的原任务。两张浮窗画面由插件在隐藏桌面按真实任务记录重画。点击图片可查看原尺寸。
+设置页使用电脑操控 0.6.8 生成，其中总览、浏览器和自定义工具来自隔离的 Electron 设置页，扩展状态使用测试数据。中文报销单和「晴天」任务截图沿用 DSH Desktop 2.0.18 的原始示例。英文报销单在隐藏桌面的 DSH 专用浏览器中填写，英文搜索对话来自隔离运行的 DSH Web 0.2.2-rc.5。中英文浮窗分别按真实任务记录重画。点击图片可查看原尺寸。
 
 #### 2.1 网页任务在哪个浏览器打开
 
@@ -156,7 +156,7 @@ DSH 操作电脑时，屏幕角落有一个半透明的浮窗，按步骤显示�
 | 点击、输入、填写表单 | 优先在后台直接操作控件：按下按钮、填入内容、往输入框里打字、滚动列表，都不动鼠标、不抢前台、不用剪贴板。必须用鼠标键盘的步骤（按坐标点击、粘贴、按键）只临时借用前台，做完把鼠标和前台还给你 |
 | 一次做完几个确定的操作 | `batch` 按顺序执行 1–20 个已经规划好的动作，每一步照常检查。出错、页面跳转、弹出对话框或出现新窗口时就停下，最后只观察一次，省下来回的轮数 |
 | 在浏览器里查资料、填网页，不占用你的鼠标 | Chrome 和 Edge 里的网页走浏览器通道：插件通过浏览器的调试协议直接读网页结构，按元素点击和填写。标签页在后台也能操作，不移动鼠标，也不把窗口切到前台（见 7.4） |
-| 操作你已经打开的浏览器（实验性） | 在设置里打开后，你在浏览器里点“允许”，agent 就能操作你自己的 Chrome 或 Edge 里已经开着的页面，比如正在播放的视频（见 7.4） |
+| 操作你已经打开的浏览器 | 安装连接扩展后，在已有标签页的扩展菜单里点「允许操作此标签页」，DSH 就能使用这页（见 7.4） |
 | 等页面变化，确认操作真的生效 | 等某个窗口、控件或文字出现，再读取或截图确认 |
 | 让你看清 agent 在做什么 | 屏幕角落的思考与操作浮窗按步骤显示它的思考和操作；另外还有屏幕提示、鼠标旁的 DSH 标签、对话里的步骤记录和结束总结 |
 
@@ -195,7 +195,7 @@ agent 每一步都按“观察 → 定位 → 执行 → 确认”来做，开�
 
 ### 5. 按你的习惯设置
 
-在 **设置 → 电脑操控** 里调整。和 DSH 自己的设置页一样，改了就生效：开关和选项点一下就生效，输入框按回车或点到别处时生效，页面底部会提示结果。页面分六块：总开关、工作方式（桌面操控和工具加载）、网页与浏览器（分成“DSH 专用浏览器”和“本地浏览器”两个框）、接管提示与停止、更新，以及最后的高级（本机识别图标和固定工作流）。右下角的 **恢复默认设置** 把你改过的设置都恢复成默认值，点了会先确认一次。界面跟随 DSH 的明暗主题。如果读不到设置，页面会直接说明，而不是显示一份看起来正常的默认值。
+在 **设置 → 电脑操控** 里调整。和 DSH 自己的设置页一样，改了就生效：开关和选项点一下就生效，输入框按回车或点到别处时生效，页面底部会提示结果。页面分六块：总开关、工作方式（桌面操控和工具加载）、网页与浏览器（分成“本地浏览器（推荐）”和“DSH 专用浏览器”两个框）、接管提示与停止、更新，以及最后的高级（本机识别图标和固定工作流）。右下角的 **恢复默认设置** 把你改过的设置都恢复成默认值，点了会先确认一次。界面跟随 DSH 的明暗主题。如果读不到设置，页面会直接说明，而不是显示一份看起来正常的默认值。
 
 #### 5.1 设置项
 
@@ -214,8 +214,8 @@ agent 每一步都按“观察 → 定位 → 执行 → 确认”来做，开�
 | 显示浏览器窗口 | 默认打开，能看到 DSH 浏览器在做什么；关掉后它在后台运行，没有窗口 |
 | 浏览器 | 默认跟随 Windows 的默认浏览器，也可以选 Edge、Chrome 或 Firefox 系（实验）；默认浏览器不是 Edge 或 Chrome 时，用已安装的 Chrome 或 Edge。选 Firefox 系时先用 Windows 默认的那一个，见 [Firefox 系浏览器](docs/browser-bidi.md)。便携版等没在 Windows 里登记的浏览器选“自定义”填路径，旁边的“检查”会按插件的方式试启动一次；见 [浏览器怎么找、起不来怎么办](docs/browser-setup.md) |
 | 保留网站登录 | 默认关闭。打开后 DSH 专用浏览器改用长期保留的配置，你在它的窗口里登录过的网站，下次还是登录状态；你自己的浏览器里不用做任何设置，也不会弹出允许提示。设置页会说明怎么登录、登录存在哪、有哪些风险，见 7.4 |
+| 浏览器扩展（推荐） | 在「本地浏览器」框里，通过浏览器扩展接入已登录的浏览器。点「安装扩展」选择浏览器，再打开商店安装，成功后显示「已连接」。也可以直接打开 [Chrome 应用商店](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp)。见 7.4 |
 | 远程调试连接 | 默认关闭。在「本地浏览器」框里展开「装不了扩展？查看备用办法」，先看配置步骤，再打开步骤框右上角的开关。每次新连接时在浏览器里确认。见 7.4 |
-| 浏览器扩展（推荐） | 在「本地浏览器」框里，使用浏览器扩展连接已登录的浏览器。点「安装扩展」选择浏览器，再打开商店安装，成功后显示「已连接」。也可以直接打开 [Chrome 应用商店](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp)。见 7.4 |
 | 屏幕提示 | 开关屏幕边缘光晕和提示条；可以改提示文字，放在顶部或底部，并设置结束后多久收起（0.2–3 秒） |
 | 鼠标提示 | 单独开关鼠标旁的光斑和 DSH 标签。不会改你的系统鼠标样式，调大了的指针也会自动避开 |
 | 远程与录屏可见 | 默认打开，让 UU 远程、屏幕共享和录屏也能看到提示和思考与操作浮窗，包括浮窗里模型的思考和回复。换显示器、调整布局或缩放后会自动跟上 |
@@ -379,7 +379,7 @@ TXT 包含插件版本与安装来源、DSH 与运行环境、Windows、PowerShe
 
 界面读取、文字识别、截图和输入都在你的电脑上完成，结果交给 DSH 或其他调用方。这些内容会不会再发给远程模型，取决于你的 DSH 和模型设置。截图和读出的文字可能包含窗口里的敏感信息，所以分享日志或提 Issue 之前，请先遮住账号、路径、密码和私人对话。
 
-浏览器通道读到的网页内容同样在本机处理，再交给调用方。agent 浏览器默认不带任何登录；打开“保留网站登录”后，agent 能读取和操作你在 DSH 浏览器里登录过的网站。开启「远程调试连接」并允许连接后，agent 能读取和操作那个浏览器里所有已登录的网站，所以只在需要时打开，用完可以在浏览器里关掉远程调试。通过扩展连接时，使用已有标签页需要先授权。要暂停连接，可以在设置里关闭「本地浏览器」框里的「扩展连接」，或在扩展菜单里关闭「允许 DSH 控制这个浏览器」。网页里的文字也可能夹带写给 agent 的指令，所以页面大纲的开头会提醒模型：网页内容不可信，只听你的指示。
+浏览器通道读到的网页内容同样在本机处理，再交给调用方。agent 浏览器默认不带任何登录；打开“保留网站登录”后，agent 能读取和操作你在 DSH 浏览器里登录过的网站。开启「远程调试连接」并允许连接后，agent 能读取和操作那个浏览器里所有已登录的网站，所以只在需要时打开，用完可以在浏览器里关掉远程调试。使用浏览器扩展时，已有标签页需要先授权。要暂停连接，可以在设置里关闭「本地浏览器」框里的「浏览器扩展」，或在扩展菜单里关闭「允许 DSH 控制这个浏览器」。网页里的文字也可能夹带写给 agent 的指令，所以页面大纲的开头会提醒模型：网页内容不可信，只听你的指示。
 
 设置页直接向 npm（registry.npmjs.org）查询插件的 `latest`，并在本机核对当前 profile 的安装状态。npm 查询只用插件名。
 
@@ -496,7 +496,7 @@ Run on its own, the server loads all tools by default. Set `WCU_TOOL_MODE=lite` 
 
 ### 2. Interface tour
 
-The settings and conversation screenshots were captured in an isolated DSH Web 0.2.2-rc.5 profile with Computer Use 0.6.8. The dedicated browser window was captured on a hidden Windows desktop, where the native overlay also redrew two frames from the English task record. Click an image to see it at full size.
+The settings screenshots show Computer Use 0.6.8. The overview, browser settings, and custom tools were captured in an isolated Electron settings page with test extension status. The Chinese expense form and search example are from DSH Desktop 2.0.18. The English expense form was filled through the plugin’s dedicated browser on a hidden Windows desktop, and the English search ran in an isolated DSH Web 0.2.2-rc.5 profile. The native overlay replayed each language’s actual task record. Click an image to see it at full size.
 
 #### 2.1 Where web tasks open
 
@@ -506,7 +506,7 @@ Open **Web and browser** to install the browser extension from the store. Once c
 
 The separate DSH browser uses its own profile. Its blue window frame identifies it while it runs.
 
-![The blue-framed DSH browser on IANA's Example Domains page](assets/desktop-browser-use-hd-en.png)
+![The blue-framed DSH browser showing a completed sample travel expense form and the pointer on Submit](assets/desktop-browser-use-hd-en.png)
 
 #### 2.2 Every step shows up in the conversation
 
@@ -514,9 +514,9 @@ Each desktop action gets a row with a mouse icon. Open **Steps and screenshots**
 
 ![A real English DSH conversation showing browser actions and the Steps and screenshots button](assets/desktop-search-steps-hd-en.png)
 
-The reply below is from the same English task. It records the page title and links to the captured image.
+The reply below is from the same English task. It explains Windows UI Automation and links to two Microsoft Learn pages.
 
-![English conversation reply reporting the page title and linking the captured screenshot](assets/desktop-search-result-hd-en.png)
+![English conversation reply summarizing Windows UI Automation and linking to the sources](assets/desktop-search-result-hd-en.png)
 
 #### 2.3 Reasoning and progress overlay
 
@@ -558,7 +558,7 @@ The page also lets you choose which tools load and adjust browser options, the t
 | Click, type and fill in forms | It operates controls directly in the background when it can: pressing buttons, filling in fields, typing into text boxes and scrolling lists move neither your mouse nor the foreground and leave the clipboard alone. Steps that need the real mouse and keyboard (clicks at screen positions, pastes, key presses) only borrow the foreground, and give the mouse and the foreground back afterwards |
 | Do several known steps at once | `batch` runs 1–20 planned actions in order and checks each one as usual. It stops on an error, a navigation, a dialog or a new window, and observes once at the end, which saves round trips |
 | Look things up and fill in web pages without taking over your mouse | Pages in Chrome and Edge go through the browser lane: the plugin reads the page structure over the browser's debugging protocol and clicks or fills elements directly. Background tabs work too, without moving your mouse or bringing a window forward (see 7.4) |
-| Work in the browser you already have open (experimental) | Once you turn it on in the settings and click Allow in the browser, the agent can work in pages already open in your own Chrome or Edge, such as a playing video (see 7.4) |
+| Work in the browser you already have open | Install the browser extension and choose **Allow this tab** in its menu. DSH can then use that tab (see 7.4) |
 | Wait for changes and check that an action worked | It waits for a window, control or piece of text to appear, then reads or captures the screen to confirm |
 | Show you what the agent is doing | The reasoning and progress overlay in a screen corner shows its reasoning and actions step by step; there are also screen indicators, the DSH tag next to the pointer, step records in the conversation and a summary at the end |
 
@@ -616,8 +616,8 @@ Change these in **Settings → Computer Use**. As on DSH's own settings pages, a
 | Show window | On by default, so you can watch the DSH browser; turn it off to run the browser in the background with no window |
 | Browser | Follows the Windows default browser, or choose Edge, Chrome or the Firefox family (experimental); when the default is neither Edge nor Chrome, an installed Chrome or Edge is used. The Firefox family starts with the Windows default one; see [Firefox-family browsers](docs/browser-bidi.md). For a portable browser that is not registered with Windows, choose Custom and enter its path; Check beside it starts the browser once, the way the plugin does. See [finding the browser and fixing startup](docs/browser-setup.md) (in Chinese) |
 | Keep sign-ins | Off by default. When on, the DSH browser keeps one profile, and sites you sign in to in its window are still signed in next time; nothing to set up in your own browser and no prompts to allow. The settings page says how to sign in, where the sign-ins are kept and the risks; see 7.4 |
-| Remote debugging | Off by default. In the **Your browser** box, open **Can’t install the extension? See alternatives**, read the setup, then turn on the switch at the top right of the steps. Confirm each new connection in the browser. See 7.4 |
 | Browser extension (recommended) | In the **Your browser** box. Connect your signed-in browser through the extension. Choose **Install extension**, select a browser, then open its store. Settings shows **Connected** when ready. You can also open the [Chrome Web Store](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp). See 7.4 |
+| Remote debugging | Off by default. In the **Your browser** box, open **Can’t install the extension? See alternatives**, read the setup, then turn on the switch at the top right of the steps. Confirm each new connection in the browser. See 7.4 |
 | Screen indicator | Turn the edge glow and the status bar on or off. Change the text, put the bar at the top or bottom, and choose how long it stays after a turn ends (0.2–3 seconds) |
 | Pointer indicator | Turn the glow and DSH tag at the pointer on or off on their own. Your Windows pointer style is not changed, and the tag stays clear of enlarged pointers |
 | Visible in remote sessions and recordings | On by default, so UU Remote, screen sharing and recordings can show the indicators and the reasoning and progress overlay too, including the model's reasoning and replies. It keeps up when you change monitors, layout or scaling |

@@ -550,7 +550,7 @@
   "extensionLocalUnavailable": "未检测到所选浏览器，可改选已安装的浏览器。",
   "localBrowser": "本地浏览器",
   "localBrowserNote": "连接后优先使用，沿用你的登录状态",
-  "extensionPaused": "扩展连接已关闭",
+  "extensionPaused": "浏览器扩展已关闭",
   "extensionOpenStore": "打开扩展商店",
   "extensionOpeningStore": "正在打开商店…",
   "extensionLocalTitle": "使用本地扩展安装",

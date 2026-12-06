@@ -550,7 +550,7 @@
   "extensionLocalUnavailable": "The selected browser was not found. Choose an installed browser.",
   "localBrowser": "Your browser",
   "localBrowserNote": "Used first when connected, with your sign-ins",
-  "extensionPaused": "Extension connection off",
+  "extensionPaused": "Browser extension off",
   "extensionOpenStore": "Open extension store",
   "extensionOpeningStore": "Opening the store…",
   "extensionLocalTitle": "Install the local extension",
