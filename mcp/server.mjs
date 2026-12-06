@@ -704,6 +704,22 @@ if (visualEnabled && computerUseEnabled) {
       description:'Request local visual candidates even in a dense native window. False skips local vision for this snapshot.'};
   }
 }
+// The turn's main tasks, and which one a call serves, for the user's task
+// list in the chat. Display only: checked like any argument, then dropped
+// before the action runs (batch steps too), so backends never see them. In
+// DSH the first call of a turn must carry a plan (mcp/activity.mjs). The
+// server instructions describe them once, so each tool's schema stays small.
+// When the task list groups calls by itself (taskListMode "auto"), the tools
+// take neither.
+const TASK_PLAN = { type: "array", minItems: 1, maxItems: 8, items: { type: "string", minLength: 1, maxLength: 40 } };
+const TASK_NUMBER = { type: "integer", minimum: 1, maximum: 8 };
+const DISPLAY_ARGUMENTS = ['plan', 'task'];
+const withoutDisplayArguments = args => DISPLAY_ARGUMENTS.some(key => Object.hasOwn(args, key))
+  ? Object.fromEntries(Object.entries(args).filter(([key]) => !DISPLAY_ARGUMENTS.includes(key))) : args;
+if (startupSettings.taskListMode !== 'auto') for (const tool of tools) if (!['windows_computer_use_health', 'windows_computer_use_tools'].includes(tool.name)) {
+  tool.inputSchema.properties.plan = TASK_PLAN;
+  tool.inputSchema.properties.task = TASK_NUMBER;
+}
 const scopedTools = tools.map(scopeToolDefinition);
 const concisePropertyDescriptions = {
   vision:'Request local icon candidates; false skips vision.',
@@ -1477,7 +1493,7 @@ async function runBackendOnce(action, args, timeoutMs, request, quiet, desk = 'c
     if (request?.cancelled) throw new Error(request.stoppedByUser ? STOPPED : 'COMPUTER_USE_CANCELLED');
     // The series lets typing without a window target follow the window the
     // series last gave input to, after the user got the foreground back.
-    const result = await dispatchBackend(action, { ...args, _wcuImageData: args._wcuImageData ?? (process.env.WCU_IMAGE_MODE !== 'file'), _wcuCornerFailsafe: false, _wcuTakeoverPid: takeover.helperProcessId, _wcuSeries: takeover.seriesKey ?? null, ...(lowDisruption ? { _wcuLowDisruption: true } : {}) }, timeoutMs, request, desk);
+    const result = await dispatchBackend(action, { ...args, _wcuImageData: args._wcuImageData ?? (process.env.WCU_IMAGE_MODE !== 'file'), _wcuCornerFailsafe: false, _wcuTakeoverPid: takeover.helperProcessId, _wcuSeries: takeover.seriesKey ?? null, ...(lowDisruption ? { _wcuLowDisruption: true } : {}), ...(desk === 'current' && takeover.compactWindowWanted ? { _wcuHostCompact: true } : {}) }, timeoutMs, request, desk);
     if (waitedForUser >= 500 && result && typeof result === 'object') result.waitedForUserMs = waitedForUser;
     return result;
   } finally {
@@ -1679,6 +1695,7 @@ async function callTool(name, args, request) {
   }
   assertOperation(name, args, { env: process.env, grants: request?.approvalGrants });
   if (!batchPrevalidated.has(args)) args = validateArguments(scopedInputSchema(definition, shortName, sessionScope), args);
+  args = withoutDisplayArguments(args);
   args = validateTargetArgs(args);
   if (name === 'windows_computer_use_batch') return runBatch(args, request);
   const actionName = name.replace("windows_computer_use_", "");
@@ -2114,7 +2131,7 @@ async function runBatch(args, request) {
         Object.hasOwn(stepSchema.properties,'observationToken')) combined.observationToken=args.observationToken;
     if (target.browserTab && !Object.hasOwn(stepSchema.properties,'browserTab')) delete combined.browserTab;
     if (target.browserTab && step.action !== 'wait' && !isBrowserCall(combined)) throw new Error('INVALID_ARGUMENTS: this browser batch action needs a page element ID; page coordinates cannot become desktop input.');
-    const validated = validateTargetArgs(validateArguments(stepSchema, combined));
+    const validated = validateTargetArgs(withoutDisplayArguments(validateArguments(stepSchema, combined)));
     validateActionArguments(step.action, validated);
     if (target.browserTab || step.action === 'wait') batchPrevalidated.add(validated);
     return { name, action: step.action, args: validated };

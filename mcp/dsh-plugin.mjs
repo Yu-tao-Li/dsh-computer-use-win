@@ -172,6 +172,10 @@ export function bridgeConfig(config = {}, runtime = {}) {
         ['WCU_VISION_PYTHON','WCU_VISION_MODELS','WCU_VISION_DEVICE'].filter(key=>process.env[key]).map(key=>[key,process.env[key]])
       ) : {}),
       ...(runtime.activityFile ? {WCU_ACTIVITY_FILE:runtime.activityFile}: {}),
+      // DSH Desktop's window belongs to the process that started this host,
+      // which runs the same executable; the overlay checks both before it
+      // makes that window small while DSH controls the computer.
+      ...(process.platform === 'win32' && process.versions.electron && !isolated ? { WCU_HOST_UI_PID: String(process.ppid), WCU_HOST_UI_EXE: process.execPath } : {}),
       ...(runtime.layoutFile ? {WCU_LAYOUT_FILE:runtime.layoutFile}: {}),
       ...(isolated ? { WCU_VM_BACKEND: settings.vmBackend, ...(settings.vmBackend === 'winrm' ? { WCU_REMOTE_HOST: settings.remoteHost } : settings.vmBackend === 'virtualbox' ? { WCU_VBOX_VM: settings.virtualboxVm } : settings.vmBackend === 'hyperv' ? { WCU_HYPERV_VM: settings.hypervVm } : {}) } : {}),
       ...(runtime.notices ? {WCU_ADAPTER_NOTICES:JSON.stringify(runtime.notices)}: {}),
@@ -804,7 +808,9 @@ export async function apply(ctx, config) {
     if (Date.now() - localeReadAt > 5000) { uiLocale = readDshLocale(settingsService); localeReadAt = Date.now(); }
     return uiLocale;
   };
-  const activity = installActivity(ctx,runtime.activityFile,{getSettings:()=>desired,getLocale});
+  // The plan is asked for only while the tools take it: not with the task list
+  // grouping calls by itself, nor in a virtual machine, whose server may be older.
+  const activity = installActivity(ctx,runtime.activityFile,{getSettings:()=>desired,getLocale,requirePlan:()=>desired.taskListMode!=='auto'&&desired.desktopTarget!=='hyperv',stateFile:runtime.stateFile});
   const learner = installLearner(ctx,{getSettings:()=>desired,getLocale});
   // A new DSH language reaches the overlay while it is idle too. DSH sends its
   // change notice from inside describe(), so the language is read once that

@@ -15,7 +15,7 @@ const owner=()=>({id:'a',turn:1,session:{id:'a'},progress:{step:2,status:'thinki
   steps:[{step:2,actions:[{label:'读取页面内容',state:'done'}],reasoning:'Inspecting the settings page.',reply:''}]}});
 assert.equal(DEFAULT_SETTINGS.progressOverlayMode,'source');
 assert.throws(()=>normalizeSettings({progressOverlayMode:'invalid'}),/progressOverlayMode/);
-let settings={...DEFAULT_SETTINGS},clock=1000,calls=[],lookups=0,changes=0;
+let settings={...DEFAULT_SETTINGS,progressOverlayEnabled:true},clock=1000,calls=[],lookups=0,changes=0;
 const item=owner();
 const summary=createProgressSummarizer({get:()=>{lookups++;throw Error('No model in source mode');}},{
   getSettings:()=>settings,now:()=>clock,onChange:()=>changes++,request:async(_ctx,session,input,signal)=>{
@@ -51,7 +51,7 @@ const bounded=summaryInput(long);assert.ok(bounded.length<=SUMMARY_INPUT_CHARS);
 // One request per turn is in flight. A new step does not cancel it (its answer
 // still describes the turn); a different turn, source mode, closing the
 // overlay or the final summary does, and the stale answer is discarded.
-let pending=[],mode={...DEFAULT_SETTINGS,progressOverlayMode:'summary'};
+let pending=[],mode={...DEFAULT_SETTINGS,progressOverlayEnabled:true,progressOverlayMode:'summary'};
 const slow=createProgressSummarizer({}, {getSettings:()=>mode,intervalMs:0,initialDelayMs:0,
   request:(_ctx,session,input,signal)=>new Promise(resolve=>pending.push({session,input,signal,resolve}))});
 const a=owner();slow.update(a);await settle();slow.update(a);assert.equal(pending.length,1);
@@ -85,7 +85,7 @@ assert.equal(failures,1);assert.equal(failedOwner.progress.summaryStatus,'unavai
 // summary does not get appended as a new agent message or renew the idle lease.
 const root=await mkdtemp(path.join(os.tmpdir(),'wcu-progress-summary-'));
 const activityFile=path.join(root,'activity.json'),handlers={},disposers=[];let requested=0;
-let liveSettings={...DEFAULT_SETTINGS};
+let liveSettings={...DEFAULT_SETTINGS,progressOverlayEnabled:true};
 installActivity({on:(name,fn)=>handlers[name]=fn,effect:fn=>disposers.push(fn()),logger:{error:error=>{throw error;}}},activityFile,
   {getSettings:()=>liveSettings,summaryOptions:{initialDelayMs:0,intervalMs:0,request:async(_ctx,_session,input)=>{
     requested++;assert.ok(!input.includes('OTHER_SESSION_SECRET'));return '正在检查页面。';
@@ -109,7 +109,7 @@ try{
 // turn finishes, a longer final reply is shown from its start with "…" at the end.
 {
   const file=path.join(root,'reply-start.json'),on={},stops=[];
-  installActivity({on:(name,fn)=>on[name]=fn,effect:fn=>stops.push(fn()),logger:{error:error=>{throw error;}}},file,{getSettings:()=>({...DEFAULT_SETTINGS})});
+  installActivity({on:(name,fn)=>on[name]=fn,effect:fn=>stops.push(fn()),logger:{error:error=>{throw error;}}},file,{getSettings:()=>({...DEFAULT_SETTINGS,progressOverlayEnabled:true})});
   const who={id:'reply-start'},running=turn=>({session:who,phase:{kind:'running',turn}});
   const stream=frame=>on['agent/assistant-stream']({agent:{session:who},frame});
   const reply=Array.from({length:300},(_,index)=>`ReplyLine${String(index).padStart(4,'0')}.`).join('');

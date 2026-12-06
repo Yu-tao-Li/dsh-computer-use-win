@@ -147,6 +147,9 @@ try {
   // as its menu. The runtime file is only a transport, never a second source.
   const layoutFile=path.join(root,controlRoot,'overlay-layout.json');
   const {atomicJson}=await import(pathToFileURL(path.join(packageRoot,'mcp/takeover.mjs')).href);
+  // The overlay is off by default since 0.6.8; these checks turn it on first.
+  await settings.update(entry.options.id,{progressOverlayEnabled:true});
+  await until(async()=>JSON.parse(await readFile(liveFile,'utf8')).progressOverlayEnabled===true);
   const current=JSON.parse(await readFile(liveFile,'utf8'));
   assert.equal(current.progressOverlayEnabled,true);
   assert.equal(current.progressOverlayMode,'source');

@@ -21,6 +21,9 @@ public static class WindowsComputerUseNative {
  public static bool SetCursorPos(int x,int y){Moves++;if(CancelAfterMove>0&&Moves>=CancelAfterMove)Cancelled=true;return true;}
  public static uint SendMouseEvent(int x,int y,uint flags,int value){if(flags==2)Presses++;if(flags==4)Releases++;return 1;}
  public static uint SendClick(int x,int y,uint down,uint up){ThrowIfCancelled();Moves++;Presses++;Releases++;return 3;}
+ // The point is reported to the takeover helper, and in Foreground mode the pointer glides there first.
+ public static void ShowAgentPointer(int helper,int x,int y,bool click){}
+ public static void GlideCursor(int x,int y){}
  public static bool PostMessageW(IntPtr hwnd,uint message,IntPtr wparam,IntPtr lparam){Characters++;if(Characters==2)Cancelled=true;return true;}
 }
 public class FixtureElement {public static int FocusCalls;public void SetFocus(){FocusCalls++;}}
@@ -33,7 +36,8 @@ function Activate-TargetIfRequested {param($InputObject)}
 function Resolve-Element {param($ElementId,$InputObject) [WindowsComputerUseNative]::Cancelled=$true;return (New-Object FixtureElement)}
 # Borrowing and giving back the foreground has its own contract test
 # (less-takeover-contract.ps1); here it is a no-op.
-function Get-RootWindowAt {param([int]$X,[int]$Y) return [int64]0}
+function Assert-PointOnTarget {param($X,$Y,$Target,$State)}
+function Get-InputWindowAt {param([int]$X,[int]$Y) return [int64]0}
 function Get-ElementWindow {param($Element) return [int64]0}
 function Assert-NativeInputTarget {param($Hwnd)}
 function Assert-InputProcess {param($TargetProcessId)}

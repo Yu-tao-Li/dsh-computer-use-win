@@ -38,6 +38,12 @@ export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   browserAttachApp: choice(['default','chrome','edge'], 'default', '远程调试的浏览器 / Remote debugging browser'),
   // #112: the DSH browser extension connects the user's Chrome or Edge with no prompt.
   browserExtension: toggle(true, '浏览器扩展 / Browser extension'),
+  // 0.6.8: DSH's own window, made small in a corner, shows the progress; the
+  // separate overlay is off unless chosen.
+  compactWindowEnabled: toggle(true, '缩小 DSH 窗口（前台方式） / Shrink the DSH window (Foreground mode)'),
+  // The chat's task list: DeepSeek's own plan (the tools' plan and task
+  // arguments, a few hundred bytes more per turn) or the plugin's grouping.
+  taskListMode: choice(['plan','auto'], 'plan', '对话任务清单：DeepSeek 先列计划或插件自动分组 / Chat task list: DeepSeek plan or automatic grouping'),
   progressOverlayEnabled: toggle(true, '思考与操作浮窗 / Progress overlay'),
   progressOverlayMode: choice(['source','summary'], 'source', '浮窗内容：原文或 AI 总结 / Overlay content: source or AI summary'),
   progressOverlayOpacity: integer(20,100,60,'浮窗不透明度（%） / Overlay opacity (%)'),
@@ -55,6 +61,7 @@ export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   indicatorEnabled: toggle(true,'接管提示 / Takeover indicator'),
   cursorIndicatorEnabled: toggle(true,'鼠标指示 / Pointer indicator'),
   remoteIndicatorVisible: toggle(true,'远程与录屏可见 / Visible in remote sessions and recordings'),
+  indicatorStopHint: toggle(true,'在提示条上显示停止键 / Show the stop key on the banner'),
   indicatorText: {type:'text',default:OVERLAY_STRINGS.zh.indicatorDefault,maxLength:120,description:'提示文字 / Banner text'},
   indicatorPosition: choice(['top','bottom'],'top','提示位置 / Banner position'),
   indicatorIdleMs: integer(200,3000,800,'结束后隐藏延时（毫秒） / Hide delay (ms)'),

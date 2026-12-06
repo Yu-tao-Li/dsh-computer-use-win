@@ -176,7 +176,7 @@ export class TakeoverControl {
     this.layoutWrite=Promise.resolve();
     this.progressPreviewToken=this.config.progressPreviewToken;
     this.suppressedLingerKey=null;
-    this.activityFile=activityFile;this.seriesHeld=false;this.seriesIndicator=false;this.seriesKey=null;this.stoppedSeriesKey=null;this.blockedSeries=new Map();
+    this.activityFile=activityFile;this.seriesHeld=false;this.seriesIndicator=false;this.seriesKey=null;this.stoppedSeriesKey=null;this.stopEventSeriesKey=null;this.blockedSeries=new Map();
     this.eventName = `Local\\DSH-WCU-${randomUUID()}`; this.waiters = new Map(); this.nextId = 0;
     this.armedChild = null;
     this.helperIdleMs = helperIdleMs;
@@ -192,6 +192,7 @@ export class TakeoverControl {
       this.pauseMessage = saved.pauseMessage ?? STOPPED;
       this.resumeToken = saved.resumeToken ?? this.resumeToken;
       this.stoppedSeriesKey=saved.stoppedSeriesKey??null;
+      this.stopEventSeriesKey=saved.stopEventSeriesKey??null;
       this.blockedSeries=new Map(Object.entries(saved.blockedSeries??(this.stoppedSeriesKey?{[this.stoppedSeriesKey]:this.pauseMessage}:{})).slice(-MAX_BLOCKED_SERIES));
       const { updatedAt, ...body } = saved;
       this.lastStateKey = JSON.stringify(body);
@@ -200,9 +201,16 @@ export class TakeoverControl {
     if (configFile||activityFile) this.pollControls();
   }
   get helperDisabled() { return this.backgroundOnly || this.disabledForTest || this.computerUseDisabled || this.config.computerUseEnabled === false; }
+  // The DSH window is shrunk only when this server runs inside DSH's own UI
+  // (dsh-plugin.mjs passes its process id), and only under Foreground on this
+  // desktop: under Less disruption the user keeps working on the screen, and
+  // a VM target leaves the local window alone.
+  get compactWindowWanted() {
+    return Number(process.env.WCU_HOST_UI_PID) > 0 && this.config.compactWindowEnabled !== false && this.config.desktopTarget === 'fast';
+  }
   get seriesNeedsHelper() {
     return this.seriesHeld && this.seriesIndicator && (
-      this.config.indicatorEnabled || this.config.cursorIndicatorEnabled || this.config.progressOverlayEnabled ||
+      this.config.indicatorEnabled || this.config.cursorIndicatorEnabled || this.config.progressOverlayEnabled || this.compactWindowWanted ||
       this.shown > 0 || (this.child && this.armedChild === this.child)
     );
   }
@@ -246,7 +254,7 @@ export class TakeoverControl {
   persist(reason) {
     const body = {
       pid: process.pid, paused: this.paused, active: this.active, seriesActive: this.seriesHeld, reason: reason ?? null,
-      stoppedAt: this.stoppedAt ?? 0, stopReported: this.stopReported === true, stoppedSeriesKey: this.stoppedSeriesKey,
+      stoppedAt: this.stoppedAt ?? 0, stopEventSeriesKey: this.stopEventSeriesKey, stopReported: this.stopReported === true, stoppedSeriesKey: this.stoppedSeriesKey,
       blockedSeries: Object.fromEntries(this.blockedSeries), pauseMessage: this.paused ? this.pauseMessage : null,
     };
     const key = JSON.stringify(body);
@@ -378,7 +386,7 @@ export class TakeoverControl {
         this.persist();
       }
     }
-    const presentation=JSON.stringify([this.config.indicatorEnabled,this.config.cursorIndicatorEnabled,this.config.remoteIndicatorVisible,this.config.indicatorText,this.config.desktopTarget==='fast',this.config.indicatorPosition,this.config.indicatorIdleMs,this.config.stopShortcut,this.locale]);
+    const presentation=JSON.stringify([this.config.compactWindowEnabled,this.config.indicatorEnabled,this.config.cursorIndicatorEnabled,this.config.remoteIndicatorVisible,this.config.indicatorText,this.config.indicatorStopHint,this.config.desktopTarget==='fast',this.config.indicatorPosition,this.config.indicatorIdleMs,this.config.stopShortcut,this.locale]);
     if (this.child && this.sentPresentation!==presentation) {
       await this.command((this.seriesNeedsHelper||this.shown>0)&&!this.paused&&!this.blockedSeries.has(this.seriesKey)?'begin':'configure', this.config);
       this.sentPresentation=presentation;
@@ -447,8 +455,10 @@ export class TakeoverControl {
     if (this.closed || this.paused) return;
     this.armedChild = null;
     this.paused = true;
-    if(error?.message === STOPPED){this.stoppedAt=Date.now();this.stopReported=false;}
     const key=this.syncKey??this.seriesKey;
+    // Preserve the identity of the last actual hotkey event, including after
+    // resume and subsequent helper failures change the current blocked series.
+    if(error?.message === STOPPED){this.stoppedAt=Date.now();this.stopEventSeriesKey=key;this.stopReported=false;}
     this.stoppedSeriesKey=key;
     this.pauseMessage = error?.message === STOPPED ? STOPPED : `COMPUTER_USE_PAUSED: ${error?.message ?? error}. Desktop input is paused for this series (reading the screen and browser-lane calls still work). Do not retry desktop input in this turn; the next user turn reconnects automatically.`;
     if(key!==null){
@@ -554,7 +564,16 @@ export class TakeoverControl {
   withWords(command, params) {
     if (!['begin', 'configure', 'preview', 'progress'].includes(command)) return params;
     const sent = { ...params, strings: helperStrings(this.locale) };
-    if (command !== 'progress') sent.indicatorText = indicatorText(params.indicatorText, this.locale, this.config.desktopTarget === 'fast');
+    if (command !== 'progress') {
+      sent.indicatorText = indicatorText(params.indicatorText, this.locale);
+      // Under Foreground DSH moves the real pointer, so the Windows pointer
+      // itself takes DSH's shape; Less disruption keeps the user's own.
+      sent.replaceCursor = this.config.cursorIndicatorEnabled !== false && this.config.desktopTarget === 'fast';
+      // DSH's window shrinks only on this desktop (not for a virtual machine).
+      const hostPid = Number(process.env.WCU_HOST_UI_PID) || 0;
+      sent.compactWindow = this.compactWindowWanted;
+      if (hostPid > 0) { sent.hostWindowPid = hostPid; sent.hostWindowImage = process.env.WCU_HOST_UI_EXE ?? ''; }
+    }
     return sent;
   }
   async command(command, params = {}) {

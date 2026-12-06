@@ -192,7 +192,7 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-section-head{display:flex;align-items:center;gap:4px;min-height:30px;margin-bottom:8px}
       [data-wincu-settings] .wcu-end{margin-left:auto}
       [data-wincu-settings] .wcu-section-head>.wcu-end{display:flex;align-items:center;gap:8px}
-      [data-wincu-settings] .wcu-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(max(220px,calc(50% - 10px)),1fr));gap:12px 20px}
+      [data-wincu-settings] .wcu-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(max(220px,calc(50% - 10px)),1fr));gap:12px 20px}.wcu-grid>.wcu-wide{grid-column:1/-1}
       [data-wincu-settings] .wcu-item{display:flex;align-items:center;gap:12px;min-width:0}
       [data-wincu-settings] .wcu-item-main{flex:1;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:2px}
       [data-wincu-settings] .wcu-item-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;min-width:0;align-self:stretch}
@@ -200,6 +200,8 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-item-head>input[role=switch]{margin-top:1px}
       [data-wincu-settings] .wcu-grid>.wcu-item:has(>.wcu-item-main>:nth-child(2)),[data-wincu-settings] .wcu-grid>.wcu-item:nth-child(odd):has(+.wcu-item>.wcu-item-main>:nth-child(2)),[data-wincu-settings] .wcu-grid>.wcu-item:nth-child(odd):has(>.wcu-item-main>:nth-child(2))+.wcu-item{align-items:flex-start}
       [data-wincu-settings] .wcu-item-head:has(>select){align-items:center;flex-wrap:wrap;row-gap:4px}
+      [data-wincu-settings] .wcu-item-head.wcu-stop-head{min-height:26px;align-items:center}
+      [data-wincu-settings] .wcu-item-head.wcu-task-mode>select.wcu-control{min-width:64px}
       [data-wincu-settings] .wcu-item-head>select.wcu-control{flex:none;min-width:76px;min-height:26px;height:26px;padding:0 6px;font-size:12px}
       [data-wincu-settings] .wcu-item-head>select.wcu-control[id$="-desktopTarget"]{field-sizing:content}
       [data-wincu-settings] .wcu-item-main>.wcu-segment+.wcu-hint{margin-top:4px}
@@ -262,6 +264,8 @@ window.__ModuleLoader__.load({
       [data-wincu-settings][data-narrow] .wcu-fields>.wcu-field:nth-child(even)>:first-child{padding-left:0}
       [data-wincu-settings] .wcu-fields>.wcu-field>:last-child{justify-self:start;max-width:100%}
       [data-wincu-settings] .wcu-fields :is(.wcu-text,select.wcu-control){min-width:0;width:min(190px,100%)}
+      [data-wincu-settings] .wcu-field.wcu-banner-text{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 12px;margin-bottom:8px}
+      [data-wincu-settings] .wcu-field.wcu-banner-text>.wcu-text{width:min(360px,100%);min-width:0}
       [data-wincu-settings] .wcu-fields .wcu-number input{width:76px}
       [data-wincu-settings] .wcu-field{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-height:36px;font-size:13px;color:var(--wcu-muted)}
       [data-wincu-settings] .wcu-field>.wcu-item-title{font-size:13px;line-height:22px;color:var(--wcu-muted)}
@@ -566,10 +570,10 @@ window.__ModuleLoader__.load({
       // Glowing screen edges and the status banner, at the top or the bottom.
       indicator:(on,bottom)=>drawing(...monitor(),box('a-win',22,15,48,27,2.5),h('path',{className:'a-bar',d:'M22 17.5a2.5 2.5 0 0 1 2.5-2.5h43a2.5 2.5 0 0 1 2.5 2.5v2.5H22z'}),box('a-ink',26,25,30,2.2,1.1),box('a-ink',26,30,22,2.2,1.1),box('a-frame',22,15,48,27,2.5),
         ...(on?[box('a-glow a-soft',12,8,88,46,2.5),box('a-glow',9.8,5.8,92.4,50.4,3.6),...banner(bottom?40:9.5)]:[])),
-      // A soft spotlight and a DSH tag at the pointer.
+      // The DSH pointer with its blue spotlight.
       cursor:(on,id)=>drawing(h('defs',null,h('radialGradient',{id},h('stop',{offset:0,className:'a-spot0'}),h('stop',{offset:1,className:'a-spot1'}))),
         box('a-ink',14,13,42,3,1.5),box('a-ink',14,20,30,3,1.5),box('a-ink',14,27,36,3,1.5),box('a-ink',14,34,24,3,1.5),
-        ...(on?[h('circle',{cx:50,cy:33,r:21,fill:`url(#${id})`})]:[]),arrow(48,25),...(on?[box('a-acc',60,44,26,11,5.5),h('text',{className:'a-tag',x:73,y:51.9,textAnchor:'middle'},'DSH')]:[])),
+        ...(on?[h('circle',{cx:50,cy:33,r:21,fill:`url(#${id})`})]:[]),on?dshArrow(48,25):arrow(48,25)),
       // Work modes. Low disruption: your window and pointer, DSH's pointer on a
       // hidden desktop beside them (dashed). Foreground: DSH's pointer in the
       // window in front of another, under the "hands off" banner. Virtual
@@ -582,7 +586,15 @@ window.__ModuleLoader__.load({
       // One square per tool: filled loads at startup, dashed loads on demand, faint is off.
       tools:(loaded,allowed)=>drawing(...toolGroups.flatMap(([,entries],row)=>entries.map(([name],col)=>box(loaded.has(name)?'a-acc':allowed.has(name)?'a-open':'a-ink',15.5+col*12,12.5+row*12,9,9,2.2)))),
       esc:()=>drawing(box('a-ink2',33,19,46,34,7),box('a-win',33,16,46,34,7),box('a-frame',33,16,46,34,7),h('text',{className:'a-cap',x:56,y:37.2,textAnchor:'middle'},'Esc')),
-      progress:on=>drawing(...monitor(),box('a-win',16,13,34,24,2.5),box('a-ink',20,20,22,2.2,1.1),box('a-ink',20,25,16,2.2,1.1),box('a-frame',16,13,34,24,2.5),...(on?[box('a-pill',54,10,43,29,3.5),h('circle',{className:'a-dot',cx:59.5,cy:15.5,r:1.7}),box('a-text',63.5,14.6,22,1.8,.9),box('a-text',58,21,33,1.8,.9),box('a-text',58,26.5,27,1.8,.9),box('a-text',58,32,19,1.8,.9)]:[box('a-ghost',54,10,43,29,3.5)])),
+      // On: DSH's own window, small in the top right corner while DSH works.
+      compact:on=>drawing(...monitor(),...(on?[box('a-win',66,9,31,34,2.5),h('path',{className:'a-bar',d:'M66 11.5a2.5 2.5 0 0 1 2.5-2.5h26a2.5 2.5 0 0 1 2.5 2.5V14H66z'}),box('a-text',70,19,19,1.8,.9),box('a-text',70,24,22,1.8,.9),box('a-text',70,29,15,1.8,.9),box('a-frame',66,9,31,34,2.5),dshArrow(36,24)]
+        :[box('a-win',18,9,76,38,2.5),h('path',{className:'a-bar',d:'M18 11.5a2.5 2.5 0 0 1 2.5-2.5h71a2.5 2.5 0 0 1 2.5 2.5V14H18z'}),box('a-ink',24,21,40,2.2,1.1),box('a-ink',24,26,30,2.2,1.1),box('a-frame',18,9,76,38,2.5)])),
+      taskList:planned=>drawing(box('a-win',19,9,74,49,5),box('a-frame',19,9,74,49,5),
+        ...[21,33,45].flatMap((y,i)=>[h('circle',{className:i===0?'a-acc':'a-ghost',cx:31,cy:y+1,r:3.3}),box('a-ink',41,y,planned?34-i*5:30,2.5,1.2)])),
+      // The progress overlay: a small see-through panel in a screen corner
+      // over the window being worked on; off, only its dashed outline.
+      overlay:on=>drawing(...monitor(),box('a-win',15,14,48,30,2.5),h('path',{className:'a-bar',d:'M15 16.5a2.5 2.5 0 0 1 2.5-2.5h43a2.5 2.5 0 0 1 2.5 2.5V19H15z'}),box('a-ink',20,25,28,2.2,1.1),box('a-ink',20,30,20,2.2,1.1),box('a-frame',15,14,48,30,2.5),
+        ...(on?[box('a-pill',62,9,36,23,3),box('a-text',66,14,24,1.9,.95),box('a-text',66,19,28,1.9,.95),box('a-text',66,24,18,1.9,.95)]:[box('a-ghost',62,9,36,23,3)])),
       // Desktop Computer Use: an app window on the desktop with DSH's pointer;
       // off, the window is only outlined.
       computer:on=>drawing(...monitor(),...(on?[box('a-win',20,12,46,30,3),box('a-ink',25,19,28,3,1.5),box('a-ink',25,26,20,3,1.5),box('a-acc',25,33,14,5,2.5),box('a-frame',20,12,46,30,3),dshArrow(70,24)]:[box('a-ghost',20,12,46,30,3)])),
@@ -1580,7 +1592,7 @@ window.__ModuleLoader__.load({
       const savedMode=saved.desktopTarget==='hyperv'?t(VM_LABELS[saved.vmBackend]||'modeVm'):t((DESKTOP_OPTIONS.find(([value])=>value===saved.desktopTarget)??DESKTOP_OPTIONS[0])[1]);
       const stopTile=h('div',{className:'wcu-item','data-wincu-shortcut':'true'},
         h('output',{className:'wcu-art wcu-shortcut-value','data-recording':recording,'data-keys':view.stopShortcut?view.stopShortcut.split('+').length:1,'aria-live':'polite','aria-label':t('extraStop')},...shortcutKeys),
-        h('div',{className:'wcu-item-main'},title(t('escTitle'),'stopHint'),
+        h('div',{className:'wcu-item-main'},h('div',{className:'wcu-item-head wcu-stop-head'},title(t('escTitle'),'stopHint')),
           view.stopShortcut&&!recording&&h('span',{className:'wcu-caption','data-wincu-extra-stop':true},fill(t('extraStopCaption'),{keys:view.stopShortcut.split('+').join(' + ')})),
           h('div',{className:'wcu-stop-actions'},
             button(recording?'cancelRecord':view.stopShortcut?'rerecord':'record',{'data-wincu-record':true,title:t(recording?'listeningCancel':'shortcutHint'),disabled:!writable||!view.computerUseEnabled,onClick:()=>{setRecordMessage('');setRecording(!recording);}}),
@@ -1887,14 +1899,21 @@ window.__ModuleLoader__.load({
           h('div',{className:'wcu-grid'},
             switchItem('indicatorEnabled','indicator','indicatorHint',arts.indicator(view.indicatorEnabled,view.indicatorPosition==='bottom'),!view.computerUseEnabled),
             switchItem('cursorIndicatorEnabled','cursorIndicator','cursorIndicatorHint',arts.cursor(view.cursorIndicatorEnabled,idPrefix+'-spot'),!view.computerUseEnabled),
-            switchItem('progressOverlayEnabled','progressOverlay','progressOverlayHint',arts.progress(view.progressOverlayEnabled)),
-            stopTile),
+            switchItem('compactWindowEnabled','compactWindow','compactWindowHint',arts.compact(view.compactWindowEnabled),!view.computerUseEnabled),
+            switchItem('progressOverlayEnabled','progressOverlay','progressOverlayHint',arts.overlay(view.progressOverlayEnabled),!view.computerUseEnabled),
+            stopTile,
+            item(h('label',{className:'wcu-art',htmlFor:idPrefix+'-taskListMode','aria-hidden':true},arts.taskList(view.taskListMode==='plan')),
+              h('div',{className:'wcu-item-head wcu-task-mode'},title(t('taskList'),'taskListHint',{htmlFor:idPrefix+'-taskListMode'}),
+                select('taskListMode',[['plan','taskListPlan'],['auto','taskListAuto']],{disabled:disabled||!supportsSetting('taskListMode')})))),
           recordMessage&&h('p',{role:'status',className:'wcu-hint'},t(recordMessage)),
-          h('details',{className:'wcu-detail','data-wincu-takeover-details':true},h('summary',null,t('appearance')),
+          h('details',{className:'wcu-detail','data-wincu-takeover-details':true},h('summary',{'data-wincu-collapse':t('compactNote')},t('appearance')),
+            h('div',{className:'wcu-field wcu-banner-text'},title(t('text'),null,{htmlFor:idPrefix+'-text'}),
+              h('input',{className:'wcu-control wcu-text',id:idPrefix+'-text',type:'text',maxLength:settingRules.indicatorText.maxLength,disabled:indicatorDisabled,...typedProps('indicatorText',applyIndicatorText,shownIndicatorText)})),
             h('div',{className:'wcu-fields'},
+              h('div',{className:'wcu-field','data-wincu-stop-hint':true},title(t('stopOnBanner'),'stopOnBannerHint',{htmlFor:idPrefix+'-indicatorStopHint'}),
+                toggle('indicatorStopHint','stopOnBanner',!view.computerUseEnabled||!view.indicatorEnabled,view.indicatorEnabled&&view.indicatorStopHint)),
               field(title(t('position'),null,{id:idPrefix+'-position-label'}),h('div',{className:'wcu-segment',role:'radiogroup','aria-labelledby':idPrefix+'-position-label'},radio('indicatorPosition','top',t('top')),radio('indicatorPosition','bottom',t('bottom')))),
               field(title(t('delay'),'delayHint',{htmlFor:idPrefix+'-delay'}),h('div',{className:'wcu-number'},h('input',{className:'wcu-control',id:idPrefix+'-delay',type:'number',min:settingRules.indicatorIdleMs.min,max:settingRules.indicatorIdleMs.max,step:100,disabled:indicatorDisabled,...typedProps('indicatorIdleMs',()=>applyInteger('indicatorIdleMs'))}),h('span',null,t('ms')))),
-              field(title(t('text'),null,{htmlFor:idPrefix+'-text'}),h('input',{className:'wcu-control wcu-text',id:idPrefix+'-text',type:'text',maxLength:settingRules.indicatorText.maxLength,disabled:indicatorDisabled,...typedProps('indicatorText',applyIndicatorText,shownIndicatorText)})),
               field(title(t('remoteVisible'),'remoteVisibleHint',{htmlFor:idPrefix+'-remoteIndicatorVisible'}),toggle('remoteIndicatorVisible','remoteVisible')),
               field(title(t('progressMode'),'progressModeHint',{htmlFor:idPrefix+'-progressOverlayMode'}),select('progressOverlayMode',[['source','progressModeSource'],['summary','progressModeSummary']])),
               field(title(t('progressOpacity'),null,{htmlFor:idPrefix+'-progressOverlayOpacity'}),h('div',{className:'wcu-number'},h('input',{className:'wcu-control',id:idPrefix+'-progressOverlayOpacity',type:'number',min:settingRules.progressOverlayOpacity.min,max:settingRules.progressOverlayOpacity.max,disabled,...typedProps('progressOverlayOpacity',()=>applyInteger('progressOverlayOpacity'))}))),
@@ -2002,18 +2021,113 @@ window.__ModuleLoader__.load({
     // DSH 0.2 passes the call's phase and, once it returned, a node holding
     // the result message. DSH 0.1.5 passes the node alone: a finished one has
     // kind, call (with argsRaw), content and isError.
-    function MouseToolRow({toolName,phase,block,renderFactorySlot,loadImage,inspect,t}){
+    // The chat no longer shows one row per call: the task card at the bottom
+    // of the turn shows the work, and the turn's summary row keeps each step
+    // and its screenshots. The row is a hidden marker that hideRowsCss uses
+    // to hide the call (and its chat item when every call in it is ours).
+    function MouseToolRow({phase,block}){
       const done=phase?phase==='result':!!block&&typeof block==='object'&&'kind' in block;
-      const message=done?block.message??block:undefined;
-      const status=done?resultStatus(message):'working';
-      const call={name:toolName,args:block?.call?.arguments??block?.call?.argsRaw??block?.arguments??block?.argsRaw,message,status};
-      return h('details',{className:'wcu-activity','data-wincu-action':true},h('style',null,activityCss),h('summary',null,mouseIcon(),h('span',{className:'wcu-activity-label'},status==='working'?t('working'):actionText(call,t)),h('span',{className:'wcu-activity-state'},t(status==='failed'?'failedAction':status==='stopped'?'stoppedAction':status))),activityBody(call,renderFactorySlot,loadImage,t),inspect&&h('button',{type:'button',onClick:inspect},t('showDetails')));
+      const status=done?resultStatus(block.message??block):'working';
+      return h('span',{hidden:true,'data-wincu-hide-call':true,'data-wincu-action':true,'data-wincu-status':status});
+    }
+    const hideRowsCss='[data-chat-call-id]:has(> [data-wincu-hide-call]){display:none}[data-chat-flow-kind="tool-call"]:has([data-wincu-hide-call]):not(:has([data-chat-call-id]:not(:has(> [data-wincu-hide-call])))){display:none}';
+    // Present-tense names for the step under the running task, or for the
+    // task card's groups when DeepSeek gave no plan. Typed text is not shown.
+    const stepKeys={snapshot:'step_see',screenshot:'step_see',accessibility_tree:'step_read',list_windows:'step_windows',find:'step_find',element_info:'step_read',click:'step_click',double_click:'step_doubleClick',move:'step_move',drag:'step_drag',scroll:'step_scroll',type_text:'step_type',keypress:'step_key',focus:'step_focus',invoke:'step_invoke',set_value:'step_value',activate_window:'step_window',wait:'step_wait',ocr:'step_ocr',wait_for:'step_verify',close_window:'step_close',move_window:'step_moveWindow',launch_app:'step_launch',batch:'step_batch'};
+    const quoted=(value,limit)=>{const text=String(value??'').replace(/\s+/g,' ').trim();return text?'「'+(text.length>limit?text.slice(0,limit)+'…':text)+'」':'';};
+    function stepLabel(call,t){
+      const args=objectArgs(call.args),action=shortTool(call.name),data=receipt(call.message);
+      let label=t(stepKeys[action]||'seriesTitle');
+      if(['activate_window','close_window','move_window'].includes(action))label+=quoted(args.windowTitle,40);
+      else if(action==='find')label+=quoted(args.query,40);
+      else if(['click','double_click','invoke','focus','set_value'].includes(action))label+=quoted(data.element?.name,30);
+      else if(action==='keypress'&&Array.isArray(args.keys))label+=' '+args.keys.map(String).join('+').slice(0,40);
+      else if(action==='launch_app'&&args.target)label+=quoted(String(args.target).split(/[\\/]/).pop().replace(/\.(?:exe|lnk|com)$/i,''),40);
+      return label;
+    }
+    // Groups for a turn without a plan: calls in a row of the same kind.
+    const stepGroups={snapshot:'look',screenshot:'look',accessibility_tree:'look',list_windows:'look',find:'look',element_info:'look',ocr:'look',activate_window:'window',close_window:'window',move_window:'window',launch_app:'window',click:'input',double_click:'input',move:'input',drag:'input',type_text:'input',keypress:'input',focus:'input',invoke:'input',set_value:'input',scroll:'scroll',wait:'check',wait_for:'check',batch:'batch'};
+    const groupVerbs={click:'step_click',double_click:'step_doubleClick',move:'step_move',drag:'step_drag',type_text:'step_type',keypress:'step_keys',focus:'step_focus',invoke:'step_invoke',set_value:'step_value'};
+    // The plan DeepSeek gave (the latest one wins) and each call's task: its
+    // own task argument, or else the one before it.
+    function taskPlan(calls){
+      let plan=null,task=1;
+      const tasks=calls.map(call=>{
+        const args=objectArgs(call.args);
+        if(Array.isArray(args.plan)){const items=args.plan.map(item=>String(item??'').replace(/\s+/g,' ').trim()).filter(Boolean).slice(0,8);if(items.length)plan=items;}
+        if(Number.isInteger(args.task)&&args.task>=1)task=args.task;
+        return task;
+      });
+      return plan&&{plan,tasks};
+    }
+    // The last call's name under the running task: repeats are counted, a
+    // failed call is marked.
+    function currentStep(calls,t){
+      const last=calls[calls.length-1];
+      if(!last)return null;
+      const label=stepLabel(last,t);let count=1;
+      for(let i=calls.length-2;i>=0&&calls[i].status==='completed'&&stepLabel(calls[i],t)===label;i--)count++;
+      return {label:label+(count>1?' ×'+count:''),failed:taskStatus(last)==='failed'};
+    }
+    const taskStatus=call=>!call?'todo':call.status==='stopped'?'failed':call.status;
+    function taskRows(state,t){
+      const calls=state.calls,step=currentStep(calls,t),planned=taskPlan(calls);
+      if(planned){
+        const {plan,tasks}=planned,current=tasks.at(-1),lastCallByTask=new Map();
+        calls.forEach((call,index)=>lastCallByTask.set(tasks[index],call));
+        return plan.map((label,index)=>{
+          const n=index+1,status=n===current?'working':taskStatus(lastCallByTask.get(n));
+          return {key:'p'+n,status,label,step:status==='working'?step:null};
+        });
+      }
+      // No plan: finished waits are left out; the running group shows the
+      // current step under it when its own name says less.
+      const groups=[];
+      calls.forEach((call,index)=>{
+        const action=shortTool(call.name),kind=stepGroups[action]||action;
+        if(kind==='check'&&action==='wait'&&call.status==='completed'&&index<calls.length-1)return;
+        const last=groups[groups.length-1];
+        if(last&&last.kind===kind&&kind!=='window')last.calls.push(call);else groups.push({kind,key:'g'+index,calls:[call]});
+      });
+      return groups.map((group,index)=>{
+        const running=index===groups.length-1;
+        const verbs=[...new Set(group.calls.map(call=>groupVerbs[shortTool(call.name)]).filter(Boolean))];
+        const names=[...new Set(group.calls.map(call=>stepLabel(call,t)))];
+        let label=verbs.length>1?verbs.slice(0,3).map(key=>t(key)).join(t('listSep')):names.length===1?names[0]:t(stepKeys[shortTool(group.calls[0].name)]||'seriesTitle');
+        if(names.length===1&&group.calls.length>1)label+=' ×'+group.calls.length;
+        return {key:group.key,status:running?'working':taskStatus(group.calls.at(-1)),label,
+          step:running&&step&&(step.failed||!step.label.startsWith(label))?step:null};
+      });
+    }
+    const tasksCss=`.wcu-tasks{border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.25));border-radius:12px;padding:6px 14px;margin:8px 0;max-width:560px;font-size:14px;line-height:22px;color:var(--dsw-alias-label-secondary,#6b7079)}.wcu-tasks ol{list-style:none;margin:0;padding:0}.wcu-tasks li{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:10px;align-items:center;margin:0;padding:5px 0;animation:wcu-task-in .3s ease-out}.wcu-tasks li>span{overflow-wrap:anywhere}.wcu-tasks li[data-task=completed]>span,.wcu-tasks li[data-task=todo]>span{color:var(--dsw-alias-label-tertiary,#8b9099)}.wcu-tasks li[data-task=failed]>span,.wcu-tasks li[data-task=failed] svg{color:var(--dsw-alias-state-error-primary,#c65050)}.wcu-tasks li[data-task=working]>span{color:var(--dsw-alias-label-primary,#1f2329);font-weight:600}.wcu-tasks svg{display:block;width:16px;height:16px;color:var(--dsw-alias-label-tertiary,#8b9099)}.wcu-tasks li[data-task=working] svg{color:var(--dsw-alias-label-secondary,#6b7079);animation:wcu-spin 1s linear infinite}.wcu-tasks .wcu-task-mark{stroke:var(--dsw-alias-bg-base,#fff)}.wcu-tasks .wcu-task-step{grid-column:2;font-size:12.5px;line-height:18px;color:var(--dsw-alias-label-tertiary,#8b9099);overflow-wrap:anywhere}.wcu-tasks .wcu-task-failed{margin-left:6px;color:var(--dsw-alias-label-warning,#c9822f)}@keyframes wcu-spin{to{transform:rotate(360deg)}}@keyframes wcu-task-in{from{opacity:0;transform:translateY(4px)}}@media (prefers-reduced-motion:reduce){.wcu-tasks li,.wcu-tasks svg{animation:none!important}}`;
+    const taskSvg=(...children)=>h('svg',{viewBox:'0 0 16 16','aria-hidden':true},...children);
+    function taskIcon(status,t){
+      if(status==='failed')return h('svg',{viewBox:'0 0 16 16',role:'img','aria-label':t('stepFailed')},
+        h('circle',{cx:8,cy:8,r:6.5,fill:'none',stroke:'currentColor',strokeWidth:1.5}),
+        h('path',{d:'M8 4.6v3.8m0 2.5h.01',stroke:'currentColor',strokeWidth:1.6,strokeLinecap:'round'}));
+      if(status==='working')return taskSvg(h('circle',{cx:8,cy:8,r:6.4,fill:'none',stroke:'currentColor',strokeWidth:1.6,strokeOpacity:.25}),h('path',{d:'M8 1.6a6.4 6.4 0 1 1-6.1 4.4',fill:'none',stroke:'currentColor',strokeWidth:1.6,strokeLinecap:'round'}));
+      if(status==='todo')return taskSvg(h('circle',{cx:8,cy:8,r:6.6,fill:'none',stroke:'currentColor',strokeWidth:1.4}));
+      return taskSvg(h('circle',{cx:8,cy:8,r:8,fill:'currentColor'}),h('path',{className:'wcu-task-mark',d:'M4.7 8.3l2.2 2.2 4.4-4.7',fill:'none',strokeWidth:1.7,strokeLinecap:'round',strokeLinejoin:'round'}));
+    }
+    // While DSH works: the turn's tasks at the bottom of the turn, like
+    // Claude's task list. Rows keep their keys, so only a new row fades in.
+    function TaskCard({node,t}){
+      const rows=taskRows(node.data,t),visibleCount=5;
+      const hidden=rows.length>6&&rows.slice(0,-visibleCount).every(row=>row.status==='completed')?rows.length-visibleCount:0;
+      return h('div',{className:'wcu-tasks','data-wincu-tasks':true},h('style',null,tasksCss),
+        h('ol',null,
+          hidden>0&&h('li',{key:'earlier','data-task':'completed'},taskIcon('completed'),h('span',null,t('stepsEarlier').replace('{count}',String(hidden)))),
+          ...rows.slice(hidden).map(row=>h('li',{key:row.key,'data-task':row.status},taskIcon(row.status,t),h('span',null,row.label),
+            row.step&&h('div',{className:'wcu-task-step'},row.step.label,row.step.failed&&h('span',{className:'wcu-task-failed'},t('stepFailed')))))));
     }
     function reduceSeries(state,event){
       const data=event.data||{};
       if(event.type==='tool/call'&&desktopTool(data.name))return {...state,calls:[...state.calls,{id:data.callId,name:data.name,args:data.arguments,seq:event.seq,status:'working'}]};
       if(event.type==='tool/result'){
-        const id=toolResult(data.message).id??data.callId;
+        const result=toolResult(data.message),id=result.id??data.callId;
+        // A first call without a plan was refused before it ran; the model
+        // repeats it with one, so it is no step of its own.
+        if(result.isError&&result.content.some(part=>part.type==='text'&&/PLAN_REQUIRED:/.test(part.text)))return {...state,calls:state.calls.filter(call=>call.id!==id)};
         return {...state,calls:state.calls.map(call=>id!==undefined&&call.id===id?{...call,message:data.message,status:resultStatus(data.message)}:call)};
       }
       if(event.type==='turn/end')return {...state,ended:true,reason:data.reason?.kind||'completed'};
@@ -2030,6 +2144,24 @@ window.__ModuleLoader__.load({
       update:(context,match)=>reduceSeries(context.state,match.event),
       buildViewNode:context=>!context.state?.ended||!context.state.calls.length?null:{key:context.key,kind:'wincu-series',id:context.id,target:'chat',anchorSeq:context.state.calls[0].seq,location:context.start?.location??{kind:'unresolved'},visibility:'visible',data:context.state}
     };
+    // The task card's Definition. It sees the same calls as the series, and
+    // also the turn's streamed text, only to keep its anchor just after the
+    // latest event: DSH orders a turn's items by anchor, so the card stays
+    // under the newest thinking and text. It is gone once the turn ends; the
+    // series row then sums the turn up.
+    const tasksEvents=['turn/start','turn/end','tool/call','tool/result','assistant/live-chunk','assistant/message','assistant/attempt','step/start','step/end'];
+    const tasksDefinition={
+      kind:'wincu-tasks',target:'chat',
+      match:event=>tasksEvents.includes(event.type)&&Number.isInteger(event.data?.turn)?{id:String(event.data.turn),role:event.type==='turn/start'?'start':'update'}:null,
+      start:(_context,match)=>({...reduceSeries({calls:[],seq:match.event.seq,ended:false},match.event),tail:match.event.seq}),
+      update:(context,match)=>{
+        const state=context.state,event=match.event;
+        if(['tool/call','tool/result','turn/end'].includes(event.type))return {...reduceSeries(state,event),tail:Math.max(state.tail??0,event.seq??0)};
+        // Streamed text moves the anchor only while the card shows.
+        return !state.ended&&state.calls.length&&event.seq>(state.tail??0)?{...state,tail:event.seq}:state;
+      },
+      buildViewNode:context=>{const state=context.state;return !state||state.ended||!state.calls.length?null:{key:context.key,kind:'wincu-tasks',id:context.id,target:'chat',anchorSeq:state.tail+0.5,location:context.start?.location??{kind:'unresolved'},visibility:'visible',groupTree:'turn',data:state};}
+    };
     function SeriesRow({node,t,renderFactorySlot,loadImage}){
       const state=node.data,status=state.reason==='aborted'||state.calls.some(c=>c.status==='stopped')?'stoppedAction':state.reason==='error'||state.calls.some(c=>c.status!=='completed')?'failedAction':'completed';
       return h('details',{className:'wcu-activity','data-wincu-series':true},h('style',null,activityCss),h('summary',null,mouseIcon(),h('span',{className:'wcu-activity-label'},seriesText(state.calls,t)),h('span',{className:'wcu-activity-state'},t(status)+' · '+state.calls.length+' '+t('seriesCount'))),h('ol',null,...state.calls.map(call=>h('li',{key:call.id},actionText(call,t),activityBody(call,renderFactorySlot,loadImage,t)))));
@@ -2038,8 +2170,11 @@ window.__ModuleLoader__.load({
       ctx.slots.inject('tool.call.toolview',function*(){for(const name of allToolNames)for(const prefix of ['mcp__wincu__windows_computer_use_','windows_computer_use_'])yield ctx.slots.register({name:'tool.call.toolview',key:prefix+name,locale:NS},MouseToolRow);});
       ctx.inject(['uiConversation'],owner=>{
         owner.uiConversation.events.register(seriesDefinition);
+        owner.uiConversation.events.register(tasksDefinition);
         ctx.slots.inject('conversation.chat.node',()=>ctx.slots.register({name:'conversation.chat.node',key:'wincu-series',locale:NS},SeriesRow));
+        ctx.slots.inject('conversation.chat.node',()=>ctx.slots.register({name:'conversation.chat.node',key:'wincu-tasks',locale:NS},TaskCard));
       });
+      if(typeof document!=='undefined'&&document.head)ctx.effect(()=>{const style=document.createElement('style');style.dataset.wincuHideRows='';style.textContent=hideRowsCss;document.head.append(style);return ()=>style.remove();});
     }
     // DSH 2.0 picks settings-nav icons by built-in section id and gives plugin sections a gear.
     // Mark this section's nav button so a stylesheet can draw a mouse instead; nothing React

@@ -8,10 +8,10 @@ import {TakeoverControl} from '../mcp/takeover.mjs';
 import {DEFAULT_SETTINGS} from '../mcp/settings.mjs';
 
 const root=await mkdtemp(path.join(os.tmpdir(),'wcu-progress-reading-'));
-const control=new TakeoverControl({testMode:true,powershell:process.env.WINDOWS_CU_POWERSHELL||'powershell.exe',config:{...DEFAULT_SETTINGS},locale:'zh'});
+const control=new TakeoverControl({testMode:true,powershell:process.env.WINDOWS_CU_POWERSHELL||'powershell.exe',config:{...DEFAULT_SETTINGS,progressOverlayEnabled:true},locale:'zh'});
 control.disabledForTest=false;control.layoutFile=path.join(root,'layout.json');
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-let settings={...DEFAULT_SETTINGS,progressOverlayPosition:'custom',progressOverlayX:80,progressOverlayY:80,progressOverlayLocked:false};
+let settings={...DEFAULT_SETTINGS,progressOverlayEnabled:true,progressOverlayPosition:'custom',progressOverlayX:80,progressOverlayY:80,progressOverlayLocked:false};
 let data={step:1,status:'thinking',tool:'阅读测试',reasoning:Array.from({length:26},(_,i)=>`思考第${i+1}行：正在核对当前页面。`).join('\n'),reply:Array.from({length:26},(_,i)=>`回复第${i+1}行：这是便于滚动阅读的进度。`).join('\n')};
 const show=async()=>{await control.command('progress',{enabled:true,settings,progress:data});await pause(80);return control.command('status');};
 const layout=async(width,height)=>{await control.command('test_progress_layout',{x:80,y:80,width,height});await pause(35);return control.command('status');};

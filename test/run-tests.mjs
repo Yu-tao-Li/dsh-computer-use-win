@@ -76,6 +76,7 @@ const suites = [
   ['session-tools-contract', process.execPath, ['test/session-tools-contract.mjs']],
   ['schema-compatibility',process.execPath,['test/schema-compatibility.mjs']],
   ['series-results',process.execPath,['test/series-results.mjs']],
+  ['chat-task-card',process.execPath,['test/chat-task-card.mjs']],
   ['takeover-native', process.execPath, ['test/takeover-native.mjs']],
   ['wsl-interop', process.execPath, ['test/wsl-interop.mjs']],
   ['activity-series',process.execPath,['test/activity-series.mjs']],

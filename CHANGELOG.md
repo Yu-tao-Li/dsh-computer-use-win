@@ -6,6 +6,7 @@
 
 Your connected browser comes first in settings and opens new tabs by default. Windows Sandbox and virtual machine connections start with the first desktop call, and idle desktop workers exit automatically. Visual targets keep their IDs when their pixels stay the same while other parts of the window change. Thanks to [@xiaobaijunya](https://github.com/xiaobaijunya) and [@mortvyyded](https://github.com/mortvyyded) for the reports.
 
+- 接管提示条使用 DeepSeek Harness 文案并跟随 Windows 应用主题，停止键以键帽显示。DSH 光标标明落点和点击波纹。前台模式可缩小 DSH 窗口，操作后自动还原。Esc 停止电脑操控及所属对话轮次。任务清单按工具结果显示成功、失败、跳过与进行中的状态。感谢 [@Cottins-Vanilla](https://github.com/Cottins-Vanilla) 的贡献（[#122](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/122)）。 / The DeepSeek Harness pill follows the Windows app theme and shows the stop shortcut as a keycap. The DSH pointer marks actions and clicks. Foreground mode can tuck away the DSH window and restore it automatically. Esc stops the owning conversation turn. The task list shows actual outcomes. Thanks to @Cottins-Vanilla for #122.
 - 「网页与浏览器」将推荐的「本地浏览器」放在前面。连上后默认用本地浏览器开新标签。扩展已装但当前未连接时，回退到 DSH 专用浏览器并说明本次用了独立配置。需要专用浏览器时可明确指定。
 - 浏览器扩展优先从商店安装，保留商店和本地两条安装提示词。「装不了扩展？查看备用办法」集中提供本地扩展和远程调试，可独立选择备用连接用的浏览器。
 - DSH 专用浏览器使用独立配置，保留网站登录的说明可以折叠。专用浏览器选择 Firefox 时，仍可连接本机 Chrome 或 Edge。

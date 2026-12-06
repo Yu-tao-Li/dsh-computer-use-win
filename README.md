@@ -20,7 +20,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/how-it-works-zh-dark.png">
-  <img alt="使用流程图。第 1 步：右键托盘图标打开 DSH 终端，运行安装命令，再退出并重新打开 DSH Desktop；设置里“网页与浏览器”下的“优先使用网页控件”和“显示 DSH 浏览器窗口”默认打开，不改也能直接用。第 2 步：在对话里布置任务，对话中出现“输入了文本”“发送了按键”“检查了操作结果”等记录。第 3 步：网页在 DSH 浏览器里后台操作，它的窗口框是 DSH 蓝，正在操作的标签页图标换成蓝色箭头，网页上一个小箭头标出它点的位置，不遮挡网页；你正在用的窗口留在前面，鼠标不受影响，点 DSH 的停止按钮可以停止；操作桌面程序、用到鼠标键盘时，屏幕边缘发亮，出现“DSH 正在控制电脑”提示条和鼠标旁的 DSH 标签，按 Esc 立即停止这一轮；屏幕角落的思考与操作浮窗按步骤显示 DSH 的思考和操作，鼠标从它上面穿过，光标停在它右上角的锁上就能拖动和缩放。下方是 agent 每一步的循环：观察、定位、执行、确认，网页和桌面程序用同一套工具，执行这一步也可以用 batch 一次做完几个动作，没达到目标就再观察一次。" src="assets/diagrams/how-it-works-zh-light.png">
+  <img alt="使用流程图。第 1 步：右键托盘图标打开 DSH 终端，运行安装命令，再退出并重新打开 DSH Desktop；设置里“网页与浏览器”下的“优先使用网页控件”和“显示 DSH 浏览器窗口”默认打开，不改也能直接用。第 2 步：在对话里布置任务，对话中显示任务清单，结束后可回看操作记录。第 3 步：网页在 DSH 浏览器里后台操作，它的窗口框是 DSH 蓝，正在操作的标签页图标换成蓝色箭头，网页上一个小箭头标出它点的位置，不遮挡网页；你正在用的窗口留在前面，鼠标不受影响，点 DSH 的停止按钮可以停止；操作桌面程序、用到鼠标键盘时，屏幕边缘发亮，出现“DSH 正在控制电脑”提示条和DSH 光标，按 Esc 立即停止这一轮；屏幕角落的思考与操作浮窗按步骤显示 DSH 的思考和操作，鼠标从它上面穿过，光标停在它右上角的锁上就能拖动和缩放。下方是 agent 每一步的循环：观察、定位、执行、确认，网页和桌面程序用同一套工具，执行这一步也可以用 batch 一次做完几个动作，没达到目标就再观察一次。" src="assets/diagrams/how-it-works-zh-light.png">
 </picture>
 
 **目录**：[1 快速开始](#1-快速开始) · [2 界面预览](#2-界面预览) · [3 能做什么](#3-能做什么) · [4 工作原理](#4-工作原理) · [5 设置](#5-按你的习惯设置) · [6 使用示例](#6-使用示例) · [7 工具与进阶](#7-工具与进阶) · [8 常见问题](#8-常见问题) · [9 数据与隐私](#9-数据与隐私) · [10 文档与开发](#10-文档与开发) · [English](#english)
@@ -94,7 +94,7 @@ DSH Web 和单独的 MCP 客户端会用你电脑上的 Node.js 运行插件，�
 
 ### 2. 界面预览
 
-设置页使用电脑操控 0.6.8 生成，其中总览、浏览器和自定义工具来自隔离的 Electron 设置页，扩展状态使用测试数据。中文报销单和「晴天」任务截图沿用 DSH Desktop 2.0.18 的原始示例。英文报销单在隐藏桌面的 DSH 专用浏览器中填写，英文搜索对话来自隔离运行的 DSH Web 0.2.2-rc.5。中英文浮窗分别按真实任务记录重画。点击图片可查看原尺寸。
+设置页使用电脑操控 0.6.8 生成，其中总览、浏览器和自定义工具来自隔离的 Electron 设置页，扩展状态使用测试数据。中文报销单和「晴天」任务截图沿用 DSH Desktop 2.0.18 的原始示例。英文报销单在隐藏桌面的 DSH 专用浏览器中填写，英文搜索和中英文任务清单来自隔离运行的 DSH Web 0.2.2-rc.5。中英文浮窗分别按真实任务记录重画。点击图片可查看原尺寸。
 
 #### 2.1 网页任务在哪个浏览器打开
 
@@ -108,7 +108,11 @@ DSH 专用浏览器使用自己的配置。下图是该浏览器在早期实测�
 
 #### 2.2 对话里能看到每一步
 
-每次桌面操作都是一行带鼠标图标的记录，比如“输入了文本”“发送了按键”“检查了操作结果”。点“查看步骤和截图”，可以看到每一步的详情和截图。
+DSH 使用电脑操控时，会在对话下方显示任务清单，标出正在做、已完成、失败和待处理的任务。默认由 DSH 先列计划。想省去这一步，可在设置页把「任务清单」改为「自动分组」。
+
+![中文 DSH 对话中查询 PowerShell 文档时的任务清单](assets/desktop-task-list.png)
+
+一轮结束后，任务清单收起为操作汇总。点「查看步骤和截图」，可以回看操作详情。
 
 ![中文 DSH 对话中的真实浏览器步骤，展开后显示查看步骤和截图入口](assets/desktop-search-steps-hd.png)
 
@@ -141,7 +145,7 @@ DSH 操作电脑时，屏幕角落有一个半透明的浮窗，按步骤显示�
 
 ![中文工具清单，提供全选、关闭全部和按组选择](assets/desktop-settings-tools-custom-hd.png)
 
-**接管提示与停止。** 可分别开启屏幕提示、鼠标提示和思考与操作浮窗。按 Esc 可以停止操控，也可以另录一个快捷键。点「调整浮窗」后可以直接拖动预览的位置和大小，「更多选项」里可以切换原文或 AI 总结。
+**接管提示与停止。** 屏幕提示条随 Windows 的应用深浅色模式变化，停止键显示成键帽。可以单独开关屏幕提示、指针高亮和默认开启的思考与操作浮窗。在前台方式下，DSH 可以把自己的窗口缩到右上角，操作结束后还原。按 Esc 会停止电脑操控和本轮对话，排队的消息保留。
 
 ![中文接管提示与停止设置，显示屏幕提示、鼠标提示、浮窗开关和停止快捷键](assets/desktop-settings-controls-hd.png)
 
@@ -158,7 +162,7 @@ DSH 操作电脑时，屏幕角落有一个半透明的浮窗，按步骤显示�
 | 在浏览器里查资料、填网页，不占用你的鼠标 | Chrome 和 Edge 里的网页走浏览器通道：插件通过浏览器的调试协议直接读网页结构，按元素点击和填写。标签页在后台也能操作，不移动鼠标，也不把窗口切到前台（见 7.4） |
 | 操作你已经打开的浏览器 | 安装连接扩展后，在已有标签页的扩展菜单里点「允许操作此标签页」，DSH 就能使用这页（见 7.4） |
 | 等页面变化，确认操作真的生效 | 等某个窗口、控件或文字出现，再读取或截图确认 |
-| 让你看清 agent 在做什么 | 屏幕角落的思考与操作浮窗按步骤显示它的思考和操作；另外还有屏幕提示、鼠标旁的 DSH 标签、对话里的步骤记录和结束总结 |
+| 让你看清 agent 在做什么 | 屏幕角落的思考与操作浮窗按步骤显示它的思考和操作；另外还有屏幕提示、DSH 光标、对话里的步骤记录和结束总结 |
 
 在 DSH 对话里，每次桌面操作都写成一句好懂的话，比如“点击了目标位置”，后面标出状态：“已完成”“操作已发送，效果待确认”“未完成”或“已停止”。重新打开对话时，这些记录还在。
 
@@ -217,7 +221,7 @@ agent 每一步都按“观察 → 定位 → 执行 → 确认”来做，开�
 | 浏览器扩展（推荐） | 在「本地浏览器」框里，通过浏览器扩展接入已登录的浏览器。点「安装扩展」选择浏览器，再打开商店安装，成功后显示「已连接」。也可以直接打开 [Chrome 应用商店](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp)。见 7.4 |
 | 远程调试连接 | 默认关闭。在「本地浏览器」框里展开「装不了扩展？查看备用办法」，先看配置步骤，再打开步骤框右上角的开关。每次新连接时在浏览器里确认。见 7.4 |
 | 屏幕提示 | 开关屏幕边缘光晕和提示条；可以改提示文字，放在顶部或底部，并设置结束后多久收起（0.2–3 秒） |
-| 鼠标提示 | 单独开关鼠标旁的光斑和 DSH 标签。不会改你的系统鼠标样式，调大了的指针也会自动避开 |
+| 鼠标提示 | 单独开关 DSH 光标和点击波纹。少打扰方式保留你的 Windows 鼠标样式。前台方式可在操作期间使用 DSH 光标，结束后恢复 |
 | 远程与录屏可见 | 默认打开，让 UU 远程、屏幕共享和录屏也能看到提示和思考与操作浮窗，包括浮窗里模型的思考和回复。换显示器、调整布局或缩放后会自动跟上 |
 | 思考与操作浮窗 | 默认打开。“锁定浮窗并穿透鼠标”默认打开，这时把光标停在浮窗右上角的锁上，就能临时解锁去拖动和缩放；点浮窗右上角 × 仅关闭当前预览或本轮窗口，不会关掉设置开关。更多选项里可以选浮窗内容（原文，即直接显示 DSH 的输出；或者 AI 总结），调不透明度、放在哪个角和锁定快捷键。“调整浮窗”会显示 60 秒的预览，直接拖动来定位置和大小 |
 | 停止快捷键 | Esc 始终有效。点“再加一个停止键”，按下想用的键（比如 F8 或 Ctrl + Alt + K）就加上了；“去掉”会删掉这个额外的键，只留 Esc |
@@ -496,7 +500,7 @@ Run on its own, the server loads all tools by default. Set `WCU_TOOL_MODE=lite` 
 
 ### 2. Interface tour
 
-The settings screenshots show Computer Use 0.6.8. The overview, browser settings, and custom tools were captured in an isolated Electron settings page with test extension status. The Chinese expense form and search example are from DSH Desktop 2.0.18. The English expense form was filled through the plugin’s dedicated browser on a hidden Windows desktop, and the English search ran in an isolated DSH Web 0.2.2-rc.5 profile. The native overlay replayed each language’s actual task record. Click an image to see it at full size.
+The settings screenshots show Computer Use 0.6.8. The overview, browser settings, and custom tools were captured in an isolated Electron settings page with test extension status. The Chinese expense form and search example are from DSH Desktop 2.0.18. The English expense form was filled through the plugin’s dedicated browser on a hidden Windows desktop, and the English search and both task-list captures ran in isolated DSH Web 0.2.2-rc.5 profiles. The native overlay replayed each language’s actual task record. Click an image to see it at full size.
 
 #### 2.1 Where web tasks open
 
@@ -510,7 +514,11 @@ The separate DSH browser uses its own profile. Its blue window frame identifies 
 
 #### 2.2 Every step shows up in the conversation
 
-Each desktop action gets a row with a mouse icon. Open **Steps and screenshots** to inspect what DSH did and what it observed.
+While working, DSH shows a task list at the bottom of the conversation with the current, completed, failed and pending tasks. DSH makes a plan by default. Choose **Auto** under **Task list** to group similar actions instead.
+
+![The task list in an English DSH conversation that looks up PowerShell documentation](assets/desktop-task-list-en.png)
+
+When the turn ends, the task list gives way to an action summary. Open **Steps and screenshots** to review the details.
 
 ![A real English DSH conversation showing browser actions and the Steps and screenshots button](assets/desktop-search-steps-hd-en.png)
 
@@ -543,7 +551,7 @@ The page also lets you choose which tools load and adjust browser options, the t
 
 ![English custom tool list with individual, group and select-all controls](assets/desktop-settings-tools-custom-hd-en.png)
 
-**Takeover cues and stopping.** You can enable the screen indicator, pointer highlight and progress overlay separately. Esc stops computer use, and you can also record your own shortcut. Choose Adjust overlay to move and resize the preview. Use More options to select source text or AI summary.
+**Takeover cues and stopping.** The status pill follows the Windows app theme and shows the stop shortcut as a keycap. The screen cues, pointer highlight and progress overlay have independent switches. The progress overlay is on by default. In Foreground mode, DSH can tuck its window into the top-right corner and restore it when finished. Esc stops computer use and the current turn, keeping queued messages.
 
 ![English controls for the screen indicator, pointer highlight, progress overlay and stop shortcut](assets/desktop-settings-controls-hd-en.png)
 
@@ -560,7 +568,7 @@ The page also lets you choose which tools load and adjust browser options, the t
 | Look things up and fill in web pages without taking over your mouse | Pages in Chrome and Edge go through the browser lane: the plugin reads the page structure over the browser's debugging protocol and clicks or fills elements directly. Background tabs work too, without moving your mouse or bringing a window forward (see 7.4) |
 | Work in the browser you already have open | Install the browser extension and choose **Allow this tab** in its menu. DSH can then use that tab (see 7.4) |
 | Wait for changes and check that an action worked | It waits for a window, control or piece of text to appear, then reads or captures the screen to confirm |
-| Show you what the agent is doing | The reasoning and progress overlay in a screen corner shows its reasoning and actions step by step; there are also screen indicators, the DSH tag next to the pointer, step records in the conversation and a summary at the end |
+| Show you what the agent is doing | The reasoning and progress overlay in a screen corner shows its reasoning and actions step by step; there are also screen indicators, the DSH pointer, step records in the conversation and a summary at the end |
 
 In a DSH conversation, each desktop action reads as a short sentence, such as “Clicked the target”, followed by its status: “Completed”, “Input sent; effect unconfirmed”, “Incomplete” or “Stopped”. The records are still there when you reopen the conversation.
 
@@ -619,7 +627,7 @@ Change these in **Settings → Computer Use**. As on DSH's own settings pages, a
 | Browser extension (recommended) | In the **Your browser** box. Connect your signed-in browser through the extension. Choose **Install extension**, select a browser, then open its store. Settings shows **Connected** when ready. You can also open the [Chrome Web Store](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp). See 7.4 |
 | Remote debugging | Off by default. In the **Your browser** box, open **Can’t install the extension? See alternatives**, read the setup, then turn on the switch at the top right of the steps. Confirm each new connection in the browser. See 7.4 |
 | Screen indicator | Turn the edge glow and the status bar on or off. Change the text, put the bar at the top or bottom, and choose how long it stays after a turn ends (0.2–3 seconds) |
-| Pointer indicator | Turn the glow and DSH tag at the pointer on or off on their own. Your Windows pointer style is not changed, and the tag stays clear of enlarged pointers |
+| Pointer indicator | Toggle the DSH pointer and click ripples. Low disruption leaves the Windows pointer theme alone. Foreground can use DSH’s pointer during the turn and restores your theme afterwards |
 | Visible in remote sessions and recordings | On by default, so UU Remote, screen sharing and recordings can show the indicators and the reasoning and progress overlay too, including the model's reasoning and replies. It keeps up when you change monitors, layout or scaling |
 | Reasoning and progress overlay | On by default. The lock (Lock overlay; clicks pass through) is on by default, and resting the pointer on the overlay's padlock unlocks it for moving and resizing; clicking × on the overlay closes only the current preview or turn window without disabling the feature. More options holds the overlay content (Source or AI summary), the opacity, the corner it sits in and the lock shortcut. Adjust overlay shows a 60-second preview in which you drag it to the place and size you want |
 | Stop shortcut | Esc always works. Click Add a stop key and press the key you want (such as F8 or Ctrl + Alt + K) to add it; Remove deletes that extra key and keeps Esc only |

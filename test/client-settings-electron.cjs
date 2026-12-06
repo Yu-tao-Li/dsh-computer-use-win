@@ -105,7 +105,9 @@ app.whenReady().then(async()=>{
   // Every card holds two settings to a row with no half-empty row, each
   // switch shares its line with its name, and no name or caption wraps.
   const rows=await evaluate("JSON.stringify([...document.querySelectorAll('[data-wincu-settings] .wcu-grid')].filter(g=>g.offsetParent!==null).map(g=>g.children.length))");
-  assert.deepEqual(JSON.parse(rows),[4,2,2,2,4,2,4],'The DSH browser and the local browser each hold one full row; remote debugging stays folded');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-shortcut]').parentElement.lastElementChild.querySelector('select').id"),'wincu-page-taskListMode','The task list shares the last row with Esc');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-takeover-details] [data-wincu-stop-hint] input:checked').id"),'wincu-page-indicatorStopHint','The banner switch is on inside More options');
+  assert.deepEqual(JSON.parse(rows),[4,2,2,2,6,2,4],'The DSH browser and the local browser each hold one full row; remote debugging stays folded');
   // 网页与浏览器: two boxes, each titled with what it brings. The program is
   // chosen on the first box's title line, at the right switch line; the
   // extension and remote debugging sit in the local browser's box.
@@ -159,6 +161,8 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("document.getElementById('wincu-page-progressOverlayEnabled').checked"),true,'Overlay is on by default');
   assert.ok(await evaluate("!!document.querySelector('[data-wincu-open-progress]')"));
   assert.equal(await evaluate("document.querySelector('[data-wincu-takeover-details]').open"),false,'More options start collapsed');
+  await evaluate("document.querySelector('[data-wincu-takeover-details]>summary').click()");
+  await until("document.querySelector('[data-wincu-takeover-details]').open");
   // A switch applies as it is clicked, and a short note confirms it.
   await evaluate("document.getElementById('wincu-page-progressOverlayEnabled').click()");
   await until("window.snapshot.value.progressOverlayEnabled===false");
@@ -192,8 +196,6 @@ app.whenReady().then(async()=>{
   await evaluate("document.getElementById('wincu-page-progressOverlayLocked').click()");
   await until("window.snapshot.value.progressOverlayLocked===true");
   // More options: a choice applies at once; a typed value on Enter or when its field is left.
-  await evaluate("document.querySelector('[data-wincu-takeover-details]>summary').click()");
-  await until("document.querySelector('[data-wincu-takeover-details]').open");
   assert.equal(await evaluate("document.getElementById('wincu-page-progressOverlayMode').value"),'source');
   assert.ok(await evaluate("document.getElementById('wincu-page-progressOverlayMode').textContent.includes('多耗 token')"));
   await evaluate("window.setSelect=(key,value)=>{const element=document.getElementById('wincu-page-'+key);Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(element,value);element.dispatchEvent(new Event('change',{bubbles:true}))};window.setSelect('progressOverlayMode','summary')");
@@ -283,9 +285,9 @@ app.whenReady().then(async()=>{
   await evaluate("window.renderPage('en')");
   await until("(document.querySelector('[data-wincu-signin-notice]')?.textContent||'').includes('Risks')");
   // #74: an unchanged banner text shows in the interface language.
-  assert.equal(await evaluate("window.snapshot.value.indicatorText==='DSH 正在控制电脑'&&document.getElementById('wincu-page-text').value"),'DSH is controlling your computer');
+  assert.equal(await evaluate("window.snapshot.value.indicatorText==='DSH 正在控制电脑'&&document.getElementById('wincu-page-text').value"),'DeepSeek Harness is using your computer');
   await evaluate("window.renderPage('zh')");
-  await until("document.getElementById('wincu-page-text').value==='DSH 正在控制电脑'");
+  await until("document.getElementById('wincu-page-text').value==='DeepSeek Harness 正在使用你的电脑'");
   await evaluate("document.getElementById('wincu-page-browserSignIn').click()");
   await until("!document.querySelector('[data-wincu-signin-notice]')&&window.snapshot.value.browserSignIn===false");
   // #109: Custom takes a browser's path (a portable one is not registered with

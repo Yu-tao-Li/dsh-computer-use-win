@@ -4,9 +4,8 @@
 // {0}, {1} are filled in order; an unknown language reads English.
 const zh = {
   // Takeover banner.
-  indicatorDefault: 'DSH 正在控制电脑',
-  indicatorFast: 'DSH 正在前台操作，请别动鼠标键盘',
-  stopHint: '停止',
+  indicatorDefault: 'DeepSeek Harness 正在使用你的电脑',
+  stopHint: '{0} 停止',
   // Overlay header and status words.
   headerWorking: 'DSH · 第 {0} 步 · {1}',
   headerDone: 'DSH · 已完成 · {0} 步{1}',
@@ -83,9 +82,8 @@ const zh = {
 };
 
 const en = {
-  indicatorDefault: 'DSH is controlling your computer',
-  indicatorFast: 'DSH is working in the foreground. Leave the mouse and keyboard alone',
-  stopHint: 'Stop',
+  indicatorDefault: 'DeepSeek Harness is using your computer',
+  stopHint: '{0} to stop',
   headerWorking: 'DSH · Step {0} · {1}',
   headerDone: 'DSH · Done · {0} steps{1}',
   headerDoneOne: 'DSH · Done · {0} step{1}',
@@ -155,9 +153,8 @@ const en = {
 };
 
 const ru = {
-  indicatorDefault: 'DSH управляет компьютером',
-  indicatorFast: 'DSH работает на переднем плане. Не трогайте мышь и клавиатуру',
-  stopHint: 'Стоп',
+  indicatorDefault: 'DeepSeek Harness использует ваш компьютер',
+  stopHint: '{0} — стоп',
   headerWorking: 'DSH · шаг {0} · {1}',
   headerDone: 'DSH · готово · шагов: {0}{1}',
   headerDoneOne: 'DSH · готово · {0} шаг{1}',
@@ -266,12 +263,18 @@ export function formatText(template, ...values) {
 }
 
 // The banner shows the user's own words, or the built-in default in the
-// current language: an unchanged default follows the language.
-const DEFAULT_INDICATOR_TEXTS = new Set(Object.values(OVERLAY_STRINGS).map(table => table.indicatorDefault));
+// current language: an unchanged default follows the language. The defaults
+// used in earlier builds still count as defaults, so saved presets migrate.
+const LEGACY_INDICATOR_TEXTS = [
+  'DSH 正在控制电脑', 'DSH is controlling your computer', 'DSH управляет компьютером',
+  'DeepSeek 正在使用你的电脑', 'DeepSeek is using your computer', 'DeepSeek использует ваш компьютер',
+];
+export const DEFAULT_INDICATOR_TEXT_LIST = Object.freeze([...Object.values(OVERLAY_STRINGS).map(table => table.indicatorDefault), ...LEGACY_INDICATOR_TEXTS]);
+const DEFAULT_INDICATOR_TEXTS = new Set(DEFAULT_INDICATOR_TEXT_LIST);
 export const isDefaultIndicatorText = text => !String(text ?? '').trim() || DEFAULT_INDICATOR_TEXTS.has(String(text).trim());
-// Under Foreground the default banner asks the user to leave the input alone.
-export function indicatorText(text, locale, fast = false) {
-  return isDefaultIndicatorText(text) ? overlayStrings(locale)[fast ? 'indicatorFast' : 'indicatorDefault'] : text;
+// Both work modes show the same banner (0.6.8).
+export function indicatorText(text, locale) {
+  return isDefaultIndicatorText(text) ? overlayStrings(locale).indicatorDefault : text;
 }
 
 // The words the C# helper draws itself; it receives them with every command.

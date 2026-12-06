@@ -2,6 +2,8 @@
 
 The Node server enforces the same schemas returned by tools/list. Unknown properties, wrong types and out-of-range values fail before backend execution. Tool names are prefixed windows_computer_use_; the DSH bridge typically adds mcp__wincu__.
 
+Every tool except health and tools accepts two display-only arguments: `plan`, up to eight short strings of at most 40 characters each, and `task`, its 1-based task number from 1 to 8. In DSH, Plan mode requires a plan on the first call of each local turn. A call missing that plan is refused before it runs. Send it again only when the plan changes. Auto mode groups similar calls without a plan. The server validates these arguments and removes them before dispatch to the action backend. MCP initialization explains both parameters.
+
 ## Observation and task verification
 
 Gecko desktop trees now apply the same depth accounting to unnamed Gecko layout panes as Chromium panes: window-scoped reads reach page content at default depths, while desktop overviews remain bounded. This is independent of the experimental browser lane; it does not claim that every Firefox/ESR provider needs Chromium-style warm-up.
