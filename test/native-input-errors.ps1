@@ -59,6 +59,7 @@ public static class WindowsComputerUseNative {
   }
 '@
 $script:FailDelay = $false
+function Assert-PointOnTarget {param($X,$Y,$Target,$State)}
 function Test-Failsafe { return $true }
 function Begin-ClipboardLease {
   param($Text,$RestoreClipboard)

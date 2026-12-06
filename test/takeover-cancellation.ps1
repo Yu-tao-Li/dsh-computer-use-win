@@ -36,7 +36,8 @@ function Activate-TargetIfRequested {param($InputObject)}
 function Resolve-Element {param($ElementId,$InputObject) [WindowsComputerUseNative]::Cancelled=$true;return (New-Object FixtureElement)}
 # Borrowing and giving back the foreground has its own contract test
 # (less-takeover-contract.ps1); here it is a no-op.
-function Get-RootWindowAt {param([int]$X,[int]$Y) return [int64]0}
+function Assert-PointOnTarget {param($X,$Y,$Target,$State)}
+function Get-InputWindowAt {param([int]$X,[int]$Y) return [int64]0}
 function Get-ElementWindow {param($Element) return [int64]0}
 function Assert-NativeInputTarget {param($Hwnd)}
 function Assert-InputProcess {param($TargetProcessId)}

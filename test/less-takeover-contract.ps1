@@ -3,13 +3,14 @@ $ErrorActionPreference='Stop'
 $tokens=$null; $parseErrors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../scripts/windows-uia.ps1'),[ref]$tokens,[ref]$parseErrors)
 if($parseErrors.Count){throw ($parseErrors | Out-String)}
-foreach($name in @('Get-Prop','Invoke-Safe','Convert-Rect','Get-WindowProcessId','Get-RootWindow','Get-RootWindowAt','Get-WorkWindow','Set-WorkWindow','Resolve-InputWindow','Start-Input','Step-AsideHostWindow','Assert-PointOnTarget','Complete-Input','Complete-BorrowedInput','Stop-InputHold','Assert-InFront','Assert-InputProcess','Assert-NativeInputTarget','Test-InputWindow','Invoke-Guarded','Get-KeyDestination','Get-ControlTypeName')) {
+foreach($name in @('Get-Prop','Invoke-Safe','Convert-Rect','Get-WindowProcessId','Get-RootWindow','Get-RootWindowAt','Get-WorkWindow','Set-WorkWindow','Resolve-InputWindow','Start-Input','Step-AsideHostWindow','Get-InputWindowAt','Assert-PointOnTarget','Complete-Input','Complete-BorrowedInput','Stop-InputHold','Assert-InFront','Assert-InputProcess','Assert-NativeInputTarget','Test-InputWindow','Invoke-Guarded','Get-KeyDestination','Get-ControlTypeName')) {
   $f=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
   if($null -eq $f){throw "missing function $name"}
   . ([scriptblock]::Create($f.Extent.Text))
 }
 Add-Type -TypeDefinition @'
 using System; using System.Collections.Generic;
+public static class WcuInputHold { public static bool Begin(long target){return false;} }
 public static class WindowsComputerUseNative {
  public sealed class ProcessIdentity { public bool Gone,TokenAccessDenied; public string ImagePath=@"C:\fixture\app.exe";public uint Integrity=8192; }
  public static ProcessIdentity ReadInputProcess(uint pid,bool checkImage){return new ProcessIdentity();}
@@ -54,8 +55,9 @@ function Scene {$N::Reset();$N::Pids[100]=1;$N::Pids[200]=2;$N::Front=100;$N::Cu
 $target=[pscustomobject]@{nativeWindowHandle=200}
 $checks=@()
 
-# 1. A click: the target comes forward, then the pointer and the foreground go back.
+# 1. A Low disruption click: the target comes forward, then the pointer and the foreground go back.
 Scene
+$script:WcuLowDisruption=$true
 $state=Start-Input -InputObject $target -Hwnd 200
 Assert-Equal $N::Front 200 'target in front for the input'
 $N::CursorX=40;$N::CursorY=50;$state.moved=@{x=40;y=50}
@@ -71,6 +73,17 @@ Scene
 $state=Start-Input -InputObject $target -Hwnd 200;$state.moved=@{x=40;y=50};$N::CursorX=900;$N::CursorY=10
 $result=[ordered]@{};Complete-Input $state $result
 Assert-Equal $result.pointer 'left where the user moved it' 'pointer'; Assert-Equal "$($N::CursorX),$($N::CursorY)" '900,10' 'pointer untouched'; $checks+='user pointer wins'
+
+# Foreground leaves the cursor at the action and still gives the window back.
+Scene
+$script:WcuLowDisruption=$false
+$state=Start-Input -InputObject $target -Hwnd 200
+$N::CursorX=40;$N::CursorY=50;$state.moved=@{x=40;y=50}
+$result=[ordered]@{};Complete-Input $state $result
+Assert-Equal $N::Sets 0 'foreground mode does not reposition the cursor'
+Assert-Equal "$($N::CursorX),$($N::CursorY)" '40,50' 'pointer stays at the action'
+Assert-Equal $result.foreground 'returned' 'user window back in front'
+$checks+='foreground pointer stays'
 
 # 3. activate:true keeps the target in front.
 Scene

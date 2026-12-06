@@ -1767,7 +1767,7 @@ function Assert-ElementFocus {
 #    Win32 proxies call SetForegroundWindow; a list view item's Invoke clicks
 #    with the real pointer); both are given back at once.
 # 2. Real input, only when nothing else works: the target comes forward for
-#    the action, then the pointer goes back where the user left it and the
+#    the action. In Low disruption the pointer goes back to the user. The
 #    window the user had in front gets the foreground back. The target stays
 #    in front while a menu, a drop-down or a dialog the action opened shows,
 #    when the user switched windows meanwhile, and with activate:true.
@@ -1914,6 +1914,19 @@ function Step-AsideHostWindow {
   return $true
 }
 
+# Resolve the window under a screen point after the compact host has stepped aside.
+function Get-InputWindowAt {
+  param([int]$X, [int]$Y)
+  $hit = Get-RootWindowAt $X $Y
+  if (Step-AsideHostWindow $hit $X $Y) {
+    $hit = Get-RootWindowAt $X $Y
+    if ((Get-WindowProcessId $hit) -eq [uint32]$env:WCU_HOST_UI_PID) {
+      throw "POINT_COVERED: DSH still covers ($X,$Y)."
+    }
+  }
+  return $hit
+}
+
 # Real input lands on whatever shows at the point. With the target in front,
 # the point must show the target or a window of its process (its menu, list or
 # dialog); otherwise nothing is sent. WindowFromPoint skips the DSH indicator,
@@ -1921,17 +1934,13 @@ function Step-AsideHostWindow {
 function Assert-PointOnTarget {
   param([int]$X, [int]$Y, [long]$Target, [hashtable]$State = $null)
   if (-not $Target) { return }
-  $hit = Get-RootWindowAt $X $Y
+  $hit = Get-InputWindowAt $X $Y
   if (Test-InputWindow $hit $Target $State) { return }
-  if (Step-AsideHostWindow $hit $X $Y) {
-    $hit = Get-RootWindowAt $X $Y
-    if (Test-InputWindow $hit $Target $State) { return }
-  }
   $title = New-Object System.Text.StringBuilder 256
   [void][WindowsComputerUseNative]::GetWindowText([IntPtr]$hit, $title, 256)
   $class = New-Object System.Text.StringBuilder 128
   [void][WindowsComputerUseNative]::GetClassName([IntPtr]$hit, $class, 128)
-  throw "POINT_COVERED: ($X,$Y) shows another window ('$($title.ToString())', class $($class.ToString()), HWND $hit) above the target, so no input was sent. Move or close that window, or pick a point of the target that is not covered."
+  throw "POINT_COVERED: ($X,$Y) shows another window ('$($title.ToString())', class $($class.ToString()), HWND $hit) above the target. Move or close that window, or pick a point of the target that is not covered."
 }
 
 # After real input, and under Low disruption also the end of the hold, whose
@@ -1951,7 +1960,7 @@ function Complete-Input {
   }
 }
 
-# Put the pointer back if it is still where DSH left it, and give the
+# In Low disruption, put the pointer back if still where DSH left it. Give the
 # foreground back (see the section note). Adds pointer/foreground to the
 # result, saying what was done.
 function Complete-BorrowedInput {
@@ -1973,7 +1982,7 @@ function Complete-BorrowedInput {
       if (-not $paint -or [WindowsComputerUseNative]::PaintPending($front)) { $Result['inputQueue'] = 'unconfirmed' }
     }
   }
-  if ($null -ne $State.moved) {
+  if ($script:WcuLowDisruption -and $null -ne $State.moved) {
     $now = New-Object WindowsComputerUseNative+POINT
     [void][WindowsComputerUseNative]::GetCursorPos([ref]$now)
     if ($now.x -eq $State.moved.x -and $now.y -eq $State.moved.y) {
@@ -3271,13 +3280,14 @@ function Get-ButtonFlags {
 }
 
 function Click-At {
-  param([int]$X, [int]$Y, [string]$Button = "left", [int]$Count = 1)
+  param([int]$X, [int]$Y, [string]$Button = "left", [int]$Count = 1, [hashtable]$State)
   $flags = Get-ButtonFlags $Button
   # Foreground: the real pointer glides there first, then the helper rings the click.
   if (-not $script:WcuLowDisruption) { [WindowsComputerUseNative]::GlideCursor($X, $Y) }
-  [WindowsComputerUseNative]::ShowAgentPointer([int]$script:TakeoverProcessId, $X, $Y, $true)
   for ($i = 0; $i -lt $Count; $i++) {
     [void](Test-Failsafe)
+    Assert-PointOnTarget $X $Y $State.target $State
+    if ($i -eq 0) { [WindowsComputerUseNative]::ShowAgentPointer([int]$script:TakeoverProcessId, $X, $Y, $true) }
     $sent = [WindowsComputerUseNative]::SendClick($X, $Y, [uint32]$flags[0], [uint32]$flags[1])
     if ($sent -lt 2) { throw 'COMPUTER_USE_INPUT_UNAVAILABLE: Windows rejected mouse input. The click was not replayed.' }
     if ($sent -ne 3) { throw 'COMPUTER_USE_INPUT_UNAVAILABLE: Windows rejected mouse release. Cleanup was attempted; the click was not replayed.' }
@@ -3289,10 +3299,12 @@ function Click-At {
 }
 
 function Move-ToPoint {
-  param([int]$X, [int]$Y)
+  param([int]$X, [int]$Y, [switch]$DragWaypoint)
+  # A drag can cross windows. Only the compact host needs to yield along the path.
+  if ($DragWaypoint -and $script:WcuHostCompact) { [void](Get-InputWindowAt $X $Y) }
   [void](Test-Failsafe)
   [WindowsComputerUseNative]::ShowAgentPointer([int]$script:TakeoverProcessId, $X, $Y, $false)
-  if (-not $script:WcuLowDisruption) { [WindowsComputerUseNative]::GlideCursor($X, $Y) }
+  if (-not $DragWaypoint -and -not $script:WcuLowDisruption) { [WindowsComputerUseNative]::GlideCursor($X, $Y) }
   if (-not [WindowsComputerUseNative]::SetCursorPos($X, $Y)) { throw 'COMPUTER_USE_INPUT_UNAVAILABLE: Windows rejected cursor positioning. Restore the interactive desktop before retrying.' }
 }
 
@@ -4603,9 +4615,9 @@ function Invoke-Action {
       Assert-InputAllowed 'This click'
       # Real input: a target comes forward for the click and the point must
       # show it; without a target the click goes to the window at the point,
-      # which it brings forward itself. Pointer and foreground are given back.
+      # which it brings forward itself.
       $targeted = (Has-WindowTarget $inputObject) -or ($null -ne $point.element)
-      $hwnd = if (Has-WindowTarget $inputObject) { [int64](Get-ObservationWindow $inputObject).nativeWindowHandle } elseif ($null -ne $point.element) { Get-ElementWindow $point.element } else { Get-RootWindowAt $point.x $point.y }
+      $hwnd = if (Has-WindowTarget $inputObject) { [int64](Get-ObservationWindow $inputObject).nativeWindowHandle } elseif ($null -ne $point.element) { Get-ElementWindow $point.element } else { Get-InputWindowAt $point.x $point.y }
       $state = Start-Input -InputObject $inputObject -Hwnd $hwnd -NoActivate:(-not $targeted)
       try {
         Confirm-ElementPoint $point
@@ -4614,7 +4626,7 @@ function Invoke-Action {
         $result.x = $point.x; $result.y = $point.y
         $state.moved = @{ x = $point.x; y = $point.y }
         $state.drain = $true
-        Click-At -X $point.x -Y $point.y -Button $button -Count 1
+        Click-At -X $point.x -Y $point.y -Button $button -Count 1 -State $state
         $result["method"] = "sendinput"
       } finally { Complete-Input $state $result }
       return $result
@@ -4652,7 +4664,7 @@ function Invoke-Action {
         return $result
       }
       $targeted = (Has-WindowTarget $inputObject) -or ($null -ne $point.element)
-      $hwnd = if (Has-WindowTarget $inputObject) { [int64](Get-ObservationWindow $inputObject).nativeWindowHandle } elseif ($null -ne $point.element) { Get-ElementWindow $point.element } else { Get-RootWindowAt $point.x $point.y }
+      $hwnd = if (Has-WindowTarget $inputObject) { [int64](Get-ObservationWindow $inputObject).nativeWindowHandle } elseif ($null -ne $point.element) { Get-ElementWindow $point.element } else { Get-InputWindowAt $point.x $point.y }
       $state = Start-Input -InputObject $inputObject -Hwnd $hwnd -NoActivate:(-not $targeted)
       try {
         Confirm-ElementPoint $point
@@ -4661,7 +4673,7 @@ function Invoke-Action {
         $result.x = $point.x; $result.y = $point.y
         $state.moved = @{ x = $point.x; y = $point.y }
         $state.drain = $true
-        Click-At -X $point.x -Y $point.y -Button $button -Count 2
+        Click-At -X $point.x -Y $point.y -Button $button -Count 2 -State $state
         $result["method"] = "sendinput"
       } finally { Complete-Input $state $result }
       return $result
@@ -4705,25 +4717,29 @@ function Invoke-Action {
       $first = $path[0]
       $last = $path[$path.Count - 1]
       $targeted = Has-WindowTarget $inputObject
-      $hwnd = if ($targeted) { [int64](Get-ObservationWindow $inputObject).nativeWindowHandle } else { Get-RootWindowAt ([int]$first.x) ([int]$first.y) }
+      $hwnd = if ($targeted) { [int64](Get-ObservationWindow $inputObject).nativeWindowHandle } else { Get-InputWindowAt ([int]$first.x) ([int]$first.y) }
       $result = [ordered]@{ ok = $true; action = "drag"; points = $path.Count; button = $button; homed = if ($null -ne $homed) { $homed.homed } else { $null } }
       $state = Start-Input -InputObject $inputObject -Hwnd $hwnd -NoActivate:(-not $targeted)
       try {
         if ($targeted) { Assert-PointOnTarget ([int]$first.x) ([int]$first.y) $hwnd $state }
         Move-ToPoint -X ([int]$first.x) -Y ([int]$first.y)
+        $state.moved = $first
         Start-Sleep -Milliseconds 50
+        Assert-PointOnTarget $first.x $first.y $hwnd $state
+        [void](Test-Failsafe)
         $state.drain = $true
         try {
           if ([WindowsComputerUseNative]::SendMouseEvent(0, 0, [uint32]$flags[0], 0) -ne 1) { throw 'COMPUTER_USE_INPUT_UNAVAILABLE: Windows rejected mouse input.' }
           # Under Low disruption the user's input waits for the stroke, so a
           # long one moves faster: about a second at most.
           $pause = if ($script:WcuLowDisruption -and $path.Count -gt 40) { [Math]::Max(8, [int](1000 / $path.Count)) } else { 25 }
-          foreach ($pt in $path) {
-            [void](Test-Failsafe)
-            Move-ToPoint -X ([int]$pt.x) -Y ([int]$pt.y)
+          for ($i = 1; $i -lt $path.Count; $i++) {
+            $pt = $path[$i]
+            Move-ToPoint -X ([int]$pt.x) -Y ([int]$pt.y) -DragWaypoint
+            $state.moved = $pt
             Start-Sleep -Milliseconds $pause
           }
-          $state.moved = @{ x = [int]$last.x; y = [int]$last.y }
+          if ($script:WcuHostCompact) { [void](Get-InputWindowAt $last.x $last.y) }
         } finally {
           if ([WindowsComputerUseNative]::SendMouseEvent(0, 0, [uint32]$flags[1], 0) -ne 1) { throw 'COMPUTER_USE_INPUT_UNAVAILABLE: Windows rejected mouse release.' }
         }
@@ -4757,13 +4773,14 @@ function Invoke-Action {
       }
       if ($deltaY -ne 0 -or $deltaX -ne 0) {
         $targeted = (Has-WindowTarget $inputObject) -or ($null -ne $point.element)
-        $hwnd = if (Has-WindowTarget $inputObject) { [int64](Get-ObservationWindow $inputObject).nativeWindowHandle } elseif ($null -ne $point.element) { Get-ElementWindow $point.element } else { Get-RootWindowAt $point.x $point.y }
+        $hwnd = if (Has-WindowTarget $inputObject) { [int64](Get-ObservationWindow $inputObject).nativeWindowHandle } elseif ($null -ne $point.element) { Get-ElementWindow $point.element } else { Get-InputWindowAt $point.x $point.y }
         $state = Start-Input -InputObject $inputObject -Hwnd $hwnd -NoActivate:(-not $targeted)
         try {
           if ($targeted) { Assert-PointOnTarget $point.x $point.y $hwnd $state }
           $state.moved = @{ x = $point.x; y = $point.y }
           Move-ToPoint -X $point.x -Y $point.y
           Start-Sleep -Milliseconds 30
+          Assert-PointOnTarget $point.x $point.y $hwnd $state
           [void](Test-Failsafe)
           if ($deltaY -ne 0) {
             if ([WindowsComputerUseNative]::SendMouseEvent(0, 0, [uint32][WindowsComputerUseNative]::MOUSEEVENTF_WHEEL, (-1 * $deltaY)) -ne 1) { throw 'COMPUTER_USE_INPUT_UNAVAILABLE: Windows rejected scroll input.' }
@@ -4990,7 +5007,7 @@ function Invoke-Action {
           Assert-PointOnTarget $point.x $point.y $hwnd $state
           $state.moved = @{ x = $point.x; y = $point.y }
           $state.drain = $true
-          Click-At -X $point.x -Y $point.y -Button "left" -Count 1
+          Click-At -X $point.x -Y $point.y -Button "left" -Count 1 -State $state
           $result["method"] = "ClickFallback"
         } finally { Complete-Input $state $result }
         return $result
