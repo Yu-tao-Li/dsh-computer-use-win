@@ -43,7 +43,7 @@
   "stopOnBannerHint": "在提示条的文字后面写上停止键，例如“Esc 停止”。",
   "extraStop": "停止键",
   "ms": "毫秒",
-  "indicatorDefault": "DeepSeek 正在使用你的电脑",
+  "indicatorDefault": "DeepSeek Harness 正在使用你的电脑",
   "issueBefore": "如有问题，欢迎去",
   "issueLink": "提 Issue",
   "issueAfter": "，您来许愿，我来实现！",

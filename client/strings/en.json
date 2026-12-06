@@ -43,7 +43,7 @@
   "stopOnBannerHint": "Writes the stop key after the banner text, such as “Esc to stop”.",
   "extraStop": "Stop keys",
   "ms": "ms",
-  "indicatorDefault": "DeepSeek is using your computer",
+  "indicatorDefault": "DeepSeek Harness is using your computer",
   "issueBefore": "Found a problem or have a wish? ",
   "issueLink": "Open an issue",
   "issueAfter": " — you make the wish, I’ll work on it!",

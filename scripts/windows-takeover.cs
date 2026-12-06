@@ -425,12 +425,18 @@ namespace DshTakeover {
     DateTime hideAt = DateTime.MaxValue;
     bool indicator = true, cursorIndicator = true, remoteVisible = true;
     int captureDepth;
+    bool darkBanner;
     int cursorError;
-    string text = "", hint = "", position = "top";
+    string text = "", position = "top";
+    StopLabel hint;
     // Whether the banner names the stop keys after its text ("Esc 停止").
     bool stopHintOn = true;
     // "Esc", or "Esc / F8" with a stop key of the user's, in the overlay's words.
-    string StopHint() { return stopHintOn ? Words.Format("stopHint", stopShortcut == "" ? "Esc" : "Esc / " + stopShortcut.Replace("+", " + ")) : ""; }
+    StopLabel StopHint() {
+      if (!stopHintOn) return default(StopLabel);
+      string keys = stopShortcut == "" ? "Esc" : "Esc / " + stopShortcut.Replace("+", " + ");
+      return new StopLabel(keys, Words.Format("stopHint", "").Trim());
+    }
     int idleMs = 800;
     // DSH's pointer: where DSH last pointed, the glide there and a click's
     // ring. It shows once DSH has pointed in this series.
@@ -550,6 +556,11 @@ namespace DshTakeover {
     bool RefreshDisplays(bool force) {
       if(!force&&DateTime.UtcNow<nextDisplayPoll)return false;
       nextDisplayPoll=DateTime.UtcNow.AddMilliseconds(500);
+      bool nextDark = Pill.WindowsAppUsesDarkTheme();
+      if (nextDark != darkBanner) {
+        darkBanner = nextDark;
+        foreach (var pill in pills) pill.SetDarkTheme(darkBanner);
+      }
       Rectangle[] next=testMode&&testDisplays!=null?testDisplays:Native.ActiveDisplays();
       string signature=String.Join(";",Array.ConvertAll(next,delegate(Rectangle r){return Native.DisplayIdentity(r);}));
       if(signature==displaySignature){foreach(var frame in frames)Native.KeepOnTop(frame.Handle);foreach(var pill in pills)Native.KeepOnTop(pill.Handle);if(pointer!=null)Native.KeepOnTop(pointer.Handle);return false;}
@@ -611,8 +622,9 @@ namespace DshTakeover {
           ConfigureVisibility(Get(command,"remoteIndicatorVisible",true));
           cursorIndicator = Get(command, "cursorIndicatorEnabled", true);
           stopHintOn = Get(command, "indicatorStopHint", true);
-          string nextText = Get(command, "indicatorText", Words.Get("indicatorDefault")), nextPosition = Get(command, "indicatorPosition", "top"), nextHint = StopHint();
-          bool rebuild = nextIndicator != indicator || nextText != text || nextHint != hint || nextPosition != position || prevShortcut != stopShortcut || frames.Count == 0;
+          string nextText = Get(command, "indicatorText", Words.Get("indicatorDefault")), nextPosition = Get(command, "indicatorPosition", "top");
+          StopLabel nextHint = StopHint();
+          bool rebuild = nextIndicator != indicator || nextText != text || !nextHint.Equals(hint) || nextPosition != position || prevShortcut != stopShortcut || frames.Count == 0;
           indicator = nextIndicator; text = nextText; hint = nextHint; position = nextPosition;
           idleMs = Math.Max(200, Math.Min(3000, Get(command, "indicatorIdleMs", 800)));
           hostPid=Get(command,"hostWindowPid",0);hostImage=Get(command,"hostWindowImage","");compactWindow=Get(command,"compactWindow",false);
@@ -714,8 +726,8 @@ namespace DshTakeover {
           ConfigureVisibility(Get(command,"remoteIndicatorVisible",remoteVisible));
           cursorIndicator = Get(command, "cursorIndicatorEnabled", cursorIndicator); replaceCursor = Get(command, "replaceCursor", replaceCursor); UpdatePointer(255);
           compactWindow = Get(command, "compactWindow", compactWindow); if (!compactWindow) compact.Restore();
-          string nextHint = StopHint();
-          bool hintChanged = nextHint != hint; hint = nextHint;
+          StopLabel nextHint = StopHint();
+          bool hintChanged = !nextHint.Equals(hint); hint = nextHint;
           if ((prevShortcut != stopShortcut || hintChanged) && armed && !paused && indicator && frames.Count > 0) { HideFrames(); ShowFrames(); }
         } else if (action == "end") {
           hideAt = DateTime.UtcNow.AddMilliseconds(idleMs);
@@ -734,7 +746,7 @@ namespace DshTakeover {
         } else if (action == "test_ime" && testMode) {
           object native; testIme = command.TryGetValue("native", out native) && native != null ? (bool?)Convert.ToBoolean(native) : null;
         } else if (action == "test_render" && testMode) {
-          using (var image = Frame.Draw(1200, 675, Get(command, "indicatorText", text), Get(command, "indicatorPosition", "top"), (float)Get(command, "scale", 0.0), Get(command, "stopHint", ""))) image.Save(Get(command, "path", ""), ImageFormat.Png);
+          using (var image = Frame.Draw(1200, 675, Get(command, "indicatorText", text), Get(command, "indicatorPosition", "top"), (float)Get(command, "scale", 0.0), new StopLabel(Get(command, "stopKeys", ""), Get(command, "stopHint", "")), Get(command, "darkTheme", false))) image.Save(Get(command, "path", ""), ImageFormat.Png);
         } else if (action == "test_render_pointer" && testMode) {
           float zoom=(float)Get(command,"scale",2.0);
           using (var image = Get(command,"skin",false) ? CursorSkin.DrawArrow(zoom) : PointerFrame.Draw(zoom, (float)Get(command,"ripple",-1.0), 0f, Get(command,"arrow",true))) image.Save(Get(command, "path", ""), ImageFormat.Png);
@@ -859,7 +871,7 @@ namespace DshTakeover {
       foreach (var bounds in displays) {
         float scale = Native.ScaleForDisplay(bounds); bool visible = remoteVisible&&captureDepth==0;
         var frame = new Frame(bounds, visible, scale); frames.Add(frame); frame.Show(); frame.Present(255);
-        var pill = new PillWindow(bounds, text, hint, position, visible, scale); pills.Add(pill); pill.Show(); pill.Present(255, breatheClock.ElapsedMilliseconds);
+        var pill = new PillWindow(bounds, text, hint, position, visible, scale, darkBanner); pills.Add(pill); pill.Show(); pill.Present(255, breatheClock.ElapsedMilliseconds);
       }
     }
     void HideFrames() { foreach (var frame in frames) frame.Dispose(); frames.Clear(); foreach (var pill in pills) pill.Dispose(); pills.Clear(); }
@@ -1701,6 +1713,7 @@ namespace DshTakeover {
   // The edge glow, after the preview's CSS: a thin bright line, then two soft
   // DeepSeek-blue shadows falling off inward (6px + 28px blur, 10px + 80px).
   internal sealed class Frame : Form {
+    internal static readonly Color BrandBlue = Color.FromArgb(77, 107, 254);
     readonly Rectangle rectangle;
     bool remoteVisible;
     IntPtr dc, bitmap, previous;
@@ -1757,14 +1770,14 @@ namespace DshTakeover {
         double blue = sharp + soft * (1 - sharp), line = d < 2 ? .9 : 0;
         double alpha = line + blue * (1 - line);
         if (alpha * 255 < 1) break;
-        double r = (120 * line + 77 * blue * (1 - line)) / alpha, gr = (150 * line + 107 * blue * (1 - line)) / alpha, b = (255 * line + 254 * blue * (1 - line)) / alpha;
+        double r = (120 * line + BrandBlue.R * blue * (1 - line)) / alpha, gr = (150 * line + BrandBlue.G * blue * (1 - line)) / alpha, b = (255 * line + BrandBlue.B * blue * (1 - line)) / alpha;
         var color = Color.FromArgb((int)Math.Round(alpha * 255), (int)Math.Round(r), (int)Math.Round(gr), (int)Math.Round(b));
         using (var pen = new Pen(color,1)) g.DrawRectangle(pen,i,i,width-2*i-1,height-2*i-1);
       }
       g.CompositingMode = CompositingMode.SourceOver;
     }
     // Glow and banner together, as a still picture for tests and checks.
-    internal static Bitmap Draw(int width, int height, string text, string position, float dpiScale = 0f, string hint = "") {
+    internal static Bitmap Draw(int width, int height, string text, string position, float dpiScale = 0f, StopLabel hint = default(StopLabel), bool dark = false) {
       var image = new Bitmap(width,height,PixelFormat.Format32bppPArgb);
       float scale = Scale(width, dpiScale);
       using (var g = Graphics.FromImage(image))
@@ -1774,7 +1787,7 @@ namespace DshTakeover {
         g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
         float pillWidth = Pill.Width(g, text, hint, font, hintFont, scale, width - 48 * scale), pillHeight = Pill.Height(font, scale);
         float x = (float)Math.Round((width - pillWidth) / 2), y = position == "bottom" ? height - pillHeight - Pill.Top * scale : Pill.Top * scale;
-        Pill.Draw(g, text, hint, font, hintFont, x, y, pillWidth, scale, 1f);
+        Pill.Draw(g, text, hint, font, hintFont, x, y, pillWidth, scale, 1f, dark);
       }
       return image;
     }
@@ -1788,10 +1801,22 @@ namespace DshTakeover {
     }
   }
 
-  // The banner pill, after the preview's CSS: 15px bold DeepSeek blue on
-  // #f2f5ff with a 1px #d3ddff border, 8px dot, padding 16/20, 14px from the
-  // screen edge, no shadow.
+  internal struct StopLabel {
+    internal readonly string Keys, Text;
+    internal StopLabel(string keys, string text) { Keys = keys; Text = text; }
+  }
+
+  // Both palettes use DeepSeek blues and share the same banner geometry.
   internal static class Pill {
+    internal static bool WindowsAppUsesDarkTheme() {
+      const string personalize = @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+      try {
+        object value = Microsoft.Win32.Registry.GetValue(personalize, "AppsUseLightTheme", 1);
+        return value is int && (int)value == 0;
+      } catch (UnauthorizedAccessException) { return false; }
+      catch (System.Security.SecurityException) { return false; }
+      catch (System.IO.IOException) { return false; }
+    }
     // CSS px, as in the preview: top 14, padding 8/20/8/16, a 1px border, an
     // 8px dot and a 10px gap, 15px bold text with 0.2px letter spacing.
     internal const float Top = 14f, PadY = 8f, PadLeft = 16f, PadRight = 20f, Dot = 8f, Gap = 10f, FontPx = 15f, Spacing = .2f;
@@ -1810,14 +1835,19 @@ namespace DshTakeover {
     // anti-aliasing keeps every letter on one baseline, as a browser does.
     internal const TextRenderingHint Hinting = TextRenderingHint.AntiAlias;
     internal static Font NewFont(float scale) { return new Font("Microsoft YaHei UI", FontPx * scale, FontStyle.Bold, GraphicsUnit.Pixel); }
-    // The stop keys after the text, as in the preview: a 10px gap, a 1px by
-    // 14px #c9d4fb line with 2px on each side, another 10px gap, then 13px
-    // regular #6f86e8 text with no letter spacing.
+    // The shortcut is drawn in a keycap, followed by the localized stop label.
     internal const float HintFontPx = 13f, SepHeight = 14f, SepWidth = 1f, SepMargin = 2f;
+    const float KeyHeight = 21f, KeyPad = 6f, KeyGap = 6f, KeyRadius = 4f;
     internal static Font NewHintFont(float scale) { return new Font("Microsoft YaHei UI", HintFontPx * scale, FontStyle.Regular, GraphicsUnit.Pixel); }
-    static float HintWidth(Graphics g, string hint, Font hintFont, float scale) {
-      if (String.IsNullOrEmpty(hint)) return 0f;
-      using (var format = Typographic()) return (2 * Gap + 2 * SepMargin + SepWidth) * scale + g.MeasureString(hint, hintFont, PointF.Empty, format).Width;
+    static float KeyWidth(Graphics g, string keys, Font font, float scale, StringFormat format) {
+      return g.MeasureString(keys, font, PointF.Empty, format).Width + 2 * KeyPad * scale;
+    }
+    static float HintWidth(Graphics g, StopLabel hint, Font hintFont, float scale) {
+      if (String.IsNullOrEmpty(hint.Keys)) return 0f;
+      using (var format = Typographic())
+        return (2 * Gap + 2 * SepMargin + SepWidth + KeyGap) * scale
+          + KeyWidth(g, hint.Keys, hintFont, scale, format)
+          + g.MeasureString(hint.Text, hintFont, PointF.Empty, format).Width;
     }
     // A 1px CSS border is one device pixel below 200% (as Chromium draws it).
     internal static float Border(float scale) { return Math.Max(1f, (float)Math.Floor(scale)); }
@@ -1826,7 +1856,7 @@ namespace DshTakeover {
     static float Ascent(Font font) { return font.Size * font.FontFamily.GetCellAscent(font.Style) / font.FontFamily.GetEmHeight(font.Style); }
     static float LineBox(Font font) { return (float)(Math.Round(Ascent(font)) + Math.Round(font.Size * font.FontFamily.GetCellDescent(font.Style) / font.FontFamily.GetEmHeight(font.Style))); }
     internal static float Height(Font font, float scale) { return (float)Math.Round(2 * PadY * scale + LineBox(font) + 2 * Border(scale)); }
-    internal static float Width(Graphics g, string text, string hint, Font font, Font hintFont, float scale, float limit) {
+    internal static float Width(Graphics g, string text, StopLabel hint, Font font, Font hintFont, float scale, float limit) {
       g.TextRenderingHint = Hinting;
       float fixedWidth = (PadLeft + Dot + Gap + PadRight) * scale + 2 * Border(scale) + HintWidth(g, hint, hintFont, scale);
       return (float)Math.Ceiling(fixedWidth + Math.Min(TextWidth(g, text, font, scale), Math.Max(48 * scale, limit - fixedWidth)));
@@ -1861,44 +1891,58 @@ namespace DshTakeover {
       return total;
     }
     // dot: the dot's opacity, 0..1.
-    // The dot alone, at its shade (0..1) over the pill's fill.
+    // The dot pulses independently of the banner artwork.
     internal static void DrawDot(Graphics g, Font font, float x, float y, float scale, float dot) {
       float border = Border(scale), middle = y + Height(font, scale) / 2, size = Dot * scale;
-      int a = (int)Math.Round(255 * Math.Max(0f, Math.Min(1f, dot)));
-      if (a == 0) return;
-      using (var fill = new SolidBrush(Color.FromArgb(a, 143, 166, 255))) g.FillEllipse(fill, x + border + PadLeft * scale, middle - size / 2, size, size);
+      int alpha = (int)Math.Round(255 * Math.Max(0f, Math.Min(1f, dot)));
+      if (alpha == 0) return;
+      using (var fill = new SolidBrush(Color.FromArgb(alpha, 143, 166, 255)))
+        g.FillEllipse(fill, x + border + PadLeft * scale, middle - size / 2, size, size);
     }
-    internal static void Draw(Graphics g, string text, string hint, Font font, Font hintFont, float x, float y, float width, float scale, float dot) {
+    internal static void Draw(Graphics g, string text, StopLabel hint, Font font, Font hintFont, float x, float y, float width, float scale, float dot, bool dark) {
       g.TextRenderingHint = Hinting;
       float border = Border(scale), height = Height(font, scale), middle = y + height / 2;
       using (var shape = Frame.Rounded(new RectangleF(x + border / 2, y + border / 2, width - border, height - border), (height - border) / 2)) {
-        using (var fill = new SolidBrush(Color.FromArgb(255, 242, 245, 255))) g.FillPath(fill, shape);
-        using (var outline = new Pen(Color.FromArgb(255, 211, 221, 255), border)) g.DrawPath(outline, shape);
+        using (var fill = new SolidBrush(dark ? Color.FromArgb(29, 36, 55) : Color.FromArgb(242, 245, 255))) g.FillPath(fill, shape);
+        using (var outline = new Pen(dark ? Color.FromArgb(68, 89, 148) : Color.FromArgb(211, 221, 255), border)) g.DrawPath(outline, shape);
       }
       DrawDot(g, font, x, y, scale, dot);
       float left = x + border + PadLeft * scale + Dot * scale + Gap * scale;
       // GDI+ puts the baseline one (unrounded) ascent below the box's top.
       float baseline = y + border + PadY * scale + (float)Math.Round(Ascent(font)), right = x + width - border - PadRight * scale;
-      // The stop keys sit at the right end; the text fills what is left.
       float hintWidth = HintWidth(g, hint, hintFont, scale);
       if (hintWidth > 0) {
         float sepX = right - hintWidth + (Gap + SepMargin) * scale, sepH = SepHeight * scale;
-        using (var line = new SolidBrush(Color.FromArgb(255, 201, 212, 251))) g.FillRectangle(line, (float)Math.Round(sepX), (float)Math.Round(middle - sepH / 2), Math.Max(1f, (float)Math.Round(SepWidth * scale)), (float)Math.Round(sepH));
+        using (var line = new SolidBrush(dark ? Color.FromArgb(69, 87, 136) : Color.FromArgb(201, 212, 251))) g.FillRectangle(line, (float)Math.Round(sepX), (float)Math.Round(middle - sepH / 2), Math.Max(1f, (float)Math.Round(SepWidth * scale)), (float)Math.Round(sepH));
         float hintX = sepX + (SepWidth + SepMargin + Gap) * scale;
-        using (var brush = new SolidBrush(Color.FromArgb(255, 111, 134, 232)))
-        using (var format = Typographic()) { format.LineAlignment = StringAlignment.Center; g.DrawString(hint, hintFont, brush, new RectangleF(hintX, y, right - hintX + hintFont.Size, height), format); }
+        using (var format = Typographic()) {
+          format.LineAlignment = StringAlignment.Center;
+          float keyWidth = KeyWidth(g, hint.Keys, hintFont, scale, format);
+          float keyHeight = KeyHeight * scale;
+          var key = new RectangleF(hintX, middle - keyHeight / 2, keyWidth, keyHeight);
+          using (var keyShape = Frame.Rounded(key, KeyRadius * scale))
+          using (var fill = new SolidBrush(dark ? Color.FromArgb(40, 52, 82) : Color.FromArgb(229, 235, 255)))
+          using (var outline = new Pen(dark ? Color.FromArgb(84, 106, 169) : Color.FromArgb(190, 204, 249), border))
+          using (var ink = new SolidBrush(dark ? Color.FromArgb(209, 220, 255) : Color.FromArgb(48, 69, 151))) {
+            g.FillPath(fill, keyShape);
+            g.DrawPath(outline, keyShape);
+            g.DrawString(hint.Keys, hintFont, ink, new RectangleF(key.X + KeyPad * scale, key.Y, key.Width, key.Height), format);
+          }
+          float labelX = key.Right + KeyGap * scale;
+          using (var brush = new SolidBrush(dark ? Color.FromArgb(185, 200, 244) : Color.FromArgb(83, 106, 191)))
+            g.DrawString(hint.Text, hintFont, brush, new RectangleF(labelX, y, right - labelX + hintFont.Size, height), format);
+        }
         right -= hintWidth;
       }
       var box = new RectangleF(left, baseline - Ascent(font), Math.Max(1f, right - left + 1), LineBox(font) + 2);
-      using (var brush = new SolidBrush(Color.FromArgb(255, 77, 107, 254)))
+      using (var brush = new SolidBrush(dark ? Color.FromArgb(103, 153, 254) : Frame.BrandBlue))
       using (var format = Typographic()) {
         bool shaped = Shaped(text);
         var glyphs = shaped ? null : Glyphs(g, text, font, format);
         float total = 0;
         if (shaped) total = g.MeasureString(text, font, PointF.Empty, format).Width;
         else foreach (var glyph in glyphs) total += glyph.Value + Spacing * scale;
-        // Text too long for the screen, or shaped text: drawn whole (long text
-        // trimmed with an ellipsis).
+        // Shape the whole run or trim long text with an ellipsis.
         if (shaped || total > box.Width + .5f) { format.Trimming = StringTrimming.EllipsisCharacter; format.FormatFlags &= ~StringFormatFlags.NoClip; g.DrawString(text, font, brush, box, format); return; }
         float at = left;
         foreach (var glyph in glyphs) { g.DrawString(glyph.Key, font, brush, new RectangleF(at, box.Y, glyph.Value + font.Size, box.Height), format); at += glyph.Value + Spacing * scale; }
@@ -1910,14 +1954,15 @@ namespace DshTakeover {
   // fades in, then its dot pulses. Redrawing it never touches the glow.
   internal sealed class PillWindow : Form {
     internal const double SlideMs = 450, FadeMs = 350, PulseMs = 1800;
-    readonly string text, hint; readonly bool bottom; readonly float scale;
+    readonly string text; readonly StopLabel hint;
+    readonly bool bottom; readonly float scale;
     readonly int pillWidth, pillHeight;
     readonly DateTime shownAt = DateTime.UtcNow;
     readonly Font font, hintFont;
-    bool remoteVisible;
+    bool remoteVisible, dark;
     IntPtr dc, bitmap, previous;
-    internal PillWindow(Rectangle display, string text, string hint, string position, bool visible, float dpiScale) {
-      this.text = text; this.hint = hint ?? ""; bottom = position == "bottom"; remoteVisible = visible;
+    internal PillWindow(Rectangle display, string text, StopLabel hint, string position, bool visible, float dpiScale, bool dark) {
+      this.text = text; this.hint = hint; this.dark = dark; bottom = position == "bottom"; remoteVisible = visible;
       scale = Pill.ScreenScale(display.Width, dpiScale);
       font = Pill.NewFont(scale); hintFont = Pill.NewHintFont(scale);
       using (var probe = new Bitmap(1, 1)) using (var g = Graphics.FromImage(probe)) pillWidth = (int)Pill.Width(g, text, this.hint, font, hintFont, scale, display.Width - 48 * scale);
@@ -1944,6 +1989,12 @@ namespace DshTakeover {
     // once the pill rests its text is drawn once and only the dot after.
     const int DotSteps = 32;
     Bitmap still; string drawn = ""; byte presented;
+    internal void SetDarkTheme(bool next) {
+      if (dark == next) return;
+      dark = next;
+      if (still != null) { still.Dispose(); still = null; }
+      drawn = ""; // The next frame uses the new palette, with no new slide-in.
+    }
     internal void Present(byte alpha, long clockMs) {
       if (IsDisposed) return;
       double age = (DateTime.UtcNow - shownAt).TotalMilliseconds;
@@ -1969,12 +2020,12 @@ namespace DshTakeover {
       var image = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb);
       using (var g = Graphics.FromImage(image)) {
         g.Clear(Color.Transparent); g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-        if (!resting) { Pill.Draw(g, text, hint, font, hintFont, 2, y, pillWidth, scale, dot); return image; }
+        if (!resting) { Pill.Draw(g, text, hint, font, hintFont, 2, y, pillWidth, scale, dot, dark); return image; }
         if (still == null) {
           still = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb);
           using (var s = Graphics.FromImage(still)) {
             s.Clear(Color.Transparent); s.SmoothingMode = SmoothingMode.AntiAlias; s.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            Pill.Draw(s, text, hint, font, hintFont, 2, rest, pillWidth, scale, 0f);
+            Pill.Draw(s, text, hint, font, hintFont, 2, rest, pillWidth, scale, 0f, dark);
           }
         }
         g.CompositingMode = CompositingMode.SourceCopy; g.DrawImageUnscaled(still, 0, 0);

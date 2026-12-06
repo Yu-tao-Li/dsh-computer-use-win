@@ -66,15 +66,15 @@ for(const [tag,expected] of [['zh','zh'],['zh-CN','zh'],['zh-Hans-CN','zh'],['ZH
   assert.equal(overlayLocale(tag),expected,`locale ${tag}`);
 assert.ok(typeof systemLocale()==='string'&&systemLocale().length>=2);
 // The banner: an unchanged default follows the language; the user's own words stay.
-assert.equal(indicatorText('DeepSeek 正在使用你的电脑','en'),'DeepSeek is using your computer');
-assert.equal(indicatorText('DeepSeek is using your computer','zh-CN'),'DeepSeek 正在使用你的电脑');
-assert.equal(indicatorText('','en'),'DeepSeek is using your computer');
+assert.equal(indicatorText('DeepSeek 正在使用你的电脑','en'),'DeepSeek Harness is using your computer');
+assert.equal(indicatorText('DeepSeek is using your computer','zh-CN'),'DeepSeek Harness 正在使用你的电脑');
+assert.equal(indicatorText('','en'),'DeepSeek Harness is using your computer');
 assert.equal(indicatorText('AI 助手接管中','en'),'AI 助手接管中');
-assert.equal(indicatorText('DeepSeek использует ваш компьютер','en'),'DeepSeek is using your computer');
-assert.equal(indicatorText('DeepSeek is using your computer','ru-RU'),'DeepSeek использует ваш компьютер');
+assert.equal(indicatorText('DeepSeek использует ваш компьютер','en'),'DeepSeek Harness is using your computer');
+assert.equal(indicatorText('DeepSeek Harness is using your computer','ru-RU'),'DeepSeek Harness использует ваш компьютер');
 // A saved default from before 0.6.8 takes the new words.
-assert.equal(indicatorText('DSH 正在控制电脑','zh-CN'),'DeepSeek 正在使用你的电脑');
-assert.equal(indicatorText('DSH is controlling your computer','en'),'DeepSeek is using your computer');
+assert.equal(indicatorText('DSH 正在控制电脑','zh-CN'),'DeepSeek Harness 正在使用你的电脑');
+assert.equal(indicatorText('DSH is controlling your computer','en'),'DeepSeek Harness is using your computer');
 assert.equal(isDefaultIndicatorText(' DSH 正在控制电脑 '),true);assert.equal(isDefaultIndicatorText('Robot at work'),false);
 console.log('PASS language tags and the banner default');
 

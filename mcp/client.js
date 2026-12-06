@@ -218,7 +218,7 @@ window.__ModuleLoader__.load({
   "cursorIndicatorEnabled": true,
   "remoteIndicatorVisible": true,
   "indicatorStopHint": true,
-  "indicatorText": "DeepSeek 正在使用你的电脑",
+  "indicatorText": "DeepSeek Harness 正在使用你的电脑",
   "indicatorPosition": "top",
   "indicatorIdleMs": 800,
   "stopShortcut": "",
@@ -452,7 +452,7 @@ window.__ModuleLoader__.load({
     "stopOnBannerHint": "在提示条的文字后面写上停止键，例如“Esc 停止”。",
     "extraStop": "停止键",
     "ms": "毫秒",
-    "indicatorDefault": "DeepSeek 正在使用你的电脑",
+    "indicatorDefault": "DeepSeek Harness 正在使用你的电脑",
     "issueBefore": "如有问题，欢迎去",
     "issueLink": "提 Issue",
     "issueAfter": "，您来许愿，我来实现！",
@@ -1073,7 +1073,7 @@ window.__ModuleLoader__.load({
     "stopOnBannerHint": "Writes the stop key after the banner text, such as “Esc to stop”.",
     "extraStop": "Stop keys",
     "ms": "ms",
-    "indicatorDefault": "DeepSeek is using your computer",
+    "indicatorDefault": "DeepSeek Harness is using your computer",
     "issueBefore": "Found a problem or have a wish? ",
     "issueLink": "Open an issue",
     "issueAfter": " — you make the wish, I’ll work on it!",
@@ -1651,12 +1651,15 @@ window.__ModuleLoader__.load({
   }
 };
     const defaultIndicatorTexts = [
-  "DeepSeek 正在使用你的电脑",
-  "DeepSeek is using your computer",
-  "DeepSeek использует ваш компьютер",
+  "DeepSeek Harness 正在使用你的电脑",
+  "DeepSeek Harness is using your computer",
+  "DeepSeek Harness использует ваш компьютер",
   "DSH 正在控制电脑",
   "DSH is controlling your computer",
-  "DSH управляет компьютером"
+  "DSH управляет компьютером",
+  "DeepSeek 正在使用你的电脑",
+  "DeepSeek is using your computer",
+  "DeepSeek использует ваш компьютер"
 ];
     const isDefaultIndicatorText=text=>!String(text??'').trim()||defaultIndicatorTexts.includes(String(text).trim());
 
@@ -1910,6 +1913,8 @@ window.__ModuleLoader__.load({
       [data-wincu-settings][data-narrow] .wcu-fields>.wcu-field:nth-child(even)>:first-child{padding-left:0}
       [data-wincu-settings] .wcu-fields>.wcu-field>:last-child{justify-self:start;max-width:100%}
       [data-wincu-settings] .wcu-fields :is(.wcu-text,select.wcu-control){min-width:0;width:min(190px,100%)}
+      [data-wincu-settings] .wcu-field.wcu-banner-text{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 12px;margin-bottom:8px}
+      [data-wincu-settings] .wcu-field.wcu-banner-text>.wcu-text{width:min(360px,100%);min-width:0}
       [data-wincu-settings] .wcu-fields .wcu-number input{width:76px}
       [data-wincu-settings] .wcu-field{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-height:36px;font-size:13px;color:var(--wcu-muted)}
       [data-wincu-settings] .wcu-field>.wcu-item-title{font-size:13px;line-height:22px;color:var(--wcu-muted)}
@@ -3458,11 +3463,12 @@ window.__ModuleLoader__.load({
             stopTile),
           recordMessage&&h('p',{role:'status',className:'wcu-hint'},t(recordMessage)),
           h('details',{className:'wcu-detail','data-wincu-takeover-details':true},h('summary',null,t('appearance')),
+            h('div',{className:'wcu-field wcu-banner-text'},title(t('text'),null,{htmlFor:idPrefix+'-text'}),
+              h('input',{className:'wcu-control wcu-text',id:idPrefix+'-text',type:'text',maxLength:settingRules.indicatorText.maxLength,disabled:indicatorDisabled,...typedProps('indicatorText',applyIndicatorText,shownIndicatorText)})),
             h('div',{className:'wcu-fields'},
               field(title(t('taskList'),'taskListHint',{htmlFor:idPrefix+'-taskListMode'}),select('taskListMode',[['plan','taskListPlan'],['auto','taskListAuto']])),
               field(title(t('position'),null,{id:idPrefix+'-position-label'}),h('div',{className:'wcu-segment',role:'radiogroup','aria-labelledby':idPrefix+'-position-label'},radio('indicatorPosition','top',t('top')),radio('indicatorPosition','bottom',t('bottom')))),
               field(title(t('delay'),'delayHint',{htmlFor:idPrefix+'-delay'}),h('div',{className:'wcu-number'},h('input',{className:'wcu-control',id:idPrefix+'-delay',type:'number',min:settingRules.indicatorIdleMs.min,max:settingRules.indicatorIdleMs.max,step:100,disabled:indicatorDisabled,...typedProps('indicatorIdleMs',()=>applyInteger('indicatorIdleMs'))}),h('span',null,t('ms')))),
-              field(title(t('text'),null,{htmlFor:idPrefix+'-text'}),h('input',{className:'wcu-control wcu-text',id:idPrefix+'-text',type:'text',maxLength:settingRules.indicatorText.maxLength,disabled:indicatorDisabled,...typedProps('indicatorText',applyIndicatorText,shownIndicatorText)})),
               field(title(t('remoteVisible'),'remoteVisibleHint',{htmlFor:idPrefix+'-remoteIndicatorVisible'}),toggle('remoteIndicatorVisible','remoteVisible')),
               field(title(t('progressMode'),'progressModeHint',{htmlFor:idPrefix+'-progressOverlayMode'}),select('progressOverlayMode',[['source','progressModeSource'],['summary','progressModeSummary']])),
               field(title(t('progressOpacity'),null,{htmlFor:idPrefix+'-progressOverlayOpacity'}),h('div',{className:'wcu-number'},h('input',{className:'wcu-control',id:idPrefix+'-progressOverlayOpacity',type:'number',min:settingRules.progressOverlayOpacity.min,max:settingRules.progressOverlayOpacity.max,disabled,...typedProps('progressOverlayOpacity',()=>applyInteger('progressOverlayOpacity'))}))),

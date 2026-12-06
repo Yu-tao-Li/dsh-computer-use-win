@@ -145,7 +145,7 @@ DSH 操作电脑时，这一轮最下面有一张任务清单：DeepSeek 先列�
 
 ![思考与操作浮窗设置：显示思考与操作浮窗、锁定并穿透鼠标两个开关，各有小示意图，右上角是“即时生效”字样和“打开浮窗并调整”按钮；展开的更多选项里有一句说明“拖放或缩放自动保存，调好点 × 即可”，浮窗内容选的是“原文（默认）”，背景不透明度是 60](assets/desktop-settings-overlay-hd.png)
 
-**接管提示。** agent 用鼠标键盘操作桌面时，屏幕边缘会亮起蓝色光晕，顶部或底部出现“DeepSeek 正在使用你的电脑”提示条（英文界面显示英文），DSH 自己的光标（深色三角加蓝色光晕）滑到它要操作的位置，点击时有一圈波纹（前台方式下 Windows 鼠标本身换成这个三角）；前台方式下 DSH 窗口缩到屏幕右上角，这一轮结束后回到原来的位置和大小。屏幕提示和鼠标提示可以分别开关，点“预览”能在你的屏幕上试看；提示位置、文字、保留时长和远程录屏可见收在“更多选项”里。
+**接管提示。** agent 用鼠标键盘操作桌面时，屏幕边缘会亮起蓝色光晕，顶部或底部出现“DeepSeek Harness 正在使用你的电脑”提示条，旁边显示 Esc 键帽（英文界面显示英文），DSH 自己的光标（深色三角加蓝色光晕）滑到它要操作的位置，点击时有一圈波纹（前台方式下 Windows 鼠标本身换成这个三角）；前台方式下 DSH 窗口缩到屏幕右上角，这一轮结束后回到原来的位置和大小。屏幕提示和鼠标提示可以分别开关，点“预览”能在你的屏幕上试看；提示位置、文字、保留时长和远程录屏可见收在“更多选项”里。
 
 ![接管提示设置：屏幕边缘与提示条、突出显示鼠标两个开关，各有小示意图，右上角是预览按钮；展开的更多选项里有提示位置（顶部或底部）、提示文字、操作后保留提示的毫秒数，以及远程与录屏可见](assets/desktop-settings-indicators-hd.png)
 
@@ -554,7 +554,7 @@ The page also lets you choose which tools load and adjust browser options, the t
 
 ![Overlay settings: the Show reasoning and progress overlay and Lock and pass through mouse switches, each with a small picture, and, at the top right, the Saves instantly note and the Open overlay to adjust button; More options is open with a one-line note (dragging or resizing saves; close it with × when done), the overlay content set to Source (default) and the background opacity at 60](assets/desktop-settings-overlay-hd.png)
 
-**Control indicators.** While the agent uses the mouse or keyboard on the desktop, a blue glow lines the screen edges, a “DeepSeek is using your computer” bar appears at the top or bottom (in Chinese when DSH is set to Chinese), DSH's own pointer (a dark triangle with a blue glow) glides to where it acts and ripples when it clicks (in Foreground mode the Windows pointer itself takes that shape), and in Foreground mode the DSH window shrinks to the top-right corner until the turn ends, then returns to its place and size. The screen and pointer indicators have their own switches, and Preview shows them on your screen. Placement, text, how long they stay and remote visibility are under More options.
+**Control indicators.** While the agent uses the mouse or keyboard on the desktop, a blue glow lines the screen edges, a “DeepSeek Harness is using your computer” bar with an Esc keycap appears at the top or bottom (in Chinese when DSH is set to Chinese), DSH's own pointer (a dark triangle with a blue glow) glides to where it acts and ripples when it clicks (in Foreground mode the Windows pointer itself takes that shape), and in Foreground mode the DSH window shrinks to the top-right corner until the turn ends, then returns to its place and size. The screen and pointer indicators have their own switches, and Preview shows them on your screen. Placement, text, how long they stay and remote visibility are under More options.
 
 ![Control indicator settings: switches for the screen edges and status bar and for highlighting the pointer, each with a small picture, and a Preview button; More options is open with top or bottom placement, the indicator text, how many milliseconds the indicator stays after an action, and remote and recording visibility](assets/desktop-settings-indicators-hd.png)
 

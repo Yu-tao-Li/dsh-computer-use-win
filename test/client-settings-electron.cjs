@@ -263,9 +263,9 @@ app.whenReady().then(async()=>{
   await evaluate("window.renderPage('en')");
   await until("(document.querySelector('[data-wincu-signin-notice]')?.textContent||'').includes('Risks')");
   // #74: an unchanged banner text shows in the interface language.
-  assert.equal(await evaluate("window.snapshot.value.indicatorText==='DSH 正在控制电脑'&&document.getElementById('wincu-page-text').value"),'DeepSeek is using your computer');
+  assert.equal(await evaluate("window.snapshot.value.indicatorText==='DSH 正在控制电脑'&&document.getElementById('wincu-page-text').value"),'DeepSeek Harness is using your computer');
   await evaluate("window.renderPage('zh')");
-  await until("document.getElementById('wincu-page-text').value==='DeepSeek 正在使用你的电脑'");
+  await until("document.getElementById('wincu-page-text').value==='DeepSeek Harness 正在使用你的电脑'");
   await evaluate("document.getElementById('wincu-page-browserSignIn').click()");
   await until("!document.querySelector('[data-wincu-signin-notice]')&&window.snapshot.value.browserSignIn===false");
   // #109: Custom takes a browser's path (a portable one is not registered with
