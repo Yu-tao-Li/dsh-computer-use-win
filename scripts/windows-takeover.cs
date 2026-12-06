@@ -1804,6 +1804,11 @@ namespace DshTakeover {
       float dpi = dpiScale > 0f ? dpiScale : 1f;
       return Math.Max(dpi, Math.Min(dpi * 1.5f, screenWidth / 1280f));
     }
+    // Letters are drawn one at a time (for letter spacing). Grid fitting
+    // moves each run up or down by what it holds: a lone "k" in Microsoft
+    // YaHei UI Bold lands two pixels above the "e" beside it. Plain
+    // anti-aliasing keeps every letter on one baseline, as a browser does.
+    internal const TextRenderingHint Hinting = TextRenderingHint.AntiAlias;
     internal static Font NewFont(float scale) { return new Font("Microsoft YaHei UI", FontPx * scale, FontStyle.Bold, GraphicsUnit.Pixel); }
     // The stop keys after the text, as in the preview: a 10px gap, a 1px by
     // 14px #c9d4fb line with 2px on each side, another 10px gap, then 13px
@@ -1822,6 +1827,7 @@ namespace DshTakeover {
     static float LineBox(Font font) { return (float)(Math.Round(Ascent(font)) + Math.Round(font.Size * font.FontFamily.GetCellDescent(font.Style) / font.FontFamily.GetEmHeight(font.Style))); }
     internal static float Height(Font font, float scale) { return (float)Math.Round(2 * PadY * scale + LineBox(font) + 2 * Border(scale)); }
     internal static float Width(Graphics g, string text, string hint, Font font, Font hintFont, float scale, float limit) {
+      g.TextRenderingHint = Hinting;
       float fixedWidth = (PadLeft + Dot + Gap + PadRight) * scale + 2 * Border(scale) + HintWidth(g, hint, hintFont, scale);
       return (float)Math.Ceiling(fixedWidth + Math.Min(TextWidth(g, text, font, scale), Math.Max(48 * scale, limit - fixedWidth)));
     }
@@ -1863,6 +1869,7 @@ namespace DshTakeover {
       using (var fill = new SolidBrush(Color.FromArgb(a, 143, 166, 255))) g.FillEllipse(fill, x + border + PadLeft * scale, middle - size / 2, size, size);
     }
     internal static void Draw(Graphics g, string text, string hint, Font font, Font hintFont, float x, float y, float width, float scale, float dot) {
+      g.TextRenderingHint = Hinting;
       float border = Border(scale), height = Height(font, scale), middle = y + height / 2;
       using (var shape = Frame.Rounded(new RectangleF(x + border / 2, y + border / 2, width - border, height - border), (height - border) / 2)) {
         using (var fill = new SolidBrush(Color.FromArgb(255, 242, 245, 255))) g.FillPath(fill, shape);
