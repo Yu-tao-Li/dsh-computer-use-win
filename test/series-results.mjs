@@ -74,7 +74,9 @@ for(const [host,make] of Object.entries(hosts)){
 
 // Step rows. DSH 0.2 passes phase and a node holding the result message; DSH
 // 0.1.5 passes the node alone (kind, call.argsRaw, content, isError).
-const step=props=>state(renderToStaticMarkup(React.createElement(StepRow,{toolName:tool('wait'),t,...props})));
+// The row itself is a hidden marker now (the task card shows the work); it
+// still reads both result shapes into data-wincu-status.
+const step=props=>{const html=renderToStaticMarkup(React.createElement(StepRow,{toolName:tool('wait'),t,...props}));assert.match(html,/^<span hidden="" data-wincu-hide-call="true"/);return {completed:'completed',failed:'failedAction',stopped:'stoppedAction',working:'working'}[/data-wincu-status="([a-z]+)"/.exec(html)?.[1]];};
 assert.equal(step({phase:'result',block:{kind:'result',call:{name:tool('wait'),arguments:{milliseconds:2500}},message:hosts['0.2']('c1',ok)}}),'completed');
 assert.equal(step({phase:'result',block:{kind:'result',call:{name:tool('wait'),arguments:{}},message:hosts['0.2']('c1',failed,true)}}),'failedAction');
 assert.equal(step({phase:'start',block:{callId:'c1',name:tool('wait'),arguments:{}}}),'working');

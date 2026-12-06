@@ -2,6 +2,8 @@
 
 The Node server enforces the same schemas returned by tools/list. Unknown properties, wrong types and out-of-range values fail before backend execution. Tool names are prefixed windows_computer_use_; the DSH bridge typically adds mcp__wincu__.
 
+Every tool except health and tools accepts two optional display-only arguments for DSH's chat task list: `plan`, an array of at most 8 short strings (40 characters each) naming the turn's main tasks, sent on the turn's first call and again only when the plan changes; and `task`, an integer 1–8 naming the plan task the call serves. The server validates them like any argument (approval grants still cover them) and drops them before the action runs, batch steps included; backends never see them. Their schemas carry no description to keep tools/list small: the server instructions describe them once. Without a plan, the chat groups calls of one kind in a row.
+
 ## Observation and task verification
 
 Gecko desktop trees now apply the same depth accounting to unnamed Gecko layout panes as Chromium panes: window-scoped reads reach page content at default depths, while desktop overviews remain bounded. This is independent of the experimental browser lane; it does not claim that every Firefox/ESR provider needs Chromium-style warm-up.

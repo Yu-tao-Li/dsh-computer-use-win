@@ -104,7 +104,7 @@ Web tasks go to Browser Use by default. DSH works in a browser window of its own
 
 #### 2.2 Every step shows up in the conversation
 
-Each desktop action is a row with a mouse icon, such as “Entered text”, “Sent a key press” or “Checked the result” (the screenshot shows the Chinese labels). Click **Steps and screenshots** to see the details and screenshots of each step.
+While DSH works, the bottom of the turn shows a task list: DeepSeek first lists the turn's main tasks; done ones get a check, the running one a turning ring with a small line under it naming the current action. The list goes away when the turn ends; each step and its screenshots are in the turn's summary row, which you can open.
 
 ![Real search demonstration: mouse-icon conversation rows for text input, key presses and result checks, with a steps and screenshots entry](assets/desktop-search-steps-hd.png)
 
@@ -513,7 +513,7 @@ DSH Web 和单独的 MCP 客户端会用你电脑上的 Node.js 运行插件，�
 
 #### 2.2 对话里能看到每一步
 
-每次桌面操作都是一行带鼠标图标的记录，比如“输入了文本”“发送了按键”“检查了操作结果”。点“查看步骤和截图”，可以看到每一步的详情和截图。
+DSH 操作电脑时，这一轮最下面有一张任务清单：DeepSeek 先列出这一轮的几个主要任务，完成的打勾，进行中的转圈，下面一行小字写着正在做的操作。这一轮结束后清单消失；每一步的记录和截图收在这一轮的汇总行里，点开就能看到。
 
 ![真实搜索演示：DSH对话中带鼠标图标的输入、按键、结果检查记录，以及查看步骤和截图入口](assets/desktop-search-steps-hd.png)
 

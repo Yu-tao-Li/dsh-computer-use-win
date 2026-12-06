@@ -700,6 +700,32 @@ window.__ModuleLoader__.load({
     "searchSubmitted": "在浏览器中提交了搜索",
     "searchObserved": "在浏览器中搜索了",
     "seriesCount": "步操作",
+    "step_see": "查看屏幕",
+    "step_read": "读取界面控件",
+    "step_windows": "查看打开的窗口",
+    "step_find": "查找控件",
+    "step_click": "点击",
+    "step_doubleClick": "双击",
+    "step_move": "移动鼠标",
+    "step_drag": "拖动",
+    "step_scroll": "滚动页面",
+    "step_type": "输入文字",
+    "step_key": "按下",
+    "step_keys": "按键",
+    "step_focus": "聚焦控件",
+    "step_invoke": "操作控件",
+    "step_value": "填写控件内容",
+    "step_window": "切换到窗口",
+    "step_wait": "等待界面响应",
+    "step_ocr": "识别屏幕文字",
+    "step_verify": "检查操作结果",
+    "step_close": "关闭窗口",
+    "step_moveWindow": "移动窗口",
+    "step_launch": "启动",
+    "step_batch": "连续操作",
+    "listSep": "、",
+    "stepsEarlier": "前面 {count} 项已完成",
+    "stepFailed": "没成功",
     "stepError": "操作失败",
     "and": "，并",
     "previewTitle": "在屏幕上预览接管提示",
@@ -1289,6 +1315,32 @@ window.__ModuleLoader__.load({
     "searchSubmitted": "Submitted a browser search for",
     "searchObserved": "Searched the browser for",
     "seriesCount": "steps",
+    "step_see": "Look at the screen",
+    "step_read": "Read the window's controls",
+    "step_windows": "List open windows",
+    "step_find": "Find a control",
+    "step_click": "Click",
+    "step_doubleClick": "Double-click",
+    "step_move": "Move the pointer",
+    "step_drag": "Drag",
+    "step_scroll": "Scroll",
+    "step_type": "Type text",
+    "step_key": "Press",
+    "step_keys": "Press keys",
+    "step_focus": "Focus a control",
+    "step_invoke": "Use a control",
+    "step_value": "Fill in a control",
+    "step_window": "Switch to window",
+    "step_wait": "Wait for the window",
+    "step_ocr": "Read text on screen",
+    "step_verify": "Check the result",
+    "step_close": "Close the window",
+    "step_moveWindow": "Move the window",
+    "step_launch": "Start",
+    "step_batch": "Several actions",
+    "listSep": ", ",
+    "stepsEarlier": "{count} earlier done",
+    "stepFailed": "Didn't work",
     "stepError": "Action failed",
     "and": ", then ",
     "previewTitle": "Preview the takeover cues on screen",
@@ -3483,12 +3535,97 @@ window.__ModuleLoader__.load({
     // DSH 0.2 passes the call's phase and, once it returned, a node holding
     // the result message. DSH 0.1.5 passes the node alone: a finished one has
     // kind, call (with argsRaw), content and isError.
-    function MouseToolRow({toolName,phase,block,renderFactorySlot,loadImage,inspect,t}){
+    // The chat no longer shows one row per call: the task card at the bottom
+    // of the turn shows the work, and the turn's summary row keeps each step
+    // and its screenshots. The row is a hidden marker that hideRowsCss uses
+    // to hide the call (and its chat item when every call in it is ours).
+    function MouseToolRow({phase,block}){
       const done=phase?phase==='result':!!block&&typeof block==='object'&&'kind' in block;
-      const message=done?block.message??block:undefined;
-      const status=done?resultStatus(message):'working';
-      const call={name:toolName,args:block?.call?.arguments??block?.call?.argsRaw??block?.arguments??block?.argsRaw,message,status};
-      return h('details',{className:'wcu-activity','data-wincu-action':true},h('style',null,activityCss),h('summary',null,mouseIcon(),h('span',{className:'wcu-activity-label'},status==='working'?t('working'):actionText(call,t)),h('span',{className:'wcu-activity-state'},t(status==='failed'?'failedAction':status==='stopped'?'stoppedAction':status))),activityBody(call,renderFactorySlot,loadImage,t),inspect&&h('button',{type:'button',onClick:inspect},t('showDetails')));
+      const status=done?resultStatus(block.message??block):'working';
+      return h('span',{hidden:true,'data-wincu-hide-call':true,'data-wincu-action':true,'data-wincu-status':status});
+    }
+    const hideRowsCss='[data-chat-call-id]:has(> [data-wincu-hide-call]){display:none}[data-chat-flow-kind="tool-call"]:has([data-wincu-hide-call]):not(:has([data-chat-call-id]:not(:has(> [data-wincu-hide-call])))){display:none}';
+    // Present-tense names for the step under the running task, or for the
+    // task card's groups when DeepSeek gave no plan. Typed text is not shown.
+    const stepKeys={snapshot:'step_see',screenshot:'step_see',accessibility_tree:'step_read',list_windows:'step_windows',find:'step_find',element_info:'step_read',click:'step_click',double_click:'step_doubleClick',move:'step_move',drag:'step_drag',scroll:'step_scroll',type_text:'step_type',keypress:'step_key',focus:'step_focus',invoke:'step_invoke',set_value:'step_value',activate_window:'step_window',wait:'step_wait',ocr:'step_ocr',wait_for:'step_verify',close_window:'step_close',move_window:'step_moveWindow',launch_app:'step_launch',batch:'step_batch'};
+    const quoted=(value,limit)=>{const text=String(value??'').replace(/\s+/g,' ').trim();return text?'「'+(text.length>limit?text.slice(0,limit)+'…':text)+'」':'';};
+    function stepLabel(call,t){
+      const args=objectArgs(call.args),action=shortTool(call.name),data=receipt(call.message);
+      let label=t(stepKeys[action]||'seriesTitle');
+      if(['activate_window','close_window','move_window'].includes(action))label+=quoted(args.windowTitle,40);
+      else if(action==='find')label+=quoted(args.query,40);
+      else if(['click','double_click','invoke','focus','set_value'].includes(action))label+=quoted(data.element?.name,30);
+      else if(action==='keypress'&&Array.isArray(args.keys))label+=' '+args.keys.map(String).join('+').slice(0,40);
+      else if(action==='launch_app'&&args.target)label+=quoted(String(args.target).split(/[\\/]/).pop().replace(/\.(?:exe|lnk|com)$/i,''),40);
+      return label;
+    }
+    // Groups for a turn without a plan: calls in a row of the same kind.
+    const stepGroups={snapshot:'look',screenshot:'look',accessibility_tree:'look',list_windows:'look',find:'look',element_info:'look',ocr:'look',activate_window:'window',close_window:'window',move_window:'window',launch_app:'window',click:'input',double_click:'input',move:'input',drag:'input',type_text:'input',keypress:'input',focus:'input',invoke:'input',set_value:'input',scroll:'scroll',wait:'check',wait_for:'check',batch:'batch'};
+    const groupVerbs={click:'step_click',double_click:'step_doubleClick',move:'step_move',drag:'step_drag',type_text:'step_type',keypress:'step_keys',focus:'step_focus',invoke:'step_invoke',set_value:'step_value'};
+    // The plan DeepSeek gave (the latest one wins) and each call's task: its
+    // own task argument, or else the one before it.
+    function taskPlan(calls){
+      let plan=null,task=1;
+      const tasks=calls.map(call=>{
+        const args=objectArgs(call.args);
+        if(Array.isArray(args.plan)){const items=args.plan.map(item=>String(item??'').replace(/\s+/g,' ').trim()).filter(Boolean).slice(0,8);if(items.length)plan=items;}
+        if(Number.isInteger(args.task)&&args.task>=1)task=args.task;
+        return task;
+      });
+      return plan&&{plan,tasks};
+    }
+    // The last call's name under the running task: repeats are counted, a
+    // failed call is marked.
+    function currentStep(calls,t){
+      const last=calls[calls.length-1];
+      if(!last)return null;
+      const label=stepLabel(last,t);let count=1;
+      for(let i=calls.length-2;i>=0&&calls[i].status==='completed'&&stepLabel(calls[i],t)===label;i--)count++;
+      return {label:label+(count>1?' ×'+count:''),failed:last.status==='failed'};
+    }
+    function taskRows(state,t){
+      const calls=state.calls,step=currentStep(calls,t),planned=taskPlan(calls);
+      if(planned){
+        const {plan,tasks}=planned,current=Math.min(tasks[tasks.length-1],plan.length),reached=Math.min(Math.max(...tasks),plan.length);
+        return plan.map((label,index)=>{
+          const n=index+1,status=n===current?'working':n<current||n<=reached?'completed':'todo';
+          return {key:'p'+n,status,label,step:status==='working'?step:null};
+        });
+      }
+      // No plan: finished waits are left out; the running group shows the
+      // current step under it when its own name says less.
+      const groups=[];
+      calls.forEach((call,index)=>{
+        const action=shortTool(call.name),kind=stepGroups[action]||action;
+        if(kind==='check'&&action==='wait'&&call.status==='completed'&&index<calls.length-1)return;
+        const last=groups[groups.length-1];
+        if(last&&last.kind===kind&&kind!=='window')last.calls.push(call);else groups.push({kind,key:'g'+index,calls:[call]});
+      });
+      return groups.map((group,index)=>{
+        const running=index===groups.length-1;
+        const verbs=[...new Set(group.calls.map(call=>groupVerbs[shortTool(call.name)]).filter(Boolean))];
+        const names=[...new Set(group.calls.map(call=>stepLabel(call,t)))];
+        let label=verbs.length>1?verbs.slice(0,3).map(key=>t(key)).join(t('listSep')):names.length===1?names[0]:t(stepKeys[shortTool(group.calls[0].name)]||'seriesTitle');
+        if(names.length===1&&group.calls.length>1)label+=' ×'+group.calls.length;
+        return {key:group.key,status:running?'working':'completed',label,step:running&&step&&!step.label.startsWith(label)?step:null};
+      });
+    }
+    const tasksCss=`.wcu-tasks{border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.25));border-radius:12px;padding:6px 14px;margin:8px 0;max-width:560px;font-size:14px;line-height:22px;color:var(--dsw-alias-label-secondary,#6b7079)}.wcu-tasks ol{list-style:none;margin:0;padding:0}.wcu-tasks li{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:10px;align-items:center;margin:0;padding:5px 0;animation:wcu-task-in .3s ease-out}.wcu-tasks li>span{overflow-wrap:anywhere}.wcu-tasks li[data-task=completed]>span,.wcu-tasks li[data-task=todo]>span{color:var(--dsw-alias-label-tertiary,#8b9099)}.wcu-tasks li[data-task=working]>span{color:var(--dsw-alias-label-primary,#1f2329);font-weight:600}.wcu-tasks svg{display:block;width:16px;height:16px;color:var(--dsw-alias-label-tertiary,#8b9099)}.wcu-tasks li[data-task=working] svg{color:var(--dsw-alias-label-secondary,#6b7079);animation:wcu-spin 1s linear infinite}.wcu-tasks .wcu-task-mark{stroke:var(--dsw-alias-bg-base,#fff)}.wcu-tasks .wcu-task-step{grid-column:2;font-size:12.5px;line-height:18px;color:var(--dsw-alias-label-tertiary,#8b9099);overflow-wrap:anywhere}.wcu-tasks .wcu-task-failed{margin-left:6px;color:var(--dsw-alias-label-warning,#c9822f)}@keyframes wcu-spin{to{transform:rotate(360deg)}}@keyframes wcu-task-in{from{opacity:0;transform:translateY(4px)}}@media (prefers-reduced-motion:reduce){.wcu-tasks li,.wcu-tasks svg{animation:none!important}}`;
+    const taskSvg=(...children)=>h('svg',{viewBox:'0 0 16 16','aria-hidden':true},...children);
+    function taskIcon(status){
+      if(status==='working')return taskSvg(h('circle',{cx:8,cy:8,r:6.4,fill:'none',stroke:'currentColor',strokeWidth:1.6,strokeOpacity:.25}),h('path',{d:'M8 1.6a6.4 6.4 0 1 1-6.1 4.4',fill:'none',stroke:'currentColor',strokeWidth:1.6,strokeLinecap:'round'}));
+      if(status==='todo')return taskSvg(h('circle',{cx:8,cy:8,r:6.6,fill:'none',stroke:'currentColor',strokeWidth:1.4}));
+      return taskSvg(h('circle',{cx:8,cy:8,r:8,fill:'currentColor'}),h('path',{className:'wcu-task-mark',d:'M4.7 8.3l2.2 2.2 4.4-4.7',fill:'none',strokeWidth:1.7,strokeLinecap:'round',strokeLinejoin:'round'}));
+    }
+    // While DSH works: the turn's tasks at the bottom of the turn, like
+    // Claude's task list. Rows keep their keys, so only a new row fades in.
+    function TaskCard({node,t}){
+      const rows=taskRows(node.data,t),hidden=rows.length>6&&!rows.some(row=>row.status==='todo')?rows.length-5:0;
+      return h('div',{className:'wcu-tasks','data-wincu-tasks':true},h('style',null,tasksCss),
+        h('ol',null,
+          hidden>0&&h('li',{key:'earlier','data-task':'completed'},taskIcon('completed'),h('span',null,t('stepsEarlier').replace('{count}',String(hidden)))),
+          ...rows.slice(hidden).map(row=>h('li',{key:row.key,'data-task':row.status},taskIcon(row.status),h('span',null,row.label),
+            row.step&&h('div',{className:'wcu-task-step'},row.step.label,row.step.failed&&h('span',{className:'wcu-task-failed'},t('stepFailed')))))));
     }
     function reduceSeries(state,event){
       const data=event.data||{};
@@ -3511,6 +3648,24 @@ window.__ModuleLoader__.load({
       update:(context,match)=>reduceSeries(context.state,match.event),
       buildViewNode:context=>!context.state?.ended||!context.state.calls.length?null:{key:context.key,kind:'wincu-series',id:context.id,target:'chat',anchorSeq:context.state.calls[0].seq,location:context.start?.location??{kind:'unresolved'},visibility:'visible',data:context.state}
     };
+    // The task card's Definition. It sees the same calls as the series, and
+    // also the turn's streamed text, only to keep its anchor just after the
+    // latest event: DSH orders a turn's items by anchor, so the card stays
+    // under the newest thinking and text. It is gone once the turn ends; the
+    // series row then sums the turn up.
+    const tasksEvents=['turn/start','turn/end','tool/call','tool/result','assistant/live-chunk','assistant/message','assistant/attempt','step/start','step/end'];
+    const tasksDefinition={
+      kind:'wincu-tasks',target:'chat',
+      match:event=>tasksEvents.includes(event.type)&&Number.isInteger(event.data?.turn)?{id:String(event.data.turn),role:event.type==='turn/start'?'start':'update'}:null,
+      start:(_context,match)=>({...reduceSeries({calls:[],seq:match.event.seq,ended:false},match.event),tail:match.event.seq}),
+      update:(context,match)=>{
+        const state=context.state,event=match.event;
+        if(['tool/call','tool/result','turn/end'].includes(event.type))return {...reduceSeries(state,event),tail:Math.max(state.tail??0,event.seq??0)};
+        // Streamed text moves the anchor only while the card shows.
+        return !state.ended&&state.calls.length&&event.seq>(state.tail??0)?{...state,tail:event.seq}:state;
+      },
+      buildViewNode:context=>{const state=context.state;return !state||state.ended||!state.calls.length?null:{key:context.key,kind:'wincu-tasks',id:context.id,target:'chat',anchorSeq:state.tail+0.5,location:context.start?.location??{kind:'unresolved'},visibility:'visible',groupTree:'turn',data:state};}
+    };
     function SeriesRow({node,t,renderFactorySlot,loadImage}){
       const state=node.data,status=state.reason==='aborted'||state.calls.some(c=>c.status==='stopped')?'stoppedAction':state.reason==='error'||state.calls.some(c=>c.status!=='completed')?'failedAction':'completed';
       return h('details',{className:'wcu-activity','data-wincu-series':true},h('style',null,activityCss),h('summary',null,mouseIcon(),h('span',{className:'wcu-activity-label'},seriesText(state.calls,t)),h('span',{className:'wcu-activity-state'},t(status)+' · '+state.calls.length+' '+t('seriesCount'))),h('ol',null,...state.calls.map(call=>h('li',{key:call.id},actionText(call,t),activityBody(call,renderFactorySlot,loadImage,t)))));
@@ -3519,8 +3674,11 @@ window.__ModuleLoader__.load({
       ctx.slots.inject('tool.call.toolview',function*(){for(const name of allToolNames)for(const prefix of ['mcp__wincu__windows_computer_use_','windows_computer_use_'])yield ctx.slots.register({name:'tool.call.toolview',key:prefix+name,locale:NS},MouseToolRow);});
       ctx.inject(['uiConversation'],owner=>{
         owner.uiConversation.events.register(seriesDefinition);
+        owner.uiConversation.events.register(tasksDefinition);
         ctx.slots.inject('conversation.chat.node',()=>ctx.slots.register({name:'conversation.chat.node',key:'wincu-series',locale:NS},SeriesRow));
+        ctx.slots.inject('conversation.chat.node',()=>ctx.slots.register({name:'conversation.chat.node',key:'wincu-tasks',locale:NS},TaskCard));
       });
+      if(typeof document!=='undefined'&&document.head)ctx.effect(()=>{const style=document.createElement('style');style.dataset.wincuHideRows='';style.textContent=hideRowsCss;document.head.append(style);return ()=>style.remove();});
     }
     // DSH 2.0 picks settings-nav icons by built-in section id and gives plugin sections a gear.
     // Mark this section's nav button so a stylesheet can draw a mouse instead; nothing React

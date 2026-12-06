@@ -161,6 +161,8 @@ export function buildServerInstructions(settings = {}, allowed = enabledToolsFor
   const desktopInstructions = computerUseEnabled && allowedSet.has('keypress')
     ? 'Excel: select an exact range with Ctrl+G and enter its address in the observed Go To dialog, not a worksheet cell or formula bar. For Ribbon key tips use one keypress with keys and thenKeys, e.g. keys:["alt","h"], thenKeys:[["o"],["w"]] opens Column Width without returning focus between chords; type a value such as the width only after the dialog is observed, since keys sent while a key tip did not engage land in the cell. Prefer numeric column widths or AutoFit to dragging boundaries. For long text, set bounded widths, enable Wrap Text in Format Cells > Alignment, then AutoFit Row Height; inspect the saved result.'
     : '';
-  const parts = [isManagementOnly ? capabilityInstructions : '', routingInstructions, desktopInstructions].filter(Boolean);
+  // The user's chat shows a task list built from these two display-only arguments.
+  const taskInstructions = "Windows Computer Use calls take two display-only arguments for the user's task list in the chat. plan: on the first call of a turn, the turn's 3–6 main tasks, short, in the user's language (e.g. [\"Open a new Edge window\",\"Search Bing for 晴天\",\"Scroll to the bottom\"]); send it again only when the plan changes. task: on every call, the 1-based number of the plan task it serves. They do not change the action.";
+  const parts = [isManagementOnly ? capabilityInstructions : '', routingInstructions, desktopInstructions, taskInstructions].filter(Boolean);
   return parts.length ? parts.join('\n\n') : undefined;
 }

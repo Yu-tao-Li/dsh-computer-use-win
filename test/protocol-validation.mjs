@@ -24,6 +24,13 @@ try{
  ]){
   const result=await client.call('windows_computer_use_keypress',args);assert.equal(result.isError,true);assert.match(text(result),/INVALID_ARGUMENTS/);
  }
+ // plan and task: display-only arguments for the chat's task list. Every tool
+ // but health and tools takes them; they are checked, then dropped before the action.
+ for(const tool of schemas){const props=tool.inputSchema.properties??{},expected=!['windows_computer_use_health','windows_computer_use_tools'].includes(tool.name);assert.equal(Object.hasOwn(props,'plan'),expected,tool.name);assert.equal(Object.hasOwn(props,'task'),expected,tool.name);}
+ for(const [args,pattern] of [[{milliseconds:1,task:0},/task must be >= 1/],[{milliseconds:1,plan:'x'},/plan must be an array/],[{milliseconds:1,plan:['x'.repeat(41)]},/at most 40/],[{milliseconds:1,plan:Array(9).fill('x')},/too many items/]]){
+  const bad=await client.call('windows_computer_use_wait',args);assert.equal(bad.isError,true);assert.match(text(bad),pattern);
+ }
+ {const planned=await client.call('windows_computer_use_wait',{milliseconds:1,plan:['打开 Edge','搜索'],task:2});assert.notEqual(planned.isError,true,text(planned));}
  for(const [args,pattern]of [[{target:''},/at least/],[{target:'x'.repeat(40000)},/at most/],[{target:'fixture.exe',arguments:'x'.repeat(40000)},/at most/]]){
   const result=await client.call('windows_computer_use_launch_app',args);assert.equal(result.isError,true);assert.match(text(result),pattern);
  }
