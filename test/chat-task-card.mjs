@@ -30,19 +30,35 @@ const ok=[{type:'text',text:JSON.stringify({ok:true,verification:'observed'})}];
 const failed=[{type:'text',text:'Error: ELEMENT_NOT_FOUND: no such element'}];
 const result=(callId,content,isError=false)=>({role:'tool',source:{kind:'tool',callId},toolCallId:callId,content,isError,id:'m-'+callId});
 const t=key=>({listSep:'、'})[key]??key;
-// Replays events through the Definition the way DSH does, keeping the state.
+// Replays events through the Definition the way DSH's ConversationNodeAssembler
+// does, enforcing its materialized-target invariant: once a Definition returns a
+// chat node, later updates may hide it with visibility:'hidden' but must never
+// withdraw it back to null.
 function session(){
   let context,seq=1;
+  const current=new Map();
+  const build=()=>{
+    const previous=current.get('chat')??null;
+    const node=tasks.buildViewNode(context);
+    if(node===null&&previous!==null)throw new Error('conversation Definition "wincu-tasks" withdrew materialized target "chat"; return the same key with hidden visibility instead');
+    if(node!==null){
+      assert.equal(node.key,context.key,'Node key stays stable across updates');
+      assert.equal(node.target,'chat','Node target stays chat');
+    }
+    current.set('chat',node);
+    return node;
+  };
   const feed=(type,data)=>{
     const event={seq:seq++,type,data:{turn:1,...data}},match=tasks.match(event);
     if(!match)return;
     const full={...match,event},next=match.role==='start'?tasks.start({},full):tasks.update({state:context.state},full);
-    context={key:'wincu-tasks:1',id:'1',start:{location:{kind:'turn'}},state:next};
+    context={key:'wincu-tasks:1',id:'1',start:{location:{kind:'turn'}},state:next,current};
+    build();
   };
   return {
     feed,
     call:(id,name,args,content=ok,isError=false)=>{feed('tool/call',{callId:id,name:tool(name),arguments:args});if(content)feed('tool/result',{message:result(id,content,isError)});},
-    node:()=>tasks.buildViewNode(context),
+    node:()=>current.get('chat')??null,
     get state(){return context.state;}
   };
 }
@@ -75,7 +91,10 @@ const rows=node=>{
   s.call('c7','snapshot',{task:4});
   assert.deepEqual(rows(s.node()).map(row=>row[0]),['completed','completed','completed','working'],'A successful retry completes a formerly failed task');
   s.feed('turn/end',{reason:{kind:'completed'}});
-  assert.equal(s.node(),null,'The card is gone once the turn ends');
+  const ended=s.node();
+  assert.equal(ended?.key,'wincu-tasks:1','Completed turn keeps the materialized key instead of withdrawing it');
+  assert.equal(ended?.visibility,'hidden','Completed turn hides the task card');
+  assert.equal(renderToStaticMarkup(React.createElement(TaskCard,{node:ended,t})),'','Hidden task card renders nothing');
 }
 {
   // No plan: calls of one kind share a row; finished waits are left out.
@@ -91,7 +110,7 @@ const rows=node=>{
   const html=renderToStaticMarkup(React.createElement(TaskCard,{node:s.node(),t}));
   assert.doesNotMatch(html,/晴天/,'Typed text is never shown');
   s.feed('turn/end',{reason:{kind:'aborted'}});
-  assert.equal(s.node(),null,'A stopped turn drops the card too');
+  assert.equal(s.node()?.visibility,'hidden','A stopped turn hides the card without withdrawing the materialized target');
 }
 {
   const s=session();
@@ -114,20 +133,25 @@ const rows=node=>{
   assert.deepEqual(rows(s.node()).at(-1),['working','step_window','step_window','stepFailed'],'A failed call is visible even if the current group has the same label');
 }
 {
-  // A first call refused for want of a plan is dropped; the repeat with the plan shows.
+  // A first call refused for want of a plan hides the materialized card instead
+  // of withdrawing it to null; the repeat with the plan shows it again.
   const s=session();
   s.feed('turn/start',{});
   s.call('c1','screenshot',{},[{type:'text',text:'Error: PLAN_REQUIRED: Nothing was done.'}],true);
-  assert.equal(s.node(),null,'A refused call shows no card');
+  assert.equal(s.node()?.visibility,'hidden','A refused call hides the materialized card cleanly');
+  assert.equal(renderToStaticMarkup(React.createElement(TaskCard,{node:s.node(),t})),'','Refused hidden card renders nothing');
   s.call('c2','screenshot',{plan:['看屏幕','点按钮'],task:1},null);
+  assert.equal(s.node()?.visibility,'visible','The repeat call with a plan shows the card again');
   assert.deepEqual(rows(s.node()),[['working','看屏幕','step_see'],['todo','点按钮']]);
 }
 {
-  // A turn with no desktop call never shows a card, and its text does not churn the state.
+  // A turn with no desktop call never materializes a node, and its text does not churn the state.
   const s=session();
   s.feed('turn/start',{});
   const before=s.state;
   for(let i=0;i<5;i++)s.feed('assistant/live-chunk',{step:1});
   assert.equal(s.state,before);assert.equal(s.node(),null);
+  s.feed('turn/end',{reason:{kind:'completed'}});
+  assert.equal(s.node(),null,'A completed turn with no desktop call still stays null');
 }
-console.log('PASS chat task card: plan and task arguments, grouping without a plan, anchor after streamed text, gone when the turn ends');
+console.log('PASS chat task card: plan and task arguments, grouping without a plan, anchor after streamed text, hidden visibility on turn end and plan refusal');

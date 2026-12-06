@@ -2112,6 +2112,7 @@ window.__ModuleLoader__.load({
     // While DSH works: the turn's tasks at the bottom of the turn, like
     // Claude's task list. Rows keep their keys, so only a new row fades in.
     function TaskCard({node,t}){
+      if(!node?.data||node.visibility==='hidden'||node.data.ended||!node.data.calls?.length)return null;
       const rows=taskRows(node.data,t),visibleCount=5;
       const hidden=rows.length>6&&rows.slice(0,-visibleCount).every(row=>row.status==='completed')?rows.length-visibleCount:0;
       return h('div',{className:'wcu-tasks','data-wincu-tasks':true},h('style',null,tasksCss),
@@ -2136,18 +2137,21 @@ window.__ModuleLoader__.load({
     // One Context per turn, started only by turn/start, as DSH's own turn-tail
     // Definition does. DSH 0.1.5 throws on a second start Match for a Context,
     // and the throw left every conversation's history paging stuck (#76).
+    // Once a Definition has materialized a chat node, DSH forbids withdrawing
+    // it back to null; keep the same key with hidden visibility instead.
+    const hideMaterialized=context=>{const current=context.current?.get?.('chat')??null;return current==null?null:current.visibility==='hidden'?current:{...current,visibility:'hidden'};};
     const seriesEvents=['turn/start','turn/end','tool/call','tool/result'];
     const seriesDefinition={
       kind:'wincu-series',target:'chat',
       match:event=>seriesEvents.includes(event.type)&&Number.isInteger(event.data?.turn)?{id:String(event.data.turn),role:event.type==='turn/start'?'start':'update'}:null,
       start:(_context,match)=>reduceSeries({calls:[],seq:match.event.seq,ended:false},match.event),
       update:(context,match)=>reduceSeries(context.state,match.event),
-      buildViewNode:context=>!context.state?.ended||!context.state.calls.length?null:{key:context.key,kind:'wincu-series',id:context.id,target:'chat',anchorSeq:context.state.calls[0].seq,location:context.start?.location??{kind:'unresolved'},visibility:'visible',data:context.state}
+      buildViewNode:context=>!context.state?.ended||!context.state.calls.length?hideMaterialized(context):{key:context.key,kind:'wincu-series',id:context.id,target:'chat',anchorSeq:context.state.calls[0].seq,location:context.start?.location??{kind:'unresolved'},visibility:'visible',data:context.state}
     };
     // The task card's Definition. It sees the same calls as the series, and
     // also the turn's streamed text, only to keep its anchor just after the
     // latest event: DSH orders a turn's items by anchor, so the card stays
-    // under the newest thinking and text. It is gone once the turn ends; the
+    // under the newest thinking and text. It hides once the turn ends; the
     // series row then sums the turn up.
     const tasksEvents=['turn/start','turn/end','tool/call','tool/result','assistant/live-chunk','assistant/message','assistant/attempt','step/start','step/end'];
     const tasksDefinition={
@@ -2160,9 +2164,10 @@ window.__ModuleLoader__.load({
         // Streamed text moves the anchor only while the card shows.
         return !state.ended&&state.calls.length&&event.seq>(state.tail??0)?{...state,tail:event.seq}:state;
       },
-      buildViewNode:context=>{const state=context.state;return !state||state.ended||!state.calls.length?null:{key:context.key,kind:'wincu-tasks',id:context.id,target:'chat',anchorSeq:state.tail+0.5,location:context.start?.location??{kind:'unresolved'},visibility:'visible',groupTree:'turn',data:state};}
+      buildViewNode:context=>{const state=context.state;return !state||state.ended||!state.calls.length?hideMaterialized(context):{key:context.key,kind:'wincu-tasks',id:context.id,target:'chat',anchorSeq:state.tail+0.5,location:context.start?.location??{kind:'unresolved'},visibility:'visible',groupTree:'turn',data:state};}
     };
     function SeriesRow({node,t,renderFactorySlot,loadImage}){
+      if(!node?.data||node.visibility==='hidden'||!node.data.calls?.length)return null;
       const state=node.data,status=state.reason==='aborted'||state.calls.some(c=>c.status==='stopped')?'stoppedAction':state.reason==='error'||state.calls.some(c=>c.status!=='completed')?'failedAction':'completed';
       return h('details',{className:'wcu-activity','data-wincu-series':true},h('style',null,activityCss),h('summary',null,mouseIcon(),h('span',{className:'wcu-activity-label'},seriesText(state.calls,t)),h('span',{className:'wcu-activity-state'},t(status)+' · '+state.calls.length+' '+t('seriesCount'))),h('ol',null,...state.calls.map(call=>h('li',{key:call.id},actionText(call,t),activityBody(call,renderFactorySlot,loadImage,t)))));
     }
