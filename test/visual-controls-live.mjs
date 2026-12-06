@@ -23,18 +23,22 @@ class Toolbar : Form {
   readonly string[] Icons={"\ue721","\ue713","\ue74d","\ue768","\ue7a7","\ue7a6"};
   string chosen="", lastCommand="";
   bool drawn=true;
+  bool animate=false;
+  int animationFrame;
   readonly Timer timer=new Timer();
   Toolbar() {
     Text="Wincu visual fixture"; FormBorderStyle=FormBorderStyle.None; ClientSize=new Size(700,380);
     StartPosition=FormStartPosition.Manual; Location=new Point(80,90); DoubleBuffered=true;
     Controls.Add(new Button {Text="Export",Location=new Point(550,23),Size=new Size(95,32)});
     timer.Interval=60; timer.Tick+=(s,e)=>{
+      if(animate) { animationFrame++; Invalidate(new Rectangle(66,265,72,30)); }
       if(!File.Exists("command.txt")) return;
       string cmd; try { cmd=File.ReadAllText("command.txt"); } catch(IOException) { return; }
       if(cmd==lastCommand || cmd=="") return;
       lastCommand=cmd;
       if(cmd=="move") Left+=40;
       if(cmd=="swap") { Array.Reverse(Names,4,2); Array.Reverse(Icons,4,2); drawn=true; }
+      if(cmd=="animate") animate=true;
       Refresh(); File.WriteAllText("ack.txt",cmd);
     }; timer.Start();
   }
@@ -51,6 +55,10 @@ class Toolbar : Form {
       g.DrawString("Recent files",text,Brushes.Black,44,170);
       g.DrawString(chosen=="" || chosen=="undo" || chosen=="redo" ? "Meeting schedule" : chosen,text,Brushes.Black,56,220);
       if(drawn) g.FillRectangle(Brushes.OrangeRed,504,222,56,42);
+      if(animate) {
+        using(var color=new SolidBrush(Color.FromArgb(animationFrame%256,120,220)))
+          g.FillRectangle(color,66,265,72,30);
+      }
     }
   }
   protected override void OnMouseUp(MouseEventArgs e) {
@@ -130,7 +138,6 @@ try {
     }
     const point=await readFile(path.join(root,'point.txt'),'utf8').catch(()=>null);
     assert.equal(clicked,name,'Custom button delivery: '+JSON.stringify({point,icon,delivery,bounds:shot.screenshot.bounds}));
-    await assert.rejects(call('click',{...target,elementId:icon.id}),/WCU_VISUAL_STALE/);
     clicks.push({name,caption:icon.name,point});
   }
   const command=async value=>{
@@ -170,12 +177,14 @@ try {
   await assert.rejects(call('click',{...target,elementId:beforeSwap.id}),/WCU_VISUAL_STALE/);
   assert.equal(await canvasPixel(),before,'Reordered toolbar refused the old ID without changing the drawing');
   const newUndo=await selectUndo(await inspect());
+  await command('animate');
+  await delay(120);
   await call('click',{...target,elementId:newUndo.id});
-  assert.equal(await canvasPixel(),'255,255,255','Undo at the new position still removes the drawing');
+  assert.equal(await canvasPixel(),'255,255,255','Undo at the new position still removes the drawing while the other side animates');
   console.log(JSON.stringify({passed:true,device:initial.vision.device,elapsedMs:Date.now()-start,nativeNodes:initial.nodeCount,
     visualCount:initial.tree.children.filter(n=>n.source==='vision').length,ocrCount:initial.tree.children.filter(n=>n.source==='ocr').length,
     clicks,automaticSnapshot:true,croppedTree:true,findByCaption:true,undoAfterMove:true,undoAfterSwap:true,undoLabelSource:undo.labelSource,canvasPixels:[before,'255,255,255'],
-    oldIdRejected:true,noPhysicalInput:true,fixture:root,actualScreenshot:shot.screenshot.path,processId:launch.processId}));
+    oldIdRejected:true,animatedWindowClick:true,noPhysicalInput:true,fixture:root,actualScreenshot:shot.screenshot.path,processId:launch.processId}));
 } finally {
   try {
     if(client && client.child.exitCode===null){const closed=once(client.child,'close');client.child.stdin.end();await Promise.race([closed,delay(6000,undefined,{ref:false})]);if(client.child.exitCode===null)client.close();}

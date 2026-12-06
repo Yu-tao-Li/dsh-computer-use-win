@@ -3741,6 +3741,35 @@ function Capture-Screenshot {
   return $meta
 }
 
+function Get-VisualRegionDigest {
+  param([byte[]]$Png, [object]$Region)
+  $stream = [IO.MemoryStream]::new($Png)
+  $bitmap = $null; $locked = $null
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try {
+    $bitmap = [Drawing.Bitmap]::new($stream)
+    if ($bitmap.Width -ne $Region.imageWidth -or $bitmap.Height -ne $Region.imageHeight -or
+        $Region.left -lt 0 -or $Region.top -lt 0 -or $Region.width -le 0 -or $Region.height -le 0 -or
+        $Region.left + $Region.width -gt $bitmap.Width -or $Region.top + $Region.height -gt $bitmap.Height) { return $null }
+    $rect = [Drawing.Rectangle]::new($Region.left, $Region.top, $Region.width, $Region.height)
+    $locked = $bitmap.LockBits($rect, [Drawing.Imaging.ImageLockMode]::ReadOnly, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    # Hash top-to-bottom BGRA pixels, excluding any GDI stride padding.
+    $row = [byte[]]::new(4 * $rect.Width)
+    for ($y = 0; $y -lt $rect.Height; $y++) {
+      $ptr = [IntPtr]::Add($locked.Scan0, $y * $locked.Stride)
+      [Runtime.InteropServices.Marshal]::Copy($ptr, $row, 0, $row.Length)
+      [void]$sha.TransformBlock($row, 0, $row.Length, $row, 0)
+    }
+    [void]$sha.TransformFinalBlock($row, 0, 0)
+    return [BitConverter]::ToString($sha.Hash).Replace('-','').ToLowerInvariant()
+  } finally {
+    if ($locked) { $bitmap.UnlockBits($locked) }
+    if ($bitmap) { $bitmap.Dispose() }
+    $sha.Dispose()
+    $stream.Dispose()
+  }
+}
+
 function Confirm-VisualPoint {
   param([object]$InputObject,[object]$Point,[bool]$Foreground)
   $guard = Get-Prop $InputObject '_visualGuard' $null
@@ -3752,12 +3781,25 @@ function Confirm-VisualPoint {
   catch { throw $stale }
   if ($shot.method -notin @('printwindow','screen-region') -or ($Foreground -and $shot.method -ne 'screen-region') -or
       $shot.occludedPossible -or $shot.minimized -or $shot.windowCaptureFailed -or
-      $shot.bounds.width -ne $guard.width -or $shot.bounds.height -ne $guard.height) { throw $stale }
+      $shot.bounds.width -ne $guard.width -or $shot.bounds.height -ne $guard.height -or
+      $shot.imageScale -ne $guard.imageScale -or $guard.dx -lt 0 -or $guard.dx -ge $guard.width -or
+      $guard.dy -lt 0 -or $guard.dy -ge $guard.height) { throw $stale }
   $sha = [Security.Cryptography.SHA256]::Create()
   try { $digest = [BitConverter]::ToString($sha.ComputeHash($shot.pngBytes)).Replace('-','').ToLowerInvariant() }
   finally { $sha.Dispose() }
+  if ($digest -cne $guard.digest) {
+    $region = Get-Prop $guard 'region' $null
+    if ($null -eq $region) { throw $stale }
+    $px = [Math]::Floor($guard.dx * $region.imageWidth / $guard.width)
+    $py = [Math]::Floor($guard.dy * $region.imageHeight / $guard.height)
+    if ($px -lt $region.left -or $px -ge $region.left + $region.width -or
+        $py -lt $region.top -or $py -ge $region.top + $region.height) { throw $stale }
+    try { $localDigest = Get-VisualRegionDigest $shot.pngBytes $region }
+    catch { throw $stale }
+    if (-not $localDigest -or $localDigest -cne $region.digest) { throw $stale }
+  }
   $now = Get-ExtendedFrameBounds $target.nativeWindowHandle
-  if ($digest -cne $guard.digest -or $null -eq $now -or $now.x -ne $shot.bounds.x -or $now.y -ne $shot.bounds.y -or
+  if ($null -eq $now -or $now.x -ne $shot.bounds.x -or $now.y -ne $shot.bounds.y -or
       $now.width -ne $guard.width -or $now.height -ne $guard.height -or
       [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -gt [long]$guard.expires) { throw $stale }
   $Point.x = [int]($now.x + $guard.dx)

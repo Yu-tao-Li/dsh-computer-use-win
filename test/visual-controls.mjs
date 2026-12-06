@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, mkdir, writeFile, rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { crc32, deflateSync } from 'node:zlib';
 import {LocalVisualParser, VisualControls} from '../mcp/visual-controls.mjs';
 
 if (process.platform === 'win32') {
@@ -78,4 +79,59 @@ const bad=new VisualControls({parse:async()=>{throw Error('missing local weights
 assert.match((await bad.observe(native,target)).reason,/missing local weights/);
 const occluded=new VisualControls(parser,()=>{const shot=raw();shot.screenshot.occludedPossible=true;return shot;});
 assert.equal((await occluded.observe(native,target)).status,'unavailable');
-console.log(JSON.stringify({passed:true,screenMapping:true,mergedSources:true,staleRefusal:true,cache:true}));
+function pngChunk(type, data) {
+  const chunk = Buffer.alloc(12 + data.length);
+  chunk.writeUInt32BE(data.length);
+  chunk.write(type, 4);
+  data.copy(chunk, 8);
+  chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+  return chunk;
+}
+function renderPng(left, right, filter = 0) {
+  const width = 80, height = 60, stride = width * 4 + 1;
+  const header = Buffer.alloc(13), rows = Buffer.alloc(height * stride);
+  header.writeUInt32BE(width);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8; header[9] = 6;
+  for (let y = 0; y < height; y++) {
+    rows[y * stride] = filter;
+    let prior = [0, 0, 0, 0];
+    for (let x = 0; x < width; x++) {
+      const color = x < width / 2 ? left : right;
+      const px = [color, y, color, 255];
+      for (let c = 0; c < 4; c++) rows[y * stride + 1 + x * 4 + c] = px[c] - (filter === 1 ? prior[c] : 0);
+      prior = px;
+    }
+  }
+  return Buffer.concat([bytes.subarray(0, 8), pngChunk('IHDR', header), pngChunk('IDAT', deflateSync(rows)), pngChunk('IEND', Buffer.alloc(0))]).toString('base64');
+}
+const liveRaw = {
+  windowObservation: { hwnd: 123, processId: 45 },
+  screenshot: { method: 'printwindow', bounds: { x: 100, y: 80, width: 160, height: 120 }, imageScale: 0.5, base64: renderPng(20, 50) },
+};
+const dynamic = new VisualControls({ parse:async()=>({controls:[{ bbox:[0.72,0.25,0.98,0.65], name:'Stable button' }]}) }, () => liveRaw);
+const liveId = (await dynamic.observe({}, original, undefined, undefined, false, true)).controls[0].id;
+const initial = (await dynamic.resolve('click', { elementId: liveId })).args;
+liveRaw.screenshot.base64 = renderPng(230, 50, 1);
+const animated = (await dynamic.resolve('double_click', { elementId: liveId })).args;
+assert.notEqual(animated._visualGuard.digest, initial._visualGuard.digest);
+assert.deepEqual(animated._visualGuard.region, initial._visualGuard.region, 'Outside animation and PNG filters do not affect control pixels');
+assert.ok(animated._visualGuard.region.width < 80);
+assert.equal(animated._visualGuard.region.left + animated._visualGuard.region.width, 80, 'Outward margin is clipped to the captured window edge');
+liveRaw.screenshot.base64 = renderPng(230, 205);
+await assert.rejects(dynamic.resolve('click', { elementId: liveId }), /WCU_VISUAL_STALE/, 'Same box with altered pixels is stale');
+liveRaw.screenshot.base64 = renderPng(230, 50);
+for (const flag of ['occludedPossible', 'minimized', 'windowCaptureFailed']) {
+  liveRaw.screenshot[flag] = true;
+  await assert.rejects(dynamic.resolve('click', { elementId: liveId }), /WCU_VISUAL_STALE/);
+  delete liveRaw.screenshot[flag];
+}
+liveRaw.screenshot.imageScale = 1;
+await assert.rejects(dynamic.resolve('click', { elementId: liveId }), /WCU_VISUAL_STALE/);
+liveRaw.screenshot.imageScale = 0.5;
+liveRaw.windowObservation.processId++;
+await assert.rejects(dynamic.resolve('click', { elementId: liveId }), /WCU_VISUAL_STALE/);
+liveRaw.windowObservation.processId--;
+for (const frame of dynamic.frames.values()) frame.expires = Date.now() - 1;
+await assert.rejects(dynamic.resolve('click', { elementId: liveId }), /WCU_VISUAL_STALE/);
+console.log(JSON.stringify({passed:true,screenMapping:true,mergedSources:true,staleRefusal:true,cache:true,animatedWindow:true,controlPixelsChanged:true}));
