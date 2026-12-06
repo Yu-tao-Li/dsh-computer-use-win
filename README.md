@@ -106,7 +106,7 @@ DSH Web 和单独的 MCP 客户端会用你电脑上的 Node.js 运行插件，�
 
 DSH 操作电脑时，这一轮最下面有一张任务清单：DeepSeek 先列出这一轮的几个主要任务，完成的打勾，进行中的转圈，下面一行小字写着正在做的操作。这一轮结束后清单消失；每一步的记录和截图收在这一轮的汇总行里，点开就能看到。
 
-![真实搜索演示：DSH对话中带鼠标图标的输入、按键、结果检查记录，以及查看步骤和截图入口](assets/desktop-search-steps-hd.png)
+![真实截图：DSH 正在用记事本完成任务，对话最下面的任务清单里，第一项已完成打勾，第二项“输入三行内容”在转圈，下面一行小字写着正在按 ctrl+a，后两项还没开始](assets/desktop-task-list.png)
 
 #### 2.3 思考与操作浮窗
 
@@ -515,7 +515,7 @@ Web tasks go to Browser Use by default. DSH works in a browser window of its own
 
 While DSH works, the bottom of the turn shows a task list: DeepSeek first lists the turn's main tasks; done ones get a check, the running one a turning ring with a small line under it naming the current action. The list goes away when the turn ends; each step and its screenshots are in the turn's summary row, which you can open.
 
-![Real search demonstration: mouse-icon conversation rows for text input, key presses and result checks, with a steps and screenshots entry](assets/desktop-search-steps-hd.png)
+![Real screenshot: DSH doing a Notepad task, with the task list at the bottom of the chat: the first task checked, the second, “输入三行内容” (type three lines), spinning with “按下 ctrl+a” (press ctrl+a) under it, and two tasks not started](assets/desktop-task-list.png)
 
 #### 2.3 Reasoning and progress overlay
 
