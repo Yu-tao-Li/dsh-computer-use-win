@@ -224,7 +224,7 @@ Change these in **Settings → Computer Use**. As on DSH's own settings pages, a
 | Pointer indicator | Toggle the DSH pointer and click ripples. Low disruption leaves the Windows pointer theme alone. Foreground can use DSH’s pointer during the turn and restores your theme afterwards |
 | Visible in remote sessions and recordings | On by default, so UU Remote, screen sharing and recordings can show the indicators and the reasoning and progress overlay too, including the model's reasoning and replies. It keeps up when you change monitors, layout or scaling |
 | Reasoning and progress overlay | On by default. The lock (Lock overlay; clicks pass through) is on by default, and resting the pointer on the overlay's padlock unlocks it for moving and resizing; clicking × on the overlay closes only the current preview or turn window without disabling the feature. More options holds the overlay content (Source or AI summary), the opacity, the corner it sits in and the lock shortcut. Adjust overlay shows a 60-second preview in which you drag it to the place and size you want |
-| Stop shortcut | Esc always works. Click Add a stop key and press the key you want (such as F8 or Ctrl + Alt + K) to add it; Remove deletes that extra key and keeps Esc only |
+| Stop shortcut | Esc always works. Click Add key and press the key you want (such as F8 or Ctrl + Alt + K) to add it; Remove deletes that extra key and keeps Esc only |
 | Preview | Click Preview at the top right of Takeover cues and stopping to see the current cues on your screen. Each setting's details sit behind an ⓘ icon; hover over it or click it to read them |
 
 #### 5.2 Press Esc to stop at any time
@@ -630,7 +630,7 @@ agent 每一步都按“观察 → 定位 → 执行 → 确认”来做，开�
 | 鼠标提示 | 单独开关 DSH 光标和点击波纹。少打扰方式保留你的 Windows 鼠标样式。前台方式可在操作期间使用 DSH 光标，结束后恢复 |
 | 远程与录屏可见 | 默认打开，让 UU 远程、屏幕共享和录屏也能看到提示和思考与操作浮窗，包括浮窗里模型的思考和回复。换显示器、调整布局或缩放后会自动跟上 |
 | 思考与操作浮窗 | 默认打开。“锁定浮窗并穿透鼠标”默认打开，这时把光标停在浮窗右上角的锁上，就能临时解锁去拖动和缩放；点浮窗右上角 × 仅关闭当前预览或本轮窗口，不会关掉设置开关。更多选项里可以选浮窗内容（原文，即直接显示 DSH 的输出；或者 AI 总结），调不透明度、放在哪个角和锁定快捷键。“调整浮窗”会显示 60 秒的预览，直接拖动来定位置和大小 |
-| 停止快捷键 | Esc 始终有效。点“再加一个停止键”，按下想用的键（比如 F8 或 Ctrl + Alt + K）就加上了；“去掉”会删掉这个额外的键，只留 Esc |
+| 停止快捷键 | Esc 始终有效。点“添加按键”，按下想用的键（比如 F8 或 Ctrl + Alt + K）就加上了；“去掉”会删掉这个额外的键，只留 Esc |
 | 预览 | 点“接管提示与停止”右上角的“预览”，在屏幕上试看当前的接管提示。每项的说明收在 ⓘ 图标里，鼠标停上去或点一下就能看到 |
 
 #### 5.2 随时按 Esc 停止
