@@ -13,8 +13,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { TakeoverControl, STOPPED, IN_WSL, linuxPath, windowsEnv, windowsScript, DEFAULT_POWERSHELL, WORK_DIR } from './takeover.mjs';
 import { backgroundDesktopArgs, backgroundRequestFile, startBackgroundDesktop } from './background-desktop.mjs';
 import { TOOL_NAMES,LITE_TOOL_NAMES,normalizeEnabledTools,buildServerInstructions } from './settings.mjs';
-import { BrowserLane, isGeckoExecutable } from './browser.mjs';
-import { LocalVisualParser, VisualControls } from './visual-controls.mjs';
+import { isGeckoExecutable } from './browser-detection.mjs';
 import { DESKTOP_ONLY_TOOLS,pruneToolSchemaForComponents,isBrowserCall,isQuietCall,isToolAvailableForComponents,NEW_TAB,USER_CONNECT,LIBRARY_TARGET,ELEMENT_ID,BACKGROUND_FIRST,INTERRUPTIBLE_ACTIONS,INPUT_ACTIONS,toolAnnotations } from './catalog.mjs';
 import { assertOperation, collectApprovalRequirements, consumeGrant } from './policy.mjs';
 import { budgetOcr, budgetTree, bytesOf, observationFileResult, spill, summarizeTree, TreeDeltas } from './observation-budget.mjs';
@@ -44,12 +43,16 @@ const startupSettings = (() => { try { return JSON.parse(process.env.WCU_SETTING
 const learningMode = learning.learningMode(process.env.WCU_LEARNING_MODE || startupSettings.learningMode);
 const automaticVision = startupSettings.visualControlsEnabled === true;
 const offlineVision = startupSettings.visualControlsEnabled === undefined && process.env.WCU_VISION_MODELS && process.env.WCU_VISION_PYTHON;
-const visualParser = automaticVision || offlineVision ? new LocalVisualParser(startupSettings.visualPython || process.env.WCU_VISION_PYTHON) : null;
+const visualEnabled = Boolean(automaticVision || offlineVision);
 const visualPoint = Symbol('verified visual control');
-const visualControls = visualParser && new VisualControls(visualParser,
-  (target,request) => runBackend('screenshot',{...target,scope:'active_window',activate:false,maxWidth:1280,_visualWindowOnly:true},15000,request),
-  {localPath: p => IN_WSL ? linuxPath(p) : p,
-   readOcr: (target,request) => runBackend('ocr',{...target,scope:'active_window',resolveControl:false,maxWidth:1280,_visualWindowOnly:true},20000,request)});
+let visualParser, visualControlsLoading;
+const loadVisualControls = () => visualControlsLoading ??= import('./visual-controls.mjs').then(({ LocalVisualParser, VisualControls }) => {
+  visualParser = new LocalVisualParser(startupSettings.visualPython || process.env.WCU_VISION_PYTHON);
+  return new VisualControls(visualParser,
+    (target,request) => runBackend('screenshot',{...target,scope:'active_window',activate:false,maxWidth:1280,_visualWindowOnly:true},15000,request),
+    {localPath: p => IN_WSL ? linuxPath(p) : p,
+     readOcr: (target,request) => runBackend('ocr',{...target,scope:'active_window',resolveControl:false,maxWidth:1280,_visualWindowOnly:true},20000,request)});
+});
 const parseEnvFlag = (raw, fallback) => {
   if (raw === undefined) return fallback;
   const normalized = String(raw).trim().toLowerCase();
@@ -693,7 +696,7 @@ function scopeToolDefinitionFor(tool, { computerUseEnabled: cu = computerUseEnab
 function scopeToolDefinition(tool) {
   return scopeToolDefinitionFor(tool, { computerUseEnabled, browserEnabled });
 }
-if (visualControls && computerUseEnabled) {
+if (visualEnabled && computerUseEnabled) {
   for (const tool of tools.filter(t=>['snapshot','accessibility_tree','find'].includes(t.name.slice('windows_computer_use_'.length)))) {
     tool.inputSchema.properties.visualRegion={type:'array',minItems:4,maxItems:4,items:{type:'number',minimum:0,maximum:1},
       description:'Inspect this part of the window with the local vision model: [left,top,right,bottom] fractions (0–1).'};
@@ -977,6 +980,8 @@ let backendNextId = 0;
 const backendWaiters = new Map(); // id -> {resolve, reject, timer, proc}
 const pendingToolCalls = new Map(); // MCP request id -> {proc}
 const retiringBackends = new WeakSet();
+const testBackendIdle = process.env.NODE_ENV === 'test' ? Number(process.env.WCU_TEST_BACKEND_IDLE_MS) : 0;
+const backendIdleMs = Number.isFinite(testBackendIdle) && testBackendIdle > 0 ? testBackendIdle : 600_000;
 const interruptibleActions = INTERRUPTIBLE_ACTIONS;
 // Actions that may send real input (the backend's input-lease list in
 // windows-uia.ps1), plus any call with activate. A backend that dies during
@@ -1021,13 +1026,23 @@ const browserEnv = {
   } : process.env),
   ...(browserEnabled ? {} : { WCU_BROWSER_LANE: 'off' }),
 };
-const browserLane = catalogOnly ? null : new BrowserLane({ env: browserEnv });
+let browserLane, browserLaneLoading;
 // A tab DSH works in keeps its badge until the host ends the operation series.
 const userStopped = () => takeover.paused && takeover.pauseMessage === STOPPED;
-if (browserLane) browserLane.seriesActive = () => takeover.seriesHeld && !userStopped();
-// Cancel on the browser's debugging bar, or Stop in the extension's popup,
-// stops this turn like the stop key; the next user turn resumes.
-if (browserLane) browserLane.onUserStop = () => takeover.fail(new Error(STOPPED));
+function loadBrowserLane() {
+  return browserLaneLoading ??= import('./browser.mjs').then(({ BrowserLane }) => {
+    browserLane = new BrowserLane({ env: browserEnv });
+    browserLane.seriesActive = () => takeover.seriesHeld && !userStopped();
+    // The native debugging bar and the extension popup stop only this turn.
+    browserLane.onUserStop = () => takeover.fail(new Error(STOPPED));
+    return browserLane;
+  });
+}
+// The native host can connect before any tool is called. Other browser modes
+// need no browser runtime until a request asks about or operates a browser.
+if (!catalogOnly && browserEnv.WCU_BROWSER_EXTENSION_PIPE && browserEnv.WCU_BROWSER_LANE !== 'off') {
+  void loadBrowserLane().catch(error => process.stderr.write('Browser extension listener unavailable: ' + error.message + '\n'));
+}
 
 // Browser-lane calls work inside the page in the background; the user keeps
 // the pointer, the keyboard and the foreground. They take a quiet lease: it
@@ -1043,7 +1058,7 @@ async function runBrowser(action, args, request) {
   takeoverSetup = prepared.catch(() => {});
   try {
     await prepared;
-    const result = await browserLane.run(action, args, request);
+    const result = await (await loadBrowserLane()).run(action, args, request);
     if (['tree','snapshot','find'].includes(action) && result.meta && result.meta.ok !== false) await attachExperience(result.meta, () => siteOf(result.meta), request);
     const boundary = `wcu_untrusted_${randomBytes(16).toString('hex')}`;
     const sanitizeBoundary = value => String(value ?? '').replaceAll(boundary, '[redacted-boundary]');
@@ -1069,11 +1084,18 @@ async function runBrowser(action, args, request) {
 }
 
 function dispatchNextBackend(proc) {
+  clearTimeout(proc.wcuIdleTimer);
   if (retiringBackends.has(proc)||!proc.wcuReady) return;
   const pending = [...backendWaiters.entries()].filter(([, w]) => w.proc === proc);
   if (pending.some(([, w]) => w.sent)) return;
   const entry = pending[0];
-  if (!entry) return;
+  if (!entry) {
+    // The MCP connection stays available. Only the now-idle desktop worker
+    // is reclaimed; the next call starts another one on the same desktop.
+    proc.wcuIdleTimer = setTimeout(() => killBackend(undefined, proc), backendIdleMs);
+    proc.wcuIdleTimer.unref?.();
+    return;
+  }
   const [id, w] = entry;
   w.sent = true;
   // Queue time is not execution time. An unsent request must never kill
@@ -1205,6 +1227,7 @@ function spawnBackend(desk = 'current', desktopName) {
     proc.wcuDeathHandled = true;
     const interrupted = !proc.wcuKilled && backendHadInput(proc);
     clearTimeout(proc.wcuReadyTimer);
+    clearTimeout(proc.wcuIdleTimer);
     if (backends[desk] === proc) backends[desk] = null;
     if (interrupted) requestReleaseSweep(proc);
     if (err) {
@@ -1243,6 +1266,7 @@ function killBackend(error = new Error("Backend process stopped"), proc = backen
   if (proc) {
     proc.wcuKilled = true;
     clearTimeout(proc.wcuReadyTimer);
+    clearTimeout(proc.wcuIdleTimer);
     if (backends[proc.wcuDesk] === proc) backends[proc.wcuDesk] = null;
     failBackendWaiters(error, proc);
     // The hidden desktop's backend is the worker's child: end it by its own id.
@@ -1665,8 +1689,8 @@ async function callTool(name, args, request) {
   validateActionArguments(actionName, args);
   if (browser) return runBrowser(actionName === "accessibility_tree" ? "tree" : actionName, args, request);
   if (typeof args.elementId === 'string' && args.elementId.startsWith('visual-')) {
-    if (!visualControls) throw new Error('WCU_VISUAL_STALE: local visual controls are disabled.');
-    const visual = await visualControls.resolve(actionName,args,request);
+    if (!visualEnabled) throw new Error('WCU_VISUAL_STALE: local visual controls are disabled.');
+    const visual = await (await loadVisualControls()).resolve(actionName,args,request);
     if (actionName === 'element_info') return {content:[{type:'text',text:safeJson({ok:true,element:visual.control})}]};
     args = {...visual.args,[visualPoint]:true};
   }
@@ -1683,7 +1707,7 @@ async function callTool(name, args, request) {
       result.computerUseEnabled = callComputerUse;
       result.browserEnabled = callBrowser;
       result.workMode = callComputerUse ? workMode() : 'disabled';
-      result.browserLane = callBrowser ? await browserLane.health() : { enabled: false, agent: { state: 'disabled' } };
+      result.browserLane = callBrowser ? await (await loadBrowserLane()).health() : { enabled: false, agent: { state: 'disabled' } };
       if (adapterNotices) result.adapterNotices = adapterNotices;
       return { content: [{ type: "text", text: safeJson(result) }] };
     }
@@ -1705,7 +1729,7 @@ async function callTool(name, args, request) {
         } catch (error) { result.hiddenDesktopError = error.message; }
       }
       if (callBrowser) {
-        try { await browserLane.annotateWindows(result); } catch (error) { result.browserLane = { error: error.message }; }
+        try { await (await loadBrowserLane()).annotateWindows(result); } catch (error) { result.browserLane = { error: error.message }; }
       } else {
         result.browserLane = { enabled: false, agent: { state: 'disabled' } };
       }
@@ -1785,11 +1809,11 @@ async function observeBackend(action, args, request) {
     // Never replay a timed-out input action. Only capture a fresh native image;
     // retain explicit failure so callers cannot mistake it for a successful tree.
     result = { ok: false, action, source: "uia", truncated: true, truncationReason: "backendTimeout", warning: error.message };
-    if (action !== "snapshot" || args.includeScreenshot || visualControls) {
+    if (action !== "snapshot" || args.includeScreenshot || visualEnabled) {
       try {
-        const shot = await runBackend("screenshot", { ...args, activate: false, _visualWindowOnly:!!(args.vision || !args.includeScreenshot && visualControls) }, 15000, request);
+        const shot = await runBackend("screenshot", { ...args, activate: false, _visualWindowOnly:!!(args.vision || !args.includeScreenshot && visualEnabled) }, 15000, request);
         if (action !== "snapshot" || args.includeScreenshot) result.screenshot = shot.screenshot;
-        if (visualControls) result.windowObservation = shot.windowObservation;
+        if (visualEnabled) result.windowObservation = shot.windowObservation;
       } catch (captureError) { result.captureError = captureError.message; }
     }
     return result;
@@ -1883,9 +1907,9 @@ async function observationText(action, args, request) {
   const window = result.windowObservation;
   if (args.vision && (!window?.hwnd || result.targetResponsive===false)) result.vision={status:'unavailable',reason:'The target window is unavailable or unresponsive.'};
   const missing = action === 'find' ? !result.results?.length : (result.nodeCount ?? 0) <= 20 || result.truncated;
-  if (visualControls && args.vision!==false && window?.hwnd && args.scope !== 'desktop' && result.targetResponsive !== false &&
+  if (visualEnabled && args.vision!==false && window?.hwnd && args.scope !== 'desktop' && result.targetResponsive !== false &&
       !request?.cancelled && !args.controlType && (args.vision || automaticVision && missing || args.visualRegion && action !== 'find')) {
-    result.vision = await visualControls.observe(result,{nativeWindowHandle:Number(window.hwnd),processId:Number(window.processId)},request,args.visualRegion,action!=='find' || args.ocrFallback!==false,args.vision===true);
+    result.vision = await (await loadVisualControls()).observe(result,{nativeWindowHandle:Number(window.hwnd),processId:Number(window.processId)},request,args.visualRegion,action!=='find' || args.ocrFallback!==false,args.vision===true);
     if (result.vision.status === 'ready') {
       if (action === 'find') {
         const query=String(args.query).toLowerCase();
@@ -2007,7 +2031,7 @@ function recordCall(name, args, result, error) {
 // window or tab the note is about; nothing is clicked or typed.
 async function appForTarget(target, request) {
   if (target.browserTab) {
-    const app = learning.appForUrl((await browserLane.batchState(target, request)).url);
+    const app = learning.appForUrl((await (await loadBrowserLane()).batchState(target, request)).url);
     if (app) tabSites.set(target.browserTab, app);
     return app;
   }
@@ -2103,7 +2127,7 @@ async function runBatch(args, request) {
   const targetDesk = target.browserTab ? 'current' : await deskFor('batch', target);
   batchOwner = request; request.batchSuppressObservation = true;
   const state = async () => {
-    if (target.browserTab) return browserLane.batchState(target, request);
+    if (target.browserTab) return (await loadBrowserLane()).batchState(target, request);
     // Shown windows only, as before minimized windows were listed: a minimized
     // twin must not make the target ambiguous or count as a new window.
     const listed = await runBackendOn(targetDesk, 'list_windows', { maxWindows: 200, includeMinimized: false }, 10000, request);
@@ -2453,7 +2477,7 @@ function installShutdown() {
   process.once('SIGINT', () => { void shutdown(130); });
   process.once('SIGTERM', () => { void shutdown(143); });
   process.on('exit', () => {
-    killBackends(); void ownedHiddenDesktop?.dispose(); browserLane.close(); takeover.child?.kill();
+    killBackends(); void ownedHiddenDesktop?.dispose(); browserLane?.close(); takeover.child?.kill();
     for (const file of [inputRecoveryFile, inputRecoveryFile + '.tmp']) { try { unlinkSync(file); } catch {} }
   });
 }
@@ -2473,7 +2497,7 @@ function shutdown(code) {
       killBackends();
       visualParser?.close();
       void ownedHiddenDesktop?.dispose();
-      await Promise.allSettled([takeover.close(), browserLane.shutdown()]);
+      await Promise.allSettled([takeover.close(), browserLaneLoading?.then(lane => lane.shutdown())]);
       process.exit(code);
     });
   }

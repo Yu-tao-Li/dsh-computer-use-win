@@ -13,6 +13,7 @@
     "mcp/browser-bidi-dom.mjs",
     "mcp/browser-bidi.mjs",
     "mcp/browser-check.mjs",
+    "mcp/browser-detection.mjs",
     "mcp/browser-extension.mjs",
     "mcp/browser-extension-install.mjs",
     "mcp/browser-frames.mjs",

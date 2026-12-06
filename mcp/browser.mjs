@@ -3,6 +3,8 @@ export {isBrowserElementId,isBrowserCall,isQuietCall,BACKGROUND_FIRST} from './c
 import '../extension/page-operations.js';
 import {BrowserFrames,sameFrameNode} from './browser-frames.mjs';
 import {BrowserPipe} from './browser-pipe.mjs';
+import {isGeckoExecutable} from './browser-detection.mjs';
+export {isGeckoExecutable} from './browser-detection.mjs';
 import {profileLock} from './browser-profile-lock.mjs';
 import {pluginDataRoot} from './data-paths.mjs';
 import { assertBrowserUrl, assertUpload, canonicalizeBrowserUrl, canonicalFileUrl, isBlockedRuntimeRequestUrl, browserChildEnv as browserEnv } from './policy.mjs';
@@ -784,20 +786,6 @@ const DIALOG_NOTE = 'A JavaScript dialog opened; keypress Enter accepts it, Esca
 // The scroll offset of the nearest scrollable box around a node.
 const SCROLL_POSITION = globalThis.dshPageOperations.SCROLL_POSITION;
 
-// Whether a program is a Firefox-family one: its application.ini carries the
-// Firefox App.ID. Read without loading the optional Gecko module.
-export function isGeckoExecutable(executable) {
-  if (!executable) return false;
-  for (const relative of ['application.ini', 'browser/application.ini']) {
-    try {
-      const ini = readFileSync(path.join(path.dirname(executable), relative), 'utf8');
-      const app = /(?:^|\r?\n)\[App\]\s*\r?\n([\s\S]*?)(?=\r?\n\[|$)/i.exec(ini)?.[1] ?? '';
-      if (/^ID=\{ec8030f7-c20a-464f-9b0e-13a3a9e97384\}\s*$/mi.test(app)) return true;
-    } catch { }
-  }
-  return false;
-}
-
 export class BrowserLane {
   constructor({ env = process.env } = {}) {
     this.frames=new BrowserFrames(this);
@@ -821,7 +809,6 @@ export class BrowserLane {
     // Whether the host still holds the operation series (the turn); the server
     // sets this, and a tab keeps its working badge while it is true.
     this.seriesActive = () => false;
-    this.idleTimer = setInterval(() => this.closeIdleAgent(), 60000); this.idleTimer.unref?.();
     // Browsers the DSH browser extension connects through its native host.
     this.extensionConnections = 0;
     if (env.WCU_BROWSER_EXTENSION_PIPE && !this.disabled) this.extensionReady = this.serveExtension();
@@ -1267,6 +1254,10 @@ export class BrowserLane {
   // A headless browser drops downloads. The agent's go to one folder of their
   // own, outside the browser profile, and each action reports them.
   async prepareAgent(browser) {
+    this.idleTimer ??= setInterval(() => {
+      void this.closeIdleAgent().catch(error => process.stderr.write('Browser idle cleanup failed: ' + error.message + '\n'));
+    }, 60000);
+    this.idleTimer.unref?.();
     browser.downloadDir = this.env.WCU_BROWSER_DOWNLOADS || path.join(pluginDataRoot(this.env), 'downloads');
     try { await browser.cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', ...(browser.contextId ? { browserContextId: browser.contextId } : {}), downloadPath: browser.downloadDir, eventsEnabled: true }); } catch { }
     return browser;
