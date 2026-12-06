@@ -441,12 +441,14 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("document.querySelector('[data-wincu-browser-fallback]').open"),false,'Opening the store failing does not switch the user to the local path');
   assert.equal(await evaluate("document.querySelector('[data-wincu-extension-local] ol').offsetParent"),null,'Local instructions are hidden until explicitly chosen');
   await evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.copiedText=text}}});void 0");
+  assert.ok(await evaluate("(prompt=>!!prompt&&(prompt.compareDocumentPosition(document.querySelector('[data-wincu-extension-steps]'))&4)!==0)(document.querySelector('[data-wincu-extension-online-prompt]'))"),'Store DSH prompt appears ahead of manual store steps');
   await evaluate("document.querySelector('[data-wincu-extension-online-prompt] summary').click()");
   const onlinePrompt=await evaluate("document.querySelector('[data-wincu-ask-dsh=extension-store] code').textContent");
   assert.ok(onlinePrompt.includes('Chrome')&&onlinePrompt.includes('chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp')&&onlinePrompt.includes(zh.extensionAllowOtherStores)&&onlinePrompt.includes('允许操作此标签页')&&!onlinePrompt.includes(folder));
   await evaluate("document.querySelector('[data-wincu-ask-dsh=extension-store] button').click()");
   assert.equal(await evaluate('window.copiedText'),onlinePrompt,'The store button copies the store prompt');
   await evaluate("document.querySelector('[data-wincu-browser-fallback] > summary').click()");
+  assert.ok(await evaluate("(ask=>!!ask&&(ask.compareDocumentPosition(document.querySelector('[data-wincu-extension-local] ol'))&4)!==0)(document.querySelector('[data-wincu-extension-local] [data-wincu-ask-dsh=extension-local]'))"),'Local DSH prompt appears ahead of manual local steps');
   const localPrompt=await evaluate("document.querySelector('[data-wincu-ask-dsh=extension-local] code').textContent");
   assert.ok(localPrompt.includes('edge://extensions')&&localPrompt.includes(folder)&&localPrompt.includes('加载解压缩的扩展')&&localPrompt.includes('允许操作此标签页')&&!localPrompt.includes('chromewebstore.google.com'));
   await evaluate("document.querySelector('[data-wincu-ask-dsh=extension-local] button').click()");

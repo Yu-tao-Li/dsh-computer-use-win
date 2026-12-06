@@ -324,6 +324,7 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-browser-fallback:not([open])>:not(summary),
       [data-wincu-settings] [data-wincu-signin-notice]:not([open])>:not(summary),
       [data-wincu-settings] [data-wincu-extension-guide] details:not([open])>:not(summary){display:none}
+      [data-wincu-settings] [data-wincu-extension-online-prompt]:not([open]){margin-bottom:6px}
       [data-wincu-settings] .wcu-guide-head{display:flex;align-items:center;gap:8px;margin:0 0 6px}
       [data-wincu-settings] .wcu-guide-head>strong{flex:1;margin:0}
       [data-wincu-settings] .wcu-guide-head>.wcu-segment label{padding:2px 10px;font-size:12px}
@@ -1812,15 +1813,14 @@ window.__ModuleLoader__.load({
                   ids.length>1&&h('div',{className:'wcu-segment',role:'radiogroup','aria-label':t('browserApp')},...ids.map(value=>h('label',{key:value},
                     h('input',{type:'radio',name:idPrefix+'-extension-browser',value,checked:id===value,onChange:()=>setGuideBrowser(value)}),extensionName(value)))),
                   h('button',{type:'button',className:'wcu-fold','data-wincu-extension-fold':true,onClick:()=>{setExtensionGuide(false);setBrowserFallback(false);}},t('compactNote'))),
-                // The steps, what happens next, then the optional helpers
-                // together at the end: DSH's sentence, the store address and
-                // the local copy.
-                steps&&h('ol',{'data-wincu-extension-steps':true},...steps),
-                h('p',{role:'status','data-wincu-extension-waiting':true},t('extensionWaiting')),
-                h('p',{className:'wcu-hint'},t('extensionRisk2')),
+                // Keep DSH's sentence ahead of the manual steps, matching the
+                // VM and vision guides; the store address stays at the end.
                 store&&h('details',{key:id+':prompt',className:'wcu-detail','data-wincu-extension-online-prompt':true},
                   h('summary',{'data-wincu-collapse':t('compactNote')},t('extensionOnlinePrompt')),
                   h(AskDsh,{t,kind:'extension-store',showTitle:false,prompt:fill(t('askDshExtensionStore'),values)})),
+                steps&&h('ol',{'data-wincu-extension-steps':true},...steps),
+                h('p',{role:'status','data-wincu-extension-waiting':true},t('extensionWaiting')),
+                h('p',{className:'wcu-hint'},t('extensionRisk2')),
                 store&&h('details',{key:id+':address:'+(storeError===id),open:storeError===id||undefined,className:'wcu-detail','data-wincu-store-address':true},h('summary',{'data-wincu-collapse':t('compactNote')},t('extensionStoreAddress')),h('a',{href:store,target:'_blank',rel:'noopener noreferrer','data-wincu-extension-store-link':true},t(chromeLike||otherStore?'extensionChromeStore':'extensionEdgeStore')),address(store)));
             })(),
             h('details',{className:'wcu-detail wcu-browser-fallback','data-wincu-browser-fallback':true,open:browserFallback,
@@ -1843,12 +1843,12 @@ window.__ModuleLoader__.load({
                     devmode:t(edge?'extDevModeEdge':'extDevModeChrome'),load:t(edge?'extLoadEdge':'extLoadChrome'),folder:extension.folder};
                   const address=text=>h('span',{className:'wcu-address'},h('code',null,text),h(CopyButton,{text,t}));
                   return h('div',{'data-wincu-extension-local':true},h('strong',null,t('extensionLocalTitle')),
+                    h(AskDsh,{t,kind:'extension-local',showTitle:false,prompt:fill(t('askDshExtensionLocal'),values)}),
                     h('ol',null,
                       h('li',null,fill(t('extensionStep1'),values),address(values.page)),
                       h('li',null,fill(t('extensionStep2'),values)),
                       h('li',null,t('extensionStep3'),address(values.folder)),
                       h('li',null,t('extensionCheckPopup')),h('li',null,t('extensionRisk1'))),
-                    h(AskDsh,{t,kind:'extension-local',showTitle:false,prompt:fill(t('askDshExtensionLocal'),values)}),
                     edge&&h('p',{className:'wcu-hint'},t('extensionRisk3')));
                 })()),
               supportsSetting('browserAttachUser')&&h('div',{className:'wcu-notice','data-wincu-attach-notice':true},
