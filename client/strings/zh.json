@@ -377,6 +377,7 @@
   "modeFast": "前台操作",
   "modeFastHint": "适合你不用电脑时：DSH 直接用鼠标键盘，最快；按 Esc 停止。",
   "modeVm": "虚拟机",
+  "modeVmChoice": "虚拟机",
   "modeVmHint": "在 Hyper-V、Windows 沙盒或远程 Windows 里操作，不碰你的电脑。",
   "vmBackend": "连接方式",
   "vmBackendHyperv": "Hyper-V",

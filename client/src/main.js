@@ -201,6 +201,7 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-grid>.wcu-item:has(>.wcu-item-main>:nth-child(2)),[data-wincu-settings] .wcu-grid>.wcu-item:nth-child(odd):has(+.wcu-item>.wcu-item-main>:nth-child(2)),[data-wincu-settings] .wcu-grid>.wcu-item:nth-child(odd):has(>.wcu-item-main>:nth-child(2))+.wcu-item{align-items:flex-start}
       [data-wincu-settings] .wcu-item-head:has(>select){align-items:center;flex-wrap:wrap;row-gap:4px}
       [data-wincu-settings] .wcu-item-head>select.wcu-control{flex:none;min-width:76px;min-height:26px;height:26px;padding:0 6px;font-size:12px}
+      [data-wincu-settings] .wcu-item-head>select.wcu-control[id$="-desktopTarget"]{field-sizing:content}
       [data-wincu-settings] .wcu-item-main>.wcu-segment+.wcu-hint{margin-top:4px}
       [data-wincu-settings] .wcu-item-main>details{align-self:stretch}
       [data-wincu-settings] .wcu-tag{display:inline-block;margin-right:6px;padding:0 5px;border:.5px solid var(--wcu-line-strong);border-radius:4px;font-size:11px;line-height:16px;color:var(--wcu-muted);vertical-align:1px}
@@ -286,9 +287,11 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-tool-detail{margin:12px 0 0;border:.5px solid var(--wcu-line-strong);border-radius:var(--dsw-radius-md,12px);padding:0 14px}
       [data-wincu-settings] .wcu-shortcut-value{flex-wrap:wrap;align-content:center;gap:2px;padding:4px;font-size:12px;line-height:1.4;color:var(--wcu-muted);text-align:center}
       [data-wincu-settings] .wcu-shortcut-value .wcu-key{min-width:22px;height:20px;padding:0 5px;font-size:10.5px}
-      [data-wincu-settings] .wcu-shortcut-value small{font-size:11px;color:var(--wcu-subtle)}
-      [data-wincu-settings] .wcu-plus{font-size:9px;color:var(--wcu-subtle)}
-      [data-wincu-settings] .wcu-shortcut-value:is([data-keys='3'],[data-keys='4']) .wcu-key{min-width:18px;padding:0 3px;font-size:9.5px}
+      [data-wincu-settings] .wcu-shortcut-value[data-keys='1']:not([data-recording=true]){flex-direction:column;flex-wrap:nowrap;gap:0;padding:2px}
+      [data-wincu-settings] .wcu-shortcut-value small{font-size:11px;line-height:14px;white-space:nowrap;color:var(--wcu-subtle)}
+      [data-wincu-settings] .wcu-shortcut-value:not([data-keys='1']):not([data-recording=true]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(0,1fr);align-content:normal;padding:2px}
+      [data-wincu-settings] .wcu-shortcut-value:not([data-keys='1']):not([data-recording=true]) .wcu-key{height:auto;min-width:0;min-height:0;max-width:100%;padding:0 1px;font-size:9px;line-height:10px;white-space:nowrap}
+      [data-wincu-settings] .wcu-shortcut-value .wcu-plus{display:none}
       [data-wincu-settings] select.wcu-control{width:auto;min-width:132px;min-height:30px;padding:4px 8px;cursor:pointer}
       [data-wincu-settings] .wcu-notice{margin:12px 0 2px;padding:10px 14px 4px;border-radius:var(--dsw-radius-md,12px);background:var(--wcu-sunken);border:.5px solid var(--wcu-line);font-size:12.5px;line-height:1.6;color:var(--wcu-muted)}
       [data-wincu-settings] .wcu-notice strong{display:block;margin:0 0 2px;font-size:13px;font-weight:600;color:var(--wcu-fg)}
@@ -299,6 +302,7 @@ window.__ModuleLoader__.load({
       [data-wincu-settings][data-wide]{max-width:960px}
       [data-wincu-settings][data-narrow] .wcu-item{gap:8px}
       [data-wincu-settings][data-narrow] .wcu-art{width:46px;height:32px}
+      [data-wincu-settings][data-narrow] .wcu-shortcut-value{width:64px;height:40px}
       [data-wincu-settings][data-narrow] .wcu-vision-tools{margin-inline-start:54px}
       [data-wincu-settings] [data-wincu-takeover] input[id$="-text"]{width:min(225px,100%)}
       [data-wincu-settings] .wcu-lane+.wcu-lane{margin-top:10px}
@@ -1566,7 +1570,7 @@ window.__ModuleLoader__.load({
       const select=(key,options,props={})=>h('select',{className:'wcu-control',id:idPrefix+'-'+key,value:view[key],disabled,onChange:e=>commit({[key]:e.target.value}),...props},...options.map(([value,label])=>h('option',{key:value,value},t(label))));
       const allowedTools=(['full','lazy'].includes(view.toolPreset)?allToolNames:activeTools).filter(toolAvailable);
       const desktopChoice=DESKTOP_OPTIONS.find(([value])=>value===view.desktopTarget)??DESKTOP_OPTIONS[0];
-      const keycap=(key,label)=>h('kbd',{className:'wcu-key',key},label);
+      const keycap=(key,label)=>h('kbd',{className:'wcu-key',key,title:label},label.replace(/^Page(Up|Down)$/,'Pg$1').replace(/^Backspace$/,'Bksp').replace(/^Delete$/,'Del').replace(/^Insert$/,'Ins'));
       const shortcutKeys=recording?[h('span',{key:'listen'},t('listening'))]
         :view.stopShortcut?view.stopShortcut.split('+').flatMap((key,i)=>i?[h('span',{className:'wcu-plus',key:'+'+i},' + '),keycap(i,key)]:[keycap(i,key)])
         :[keycap('esc','Esc'),h('small',{key:'default'},t('noShortcut').slice(3))];
@@ -1671,7 +1675,7 @@ window.__ModuleLoader__.load({
             item(h('label',{className:'wcu-art',htmlFor:idPrefix+'-desktopTarget','aria-hidden':true},arts.desktop(view.desktopTarget,view.vmBackend)),
               h('div',{className:'wcu-item-head'},title(t('workModeDesktop'),infoText('desktopTarget',t(desktopChoice[2])),{htmlFor:idPrefix+'-desktopTarget'}),
                 h('select',{className:'wcu-control',id:idPrefix+'-desktopTarget',value:desktopChoice[0],disabled:desktopDisabled,onChange:e=>changeWork({desktopTarget:e.target.value})},
-                  ...DESKTOP_OPTIONS.map(([value,label])=>h('option',{key:value,value},t(label)))))),
+                  ...DESKTOP_OPTIONS.map(([value,label])=>h('option',{key:value,value},t(value==='hyperv'?'modeVmChoice':label)))))),
             item(h('label',{className:'wcu-art',htmlFor:idPrefix+'-toolPreset','aria-hidden':true},arts.tools(new Set(activeTools),new Set(allowedTools))),
               h('div',{className:'wcu-item-head'},title(t('toolsTitle'),infoText('toolPreset',fill(t('toolsInfoCurrent'),{info:t('toolsInfo'),preset:t(view.toolPreset),summary:fill(t(view.toolPreset+'Summary'),{count:view.toolPreset==='full'?allToolNames.length:activeTools.length})})),{htmlFor:idPrefix+'-toolPreset'}),
                 h('select',{className:'wcu-control',id:idPrefix+'-toolPreset',value:view.toolPreset,disabled,onChange:e=>commit({toolPreset:e.target.value})},

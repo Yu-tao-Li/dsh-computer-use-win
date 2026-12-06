@@ -2,14 +2,14 @@
 
 ## 0.6.8 (unreleased)
 
-- 「网页与浏览器」将推荐的「本地浏览器」放在前面。连上后默认用本地浏览器开新标签；没连上时用 DSH 专用浏览器，之前连过扩展时会提示本次用了独立配置。需要专用浏览器时可明确指定。
+- 「网页与浏览器」将推荐的「本地浏览器」放在前面。连上后默认用本地浏览器开新标签。扩展已装但当前未连接时，回退到 DSH 专用浏览器并说明本次用了独立配置。需要专用浏览器时可明确指定。
 - 浏览器扩展优先从商店安装，保留商店和本地两条安装提示词。「装不了扩展？查看备用办法」集中提供本地扩展和远程调试，可独立选择备用连接用的浏览器。
 - DSH 专用浏览器使用独立配置，保留网站登录的说明可以折叠。专用浏览器选择 Firefox 时，仍可连接本机 Chrome 或 Edge。
-- **Your browser** is the recommended option and appears first. New tabs use your connected browser before the dedicated DSH browser. DSH reports when it falls back after the extension previously connected. You can explicitly request the dedicated browser.
+- **Your browser** is the recommended option and appears first. New tabs use your connected browser first. If the extension is installed and disconnected, DSH explains that it opened the tab in its separate browser profile. You can also request the dedicated browser directly.
 - Store installation comes first, with separate prompts for store and local installation. The fallback panel groups installation from local files and remote debugging, with its own browser selector.
 - The dedicated DSH browser uses a separate profile, with collapsible sign-in instructions. Choosing Firefox there keeps the local Chrome or Edge connection available.
-- 设置对话框和插件页都检查了中英文、浅色和深色。安装备用办法和保留登录说明展开时有明确的「折叠」入口。README 按界面语言显示 0.6.8 的图片。
-- Checked the settings dialog and Plugins page in Chinese and English, in both light and dark themes. Expanded fallback and sign-in instructions show **Collapse**. Each README language uses matching 0.6.8 screenshots.
+- 设置对话框和插件页都检查了中英文、浅色和深色。英文对话开关、桌面方式与同排选项对齐，停止键图块完整显示默认或自定义按键。安装备用办法和保留登录说明展开时有「折叠」入口。README 使用各自语言的真实对话、设置截图和浮窗回放。
+- Checked the settings dialog and Plugins page in Chinese and English, in both light and dark themes. The Chat switch and desktop selectors stay on their label rows, and the stop-key tile shows all its keys. Expanded fallback and sign-in instructions show **Collapse**. The README uses real chats, settings screenshots, and overlay replays in each language.
 
 - [#120](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/120) 第一次调用桌面工具时才连接虚拟机或启动 Windows 沙盒。关闭沙盒后 MCP 连接继续可用，下一次调用才会重开。感谢 [@xiaobaijunya](https://github.com/xiaobaijunya)。
 - VM connections and Windows Sandbox start on the first desktop tool call. Closing a sandbox keeps its MCP connection available until the next tool call starts a fresh sandbox.

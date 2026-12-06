@@ -94,7 +94,7 @@ DSH Web 和单独的 MCP 客户端会用你电脑上的 Node.js 运行插件，�
 
 ### 2. 界面预览
 
-下图根据 0.6.8 的设置页、会话步骤和浮窗生成。连接状态和搜索内容使用示例数据。点击图片可查看原尺寸。
+设置页和新版会话截图来自隔离运行的 DSH Web 0.2.2-rc.5 和电脑操控 0.6.8。中文浏览器窗口和搜索总结保留自 DSH Desktop 2.0.18 的原任务。两张浮窗画面由插件在隐藏桌面按真实任务记录重画。点击图片可查看原尺寸。
 
 #### 2.1 网页任务在哪个浏览器打开
 
@@ -102,17 +102,25 @@ DSH Web 和单独的 MCP 客户端会用你电脑上的 Node.js 运行插件，�
 
 ![网页与浏览器设置，带推荐标记的本地浏览器在上，使用独立配置的 DSH 专用浏览器在下](assets/desktop-settings-browser-hd.png)
 
+DSH 专用浏览器使用自己的配置。下图是该浏览器在早期实测任务中填完报销单时的画面。
+
+![DSH 浏览器的蓝色窗口框、示例报销单和提交按钮上的光标](assets/desktop-browser-use-hd.png)
+
 #### 2.2 对话里能看到每一步
 
 每次桌面操作都是一行带鼠标图标的记录，比如“输入了文本”“发送了按键”“检查了操作结果”。点“查看步骤和截图”，可以看到每一步的详情和截图。
 
-![中文界面中一轮浏览器搜索的步骤卡，显示输入、按键、查看屏幕和结果](assets/desktop-search-steps-hd.png)
+![中文 DSH 对话中的真实浏览器步骤，展开后显示查看步骤和截图入口](assets/desktop-search-steps-hd.png)
+
+下面保留了搜索「晴天」任务结束时的真实对话总结。
+
+![浏览器搜索晴天后的实际对话总结](assets/desktop-search-result-hd.png)
 
 #### 2.3 思考与操作浮窗
 
 DSH 操作电脑时，屏幕角落有一个半透明的浮窗，按步骤显示它在想什么、做了什么。每一步一个小标题，写明这一步的操作，后面是这一步的思考文字，和对话里看到的一致。任务结束后，标题变成“已完成 · 步数 · 用时”，浮窗从回复开头显示结果，再保留 20 秒。这样你不用把 DSH 窗口拉到前面查看进度，也就不会打断它的操作。浮窗、提示条和 AI 总结的文字跟着 DSH 的界面语言走：DSH 里选了哪种语言就用哪种，没选时跟系统；目前提供中文、英文和俄文，其他语言暂时显示英文。设置页在俄文环境下仍显示英文。
 
-![中文浮窗示例，显示当前步骤和进度](assets/desktop-progress-overlay-hd.png)
+![中文进度浮窗的执行中和已完成两帧，取自真实浏览器任务记录](assets/desktop-progress-overlay-hd.png)
 
 浮窗默认锁定，鼠标从它上面穿过，不会挡住你或 DSH 的点击。想换位置或大小时，把光标移到右上角的锁上停一下，浮窗就会临时解锁：拖标题移动，拖边缘缩放，光标离开后自动锁回。这个按钮只认你的鼠标，通过 UU 远程等远程控制软件操作的鼠标也算；DSH 操作时移动的光标不会触发它。浮窗默认直接显示 DSH 的输出，不额外消耗 token；也可以在设置里改成“AI 总结”，让当前对话的模型每隔一段时间写一两句进度说明，这会额外消耗 token。
 
@@ -488,7 +496,7 @@ Run on its own, the server loads all tools by default. Set `WCU_TOOL_MODE=lite` 
 
 ### 2. Interface tour
 
-The images show the English settings, conversation steps and progress overlay in 0.6.8. Connection status and search content use sample data. Click an image to see it at full size.
+The settings and conversation screenshots were captured in an isolated DSH Web 0.2.2-rc.5 profile with Computer Use 0.6.8. The dedicated browser window was captured on a hidden Windows desktop, where the native overlay also redrew two frames from the English task record. Click an image to see it at full size.
 
 #### 2.1 Where web tasks open
 
@@ -496,17 +504,25 @@ Open **Web and browser** to install the browser extension from the store. Once c
 
 ![Web and browser settings showing Your browser as the recommended choice and the separate DSH browser below](assets/desktop-settings-browser-hd-en.png)
 
+The separate DSH browser uses its own profile. Its blue window frame identifies it while it runs.
+
+![The blue-framed DSH browser on IANA's Example Domains page](assets/desktop-browser-use-hd-en.png)
+
 #### 2.2 Every step shows up in the conversation
 
 Each desktop action gets a row with a mouse icon. Open **Steps and screenshots** to inspect what DSH did and what it observed.
 
-![English conversation steps showing text entry, key press, screen check and the result](assets/desktop-search-steps-hd-en.png)
+![A real English DSH conversation showing browser actions and the Steps and screenshots button](assets/desktop-search-steps-hd-en.png)
+
+The reply below is from the same English task. It records the page title and links to the captured image.
+
+![English conversation reply reporting the page title and linking the captured screenshot](assets/desktop-search-result-hd-en.png)
 
 #### 2.3 Reasoning and progress overlay
 
 While DSH works on the computer, a translucent overlay in a corner of the screen shows what it is thinking and doing, step by step. Each step gets a heading with its action, followed by the reasoning for that step, the same text you see in the conversation. When the task ends, the heading shows that it is done, with the number of steps and the time taken, and the overlay shows the reply from its start for another 20 seconds. So you never have to bring the DSH window to the front to check on progress, which would interrupt the work. The overlay, the indicator bar and the AI summary use the DSH interface language: the language chosen in DSH, or the system's when none is chosen. Chinese, English and Russian are available for the overlay, indicator and AI summary. Other languages show English. The settings page still uses English for Russian.
 
-![English progress overlay showing the current step and progress](assets/desktop-progress-overlay-hd-en.png)
+![English progress overlay frames during and after the recorded browser task](assets/desktop-progress-overlay-hd-en.png)
 
 The overlay is locked by default, so the mouse passes through it and it never blocks a click by you or by DSH. To move or resize it, rest the pointer on the padlock in its top-right corner: the overlay unlocks for a moment, you can drag the title or the edges, and it locks again after the pointer leaves. Only your mouse unlocks it, including a mouse you use through a remote-control tool such as UU Remote; the pointer DSH moves never does. By default the overlay shows DSH's own output and costs no extra tokens. You can switch it to AI summary in the settings; the conversation's model then writes a sentence or two about the progress every so often, which uses extra tokens.
 
@@ -591,7 +607,7 @@ Change these in **Settings → Computer Use**. As on DSH's own settings pages, a
 | Report a problem | Saves a TXT to Downloads and opens GitHub’s new-issue page; see 8.4 |
 | Tool loading | In the Work mode card, beside Desktop, chosen from a list. **All** (the default; 26 tools); **Lite** (12 common tools); **Lazy** (starts with 1 management tool and loads the rest when needed, with all tools allowed; a task loads its tools first, which takes extra steps); **Custom** (pick tools one by one or by group) |
 | Desktop Computer Use | On by default. Turning it off keeps browser-capable tools only, hides desktop-only tools (`launch_app`, `ocr`, `move_window`) and desktop parameters, and spawns zero PowerShell desktop/takeover helpers |
-| Per-chat switch | Hidden by default. Choose Default on or Default off and supported DSH builds show a switch beside the message box that turns desktop and browser control on or off for the current chat only; you can also type `/wincu [on\|off\|toggle\|desktop on\|off\|browser on\|off]`. With Default off, chats you create from then on start without control until you click the switch; chats you already had keep theirs. A subagent follows the chat that started it. A change immediately updates the current chat’s tools, instructions and allowed calls (`WCU_DISABLED_IN_SESSION`) and leaves a one-line note in the chat. While it is Hidden, every chat follows the two switches above and `/wincu` is not offered; each chat’s earlier choice is kept and applies again when you show the switch again. |
+| Chat switch | Hidden by default. Choose Default on or Default off and supported DSH builds show a switch beside the message box that turns desktop and browser control on or off for the current chat only; you can also type `/wincu [on\|off\|toggle\|desktop on\|off\|browser on\|off]`. With Default off, chats you create from then on start without control until you click the switch; chats you already had keep theirs. A subagent follows the chat that started it. A change immediately updates the current chat’s tools, instructions and allowed calls (`WCU_DISABLED_IN_SESSION`) and leaves a one-line note in the chat. While it is Hidden, every chat follows the two switches above and `/wincu` is not offered; each chat’s earlier choice is kept and applies again when you show the switch again. |
 | Work mode | Chosen under Desktop in the Work mode card. **Low disruption** (the default): keep using your PC and the task keeps going. DSH does what it can in the background and opens the apps it starts on a hidden desktop; steps that need the mouse and keyboard run at once and borrow them briefly, while what you type or click meanwhile is held and then replayed to your window; it waits only while you hold a key, have input-method text not yet committed, or use a full-screen app; **Foreground**: for when you step away; DSH keeps its window in front and uses the mouse and keyboard directly, and Esc stops it; **Virtual machine**: works inside a Hyper-V virtual machine, an ephemeral **Windows Sandbox (WSB)**, a local VirtualBox Windows guest, or a remote Windows system over WinRM (experimental; VMware, VirtualBox, or another Windows PC; works from Windows Home) without touching your host desktop or files, with setup or readiness steps on the settings page; they start with Recommended: let DSH do it, a sentence you can send to DSH so that it checks and sets things up for you. See [settings and stopping](docs/computer-use-settings.md) |
 | Local icon recognition (experimental) | In Advanced, off by default. Turn it on when DSH can see a window but cannot find its toolbar icons: icons are recognized on this PC with OmniParser, which needs its own Python 3.11 environment; the setup starts with Recommended: let DSH do it, a sentence you can send to DSH so that it prepares it for you. Check environment says which Python, packages or models are still missing; when Hugging Face cannot be reached, the commands on the page download the models through a mirror to this PC, and the plugin checks every file's SHA-256 before loading it. See [the tool guide](docs/wiki/mcp-tools.md) |
 | Learning | In Advanced; **If asked** by default: after a task, say “learn this” or “remember how you did this”, and DSH saves one or two sentences on what worked in that program or site, to use there next time. **Auto** also records which controls and actions each task used, on this computer only (no typed text, passwords or screenshots), and at the **Review** frequency (daily, weekly or every 20 tasks; weekly by default) has the conversation’s model turn the records into notes. **Off** saves nothing new and uses no saved notes. See 6.3 |
