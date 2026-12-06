@@ -454,6 +454,10 @@ namespace DshTakeover {
       stopBus=new StopBus(group,()=>{if(armed&&!paused&&!shuttingDown)Stop("shared-stop",false);});
       keyboard=new KeyboardWatch(eventName,HandleKey);
       inbox=new PointerInbox(Reported);
+      // DSH's window as it was before a helper that was killed shrank it.
+      string marker=Environment.GetEnvironmentVariable("WCU_HOST_WINDOW_MARKER");
+      HostCompact.MarkerPath=!String.IsNullOrEmpty(marker)?marker:tests?null:System.IO.Path.Combine(System.IO.Path.GetTempPath(),"dsh-wcu-host-window-"+WindowsIdentity.GetCurrent().User.Value+".txt");
+      HostCompact.RecoverLeftover();
       timer.Interval = 35;
       timer.Tick += delegate { Tick(); };
       SyncTimer();
@@ -466,7 +470,7 @@ namespace DshTakeover {
     }
     void Tick() {
       compact.Step();
-      if (compact.Keep()) RaiseOverlaysSoon();
+      if (compact.Keep(PointerQueued())) RaiseOverlaysSoon();
       // A window the user is moving or resizing goes once they are done.
       if(progress!=null&&progressPreviewUntil!=DateTime.MaxValue&&DateTime.UtcNow>progressPreviewUntil&&!progress.Adjusting){progressPreviewUntil=DateTime.MinValue;CloseProgress();}
       if(progressCloseWhenIdle&&progress!=null&&!progress.Adjusting)CloseProgress();
@@ -589,9 +593,12 @@ namespace DshTakeover {
         object strings; if (command.TryGetValue("strings", out strings)) Words.Use(strings);
         if(action=="capture_begin"){
           captureDepth++;ApplyCaptureVisibility();
-          if (captureDepth == 1 && remoteVisible && (frames.Count > 0 || pointer != null || progress != null)) Native.DwmFlush();
+          // DSH's corner window goes to the back for the picture too.
+          bool held = captureDepth == 1 && compact.Hold();
+          if (captureDepth == 1 && (held || remoteVisible && (frames.Count > 0 || pointer != null || progress != null))) Native.DwmFlush();
         } else if(action=="capture_end"){
-          captureDepth=Math.Max(0,captureDepth-1);ApplyCaptureVisibility();
+          int depth=captureDepth;captureDepth=Math.Max(0,captureDepth-1);ApplyCaptureVisibility();
+          if (depth == 1 && compact.Release()) RaiseOverlaysSoon();
         } else if (action == "begin" || action == "preview") {
           if (paused) throw new InvalidOperationException("COMPUTER_USE_STOPPED_BY_USER");
           string prevShortcut = stopShortcut;
@@ -730,7 +737,9 @@ namespace DshTakeover {
         } else if (action == "test_window" && testMode) {
           IntPtr window = new IntPtr(Get(command,"hwnd",0)); Native.Rect r;
           if (!Native.GetWindowRect(window, out r)) { Emit(new { id=id,ok=false,error="no such window" }); return; }
-          Emit(new { id=id,ok=true,topmost=(Native.GetWindowLong(window,-20)&0x8)!=0,x=r.left,y=r.top,width=r.right-r.left,height=r.bottom-r.top }); return;
+          IntPtr front = Native.GetForegroundWindow(); bool above = false;
+          for (IntPtr x = front == IntPtr.Zero ? IntPtr.Zero : Native.GetWindow(front, 3); x != IntPtr.Zero; x = Native.GetWindow(x, 3)) if (x == window) { above = true; break; }
+          Emit(new { id=id,ok=true,topmost=(Native.GetWindowLong(window,-20)&0x8)!=0,zoomed=Native.IsZoomed(window),foreground=front.ToInt64(),foregroundTopmost=front!=IntPtr.Zero&&(Native.GetWindowLong(front,-20)&0x8)!=0,aboveForeground=above,x=r.left,y=r.top,width=r.right-r.left,height=r.bottom-r.top }); return;
         } else if (action == "test_frames" && testMode) {
           int counted = pumpedFrames; pumpedFrames = 0;
           Emit(new { id=id,ok=true,frames=counted }); return;
@@ -751,7 +760,7 @@ namespace DshTakeover {
         SyncTimer();
         if (testMode || action == "status") {
           Native.Point livePoint; bool liveCursorAvailable=Native.GetCursorPos(out livePoint);
-          Emit(new { id = id, ok = true, armed = armed, paused = paused, cancelled = cancel.WaitOne(0), consumed = consumed, keyboardInstalls = keyboard != null ? keyboard.Installs : 0, uiWindowCount=Application.OpenForms.Count, stopShortcut = stopShortcut, windows = frames.Count, progressVisible=progress!=null, progressWindow=progress!=null?progress.Handle.ToInt64():0, progressClickThrough=progress!=null&&progress.ClickThrough, progressContent=progress!=null?progress.Content:null, progressLocked=progress!=null&&progress.Locked, progressHover=progress!=null?progress.HoverStatus():null, pointerWatchActive=pointerWatch!=null&&pointerWatch.Active, progressReading=progress!=null?progress.ReadingStatus():null, progressOpacity=progress!=null?progress.BackgroundOpacity:0, progressBounds=progress!=null?new {x=progress.Left,y=progress.Top,width=progress.Width,height=progress.Height}:null, remoteIndicatorVisible=remoteVisible, overlayCaptureExcluded=frames.Count>0&&frames.TrueForAll(frame=>frame.CaptureExcluded)&&pills.TrueForAll(pill=>pill.CaptureExcluded), overlayClickThrough=frames.Count>0&&frames.TrueForAll(frame=>frame.ClickThrough)&&pills.TrueForAll(pill=>pill.ClickThrough), banners=pills.Count, cursorSkin=CursorSkin.Applied, replaceCursor=replaceCursor, displayRevision=displayRevision, displays=Array.ConvertAll(displays,r=>new {left=r.Left,top=r.Top,width=r.Width,height=r.Height}), overlayBounds=frames.ConvertAll(frame=>new {left=frame.DisplayBounds.Left,top=frame.DisplayBounds.Top,width=frame.DisplayBounds.Width,height=frame.DisplayBounds.Height}), cursorError = cursorError, liveCursorAvailable = liveCursorAvailable, pointerSource = testPointerPoint.HasValue ? "test-seam" : "windows", pointerVisible = pointer != null, pointerClickThrough = pointer != null && pointer.ClickThrough, pointerCaptureExcluded = pointer != null && pointer.CaptureExcluded, agentPointer = agentTarget.HasValue ? new { x = agentTarget.Value.x, y = agentTarget.Value.y, shownX = (int)Math.Round(agentShown.X), shownY = (int)Math.Round(agentShown.Y) } : null, hostCompact = compact.Active, hostCompactWindow = compact.Window.ToInt64(), hostCompactOnTop = compact.OnTop, hostCompactRaises = compact.Raises, foreground = Native.GetForegroundWindow().ToInt64() });
+          Emit(new { id = id, ok = true, armed = armed, paused = paused, cancelled = cancel.WaitOne(0), consumed = consumed, keyboardInstalls = keyboard != null ? keyboard.Installs : 0, uiWindowCount=Application.OpenForms.Count, stopShortcut = stopShortcut, windows = frames.Count, progressVisible=progress!=null, progressWindow=progress!=null?progress.Handle.ToInt64():0, progressClickThrough=progress!=null&&progress.ClickThrough, progressContent=progress!=null?progress.Content:null, progressLocked=progress!=null&&progress.Locked, progressHover=progress!=null?progress.HoverStatus():null, pointerWatchActive=pointerWatch!=null&&pointerWatch.Active, progressReading=progress!=null?progress.ReadingStatus():null, progressOpacity=progress!=null?progress.BackgroundOpacity:0, progressBounds=progress!=null?new {x=progress.Left,y=progress.Top,width=progress.Width,height=progress.Height}:null, remoteIndicatorVisible=remoteVisible, overlayCaptureExcluded=frames.Count>0&&frames.TrueForAll(frame=>frame.CaptureExcluded)&&pills.TrueForAll(pill=>pill.CaptureExcluded), overlayClickThrough=frames.Count>0&&frames.TrueForAll(frame=>frame.ClickThrough)&&pills.TrueForAll(pill=>pill.ClickThrough), banners=pills.Count, cursorSkin=CursorSkin.Applied, replaceCursor=replaceCursor, displayRevision=displayRevision, displays=Array.ConvertAll(displays,r=>new {left=r.Left,top=r.Top,width=r.Width,height=r.Height}), overlayBounds=frames.ConvertAll(frame=>new {left=frame.DisplayBounds.Left,top=frame.DisplayBounds.Top,width=frame.DisplayBounds.Width,height=frame.DisplayBounds.Height}), cursorError = cursorError, liveCursorAvailable = liveCursorAvailable, pointerSource = testPointerPoint.HasValue ? "test-seam" : "windows", pointerVisible = pointer != null, pointerClickThrough = pointer != null && pointer.ClickThrough, pointerCaptureExcluded = pointer != null && pointer.CaptureExcluded, agentPointer = agentTarget.HasValue ? new { x = agentTarget.Value.x, y = agentTarget.Value.y, shownX = (int)Math.Round(agentShown.X), shownY = (int)Math.Round(agentShown.Y) } : null, hostCompact = compact.Active, hostCompactWindow = compact.Window.ToInt64(), hostCompactOnTop = compact.OnTop, hostCompactRaises = compact.Raises, hostCompactHeld = compact.Held, foreground = Native.GetForegroundWindow().ToInt64() });
         } else {
           Emit(new { id = id, ok = true, armed = armed, paused = paused, cancelled = cancel.WaitOne(0) });
         }
@@ -880,9 +889,10 @@ namespace DshTakeover {
     // once DSH works outside it; the overlays then go back above it soon.
     void Reported(int x, int y, bool click) {
       if (shuttingDown) return;
-      if (compact.Reach(x, y)) RaiseOverlaysSoon();
+      if (compact.Reach(x, y, PointerQueued())) RaiseOverlaysSoon();
       PointTo(x, y, click);
     }
+    bool PointerQueued() { Native.Msg message; return inbox != null && Native.PeekMessage(out message, inbox.Handle, PointerInbox.Move, PointerInbox.Click, 0); }
     void RaiseOverlaysSoon() { DateTime soon = DateTime.UtcNow.AddMilliseconds(80); if (soon < nextDisplayPoll) nextDisplayPoll = soon; }
     bool Moving() {
       // The glow follows the real pointer closely while it wears DSH's shape.
@@ -1487,17 +1497,41 @@ namespace DshTakeover {
     // the window stays back (the backend reports it before sending it back);
     // otherwise the window is kept on top, asked again if a request was lost.
     Native.Point? lastPoint; DateTime nextRaise;
+    // Whether the window was on top when last looked at: a window that left
+    // the top without this helper was sent back by the backend.
+    bool seenOnTop;
     bool Covers(Native.Point point) { Native.Rect r; return Native.GetWindowRect(window, out r) && r.Bounds.Contains(point.x, point.y); }
-    internal bool Reach(int x, int y) {
+    // more: further points are already waiting; the last one decides.
+    internal bool Reach(int x, int y, bool more) {
       lastPoint = new Native.Point(x, y); nextRaise = DateTime.MinValue; raiseTries = 0;
-      return Keep();
+      return Keep(more);
     }
-    // True when it asked for the window to come on top.
-    internal bool Keep() {
-      if (window == IntPtr.Zero || returning || OnTop || DateTime.UtcNow < nextRaise || raiseTries >= 8) return false;
+    // True when it asked for the window to come on top. pending: a point the
+    // backend reported has not been read yet.
+    internal bool Keep(bool pending) {
+      if (window == IntPtr.Zero || returning || held > 0) return false;
+      if (OnTop) { seenOnTop = true; return false; }
+      // The backend reports the point before it sends the window back, but
+      // this thread may look before it reads that point: the window stays
+      // back a moment, so it is never raised again over the point it left.
+      if (seenOnTop) { seenOnTop = false; DateTime grace = DateTime.UtcNow.AddMilliseconds(300); if (grace > nextRaise) nextRaise = grace; return false; }
+      if (pending || DateTime.UtcNow < nextRaise || raiseTries >= 8) return false;
       if (!Native.IsWindow(window) || (lastPoint.HasValue && Covers(lastPoint.Value))) return false;
       nextRaise = DateTime.UtcNow.AddMilliseconds(250); raiseTries++; Raise(); return true;
     }
+    // While a screenshot is taken the window goes to the back, so the picture
+    // shows what lies under it; afterwards it comes forward again as before.
+    int held;
+    internal bool Hold() {
+      if (window == IntPtr.Zero || returning || !Native.IsWindow(window) || held++ > 0) return false;
+      Native.SetWindowPos(window, new IntPtr(1), 0, 0, 0, 0, ZOnly); seenOnTop = false; return true;
+    }
+    internal bool Release() {
+      if (held == 0 || --held > 0) return false;
+      nextRaise = DateTime.MinValue; raiseTries = 0; seenOnTop = false;
+      return Keep(false);
+    }
+    internal bool Held { get { return held > 0; } }
     DateTime started;
     const double Ms = 240;
     internal bool Active { get { return window != IntPtr.Zero; } }
@@ -1532,15 +1566,16 @@ namespace DshTakeover {
     }
     internal void Start(int pid, string image) {
       if (window != IntPtr.Zero && !returning) return;
-      if (window != IntPtr.Zero && returning) { returning = false; Begin(Current(), to); Raise(); return; }
+      if (window != IntPtr.Zero && returning) { returning = false; held = 0; Begin(Current(), to); Raise(); return; }
       IntPtr found = Find(pid, image);
       if (found == IntPtr.Zero || Native.IsIconic(found)) return;
       var placement = new Native.Placement { length = (uint)Marshal.SizeOf(typeof(Native.Placement)) };
       if (!Native.GetWindowPlacement(found, ref placement)) return;
       Rectangle work = Native.WorkArea(found);
       Native.Rect rect; if (work.IsEmpty || !Native.GetWindowRect(found, out rect)) return;
-      window = found; saved = placement; maximized = Native.IsZoomed(found); wasTopmost = (Native.GetWindowLong(found, -20) & 0x8) != 0; lastPoint = null; raiseTries = 0;
+      window = found; saved = placement; maximized = Native.IsZoomed(found); wasTopmost = (Native.GetWindowLong(found, -20) & 0x8) != 0; lastPoint = null; raiseTries = 0; seenOnTop = false; held = 0;
       original = rect.Bounds;
+      WriteMarker(pid);
       float scale = 1f; try { uint dpi = Native.GetDpiForWindow(found); if (dpi > 0) scale = dpi / 96f; } catch (EntryPointNotFoundException) { }
       Rectangle visible = maximized ? work : original;
       int width = Math.Min(visible.Width, Math.Max((int)(380 * scale), Math.Min((int)(560 * scale), (int)(work.Width * .3)))),
@@ -1558,28 +1593,67 @@ namespace DshTakeover {
     void Begin(Rectangle start, Rectangle end) { from = start; to = end; started = DateTime.UtcNow; Step(); }
     internal void Restore() {
       if (window == IntPtr.Zero || returning) return;
-      if (!Native.IsWindow(window)) { window = IntPtr.Zero; return; }
-      returning = true;
-      // On top only if it was before (DSH's own always-on-top). Otherwise it
-      // leaves the top and goes just under the window in front, as it was
-      // while DSH worked there, so a window the user works in stays above it.
-      if (wasTopmost) Raise();
-      else {
-        Native.SetWindowPos(window, NotTopmost, 0, 0, 0, 0, ZOnly);
-        IntPtr front = Native.GetForegroundWindow();
-        if (front != IntPtr.Zero && front != window && (Native.GetWindowLong(front, -20) & 0x8) == 0) Native.SetWindowPos(window, front, 0, 0, 0, 0, ZOnly);
-      }
+      if (!Native.IsWindow(window)) { window = IntPtr.Zero; DeleteMarker(); return; }
+      returning = true; held = 0;
+      Settle(window, wasTopmost);
       if (Native.IsIconic(window)) {
         // Minimized meanwhile: it stays minimized and opens where it was.
         var placement = saved; placement.showCmd = 7; if (maximized) placement.flags |= 2;
-        Native.SetWindowPlacement(window, ref placement); window = IntPtr.Zero; started = DateTime.MinValue; return;
+        Native.SetWindowPlacement(window, ref placement); window = IntPtr.Zero; started = DateTime.MinValue; DeleteMarker(); return;
       }
       Begin(Current(), maximized ? Native.WorkArea(window) : original);
+    }
+    // On top only if it was before (DSH's own always-on-top). Otherwise it
+    // leaves the top and goes just under the window in front, as it was
+    // while DSH worked there, so a window the user works in stays above it.
+    static void Settle(IntPtr window, bool topmost) {
+      if (topmost) { Native.SetWindowPos(window, Topmost, 0, 0, 0, 0, ZOnly); return; }
+      Native.SetWindowPos(window, NotTopmost, 0, 0, 0, 0, ZOnly);
+      IntPtr front = Native.GetForegroundWindow();
+      if (front != IntPtr.Zero && front != window && (Native.GetWindowLong(front, -20) & 0x8) == 0) Native.SetWindowPos(window, front, 0, 0, 0, 0, ZOnly);
+    }
+    // Maximized again with its own restore size kept. This does not take the
+    // focus from a helper in the background, but it does bring the window
+    // above the others, so it then goes back where Settle puts it.
+    static void Maximize(IntPtr window, Native.Placement placement, bool topmost) {
+      placement.showCmd = 3; Native.SetWindowPlacement(window, ref placement); Settle(window, topmost);
+    }
+    // How the window was, on disk while it is small: a helper that is killed
+    // never restores it, so the next one does, before it takes anything for
+    // the window's own state.
+    internal static string MarkerPath;
+    void WriteMarker(int pid) {
+      if (String.IsNullOrEmpty(MarkerPath)) return;
+      var p = saved; var values = new long[] { window.ToInt64(), pid, p.flags, p.showCmd, p.minPosition.x, p.minPosition.y, p.maxPosition.x, p.maxPosition.y, p.normal.left, p.normal.top, p.normal.right, p.normal.bottom, maximized ? 1 : 0, wasTopmost ? 1 : 0 };
+      try { System.IO.File.WriteAllText(MarkerPath, String.Join(" ", Array.ConvertAll(values, v => v.ToString(System.Globalization.CultureInfo.InvariantCulture)))); } catch (Exception) { }
+    }
+    static void DeleteMarker() { if (String.IsNullOrEmpty(MarkerPath)) return; try { System.IO.File.Delete(MarkerPath); } catch (Exception) { } }
+    // True when it put a window back.
+    internal static bool RecoverLeftover() {
+      if (String.IsNullOrEmpty(MarkerPath)) return false;
+      long[] v;
+      try {
+        if (!System.IO.File.Exists(MarkerPath)) return false;
+        v = Array.ConvertAll(System.IO.File.ReadAllText(MarkerPath).Trim().Split(' '), part => Int64.Parse(part, System.Globalization.CultureInfo.InvariantCulture));
+      } catch (Exception) { DeleteMarker(); return false; }
+      DeleteMarker();
+      if (v.Length != 14) return false;
+      var window = new IntPtr(v[0]); uint owner;
+      // The same window of the same process, not a new one with a reused handle.
+      if (!Native.IsWindow(window) || Native.GetWindowThreadProcessId(window, out owner) == 0 || owner != (uint)v[1]) return false;
+      var p = new Native.Placement { length = (uint)Marshal.SizeOf(typeof(Native.Placement)), flags = (uint)v[2], showCmd = (uint)v[3] };
+      p.minPosition = new Native.Point((int)v[4], (int)v[5]); p.maxPosition = new Native.Point((int)v[6], (int)v[7]);
+      p.normal = new Native.Rect { left = (int)v[8], top = (int)v[9], right = (int)v[10], bottom = (int)v[11] };
+      bool maximized = v[12] != 0, topmost = v[13] != 0;
+      if (Native.IsIconic(window)) { p.showCmd = 7; if (maximized) p.flags |= 2; Native.SetWindowPlacement(window, ref p); }
+      else if (maximized) Maximize(window, p, topmost);
+      else { p.showCmd = 4; Native.SetWindowPlacement(window, ref p); Settle(window, topmost); }
+      return true;
     }
     // One frame of the move; true while it lasts.
     internal bool Step() {
       if (window == IntPtr.Zero || started == DateTime.MinValue) return false;
-      if (!Native.IsWindow(window)) { window = IntPtr.Zero; started = DateTime.MinValue; return false; }
+      if (!Native.IsWindow(window)) { window = IntPtr.Zero; started = DateTime.MinValue; DeleteMarker(); return false; }
       double t = Math.Min(1, (DateTime.UtcNow - started).TotalMilliseconds / Ms), e = 1 - Math.Pow(1 - t, 3);
       int x = (int)Math.Round(from.X + (to.X - from.X) * e), y = (int)Math.Round(from.Y + (to.Y - from.Y) * e);
       int w = (int)Math.Round(from.Width + (to.Width - from.Width) * e), h = (int)Math.Round(from.Height + (to.Height - from.Height) * e);
@@ -1588,9 +1662,8 @@ namespace DshTakeover {
       if (t < 1) return true;
       started = DateTime.MinValue;
       if (returning) {
-        // Maximized again, with its own restore size kept.
-        if (maximized) { var placement = saved; placement.showCmd = 3; Native.SetWindowPlacement(window, ref placement); }
-        window = IntPtr.Zero; returning = false;
+        if (maximized) Maximize(window, saved, wasTopmost);
+        window = IntPtr.Zero; returning = false; DeleteMarker();
       }
       return false;
     }

@@ -29,6 +29,8 @@ async function saveConfig(value) {
 }
 await saveConfig({ ...DEFAULT_SETTINGS, indicatorEnabled: false, indicatorIdleMs: 200 });
 const powershell = process.env.WINDOWS_CU_POWERSHELL || 'powershell.exe';
+// Where helpers keep DSH's window as it was while they shrink it.
+const hostMarker=path.join(root,'host-window.txt');process.env.WCU_HOST_WINDOW_MARKER=hostMarker;
 // Settings are watched concurrently; publish complete JSON with an atomic rename.
 const control = new TakeoverControl({ powershell, configFile, stateFile, testMode: true });
 control.disabledForTest = false;
@@ -84,6 +86,67 @@ try {
       assert.equal(after.topmost,false,'No longer on top after the turn');
       for(const side of ['x','y','width','height'])assert.ok(Math.abs(after[side]-before[side])<=2,`Back in place (${side}): `+JSON.stringify({before,after}));
     }finally{
+      for(const [name,value] of [['WCU_HOST_UI_PID',saved.pid],['WCU_HOST_UI_EXE',saved.exe]])if(value===undefined)delete process.env[name];else process.env[name]=value;
+      if(host.exitCode===null)host.kill();
+    }
+    await saveConfig({ ...DEFAULT_SETTINGS, indicatorEnabled: false, indicatorIdleMs: 200 });await control.sync();
+  }
+  // A DSH window that was maximized: screenshots see what lies under it,
+  // it comes back maximized and not over the window in front, and a helper
+  // killed meanwhile leaves the next one what it needs to put it back.
+  {
+    const flag=path.join(root,'host-step-back-max');
+    const host=spawn(powershell,['-NoProfile','-ExecutionPolicy','Bypass','-File',fileURLToPath(new URL('./takeover-host-window.ps1',import.meta.url)),'-Flag',flag,'-Maximized'],{windowsHide:true,stdio:['ignore','pipe','pipe']});
+    let out='',err='';host.stdout.on('data',data=>{out+=data});host.stderr.on('data',data=>{err+=data});
+    const saved={pid:process.env.WCU_HOST_UI_PID,exe:process.env.WCU_HOST_UI_EXE};
+    const until=async(test,what,ms=3000)=>{const end=Date.now()+ms;for(;;){const value=await test();if(value)return value;if(Date.now()>end)throw Error(what);await pause(30);}};
+    const others=[];
+    try{
+      const line=()=>/WCU_TEST_HOST (\{.*\})/.exec(out);
+      await until(()=>line()||host.exitCode!==null,'The test host window did not start',20000);
+      if(!line())throw Error('The test host window did not start: '+out+err);
+      const {hwnd,exe}=JSON.parse(line()[1]);
+      const window=()=>control.command('test_window',{hwnd});
+      await until(async()=>(await window()).zoomed,'The test host window must start maximized');
+      const before=await window();
+      process.env.WCU_HOST_UI_PID=String(host.pid);process.env.WCU_HOST_UI_EXE=exe;
+      await saveConfig({...DEFAULT_SETTINGS,indicatorEnabled:false,cursorIndicatorEnabled:false,indicatorIdleMs:200,compactWindowEnabled:true});await control.sync();
+      await control.begin();
+      await until(async()=>{const status=await control.command('status');return status.hostCompactWindow===hwnd&&!(await window()).zoomed;},'The maximized DSH window must shrink');
+      await until(async()=>(await readFile(hostMarker,'utf8').catch(()=>'')).startsWith(String(hwnd)+' '),'The helper must note how the DSH window was');
+      // Screenshots: the window goes to the back and is not on top, then is
+      // asked on top again.
+      const raised=(await control.command('status')).hostCompactRaises;
+      const held=await control.command('capture_begin');
+      assert.equal(held.hostCompactHeld,true,'A screenshot holds the DSH window back');
+      assert.equal((await window()).topmost,false,'The DSH window is not on top during a screenshot');
+      await control.command('capture_end');
+      const released=await control.command('status');
+      assert.equal(released.hostCompactHeld,false);
+      assert.ok(released.hostCompactRaises>raised,'After a screenshot the DSH window is asked on top again');
+      await control.end();
+      await until(async()=>!(await control.command('status')).hostCompact,'The DSH window must return after the turn');
+      const after=await window();
+      assert.equal(after.zoomed,true,'Maximized again after the turn');
+      assert.equal(after.topmost,false,'No longer on top after the turn');
+      if(after.foreground&&after.foreground!==hwnd&&!after.foregroundTopmost)assert.equal(after.aboveForeground,false,'Maximizing again must not bring the DSH window over the window in front');
+      assert.equal(await readFile(hostMarker,'utf8').catch(()=>null),null,'The note goes once the window is back');
+      // A helper killed while the window is small: the next helper puts it back.
+      const killed=new TakeoverControl({ powershell, configFile, stateFile, testMode: true });killed.disabledForTest=false;others.push(killed);
+      await killed.begin();
+      await until(async()=>{const status=await killed.command('status');return status.hostCompactWindow===hwnd&&!(await window()).zoomed;},'The DSH window must shrink again');
+      await until(async()=>(await readFile(hostMarker,'utf8').catch(()=>'')).startsWith(String(hwnd)+' '),'The helper must note how the DSH window was');
+      await pause(400);
+      const child=killed.child;const gone=new Promise(resolve=>child.once('exit',resolve));child.kill();await gone;
+      assert.equal((await window()).zoomed,false,'A killed helper leaves the window small');
+      const next=new TakeoverControl({ powershell, configFile, stateFile, testMode: true });next.disabledForTest=false;others.push(next);
+      await next.command('status');
+      const recovered=await until(async()=>{const value=await window();return value.zoomed&&value;},'The next helper must maximize the DSH window again');
+      assert.equal(recovered.topmost,false,'The next helper takes the DSH window off the top');
+      assert.equal(await readFile(hostMarker,'utf8').catch(()=>null),null,'The next helper removes the note');
+      for(const side of ['x','y','width','height'])assert.ok(Math.abs(recovered[side]-before[side])<=2,`Back in place (${side}): `+JSON.stringify({before,recovered}));
+    }finally{
+      for(const other of others)await other.close().catch(()=>{});
       for(const [name,value] of [['WCU_HOST_UI_PID',saved.pid],['WCU_HOST_UI_EXE',saved.exe]])if(value===undefined)delete process.env[name];else process.env[name]=value;
       if(host.exitCode===null)host.kill();
     }
