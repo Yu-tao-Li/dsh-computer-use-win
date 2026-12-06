@@ -382,7 +382,7 @@ app.whenReady().then(async()=>{
   await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionConnected'");
   assert.ok(await evaluate("!!document.querySelector('[data-wincu-extension-guide=chrome]')"),'Edge connecting does not close Chrome setup');
   await evaluate("document.querySelector('[data-wincu-extension-guide] input[value=edge]').click()");
-  await until("!document.querySelector('[data-wincu-extension-guide]')");
+  await until("!document.querySelector('[data-wincu-extension-guide]')&&!!document.querySelector('[data-wincu-extension-state] [data-wincu-extension-install]')");
   assert.deepEqual(await evaluate("(e=>[(t=>{const c=t.cloneNode(true);c.querySelectorAll('.wcu-tip').forEach(x=>x.remove());return c.textContent})(e.querySelector('.wcu-item-title')),!!e.querySelector('[data-wincu-extension-install]'),!!document.querySelector('[data-wincu-extension-guide]')])(document.querySelector('[data-wincu-extension-state]'))"),['已连接 Edge',true,false]);
   assert.equal(await evaluate("document.querySelector('[data-wincu-extension-authorization]').textContent"),zh.extensionRisk1,'Existing-tab approval stays visible after connecting');
   assert.equal(await evaluate("document.querySelector('[data-wincu-extension-install]').textContent"),'连接其他浏览器');
@@ -510,6 +510,37 @@ app.whenReady().then(async()=>{
   }
   assert.equal(await evaluate('window.namespace'),process.env.WCU_SETTINGS_TEST_API==='legacy'?'windows-computer-use':'mcp-dsh-computer-use-win');
   assert.equal(await evaluate('window.page.entry.id'),'computer-use');
+  // DSH wraps tool.view entries in display:contents slots. Test that real
+  // layout as well as a direct entry and a group containing a built-in tool.
+  await evaluate(`(()=>{
+    const Row=window.entries.find(x=>x.entry.name==='tool.call.toolview'&&x.entry.key==='windows_computer_use_screenshot').card;
+    const fixture=document.createElement('div');
+    fixture.id='tool-row-fixture';
+    document.body.append(fixture);
+    window.toolRowFixtureRoot=ReactDOM.createRoot(fixture);
+    const h=React.createElement;
+    window.renderToolRows=marked=>{
+      const tool=()=>marked?h(Row,{phase:'call'}):null;
+      const slot=()=>h('div',{'data-slot':'tool.call.toolview',style:{display:'contents'}},tool());
+      window.toolRowFixtureRoot.render(h(React.Fragment,null,
+        h('div',{'data-chat-flow-kind':'tool-call',id:'tool-only'},
+          h('div',{'data-chat-call-id':'direct'},tool()),
+          h('div',{'data-chat-call-id':'slotted'},slot())),
+        h('div',{'data-chat-flow-kind':'tool-call',id:'tool-mixed'},
+          h('div',{'data-chat-call-id':'plugin'},slot()),
+          h('div',{'data-chat-call-id':'built-in'},h('button',null,'Read image')))));
+    };
+    window.renderToolRows(true);
+  })()`);
+  await until("document.querySelectorAll('#tool-row-fixture [data-wincu-collapsed-call]').length===3");
+  const toolRowsDisplayed=()=>evaluate(`['#tool-only','#tool-mixed','[data-chat-call-id=direct]',
+    '[data-chat-call-id=slotted]','[data-chat-call-id=plugin]','[data-chat-call-id=built-in]']
+    .map(selector=>document.querySelector(selector).getClientRects().length>0)`);
+  assert.deepEqual(await toolRowsDisplayed(),[false,true,false,false,false,true],'Only the plugin calls and the all-plugin group are hidden');
+  await evaluate('window.renderToolRows(false)');
+  await until("!document.querySelector('#tool-row-fixture [data-wincu-collapsed-call]')");
+  assert.deepEqual(await toolRowsDisplayed(),[true,true,true,true,true,true],'A reused call row becomes visible after its plugin tool slot unmounts');
+  await evaluate("window.toolRowFixtureRoot.unmount();document.getElementById('tool-row-fixture').remove()");
   // Hints open above their icon: a pointer of any size hangs below and to the
   // right of its tip. The pointer can rest on an open hint, a click keeps it
   // open after the pointer leaves, and Escape closes it.

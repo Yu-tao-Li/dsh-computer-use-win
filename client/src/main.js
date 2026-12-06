@@ -2011,26 +2011,40 @@ window.__ModuleLoader__.load({
       const actions=[...new Set(calls.filter(c=>c.status==='completed').map(c=>actionText(c,t)))];
       return actions.slice(-3).join(t('and'))||t('seriesTitle');
     }
-    function activityBody(call,renderFactorySlot,loadImage,t){
+    function activityBody(call,renderFactorySlot,loadImage,openFile,t){
       const data=receipt(call.message),images=toolResult(call.message).content.filter(x=>x.type==='image'&&x.attachment);
+      // Modern DSH receives a file receipt instead of storing raw MCP images
+      // in its session. Open our PNG through DSH's file viewer on demand.
+      const png=data.screenshot?.path;
+      const hasScreenshot=data.screenshot?.delivery==='file'&&typeof png==='string'&&
+        /^(?:[a-z]:[\\/]|\/(?![\\/]))[^\0\r\n]*[\\/](?:windows-computer-use-[0-9a-f]{32}|dsh-wcu-(?:browser|isolated)-screenshots[\\/][0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.png$/i.test(png);
       return h(React.Fragment,null,
         ['sent','dispatched'].includes(data.verification)&&h('div',{className:'wcu-activity-note'},t('sentOnly')),
         ['failed','stopped'].includes(call.status)&&h('div',{role:'status'},t(call.status==='stopped'?'stoppedAction':'stepError')),
-        images.length>0&&renderFactorySlot&&loadImage&&renderFactorySlot('conversation.images.content',{images,loadImage,align:'start'}));
+        images.length>0&&renderFactorySlot&&loadImage&&renderFactorySlot('conversation.images.content',{images,loadImage,align:'start'}),
+        hasScreenshot&&typeof openFile==='function'&&h('div',null,h('button',{type:'button',onClick:()=>openFile(png),'data-wincu-series-screenshot':true},t('viewScreenshot'))));
     }
     // DSH 0.2 passes the call's phase and, once it returned, a node holding
     // the result message. DSH 0.1.5 passes the node alone: a finished one has
     // kind, call (with argsRaw), content and isError.
     // The chat no longer shows one row per call: the task card at the bottom
     // of the turn shows the work, and the turn's summary row keeps each step
-    // and its screenshots. The row is a hidden marker that hideRowsCss uses
-    // to hide the call (and its chat item when every call in it is ours).
+    // and its screenshots. Mark the host's call row so this works for the
+    // direct and display:contents slot layouts, including mixed call groups.
     function MouseToolRow({phase,block}){
+      const markedRow=React.useRef(null);
+      const markCall=React.useCallback(element=>{
+        const row=element?.closest('[data-chat-call-id]')??null;
+        if(row===markedRow.current)return;
+        markedRow.current?.removeAttribute('data-wincu-collapsed-call');
+        row?.setAttribute('data-wincu-collapsed-call','');
+        markedRow.current=row;
+      },[]);
       const done=phase?phase==='result':!!block&&typeof block==='object'&&'kind' in block;
-      const status=done?resultStatus(block.message??block):'working';
-      return h('span',{hidden:true,'data-wincu-hide-call':true,'data-wincu-action':true,'data-wincu-status':status});
+      const status=done?resultStatus(block?.message??block):'working';
+      return h('span',{ref:markCall,hidden:true,'data-wincu-hide-call':true,'data-wincu-action':true,'data-wincu-status':status});
     }
-    const hideRowsCss='[data-chat-call-id]:has(> [data-wincu-hide-call]){display:none}[data-chat-flow-kind="tool-call"]:has([data-wincu-hide-call]):not(:has([data-chat-call-id]:not(:has(> [data-wincu-hide-call])))){display:none}';
+    const hideRowsCss='[data-chat-call-id][data-wincu-collapsed-call],[data-chat-flow-kind="tool-call"]:has([data-wincu-collapsed-call]):not(:has([data-chat-call-id]:not([data-wincu-collapsed-call]))){display:none}';
     // Present-tense names for the step under the running task, or for the
     // task card's groups when DeepSeek gave no plan. Typed text is not shown.
     const stepKeys={snapshot:'step_see',screenshot:'step_see',accessibility_tree:'step_read',list_windows:'step_windows',find:'step_find',element_info:'step_read',click:'step_click',double_click:'step_doubleClick',move:'step_move',drag:'step_drag',scroll:'step_scroll',type_text:'step_type',keypress:'step_key',focus:'step_focus',invoke:'step_invoke',set_value:'step_value',activate_window:'step_window',wait:'step_wait',ocr:'step_ocr',wait_for:'step_verify',close_window:'step_close',move_window:'step_moveWindow',launch_app:'step_launch',batch:'step_batch'};
@@ -2146,7 +2160,7 @@ window.__ModuleLoader__.load({
       match:event=>seriesEvents.includes(event.type)&&Number.isInteger(event.data?.turn)?{id:String(event.data.turn),role:event.type==='turn/start'?'start':'update'}:null,
       start:(_context,match)=>reduceSeries({calls:[],seq:match.event.seq,ended:false},match.event),
       update:(context,match)=>reduceSeries(context.state,match.event),
-      buildViewNode:context=>!context.state?.ended||!context.state.calls.length?hideMaterialized(context):{key:context.key,kind:'wincu-series',id:context.id,target:'chat',anchorSeq:context.state.calls[0].seq,location:context.start?.location??{kind:'unresolved'},visibility:'visible',data:context.state}
+      buildViewNode:context=>!context.state?.ended||!context.state.calls.length?hideMaterialized(context):{key:context.key,kind:'wincu-series',id:context.id,target:'chat',anchorSeq:context.state.calls[0].seq,location:context.start?.location??{kind:'unresolved'},visibility:'visible',groupTree:'turn',data:context.state}
     };
     // The task card's Definition. It sees the same calls as the series, and
     // also the turn's streamed text, only to keep its anchor just after the
@@ -2166,10 +2180,10 @@ window.__ModuleLoader__.load({
       },
       buildViewNode:context=>{const state=context.state;return !state||state.ended||!state.calls.length?hideMaterialized(context):{key:context.key,kind:'wincu-tasks',id:context.id,target:'chat',anchorSeq:state.tail+0.5,location:context.start?.location??{kind:'unresolved'},visibility:'visible',groupTree:'turn',data:state};}
     };
-    function SeriesRow({node,t,renderFactorySlot,loadImage}){
+    function SeriesRow({node,t,renderFactorySlot,loadImage,openFile}){
       if(!node?.data||node.visibility==='hidden'||!node.data.calls?.length)return null;
       const state=node.data,status=state.reason==='aborted'||state.calls.some(c=>c.status==='stopped')?'stoppedAction':state.reason==='error'||state.calls.some(c=>c.status!=='completed')?'failedAction':'completed';
-      return h('details',{className:'wcu-activity','data-wincu-series':true},h('style',null,activityCss),h('summary',null,mouseIcon(),h('span',{className:'wcu-activity-label'},seriesText(state.calls,t)),h('span',{className:'wcu-activity-state'},t(status)+' · '+state.calls.length+' '+t('seriesCount'))),h('ol',null,...state.calls.map(call=>h('li',{key:call.id},actionText(call,t),activityBody(call,renderFactorySlot,loadImage,t)))));
+      return h('details',{className:'wcu-activity','data-wincu-series':true},h('style',null,activityCss),h('summary',null,mouseIcon(),h('span',{className:'wcu-activity-label'},seriesText(state.calls,t)),h('span',{className:'wcu-activity-state'},t(status)+' · '+state.calls.length+' '+t('seriesCount'))),h('ol',null,...state.calls.map(call=>h('li',{key:call.id},actionText(call,t),activityBody(call,renderFactorySlot,loadImage,openFile,t)))));
     }
     function registerActivity(ctx){
       ctx.slots.inject('tool.call.toolview',function*(){for(const name of allToolNames)for(const prefix of ['mcp__wincu__windows_computer_use_','windows_computer_use_'])yield ctx.slots.register({name:'tool.call.toolview',key:prefix+name,locale:NS},MouseToolRow);});

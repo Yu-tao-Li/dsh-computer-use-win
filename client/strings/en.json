@@ -300,6 +300,7 @@
   "seriesTitle": "Desktop activity",
   "sentOnly": "Input sent; effect unconfirmed",
   "showDetails": "Steps and screenshots",
+  "viewScreenshot": "View screenshot",
   "activityQuotedValue": " “{value}”",
   "searchSubmitted": "Submitted a browser search for “{query}”",
   "searchObserved": "Searched the browser for “{query}”",

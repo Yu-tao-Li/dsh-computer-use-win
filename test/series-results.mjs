@@ -83,4 +83,19 @@ assert.equal(step({phase:'start',block:{callId:'c1',name:tool('wait'),arguments:
 assert.equal(step({block:{kind:'result',callId:'c1',call:{name:tool('wait'),argsRaw:'{"milliseconds":2500}'},content:ok,isError:false}}),'completed','0.1.5 finished step');
 assert.equal(step({block:{kind:'result',callId:'c1',call:{name:tool('wait'),argsRaw:'{}'},content:stopped,isError:true}}),'stoppedAction','0.1.5 stopped step');
 assert.equal(step({block:{callId:'c1',name:tool('wait'),argsRaw:'{"milliseconds":2500}'}}),'working','0.1.5 running step');
+{
+  const make=hosts['0.2'];
+  const screenshot=(path,delivery='file')=>text({ok:true,screenshot:{delivery,path}});
+  const calls=turn(make,[
+    ['desktop','screenshot',{},screenshot('C:/Temp/windows-computer-use-8bcbbaa342d24415a5a8bea27f88fce3.png')],
+    ['browser','snapshot',{},screenshot('C:/Temp/dsh-wcu-browser-screenshots/35078ac9-c823-4405-89c1-cfb93d95ebd2.png')],
+    ['guest','screenshot',{},screenshot('/tmp/dsh-wcu-isolated-screenshots/35078ac9-c823-4405-89c1-cfb93d95ebd2.png')],
+    ['unrelated','screenshot',{},screenshot('C:/work/report.png')],
+    ['network','screenshot',{},screenshot('//server/share/windows-computer-use-8bcbbaa342d24415a5a8bea27f88fce3.png')],
+    ['inline','screenshot',{},screenshot('C:/Temp/windows-computer-use-8bcbbaa342d24415a5a8bea27f88fce3.png','inline')],
+  ]);
+  const render=openFile=>renderToStaticMarkup(React.createElement(SeriesRow,{node:{data:calls},openFile,t}));
+  assert.equal([...render(()=>{}).matchAll(/data-wincu-series-screenshot/g)].length,3,'Use the DSH file viewer for each generated screenshot, without a link to unrelated files');
+  assert.doesNotMatch(render(),/data-wincu-series-screenshot/,'A host without a file viewer shows no broken button');
+}
 console.log('PASS series and step rows read DSH 0.2 and DSH 0.1.5 tool results: completed, failed, stopped and unanswered steps');

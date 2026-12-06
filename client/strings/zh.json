@@ -300,6 +300,7 @@
   "seriesTitle": "本轮桌面操作",
   "sentOnly": "操作已发送，效果待确认",
   "showDetails": "查看步骤和截图",
+  "viewScreenshot": "查看截图",
   "activityQuotedValue": "「{value}」",
   "searchSubmitted": "在浏览器中提交了搜索「{query}」",
   "searchObserved": "在浏览器中搜索了「{query}」",
