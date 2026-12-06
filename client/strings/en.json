@@ -39,6 +39,8 @@
   "fullSummary": "Loads all {count} tools at once (default)",
   "appearance": "More options",
   "escTitle": "Press Esc to stop",
+  "stopOnBanner": "Show the stop key on the banner",
+  "stopOnBannerHint": "Writes the stop key after the banner text, such as “Esc to stop”.",
   "extraStop": "Stop keys",
   "ms": "ms",
   "indicatorDefault": "DeepSeek is using your computer",

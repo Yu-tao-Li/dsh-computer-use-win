@@ -217,6 +217,7 @@ window.__ModuleLoader__.load({
   "indicatorEnabled": true,
   "cursorIndicatorEnabled": true,
   "remoteIndicatorVisible": true,
+  "indicatorStopHint": true,
   "indicatorText": "DeepSeek 正在使用你的电脑",
   "indicatorPosition": "top",
   "indicatorIdleMs": 800,
@@ -360,6 +361,9 @@ window.__ModuleLoader__.load({
   "remoteIndicatorVisible": {
     "type": "boolean"
   },
+  "indicatorStopHint": {
+    "type": "boolean"
+  },
   "indicatorText": {
     "type": "text",
     "maxLength": 120
@@ -444,6 +448,8 @@ window.__ModuleLoader__.load({
     "fullSummary": "一次加载全部 {count} 个工具（默认）",
     "appearance": "更多选项",
     "escTitle": "按 Esc 停止",
+    "stopOnBanner": "在提示条上显示停止键",
+    "stopOnBannerHint": "在提示条的文字后面写上停止键，例如“Esc 停止”。",
     "extraStop": "停止键",
     "ms": "毫秒",
     "indicatorDefault": "DeepSeek 正在使用你的电脑",
@@ -1063,6 +1069,8 @@ window.__ModuleLoader__.load({
     "fullSummary": "Loads all {count} tools at once (default)",
     "appearance": "More options",
     "escTitle": "Press Esc to stop",
+    "stopOnBanner": "Show the stop key on the banner",
+    "stopOnBannerHint": "Writes the stop key after the banner text, such as “Esc to stop”.",
     "extraStop": "Stop keys",
     "ms": "ms",
     "indicatorDefault": "DeepSeek is using your computer",
@@ -1791,6 +1799,11 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-toast{position:sticky;bottom:12px;z-index:2;display:flex;align-items:center;gap:8px;width:fit-content;max-width:100%;margin:10px auto 0;padding:7px 14px;border:.5px solid var(--wcu-card-stroke);border-radius:999px;background:var(--wcu-card);box-shadow:0 8px 24px rgba(0,0,0,.14);font-size:12.5px;line-height:18px;color:var(--wcu-muted);cursor:default}
       [data-wincu-settings] .wcu-toast[data-tone=error]{border-radius:var(--dsw-radius-md,12px)}
       [data-wincu-settings] .wcu-item-main .wcu-caption{display:block}
+      [data-wincu-settings] .wcu-stop-hint{display:flex;align-items:center;gap:8px;margin-top:6px}
+      [data-wincu-settings] .wcu-stop-hint .wcu-item-title{font-size:12.5px;line-height:18px}
+      [data-wincu-settings] .wcu-stop-hint input[role=switch]{width:30px;height:17px;margin:0}
+      [data-wincu-settings] .wcu-stop-hint input[role=switch]:after{width:13px;height:13px}
+      [data-wincu-settings] .wcu-stop-hint input[role=switch]:checked:after{transform:translateX(13px)}
       [data-wincu-settings] :is(.wcu-stop-actions,.wcu-case-actions){display:flex;flex-wrap:wrap;gap:0 14px;font-size:12px;line-height:18px}
       [data-wincu-settings] :is(.wcu-stop-actions,.wcu-case-actions) button{height:18px;padding:0;border:0;border-radius:0;background:none;color:var(--dsw-alias-label-link,#71a7ff);font-size:12px;line-height:18px}
       [data-wincu-settings] :is(.wcu-stop-actions,.wcu-case-actions) button:hover:enabled{background:none;text-decoration:underline}
@@ -3200,7 +3213,12 @@ window.__ModuleLoader__.load({
           view.stopShortcut&&!recording&&h('span',{className:'wcu-caption','data-wincu-extra-stop':true},fill(t('extraStopCaption'),{keys:view.stopShortcut.split('+').join(' + ')})),
           h('div',{className:'wcu-stop-actions'},
             button(recording?'cancelRecord':view.stopShortcut?'rerecord':'record',{'data-wincu-record':true,title:t(recording?'listeningCancel':'shortcutHint'),disabled:!writable||!view.computerUseEnabled,onClick:()=>{setRecordMessage('');setRecording(!recording);}}),
-            view.stopShortcut&&!recording&&button('clearShortcut',{'data-wincu-clear-stop':true,title:t('clearShortcutTitle'),disabled:stopDisabled,onClick:()=>{setRecordMessage('');commit({stopShortcut:''});}}))));
+            view.stopShortcut&&!recording&&button('clearShortcut',{'data-wincu-clear-stop':true,title:t('clearShortcutTitle'),disabled:stopDisabled,onClick:()=>{setRecordMessage('');commit({stopShortcut:''});}})),
+          // The banner names the stop keys after its text ("Esc 停止"); it
+          // needs the banner, so it reads off while the banner is off.
+          h('div',{className:'wcu-stop-hint','data-wincu-stop-hint':true},
+            toggle('indicatorStopHint','stopOnBanner',!view.computerUseEnabled||!view.indicatorEnabled,view.indicatorEnabled&&view.indicatorStopHint),
+            title(t('stopOnBanner'),'stopOnBannerHint',{htmlFor:idPrefix+'-indicatorStopHint'}))));
       const visionResult=vision.phase==='done'?visionLines(vision.result):null;
       const browserResult=browserCheck.phase==='done'?browserLines(browserCheck.result):null;
       const visionInVm=view.desktopTarget==='hyperv';

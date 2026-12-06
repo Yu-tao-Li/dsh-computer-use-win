@@ -39,6 +39,8 @@
   "fullSummary": "一次加载全部 {count} 个工具（默认）",
   "appearance": "更多选项",
   "escTitle": "按 Esc 停止",
+  "stopOnBanner": "在提示条上显示停止键",
+  "stopOnBannerHint": "在提示条的文字后面写上停止键，例如“Esc 停止”。",
   "extraStop": "停止键",
   "ms": "毫秒",
   "indicatorDefault": "DeepSeek 正在使用你的电脑",

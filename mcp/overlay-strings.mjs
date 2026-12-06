@@ -5,7 +5,7 @@
 const zh = {
   // Takeover banner.
   indicatorDefault: 'DeepSeek 正在使用你的电脑',
-  stopHint: '停止',
+  stopHint: '{0} 停止',
   // Overlay header and status words.
   headerWorking: 'DSH · 第 {0} 步 · {1}',
   headerDone: 'DSH · 已完成 · {0} 步{1}',
@@ -83,7 +83,7 @@ const zh = {
 
 const en = {
   indicatorDefault: 'DeepSeek is using your computer',
-  stopHint: 'Stop',
+  stopHint: '{0} to stop',
   headerWorking: 'DSH · Step {0} · {1}',
   headerDone: 'DSH · Done · {0} steps{1}',
   headerDoneOne: 'DSH · Done · {0} step{1}',
@@ -154,7 +154,7 @@ const en = {
 
 const ru = {
   indicatorDefault: 'DeepSeek использует ваш компьютер',
-  stopHint: 'Стоп',
+  stopHint: '{0} — стоп',
   headerWorking: 'DSH · шаг {0} · {1}',
   headerDone: 'DSH · готово · шагов: {0}{1}',
   headerDoneOne: 'DSH · готово · {0} шаг{1}',

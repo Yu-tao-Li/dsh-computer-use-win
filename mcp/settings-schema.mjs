@@ -60,6 +60,7 @@ export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   indicatorEnabled: toggle(true,'接管提示 / Takeover indicator'),
   cursorIndicatorEnabled: toggle(true,'鼠标指示 / Pointer indicator'),
   remoteIndicatorVisible: toggle(true,'远程与录屏可见 / Visible in remote sessions and recordings'),
+  indicatorStopHint: toggle(true,'在提示条上显示停止键 / Show the stop key on the banner'),
   indicatorText: {type:'text',default:OVERLAY_STRINGS.zh.indicatorDefault,maxLength:120,description:'提示文字 / Banner text'},
   indicatorPosition: choice(['top','bottom'],'top','提示位置 / Banner position'),
   indicatorIdleMs: integer(200,3000,800,'结束后隐藏延时（毫秒） / Hide delay (ms)'),
