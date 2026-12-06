@@ -171,6 +171,9 @@ export function buildServerInstructions(settings = {}, allowed = enabledToolsFor
   // The user's chat shows a task list built from these two display-only
   // arguments, unless the task list groups the calls by itself.
   const taskInstructions = normalized.taskListMode === 'auto' ? '' : "Windows Computer Use calls take two display-only arguments for the user's task list in the chat. plan: required on the first call of a turn (a first call without it is refused and does nothing), the turn's 3–6 main tasks, short, in the user's language (e.g. [\"Open a new Edge window\",\"Search Bing for 晴天\",\"Scroll to the bottom\"]); send it again only when the plan changes. task: on every call, the 1-based number of the plan task it serves. They do not change the action.";
-  const parts = [isManagementOnly ? capabilityInstructions : '', routingInstructions, desktopInstructions, taskInstructions].filter(Boolean);
+  const officeInstructions = computerUseEnabled && normalized.desktopTarget !== 'hyperv' && allowedSet.has('launch_app')
+    ? 'Office edits that need real keys: if foreground input is allowed, open a separate copy with launch_app desktop:"current", preserve unsaved work on the hidden desktop, and verify the saved file.'
+    : '';
+  const parts = [isManagementOnly ? capabilityInstructions : '', routingInstructions, desktopInstructions, officeInstructions, taskInstructions].filter(Boolean);
   return parts.length ? parts.join('\n\n') : undefined;
 }

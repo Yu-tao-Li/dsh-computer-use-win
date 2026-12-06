@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import {McpTestClient} from './mcp-test-client.mjs';
-import {TOOL_NAMES,LITE_TOOL_NAMES,normalizeEnabledTools,normalizeSettings,enabledToolsForSettings} from '../mcp/settings.mjs';
+import {TOOL_NAMES,LITE_TOOL_NAMES,normalizeEnabledTools,normalizeSettings,enabledToolsForSettings,buildServerInstructions} from '../mcp/settings.mjs';
 const root=await mkdtemp(path.join(os.tmpdir(),'wcu-tool-context-'));
 await copyExtensionFixture(root);
 await cp(new URL('../mcp',import.meta.url),path.join(root,'mcp'),{recursive:true,filter:source=>!/^FILE_(LOG|INDEX|HISTORY)\./.test(path.basename(String(source)))&&!String(source).endsWith('.file-log.lock')});
@@ -95,6 +95,10 @@ assert.deepEqual(enabledToolsForSettings({toolPreset:'custom',enabledTools:[]}),
 assert.throws(()=>normalizeSettings({toolPreset:'unknown'}));
 assert.deepEqual(normalizeEnabledTools(['wait','screenshot','wait']),TOOL_NAMES.filter(x=>['wait','screenshot'].includes(x)));
 for(const invalid of [null,'wait',['unknown'],['wait',1],Array(TOOL_NAMES.length+1).fill('wait')])assert.throws(()=>normalizeEnabledTools(invalid));
+assert.match(buildServerInstructions({desktopTarget:'quiet'}),/launch_app desktop:"current".*verify the saved file/);
+assert.doesNotMatch(buildServerInstructions({desktopTarget:'hyperv',hypervVm:'test-vm'}),/Office edits/);
+assert.doesNotMatch(buildServerInstructions({computerUseEnabled:false}),/Office edits/);
+assert.doesNotMatch(buildServerInstructions({},['keypress']),/Office edits/);
 for(const selection of [['screenshot','wait','tools'],['wait'],[],[...TOOL_NAMES]]){
   const client=new McpTestClient(process.execPath,[path.join(root,'mcp/server.mjs')],{env:{...process.env,WCU_TOOL_MODE:'lite',WCU_ENABLED_TOOLS:JSON.stringify(selection)}});
   try {

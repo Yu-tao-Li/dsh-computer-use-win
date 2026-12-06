@@ -20,6 +20,10 @@ Your connected browser comes first in settings and opens new tabs by default. Wi
 - 「让 DSH 协助商店安装」默认展开，打开安装引导后就能复制提示词。停止键图块与同卡片的其他图块对齐，录制按钮在标题旁。 / The store-install prompt opens by default so you can copy it as soon as you open the guide. The stop-key tile aligns with its neighbors, with the recording button next to the label.
 - 少打扰模式下，应用未确认写入时，工具回执和任务清单都会显示「结果待确认」，并请 DSH 核对内容与落盘结果。 / In Less disruption mode, actions without confirmed text changes show an unverified result in the tool receipt and task list. DSH is asked to check the field and verify what was saved.
 
+- Word、Excel 等应用需要真实输入时，少打扰模式可在允许借用前台的情况下用单独副本继续。隐藏桌面上的未保存内容会保留，完成后核对实际保存的文件。 / In Less disruption mode, Word, Excel and similar apps can use a separate copy on the current desktop when the task needs real input and foreground use is allowed. Unsaved work on the hidden desktop stays open. DSH is asked to verify the saved file.
+
+- 前台方式下，如果预设的思考与操作浮窗会挡住缩小后的 DSH 窗口，浮窗会在操作期间移开，保留你设置的自定义位置。 / A preset progress overlay moves aside while it would cover the compact DSH window in Foreground mode. Custom positions stay where you put them.
+
 - [#120](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/120) 第一次调用桌面工具时才连接虚拟机或启动 Windows 沙盒。关闭沙盒后 MCP 连接继续可用，下一次调用才会重开。感谢 [@xiaobaijunya](https://github.com/xiaobaijunya)。
 - VM connections and Windows Sandbox start on the first desktop tool call. Closing a sandbox keeps its MCP connection available until the next tool call starts a fresh sandbox.
 - [#121](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/121) 延迟加载浏览器和视觉模块，PowerShell 桌面工作进程空闲 10 分钟后回收，下次调用自动启动。

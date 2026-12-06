@@ -480,6 +480,7 @@ namespace DshTakeover {
     }
     void Tick() {
       compact.Step();
+      if(progress!=null)progress.ReserveCompactWindow(compact.ReservedBounds);
       if (compact.Keep(PointerQueued())) RaiseOverlaysSoon();
       // A window the user is moving or resizing goes once they are done.
       if(progress!=null&&progressPreviewUntil!=DateTime.MaxValue&&DateTime.UtcNow>progressPreviewUntil&&!progress.Adjusting){progressPreviewUntil=DateTime.MinValue;CloseProgress();}
@@ -1022,7 +1023,9 @@ namespace DshTakeover {
     // Sizes and positions this window reported itself, with when, so that their
     // echo from the settings never moves the window back (see Configure).
     readonly List<KeyValuePair<string,DateTime>> emitted=new List<KeyValuePair<string,DateTime>>();
-    string geometry="";
+    string geometry="",presetPosition="";
+    Size presetSize;
+    Rectangle compactBounds;
     int paints,scrollY,wheelRemainder,dragOffset;
     float scale=1,testScale;
     Rectangle viewport,track,thumb;
@@ -1060,10 +1063,30 @@ namespace DshTakeover {
     internal bool ClickThrough {get{return (Native.GetWindowLong(Handle,-20)&0x08000020)==0x08000020;}}
     static string TextValue(Dictionary<string,object> data,string key){object v;if(data==null||!data.TryGetValue(key,out v)||v==null)return "";string s=Convert.ToString(v);return s.Length>1200?s.Substring(s.Length-1200):s;}
     static int NumberValue(Dictionary<string,object> data,string key,int fallback){object v;return data!=null&&data.TryGetValue(key,out v)?Convert.ToInt32(v):fallback;}
+    Rectangle PresetBounds() {
+      var area=Screen.PrimaryScreen.WorkingArea;
+      int margin=20,width=presetSize.Width,height=presetSize.Height;
+      int x=presetPosition.EndsWith("right")?area.Right-width-margin:area.Left+margin;
+      int y=presetPosition.StartsWith("bottom")?area.Bottom-height-margin:area.Top+70;
+      var preferred=new Rectangle(x,y,width,height);
+      if(!preferred.IntersectsWith(compactBounds))return preferred;
+      var below=new Rectangle(x,compactBounds.Bottom+margin,width,height);
+      if(area.Contains(below)&&below.Bottom<=area.Bottom-margin)return below;
+      int otherX=presetPosition.EndsWith("right")?area.Left+margin:area.Right-width-margin;
+      var other=new Rectangle(otherX,area.Bottom-height-margin,width,height);
+      return area.Contains(other)&&!other.IntersectsWith(compactBounds)?other:preferred;
+    }
+    internal void ReserveCompactWindow(Rectangle bounds) {
+      if(compactBounds==bounds||Adjusting||previewUnlocked)return;
+      compactBounds=bounds;
+      if(presetPosition==""||presetPosition=="custom")return;
+      var next=PresetBounds();if(Bounds!=next)Bounds=next;
+    }
     internal void Configure(Dictionary<string,object> settings,bool visible){
       int width=Math.Max(240,Math.Min(1600,NumberValue(settings,"progressOverlayWidth",360))),height=Math.Max(160,Math.Min(1600,NumberValue(settings,"progressOverlayHeight",240)));
       int x=NumberValue(settings,"progressOverlayX",80),y=NumberValue(settings,"progressOverlayY",80),opacity=NumberValue(settings,"progressOverlayOpacity",60);
       string position=TextValue(settings,"progressOverlayPosition");if(position=="")position="top-right";
+      presetPosition=position; presetSize=new Size(width,height);
       object v;bool locked=settings==null||!settings.TryGetValue("progressOverlayLocked",out v)||Convert.ToBoolean(v);
       string signature=width+","+height+","+x+","+y+","+position;
       baseline=new Dictionary<string,object>{{"progressOverlayWidth",width},{"progressOverlayHeight",height},{"progressOverlayX",x},{"progressOverlayY",y},{"progressOverlayPosition",position},{"progressOverlayLocked",locked}};
@@ -1075,7 +1098,10 @@ namespace DshTakeover {
         // report its current layout against the settings that just arrived.
         if(position=="custom"&&emitted.Exists(entry=>entry.Key==signature&&(DateTime.UtcNow-entry.Value).TotalSeconds<=10)){
           geometry=signature;if(!sizing&&Bounds!=new Rectangle(x,y,width,height))EmitLayout();
-        } else {var area=Screen.PrimaryScreen.WorkingArea;if(position!="custom"){x=position.EndsWith("right")?area.Right-width-20:area.Left+20;y=position.StartsWith("bottom")?area.Bottom-height-20:area.Top+70;}var next=new Rectangle(x,y,width,height);if(Bounds!=next)Bounds=next;geometry=signature;}
+        } else {
+          var next=position=="custom"?new Rectangle(x,y,width,height):PresetBounds();
+          if(Bounds!=next)Bounds=next;geometry=signature;
+        }
       }
       if(!configured||configuredLocked!=locked){SetLocked(locked,false);configuredLocked=locked;}
       configured=true;remoteVisible=visible;BackgroundOpacity=Math.Max(.2,Math.Min(1,opacity/100.0));
@@ -1578,6 +1604,7 @@ namespace DshTakeover {
     internal bool Active { get { return window != IntPtr.Zero; } }
     internal bool Animating { get { return window != IntPtr.Zero && started != DateTime.MinValue; } }
     internal IntPtr Window { get { return window; } }
+    internal Rectangle ReservedBounds { get { return window!=IntPtr.Zero&&!returning&&!Native.IsIconic(window)?to:Rectangle.Empty; } }
     // The largest visible, unowned, non-tool top-level window of the process,
     // when that process runs the expected program.
     internal static IntPtr Find(int pid, string image) {

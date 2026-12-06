@@ -52,7 +52,7 @@
 - **前台操作**：适合你暂时不用电脑时。DSH 把工作窗口一直留在最前面，直接用鼠标键盘，不等你，也不在每步之后还原，所以最快、最稳，菜单也不会被打断。屏幕顶部提示“DSH 正在前台操作，请别动鼠标键盘”，按 Esc 随时停止。
 - **虚拟机**可选择本机 Hyper-V、Windows 沙盒（WSB）、本机 VirtualBox 或通过 WinRM 连接的 Windows。DSH 使用所选系统的桌面、文件和软件。首次使用时，按下方对应方式配置连接或检查环境。
 
-后台桌面上的程序只接受 UI 自动化和窗口消息，按坐标点击、拖拽、系统组合键和整屏截图到不了那里；需要这些时，agent 会关掉它，用 `desktop:"current"` 在你的桌面上重新打开。快捷方式、商店应用和已安装应用的名称只能在你的桌面上打开。已在你的桌面上运行的单实例程序会把窗口开在你的桌面上。普通设置保存和 MCP 重连会保留后台桌面上的程序；选 **虚拟机** 或退出 DSH 会关闭它们，没保存的内容会丢失。
+后台桌面上的程序只接受 UI 自动化和窗口消息，按坐标点击、拖拽、系统组合键和整屏截图到不了那里；如果 Word、Excel 等应用必须用真实输入才能编辑或保存，先保留后台窗口的未保存内容。允许短暂借用前台时，可通过 `desktop:"current"` 在你的桌面打开单独的副本，再核对实际保存的文件。快捷方式、商店应用和已安装应用的名称只能在你的桌面上打开。已在你的桌面上运行的单实例程序会把窗口开在你的桌面上。普通设置保存和 MCP 重连会保留后台桌面上的程序；选 **虚拟机** 或退出 DSH 会关闭它们，没保存的内容会丢失。
 
 ### 虚拟机（Hyper-V）
 
@@ -225,7 +225,7 @@ Choose by whether you are using the PC right now. You can switch at any time; th
 - **Foreground**: for when you step away. DSH keeps its window in front and uses the mouse and keyboard directly, does not wait for you and does not restore anything between steps, which is fastest and keeps menus open. The banner at the top says DSH is working in the foreground; press Esc to stop at any time.
 - **Virtual machine** supports local Hyper-V, Windows Sandbox (WSB), local VirtualBox, and Windows over WinRM. DSH uses the selected system’s desktop, files and apps. Follow the setup steps below for your connection.
 
-Apps on the hidden desktop take UI Automation and window messages only: clicks at screen positions, drags, system key combinations and full-screen screenshots cannot reach them. For those the agent closes the app and opens it again on your desktop with `desktop:"current"`. Shortcuts, Store apps and installed-app names open on your desktop only. A single-instance app already running on your desktop opens its window there. Ordinary settings changes and MCP reconnects keep the apps on the hidden desktop; choosing **Virtual machine** or quitting DSH closes them, and anything unsaved there is lost.
+Apps on the hidden desktop take UI Automation and window messages only: clicks at screen positions, drags, system key combinations and full-screen screenshots cannot reach them. If an app such as Word or Excel needs real input to edit or save, leave any unsaved work open. When borrowing the foreground is allowed, open a separate copy with `desktop:"current"` and verify the saved file. Shortcuts, Store apps and installed-app names open on your desktop only. A single-instance app already running on your desktop opens its window there. Ordinary settings changes and MCP reconnects keep the apps on the hidden desktop; choosing **Virtual machine** or quitting DSH closes them, and anything unsaved there is lost.
 
 ### Virtual machine (Hyper-V)
 

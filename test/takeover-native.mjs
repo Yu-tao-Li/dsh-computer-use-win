@@ -75,6 +75,17 @@ try {
       await until(async()=>{await pause(80);const next=await window();const same=['x','y','width','height'].every(side=>next[side]===corner[side]);corner=next;return same;},'The DSH window must settle in its corner');
       assert.ok(corner.x>before.x&&corner.width<=before.width,'In the corner: '+JSON.stringify({before,corner}));
       onTopShown=corner.topmost;
+      const settings={...DEFAULT_SETTINGS,progressOverlayPosition:'top-right'};
+      await control.command('progress',{enabled:true,settings,progress:{status:'working',startedAt:Date.now()}});
+      const nextBox=async()=>(await control.command('status')).progressBounds;
+      const float=await until(async()=>{
+        const box=await nextBox();
+        return box&&(box.x+box.width<=corner.x||box.x>=corner.x+corner.width||box.y+box.height<=corner.y||box.y>=corner.y+corner.height)&&box;
+      },'The preset progress window must not cover the compact host');
+      const custom={...settings,progressOverlayPosition:'custom',progressOverlayX:corner.x+25,progressOverlayY:corner.y+25};
+      await control.command('progress',{enabled:true,settings:custom,progress:{status:'working'}});
+      assert.deepEqual(await nextBox(),{...float,x:custom.progressOverlayX,y:custom.progressOverlayY},'Keep an explicitly positioned progress window where the user put it');
+      await control.command('progress',{enabled:false,settings});
       // As the backend does: the point first, then the window goes back. It
       // is not asked on top again while DSH works inside it.
       await control.command('test_point_to',{x:corner.x+(corner.width>>1),y:corner.y+(corner.height>>1)});
