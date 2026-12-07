@@ -3,6 +3,10 @@ const source=fs.readFileSync(new URL('../mcp/client.js',import.meta.url),'utf8')
 let definition;vm.runInNewContext(source.replace('return {apply,inject:', 'return {apply,dictionaries,inject:'),{window:{__ModuleLoader__:{load:d=>definition=d}}});
 const dict=definition.factory(()=>({})).dictionaries;
 assert.deepEqual(Object.keys(dict.zh).sort(),Object.keys(dict.en).sort());
+for(const locale of ['zh','en']){
+  const { signInStepHidden, browserVisible }=dict[locale];
+  assert.ok(signInStepHidden.includes(browserVisible),`${locale} sign-in guide must use the window toggle label`);
+}
 const errors=[];
 for(const [locale,entries] of Object.entries(dict))for(const [key,value] of Object.entries(entries)){
   let limit;

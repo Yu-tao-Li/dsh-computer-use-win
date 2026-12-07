@@ -1312,7 +1312,7 @@ window.__ModuleLoader__.load({
     "signInSetup": "How to keep website sign-ins",
     "signInStep1": "Sign in once inside the blue-framed DSH browser window to stay logged in; your personal browser stays untouched.",
     "signInStep2": "When a site asks to log in, DSH pauses for you to enter passwords and codes yourself.",
-    "signInStepHidden": "The DSH browser window is hidden: turn on “Show browser window” to sign in first, then turn it back off if you prefer.",
+    "signInStepHidden": "Turn on “Show window” to sign in, then turn it off again if you prefer.",
     "signInStepEdge": "Edge signs in automatically with your Windows Microsoft account (Bing, Outlook…). Choose Chrome to avoid this.",
     "signInStep3": "Sign-ins remain in the folder below even if switched off. To wipe them, exit DSH and delete that folder.",
     "signInRisks": "Risks",
