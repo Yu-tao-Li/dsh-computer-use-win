@@ -132,7 +132,7 @@ Assert-Equal (Test-InputWindow 211 200 $state) $true
 [WindowsComputerUseNative]::Popups.Add(400)
 Assert-Equal (Test-InputWindow 400 200 $state) $false
 [WindowsComputerUseNative]::Front=201
-Expect-Error {Assert-InFront $state} 'no longer in front'
+Expect-Error {Assert-InFront $state} 'no longer in front.*activate:true'
 [WindowsComputerUseNative]::Hit=201
 Expect-Error {Assert-PointOnTarget 10 20 200 $state} 'POINT_COVERED'
 [WindowsComputerUseNative]::Front=200;[WindowsComputerUseNative]::Hit=200

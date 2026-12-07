@@ -1748,7 +1748,7 @@ function Assert-InFront {
   if (-not $State.target) { return }
   $front = [WindowsComputerUseNative]::GetForegroundWindow().ToInt64()
   if (-not (Test-InputWindow $front $State.target $State)) {
-    throw 'The target window is no longer in front (another window took the foreground), so no input was sent. Try again.'
+    throw 'The target window is no longer in front, so the requested input was stopped. Check the target and retry. If foreground operation is intended, pass activate:true with the same window target.'
   }
 }
 

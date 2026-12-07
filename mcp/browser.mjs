@@ -726,6 +726,34 @@ function buildOutline(nodes, idOf, maxLines) {
 }
 
 const quadArea = q => Math.abs(q.reduce((sum,value,i)=>i%2===0?sum+value*q[(i+3)%8]-q[(i+2)%8]*q[i+1]:sum,0))/2;
+function visibleQuadPoint(quad, width, height) {
+  let polygon = [{ x: quad[0], y: quad[1] }, { x: quad[2], y: quad[3] },
+    { x: quad[4], y: quad[5] }, { x: quad[6], y: quad[7] }];
+  // Clip the actual polygon so a rotated element keeps an interior point.
+  // Keep the rounded hit-test coordinates inside the renderer's viewport.
+  for (const [axis, edge, sign] of [['x', 0, 1], ['x', width - 1, -1], ['y', 0, 1], ['y', height - 1, -1]]) {
+    if (!polygon.length) return null;
+    const clipped = [];
+    let previous = polygon.at(-1);
+    for (const point of polygon) {
+      const inside = sign * (point[axis] - edge) >= 0;
+      if (inside !== (sign * (previous[axis] - edge) >= 0)) {
+        const t = (edge - previous[axis]) / (point[axis] - previous[axis]);
+        clipped.push({ x: previous.x + t * (point.x - previous.x), y: previous.y + t * (point.y - previous.y) });
+      }
+      if (inside) clipped.push(point);
+      previous = point;
+    }
+    polygon = clipped;
+  }
+  const doubleArea = polygon.reduce((sum, point, i) => {
+    const next = polygon[(i + 1) % polygon.length];
+    return sum + point.x * next.y - next.x * point.y;
+  }, 0);
+  if (Math.abs(doubleArea) <= 2) return null;
+  return { x: polygon.reduce((sum, point) => sum + point.x, 0) / polygon.length,
+    y: polygon.reduce((sum, point) => sum + point.y, 0) / polygon.length };
+}
 const render = lines => lines.map(line => `${'  '.repeat(line.depth)}${line.id ? `[${line.id}] ` : ''}${line.text}`).join('\n');
 
 const KEYS = {
@@ -2040,7 +2068,7 @@ export class BrowserLane {
     return line;
   }
 
-  // Scroll the element into view, take the center of its first visible box and
+  // Scroll the element into view, take a point inside its visible portion and
   // make sure the element, or what it is part of, is what receives a click there.
   async pointFor(tab, backendNodeId, resolvedObjectId) {
     const targetObj = resolvedObjectId ?? await this.resolveElement(tab, backendNodeId);
@@ -2048,15 +2076,20 @@ export class BrowserLane {
     let quads;
     try { ({ quads } = await this.send(tab, 'DOM.getContentQuads', { backendNodeId })); }
     catch { fail('BROWSER_ELEMENT_STALE', `element ${this.idFor(tab, backendNodeId)} has no layout box; read the page again`); }
-    const quad = quads.find(item => quadArea(item) > 1);
-    if (!quad) fail('BROWSER_ELEMENT_NOT_VISIBLE', `element ${this.idFor(tab, backendNodeId)} is not visible on the page`);
-    const x = (quad[0] + quad[2] + quad[4] + quad[6]) / 4, y = (quad[1] + quad[3] + quad[5] + quad[7]) / 4;
+    const session = this.frames.frame(tab, backendNodeId)?.sessionId ?? tab.sessionId;
+    const viewport = await this.frames.layoutViewport(tab, session);
+    const { clientWidth, clientHeight } = viewport;
+    let point;
+    for (const quad of quads) {
+      point = visibleQuadPoint(quad, clientWidth, clientHeight);
+      if (point) break;
+    }
+    if (!point) fail('BROWSER_ELEMENT_NOT_VISIBLE', `element ${this.idFor(tab, backendNodeId)} is outside the viewport or has no visible area; read or scroll the page`);
     let covering = null;
-    // The hit test is best effort: a failure here leaves the click to the page.
-    // Like a real click it passes through pointer-events:none layers (a page's
-    // decoration, DSH's own pointer layer); ignorePointerEventsNone would hit them.
+    // Like real input, the hit test passes through pointer-events:none layers.
+    // A framed target still has to pass the hit test and its ancestor checks.
     try {
-      const hit = await this.frames.hit(tab, backendNodeId, x, y);
+      const hit = await this.frames.hit(tab, backendNodeId, point, viewport);
       if (!sameFrameNode(hit.backendNodeId, backendNodeId)) {
         const sameFrame = hit.backendNodeId?.frameId === backendNodeId?.frameId
           && hit.backendNodeId?.document === backendNodeId?.document
@@ -2072,7 +2105,7 @@ export class BrowserLane {
     } catch(error) { if(backendNodeId?.frameId)throw new Error('BROWSER_HIT_TEST_FAILED: '+error.message); }
     // The covering element's id is offered for the next call.
     if (covering) fail('BROWSER_ELEMENT_COVERED', `element ${this.idFor(tab, backendNodeId)} is covered by ${await this.describeNode(tab, covering)} [${this.idFor(tab, covering)}]; close or scroll past it first`);
-    return this.frames.rootPoint(tab,backendNodeId,{x,y});
+    return this.frames.rootPoint(tab,backendNodeId,point);
   }
 
   // alert/confirm/prompt and beforeunload hold the call that raised them until

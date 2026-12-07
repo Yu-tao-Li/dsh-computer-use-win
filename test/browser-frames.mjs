@@ -11,6 +11,26 @@ let origin,cross;
 const canvasFixture=`<canvas id="canvas" width="200" height="120" style="position:absolute;left:700px;top:80px;background:#dce9f4"></canvas><p id="canvasState" style="position:absolute;left:700px;top:210px">Canvas ready</p><script>let down=false,dragged=false;canvas.onpointerdown=()=>{down=true;dragged=false};canvas.onpointermove=()=>{if(down)dragged=true};canvas.onpointerup=e=>{canvasState.textContent=dragged?'Canvas dragged':'Canvas clicked';down=false;window.lastPointerUp={x:e.clientX,y:e.clientY}};</script>`;
 const server=http.createServer((req,res)=>{
   res.setHeader('content-type','text/html; charset=utf-8');
+  if(req.url==='/viewport')return res.end(`<title>Clipped targets</title><style>
+body{width:3100px;height:3200px}
+button{position:fixed}
+#tall{top:0;left:220px;width:240px;height:3200px}
+#thin{top:100px;left:-40px;width:48px;height:48px}
+#rotated{top:220px;left:-200px;width:380px;height:40px;transform:rotate(-25deg)}
+#outside{top:0;left:-300px;width:50px;height:80px}
+#scrolled{position:absolute;left:1650px;top:2200px;width:130px;height:40px}
+#cover{position:fixed;inset:0 0 0 210px;background:white;z-index:2}
+</style><button id="tall">Tall target</button><button id="thin">Thin target</button>
+<button id="rotated">Rotated target</button><button id="outside">Outside target</button>
+<button id="scrolled">Scrolled target</button>
+<div id="cover" hidden>Blocking layer</div><script>
+for(const button of document.querySelectorAll('button'))button.onclick=event=>{
+  button.dataset.clicked=String(event.isTrusted);
+};
+</script>`);
+  if(req.url==='/scrolled-frame')return res.end(`<title>Scrolled frame parent</title>
+<div style="height:3200px"></div><iframe src="${cross}/child" style="position:absolute;left:110px;top:1800px;width:480px;height:260px"></iframe>
+<div id="cover" style="display:none;position:fixed;inset:0;background:white;z-index:4">Parent obstruction</div>`);
   if(req.url==='/')return res.end(`<title>Frame parent</title><style>iframe{position:absolute;width:480px;height:260px;border:8px solid #284;left:100px;top:150px}#same{top:530px}#cover{display:none;position:fixed;left:90px;top:140px;width:560px;height:300px;background:white;z-index:99}</style><button id="show" onclick="cover.style.display='block'">Cover frame</button><button onclick="cover.style.display='none'">Uncover frame</button><div id="cover">Parent obstruction</div><iframe id="remote" src="${cross}/child"></iframe><iframe id="same" src="${origin}/same"></iframe>${canvasFixture}`);
   if(req.url==='/child'||req.url==='/changed')return res.end(`<title>Cross frame</title><label>Frame input <input></label><label>Frame password <input type="password" value="frame-secret"></label><input aria-label="Frame code" autocomplete="one-time-code" value="123456"><button onclick="this.textContent='Frame clicked'">Frame click</button><iframe style="width:240px;height:120px" src="${origin}/nested"></iframe>`);
   if(req.url==='/same')return res.end('<title>Same frame</title><label>Same input <input></label><button onclick="this.textContent=\'Same clicked\'">Same click</button>');
@@ -86,6 +106,35 @@ try{
   try{await assert.rejects(lane.run('drag',{browserTab:tab.key,path:[{x:750,y:150},{x:800,y:150},{x:850,y:150}]},request),/CANCELLED/);}
   finally{lane.input=originalInput;}
   assert.deepEqual((await lane.send(tab,'Runtime.evaluate',{expression:'window.lastPointerUp',returnByValue:true})).result.value,{x:800,y:150});checks.push('cancelled-page-drag-releases-at-current-point');
+  const viewportPage=await lane.run('set_value',{elementId:'new-tab',value:origin+'/viewport'},{});
+  const viewportTab=lane.tabs.get(viewportPage.meta.opened.id);
+  const viewportTargets=Object.fromEntries(viewportPage.text.split('\n').flatMap(line=>{
+    const match=/\[(.+?)\] button "(Tall|Thin|Rotated|Outside|Scrolled) target"/.exec(line);
+    return match?[[match[2],match[1]]]:[];
+  }));
+  assert.deepEqual(Object.keys(viewportTargets).sort(),['Outside','Rotated','Scrolled','Tall','Thin']);
+  await assert.rejects(lane.run('click',{elementId:viewportTargets.Outside},{}),/BROWSER_ELEMENT_NOT_VISIBLE/);
+  await lane.send(viewportTab,'Runtime.evaluate',{expression:"document.getElementById('cover').hidden=false"});
+  await assert.rejects(lane.run('click',{elementId:viewportTargets.Tall},{}),/BROWSER_ELEMENT_COVERED/);
+  await lane.send(viewportTab,'Runtime.evaluate',{expression:"document.getElementById('cover').hidden=true"});
+  const clickedTargets=async()=>(await lane.send(viewportTab,'Runtime.evaluate',{
+    expression:'[...document.querySelectorAll("button")].map(button=>button.dataset.clicked??null)',returnByValue:true
+  })).result.value;
+  assert.deepEqual(await clickedTargets(),[null,null,null,null,null],'Rejected input must reach no button');
+  for(const kind of ['Tall','Thin','Rotated'])await lane.run('click',{elementId:viewportTargets[kind]},{});
+  assert.deepEqual(await clickedTargets(),['true','true','true',null,null]);checks.push('partially-visible-and-transformed-targets');
+  await lane.run('click',{elementId:viewportTargets.Scrolled},{});
+  const scrolled=await lane.frames.layoutViewport(viewportTab,viewportTab.sessionId);
+  assert.ok(scrolled.pageX>0&&scrolled.pageY>scrolled.clientHeight,'The target needs both document scroll offsets');
+  assert.deepEqual(await clickedTargets(),['true','true','true',null,'true']);checks.push('scrolled-root-hit-test');
+  const scrolledPage=await lane.run('set_value',{elementId:'new-tab',value:origin+'/scrolled-frame'},{});
+  const parentTab=lane.tabs.get(scrolledPage.meta.opened.id);
+  const frameTarget=(await lane.find(parentTab,{query:'Frame click'})).meta.results.find(item=>item.role==='button').id;
+  await lane.run('click',{elementId:frameTarget},{});
+  assert.ok((await lane.frames.layoutViewport(parentTab,parentTab.sessionId)).pageY>1000);
+  assert.match((await lane.outline(parentTab)).lines.map(line=>line.text).join('\n'),/Frame clicked/);
+  await lane.send(parentTab,'Runtime.evaluate',{expression:"document.getElementById('cover').style.display='block'"});
+  await assert.rejects(lane.run('click',{elementId:frameTarget},{}),/BROWSER_ELEMENT_COVERED/);checks.push('scrolled-parent-frame-hit-test');
   await writeFile(path.join(root,'results.json'),JSON.stringify({passed:true,checks},null,2));
   console.log(JSON.stringify({passed:true,checks,physicalInputSent:false,root}));
 }catch(error){

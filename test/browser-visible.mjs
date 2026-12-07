@@ -30,7 +30,8 @@ assert.deepEqual([bridgeConfig({browserApp:'chrome',browserSignIn:true}).env.WCU
 assert.match(browserRoutingInstructions({}),/isolated DSH browser without the user's sign-ins/);
 assert.match(browserRoutingInstructions({browserSignIn:true}),/DSH browser, whose profile is kept.*never type passwords.*sign in once in the DSH browser window.*ask the user unless/);
 const browserWindowLabel=JSON.parse(fs.readFileSync(new URL('../client/strings/en.json',import.meta.url),'utf8')).browserVisible;
-assert.doesNotMatch(browserRoutingInstructions({browserSignIn:true}),/user's own browser/);
+assert.match(browserRoutingInstructions({browserSignIn:true}),/While the user's own browser is connected/);
+assert.doesNotMatch(browserRoutingInstructions({browserSignIn:true,browserExtension:false,browserAttachUser:false}),/user's own browser/);
 assert.equal(browserRoutingInstructions({browserSignIn:true}).includes(browserWindowLabel),false);
 assert.match(browserRoutingInstructions({browserSignIn:true,browserVisible:false}),/window is hidden now/);
 assert(browserRoutingInstructions({browserSignIn:true,browserVisible:false}).includes(browserWindowLabel));

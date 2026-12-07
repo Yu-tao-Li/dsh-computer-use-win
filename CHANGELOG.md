@@ -14,6 +14,7 @@ Your connected browser comes first in settings and opens new tabs by default. Wi
 - **Your browser** is the recommended option and appears first. New tabs use your connected browser first. If the extension is installed and disconnected, DSH explains that it opened the tab in its separate browser profile. You can also request the dedicated browser directly.
 - Store installation comes first, with separate prompts for store and local installation. The fallback panel groups installation from local files and remote debugging, with its own browser selector.
 - The dedicated DSH browser uses a separate profile, with collapsible sign-in instructions. Choosing Firefox there keeps the local Chrome or Edge connection available.
+- 修复网页滚动后可能无法按控件 ID 点击、滚动或触发链接的问题。视口边缘的控件按露出的部分取点，完全在视口外或被遮挡时仍会停止本次操作。 / Fix element-based clicks, scrolling and link activation after a page scroll. Controls at the edge of the viewport use their visible area. Controls outside the viewport or covered by another element still stop the action.
 - 设置对话框和插件页都检查了中英文、浅色和深色。英文对话开关、桌面方式与同排选项对齐，停止键图块完整显示默认或自定义按键。安装备用办法和保留登录说明展开时有「折叠」入口。README 使用各自语言的真实对话、设置截图和浮窗回放。
 - Checked the settings dialog and Plugins page in Chinese and English, in both light and dark themes. The Chat switch and desktop selectors stay on their label rows, and the stop-key tile shows all its keys. Expanded fallback and sign-in instructions show **Collapse**. The README uses real chats, settings screenshots, and overlay replays in each language.
 
@@ -22,7 +23,7 @@ Your connected browser comes first in settings and opens new tabs by default. Wi
 
 - Word、Excel 等应用需要真实输入时，少打扰模式可在允许借用前台的情况下用单独副本继续。隐藏桌面上的未保存内容会保留，完成后核对实际保存的文件。 / In Low disruption mode, Word, Excel and similar apps can use a separate copy on the current desktop when the task needs real input and foreground use is allowed. Unsaved work on the hidden desktop stays open. DSH is asked to verify the saved file.
 
-- 前台方式下，如果预设的思考与操作浮窗会挡住缩小后的 DSH 窗口，浮窗会在操作期间移开，保留你设置的自定义位置。 / A preset progress overlay moves aside while it would cover the compact DSH window in Foreground mode. Custom positions stay where you put them.
+- 前台方式下，预设的思考与操作浮窗会限制在主屏工作区内，并在挡住缩小后的 DSH 窗口时移开。自定义位置保持原样。前台输入遇到目标失去焦点时，会提示先核对目标窗口再重试。 / The preset progress overlay fits inside the primary monitor's work area and moves aside if it would cover the compact DSH window. Custom positions stay where you put them. If the target loses focus during foreground input, the error tells you to verify the window before retrying.
 
 - [#120](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/120) 第一次调用桌面工具时才连接虚拟机或启动 Windows 沙盒。关闭沙盒后 MCP 连接继续可用，下一次调用才会重开。感谢 [@xiaobaijunya](https://github.com/xiaobaijunya)。
 - VM connections and Windows Sandbox start on the first desktop tool call. Closing a sandbox keeps its MCP connection available until the next tool call starts a fresh sandbox.
