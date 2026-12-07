@@ -20,8 +20,8 @@
                                   },
                     "takeover":  {
                                      "file":  "wcu-takeover-netfx.dll",
-                                     "sourceHash":  "4f0426ca9ea48691",
-                                     "sha256":  "95f3e474ff76b46229deaffaf3d6dcf6853589449724827500fbf373e113c5ea"
+                                     "sourceHash":  "1c7993da3a60c13d",
+                                     "sha256":  "b8e6a14ba830a7abd87eb1db8dda12801b74d85fa31f4b427acb96f7f4574977"
                                  }
                 }
 }

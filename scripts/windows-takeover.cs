@@ -216,6 +216,10 @@ namespace DshTakeover {
       var info = new MonitorInfo { size = (uint)Marshal.SizeOf(typeof(MonitorInfo)) };
       return GetMonitorInfo(MonitorFromWindow(window, 2), ref info) ? info.work.Bounds : Rectangle.Empty;
     }
+    internal static Rectangle PrimaryWorkArea() {
+      var info = new MonitorInfo { size = (uint)Marshal.SizeOf(typeof(MonitorInfo)) };
+      return GetMonitorInfo(MonitorFromPoint(new Point(0,0), 1), ref info) ? info.work.Bounds : Screen.PrimaryScreen.WorkingArea;
+    }
   }
 
   // Where the user's own mouse last moved, for the overlay's lock button. A
@@ -769,6 +773,16 @@ namespace DshTakeover {
         } else if (action == "test_pointer_layout" && testMode) {
           var bounds = PointerFrame.LayoutForPoint(new Native.Point(Get(command,"x",0),Get(command,"y",0)), new Rectangle(Get(command,"left",0),Get(command,"top",0),Get(command,"width",1920),Get(command,"height",1080)), (float)Get(command,"scale",1.0));
           Emit(new { id=id,ok=true,left=bounds.X,top=bounds.Y,width=bounds.Width,height=bounds.Height }); return;
+        } else if (action == "test_compact_geometry" && testMode) {
+          var work=new Rectangle(Get(command,"left",0),Get(command,"top",0),Get(command,"width",1920),Get(command,"height",1040));
+          var primary=new Rectangle(0,0,Get(command,"primaryWidth",1920),Get(command,"primaryHeight",1040));
+          var compactBounds=HostCompact.CompactBounds(work,work.Size,(float)Get(command,"scale",1.0));
+          var presetSize=new Size(Get(command,"overlayWidth",360),Get(command,"overlayHeight",240));
+          var position=Get(command,"position","top-right");
+          var resting=ProgressFrame.PresetBounds(primary,presetSize,position,Rectangle.Empty);
+          var reserved=ProgressFrame.PresetBounds(primary,presetSize,position,compactBounds);
+          Emit(new { id=id,ok=true,compact=new[]{compactBounds.X,compactBounds.Y,compactBounds.Width,compactBounds.Height},
+            resting=new[]{resting.X,resting.Y,resting.Width,resting.Height},reserved=new[]{reserved.X,reserved.Y,reserved.Width,reserved.Height} }); return;
         } else if(action=="test_displays"&&testMode) {
           object supplied;if(!command.TryGetValue("displays",out supplied)||!(supplied is System.Collections.IEnumerable))throw new ArgumentException("Displays array required");
           var next=new List<Rectangle>();
@@ -1063,17 +1077,18 @@ namespace DshTakeover {
     internal bool ClickThrough {get{return (Native.GetWindowLong(Handle,-20)&0x08000020)==0x08000020;}}
     static string TextValue(Dictionary<string,object> data,string key){object v;if(data==null||!data.TryGetValue(key,out v)||v==null)return "";string s=Convert.ToString(v);return s.Length>1200?s.Substring(s.Length-1200):s;}
     static int NumberValue(Dictionary<string,object> data,string key,int fallback){object v;return data!=null&&data.TryGetValue(key,out v)?Convert.ToInt32(v):fallback;}
-    Rectangle PresetBounds() {
-      var area=Screen.PrimaryScreen.WorkingArea;
-      int margin=20,width=presetSize.Width,height=presetSize.Height;
-      int x=presetPosition.EndsWith("right")?area.Right-width-margin:area.Left+margin;
-      int y=presetPosition.StartsWith("bottom")?area.Bottom-height-margin:area.Top+70;
+    Rectangle PresetBounds() { return PresetBounds(Native.PrimaryWorkArea(),presetSize,presetPosition,compactBounds); }
+    internal static Rectangle PresetBounds(Rectangle area,Size size,string position,Rectangle compactBounds) {
+      int width=Math.Min(size.Width,area.Width),height=Math.Min(size.Height,area.Height);
+      int xMargin=Math.Min(20,(area.Width-width)/2),yMargin=Math.Min(20,area.Height-height);
+      int x=position.EndsWith("right")?area.Right-width-xMargin:area.Left+xMargin;
+      int y=position.StartsWith("bottom")?area.Bottom-height-yMargin:area.Top+Math.Min(70,area.Height-height);
       var preferred=new Rectangle(x,y,width,height);
       if(!preferred.IntersectsWith(compactBounds))return preferred;
-      var below=new Rectangle(x,compactBounds.Bottom+margin,width,height);
-      if(area.Contains(below)&&below.Bottom<=area.Bottom-margin)return below;
-      int otherX=presetPosition.EndsWith("right")?area.Left+margin:area.Right-width-margin;
-      var other=new Rectangle(otherX,area.Bottom-height-margin,width,height);
+      var below=new Rectangle(x,compactBounds.Bottom+20,width,height);
+      if(area.Contains(below)&&below.Bottom<=area.Bottom-yMargin)return below;
+      int otherX=position.EndsWith("right")?area.Left+xMargin:area.Right-width-xMargin;
+      var other=new Rectangle(otherX,area.Bottom-height-yMargin,width,height);
       return area.Contains(other)&&!other.IntersectsWith(compactBounds)?other:preferred;
     }
     internal void ReserveCompactWindow(Rectangle bounds) {
@@ -1632,6 +1647,12 @@ namespace DshTakeover {
       if (left < 0 || top < 0 || right < 0 || bottom < 0 || left > 32 || right > 32 || bottom > 32 || top > 32) return target;
       return Rectangle.FromLTRB(target.Left - left, target.Top - top, target.Right + right, target.Bottom + bottom);
     }
+    internal static Rectangle CompactBounds(Rectangle work,Size visible,float scale) {
+      int margin=Math.Min((int)(16*scale),Math.Min(work.Width,work.Height)/4);
+      int width=Math.Min(Math.Min(visible.Width,work.Width-2*margin),Math.Max((int)(380*scale),Math.Min((int)(560*scale),(int)(work.Width*.3))));
+      int height=Math.Min(Math.Min(visible.Height,work.Height-2*margin),Math.Max((int)(480*scale),Math.Min((int)(760*scale),(int)(work.Height*.66))));
+      return new Rectangle(work.Right-width-margin,work.Top+margin,width,height);
+    }
     internal void Start(int pid, string image) {
       if (window != IntPtr.Zero && !returning) return;
       if (window != IntPtr.Zero && returning) { returning = false; held = 0; Begin(Current(), to); Raise(); return; }
@@ -1645,11 +1666,7 @@ namespace DshTakeover {
       original = rect.Bounds;
       WriteMarker(pid);
       float scale = 1f; try { uint dpi = Native.GetDpiForWindow(found); if (dpi > 0) scale = dpi / 96f; } catch (EntryPointNotFoundException) { }
-      Rectangle visible = maximized ? work : original;
-      int width = Math.Min(visible.Width, Math.Max((int)(380 * scale), Math.Min((int)(560 * scale), (int)(work.Width * .3)))),
-          height = Math.Min(visible.Height, Math.Max((int)(480 * scale), Math.Min((int)(760 * scale), (int)(work.Height * .66))));
-      int margin = (int)(16 * scale);
-      var corner = new Rectangle(work.Right - width - margin, work.Top + margin, width, height);
+      var corner = CompactBounds(work,(maximized?work:original).Size,scale);
       // A maximized window first returns to normal (without activation) and
       // shrinks from the full work area.
       if (maximized) { Native.ShowWindowAsync(found, 4); from = work; }

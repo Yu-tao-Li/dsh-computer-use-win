@@ -108,12 +108,23 @@ function Start-WsbStoreDesktop([string]$Cli, [string]$Id, [string]$Xml) {
   return Start-Process -FilePath $Cli -ArgumentList @('connect','--id',$Id,'--raw') -WindowStyle Hidden -PassThru
 }
 
+function Get-WsbLegacyProcesses([string]$Executable) {
+  if ($env:NODE_ENV -eq 'test' -and $env:WCU_WSB_TEST_EXE) {
+    if ($Executable) {
+      Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($Executable)) -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -eq $Executable }
+    }
+    return
+  }
+  Get-Process -Name WindowsSandbox -ErrorAction SilentlyContinue
+}
+
 function Get-WsbProbeState {
   $edition = Get-WsbEdition
   $homeEdition = $edition -match '^Core'
   $sandboxExe = Get-WsbExecutable
   $nodeInfo = Get-WsbHostNode
-  $alreadyRunning = [bool](Get-Process -Name WindowsSandbox -ErrorAction SilentlyContinue)
+  $alreadyRunning = [bool](Get-WsbLegacyProcesses $sandboxExe)
   if (-not $homeEdition -and $sandboxExe -and $nodeInfo -and -not $alreadyRunning) {
     $cli = Get-WsbCli
     if ($cli) { $alreadyRunning = @(Get-WsbInstanceIds $cli).Count -gt 0 }
@@ -351,7 +362,7 @@ $instanceId = $null
 $cli = $null
 try {
   $probe = Get-WsbProbeState
-  if ($probe.missing -eq 'WCU_WSB_ALREADY_RUNNING') {
+  if ($probe.missing -eq 'WCU_WSB_ALREADY_RUNNING' -and -not ($env:NODE_ENV -eq 'test' -and $env:WCU_WSB_TEST_EXE)) {
     $sandboxes = Get-CimInstance Win32_Process -Filter "Name='WindowsSandbox.exe'" -ErrorAction SilentlyContinue
     $stale = @(Find-StaleWsbProcess $sandboxes ([IO.Path]::GetTempPath()))
     foreach ($candidate in $stale) {

@@ -23,6 +23,20 @@ const event = (type, data, who = session) => handlers['session/event'](who, { ty
 const wait = async predicate => { const until = Date.now() + 5000; do { await new Promise(r => setTimeout(r, 100)); await control.sync(); const value = await control.command('status'); if (predicate(value)) return value; } while (Date.now() < until); throw Error('Progress overlay did not update'); };
 try {
   const initial = await control.command('status');
+  const leftScreen=await control.command('test_compact_geometry',{left:-2560,top:-120,width:2560,height:1400,scale:1.5});
+  assert.deepEqual(leftScreen.compact,[-792,-96,768,924],'150% host sizes and stays on a negative-coordinate secondary monitor');
+  assert.deepEqual(leftScreen.resting,[1540,70,360,240]);
+  assert.deepEqual(leftScreen.reserved,leftScreen.resting,'A host on another monitor must not displace the preset');
+  const upperScreen=await control.command('test_compact_geometry',{left:320,top:-900,width:1600,height:900,scale:1.25});
+  assert.deepEqual(upperScreen.compact,[1420,-880,480,600],'125% host uses its own monitor origin and scale');
+  assert.deepEqual(upperScreen.reserved,upperScreen.resting);
+  const sameScreen=await control.command('test_compact_geometry',{width:1920,height:1040,scale:1});
+  assert.deepEqual(sameScreen.compact,[1344,16,560,686]);
+  assert.deepEqual(sameScreen.reserved,[1540,722,360,240],'The visible preset moves below the host when both share the primary');
+  const smallPrimary=await control.command('test_compact_geometry',{left:-2560,width:2560,height:1400,scale:1.5,
+    primaryWidth:1280,primaryHeight:700,overlayWidth:1600,overlayHeight:720,position:'bottom-right'});
+  assert.deepEqual(smallPrimary.resting,[0,0,1280,700],'Wide presets stay inside a smaller primary instead of spilling onto the left display');
+  assert.deepEqual(smallPrimary.reserved,smallPrimary.resting);
   await handlers['tools/execute']({ name: 'mcp__wincu__windows_computer_use_wait', arguments: { milliseconds: 1 }, agent }, async () => true);
   event('step/start', { step: 3 });
   event('assistant/chunk', { step: 3, chunk: { type: 'reasoning-delta', text: 'Fixture reasoning: inspecting the result.' } });
