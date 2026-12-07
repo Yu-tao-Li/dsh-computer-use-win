@@ -8,7 +8,7 @@ $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($WsbScriptPath, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
 
-foreach ($fnName in @('New-WsbConfigXml', 'Get-WsbProbeState', 'Get-GuestLeaseState', 'Get-WsbHandoffCli')) {
+foreach ($fnName in @('New-WsbConfigXml', 'Get-WsbLegacyProcesses', 'Get-WsbProbeState', 'Get-GuestLeaseState', 'Get-WsbHandoffCli', 'Find-StaleWsbProcess')) {
   $fnAst = $ast.Find({ param($node)
     $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $fnName
   }, $true)
@@ -43,6 +43,8 @@ if ($cmdText -notlike '*C:\WincuWorker\scripts\wsb-desktop.ps1*-Mode Guest*-Gues
   function Get-WsbEdition { return $script:mockEdition }
   function Get-WsbExecutable { return $script:mockExe }
   function Get-WsbHostNode { return $script:mockNode }
+  function Get-WsbLegacyProcesses { if ($script:mockLegacy) { return 'mock-legacy-sandbox' } }
+  $script:mockLegacy = $false
 
   $script:mockEdition = 'CoreCountrySpecific'
   $script:mockExe = $null
@@ -61,6 +63,10 @@ if ($cmdText -notlike '*C:\WincuWorker\scripts\wsb-desktop.ps1*-Mode Guest*-Gues
   $script:mockNode = @{ path = 'C:\Program Files\nodejs\node.exe'; version = 'v22.0.0'; major = 22 }
   $s = Get-WsbProbeState
   if (-not $s.available -or $null -ne $s.reason -or $null -ne $s.missing) { throw 'Ready probe failed' }
+  $script:mockLegacy = $true
+  $s = Get-WsbProbeState
+  if ($s.available -or $s.missing -ne 'WCU_WSB_ALREADY_RUNNING') { throw 'An existing legacy sandbox must be left to its owner' }
+  $script:mockLegacy = $false
   $script:mockCli = 'fixture-cli'
   $s = Get-WsbProbeState
   if ($s.available -or $s.missing -ne 'WCU_WSB_ALREADY_RUNNING') { throw 'An existing Store sandbox must be left to its owner' }
@@ -100,10 +106,26 @@ try {
   [IO.File]::SetLastWriteTimeUtc($leaseFile, [DateTime]::UtcNow.AddSeconds(-60))
   if ((Get-GuestLeaseState $leaseFile) -ne 'expired') { throw 'Stale lease must be expired' }
 
+  $fixtures = @(foreach ($state in @('expired', 'active', 'foreign')) {
+    $stageName = if ($state -eq 'foreign') { 'user-sandbox' } else { 'wcu-wsb-' + [Guid]::NewGuid().ToString('N') }
+    $stage = Join-Path $tempRoot $stageName
+    $relay = Join-Path $stage 'relay'
+    [void][IO.Directory]::CreateDirectory($relay)
+    $config = Join-Path $stage 'wincu.wsb'
+    [IO.File]::WriteAllText($config, '')
+    [IO.File]::WriteAllText((Join-Path $relay 'worker.json'), '{}')
+    $lease = Join-Path $relay 'lease'
+    [IO.File]::WriteAllText($lease, '')
+    if ($state -ne 'active') { [IO.File]::SetLastWriteTimeUtc($lease, [DateTime]::UtcNow.AddSeconds(-60)) }
+    [pscustomobject]@{ Name = 'WindowsSandbox.exe'; CommandLine = ('WindowsSandbox.exe "' + $config + '"'); State = $state }
+  })
+  $stale = @(Find-StaleWsbProcess $fixtures $tempRoot)
+  if ($stale.Count -ne 1 -or $stale[0].State -ne 'expired') { throw 'Orphan detection must preserve active or user-created sandboxes' }
+
   # Compile mock WindowsSandbox.exe
   $mockBinDir = Join-Path $tempRoot 'mock-bin'
   [void][IO.Directory]::CreateDirectory($mockBinDir)
-  $mockExe = Join-Path $mockBinDir 'WindowsSandbox.exe'
+  $mockExe = Join-Path $mockBinDir 'wcu-fixture-sandbox.exe'
   $csSource = @'
 using System;
 using System.Collections.Generic;
@@ -339,7 +361,7 @@ try {
     throw "Relay roundtrip failed (exit=$driverExit): out=$driverOut err=$driverErr"
   }
   Start-Sleep -Milliseconds 300
-  if (Get-Process -Name WindowsSandbox -ErrorAction SilentlyContinue) {
+  if (Get-WsbLegacyProcesses $mockExe) {
     throw 'Mock WindowsSandbox process remained alive after relay closed'
   }
   if (@(Get-ChildItem -LiteralPath $stageTemp -Directory -Filter 'wcu-wsb-*').Count -ne 0) {

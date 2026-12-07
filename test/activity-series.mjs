@@ -3,8 +3,9 @@ import {mkdtemp,readFile,writeFile} from 'node:fs/promises';
 import {readFileSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {installActivity,readableAbort,ACTIVITY_IDLE_MS} from '../mcp/activity.mjs';
-import {TakeoverControl} from '../mcp/takeover.mjs';
+import {installActivity,readableAbort,ACTIVITY_IDLE_MS,PLAN_REQUIRED} from '../mcp/activity.mjs';
+import {TakeoverControl,atomicJson} from '../mcp/takeover.mjs';
+import {setTimeout as delay} from 'node:timers/promises';
 import {DEFAULT_SETTINGS} from '../mcp/settings.mjs';
 const root=await mkdtemp(path.join(os.tmpdir(),'wcu-activity-series-'));
 const activityFile=path.join(root,'activity.json'),configFile=path.join(root,'settings.json');
@@ -27,7 +28,7 @@ assert.equal(readableAbort({signal:stopButton.signal},realError),realError,'A re
 await assert.rejects(call({session:{id:'b'},phase:{kind:'running',turn:4}}),/COMPUTER_USE_BUSY/);
 handlers['session/event'](session,{type:'turn/end',data:{turn:3}});
 assert.equal(JSON.parse(await readFile(activityFile,'utf8')).active,true,'An older turn must not release the current owner');
-await writeFile(configFile,JSON.stringify({...DEFAULT_SETTINGS,indicatorIdleMs:200}));
+await writeFile(configFile,JSON.stringify({...DEFAULT_SETTINGS,progressOverlayEnabled:true,indicatorIdleMs:200}));
 const control=new TakeoverControl({activityFile,configFile,stateFile:path.join(root,'state.json'),testMode:true});
 control.disabledForTest=false;
 try{
@@ -197,3 +198,78 @@ try{
  assert.equal(localeControl.locale,'zh','The preview is drawn in the new language');
  console.log(JSON.stringify({idleLanguageChangeReachesPreview:true}));
 }finally{await localeControl.close();for(const dispose of localeDisposers)dispose?.();}
+// DeepSeek's plan: a turn's first desktop call without one is refused before
+// it runs; once given, the turn's later calls go through. Turned off (the
+// plugin's own grouping), nothing is asked for, and the switch applies at once.
+{
+ const handlers={},disposers=[];let ask=true,ran=0;
+ installActivity({on:(name,fn)=>{handlers[name]=fn;},effect:fn=>disposers.push(fn()),logger:{error:error=>{throw error;}}},path.join(root,'plan-activity.json'),{requirePlan:()=>ask});
+ const call=(turn,args)=>handlers['tools/execute']({name:'mcp__wincu__windows_computer_use_wait',arguments:args,agent:{session:{id:'plan'},phase:{kind:'running',turn}},signal:new AbortController().signal},async()=>{ran++;return {content:[]};});
+ const health=await handlers['tools/execute']({name:'mcp__wincu__windows_computer_use_tools',arguments:{},agent:{session:{id:'plan'},phase:{kind:'running',turn:1}},signal:new AbortController().signal},async()=>'next');
+ assert.equal(health,'next','The tool loader takes no plan and is never refused');
+ const refused=await call(1,{milliseconds:1});
+ assert.equal(refused.isError,true);assert.match(refused.content[0].text,/PLAN_REQUIRED:/);assert.equal(ran,0,'A refused call does nothing');
+ await call(1,{milliseconds:1,plan:['等一下'],task:1});await call(1,{milliseconds:1,task:1});
+ assert.equal(ran,2,'After the plan, the turn goes on without repeating it');
+ assert.equal((await call(2,{milliseconds:1})).isError,true,'Each turn asks again');
+ ask=false;await call(2,{milliseconds:1});assert.equal(ran,3,'Grouping by the plugin asks for nothing');
+ assert.ok(PLAN_REQUIRED.startsWith('PLAN_REQUIRED:'));
+ for(const dispose of disposers)dispose?.();
+ console.log(JSON.stringify({planRequiredOnFirstCall:true}));
+}
+// Stopping the desktop (Esc, the user's stop key) stops the DeepSeek
+// turn too, as DSH's stop button does: the agent is cancelled with its queue
+// kept. A stopped call's result does it at once; a stop between calls is read
+// from the server's state file. An ended turn is left alone.
+{
+ const handlers={},disposers=[],stateFile=path.join(root,'stop-state.json');
+ await writeFile(stateFile,JSON.stringify({stoppedAt:0}));
+ installActivity({on:(name,fn)=>{handlers[name]=fn;},effect:fn=>disposers.push(fn()),logger:{error:error=>{throw error;}}},path.join(root,'stop-activity.json'),{stateFile,stateIntervalMs:20});
+ const cancels=[];
+ const agent={session:{id:'stop-a'},phase:{kind:'running',turn:1},cancel:(...args)=>cancels.push([agent.phase.turn,...args])};
+ const call=(next=async()=>({content:[]}))=>handlers['tools/execute']({name:'mcp__wincu__windows_computer_use_click',arguments:{x:1,y:2},agent,signal:new AbortController().signal},next);
+ const stop={isError:true,content:[{type:'text',text:'Error: COMPUTER_USE_STOPPED_BY_USER: Stopped by user'}]};
+ const end=(turn,kind='aborted')=>handlers['session/event'](agent.session,{type:'turn/end',data:{turn,reason:{kind}}});
+ const nextTurn=turn=>{agent.phase={kind:'running',turn};};
+ const writeStop=(turn,at=Date.now())=>atomicJson(stateFile,{
+   stoppedAt:at,stopEventSeriesKey:JSON.stringify([agent.session.id,turn]),
+ });
+ const cancellation=turn=>[turn,{kind:'user'},{keepInbox:true}];
+
+ // A stop returned by the tool is applied immediately. The same event may
+ // reach the host through the worker's file after another turn starts.
+ const firstStop=Date.now();
+ await call(async()=>stop);
+ assert.deepEqual(cancels,[cancellation(1)]);
+ end(1);
+ nextTurn(2);await call();
+ writeStop(1,firstStop);
+ await delay(140);
+ assert.deepEqual(cancels,[cancellation(1)],'A late stop event cannot stop the next turn');
+
+ // A stop error from an aborted tool may arrive after the agent object
+ // has already moved on to another turn.
+ let finishOld;
+ const old=call(()=>new Promise(resolve=>{finishOld=resolve;}));
+ end(2);nextTurn(3);await call();
+ finishOld(stop);
+ assert.equal(await old,stop);
+ assert.deepEqual(cancels,[cancellation(1)],'A late tool result cannot stop the next turn');
+
+ // No tool is running while the model thinks. A keyed stop from the
+ // matching worker still cancels the running turn, and only once.
+ await delay(25);
+ writeStop(3);
+ for(let i=0;i<50&&cancels.length<2;i++)await delay(20);
+ assert.deepEqual(cancels,[cancellation(1),cancellation(3)],'A stop between calls cancels the current turn');
+ await call(async()=>stop);
+ assert.deepEqual(cancels,[cancellation(1),cancellation(3)],'The watcher and tool result cancel only once');
+
+ end(3);nextTurn(4);await call();end(4,'completed');
+ await delay(25);
+ writeStop(4);
+ await delay(140);
+ assert.equal(cancels.length,2,'A finished turn is not cancelled');
+ for(const dispose of disposers)dispose?.();
+ console.log(JSON.stringify({stopEndsTheTurn:true,lateStopDoesNotCancelNewTurn:true}));
+}

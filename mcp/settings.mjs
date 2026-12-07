@@ -59,7 +59,7 @@ export function normalizeSettings(input = {}) {
   value.enabledTools=normalizeEnabledTools(value.enabledTools);
   if(value.toolPreset==='auto')value.toolPreset=value.enabledTools.length===TOOL_NAMES.length
     ? (value.mode==='lazy'?'lazy':'full') : 'custom';
-  if(value.browserApp==='firefox'||value.desktopTarget==='hyperv')value.browserAttachUser=false;
+  if(value.desktopTarget==='hyperv')value.browserAttachUser=false;
   value.hypervVm=value.hypervVm.trim();
   value.remoteHost=value.remoteHost.trim();
   value.browserPath=value.browserPath.trim();
@@ -86,6 +86,8 @@ export function toolSelectionKey(input = {}) {
     lazy:settings.toolPreset==='lazy',
     // batch describes experience unless off, and auto records each call.
     learningMode:settings.learningMode,
+    // The tools take the plan and task arguments only for DeepSeek's plan.
+    taskListMode:settings.taskListMode,
     computerUseEnabled:settings.computerUseEnabled,
     visualControlsEnabled:settings.computerUseEnabled && settings.visualControlsEnabled,
     visualPython:settings.computerUseEnabled && settings.visualControlsEnabled ? settings.visualPython : '',
@@ -96,6 +98,7 @@ export function toolSelectionKey(input = {}) {
     browserPath:settings.browserEnabled&&settings.browserApp==='custom'?settings.browserPath:null,
     browserSignIn:settings.browserEnabled?settings.browserSignIn:null,
     browserAttachUser:settings.browserEnabled?settings.browserAttachUser:null,
+    browserAttachApp:settings.browserEnabled&&settings.browserAttachUser?settings.browserAttachApp:null,
     browserExtension:settings.browserEnabled?settings.browserExtension:null,
     desktopTarget:settings.computerUseEnabled&&settings.desktopTarget==='hyperv'?'hyperv':'local',
     vmBackend:settings.computerUseEnabled&&settings.desktopTarget==='hyperv'?settings.vmBackend:'',
@@ -104,13 +107,17 @@ export function toolSelectionKey(input = {}) {
 }
 
 export function browserRoutingInstructions(settings = {}, allowed = enabledToolsForSettings(settings)) {
-  const { computerUseEnabled, browserEnabled, browserFirst, browserVisible, browserSignIn, browserApp, browserAttachUser } = normalizeSettings(settings);
+  const { computerUseEnabled, browserEnabled, browserFirst, browserVisible, browserSignIn, browserApp, browserAttachUser, browserExtension, desktopTarget } = normalizeSettings(settings);
   if (!browserEnabled) return '';
+  // The user's own browser comes first when one can be connected (the
+  // extension, or remote debugging); a VM work mode has none.
+  const local = (browserExtension || browserAttachUser) && desktopTarget !== 'hyperv';
+  const dshTab = local ? '"dsh:new-tab" always opens the DSH browser; use it only when the user asks for a separate browser. ' : '';
   if (browserApp === 'firefox') {
     const firefoxFallback = computerUseEnabled
       ? 'Headless pages have no desktop window, so do not fall back to an unrelated user window.'
       : 'Desktop Computer Use is disabled, so only browser page operations are available.';
-    return `Experimental Firefox-family browser lane: the Firefox it starts runs headless, with no window; a configured WCU_BROWSER_BIDI_URL may connect a separately started browser. There is one controlling session per endpoint and no cross-MCP sharing. Use list_windows for current tab IDs and set_value elementId "new-tab" to open a URL when those tools are enabled. The outline uses DOM heuristics, not an accessibility tree. Page IDs route through WebDriver BiDi. Read the resulting page to verify each action. Automatic visible sign-in and the blue-frame status indicator are unavailable; never ask the user to turn on automatic visible launch for this backend, and never enter passwords or codes. Use an authenticated endpoint only when authorized. Honor enabled-tool restrictions and user stop/cancellation. Do not replay uncertain actions; observe first. ${firefoxFallback} Before sending, posting, buying, deleting or changing account settings, ask the user unless they asked for exactly that step.`;
+    return `Experimental Firefox-family browser lane: the Firefox it starts runs headless, with no window; a configured WCU_BROWSER_BIDI_URL may connect a separately started browser. There is one controlling session per endpoint and no cross-MCP sharing. Use list_windows for current tab IDs and set_value elementId "new-tab" to open a URL when those tools are enabled.${local ? ' While the user\'s own Chrome or Edge is connected (list_windows lists it first), a plain "new-tab" opens there with their sign-ins; "dsh:new-tab" opens Firefox.' : ''} The outline uses DOM heuristics, not an accessibility tree. Page IDs route through WebDriver BiDi. Read the resulting page to verify each action. Automatic visible sign-in and the blue-frame status indicator are unavailable; never ask the user to turn on automatic visible launch for this backend, and never enter passwords or codes. Use an authenticated endpoint only when authorized. Honor enabled-tool restrictions and user stop/cancellation. Do not replay uncertain actions; observe first. ${firefoxFallback} Before sending, posting, buying, deleting or changing account settings, ask the user unless they asked for exactly that step.`;
   }
   const policyIntro = !computerUseEnabled
     ? 'Browser-only policy: Desktop Computer Use is disabled; use the browser lane exclusively for web-page tasks. '
@@ -129,14 +136,14 @@ export function browserRoutingInstructions(settings = {}, allowed = enabledTools
       'Desktop Computer Use is disabled, so do not attempt desktop UIA, screenshots/OCR, coordinates, or native dialog fallback; if the page lane cannot handle a step, explain the limitation instead. Do not silently replay an action whose outcome is unknown: observe its result first. Stale IDs require re-reading the page; dialogs require handling the dialog; cancellation, user stop, permission refusal, disabled/read-only controls and invalid values are reasons to stop rather than bypass. Respect explicit user requests, enabled-tool restrictions and approvals. Visible DSH browsers must not be activated or brought to the foreground unless the user asks; background page operations leave the user\'s mouse and foreground window alone during ordinary page actions. A browser-native JavaScript dialog may temporarily activate its window; report this limitation instead of promising that visible browser work can never affect focus.';
   // A browser the DSH extension connected is explained in list_windows, where
   // it appears, so the prompt costs nothing more while none is connected.
-  return (browserAttachUser ? 'User-browser attachment is enabled. list_windows only lists the selected browser, never connects. A browser listed with status "connected" is ready, also when an earlier conversation connected it: use it without connecting or asking again. Otherwise, before explicitly connecting through set_value elementId "<browser id>:connect" value "connect", ask the user to click Allow in their browser. Do not automatically retry a refusal or timeout. Only operate tabs the user mentioned or DSH opened. Before sending, posting, buying, deleting or changing account settings, ask the user unless they asked for exactly that step. ' : '') +
+  return (browserAttachUser ? 'User-browser attachment is enabled. list_windows only lists the user\'s browser in which remote debugging is on, never connects. A browser listed with status "connected" is ready, also when an earlier conversation connected it: use it without connecting or asking again. Otherwise, before explicitly connecting through set_value elementId "<browser id>:connect" value "connect", ask the user to click Allow in their browser. Do not automatically retry a refusal or timeout. Only operate tabs the user mentioned or DSH opened. Before sending, posting, buying, deleting or changing account settings, ask the user unless they asked for exactly that step. ' : '') +
     policyIntro +
     windowDiscovery +
     (!allowed.includes('set_value') ? 'Opening a new browser tab is unavailable because set_value is disabled; explain this limitation instead of calling a disabled tool. '
-      : browserSignIn ? 'For a new web task use set_value elementId "new-tab" with the URL; it opens a background tab in the DSH browser, whose profile is kept: sites the user signed in to there are still signed in. When a page asks to sign in, never type passwords or codes yourself: ask the user to sign in once in the DSH browser window (the window with the blue frame), wait until they say they are done, then read the page again. ' +
-        (browserVisible ? '' : 'The DSH browser window is hidden now, so first ask the user to turn on "Show browser window" (显示浏览器窗口) under Web and browser (网页与浏览器) in DSH Settings → Computer Use. ') +
+      : browserSignIn ? 'For a new web task use set_value elementId "new-tab" with the URL. ' + (local ? 'While the user\'s own browser is connected (list_windows lists it first, source "extension" or "user"), it opens there with their sign-ins; otherwise it opens ' : 'It opens ') + 'a background tab in the DSH browser, whose profile is kept: sites the user signed in to there are still signed in. ' + dshTab + 'When a page asks to sign in, never type passwords or codes yourself: ask the user to sign in once in the DSH browser window (the window with the blue frame), wait until they say they are done, then read the page again. ' +
+        (browserVisible ? '' : 'The DSH browser window is hidden now, so first ask the user to turn on "Show window" (显示浏览器窗口) under Web and browser (网页与浏览器) in DSH Settings → Computer Use. ') +
         'Signed in, you act as the user: before sending, posting, buying, deleting or changing account settings, ask the user unless they asked for exactly that step. '
-      : 'For a new public web task use set_value elementId "new-tab" with the URL; it opens an isolated DSH browser without the user\'s sign-ins. ') +
+      : 'For a new web task use set_value elementId "new-tab" with the URL. ' + (local ? 'While the user\'s own browser is connected (list_windows lists it first, source "extension" or "user"), it opens there with their sign-ins; otherwise it opens ' : 'It opens ') + 'an isolated DSH browser without the user\'s sign-ins. ' + dshTab) +
     'Send only elementId and value for new-tab, then use opened.id as browserTab. ' +
     (computerUseEnabled ? 'For desktop fallback, omit browserTab or use "desktop" with an explicit Windows target. ' : '') +
     tailGuidance;
@@ -161,6 +168,12 @@ export function buildServerInstructions(settings = {}, allowed = enabledToolsFor
   const desktopInstructions = computerUseEnabled && allowedSet.has('keypress')
     ? 'Excel: select an exact range with Ctrl+G and enter its address in the observed Go To dialog, not a worksheet cell or formula bar. For Ribbon key tips use one keypress with keys and thenKeys, e.g. keys:["alt","h"], thenKeys:[["o"],["w"]] opens Column Width without returning focus between chords; type a value such as the width only after the dialog is observed, since keys sent while a key tip did not engage land in the cell. Prefer numeric column widths or AutoFit to dragging boundaries. For long text, set bounded widths, enable Wrap Text in Format Cells > Alignment, then AutoFit Row Height; inspect the saved result.'
     : '';
-  const parts = [isManagementOnly ? capabilityInstructions : '', routingInstructions, desktopInstructions].filter(Boolean);
+  // The user's chat shows a task list built from these two display-only
+  // arguments, unless the task list groups the calls by itself.
+  const taskInstructions = normalized.taskListMode === 'auto' ? '' : "Windows Computer Use calls take two display-only arguments for the user's task list in the chat. plan: required on the first call of a turn (a first call without it is refused and does nothing), the turn's 3–6 main tasks, short, in the user's language (e.g. [\"Open a new Edge window\",\"Search Bing for 晴天\",\"Scroll to the bottom\"]); send it again only when the plan changes. task: on every call, the 1-based number of the plan task it serves. They do not change the action.";
+  const officeInstructions = computerUseEnabled && normalized.desktopTarget !== 'hyperv' && allowedSet.has('launch_app')
+    ? 'Office edits that need real keys: if foreground input is allowed, open a separate copy with launch_app desktop:"current", preserve unsaved work on the hidden desktop, and verify the saved file.'
+    : '';
+  const parts = [isManagementOnly ? capabilityInstructions : '', routingInstructions, desktopInstructions, officeInstructions, taskInstructions].filter(Boolean);
   return parts.length ? parts.join('\n\n') : undefined;
 }

@@ -4,8 +4,10 @@ import { createInterface } from 'node:readline';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TOOL_NAMES } from './catalog.mjs';
 import { trustedRequest } from './diagnostics.mjs';
 import { consumeGrant, mintGrant } from './policy.mjs';
+import { validateRpcEnvelope } from './protocol.mjs';
 import { vmBackend } from './vm-backends.mjs';
 
 export const HYPERV_ROUTE = '/dsh-computer-use-win/api/hyperv';
@@ -122,52 +124,98 @@ async function deliverImages(message, outputDir) {
   return message;
 }
 
-async function relay() {
+export async function relay({
+  input = process.stdin, output = process.stdout,
+  start = (backend, target, env) => vmBackend(backend).start('Relay', target, env),
+} = {}) {
   const backendId = process.env.WCU_VM_BACKEND || 'hyperv';
   const target = backendId === 'winrm' ? process.env.WCU_REMOTE_HOST : backendId === 'virtualbox' ? process.env.WCU_VBOX_VM : backendId === 'hyperv' ? process.env.WCU_HYPERV_VM : '';
   const { WCU_APPROVAL_SECRET: hostSecret, WCU_APPROVAL_LEDGER: hostLedger } = process.env;
   const guestSecret = hostSecret ? randomBytes(32).toString('base64url') : '';
-  const worker = vmBackend(backendId).start('Relay', target, { ...process.env, WCU_APPROVAL_SECRET: guestSecret });
-  const send = value => process.stdout.write(JSON.stringify(value) + '\n');
-  const pending = new Set();
+  const send = value => { if (value) output.write(JSON.stringify(value) + '\n'); };
+  const errorReply = (id, code, message) => send({ jsonrpc: '2.0', id, error: { code, message } });
   const usedGrants = new Map();
   const screenshots = path.join(os.tmpdir(), 'dsh-wcu-isolated-screenshots');
-  const clientInput = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  worker.stdin.on('error', () => {});
-  let lastError = '';
-  worker.stderr.setEncoding('utf8').on('data', chunk => {
-    lastError = (lastError + chunk).slice(-2000);
-    process.stderr.write(chunk);
-  });
+  const clientInput = createInterface({ input, crlfDelay: Infinity });
+  let worker, catalog, initializeParams;
   const failResult = (id, detail) => send({ jsonrpc: '2.0', id, result: {
     isError: true, content: [{ type: 'text', text: detail }],
   } });
-  const closed = new Promise(resolve => {
-    worker.once('error', error => { lastError = error.message; resolve(); });
-    worker.once('close', resolve);
-  });
-  const readOutput = async () => {
-    for await (const line of createInterface({ input: worker.stdout, crlfDelay: Infinity })) {
-      if (!line.trim()) continue;
-      let message;
-      try {
-        message = JSON.parse(line);
-        send(await deliverImages(message, screenshots));
-      } catch (error) {
-        if (message && Object.hasOwn(message, 'id')) failResult(message.id, String(error.message));
-        else process.stderr.write('Hyper-V relay received invalid worker output.\n');
+  function startWorker() {
+    const child = start(backendId, target, { ...process.env, WCU_APPROVAL_SECRET: guestSecret });
+    const current = { child, pending: new Set() };
+    const initializeId = randomUUID();
+    let lastError = '';
+    child.stdin.on('error', error => { lastError ||= error.message; });
+    child.stderr.setEncoding('utf8').on('data', chunk => {
+      lastError = (lastError + chunk).slice(-2000);
+      process.stderr.write(chunk);
+    });
+    const closed = new Promise(resolve => {
+      child.once('error', error => { lastError ||= error.message; });
+      child.once('close', resolve);
+    });
+    const readOutput = async () => {
+      for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
+        if (!line.trim()) continue;
+        let message;
+        try {
+          message = JSON.parse(line);
+          if (message?.id === initializeId) continue;
+          if (message && Object.hasOwn(message, 'id') && !current.pending.has(message.id)) continue;
+          send(await deliverImages(message, screenshots));
+        } catch (error) {
+          if (message && Object.hasOwn(message, 'id')) failResult(message.id, String(error.message));
+          else process.stderr.write('Isolated desktop relay received invalid worker output.\n');
+        }
+        if (message && Object.hasOwn(message, 'id')) current.pending.delete(message.id);
       }
-      if (message && Object.hasOwn(message, 'id')) pending.delete(message.id);
-    }
-  };
-  const readInput = async () => {
+    };
+    current.done = Promise.all([closed, readOutput().catch(error => { lastError ||= error.message; })]).then(() => {
+      if (worker === current) worker = undefined;
+      const detail = lastError.trim().split(/\r?\n/)[0] || 'WCU_HYPERV_DISCONNECTED: the isolated desktop connection closed. Call the desktop tool again to reconnect.';
+      for (const id of current.pending) errorReply(id, -32000, detail);
+      current.pending.clear();
+    });
+    const hello = { jsonrpc: '2.0', id: initializeId, method: 'initialize', ...(initializeParams ? { params: initializeParams } : {}) };
+    child.stdin.write(JSON.stringify(hello) + '\n');
+    child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
+    return current;
+  }
+  try {
     for await (const line of clientInput) {
       if (!line.trim()) continue;
       let message;
       try { message = JSON.parse(line); }
-      catch { send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON' } }); continue; }
-      if (!message || typeof message !== 'object' || Array.isArray(message)) {
-        send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid MCP request' } }); continue;
+      catch { errorReply(null, -32700, 'Invalid JSON'); continue; }
+      if (!validateRpcEnvelope(message)) {
+        errorReply(null, -32600, 'Invalid MCP request'); continue;
+      }
+      const { method, id, params } = message;
+      if (!Object.hasOwn(message, 'id')) {
+        if (method === 'notifications/cancelled' && worker?.pending.has(params?.requestId)) {
+          worker.child.stdin.write(JSON.stringify(message) + '\n');
+        }
+        continue;
+      }
+      if (method === 'server/discover') {
+        errorReply(id, -32601, 'Method not found: server/discover'); continue;
+      }
+      if (method !== 'tools/call' || params?.name === 'windows_computer_use_tools') {
+        try {
+          catalog ??= import('./server.mjs?relay-catalog');
+          const result = await (await catalog).handleRequest(message, send);
+          if (method === 'initialize' && result?.result) initializeParams = params;
+          send(result);
+        } catch (error) { errorReply(id, -32603, String(error.message)); }
+        continue;
+      }
+      if (worker?.pending.has(id)) {
+        errorReply(id, -32600, 'Duplicate in-flight request id'); continue;
+      }
+      if (typeof params?.name !== 'string' || !params.name.startsWith('windows_computer_use_') ||
+          !TOOL_NAMES.includes(params.name.slice('windows_computer_use_'.length))) {
+        failResult(id, 'INVALID_ARGUMENTS: unknown tool name'); continue;
       }
       if (message?.method === 'tools/call' && message.params?.arguments?._wcuApproval !== undefined) {
         const { _wcuApproval: token, _wcuSessionTools: sessionTools, ...args } = message.params.arguments;
@@ -182,20 +230,21 @@ async function relay() {
           ...(sessionTools !== undefined ? { _wcuSessionTools: sessionTools } : {}),
         };
       }
-      if (Object.hasOwn(message, 'id')) pending.add(message.id);
-      worker.stdin.write(JSON.stringify(message) + '\n');
+      try {
+        worker ??= startWorker();
+        worker.pending.add(id);
+        worker.child.stdin.write(JSON.stringify(message) + '\n');
+      } catch (error) {
+        worker?.pending.delete(id);
+        failResult(id, String(error.message));
+      }
     }
-    worker.stdin.end();
-  };
-  const input = readInput();
-  const output = readOutput();
-  await closed;
-  await output;
-  clientInput.close();
-  process.stdin.pause();
-  await input;
-  const detail = lastError.trim().split(/\r?\n/)[0] || 'WCU_HYPERV_DISCONNECTED: the isolated desktop connection closed.';
-  for (const id of pending) send({ jsonrpc: '2.0', id, error: { code: -32000, message: detail } });
+  } finally {
+    // EOF belongs to the client. The guest can exit without closing this input.
+    const current = worker;
+    current?.child.stdin.end();
+    await current?.done;
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) {

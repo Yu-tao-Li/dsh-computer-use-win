@@ -108,12 +108,23 @@ function Start-WsbStoreDesktop([string]$Cli, [string]$Id, [string]$Xml) {
   return Start-Process -FilePath $Cli -ArgumentList @('connect','--id',$Id,'--raw') -WindowStyle Hidden -PassThru
 }
 
+function Get-WsbLegacyProcesses([string]$Executable) {
+  if ($env:NODE_ENV -eq 'test' -and $env:WCU_WSB_TEST_EXE) {
+    if ($Executable) {
+      Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($Executable)) -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -eq $Executable }
+    }
+    return
+  }
+  Get-Process -Name WindowsSandbox -ErrorAction SilentlyContinue
+}
+
 function Get-WsbProbeState {
   $edition = Get-WsbEdition
   $homeEdition = $edition -match '^Core'
   $sandboxExe = Get-WsbExecutable
   $nodeInfo = Get-WsbHostNode
-  $alreadyRunning = [bool](Get-Process -Name WindowsSandbox -ErrorAction SilentlyContinue)
+  $alreadyRunning = [bool](Get-WsbLegacyProcesses $sandboxExe)
   if (-not $homeEdition -and $sandboxExe -and $nodeInfo -and -not $alreadyRunning) {
     $cli = Get-WsbCli
     if ($cli) { $alreadyRunning = @(Get-WsbInstanceIds $cli).Count -gt 0 }
@@ -194,6 +205,23 @@ function Get-GuestLeaseState([string]$Path) {
   if (-not [IO.File]::Exists($Path)) { return 'cancelled' }
   if (([DateTime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($Path)).TotalSeconds -gt 45) { return 'expired' }
   return 'active'
+}
+
+function Find-StaleWsbProcess($Processes, [string]$TempRoot) {
+  # The legacy executable retains the .wsb path in its command line. Restrict
+  # cleanup to this plugin's staging folders under this Windows profile's temp.
+  $prefix = [regex]::Escape([IO.Path]::GetFullPath($TempRoot).TrimEnd('\'))
+  $pattern = '(?i)(?:^|\s|")(?<file>' + $prefix + '\\wcu-wsb-[0-9a-f]{32}\\wincu\.wsb)(?:"|\s|$)'
+  foreach ($candidate in $Processes) {
+    if ($candidate.Name -ne 'WindowsSandbox.exe' -or $candidate.CommandLine -notmatch $pattern) { continue }
+    $configPath = $Matches.file
+    $stage = Split-Path -Parent $configPath
+    $stageItem = Get-Item -LiteralPath $stage -ErrorAction SilentlyContinue
+    if (-not $stageItem -or ($stageItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+    $relay = Join-Path $stage 'relay'
+    if (-not [IO.File]::Exists($configPath) -or -not [IO.File]::Exists((Join-Path $relay 'worker.json'))) { continue }
+    if ((Get-GuestLeaseState (Join-Path $relay 'lease')) -ne 'active') { $candidate }
+  }
 }
 
 function Start-WsbGuestWorker([string]$Root) {
@@ -334,6 +362,21 @@ $instanceId = $null
 $cli = $null
 try {
   $probe = Get-WsbProbeState
+  if ($probe.missing -eq 'WCU_WSB_ALREADY_RUNNING' -and -not ($env:NODE_ENV -eq 'test' -and $env:WCU_WSB_TEST_EXE)) {
+    $sandboxes = Get-CimInstance Win32_Process -Filter "Name='WindowsSandbox.exe'" -ErrorAction SilentlyContinue
+    $stale = @(Find-StaleWsbProcess $sandboxes ([IO.Path]::GetTempPath()))
+    foreach ($candidate in $stale) {
+      try {
+        $process = Get-Process -Id $candidate.ProcessId -ErrorAction Stop
+        if ($process.ProcessName -eq 'WindowsSandbox' -and $candidate.CreationDate -and
+            [Math]::Abs(($process.StartTime - $candidate.CreationDate).TotalSeconds) -lt 1) {
+          $process.Kill()
+          [void]$process.WaitForExit(3000)
+        }
+      } catch {}
+    }
+    if ($stale.Count -gt 0) { $probe = Get-WsbProbeState }
+  }
   if ($probe.missing) {
     $msg = switch ($probe.missing) {
       'WCU_WSB_HOME_EDITION' { 'WCU_WSB_HOME_EDITION: Windows Sandbox is not available on Windows Home.' }

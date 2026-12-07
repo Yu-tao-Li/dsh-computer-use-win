@@ -30,7 +30,8 @@ static class BrowserHost {
   static StreamWriter pipeWriter;
   static volatile bool ready;
 
-  static int Main() {
+  static int Main(string[] args) {
+    if (args.Length == 1 && args[0] == "--probe") return 0;
     try {
       string dir = AppDomain.CurrentDomain.BaseDirectory;
       var config = (Dictionary<string, object>)Json.DeserializeObject(File.ReadAllText(Path.Combine(dir, "host-config.json"), Utf8));

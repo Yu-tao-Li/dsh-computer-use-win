@@ -2,6 +2,7 @@
 // Inserting a new first node must not redirect a reference read by the old server.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import http from 'node:http';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile } from 'node:fs/promises';
@@ -18,7 +19,7 @@ const server = http.createServer((_request, response) => {
     <button onclick="document.title='ORIGINAL'">Original</button>
     <button onclick="const n=document.createElement('button');n.textContent='Inserted';n.onclick=()=>document.title='WRONG-INSERTED';document.body.prepend(n)">Insert</button>`);
 });
-const profile = await mkdtemp(path.join(os.tmpdir(), 'wcu-browser-reconnect-'));
+let profile;
 const executable = ['Google/Chrome/Application/chrome.exe', 'Microsoft/Edge/Application/msedge.exe']
   .flatMap(relative => [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(Boolean).map(root => path.join(root, relative)))
   .find(existsSync);
@@ -31,14 +32,34 @@ async function call(client, tool, args) {
 try {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${server.address().port}/`;
-  browser = spawn(executable, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-sync', 'about:blank'], { stdio: 'ignore', windowsHide: true });
   let endpoint;
-  for (let i = 0; i < 100 && !endpoint; i++) {
-    await delay(100);
-    endpoint = await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')
-      .then(text => `http://127.0.0.1:${text.split(/\r?\n/)[0]}`, () => null);
+  // Chromium's port 0 can choose one of Fetch's blocked ports on Windows
+  // installations whose dynamic range starts low (e.g. 6665 for IRC).
+  for (let attempt = 0; attempt < 4 && !endpoint; attempt++) {
+    profile = await mkdtemp(path.join(os.tmpdir(), 'wcu-browser-reconnect-'));
+    browser = spawn(executable, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-sync', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+    let port;
+    for (let i = 0; i < 100 && !port; i++) {
+      await delay(100);
+      port = await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')
+        .then(text => text.split(/\r?\n/)[0], () => null);
+    }
+    assert.ok(port, 'Disposable browser did not start');
+    const candidate = `http://127.0.0.1:${port}`;
+    try {
+      const version = await fetch(candidate + '/json/version', { signal: AbortSignal.timeout(3000) });
+      assert.equal(version.status, 200, 'The disposable browser did not expose CDP');
+      endpoint = candidate;
+    } catch (error) {
+      if (error.cause?.message !== 'bad port') throw error;
+      if (browser.exitCode === null && browser.signalCode === null) {
+        const exited = once(browser, 'exit');
+        browser.kill();
+        await exited;
+      }
+    }
   }
-  assert.ok(endpoint, 'Disposable browser did not start');
+  assert.ok(endpoint, 'Chromium kept selecting ports blocked by Fetch');
   async function connect() {
     const client = new McpTestClient(process.execPath, [path.join(import.meta.dirname, '../mcp/server.mjs')], {
       env: { ...process.env, WCU_BROWSER_CDP_URL: endpoint, WCU_BROWSER_PROFILE: path.join(profile, 'agent') }

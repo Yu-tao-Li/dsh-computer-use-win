@@ -13,14 +13,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { TakeoverControl, STOPPED, IN_WSL, linuxPath, windowsEnv, windowsScript, DEFAULT_POWERSHELL, WORK_DIR } from './takeover.mjs';
 import { backgroundDesktopArgs, backgroundRequestFile, startBackgroundDesktop } from './background-desktop.mjs';
 import { TOOL_NAMES,LITE_TOOL_NAMES,normalizeEnabledTools,buildServerInstructions } from './settings.mjs';
-import { BrowserLane, isGeckoExecutable } from './browser.mjs';
-import { LocalVisualParser, VisualControls } from './visual-controls.mjs';
+import { isGeckoExecutable } from './browser-detection.mjs';
 import { DESKTOP_ONLY_TOOLS,pruneToolSchemaForComponents,isBrowserCall,isQuietCall,isToolAvailableForComponents,NEW_TAB,USER_CONNECT,LIBRARY_TARGET,ELEMENT_ID,BACKGROUND_FIRST,INTERRUPTIBLE_ACTIONS,INPUT_ACTIONS,toolAnnotations } from './catalog.mjs';
 import { assertOperation, collectApprovalRequirements, consumeGrant } from './policy.mjs';
 import { budgetOcr, budgetTree, bytesOf, observationFileResult, spill, summarizeTree, TreeDeltas } from './observation-budget.mjs';
 const usedApprovalGrants = new Map();
+const catalogOnly = new URL(import.meta.url).searchParams.has('relay-catalog');
 const SESSION_INPUT_MARKER = '0x' + (((randomBytes(4).readUInt32BE(0) & 0x7fffffff) || 0x44534857) >>> 0).toString(16);
-process.env.WCU_INPUT_MARKER ||= SESSION_INPUT_MARKER;
+if (!catalogOnly) process.env.WCU_INPUT_MARKER ||= SESSION_INPUT_MARKER;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const pluginRoot = path.resolve(__dirname, "..");
@@ -43,12 +43,16 @@ const startupSettings = (() => { try { return JSON.parse(process.env.WCU_SETTING
 const learningMode = learning.learningMode(process.env.WCU_LEARNING_MODE || startupSettings.learningMode);
 const automaticVision = startupSettings.visualControlsEnabled === true;
 const offlineVision = startupSettings.visualControlsEnabled === undefined && process.env.WCU_VISION_MODELS && process.env.WCU_VISION_PYTHON;
-const visualParser = automaticVision || offlineVision ? new LocalVisualParser(startupSettings.visualPython || process.env.WCU_VISION_PYTHON) : null;
+const visualEnabled = Boolean(automaticVision || offlineVision);
 const visualPoint = Symbol('verified visual control');
-const visualControls = visualParser && new VisualControls(visualParser,
-  (target,request) => runBackend('screenshot',{...target,scope:'active_window',activate:false,maxWidth:1280,_visualWindowOnly:true},15000,request),
-  {localPath: p => IN_WSL ? linuxPath(p) : p,
-   readOcr: (target,request) => runBackend('ocr',{...target,scope:'active_window',resolveControl:false,maxWidth:1280,_visualWindowOnly:true},20000,request)});
+let visualParser, visualControlsLoading;
+const loadVisualControls = () => visualControlsLoading ??= import('./visual-controls.mjs').then(({ LocalVisualParser, VisualControls }) => {
+  visualParser = new LocalVisualParser(startupSettings.visualPython || process.env.WCU_VISION_PYTHON);
+  return new VisualControls(visualParser,
+    (target,request) => runBackend('screenshot',{...target,scope:'active_window',activate:false,maxWidth:1280,_visualWindowOnly:true},15000,request),
+    {localPath: p => IN_WSL ? linuxPath(p) : p,
+     readOcr: (target,request) => runBackend('ocr',{...target,scope:'active_window',resolveControl:false,maxWidth:1280,_visualWindowOnly:true},20000,request)});
+});
 const parseEnvFlag = (raw, fallback) => {
   if (raw === undefined) return fallback;
   const normalized = String(raw).trim().toLowerCase();
@@ -692,13 +696,29 @@ function scopeToolDefinitionFor(tool, { computerUseEnabled: cu = computerUseEnab
 function scopeToolDefinition(tool) {
   return scopeToolDefinitionFor(tool, { computerUseEnabled, browserEnabled });
 }
-if (visualControls && computerUseEnabled) {
+if (visualEnabled && computerUseEnabled) {
   for (const tool of tools.filter(t=>['snapshot','accessibility_tree','find'].includes(t.name.slice('windows_computer_use_'.length)))) {
     tool.inputSchema.properties.visualRegion={type:'array',minItems:4,maxItems:4,items:{type:'number',minimum:0,maximum:1},
       description:'Inspect this part of the window with the local vision model: [left,top,right,bottom] fractions (0–1).'};
     if (tool.name.endsWith('_snapshot')) tool.inputSchema.properties.vision={type:'boolean',
       description:'Request local visual candidates even in a dense native window. False skips local vision for this snapshot.'};
   }
+}
+// The turn's main tasks, and which one a call serves, for the user's task
+// list in the chat. Display only: checked like any argument, then dropped
+// before the action runs (batch steps too), so backends never see them. In
+// DSH the first call of a turn must carry a plan (mcp/activity.mjs). The
+// server instructions describe them once, so each tool's schema stays small.
+// When the task list groups calls by itself (taskListMode "auto"), the tools
+// take neither.
+const TASK_PLAN = { type: "array", minItems: 1, maxItems: 8, items: { type: "string", minLength: 1, maxLength: 40 } };
+const TASK_NUMBER = { type: "integer", minimum: 1, maximum: 8 };
+const DISPLAY_ARGUMENTS = ['plan', 'task'];
+const withoutDisplayArguments = args => DISPLAY_ARGUMENTS.some(key => Object.hasOwn(args, key))
+  ? Object.fromEntries(Object.entries(args).filter(([key]) => !DISPLAY_ARGUMENTS.includes(key))) : args;
+if (startupSettings.taskListMode !== 'auto') for (const tool of tools) if (!['windows_computer_use_health', 'windows_computer_use_tools'].includes(tool.name)) {
+  tool.inputSchema.properties.plan = TASK_PLAN;
+  tool.inputSchema.properties.task = TASK_NUMBER;
 }
 const scopedTools = tools.map(scopeToolDefinition);
 const concisePropertyDescriptions = {
@@ -817,7 +837,7 @@ function advertisedTools() {
   if (enabledTools.has(discoveryName)) list.push(discoveryTool);
   return list;
 }
-function manageTools(args, sessionScope) {
+function manageTools(args, sessionScope, notify = send) {
   const callComputerUse = sessionScope ? sessionScope.computerUse : computerUseEnabled;
   const callBrowser = sessionScope ? sessionScope.browser : browserEnabled;
   const sameScope = callComputerUse === computerUseEnabled && callBrowser === browserEnabled;
@@ -874,7 +894,7 @@ function manageTools(args, sessionScope) {
       enabledTools.clear(); for (const name of initialNames) enabledTools.add(name);
     } else for (const name of names) args.operation === 'enable' ? enabledTools.add(name) : enabledTools.delete(name);
     result = { mode: selectionMode, enabled: advertisedTools().map(tool => tool.name) };
-    if (before !== [...enabledTools].sort().join(',')) send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+    if (before !== [...enabledTools].sort().join(',')) notify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
   }
   return { content: [{ type: 'text', text: safeJson(result) }] };
 }
@@ -976,6 +996,8 @@ let backendNextId = 0;
 const backendWaiters = new Map(); // id -> {resolve, reject, timer, proc}
 const pendingToolCalls = new Map(); // MCP request id -> {proc}
 const retiringBackends = new WeakSet();
+const testBackendIdle = process.env.NODE_ENV === 'test' ? Number(process.env.WCU_TEST_BACKEND_IDLE_MS) : 0;
+const backendIdleMs = Number.isFinite(testBackendIdle) && testBackendIdle > 0 ? testBackendIdle : 600_000;
 const interruptibleActions = INTERRUPTIBLE_ACTIONS;
 // Actions that may send real input (the backend's input-lease list in
 // windows-uia.ps1), plus any call with activate. A backend that dies during
@@ -1002,7 +1024,7 @@ function requestReleaseSweep(proc) {
   })().catch(error => process.stderr.write(`[wcu] release sweep failed: ${error.message}\n`))
     .finally(() => { releaseSweep = undefined; });
 }
-const takeover = new TakeoverControl({ powershell, computerUseDisabled: !computerUseEnabled, config: startupSettings, onStop(error) {
+const takeover = catalogOnly ? null : new TakeoverControl({ powershell, computerUseDisabled: !computerUseEnabled, config: startupSettings, onStop(error) {
   const stoppedByUser = error.message === STOPPED;
   for (const request of pendingToolCalls.values()) {
     if (!stoppedByUser && !request.requiresInput) continue;
@@ -1020,13 +1042,23 @@ const browserEnv = {
   } : process.env),
   ...(browserEnabled ? {} : { WCU_BROWSER_LANE: 'off' }),
 };
-const browserLane = new BrowserLane({ env: browserEnv });
+let browserLane, browserLaneLoading;
 // A tab DSH works in keeps its badge until the host ends the operation series.
 const userStopped = () => takeover.paused && takeover.pauseMessage === STOPPED;
-browserLane.seriesActive = () => takeover.seriesHeld && !userStopped();
-// Cancel on the browser's debugging bar, or Stop in the extension's popup,
-// stops this turn like the stop key; the next user turn resumes.
-browserLane.onUserStop = () => takeover.fail(new Error(STOPPED));
+function loadBrowserLane() {
+  return browserLaneLoading ??= import('./browser.mjs').then(({ BrowserLane }) => {
+    browserLane = new BrowserLane({ env: browserEnv });
+    browserLane.seriesActive = () => takeover.seriesHeld && !userStopped();
+    // The native debugging bar and the extension popup stop only this turn.
+    browserLane.onUserStop = () => takeover.fail(new Error(STOPPED));
+    return browserLane;
+  });
+}
+// The native host can connect before any tool is called. Other browser modes
+// need no browser runtime until a request asks about or operates a browser.
+if (!catalogOnly && browserEnv.WCU_BROWSER_EXTENSION_PIPE && browserEnv.WCU_BROWSER_LANE !== 'off') {
+  void loadBrowserLane().catch(error => process.stderr.write('Browser extension listener unavailable: ' + error.message + '\n'));
+}
 
 // Browser-lane calls work inside the page in the background; the user keeps
 // the pointer, the keyboard and the foreground. They take a quiet lease: it
@@ -1042,7 +1074,7 @@ async function runBrowser(action, args, request) {
   takeoverSetup = prepared.catch(() => {});
   try {
     await prepared;
-    const result = await browserLane.run(action, args, request);
+    const result = await (await loadBrowserLane()).run(action, args, request);
     if (['tree','snapshot','find'].includes(action) && result.meta && result.meta.ok !== false) await attachExperience(result.meta, () => siteOf(result.meta), request);
     const boundary = `wcu_untrusted_${randomBytes(16).toString('hex')}`;
     const sanitizeBoundary = value => String(value ?? '').replaceAll(boundary, '[redacted-boundary]');
@@ -1068,11 +1100,18 @@ async function runBrowser(action, args, request) {
 }
 
 function dispatchNextBackend(proc) {
+  clearTimeout(proc.wcuIdleTimer);
   if (retiringBackends.has(proc)||!proc.wcuReady) return;
   const pending = [...backendWaiters.entries()].filter(([, w]) => w.proc === proc);
   if (pending.some(([, w]) => w.sent)) return;
   const entry = pending[0];
-  if (!entry) return;
+  if (!entry) {
+    // The MCP connection stays available. Only the now-idle desktop worker
+    // is reclaimed; the next call starts another one on the same desktop.
+    proc.wcuIdleTimer = setTimeout(() => killBackend(undefined, proc), backendIdleMs);
+    proc.wcuIdleTimer.unref?.();
+    return;
+  }
   const [id, w] = entry;
   w.sent = true;
   // Queue time is not execution time. An unsent request must never kill
@@ -1204,6 +1243,7 @@ function spawnBackend(desk = 'current', desktopName) {
     proc.wcuDeathHandled = true;
     const interrupted = !proc.wcuKilled && backendHadInput(proc);
     clearTimeout(proc.wcuReadyTimer);
+    clearTimeout(proc.wcuIdleTimer);
     if (backends[desk] === proc) backends[desk] = null;
     if (interrupted) requestReleaseSweep(proc);
     if (err) {
@@ -1242,6 +1282,7 @@ function killBackend(error = new Error("Backend process stopped"), proc = backen
   if (proc) {
     proc.wcuKilled = true;
     clearTimeout(proc.wcuReadyTimer);
+    clearTimeout(proc.wcuIdleTimer);
     if (backends[proc.wcuDesk] === proc) backends[proc.wcuDesk] = null;
     failBackendWaiters(error, proc);
     // The hidden desktop's backend is the worker's child: end it by its own id.
@@ -1395,9 +1436,8 @@ let takeoverSetup = Promise.resolve();
 // (WCU_NEEDS_INPUT) and runs again with both.
 // A window on a hidden desktop takes UI Automation and window messages only:
 // Windows delivers real pointer and keyboard input to the desktop on screen.
-const HIDDEN_LIMIT = backgroundDesktop
-  ? 'WCU_BACKGROUND_DESKTOP_LIMIT: This desktop takes UI Automation and window-message actions only. Real pointer and keyboard input and full-screen capture need the user\'s desktop.'
-  : 'WCU_BACKGROUND_DESKTOP_LIMIT: This window is on DSH\'s hidden desktop, which takes UI Automation and window-message actions only (element ids, set_value, invoke, type_text, dispatch:"background", window screenshots). Real pointer and keyboard input and full-screen capture cannot reach it; for those, close the app and launch it again with desktop:"current".';
+const HIDDEN_LIMIT = 'WCU_BACKGROUND_DESKTOP_LIMIT: This window is on a hidden desktop. Only UI Automation, window messages and window screenshots can work here. Real keys, clicks and clipboard paste cannot reach it. If real input is needed, keep any unsaved work open and use a separate copy on desktop:"current" when the user wants to continue there.';
+const HIDDEN_TEXT_UNCONFIRMED = 'The background action was sent, but the text change or save was not confirmed. Inspect the field and verify the saved file before reporting success or repeating input. If the app needs real keys or paste, use a separate copy on desktop:"current" with the user\'s permission.';
 async function runBackend(action, args = {}, timeoutMs = 30000, request) { return runBackendOn(undefined, action, args, timeoutMs, request); }
 // runBackend with the desktop chosen by the caller (else by deskFor).
 async function runBackendOn(desk, action, args = {}, timeoutMs = 30000, request) {
@@ -1414,10 +1454,19 @@ async function runBackendOn(desk, action, args = {}, timeoutMs = 30000, request)
     try {
       const result = await runBackendOnce(action, { ...backgroundArgs, _wcuQuiet: true }, timeoutMs, request, true, desk);
       if (!backgroundDesktop && args.nativeWindowHandle != null) rememberWindow('background', args.nativeWindowHandle);
+      if ((action === 'type_text' && result.verified === false) ||
+          (action === 'set_value' && result.method === 'ValuePattern')) {
+        return { ...result, verified: false, verification: 'unconfirmed', note: HIDDEN_TEXT_UNCONFIRMED };
+      }
       return result;
     } catch (error) {
-      if (!/^WCU_NEEDS_INPUT\b/.test(error.message)) throw error;
-      throw new Error(HIDDEN_LIMIT);
+      if (/^WCU_NEEDS_INPUT\b/.test(error.message)) throw new Error(HIDDEN_LIMIT);
+      if (/^background_unavailable:/.test(error.message) && ['type_text', 'keypress'].includes(action)) {
+        const explanation = error.message.split('. Focus a field first', 1)[0]
+          .split(/\. Retry with|\. Use dispatch/, 1)[0];
+        throw new Error(explanation + '. ' + HIDDEN_LIMIT);
+      }
+      throw error;
     }
   }
   if (hasWindowTarget(args) && !HIDDEN_FREE.has(action)) rememberWindow('current', args.nativeWindowHandle);
@@ -1452,7 +1501,7 @@ async function runBackendOnce(action, args, timeoutMs, request, quiet, desk = 'c
     if (request?.cancelled) throw new Error(request.stoppedByUser ? STOPPED : 'COMPUTER_USE_CANCELLED');
     // The series lets typing without a window target follow the window the
     // series last gave input to, after the user got the foreground back.
-    const result = await dispatchBackend(action, { ...args, _wcuImageData: args._wcuImageData ?? (process.env.WCU_IMAGE_MODE !== 'file'), _wcuCornerFailsafe: false, _wcuTakeoverPid: takeover.helperProcessId, _wcuSeries: takeover.seriesKey ?? null, ...(lowDisruption ? { _wcuLowDisruption: true } : {}) }, timeoutMs, request, desk);
+    const result = await dispatchBackend(action, { ...args, _wcuImageData: args._wcuImageData ?? (process.env.WCU_IMAGE_MODE !== 'file'), _wcuCornerFailsafe: false, _wcuTakeoverPid: takeover.helperProcessId, _wcuSeries: takeover.seriesKey ?? null, ...(lowDisruption ? { _wcuLowDisruption: true } : {}), ...(desk === 'current' && takeover.compactWindowWanted ? { _wcuHostCompact: true } : {}) }, timeoutMs, request, desk);
     if (waitedForUser >= 500 && result && typeof result === 'object') result.waitedForUserMs = waitedForUser;
     return result;
   } finally {
@@ -1515,7 +1564,7 @@ function validateTargetArgs(args) {
   const nativeKeys = nativeTargetKeys.filter(key => args[key] !== undefined);
   const opener = NEW_TAB.exec(args.elementId ?? '');
   if (typeof args.elementId === 'string' && args.elementId.endsWith(':new-tab') && !opener)
-    throw new Error('INVALID_ARGUMENTS: use set_value with elementId "new-tab" and value "<url>" to start the DSH browser. A prefixed new-tab requires an actual connected browser id from list_windows.');
+    throw new Error('INVALID_ARGUMENTS: use set_value with elementId "new-tab" and value "<url>" (the user\'s connected browser first, else the DSH browser), or "dsh:new-tab" for the DSH browser. A prefixed new-tab requires an actual connected browser id from list_windows.');
   if (args.browserTab === 'desktop') {
     if (browser) throw new Error('INVALID_ARGUMENTS: desktop fallback cannot use page element ids. Use a fresh desktop snapshot with the Windows target first.');
     if (!args.windowTitle?.trim() && !args.processId && !args.nativeWindowHandle)
@@ -1524,7 +1573,7 @@ function validateTargetArgs(args) {
     return target;
   }
   if (opener && (nativeKeys.length || args.browserTab !== undefined))
-    throw new Error('INVALID_ARGUMENTS: opening a browser tab uses only set_value elementId and value. Use elementId "new-tab" for the DSH browser. Omit browserTab, windowTitle, processId and nativeWindowHandle.');
+    throw new Error('INVALID_ARGUMENTS: opening a browser tab uses only set_value elementId and value. Use elementId "new-tab" (or "dsh:new-tab" for the DSH browser). Omit browserTab, windowTitle, processId and nativeWindowHandle.');
   if (browser && nativeKeys.length)
     throw new Error(`INVALID_ARGUMENTS: mixed browser and Windows targets (${nativeKeys.join(', ')}). For a page use its browserTab or page element id alone. For desktop fallback keep the Windows target, omit browserTab and use fresh desktop element ids or coordinates.`);
   if (args.browserTab !== undefined && !args.browserTab.trim())
@@ -1598,7 +1647,7 @@ async function callTool(name, args, request) {
   const sessionScope = { computerUse: callComputerUse, browser: callBrowser };
   if (name === discoveryName) {
     if (!allowedTools.has(name)) throw new Error('TOOL_DISABLED_IN_SETTINGS: This tool is disabled by the user in Settings > Computer Use (设置 > 电脑操控 in the Chinese interface).');
-    return manageTools(args, sessionScope);
+    return manageTools(args, sessionScope, request?.notify);
   }
   const definition = toolByName.get(name);
   if (!definition) {
@@ -1654,6 +1703,7 @@ async function callTool(name, args, request) {
   }
   assertOperation(name, args, { env: process.env, grants: request?.approvalGrants });
   if (!batchPrevalidated.has(args)) args = validateArguments(scopedInputSchema(definition, shortName, sessionScope), args);
+  args = withoutDisplayArguments(args);
   args = validateTargetArgs(args);
   if (name === 'windows_computer_use_batch') return runBatch(args, request);
   const actionName = name.replace("windows_computer_use_", "");
@@ -1664,8 +1714,8 @@ async function callTool(name, args, request) {
   validateActionArguments(actionName, args);
   if (browser) return runBrowser(actionName === "accessibility_tree" ? "tree" : actionName, args, request);
   if (typeof args.elementId === 'string' && args.elementId.startsWith('visual-')) {
-    if (!visualControls) throw new Error('WCU_VISUAL_STALE: local visual controls are disabled.');
-    const visual = await visualControls.resolve(actionName,args,request);
+    if (!visualEnabled) throw new Error('WCU_VISUAL_STALE: local visual controls are disabled.');
+    const visual = await (await loadVisualControls()).resolve(actionName,args,request);
     if (actionName === 'element_info') return {content:[{type:'text',text:safeJson({ok:true,element:visual.control})}]};
     args = {...visual.args,[visualPoint]:true};
   }
@@ -1682,7 +1732,7 @@ async function callTool(name, args, request) {
       result.computerUseEnabled = callComputerUse;
       result.browserEnabled = callBrowser;
       result.workMode = callComputerUse ? workMode() : 'disabled';
-      result.browserLane = callBrowser ? await browserLane.health() : { enabled: false, agent: { state: 'disabled' } };
+      result.browserLane = callBrowser ? await (await loadBrowserLane()).health() : { enabled: false, agent: { state: 'disabled' } };
       if (adapterNotices) result.adapterNotices = adapterNotices;
       return { content: [{ type: "text", text: safeJson(result) }] };
     }
@@ -1704,7 +1754,7 @@ async function callTool(name, args, request) {
         } catch (error) { result.hiddenDesktopError = error.message; }
       }
       if (callBrowser) {
-        try { await browserLane.annotateWindows(result); } catch (error) { result.browserLane = { error: error.message }; }
+        try { await (await loadBrowserLane()).annotateWindows(result); } catch (error) { result.browserLane = { error: error.message }; }
       } else {
         result.browserLane = { enabled: false, agent: { state: 'disabled' } };
       }
@@ -1784,11 +1834,11 @@ async function observeBackend(action, args, request) {
     // Never replay a timed-out input action. Only capture a fresh native image;
     // retain explicit failure so callers cannot mistake it for a successful tree.
     result = { ok: false, action, source: "uia", truncated: true, truncationReason: "backendTimeout", warning: error.message };
-    if (action !== "snapshot" || args.includeScreenshot || visualControls) {
+    if (action !== "snapshot" || args.includeScreenshot || visualEnabled) {
       try {
-        const shot = await runBackend("screenshot", { ...args, activate: false, _visualWindowOnly:!!(args.vision || !args.includeScreenshot && visualControls) }, 15000, request);
+        const shot = await runBackend("screenshot", { ...args, activate: false, _visualWindowOnly:!!(args.vision || !args.includeScreenshot && visualEnabled) }, 15000, request);
         if (action !== "snapshot" || args.includeScreenshot) result.screenshot = shot.screenshot;
-        if (visualControls) result.windowObservation = shot.windowObservation;
+        if (visualEnabled) result.windowObservation = shot.windowObservation;
       } catch (captureError) { result.captureError = captureError.message; }
     }
     return result;
@@ -1882,9 +1932,9 @@ async function observationText(action, args, request) {
   const window = result.windowObservation;
   if (args.vision && (!window?.hwnd || result.targetResponsive===false)) result.vision={status:'unavailable',reason:'The target window is unavailable or unresponsive.'};
   const missing = action === 'find' ? !result.results?.length : (result.nodeCount ?? 0) <= 20 || result.truncated;
-  if (visualControls && args.vision!==false && window?.hwnd && args.scope !== 'desktop' && result.targetResponsive !== false &&
+  if (visualEnabled && args.vision!==false && window?.hwnd && args.scope !== 'desktop' && result.targetResponsive !== false &&
       !request?.cancelled && !args.controlType && (args.vision || automaticVision && missing || args.visualRegion && action !== 'find')) {
-    result.vision = await visualControls.observe(result,{nativeWindowHandle:Number(window.hwnd),processId:Number(window.processId)},request,args.visualRegion,action!=='find' || args.ocrFallback!==false,args.vision===true);
+    result.vision = await (await loadVisualControls()).observe(result,{nativeWindowHandle:Number(window.hwnd),processId:Number(window.processId)},request,args.visualRegion,action!=='find' || args.ocrFallback!==false,args.vision===true);
     if (result.vision.status === 'ready') {
       if (action === 'find') {
         const query=String(args.query).toLowerCase();
@@ -2006,7 +2056,7 @@ function recordCall(name, args, result, error) {
 // window or tab the note is about; nothing is clicked or typed.
 async function appForTarget(target, request) {
   if (target.browserTab) {
-    const app = learning.appForUrl((await browserLane.batchState(target, request)).url);
+    const app = learning.appForUrl((await (await loadBrowserLane()).batchState(target, request)).url);
     if (app) tabSites.set(target.browserTab, app);
     return app;
   }
@@ -2089,7 +2139,7 @@ async function runBatch(args, request) {
         Object.hasOwn(stepSchema.properties,'observationToken')) combined.observationToken=args.observationToken;
     if (target.browserTab && !Object.hasOwn(stepSchema.properties,'browserTab')) delete combined.browserTab;
     if (target.browserTab && step.action !== 'wait' && !isBrowserCall(combined)) throw new Error('INVALID_ARGUMENTS: this browser batch action needs a page element ID; page coordinates cannot become desktop input.');
-    const validated = validateTargetArgs(validateArguments(stepSchema, combined));
+    const validated = validateTargetArgs(withoutDisplayArguments(validateArguments(stepSchema, combined)));
     validateActionArguments(step.action, validated);
     if (target.browserTab || step.action === 'wait') batchPrevalidated.add(validated);
     return { name, action: step.action, args: validated };
@@ -2102,7 +2152,7 @@ async function runBatch(args, request) {
   const targetDesk = target.browserTab ? 'current' : await deskFor('batch', target);
   batchOwner = request; request.batchSuppressObservation = true;
   const state = async () => {
-    if (target.browserTab) return browserLane.batchState(target, request);
+    if (target.browserTab) return (await loadBrowserLane()).batchState(target, request);
     // Shown windows only, as before minimized windows were listed: a minimized
     // twin must not make the target ambiguous or count as a new window.
     const listed = await runBackendOn(targetDesk, 'list_windows', { maxWindows: 200, includeMinimized: false }, 10000, request);
@@ -2241,16 +2291,17 @@ async function backendText(action, args, timeoutMs, request, desk) {
     // Keys and text without a window target, before DSH has worked in any
     // window this turn, reach whatever window is in front (issue #82).
     const guessed = result.deliveredTo?.via === "front window";
-    result.verification = guessed || result.moved === false || result.posted === false || result.activated === false ? "unconfirmed" : result.verification ?? "sent";
+    result.verification = guessed || result.moved === false || result.posted === false || result.activated === false ? "unconfirmed" :
+      result.verification ?? (action === 'type_text' && result.verified === false ? 'unconfirmed' : 'sent');
     result.verificationNote = guessed ? "No window target was given and DSH had not worked in a window this turn, so this went to the window in front (deliveredTo). If another window was meant, pass its nativeWindowHandle and check that window."
       : result.verification === "observed" ? result.note ?? "The focused edit contained the expected text after input."
       : result.verification === "sent" ? "The action was dispatched. Use wait_for or a fresh observation to verify the expected effect."
-      : result.note ?? "Windows did not confirm dispatch. Inspect the warning and observe the target before retrying.";
+      : result.note ?? "Windows did not confirm the effect. Inspect the target before retrying or reporting success.";
   }
   return imageResult(result, false);
 }
 
-async function handleRequest(message) {
+export async function handleRequest(message, notify = send) {
   if(!validateRpcEnvelope(message))return rpcError(null,-32600,'Invalid JSON-RPC request');
   const { id, method, params } = message;
   // Notifications are never tool calls and must never get a response.
@@ -2289,8 +2340,9 @@ async function handleRequest(message) {
     return { jsonrpc: "2.0", id, result: { tools: advertisedTools() } };
   }
   if (method === "tools/call") {
+    if (catalogOnly && params?.name !== discoveryName) return rpcError(id, -32601, 'Desktop calls must be handled by the isolated worker.');
     if (pendingToolCalls.has(id)) return rpcError(id, -32600, 'Duplicate in-flight request id');
-    const request = { proc: null };
+    const request = { proc: null, notify };
     pendingToolCalls.set(id, request);
     try {
       const result = await callTool(params?.name, params?.arguments === undefined ? {} : params.arguments, request);
@@ -2451,7 +2503,7 @@ function installShutdown() {
   process.once('SIGINT', () => { void shutdown(130); });
   process.once('SIGTERM', () => { void shutdown(143); });
   process.on('exit', () => {
-    killBackends(); void ownedHiddenDesktop?.dispose(); browserLane.close(); takeover.child?.kill();
+    killBackends(); void ownedHiddenDesktop?.dispose(); browserLane?.close(); takeover.child?.kill();
     for (const file of [inputRecoveryFile, inputRecoveryFile + '.tmp']) { try { unlinkSync(file); } catch {} }
   });
 }
@@ -2471,7 +2523,7 @@ function shutdown(code) {
       killBackends();
       visualParser?.close();
       void ownedHiddenDesktop?.dispose();
-      await Promise.allSettled([takeover.close(), browserLane.shutdown()]);
+      await Promise.allSettled([takeover.close(), browserLaneLoading?.then(lane => lane.shutdown())]);
       process.exit(code);
     });
   }

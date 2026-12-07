@@ -4,10 +4,85 @@ import { existsSync } from 'node:fs';
 import { stat, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inflateSync } from 'node:zlib';
 
 const workerFile = fileURLToPath(new URL('../scripts/visual-controls.py', import.meta.url));
 const stale = () => new Error('WCU_VISUAL_STALE: observe the window again; its image, position or controls changed.');
 const maxPng = 24 * 1024 * 1024;
+const visualMargin = 6;
+
+function paeth(left, above, diagonal) {
+  const estimate = left + above - diagonal;
+  const a = Math.abs(estimate - left), b = Math.abs(estimate - above), c = Math.abs(estimate - diagonal);
+  if (a <= b && a <= c) return left;
+  return b <= c ? above : diagonal;
+}
+
+// PowerShell screenshots use non-interlaced 8-bit RGB/RGBA PNGs. Other
+// encodings can still use the whole-image check. Bound the decompressed size
+// independently of the capture's compressed-byte limit.
+function windowPixels(bytes) {
+  if (bytes.length < 33 || bytes.readUInt32BE(8) !== 13 || bytes.toString('ascii', 12, 16) !== 'IHDR') return null;
+  const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20);
+  const channels = bytes[25] === 6 ? 4 : bytes[25] === 2 ? 3 : 0;
+  if (!width || width > 1280 || !height || height > 16384 || !channels || bytes[24] !== 8 ||
+      bytes[26] || bytes[27] || bytes[28] || width * height > 8_000_000) return null;
+  const chunks = [];
+  for (let offset = 33; offset + 12 <= bytes.length;) {
+    const next = offset + 12 + bytes.readUInt32BE(offset);
+    if (next > bytes.length) return null;
+    const kind = bytes.toString('ascii', offset + 4, offset + 8);
+    if (kind === 'IEND') break;
+    if (kind === 'IDAT') chunks.push(bytes.subarray(offset + 8, next - 4));
+    offset = next;
+  }
+  const stride = width * channels, rowSize = stride + 1, maxOutputLength = rowSize * height;
+  let rows;
+  try { rows = inflateSync(Buffer.concat(chunks), { maxOutputLength }); }
+  catch { return null; }
+  if (rows.length !== maxOutputLength) return null;
+  for (let y = 0; y < height; y++) {
+    const start = y * rowSize + 1, filter = rows[start - 1];
+    if (filter === 0) continue;
+    if (filter > 4) return null;
+    for (let x = 0; x < stride; x++) {
+      const i = start + x;
+      const left = x >= channels ? rows[i - channels] : 0;
+      const above = y ? rows[i - rowSize] : 0;
+      const diagonal = y && x >= channels ? rows[i - rowSize - channels] : 0;
+      const predicted = filter === 1 ? left : filter === 2 ? above : filter === 3 ? (left + above) >> 1 : paeth(left, above, diagonal);
+      rows[i] += predicted;
+    }
+  }
+  return { width, height, channels, rowSize, rows };
+}
+
+function regionDigest(pixels, { left, top, width, height }) {
+  const hash = createHash('sha256');
+  const row = Buffer.allocUnsafe(width * 4);
+  for (let y = top; y < top + height; y++) {
+    for (let x = 0, src = y * pixels.rowSize + left * pixels.channels + 1; x < row.length; x += 4, src += pixels.channels) {
+      // System.Drawing reads the same pixels as 32-bit BGRA.
+      row[x] = pixels.rows[src + 2];
+      row[x + 1] = pixels.rows[src + 1];
+      row[x + 2] = pixels.rows[src];
+      row[x + 3] = pixels.channels === 4 ? pixels.rows[src + 3] : 255;
+    }
+    hash.update(row);
+  }
+  return hash.digest('hex');
+}
+
+function controlRegion(pixels, bounds, box) {
+  const sx = pixels.width / bounds.width, sy = pixels.height / bounds.height;
+  const left = Math.max(0, Math.floor((box.x - bounds.x - visualMargin) * sx));
+  const top = Math.max(0, Math.floor((box.y - bounds.y - visualMargin) * sy));
+  const right = Math.min(pixels.width, Math.ceil((box.x + box.width - bounds.x + visualMargin) * sx));
+  const bottom = Math.min(pixels.height, Math.ceil((box.y + box.height - bounds.y + visualMargin) * sy));
+  if (right <= left || bottom <= top) return null;
+  const region = { left, top, width: right - left, height: bottom - top, imageWidth: pixels.width, imageHeight: pixels.height };
+  return { ...region, digest: regionDigest(pixels, region) };
+}
 
 // Where the setup guide puts its Python environment and, when Hugging Face
 // cannot be reached directly, the models it prepares (the worker checks their
@@ -117,7 +192,7 @@ async function observationFrame(raw, localPath) {
   const target={nativeWindowHandle:Number(window.hwnd),processId:Number(window.processId)};
   const digest=createHash('sha256').update(bytes).digest('hex');
   const key=JSON.stringify([target,bounds.x,bounds.y,bounds.width,bounds.height,digest]);
-  return {key,digest,bytes,target,bounds,token:window.token};
+  return {key,digest,bytes,target,bounds,token:window.token,imageScale:shot.imageScale,method:shot.method};
 }
 
 function relativeBox(box, area) {
@@ -207,7 +282,10 @@ export class VisualControls {
           const detected=displayControls(controls,area);
           const text=ocrRows.filter(n=>n.name.trim().length!==1 || !detected.some(c=>c.labelSource==='windowsGlyph' && sameBox(n.boundingBox,c.boundingBox)));
           const icons=detected.filter(c=>!text.some(n=>sameBox(n.boundingBox,c.boundingBox)));
-          const value={controls:[...text,...icons],device,target:frame.target,bounds:b,digest:frame.digest,layout,expires:Date.now()+120000};
+          const controlsForFrame = [...text, ...icons];
+          const pixels = windowPixels(frame.bytes);
+          const regions = pixels ? controlsForFrame.map(control => controlRegion(pixels, b, control.boundingBox)) : [];
+          const value={controls:controlsForFrame,regions,device,target:frame.target,bounds:b,digest:frame.digest,imageScale:frame.imageScale,method:frame.method,layout,expires:Date.now()+120000};
           this.frames.set(cacheKey,value);
           if (this.frames.size>4) this.frames.delete(this.frames.keys().next().value);
           return value;
@@ -239,17 +317,25 @@ export class VisualControls {
     if (args.x!==undefined || args.y!==undefined || args.windowTitle!==undefined || args.observationToken!==undefined ||
         args.activate) throw new Error('WCU_VISUAL_TARGET: use the visual ID with its original window.');
     for (const entry of this.frames.values()) {
-      const control=entry.controls.find(c=>c.id===args.elementId);
-      if (!control || Date.now()>entry.expires) continue;
+      const index = entry.controls.findIndex(c => c.id === args.elementId);
+      if (index < 0 || Date.now() > entry.expires) continue;
+      const control = entry.controls[index], region = entry.regions[index];
       for (const key of ['nativeWindowHandle','processId']) if (args[key]!==undefined && Number(args[key])!==entry.target[key]) throw stale();
-      const frame=await this.frame(entry.target,request);
-      if (frame.digest!==entry.digest || frame.bounds.width!==entry.bounds.width || frame.bounds.height!==entry.bounds.height || request?.cancelled) throw stale();
+      let frame;
+      try { frame = await this.frame(entry.target,request); }
+      catch (error) { if (request?.cancelled) throw error; else throw stale(); }
+      if (frame.bounds.width!==entry.bounds.width || frame.bounds.height!==entry.bounds.height ||
+          frame.imageScale!==entry.imageScale || frame.method!==entry.method || request?.cancelled || Date.now()>entry.expires) throw stale();
+      if (frame.digest !== entry.digest) {
+        const pixels = region && windowPixels(frame.bytes);
+        if (!pixels || pixels.width !== region.imageWidth || pixels.height !== region.imageHeight || regionDigest(pixels, region) !== region.digest) throw stale();
+      }
       const box={...control.boundingBox,x:control.boundingBox.x+frame.bounds.x-entry.bounds.x,y:control.boundingBox.y+frame.bounds.y-entry.bounds.y};
       const x=box.x+Math.floor(box.width/2), y=box.y+Math.floor(box.height/2);
       const {elementId,...rest}=args;
       return {control:{...control,boundingBox:box},args:{...rest,...entry.target,x,y,
         ...(frame.token && {observationToken:frame.token}),dispatch:args.dispatch==='foreground'?'foreground':'background',
-        _visualGuard:{digest:frame.digest,width:frame.bounds.width,height:frame.bounds.height,dx:x-frame.bounds.x,dy:y-frame.bounds.y,expires:entry.expires,pid:entry.target.processId}}};
+        _visualGuard:{digest:frame.digest,region,imageScale:frame.imageScale,width:frame.bounds.width,height:frame.bounds.height,dx:x-frame.bounds.x,dy:y-frame.bounds.y,expires:entry.expires,pid:entry.target.processId}}};
     }
     throw stale();
   }

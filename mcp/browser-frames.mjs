@@ -5,6 +5,7 @@ import {readSafeValue} from './page-values.mjs';
 import {AsyncLocalStorage} from 'node:async_hooks';
 const fail=message=>{throw new Error('BROWSER_ELEMENT_STALE: '+message);};
 const keyOf=node=>node?.frameId?`${node.frameId}@${node.document}:${node.backendNodeId}`:node;
+const QUIET_SCRIPT=globalThis.dshPageOperations.QUIET_SCRIPT;
 export const sameFrameNode=(left,right)=>keyOf(left)===keyOf(right);
 
 export class BrowserFrames {
@@ -219,7 +220,15 @@ export class BrowserFrames {
       const parent=tab.frames.get(frame.parentId);if(!parent)fail('The parent frame was removed.');
       const {backendNodeId}=await this.raw(tab,parent.sessionId,'DOM.getFrameOwner',{frameId:frame.id});
       if(frame.sessionId!==parent.sessionId){
-        if(check)await this.raw(tab,parent.sessionId,'DOM.scrollIntoViewIfNeeded',{backendNodeId}).catch(()=>{});
+        if(check){
+          await this.raw(tab,parent.sessionId,'DOM.scrollIntoViewIfNeeded',{backendNodeId}).catch(()=>{});
+          // The parent DOM can hit the iframe before Chromium has moved its
+          // compositor input region. Give that update a turn before mapping.
+          await this.raw(tab,parent.sessionId,'Runtime.evaluate',{
+            expression:QUIET_SCRIPT,awaitPromise:true,returnByValue:true
+          },1500).catch(()=>{});
+          this.frame(tab,node);
+        }
         const {model}=await this.raw(tab,parent.sessionId,'DOM.getBoxModel',{backendNodeId});
         const viewport=(await this.evaluate(tab,frame,'({width:innerWidth,height:innerHeight})')).result.value;
         const u=result.x/viewport.width,v=result.y/viewport.height,q=model.content;
@@ -227,7 +236,7 @@ export class BrowserFrames {
         result={x:q[0]+u*(q[2]-q[0])+v*(q[6]-q[0]),y:q[1]+u*(q[3]-q[1])+v*(q[7]-q[1])};
       }
       if(check){
-        const hit=await this.raw(tab,parent.sessionId,'DOM.getNodeForLocation',{x:Math.round(result.x),y:Math.round(result.y),includeUserAgentShadowDOM:false,ignorePointerEventsNone:false});
+        const hit=await this.hitAt(tab,parent.sessionId,result);
         let hitFrame=tab.frames.get(hit.frameId),inside=false;
         for(;hitFrame;hitFrame=tab.frames.get(hitFrame.parentId))if(hitFrame.id===frame.id){inside=true;break;}
         if(hit.backendNodeId!==backendNodeId&&!inside)throw new Error('BROWSER_ELEMENT_COVERED: A parent page covers the iframe; inspect the page before retrying.');
@@ -236,9 +245,22 @@ export class BrowserFrames {
     }
     return result;
   }
-  async hit(tab,node,x,y){
+  async layoutViewport(tab,session){
+    const metrics=await this.raw(tab,session,'Page.getLayoutMetrics');
+    return metrics.cssLayoutViewport??metrics.layoutViewport;
+  }
+  async hitAt(tab,session,point,viewport){
+    // The DOM hit test takes document coordinates. Quads and input dispatch
+    // use coordinates relative to the viewport of their renderer.
+    const {pageX,pageY}=viewport??await this.layoutViewport(tab,session);
+    return this.raw(tab,session,'DOM.getNodeForLocation',{
+      x:Math.round(point.x+pageX),y:Math.round(point.y+pageY),
+      includeUserAgentShadowDOM:false,ignorePointerEventsNone:false
+    });
+  }
+  async hit(tab,node,point,viewport){
     const frame=this.frame(tab,node);
-    const result=await this.raw(tab,frame?.sessionId??tab.sessionId,'DOM.getNodeForLocation',{x:Math.round(x),y:Math.round(y),includeUserAgentShadowDOM:false,ignorePointerEventsNone:false});
+    const result=await this.hitAt(tab,frame?.sessionId??tab.sessionId,point,viewport);
     return this.wrap(tab,'DOM.getNodeForLocation',result,frame);
   }
   async intercept(tab,enabled){

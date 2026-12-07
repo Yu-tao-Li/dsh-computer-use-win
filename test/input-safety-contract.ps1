@@ -8,7 +8,7 @@ $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../scripts/windows-ui
 $tokens=$null; $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'Backend does not parse'}
-foreach($name in @('Get-Prop','Invoke-Safe','Test-TargetMatch','Select-TargetWindow','Assert-InputProcess','Assert-NativeInputTarget','Test-InputWindow','Assert-InFront','Assert-PointOnTarget','Assert-ElementFocus','Assert-ElementPoint','Confirm-ElementPoint','Register-ObservedElement','Resolve-Element','Get-SendInputEdit','Wait-SendInputEdit','Invoke-Action')) {
+foreach($name in @('Get-Prop','Invoke-Safe','Test-TargetMatch','Select-TargetWindow','Assert-InputProcess','Assert-NativeInputTarget','Test-InputWindow','Assert-InFront','Step-AsideHostWindow','Get-InputWindowAt','Assert-PointOnTarget','Assert-ElementFocus','Assert-ElementPoint','Confirm-ElementPoint','Register-ObservedElement','Resolve-Element','Get-SendInputEdit','Wait-SendInputEdit','Invoke-Action')) {
   $f=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
   $body=$f.Extent.Text.Replace('System.Windows.Automation.AutomationElement','Fixture.Element').Replace('System.Windows.Automation.TreeWalker','Fixture.Walker').Replace('System.Windows.Point','Fixture.Point').Replace('System.Windows.Forms','Fixture.Forms')
   . ([scriptblock]::Create($body))
@@ -132,7 +132,7 @@ Assert-Equal (Test-InputWindow 211 200 $state) $true
 [WindowsComputerUseNative]::Popups.Add(400)
 Assert-Equal (Test-InputWindow 400 200 $state) $false
 [WindowsComputerUseNative]::Front=201
-Expect-Error {Assert-InFront $state} 'no longer in front'
+Expect-Error {Assert-InFront $state} 'no longer in front.*activate:true'
 [WindowsComputerUseNative]::Hit=201
 Expect-Error {Assert-PointOnTarget 10 20 200 $state} 'POINT_COVERED'
 [WindowsComputerUseNative]::Front=200;[WindowsComputerUseNative]::Hit=200

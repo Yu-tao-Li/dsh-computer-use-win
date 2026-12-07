@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.6.8 (unreleased)
+
+本版把推荐的本地浏览器放在设置页前面，扩展连上后新标签优先在本地浏览器打开。Windows 沙盒和虚拟机等到第一次桌面调用再启动，空闲桌面工作进程会定时回收。窗口其他区域发生变化时，像素未变的视觉目标可以继续使用原来的 ID。感谢 [@xiaobaijunya](https://github.com/xiaobaijunya) 和 [@mortvyyded](https://github.com/mortvyyded) 的反馈。
+
+Your connected browser comes first in settings and opens new tabs by default. Windows Sandbox and virtual machine connections start with the first desktop call, and idle desktop workers exit automatically. Visual targets keep their IDs when their pixels stay the same while other parts of the window change. Thanks to [@xiaobaijunya](https://github.com/xiaobaijunya) and [@mortvyyded](https://github.com/mortvyyded) for the reports.
+
+- 接管提示条使用 DeepSeek Harness 文案并跟随 Windows 应用主题，停止键以键帽显示。DSH 光标标明落点和点击波纹。前台模式可缩小 DSH 窗口，操作后自动还原。Esc 停止电脑操控及所属对话轮次。任务清单按工具结果显示成功、失败、跳过与进行中的状态。感谢 [@Cottins-Vanilla](https://github.com/Cottins-Vanilla) 的贡献（[#122](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/122)）。 / The DeepSeek Harness pill follows the Windows app theme and shows the stop shortcut as a keycap. The DSH pointer marks actions and clicks. Foreground mode can tuck away the DSH window and restore it automatically. Esc stops the owning conversation turn. The task list shows actual outcomes. Thanks to @Cottins-Vanilla for #122.
+- 任务结束后，电脑操控汇总直接显示在对话中，可展开步骤并打开仍保存在本机的截图。同轮的读图等其他工具仍可在 DSH 的过程里查看。 / After each turn, the computer-use summary appears in the chat. Expand it to view the steps and open screenshots still saved locally. Other tools, including image reads, remain in DSH's process details.
+- 「网页与浏览器」将推荐的「本地浏览器」放在前面。连上后默认用本地浏览器开新标签。扩展已装但当前未连接时，回退到 DSH 专用浏览器并说明本次用了独立配置。需要专用浏览器时可明确指定。
+- 浏览器扩展优先从商店安装，保留商店和本地两条安装提示词。「装不了扩展？查看备用办法」集中提供本地扩展和远程调试，可独立选择备用连接用的浏览器。
+- DSH 专用浏览器使用独立配置，保留网站登录的说明可以折叠。专用浏览器选择 Firefox 时，仍可连接本机 Chrome 或 Edge。
+- **Your browser** is the recommended option and appears first. New tabs use your connected browser first. If the extension is installed and disconnected, DSH explains that it opened the tab in its separate browser profile. You can also request the dedicated browser directly.
+- Store installation comes first, with separate prompts for store and local installation. The fallback panel groups installation from local files and remote debugging, with its own browser selector.
+- The dedicated DSH browser uses a separate profile, with collapsible sign-in instructions. Choosing Firefox there keeps the local Chrome or Edge connection available.
+- 浏览器连接程序在注册前会验证能否运行。被 Windows 应用控制阻止时，设置页会说明原因，并提示改用 DSH 专用浏览器。 / The browser connector checks that it can start before registering. If Windows App Control blocks it, Settings explains why and points to the dedicated DSH browser.
+- 修复网页滚动后可能无法按控件 ID 点击、滚动或触发链接的问题。视口边缘的控件按露出的部分取点，完全在视口外或被遮挡时仍会停止本次操作。 / Fix element-based clicks, scrolling and link activation after a page scroll. Controls at the edge of the viewport use their visible area. Controls outside the viewport or covered by another element still stop the action.
+- 设置对话框和插件页都检查了中英文、浅色和深色。英文对话开关、桌面方式与同排选项对齐，停止键图块完整显示默认或自定义按键。安装备用办法和保留登录说明展开时有「折叠」入口。README 使用各自语言的真实对话、设置截图和浮窗回放。
+- Checked the settings dialog and Plugins page in Chinese and English, in both light and dark themes. The Chat switch and desktop selectors stay on their label rows, and the stop-key tile shows all its keys. Expanded fallback and sign-in instructions show **Collapse**. The README uses real chats, settings screenshots, and overlay replays in each language.
+
+- 「让 DSH 协助商店安装」默认展开，打开安装引导后就能复制提示词。停止键图块与同卡片的其他图块对齐，录制按钮在标题旁。 / The store-install prompt opens by default so you can copy it as soon as you open the guide. The stop-key tile aligns with its neighbors, with the recording button next to the label.
+- 少打扰模式下，应用未确认写入时，工具回执和任务清单都会显示「结果待确认」，并请 DSH 核对内容与落盘结果。 / In Low disruption mode, actions without confirmed text changes show an unverified result in the tool receipt and task list. DSH is asked to check the field and verify what was saved.
+
+- Word、Excel 等应用需要真实输入时，少打扰模式可在允许借用前台的情况下用单独副本继续。隐藏桌面上的未保存内容会保留，完成后核对实际保存的文件。 / In Low disruption mode, Word, Excel and similar apps can use a separate copy on the current desktop when the task needs real input and foreground use is allowed. Unsaved work on the hidden desktop stays open. DSH is asked to verify the saved file.
+
+- 前台方式下，预设的思考与操作浮窗会限制在主屏工作区内，并在挡住缩小后的 DSH 窗口时移开。自定义位置保持原样。前台输入遇到目标失去焦点时，会提示先核对目标窗口再重试。 / The preset progress overlay fits inside the primary monitor's work area and moves aside if it would cover the compact DSH window. Custom positions stay where you put them. If the target loses focus during foreground input, the error tells you to verify the window before retrying.
+
+- [#120](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/120) 第一次调用桌面工具时才连接虚拟机或启动 Windows 沙盒。关闭沙盒后 MCP 连接继续可用，下一次调用才会重开。感谢 [@xiaobaijunya](https://github.com/xiaobaijunya)。
+- VM connections and Windows Sandbox start on the first desktop tool call. Closing a sandbox keeps its MCP connection available until the next tool call starts a fresh sandbox.
+- [#121](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/121) 延迟加载浏览器和视觉模块，PowerShell 桌面工作进程空闲 10 分钟后回收，下次调用自动启动。
+- The browser and vision modules load on demand, and desktop PowerShell workers are reclaimed after 10 idle minutes. The next desktop call starts the worker again.
+- [#123](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/123) 将部分设置请求、后台清理和 MCP 重连异常限制在插件内，并写入 DSH 日志。
+- Settings request, background cleanup and MCP reconnection failures are contained and logged by the plugin.
+- [#124](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/124) 动态窗口里，视觉目标及其周围像素未变时仍可用原 ID 点击。目标像素变化时仍需重新观察。感谢 [@mortvyyded](https://github.com/mortvyyded)。
+- In a dynamic window, a visual ID stays usable when the control and surrounding pixels remain identical. A change to the target pixels still requires a fresh observation.
+
 ## 0.6.7 — 2026-12-02
 
 本版处理两个反馈：Windows 家庭版也能用本机 VirtualBox 虚拟机给 DSH 做独立的工作桌面（#101）；新安装的插件数据放进 `.dsh`，迁移 `.dsh` 时一起带走（#117）。配套的浏览器连接扩展 0.1.1 补全了功能，可以查找网页和下载过的文件，也能回报 DSH 发起的下载结果。感谢 [@yyyyyyyywsy](https://github.com/yyyyyyyywsy)（#101）和 [@halo0830](https://github.com/halo0830)（#117）的反馈。

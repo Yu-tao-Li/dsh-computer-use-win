@@ -3,6 +3,9 @@ export {isBrowserElementId,isBrowserCall,isQuietCall,BACKGROUND_FIRST} from './c
 import '../extension/page-operations.js';
 import {BrowserFrames,sameFrameNode} from './browser-frames.mjs';
 import {BrowserPipe} from './browser-pipe.mjs';
+import {extensionInProfiles, REGISTRY_ROOTS} from './browser-extension-install.mjs';
+import {isGeckoExecutable} from './browser-detection.mjs';
+export {isGeckoExecutable} from './browser-detection.mjs';
 import {profileLock} from './browser-profile-lock.mjs';
 import {pluginDataRoot} from './data-paths.mjs';
 import { assertBrowserUrl, assertUpload, canonicalizeBrowserUrl, canonicalFileUrl, isBlockedRuntimeRequestUrl, browserChildEnv as browserEnv } from './policy.mjs';
@@ -460,9 +463,14 @@ function endDownloadTracking(tab) {
 const ATTACHED_HINT = 'The user\'s browser is already connected, also when an earlier conversation connected it. Use its tabs or newTab directly: do not set_value connect and do not ask the user to allow it again. Only operate tabs the user mentioned or DSH opened.';
 // Shown only while the extension has a browser connected, so the system
 // prompt does not grow for users without it.
-const EXTENSION_HINT = 'Browsers with source "extension" are connected through the DSH browser extension. Use newTab for a new task. An existing tab needs the user to allow that site in the extension popup. Only operate tabs the user mentioned or DSH opened. Before sending, posting, buying, deleting or changing account settings, ask the user unless they asked for exactly that step. USER_STOPPED means the user stopped DSH: do not retry until they ask again.';
+const EXTENSION_HINT = 'Browsers with source "extension" are the user\'s own, connected through the DSH browser extension; a plain "new-tab" opens there. An existing tab needs the user to allow that site in the extension popup. Only operate tabs the user mentioned or DSH opened. Before sending, posting, buying, deleting or changing account settings, ask the user unless they asked for exactly that step. USER_STOPPED means the user stopped DSH: do not retry until they ask again.';
 
 export const NEW_TAB_ID = 'new-tab';
+// dsh:new-tab opens the DSH browser even while the user's own one is connected.
+export const DSH_BROWSER = 'dsh';
+// Said when a plain new-tab had to use the DSH browser although the extension
+// has connected the user's own browser before (it is closed or paused now).
+const LOCAL_FALLBACK_NOTE = 'The user\'s own browser is not connected now, so this tab opened in the separate DSH browser, which uses its own profile. Tell the user briefly. If they want to use their own browser, ask them to open it and check the extension connection before retrying.';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const processAlive = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
 const fail = (code, message) => { throw new Error(`${code}: ${message}`); };
@@ -718,6 +726,34 @@ function buildOutline(nodes, idOf, maxLines) {
 }
 
 const quadArea = q => Math.abs(q.reduce((sum,value,i)=>i%2===0?sum+value*q[(i+3)%8]-q[(i+2)%8]*q[i+1]:sum,0))/2;
+function visibleQuadPoint(quad, width, height) {
+  let polygon = [{ x: quad[0], y: quad[1] }, { x: quad[2], y: quad[3] },
+    { x: quad[4], y: quad[5] }, { x: quad[6], y: quad[7] }];
+  // Clip the actual polygon so a rotated element keeps an interior point.
+  // Keep the rounded hit-test coordinates inside the renderer's viewport.
+  for (const [axis, edge, sign] of [['x', 0, 1], ['x', width - 1, -1], ['y', 0, 1], ['y', height - 1, -1]]) {
+    if (!polygon.length) return null;
+    const clipped = [];
+    let previous = polygon.at(-1);
+    for (const point of polygon) {
+      const inside = sign * (point[axis] - edge) >= 0;
+      if (inside !== (sign * (previous[axis] - edge) >= 0)) {
+        const t = (edge - previous[axis]) / (point[axis] - previous[axis]);
+        clipped.push({ x: previous.x + t * (point.x - previous.x), y: previous.y + t * (point.y - previous.y) });
+      }
+      if (inside) clipped.push(point);
+      previous = point;
+    }
+    polygon = clipped;
+  }
+  const doubleArea = polygon.reduce((sum, point, i) => {
+    const next = polygon[(i + 1) % polygon.length];
+    return sum + point.x * next.y - next.x * point.y;
+  }, 0);
+  if (Math.abs(doubleArea) <= 2) return null;
+  return { x: polygon.reduce((sum, point) => sum + point.x, 0) / polygon.length,
+    y: polygon.reduce((sum, point) => sum + point.y, 0) / polygon.length };
+}
 const render = lines => lines.map(line => `${'  '.repeat(line.depth)}${line.id ? `[${line.id}] ` : ''}${line.text}`).join('\n');
 
 const KEYS = {
@@ -784,20 +820,6 @@ const DIALOG_NOTE = 'A JavaScript dialog opened; keypress Enter accepts it, Esca
 // The scroll offset of the nearest scrollable box around a node.
 const SCROLL_POSITION = globalThis.dshPageOperations.SCROLL_POSITION;
 
-// Whether a program is a Firefox-family one: its application.ini carries the
-// Firefox App.ID. Read without loading the optional Gecko module.
-export function isGeckoExecutable(executable) {
-  if (!executable) return false;
-  for (const relative of ['application.ini', 'browser/application.ini']) {
-    try {
-      const ini = readFileSync(path.join(path.dirname(executable), relative), 'utf8');
-      const app = /(?:^|\r?\n)\[App\]\s*\r?\n([\s\S]*?)(?=\r?\n\[|$)/i.exec(ini)?.[1] ?? '';
-      if (/^ID=\{ec8030f7-c20a-464f-9b0e-13a3a9e97384\}\s*$/mi.test(app)) return true;
-    } catch { }
-  }
-  return false;
-}
-
 export class BrowserLane {
   constructor({ env = process.env } = {}) {
     this.frames=new BrowserFrames(this);
@@ -821,7 +843,6 @@ export class BrowserLane {
     // Whether the host still holds the operation series (the turn); the server
     // sets this, and a tab keeps its working badge while it is true.
     this.seriesActive = () => false;
-    this.idleTimer = setInterval(() => this.closeIdleAgent(), 60000); this.idleTimer.unref?.();
     // Browsers the DSH browser extension connects through its native host.
     this.extensionConnections = 0;
     if (env.WCU_BROWSER_EXTENSION_PIPE && !this.disabled) this.extensionReady = this.serveExtension();
@@ -924,28 +945,68 @@ export class BrowserLane {
     return configured ? [{ url: configured, name: 'Configured browser', source: 'configured' }] : [];
   }
 
+  // The Windows default browser, as an app name (edge, chrome, brave,
+  // chromium) or null. Read once per server.
+  userDefaultApp() {
+    this.defaultAppReady ??= defaultProgId().then(id => appForProgId(id) ?? (/^Brave/i.test(id ?? '') ? 'brave' : /^Chromium/i.test(id ?? '') ? 'chromium' : null), () => null).then(app => (this.defaultApp = app));
+    return this.defaultAppReady;
+  }
+
   // Discovery reads only a local file. It must never make a consent handshake.
+  // Remote debugging is a fallback for users who cannot install the extension:
+  // it offers the user's own Chrome or Edge in which they turned remote
+  // debugging on (the browser then writes DevToolsActivePort), the Windows
+  // default browser first when no browser was selected. The DSH browser choice is independent.
   async userCandidate() {
-    if (!this.attachUser || this.disabled || this.app === 'firefox' || this.env.WCU_BROWSER_CDP_URL) return null;
-    let app;
-    if (this.env.WCU_BROWSER_APP === 'custom') {
-      // Portable builds and alternate channels can use other user profiles.
-      // Offer a personal browser only when the selected installation is known.
-      const executable = this.env.WCU_BROWSER_EXE;
-      if (!executable || !path.isAbsolute(executable)) return null;
-      const roots = [this.env.ProgramFiles, this.env['ProgramFiles(x86)'], this.env.LOCALAPPDATA].filter(Boolean);
-      const installs = { chrome: APPS.chrome.exe, edge: APPS.edge.exe, brave: 'BraveSoftware/Brave-Browser/Application/brave.exe', chromium: 'Chromium/Application/chrome.exe' };
-      app = Object.keys(installs).find(key => roots.some(root => path.resolve(root, installs[key]).toLowerCase() === path.resolve(executable).toLowerCase()));
-    } else {
-      app = await this.resolveApp() ?? (/^Brave/i.test(this.progId ?? '') ? 'brave' : /^Chromium/i.test(this.progId ?? '') ? 'chromium' : null);
-    }
+    if (!this.attachUser || this.disabled || this.env.WCU_BROWSER_CDP_URL) return null;
     const directories = { chrome: 'Google/Chrome/User Data', edge: 'Microsoft/Edge/User Data', brave: 'BraveSoftware/Brave-Browser/User Data', chromium: 'Chromium/User Data' };
-    if (!directories[app]) return null;
-    const profile = path.join(this.env.LOCALAPPDATA || localAppData, directories[app]);
-    let port, route;
-    try { [port, route] = readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').trim().split(/\r?\n/); } catch { return null; }
-    if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535 || !/^\/devtools\/browser\/[a-z0-9-]+$/i.test(route ?? '')) return null;
-    return { key: 'b' + createHash('sha1').update('user:' + profile).digest('hex').slice(0, 16), url: `ws://127.0.0.1:${Number(port)}${route}`, name: `${app} (user)`, source: 'user', app };
+    const selected = this.env.WCU_BROWSER_ATTACH_APP;
+    const choices = selected === 'edge' || selected === 'chrome' ? [selected] : [await this.userDefaultApp(), 'chrome', 'edge', 'brave', 'chromium'];
+    for (const app of new Set(choices)) {
+      if (!directories[app]) continue;
+      const profile = path.join(this.env.LOCALAPPDATA || localAppData, directories[app]);
+      let port, route;
+      try { [port, route] = readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').trim().split(/\r?\n/); } catch { continue; }
+      if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535 || !/^\/devtools\/browser\/[a-z0-9-]+$/i.test(route ?? '')) continue;
+      return { key: 'b' + createHash('sha1').update('user:' + profile).digest('hex').slice(0, 16), url: `ws://127.0.0.1:${Number(port)}${route}`, name: `${app} (user)`, source: 'user', app };
+    }
+    return null;
+  }
+
+  // The user's own browsers connected now, in the order a plain new-tab uses
+  // them: the extension's before remote debugging's, the Windows default
+  // browser first, then the one DSH used last.
+  connectedPersonal(defaultApp = this.defaultApp) {
+    return [...this.browsers.values()].filter(browser => personal(browser) && browser.status === 'connected' && !browser.cdp?.closed)
+      .sort((a, b) => (b.source === 'extension') - (a.source === 'extension') || (b.app === defaultApp) - (a.app === defaultApp) || (b.usedAt ?? 0) - (a.usedAt ?? 0));
+  }
+
+  // Where a new tab opens: a named browser; the DSH browser for dsh:new-tab;
+  // otherwise the user's own connected browser, and the DSH browser only when
+  // none is connected.
+  async newTabBrowser(browserKey, request) {
+    if (browserKey === DSH_BROWSER) return this.ensureAgent(request);
+    if (browserKey) {
+      const browser = [...this.browsers.values()].find(item => item.key === browserKey && item.status === 'connected' && !item.cdp.closed);
+      if (!browser) fail('BROWSER_TAB_NOT_FOUND', `no connected browser ${browserKey}; call list_windows for current browser ids`);
+      return browser;
+    }
+    return this.connectedPersonal(await this.userDefaultApp())[0] ?? this.ensureAgent(request);
+  }
+
+  // A plain new-tab fell back to the separate browser. Check the connection
+  // record first, then browser preferences for a newly installed extension.
+  async localFallbackNote() {
+    if (!this.env.WCU_BROWSER_EXTENSION_PIPE) return {};
+    const seenFile = this.env.WCU_BROWSER_EXTENSION_SEEN_FILE;
+    if (seenFile) {
+      try {
+        if (Object.keys(JSON.parse(readFileSync(seenFile, 'utf8'))).length) return { note: LOCAL_FALLBACK_NOTE };
+      } catch { }
+    }
+    const profiles = await Promise.all(Object.keys(REGISTRY_ROOTS).map(app =>
+      extensionInProfiles(app, { localAppData: this.env.LOCALAPPDATA || localAppData })));
+    return profiles.some(profile => profile.installed) ? { note: LOCAL_FALLBACK_NOTE } : {};
   }
 
   // A browser the DSH extension already connects needs no remote-debugging
@@ -1267,6 +1328,10 @@ export class BrowserLane {
   // A headless browser drops downloads. The agent's go to one folder of their
   // own, outside the browser profile, and each action reports them.
   async prepareAgent(browser) {
+    this.idleTimer ??= setInterval(() => {
+      void this.closeIdleAgent().catch(error => process.stderr.write('Browser idle cleanup failed: ' + error.message + '\n'));
+    }, 60000);
+    this.idleTimer.unref?.();
     browser.downloadDir = this.env.WCU_BROWSER_DOWNLOADS || path.join(pluginDataRoot(this.env), 'downloads');
     try { await browser.cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', ...(browser.contextId ? { browserContextId: browser.contextId } : {}), downloadPath: browser.downloadDir, eventsEnabled: true }); } catch { }
     return browser;
@@ -1615,19 +1680,29 @@ export class BrowserLane {
       listed.push({ id: candidate.key, name: candidate.name, source: 'user', status: attempt?.url === candidate.url ? attempt.status : 'available', connect: `${candidate.key}:connect`, tabs: [], ...(attempt?.url === candidate.url && attempt.error ? { error: attempt.error } : {}) });
     }
     const waiting = [...this.browsers.values()].filter(browser => browser.status === 'connecting').map(browser => browser.name);
+    // The user's own connected browser that a plain new-tab uses comes first,
+    // then their other ones, a browser offered for connecting, the DSH browser.
+    const preferred = this.connectedPersonal(await this.userDefaultApp())[0]?.key;
+    const rank = browser => browser.id === preferred ? 0 : browser.status === 'connected' ? 1 : browser.source === 'agent' ? 3 : 2;
+    listed.sort((a, b) => rank(a) - rank(b));
+    const local = preferred && listed[0];
     result.browserLane = {
       browsers: listed, agent: this.agentStartup(), ...(waiting.length ? { waitingForPermission: waiting } : {}),
       ...(this.attachUser ? { attachUser: { enabled: true, available: attached || !!candidate, ...(attached ? { connected: true } : {}),
-        instruction: attached ? ATTACHED_HINT : candidate && this.extensionServes(candidate.app) ? 'The selected browser is connected through the DSH browser extension (source "extension"): use it there and do not connect it again.' : ATTACH_HINT } } : {}),
+        instruction: attached ? ATTACHED_HINT : candidate && this.extensionServes(candidate.app) ? 'This browser is connected through the DSH browser extension (source "extension"): use it there and do not connect it again.' : ATTACH_HINT } } : {}),
       ...(listed.some(browser => browser.source === 'extension') ? { extension: { connected: true, instruction: EXTENSION_HINT } } : {}),
-      use: 'agent.state "notStarted" is normal before the first tab. set_value with only elementId "new-tab" and value "<url>" starts the DSH browser on demand. Use opened.id as browserTab for page reads. For desktop fallback, copy nativeWindowHandle from windows and omit browserTab or use "desktop"; observe fresh before using desktop coordinates. The new tab opens ' +
-        (this.keepSignIns ? 'in the DSH browser, whose profile is kept: sites the user signed in to there are still signed in' : 'in a separate agent browser without sign-ins') + (listed.some(browser => browser.source !== 'agent') ? '; "<browser id>:new-tab" opens it in that connected browser.' : '.')
+      use: (local
+        ? `set_value with only elementId "new-tab" and value "<url>" opens a background tab in the user's own browser ${local.name} (listed first), with their sign-ins. "dsh:new-tab" opens the separate DSH browser instead; use it only when the user asks for a separate browser.`
+        : 'agent.state "notStarted" is normal before the first tab. set_value with only elementId "new-tab" and value "<url>" starts the DSH browser on demand. The new tab opens ' +
+          (this.keepSignIns ? 'in the DSH browser, whose profile is kept: sites the user signed in to there are still signed in.' : 'in a separate agent browser without sign-ins.')) +
+        ' Use opened.id as browserTab for page reads. For desktop fallback, copy nativeWindowHandle from windows and omit browserTab or use "desktop"; observe fresh before using desktop coordinates.' +
+        (listed.some(browser => browser.source !== 'agent') ? ' "<browser id>:new-tab" opens it in that connected browser.' : '')
     };
     const bidi = await this.bidiBackend();
     if (bidi) {
       const extra = await bidi.annotateWindows({ windows: result.windows });
       result.browserLane.browsers.push(...(extra.browserLane?.browsers ?? []));
-      result.browserLane.use = extra.browserLane?.use ?? result.browserLane.use;
+      if (!local) result.browserLane.use = extra.browserLane?.use ?? result.browserLane.use;
       delete result.browserLane.agent;
     }
     return result;
@@ -1993,7 +2068,7 @@ export class BrowserLane {
     return line;
   }
 
-  // Scroll the element into view, take the center of its first visible box and
+  // Scroll the element into view, take a point inside its visible portion and
   // make sure the element, or what it is part of, is what receives a click there.
   async pointFor(tab, backendNodeId, resolvedObjectId) {
     const targetObj = resolvedObjectId ?? await this.resolveElement(tab, backendNodeId);
@@ -2001,15 +2076,20 @@ export class BrowserLane {
     let quads;
     try { ({ quads } = await this.send(tab, 'DOM.getContentQuads', { backendNodeId })); }
     catch { fail('BROWSER_ELEMENT_STALE', `element ${this.idFor(tab, backendNodeId)} has no layout box; read the page again`); }
-    const quad = quads.find(item => quadArea(item) > 1);
-    if (!quad) fail('BROWSER_ELEMENT_NOT_VISIBLE', `element ${this.idFor(tab, backendNodeId)} is not visible on the page`);
-    const x = (quad[0] + quad[2] + quad[4] + quad[6]) / 4, y = (quad[1] + quad[3] + quad[5] + quad[7]) / 4;
+    const session = this.frames.frame(tab, backendNodeId)?.sessionId ?? tab.sessionId;
+    const viewport = await this.frames.layoutViewport(tab, session);
+    const { clientWidth, clientHeight } = viewport;
+    let point;
+    for (const quad of quads) {
+      point = visibleQuadPoint(quad, clientWidth, clientHeight);
+      if (point) break;
+    }
+    if (!point) fail('BROWSER_ELEMENT_NOT_VISIBLE', `element ${this.idFor(tab, backendNodeId)} is outside the viewport or has no visible area; read or scroll the page`);
     let covering = null;
-    // The hit test is best effort: a failure here leaves the click to the page.
-    // Like a real click it passes through pointer-events:none layers (a page's
-    // decoration, DSH's own pointer layer); ignorePointerEventsNone would hit them.
+    // Like real input, the hit test passes through pointer-events:none layers.
+    // A framed target still has to pass the hit test and its ancestor checks.
     try {
-      const hit = await this.frames.hit(tab, backendNodeId, x, y);
+      const hit = await this.frames.hit(tab, backendNodeId, point, viewport);
       if (!sameFrameNode(hit.backendNodeId, backendNodeId)) {
         const sameFrame = hit.backendNodeId?.frameId === backendNodeId?.frameId
           && hit.backendNodeId?.document === backendNodeId?.document
@@ -2025,7 +2105,7 @@ export class BrowserLane {
     } catch(error) { if(backendNodeId?.frameId)throw new Error('BROWSER_HIT_TEST_FAILED: '+error.message); }
     // The covering element's id is offered for the next call.
     if (covering) fail('BROWSER_ELEMENT_COVERED', `element ${this.idFor(tab, backendNodeId)} is covered by ${await this.describeNode(tab, covering)} [${this.idFor(tab, covering)}]; close or scroll past it first`);
-    return this.frames.rootPoint(tab,backendNodeId,{x,y});
+    return this.frames.rootPoint(tab,backendNodeId,point);
   }
 
   // alert/confirm/prompt and beforeunload hold the call that raised them until
@@ -2179,11 +2259,8 @@ export class BrowserLane {
 
   async openTab(browserKey, value, request, call) {
     const url = this.normalizeUrl(value, request);
-    let browser;
-    if (browserKey) {
-      browser = [...this.browsers.values()].find(item => item.key === browserKey && item.status === 'connected' && !item.cdp.closed);
-      if (!browser) fail('BROWSER_TAB_NOT_FOUND', `no connected browser ${browserKey}; call list_windows for current browser ids`);
-    } else browser = await this.ensureAgent(request);
+    const browser = await this.newTabBrowser(browserKey, request);
+    browser.usedAt = Date.now();
     const firstVisibleWindow = browser.source === 'agent' && !browser.headless && ![...this.tabs.values()].some(tab => tab.browser === browser && !tab.closed);
     const { targetId } = await browser.cdp.send('Target.createTarget', { url: 'about:blank', background: true, ...(firstVisibleWindow ? { newWindow: true } : {}), ...(browser.contextId ? { browserContextId: browser.contextId } : {}) });
     const tab = this.tabFor(browser, { targetId, title: '', url: 'about:blank' });
@@ -2225,9 +2302,15 @@ export class BrowserLane {
     }
     const bidi = await this.bidiBackend();
     const tabKey = ELEMENT_ID.exec(args.elementId ?? '')?.[1] ?? args.browserTab;
-    const browserKey = NEW_TAB.exec(args.elementId ?? '')?.[1];
-    // Keep explicitly configured CDP tabs reachable when the new-tab engine is Gecko.
-    if (bidi && !this.tabs.has(tabKey) && !(browserKey && [...this.browsers.values()].some(browser => browser.key === browserKey))) return bidi.run(action, args, request);
+    const opener = NEW_TAB.exec(args.elementId ?? ''), browserKey = opener?.[1];
+    // Keep explicitly configured CDP tabs reachable when the new-tab engine is
+    // Gecko, and a plain new-tab goes to the user's connected browser first.
+    if (bidi && !this.tabs.has(tabKey) && !(opener && !browserKey && this.connectedPersonal().length)
+      && !(browserKey && browserKey !== DSH_BROWSER && [...this.browsers.values()].some(browser => browser.key === browserKey))) {
+      const result = await bidi.run(action, browserKey === DSH_BROWSER ? { ...args, elementId: NEW_TAB_ID } : args, request);
+      if (opener && !browserKey && result?.meta) Object.assign(result.meta, await this.localFallbackNote());
+      return result;
+    }
     this.lastUsed = Date.now();
     for (const browser of this.browsers.values()) if (browser.kept && !browser.cdp?.closed) joinProfile(browser);
     const call = { tabs: new Set() };
@@ -2252,11 +2335,12 @@ export class BrowserLane {
       if (action !== 'set_value') fail('INVALID_ARGUMENTS', `${args.elementId} opens a tab only through set_value with a web address`);
       const tab = await this.openTab(opener[1], args.value, request, call);
       assertBrowserUrl(tab.url || 'about:blank', { env: this.env, approved: request?.policyApproved === true, approvedFileUrl: tab.approvedFileUrl, grants: request?.approvalGrants });
-      if (tab.dialog) return { meta: { ok: true, action, channel: 'browser', opened: this.describeTab(tab), background: true, dialog: tab.dialog, verification: 'sent', verificationNote: DIALOG_NOTE } };
-      if (tab.navigatingTo) return { meta: { ok: true, action, channel: 'browser', opened: this.describeTab(tab), background: true, ...this.slowNavigation(tab) } };
+      const fallback = !opener[1] && tab.browser.source === 'agent' ? await this.localFallbackNote() : {};
+      if (tab.dialog) return { meta: { ok: true, action, channel: 'browser', opened: this.describeTab(tab), background: true, ...fallback, dialog: tab.dialog, verification: 'sent', verificationNote: DIALOG_NOTE } };
+      if (tab.navigatingTo) return { meta: { ok: true, action, channel: 'browser', opened: this.describeTab(tab), background: true, ...fallback, ...this.slowNavigation(tab) } };
       const outline = await this.outline(tab, undefined, request);
       this.remember(tab, outline);
-      return this.page({ ok: true, action, opened: this.describeTab(tab), background: true }, `${this.header(tab)}\n${render(outline.lines)}`, outline);
+      return this.page({ ok: true, action, opened: this.describeTab(tab), background: true, ...fallback }, `${this.header(tab)}\n${render(outline.lines)}`, outline);
     }
     const tabKey = match?.[1] ?? args.browserTab;
     if (match && args.browserTab && args.browserTab !== match[1]) fail('INVALID_ARGUMENTS', `elementId ${args.elementId} belongs to tab ${match[1]}, not ${args.browserTab}`);

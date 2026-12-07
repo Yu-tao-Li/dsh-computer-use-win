@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {readFile,glob} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import vm from 'node:vm';
-import {HELPER_KEYS,OVERLAY_STRINGS,helperStrings,indicatorText,isDefaultIndicatorText,overlayLocale,systemLocale} from '../mcp/overlay-strings.mjs';
+import {DEFAULT_INDICATOR_TEXT_LIST,HELPER_KEYS,OVERLAY_STRINGS,helperStrings,indicatorText,isDefaultIndicatorText,overlayLocale,systemLocale} from '../mcp/overlay-strings.mjs';
 import {actionLabel} from '../mcp/activity.mjs';
 import {summaryInput} from '../mcp/progress-summary.mjs';
 import {previewProgress} from '../mcp/takeover.mjs';
@@ -58,7 +58,7 @@ const client=await readFile(new URL('../mcp/client.js',import.meta.url),'utf8');
 let definition;
 vm.runInNewContext(client.replace('return {apply,inject:','return {apply,defaultIndicatorTexts,inject:'),{window:{__ModuleLoader__:{load:d=>definition=d}}});
 const listed=Array.from(definition.factory(()=>({})).defaultIndicatorTexts);
-assert.deepEqual(listed,Object.values(OVERLAY_STRINGS).map(table=>table.indicatorDefault),'The generated client uses the actual overlay defaults');
+assert.deepEqual(listed,[...DEFAULT_INDICATOR_TEXT_LIST],'The generated client uses the actual overlay defaults');
 console.log('PASS the helper and the overlay modules carry no built-in Chinese text');
 
 // Languages: DSH and system tags map to a shipped dictionary, else English.
@@ -66,13 +66,15 @@ for(const [tag,expected] of [['zh','zh'],['zh-CN','zh'],['zh-Hans-CN','zh'],['ZH
   assert.equal(overlayLocale(tag),expected,`locale ${tag}`);
 assert.ok(typeof systemLocale()==='string'&&systemLocale().length>=2);
 // The banner: an unchanged default follows the language; the user's own words stay.
-assert.equal(indicatorText('DSH 正在控制电脑','en'),'DSH is controlling your computer');
-assert.equal(indicatorText('DSH is controlling your computer','zh-CN'),'DSH 正在控制电脑');
-assert.equal(indicatorText('','en'),'DSH is controlling your computer');
+assert.equal(indicatorText('DeepSeek 正在使用你的电脑','en'),'DeepSeek Harness is using your computer');
+assert.equal(indicatorText('DeepSeek is using your computer','zh-CN'),'DeepSeek Harness 正在使用你的电脑');
+assert.equal(indicatorText('','en'),'DeepSeek Harness is using your computer');
 assert.equal(indicatorText('AI 助手接管中','en'),'AI 助手接管中');
-assert.equal(indicatorText('DSH управляет компьютером','en'),'DSH is controlling your computer');
-assert.equal(indicatorText('DSH is controlling your computer','ru-RU'),'DSH управляет компьютером');
-assert.equal(indicatorText('DSH управляет компьютером','zh-CN'),'DSH 正在控制电脑');
+assert.equal(indicatorText('DeepSeek использует ваш компьютер','en'),'DeepSeek Harness is using your computer');
+assert.equal(indicatorText('DeepSeek Harness is using your computer','ru-RU'),'DeepSeek Harness использует ваш компьютер');
+// A saved default from before 0.6.8 takes the new words.
+assert.equal(indicatorText('DSH 正在控制电脑','zh-CN'),'DeepSeek Harness 正在使用你的电脑');
+assert.equal(indicatorText('DSH is controlling your computer','en'),'DeepSeek Harness is using your computer');
 assert.equal(isDefaultIndicatorText(' DSH 正在控制电脑 '),true);assert.equal(isDefaultIndicatorText('Robot at work'),false);
 console.log('PASS language tags and the banner default');
 

@@ -6,7 +6,7 @@ $ErrorActionPreference='Stop'
 $tokens=$null; $parseErrors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../scripts/windows-uia.ps1'),[ref]$tokens,[ref]$parseErrors)
 if($parseErrors.Count){throw ($parseErrors | Out-String)}
-foreach($name in @('Get-Prop','Get-ViewMode','Invoke-Safe','Test-TargetMatch','Get-ButtonFlags','Move-ToPoint','Type-Text','Convert-KeyChord','Get-OcrWordBounds','Find-OcrWordRun','Invoke-Action')) {
+foreach($name in @('Get-Prop','Get-ViewMode','Invoke-Safe','Test-TargetMatch','Get-ButtonFlags','Click-At','Move-ToPoint','Get-InputWindowAt','Step-AsideHostWindow','Assert-PointOnTarget','Home-Point','Type-Text','Convert-KeyChord','Get-OcrWordBounds','Find-OcrWordRun','Invoke-Action')) {
   $f=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
   . ([scriptblock]::Create($f.Extent.Text.Replace('System.Windows.Forms','Fixture.Forms')))
 }
@@ -21,10 +21,30 @@ public static class WindowsComputerUseNative {
  public static int Moves,FailMoveAt,Press,Release,Scroll; public static uint ScrollResult=1;
  public static IntPtr GetForegroundWindow(){return IntPtr.Zero;}
  public static IntPtr FocusedWindow(IntPtr hwnd){return IntPtr.Zero;}
- public static bool SetCursorPos(int x,int y){Moves++;return Moves!=FailMoveAt;}
+ // Window 9 is the compact host. It can cover the point during a glide or a pause.
+ public static int Hit=7, ReportX, ReportY, Clicks;
+ public static bool CoverDuringInput, Dragging;
+ public static List<string> AsidePoints=new List<string>();
+ public static bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int w,int h,uint flags){
+   if(hwnd.ToInt64()!=9||after.ToInt64()!=1)throw new Exception("Unexpected window move");
+   AsidePoints.Add(ReportX+","+ReportY);
+   Hit=Dragging?8:7; // A valid drop may be in another app.
+   return true;
+ }
+ public static void CheckPoint(){if(Hit==9)throw new Exception("Input reached DSH");}
+ public static bool SetCursorPos(int x,int y){if(Dragging)CheckPoint();Moves++;return Moves!=FailMoveAt;}
+ public static uint SendClick(int x,int y,uint down,uint up){CheckPoint();Clicks++;if(CoverDuringInput)Hit=9;return 3;}
+ // Move-ToPoint also tells the takeover helper the point and, in Foreground mode, glides there first.
+ public static int Reported, Glides;
+ public static void ShowAgentPointer(int helper,int x,int y,bool click){Reported++;ReportX=x;ReportY=y;}
+ public static void GlideCursor(int x,int y){Glides++;if(CoverDuringInput)Hit=9;}
  public static bool GetCursorPos(ref POINT p){return true;}
- public static uint SendMouseEvent(int x,int y,uint f,int d){if(f==2)Press++;else if(f==4)Release++;else Scroll++;return f==2048||f==4096?ScrollResult:1;}
- public static void Reset(){Moves=FailMoveAt=Press=Release=Scroll=0;ScrollResult=1;}
+ public static uint SendMouseEvent(int x,int y,uint f,int d){CheckPoint();
+   if(f==2){Press++;Dragging=true;if(CoverDuringInput)Hit=9;}
+   else if(f==4){Release++;Dragging=false;}
+   else Scroll++;
+   return f==2048||f==4096?ScrollResult:1;}
+ public static void Reset(){Moves=FailMoveAt=Press=Release=Scroll=Glides=Clicks=0;ScrollResult=1;Hit=7;Dragging=CoverDuringInput=false;AsidePoints.Clear();}
 }
 namespace Fixture.Forms {
  public class DataObject {
@@ -42,7 +62,10 @@ namespace Fixture.Forms {
  public static class SendKeys {public static bool Fail;public static string[] Pasted;public static void SendWait(string keys){if(keys=="^v"&&Clipboard.Data!=null)Pasted=Clipboard.Data.GetFormats(false);if(Fail)throw new Exception("PASTE_FAILURE");}}
 }
 '@
-function Start-Sleep {param($Milliseconds)}
+function Start-Sleep {
+  param($Milliseconds)
+  if ([WindowsComputerUseNative]::CoverDuringInput -and $Milliseconds -in @(25,30,50)) { [WindowsComputerUseNative]::Hit=9 }
+}
 function Test-Failsafe {if($script:CancelSequence -and [WindowsComputerUseNative]::Chords.Count -gt 0){throw 'SEQUENCE_CANCELLED'};return $true}
 function Begin-ClipboardLease {
   param($Text,$RestoreClipboard)
@@ -59,19 +82,21 @@ function Begin-ClipboardLease {
 }
 function Has-WindowTarget {param($InputObject) return -not [string]::IsNullOrWhiteSpace((Get-Prop $InputObject 'windowTitle' ''))}
 function Activate-TargetIfRequested {param($InputObject)}
-function Start-Input {param($InputObject,$Hwnd,[switch]$NoActivate) $script:GuardCalls++; return @{moved=$null}}
+function Start-Input {param($InputObject,$Hwnd,[switch]$NoActivate) $script:GuardCalls++; if($Hwnd -eq 9){throw 'HOST_INPUT_DENIED'}; return @{moved=$null;target=$Hwnd}}
 function Resolve-InputWindow {param($InputObject) $script:InputWindowVia='front window'; return 0}
 function Get-KeyDestination {param($Hwnd,$Via) $script:DestinationReads++; return [ordered]@{nativeWindowHandle=$Hwnd;via=$Via}}
 function Assert-InFront {param($State)}
 function Complete-Input {param($State,$Result) $script:CompleteCalls++}
-function Get-RootWindowAt {param($X,$Y) return 7}
+function Get-RootWindowAt {param($X,$Y) return [WindowsComputerUseNative]::Hit}
+function Get-WindowProcessId {param($Hwnd) return $Hwnd}
+function Test-InputWindow {param($Candidate,$Target,$State) return $Candidate -eq $Target}
 function Get-ElementWindow {param($Element) return 0}
-function Assert-PointOnTarget {param($X,$Y,$Target,$State)}
+function Assert-WindowIdentity {param($InputObject,$Target)}
 function Confirm-ElementPoint {param($Point)}
 function Confirm-VisualPoint {param($InputObject,$Point,$Foreground)}
 function Assert-InputAllowed {param($What)}
 function Get-PointFromArgs {param($InputObject) return @{x=1;y=2;elementId=$null}}
-function Get-ObservationWindow {param($InputObject,$Scope) return $null}
+function Get-ObservationWindow {param($InputObject,$Scope) if ($InputObject.windowTitle -eq 'Drag source') {return @{nativeWindowHandle=7}}; return $null}
 function Capture-Screenshot {param($WindowElement,$MaxWidth) return @{path='fake.png';bounds=@{x=0;y=0};imageScale=1;method='fixture';occludedPossible=$script:Occluded}}
 function Invoke-Ocr {param($PngPath) return @{text='NEEDLE42';lines=@(@{text='NEEDLE42';words=@(@{text='NEEDLE42';x=10;y=20;width=100;height=20})})}}
 function Get-NativeWindowList {param($IncludeInvisible,$MaxWindows,[switch]$RecordObservation,$IncludeMinimized) $script:ListedMinimized=$IncludeMinimized;$script:WindowListTruncated=$script:FixtureTruncated;$list=New-Object System.Collections.Generic.List[object];$list.Add([ordered]@{name='Fixture';nativeWindowHandle=42;processId=1;boundingBox=@{x=1;y=2};isOffscreen=$false});if($IncludeMinimized){$list.Add([ordered]@{id='uia:hwnd:43:pid:1';name='Parked';className='Fixture';nativeWindowHandle=43;processId=1;boundingBox=@{x=-32000;y=-32000};isOffscreen=$true;minimized=$true})};return ,$list}
@@ -125,7 +150,7 @@ $inputArgs=[pscustomobject]@{path=@(@{x=10;y=20},@{x=30;y=40})}
 [WindowsComputerUseNative]::Reset(); $script:GuardCalls=0; $script:CompleteCalls=0
 [WindowsComputerUseNative]::FailMoveAt=2
 Expect-Error {Invoke-Action 'drag' $inputArgs} 'COMPUTER_USE_INPUT_UNAVAILABLE'
-# A failed drag still releases the button and gives the pointer and foreground back.
+# A failed drag still releases the button and completes the input lease.
 Assert-Equal ([WindowsComputerUseNative]::Press) 1;Assert-Equal ([WindowsComputerUseNative]::Release) 1;Assert-Equal $script:GuardCalls 1;Assert-Equal $script:CompleteCalls 1
 [WindowsComputerUseNative]::Reset()
 [WindowsComputerUseNative]::ScrollResult=0
@@ -133,6 +158,39 @@ Expect-Error {Invoke-Action 'scroll' ([pscustomobject]@{})} 'Windows rejected sc
 Assert-Equal $script:CompleteCalls 2
 [WindowsComputerUseNative]::Reset()
 Assert-Equal (Invoke-Action 'drag' $inputArgs).points 2
+
+# Run the shipped coordinate actions with DSH covering the initial point and
+# returning during the glide, between clicks, or during a drag/scroll pause.
+$native=[WindowsComputerUseNative]
+$hostBefore=$env:WCU_HOST_UI_PID
+try {
+  $env:WCU_HOST_UI_PID='9'
+  foreach ($action in @('click','double_click','scroll','drag','targeted drag')) {
+    $native::Reset()
+    $native::Hit=9
+    $native::CoverDuringInput=$true
+    $arguments=@{_wcuHostCompact=$true;path=@(@{x=10;y=20},@{x=30;y=40},@{x=50;y=60})}
+    if ($action -eq 'targeted drag') { $arguments.windowTitle='Drag source' }
+    $verb=if ($action -eq 'targeted drag') {'drag'} else {$action}
+    $result=Invoke-Action $verb $arguments
+    Assert-Equal $result.ok $true
+    Assert-Equal $native::Glides 1
+    switch ($verb) {
+      'click'        { Assert-Equal $native::Clicks 1; Assert-Equal $native::AsidePoints.Count 2 }
+      'double_click' { Assert-Equal $native::Clicks 2; Assert-Equal $native::AsidePoints.Count 3 }
+      'scroll'       { Assert-Equal $native::Scroll 1; Assert-Equal $native::AsidePoints.Count 2 }
+      'drag' {
+        Assert-Equal ($native::AsidePoints -join ' ') '10,20 10,20 30,40 50,60 50,60'
+        Assert-Equal $native::Press 1; Assert-Equal $native::Release 1
+      }
+    }
+  }
+} finally { $env:WCU_HOST_UI_PID=$hostBefore; $native::Reset() }
+
+$longPath=@(1..150 | ForEach-Object { @{x=10*$_;y=20} })
+Assert-Equal (Invoke-Action 'drag' @{path=$longPath}).points 150
+Assert-Equal $native::Glides 1
+Assert-Equal $native::Moves 150
 $script:Occluded=$false
 $result=Invoke-Action 'wait_for' ([pscustomobject]@{condition='text';query='NEEDLE42';timeoutMs=100})
 Assert-Equal $result.verification 'observed';Assert-Equal $result.found $true
@@ -171,8 +229,9 @@ $script:RealClicks=0;$script:PostedHwnd=0;$script:WcuQuiet=$true
 Expect-Error {Invoke-Action 'click' ([pscustomobject]@{elementId='uia:fixture';_wcuQuiet=$true})} 'WCU_NEEDS_INPUT'
 Assert-Equal $script:RealClicks 0;Assert-Equal $script:PostedHwnd 0
 $script:WcuQuiet=$false
+$native::Hit=42
 Assert-Equal (Invoke-Action 'click' ([pscustomobject]@{elementId='uia:fixture'})).method 'sendinput'
 Assert-Equal $script:RealClicks 1
 Assert-Equal (Invoke-Action 'click' ([pscustomobject]@{elementId='uia:fixture';dispatch='background'})).method 'postmessage'
 Assert-Equal $script:PostedHwnd 42
-Write-Output 'PASS native dictionaries, keys, clipboard, drag cleanup, OCR verification, quiet click upgrade and explicit background owning HWND (fake APIs only)'
+Write-Output 'PASS native dictionaries, keys, clipboard, post-glide hit tests, compact host at drag waypoints, single-glide long drag, drag cleanup, OCR verification, quiet click upgrade and explicit background owning HWND (fake APIs only)'

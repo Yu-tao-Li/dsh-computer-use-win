@@ -65,6 +65,11 @@ for(const [host,make] of Object.entries(hosts)){
   const done=turn(make,[['c1','wait','{"milliseconds":2500}',ok],['c2','wait',{milliseconds:2500},ok]]);
   assert.deepEqual(done.calls.map(call=>[call.id,call.status]),[['c1','completed'],['c2','completed']],host+': both results match their calls');
   assert.equal(summary(done),'completed · 2 seriesCount',host+': a turn whose steps all completed reads Completed');
+  const unconfirmed=text({ok:true,verification:'unconfirmed'});
+  const uncertain=turn(make,[['c1','type_text',{text:'x'},unconfirmed],['c2','wait',{},ok]]);
+  assert.equal(summary(uncertain),'stepUnconfirmed · 2 seriesCount',host+': uncertain delivery does not mean a failed turn');
+  const rejected=turn(make,[['c1','type_text',{text:'x'},unconfirmed],['c2','click',{},failed,true]]);
+  assert.equal(summary(rejected),'failedAction · 2 seriesCount',host+': an explicit failure takes precedence');
   const mixed=turn(make,[['c1','wait',{},ok],['c2','click',{x:1,y:2},failed,true],['c3','type_text',{text:'x'},stopped,true]]);
   assert.deepEqual(mixed.calls.map(call=>[call.id,call.status]),[['c1','completed'],['c2','failed'],['c3','stopped']],host+': failed and stopped results');
   assert.equal(summary(mixed),'stoppedAction · 3 seriesCount',host+': a stopped step makes the turn Stopped');
@@ -74,11 +79,28 @@ for(const [host,make] of Object.entries(hosts)){
 
 // Step rows. DSH 0.2 passes phase and a node holding the result message; DSH
 // 0.1.5 passes the node alone (kind, call.argsRaw, content, isError).
-const step=props=>state(renderToStaticMarkup(React.createElement(StepRow,{toolName:tool('wait'),t,...props})));
+// The row itself is a hidden marker now (the task card shows the work); it
+// still reads both result shapes into data-wincu-status.
+const step=props=>{const html=renderToStaticMarkup(React.createElement(StepRow,{toolName:tool('wait'),t,...props}));assert.match(html,/^<span hidden="" data-wincu-hide-call="true"/);return {completed:'completed',failed:'failedAction',stopped:'stoppedAction',working:'working'}[/data-wincu-status="([a-z]+)"/.exec(html)?.[1]];};
 assert.equal(step({phase:'result',block:{kind:'result',call:{name:tool('wait'),arguments:{milliseconds:2500}},message:hosts['0.2']('c1',ok)}}),'completed');
 assert.equal(step({phase:'result',block:{kind:'result',call:{name:tool('wait'),arguments:{}},message:hosts['0.2']('c1',failed,true)}}),'failedAction');
 assert.equal(step({phase:'start',block:{callId:'c1',name:tool('wait'),arguments:{}}}),'working');
 assert.equal(step({block:{kind:'result',callId:'c1',call:{name:tool('wait'),argsRaw:'{"milliseconds":2500}'},content:ok,isError:false}}),'completed','0.1.5 finished step');
 assert.equal(step({block:{kind:'result',callId:'c1',call:{name:tool('wait'),argsRaw:'{}'},content:stopped,isError:true}}),'stoppedAction','0.1.5 stopped step');
 assert.equal(step({block:{callId:'c1',name:tool('wait'),argsRaw:'{"milliseconds":2500}'}}),'working','0.1.5 running step');
+{
+  const make=hosts['0.2'];
+  const screenshot=(path,delivery='file')=>text({ok:true,screenshot:{delivery,path}});
+  const calls=turn(make,[
+    ['desktop','screenshot',{},screenshot('C:/Temp/windows-computer-use-8bcbbaa342d24415a5a8bea27f88fce3.png')],
+    ['browser','snapshot',{},screenshot('C:/Temp/dsh-wcu-browser-screenshots/35078ac9-c823-4405-89c1-cfb93d95ebd2.png')],
+    ['guest','screenshot',{},screenshot('/tmp/dsh-wcu-isolated-screenshots/35078ac9-c823-4405-89c1-cfb93d95ebd2.png')],
+    ['unrelated','screenshot',{},screenshot('C:/work/report.png')],
+    ['network','screenshot',{},screenshot('//server/share/windows-computer-use-8bcbbaa342d24415a5a8bea27f88fce3.png')],
+    ['inline','screenshot',{},screenshot('C:/Temp/windows-computer-use-8bcbbaa342d24415a5a8bea27f88fce3.png','inline')],
+  ]);
+  const render=openFile=>renderToStaticMarkup(React.createElement(SeriesRow,{node:{data:calls},openFile,t}));
+  assert.equal([...render(()=>{}).matchAll(/data-wincu-series-screenshot/g)].length,3,'Use the DSH file viewer for each generated screenshot, without a link to unrelated files');
+  assert.doesNotMatch(render(),/data-wincu-series-screenshot/,'A host without a file viewer shows no broken button');
+}
 console.log('PASS series and step rows read DSH 0.2 and DSH 0.1.5 tool results: completed, failed, stopped and unanswered steps');

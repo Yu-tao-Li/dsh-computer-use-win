@@ -52,10 +52,27 @@ const until=async test=>{const deadline=Date.now()+30000;while(!await test()){if
 try {
   await fiber;
   await until(()=>tools.schemas().length===26);
+  const idleSoakMs = Number(process.env.WCU_HOST_IDLE_SOAK_MS ?? 0);
+  if (idleSoakMs > 0) {
+    console.log(JSON.stringify({ idleSoakStarted: true, durationMs: idleSoakMs, fixture: root }));
+    await new Promise(resolve => setTimeout(resolve, idleSoakMs));
+    assert.equal(tools.schemas().length, 26, 'Idle DSH host must still have all expected tools');
+    console.log(JSON.stringify({ idleSoakPassed: true, durationMs: idleSoakMs }));
+  }
   const computerUseNames = scope => tools.schemas(scope).map(tool=>tool.name).filter(name=>name.startsWith('mcp__wincu__')).sort();
   const registered = computerUseNames();
   assert.equal(registered.length,26);
   assert.deepEqual(computerUseNames({}),registered,'An unrestricted Agent inherits the global computer-use tools');
+  // An exception at the HTTP boundary must remain a request failure even
+  // on a host that treats an unhandled rejection as fatal.
+  const updateHandler = routes.get('/dsh-computer-use-win/api/npm-update');
+  const recoverableResponse = {};
+  await updateHandler({method:'GET',url:'http://[',headers:{'x-wcu-request':'1'}},{
+    writeHead(status){recoverableResponse.status=status;},
+    end(body){recoverableResponse.body=JSON.parse(body);}
+  });
+  assert.deepEqual(recoverableResponse,{status:500,body:{ok:false,error:'WCU_HOST_REQUEST_FAILED'}});
+  assert.deepEqual(computerUseNames(),registered);
   if(typeof tools.restrict==='function'){
     const {createScope}=await load('@deepseek-ai/dsh-scope');
     const agent={};
@@ -130,6 +147,9 @@ try {
   // as its menu. The runtime file is only a transport, never a second source.
   const layoutFile=path.join(root,controlRoot,'overlay-layout.json');
   const {atomicJson}=await import(pathToFileURL(path.join(packageRoot,'mcp/takeover.mjs')).href);
+  // The overlay is off by default since 0.6.8; these checks turn it on first.
+  await settings.update(entry.options.id,{progressOverlayEnabled:true});
+  await until(async()=>JSON.parse(await readFile(liveFile,'utf8')).progressOverlayEnabled===true);
   const current=JSON.parse(await readFile(liveFile,'utf8'));
   assert.equal(current.progressOverlayEnabled,true);
   assert.equal(current.progressOverlayMode,'source');
@@ -296,10 +316,8 @@ try {
   assert.equal(fiber.uid,originalFiber,'Tool changes keep the adapter owner while refreshing its bridge');
   await settings.update(entry.options.id,{resumeToken:1,previewToken:1});
   await until(async()=>JSON.parse(await readFile(liveFile,'utf8')).resumeToken===1);
-  // A desktop that cannot start, here a VM no host has, is logged and retried,
-  // and nothing rejects outside the adapter: cordis 4.0 drops the restart
-  // promise of Fiber.update(), and DSH's fail-loud handler quits the host on an
-  // unhandled rejection.
+  // Switching to an unavailable VM still mounts its MCP catalog. The first
+  // desktop call reports the guest failure and keeps the bridge registered.
   const rejected=[],onRejection=error=>rejected.push(String(error?.message??error));
   process.on('unhandledRejection',onRejection);
   // Low disruption: the server asks for the hidden desktop with a request file;
@@ -315,9 +333,17 @@ try {
   try{
     const before=logged.length;
     await settings.update(entry.options.id,{desktopTarget:'hyperv',hypervVm:'wcu-unreachable-vm'});
-    await until(()=>logged.slice(before).some(text=>/WCU_HYPERV_/.test(text)));
     await until(async()=>await backgroundName()===undefined);
-    await new Promise(resolve=>setTimeout(resolve,1500));
+    await until(()=>tools.schemas().length===26);
+    assert.ok(!logged.slice(before).some(text=>/WCU_HYPERV_/.test(text)), 'Listing tools must not attempt a guest connection');
+    await until(async()=>{
+      if (tools.schemas().length!==26) return false;
+      try {
+        const result = await runTool('mcp__wincu__windows_computer_use_health',{});
+        return result.isError && /WCU_HYPERV_/.test(JSON.stringify(result));
+      } catch { return false; }
+    });
+    assert.equal(tools.schemas().length,26,'Guest failure must not unregister the MCP tools');
     await settings.update(entry.options.id,{desktopTarget:'quiet',hypervVm:''});
     await until(()=>tools.schemas().length===26);
   }finally{process.off('unhandledRejection',onRejection);}

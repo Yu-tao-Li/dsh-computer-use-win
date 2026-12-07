@@ -18,18 +18,25 @@ const held = net.createServer(socket => { handshakes++; sockets.add(socket); soc
 await new Promise(resolve => held.listen(0, '127.0.0.1', resolve));
 await portFile('chrome', held.address().port); await portFile('edge', held.address().port, 'edge');
 const env = { ...process.env, LOCALAPPDATA: root, WCU_BROWSER_APP: 'chrome', WCU_BROWSER_ATTACH_USER: '1', WCU_BROWSER_ATTACH_TIMEOUT_MS: '200' };
+const selectedEdgeEnv = { ...env, WCU_BROWSER_ATTACH_APP: 'edge' };
+  const explicitEdge = new BrowserLane({env:selectedEdgeEnv});
+  try { assert.equal((await explicitEdge.userCandidate())?.app,'edge','The fallback uses the explicit browser independently of the dedicated choice'); } finally { explicitEdge.close(); }
 delete env.WCU_BROWSER_CDP_URL;
 const lane = new BrowserLane({ env });
+// The Windows default browser is read from the registry; tests set it.
+lane.defaultAppReady = Promise.resolve('chrome');
 try {
-  for (const [exe, expected] of [['Google/Chrome/Application/chrome.exe','chrome'], ['Microsoft/Edge/Application/msedge.exe','edge'], ['Portable/chrome.exe',null], ['Firefox/firefox.exe',null]]) {
-    const custom = new BrowserLane({ env: { ...env, WCU_BROWSER_APP:'custom', ProgramFiles:root, WCU_BROWSER_EXE:path.join(root,exe) } });
-    try {
-      const offered = await custom.userCandidate();
-      assert.equal(offered?.name ?? null, expected && expected+' (user)', 'Only the selected installation can offer a personal browser');
-    } finally { custom.close(); }
+  // Remote debugging offers the user's browser in which it is turned on, the
+  // Windows default one first; which browser DSH starts plays no part.
+  for (const [defaultApp, app, expected] of [['edge','chrome','edge'], ['chrome','firefox','chrome'], ['firefox','edge','chrome'], [null,'custom','chrome']]) {
+    const probe = new BrowserLane({ env: { ...env, WCU_BROWSER_APP: app } });
+    probe.defaultAppReady = Promise.resolve(defaultApp);
+    try { assert.equal((await probe.userCandidate())?.name, expected + ' (user)', `default ${defaultApp}, DSH browser ${app}`); }
+    finally { probe.close(); }
   }
   assert.equal(bridgeConfig({ browserAttachUser: true }).env.WCU_BROWSER_ATTACH_USER, '1');
-  assert.equal(normalizeSettings({ browserAttachUser: true, browserApp: 'firefox' }).browserAttachUser, false);
+  assert.equal(normalizeSettings({ browserAttachUser: true, browserApp: 'firefox' }).browserAttachUser, true, 'Firefox as the DSH browser leaves remote debugging alone');
+  assert.equal(normalizeSettings({ browserAttachUser: true, desktopTarget: 'hyperv' }).browserAttachUser, false, 'A VM work mode cannot reach the user\'s browser');
   assert.notEqual(toolSelectionKey({}), toolSelectionKey({ browserAttachUser: true }));
   assert.match(browserRoutingInstructions({ browserAttachUser: true }), /Only operate tabs the user mentioned/);
   assert.match(browserRoutingInstructions({ browserAttachUser: true }), /without connecting or asking again/);
@@ -56,14 +63,11 @@ try {
   await portFile('chrome', held.address().port, 'changed-after-restart');
   assert.equal((await lane.userCandidate()).key, key);
   assert.match((await lane.userCandidate()).url, /changed-after-restart$/);
-  await portFile('chrome', 70000); assert.equal(await lane.userCandidate(), null);
+  await portFile('chrome', 70000); assert.match((await lane.userCandidate()).name, /edge/, 'A broken file falls through to the next browser');
+  await portFile('edge', 0); assert.equal(await lane.userCandidate(), null);
+  await portFile('chrome', held.address().port, 'changed-after-restart'); await portFile('edge', held.address().port, 'edge');
   const off = new BrowserLane({ env: { ...env, WCU_BROWSER_ATTACH_USER: '0' } });
   try { assert.equal(await off.userCandidate(), null); } finally { off.close(); }
-  const edge = new BrowserLane({ env: { ...env, WCU_BROWSER_APP: 'edge' } });
-  try { assert.match((await edge.userCandidate()).name, /edge/); } finally { edge.close(); }
-  const defaults = new BrowserLane({ env: { ...env, WCU_BROWSER_APP: 'default' } });
-  defaults.resolveApp = async () => (defaults.resolvedApp = 'edge');
-  try { assert.match((await defaults.userCandidate()).name, /edge/); } finally { defaults.close(); }
 } finally { lane.close(); for (const socket of sockets) socket.destroy(); await new Promise(r => held.close(r)); }
 
 // A real, task-owned headless browser behind a counted TCP proxy. It models
@@ -83,6 +87,7 @@ try {
   await owner.openTab(browser.key, url, {});
   const userTabsFile = path.join(root, 'user-tabs.json');
   user = new BrowserLane({ env: { ...env, WCU_BROWSER_ATTACH_TIMEOUT_MS: '3000', WCU_USER_TABS_FILE: userTabsFile } });
+  user.defaultAppReady = Promise.resolve('chrome');
   const first = (await user.annotateWindows({ windows: [] })).browserLane.browsers[0];
   assert.equal(connections, 0);
   await user.run('set_value', { elementId: first.connect, value: 'connect' }, {});
@@ -127,7 +132,7 @@ try {
   assert.equal((await user.annotateWindows({ windows: [] })).browserLane.browsers[0].status, 'connected');
   await user.shutdown();
   assert.ok((await browser.cdp.send('Browser.getVersion')).product, 'Disconnecting must leave the user browser running');
-  console.log(JSON.stringify({ passed: true, listMakesNoHandshake: true, explicitSingleHandshake: true, timeoutNoRetry: true, cancellation: true, selectedBrowserOnly: true, endpointReload: true, realBrowserSuccess: true, userBrowserSurvives: true, queryRedaction: true, connectedNeedsNoNewAllow: true, droppedShowsDisconnected: true, root }));
+  console.log(JSON.stringify({ passed: true, listMakesNoHandshake: true, explicitSingleHandshake: true, timeoutNoRetry: true, cancellation: true, debuggingBrowserFound: true, endpointReload: true, realBrowserSuccess: true, userBrowserSurvives: true, queryRedaction: true, connectedNeedsNoNewAllow: true, droppedShowsDisconnected: true, root }));
 } finally {
   user?.close(); await owner.shutdown(); for (const socket of proxySockets) socket.destroy();
   if (proxy) await new Promise(resolve => proxy.close(resolve)); if (site) await new Promise(resolve => site.close(resolve));

@@ -10,7 +10,7 @@ const source=fileURLToPath(new URL('../',import.meta.url));
 const root=await mkdtemp(path.join(os.tmpdir(),'dsh-wincu-public-test-'));
 const clients=[];
 const env={...process.env,NODE_ENV:'test',WCU_TEST_NO_TAKEOVER:'1',WCU_INDICATOR:'0',WINDOWS_CU_POWERSHELL:process.env.WINDOWS_CU_POWERSHELL||'powershell.exe'};
-async function fixture(name,script,shortTimeout=false){
+async function fixture(name,script,shortTimeout=false,extraEnv={}){
   const dir=path.join(root,name);await mkdir(path.join(dir,'mcp'),{recursive:true});await mkdir(path.join(dir,'scripts'));
   await copyExtensionFixture(dir);
   await cp(path.join(source,'mcp'),path.join(dir,'mcp'),{recursive:true});
@@ -21,7 +21,7 @@ async function fixture(name,script,shortTimeout=false){
   await writeFile(path.join(dir,'mcp/server.mjs'),server);
   if(script)await writeFile(path.join(dir,'scripts/windows-uia.ps1'),script);
   else for(const file of ['windows-uia.ps1','native-loader.ps1'])await copyFile(path.join(source,'scripts',file),path.join(dir,'scripts',file));
-  const client=new McpTestClient(process.execPath,[path.join(dir,'mcp/server.mjs')],{env});clients.push(client);await client.init();return client;
+  const client=new McpTestClient(process.execPath,[path.join(dir,'mcp/server.mjs')],{env:{...env,...extraEnv}});clients.push(client);await client.init();return client;
 }
 const call=(client,name,args={})=>client.request('tools/call',{name:'windows_computer_use_'+name,arguments:args});
 const cancel=(client,id)=>client.child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/cancelled',params:{requestId:id}})+'\n');
@@ -72,6 +72,30 @@ Start-Sleep -Milliseconds 1800
   assert.equal(await readFile(marker,'utf8'),'released');assert.ok(performance.now()-start>=450);
   assert.equal((await call(input,'wait',{milliseconds:1})).isError,undefined);
   console.log('PASS simulated input cleanup before worker retirement; no physical input sent');
+  const idleScript = `param([switch]$Persistent)
+[Console]::WriteLine((@{type='ready';protocol=1;pid=$PID}|ConvertTo-Json -Compress))
+while($null -ne ($line=[Console]::ReadLine())) {
+  $r=$line|ConvertFrom-Json
+  [Console]::WriteLine((@{id=$r.id;ok=$true;workerPid=$PID}|ConvertTo-Json -Compress))
+}
+`;
+  const idle = await fixture('idle', idleScript, false, { WCU_TEST_BACKEND_IDLE_MS:'400', WCU_BROWSER_ENABLED:'0' });
+  const health = async () => JSON.parse((await call(idle,'health')).content[0].text);
+  const oldWorker = (await health()).workerPid;
+  assert.ok(Number.isInteger(oldWorker));
+  for (let i=0; i<40; i++) {
+    try { process.kill(oldWorker,0); } catch { break; }
+    await delay(75);
+  }
+  assert.throws(() => process.kill(oldWorker,0), {code:'ESRCH'});
+  assert.deepEqual(await idle.request('ping'), {});
+  const newWorker = (await health()).workerPid;
+  assert.ok(Number.isInteger(newWorker));
+  assert.notEqual(newWorker,oldWorker);
+  const closed = new Promise(resolve => idle.child.once('exit',resolve));
+  idle.child.stdin.end();
+  assert.equal(await closed,0);
+  console.log('PASS idle worker retirement, same MCP session, lazy replacement and stdin EOF');
 }finally{
   for(const client of clients){client.child.stdin.end();}
   await Promise.all(clients.map(async client=>{for(let i=0;i<50&&client.child.exitCode===null;i++)await delay(100);if(client.child.exitCode===null){client.child.kill();await new Promise(resolve=>client.child.once('exit',resolve));}}));

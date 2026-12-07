@@ -1,6 +1,6 @@
 // Replay one conversation through DSH's own Conversation assembler
 // (ConversationNodeAssembler of @deepseek-ai/dsh-client-ui-conversation) with
-// this plugin's wincu-series Definition, once per host bundle given on the
+// this plugin's conversation Definitions, once per host bundle given on the
 // command line. A window that starts in the middle of a turn, an older page
 // loaded with "load earlier", and a live tail must give one series per turn and
 // no error (#76). The 0.5.5 Definition, which started a Context on every event,
@@ -13,12 +13,16 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import vm from 'node:vm';
 
 const require=createRequire(import.meta.url);
 const modules={react:require('react'),'react/jsx-runtime':require('react/jsx-runtime')};
 const bundles=process.argv.slice(2);
-if(!bundles.length)throw Error('Pass one or more paths to dsh-client-ui-conversation/lib/client.js');
+if(!bundles.length&&process.env.WCU_HOST_MODULES){
+  bundles.push(path.join(process.env.WCU_HOST_MODULES,'@deepseek-ai','dsh-client-ui-conversation','lib','client.js'));
+}
+if(!bundles.length)throw Error('Pass an assembler bundle path or set WCU_HOST_MODULES');
 
 const stub=new Proxy(function(){},{get:(_target,key)=>key==='__esModule'?true:stub,apply:()=>stub,construct:()=>({})});
 function load(file){
@@ -32,12 +36,14 @@ function load(file){
 
 // The plugin's own Definition, taken from client.js the way DSH receives it.
 const definitions=[];
-const plugin=load(new URL('../mcp/client.js',import.meta.url).pathname.replace(/^\/([A-Za-z]:)/,'$1'));
+const plugin=load(fileURLToPath(new URL('../mcp/client.js',import.meta.url)));
 const slots={inject:()=>{},register:()=>()=>{}};
 plugin.apply({effect:fn=>fn(),slots,locale:{register:()=>()=>{},bind:()=>key=>key},
   inject:(names,fn)=>{if(names.includes('uiConversation'))fn({slots,uiConversation:{events:{register:definition=>{definitions.push(definition);return ()=>{};}}}});}});
 const series=definitions.find(definition=>definition.kind==='wincu-series');
 assert.ok(series,'client.js must register the wincu-series Definition');
+const tasks=definitions.find(definition=>definition.kind==='wincu-tasks');
+assert.ok(tasks,'client.js must register the wincu-tasks Definition');
 const previous={...series,match:event=>['turn/start','turn/end','tool/call','tool/result'].includes(event.type)&&Number.isInteger(event.data?.turn)?{id:String(event.data.turn),role:'start'}:null};
 
 const tool=name=>'mcp__wincu__windows_computer_use_'+name;
@@ -46,15 +52,16 @@ const tool=name=>'mcp__wincu__windows_computer_use_'+name;
 // tool message with toolCallId, DSH 0.1.5 a user message holding one
 // tool-result block. Neither has a top-level callId.
 const toolMessages=version=>{const [major,minor,patch]=version.split(/[.-]/).map(Number);return major>0||minor>1||minor===1&&patch>=7;};
-const resultMessage=(version,callId)=>{
-  const content=[{type:'text',text:JSON.stringify({ok:true,verification:'observed'})}];
-  return toolMessages(version)?{role:'tool',source:{kind:'tool',callId},toolCallId:callId,content,isError:false}
-    :{role:'user',source:{kind:'tool',callId},content:[{type:'tool-result',toolCallId:callId,content,isError:false}]};
+const resultMessage=(version,callId,error)=>{
+  const content=[{type:'text',text:error??JSON.stringify({ok:true,verification:'observed'})}];
+  const isError=Boolean(error);
+  return toolMessages(version)?{role:'tool',source:{kind:'tool',callId},toolCallId:callId,content,isError}
+    :{role:'user',source:{kind:'tool',callId},content:[{type:'tool-result',toolCallId:callId,content,isError}]};
 };
-const call=(seq,turn,callId,name)=>({seq,time:1000+seq,type:'tool/call',data:{turn,callId,name,arguments:{}}});
-const result=(version,seq,turn,callId)=>({seq,time:1000+seq,type:'tool/result',data:{turn,message:resultMessage(version,callId)}});
+const call=(seq,turn,callId,name,args={})=>({seq,time:1000+seq,type:'tool/call',data:{turn,callId,name,arguments:args}});
+const result=(version,seq,turn,callId,error)=>({seq,time:1000+seq,type:'tool/result',data:{turn,message:resultMessage(version,callId,error)}});
 const start=(seq,turn)=>({seq,time:1000+seq,type:'turn/start',data:{turn}});
-const end=(seq,turn)=>({seq,time:1000+seq,type:'turn/end',data:{turn,reason:{kind:'completed'}}});
+const end=(seq,turn,kind='completed')=>({seq,time:1000+seq,type:'turn/end',data:{turn,reason:{kind}}});
 // Turn 1 also calls a tool of another plugin, which the series ignores.
 const conversation=version=>[
   start(0,1),call(1,1,'a',tool('click')),result(version,2,1,'a'),call(3,1,'b','read_file'),result(version,4,1,'b'),end(5,1),
@@ -68,12 +75,60 @@ const scenarios={
   'window starts at a turn, then load earlier':(assembler,between)=>{assembler.replaceWindow(between(6,13),true);assembler.prepend(between(0,5),false);},
   'whole history, then live tail':(assembler,between)=>{assembler.replaceWindow(between(0,9),false);for(const entry of between(10,13))assembler.append(entry);}
 };
+const chatView={target:'chat',create:()=>({replace:()=>null,apply:()=>null})};
+const createAssembler=(host,entries)=>new host.ConversationNodeAssembler(
+  {entries:()=>entries,fallbackEntry:()=>undefined},
+  {entries:()=>[chatView]},
+);
 const run=(host,definition,scenario,events)=>{
-  const assembler=new host.ConversationNodeAssembler({entries:()=>[definition],fallbackEntry:()=>undefined},{entries:()=>[]});
+  const assembler=createAssembler(host,[definition]);
   scenario(assembler,(from,to)=>events.filter(event=>event.seq>=from&&event.seq<=to).map(record));
   // States come from the vm realm; compare them as plain JSON.
   return JSON.parse(JSON.stringify(Object.fromEntries([...assembler.contexts.values()].filter(context=>context.kind==='wincu-series').map(context=>[context.id,context.state??null]))));
 };
+
+function taskLifecycle(host,version){
+  const assembler=createAssembler(host,[tasks,series]);
+  assembler.activateTarget('chat');
+  const add=event=>{
+    assembler.append(record(event));
+    assembler.flush();
+  };
+  const get=(kind,id)=>[...assembler.contexts.values()].find(context=>context.kind===kind&&context.id===id)?.current.get('chat');
+  const task=id=>get(tasks.kind,id);
+  const summary=id=>get(series.kind,id);
+
+  add(start(0,1));
+  add(call(1,1,'missing-plan',tool('screenshot')));
+  assert.equal(task('1')?.visibility,'visible','The first call materializes the chat target');
+  const key=task('1').key;
+  add(result(version,2,1,'missing-plan','Error: PLAN_REQUIRED: Nothing was done.'));
+  assert.equal(task('1')?.visibility,'hidden','Refused first call hides its materialized target');
+  assert.equal(task('1')?.key,key);
+
+  add(call(3,1,'retry',tool('screenshot'),{plan:['Find the document','Check its contents'],task:1}));
+  assert.equal(task('1')?.visibility,'visible','A valid retry shows the target again');
+  assert.equal(task('1')?.key,key);
+  add(result(version,4,1,'retry'));
+  add(call(5,1,'own-tool','read_image'));
+  add(result(version,6,1,'own-tool'));
+  add(end(7,1));
+  assert.equal(task('1')?.visibility,'hidden','Completed turn hides its materialized target');
+  assert.equal(task('1')?.key,key);
+  assert.equal(summary('1')?.groupTree,'turn','The computer-use summary is visible outside the collapsed tool process');
+  assert.ok(summary('1')?.data.calls.some(item=>item.id==='retry'&&item.status==='completed'));
+  assert.ok(!summary('1')?.data.calls.some(item=>item.id==='own-tool'),'The series contains only computer-use calls');
+
+  add(start(8,2));
+  add(call(9,2,'interrupted',tool('click')));
+  const stoppedKey=task('2')?.key;
+  assert.ok(stoppedKey);
+  add(result(version,10,2,'interrupted','Error: COMPUTER_USE_STOPPED_BY_USER: stopped'));
+  add(end(11,2,'aborted'));
+  assert.equal(task('2')?.visibility,'hidden','Stopped turn hides its materialized target');
+  assert.equal(task('2')?.key,stoppedKey);
+  assert.equal(summary('2')?.data.calls[0].status,'stopped');
+}
 
 const report=[];
 for(const bundle of bundles){
@@ -81,6 +136,8 @@ for(const bundle of bundles){
   const host=load(bundle);
   assert.equal(typeof host?.ConversationNodeAssembler,'function',`${bundle} exports no ConversationNodeAssembler`);
   const entry={host:version,results:toolMessages(version)?'tool message':'tool-result block',fixed:{},previous:{}},events=conversation(version);
+  taskLifecycle(host,version);
+  entry.taskLifecycle='ok';
   for(const [name,scenario] of Object.entries(scenarios)){
     const states=run(host,series,scenario,events);
     for(const [turn,callId] of [['1','a'],['2','c'],['3','d']]){
