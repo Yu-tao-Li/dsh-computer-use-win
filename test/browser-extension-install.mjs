@@ -91,6 +91,33 @@ try {
     compile: async () => { throw new Error('no compiler'); } });
   assert.equal(failed.program, 'host.cmd', 'Without a compiled host the Node one starts');
   assert.equal(JSON.parse(readFileSync(failed.manifest, 'utf8')).path, 'host.cmd');
+  if (cscPath()) {
+    const isolatedExe = path.join(mkdtempSync(path.join(os.tmpdir(), 'wcu-probe-no-settings-')), first.program);
+    cpSync(path.join(hostDir, first.program), isolatedExe);
+    const proof = spawnSync(isolatedExe, ['--probe'], { windowsHide: true });
+    assert.equal(proof.status, 0, 'The launch probe needs no configuration or pipe');
+  }
+  const oldManifest = readFileSync(first.manifest, 'utf8');
+  const oldRunner = readFileSync(path.join(hostDir, 'host.cmd'), 'utf8');
+  const denied = await installExtensionHost({
+    pluginRoot, localAppData, hostName, browsers: all, executable: 'C:\\Different\\node.exe',
+    compile: async (_, out) => writeFileSync(out, 'fixture'),
+    probe: async () => 'policy-blocked',
+    reg: () => { throw new Error('A blocked host must not touch registrations'); },
+  });
+  assert.equal(denied.nativeHostIssue, 'policy-blocked');
+  assert.equal(denied.program, null);
+  assert.equal(readFileSync(first.manifest, 'utf8'), oldManifest, 'Keep the previously registered entry');
+  assert.equal(readFileSync(path.join(hostDir, 'host.cmd'), 'utf8'), oldRunner);
+  const freshDenied = await installExtensionHost({
+    pluginRoot, localAppData: mkdtempSync(path.join(os.tmpdir(), 'wcu-extension-probe-failed-')), hostName, browsers: all,
+    compile: async (_, out) => writeFileSync(out, 'fixture'),
+    probe: async () => { throw new Error('Failed to check'); },
+    reg: () => { throw new Error('An unverified host must not be registered'); },
+  });
+  assert.equal(freshDenied.nativeHostIssue, 'launch-failed');
+  assert.equal(existsSync(freshDenied.manifest), false);
+  assert.equal(existsSync(path.join(path.dirname(freshDenied.manifest), 'host.cmd')), false);
 
   // A plugin update with a newer extension: the folder the browser loads
   // from stays, its files are replaced, dropped files go, the version moves.
@@ -133,10 +160,12 @@ try {
   const stateFile = path.join(localAppData, 'browser-extension.json');
   writeFileSync(stateFile, JSON.stringify({ browsers: [{ id: 'b1', app: 'chrome', product: 'Chrome/150.0.0.0', extensionVersion: shipped.version }] }));
   let setups = 0;
-  const handler = createBrowserExtensionHandler({ allowed: () => true, stateFile, localAppData, hostName, browsers: () => ['edge', 'chrome'], setup: async () => { setups++; } });
-  const ask = async (method, headers = { host: '127.0.0.1:7000', 'x-wcu-request': '1' }) => {
+  let currentSetup;
+  const handler = createBrowserExtensionHandler({ allowed: () => true, stateFile, localAppData, hostName, browsers: () => ['edge', 'chrome'], setup: async () => { setups++; return currentSetup; },
+    getSetupResult: () => currentSetup, openStore: () => { throw new Error('Blocked host must not open install flow'); } });
+  const ask = async (method, headers = { host: '127.0.0.1:7000', 'x-wcu-request': '1' }, url) => {
     const reply = {};
-    await handler({ method, headers }, { writeHead: status => { reply.status = status; }, end: text => { reply.body = JSON.parse(text); } });
+    await handler({ method, headers, url }, { writeHead: status => { reply.status = status; }, end: text => { reply.body = JSON.parse(text); } });
     return reply;
   };
   assert.equal((await ask('GET', { host: '127.0.0.1:7000' })).status, 403, 'Only the settings page asks');
@@ -152,6 +181,12 @@ try {
     [['edge', true, true, false, true, 'edge://extensions'], ['chrome', true, true, true, false, 'chrome://extensions']]);
   assert.equal(setups, 0, 'Reading sets nothing up');
   assert.equal((await ask('POST')).status, 200); assert.equal(setups, 1, 'Install registers the host first');
+  currentSetup = denied;
+  assert.equal((await ask('GET')).body.nativeHostIssue, 'policy-blocked', 'Startup status reaches settings');
+  assert.deepEqual(await ask('POST', undefined, '/dsh-computer-use-win/api/browser-extension?openStore=chrome'),
+    { status: 503, body: { ok: false, nativeHostIssue: 'policy-blocked' } });
+  currentSetup = first;
+  assert.equal((await ask('POST')).body.nativeHostIssue, undefined, 'An explicit retry can clear the failure');
   // The page asks every few seconds while it waits: the registry once a minute, and after a setup.
   let regCalls = 0;
   const polled = createBrowserExtensionHandler({ allowed: () => true, stateFile, localAppData, hostName, browsers: () => ['edge'], reg: (...args) => { regCalls++; return reg(...args); } });

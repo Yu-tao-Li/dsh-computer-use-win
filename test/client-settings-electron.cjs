@@ -467,6 +467,14 @@ app.whenReady().then(async()=>{
   await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionSeen'");
   await evaluate("document.querySelector('[data-wincu-extension-fold]').click()");
   await until("!document.querySelector('[data-wincu-extension-guide]')");
+  await evaluate("window.extensionState.nativeHostIssue='policy-blocked';void 0");
+  await until("document.querySelector('[data-wincu-extension-host-issue=policy-blocked]')?.textContent.includes('Windows 应用控制')");
+  assert.ok(await evaluate("document.querySelector('[data-wincu-extension-host-issue]').textContent.includes('DSH 专用浏览器')"));
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-extension-install]')"),false,'A blocked host is not an extension installation problem');
+  await evaluate("window.fetchCalls=[];window.extensionState.nativeHostIssue='launch-failed';document.querySelector('[data-wincu-extension-retry]').click()");
+  await until("window.fetchCalls.some(c=>c.url.endsWith('/api/browser-extension')&&c.method==='POST')&&!!document.querySelector('[data-wincu-extension-host-issue=launch-failed]')");
+  await evaluate("delete window.extensionState.nativeHostIssue;document.querySelector('[data-wincu-extension-retry]').click()");
+  await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionSeen'");
   // Off: saved like the other browser settings, and nothing to install.
   await evaluate("document.getElementById('wincu-page-browserExtension').click()");
   await until("window.snapshot.value.browserExtension===false");
@@ -1796,6 +1804,7 @@ app.whenReady().then(async()=>{
         {id:'edge',installed:true,registered:true,connected:false,page:'edge://extensions',store:'https://example.com/extension'},
         {id:'chrome',installed:true,registered:true,connected:false,page:'chrome://extensions',store:'https://example.com/extension'}
       ];
+      delete window.extensionState.nativeHostIssue;
       Object.assign(window.extensionState,{ok:true,available:true});
       const update=window.fakeUpdate({installed:window.V,latest:window.V});
       window.fakeFetch=call=>call.url==='/dsh-computer-use-win/api/experience'?
@@ -1897,6 +1906,19 @@ app.whenReady().then(async()=>{
         rightEdges:fields.every((field,i)=>close(box(field.lastElementChild).right,colRight[narrow?1:i%2])),textFits};
     },narrow);
     assert.deepEqual(openStates,{fit:true,prompts:true,count:10,rows:narrow?10:5,rightEdges:true,textFits:true},JSON.stringify({width,lang,theme,openStates}));
+    await evaluate("window.extensionState.nativeHostIssue='policy-blocked';document.querySelector('[data-wincu-open-extension-store]').click()");
+    await until("!!document.querySelector('[data-wincu-extension-host-issue=policy-blocked]')");
+    const blocked=await runInPage(lang=>{
+      const note=document.querySelector('[data-wincu-extension-host-issue]');
+      const retry=document.querySelector('[data-wincu-extension-retry]');
+      const lane=note.closest('[data-wincu-personal-browser]').getBoundingClientRect();
+      const row=retry.parentElement.getBoundingClientRect(), button=retry.getBoundingClientRect(), bounds=note.getBoundingClientRect();
+      return {copy:note.textContent===window.dictionary[lang].extensionHostBlockedHint,
+        fits:bounds.left>=lane.left&&bounds.right<=lane.right&&note.scrollWidth<=note.clientWidth,
+        retryFits:button.width>0&&button.right<=row.right+1&&retry.scrollWidth<=retry.clientWidth,
+        guideHidden:!document.querySelector('[data-wincu-extension-guide]')};
+    },lang);
+    assert.deepEqual(blocked,{copy:true,fits:true,retryFits:true,guideHidden:true},JSON.stringify({width,lang,theme,blocked}));
     polishLayouts.push({width,lang,theme});
   }
   console.log(JSON.stringify({polishLayouts}));

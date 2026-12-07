@@ -139,7 +139,7 @@ const registered = async (reg, key) => /REG_SZ\s+(.+)\s*$/m.exec((await reg('que
 // at every DSH start costs a few file reads and one registry query per
 // browser, all off DSH's main thread.
 export async function installExtensionHost({ pluginRoot, executable = process.execPath, localAppData, hostName = HOST_NAME, ids = extensionIds(),
-  browsers = installedBrowsers(), pipe = extensionPipe(), reg = runReg, native = true, compile = compileWithCsc } = {}) {
+  browsers = installedBrowsers(), pipe = extensionPipe(), reg = runReg, native = true, compile = compileWithCsc, probe = probeNativeHost } = {}) {
   const paths = extensionPaths(localAppData);
   await mkdir(paths.base, { recursive: true });
   if (process.platform === 'win32' && localAppData === undefined) {
@@ -164,6 +164,16 @@ export async function installExtensionHost({ pluginRoot, executable = process.ex
     await writeFile(stampFile, JSON.stringify({ version: shippedVersion, hash: shippedHash }) + '\n');
     extensionUpdated = true;
   }
+  const manifest = path.join(paths.host, hostName + '.json');
+  const setup = { pipe, secretFile: paths.secretFile, manifest, extension: paths.installFolder, extensionVersion: shippedVersion, extensionUpdated };
+  const compiled = native ? await compileHost({ pluginRoot, folder: paths.host, compile }) : null;
+  if (compiled) {
+    let nativeHostIssue;
+    try { nativeHostIssue = await probe(path.join(paths.host, compiled)); } catch { nativeHostIssue = 'launch-failed'; }
+    // Leave existing working registrations and their files alone. A denied
+    // launch is different from having no compiled host to attempt.
+    if (nativeHostIssue) return { ...setup, program: null, nativeHostIssue, registrations: {} };
+  }
   const write = async (file, text) => { let old = null; try { old = await readFile(file, 'utf8'); } catch { } if (old !== text) await writeFile(file, text); };
   await write(path.join(paths.host, 'host.mjs'), await readFile(path.join(pluginRoot, 'extension-host', 'host.mjs'), 'utf8'));
   // Keep the native host and its secret together in the user's private plugin data.
@@ -172,8 +182,7 @@ export async function installExtensionHost({ pluginRoot, executable = process.ex
   // DSH Desktop is Electron: ELECTRON_RUN_AS_NODE lets it run the host script.
   // That stays as the fallback; the small compiled host is preferred.
   await write(path.join(paths.host, 'host.cmd'), `@set ELECTRON_RUN_AS_NODE=1&& "${executable}" "%~dp0host.mjs" %*\r\n`);
-  const program = (native && await compileHost({ pluginRoot, folder: paths.host, compile })) || 'host.cmd';
-  const manifest = path.join(paths.host, `${hostName}.json`);
+  const program = compiled ?? 'host.cmd';
   await write(manifest, JSON.stringify({ name: hostName, description: 'DSH Computer Use browser host', path: program, type: 'stdio',
     allowed_origins: ids.map(id => `chrome-extension://${id}/`) }, null, 1) + '\n');
   const registrations = Object.fromEntries(await Promise.all(browsers.map(async browser => {
@@ -181,7 +190,32 @@ export async function installExtensionHost({ pluginRoot, executable = process.ex
     if (await registered(reg, key) === manifest) return [browser, 'kept'];
     return [browser, (await reg('add', key, '/ve', '/t', 'REG_SZ', '/d', manifest, '/f')).status === 0 ? 'added' : 'failed'];
   })));
-  return { pipe, secretFile: paths.secretFile, manifest, program, extension: paths.installFolder, extensionVersion: shippedVersion, extensionUpdated, registrations };
+  if (compiled) for (const entry of await readdir(paths.host)) {
+    if (/^browser-host-[0-9a-f]{12}\.exe$/.test(entry) && entry !== compiled) await rm(path.join(paths.host, entry), { force: true }).catch(() => { });
+  }
+  return { ...setup, program, registrations };
+}
+
+async function probeNativeHost(target) {
+  const failure = await new Promise(resolve => execFile(target, ['--probe'], { windowsHide: true, timeout: 5000 }, error => resolve(error)))
+    .catch(error => error);
+  if (!failure) return null;
+  // Node can report process creation denials as UNKNOWN. Only classify a policy
+  // block once Windows itself has returned a corresponding native error.
+  if (failure.killed || typeof failure.code === 'number') return 'launch-failed';
+  const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
+  const command = [
+    'try { $start = New-Object System.Diagnostics.ProcessStartInfo',
+    "$start.FileName = $env:WCU_BROWSER_HOST_PROBE; $start.Arguments = '--probe'; $start.UseShellExecute = $false",
+    '$process = [Diagnostics.Process]::Start($start)',
+    'if (-not $process.WaitForExit(3000)) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue } }',
+    'catch { for ($err = $_.Exception; $null -ne $err; $err = $err.InnerException) {',
+    'if ($err -is [ComponentModel.Win32Exception]) { Write-Output $err.NativeErrorCode; break } } }',
+  ].join('\n');
+  const code = await new Promise(resolve => execFile(powershell, ['-NoProfile', '-NonInteractive', '-Command', command], {
+    env: { ...process.env, WCU_BROWSER_HOST_PROBE: target }, windowsHide: true, timeout: 5000,
+  }, (error, stdout) => resolve(error ? null : Number(stdout.trim()))));
+  return [577, 1260, 4551].includes(code) ? 'policy-blocked' : 'launch-failed';
 }
 
 // The compiler of the .NET Framework that every Windows 10 and 11 carries.
@@ -201,7 +235,7 @@ export async function compileWithCsc(source, output) {
 
 // The C# host (extension-host/browser-host.cs) is compiled here, once per
 // source: its name carries the source hash, so a browser still running an
-// older one never blocks the update, and older ones go once they are free.
+// older one never blocks the update.
 // Returns the program's file name, or null to keep host.cmd.
 async function compileHost({ pluginRoot, folder, compile }) {
   try {
@@ -213,7 +247,6 @@ async function compileHost({ pluginRoot, folder, compile }) {
       try { await compile(source, staging); await rename(staging, target); }
       finally { await rm(staging, { force: true }).catch(() => { }); }
     }
-    for (const entry of await readdir(folder)) if (/^browser-host-[0-9a-f]{12}\.exe$/.test(entry) && entry !== name) await rm(path.join(folder, entry), { force: true }).catch(() => { });
     return name;
   } catch { return null; }
 }
@@ -299,7 +332,8 @@ export const EXTENSION_PAGES = { edge: 'edge://extensions', chrome: 'chrome://ex
 // once a minute, and again right after a setup.
 const REGISTRATIONS_TTL_MS = 60000;
 export function createBrowserExtensionHandler({ allowed = () => false, stateFile, setup = async () => { }, localAppData, hostName = HOST_NAME, reg = runReg, browsers = () => installedBrowsers(),
-  stores = EXTENSION_STORES, openStore = openBrowserStore, profiles = browser => extensionInProfiles(browser, { localAppData, ids: extensionIds(stores) }) } = {}) {
+  stores = EXTENSION_STORES, openStore = openBrowserStore, profiles = browser => extensionInProfiles(browser, { localAppData, ids: extensionIds(stores) }),
+  getSetupResult = () => null } = {}) {
   let registrations = null, askedAt = 0;
   return async (request, response) => {
     const send = (status, body) => {
@@ -318,15 +352,17 @@ export function createBrowserExtensionHandler({ allowed = () => false, stateFile
       if (!store) return send(404, { ok: false });
       try {
         const ready = await setup();
-        if (ready?.registrations?.[openIn] === false) return send(503, { ok: false });
+        if (ready?.nativeHostIssue) return send(503, { ok: false, nativeHostIssue: ready.nativeHostIssue });
+        if (ready?.registrations?.[openIn] === false || ready?.registrations?.[openIn] === 'failed') return send(503, { ok: false });
         await openStore(openIn, store.url);
         return send(200, { ok: true });
       } catch {
         return send(503, { ok: false });
       }
     }
-    let setupError = null;
-    if (request.method === 'POST') try { await setup(); } catch (error) { setupError = String(error?.message ?? error).slice(0, 300); }
+    let setupError = null, result;
+    if (request.method === 'POST') try { result = await setup(); } catch (error) { setupError = String(error?.message ?? error).slice(0, 300); }
+    const nativeHostIssue = (result ?? await getSetupResult())?.nativeHostIssue;
     const fresh = request.method === 'POST' || !registrations || Date.now() - askedAt > REGISTRATIONS_TTL_MS;
     const state = await extensionHostState({ localAppData, hostName, reg, ...(fresh ? {} : { registrations }) });
     if (fresh) { registrations = state.registrations; askedAt = Date.now(); }
@@ -337,7 +373,8 @@ export function createBrowserExtensionHandler({ allowed = () => false, stateFile
     // inProfile: what the browser's own profiles say (installed, switched
     // on), so a closed browser and a switched-off extension read differently.
     const inProfiles = Object.fromEntries(await Promise.all(ids.map(async id => [id, await profiles(id).catch(() => null)])));
-    return send(200, { ok: true, available: true, profileFolder, folder: state.extension, extensionVersion: state.extensionVersion, ...(setupError ? { setupError } : {}),
+    return send(200, { ok: true, available: true, profileFolder, folder: state.extension, extensionVersion: state.extensionVersion,
+      ...(setupError ? { setupError } : {}), ...(nativeHostIssue ? { nativeHostIssue } : {}),
       browsers: ids.map(id => {
         const connected = live.find(item => item.app === id), seen = state.seen?.[id];
         const store = storeFor(id, stores);

@@ -5,6 +5,7 @@ import {readSafeValue} from './page-values.mjs';
 import {AsyncLocalStorage} from 'node:async_hooks';
 const fail=message=>{throw new Error('BROWSER_ELEMENT_STALE: '+message);};
 const keyOf=node=>node?.frameId?`${node.frameId}@${node.document}:${node.backendNodeId}`:node;
+const QUIET_SCRIPT=globalThis.dshPageOperations.QUIET_SCRIPT;
 export const sameFrameNode=(left,right)=>keyOf(left)===keyOf(right);
 
 export class BrowserFrames {
@@ -219,7 +220,15 @@ export class BrowserFrames {
       const parent=tab.frames.get(frame.parentId);if(!parent)fail('The parent frame was removed.');
       const {backendNodeId}=await this.raw(tab,parent.sessionId,'DOM.getFrameOwner',{frameId:frame.id});
       if(frame.sessionId!==parent.sessionId){
-        if(check)await this.raw(tab,parent.sessionId,'DOM.scrollIntoViewIfNeeded',{backendNodeId}).catch(()=>{});
+        if(check){
+          await this.raw(tab,parent.sessionId,'DOM.scrollIntoViewIfNeeded',{backendNodeId}).catch(()=>{});
+          // The parent DOM can hit the iframe before Chromium has moved its
+          // compositor input region. Give that update a turn before mapping.
+          await this.raw(tab,parent.sessionId,'Runtime.evaluate',{
+            expression:QUIET_SCRIPT,awaitPromise:true,returnByValue:true
+          },1500).catch(()=>{});
+          this.frame(tab,node);
+        }
         const {model}=await this.raw(tab,parent.sessionId,'DOM.getBoxModel',{backendNodeId});
         const viewport=(await this.evaluate(tab,frame,'({width:innerWidth,height:innerHeight})')).result.value;
         const u=result.x/viewport.width,v=result.y/viewport.height,q=model.content;

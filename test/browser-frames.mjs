@@ -28,9 +28,11 @@ for(const button of document.querySelectorAll('button'))button.onclick=event=>{
   button.dataset.clicked=String(event.isTrusted);
 };
 </script>`);
-  if(req.url==='/scrolled-frame')return res.end(`<title>Scrolled frame parent</title>
-<div style="height:3200px"></div><iframe src="${cross}/child" style="position:absolute;left:110px;top:1800px;width:480px;height:260px"></iframe>
+  if(req.url.startsWith('/scrolled-frame-'))return res.end(`<title>Scrolled frame parent</title>
+<div style="height:3200px"></div><iframe src="${req.url.endsWith('-remote')?cross:origin}/scrolled-child" style="position:absolute;left:110px;top:1900px;width:480px;height:260px"></iframe>
 <div id="cover" style="display:none;position:fixed;inset:0;background:white;z-index:4">Parent obstruction</div>`);
+  if(req.url==='/scrolled-child')return res.end(`<title>Scrolled child</title>
+<button onclick="if(event.isTrusted) this.dataset.count=+(this.dataset.count||0)+1">Scrolled frame target</button><div style="height:2000px"></div>`);
   if(req.url==='/')return res.end(`<title>Frame parent</title><style>iframe{position:absolute;width:480px;height:260px;border:8px solid #284;left:100px;top:150px}#same{top:530px}#cover{display:none;position:fixed;left:90px;top:140px;width:560px;height:300px;background:white;z-index:99}</style><button id="show" onclick="cover.style.display='block'">Cover frame</button><button onclick="cover.style.display='none'">Uncover frame</button><div id="cover">Parent obstruction</div><iframe id="remote" src="${cross}/child"></iframe><iframe id="same" src="${origin}/same"></iframe>${canvasFixture}`);
   if(req.url==='/child'||req.url==='/changed')return res.end(`<title>Cross frame</title><label>Frame input <input></label><label>Frame password <input type="password" value="frame-secret"></label><input aria-label="Frame code" autocomplete="one-time-code" value="123456"><button onclick="this.textContent='Frame clicked'">Frame click</button><iframe style="width:240px;height:120px" src="${origin}/nested"></iframe>`);
   if(req.url==='/same')return res.end('<title>Same frame</title><label>Same input <input></label><button onclick="this.textContent=\'Same clicked\'">Same click</button>');
@@ -123,18 +125,49 @@ try{
   assert.deepEqual(await clickedTargets(),[null,null,null,null,null],'Rejected input must reach no button');
   for(const kind of ['Tall','Thin','Rotated'])await lane.run('click',{elementId:viewportTargets[kind]},{});
   assert.deepEqual(await clickedTargets(),['true','true','true',null,null]);checks.push('partially-visible-and-transformed-targets');
+  await lane.send(viewportTab,'Runtime.evaluate',{expression:"delete document.getElementById('thin').dataset.clicked"});
+  await lane.run('invoke',{elementId:viewportTargets.Thin},{});
+  assert.equal((await clickedTargets())[1],'true','Invoke uses the thin visible part at the viewport edge');
+  const wheelAtEdge=(await lane.run('scroll',{elementId:viewportTargets.Tall,deltaY:100},{})).meta.pageScroll;
+  assert.ok(wheelAtEdge.after[1]>wheelAtEdge.before[1],'Scrolling can use the visible part of a tall control');
   await lane.run('click',{elementId:viewportTargets.Scrolled},{});
   const scrolled=await lane.frames.layoutViewport(viewportTab,viewportTab.sessionId);
   assert.ok(scrolled.pageX>0&&scrolled.pageY>scrolled.clientHeight,'The target needs both document scroll offsets');
-  assert.deepEqual(await clickedTargets(),['true','true','true',null,'true']);checks.push('scrolled-root-hit-test');
-  const scrolledPage=await lane.run('set_value',{elementId:'new-tab',value:origin+'/scrolled-frame'},{});
-  const parentTab=lane.tabs.get(scrolledPage.meta.opened.id);
-  const frameTarget=(await lane.find(parentTab,{query:'Frame click'})).meta.results.find(item=>item.role==='button').id;
-  await lane.run('click',{elementId:frameTarget},{});
-  assert.ok((await lane.frames.layoutViewport(parentTab,parentTab.sessionId)).pageY>1000);
-  assert.match((await lane.outline(parentTab)).lines.map(line=>line.text).join('\n'),/Frame clicked/);
-  await lane.send(parentTab,'Runtime.evaluate',{expression:"document.getElementById('cover').style.display='block'"});
-  await assert.rejects(lane.run('click',{elementId:frameTarget},{}),/BROWSER_ELEMENT_COVERED/);checks.push('scrolled-parent-frame-hit-test');
+  assert.deepEqual(await clickedTargets(),['true','true','true',null,'true']);
+  await lane.send(viewportTab,'Runtime.evaluate',{expression:"delete document.getElementById('scrolled').dataset.clicked"});
+  await lane.run('invoke',{elementId:viewportTargets.Scrolled},{});
+  assert.equal((await clickedTargets()).at(-1),'true','Invoke delivers a trusted click after scrolling');
+  const wheel=(await lane.run('scroll',{elementId:viewportTargets.Scrolled,deltaY:160},{})).meta.pageScroll;
+  assert.ok(wheel.after[1]>wheel.before[1],'Scrolling by element moves the document');
+  checks.push('scrolled-root-click-invoke-wheel');
+  for(const kind of ['same','remote']){
+    const scrolledPage=await lane.run('set_value',{elementId:'new-tab',value:origin+'/scrolled-frame-'+kind},{});
+    const parentTab=lane.tabs.get(scrolledPage.meta.opened.id);
+    const frameTarget=(await lane.find(parentTab,{query:'Scrolled frame target'})).meta.results.find(item=>item.role==='button').id;
+    const node=lane.nodeFor(parentTab,Number(frameTarget.split(':')[1]));
+    const frame=lane.frames.frame(parentTab,node);
+    assert.equal(frame.sessionId!==parentTab.sessionId,kind==='remote');
+    const childValue=async expression=>(await lane.frames.evaluate(parentTab,frame,expression)).result.value;
+    const waitForValue=async(expression,predicate)=>{
+      const deadline=Date.now()+2000;
+      for(;;){
+        const value=await childValue(expression);
+        if(predicate(value)||Date.now()>=deadline)return value;
+        await delay(50);
+      }
+    };
+    const trustedCount='document.querySelector("button").dataset.count';
+    await lane.run('click',{elementId:frameTarget},{});
+    assert.equal(await waitForValue(trustedCount,value=>value==='1'),'1');
+    await lane.run('invoke',{elementId:frameTarget},{});
+    assert.ok((await lane.frames.layoutViewport(parentTab,parentTab.sessionId)).pageY>=1200);
+    assert.equal(await waitForValue(trustedCount,value=>value==='2'),'2');
+    await lane.run('scroll',{elementId:frameTarget,deltaY:140},{});
+    assert.ok(await waitForValue('scrollY',value=>value>0)>0);
+    await lane.send(parentTab,'Runtime.evaluate',{expression:"document.getElementById('cover').style.display='block'"});
+    await assert.rejects(lane.run('click',{elementId:frameTarget},{}),/BROWSER_ELEMENT_COVERED/);
+    checks.push('scrolled-parent-'+kind+'-click-invoke-wheel-and-cover');
+  }
   await writeFile(path.join(root,'results.json'),JSON.stringify({passed:true,checks},null,2));
   console.log(JSON.stringify({passed:true,checks,physicalInputSent:false,root}));
 }catch(error){

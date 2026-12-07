@@ -1015,6 +1015,10 @@ window.__ModuleLoader__.load({
     "browserExtensionHint": "通过浏览器扩展使用你已经登录的浏览器。首次操作你的标签页时，在扩展里授权。",
     "extensionChecking": "正在检查",
     "extensionUnavailable": "此环境不支持",
+    "extensionHostUnavailable": "无法连接",
+    "extensionRetry": "重试",
+    "extensionHostBlockedHint": "Windows 应用控制阻止了连接。可改用 DSH 专用浏览器，或联系管理员。",
+    "extensionHostFailedHint": "浏览器连接程序无法启动。可重试，或使用下方的 DSH 专用浏览器。",
     "extensionMissing": "还没装扩展",
     "extensionConnected": "已连接 {browser}",
     "extensionUpdatePending": "{browser} 扩展有更新待应用。请在浏览器工具栏打开连接扩展，点「应用扩展更新」。",
@@ -1655,6 +1659,10 @@ window.__ModuleLoader__.load({
     "browserExtensionHint": "Use the browser you’re signed in to through the extension. Approve access in the extension the first time DSH uses one of your tabs.",
     "extensionChecking": "Checking",
     "extensionUnavailable": "Not available here",
+    "extensionHostUnavailable": "Can't connect",
+    "extensionRetry": "Retry",
+    "extensionHostBlockedHint": "Windows App Control blocked the connector. Use the dedicated DSH browser or ask your administrator about access.",
+    "extensionHostFailedHint": "The browser connector could not start. Retry, or use the dedicated DSH browser below.",
     "extensionMissing": "Not installed",
     "extensionConnected": "{browser} connected",
     "extensionUpdatePending": "An extension update is ready for {browser}. Open Browser Connector in its toolbar and choose Apply extension update.",
@@ -3013,6 +3021,7 @@ window.__ModuleLoader__.load({
       const [extension,setExtension]=React.useState(null),[extensionGuide,setExtensionGuide]=React.useState(false),[guideBrowser,setGuideBrowser]=React.useState('');
       const [browserFallback,setBrowserFallback]=React.useState(false);
       const [storeOpening,setStoreOpening]=React.useState(false),[storeError,setStoreError]=React.useState('');
+      const [extensionRetrying,setExtensionRetrying]=React.useState(false);
       const keptFolder=extension?.profileFolder || (extension ? '%LOCALAPPDATA%\\dsh-computer-use-win\\agent-browser' : null); // Hosts predating #117
       const extensionOn=view.browserEnabled&&view.browserExtension!==false&&supportsSetting('browserExtension');
       const loadExtension=(method='GET')=>requestJson(BROWSER_EXTENSION_ROUTE,{method,...(method==='POST'?{body:{}}:{}),headers:{'x-wcu-request':'1'},timeoutMs:30000})
@@ -3319,7 +3328,8 @@ window.__ModuleLoader__.load({
       const offBrowser=!enabledBrowser?extension?.browsers?.find(entry=>entry.inProfile?.installed):undefined;
       const seenBrowser=enabledBrowser??extension?.browsers?.find(entry=>entry.seenAt&&!entry.inProfile);
       const shownBrowser=connectedBrowser??offBrowser??seenBrowser,extensionName=id=>EXTENSION_BROWSERS[id]??id;
-      const extensionStatus=!extensionOn&&!extensionBlocked?'extensionPaused':extension===null?'extensionChecking':!extension.available?'extensionUnavailable':connectedBrowser?'extensionConnected':offBrowser?'extensionDisabled':seenBrowser?'extensionSeen':'extensionMissing';
+      const hostIssue=!extensionBlocked&&extensionOn&&!connectedBrowser?extension?.nativeHostIssue:null;
+      const extensionStatus=!extensionOn&&!extensionBlocked?'extensionPaused':extension===null?'extensionChecking':!extension.available?'extensionUnavailable':connectedBrowser?'extensionConnected':hostIssue?'extensionHostUnavailable':offBrowser?'extensionDisabled':seenBrowser?'extensionSeen':'extensionMissing';
       // Install opens the guide for the browser DSH uses, else Edge, and
       // registers the host for browsers installed since DSH started. Turn
       // on opens it for the browser where the extension is switched off.
@@ -3482,17 +3492,21 @@ window.__ModuleLoader__.load({
                 h('div',{className:'wcu-item-main'},
                   h('div',{className:'wcu-item-head wcu-action-head'},
                     extensionBlocked?h('span',{className:'wcu-item-title','data-wincu-extension-blocked':extensionBlocked},t(extensionBlocked))
-                      :title(fill(t(extensionStatus),{browser:shownBrowser?extensionName(shownBrowser.id):''}),!extensionOn?null:connectedBrowser?'extensionConnectedHint':offBrowser?'extensionDisabledHint'
+                      :title(fill(t(extensionStatus),{browser:shownBrowser?extensionName(shownBrowser.id):''}),!extensionOn||hostIssue?null:connectedBrowser?'extensionConnectedHint':offBrowser?'extensionDisabledHint'
                         :enabledBrowser?infoText('extension-closed',fill(t('extensionClosedHint'),{browser:extensionName(enabledBrowser.id)}))
                         :seenBrowser?infoText('extension-seen',fill(t('extensionSeenHint'),{browser:extensionName(seenBrowser.id)})):null),
-                    !extensionBlocked&&extensionOn&&extension?.available&&extension.browsers.some(entry=>entry.installed&&!entry.connected)&&!extensionGuide&&
+                    hostIssue&&button(extensionRetrying?'extensionChecking':'extensionRetry',{className:'wcu-compact-action','data-wincu-extension-retry':true,
+                      disabled:disabled||extensionRetrying,onClick:()=>{setExtensionRetrying(true);void loadExtension('POST').finally(()=>setExtensionRetrying(false));}}),
+                    !hostIssue&&!extensionBlocked&&extensionOn&&extension?.available&&extension.browsers.some(entry=>entry.installed&&!entry.connected)&&!extensionGuide&&
                       button(connectedBrowser?'extensionAddBrowserShort':offBrowser?'extensionEnable':seenBrowser?'extensionReinstall':'extensionInstall',{className:'wcu-compact-action','data-wincu-extension-install':true,
                         title:connectedBrowser?t('extensionAddBrowser'):undefined,'aria-label':connectedBrowser?t('extensionAddBrowser'):undefined,
                         disabled,onClick:()=>openExtensionGuide(offBrowser?.id??seenBrowser?.id)}))))),
             // One line each under the tiles, not squeezed into the state tile.
+            hostIssue&&h('p',{role:'status',className:'wcu-lane-hint','data-wincu-extension-host-issue':hostIssue},
+              t(hostIssue==='policy-blocked'?'extensionHostBlockedHint':'extensionHostFailedHint')),
             !extensionBlocked&&extensionOn&&connectedBrowser&&h('p',{className:'wcu-lane-hint','data-wincu-extension-authorization':true},t('extensionRisk1')),
             ...(!extensionBlocked&&extensionOn?pendingExtensions:[]).map(entry=>h('p',{key:entry.id,className:'wcu-lane-hint','data-wincu-extension-update':entry.id},fill(t('extensionUpdatePending'),{browser:extensionName(entry.id)}))),
-            extensionOn&&!extensionBlocked&&extensionGuide&&!guideConnected&&extension?.available&&(()=>{
+            extensionOn&&!extensionBlocked&&!hostIssue&&extensionGuide&&!guideConnected&&extension?.available&&(()=>{
               const ids=extension.browsers.filter(entry=>entry.installed).map(entry=>entry.id);
               const id=guideBrowser||ids[0]||'edge',chromeLike=id!=='edge',entry=extension.browsers.find(item=>item.id===id);
               const enable=Boolean(entry?.inProfile?.installed&&!entry.inProfile.enabled);

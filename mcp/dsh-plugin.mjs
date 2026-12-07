@@ -225,7 +225,11 @@ export async function apply(ctx, config) {
   let extensionSetupJob = null;
   const setupExtensionHost = () => {
     extensionSetupJob ??= installExtensionHost({ pluginRoot, executable: process.execPath })
-      .then(result => { ctx.logger.info?.('dsh-computer-use-win: browser extension host %o', result.registrations); return result; })
+      .then(result => {
+        if (result.nativeHostIssue) ctx.logger.warn('dsh-computer-use-win: browser extension host %s', result.nativeHostIssue);
+        else ctx.logger.info?.('dsh-computer-use-win: browser extension host %o', result.registrations);
+        return result;
+      })
       .finally(() => { extensionSetupJob = null; });
     return extensionSetupJob;
   };
@@ -587,6 +591,7 @@ export async function apply(ctx, config) {
     if (typeof owner.webServer.register === 'function') {
       registerRoute(BROWSER_EXTENSION_ROUTE, createBrowserExtensionHandler({
         allowed: () => Boolean(runtime.browserExtension), stateFile: runtime.browserExtension?.stateFile,
+        getSetupResult: () => extensionSetup,
         setup: () => { const run = setupExtensionHost(); extensionSetup = run.catch(() => { extensionSetup = null; }); return run; },
       }));
       registerRoute(NPM_UPDATE_ROUTE, npmUpdate);
