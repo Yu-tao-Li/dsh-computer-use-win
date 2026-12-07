@@ -609,6 +609,7 @@
   "extensionSeen": "已装到 {browser}",
   "extensionSeenHint": "{browser} 没开，或扩展被停用了（比如关了开发人员模式）。",
   "extensionAddBrowser": "连接其他浏览器",
+  "extensionAddBrowserShort": "连接其他浏览器",
   "extensionInstall": "安装扩展",
   "extensionReinstall": "连接帮助",
   "extensionSetup": "安装连接扩展",

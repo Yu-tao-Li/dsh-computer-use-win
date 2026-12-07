@@ -8,7 +8,7 @@ app.whenReady().then(async()=>{
   let paintedImage,paintCount=0;win.webContents.on('paint',(_e,_d,image)=>{paintedImage=image;paintCount++});
   const evaluate=async code=>{
     try{return await win.webContents.executeJavaScript(code);}
-    catch(error){throw new Error('Settings renderer evaluation failed: '+code.slice(0,180),{cause:error});}
+    catch(error){throw new Error('Settings renderer evaluation failed: '+code.slice(0,180)+'\n'+error.message,{cause:error});}
   };
   // The saved pictures are for people, not assertions: an offscreen capture can
   // fail with UnknownVizError now and then, which must not fail the suite.
@@ -230,8 +230,7 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("document.querySelector('[data-wincu-tools]').hidden"),true,'Custom list belongs inside the Custom preset');
   assert.deepEqual(await evaluate("[...document.getElementById('wincu-page-toolPreset').options].map(x=>x.value)"),['full','lazy','lite','custom'],'All, the default, comes first');
   assert.equal(await evaluate("document.getElementById('wincu-page-tip-toolPreset').textContent"),'全部：一次加载全部 26 个工具（默认）。工具越少，越省上下文。','The hint names the choice, its count and its cost');
-  // No line of small print under a setting (only the experimental tag), and no hint on a card title.
-  assert.ok(await evaluate("(c=>c.length>0&&c.every(text=>text==='实验'||text==='推荐'))([...document.querySelectorAll('[data-wincu-settings] .wcu-caption')].filter(e=>e.offsetParent!==null).map(e=>e.textContent))"),'Only the experimental tag sits under a name');
+  assert.equal(await evaluate("document.querySelector('.wcu-vision-name .wcu-tag')?.textContent"),'实验','Local icon detection still identifies its experimental status');
   assert.equal(await evaluate("document.querySelectorAll('[data-wincu-settings] .wcu-section-head .wcu-info').length"),0,'Card titles carry no hint');
   assert.equal(await evaluate("document.getElementById('wincu-page-caps-title').textContent"),'总开关','The first card is the main switches');
   assert.equal(await evaluate("document.getElementById('wincu-page-advanced-title').textContent"),'高级','The last card is Advanced');
@@ -1775,6 +1774,132 @@ app.whenReady().then(async()=>{
     setTimeout(()=>{const card=box.querySelector('[data-wincu-settings]');resolve({title:!!card.querySelector('.wcu-title-row h2'),intro:card.textContent.includes(window.dictionary.zh.intro),version:card.querySelector('[data-wincu-version]').textContent,update:!!card.querySelector('[data-wincu-update-check],[data-wincu-update-now]')});root.unmount();box.remove();},400);
   })`);
   assert.deepEqual(pluginPage,{title:false,intro:false,version:'当前版本 v'+await evaluate('window.V'),update:true},'The Plugins page card does not repeat the name DSH shows above it');
+  // Exercise the actual dialog and Plugins entries with renderer geometry.
+  // No desktop, registered extension or browser profile is needed.
+  const runInPage=(fn,arg)=>evaluate('('+fn.toString()+')('+JSON.stringify(arg)+')');
+  const polishLayouts=[];
+  for(const width of [559,960])for(const lang of ['zh','en'])for(const theme of ['light','dark']){
+    const narrow=width===559;
+    const prefix=narrow?'wincu-page':'wincu-plugin';
+    await runInPage(({width,lang,theme,prefix,narrow})=>{
+      document.getElementById('app').style.width=width+'px';
+      document.body.style.colorScheme=theme;
+      const dark=theme==='dark';
+      document.body.toggleAttribute('data-ds-dark-theme',dark);
+      const colors=dark?['#232324','#2c2c2e','#f9fafb']:['#fff','#f5f5f7','#202132'];
+      ['bg-layer-1','bg-layer-2','label-primary'].forEach((token,i)=>document.documentElement.style.setProperty('--dsw-alias-'+token,colors[i]));
+      window.snapshot={status:'ready',writable:true,revision:1,value:{learningMode:'auto',visualControlsEnabled:true,
+        browserExtension:true,browserEnabled:true,browserApp:'custom',computerUseEnabled:true,desktopTarget:'quiet',
+        indicatorEnabled:true,toolPreset:'full'}};
+      for(const fn of window.listeners)fn();
+      window.extensionState.browsers=[
+        {id:'edge',installed:true,registered:true,connected:false,page:'edge://extensions',store:'https://example.com/extension'},
+        {id:'chrome',installed:true,registered:true,connected:false,page:'chrome://extensions',store:'https://example.com/extension'}
+      ];
+      Object.assign(window.extensionState,{ok:true,available:true});
+      const update=window.fakeUpdate({installed:window.V,latest:window.V});
+      window.fakeFetch=call=>call.url==='/dsh-computer-use-win/api/experience'?
+        {status:200,body:{ok:true,notes:0,pending:0,apps:[]}}:update(call);
+      const entry=window.entries.find(x=>x.entry.name===(narrow?'settings.section':'plugins.item'));
+      window.root.render(React.createElement(entry.card,{...entry.entry.inject(),key:[prefix,lang,theme].join('-'),view:'page',t:k=>window.dictionary[lang][k]}));
+    },{width,lang,theme,prefix,narrow});
+    await until(`document.getElementById('${prefix}-visualPython')&&document.querySelector('[data-wincu-settings]').clientWidth===${width}&&
+      document.querySelector('[data-wincu-settings]').hasAttribute('data-narrow')===${narrow}&&
+      document.querySelector('[data-wincu-learned]')&&document.querySelector('[data-wincu-extension-install]')`);
+    const riskStates=await runInPage(prefix=>{
+      const byId=key=>document.getElementById(prefix+'-'+key);
+      const find=selector=>document.querySelector(selector);
+      const box=node=>node.getBoundingClientRect();
+      const center=node=>box(node).top+box(node).height/2;
+      const close=(a,b)=>Math.abs(a-b)<=1;
+      const buttonInHead=button=>{
+        const row=button.parentElement,title=row.querySelector('.wcu-item-title');
+        return box(button).height===24&&getComputedStyle(button).whiteSpace==='nowrap'&&
+          getComputedStyle(button).borderTopStyle==='solid'&&close(box(button).right,box(row).right)&&
+          close(center(button),center(title))&&box(title).height<=23;
+      };
+      const pathRow=(key,button)=>{
+        const input=byId(key),label=input.previousElementSibling;
+        return input.nextElementSibling===button&&close(center(input),center(button))&&close(center(input),center(label))&&box(input).width>=140;
+      };
+      const learn=byId('learningMode').parentElement.querySelector('.wcu-item-title');
+      const vision=byId('visualControlsEnabled'), tag=find('.wcu-vision-name .wcu-tag');
+      const visionTitle=find('.wcu-vision-name .wcu-item-title');
+      const visionArt=vision.closest('.wcu-item').querySelector('.wcu-art'),workflow=find('[data-wincu-test-cases]');
+      const lanes=[...document.querySelectorAll('[data-wincu-browser-policy] .wcu-lane')];
+      const cardGrid=find('[data-wincu-takeover]>.wcu-grid');
+      const cells=[...find(`label[for="${prefix}-toolPreset"] svg`).children];
+      const loaded=cells.find(cell=>cell.matches('.a-tool-loaded'));
+      const paint=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
+      const rgb=color=>{
+        paint.clearRect(0,0,1,1);paint.fillStyle=color;paint.fillRect(0,0,1,1);
+        return [...paint.getImageData(0,0,1,1).data].join(',');
+      };
+      return {
+        learned:close(box(find('[data-wincu-learned]')).left,box(learn).left),
+        vision:close(box(find('.wcu-vision-tools')).left,box(visionTitle).left)&&
+          close(box(visionTitle).top,box(workflow.querySelector('.wcu-item-title')).top)&&
+          close(box(visionArt).top,box(workflow.querySelector('.wcu-art')).top)&&
+          close(center(vision),center(visionTitle))&&box(tag).right<=box(vision).left-1&&box(visionTitle).height<=23,
+        badgeInline:box(tag).top<box(visionTitle).bottom,
+        pathRows:pathRow('visualPython',find('[data-wincu-vision-check]'))&&pathRow('browserPath',find('[data-wincu-browser-check]')),
+        actions:['[data-wincu-record]','[data-wincu-case-copy]','[data-wincu-extension-install]'].every(selector=>buttonInHead(find(selector))),
+        toolCount:cells.filter(cell=>cell.matches('.a-tool-loaded')).length,
+        softToolColor:loaded&&rgb(getComputedStyle(loaded).fill)!==rgb(getComputedStyle(loaded).getPropertyValue('--wcu-accent').trim())&&getComputedStyle(loaded).stroke!=='none',
+        lanes:lanes.length===2&&lanes.every(lane=>getComputedStyle(lane).boxShadow==='none'&&
+          getComputedStyle(lane).paddingBlockStart===getComputedStyle(lane).paddingBlockEnd&&
+          close(box(lane.querySelector('.wcu-grid')).left,box(cardGrid).left)&&
+          close(box(lane.querySelector('.wcu-grid')).right,box(cardGrid).right))
+      };
+    },prefix);
+    assert.deepEqual(riskStates,{learned:true,vision:true,badgeInline:!narrow||lang==='zh',
+      pathRows:true,actions:true,toolCount:26,softToolColor:true,lanes:true},JSON.stringify({width,lang,theme,riskStates}));
+
+    for(const preset of ['lite','lazy','custom']){
+      await runInPage(preset=>{
+        window.snapshot={...window.snapshot,value:{...window.snapshot.value,toolPreset:preset,enabledTools:['tools','click']}};
+        for(const notify of window.listeners)notify();
+      },preset);
+      await until(`document.getElementById('${prefix}-toolPreset').value===${JSON.stringify(preset)}`);
+      const palette=await runInPage(prefix=>{
+        const art=document.querySelector(`label[for="${prefix}-toolPreset"] svg`);
+        return {loaded:art.querySelectorAll('.a-tool-loaded').length,off:art.querySelectorAll('.a-ink').length,
+          dashed:[...art.querySelectorAll('.a-tool-lazy')].filter(cell=>getComputedStyle(cell).strokeDasharray!=='none'&&getComputedStyle(cell).fill==='none').length};
+      },prefix);
+      if(preset==='lite')assert.ok(palette.loaded>1&&palette.off>0&&palette.loaded+palette.off===26&&palette.dashed===0);
+      else assert.deepEqual(palette,preset==='lazy'?{loaded:1,off:0,dashed:25}:{loaded:2,off:24,dashed:0});
+    }
+
+    await evaluate("document.querySelector('[data-wincu-extension-install]').click();document.querySelector('[data-wincu-takeover-details]>summary').click()");
+    await until("document.querySelector('[data-wincu-extension-online-prompt]')?.open");
+    await evaluate("document.querySelector('[data-wincu-browser-fallback]>summary').click()");
+    await until("!!document.querySelector('[data-wincu-ask-dsh=extension-local] code').getClientRects().length");
+    const openStates=await runInPage(narrow=>{
+      const find=selector=>document.querySelector(selector);
+      const box=node=>node.getBoundingClientRect();
+      const colRight=[...find('[data-wincu-takeover]>.wcu-grid').children].slice(0,2).map(tile=>box(tile).right);
+      const fields=[...find('[data-wincu-takeover] .wcu-fields').children];
+      const close=(a,b)=>Math.abs(a-b)<=1;
+      const fit=[...document.querySelectorAll('details[open]>summary[data-wincu-collapse]')].filter(s=>box(s).width)
+        .every(s=>close(box(s).right,box(s.parentElement).right)&&getComputedStyle(s,'::after').float==='none'&&
+          getComputedStyle(s,'::after').content.includes(s.dataset.wincuCollapse));
+      const prompts=['extension-store','extension-local'].every(kind=>{
+        const ask=find(`[data-wincu-ask-dsh=${kind}]`),copy=ask.querySelector('button');
+        const intro=box(ask.querySelector('p')),code=ask.querySelector('code'),body=box(ask.querySelector('.wcu-address'));
+        return copy.previousElementSibling===code&&box(copy).top<intro.bottom&&intro.top<box(copy).bottom&&
+          box(code).top>=box(copy).bottom&&close(box(copy).right,body.right)&&close(box(code).width,body.width);
+      });
+      const input=fields[0].querySelector('input'),style=getComputedStyle(input);
+      const measure=document.createElement('canvas').getContext('2d');
+      measure.font=style.font;
+      const textFits=measure.measureText(input.value).width+parseFloat(style.paddingLeft)+parseFloat(style.paddingRight)<=input.clientWidth;
+      return {fit,prompts,count:fields.length,rows:new Set(fields.map(field=>box(field).top)).size,
+        rightEdges:fields.every((field,i)=>close(box(field.lastElementChild).right,colRight[narrow?1:i%2])),textFits};
+    },narrow);
+    assert.deepEqual(openStates,{fit:true,prompts:true,count:10,rows:narrow?10:5,rightEdges:true,textFits:true},JSON.stringify({width,lang,theme,openStates}));
+    polishLayouts.push({width,lang,theme});
+  }
+  console.log(JSON.stringify({polishLayouts}));
   const report={passed:true,hintAbovePointer:true,api:process.env.WCU_SETTINGS_TEST_API||'modern',navigation:'settings.section/computer-use',compatibilityCard:true,sixCards:true,instantApply:true,batchedSave:true,checklistWaits:true,failedSaveRestores:true,singleRefusalRetried:true,typedValuesOnEnterOrBlur:true,vmWaitsForItsField:true,visionCheck:true,commandRow:true,readOnly:true,preview:true,noSettingsResumeButton:true,allToolsDefault:true,outerPresets:['lazy','full','lite','custom'],lazySaveAndRemount:true,customSelectionPreserved:true,toolsCollapsedByDefault:true,quietNotesCollapsedByDefault:true,updateProgressSteps:true,updateStop:true,updateStopNotDuringSwap:true,updateFolderCheck:true,updateWithoutMarket:true,updatePluginRemoved:true,updatesAboveAdvanced:true,advancedOpen:true,testCaseTile:true,selfLearning:true,autoUpdateAtStartup:true,autoUpdateNoDialog:true,autoUpdateLockedWithoutInstaller:true,autoCheckOff:true,otherWindowUpdateCounts:true,individualAndGroupSelection:true,emptySelection:true,restoreAllTools:true,shortcutRecording:true,shortcutCombination:true,shortcutCancelAndBlurCleanup:true,restoreDefaultEsc:true,externalLinkButtons:true,cursorIndicatorIndependent:true,cursorIndicatorSaved:true,remoteVisibilityDefault:true,remoteVisibilitySaveAndRestore:true,themes:['light','dark'],nativeControlContrast:contrasts,languages:['zh','en'],physicalInputSent:false,screenshot:path.join(process.env.WCU_SETTINGS_TEST_ROOT,'settings-page.png')};
   fs.writeFileSync(path.join(process.env.WCU_SETTINGS_TEST_ROOT,'results.json'),JSON.stringify(report,null,2));
   console.log(JSON.stringify(report));win.destroy();app.quit();
