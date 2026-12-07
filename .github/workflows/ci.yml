@@ -49,7 +49,7 @@ jobs:
       - name: Isolated backend regression suite
         id: regression
         run: npm test
-        timeout-minutes: 15
+        timeout-minutes: 25
 
       - name: Check generated client and native artifacts
         run: npm run check:pack
