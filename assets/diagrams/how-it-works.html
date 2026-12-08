@@ -5,47 +5,53 @@
 <title>How it works</title>
 <link rel="stylesheet" href="diagram.css">
 <style>
-  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 40px; }
-  .step { display: flex; flex-direction: column; gap: 9px; }
+  .steps { display: grid; grid-template-columns: 250px 238px 308px; gap: 28px; }
+  .step { display: flex; flex-direction: column; gap: 8px; }
   .step header { display: flex; align-items: center; gap: 8px; }
   .step h3 { font-size: 14px; }
   .num { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--blue); color: #fff; font: 700 12px/1 var(--font); }
-  .hint { color: var(--muted); font-size: 12px; }
-  .term { margin: 0; padding: 9px 11px; border-radius: 8px; background: #0d1117; border: 1px solid #30363d; color: #e6edf3; font: 11px/1.6 var(--mono); white-space: pre; }
+  .hint { color: var(--muted); font-size: 11.8px; line-height: 1.45; }
+  .term { margin: 0; padding: 8px 10px; border-radius: 8px; background: #0d1117; border: 1px solid #30363d; color: #e6edf3; font: 10.5px/1.55 var(--mono); white-space: pre; }
   .term .prompt { color: #7aaaff; }
-  .chat { flex: 1; display: flex; flex-direction: column; gap: 7px; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--chat-line); background: var(--chat); }
-  .bubble { align-self: flex-end; max-width: 92%; padding: 6px 10px; border-radius: 10px 10px 3px 10px; background: var(--bubble); font-size: 12px; }
-  .rows { list-style: none; padding: 0; display: grid; gap: 4px; }
-  .rows li { display: flex; align-items: center; gap: 7px; font-size: 12px; padding-left: 0; }
+  .settings { display: grid; gap: 6px; padding: 8px 10px 9px; border-radius: 8px; border: 1px solid var(--chat-line); background: var(--chat); margin-top: auto; }
+  .set-title { font-size: 11px; font-weight: 600; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  .rec-tag { font-size: 9.5px; font-weight: 600; line-height: 15px; padding: 0 5px; border-radius: 4px; color: var(--own-code); border: 1px solid var(--own-line); background: var(--own); }
+  .set-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; }
+  .set-sub { font-size: 11px; color: var(--faint); line-height: 1.38; border-top: 1px dashed var(--chat-line); padding-top: 5px; margin-top: 1px; }
+  .switch { flex: none; position: relative; width: 25px; height: 14px; border-radius: 8px; background: var(--blue); }
+  .switch::after { content: ''; position: absolute; right: 2px; top: 2px; width: 10px; height: 10px; border-radius: 50%; background: #ffffff; }
+  .chat { flex: 1; display: flex; flex-direction: column; gap: 8px; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--chat-line); background: var(--chat); }
+  .bubble { align-self: flex-end; max-width: 94%; padding: 6px 9px; border-radius: 10px 10px 3px 10px; background: var(--bubble); font-size: 11.8px; line-height: 1.45; }
+  .taskbox { display: grid; gap: 4px; padding: 7px 8px; border-radius: 7px; border: 1px solid var(--chat-line); background: var(--ext); }
+  .task-head { font-size: 10.5px; font-weight: 600; color: var(--muted); }
+  .task-item { display: flex; align-items: center; gap: 6px; font-size: 11.2px; color: var(--muted); }
+  .task-item.active { color: var(--fg); font-weight: 600; }
+  .task-dot { flex: none; width: 11px; height: 11px; border-radius: 50%; display: grid; place-items: center; font-size: 8px; }
+  .task-dot.done { background: var(--blue); color: #fff; }
+  .task-dot.run { border: 1.8px solid var(--blue); border-top-color: transparent; }
+  .task-dot.todo { border: 1.4px solid var(--faint); }
+  .rows { list-style: none; padding: 0; display: grid; gap: 4px; margin-top: 2px; }
+  .rows li { display: flex; align-items: center; gap: 6px; font-size: 11.5px; padding-left: 0; }
   .rows li::before { display: none; }
   .rows b { font-weight: 600; }
-  .rows span { color: var(--faint); font-size: 11.5px; }
-  .rows svg { flex: none; width: 11px; height: 15px; color: var(--muted); }
-  .details { align-self: flex-start; font-size: 11.5px; padding: 1px 8px; border-radius: 6px; border: 1px solid var(--chat-line); color: var(--fg); }
-  /* The two Browser Use switches of the settings page, both on by default. */
-  .settings { display: grid; gap: 6px; padding: 8px 10px 9px; border-radius: 8px; border: 1px solid var(--chat-line); background: var(--chat); }
-  .set-title { font-size: 11px; font-weight: 600; color: var(--muted); }
-  .set-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
-  .switch { flex: none; position: relative; width: 26px; height: 15px; border-radius: 8px; background: var(--blue); }
-  .switch::after { content: ''; position: absolute; right: 2px; top: 2px; width: 11px; height: 11px; border-radius: 50%; background: #ffffff; }
-  /* The screens mirror the plugin's own indicators, enlarged: the DSH browser's
-     blue frame, tab badge and page pointer (mcp/browser.mjs) and the takeover
-     preview of mcp/client.js. */
+  .rows span { color: var(--faint); font-size: 11px; }
+  .rows svg { flex: none; width: 10px; height: 14px; color: var(--muted); }
+  .details { align-self: flex-start; font-size: 11px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--chat-line); color: var(--fg); margin-top: auto; }
   .screen { position: relative; flex: none; height: 74px; border-radius: 9px; overflow: hidden; background: linear-gradient(135deg, #1c2333 0%, #27324d 55%, #373f60 100%); }
   .screen.glow { box-shadow: inset 0 0 0 1.5px rgba(86,134,254,.9), inset 0 0 22px rgba(86,134,254,.55); }
-  .window { position: absolute; left: 9%; top: 46%; width: 58%; height: 44%; border-radius: 6px; background: rgba(255,255,255,.07); border: .5px solid rgba(255,255,255,.12); }
+  .window { position: absolute; left: 8%; top: 47%; width: 58%; height: 43%; border-radius: 6px; background: rgba(255,255,255,.07); border: .5px solid rgba(255,255,255,.12); }
   .window::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 9px; border-bottom: .5px solid rgba(255,255,255,.1); }
-  .pill { position: absolute; left: 50%; top: 8px; transform: translateX(-50%); display: flex; align-items: center; gap: 6px; height: 23px; padding: 0 9px; border-radius: 999px; background: rgba(20,22,28,.94); border: .5px solid rgba(255,255,255,.16); box-shadow: 0 3px 10px rgba(0,0,0,.35); color: #f5f7fa; font-size: 11px; white-space: nowrap; }
-  .pill .dot { width: 7px; height: 7px; border-radius: 50%; background: #5686fe; box-shadow: 0 0 0 2px rgba(86,134,254,.28); }
-  .pill .sep { width: 1px; height: 10px; background: rgba(255,255,255,.22); }
-  .pill kbd { font-size: 9.5px; line-height: 14px; padding: 0 4px; background: rgba(255,255,255,.13); border: .5px solid rgba(255,255,255,.25); color: #f5f7fa; }
-  .pill .hint-stop { opacity: .78; }
-  .pointer { position: absolute; left: 63%; top: 43%; width: 0; height: 0; }
-  .pointer svg { position: absolute; left: -1px; top: -1px; width: 14px; height: 21px; overflow: visible; }
-  .pointer.agent::before { content: ''; position: absolute; left: -17px; top: -17px; width: 34px; height: 34px; border-radius: 50%; background: radial-gradient(circle, rgba(86,134,254,.55), rgba(86,134,254,0) 70%); }
-  .pointer-tag { position: absolute; left: 13px; top: 18px; padding: 0 7px; border-radius: 2px 7px 7px 7px; background: #3964fe; border: 1px solid rgba(255,255,255,.92); box-shadow: 0 2px 6px rgba(0,0,0,.35); color: #fff; font: 700 10.5px/17px 'Segoe UI', sans-serif; letter-spacing: .02em; }
-  /* Browser Use: the DSH browser works behind the window you are using. */
-  .browser { position: absolute; left: 6%; top: 11%; width: 66%; height: 78%; border-radius: 5px; overflow: hidden; background: #ffffff; box-shadow: 0 3px 10px rgba(0,0,0,.4); }
+  .pill { position: absolute; left: 50%; top: 8px; transform: translateX(-50%); max-width: calc(100% - 10px); display: flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border-radius: 999px; background: rgba(20,22,28,.94); border: .5px solid rgba(255,255,255,.16); box-shadow: 0 3px 10px rgba(0,0,0,.35); color: #f5f7fa; font-size: 9px; white-space: nowrap; }
+  html[lang="en"] .pill { font-size: 8.4px; gap: 3.5px; padding: 0 6px; }
+  .pill .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: #5686fe; box-shadow: 0 0 0 2px rgba(86,134,254,.28); }
+  .pill .sep { flex: none; width: 1px; height: 9px; background: rgba(255,255,255,.22); }
+  .pill kbd { font-size: 8.5px; line-height: 13px; padding: 0 3.5px; background: rgba(255,255,255,.13); border: .5px solid rgba(255,255,255,.25); color: #f5f7fa; }
+  .pill .hint-stop { opacity: .82; }
+  .pointer { position: absolute; left: 65%; top: 44%; width: 0; height: 0; }
+  .pointer svg { position: absolute; left: -1px; top: -1px; width: 13px; height: 19px; overflow: visible; }
+  .pointer.agent::before { content: ''; position: absolute; left: -16px; top: -16px; width: 32px; height: 32px; border-radius: 50%; background: radial-gradient(circle, rgba(86,134,254,.55), rgba(86,134,254,0) 70%); }
+  .pointer-tag { position: absolute; left: 12px; top: 16px; padding: 0 6px; border-radius: 2px 7px 7px 7px; background: #3964fe; border: 1px solid rgba(255,255,255,.92); box-shadow: 0 2px 6px rgba(0,0,0,.35); color: #fff; font: 700 10px/16px 'Segoe UI', sans-serif; letter-spacing: .02em; }
+  .browser { position: absolute; left: 5%; top: 11%; width: 68%; height: 78%; border-radius: 5px; overflow: hidden; background: #ffffff; box-shadow: 0 3px 10px rgba(0,0,0,.4); }
   .browser .bar { position: absolute; left: 0; right: 0; top: 0; height: 14px; background: #2c4a8a; }
   .browser .bar::after { content: ''; position: absolute; left: 20px; right: 7px; top: 3.5px; height: 7px; border-radius: 4px; background: rgba(255,255,255,.26); }
   .browser .bar svg { position: absolute; left: 6px; top: 2.5px; width: 9px; height: 9px; }
@@ -53,34 +59,32 @@
   .browser i.link { background: #4176e6; }
   .browser .dsh { position: absolute; width: 0; height: 0; }
   .browser .dsh svg { position: absolute; left: -1.2px; top: -1px; width: 10px; height: 13.5px; overflow: visible; filter: drop-shadow(0 0 2.2px rgba(86,134,254,.95)) drop-shadow(0 0 5px rgba(86,134,254,.55)); }
-  .yours { position: absolute; left: 57%; top: 7%; width: 37%; height: 47%; border-radius: 5px; background: #2b3346; border: .5px solid rgba(255,255,255,.2); box-shadow: 0 4px 12px rgba(0,0,0,.45); }
+  .yours { position: absolute; left: 58%; top: 7%; width: 37%; height: 47%; border-radius: 5px; background: #2b3346; border: .5px solid rgba(255,255,255,.2); box-shadow: 0 4px 12px rgba(0,0,0,.45); }
   .yours::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 9px; border-bottom: .5px solid rgba(255,255,255,.12); }
   .yours i { position: absolute; left: 8px; height: 3px; border-radius: 2px; background: rgba(255,255,255,.2); }
   .yours .pointer { left: 62%; top: 50%; }
-  .ov { position: relative; display: grid; gap: 3px; padding: 7px 10px 8px; border-radius: 8px; background: rgba(25,29,38,.88); border: 1px solid rgba(117,161,218,.55); color: #f6f7fa; }
-  .ov-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; font-weight: 700; white-space: nowrap; }
-  .ov-lock { flex: none; width: 17px; height: 17px; }
-  .ov-sub { font-size: 10.5px; color: #b9c6d8; margin-top: -2px; }
-  .ov-step { font-size: 11px; font-weight: 700; color: #b9c6d8; }
-  .ov-text { font-size: 11px; line-height: 1.45; }
-  .gloss { font-size: 11px; color: var(--faint); margin-top: -4px; }
-  .gloss:empty { display: none; }
-  .cap { font-size: 12px; color: var(--muted); }
+  .ov { position: relative; display: grid; gap: 3px; padding: 7px 10px 8px; border-radius: 8px; background: rgba(25,29,38,.9); border: 1px solid rgba(117,161,218,.55); color: #f6f7fa; }
+  .ov-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; font-weight: 700; white-space: nowrap; }
+  .ov-lock { flex: none; width: 16px; height: 16px; }
+  .ov-sub { font-size: 10px; color: #b9c6d8; margin-top: -2px; }
+  .ov-step { font-size: 10.5px; font-weight: 700; color: #b9c6d8; }
+  .ov-text { font-size: 10.8px; line-height: 1.42; }
+  .cap { font-size: 11.7px; color: var(--muted); line-height: 1.42; }
   .cap b { color: var(--fg); font-weight: 600; }
   .cap kbd { margin: 0 1px; }
-  .cap + .screen { margin-top: 3px; }
-  .loop { margin-top: 30px; }
-  .loop-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 9px; }
+  .cap + .screen { margin-top: 2px; }
+  .loop { margin-top: 26px; }
+  .loop-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 9px; gap: 12px; }
   .loop-head h3 { font-size: 13.5px; font-weight: 600; color: var(--fg); }
   .loop-head p { font-size: 11.5px; color: var(--faint); }
-  .nodes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 34px; }
-  .node { border-radius: 10px; padding: 9px 12px 10px; border: 1px solid var(--own-line); background: var(--own); }
+  .nodes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 30px; }
+  .node { border-radius: 10px; padding: 9px 11px 10px; border: 1px solid var(--own-line); background: var(--own); }
   .node b { display: block; font-size: 13px; }
-  .node p { color: var(--muted); font-size: 12px; margin-top: 1px; }
+  .node p { color: var(--muted); font-size: 11.8px; margin-top: 2px; line-height: 1.4; }
   .tools { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; }
   .tools code { padding: 0 5px; border-radius: 4px; line-height: 17px; font-size: 10.5px; color: var(--own-code); background: color-mix(in srgb, var(--own-code) 11%, transparent); }
   .nb { white-space: nowrap; }
-  .loop-space { height: 44px; }
+  .loop-space { height: 42px; }
 </style>
 </head>
 <body>
@@ -92,20 +96,28 @@
       <pre class="term" data-fit><span class="prompt">&gt;</span> dsh plugin --profile desktop
     add dsh-computer-use-win</pre>
       <p class="hint" data-t="s1Restart"></p>
-      <p class="hint" data-t="s1Settings"></p>
+      <p class="hint" data-t="s1Ext"></p>
       <div class="settings">
-        <p class="set-title" data-t="setTitle"></p>
+        <p class="set-title"><span data-t="setTitle"></span><span class="rec-tag" data-t="recTag"></span></p>
+        <p class="set-row"><span data-t="setExt"></span><i class="switch"></i></p>
         <p class="set-row"><span data-t="setFirst"></span><i class="switch"></i></p>
         <p class="set-row"><span data-t="setVisible"></span><i class="switch"></i></p>
+        <p class="set-sub" data-t="setNote"></p>
       </div>
     </article>
     <article class="card step" id="s2" data-solid>
       <header><span class="num">2</span><h3 data-t="s2Title"></h3></header>
       <div class="chat">
         <p class="bubble" data-t="s2Ask"></p>
+        <div class="taskbox">
+          <p class="task-head" data-t="taskHead"></p>
+          <p class="task-item"><span class="task-dot done">✓</span><span data-t="task1"></span></p>
+          <p class="task-item active"><span class="task-dot run"></span><span data-t="task2"></span></p>
+          <p class="task-item"><span class="task-dot todo"></span><span data-t="task3"></span></p>
+        </div>
         <ul class="rows">
-          <li><svg viewBox="0 0 11 15" aria-hidden="true"><rect x=".75" y=".75" width="9.5" height="13.5" rx="4.75" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.5 3.2v3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg><b data-t="rowType"></b><span data-t="done"></span></li>
-          <li><svg viewBox="0 0 11 15" aria-hidden="true"><rect x=".75" y=".75" width="9.5" height="13.5" rx="4.75" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.5 3.2v3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg><b data-t="rowKey"></b><span data-t="done"></span></li>
+          <li><svg viewBox="0 0 11 15" aria-hidden="true"><rect x=".75" y=".75" width="9.5" height="13.5" rx="4.75" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.5 3.2v3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg><b data-t="rowFill"></b><span data-t="done"></span></li>
+          <li><svg viewBox="0 0 11 15" aria-hidden="true"><rect x=".75" y=".75" width="9.5" height="13.5" rx="4.75" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.5 3.2v3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg><b data-t="rowRead"></b><span data-t="done"></span></li>
           <li><svg viewBox="0 0 11 15" aria-hidden="true"><rect x=".75" y=".75" width="9.5" height="13.5" rx="4.75" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.5 3.2v3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg><b data-t="rowCheck"></b><span data-t="done"></span></li>
         </ul>
         <span class="details" data-t="details"></span>
@@ -117,17 +129,19 @@
         <div class="browser"><span class="bar"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#4176e6" stroke="#ffffff" stroke-opacity=".7" stroke-width="2"/><path d="M10 6.5v18.2l4.6-4.4 3.2 7 3.2-1.4-3.1-6.8h6.5z" fill="#fff"/></svg></span><i class="link" style="top:22px;width:38%"></i><i style="top:30px;width:72%"></i><i style="top:37px;width:60%"></i><i class="link" style="top:48px;width:32%"></i><i style="top:56px;width:66%"></i><span class="dsh" style="left:calc(9px + 22%);top:49px"><svg viewBox="0 0 12 16" aria-hidden="true"><path d="M1.2 1v11.2l3-2.8 2.1 4.6 2-.9-2.1-4.5h4z" fill="#4176e6" stroke="#fff" stroke-width="1.1" stroke-linejoin="round"/></svg></span></div>
         <div class="yours"><i style="top:15px;width:58%"></i><i style="top:21px;width:40%"></i><span class="pointer"><svg viewBox="0 0 12 18" aria-hidden="true"><path d="M1 1v13.5l3.4-3.1 2.2 5 2.2-1-2.1-4.8H11L1 1Z" fill="#fff" stroke="#111" stroke-width="1" stroke-linejoin="round"/></svg></span></div>
       </div>
-      <p class="gloss" data-t="s3WebGloss"></p>
       <p class="cap" data-t="s3Web"></p>
       <div class="screen glow">
         <div class="window"></div>
-        <div class="pill"><span class="dot"></span><span>DSH 正在控制电脑</span><span class="sep"></span><kbd>Esc</kbd><span class="hint-stop">停止</span></div>
+        <div class="pill" data-fit><span class="dot"></span><span data-t="pillText"></span><span class="sep"></span><kbd>Esc</kbd><span class="hint-stop" data-t="pillStop"></span></div>
         <span class="pointer agent"><svg viewBox="0 0 12 18" aria-hidden="true"><path d="M1 1v13.5l3.4-3.1 2.2 5 2.2-1-2.1-4.8H11L1 1Z" fill="#fff" stroke="#111" stroke-width="1" stroke-linejoin="round"/></svg><span class="pointer-tag">DSH</span></span>
       </div>
-      <p class="gloss" data-t="s3DeskGloss"></p>
       <p class="cap" data-t="s3Desk"></p>
-      <div class="ov" id="ov" data-solid><p class="ov-head"><span>DSH · 第 3 步 · 执行中</span><svg class="ov-lock" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9.5" fill="rgba(220,229,242,.16)"/><path d="M7.6 9.2V7.6a2.4 2.4 0 0 1 4.8 0v1.6" fill="none" stroke="#c4d0e0" stroke-width="1.2"/><rect x="6.6" y="9" width="6.8" height="5" rx="1" fill="#c4d0e0"/></svg></p><p class="ov-sub">滚动页面</p><p class="ov-step">第 2 步 · 打开新标签页</p><p class="ov-text">搜索结果已经打开，接下来滚动到页面底部，确认结果。</p></div>
-      <p class="gloss" data-t="s3OverlayGloss"></p>
+      <div class="ov" id="ov" data-solid>
+        <p class="ov-head"><span data-t="ovHead"></span><svg class="ov-lock" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9.5" fill="rgba(220,229,242,.16)"/><path d="M7.6 9.2V7.6a2.4 2.4 0 0 1 4.8 0v1.6" fill="none" stroke="#c4d0e0" stroke-width="1.2"/><rect x="6.6" y="9" width="6.8" height="5" rx="1" fill="#c4d0e0"/></svg></p>
+        <p class="ov-sub" data-t="ovSub"></p>
+        <p class="ov-step" data-t="ovStep"></p>
+        <p class="ov-text" data-t="ovText"></p>
+      </div>
       <p class="cap" data-t="s3Overlay"></p>
     </article>
   </section>
@@ -147,52 +161,72 @@
 Diagram.render({
   zh: {
     s1Title: '安装一次',
-    s1Open: '托盘图标右键 →“打开 DSH 终端”，运行：',
-    s1Restart: '再右键托盘图标 →“退出”，然后重新打开 DSH Desktop。',
-    s1Settings: '“设置 → 电脑操控”里可以调网页与浏览器、接管提示、思考与操作浮窗和工具。不改也能直接用：',
-    setTitle: '网页与浏览器', setFirst: '优先使用网页控件', setVisible: '显示 DSH 浏览器窗口',
+    s1Open: '托盘右键 →「打开 DSH 终端」，运行：',
+    s1Restart: '再右键托盘 →「退出」并重开 DSH Desktop。',
+    s1Ext: '装好 Edge / Chrome 配套扩展后，网页任务默认优先用你的本地浏览器；不装扩展也可直接用：',
+    setTitle: '默认已开', recTag: '推荐装扩展',
+    setExt: '浏览器扩展（本地浏览器）',
+    setFirst: '优先用网页控件',
+    setVisible: '显示浏览器窗口',
+    setNote: '没有已连上的本地浏览器时自动改用专用浏览器。',
     s2Title: '在对话里布置任务',
-    s2Ask: '在浏览器的新窗口中搜索<span class="nb">“晴天”</span>，确认结果页出现<span class="nb">“周杰伦”</span>。',
-    rowType: '输入了文本', rowKey: '发送了按键', rowCheck: '检查了操作结果', done: '已完成',
+    s2Ask: '打开浏览器，搜索<span class="nb">“Windows UI Automation”</span>，确认结果并总结。',
+    taskHead: '任务清单',
+    task1: '打开搜索页并输入关键词',
+    task2: '读取官方文档并核对内容',
+    task3: '整理结论并附上链接',
+    rowFill: '打开并搜索网页', rowRead: '读取了页面内容', rowCheck: '检查了操作结果', done: '已完成',
     details: '查看步骤和截图',
     s3Title: '看它操作，随时叫停',
-    s3WebGloss: '',
-    s3Web: '<b>网页</b>在蓝框的 DSH 浏览器里后台操作：标签页图标和小箭头标出它点哪里，不动你的鼠标；点 DSH 的停止按钮停止。',
-    s3DeskGloss: '',
-    s3Desk: '<b>桌面程序</b>用到鼠标键盘时，屏幕边缘发亮，鼠标旁有 DSH 标签；按 <kbd>Esc</kbd> 立即停止这一轮。',
-    s3OverlayGloss: '',
-    s3Overlay: '<b>思考与操作浮窗</b>在屏幕角落按步骤显示 DSH 的思考和操作，鼠标从它上面穿过；光标停在右上角的锁上，就能拖动和缩放。',
-    loopTitle: 'agent 每一步都这样做',
-    loopNote: '网页和桌面程序用同一套工具，对话里每行记录就是其中一步',
-    n1: '观察', n1d: '看有哪些窗口、网页、控件和文字',
-    n2: '定位', n2d: '找到要操作的目标',
-    n3: '执行', n3d: '在后台操作控件或网页元素，不行再借用鼠标键盘',
-    n4: '确认', n4d: '等预期的变化出现',
+    s3Web: '<b>网页</b>优先在已连上的本地浏览器里操作，未连上时自动改用蓝框 DSH 专用浏览器；不动鼠标、不抢前台，点「停止」即可。',
+    pillText: 'DeepSeek Harness 正在使用你的电脑', pillStop: '停止',
+    s3Desk: '<b>桌面程序</b>优先后台操作；需借用键鼠时边缘发亮、出现提示条与 DSH 光标，按 <kbd>Esc</kbd> 立即停止当前轮次。',
+    ovHead: 'DSH · 第 3 步 · 执行中',
+    ovSub: '读取页面内容',
+    ovStep: '第 2 步 · 打开新标签页',
+    ovText: '搜索结果页已打开，接下来读取页面大纲并核对。',
+    s3Overlay: '<b>思考与操作浮窗</b>在角落实时展示思考与步骤，鼠标直接穿透；光标停在右上角锁上即可拖动或缩放。',
+    loopTitle: 'DSH 每一步都这样做',
+    loopNote: '网页与桌面程序共用一套工具，对话汇总和浮窗同步更新',
+    n1: '观察', n1d: '查看窗口、网页、控件和文字',
+    n2: '定位', n2d: '找到要操作的按钮或输入框',
+    n3: '执行', n3d: '优先后台操作控件或网页元素，必要时借用键鼠',
+    n4: '确认', n4d: '等待预期变化出现并核对',
     loopBack: '还没达到目标，就再观察一次'
   },
   en: {
     s1Title: 'Install once',
     s1Open: 'Right-click the tray icon → Open DSH Terminal, then run:',
-    s1Restart: 'Right-click the tray icon → Quit, then open DSH Desktop again.',
-    s1Settings: 'Settings → Computer Use covers the web and browser, takeover indicators, the progress overlay and tools. The defaults work as they are:',
-    setTitle: 'Web and browser', setFirst: 'Prefer web page controls', setVisible: 'Show the DSH browser window',
+    s1Restart: 'Right-click the tray icon → Quit, then reopen DSH Desktop.',
+    s1Ext: 'Add the Edge or Chrome companion extension to run web tasks in your signed-in browser first; defaults work right away too:',
+    setTitle: 'On by default', recTag: 'Extension recommended',
+    setExt: 'Browser extension',
+    setFirst: 'Prefer web controls',
+    setVisible: 'Show window',
+    setNote: 'Falls back to the DSH browser when no local browser is connected.',
     s2Title: 'Ask in a conversation',
-    s2Ask: 'Open a browser, search for <span class="nb">“Windows UI Automation”</span> and confirm that results appear.',
-    rowType: 'Entered text', rowKey: 'Sent a key press', rowCheck: 'Checked the result', done: 'Completed',
+    s2Ask: 'Open a browser, search for <span class="nb">“Windows UI Automation”</span>, confirm results and summarize.',
+    taskHead: 'Task list',
+    task1: 'Open search and enter query',
+    task2: 'Read official docs and verify',
+    task3: 'Summarize findings with links',
+    rowFill: 'Opened search page', rowRead: 'Read the page', rowCheck: 'Checked the result', done: 'Completed',
     details: 'Steps and screenshots',
     s3Title: 'Watch it work, stop anytime',
-    s3WebGloss: '',
-    s3Web: '<b>Web pages</b>: the blue-framed DSH browser works in the background; its tab icon and a small arrow show where it clicks, and your pointer stays put. DSH’s stop button stops it.',
-    s3DeskGloss: '“DSH is controlling the computer · Esc to stop”',
-    s3Desk: '<b>Desktop apps</b>, once the mouse or keyboard is used: the screen edge glows and a DSH tag follows the pointer. <kbd>Esc</kbd> stops this turn at once.',
-    s3OverlayGloss: '“DSH · step 3 · acting”, then each step with its reasoning',
-    s3Overlay: '<b>The progress overlay</b> shows DSH’s reasoning and actions step by step in a corner of the screen, and the mouse passes through it. Rest the pointer on its padlock to move or resize it.',
-    loopTitle: 'Every step the agent takes',
-    loopNote: 'Pages and desktop apps share these tools; each row in the conversation is one step',
-    n1: 'Look', n1d: 'See which windows, pages, controls and text are there',
-    n2: 'Locate', n2d: 'Find the target',
-    n3: 'Act', n3d: 'Use the control or page element in the background, or borrow the mouse and keyboard',
-    n4: 'Confirm', n4d: 'Wait until the expected change appears',
+    s3Web: '<b>Web pages</b> run in your connected browser first, or fall back to the blue-framed DSH browser — no pointer hijack; click Stop anytime.',
+    pillText: 'DeepSeek Harness is using your computer', pillStop: 'to stop',
+    s3Desk: '<b>Desktop apps</b> run in the background when possible; when input is needed, edges glow with a banner and DSH pointer. <kbd>Esc</kbd> stops the turn.',
+    ovHead: 'DSH · Step 3 · Acting',
+    ovSub: 'Read the page',
+    ovStep: 'Step 2 · Open a new tab',
+    ovText: 'The search page loaded. Let’s read the page outline.',
+    s3Overlay: '<b>The progress overlay</b> shows reasoning and steps live while letting clicks pass through. Rest on its padlock to move or resize.',
+    loopTitle: 'Every step DSH takes',
+    loopNote: 'Pages and desktop apps share one tool set; chat summary and overlay stay in sync',
+    n1: 'Look', n1d: 'List windows, tabs, controls, and on-screen text',
+    n2: 'Locate', n2d: 'Find the target button, field, or text',
+    n3: 'Act', n3d: 'Operate controls or page elements in background, or borrow input briefly',
+    n4: 'Confirm', n4d: 'Wait for the expected change and verify',
     loopBack: 'Not there yet? Look again'
   }
 }, ({ box, wire, label, text }) => {
@@ -202,7 +236,7 @@ Diagram.render({
   wire([[s2.right, y], [s3.left, y]]);
   const nodes = ['#n1', '#n2', '#n3', '#n4'].map(box);
   for (let i = 0; i < 3; i++) wire([[nodes[i].right, nodes[i].cy], [nodes[i + 1].left, nodes[i].cy]]);
-  const bottom = Math.max(...nodes.map(node => node.bottom)) + 20;
+  const bottom = Math.max(...nodes.map(node => node.bottom)) + 19;
   wire([[nodes[3].cx, nodes[3].bottom], [nodes[3].cx, bottom], [nodes[0].cx, bottom], [nodes[0].cx, nodes[0].bottom]]);
   label(text.loopBack, (nodes[1].right + nodes[2].left) / 2, bottom + 12, { anchor: 'center' });
 });
