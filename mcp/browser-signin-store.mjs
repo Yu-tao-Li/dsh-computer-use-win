@@ -20,13 +20,13 @@ const MAX_CONFIRM_TOKENS = 32;
 
 const LOOPBACK_ADDRS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
-export function isTrustedLocalSignInRequest(request) {
+export function isTrustedLocalSignInRequest(request, { trustTransport = false } = {}) {
   if (!trustedRequest(request)) return false;
   const headers = request?.headers ?? {};
   if (headers['x-forwarded-for'] !== undefined || headers.forwarded !== undefined) return false;
   const remote = request?.socket?.remoteAddress ?? request?.connection?.remoteAddress;
-  if (remote !== undefined && !LOOPBACK_ADDRS.has(String(remote))) return false;
-  return true;
+  if (remote === undefined) return Boolean(trustTransport);
+  return LOOPBACK_ADDRS.has(String(remote));
 }
 
 const processAlive = pid => {
@@ -378,6 +378,7 @@ export function createBrowserSignInHandler({
   policyApplying = () => false,
   withIdleBrowserReleased = null,
   releaseIdleBrowser = null,
+  trustTransport = false,
   env = process.env,
   inWsl = IN_WSL,
   agentDir,
@@ -399,7 +400,7 @@ export function createBrowserSignInHandler({
       response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       response.end(JSON.stringify(body));
     };
-    if (!isTrustedLocalSignInRequest(request)) return send(403, { ok: false });
+    if (!isTrustedLocalSignInRequest(request, { trustTransport })) return send(403, { ok: false });
     const current = settings() ?? {};
     if (request.method === 'GET') {
       return send(200, { ...inspectKeptProfiles({ agentDir, settings: current, env, inWsl }), applying: Boolean(policyApplying()) });

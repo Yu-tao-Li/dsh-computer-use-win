@@ -7,9 +7,9 @@ export function normalizeEnabledTools(value) {
 }
 
 import {DEFAULT_SETTINGS,SETTINGS_SCHEMA,BROWSER_APPS,SETTING_CHOICES,SETTING_SWITCHES,validateSetting} from './settings-schema.mjs';
-import {normalizeSignInSites,repairSignInSites} from './browser-signin-policy.mjs';
+import {effectiveSignInPolicy,effectiveSignInPolicyKey,isSignInPolicyTightening,normalizeSignInSites,repairSignInSites} from './browser-signin-policy.mjs';
 export {DEFAULT_SETTINGS,BROWSER_APPS,STOP_SHORTCUT_PATTERN} from './settings-schema.mjs';
-export {BROWSER_SIGNIN_MODES,BROWSER_SIGNIN_MATCH_MODES,MAX_SIGNIN_SITES,normalizeSignInSite,normalizeSignInSites,parseSignInSitesInput,matchSignInSite,isUrlAllowedInSiteScope} from './browser-signin-policy.mjs';
+export {BROWSER_SIGNIN_MODES,BROWSER_SIGNIN_MATCH_MODES,MAX_SIGNIN_SITES,effectiveSignInPolicy,effectiveSignInPolicyKey,isSignInPolicyTightening,normalizeSignInSite,normalizeSignInSites,parseSignInSitesInput,matchSignInSite,isUrlAllowedInSiteScope} from './browser-signin-policy.mjs';
 
 export function normalizeStopShortcut(value) {
   if (typeof value !== 'string') throw new Error('stopShortcut must be a string');
@@ -110,10 +110,7 @@ export function toolSelectionKey(input = {}) {
     browserVisible:settings.browserEnabled?settings.browserVisible:null,
     browserApp:settings.browserEnabled?settings.browserApp:null,
     browserPath:settings.browserEnabled&&settings.browserApp==='custom'?settings.browserPath:null,
-    browserSignIn:settings.browserEnabled?settings.browserSignIn:null,
-    browserSignInMode:settings.browserEnabled&&settings.browserSignIn?settings.browserSignInMode:null,
-    browserSignInMatch:settings.browserEnabled&&settings.browserSignIn&&settings.browserSignInMode==='allowlist'?settings.browserSignInMatch:null,
-    browserSignInSites:settings.browserEnabled&&settings.browserSignIn&&settings.browserSignInMode==='allowlist'?settings.browserSignInSites:null,
+    browserSignInPolicy:effectiveSignInPolicyKey(settings),
     browserAttachUser:settings.browserEnabled?settings.browserAttachUser:null,
     browserAttachApp:settings.browserEnabled&&settings.browserAttachUser?settings.browserAttachApp:null,
     browserExtension:settings.browserEnabled?settings.browserExtension:null,

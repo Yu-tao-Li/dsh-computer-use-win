@@ -235,13 +235,14 @@ export function isUrlAllowedInSiteScope(rawUrl, { site, sites = [], match = 'sub
 // Check whether a non-Document subresource request (fetch, XHR, script, img,
 // WebSocket, etc.) inside `site`'s isolated persistent profile must be blocked
 // to prevent cookie leakage or cross-site credential reuse.
-// Blocks:
-// 1. Out-of-scope requests on the same registrable domain / cookie-sharing
-//    hierarchy as `site` (e.g. sub.site-a.localhost in exact mode, or a
-//    cleartext http:// downgrade, or an isolated sibling/child site rule).
-// 2. Requests targeting any OTHER allowlisted site rule.
-// Allows unrelated third-party static CDNs that share neither cookie scope
-// nor persistent profile credentials with `site`.
+// Classifies by domain (not by resource MIME type):
+// 1. Blocks out-of-scope requests on the same registrable domain / cookie
+//    boundary as `site` (e.g. sub.site-a.localhost in exact mode, a cleartext
+//    http:// downgrade, or an isolated sibling/child site rule).
+// 2. Blocks requests targeting any OTHER allowlisted site rule.
+// 3. Allows non-Document subresources on unrelated other registrable domains
+//    (such as CDNs or third-party endpoints that share neither cookie scope
+//    nor allowlist membership with `site`).
 export function shouldBlockSubresourceInSiteScope(rawUrl, { site, sites = [], match = 'subdomains' } = {}) {
   if (!site || !rawUrl) return { blocked: false, matchedSite: null };
   let parsed;
@@ -311,4 +312,38 @@ export function sitePolicyFingerprint({ site, sites = [], match = 'subdomains' }
     ? [...new Set((sites ?? []).filter(other => other !== site && other.endsWith('.' + site)))].sort()
     : [];
   return JSON.stringify({ site, matchMode, overlapping });
+}
+
+// Single source of truth for the effective runtime sign-in policy shared by
+// toolSelectionKey (settings.mjs) and signInRoute (dsh-plugin.mjs).
+// Only when both browserEnabled and browserSignIn are on does mode matter, and
+// only in allowlist mode do match and sites affect the running bridge.
+export function effectiveSignInPolicy(settings = {}) {
+  const enabled = Boolean(settings?.browserEnabled !== false && settings?.browserSignIn);
+  if (!enabled) return { enabled: false, mode: 'off', match: 'subdomains', sites: [] };
+  const mode = settings.browserSignInMode === 'allowlist' ? 'allowlist' : 'all';
+  if (mode !== 'allowlist') return { enabled: true, mode: 'all', match: 'subdomains', sites: [] };
+  const match = settings.browserSignInMatch === 'exact' ? 'exact' : 'subdomains';
+  const sites = Array.isArray(settings.browserSignInSites) ? [...settings.browserSignInSites] : [];
+  return { enabled: true, mode: 'allowlist', match, sites };
+}
+
+export function effectiveSignInPolicyKey(settings = {}) {
+  const p = effectiveSignInPolicy(settings);
+  return JSON.stringify([p.enabled, p.mode, p.match, p.sites]);
+}
+
+export function isSignInPolicyTightening(prev, next) {
+  if (!prev || !next) return false;
+  const a = effectiveSignInPolicy(prev);
+  const b = effectiveSignInPolicy(next);
+  if (!a.enabled) return false;
+  if (!b.enabled) return true;
+  if (a.mode === 'all' && b.mode === 'allowlist') return true;
+  if (a.mode === 'allowlist' && b.mode === 'allowlist') {
+    if (a.match === 'subdomains' && b.match === 'exact') return true;
+    const nextSites = new Set(b.sites);
+    if (a.sites.some(site => !nextSites.has(site))) return true;
+  }
+  return false;
 }

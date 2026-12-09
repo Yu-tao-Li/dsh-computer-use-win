@@ -5,14 +5,17 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
+  effectiveSignInPolicyKey,
   getRegistrableDomain,
   isPublicSuffix,
+  isSignInPolicyTightening,
   isUrlAllowedInSiteScope,
   matchSignInSite,
   normalizeSignInSite,
@@ -181,6 +184,174 @@ import { McpTestClient } from './mcp-test-client.mjs';
       async () => ({ kind: 'allow' })
     );
     assert.equal(preAllowed.kind, 'allow');
+  }
+
+  // Effective sign-in policy key alignment with toolSelectionKey (regression for
+  // allowlist -> off -> restore-defaults permanent lockout) & real dsh-plugin.mjs
+  // settings-save -> bridge-apply lifecycle test.
+  {
+    const offAllowlist = normalizeSettings({ browserEnabled: true, browserSignIn: false, browserSignInMode: 'allowlist', browserSignInMatch: 'exact', browserSignInSites: ['site-a.localhost'] });
+    const offDefaults = normalizeSettings({ browserEnabled: true, browserSignIn: false, browserSignInMode: 'all', browserSignInMatch: 'subdomains', browserSignInSites: [] });
+    assert.equal(toolSelectionKey(offAllowlist), toolSelectionKey(offDefaults));
+    assert.equal(effectiveSignInPolicyKey(offAllowlist), effectiveSignInPolicyKey(offDefaults), 'Off allowlist and off defaults must produce identical effective sign-in policy keys');
+    assert.equal(isSignInPolicyTightening(offAllowlist, offDefaults), false);
+
+    const allWithHiddenSites = normalizeSettings({ browserEnabled: true, browserSignIn: true, browserSignInMode: 'all', browserSignInMatch: 'exact', browserSignInSites: ['site-a.localhost'] });
+    const allDefaults = normalizeSettings({ browserEnabled: true, browserSignIn: true, browserSignInMode: 'all', browserSignInMatch: 'subdomains', browserSignInSites: [] });
+    assert.equal(toolSelectionKey(allWithHiddenSites), toolSelectionKey(allDefaults));
+    assert.equal(effectiveSignInPolicyKey(allWithHiddenSites), effectiveSignInPolicyKey(allDefaults));
+    assert.equal(isSignInPolicyTightening(allDefaults, normalizeSettings({ browserEnabled: true, browserSignIn: true, browserSignInMode: 'allowlist', browserSignInSites: ['site-a.localhost'] })), true);
+
+    // Real dsh-plugin.mjs apply() settings-save -> bridge-apply -> policy gate integration
+    const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), 'wcu-dsh-apply-'));
+    const pkgDir = path.join(fixtureRoot, 'pkg');
+    const peerDir = path.join(pkgDir, 'node_modules', '@deepseek-ai');
+    const fakeBridgeDir = path.join(peerDir, 'dsh-mcp-client');
+    const cleanups = [];
+    try {
+      await mkdir(fakeBridgeDir, { recursive: true });
+      await cp(path.join(import.meta.dirname, '../mcp'), path.join(pkgDir, 'mcp'), { recursive: true });
+      await symlink(path.join(import.meta.dirname, '../scripts'), path.join(pkgDir, 'scripts'), 'junction');
+      await cp(path.join(import.meta.dirname, '../package.json'), path.join(pkgDir, 'package.json'));
+      await writeFile(path.join(fakeBridgeDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-mcp-client', version: '0.2.2', type: 'module', main: './index.mjs' }));
+      await writeFile(path.join(fakeBridgeDir, 'index.mjs'), 'export default function fakeBridge() {}\n');
+      for (const peer of ['schemastery', 'cosmokit']) {
+        await symlink(path.join(import.meta.dirname, '../node_modules/@deepseek-ai', peer), path.join(peerDir, peer), 'junction');
+      }
+      const adapter = await import(pathToFileURL(path.join(pkgDir, 'mcp/dsh-plugin.mjs')).href);
+
+      let storedCfg = normalizeSettings({ browserEnabled: true, browserSignIn: true, browserSignInMode: 'allowlist', browserSignInMatch: 'subdomains', browserSignInSites: ['site-a.localhost'] });
+      let watchCb = null;
+      const hooks = new Map();
+      const routes = new Map();
+      let nextBridgeControl = null;
+      const bridgeCalls = [];
+
+      const fakeCtx = {
+        logger: { info() {}, warn() {}, error() {}, debug() {} },
+        fiber: { entry: { options: { id: 'wincu-test', config: storedCfg } } },
+        get: () => undefined,
+        effect: fn => { const undo = fn(); if (typeof undo === 'function') cleanups.push(undo); },
+        on: (name, fn) => {
+          if (!hooks.has(name)) hooks.set(name, []);
+          hooks.get(name).push(fn);
+          return () => {};
+        },
+        inject: (deps, cb) => {
+          if (deps.includes('webServer')) {
+            cb({
+              logger: fakeCtx.logger,
+              get: () => undefined,
+              effect: fakeCtx.effect,
+              webServer: {
+                port: 7777,
+                register: ({ path: routePath, handler }) => { routes.set(routePath, handler); return () => routes.delete(routePath); },
+              },
+            });
+          } else if (deps.includes('settings')) {
+            cb({
+              effect: fakeCtx.effect,
+              on: () => {},
+              settings: {
+                register: (_ns, _schema, _opts) => ({
+                  get: () => storedCfg,
+                  update: async patch => { storedCfg = normalizeSettings({ ...storedCfg, ...patch }); if (watchCb) await watchCb(storedCfg); },
+                  watch: cbFn => { watchCb = cbFn; return () => { watchCb = null; }; },
+                }),
+              },
+            });
+          }
+        },
+        plugin: (_bridge, options) => {
+          bridgeCalls.push(options);
+          const ctrl = nextBridgeControl;
+          nextBridgeControl = null;
+          let disposed = false;
+          const p = ctrl
+            ? new Promise((resolve, reject) => { ctrl.resolve = () => resolve({ ok: true }); ctrl.reject = reject; })
+            : Promise.resolve({ ok: true });
+          p.dispose = async () => { disposed = true; };
+          p.await = async () => {};
+          p.isDisposed = () => disposed;
+          return p;
+        },
+      };
+
+      await adapter.apply(fakeCtx, storedCfg);
+      const runPre = async (toolName, toolArgs) => {
+        const list = hooks.get('tools/pre-execute') ?? [];
+        let idx = 0;
+        const next = async () => idx < list.length ? list[idx++]({ name: toolName, arguments: JSON.stringify(toolArgs) }, next) : { kind: 'allow' };
+        return next();
+      };
+      const runExec = async (toolName, toolArgs) => {
+        const list = hooks.get('tools/execute') ?? [];
+        let idx = 0;
+        const next = async () => idx < list.length ? list[idx++]({ name: toolName, arguments: JSON.stringify(toolArgs) }, next) : { ok: true };
+        return next();
+      };
+      const getSignInStatus = async () => {
+        const h = routes.get('/dsh-computer-use-win/api/browser-signin');
+        const req = new (await import('node:events')).EventEmitter();
+        req.method = 'GET';
+        req.headers = { host: '127.0.0.1:7777', 'x-wcu-request': '1' };
+        req.socket = { remoteAddress: '127.0.0.1' };
+        let body;
+        const res = { writeHead() {}, end: t => { body = JSON.parse(t); } };
+        const p = h(req, res);
+        req.emit('end');
+        await p;
+        return body;
+      };
+
+      assert.equal((await getSignInStatus()).applying, false);
+      assert.equal((await runPre('windows_computer_use_list_windows', {})).kind, 'allow');
+
+      // Repro Codex Round 2 P1: allowlist -> turn off browserSignIn -> restore defaults.
+      storedCfg = normalizeSettings({ ...storedCfg, browserSignIn: false });
+      await watchCb(storedCfg);
+      assert.equal((await getSignInStatus()).applying, false, 'Turning off browserSignIn settles cleanly');
+      const callsBeforeRestore = bridgeCalls.length;
+      storedCfg = normalizeSettings({ ...storedCfg, browserSignIn: false, browserSignInMode: 'all', browserSignInMatch: 'subdomains', browserSignInSites: [] });
+      await watchCb(storedCfg);
+      assert.equal(bridgeCalls.length, callsBeforeRestore, 'Restoring hidden allowlist defaults while browserSignIn=false does not force a bridge restart');
+      assert.equal((await getSignInStatus()).applying, false, 'Restore defaults while browserSignIn=false must NOT lock applying=true');
+      assert.equal((await runPre('windows_computer_use_list_windows', {})).kind, 'allow', 'list_windows must remain allowed after restore defaults');
+      assert.equal((await runExec('windows_computer_use_set_value', { elementId: 'new-tab', value: 'https://example.com' })).ok, true);
+
+      // Re-enable in 'all' mode, then tighten all -> allowlist while pausing/failing bridge restart
+      storedCfg = normalizeSettings({ ...storedCfg, browserSignIn: true, browserSignInMode: 'all' });
+      await watchCb(storedCfg);
+      assert.equal((await getSignInStatus()).applying, false);
+
+      const failCtrl = {};
+      nextBridgeControl = failCtrl;
+      storedCfg = normalizeSettings({ ...storedCfg, browserSignIn: true, browserSignInMode: 'allowlist', browserSignInSites: ['site-a.localhost'] });
+      const tightenPromise = watchCb(storedCfg);
+      for (let i = 0; i < 40 && !failCtrl.reject; i++) await delay(15);
+      assert.ok(failCtrl.reject, 'Tightening bypasses 700ms settle delay and invokes bridge replacement immediately');
+      assert.equal((await getSignInStatus()).applying, true, 'API reports applying=true during tightening bridge swap');
+      const blockedPre = await runPre('windows_computer_use_set_value', { elementId: 'new-tab', value: 'https://site-a.localhost' });
+      assert.equal(blockedPre.kind, 'deny');
+      assert.match(blockedPre.reason, /WCU_BROWSER_SIGNIN_APPLYING/);
+      assert.equal((await runPre('windows_computer_use_list_windows', {})).kind, 'deny');
+      await assert.rejects(() => runExec('windows_computer_use_list_windows', {}), /WCU_BROWSER_SIGNIN_APPLYING/);
+
+      // Bridge failure stays fail-closed until a subsequent restart succeeds
+      failCtrl.reject(new Error('Simulated bridge failure'));
+      await tightenPromise.catch(() => {});
+      assert.equal((await getSignInStatus()).applying, true, 'Failed tightening bridge stays fail-closed (applying=true)');
+      assert.equal((await runPre('windows_computer_use_set_value', { elementId: 'new-tab', value: 'https://site-a.localhost' })).kind, 'deny');
+
+      // Retry succeeds -> gate clears cleanly
+      await watchCb(storedCfg);
+      assert.equal((await getSignInStatus()).applying, false, 'Successful retry clears applying gate');
+      assert.equal((await runPre('windows_computer_use_list_windows', {})).kind, 'allow');
+      assert.equal((await runPre('windows_computer_use_set_value', { elementId: 'new-tab', value: 'https://site-a.localhost' })).kind, 'allow');
+    } finally {
+      for (const fn of cleanups) { try { fn(); } catch {} }
+      await rm(fixtureRoot, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   // Firefox BiDi fails closed when allowlist mode is requested.
@@ -714,7 +885,7 @@ try {
       const req = new (await import('node:events')).EventEmitter();
       req.method = method;
       req.headers = headers;
-      req.socket = { remoteAddress };
+      if (remoteAddress !== null) req.socket = { remoteAddress };
       req.destroy = () => {};
       const reply = {};
       const res = {
@@ -728,8 +899,9 @@ try {
       return reply;
     };
 
-    // Untrusted requests rejected with 403: missing header, non-loopback socket, or forwarded proxy header
+    // Untrusted requests rejected with 403: missing header, missing socket/remoteAddress, non-loopback socket, or forwarded proxy header
     assert.equal((await invoke('GET', { host: '127.0.0.1:7000' })).status, 403);
+    assert.equal((await invoke('GET', { host: '127.0.0.1:7000', 'x-wcu-request': '1' }, undefined, null)).status, 403);
     assert.equal((await invoke('GET', { host: '127.0.0.1:7000', 'x-wcu-request': '1' }, undefined, '192.168.1.50')).status, 403);
     assert.equal((await invoke('GET', { host: '127.0.0.1:7000', 'x-wcu-request': '1', 'x-forwarded-for': '203.0.113.9' })).status, 403);
 

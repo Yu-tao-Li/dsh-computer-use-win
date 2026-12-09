@@ -38,6 +38,7 @@ import { createNpmUpdateHandler, NPM_UPDATE_ROUTE } from './npm-update.mjs';
 import { createVisionCheckHandler, VISION_CHECK_ROUTE } from './vision-check.mjs';
 import { createBrowserCheckHandler, BROWSER_CHECK_ROUTE } from './browser-check.mjs';
 import { createBrowserSignInHandler, BROWSER_SIGNIN_ROUTE } from './browser-signin-store.mjs';
+import { effectiveSignInPolicyKey, isSignInPolicyTightening } from './browser-signin-policy.mjs';
 import { backgroundRequestFile, startBackgroundDesktop } from './background-desktop.mjs';
 
 export const name = 'windows-computer-use';
@@ -862,18 +863,7 @@ export async function apply(ctx, config) {
   if (liveAdapters.size > 1) ctx.logger.warn('dsh-computer-use-win: %d entries of this plugin run in one profile, and DSH keeps only one set of mcp__wincu tools. Remove the extra entry from dsh.profile.bundles in the profile package.json or from its cordis.patch.yml.', liveAdapters.size);
   let runningSelection, connection, stopped = false;
   const desktopRoute = settings => JSON.stringify(!settings.computerUseEnabled ? ['disabled', ''] : settings.desktopTarget === 'hyperv' ? ['hyperv', settings.vmBackend, vmTargetOf(settings)] : ['local', '']);
-  const signInRoute = settings => JSON.stringify([Boolean(settings.browserSignIn), settings.browserSignInMode, settings.browserSignInMatch, settings.browserSignInSites]);
-  const isSignInTightening = (prev, next) => {
-    if (!prev || !next) return false;
-    if (prev.browserSignIn && !next.browserSignIn) return true;
-    if (prev.browserSignIn && prev.browserSignInMode === 'all' && next.browserSignInMode === 'allowlist') return true;
-    if (prev.browserSignIn && prev.browserSignInMode === 'allowlist' && next.browserSignInMode === 'allowlist') {
-      if (prev.browserSignInMatch === 'subdomains' && next.browserSignInMatch === 'exact') return true;
-      const nextSites = new Set(next.browserSignInSites ?? []);
-      if ((prev.browserSignInSites ?? []).some(site => !nextSites.has(site))) return true;
-    }
-    return false;
-  };
+  const signInRoute = effectiveSignInPolicyKey;
   let runningDesktop, runningSignIn, runningSignInSettings;
   runtime.desktopRoutePending = () => runningDesktop !== desktopRoute(desired);
   runtime.browserSignInPending = () => runningSignIn !== signInRoute(desired);
@@ -996,7 +986,7 @@ export async function apply(ctx, config) {
     const pending = updates.then(async () => {try{
       if (stopped || (reconnectVm && !isSelectedVm(reconnectVm))) return;
       if (!reconnectVm && runningSelection === desiredKey) return;
-      while (!reconnectVm && !isSignInTightening(runningSignInSettings, desired) && !stopped && Date.now() - settingsChangedAt < SETTINGS_SETTLE_MS) await new Promise(resolve => setTimeout(resolve, 100));
+      while (!reconnectVm && !isSignInPolicyTightening(runningSignInSettings, desired) && !stopped && Date.now() - settingsChangedAt < SETTINGS_SETTLE_MS) await new Promise(resolve => setTimeout(resolve, 100));
       if (stopped || (!reconnectVm && runningSelection === desiredKey)) return;
       const deadline = Date.now() + 65000;
       while (runningDesktop !== undefined) {

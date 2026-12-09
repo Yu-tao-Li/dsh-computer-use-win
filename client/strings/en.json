@@ -297,7 +297,7 @@
   "signInStoredFailed": "Could not clear the saved data. Try again.",
   "signInLeftoverNote": "{count} saved website sign-in profile(s) remain on disk",
   "signInLeftoverManage": "Inspect / clear",
-  "signInStepAllowlist": "Isolated profiles block cross-site pages, iframes and out-of-scope same-domain subresources (third-party static CDNs still load). For third-party SSO, use the extension.",
+  "signInStepAllowlist": "Isolated profiles block cross-site pages, iframes and same-domain/other-listed subresources (other domains' subresources load). Use the extension for SSO.",
   "signInApplying": "Applying updated sign-in isolation settings; browser actions pause until ready…",
   "signInErrEmpty": "Enter a website domain such as github.com.",
   "signInErrScheme": "Only HTTPS website domains are supported.",

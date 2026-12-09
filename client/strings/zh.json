@@ -297,7 +297,7 @@
   "signInStoredFailed": "清除没有完成，请重试。",
   "signInLeftoverNote": "本地仍保留 {count} 份已保存的网站登录数据",
   "signInLeftoverManage": "查看与清除",
-  "signInStepAllowlist": "独立站点配置会拦截跨站页面、嵌入页及同域子资源，第三方静态资源可加载；如需第三方单点登录，建议改用扩展。",
+  "signInStepAllowlist": "独立站点配置会拦截跨站页面、嵌入页及同域/跨名单子资源，无关外域子资源可加载；第三方单点登录请改用扩展。",
   "signInApplying": "正在应用新的登录隔离设置，生效前会暂停浏览器操作…",
   "signInErrEmpty": "请输入网站域名，例如 github.com。",
   "signInErrScheme": "仅支持 HTTPS 网站域名，不支持 http:// 或其他协议。",

@@ -1200,10 +1200,10 @@ export function installHostPolicy(ctx, runtime) {
     const sessionState = runtime.sessionToolsFor?.(exec.agent);
     const sessionDenial = checkSessionToolAccess(exec.name, args, sessionState, currentEnv);
     if (sessionDenial) return verdict('deny', sessionDenial);
-    if (runtime.desktopRoutePending?.()) return verdict('deny', 'WCU_DESKTOP_SWITCHING: wait for the chosen desktop to connect before running Computer Use again.');
     if (runtime.browserSignInPending?.() && isBrowserSignInGatedCall(exec.name, args, currentEnv)) {
       return verdict('deny', 'WCU_BROWSER_SIGNIN_APPLYING: updated browser sign-in isolation settings are still being applied; wait a moment and try again.');
     }
+    if (runtime.desktopRoutePending?.()) return verdict('deny', 'WCU_DESKTOP_SWITCHING: wait for the chosen desktop to connect before running Computer Use again.');
     const prepared = prepareApprovalCheck(exec.name, args, currentEnv, currentEnv.WCU_LOCALE);
     const decision = prepared.decision;
     if (decision.kind === 'ask') {
