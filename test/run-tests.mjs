@@ -100,6 +100,8 @@ const suites = [
   ['batch-browser', process.execPath, ['test/batch-browser.mjs']],
   ['test-cases', process.execPath, ['test/test-cases.mjs']],
   ['workflow-recording', process.execPath, ['test/workflow-recording.mjs']],
+  ['learned-recall-and-learning', process.execPath, ['test/learned-recall-and-learning.mjs']],
+  ['extension-workflow-recording', process.execPath, ['test/extension-workflow-recording.mjs']],
   ['experience', process.execPath, ['test/experience.mjs']],
   ['browser-attach-user', process.execPath, ['test/browser-attach-user.mjs']],
   ['browser-local-first', process.execPath, ['test/browser-local-first.mjs']],

@@ -514,11 +514,41 @@ function readSavedCaseSync(name, env = process.env) {
 }
 const isRiskyWorkflow = def => Boolean(def && def.version === 2 && (def.risky === true || def.hasRiskySteps === true || (Array.isArray(def.steps) && def.steps.some(s => s && s.risky === true))));
 const isBrowserWorkflowDef = def => Boolean(def && (def.version === 2 || def.kind === 'browser_workflow' || def.target?.kind === 'browser'));
+function httpOriginOf(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return '';
+  try {
+    const u = new URL(raw.trim());
+    return (u.protocol === 'http:' || u.protocol === 'https:') ? u.origin : '';
+  } catch {
+    return '';
+  }
+}
+export function collectWorkflowOrigins(def) {
+  const origins = new Set();
+  let hasNonHttpOrigin = false;
+  const add = raw => {
+    if (typeof raw !== 'string' || !raw.trim()) return;
+    const o = httpOriginOf(raw);
+    if (o) origins.add(o);
+    else hasNonHttpOrigin = true;
+  };
+  if (def?.target?.origin) add(def.target.origin);
+  if (def?.target?.route) add(def.target.route);
+  for (const step of Array.isArray(def?.steps) ? def.steps : []) {
+    if (!step || typeof step !== 'object') continue;
+    if (step.origin) add(step.origin);
+    if (step.urlTemplate) add(step.urlTemplate);
+    if (step.expectedRoute) add(step.expectedRoute);
+    if (step.urlPrefix) add(step.urlPrefix);
+  }
+  return { origins: [...origins], hasNonHttpOrigin };
+}
 function readWorkflowApprovalMeta(name, env = process.env) {
   const def = readSavedCaseSync(name, env);
   if (!def) return null;
   const digest = computeWorkflowDigest(def);
   const expectedOrigin = typeof def.target?.origin === 'string' ? def.target.origin : '';
+  const { origins, hasNonHttpOrigin } = collectWorkflowOrigins(def);
   const riskySteps = Array.isArray(def.steps)
     ? def.steps.reduce((acc, s, idx) => (s && s.risky === true ? [...acc, idx] : acc), [])
     : [];
@@ -526,6 +556,8 @@ function readWorkflowApprovalMeta(name, env = process.env) {
     def,
     digest,
     expectedOrigin,
+    origins,
+    hasNonHttpOrigin,
     riskySteps,
     isRisky: isRiskyWorkflow(def),
     isBrowser: isBrowserWorkflowDef(def),
@@ -626,6 +658,7 @@ export function prepareApprovalCheck(name, args = {}, envOrOptions = process.env
     workflowRuns: new Set(),
     workflowDigests: new Map(),
     workflowSteps: new Map(),
+    personalWorkflowRuns: new Map(),
     workflowRunEntries: [],
     workflowActionEntries: []
   };
@@ -664,7 +697,29 @@ export function prepareApprovalCheck(name, args = {}, envOrOptions = process.env
       const tc = safeArgs.testCase;
       if (tc?.operation === 'run' && typeof tc.name === 'string') {
         const meta = readWorkflowApprovalMeta(tc.name, env);
-        if (meta?.isRisky) {
+        const tabKey = targetTabKey(safeArgs);
+        const tabEntry = tabKey ? readUserTabs(env)[tabKey] : null;
+        const isPersonalExtensionRun = Boolean(meta?.def?.version === 2 && tabEntry?.source === 'extension');
+        if (isPersonalExtensionRun) {
+          // Personal browser replay in 0.6.9 enforces a single disclosed HTTP(S)
+          // origin and verified tab/connection/generation metadata (fail closed).
+          const browserKey = String(tabEntry.browserKey ?? '').trim();
+          const connectionId = String(tabEntry.connectionId ?? '').trim();
+          const tabGeneration = String(tabEntry.tabGeneration ?? '').trim();
+          const tabOrigin = httpOriginOf(tabEntry.origin);
+          const documentVersion = tabEntry.documentVersion;
+          if (!browserKey || !connectionId || !tabGeneration || !tabOrigin || !Number.isInteger(documentVersion) || documentVersion < 0) {
+            return verdict('deny', 'WCU_POLICY_DENIED: personal browser workflow replay requires verified tab identity, http(s) page origin, and document version.');
+          }
+          if (meta.hasNonHttpOrigin || meta.origins.length !== 1) {
+            return verdict('deny', 'WCU_POLICY_DENIED: personal browser workflow replay in 0.6.9 supports a single disclosed http(s) origin only.');
+          }
+          const allowedOrigin = meta.origins[0];
+          const firstStep = Array.isArray(meta.def.steps) ? meta.def.steps[0] : null;
+          const startsWithAllowedNav = firstStep?.type === 'navigate' && httpOriginOf(firstStep.urlTemplate) === allowedOrigin;
+          if (tabOrigin !== allowedOrigin && !startsWithAllowedNav) {
+            return verdict('deny', 'WCU_POLICY_DENIED: personal browser tab origin does not match the workflow origin.');
+          }
           isWorkflowGate = true;
           const wfKey = workflowRunKey(tc.name, meta.digest);
           reqs.workflows.add(tc.name);
@@ -672,15 +727,56 @@ export function prepareApprovalCheck(name, args = {}, envOrOptions = process.env
           reqs.workflowRuns.add(workflowRunKey(tc.name));
           reqs.workflowDigests.set(tc.name, meta.digest);
           reqs.workflowSteps.set(tc.name, new Set(meta.riskySteps));
-          if (!seenWorkflows.has(wfKey)) {
-            seenWorkflows.add(wfKey);
-            reqs.workflowRunEntries.push({
-              operation: 'run',
-              name: tc.name,
-              digest: meta.digest,
-              expectedOrigin: meta.expectedOrigin,
-              riskySteps: meta.riskySteps,
-            });
+          const entry = {
+            operation: 'run',
+            name: tc.name,
+            digest: meta.digest,
+            expectedOrigin: allowedOrigin,
+            allowedOrigin,
+            riskySteps: meta.riskySteps,
+            personalReplay: true,
+            browserSource: 'extension',
+            tabKey,
+            browserKey,
+            connectionId,
+            tabGeneration,
+            tabOrigin,
+            documentVersion,
+          };
+          const dedupeKey = stable(entry);
+          if (!seenWorkflows.has(dedupeKey)) {
+            seenWorkflows.add(dedupeKey);
+            reqs.workflowRunEntries.push(entry);
+            reqs.personalWorkflowRuns.set(tc.name, entry);
+          }
+          const siteLabel = tabOrigin === allowedOrigin ? allowedOrigin : `${tabOrigin} → ${allowedOrigin}`;
+          const riskNote = meta.riskySteps.length
+            ? (locale.startsWith('zh') ? `含 ${meta.riskySteps.length} 处风险操作` : `${meta.riskySteps.length} sensitive step(s)`)
+            : (locale.startsWith('zh') ? '个人浏览器回放' : 'personal browser replay');
+          asks.push(verdict(
+            'ask',
+            'WCU_APPROVAL_REQUIRED: running a saved workflow in your personal browser requires explicit approval.',
+            formatText(strings.approveWorkflowRunPersonal, tc.name, siteLabel, riskNote)
+          ));
+        } else if (meta && meta.isRisky) {
+          isWorkflowGate = true;
+          const wfKey = workflowRunKey(tc.name, meta.digest);
+          reqs.workflows.add(tc.name);
+          reqs.workflowRuns.add(wfKey);
+          reqs.workflowRuns.add(workflowRunKey(tc.name));
+          reqs.workflowDigests.set(tc.name, meta.digest);
+          reqs.workflowSteps.set(tc.name, new Set(meta.riskySteps));
+          const entry = {
+            operation: 'run',
+            name: tc.name,
+            digest: meta.digest,
+            expectedOrigin: meta.expectedOrigin,
+            riskySteps: meta.riskySteps,
+          };
+          const dedupeKey = stable(entry);
+          if (!seenWorkflows.has(dedupeKey)) {
+            seenWorkflows.add(dedupeKey);
+            reqs.workflowRunEntries.push(entry);
           }
           asks.push(verdict(
             'ask',
@@ -692,14 +788,20 @@ export function prepareApprovalCheck(name, args = {}, envOrOptions = process.env
         }
       } else if (tc?.operation === 'start_record') {
         const tabName = String(safeArgs.browserTab ?? '').trim();
-        const expected = { operation: 'start_record', browserTab: tabName };
+        const tabEntry = tabName ? readUserTabs(env)[tabName.replace(/^web:/i, '').toLowerCase()] : null;
+        const isExt = tabEntry?.source === 'extension';
+        const expected = {
+          operation: 'start_record',
+          browserTab: tabName,
+          ...(isExt ? { browserSource: 'extension' } : {}),
+        };
         if (!(tc.intentRef && peekValidIntentRefSync(tc.intentRef, expected, env))) {
           isWorkflowGate = true;
           pushWorkflowAction(expected);
           asks.push(verdict(
             'ask',
             'WCU_APPROVAL_REQUIRED: starting browser workflow recording requires user confirmation.',
-            formatText(strings.approveWorkflowRecord, tabName || 'browser')
+            formatText(isExt ? strings.approveWorkflowRecordExtension : strings.approveWorkflowRecord, tabName || 'browser')
           ));
         }
       } else if (tc?.operation === 'save_draft') {
@@ -915,7 +1017,41 @@ export function assertOperation(name, args, {env = process.env, approved = false
     if (topTab) assertTabApproved(topTab, getUserTabs(), approved, grants);
     if (args?.testCase?.operation === 'run' && typeof args.testCase.name === 'string') {
       const meta = readWorkflowApprovalMeta(args.testCase.name, env);
-      if (meta?.isRisky) {
+      const tabKey = targetTabKey(args);
+      const tabEntry = tabKey ? getUserTabs()[tabKey] : null;
+      const isPersonalExtensionRun = Boolean(meta?.def?.version === 2 && tabEntry?.source === 'extension');
+      if (isPersonalExtensionRun) {
+        const browserKey = String(tabEntry.browserKey ?? '').trim();
+        const connectionId = String(tabEntry.connectionId ?? '').trim();
+        const tabGeneration = String(tabEntry.tabGeneration ?? '').trim();
+        const tabOrigin = httpOriginOf(tabEntry.origin);
+        const documentVersion = tabEntry.documentVersion;
+        if (!browserKey || !connectionId || !tabGeneration || !tabOrigin || !Number.isInteger(documentVersion) || documentVersion < 0 || meta.hasNonHttpOrigin || meta.origins.length !== 1) {
+          throw Error('WCU_POLICY_DENIED: personal browser workflow replay requires verified single-origin tab identity and document version.');
+        }
+        const allowedOrigin = meta.origins[0];
+        const expectedPersonal = {
+          operation: 'run',
+          name: args.testCase.name,
+          digest: meta.digest,
+          expectedOrigin: allowedOrigin,
+          allowedOrigin,
+          riskySteps: meta.riskySteps,
+          personalReplay: true,
+          browserSource: 'extension',
+          tabKey,
+          browserKey,
+          connectionId,
+          tabGeneration,
+          tabOrigin,
+          documentVersion,
+        };
+        const hasPersonalGrant = Array.isArray(grants?.workflowRunEntries) &&
+          grants.workflowRunEntries.some(e => stable(e) === stable(expectedPersonal));
+        if (!hasPersonalGrant) {
+          throw Error('WCU_APPROVAL_REQUIRED: running a saved workflow in your personal browser requires explicit signed approval.');
+        }
+      } else if (meta?.isRisky) {
         const digestOk = !(grants?.workflowDigests instanceof Map) || grants.workflowDigests.get(args.testCase.name) === meta.digest;
         if (!approved && (!digestOk || !grants?.workflowRuns?.has(workflowRunKey(args.testCase.name, meta.digest)))) {
           throw Error('WCU_APPROVAL_REQUIRED: running this saved workflow includes sensitive actions and requires approval.');
@@ -923,7 +1059,12 @@ export function assertOperation(name, args, {env = process.env, approved = false
       }
     } else if (args?.testCase?.operation === 'start_record') {
       const tabName = String(args.browserTab ?? '').trim();
-      const expected = { operation: 'start_record', browserTab: tabName };
+      const tabEntry = tabName ? getUserTabs()[tabName.replace(/^web:/i, '').toLowerCase()] : null;
+      const expected = {
+        operation: 'start_record',
+        browserTab: tabName,
+        ...(tabEntry?.source === 'extension' ? { browserSource: 'extension' } : {}),
+      };
       const hasIntentRef = Boolean(args.testCase.intentRef && peekValidIntentRefSync(args.testCase.intentRef, expected, env));
       const hasGrantAction = Array.isArray(grants?.workflowActionEntries) && grants.workflowActionEntries.some(e => stable(e) === stable(expected));
       if (!approved && !hasIntentRef && !hasGrantAction) {
@@ -1063,6 +1204,7 @@ export function consumeGrantSnapshot(token, name, args, secret, used, now = Date
     reqs.workflowRuns = new Set(workflows.flatMap(w => [workflowRunKey(w.name, w.digest), workflowRunKey(w.name)]));
     reqs.workflowDigests = new Map(workflows.map(w => [w.name, w.digest]));
     reqs.workflowSteps = new Map(workflows.map(w => [w.name, new Set(w.riskySteps ?? [])]));
+    reqs.personalWorkflowRuns = new Map(workflows.filter(w => w.personalReplay === true && w.browserSource === 'extension').map(w => [w.name, w]));
     reqs.workflowActionEntries = workflowActions;
     return { ok: true, uploads, workflows, workflowActions, grants: reqs };
   } catch (error) { if (error.code === 'WCU_APPROVAL_STATE_UNAVAILABLE') throw error; return { ok: false }; }
@@ -1177,6 +1319,35 @@ export function isBrowserSignInGatedCall(name, args, env = process.env) {
   return isBrowserCall(input);
 }
 
+export function signTraceScope(sessionId, turn, secret, { recentAllowed = false, recentExp } = {}) {
+  if (!secret || typeof sessionId !== 'string' || !sessionId) return undefined;
+  if (recentAllowed && (!Number.isInteger(turn) || turn < 1 || !Number.isInteger(recentExp))) return undefined;
+  const purpose = recentAllowed ? `recent:${Math.trunc(recentExp)}` : 'write';
+  return createHmac('sha256', secret).update(`wcu-trace-scope\n${sessionId}\n${turn ?? ''}\n${purpose}`).digest('hex').slice(0, 32);
+}
+
+export function verifyTraceScope(scope, secret, now = Date.now()) {
+  if (!secret || typeof secret !== 'string') return null;
+  if (!scope || typeof scope !== 'object' || Array.isArray(scope)) return null;
+  if (typeof scope.sessionId !== 'string' || !scope.sessionId || scope.sessionId.length > 160 || /[\x00-\x1f\x7f]/.test(scope.sessionId)) return null;
+  const turn = scope.turn === undefined ? undefined : (Number.isInteger(scope.turn) && scope.turn >= 0 ? scope.turn : null);
+  if (turn === null) return null;
+  const recentAllowed = scope.recentAllowed === true;
+  if (recentAllowed && (!Number.isInteger(turn) || turn < 1)) return null;
+  const recentExp = recentAllowed ? (Number.isInteger(scope.recentExp) ? scope.recentExp : null) : undefined;
+  if (recentAllowed && (recentExp === null || recentExp <= now)) return null;
+  const expected = signTraceScope(scope.sessionId, turn, secret, { recentAllowed, recentExp });
+  if (!expected) return null;
+  const given = typeof scope.sig === 'string' ? scope.sig : '';
+  const a = Buffer.from(given, 'utf8'), b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  return {
+    sessionId: scope.sessionId,
+    ...(turn !== undefined ? { turn } : {}),
+    ...(recentAllowed ? { recentAllowed: true, recentExp } : {})
+  };
+}
+
 export function installHostPolicy(ctx, runtime) {
   const gated = new WeakMap();
   const sessionScoped = new WeakMap();
@@ -1193,7 +1364,7 @@ export function installHostPolicy(ctx, runtime) {
   const disposePreExecute = ctx.on('tools/pre-execute', async (exec, next) => {
     if (!isWincuTool(exec.name)) return next();
     const args = parseArguments(exec.arguments);
-    if (Object.hasOwn(args, '_wcuApproval') || Object.hasOwn(args, '_wcuSessionTools')) {
+    if (Object.hasOwn(args, '_wcuApproval') || Object.hasOwn(args, '_wcuSessionTools') || Object.hasOwn(args, '_wcuTraceScope')) {
       return verdict('deny', 'WCU_POLICY_DENIED: approval credentials cannot be supplied by a tool caller.');
     }
     const currentEnv = env();
@@ -1233,14 +1404,33 @@ export function installHostPolicy(ctx, runtime) {
     if (initialScope) sessionScoped.delete(exec);
     const liveState = runtime.sessionToolsFor?.(exec.agent);
     const pendingSignIn = Boolean(runtime.browserSignInPending?.());
-    if (!isGated && !initialScope && !liveState && !pendingSignIn) return next();
+    const agentSessionId = typeof (exec.agent?.session?.id ?? exec.agent?.id) === 'string' ? (exec.agent?.session?.id ?? exec.agent?.id) : '';
+    const agentTurn = exec.agent?.phase?.kind === 'running' && Number.isInteger(exec.agent.phase.turn) && exec.agent.phase.turn >= 1 ? exec.agent.phase.turn : undefined;
+    const rawArgsForScope = parseArguments(exec.arguments);
+    const isRecentRead = short(exec.name) === 'batch' && rawArgsForScope?.experience?.operation === 'recent';
+    const recentGrant = isRecentRead && agentSessionId && Number.isInteger(agentTurn) && agentTurn >= 1 && runtime.approvalSecret
+      ? runtime.learningIntentFor?.(agentSessionId, agentTurn)
+      : null;
+    const recentAllowed = Boolean(Number.isInteger(agentTurn) && agentTurn >= 1 && recentGrant && Number.isInteger(recentGrant.expiresAt) && recentGrant.expiresAt > Date.now());
+    const traceScope = agentSessionId && runtime.approvalSecret
+      ? {
+          sessionId: agentSessionId,
+          ...(agentTurn !== undefined ? { turn: agentTurn } : {}),
+          ...(recentAllowed ? { recentAllowed: true, recentExp: recentGrant.expiresAt } : {}),
+          sig: signTraceScope(agentSessionId, agentTurn, runtime.approvalSecret, {
+            recentAllowed,
+            ...(recentAllowed ? { recentExp: recentGrant.expiresAt } : {})
+          })
+        }
+      : undefined;
+    if (!isGated && !initialScope && !liveState && !pendingSignIn && !traceScope) return next();
     const previous = exec.arguments;
     const args = parseArguments(previous);
     const currentEnv = env();
     if (pendingSignIn && isBrowserSignInGatedCall(exec.name, args, currentEnv)) {
       throw Error('WCU_BROWSER_SIGNIN_APPLYING: updated browser sign-in isolation settings are still being applied; wait a moment and try again.');
     }
-    if (!isGated && !initialScope && !liveState) return next();
+    if (!isGated && !initialScope && !liveState && !traceScope) return next();
     let liveReqs;
     if (isGated) {
       const approved = gated.get(exec);
@@ -1262,10 +1452,11 @@ export function installHostPolicy(ctx, runtime) {
       : (initialScope && (initialScope.computerUse === false || initialScope.browser === false)
         ? initialScope
         : undefined);
-    if (!isGated && !scopedTools) return next();
+    if (!isGated && !scopedTools && !traceScope) return next();
     const nextArgs = { ...args };
     if (isGated) nextArgs._wcuApproval = mintGrant(exec.name, args, runtime.approvalSecret, Date.now(), { env: currentEnv, reqs: liveReqs });
     if (scopedTools) nextArgs._wcuSessionTools = scopedTools;
+    if (traceScope) nextArgs._wcuTraceScope = traceScope;
     exec.arguments = nextArgs;
     try { return await next(); } finally { exec.arguments = previous; }
   }, {global: true});

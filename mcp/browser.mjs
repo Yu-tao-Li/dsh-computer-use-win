@@ -1240,12 +1240,16 @@ export class BrowserLane {
         for (const [url, browser] of this.browsers) if (browser.key === key && browser.status !== 'connected') this.browsers.delete(url);
         const app = /^Edge/.test(extension.product ?? '') ? 'edge' : /^Brave/.test(extension.product ?? '') ? 'brave' : /^Chromium/.test(extension.product ?? '') ? 'chromium' : 'chrome';
         const twin = [...this.browsers.values()].some(browser => browser.source === 'extension' && browser.app === app && browser.key !== key && browser.status === 'connected');
-        this.connect({ url: `extension://${key}/${++this.extensionConnections}`, cdp: new Cdp(socket), key, name: `${APPS[app]?.name ?? (app === 'brave' ? 'Brave' : 'Chromium')} (extension${twin ? ' ' + key.slice(1, 5) : ''})`, source: 'extension' }, 10000)
+        const connSeq = ++this.extensionConnections;
+        this.connect({ url: `extension://${key}/${connSeq}`, cdp: new Cdp(socket), key, name: `${APPS[app]?.name ?? (app === 'brave' ? 'Brave' : 'Chromium')} (extension${twin ? ' ' + key.slice(1, 5) : ''})`, source: 'extension' }, 10000)
           .then(browser => {
             browser.app = app;
+            browser.connectionId = String(connSeq);
             browser.extensionVersion = extension.version;
             browser.librarySearch = extension.librarySearch === 1;
-            browser.extensionUpdatePending = EXTENSION_IDS.includes(extension.id) && extension.version === '0.1.1' && !browser.librarySearch;
+            browser.workflowRecording = extension.workflowRecording === 1;
+            browser.workflowReplay = extension.workflowReplay === 1;
+            browser.extensionUpdatePending = EXTENSION_IDS.includes(extension.id) && extension.version === '0.1.1' && (!browser.librarySearch || !browser.workflowRecording);
             this.extensionStateChanged(browser);
             return this.pages(browser);
           }).catch(() => { });
@@ -1271,7 +1275,7 @@ export class BrowserLane {
   // so the browser's "started debugging" bar goes away. A tab with a dialog
   // open stays attached until the dialog is answered.
   async releaseExtensionTab(tab) {
-    if (tab.browser.source !== 'extension' || tab.busy || tab.dialog || tab.closed || !tab.sessionId || tab.sessionReady) return;
+    if (tab.browser.source !== 'extension' || this.recordingTabs.has(tab.key) || tab.busy || tab.dialog || tab.closed || !tab.sessionId || tab.sessionReady) return;
     // Forgotten first, so a call that starts meanwhile attaches anew instead
     // of using the session on its way out.
     const { sessionId } = tab;
@@ -2211,6 +2215,10 @@ export class BrowserLane {
     } else if (method === 'Page.frameNavigated') {
       this.frames.invalidate(tab,params.frame);
       if(!params.frame.parentId){
+        if (Number.isInteger(tab.documentVersion)) {
+          tab.documentVersion++;
+          if (personal(browser)) this.syncUserTabs();
+        }
         if (browser.source === 'extension' && tab.downloads.length && tab.document !== params.frame.loaderId) {
           if (tab.downloadOrigin && URL.canParse(params.frame.url) && new URL(params.frame.url).origin === tab.downloadOrigin) endDownloadTracking(tab);
           else tab.downloads = [];
@@ -2273,6 +2281,15 @@ export class BrowserLane {
             // remote-debugging connection still needs the desktop approval.
             requiresApproval: tab.browser.source === 'user' && !tab.opened,
             approved: Boolean(tab.opened || tab.userTabApproved),
+            source: tab.browser.source,
+            browserKey: tab.browser.key ?? '',
+            connectionId: String(tab.browser.connectionId ?? tab.browser.url ?? ''),
+            tabGeneration: String(tab.targetId ?? tab.key),
+            ...(Number.isInteger(tab.documentVersion) ? { documentVersion: tab.documentVersion } : {}),
+            ...(tab.browser.source === 'extension' ? {
+              workflowRecording: tab.browser.workflowRecording === true,
+              workflowReplay: tab.browser.workflowReplay === true,
+            } : {}),
             label: `${tab.title || 'Untitled'} (${tab.url || 'about:blank'})`,
             origin,
             browserFs: tab.browser.fs ?? (this.inWsl && (tab.browser.source === 'user' || tab.browser.source === 'extension') ? 'win32' : this.inWsl ? 'linux' : 'win32'),
@@ -2356,7 +2373,12 @@ export class BrowserLane {
       created = true;
     }
     tab.title = info.title; tab.url = info.url;
-    if (created && (personal(browser) || this.inWsl)) this.syncUserTabs();
+    let docVersionChanged = false;
+    if (Number.isInteger(info?.documentVersion) && tab.documentVersion !== info.documentVersion) {
+      tab.documentVersion = info.documentVersion;
+      docVersionChanged = true;
+    }
+    if ((created || docVersionChanged) && (personal(browser) || this.inWsl)) this.syncUserTabs();
     return tab;
   }
 
@@ -2451,6 +2473,10 @@ export class BrowserLane {
     const tab = await this.findTab(args.browserTab, request);
     await this.session(tab);
     const { targetInfo } = await tab.browser.cdp.send('Target.getTargetInfo', { targetId: tab.targetId });
+    if (Number.isInteger(targetInfo?.documentVersion) && tab.documentVersion !== targetInfo.documentVersion) {
+      tab.documentVersion = targetInfo.documentVersion;
+      if (personal(tab.browser)) this.syncUserTabs();
+    }
     return { url: targetInfo.url, document: tab.document, load: tab.loadSeq, dialog: !!tab.dialog, closed: !!tab.closed,
       windows: (await this.pages(tab.browser)).map(item => item.key).sort() };
   }
@@ -2475,6 +2501,13 @@ export class BrowserLane {
       await send('Page.enable');
       const { frameTree } = await send('Page.getFrameTree');
       tab.mainFrameId = frameTree.frame.id; tab.document ??= frameTree.frame.loaderId;
+      if (tab.browser.source === 'extension' && !Number.isInteger(tab.documentVersion)) {
+        const refreshed = await cdp.send('Target.getTargetInfo', { targetId: tab.targetId }).catch(() => null);
+        if (Number.isInteger(refreshed?.targetInfo?.documentVersion)) {
+          tab.documentVersion = refreshed.targetInfo.documentVersion;
+          this.syncUserTabs();
+        }
+      }
       if (tab.browser.source === 'agent') await this.enableFetch(tab, sessionId);
       // In the agent browser a file chooser never opens a native dialog; set_value
       // gives the file input its files instead. A user's tab intercepts only

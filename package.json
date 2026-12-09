@@ -32,6 +32,7 @@
     "mcp/dsh-plugin.mjs",
     "mcp/experience.mjs",
     "mcp/experience-learner.mjs",
+    "mcp/learned-index.mjs",
     "mcp/host-compat.mjs",
     "mcp/hyperv-relay.mjs",
     "mcp/overlay-strings.mjs",

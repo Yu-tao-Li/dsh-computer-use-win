@@ -108,6 +108,7 @@ export function describeArgs(value, redact = text => text, depth = 0) {
     if (key === 'devtoolsPath' && item !== null) { out[key] = '<devtools path omitted>'; continue; }
     if (key === 'draftId' && item !== null) { out[key] = '<draftId omitted>'; continue; }
     if ((key === 'importRef' || key === 'valuesRef' || key === 'intentRef') && item !== null) { out[key] = '<workflow ref omitted>'; continue; }
+    if ((key === '_wcuApproval' || key === '_wcuSessionTools' || key === '_wcuTraceScope') && item !== null) { continue; }
     if (VALUE_KEYS.has(key) && (typeof item === 'string' || Array.isArray(item))) out[key] = typeof item === 'string' ? `<${[...item].length} chars>` : `<${item.length} items>`;
     else if (typeof item === 'string') out[key] = LABEL_KEYS.has(key) && /^[\w:-]{1,64}$/.test(item) ? redact(item) : `<${[...item].length} chars>`;
     else if (typeof item === 'number' || typeof item === 'boolean' || item === null) out[key] = item;

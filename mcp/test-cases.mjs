@@ -2,9 +2,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { mkdir, open, readdir, link, unlink, rename, lstat } from 'node:fs/promises';
 import { pluginDataRoot } from './data-paths.mjs';
+import { appForImage, appForUrl, withLock } from './experience.mjs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { assertBrowserUrl, computeWorkflowDigest } from './policy.mjs';
+import { assertBrowserUrl, collectWorkflowOrigins, computeWorkflowDigest } from './policy.mjs';
 import {
   MAX_SELECTOR_LENGTH,
   MAX_WORKFLOW_STEPS,
@@ -30,6 +31,8 @@ export { computeWorkflowDigest, discardDraft, getDraft, listDrafts, summarizeDra
 
 const label = { type: 'string', minLength: 1, maxLength: 200 };
 const actions = ['click', 'invoke', 'set_value', 'expect', 'expectText', 'clickText'];
+export const MAX_WORKFLOW_ALIASES = 12;
+export const MAX_ALIAS_LENGTH = 40;
 export const WORKFLOW_OPERATIONS = Object.freeze([
   'list',
   'show',
@@ -89,7 +92,12 @@ export const testCaseSchema = {
     parameters: { type: 'object', additionalProperties: true },
     steps: caseStepSchema,
     values: { type: 'object', additionalProperties: true },
-    replace: { type: 'boolean' }
+    replace: { type: 'boolean' },
+    aliases: {
+      type: 'array',
+      maxItems: MAX_WORKFLOW_ALIASES,
+      items: { type: 'string', minLength: 1, maxLength: MAX_ALIAS_LENGTH }
+    }
   }
 };
 
@@ -152,6 +160,28 @@ function validateSteps(steps) {
       invalid('Only set_value takes a named parameter.');
   }
   if (!['expect', 'expectText'].includes(steps.at(-1).action)) invalid('End with an expected result.');
+}
+
+export function normalizeWorkflowAliases(raw) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) invalid('aliases must be an array of short phrases.');
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') invalid('Each alias must be a non-empty string.');
+    const cleaned = item.normalize('NFC').replace(/\s+/gu, ' ').replace(/[\x00-\x1f\x7f]/g, '').trim();
+    if (!cleaned || [...cleaned].length > MAX_ALIAS_LENGTH) {
+      invalid(`Each alias must be 1–${MAX_ALIAS_LENGTH} characters without control characters.`);
+    }
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length > MAX_WORKFLOW_ALIASES) {
+      invalid(`Use at most ${MAX_WORKFLOW_ALIASES} aliases.`);
+    }
+  }
+  return out;
 }
 
 const VALID_V2_STEP_TYPES = new Set(['navigate', 'click', 'set_value', 'wait_for', 'keypress', 'manual_barrier']);
@@ -219,6 +249,7 @@ function validateV2Steps(steps) {
       }
       case 'keypress': {
         if (step.key !== 'Enter') invalid(`Only Enter keypress is supported at step ${index + 1}.`);
+        if (step.selector !== undefined && !VALID_SELECTOR(step.selector)) invalid(`Invalid selector at step ${index + 1}.`);
         break;
       }
       case 'manual_barrier': {
@@ -230,9 +261,12 @@ function validateV2Steps(steps) {
 }
 
 export function validateCaseRequest(input) {
-  const { operation, name, description, draftId, importRef, valuesRef, intentRef, stepIndices, parameters, steps, values, replace } = input;
+  const { operation, name, description, draftId, importRef, valuesRef, intentRef, stepIndices, parameters, steps, values, replace, aliases } = input;
   if (Object.hasOwn(input, 'devtoolsJson') || Object.hasOwn(input, 'devtoolsPath') || Object.hasOwn(input, 'valuesPath')) {
     invalid('Raw devtoolsJson, devtoolsPath, and valuesPath inputs are not accepted on the model interface; use a trusted local importRef or valuesRef.');
+  }
+  if (Object.hasOwn(input, 'disabled') || Object.hasOwn(input, 'clearRecheck') || Object.hasOwn(input, 'needsRecheck')) {
+    invalid('Workflow enable/disable and recheck status can only be changed by the user in Settings.');
   }
   if (!WORKFLOW_OPERATIONS.includes(operation)) invalid('Unsupported testCase operation: ' + operation);
   const validRef = (ref) => typeof ref === 'string' && WORKFLOW_REF_RE.test(ref);
@@ -243,7 +277,7 @@ export function validateCaseRequest(input) {
     case 'list':
       forbidden(
         name !== undefined || description !== undefined || draftId !== undefined || importRef !== undefined || valuesRef !== undefined || intentRef !== undefined ||
-          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || replace !== undefined,
+          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || replace !== undefined || aliases !== undefined,
         'Unexpected options for list.'
       );
       break;
@@ -251,14 +285,16 @@ export function validateCaseRequest(input) {
       if (!clean(name)) invalid('Give the case a name.');
       forbidden(
         description !== undefined || draftId !== undefined || importRef !== undefined || valuesRef !== undefined || intentRef !== undefined ||
-          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || replace !== undefined,
+          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || replace !== undefined || aliases !== undefined,
         'Unexpected options for show.'
       );
       break;
     case 'save':
       if (!clean(name)) invalid('Give the case a name.');
+      if (aliases !== undefined) normalizeWorkflowAliases(aliases);
+      if (description !== undefined && (typeof description !== 'string' || [...description].length > 500)) invalid('Invalid description.');
       forbidden(
-        description !== undefined || draftId !== undefined || importRef !== undefined || valuesRef !== undefined || intentRef !== undefined ||
+        draftId !== undefined || importRef !== undefined || valuesRef !== undefined || intentRef !== undefined ||
           stepIndices !== undefined || parameters !== undefined || values !== undefined,
         'Unexpected options for save.'
       );
@@ -270,7 +306,7 @@ export function validateCaseRequest(input) {
       if (valuesRef !== undefined && !validRef(valuesRef)) invalid('Provide a valid valuesRef.');
       forbidden(
         description !== undefined || draftId !== undefined || importRef !== undefined || intentRef !== undefined ||
-          stepIndices !== undefined || parameters !== undefined || steps !== undefined || replace !== undefined,
+          stepIndices !== undefined || parameters !== undefined || steps !== undefined || replace !== undefined || aliases !== undefined,
         'Unexpected options for run.'
       );
       break;
@@ -280,21 +316,21 @@ export function validateCaseRequest(input) {
       if (intentRef !== undefined && !validRef(intentRef)) invalid('Invalid intentRef.');
       forbidden(
         draftId !== undefined || importRef !== undefined || valuesRef !== undefined || stepIndices !== undefined ||
-          parameters !== undefined || steps !== undefined || values !== undefined || replace !== undefined,
+          parameters !== undefined || steps !== undefined || values !== undefined || replace !== undefined || aliases !== undefined,
         'Unexpected options for start_record.'
       );
       break;
     case 'stop_record':
       forbidden(
         name !== undefined || description !== undefined || draftId !== undefined || importRef !== undefined || valuesRef !== undefined || intentRef !== undefined ||
-          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || replace !== undefined,
+          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || replace !== undefined || aliases !== undefined,
         'Unexpected options for stop_record.'
       );
       break;
     case 'list_drafts':
       forbidden(
         name !== undefined || description !== undefined || draftId !== undefined || importRef !== undefined || valuesRef !== undefined || intentRef !== undefined ||
-          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || replace !== undefined,
+          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || replace !== undefined || aliases !== undefined,
         'Unexpected options for list_drafts.'
       );
       break;
@@ -302,7 +338,7 @@ export function validateCaseRequest(input) {
       if (typeof draftId !== 'string' || !/^[A-Za-z0-9_-]{4,80}$/.test(draftId)) invalid('Provide a valid draftId.');
       forbidden(
         name !== undefined || description !== undefined || importRef !== undefined || valuesRef !== undefined || intentRef !== undefined ||
-          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || replace !== undefined,
+          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || replace !== undefined || aliases !== undefined,
         'Unexpected options for discard_draft.'
       );
       break;
@@ -311,6 +347,7 @@ export function validateCaseRequest(input) {
       if (!clean(name)) invalid('Give the workflow a name.');
       if (description !== undefined && (typeof description !== 'string' || [...description].length > 500)) invalid('Invalid description.');
       if (intentRef !== undefined && !validRef(intentRef)) invalid('Invalid intentRef.');
+      if (aliases !== undefined) normalizeWorkflowAliases(aliases);
       forbidden(
         importRef !== undefined || valuesRef !== undefined || steps !== undefined || values !== undefined,
         'Unexpected options for save_draft.'
@@ -322,12 +359,29 @@ export function validateCaseRequest(input) {
       if (description !== undefined && (typeof description !== 'string' || [...description].length > 500)) invalid('Invalid description.');
       forbidden(
         draftId !== undefined || valuesRef !== undefined || intentRef !== undefined || stepIndices !== undefined || parameters !== undefined ||
-          steps !== undefined || values !== undefined || replace !== undefined,
+          steps !== undefined || values !== undefined || replace !== undefined || aliases !== undefined,
         'Unexpected options for import_devtools.'
       );
       break;
   }
 }
+
+const V1_ALLOWED_KEYS = new Set([
+  'version',
+  'name',
+  'description',
+  'target',
+  'appKey',
+  'appLabel',
+  'aliases',
+  'disabled',
+  'needsRecheck',
+  'lastRunAt',
+  'lastSuccessAt',
+  'lastFailureReason',
+  'updatedAt',
+  'steps'
+]);
 
 const V2_ALLOWED_KEYS = new Set([
   'version',
@@ -342,20 +396,59 @@ const V2_ALLOWED_KEYS = new Set([
   'hasRiskySteps',
   'hasManualBarriers',
   'digest',
+  'aliases',
+  'disabled',
+  'needsRecheck',
+  'lastRunAt',
+  'lastSuccessAt',
+  'lastFailureReason',
   'createdAt',
   'updatedAt',
   'steps'
 ]);
 
+function validateOptionalMeta(data) {
+  if (data.aliases !== undefined) normalizeWorkflowAliases(data.aliases);
+  if (data.disabled !== undefined && typeof data.disabled !== 'boolean') invalid('Invalid disabled metadata.');
+  if (data.needsRecheck !== undefined && typeof data.needsRecheck !== 'boolean') invalid('Invalid needsRecheck metadata.');
+  for (const field of ['lastRunAt', 'lastSuccessAt', 'updatedAt']) {
+    if (data[field] !== undefined && (typeof data[field] !== 'string' || data[field].length > 64 || /[\x00-\x1f\x7f]/.test(data[field]))) {
+      invalid(`Invalid ${field} metadata.`);
+    }
+  }
+  if (data.lastFailureReason !== undefined && (typeof data.lastFailureReason !== 'string' || data.lastFailureReason.length > 120 || /[\x00-\x1f\x7f]/.test(data.lastFailureReason))) {
+    invalid('Invalid lastFailureReason metadata.');
+  }
+  if (data.appKey !== undefined && (typeof data.appKey !== 'string' || !/^(?:win|web):[^\x00-\x1f\x7f]{1,200}$/u.test(data.appKey))) {
+    invalid('Invalid appKey metadata.');
+  }
+  if (data.appLabel !== undefined && (typeof data.appLabel !== 'string' || !clean(data.appLabel))) {
+    invalid('Invalid appLabel metadata.');
+  }
+}
+
 export function workflowDigest(data) {
   return computeWorkflowDigest(data);
+}
+
+export function computeWorkflowContentDigest(data) {
+  if (!data || typeof data !== 'object') return '';
+  if (data.version === 2) return computeWorkflowDigest(data);
+  return createHash('sha256')
+    .update(JSON.stringify({ version: 1, name: data.name ?? '', target: data.target ?? null, steps: data.steps ?? [] }))
+    .digest('hex');
+}
+
+export function computeWorkflowRevision(data) {
+  if (!data || typeof data !== 'object') return '';
+  return createHash('sha256').update(JSON.stringify(data)).digest('hex').slice(0, 24);
 }
 
 function validateDefinition(data) {
   if (!data || typeof data !== 'object') invalid('Unsupported saved case.');
   if (data.version === 1) {
     if (
-      Object.keys(data).some((k) => !['version', 'name', 'target', 'steps'].includes(k)) ||
+      Object.keys(data).some((k) => !V1_ALLOWED_KEYS.has(k)) ||
       !clean(data.name) ||
       !data.target ||
       Object.keys(data.target).some((k) => !['kind', 'key'].includes(k)) ||
@@ -363,6 +456,7 @@ function validateDefinition(data) {
       !/^[a-f0-9]{64}$/.test(data.target.key)
     )
       invalid('Unsupported saved case.');
+    validateOptionalMeta(data);
     validateSteps(data.steps);
     return data;
   }
@@ -381,6 +475,7 @@ function validateDefinition(data) {
       const sanitized = sanitizeUrlForWorkflow(data.target.origin === 'file://' ? 'file:///' : data.target.origin);
       if (sanitized.origin !== data.target.origin) invalid('Invalid workflow origin.');
     }
+    validateOptionalMeta(data);
     validateV2Steps(data.steps);
     const expected = computeWorkflowDigest(data);
     if (data.digest && data.digest !== expected) {
@@ -459,7 +554,7 @@ export async function getCase(name, env = process.env) {
   }
 }
 
-export async function listCases(env = process.env) {
+export async function listCaseDetails(env = process.env) {
   const dir = folder(env);
   let files;
   try {
@@ -475,12 +570,134 @@ export async function listCases(env = process.env) {
     try {
       const data = await readCase(path.join(dir, file.name));
       if (path.basename(fileFor(data.name, env)) !== file.name) throw Error('renamed');
-      cases.push(data.name);
+      cases.push(data);
     } catch {
       skipped++;
     }
   }
-  return { cases: cases.sort(), skipped };
+  cases.sort((a, b) => a.name.localeCompare(b.name));
+  return { cases, skipped };
+}
+
+export async function listCases(env = process.env) {
+  const { cases, skipped } = await listCaseDetails(env);
+  return { cases: cases.map((item) => item.name), skipped };
+}
+
+export async function updateWorkflowMeta(name, patch = {}, env = process.env) {
+  if (!clean(name)) invalid('Give the workflow a name.');
+  const file = fileFor(name, env);
+  return withLock(file, async () => {
+    const data = await getCase(name, env);
+    const liveRevision = computeWorkflowRevision(data);
+    const liveDigest = computeWorkflowContentDigest(data);
+    if (patch.requireExpectedVersion === true && (!patch.expectedRevision || !patch.expectedDigest)) {
+      throw Error('WORKFLOW_CONFLICT: workflow version check requires revision and digest.');
+    }
+    if (patch.expectedRevision !== undefined && liveRevision !== String(patch.expectedRevision)) {
+      throw Error('WORKFLOW_CONFLICT: workflow was modified since it was loaded.');
+    }
+    if (patch.expectedDigest !== undefined && liveDigest !== String(patch.expectedDigest)) {
+      throw Error('WORKFLOW_CONFLICT: workflow content changed.');
+    }
+    if (patch.requireEnabled === true && data.disabled === true) {
+      return null;
+    }
+    const next = { ...data };
+    if (Object.hasOwn(patch, 'aliases')) {
+      const aliases = normalizeWorkflowAliases(patch.aliases);
+      if (aliases.length) next.aliases = aliases;
+      else delete next.aliases;
+    }
+    if (Object.hasOwn(patch, 'disabled')) {
+      if (typeof patch.disabled !== 'boolean') invalid('disabled must be boolean.');
+      if (patch.disabled) next.disabled = true;
+      else delete next.disabled;
+    }
+    if (Object.hasOwn(patch, 'needsRecheck')) {
+      if (typeof patch.needsRecheck !== 'boolean') invalid('needsRecheck must be boolean.');
+      if (patch.needsRecheck) next.needsRecheck = true;
+      else {
+        delete next.needsRecheck;
+        delete next.lastFailureReason;
+      }
+    }
+    if (Object.hasOwn(patch, 'lastRunAt') && typeof patch.lastRunAt === 'string') {
+      next.lastRunAt = patch.lastRunAt;
+    }
+    if (Object.hasOwn(patch, 'lastSuccessAt') && typeof patch.lastSuccessAt === 'string') {
+      next.lastSuccessAt = patch.lastSuccessAt;
+    }
+    if (Object.hasOwn(patch, 'lastFailureReason')) {
+      const cleanedReason = cleanTextHint(patch.lastFailureReason, 100);
+      if (cleanedReason) next.lastFailureReason = cleanedReason;
+      else delete next.lastFailureReason;
+    }
+    next.updatedAt = new Date().toISOString();
+    validateDefinition(next);
+    await saveCase(next, true, env);
+    return next;
+  });
+}
+
+const RECHECK_IGNORED_REASONS = new Set([
+  'COMPUTER_USE_CANCELLED',
+  'WCU_APPROVAL_REQUIRED',
+  'WCU_POLICY_DENIED',
+  'WORKFLOW_DISABLED',
+  'WORKFLOW_MANUAL_BARRIER',
+  'WORKFLOW_REF_INVALID',
+  'WORKFLOW_EXTENSION_UPDATE_REQUIRED',
+  'INVALID_ARGUMENTS',
+  'INVALID_TEST_CASE'
+]);
+
+export async function recordWorkflowOutcome(name, { ok, reason, expectedDigest } = {}, env = process.env) {
+  if (!clean(name)) return null;
+  const nowIso = new Date().toISOString();
+  const code = String(reason ?? '').replace(/^WORKFLOW_STEP_FAILED\s*\(([^)]+)\).*$/, '$1').split(/[:\s]/)[0].trim();
+  const identityGuard = {
+    requireEnabled: true,
+    ...(expectedDigest !== undefined ? { expectedDigest } : {})
+  };
+  if (ok) {
+    return updateWorkflowMeta(name, { ...identityGuard, needsRecheck: false, lastRunAt: nowIso, lastSuccessAt: nowIso }, env).catch(() => null);
+  }
+  if (RECHECK_IGNORED_REASONS.has(code)) {
+    return updateWorkflowMeta(name, { ...identityGuard, lastRunAt: nowIso }, env).catch(() => null);
+  }
+  return updateWorkflowMeta(
+    name,
+    { ...identityGuard, needsRecheck: true, lastRunAt: nowIso, lastFailureReason: cleanTextHint(reason || code || 'failed', 100) || 'failed' },
+    env
+  ).catch(() => null);
+}
+
+export async function deleteCase(name, { expectedRevision, expectedDigest, requireExpectedVersion = false } = {}, env = process.env) {
+  if (!clean(name)) invalid('Give the workflow a name.');
+  const file = fileFor(name, env);
+  return withLock(file, async () => {
+    try {
+      const data = await readCase(file);
+      if (data.name !== name) return false;
+      const liveRevision = computeWorkflowRevision(data);
+      const liveDigest = computeWorkflowContentDigest(data);
+      if (requireExpectedVersion && (!expectedRevision || !expectedDigest)) {
+        throw Error('WORKFLOW_CONFLICT: workflow delete requires revision and digest.');
+      }
+      if (expectedRevision !== undefined && liveRevision !== String(expectedRevision)) {
+        throw Error('WORKFLOW_CONFLICT: workflow was modified since it was loaded.');
+      }
+      if (expectedDigest !== undefined && liveDigest !== String(expectedDigest)) {
+        throw Error('WORKFLOW_CONFLICT: workflow content changed.');
+      }
+      await unlink(file);
+      return true;
+    } catch (error) {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    }
+  });
 }
 
 function formatStepMarkdown(step, index) {
@@ -505,7 +722,7 @@ function formatStepMarkdown(step, index) {
   return '    ' + (index + 1) + '. ' + step.action + '  ' + target + parameter + region;
 }
 
-async function saveCase(data, replace, env = process.env) {
+export async function saveCase(data, replace, env = process.env) {
   const dir = folder(env);
   await mkdir(dir, { recursive: true });
   const file = fileFor(data.name, env),
@@ -572,6 +789,10 @@ export function summarizeWorkflowForModel(def) {
     risky: def.risky === true,
     hasRiskySteps: def.hasRiskySteps === true,
     hasManualBarriers: def.hasManualBarriers === true,
+    ...(Array.isArray(def.aliases) && def.aliases.length ? { aliases: def.aliases } : {}),
+    ...(def.disabled ? { disabled: true } : {}),
+    ...(def.needsRecheck ? { needsRecheck: true, ...(def.lastFailureReason ? { lastFailureReason: def.lastFailureReason } : {}) } : {}),
+    ...(def.lastSuccessAt ? { lastSuccessAt: def.lastSuccessAt } : {}),
     digest: def.digest ?? computeWorkflowDigest(def),
     createdAt: def.createdAt,
     updatedAt: def.updatedAt,
@@ -660,6 +881,7 @@ export async function saveDraftAsWorkflow(input, env = process.env, preloadedDra
     risky: selectedSteps.some((s) => s.risky === true),
     hasRiskySteps: selectedSteps.some((s) => s.risky === true),
     hasManualBarriers: selectedSteps.some((s) => s.type === 'manual_barrier'),
+    ...(Array.isArray(input.aliases) && input.aliases.length ? { aliases: normalizeWorkflowAliases(input.aliases) } : {}),
     createdAt: draft.createdAt || nowIso,
     updatedAt: nowIso,
     steps: selectedSteps
@@ -791,6 +1013,20 @@ async function resolveSingleSelector(lane, tab, selector) {
   const send = (method, params) =>
     typeof lane.send === 'function' ? lane.send(tab, method, params) : tab.browser.cdp.send(method, params, tab.sessionId);
 
+  // Extension 0.1.2+ static MV3 selector resolution (zero dynamic JS over native pipe).
+  if (tab?.browser?.source === 'extension') {
+    const res = await send('DSH.workflowResolveSelector', { selector });
+    if (!res || typeof res !== 'object') return { status: 'missing' };
+    if (res.documentChanged) return { status: 'missing', documentChanged: true, documentVersion: res.documentVersion };
+    if (res.status === 'found' && Number.isInteger(res.backendNodeId) && res.backendNodeId > 0) {
+      return { status: 'found', backendNodeId: res.backendNodeId, ...(res.documentVersion !== undefined ? { documentVersion: res.documentVersion } : {}) };
+    }
+    if (res.status === 'ambiguous' && Number.isInteger(res.count)) {
+      return { status: 'ambiguous', count: res.count, ...(res.documentVersion !== undefined ? { documentVersion: res.documentVersion } : {}) };
+    }
+    return { status: 'missing', ...(res.documentVersion !== undefined ? { documentVersion: res.documentVersion } : {}) };
+  }
+
   if (!selector.startsWith('text=') && typeof lane.getBackendNodeForSelector === 'function') {
     let res;
     try {
@@ -890,13 +1126,18 @@ async function resolveSingleSelector(lane, tab, selector) {
 async function resolveWorkflowTarget(lane, tab, step) {
   const candidates = [step.selector, ...(step.fallbackSelectors ?? [])].filter(Boolean);
   let ambiguousCount = 0;
+  let documentChanged = false;
   const uniqueMatches = new Map();
   for (const cand of candidates) {
     try {
       const outcome = await resolveSingleSelector(lane, tab, cand);
+      if (outcome.documentChanged) {
+        documentChanged = true;
+        break;
+      }
       if (outcome.status === 'found') {
         if (!uniqueMatches.has(outcome.backendNodeId)) {
-          uniqueMatches.set(outcome.backendNodeId, cand);
+          uniqueMatches.set(outcome.backendNodeId, { selector: cand, documentVersion: outcome.documentVersion });
         }
       } else if (outcome.status === 'ambiguous') {
         ambiguousCount ||= outcome.count;
@@ -905,12 +1146,15 @@ async function resolveWorkflowTarget(lane, tab, step) {
       // Try next fallback selector cleanly.
     }
   }
+  if (documentChanged) {
+    return { found: false, documentChanged: true };
+  }
   if (uniqueMatches.size > 1) {
     return { found: false, conflicting: true, distinctMatches: uniqueMatches.size };
   }
   if (uniqueMatches.size === 1) {
-    const [[backendNodeId, selector]] = uniqueMatches.entries();
-    return { found: true, backendNodeId, selector };
+    const [[backendNodeId, info]] = uniqueMatches.entries();
+    return { found: true, backendNodeId, selector: info.selector, ...(info.documentVersion !== undefined ? { documentVersion: info.documentVersion } : {}) };
   }
   return { found: false, ...(ambiguousCount ? { ambiguous: true, count: ambiguousCount } : {}) };
 }
@@ -929,7 +1173,7 @@ function hasRedactedPath(route) {
   return parseWorkflowRoute(route)?.segments.includes(':token') ?? false;
 }
 
-async function inspectLiveInputSensitivity(lane, tab, backendNodeId) {
+async function inspectLiveInputSensitivity(lane, tab, backendNodeId, expectedDocVersion) {
   const send =
     typeof lane?.send === 'function'
       ? (m, p) => lane.send(tab, m, p)
@@ -940,6 +1184,22 @@ async function inspectLiveInputSensitivity(lane, tab, backendNodeId) {
           : null;
   if (!send || typeof backendNodeId !== 'number') {
     return { sensitive: true, reason: 'unverified_input' };
+  }
+  if (tab?.browser?.source === 'extension') {
+    try {
+      const res = await send('DSH.workflowInspectInput', {
+        backendNodeId,
+        ...(expectedDocVersion !== undefined ? { expectedDocVersion } : {})
+      });
+      if (!res || typeof res.sensitive !== 'boolean') return { sensitive: true, reason: 'unverified_input' };
+      return {
+        sensitive: res.sensitive,
+        ...(res.reason ? { reason: res.reason } : {}),
+        ...(res.documentVersion !== undefined ? { documentVersion: res.documentVersion } : {})
+      };
+    } catch {
+      return { sensitive: true, reason: 'unverified_input' };
+    }
   }
   let objectId = '';
   try {
@@ -1044,7 +1304,7 @@ function collectNodeText(node, depth = 0) {
   return node.children.map((c) => collectNodeText(c, depth + 1)).join(' ');
 }
 
-async function inspectLiveClickRisk(lane, tab, backendNodeId) {
+async function inspectLiveClickRisk(lane, tab, backendNodeId, expectedDocVersion) {
   const send =
     typeof lane?.send === 'function'
       ? (m, p) => lane.send(tab, m, p)
@@ -1055,6 +1315,22 @@ async function inspectLiveClickRisk(lane, tab, backendNodeId) {
           : null;
   if (!send || typeof backendNodeId !== 'number') {
     return { risky: true, reason: 'unverified_click_target' };
+  }
+  if (tab?.browser?.source === 'extension') {
+    try {
+      const res = await send('DSH.workflowInspectClick', {
+        backendNodeId,
+        ...(expectedDocVersion !== undefined ? { expectedDocVersion } : {})
+      });
+      if (!res || typeof res.risky !== 'boolean') return { risky: true, reason: 'unverified_click_target' };
+      return {
+        risky: res.risky,
+        ...(res.reason ? { reason: res.reason } : {}),
+        ...(res.documentVersion !== undefined ? { documentVersion: res.documentVersion } : {})
+      };
+    } catch {
+      return { risky: true, reason: 'unverified_click_target' };
+    }
   }
 
   let info = null;
@@ -1148,11 +1424,19 @@ export async function executeBrowserWorkflow(
   if (!data || data.version !== 2 || data.kind !== 'browser_workflow') {
     invalid('Unsupported browser workflow.');
   }
+  if (data.disabled === true) {
+    throw Error('WORKFLOW_DISABLED: this saved workflow is disabled in Settings; re-enable it before running.');
+  }
   if (input?.values !== undefined || input?.valuesPath !== undefined) {
     invalid('v2 browser workflows do not accept model-supplied inline values or file paths; supply a trusted valuesRef.');
   }
-  if (tab?.browser?.source && tab.browser.source !== 'agent') {
-    throw Error('WCU_POLICY_DENIED: browser workflow replay requires the DSH dedicated browser.');
+  const browserSource = tab?.browser?.source;
+  if (browserSource && browserSource !== 'agent' && browserSource !== 'extension') {
+    throw Error('WCU_POLICY_DENIED: browser workflow replay requires the DSH dedicated browser or a connected DSH browser extension.');
+  }
+  const isPersonalExtension = browserSource === 'extension';
+  if (isPersonalExtension && tab.browser?.workflowReplay !== true) {
+    throw Error('WORKFLOW_EXTENSION_UPDATE_REQUIRED: update or reload the DSH browser extension to 0.1.2 or later to replay workflows in your personal browser.');
   }
   const expectedDigest = computeWorkflowDigest(data);
   if (data.digest && data.digest !== expectedDigest) {
@@ -1169,16 +1453,98 @@ export async function executeBrowserWorkflow(
     typeof data.digest === 'string' &&
     data.digest === expectedDigest &&
     approvalGrants?.workflowDigests?.get?.(data.name) === expectedDigest;
-  const workflowRunGranted =
-    digestMatchesGrant &&
-    (approvedSteps instanceof Set
-      ? riskyIndices.every((idx) => approvedSteps.has(idx))
-      : riskyIndices.length === 0 &&
-        (policyApproved === true ||
-          approvalGrants?.workflows?.has?.(data.name) === true ||
-          approvalGrants?.workflowRuns?.has?.(JSON.stringify({ name: data.name, operation: 'run' })) === true));
-  if (hasRisky && !workflowRunGranted) {
-    throw Error('WCU_APPROVAL_REQUIRED: executing this workflow requires signed approval matching workflow digest and risky steps.');
+  const initialBrowserKey = String(tab?.browser?.key ?? '').trim();
+  const initialConnectionId = String(tab?.browser?.connectionId ?? tab?.browser?.url ?? '').trim();
+  const initialTabGeneration = String(tab?.targetId ?? tab?.key ?? '').trim();
+  const extSend = isPersonalExtension
+    ? (typeof lane?.send === 'function'
+        ? (m, p) => lane.send(tab, m, p)
+        : tab?.browser?.cdp?.send
+          ? (m, p) => tab.browser.cdp.send(m, p, tab.sessionId)
+          : tab?.cdp?.send
+            ? tab.cdp.send.bind(tab.cdp)
+            : null)
+    : null;
+  let personalAllowedOrigin = '';
+  let activeDocVersion;
+  let currentTabOrigin = '';
+  let lastFocusedBackendNodeId = null;
+  let lastFocusedDocVersion = null;
+  const readExtensionTabState = async () => {
+    if (!isPersonalExtension || !extSend) return null;
+    if (typeof lane?.session === 'function' && !tab.sessionId) {
+      await lane.session(tab);
+    }
+    try {
+      const res = await extSend('DSH.workflowTabState', {});
+      if (res && typeof res === 'object') return res;
+    } catch {}
+    return null;
+  };
+  if (isPersonalExtension) {
+    const { origins, hasNonHttpOrigin } = collectWorkflowOrigins(data);
+    if (hasNonHttpOrigin || origins.length !== 1) {
+      throw Error('WCU_POLICY_DENIED: personal browser workflow replay in 0.6.9 supports a single disclosed http(s) origin only.');
+    }
+    personalAllowedOrigin = origins[0];
+    if (!initialBrowserKey || !initialConnectionId || !initialTabGeneration) {
+      throw Error('WCU_POLICY_DENIED: personal browser workflow replay requires verified tab identity metadata.');
+    }
+    const personalGrant = (approvalGrants?.workflowRunEntries ?? []).find(
+      (entry) =>
+        entry?.personalReplay === true &&
+        entry?.browserSource === 'extension' &&
+        entry?.name === data.name &&
+        entry?.digest === expectedDigest &&
+        entry?.allowedOrigin === personalAllowedOrigin &&
+        entry?.tabKey === tab.key &&
+        entry?.browserKey === initialBrowserKey &&
+        entry?.connectionId === initialConnectionId &&
+        entry?.tabGeneration === initialTabGeneration &&
+        typeof entry?.tabOrigin === 'string' &&
+        entry.tabOrigin.length > 0
+    );
+    const liveRiskOk =
+      riskyIndices.length === 0 ||
+      (approvedSteps instanceof Set && riskyIndices.every((idx) => approvedSteps.has(idx)));
+    if (!personalGrant || !digestMatchesGrant || !liveRiskOk) {
+      throw Error('WCU_APPROVAL_REQUIRED: replaying a workflow in your personal browser requires explicit signed approval bound to this browser tab, origin, generation, and workflow digest.');
+    }
+    if (!extSend) {
+      throw Error('WCU_POLICY_DENIED: personal browser workflow replay requires constrained extension dispatch.');
+    }
+    if (!Number.isInteger(personalGrant.documentVersion) || personalGrant.documentVersion < 0) {
+      throw Error('WCU_APPROVAL_REQUIRED: personal browser workflow replay requires a signed documentVersion from approval time.');
+    }
+    const liveState = await state();
+    if (liveState?.closed || liveState?.dialog) {
+      return { ok: false, reason: liveState?.closed ? 'targetClosed' : 'TEST_CASE_TARGET_CHANGED', step: 1, completed: 0 };
+    }
+    const extState = await readExtensionTabState();
+    const liveOrigin = extState?.origin || originOfUrl(liveState?.url);
+    if (!liveOrigin || liveOrigin !== personalGrant.tabOrigin) {
+      return { ok: false, reason: 'WORKFLOW_PAGE_DRIFT', step: 1, completed: 0 };
+    }
+    if (!Number.isInteger(extState?.documentVersion)) {
+      return { ok: false, reason: 'WORKFLOW_PAGE_DRIFT', step: 1, completed: 0 };
+    }
+    if (extState.documentVersion !== personalGrant.documentVersion) {
+      return { ok: false, reason: 'WORKFLOW_PAGE_DRIFT', step: 1, completed: 0 };
+    }
+    activeDocVersion = extState.documentVersion;
+    currentTabOrigin = liveOrigin;
+  } else {
+    const workflowRunGranted =
+      digestMatchesGrant &&
+      (approvedSteps instanceof Set
+        ? riskyIndices.every((idx) => approvedSteps.has(idx))
+        : riskyIndices.length === 0 &&
+          (policyApproved === true ||
+            approvalGrants?.workflows?.has?.(data.name) === true ||
+            approvalGrants?.workflowRuns?.has?.(JSON.stringify({ name: data.name, operation: 'run' })) === true));
+    if (hasRisky && !workflowRunGranted) {
+      throw Error('WCU_APPROVAL_REQUIRED: executing this workflow requires signed approval matching workflow digest and risky steps.');
+    }
   }
   const consumedSteps = new Set();
   const consumeRiskyStep = (stepIndex) => {
@@ -1208,7 +1574,19 @@ export async function executeBrowserWorkflow(
   let lastRoute = data.target?.route || '';
   let lastRouteQueryOrHashRedacted = data.target?.routeQueryOrHashRedacted === true;
 
+  const checkLiveConnection = (stepIndex) => {
+    if (!isPersonalExtension) return null;
+    const liveConn = String(tab?.browser?.connectionId ?? tab?.browser?.url ?? '');
+    if (tab?.closed || tab?.browser?.cdp?.closed || tab?.browser?.status === 'disconnected' ||
+        String(tab?.browser?.key ?? '') !== initialBrowserKey || liveConn !== initialConnectionId) {
+      return { ok: false, reason: 'TEST_CASE_TARGET_CHANGED', step: stepIndex + 1, completed };
+    }
+    return null;
+  };
+
   const checkDrift = async (expectedOrigin, expectedRoute, stepIndex, queryOrHashRedacted = false) => {
+    const connErr = checkLiveConnection(stepIndex);
+    if (connErr) return connErr;
     if (!expectedOrigin && !expectedRoute && !queryOrHashRedacted) return null;
     if (expectedRoute && hasRedactedPath(expectedRoute)) {
       return {
@@ -1293,14 +1671,62 @@ export async function executeBrowserWorkflow(
           message: 'The recorded address relied on query or hash parameters that were omitted for privacy. Complete this step manually.'
         });
       }
-      assertBrowserUrl(step.urlTemplate, { env, approved: false, grants: approvalGrants });
-      const res = await call('set_value', {
-        elementId: `${tab.key}:address`,
-        value: step.urlTemplate
-      });
-      if (res?.dialog || res?.tabClosed) return failed('TEST_CASE_TARGET_CHANGED');
-      const postNavDrift = await checkDrift(step.origin, step.urlTemplate, index);
-      if (postNavDrift) return postNavDrift;
+      if (isPersonalExtension) {
+        const navOrigin = originOfUrl(step.urlTemplate);
+        if (!navOrigin || navOrigin !== personalAllowedOrigin || (step.origin && step.origin !== personalAllowedOrigin)) {
+          throw Error('WCU_POLICY_DENIED: navigation target is outside the approved personal browser workflow origin.');
+        }
+        assertBrowserUrl(step.urlTemplate, { env, approved: false, grants: approvalGrants });
+        if (!Number.isInteger(activeDocVersion) || !currentTabOrigin) return failed('WORKFLOW_PAGE_DRIFT');
+        const navDispatch = await extSend('DSH.workflowNavigate', {
+          expectedDocVersion: activeDocVersion,
+          expectedCurrentOrigin: currentTabOrigin,
+          expectedTargetOrigin: personalAllowedOrigin,
+          url: step.urlTemplate
+        });
+        if (!navDispatch?.ok) {
+          if (navDispatch?.reason === 'navigation_failed') return failed('BROWSER_NAVIGATION_FAILED');
+          return failed('WORKFLOW_PAGE_DRIFT');
+        }
+        // Allow top-level navigation to land on the expected route/new document generation.
+        const settleUntil = Math.min(deadline, Date.now() + 5000);
+        let extAfter = null;
+        while (Date.now() <= settleUntil) {
+          check();
+          const now = await state();
+          if (now?.closed || now?.dialog) return failed(now?.closed ? 'targetClosed' : 'TEST_CASE_TARGET_CHANGED');
+          extAfter = await readExtensionTabState();
+          const landedRoute = routeMatchesTemplate(extAfter?.url || now?.url || '', step.urlTemplate);
+          const docAdvanced = Number.isInteger(extAfter?.documentVersion) && extAfter.documentVersion !== activeDocVersion;
+          if (extAfter && extAfter.origin === personalAllowedOrigin && Number.isInteger(extAfter.documentVersion) && (landedRoute || docAdvanced)) {
+            if (landedRoute) break;
+          }
+          if (Date.now() >= settleUntil) break;
+          await delay(50);
+        }
+        const postNavDrift = await checkDrift(step.origin, step.urlTemplate, index);
+        if (postNavDrift) return postNavDrift;
+        if (!extAfter || extAfter.origin !== personalAllowedOrigin || !Number.isInteger(extAfter.documentVersion)) {
+          return failed('WORKFLOW_PAGE_DRIFT');
+        }
+        activeDocVersion = extAfter.documentVersion;
+        currentTabOrigin = extAfter.origin;
+        lastFocusedBackendNodeId = null;
+        lastFocusedDocVersion = null;
+        if (tab && typeof tab === 'object') {
+          tab.documentVersion = extAfter.documentVersion;
+          lane?.syncUserTabs?.();
+        }
+      } else {
+        assertBrowserUrl(step.urlTemplate, { env, approved: false, grants: approvalGrants });
+        const res = await call('set_value', {
+          elementId: `${tab.key}:address`,
+          value: step.urlTemplate
+        });
+        if (res?.dialog || res?.tabClosed) return failed('TEST_CASE_TARGET_CHANGED');
+        const postNavDrift = await checkDrift(step.origin, step.urlTemplate, index);
+        if (postNavDrift) return postNavDrift;
+      }
       lastOrigin = step.origin;
       lastRoute = step.urlTemplate;
       lastRouteQueryOrHashRedacted = false;
@@ -1311,6 +1737,9 @@ export async function executeBrowserWorkflow(
     if (step.type === 'wait_for') {
       const expectedOrigin = step.origin || lastOrigin || data.target?.origin || '';
       const navigationOrigin = step.urlPrefix ? originOfUrl(step.urlPrefix) : '';
+      if (isPersonalExtension && step.urlPrefix && navigationOrigin !== personalAllowedOrigin) {
+        throw Error('WCU_POLICY_DENIED: wait_for target is outside the approved personal browser workflow origin.');
+      }
       if (!step.urlPrefix) {
         const drift = await checkDrift(expectedOrigin, '', index);
         if (drift) return drift;
@@ -1339,7 +1768,13 @@ export async function executeBrowserWorkflow(
           }
         } else if (step.selector) {
           const target = await resolveWorkflowTarget(lane, tab, step);
+          if (isPersonalExtension && target.documentChanged) {
+            return failed('WORKFLOW_PAGE_DRIFT');
+          }
           if (target.found) {
+            if (isPersonalExtension && (!Number.isInteger(target.documentVersion) || target.documentVersion !== activeDocVersion)) {
+              return failed('WORKFLOW_PAGE_DRIFT');
+            }
             matched = true;
             break;
           }
@@ -1348,11 +1783,30 @@ export async function executeBrowserWorkflow(
         await delay(150);
       }
       if (!matched) return failed('WORKFLOW_WAIT_TIMEOUT');
+      if (isPersonalExtension) {
+        const extAfter = await readExtensionTabState();
+        if (!extAfter || extAfter.origin !== personalAllowedOrigin || !Number.isInteger(extAfter.documentVersion)) {
+          return failed('WORKFLOW_PAGE_DRIFT');
+        }
+        if (step.urlPrefix) {
+          activeDocVersion = extAfter.documentVersion;
+          currentTabOrigin = extAfter.origin;
+          lastFocusedBackendNodeId = null;
+          lastFocusedDocVersion = null;
+        } else if (extAfter.documentVersion !== activeDocVersion) {
+          // Plain selector waits do not record an expected document transition;
+          // reject any unexpected same-URL reload/replacement.
+          return failed('WORKFLOW_PAGE_DRIFT');
+        }
+      }
       completed++;
       continue;
     }
 
     const expectedOrigin = step.origin || lastOrigin || data.target?.origin || '';
+    if (isPersonalExtension && expectedOrigin !== personalAllowedOrigin) {
+      throw Error('WCU_POLICY_DENIED: step target origin is outside the approved personal browser workflow origin.');
+    }
     const expectedRoute = step.expectedRoute || lastRoute || data.target?.route || '';
     const expectedQueryOrHashRedacted = step.queryOrHashRedacted === true || (!step.expectedRoute && lastRouteQueryOrHashRedacted);
     const drift = await checkDrift(expectedOrigin, expectedRoute, index, expectedQueryOrHashRedacted);
@@ -1360,19 +1814,72 @@ export async function executeBrowserWorkflow(
 
     if (step.type === 'keypress') {
       if (step.risky) consumeRiskyStep(index);
-      const res = await call('keypress', { browserTab: tab.key, keys: [step.key] });
-      if (res?.dialog || res?.tabClosed) return failed('TEST_CASE_TARGET_CHANGED');
+      if (isPersonalExtension) {
+        if (!Number.isInteger(activeDocVersion)) return failed('WORKFLOW_PAGE_DRIFT');
+        let expectedBackendNodeId = null;
+        if (step.selector) {
+          const target = await resolveWorkflowTarget(lane, tab, step);
+          if (!target.found) {
+            if (target.documentChanged) return failed('WORKFLOW_PAGE_DRIFT');
+            return failed('WORKFLOW_TARGET_NOT_FOUND', {
+              ...(target.ambiguous ? { ambiguous: target.count } : {}),
+              ...(target.conflicting ? { conflicting: true, distinctMatches: target.distinctMatches } : {})
+            });
+          }
+          if (!Number.isInteger(target.documentVersion) || target.documentVersion !== activeDocVersion) {
+            return failed('WORKFLOW_PAGE_DRIFT');
+          }
+          expectedBackendNodeId = target.backendNodeId;
+        } else if (Number.isInteger(lastFocusedBackendNodeId) && lastFocusedDocVersion === activeDocVersion) {
+          expectedBackendNodeId = lastFocusedBackendNodeId;
+        } else {
+          return failed('WORKFLOW_MANUAL_BARRIER', {
+            barrier: 'UNVERIFIED_KEYPRESS_TARGET',
+            detail: 'missing_expected_focus_target',
+            message: 'Enter keypress target could not be verified on this page; complete manually.'
+          });
+        }
+        const dispatch = await extSend('DSH.workflowKeypress', {
+          expectedDocVersion: activeDocVersion,
+          expectedOrigin: personalAllowedOrigin,
+          key: step.key,
+          expectedBackendNodeId,
+          allowRisky: step.risky === true
+        });
+        if (!dispatch?.ok) {
+          if (dispatch?.reason === 'document_changed' || dispatch?.reason === 'origin_mismatch') {
+            return failed('WORKFLOW_PAGE_DRIFT');
+          }
+          if (dispatch?.reason === 'target_missing') return failed('WORKFLOW_TARGET_NOT_FOUND');
+          return failed('WORKFLOW_MANUAL_BARRIER', {
+            barrier: 'UNVERIFIED_KEYPRESS_TARGET',
+            detail: typeof dispatch?.reason === 'string' ? dispatch.reason : 'unverified_focus',
+            message: 'Focused control did not match the expected step target; complete manually.'
+          });
+        }
+      } else {
+        const res = await call('keypress', { browserTab: tab.key, keys: [step.key] });
+        if (res?.dialog || res?.tabClosed) return failed('TEST_CASE_TARGET_CHANGED');
+      }
       completed++;
       continue;
     }
 
     // click or set_value
+    const connErr = checkLiveConnection(index);
+    if (connErr) return connErr;
     const resolved = await resolveWorkflowTarget(lane, tab, step);
     if (!resolved.found) {
+      if (resolved.documentChanged) return failed('WORKFLOW_PAGE_DRIFT');
       return failed('WORKFLOW_TARGET_NOT_FOUND', {
         ...(resolved.ambiguous ? { ambiguous: resolved.count } : {}),
         ...(resolved.conflicting ? { conflicting: true, distinctMatches: resolved.distinctMatches } : {})
       });
+    }
+    if (isPersonalExtension) {
+      if (!Number.isInteger(resolved.documentVersion) || !Number.isInteger(activeDocVersion) || resolved.documentVersion !== activeDocVersion) {
+        return failed('WORKFLOW_PAGE_DRIFT');
+      }
     }
     let nodeRef = resolved.backendNodeId;
     if (typeof nodeRef === 'number' && typeof lane.frames?.node === 'function') {
@@ -1390,7 +1897,8 @@ export async function executeBrowserWorkflow(
       } else {
         // Always inspect live DOM on any non-risky click (never skip by aria-label/name/textHint).
         // Stop cleanly with WORKFLOW_MANUAL_BARRIER instead of an un-approvable approval loop.
-        const liveClick = await inspectLiveClickRisk(lane, tab, resolved.backendNodeId);
+        const liveClick = await inspectLiveClickRisk(lane, tab, resolved.backendNodeId, resolved.documentVersion);
+        if (liveClick.reason === 'document_changed') return failed('WORKFLOW_PAGE_DRIFT');
         if (liveClick.risky) {
           return failed('WORKFLOW_MANUAL_BARRIER', {
             barrier: 'UNAPPROVED_RISKY_CLICK',
@@ -1401,8 +1909,43 @@ export async function executeBrowserWorkflow(
       }
       const latestDrift = await checkDrift(expectedOrigin, expectedRoute, index, expectedQueryOrHashRedacted);
       if (latestDrift) return latestDrift;
-      const res = await call(step.clickCount === 2 ? 'double_click' : 'click', { elementId });
-      if (res?.dialog || res?.tabClosed) return failed('TEST_CASE_TARGET_CHANGED');
+      if (isPersonalExtension) {
+        const dispatch = await extSend('DSH.workflowClick', {
+          backendNodeId: resolved.backendNodeId,
+          expectedDocVersion: resolved.documentVersion,
+          expectedOrigin: personalAllowedOrigin,
+          clickCount: step.clickCount === 2 ? 2 : 1,
+          allowRisky: step.risky === true
+        });
+        if (!dispatch?.ok) {
+          if (dispatch?.reason === 'unapproved_risky_click') {
+            return failed('WORKFLOW_MANUAL_BARRIER', {
+              barrier: 'UNAPPROVED_RISKY_CLICK',
+              detail: dispatch.reason,
+              message: 'Click target requires user confirmation or manual action.'
+            });
+          }
+          if (['target_covered', 'target_not_visible', 'target_disabled', 'frame_mismatch', 'hit_test_failed'].includes(dispatch?.reason)) {
+            return failed('WORKFLOW_MANUAL_BARRIER', {
+              barrier: 'CLICK_TARGET_OCCLUDED',
+              detail: dispatch.reason,
+              message: 'Click target is obscured, outside the viewport, disabled, or in a different frame; complete manually.'
+            });
+          }
+          if (dispatch?.reason === 'target_missing') return failed('WORKFLOW_TARGET_NOT_FOUND');
+          return failed('WORKFLOW_PAGE_DRIFT');
+        }
+        if (dispatch.documentVersion === activeDocVersion) {
+          lastFocusedBackendNodeId = resolved.backendNodeId;
+          lastFocusedDocVersion = activeDocVersion;
+        } else {
+          lastFocusedBackendNodeId = null;
+          lastFocusedDocVersion = null;
+        }
+      } else {
+        const res = await call(step.clickCount === 2 ? 'double_click' : 'click', { elementId });
+        if (res?.dialog || res?.tabClosed) return failed('TEST_CASE_TARGET_CHANGED');
+      }
       completed++;
       continue;
     }
@@ -1410,7 +1953,8 @@ export async function executeBrowserWorkflow(
     if (step.type === 'set_value') {
       const liveCheck = step.sensitive
         ? { sensitive: true, reason: 'recorded_sensitive' }
-        : await inspectLiveInputSensitivity(lane, tab, resolved.backendNodeId);
+        : await inspectLiveInputSensitivity(lane, tab, resolved.backendNodeId, resolved.documentVersion);
+      if (liveCheck.reason === 'document_changed') return failed('WORKFLOW_PAGE_DRIFT');
       if (liveCheck?.sensitive) {
         return failed('WORKFLOW_MANUAL_BARRIER', {
           barrier: 'SENSITIVE_INPUT',
@@ -1428,18 +1972,52 @@ export async function executeBrowserWorkflow(
       // Never leak runtime values or verifyValue into logs or responses.
       const latestDrift = await checkDrift(expectedOrigin, expectedRoute, index, expectedQueryOrHashRedacted);
       if (latestDrift) return latestDrift;
-      let res;
-      try {
-        res = await call('set_value', { elementId, value: values[step.inputKey] });
-      } catch (err) {
-        const code = /^[A-Z][A-Z0-9_]+/.exec(String(err?.message ?? ''))?.[0] || 'TEST_CASE_STEP_FAILED';
-        if (code === 'WCU_APPROVAL_REQUIRED' || code === 'WCU_POLICY_DENIED' || code === 'COMPUTER_USE_CANCELLED') {
-          throw new Error(`${code}: browser workflow execution aborted.`);
+      if (isPersonalExtension) {
+        const dispatch = await extSend('DSH.workflowSetValue', {
+          backendNodeId: resolved.backendNodeId,
+          expectedDocVersion: resolved.documentVersion,
+          expectedOrigin: personalAllowedOrigin,
+          value: values[step.inputKey]
+        });
+        if (!dispatch?.ok) {
+          if (dispatch?.reason === 'sensitive_input') {
+            return failed('WORKFLOW_MANUAL_BARRIER', {
+              barrier: 'SENSITIVE_INPUT',
+              detail: 'live_sensitive_field',
+              inputKey: step.inputKey,
+              message: 'Sensitive or unverified input requires manual entry during replay.'
+            });
+          }
+          if (['unsupported_control', 'control_readonly', 'control_disabled', 'option_not_found', 'option_disabled'].includes(dispatch?.reason)) {
+            return failed('WORKFLOW_MANUAL_BARRIER', {
+              barrier: 'UNSUPPORTED_OR_LOCKED_CONTROL',
+              detail: dispatch.reason,
+              inputKey: step.inputKey,
+              message: 'Control is read-only, disabled, or unsupported for automated replay; complete manually.'
+            });
+          }
+          if (dispatch?.reason === 'target_missing') return failed('WORKFLOW_TARGET_NOT_FOUND');
+          if (['set_value_exception', 'set_value_failed', 'value_rejected', 'setter_unavailable'].includes(dispatch?.reason)) {
+            return failed('WORKFLOW_SET_VALUE_FAILED', { detail: dispatch.reason });
+          }
+          return failed('WORKFLOW_PAGE_DRIFT');
         }
-        return failed(code);
+        lastFocusedBackendNodeId = resolved.backendNodeId;
+        lastFocusedDocVersion = activeDocVersion;
+      } else {
+        let res;
+        try {
+          res = await call('set_value', { elementId, value: values[step.inputKey] });
+        } catch (err) {
+          const code = /^[A-Z][A-Z0-9_]+/.exec(String(err?.message ?? ''))?.[0] || 'TEST_CASE_STEP_FAILED';
+          if (code === 'WCU_APPROVAL_REQUIRED' || code === 'WCU_POLICY_DENIED' || code === 'COMPUTER_USE_CANCELLED') {
+            throw new Error(`${code}: browser workflow execution aborted.`);
+          }
+          return failed(code);
+        }
+        if (res && Object.hasOwn(res, 'verifyValue')) delete res.verifyValue;
+        if (res?.dialog || res?.tabClosed) return failed('TEST_CASE_TARGET_CHANGED');
       }
-      if (res && Object.hasOwn(res, 'verifyValue')) delete res.verifyValue;
-      if (res?.dialog || res?.tabClosed) return failed('TEST_CASE_TARGET_CHANGED');
       completed++;
       continue;
     }
@@ -1460,10 +2038,26 @@ export async function executeBrowserWorkflow(
 export async function executeCase(input, { first, state, call, check, allowed, deadline }) {
   const saving = input.operation === 'save',
     target = identity(first);
+  const appMeta = saving
+    ? (first.url !== undefined ? appForUrl(first.url) : appForImage(first.application))
+    : null;
+  const aliases = saving && Array.isArray(input.aliases) ? normalizeWorkflowAliases(input.aliases) : [];
   const data = saving
-    ? { version: 1, name: input.name, target, steps: input.steps }
+    ? {
+        version: 1,
+        name: input.name,
+        ...(input.description ? { description: cleanTextHint(input.description, 500) } : {}),
+        target,
+        ...(appMeta ? { appKey: appMeta.key, appLabel: appMeta.label } : {}),
+        ...(aliases.length ? { aliases } : {}),
+        updatedAt: new Date().toISOString(),
+        steps: input.steps
+      }
     : await getCase(input.name);
   if (data.version !== 1) invalid('Use browser workflow execution for version 2 workflows.');
+  if (!saving && data.disabled === true) {
+    throw Error('WORKFLOW_DISABLED: this saved workflow is disabled in Settings; re-enable it before running.');
+  }
   if (target.kind !== data.target.kind || target.key !== data.target.key)
     return { ok: false, reason: 'targetChanged' };
   const values = saving ? {} : bindings(data.steps, input.values);

@@ -123,6 +123,11 @@ jobs:
         run: node test/session-tool-toggle.mjs "$env:WCU_HOST_MODULES"
         env:
           WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.host }}/node_modules
+      - name: Learned recall and explicit learning-intent binding
+        if: matrix.host == '0.1.0-rc.6' || startsWith(matrix.host, '0.2.')
+        run: node test/host-learned-recall.mjs "$env:WCU_HOST_MODULES"
+        env:
+          WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.host }}/node_modules
       - name: Legacy real settings provider
         if: startsWith(matrix.host, '0.1.')
         run: node test/host-settings-legacy.mjs "$env:WCU_HOST_MODULES"

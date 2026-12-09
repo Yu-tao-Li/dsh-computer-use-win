@@ -9,7 +9,28 @@ import { randomUUID } from 'node:crypto';
 import { isDesktopTool } from './activity.mjs';
 import { trustedRequest } from './diagnostics.mjs';
 import * as learning from './experience.mjs';
+import { syncLearnedIndex } from './learned-index.mjs';
 import { overlayLocale, systemLocale } from './overlay-strings.mjs';
+import { computeWorkflowContentDigest, computeWorkflowRevision, deleteCase, listCaseDetails, updateWorkflowMeta } from './test-cases.mjs';
+
+const LOOPBACK_ADDRS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+const LOOPBACK_HOST_RE = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i;
+
+export function isTrustedLocalExperienceRequest(request, { trustTransport = false } = {}) {
+  if (!trustedRequest(request)) return false;
+  const headers = request?.headers ?? {};
+  const host = String(headers.host ?? '').trim();
+  if (!host || !LOOPBACK_HOST_RE.test(host)) return false;
+  if (headers['x-forwarded-for'] !== undefined || headers.forwarded !== undefined) return false;
+  const remote = request?.socket?.remoteAddress ?? request?.connection?.remoteAddress;
+  if (remote === undefined) return Boolean(trustTransport);
+  return LOOPBACK_ADDRS.has(String(remote));
+}
+
+function exactKeys(obj, allowed) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+  return Object.keys(obj).every((key) => allowed.includes(key));
+}
 
 export const EXPERIENCE_ROUTE = '/dsh-computer-use-win/api/experience';
 export const REVIEW_TIMEOUT_MS = 120000;
@@ -229,9 +250,34 @@ export function installLearner(
   }
 
   async function status() {
-    const apps = await learning.listApps();
-    const state = await learning.readLearningState();
-    const pending = learning.pendingTraces(await learning.readTraces(), state.reviewedUntil).length;
+    const [apps, state, traces, { cases }] = await Promise.all([
+      learning.listApps(),
+      learning.readLearningState(),
+      learning.readTraces(),
+      listCaseDetails().catch(() => ({ cases: [] }))
+    ]);
+    const pending = learning.pendingTraces(traces, state.reviewedUntil).length;
+    const workflows = cases.map((def) => {
+      const origin = def.version === 2 ? String(def.target?.origin ?? '') : '';
+      const site = origin && origin !== 'file://' ? learning.appForUrl(origin) : null;
+      return {
+        name: def.name,
+        version: def.version,
+        digest: computeWorkflowContentDigest(def),
+        revision: computeWorkflowRevision(def),
+        appKey: def.version === 2 ? (site?.key ?? '') : String(def.appKey ?? ''),
+        appLabel: def.version === 2 ? (site?.label || origin || '') : String(def.appLabel ?? ''),
+        origin,
+        description: String(def.description ?? ''),
+        stepCount: Array.isArray(def.steps) ? def.steps.length : 0,
+        aliases: Array.isArray(def.aliases) ? def.aliases : [],
+        disabled: def.disabled === true,
+        needsRecheck: def.needsRecheck === true,
+        lastFailureReason: String(def.lastFailureReason ?? ''),
+        lastSuccessAt: String(def.lastSuccessAt ?? ''),
+        hasRiskySteps: def.hasRiskySteps === true
+      };
+    });
     return {
       ok: true,
       mode: mode(),
@@ -252,6 +298,8 @@ export function installLearner(
           off
         }))
       })),
+      workflows,
+      workflowCount: workflows.length,
       pending,
       lastRun: state.lastRun || null,
       lastResult: state.lastResult,
@@ -278,7 +326,7 @@ export function installLearner(
   };
 }
 
-async function readJson(request, limit = 4096) {
+async function readJson(request, limit = 8192) {
   let size = 0;
   const chunks = [];
   for await (const chunk of request) {
@@ -289,25 +337,110 @@ async function readJson(request, limit = 4096) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
 }
 
-// The settings page: GET lists the notes and the review state; POST deletes a
-// note, switches one on or off, or asks for a review now.
-export function createExperienceHandler(learner) {
+// The settings page: GET lists notes, saved workflows and review state; POST
+// updates notes or workflow metadata (never executable workflow steps) or
+// triggers a learning review.
+export function createExperienceHandler(learner, { trustTransport = false } = {}) {
   return async (request, response) => {
     const send = (status, body) => {
       response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       response.end(JSON.stringify(body));
     };
-    if (!trustedRequest(request)) return send(403, { ok: false });
+    if (!isTrustedLocalExperienceRequest(request, { trustTransport })) return send(403, { ok: false, error: 'FORBIDDEN' });
     try {
       if (request.method === 'GET') return send(200, await learner.status());
-      if (request.method !== 'POST') return send(405, { ok: false });
+      if (request.method !== 'POST') return send(405, { ok: false, error: 'METHOD_NOT_ALLOWED' });
       const body = await readJson(request);
-      if (body?.op === 'delete') return send(200, { ok: Boolean(await learning.forgetNote(body.id, body.key)) });
-      if (body?.op === 'switch') return send(200, { ok: await learning.setNoteOff(body.key, body.id, body.off === true) });
-      if (body?.op === 'review') return send(200, { ok: true, ...(await learner.reviewNow()) });
-      return send(400, { ok: false });
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return send(400, { ok: false, error: 'INVALID_BODY' });
+      if (body.op === 'delete') {
+        if (!exactKeys(body, ['op', 'id', 'key']) || typeof body.id !== 'string' || (body.key !== undefined && typeof body.key !== 'string')) {
+          return send(400, { ok: false, error: 'INVALID_EXPERIENCE' });
+        }
+        const deleted = Boolean(await learning.forgetNote(body.id, body.key));
+        if (deleted) await syncLearnedIndex().catch(() => {});
+        return send(200, { ok: deleted });
+      }
+      if (body.op === 'switch') {
+        if (!exactKeys(body, ['op', 'key', 'id', 'off']) || typeof body.key !== 'string' || typeof body.id !== 'string' || typeof body.off !== 'boolean') {
+          return send(400, { ok: false, error: 'INVALID_EXPERIENCE' });
+        }
+        const changed = await learning.setNoteOff(body.key, body.id, body.off);
+        if (changed) await syncLearnedIndex().catch(() => {});
+        return send(200, { ok: changed });
+      }
+      if (body.op === 'review') {
+        if (!exactKeys(body, ['op'])) return send(400, { ok: false, error: 'INVALID_BODY' });
+        return send(200, { ok: true, ...(await learner.reviewNow()) });
+      }
+      if (body.op === 'workflow-switch') {
+        if (!exactKeys(body, ['op', 'name', 'disabled', 'revision', 'digest']) ||
+            typeof body.name !== 'string' || typeof body.disabled !== 'boolean' ||
+            typeof body.revision !== 'string' || !body.revision || typeof body.digest !== 'string' || !body.digest) {
+          return send(400, { ok: false, error: 'INVALID_TEST_CASE' });
+        }
+        await updateWorkflowMeta(body.name, {
+          disabled: body.disabled,
+          expectedRevision: body.revision,
+          expectedDigest: body.digest,
+          requireExpectedVersion: true
+        });
+        await syncLearnedIndex().catch(() => {});
+        return send(200, { ok: true });
+      }
+      if (body.op === 'workflow-alias') {
+        if (!exactKeys(body, ['op', 'name', 'aliases', 'revision', 'digest']) ||
+            typeof body.name !== 'string' || !Array.isArray(body.aliases) ||
+            typeof body.revision !== 'string' || !body.revision || typeof body.digest !== 'string' || !body.digest) {
+          return send(400, { ok: false, error: 'INVALID_TEST_CASE' });
+        }
+        await updateWorkflowMeta(body.name, {
+          aliases: body.aliases,
+          expectedRevision: body.revision,
+          expectedDigest: body.digest,
+          requireExpectedVersion: true
+        });
+        await syncLearnedIndex().catch(() => {});
+        return send(200, { ok: true });
+      }
+      if (body.op === 'workflow-recheck') {
+        if (!exactKeys(body, ['op', 'name', 'revision', 'digest']) ||
+            typeof body.name !== 'string' ||
+            typeof body.revision !== 'string' || !body.revision || typeof body.digest !== 'string' || !body.digest) {
+          return send(400, { ok: false, error: 'INVALID_TEST_CASE' });
+        }
+        await updateWorkflowMeta(body.name, {
+          needsRecheck: false,
+          expectedRevision: body.revision,
+          expectedDigest: body.digest,
+          requireExpectedVersion: true
+        });
+        await syncLearnedIndex().catch(() => {});
+        return send(200, { ok: true });
+      }
+      if (body.op === 'workflow-delete') {
+        if (!exactKeys(body, ['op', 'name', 'revision', 'digest']) ||
+            typeof body.name !== 'string' ||
+            typeof body.revision !== 'string' || !body.revision || typeof body.digest !== 'string' || !body.digest) {
+          return send(400, { ok: false, error: 'INVALID_TEST_CASE' });
+        }
+        const removed = await deleteCase(body.name, {
+          expectedRevision: body.revision,
+          expectedDigest: body.digest,
+          requireExpectedVersion: true
+        });
+        if (removed) await syncLearnedIndex().catch(() => {});
+        return send(200, { ok: removed });
+      }
+      return send(400, { ok: false, error: 'UNSUPPORTED_OP' });
     } catch (error) {
-      return send(500, { ok: false, error: String(error?.message ?? error).slice(0, 300) });
+      const raw = String(error?.message ?? error);
+      const code = /^[A-Z][A-Z0-9_]+/.exec(raw)?.[0] || (/SyntaxError|Request too large/i.test(raw) ? 'INVALID_BODY' : 'INTERNAL_ERROR');
+      if (code === 'INVALID_TEST_CASE' || code === 'INVALID_EXPERIENCE' || code === 'INVALID_BODY') {
+        return send(400, { ok: false, error: code });
+      }
+      if (code === 'TEST_CASE_NOT_FOUND') return send(404, { ok: false, error: code });
+      if (code === 'WORKFLOW_CONFLICT') return send(409, { ok: false, error: code });
+      return send(500, { ok: false, error: 'INTERNAL_ERROR' });
     }
   };
 }

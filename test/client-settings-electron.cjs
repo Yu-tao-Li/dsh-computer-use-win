@@ -142,7 +142,41 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("window.fetchCalls.filter(c=>c.url==='/dsh-computer-use-win/api/experience').every(c=>c.headers['x-wcu-request']==='1')"),true,'Every call to the route marks itself as the page');
   await evaluate("document.querySelector('[data-wincu-notes-fold]').click()");
   await until("!document.querySelector('[data-wincu-notes]')&&document.querySelector('[data-wincu-learned-view]')");
-  await evaluate("window.fakeFetch=window.beforeLearn;window.setSelect('learningMode','explicit')");
+  // Unified "已学到的内容" with workflows: summary line, alias edit, recheck clear, toggle, inline confirm delete (frozen snapshot + 409 conflict), and canonical group count.
+  await evaluate("window.wfStore={workflows:[{name:'月度报销',version:2,digest:'d1',revision:'r1',appKey:'web:erp.test',appLabel:'erp.test',origin:'https://erp.test',stepCount:5,aliases:['报销'],disabled:false,needsRecheck:true,lastFailureReason:'WORKFLOW_PAGE_DRIFT',hasRiskySteps:true}]};window.wfPosts=[];window.wfConflictNext=false;"+
+    "window.fakeFetch=call=>{if(call.url!=='/dsh-computer-use-win/api/experience')return window.beforeLearn(call);if(call.method==='POST'){window.wfPosts.push(call.body);const wf=window.wfStore.workflows.find(w=>w.name===call.body.name);if(wf&&call.body.op==='workflow-alias'){wf.aliases=call.body.aliases;wf.revision='r2';}if(wf&&call.body.op==='workflow-recheck'){wf.needsRecheck=false;wf.revision='r3';}if(wf&&call.body.op==='workflow-switch'){wf.disabled=call.body.disabled;wf.revision='r4';}if(call.body.op==='workflow-delete'){if(window.wfConflictNext){window.wfConflictNext=false;if(wf)wf.revision='r5';return {status:409,body:{ok:false,error:'WORKFLOW_CONFLICT'}};}window.wfStore.workflows=window.wfStore.workflows.filter(w=>w.name!==call.body.name);}return {status:200,body:{ok:true}};}"+
+    "const apps=window.learnStore.apps.filter(a=>a.notes.length);return {status:200,body:{ok:true,mode:window.snapshot.value.learningMode,frequency:'weekly',notes:apps.reduce((n,a)=>n+a.notes.length,0),apps,workflows:window.wfStore.workflows,workflowCount:window.wfStore.workflows.length,pending:0,lastResult:null,reviewing:false,queued:false}};};window.setSelect('learningMode','explicit')");
+  await until("document.querySelector('[data-wincu-learned-count]')?.textContent==='已学到 1 条经验、1 个流程（2 个应用/网站）'");
+  await evaluate("document.querySelector('[data-wincu-learned-view]').click()");
+  await until("document.querySelector('[data-wincu-workflow=\"月度报销\"]')&&document.querySelectorAll('[data-wincu-notes] li').length===1");
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-workflow-recheck-badge=\"月度报销\"]')"),true,'Needs-recheck badge shown');
+  await evaluate("document.querySelector('[data-wincu-workflow-alias=\"月度报销\"]').click()");
+  await until("!!document.querySelector('[data-wincu-workflow-alias-editor=\"月度报销\"] input')");
+  await evaluate("const i=document.querySelector('[data-wincu-workflow-alias-editor=\"月度报销\"] input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,'报销, 差旅费');i.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-wincu-workflow-alias-save=\"月度报销\"]').click()");
+  await until("!document.querySelector('[data-wincu-workflow-alias-editor=\"月度报销\"]')&&document.querySelector('[data-wincu-workflow=\"月度报销\"]').textContent.includes('差旅费')");
+  await evaluate("document.querySelector('[data-wincu-workflow-recheck=\"月度报销\"]').click()");
+  await until("!document.querySelector('[data-wincu-workflow-recheck-badge=\"月度报销\"]')");
+  await evaluate("document.querySelector('[data-wincu-workflow-toggle=\"月度报销\"]').click()");
+  await until("document.querySelector('[data-wincu-workflow=\"月度报销\"]').hasAttribute('data-off')");
+  await evaluate("window.wfConflictNext=true;document.querySelector('[data-wincu-workflow-delete=\"月度报销\"]').click()");
+  await until("!!document.querySelector('[data-wincu-workflow-delete-yes=\"月度报销\"]')");
+  assert.equal(await evaluate("window.wfPosts.some(p=>p.op==='workflow-delete')"),false,'First delete click only asks inline confirmation');
+  // Trigger 409 conflict on frozen revision r4 -> error renders inside that specific row and forces re-confirm!
+  await evaluate("document.querySelector('[data-wincu-workflow-delete-yes=\"月度报销\"]').click()");
+  await until("!!document.querySelector('[data-wincu-workflow-error=\"月度报销\"]')&&!document.querySelector('[data-wincu-workflow-delete-yes=\"月度报销\"]')");
+  assert.equal(await evaluate("window.wfPosts.at(-1).revision"),'r4','Delete confirm sent frozen revision r4');
+  // Re-confirm with updated revision r5 -> deletes cleanly!
+  await evaluate("document.querySelector('[data-wincu-workflow-delete=\"月度报销\"]').click()");
+  await until("!!document.querySelector('[data-wincu-workflow-delete-yes=\"月度报销\"]')");
+  await evaluate("document.querySelector('[data-wincu-workflow-delete-yes=\"月度报销\"]').click()");
+  await until("!document.querySelector('[data-wincu-workflow=\"月度报销\"]')");
+  assert.equal(await evaluate("window.wfPosts.at(-1).revision"),'r5','Second delete confirm used refreshed revision r5');
+  assert.deepEqual(JSON.parse(await evaluate("JSON.stringify(window.wfPosts.map(p=>p.op))")),['workflow-alias','workflow-recheck','workflow-switch','workflow-delete','workflow-delete']);
+  await evaluate("document.querySelector('[data-wincu-notes-fold]').click()");
+  await until("!document.querySelector('[data-wincu-notes]')");
+  await evaluate("window.fakeFetch=window.beforeLearn;window.setSelect('learningMode','auto')");
+  await until("window.snapshot.value.learningMode==='auto'");
+  await evaluate("window.setSelect('learningMode','explicit')");
   await until("window.snapshot.value.learningMode==='explicit'&&document.getElementById('wincu-page-learningFrequency').disabled&&!document.querySelector('[data-wincu-learned]')");
   assert.deepEqual(JSON.parse(await evaluate("JSON.stringify([...document.querySelectorAll('[data-wincu-settings] .wcu-item-head')].filter(e=>e.offsetParent!==null&&e.querySelector('input[role=switch]')).filter(e=>{const s=e.querySelector('input[role=switch]').getBoundingClientRect(),n=e.querySelector('.wcu-item-title').getBoundingClientRect();return Math.abs((s.top+s.bottom)/2-(n.top+n.bottom)/2)>4}).map(e=>e.textContent))")),[],'Each switch sits on the line of its name');
   // At its widest the page is 560 px; in DSH's settings dialog it is 559 px

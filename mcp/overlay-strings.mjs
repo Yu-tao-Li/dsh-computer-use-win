@@ -80,7 +80,9 @@ const zh = {
   approveConnectBrowser: '允许连接你当前正在使用的浏览器，并按标签页授权读取或操作页面吗？',
   approveUserTab: '允许读取和操作你当前浏览器中的以下标签页吗？\n{0}',
   approveWorkflowRun: '允许运行固定工作流“{0}”吗？其中包含提交、发送或删除等敏感操作。',
+  approveWorkflowRunPersonal: '允许在你本人的浏览器（含已登录状态）中运行固定工作流“{0}”吗？\n目标站点：{1}（{2}）',
   approveWorkflowRecord: '允许在 DSH 专用浏览器的标签页 {0} 开始录制浏览器操作吗？录制不会保存输入原文与敏感字段。',
+  approveWorkflowRecordExtension: '允许在你本人浏览器（扩展连接）的标签页 {0} 开始示范录制吗？仅记录该网站步骤，不保存输入原文与敏感字段，跨站自动停止。',
   approveWorkflowSave: '允许将本地录制草稿保存为固定工作流“{0}”吗？（共 {1} 步）'
 };
 
@@ -154,7 +156,9 @@ const en = {
   approveConnectBrowser: 'Allow connecting to your current browser? Each existing tab still requires approval before access.',
   approveUserTab: 'Allow accessing and acting on this tab in your browser?\n{0}',
   approveWorkflowRun: 'Allow running the saved workflow “{0}”? It includes sensitive actions such as submitting, sending, or deleting.',
+  approveWorkflowRunPersonal: 'Allow running saved workflow “{0}” in your own signed-in browser?\nTarget site: {1} ({2})',
   approveWorkflowRecord: 'Allow starting browser workflow recording on DSH browser tab {0}? Typed values and sensitive fields are never stored.',
+  approveWorkflowRecordExtension: 'Allow demonstration recording on your own browser tab {0} (via extension)? Records steps on this site only; never saves typed values or secrets, and stops off-origin.',
   approveWorkflowSave: 'Allow saving the local workflow draft as “{0}” ({1} steps)?'
 };
 
@@ -247,7 +251,9 @@ const ru = {
   approveConnectBrowser: 'Разрешить подключение к вашему текущему браузеру? Для доступа к каждой открытой вкладке потребуется отдельное разрешение.',
   approveUserTab: 'Разрешить чтение и действия на этой вкладке вашего браузера?\n{0}',
   approveWorkflowRun: 'Разрешить запуск сохранённого сценария «{0}»? Он содержит важные действия, такие как отправка, оплата или удаление.',
+  approveWorkflowRunPersonal: 'Разрешить запуск сценария «{0}» в вашем личном браузере (с активными входами)?\nСайт: {1} ({2})',
   approveWorkflowRecord: 'Разрешить запись действий браузера на вкладке DSH {0}? Вводимые значения и секретные поля не сохраняются.',
+  approveWorkflowRecordExtension: 'Разрешить демонстрационную запись на вкладке вашего браузера {0} (через расширение)? Записываются только шаги на этом сайте, без вводимых данных.',
   approveWorkflowSave: 'Разрешить сохранение черновика сценария под именем «{0}» (шагов: {1})?'
 };
 

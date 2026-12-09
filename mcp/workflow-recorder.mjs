@@ -748,6 +748,7 @@ export class WorkflowRecorder {
     this.active = null;
     this.starting = false;
     this.stopping = null;
+    this.pendingExtensionStarts = new Map();
   }
 
   activeSession() {
@@ -780,8 +781,154 @@ export class WorkflowRecorder {
       if (!tab || tab.closed) {
         throw Error(`BROWSER_TAB_NOT_FOUND: no open browser tab ${browserTab}`);
       }
-      if (tab.browser?.source !== 'agent') {
-        throw Error('WCU_POLICY_DENIED: workflow recording is only allowed on the DSH dedicated browser.');
+      const source = tab.browser?.source;
+      if (source !== 'agent' && source !== 'extension') {
+        throw Error('WCU_POLICY_DENIED: workflow recording is only allowed on the DSH dedicated browser or a connected DSH browser extension.');
+      }
+      if (source === 'extension') {
+        if (tab.browser?.workflowRecording !== true) {
+          throw Error('WORKFLOW_EXTENSION_UPDATE_REQUIRED: update or reload the DSH browser extension to 0.1.2 or later to enable demonstration recording.');
+        }
+        const nowTs = Date.now();
+        for (const [k, entry] of this.pendingExtensionStarts) {
+          if (!entry || entry.expiresAt <= nowTs) this.pendingExtensionStarts.delete(k);
+        }
+        const sessionScopeKey = typeof request?.traceScope?.sessionId === 'string' ? request.traceScope.sessionId : '';
+        const pendingKey = `${sessionScopeKey}|${tab.key}`;
+        const browserKey = String(tab.browser?.key ?? '');
+        const connectionId = String(tab.browser?.connectionId ?? tab.browser?.url ?? '');
+        const tabGeneration = String(tab.targetId ?? tab.key);
+        let tabOrigin = '';
+        try { const u = new URL(tab.url || ''); if (u.protocol === 'http:' || u.protocol === 'https:') tabOrigin = u.origin; } catch {}
+        const existingPending = this.pendingExtensionStarts.get(pendingKey);
+        const canReusePending = Boolean(
+          existingPending &&
+          existingPending.expiresAt > nowTs &&
+          existingPending.browserKey === browserKey &&
+          existingPending.connectionId === connectionId &&
+          existingPending.tabGeneration === tabGeneration &&
+          existingPending.origin === tabOrigin
+        );
+        const recordingId = canReusePending
+          ? existingPending.recordingId
+          : `rec-${randomUUID().replace(/-/g, '').slice(0, 20)}`;
+        const session = {
+          mode: 'extension',
+          recordingId,
+          pendingKey,
+          lane,
+          tab,
+          mainFrameId: '',
+          recordToken: '',
+          worldName: '',
+          isolatedContextIds: new Set(),
+          suppressAutoEvents: false,
+          totalEvents: 0,
+          eventWindowStart: Date.now(),
+          eventWindowCount: 0,
+          lastClickAt: 0,
+          title: cleanTextHint(name || (isSafeTitle(tab.title) ? tab.title : '') || 'Recorded workflow', 180) || 'Recorded workflow',
+          description: description ? cleanTextHint(description, 500) : undefined,
+          expectedOrigin: '',
+          initialRoute: '',
+          initialQueryOrHashRedacted: false,
+          expectedTitleHint: isSafeTitle(tab.title) ? cleanTextHint(tab.title, 120) : undefined,
+          lastNavigatedUrl: '',
+          lastNavigatedQueryOrHashRedacted: false,
+          steps: [],
+          usedKeys: new Set(),
+          lastSetValueBySelector: new Map(),
+          scriptIdentifier: null,
+          unsubCdp: null,
+          unsubAutoHook: null,
+          cleaningUp: false
+        };
+        const onCdpEvent = (arg1, arg2, arg3) => {
+          const msg = arg1 && typeof arg1 === 'object' && 'method' in arg1
+            ? arg1
+            : { method: arg1, params: arg2 ?? {}, sessionId: arg3 };
+          this.handleCdpEvent(session, msg);
+        };
+        try {
+          if (typeof lane.onCdpEvent === 'function') {
+            session.unsubCdp = lane.onCdpEvent(tab, onCdpEvent);
+          } else if (tab.browser?.cdp?.listeners instanceof Set) {
+            tab.browser.cdp.listeners.add(onCdpEvent);
+            session.unsubCdp = () => tab.browser.cdp.listeners.delete(onCdpEvent);
+          }
+          // Extension recording uses its own browser-level command and separate
+          // popup consent without acquiring normal tab control permission.
+          const started = await tab.browser.cdp.send('DSH.recordStart', {
+            targetId: tab.targetId,
+            recordingId
+          });
+          this.pendingExtensionStarts.delete(pendingKey);
+          if (started?.unsafeUrl === true) {
+            session.expectedOrigin = started?.origin || tabOrigin || '';
+            session.steps.push({
+              type: 'manual_barrier',
+              reason: 'UNSAFE_NAVIGATION_URL',
+              errorCode: 'WORKFLOW_MANUAL_BARRIER'
+            });
+          } else if (typeof started?.urlTemplate === 'string' && started.urlTemplate) {
+            try {
+              const verified = sanitizeUrlForWorkflow(started.urlTemplate);
+              const qRedacted = Boolean(started.queryOrHashRedacted || verified.queryOrHashRedacted);
+              session.expectedOrigin = started?.origin || verified.origin;
+              session.initialRoute = verified.urlTemplate;
+              session.initialQueryOrHashRedacted = qRedacted;
+              session.lastNavigatedUrl = verified.urlTemplate;
+              session.lastNavigatedQueryOrHashRedacted = qRedacted;
+            } catch {
+              session.expectedOrigin = started?.origin || '';
+            }
+          } else {
+            const rawUrl = started?.url || tab.url || '';
+            if (rawUrl && !/^about:blank$/i.test(rawUrl)) {
+              try {
+                const sanitized = sanitizeUrlForWorkflow(rawUrl);
+                const qRedacted = Boolean(started?.queryOrHashRedacted || sanitized.queryOrHashRedacted);
+                session.expectedOrigin = started?.origin || sanitized.origin;
+                session.initialRoute = sanitized.urlTemplate;
+                session.initialQueryOrHashRedacted = qRedacted;
+                session.lastNavigatedUrl = sanitized.urlTemplate;
+                session.lastNavigatedQueryOrHashRedacted = qRedacted;
+              } catch {
+                session.expectedOrigin = started?.origin || '';
+              }
+            } else if (started?.origin) {
+              session.expectedOrigin = started.origin;
+            }
+          }
+          this.active = session;
+          lane.setRecordingActive?.(tab.key, true);
+          lane.registerRecordingCleanup?.(tab.key, () => this.cleanupForClose(tab.key));
+        } catch (error) {
+          session.unsubCdp?.();
+          lane.setRecordingActive?.(tab.key, false);
+          this.active = null;
+          if (/RECORD_APPROVAL_REQUIRED/.test(String(error?.message ?? error))) {
+            this.pendingExtensionStarts.set(pendingKey, {
+              recordingId,
+              sessionScopeKey,
+              tabKey: tab.key,
+              browserKey,
+              connectionId,
+              tabGeneration,
+              origin: tabOrigin,
+              expiresAt: Date.now() + 120000
+            });
+          } else {
+            this.pendingExtensionStarts.delete(pendingKey);
+          }
+          throw error;
+        }
+        return {
+          recording: true,
+          browserTab: tab.key,
+          browserSource: 'extension',
+          ...(session.expectedOrigin ? { origin: session.expectedOrigin } : {})
+        };
       }
       if (tab.browser?.headless === true) {
         throw Error('WORKFLOW_RECORDING_REQUIRES_VISIBLE_BROWSER: workflow recording requires a visible DSH dedicated browser (Show window enabled).');
@@ -950,6 +1097,56 @@ export class WorkflowRecorder {
       void this.cleanupForClose(session.tab.key);
       return;
     }
+    if (session.mode === 'extension') {
+      if (method === 'DSH.recordingStopped') {
+        if (!params.recordingId || params.recordingId === session.recordingId) {
+          void this.cleanupForClose(session.tab.key);
+        }
+        return;
+      }
+      if (method === 'DSH.recordingEvent') {
+        if (params.recordingId !== session.recordingId || !params.event || typeof params.event !== 'object') return;
+        const now = Date.now();
+        if (now - session.eventWindowStart >= 1000) {
+          session.eventWindowStart = now;
+          session.eventWindowCount = 0;
+        }
+        if (session.totalEvents >= MAX_EVENTS_PER_SESSION || session.eventWindowCount >= MAX_EVENTS_PER_SECOND) return;
+        session.totalEvents++;
+        session.eventWindowCount++;
+        this.recordDomEvent(session, params.event);
+        return;
+      }
+      if (method === 'DSH.recordingNavigated') {
+        if (params.recordingId !== session.recordingId) return;
+        if (params.unsafeUrl === true) {
+          this.recordUnsafeNavigationBarrier(session);
+          return;
+        }
+        if (typeof params.urlTemplate === 'string' && params.urlTemplate) {
+          try {
+            const verified = sanitizeUrlForWorkflow(params.urlTemplate);
+            this.recordSanitizedNavigation(session, {
+              origin: params.origin || verified.origin,
+              urlTemplate: verified.urlTemplate,
+              queryOrHashRedacted: Boolean(params.queryOrHashRedacted || verified.queryOrHashRedacted)
+            });
+          } catch {
+            this.recordUnsafeNavigationBarrier(session);
+          }
+          return;
+        }
+        if (typeof params.url === 'string') {
+          this.recordSameOriginNavigation(session, params.url);
+        }
+        return;
+      }
+      if (method === 'DSH.userStopped') {
+        void this.cleanupForClose(session.tab.key);
+        return;
+      }
+      return;
+    }
     if (method === 'Target.targetCreated' && params.targetInfo?.openerId === session.tab.targetId) {
       const last = session.steps.at(-1);
       if (!(last?.type === 'manual_barrier' && last.reason === 'POPUP_TAB_UNSUPPORTED') && session.steps.length < MAX_WORKFLOW_STEPS) {
@@ -997,60 +1194,7 @@ export class WorkflowRecorder {
     if (isMainFrameNav) {
       if (automated) return;
       const rawUrl = method === 'Page.navigatedWithinDocument' ? params.url : params.frame?.url;
-      if (!rawUrl || /^about:blank$/i.test(rawUrl)) return;
-      let sanitized;
-      try {
-        sanitized = sanitizeUrlForWorkflow(rawUrl);
-      } catch {
-        const last = session.steps.at(-1);
-        if (!(last?.type === 'manual_barrier' && last.reason === 'UNSAFE_NAVIGATION_URL') && session.steps.length < MAX_WORKFLOW_STEPS) {
-          session.steps.push({
-            type: 'manual_barrier',
-            reason: 'UNSAFE_NAVIGATION_URL',
-            errorCode: 'WORKFLOW_MANUAL_BARRIER'
-          });
-        }
-        return;
-      }
-      const samePathClean =
-        sanitized.urlTemplate === session.lastNavigatedUrl &&
-        !sanitized.queryOrHashRedacted &&
-        !session.lastNavigatedQueryOrHashRedacted;
-      if (samePathClean) return;
-      const samePathBothRedacted =
-        sanitized.urlTemplate === session.lastNavigatedUrl &&
-        sanitized.queryOrHashRedacted &&
-        session.lastNavigatedQueryOrHashRedacted;
-      session.lastNavigatedUrl = sanitized.urlTemplate;
-      session.lastNavigatedQueryOrHashRedacted = sanitized.queryOrHashRedacted;
-      if (!session.initialRoute) {
-        session.initialRoute = sanitized.urlTemplate;
-        session.initialQueryOrHashRedacted = sanitized.queryOrHashRedacted;
-      }
-      session.expectedOrigin ||= sanitized.origin;
-      if (samePathBothRedacted) return;
-      if (session.steps.length < MAX_WORKFLOW_STEPS) {
-        const lastStep = session.steps.at(-1);
-        const clickTriggered =
-          session.lastClickAt > 0 &&
-          Date.now() - session.lastClickAt <= CLICK_NAVIGATION_WINDOW_MS &&
-          (lastStep?.type === 'click' || lastStep?.type === 'keypress');
-        if (clickTriggered) {
-          session.steps.push({
-            type: 'wait_for',
-            urlPrefix: sanitized.urlTemplate,
-            ...(sanitized.queryOrHashRedacted ? { queryOrHashRedacted: true } : {}),
-            timeoutMs: 5000
-          });
-        } else {
-          session.steps.push({
-            type: 'navigate',
-            urlTemplate: sanitized.urlTemplate,
-            origin: sanitized.origin,
-            ...(sanitized.queryOrHashRedacted ? { queryOrHashRedacted: true } : {})
-          });
-        }
-      }
+      this.recordSameOriginNavigation(session, rawUrl);
       return;
     }
 
@@ -1080,6 +1224,71 @@ export class WorkflowRecorder {
     }
   }
 
+  recordUnsafeNavigationBarrier(session) {
+    const last = session.steps.at(-1);
+    if (!(last?.type === 'manual_barrier' && last.reason === 'UNSAFE_NAVIGATION_URL') && session.steps.length < MAX_WORKFLOW_STEPS) {
+      session.steps.push({
+        type: 'manual_barrier',
+        reason: 'UNSAFE_NAVIGATION_URL',
+        errorCode: 'WORKFLOW_MANUAL_BARRIER'
+      });
+    }
+  }
+
+  recordSanitizedNavigation(session, sanitized) {
+    const samePathClean =
+      sanitized.urlTemplate === session.lastNavigatedUrl &&
+      !sanitized.queryOrHashRedacted &&
+      !session.lastNavigatedQueryOrHashRedacted;
+    if (samePathClean) return;
+    const samePathBothRedacted =
+      sanitized.urlTemplate === session.lastNavigatedUrl &&
+      sanitized.queryOrHashRedacted &&
+      session.lastNavigatedQueryOrHashRedacted;
+    session.lastNavigatedUrl = sanitized.urlTemplate;
+    session.lastNavigatedQueryOrHashRedacted = sanitized.queryOrHashRedacted;
+    if (!session.initialRoute) {
+      session.initialRoute = sanitized.urlTemplate;
+      session.initialQueryOrHashRedacted = sanitized.queryOrHashRedacted;
+    }
+    session.expectedOrigin ||= sanitized.origin;
+    if (samePathBothRedacted) return;
+    if (session.steps.length < MAX_WORKFLOW_STEPS) {
+      const lastStep = session.steps.at(-1);
+      const clickTriggered =
+        session.lastClickAt > 0 &&
+        Date.now() - session.lastClickAt <= CLICK_NAVIGATION_WINDOW_MS &&
+        (lastStep?.type === 'click' || lastStep?.type === 'keypress');
+      if (clickTriggered) {
+        session.steps.push({
+          type: 'wait_for',
+          urlPrefix: sanitized.urlTemplate,
+          ...(sanitized.queryOrHashRedacted ? { queryOrHashRedacted: true } : {}),
+          timeoutMs: 5000
+        });
+      } else {
+        session.steps.push({
+          type: 'navigate',
+          urlTemplate: sanitized.urlTemplate,
+          origin: sanitized.origin,
+          ...(sanitized.queryOrHashRedacted ? { queryOrHashRedacted: true } : {})
+        });
+      }
+    }
+  }
+
+  recordSameOriginNavigation(session, rawUrl) {
+    if (!rawUrl || /^about:blank$/i.test(rawUrl)) return;
+    let sanitized;
+    try {
+      sanitized = sanitizeUrlForWorkflow(rawUrl);
+    } catch {
+      this.recordUnsafeNavigationBarrier(session);
+      return;
+    }
+    this.recordSanitizedNavigation(session, sanitized);
+  }
+
   recordDomEvent(session, payload) {
     if (session.steps.length >= MAX_WORKFLOW_STEPS && payload.kind !== 'submit') return;
     const { selector, fallbackSelectors } = cleanSelectorList(payload.selector, payload.fallbackSelectors);
@@ -1097,7 +1306,19 @@ export class WorkflowRecorder {
     }
 
     if (payload.kind === 'click') {
-      if (!selector) return;
+      if (!selector) {
+        if (payload.sensitive === true) {
+          const last = session.steps.at(-1);
+          if (!(last?.type === 'manual_barrier' && last.reason === 'SENSITIVE_CLICK_TARGET') && session.steps.length < MAX_WORKFLOW_STEPS) {
+            session.steps.push({
+              type: 'manual_barrier',
+              reason: 'SENSITIVE_CLICK_TARGET',
+              errorCode: 'WORKFLOW_MANUAL_BARRIER'
+            });
+          }
+        }
+        return;
+      }
       const textHint = payload.sensitive ? undefined : cleanTextHint(payload.textHint, 80);
       const risk = classifyWorkflowClickRisk({
         selector,
@@ -1125,7 +1346,6 @@ export class WorkflowRecorder {
     }
 
     if (payload.kind === 'set_value') {
-      if (!selector) return;
       const sensitive = payload.sensitive === true || isSensitiveFieldMeta({
         inputType: payload.inputType,
         autocomplete: payload.autocomplete,
@@ -1135,6 +1355,19 @@ export class WorkflowRecorder {
         placeholder: payload.placeholder,
         selector
       });
+      if (!selector) {
+        if (sensitive) {
+          const last = session.steps.at(-1);
+          if (!(last?.type === 'manual_barrier' && last.reason === 'SENSITIVE_INPUT') && session.steps.length < MAX_WORKFLOW_STEPS) {
+            session.steps.push({
+              type: 'manual_barrier',
+              reason: 'SENSITIVE_INPUT',
+              errorCode: 'WORKFLOW_MANUAL_BARRIER'
+            });
+          }
+        }
+        return;
+      }
       const last = session.steps.at(-1);
       if (last?.type === 'set_value' && last.selector === selector) {
         if (sensitive) last.sensitive = true;
@@ -1180,6 +1413,8 @@ export class WorkflowRecorder {
       session.steps.push({
         type: 'keypress',
         key: 'Enter',
+        ...(selector ? { selector } : {}),
+        ...(fallbackSelectors.length ? { fallbackSelectors } : {}),
         ...(session.lastNavigatedUrl ? { expectedRoute: session.lastNavigatedUrl } : {}),
         ...(session.lastNavigatedQueryOrHashRedacted ? { queryOrHashRedacted: true } : {}),
         risky: true,
@@ -1190,6 +1425,15 @@ export class WorkflowRecorder {
 
   async teardownPageInstrumentation(session) {
     const { lane, tab, scriptIdentifier, isolatedContextIds } = session;
+    if (session.mode === 'extension') {
+      if (tab?.browser?.cdp?.send && !tab.browser.cdp.closed) {
+        await tab.browser.cdp.send('DSH.recordStop', {
+          targetId: tab.targetId,
+          recordingId: session.recordingId
+        }, undefined, 3000).catch(() => {});
+      }
+      return;
+    }
     if (tab.closed || !tab.sessionId) return;
     const cleanupExpr = 'try { globalThis.__wcuRecorderCleanup?.(); } catch {}';
     for (const ctxId of isolatedContextIds) {
@@ -1231,6 +1475,7 @@ export class WorkflowRecorder {
       try {
         session.unsubCdp?.();
         session.unsubAutoHook?.();
+        this.clearPendingForTab(session.tab.key);
         await this.teardownPageInstrumentation(session);
       } finally {
         session.lane.setRecordingActive?.(session.tab.key, false);
@@ -1255,7 +1500,18 @@ export class WorkflowRecorder {
     }
   }
 
+  clearPendingForTab(tabKey) {
+    if (!tabKey) {
+      this.pendingExtensionStarts.clear();
+      return;
+    }
+    for (const [k, entry] of this.pendingExtensionStarts) {
+      if (entry?.tabKey === tabKey) this.pendingExtensionStarts.delete(k);
+    }
+  }
+
   async cleanupForClose(tabKey) {
+    this.clearPendingForTab(tabKey);
     const session = this.active;
     if (!session || (tabKey && session.tab.key !== tabKey)) return null;
     this.active = null;

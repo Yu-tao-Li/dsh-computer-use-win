@@ -196,6 +196,9 @@ export function buildServerInstructions(settings = {}, allowed = enabledToolsFor
   const officeInstructions = computerUseEnabled && normalized.desktopTarget !== 'hyperv' && allowedSet.has('launch_app')
     ? 'Office edits that need real keys: if foreground input is allowed, open a separate copy with launch_app desktop:"current", preserve unsaved work on the hidden desktop, and verify the saved file.'
     : '';
-  const parts = [isManagementOnly ? capabilityInstructions : '', routingInstructions, desktopInstructions, officeInstructions, taskInstructions].filter(Boolean);
+  const learningInstructions = allowedSet.has('batch')
+    ? 'Learning & workflows: when asked after a task to learn/remember ("学一下"), inspect recent redacted actions from the plugin\'s in-memory ring buffer via batch experience.recent (only when the user explicitly asked in this turn; tool output still enters conversation history, and private manual actions are never reconstructed) and save concise notes or a verified workflow with helpful aliases. When asked to watch the user demonstrate ("看我做一遍"), start single-tab recording via batch testCase.start_record (DSH browser or updated Chrome/Edge extension 0.1.2) and save only after explicit confirmation.'
+    : '';
+  const parts = [isManagementOnly ? capabilityInstructions : '', routingInstructions, desktopInstructions, officeInstructions, learningInstructions, taskInstructions].filter(Boolean);
   return parts.length ? parts.join('\n\n') : undefined;
 }

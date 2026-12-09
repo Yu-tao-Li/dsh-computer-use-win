@@ -580,10 +580,34 @@ window.__ModuleLoader__.load({
     "frequency_weekly": "每周",
     "frequency_tasks20": "每 20 次",
     "learnedCount": "已学到 {notes} 条经验（{apps} 个应用）",
+    "learnedCountBoth": "已学到 {notes} 条经验、{workflows} 个流程（{apps} 个应用/网站）",
+    "learnedCountWorkflows": "已保存 {workflows} 个流程",
     "learnedNone": "还没有经验。任务做完后说“学一下”即可。",
     "learnedNoneAuto": "还没有经验。用过几次后会自动整理。",
     "learnedView": "查看",
     "learnedTitle": "学到的经验",
+    "learnedTitleAll": "已学到的内容",
+    "learnedWorkflowsHeading": "固定流程",
+    "workflowTag": "流程",
+    "workflowRecheckTag": "待复验",
+    "workflowDisabledTag": "已停用",
+    "workflowSteps": "{steps} 步",
+    "workflowAliasesLabel": "触发词：{aliases}",
+    "workflowEditAlias": "关键词",
+    "workflowAliasPlaceholder": "用逗号分隔，如：报销, 提交周报",
+    "workflowAliasSave": "保存",
+    "workflowAliasCancel": "取消",
+    "workflowAliasError": "关键词最多 12 个，每个不超过 40 字。",
+    "workflowMarkChecked": "标记已复验",
+    "workflowDisable": "停用",
+    "workflowEnable": "启用",
+    "workflowDelete": "删除",
+    "workflowDeletePrompt": "删除此流程？",
+    "workflowDeleteConfirm": "确认删除",
+    "workflowDesktopTarget": "桌面应用",
+    "workflowBrowserTarget": "网页",
+    "workflowActionError": "操作失败，请重试。",
+    "workflowConflictError": "流程已被更新，请核对后重试。",
     "learnedReview": "立即整理",
     "learnedReviewing": "正在整理…",
     "learnedReviewNext": "下次任务结束时整理",
@@ -1300,10 +1324,34 @@ window.__ModuleLoader__.load({
     "frequency_weekly": "Weekly",
     "frequency_tasks20": "Every 20",
     "learnedCount": "{notes} notes learned ({apps} apps)",
+    "learnedCountBoth": "{notes} notes and {workflows} workflows ({apps} apps/sites)",
+    "learnedCountWorkflows": "{workflows} workflows saved",
     "learnedNone": "No notes yet. Say “learn this” after a task.",
     "learnedNoneAuto": "No notes yet. They come after a few tasks.",
     "learnedView": "View",
     "learnedTitle": "Learned notes",
+    "learnedTitleAll": "Learned notes & workflows",
+    "learnedWorkflowsHeading": "Saved workflows",
+    "workflowTag": "Workflow",
+    "workflowRecheckTag": "Needs recheck",
+    "workflowDisabledTag": "Off",
+    "workflowSteps": "{steps} steps",
+    "workflowAliasesLabel": "Keywords: {aliases}",
+    "workflowEditAlias": "Keywords",
+    "workflowAliasPlaceholder": "Comma-separated, e.g. expense, weekly report",
+    "workflowAliasSave": "Save",
+    "workflowAliasCancel": "Cancel",
+    "workflowAliasError": "Up to 12 keywords, max 40 chars each.",
+    "workflowMarkChecked": "Mark checked",
+    "workflowDisable": "Turn off",
+    "workflowEnable": "Turn on",
+    "workflowDelete": "Delete",
+    "workflowDeletePrompt": "Delete this workflow?",
+    "workflowDeleteConfirm": "Confirm delete",
+    "workflowDesktopTarget": "Desktop app",
+    "workflowBrowserTarget": "Web page",
+    "workflowActionError": "Action failed. Try again.",
+    "workflowConflictError": "Workflow changed; review and try again.",
     "learnedReview": "Review now",
     "learnedReviewing": "Reviewing…",
     "learnedReviewNext": "Reviews after the next task",
@@ -2035,8 +2083,8 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-item:has(select[id$="-learningFrequency"]:disabled) .wcu-art{opacity:.55}
       [data-wincu-settings] .wcu-learned{margin:6px 0 0 76px;font-size:12px;line-height:18px;color:var(--wcu-subtle)}
       [data-wincu-settings] .wcu-learned-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 14px}
-      [data-wincu-settings] :is(.wcu-learned-line,.wcu-notes li) button{height:18px;padding:0;border:0;border-radius:0;background:none;color:var(--dsw-alias-label-link,#71a7ff);font-size:12px;line-height:18px}
-      [data-wincu-settings] :is(.wcu-learned-line,.wcu-notes li) button:hover:enabled{background:none;text-decoration:underline}
+      [data-wincu-settings] :is(.wcu-learned-line,.wcu-notes li,.wcu-wf-actions,.wcu-wf-alias-edit) button{height:18px;padding:0;border:0;border-radius:0;background:none;color:var(--dsw-alias-label-link,#71a7ff);font-size:12px;line-height:18px;white-space:nowrap}
+      [data-wincu-settings] :is(.wcu-learned-line,.wcu-notes li,.wcu-wf-actions,.wcu-wf-alias-edit) button:hover:enabled{background:none;text-decoration:underline}
       [data-wincu-settings] .wcu-learned .wcu-hint{margin:2px 0 0}
       [data-wincu-settings] .wcu-notes{margin:6px 0 0;padding:4px 10px 8px;border:.5px solid var(--wcu-line-strong);border-radius:var(--dsw-radius-sm,8px)}
       [data-wincu-settings] .wcu-notes-head{display:flex;align-items:center;justify-content:space-between;color:var(--wcu-muted)}
@@ -2046,6 +2094,22 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-notes li>span{flex:1;min-width:0}
       [data-wincu-settings] .wcu-notes li small{display:block;font-size:11.5px;color:var(--wcu-subtle)}
       [data-wincu-settings] .wcu-notes li[data-off]>span{opacity:.6}
+      [data-wincu-settings] .wcu-workflows{margin-top:6px}
+      [data-wincu-settings] .wcu-workflows[data-divided]{margin-top:8px;padding-top:4px;border-top:.5px solid var(--wcu-line)}
+      [data-wincu-settings] .wcu-wf-item{padding:5px 0;font-size:12.5px;line-height:18px;color:var(--wcu-muted)}
+      [data-wincu-settings] .wcu-wf-item+.wcu-wf-item{border-top:.5px solid var(--wcu-line)}
+      [data-wincu-settings] .wcu-wf-item[data-off]:not([data-confirming]) .wcu-wf-body{opacity:.6}
+      [data-wincu-settings] .wcu-wf-head{display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px}
+      [data-wincu-settings] .wcu-wf-name{color:var(--wcu-fg);font-weight:500;overflow-wrap:anywhere}
+      [data-wincu-settings] .wcu-wf-head .wcu-tag{margin-right:0}
+      [data-wincu-settings] .wcu-tag[data-tone=warn]{color:var(--dsw-alias-state-warning-primary,#b26a00);border-color:color-mix(in srgb,var(--dsw-alias-state-warning-primary,#b26a00) 45%,transparent)}
+      [data-wincu-settings] .wcu-wf-meta{display:block;margin-top:1px;font-size:11.5px;line-height:16px;color:var(--wcu-subtle);overflow-wrap:anywhere}
+      [data-wincu-settings] .wcu-wf-actions{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:flex-end;gap:2px 12px;margin-top:3px}
+      [data-wincu-settings] .wcu-wf-confirm-label{margin-right:auto;font-size:11.5px;color:var(--wcu-fg)}
+      [data-wincu-settings] .wcu-wf-actions button[data-tone=error],[data-wincu-settings] .wcu-wf-err[data-tone=error]{color:var(--dsw-alias-state-error-primary,#d13838)}
+      [data-wincu-settings] .wcu-wf-alias-edit{display:flex;align-items:center;gap:8px;margin-top:4px}
+      [data-wincu-settings] .wcu-wf-alias-edit input{flex:1;min-width:0;height:26px;padding:0 8px;border:.5px solid var(--wcu-line-strong);border-radius:var(--dsw-radius-sm,6px);background:var(--wcu-control);color:var(--wcu-fg);font:12px/24px inherit}
+      [data-wincu-settings] .wcu-wf-err{margin:2px 0 0;font-size:11.5px;line-height:16px}
       [data-wincu-settings] .wcu-field .wcu-path{flex:1;width:auto;min-width:200px}
       [data-wincu-settings] .wcu-field.wcu-path-field{flex-wrap:nowrap}
       [data-wincu-settings] .wcu-path-field>:is(label,button){white-space:nowrap;flex:none}
@@ -2508,48 +2572,128 @@ window.__ModuleLoader__.load({
           command('$env:HF_ENDPOINT = "https://hf-mirror.com"\n& $visionPython "'+script+'" --prepare "$env:LOCALAPPDATA\\dsh-vision\\models"'),
           h('a',{href:'https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/main/docs/wiki/mcp-tools.md#local-visual-controls',target:'_blank',rel:'noopener noreferrer'},t('visionOffline'))));
     }
-    // Self-learning (自我学习): how many notes DSH keeps, a list to check,
-    // switch back on and delete them, and in automatic mode a review on request.
+    // Self-learning & saved workflows (已学到的内容): unified summary line and
+    // expandable manager for app notes and saved workflows.
     const EXPERIENCE_ROUTE='/dsh-computer-use-win/api/experience';
     function Learned({t,mode}){
       const [data,setData]=React.useState(null);
       const [open,setOpen]=React.useState(false);
       const [message,setMessage]=React.useState('');
       const [busy,setBusy]=React.useState(false);
+      const [editingWf,setEditingWf]=React.useState(null);
+      const [deletingWf,setDeletingWf]=React.useState(null);
+      const [aliasDraft,setAliasDraft]=React.useState('');
+      const [wfError,setWfError]=React.useState(null);
       // An older plugin half without the route answers 404: the line stays away.
       const load=React.useCallback(()=>requestJson(EXPERIENCE_ROUTE,{headers:{'x-wcu-request':'1'},timeoutMs:10000}).then(({ok,data})=>setData(ok&&data?.ok?data:null)).catch(()=>setData(null)),[]);
       React.useEffect(()=>{void load();},[load,mode]);
       React.useEffect(()=>{if(!data?.reviewing)return undefined;const timer=setInterval(()=>{void load();},3000);return ()=>clearInterval(timer);},[data?.reviewing,load]);
       if(!data)return null;
-      const apps=data.apps??[],total=data.notes??0;
-      if(mode==='off'&&!total)return null;
+      const apps=data.apps??[],total=data.notes??0,workflows=Array.isArray(data.workflows)?data.workflows:[],wfTotal=workflows.length;
+      const hasAny=total>0||wfTotal>0;
+      if(mode==='off'&&!hasAny)return null;
       const post=async body=>{
-        setBusy(true);
-        try{const {ok,data:result}=await requestJson(EXPERIENCE_ROUTE,{method:'POST',body,headers:{'x-wcu-request':'1'},timeoutMs:15000});await load();return ok?result:null;}
-        catch{return null;}finally{setBusy(false);}
+        setBusy(true);setWfError(null);
+        try{const {ok,status:code,data:result}=await requestJson(EXPERIENCE_ROUTE,{method:'POST',body,headers:{'x-wcu-request':'1'},timeoutMs:15000});await load();return ok&&result?.ok!==false?{ok:true,result}:{ok:false,status:code,error:result?.error};}
+        catch{return {ok:false,status:0,error:'NETWORK_ERROR'};}finally{setBusy(false);}
       };
       const review=async()=>{
-        const result=await post({op:'review'});
+        const res=await post({op:'review'});
+        const result=res?.ok?res.result:null;
         setMessage(!result?'learnedReviewFailed':result.started?'':result.reason==='nextTurn'?'learnedReviewNext':'learnedReviewNothing');
       };
+      const saveAliases=async target=>{
+        const parts=aliasDraft.split(/[,，\n]/).map(s=>s.trim()).filter(Boolean);
+        const deduped=[];
+        const seen=new Set();
+        for(const p of parts){
+          if([...p].length>40){setWfError({name:target.name,text:t('workflowAliasError')});return;}
+          const k=p.toLowerCase();
+          if(!seen.has(k)){seen.add(k);deduped.push(p);}
+        }
+        if(deduped.length>12){setWfError({name:target.name,text:t('workflowAliasError')});return;}
+        const res=await post({op:'workflow-alias',name:target.name,aliases:deduped,revision:target.revision,digest:target.digest});
+        if(!res?.ok){
+          if(res?.status===409||res?.error==='WORKFLOW_CONFLICT')setEditingWf(null);
+          setWfError({name:target.name,text:t(res?.status===409||res?.error==='WORKFLOW_CONFLICT'?'workflowConflictError':'workflowActionError')});
+          return;
+        }
+        setEditingWf(null);setAliasDraft('');setWfError(null);
+      };
+      const runWfAction=async body=>{
+        const res=await post(body);
+        if(!res?.ok){
+          if(res?.status===409||res?.error==='WORKFLOW_CONFLICT'){
+            if(body.op==='workflow-delete')setDeletingWf(null);
+            setWfError({name:body.name,text:t('workflowConflictError')});
+          }else{
+            setWfError({name:body.name,text:t('workflowActionError')});
+          }
+          return;
+        }
+        if(body.op==='workflow-delete')setDeletingWf(null);
+      };
+      const canonicalKey=k=>typeof k==='string'&&/^(?:win|web):/.test(k);
+      const distinctGroups=new Set([...apps.map(a=>a.key).filter(canonicalKey),...workflows.map(w=>w.appKey).filter(canonicalKey)]);
+      const countText=total>0&&wfTotal>0
+        ?fill(t('learnedCountBoth'),{notes:total,workflows:wfTotal,apps:distinctGroups.size||apps.length})
+        :total>0
+          ?fill(t('learnedCount'),{notes:total,apps:apps.length})
+          :wfTotal>0
+            ?fill(t('learnedCountWorkflows'),{workflows:wfTotal})
+            :t(mode==='auto'?'learnedNoneAuto':'learnedNone');
       const last=data.lastResult;
       const status=data.reviewing?t('learnedReviewing'):message?t(message):last?.error&&mode==='auto'?t('learnedReviewFailed'):last?.at&&mode==='auto'?fill(t('learnedReviewDone'),{runs:last.runs,added:last.added}):'';
       return h('div',{className:'wcu-learned','data-wincu-learned':true},
         h('div',{className:'wcu-learned-line'},
-          h('span',{'data-wincu-learned-count':total},total?fill(t('learnedCount'),{notes:total,apps:apps.length}):t(mode==='auto'?'learnedNoneAuto':'learnedNone')),
-          total>0&&!open&&h('button',{type:'button','data-wincu-learned-view':true,onClick:()=>setOpen(true)},t('learnedView')),
+          h('span',{'data-wincu-learned-count':total},countText),
+          hasAny&&!open&&h('button',{type:'button','data-wincu-learned-view':true,onClick:()=>setOpen(true)},t('learnedView')),
           mode==='auto'&&h('button',{type:'button','data-wincu-learned-review':true,disabled:busy||data.reviewing||!data.pending,title:data.pending?fill(t('learnedPending'),{count:data.pending}):t('learnedReviewNothing'),onClick:()=>{void review();}},t('learnedReview')),
           status&&h('span',{role:'status','data-wincu-learned-status':true},status)),
         mode==='off'&&total>0&&h('p',{className:'wcu-hint','data-wincu-learned-off':true},t('learnedOffNote')),
-        open&&total>0&&h('div',{className:'wcu-notes','data-wincu-notes':true},
-          h('div',{className:'wcu-notes-head'},h('strong',null,t('learnedTitle')),
-            h('button',{type:'button',className:'wcu-fold','data-wincu-notes-fold':true,onClick:()=>setOpen(false)},t('compactNote'))),
-          ...apps.map(app=>h('section',{key:app.key},h('h4',null,app.label),
+        open&&hasAny&&h('div',{className:'wcu-notes','data-wincu-notes':true},
+          h('div',{className:'wcu-notes-head'},h('strong',null,wfTotal>0?t('learnedTitleAll'):t('learnedTitle')),
+            h('button',{type:'button',className:'wcu-fold','data-wincu-notes-fold':true,onClick:()=>{setOpen(false);setEditingWf(null);setDeletingWf(null);setWfError(null);}},t('compactNote'))),
+          apps.length>0&&apps.map(app=>h('section',{key:app.key},h('h4',null,app.label),
             h('ul',null,...app.notes.map(note=>h('li',{key:note.id,'data-off':note.off?true:undefined,'data-wincu-note':note.id},
               h('span',null,note.kind==='avoid'&&h('span',{className:'wcu-tag'},t('noteAvoid')),note.text,
                 h('small',null,[t(note.source==='auto'?'noteAuto':'noteUser'),note.shown?fill(t('noteStats'),{shown:note.shown,wins:note.wins}):'',note.off?t('noteOff'):''].filter(Boolean).join(' · '))),
               note.off&&h('button',{type:'button',disabled:busy,'data-wincu-note-on':note.id,onClick:()=>{void post({op:'switch',key:app.key,id:note.id,off:false});}},t('noteEnable')),
-              h('button',{type:'button',disabled:busy,'data-wincu-note-delete':note.id,onClick:()=>{void post({op:'delete',key:app.key,id:note.id});}},t('noteDelete')))))))));
+              h('button',{type:'button',disabled:busy,'data-wincu-note-delete':note.id,onClick:()=>{void post({op:'delete',key:app.key,id:note.id});}},t('noteDelete'))))))),
+          wfTotal>0&&h('div',{className:'wcu-workflows','data-wincu-workflows':true,'data-divided':apps.length>0?true:undefined},
+            h('h4',null,t('learnedWorkflowsHeading')),
+            ...workflows.map(wf=>{
+              const editing=editingWf?.name===wf.name;
+              const confirmingDelete=deletingWf?.name===wf.name;
+              const rowError=wfError?.name===wf.name?wfError.text:'';
+              const wfGuard={revision:String(wf.revision??''),digest:String(wf.digest??'')};
+              const targetText=wf.appLabel||wf.origin||t(wf.version===2?'workflowBrowserTarget':'workflowDesktopTarget');
+              const metaParts=[targetText,fill(t('workflowSteps'),{steps:wf.stepCount??0}),wf.aliases?.length?fill(t('workflowAliasesLabel'),{aliases:wf.aliases.join(' / ')}):''].filter(Boolean);
+              return h('div',{key:wf.name,className:'wcu-wf-item','data-wincu-workflow':wf.name,'data-off':wf.disabled?true:undefined,'data-confirming':confirmingDelete?true:undefined},
+                h('div',{className:'wcu-wf-body'},
+                  h('div',{className:'wcu-wf-head'},
+                    h('span',{className:'wcu-tag'},t('workflowTag')),
+                    h('span',{className:'wcu-wf-name'},wf.name),
+                    wf.needsRecheck&&h('span',{className:'wcu-tag','data-tone':'warn','data-wincu-workflow-recheck-badge':wf.name},t('workflowRecheckTag')),
+                    wf.disabled&&h('span',{className:'wcu-tag'},t('workflowDisabledTag'))),
+                  h('span',{className:'wcu-wf-meta'},metaParts.join(' · '))),
+                editing
+                  ?h('div',{className:'wcu-wf-alias-edit','data-wincu-workflow-alias-editor':wf.name},
+                    h('input',{type:'text',value:aliasDraft,disabled:busy,placeholder:t('workflowAliasPlaceholder'),onChange:e=>setAliasDraft(e.target.value),onKeyDown:e=>{if(e.key==='Enter'){e.preventDefault();void saveAliases(editingWf);}else if(e.key==='Escape'){setEditingWf(null);setWfError(null);}}}),
+                    h('button',{type:'button',disabled:busy,'data-wincu-workflow-alias-save':wf.name,onClick:()=>{void saveAliases(editingWf);}},t('workflowAliasSave')),
+                    h('button',{type:'button',disabled:busy,'data-wincu-workflow-alias-cancel':wf.name,onClick:()=>{setEditingWf(null);setWfError(null);}},t('workflowAliasCancel')))
+                  :confirmingDelete
+                    ?h('div',{className:'wcu-wf-actions','data-wincu-workflow-delete-confirm':wf.name},
+                      h('span',{className:'wcu-wf-confirm-label'},t('workflowDeletePrompt')),
+                      h('button',{type:'button',disabled:busy,'data-tone':'error','data-wincu-workflow-delete-yes':wf.name,onClick:()=>{void runWfAction({op:'workflow-delete',name:deletingWf.name,revision:deletingWf.revision,digest:deletingWf.digest});}},t('workflowDeleteConfirm')),
+                      h('button',{type:'button',disabled:busy,'data-wincu-workflow-delete-no':wf.name,onClick:()=>{setDeletingWf(null);setWfError(null);}},t('workflowAliasCancel')))
+                    :h('div',{className:'wcu-wf-actions'},
+                      h('button',{type:'button',disabled:busy,'data-wincu-workflow-alias':wf.name,onClick:()=>{setDeletingWf(null);setEditingWf({name:wf.name,...wfGuard});setAliasDraft((wf.aliases??[]).join(', '));setWfError(null);}},t('workflowEditAlias')),
+                      wf.needsRecheck&&h('button',{type:'button',disabled:busy,'data-wincu-workflow-recheck':wf.name,onClick:()=>{void runWfAction({op:'workflow-recheck',name:wf.name,...wfGuard});}},t('workflowMarkChecked')),
+                      h('button',{type:'button',disabled:busy,'data-wincu-workflow-toggle':wf.name,onClick:()=>{void runWfAction({op:'workflow-switch',name:wf.name,disabled:!wf.disabled,...wfGuard});}},t(wf.disabled?'workflowEnable':'workflowDisable')),
+                      h('button',{type:'button',disabled:busy,'data-wincu-workflow-delete':wf.name,onClick:()=>{setEditingWf(null);setDeletingWf({name:wf.name,...wfGuard});setWfError(null);}},t('workflowDelete'))),
+                rowError&&h('p',{className:'wcu-wf-err','data-tone':'error',role:'status','data-wincu-workflow-error':wf.name},rowError));
+            }))));
     }
     // Each setting has a small picture of what it changes. The pictures use the
     // page's theme tokens through the a-* classes in css.

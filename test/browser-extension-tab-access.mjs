@@ -111,15 +111,17 @@ alarmListener({ name: 'other' });
 alarmListener({ name: 'dsh-native-reconnect' });
 assert.equal(wakeups, 1);
 
-// The 0.6.6 and 0.6.7 development extensions both use manifest version
-// 0.1.1. Exercise the popup that ships on disk against both worker contracts.
+// The 0.6.6 and 0.6.7 development extensions used manifest version 0.1.1, while
+// 0.6.9 ships 0.1.2 with the same permissions. Exercise both legacy 0.1.1 -> 0.1.1
+// and 0.1.1 -> 0.1.2 staged worker upgrades.
 const updateSource = await readFile(new URL('../extension/popup-update.js', import.meta.url), 'utf8');
 const staged = JSON.parse(await readFile(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
-const old = { ...staged, permissions: ['debugger', 'storage', 'nativeMessaging', 'tabs'] };
+const staged011 = { ...staged, version: '0.1.1' };
+const old = { ...staged011, permissions: ['debugger', 'storage', 'nativeMessaging', 'tabs'] };
 delete old.side_panel; delete old.optional_permissions;
 const settle = () => new Promise(resolve => setImmediate(resolve));
 async function updateFixture(options = {}) {
-  const loaded = options.loaded ?? old, worker = { state: 'connected', allowed: true, version: '0.1.1', tabs: [] };
+  const loaded = options.loaded ?? old, worker = { state: 'connected', allowed: true, version: options.workerVersion ?? '0.1.1', tabs: [] };
   const fixture = { worker, capability: options.capability, access: { pending: false }, reloads: 0 };
   const view = {};
   const api = {
@@ -151,7 +153,7 @@ async function updateFixture(options = {}) {
   return Object.assign(fixture, { doc, section: elements.get('extension-update'), button: elements.get('apply-extension-update'),
     defer: elements.get('defer-extension-update'), explanation: elements.get('update-permissions'), hint: elements.get('update-state') });
 }
-for (const loaded of [old, staged]) {
+for (const loaded of [old, staged011, staged]) {
   const f = await updateFixture({ loaded });
   assert.equal(f.section.hidden, false);
   assert.equal(f.button.disabled, false);
@@ -160,7 +162,13 @@ for (const loaded of [old, staged]) {
   await f.button.click({ isTrusted: true }); assert.equal(f.reloads, 1);
   await f.button.click({ isTrusted: true }); assert.equal(f.reloads, 1);
 }
-for (const unsupported of [{ loaded: staged, capability: { pending: false } }, { capability: { pending: true } },
+// Cached 0.1.1 worker with library-pending + 0.1.2 on disk offers explicit reload.
+{
+  const f = await updateFixture({ loaded: staged011, workerVersion: '0.1.1', capability: { pending: false }, staged });
+  assert.equal(f.section.hidden, false, 'Cached 0.1.1 worker with 0.1.2 on disk must offer update');
+  await f.button.click({ isTrusted: true }); assert.equal(f.reloads, 1);
+}
+for (const unsupported of [{ loaded: staged, workerVersion: '0.1.2', capability: { pending: false } }, { loaded: staged011, staged: staged011, capability: { pending: true } },
   { installType: 'normal' }, { realPopup: false }, { private: true }, { noReceiver: true }, { capability: { unknown: 1 } },
   { staged: old }, { staged: { ...staged, permissions: [...staged.permissions, 'management'] } },
   { staged: { ...staged, host_permissions: ['<all_urls>'] } }]) {

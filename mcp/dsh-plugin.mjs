@@ -11,6 +11,7 @@ import { BROWSER_EXTENSION_ROUTE, createBrowserExtensionHandler, extensionPaths,
 import { atomicJson, atomicJsonAsync, IN_WSL } from './takeover.mjs';
 import { installActivity } from './activity.mjs';
 import { installLearner, createExperienceHandler, EXPERIENCE_ROUTE } from './experience-learner.mjs';
+import { applyLearnedRecallPreStep, attachLearnedRecallToAssembly, extractClaimedHumanPrompt, hasExplicitLearningIntent } from './learned-index.mjs';
 import { systemLocale } from './overlay-strings.mjs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { DESKTOP_ONLY_TOOLS } from './catalog.mjs';
@@ -836,7 +837,61 @@ export async function apply(ctx, config) {
           } catch {}
         }
       }
-      return filterAssemblyForSession(assembled, { sessionState, globalSettings: desired, sdkSectionText });
+      const filtered = filterAssemblyForSession(assembled, { sessionState, globalSettings: desired, sdkSectionText });
+      return attachLearnedRecallToAssembly(filtered, {
+        sessionState,
+        globalSettings: desired,
+      });
+    }, { global: true });
+  } catch {}
+  const LEARNING_INTENT_TTL_MS = 5 * 60 * 1000;
+  const learningIntents = new Map();
+  runtime.learningIntentFor = (sessionId, turn) => {
+    if (typeof sessionId !== 'string' || !sessionId) return null;
+    if (!Number.isInteger(turn) || turn < 1) return null;
+    const now = Date.now();
+    const entry = learningIntents.get(sessionId);
+    if (!entry || entry.expiresAt <= now) {
+      learningIntents.delete(sessionId);
+      return null;
+    }
+    if (!Number.isInteger(entry.boundTurn) || entry.boundTurn !== turn) {
+      learningIntents.delete(sessionId);
+      return null;
+    }
+    return { expiresAt: entry.expiresAt, turn: entry.boundTurn };
+  };
+  try {
+    ctx.on?.('agent/pre-step', async (payload, next) => {
+      const decision = await next();
+      if (!decision || decision.kind !== 'enter') return decision;
+      const agent = payload?.agent;
+      const session = agent?.session;
+      const sessionId = session?.id ?? agent?.id;
+      if (!sessionId) return decision;
+      if (agent) trackAgent(agent);
+      if (session) trackSession(session);
+      const stepTurn = Number.isInteger(payload?.turn) && payload.turn >= 1
+        ? payload.turn
+        : (agent?.phase?.kind === 'running' && Number.isInteger(agent.phase.turn) && agent.phase.turn >= 1 ? agent.phase.turn : undefined);
+      const humanPrompt = extractClaimedHumanPrompt(payload?.messages);
+      if (humanPrompt) {
+        if (Number.isInteger(stepTurn) && stepTurn >= 1 && hasExplicitLearningIntent(humanPrompt)) {
+          if (learningIntents.size >= 64 && !learningIntents.has(sessionId)) {
+            learningIntents.delete(learningIntents.keys().next().value);
+          }
+          learningIntents.set(sessionId, { expiresAt: Date.now() + LEARNING_INTENT_TTL_MS, boundTurn: stepTurn });
+        } else {
+          learningIntents.delete(sessionId);
+        }
+      }
+      const sessionState = resolveSessionState({ sessionId, session, agent });
+      return applyLearnedRecallPreStep({
+        messages: payload?.messages,
+        decision,
+        sessionState,
+        globalSettings: desired,
+      });
     }, { global: true });
   } catch {}
   installHostPolicy(ctx, runtime);

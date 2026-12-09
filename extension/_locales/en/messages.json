@@ -67,5 +67,31 @@
   },
   "popup_tab_error": {
     "message": "Open the extension menu again on the tab you want to allow."
+  },
+  "state_recording": {
+    "message": "Learning demo"
+  },
+  "popup_recording": {
+    "message": "Learning demo (REC)"
+  },
+  "popup_stop_record": {
+    "message": "Stop recording"
+  },
+  "popup_recording_hint": {
+    "message": "Recording steps on $ORIGIN$ only; typed values are never saved.",
+    "placeholders": { "origin": { "content": "$1" } }
+  },
+  "popup_recording_blocked": {
+    "message": "Automated actions were blocked while recording; keep demonstrating or stop recording."
+  },
+  "popup_allow_record": {
+    "message": "Allow demo recording on this tab"
+  },
+  "popup_record_note": {
+    "message": "Records steps only; does not allow auto control and stops off-origin."
+  },
+  "record_approval_hint": {
+    "message": "Open $NAME$ in this tab and choose “$ACTION$”.",
+    "placeholders": { "name": { "content": "$1" }, "action": { "content": "$2" } }
   }
 }
