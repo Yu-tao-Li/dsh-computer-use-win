@@ -434,9 +434,9 @@ app.whenReady().then(async()=>{
   assert.deepEqual(storeGuide.codes,[],'The default steps do not make the user paste a URL');
   assert.equal(storeGuide.open,true,'The store prompt opens by default');
   assert.equal(storeGuide.copyVisible,true,'The copy button is visible on first opening');
-  assert.deepEqual(await evaluate("(() => { const d=document.querySelector('[data-wincu-store-address]');return [d.open,d.querySelector('a').href] })()"),[false,'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp']);
+  assert.deepEqual(await evaluate("(() => { const d=document.querySelector('[data-wincu-store-address]');return [d.open,d.querySelector('a').href] })()"),[false,'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN']);
   await evaluate("window.fetchCalls=[];document.querySelector('[data-wincu-open-extension-store]').click()");
-  await until("window.fetchCalls.some(c=>c.url.endsWith('?openStore=edge')&&c.method==='POST'&&c.headers['x-wcu-request']==='1')");
+  await until("window.fetchCalls.some(c=>c.url.endsWith('?openStore=edge&hl=zh-CN')&&c.method==='POST'&&c.headers['x-wcu-request']==='1')");
   await until("!document.querySelector('[data-wincu-open-extension-store]').disabled");
   await evaluate("window.storeOpenStatus=503;document.querySelector('[data-wincu-open-extension-store]').click()");
   await until("document.querySelector('[data-wincu-store-error]')&&document.querySelector('[data-wincu-store-address]').open");
@@ -447,7 +447,15 @@ app.whenReady().then(async()=>{
   await evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.copiedText=text}}});void 0");
   assert.ok(await evaluate("(prompt=>!!prompt&&(prompt.compareDocumentPosition(document.querySelector('[data-wincu-extension-steps]'))&4)!==0)(document.querySelector('[data-wincu-extension-online-prompt]'))"),'Store DSH prompt appears ahead of manual store steps');
   const onlinePrompt=await evaluate("document.querySelector('[data-wincu-ask-dsh=extension-store] code').textContent");
-  assert.ok(onlinePrompt.includes('Chrome')&&onlinePrompt.includes('chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp')&&onlinePrompt.includes(zh.extensionAllowOtherStores)&&onlinePrompt.includes('允许操作此标签页')&&!onlinePrompt.includes(folder));
+  assert.ok(onlinePrompt.includes('Chrome')&&onlinePrompt.includes('chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN')&&onlinePrompt.includes(zh.extensionAllowOtherStores)&&onlinePrompt.includes('允许操作此标签页')&&!onlinePrompt.includes(folder));
+  // Direct Microsoft Edge Add-ons store listing uses ?hl=zh-CN without other-store permission step, plus Chrome Web Store fallback link.
+  await evaluate("Object.assign(window.extensionState.browsers[0],{store:'https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga',altStore:'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp',otherStore:false});void 0");
+  await until("document.querySelector('[data-wincu-store-address] a')?.href==='https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN'");
+  const edgeDirectPrompt=await evaluate("document.querySelector('[data-wincu-ask-dsh=extension-store] code').textContent");
+  assert.ok(edgeDirectPrompt.includes('microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN')&&edgeDirectPrompt.includes('获取')&&!edgeDirectPrompt.includes(zh.extensionAllowOtherStores));
+  assert.deepEqual(await evaluate("[document.querySelector('[data-wincu-extension-alt-store-link]')?.href,document.querySelector('[data-wincu-extension-alt-store-address-link]')?.href]"),['https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN','https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN']);
+  await evaluate("Object.assign(window.extensionState.browsers[0],{store:'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp',altStore:undefined,otherStore:true});void 0");
+  await until("document.querySelector('[data-wincu-store-address] a')?.href==='https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN'");
   await evaluate("document.querySelector('[data-wincu-ask-dsh=extension-store] button').click()");
   assert.equal(await evaluate('window.copiedText'),onlinePrompt,'The store button copies the store prompt');
   await evaluate("document.querySelector('[data-wincu-extension-online-prompt] summary').click()");
@@ -1801,8 +1809,8 @@ app.whenReady().then(async()=>{
         indicatorEnabled:true,toolPreset:'full'}};
       for(const fn of window.listeners)fn();
       window.extensionState.browsers=[
-        {id:'edge',installed:true,registered:true,connected:false,page:'edge://extensions',store:'https://example.com/extension'},
-        {id:'chrome',installed:true,registered:true,connected:false,page:'chrome://extensions',store:'https://example.com/extension'}
+        {id:'edge',installed:true,registered:true,connected:false,page:'edge://extensions',store:'https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga',altStore:'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp'},
+        {id:'chrome',installed:true,registered:true,connected:false,page:'chrome://extensions',store:'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp'}
       ];
       delete window.extensionState.nativeHostIssue;
       Object.assign(window.extensionState,{ok:true,available:true});
@@ -1906,6 +1914,15 @@ app.whenReady().then(async()=>{
         rightEdges:fields.every((field,i)=>close(box(field.lastElementChild).right,colRight[narrow?1:i%2])),textFits};
     },narrow);
     assert.deepEqual(openStates,{fit:true,prompts:true,count:10,rows:narrow?10:5,rightEdges:true,textFits:true},JSON.stringify({width,lang,theme,openStates}));
+    const expectedHl=lang==='zh'?'zh-CN':'en';
+    const altCheck=await runInPage(expectedHl=>{
+      const alt=document.querySelector('[data-wincu-alt-store]');
+      const link=document.querySelector('[data-wincu-extension-alt-store-link]');
+      const guide=alt.closest('[data-wincu-extension-guide]').getBoundingClientRect();
+      const b=alt.getBoundingClientRect();
+      return {href:link?.href,fits:b.left>=guide.left&&b.right<=guide.right&&alt.scrollWidth<=alt.clientWidth};
+    },expectedHl);
+    assert.deepEqual(altCheck,{href:'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl='+expectedHl,fits:true},JSON.stringify({width,lang,theme,altCheck}));
     await evaluate("window.extensionState.nativeHostIssue='policy-blocked';document.querySelector('[data-wincu-open-extension-store]').click()");
     await until("!!document.querySelector('[data-wincu-extension-host-issue=policy-blocked]')");
     const blocked=await runInPage(lang=>{

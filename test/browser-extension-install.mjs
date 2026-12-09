@@ -269,6 +269,12 @@ try {
   const chromeUrl = 'https://chromewebstore.google.com/detail/' + storeId;
   assert.deepEqual(await installInfo(publicStores), [['edge', chromeUrl, true], ['chrome', chromeUrl, false]]);
   assert.equal(storeFor('chrome')?.url,'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp');
+  assert.equal(storeFor('edge')?.url,'https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga');
+  assert.equal(storeFor('chrome',undefined,'zh-CN')?.url,'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN');
+  assert.equal(storeFor('chrome',undefined,'en')?.url,'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en');
+  assert.equal(storeFor('edge',undefined,'zh-CN')?.url,'https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN');
+  assert.equal(storeFor('edge',undefined,'en')?.url,'https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en');
+  assert.equal(storeFor('chrome',undefined,'fr-FR')?.url,'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp','Unsupported hl parameter is ignored');
   const storeActions = [];
   const openRoute = createBrowserExtensionHandler({
     allowed: () => true, stores: publicStores, browsers: () => ['edge', 'chrome'],
@@ -286,10 +292,16 @@ try {
   assert.equal(await requestOpen('POST','openStore=brave'),404);
   assert.equal(await requestOpen('POST','openStore=https%3A%2F%2Fexample.com'),404);
   assert.deepEqual(storeActions,[]);
-  assert.equal(await requestOpen('POST','openStore=chrome'),200);
-  assert.equal(await requestOpen('POST','openStore=edge'),200);
-  assert.deepEqual(storeActions,['setup',['chrome',chromeUrl],'setup',['edge',chromeUrl]]);
+  assert.equal(await requestOpen('POST','openStore=chrome&hl=en'),200);
+  assert.equal(await requestOpen('POST','openStore=edge&hl=zh-CN'),200);
+  assert.deepEqual(storeActions,['setup',['chrome',chromeUrl+'?hl=en'],'setup',['edge',chromeUrl+'?hl=zh-CN']]);
   assert.deepEqual(await installInfo({ ...publicStores, edge: stores.edge }), [['edge', edgeUrl, false], ['chrome', chromeUrl, false]]);
+  const bothStoresRoute = createBrowserExtensionHandler({ allowed: () => true, stateFile, localAppData, hostName, browsers: () => ['edge', 'chrome'], stores: { ...publicStores, edge: stores.edge } });
+  let bothZh, bothEn;
+  await bothStoresRoute({ method: 'GET', url: '/dsh-computer-use-win/api/browser-extension?hl=zh-CN', headers: { 'x-wcu-request': '1' } }, { writeHead() {}, end(body) { bothZh = JSON.parse(body).browsers; } });
+  await bothStoresRoute({ method: 'GET', url: '/dsh-computer-use-win/api/browser-extension?hl=en', headers: { 'x-wcu-request': '1' } }, { writeHead() {}, end(body) { bothEn = JSON.parse(body).browsers; } });
+  assert.deepEqual(bothZh.map(b => [b.id, b.store, b.altStore ?? null]), [['edge', edgeUrl + '?hl=zh-CN', chromeUrl + '?hl=zh-CN'], ['chrome', chromeUrl + '?hl=zh-CN', null]]);
+  assert.deepEqual(bothEn.map(b => [b.id, b.store, b.altStore ?? null]), [['edge', edgeUrl + '?hl=en', chromeUrl + '?hl=en'], ['chrome', chromeUrl + '?hl=en', null]]);
   const off = createBrowserExtensionHandler({ allowed: () => false, localAppData });
   const closed = {}; await off({ method: 'GET', headers: { 'x-wcu-request': '1' } }, { writeHead: status => { closed.status = status; }, end: text => { closed.body = JSON.parse(text); } });
   assert.deepEqual(closed.body, { ok: true, available: false, profileFolder: process.env.WCU_BROWSER_PROFILE || path.join(localAppData, 'dsh-computer-use-win', 'agent-browser'), browsers: [] });

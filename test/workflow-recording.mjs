@@ -1,0 +1,1097 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import { McpTestClient } from './mcp-test-client.mjs';
+import { describeArgs } from '../mcp/diagnostics.mjs';
+import { importDevtoolsFromFile, importDevtoolsRecording } from '../mcp/devtools-importer.mjs';
+import { mintGrant } from '../mcp/policy.mjs';
+import {
+  RECORDER_PAGE_SCRIPT,
+  WorkflowRecorder,
+  buildRecorderScript,
+  detectRiskyStep,
+  discardDraft,
+  getDraft,
+  listDrafts,
+  sanitizeUrlForWorkflow,
+  writeDraft
+} from '../mcp/workflow-recorder.mjs';
+import {
+  computeWorkflowDigest,
+  executeBrowserWorkflow,
+  getCase,
+  getCaseSync,
+  listCases,
+  saveDraftAsWorkflow
+} from '../mcp/test-cases.mjs';
+
+const root = await mkdtemp(path.join(os.tmpdir(), 'wcu-workflow-rec-'));
+const casesDir = path.join(root, 'cases');
+const experienceDir = path.join(root, 'experience');
+const approvalSecret = 'test-approval-secret-0123456789abcdef';
+const ledgerFile = path.join(root, 'approval-ledger.json');
+
+// ---------------------------------------------------------------------------
+// 1. Unit tests: URL sanitization, DevTools importer, WorkflowRecorder CDP hooks
+// ---------------------------------------------------------------------------
+{
+  const sanitized = sanitizeUrlForWorkflow('https://alice:pw123@shop.example.com:8443/checkout/step1?token=secret_tok#frag');
+  assert.equal(sanitized.origin, 'https://shop.example.com:8443');
+  assert.equal(sanitized.urlTemplate, 'https://shop.example.com:8443/checkout/step1');
+  const tokenPath = sanitizeUrlForWorkflow('https://shop.example.com/auth/eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjMifQ.abc123def456/next');
+  assert.equal(tokenPath.urlTemplate, 'https://shop.example.com/auth/:token/next');
+  assert.equal(tokenPath.pathRedacted, true);
+  assert.throws(() => sanitizeUrlForWorkflow('javascript:alert(1)'), /INVALID_WORKFLOW_URL/);
+
+  // Verify browser-side recorder script compiles cleanly, never references .value, and rejects synthetic isTrusted:false events.
+  new vm.Script(RECORDER_PAGE_SCRIPT);
+  assert.doesNotMatch(RECORDER_PAGE_SCRIPT, /\.value\b/);
+  assert.doesNotMatch(RECORDER_PAGE_SCRIPT, /\.innerHTML\b/);
+  assert.doesNotMatch(RECORDER_PAGE_SCRIPT, /\.outerHTML\b/);
+  {
+    const listeners = new Map();
+    const emitted = [];
+    const fakeBtn = {
+      nodeType: 1,
+      tagName: 'BUTTON',
+      id: 'go-btn',
+      innerText: 'Go',
+      classList: [],
+      getAttribute: (k) => (k === 'data-testid' ? 'go-btn' : null),
+      closest: () => null,
+      querySelector: () => null
+    };
+    const sandbox = {
+      globalThis: {},
+      document: {
+        addEventListener: (type, fn) => listeners.set(type, fn),
+        removeEventListener: (type) => listeners.delete(type),
+        querySelectorAll: () => [fakeBtn],
+        querySelector: () => null
+      }
+    };
+    sandbox.globalThis = sandbox;
+    sandbox.__wcuRecordEvent = (payload) => emitted.push(JSON.parse(payload));
+    vm.runInNewContext(buildRecorderScript('nonce-abc'), sandbox);
+    listeners.get('click')({ isTrusted: false, target: fakeBtn });
+    assert.equal(emitted.length, 0, 'Synthetic isTrusted:false DOM click must be ignored');
+    listeners.get('click')({ isTrusted: true, target: fakeBtn });
+    assert.equal(emitted.length, 1);
+    assert.equal(emitted[0].token, 'nonce-abc');
+    sandbox.__wcuRecorderCleanup();
+  }
+
+  // DevTools Recorder JSON importer: strict rules, doubleClick, Enter coalescing, depth cap, non-main target, assertedEvents.
+  const imported = importDevtoolsRecording({
+    title: 'Checkout flow',
+    steps: [
+      { type: 'setViewport', width: 1280, height: 800 },
+      { type: 'navigate', url: 'https://user:pass@shop.example.com/cart?session=leak#top' },
+      { type: 'waitForElement', selectors: [['[data-testid="promo"]']], timeout: 2500 },
+      { type: 'change', selectors: [['#promo-code'], ['aria/Promo Code']], value: 'RAW_PROMO_SECRET_999' },
+      { type: 'change', selectors: [['input[name="password"]']], value: 'MY_RAW_PASSWORD_XYZ' },
+      { type: 'keyDown', key: 'Enter' },
+      { type: 'keyUp', key: 'Enter' },
+      { type: 'doubleClick', selectors: [['[data-testid="expand"]']] },
+      { type: 'click', selectors: [['aria/Submit Order[role="button"]'], ['text/Submit Order']], assertedEvents: [{ type: 'navigation', url: 'https://shop.example.com/done?order=1' }] }
+    ]
+  });
+  const importedJson = JSON.stringify(imported);
+  assert.equal(imported.source, 'devtools');
+  assert.equal(imported.hasRiskySteps, true);
+  assert.equal(imported.expectedOrigin, 'https://shop.example.com');
+  assert.deepEqual(imported.viewport, { width: 1280, height: 800 });
+  assert.ok(!importedJson.includes('RAW_PROMO_SECRET_999'));
+  assert.ok(!importedJson.includes('MY_RAW_PASSWORD_XYZ'));
+  assert.ok(!importedJson.includes('session=leak'));
+  assert.ok(!importedJson.includes('#top'));
+  assert.ok(!importedJson.includes('order=1'));
+  assert.ok(!importedJson.includes('user:pass'));
+  assert.equal(imported.steps.some((s) => s.type === 'set_value' && s.sensitive === true), true);
+  assert.equal(imported.steps.some((s) => s.type === 'click' && s.clickCount === 2), true);
+  assert.equal(imported.steps.some((s) => s.type === 'click' && s.risky === true), true);
+  const enterStep = imported.steps.find((s) => s.type === 'keypress' && s.key === 'Enter');
+  assert.ok(enterStep);
+  assert.equal(enterStep.risky, true);
+  assert.equal(enterStep.riskReason, 'enter_keypress_submit');
+  assert.equal(imported.steps.filter((s) => s.type === 'keypress' && s.key === 'Enter').length, 1, 'keyDown+keyUp Enter coalesced into 1 keypress');
+  assert.equal(imported.steps.at(-1).type, 'wait_for');
+  assert.equal(imported.steps.at(-1).urlPrefix, 'https://shop.example.com/done');
+
+  assert.throws(
+    () =>
+      importDevtoolsRecording({
+        title: 'Non-Enter key rejected',
+        steps: [{ type: 'keyDown', key: 'a' }]
+      }),
+    /WORKFLOW_IMPORT_UNSUPPORTED_STEP/
+  );
+  assert.throws(
+    () =>
+      importDevtoolsRecording({
+        title: 'Modifier key rejected',
+        steps: [{ type: 'keyDown', key: 'Control' }, { type: 'keyDown', key: 'Enter', ctrlKey: true }]
+      }),
+    /WORKFLOW_IMPORT_UNSUPPORTED_STEP/
+  );
+  assert.throws(
+    () =>
+      importDevtoolsRecording({
+        title: 'Multi-segment chain rejected',
+        steps: [{ type: 'click', selectors: [['#shadow-host', '#inner-btn']] }]
+      }),
+    /WORKFLOW_IMPORT/
+  );
+  assert.throws(() => importDevtoolsFromFile('\\\\fileserver\\share\\devtools.json'), /WORKFLOW_IMPORT_INVALID/);
+  assert.throws(() => importDevtoolsFromFile('file:///C:/secret/devtools.json'), /WORKFLOW_IMPORT_INVALID/);
+
+  assert.throws(
+    () =>
+      importDevtoolsRecording({
+        title: 'Bad expr',
+        steps: [{ type: 'waitForExpression', expression: 'window.x === 1' }]
+      }),
+    /WORKFLOW_IMPORT_UNSUPPORTED_STEP/
+  );
+  assert.throws(
+    () =>
+      importDevtoolsRecording({
+        title: 'Bad target',
+        steps: [{ type: 'click', target: 'popup-1', selectors: [['#btn']] }]
+      }),
+    /WORKFLOW_IMPORT_UNSUPPORTED_STEP/
+  );
+  assert.throws(
+    () =>
+      importDevtoolsRecording({
+        title: 'Bad frame',
+        steps: [{ type: 'click', frame: [0], selectors: [['#btn']] }]
+      }),
+    /WORKFLOW_IMPORT_UNSUPPORTED_FRAME/
+  );
+  assert.throws(
+    () =>
+      importDevtoolsRecording({
+        title: 'Too long',
+        steps: Array.from({ length: 101 }, () => ({ type: 'click', selectors: [['#btn']] }))
+      }),
+    /WORKFLOW_IMPORT_INVALID/
+  );
+  {
+    let deep = { a: 1 };
+    for (let i = 0; i < 40; i++) deep = { nested: deep };
+    assert.throws(
+      () => importDevtoolsRecording({ title: 'Too deep', steps: [{ type: 'click', selectors: [['#btn']], extra: deep }] }),
+      /maximum nesting depth/
+    );
+  }
+
+  // WorkflowRecorder mock BrowserLane lifecycle, guards, and CDP cleanup.
+  const recorder = new WorkflowRecorder({ env: { WCU_TEST_CASE_DIR: casesDir } });
+  const cdpSent = [];
+  const cdpHandlers = new Set();
+  const recordingFlags = [];
+  const cleanups = new Map();
+  const makeMockTab = (source, headless, opts = {}) => ({
+    key: 't11223344',
+    targetId: 'target-1',
+    mainFrameId: 'frame-main',
+    sessionId: 'sess-1',
+    url: opts.url ?? 'https://app.example.com/form?token=abc#sec',
+    title: opts.title ?? 'Demo Form',
+    closed: false,
+    browser: {
+      source,
+      headless,
+      cdp: {
+        send: async (method, params) => {
+          cdpSent.push({ method, params });
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame-main' } } };
+          if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script-42' };
+          if (method === 'Page.createIsolatedWorld') {
+            if (opts.failIsolation) throw new Error('isolated world unsupported');
+            return { executionContextId: 777 };
+          }
+          if (method === 'DOM.describeNode') {
+            if (typeof opts.describeNode === 'function') return opts.describeNode(params);
+            return { node: { backendNodeId: params?.backendNodeId ?? 1, attributes: ['type', 'text', 'name', 'promo'] } };
+          }
+          if (method === 'Runtime.evaluate' && String(params.expression).includes('location.href')) {
+            return {
+              result: {
+                value: {
+                  href: opts.url ?? 'https://app.example.com/form?token=abc#sec',
+                  title: opts.domTitle !== undefined ? opts.domTitle : 'Demo Form'
+                }
+              }
+            };
+          }
+          return {};
+        }
+      }
+    }
+  });
+  let currentTab = makeMockTab('user', false);
+  let automationHook = null;
+  const mockLane = {
+    findTab: async () => currentTab,
+    session: async () => currentTab.sessionId,
+    send: async (tab, method, params) => tab.browser.cdp.send(method, params),
+    onCdpEvent: (_tab, fn) => {
+      cdpHandlers.add(fn);
+      return () => cdpHandlers.delete(fn);
+    },
+    setRecordingActive: (tabKey, active) => recordingFlags.push({ tabKey, active }),
+    registerRecordingCleanup: (tabKey, fn) => cleanups.set(tabKey, fn),
+    setRecordingAutomationHook: (_tabKey, fn) => { automationHook = fn; }
+  };
+
+  await assert.rejects(() => recorder.start({ lane: mockLane, browserTab: 't11223344' }), /WCU_POLICY_DENIED/);
+  currentTab = makeMockTab('agent', true);
+  await assert.rejects(
+    () => recorder.start({ lane: mockLane, browserTab: 't11223344' }),
+    /WORKFLOW_RECORDING_REQUIRES_VISIBLE_BROWSER/
+  );
+
+  // Fail closed with WORKFLOW_ISOLATION_UNAVAILABLE (NO main-world fallback!) when Page.createIsolatedWorld fails:
+  currentTab = makeMockTab('agent', false, { failIsolation: true });
+  cdpSent.length = 0;
+  await assert.rejects(
+    () => recorder.start({ lane: mockLane, browserTab: 't11223344' }),
+    /WORKFLOW_ISOLATION_UNAVAILABLE/
+  );
+  assert.equal(
+    cdpSent.some((c) => c.method === 'Runtime.evaluate' && String(c.params?.expression).includes('__wcuRecorderInstalled') && !c.params?.contextId),
+    false,
+    'Must NEVER fall back to main-world Runtime.evaluate'
+  );
+
+  // Empty <title> falls back to safe default and NEVER leaks raw tab.title containing ?token=SECRET#frag:
+  cdpSent.length = 0;
+  currentTab = makeMockTab('agent', false, {
+    url: 'https://app.example.com/reset/abcdef0123456789abcdef0123456789?token=LEAKED_RESET_SECRET#frag99',
+    title: 'app.example.com/reset/abcdef0123456789abcdef0123456789?token=LEAKED_RESET_SECRET',
+    domTitle: ''
+  });
+  const secretUrlStart = await recorder.start({ lane: mockLane, browserTab: 't11223344' });
+  const { draft: secretTitleDraft } = await recorder.stop({ browserTab: 't11223344' });
+  assert.equal(secretUrlStart.origin, 'https://app.example.com');
+  assert.equal(secretTitleDraft.title, 'Recorded workflow');
+  assert.equal(secretTitleDraft.expectedTitleHint, undefined);
+  assert.ok(!JSON.stringify(secretTitleDraft).includes('LEAKED_RESET_SECRET'));
+  assert.ok(!JSON.stringify(secretTitleDraft).includes('abcdef0123456789'));
+
+  // Full isolated-world recording + subframe rejection + suppressAutoEvents + click->navigation wait_for:
+  cdpSent.length = 0;
+  recordingFlags.length = 0;
+  currentTab = makeMockTab('agent', false);
+  const started = await recorder.start({ lane: mockLane, browserTab: 't11223344', name: 'Login Demo' });
+  assert.equal(started.recording, true);
+  assert.equal(started.origin, 'https://app.example.com');
+  assert.deepEqual(recordingFlags, [{ tabKey: 't11223344', active: true }]);
+  assert.ok(cdpSent.some((c) => c.method === 'Runtime.addBinding' && c.params.name === '__wcuRecordEvent' && c.params.executionContextName?.startsWith('wcu_recorder_')));
+  assert.ok(cdpSent.some((c) => c.method === 'Page.addScriptToEvaluateOnNewDocument' && c.params.worldName?.startsWith('wcu_recorder_')));
+  assert.ok(cdpSent.some((c) => c.method === 'Page.createIsolatedWorld' && c.params.worldName?.startsWith('wcu_recorder_')));
+  const isolatedEval = cdpSent.find((c) => c.method === 'Runtime.evaluate' && c.params.contextId === 777 && String(c.params.expression).includes('__wcuRecorderInstalled'));
+  assert.ok(isolatedEval);
+  const tokenMatch = /const TOKEN = "([^"]+)"/.exec(isolatedEval.params.expression);
+  assert.ok(tokenMatch?.[1]);
+  const worldMatch = /worldName/.test(JSON.stringify(cdpSent)) ? cdpSent.find((c) => c.params?.worldName)?.params.worldName : '';
+  const recordToken = tokenMatch[1];
+
+  // Subframe executionContextCreated MUST be ignored; main-frame isolated executionContextCreated is registered:
+  for (const fn of cdpHandlers) {
+    fn({
+      method: 'Runtime.executionContextCreated',
+      sessionId: 'sess-1',
+      params: { context: { id: 888, name: worldMatch, auxData: { frameId: 'subframe-2', isDefault: false } } }
+    });
+    fn({
+      method: 'Runtime.bindingCalled',
+      sessionId: 'sess-1',
+      params: {
+        name: '__wcuRecordEvent',
+        executionContextId: 888,
+        payload: JSON.stringify({ kind: 'click', selector: '#spoofed-subframe', token: recordToken })
+      }
+    });
+    fn({
+      method: 'Runtime.bindingCalled',
+      sessionId: 'sess-1',
+      params: {
+        name: '__wcuRecordEvent',
+        executionContextId: 1,
+        payload: JSON.stringify({ kind: 'click', selector: '#spoofed-wrong-ctx', token: recordToken })
+      }
+    });
+    fn({
+      method: 'Runtime.bindingCalled',
+      sessionId: 'sess-1',
+      params: {
+        name: '__wcuRecordEvent',
+        executionContextId: 777,
+        payload: JSON.stringify({ kind: 'click', selector: '#spoofed-wrong-token', token: 'wrong-token' })
+      }
+    });
+    // Automated tool action during recording MUST be suppressed:
+    if (typeof automationHook === 'function') {
+      automationHook(true);
+      fn({
+        method: 'Runtime.bindingCalled',
+        sessionId: 'sess-1',
+        params: {
+          name: '__wcuRecordEvent',
+          executionContextId: 777,
+          payload: JSON.stringify({ kind: 'click', selector: '#automated-ignored', token: recordToken })
+        }
+      });
+      automationHook(false);
+    }
+  }
+
+  // Simulate Page.frameNavigated, valid isolated-world binding events, and popup Target.targetCreated.
+  for (const fn of cdpHandlers) {
+    fn({
+      method: 'Page.frameNavigated',
+      sessionId: 'sess-1',
+      params: { frame: { url: 'https://user:pw@app.example.com/login?otp=9999#done' } }
+    });
+    fn({
+      method: 'Runtime.bindingCalled',
+      sessionId: 'sess-1',
+      params: {
+        name: '__wcuRecordEvent',
+        executionContextId: 777,
+        payload: JSON.stringify({
+          token: recordToken,
+          kind: 'set_value',
+          tag: 'input',
+          inputType: 'text',
+          autocomplete: 'one-time-code',
+          name: 'otp_code',
+          selector: 'input[name="otp_code"]',
+          fallbackSelectors: ['#otp']
+        })
+      }
+    });
+    fn({
+      method: 'Runtime.bindingCalled',
+      sessionId: 'sess-1',
+      params: {
+        name: '__wcuRecordEvent',
+        executionContextId: 777,
+        payload: JSON.stringify({
+          token: recordToken,
+          kind: 'captcha_barrier',
+          selector: '.g-recaptcha'
+        })
+      }
+    });
+    fn({
+      method: 'Runtime.bindingCalled',
+      sessionId: 'sess-1',
+      params: {
+        name: '__wcuRecordEvent',
+        executionContextId: 777,
+        payload: JSON.stringify({
+          token: recordToken,
+          kind: 'click',
+          tag: 'button',
+          inputType: 'submit',
+          selector: '[data-testid="submit-btn"]',
+          fallbackSelectors: ['button[type="submit"]'],
+          textHint: 'Confirm Payment',
+          isSubmit: true
+        })
+      }
+    });
+    fn({
+      method: 'Page.frameNavigated',
+      sessionId: 'sess-1',
+      params: { frame: { id: 'frame-main', url: 'https://app.example.com/receipt?id=777' } }
+    });
+    fn({
+      method: 'Target.targetCreated',
+      params: { targetInfo: { targetId: 'popup-2', openerId: 'target-1', type: 'page' } }
+    });
+  }
+
+  const { draft } = await recorder.stop({ browserTab: 't11223344' });
+  assert.equal(cdpHandlers.size, 0, 'CDP event listener unsubscribed on stop');
+  assert.equal(recordingFlags.at(-1).active, false);
+  assert.ok(cdpSent.some((c) => c.method === 'Page.removeScriptToEvaluateOnNewDocument' && c.params.identifier === 'script-42'));
+  assert.ok(cdpSent.some((c) => c.method === 'Runtime.removeBinding' && c.params.name === '__wcuRecordEvent'));
+  assert.ok(cdpSent.some((c) => c.method === 'Runtime.evaluate' && c.params.contextId === 777 && String(c.params.expression).includes('__wcuRecorderCleanup')));
+
+  const draftStr = JSON.stringify(draft);
+  assert.ok(!draftStr.includes('spoofed-subframe'));
+  assert.ok(!draftStr.includes('spoofed-wrong-ctx'));
+  assert.ok(!draftStr.includes('spoofed-wrong-token'));
+  assert.ok(!draftStr.includes('automated-ignored'));
+  assert.ok(!draftStr.includes('otp=9999'));
+  assert.ok(!draftStr.includes('#done'));
+  assert.ok(!draftStr.includes('user:pw'));
+  assert.equal(draft.steps[0].urlTemplate, 'https://app.example.com/login');
+  assert.equal(draft.steps[1].sensitive, true);
+  assert.equal(draft.steps[2].type, 'manual_barrier');
+  assert.equal(draft.steps[3].risky, true);
+  assert.equal(draft.steps[4].type, 'wait_for');
+  assert.equal(draft.steps[4].urlPrefix, 'https://app.example.com/receipt');
+  assert.equal(draft.steps[5].type, 'manual_barrier');
+  assert.equal(draft.steps[5].reason, 'POPUP_TAB_UNSUPPORTED');
+  assert.equal(draft.hasManualBarriers, true);
+  assert.equal(draft.hasRiskySteps, true);
+
+  // Manual barrier halt check + signed workflowDigests/workflowSteps approval during replay:
+  await writeDraft(draft, { WCU_TEST_CASE_DIR: casesDir });
+  const savedBarrier = await saveDraftAsWorkflow(
+    { draftId: draft.draftId, name: 'Barrier Case' },
+    { WCU_TEST_CASE_DIR: casesDir }
+  );
+  assert.equal(savedBarrier.hasManualBarriers, true);
+  const barrierDef = await getCase('Barrier Case', { WCU_TEST_CASE_DIR: casesDir });
+  const barrierSync = getCaseSync('Barrier Case', { WCU_TEST_CASE_DIR: casesDir });
+  assert.equal(barrierSync.digest, computeWorkflowDigest(barrierDef));
+  const barrierRiskyIndices = new Set(
+    barrierDef.steps.map((s, idx) => (s.risky === true ? idx : -1)).filter((idx) => idx >= 0)
+  );
+  const barrierGrants = {
+    workflowDigests: new Map([['Barrier Case', barrierDef.digest]]),
+    workflowSteps: new Map([['Barrier Case', barrierRiskyIndices]])
+  };
+  await assert.rejects(
+    () =>
+      executeBrowserWorkflow(
+        { operation: 'run', name: 'Barrier Case' },
+        barrierDef,
+        {
+          lane: mockLane,
+          tab: makeMockTab('user', false),
+          state: async () => ({ url: 'https://app.example.com/login', closed: false, dialog: false }),
+          call: async () => ({ ok: true }),
+          allowed: () => true,
+          deadline: Date.now() + 10000,
+          check: () => {},
+          env: { WCU_TEST_CASE_DIR: casesDir },
+          approvalGrants: barrierGrants
+        }
+      ),
+    /WCU_POLICY_DENIED/
+  );
+  const barrierRun = await executeBrowserWorkflow(
+    { operation: 'run', name: 'Barrier Case', values: { otp_code: '654321' } },
+    barrierDef,
+    {
+      lane: { ...mockLane, idFor: (t, id) => `${t.key}:${id}`, getBackendNodeForSelector: async () => ({ backendNodeId: 11, count: 1 }) },
+      tab: currentTab,
+      state: async () => ({ url: 'https://app.example.com/login', closed: false, dialog: false }),
+      call: async () => ({ ok: true }),
+      allowed: () => true,
+      deadline: Date.now() + 10000,
+      check: () => {},
+      env: { WCU_TEST_CASE_DIR: casesDir },
+      approvalGrants: barrierGrants
+    }
+  );
+  assert.equal(barrierRun.ok, false);
+  assert.equal(barrierRun.reason, 'WORKFLOW_MANUAL_BARRIER');
+
+  // Sensitive field ALWAYS halts with WORKFLOW_MANUAL_BARRIER even when runtime values are provided:
+  const sensitiveDraft = importDevtoolsRecording({
+    title: 'Sensitive Barrier Only',
+    steps: [{ type: 'change', selectors: [['input[name="password"]']], value: 'IGNORED' }]
+  });
+  sensitiveDraft.expectedOrigin = 'https://app.example.com';
+  await writeDraft(sensitiveDraft, { WCU_TEST_CASE_DIR: casesDir });
+  await saveDraftAsWorkflow(
+    { draftId: sensitiveDraft.draftId, name: 'Sensitive Barrier Case' },
+    { WCU_TEST_CASE_DIR: casesDir }
+  );
+  const sensitiveDef = await getCase('Sensitive Barrier Case', { WCU_TEST_CASE_DIR: casesDir });
+  const sensitiveRun = await executeBrowserWorkflow(
+    { operation: 'run', name: 'Sensitive Barrier Case', values: { password: 'SHOULD_STILL_BARRIER' } },
+    sensitiveDef,
+    {
+      lane: { ...mockLane, idFor: (t, id) => `${t.key}:${id}`, getBackendNodeForSelector: async () => ({ backendNodeId: 12, count: 1 }) },
+      tab: currentTab,
+      state: async () => ({ url: 'https://app.example.com/login', closed: false, dialog: false }),
+      call: async () => { throw new Error('Should never dispatch set_value on sensitive field'); },
+      allowed: () => true,
+      deadline: Date.now() + 10000,
+      check: () => {},
+      env: { WCU_TEST_CASE_DIR: casesDir },
+      policyApproved: true
+    }
+  );
+  assert.equal(sensitiveRun.ok, false);
+  assert.equal(sensitiveRun.reason, 'WORKFLOW_MANUAL_BARRIER');
+  assert.equal(sensitiveRun.barrier, 'SENSITIVE_INPUT');
+
+  // BROWSER_VALUE_REJECTED raw error message must NEVER leak typed runtime values:
+  const errDraft = importDevtoolsRecording({
+    title: 'Value Error Redaction',
+    steps: [{ type: 'change', selectors: [['input[name="promo"]']], value: 'IGNORED' }]
+  });
+  errDraft.expectedOrigin = 'https://app.example.com';
+  await writeDraft(errDraft, { WCU_TEST_CASE_DIR: casesDir });
+  await saveDraftAsWorkflow(
+    { draftId: errDraft.draftId, name: 'Value Error Case' },
+    { WCU_TEST_CASE_DIR: casesDir }
+  );
+  const errDef = await getCase('Value Error Case', { WCU_TEST_CASE_DIR: casesDir });
+  const errRun = await executeBrowserWorkflow(
+    { operation: 'run', name: 'Value Error Case', values: { promo: 'MY_SUPER_SECRET_INPUT_VALUE' } },
+    errDef,
+    {
+      lane: { ...mockLane, idFor: (t, id) => `${t.key}:${id}`, getBackendNodeForSelector: async () => ({ backendNodeId: 13, count: 1 }) },
+      tab: currentTab,
+      state: async () => ({ url: 'https://app.example.com/login', closed: false, dialog: false }),
+      call: async () => { throw new Error('BROWSER_VALUE_REJECTED: field rejected MY_SUPER_SECRET_INPUT_VALUE'); },
+      allowed: () => true,
+      deadline: Date.now() + 10000,
+      check: () => {},
+      env: { WCU_TEST_CASE_DIR: casesDir }
+    }
+  );
+  assert.equal(errRun.ok, false);
+  assert.equal(errRun.reason, 'BROWSER_VALUE_REJECTED');
+  assert.ok(!JSON.stringify(errRun).includes('MY_SUPER_SECRET_INPUT_VALUE'));
+
+  // Multi-token autocomplete="billing cc-number" on live DOM halts with WORKFLOW_MANUAL_BARRIER:
+  const multiTokenTab = makeMockTab('agent', false, {
+    describeNode: () => ({
+      node: { backendNodeId: 14, attributes: ['type', 'text', 'name', 'card', 'autocomplete', 'billing cc-number'] }
+    })
+  });
+  const multiTokenRun = await executeBrowserWorkflow(
+    { operation: 'run', name: 'Value Error Case', values: { promo: '4111111111111111' } },
+    errDef,
+    {
+      lane: { ...mockLane, idFor: (t, id) => `${t.key}:${id}`, getBackendNodeForSelector: async () => ({ backendNodeId: 14, count: 1 }) },
+      tab: multiTokenTab,
+      state: async () => ({ url: 'https://app.example.com/login', closed: false, dialog: false }),
+      call: async () => { throw new Error('Should never dispatch set_value on billing cc-number'); },
+      allowed: () => true,
+      deadline: Date.now() + 10000,
+      check: () => {},
+      env: { WCU_TEST_CASE_DIR: casesDir }
+    }
+  );
+  assert.equal(multiTokenRun.ok, false);
+  assert.equal(multiTokenRun.reason, 'WORKFLOW_MANUAL_BARRIER');
+  assert.equal(multiTokenRun.barrier, 'SENSITIVE_INPUT');
+  assert.equal(multiTokenRun.detail, 'live_sensitive_field');
+
+  // Fail-closed when DOM.describeNode throws or returns null/unknown element info on set_value:
+  for (const describeNode of [
+    () => { throw new Error('DOM inspection failed'); },
+    () => null,
+    () => ({ node: {} })
+  ]) {
+    const unverifiedTab = makeMockTab('agent', false, { describeNode });
+    const unverifiedRun = await executeBrowserWorkflow(
+      { operation: 'run', name: 'Value Error Case', values: { promo: 'SHOULD_NOT_FILL' } },
+      errDef,
+      {
+        lane: { ...mockLane, idFor: (t, id) => `${t.key}:${id}`, getBackendNodeForSelector: async () => ({ backendNodeId: 15, count: 1 }) },
+        tab: unverifiedTab,
+        state: async () => ({ url: 'https://app.example.com/login', closed: false, dialog: false }),
+        call: async () => { throw new Error('Should never dispatch set_value on unverified input'); },
+        allowed: () => true,
+        deadline: Date.now() + 10000,
+        check: () => {},
+        env: { WCU_TEST_CASE_DIR: casesDir }
+      }
+    );
+    assert.equal(unverifiedRun.ok, false);
+    assert.equal(unverifiedRun.reason, 'WORKFLOW_MANUAL_BARRIER');
+    assert.equal(unverifiedRun.barrier, 'SENSITIVE_INPUT');
+    assert.equal(unverifiedRun.detail, 'unverified_input');
+  }
+
+  // Unlabeled icon-only button clicks are flagged risky (while labeled search/filter clicks stay non-risky):
+  assert.deepEqual(detectRiskyStep({ tag: 'button', selector: '.icon-btn' }), {
+    risky: true,
+    riskReason: 'unlabeled_button_click'
+  });
+  assert.deepEqual(detectRiskyStep({ tag: 'div', role: 'button', selector: '[data-testid="icon-btn"]' }), {
+    risky: true,
+    riskReason: 'unlabeled_button_click'
+  });
+  assert.deepEqual(detectRiskyStep({ tag: 'input', inputType: 'image', selector: '.img-btn' }), {
+    risky: true,
+    riskReason: 'unlabeled_button_click'
+  });
+  assert.deepEqual(detectRiskyStep({ tag: 'button', selector: '#search-btn', textHint: 'Search' }), { risky: false });
+  assert.deepEqual(detectRiskyStep({ tag: 'button', selector: '.filter-btn', ariaLabel: 'Filter results' }), { risky: false });
+  assert.deepEqual(detectRiskyStep({ tag: 'button', selector: '.filter-btn', name: 'filter' }), { risky: false });
+
+  const iconImport = importDevtoolsRecording({
+    title: 'Icon Button Import',
+    steps: [
+      { type: 'click', selectors: [['button.icon-only']] },
+      { type: 'click', selectors: [['button[aria-label="Search"]']] }
+    ]
+  });
+  assert.equal(iconImport.steps[0].risky, true);
+  assert.equal(iconImport.steps[0].riskReason, 'unlabeled_button_click');
+  assert.equal(iconImport.steps[1].risky, undefined);
+
+  // Live #id-only unlabeled click inspection in executeBrowserWorkflow:
+  const saveIdClickCase = async (selector, caseName) => {
+    const d = importDevtoolsRecording({
+      title: caseName,
+      steps: [{ type: 'click', selectors: [[selector]] }]
+    });
+    d.expectedOrigin = 'https://app.example.com';
+    await writeDraft(d, { WCU_TEST_CASE_DIR: casesDir });
+    await saveDraftAsWorkflow({ draftId: d.draftId, name: caseName }, { WCU_TEST_CASE_DIR: casesDir });
+    return getCase(caseName, { WCU_TEST_CASE_DIR: casesDir });
+  };
+  const iconOnlyDef = await saveIdClickCase('#icon-only', 'Icon Only Id Click');
+  let dispatchedClicks = 0;
+  const iconOnlyTab = makeMockTab('agent', false, {
+    describeNode: () => ({ node: { nodeName: 'BUTTON', backendNodeId: 21, attributes: ['id', 'icon-only', 'type', 'button'] } })
+  });
+  await assert.rejects(
+    () =>
+      executeBrowserWorkflow(
+        { operation: 'run', name: 'Icon Only Id Click' },
+        iconOnlyDef,
+        {
+          lane: { ...mockLane, idFor: (t, id) => `${t.key}:${id}`, getBackendNodeForSelector: async () => ({ backendNodeId: 21, count: 1 }) },
+          tab: iconOnlyTab,
+          state: async () => ({ url: 'https://app.example.com/login', closed: false, dialog: false }),
+          call: async () => { dispatchedClicks++; return { ok: true }; },
+          allowed: () => true,
+          deadline: Date.now() + 10000,
+          check: () => {},
+          env: { WCU_TEST_CASE_DIR: casesDir }
+        }
+      ),
+    /WCU_APPROVAL_REQUIRED/
+  );
+  assert.equal(dispatchedClicks, 0, 'Unapproved #icon-only click must dispatch 0 clicks');
+
+  // Fail closed when live element tag/role inspection on #id-only unlabeled click fails:
+  const unverifiedClickTab = makeMockTab('agent', false, {
+    describeNode: () => { throw new Error('DOM.describeNode failed'); }
+  });
+  await assert.rejects(
+    () =>
+      executeBrowserWorkflow(
+        { operation: 'run', name: 'Icon Only Id Click' },
+        iconOnlyDef,
+        {
+          lane: { ...mockLane, idFor: (t, id) => `${t.key}:${id}`, getBackendNodeForSelector: async () => ({ backendNodeId: 22, count: 1 }) },
+          tab: unverifiedClickTab,
+          state: async () => ({ url: 'https://app.example.com/login', closed: false, dialog: false }),
+          call: async () => { dispatchedClicks++; return { ok: true }; },
+          allowed: () => true,
+          deadline: Date.now() + 10000,
+          check: () => {},
+          env: { WCU_TEST_CASE_DIR: casesDir }
+        }
+      ),
+    /WCU_APPROVAL_REQUIRED/
+  );
+  assert.equal(dispatchedClicks, 0, 'Unverified #id click must fail closed with 0 clicks');
+
+  // Labeled search <button> and <a> link proceed cleanly without approval:
+  const searchBtnDef = await saveIdClickCase('#search-btn', 'Labeled Search Id Click');
+  const searchBtnTab = makeMockTab('agent', false, {
+    describeNode: () => ({
+      node: {
+        nodeName: 'BUTTON',
+        backendNodeId: 23,
+        attributes: ['id', 'search-btn', 'type', 'button'],
+        children: [{ nodeType: 3, nodeValue: 'Search' }]
+      }
+    })
+  });
+  const searchRes = await executeBrowserWorkflow(
+    { operation: 'run', name: 'Labeled Search Id Click' },
+    searchBtnDef,
+    {
+      lane: { ...mockLane, idFor: (t, id) => `${t.key}:${id}`, getBackendNodeForSelector: async () => ({ backendNodeId: 23, count: 1 }) },
+      tab: searchBtnTab,
+      state: async () => ({ url: 'https://app.example.com/login', closed: false, dialog: false }),
+      call: async () => { dispatchedClicks++; return { ok: true }; },
+      allowed: () => true,
+      deadline: Date.now() + 10000,
+      check: () => {},
+      env: { WCU_TEST_CASE_DIR: casesDir }
+    }
+  );
+  assert.equal(searchRes.ok, true);
+  assert.equal(dispatchedClicks, 1);
+
+  const linkDef = await saveIdClickCase('#nav-link', 'Anchor Id Click');
+  const linkTab = makeMockTab('agent', false, {
+    describeNode: () => ({ node: { nodeName: 'A', backendNodeId: 24, attributes: ['id', 'nav-link', 'href', '/help'] } })
+  });
+  const linkRes = await executeBrowserWorkflow(
+    { operation: 'run', name: 'Anchor Id Click' },
+    linkDef,
+    {
+      lane: { ...mockLane, idFor: (t, id) => `${t.key}:${id}`, getBackendNodeForSelector: async () => ({ backendNodeId: 24, count: 1 }) },
+      tab: linkTab,
+      state: async () => ({ url: 'https://app.example.com/login', closed: false, dialog: false }),
+      call: async () => { dispatchedClicks++; return { ok: true }; },
+      allowed: () => true,
+      deadline: Date.now() + 10000,
+      check: () => {},
+      env: { WCU_TEST_CASE_DIR: casesDir }
+    }
+  );
+  assert.equal(linkRes.ok, true);
+  assert.equal(dispatchedClicks, 2);
+
+  // Diagnostics redaction checks (including devtoolsPath & valuesPath):
+  const redacted = describeArgs({
+    testCase: {
+      operation: 'import_devtools',
+      draftId: 'draft-secret-id-1234',
+      devtoolsPath: 'C:\\secret\\devtools.json',
+      valuesPath: 'C:\\secret\\values.json',
+      devtoolsJson: { title: 'Login', steps: [{ type: 'change', value: 'SecretPass123!' }] },
+      values: { otp_code: '654321', pin: '998877' }
+    }
+  });
+  const redactedText = JSON.stringify(redacted);
+  assert.ok(!redactedText.includes('SecretPass123!'));
+  assert.ok(!redactedText.includes('654321'));
+  assert.ok(!redactedText.includes('998877'));
+  assert.ok(!redactedText.includes('draft-secret-id-1234'));
+  assert.ok(!redactedText.includes('devtools.json'));
+  assert.ok(!redactedText.includes('values.json'));
+  assert.equal(redacted.testCase.values, '<test inputs omitted>');
+  assert.equal(redacted.testCase.devtoolsJson, '<devtools json omitted>');
+  assert.equal(redacted.testCase.devtoolsPath, '<devtools path omitted>');
+  assert.equal(redacted.testCase.valuesPath, '<values path omitted>');
+  assert.equal(redacted.testCase.draftId, '<draftId omitted>');
+}
+
+// ---------------------------------------------------------------------------
+// 2. End-to-End MCP Server + Real Headless Chromium Workflow Lifecycle & Replay
+// ---------------------------------------------------------------------------
+let submissions = [];
+const site = http.createServer((req, res) => {
+  if (req.method === 'POST' && req.url === '/submit') {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      submissions.push(JSON.parse(body));
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ ok: true }));
+    });
+    return;
+  }
+  if (req.url?.startsWith('/other-origin')) {
+    res.setHeader('content-type', 'text/html; charset=utf-8');
+    res.end('<title>Other</title><h1>Other page</h1>');
+    return;
+  }
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  res.end(`
+    <title>Workflow Checkout Fixture</title>
+    <main>
+      <label>Username <input data-testid="user-input" name="username" type="text"></label>
+      <label>Coupon <input data-testid="coupon-input" name="coupon" type="text"></label>
+      <label>Secret PIN <input id="pin-field" name="secret_pin" type="password"></label>
+      <button data-testid="pay-btn" type="button" onclick="
+        fetch('/submit', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            username: document.querySelector('[data-testid=user-input]').value,
+            coupon: document.querySelector('[data-testid=coupon-input]').value,
+            pin: document.querySelector('#pin-field').value
+          })
+        }).then(() => { document.getElementById('status').textContent = 'Order confirmed'; });
+      ">Submit Order</button>
+      <div id="status">Idle</div>
+    </main>
+  `);
+});
+await new Promise((resolve) => site.listen(0, '127.0.0.1', resolve));
+const port = site.address().port;
+const baseUrl = `http://127.0.0.1:${port}/checkout`;
+
+// Second server for real origin drift testing.
+const otherSite = http.createServer((_req, res) => {
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  res.end('<title>Drifted Origin</title><h1>Drifted</h1>');
+});
+await new Promise((resolve) => otherSite.listen(0, '127.0.0.1', resolve));
+const otherOriginUrl = `http://127.0.0.1:${otherSite.address().port}/`;
+
+const client = new McpTestClient(process.execPath, [path.resolve(import.meta.dirname, '../mcp/server.mjs')], {
+  env: {
+    ...process.env,
+    NODE_ENV: 'test',
+    WCU_TEST_NO_TAKEOVER: '1',
+    WCU_TEST_CASE_DIR: casesDir,
+    WCU_EXPERIENCE_DIR: experienceDir,
+    WCU_LEARNING_MODE: 'auto',
+    WCU_BROWSER_HEADLESS: '1',
+    WCU_COMPUTER_USE_ENABLED: '0',
+    WCU_BROWSER_ENABLED: '1',
+    WCU_BROWSER_APP: 'chrome',
+    WCU_BROWSER_PROFILE: path.join(root, 'browser'),
+    WCU_TOOL_MODE: 'full',
+    WCU_APPROVAL_SECRET: approvalSecret,
+    WCU_APPROVAL_LEDGER: ledgerFile
+  }
+});
+
+async function invoke(name, args = {}, expectError = false) {
+  const result = await client.call('windows_computer_use_' + name, args);
+  const text = result.content[0].text;
+  assert.equal(Boolean(result.isError), expectError, text);
+  let data = null;
+  try { data = JSON.parse(text); } catch {}
+  return { raw: text, data };
+}
+
+try {
+  await client.init();
+
+  const mintWithEnv = (tool, args) =>
+    mintGrant(tool, args, approvalSecret, Date.now(), { env: { ...process.env, WCU_TEST_CASE_DIR: casesDir } });
+
+  // Tabless import_devtools, list_drafts, discard_draft, save_draft all succeed without browserTab (even with computerUse=0).
+  const devtoolsPayload = {
+    title: 'Order Checkout',
+    steps: [
+      { type: 'navigate', url: `${baseUrl}?token=SECRET_URL_TOKEN#frag99` },
+      { type: 'waitForElement', selectors: [['[data-testid="user-input"]']], timeout: 4000 },
+      { type: 'change', selectors: [['[data-testid="user-input"]']], value: 'RAW_USER_DO_NOT_SAVE' },
+      { type: 'change', selectors: [['[data-testid="coupon-input"]']], value: 'RAW_COUPON_DO_NOT_SAVE' },
+      { type: 'click', selectors: [['[data-testid="pay-btn"]'], ['text/Submit Order']] }
+    ]
+  };
+
+  const throwaway = (await invoke('batch', {
+    testCase: { operation: 'import_devtools', devtoolsJson: devtoolsPayload, name: 'Throwaway' }
+  })).data;
+  assert.equal(throwaway.stepCount, 5);
+  assert.ok(!JSON.stringify(throwaway).includes('RAW_USER_DO_NOT_SAVE'));
+  assert.ok(!JSON.stringify(throwaway).includes('SECRET_URL_TOKEN'));
+  await invoke('batch', { testCase: { operation: 'discard_draft', draftId: throwaway.draftId } });
+  assert.equal((await invoke('batch', { testCase: { operation: 'list_drafts' } })).data.drafts.some((d) => d.draftId === throwaway.draftId), false);
+
+  const imported = (await invoke('batch', {
+    testCase: { operation: 'import_devtools', devtoolsJson: devtoolsPayload }
+  })).data;
+  assert.equal(imported.hasRiskySteps, true);
+  assert.deepEqual(imported.parameters.map((p) => p.key), ['user_input', 'coupon_input']);
+  assert.equal((await invoke('batch', { testCase: { operation: 'list_drafts' } })).data.drafts.some((d) => d.draftId === imported.draftId), true);
+
+  // Confirm & promote draft to saved workflow.
+  const saved = (await invoke('batch', {
+    testCase: {
+      operation: 'save_draft',
+      draftId: imported.draftId,
+      name: 'Live Checkout Workflow',
+      description: 'Submit checkout order'
+    }
+  })).data;
+  assert.equal(saved.saved, 'Live Checkout Workflow');
+  assert.equal(saved.hasRiskySteps, true);
+  assert.equal((await invoke('batch', { testCase: { operation: 'list_drafts' } })).data.drafts.some((d) => d.draftId === imported.draftId), false);
+  assert.ok((await invoke('batch', { testCase: { operation: 'list' } })).data.cases.includes('Live Checkout Workflow'));
+
+  const shown = (await invoke('batch', { testCase: { operation: 'show', name: 'Live Checkout Workflow' } })).data;
+  assert.equal(shown.definition.version, 2);
+  assert.equal(shown.definition.risky, true);
+  assert.ok(!JSON.stringify(shown).includes('RAW_USER_DO_NOT_SAVE'));
+  assert.ok(!JSON.stringify(shown).includes('RAW_COUPON_DO_NOT_SAVE'));
+  assert.ok(!JSON.stringify(shown).includes('SECRET_URL_TOKEN'));
+
+  // Sync risk metadata & digest check used by policy.mjs:
+  const syncMeta = getCaseSync('Live Checkout Workflow', { WCU_TEST_CASE_DIR: casesDir });
+  assert.equal(syncMeta.version, 2);
+  assert.equal(syncMeta.hasRiskySteps, true);
+  assert.equal(syncMeta.digest, shown.definition.digest);
+
+  // Open a headless tab and verify start_record rejects headless browser.
+  const opened = (await invoke('set_value', { elementId: 'new-tab', value: baseUrl })).data;
+  const tabId = opened.opened.id;
+  const recHeadlessErr = await invoke(
+    'batch',
+    { browserTab: tabId, testCase: { operation: 'start_record' } },
+    true
+  );
+  assert.match(recHeadlessErr.raw, /WORKFLOW_RECORDING_REQUIRES_VISIBLE_BROWSER/);
+
+  // Verify confirmation gate blocks unapproved run of risky workflow.
+  const unapprovedRun = await invoke(
+    'batch',
+    {
+      browserTab: tabId,
+      testCase: {
+        operation: 'run',
+        name: 'Live Checkout Workflow',
+        values: { user_input: 'alice_runtime', coupon_input: 'SAVE_COUPON_20' }
+      }
+    },
+    true
+  );
+  assert.match(unapprovedRun.data?.reason ?? unapprovedRun.raw, /WCU_APPROVAL_REQUIRED/);
+  assert.equal(submissions.length, 0);
+
+  // Mint single-use approval grant and execute workflow against real headless Chromium!
+  const runArgs = {
+    browserTab: tabId,
+    testCase: {
+      operation: 'run',
+      name: 'Live Checkout Workflow',
+      values: { user_input: 'alice_runtime', coupon_input: 'SAVE_COUPON_20' }
+    }
+  };
+  const grant = mintWithEnv('batch', runArgs);
+  const approvedRun = await invoke('batch', { ...runArgs, _wcuApproval: grant });
+  assert.equal(approvedRun.data.ok, true);
+  assert.equal(approvedRun.data.completed, 5);
+  assert.equal(submissions.length, 1);
+  assert.deepEqual(submissions[0], { username: 'alice_runtime', coupon: 'SAVE_COUPON_20', pin: '' });
+
+  // Zero leakage in LLM response, saved markdown, and experience calls.jsonl:
+  assert.ok(!approvedRun.raw.includes('alice_runtime'));
+  assert.ok(!approvedRun.raw.includes('SAVE_COUPON_20'));
+  assert.ok(!approvedRun.raw.includes('SECRET_URL_TOKEN'));
+  const savedMd = await readFile(saved.file, 'utf8');
+  assert.ok(!savedMd.includes('SAVE_COUPON_20'));
+  assert.ok(!savedMd.includes('alice_runtime'));
+  assert.ok(!savedMd.includes('SECRET_URL_TOKEN'));
+  await new Promise((r) => setTimeout(r, 150));
+  const callsLog = await readFile(path.join(experienceDir, 'calls.jsonl'), 'utf8').catch(() => '');
+  assert.ok(!callsLog.includes('SAVE_COUPON_20'));
+  assert.ok(!callsLog.includes('alice_runtime'));
+  assert.ok(!callsLog.includes('SECRET_URL_TOKEN'));
+
+  // Replaying the same single-use grant fails:
+  const replayGrant = await invoke('batch', { ...runArgs, _wcuApproval: grant }, true);
+  assert.match(replayGrant.raw, /invalid, expired or already used approval grant/);
+
+  // Live DOM <input type="password"> ALWAYS halts with WORKFLOW_MANUAL_BARRIER even if marked non-sensitive and values provided!
+  const livePasswordDraft = importDevtoolsRecording({
+    title: 'Live Password Barrier',
+    steps: [
+      { type: 'navigate', url: baseUrl },
+      { type: 'change', selectors: [['#pin-field']], value: 'IGNORED' }
+    ]
+  });
+  livePasswordDraft.steps[1].sensitive = false;
+  livePasswordDraft.parameters[0].sensitive = false;
+  await writeDraft(livePasswordDraft, { WCU_TEST_CASE_DIR: casesDir });
+  await invoke('batch', {
+    testCase: { operation: 'save_draft', draftId: livePasswordDraft.draftId, name: 'Live Password Barrier Workflow' }
+  });
+  const livePwRun = await invoke('batch', {
+    browserTab: tabId,
+    testCase: {
+      operation: 'run',
+      name: 'Live Password Barrier Workflow',
+      values: { pin_field: 'NEVER_FILL_THIS_PIN_888' }
+    }
+  }, true);
+  assert.equal(livePwRun.data.ok, false);
+  assert.equal(livePwRun.data.reason, 'WORKFLOW_MANUAL_BARRIER');
+  assert.equal(livePwRun.data.barrier, 'SENSITIVE_INPUT');
+  assert.ok(!livePwRun.raw.includes('NEVER_FILL_THIS_PIN_888'));
+
+  // Explicit browserTab is required on version: 2 run (must NOT auto-select active tab):
+  const tablessRunArgs = {
+    testCase: {
+      operation: 'run',
+      name: 'Live Checkout Workflow',
+      values: { user_input: 'alice_runtime', coupon_input: 'SAVE_COUPON_20' }
+    }
+  };
+  const tablessRun = await invoke(
+    'batch',
+    { ...tablessRunArgs, _wcuApproval: mintWithEnv('batch', tablessRunArgs) },
+    true
+  );
+  assert.match(tablessRun.raw, /INVALID_ARGUMENTS: browser workflow run requires one explicit browserTab/);
+
+  // Pre-model local file workflow: devtoolsPath + valuesPath with zero leakage (+ UNC path rejection):
+  const uncImportErr = await invoke('batch', {
+    testCase: { operation: 'import_devtools', devtoolsPath: '\\\\fileserver\\share\\devtools.json' }
+  }, true);
+  assert.match(uncImportErr.raw, /WORKFLOW_IMPORT_INVALID/);
+  const devtoolsFile = path.join(root, 'devtools-export.json');
+  const valuesFile = path.join(root, 'runtime-values.json');
+  await writeFile(devtoolsFile, JSON.stringify(devtoolsPayload), 'utf8');
+  await writeFile(valuesFile, JSON.stringify({ user_input: 'file_user_99', coupon_input: 'FILE_COUPON_77' }), 'utf8');
+  const fileImported = (await invoke('batch', {
+    testCase: { operation: 'import_devtools', devtoolsPath: devtoolsFile, name: 'File Workflow' }
+  })).data;
+  assert.ok(!JSON.stringify(fileImported).includes('RAW_USER_DO_NOT_SAVE'));
+  assert.ok(!JSON.stringify(fileImported).includes('SECRET_URL_TOKEN'));
+  await invoke('batch', {
+    testCase: { operation: 'save_draft', draftId: fileImported.draftId, name: 'File Checkout Workflow' }
+  });
+  const fileRunArgs = {
+    browserTab: tabId,
+    testCase: { operation: 'run', name: 'File Checkout Workflow', valuesPath: valuesFile }
+  };
+  const fileRun = await invoke('batch', { ...fileRunArgs, _wcuApproval: mintWithEnv('batch', fileRunArgs) });
+  assert.equal(fileRun.data.ok, true);
+  assert.equal(submissions.length, 2);
+  assert.deepEqual(submissions[1], { username: 'file_user_99', coupon: 'FILE_COUPON_77', pin: '' });
+  assert.ok(!fileRun.raw.includes('file_user_99'));
+  assert.ok(!fileRun.raw.includes('FILE_COUPON_77'));
+  const callsAfterFileRun = await readFile(path.join(experienceDir, 'calls.jsonl'), 'utf8').catch(() => '');
+  assert.ok(!callsAfterFileRun.includes('FILE_COUPON_77'));
+  assert.ok(!callsAfterFileRun.includes('file_user_99'));
+
+  // Test real origin drift halt (WORKFLOW_PAGE_DRIFT) when workflow doesn't start with navigate:
+  const driftDraft = importDevtoolsRecording({
+    title: 'Drift Only Click',
+    steps: [{ type: 'click', selectors: [['[data-testid="pay-btn"]']] }]
+  });
+  driftDraft.expectedOrigin = `http://127.0.0.1:${port}`;
+  await writeDraft(driftDraft, { WCU_TEST_CASE_DIR: casesDir });
+  await saveDraftAsWorkflow(
+    { draftId: driftDraft.draftId, name: 'Drift Click Case' },
+    { WCU_TEST_CASE_DIR: casesDir }
+  );
+  const driftTab = (await invoke('set_value', { elementId: 'new-tab', value: otherOriginUrl })).data.opened.id;
+  const driftArgs = { browserTab: driftTab, testCase: { operation: 'run', name: 'Drift Click Case' } };
+  const driftRes = await invoke(
+    'batch',
+    { ...driftArgs, _wcuApproval: mintWithEnv('batch', driftArgs) },
+    true
+  );
+  assert.equal(driftRes.data.ok, false);
+  assert.equal(driftRes.data.reason, 'WORKFLOW_PAGE_DRIFT');
+
+  // Verify zero screenshots saved in casesDir/drafts:
+  const draftFiles = await readdir(path.join(casesDir, 'drafts')).catch(() => []);
+  assert.ok(draftFiles.every((f) => !/\.(?:png|jpe?g|webp)$/i.test(f)));
+
+  console.log(
+    JSON.stringify({
+      passed: true,
+      unitRecorderAndImporter: true,
+      liveChromiumReplay: true,
+      confirmationGateEnforced: true,
+      singleUseGrantEnforced: true,
+      originDriftStopped: true,
+      privacyAndRedactionVerified: true
+    })
+  );
+} finally {
+  client.close();
+  site.closeAllConnections();
+  otherSite.closeAllConnections();
+  await new Promise((resolve) => site.close(resolve));
+  await new Promise((resolve) => otherSite.close(resolve));
+  await rm(root, { recursive: true, force: true }).catch(() => {});
+}

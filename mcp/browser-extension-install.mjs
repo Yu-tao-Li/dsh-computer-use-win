@@ -11,6 +11,7 @@ import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 
 import os from 'node:os';
 import path from 'node:path';
 import { pluginDataPath, pluginDataRoot } from './data-paths.mjs';
+import { IN_WSL } from './takeover.mjs';
 
 export const HOST_NAME = 'com.dsh.computer_use';
 // The unpacked development id (manifest key). Store listings add their ids.
@@ -18,16 +19,23 @@ export const EXTENSION_IDS = ['pjibdllmlcihclpkkdagglpoghdnhdoi'];
 // A draft ID enables native messaging. Set listed only once the public page is live.
 export const EXTENSION_STORES = Object.freeze({
   chrome: { id: 'gkkafiaamdmjfffnegnineckhabkbmgp', listed: true },
-  edge: { id: 'jjoeekfcdjepbhjbkfaepdjoaihdnkga', listed: false },
+  edge: { id: 'jjoeekfcdjepbhjbkfaepdjoaihdnkga', listed: true },
 });
+const STORE_LOCALES = new Set(['zh-CN', 'en']);
+export function withStoreLocale(url, hl) {
+  if (!url || !STORE_LOCALES.has(hl)) return url;
+  const parsed = new URL(url);
+  parsed.searchParams.set('hl', hl);
+  return parsed.toString();
+}
 const validStoreId = id => typeof id === 'string' && /^[a-p]{32}$/.test(id);
-export function storeFor(browser, stores = EXTENSION_STORES) {
+export function storeFor(browser, stores = EXTENSION_STORES, hl) {
   const visible = name => stores[name]?.listed === true && validStoreId(stores[name].id);
   if (browser === 'edge' && visible('edge')) {
-    return { name: 'edge', url: 'https://microsoftedge.microsoft.com/addons/detail/' + stores.edge.id };
+    return { name: 'edge', url: withStoreLocale('https://microsoftedge.microsoft.com/addons/detail/' + stores.edge.id, hl) };
   }
   if (!visible('chrome')) return null;
-  return { name: 'chrome', url: 'https://chromewebstore.google.com/detail/' + stores.chrome.id };
+  return { name: 'chrome', url: withStoreLocale('https://chromewebstore.google.com/detail/' + stores.chrome.id, hl) };
 }
 export const extensionIds = (stores = EXTENSION_STORES) =>
   [...new Set([...EXTENSION_IDS, ...Object.values(stores).map(store => store?.id).filter(validStoreId)])];
@@ -86,7 +94,8 @@ function openBrowserStore(browser, url) {
 // the plugin into the temporary folder, or loads it from a git checkout, and
 // may not know about this: neither may write the real per-user registrations.
 // WCU_BROWSER_EXTENSION_SETUP=0 turns the setup off, =1 forces it.
-export function extensionSetupAllowed({ pluginRoot, home, env = process.env, tmp = os.tmpdir() } = {}) {
+export function extensionSetupAllowed({ pluginRoot, home, env = process.env, tmp = os.tmpdir(), inWsl = IN_WSL } = {}) {
+  if (inWsl) return false;
   if (env.WCU_BROWSER_EXTENSION_SETUP === '0') return false;
   if (env.WCU_BROWSER_EXTENSION_SETUP === '1') return true;
   if (process.platform !== 'win32' || !pluginRoot) return false;
@@ -333,7 +342,7 @@ export const EXTENSION_PAGES = { edge: 'edge://extensions', chrome: 'chrome://ex
 const REGISTRATIONS_TTL_MS = 60000;
 export function createBrowserExtensionHandler({ allowed = () => false, stateFile, setup = async () => { }, localAppData, hostName = HOST_NAME, reg = runReg, browsers = () => installedBrowsers(),
   stores = EXTENSION_STORES, openStore = openBrowserStore, profiles = browser => extensionInProfiles(browser, { localAppData, ids: extensionIds(stores) }),
-  getSetupResult = () => null } = {}) {
+  getSetupResult = () => null, inWsl = IN_WSL } = {}) {
   let registrations = null, askedAt = 0;
   return async (request, response) => {
     const send = (status, body) => {
@@ -344,11 +353,14 @@ export function createBrowserExtensionHandler({ allowed = () => false, stateFile
     if (!trustedRequest(request)) return send(403, { ok: false });
     if (!['GET', 'POST'].includes(request.method)) return send(405, { ok: false });
     const profileFolder = process.env.WCU_BROWSER_PROFILE || path.join(extensionPaths(localAppData).base, 'agent-browser');
+    if (inWsl) return send(200, { ok: true, available: false, profileFolder, browsers: [], reason: 'wsl', mode: 'wsl_boundary' });
     if (!allowed()) return send(200, { ok: true, available: false, profileFolder, browsers: [] });
-    const openIn = new URL(request.url ?? BROWSER_EXTENSION_ROUTE, 'http://localhost').searchParams.get('openStore');
+    const query = new URL(request.url ?? BROWSER_EXTENSION_ROUTE, 'http://localhost').searchParams;
+    const hl = STORE_LOCALES.has(query.get('hl')) ? query.get('hl') : undefined;
+    const openIn = query.get('openStore');
     if (openIn !== null) {
       if (request.method !== 'POST') return send(405, { ok: false });
-      const store = browsers().includes(openIn) ? storeFor(openIn, stores) : null;
+      const store = browsers().includes(openIn) ? storeFor(openIn, stores, hl) : null;
       if (!store) return send(404, { ok: false });
       try {
         const ready = await setup();
@@ -377,12 +389,13 @@ export function createBrowserExtensionHandler({ allowed = () => false, stateFile
       ...(setupError ? { setupError } : {}), ...(nativeHostIssue ? { nativeHostIssue } : {}),
       browsers: ids.map(id => {
         const connected = live.find(item => item.app === id), seen = state.seen?.[id];
-        const store = storeFor(id, stores);
+        const store = storeFor(id, stores, hl);
+        const altStore = id === 'edge' && store?.name === 'edge' ? storeFor('chrome', stores, hl) : null;
         return { id, installed: installed.includes(id), registered: Boolean(state.registrations[id]), connected: Boolean(connected),
           ...(live.some(item => item.app === id && item.updatePending === true) ? { updatePending: true } : {}),
           product: connected?.product ?? seen?.product ?? null, seenAt: seen?.at ?? null, page: EXTENSION_PAGES[id],
           inProfile: inProfiles[id] ? { installed: inProfiles[id].installed, enabled: inProfiles[id].enabled } : null,
-          store: store?.url ?? null, ...(id === 'edge' && store?.name === 'chrome' ? { otherStore: true } : {}) };
+          store: store?.url ?? null, ...(altStore ? { altStore: altStore.url } : {}), ...(id === 'edge' && store?.name === 'chrome' ? { otherStore: true } : {}) };
       }) });
   };
 }

@@ -1647,10 +1647,15 @@ window.__ModuleLoader__.load({
         if(!entry.store&&!entry.inProfile?.installed)setBrowserFallback(true);
         if(entry.inProfile?.installed)void loadExtension('POST');
       };
+      const storeHl=(value=>value==='zh-CN'||value==='en'?value:'')(t('extensionStoreHl'));
+      const localizeStoreUrl=url=>{
+        if(!url||!storeHl)return url;
+        try{const u=new URL(url);if(!u.searchParams.has('hl'))u.searchParams.set('hl',storeHl);return u.toString();}catch{return url;}
+      };
       const launchStore=async id=>{
         setStoreOpening(true);setStoreError('');
         try{
-          const {status,data}=await requestJson(BROWSER_EXTENSION_ROUTE+'?openStore='+encodeURIComponent(id),{method:'POST',body:{},headers:{'x-wcu-request':'1'},timeoutMs:30000});
+          const {status,data}=await requestJson(BROWSER_EXTENSION_ROUTE+'?openStore='+encodeURIComponent(id)+(storeHl?'&hl='+encodeURIComponent(storeHl):''),{method:'POST',body:{},headers:{'x-wcu-request':'1'},timeoutMs:30000});
           if(status!==200||!data?.ok)setStoreError(id);
           void loadExtension();
         }catch{setStoreError(id);}
@@ -1805,6 +1810,7 @@ window.__ModuleLoader__.load({
                         title:connectedBrowser?t('extensionAddBrowser'):undefined,'aria-label':connectedBrowser?t('extensionAddBrowser'):undefined,
                         disabled,onClick:()=>openExtensionGuide(offBrowser?.id??seenBrowser?.id)}))))),
             // One line each under the tiles, not squeezed into the state tile.
+            !extensionBlocked&&extension?.reason==='wsl'&&(extensionStatus==='extensionUnavailable'||extensionStatus==='extensionPaused')&&h('p',{role:'status',className:'wcu-lane-hint','data-wincu-extension-wsl':true},t('extensionWslNote')),
             hostIssue&&h('p',{role:'status',className:'wcu-lane-hint','data-wincu-extension-host-issue':hostIssue},
               t(hostIssue==='policy-blocked'?'extensionHostBlockedHint':'extensionHostFailedHint')),
             !extensionBlocked&&extensionOn&&connectedBrowser&&h('p',{className:'wcu-lane-hint','data-wincu-extension-authorization':true},t('extensionRisk1')),
@@ -1814,8 +1820,9 @@ window.__ModuleLoader__.load({
               const id=guideBrowser||ids[0]||'edge',chromeLike=id!=='edge',entry=extension.browsers.find(item=>item.id===id);
               const enable=Boolean(entry?.inProfile?.installed&&!entry.inProfile.enabled);
               const installed=Boolean(entry?.inProfile?.enabled);
-              const store=!enable&&!installed&&typeof entry?.store==='string'?entry.store:null;
+              const store=!enable&&!installed&&typeof entry?.store==='string'?localizeStoreUrl(entry.store):null;
               const otherStore=Boolean(store&&entry?.otherStore);
+              const altStore=!enable&&!installed&&id==='edge'&&!otherStore&&typeof entry?.altStore==='string'?localizeStoreUrl(entry.altStore):null;
               const values={browser:extensionName(id),page:entry?.page??(chromeLike?'chrome://extensions':'edge://extensions'),
                 devmode:t(chromeLike?'extDevModeChrome':'extDevModeEdge'),load:t(chromeLike?'extLoadChrome':'extLoadEdge'),folder:extension.folder,
                 store:store??'',add:t(chromeLike||otherStore?'extStoreAddChrome':'extStoreAddEdge'),
@@ -1842,7 +1849,12 @@ window.__ModuleLoader__.load({
                 steps&&h('ol',{'data-wincu-extension-steps':true},...steps),
                 h('p',{role:'status','data-wincu-extension-waiting':true},t('extensionWaiting')),
                 h('p',{className:'wcu-hint'},t('extensionRisk2')),
-                store&&h('details',{key:id+':address:'+(storeError===id),open:storeError===id||undefined,className:'wcu-detail','data-wincu-store-address':true},h('summary',{'data-wincu-collapse':t('compactNote')},t('extensionStoreAddress')),h('a',{href:store,target:'_blank',rel:'noopener noreferrer','data-wincu-extension-store-link':true},t(chromeLike||otherStore?'extensionChromeStore':'extensionEdgeStore')),address(store)));
+                altStore&&h('p',{className:'wcu-hint','data-wincu-alt-store':true},
+                  t('extensionEdgeAltStoreBefore'),
+                  h('a',{href:altStore,target:'_blank',rel:'noopener noreferrer','data-wincu-extension-alt-store-link':true},t('extensionChromeStore')),
+                  t('extensionEdgeAltStoreAfter')),
+                store&&h('details',{key:id+':address:'+(storeError===id),open:storeError===id||undefined,className:'wcu-detail','data-wincu-store-address':true},h('summary',{'data-wincu-collapse':t('compactNote')},t('extensionStoreAddress')),h('a',{href:store,target:'_blank',rel:'noopener noreferrer','data-wincu-extension-store-link':true},t(chromeLike||otherStore?'extensionChromeStore':'extensionEdgeStore')),address(store),
+                  altStore&&h('div',{'data-wincu-alt-store-address':true},h('a',{href:altStore,target:'_blank',rel:'noopener noreferrer','data-wincu-extension-alt-store-address-link':true},t('extensionChromeStore')),address(altStore))));
             })(),
             h('details',{className:'wcu-detail wcu-browser-fallback','data-wincu-browser-fallback':true,open:browserFallback,
               onToggle:event=>{
@@ -1852,6 +1864,7 @@ window.__ModuleLoader__.load({
               }},
               h('summary',{'data-wincu-collapse':t('compactNote')},t('browserFallback')),
               view.browserEnabled&&view.desktopTarget!=='hyperv'&&h('div',{className:'wcu-notice'},
+                extension?.reason==='wsl'&&h('p',{className:'wcu-hint','data-wincu-extension-wsl-fallback':true},t('extensionWslFallbackNote')),
                 supportsSetting('browserAttachApp')&&field(h('label',{htmlFor:idPrefix+'-browserAttachApp'},t('browserAttachApp')),
                   select('browserAttachApp',[['default','browserApp_default'],['chrome','browserApp_chrome'],['edge','browserApp_edge']],{disabled:disabled||browserDisabled})),
                 extensionOn&&extension?.available&&extension.folder&&(()=>{

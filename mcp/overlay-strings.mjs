@@ -78,7 +78,8 @@ const zh = {
   approveOpenFile: '允许在浏览器中读取这个本地文件吗？\n{0}',
   approveUpload: '允许将以下本地文件交给网页吗？\n{0}',
   approveConnectBrowser: '允许连接你当前正在使用的浏览器，并按标签页授权读取或操作页面吗？',
-  approveUserTab: '允许读取和操作你当前浏览器中的以下标签页吗？\n{0}'
+  approveUserTab: '允许读取和操作你当前浏览器中的以下标签页吗？\n{0}',
+  approveWorkflowRun: '允许运行固定工作流“{0}”吗？其中包含提交、发送或删除等敏感操作。'
 };
 
 const en = {
@@ -149,7 +150,8 @@ const en = {
   approveOpenFile: 'Allow opening this local file in the browser?\n{0}',
   approveUpload: 'Allow sending these local files to the web page?\n{0}',
   approveConnectBrowser: 'Allow connecting to your current browser? Each existing tab still requires approval before access.',
-  approveUserTab: 'Allow accessing and acting on this tab in your browser?\n{0}'
+  approveUserTab: 'Allow accessing and acting on this tab in your browser?\n{0}',
+  approveWorkflowRun: 'Allow running the saved workflow “{0}”? It includes sensitive actions such as submitting, sending, or deleting.'
 };
 
 const ru = {
@@ -239,7 +241,8 @@ const ru = {
   approveOpenFile: 'Разрешить открытие этого локального файла в браузере?\n{0}',
   approveUpload: 'Разрешить передачу этих локальных файлов на веб-страницу?\n{0}',
   approveConnectBrowser: 'Разрешить подключение к вашему текущему браузеру? Для доступа к каждой открытой вкладке потребуется отдельное разрешение.',
-  approveUserTab: 'Разрешить чтение и действия на этой вкладке вашего браузера?\n{0}'
+  approveUserTab: 'Разрешить чтение и действия на этой вкладке вашего браузера?\n{0}',
+  approveWorkflowRun: 'Разрешить запуск сохранённого сценария «{0}»? Он содержит важные действия, такие как отправка, оплата или удаление.'
 };
 
 const freeze = table => Object.freeze({ ...table, labels: Object.freeze(Object.fromEntries(Object.entries(table.labels).map(([key, value]) => [key, Object.freeze([...value])]))) });

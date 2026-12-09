@@ -7,15 +7,31 @@ import {extensionInProfiles, REGISTRY_ROOTS} from './browser-extension-install.m
 import {isGeckoExecutable} from './browser-detection.mjs';
 export {isGeckoExecutable} from './browser-detection.mjs';
 import {profileLock} from './browser-profile-lock.mjs';
+import {
+  NAT_UNREACHABLE_MESSAGE,
+  NETWORKING_UNKNOWN_MESSAGE,
+  assertWslDisplay,
+  canSweepProfileDir,
+  classifyAttachFailure,
+  currentPidNamespace,
+  discoverWindowsUserBrowser,
+  findLinuxBrowserExecutable,
+  isDrvFsPath,
+  isLocalPidAlive,
+  isWslEnv,
+  parseDevToolsActivePort,
+  resolveWslAgentDir,
+} from './browser-wsl.mjs';
 import {pluginDataRoot} from './data-paths.mjs';
+import { linuxPath } from './takeover.mjs';
 import { assertBrowserUrl, assertUpload, canonicalizeBrowserUrl, canonicalFileUrl, isBlockedRuntimeRequestUrl, browserChildEnv as browserEnv } from './policy.mjs';
 // Browser lane: Chromium pages over the Chrome DevTools Protocol (CDP).
 // A page is read as an accessibility outline whose element ids act inside the
 // page itself, so a tab can be read and operated in the background: no desktop
 // pointer, no keyboard focus, no clipboard and no window activation.
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import tls from 'node:tls';
 import os from 'node:os';
@@ -537,10 +553,11 @@ class Socket {
           const colon = line.indexOf(':');
           return [line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim()];
         }));
-        if (!/^HTTP\/1\.1 101(?: |$)/.test(response.split('\r\n')[0]) || headers.get('sec-websocket-accept') !== accept
+        const statusLine = response.split('\r\n')[0];
+        if (!/^HTTP\/1\.1 101(?: |$)/.test(statusLine) || headers.get('sec-websocket-accept') !== accept
           || headers.get('upgrade')?.toLowerCase() !== 'websocket'
           || !headers.get('connection')?.toLowerCase().split(/\s*,\s*/).includes('upgrade')) {
-          tcp.destroy(); return reject(new Error(`${url} refused the WebSocket upgrade`));
+          tcp.destroy(); return reject(new Error(`${url} refused the WebSocket upgrade (${statusLine})`));
         }
         tcp.off('close', onClose); clearInterval(cancellation);
         resolve(new Socket(tcp, head.subarray(end + 4)));
@@ -821,19 +838,26 @@ const DIALOG_NOTE = 'A JavaScript dialog opened; keypress Enter accepts it, Esca
 const SCROLL_POSITION = globalThis.dshPageOperations.SCROLL_POSITION;
 
 export class BrowserLane {
-  constructor({ env = process.env } = {}) {
+  constructor({ env = process.env, wsl } = {}) {
     this.frames=new BrowserFrames(this);
     this.env = env;
+    this.wslOpts = { env, ...(wsl && typeof wsl === 'object' ? wsl : {}) };
+    this.inWsl = isWslEnv(this.wslOpts);
+    this.pidNs = currentPidNamespace(this.wslOpts);
     this.disabled = env.WCU_BROWSER_LANE === 'off';
     this.app = env.WCU_BROWSER_APP === 'firefox' || Object.hasOwn(APPS, env.WCU_BROWSER_APP ?? '') ? env.WCU_BROWSER_APP : 'default';
     this.keepSignIns = env.WCU_BROWSER_SIGNIN === '1';
     this.attachUser = env.WCU_BROWSER_ATTACH_USER === '1';
     this.attachAttempts = new Map(); this.attachRequests = new Set();
-    this.agentDir = env.WCU_BROWSER_PROFILE || path.join(pluginDataRoot(env), 'agent-browser');
+    this.agentDir = resolveWslAgentDir(env, { ...this.wslOpts, pluginDataRoot: env.WCU_BROWSER_PROFILE ? undefined : pluginDataRoot(env) });
     this.browsers = new Map(); // ws url -> browser record
     this.tabs = new Map(); // tab key -> tab record
     this.byTarget = new Map(); this.bySession = new Map();
     this.backoff = new Map(); this.nextTab = 0; this.lastUsed = Date.now();
+    this.recordingTabs = new Set();
+    this.recordingCleanups = new Map();
+    this.recordingAutomationDepth = new Map();
+    this.recordingAutomationHooks = new Map();
     // Element ids are numbered by this server run, across all tabs and
     // reconnections, so a number is never handed out twice. Tab ids carry a
     // salt of this run: an id kept from an earlier run (the user's browser
@@ -848,10 +872,159 @@ export class BrowserLane {
     if (env.WCU_BROWSER_EXTENSION_PIPE && !this.disabled) this.extensionReady = this.serveExtension();
   }
 
+  isOwnPidAlive(pid, pidNs = this.pidNs) {
+    return isLocalPidAlive(pid, pidNs, { ...this.wslOpts, currentNs: this.pidNs });
+  }
+
+  onCdpEvent(tab, handler) {
+    const listeners = tab?.browser?.cdp?.listeners;
+    if (!listeners || typeof handler !== 'function') return () => {};
+    const wrapper = message => {
+      if (!message) return;
+      if (!message.sessionId || message.sessionId === tab.sessionId || [...(tab.frames?.values() ?? [])].some(frame => frame.sessionId === message.sessionId)) {
+        handler(message);
+      }
+    };
+    listeners.add(wrapper);
+    return () => {
+      listeners.delete(wrapper);
+    };
+  }
+
+  setRecordingActive(tabKey, active) {
+    if (!tabKey) return;
+    if (active) this.recordingTabs.add(tabKey);
+    else this.recordingTabs.delete(tabKey);
+  }
+
+  setRecordingAutomationHook(tabKey, hookFn) {
+    if (!tabKey || typeof hookFn !== 'function') return () => {};
+    let set = this.recordingAutomationHooks.get(tabKey);
+    if (!set) {
+      set = new Set();
+      this.recordingAutomationHooks.set(tabKey, set);
+    }
+    set.add(hookFn);
+    if (this.isRecordingAutomating(tabKey)) {
+      try { hookFn(true); } catch { }
+    }
+    return () => {
+      set.delete(hookFn);
+      if (set.size === 0) this.recordingAutomationHooks.delete(tabKey);
+    };
+  }
+
+  isRecordingAutomating(tabKey) {
+    return (this.recordingAutomationDepth.get(tabKey) ?? 0) > 0;
+  }
+
+  setRecordingAutomating(tabKey, active) {
+    if (!tabKey) return;
+    const prev = this.recordingAutomationDepth.get(tabKey) ?? 0;
+    const next = active ? prev + 1 : Math.max(0, prev - 1);
+    if (next === 0) this.recordingAutomationDepth.delete(tabKey);
+    else this.recordingAutomationDepth.set(tabKey, next);
+    if ((prev === 0) !== (next === 0)) {
+      const state = next > 0;
+      const hooks = this.recordingAutomationHooks.get(tabKey);
+      if (hooks) {
+        for (const fn of hooks) {
+          try { fn(state); } catch { }
+        }
+      }
+      try { this.recordingAutomationHook?.(tabKey, state); } catch { }
+    }
+  }
+
+  registerRecordingCleanup(tabKey, cleanupFn) {
+    if (!tabKey || typeof cleanupFn !== 'function') return () => {};
+    let set = this.recordingCleanups.get(tabKey);
+    if (!set) {
+      set = new Set();
+      this.recordingCleanups.set(tabKey, set);
+    }
+    set.add(cleanupFn);
+    return () => {
+      set.delete(cleanupFn);
+      if (set.size === 0) this.recordingCleanups.delete(tabKey);
+    };
+  }
+
+  async runRecordingCleanups(tabKey) {
+    this.recordingTabs.delete(tabKey);
+    this.recordingAutomationDepth.delete(tabKey);
+    this.recordingAutomationHooks.delete(tabKey);
+    const set = this.recordingCleanups.get(tabKey);
+    if (!set || set.size === 0) return;
+    this.recordingCleanups.delete(tabKey);
+    await Promise.allSettled([...set].map(fn => Promise.resolve().then(() => fn())));
+  }
+
+  async getBackendNodeForSelector(tab, selector) {
+    if (typeof selector !== 'string' || !selector.trim()) {
+      fail('INVALID_ARGUMENTS', 'Selector must be a non-empty CSS selector.');
+    }
+    await this.session(tab);
+    const inspectExpression = `((sel) => {
+      try {
+        const list = document.querySelectorAll(sel);
+        const count = list.length;
+        if (count === 0) return { found: false, count: 0, ambiguous: false, backendNodeId: null, tagName: null, inputType: null, textHint: '' };
+        if (count > 1) return { found: true, count, ambiguous: true, backendNodeId: null, tagName: null, inputType: null, textHint: '' };
+        const el = list[0];
+        const tagName = el.tagName ? el.tagName.toLowerCase() : null;
+        const inputType = tagName === 'input' ? String(el.getAttribute('type') || 'text').toLowerCase() : null;
+        const isInputLike = tagName === 'input' || tagName === 'textarea' || tagName === 'select' || el.isContentEditable;
+        const textHint = isInputLike ? '' : String(el.getAttribute('aria-label') || el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 60);
+        return { found: true, count: 1, ambiguous: false, tagName, inputType, textHint };
+      } catch {
+        return { found: false, count: 0, ambiguous: false, backendNodeId: null, tagName: null, inputType: null, textHint: '', invalidSelector: true };
+      }
+    })(${JSON.stringify(selector)})`;
+    const evalMeta = await this.send(tab, 'Runtime.evaluate', { expression: inspectExpression, returnByValue: true });
+    const info = evalMeta?.result?.value;
+    if (!info || !info.found || info.ambiguous) {
+      return {
+        found: Boolean(info?.found),
+        count: Number(info?.count ?? 0),
+        ambiguous: Boolean(info?.ambiguous),
+        backendNodeId: null,
+        tagName: null,
+        inputType: null,
+        textHint: '',
+      };
+    }
+    const { result } = await this.send(tab, 'Runtime.evaluate', {
+      expression: `document.querySelector(${JSON.stringify(selector)})`,
+      returnByValue: false,
+    });
+    const objectId = result?.objectId;
+    if (!objectId) {
+      return { found: false, count: 0, ambiguous: false, backendNodeId: null, tagName: null, inputType: null, textHint: '' };
+    }
+    try {
+      const { nodeId } = await this.send(tab, 'DOM.requestNode', { objectId });
+      const { node } = await this.send(tab, 'DOM.describeNode', { nodeId, depth: 0 });
+      return {
+        found: true,
+        count: 1,
+        ambiguous: false,
+        backendNodeId: node?.backendNodeId?.backendNodeId ?? node?.backendNodeId ?? null,
+        tagName: info.tagName,
+        inputType: info.inputType,
+        textHint: info.textHint,
+      };
+    } finally {
+      await this.send(tab, 'Runtime.releaseObject', { objectId }).catch(() => { });
+    }
+  }
+
   // The browser picked in settings, else the Windows default when it is Edge or
   // Chrome, else null. Read once per server.
   resolveApp() {
-    this.appReady ??= (this.app === 'default' ? defaultProgId().then(id => { this.progId = id; return appForProgId(id); }) : Promise.resolve(this.app)).then(app => (this.resolvedApp = app));
+    this.appReady ??= (this.app === 'default'
+      ? (this.inWsl ? Promise.resolve(null) : defaultProgId().then(id => { this.progId = id; return appForProgId(id); }))
+      : Promise.resolve(this.app)).then(app => (this.resolvedApp = app));
     return this.appReady;
   }
 
@@ -959,16 +1132,27 @@ export class BrowserLane {
   // default browser first when no browser was selected. The DSH browser choice is independent.
   async userCandidate() {
     if (!this.attachUser || this.disabled || this.env.WCU_BROWSER_CDP_URL) return null;
+    if (this.inWsl) {
+      const { candidate, networkingMode, networkingConfirmed, networkingUnknown } = await discoverWindowsUserBrowser({
+        ...this.wslOpts,
+        env: this.env,
+        selectedApp: this.env.WCU_BROWSER_ATTACH_APP,
+        defaultApp: await this.userDefaultApp(),
+      });
+      this._wslNetworkingMode = networkingMode;
+      this._wslNetworkingConfirmed = networkingConfirmed;
+      this._wslNetworkingUnknown = networkingUnknown;
+      return candidate;
+    }
     const directories = { chrome: 'Google/Chrome/User Data', edge: 'Microsoft/Edge/User Data', brave: 'BraveSoftware/Brave-Browser/User Data', chromium: 'Chromium/User Data' };
     const selected = this.env.WCU_BROWSER_ATTACH_APP;
     const choices = selected === 'edge' || selected === 'chrome' ? [selected] : [await this.userDefaultApp(), 'chrome', 'edge', 'brave', 'chromium'];
     for (const app of new Set(choices)) {
       if (!directories[app]) continue;
       const profile = path.join(this.env.LOCALAPPDATA || localAppData, directories[app]);
-      let port, route;
-      try { [port, route] = readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').trim().split(/\r?\n/); } catch { continue; }
-      if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535 || !/^\/devtools\/browser\/[a-z0-9-]+$/i.test(route ?? '')) continue;
-      return { key: 'b' + createHash('sha1').update('user:' + profile).digest('hex').slice(0, 16), url: `ws://127.0.0.1:${Number(port)}${route}`, name: `${app} (user)`, source: 'user', app };
+      const parsed = parseDevToolsActivePort(path.join(profile, 'DevToolsActivePort'));
+      if (!parsed) continue;
+      return { key: 'b' + createHash('sha1').update('user:' + profile).digest('hex').slice(0, 16), url: `ws://127.0.0.1:${parsed.port}${parsed.wsPath}`, name: `${app} (user)`, source: 'user', app, fs: 'win32', pidNs: 'win32' };
     }
     return null;
   }
@@ -1017,7 +1201,24 @@ export class BrowserLane {
 
   async connectUser(key, request = {}) {
     const candidate = await this.userCandidate();
+    if (this.inWsl) {
+      const isNat = Boolean(candidate?.natUnreachable || (!candidate && this._wslNetworkingConfirmed && this._wslNetworkingMode === 'nat'));
+      const isUnknownNet = Boolean(candidate?.networkingUnknown || (!candidate && this._wslNetworkingUnknown));
+      if (isNat) {
+        if (candidate && candidate.key === key) {
+          this.attachAttempts.set(key, { url: candidate.url, status: 'natUnreachable', error: NAT_UNREACHABLE_MESSAGE });
+        }
+        fail('BROWSER_ATTACH_NAT_UNREACHABLE', NAT_UNREACHABLE_MESSAGE);
+      }
+      if (isUnknownNet) {
+        if (candidate && candidate.key === key) {
+          this.attachAttempts.set(key, { url: candidate.url, status: 'networkingUnknown', error: NETWORKING_UNKNOWN_MESSAGE });
+        }
+        fail('BROWSER_ATTACH_NETWORKING_UNKNOWN', NETWORKING_UNKNOWN_MESSAGE);
+      }
+    }
     if (!candidate || candidate.key !== key) fail('BROWSER_ATTACH_UNAVAILABLE', 'The selected user browser is unavailable. Enable its remote debugging, then list_windows again.');
+    if (new URL(candidate.url).hostname !== '127.0.0.1') fail('BROWSER_ATTACH_UNAVAILABLE', 'Remote debugging attach only permits 127.0.0.1 loopback endpoints.');
     if (this.extensionServes(candidate.app)) fail('BROWSER_ATTACH_UNAVAILABLE', 'This browser is already connected through the DSH browser extension: use its tabs from list_windows instead of connecting.');
     if (request.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled before connecting');
     const current = this.browsers.get(candidate.url);
@@ -1035,9 +1236,20 @@ export class BrowserLane {
       this.syncUserTabs();
       return { meta: { ok: true, action: 'connect', channel: 'browser', browser: key, verification: 'observed' }, text: 'Connected. Use list_windows to select only the tabs the user requested.' };
     } catch (error) {
-      attempt.status = request.cancelled ? 'cancelled' : /timed out|TIMEOUT/i.test(error.message) ? 'timedOut' : 'notAllowed';
-      attempt.error = error.message;
-      fail(request.cancelled ? 'COMPUTER_USE_CANCELLED' : 'BROWSER_ATTACH_' + attempt.status.toUpperCase(), `${error.message}. No automatic retry. Dismiss any old browser prompt before explicitly requesting ${key}:connect again.`);
+      const status = classifyAttachFailure(error, {
+        cancelled: request.cancelled,
+        natUnreachable: candidate.natUnreachable,
+        networkingUnknown: candidate.networkingUnknown,
+      });
+      attempt.status = status;
+      const detailMsg = status === 'notAllowed'
+        ? `Browser rejected remote debugging connection (${error.message})`
+        : error.message;
+      attempt.error = detailMsg;
+      const hint = status === 'notAllowed'
+        ? `No automatic retry. Dismiss any old browser prompt before explicitly requesting ${key}:connect again.`
+        : `No automatic retry. Verify remote debugging is still enabled before explicitly requesting ${key}:connect again.`;
+      fail(request.cancelled ? 'COMPUTER_USE_CANCELLED' : 'BROWSER_ATTACH_' + status.toUpperCase(), `${detailMsg}. ${hint}`);
     } finally { this.attachRequests.delete(request); }
   }
 
@@ -1046,6 +1258,7 @@ export class BrowserLane {
   }
 
   agentExecutable(app = this.resolvedApp) {
+    if (this.inWsl) return findLinuxBrowserExecutable(this.env, { ...this.wslOpts, app });
     if (this.env.WCU_BROWSER_EXE) return { key: 'custom', name: path.basename(this.env.WCU_BROWSER_EXE, '.exe'), path: this.env.WCU_BROWSER_EXE };
     const roots = [process.env['ProgramFiles(x86)'], process.env.ProgramFiles, localAppData].filter(Boolean);
     for (const key of new Set([app, ...FALLBACK_APPS].filter(key => Object.hasOwn(APPS, key)))) for (const root of roots) {
@@ -1081,7 +1294,16 @@ export class BrowserLane {
     if (existing && !existing.cdp?.closed && existing.status !== 'failed') return existing.ready;
     const guid = /\/devtools\/browser\/([^/?#]+)/.exec(candidate.url)?.[1] ?? candidate.url;
     const key = candidate.key ?? existing?.key ?? this.shortKey('b', guid, key => [...this.browsers.values()].some(browser => browser.key === key));
-    const record = { key, name: candidate.name, source: candidate.source, url: candidate.url, child: candidate.child, status: 'connecting' };
+    const record = {
+      key,
+      name: candidate.name,
+      source: candidate.source,
+      url: candidate.url,
+      child: candidate.child,
+      status: 'connecting',
+      fs: candidate.fs ?? (this.inWsl && (candidate.source === 'user' || candidate.source === 'extension') ? 'win32' : this.inWsl ? 'linux' : 'win32'),
+      pidNs: candidate.pidNs ?? (candidate.source === 'user' || candidate.source === 'extension' ? 'win32' : this.pidNs),
+    };
     this.browsers.set(candidate.url, record);
     let timer = null, timedOut = false;
     const handshake = (async () => {
@@ -1144,6 +1366,9 @@ export class BrowserLane {
     const running = !this.agentLaunch && [...this.browsers.values()].find(browser => browser.source === 'agent' && browser.status === 'connected' && !browser.cdp.closed);
     if (running) return running;
     this.agentLaunch ??= (async () => {
+      if (this.inWsl && this.keepSignIns) {
+        fail('BROWSER_KEPT_PROFILE_UNSUPPORTED_IN_WSL', 'Persistent kept-profile sign-ins (browserSignIn) are not supported in WSL yet; disable "Keep sign-ins" (WCU_BROWSER_SIGNIN=0) to use a temporary Linux browser session.');
+      }
       await this.resolveApp();
       const executable = this.agentExecutable();
       if (!this.keepSignIns || !executable) return this.launchAgent();
@@ -1176,22 +1401,63 @@ export class BrowserLane {
   }
 
   async launchAgent() {
+    if (this.inWsl && this.keepSignIns) {
+      fail('BROWSER_KEPT_PROFILE_UNSUPPORTED_IN_WSL', 'Persistent kept-profile sign-ins (browserSignIn) are not supported in WSL yet; disable "Keep sign-ins" (WCU_BROWSER_SIGNIN=0) to use a temporary Linux browser session.');
+    }
+    const headless = this.env.WCU_BROWSER_HEADLESS === '1';
+    if (this.inWsl && !headless) assertWslDisplay(this.env, this.wslOpts);
     await this.resolveApp();
     const executable = this.agentExecutable();
-    if (!executable) fail('BROWSER_LANE_UNAVAILABLE', 'Google Chrome or Microsoft Edge is needed for the agent browser; neither was found. Set WCU_BROWSER_EXE to a Chromium browser executable.');
+    if (!executable) {
+      fail('BROWSER_LANE_UNAVAILABLE', this.inWsl
+        ? 'Google Chrome, Chromium, or Microsoft Edge for Linux is needed for the agent browser in WSL; none was found. Set WCU_BROWSER_EXE to a Linux Chromium executable.'
+        : 'Google Chrome or Microsoft Edge is needed for the agent browser; neither was found. Set WCU_BROWSER_EXE to a Chromium browser executable.');
+    }
+    if (this.inWsl && (/\.exe$/i.test(executable.path) || isDrvFsPath(executable.path, this.wslOpts))) {
+      fail('BROWSER_LANE_UNAVAILABLE', 'WSL agent browser must be a native Linux Chromium executable (not a Windows .exe or DrvFs path).');
+    }
+    if (this.inWsl) {
+      const profileOverride = isDrvFsPath(this.agentDir, this.wslOpts) ? '' : this.agentDir;
+      this.agentDir = resolveWslAgentDir(
+        { ...this.env, WCU_BROWSER_PROFILE: profileOverride },
+        { ...this.wslOpts, pluginDataRoot: this.env.WCU_BROWSER_PROFILE ? undefined : pluginDataRoot(this.env), ensureDir: true }
+      );
+    } else {
+      mkdirSync(this.agentDir, { recursive: true });
+    }
     // Every launch gets a throwaway profile named after its server. Leftovers
     // of a server that is gone are removed; another live server's profile, or
     // one whose lockfile a browser still holds, is left alone.
-    mkdirSync(this.agentDir, { recursive: true });
     for (const entry of readdirSync(this.agentDir)) {
       const owner = /^profile-(\d+)-/.exec(entry)?.[1];
-      if (!entry.startsWith('profile-') || (owner && processAlive(Number(owner)))) continue;
+      if (!entry.startsWith('profile-')) continue;
       const dir = path.join(this.agentDir, entry);
+      const metaPath = path.join(dir, '.wcu-profile-meta.json');
+      if (this.inWsl) {
+        const lstat = this.wslOpts.lstatSync ?? lstatSync;
+        try {
+          const dirStat = lstat(dir);
+          if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue;
+          const metaStat = lstat(metaPath);
+          if (metaStat.isSymbolicLink() || !metaStat.isFile()) continue;
+        } catch {
+          continue;
+        }
+      }
+      let meta = null;
+      try { meta = JSON.parse(readFileSync(metaPath, 'utf8')); } catch { }
+      if (this.inWsl) {
+        if (!meta || !canSweepProfileDir(meta, { ...this.wslOpts, currentNs: this.pidNs })) continue;
+      } else if (meta) {
+        if (!canSweepProfileDir(meta, { ...this.wslOpts, currentNs: this.pidNs })) continue;
+      } else if (owner && this.isOwnPidAlive(Number(owner))) {
+        continue;
+      }
       try { rmSync(path.join(dir, 'lockfile'), { force: true }); } catch { continue; }
       try { rmSync(dir, { recursive: true, force: true }); } catch { }
     }
-    const headless = this.env.WCU_BROWSER_HEADLESS === '1';
     let profile;
+    let profileMeta = null;
     if (this.keepSignIns) {
       profile = this.keptDir(executable);
       mkdirSync(profile, { recursive: true });
@@ -1200,7 +1466,20 @@ export class BrowserLane {
       // A headless browser would reopen the last tabs; with no session files
       // there are none. The session cookies stay (they are kept by the switch).
       rmSync(path.join(profile, 'Default', 'Sessions'), { recursive: true, force: true });
-    } else profile = mkdtempSync(path.join(this.agentDir, `profile-${process.pid}-`));
+    } else {
+      profile = mkdtempSync(path.join(this.agentDir, `profile-${process.pid}-`));
+      if (this.inWsl) {
+        try { (this.wslOpts.chmodSync ?? chmodSync)(profile, 0o700); } catch { }
+      }
+      profileMeta = {
+        marker: 'wcu-agent-profile',
+        uid: this.wslOpts.uid ?? (typeof process.getuid === 'function' ? process.getuid() : 0),
+        pid: process.pid,
+        ns: this.pidNs,
+        createdAt: Date.now(),
+      };
+      try { writeJsonAtomic(path.join(profile, '.wcu-profile-meta.json'), profileMeta); } catch { }
+    }
     // Temporary browsers belong to this server. Kept browsers and their cleanup
     // watcher are detached so another active MCP client can retain them.
     // No extensions: other programs register theirs for every new Chrome
@@ -1215,7 +1494,7 @@ export class BrowserLane {
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-search-engine-choice-screen',
-      NO_COMPAT_RELAUNCH,
+      ...(this.inWsl ? [] : [NO_COMPAT_RELAUNCH]),
       '--disable-sync',
       '--disable-extensions',
       '--mute-audio',
@@ -1293,10 +1572,18 @@ export class BrowserLane {
       detached: false,
     });
     child.unref();
+    if (profileMeta && Number.isInteger(child.pid) && child.pid > 0) {
+      profileMeta.browserPid = child.pid;
+      try { writeJsonAtomic(path.join(profile, '.wcu-profile-meta.json'), profileMeta); } catch { }
+    }
     const processEnd = Promise.withResolvers();
     const url = `pipe://${process.pid}/${child.pid}`;
     const pipeCdp = new Cdp(new BrowserPipe(child));
     child.once('exit', (code, signal) => {
+      if (profileMeta && existsSync(path.join(profile, '.wcu-profile-meta.json'))) {
+        profileMeta.browserExited = true;
+        try { writeJsonAtomic(path.join(profile, '.wcu-profile-meta.json'), profileMeta); } catch { }
+      }
       processEnd.resolve({ ...(code !== null ? { exitCode: code } : {}), ...(signal ? { signal } : {}) });
       // A throwaway profile goes with its browser.
       setTimeout(() => {
@@ -1306,14 +1593,20 @@ export class BrowserLane {
     child.once('error', error => { processEnd.resolve({ processError: error.code ?? 'spawn error' }); });
     let browser;
     try {
-      browser = await this.connect({ url, cdp: pipeCdp, name: `${executable.name} (agent)`, source: 'agent', child, isolated: true }, 10000);
+      browser = await this.connect({ url, cdp: pipeCdp, name: `${executable.name} (agent)`, source: 'agent', child, isolated: true, fs: this.inWsl ? 'linux' : 'win32', pidNs: this.pidNs }, 10000);
       browser.headless = headless;
+      browser.tempProfileDir = profile;
+      if (profileMeta && Number.isInteger(browser.pid) && browser.pid > 0 && browser.pid !== profileMeta.browserPid) {
+        profileMeta.browserPid = browser.pid;
+        try { writeJsonAtomic(path.join(profile, '.wcu-profile-meta.json'), profileMeta); } catch { }
+      }
     } catch (error) {
       // DevTools may close before Node delivers the child exit. Briefly
       // collect the real exit reason before cleaning up our child.
       const end = await Promise.race([processEnd.promise, sleep(150)]);
       try { pipeCdp.close(); } catch { }
       if (!end) try { child.kill(); } catch { }
+      try { rmSync(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { }
       this.browsers.delete(url);
       const reason = end?.processError ? `failed to start (${end.processError})`
         : end?.exitCode !== undefined ? `exited during startup (code ${end.exitCode})`
@@ -1359,19 +1652,19 @@ export class BrowserLane {
       const clients = otherClients(browser);
       if (clients.length) {
         browser.cdp.close(); this.browsers.delete(url);
-        fail('BROWSER_VISIBILITY_CONFLICT', 'Another DSH session is using this kept browser with a different Show browser window setting. End that session or use matching settings, then retry; its browser was left open.');
+        fail('BROWSER_VISIBILITY_CONFLICT', 'Another DSH session is using this kept browser with a different Show window setting. End that session or use matching settings, then retry; its browser was left open.');
       }
       try { await browser.cdp.send('Browser.close', {}, undefined, CLOSE_MS); } catch { }
       const until = Date.now() + CLOSE_MS;
-      while (browser.pid && processAlive(browser.pid) && Date.now() < until) await sleep(50);
-      if (browser.pid && processAlive(browser.pid)) fail('BROWSER_PROFILE_BUSY', 'The previous DSH browser is still closing; retry once it closes.');
+      while (browser.pid && this.isOwnPidAlive(browser.pid, browser.pidNs) && Date.now() < until) await sleep(50);
+      if (browser.pid && this.isOwnPidAlive(browser.pid, browser.pidNs)) fail('BROWSER_PROFILE_BUSY', 'The previous DSH browser is still closing; retry once it closes.');
       browser.cdp.close(); this.browsers.delete(url);
       if (activePort(profile) === url) rmSync(path.join(profile, 'DevToolsActivePort'), { force: true });
       return null;
     }
     let owner = NaN;
     try { owner = Number(readFileSync(path.join(profile, OWNER_FILE), 'utf8')); } catch { }
-    browser.shared = owner !== process.pid && Number.isInteger(owner) && owner > 0 && processAlive(owner);
+    browser.shared = owner !== process.pid && Number.isInteger(owner) && owner > 0 && this.isOwnPidAlive(owner, this.pidNs);
     if (!browser.shared) writeFileSync(path.join(profile, OWNER_FILE), String(process.pid));
     joinProfile(browser);
     return browser;
@@ -1383,13 +1676,13 @@ export class BrowserLane {
       if (browser.source !== 'agent' || browser.status !== 'connected' || browser.cdp.closed) continue;
       const idleMs=browser.headless?AGENT_IDLE_MS:AGENT_VISIBLE_IDLE_MS;
       if(Date.now()-Math.max(this.lastUsed,browser.lastActivity??0)<idleMs)continue;
-      if([...this.tabs.values()].some(tab=>tab.browser===browser&&(tab.dialog||tab.acting||tab.loading)))continue;
+      if([...this.tabs.values()].some(tab=>tab.browser===browser&&(tab.dialog||tab.acting||tab.loading||this.recordingTabs.has(tab.key))))continue;
       const close = async () => {
         if (otherClients(browser, Date.now() - idleMs).length) return;
         try { await browser.cdp.send('Browser.close', {}, undefined, 5000); } catch { }
         const until = Date.now() + 5000;
-        while (Date.now() < until && (!browser.cdp.closed || (browser.pid && processAlive(browser.pid)))) await sleep(50);
-        if (browser.kept && (!browser.pid || !processAlive(browser.pid)) && activePort(browser.kept) === browser.url) {
+        while (Date.now() < until && (!browser.cdp.closed || (browser.pid && this.isOwnPidAlive(browser.pid, browser.pidNs)))) await sleep(50);
+        if (browser.kept && (!browser.pid || !this.isOwnPidAlive(browser.pid, browser.pidNs)) && activePort(browser.kept) === browser.url) {
           try { rmSync(path.join(browser.kept, 'DevToolsActivePort'), { force: true }); } catch { }
         }
       };
@@ -1401,9 +1694,10 @@ export class BrowserLane {
   // browser itself, so the cookies of its last half minute are saved; close()
   // ends whatever is still running after timeoutMs.
   async shutdown(timeoutMs = CLOSE_MS) {
+    await Promise.allSettled([...this.recordingCleanups.keys()].map(tabKey => this.runRecordingCleanups(tabKey)));
     await this.bidi?.shutdown();
     const kept = [...this.browsers.values()].filter(browser => browser.kept && browser.status === 'connected' && !browser.cdp.closed);
-    const running = browser => browser.pid ? processAlive(browser.pid) : browser.child ? browser.child.exitCode === null && browser.child.signalCode === null : !browser.cdp.closed;
+    const running = browser => browser.pid && browser.pidNs === this.pidNs ? this.isOwnPidAlive(browser.pid, browser.pidNs) : browser.child ? browser.child.exitCode === null && browser.child.signalCode === null : !browser.cdp.closed;
     await Promise.allSettled(kept.map(browser => profileLock(browser.kept, async () => {
       rmSync(path.join(browser.kept, LEASE_PREFIX + process.pid), { force: true });
       const others = otherClients(browser);
@@ -1418,17 +1712,34 @@ export class BrowserLane {
       try { await browser.cdp.send('Browser.close', {}, undefined, timeoutMs); } catch { }
       while (Date.now() < until && running(browser)) await sleep(50);
       if (running(browser)) {
-        try { if (browser.pid && processAlive(browser.pid)) process.kill(browser.pid); } catch { }
-        try { if (browser.hostPid && processAlive(browser.hostPid)) process.kill(browser.hostPid); } catch { }
+        try { if (browser.pid && this.isOwnPidAlive(browser.pid, browser.pidNs)) process.kill(browser.pid); } catch { }
+        try { if (browser.hostPid && this.isOwnPidAlive(browser.hostPid, this.pidNs)) process.kill(browser.hostPid); } catch { }
         const killUntil = Date.now() + 1000;
         while (Date.now() < killUntil && running(browser)) await sleep(50);
       }
       if (!running(browser) && activePort(browser.kept) === browser.url) try { rmSync(path.join(browser.kept, 'DevToolsActivePort'), { force: true }); } catch { }
     })));
+    const nonKeptAgents = [...this.browsers.values()].filter(browser => !browser.kept && browser.source === 'agent' && browser.status === 'connected' && !browser.cdp?.closed);
+    await Promise.allSettled(nonKeptAgents.map(browser => browser.cdp.send('Browser.close', {}, undefined, Math.min(timeoutMs, 1500)).catch(() => { })));
+    const tempDirs = [...this.browsers.values()].filter(browser => !browser.kept && browser.tempProfileDir).map(browser => ({ dir: browser.tempProfileDir, child: browser.child }));
     this.close();
+    for (const item of tempDirs) {
+      if (item.child && item.child.exitCode === null && item.child.signalCode === null) {
+        await Promise.race([new Promise(resolve => item.child.once('exit', resolve)), sleep(1500)]);
+        if (item.child.exitCode === null && item.child.signalCode === null) {
+          try { item.child.kill('SIGKILL'); } catch { }
+          await Promise.race([new Promise(resolve => item.child.once('exit', resolve)), sleep(500)]);
+        }
+      }
+      for (let attempt = 0; attempt < 10 && existsSync(item.dir); attempt++) {
+        try { rmSync(item.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { }
+        if (existsSync(item.dir)) await sleep(100);
+      }
+    }
   }
 
   close() {
+    for (const tabKey of [...this.recordingCleanups.keys()]) void this.runRecordingCleanups(tabKey);
     for (const request of this.attachRequests) request.cancelled = true;
     this.extensionServer?.close();
     this.bidi?.close();
@@ -1446,6 +1757,11 @@ export class BrowserLane {
       browser.cdp?.close();
     }
     if (this.agentProcessAlive()) this.agentChild.kill();
+    for (const browser of this.browsers.values()) {
+      if (!browser.kept && browser.tempProfileDir && (!browser.child || browser.child.exitCode !== null || browser.child.signalCode !== null)) {
+        try { rmSync(browser.tempProfileDir, { recursive: true, force: true }); } catch { }
+      }
+    }
   }
 
   onEvent(browser, message) {
@@ -1453,7 +1769,10 @@ export class BrowserLane {
     const { method, params = {}, sessionId } = message;
     if (method === 'Lane.closed') {
       browser.status = 'failed'; browser.error = 'disconnected';
-      for (const [key, tab] of this.tabs) if (tab.browser === browser) { this.tabs.delete(key); this.byTarget.delete(tab.targetId); this.bySession.delete(tab.sessionId); tab.closed = true; }
+      for (const [key, tab] of this.tabs) if (tab.browser === browser) {
+        this.tabs.delete(key); this.byTarget.delete(tab.targetId); this.bySession.delete(tab.sessionId); tab.closed = true;
+        void this.runRecordingCleanups(key);
+      }
       if (personal(browser)) {
         this.syncUserTabs();
         // The user's browser closed the connection (it quit, or debugging was
@@ -1504,7 +1823,11 @@ export class BrowserLane {
         }
         else item.name = params.suggestedFilename;
         if (params.url) item.url = clip(params.url, 200);
-        if (browser.downloadDir) item.file = path.join(browser.downloadDir, params.suggestedFilename);
+        if (browser.downloadDir) {
+          item.file = (this.inWsl && browser.fs === 'win32' && path.win32.isAbsolute(browser.downloadDir))
+            ? linuxPath(path.win32.join(browser.downloadDir, params.suggestedFilename), this.wslOpts)
+            : path.join(browser.downloadDir, params.suggestedFilename);
+        }
         tab.downloads.push(item);
       }
       return;
@@ -1516,7 +1839,42 @@ export class BrowserLane {
         if (!item) continue;
         item.state = params.state;
         item.bytes = params.receivedBytes;
-        if (params.filePath) item.file = params.filePath;
+        if (this.inWsl && browser.fs === 'win32' && browser.source !== 'agent') {
+          let accessible = false;
+          if (params.state === 'completed' && params.filePath) {
+            let mapped = '';
+            try {
+              mapped = this.wslOpts.convert
+                ? String(this.wslOpts.convert('-u', params.filePath) ?? '').trim()
+                : execFileSync('wslpath', ['-u', params.filePath], {
+                    encoding: 'utf8',
+                    timeout: 2000,
+                    stdio: ['ignore', 'pipe', 'ignore'],
+                    windowsHide: true,
+                  }).trim();
+            } catch {
+              mapped = '';
+            }
+            if (mapped && mapped.startsWith('/')) {
+              try {
+                const stat = this.wslOpts.statSync ?? statSync;
+                accessible = Boolean(stat(mapped).isFile());
+              } catch {
+                accessible = false;
+              }
+            }
+            if (accessible) {
+              item.file = mapped;
+              delete item.fileAccessible;
+            }
+          }
+          if (!accessible) {
+            delete item.file;
+            item.fileAccessible = false;
+          }
+        } else if (params.filePath) {
+          item.file = params.filePath;
+        }
       }
       return;
     }
@@ -1524,6 +1882,7 @@ export class BrowserLane {
       const tab = this.byTarget.get(params.targetId);
       if (tab) {
         this.tabs.delete(tab.key); this.byTarget.delete(tab.targetId); this.bySession.delete(tab.sessionId); tab.closed = true;
+        void this.runRecordingCleanups(tab.key);
         if (personal(browser)) this.syncUserTabs();
       }
       return;
@@ -1616,6 +1975,8 @@ export class BrowserLane {
         approved: Boolean(tab.opened || tab.userTabApproved),
         label: `${tab.title || 'Untitled'} (${tab.url || 'about:blank'})`,
         origin,
+        browserFs: tab.browser.fs ?? (this.inWsl && (tab.browser.source === 'user' || tab.browser.source === 'extension') ? 'win32' : this.inWsl ? 'linux' : 'win32'),
+        browserPidNs: tab.browser.pidNs ?? (tab.browser.source === 'user' || tab.browser.source === 'extension' ? 'win32' : this.pidNs),
       };
     }
     const json = JSON.stringify({ tabs });
@@ -1669,7 +2030,7 @@ export class BrowserLane {
         ...(browser.extensionUpdatePending ? { updateHint: 'Extension update pending. Ask the user to open Browser Connector in this browser’s toolbar and choose Apply extension update.' } : {}),
         ...(browser.librarySearch ? { library: { sources: ['bookmarks','history','sessions','topSites','downloads'],
           use: 'For a user-requested lookup, set_value with elementId "' + browser.key + ':library-<source>" and value = search words. Ask the user to review the request in the extension, then set_value "' + browser.key + ':library-result" with the requestId to collect their selection.' } } : {}) });
-      for (const window of result.windows ?? []) if (browser.pid && window.processId === browser.pid) window.browser = browser.key;
+      for (const window of result.windows ?? []) if (browser.pid && (!browser.pidNs || browser.pidNs === 'win32') && window.processId === browser.pid) window.browser = browser.key;
     }
     const candidate = await this.userCandidate();
     // One connection serves every conversation while this server runs, so a
@@ -1677,7 +2038,13 @@ export class BrowserLane {
     const attached = listed.some(browser => browser.source === 'user');
     if (candidate && !listed.some(browser => browser.id === candidate.key) && !this.extensionServes(candidate.app)) {
       const attempt = this.attachAttempts.get(candidate.key);
-      listed.push({ id: candidate.key, name: candidate.name, source: 'user', status: attempt?.url === candidate.url ? attempt.status : 'available', connect: `${candidate.key}:connect`, tabs: [], ...(attempt?.url === candidate.url && attempt.error ? { error: attempt.error } : {}) });
+      if (candidate.natUnreachable) {
+        listed.push({ id: candidate.key, name: candidate.name, source: 'user', status: 'natUnreachable', error: NAT_UNREACHABLE_MESSAGE, tabs: [] });
+      } else if (candidate.networkingUnknown) {
+        listed.push({ id: candidate.key, name: candidate.name, source: 'user', status: 'networkingUnknown', error: NETWORKING_UNKNOWN_MESSAGE, tabs: [] });
+      } else {
+        listed.push({ id: candidate.key, name: candidate.name, source: 'user', status: attempt?.url === candidate.url ? attempt.status : 'available', connect: `${candidate.key}:connect`, tabs: [], ...(attempt?.url === candidate.url && attempt.error ? { error: attempt.error } : {}) });
+      }
     }
     const waiting = [...this.browsers.values()].filter(browser => browser.status === 'connecting').map(browser => browser.name);
     // The user's own connected browser that a plain new-tab uses comes first,
@@ -1686,10 +2053,16 @@ export class BrowserLane {
     const rank = browser => browser.id === preferred ? 0 : browser.status === 'connected' ? 1 : browser.source === 'agent' ? 3 : 2;
     listed.sort((a, b) => rank(a) - rank(b));
     const local = preferred && listed[0];
+    const natUnreachable = Boolean(this.inWsl && (candidate?.natUnreachable || (!attached && this._wslNetworkingConfirmed && this._wslNetworkingMode === 'nat')));
+    const networkingUnknown = Boolean(this.inWsl && !natUnreachable && (candidate?.networkingUnknown || (!attached && this._wslNetworkingUnknown)));
     result.browserLane = {
       browsers: listed, agent: this.agentStartup(), ...(waiting.length ? { waitingForPermission: waiting } : {}),
-      ...(this.attachUser ? { attachUser: { enabled: true, available: attached || !!candidate, ...(attached ? { connected: true } : {}),
-        instruction: attached ? ATTACHED_HINT : candidate && this.extensionServes(candidate.app) ? 'This browser is connected through the DSH browser extension (source "extension"): use it there and do not connect it again.' : ATTACH_HINT } } : {}),
+      ...(this.attachUser ? { attachUser: natUnreachable
+        ? { enabled: true, available: false, status: 'natUnreachable', error: NAT_UNREACHABLE_MESSAGE, instruction: NAT_UNREACHABLE_MESSAGE }
+        : networkingUnknown
+          ? { enabled: true, available: false, status: 'networkingUnknown', error: NETWORKING_UNKNOWN_MESSAGE, instruction: NETWORKING_UNKNOWN_MESSAGE }
+          : { enabled: true, available: attached || !!candidate, ...(attached ? { connected: true } : {}),
+              instruction: attached ? ATTACHED_HINT : candidate && this.extensionServes(candidate.app) ? 'This browser is connected through the DSH browser extension (source "extension"): use it there and do not connect it again.' : ATTACH_HINT } } : {}),
       ...(listed.some(browser => browser.source === 'extension') ? { extension: { connected: true, instruction: EXTENSION_HINT } } : {}),
       use: (local
         ? `set_value with only elementId "new-tab" and value "<url>" opens a background tab in the user's own browser ${local.name} (listed first), with their sign-ins. "dsh:new-tab" opens the separate DSH browser instead; use it only when the user asks for a separate browser.`
@@ -2236,25 +2609,31 @@ export class BrowserLane {
   // A beforeunload prompt holds Page.navigate until it is answered, and a
   // server that has not answered within 15 s leaves the navigation running.
   async navigate(tab, url) {
-    tab.loading = true; tab.crashed = false; tab.navigatingTo = null; tab.lastBlockedReason = null;
-    const result = await this.untilDialog(tab, Promise.race([this.send(tab, 'Page.navigate', { url }, 120000), sleep(15000).then(() => 'slow')]));
-    if (!result) return;
-    if (result === 'slow') { tab.navigatingTo = url; return; }
-    if (tab.browser.source === 'extension' && result.isDownload === true) {
-      tab.loading = false;
-      return;
-    }
-    if (result.errorText) {
-      tab.loading = false;
-      if (result.errorText === 'net::ERR_BLOCKED_BY_CLIENT' && tab.lastBlockedReason) {
-        const reason = tab.lastBlockedReason;
-        tab.lastBlockedReason = null;
-        throw new Error(reason);
+    const suppressRec = this.recordingTabs.has(tab.key);
+    if (suppressRec) this.setRecordingAutomating(tab.key, true);
+    try {
+      tab.loading = true; tab.crashed = false; tab.navigatingTo = null; tab.lastBlockedReason = null;
+      const result = await this.untilDialog(tab, Promise.race([this.send(tab, 'Page.navigate', { url }, 120000), sleep(15000).then(() => 'slow')]));
+      if (!result) return;
+      if (result === 'slow') { tab.navigatingTo = url; return; }
+      if (tab.browser.source === 'extension' && result.isDownload === true) {
+        tab.loading = false;
+        return;
       }
-      fail('BROWSER_NAVIGATION_FAILED', `${url}: ${result.errorText}`);
+      if (result.errorText) {
+        tab.loading = false;
+        if (result.errorText === 'net::ERR_BLOCKED_BY_CLIENT' && tab.lastBlockedReason) {
+          const reason = tab.lastBlockedReason;
+          tab.lastBlockedReason = null;
+          throw new Error(reason);
+        }
+        fail('BROWSER_NAVIGATION_FAILED', `${url}: ${result.errorText}`);
+      }
+      // A same-document navigation (a #fragment) has no loader and never stops loading.
+      if (!result.loaderId) tab.loading = false;
+    } finally {
+      if (suppressRec) this.setRecordingAutomating(tab.key, false);
     }
-    // A same-document navigation (a #fragment) has no loader and never stops loading.
-    if (!result.loaderId) tab.loading = false;
   }
 
   async openTab(browserKey, value, request, call) {
@@ -2410,8 +2789,13 @@ export class BrowserLane {
     // One action at a time per tab: two set_value calls at once would each focus
     // their field and type into whichever had focus last. Reads do not wait.
     const unlock = await this.lock(tab, request);
+    const suppressRec = this.recordingTabs.has(tab.key);
+    if (suppressRec) this.setRecordingAutomating(tab.key, true);
     try { return await this.act(tab, action, args, request, node, address, document); }
-    finally { unlock(); }
+    finally {
+      if (suppressRec) this.setRecordingAutomating(tab.key, false);
+      unlock();
+    }
   }
 
   async act(tab, action, args, request, node, address, document) {
@@ -2533,10 +2917,30 @@ export class BrowserLane {
             }
           } else if (kind === 'file') {
             const files = args.value.split(/\r?\n|\|/).map(item => item.trim()).filter(Boolean);
-            const missing = files.filter(file => { try { return !path.isAbsolute(file) || !statSync(file).isFile(); } catch { return true; } });
-            if (!files.length || missing.length) fail('BROWSER_FILE_NOT_FOUND', `a file input takes absolute paths of existing files, one per line; not usable: ${missing.join(', ') || '(no path given)'}`);
-            assertUpload(files, { env: this.env, approved: request?.policyApproved === true, grants: request?.approvalGrants });
-            await this.send(tab, 'DOM.setFileInputFiles', { files, backendNodeId: node });
+            if (!files.length) fail('BROWSER_FILE_NOT_FOUND', 'a file input takes absolute paths of existing files, one per line; not usable: (no path given)');
+            if (!this.inWsl) {
+              const missing = files.filter(file => { try { return !path.isAbsolute(file) || !statSync(file).isFile(); } catch { return true; } });
+              if (missing.length) fail('BROWSER_FILE_NOT_FOUND', `a file input takes absolute paths of existing files, one per line; not usable: ${missing.join(', ')}`);
+            }
+            const uploadOpts = {
+              env: this.env,
+              approved: request?.policyApproved === true,
+              grants: request?.approvalGrants,
+              browserFs: tab.browser.fs,
+              inWsl: this.inWsl,
+              browserTab: tab.key,
+              ...(this.wslOpts.distro ? { distro: this.wslOpts.distro } : {}),
+              ...(this.wslOpts.convert ? { convert: this.wslOpts.convert } : {}),
+              ...(this.wslOpts.realpath ? { realpath: this.wslOpts.realpath } : {}),
+              ...(this.wslOpts.stat ? { stat: this.wslOpts.stat } : {}),
+              ...(this.wslOpts.windowsPath ? { windowsPath: this.wslOpts.windowsPath } : {}),
+              ...(this.wslOpts.linuxPath ? { linuxPath: this.wslOpts.linuxPath } : {}),
+            };
+            const uploadCheck = assertUpload(files, uploadOpts);
+            if (this.inWsl && (!Array.isArray(uploadCheck?.browserPaths) || uploadCheck.browserPaths.length !== files.length)) {
+              fail('WCU_POLICY_DENIED', 'upload targets could not be resolved for the target browser filesystem.');
+            }
+            await this.send(tab, 'DOM.setFileInputFiles', { files: uploadCheck?.browserPaths ?? files, backendNodeId: node });
           } else fail('BROWSER_NOT_EDITABLE', `${target} does not take a value; click it instead`);
           if (!tab.dialog) detail.verifyValue = clip(String(await this.call(tab, objectId, READ_VALUE).catch(() => '') ?? ''), 200);
           break;
@@ -2756,10 +3160,17 @@ export class BrowserLane {
     await this.resolveApp();
     const executable = this.agentExecutable();
     const attachCandidate = await this.userCandidate();
-    return { enabled: !this.disabled, visible: this.env.WCU_BROWSER_HEADLESS !== '1', app: this.app, ...(this.resolvedApp !== undefined ? { resolvedApp: this.resolvedApp } : {}), keepSignIns: this.keepSignIns, agent: this.agentStartup(),
-      agentBrowser: executable?.path ?? null, agentProfile: this.agentDir, ...(this.keepSignIns && executable ? { keptProfile: this.keptDir(executable) } : {}),
+    const attachAttempt = attachCandidate ? this.attachAttempts.get(attachCandidate.key) : null;
+    const natUnreachable = Boolean(this.inWsl && (attachCandidate?.natUnreachable || (this._wslNetworkingConfirmed && this._wslNetworkingMode === 'nat')));
+    const networkingUnknown = Boolean(this.inWsl && !natUnreachable && (attachCandidate?.networkingUnknown || this._wslNetworkingUnknown));
+    return { enabled: !this.disabled, visible: this.env.WCU_BROWSER_HEADLESS !== '1', app: this.app, ...(this.resolvedApp !== undefined ? { resolvedApp: this.resolvedApp } : {}), keepSignIns: this.keepSignIns, ...(this.inWsl && this.keepSignIns ? { keptProfileUnsupportedInWsl: true } : {}), agent: this.agentStartup(),
+      agentBrowser: executable?.path ?? null, agentProfile: this.agentDir, ...(!this.inWsl && this.keepSignIns && executable ? { keptProfile: this.keptDir(executable) } : {}),
       endpoints: [...this.candidates(),...(attachCandidate?[attachCandidate]:[])].map(candidate => ({ name: candidate.name, source: candidate.source })),
-      ...(this.attachUser?{attachUser:{enabled:true,available:!!attachCandidate,...(attachCandidate?{connect:attachCandidate.key+':connect',status:this.attachAttempts.get(attachCandidate.key)?.status??'available'}:{})}}:{}),
+      ...(this.attachUser ? { attachUser: natUnreachable
+        ? { enabled: true, available: false, status: 'natUnreachable', error: NAT_UNREACHABLE_MESSAGE }
+        : networkingUnknown
+          ? { enabled: true, available: false, status: 'networkingUnknown', error: NETWORKING_UNKNOWN_MESSAGE }
+          : { enabled: true, available: !!attachCandidate, ...(attachCandidate ? { connect: attachCandidate.key + ':connect', status: attachAttempt?.status ?? 'available', ...(attachAttempt?.error ? { error: attachAttempt.error } : {}) } : {}) } } : {}),
       connected: [...this.browsers.values()].filter(browser => browser.status === 'connected').map(browser => ({ id: browser.key, name: browser.name, source: browser.source })) };
   }
 }

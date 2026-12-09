@@ -6,6 +6,8 @@ import { existsSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
 import os from "node:os";
 import * as caseTools from './test-cases.mjs';
+import { WorkflowRecorder } from './workflow-recorder.mjs';
+import { importDevtoolsFromFile, importDevtoolsRecording } from './devtools-importer.mjs';
 import * as learning from './experience.mjs';
 import { pluginDataRoot } from './data-paths.mjs';
 import path from "node:path";
@@ -15,7 +17,7 @@ import { backgroundDesktopArgs, backgroundRequestFile, startBackgroundDesktop } 
 import { TOOL_NAMES,LITE_TOOL_NAMES,normalizeEnabledTools,buildServerInstructions } from './settings.mjs';
 import { isGeckoExecutable } from './browser-detection.mjs';
 import { DESKTOP_ONLY_TOOLS,pruneToolSchemaForComponents,isBrowserCall,isQuietCall,isToolAvailableForComponents,NEW_TAB,USER_CONNECT,LIBRARY_TARGET,ELEMENT_ID,BACKGROUND_FIRST,INTERRUPTIBLE_ACTIONS,INPUT_ACTIONS,toolAnnotations } from './catalog.mjs';
-import { assertOperation, collectApprovalRequirements, consumeGrant } from './policy.mjs';
+import { assertOperation, collectApprovalRequirements, consumeGrant, consumeGrantSnapshot } from './policy.mjs';
 import { budgetOcr, budgetTree, bytesOf, observationFileResult, spill, summarizeTree, TreeDeltas } from './observation-budget.mjs';
 const usedApprovalGrants = new Map();
 const catalogOnly = new URL(import.meta.url).searchParams.has('relay-catalog');
@@ -1043,6 +1045,7 @@ const browserEnv = {
   ...(browserEnabled ? {} : { WCU_BROWSER_LANE: 'off' }),
 };
 let browserLane, browserLaneLoading;
+const workflowRecorder = new WorkflowRecorder();
 // A tab DSH works in keeps its badge until the host ends the operation series.
 const userStopped = () => takeover.paused && takeover.pauseMessage === STOPPED;
 function loadBrowserLane() {
@@ -1657,7 +1660,10 @@ async function callTool(name, args, request) {
   const shortName = name.slice(prefix.length);
   if (shortName === 'batch') {
     const steps = Array.isArray(args.steps) ? args.steps : [];
-    const hasBrowserStep = isBrowserCall(args) || steps.some(step => isBrowserCall(step?.arguments));
+    const tcOp = args.testCase?.operation;
+    const isBrowserTcOp = ['list_drafts', 'discard_draft', 'import_devtools', 'save_draft', 'start_record', 'stop_record'].includes(tcOp)
+      || (tcOp === 'run' && typeof args.testCase?.name === 'string' && caseTools.getCaseSync(args.testCase.name)?.version === 2);
+    const hasBrowserStep = isBrowserCall(args) || isBrowserTcOp || steps.some(step => isBrowserCall(step?.arguments));
     if (!callBrowser && hasBrowserStep) {
       throw new Error('WCU_BROWSER_DISABLED: Browser Use is disabled in settings.');
     }
@@ -1670,7 +1676,7 @@ async function callTool(name, args, request) {
         const stepArgs = step?.arguments && typeof step.arguments === 'object' ? step.arguments : {};
         return !isBrowserCall({ ...(args.browserTab ? { browserTab: args.browserTab } : {}), ...stepArgs });
       });
-      const libraryOnly = callBrowser && (['list','show'].includes(args.testCase?.operation) || args.experience !== undefined) && !args.steps && !hasDesktopTarget;
+      const libraryOnly = callBrowser && (['list', 'show'].includes(tcOp) || isBrowserTcOp || args.experience !== undefined) && !args.steps && !hasDesktopTarget;
       if (!libraryOnly && (hasDesktopTarget || hasDesktopStep)) {
         throw new Error('WCU_COMPUTER_USE_DISABLED: Desktop Computer Use is disabled in settings.');
       }
@@ -1698,8 +1704,9 @@ async function callTool(name, args, request) {
     const {_wcuApproval, ...plain} = args;
     args = plain;
     if(process.env.WCU_APPROVAL_SECRET&&!process.env.WCU_APPROVAL_LEDGER)throw Error('WCU_APPROVAL_STATE_UNAVAILABLE: host approval registry is missing; no action was executed.');
-    if (!consumeGrant(suppliedApproval, name, args, process.env.WCU_APPROVAL_SECRET, usedApprovalGrants,Date.now(),process.env.WCU_APPROVAL_LEDGER)) throw Error('WCU_POLICY_DENIED: invalid, expired or already used approval grant.');
-    if (request) request.approvalGrants = collectApprovalRequirements(name, args, process.env);
+    const grantCheck = consumeGrantSnapshot(suppliedApproval, name, args, process.env.WCU_APPROVAL_SECRET, usedApprovalGrants, Date.now(), process.env.WCU_APPROVAL_LEDGER);
+    if (!grantCheck.ok) throw Error('WCU_POLICY_DENIED: invalid, expired or already used approval grant.');
+    if (request) request.approvalGrants = grantCheck.grants;
   }
   assertOperation(name, args, { env: process.env, grants: request?.approvalGrants });
   if (!batchPrevalidated.has(args)) args = validateArguments(scopedInputSchema(definition, shortName, sessionScope), args);
@@ -2037,7 +2044,17 @@ function recordCall(name, args, result, error) {
     if (!app && lastLearningApp.turn === turn) app = lastLearningApp.app;
     const base = { at: Date.now(), kind: 'call', turn, ...(app ? { app: app.key, label: app.label } : {}) };
     const records = [];
-    if (tool === 'batch' && data?.action === 'testCase') records.push({ ...base, tool: 'testCase', ok: data.ok === true, ...(data.ok === true ? {} : { error: String(data.reason ?? 'error').slice(0, 60) }) });
+    if (tool === 'batch' && (data?.action === 'testCase' || plain.testCase)) {
+      const op = typeof plain.testCase?.operation === 'string' ? plain.testCase.operation.slice(0, 32) : undefined;
+      const ok = !error && data?.ok === true;
+      records.push({
+        ...base,
+        tool: 'testCase',
+        ...(op ? { operation: op } : {}),
+        ok,
+        ...(ok ? {} : { error: learning.errorCode(data?.reason ?? error?.message ?? 'error') })
+      });
+    }
     else if (tool === 'batch' && Array.isArray(data?.steps)) for (const step of data.steps) records.push({ ...base, tool: String(step.action ?? 'batch').slice(0, 40), ok: step.ok === true, ...(step.ok === true ? {} : { error: learning.errorCode(step.error) }) });
     else {
       const ok = !error && result?.isError !== true;
@@ -2111,6 +2128,112 @@ async function runBatch(args, request) {
     caseTools.validateCaseRequest(testCase);
     if (testCase.operation==='list') return caseResponse({ok:true,...await caseTools.listCases()});
     if (testCase.operation==='show') return caseResponse({ok:true,definition:await caseTools.getCase(testCase.name)});
+    if (testCase.operation==='list_drafts') return caseResponse({ok:true,...await caseTools.listDrafts()});
+    if (testCase.operation==='discard_draft') return caseResponse({ok:true,...await caseTools.discardDraft(testCase.draftId)});
+    if (testCase.operation==='import_devtools') {
+      const opts = { title: testCase.name, description: testCase.description };
+      const draft = testCase.devtoolsPath
+        ? importDevtoolsFromFile(testCase.devtoolsPath, opts)
+        : importDevtoolsRecording(testCase.devtoolsJson, opts);
+      await caseTools.writeDraft(draft);
+      return caseResponse({ ok: true, ...caseTools.summarizeDraft(draft) });
+    }
+    if (testCase.operation==='save_draft') {
+      return caseResponse({ ok: true, ...await caseTools.saveDraftAsWorkflow(testCase) });
+    }
+    if (testCase.operation==='start_record') {
+      if (!args.browserTab || args.browserTab === 'desktop' || nativeTargetKeys.some(key => args[key] !== undefined)) {
+        throw new Error('INVALID_ARGUMENTS: start_record requires one explicit browserTab on the visible DSH browser.');
+      }
+      const lane = await loadBrowserLane();
+      const started = await workflowRecorder.start({
+        lane,
+        browserTab: args.browserTab,
+        name: testCase.name,
+        description: testCase.description,
+        request
+      });
+      return caseResponse({ ok: true, ...started });
+    }
+    if (testCase.operation==='stop_record') {
+      if (args.browserTab === 'desktop' || nativeTargetKeys.some(key => args[key] !== undefined)) {
+        throw new Error('INVALID_ARGUMENTS: stop_record targets a browserTab only.');
+      }
+      const stopped = await workflowRecorder.stop({ browserTab: args.browserTab });
+      await caseTools.writeDraft(stopped.draft);
+      return caseResponse({ ok: true, ...caseTools.summarizeDraft(stopped.draft) });
+    }
+    if (testCase.operation==='run') {
+      const def = await caseTools.getCase(testCase.name);
+      if (def.version === 2) {
+        if (!args.browserTab || args.browserTab === 'desktop' || nativeTargetKeys.some(key => args[key] !== undefined)) {
+          throw new Error('INVALID_ARGUMENTS: browser workflow run requires one explicit browserTab.');
+        }
+        if (batchOwner || pendingToolCalls.size > 1) {
+          throw new Error('COMPUTER_USE_BUSY: Wait for the active computer-use call before starting a batch.');
+        }
+        const lane = await loadBrowserLane();
+        const tab = await lane.findTab(args.browserTab, request);
+        if (tab.browser?.source !== 'agent') {
+          throw new Error('WCU_POLICY_DENIED: browser workflow replay requires the DSH dedicated browser.');
+        }
+        const envBudget = Number(process.env.WCU_BATCH_BUDGET_MS);
+        const totalBudgetMs = Math.min(args.timeoutMs + 15000, Number.isFinite(envBudget) && envBudget > 0 ? envBudget : 75000);
+        const deadline = Date.now() + args.timeoutMs, batchDeadline = Date.now() + totalBudgetMs;
+        if (request) request.deadlineMs = batchDeadline;
+        let lease = false;
+        batchOwner = request; request.batchSuppressObservation = true;
+        try {
+          await takeover.begin({ quiet: true }); lease = true;
+          const state = () => lane.batchState({ browserTab: tab.key }, request);
+          const call = async (action, params) => {
+            if (request?.cancelled || userStopped()) throw Error('COMPUTER_USE_CANCELLED');
+            const schema = scopedInputSchema(toolByName.get(prefix + action), action, request?.sessionScope);
+            const input = { browserTab: tab.key, ...params };
+            for (const key of Object.keys(input)) if (!Object.hasOwn(schema.properties, key)) delete input[key];
+            const result = await callTool(prefix + action, input, request);
+            const data = textData(result);
+            if (!data || (result.isError && action !== 'wait_for')) {
+              const rawText = result.isError && !data ? String(result.content?.[0]?.text ?? '') : '';
+              const code = /^[A-Z][A-Z0-9_]+/.exec(rawText)?.[0] || 'TEST_CASE_STEP_FAILED';
+              throw Error(code);
+            }
+            if (Object.hasOwn(data, 'verifyValue')) delete data.verifyValue;
+            return data;
+          };
+          const wfResult = await caseTools.executeBrowserWorkflow(testCase, def, {
+            lane,
+            tab,
+            state,
+            call,
+            allowed: tool => allowedTools.has(prefix + tool),
+            deadline: Math.min(deadline, batchDeadline),
+            check() { if (request?.cancelled || userStopped()) throw Error('COMPUTER_USE_CANCELLED'); },
+            env: process.env,
+            policyApproved: request?.policyApproved === true,
+            approvalGrants: request?.approvalGrants
+          });
+          return caseResponse(wfResult);
+        } catch (error) {
+          const rawMsg = String(error?.message ?? error ?? '');
+          const code = /^[A-Z][A-Z0-9_]+/.exec(rawMsg)?.[0] || 'WORKFLOW_STEP_FAILED';
+          if (
+            code === 'WCU_APPROVAL_REQUIRED' ||
+            code === 'WCU_POLICY_DENIED' ||
+            code === 'INVALID_ARGUMENTS' ||
+            code === 'COMPUTER_USE_CANCELLED'
+          ) {
+            throw new Error(`${code}: browser workflow execution aborted.`);
+          }
+          const stepNum = Number.isInteger(error?.workflowStep) ? error.workflowStep : undefined;
+          const safeReason = stepNum ? `WORKFLOW_STEP_FAILED (${code}) at step ${stepNum}` : code;
+          return caseResponse({ ok: false, reason: safeReason });
+        } finally {
+          request.batchSuppressObservation = false;
+          try { if (lease) await takeover.end({ quiet: true }); } finally { batchOwner = null; }
+        }
+      }
+    }
   } else if (!args.steps) throw Error('INVALID_ARGUMENTS: batch requires steps or testCase.');
   if (batchOwner || pendingToolCalls.size > 1) throw new Error('COMPUTER_USE_BUSY: Wait for the active computer-use call before starting a batch.');
   const target = Object.fromEntries(['browserTab','windowTitle','processId','nativeWindowHandle','activate'].filter(key => args[key] !== undefined).map(key => [key,args[key]]));
@@ -2523,7 +2646,7 @@ function shutdown(code) {
       killBackends();
       visualParser?.close();
       void ownedHiddenDesktop?.dispose();
-      await Promise.allSettled([takeover.close(), browserLaneLoading?.then(lane => lane.shutdown())]);
+      await Promise.allSettled([workflowRecorder.cleanupForClose().catch(() => {}), takeover.close(), browserLaneLoading?.then(lane => lane.shutdown())]);
       process.exit(code);
     });
   }

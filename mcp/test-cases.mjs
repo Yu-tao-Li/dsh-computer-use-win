@@ -1,11 +1,41 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { mkdir, open, readdir, link, unlink, rename, lstat } from 'node:fs/promises';
 import { pluginDataRoot } from './data-paths.mjs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { assertBrowserUrl, computeWorkflowDigest } from './policy.mjs';
+import {
+  MAX_SELECTOR_LENGTH,
+  MAX_WORKFLOW_STEPS,
+  buildDraftParameters,
+  cleanTextHint,
+  discardDraft,
+  getDraft,
+  listDrafts,
+  sanitizeUrlForWorkflow,
+  summarizeDraft,
+  testCasesRoot,
+  writeDraft
+} from './workflow-recorder.mjs';
+
+export { computeWorkflowDigest, discardDraft, getDraft, listDrafts, summarizeDraft, writeDraft };
 
 const label = { type: 'string', minLength: 1, maxLength: 200 };
 const actions = ['click', 'invoke', 'set_value', 'expect', 'expectText', 'clickText'];
+export const WORKFLOW_OPERATIONS = Object.freeze([
+  'list',
+  'show',
+  'save',
+  'run',
+  'start_record',
+  'stop_record',
+  'save_draft',
+  'discard_draft',
+  'list_drafts',
+  'import_devtools'
+]);
+
 export const windowRegionSchema = {
   type: 'array',
   minItems: 4,
@@ -35,10 +65,22 @@ export const testCaseSchema = {
   additionalProperties: false,
   required: ['operation'],
   properties: {
-    operation: { type: 'string', enum: ['list', 'show', 'save', 'run'] },
+    operation: { type: 'string', enum: [...WORKFLOW_OPERATIONS] },
     name: label,
+    description: { type: 'string', maxLength: 500 },
+    draftId: { type: 'string', pattern: '^[A-Za-z0-9_-]{4,80}$' },
+    devtoolsJson: { type: 'object', additionalProperties: true },
+    devtoolsPath: { type: 'string', minLength: 1, maxLength: 1024 },
+    stepIndices: {
+      type: 'array',
+      minItems: 1,
+      maxItems: MAX_WORKFLOW_STEPS,
+      items: { type: 'integer', minimum: 1, maximum: MAX_WORKFLOW_STEPS }
+    },
+    parameters: { type: 'object', additionalProperties: true },
     steps: caseStepSchema,
     values: { type: 'object', additionalProperties: true },
+    valuesPath: { type: 'string', minLength: 1, maxLength: 1024 },
     replace: { type: 'boolean' }
   }
 };
@@ -53,14 +95,12 @@ const clean = (text) =>
   !/[\x00-\x1f\x7f]/.test(text) &&
   [...text].length <= 200;
 const digest = (text) => createHash('sha256').update(text).digest('hex');
-const folder = () =>
-  process.env.WCU_TEST_CASE_DIR ||
-  path.join(pluginDataRoot(), 'test-cases');
-function fileFor(name) {
+const folder = (env = process.env) => testCasesRoot(env);
+function fileFor(name, env = process.env) {
   const readable = Array.from(name.replace(/[^\p{L}\p{N}_-]+/gu, '-'))
     .slice(0, 36)
     .join('');
-  return path.join(folder(), 'case-' + readable + '-' + digest(name) + '.md');
+  return path.join(folder(env), 'case-' + readable + '-' + digest(name) + '.md');
 }
 const fence = String.fromCharCode(96).repeat(3);
 
@@ -105,59 +145,288 @@ function validateSteps(steps) {
   }
   if (!['expect', 'expectText'].includes(steps.at(-1).action)) invalid('End with an expected result.');
 }
+
+const VALID_V2_STEP_TYPES = new Set(['navigate', 'click', 'set_value', 'wait_for', 'keypress', 'manual_barrier']);
+const VALID_SELECTOR = (sel) => typeof sel === 'string' && sel.trim().length > 0 && sel.length <= MAX_SELECTOR_LENGTH && !/[\x00-\x1f\x7f]/.test(sel);
+const VALID_PARAM_KEY = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
+
+function validateV2Steps(steps) {
+  if (!Array.isArray(steps) || !steps.length || steps.length > MAX_WORKFLOW_STEPS) {
+    invalid(`Use 1–${MAX_WORKFLOW_STEPS} browser workflow steps.`);
+  }
+  for (const [index, step] of steps.entries()) {
+    if (!step || typeof step !== 'object' || Array.isArray(step) || !VALID_V2_STEP_TYPES.has(step.type)) {
+      invalid(`Invalid workflow step at ${index + 1}.`);
+    }
+    if (Object.hasOwn(step, 'value')) {
+      invalid('Stored workflow steps must never contain raw input values.');
+    }
+    if (step.fallbackSelectors !== undefined) {
+      if (!Array.isArray(step.fallbackSelectors) || step.fallbackSelectors.length > 3 || !step.fallbackSelectors.every(VALID_SELECTOR)) {
+        invalid(`Invalid fallbackSelectors at step ${index + 1}.`);
+      }
+    }
+    switch (step.type) {
+      case 'navigate': {
+        if (typeof step.urlTemplate !== 'string') invalid(`navigate requires urlTemplate at step ${index + 1}.`);
+        const sanitized = sanitizeUrlForWorkflow(step.urlTemplate);
+        if (sanitized.urlTemplate !== step.urlTemplate || (step.origin && step.origin !== sanitized.origin)) {
+          invalid(`navigate URL must be sanitized origin+pathname at step ${index + 1}.`);
+        }
+        break;
+      }
+      case 'click': {
+        if (!VALID_SELECTOR(step.selector)) invalid(`click requires a valid selector at step ${index + 1}.`);
+        if (step.clickCount !== undefined && ![1, 2].includes(step.clickCount)) {
+          invalid(`Invalid clickCount at step ${index + 1}.`);
+        }
+        break;
+      }
+      case 'set_value': {
+        if (!VALID_SELECTOR(step.selector)) invalid(`set_value requires a valid selector at step ${index + 1}.`);
+        if (typeof step.inputKey !== 'string' || !VALID_PARAM_KEY.test(step.inputKey)) {
+          invalid(`set_value requires a valid inputKey at step ${index + 1}.`);
+        }
+        break;
+      }
+      case 'wait_for': {
+        if (!step.selector && !step.urlPrefix) invalid(`wait_for requires selector or urlPrefix at step ${index + 1}.`);
+        if (step.selector !== undefined && !VALID_SELECTOR(step.selector)) invalid(`Invalid selector at step ${index + 1}.`);
+        if (step.urlPrefix !== undefined && (typeof step.urlPrefix !== 'string' || /[?#]/.test(step.urlPrefix))) {
+          invalid(`Invalid urlPrefix at step ${index + 1}.`);
+        }
+        if (step.timeoutMs !== undefined && (!Number.isInteger(step.timeoutMs) || step.timeoutMs < 100 || step.timeoutMs > 60000)) {
+          invalid(`Invalid timeoutMs at step ${index + 1}.`);
+        }
+        break;
+      }
+      case 'keypress': {
+        if (step.key !== 'Enter') invalid(`Only Enter keypress is supported at step ${index + 1}.`);
+        break;
+      }
+      case 'manual_barrier': {
+        if (typeof step.reason !== 'string' || !step.reason.trim()) invalid(`Invalid manual_barrier at step ${index + 1}.`);
+        break;
+      }
+    }
+  }
+}
+
 export function validateCaseRequest(input) {
-  const { operation, name, steps, values, replace } = input;
-  if (operation !== 'list' && !clean(name)) invalid('Give the case a name.');
-  if (
-    (operation === 'list' && name !== undefined) ||
-    (operation !== 'save' && (steps !== undefined || replace !== undefined)) ||
-    (operation !== 'run' && values !== undefined)
-  )
-    invalid('Unexpected options for ' + operation + '.');
-  if (operation === 'save') validateSteps(steps);
+  const { operation, name, description, draftId, devtoolsJson, devtoolsPath, stepIndices, parameters, steps, values, valuesPath, replace } = input;
+  if (!WORKFLOW_OPERATIONS.includes(operation)) invalid('Unsupported testCase operation: ' + operation);
+  const forbidden = (cond, msg) => {
+    if (cond) invalid(msg);
+  };
+  switch (operation) {
+    case 'list':
+      forbidden(
+        name !== undefined || description !== undefined || draftId !== undefined || devtoolsJson !== undefined || devtoolsPath !== undefined ||
+          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || valuesPath !== undefined || replace !== undefined,
+        'Unexpected options for list.'
+      );
+      break;
+    case 'show':
+      if (!clean(name)) invalid('Give the case a name.');
+      forbidden(
+        description !== undefined || draftId !== undefined || devtoolsJson !== undefined || devtoolsPath !== undefined ||
+          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || valuesPath !== undefined || replace !== undefined,
+        'Unexpected options for show.'
+      );
+      break;
+    case 'save':
+      if (!clean(name)) invalid('Give the case a name.');
+      forbidden(
+        description !== undefined || draftId !== undefined || devtoolsJson !== undefined || devtoolsPath !== undefined ||
+          stepIndices !== undefined || parameters !== undefined || values !== undefined || valuesPath !== undefined,
+        'Unexpected options for save.'
+      );
+      validateSteps(steps);
+      break;
+    case 'run':
+      if (!clean(name)) invalid('Give the case a name.');
+      if (values !== undefined && valuesPath !== undefined) invalid('Provide values or valuesPath, not both.');
+      forbidden(
+        description !== undefined || draftId !== undefined || devtoolsJson !== undefined || devtoolsPath !== undefined ||
+          stepIndices !== undefined || parameters !== undefined || steps !== undefined || replace !== undefined,
+        'Unexpected options for run.'
+      );
+      break;
+    case 'start_record':
+      if (name !== undefined && !clean(name)) invalid('Invalid recording name.');
+      if (description !== undefined && (typeof description !== 'string' || [...description].length > 500)) invalid('Invalid description.');
+      forbidden(
+        draftId !== undefined || devtoolsJson !== undefined || devtoolsPath !== undefined || stepIndices !== undefined ||
+          parameters !== undefined || steps !== undefined || values !== undefined || valuesPath !== undefined || replace !== undefined,
+        'Unexpected options for start_record.'
+      );
+      break;
+    case 'stop_record':
+      forbidden(
+        name !== undefined || description !== undefined || draftId !== undefined || devtoolsJson !== undefined || devtoolsPath !== undefined ||
+          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || valuesPath !== undefined || replace !== undefined,
+        'Unexpected options for stop_record.'
+      );
+      break;
+    case 'list_drafts':
+      forbidden(
+        name !== undefined || description !== undefined || draftId !== undefined || devtoolsJson !== undefined || devtoolsPath !== undefined ||
+          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || valuesPath !== undefined || replace !== undefined,
+        'Unexpected options for list_drafts.'
+      );
+      break;
+    case 'discard_draft':
+      if (typeof draftId !== 'string' || !/^[A-Za-z0-9_-]{4,80}$/.test(draftId)) invalid('Provide a valid draftId.');
+      forbidden(
+        name !== undefined || description !== undefined || devtoolsJson !== undefined || devtoolsPath !== undefined ||
+          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || valuesPath !== undefined || replace !== undefined,
+        'Unexpected options for discard_draft.'
+      );
+      break;
+    case 'save_draft':
+      if (typeof draftId !== 'string' || !/^[A-Za-z0-9_-]{4,80}$/.test(draftId)) invalid('Provide a valid draftId.');
+      if (!clean(name)) invalid('Give the workflow a name.');
+      if (description !== undefined && (typeof description !== 'string' || [...description].length > 500)) invalid('Invalid description.');
+      forbidden(
+        devtoolsJson !== undefined || devtoolsPath !== undefined || steps !== undefined || values !== undefined || valuesPath !== undefined,
+        'Unexpected options for save_draft.'
+      );
+      break;
+    case 'import_devtools':
+      if ((devtoolsJson === undefined || devtoolsJson === null) && !devtoolsPath) invalid('Provide devtoolsJson or devtoolsPath.');
+      if (devtoolsJson !== undefined && devtoolsJson !== null && devtoolsPath !== undefined) invalid('Provide devtoolsJson or devtoolsPath, not both.');
+      if (devtoolsPath !== undefined && (typeof devtoolsPath !== 'string' || !devtoolsPath.trim() || devtoolsPath.includes('\0'))) invalid('Invalid devtoolsPath.');
+      if (name !== undefined && !clean(name)) invalid('Invalid workflow name.');
+      if (description !== undefined && (typeof description !== 'string' || [...description].length > 500)) invalid('Invalid description.');
+      forbidden(
+        draftId !== undefined || stepIndices !== undefined || parameters !== undefined ||
+          steps !== undefined || values !== undefined || valuesPath !== undefined || replace !== undefined,
+        'Unexpected options for import_devtools.'
+      );
+      break;
+  }
 }
+
+const V2_ALLOWED_KEYS = new Set([
+  'version',
+  'kind',
+  'name',
+  'description',
+  'source',
+  'target',
+  'viewport',
+  'parameters',
+  'risky',
+  'hasRiskySteps',
+  'hasManualBarriers',
+  'digest',
+  'createdAt',
+  'updatedAt',
+  'steps'
+]);
+
+export function workflowDigest(data) {
+  return computeWorkflowDigest(data);
+}
+
 function validateDefinition(data) {
-  if (
-    !data ||
-    Object.keys(data).some((k) => !['version', 'name', 'target', 'steps'].includes(k)) ||
-    data.version !== 1 ||
-    !clean(data.name) ||
-    !data.target ||
-    Object.keys(data.target).some((k) => !['kind', 'key'].includes(k)) ||
-    !['browser', 'window'].includes(data.target.kind) ||
-    !/^[a-f0-9]{64}$/.test(data.target.key)
-  )
-    invalid('Unsupported saved case.');
-  validateSteps(data.steps);
-  return data;
+  if (!data || typeof data !== 'object') invalid('Unsupported saved case.');
+  if (data.version === 1) {
+    if (
+      Object.keys(data).some((k) => !['version', 'name', 'target', 'steps'].includes(k)) ||
+      !clean(data.name) ||
+      !data.target ||
+      Object.keys(data.target).some((k) => !['kind', 'key'].includes(k)) ||
+      !['browser', 'window'].includes(data.target.kind) ||
+      !/^[a-f0-9]{64}$/.test(data.target.key)
+    )
+      invalid('Unsupported saved case.');
+    validateSteps(data.steps);
+    return data;
+  }
+  if (data.version === 2) {
+    if (
+      Object.keys(data).some((k) => !V2_ALLOWED_KEYS.has(k)) ||
+      data.kind !== 'browser_workflow' ||
+      !clean(data.name) ||
+      !data.target ||
+      data.target.kind !== 'browser' ||
+      typeof data.target.origin !== 'string'
+    ) {
+      invalid('Unsupported saved browser workflow.');
+    }
+    if (data.target.origin) {
+      const sanitized = sanitizeUrlForWorkflow(data.target.origin === 'file://' ? 'file:///' : data.target.origin);
+      if (sanitized.origin !== data.target.origin) invalid('Invalid workflow origin.');
+    }
+    validateV2Steps(data.steps);
+    const expected = computeWorkflowDigest(data);
+    if (data.digest && data.digest !== expected) {
+      invalid('Saved workflow integrity digest mismatch.');
+    }
+    return data;
+  }
+  invalid('Unsupported saved case.');
 }
+
+function parseDefinitionFromMarkdown(rawText) {
+  const text = rawText.replace(/\r\n/g, '\n');
+  const start = '\n' + fence + 'json\n',
+    end = '\n' + fence;
+  const at = text.indexOf(start),
+    until = text.indexOf(end, at + start.length);
+  if (at === -1 || until === -1) invalid('Missing case definition.');
+  let data;
+  try {
+    data = JSON.parse(text.slice(at + start.length, until));
+  } catch {
+    invalid('Invalid JSON in local case.');
+  }
+  return validateDefinition(data);
+}
+
 async function readCase(file) {
   const info = await lstat(file);
-  if (!info.isFile() || info.size > 65536) invalid('Invalid local case file.');
+  if (!info.isFile() || info.size > 262144) invalid('Invalid local case file.');
   const handle = await open(file, 'r');
   try {
-    const bytes = Buffer.alloc(65537);
+    const bytes = Buffer.alloc(262145);
     const size = (await handle.read(bytes, 0, bytes.length, 0)).bytesRead;
-    if (size !== info.size || size > 65536) invalid('File changed while reading.');
-    const text = bytes.subarray(0, size).toString('utf8').replace(/\r\n/g, '\n');
-    const start = '\n' + fence + 'json\n',
-      end = '\n' + fence;
-    const at = text.indexOf(start),
-      until = text.indexOf(end, at + start.length);
-    if (at === -1 || until === -1) invalid('Missing case definition.');
-    let data;
-    try {
-      data = JSON.parse(text.slice(at + start.length, until));
-    } catch {
-      invalid('Invalid JSON in local case.');
-    }
-    return validateDefinition(data);
+    if (size !== info.size || size > 262144) invalid('File changed while reading.');
+    return parseDefinitionFromMarkdown(bytes.subarray(0, size).toString('utf8'));
   } finally {
     await handle.close();
   }
 }
-export async function getCase(name) {
-  const file = fileFor(name);
+
+export function getCaseSync(name, env = process.env) {
+  if (!clean(name)) return null;
+  const file = fileFor(name, env);
+  try {
+    const info = lstatSync(file);
+    if (!info.isFile() || info.size > 262144) return null;
+    const data = parseDefinitionFromMarkdown(readFileSync(file, 'utf8'));
+    if (data.name !== name) return null;
+    if (data.version === 1) return { version: 1, name: data.name, target: data.target };
+    const riskySteps = data.steps
+      .map((s, i) => (s.risky ? { step: i + 1, type: s.type, riskReason: s.riskReason || 'sensitive_action' } : null))
+      .filter(Boolean);
+    return {
+      version: 2,
+      kind: 'browser_workflow',
+      name: data.name,
+      origin: data.target.origin,
+      digest: data.digest ?? computeWorkflowDigest(data),
+      hasRiskySteps: Boolean(data.hasRiskySteps || riskySteps.length > 0),
+      riskySteps
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function getCase(name, env = process.env) {
+  const file = fileFor(name, env);
   try {
     const data = await readCase(file);
     if (data.name !== name) invalid('Stored name changed. Save under a new name.');
@@ -167,10 +436,12 @@ export async function getCase(name) {
     throw error;
   }
 }
-export async function listCases() {
+
+export async function listCases(env = process.env) {
+  const dir = folder(env);
   let files;
   try {
-    files = await readdir(folder(), { withFileTypes: true });
+    files = await readdir(dir, { withFileTypes: true });
   } catch (error) {
     if (error.code === 'ENOENT') return { cases: [], skipped: 0 };
     throw error;
@@ -180,8 +451,8 @@ export async function listCases() {
   for (const file of files) {
     if (!file.isFile() || !/^case-.*-[a-f0-9]{64}\.md$/u.test(file.name)) continue;
     try {
-      const data = await readCase(path.join(folder(), file.name));
-      if (path.basename(fileFor(data.name)) !== file.name) throw Error('renamed');
+      const data = await readCase(path.join(dir, file.name));
+      if (path.basename(fileFor(data.name, env)) !== file.name) throw Error('renamed');
       cases.push(data.name);
     } catch {
       skipped++;
@@ -189,21 +460,41 @@ export async function listCases() {
   }
   return { cases: cases.sort(), skipped };
 }
-async function saveCase(data, replace) {
-  await mkdir(folder(), { recursive: true });
-  const file = fileFor(data.name),
-    tmp = path.join(folder(), '.pending-' + randomUUID());
+
+function formatStepMarkdown(step, index) {
+  if (step.type) {
+    if (step.type === 'navigate') return `    ${index + 1}. navigate  ${step.urlTemplate}`;
+    if (step.type === 'set_value') {
+      const tag = step.sensitive ? ' [sensitive]' : '';
+      return `    ${index + 1}. set_value  ${step.selector}  ($${step.inputKey})${tag}`;
+    }
+    if (step.type === 'click') {
+      const labelPart = step.textHint ? ` "${step.textHint}"` : '';
+      const riskPart = step.risky ? ' [risky]' : '';
+      return `    ${index + 1}. click  ${step.selector}${labelPart}${riskPart}`;
+    }
+    if (step.type === 'wait_for') return `    ${index + 1}. wait_for  ${step.selector ?? step.urlPrefix}`;
+    if (step.type === 'keypress') return `    ${index + 1}. keypress  ${step.key}${step.risky ? ' [risky]' : ''}`;
+    if (step.type === 'manual_barrier') return `    ${index + 1}. manual_barrier  ${step.reason}`;
+  }
+  const target = [step.controlType, step.name].filter(Boolean).join(' · ');
+  const parameter = step.parameter ? '  ($' + step.parameter + ')' : '';
+  const region = step.region ? '  [' + step.region.join(', ') + ']' : '';
+  return '    ' + (index + 1) + '. ' + step.action + '  ' + target + parameter + region;
+}
+
+async function saveCase(data, replace, env = process.env) {
+  const dir = folder(env);
+  await mkdir(dir, { recursive: true });
+  const file = fileFor(data.name, env),
+    tmp = path.join(dir, '.pending-' + randomUUID());
   // Indented Markdown displays user-supplied names literally, even if they contain links or HTML.
-  const lines = data.steps.map((step, index) => {
-    const target = [step.controlType, step.name].filter(Boolean).join(' · ');
-    const parameter = step.parameter ? '  ($' + step.parameter + ')' : '';
-    const region = step.region ? '  [' + step.region.join(', ') + ']' : '';
-    return '    ' + (index + 1) + '. ' + step.action + '  ' + target + parameter + region;
-  });
+  const lines = data.steps.map(formatStepMarkdown);
   const content = [
     '# Saved workflow',
     '',
     '    ' + data.name,
+    ...(data.description ? ['', '    ' + data.description] : []),
     '',
     '## Steps',
     '',
@@ -216,7 +507,10 @@ async function saveCase(data, replace) {
     fence,
     ''
   ].join('\n');
-  if (Buffer.byteLength(content) > 65536) invalid('The case exceeds 64 KiB. Shorten it before saving.');
+  const maxBytes = data.version === 2 ? 262144 : 65536;
+  if (Buffer.byteLength(content) > maxBytes) {
+    invalid(`The case exceeds ${data.version === 2 ? '256' : '64'} KiB. Shorten it before saving.`);
+  }
   const handle = await open(tmp, 'wx', 0o600);
   try {
     try {
@@ -238,6 +532,84 @@ async function saveCase(data, replace) {
   }
   return file;
 }
+
+export async function saveDraftAsWorkflow(input, env = process.env) {
+  const draft = await getDraft(input.draftId, env);
+  let selectedSteps = draft.steps;
+  if (Array.isArray(input.stepIndices)) {
+    const seen = new Set();
+    selectedSteps = [];
+    for (const idx of input.stepIndices) {
+      if (!Number.isInteger(idx) || idx < 1 || idx > draft.steps.length) {
+        invalid(`stepIndices entry ${idx} is out of range (1..${draft.steps.length}).`);
+      }
+      if (!seen.has(idx)) {
+        seen.add(idx);
+        selectedSteps.push(draft.steps[idx - 1]);
+      }
+    }
+  }
+  if (!selectedSteps.length) {
+    invalid('Draft has no steps to save.');
+  }
+  validateV2Steps(selectedSteps);
+
+  const parameters = buildDraftParameters(selectedSteps);
+  if (input.parameters && typeof input.parameters === 'object') {
+    for (const param of parameters) {
+      const override = input.parameters[param.key];
+      if (!override || typeof override !== 'object') continue;
+      if (typeof override.description === 'string') {
+        param.description = cleanTextHint(override.description, 200);
+      }
+      if (typeof override.required === 'boolean') {
+        param.required = override.required;
+      }
+    }
+  }
+
+  const originFromNav = selectedSteps.find((s) => s.type === 'navigate')?.origin ?? '';
+  const origin = draft.expectedOrigin || originFromNav;
+  const nowIso = new Date().toISOString();
+  const definition = {
+    version: 2,
+    kind: 'browser_workflow',
+    name: input.name,
+    ...(input.description || draft.description
+      ? { description: cleanTextHint(input.description || draft.description, 500) }
+      : {}),
+    source: draft.source,
+    target: {
+      kind: 'browser',
+      origin,
+      ...(draft.expectedTitleHint ? { titleHint: draft.expectedTitleHint } : {})
+    },
+    ...(draft.viewport ? { viewport: draft.viewport } : {}),
+    parameters,
+    risky: selectedSteps.some((s) => s.risky === true),
+    hasRiskySteps: selectedSteps.some((s) => s.risky === true),
+    hasManualBarriers: selectedSteps.some((s) => s.type === 'manual_barrier'),
+    createdAt: draft.createdAt || nowIso,
+    updatedAt: nowIso,
+    steps: selectedSteps
+  };
+  definition.digest = workflowDigest(definition);
+
+  validateDefinition(definition);
+  const file = await saveCase(definition, input.replace === true, env);
+  await discardDraft(input.draftId, env);
+  return {
+    saved: definition.name,
+    file,
+    version: 2,
+    digest: definition.digest,
+    stepCount: definition.steps.length,
+    hasRiskySteps: definition.hasRiskySteps,
+    hasManualBarriers: definition.hasManualBarriers,
+    parameters: definition.parameters
+  };
+}
+
 function identity(state) {
   if (state.url !== undefined) {
     const url = new URL(state.url);
@@ -257,6 +629,7 @@ function identity(state) {
     )
   };
 }
+
 function bindings(steps, values = {}) {
   const needed = new Set(steps.filter((s) => s.action === 'set_value').map((s) => s.parameter));
   if (Object.keys(values).some((k) => !needed.has(k))) invalid('Unknown input parameter.');
@@ -266,11 +639,91 @@ function bindings(steps, values = {}) {
   return values;
 }
 
+function readValuesFromFile(valuesPath) {
+  const filePath = String(valuesPath ?? '').trim();
+  if (!filePath || filePath.includes('\0') || /^(?:[\\/]{2}|[\\/]\?[\\/]|file:\/\/)/i.test(filePath) || !path.isAbsolute(filePath)) {
+    invalid('valuesPath must be a local absolute path to a JSON file.');
+  }
+  let rawText;
+  let fd;
+  try {
+    const info = lstatSync(filePath);
+    if (!info.isFile() || info.size > 262144) invalid('Invalid valuesPath file.');
+    fd = openSync(filePath, 'r');
+    const buf = Buffer.alloc(262145);
+    const bytesRead = readSync(fd, buf, 0, buf.length, 0);
+    if (bytesRead !== info.size || bytesRead > 262144) invalid('Invalid valuesPath file.');
+    rawText = buf.subarray(0, bytesRead).toString('utf8');
+  } catch (error) {
+    if (error.message?.startsWith('INVALID_TEST_CASE:')) throw error;
+    invalid('Unable to read valuesPath file.');
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch {}
+    }
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    invalid('valuesPath does not contain valid JSON.');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    invalid('valuesPath JSON must be an object.');
+  }
+  return parsed;
+}
+
+function bindWorkflowValues(steps, values = {}, valuesPath) {
+  const rawInput = valuesPath !== undefined ? readValuesFromFile(valuesPath) : values;
+  if (rawInput !== undefined && (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput))) {
+    invalid('values must be an object.');
+  }
+  const inputMap = rawInput ?? {};
+  const needed = new Map();
+  for (const step of steps) {
+    if (step.type !== 'set_value') continue;
+    const prev = needed.get(step.inputKey);
+    needed.set(step.inputKey, {
+      required: (prev?.required ?? false) || step.required !== false,
+      sensitive: (prev?.sensitive ?? false) || step.sensitive === true
+    });
+  }
+  if (Object.keys(inputMap).some((k) => !needed.has(k))) {
+    invalid('Unknown input parameter.');
+  }
+  for (const [key, meta] of needed) {
+    // Sensitive parameters ALWAYS halt at execution with WORKFLOW_MANUAL_BARRIER in 0.6.9.
+    if (meta.sensitive) continue;
+    if (!Object.hasOwn(inputMap, key) || typeof inputMap[key] !== 'string' || inputMap[key].length > 8192) {
+      invalid('Supply a string for ' + key + '.');
+    }
+  }
+  return inputMap;
+}
+
 function requiredTools(step) {
   if (step.action === 'clickText') return ['ocr', 'click'];
   if (step.region) return ['ocr'];
   if (step.action === 'expectText') return ['wait_for'];
   return step.action === 'expect' ? ['find'] : ['find', step.action];
+}
+
+function requiredV2Tools(step) {
+  switch (step.type) {
+    case 'navigate':
+      return ['set_value'];
+    case 'click':
+      return [step.clickCount === 2 ? 'double_click' : 'click'];
+    case 'set_value':
+      return ['set_value'];
+    case 'wait_for':
+      return ['wait_for'];
+    case 'keypress':
+      return ['keypress'];
+    default:
+      return [];
+  }
 }
 
 const nativeOptions = {
@@ -299,6 +752,515 @@ function checkActionResult(result, allowQueuedClick = false) {
   if (result.verified === false || result.verification === 'unconfirmed') throw Error('unconfirmedAction');
 }
 
+async function resolveSingleSelector(lane, tab, selector) {
+  const send = (method, params) =>
+    typeof lane.send === 'function' ? lane.send(tab, method, params) : tab.browser.cdp.send(method, params, tab.sessionId);
+
+  if (!selector.startsWith('text=') && typeof lane.getBackendNodeForSelector === 'function') {
+    let res;
+    try {
+      res = await lane.getBackendNodeForSelector(tab, selector);
+    } catch (error) {
+      if (/Could not find node/i.test(String(error?.message)) && typeof lane.send === 'function') {
+        await lane.send(tab, 'DOM.getDocument', { depth: 0 }).catch(() => {});
+        res = await lane.getBackendNodeForSelector(tab, selector);
+      } else {
+        throw error;
+      }
+    }
+    if (!res) return { status: 'missing' };
+    if (typeof res === 'number' && res > 0) return { status: 'found', backendNodeId: res };
+    if (typeof res === 'object') {
+      if (Number.isInteger(res.count) && res.count === 0) return { status: 'missing' };
+      if (Number.isInteger(res.count) && res.count > 1) return { status: 'ambiguous', count: res.count };
+      if (res.backendNodeId) return { status: 'found', backendNodeId: res.backendNodeId };
+    }
+    return { status: 'missing' };
+  }
+
+  const resolveInFrame = async () => {
+    if (selector.startsWith('text=')) {
+      const targetText = selector.slice('text='.length).trim();
+      let objectId = '';
+      try {
+        const evalRes = await send('Runtime.evaluate', {
+          expression: `(() => {
+            const want = ${JSON.stringify(targetText)}.replace(/\\s+/g, ' ').trim();
+            const nodes = Array.from(document.querySelectorAll('button, a, [role="button"], [role="link"], label, input[type="submit"], input[type="button"]'));
+            const matches = nodes.filter(el => {
+              const t = String(el.innerText || el.textContent || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+              return t === want;
+            });
+            globalThis.__wcuWorkflowMatchedNodes = matches;
+            return matches.length;
+          })()`,
+          returnByValue: true
+        });
+        const count = Number(evalRes?.result?.value ?? 0);
+        if (count === 0) return { status: 'missing' };
+        if (count > 1) return { status: 'ambiguous', count };
+        const obj = await send('Runtime.evaluate', {
+          expression: 'globalThis.__wcuWorkflowMatchedNodes && globalThis.__wcuWorkflowMatchedNodes[0]',
+          returnByValue: false
+        });
+        objectId = obj?.result?.objectId || '';
+        if (!objectId) return { status: 'missing' };
+        const described = await send('DOM.describeNode', { objectId });
+        const backendNodeId = described?.node?.backendNodeId;
+        return backendNodeId ? { status: 'found', backendNodeId } : { status: 'missing' };
+      } finally {
+        if (objectId) await send('Runtime.releaseObject', { objectId }).catch(() => {});
+        await send('Runtime.evaluate', {
+          expression: 'try { delete globalThis.__wcuWorkflowMatchedNodes; } catch {}',
+          returnByValue: true
+        }).catch(() => {});
+      }
+    }
+
+    let objectId = '';
+    try {
+      const evalRes = await send('Runtime.evaluate', {
+        expression: `(() => {
+          try {
+            return document.querySelectorAll(${JSON.stringify(selector)}).length;
+          } catch {
+            return -1;
+          }
+        })()`,
+        returnByValue: true
+      });
+      const count = Number(evalRes?.result?.value ?? 0);
+      if (count <= 0) return { status: 'missing' };
+      if (count > 1) return { status: 'ambiguous', count };
+      const obj = await send('Runtime.evaluate', {
+        expression: `document.querySelector(${JSON.stringify(selector)})`,
+        returnByValue: false
+      });
+      objectId = obj?.result?.objectId || '';
+      if (!objectId) return { status: 'missing' };
+      const described = await send('DOM.describeNode', { objectId });
+      const backendNodeId = described?.node?.backendNodeId;
+      return backendNodeId ? { status: 'found', backendNodeId } : { status: 'missing' };
+    } finally {
+      if (objectId) await send('Runtime.releaseObject', { objectId }).catch(() => {});
+    }
+  };
+
+  if (typeof lane.frames?.scope === 'function') {
+    return lane.frames.scope(resolveInFrame);
+  }
+  return resolveInFrame();
+}
+
+async function resolveWorkflowTarget(lane, tab, step) {
+  const candidates = [step.selector, ...(step.fallbackSelectors ?? [])].filter(Boolean);
+  let ambiguousCount = 0;
+  for (const cand of candidates) {
+    try {
+      const outcome = await resolveSingleSelector(lane, tab, cand);
+      if (outcome.status === 'found') return { found: true, backendNodeId: outcome.backendNodeId, selector: cand };
+      if (outcome.status === 'ambiguous') ambiguousCount ||= outcome.count;
+    } catch {
+      // Try next fallback selector cleanly.
+    }
+  }
+  return { found: false, ...(ambiguousCount ? { ambiguous: true, count: ambiguousCount } : {}) };
+}
+
+function originOfUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl ?? ''));
+    if (parsed.protocol === 'file:') return 'file://';
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
+async function inspectLiveInputSensitivity(lane, tab, backendNodeId) {
+  const send =
+    typeof lane?.send === 'function'
+      ? (m, p) => lane.send(tab, m, p)
+      : tab?.browser?.cdp?.send
+        ? (m, p) => tab.browser.cdp.send(m, p, tab.sessionId)
+        : tab?.cdp?.send
+          ? tab.cdp.send.bind(tab.cdp)
+          : null;
+  if (!send || typeof backendNodeId !== 'number') {
+    return { sensitive: true, reason: 'unverified_input' };
+  }
+  try {
+    const described = await send('DOM.describeNode', { backendNodeId });
+    const attrs = described?.node?.attributes;
+    if (!described?.node || !Array.isArray(attrs)) {
+      return { sensitive: true, reason: 'unverified_input' };
+    }
+    let type = '';
+    let autocomplete = '';
+    for (let i = 0; i + 1 < attrs.length; i += 2) {
+      const k = String(attrs[i] ?? '').toLowerCase();
+      const v = String(attrs[i + 1] ?? '').toLowerCase().trim();
+      if (k === 'type') type = v;
+      if (k === 'autocomplete') autocomplete = v;
+    }
+    if (type === 'password' || type === 'hidden') {
+      return { sensitive: true, reason: 'live_sensitive_field' };
+    }
+    const tokens = autocomplete.split(/\s+/).filter(Boolean);
+    if (
+      tokens.some(
+        (tok) =>
+          tok === 'current-password' ||
+          tok === 'new-password' ||
+          tok === 'one-time-code' ||
+          tok.startsWith('cc-')
+      )
+    ) {
+      return { sensitive: true, reason: 'live_sensitive_field' };
+    }
+    return { sensitive: false };
+  } catch {
+    return { sensitive: true, reason: 'unverified_input' };
+  }
+}
+
+function shouldInspectLiveClick(step) {
+  if (step.risky === true) return false;
+  if (clean(step.textHint)) return false;
+  const selectorJoined = [step.selector, ...(Array.isArray(step.fallbackSelectors) ? step.fallbackSelectors : [])]
+    .filter(Boolean)
+    .join(' ');
+  if (/\[aria-label=(?:["'][^"']+["']|[^"'\]\s]+)\]/i.test(selectorJoined)) return false;
+  if (/\[name=(?:["'][^"']+["']|[^"'\]\s]+)\]/i.test(selectorJoined)) return false;
+  return true;
+}
+
+function collectNodeText(node, depth = 0) {
+  if (!node || depth > 4) return '';
+  if (node.nodeType === 3) return String(node.nodeValue ?? '');
+  if (!Array.isArray(node.children)) return '';
+  return node.children.map((c) => collectNodeText(c, depth + 1)).join(' ');
+}
+
+async function inspectLiveClickRisk(lane, tab, backendNodeId) {
+  const send =
+    typeof lane?.send === 'function'
+      ? (m, p) => lane.send(tab, m, p)
+      : tab?.browser?.cdp?.send
+        ? (m, p) => tab.browser.cdp.send(m, p, tab.sessionId)
+        : tab?.cdp?.send
+          ? tab.cdp.send.bind(tab.cdp)
+          : null;
+  if (!send || typeof backendNodeId !== 'number') {
+    return { risky: true, reason: 'unverified_click_target' };
+  }
+
+  let info = null;
+  let objectId = '';
+  try {
+    const resolved = await send('DOM.resolveNode', { backendNodeId }).catch(() => null);
+    objectId = resolved?.object?.objectId || '';
+    if (objectId) {
+      const evalRes = await send('Runtime.callFunctionOn', {
+        objectId,
+        functionDeclaration: `function() {
+          if (!this || this.nodeType !== 1) return null;
+          const tag = String(this.tagName || '').toLowerCase();
+          const type = String(this.getAttribute('type') || '').toLowerCase().trim();
+          const role = String(this.getAttribute('role') || '').toLowerCase().trim();
+          const ariaLabel = String(this.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+          const text = String(this.innerText || this.textContent || '').replace(/\\s+/g, ' ').trim();
+          return { tag, type, role, ariaLabel, text };
+        }`,
+        returnByValue: true
+      });
+      if (evalRes?.result?.value && typeof evalRes.result.value === 'object') {
+        info = evalRes.result.value;
+      }
+    }
+  } catch {
+    return { risky: true, reason: 'unverified_click_target' };
+  } finally {
+    if (objectId) await send('Runtime.releaseObject', { objectId }).catch(() => {});
+  }
+
+  if (!info) {
+    try {
+      const described = await send('DOM.describeNode', { backendNodeId, depth: 2 });
+      const node = described?.node;
+      if (!node || typeof node.nodeName !== 'string' || !node.nodeName.trim()) {
+        return { risky: true, reason: 'unverified_click_target' };
+      }
+      const attrs = Array.isArray(node.attributes) ? node.attributes : [];
+      let type = '';
+      let role = '';
+      let ariaLabel = '';
+      for (let i = 0; i + 1 < attrs.length; i += 2) {
+        const k = String(attrs[i] ?? '').toLowerCase();
+        const v = String(attrs[i + 1] ?? '').trim();
+        if (k === 'type') type = v.toLowerCase();
+        if (k === 'role') role = v.toLowerCase();
+        if (k === 'aria-label') ariaLabel = v.replace(/\s+/g, ' ').trim();
+      }
+      const text = String(node.innerText ?? collectNodeText(node)).replace(/\s+/g, ' ').trim();
+      info = { tag: node.nodeName.toLowerCase(), type, role, ariaLabel, text };
+    } catch {
+      return { risky: true, reason: 'unverified_click_target' };
+    }
+  }
+
+  if (!info || !info.tag) {
+    return { risky: true, reason: 'unverified_click_target' };
+  }
+  if (info.type === 'submit') {
+    return { risky: true, reason: 'submit_button' };
+  }
+  const isButton =
+    info.tag === 'button' ||
+    (info.tag === 'input' && (info.type === 'button' || info.type === 'submit' || info.type === 'image')) ||
+    info.role === 'button';
+  if (isButton && !info.text && !info.ariaLabel) {
+    return { risky: true, reason: 'unlabeled_button_click' };
+  }
+  return { risky: false };
+}
+
+export async function executeBrowserWorkflow(
+  input,
+  data,
+  { lane, tab, state, call, allowed, deadline, check, env = process.env, policyApproved = false, approvalGrants }
+) {
+  if (!data || data.version !== 2 || data.kind !== 'browser_workflow') {
+    invalid('Unsupported browser workflow.');
+  }
+  if (tab?.browser?.source && tab.browser.source !== 'agent') {
+    throw Error('WCU_POLICY_DENIED: browser workflow replay requires the DSH dedicated browser.');
+  }
+  const expectedDigest = computeWorkflowDigest(data);
+  if (data.digest && data.digest !== expectedDigest) {
+    invalid('Saved workflow integrity digest mismatch.');
+  }
+  const stepsSnapshot = Object.freeze(structuredClone(data.steps));
+  const riskyIndices = [];
+  for (let i = 0; i < stepsSnapshot.length; i++) {
+    if (stepsSnapshot[i]?.risky === true) riskyIndices.push(i);
+  }
+  const hasRisky = Boolean(data.risky === true || data.hasRiskySteps || riskyIndices.length > 0);
+  const approvedSteps = approvalGrants?.workflowSteps?.get?.(data.name);
+  const digestMatchesGrant =
+    typeof data.digest === 'string' &&
+    data.digest === expectedDigest &&
+    approvalGrants?.workflowDigests?.get?.(data.name) === expectedDigest;
+  const workflowRunGranted =
+    digestMatchesGrant &&
+    (approvedSteps instanceof Set
+      ? riskyIndices.every((idx) => approvedSteps.has(idx))
+      : riskyIndices.length === 0 &&
+        (policyApproved === true ||
+          approvalGrants?.workflows?.has?.(data.name) === true ||
+          approvalGrants?.workflowRuns?.has?.(JSON.stringify({ name: data.name, operation: 'run' })) === true));
+  if (hasRisky && !workflowRunGranted) {
+    throw Error('WCU_APPROVAL_REQUIRED: executing this workflow requires signed approval matching workflow digest and risky steps.');
+  }
+  const consumedSteps = new Set();
+  const consumeRiskyStep = (stepIndex) => {
+    if (!digestMatchesGrant || !(approvedSteps instanceof Set) || !approvedSteps.has(stepIndex) || consumedSteps.has(stepIndex)) {
+      throw Error(`WCU_APPROVAL_REQUIRED: step ${stepIndex + 1} is not covered by signed workflow approval.`);
+    }
+    consumedSteps.add(stepIndex);
+  };
+
+  for (const step of stepsSnapshot) {
+    for (const tool of requiredV2Tools(step)) {
+      if (!allowed(tool)) throw Error('TOOL_DISABLED_IN_SETTINGS: ' + tool);
+    }
+  }
+
+  const values = bindWorkflowValues(stepsSnapshot, input.values, input.valuesPath);
+  let completed = 0;
+  let lastOrigin = '';
+
+  const checkDrift = async (expectedOrigin, stepIndex) => {
+    if (!expectedOrigin) return null;
+    const now = await state();
+    if (now.closed || now.dialog) {
+      return {
+        ok: false,
+        reason: now.closed ? 'targetClosed' : 'TEST_CASE_TARGET_CHANGED',
+        step: stepIndex + 1,
+        completed
+      };
+    }
+    const actualOrigin = originOfUrl(now.url);
+    if (actualOrigin !== expectedOrigin) {
+      return {
+        ok: false,
+        reason: 'WORKFLOW_PAGE_DRIFT',
+        step: stepIndex + 1,
+        completed,
+        expectedOrigin,
+        actualOrigin
+      };
+    }
+    return null;
+  };
+
+  for (const [index, step] of stepsSnapshot.entries()) {
+    check();
+    if (Date.now() >= deadline) {
+      return { ok: false, reason: 'TEST_CASE_TIMEOUT', step: index + 1, completed };
+    }
+
+    const failed = (reason, extra = {}) => ({
+      ok: false,
+      reason,
+      step: index + 1,
+      completed,
+      ...extra
+    });
+
+    if (step.type === 'manual_barrier') {
+      return failed('WORKFLOW_MANUAL_BARRIER', {
+        barrier: step.reason,
+        message: 'Manual verification barrier (CAPTCHA) encountered; complete manually before continuing.'
+      });
+    }
+
+    if (step.type === 'navigate') {
+      assertBrowserUrl(step.urlTemplate, { env, approved: false, grants: approvalGrants });
+      const res = await call('set_value', {
+        elementId: `${tab.key}:address`,
+        value: step.urlTemplate
+      });
+      if (res?.dialog || res?.tabClosed) return failed('TEST_CASE_TARGET_CHANGED');
+      lastOrigin = step.origin;
+      completed++;
+      continue;
+    }
+
+    const expectedOrigin = step.origin || lastOrigin || data.target?.origin || '';
+    const drift = await checkDrift(expectedOrigin, index);
+    if (drift) return drift;
+
+    if (step.type === 'wait_for') {
+      const waitBudget = Math.max(100, Math.min(step.timeoutMs ?? 5000, deadline - Date.now()));
+      const waitUntil = Date.now() + waitBudget;
+      let matched = false;
+      while (Date.now() <= waitUntil) {
+        check();
+        if (step.urlPrefix) {
+          const now = await state();
+          const sanitizedNow = (() => {
+            try {
+              return sanitizeUrlForWorkflow(now.url).urlTemplate;
+            } catch {
+              return '';
+            }
+          })();
+          if (sanitizedNow.startsWith(step.urlPrefix)) {
+            matched = true;
+            break;
+          }
+        } else if (step.selector) {
+          const target = await resolveWorkflowTarget(lane, tab, step);
+          if (target.found) {
+            matched = true;
+            break;
+          }
+        }
+        if (Date.now() >= waitUntil) break;
+        await delay(150);
+      }
+      if (!matched) return failed('WORKFLOW_WAIT_TIMEOUT');
+      completed++;
+      continue;
+    }
+
+    if (step.type === 'keypress') {
+      if (step.risky) consumeRiskyStep(index);
+      const res = await call('keypress', { browserTab: tab.key, keys: [step.key] });
+      if (res?.dialog || res?.tabClosed) return failed('TEST_CASE_TARGET_CHANGED');
+      completed++;
+      continue;
+    }
+
+    // click or set_value
+    const resolved = await resolveWorkflowTarget(lane, tab, step);
+    if (!resolved.found) {
+      return failed('WORKFLOW_TARGET_NOT_FOUND', {
+        selector: step.selector,
+        ...(resolved.ambiguous ? { ambiguous: resolved.count } : {})
+      });
+    }
+    let nodeRef = resolved.backendNodeId;
+    if (typeof nodeRef === 'number' && typeof lane.frames?.node === 'function') {
+      if (!tab.frames?.get(tab.mainFrameId) && typeof lane.frames?.refresh === 'function') {
+        await lane.frames.refresh(tab).catch(() => {});
+      }
+      const frame = tab.frames?.get(tab.mainFrameId);
+      if (frame) nodeRef = lane.frames.node(frame, nodeRef);
+    }
+    const elementId = typeof lane.idFor === 'function' ? lane.idFor(tab, nodeRef) : `${tab.key}:${resolved.backendNodeId}`;
+
+    if (step.type === 'click') {
+      if (step.risky) {
+        consumeRiskyStep(index);
+      } else if (shouldInspectLiveClick(step)) {
+        const liveClick = await inspectLiveClickRisk(lane, tab, resolved.backendNodeId);
+        if (liveClick.risky) consumeRiskyStep(index);
+      }
+      const res = await call(step.clickCount === 2 ? 'double_click' : 'click', { elementId });
+      if (res?.dialog || res?.tabClosed) return failed('TEST_CASE_TARGET_CHANGED');
+      completed++;
+      continue;
+    }
+
+    if (step.type === 'set_value') {
+      const liveCheck = step.sensitive
+        ? { sensitive: true, reason: 'recorded_sensitive' }
+        : await inspectLiveInputSensitivity(lane, tab, resolved.backendNodeId);
+      if (liveCheck?.sensitive) {
+        return failed('WORKFLOW_MANUAL_BARRIER', {
+          barrier: 'SENSITIVE_INPUT',
+          ...(liveCheck.reason ? { detail: liveCheck.reason } : {}),
+          inputKey: step.inputKey,
+          message: 'Sensitive or unverified input requires manual entry during replay.'
+        });
+      }
+      if (!Object.hasOwn(values, step.inputKey) || typeof values[step.inputKey] !== 'string') {
+        return failed('WORKFLOW_VALUE_MISSING', {
+          inputKey: step.inputKey,
+          message: `Missing runtime value for "${step.inputKey}".`
+        });
+      }
+      // Never leak runtime values or verifyValue into logs or responses.
+      let res;
+      try {
+        res = await call('set_value', { elementId, value: values[step.inputKey] });
+      } catch (err) {
+        const code = /^[A-Z][A-Z0-9_]+/.exec(String(err?.message ?? ''))?.[0] || 'TEST_CASE_STEP_FAILED';
+        if (code === 'WCU_APPROVAL_REQUIRED' || code === 'WCU_POLICY_DENIED' || code === 'COMPUTER_USE_CANCELLED') {
+          throw new Error(`${code}: browser workflow execution aborted.`);
+        }
+        return failed(code);
+      }
+      if (res && Object.hasOwn(res, 'verifyValue')) delete res.verifyValue;
+      if (res?.dialog || res?.tabClosed) return failed('TEST_CASE_TARGET_CHANGED');
+      completed++;
+      continue;
+    }
+  }
+
+  return {
+    ok: true,
+    name: data.name,
+    version: 2,
+    completed,
+    stepCount: stepsSnapshot.length,
+    verification: 'observed'
+  };
+}
+
 // Only the caller owns the target, permissions and cancellation. The template
 // contains selectors and assertions, never runtime inputs, absolute click coordinates or stale element handles.
 export async function executeCase(input, { first, state, call, check, allowed, deadline }) {
@@ -307,6 +1269,7 @@ export async function executeCase(input, { first, state, call, check, allowed, d
   const data = saving
     ? { version: 1, name: input.name, target, steps: input.steps }
     : await getCase(input.name);
+  if (data.version !== 1) invalid('Use browser workflow execution for version 2 workflows.');
   if (target.kind !== data.target.kind || target.key !== data.target.key)
     return { ok: false, reason: 'targetChanged' };
   const values = saving ? {} : bindings(data.steps, input.values);

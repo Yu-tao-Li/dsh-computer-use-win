@@ -21,8 +21,8 @@ const CALL_LIMIT = 30;
 const LOG_LINE_LIMIT = 200;
 const LOG_TAIL_BYTES = 2 * 1024 * 1024;
 // Argument values that can carry what the user typed or read: kept as a length.
-const VALUE_KEYS = new Set(['text', 'value', 'keys', 'thenKeys', 'query', 'url', 'path', 'paths', 'title', 'windowTitle', 'name', 'content', 'password', 'script', 'arguments', 'args', 'prompt', 'filter']);
-const LABEL_KEYS = new Set(['action', 'button', 'direction', 'elementId', 'scope', 'browserTab']);
+const VALUE_KEYS = new Set(['text', 'value', 'keys', 'thenKeys', 'query', 'url', 'urlTemplate', 'expectedOrigin', 'description', 'devtoolsPath', 'valuesPath', 'path', 'paths', 'title', 'windowTitle', 'name', 'content', 'password', 'script', 'arguments', 'args', 'prompt', 'filter']);
+const LABEL_KEYS = new Set(['action', 'button', 'direction', 'elementId', 'scope', 'browserTab', 'operation']);
 const PLUGIN_MARKERS = ['windows-computer-use', 'dsh-computer-use-win', 'wincu', 'WCU_'];
 const CREDENTIAL_HEADER = 'cookie|set-cookie|authorization|proxy-authorization';
 // A field named token, alone or with a prefix: token, access_token, idToken, csrftoken.
@@ -102,7 +102,11 @@ export function describeArgs(value, redact = text => text, depth = 0) {
   const out = {};
   for (const [key, item] of Object.entries(args)) {
     if (item === undefined) continue;
-    if (key==='values' && typeof item==='object' && item!==null) { out[key]='<test inputs omitted>'; continue; }
+    if (key === 'values' && item !== null) { out[key] = '<test inputs omitted>'; continue; }
+    if (key === 'valuesPath' && item !== null) { out[key] = '<values path omitted>'; continue; }
+    if (key === 'devtoolsJson' && item !== null) { out[key] = typeof item === 'string' ? `<devtools json ${[...item].length} chars omitted>` : '<devtools json omitted>'; continue; }
+    if (key === 'devtoolsPath' && item !== null) { out[key] = '<devtools path omitted>'; continue; }
+    if (key === 'draftId' && item !== null) { out[key] = '<draftId omitted>'; continue; }
     if (VALUE_KEYS.has(key) && (typeof item === 'string' || Array.isArray(item))) out[key] = typeof item === 'string' ? `<${[...item].length} chars>` : `<${item.length} items>`;
     else if (typeof item === 'string') out[key] = LABEL_KEYS.has(key) && /^[\w:-]{1,64}$/.test(item) ? redact(item) : `<${[...item].length} chars>`;
     else if (typeof item === 'number' || typeof item === 'boolean' || item === null) out[key] = item;

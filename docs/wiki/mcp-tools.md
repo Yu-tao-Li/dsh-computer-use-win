@@ -522,6 +522,10 @@ The visible agent browser shows what DSH does without covering the page, as Code
 
 The outline header reminds the model that page content is untrusted. The Chromium outline includes same-origin, cross-origin and nested iframe content. Element ids bind frame, renderer and document; frame navigation/removal invalidates them. With browserTab, click/double_click/move/scroll use CSS viewport x/y and drag uses a viewport path. Parent-page occlusion is checked before element clicks; all frame text remains untrusted and sensitive fields are redacted.
 
+### WSL browser and upload behavior (0.6.9)
+
+When the server runs inside WSL (`IN_WSL`), the agent browser discovers installed Linux Chrome, Chromium, or Microsoft Edge binaries (or `WCU_BROWSER_EXE`) and launches them over same-OS FD 3/4 `--remote-debugging-pipe` without CDP TCP ports, `--no-sandbox`, or automatic browser downloads. Visible launches check `DISPLAY` / `WAYLAND_DISPLAY` (failing with `BROWSER_DISPLAY_UNAVAILABLE` when WSLg is unavailable unless `headless` / `WCU_BROWSER_HEADLESS=1` is set). Ephemeral profiles stay on POSIX filesystems outside `/mnt/<drive>` DrvFs mounts, Windows and WSL PID namespaces are isolated during liveness checks and cleanup, and persistent `kept-profile` (`browserSignIn`) is explicitly rejected in WSL (`BROWSER_KEPT_PROFILE_UNSUPPORTED_IN_WSL`). With `WCU_BROWSER_ATTACH_USER=1`, WSL locates Windows Chrome/Edge `DevToolsActivePort` read-only via `wslpath` without port scanning or auto-retries, reporting `natUnreachable` in WSL2 `nat` mode and allowing loopback `127.0.0.1` connection in `mirrored` mode; downloads from a Windows browser map back to Linux paths. File uploads (`normalizeUploadPath` in `mcp/policy.mjs`) resolve POSIX symlinks against the target browser's filesystem (`win32` vs `linux`) and reject WSL-only paths targeting a Windows browser with `WCU_POLICY_DENIED` while keeping single-use approval grant paths consistent.
+
 ### Environment
 
 | Variable | Effect |
@@ -568,6 +572,15 @@ Saving checks the final expectation against the current screen and executes no e
 Use `click`, `invoke`, `set_value` and `expect` for uniquely named controls. On Windows, `automationId` can refine the name and control type. Every step resolves its selector again. Browser cases match the saved origin and page path. Native cases check the application executable, window title and class. Keep workflows that navigate or open another window in separate cases. The result includes the number of completed steps and observation calls. A failing step reports its index and expected label.
 
 For text-only checks, `expectText` reads the connected page or uses Windows OCR. For a custom-drawn Windows button, record `clickText` with its label and a window-relative `region`. Follow it immediately with `expectText` and a region containing the **new** visible result. Before clicking, the runner checks that the result is absent, recognizes the button in its own region, and posts one background click. It then waits for the result to appear. A missing label, duplicate match or unconfirmed outcome stops the run.
+
+**Browser workflow recording, drafts, and DevTools import (`0.6.9`, `version: 2`).** `batch.testCase.operation` also supports:
+
+- `start_record` (requires explicit `browserTab` on a visible DSH dedicated browser; refuses user/extension tabs with `WCU_POLICY_DENIED` and headless browsers with `WORKFLOW_RECORDING_REQUIRES_VISIBLE_BROWSER`): records single-tab `navigate`, `click`, `set_value` (parameterized key only, never raw typed values or passwords/OTPs), and `wait_for` steps.
+- `stop_record` (optional `browserTab`, defaults to the active recording session): detaches listeners and saves an unconfirmed local draft (`draftId`) under `test-cases/drafts/`.
+- `list_drafts` / `discard_draft`: lists unconfirmed drafts or deletes one by `draftId` (no target required).
+- `import_devtools`: strictly validates a Chrome DevTools Recorder export via `devtoolsJson` or pre-model local file `devtoolsPath` (up to 100 steps; discards `step.value` by default; rejects `waitForExpression`, iframe `frame` steps, and non-main targets) into an unconfirmed local draft.
+- `save_draft`: promotes `draftId` with confirmed `name` (optional `description`, `replace`, `stepIndices`, `parameters`) into a persistent `version: 2` Markdown/JSON workflow (no `browserTab` required).
+- `run` on a `version: 2` browser workflow requires explicit `browserTab`, accepts runtime `values` or pre-model local file `valuesPath` (never echoed to the model or diagnostics), halts on origin mismatch (`WORKFLOW_PAGE_DRIFT`), missing/ambiguous targets (`WORKFLOW_TARGET_NOT_FOUND`), or manual barriers such as CAPTCHAs (`WORKFLOW_MANUAL_BARRIER`), and requires single-use `policy.mjs` approval (`WCU_APPROVAL_REQUIRED`) for `risky: true` actions (`submit`, `pay`, `order`, `send`, `delete`, `confirm`, etc.). Stored drafts, workflows, tool results, and `diagnostics.mjs` / `recordCall` logs omit raw input values, URL queries/fragments/credentials, and screenshots. See [workflow recording design](../workflow-recording-design.md).
 
 ### Learning notes (自我学习)
 
