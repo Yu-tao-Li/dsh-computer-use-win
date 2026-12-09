@@ -15,6 +15,7 @@ import {
   discardDraft,
   getDraft,
   listDrafts,
+  parseWorkflowRoute,
   routeMatchesPrefix,
   routeMatchesTemplate,
   sanitizeUrlForWorkflow,
@@ -921,6 +922,10 @@ function originOfUrl(rawUrl) {
   }
 }
 
+function hasRedactedPath(route) {
+  return parseWorkflowRoute(route)?.segments.includes(':token') ?? false;
+}
+
 async function inspectLiveInputSensitivity(lane, tab, backendNodeId) {
   const send =
     typeof lane?.send === 'function'
@@ -1140,6 +1145,15 @@ export async function executeBrowserWorkflow(
 
   const checkDrift = async (expectedOrigin, expectedRoute, stepIndex) => {
     if (!expectedOrigin && !expectedRoute) return null;
+    if (expectedRoute && hasRedactedPath(expectedRoute)) {
+      return {
+        ok: false,
+        reason: 'WORKFLOW_MANUAL_BARRIER',
+        barrier: 'REDACTED_ACTION_ROUTE',
+        step: stepIndex + 1,
+        completed
+      };
+    }
     const now = await state();
     if (now.closed || now.dialog) {
       return {
@@ -1193,6 +1207,12 @@ export async function executeBrowserWorkflow(
     }
 
     if (step.type === 'navigate') {
+      if (hasRedactedPath(step.urlTemplate)) {
+        return failed('WORKFLOW_MANUAL_BARRIER', {
+          barrier: 'REDACTED_NAVIGATION_URL',
+          message: 'The recorded address contains a private path segment. Complete this step manually.'
+        });
+      }
       assertBrowserUrl(step.urlTemplate, { env, approved: false, grants: approvalGrants });
       const res = await call('set_value', {
         elementId: `${tab.key}:address`,
@@ -1209,8 +1229,11 @@ export async function executeBrowserWorkflow(
 
     if (step.type === 'wait_for') {
       const expectedOrigin = step.origin || lastOrigin || data.target?.origin || '';
-      const drift = await checkDrift(expectedOrigin, '', index);
-      if (drift) return drift;
+      const navigationOrigin = step.urlPrefix ? originOfUrl(step.urlPrefix) : '';
+      if (!step.urlPrefix) {
+        const drift = await checkDrift(expectedOrigin, '', index);
+        if (drift) return drift;
+      }
       const waitBudget = Math.max(100, Math.min(step.timeoutMs ?? 5000, deadline - Date.now()));
       const waitUntil = Date.now() + waitBudget;
       let matched = false;
@@ -1227,6 +1250,10 @@ export async function executeBrowserWorkflow(
               lastRoute = sanitizedNow.urlTemplate;
             } catch {}
             break;
+          }
+          const currentOrigin = originOfUrl(now.url);
+          if (expectedOrigin && currentOrigin !== expectedOrigin && currentOrigin !== navigationOrigin) {
+            return failed('WORKFLOW_PAGE_DRIFT');
           }
         } else if (step.selector) {
           const target = await resolveWorkflowTarget(lane, tab, step);
@@ -1289,6 +1316,8 @@ export async function executeBrowserWorkflow(
           });
         }
       }
+      const latestDrift = await checkDrift(expectedOrigin, expectedRoute, index);
+      if (latestDrift) return latestDrift;
       const res = await call(step.clickCount === 2 ? 'double_click' : 'click', { elementId });
       if (res?.dialog || res?.tabClosed) return failed('TEST_CASE_TARGET_CHANGED');
       completed++;
@@ -1314,6 +1343,8 @@ export async function executeBrowserWorkflow(
         });
       }
       // Never leak runtime values or verifyValue into logs or responses.
+      const latestDrift = await checkDrift(expectedOrigin, expectedRoute, index);
+      if (latestDrift) return latestDrift;
       let res;
       try {
         res = await call('set_value', { elementId, value: values[step.inputKey] });

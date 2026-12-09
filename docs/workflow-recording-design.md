@@ -134,6 +134,8 @@ During `run`:
 
 ---
 
+Navigation waits accept the recorded destination if it has already loaded. They stop on an unexpected origin. Exact route checks preserve trailing and repeated slashes, and the replay checks the route again before sending a click or writing a value. If the recorded path contains a redacted segment, opening the address or acting on that route requires a manual step.
+
 ## 9. Non-Goals & WSL2 Verification Boundary in v0.6.9
 
 The following capabilities are intentionally outside v0.6.9 scope:

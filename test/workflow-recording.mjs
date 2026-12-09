@@ -25,6 +25,8 @@ import {
   discardDraft,
   getDraft,
   listDrafts,
+  routeMatchesPrefix,
+  routeMatchesTemplate,
   sanitizeUrlForWorkflow,
   summarizeDraft,
   writeDraft
@@ -63,6 +65,12 @@ const ledgerFile = path.join(root, 'approval-ledger.json');
   assert.equal(tokenPath.urlTemplate, 'https://shop.example.com/auth/:token/next');
   assert.equal(tokenPath.pathRedacted, true);
   assert.throws(() => sanitizeUrlForWorkflow('javascript:alert(1)'), /INVALID_WORKFLOW_URL/);
+  const site = 'https://shop.example.com';
+  assert.equal(routeMatchesTemplate(site + '/order/', site + '/order'), false);
+  assert.equal(routeMatchesTemplate(site + '/a//b', site + '/a/b'), false);
+  assert.equal(routeMatchesPrefix(site + '/order/123', site + '/order/'), true);
+  assert.equal(routeMatchesPrefix(site + '/order', site + '/order/'), false);
+  assert.equal(routeMatchesPrefix(site + '/order/123', site + '/'), true);
 
   // Verify browser-side recorder script compiles cleanly, never references .value, and rejects synthetic isTrusted:false events.
   new vm.Script(RECORDER_PAGE_SCRIPT);
@@ -948,6 +956,75 @@ const ledgerFile = path.join(root, 'approval-ledger.json');
     assert.equal(wrongRouteRes.reason, 'WORKFLOW_PAGE_DRIFT');
     assert.equal(wrongRouteClicks, 0, 'Same-origin wrong route (/different vs /intended) must dispatch 0 clicks even with valid grant');
 
+    const start = 'https://app.example.com/intended';
+    const crossSite = 'https://other.example.com/continue';
+    const crossSiteSteps = importDevtoolsRecording({
+      title: 'Cross-site navigation',
+      steps: [
+        { type: 'navigate', url: start },
+        { type: 'click', selectors: [['#follow']], assertedEvents: [{ type: 'navigation', url: crossSite }] },
+        { type: 'click', selectors: [['#finish']] }
+      ]
+    }).steps;
+    const replayFixture = async (steps, { afterClick, afterLookup } = {}) => {
+      const def = { ...routeDef, steps };
+      def.digest = computeWorkflowDigest(def);
+      let currentUrl = start;
+      const actions = [];
+      const result = await executeBrowserWorkflow(
+        { operation: 'run', name: def.name },
+        def,
+        {
+          lane: {
+            ...mockLane,
+            getBackendNodeForSelector: async () => {
+              if (afterLookup) currentUrl = afterLookup;
+              return { backendNodeId: 50, count: 1 };
+            }
+          },
+          tab: currentTab,
+          state: async () => ({ url: currentUrl, closed: false, dialog: false }),
+          call: async (action, input) => {
+            actions.push(action);
+            if (action === 'set_value') currentUrl = input.value;
+            if (action === 'click' && afterClick) currentUrl = afterClick;
+            return { ok: true };
+          },
+          allowed: () => true,
+          deadline: Date.now() + 2000,
+          check: () => {},
+          env: iconOnlyEnv,
+          approvalGrants: {
+            workflowDigests: new Map([[def.name, def.digest]]),
+            workflowSteps: new Map([[def.name, new Set(steps.flatMap((step, index) => step.risky ? [index] : []))]])
+          }
+        }
+      );
+      return { result, actions };
+    };
+    const crossSiteReplay = await replayFixture(crossSiteSteps, { afterClick: crossSite });
+    assert.equal(crossSiteReplay.result.ok, true, 'The expected destination may already be loaded before wait_for');
+    assert.deepEqual(crossSiteReplay.actions, ['set_value', 'click', 'click']);
+    const unexpectedSite = await replayFixture(crossSiteSteps, { afterClick: 'https://elsewhere.example.com/continue' });
+    assert.equal(unexpectedSite.result.reason, 'WORKFLOW_PAGE_DRIFT');
+    assert.deepEqual(unexpectedSite.actions, ['set_value', 'click']);
+    const changedDuringLookup = await replayFixture(routeDef.steps, { afterLookup: start + '/' });
+    assert.equal(changedDuringLookup.result.reason, 'WORKFLOW_PAGE_DRIFT');
+    assert.deepEqual(changedDuringLookup.actions, ['set_value']);
+    const privateSteps = importDevtoolsRecording({
+      title: 'Private path',
+      steps: [{ type: 'navigate', url: 'https://app.example.com/reset/synthetic-private-path' }]
+    }).steps;
+    const privateReplay = await replayFixture(privateSteps);
+    assert.equal(privateReplay.result.reason, 'WORKFLOW_MANUAL_BARRIER');
+    assert.equal(privateReplay.result.barrier, 'REDACTED_NAVIGATION_URL');
+    assert.deepEqual(privateReplay.actions, []);
+    const privateAction = await replayFixture([
+      { type: 'click', selector: '#record', risky: true, expectedRoute: privateSteps[0].urlTemplate }
+    ]);
+    assert.equal(privateAction.result.barrier, 'REDACTED_ACTION_ROUTE');
+    assert.deepEqual(privateAction.actions, []);
+
     // (b) Segment prefix collision: wait_for urlPrefix=/intended must NOT match /intended-evil (0 clicks)!
     const prefixDraft = importDevtoolsRecording({
       title: 'Prefix Collision Check',
@@ -1093,7 +1170,7 @@ const ledgerFile = path.join(root, 'approval-ledger.json');
     const missDraft = importDevtoolsRecording({
       title: `Title ${MARK}`,
       steps: [
-        { type: 'navigate', url: `https://app.example.com/%72eset/${MARK}` },
+        { type: 'navigate', url: 'https://app.example.com/form' },
         { type: 'change', selectors: [[`aria/${MARK}`]], value: 'DISCARDED' },
         { type: 'click', selectors: [[`aria/${MARK}[role="button"]`]] }
       ]
@@ -1114,7 +1191,7 @@ const ledgerFile = path.join(root, 'approval-ledger.json');
       {
         lane: { ...mockLane, idFor: (t, id) => `${t.key}:${id}`, getBackendNodeForSelector: async () => ({ count: 0 }) },
         tab: currentTab,
-        state: async () => ({ url: 'https://app.example.com/reset/abc', closed: false, dialog: false }),
+        state: async () => ({ url: 'https://app.example.com/form', closed: false, dialog: false }),
         call: async () => ({ ok: true }),
         allowed: () => true,
         deadline: Date.now() + 10000,

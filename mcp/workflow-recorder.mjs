@@ -146,7 +146,7 @@ export function sanitizeUrlForWorkflow(rawUrl) {
 export function parseWorkflowRoute(rawUrl) {
   try {
     const sanitized = sanitizeUrlForWorkflow(rawUrl);
-    const segments = sanitized.pathname.split('/').filter(Boolean);
+    const segments = sanitized.pathname.slice(1).split('/');
     return { origin: sanitized.origin, segments, urlTemplate: sanitized.urlTemplate };
   } catch {
     return null;
@@ -171,8 +171,10 @@ export function routeMatchesPrefix(actualUrl, expectedUrlPrefix) {
   const expected = parseWorkflowRoute(expectedUrlPrefix);
   if (!actual || !expected) return false;
   if (actual.origin !== expected.origin) return false;
+  const endsWithSlash = expected.segments.at(-1) === '';
+  const length = expected.segments.length - Number(endsWithSlash);
   if (actual.segments.length < expected.segments.length) return false;
-  for (let i = 0; i < expected.segments.length; i++) {
+  for (let i = 0; i < length; i++) {
     if (expected.segments[i] === ':token') continue;
     if (actual.segments[i] !== expected.segments[i]) return false;
   }
