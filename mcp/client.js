@@ -3370,7 +3370,7 @@ window.__ModuleLoader__.load({
       const storeHl=(value=>value==='zh-CN'||value==='en'?value:'')(t('extensionStoreHl'));
       const localizeStoreUrl=url=>{
         if(!url||!storeHl)return url;
-        try{const u=new URL(url);if(!u.searchParams.has('hl'))u.searchParams.set('hl',storeHl);return u.toString();}catch{return url;}
+        try{const u=new URL(url);u.searchParams.set('hl',storeHl);return u.toString();}catch{return url;}
       };
       const launchStore=async id=>{
         setStoreOpening(true);setStoreError('');

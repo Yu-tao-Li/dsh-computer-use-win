@@ -1596,6 +1596,16 @@ namespace DshTakeover {
     // While a screenshot is taken the window goes to the back, so the picture
     // shows what lies under it; afterwards it comes forward again as before.
     int held;
+    bool IsAboveForeground() {
+      IntPtr front = Native.GetForegroundWindow();
+      if (front == IntPtr.Zero || front == window) return false;
+      IntPtr cur = Native.GetWindow(front, 3);
+      for (int hops = 0; cur != IntPtr.Zero && hops < 256; hops++) {
+        if (cur == window) return true;
+        cur = Native.GetWindow(cur, 3);
+      }
+      return false;
+    }
     // The change is posted to DSH's own thread (a busy DSH never blocks this
     // one), so it waits a little for the window to leave the top, asking again
     // if the request was lost; the picture is taken only after that.
@@ -1603,7 +1613,7 @@ namespace DshTakeover {
       if (window == IntPtr.Zero || returning || !Native.IsWindow(window) || held++ > 0) return false;
       for (int i = 0; i < 30; i++) {
         if (i % 10 == 0) Native.SetWindowPos(window, new IntPtr(1), 0, 0, 0, 0, ZOnly);
-        if (!OnTop) break;
+        if (!OnTop && !IsAboveForeground()) break;
         Thread.Sleep(10);
       }
       seenOnTop = false; return true;

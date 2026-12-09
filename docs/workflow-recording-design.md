@@ -134,7 +134,7 @@ During `run`:
 
 ---
 
-Navigation waits accept the recorded destination if it has already loaded. They stop on an unexpected origin. Exact route checks preserve trailing and repeated slashes, and the replay checks the route again before sending a click or writing a value. If the recorded path contains a redacted segment, opening the address or acting on that route requires a manual step.
+Navigation waits accept the recorded destination if it has already loaded. They stop on an unexpected origin. Exact route checks preserve trailing and repeated slashes, reject unexpected live query/hash parameters, and re-check the route again before sending a click or writing a value. If a recorded address relies on a redacted path segment or stripped query/hash parameters, opening the address or acting on that route halts with `WORKFLOW_MANUAL_BARRIER` (keeping raw query/hash off disk). Recording also tracks SPA `Page.navigatedWithinDocument` transitions, serializes concurrent `stop()` calls into one draft, and rejects remote `file://` host authorities. Live sensitive input inspection reuses `isSensitiveFieldMeta` across `type`, `autocomplete`, `name`, `id`, `aria-label`, `placeholder`, and associated labels; DevTools import rejects non-primary click buttons and unimplemented `waitForElement` predicates instead of silently downgrading them.
 
 ## 9. Non-Goals & WSL2 Verification Boundary in v0.6.9
 

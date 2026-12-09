@@ -64,10 +64,17 @@ const ledgerFile = path.join(root, 'approval-ledger.json');
   const tokenPath = sanitizeUrlForWorkflow('https://shop.example.com/auth/eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjMifQ.abc123def456/next');
   assert.equal(tokenPath.urlTemplate, 'https://shop.example.com/auth/:token/next');
   assert.equal(tokenPath.pathRedacted, true);
+  assert.equal(sanitized.queryOrHashRedacted, true);
+  assert.equal(tokenPath.queryOrHashRedacted, false);
   assert.throws(() => sanitizeUrlForWorkflow('javascript:alert(1)'), /INVALID_WORKFLOW_URL/);
+  assert.throws(() => sanitizeUrlForWorkflow('file://server/share/a'), /INVALID_WORKFLOW_URL/);
+  assert.throws(() => sanitizeUrlForWorkflow('file://localhost/tmp/a.html'), /INVALID_WORKFLOW_URL/);
+  assert.equal(sanitizeUrlForWorkflow('file:///tmp/a.html').urlTemplate, 'file:///tmp/a.html');
   const site = 'https://shop.example.com';
   assert.equal(routeMatchesTemplate(site + '/order/', site + '/order'), false);
   assert.equal(routeMatchesTemplate(site + '/a//b', site + '/a/b'), false);
+  assert.equal(routeMatchesTemplate(site + '/order?project=second', site + '/order'), false);
+  assert.equal(routeMatchesTemplate(site + '/order#other', site + '/order'), false);
   assert.equal(routeMatchesPrefix(site + '/order/123', site + '/order/'), true);
   assert.equal(routeMatchesPrefix(site + '/order', site + '/order/'), false);
   assert.equal(routeMatchesPrefix(site + '/order/123', site + '/'), true);
@@ -163,6 +170,21 @@ const ledgerFile = path.join(root, 'approval-ledger.json');
       }),
     /WORKFLOW_IMPORT_UNSUPPORTED_STEP/
   );
+  // Reject non-primary click buttons and unimplemented waitForElement predicates (never silently downgrade):
+  assert.throws(
+    () => importDevtoolsRecording({ title: 'Right click', steps: [{ type: 'click', button: 'secondary', selectors: [['#btn']] }] }),
+    /WORKFLOW_IMPORT_UNSUPPORTED_STEP/
+  );
+  assert.throws(
+    () => importDevtoolsRecording({ title: 'Middle double click', steps: [{ type: 'doubleClick', button: 'auxiliary', selectors: [['#btn']] }] }),
+    /WORKFLOW_IMPORT_UNSUPPORTED_STEP/
+  );
+  for (const extra of [{ visible: false }, { visible: true }, { count: 2 }, { operator: '>=' }, { properties: { disabled: false } }, { attributes: { role: 'button' } }]) {
+    assert.throws(
+      () => importDevtoolsRecording({ title: 'Wait predicate', steps: [{ type: 'waitForElement', selectors: [['#btn']], ...extra }] }),
+      /WORKFLOW_IMPORT_UNSUPPORTED_STEP/
+    );
+  }
   assert.throws(
     () =>
       importDevtoolsRecording({
@@ -1207,6 +1229,45 @@ const ledgerFile = path.join(root, 'approval-ledger.json');
     assert.ok(!JSON.stringify(missRes).includes(MARK), 'WORKFLOW_TARGET_NOT_FOUND must NOT leak synthetic marker');
   }
 
+  // Concurrent WorkflowRecorder.stop() calls MUST yield one single draftId (no duplicate drafts)
+  // and Page.navigatedWithinDocument transitions MUST update route/query-redaction state:
+  {
+    const concRec = new WorkflowRecorder({ env: { WCU_TEST_CASE_DIR: casesDir } });
+    const concTab = makeMockTab('agent', false, { url: 'https://app.example.com/spa' });
+    await concRec.start({ lane: { ...mockLane, findTab: async () => concTab }, browserTab: 't11223344' });
+    const spaToken = /const TOKEN = "([^"]+)"/.exec(
+      cdpSent.filter((c) => c.method === 'Runtime.evaluate' && String(c.params?.expression).includes('const TOKEN')).at(-1).params.expression
+    )[1];
+    for (const fn of cdpHandlers) {
+      fn({
+        method: 'Page.navigatedWithinDocument',
+        sessionId: 'sess-1',
+        params: { frameId: 'frame-main', url: 'https://app.example.com/spa/items?project=first' }
+      });
+      fn({
+        method: 'Runtime.bindingCalled',
+        sessionId: 'sess-1',
+        params: {
+          name: '__wcuRecordEvent',
+          executionContextId: 777,
+          payload: JSON.stringify({ token: spaToken, kind: 'click', tag: 'button', selector: '#delete-item' })
+        }
+      });
+    }
+    const [stopA, stopB] = await Promise.all([
+      concRec.stop({ browserTab: 't11223344' }),
+      concRec.stop({ browserTab: 't11223344' })
+    ]);
+    assert.equal(stopA.draft.draftId, stopB.draft.draftId, 'Concurrent stop() calls must share one draftId');
+    assert.equal(stopA.draft.steps[0].type, 'navigate');
+    assert.equal(stopA.draft.steps[0].urlTemplate, 'https://app.example.com/spa/items');
+    assert.equal(stopA.draft.steps[0].queryOrHashRedacted, true);
+    assert.equal(stopA.draft.steps[1].type, 'click');
+    assert.equal(stopA.draft.steps[1].expectedRoute, 'https://app.example.com/spa/items');
+    assert.equal(stopA.draft.steps[1].queryOrHashRedacted, true);
+    assert.ok(!JSON.stringify(stopA.draft).includes('project=first'));
+  }
+
   // Diagnostics redaction checks (including importRef, valuesRef, intentRef, plus legacy keys):
   const redacted = describeArgs({
     testCase: {
@@ -1266,6 +1327,17 @@ const site = http.createServer((req, res) => {
       <label>Username <input data-testid="user-input" name="username" type="text"></label>
       <label>Coupon <input data-testid="coupon-input" name="coupon" type="text"></label>
       <label>Secret PIN <input id="pin-field" name="secret_pin" type="password"></label>
+      <input id="otp-aria" type="text" aria-label="Verification code">
+      <label for="otp-linked">One-time verification code</label>
+      <input id="otp-linked" type="text">
+      <button id="project-action" type="button" onclick="
+        const project = new URLSearchParams(location.search).get('project') || 'project-fallback';
+        fetch('/submit', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ project })
+        });
+      ">Run Project Action</button>
       <button data-testid="pay-btn" type="button" onclick="
         fetch('/submit', {
           method: 'POST',
@@ -1273,7 +1345,9 @@ const site = http.createServer((req, res) => {
           body: JSON.stringify({
             username: document.querySelector('[data-testid=user-input]').value,
             coupon: document.querySelector('[data-testid=coupon-input]').value,
-            pin: document.querySelector('#pin-field').value
+            pin: document.querySelector('#pin-field').value,
+            otpAria: document.querySelector('#otp-aria').value,
+            otpLinked: document.querySelector('#otp-linked').value
           })
         }).then(() => { document.getElementById('status').textContent = 'Order confirmed'; });
       ">Submit Order</button>
@@ -1332,7 +1406,7 @@ try {
   const devtoolsPayload = {
     title: 'Order Checkout Secret Title',
     steps: [
-      { type: 'navigate', url: `${baseUrl}?token=SECRET_URL_TOKEN#frag99` },
+      { type: 'navigate', url: baseUrl },
       { type: 'waitForElement', selectors: [['[data-testid="user-input"]']], timeout: 4000 },
       { type: 'change', selectors: [['[data-testid="user-input"]']], value: 'RAW_USER_DO_NOT_SAVE' },
       { type: 'change', selectors: [['[data-testid="coupon-input"]']], value: 'RAW_COUPON_DO_NOT_SAVE' },
@@ -1510,7 +1584,7 @@ try {
   assert.equal(approvedRun.data.ok, true);
   assert.equal(approvedRun.data.completed, 5);
   assert.equal(submissions.length, 1);
-  assert.deepEqual(submissions[0], { username: 'alice_runtime', coupon: 'SAVE_COUPON_20', pin: '' });
+  assert.deepEqual(submissions[0], { username: 'alice_runtime', coupon: 'SAVE_COUPON_20', pin: '', otpAria: '', otpLinked: '' });
 
   // Zero leakage in LLM response, saved markdown, and experience calls.jsonl:
   assert.ok(!approvedRun.raw.includes('alice_runtime'));
@@ -1576,6 +1650,78 @@ try {
   assert.equal(livePwRun.data.reason, 'WORKFLOW_MANUAL_BARRIER');
   assert.equal(livePwRun.data.barrier, 'SENSITIVE_INPUT');
   assert.ok(!livePwRun.raw.includes('NEVER_FILL_THIS_PIN_888'));
+
+  // Round 3 live Chromium repro #1: plain <input type="text" aria-label="Verification code"> AND
+  // <label for="otp-linked">One-time verification code</label> MUST halt with SENSITIVE_INPUT (0 writes)!
+  for (const [sel, wfName] of [
+    ['#otp-aria', 'Live Aria OTP Barrier'],
+    ['#otp-linked', 'Live Linked Label OTP Barrier']
+  ]) {
+    const otpDraft = importDevtoolsRecording({
+      title: wfName,
+      steps: [
+        { type: 'navigate', url: baseUrl },
+        { type: 'change', selectors: [[sel]], value: 'IGNORED' }
+      ]
+    });
+    otpDraft.steps[1].sensitive = false;
+    otpDraft.parameters[0].sensitive = false;
+    await writeDraft(otpDraft, { WCU_TEST_CASE_DIR: casesDir });
+    const otpSaveIntent = await createIntentRef({ operation: 'save_draft', draftId: otpDraft.draftId, name: wfName, env: refEnv });
+    await invoke('batch', { testCase: { operation: 'save_draft', draftId: otpDraft.draftId, name: wfName, intentRef: otpSaveIntent.intentRef } });
+    const otpRef = await createValuesRef({ name: wfName, values: { field_1: 'OTP_654321' }, env: refEnv });
+    const otpRun = await invoke('batch', {
+      browserTab: tabId,
+      testCase: { operation: 'run', name: wfName, valuesRef: otpRef.valuesRef }
+    }, true);
+    assert.equal(otpRun.data.ok, false, `${wfName} must stop on live sensitive input`);
+    assert.equal(otpRun.data.reason, 'WORKFLOW_MANUAL_BARRIER');
+    assert.equal(otpRun.data.barrier, 'SENSITIVE_INPUT');
+    assert.equal(otpRun.data.detail, 'live_sensitive_field');
+    assert.ok(!otpRun.raw.includes('OTP_654321'));
+  }
+
+  // Round 3 live Chromium repro #2: query/hash-selected route (?project=first) MUST NOT silently click project-fallback!
+  {
+    const beforeSub = submissions.length;
+    const queryDraft = importDevtoolsRecording({
+      title: 'Query Project Action',
+      steps: [
+        { type: 'navigate', url: `${baseUrl}?project=first#panel` },
+        { type: 'click', selectors: [['#project-action']] }
+      ]
+    });
+    assert.ok(!JSON.stringify(queryDraft).includes('project=first'));
+    assert.equal(queryDraft.steps[0].queryOrHashRedacted, true);
+    assert.equal(queryDraft.steps[1].queryOrHashRedacted, true);
+    await writeDraft(queryDraft, { WCU_TEST_CASE_DIR: casesDir });
+    const qIntent = await createIntentRef({ operation: 'save_draft', draftId: queryDraft.draftId, name: 'Query Project Workflow', env: refEnv });
+    await invoke('batch', { testCase: { operation: 'save_draft', draftId: queryDraft.draftId, name: 'Query Project Workflow', intentRef: qIntent.intentRef } });
+    const qArgs = { browserTab: tabId, testCase: { operation: 'run', name: 'Query Project Workflow' } };
+    const qRes = await invoke('batch', { ...qArgs, _wcuApproval: mintWithEnv('batch', qArgs) }, true);
+    assert.equal(qRes.data.ok, false);
+    assert.equal(qRes.data.reason, 'WORKFLOW_MANUAL_BARRIER');
+    assert.equal(qRes.data.barrier, 'REDACTED_QUERY_OR_HASH_URL');
+    assert.equal(submissions.length, beforeSub, 'Stripped query navigate must dispatch 0 clicks to project-fallback');
+
+    // Also verify clean recorded click on /checkout refuses to click when live tab is at /checkout?project=second!
+    const cleanClickDraft = importDevtoolsRecording({
+      title: 'Clean Checkout Click',
+      steps: [{ type: 'click', selectors: [['#project-action']] }]
+    });
+    cleanClickDraft.expectedOrigin = `http://127.0.0.1:${port}`;
+    cleanClickDraft.expectedRoute = baseUrl;
+    cleanClickDraft.steps[0].expectedRoute = baseUrl;
+    await writeDraft(cleanClickDraft, { WCU_TEST_CASE_DIR: casesDir });
+    const cIntent = await createIntentRef({ operation: 'save_draft', draftId: cleanClickDraft.draftId, name: 'Clean Checkout Click', env: refEnv });
+    await invoke('batch', { testCase: { operation: 'save_draft', draftId: cleanClickDraft.draftId, name: 'Clean Checkout Click', intentRef: cIntent.intentRef } });
+    const queryTab = (await invoke('set_value', { elementId: 'new-tab', value: `${baseUrl}?project=second` })).data.opened.id;
+    const cArgs = { browserTab: queryTab, testCase: { operation: 'run', name: 'Clean Checkout Click' } };
+    const cRes = await invoke('batch', { ...cArgs, _wcuApproval: mintWithEnv('batch', cArgs) }, true);
+    assert.equal(cRes.data.ok, false);
+    assert.equal(cRes.data.reason, 'WORKFLOW_PAGE_DRIFT');
+    assert.equal(submissions.length, beforeSub, 'Clean route click must NOT fire on /checkout?project=second');
+  }
 
   // createValuesRef rejects sensitive parameters upfront (never even stashed on disk):
   await assert.rejects(

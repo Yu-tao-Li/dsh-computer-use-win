@@ -14,6 +14,7 @@ import {
   cleanTextHint,
   discardDraft,
   getDraft,
+  isSensitiveFieldMeta,
   listDrafts,
   parseWorkflowRoute,
   routeMatchesPrefix,
@@ -637,6 +638,7 @@ export async function saveDraftAsWorkflow(input, env = process.env, preloadedDra
   const firstNav = selectedSteps.find((s) => s.type === 'navigate');
   const origin = draft.expectedOrigin || firstNav?.origin || '';
   const route = draft.expectedRoute || firstNav?.urlTemplate || '';
+  const routeQueryOrHashRedacted = Boolean(draft.expectedRouteQueryOrHashRedacted || firstNav?.queryOrHashRedacted);
   const nowIso = new Date().toISOString();
   const definition = {
     version: 2,
@@ -650,6 +652,7 @@ export async function saveDraftAsWorkflow(input, env = process.env, preloadedDra
       kind: 'browser',
       origin,
       ...(route ? { route } : {}),
+      ...(routeQueryOrHashRedacted ? { routeQueryOrHashRedacted: true } : {}),
       ...(draft.expectedTitleHint ? { titleHint: draft.expectedTitleHint } : {})
     },
     ...(draft.viewport ? { viewport: draft.viewport } : {}),
@@ -938,33 +941,75 @@ async function inspectLiveInputSensitivity(lane, tab, backendNodeId) {
   if (!send || typeof backendNodeId !== 'number') {
     return { sensitive: true, reason: 'unverified_input' };
   }
+  let objectId = '';
   try {
     const described = await send('DOM.describeNode', { backendNodeId });
     const attrs = described?.node?.attributes;
     if (!described?.node || !Array.isArray(attrs)) {
       return { sensitive: true, reason: 'unverified_input' };
     }
-    let type = '';
-    let autocomplete = '';
+    const attrMap = Object.create(null);
     for (let i = 0; i + 1 < attrs.length; i += 2) {
       const k = String(attrs[i] ?? '').toLowerCase();
-      const v = String(attrs[i + 1] ?? '').toLowerCase().trim();
-      if (k === 'type') type = v;
-      if (k === 'autocomplete') autocomplete = v;
+      attrMap[k] = String(attrs[i + 1] ?? '').trim();
     }
-    if (type === 'password' || type === 'hidden') {
-      return { sensitive: true, reason: 'live_sensitive_field' };
+    let liveMeta = null;
+    try {
+      const resolved = await send('DOM.resolveNode', { backendNodeId }).catch(() => null);
+      objectId = resolved?.object?.objectId || '';
+      if (objectId) {
+        const evalRes = await send('Runtime.callFunctionOn', {
+          objectId,
+          functionDeclaration: `function() {
+            if (!this || this.nodeType !== 1) return null;
+            const attr = (k) => String(this.getAttribute(k) || '').trim();
+            const labelParts = [];
+            if (this.labels && this.labels.length) {
+              for (const lbl of Array.from(this.labels).slice(0, 4)) {
+                const txt = String(lbl.innerText || lbl.textContent || '').trim();
+                if (txt) labelParts.push(txt);
+              }
+            }
+            const labelledBy = attr('aria-labelledby');
+            if (labelledBy) {
+              for (const refId of labelledBy.split(/\\s+/).slice(0, 4)) {
+                const refEl = refId ? document.getElementById(refId) : null;
+                const txt = refEl ? String(refEl.innerText || refEl.textContent || '').trim() : '';
+                if (txt) labelParts.push(txt);
+              }
+            }
+            const closestLabel = this.closest ? this.closest('label') : null;
+            if (closestLabel) {
+              const txt = String(closestLabel.innerText || closestLabel.textContent || '').trim();
+              if (txt) labelParts.push(txt);
+            }
+            return {
+              inputType: String((typeof this.type === 'string' && this.type) || attr('type') || '').trim(),
+              autocomplete: attr('autocomplete'),
+              name: attr('name'),
+              id: attr('id'),
+              ariaLabel: [attr('aria-label'), ...labelParts].filter(Boolean).join(' ').slice(0, 240),
+              placeholder: attr('placeholder')
+            };
+          }`,
+          returnByValue: true
+        }).catch(() => null);
+        liveMeta = evalRes?.result?.value ?? null;
+      }
+    } finally {
+      if (objectId) {
+        await send('Runtime.releaseObject', { objectId }).catch(() => {});
+      }
     }
-    const tokens = autocomplete.split(/\s+/).filter(Boolean);
-    if (
-      tokens.some(
-        (tok) =>
-          tok === 'current-password' ||
-          tok === 'new-password' ||
-          tok === 'one-time-code' ||
-          tok.startsWith('cc-')
-      )
-    ) {
+    const meta = {
+      inputType: liveMeta?.inputType || attrMap.type || '',
+      autocomplete: liveMeta?.autocomplete || attrMap.autocomplete || '',
+      name: liveMeta?.name || attrMap.name || '',
+      id: liveMeta?.id || attrMap.id || '',
+      ariaLabel: liveMeta?.ariaLabel || attrMap['aria-label'] || '',
+      placeholder: liveMeta?.placeholder || attrMap.placeholder || ''
+    };
+    if (isSensitiveFieldMeta(meta)) {
       return { sensitive: true, reason: 'live_sensitive_field' };
     }
     return { sensitive: false };
@@ -1142,14 +1187,24 @@ export async function executeBrowserWorkflow(
   let completed = 0;
   let lastOrigin = data.target?.origin || '';
   let lastRoute = data.target?.route || '';
+  let lastRouteQueryOrHashRedacted = data.target?.routeQueryOrHashRedacted === true;
 
-  const checkDrift = async (expectedOrigin, expectedRoute, stepIndex) => {
-    if (!expectedOrigin && !expectedRoute) return null;
+  const checkDrift = async (expectedOrigin, expectedRoute, stepIndex, queryOrHashRedacted = false) => {
+    if (!expectedOrigin && !expectedRoute && !queryOrHashRedacted) return null;
     if (expectedRoute && hasRedactedPath(expectedRoute)) {
       return {
         ok: false,
         reason: 'WORKFLOW_MANUAL_BARRIER',
         barrier: 'REDACTED_ACTION_ROUTE',
+        step: stepIndex + 1,
+        completed
+      };
+    }
+    if (queryOrHashRedacted) {
+      return {
+        ok: false,
+        reason: 'WORKFLOW_MANUAL_BARRIER',
+        barrier: 'REDACTED_QUERY_OR_HASH_ROUTE',
         step: stepIndex + 1,
         completed
       };
@@ -1213,6 +1268,12 @@ export async function executeBrowserWorkflow(
           message: 'The recorded address contains a private path segment. Complete this step manually.'
         });
       }
+      if (step.queryOrHashRedacted === true) {
+        return failed('WORKFLOW_MANUAL_BARRIER', {
+          barrier: 'REDACTED_QUERY_OR_HASH_URL',
+          message: 'The recorded address relied on query or hash parameters that were omitted for privacy. Complete this step manually.'
+        });
+      }
       assertBrowserUrl(step.urlTemplate, { env, approved: false, grants: approvalGrants });
       const res = await call('set_value', {
         elementId: `${tab.key}:address`,
@@ -1223,6 +1284,7 @@ export async function executeBrowserWorkflow(
       if (postNavDrift) return postNavDrift;
       lastOrigin = step.origin;
       lastRoute = step.urlTemplate;
+      lastRouteQueryOrHashRedacted = false;
       completed++;
       continue;
     }
@@ -1248,6 +1310,7 @@ export async function executeBrowserWorkflow(
               const sanitizedNow = sanitizeUrlForWorkflow(now.url);
               lastOrigin = sanitizedNow.origin;
               lastRoute = sanitizedNow.urlTemplate;
+              lastRouteQueryOrHashRedacted = Boolean(step.queryOrHashRedacted || sanitizedNow.queryOrHashRedacted);
             } catch {}
             break;
           }
@@ -1272,7 +1335,8 @@ export async function executeBrowserWorkflow(
 
     const expectedOrigin = step.origin || lastOrigin || data.target?.origin || '';
     const expectedRoute = step.expectedRoute || lastRoute || data.target?.route || '';
-    const drift = await checkDrift(expectedOrigin, expectedRoute, index);
+    const expectedQueryOrHashRedacted = step.queryOrHashRedacted === true || (!step.expectedRoute && lastRouteQueryOrHashRedacted);
+    const drift = await checkDrift(expectedOrigin, expectedRoute, index, expectedQueryOrHashRedacted);
     if (drift) return drift;
 
     if (step.type === 'keypress') {
@@ -1316,7 +1380,7 @@ export async function executeBrowserWorkflow(
           });
         }
       }
-      const latestDrift = await checkDrift(expectedOrigin, expectedRoute, index);
+      const latestDrift = await checkDrift(expectedOrigin, expectedRoute, index, expectedQueryOrHashRedacted);
       if (latestDrift) return latestDrift;
       const res = await call(step.clickCount === 2 ? 'double_click' : 'click', { elementId });
       if (res?.dialog || res?.tabClosed) return failed('TEST_CASE_TARGET_CHANGED');
@@ -1343,7 +1407,7 @@ export async function executeBrowserWorkflow(
         });
       }
       // Never leak runtime values or verifyValue into logs or responses.
-      const latestDrift = await checkDrift(expectedOrigin, expectedRoute, index);
+      const latestDrift = await checkDrift(expectedOrigin, expectedRoute, index, expectedQueryOrHashRedacted);
       if (latestDrift) return latestDrift;
       let res;
       try {

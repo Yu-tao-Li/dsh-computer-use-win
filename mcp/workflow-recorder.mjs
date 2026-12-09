@@ -72,16 +72,23 @@ export function sanitizeUrlForWorkflow(rawUrl) {
   if (!['http:', 'https:', 'file:'].includes(protocol)) {
     throw Error(`INVALID_WORKFLOW_URL: unsupported protocol ${protocol}`);
   }
+  const rawAfterScheme = text.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '');
+  if (protocol === 'file:') {
+    const fileAuthority = rawAfterScheme.split(/[/?#\\]/)[0];
+    if (parsed.hostname || fileAuthority) {
+      throw Error('INVALID_WORKFLOW_URL: remote file:// authority is not allowed.');
+    }
+  }
+  const rawAfterAuthority = protocol === 'file:'
+    ? rawAfterScheme
+    : rawAfterScheme.replace(/^[^/?#\\]*/, '');
+  const queryOrHashRedacted = Boolean(parsed.search || parsed.hash || /[?#]/.test(rawAfterAuthority));
   parsed.username = '';
   parsed.password = '';
   parsed.search = '';
   parsed.hash = '';
 
   let pathRedacted = false;
-  const afterScheme = text.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '');
-  const rawAfterAuthority = protocol === 'file:'
-    ? afterScheme.replace(/^[^/?#]*/, '')
-    : afterScheme.replace(/^[^/?#\\]*/, '');
   const rawPath = rawAfterAuthority.split(/[?#]/)[0] || '/';
   if (rawPath.includes('\\')) {
     throw Error('INVALID_WORKFLOW_URL: unsafe backslash in URL path.');
@@ -132,14 +139,16 @@ export function sanitizeUrlForWorkflow(rawUrl) {
       urlTemplate: `file://${safePath}`,
       origin: 'file://',
       pathname: safePath,
-      pathRedacted
+      pathRedacted,
+      queryOrHashRedacted
     };
   }
   return {
     urlTemplate: `${parsed.origin}${safePath}`,
     origin: parsed.origin,
     pathname: safePath,
-    pathRedacted
+    pathRedacted,
+    queryOrHashRedacted
   };
 }
 
@@ -147,7 +156,12 @@ export function parseWorkflowRoute(rawUrl) {
   try {
     const sanitized = sanitizeUrlForWorkflow(rawUrl);
     const segments = sanitized.pathname.slice(1).split('/');
-    return { origin: sanitized.origin, segments, urlTemplate: sanitized.urlTemplate };
+    return {
+      origin: sanitized.origin,
+      segments,
+      urlTemplate: sanitized.urlTemplate,
+      queryOrHashRedacted: sanitized.queryOrHashRedacted
+    };
   } catch {
     return null;
   }
@@ -157,6 +171,7 @@ export function routeMatchesTemplate(actualUrl, expectedUrlTemplate) {
   const actual = parseWorkflowRoute(actualUrl);
   const expected = parseWorkflowRoute(expectedUrlTemplate);
   if (!actual || !expected) return false;
+  if (actual.queryOrHashRedacted) return false;
   if (actual.origin !== expected.origin) return false;
   if (actual.segments.length !== expected.segments.length) return false;
   for (let i = 0; i < expected.segments.length; i++) {
@@ -316,6 +331,7 @@ export function createDraftObject({
   description,
   expectedOrigin = '',
   expectedRoute = '',
+  expectedRouteQueryOrHashRedacted = false,
   expectedTitleHint,
   viewport,
   steps = [],
@@ -338,6 +354,7 @@ export function createDraftObject({
     updatedAt: timestamp,
     expectedOrigin: expectedOrigin || '',
     ...(expectedRoute ? { expectedRoute } : {}),
+    ...(expectedRouteQueryOrHashRedacted ? { expectedRouteQueryOrHashRedacted: true } : {}),
     ...(expectedTitleHint && isSafeTitle(expectedTitleHint) ? { expectedTitleHint: cleanTextHint(expectedTitleHint, 120) } : {}),
     ...(viewport && Number.isInteger(viewport.width) && Number.isInteger(viewport.height) ? { viewport: { width: viewport.width, height: viewport.height } } : {}),
     parameters,
@@ -730,6 +747,7 @@ export class WorkflowRecorder {
     this.env = env;
     this.active = null;
     this.starting = false;
+    this.stopping = null;
   }
 
   activeSession() {
@@ -750,7 +768,7 @@ export class WorkflowRecorder {
 
   async start({ lane, browserTab, name, description, request } = {}) {
     // Synchronous guard before first await prevents concurrent start_record races.
-    if (this.starting || this.active) {
+    if (this.starting || this.active || this.stopping) {
       throw Error('WORKFLOW_RECORDING_ALREADY_ACTIVE: stop the current recording before starting a new one.');
     }
     this.starting = true;
@@ -790,6 +808,7 @@ export class WorkflowRecorder {
 
       let initialOrigin = '';
       let initialUrlTemplate = '';
+      let initialQueryOrHashRedacted = false;
       let safeDomTitle = '';
       try {
         const locRes = await this.cdpSend(lane, tab, 'Runtime.evaluate', {
@@ -803,6 +822,7 @@ export class WorkflowRecorder {
           const sanitized = sanitizeUrlForWorkflow(href);
           initialOrigin = sanitized.origin;
           initialUrlTemplate = sanitized.urlTemplate;
+          initialQueryOrHashRedacted = sanitized.queryOrHashRedacted;
         }
       } catch {
         if (tab.url && !/^about:blank$/i.test(tab.url)) {
@@ -810,6 +830,7 @@ export class WorkflowRecorder {
             const sanitized = sanitizeUrlForWorkflow(tab.url);
             initialOrigin = sanitized.origin;
             initialUrlTemplate = sanitized.urlTemplate;
+            initialQueryOrHashRedacted = sanitized.queryOrHashRedacted;
           } catch {}
         }
       }
@@ -830,8 +851,10 @@ export class WorkflowRecorder {
         description: description ? cleanTextHint(description, 500) : undefined,
         expectedOrigin: initialOrigin,
         initialRoute: initialUrlTemplate,
+        initialQueryOrHashRedacted,
         expectedTitleHint: safeDomTitle ? cleanTextHint(safeDomTitle, 120) : undefined,
         lastNavigatedUrl: initialUrlTemplate,
+        lastNavigatedQueryOrHashRedacted: initialQueryOrHashRedacted,
         steps: [],
         usedKeys: new Set(),
         lastSetValueBySelector: new Map(),
@@ -968,9 +991,12 @@ export class WorkflowRecorder {
 
     const automated = session.suppressAutoEvents || session.lane?.isRecordingAutomating?.(session.tab.key) === true;
 
-    if (method === 'Page.frameNavigated' && !params.frame?.parentId) {
+    const isMainFrameNav =
+      (method === 'Page.frameNavigated' && !params.frame?.parentId) ||
+      (method === 'Page.navigatedWithinDocument' && (!params.frameId || params.frameId === session.mainFrameId));
+    if (isMainFrameNav) {
       if (automated) return;
-      const rawUrl = params.frame?.url;
+      const rawUrl = method === 'Page.navigatedWithinDocument' ? params.url : params.frame?.url;
       if (!rawUrl || /^about:blank$/i.test(rawUrl)) return;
       let sanitized;
       try {
@@ -986,10 +1012,23 @@ export class WorkflowRecorder {
         }
         return;
       }
-      if (sanitized.urlTemplate === session.lastNavigatedUrl) return;
+      const samePathClean =
+        sanitized.urlTemplate === session.lastNavigatedUrl &&
+        !sanitized.queryOrHashRedacted &&
+        !session.lastNavigatedQueryOrHashRedacted;
+      if (samePathClean) return;
+      const samePathBothRedacted =
+        sanitized.urlTemplate === session.lastNavigatedUrl &&
+        sanitized.queryOrHashRedacted &&
+        session.lastNavigatedQueryOrHashRedacted;
       session.lastNavigatedUrl = sanitized.urlTemplate;
-      session.initialRoute ||= sanitized.urlTemplate;
+      session.lastNavigatedQueryOrHashRedacted = sanitized.queryOrHashRedacted;
+      if (!session.initialRoute) {
+        session.initialRoute = sanitized.urlTemplate;
+        session.initialQueryOrHashRedacted = sanitized.queryOrHashRedacted;
+      }
       session.expectedOrigin ||= sanitized.origin;
+      if (samePathBothRedacted) return;
       if (session.steps.length < MAX_WORKFLOW_STEPS) {
         const lastStep = session.steps.at(-1);
         const clickTriggered =
@@ -1000,13 +1039,15 @@ export class WorkflowRecorder {
           session.steps.push({
             type: 'wait_for',
             urlPrefix: sanitized.urlTemplate,
+            ...(sanitized.queryOrHashRedacted ? { queryOrHashRedacted: true } : {}),
             timeoutMs: 5000
           });
         } else {
           session.steps.push({
             type: 'navigate',
             urlTemplate: sanitized.urlTemplate,
-            origin: sanitized.origin
+            origin: sanitized.origin,
+            ...(sanitized.queryOrHashRedacted ? { queryOrHashRedacted: true } : {})
           });
         }
       }
@@ -1077,6 +1118,7 @@ export class WorkflowRecorder {
         ...(fallbackSelectors.length ? { fallbackSelectors } : {}),
         ...(textHint ? { textHint } : {}),
         ...(session.lastNavigatedUrl ? { expectedRoute: session.lastNavigatedUrl } : {}),
+        ...(session.lastNavigatedQueryOrHashRedacted ? { queryOrHashRedacted: true } : {}),
         ...(risk.risky ? { risky: true, riskReason: risk.riskReason } : {})
       });
       return;
@@ -1113,6 +1155,7 @@ export class WorkflowRecorder {
         inputKey,
         ...(localLabelHint ? { labelHint: localLabelHint } : {}),
         ...(session.lastNavigatedUrl ? { expectedRoute: session.lastNavigatedUrl } : {}),
+        ...(session.lastNavigatedQueryOrHashRedacted ? { queryOrHashRedacted: true } : {}),
         inputType: cleanTextHint(payload.inputType || 'text', 40) || 'text',
         sensitive,
         required: true
@@ -1138,6 +1181,7 @@ export class WorkflowRecorder {
         type: 'keypress',
         key: 'Enter',
         ...(session.lastNavigatedUrl ? { expectedRoute: session.lastNavigatedUrl } : {}),
+        ...(session.lastNavigatedQueryOrHashRedacted ? { queryOrHashRedacted: true } : {}),
         risky: true,
         riskReason: payload.isSubmit ? 'form_submit' : 'enter_keypress_submit'
       });
@@ -1167,6 +1211,12 @@ export class WorkflowRecorder {
   }
 
   async stop({ browserTab } = {}) {
+    if (!this.active && this.stopping) {
+      if (browserTab && browserTab !== this.stopping.tabKey) {
+        throw Error(`WORKFLOW_RECORDING_NOT_ACTIVE: active recording is on tab ${this.stopping.tabKey}, not ${browserTab}.`);
+      }
+      return this.stopping.promise;
+    }
     const session = this.active;
     if (!session) {
       throw Error('WORKFLOW_RECORDING_NOT_ACTIVE: no workflow recording is currently active.');
@@ -1174,30 +1224,41 @@ export class WorkflowRecorder {
     if (browserTab && browserTab !== session.tab.key) {
       throw Error(`WORKFLOW_RECORDING_NOT_ACTIVE: active recording is on tab ${session.tab.key}, not ${browserTab}.`);
     }
+    // Claim session synchronously before first await so concurrent stop() calls share one draft.
+    this.active = null;
     session.cleaningUp = true;
+    const stopPromise = (async () => {
+      try {
+        session.unsubCdp?.();
+        session.unsubAutoHook?.();
+        await this.teardownPageInstrumentation(session);
+      } finally {
+        session.lane.setRecordingActive?.(session.tab.key, false);
+      }
+      const draft = createDraftObject({
+        source: 'recorded',
+        title: session.title,
+        description: session.description,
+        expectedOrigin: session.expectedOrigin,
+        expectedRoute: session.initialRoute || '',
+        expectedRouteQueryOrHashRedacted: session.initialQueryOrHashRedacted === true,
+        expectedTitleHint: session.expectedTitleHint,
+        steps: session.steps
+      });
+      return { draft };
+    })();
+    this.stopping = { tabKey: session.tab.key, promise: stopPromise };
     try {
-      session.unsubCdp?.();
-      session.unsubAutoHook?.();
-      await this.teardownPageInstrumentation(session);
+      return await stopPromise;
     } finally {
-      session.lane.setRecordingActive?.(session.tab.key, false);
-      this.active = null;
+      if (this.stopping?.promise === stopPromise) this.stopping = null;
     }
-    const draft = createDraftObject({
-      source: 'recorded',
-      title: session.title,
-      description: session.description,
-      expectedOrigin: session.expectedOrigin,
-      expectedRoute: session.initialRoute || '',
-      expectedTitleHint: session.expectedTitleHint,
-      steps: session.steps
-    });
-    return { draft };
   }
 
   async cleanupForClose(tabKey) {
     const session = this.active;
     if (!session || (tabKey && session.tab.key !== tabKey)) return null;
+    this.active = null;
     session.cleaningUp = true;
     try {
       session.unsubCdp?.();
@@ -1205,7 +1266,6 @@ export class WorkflowRecorder {
       await this.teardownPageInstrumentation(session).catch(() => {});
     } finally {
       session.lane.setRecordingActive?.(session.tab.key, false);
-      this.active = null;
     }
     if (!session.steps.length) return null;
     const draft = createDraftObject({
@@ -1214,6 +1274,7 @@ export class WorkflowRecorder {
       description: session.description,
       expectedOrigin: session.expectedOrigin,
       expectedRoute: session.initialRoute || '',
+      expectedRouteQueryOrHashRedacted: session.initialQueryOrHashRedacted === true,
       expectedTitleHint: session.expectedTitleHint,
       steps: session.steps
     });

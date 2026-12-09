@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, createHmac } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { McpTestClient } from './mcp-test-client.mjs';
 import {
   assertOperation,
   assertUpload,
@@ -17,6 +19,7 @@ import {
   installHostPolicy,
   mintGrant,
   normalizeUploadPath,
+  prepareApprovalCheck,
 } from '../mcp/policy.mjs';
 import {
   createBrowserExtensionHandler,
@@ -246,6 +249,7 @@ try {
   }
 
   // 2. Real WSL2 execution checks if actually running inside WSL
+  let realWslAgentUploadVerified = false;
   if (IN_WSL) {
     const realTmp = await mkdtemp('/tmp/wcu-real-wsl-');
     try {
@@ -256,8 +260,96 @@ try {
       assert.equal(normalizeUploadPath(linkFile, { browserFs: 'linux' }), realFile);
       assert.throws(() => normalizeUploadPath(linkFile, { browserFs: 'win32' }), /WCU_POLICY_DENIED/);
       assert.throws(() => normalizeUploadPath('C:\\Windows\\win.ini', { browserFs: 'linux' }), /WCU_POLICY_DENIED/);
+
+      // #127 Round 3 real WSL2 stdio MCP + Linux Chromium + host prepareApprovalCheck + upload + close cleanup:
+      const uploadSite = http.createServer((_req, res) => {
+        res.setHeader('content-type', 'text/html; charset=utf-8');
+        res.end(`
+          <title>PRIVATE_AGENT_TITLE_DO_NOT_LEAK</title>
+          <input id="doc-upload" type="file" aria-label="Upload Document" onchange="document.getElementById('picked').textContent = this.files[0] ? this.files[0].name : 'none'">
+          <h1 id="picked">none</h1>
+        `);
+      });
+      await new Promise((resolve) => uploadSite.listen(0, '127.0.0.1', resolve));
+      const siteUrl = `http://127.0.0.1:${uploadSite.address().port}/upload-fixture`;
+      const tabsFile = path.posix.join(realTmp, 'wsl-user-tabs.json');
+      const ledgerFile = path.posix.join(realTmp, 'wsl-approval-ledger.json');
+      const secret = 'wsl-real-upload-secret-32-bytes!';
+      const envForPolicy = { ...process.env, WCU_USER_TABS_FILE: tabsFile, WCU_APPROVAL_SECRET: secret, WCU_APPROVAL_LEDGER: ledgerFile };
+      const client = new McpTestClient(process.execPath, [path.join(repoRoot, 'mcp', 'server.mjs')], {
+        env: {
+          ...envForPolicy,
+          NODE_ENV: 'test',
+          WCU_TEST_NO_TAKEOVER: '1',
+          WCU_COMPUTER_USE_ENABLED: '0',
+          WCU_BROWSER_ENABLED: '1',
+          WCU_BROWSER_HEADLESS: '1',
+          WCU_BROWSER_PROFILE: path.posix.join(realTmp, 'profile'),
+          WCU_TOOL_MODE: 'full',
+        },
+      });
+      try {
+        await client.init();
+        const openRes = await client.call('windows_computer_use_set_value', { elementId: 'new-tab', value: siteUrl });
+        assert.equal(Boolean(openRes.isError), false, openRes.content[0].text);
+        const tabId = JSON.parse(openRes.content[0].text).opened.id;
+
+        // Verify WSL Linux agent tab was synced to WCU_USER_TABS_FILE with minimal browserFs metadata only (zero title/URL):
+        const ledgerRaw = await readFile(tabsFile, 'utf8');
+        const ledger = JSON.parse(ledgerRaw);
+        assert.equal(ledger.tabs?.[tabId]?.browserFs, 'linux', 'WSL Linux agent tab must register browserFs=linux');
+        assert.equal(ledger.tabs?.[tabId]?.requiresApproval, false);
+        assert.equal(ledger.tabs?.[tabId]?.approved, true);
+        assert.equal(Object.hasOwn(ledger.tabs[tabId], 'label'), false, 'Agent tab entry must not write page title/URL');
+        assert.equal(Object.hasOwn(ledger.tabs[tabId], 'origin'), false, 'Agent tab entry must not write page origin');
+        assert.ok(!ledgerRaw.includes('PRIVATE_AGENT_TITLE_DO_NOT_LEAK'));
+        assert.ok(!ledgerRaw.includes('upload-fixture'));
+
+        const findRes = await client.call('windows_computer_use_find', { browserTab: tabId, query: 'Upload Document' });
+        assert.equal(Boolean(findRes.isError), false, findRes.content[0].text);
+        const fileInputId = JSON.parse(findRes.content[0].text).results?.[0]?.id;
+        assert.ok(fileInputId && String(fileInputId).startsWith(`${tabId}:`), `Should locate real <input type=file> element in WSL Linux Chromium: ${findRes.content[0].text}`);
+
+        // Real host pre-execute MUST classify as 'ask' (NOT 'deny'!), and mintGrant + MCP set_value MUST succeed:
+        const uploadArgs = { elementId: fileInputId, value: realFile };
+        const preCheck = prepareApprovalCheck('windows_computer_use_set_value', uploadArgs, envForPolicy);
+        assert.equal(preCheck.decision.kind, 'ask', `Host pre-execute must ask (not deny) for registered WSL Linux tab: ${JSON.stringify(preCheck.decision)}`);
+        const grant = mintGrant('windows_computer_use_set_value', uploadArgs, secret, Date.now(), { env: envForPolicy });
+        const uploadRes = await client.call('windows_computer_use_set_value', { ...uploadArgs, _wcuApproval: grant });
+        assert.equal(Boolean(uploadRes.isError), false, uploadRes.content[0].text);
+        const uploadMeta = JSON.parse(uploadRes.content[0].text);
+        assert.equal(uploadMeta.ok, true);
+        assert.equal(uploadMeta.verifyValue, 'doc.txt', 'Uploaded filename should be verified on <input type=file>');
+        const afterTreeRes = await client.call('windows_computer_use_accessibility_tree', { browserTab: tabId });
+        assert.equal(Boolean(afterTreeRes.isError), false, afterTreeRes.content[0].text);
+        const afterTreeAll = afterTreeRes.content.map((c) => c.text ?? '').join('\n');
+        assert.ok(afterTreeAll.includes('doc.txt'), `Uploaded filename should appear in live WSL Chromium DOM: ${afterTreeAll}`);
+
+        // Unknown / unregistered tab key MUST remain fail-closed (WCU_POLICY_DENIED):
+        const unknownArgs = { elementId: 'tdeadbeef00000000:1', value: realFile };
+        const unknownPre = prepareApprovalCheck('windows_computer_use_set_value', unknownArgs, envForPolicy);
+        assert.equal(unknownPre.decision.kind, 'deny');
+        assert.match(unknownPre.decision.reason, /WCU_POLICY_DENIED/);
+
+        // Closing the agent tab MUST remove it from WCU_USER_TABS_FILE:
+        await client.call('windows_computer_use_close_window', { browserTab: tabId });
+        const afterClose = JSON.parse(await readFile(tabsFile, 'utf8'));
+        assert.equal(afterClose.tabs?.[tabId], undefined, 'Closed WSL Linux agent tab must be removed from tabs ledger');
+        realWslAgentUploadVerified = true;
+      } finally {
+        if (client.child.exitCode === null) {
+          client.child.stdin.end();
+          await Promise.race([
+            new Promise((resolve) => client.child.once('close', resolve)),
+            new Promise((resolve) => setTimeout(resolve, 4000))
+          ]);
+        }
+        client.close();
+        uploadSite.closeAllConnections();
+        await new Promise((resolve) => uploadSite.close(resolve));
+      }
     } finally {
-      await rm(realTmp, { recursive: true, force: true });
+      await rm(realTmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
     }
   }
 
@@ -658,6 +750,7 @@ app.whenReady().then(async () => {
   console.log(JSON.stringify({
     passed: true,
     inWslRealChecks: IN_WSL,
+    realWslAgentUploadVerified,
     crossBoundaryUploadNormalization: true,
     approvalGrantAlignment: true,
     sessionToolAccessWorkflowHooks: true,

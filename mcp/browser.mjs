@@ -1773,8 +1773,8 @@ export class BrowserLane {
         this.tabs.delete(key); this.byTarget.delete(tab.targetId); this.bySession.delete(tab.sessionId); tab.closed = true;
         void this.runRecordingCleanups(key);
       }
+      if (personal(browser) || this.inWsl) this.syncUserTabs();
       if (personal(browser)) {
-        this.syncUserTabs();
         // The user's browser closed the connection (it quit, or debugging was
         // stopped there), so the listing must not keep calling it connected.
         const attempt = this.attachAttempts.get(browser.key);
@@ -1883,7 +1883,7 @@ export class BrowserLane {
       if (tab) {
         this.tabs.delete(tab.key); this.byTarget.delete(tab.targetId); this.bySession.delete(tab.sessionId); tab.closed = true;
         void this.runRecordingCleanups(tab.key);
-        if (personal(browser)) this.syncUserTabs();
+        if (personal(browser) || this.inWsl) this.syncUserTabs();
       }
       return;
     }
@@ -1957,7 +1957,7 @@ export class BrowserLane {
     const { targetInfos } = await browser.cdp.send('Target.getTargets');
     const listed = targetInfos.filter(info => info.type === 'page' && (browser.contextId ? info.browserContextId === browser.contextId : !INTERNAL_PAGE.test(info.url) || BLANK_PAGE.test(info.url)))
       .map(info => this.tabFor(browser, info));
-    if (personal(browser)) this.syncUserTabs();
+    if (personal(browser) || this.inWsl) this.syncUserTabs();
     return listed;
   }
 
@@ -1965,19 +1965,31 @@ export class BrowserLane {
     if (!this.env.WCU_USER_TABS_FILE) return;
     const tabs = {};
     for (const tab of this.tabs.values()) {
-      if (!personal(tab.browser) || tab.closed) continue;
-      let origin = '';
-      try { origin = new URL(tab.url).origin; } catch { }
-      tabs[tab.key] = {
-        // The extension checks the tab and origin inside the browser. The
-        // remote-debugging connection still needs the desktop approval.
-        requiresApproval: tab.browser.source === 'user' && !tab.opened,
-        approved: Boolean(tab.opened || tab.userTabApproved),
-        label: `${tab.title || 'Untitled'} (${tab.url || 'about:blank'})`,
-        origin,
-        browserFs: tab.browser.fs ?? (this.inWsl && (tab.browser.source === 'user' || tab.browser.source === 'extension') ? 'win32' : this.inWsl ? 'linux' : 'win32'),
-        browserPidNs: tab.browser.pidNs ?? (tab.browser.source === 'user' || tab.browser.source === 'extension' ? 'win32' : this.pidNs),
-      };
+      if (tab.closed) continue;
+      if (personal(tab.browser)) {
+        let origin = '';
+        try { origin = new URL(tab.url).origin; } catch { }
+        tabs[tab.key] = {
+          // The extension checks the tab and origin inside the browser. The
+          // remote-debugging connection still needs the desktop approval.
+          requiresApproval: tab.browser.source === 'user' && !tab.opened,
+          approved: Boolean(tab.opened || tab.userTabApproved),
+          label: `${tab.title || 'Untitled'} (${tab.url || 'about:blank'})`,
+          origin,
+          browserFs: tab.browser.fs ?? (this.inWsl && (tab.browser.source === 'user' || tab.browser.source === 'extension') ? 'win32' : this.inWsl ? 'linux' : 'win32'),
+          browserPidNs: tab.browser.pidNs ?? (tab.browser.source === 'user' || tab.browser.source === 'extension' ? 'win32' : this.pidNs),
+        };
+      } else if (this.inWsl) {
+        // #127: register WSL dedicated Linux agent tabs with minimal filesystem
+        // metadata only (no title/URL/origin and no user-tab approval prompt) so
+        // policy.mjs infers browserFs='linux' on uploads while unknown tabs stay denied.
+        tabs[tab.key] = {
+          requiresApproval: false,
+          approved: true,
+          browserFs: tab.browser.fs ?? 'linux',
+          browserPidNs: tab.browser.pidNs ?? this.pidNs,
+        };
+      }
     }
     const json = JSON.stringify({ tabs });
     // Written again when a temp-file cleanup deleted it (#115); without it
@@ -2000,13 +2012,16 @@ export class BrowserLane {
 
   tabFor(browser, info) {
     let tab = this.byTarget.get(info.targetId);
+    let created = false;
     if (!tab) {
       const key = this.shortKey('t', createHash('sha1').update(this.salt + info.targetId).digest('hex'), key => this.tabs.has(key));
       tab = { key, browser, targetId: info.targetId, sessionId: null, loadWaiters: [], dialogWaiters: [], dialog: null, last: null, openedTabs: [], document: null, issued: null, chooser: null, requests: new Set(), downloads: [],
         loadSeq: 0, domReady: true, acting: 0, network: false, intercepting: false, queue: Promise.resolve(), idDocument: undefined, ids: new Map(), numbers: new Map() };
       this.tabs.set(tab.key, tab); this.byTarget.set(info.targetId, tab);
+      created = true;
     }
     tab.title = info.title; tab.url = info.url;
+    if (created && (personal(browser) || this.inWsl)) this.syncUserTabs();
     return tab;
   }
 

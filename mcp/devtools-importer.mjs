@@ -181,6 +181,7 @@ function extractAssertedNavigationWaits(rawStep, stepIndex, timeoutHint) {
       waits.push({
         type: 'wait_for',
         urlPrefix: sanitized.urlTemplate,
+        ...(sanitized.queryOrHashRedacted ? { queryOrHashRedacted: true } : {}),
         timeoutMs: clampTimeout(timeoutHint)
       });
     }
@@ -224,7 +225,9 @@ export function importDevtoolsRecording(devtoolsJson, { title, description, now 
   const usedKeys = new Set();
   let expectedOrigin = '';
   let expectedRoute = '';
+  let expectedRouteQueryOrHashRedacted = false;
   let currentRoute = '';
+  let currentRouteQueryOrHashRedacted = false;
   let viewport;
   let pendingEnterKeyDown = false;
 
@@ -268,18 +271,26 @@ export function importDevtoolsRecording(devtoolsJson, { title, description, now 
           throw Error(`WORKFLOW_IMPORT_INVALID: step ${index + 1} (${error.message})`);
         }
         expectedOrigin ||= sanitized.origin;
-        expectedRoute ||= sanitized.urlTemplate;
+        if (!expectedRoute) {
+          expectedRoute = sanitized.urlTemplate;
+          expectedRouteQueryOrHashRedacted = sanitized.queryOrHashRedacted;
+        }
         currentRoute = sanitized.urlTemplate;
+        currentRouteQueryOrHashRedacted = sanitized.queryOrHashRedacted;
         steps.push({
           type: 'navigate',
           urlTemplate: sanitized.urlTemplate,
-          origin: sanitized.origin
+          origin: sanitized.origin,
+          ...(sanitized.queryOrHashRedacted ? { queryOrHashRedacted: true } : {})
         });
         break;
       }
 
       case 'click':
       case 'doubleClick': {
+        if (rawStep.button !== undefined && rawStep.button !== 'primary') {
+          throw Error(`WORKFLOW_IMPORT_UNSUPPORTED_STEP: step ${index + 1} (${type} button=${String(rawStep.button).slice(0, 24)}) is not supported; only primary clicks are supported.`);
+        }
         const extracted = extractDevtoolsSelectors(rawStep.selectors);
         if (!extracted) {
           throw Error(`WORKFLOW_IMPORT_INVALID: step ${index + 1} (${type}) has no supported CSS, aria, or text selector.`);
@@ -296,11 +307,15 @@ export function importDevtoolsRecording(devtoolsJson, { title, description, now 
           ...(extracted.fallbackSelectors.length ? { fallbackSelectors: extracted.fallbackSelectors } : {}),
           ...(extracted.textHint ? { textHint: extracted.textHint } : {}),
           ...(currentRoute ? { expectedRoute: currentRoute } : {}),
+          ...(currentRouteQueryOrHashRedacted ? { queryOrHashRedacted: true } : {}),
           ...(risk.risky ? { risky: true, riskReason: risk.riskReason } : {})
         });
         for (const w of assertedWaits) {
           steps.push(w);
-          if (w.urlPrefix) currentRoute = w.urlPrefix;
+          if (w.urlPrefix) {
+            currentRoute = w.urlPrefix;
+            currentRouteQueryOrHashRedacted = Boolean(w.queryOrHashRedacted);
+          }
         }
         break;
       }
@@ -326,6 +341,7 @@ export function importDevtoolsRecording(devtoolsJson, { title, description, now 
           inputKey,
           ...(localLabelHint ? { labelHint: localLabelHint } : {}),
           ...(currentRoute ? { expectedRoute: currentRoute } : {}),
+          ...(currentRouteQueryOrHashRedacted ? { queryOrHashRedacted: true } : {}),
           inputType: sensitive ? 'password' : 'text',
           sensitive,
           required: true
@@ -334,6 +350,15 @@ export function importDevtoolsRecording(devtoolsJson, { title, description, now 
       }
 
       case 'waitForElement': {
+        if (
+          rawStep.visible !== undefined ||
+          rawStep.count !== undefined ||
+          rawStep.operator !== undefined ||
+          rawStep.properties !== undefined ||
+          rawStep.attributes !== undefined
+        ) {
+          throw Error(`WORKFLOW_IMPORT_UNSUPPORTED_STEP: step ${index + 1} (waitForElement predicates visible/count/operator/properties/attributes are not supported in 0.6.9).`);
+        }
         const extracted = extractDevtoolsSelectors(rawStep.selectors);
         if (!extracted) {
           throw Error(`WORKFLOW_IMPORT_INVALID: step ${index + 1} (waitForElement) has no supported CSS, aria, or text selector.`);
@@ -359,13 +384,17 @@ export function importDevtoolsRecording(devtoolsJson, { title, description, now 
           type: 'keypress',
           key: 'Enter',
           ...(currentRoute ? { expectedRoute: currentRoute } : {}),
+          ...(currentRouteQueryOrHashRedacted ? { queryOrHashRedacted: true } : {}),
           risky: true,
           riskReason: 'enter_keypress_submit'
         });
         pendingEnterKeyDown = true;
         for (const w of assertedWaits) {
           steps.push(w);
-          if (w.urlPrefix) currentRoute = w.urlPrefix;
+          if (w.urlPrefix) {
+            currentRoute = w.urlPrefix;
+            currentRouteQueryOrHashRedacted = Boolean(w.queryOrHashRedacted);
+          }
         }
         break;
       }
@@ -378,19 +407,26 @@ export function importDevtoolsRecording(devtoolsJson, { title, description, now 
           pendingEnterKeyDown = false;
           for (const w of assertedWaits) {
             steps.push(w);
-            if (w.urlPrefix) currentRoute = w.urlPrefix;
+            if (w.urlPrefix) {
+              currentRoute = w.urlPrefix;
+              currentRouteQueryOrHashRedacted = Boolean(w.queryOrHashRedacted);
+            }
           }
         } else {
           steps.push({
             type: 'keypress',
             key: 'Enter',
             ...(currentRoute ? { expectedRoute: currentRoute } : {}),
+            ...(currentRouteQueryOrHashRedacted ? { queryOrHashRedacted: true } : {}),
             risky: true,
             riskReason: 'enter_keypress_submit'
           });
           for (const w of assertedWaits) {
             steps.push(w);
-            if (w.urlPrefix) currentRoute = w.urlPrefix;
+            if (w.urlPrefix) {
+              currentRoute = w.urlPrefix;
+              currentRouteQueryOrHashRedacted = Boolean(w.queryOrHashRedacted);
+            }
           }
         }
         break;
@@ -415,6 +451,7 @@ export function importDevtoolsRecording(devtoolsJson, { title, description, now 
     description,
     expectedOrigin,
     expectedRoute,
+    expectedRouteQueryOrHashRedacted,
     viewport,
     steps,
     now
