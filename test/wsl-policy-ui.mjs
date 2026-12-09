@@ -153,6 +153,28 @@ try {
     assert.equal(linTabAsk.kind, 'ask');
     assert.ok(linTabAsk.displayReason.includes('/tmp/real.txt'));
 
+    // Sharded multi-owner ledger check: live owner shard stays readable while dead-PID stale shard is rejected!
+    const shardedTabsFile = path.join(root, 'sharded-user-tabs.json');
+    const shardDir = `${shardedTabsFile}.d`;
+    await mkdir(shardDir, { recursive: true });
+    await writeFile(shardedTabsFile, JSON.stringify({ sharded: true, tabs: {} }));
+    const ownNs = IN_WSL ? `wsl:${process.env.WSL_DISTRO_NAME || 'WSL'}` : (process.platform === 'win32' ? 'win32' : 'linux');
+    await writeFile(path.join(shardDir, `owner-${process.pid}-liveA.json`), JSON.stringify({
+      pid: process.pid,
+      pidNs: ownNs,
+      updatedAt: Date.now(),
+      tabs: { tlivea: { requiresApproval: false, approved: true, browserFs: 'linux', browserPidNs: ownNs } }
+    }));
+    await writeFile(path.join(shardDir, 'owner-99999999-deadB.json'), JSON.stringify({
+      pid: 99999999,
+      pidNs: ownNs,
+      updatedAt: Date.now(),
+      tabs: { tdeadb: { requiresApproval: false, approved: true, browserFs: 'linux', browserPidNs: ownNs } }
+    }));
+    const shardedEnv = { WCU_USER_TABS_FILE: shardedTabsFile };
+    assert.equal(classifyOperation('set_value', { elementId: 'tlivea:5', value: '/tmp/link-to-real.txt' }, shardedEnv, 'en', undefined, { inWsl: true, ...mock }).kind, 'ask');
+    assert.equal(classifyOperation('set_value', { elementId: 'tdeadb:5', value: '/tmp/link-to-real.txt' }, shardedEnv, 'en', undefined, { inWsl: true, ...mock }).kind, 'deny');
+
     // Unknown browserTab filesystem in WSL upload MUST fail closed (WCU_POLICY_DENIED)
     const unknownTabDeny = classifyOperation('set_value', { elementId: 't999:5', value: '/tmp/real.txt' }, envWithTabs, 'en', undefined, { inWsl: true, ...mock });
     assert.equal(unknownTabDeny.kind, 'deny');
@@ -284,17 +306,40 @@ try {
           WCU_COMPUTER_USE_ENABLED: '0',
           WCU_BROWSER_ENABLED: '1',
           WCU_BROWSER_HEADLESS: '1',
-          WCU_BROWSER_PROFILE: path.posix.join(realTmp, 'profile'),
+          WCU_BROWSER_PROFILE: path.posix.join(realTmp, 'profile-a'),
           WCU_TOOL_MODE: 'full',
         },
       });
+      const clientB = new McpTestClient(process.execPath, [path.join(repoRoot, 'mcp', 'server.mjs')], {
+        env: {
+          ...envForPolicy,
+          NODE_ENV: 'test',
+          WCU_TEST_NO_TAKEOVER: '1',
+          WCU_COMPUTER_USE_ENABLED: '0',
+          WCU_BROWSER_ENABLED: '1',
+          WCU_BROWSER_HEADLESS: '1',
+          WCU_BROWSER_PROFILE: path.posix.join(realTmp, 'profile-b'),
+          WCU_TOOL_MODE: 'full',
+        },
+      });
+      const closeClient = async (c) => {
+        if (c.child.exitCode === null) {
+          c.child.stdin.end();
+          await Promise.race([
+            new Promise((resolve) => c.child.once('close', resolve)),
+            new Promise((resolve) => setTimeout(resolve, 4000))
+          ]);
+        }
+        c.close();
+      };
       try {
         await client.init();
+        await clientB.init();
         const openRes = await client.call('windows_computer_use_set_value', { elementId: 'new-tab', value: siteUrl });
         assert.equal(Boolean(openRes.isError), false, openRes.content[0].text);
         const tabId = JSON.parse(openRes.content[0].text).opened.id;
 
-        // Verify WSL Linux agent tab was synced to WCU_USER_TABS_FILE with minimal browserFs metadata only (zero title/URL):
+        // Verify WSL Linux agent tab A was synced with minimal browserFs metadata only (zero title/URL):
         const ledgerRaw = await readFile(tabsFile, 'utf8');
         const ledger = JSON.parse(ledgerRaw);
         assert.equal(ledger.tabs?.[tabId]?.browserFs, 'linux', 'WSL Linux agent tab must register browserFs=linux');
@@ -310,10 +355,26 @@ try {
         const fileInputId = JSON.parse(findRes.content[0].text).results?.[0]?.id;
         assert.ok(fileInputId && String(fileInputId).startsWith(`${tabId}:`), `Should locate real <input type=file> element in WSL Linux Chromium: ${findRes.content[0].text}`);
 
-        // Real host pre-execute MUST classify as 'ask' (NOT 'deny'!), and mintGrant + MCP set_value MUST succeed:
+        // Initial host pre-execute on A = ask:
         const uploadArgs = { elementId: fileInputId, value: realFile };
+        assert.equal(prepareApprovalCheck('windows_computer_use_set_value', uploadArgs, envForPolicy).decision.kind, 'ask');
+
+        // Multi-session test: Server B opens its own Linux Chromium tab sharing the SAME WCU_USER_TABS_FILE!
+        const openResB = await clientB.call('windows_computer_use_set_value', { elementId: 'new-tab', value: siteUrl });
+        assert.equal(Boolean(openResB.isError), false, openResB.content[0].text);
+        const tabIdB = JSON.parse(openResB.content[0].text).opened.id;
+        // Both A and B MUST remain valid simultaneously (B must NOT clobber A!):
+        assert.equal(prepareApprovalCheck('windows_computer_use_set_value', uploadArgs, envForPolicy).decision.kind, 'ask', 'Opening Server B tab must NOT wipe Server A tab');
+        assert.equal(prepareApprovalCheck('windows_computer_use_set_value', { elementId: `${tabIdB}:1`, value: realFile }, envForPolicy).decision.kind, 'ask');
+
+        // Closing Server B's tab and shutting down Server B MUST remove B's shard WITHOUT affecting Server A!
+        await clientB.call('windows_computer_use_close_window', { browserTab: tabIdB });
+        await closeClient(clientB);
+        assert.equal(prepareApprovalCheck('windows_computer_use_set_value', { elementId: `${tabIdB}:1`, value: realFile }, envForPolicy).decision.kind, 'deny', 'Closed Server B tab must fail closed');
         const preCheck = prepareApprovalCheck('windows_computer_use_set_value', uploadArgs, envForPolicy);
-        assert.equal(preCheck.decision.kind, 'ask', `Host pre-execute must ask (not deny) for registered WSL Linux tab: ${JSON.stringify(preCheck.decision)}`);
+        assert.equal(preCheck.decision.kind, 'ask', `Closing Server B must NOT disturb Server A: ${JSON.stringify(preCheck.decision)}`);
+
+        // Real signed grant + MCP set_value upload on Server A MUST succeed after Server B closed:
         const grant = mintGrant('windows_computer_use_set_value', uploadArgs, secret, Date.now(), { env: envForPolicy });
         const uploadRes = await client.call('windows_computer_use_set_value', { ...uploadArgs, _wcuApproval: grant });
         assert.equal(Boolean(uploadRes.isError), false, uploadRes.content[0].text);
@@ -331,20 +392,13 @@ try {
         assert.equal(unknownPre.decision.kind, 'deny');
         assert.match(unknownPre.decision.reason, /WCU_POLICY_DENIED/);
 
-        // Closing the agent tab MUST remove it from WCU_USER_TABS_FILE:
+        // Closing Server A's tab MUST remove it cleanly:
         await client.call('windows_computer_use_close_window', { browserTab: tabId });
-        const afterClose = JSON.parse(await readFile(tabsFile, 'utf8'));
-        assert.equal(afterClose.tabs?.[tabId], undefined, 'Closed WSL Linux agent tab must be removed from tabs ledger');
+        assert.equal(prepareApprovalCheck('windows_computer_use_set_value', uploadArgs, envForPolicy).decision.kind, 'deny', 'Closed Server A tab must fail closed');
         realWslAgentUploadVerified = true;
       } finally {
-        if (client.child.exitCode === null) {
-          client.child.stdin.end();
-          await Promise.race([
-            new Promise((resolve) => client.child.once('close', resolve)),
-            new Promise((resolve) => setTimeout(resolve, 4000))
-          ]);
-        }
-        client.close();
+        await closeClient(clientB);
+        await closeClient(client);
         uploadSite.closeAllConnections();
         await new Promise((resolve) => uploadSite.close(resolve));
       }

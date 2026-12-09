@@ -20,6 +20,7 @@ import {
   isLocalPidAlive,
   isWslEnv,
   parseDevToolsActivePort,
+  probeLocalPid,
   resolveWslAgentDir,
 } from './browser-wsl.mjs';
 import {pluginDataRoot} from './data-paths.mjs';
@@ -864,6 +865,7 @@ export class BrowserLane {
     // outlives a server restart) names no tab instead of the same tab, whose
     // numbers would now mean other elements.
     this.salt = randomBytes(16).toString('hex'); this.lastId = 0;
+    this.userTabsOwnerId = `owner-${process.pid}-${randomBytes(6).toString('hex')}`;
     // Whether the host still holds the operation series (the turn); the server
     // sets this, and a tab keeps its working badge while it is true.
     this.seriesActive = () => false;
@@ -1757,6 +1759,7 @@ export class BrowserLane {
       browser.cdp?.close();
     }
     if (this.agentProcessAlive()) this.agentChild.kill();
+    this.syncUserTabs({ closing: true });
     for (const browser of this.browsers.values()) {
       if (!browser.kept && browser.tempProfileDir && (!browser.child || browser.child.exitCode !== null || browser.child.signalCode !== null)) {
         try { rmSync(browser.tempProfileDir, { recursive: true, force: true }); } catch { }
@@ -1961,41 +1964,78 @@ export class BrowserLane {
     return listed;
   }
 
-  syncUserTabs() {
+  syncUserTabs({ closing = false } = {}) {
     if (!this.env.WCU_USER_TABS_FILE) return;
     const tabs = {};
-    for (const tab of this.tabs.values()) {
-      if (tab.closed) continue;
-      if (personal(tab.browser)) {
-        let origin = '';
-        try { origin = new URL(tab.url).origin; } catch { }
-        tabs[tab.key] = {
-          // The extension checks the tab and origin inside the browser. The
-          // remote-debugging connection still needs the desktop approval.
-          requiresApproval: tab.browser.source === 'user' && !tab.opened,
-          approved: Boolean(tab.opened || tab.userTabApproved),
-          label: `${tab.title || 'Untitled'} (${tab.url || 'about:blank'})`,
-          origin,
-          browserFs: tab.browser.fs ?? (this.inWsl && (tab.browser.source === 'user' || tab.browser.source === 'extension') ? 'win32' : this.inWsl ? 'linux' : 'win32'),
-          browserPidNs: tab.browser.pidNs ?? (tab.browser.source === 'user' || tab.browser.source === 'extension' ? 'win32' : this.pidNs),
-        };
-      } else if (this.inWsl) {
-        // #127: register WSL dedicated Linux agent tabs with minimal filesystem
-        // metadata only (no title/URL/origin and no user-tab approval prompt) so
-        // policy.mjs infers browserFs='linux' on uploads while unknown tabs stay denied.
-        tabs[tab.key] = {
-          requiresApproval: false,
-          approved: true,
-          browserFs: tab.browser.fs ?? 'linux',
-          browserPidNs: tab.browser.pidNs ?? this.pidNs,
-        };
+    if (!closing) {
+      for (const tab of this.tabs.values()) {
+        if (tab.closed) continue;
+        if (personal(tab.browser)) {
+          let origin = '';
+          try { origin = new URL(tab.url).origin; } catch { }
+          tabs[tab.key] = {
+            // The extension checks the tab and origin inside the browser. The
+            // remote-debugging connection still needs the desktop approval.
+            requiresApproval: tab.browser.source === 'user' && !tab.opened,
+            approved: Boolean(tab.opened || tab.userTabApproved),
+            label: `${tab.title || 'Untitled'} (${tab.url || 'about:blank'})`,
+            origin,
+            browserFs: tab.browser.fs ?? (this.inWsl && (tab.browser.source === 'user' || tab.browser.source === 'extension') ? 'win32' : this.inWsl ? 'linux' : 'win32'),
+            browserPidNs: tab.browser.pidNs ?? (tab.browser.source === 'user' || tab.browser.source === 'extension' ? 'win32' : this.pidNs),
+          };
+        } else if (this.inWsl) {
+          // #127: register WSL dedicated Linux agent tabs with minimal filesystem
+          // metadata only (no title/URL/origin and no user-tab approval prompt) so
+          // policy.mjs infers browserFs='linux' on uploads while unknown tabs stay denied.
+          tabs[tab.key] = {
+            requiresApproval: false,
+            approved: true,
+            browserFs: tab.browser.fs ?? 'linux',
+            browserPidNs: tab.browser.pidNs ?? this.pidNs,
+          };
+        }
       }
     }
-    const json = JSON.stringify({ tabs });
+    const shardDir = `${this.env.WCU_USER_TABS_FILE}.d`;
+    const shardFile = path.join(shardDir, `${this.userTabsOwnerId}.json`);
+    const hasOwnTabs = Object.keys(tabs).length > 0;
+    const ownJson = JSON.stringify(tabs);
     // Written again when a temp-file cleanup deleted it (#115); without it
     // the host would treat every tab as not yet approved.
-    if (this._lastUserTabsJson === json && existsSync(this.env.WCU_USER_TABS_FILE)) return;
-    try { writeJsonAtomic(this.env.WCU_USER_TABS_FILE, { tabs }); this._lastUserTabsJson = json; } catch { }
+    if (!closing && this._lastUserTabsJson === ownJson && (hasOwnTabs ? existsSync(shardFile) : !existsSync(shardFile)) && existsSync(this.env.WCU_USER_TABS_FILE)) return;
+    try {
+      if (hasOwnTabs) {
+        mkdirSync(shardDir, { recursive: true, mode: 0o700 });
+        writeJsonAtomic(shardFile, { pid: process.pid, pidNs: this.pidNs, updatedAt: Date.now(), tabs });
+      } else {
+        rmSync(shardFile, { force: true });
+      }
+      this._lastUserTabsJson = ownJson;
+      // Refresh best-effort merged mirror for single-file diagnostics/tests; policy.mjs
+      // reads per-owner shards authoritatively so concurrent MCP servers never clobber each other.
+      const merged = {};
+      if (existsSync(shardDir)) {
+        const shards = [];
+        for (const name of readdirSync(shardDir)) {
+          if (!/^owner-[A-Za-z0-9_-]+\.json$/.test(name)) continue;
+          const file = path.join(shardDir, name);
+          try {
+            const parsed = JSON.parse(readFileSync(file, 'utf8'));
+            if (Number.isInteger(parsed?.pid) && parsed.pid > 0) {
+              const probe = probeLocalPid(parsed.pid, parsed.pidNs, { ...this.wslOpts, currentNs: this.pidNs });
+              if (!probe.alive && probe.known) {
+                try { rmSync(file, { force: true }); } catch { }
+                continue;
+              }
+            }
+            if (parsed?.tabs && typeof parsed.tabs === 'object') shards.push(parsed);
+          } catch { }
+        }
+        shards.sort((a, b) => Number(a.updatedAt ?? 0) - Number(b.updatedAt ?? 0));
+        for (const shard of shards) Object.assign(merged, shard.tabs);
+      }
+      writeJsonAtomic(this.env.WCU_USER_TABS_FILE, { sharded: true, tabs: merged });
+    } catch { }
   }
 
   // Keys come from a stable id (a browser's guid; a tab's target id salted with

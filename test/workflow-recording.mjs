@@ -267,6 +267,17 @@ const ledgerFile = path.join(root, 'approval-ledger.json');
             if (typeof opts.describeNode === 'function') return opts.describeNode(params);
             return { node: { backendNodeId: params?.backendNodeId ?? 1, attributes: ['type', 'text', 'name', 'promo'] } };
           }
+          if (method === 'DOM.resolveNode') {
+            if (typeof opts.resolveNode === 'function') return opts.resolveNode(params);
+            return { object: { objectId: `mock-obj-${params?.backendNodeId ?? 1}` } };
+          }
+          if (method === 'Runtime.callFunctionOn') {
+            if (typeof opts.callFunctionOn === 'function') return opts.callFunctionOn(params);
+            if (String(params?.functionDeclaration ?? '').includes('aria-labelledby')) {
+              return { result: { value: { inputType: 'text', autocomplete: '', name: 'promo', id: '', ariaLabel: '', placeholder: '' } } };
+            }
+            return { result: { value: null } };
+          }
           if (method === 'Runtime.evaluate' && String(params.expression).includes('location.href')) {
             return {
               result: {
@@ -894,6 +905,97 @@ const ledgerFile = path.join(root, 'approval-ledger.json');
     assert.equal(unverifiedLegacyRes.reason, 'WORKFLOW_MANUAL_BARRIER');
     assert.equal(unverifiedLegacyRes.detail, 'unverified_click_target');
     assert.equal(labeledClicks, 0);
+
+    // Round 3 P1 fail-closed fault injection: DOM.describeNode gives type=text + aria-labelledby=code-label,
+    // DOM.resolveNode succeeds, Runtime.callFunctionOn throws (or returns exception / empty resolveNode) ->
+    // MUST return unverified_input (0 set_value dispatched), while normal input still succeeds!
+    const ariaLabelledDraft = importDevtoolsRecording({
+      title: 'Aria Labelled Input Fault Injection',
+      steps: [
+        { type: 'navigate', url: 'https://app.example.com/form' },
+        { type: 'change', selectors: [['#code-input']], value: 'IGNORED' }
+      ]
+    });
+    await writeDraft(ariaLabelledDraft, { WCU_TEST_CASE_DIR: casesDir });
+    await saveDraftAsWorkflow({ draftId: ariaLabelledDraft.draftId, name: 'Aria Labelled Input Case' }, { WCU_TEST_CASE_DIR: casesDir });
+    const ariaLabelledDef = await getCase('Aria Labelled Input Case', { WCU_TEST_CASE_DIR: casesDir });
+    for (const fault of [
+      {
+        label: 'Runtime.callFunctionOn throws',
+        tabOpts: {
+          url: 'https://app.example.com/form',
+          describeNode: () => ({ node: { backendNodeId: 33, attributes: ['type', 'text', 'id', 'code-input', 'aria-labelledby', 'code-label'] } }),
+          resolveNode: () => ({ object: { objectId: 'obj-code-33' } }),
+          callFunctionOn: () => { throw new Error('Runtime.callFunctionOn failed'); }
+        }
+      },
+      {
+        label: 'Runtime.callFunctionOn exceptionDetails',
+        tabOpts: {
+          url: 'https://app.example.com/form',
+          describeNode: () => ({ node: { backendNodeId: 33, attributes: ['type', 'text', 'id', 'code-input', 'aria-labelledby', 'code-label'] } }),
+          resolveNode: () => ({ object: { objectId: 'obj-code-33' } }),
+          callFunctionOn: () => ({ exceptionDetails: { text: 'Uncaught Error' } })
+        }
+      },
+      {
+        label: 'DOM.resolveNode returns no objectId',
+        tabOpts: {
+          url: 'https://app.example.com/form',
+          describeNode: () => ({ node: { backendNodeId: 33, attributes: ['type', 'text', 'id', 'code-input', 'aria-labelledby', 'code-label'] } }),
+          resolveNode: () => ({})
+        }
+      }
+    ]) {
+      let dispatchedSetValues = 0;
+      const faultTab = makeMockTab('agent', false, fault.tabOpts);
+      const faultRes = await executeBrowserWorkflow(
+        { operation: 'run', name: 'Aria Labelled Input Case' },
+        ariaLabelledDef,
+        {
+          lane: { ...mockLane, idFor: (t, id) => `${t.key}:${id}`, getBackendNodeForSelector: async () => ({ backendNodeId: 33, count: 1 }) },
+          tab: faultTab,
+          state: async () => ({ url: 'https://app.example.com/form', closed: false, dialog: false }),
+          call: async (act, input) => {
+            if (act === 'set_value' && !String(input?.elementId).endsWith(':address')) dispatchedSetValues++;
+            return { ok: true };
+          },
+          allowed: () => true,
+          deadline: Date.now() + 10000,
+          check: () => {},
+          env: iconOnlyEnv,
+          resolvedValues: { field_1: 'SHOULD_NOT_WRITE' }
+        }
+      );
+      assert.equal(faultRes.ok, false, `${fault.label} must fail closed`);
+      assert.equal(faultRes.reason, 'WORKFLOW_MANUAL_BARRIER');
+      assert.equal(faultRes.barrier, 'SENSITIVE_INPUT');
+      assert.equal(faultRes.detail, 'unverified_input');
+      assert.equal(dispatchedSetValues, 0, `${fault.label} must dispatch 0 set_value calls`);
+    }
+    // Positive control: normal input with valid DOM.resolveNode + Runtime.callFunctionOn succeeds:
+    let normalSetValues = 0;
+    const normalInputTab = makeMockTab('agent', false, { url: 'https://app.example.com/form' });
+    const normalRes = await executeBrowserWorkflow(
+      { operation: 'run', name: 'Aria Labelled Input Case' },
+      ariaLabelledDef,
+      {
+        lane: { ...mockLane, idFor: (t, id) => `${t.key}:${id}`, getBackendNodeForSelector: async () => ({ backendNodeId: 33, count: 1 }) },
+        tab: normalInputTab,
+        state: async () => ({ url: 'https://app.example.com/form', closed: false, dialog: false }),
+        call: async (act, input) => {
+          if (act === 'set_value' && !String(input?.elementId).endsWith(':address')) normalSetValues++;
+          return { ok: true };
+        },
+        allowed: () => true,
+        deadline: Date.now() + 10000,
+        check: () => {},
+        env: iconOnlyEnv,
+        resolvedValues: { field_1: 'benign_val' }
+      }
+    );
+    assert.equal(normalRes.ok, true);
+    assert.equal(normalSetValues, 1);
   }
 
   // S1 single-read pre-approval check: display prompt and gated snapshot come from ONE single resolution pass!

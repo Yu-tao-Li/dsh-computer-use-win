@@ -1,9 +1,10 @@
 import {createHash, createHmac, randomUUID, timingSafeEqual} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import path from 'node:path';
-import {realpathSync, readFileSync, statSync, lstatSync, openSync, writeFileSync, closeSync, unlinkSync} from 'node:fs';
+import {realpathSync, readFileSync, readdirSync, statSync, lstatSync, openSync, writeFileSync, closeSync, unlinkSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {atomicJson, IN_WSL} from './takeover.mjs';
+import {probeLocalPid} from './browser-wsl.mjs';
 import {pluginDataRoot} from './data-paths.mjs';
 import {DESKTOP_ONLY_TOOLS, isBrowserCall} from './catalog.mjs';
 import {formatText, overlayStrings, systemLocale} from './overlay-strings.mjs';
@@ -141,15 +142,59 @@ function readHostPorts(env = process.env) {
   return {ports, pending};
 }
 
+const USER_TAB_SHARD_RE = /^owner-[A-Za-z0-9_-]+\.json$/;
+
 function readUserTabs(env = process.env) {
   if (!env.WCU_USER_TABS_FILE) return {};
+  let baseTabs = {};
+  let baseIsSharded = false;
   try {
     const parsed = JSON.parse(readFileSync(env.WCU_USER_TABS_FILE, 'utf8'));
-    return parsed?.tabs && typeof parsed.tabs === 'object' ? parsed.tabs : {};
+    baseIsSharded = parsed?.sharded === true;
+    if (!baseIsSharded && parsed?.tabs && typeof parsed.tabs === 'object') {
+      baseTabs = parsed.tabs;
+    }
   } catch (error) {
-    if (error.code === 'ENOENT') return {};
+    if (error.code !== 'ENOENT') {
+      throw Error('WCU_POLICY_UNAVAILABLE: user tab approval state could not be read.');
+    }
+  }
+  const shardDir = `${env.WCU_USER_TABS_FILE}.d`;
+  let entries;
+  try {
+    entries = readdirSync(shardDir);
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+      return baseIsSharded ? {} : baseTabs;
+    }
     throw Error('WCU_POLICY_UNAVAILABLE: user tab approval state could not be read.');
   }
+  const shards = [];
+  for (const name of entries) {
+    if (!USER_TAB_SHARD_RE.test(name)) continue;
+    const file = path.join(shardDir, name);
+    let parsed;
+    try {
+      parsed = JSON.parse(readFileSync(file, 'utf8'));
+    } catch (error) {
+      if (error.code === 'ENOENT') continue;
+      throw Error('WCU_POLICY_UNAVAILABLE: user tab approval state could not be read.');
+    }
+    if (!parsed || typeof parsed !== 'object' || !parsed.tabs || typeof parsed.tabs !== 'object') continue;
+    if (Number.isInteger(parsed.pid) && parsed.pid > 0) {
+      const probe = probeLocalPid(parsed.pid, parsed.pidNs);
+      if (!probe.alive && probe.known) continue;
+    }
+    shards.push(parsed);
+  }
+  shards.sort((a, b) => Number(a.updatedAt ?? 0) - Number(b.updatedAt ?? 0));
+  const merged = baseIsSharded ? {} : { ...baseTabs };
+  for (const shard of shards) {
+    for (const [key, value] of Object.entries(shard.tabs)) {
+      merged[key] = value;
+    }
+  }
+  return merged;
 }
 
 export function canonicalizeBrowserUrl(value) {

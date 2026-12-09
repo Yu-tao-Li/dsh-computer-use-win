@@ -953,61 +953,80 @@ async function inspectLiveInputSensitivity(lane, tab, backendNodeId) {
       const k = String(attrs[i] ?? '').toLowerCase();
       attrMap[k] = String(attrs[i + 1] ?? '').trim();
     }
+    if (
+      isSensitiveFieldMeta({
+        inputType: attrMap.type || '',
+        autocomplete: attrMap.autocomplete || '',
+        name: attrMap.name || '',
+        id: attrMap.id || '',
+        ariaLabel: attrMap['aria-label'] || '',
+        placeholder: attrMap.placeholder || ''
+      })
+    ) {
+      return { sensitive: true, reason: 'live_sensitive_field' };
+    }
+    const resolved = await send('DOM.resolveNode', { backendNodeId });
+    objectId = resolved?.object?.objectId || '';
+    if (!objectId) {
+      return { sensitive: true, reason: 'unverified_input' };
+    }
     let liveMeta = null;
     try {
-      const resolved = await send('DOM.resolveNode', { backendNodeId }).catch(() => null);
-      objectId = resolved?.object?.objectId || '';
-      if (objectId) {
-        const evalRes = await send('Runtime.callFunctionOn', {
-          objectId,
-          functionDeclaration: `function() {
-            if (!this || this.nodeType !== 1) return null;
-            const attr = (k) => String(this.getAttribute(k) || '').trim();
-            const labelParts = [];
-            if (this.labels && this.labels.length) {
-              for (const lbl of Array.from(this.labels).slice(0, 4)) {
-                const txt = String(lbl.innerText || lbl.textContent || '').trim();
-                if (txt) labelParts.push(txt);
-              }
-            }
-            const labelledBy = attr('aria-labelledby');
-            if (labelledBy) {
-              for (const refId of labelledBy.split(/\\s+/).slice(0, 4)) {
-                const refEl = refId ? document.getElementById(refId) : null;
-                const txt = refEl ? String(refEl.innerText || refEl.textContent || '').trim() : '';
-                if (txt) labelParts.push(txt);
-              }
-            }
-            const closestLabel = this.closest ? this.closest('label') : null;
-            if (closestLabel) {
-              const txt = String(closestLabel.innerText || closestLabel.textContent || '').trim();
+      const evalRes = await send('Runtime.callFunctionOn', {
+        objectId,
+        functionDeclaration: `function() {
+          if (!this || this.nodeType !== 1) return null;
+          const attr = (k) => String(this.getAttribute(k) || '').trim();
+          const labelParts = [];
+          if (this.labels && this.labels.length) {
+            for (const lbl of Array.from(this.labels).slice(0, 4)) {
+              const txt = String(lbl.innerText || lbl.textContent || '').trim();
               if (txt) labelParts.push(txt);
             }
-            return {
-              inputType: String((typeof this.type === 'string' && this.type) || attr('type') || '').trim(),
-              autocomplete: attr('autocomplete'),
-              name: attr('name'),
-              id: attr('id'),
-              ariaLabel: [attr('aria-label'), ...labelParts].filter(Boolean).join(' ').slice(0, 240),
-              placeholder: attr('placeholder')
-            };
-          }`,
-          returnByValue: true
-        }).catch(() => null);
-        liveMeta = evalRes?.result?.value ?? null;
+          }
+          const labelledBy = attr('aria-labelledby');
+          if (labelledBy) {
+            for (const refId of labelledBy.split(/\\s+/).slice(0, 4)) {
+              const refEl = refId ? document.getElementById(refId) : null;
+              const txt = refEl ? String(refEl.innerText || refEl.textContent || '').trim() : '';
+              if (txt) labelParts.push(txt);
+            }
+          }
+          const closestLabel = this.closest ? this.closest('label') : null;
+          if (closestLabel) {
+            const txt = String(closestLabel.innerText || closestLabel.textContent || '').trim();
+            if (txt) labelParts.push(txt);
+          }
+          return {
+            inputType: String((typeof this.type === 'string' && this.type) || attr('type') || '').trim(),
+            autocomplete: attr('autocomplete'),
+            name: attr('name'),
+            id: attr('id'),
+            ariaLabel: [attr('aria-label'), ...labelParts].filter(Boolean).join(' ').slice(0, 240),
+            placeholder: attr('placeholder')
+          };
+        }`,
+        returnByValue: true
+      });
+      if (evalRes?.exceptionDetails) {
+        return { sensitive: true, reason: 'unverified_input' };
       }
+      liveMeta = evalRes?.result?.value ?? null;
     } finally {
       if (objectId) {
         await send('Runtime.releaseObject', { objectId }).catch(() => {});
       }
     }
+    if (!liveMeta || typeof liveMeta !== 'object') {
+      return { sensitive: true, reason: 'unverified_input' };
+    }
     const meta = {
-      inputType: liveMeta?.inputType || attrMap.type || '',
-      autocomplete: liveMeta?.autocomplete || attrMap.autocomplete || '',
-      name: liveMeta?.name || attrMap.name || '',
-      id: liveMeta?.id || attrMap.id || '',
-      ariaLabel: liveMeta?.ariaLabel || attrMap['aria-label'] || '',
-      placeholder: liveMeta?.placeholder || attrMap.placeholder || ''
+      inputType: liveMeta.inputType || attrMap.type || '',
+      autocomplete: liveMeta.autocomplete || attrMap.autocomplete || '',
+      name: liveMeta.name || attrMap.name || '',
+      id: liveMeta.id || attrMap.id || '',
+      ariaLabel: liveMeta.ariaLabel || attrMap['aria-label'] || '',
+      placeholder: liveMeta.placeholder || attrMap.placeholder || ''
     };
     if (isSensitiveFieldMeta(meta)) {
       return { sensitive: true, reason: 'live_sensitive_field' };
