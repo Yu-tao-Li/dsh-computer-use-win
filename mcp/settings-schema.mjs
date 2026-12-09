@@ -2,6 +2,7 @@
 // and the client build all consume these definitions.
 import {TOOL_NAMES} from './catalog.mjs';
 import {OVERLAY_STRINGS} from './overlay-strings.mjs';
+import {BROWSER_SIGNIN_MODES,BROWSER_SIGNIN_MATCH_MODES,MAX_SIGNIN_SITES,MAX_SIGNIN_SITE_LENGTH,normalizeSignInSites} from './browser-signin-policy.mjs';
 
 // custom: the program in browserPath (#109), a Firefox- or Chromium-family one.
 export const BROWSER_APPS = Object.freeze(['default', 'edge', 'chrome', 'firefox', 'custom']);
@@ -35,6 +36,9 @@ export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   browserApp: choice(BROWSER_APPS, 'default', '使用的浏览器 / Browser'),
   browserPath: {type:'text',default:'',maxLength:1024,allowEmpty:true,description:'自定义浏览器路径 / Custom browser executable'},
   browserSignIn: toggle(false, '记住登录 / Keep sign-ins'),
+  browserSignInMode: choice(BROWSER_SIGNIN_MODES, 'all', '保留登录范围 / Keep sign-ins scope'),
+  browserSignInMatch: choice(BROWSER_SIGNIN_MATCH_MODES, 'subdomains', '网站域名匹配方式 / Site domain matching'),
+  browserSignInSites: {type:'domains',default:Object.freeze([]),maxItems:MAX_SIGNIN_SITES,maxLength:MAX_SIGNIN_SITE_LENGTH,description:'允许保留登录的网站 / Sites allowed to keep sign-ins'},
   browserAttachUser: toggle(false, '远程调试连接 / Remote debugging'),
   browserAttachApp: choice(['default','chrome','edge'], 'default', '远程调试的浏览器 / Remote debugging browser'),
   // #112: the DSH browser extension connects the user's Chrome or Edge with no prompt.
@@ -96,6 +100,7 @@ export function createSettingsFields(z) {
       case 'shortcut': schema=z.string().pattern(STOP_SHORTCUT_PATTERN);break;
       case 'text': schema=z.string();break;
       case 'tools': schema=z.array(z.union(TOOL_NAMES.map(name=>z.const(name)))).max(TOOL_NAMES.length);break;
+      case 'domains': schema=z.array(z.string()).max(field.maxItems);break;
       default: throw new Error('Unknown setting type: '+field.type);
     }
     schema=schema.default(Array.isArray(field.default)?[...field.default]:field.default);
@@ -111,4 +116,5 @@ export function validateSetting(key, value) {
   if(field.type==='enum'&&!field.values.includes(value))throw new Error(`${key} must be ${field.values.join(', ')}`);
   if(field.type==='integer'&&(!Number.isSafeInteger(value)||value<field.min||value>field.max))throw new Error(`${key} must be an integer between ${field.min} and ${field.max}`);
   if(field.type==='text'&&(typeof value!=='string'||(!field.allowEmpty&&!value.trim())||value.length>field.maxLength||/[\r\n\x00-\x1f]/.test(value)))throw new Error(`${key} must be one line of ${field.allowEmpty?0:1}–${field.maxLength} characters`);
+  if(field.type==='domains')normalizeSignInSites(value);
 }

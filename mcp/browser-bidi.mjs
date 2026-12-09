@@ -359,6 +359,9 @@ export class BidiBrowserLane {
     this.launching ??= (async () => {
       let endpoint = this.env.WCU_BROWSER_BIDI_URL;
       if (!endpoint) {
+        if (this.env.WCU_BROWSER_SIGNIN === '1' && this.env.WCU_BROWSER_SIGNIN_MODE === 'allowlist') {
+          fail('BROWSER_SIGNIN_ALLOWLIST_UNSUPPORTED_IN_FIREFOX', 'Site-selected Keep sign-ins (allowlist) is only supported on Chromium browsers (Chrome, Edge, or custom Chromium); choose Chrome or Edge, or switch Keep sign-ins scope to All sites / turn Keep sign-ins off.');
+        }
         this.executable ??= await discoverGecko(this.env, this.progId);
         if (!this.executable) fail('BROWSER_LANE_UNAVAILABLE', 'no registered Firefox-family application found; set WCU_BROWSER_EXE');
         // Always headless: a visible Gecko window that never takes the

@@ -7,7 +7,9 @@ export function normalizeEnabledTools(value) {
 }
 
 import {DEFAULT_SETTINGS,SETTINGS_SCHEMA,BROWSER_APPS,SETTING_CHOICES,SETTING_SWITCHES,validateSetting} from './settings-schema.mjs';
+import {normalizeSignInSites,repairSignInSites} from './browser-signin-policy.mjs';
 export {DEFAULT_SETTINGS,BROWSER_APPS,STOP_SHORTCUT_PATTERN} from './settings-schema.mjs';
+export {BROWSER_SIGNIN_MODES,BROWSER_SIGNIN_MATCH_MODES,MAX_SIGNIN_SITES,normalizeSignInSite,normalizeSignInSites,parseSignInSitesInput,matchSignInSite,isUrlAllowedInSiteScope} from './browser-signin-policy.mjs';
 
 export function normalizeStopShortcut(value) {
   if (typeof value !== 'string') throw new Error('stopShortcut must be a string');
@@ -49,6 +51,16 @@ export function repairStaleSettings(input) {
     // A list made only of unknown names would leave no tool at all.
     if (known.length) value.enabledTools = known; else delete value.enabledTools;
   }
+  const signInSites = read('browserSignInSites');
+  if (Object.hasOwn(value, 'browserSignInSites') && signInSites !== undefined) {
+    const fixed = repairSignInSites(signInSites);
+    if (fixed.invalidType) {
+      reset('browserSignInSites');
+    } else if (fixed.dropped.length) {
+      repaired.push(`browserSignInSites: ${fixed.dropped.map(item => JSON.stringify(item)).join(', ')}`);
+      value.browserSignInSites = fixed.value;
+    }
+  }
   return { value, repaired, migrated };
 }
 
@@ -57,6 +69,7 @@ export function normalizeSettings(input = {}) {
   value.desktopTarget = LEGACY_DESKTOP_TARGETS[value.desktopTarget] ?? value.desktopTarget;
   for(const key of Object.keys(SETTINGS_SCHEMA))validateSetting(key,value[key]);
   value.enabledTools=normalizeEnabledTools(value.enabledTools);
+  value.browserSignInSites=normalizeSignInSites(value.browserSignInSites);
   if(value.toolPreset==='auto')value.toolPreset=value.enabledTools.length===TOOL_NAMES.length
     ? (value.mode==='lazy'?'lazy':'full') : 'custom';
   if(value.desktopTarget==='hyperv')value.browserAttachUser=false;
@@ -98,6 +111,9 @@ export function toolSelectionKey(input = {}) {
     browserApp:settings.browserEnabled?settings.browserApp:null,
     browserPath:settings.browserEnabled&&settings.browserApp==='custom'?settings.browserPath:null,
     browserSignIn:settings.browserEnabled?settings.browserSignIn:null,
+    browserSignInMode:settings.browserEnabled&&settings.browserSignIn?settings.browserSignInMode:null,
+    browserSignInMatch:settings.browserEnabled&&settings.browserSignIn&&settings.browserSignInMode==='allowlist'?settings.browserSignInMatch:null,
+    browserSignInSites:settings.browserEnabled&&settings.browserSignIn&&settings.browserSignInMode==='allowlist'?settings.browserSignInSites:null,
     browserAttachUser:settings.browserEnabled?settings.browserAttachUser:null,
     browserAttachApp:settings.browserEnabled&&settings.browserAttachUser?settings.browserAttachApp:null,
     browserExtension:settings.browserEnabled?settings.browserExtension:null,
@@ -108,7 +124,7 @@ export function toolSelectionKey(input = {}) {
 }
 
 export function browserRoutingInstructions(settings = {}, allowed = enabledToolsForSettings(settings)) {
-  const { computerUseEnabled, browserEnabled, browserFirst, browserVisible, browserSignIn, browserApp, browserAttachUser, browserExtension, desktopTarget } = normalizeSettings(settings);
+  const { computerUseEnabled, browserEnabled, browserFirst, browserVisible, browserSignIn, browserSignInMode, browserSignInMatch, browserSignInSites, browserApp, browserAttachUser, browserExtension, desktopTarget } = normalizeSettings(settings);
   if (!browserEnabled) return '';
   // The user's own browser comes first when one can be connected (the
   // extension, or remote debugging); a VM work mode has none.
@@ -141,6 +157,14 @@ export function browserRoutingInstructions(settings = {}, allowed = enabledTools
     policyIntro +
     windowDiscovery +
     (!allowed.includes('set_value') ? 'Opening a new browser tab is unavailable because set_value is disabled; explain this limitation instead of calling a disabled tool. '
+      : browserSignIn && browserSignInMode === 'allowlist'
+        ? (browserSignInSites.length
+          ? 'For a new web task use set_value elementId "new-tab" with the URL. ' + (local ? 'While the user\'s own browser is connected (list_windows lists it first, source "extension" or "user"), it opens there with their sign-ins; otherwise it opens ' : 'It opens ') +
+            `a background tab in the DSH browser: only selected sites (${browserSignInSites.join(', ')}; matching ${browserSignInMatch === 'exact' ? 'exact domain only' : 'domain and subdomains'}) use their own isolated persistent profiles, while all other sites open in a separate temporary profile without sign-ins. Inside a persistent site tab, navigating outside that site is blocked; open external URLs with "new-tab" or "dsh:new-tab" instead. ` +
+            dshTab + 'When a page asks to sign in, never type passwords or codes yourself: ask the user to sign in once in the DSH browser window (the window with the blue frame), wait until they say they are done, then read the page again. ' +
+            (browserVisible ? '' : 'The DSH browser window is hidden now, so first ask the user to turn on "Show window" (显示浏览器窗口) under Web and browser (网页与浏览器) in DSH Settings → Computer Use. ') +
+            'Signed in, you act as the user: before sending, posting, buying, deleting or changing account settings, ask the user unless they asked for exactly that step. '
+          : 'For a new web task use set_value elementId "new-tab" with the URL. ' + (local ? 'While the user\'s own browser is connected (list_windows lists it first, source "extension" or "user"), it opens there with their sign-ins; otherwise it opens ' : 'It opens ') + 'a temporary isolated DSH browser without sign-ins (Keep sign-ins is restricted to selected sites and none are selected yet). ' + dshTab)
       : browserSignIn ? 'For a new web task use set_value elementId "new-tab" with the URL. ' + (local ? 'While the user\'s own browser is connected (list_windows lists it first, source "extension" or "user"), it opens there with their sign-ins; otherwise it opens ' : 'It opens ') + 'a background tab in the DSH browser, whose profile is kept: sites the user signed in to there are still signed in. ' + dshTab + 'When a page asks to sign in, never type passwords or codes yourself: ask the user to sign in once in the DSH browser window (the window with the blue frame), wait until they say they are done, then read the page again. ' +
         (browserVisible ? '' : 'The DSH browser window is hidden now, so first ask the user to turn on "Show window" (显示浏览器窗口) under Web and browser (网页与浏览器) in DSH Settings → Computer Use. ') +
         'Signed in, you act as the user: before sending, posting, buying, deleting or changing account settings, ask the user unless they asked for exactly that step. '

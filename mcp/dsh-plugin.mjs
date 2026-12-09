@@ -37,6 +37,7 @@ import { createUpdateReadyHandler, UPDATE_READY_ROUTE } from './update-guard.mjs
 import { createNpmUpdateHandler, NPM_UPDATE_ROUTE } from './npm-update.mjs';
 import { createVisionCheckHandler, VISION_CHECK_ROUTE } from './vision-check.mjs';
 import { createBrowserCheckHandler, BROWSER_CHECK_ROUTE } from './browser-check.mjs';
+import { createBrowserSignInHandler, BROWSER_SIGNIN_ROUTE } from './browser-signin-store.mjs';
 import { backgroundRequestFile, startBackgroundDesktop } from './background-desktop.mjs';
 
 export const name = 'windows-computer-use';
@@ -163,7 +164,7 @@ export function bridgeConfig(config = {}, runtime = {}) {
   const toolMode = settings.toolPreset === 'lazy' ? 'lazy' : settings.mode === 'lite' ? 'lite' : 'full';
   return {
     serverName: 'wincu', transport: 'stdio', command: process.execPath, args: [entry],
-    env: { ELECTRON_RUN_AS_NODE: '1', WCU_IMAGE_MODE: 'file', WCU_COMPUTER_USE_ENABLED: settings.computerUseEnabled?'1':'0', WCU_BROWSER_ENABLED: settings.browserEnabled?'1':'0', WCU_BROWSER_ATTACH_USER: settings.browserAttachUser?'1':'0', WCU_BROWSER_ATTACH_APP: settings.browserAttachApp, WCU_BROWSER_HEADLESS: settings.browserVisible?'0':'1', WCU_BROWSER_APP: settings.browserApp, ...(settings.browserApp === 'custom' && settings.browserPath ? { WCU_BROWSER_EXE: settings.browserPath } : {}), WCU_BROWSER_SIGNIN: settings.browserSignIn?'1':'0', WCU_TOOL_MODE: toolMode, WCU_ENABLED_TOOLS: JSON.stringify(enabledToolsForSettings(settings)), WCU_SETTINGS_JSON: JSON.stringify(settings),
+    env: { ELECTRON_RUN_AS_NODE: '1', WCU_IMAGE_MODE: 'file', WCU_COMPUTER_USE_ENABLED: settings.computerUseEnabled?'1':'0', WCU_BROWSER_ENABLED: settings.browserEnabled?'1':'0', WCU_BROWSER_ATTACH_USER: settings.browserAttachUser?'1':'0', WCU_BROWSER_ATTACH_APP: settings.browserAttachApp, WCU_BROWSER_HEADLESS: settings.browserVisible?'0':'1', WCU_BROWSER_APP: settings.browserApp, ...(settings.browserApp === 'custom' && settings.browserPath ? { WCU_BROWSER_EXE: settings.browserPath } : {}), WCU_BROWSER_SIGNIN: settings.browserSignIn?'1':'0', WCU_BROWSER_SIGNIN_MODE: settings.browserSignInMode, WCU_BROWSER_SIGNIN_MATCH: settings.browserSignInMatch, WCU_BROWSER_SIGNIN_SITES: JSON.stringify(settings.browserSignInSites), WCU_TOOL_MODE: toolMode, WCU_ENABLED_TOOLS: JSON.stringify(enabledToolsForSettings(settings)), WCU_SETTINGS_JSON: JSON.stringify(settings),
       ...(runtime.backgroundFile && !isolated ? {WCU_BACKGROUND_FILE:runtime.backgroundFile} : {}),
       ...(process.env.DSH_HOME ? { DSH_HOME: process.env.DSH_HOME } : {}),
       ...(runtime.approvalSecret ? {WCU_APPROVAL_SECRET: runtime.approvalSecret,WCU_APPROVAL_LEDGER:runtime.approvalLedger, WCU_HOST_PID: String(process.pid),WCU_HOST_EXECUTABLE:process.execPath, WCU_HOST_PORTS: (runtime.hostPorts ?? []).join('|'), WCU_HOST_PORT_FILE:runtime.hostPortFile, WCU_USER_TABS_FILE:runtime.userTabsFile} : {}),
@@ -585,6 +586,63 @@ export async function apply(ctx, config) {
       try { return owner.webServer.register({ kind: 'exact', path: BROWSER_CHECK_ROUTE, handler: createBrowserCheckHandler({ settings: readSavedConfig }) }); }
       catch (error) { owner.logger.warn('dsh-computer-use-win: the browser check route is unavailable: %s', error?.message ?? error); return () => {}; }
     });
+    if (typeof owner.webServer.register === 'function') {
+      const isSignInClearBusy = () => {
+        if (owner.get('agents')?.list().some(agent => agent?.status === 'running')) return true;
+        try {
+          const saved = JSON.parse(readFileSync(runtime.stateFile, 'utf8'));
+          const guest = runningDesktop ? JSON.parse(runningDesktop)[0] === 'hyperv' : false;
+          if (saved.active > 0 && (guest || !Number.isSafeInteger(saved.pid) || processAlive(saved.pid))) return true;
+        } catch (error) {
+          if (['EACCES', 'EBUSY', 'EPERM'].includes(error?.code)) return true;
+        }
+        return false;
+      };
+      registerRoute(BROWSER_SIGNIN_ROUTE, createBrowserSignInHandler({
+        settings: readSavedConfig,
+        agentsRunning: isSignInClearBusy,
+        withIdleBrowserReleased: async (fn, activeIds = []) => {
+          let outcome;
+          selectionPending++;
+          const job = updates.then(async () => {
+            if (stopped) return;
+            if (isSignInClearBusy()) {
+              outcome = { removed: [], busy: [], inUse: activeIds };
+              return;
+            }
+            const previous = connection;
+            connection = undefined;
+            runningSelection = runningDesktop = undefined;
+            if (previous) {
+              try { await previous.dispose(); } catch (error) { logError(error); }
+              try { await previous.await(); } catch { }
+            }
+            try {
+              outcome = await fn();
+            } finally {
+              if (!stopped) {
+                const latest = { ...desired }, latestSelection = desiredKey;
+                try {
+                  const nextBridge = await prepareBridge({ ...config, ...latest });
+                  if (!stopped) {
+                    await replaceBridge(nextBridge);
+                    runningSelection = latestSelection;
+                    runningDesktop = desktopRoute(latest);
+                    syncAllAgents();
+                  }
+                } catch (error) {
+                  logError(error);
+                  selectionRetry = { at: Date.now() + 500, delay: 500 };
+                }
+              }
+            }
+          }).finally(() => { selectionPending--; });
+          updates = job.catch(() => {});
+          await job;
+          return outcome;
+        },
+      }));
+    }
     // Self-learning: the settings page lists, switches and deletes notes and
     // asks for a review. The learner is installed below; requests come later.
     if (typeof owner.webServer.register === 'function') owner.effect(() => {

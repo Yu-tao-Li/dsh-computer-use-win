@@ -26,6 +26,8 @@ import {
 import {pluginDataRoot} from './data-paths.mjs';
 import { linuxPath } from './takeover.mjs';
 import { assertBrowserUrl, assertUpload, canonicalizeBrowserUrl, canonicalFileUrl, isBlockedRuntimeRequestUrl, browserChildEnv as browserEnv } from './policy.mjs';
+import { isUrlAllowedInSiteScope, matchSignInSite, parseSignInSitesEnv, sitePolicyFingerprint, siteProfileDirName } from './browser-signin-policy.mjs';
+import { SITE_PROFILE_META_FILE } from './browser-signin-store.mjs';
 // Browser lane: Chromium pages over the Chrome DevTools Protocol (CDP).
 // A page is read as an accessibility outline whose element ids act inside the
 // page itself, so a tab can be read and operated in the background: no desktop
@@ -55,9 +57,11 @@ const APPS = {
 // (Edge 156). Throwaway-profile tabs never see them (they run in an isolated
 // context); on a kept Edge profile, Microsoft's sites are signed in.
 const FALLBACK_APPS = ['chrome', 'edge'];
-// How long a server that ends waits for its kept-profile browser to close and
-// save its cookies, which the browser otherwise writes out every 30 s.
+// How long a watcher waits after all clients vanish before closing a kept
+// browser, and how long graceful shutdown waits for a kept browser to finish
+// flushing Cookies/LocalStorage (first-run Edge profiles can take ~6-7 s).
 const CLOSE_MS = 3000;
+const SHUTDOWN_CLOSE_MS = 10000;
 // The process id of the server that runs the browser of a kept profile.
 const OWNER_FILE = 'dsh-server-pid';
 const LEASE_PREFIX = 'dsh-client-';
@@ -144,7 +148,7 @@ async function hostKeptProfile(configFile) {
   try { config = JSON.parse(readFileSync(configFile, 'utf8')); }
   catch { return; }
   finally { try { rmSync(configFile, { force: true }); } catch { } }
-  const { executablePath, executableName, args, profile, readyFile } = config;
+  const { executablePath, executableName, args, profile, readyFile, siteGuard = null } = config;
   const pipeName = `dsh-wcu-cdp-${randomBytes(16).toString('hex')}`;
   const pipePath = `\\\\.\\pipe\\${pipeName}`;
   const browserGuid = randomUUID();
@@ -170,10 +174,31 @@ async function hostKeptProfile(configFile) {
   const inflight = new Map();
   const clients = new Set();
   const sessionOwners = new Map();
+  const guardSessions = new Map();
 
   const sendUpstream = msg => {
     if (cdpPipe.closed) return false;
     try { cdpPipe.send(JSON.stringify(msg)); return true; } catch { return false; }
+  };
+
+  const sendInternal = (method, params = {}, sessionId, timeoutMs = 10000) => new Promise((resolve, reject) => {
+    const upId = ++nextUpId;
+    const timer = setTimeout(() => { inflight.delete(upId); reject(new Error(`Timed out waiting for ${method}`)); }, timeoutMs);
+    timer.unref?.();
+    inflight.set(upId, {
+      onReply: reply => { clearTimeout(timer); if (reply.error) reject(new Error(reply.error.message)); else resolve(reply.result); },
+      reject: err => { clearTimeout(timer); reject(err); },
+    });
+    if (!sendUpstream({ id: upId, method, params, ...(sessionId ? { sessionId } : {}) })) {
+      clearTimeout(timer);
+      inflight.delete(upId);
+      reject(new Error('Browser pipe closed'));
+    }
+  });
+
+  const broadcastEvent = payload => {
+    const buf = Buffer.from(JSON.stringify(payload), 'utf8');
+    for (const client of clients) sendWsServerFrame(client.socket, 1, buf);
   };
 
   const cleanupClient = client => {
@@ -199,6 +224,7 @@ async function hostKeptProfile(configFile) {
       try { client.socket.destroy(); } catch { }
     }
     sessionOwners.clear();
+    guardSessions.clear();
     for (const entry of inflight.values()) entry.reject?.(new Error('Browser closed during startup'));
     inflight.clear();
     try { pipeServer.close(); } catch { }
@@ -353,6 +379,51 @@ async function hostKeptProfile(configFile) {
       return;
     }
     if (msg.sessionId) {
+      const guard = guardSessions.get(msg.sessionId);
+      if (guard && siteGuard) {
+        if (msg.method === 'Target.attachedToTarget' && msg.params?.sessionId) {
+          const nestedSid = msg.params.sessionId;
+          const nestedWaiting = Boolean(msg.params.waitingForDebugger);
+          void (async () => {
+            if (nestedWaiting) await sendInternal('Runtime.runIfWaitingForDebugger', {}, nestedSid, 5000).catch(() => { });
+            await sendInternal('Target.detachFromTarget', { sessionId: nestedSid }, undefined, 3000).catch(() => { });
+          })();
+          return;
+        }
+        if (msg.method === 'Fetch.requestPaused') {
+          const reqUrl = msg.params?.request?.url ?? '';
+          const isMainFrame = !guard.mainFrameId || !msg.params?.frameId || msg.params.frameId === guard.mainFrameId;
+          const check = isMainFrame
+            ? isUrlAllowedInSiteScope(reqUrl, { site: siteGuard.site, sites: siteGuard.sites, match: siteGuard.matchMode })
+            : { allowed: true };
+          if (!check.allowed) {
+            const isPopupBlock = Boolean(guard.openerId && !guard.allowedDocLoaded);
+            // Notify clients BEFORE failing the request so tab.lastBlockedReason
+            // is populated before Chromium returns Page.navigate ERR_BLOCKED_BY_CLIENT.
+            broadcastEvent({
+              method: 'DSH.siteIsolationBlocked',
+              params: {
+                targetId: guard.targetId,
+                openerId: guard.openerId,
+                url: String(reqUrl).slice(0, 240),
+                allowedSite: siteGuard.site,
+                matchMode: siteGuard.matchMode,
+                matchedOtherSite: check.matchedSite || null,
+                popup: isPopupBlock,
+              },
+            });
+            sendInternal('Fetch.failRequest', { requestId: msg.params.requestId, errorReason: 'BlockedByClient' }, msg.sessionId, 3000).catch(() => { });
+            if (isPopupBlock && !guard.closing) {
+              guard.closing = true;
+              sendInternal('Target.closeTarget', { targetId: guard.targetId }, undefined, 3000).catch(() => { });
+            }
+          } else {
+            if (isMainFrame && reqUrl && !/^about:blank$/i.test(reqUrl)) guard.allowedDocLoaded = true;
+            sendInternal('Fetch.continueRequest', { requestId: msg.params.requestId }, msg.sessionId, 3000).catch(() => { });
+          }
+        }
+        return;
+      }
       const owner = sessionOwners.get(msg.sessionId);
       if (!owner || !clients.has(owner)) return;
       if (msg.method === 'Target.attachedToTarget' && msg.params?.sessionId) {
@@ -362,7 +433,48 @@ async function hostKeptProfile(configFile) {
       sendWsServerFrame(owner.socket, 1, Buffer.from(raw, 'utf8'));
       return;
     }
+    if (siteGuard && msg.method === 'Target.attachedToTarget' && msg.params?.sessionId) {
+      const childSid = msg.params.sessionId;
+      const targetInfo = msg.params.targetInfo ?? {};
+      const waiting = Boolean(msg.params.waitingForDebugger);
+      if (targetInfo.type === 'page') {
+        const rec = {
+          targetId: targetInfo.targetId,
+          openerId: targetInfo.openerId || targetInfo.openerFrameId || null,
+          mainFrameId: null,
+          allowedDocLoaded: false,
+          closing: false,
+        };
+        guardSessions.set(childSid, rec);
+        void (async () => {
+          let guardArmed = false;
+          try {
+            await sendInternal('Fetch.enable', { patterns: [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }] }, childSid, 5000);
+            guardArmed = true;
+          } catch { }
+          if (!guardArmed) {
+            // Fail closed: never resume a waiting page if Fetch isolation could not be armed.
+            if (waiting) await sendInternal('Target.closeTarget', { targetId: rec.targetId }, undefined, 3000).catch(() => { });
+            return;
+          }
+          if (waiting) {
+            await sendInternal('Runtime.runIfWaitingForDebugger', {}, childSid, 5000).catch(() => { });
+          }
+          // Fetch mainFrameId AFTER resuming the renderer (Page.getFrameTree blocks on a paused target).
+          // Until mainFrameId resolves, guard fails closed by treating Document requests as main-frame.
+          const tree = await sendInternal('Page.getFrameTree', {}, childSid, 5000).catch(() => null);
+          if (tree?.frameTree?.frame?.id) rec.mainFrameId = tree.frameTree.frame.id;
+        })();
+      } else {
+        void (async () => {
+          if (waiting) await sendInternal('Runtime.runIfWaitingForDebugger', {}, childSid, 5000).catch(() => { });
+          await sendInternal('Target.detachFromTarget', { sessionId: childSid }, undefined, 3000).catch(() => { });
+        })();
+      }
+      return;
+    }
     if (msg.method === 'Target.detachedFromTarget' && msg.params?.sessionId) {
+      if (guardSessions.delete(msg.params.sessionId)) return;
       const owner = sessionOwners.get(msg.params.sessionId);
       sessionOwners.delete(msg.params.sessionId);
       if (owner) {
@@ -372,6 +484,20 @@ async function hostKeptProfile(configFile) {
       return;
     }
     if (msg.method?.startsWith('Target.')) {
+      if ((msg.method === 'Target.targetCreated' || msg.method === 'Target.targetInfoChanged') && msg.params?.targetInfo?.targetId) {
+        const info = msg.params.targetInfo;
+        const opener = info.openerId || info.openerFrameId || null;
+        if (opener) {
+          for (const rec of guardSessions.values()) {
+            if (rec.targetId === info.targetId && !rec.openerId) rec.openerId = opener;
+          }
+        }
+      }
+      if (msg.method === 'Target.targetDestroyed' && msg.params?.targetId) {
+        for (const [sid, rec] of guardSessions) {
+          if (rec.targetId === msg.params.targetId) guardSessions.delete(sid);
+        }
+      }
       for (const client of clients) {
         if (!client.discovering) continue;
         if (msg.method === 'Target.targetCreated' && msg.params?.targetInfo?.targetId) {
@@ -391,20 +517,16 @@ async function hostKeptProfile(configFile) {
     pipeServer.listen(pipePath, resolve);
   });
 
-  const initId = ++nextUpId;
   try {
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { inflight.delete(initId); reject(new Error('Timed out waiting for Chrome pipe readiness')); }, 15000);
-      inflight.set(initId, {
-        onReply: reply => { clearTimeout(timer); if (reply.error) reject(new Error(reply.error.message)); else resolve(reply.result); },
-        reject: err => { clearTimeout(timer); reject(err); },
-      });
-      if (!sendUpstream({ id: initId, method: 'Browser.getVersion', params: {} })) {
-        clearTimeout(timer);
-        inflight.delete(initId);
-        reject(new Error('Failed to write initial CDP command'));
-      }
-    });
+    await sendInternal('Browser.getVersion', {}, undefined, 15000);
+    if (siteGuard) {
+      await sendInternal('Target.setAutoAttach', {
+        autoAttach: true,
+        waitForDebuggerOnStart: true,
+        flatten: true,
+        filter: [{ type: 'page', exclude: false }, { exclude: true }],
+      }, undefined, 10000);
+    }
   } catch (error) {
     if (!settledReady) {
       settledReady = true;
@@ -848,6 +970,9 @@ export class BrowserLane {
     this.disabled = env.WCU_BROWSER_LANE === 'off';
     this.app = env.WCU_BROWSER_APP === 'firefox' || Object.hasOwn(APPS, env.WCU_BROWSER_APP ?? '') ? env.WCU_BROWSER_APP : 'default';
     this.keepSignIns = env.WCU_BROWSER_SIGNIN === '1';
+    this.signInMode = this.keepSignIns && env.WCU_BROWSER_SIGNIN_MODE === 'allowlist' ? 'allowlist' : 'all';
+    this.signInMatch = env.WCU_BROWSER_SIGNIN_MATCH === 'exact' ? 'exact' : 'subdomains';
+    this.signInSites = this.signInMode === 'allowlist' ? parseSignInSitesEnv(env.WCU_BROWSER_SIGNIN_SITES) : [];
     this.attachUser = env.WCU_BROWSER_ATTACH_USER === '1';
     this.attachAttempts = new Map(); this.attachRequests = new Set();
     this.agentDir = resolveWslAgentDir(env, { ...this.wslOpts, pluginDataRoot: env.WCU_BROWSER_PROFILE ? undefined : pluginDataRoot(env) });
@@ -855,6 +980,8 @@ export class BrowserLane {
     this.tabs = new Map(); // tab key -> tab record
     this.byTarget = new Map(); this.bySession = new Map();
     this.backoff = new Map(); this.nextTab = 0; this.lastUsed = Date.now();
+    this.agentLaunches = new Map();
+    this.agentChildren = new Set();
     this.recordingTabs = new Set();
     this.recordingCleanups = new Map();
     this.recordingAutomationDepth = new Map();
@@ -1169,15 +1296,21 @@ export class BrowserLane {
 
   // Where a new tab opens: a named browser; the DSH browser for dsh:new-tab;
   // otherwise the user's own connected browser, and the DSH browser only when
-  // none is connected.
-  async newTabBrowser(browserKey, request) {
-    if (browserKey === DSH_BROWSER) return this.ensureAgent(request);
+  // none is connected. Under allowlist sign-ins, each selected site routes to
+  // its own isolated persistent browser and all other URLs route to a separate
+  // ephemeral browser.
+  async newTabBrowser(browserKey, request, targetUrl = '') {
+    if (browserKey === DSH_BROWSER) return this.ensureAgent(request, targetUrl);
     if (browserKey) {
       const browser = [...this.browsers.values()].find(item => item.key === browserKey && item.status === 'connected' && !item.cdp.closed);
       if (!browser) fail('BROWSER_TAB_NOT_FOUND', `no connected browser ${browserKey}; call list_windows for current browser ids`);
+      if (browser.allowedSite && targetUrl) {
+        const check = this.isAllowedInTabBrowser(targetUrl, browser);
+        if (!check.allowed) throw new Error(this.siteIsolationDeniedMessage(targetUrl, browser.allowedSite, check.matchedSite));
+      }
       return browser;
     }
-    return this.connectedPersonal(await this.userDefaultApp())[0] ?? this.ensureAgent(request);
+    return this.connectedPersonal(await this.userDefaultApp())[0] ?? this.ensureAgent(request, targetUrl);
   }
 
   // A plain new-tab fell back to the separate browser. Check the connection
@@ -1256,7 +1389,68 @@ export class BrowserLane {
   }
 
   agentProcessAlive() {
-    return Boolean(this.agentChild && this.agentChild.exitCode === null && !this.agentChild.killed);
+    if (this.agentChild && this.agentChild.exitCode === null && !this.agentChild.killed) return true;
+    for (const child of this.agentChildren) {
+      if (child && child.exitCode === null && !child.killed) return true;
+    }
+    return false;
+  }
+
+  resolveAgentSlot(rawUrl = '') {
+    if (!this.keepSignIns) return { kind: 'ephemeral', slotKey: 'ephemeral', kept: false, site: null };
+    if (this.signInMode === 'all') return { kind: 'kept-all', slotKey: 'kept-all', kept: true, site: null };
+    // allowlist mode: fail closed (0 persistent sites when the list is empty).
+    const matched = this.signInSites.length && rawUrl
+      ? matchSignInSite(rawUrl, { sites: this.signInSites, match: this.signInMatch })
+      : null;
+    if (matched) return { kind: 'kept-site', slotKey: `site:${matched}`, kept: true, site: matched };
+    return { kind: 'ephemeral', slotKey: 'ephemeral', kept: false, site: null };
+  }
+
+  isAllowedInTabBrowser(rawUrl, browser) {
+    if (!browser?.allowedSite) return { allowed: true, matchedSite: null };
+    return isUrlAllowedInSiteScope(rawUrl, { site: browser.allowedSite, sites: this.signInSites, match: this.signInMatch });
+  }
+
+  safeDisplayTarget(rawUrl) {
+    const text = String(rawUrl ?? '').trim();
+    try {
+      const parsed = new URL(text);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return `${parsed.origin}${parsed.pathname}`;
+      }
+      return `${parsed.protocol}//`;
+    } catch {
+      return clip(text || 'that address', 80);
+    }
+  }
+
+  siteIsolationDeniedMessage(rawUrl, allowedSite, matchedOtherSite = null) {
+    const targetLabel = this.safeDisplayTarget(rawUrl);
+    const scopeLabel = this.signInMatch === 'exact' ? 'exact domain only' : 'domain and subdomains';
+    const otherNote = matchedOtherSite ? ` (which belongs to its own separate persistent profile for ${matchedOtherSite})` : '';
+    return `BROWSER_SITE_ISOLATION_DENIED: this persistent DSH browser profile is isolated to ${allowedSite} (${scopeLabel}) and cannot navigate to ${targetLabel}${otherNote}. Open external addresses separately with set_value elementId "new-tab" or "dsh:new-tab" so they run in their own isolated profile without carrying cookies or form data.`;
+  }
+
+  writeSiteProfileMeta(profile, executable, site, policyFp, activeUrl) {
+    if (!site) return;
+    const metaPath = path.join(profile, SITE_PROFILE_META_FILE);
+    let prev = null;
+    try { prev = JSON.parse(readFileSync(metaPath, 'utf8')); } catch { }
+    const now = Date.now();
+    try {
+      writeJsonAtomic(metaPath, {
+        version: 1,
+        site,
+        browserKey: executable.key,
+        executablePath: executable.path,
+        matchMode: this.signInMatch,
+        policyFingerprint: policyFp,
+        activeUrl,
+        createdAt: Number.isFinite(prev?.createdAt) ? prev.createdAt : now,
+        lastUsedAt: now,
+      });
+    } catch { }
   }
 
   agentExecutable(app = this.resolvedApp) {
@@ -1270,9 +1464,10 @@ export class BrowserLane {
     return null;
   }
 
-  // The kept profile of a browser; the name stays clear of the throwaway
-  // profiles' profile-<pid>-* pattern, which launches clean up.
-  keptDir(executable) {
+  // The kept profile of a browser (or a single allowlisted site); names stay
+  // clear of the throwaway profiles' profile-<pid>-* pattern.
+  keptDir(executable, site = null) {
+    if (site) return path.join(this.agentDir, siteProfileDirName(executable.key, executable.path, site));
     if (executable.key === 'custom') {
       const identity = path.resolve(executable.path).toLowerCase();
       const suffix = createHash('sha256').update(identity).digest('hex').slice(0, 24);
@@ -1362,48 +1557,60 @@ export class BrowserLane {
     return [...this.browsers.values()].filter(browser => browser.status === 'connected' && !browser.cdp.closed);
   }
 
-  // Calls that arrive while the agent browser starts share that one launch;
+  // Calls that arrive while an agent browser slot starts share that launch;
   // each still answers its own cancellation.
-  async ensureAgent(request) {
-    const running = !this.agentLaunch && [...this.browsers.values()].find(browser => browser.source === 'agent' && browser.status === 'connected' && !browser.cdp.closed);
+  async ensureAgent(request, targetUrl = '') {
+    const slot = this.resolveAgentSlot(targetUrl);
+    const running = !this.agentLaunches.has(slot.slotKey) && [...this.browsers.values()].find(
+      browser => browser.source === 'agent' && browser.agentSlot === slot.slotKey && browser.status === 'connected' && !browser.cdp.closed
+    );
     if (running) return running;
-    this.agentLaunch ??= (async () => {
-      if (this.inWsl && this.keepSignIns) {
-        fail('BROWSER_KEPT_PROFILE_UNSUPPORTED_IN_WSL', 'Persistent kept-profile sign-ins (browserSignIn) are not supported in WSL yet; disable "Keep sign-ins" (WCU_BROWSER_SIGNIN=0) to use a temporary Linux browser session.');
-      }
-      await this.resolveApp();
-      const executable = this.agentExecutable();
-      if (!this.keepSignIns || !executable) return this.launchAgent();
-      mkdirSync(this.agentDir, { recursive: true });
-      return profileLock(this.keptDir(executable), () => this.launchAgent());
-    })().then(browser => {
-      this.agentStartError = undefined;
-      return browser;
-    }, error => {
-      const detail = String(error.message);
-      const code = /^(BROWSER_[A-Z_]+):/.exec(detail)?.[1] ?? 'BROWSER_LANE_UNAVAILABLE';
-      this.agentStartError = {
-        code, stage: 'startup', ...error.browserStartup,
-        detail: clip(detail.replace(/^BROWSER_[A-Z_]+:\s*/, ''), 320),
-      };
-      const message = detail.startsWith(code + ':') ? detail : `${code}: ${detail}`;
-      throw new Error(message + ' For a visible Windows window, use list_windows and pass its nativeWindowHandle to snapshot with browserTab "desktop".', { cause: error });
-    }).finally(() => { this.agentLaunch = null; });
-    const browser = await this.agentLaunch;
+    let pending = this.agentLaunches.get(slot.slotKey);
+    if (!pending) {
+      pending = (async () => {
+        if (this.inWsl && (slot.kept || (this.keepSignIns && this.signInMode === 'all'))) {
+          fail('BROWSER_KEPT_PROFILE_UNSUPPORTED_IN_WSL', 'Persistent kept-profile sign-ins (browserSignIn) are not supported in WSL yet; disable "Keep sign-ins" (WCU_BROWSER_SIGNIN=0) to use a temporary Linux browser session.');
+        }
+        await this.resolveApp();
+        const executable = this.agentExecutable();
+        if (!slot.kept || !executable) return this.launchAgent(slot);
+        mkdirSync(this.agentDir, { recursive: true });
+        return profileLock(this.keptDir(executable, slot.site), () => this.launchAgent(slot));
+      })().then(browser => {
+        this.agentStartError = undefined;
+        return browser;
+      }, error => {
+        const detail = String(error.message);
+        const code = /^(BROWSER_[A-Z_]+):/.exec(detail)?.[1] ?? 'BROWSER_LANE_UNAVAILABLE';
+        this.agentStartError = {
+          code, stage: 'startup', ...error.browserStartup,
+          detail: clip(detail.replace(/^BROWSER_[A-Z_]+:\s*/, ''), 320),
+        };
+        const message = detail.startsWith(code + ':') ? detail : `${code}: ${detail}`;
+        throw new Error(message + ' For a visible Windows window, use list_windows and pass its nativeWindowHandle to snapshot with browserTab "desktop".', { cause: error });
+      }).finally(() => {
+        if (this.agentLaunches.get(slot.slotKey) === pending) this.agentLaunches.delete(slot.slotKey);
+      });
+      this.agentLaunches.set(slot.slotKey, pending);
+    }
+    const browser = await pending;
     if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled while starting the agent browser');
     return browser;
   }
 
   agentStartup() {
     if (this.disabled) return { state: 'disabled' };
-    if (this.agentLaunch) return { state: 'starting' };
+    if (this.agentLaunches.size > 0) return { state: 'starting' };
     if ([...this.browsers.values()].some(browser => browser.source === 'agent' && browser.status === 'connected' && !browser.cdp.closed)) return { state: 'ready' };
     if (this.agentStartError) return { state: 'failed', error: this.agentStartError };
     return { state: 'notStarted' };
   }
 
-  async launchAgent() {
-    if (this.inWsl && this.keepSignIns) {
+  async launchAgent(slot = this.resolveAgentSlot()) {
+    const keepProfile = Boolean(slot?.kept);
+    const site = slot?.site || null;
+    const slotKey = slot?.slotKey || (keepProfile ? (site ? `site:${site}` : 'kept-all') : 'ephemeral');
+    if (this.inWsl && (keepProfile || (this.keepSignIns && this.signInMode === 'all'))) {
       fail('BROWSER_KEPT_PROFILE_UNSUPPORTED_IN_WSL', 'Persistent kept-profile sign-ins (browserSignIn) are not supported in WSL yet; disable "Keep sign-ins" (WCU_BROWSER_SIGNIN=0) to use a temporary Linux browser session.');
     }
     const headless = this.env.WCU_BROWSER_HEADLESS === '1';
@@ -1460,10 +1667,12 @@ export class BrowserLane {
     }
     let profile;
     let profileMeta = null;
-    if (this.keepSignIns) {
-      profile = this.keptDir(executable);
+    const browserLabel = site ? `${executable.name} (agent: ${site})` : `${executable.name} (agent)`;
+    const policyFp = site ? sitePolicyFingerprint({ site, sites: this.signInSites, match: this.signInMatch }) : null;
+    if (keepProfile) {
+      profile = this.keptDir(executable, site);
       mkdirSync(profile, { recursive: true });
-      const running = await this.keptBrowser(profile, executable);
+      const running = await this.keptBrowser(profile, executable, { slotKey, site, policyFp, browserLabel });
       if (running) return this.prepareAgent(running);
       // A headless browser would reopen the last tabs; with no session files
       // there are none. The session cookies stay (they are kept by the switch).
@@ -1501,11 +1710,11 @@ export class BrowserLane {
       '--disable-extensions',
       '--mute-audio',
       '--window-size=1280,900',
-      ...(this.keepSignIns ? ['--restore-last-session', '--hide-crash-restore-bubble'] : []),
+      ...(keepProfile ? ['--restore-last-session', '--hide-crash-restore-bubble'] : []),
       ...(this.env.WCU_TEST_WINDOW_X ? [`--window-position=${Number(this.env.WCU_TEST_WINDOW_X)},80`] : []),
       ...(headless ? ['--headless=new', 'about:blank'] : [AGENT_THEME, '--no-startup-window']),
     ];
-    if (this.keepSignIns) {
+    if (keepProfile) {
       const nonce = randomBytes(6).toString('hex');
       const configFile = path.join(profile, `dsh-host-${process.pid}-${nonce}.json`);
       const readyFile = path.join(profile, `dsh-host-${process.pid}-${nonce}.ready.json`);
@@ -1515,6 +1724,7 @@ export class BrowserLane {
         args: launchArgs,
         profile,
         readyFile,
+        ...(site ? { siteGuard: { site, sites: this.signInSites, matchMode: this.signInMatch } } : {}),
       });
       const host = spawn(process.execPath, [fileURLToPath(import.meta.url), '--host-kept-profile', configFile], {
         env: { ...browserEnv(this.env), ELECTRON_RUN_AS_NODE: '1' },
@@ -1551,7 +1761,7 @@ export class BrowserLane {
       const url = ready.url;
       let browser;
       try {
-        browser = await this.connect({ url, name: `${executable.name} (agent)`, source: 'agent' }, 10000);
+        browser = await this.connect({ url, name: browserLabel, source: 'agent' }, 10000);
       } catch (error) {
         try { if (ready.chromePid) process.kill(ready.chromePid); } catch { }
         try { if (ready.hostPid) process.kill(ready.hostPid); } catch { }
@@ -1559,9 +1769,13 @@ export class BrowserLane {
       }
       browser.headless = headless;
       browser.kept = profile;
+      browser.agentSlot = slotKey;
+      browser.allowedSite = site;
+      browser.siteMatchMode = site ? this.signInMatch : null;
       if (Number.isInteger(ready.chromePid) && ready.chromePid > 0) browser.pid = ready.chromePid;
       if (Number.isInteger(ready.hostPid) && ready.hostPid > 0) browser.hostPid = ready.hostPid;
       writeFileSync(path.join(profile, OWNER_FILE), String(process.pid));
+      if (site) this.writeSiteProfileMeta(profile, executable, site, policyFp, url);
       joinProfile(browser);
       const watcher = spawn(process.execPath, [fileURLToPath(import.meta.url), '--watch-profile', profile, url, String(browser.pid)], { env: { ...browserEnv(this.env), ELECTRON_RUN_AS_NODE: '1' }, stdio: 'ignore', windowsHide: true, detached: true });
       watcher.on('error', () => { }); watcher.unref();
@@ -1573,6 +1787,7 @@ export class BrowserLane {
       windowsHide: true,
       detached: false,
     });
+    this.agentChildren.add(child);
     child.unref();
     if (profileMeta && Number.isInteger(child.pid) && child.pid > 0) {
       profileMeta.browserPid = child.pid;
@@ -1582,6 +1797,8 @@ export class BrowserLane {
     const url = `pipe://${process.pid}/${child.pid}`;
     const pipeCdp = new Cdp(new BrowserPipe(child));
     child.once('exit', (code, signal) => {
+      this.agentChildren.delete(child);
+      if (this.agentChild === child) this.agentChild = null;
       if (profileMeta && existsSync(path.join(profile, '.wcu-profile-meta.json'))) {
         profileMeta.browserExited = true;
         try { writeJsonAtomic(path.join(profile, '.wcu-profile-meta.json'), profileMeta); } catch { }
@@ -1592,12 +1809,15 @@ export class BrowserLane {
         try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { }
       }, 500).unref();
     });
-    child.once('error', error => { processEnd.resolve({ processError: error.code ?? 'spawn error' }); });
+    child.once('error', error => { this.agentChildren.delete(child); processEnd.resolve({ processError: error.code ?? 'spawn error' }); });
     let browser;
     try {
-      browser = await this.connect({ url, cdp: pipeCdp, name: `${executable.name} (agent)`, source: 'agent', child, isolated: true, fs: this.inWsl ? 'linux' : 'win32', pidNs: this.pidNs }, 10000);
+      browser = await this.connect({ url, cdp: pipeCdp, name: browserLabel, source: 'agent', child, isolated: true, fs: this.inWsl ? 'linux' : 'win32', pidNs: this.pidNs }, 10000);
       browser.headless = headless;
       browser.tempProfileDir = profile;
+      browser.agentSlot = slotKey;
+      browser.allowedSite = null;
+      browser.siteMatchMode = null;
       if (profileMeta && Number.isInteger(browser.pid) && browser.pid > 0 && browser.pid !== profileMeta.browserPid) {
         profileMeta.browserPid = browser.pid;
         try { writeJsonAtomic(path.join(profile, '.wcu-profile-meta.json'), profileMeta); } catch { }
@@ -1637,17 +1857,25 @@ export class BrowserLane {
   // hand its window to that browser, so the lane connects to it instead. The
   // live-client leases decide when it can close, regardless of which client
   // started it. A port file of a browser that is gone is removed.
-  async keptBrowser(profile, executable) {
+  async keptBrowser(profile, executable, { slotKey = 'kept-all', site = null, policyFp = null, browserLabel = `${executable.name} (agent)` } = {}) {
     const url = activePort(profile);
     if (!url) return null;
     let browser;
-    try { browser = await this.connect({ url, name: `${executable.name} (agent)`, source: 'agent' }, 3000); }
+    try { browser = await this.connect({ url, name: browserLabel, source: 'agent' }, 3000); }
     catch {
       this.browsers.delete(url); this.backoff.delete(url);
       rmSync(path.join(profile, 'DevToolsActivePort'), { force: true });
       return null;
     }
     browser.kept = profile;
+    const closeAndClear = async () => {
+      try { await browser.cdp.send('Browser.close', {}, undefined, SHUTDOWN_CLOSE_MS); } catch { }
+      const until = Date.now() + SHUTDOWN_CLOSE_MS;
+      while (browser.pid && this.isOwnPidAlive(browser.pid, browser.pidNs) && Date.now() < until) await sleep(50);
+      if (browser.pid && this.isOwnPidAlive(browser.pid, browser.pidNs)) fail('BROWSER_PROFILE_BUSY', 'The previous DSH browser is still closing; retry once it closes.');
+      browser.cdp.close(); this.browsers.delete(url);
+      if (activePort(profile) === url) rmSync(path.join(profile, 'DevToolsActivePort'), { force: true });
+    };
     // One Chromium profile cannot run with two visibility modes. Reusing a
     // headless browser for a visible request silently hides the login window.
     if (browser.headless !== (this.env.WCU_BROWSER_HEADLESS === '1')) {
@@ -1656,18 +1884,32 @@ export class BrowserLane {
         browser.cdp.close(); this.browsers.delete(url);
         fail('BROWSER_VISIBILITY_CONFLICT', 'Another DSH session is using this kept browser with a different Show window setting. End that session or use matching settings, then retry; its browser was left open.');
       }
-      try { await browser.cdp.send('Browser.close', {}, undefined, CLOSE_MS); } catch { }
-      const until = Date.now() + CLOSE_MS;
-      while (browser.pid && this.isOwnPidAlive(browser.pid, browser.pidNs) && Date.now() < until) await sleep(50);
-      if (browser.pid && this.isOwnPidAlive(browser.pid, browser.pidNs)) fail('BROWSER_PROFILE_BUSY', 'The previous DSH browser is still closing; retry once it closes.');
-      browser.cdp.close(); this.browsers.delete(url);
-      if (activePort(profile) === url) rmSync(path.join(profile, 'DevToolsActivePort'), { force: true });
+      await closeAndClear();
       return null;
     }
+    // For site-isolated profiles, never share a running browser whose host-side
+    // site confinement policy (match mode or overlapping subdomain rules) differs.
+    if (site && policyFp) {
+      let meta = null;
+      try { meta = JSON.parse(readFileSync(path.join(profile, SITE_PROFILE_META_FILE), 'utf8')); } catch { }
+      if (!meta || meta.activeUrl !== url || meta.policyFingerprint !== policyFp) {
+        const clients = otherClients(browser);
+        if (clients.length) {
+          browser.cdp.close(); this.browsers.delete(url);
+          fail('BROWSER_SIGNIN_POLICY_CONFLICT', `Another DSH session is using the persistent browser for ${site} with a different domain matching policy. End that session or align Keep sign-ins settings, then retry.`);
+        }
+        await closeAndClear();
+        return null;
+      }
+    }
+    browser.agentSlot = slotKey;
+    browser.allowedSite = site;
+    browser.siteMatchMode = site ? this.signInMatch : null;
     let owner = NaN;
     try { owner = Number(readFileSync(path.join(profile, OWNER_FILE), 'utf8')); } catch { }
     browser.shared = owner !== process.pid && Number.isInteger(owner) && owner > 0 && this.isOwnPidAlive(owner, this.pidNs);
     if (!browser.shared) writeFileSync(path.join(profile, OWNER_FILE), String(process.pid));
+    if (site) this.writeSiteProfileMeta(profile, executable, site, policyFp, url);
     joinProfile(browser);
     return browser;
   }
@@ -1695,7 +1937,7 @@ export class BrowserLane {
   // When the server ends, a kept-profile browser it runs closes through the
   // browser itself, so the cookies of its last half minute are saved; close()
   // ends whatever is still running after timeoutMs.
-  async shutdown(timeoutMs = CLOSE_MS) {
+  async shutdown(timeoutMs = SHUTDOWN_CLOSE_MS) {
     await Promise.allSettled([...this.recordingCleanups.keys()].map(tabKey => this.runRecordingCleanups(tabKey)));
     await this.bidi?.shutdown();
     const kept = [...this.browsers.values()].filter(browser => browser.kept && browser.status === 'connected' && !browser.cdp.closed);
@@ -1758,7 +2000,15 @@ export class BrowserLane {
       }
       browser.cdp?.close();
     }
-    if (this.agentProcessAlive()) this.agentChild.kill();
+    if (this.agentChild && this.agentChild.exitCode === null && !this.agentChild.killed) {
+      try { this.agentChild.kill(); } catch { }
+    }
+    for (const child of [...this.agentChildren]) {
+      if (child && child.exitCode === null && !child.killed) {
+        try { child.kill(); } catch { }
+      }
+    }
+    this.agentChildren.clear();
     this.syncUserTabs({ closing: true });
     for (const browser of this.browsers.values()) {
       if (!browser.kept && browser.tempProfileDir && (!browser.child || browser.child.exitCode !== null || browser.child.signalCode !== null)) {
@@ -1789,7 +2039,7 @@ export class BrowserLane {
       // first gets CLOSE_MS to save its profile: killed sooner, a kept profile
       // lost the cookies of its last half minute (Edge 156).
       const { child } = browser;
-      if (child && !browser.relinquished && child.exitCode === null) setTimeout(() => { if (!browser.relinquished && !otherClients(browser).length && child.exitCode === null && child.signalCode === null) child.kill(); }, CLOSE_MS).unref();
+      if (child && !browser.relinquished && child.exitCode === null) setTimeout(() => { if (!browser.relinquished && !otherClients(browser).length && child.exitCode === null && child.signalCode === null) child.kill(); }, SHUTDOWN_CLOSE_MS).unref();
       return;
     }
     // Cancel on the browser's "started debugging" bar, or Stop in the
@@ -1798,6 +2048,21 @@ export class BrowserLane {
       if (browser.source === 'extension') {
         for (const tab of this.tabs.values()) if (tab.browser === browser) tab.downloads = [];
         this.onUserStop?.(params.reason);
+      }
+      return;
+    }
+    if (method === 'DSH.siteIsolationBlocked') {
+      if (browser.source === 'agent' && browser.allowedSite) {
+        const targetUrl = params.url ?? '';
+        const reason = this.siteIsolationDeniedMessage(targetUrl, params.allowedSite || browser.allowedSite, params.matchedOtherSite || null);
+        const tab = params.targetId ? this.byTarget.get(params.targetId) : null;
+        const opener = params.openerId ? this.byTarget.get(params.openerId) : null;
+        if (params.popup && opener) {
+          opener.blockedPopups ??= [];
+          opener.blockedPopups.push({ url: this.safeDisplayTarget(targetUrl), reason });
+        } else if (tab) {
+          tab.lastBlockedReason = reason;
+        }
       }
       return;
     }
@@ -2055,7 +2320,7 @@ export class BrowserLane {
     let created = false;
     if (!tab) {
       const key = this.shortKey('t', createHash('sha1').update(this.salt + info.targetId).digest('hex'), key => this.tabs.has(key));
-      tab = { key, browser, targetId: info.targetId, sessionId: null, loadWaiters: [], dialogWaiters: [], dialog: null, last: null, openedTabs: [], document: null, issued: null, chooser: null, requests: new Set(), downloads: [],
+      tab = { key, browser, targetId: info.targetId, sessionId: null, loadWaiters: [], dialogWaiters: [], dialog: null, last: null, openedTabs: [], blockedPopups: [], document: null, issued: null, chooser: null, requests: new Set(), downloads: [],
         loadSeq: 0, domReady: true, acting: 0, network: false, intercepting: false, queue: Promise.resolve(), idDocument: undefined, ids: new Map(), numbers: new Map() };
       this.tabs.set(tab.key, tab); this.byTarget.set(info.targetId, tab);
       created = true;
@@ -2080,7 +2345,7 @@ export class BrowserLane {
     for (const browser of browsers) {
       let tabs = [];
       try { tabs = (await this.pages(browser)).map(tab => { const shown = this.describeTab(tab); return { id: tab.key, title: clip(shown.title || '', 120), url: clip(shown.url || '', 200) }; }); } catch { continue; }
-      listed.push({ id: browser.key, name: browser.name, source: browser.source, processId: browser.pid, ...(browser.source === 'agent' ? { visible: !browser.headless } : {}), ...(personal(browser) ? { status: 'connected' } : {}), tabs: tabs.slice(0, MAX_LISTED_TABS),
+      listed.push({ id: browser.key, name: browser.name, source: browser.source, processId: browser.pid, ...(browser.source === 'agent' ? { visible: !browser.headless, ...(browser.allowedSite ? { site: browser.allowedSite, persistent: true, siteMatchMode: browser.siteMatchMode } : this.signInMode === 'allowlist' && this.keepSignIns ? { persistent: false } : {}) } : {}), ...(personal(browser) ? { status: 'connected' } : {}), tabs: tabs.slice(0, MAX_LISTED_TABS),
         ...(tabs.length > MAX_LISTED_TABS ? { moreTabs: tabs.length - MAX_LISTED_TABS } : {}), newTab: `${browser.key}:${NEW_TAB_ID}`,
         ...(browser.extensionUpdatePending ? { updateHint: 'Extension update pending. Ask the user to open Browser Connector in this browser’s toolbar and choose Apply extension update.' } : {}),
         ...(browser.librarySearch ? { library: { sources: ['bookmarks','history','sessions','topSites','downloads'],
@@ -2122,7 +2387,11 @@ export class BrowserLane {
       use: (local
         ? `set_value with only elementId "new-tab" and value "<url>" opens a background tab in the user's own browser ${local.name} (listed first), with their sign-ins. "dsh:new-tab" opens the separate DSH browser instead; use it only when the user asks for a separate browser.`
         : 'agent.state "notStarted" is normal before the first tab. set_value with only elementId "new-tab" and value "<url>" starts the DSH browser on demand. The new tab opens ' +
-          (this.keepSignIns ? 'in the DSH browser, whose profile is kept: sites the user signed in to there are still signed in.' : 'in a separate agent browser without sign-ins.')) +
+          (this.keepSignIns && this.signInMode === 'allowlist'
+            ? (this.signInSites.length
+              ? `in an isolated persistent DSH browser profile for selected sites (${this.signInSites.join(', ')}; ${this.signInMatch === 'exact' ? 'exact domain only' : 'domain and subdomains'}), and in a separate temporary profile without sign-ins for all other sites.`
+              : 'in a temporary isolated DSH browser without sign-ins (Keep sign-ins is limited to selected sites and none are selected yet).')
+            : this.keepSignIns ? 'in the DSH browser, whose profile is kept: sites the user signed in to there are still signed in.' : 'in a separate agent browser without sign-ins.')) +
         ' Use opened.id as browserTab for page reads. For desktop fallback, copy nativeWindowHandle from windows and omit browserTab or use "desktop"; observe fresh before using desktop coordinates.' +
         (listed.some(browser => browser.source !== 'agent') ? ' "<browser id>:new-tab" opens it in that connected browser.' : '')
     };
@@ -2206,7 +2475,8 @@ export class BrowserLane {
 
   onFetchPaused(tab, sessionId, params) {
     const reqUrl = params?.request?.url ?? '';
-    const isNavigation = Boolean(params?.isNavigationRequest);
+    const isDocument = params?.resourceType === 'Document';
+    const isNavigation = Boolean(params?.isNavigationRequest) || isDocument;
     let blocked = false;
     let reason = '';
     try {
@@ -2215,7 +2485,17 @@ export class BrowserLane {
       blocked = true;
       reason = 'WCU_POLICY_DENIED: invalid request URL.';
     }
-    if (blocked && (isNavigation || params?.resourceType === 'Document')) {
+    if (!blocked && tab.browser?.allowedSite && isDocument) {
+      const isMainFrame = !tab.mainFrameId || !params?.frameId || params.frameId === tab.mainFrameId;
+      if (isMainFrame) {
+        const siteCheck = this.isAllowedInTabBrowser(reqUrl, tab.browser);
+        if (!siteCheck.allowed) {
+          blocked = true;
+          reason = this.siteIsolationDeniedMessage(reqUrl, tab.browser.allowedSite, siteCheck.matchedSite);
+        }
+      }
+    }
+    if (blocked && isNavigation) {
       tab.lastBlockedReason = reason || 'WCU_POLICY_DENIED: request URL is blocked.';
     }
     const method = blocked ? 'Fetch.failRequest' : 'Fetch.continueRequest';
@@ -2333,9 +2613,16 @@ export class BrowserLane {
   }
 
   guardPage(tab, request) {
-    if (/^(?:chrome|edge|brave|about|chrome-extension|extension|moz-extension|devtools|view-source):/i.test(tab.url || '') && !/^about:blank$/i.test(tab.url))
+    if (/^chrome-error:/i.test(tab.url || '') && tab.lastBlockedReason) {
+      throw new Error(tab.lastBlockedReason);
+    }
+    if (/^(?:chrome|edge|brave|about|chrome-extension|extension|moz-extension|devtools|view-source|chrome-error):/i.test(tab.url || '') && !/^about:blank$/i.test(tab.url))
       fail('BROWSER_INTERNAL_PAGE', `${this.describeTab(tab).url} is a browser page that the lane does not read or operate; navigate the tab to a web address with set_value ${tab.key}:address`);
     assertBrowserUrl(tab.url || 'about:blank', { env: this.env, approved: request?.policyApproved === true, approvedFileUrl: tab.approvedFileUrl, grants: request?.approvalGrants });
+    if (tab.browser?.allowedSite) {
+      const siteCheck = this.isAllowedInTabBrowser(tab.url || 'about:blank', tab.browser);
+      if (!siteCheck.allowed) throw new Error(this.siteIsolationDeniedMessage(tab.url || '', tab.browser.allowedSite, siteCheck.matchedSite));
+    }
   }
 
   async redactNodes(tab, nodes) {
@@ -2621,6 +2908,10 @@ export class BrowserLane {
       const { currentIndex, entries } = await this.send(tab, 'Page.getNavigationHistory');
       const entry = entries[currentIndex + (chord === 'alt+left' ? -1 : 1)];
       if (!entry) fail('BROWSER_NO_HISTORY', `there is no page to go ${chord === 'alt+left' ? 'back' : 'forward'} to`);
+      if (tab.browser?.allowedSite) {
+        const siteCheck = this.isAllowedInTabBrowser(entry.url || '', tab.browser);
+        if (!siteCheck.allowed) throw new Error(this.siteIsolationDeniedMessage(entry.url || '', tab.browser.allowedSite, siteCheck.matchedSite));
+      }
       await this.send(tab, 'Page.navigateToHistoryEntry', { entryId: entry.id });
       return { navigated: chord === 'alt+left' ? 'back' : 'forward' };
     }
@@ -2693,7 +2984,7 @@ export class BrowserLane {
 
   async openTab(browserKey, value, request, call) {
     const url = this.normalizeUrl(value, request);
-    const browser = await this.newTabBrowser(browserKey, request);
+    const browser = await this.newTabBrowser(browserKey, request, url);
     browser.usedAt = Date.now();
     const firstVisibleWindow = browser.source === 'agent' && !browser.headless && ![...this.tabs.values()].some(tab => tab.browser === browser && !tab.closed);
     const { targetId } = await browser.cdp.send('Target.createTarget', { url: 'about:blank', background: true, ...(firstVisibleWindow ? { newWindow: true } : {}), ...(browser.contextId ? { browserContextId: browser.contextId } : {}) });
@@ -2872,7 +3163,7 @@ export class BrowserLane {
     if(coordinatePoint)target=`viewport (${coordinatePoint.x}, ${coordinatePoint.y})`;
     const needsResolvedObj = node !== null && !address && !coordinatePoint && ['click', 'double_click', 'invoke', 'move', 'set_value', 'scroll'].includes(action);
     let resolvedObj = needsResolvedObj ? await this.resolveElement(tab, node) : null;
-    tab.openedTabs = []; tab.chooser = null; tab.requests.clear(); tab.lastBlockedReason = null;
+    tab.openedTabs = []; tab.blockedPopups = []; tab.chooser = null; tab.requests.clear(); tab.lastBlockedReason = null;
     tab.acting++;
     const since = tab.loadSeq;
     // A user's tab intercepts the file chooser only while the lane acts on it.
@@ -2929,6 +3220,10 @@ export class BrowserLane {
         case 'set_value': {
           if (address) {
             const url = this.normalizeUrl(args.value, request);
+            if (tab.browser?.allowedSite) {
+              const siteCheck = this.isAllowedInTabBrowser(url, tab.browser);
+              if (!siteCheck.allowed) throw new Error(this.siteIsolationDeniedMessage(url, tab.browser.allowedSite, siteCheck.matchedSite));
+            }
             tab.approvedFileUrl = /^file:/i.test(url) ? canonicalFileUrl(url) : undefined;
             await this.navigate(tab, url);
             break;
@@ -3048,9 +3343,29 @@ export class BrowserLane {
       tab.requests.clear();
     }
     // What the action set off beyond this page: new tabs, downloads, a file chooser, a load still running.
+    if (tab.browser?.allowedSite && tab.openedTabs.some(item => !item.closed && (!item.url || /^about:blank$/i.test(item.url)))) {
+      for (let wait = Date.now() + 600; Date.now() < wait && tab.openedTabs.some(item => !item.closed && (!item.url || /^about:blank$/i.test(item.url)));) {
+        await sleep(30);
+      }
+    }
     const opened = tab.openedTabs.splice(0).filter(item => !item.closed).map(item => this.describeTab(item));
+    const blockedPopups = (tab.blockedPopups ?? []).splice(0);
+    const blockedNavigation = tab.lastBlockedReason || null;
+    if (blockedNavigation && (/^chrome-error:/i.test(tab.url || '') || (tab.browser?.allowedSite && !this.isAllowedInTabBrowser(tab.url || 'about:blank', tab.browser).allowed))) {
+      tab.lastBlockedReason = null;
+      throw new Error(blockedNavigation);
+    }
+    tab.lastBlockedReason = null;
     const notes = [];
     if (opened.length) { detail.openedTabs = opened; notes.push('The action opened a new tab (openedTabs); pass its id as browserTab to read it.'); }
+    if (blockedPopups.length) {
+      detail.blockedPopups = blockedPopups;
+      notes.push('External popups were blocked by site sign-in isolation; open external URLs separately with set_value elementId "new-tab" or "dsh:new-tab".');
+    }
+    if (blockedNavigation) {
+      detail.blockedNavigation = blockedNavigation;
+      notes.push(blockedNavigation);
+    }
     const downloads = reportDownloads(tab);
     if (downloads.length) {
       detail.downloads = downloads;
@@ -3218,8 +3533,8 @@ export class BrowserLane {
     const attachAttempt = attachCandidate ? this.attachAttempts.get(attachCandidate.key) : null;
     const natUnreachable = Boolean(this.inWsl && (attachCandidate?.natUnreachable || (this._wslNetworkingConfirmed && this._wslNetworkingMode === 'nat')));
     const networkingUnknown = Boolean(this.inWsl && !natUnreachable && (attachCandidate?.networkingUnknown || this._wslNetworkingUnknown));
-    return { enabled: !this.disabled, visible: this.env.WCU_BROWSER_HEADLESS !== '1', app: this.app, ...(this.resolvedApp !== undefined ? { resolvedApp: this.resolvedApp } : {}), keepSignIns: this.keepSignIns, ...(this.inWsl && this.keepSignIns ? { keptProfileUnsupportedInWsl: true } : {}), agent: this.agentStartup(),
-      agentBrowser: executable?.path ?? null, agentProfile: this.agentDir, ...(!this.inWsl && this.keepSignIns && executable ? { keptProfile: this.keptDir(executable) } : {}),
+    return { enabled: !this.disabled, visible: this.env.WCU_BROWSER_HEADLESS !== '1', app: this.app, ...(this.resolvedApp !== undefined ? { resolvedApp: this.resolvedApp } : {}), keepSignIns: this.keepSignIns, ...(this.keepSignIns ? { signInMode: this.signInMode, ...(this.signInMode === 'allowlist' ? { signInMatch: this.signInMatch, signInSites: this.signInSites } : {}) } : {}), ...(this.inWsl && this.keepSignIns ? { keptProfileUnsupportedInWsl: true } : {}), agent: this.agentStartup(),
+      agentBrowser: executable?.path ?? null, agentProfile: this.agentDir, ...(!this.inWsl && this.keepSignIns && this.signInMode === 'all' && executable ? { keptProfile: this.keptDir(executable) } : {}), ...(!this.inWsl && this.keepSignIns && this.signInMode === 'allowlist' && executable ? { keptSiteProfiles: Object.fromEntries(this.signInSites.map(site => [site, this.keptDir(executable, site)])) } : {}),
       endpoints: [...this.candidates(),...(attachCandidate?[attachCandidate]:[])].map(candidate => ({ name: candidate.name, source: candidate.source })),
       ...(this.attachUser ? { attachUser: natUnreachable
         ? { enabled: true, available: false, status: 'natUnreachable', error: NAT_UNREACHABLE_MESSAGE }

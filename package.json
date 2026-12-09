@@ -19,6 +19,8 @@
     "mcp/browser-frames.mjs",
     "mcp/browser-pipe.mjs",
     "mcp/browser-profile-lock.mjs",
+    "mcp/browser-signin-policy.mjs",
+    "mcp/browser-signin-store.mjs",
     "mcp/browser-wsl.mjs",
     "mcp/browser.mjs",
     "mcp/catalog.mjs",

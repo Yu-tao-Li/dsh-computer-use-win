@@ -172,6 +172,9 @@ window.__ModuleLoader__.load({
   "browserApp": "default",
   "browserPath": "",
   "browserSignIn": false,
+  "browserSignInMode": "all",
+  "browserSignInMatch": "subdomains",
+  "browserSignInSites": [],
   "browserAttachUser": false,
   "browserAttachApp": "default",
   "browserExtension": true,
@@ -290,6 +293,17 @@ window.__ModuleLoader__.load({
   },
   "browserSignIn": {
     "type": "boolean"
+  },
+  "browserSignInMode": {
+    "type": "enum"
+  },
+  "browserSignInMatch": {
+    "type": "enum"
+  },
+  "browserSignInSites": {
+    "type": "domains",
+    "maxLength": 253,
+    "maxItems": 64
   },
   "browserAttachUser": {
     "type": "boolean"
@@ -673,6 +687,57 @@ window.__ModuleLoader__.load({
     "learnMore": "了解更多",
     "browserSignIn": "保留网站登录",
     "browserSignInHint": "登录过的网站下次不用再登录，和你自己的浏览器分开。",
+    "signInScope": "保留范围",
+    "signInScopeHint": "选“仅指定网站”后，只有列出的网站独立保留登录，其余网站都走临时配置。",
+    "signInModeAll": "全部网站",
+    "signInModeAllowlist": "仅指定网站",
+    "signInSummaryAll": "在 DSH 浏览器中登录过的网站都会保留登录；改选“仅指定网站”可缩小暴露范围。",
+    "signInSummaryEmpty": "尚未添加网站，当前所有网页都走临时配置，不会保留登录。",
+    "signInSummaryAllowlist": "仅以下 {count} 个网站各自独立保留登录（{match}），其余网站全走临时配置。",
+    "signInSitePlaceholder": "输入域名或网址，如 github.com",
+    "signInSiteAdd": "添加",
+    "signInSiteRemove": "移除",
+    "signInSiteAllow": "重新允许",
+    "signInSiteStoredTag": "已保存",
+    "signInSiteActiveTag": "使用中",
+    "signInSiteOffTag": "已停用",
+    "signInSiteEnabledTag": "已启用",
+    "signInSitePrevLabel": "本地曾保存过登录：",
+    "signInAdvancedSummary": "高级选项（域名匹配与已保留数据）",
+    "signInAdvancedSummaryCount": "高级选项（域名匹配 · 已存 {count} 份）",
+    "signInMatchTitle": "域名匹配",
+    "signInMatchHint": "决定填 github.com 时是否包含子域名（如 gist.github.com）。",
+    "signInMatchSubdomains": "包含子域名",
+    "signInMatchExact": "仅精确域名",
+    "signInMatchDescSubdomains": "如填 github.com，gist.github.com 等子域名也共用该网站的独立登录配置。",
+    "signInMatchDescExact": "如填 github.com，仅 github.com 本身保留登录，其他子域名走临时配置。",
+    "signInMatchAllNote": "切换为“仅指定网站”后生效。",
+    "signInStoredTitle": "已保留的登录数据",
+    "signInStoredRefresh": "刷新",
+    "signInStoredEmpty": "本地还没有保存过网站登录数据。",
+    "signInStoredAllLabel": "全部网站共享配置",
+    "signInStoredUnknownSite": "独立站点配置",
+    "signInStoredClear": "清除数据",
+    "signInStoredClearAll": "清空全部",
+    "signInStoredConfirm": "确认清除",
+    "signInStoredCancel": "取消",
+    "signInStoredClearing": "清除中…",
+    "signInStoredCleared": "已清除选中的登录数据。",
+    "signInStoredInUse": "当前有任务正在使用该浏览器，请等任务结束后再清除。",
+    "signInStoredBusy": "文件夹正被其他浏览器窗口占用，请先关闭该窗口再试。",
+    "signInStoredFailed": "清除没有完成，请重试。",
+    "signInLeftoverNote": "本地仍保留 {count} 份已保存的网站登录数据",
+    "signInLeftoverManage": "查看与清除",
+    "signInStepAllowlist": "独立站点配置默认拦截跨站跳转；如需第三方单点登录，建议改用本地浏览器扩展。",
+    "signInErrEmpty": "请输入网站域名，例如 github.com。",
+    "signInErrScheme": "仅支持 HTTPS 网站域名，不支持 http:// 或其他协议。",
+    "signInErrIp": "不支持 IP 地址，请填写网站域名。",
+    "signInErrPublicSuffix": "请填写具体网站域名，不能仅填公共后缀（如 {value}）。",
+    "signInErrInvalid": "域名格式无效：{value}",
+    "signInErrDuplicate": "该网站已在列表中：{value}",
+    "signInErrLimit": "最多支持添加 {max} 个网站。",
+    "signInBrowserCustom": "自定义浏览器",
+    "signInWslNotice": "WSL 暂不支持保留网站登录，请在 Windows 下使用或关闭此开关。",
     "signInSetup": "保留网站登录的用法",
     "signInStep1": "在蓝框的 DSH 浏览器里登录一次，之后自动保持；你自己的浏览器无需设置。",
     "signInStep2": "需要登录时会暂停请你亲自操作，密码和验证码由你输入，DSH 不代填。",
@@ -1326,6 +1391,57 @@ window.__ModuleLoader__.load({
     "learnMore": "Learn more",
     "browserSignIn": "Keep sign-ins",
     "browserSignInHint": "Sites you sign in to stay signed in, kept apart from your own browser.",
+    "signInScope": "Keep scope",
+    "signInScopeHint": "With Selected sites only, each listed site gets its own persistent profile; all other sites stay temporary.",
+    "signInModeAll": "All sites",
+    "signInModeAllowlist": "Selected sites",
+    "signInSummaryAll": "Every site you sign in to in the DSH browser stays signed in. Switch to Selected sites to reduce exposure.",
+    "signInSummaryEmpty": "No sites selected yet. All pages currently open in a temporary profile without keeping sign-ins.",
+    "signInSummaryAllowlist": "Only the {count} site(s) below keep sign-ins in isolated profiles ({match}); all other sites stay temporary.",
+    "signInSitePlaceholder": "Domain or URL, e.g. github.com",
+    "signInSiteAdd": "Add",
+    "signInSiteRemove": "Remove",
+    "signInSiteAllow": "Allow",
+    "signInSiteStoredTag": "Saved",
+    "signInSiteActiveTag": "Active",
+    "signInSiteOffTag": "Inactive",
+    "signInSiteEnabledTag": "Allowed",
+    "signInSitePrevLabel": "Saved locally (inactive):",
+    "signInAdvancedSummary": "Advanced (domain matching & saved data)",
+    "signInAdvancedSummaryCount": "Advanced (domain matching · {count} saved)",
+    "signInMatchTitle": "Domain match",
+    "signInMatchHint": "Choose whether a rule like github.com also covers subdomains such as gist.github.com.",
+    "signInMatchSubdomains": "Include subdomains",
+    "signInMatchExact": "Exact domain only",
+    "signInMatchDescSubdomains": "For example, github.com also covers subdomains such as gist.github.com inside that site's isolated profile.",
+    "signInMatchDescExact": "For example, github.com matches only github.com itself; subdomains open in a separate temporary profile.",
+    "signInMatchAllNote": "Applies when Scope is set to Selected sites.",
+    "signInStoredTitle": "Saved sign-in profiles",
+    "signInStoredRefresh": "Refresh",
+    "signInStoredEmpty": "No saved website sign-in data found locally.",
+    "signInStoredAllLabel": "All-sites shared profile",
+    "signInStoredUnknownSite": "Isolated site profile",
+    "signInStoredClear": "Clear data",
+    "signInStoredClearAll": "Clear all",
+    "signInStoredConfirm": "Confirm",
+    "signInStoredCancel": "Cancel",
+    "signInStoredClearing": "Clearing…",
+    "signInStoredCleared": "Cleared the selected sign-in data.",
+    "signInStoredInUse": "A running task is using this browser. Wait until it finishes, then clear again.",
+    "signInStoredBusy": "Another browser window is locking this folder. Close it first, then try again.",
+    "signInStoredFailed": "Could not clear the saved data. Try again.",
+    "signInLeftoverNote": "{count} saved website sign-in profile(s) remain on disk",
+    "signInLeftoverManage": "Inspect / clear",
+    "signInStepAllowlist": "Isolated site profiles block cross-site redirects; for third-party SSO sign-ins, use your local browser extension.",
+    "signInErrEmpty": "Enter a website domain such as github.com.",
+    "signInErrScheme": "Only HTTPS website domains are supported.",
+    "signInErrIp": "IP addresses are not supported; enter a website domain.",
+    "signInErrPublicSuffix": "Specify a concrete site rather than a public suffix ({value}).",
+    "signInErrInvalid": "Invalid domain: {value}",
+    "signInErrDuplicate": "Already in the list: {value}",
+    "signInErrLimit": "You can add at most {max} sites.",
+    "signInBrowserCustom": "Custom browser",
+    "signInWslNotice": "Persistent sign-ins are not supported in WSL yet; disable Keep sign-ins or run on Windows.",
     "signInSetup": "How to keep website sign-ins",
     "signInStep1": "Sign in once inside the blue-framed DSH browser window to stay logged in; your personal browser stays untouched.",
     "signInStep2": "When a site asks to log in, DSH pauses for you to enter passwords and codes yourself.",
@@ -2056,7 +2172,34 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-browser-fallback{margin-top:10px}
       [data-wincu-settings] .wcu-browser-fallback:not([open])>:not(summary),
       [data-wincu-settings] [data-wincu-signin-notice]:not([open])>:not(summary),
+      [data-wincu-settings] [data-wincu-signin-advanced]:not([open])>:not(summary),
       [data-wincu-settings] [data-wincu-extension-guide] details:not([open])>:not(summary){display:none}
+      [data-wincu-settings] .wcu-signin-panel{margin:10px 0 4px;padding:10px 14px;border-radius:var(--dsw-radius-md,12px);background:var(--wcu-sunken);border:.5px solid var(--wcu-line);font-size:12.5px;line-height:1.55;color:var(--wcu-muted)}
+      [data-wincu-settings] .wcu-signin-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px}
+      [data-wincu-settings] .wcu-signin-label{display:inline-flex;align-items:center;gap:2px;font-size:13px;font-weight:600;color:var(--wcu-fg)}
+      [data-wincu-settings] .wcu-signin-row .wcu-segment label{padding:2px 10px;font-size:12px;white-space:nowrap}
+      [data-wincu-settings] .wcu-signin-summary{margin:6px 0 0;font-size:12px;line-height:1.55;color:var(--wcu-subtle)}
+      [data-wincu-settings] .wcu-signin-add{display:flex;align-items:center;gap:6px;margin:8px 0 4px}
+      [data-wincu-settings] .wcu-signin-add input.wcu-control{flex:1;min-width:0;height:30px;padding:4px 8px;font-size:12.5px}
+      [data-wincu-settings] .wcu-signin-list{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:4px}
+      [data-wincu-settings] .wcu-signin-item{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:5px 8px;border:.5px solid var(--wcu-line);border-radius:var(--dsw-radius-sm,8px);background:var(--wcu-control)}
+      [data-wincu-settings] .wcu-signin-item-main{flex:1;min-width:120px;display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px}
+      [data-wincu-settings] .wcu-signin-domain{font:12px/1.4 Consolas,'Cascadia Mono',monospace;color:var(--wcu-fg);overflow-wrap:anywhere}
+      [data-wincu-settings] .wcu-signin-meta{font-size:11.5px;color:var(--wcu-subtle)}
+      [data-wincu-settings] .wcu-signin-actions{display:inline-flex;align-items:center;gap:8px;margin-left:auto}
+      [data-wincu-settings] .wcu-signin-link{height:20px;padding:0;border:0;border-radius:0;background:none;color:var(--dsw-alias-label-link,#71a7ff);font-size:12px;line-height:20px}
+      [data-wincu-settings] .wcu-signin-link:hover:enabled{background:none;text-decoration:underline}
+      [data-wincu-settings] .wcu-signin-link[data-danger]{color:var(--dsw-alias-state-error-primary,#d93f3f)}
+      [data-wincu-settings] .wcu-signin-prev{margin:8px 0 0;padding-top:6px;border-top:.5px solid var(--wcu-line)}
+      [data-wincu-settings] .wcu-signin-prev-head{font-size:12px;color:var(--wcu-subtle);margin-bottom:4px}
+      [data-wincu-settings] .wcu-signin-advanced{margin:8px 0 0;padding-top:6px;border-top:.5px solid var(--wcu-line)}
+      [data-wincu-settings] .wcu-signin-advanced>summary{padding:2px 0;font-size:12.5px;color:var(--wcu-muted)}
+      [data-wincu-settings] .wcu-signin-advanced-body{margin-top:8px;display:flex;flex-direction:column;gap:10px}
+      [data-wincu-settings] .wcu-signin-stored-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+      [data-wincu-settings] .wcu-signin-stored-head>strong{font-size:12.5px;font-weight:600;color:var(--wcu-fg);margin:0}
+      [data-wincu-settings] .wcu-signin-stored-tools{display:inline-flex;align-items:center;gap:8px;margin-left:auto}
+      [data-wincu-settings] .wcu-signin-leftover{margin:8px 0 0;padding:8px 12px;border-radius:var(--dsw-radius-sm,8px);background:var(--wcu-sunken);border:.5px solid var(--wcu-line);font-size:12px;color:var(--wcu-muted)}
+      [data-wincu-settings] .wcu-signin-leftover-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
       [data-wincu-settings] [data-wincu-extension-online-prompt]:not([open]){margin-bottom:6px}
       [data-wincu-settings] .wcu-guide-head{display:flex;align-items:center;gap:8px;margin:0 0 6px}
       [data-wincu-settings] .wcu-guide-head>strong{flex:1;margin:0}
@@ -2205,7 +2348,70 @@ window.__ModuleLoader__.load({
     // (mcp/browser-extension-install.mjs). Browsers have no link or command
     // line that opens their extensions page, so the guide shows the address.
     const BROWSER_EXTENSION_ROUTE='/dsh-computer-use-win/api/browser-extension';
+    const BROWSER_SIGNIN_ROUTE='/dsh-computer-use-win/api/browser-signin';
     const EXTENSION_BROWSERS={edge:'Edge',chrome:'Chrome',brave:'Brave',chromium:'Chromium'};
+    const SIGNIN_PUBLIC_SUFFIXES=new Set([
+      'co.uk','org.uk','ac.uk','gov.uk','me.uk','net.uk',
+      'com.cn','net.cn','org.cn','gov.cn','edu.cn','ac.cn',
+      'com.hk','org.hk','edu.hk','gov.hk','net.hk',
+      'com.tw','org.tw','edu.tw','gov.tw','net.tw',
+      'co.jp','ne.jp','or.jp','go.jp','ac.jp','ed.jp',
+      'com.au','net.au','org.au','edu.au','gov.au',
+      'co.kr','or.kr','ne.kr','go.kr','ac.kr',
+      'com.sg','org.sg','edu.sg','gov.sg',
+      'com.my','com.br','com.mx','com.tr','com.vn','com.ph','com.ar',
+      'co.in','net.in','org.in','co.nz','co.za','co.id','co.il','co.th',
+      'github.io','gitlab.io','pages.dev','vercel.app','netlify.app',
+      'herokuapp.com','appspot.com','web.app','firebaseapp.com',
+      'cloudfront.net','amazonaws.com','azurewebsites.net','workers.dev',
+      'r2.dev','blogspot.com','wordpress.com','tumblr.com','notion.site',
+      'onrender.com','fly.dev','railway.app','repl.co'
+    ]);
+    const SIGNIN_LABEL_RE=/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+    const SIGNIN_IPV4_RE=/^\d+(?:\.\d+){1,3}$/;
+    const SIGNIN_NUM_IP_RE=/^(?:0x[0-9a-f]+|0[0-7]+|\d+)(?:\.(?:0x[0-9a-f]+|0[0-7]+|\d+))*$/i;
+    function normalizeSignInSiteClient(raw){
+      const trimmed=String(raw??'').trim();
+      if(!trimmed)return {ok:false,reason:'empty',value:''};
+      if(trimmed.length>2048||/[\r\n\x00-\x1f\s]/.test(trimmed))return {ok:false,reason:'invalid',value:trimmed};
+      let candidate=trimmed,scheme=null;
+      if(/^[a-z][a-z0-9+.-]*:\/\//i.test(candidate)){
+        scheme=/^([a-z][a-z0-9+.-]*):\/\//i.exec(candidate)[1].toLowerCase();
+        if(scheme!=='https'&&scheme!=='http')return {ok:false,reason:'scheme',value:trimmed};
+      }else{
+        if(candidate.includes('@'))return {ok:false,reason:'invalid',value:trimmed};
+        if(/^[a-z][a-z0-9+.-]*:/i.test(candidate))return {ok:false,reason:'scheme',value:trimmed};
+        if(candidate.startsWith('*.')){
+          candidate=candidate.slice(2);
+          if(!candidate||candidate.includes('*'))return {ok:false,reason:'invalid',value:trimmed};
+        }else if(candidate.includes('*'))return {ok:false,reason:'invalid',value:trimmed};
+        candidate='https://'+candidate;
+      }
+      let parsed;
+      try{parsed=new URL(candidate);}catch{return {ok:false,reason:'invalid',value:trimmed};}
+      if(parsed.username||parsed.password)return {ok:false,reason:'invalid',value:trimmed};
+      const host=parsed.hostname.toLowerCase().replace(/\.$/,'');
+      if(!host||host.length>253)return {ok:false,reason:'invalid',value:trimmed};
+      const isLocalTest=host.endsWith('.localhost')&&host.split('.').length>=2&&host.split('.').every(l=>SIGNIN_LABEL_RE.test(l));
+      if(scheme==='http'&&!isLocalTest)return {ok:false,reason:'scheme',value:trimmed};
+      if(host.includes(':')||host.startsWith('[')||SIGNIN_IPV4_RE.test(host)||SIGNIN_NUM_IP_RE.test(host))return {ok:false,reason:'ip',value:trimmed};
+      const labels=host.split('.');
+      if(labels.length<2||labels.some(l=>!SIGNIN_LABEL_RE.test(l)))return {ok:false,reason:'invalid',value:trimmed};
+      const tld=labels[labels.length-1];
+      if(!/^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$/.test(tld))return {ok:false,reason:'invalid',value:trimmed};
+      if(SIGNIN_PUBLIC_SUFFIXES.has(host))return {ok:false,reason:'publicSuffix',value:host};
+      return {ok:true,site:host};
+    }
+    function parseSignInSitesClient(text){
+      const parts=String(text??'').split(/[\s,;，；、]+/).map(p=>p.trim()).filter(Boolean);
+      const sites=[],invalid=[],seen=new Set();
+      for(const part of parts){
+        const r=normalizeSignInSiteClient(part);
+        if(r.ok){if(!seen.has(r.site)){seen.add(r.site);sites.push(r.site);}}
+        else invalid.push(r);
+      }
+      return {sites,invalid};
+    }
     // Copyable PowerShell steps. When Hugging Face cannot be reached, the last
     // part prepares the models through a mirror into the folder the plugin
     // uses by itself; the worker checks each file's SHA-256 before loading it.
@@ -2931,7 +3137,7 @@ window.__ModuleLoader__.load({
     // Settings that restart the plugin's tools when they change
     // (toolSelectionKey in mcp/settings.mjs); the browser ones also close the
     // DSH browser. The page says so when it saves one of them.
-    const BROWSER_KEYS=['browserEnabled','browserFirst','browserVisible','browserApp','browserPath','browserSignIn','browserAttachUser','browserAttachApp','browserExtension'];
+    const BROWSER_KEYS=['browserEnabled','browserFirst','browserVisible','browserApp','browserPath','browserSignIn','browserSignInMode','browserSignInMatch','browserSignInSites','browserAttachUser','browserAttachApp','browserExtension'];
     const RESET_SKIP=['resumeToken','previewToken','progressPreviewToken'];
     const RESTART_KEYS=['computerUseEnabled','toolPreset','enabledTools','mode','desktopTarget','vmBackend','hypervVm','virtualboxVm','remoteHost','visualControlsEnabled','visualFallbackMode','visualPython'];
     // A virtual machine needs its name (Hyper-V) or address (Remote Windows)
@@ -3045,7 +3251,22 @@ window.__ModuleLoader__.load({
       const [browserFallback,setBrowserFallback]=React.useState(false);
       const [storeOpening,setStoreOpening]=React.useState(false),[storeError,setStoreError]=React.useState('');
       const [extensionRetrying,setExtensionRetrying]=React.useState(false);
-      const keptFolder=extension?.profileFolder || (extension ? '%LOCALAPPDATA%\\dsh-computer-use-win\\agent-browser' : null); // Hosts predating #117
+      // #133: per-site persistent sign-in policy & local kept-profile inspector.
+      const [signInStore,setSignInStore]=React.useState(null);
+      const [signInSiteInput,setSignInSiteInput]=React.useState('');
+      const [signInSiteError,setSignInSiteError]=React.useState('');
+      const [signInClearing,setSignInClearing]=React.useState('');
+      const [signInClearConfirm,setSignInClearConfirm]=React.useState('');
+      const [signInClearNote,setSignInClearNote]=React.useState(null);
+      const [signInLeftoverOpen,setSignInLeftoverOpen]=React.useState(false);
+      const loadSignInStore=React.useCallback(()=>requestJson(BROWSER_SIGNIN_ROUTE,{headers:{'x-wcu-request':'1'},timeoutMs:10000})
+        .then(({status,data})=>{if(status===200&&data?.ok)setSignInStore(data);}).catch(()=>{}),[]);
+      const signInSitesKey=JSON.stringify(view.browserSignInSites??[]);
+      React.useEffect(()=>{
+        if(!view.browserEnabled||view.browserApp==='firefox')return;
+        void loadSignInStore();
+      },[loadSignInStore,view.browserEnabled,view.browserApp,view.browserSignIn,view.browserSignInMode,view.browserSignInMatch,signInSitesKey]);
+      const keptFolder=signInStore?.profileFolder || extension?.profileFolder || (extension ? '%LOCALAPPDATA%\\dsh-computer-use-win\\agent-browser' : null); // Hosts predating #117
       const extensionOn=view.browserEnabled&&view.browserExtension!==false&&supportsSetting('browserExtension');
       const loadExtension=(method='GET')=>requestJson(BROWSER_EXTENSION_ROUTE,{method,...(method==='POST'?{body:{}}:{}),headers:{'x-wcu-request':'1'},timeoutMs:30000})
         .then(({status,data})=>{if(status===200&&data?.ok)setExtension(data);}).catch(()=>{});
@@ -3636,14 +3857,197 @@ window.__ModuleLoader__.load({
             // Kept sign-ins need nothing set up, but how to sign in, where the
             // sign-ins stay and the risks remain in view while the switch is on.
             view.browserEnabled&&view.browserApp==='firefox'&&h('p',{className:'wcu-notice','data-wincu-firefox-notice':true},t('firefoxNotice'),' ',h('a',{href:'https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/main/docs/browser-bidi.md',target:'_blank',rel:'noopener noreferrer'},t('learnMore'))),
-            view.browserEnabled&&view.browserSignIn&&view.browserApp!=='firefox'&&h('details',{className:'wcu-detail wcu-notice','data-wincu-signin-notice':true,open:true},
-              h('summary',{'data-wincu-collapse':t('compactNote')},t('signInSetup')),
-              h('ol',null,h('li',null,t('signInStep1')),h('li',null,t('signInStep2')),
-                !view.browserVisible&&h('li',{'data-wincu-signin-hidden':true},t('signInStepHidden')),
-                view.browserApp!=='chrome'&&h('li',{'data-wincu-signin-edge':true},t('signInStepEdge')),
-                keptFolder&&h('li',null,t('signInStep3'),h('span',{className:'wcu-address'},h('code',null,keptFolder),h(CopyButton,{text:keptFolder,t})))),
-              h('strong',null,t('signInRisks')),
-              h('ul',null,...[1,2,3].map(n=>h('li',{key:n},t('signInRisk'+n))))))),
+            view.browserEnabled&&view.browserApp!=='firefox'&&(()=>{
+              const signInMode=view.browserSignInMode==='allowlist'?'allowlist':'all';
+              const signInMatch=view.browserSignInMatch==='exact'?'exact':'subdomains';
+              const signInSites=Array.isArray(view.browserSignInSites)?view.browserSignInSites:[];
+              const maxSites=settingRules.browserSignInSites?.maxItems??64;
+              const storedProfiles=Array.isArray(signInStore?.profiles)?signInStore.profiles:[];
+              const storedBySite=new Map();
+              for(const p of storedProfiles){
+                if(p.kind==='site'&&p.site){
+                  const list=storedBySite.get(p.site)??[];
+                  list.push(p);
+                  storedBySite.set(p.site,list);
+                }
+              }
+              const inactiveStoredSites=[...storedBySite.entries()].filter(([site])=>!signInSites.includes(site));
+              const browserLabel=id=>id==='edge'?'Edge':id==='chrome'?'Chrome':id==='firefox'?'Firefox':t('signInBrowserCustom');
+              const signInScopeSupported=supportsSetting('browserSignInMode')&&supportsSetting('browserSignInSites');
+              const signInMatchSupported=supportsSetting('browserSignInMatch');
+              const addSignInSites=()=>{
+                const raw=signInSiteInput.trim();
+                if(!raw){setSignInSiteError(t('signInErrEmpty'));return;}
+                const parsed=parseSignInSitesClient(raw);
+                if(parsed.invalid.length){
+                  const first=parsed.invalid[0];
+                  const msg=first.reason==='scheme'?t('signInErrScheme')
+                    :first.reason==='ip'?t('signInErrIp')
+                    :first.reason==='publicSuffix'?fill(t('signInErrPublicSuffix'),{value:first.value})
+                    :fill(t('signInErrInvalid'),{value:first.value||raw});
+                  setSignInSiteError(msg);
+                  return;
+                }
+                const fresh=parsed.sites.filter(site=>!signInSites.includes(site));
+                if(!fresh.length){setSignInSiteError(fill(t('signInErrDuplicate'),{value:parsed.sites[0]}));return;}
+                if(signInSites.length+fresh.length>maxSites){setSignInSiteError(fill(t('signInErrLimit'),{max:maxSites}));return;}
+                setSignInSiteError('');
+                setSignInSiteInput('');
+                commit({browserSignInSites:[...signInSites,...fresh]});
+              };
+              const allowStoredSite=site=>{
+                if(disabled||browserDisabled||!signInScopeSupported)return;
+                if(signInSites.includes(site))return;
+                if(signInSites.length>=maxSites){setSignInSiteError(fill(t('signInErrLimit'),{max:maxSites}));return;}
+                setSignInSiteError('');
+                commit({browserSignInMode:'allowlist',browserSignInSites:[...signInSites,site]});
+              };
+              const removeSignInSite=site=>{
+                if(disabled||browserDisabled||!signInScopeSupported)return;
+                commit({browserSignInSites:signInSites.filter(item=>item!==site)});
+              };
+              const clearStoredProfile=async(target,id='')=>{
+                const token=target==='every'?'every':id;
+                setSignInClearing(token);
+                setSignInClearConfirm('');
+                setSignInClearNote(null);
+                try{
+                  const {status,data}=await requestJson(BROWSER_SIGNIN_ROUTE,{method:'POST',body:{op:'clear',target,...(id?{id}:{})},headers:{'x-wcu-request':'1'},timeoutMs:20000});
+                  if(data&&Array.isArray(data.profiles))setSignInStore(data);
+                  else await loadSignInStore();
+                  if(status===200&&data?.ok){
+                    setSignInClearNote({tone:'success',text:t('signInStoredCleared')});
+                  }else if(data?.reason==='inUse'){
+                    setSignInClearNote({tone:'warning',text:t('signInStoredInUse')});
+                  }else if(data?.reason==='busy'){
+                    setSignInClearNote({tone:'warning',text:t('signInStoredBusy')});
+                  }else{
+                    setSignInClearNote({tone:'error',text:t('signInStoredFailed')});
+                  }
+                }catch{
+                  setSignInClearNote({tone:'error',text:t('signInStoredFailed')});
+                }finally{
+                  setSignInClearing('');
+                }
+              };
+              const renderStoredList=()=>h('div',{'data-wincu-signin-stored':true},
+                h('div',{className:'wcu-signin-stored-head'},
+                  h('strong',null,t('signInStoredTitle')),
+                  h('div',{className:'wcu-signin-stored-tools'},
+                    h('button',{type:'button',className:'wcu-signin-link','data-wincu-signin-refresh':true,disabled:Boolean(signInClearing),onClick:()=>{setSignInClearNote(null);void loadSignInStore();}},t('signInStoredRefresh')),
+                    storedProfiles.length>0&&(signInClearConfirm==='every'
+                      ?h(React.Fragment,null,
+                        h('button',{type:'button',className:'wcu-signin-link','data-danger':true,'data-wincu-signin-clear-all-confirm':true,disabled:Boolean(signInClearing),onClick:()=>{void clearStoredProfile('every');}},signInClearing==='every'?t('signInStoredClearing'):t('signInStoredConfirm')),
+                        h('button',{type:'button',className:'wcu-signin-link','data-wincu-signin-clear-cancel':true,disabled:Boolean(signInClearing),onClick:()=>setSignInClearConfirm('')},t('signInStoredCancel')))
+                      :h('button',{type:'button',className:'wcu-signin-link','data-danger':true,'data-wincu-signin-clear-all':true,disabled:Boolean(signInClearing),onClick:()=>setSignInClearConfirm('every')},t('signInStoredClearAll'))))),
+                signInClearNote&&h('p',{role:'status',className:'wcu-hint','data-tone':signInClearNote.tone,'data-wincu-signin-clear-status':signInClearNote.tone},signInClearNote.text),
+                storedProfiles.length===0
+                  ?h('p',{className:'wcu-hint','data-wincu-signin-stored-empty':true},t('signInStoredEmpty'))
+                  :h('ul',{className:'wcu-signin-list','data-wincu-signin-stored-list':true},...storedProfiles.map(entry=>{
+                    const confirming=signInClearConfirm===entry.id;
+                    const clearing=signInClearing===entry.id;
+                    const stateTag=entry.active?'signInSiteActiveTag':entry.kind==='site'?(entry.inAllowlist?'signInSiteEnabledTag':'signInSiteOffTag'):null;
+                    return h('li',{key:entry.id,className:'wcu-signin-item','data-wincu-signin-profile':entry.id,'data-kind':entry.kind},
+                      h('div',{className:'wcu-signin-item-main'},
+                        entry.kind==='site'&&entry.site
+                          ?h('span',{className:'wcu-signin-domain'},entry.site)
+                          :h('span',{className:'wcu-signin-domain'},t(entry.kind==='all'?'signInStoredAllLabel':'signInStoredUnknownSite')),
+                        h('span',{className:'wcu-tag'},browserLabel(entry.browser)),
+                        stateTag&&h('span',{className:'wcu-tag',...(entry.active||entry.inAllowlist?{'data-tone':'accent'}:{})},t(stateTag))),
+                      h('div',{className:'wcu-signin-actions'},
+                        view.browserSignIn&&entry.kind==='site'&&entry.site&&!entry.inAllowlist&&signInScopeSupported&&h('button',{type:'button',className:'wcu-signin-link','data-wincu-signin-allow-stored':entry.site,disabled:disabled||browserDisabled||Boolean(signInClearing),onClick:()=>allowStoredSite(entry.site)},t('signInSiteAllow')),
+                        confirming
+                          ?h(React.Fragment,null,
+                            h('button',{type:'button',className:'wcu-signin-link','data-danger':true,'data-wincu-signin-clear-confirm':entry.id,disabled:Boolean(signInClearing),onClick:()=>{void clearStoredProfile('single',entry.id);}},clearing?t('signInStoredClearing'):t('signInStoredConfirm')),
+                            h('button',{type:'button',className:'wcu-signin-link',disabled:Boolean(signInClearing),onClick:()=>setSignInClearConfirm('')},t('signInStoredCancel')))
+                          :h('button',{type:'button',className:'wcu-signin-link','data-danger':true,'data-wincu-signin-clear':entry.id,disabled:Boolean(signInClearing),onClick:()=>setSignInClearConfirm(entry.id)},t('signInStoredClear'))));
+                  })));
+              if(!view.browserSignIn){
+                if(!storedProfiles.length)return null;
+                return h('div',{className:'wcu-signin-leftover','data-wincu-signin-leftover':true},
+                  h('div',{className:'wcu-signin-leftover-bar'},
+                    h('span',null,fill(t('signInLeftoverNote'),{count:storedProfiles.length})),
+                    h('button',{type:'button',className:'wcu-signin-link','data-wincu-signin-leftover-toggle':true,onClick:()=>setSignInLeftoverOpen(open=>!open)},t(signInLeftoverOpen?'compactNote':'signInLeftoverManage'))),
+                  signInLeftoverOpen&&h('div',{style:{marginTop:'8px'}},renderStoredList()));
+              }
+              return h(React.Fragment,null,
+                signInScopeSupported&&h('div',{className:'wcu-signin-panel','data-wincu-signin-panel':true},
+                  signInStore?.wslUnsupported&&h('p',{className:'wcu-hint','data-tone':'warning','data-wincu-signin-wsl':true},t('signInWslNotice')),
+                  h('div',{className:'wcu-signin-row','data-wincu-signin-mode':signInMode},
+                    h('span',{className:'wcu-signin-label',id:idPrefix+'-signInMode-label'},t('signInScope'),info('signInScopeHint')),
+                    h('div',{className:'wcu-segment',role:'radiogroup','aria-labelledby':idPrefix+'-signInMode-label'},
+                      ...[['all','signInModeAll'],['allowlist','signInModeAllowlist']].map(([value,label])=>h('label',{key:value},
+                        h('input',{type:'radio',name:idPrefix+'-browserSignInMode',id:idPrefix+'-browserSignInMode-'+value,value,checked:signInMode===value,disabled:disabled||browserDisabled,onChange:()=>{setSignInSiteError('');commit({browserSignInMode:value});}}),t(label))))),
+                  h('p',{className:'wcu-signin-summary','data-wincu-signin-summary':signInMode,'data-tone':signInMode==='allowlist'&&!signInSites.length?'warning':undefined},
+                    signInMode==='all'
+                      ?t('signInSummaryAll')
+                      :signInSites.length
+                        ?fill(t('signInSummaryAllowlist'),{count:signInSites.length,match:t(signInMatch==='exact'?'signInMatchExact':'signInMatchSubdomains')})
+                        :t('signInSummaryEmpty')),
+                  signInMode==='allowlist'&&h('div',{'data-wincu-signin-allowlist':true},
+                    h('div',{className:'wcu-signin-add','data-wincu-signin-add-row':true},
+                      h('input',{className:'wcu-control',id:idPrefix+'-signInSiteInput','data-wincu-signin-input':true,type:'text',placeholder:t('signInSitePlaceholder'),value:signInSiteInput,disabled:disabled||browserDisabled,
+                        onChange:e=>{setSignInSiteInput(e.target.value);if(signInSiteError)setSignInSiteError('');},
+                        onKeyDown:e=>{if(e.nativeEvent?.isComposing||e.isComposing)return;if(e.key==='Enter'){e.preventDefault();addSignInSites();}}}),
+                      h('button',{type:'button',className:'wcu-small wcu-primary','data-wincu-signin-add':true,disabled:disabled||browserDisabled,onClick:addSignInSites},t('signInSiteAdd'))),
+                    signInSiteError&&h('p',{role:'status',className:'wcu-hint','data-tone':'error','data-wincu-signin-error':true},signInSiteError),
+                    signInSites.length>0&&h('ul',{className:'wcu-signin-list','data-wincu-signin-sites':true},...signInSites.map(site=>{
+                      const matches=storedBySite.get(site)??[];
+                      const hasSaved=matches.length>0;
+                      const isActive=matches.some(m=>m.active);
+                      const singleProfile=matches.length===1?matches[0]:null;
+                      const confirming=singleProfile&&signInClearConfirm===singleProfile.id;
+                      return h('li',{key:site,className:'wcu-signin-item','data-wincu-signin-site':site},
+                        h('div',{className:'wcu-signin-item-main'},
+                          h('span',{className:'wcu-signin-domain'},site),
+                          isActive?h('span',{className:'wcu-tag','data-tone':'accent'},t('signInSiteActiveTag'))
+                            :hasSaved&&h('span',{className:'wcu-tag'},t('signInSiteStoredTag'))),
+                        h('div',{className:'wcu-signin-actions'},
+                          singleProfile&&(confirming
+                            ?h(React.Fragment,null,
+                              h('button',{type:'button',className:'wcu-signin-link','data-danger':true,'data-wincu-signin-site-clear-confirm':site,disabled:Boolean(signInClearing),onClick:()=>{void clearStoredProfile('single',singleProfile.id);}},t('signInStoredConfirm')),
+                              h('button',{type:'button',className:'wcu-signin-link',disabled:Boolean(signInClearing),onClick:()=>setSignInClearConfirm('')},t('signInStoredCancel')))
+                            :h('button',{type:'button',className:'wcu-signin-link','data-danger':true,'data-wincu-signin-site-clear':site,disabled:Boolean(signInClearing),onClick:()=>setSignInClearConfirm(singleProfile.id)},t('signInStoredClear'))),
+                          h('button',{type:'button',className:'wcu-signin-link','data-wincu-signin-remove':site,disabled:disabled||browserDisabled,onClick:()=>removeSignInSite(site)},t('signInSiteRemove'))));
+                    })),
+                    inactiveStoredSites.length>0&&h('div',{className:'wcu-signin-prev','data-wincu-signin-inactive':true},
+                      h('div',{className:'wcu-signin-prev-head'},t('signInSitePrevLabel')),
+                      h('ul',{className:'wcu-signin-list'},...inactiveStoredSites.map(([site,entries])=>{
+                        const singleEntry=entries.length===1?entries[0]:null;
+                        const confirming=singleEntry&&signInClearConfirm===singleEntry.id;
+                        return h('li',{key:site,className:'wcu-signin-item','data-wincu-signin-inactive-site':site},
+                          h('div',{className:'wcu-signin-item-main'},
+                            h('span',{className:'wcu-signin-domain'},site),
+                            h('span',{className:'wcu-tag'},t('signInSiteOffTag'))),
+                          h('div',{className:'wcu-signin-actions'},
+                            h('button',{type:'button',className:'wcu-signin-link','data-wincu-signin-reallow':site,disabled:disabled||browserDisabled,onClick:()=>allowStoredSite(site)},t('signInSiteAllow')),
+                            singleEntry&&(confirming
+                              ?h(React.Fragment,null,
+                                h('button',{type:'button',className:'wcu-signin-link','data-danger':true,'data-wincu-signin-inactive-clear-confirm':site,disabled:Boolean(signInClearing),onClick:()=>{void clearStoredProfile('single',singleEntry.id);}},t('signInStoredConfirm')),
+                                h('button',{type:'button',className:'wcu-signin-link',disabled:Boolean(signInClearing),onClick:()=>setSignInClearConfirm('')},t('signInStoredCancel')))
+                              :h('button',{type:'button',className:'wcu-signin-link','data-danger':true,'data-wincu-signin-inactive-clear':site,disabled:Boolean(signInClearing),onClick:()=>setSignInClearConfirm(singleEntry.id)},t('signInStoredClear')))));
+                      })))),
+                  h('details',{className:'wcu-detail wcu-signin-advanced','data-wincu-signin-advanced':true,onToggle:e=>{if(e.currentTarget.open)void loadSignInStore();}},
+                    h('summary',{'data-wincu-collapse':t('compactNote')},storedProfiles.length?fill(t('signInAdvancedSummaryCount'),{count:storedProfiles.length}):t('signInAdvancedSummary')),
+                    h('div',{className:'wcu-signin-advanced-body'},
+                      signInMatchSupported&&h('div',{'data-wincu-signin-match':signInMatch},
+                        h('div',{className:'wcu-signin-row'},
+                          h('span',{className:'wcu-signin-label',id:idPrefix+'-signInMatch-label'},t('signInMatchTitle'),info('signInMatchHint')),
+                          h('div',{className:'wcu-segment',role:'radiogroup','aria-labelledby':idPrefix+'-signInMatch-label'},
+                            ...[['subdomains','signInMatchSubdomains'],['exact','signInMatchExact']].map(([value,label])=>h('label',{key:value},
+                              h('input',{type:'radio',name:idPrefix+'-browserSignInMatch',id:idPrefix+'-browserSignInMatch-'+value,value,checked:signInMatch===value,disabled:disabled||browserDisabled,onChange:()=>commit({browserSignInMatch:value})}),t(label))))),
+                        h('p',{className:'wcu-signin-summary'},t(signInMatch==='exact'?'signInMatchDescExact':'signInMatchDescSubdomains'),signInMode==='all'&&(' '+t('signInMatchAllNote')))),
+                      signInStore!==null&&renderStoredList()))),
+                h('details',{className:'wcu-detail wcu-notice','data-wincu-signin-notice':true,open:true},
+                  h('summary',{'data-wincu-collapse':t('compactNote')},t('signInSetup')),
+                  h('ol',null,h('li',null,t('signInStep1')),h('li',null,t('signInStep2')),
+                    signInMode==='allowlist'&&h('li',{'data-wincu-signin-allowlist-note':true},t('signInStepAllowlist')),
+                    !view.browserVisible&&h('li',{'data-wincu-signin-hidden':true},t('signInStepHidden')),
+                    view.browserApp!=='chrome'&&h('li',{'data-wincu-signin-edge':true},t('signInStepEdge')),
+                    keptFolder&&h('li',null,t('signInStep3'),h('span',{className:'wcu-address'},h('code',null,keptFolder),h(CopyButton,{text:keptFolder,t})))),
+                  h('strong',null,t('signInRisks')),
+                  h('ul',null,...[1,2,3].map(n=>h('li',{key:n},t('signInRisk'+n))))));
+            })())),
         // 4. What shows while DSH uses the mouse and keyboard, and how to stop it.
         h('section',{className:'wcu-section','data-wincu-takeover':true,'aria-labelledby':idPrefix+'-takeover-title'},
           head(idPrefix+'-takeover-title','takeoverTitle',null,

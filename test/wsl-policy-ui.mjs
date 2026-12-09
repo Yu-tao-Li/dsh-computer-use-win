@@ -701,7 +701,7 @@ try {
       desktopOnlyToolNames: TOOL_CATALOG.filter(tool => tool.desktopOnly).map(tool => tool.name),
       toolGroups: groups,
       defaults: CLIENT_DEFAULT_SETTINGS,
-      settingRules: Object.fromEntries(Object.entries(SETTINGS_SCHEMA).map(([k, v]) => [k, { type: v.type, min: v.min, max: v.max, maxLength: v.maxLength }])),
+      settingRules: Object.fromEntries(Object.entries(SETTINGS_SCHEMA).map(([k, v]) => [k, { type: v.type, min: v.min, max: v.max, maxLength: v.maxLength, maxItems: v.maxItems }])),
       dictionaries: { zh, en },
       defaultIndicatorTexts: [...DEFAULT_INDICATOR_TEXT_LIST],
     };

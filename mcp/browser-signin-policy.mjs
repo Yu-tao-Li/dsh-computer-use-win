@@ -1,0 +1,272 @@
+// Site-scoped persistent sign-in policy (#133). Pure functions with no host
+// dependency so Node settings, the browser lane, the store API and the client
+// UI stay aligned on normalization, domain matching and profile naming.
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+
+export const BROWSER_SIGNIN_MODES = Object.freeze(['all', 'allowlist']);
+export const BROWSER_SIGNIN_MATCH_MODES = Object.freeze(['subdomains', 'exact']);
+export const MAX_SIGNIN_SITES = 64;
+export const MAX_SIGNIN_SITE_LENGTH = 253;
+
+// Common multi-tenant and two-label public suffixes that must not be added as
+// a whole site rule, because doing so would collapse unrelated sites into one
+// persistent browser profile.
+export const DISALLOWED_PUBLIC_SUFFIXES = Object.freeze(new Set([
+  'co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'me.uk', 'net.uk',
+  'com.cn', 'net.cn', 'org.cn', 'gov.cn', 'edu.cn', 'ac.cn',
+  'com.hk', 'org.hk', 'edu.hk', 'gov.hk', 'net.hk',
+  'com.tw', 'org.tw', 'edu.tw', 'gov.tw', 'net.tw',
+  'co.jp', 'ne.jp', 'or.jp', 'go.jp', 'ac.jp', 'ed.jp',
+  'com.au', 'net.au', 'org.au', 'edu.au', 'gov.au',
+  'co.kr', 'or.kr', 'ne.kr', 'go.kr', 'ac.kr',
+  'com.sg', 'org.sg', 'edu.sg', 'gov.sg',
+  'com.my', 'com.br', 'com.mx', 'com.tr', 'com.vn', 'com.ph', 'com.ar',
+  'co.in', 'net.in', 'org.in', 'co.nz', 'co.za', 'co.id', 'co.il', 'co.th',
+  'github.io', 'gitlab.io', 'pages.dev', 'vercel.app', 'netlify.app',
+  'herokuapp.com', 'appspot.com', 'web.app', 'firebaseapp.com',
+  'cloudfront.net', 'amazonaws.com', 'azurewebsites.net', 'workers.dev',
+  'r2.dev', 'blogspot.com', 'wordpress.com', 'tumblr.com', 'notion.site',
+  'onrender.com', 'fly.dev', 'railway.app', 'repl.co',
+]));
+
+export const KEPT_PROFILE_DIR_PATTERN = /^kept-(?:edge|chrome|custom-[a-f0-9]{24}|firefox-[a-f0-9]{16}|site-(?:edge|chrome|custom-[a-f0-9]{24})-[a-f0-9]{24})$/;
+export const KEPT_SITE_DIR_PATTERN = /^kept-site-(edge|chrome|custom-[a-f0-9]{24})-([a-f0-9]{24})$/;
+export const KEPT_ALL_DIR_PATTERN = /^kept-(edge|chrome|custom-[a-f0-9]{24}|firefox-[a-f0-9]{16})$/;
+
+const LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const IPV4_PATTERN = /^\d+(?:\.\d+){1,3}$/;
+const HEX_OR_OCTAL_IP_PATTERN = /^(?:0x[0-9a-f]+|0[0-7]+|\d+)(?:\.(?:0x[0-9a-f]+|0[0-7]+|\d+))*$/i;
+
+export function isLoopbackTestHost(hostname) {
+  const host = String(hostname ?? '').toLowerCase().replace(/\.$/, '');
+  if (!host.endsWith('.localhost')) return false;
+  const labels = host.split('.');
+  return labels.length >= 2 && labels.every(label => LABEL_PATTERN.test(label));
+}
+
+// Normalize one user-entered site rule (domain or https URL) into a canonical
+// lowercase ASCII hostname. Rejects bare TLDs, IPs, credentials, non-HTTPS
+// public URLs and broad public suffixes.
+export function normalizeSignInSite(raw) {
+  if (typeof raw !== 'string') return { ok: false, reason: 'invalid', message: 'Site must be a string' };
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: false, reason: 'empty', message: 'Enter a website domain such as github.com' };
+  if (trimmed.length > 2048 || /[\r\n\x00-\x1f\s]/.test(trimmed)) {
+    return { ok: false, reason: 'invalid', message: 'Site domain cannot contain spaces or control characters' };
+  }
+
+  let candidate = trimmed;
+  let explicitScheme = null;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(candidate)) {
+    const schemeMatch = /^([a-z][a-z0-9+.-]*):\/\//i.exec(candidate);
+    explicitScheme = schemeMatch[1].toLowerCase();
+    if (explicitScheme !== 'https' && explicitScheme !== 'http') {
+      return { ok: false, reason: 'scheme', message: 'Only HTTPS website domains can keep sign-ins' };
+    }
+  } else {
+    if (candidate.includes('@')) {
+      return { ok: false, reason: 'credentials', message: 'Site domain cannot include credentials (@)' };
+    }
+    if (/^[a-z][a-z0-9+.-]*:/i.test(candidate)) {
+      return { ok: false, reason: 'scheme', message: 'Only HTTPS website domains can keep sign-ins' };
+    }
+    if (candidate.startsWith('*.')) {
+      candidate = candidate.slice(2);
+      if (!candidate || candidate.includes('*')) {
+        return { ok: false, reason: 'wildcard', message: 'Enter a plain domain such as github.com without wildcards' };
+      }
+    } else if (candidate.includes('*')) {
+      return { ok: false, reason: 'wildcard', message: 'Enter a plain domain such as github.com without wildcards' };
+    }
+    candidate = `https://${candidate}`;
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return { ok: false, reason: 'invalid', message: `Invalid website domain: ${trimmed.slice(0, 80)}` };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, reason: 'credentials', message: 'Site domain cannot include credentials' };
+  }
+
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  if (!host || host.length > MAX_SIGNIN_SITE_LENGTH) {
+    return { ok: false, reason: 'invalid', message: `Invalid website domain: ${trimmed.slice(0, 80)}` };
+  }
+  if (explicitScheme === 'http' && !isLoopbackTestHost(host)) {
+    return { ok: false, reason: 'scheme', message: 'Only HTTPS websites can keep sign-ins (http:// is not allowed)' };
+  }
+  if (host.includes(':') || host.startsWith('[') || IPV4_PATTERN.test(host) || HEX_OR_OCTAL_IP_PATTERN.test(host)) {
+    return { ok: false, reason: 'ip', message: 'IP addresses are not supported; enter a website domain' };
+  }
+  const labels = host.split('.');
+  if (labels.length < 2) {
+    return { ok: false, reason: 'singleLabel', message: 'Enter a full domain name such as github.com' };
+  }
+  if (labels.some(label => !LABEL_PATTERN.test(label))) {
+    return { ok: false, reason: 'invalid', message: `Invalid website domain: ${trimmed.slice(0, 80)}` };
+  }
+  const tld = labels.at(-1);
+  if (!/^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$/.test(tld)) {
+    return { ok: false, reason: 'invalid', message: `Invalid top-level domain: ${trimmed.slice(0, 80)}` };
+  }
+  if (DISALLOWED_PUBLIC_SUFFIXES.has(host)) {
+    return { ok: false, reason: 'publicSuffix', message: `Specify a concrete site instead of a public suffix (${host})` };
+  }
+  return { ok: true, site: host };
+}
+
+export function normalizeSignInSites(input = []) {
+  if (!Array.isArray(input)) throw new Error('browserSignInSites must be an array of website domains');
+  if (input.length > MAX_SIGNIN_SITES) {
+    throw new Error(`browserSignInSites allows at most ${MAX_SIGNIN_SITES} sites`);
+  }
+  const seen = new Set();
+  const normalized = [];
+  for (const raw of input) {
+    const res = normalizeSignInSite(raw);
+    if (!res.ok) throw new Error(`browserSignInSites: ${res.message}`);
+    if (!seen.has(res.site)) {
+      seen.add(res.site);
+      normalized.push(res.site);
+    }
+  }
+  return Object.freeze(normalized);
+}
+
+export function repairSignInSites(input) {
+  if (!Array.isArray(input)) return { value: [], dropped: [input], invalidType: true };
+  const seen = new Set();
+  const kept = [];
+  const dropped = [];
+  for (const item of input) {
+    const res = normalizeSignInSite(item);
+    if (!res.ok || kept.length >= MAX_SIGNIN_SITES) {
+      dropped.push(item);
+      continue;
+    }
+    if (!seen.has(res.site)) {
+      seen.add(res.site);
+      kept.push(res.site);
+    }
+  }
+  return { value: kept, dropped, invalidType: false };
+}
+
+export function parseSignInSitesInput(text) {
+  const parts = String(text ?? '')
+    .split(/[\s,;，；、]+/)
+    .map(part => part.trim())
+    .filter(Boolean);
+  const sites = [];
+  const invalid = [];
+  const seen = new Set();
+  for (const part of parts) {
+    const res = normalizeSignInSite(part);
+    if (res.ok) {
+      if (!seen.has(res.site)) {
+        seen.add(res.site);
+        sites.push(res.site);
+      }
+    } else {
+      invalid.push({ input: part, reason: res.reason, message: res.message });
+    }
+  }
+  return { sites, invalid };
+}
+
+export function parseSignInSitesEnv(raw) {
+  if (raw === undefined || raw === null || raw === '') return [];
+  try {
+    const trimmed = String(raw).trim();
+    const list = trimmed.startsWith('[') ? JSON.parse(trimmed) : trimmed.split(/[\s,;]+/).filter(Boolean);
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of list) {
+      const res = normalizeSignInSite(item);
+      if (res.ok && !seen.has(res.site) && out.length < MAX_SIGNIN_SITES) {
+        seen.add(res.site);
+        out.push(res.site);
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+// Resolve which allowlisted site rule owns `rawUrl`, if any.
+// Public domains require https:; only *.localhost permits http: for local dev/testing.
+// Under 'subdomains', the longest (most-specific) matching rule wins so a more
+// specific site (e.g. admin.example.com) stays isolated from its parent (example.com).
+export function matchSignInSite(rawUrl, { sites = [], match = 'subdomains' } = {}) {
+  if (!rawUrl || !Array.isArray(sites) || !sites.length) return null;
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl));
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  if (!host) return null;
+  const protocol = parsed.protocol.toLowerCase();
+  if (protocol !== 'https:' && !(protocol === 'http:' && isLoopbackTestHost(host))) {
+    return null;
+  }
+  const matchMode = match === 'exact' ? 'exact' : 'subdomains';
+  if (matchMode === 'exact') {
+    for (const site of sites) {
+      if (host === site) return site;
+    }
+    return null;
+  }
+  let best = null;
+  for (const site of sites) {
+    if (host === site || host.endsWith('.' + site)) {
+      if (!best || site.length > best.length) best = site;
+    }
+  }
+  return best;
+}
+
+// Check whether a top-level navigation to `rawUrl` is permitted inside the
+// isolated persistent profile dedicated to `site`.
+export function isUrlAllowedInSiteScope(rawUrl, { site, sites = [], match = 'subdomains' } = {}) {
+  if (!site) return { allowed: true, matchedSite: null };
+  const text = String(rawUrl ?? '').trim();
+  if (/^about:blank$/i.test(text)) return { allowed: true, matchedSite: site };
+  const effectiveSites = Array.isArray(sites) && sites.length
+    ? (sites.includes(site) ? sites : [...sites, site])
+    : [site];
+  const matched = matchSignInSite(text, { sites: effectiveSites, match });
+  if (matched === site) return { allowed: true, matchedSite: site };
+  return { allowed: false, matchedSite: matched };
+}
+
+export function browserProfileTag(executableKey, executablePath = '') {
+  if (executableKey === 'custom') {
+    const identity = path.resolve(String(executablePath || '')).toLowerCase();
+    return 'custom-' + createHash('sha256').update(identity).digest('hex').slice(0, 24);
+  }
+  return String(executableKey || 'edge');
+}
+
+export function siteProfileDirName(executableKey, executablePath, site) {
+  const tag = browserProfileTag(executableKey, executablePath);
+  const siteHash = createHash('sha256').update(String(site).toLowerCase()).digest('hex').slice(0, 24);
+  return `kept-site-${tag}-${siteHash}`;
+}
+
+export function sitePolicyFingerprint({ site, sites = [], match = 'subdomains' } = {}) {
+  const matchMode = match === 'exact' ? 'exact' : 'subdomains';
+  // Only rules that could claim a subdomain of `site` affect confinement inside
+  // `site`'s profile; unrelated sites do not force a restart or conflict.
+  const overlapping = matchMode === 'subdomains'
+    ? [...new Set((sites ?? []).filter(other => other !== site && other.endsWith('.' + site)))].sort()
+    : [];
+  return JSON.stringify({ site, matchMode, overlapping });
+}
