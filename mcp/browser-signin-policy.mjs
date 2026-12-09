@@ -3,32 +3,14 @@
 // UI stay aligned on normalization, domain matching and profile naming.
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { getPublicSuffix, getRegistrableDomain, isPublicSuffix } from './public-suffix-list.mjs';
 
 export const BROWSER_SIGNIN_MODES = Object.freeze(['all', 'allowlist']);
 export const BROWSER_SIGNIN_MATCH_MODES = Object.freeze(['subdomains', 'exact']);
 export const MAX_SIGNIN_SITES = 64;
 export const MAX_SIGNIN_SITE_LENGTH = 253;
 
-// Common multi-tenant and two-label public suffixes that must not be added as
-// a whole site rule, because doing so would collapse unrelated sites into one
-// persistent browser profile.
-export const DISALLOWED_PUBLIC_SUFFIXES = Object.freeze(new Set([
-  'co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'me.uk', 'net.uk',
-  'com.cn', 'net.cn', 'org.cn', 'gov.cn', 'edu.cn', 'ac.cn',
-  'com.hk', 'org.hk', 'edu.hk', 'gov.hk', 'net.hk',
-  'com.tw', 'org.tw', 'edu.tw', 'gov.tw', 'net.tw',
-  'co.jp', 'ne.jp', 'or.jp', 'go.jp', 'ac.jp', 'ed.jp',
-  'com.au', 'net.au', 'org.au', 'edu.au', 'gov.au',
-  'co.kr', 'or.kr', 'ne.kr', 'go.kr', 'ac.kr',
-  'com.sg', 'org.sg', 'edu.sg', 'gov.sg',
-  'com.my', 'com.br', 'com.mx', 'com.tr', 'com.vn', 'com.ph', 'com.ar',
-  'co.in', 'net.in', 'org.in', 'co.nz', 'co.za', 'co.id', 'co.il', 'co.th',
-  'github.io', 'gitlab.io', 'pages.dev', 'vercel.app', 'netlify.app',
-  'herokuapp.com', 'appspot.com', 'web.app', 'firebaseapp.com',
-  'cloudfront.net', 'amazonaws.com', 'azurewebsites.net', 'workers.dev',
-  'r2.dev', 'blogspot.com', 'wordpress.com', 'tumblr.com', 'notion.site',
-  'onrender.com', 'fly.dev', 'railway.app', 'repl.co',
-]));
+export { getPublicSuffix, getRegistrableDomain, isPublicSuffix };
 
 export const KEPT_PROFILE_DIR_PATTERN = /^kept-(?:edge|chrome|custom-[a-f0-9]{24}|firefox-[a-f0-9]{16}|site-(?:edge|chrome|custom-[a-f0-9]{24})-[a-f0-9]{24})$/;
 export const KEPT_SITE_DIR_PATTERN = /^kept-site-(edge|chrome|custom-[a-f0-9]{24})-([a-f0-9]{24})$/;
@@ -99,6 +81,9 @@ export function normalizeSignInSite(raw) {
   if (explicitScheme === 'http' && !isLoopbackTestHost(host)) {
     return { ok: false, reason: 'scheme', message: 'Only HTTPS websites can keep sign-ins (http:// is not allowed)' };
   }
+  if (parsed.port && !isLoopbackTestHost(host)) {
+    return { ok: false, reason: 'port', message: 'Sign-in isolation works by domain, not port (browsers share cookies across ports on the same host); enter the domain without a port' };
+  }
   if (host.includes(':') || host.startsWith('[') || IPV4_PATTERN.test(host) || HEX_OR_OCTAL_IP_PATTERN.test(host)) {
     return { ok: false, reason: 'ip', message: 'IP addresses are not supported; enter a website domain' };
   }
@@ -113,7 +98,7 @@ export function normalizeSignInSite(raw) {
   if (!/^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$/.test(tld)) {
     return { ok: false, reason: 'invalid', message: `Invalid top-level domain: ${trimmed.slice(0, 80)}` };
   }
-  if (DISALLOWED_PUBLIC_SUFFIXES.has(host)) {
+  if (isPublicSuffix(host)) {
     return { ok: false, reason: 'publicSuffix', message: `Specify a concrete site instead of a public suffix (${host})` };
   }
   return { ok: true, site: host };
@@ -233,18 +218,75 @@ export function matchSignInSite(rawUrl, { sites = [], match = 'subdomains' } = {
   return best;
 }
 
-// Check whether a top-level navigation to `rawUrl` is permitted inside the
-// isolated persistent profile dedicated to `site`.
+// Check whether a top-level or subframe Document navigation to `rawUrl` is
+// permitted inside the isolated persistent profile dedicated to `site`.
 export function isUrlAllowedInSiteScope(rawUrl, { site, sites = [], match = 'subdomains' } = {}) {
   if (!site) return { allowed: true, matchedSite: null };
   const text = String(rawUrl ?? '').trim();
-  if (/^about:blank$/i.test(text)) return { allowed: true, matchedSite: site };
+  if (/^about:(?:blank|srcdoc)$/i.test(text)) return { allowed: true, matchedSite: site };
   const effectiveSites = Array.isArray(sites) && sites.length
     ? (sites.includes(site) ? sites : [...sites, site])
     : [site];
   const matched = matchSignInSite(text, { sites: effectiveSites, match });
   if (matched === site) return { allowed: true, matchedSite: site };
   return { allowed: false, matchedSite: matched };
+}
+
+// Check whether a non-Document subresource request (fetch, XHR, script, img,
+// WebSocket, etc.) inside `site`'s isolated persistent profile must be blocked
+// to prevent cookie leakage or cross-site credential reuse.
+// Blocks:
+// 1. Out-of-scope requests on the same registrable domain / cookie-sharing
+//    hierarchy as `site` (e.g. sub.site-a.localhost in exact mode, or a
+//    cleartext http:// downgrade, or an isolated sibling/child site rule).
+// 2. Requests targeting any OTHER allowlisted site rule.
+// Allows unrelated third-party static CDNs that share neither cookie scope
+// nor persistent profile credentials with `site`.
+export function shouldBlockSubresourceInSiteScope(rawUrl, { site, sites = [], match = 'subdomains' } = {}) {
+  if (!site || !rawUrl) return { blocked: false, matchedSite: null };
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl));
+  } catch {
+    return { blocked: false, matchedSite: null };
+  }
+  const proto = parsed.protocol.toLowerCase();
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(proto)) return { blocked: false, matchedSite: null };
+  const normalizedUrl = proto === 'ws:' ? 'http://' + parsed.host + parsed.pathname
+    : proto === 'wss:' ? 'https://' + parsed.host + parsed.pathname
+      : parsed.href;
+  const scope = isUrlAllowedInSiteScope(normalizedUrl, { site, sites, match });
+  if (scope.allowed) return { blocked: false, matchedSite: site };
+  if (scope.matchedSite && scope.matchedSite !== site) {
+    return { blocked: true, matchedSite: scope.matchedSite, reason: 'otherSite' };
+  }
+  const reqHost = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  const siteLower = String(site).toLowerCase().replace(/\.$/, '');
+  if (!reqHost) return { blocked: false, matchedSite: null };
+  const reqReg = getRegistrableDomain(reqHost);
+  const siteReg = getRegistrableDomain(siteLower);
+  const sameCookieBoundary = reqHost === siteLower
+    || reqHost.endsWith('.' + siteLower)
+    || siteLower.endsWith('.' + reqHost)
+    || (Boolean(reqReg) && reqReg === siteReg);
+  if (sameCookieBoundary) {
+    return { blocked: true, matchedSite: null, reason: 'cookieScope' };
+  }
+  return { blocked: false, matchedSite: null };
+}
+
+// Origin-only safe target description (never leaks pathname, query, or hash).
+export function safeDisplayOrigin(rawUrl) {
+  const text = String(rawUrl ?? '').trim();
+  try {
+    const parsed = new URL(text);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.origin;
+    }
+    return `${parsed.protocol}//`;
+  } catch {
+    return 'that address';
+  }
 }
 
 export function browserProfileTag(executableKey, executablePath = '') {

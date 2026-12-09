@@ -21,6 +21,7 @@
     "mcp/browser-profile-lock.mjs",
     "mcp/browser-signin-policy.mjs",
     "mcp/browser-signin-store.mjs",
+    "mcp/public-suffix-list.mjs",
     "mcp/browser-wsl.mjs",
     "mcp/browser.mjs",
     "mcp/catalog.mjs",

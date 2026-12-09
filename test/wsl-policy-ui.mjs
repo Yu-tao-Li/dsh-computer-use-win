@@ -28,6 +28,7 @@ import {
 import { TOOL_CATALOG, TOOL_NAMES, LITE_TOOL_NAMES } from '../mcp/catalog.mjs';
 import { CLIENT_DEFAULT_SETTINGS, SETTINGS_SCHEMA } from '../mcp/settings-schema.mjs';
 import { DEFAULT_INDICATOR_TEXT_LIST, OVERLAY_STRINGS } from '../mcp/overlay-strings.mjs';
+import { PUBLIC_SUFFIX_DATA } from '../mcp/public-suffix-list.mjs';
 import { IN_WSL } from '../mcp/takeover.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -704,6 +705,7 @@ try {
       settingRules: Object.fromEntries(Object.entries(SETTINGS_SCHEMA).map(([k, v]) => [k, { type: v.type, min: v.min, max: v.max, maxLength: v.maxLength, maxItems: v.maxItems }])),
       dictionaries: { zh, en },
       defaultIndicatorTexts: [...DEFAULT_INDICATOR_TEXT_LIST],
+      pslData: PUBLIC_SUFFIX_DATA,
     };
     const builtBundle = mainSrc.replace(/__WCU_BUILD_([A-Za-z_]+)__/g, (_, key) =>
       JSON.stringify(data[key], null, 2).replaceAll('<', '\\u003c').replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029')

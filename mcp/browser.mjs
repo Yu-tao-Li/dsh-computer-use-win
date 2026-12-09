@@ -26,7 +26,7 @@ import {
 import {pluginDataRoot} from './data-paths.mjs';
 import { linuxPath } from './takeover.mjs';
 import { assertBrowserUrl, assertUpload, canonicalizeBrowserUrl, canonicalFileUrl, isBlockedRuntimeRequestUrl, browserChildEnv as browserEnv } from './policy.mjs';
-import { isUrlAllowedInSiteScope, matchSignInSite, parseSignInSitesEnv, sitePolicyFingerprint, siteProfileDirName } from './browser-signin-policy.mjs';
+import { isUrlAllowedInSiteScope, matchSignInSite, parseSignInSitesEnv, safeDisplayOrigin, shouldBlockSubresourceInSiteScope, sitePolicyFingerprint, siteProfileDirName } from './browser-signin-policy.mjs';
 import { SITE_PROFILE_META_FILE } from './browser-signin-store.mjs';
 // Browser lane: Chromium pages over the Chrome DevTools Protocol (CDP).
 // A page is read as an accessibility outline whose element ids act inside the
@@ -347,6 +347,63 @@ async function hostKeptProfile(configFile) {
   });
   pipeServer.on('error', () => { });
 
+  const attachGuardTarget = (childSid, targetInfo = {}, waiting = false) => {
+    if (targetInfo.type === 'page' || targetInfo.type === 'iframe') {
+      const alreadyGuarded = targetInfo.targetId && [...guardSessions.values()].some(r => r.targetId === targetInfo.targetId);
+      if (alreadyGuarded) {
+        void (async () => {
+          if (waiting) await sendInternal('Runtime.runIfWaitingForDebugger', {}, childSid, 5000).catch(() => { });
+          await sendInternal('Target.detachFromTarget', { sessionId: childSid }, undefined, 3000).catch(() => { });
+        })();
+        return;
+      }
+      const rec = {
+        targetId: targetInfo.targetId,
+        targetType: targetInfo.type,
+        openerId: targetInfo.openerId || targetInfo.openerFrameId || null,
+        mainFrameId: null,
+        allowedDocLoaded: false,
+        closing: false,
+      };
+      guardSessions.set(childSid, rec);
+      void (async () => {
+        let guardArmed = false;
+        try {
+          await sendInternal('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] }, childSid, 5000);
+          guardArmed = true;
+        } catch { }
+        if (!guardArmed) {
+          // Fail closed: never resume a waiting page/iframe if Fetch isolation could not be armed.
+          if (waiting && targetInfo.type === 'page') {
+            await sendInternal('Target.closeTarget', { targetId: rec.targetId }, undefined, 3000).catch(() => { });
+          }
+          return;
+        }
+        if (targetInfo.type === 'page' || targetInfo.type === 'iframe') {
+          await sendInternal('Target.setAutoAttach', {
+            autoAttach: true,
+            waitForDebuggerOnStart: true,
+            flatten: true,
+            filter: [{ type: 'page', exclude: false }, { type: 'iframe', exclude: false }, { exclude: true }],
+          }, childSid, 5000).catch(() => { });
+        }
+        if (waiting) {
+          await sendInternal('Runtime.runIfWaitingForDebugger', {}, childSid, 5000).catch(() => { });
+        }
+        // Fetch mainFrameId AFTER resuming the renderer (Page.getFrameTree blocks on a paused target).
+        if (targetInfo.type === 'page') {
+          const tree = await sendInternal('Page.getFrameTree', {}, childSid, 5000).catch(() => null);
+          if (tree?.frameTree?.frame?.id) rec.mainFrameId = tree.frameTree.frame.id;
+        }
+      })();
+      return;
+    }
+    void (async () => {
+      if (waiting) await sendInternal('Runtime.runIfWaitingForDebugger', {}, childSid, 5000).catch(() => { });
+      await sendInternal('Target.detachFromTarget', { sessionId: childSid }, undefined, 3000).catch(() => { });
+    })();
+  };
+
   cdpPipe.onmessage = raw => {
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
@@ -382,44 +439,54 @@ async function hostKeptProfile(configFile) {
       const guard = guardSessions.get(msg.sessionId);
       if (guard && siteGuard) {
         if (msg.method === 'Target.attachedToTarget' && msg.params?.sessionId) {
-          const nestedSid = msg.params.sessionId;
-          const nestedWaiting = Boolean(msg.params.waitingForDebugger);
-          void (async () => {
-            if (nestedWaiting) await sendInternal('Runtime.runIfWaitingForDebugger', {}, nestedSid, 5000).catch(() => { });
-            await sendInternal('Target.detachFromTarget', { sessionId: nestedSid }, undefined, 3000).catch(() => { });
-          })();
+          attachGuardTarget(msg.params.sessionId, msg.params.targetInfo ?? {}, Boolean(msg.params.waitingForDebugger));
           return;
         }
         if (msg.method === 'Fetch.requestPaused') {
           const reqUrl = msg.params?.request?.url ?? '';
-          const isMainFrame = !guard.mainFrameId || !msg.params?.frameId || msg.params.frameId === guard.mainFrameId;
-          const check = isMainFrame
-            ? isUrlAllowedInSiteScope(reqUrl, { site: siteGuard.site, sites: siteGuard.sites, match: siteGuard.matchMode })
-            : { allowed: true };
-          if (!check.allowed) {
-            const isPopupBlock = Boolean(guard.openerId && !guard.allowedDocLoaded);
-            // Notify clients BEFORE failing the request so tab.lastBlockedReason
-            // is populated before Chromium returns Page.navigate ERR_BLOCKED_BY_CLIENT.
-            broadcastEvent({
-              method: 'DSH.siteIsolationBlocked',
-              params: {
-                targetId: guard.targetId,
-                openerId: guard.openerId,
-                url: String(reqUrl).slice(0, 240),
-                allowedSite: siteGuard.site,
-                matchMode: siteGuard.matchMode,
-                matchedOtherSite: check.matchedSite || null,
-                popup: isPopupBlock,
-              },
-            });
-            sendInternal('Fetch.failRequest', { requestId: msg.params.requestId, errorReason: 'BlockedByClient' }, msg.sessionId, 3000).catch(() => { });
-            if (isPopupBlock && !guard.closing) {
-              guard.closing = true;
-              sendInternal('Target.closeTarget', { targetId: guard.targetId }, undefined, 3000).catch(() => { });
+          const resourceType = msg.params?.resourceType ?? '';
+          const isDocument = resourceType === 'Document';
+          const isTopPage = guard.targetType === 'page' && (!guard.mainFrameId || !msg.params?.frameId || msg.params.frameId === guard.mainFrameId);
+          if (isDocument) {
+            const check = isUrlAllowedInSiteScope(reqUrl, { site: siteGuard.site, sites: siteGuard.sites, match: siteGuard.matchMode });
+            if (!check.allowed) {
+              if (isTopPage) {
+                const isPopupBlock = Boolean(guard.openerId && !guard.allowedDocLoaded);
+                // Notify clients BEFORE failing the request so tab.lastBlockedReason
+                // is populated before Chromium returns Page.navigate ERR_BLOCKED_BY_CLIENT.
+                broadcastEvent({
+                  method: 'DSH.siteIsolationBlocked',
+                  params: {
+                    targetId: guard.targetId,
+                    openerId: guard.openerId,
+                    url: safeDisplayOrigin(reqUrl),
+                    allowedSite: siteGuard.site,
+                    matchMode: siteGuard.matchMode,
+                    matchedOtherSite: check.matchedSite || null,
+                    popup: isPopupBlock,
+                  },
+                });
+                sendInternal('Fetch.failRequest', { requestId: msg.params.requestId, errorReason: 'BlockedByClient' }, msg.sessionId, 3000).catch(() => { });
+                if (isPopupBlock && !guard.closing) {
+                  guard.closing = true;
+                  sendInternal('Target.closeTarget', { targetId: guard.targetId }, undefined, 3000).catch(() => { });
+                }
+              } else {
+                // Out-of-scope subframe / iframe Document: block before network dispatch (0 bytes/cookies sent)
+                // without aborting the allowed parent page.
+                sendInternal('Fetch.failRequest', { requestId: msg.params.requestId, errorReason: 'BlockedByClient' }, msg.sessionId, 3000).catch(() => { });
+              }
+            } else {
+              if (isTopPage && reqUrl && !/^about:(?:blank|srcdoc)$/i.test(reqUrl)) guard.allowedDocLoaded = true;
+              sendInternal('Fetch.continueRequest', { requestId: msg.params.requestId }, msg.sessionId, 3000).catch(() => { });
             }
           } else {
-            if (isMainFrame && reqUrl && !/^about:blank$/i.test(reqUrl)) guard.allowedDocLoaded = true;
-            sendInternal('Fetch.continueRequest', { requestId: msg.params.requestId }, msg.sessionId, 3000).catch(() => { });
+            const subCheck = shouldBlockSubresourceInSiteScope(reqUrl, { site: siteGuard.site, sites: siteGuard.sites, match: siteGuard.matchMode });
+            if (subCheck.blocked) {
+              sendInternal('Fetch.failRequest', { requestId: msg.params.requestId, errorReason: 'BlockedByClient' }, msg.sessionId, 3000).catch(() => { });
+            } else {
+              sendInternal('Fetch.continueRequest', { requestId: msg.params.requestId }, msg.sessionId, 3000).catch(() => { });
+            }
           }
         }
         return;
@@ -434,44 +501,16 @@ async function hostKeptProfile(configFile) {
       return;
     }
     if (siteGuard && msg.method === 'Target.attachedToTarget' && msg.params?.sessionId) {
-      const childSid = msg.params.sessionId;
       const targetInfo = msg.params.targetInfo ?? {};
       const waiting = Boolean(msg.params.waitingForDebugger);
-      if (targetInfo.type === 'page') {
-        const rec = {
-          targetId: targetInfo.targetId,
-          openerId: targetInfo.openerId || targetInfo.openerFrameId || null,
-          mainFrameId: null,
-          allowedDocLoaded: false,
-          closing: false,
-        };
-        guardSessions.set(childSid, rec);
-        void (async () => {
-          let guardArmed = false;
-          try {
-            await sendInternal('Fetch.enable', { patterns: [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }] }, childSid, 5000);
-            guardArmed = true;
-          } catch { }
-          if (!guardArmed) {
-            // Fail closed: never resume a waiting page if Fetch isolation could not be armed.
-            if (waiting) await sendInternal('Target.closeTarget', { targetId: rec.targetId }, undefined, 3000).catch(() => { });
-            return;
-          }
-          if (waiting) {
-            await sendInternal('Runtime.runIfWaitingForDebugger', {}, childSid, 5000).catch(() => { });
-          }
-          // Fetch mainFrameId AFTER resuming the renderer (Page.getFrameTree blocks on a paused target).
-          // Until mainFrameId resolves, guard fails closed by treating Document requests as main-frame.
-          const tree = await sendInternal('Page.getFrameTree', {}, childSid, 5000).catch(() => null);
-          if (tree?.frameTree?.frame?.id) rec.mainFrameId = tree.frameTree.frame.id;
-        })();
-      } else {
-        void (async () => {
-          if (waiting) await sendInternal('Runtime.runIfWaitingForDebugger', {}, childSid, 5000).catch(() => { });
-          await sendInternal('Target.detachFromTarget', { sessionId: childSid }, undefined, 3000).catch(() => { });
-        })();
+      const isClientAttach = !waiting && (
+        sessionOwners.has(msg.params.sessionId)
+        || [...inflight.values()].some(entry => !entry.onReply && entry.method === 'Target.attachToTarget' && entry.params?.targetId === targetInfo.targetId)
+      );
+      if (!isClientAttach) {
+        attachGuardTarget(msg.params.sessionId, targetInfo, waiting);
+        return;
       }
-      return;
     }
     if (msg.method === 'Target.detachedFromTarget' && msg.params?.sessionId) {
       if (guardSessions.delete(msg.params.sessionId)) return;
@@ -524,7 +563,7 @@ async function hostKeptProfile(configFile) {
         autoAttach: true,
         waitForDebuggerOnStart: true,
         flatten: true,
-        filter: [{ type: 'page', exclude: false }, { exclude: true }],
+        filter: [{ type: 'page', exclude: false }, { type: 'iframe', exclude: false }, { exclude: true }],
       }, undefined, 10000);
     }
   } catch (error) {
@@ -1413,23 +1452,14 @@ export class BrowserLane {
   }
 
   safeDisplayTarget(rawUrl) {
-    const text = String(rawUrl ?? '').trim();
-    try {
-      const parsed = new URL(text);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        return `${parsed.origin}${parsed.pathname}`;
-      }
-      return `${parsed.protocol}//`;
-    } catch {
-      return clip(text || 'that address', 80);
-    }
+    return safeDisplayOrigin(rawUrl);
   }
 
   siteIsolationDeniedMessage(rawUrl, allowedSite, matchedOtherSite = null) {
     const targetLabel = this.safeDisplayTarget(rawUrl);
     const scopeLabel = this.signInMatch === 'exact' ? 'exact domain only' : 'domain and subdomains';
     const otherNote = matchedOtherSite ? ` (which belongs to its own separate persistent profile for ${matchedOtherSite})` : '';
-    return `BROWSER_SITE_ISOLATION_DENIED: this persistent DSH browser profile is isolated to ${allowedSite} (${scopeLabel}) and cannot navigate to ${targetLabel}${otherNote}. Open external addresses separately with set_value elementId "new-tab" or "dsh:new-tab" so they run in their own isolated profile without carrying cookies or form data.`;
+    return `BROWSER_SITE_ISOLATION_DENIED: this persistent DSH browser profile is isolated to ${allowedSite} (${scopeLabel}) and cannot navigate to ${targetLabel}${otherNote}. Open external addresses in an isolated DSH tab with set_value elementId "dsh:new-tab" so they run in their own profile without carrying cookies or form data.`;
   }
 
   writeSiteProfileMeta(profile, executable, site, policyFp, activeUrl) {
@@ -2485,18 +2515,28 @@ export class BrowserLane {
       blocked = true;
       reason = 'WCU_POLICY_DENIED: invalid request URL.';
     }
-    if (!blocked && tab.browser?.allowedSite && isDocument) {
-      const isMainFrame = !tab.mainFrameId || !params?.frameId || params.frameId === tab.mainFrameId;
-      if (isMainFrame) {
+    const isMainFrame = !tab.mainFrameId || !params?.frameId || params.frameId === tab.mainFrameId;
+    if (!blocked && tab.browser?.allowedSite) {
+      if (isDocument) {
         const siteCheck = this.isAllowedInTabBrowser(reqUrl, tab.browser);
         if (!siteCheck.allowed) {
           blocked = true;
-          reason = this.siteIsolationDeniedMessage(reqUrl, tab.browser.allowedSite, siteCheck.matchedSite);
+          reason = isMainFrame
+            ? this.siteIsolationDeniedMessage(reqUrl, tab.browser.allowedSite, siteCheck.matchedSite)
+            : '';
+        }
+      } else {
+        const subCheck = shouldBlockSubresourceInSiteScope(reqUrl, { site: tab.browser.allowedSite, sites: this.signInSites, match: this.signInMatch });
+        if (subCheck.blocked) {
+          blocked = true;
+          reason = '';
         }
       }
     }
-    if (blocked && isNavigation) {
-      tab.lastBlockedReason = reason || 'WCU_POLICY_DENIED: request URL is blocked.';
+    if (blocked && isNavigation && isMainFrame && reason) {
+      tab.lastBlockedReason = reason;
+    } else if (blocked && isNavigation && isMainFrame) {
+      tab.lastBlockedReason = 'WCU_POLICY_DENIED: request URL is blocked.';
     }
     const method = blocked ? 'Fetch.failRequest' : 'Fetch.continueRequest';
     const payload = blocked ? { requestId: params.requestId, errorReason: 'BlockedByClient' } : { requestId: params.requestId };
@@ -2654,9 +2694,16 @@ export class BrowserLane {
   async checkLocation(tab, request) {
     try { tab.url = (await this.send(tab, 'Runtime.evaluate', { expression: 'location.href', returnByValue: true })).result.value ?? tab.url; } catch { }
     this.guardPage(tab, request);
-    for (const frame of tab.frames?.values() ?? []) {
+    for (const [frameId, frame] of [...(tab.frames?.entries() ?? [])]) {
       if (frame.parentId && !/^about:(?:blank|srcdoc)$/i.test(frame.url ?? '')) {
         assertBrowserUrl(frame.url || 'about:blank', { env: this.env, approvedFileUrl: tab.approvedFileUrl });
+        if (tab.browser?.allowedSite) {
+          const siteCheck = this.isAllowedInTabBrowser(frame.url || '', tab.browser);
+          if (!siteCheck.allowed) {
+            tab.frames.delete(frameId);
+            throw new Error(this.siteIsolationDeniedMessage(frame.url || '', tab.browser.allowedSite, siteCheck.matchedSite));
+          }
+        }
       }
     }
   }
@@ -3360,7 +3407,7 @@ export class BrowserLane {
     if (opened.length) { detail.openedTabs = opened; notes.push('The action opened a new tab (openedTabs); pass its id as browserTab to read it.'); }
     if (blockedPopups.length) {
       detail.blockedPopups = blockedPopups;
-      notes.push('External popups were blocked by site sign-in isolation; open external URLs separately with set_value elementId "new-tab" or "dsh:new-tab".');
+      notes.push('External popups were blocked by site sign-in isolation; open external URLs in an isolated DSH tab with set_value elementId "dsh:new-tab".');
     }
     if (blockedNavigation) {
       detail.blockedNavigation = blockedNavigation;

@@ -601,6 +601,7 @@ export async function apply(ctx, config) {
       registerRoute(BROWSER_SIGNIN_ROUTE, createBrowserSignInHandler({
         settings: readSavedConfig,
         agentsRunning: isSignInClearBusy,
+        policyApplying: () => runtime.browserSignInPending?.() ?? false,
         withIdleBrowserReleased: async (fn, activeIds = []) => {
           let outcome;
           selectionPending++;
@@ -612,7 +613,7 @@ export async function apply(ctx, config) {
             }
             const previous = connection;
             connection = undefined;
-            runningSelection = runningDesktop = undefined;
+            runningSelection = runningDesktop = runningSignIn = runningSignInSettings = undefined;
             if (previous) {
               try { await previous.dispose(); } catch (error) { logError(error); }
               try { await previous.await(); } catch { }
@@ -628,6 +629,8 @@ export async function apply(ctx, config) {
                     await replaceBridge(nextBridge);
                     runningSelection = latestSelection;
                     runningDesktop = desktopRoute(latest);
+                    runningSignIn = signInRoute(latest);
+                    runningSignInSettings = latest;
                     syncAllAgents();
                   }
                 } catch (error) {
@@ -859,8 +862,21 @@ export async function apply(ctx, config) {
   if (liveAdapters.size > 1) ctx.logger.warn('dsh-computer-use-win: %d entries of this plugin run in one profile, and DSH keeps only one set of mcp__wincu tools. Remove the extra entry from dsh.profile.bundles in the profile package.json or from its cordis.patch.yml.', liveAdapters.size);
   let runningSelection, connection, stopped = false;
   const desktopRoute = settings => JSON.stringify(!settings.computerUseEnabled ? ['disabled', ''] : settings.desktopTarget === 'hyperv' ? ['hyperv', settings.vmBackend, vmTargetOf(settings)] : ['local', '']);
-  let runningDesktop;
+  const signInRoute = settings => JSON.stringify([Boolean(settings.browserSignIn), settings.browserSignInMode, settings.browserSignInMatch, settings.browserSignInSites]);
+  const isSignInTightening = (prev, next) => {
+    if (!prev || !next) return false;
+    if (prev.browserSignIn && !next.browserSignIn) return true;
+    if (prev.browserSignIn && prev.browserSignInMode === 'all' && next.browserSignInMode === 'allowlist') return true;
+    if (prev.browserSignIn && prev.browserSignInMode === 'allowlist' && next.browserSignInMode === 'allowlist') {
+      if (prev.browserSignInMatch === 'subdomains' && next.browserSignInMatch === 'exact') return true;
+      const nextSites = new Set(next.browserSignInSites ?? []);
+      if ((prev.browserSignInSites ?? []).some(site => !nextSites.has(site))) return true;
+    }
+    return false;
+  };
+  let runningDesktop, runningSignIn, runningSignInSettings;
   runtime.desktopRoutePending = () => runningDesktop !== desktopRoute(desired);
+  runtime.browserSignInPending = () => runningSignIn !== signInRoute(desired);
   runtime.usesGuestLoopback = () => desired.computerUseEnabled && desired.desktopTarget === 'hyperv';
   const writeConfigIfChanged = (settings, json = JSON.stringify(settings)) => {
     if (json === lastWrittenConfigJson) return;
@@ -980,7 +996,7 @@ export async function apply(ctx, config) {
     const pending = updates.then(async () => {try{
       if (stopped || (reconnectVm && !isSelectedVm(reconnectVm))) return;
       if (!reconnectVm && runningSelection === desiredKey) return;
-      while (!reconnectVm && !stopped && Date.now() - settingsChangedAt < SETTINGS_SETTLE_MS) await new Promise(resolve => setTimeout(resolve, 100));
+      while (!reconnectVm && !isSignInTightening(runningSignInSettings, desired) && !stopped && Date.now() - settingsChangedAt < SETTINGS_SETTLE_MS) await new Promise(resolve => setTimeout(resolve, 100));
       if (stopped || (!reconnectVm && runningSelection === desiredKey)) return;
       const deadline = Date.now() + 65000;
       while (runningDesktop !== undefined) {
@@ -1007,9 +1023,9 @@ export async function apply(ctx, config) {
       // The virtual machine cannot reach the hidden desktop's apps: choosing it
       // (or disabling Computer Use) closes them, whether or not the machine connects.
       if (latest.desktopTarget === 'hyperv' || !latest.computerUseEnabled) await closeBackground();
-      runningSelection = runningDesktop = undefined;
+      runningSelection = runningDesktop = runningSignIn = runningSignInSettings = undefined;
       await replaceBridge(nextBridge);
-      runningSelection = latestSelection; runningDesktop = desktopRoute(latest);selectionRetry={at:0,delay:0};
+      runningSelection = latestSelection; runningDesktop = desktopRoute(latest); runningSignIn = signInRoute(latest); runningSignInSettings = latest; selectionRetry={at:0,delay:0};
       syncAllAgents();
     }catch(error){
       const delay=Math.min((selectionRetry.delay||250)*2,60000);selectionRetry={at:Date.now()+delay,delay};throw error;
@@ -1150,6 +1166,8 @@ export async function apply(ctx, config) {
     await replaceBridge(options);
     runningSelection = initialSelection;
     runningDesktop = desktopRoute(initial);
+    runningSignIn = signInRoute(initial);
+    runningSignInSettings = initial;
     syncAllAgents();
   }).catch(error => {
     logError(error);

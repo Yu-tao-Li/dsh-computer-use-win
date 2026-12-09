@@ -1,6 +1,7 @@
 // Host API for inspecting and explicitly clearing kept DSH browser profiles (#133).
 // Never follows symlinks or Windows junctions and never deletes profile data
 // implicitly when settings change — only on an explicit trusted POST request.
+import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,6 +15,19 @@ export const BROWSER_SIGNIN_ROUTE = '/dsh-computer-use-win/api/browser-signin';
 export const SITE_PROFILE_META_FILE = 'dsh-site-profile.json';
 const LEASE_PREFIX = 'dsh-client-';
 const MAX_BODY_BYTES = 16 * 1024;
+const CONFIRM_TOKEN_TTL_MS = 60 * 1000;
+const MAX_CONFIRM_TOKENS = 32;
+
+const LOOPBACK_ADDRS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+
+export function isTrustedLocalSignInRequest(request) {
+  if (!trustedRequest(request)) return false;
+  const headers = request?.headers ?? {};
+  if (headers['x-forwarded-for'] !== undefined || headers.forwarded !== undefined) return false;
+  const remote = request?.socket?.remoteAddress ?? request?.connection?.remoteAddress;
+  if (remote !== undefined && !LOOPBACK_ADDRS.has(String(remote))) return false;
+  return true;
+}
 
 const processAlive = pid => {
   try { process.kill(pid, 0); return true; }
@@ -75,8 +89,29 @@ function isFileBusy(filePath) {
   }
 }
 
+function isGeckoOwnerLockActive(dir) {
+  const lockPath = path.join(dir, 'dsh-bidi-owner');
+  let st;
+  try { st = lstatSync(lockPath); } catch { return false; }
+  if (st.isFile()) {
+    try {
+      const pid = Number(readFileSync(lockPath, 'utf8'));
+      return Number.isSafeInteger(pid) && pid > 0 && processAlive(pid);
+    } catch { return false; }
+  }
+  if (!st.isDirectory()) return false;
+  try {
+    for (const entry of readdirSync(lockPath)) {
+      const m = /^owner-(\d+)-[a-f0-9]{16}$/.exec(entry);
+      if (m && processAlive(Number(m[1]))) return true;
+    }
+  } catch { }
+  return false;
+}
+
 function isProfileActive(dir, kindBrowser) {
   if (kindBrowser === 'firefox') {
+    if (isGeckoOwnerLockActive(dir)) return true;
     const lock = path.join(dir, 'parent.lock');
     return existsSync(lock) && isFileBusy(lock);
   }
@@ -184,13 +219,37 @@ async function removeProfileDir(full, browserKind) {
   if (st.isSymbolicLink() || !st.isDirectory()) return { status: 'skipped' };
 
   if (browserKind === 'firefox') {
-    if (isProfileActive(full, 'firefox')) return { status: 'inUse' };
-    for (let attempt = 0; attempt < 5; attempt++) {
-      try { rmSync(full, { recursive: true, force: true, maxRetries: 3, retryDelay: 120 }); } catch { }
-      if (!existsSync(full)) return { status: 'removed' };
-      await delay(150);
+    // Same cross-process lock order as launchGecko (outer .dsh-lock -> inner
+    // dsh-bidi-owner) so clearing can never race with a Firefox startup.
+    let releaseOuter;
+    try {
+      releaseOuter = await acquireProfileLock(full + '.dsh-lock', { timeoutMs: 2500 });
+    } catch {
+      return { status: 'busy' };
     }
-    return { status: 'busy' };
+    try {
+      if (!existsSync(full)) return { status: 'removed' };
+      let releaseOwner;
+      try {
+        releaseOwner = await acquireProfileLock(path.join(full, 'dsh-bidi-owner'), { timeoutMs: 0 });
+      } catch {
+        return { status: 'inUse' };
+      }
+      try {
+        const lock = path.join(full, 'parent.lock');
+        if (existsSync(lock) && isFileBusy(lock)) return { status: 'inUse' };
+      } finally {
+        await releaseOwner();
+      }
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try { rmSync(full, { recursive: true, force: true, maxRetries: 3, retryDelay: 120 }); } catch { }
+        if (!existsSync(full)) return { status: 'removed' };
+        await delay(150);
+      }
+      return { status: 'busy' };
+    } finally {
+      await releaseOuter();
+    }
   }
 
   try {
@@ -316,6 +375,7 @@ function readJsonBody(request) {
 export function createBrowserSignInHandler({
   settings = () => ({}),
   agentsRunning = () => false,
+  policyApplying = () => false,
   withIdleBrowserReleased = null,
   releaseIdleBrowser = null,
   env = process.env,
@@ -323,29 +383,60 @@ export function createBrowserSignInHandler({
   agentDir,
 } = {}) {
   let busyOp = null;
+  const pendingConfirms = new Map();
+  const pruneConfirms = now => {
+    for (const [token, rec] of pendingConfirms) {
+      if (rec.expiresAt <= now) pendingConfirms.delete(token);
+    }
+    while (pendingConfirms.size >= MAX_CONFIRM_TOKENS) {
+      const oldest = pendingConfirms.keys().next().value;
+      if (oldest === undefined) break;
+      pendingConfirms.delete(oldest);
+    }
+  };
   return async (request, response) => {
     const send = (status, body) => {
       response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       response.end(JSON.stringify(body));
     };
-    if (!trustedRequest(request)) return send(403, { ok: false });
+    if (!isTrustedLocalSignInRequest(request)) return send(403, { ok: false });
     const current = settings() ?? {};
     if (request.method === 'GET') {
-      return send(200, inspectKeptProfiles({ agentDir, settings: current, env, inWsl }));
+      return send(200, { ...inspectKeptProfiles({ agentDir, settings: current, env, inWsl }), applying: Boolean(policyApplying()) });
     }
     if (request.method !== 'POST') return send(405, { ok: false });
-    if (busyOp) return send(409, { ok: false, reason: 'busy' });
     let body;
     try { body = await readJsonBody(request); }
     catch (error) { return send(error?.status ?? 400, { ok: false, error: error?.message ?? 'Bad request' }); }
+    const target = body?.target === 'every' ? 'every' : 'single';
+    const id = typeof body?.id === 'string' ? body.id : '';
+    if (body?.op === 'prepare-clear') {
+      if (target === 'single' && (!KEPT_PROFILE_DIR_PATTERN.test(id) || path.basename(id) !== id)) {
+        return send(400, { ok: false, error: 'INVALID_PROFILE_ID' });
+      }
+      const now = Date.now();
+      pruneConfirms(now);
+      const token = randomBytes(32).toString('hex');
+      const expiresAt = now + CONFIRM_TOKEN_TTL_MS;
+      pendingConfirms.set(token, { target, id: target === 'every' ? '' : id, expiresAt });
+      return send(200, { ok: true, confirmToken: token, target, id: target === 'every' ? '' : id, expiresAt });
+    }
     if (body?.op !== 'clear') return send(400, { ok: false, error: 'Unsupported operation' });
-    const target = body.target === 'every' ? 'every' : 'single';
-    const id = typeof body.id === 'string' ? body.id : '';
+    if (busyOp) return send(409, { ok: false, reason: 'busy' });
+    const token = typeof body?.confirmToken === 'string' ? body.confirmToken : '';
+    const now = Date.now();
+    const record = token ? pendingConfirms.get(token) : null;
+    if (!record || record.expiresAt <= now || record.target !== target || (target === 'single' && record.id !== id)) {
+      if (record && record.expiresAt <= now) pendingConfirms.delete(token);
+      return send(403, { ok: false, error: 'CONFIRMATION_REQUIRED' });
+    }
+    // Single-use confirmation token: consume before running deletion so replays fail.
+    pendingConfirms.delete(token);
     busyOp = clearKeptProfiles({ agentDir, target, id, settings: current, env, inWsl, agentsRunning, withIdleBrowserReleased, releaseIdleBrowser });
     try {
       const result = await busyOp;
       const status = result.error === 'INVALID_PROFILE_ID' ? 400 : result.ok ? 200 : 409;
-      return send(status, result);
+      return send(status, { ...result, applying: Boolean(policyApplying()) });
     } finally {
       busyOp = null;
     }

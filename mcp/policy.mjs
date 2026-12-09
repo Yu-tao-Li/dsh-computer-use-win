@@ -1157,6 +1157,26 @@ export function checkSessionToolAccess(name, args = {}, sessionState, env = proc
   return null;
 }
 
+export function isBrowserSignInGatedCall(name, args, env = process.env) {
+  const action = short(name);
+  if (action === 'list_windows') return true;
+  const input = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+  if (action === 'batch') {
+    const steps = Array.isArray(input.steps) ? input.steps : [];
+    const op = input.testCase?.operation;
+    const meta = op === 'run' && typeof input.testCase?.name === 'string'
+      ? readWorkflowApprovalMeta(input.testCase.name, env)
+      : null;
+    const isV2WorkflowRun = op === 'run' && meta?.def?.version === 2;
+    const isBrowserWorkflowRun = op === 'run' && ((Boolean(input.browserTab) && input.browserTab !== 'desktop' && meta?.def?.version !== 1) || Boolean(meta?.isBrowser));
+    return isBrowserCall(input) || BROWSER_WORKFLOW_OPS.has(op) || isV2WorkflowRun || isBrowserWorkflowRun || steps.some(step => {
+      const stepArgs = step?.arguments && typeof step.arguments === 'object' ? step.arguments : {};
+      return isBrowserCall({ ...(input.browserTab ? { browserTab: input.browserTab } : {}), ...stepArgs });
+    });
+  }
+  return isBrowserCall(input);
+}
+
 export function installHostPolicy(ctx, runtime) {
   const gated = new WeakMap();
   const sessionScoped = new WeakMap();
@@ -1181,6 +1201,9 @@ export function installHostPolicy(ctx, runtime) {
     const sessionDenial = checkSessionToolAccess(exec.name, args, sessionState, currentEnv);
     if (sessionDenial) return verdict('deny', sessionDenial);
     if (runtime.desktopRoutePending?.()) return verdict('deny', 'WCU_DESKTOP_SWITCHING: wait for the chosen desktop to connect before running Computer Use again.');
+    if (runtime.browserSignInPending?.() && isBrowserSignInGatedCall(exec.name, args, currentEnv)) {
+      return verdict('deny', 'WCU_BROWSER_SIGNIN_APPLYING: updated browser sign-in isolation settings are still being applied; wait a moment and try again.');
+    }
     const prepared = prepareApprovalCheck(exec.name, args, currentEnv, currentEnv.WCU_LOCALE);
     const decision = prepared.decision;
     if (decision.kind === 'ask') {
@@ -1209,10 +1232,15 @@ export function installHostPolicy(ctx, runtime) {
     const initialScope = sessionScoped.get(exec);
     if (initialScope) sessionScoped.delete(exec);
     const liveState = runtime.sessionToolsFor?.(exec.agent);
-    if (!isGated && !initialScope && !liveState) return next();
+    const pendingSignIn = Boolean(runtime.browserSignInPending?.());
+    if (!isGated && !initialScope && !liveState && !pendingSignIn) return next();
     const previous = exec.arguments;
     const args = parseArguments(previous);
     const currentEnv = env();
+    if (pendingSignIn && isBrowserSignInGatedCall(exec.name, args, currentEnv)) {
+      throw Error('WCU_BROWSER_SIGNIN_APPLYING: updated browser sign-in isolation settings are still being applied; wait a moment and try again.');
+    }
+    if (!isGated && !initialScope && !liveState) return next();
     let liveReqs;
     if (isGated) {
       const approved = gated.get(exec);

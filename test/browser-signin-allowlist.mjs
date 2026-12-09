@@ -11,12 +11,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
+  getRegistrableDomain,
+  isPublicSuffix,
   isUrlAllowedInSiteScope,
   matchSignInSite,
   normalizeSignInSite,
   normalizeSignInSites,
   parseSignInSitesEnv,
   parseSignInSitesInput,
+  safeDisplayOrigin,
+  shouldBlockSubresourceInSiteScope,
 } from '../mcp/browser-signin-policy.mjs';
 import {
   clearKeptProfiles,
@@ -24,8 +28,10 @@ import {
   inspectKeptProfiles,
   SITE_PROFILE_META_FILE,
 } from '../mcp/browser-signin-store.mjs';
+import { acquireProfileLock } from '../mcp/browser-profile-lock.mjs';
 import { BidiBrowserLane } from '../mcp/browser-bidi.mjs';
-import { normalizeSettings, repairStaleSettings, toolSelectionKey } from '../mcp/settings.mjs';
+import { installHostPolicy, isBrowserSignInGatedCall } from '../mcp/policy.mjs';
+import { browserRoutingInstructions, normalizeSettings, repairStaleSettings, toolSelectionKey } from '../mcp/settings.mjs';
 import { McpTestClient } from './mcp-test-client.mjs';
 
 // 1. Unit tests for domain normalization, matching, and fail-closed boundaries
@@ -50,6 +56,12 @@ import { McpTestClient } from './mcp-test-client.mjs';
     ['co.uk', 'publicSuffix'],
     ['github.io', 'publicSuffix'],
     ['pages.dev', 'publicSuffix'],
+    ['duckdns.org', 'publicSuffix'],
+    ['s3.amazonaws.com', 'publicSuffix'],
+    ['eu.org', 'publicSuffix'],
+    ['blogspot.com', 'publicSuffix'],
+    ['foo.ck', 'publicSuffix'],
+    ['https://example.com:8443/app', 'port'],
     ['user:pass@github.com', 'credentials'],
     ['https://user:pass@github.com', 'credentials'],
     ['a*b.example.com', 'wildcard'],
@@ -58,6 +70,17 @@ import { McpTestClient } from './mcp-test-client.mjs';
     assert.equal(res.ok, false, `Expected reject for ${bad}: ${JSON.stringify(res)}`);
     assert.equal(res.reason, expectedReason, `Expected reason ${expectedReason} for ${bad}, got ${res.reason}`);
   }
+  // Official Mozilla PSL private tenant hosts & exception rules are accepted
+  assert.deepEqual(normalizeSignInSite('a.duckdns.org'), { ok: true, site: 'a.duckdns.org' });
+  assert.deepEqual(normalizeSignInSite('www.ck'), { ok: true, site: 'www.ck' });
+  assert.deepEqual(normalizeSignInSite('https://example.com:443/default-port'), { ok: true, site: 'example.com' });
+  assert.equal(isPublicSuffix('duckdns.org'), true);
+  assert.equal(getRegistrableDomain('a.duckdns.org'), 'a.duckdns.org');
+  assert.notEqual(getRegistrableDomain('a.duckdns.org'), getRegistrableDomain('b.duckdns.org'));
+  assert.equal(safeDisplayOrigin('https://secret.example.com/private/token?a=1#h'), 'https://secret.example.com');
+  assert.equal(shouldBlockSubresourceInSiteScope('http://sub.site-a.localhost:8080/api', { site: 'site-a.localhost', sites: ['site-a.localhost'], match: 'exact' }).blocked, true);
+  assert.equal(shouldBlockSubresourceInSiteScope('http://site-b.localhost:8080/api', { site: 'site-a.localhost', sites: ['site-a.localhost', 'site-b.localhost'], match: 'subdomains' }).blocked, true);
+  assert.equal(shouldBlockSubresourceInSiteScope('https://cdn.jsdelivr.net/npm/x.js', { site: 'site-a.localhost', sites: ['site-a.localhost'], match: 'exact' }).blocked, false);
 
   assert.deepEqual(
     normalizeSignInSites(['https://GitHub.com/login', 'github.com', 'docs.github.com']),
@@ -112,6 +135,53 @@ import { McpTestClient } from './mcp-test-client.mjs';
   assert.equal(repaired.value.browserSignInMode, undefined);
   assert.equal(repaired.value.browserSignInMatch, undefined);
   assert.deepEqual(repaired.value.browserSignInSites, ['github.com']);
+
+  // Model prompt privacy: never inject user's private allowlist domains into model instructions,
+  // and direct external URL opens to dsh:new-tab (not personal browser new-tab).
+  const promptInstr = browserRoutingInstructions({
+    browserEnabled: true,
+    browserSignIn: true,
+    browserSignInMode: 'allowlist',
+    browserSignInMatch: 'exact',
+    browserSignInSites: ['internal-secret-corp.example'],
+  });
+  assert.equal(promptInstr.includes('internal-secret-corp.example'), false, 'Allowlist domains must not leak into model instructions');
+  assert.ok(promptInstr.includes('"dsh:new-tab"'), 'Routing instructions must recommend dsh:new-tab for external isolated opens');
+
+  // Synchronous policy tightening gate in mcp/policy.mjs (pre-execute & execute)
+  assert.equal(isBrowserSignInGatedCall('windows_computer_use_set_value', { elementId: 'new-tab', value: 'https://example.com' }), true);
+  assert.equal(isBrowserSignInGatedCall('windows_computer_use_list_windows', {}), true);
+  assert.equal(isBrowserSignInGatedCall('windows_computer_use_click', { nativeWindowHandle: 123 }), false);
+  {
+    let pending = true;
+    const hooks = {};
+    const fakeCtx = { on: (name, fn) => { hooks[name] = fn; return () => {}; } };
+    installHostPolicy(fakeCtx, { browserSignInPending: () => pending });
+    const preDenied = await hooks['tools/pre-execute'](
+      { name: 'windows_computer_use_set_value', arguments: JSON.stringify({ elementId: 'new-tab', value: 'https://github.com' }) },
+      async () => ({ kind: 'allow' })
+    );
+    assert.equal(preDenied.kind, 'deny');
+    assert.match(preDenied.reason, /WCU_BROWSER_SIGNIN_APPLYING/);
+    const preDesktopOk = await hooks['tools/pre-execute'](
+      { name: 'windows_computer_use_click', arguments: JSON.stringify({ nativeWindowHandle: 123 }) },
+      async () => ({ kind: 'allow' })
+    );
+    assert.equal(preDesktopOk.kind, 'allow');
+    await assert.rejects(
+      () => hooks['tools/execute'](
+        { name: 'windows_computer_use_click', arguments: JSON.stringify({ browserTab: 't1', elementId: 't1:1' }) },
+        async () => ({ ok: true })
+      ),
+      /WCU_BROWSER_SIGNIN_APPLYING/
+    );
+    pending = false;
+    const preAllowed = await hooks['tools/pre-execute'](
+      { name: 'windows_computer_use_set_value', arguments: JSON.stringify({ elementId: 'new-tab', value: 'https://github.com' }) },
+      async () => ({ kind: 'allow' })
+    );
+    assert.equal(preAllowed.kind, 'allow');
+  }
 
   // Firefox BiDi fails closed when allowlist mode is requested.
   const bidi = new BidiBrowserLane({ env: { WCU_BROWSER_SIGNIN: '1', WCU_BROWSER_SIGNIN_MODE: 'allowlist', WCU_BROWSER_SIGNIN_SITES: '["github.com"]' } });
@@ -217,6 +287,38 @@ const server = http.createServer((req, res) => {
     if (req.url === '/redirect-to-sub') {
       res.writeHead(302, { Location: `http://sub.site-a.localhost:${port}/state` });
       res.end();
+      return;
+    }
+    if (req.url === '/embed-sub') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><title>embed-sub</title><button id="sub-secret-btn">Subdomain Secret Button</button>`);
+      return;
+    }
+    if (req.url === '/embed-third') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><title>embed-third</title><button id="third-secret-btn">Third Party Secret Button</button>`);
+      return;
+    }
+    if (req.url === '/asset.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'access-control-allow-origin': '*' });
+      res.end(`document.getElementById('cdn-status').textContent='cdn-ok';`);
+      return;
+    }
+    if (req.url === '/iframe-attack') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><title>iframe-attack</title>
+        <h1>iframe-host</h1>
+        <p id="cdn-status">cdn-pending</p>
+        <p id="fetch-status">fetch-pending</p>
+        <iframe id="sub-frame" src="http://sub.site-a.localhost:${port}/embed-sub"></iframe>
+        <iframe id="third-frame" src="http://third-party.localhost:${port}/embed-third"></iframe>
+        <script src="http://cdn-static.localhost:${port}/asset.js"></script>
+        <script>(async()=>{
+          let subBlocked = false, bBlocked = false;
+          try { await fetch('http://sub.site-a.localhost:${port}/sub-api', { credentials: 'include' }); } catch { subBlocked = true; }
+          try { await fetch('http://site-b.localhost:${port}/b-api'); } catch { bBlocked = true; }
+          document.getElementById('fetch-status').textContent = 'sub:' + subBlocked + '|b:' + bBlocked;
+        })();</script>`);
       return;
     }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -398,8 +500,11 @@ try {
     const siteATab = aAfterKill.meta.opened.id;
     const siteABrowserId = aAfterKill.meta.opened.browser;
 
-    // C1: :address to site-b rejected before request
-    await call(c3, 'set_value', { elementId: `${siteATab}:address`, value: siteUrl('site-b.localhost', '/from-address') }, /BROWSER_SITE_ISOLATION_DENIED/);
+    // C1: :address to site-b rejected before request (origin-only error, recommends dsh:new-tab, never exposes pathname)
+    const addrErr = await call(c3, 'set_value', { elementId: `${siteATab}:address`, value: siteUrl('site-b.localhost', '/secret-token-path/from-address') }, /BROWSER_SITE_ISOLATION_DENIED/);
+    assert.equal(addrErr.text.includes('secret-token-path'), false, 'Isolation error must not leak external URL pathname');
+    assert.ok(addrErr.text.includes('"dsh:new-tab"'), 'Isolation error must guide agent to dsh:new-tab');
+    assert.equal(addrErr.text.includes('"new-tab" or'), false, 'Isolation error must not suggest personal-browser new-tab');
 
     // C2: explicit <siteBrowserId>:new-tab to site-b rejected
     await call(c3, 'set_value', { elementId: `${siteABrowserId}:new-tab`, value: siteUrl('site-b.localhost', '/from-browser-key') }, /BROWSER_SITE_ISOLATION_DENIED/);
@@ -463,15 +568,32 @@ try {
   trace('step D start');
   {
     // Exact mode: site-a stays persistent, sub.site-a goes ephemeral & is blocked inside site-a persistent browser
-    const cExact = await startServer({ WCU_BROWSER_SIGNIN_SITES: JSON.stringify(['site-a.localhost']), WCU_BROWSER_SIGNIN_MATCH: 'exact' });
+    // including subframes (<iframe>), same-registrable-domain subresource fetch/cookie leaks, and cross-allowlist
+    // subresources to site-b, while unrelated third-party static CDNs still load cleanly.
+    const cExact = await startServer({ WCU_BROWSER_SIGNIN_SITES: JSON.stringify(['site-a.localhost', 'site-b.localhost']), WCU_BROWSER_SIGNIN_MATCH: 'exact' });
     const aExact = await call(cExact, 'set_value', { elementId: 'new-tab', value: siteUrl('site-a.localhost', '/state') });
     await waitForText(cExact, aExact.meta.opened.id, 'idb:site-a.localhost-idb');
 
     const beforeSubHits = hits.length;
     await call(cExact, 'set_value', { elementId: `${aExact.meta.opened.id}:address`, value: siteUrl('sub.site-a.localhost', '/state') }, /BROWSER_SITE_ISOLATION_DENIED/);
     await call(cExact, 'set_value', { elementId: `${aExact.meta.opened.id}:address`, value: siteUrl('site-a.localhost', '/redirect-to-sub') }, /BROWSER_SITE_ISOLATION_DENIED/);
+
+    // Subframe & subresource confinement (exact mode with parent-domain cookie Domain=site-a.localhost):
+    // Out-of-scope sub.site-a.localhost iframe + fetch, third-party.localhost iframe, and allowlisted site-b.localhost fetch
+    // receive 0 requests and 0 leaked cookies; find sees 0 controls from either iframe; unrelated cdn-static.localhost script loads.
+    await call(cExact, 'set_value', { elementId: `${aExact.meta.opened.id}:address`, value: siteUrl('site-a.localhost', '/iframe-attack') });
+    await waitForText(cExact, aExact.meta.opened.id, 'cdn-ok');
+    await waitForText(cExact, aExact.meta.opened.id, 'sub:true|b:true');
+    const subIframeFind = await call(cExact, 'find', { browserTab: aExact.meta.opened.id, query: 'Subdomain Secret Button' });
+    assert.equal(subIframeFind.meta.count, 0, 'Out-of-scope subdomain iframe controls must never be readable by find');
+    const thirdIframeFind = await call(cExact, 'find', { browserTab: aExact.meta.opened.id, query: 'Third Party Secret Button' });
+    assert.equal(thirdIframeFind.meta.count, 0, 'Out-of-scope external iframe controls must never be readable by find');
     const leakedToSub = hits.slice(beforeSubHits).filter(h => h.host === 'sub.site-a.localhost');
-    assert.deepEqual(leakedToSub, [], `Exact mode must block redirects to subdomain: ${JSON.stringify(leakedToSub)}`);
+    assert.deepEqual(leakedToSub, [], `Exact mode must block redirects, iframes, and subresources to subdomain (0 bytes/cookies): ${JSON.stringify(leakedToSub)}`);
+    const leakedToThird = hits.slice(beforeSubHits).filter(h => h.host === 'third-party.localhost');
+    assert.deepEqual(leakedToThird, [], `Out-of-scope third-party iframe must receive 0 requests: ${JSON.stringify(leakedToThird)}`);
+    const leakedSubresToB = hits.slice(beforeSubHits).filter(h => h.host === 'site-b.localhost');
+    assert.deepEqual(leakedSubresToB, [], `Cross-allowlist subresource to site-b must receive 0 requests: ${JSON.stringify(leakedSubresToB)}`);
 
     // Opening sub.site-a via new-tab under exact mode routes to ephemeral browser (no site-a cookies!)
     const subEph = await call(cExact, 'set_value', { elementId: 'new-tab', value: siteUrl('sub.site-a.localhost', '/state') });
@@ -559,16 +681,40 @@ try {
     assert.ok(existsSync(siteADir), 'In-use profile must not be deleted while an agent is running');
     await endServer(cLive);
 
-    // Trusted HTTP handler test (GET + explicit POST clear single & every)
+    // Firefox BiDi lock coordination: a live dsh-bidi-owner lock marks the profile active
+    // and prevents deletion until released.
+    const ffId = 'kept-firefox-0123456789abcdef';
+    const ffDir = path.join(agentDir, ffId);
+    await mkdir(ffDir, { recursive: true });
+    const releaseFfOwner = await acquireProfileLock(path.join(ffDir, 'dsh-bidi-owner'), { timeoutMs: 0 });
+    try {
+      const ffInspect = inspectKeptProfiles({ agentDir, inWsl: false });
+      const ffEntry = ffInspect.profiles.find(p => p.id === ffId);
+      assert.ok(ffEntry && ffEntry.active === true, 'Locked Firefox BiDi profile must report active: true');
+      const ffBlocked = await clearKeptProfiles({ agentDir, target: 'single', id: ffId, inWsl: false });
+      assert.equal(ffBlocked.ok, false);
+      assert.equal(ffBlocked.reason, 'inUse');
+      assert.ok(existsSync(ffDir), 'Locked Firefox BiDi profile must not be deleted');
+    } finally {
+      await releaseFfOwner();
+    }
+    const ffCleared = await clearKeptProfiles({ agentDir, target: 'single', id: ffId, inWsl: false });
+    assert.equal(ffCleared.ok, true);
+    assert.equal(existsSync(ffDir), false, 'Unlocked Firefox BiDi profile clears cleanly');
+
+    // Trusted HTTP handler test (loopback socket check + proxy rejection + two-step single-use confirmToken)
+    let applyingFlag = true;
     const handler = createBrowserSignInHandler({
       agentDir,
       settings: () => ({ browserSignIn: true, browserSignInMode: 'allowlist', browserSignInMatch: 'subdomains', browserSignInSites: [] }),
+      policyApplying: () => applyingFlag,
       inWsl: false,
     });
-    const invoke = async (method, headers, bodyObj) => {
+    const invoke = async (method, headers, bodyObj, remoteAddress = '127.0.0.1') => {
       const req = new (await import('node:events')).EventEmitter();
       req.method = method;
       req.headers = headers;
+      req.socket = { remoteAddress };
       req.destroy = () => {};
       const reply = {};
       const res = {
@@ -582,23 +728,44 @@ try {
       return reply;
     };
 
-    // Untrusted request rejected with 403
-    const denied = await invoke('GET', { host: '127.0.0.1:7000' });
-    assert.equal(denied.status, 403);
+    // Untrusted requests rejected with 403: missing header, non-loopback socket, or forwarded proxy header
+    assert.equal((await invoke('GET', { host: '127.0.0.1:7000' })).status, 403);
+    assert.equal((await invoke('GET', { host: '127.0.0.1:7000', 'x-wcu-request': '1' }, undefined, '192.168.1.50')).status, 403);
+    assert.equal((await invoke('GET', { host: '127.0.0.1:7000', 'x-wcu-request': '1', 'x-forwarded-for': '203.0.113.9' })).status, 403);
 
     const getOk = await invoke('GET', { host: '127.0.0.1:7000', 'x-wcu-request': '1' });
     assert.equal(getOk.status, 200);
+    assert.equal(getOk.body.applying, true);
     assert.equal(getOk.body.profiles.length, 3);
+    applyingFlag = false;
 
-    // Clear single site-a profile
-    const clearOne = await invoke('POST', { host: '127.0.0.1:7000', 'x-wcu-request': '1' }, { op: 'clear', target: 'single', id: siteAEntry.id });
+    // Direct clear without server-issued confirmToken is rejected (403 CONFIRMATION_REQUIRED)
+    const noTok = await invoke('POST', { host: '127.0.0.1:7000', 'x-wcu-request': '1' }, { op: 'clear', target: 'single', id: siteAEntry.id });
+    assert.equal(noTok.status, 403);
+    assert.equal(noTok.body.error, 'CONFIRMATION_REQUIRED');
+
+    // Prepare token for single site-a -> cannot be escalated to 'every' or another id
+    const prepOne = await invoke('POST', { host: '127.0.0.1:7000', 'x-wcu-request': '1' }, { op: 'prepare-clear', target: 'single', id: siteAEntry.id });
+    assert.equal(prepOne.status, 200);
+    assert.ok(typeof prepOne.body.confirmToken === 'string' && prepOne.body.confirmToken.length >= 32);
+    const escalated = await invoke('POST', { host: '127.0.0.1:7000', 'x-wcu-request': '1' }, { op: 'clear', target: 'every', confirmToken: prepOne.body.confirmToken });
+    assert.equal(escalated.status, 403);
+    assert.equal(escalated.body.error, 'CONFIRMATION_REQUIRED');
+
+    // Valid single clear consumes token (replay fails)
+    const clearOne = await invoke('POST', { host: '127.0.0.1:7000', 'x-wcu-request': '1' }, { op: 'clear', target: 'single', id: siteAEntry.id, confirmToken: prepOne.body.confirmToken });
     assert.equal(clearOne.status, 200);
     assert.equal(clearOne.body.ok, true);
     assert.deepEqual(clearOne.body.removed, [siteAEntry.id]);
     assert.equal(existsSync(siteADir), false);
+    const replay = await invoke('POST', { host: '127.0.0.1:7000', 'x-wcu-request': '1' }, { op: 'clear', target: 'single', id: siteAEntry.id, confirmToken: prepOne.body.confirmToken });
+    assert.equal(replay.status, 403);
+    assert.equal(replay.body.error, 'CONFIRMATION_REQUIRED');
 
-    // Clear remaining profiles ('every') -> deletes admin + legacy kept-edge, leaves outside junction target intact
-    const clearAll = await invoke('POST', { host: '127.0.0.1:7000', 'x-wcu-request': '1' }, { op: 'clear', target: 'every' });
+    // Clear remaining profiles ('every') with its own confirmation token -> leaves outside junction target intact
+    const prepAll = await invoke('POST', { host: '127.0.0.1:7000', 'x-wcu-request': '1' }, { op: 'prepare-clear', target: 'every' });
+    assert.equal(prepAll.status, 200);
+    const clearAll = await invoke('POST', { host: '127.0.0.1:7000', 'x-wcu-request': '1' }, { op: 'clear', target: 'every', confirmToken: prepAll.body.confirmToken });
     assert.equal(clearAll.status, 200);
     assert.equal(clearAll.body.ok, true);
     assert.equal(clearAll.body.profiles.length, 0);

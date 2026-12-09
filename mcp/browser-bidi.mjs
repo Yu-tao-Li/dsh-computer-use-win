@@ -221,17 +221,25 @@ export async function launchGecko({ executable, root, headless = true, keep = fa
   }
   mkdirSync(root, { recursive: true });
   const profile = keep ? path.join(root, geckoProfileName(executable)) : mkdtempSync(path.join(root, `bidi-${process.pid}-`));
-  mkdirSync(profile, { recursive: true });
-  // Keep the old lock path so earlier versions also see that this profile is in use.
-  // A throwaway profile is already unique to the process that created it.
-  const release = keep ? await acquireProfileLock(path.join(profile, 'dsh-bidi-owner'), { timeoutMs: 0 }) : async () => {};
-  // The owner lock above stops a second plugin; a browser left running by an
-  // earlier run (or started by hand on this folder) is caught here, before it
-  // would make the new one wait 20 s for nothing.
-  if (keep && await profileBusy(profile)) {
-    await release();
-    const name = geckoApplication(executable)?.name ?? 'Firefox';
-    throw startFailure(`BROWSER_PROFILE_IN_USE: the kept sign-in profile ${profile} is open in another ${name} process, perhaps one left running by an earlier DSH run. A second ${name} on the same folder would wait without an error. Close that ${name} (in Task Manager, end the ${path.basename(executable)} processes) and try again.`, 'profileInUse');
+  // Coordinate with the kept-profile cleaner via the outer sibling lock
+  // (`<profile>.dsh-lock`) before creating/claiming `dsh-bidi-owner`, while
+  // keeping `dsh-bidi-owner` inside the profile so older versions still see
+  // that this profile is in use.
+  let release = async () => {};
+  const releaseOuter = keep ? await acquireProfileLock(profile + '.dsh-lock', { timeoutMs: 2500 }) : async () => {};
+  try {
+    mkdirSync(profile, { recursive: true });
+    release = keep ? await acquireProfileLock(path.join(profile, 'dsh-bidi-owner'), { timeoutMs: 0 }) : async () => {};
+    // The owner lock above stops a second plugin; a browser left running by an
+    // earlier run (or started by hand on this folder) is caught here, before it
+    // would make the new one wait 20 s for nothing.
+    if (keep && await profileBusy(profile)) {
+      await release();
+      const name = geckoApplication(executable)?.name ?? 'Firefox';
+      throw startFailure(`BROWSER_PROFILE_IN_USE: the kept sign-in profile ${profile} is open in another ${name} process, perhaps one left running by an earlier DSH run. A second ${name} on the same folder would wait without an error. Close that ${name} (in Task Manager, end the ${path.basename(executable)} processes) and try again.`, 'profileInUse');
+    }
+  } finally {
+    await releaseOuter();
   }
   const args =['-no-remote', '-new-instance', '-profile', profile, '-headless', '--remote-debugging-port', '0', 'about:blank'];
   let child;
