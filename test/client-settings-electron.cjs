@@ -333,10 +333,16 @@ app.whenReady().then(async()=>{
   await evaluate("document.getElementById('wincu-page-browserSignInMatch-exact').click()");
   await until("window.snapshot.value.browserSignInMatch==='exact'");
   assert.ok(await evaluate("document.querySelector('[data-wincu-signin-summary]').textContent.includes('仅精确域名')"));
-  // Verify narrow 559px layout: no horizontal overflow and no wrapped segment labels inside sign-in panel
+  // Verify narrow 559px layout: no horizontal overflow and no wrapped segment labels inside sign-in panel,
+  // and verify the Keep scope panel itself can collapse to a 1-line summary bar and re-expand cleanly.
   await layoutAt(559);
   const signInFit=await evaluate("(()=>{const p=document.querySelector('[data-wincu-signin-panel]'),r=p.getBoundingClientRect(),s=document.querySelector('[data-wincu-settings]').getBoundingClientRect(),wraps=[...p.querySelectorAll('.wcu-segment label')].filter(e=>e.getClientRects().length>1).map(e=>e.textContent);return {inside:r.left>=s.left-1&&r.right<=s.right+1,fits:p.scrollWidth<=p.clientWidth+1,wraps}})()");
   assert.deepEqual(signInFit,{inside:true,fits:true,wraps:[]},'Sign-in panel fits 559px without overflow or wrapped segment labels');
+  await evaluate("document.querySelector('[data-wincu-signin-panel]>summary').click()");
+  await until("!document.querySelector('[data-wincu-signin-panel]').open");
+  assert.ok(await evaluate("document.querySelector('[data-wincu-signin-head-meta]').textContent.includes('2')"),'Collapsed Keep scope summary shows selected site count');
+  await evaluate("document.querySelector('[data-wincu-signin-panel]>summary').click()");
+  await until("document.querySelector('[data-wincu-signin-panel]').open");
   await layoutAt(0);
   // Explicit two-step confirmed clear (prepare-clear -> clear with confirmToken) of legacy kept-edge profile
   await evaluate("document.querySelector('[data-wincu-signin-clear=\"kept-edge\"]').click()");

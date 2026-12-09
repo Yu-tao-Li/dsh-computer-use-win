@@ -336,10 +336,16 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-guide-head>strong .wcu-info{vertical-align:middle;margin-left:2px}
       [data-wincu-settings] .wcu-browser-fallback{margin-top:10px}
       [data-wincu-settings] .wcu-browser-fallback:not([open])>:not(summary),
+      [data-wincu-settings] [data-wincu-signin-panel]:not([open])>:not(summary),
       [data-wincu-settings] [data-wincu-signin-notice]:not([open])>:not(summary),
       [data-wincu-settings] [data-wincu-signin-advanced]:not([open])>:not(summary),
       [data-wincu-settings] [data-wincu-extension-guide] details:not([open])>:not(summary){display:none}
       [data-wincu-settings] .wcu-signin-panel{margin:10px 0 4px;padding:10px 14px;border-radius:var(--dsw-radius-md,12px);background:var(--wcu-sunken);border:.5px solid var(--wcu-line);font-size:12.5px;line-height:1.55;color:var(--wcu-muted)}
+      [data-wincu-settings] .wcu-signin-panel:not([open]){padding:8px 14px}
+      [data-wincu-settings] .wcu-signin-panel>summary{padding:2px 0;font-size:13px;font-weight:600;color:var(--wcu-fg)}
+      [data-wincu-settings] .wcu-signin-panel>summary .wcu-signin-head-meta{font-weight:400;font-size:12px;color:var(--wcu-subtle);margin-inline-start:6px}
+      [data-wincu-settings] .wcu-signin-panel[open]>summary .wcu-signin-head-meta{display:none}
+      [data-wincu-settings] .wcu-signin-body{margin-top:8px}
       [data-wincu-settings] .wcu-signin-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px}
       [data-wincu-settings] .wcu-signin-label{display:inline-flex;align-items:center;gap:2px;font-size:13px;font-weight:600;color:var(--wcu-fg)}
       [data-wincu-settings] .wcu-signin-row .wcu-segment label{padding:2px 10px;font-size:12px;white-space:nowrap}
@@ -1447,6 +1453,7 @@ window.__ModuleLoader__.load({
       const [signInClearConfirm,setSignInClearConfirm]=React.useState(null);
       const [signInClearNote,setSignInClearNote]=React.useState(null);
       const [signInLeftoverOpen,setSignInLeftoverOpen]=React.useState(false);
+      const [signInPanelOpen,setSignInPanelOpen]=React.useState(true);
       const loadSignInStore=React.useCallback(()=>requestJson(BROWSER_SIGNIN_ROUTE,{headers:{'x-wcu-request':'1'},timeoutMs:10000})
         .then(({status,data})=>{if(status===200&&data?.ok)setSignInStore(data);}).catch(()=>{}),[]);
       const signInSitesKey=JSON.stringify(view.browserSignInSites??[]);
@@ -2181,21 +2188,28 @@ window.__ModuleLoader__.load({
                     h('button',{type:'button',className:'wcu-signin-link','data-wincu-signin-leftover-toggle':true,onClick:()=>setSignInLeftoverOpen(open=>!open)},t(signInLeftoverOpen?'compactNote':'signInLeftoverManage'))),
                   signInLeftoverOpen&&h('div',{style:{marginTop:'8px'}},renderStoredList()));
               }
+              const scopeBrief=signInMode==='all'
+                ?t('signInModeAll')
+                :signInSites.length
+                  ?fill(t('signInScopeBriefCount'),{count:signInSites.length})
+                  :t('signInScopeBriefEmpty');
               return h(React.Fragment,null,
-                signInScopeSupported&&h('div',{className:'wcu-signin-panel','data-wincu-signin-panel':true},
-                  signInStore?.wslUnsupported&&h('p',{className:'wcu-hint','data-tone':'warning','data-wincu-signin-wsl':true},t('signInWslNotice')),
-                  signInStore?.applying&&h('p',{role:'status',className:'wcu-hint','data-tone':'warning','data-wincu-signin-applying':true},t('signInApplying')),
-                  h('div',{className:'wcu-signin-row','data-wincu-signin-mode':signInMode},
-                    h('span',{className:'wcu-signin-label',id:idPrefix+'-signInMode-label'},t('signInScope'),info('signInScopeHint')),
-                    h('div',{className:'wcu-segment',role:'radiogroup','aria-labelledby':idPrefix+'-signInMode-label'},
-                      ...[['all','signInModeAll'],['allowlist','signInModeAllowlist']].map(([value,label])=>h('label',{key:value},
-                        h('input',{type:'radio',name:idPrefix+'-browserSignInMode',id:idPrefix+'-browserSignInMode-'+value,value,checked:signInMode===value,disabled:disabled||browserDisabled,onChange:()=>{setSignInSiteError('');commit({browserSignInMode:value});}}),t(label))))),
-                  h('p',{className:'wcu-signin-summary','data-wincu-signin-summary':signInMode,'data-tone':signInMode==='allowlist'&&!signInSites.length?'warning':undefined},
-                    signInMode==='all'
-                      ?t('signInSummaryAll')
-                      :signInSites.length
-                        ?fill(t('signInSummaryAllowlist'),{count:signInSites.length,match:t(signInMatch==='exact'?'signInMatchExact':'signInMatchSubdomains')})
-                        :t('signInSummaryEmpty')),
+                signInScopeSupported&&h('details',{className:'wcu-detail wcu-signin-panel','data-wincu-signin-panel':true,open:signInPanelOpen,onToggle:e=>{const next=e.currentTarget.open;setSignInPanelOpen(next);if(next)void loadSignInStore();}},
+                  h('summary',{'data-wincu-collapse':t('compactNote')},t('signInScope'),h('span',{className:'wcu-signin-head-meta','data-wincu-signin-head-meta':true},scopeBrief)),
+                  h('div',{className:'wcu-signin-body'},
+                    signInStore?.wslUnsupported&&h('p',{className:'wcu-hint','data-tone':'warning','data-wincu-signin-wsl':true},t('signInWslNotice')),
+                    signInStore?.applying&&h('p',{role:'status',className:'wcu-hint','data-tone':'warning','data-wincu-signin-applying':true},t('signInApplying')),
+                    h('div',{className:'wcu-signin-row','data-wincu-signin-mode':signInMode},
+                      h('span',{className:'wcu-signin-label',id:idPrefix+'-signInMode-label'},t('signInModeLabel'),info('signInScopeHint')),
+                      h('div',{className:'wcu-segment',role:'radiogroup','aria-labelledby':idPrefix+'-signInMode-label'},
+                        ...[['all','signInModeAll'],['allowlist','signInModeAllowlist']].map(([value,label])=>h('label',{key:value},
+                          h('input',{type:'radio',name:idPrefix+'-browserSignInMode',id:idPrefix+'-browserSignInMode-'+value,value,checked:signInMode===value,disabled:disabled||browserDisabled,onChange:()=>{setSignInSiteError('');commit({browserSignInMode:value});}}),t(label))))),
+                    h('p',{className:'wcu-signin-summary','data-wincu-signin-summary':signInMode,'data-tone':signInMode==='allowlist'&&!signInSites.length?'warning':undefined},
+                      signInMode==='all'
+                        ?t('signInSummaryAll')
+                        :signInSites.length
+                          ?fill(t('signInSummaryAllowlist'),{count:signInSites.length,match:t(signInMatch==='exact'?'signInMatchExact':'signInMatchSubdomains')})
+                          :t('signInSummaryEmpty')),
                   signInMode==='allowlist'&&h('div',{'data-wincu-signin-allowlist':true},
                     h('div',{className:'wcu-signin-add','data-wincu-signin-add-row':true},
                       h('input',{className:'wcu-control',id:idPrefix+'-signInSiteInput','data-wincu-signin-input':true,type:'text',placeholder:t('signInSitePlaceholder'),value:signInSiteInput,disabled:disabled||browserDisabled,
@@ -2249,7 +2263,7 @@ window.__ModuleLoader__.load({
                             ...[['subdomains','signInMatchSubdomains'],['exact','signInMatchExact']].map(([value,label])=>h('label',{key:value},
                               h('input',{type:'radio',name:idPrefix+'-browserSignInMatch',id:idPrefix+'-browserSignInMatch-'+value,value,checked:signInMatch===value,disabled:disabled||browserDisabled,onChange:()=>commit({browserSignInMatch:value})}),t(label))))),
                         h('p',{className:'wcu-signin-summary'},t(signInMatch==='exact'?'signInMatchDescExact':'signInMatchDescSubdomains'),signInMode==='all'&&(' '+t('signInMatchAllNote')))),
-                      signInStore!==null&&renderStoredList()))),
+                      signInStore!==null&&renderStoredList())))),
                 h('details',{className:'wcu-detail wcu-notice','data-wincu-signin-notice':true,open:true},
                   h('summary',{'data-wincu-collapse':t('compactNote')},t('signInSetup')),
                   h('ol',null,h('li',null,t('signInStep1')),h('li',null,t('signInStep2')),
