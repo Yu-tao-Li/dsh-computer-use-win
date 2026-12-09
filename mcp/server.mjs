@@ -1278,6 +1278,9 @@ function backendExitError(code, stderr) {
 }
 
 function ensureBackend() {
+  if (process.platform !== 'win32' && !IN_WSL) {
+    throw new Error(`WCU_PLATFORM_UNSUPPORTED: Windows Computer Use desktop backend requires Windows or WSL2 (current platform: ${process.platform}).`);
+  }
   const live = backends.current;
   if (live && retiringBackends.has(live)) throw new Error("COMPUTER_USE_STOPPING");
   return live && live.exitCode === null ? live : spawnBackend('current');
@@ -2165,7 +2168,7 @@ async function runBatch(args, request) {
           throw new Error('WCU_APPROVAL_REQUIRED: saving a workflow draft requires user confirmation.');
         }
       }
-      return caseResponse({ ok: true, ...await caseTools.saveDraftAsWorkflow(testCase) });
+      return caseResponse({ ok: true, ...await caseTools.saveDraftAsWorkflow(testCase, process.env, draft) });
     }
     if (testCase.operation==='start_record') {
       if (!args.browserTab || args.browserTab === 'desktop' || nativeTargetKeys.some(key => args[key] !== undefined)) {

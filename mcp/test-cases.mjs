@@ -15,6 +15,8 @@ import {
   discardDraft,
   getDraft,
   listDrafts,
+  routeMatchesPrefix,
+  routeMatchesTemplate,
   sanitizeUrlForWorkflow,
   summarizeDraft,
   testCasesRoot,
@@ -168,6 +170,15 @@ function validateV2Steps(steps) {
     if (step.fallbackSelectors !== undefined) {
       if (!Array.isArray(step.fallbackSelectors) || step.fallbackSelectors.length > 3 || !step.fallbackSelectors.every(VALID_SELECTOR)) {
         invalid(`Invalid fallbackSelectors at step ${index + 1}.`);
+      }
+    }
+    if (step.expectedRoute !== undefined) {
+      if (typeof step.expectedRoute !== 'string' || !step.expectedRoute.trim()) {
+        invalid(`Invalid expectedRoute at step ${index + 1}.`);
+      }
+      const sanitizedRoute = sanitizeUrlForWorkflow(step.expectedRoute);
+      if (sanitizedRoute.urlTemplate !== step.expectedRoute) {
+        invalid(`expectedRoute must be sanitized origin+pathname at step ${index + 1}.`);
       }
     }
     switch (step.type) {
@@ -574,8 +585,8 @@ export function summarizeWorkflowForModel(def) {
   };
 }
 
-export async function saveDraftAsWorkflow(input, env = process.env) {
-  const draft = await getDraft(input.draftId, env);
+export async function saveDraftAsWorkflow(input, env = process.env, preloadedDraft = null) {
+  const draft = preloadedDraft ?? (await getDraft(input.draftId, env));
   let selectedSteps = draft.steps;
   if (Array.isArray(input.stepIndices)) {
     const seen = new Set();
@@ -622,8 +633,9 @@ export async function saveDraftAsWorkflow(input, env = process.env) {
     }
   }
 
-  const originFromNav = selectedSteps.find((s) => s.type === 'navigate')?.origin ?? '';
-  const origin = draft.expectedOrigin || originFromNav;
+  const firstNav = selectedSteps.find((s) => s.type === 'navigate');
+  const origin = draft.expectedOrigin || firstNav?.origin || '';
+  const route = draft.expectedRoute || firstNav?.urlTemplate || '';
   const nowIso = new Date().toISOString();
   const definition = {
     version: 2,
@@ -636,6 +648,7 @@ export async function saveDraftAsWorkflow(input, env = process.env) {
     target: {
       kind: 'browser',
       origin,
+      ...(route ? { route } : {}),
       ...(draft.expectedTitleHint ? { titleHint: draft.expectedTitleHint } : {})
     },
     ...(draft.viewport ? { viewport: draft.viewport } : {}),
@@ -873,14 +886,27 @@ async function resolveSingleSelector(lane, tab, selector) {
 async function resolveWorkflowTarget(lane, tab, step) {
   const candidates = [step.selector, ...(step.fallbackSelectors ?? [])].filter(Boolean);
   let ambiguousCount = 0;
+  const uniqueMatches = new Map();
   for (const cand of candidates) {
     try {
       const outcome = await resolveSingleSelector(lane, tab, cand);
-      if (outcome.status === 'found') return { found: true, backendNodeId: outcome.backendNodeId, selector: cand };
-      if (outcome.status === 'ambiguous') ambiguousCount ||= outcome.count;
+      if (outcome.status === 'found') {
+        if (!uniqueMatches.has(outcome.backendNodeId)) {
+          uniqueMatches.set(outcome.backendNodeId, cand);
+        }
+      } else if (outcome.status === 'ambiguous') {
+        ambiguousCount ||= outcome.count;
+      }
     } catch {
       // Try next fallback selector cleanly.
     }
+  }
+  if (uniqueMatches.size > 1) {
+    return { found: false, conflicting: true, distinctMatches: uniqueMatches.size };
+  }
+  if (uniqueMatches.size === 1) {
+    const [[backendNodeId, selector]] = uniqueMatches.entries();
+    return { found: true, backendNodeId, selector };
   }
   return { found: false, ...(ambiguousCount ? { ambiguous: true, count: ambiguousCount } : {}) };
 }
@@ -1109,10 +1135,11 @@ export async function executeBrowserWorkflow(
   }
   const values = bindWorkflowValues(stepsSnapshot, runtimeRawValues ?? {});
   let completed = 0;
-  let lastOrigin = '';
+  let lastOrigin = data.target?.origin || '';
+  let lastRoute = data.target?.route || '';
 
-  const checkDrift = async (expectedOrigin, stepIndex) => {
-    if (!expectedOrigin) return null;
+  const checkDrift = async (expectedOrigin, expectedRoute, stepIndex) => {
+    if (!expectedOrigin && !expectedRoute) return null;
     const now = await state();
     if (now.closed || now.dialog) {
       return {
@@ -1122,15 +1149,23 @@ export async function executeBrowserWorkflow(
         completed
       };
     }
-    const actualOrigin = originOfUrl(now.url);
-    if (actualOrigin !== expectedOrigin) {
+    if (expectedOrigin) {
+      const actualOrigin = originOfUrl(now.url);
+      if (actualOrigin !== expectedOrigin) {
+        return {
+          ok: false,
+          reason: 'WORKFLOW_PAGE_DRIFT',
+          step: stepIndex + 1,
+          completed
+        };
+      }
+    }
+    if (expectedRoute && !routeMatchesTemplate(now.url, expectedRoute)) {
       return {
         ok: false,
         reason: 'WORKFLOW_PAGE_DRIFT',
         step: stepIndex + 1,
-        completed,
-        expectedOrigin,
-        actualOrigin
+        completed
       };
     }
     return null;
@@ -1153,7 +1188,7 @@ export async function executeBrowserWorkflow(
     if (step.type === 'manual_barrier') {
       return failed('WORKFLOW_MANUAL_BARRIER', {
         barrier: step.reason,
-        message: 'Manual verification barrier (CAPTCHA) encountered; complete manually before continuing.'
+        message: 'Manual verification barrier encountered; complete manually before continuing.'
       });
     }
 
@@ -1164,16 +1199,18 @@ export async function executeBrowserWorkflow(
         value: step.urlTemplate
       });
       if (res?.dialog || res?.tabClosed) return failed('TEST_CASE_TARGET_CHANGED');
+      const postNavDrift = await checkDrift(step.origin, step.urlTemplate, index);
+      if (postNavDrift) return postNavDrift;
       lastOrigin = step.origin;
+      lastRoute = step.urlTemplate;
       completed++;
       continue;
     }
 
-    const expectedOrigin = step.origin || lastOrigin || data.target?.origin || '';
-    const drift = await checkDrift(expectedOrigin, index);
-    if (drift) return drift;
-
     if (step.type === 'wait_for') {
+      const expectedOrigin = step.origin || lastOrigin || data.target?.origin || '';
+      const drift = await checkDrift(expectedOrigin, '', index);
+      if (drift) return drift;
       const waitBudget = Math.max(100, Math.min(step.timeoutMs ?? 5000, deadline - Date.now()));
       const waitUntil = Date.now() + waitBudget;
       let matched = false;
@@ -1181,15 +1218,14 @@ export async function executeBrowserWorkflow(
         check();
         if (step.urlPrefix) {
           const now = await state();
-          const sanitizedNow = (() => {
-            try {
-              return sanitizeUrlForWorkflow(now.url).urlTemplate;
-            } catch {
-              return '';
-            }
-          })();
-          if (sanitizedNow.startsWith(step.urlPrefix)) {
+          if (now.closed || now.dialog) return failed(now.closed ? 'targetClosed' : 'TEST_CASE_TARGET_CHANGED');
+          if (routeMatchesPrefix(now.url, step.urlPrefix)) {
             matched = true;
+            try {
+              const sanitizedNow = sanitizeUrlForWorkflow(now.url);
+              lastOrigin = sanitizedNow.origin;
+              lastRoute = sanitizedNow.urlTemplate;
+            } catch {}
             break;
           }
         } else if (step.selector) {
@@ -1207,6 +1243,11 @@ export async function executeBrowserWorkflow(
       continue;
     }
 
+    const expectedOrigin = step.origin || lastOrigin || data.target?.origin || '';
+    const expectedRoute = step.expectedRoute || lastRoute || data.target?.route || '';
+    const drift = await checkDrift(expectedOrigin, expectedRoute, index);
+    if (drift) return drift;
+
     if (step.type === 'keypress') {
       if (step.risky) consumeRiskyStep(index);
       const res = await call('keypress', { browserTab: tab.key, keys: [step.key] });
@@ -1219,8 +1260,8 @@ export async function executeBrowserWorkflow(
     const resolved = await resolveWorkflowTarget(lane, tab, step);
     if (!resolved.found) {
       return failed('WORKFLOW_TARGET_NOT_FOUND', {
-        selector: step.selector,
-        ...(resolved.ambiguous ? { ambiguous: resolved.count } : {})
+        ...(resolved.ambiguous ? { ambiguous: resolved.count } : {}),
+        ...(resolved.conflicting ? { conflicting: true, distinctMatches: resolved.distinctMatches } : {})
       });
     }
     let nodeRef = resolved.backendNodeId;

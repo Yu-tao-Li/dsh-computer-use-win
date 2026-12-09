@@ -8,7 +8,7 @@ import path from 'node:path';
 import { DEFAULT_SETTINGS, normalizeSettings, enabledToolsForSettings, toolSelectionKey, repairStaleSettings, vmTargetOf } from './settings.mjs';
 import {createSettingsFields} from './settings-schema.mjs';
 import { BROWSER_EXTENSION_ROUTE, createBrowserExtensionHandler, extensionPaths, extensionPipe, extensionSetupAllowed, installExtensionHost } from './browser-extension-install.mjs';
-import { atomicJson, atomicJsonAsync } from './takeover.mjs';
+import { atomicJson, atomicJsonAsync, IN_WSL } from './takeover.mjs';
 import { installActivity } from './activity.mjs';
 import { installLearner, createExperienceHandler, EXPERIENCE_ROUTE } from './experience-learner.mjs';
 import { systemLocale } from './overlay-strings.mjs';
@@ -37,7 +37,6 @@ import { createUpdateReadyHandler, UPDATE_READY_ROUTE } from './update-guard.mjs
 import { createNpmUpdateHandler, NPM_UPDATE_ROUTE } from './npm-update.mjs';
 import { createVisionCheckHandler, VISION_CHECK_ROUTE } from './vision-check.mjs';
 import { createBrowserCheckHandler, BROWSER_CHECK_ROUTE } from './browser-check.mjs';
-import { createWorkflowLocalHandler, WORKFLOW_ROUTE } from './workflow-refs.mjs';
 import { backgroundRequestFile, startBackgroundDesktop } from './background-desktop.mjs';
 
 export const name = 'windows-computer-use';
@@ -103,7 +102,7 @@ const CONTROL_PREFIX='dsh-wcu-control-',CONTROL_MAX_AGE_MS=7*24*3600*1000;
 // How often the adapter checks that its control files still exist (#115).
 const CONTROL_CHECK_MS=2000;
 const processAlive=pid=>{try{process.kill(pid,0);return true;}catch(error){return error.code==='EPERM';}};
-const controlPipe=dir=>'\\\\.\\pipe\\'+path.basename(dir);
+const controlPipe=dir=>process.platform==='win32'?'\\\\.\\pipe\\'+path.basename(dir):path.join(dir,'control.sock');
 // A pipe belongs to this adapter lifetime; unlike a PID it cannot be reused
 // by an unrelated process after a crash. No polling or process queries.
 export async function holdControlDir(dir){
@@ -192,6 +191,10 @@ export function bridgeConfig(config = {}, runtime = {}) {
   };
 }
 export async function apply(ctx, config) {
+  if (process.platform !== 'win32' && !IN_WSL) {
+    ctx.logger?.warn?.('dsh-computer-use-win: only Windows and WSL2 are supported; plugin tools are disabled on %s.', process.platform);
+    return;
+  }
   const bridge = await import('@deepseek-ai/dsh-mcp-client');
   const support = bridgeSupport();
   const logError = limitedErrorLog(ctx.logger);
@@ -596,13 +599,6 @@ export async function apply(ctx, config) {
         setup: () => { const run = setupExtensionHost(); extensionSetup = run.catch(() => { extensionSetup = null; }); return run; },
       }));
       registerRoute(NPM_UPDATE_ROUTE, npmUpdate);
-      registerRoute(WORKFLOW_ROUTE, createWorkflowLocalHandler({
-        env: () => ({
-          ...process.env,
-          ...(process.env.WCU_TEST_CASE_DIR ? { WCU_TEST_CASE_DIR: process.env.WCU_TEST_CASE_DIR } : {}),
-          ...(process.env.DSH_HOME ? { DSH_HOME: process.env.DSH_HOME } : {}),
-        }),
-      }));
     }
     if (typeof owner.webServer.register === 'function') owner.effect(() => {
       try {

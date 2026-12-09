@@ -7,7 +7,7 @@ import {
   cleanTextHint,
   createDraftObject,
   isSensitiveFieldMeta,
-  normalizeInputKey,
+  nextNeutralInputKey,
   sanitizeUrlForWorkflow
 } from './workflow-recorder.mjs';
 
@@ -223,6 +223,8 @@ export function importDevtoolsRecording(devtoolsJson, { title, description, now 
   const steps = [];
   const usedKeys = new Set();
   let expectedOrigin = '';
+  let expectedRoute = '';
+  let currentRoute = '';
   let viewport;
   let pendingEnterKeyDown = false;
 
@@ -266,6 +268,8 @@ export function importDevtoolsRecording(devtoolsJson, { title, description, now 
           throw Error(`WORKFLOW_IMPORT_INVALID: step ${index + 1} (${error.message})`);
         }
         expectedOrigin ||= sanitized.origin;
+        expectedRoute ||= sanitized.urlTemplate;
+        currentRoute = sanitized.urlTemplate;
         steps.push({
           type: 'navigate',
           urlTemplate: sanitized.urlTemplate,
@@ -291,9 +295,13 @@ export function importDevtoolsRecording(devtoolsJson, { title, description, now 
           selector: extracted.selector,
           ...(extracted.fallbackSelectors.length ? { fallbackSelectors: extracted.fallbackSelectors } : {}),
           ...(extracted.textHint ? { textHint: extracted.textHint } : {}),
+          ...(currentRoute ? { expectedRoute: currentRoute } : {}),
           ...(risk.risky ? { risky: true, riskReason: risk.riskReason } : {})
         });
-        for (const w of assertedWaits) steps.push(w);
+        for (const w of assertedWaits) {
+          steps.push(w);
+          if (w.urlPrefix) currentRoute = w.urlPrefix;
+        }
         break;
       }
 
@@ -302,19 +310,22 @@ export function importDevtoolsRecording(devtoolsJson, { title, description, now 
         if (!extracted) {
           throw Error(`WORKFLOW_IMPORT_INVALID: step ${index + 1} (change) has no supported CSS, aria, or text selector.`);
         }
-        // Explicitly discard rawStep.value and never retain typed text or secrets.
-        const hint = hintFromSelector(extracted.selector, extracted.textHint) || `field_${steps.length + 1}`;
-        const inputKey = normalizeInputKey(hint, usedKeys, steps.length + 1);
+        // Explicitly discard rawStep.value and use neutral parameter keys (field_1, field_2, ...).
+        const hint = hintFromSelector(extracted.selector, extracted.textHint);
+        const inputKey = nextNeutralInputKey(usedKeys);
         const sensitive = isSensitiveFieldMeta({
           selector: extracted.selector,
           ariaLabel: extracted.textHint,
-          name: hint
+          name: hint || ''
         });
+        const localLabelHint = sensitive ? undefined : cleanTextHint(hint, 80);
         steps.push({
           type: 'set_value',
           selector: extracted.selector,
           ...(extracted.fallbackSelectors.length ? { fallbackSelectors: extracted.fallbackSelectors } : {}),
           inputKey,
+          ...(localLabelHint ? { labelHint: localLabelHint } : {}),
+          ...(currentRoute ? { expectedRoute: currentRoute } : {}),
           inputType: sensitive ? 'password' : 'text',
           sensitive,
           required: true
@@ -347,11 +358,15 @@ export function importDevtoolsRecording(devtoolsJson, { title, description, now 
         steps.push({
           type: 'keypress',
           key: 'Enter',
+          ...(currentRoute ? { expectedRoute: currentRoute } : {}),
           risky: true,
           riskReason: 'enter_keypress_submit'
         });
         pendingEnterKeyDown = true;
-        for (const w of assertedWaits) steps.push(w);
+        for (const w of assertedWaits) {
+          steps.push(w);
+          if (w.urlPrefix) currentRoute = w.urlPrefix;
+        }
         break;
       }
 
@@ -361,15 +376,22 @@ export function importDevtoolsRecording(devtoolsJson, { title, description, now 
         }
         if (pendingEnterKeyDown) {
           pendingEnterKeyDown = false;
-          for (const w of assertedWaits) steps.push(w);
+          for (const w of assertedWaits) {
+            steps.push(w);
+            if (w.urlPrefix) currentRoute = w.urlPrefix;
+          }
         } else {
           steps.push({
             type: 'keypress',
             key: 'Enter',
+            ...(currentRoute ? { expectedRoute: currentRoute } : {}),
             risky: true,
             riskReason: 'enter_keypress_submit'
           });
-          for (const w of assertedWaits) steps.push(w);
+          for (const w of assertedWaits) {
+            steps.push(w);
+            if (w.urlPrefix) currentRoute = w.urlPrefix;
+          }
         }
         break;
       }
@@ -392,6 +414,7 @@ export function importDevtoolsRecording(devtoolsJson, { title, description, now 
     title: title || parsed.title.trim(),
     description,
     expectedOrigin,
+    expectedRoute,
     viewport,
     steps,
     now

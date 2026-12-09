@@ -29,11 +29,11 @@ import {
   summarizeDraft,
   writeDraft
 } from '../mcp/workflow-recorder.mjs';
+import * as workflowRefs from '../mcp/workflow-refs.mjs';
 import {
   createImportRef,
   createIntentRef,
-  createValuesRef,
-  createWorkflowLocalHandler
+  createValuesRef
 } from '../mcp/workflow-refs.mjs';
 import {
   computeWorkflowDigest,
@@ -512,7 +512,7 @@ const ledgerFile = path.join(root, 'approval-ledger.json');
       check: () => {},
       env: { WCU_TEST_CASE_DIR: casesDir },
       approvalGrants: barrierGrants,
-      resolvedValues: { otp_code: '654321' }
+      resolvedValues: { field_1: '654321' }
     }
   );
   assert.equal(barrierRun.ok, false);
@@ -534,7 +534,7 @@ const ledgerFile = path.join(root, 'approval-ledger.json');
   await assert.rejects(
     () =>
       executeBrowserWorkflow(
-        { operation: 'run', name: 'Sensitive Barrier Case', values: { password: 'INLINE_REJECTED' } },
+        { operation: 'run', name: 'Sensitive Barrier Case', values: { field_1: 'INLINE_REJECTED' } },
         sensitiveDef,
         {
           lane: { ...mockLane, idFor: (t, id) => `${t.key}:${id}`, getBackendNodeForSelector: async () => ({ backendNodeId: 12, count: 1 }) },
@@ -562,7 +562,7 @@ const ledgerFile = path.join(root, 'approval-ledger.json');
       check: () => {},
       env: { WCU_TEST_CASE_DIR: casesDir },
       policyApproved: true,
-      resolvedValues: { password: 'SHOULD_STILL_BARRIER' }
+      resolvedValues: { field_1: 'SHOULD_STILL_BARRIER' }
     }
   );
   assert.equal(sensitiveRun.ok, false);
@@ -593,7 +593,7 @@ const ledgerFile = path.join(root, 'approval-ledger.json');
       deadline: Date.now() + 10000,
       check: () => {},
       env: { WCU_TEST_CASE_DIR: casesDir },
-      resolvedValues: { promo: 'MY_SUPER_SECRET_INPUT_VALUE' }
+      resolvedValues: { field_1: 'MY_SUPER_SECRET_INPUT_VALUE' }
     }
   );
   assert.equal(errRun.ok, false);
@@ -618,7 +618,7 @@ const ledgerFile = path.join(root, 'approval-ledger.json');
       deadline: Date.now() + 10000,
       check: () => {},
       env: { WCU_TEST_CASE_DIR: casesDir },
-      resolvedValues: { promo: '4111111111111111' }
+      resolvedValues: { field_1: '4111111111111111' }
     }
   );
   assert.equal(multiTokenRun.ok, false);
@@ -645,7 +645,7 @@ const ledgerFile = path.join(root, 'approval-ledger.json');
         deadline: Date.now() + 10000,
         check: () => {},
         env: { WCU_TEST_CASE_DIR: casesDir },
-        resolvedValues: { promo: 'SHOULD_NOT_FILL' }
+        resolvedValues: { field_1: 'SHOULD_NOT_FILL' }
       }
     );
     assert.equal(unverifiedRun.ok, false);
@@ -890,38 +890,244 @@ const ledgerFile = path.join(root, 'approval-ledger.json');
     assert.equal(statCalls, 2, 'Single prepareApprovalCheck should stat only once in existingLocalFile + once in resolveUploadTarget (no double pass)');
   }
 
-  // Trusted local HTTP handler (WORKFLOW_ROUTE): rejects untrusted origin (403), accepts trusted localhost (200)
+  // P1-3: Unverified HTTP workflow minting route is NOT exported/exposed in 0.6.9; saveDraftAsWorkflow reuses verified snapshot!
+  assert.equal('createWorkflowLocalHandler' in workflowRefs, false, 'HTTP workflow handler must not be exposed in 0.6.9');
+  assert.equal('WORKFLOW_ROUTE' in workflowRefs, false);
   {
-    const handler = createWorkflowLocalHandler({ env: () => ({ ...process.env, WCU_TEST_CASE_DIR: casesDir }) });
-    const routeServer = http.createServer((req, res) => { void handler(req, res); });
-    await new Promise((resolve) => routeServer.listen(0, '127.0.0.1', resolve));
-    const routePort = routeServer.address().port;
-    try {
-      const badResp = await fetch(`http://127.0.0.1:${routePort}/dsh-computer-use-win/api/workflow`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', origin: 'https://evil.example.com' },
-        body: JSON.stringify({ action: 'intent', operation: 'start_record', browserTab: 't1' })
-      });
-      assert.equal(badResp.status, 403, 'Untrusted cross-origin request must be rejected');
+    const snapDraft = importDevtoolsRecording({
+      title: 'Single Snapshot Save',
+      steps: [{ type: 'navigate', url: 'https://app.example.com/snap-original' }]
+    });
+    await writeDraft(snapDraft, { WCU_TEST_CASE_DIR: casesDir });
+    // Mutate disk draft after verification to confirm saveDraftAsWorkflow uses the preloaded verified snapshot:
+    const mutatedDisk = structuredClone(snapDraft);
+    mutatedDisk.steps[0].urlTemplate = 'https://app.example.com/tampered-after-verify';
+    await writeDraft(mutatedDisk, { WCU_TEST_CASE_DIR: casesDir });
+    await saveDraftAsWorkflow({ draftId: snapDraft.draftId, name: 'Verified Snapshot Case' }, { WCU_TEST_CASE_DIR: casesDir }, snapDraft);
+    const savedSnapDef = await getCase('Verified Snapshot Case', { WCU_TEST_CASE_DIR: casesDir });
+    assert.equal(savedSnapDef.steps[0].urlTemplate, 'https://app.example.com/snap-original', 'saveDraftAsWorkflow must persist the preloaded verified snapshot, not a re-read mutated file');
+  }
 
-      const goodResp = await fetch(`http://127.0.0.1:${routePort}/dsh-computer-use-win/api/workflow`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          origin: `http://127.0.0.1:${routePort}`,
-          'sec-fetch-site': 'same-origin',
-          'x-wcu-request': '1'
+  // P1-1: Same-origin wrong route after navigate, prefix collision (/intended vs /intended-evil), and conflicting selectors -> 0 clicks!
+  {
+    // (a) Same-origin wrong route after navigate: navigate expects /intended, page actually sits at /different -> 0 clicks!
+    const routeDraft = importDevtoolsRecording({
+      title: 'Route Guard Check',
+      steps: [
+        { type: 'navigate', url: 'https://app.example.com/intended' },
+        { type: 'click', selectors: [['#confirm-btn']] }
+      ]
+    });
+    await writeDraft(routeDraft, { WCU_TEST_CASE_DIR: casesDir });
+    await saveDraftAsWorkflow({ draftId: routeDraft.draftId, name: 'Same Origin Wrong Route' }, { WCU_TEST_CASE_DIR: casesDir });
+    const routeDef = await getCase('Same Origin Wrong Route', { WCU_TEST_CASE_DIR: casesDir });
+    const routeGrant = {
+      workflowDigests: new Map([['Same Origin Wrong Route', routeDef.digest]]),
+      workflowSteps: new Map([['Same Origin Wrong Route', new Set([1])]])
+    };
+    let wrongRouteClicks = 0;
+    const wrongRouteRes = await executeBrowserWorkflow(
+      { operation: 'run', name: 'Same Origin Wrong Route' },
+      routeDef,
+      {
+        lane: { ...mockLane, idFor: (t, id) => `${t.key}:${id}`, getBackendNodeForSelector: async () => ({ backendNodeId: 50, count: 1 }) },
+        tab: currentTab,
+        state: async () => ({ url: 'https://app.example.com/different', closed: false, dialog: false }),
+        call: async (action) => {
+          if (action === 'click') wrongRouteClicks++;
+          return { ok: true };
         },
-        body: JSON.stringify({ action: 'intent', operation: 'start_record', browserTab: 't1' })
+        allowed: () => true,
+        deadline: Date.now() + 10000,
+        check: () => {},
+        env: iconOnlyEnv,
+        approvalGrants: routeGrant
+      }
+    );
+    assert.equal(wrongRouteRes.ok, false);
+    assert.equal(wrongRouteRes.reason, 'WORKFLOW_PAGE_DRIFT');
+    assert.equal(wrongRouteClicks, 0, 'Same-origin wrong route (/different vs /intended) must dispatch 0 clicks even with valid grant');
+
+    // (b) Segment prefix collision: wait_for urlPrefix=/intended must NOT match /intended-evil (0 clicks)!
+    const prefixDraft = importDevtoolsRecording({
+      title: 'Prefix Collision Check',
+      steps: [
+        { type: 'click', selectors: [['#go']], assertedEvents: [{ type: 'navigation', url: 'https://app.example.com/intended' }] },
+        { type: 'click', selectors: [['#final-btn']] }
+      ]
+    });
+    prefixDraft.expectedOrigin = 'https://app.example.com';
+    prefixDraft.expectedRoute = 'https://app.example.com/start';
+    prefixDraft.steps[0].expectedRoute = 'https://app.example.com/start';
+    prefixDraft.steps[1].timeoutMs = 200;
+    await writeDraft(prefixDraft, { WCU_TEST_CASE_DIR: casesDir });
+    await saveDraftAsWorkflow({ draftId: prefixDraft.draftId, name: 'Prefix Collision Case' }, { WCU_TEST_CASE_DIR: casesDir });
+    const prefixDef = await getCase('Prefix Collision Case', { WCU_TEST_CASE_DIR: casesDir });
+    const prefixGrant = {
+      workflowDigests: new Map([['Prefix Collision Case', prefixDef.digest]]),
+      workflowSteps: new Map([['Prefix Collision Case', new Set([0, 2])]])
+    };
+    let currentMockUrl = 'https://app.example.com/start';
+    let finalClicks = 0;
+    const prefixRes = await executeBrowserWorkflow(
+      { operation: 'run', name: 'Prefix Collision Case' },
+      prefixDef,
+      {
+        lane: { ...mockLane, idFor: (t, id) => `${t.key}:${id}`, getBackendNodeForSelector: async () => ({ backendNodeId: 51, count: 1 }) },
+        tab: currentTab,
+        state: async () => ({ url: currentMockUrl, closed: false, dialog: false }),
+        call: async (action) => {
+          if (action === 'click') {
+            if (currentMockUrl === 'https://app.example.com/start') currentMockUrl = 'https://app.example.com/intended-evil';
+            else finalClicks++;
+          }
+          return { ok: true };
+        },
+        allowed: () => true,
+        deadline: Date.now() + 10000,
+        check: () => {},
+        env: iconOnlyEnv,
+        approvalGrants: prefixGrant
+      }
+    );
+    assert.equal(prefixRes.ok, false);
+    assert.equal(prefixRes.reason, 'WORKFLOW_WAIT_TIMEOUT', '/intended-evil must NOT match urlPrefix /intended');
+    assert.equal(finalClicks, 0);
+
+    // (c) Conflicting multi-candidate selectors pointing to DIFFERENT nodes -> WORKFLOW_TARGET_NOT_FOUND (conflicting:true), 0 clicks, NO selector leaked!
+    const conflictDraft = importDevtoolsRecording({
+      title: 'Conflict Selector Check',
+      steps: [{ type: 'click', selectors: [['#btn-a'], ['[aria-label="SYNTH_PRIV_MARKER_7391"]']] }]
+    });
+    conflictDraft.expectedOrigin = 'https://app.example.com';
+    conflictDraft.expectedRoute = 'https://app.example.com/intended';
+    await writeDraft(conflictDraft, { WCU_TEST_CASE_DIR: casesDir });
+    await saveDraftAsWorkflow({ draftId: conflictDraft.draftId, name: 'Conflict Selector Case' }, { WCU_TEST_CASE_DIR: casesDir });
+    const conflictDef = await getCase('Conflict Selector Case', { WCU_TEST_CASE_DIR: casesDir });
+    const conflictGrant = {
+      workflowDigests: new Map([['Conflict Selector Case', conflictDef.digest]]),
+      workflowSteps: new Map([['Conflict Selector Case', new Set([0])]])
+    };
+    let conflictClicks = 0;
+    const conflictRes = await executeBrowserWorkflow(
+      { operation: 'run', name: 'Conflict Selector Case' },
+      conflictDef,
+      {
+        lane: {
+          ...mockLane,
+          idFor: (t, id) => `${t.key}:${id}`,
+          getBackendNodeForSelector: async (_t, sel) => (sel === '#btn-a' ? { backendNodeId: 101, count: 1 } : { backendNodeId: 102, count: 1 })
+        },
+        tab: currentTab,
+        state: async () => ({ url: 'https://app.example.com/intended', closed: false, dialog: false }),
+        call: async () => { conflictClicks++; return { ok: true }; },
+        allowed: () => true,
+        deadline: Date.now() + 10000,
+        check: () => {},
+        env: iconOnlyEnv,
+        approvalGrants: conflictGrant
+      }
+    );
+    assert.equal(conflictRes.ok, false);
+    assert.equal(conflictRes.reason, 'WORKFLOW_TARGET_NOT_FOUND');
+    assert.equal(conflictRes.conflicting, true);
+    assert.equal(conflictRes.distinctMatches, 2);
+    assert.equal(Object.hasOwn(conflictRes, 'selector'), false, 'WORKFLOW_TARGET_NOT_FOUND must NEVER return step.selector to model');
+    assert.equal(conflictClicks, 0);
+  }
+
+  // P1-2: Unified synthetic private marker assertion across encoded URLs, recorder, importer, draft summary, show, missing target, and diagnostics!
+  {
+    const MARK = 'SYNTH_PRIV_MARKER_7391';
+    // Encoded URL path segment normalization: /%72eset/<MARK> -> /reset/:token
+    const encodedReset = sanitizeUrlForWorkflow(`https://app.example.com/%72eset/${MARK}`);
+    assert.equal(encodedReset.urlTemplate, 'https://app.example.com/reset/:token');
+    assert.equal(encodedReset.pathRedacted, true);
+    assert.ok(!encodedReset.urlTemplate.includes(MARK));
+    assert.throws(() => sanitizeUrlForWorkflow(`https://app.example.com/%2572eset/${MARK}`), /INVALID_WORKFLOW_URL/);
+    assert.throws(() => sanitizeUrlForWorkflow('https://app.example.com/a/%2e%2e/admin'), /INVALID_WORKFLOW_URL/);
+    assert.throws(() => sanitizeUrlForWorkflow('https://app.example.com/%ZZbad'), /INVALID_WORKFLOW_URL/);
+
+    // Recorder never leaks title on start(), neutralizes parameter keys to field_1, and turns unsafe encoded navigation into manual_barrier:
+    const privRecorder = new WorkflowRecorder({ env: { WCU_TEST_CASE_DIR: casesDir } });
+    const privTab = makeMockTab('agent', false, { url: 'https://app.example.com/form', domTitle: `Private ${MARK}` });
+    const privStart = await privRecorder.start({ lane: { ...mockLane, findTab: async () => privTab }, browserTab: 't11223344' });
+    assert.equal(Object.hasOwn(privStart, 'title'), false, 'start_record must NOT echo page title to model');
+    assert.ok(!JSON.stringify(privStart).includes(MARK));
+    const privToken = /const TOKEN = "([^"]+)"/.exec(
+      cdpSent.filter((c) => c.method === 'Runtime.evaluate' && String(c.params?.expression).includes('const TOKEN')).at(-1).params.expression
+    )[1];
+    for (const fn of cdpHandlers) {
+      fn({
+        method: 'Runtime.bindingCalled',
+        sessionId: 'sess-1',
+        params: {
+          name: '__wcuRecordEvent',
+          executionContextId: 777,
+          payload: JSON.stringify({
+            token: privToken,
+            kind: 'set_value',
+            tag: 'input',
+            inputType: 'text',
+            ariaLabel: MARK,
+            placeholder: MARK,
+            name: MARK,
+            selector: `[aria-label="${MARK}"]`
+          })
+        }
       });
-      assert.equal(goodResp.status, 200);
-      const goodJson = await goodResp.json();
-      assert.equal(goodJson.ok, true);
-      assert.match(goodJson.intentRef, /^wcu-ref-/);
-    } finally {
-      routeServer.closeAllConnections();
-      await new Promise((resolve) => routeServer.close(resolve));
+      fn({
+        method: 'Page.frameNavigated',
+        sessionId: 'sess-1',
+        params: { frame: { url: `https://app.example.com/%2572eset/${MARK}` } }
+      });
     }
+    const { draft: privDraft } = await privRecorder.stop({ browserTab: 't11223344' });
+    assert.equal(privDraft.steps[0].inputKey, 'field_1', 'Parameter key must be neutral field_1, never derived from page aria-label/placeholder');
+    assert.equal(privDraft.steps[1].type, 'manual_barrier');
+    assert.equal(privDraft.steps[1].reason, 'UNSAFE_NAVIGATION_URL');
+    const privSummary = summarizeDraft(privDraft);
+    assert.ok(!JSON.stringify(privSummary).includes(MARK), 'summarizeDraft must NOT leak synthetic marker');
+
+    // Target not found with private ARIA selector must NOT leak selector or MARK:
+    const missDraft = importDevtoolsRecording({
+      title: `Title ${MARK}`,
+      steps: [
+        { type: 'navigate', url: `https://app.example.com/%72eset/${MARK}` },
+        { type: 'change', selectors: [[`aria/${MARK}`]], value: 'DISCARDED' },
+        { type: 'click', selectors: [[`aria/${MARK}[role="button"]`]] }
+      ]
+    });
+    assert.equal(missDraft.steps[1].inputKey, 'field_1');
+    assert.ok(!JSON.stringify(summarizeDraft(missDraft)).includes(MARK));
+    await writeDraft(missDraft, { WCU_TEST_CASE_DIR: casesDir });
+    await saveDraftAsWorkflow({ draftId: missDraft.draftId, name: 'Private Marker Case' }, { WCU_TEST_CASE_DIR: casesDir });
+    const missDef = await getCase('Private Marker Case', { WCU_TEST_CASE_DIR: casesDir });
+    assert.ok(!JSON.stringify(summarizeWorkflowForModel(missDef)).includes(MARK), 'show v2 must NOT leak synthetic marker');
+    const missGrant = {
+      workflowDigests: new Map([['Private Marker Case', missDef.digest]]),
+      workflowSteps: new Map([['Private Marker Case', new Set([2])]])
+    };
+    const missRes = await executeBrowserWorkflow(
+      { operation: 'run', name: 'Private Marker Case' },
+      missDef,
+      {
+        lane: { ...mockLane, idFor: (t, id) => `${t.key}:${id}`, getBackendNodeForSelector: async () => ({ count: 0 }) },
+        tab: currentTab,
+        state: async () => ({ url: 'https://app.example.com/reset/abc', closed: false, dialog: false }),
+        call: async () => ({ ok: true }),
+        allowed: () => true,
+        deadline: Date.now() + 10000,
+        check: () => {},
+        env: iconOnlyEnv,
+        approvalGrants: missGrant,
+        resolvedValues: { field_1: 'ok' }
+      }
+    );
+    assert.equal(missRes.ok, false);
+    assert.equal(missRes.reason, 'WORKFLOW_TARGET_NOT_FOUND');
+    assert.equal(Object.hasOwn(missRes, 'selector'), false);
+    assert.ok(!JSON.stringify(missRes).includes(MARK), 'WORKFLOW_TARGET_NOT_FOUND must NOT leak synthetic marker');
   }
 
   // Diagnostics redaction checks (including importRef, valuesRef, intentRef, plus legacy keys):
@@ -1092,7 +1298,7 @@ try {
     testCase: { operation: 'import_devtools', importRef: importRef2.importRef }
   })).data;
   assert.equal(imported.hasRiskySteps, true);
-  assert.deepEqual(imported.parameters.map((p) => p.key), ['user_input', 'coupon_input']);
+  assert.deepEqual(imported.parameters.map((p) => p.key), ['field_1', 'field_2']);
   const draftList = (await invoke('batch', { testCase: { operation: 'list_drafts' } })).data.drafts;
   assert.equal(draftList.some((d) => d.draftId === imported.draftId), true);
   assert.equal(draftList.every((d) => !Object.hasOwn(d, 'title')), true, 'list_drafts must not expose page/import titles');
@@ -1172,7 +1378,7 @@ try {
     testCase: {
       operation: 'run',
       name: 'Live Checkout Workflow',
-      values: { user_input: 'alice_inline', coupon_input: 'INLINE_REJECTED' }
+      values: { field_1: 'alice_inline', field_2: 'INLINE_REJECTED' }
     }
   };
   const inlineValRes = await invoke(
@@ -1185,7 +1391,7 @@ try {
 
   // Trusted local CLI mints single-use valuesRef bound to workflow name + digest + profile:
   const valuesFile = path.join(root, 'runtime-values.json');
-  await writeFile(valuesFile, JSON.stringify({ user_input: 'alice_runtime', coupon_input: 'SAVE_COUPON_20' }), 'utf8');
+  await writeFile(valuesFile, JSON.stringify({ field_1: 'alice_runtime', field_2: 'SAVE_COUPON_20' }), 'utf8');
   const cliValuesOut = JSON.parse(
     execFileSync(
       process.execPath,
@@ -1278,7 +1484,7 @@ try {
   });
   const livePwRef = await createValuesRef({
     name: 'Live Password Barrier Workflow',
-    values: { pin_field: 'NEVER_FILL_THIS_PIN_888' },
+    values: { field_1: 'NEVER_FILL_THIS_PIN_888' },
     env: refEnv
   });
   const livePwRun = await invoke('batch', {
@@ -1296,14 +1502,14 @@ try {
 
   // createValuesRef rejects sensitive parameters upfront (never even stashed on disk):
   await assert.rejects(
-    () => createValuesRef({ name: 'Sensitive Barrier Case', values: { password: 'NO_STASH' }, env: refEnv }),
+    () => createValuesRef({ name: 'Sensitive Barrier Case', values: { field_1: 'NO_STASH' }, env: refEnv }),
     /sensitive parameters cannot be supplied/
   );
 
   // Explicit browserTab is required on version: 2 run (must NOT auto-select active tab):
   const tablessRef = await createValuesRef({
     name: 'Live Checkout Workflow',
-    values: { user_input: 'alice_runtime', coupon_input: 'SAVE_COUPON_20' },
+    values: { field_1: 'alice_runtime', field_2: 'SAVE_COUPON_20' },
     env: refEnv
   });
   const tablessRunArgs = {

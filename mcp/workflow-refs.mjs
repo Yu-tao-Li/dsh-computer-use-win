@@ -5,7 +5,6 @@ import path from 'node:path';
 import { importDevtoolsFromFile, importDevtoolsRecording } from './devtools-importer.mjs';
 import { cleanTextHint, computeDraftDigest, computeWorkflowDigest, getDraft, summarizeDraft, testCasesRoot } from './workflow-recorder.mjs';
 
-export const WORKFLOW_ROUTE = '/dsh-computer-use-win/api/workflow';
 export const WORKFLOW_REF_RE = /^wcu-ref-[a-f0-9]{32,64}$/;
 export const DEFAULT_REF_TTL_MS = 5 * 60 * 1000;
 export const MAX_REF_TTL_MS = 15 * 60 * 1000;
@@ -411,92 +410,4 @@ export async function consumeIntentRef(intentRef, expected, { env = process.env,
     invalidRef('intentRef does not match the requested operation and target.');
   }
   return record.binding;
-}
-
-function readJsonBody(request, maxBytes = MAX_REF_BYTES) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let total = 0;
-    request.on('data', (chunk) => {
-      total += chunk.length;
-      if (total > maxBytes) {
-        reject(Object.assign(Error('Request body too large'), { status: 413 }));
-        request.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    request.on('end', () => {
-      try {
-        const text = Buffer.concat(chunks).toString('utf8').trim();
-        resolve(text ? JSON.parse(text) : {});
-      } catch {
-        reject(Object.assign(Error('Invalid JSON body'), { status: 400 }));
-      }
-    });
-    request.on('error', reject);
-  });
-}
-
-export function createWorkflowLocalHandler({ env = () => process.env } = {}) {
-  return async (request, response) => {
-    const send = (status, body) => {
-      response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-      response.end(JSON.stringify(body));
-    };
-    const { trustedRequest } = await import('./diagnostics.mjs');
-    if (!trustedRequest(request)) return send(403, { ok: false, error: 'FORBIDDEN' });
-    if (request.method !== 'POST') return send(405, { ok: false, error: 'METHOD_NOT_ALLOWED' });
-    let body;
-    try {
-      body = await readJsonBody(request);
-    } catch (error) {
-      return send(error.status || 400, { ok: false, error: error.message });
-    }
-    const currentEnv = typeof env === 'function' ? env() : env;
-    try {
-      const action = String(body?.action ?? '');
-      if (action === 'import') {
-        const res = await createImportRef({
-          devtoolsPath: body.devtoolsPath,
-          devtoolsJson: body.devtoolsJson,
-          title: body.title,
-          description: body.description,
-          ttlMs: body.ttlMs,
-          env: currentEnv
-        });
-        return send(200, { ok: true, ...res });
-      }
-      if (action === 'values') {
-        const res = await createValuesRef({
-          name: body.name,
-          values: body.values,
-          valuesPath: body.valuesPath,
-          ttlMs: body.ttlMs,
-          env: currentEnv
-        });
-        return send(200, { ok: true, ...res });
-      }
-      if (action === 'intent') {
-        const res = await createIntentRef({
-          operation: body.operation,
-          browserTab: body.browserTab,
-          draftId: body.draftId,
-          name: body.name,
-          ttlMs: body.ttlMs,
-          env: currentEnv
-        });
-        return send(200, { ok: true, ...res });
-      }
-      if (action === 'inspect_draft') {
-        const draft = await getDraft(body.draftId, currentEnv);
-        return send(200, { ok: true, draft });
-      }
-      return send(400, { ok: false, error: 'Unsupported workflow action' });
-    } catch (error) {
-      const msg = String(error?.message ?? error);
-      const code = /^[A-Z][A-Z0-9_]+/.exec(msg)?.[0] || 'WORKFLOW_LOCAL_ERROR';
-      return send(400, { ok: false, error: code, message: msg });
-    }
-  };
 }

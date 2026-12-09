@@ -78,22 +78,52 @@ export function sanitizeUrlForWorkflow(rawUrl) {
   parsed.hash = '';
 
   let pathRedacted = false;
-  const rawPath = parsed.pathname || '/';
+  const afterScheme = text.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '');
+  const rawAfterAuthority = protocol === 'file:'
+    ? afterScheme.replace(/^[^/?#]*/, '')
+    : afterScheme.replace(/^[^/?#\\]*/, '');
+  const rawPath = rawAfterAuthority.split(/[?#]/)[0] || '/';
+  if (rawPath.includes('\\')) {
+    throw Error('INVALID_WORKFLOW_URL: unsafe backslash in URL path.');
+  }
   const rawSegments = rawPath.split('/');
-  const redactedSegments = rawSegments.map((seg, idx) => {
-    if (!seg) return seg;
-    const prev = idx > 0 ? rawSegments[idx - 1].toLowerCase() : '';
+  const decodedSegments = rawSegments.map((seg) => {
+    if (!seg) return '';
+    let decoded;
+    try {
+      decoded = decodeURIComponent(seg);
+    } catch {
+      throw Error('INVALID_WORKFLOW_URL: malformed percent-encoding in URL path.');
+    }
+    if (
+      decoded === '.' ||
+      decoded === '..' ||
+      /[\\/\x00-\x1f\x7f]/.test(decoded) ||
+      /%[0-9a-f]{2}/i.test(decoded)
+    ) {
+      throw Error('INVALID_WORKFLOW_URL: unsafe encoded path segment.');
+    }
+    return decoded;
+  });
+  const redactedSegments = decodedSegments.map((decoded, idx) => {
+    if (!decoded) return '';
+    const raw = rawSegments[idx];
+    const prev = idx > 0 ? decodedSegments[idx - 1].toLowerCase() : '';
     if (
       SENSITIVE_PATH_PREFIXES.has(prev) ||
-      JWT_SEGMENT_RE.test(seg) ||
-      LONG_HEX_SEGMENT_RE.test(seg) ||
-      MIXED_TOKEN_SEGMENT_RE.test(seg) ||
-      EMAIL_SEGMENT_RE.test(seg)
+      JWT_SEGMENT_RE.test(decoded) ||
+      JWT_SEGMENT_RE.test(raw) ||
+      LONG_HEX_SEGMENT_RE.test(decoded) ||
+      LONG_HEX_SEGMENT_RE.test(raw) ||
+      MIXED_TOKEN_SEGMENT_RE.test(decoded) ||
+      MIXED_TOKEN_SEGMENT_RE.test(raw) ||
+      EMAIL_SEGMENT_RE.test(decoded) ||
+      EMAIL_SEGMENT_RE.test(raw)
     ) {
       pathRedacted = true;
       return ':token';
     }
-    return seg;
+    return decoded === ':token' ? ':token' : /^[A-Za-z0-9._~:-]+$/.test(decoded) ? decoded : encodeURIComponent(decoded);
   });
   const safePath = redactedSegments.join('/') || '/';
 
@@ -111,6 +141,52 @@ export function sanitizeUrlForWorkflow(rawUrl) {
     pathname: safePath,
     pathRedacted
   };
+}
+
+export function parseWorkflowRoute(rawUrl) {
+  try {
+    const sanitized = sanitizeUrlForWorkflow(rawUrl);
+    const segments = sanitized.pathname.split('/').filter(Boolean);
+    return { origin: sanitized.origin, segments, urlTemplate: sanitized.urlTemplate };
+  } catch {
+    return null;
+  }
+}
+
+export function routeMatchesTemplate(actualUrl, expectedUrlTemplate) {
+  const actual = parseWorkflowRoute(actualUrl);
+  const expected = parseWorkflowRoute(expectedUrlTemplate);
+  if (!actual || !expected) return false;
+  if (actual.origin !== expected.origin) return false;
+  if (actual.segments.length !== expected.segments.length) return false;
+  for (let i = 0; i < expected.segments.length; i++) {
+    if (expected.segments[i] === ':token') continue;
+    if (actual.segments[i] !== expected.segments[i]) return false;
+  }
+  return true;
+}
+
+export function routeMatchesPrefix(actualUrl, expectedUrlPrefix) {
+  const actual = parseWorkflowRoute(actualUrl);
+  const expected = parseWorkflowRoute(expectedUrlPrefix);
+  if (!actual || !expected) return false;
+  if (actual.origin !== expected.origin) return false;
+  if (actual.segments.length < expected.segments.length) return false;
+  for (let i = 0; i < expected.segments.length; i++) {
+    if (expected.segments[i] === ':token') continue;
+    if (actual.segments[i] !== expected.segments[i]) return false;
+  }
+  return true;
+}
+
+export function nextNeutralInputKey(usedKeys = new Set()) {
+  for (let n = 1; ; n++) {
+    const candidate = `field_${n}`;
+    if (!usedKeys.has(candidate)) {
+      usedKeys.add(candidate);
+      return candidate;
+    }
+  }
 }
 
 export function isSensitiveFieldMeta({ inputType = '', autocomplete = '', name = '', id = '', ariaLabel = '', placeholder = '', selector = '' } = {}) {
@@ -237,6 +313,7 @@ export function createDraftObject({
   title = 'Recorded browser workflow',
   description,
   expectedOrigin = '',
+  expectedRoute = '',
   expectedTitleHint,
   viewport,
   steps = [],
@@ -258,6 +335,7 @@ export function createDraftObject({
     createdAt: timestamp,
     updatedAt: timestamp,
     expectedOrigin: expectedOrigin || '',
+    ...(expectedRoute ? { expectedRoute } : {}),
     ...(expectedTitleHint && isSafeTitle(expectedTitleHint) ? { expectedTitleHint: cleanTextHint(expectedTitleHint, 120) } : {}),
     ...(viewport && Number.isInteger(viewport.width) && Number.isInteger(viewport.height) ? { viewport: { width: viewport.width, height: viewport.height } } : {}),
     parameters,
@@ -749,6 +827,7 @@ export class WorkflowRecorder {
         title: cleanTextHint(name || safeDomTitle || 'Recorded workflow', 180) || 'Recorded workflow',
         description: description ? cleanTextHint(description, 500) : undefined,
         expectedOrigin: initialOrigin,
+        initialRoute: initialUrlTemplate,
         expectedTitleHint: safeDomTitle ? cleanTextHint(safeDomTitle, 120) : undefined,
         lastNavigatedUrl: initialUrlTemplate,
         steps: [],
@@ -824,7 +903,6 @@ export class WorkflowRecorder {
       return {
         recording: true,
         browserTab: tab.key,
-        title: session.title,
         ...(session.expectedOrigin ? { origin: session.expectedOrigin } : {})
       };
     } finally {
@@ -896,10 +974,19 @@ export class WorkflowRecorder {
       try {
         sanitized = sanitizeUrlForWorkflow(rawUrl);
       } catch {
+        const last = session.steps.at(-1);
+        if (!(last?.type === 'manual_barrier' && last.reason === 'UNSAFE_NAVIGATION_URL') && session.steps.length < MAX_WORKFLOW_STEPS) {
+          session.steps.push({
+            type: 'manual_barrier',
+            reason: 'UNSAFE_NAVIGATION_URL',
+            errorCode: 'WORKFLOW_MANUAL_BARRIER'
+          });
+        }
         return;
       }
       if (sanitized.urlTemplate === session.lastNavigatedUrl) return;
       session.lastNavigatedUrl = sanitized.urlTemplate;
+      session.initialRoute ||= sanitized.urlTemplate;
       session.expectedOrigin ||= sanitized.origin;
       if (session.steps.length < MAX_WORKFLOW_STEPS) {
         const lastStep = session.steps.at(-1);
@@ -987,6 +1074,7 @@ export class WorkflowRecorder {
         selector,
         ...(fallbackSelectors.length ? { fallbackSelectors } : {}),
         ...(textHint ? { textHint } : {}),
+        ...(session.lastNavigatedUrl ? { expectedRoute: session.lastNavigatedUrl } : {}),
         ...(risk.risky ? { risky: true, riskReason: risk.riskReason } : {})
       });
       return;
@@ -1010,15 +1098,19 @@ export class WorkflowRecorder {
       }
       let inputKey = session.lastSetValueBySelector.get(selector);
       if (!inputKey) {
-        const hint = payload.name || payload.ariaLabel || payload.labelHint || payload.placeholder || payload.id || `field_${session.steps.length + 1}`;
-        inputKey = normalizeInputKey(hint, session.usedKeys, session.steps.length + 1);
+        inputKey = nextNeutralInputKey(session.usedKeys);
         session.lastSetValueBySelector.set(selector, inputKey);
       }
+      const localLabelHint = sensitive
+        ? undefined
+        : cleanTextHint(payload.labelHint || payload.ariaLabel || payload.placeholder || payload.name, 80);
       session.steps.push({
         type: 'set_value',
         selector,
         ...(fallbackSelectors.length ? { fallbackSelectors } : {}),
         inputKey,
+        ...(localLabelHint ? { labelHint: localLabelHint } : {}),
+        ...(session.lastNavigatedUrl ? { expectedRoute: session.lastNavigatedUrl } : {}),
         inputType: cleanTextHint(payload.inputType || 'text', 40) || 'text',
         sensitive,
         required: true
@@ -1043,6 +1135,7 @@ export class WorkflowRecorder {
       session.steps.push({
         type: 'keypress',
         key: 'Enter',
+        ...(session.lastNavigatedUrl ? { expectedRoute: session.lastNavigatedUrl } : {}),
         risky: true,
         riskReason: payload.isSubmit ? 'form_submit' : 'enter_keypress_submit'
       });
@@ -1093,6 +1186,7 @@ export class WorkflowRecorder {
       title: session.title,
       description: session.description,
       expectedOrigin: session.expectedOrigin,
+      expectedRoute: session.initialRoute || '',
       expectedTitleHint: session.expectedTitleHint,
       steps: session.steps
     });
@@ -1117,6 +1211,7 @@ export class WorkflowRecorder {
       title: session.title,
       description: session.description,
       expectedOrigin: session.expectedOrigin,
+      expectedRoute: session.initialRoute || '',
       expectedTitleHint: session.expectedTitleHint,
       steps: session.steps
     });
