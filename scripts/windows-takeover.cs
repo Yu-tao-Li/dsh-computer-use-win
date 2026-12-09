@@ -615,7 +615,7 @@ namespace DshTakeover {
           captureDepth++;ApplyCaptureVisibility();
           // DSH's corner window goes to the back for the picture too.
           bool held = captureDepth == 1 && compact.Hold();
-          if (captureDepth == 1 && (held || remoteVisible && (frames.Count > 0 || pointer != null || progress != null))) Native.DwmFlush();
+          if (captureDepth == 1 && (held || remoteVisible && (frames.Count > 0 || pills.Count > 0 || pointer != null || progress != null))) Native.DwmFlush();
         } else if(action=="capture_end"){
           int depth=captureDepth;captureDepth=Math.Max(0,captureDepth-1);ApplyCaptureVisibility();
           if (depth == 1 && compact.Release()) RaiseOverlaysSoon();

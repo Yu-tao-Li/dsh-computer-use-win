@@ -37,6 +37,7 @@ import { createUpdateReadyHandler, UPDATE_READY_ROUTE } from './update-guard.mjs
 import { createNpmUpdateHandler, NPM_UPDATE_ROUTE } from './npm-update.mjs';
 import { createVisionCheckHandler, VISION_CHECK_ROUTE } from './vision-check.mjs';
 import { createBrowserCheckHandler, BROWSER_CHECK_ROUTE } from './browser-check.mjs';
+import { createWorkflowLocalHandler, WORKFLOW_ROUTE } from './workflow-refs.mjs';
 import { backgroundRequestFile, startBackgroundDesktop } from './background-desktop.mjs';
 
 export const name = 'windows-computer-use';
@@ -169,7 +170,7 @@ export function bridgeConfig(config = {}, runtime = {}) {
       ...(runtime.approvalSecret ? {WCU_APPROVAL_SECRET: runtime.approvalSecret,WCU_APPROVAL_LEDGER:runtime.approvalLedger, WCU_HOST_PID: String(process.pid),WCU_HOST_EXECUTABLE:process.execPath, WCU_HOST_PORTS: (runtime.hostPorts ?? []).join('|'), WCU_HOST_PORT_FILE:runtime.hostPortFile, WCU_USER_TABS_FILE:runtime.userTabsFile} : {}),
       ...(runtime.configFile ? { WCU_CONFIG_FILE: runtime.configFile, WCU_STATE_FILE: runtime.stateFile } : {}),
       ...(!isolated && settings.visualControlsEnabled ? Object.fromEntries(
-        ['WCU_VISION_PYTHON','WCU_VISION_MODELS','WCU_VISION_DEVICE'].filter(key=>process.env[key]).map(key=>[key,process.env[key]])
+        ['WCU_VISION_PYTHON','WCU_VISION_MODELS','WCU_VISION_DEVICE','WCU_VISION_FALLBACK_MODE'].filter(key=>process.env[key]).map(key=>[key,process.env[key]])
       ) : {}),
       ...(runtime.activityFile ? {WCU_ACTIVITY_FILE:runtime.activityFile}: {}),
       // DSH Desktop's window belongs to the process that started this host,
@@ -595,6 +596,13 @@ export async function apply(ctx, config) {
         setup: () => { const run = setupExtensionHost(); extensionSetup = run.catch(() => { extensionSetup = null; }); return run; },
       }));
       registerRoute(NPM_UPDATE_ROUTE, npmUpdate);
+      registerRoute(WORKFLOW_ROUTE, createWorkflowLocalHandler({
+        env: () => ({
+          ...process.env,
+          ...(process.env.WCU_TEST_CASE_DIR ? { WCU_TEST_CASE_DIR: process.env.WCU_TEST_CASE_DIR } : {}),
+          ...(process.env.DSH_HOME ? { DSH_HOME: process.env.DSH_HOME } : {}),
+        }),
+      }));
     }
     if (typeof owner.webServer.register === 'function') owner.effect(() => {
       try {

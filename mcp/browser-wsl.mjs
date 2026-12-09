@@ -153,6 +153,8 @@ function isSafeCandidateDir(candidate, uid, opts = {}) {
     const real = realpath(candidate);
     if (!real || isDrvFsPath(real, opts)) return false;
     if (typeof st.uid === 'number' && st.uid !== uid) return false;
+    const checkMode = opts.checkPosixMode ?? (opts.lstatSync !== undefined || process.platform !== 'win32');
+    if (checkMode && typeof st.mode === 'number' && (st.mode & 0o022) !== 0) return false;
   } catch (error) {
     if (error?.code !== 'ENOENT') return false;
   }

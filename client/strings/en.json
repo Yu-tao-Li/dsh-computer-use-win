@@ -1,6 +1,10 @@
 {
   "visualControlsEnabled": "Local icon detection",
   "visualControlsHelp": "Turn on when DSH sees a window but can't find its toolbar icons.",
+  "visualFallbackMode": "Trigger",
+  "visualFallbackModeInfo": "Auto runs icon detection when native controls are sparse. Explicit only loads the local model when requested, saving VRAM.",
+  "visualFallback_auto": "Auto fallback",
+  "visualFallback_explicit": "Explicit only",
   "visionSetup": "Set up and check icon recognition",
   "visionEnvironment": "Use Python 3.11. Open PowerShell in your chosen Python environment and check its version below. In virtual machine mode, follow these steps inside the guest.",
   "visionInstall": "Install the dependencies in a dedicated Python environment. The first line installs a matching CPU build of PyTorch. If you already have compatible torch and torchvision packages, run only the second line. CUDA-enabled builds use an NVIDIA GPU automatically.",

@@ -1,6 +1,10 @@
 {
   "visualControlsEnabled": "本机识别图标",
   "visualControlsHelp": "DSH 看得到窗口、却找不到工具栏图标时再打开。",
+  "visualFallbackMode": "触发方式",
+  "visualFallbackModeInfo": "自动：控件太少时自动识别图标。仅显式调用：只在明确要求时才加载本地模型，节省显存。",
+  "visualFallback_auto": "自动回退",
+  "visualFallback_explicit": "仅显式调用",
   "visionSetup": "如何设置和验证图标识别",
   "visionEnvironment": "准备 Python 3.11。打开已选环境的 PowerShell，运行下面的命令检查版本。如果选择了虚拟机工作方式，这些步骤要在客机里完成。",
   "visionInstall": "在专用 Python 环境中安装依赖。下面第一行安装配套的 CPU 版 PyTorch；已有配套的 PyTorch 和 torchvision 时只运行第二行。支持 CUDA 的环境会自动使用 NVIDIA 显卡。",

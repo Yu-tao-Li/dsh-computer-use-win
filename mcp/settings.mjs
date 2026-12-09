@@ -90,6 +90,7 @@ export function toolSelectionKey(input = {}) {
     taskListMode:settings.taskListMode,
     computerUseEnabled:settings.computerUseEnabled,
     visualControlsEnabled:settings.computerUseEnabled && settings.visualControlsEnabled,
+    visualFallbackMode:settings.computerUseEnabled && settings.visualControlsEnabled ? settings.visualFallbackMode : null,
     visualPython:settings.computerUseEnabled && settings.visualControlsEnabled ? settings.visualPython : '',
     browserEnabled:settings.browserEnabled,
     browserFirst:settings.browserEnabled?settings.browserFirst:null,

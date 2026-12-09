@@ -163,6 +163,7 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-ask .wcu-address button{grid-area:1/2}
       [data-wincu-settings] .wcu-ask .wcu-address code{grid-area:2/1/auto/-1;white-space:pre-wrap;font:12.5px/1.6 var(--dsw-font-family,-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif);padding:4px 8px}
       [data-wincu-settings] .wcu-vision-tools{margin:8px 0 0 76px}
+      [data-wincu-settings] .wcu-vision-tools .wcu-field+.wcu-field{margin-top:8px}
       [data-wincu-settings] select[id$="-learningFrequency"]:disabled{opacity:.4;cursor:not-allowed}
       [data-wincu-settings] .wcu-item:has(select[id$="-learningFrequency"]:disabled) .wcu-art{opacity:.55}
       [data-wincu-settings] .wcu-learned{margin:6px 0 0 76px;font-size:12px;line-height:18px;color:var(--wcu-subtle)}
@@ -1213,7 +1214,7 @@ window.__ModuleLoader__.load({
     // DSH browser. The page says so when it saves one of them.
     const BROWSER_KEYS=['browserEnabled','browserFirst','browserVisible','browserApp','browserPath','browserSignIn','browserAttachUser','browserAttachApp','browserExtension'];
     const RESET_SKIP=['resumeToken','previewToken','progressPreviewToken'];
-    const RESTART_KEYS=['computerUseEnabled','toolPreset','enabledTools','mode','desktopTarget','vmBackend','hypervVm','virtualboxVm','remoteHost','visualControlsEnabled','visualPython'];
+    const RESTART_KEYS=['computerUseEnabled','toolPreset','enabledTools','mode','desktopTarget','vmBackend','hypervVm','virtualboxVm','remoteHost','visualControlsEnabled','visualFallbackMode','visualPython'];
     // A virtual machine needs its name (Hyper-V) or address (Remote Windows)
     // before DSH can work in it; Windows Sandbox needs neither.
     const vmReady=c=>c.desktopTarget!=='hyperv'||c.vmBackend==='wsb'||(c.vmBackend==='virtualbox'?/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(c.virtualboxVm):c.vmBackend==='winrm'?isValidRemoteHost(c.remoteHost):Boolean(String(c.hypervVm??'').trim())&&!String(c.hypervVm).trim().startsWith('-'));
@@ -1989,6 +1990,9 @@ window.__ModuleLoader__.load({
           supportsSetting('learningMode')&&h(Learned,{t,mode:view.learningMode}),
           h('div',{'data-wincu-vision':true},
             view.visualControlsEnabled&&h('div',{className:'wcu-vision-tools'},
+              supportsSetting('visualFallbackMode')&&field(
+                title(t('visualFallbackMode'),'visualFallbackModeInfo',{htmlFor:idPrefix+'-visualFallbackMode'}),
+                select('visualFallbackMode',[['auto','visualFallback_auto'],['explicit','visualFallback_explicit']],{disabled:desktopDisabled||!supportsSetting('visualFallbackMode')})),
               pathField('visualPython','visualPython','visualPythonPlaceholder',!desktopDisabled&&supportsSetting('visualPython'),applyVisualPython,
                 button(vision.phase==='running'?'visionChecking':'visionCheck',{className:'wcu-small','data-wincu-vision-check':true,disabled:desktopDisabled||visionInVm||vision.phase==='running',onClick:()=>{void checkVision();}})),
               visionInVm?h('p',{className:'wcu-hint','data-wincu-vision-vm':true},t('visionCheckVm'))

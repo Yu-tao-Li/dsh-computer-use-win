@@ -79,7 +79,9 @@ const zh = {
   approveUpload: '允许将以下本地文件交给网页吗？\n{0}',
   approveConnectBrowser: '允许连接你当前正在使用的浏览器，并按标签页授权读取或操作页面吗？',
   approveUserTab: '允许读取和操作你当前浏览器中的以下标签页吗？\n{0}',
-  approveWorkflowRun: '允许运行固定工作流“{0}”吗？其中包含提交、发送或删除等敏感操作。'
+  approveWorkflowRun: '允许运行固定工作流“{0}”吗？其中包含提交、发送或删除等敏感操作。',
+  approveWorkflowRecord: '允许在 DSH 专用浏览器的标签页 {0} 开始录制浏览器操作吗？录制不会保存输入原文与敏感字段。',
+  approveWorkflowSave: '允许将本地录制草稿保存为固定工作流“{0}”吗？（共 {1} 步）'
 };
 
 const en = {
@@ -151,7 +153,9 @@ const en = {
   approveUpload: 'Allow sending these local files to the web page?\n{0}',
   approveConnectBrowser: 'Allow connecting to your current browser? Each existing tab still requires approval before access.',
   approveUserTab: 'Allow accessing and acting on this tab in your browser?\n{0}',
-  approveWorkflowRun: 'Allow running the saved workflow “{0}”? It includes sensitive actions such as submitting, sending, or deleting.'
+  approveWorkflowRun: 'Allow running the saved workflow “{0}”? It includes sensitive actions such as submitting, sending, or deleting.',
+  approveWorkflowRecord: 'Allow starting browser workflow recording on DSH browser tab {0}? Typed values and sensitive fields are never stored.',
+  approveWorkflowSave: 'Allow saving the local workflow draft as “{0}” ({1} steps)?'
 };
 
 const ru = {
@@ -242,7 +246,9 @@ const ru = {
   approveUpload: 'Разрешить передачу этих локальных файлов на веб-страницу?\n{0}',
   approveConnectBrowser: 'Разрешить подключение к вашему текущему браузеру? Для доступа к каждой открытой вкладке потребуется отдельное разрешение.',
   approveUserTab: 'Разрешить чтение и действия на этой вкладке вашего браузера?\n{0}',
-  approveWorkflowRun: 'Разрешить запуск сохранённого сценария «{0}»? Он содержит важные действия, такие как отправка, оплата или удаление.'
+  approveWorkflowRun: 'Разрешить запуск сохранённого сценария «{0}»? Он содержит важные действия, такие как отправка, оплата или удаление.',
+  approveWorkflowRecord: 'Разрешить запись действий браузера на вкладке DSH {0}? Вводимые значения и секретные поля не сохраняются.',
+  approveWorkflowSave: 'Разрешить сохранение черновика сценария под именем «{0}» (шагов: {1})?'
 };
 
 const freeze = table => Object.freeze({ ...table, labels: Object.freeze(Object.fromEntries(Object.entries(table.labels).map(([key, value]) => [key, Object.freeze([...value])]))) });

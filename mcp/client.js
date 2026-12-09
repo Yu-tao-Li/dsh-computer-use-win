@@ -159,6 +159,7 @@ window.__ModuleLoader__.load({
   "chatDefault": "on",
   "chatDefaultSince": 0,
   "visualControlsEnabled": false,
+  "visualFallbackMode": "auto",
   "visualPython": "",
   "desktopTarget": "quiet",
   "hypervVm": "",
@@ -245,6 +246,9 @@ window.__ModuleLoader__.load({
   },
   "visualControlsEnabled": {
     "type": "boolean"
+  },
+  "visualFallbackMode": {
+    "type": "enum"
   },
   "visualPython": {
     "type": "text",
@@ -414,6 +418,10 @@ window.__ModuleLoader__.load({
   "zh": {
     "visualControlsEnabled": "本机识别图标",
     "visualControlsHelp": "DSH 看得到窗口、却找不到工具栏图标时再打开。",
+    "visualFallbackMode": "触发方式",
+    "visualFallbackModeInfo": "自动：控件太少时自动识别图标。仅显式调用：只在明确要求时才加载本地模型，节省显存。",
+    "visualFallback_auto": "自动回退",
+    "visualFallback_explicit": "仅显式调用",
     "visionSetup": "如何设置和验证图标识别",
     "visionEnvironment": "准备 Python 3.11。打开已选环境的 PowerShell，运行下面的命令检查版本。如果选择了虚拟机工作方式，这些步骤要在客机里完成。",
     "visionInstall": "在专用 Python 环境中安装依赖。下面第一行安装配套的 CPU 版 PyTorch；已有配套的 PyTorch 和 torchvision 时只运行第二行。支持 CUDA 的环境会自动使用 NVIDIA 显卡。",
@@ -1063,6 +1071,10 @@ window.__ModuleLoader__.load({
   "en": {
     "visualControlsEnabled": "Local icon detection",
     "visualControlsHelp": "Turn on when DSH sees a window but can't find its toolbar icons.",
+    "visualFallbackMode": "Trigger",
+    "visualFallbackModeInfo": "Auto runs icon detection when native controls are sparse. Explicit only loads the local model when requested, saving VRAM.",
+    "visualFallback_auto": "Auto fallback",
+    "visualFallback_explicit": "Explicit only",
     "visionSetup": "Set up and check icon recognition",
     "visionEnvironment": "Use Python 3.11. Open PowerShell in your chosen Python environment and check its version below. In virtual machine mode, follow these steps inside the guest.",
     "visionInstall": "Install the dependencies in a dedicated Python environment. The first line installs a matching CPU build of PyTorch. If you already have compatible torch and torchvision packages, run only the second line. CUDA-enabled builds use an NVIDIA GPU automatically.",
@@ -1870,6 +1882,7 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-ask .wcu-address button{grid-area:1/2}
       [data-wincu-settings] .wcu-ask .wcu-address code{grid-area:2/1/auto/-1;white-space:pre-wrap;font:12.5px/1.6 var(--dsw-font-family,-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif);padding:4px 8px}
       [data-wincu-settings] .wcu-vision-tools{margin:8px 0 0 76px}
+      [data-wincu-settings] .wcu-vision-tools .wcu-field+.wcu-field{margin-top:8px}
       [data-wincu-settings] select[id$="-learningFrequency"]:disabled{opacity:.4;cursor:not-allowed}
       [data-wincu-settings] .wcu-item:has(select[id$="-learningFrequency"]:disabled) .wcu-art{opacity:.55}
       [data-wincu-settings] .wcu-learned{margin:6px 0 0 76px;font-size:12px;line-height:18px;color:var(--wcu-subtle)}
@@ -2920,7 +2933,7 @@ window.__ModuleLoader__.load({
     // DSH browser. The page says so when it saves one of them.
     const BROWSER_KEYS=['browserEnabled','browserFirst','browserVisible','browserApp','browserPath','browserSignIn','browserAttachUser','browserAttachApp','browserExtension'];
     const RESET_SKIP=['resumeToken','previewToken','progressPreviewToken'];
-    const RESTART_KEYS=['computerUseEnabled','toolPreset','enabledTools','mode','desktopTarget','vmBackend','hypervVm','virtualboxVm','remoteHost','visualControlsEnabled','visualPython'];
+    const RESTART_KEYS=['computerUseEnabled','toolPreset','enabledTools','mode','desktopTarget','vmBackend','hypervVm','virtualboxVm','remoteHost','visualControlsEnabled','visualFallbackMode','visualPython'];
     // A virtual machine needs its name (Hyper-V) or address (Remote Windows)
     // before DSH can work in it; Windows Sandbox needs neither.
     const vmReady=c=>c.desktopTarget!=='hyperv'||c.vmBackend==='wsb'||(c.vmBackend==='virtualbox'?/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(c.virtualboxVm):c.vmBackend==='winrm'?isValidRemoteHost(c.remoteHost):Boolean(String(c.hypervVm??'').trim())&&!String(c.hypervVm).trim().startsWith('-'));
@@ -3696,6 +3709,9 @@ window.__ModuleLoader__.load({
           supportsSetting('learningMode')&&h(Learned,{t,mode:view.learningMode}),
           h('div',{'data-wincu-vision':true},
             view.visualControlsEnabled&&h('div',{className:'wcu-vision-tools'},
+              supportsSetting('visualFallbackMode')&&field(
+                title(t('visualFallbackMode'),'visualFallbackModeInfo',{htmlFor:idPrefix+'-visualFallbackMode'}),
+                select('visualFallbackMode',[['auto','visualFallback_auto'],['explicit','visualFallback_explicit']],{disabled:desktopDisabled||!supportsSetting('visualFallbackMode')})),
               pathField('visualPython','visualPython','visualPythonPlaceholder',!desktopDisabled&&supportsSetting('visualPython'),applyVisualPython,
                 button(vision.phase==='running'?'visionChecking':'visionCheck',{className:'wcu-small','data-wincu-vision-check':true,disabled:desktopDisabled||visionInVm||vision.phase==='running',onClick:()=>{void checkVision();}})),
               visionInVm?h('p',{className:'wcu-hint','data-wincu-vision-vm':true},t('visionCheckVm'))

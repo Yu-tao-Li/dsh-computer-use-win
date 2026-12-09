@@ -22,6 +22,7 @@ export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   chatDefault: choice(['on','off'], 'on', '新对话默认 / New chats start'),
   chatDefaultSince: integer(0, Number.MAX_SAFE_INTEGER, 0, undefined),
   visualControlsEnabled: toggle(false, '本地视觉控件识别 / Local visual controls'),
+  visualFallbackMode: choice(['auto','explicit'], 'auto', '视觉识别触发方式 / Visual recognition trigger'),
   visualPython: {type:'text',default:'',maxLength:1024,allowEmpty:true,description:'视觉模型 Python 路径 / Visual model Python executable'},
   desktopTarget: choice(['quiet','fast','hyperv'], 'quiet', '工作方式 / Work mode'),
   hypervVm: {type:'text',default:'',maxLength:120,allowEmpty:true,description:'Hyper-V 虚拟机名称 / Hyper-V virtual machine name'},

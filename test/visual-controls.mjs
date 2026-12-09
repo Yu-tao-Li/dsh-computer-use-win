@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import {mkdtemp, mkdir, writeFile, rm} from 'node:fs/promises';
+import {mkdtemp, mkdir, writeFile, rm, readFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 import {LocalVisualParser, VisualControls} from '../mcp/visual-controls.mjs';
+import {DEFAULT_SETTINGS, normalizeSettings, toolSelectionKey} from '../mcp/settings.mjs';
+import {McpTestClient} from './mcp-test-client.mjs';
 
 if (process.platform === 'win32') {
   const originalLocal = process.env.LOCALAPPDATA;
@@ -134,4 +136,81 @@ await assert.rejects(dynamic.resolve('click', { elementId: liveId }), /WCU_VISUA
 liveRaw.windowObservation.processId--;
 for (const frame of dynamic.frames.values()) frame.expires = Date.now() - 1;
 await assert.rejects(dynamic.resolve('click', { elementId: liveId }), /WCU_VISUAL_STALE/);
-console.log(JSON.stringify({passed:true,screenMapping:true,mergedSources:true,staleRefusal:true,cache:true,animatedWindow:true,controlPixelsChanged:true}));
+
+// Issue #132: visualFallbackMode ("auto" | "explicit") schema, restart key, and MCP server behavior.
+assert.equal(DEFAULT_SETTINGS.visualFallbackMode, 'auto');
+assert.equal(normalizeSettings({ visualControlsEnabled: true, visualFallbackMode: 'explicit' }).visualFallbackMode, 'explicit');
+assert.throws(() => normalizeSettings({ visualFallbackMode: 'invalid' }), /visualFallbackMode must be auto, explicit/);
+assert.notEqual(
+  toolSelectionKey({ computerUseEnabled: true, visualControlsEnabled: true, visualFallbackMode: 'auto' }),
+  toolSelectionKey({ computerUseEnabled: true, visualControlsEnabled: true, visualFallbackMode: 'explicit' }),
+  'Changing visualFallbackMode while vision is enabled must trigger MCP restart'
+);
+assert.equal(
+  toolSelectionKey({ computerUseEnabled: true, visualControlsEnabled: false, visualFallbackMode: 'auto' }),
+  toolSelectionKey({ computerUseEnabled: true, visualControlsEnabled: false, visualFallbackMode: 'explicit' }),
+  'Changing visualFallbackMode while vision is disabled must not restart MCP'
+);
+
+// Verify MCP tool schema & explicit-only mode over real stdio JSON-RPC (no GPU or OmniParser weights needed):
+{
+  const serverPath = path.resolve(import.meta.dirname, '../mcp/server.mjs');
+  const explicitClient = new McpTestClient(process.execPath, [serverPath], {
+    env: {
+      ...process.env,
+      NODE_ENV: 'test',
+      WCU_TEST_NO_TAKEOVER: '1',
+      WCU_BROWSER_LANE: 'off',
+      WCU_SETTINGS_JSON: JSON.stringify({
+        computerUseEnabled: true,
+        browserEnabled: false,
+        visualControlsEnabled: true,
+        visualFallbackMode: 'explicit',
+        progressOverlayEnabled: false,
+        indicatorEnabled: false
+      })
+    }
+  });
+  const disabledClient = new McpTestClient(process.execPath, [serverPath], {
+    env: {
+      ...process.env,
+      NODE_ENV: 'test',
+      WCU_TEST_NO_TAKEOVER: '1',
+      WCU_BROWSER_LANE: 'off',
+      WCU_SETTINGS_JSON: JSON.stringify({
+        computerUseEnabled: true,
+        browserEnabled: false,
+        visualControlsEnabled: false,
+        progressOverlayEnabled: false,
+        indicatorEnabled: false
+      })
+    }
+  });
+  try {
+    await explicitClient.init();
+    const explicitTools = (await explicitClient.request('tools/list')).tools;
+    const snapSchema = explicitTools.find((t) => t.name === 'windows_computer_use_snapshot')?.inputSchema?.properties;
+    assert.ok(snapSchema && Object.hasOwn(snapSchema, 'vision'), 'explicit mode must keep vision in tool schema');
+    assert.ok(snapSchema && Object.hasOwn(snapSchema, 'visualRegion'), 'explicit mode must keep visualRegion in tool schema');
+
+    await disabledClient.init();
+    const disabledTools = (await disabledClient.request('tools/list')).tools;
+    const disabledSnapSchema = disabledTools.find((t) => t.name === 'windows_computer_use_snapshot')?.inputSchema?.properties;
+    assert.equal(Object.hasOwn(disabledSnapSchema, 'vision'), false, 'disabled visual controls omits vision from tool schema');
+    const disabledErr = await disabledClient.call('windows_computer_use_snapshot', { vision: true });
+    assert.equal(disabledErr.isError, true);
+    assert.match(disabledErr.content[0].text, /INVALID_ARGUMENTS/);
+  } finally {
+    explicitClient.close();
+    disabledClient.close();
+  }
+}
+
+// Issue #124: foreground visual clicks (_visualGuard) must run capture_begin so takeover overlay & compact DSH window do not taint Confirm-VisualPoint.
+{
+  const serverSrc = await readFile(path.resolve(import.meta.dirname, '../mcp/server.mjs'), 'utf8');
+  assert.match(serverSrc, /Boolean\(args\._visualGuard\)/, 'runBackendOnce must issue capture_begin for _visualGuard actions');
+  assert.match(serverSrc, /visualFallbackMode\s*===\s*'auto'/, 'automaticVision must gate on visualFallbackMode === auto');
+}
+
+console.log(JSON.stringify({passed:true,screenMapping:true,mergedSources:true,staleRefusal:true,cache:true,animatedWindow:true,controlPixelsChanged:true,visualFallbackMode:true,foregroundVisualCaptureGuard:true}));

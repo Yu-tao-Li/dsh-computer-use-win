@@ -285,6 +285,23 @@ try {
     );
     assert.equal(fallbackWrongUid, '/tmp/wincu-browser-1000', 'Fallback temp dir owned by another UID must be skipped');
 
+    // Existing same-UID candidate that is group/world-writable must be rejected (S4 hardening)
+    const fallbackWritableMode = resolveWslAgentDir(
+      {},
+      {
+        wsl: true,
+        uid: 1000,
+        tmpdir: '/var/tmp',
+        realpathSync: p => p,
+        lstatSync: p => {
+          if (p === '/var/tmp/wincu-browser-1000') return { isSymbolicLink: () => false, isDirectory: () => true, uid: 1000, mode: 0o40775 };
+          if (p === '/tmp/wincu-browser-1000') return { isSymbolicLink: () => false, isDirectory: () => true, uid: 1000, mode: 0o40700 };
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        },
+      }
+    );
+    assert.equal(fallbackWritableMode, '/tmp/wincu-browser-1000', 'Group/world-writable existing dir must be rejected');
+
     // When ALL candidates (including /tmp/wincu-browser-<uid>) are symlinks / wrong UID / DrvFs, throw BROWSER_PROFILE_ROOT_UNSAFE
     assert.throws(
       () => resolveWslAgentDir(

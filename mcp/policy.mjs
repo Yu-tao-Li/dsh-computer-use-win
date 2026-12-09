@@ -7,6 +7,10 @@ import {atomicJson, IN_WSL} from './takeover.mjs';
 import {pluginDataRoot} from './data-paths.mjs';
 import {DESKTOP_ONLY_TOOLS, isBrowserCall} from './catalog.mjs';
 import {formatText, overlayStrings, systemLocale} from './overlay-strings.mjs';
+import {computeDraftDigest, computeWorkflowDigest, DRAFT_ID_RE, draftsDir} from './workflow-recorder.mjs';
+import {peekValidIntentRefSync} from './workflow-refs.mjs';
+
+export {computeWorkflowDigest};
 
 const short = name => String(name ?? '').replace(/^(?:mcp__[^_]+__|web:)?windows_computer_use_/, '');
 export const isWincuTool = name => /^(?:mcp__[^_]+__|web:)?windows_computer_use_[a-z_]+$/.test(name);
@@ -463,15 +467,6 @@ function readSavedCaseSync(name, env = process.env) {
     return null;
   }
 }
-export function computeWorkflowDigest(def) {
-  return sha256Hex(stable({
-    version: 2,
-    kind: def?.kind,
-    name: def?.name,
-    target: def?.target,
-    steps: def?.steps,
-  }));
-}
 const isRiskyWorkflow = def => Boolean(def && def.version === 2 && (def.risky === true || def.hasRiskySteps === true || (Array.isArray(def.steps) && def.steps.some(s => s && s.risky === true))));
 const isBrowserWorkflowDef = def => Boolean(def && (def.version === 2 || def.kind === 'browser_workflow' || def.target?.kind === 'browser'));
 function readWorkflowApprovalMeta(name, env = process.env) {
@@ -490,6 +485,27 @@ function readWorkflowApprovalMeta(name, env = process.env) {
     isRisky: isRiskyWorkflow(def),
     isBrowser: isBrowserWorkflowDef(def),
   };
+}
+function readDraftApprovalMeta(draftId, env = process.env) {
+  if (typeof draftId !== 'string' || !DRAFT_ID_RE.test(draftId)) return null;
+  try {
+    const file = path.join(draftsDir(env), `${draftId}.json`);
+    const info = lstatSync(file);
+    if (!info.isFile() || info.size > 262144) return null;
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    if (!parsed || parsed.version !== 2 || parsed.kind !== 'browser_workflow_draft' || parsed.draftId !== draftId || !Array.isArray(parsed.steps)) {
+      return null;
+    }
+    return {
+      draftId,
+      digest: computeDraftDigest(parsed),
+      stepCount: parsed.steps.length,
+      expectedOrigin: typeof parsed.expectedOrigin === 'string' ? parsed.expectedOrigin : '',
+      hasRiskySteps: parsed.hasRiskySteps === true,
+    };
+  } catch {
+    return null;
+  }
 }
 const workflowRunKey = (name, digest) => stable({ operation: 'run', name: String(name), ...(digest ? { digest: String(digest) } : {}) });
 
@@ -541,16 +557,49 @@ const commandHostName = (target, env) => {
 };
 const launchKey = args => `${String(args.target ?? '').trim().toLowerCase()}\0${String(args.arguments ?? '').trim()}`;
 
-export function classifyOperation(name, args = {}, envOrOptions = process.env, localeArg, seenTabs, extraOptions) {
+function normalizeClassifyArgs(envOrOptions, localeArg, extraOptions) {
   const hasOptionBag = extraOptions === undefined && envOrOptions && typeof envOrOptions === 'object'
     && ['env', 'browserFs', 'inWsl', 'realpath', 'stat', 'windowsPath', 'linuxPath', 'convert', 'distro', 'mountsText'].some(k => Object.hasOwn(envOrOptions, k));
   const options = extraOptions ?? (hasOptionBag ? envOrOptions : {});
   const env = options.env ?? (hasOptionBag ? process.env : envOrOptions);
   const locale = localeArg ?? env?.WCU_LOCALE ?? systemLocale();
-  const action = short(name);
+  return { options, env, locale };
+}
+
+export function prepareApprovalCheck(name, args = {}, envOrOptions = process.env, localeArg, seenTabs, extraOptions) {
+  const { options, env, locale } = normalizeClassifyArgs(envOrOptions, localeArg, extraOptions);
   const strings = overlayStrings(locale);
+  const reqs = {
+    launches: new Set(),
+    fileUrls: new Set(),
+    uploads: new Set(),
+    uploadRealPaths: new Set(),
+    uploadEntries: [],
+    connectTargets: new Set(),
+    userTabs: new Set(),
+    workflows: new Set(),
+    workflowRuns: new Set(),
+    workflowDigests: new Map(),
+    workflowSteps: new Map(),
+    workflowRunEntries: [],
+    workflowActionEntries: []
+  };
+  const seenUploadEntries = new Set();
+  const seenWorkflows = new Set();
+  const seenWorkflowActions = new Set();
+  let isWorkflowGate = false;
+
+  const pushWorkflowAction = (entry) => {
+    const key = stable(entry);
+    if (!seenWorkflowActions.has(key)) {
+      seenWorkflowActions.add(key);
+      reqs.workflowActionEntries.push(entry);
+    }
+  };
+
   const tabAsk = (operationArgs, seen) => {
     const tabKey = targetTabKey(operationArgs);
+    if (tabKey) reqs.userTabs.add(tabKey);
     if (!tabKey || (seen && seen.has(tabKey))) return null;
     const entry = readUserTabs(env)[tabKey];
     if (!entry || !entry.requiresApproval || entry.approved) return null;
@@ -558,74 +607,165 @@ export function classifyOperation(name, args = {}, envOrOptions = process.env, l
     const label = entry.label || entry.origin || tabKey;
     return verdict('ask', 'WCU_APPROVAL_REQUIRED: accessing this existing browser tab requires approval.', formatText(strings.approveUserTab, label));
   };
-  if (action === 'batch') {
-    const asks = [];
-    const tabs = seenTabs ?? new Set();
-    const topTabAsk = tabAsk(args, tabs);
-    if (topTabAsk) asks.push(topTabAsk);
-    if (args?.testCase?.operation === 'run' && typeof args.testCase.name === 'string') {
-      const def = readSavedCaseSync(args.testCase.name, env);
-      if (isRiskyWorkflow(def)) {
-        asks.push(verdict(
-          'ask',
-          'WCU_APPROVAL_REQUIRED: running this saved workflow includes sensitive actions and requires approval.',
-          formatText(strings.approveWorkflowRun, args.testCase.name)
-        ));
+
+  const evaluate = (opName, opArgs, tabs) => {
+    const safeArgs = opArgs && typeof opArgs === 'object' ? opArgs : {};
+    const action = short(opName);
+    if (action === 'batch') {
+      const asks = [];
+      const localTabs = tabs ?? new Set();
+      const topTabAsk = tabAsk(safeArgs, localTabs);
+      if (topTabAsk) asks.push(topTabAsk);
+      const tc = safeArgs.testCase;
+      if (tc?.operation === 'run' && typeof tc.name === 'string') {
+        const meta = readWorkflowApprovalMeta(tc.name, env);
+        if (meta?.isRisky) {
+          isWorkflowGate = true;
+          const wfKey = workflowRunKey(tc.name, meta.digest);
+          reqs.workflows.add(tc.name);
+          reqs.workflowRuns.add(wfKey);
+          reqs.workflowRuns.add(workflowRunKey(tc.name));
+          reqs.workflowDigests.set(tc.name, meta.digest);
+          reqs.workflowSteps.set(tc.name, new Set(meta.riskySteps));
+          if (!seenWorkflows.has(wfKey)) {
+            seenWorkflows.add(wfKey);
+            reqs.workflowRunEntries.push({
+              operation: 'run',
+              name: tc.name,
+              digest: meta.digest,
+              expectedOrigin: meta.expectedOrigin,
+              riskySteps: meta.riskySteps,
+            });
+          }
+          asks.push(verdict(
+            'ask',
+            'WCU_APPROVAL_REQUIRED: running this saved workflow includes sensitive actions and requires approval.',
+            formatText(strings.approveWorkflowRun, tc.name)
+          ));
+        } else if (meta === null) {
+          reqs.workflowRuns.add(workflowRunKey(tc.name));
+        }
+      } else if (tc?.operation === 'start_record') {
+        const tabName = String(safeArgs.browserTab ?? '').trim();
+        const expected = { operation: 'start_record', browserTab: tabName };
+        if (!(tc.intentRef && peekValidIntentRefSync(tc.intentRef, expected, env))) {
+          isWorkflowGate = true;
+          pushWorkflowAction(expected);
+          asks.push(verdict(
+            'ask',
+            'WCU_APPROVAL_REQUIRED: starting browser workflow recording requires user confirmation.',
+            formatText(strings.approveWorkflowRecord, tabName || 'browser')
+          ));
+        }
+      } else if (tc?.operation === 'save_draft') {
+        const draftId = String(tc.draftId ?? '');
+        const wfName = String(tc.name ?? '');
+        const draftMeta = readDraftApprovalMeta(draftId, env);
+        const expected = draftMeta
+          ? { operation: 'save_draft', draftId: draftMeta.draftId, draftDigest: draftMeta.digest, name: wfName }
+          : { operation: 'save_draft', draftId, draftDigest: '', name: wfName };
+        if (!(draftMeta && tc.intentRef && peekValidIntentRefSync(tc.intentRef, expected, env))) {
+          isWorkflowGate = true;
+          pushWorkflowAction(expected);
+          asks.push(verdict(
+            'ask',
+            'WCU_APPROVAL_REQUIRED: saving a workflow draft requires user confirmation.',
+            formatText(strings.approveWorkflowSave, wfName || draftId, String(draftMeta?.stepCount ?? 0))
+          ));
+        }
+      }
+      for (const step of Array.isArray(safeArgs.steps) ? safeArgs.steps : []) {
+        if (!step || typeof step !== 'object') continue;
+        const stepArgs = {...safeArgs, ...(step.arguments && typeof step.arguments === 'object' ? step.arguments : {}), steps: undefined};
+        const next = evaluate(step.action, stepArgs, localTabs);
+        if (next.kind === 'deny') return next;
+        if (next.kind === 'ask') asks.push(next);
+      }
+      if (asks.length) return verdict('ask', 'WCU_APPROVAL_REQUIRED: this batch includes sensitive operations.', asks.map(x => x.displayReason).join('\n\n'));
+      return verdict('allow');
+    }
+
+    const userTabNeed = tabAsk(safeArgs, tabs);
+    if (action === 'launch_app') {
+      if (unc(safeArgs.target) || unc(safeArgs.workingDirectory)) return verdict('deny', 'WCU_POLICY_DENIED: network application paths are not supported.');
+      const argText = String(safeArgs.arguments ?? '').trim();
+      const commandHost = argText ? commandHostName(safeArgs.target, env) : null;
+      if (commandHost) return verdict('deny', `LAUNCH_COMMAND_REFUSED: ${commandHost} runs the commands in its arguments. launch_app starts command interpreters and script hosts only without arguments; run commands with DSH's own shell tool.`);
+      if (argText || isLnkTarget(safeArgs.target)) {
+        reqs.launches.add(launchKey(safeArgs));
+        const prompt = argText
+          ? formatText(strings.approveLaunchArgs, String(safeArgs.target ?? ''), argText)
+          : formatText(strings.approveLaunch, String(safeArgs.target ?? ''));
+        const reason = argText
+          ? 'WCU_APPROVAL_REQUIRED: launching an application with arguments requires approval.'
+          : 'WCU_APPROVAL_REQUIRED: launching a shortcut (.lnk) requires approval.';
+        return verdict('ask', reason, prompt);
       }
     }
-    for (const step of Array.isArray(args.steps) ? args.steps : []) {
-      if (!step || typeof step !== 'object') continue;
-      const stepArgs = {...args, ...(step.arguments && typeof step.arguments === 'object' ? step.arguments : {}), steps: undefined};
-      const next = classifyOperation(step.action, stepArgs, env, locale, tabs, options);
-      if (next.kind === 'deny') return next;
-      if (next.kind === 'ask') asks.push(next);
-    }
-    if (asks.length) return verdict('ask', 'WCU_APPROVAL_REQUIRED: this batch includes sensitive operations.', asks.map(x => x.displayReason).join('\n\n'));
-    return verdict('allow');
-  }
-  const userTabNeed = tabAsk(args, seenTabs);
-  if (action === 'launch_app') {
-    if (unc(args.target) || unc(args.workingDirectory)) return verdict('deny', 'WCU_POLICY_DENIED: network application paths are not supported.');
-    const argText = String(args.arguments ?? '').trim();
-    const commandHost = argText ? commandHostName(args.target, env) : null;
-    if (commandHost) return verdict('deny', `LAUNCH_COMMAND_REFUSED: ${commandHost} runs the commands in its arguments. launch_app starts command interpreters and script hosts only without arguments; run commands with DSH's own shell tool.`);
-    if (argText || isLnkTarget(args.target)) {
-      const prompt = argText
-        ? formatText(strings.approveLaunchArgs, String(args.target ?? ''), argText)
-        : formatText(strings.approveLaunch, String(args.target ?? ''));
-      const reason = argText
-        ? 'WCU_APPROVAL_REQUIRED: launching an application with arguments requires approval.'
-        : 'WCU_APPROVAL_REQUIRED: launching a shortcut (.lnk) requires approval.';
-      return verdict('ask', reason, prompt);
-    }
-  }
-  if (action === 'set_value') {
-    if (isConnectId(args.elementId)) return verdict('ask', 'WCU_APPROVAL_REQUIRED: connecting a personal browser requires approval.', strings.approveConnectBrowser);
-    if (isNavId(args.elementId)) {
-      let urlDecision;
-      try { urlDecision = classifyUrl(args.value, env, locale); } catch (error) { if (error.code === 'ERR_INVALID_URL') return userTabNeed ?? verdict('allow'); throw error; }
-      if (urlDecision.kind === 'deny') return urlDecision;
-      if (urlDecision.kind === 'ask' && userTabNeed) return verdict('ask', userTabNeed.reason, `${userTabNeed.displayReason}\n\n${urlDecision.displayReason}`);
-      if (urlDecision.kind === 'ask') return urlDecision;
-      return userTabNeed ?? urlDecision;
-    }
-    const files = uploadFilesOf(args.value);
-    if (files.some(unc)) return verdict('deny', 'WCU_POLICY_DENIED: network file paths are not supported.');
-    const uploadOpts = { ...options, env, args };
-    if (files.length && isPageId(args.elementId) && files.every(file => existingLocalFile(file, uploadOpts))) {
-      let targets;
-      try {
-        targets = files.map(file => resolveUploadTarget(file, uploadOpts));
-      } catch (error) {
-        if (String(error?.message ?? '').startsWith('WCU_POLICY_DENIED')) return verdict('deny', error.message);
-        throw error;
+    if (action === 'set_value') {
+      if (isConnectId(safeArgs.elementId)) {
+        reqs.connectTargets.add(String(safeArgs.elementId).toLowerCase());
+        return verdict('ask', 'WCU_APPROVAL_REQUIRED: connecting a personal browser requires approval.', strings.approveConnectBrowser);
       }
-      const shownPaths = targets.map(t => (options.inWsl ?? IN_WSL) ? t.path : t.displayPath);
-      const uploadVerdict = verdict('ask', 'WCU_APPROVAL_REQUIRED: sending local files to a page requires approval.', formatText(strings.approveUpload, shownPaths.join('\n')));
-      return userTabNeed ? verdict('ask', userTabNeed.reason, `${userTabNeed.displayReason}\n\n${uploadVerdict.displayReason}`) : uploadVerdict;
+      if (isNavId(safeArgs.elementId)) {
+        let urlDecision;
+        try { urlDecision = classifyUrl(safeArgs.value, env, locale); } catch (error) { if (error.code === 'ERR_INVALID_URL') return userTabNeed ?? verdict('allow'); throw error; }
+        if (urlDecision.kind === 'deny') return urlDecision;
+        try {
+          const parsed = new URL(coerceNavUrl(safeArgs.value));
+          if (parsed.protocol.toLowerCase() === 'file:') reqs.fileUrls.add(canonicalFileUrl(parsed.href));
+        } catch {}
+        if (urlDecision.kind === 'ask' && userTabNeed) return verdict('ask', userTabNeed.reason, `${userTabNeed.displayReason}\n\n${urlDecision.displayReason}`);
+        if (urlDecision.kind === 'ask') return urlDecision;
+        return userTabNeed ?? urlDecision;
+      }
+      const files = uploadFilesOf(safeArgs.value);
+      if (files.some(unc)) return verdict('deny', 'WCU_POLICY_DENIED: network file paths are not supported.');
+      const uploadOpts = { ...options, env, args: safeArgs };
+      if (files.length && isPageId(safeArgs.elementId) && files.every(file => existingLocalFile(file, uploadOpts))) {
+        let targets;
+        try {
+          targets = files.map(file => resolveUploadTarget(file, uploadOpts));
+        } catch (error) {
+          if (String(error?.message ?? '').startsWith('WCU_POLICY_DENIED')) return verdict('deny', error.message);
+          throw error;
+        }
+        const tabKey = targetTabKey(safeArgs);
+        for (const target of targets) {
+          const pathKey = uploadGrantKey(target.path, target.browserFs);
+          const realKey = uploadGrantKey(target.realPath, target.browserFs);
+          reqs.uploads.add(pathKey);
+          reqs.uploadRealPaths.add(realKey);
+          const entry = {
+            path: pathKey,
+            realPath: realKey,
+            browserFs: target.browserFs,
+            ...(tabKey ? { tabKey } : {}),
+            ...(target.fileId ? { fileId: target.fileId } : {}),
+          };
+          const entryKey = stable(entry);
+          if (!seenUploadEntries.has(entryKey)) {
+            seenUploadEntries.add(entryKey);
+            reqs.uploadEntries.push(entry);
+          }
+        }
+        const shownPaths = targets.map(t => (options.inWsl ?? IN_WSL) ? t.path : t.displayPath);
+        const uploadVerdict = verdict('ask', 'WCU_APPROVAL_REQUIRED: sending local files to a page requires approval.', formatText(strings.approveUpload, shownPaths.join('\n')));
+        return userTabNeed ? verdict('ask', userTabNeed.reason, `${userTabNeed.displayReason}\n\n${uploadVerdict.displayReason}`) : uploadVerdict;
+      }
     }
-  }
-  return userTabNeed ?? verdict('allow');
+    return userTabNeed ?? verdict('allow');
+  };
+
+  const decision = evaluate(name, args, seenTabs);
+  reqs.uploadEntries.sort((a, b) => a.path.localeCompare(b.path) || a.realPath.localeCompare(b.realPath) || String(a.tabKey ?? '').localeCompare(String(b.tabKey ?? '')));
+  reqs.workflowRunEntries.sort((a, b) => a.name.localeCompare(b.name) || a.digest.localeCompare(b.digest));
+  reqs.workflowActionEntries.sort((a, b) => stable(a).localeCompare(stable(b)));
+  return { decision, reqs, isWorkflowGate };
+}
+
+export function classifyOperation(name, args = {}, envOrOptions = process.env, localeArg, seenTabs, extraOptions) {
+  return prepareApprovalCheck(name, args, envOrOptions, localeArg, seenTabs, extraOptions).decision;
 }
 
 function classifyUrl(value, env = process.env, locale = env?.WCU_LOCALE || systemLocale()) {
@@ -667,106 +807,7 @@ const inRoots = (file, roots, options = {}) => roots.some(root => {
 });
 
 export function collectApprovalRequirements(name, args = {}, env = process.env, options = {}) {
-  const reqs = {
-    launches: new Set(),
-    fileUrls: new Set(),
-    uploads: new Set(),
-    uploadRealPaths: new Set(),
-    uploadEntries: [],
-    connectTargets: new Set(),
-    userTabs: new Set(),
-    workflows: new Set(),
-    workflowRuns: new Set(),
-    workflowDigests: new Map(),
-    workflowSteps: new Map(),
-    workflowRunEntries: []
-  };
-  const seenEntries = new Set();
-  const seenWorkflows = new Set();
-  const visit = (opName, opArgs) => {
-    if (!opArgs || typeof opArgs !== 'object') return;
-    const action = short(opName);
-    const tabKey = targetTabKey(opArgs);
-    if (tabKey) reqs.userTabs.add(tabKey);
-    if (action === 'batch') {
-      if (opArgs.testCase?.operation === 'run' && typeof opArgs.testCase.name === 'string') {
-        const meta = readWorkflowApprovalMeta(opArgs.testCase.name, env);
-        if (meta?.isRisky) {
-          const wfKey = workflowRunKey(opArgs.testCase.name, meta.digest);
-          reqs.workflows.add(opArgs.testCase.name);
-          reqs.workflowRuns.add(wfKey);
-          reqs.workflowRuns.add(workflowRunKey(opArgs.testCase.name));
-          reqs.workflowDigests.set(opArgs.testCase.name, meta.digest);
-          reqs.workflowSteps.set(opArgs.testCase.name, new Set(meta.riskySteps));
-          if (!seenWorkflows.has(wfKey)) {
-            seenWorkflows.add(wfKey);
-            reqs.workflowRunEntries.push({
-              operation: 'run',
-              name: opArgs.testCase.name,
-              digest: meta.digest,
-              expectedOrigin: meta.expectedOrigin,
-              riskySteps: meta.riskySteps,
-            });
-          }
-        } else if (meta === null) {
-          reqs.workflowRuns.add(workflowRunKey(opArgs.testCase.name));
-        }
-      }
-      for (const step of Array.isArray(opArgs.steps) ? opArgs.steps : []) {
-        if (!step || typeof step !== 'object') continue;
-        visit(step.action, {...opArgs, ...(step.arguments && typeof step.arguments === 'object' ? step.arguments : {}), steps: undefined});
-      }
-      return;
-    }
-    if (action === 'launch_app') {
-      if (String(opArgs.arguments ?? '').trim() || isLnkTarget(opArgs.target)) {
-        reqs.launches.add(launchKey(opArgs));
-      }
-      return;
-    }
-    if (action === 'set_value') {
-      if (isConnectId(opArgs.elementId)) {
-        reqs.connectTargets.add(String(opArgs.elementId).toLowerCase());
-        return;
-      }
-      if (isNavId(opArgs.elementId)) {
-        try {
-          const parsed = new URL(coerceNavUrl(opArgs.value));
-          if (parsed.protocol.toLowerCase() === 'file:') reqs.fileUrls.add(canonicalFileUrl(parsed.href));
-        } catch {}
-        return;
-      }
-      const files = uploadFilesOf(opArgs.value);
-      const uploadOpts = { ...options, env, args: opArgs };
-      if (files.length && isPageId(opArgs.elementId) && !files.some(unc) && files.every(file => existingLocalFile(file, uploadOpts))) {
-        for (const file of files) {
-          try {
-            const target = resolveUploadTarget(file, uploadOpts);
-            const pathKey = uploadGrantKey(target.path, target.browserFs);
-            const realKey = uploadGrantKey(target.realPath, target.browserFs);
-            reqs.uploads.add(pathKey);
-            reqs.uploadRealPaths.add(realKey);
-            const entry = {
-              path: pathKey,
-              realPath: realKey,
-              browserFs: target.browserFs,
-              ...(tabKey ? { tabKey } : {}),
-              ...(target.fileId ? { fileId: target.fileId } : {}),
-            };
-            const entryKey = stable(entry);
-            if (!seenEntries.has(entryKey)) {
-              seenEntries.add(entryKey);
-              reqs.uploadEntries.push(entry);
-            }
-          } catch {}
-        }
-      }
-    }
-  };
-  visit(name, args);
-  reqs.uploadEntries.sort((a, b) => a.path.localeCompare(b.path) || a.realPath.localeCompare(b.realPath) || String(a.tabKey ?? '').localeCompare(String(b.tabKey ?? '')));
-  reqs.workflowRunEntries.sort((a, b) => a.name.localeCompare(b.name) || a.digest.localeCompare(b.digest));
-  return reqs;
+  return prepareApprovalCheck(name, args, env, undefined, undefined, options).reqs;
 }
 
 export function assertBrowserUrl(value, {env = process.env, approved = false, approvedFileUrl, grants} = {}) {
@@ -835,6 +876,26 @@ export function assertOperation(name, args, {env = process.env, approved = false
           throw Error('WCU_APPROVAL_REQUIRED: running this saved workflow includes sensitive actions and requires approval.');
         }
       }
+    } else if (args?.testCase?.operation === 'start_record') {
+      const tabName = String(args.browserTab ?? '').trim();
+      const expected = { operation: 'start_record', browserTab: tabName };
+      const hasIntentRef = Boolean(args.testCase.intentRef && peekValidIntentRefSync(args.testCase.intentRef, expected, env));
+      const hasGrantAction = Array.isArray(grants?.workflowActionEntries) && grants.workflowActionEntries.some(e => stable(e) === stable(expected));
+      if (!approved && !hasIntentRef && !hasGrantAction) {
+        throw Error('WCU_APPROVAL_REQUIRED: starting browser workflow recording requires user confirmation.');
+      }
+    } else if (args?.testCase?.operation === 'save_draft') {
+      const draftId = String(args.testCase.draftId ?? '');
+      const wfName = String(args.testCase.name ?? '');
+      const draftMeta = readDraftApprovalMeta(draftId, env);
+      const expected = draftMeta
+        ? { operation: 'save_draft', draftId: draftMeta.draftId, draftDigest: draftMeta.digest, name: wfName }
+        : { operation: 'save_draft', draftId, draftDigest: '', name: wfName };
+      const hasIntentRef = Boolean(draftMeta && args.testCase.intentRef && peekValidIntentRefSync(args.testCase.intentRef, expected, env));
+      const hasGrantAction = Array.isArray(grants?.workflowActionEntries) && grants.workflowActionEntries.some(e => stable(e) === stable(expected));
+      if (!approved && !hasIntentRef && !hasGrantAction) {
+        throw Error('WCU_APPROVAL_REQUIRED: saving a workflow draft requires user confirmation.');
+      }
     }
     for (const step of Array.isArray(args?.steps) ? args.steps : []) {
       if (!step || typeof step !== 'object') continue;
@@ -901,6 +962,7 @@ export function mintGrant(name, args, secret, now = Date.now(), options) {
     args: redactGrantArgs(name, args),
     uploads: reqs.uploadEntries ?? [],
     workflows: reqs.workflowRunEntries ?? [],
+    workflowActions: reqs.workflowActionEntries ?? [],
     nonce: randomUUID(),
     expires: now + 120000,
   };
@@ -942,10 +1004,12 @@ export function consumeGrantSnapshot(token, name, args, secret, used, now = Date
     const reqs = collectApprovalRequirements(name, args, options?.env ?? process.env, options);
     if (body.uploads !== undefined && stable(body.uploads) !== stable(reqs.uploadEntries)) return { ok: false };
     if (body.workflows !== undefined && stable(body.workflows) !== stable(reqs.workflowRunEntries)) return { ok: false };
+    if (body.workflowActions !== undefined && stable(body.workflowActions) !== stable(reqs.workflowActionEntries)) return { ok: false };
     if (registryFile && !reserveNonce(registryFile, body.nonce, body.expires, now)) return { ok: false };
     used.set(body.nonce, body.expires);
     const uploads = Array.isArray(body.uploads) ? body.uploads : [];
     const workflows = Array.isArray(body.workflows) ? body.workflows : [];
+    const workflowActions = Array.isArray(body.workflowActions) ? body.workflowActions : [];
     reqs.uploadEntries = uploads;
     reqs.uploads = new Set(uploads.map(u => u.path));
     reqs.uploadRealPaths = new Set(uploads.map(u => u.realPath));
@@ -954,7 +1018,8 @@ export function consumeGrantSnapshot(token, name, args, secret, used, now = Date
     reqs.workflowRuns = new Set(workflows.flatMap(w => [workflowRunKey(w.name, w.digest), workflowRunKey(w.name)]));
     reqs.workflowDigests = new Map(workflows.map(w => [w.name, w.digest]));
     reqs.workflowSteps = new Map(workflows.map(w => [w.name, new Set(w.riskySteps ?? [])]));
-    return { ok: true, uploads, workflows, grants: reqs };
+    reqs.workflowActionEntries = workflowActions;
+    return { ok: true, uploads, workflows, workflowActions, grants: reqs };
   } catch (error) { if (error.code === 'WCU_APPROVAL_STATE_UNAVAILABLE') throw error; return { ok: false }; }
 }
 
@@ -1071,13 +1136,14 @@ export function installHostPolicy(ctx, runtime) {
     const sessionDenial = checkSessionToolAccess(exec.name, args, sessionState, currentEnv);
     if (sessionDenial) return verdict('deny', sessionDenial);
     if (runtime.desktopRoutePending?.()) return verdict('deny', 'WCU_DESKTOP_SWITCHING: wait for the chosen desktop to connect before running Computer Use again.');
-    const decision = classifyOperation(exec.name, args, currentEnv, currentEnv.WCU_LOCALE);
+    const prepared = prepareApprovalCheck(exec.name, args, currentEnv, currentEnv.WCU_LOCALE);
+    const decision = prepared.decision;
     if (decision.kind === 'ask') {
-      const reqs = collectApprovalRequirements(exec.name, args, currentEnv);
       gated.set(exec, {
         args: stable(args),
-        uploads: stable(reqs.uploadEntries),
-        workflows: stable(reqs.workflowRunEntries),
+        uploads: stable(prepared.reqs.uploadEntries),
+        workflows: stable(prepared.reqs.workflowRunEntries),
+        workflowActions: stable(prepared.reqs.workflowActionEntries),
       });
     }
     if (decision.kind === 'deny') return decision;
@@ -1089,12 +1155,8 @@ export function installHostPolicy(ctx, runtime) {
     }
     const downstream = await next();
     if (decision.kind !== 'ask' || downstream.kind !== 'allow') return downstream;
-    const isRiskyV2WorkflowRun = short(exec.name) === 'batch'
-      && args?.testCase?.operation === 'run'
-      && typeof args.testCase.name === 'string'
-      && Boolean(readWorkflowApprovalMeta(args.testCase.name, currentEnv)?.isRisky);
     // The grant is still minted in tools/execute, bound to these arguments.
-    return (!isRiskyV2WorkflowRun && sessionSkipsApproval(ctx, exec)) ? downstream : decision;
+    return (!prepared.isWorkflowGate && sessionSkipsApproval(ctx, exec)) ? downstream : decision;
   }, {global: true});
   ctx.on('tools/execute', async (exec, next) => {
     if (!isWincuTool(exec?.name)) return next();
@@ -1114,6 +1176,7 @@ export function installHostPolicy(ctx, runtime) {
       liveReqs = collectApprovalRequirements(exec.name, args, currentEnv);
       if (stable(liveReqs.uploadEntries) !== approved.uploads) throw Error('WCU_APPROVAL_REQUIRED: upload target changed after the approval request.');
       if (stable(liveReqs.workflowRunEntries) !== approved.workflows) throw Error('WCU_APPROVAL_REQUIRED: workflow definition changed after the approval request.');
+      if (stable(liveReqs.workflowActionEntries) !== approved.workflowActions) throw Error('WCU_APPROVAL_REQUIRED: workflow action target changed after the approval request.');
     }
     if (liveState) {
       const liveDenial = checkSessionToolAccess(exec.name, args, liveState, currentEnv);

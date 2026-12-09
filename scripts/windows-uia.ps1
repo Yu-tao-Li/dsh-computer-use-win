@@ -231,7 +231,7 @@ public static class WindowsComputerUseNative {
         default:
           int number;
           if(key.Length>1&&key[0]=='f'&&int.TryParse(key.Substring(1),out number)&&number>=1&&number<=24)main=0x6F+number;
-          else if(key.Length==1){int mapped=VkKeyScanW(key[0]);if(mapped==-1)throw new ArgumentException("Key cannot be mapped in the active keyboard layout.");main=mapped&255;modifiers|=(mapped>>8)&7;}
+          else if(key.Length==1){char ch=key[0];int mapped=VkKeyScanW(ch);if(mapped==-1){if(ch>='a'&&ch<='z')main=0x41+(ch-'a');else if(ch>='0'&&ch<='9')main=0x30+(ch-'0');else throw new ArgumentException("Key cannot be mapped in the active keyboard layout.");}else{main=mapped&255;modifiers|=(mapped>>8)&7;}}
           else throw new ArgumentException("Unsupported key: "+key);
           break;
       }

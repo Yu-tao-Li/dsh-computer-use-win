@@ -1336,7 +1336,12 @@ app.whenReady().then(async()=>{
   // Local icon recognition: the path field uses the page's input style, and
   // Check environment says which setup step is missing.
   await evaluate("document.getElementById('wincu-page-visualControlsEnabled').click()");
-  await until("window.snapshot.value.visualControlsEnabled===true&&!!document.getElementById('wincu-page-visualPython')");
+  await until("window.snapshot.value.visualControlsEnabled===true&&!!document.getElementById('wincu-page-visualPython')&&!!document.getElementById('wincu-page-visualFallbackMode')");
+  assert.equal(await evaluate("document.getElementById('wincu-page-visualFallbackMode').value"),'auto');
+  await evaluate("window.setSelect('visualFallbackMode','explicit')");
+  await until("window.snapshot.value.visualFallbackMode==='explicit'");
+  await evaluate("window.setSelect('visualFallbackMode','auto')");
+  await until("window.snapshot.value.visualFallbackMode==='auto'");
   assert.ok(await evaluate("document.getElementById('wincu-page-visualPython').classList.contains('wcu-control')"),'The Python path field uses the page input style');
   await evaluate("window.setOverlayInput('visualPython','vision-python.exe');window.enterInput('visualPython')");
   await until("window.snapshot.value.visualPython==='vision-python.exe'");

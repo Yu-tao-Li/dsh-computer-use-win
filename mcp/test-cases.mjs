@@ -8,7 +8,9 @@ import { assertBrowserUrl, computeWorkflowDigest } from './policy.mjs';
 import {
   MAX_SELECTOR_LENGTH,
   MAX_WORKFLOW_STEPS,
+  RISKY_KEYWORDS_RE,
   buildDraftParameters,
+  classifyWorkflowClickRisk,
   cleanTextHint,
   discardDraft,
   getDraft,
@@ -18,6 +20,7 @@ import {
   testCasesRoot,
   writeDraft
 } from './workflow-recorder.mjs';
+import { WORKFLOW_REF_RE, consumeValuesRef } from './workflow-refs.mjs';
 
 export { computeWorkflowDigest, discardDraft, getDraft, listDrafts, summarizeDraft, writeDraft };
 
@@ -60,6 +63,7 @@ export const caseStepSchema = {
     }
   }
 };
+const workflowRefField = { type: 'string', pattern: '^wcu-ref-[a-f0-9]{32,64}$' };
 export const testCaseSchema = {
   type: 'object',
   additionalProperties: false,
@@ -69,8 +73,9 @@ export const testCaseSchema = {
     name: label,
     description: { type: 'string', maxLength: 500 },
     draftId: { type: 'string', pattern: '^[A-Za-z0-9_-]{4,80}$' },
-    devtoolsJson: { type: 'object', additionalProperties: true },
-    devtoolsPath: { type: 'string', minLength: 1, maxLength: 1024 },
+    importRef: workflowRefField,
+    valuesRef: workflowRefField,
+    intentRef: workflowRefField,
     stepIndices: {
       type: 'array',
       minItems: 1,
@@ -80,7 +85,6 @@ export const testCaseSchema = {
     parameters: { type: 'object', additionalProperties: true },
     steps: caseStepSchema,
     values: { type: 'object', additionalProperties: true },
-    valuesPath: { type: 'string', minLength: 1, maxLength: 1024 },
     replace: { type: 'boolean' }
   }
 };
@@ -213,41 +217,46 @@ function validateV2Steps(steps) {
 }
 
 export function validateCaseRequest(input) {
-  const { operation, name, description, draftId, devtoolsJson, devtoolsPath, stepIndices, parameters, steps, values, valuesPath, replace } = input;
+  const { operation, name, description, draftId, importRef, valuesRef, intentRef, stepIndices, parameters, steps, values, replace } = input;
+  if (Object.hasOwn(input, 'devtoolsJson') || Object.hasOwn(input, 'devtoolsPath') || Object.hasOwn(input, 'valuesPath')) {
+    invalid('Raw devtoolsJson, devtoolsPath, and valuesPath inputs are not accepted on the model interface; use a trusted local importRef or valuesRef.');
+  }
   if (!WORKFLOW_OPERATIONS.includes(operation)) invalid('Unsupported testCase operation: ' + operation);
+  const validRef = (ref) => typeof ref === 'string' && WORKFLOW_REF_RE.test(ref);
   const forbidden = (cond, msg) => {
     if (cond) invalid(msg);
   };
   switch (operation) {
     case 'list':
       forbidden(
-        name !== undefined || description !== undefined || draftId !== undefined || devtoolsJson !== undefined || devtoolsPath !== undefined ||
-          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || valuesPath !== undefined || replace !== undefined,
+        name !== undefined || description !== undefined || draftId !== undefined || importRef !== undefined || valuesRef !== undefined || intentRef !== undefined ||
+          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || replace !== undefined,
         'Unexpected options for list.'
       );
       break;
     case 'show':
       if (!clean(name)) invalid('Give the case a name.');
       forbidden(
-        description !== undefined || draftId !== undefined || devtoolsJson !== undefined || devtoolsPath !== undefined ||
-          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || valuesPath !== undefined || replace !== undefined,
+        description !== undefined || draftId !== undefined || importRef !== undefined || valuesRef !== undefined || intentRef !== undefined ||
+          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || replace !== undefined,
         'Unexpected options for show.'
       );
       break;
     case 'save':
       if (!clean(name)) invalid('Give the case a name.');
       forbidden(
-        description !== undefined || draftId !== undefined || devtoolsJson !== undefined || devtoolsPath !== undefined ||
-          stepIndices !== undefined || parameters !== undefined || values !== undefined || valuesPath !== undefined,
+        description !== undefined || draftId !== undefined || importRef !== undefined || valuesRef !== undefined || intentRef !== undefined ||
+          stepIndices !== undefined || parameters !== undefined || values !== undefined,
         'Unexpected options for save.'
       );
       validateSteps(steps);
       break;
     case 'run':
       if (!clean(name)) invalid('Give the case a name.');
-      if (values !== undefined && valuesPath !== undefined) invalid('Provide values or valuesPath, not both.');
+      if (values !== undefined && valuesRef !== undefined) invalid('Provide values (v1) or valuesRef (v2), not both.');
+      if (valuesRef !== undefined && !validRef(valuesRef)) invalid('Provide a valid valuesRef.');
       forbidden(
-        description !== undefined || draftId !== undefined || devtoolsJson !== undefined || devtoolsPath !== undefined ||
+        description !== undefined || draftId !== undefined || importRef !== undefined || intentRef !== undefined ||
           stepIndices !== undefined || parameters !== undefined || steps !== undefined || replace !== undefined,
         'Unexpected options for run.'
       );
@@ -255,31 +264,32 @@ export function validateCaseRequest(input) {
     case 'start_record':
       if (name !== undefined && !clean(name)) invalid('Invalid recording name.');
       if (description !== undefined && (typeof description !== 'string' || [...description].length > 500)) invalid('Invalid description.');
+      if (intentRef !== undefined && !validRef(intentRef)) invalid('Invalid intentRef.');
       forbidden(
-        draftId !== undefined || devtoolsJson !== undefined || devtoolsPath !== undefined || stepIndices !== undefined ||
-          parameters !== undefined || steps !== undefined || values !== undefined || valuesPath !== undefined || replace !== undefined,
+        draftId !== undefined || importRef !== undefined || valuesRef !== undefined || stepIndices !== undefined ||
+          parameters !== undefined || steps !== undefined || values !== undefined || replace !== undefined,
         'Unexpected options for start_record.'
       );
       break;
     case 'stop_record':
       forbidden(
-        name !== undefined || description !== undefined || draftId !== undefined || devtoolsJson !== undefined || devtoolsPath !== undefined ||
-          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || valuesPath !== undefined || replace !== undefined,
+        name !== undefined || description !== undefined || draftId !== undefined || importRef !== undefined || valuesRef !== undefined || intentRef !== undefined ||
+          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || replace !== undefined,
         'Unexpected options for stop_record.'
       );
       break;
     case 'list_drafts':
       forbidden(
-        name !== undefined || description !== undefined || draftId !== undefined || devtoolsJson !== undefined || devtoolsPath !== undefined ||
-          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || valuesPath !== undefined || replace !== undefined,
+        name !== undefined || description !== undefined || draftId !== undefined || importRef !== undefined || valuesRef !== undefined || intentRef !== undefined ||
+          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || replace !== undefined,
         'Unexpected options for list_drafts.'
       );
       break;
     case 'discard_draft':
       if (typeof draftId !== 'string' || !/^[A-Za-z0-9_-]{4,80}$/.test(draftId)) invalid('Provide a valid draftId.');
       forbidden(
-        name !== undefined || description !== undefined || devtoolsJson !== undefined || devtoolsPath !== undefined ||
-          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || valuesPath !== undefined || replace !== undefined,
+        name !== undefined || description !== undefined || importRef !== undefined || valuesRef !== undefined || intentRef !== undefined ||
+          stepIndices !== undefined || parameters !== undefined || steps !== undefined || values !== undefined || replace !== undefined,
         'Unexpected options for discard_draft.'
       );
       break;
@@ -287,20 +297,19 @@ export function validateCaseRequest(input) {
       if (typeof draftId !== 'string' || !/^[A-Za-z0-9_-]{4,80}$/.test(draftId)) invalid('Provide a valid draftId.');
       if (!clean(name)) invalid('Give the workflow a name.');
       if (description !== undefined && (typeof description !== 'string' || [...description].length > 500)) invalid('Invalid description.');
+      if (intentRef !== undefined && !validRef(intentRef)) invalid('Invalid intentRef.');
       forbidden(
-        devtoolsJson !== undefined || devtoolsPath !== undefined || steps !== undefined || values !== undefined || valuesPath !== undefined,
+        importRef !== undefined || valuesRef !== undefined || steps !== undefined || values !== undefined,
         'Unexpected options for save_draft.'
       );
       break;
     case 'import_devtools':
-      if ((devtoolsJson === undefined || devtoolsJson === null) && !devtoolsPath) invalid('Provide devtoolsJson or devtoolsPath.');
-      if (devtoolsJson !== undefined && devtoolsJson !== null && devtoolsPath !== undefined) invalid('Provide devtoolsJson or devtoolsPath, not both.');
-      if (devtoolsPath !== undefined && (typeof devtoolsPath !== 'string' || !devtoolsPath.trim() || devtoolsPath.includes('\0'))) invalid('Invalid devtoolsPath.');
+      if (!validRef(importRef)) invalid('Provide a valid importRef created by the local workflow CLI or host.');
       if (name !== undefined && !clean(name)) invalid('Invalid workflow name.');
       if (description !== undefined && (typeof description !== 'string' || [...description].length > 500)) invalid('Invalid description.');
       forbidden(
-        draftId !== undefined || stepIndices !== undefined || parameters !== undefined ||
-          steps !== undefined || values !== undefined || valuesPath !== undefined || replace !== undefined,
+        draftId !== undefined || valuesRef !== undefined || intentRef !== undefined || stepIndices !== undefined || parameters !== undefined ||
+          steps !== undefined || values !== undefined || replace !== undefined,
         'Unexpected options for import_devtools.'
       );
       break;
@@ -533,6 +542,38 @@ async function saveCase(data, replace, env = process.env) {
   return file;
 }
 
+export function summarizeWorkflowForModel(def) {
+  if (!def || def.version !== 2) return def;
+  return {
+    version: 2,
+    kind: 'browser_workflow',
+    name: def.name,
+    source: def.source,
+    target: { kind: 'browser', origin: def.target?.origin || '' },
+    parameters: (Array.isArray(def.parameters) ? def.parameters : []).map((p) => ({
+      key: p.key,
+      inputType: p.inputType || 'text',
+      sensitive: p.sensitive === true,
+      required: p.required !== false
+    })),
+    risky: def.risky === true,
+    hasRiskySteps: def.hasRiskySteps === true,
+    hasManualBarriers: def.hasManualBarriers === true,
+    digest: def.digest ?? computeWorkflowDigest(def),
+    createdAt: def.createdAt,
+    updatedAt: def.updatedAt,
+    stepCount: Array.isArray(def.steps) ? def.steps.length : 0,
+    steps: (def.steps ?? []).map((step, index) => ({
+      step: index + 1,
+      type: step.type,
+      ...(step.inputKey ? { inputKey: step.inputKey, sensitive: step.sensitive === true } : {}),
+      ...(step.key ? { key: step.key } : {}),
+      ...(step.reason ? { reason: step.reason } : {}),
+      ...(step.risky ? { risky: true, riskReason: step.riskReason } : {})
+    }))
+  };
+}
+
 export async function saveDraftAsWorkflow(input, env = process.env) {
   const draft = await getDraft(input.draftId, env);
   let selectedSteps = draft.steps;
@@ -552,6 +593,19 @@ export async function saveDraftAsWorkflow(input, env = process.env) {
   if (!selectedSteps.length) {
     invalid('Draft has no steps to save.');
   }
+  // Ensure every saved v2 click step is marked risky so host pre-execute always
+  // prompts and signs the step index before replay.
+  selectedSteps = selectedSteps.map((step) => {
+    if (step?.type === 'click' && step.risky !== true) {
+      const risk = classifyWorkflowClickRisk({
+        selector: step.selector,
+        fallbackSelectors: step.fallbackSelectors,
+        textHint: step.textHint
+      });
+      return { ...step, risky: true, riskReason: risk.riskReason };
+    }
+    return step;
+  });
   validateV2Steps(selectedSteps);
 
   const parameters = buildDraftParameters(selectedSteps);
@@ -639,43 +693,7 @@ function bindings(steps, values = {}) {
   return values;
 }
 
-function readValuesFromFile(valuesPath) {
-  const filePath = String(valuesPath ?? '').trim();
-  if (!filePath || filePath.includes('\0') || /^(?:[\\/]{2}|[\\/]\?[\\/]|file:\/\/)/i.test(filePath) || !path.isAbsolute(filePath)) {
-    invalid('valuesPath must be a local absolute path to a JSON file.');
-  }
-  let rawText;
-  let fd;
-  try {
-    const info = lstatSync(filePath);
-    if (!info.isFile() || info.size > 262144) invalid('Invalid valuesPath file.');
-    fd = openSync(filePath, 'r');
-    const buf = Buffer.alloc(262145);
-    const bytesRead = readSync(fd, buf, 0, buf.length, 0);
-    if (bytesRead !== info.size || bytesRead > 262144) invalid('Invalid valuesPath file.');
-    rawText = buf.subarray(0, bytesRead).toString('utf8');
-  } catch (error) {
-    if (error.message?.startsWith('INVALID_TEST_CASE:')) throw error;
-    invalid('Unable to read valuesPath file.');
-  } finally {
-    if (fd !== undefined) {
-      try { closeSync(fd); } catch {}
-    }
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(rawText);
-  } catch {
-    invalid('valuesPath does not contain valid JSON.');
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    invalid('valuesPath JSON must be an object.');
-  }
-  return parsed;
-}
-
-function bindWorkflowValues(steps, values = {}, valuesPath) {
-  const rawInput = valuesPath !== undefined ? readValuesFromFile(valuesPath) : values;
+function bindWorkflowValues(steps, rawInput = {}) {
   if (rawInput !== undefined && (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput))) {
     invalid('values must be an object.');
   }
@@ -924,17 +942,6 @@ async function inspectLiveInputSensitivity(lane, tab, backendNodeId) {
   }
 }
 
-function shouldInspectLiveClick(step) {
-  if (step.risky === true) return false;
-  if (clean(step.textHint)) return false;
-  const selectorJoined = [step.selector, ...(Array.isArray(step.fallbackSelectors) ? step.fallbackSelectors : [])]
-    .filter(Boolean)
-    .join(' ');
-  if (/\[aria-label=(?:["'][^"']+["']|[^"'\]\s]+)\]/i.test(selectorJoined)) return false;
-  if (/\[name=(?:["'][^"']+["']|[^"'\]\s]+)\]/i.test(selectorJoined)) return false;
-  return true;
-}
-
 function collectNodeText(node, depth = 0) {
   if (!node || depth > 4) return '';
   if (node.nodeType === 3) return String(node.nodeValue ?? '');
@@ -966,11 +973,16 @@ async function inspectLiveClickRisk(lane, tab, backendNodeId) {
         functionDeclaration: `function() {
           if (!this || this.nodeType !== 1) return null;
           const tag = String(this.tagName || '').toLowerCase();
-          const type = String(this.getAttribute('type') || '').toLowerCase().trim();
+          const attrType = String(this.getAttribute('type') || '').toLowerCase().trim();
+          const propType = typeof this.type === 'string' ? this.type.toLowerCase().trim() : '';
+          const type = propType || attrType;
           const role = String(this.getAttribute('role') || '').toLowerCase().trim();
+          const name = String(this.getAttribute('name') || '').trim();
+          const id = String(this.getAttribute('id') || '').trim();
           const ariaLabel = String(this.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
           const text = String(this.innerText || this.textContent || '').replace(/\\s+/g, ' ').trim();
-          return { tag, type, role, ariaLabel, text };
+          const inForm = Boolean(this.form || (typeof this.closest === 'function' && this.closest('form')));
+          return { tag, type, role, name, id, ariaLabel, text, inForm };
         }`,
         returnByValue: true
       });
@@ -995,15 +1007,19 @@ async function inspectLiveClickRisk(lane, tab, backendNodeId) {
       let type = '';
       let role = '';
       let ariaLabel = '';
+      let name = '';
+      let id = '';
       for (let i = 0; i + 1 < attrs.length; i += 2) {
         const k = String(attrs[i] ?? '').toLowerCase();
         const v = String(attrs[i + 1] ?? '').trim();
         if (k === 'type') type = v.toLowerCase();
         if (k === 'role') role = v.toLowerCase();
+        if (k === 'name') name = v;
+        if (k === 'id') id = v;
         if (k === 'aria-label') ariaLabel = v.replace(/\s+/g, ' ').trim();
       }
       const text = String(node.innerText ?? collectNodeText(node)).replace(/\s+/g, ' ').trim();
-      info = { tag: node.nodeName.toLowerCase(), type, role, ariaLabel, text };
+      info = { tag: node.nodeName.toLowerCase(), type, role, name, id, ariaLabel, text, inForm: false };
     } catch {
       return { risky: true, reason: 'unverified_click_target' };
     }
@@ -1012,8 +1028,12 @@ async function inspectLiveClickRisk(lane, tab, backendNodeId) {
   if (!info || !info.tag) {
     return { risky: true, reason: 'unverified_click_target' };
   }
-  if (info.type === 'submit') {
+  if (info.type === 'submit' || (info.tag === 'button' && !info.type && info.inForm)) {
     return { risky: true, reason: 'submit_button' };
+  }
+  const combinedText = [info.text, info.ariaLabel, info.name, info.id].filter(Boolean).join(' ');
+  if (RISKY_KEYWORDS_RE.test(combinedText)) {
+    return { risky: true, reason: 'sensitive_action_label' };
   }
   const isButton =
     info.tag === 'button' ||
@@ -1028,10 +1048,13 @@ async function inspectLiveClickRisk(lane, tab, backendNodeId) {
 export async function executeBrowserWorkflow(
   input,
   data,
-  { lane, tab, state, call, allowed, deadline, check, env = process.env, policyApproved = false, approvalGrants }
+  { lane, tab, state, call, allowed, deadline, check, env = process.env, policyApproved = false, approvalGrants, resolvedValues }
 ) {
   if (!data || data.version !== 2 || data.kind !== 'browser_workflow') {
     invalid('Unsupported browser workflow.');
+  }
+  if (input?.values !== undefined || input?.valuesPath !== undefined) {
+    invalid('v2 browser workflows do not accept model-supplied inline values or file paths; supply a trusted valuesRef.');
   }
   if (tab?.browser?.source && tab.browser.source !== 'agent') {
     throw Error('WCU_POLICY_DENIED: browser workflow replay requires the DSH dedicated browser.');
@@ -1076,7 +1099,15 @@ export async function executeBrowserWorkflow(
     }
   }
 
-  const values = bindWorkflowValues(stepsSnapshot, input.values, input.valuesPath);
+  let runtimeRawValues = resolvedValues;
+  if (runtimeRawValues === undefined && input?.valuesRef !== undefined) {
+    runtimeRawValues = await consumeValuesRef(input.valuesRef, {
+      workflowName: data.name,
+      workflowDigest: expectedDigest,
+      env
+    });
+  }
+  const values = bindWorkflowValues(stepsSnapshot, runtimeRawValues ?? {});
   let completed = 0;
   let lastOrigin = '';
 
@@ -1205,9 +1236,17 @@ export async function executeBrowserWorkflow(
     if (step.type === 'click') {
       if (step.risky) {
         consumeRiskyStep(index);
-      } else if (shouldInspectLiveClick(step)) {
+      } else {
+        // Always inspect live DOM on any non-risky click (never skip by aria-label/name/textHint).
+        // Stop cleanly with WORKFLOW_MANUAL_BARRIER instead of an un-approvable approval loop.
         const liveClick = await inspectLiveClickRisk(lane, tab, resolved.backendNodeId);
-        if (liveClick.risky) consumeRiskyStep(index);
+        if (liveClick.risky) {
+          return failed('WORKFLOW_MANUAL_BARRIER', {
+            barrier: 'UNAPPROVED_RISKY_CLICK',
+            ...(liveClick.reason ? { detail: liveClick.reason } : {}),
+            message: 'Click target requires user confirmation or manual action.'
+          });
+        }
       }
       const res = await call(step.clickCount === 2 ? 'double_click' : 'click', { elementId });
       if (res?.dialog || res?.tabClosed) return failed('TEST_CASE_TARGET_CHANGED');

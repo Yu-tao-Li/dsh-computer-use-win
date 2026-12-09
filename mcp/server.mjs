@@ -6,8 +6,8 @@ import { existsSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
 import os from "node:os";
 import * as caseTools from './test-cases.mjs';
-import { WorkflowRecorder } from './workflow-recorder.mjs';
-import { importDevtoolsFromFile, importDevtoolsRecording } from './devtools-importer.mjs';
+import { WorkflowRecorder, cleanTextHint, computeDraftDigest } from './workflow-recorder.mjs';
+import { consumeImportRef, consumeIntentRef } from './workflow-refs.mjs';
 import * as learning from './experience.mjs';
 import { pluginDataRoot } from './data-paths.mjs';
 import path from "node:path";
@@ -43,9 +43,11 @@ const startupSettings = (() => { try { return JSON.parse(process.env.WCU_SETTING
 // Self-learning (自我学习, mcp/experience.mjs): off hides batch experience and
 // shows no notes; auto also records what each call did for the adapter.
 const learningMode = learning.learningMode(process.env.WCU_LEARNING_MODE || startupSettings.learningMode);
-const automaticVision = startupSettings.visualControlsEnabled === true;
+const visualFallbackMode = (process.env.WCU_VISION_FALLBACK_MODE || startupSettings.visualFallbackMode || 'auto') === 'explicit' ? 'explicit' : 'auto';
+const visualConfigured = startupSettings.visualControlsEnabled === true;
+const automaticVision = visualConfigured && visualFallbackMode === 'auto';
 const offlineVision = startupSettings.visualControlsEnabled === undefined && process.env.WCU_VISION_MODELS && process.env.WCU_VISION_PYTHON;
-const visualEnabled = Boolean(automaticVision || offlineVision);
+const visualEnabled = Boolean(visualConfigured || offlineVision);
 const visualPoint = Symbol('verified visual control');
 let visualParser, visualControlsLoading;
 const loadVisualControls = () => visualControlsLoading ??= import('./visual-controls.mjs').then(({ LocalVisualParser, VisualControls }) => {
@@ -1493,7 +1495,7 @@ async function runBackendOnce(action, args, timeoutMs, request, quiet, desk = 'c
     if (request?.cancelled) throw new Error(request.stoppedByUser ? STOPPED : 'COMPUTER_USE_CANCELLED');
     if (!quiet && lowDisruption && BORROW_ACTIONS.has(action)) waitedForUser = await waitForSafeMoment(request, args);
     if (changesDesktop) { await takeover.begin({ quiet }); acquired = true; }
-    if(takeover.child && (['screenshot','ocr'].includes(action) || (action==='snapshot' && args.includeScreenshot!==false) || (action==='wait_for' && args.condition==='text'))) {
+    if(takeover.child && (['screenshot','ocr'].includes(action) || (action==='snapshot' && args.includeScreenshot!==false) || (action==='wait_for' && args.condition==='text') || Boolean(args._visualGuard))) {
       try { await takeover.command('capture_begin');capturing=true; }
       catch (error) { takeover.presentationError(error); }
     }
@@ -2127,23 +2129,59 @@ async function runBatch(args, request) {
     if (args.steps!==undefined) throw Error('INVALID_ARGUMENTS: choose steps or testCase.');
     caseTools.validateCaseRequest(testCase);
     if (testCase.operation==='list') return caseResponse({ok:true,...await caseTools.listCases()});
-    if (testCase.operation==='show') return caseResponse({ok:true,definition:await caseTools.getCase(testCase.name)});
+    if (testCase.operation==='show') {
+      const def = await caseTools.getCase(testCase.name);
+      return caseResponse({ ok: true, definition: def.version === 2 ? caseTools.summarizeWorkflowForModel(def) : def });
+    }
     if (testCase.operation==='list_drafts') return caseResponse({ok:true,...await caseTools.listDrafts()});
     if (testCase.operation==='discard_draft') return caseResponse({ok:true,...await caseTools.discardDraft(testCase.draftId)});
     if (testCase.operation==='import_devtools') {
-      const opts = { title: testCase.name, description: testCase.description };
-      const draft = testCase.devtoolsPath
-        ? importDevtoolsFromFile(testCase.devtoolsPath, opts)
-        : importDevtoolsRecording(testCase.devtoolsJson, opts);
+      const draft = await consumeImportRef(testCase.importRef, { env: process.env });
+      if (testCase.name) draft.title = cleanTextHint(testCase.name, 180) || draft.title;
+      if (testCase.description) draft.description = cleanTextHint(testCase.description, 500);
       await caseTools.writeDraft(draft);
       return caseResponse({ ok: true, ...caseTools.summarizeDraft(draft) });
     }
     if (testCase.operation==='save_draft') {
+      const draft = await caseTools.getDraft(testCase.draftId, process.env);
+      const expectedAction = {
+        operation: 'save_draft',
+        draftId: draft.draftId,
+        draftDigest: computeDraftDigest(draft),
+        name: testCase.name
+      };
+      const grantActions = request?.approvalGrants?.workflowActionEntries ?? [];
+      const grantOk = grantActions.some(
+        (e) =>
+          e.operation === expectedAction.operation &&
+          e.draftId === expectedAction.draftId &&
+          e.draftDigest === expectedAction.draftDigest &&
+          e.name === expectedAction.name
+      );
+      if (!grantOk) {
+        if (testCase.intentRef) {
+          await consumeIntentRef(testCase.intentRef, expectedAction, { env: process.env });
+        } else {
+          throw new Error('WCU_APPROVAL_REQUIRED: saving a workflow draft requires user confirmation.');
+        }
+      }
       return caseResponse({ ok: true, ...await caseTools.saveDraftAsWorkflow(testCase) });
     }
     if (testCase.operation==='start_record') {
       if (!args.browserTab || args.browserTab === 'desktop' || nativeTargetKeys.some(key => args[key] !== undefined)) {
         throw new Error('INVALID_ARGUMENTS: start_record requires one explicit browserTab on the visible DSH browser.');
+      }
+      const expectedAction = { operation: 'start_record', browserTab: String(args.browserTab).trim() };
+      const grantActions = request?.approvalGrants?.workflowActionEntries ?? [];
+      const grantOk = grantActions.some(
+        (e) => e.operation === expectedAction.operation && e.browserTab === expectedAction.browserTab
+      );
+      if (!grantOk) {
+        if (testCase.intentRef) {
+          await consumeIntentRef(testCase.intentRef, expectedAction, { env: process.env });
+        } else {
+          throw new Error('WCU_APPROVAL_REQUIRED: starting browser workflow recording requires user confirmation.');
+        }
       }
       const lane = await loadBrowserLane();
       const started = await workflowRecorder.start({
@@ -2165,7 +2203,13 @@ async function runBatch(args, request) {
     }
     if (testCase.operation==='run') {
       const def = await caseTools.getCase(testCase.name);
+      if (def.version !== 2 && testCase.valuesRef !== undefined) {
+        throw new Error('INVALID_TEST_CASE: valuesRef is only supported for v2 browser workflows.');
+      }
       if (def.version === 2) {
+        if (testCase.values !== undefined) {
+          throw new Error('INVALID_TEST_CASE: v2 browser workflows do not accept model-supplied inline values; supply a trusted valuesRef.');
+        }
         if (!args.browserTab || args.browserTab === 'desktop' || nativeTargetKeys.some(key => args[key] !== undefined)) {
           throw new Error('INVALID_ARGUMENTS: browser workflow run requires one explicit browserTab.');
         }
@@ -2221,6 +2265,8 @@ async function runBatch(args, request) {
             code === 'WCU_APPROVAL_REQUIRED' ||
             code === 'WCU_POLICY_DENIED' ||
             code === 'INVALID_ARGUMENTS' ||
+            code === 'INVALID_TEST_CASE' ||
+            code === 'WORKFLOW_REF_INVALID' ||
             code === 'COMPUTER_USE_CANCELLED'
           ) {
             throw new Error(`${code}: browser workflow execution aborted.`);

@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, open, readdir, readFile, rename, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { pluginDataRoot } from './data-paths.mjs';
@@ -11,7 +11,29 @@ const MAX_EVENTS_PER_SESSION = 500;
 const MAX_EVENTS_PER_SECOND = 60;
 const CLICK_NAVIGATION_WINDOW_MS = 1500;
 
-const RISKY_KEYWORDS_RE = /\b(?:submit|pay|payment|order|buy|purchase|checkout|send|delete|remove|transfer|confirm|publish)\b|提交|下单|支付|付款|发送|删除|确认|购买|转账|发布/i;
+export const RISKY_KEYWORDS_RE = /\b(?:submit|pay|payment|order|buy|purchase|checkout|send|delete|remove|transfer|confirm|publish)\b|提交|下单|支付|付款|发送|删除|确认|购买|转账|发布/i;
+const stableWorkflowJson = (value) =>
+  JSON.stringify(value, (_key, item) =>
+    item && typeof item === 'object' && !Array.isArray(item)
+      ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]]))
+      : item
+  );
+export function computeWorkflowDigest(def) {
+  return createHash('sha256')
+    .update(
+      stableWorkflowJson({
+        version: 2,
+        kind: def?.kind,
+        name: def?.name,
+        target: def?.target,
+        steps: def?.steps
+      })
+    )
+    .digest('hex');
+}
+export function computeDraftDigest(draft) {
+  return createHash('sha256').update(stableWorkflowJson(draft)).digest('hex');
+}
 const SENSITIVE_FIELD_RE = /\b(?:password|passwd|pwd|otp|one[-_ ]?time|totp|verification[-_ ]?code|pin|cvv|cvc|secret|token|cc-number|cc-csc|cc-exp|cc-name)\b|密码|验证码|口令|密钥/i;
 const JWT_SEGMENT_RE = /^[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}$/;
 const LONG_HEX_SEGMENT_RE = /^[a-f0-9]{24,}$/i;
@@ -139,6 +161,12 @@ export function detectRiskyStep({ selector = '', fallbackSelectors = [], textHin
   return { risky: false };
 }
 
+export function classifyWorkflowClickRisk(meta = {}) {
+  const specific = detectRiskyStep(meta);
+  if (specific.risky) return specific;
+  return { risky: true, riskReason: 'interactive_click' };
+}
+
 export function normalizeInputKey(rawHint, usedKeys = new Set(), index = 1) {
   const raw = String(rawHint ?? '')
     .normalize('NFKC')
@@ -243,21 +271,21 @@ export function summarizeDraft(draft) {
   return {
     draftId: draft.draftId,
     source: draft.source,
-    title: draft.title,
-    ...(draft.description ? { description: draft.description } : {}),
     createdAt: draft.createdAt,
     updatedAt: draft.updatedAt,
     expectedOrigin: draft.expectedOrigin || '',
     stepCount: Array.isArray(draft.steps) ? draft.steps.length : 0,
-    parameters: Array.isArray(draft.parameters) ? draft.parameters : [],
+    parameters: (Array.isArray(draft.parameters) ? draft.parameters : []).map((p) => ({
+      key: p.key,
+      inputType: p.inputType || 'text',
+      sensitive: p.sensitive === true,
+      required: p.required !== false
+    })),
     hasRiskySteps: draft.hasRiskySteps === true,
     hasManualBarriers: draft.hasManualBarriers === true,
     steps: (draft.steps ?? []).map((step, index) => ({
       step: index + 1,
       type: step.type,
-      ...(step.urlTemplate ? { urlTemplate: step.urlTemplate } : {}),
-      ...(step.urlPrefix ? { urlPrefix: step.urlPrefix } : {}),
-      ...(step.selector ? { selector: step.selector } : {}),
       ...(step.inputKey ? { inputKey: step.inputKey, sensitive: step.sensitive === true } : {}),
       ...(step.key ? { key: step.key } : {}),
       ...(step.reason ? { reason: step.reason } : {}),
@@ -343,7 +371,6 @@ export async function listDrafts(env = process.env) {
       drafts.push({
         draftId: draft.draftId,
         source: draft.source,
-        title: draft.title,
         expectedOrigin: draft.expectedOrigin || '',
         stepCount: draft.steps.length,
         hasRiskySteps: draft.hasRiskySteps === true,
@@ -942,7 +969,7 @@ export class WorkflowRecorder {
     if (payload.kind === 'click') {
       if (!selector) return;
       const textHint = payload.sensitive ? undefined : cleanTextHint(payload.textHint, 80);
-      const risk = detectRiskyStep({
+      const risk = classifyWorkflowClickRisk({
         selector,
         fallbackSelectors,
         textHint,

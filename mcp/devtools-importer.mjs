@@ -3,9 +3,9 @@ import path from 'node:path';
 import {
   MAX_SELECTOR_LENGTH,
   MAX_WORKFLOW_STEPS,
+  classifyWorkflowClickRisk,
   cleanTextHint,
   createDraftObject,
-  detectRiskyStep,
   isSensitiveFieldMeta,
   normalizeInputKey,
   sanitizeUrlForWorkflow
@@ -280,7 +280,7 @@ export function importDevtoolsRecording(devtoolsJson, { title, description, now 
         if (!extracted) {
           throw Error(`WORKFLOW_IMPORT_INVALID: step ${index + 1} (${type}) has no supported CSS, aria, or text selector.`);
         }
-        const risk = detectRiskyStep({
+        const risk = classifyWorkflowClickRisk({
           selector: extracted.selector,
           fallbackSelectors: extracted.fallbackSelectors,
           textHint: extracted.textHint
