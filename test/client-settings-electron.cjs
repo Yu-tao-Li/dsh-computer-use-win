@@ -245,23 +245,30 @@ app.whenReady().then(async()=>{
   // risks: nothing to set up in the user's browser. Each choice applies at once.
   // The copy button is not clicked: it writes the real clipboard.
   const chooseApp=value=>evaluate("window.setSelect('browserApp',"+JSON.stringify(value)+")");
-  const readNotice=()=>evaluate("(()=>{const n=document.querySelector('[data-wincu-signin-notice]'),r=n.getBoundingClientRect(),s=document.querySelector('[data-wincu-settings]').getBoundingClientRect();return {text:n.textContent,codes:[...n.querySelectorAll('code')].map(c=>c.textContent),copies:n.querySelectorAll('.wcu-address button').length,edge:!!n.querySelector('[data-wincu-signin-edge]'),hidden:!!n.querySelector('[data-wincu-signin-hidden]'),inside:r.left>=s.left-1&&r.right<=s.right+1,fits:n.scrollWidth<=n.clientWidth+1}})()");
+  const readNotice=()=>evaluate("(()=>{const n=document.querySelector('[data-wincu-signin-notice]'),r=n.getBoundingClientRect(),s=document.querySelector('[data-wincu-settings]').getBoundingClientRect();return {open:n.open,text:n.textContent,codes:[...n.querySelectorAll('code')].map(c=>c.textContent),copies:n.querySelectorAll('.wcu-address button').length,edge:!!n.querySelector('[data-wincu-signin-edge]'),hidden:!!n.querySelector('[data-wincu-signin-hidden]'),inside:r.left>=s.left-1&&r.right<=s.right+1,fits:n.scrollWidth<=n.clientWidth+1}})()");
   assert.equal(await evaluate("document.getElementById('wincu-page-browserApp').value"),'default');
   assert.equal(await evaluate("document.getElementById('wincu-page-browserSignIn').checked"),false);
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-signin-notice]')"),false,'No sign-in notice while sign-ins are not kept');
   await evaluate("document.getElementById('wincu-page-browserSignIn').click()");
   await until("!!document.querySelector('[data-wincu-signin-notice]')&&window.snapshot.value.browserSignIn===true");
+  // Opening Keep sign-ins expands Keep scope once; How-to & risks stays folded by default with a visible risk brief.
+  assert.equal(await evaluate("document.querySelector('[data-wincu-signin-panel]').open"),true,'Keep scope auto-expands once when turning Keep sign-ins on');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-signin-notice]').open"),false,'How-to & risks starts folded');
+  assert.ok(await evaluate("(document.querySelector('[data-wincu-signin-risk-brief]')?.textContent||'').includes('以你的身份')"),'Collapsed usage row keeps a visible risk reminder');
+  await evaluate("document.querySelector('[data-wincu-signin-notice]>summary').click()");
+  await until("document.querySelector('[data-wincu-signin-notice]').open");
   let notice=await readNotice();
   assert.deepEqual(notice.codes,[await evaluate('window.extensionState.profileFolder')],'The notice shows the effective profile folder supplied by the host');
   assert.equal(notice.copies,1);
-  assert.ok(notice.text.includes('登录一次')&&notice.text.includes('不代填')&&notice.text.includes('以你的身份')&&notice.text.includes('本机其他程序'),'The notice says how to sign in and names the risks');
+  assert.ok(notice.text.includes('登录一次')&&notice.text.includes('不代填')&&notice.text.includes('以你的身份')&&notice.text.includes('本机其他程序')&&notice.text.includes('清除数据'),'The notice says how to sign in, points to built-in clear, and names the risks');
   assert.ok(!/inspect|remote-debugging|允许提示/.test(notice.text.replace('也不会弹出允许提示','')),'Nothing to set up in the user\'s own browser');
   assert.ok(notice.edge&&!notice.hidden,'The default browser may be Edge, so its Microsoft account sign-in is named');
   assert.ok(notice.inside&&notice.fits,'The notice fits the page');
   await evaluate("document.querySelector('[data-wincu-signin-notice]>summary').click()");
-  assert.equal(await evaluate("document.querySelector('[data-wincu-signin-notice]').open"),false,'The sign-in guide can be folded with the setting still on');
+  await until("!document.querySelector('[data-wincu-signin-notice]').open");
   assert.equal(await evaluate('window.snapshot.value.browserSignIn'),true);
   await evaluate("document.querySelector('[data-wincu-signin-notice]>summary').click()");
+  await until("document.querySelector('[data-wincu-signin-notice]').open");
   await chooseApp('firefox');
   await until("!!document.querySelector('[data-wincu-firefox-notice]')&&window.snapshot.value.browserApp==='firefox'");
   const firefoxNotice = await evaluate("document.querySelector('[data-wincu-firefox-notice]').textContent");
@@ -284,37 +291,79 @@ app.whenReady().then(async()=>{
   await until("!document.querySelector('[data-wincu-signin-hidden]')");
   await chooseApp('edge');
   await until("!!document.querySelector('[data-wincu-signin-edge]')&&window.snapshot.value.browserApp==='edge'");
-  // #133: per-site sign-in allowlist, official PSL & port validation, Advanced domain matching, applying status & two-step confirmed clearing
+  // #133: flat Keep scope UX, no duplicate lists, no mode-flipping Re-allow in All mode,
+  // multi-browser per-site clear, stale prepare-clear race guard, store load error, and 559px alignment.
   await evaluate(
     "window.signInStoreState={ok:true,applying:false,profileFolder:window.extensionState.profileFolder,wslUnsupported:false,firefoxUnsupported:false,enabled:true,mode:'all',match:'subdomains',sites:[],profiles:["+
-      "{id:'kept-site-chrome-111111111111111111111111',kind:'site',site:'github.com',browser:'chrome',inAllowlist:false,active:false,lastUsedAt:1796800000000},"+
+      "{id:'kept-site-edge-111111111111111111111111',kind:'site',site:'github.com',browser:'edge',inAllowlist:false,active:true,lastUsedAt:1796800000000},"+
+      "{id:'kept-site-chrome-111111111111111111111111',kind:'site',site:'github.com',browser:'chrome',inAllowlist:false,active:false,lastUsedAt:1796795000000},"+
       "{id:'kept-edge',kind:'all',site:null,browser:'edge',inAllowlist:false,active:false,lastUsedAt:1796790000000}"+
-    "]};window.signInClearCalls=[];window.signInTokens={};window.signInTokenSeq=0;window.beforeSignInStore=window.fakeFetch;"+
-    "window.fakeFetch=call=>{if(call.url!=='/dsh-computer-use-win/api/browser-signin')return window.beforeSignInStore(call);"+
+    "]};window.signInClearCalls=[];window.signInTokens={};window.signInTokenSeq=0;window.signInStoreFail=false;window.holdPrepare=null;window.nextClearInUse=false;window.signInGetDelayMs=0;window.signInGetCount=0;window.signInApplyingCountdown=0;window.beforeSignInStore=window.fakeFetch;"+
+    "window.fakeFetch=async call=>{if(call.url!=='/dsh-computer-use-win/api/browser-signin')return window.beforeSignInStore(call);"+
       "if(call.headers['x-wcu-request']!=='1')return {status:403,body:{ok:false}};"+
+      "if(window.signInStoreFail)return {status:500,body:{ok:false}};"+
       "const curSites=window.snapshot.value.browserSignInSites||[];"+
       "const sync=()=>window.signInStoreState.profiles.forEach(p=>{p.inAllowlist=p.kind==='site'&&curSites.includes(p.site);});"+
       "if(call.method==='POST'){"+
-        "if(call.body.op==='prepare-clear'){const tok='tok-'+(++window.signInTokenSeq);window.signInTokens[tok]={target:call.body.target,id:call.body.id||''};return {status:200,body:{ok:true,confirmToken:tok,target:call.body.target,id:call.body.id||''}};}"+
+        "if(call.body.op==='prepare-clear'){if(window.holdPrepare){await window.holdPrepare;}const tok='tok-'+(++window.signInTokenSeq);window.signInTokens[tok]={target:call.body.target,id:call.body.id||''};return {status:200,body:{ok:true,confirmToken:tok,target:call.body.target,id:call.body.id||''}};}"+
         "const rec=window.signInTokens[call.body.confirmToken];if(!rec||rec.target!==call.body.target||(rec.target==='single'&&rec.id!==(call.body.id||'')))return {status:403,body:{ok:false,error:'CONFIRMATION_REQUIRED'}};"+
         "delete window.signInTokens[call.body.confirmToken];"+
+        "if(window.nextClearInUse){window.nextClearInUse=false;sync();return {status:409,body:{...JSON.parse(JSON.stringify(window.signInStoreState)),ok:false,reason:'inUse'}};}"+
         "window.signInClearCalls.push(call.body);"+
         "if(call.body.target==='every'){window.signInStoreState.profiles=[];}"+
         "else{window.signInStoreState.profiles=window.signInStoreState.profiles.filter(p=>p.id!==call.body.id);}"+
         "sync();return {status:200,body:{...JSON.parse(JSON.stringify(window.signInStoreState)),removed:[call.body.id||'every'],busy:[],inUse:[]}};"+
       "}"+
+      "window.signInGetCount++;"+
+      "if(window.signInGetDelayMs>0)await new Promise(r=>setTimeout(r,window.signInGetDelayMs));"+
+      "if(window.signInApplyingCountdown>0){window.signInApplyingCountdown--;if(window.signInApplyingCountdown===0)window.signInStoreState.applying=false;}"+
       "sync();return {status:200,body:JSON.parse(JSON.stringify(window.signInStoreState))};"+
     "};void 0;"
   );
+  // Refresh store in All mode: Domain match must NOT render, and historical sites must NOT offer Re-allow.
+  await evaluate("document.querySelector('[data-wincu-signin-panel]>summary').click();document.querySelector('[data-wincu-signin-panel]>summary').click();void 0;");
+  await until("!!document.querySelector('[data-wincu-signin-stored-details]')");
   assert.equal(await evaluate("document.querySelector('[data-wincu-signin-mode]')?.dataset.wincuSigninMode"),'all','Keep sign-ins defaults to all sites for backward compatibility');
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-signin-match]')"),false,'Domain match is hidden in All sites mode');
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-signin-advanced]')"),false,'No nested Advanced disclosure wrapper');
+  await evaluate("document.querySelector('[data-wincu-signin-stored-details]>summary').click()");
+  await until("document.querySelector('[data-wincu-signin-stored-details]').open&&!!document.querySelector('[data-wincu-signin-stored-list]')");
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-signin-reallow]')"),false,'All sites mode must never show Re-allow (prevents accidental mode switch)');
+  assert.ok(await evaluate("document.querySelector('[data-wincu-signin-profile=\"kept-site-chrome-111111111111111111111111\"]').textContent.includes('未用于当前模式')"),'Inactive site profile is clearly labeled in All sites mode');
+  // Switch to Selected sites mode: Domain match renders directly under the allowlist, no duplicate site entries.
   await evaluate("document.getElementById('wincu-page-browserSignInMode-allowlist').click()");
-  await until("window.snapshot.value.browserSignInMode==='allowlist'&&!!document.querySelector('[data-wincu-signin-allowlist]')");
+  await until("window.snapshot.value.browserSignInMode==='allowlist'&&!!document.querySelector('[data-wincu-signin-allowlist]')&&!!document.querySelector('[data-wincu-signin-match]')");
   assert.ok(await evaluate("document.querySelector('[data-wincu-signin-summary]').textContent.includes('尚未添加网站')"),'Empty allowlist explains fail-closed temporary behavior');
-  // Stored inactive site github.com appears and can be re-allowed with one click
+  // Re-allow github.com from Other saved data -> moves to allowlist row and disappears from Other saved data (single occurrence!).
   await until("!!document.querySelector('[data-wincu-signin-reallow=\"github.com\"]')");
   await evaluate("document.querySelector('[data-wincu-signin-reallow=\"github.com\"]').click()");
-  await until("Array.isArray(window.snapshot.value.browserSignInSites)&&window.snapshot.value.browserSignInSites.includes('github.com')");
-  // Reject official Mozilla PSL private suffix (duckdns.org), ICANN suffix (com.cn), and non-default public ports, then accept valid URL & normalize
+  await until("Array.isArray(window.snapshot.value.browserSignInSites)&&window.snapshot.value.browserSignInSites.includes('github.com')&&!document.querySelector('[data-wincu-signin-stored-list] [data-wincu-signin-profile=\"kept-site-edge-111111111111111111111111\"]')");
+  assert.equal(await evaluate("document.querySelectorAll('[data-wincu-signin-site=\"github.com\"]').length"),1,'Allowed site renders once in allowlist');
+  // Collapse Other saved data BEFORE clearing from allowlist row -> inUse & success feedback MUST stay visible!
+  await evaluate("document.querySelector('[data-wincu-signin-stored-details]>summary').click()");
+  await until("!document.querySelector('[data-wincu-signin-stored-details]').open");
+  // Multi-browser (Edge + Chrome) site row expands inline; 409 inUse and success feedback are both visibly rendered.
+  await until("!!document.querySelector('[data-wincu-signin-site-expand=\"github.com\"]')");
+  await evaluate("document.querySelector('[data-wincu-signin-site-expand=\"github.com\"]').click()");
+  await until("document.querySelectorAll('[data-wincu-signin-site-profiles=\"github.com\"] li').length===2");
+  await evaluate("window.nextClearInUse=true;document.querySelector('[data-wincu-signin-site-profiles=\"github.com\"] [data-wincu-signin-clear=\"kept-site-edge-111111111111111111111111\"]').click();void 0;");
+  await until("!!document.querySelector('[data-wincu-signin-confirm-bar=\"kept-site-edge-111111111111111111111111\"]')");
+  assert.ok(await evaluate("document.querySelector('[data-wincu-signin-confirm-bar=\"kept-site-edge-111111111111111111111111\"]').textContent.includes('github.com · Edge')"),'Two-step confirm names both domain and browser');
+  await evaluate("document.querySelector('[data-wincu-signin-clear-confirm=\"kept-site-edge-111111111111111111111111\"]').click()");
+  await until("document.querySelector('[data-wincu-signin-clear-status=\"warning\"]')?.getClientRects().length>0");
+  assert.ok(await evaluate("document.querySelector('[data-wincu-signin-clear-status=\"warning\"]').textContent.includes('正在使用')"),'Allowlist row 409 inUse warning is visibly rendered even when Other saved data is folded');
+  // Now retry clear and verify success feedback is visible and names the cleared target
+  await evaluate("document.querySelector('[data-wincu-signin-site-profiles=\"github.com\"] [data-wincu-signin-clear=\"kept-site-edge-111111111111111111111111\"]').click()");
+  await until("!!document.querySelector('[data-wincu-signin-clear-confirm=\"kept-site-edge-111111111111111111111111\"]')");
+  await evaluate("document.querySelector('[data-wincu-signin-clear-confirm=\"kept-site-edge-111111111111111111111111\"]').click()");
+  await until("window.signInClearCalls.length===1&&!!document.querySelector('[data-wincu-signin-site-clear=\"github.com\"]')&&document.querySelector('[data-wincu-signin-clear-status=\"success\"]')?.getClientRects().length>0");
+  assert.ok(await evaluate("document.querySelector('[data-wincu-signin-clear-status=\"success\"]').textContent.includes('github.com · Edge')"),'Clear success message names domain and browser and stays visible');
+  assert.deepEqual(await evaluate("window.signInClearCalls[0]"),{op:'clear',target:'single',id:'kept-site-edge-111111111111111111111111',confirmToken:'tok-2'});
+  assert.equal(await evaluate("window.snapshot.value.browserSignInSites.includes('github.com')"),true,'Clearing site data does not remove site from allowlist');
+  // Re-open Other saved data for refresh/clear checks below
+  await evaluate("document.querySelector('[data-wincu-signin-stored-details]>summary').click()");
+  await until("document.querySelector('[data-wincu-signin-stored-details]').open");
+  // Reject official Mozilla PSL private suffix (duckdns.org), non-default public ports, then accept valid URL & normalize
   await evaluate("(()=>{const inp=document.querySelector('[data-wincu-signin-input]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(inp,'duckdns.org');inp.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-wincu-signin-add]').click();})()");
   await until("!!document.querySelector('[data-wincu-signin-error]')&&document.querySelector('[data-wincu-signin-error]').textContent.includes('duckdns.org')");
   await evaluate("(()=>{const inp=document.querySelector('[data-wincu-signin-input]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(inp,'https://example.com:8443/app');inp.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-wincu-signin-add]').click();})()");
@@ -322,22 +371,36 @@ app.whenReady().then(async()=>{
   await evaluate("(()=>{const inp=document.querySelector('[data-wincu-signin-input]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(inp,'https://Docs.Notion.so/page');inp.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-wincu-signin-add]').click();})()");
   await until("window.snapshot.value.browserSignInSites.includes('docs.notion.so')");
   assert.deepEqual(await evaluate("window.snapshot.value.browserSignInSites"),['github.com','docs.notion.so']);
-  // Open Advanced inside Keep sign-ins: switch subdomains <-> exact, verify applying banner, and inspect/clear saved profiles via two-step confirmToken
-  assert.equal(await evaluate("document.querySelector('[data-wincu-signin-advanced]').open"),false,'Sign-in Advanced starts folded');
-  await evaluate("document.querySelector('[data-wincu-signin-advanced]>summary').click()");
-  await until("document.querySelector('[data-wincu-signin-advanced]').open&&!!document.querySelector('[data-wincu-signin-stored-list]')");
-  await evaluate("window.signInStoreState.applying=true;document.querySelector('[data-wincu-signin-refresh]').click()");
+  // Verify slow (650 ms > 400 ms) applying polls receive applying=false without dropping responses and then stop polling,
+  // AND the applying banner stays visible OUTSIDE the Keep scope disclosure while folded.
+  await evaluate("window.signInStoreState.applying=true;window.signInGetDelayMs=650;window.signInApplyingCountdown=3;document.querySelector('[data-wincu-signin-refresh]').click();void 0;");
   await until("!!document.querySelector('[data-wincu-signin-applying]')");
-  await evaluate("window.signInStoreState.applying=false;void 0");
+  await evaluate("document.querySelector('[data-wincu-signin-panel]>summary').click()");
+  await until("!document.querySelector('[data-wincu-signin-panel]').open");
+  assert.equal(await evaluate("document.querySelector('[data-wincu-signin-applying]').getClientRects().length>0"),true,'Applying banner remains visible while Keep scope is folded');
   await until("!document.querySelector('[data-wincu-signin-applying]')");
+  const countAfterReady=await evaluate("window.signInGetCount");
+  await new Promise(resolve=>setTimeout(resolve,900));
+  assert.equal(await evaluate("window.signInGetCount"),countAfterReady,'Polling stops cleanly once slow GET returns applying=false');
+  await evaluate("window.signInGetDelayMs=0;document.querySelector('[data-wincu-signin-panel]>summary').click();void 0;");
+  await until("document.querySelector('[data-wincu-signin-panel]').open");
+  // Domain match toggle updates summary
   await evaluate("document.getElementById('wincu-page-browserSignInMatch-exact').click()");
   await until("window.snapshot.value.browserSignInMatch==='exact'");
   assert.ok(await evaluate("document.querySelector('[data-wincu-signin-summary]').textContent.includes('仅精确域名')"));
-  // Verify narrow 559px layout: no horizontal overflow and no wrapped segment labels inside sign-in panel,
-  // and verify the Keep scope panel itself can collapse to a 1-line summary bar and re-expand cleanly.
+  // Stale prepare-clear response must NOT resurrect confirmation after panel collapses
+  await evaluate("window.holdPrepare=new Promise(r=>{window.releasePrepare=r;});document.querySelector('[data-wincu-signin-clear=\"kept-edge\"]').click();void 0;");
+  await evaluate("document.querySelector('[data-wincu-signin-panel]>summary').click()");
+  await until("!document.querySelector('[data-wincu-signin-panel]').open");
+  await evaluate("window.releasePrepare();window.holdPrepare=null;void 0;");
+  await new Promise(resolve=>setTimeout(resolve,80));
+  await evaluate("document.querySelector('[data-wincu-signin-panel]>summary').click()");
+  await until("document.querySelector('[data-wincu-signin-panel]').open");
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-signin-confirm-bar]')"),false,'Late prepare-clear response ignored after collapse');
+  // Verify narrow 559px layout: equal input/button heights, no overflow, no wrapped segment labels
   await layoutAt(559);
-  const signInFit=await evaluate("(()=>{const p=document.querySelector('[data-wincu-signin-panel]'),r=p.getBoundingClientRect(),s=document.querySelector('[data-wincu-settings]').getBoundingClientRect(),wraps=[...p.querySelectorAll('.wcu-segment label')].filter(e=>e.getClientRects().length>1).map(e=>e.textContent);return {inside:r.left>=s.left-1&&r.right<=s.right+1,fits:p.scrollWidth<=p.clientWidth+1,wraps}})()");
-  assert.deepEqual(signInFit,{inside:true,fits:true,wraps:[]},'Sign-in panel fits 559px without overflow or wrapped segment labels');
+  const signInFit=await evaluate("(()=>{const p=document.querySelector('[data-wincu-signin-panel]'),r=p.getBoundingClientRect(),s=document.querySelector('[data-wincu-settings]').getBoundingClientRect(),inp=p.querySelector('[data-wincu-signin-input]').getBoundingClientRect(),btn=p.querySelector('[data-wincu-signin-add]').getBoundingClientRect(),wraps=[...p.querySelectorAll('.wcu-segment label')].filter(e=>e.getClientRects().length>1).map(e=>e.textContent);return {inside:r.left>=s.left-1&&r.right<=s.right+1,fits:p.scrollWidth<=p.clientWidth+1,wraps,heightDiff:Math.abs(Math.round(inp.height-btn.height))}})()");
+  assert.equal(signInFit.inside&&signInFit.fits&&signInFit.wraps.length===0&&signInFit.heightDiff<=1,true,'Sign-in panel fits 559px with equal-height input & add button: '+JSON.stringify(signInFit));
   await evaluate("document.querySelector('[data-wincu-signin-panel]>summary').click()");
   await until("!document.querySelector('[data-wincu-signin-panel]').open");
   assert.ok(await evaluate("document.querySelector('[data-wincu-signin-head-meta]').textContent.includes('2')"),'Collapsed Keep scope summary shows selected site count');
@@ -348,13 +411,31 @@ app.whenReady().then(async()=>{
   await evaluate("document.querySelector('[data-wincu-signin-clear=\"kept-edge\"]').click()");
   await until("!!document.querySelector('[data-wincu-signin-clear-confirm=\"kept-edge\"]')");
   await evaluate("document.querySelector('[data-wincu-signin-clear-confirm=\"kept-edge\"]').click()");
-  await until("!document.querySelector('[data-wincu-signin-profile=\"kept-edge\"]')&&window.signInClearCalls.length===1");
-  assert.deepEqual(await evaluate("window.signInClearCalls[0]"),{op:'clear',target:'single',id:'kept-edge',confirmToken:'tok-1'});
+  await until("!document.querySelector('[data-wincu-signin-profile=\"kept-edge\"]')&&window.signInClearCalls.length===2");
+  assert.equal(await evaluate("window.signInClearCalls[1].id"),'kept-edge');
+  // Store read failure renders explicit error & Retry, never empty-store copy
+  await evaluate("window.signInStoreFail=true;document.querySelector('[data-wincu-signin-refresh]').click()");
+  await until("!!document.querySelector('[data-wincu-signin-store-error]')");
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-signin-stored-empty]')"),false,'Read error must not masquerade as empty data');
+  await evaluate("window.signInStoreFail=false;document.querySelector('[data-wincu-signin-retry]').click()");
+  await until("!document.querySelector('[data-wincu-signin-store-error]')");
   // Remove docs.notion.so and reset back to default 'all' + 'subdomains' + [] for subsequent assertions
   await evaluate("document.querySelector('[data-wincu-signin-remove=\"docs.notion.so\"]').click()");
   await until("!window.snapshot.value.browserSignInSites.includes('docs.notion.so')");
   await evaluate("document.getElementById('wincu-page-browserSignInMatch-subdomains').click();document.getElementById('wincu-page-browserSignInMode-all').click()");
   await until("window.snapshot.value.browserSignInMatch==='subdomains'&&window.snapshot.value.browserSignInMode==='all'");
+  // Turning Keep sign-ins off while data remains on disk shows unified collapsible Saved sign-in data row without Re-allow,
+  // and clearing the LAST remaining profile keeps the success feedback visibly mounted!
+  await evaluate("document.getElementById('wincu-page-browserSignIn').click()");
+  await until("window.snapshot.value.browserSignIn===false&&!!document.querySelector('[data-wincu-signin-leftover]')");
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-signin-leftover] [data-wincu-signin-reallow]')"),false,'Off-state saved data must not show Re-allow');
+  await evaluate("document.querySelector('[data-wincu-signin-leftover] [data-wincu-signin-clear=\"kept-site-chrome-111111111111111111111111\"]').click()");
+  await until("!!document.querySelector('[data-wincu-signin-clear-confirm=\"kept-site-chrome-111111111111111111111111\"]')");
+  await evaluate("document.querySelector('[data-wincu-signin-clear-confirm=\"kept-site-chrome-111111111111111111111111\"]').click()");
+  await until("!document.querySelector('[data-wincu-signin-leftover]')&&document.querySelector('[data-wincu-signin-clear-status=\"success\"]')?.getClientRects().length>0");
+  assert.ok(await evaluate("document.querySelector('[data-wincu-signin-clear-status=\"success\"]').textContent.includes('github.com · Chrome')"),'Clearing the last profile while off keeps success feedback visible');
+  await evaluate("document.getElementById('wincu-page-browserSignIn').click()");
+  await until("window.snapshot.value.browserSignIn===true");
   await evaluate("window.fakeFetch=window.beforeSignInStore;void 0");
   await evaluate("window.renderPage('en')");
   await until("(document.querySelector('[data-wincu-signin-notice]')?.textContent||'').includes('Risks')");
