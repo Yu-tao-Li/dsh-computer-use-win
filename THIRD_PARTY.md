@@ -28,7 +28,7 @@
 - **持久化后端管理**：MCP server 侧的 JSON 行协议、懒重建、超时 kill
 - **WGC 窗口捕获**：Windows.Graphics.Capture 回退（C# WinRT 助手 + 编译缓存 + 优雅降级）
 - **OCR 回退**：Windows.Media.Ocr（C# 助手）+ 词框屏幕坐标换算 + query→控件回查
-- **安全机制**：坐标 homing、failsafe 急停、identity guard、前台校验
+- **安全机制**：坐标 homing、角落物理急停（foreground 键鼠派发默认开启，`WCU_FAILSAFE=0` 可关闭；纯后台 UIA/PostMessage/隐藏桌面/网页通道沿用 DSH 停止键与取消信号）、identity guard、前台校验
 - **输入增强**：`type_text` 三条路径（clipboard / sendinput-unicode / background WM_CHAR）
 - **测试套件**：self-test / MCP 协议 / Notepad E2E / 功能综合 / 延迟基准
 - CI（windows-latest）、发布材料（assets/、publish/、PUBLISH.md）

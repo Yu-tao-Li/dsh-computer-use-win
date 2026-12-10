@@ -89,8 +89,9 @@ check("3a homing compensated window move", homeClick.ok === true && homeClick.ho
 await call("move_window", { windowTitle: "Notepad", x: rectObs.x, y: rectObs.y });
 
 // ---- 4. failsafe: park cursor at the default corner (virtual-screen top-left) ----
-const vs = (await call("health", {})).virtualScreen;
-const cornerX = vs.x, cornerY = vs.y;
+const h4 = await call("health", {});
+const cornerX = h4.failsafeDetails?.corner?.x ?? h4.virtualScreen.x;
+const cornerY = h4.failsafeDetails?.corner?.y ?? h4.virtualScreen.y;
 const cp = await call("cursor_pos", {});
 if (Math.abs(cp.x - cornerX) <= 14 && Math.abs(cp.y - cornerY) <= 14) {
   ps1(`Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class C{[DllImport("user32.dll")]public static extern bool SetCursorPos(int x,int y);}'
@@ -99,16 +100,15 @@ if (Math.abs(cp.x - cornerX) <= 14 && Math.abs(cp.y - cornerY) <= 14) {
 }
 const mv1 = await call("move", { x: cornerX + 5, y: cornerY + 5 }); // cursor now at corner
 check("4a failsafe move-to-corner allowed", mv1.ok === true, `err=${mv1.error || ""}`);
-await sleep(100);
-const fsPrime = await call("scroll", { x: 400, y: 300, windowTitle: "Notepad", deltaY: 0 }); // first sighting AT corner: allowed
-check("4b failsafe first sighting at corner allowed", fsPrime.ok === true || fsPrime.timeout === false, `err=${fsPrime.error || ""}`);
-await sleep(800); // comfortably past the hold (250ms env / 500ms default)
-const fs2 = await call("type_text", { text: "y", windowTitle: "Notepad", method: "background" });
-check("4c failsafe refuses after hold", fs2.ok === false && /EMERGENCY STOP/i.test(fs2.error || ""), `error=${(fs2.error || "").slice(0, 90)}`);
+await sleep(800); // comfortably past the hold (250ms env / 500ms default) with background monitor running
+const fsBg = await call("type_text", { text: "b", windowTitle: "Notepad", method: "background" });
+check("4b background PostMessage exempt from corner failsafe", fsBg.ok === true, `err=${fsBg.error || ""}`);
+const fs2 = await call("move", { x: cornerX + 400, y: cornerY + 400 }); // direct physical input refused without primer call
+check("4c failsafe refuses physical input after hold", fs2.ok === false && /EMERGENCY STOP/i.test(fs2.error || ""), `error=${(fs2.error || "").slice(0, 120)}`);
 ps1(`Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class C{[DllImport("user32.dll")]public static extern bool SetCursorPos(int x,int y);}'
 [C]::SetCursorPos(400,400)`, "cursoraway2");
 await sleep(200);
-const fs3 = await call("type_text", { text: "z", windowTitle: "Notepad", method: "background" });
+const fs3 = await call("move", { x: cornerX + 350, y: cornerY + 350 });
 check("4d failsafe recovers after cursor moves", fs3.ok === true, `err=${fs3.error || ""}`);
 
 // ---- 5. OCR on the notepad window ----
