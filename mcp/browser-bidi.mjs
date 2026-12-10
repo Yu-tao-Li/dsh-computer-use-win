@@ -547,6 +547,9 @@ export class BidiBrowserLane {
           const url = bidiUrl(args.value); assertBrowserUrl(url, {env:this.env, grants:request?.approvalGrants, approved:request?.policyApproved===true}); tab.approvedFileUrl=(request?.policyApproved||request?.approvalGrants?.fileUrls?.size)&&/^file:/i.test(url)?canonicalFileUrl(url):undefined; tab.ids.clear(); tab.byShared.clear(); tab.last = null;
           loaded = await this.navigate(tab, url);
         } else if (['click', 'double_click', 'invoke', 'move'].includes(action)) {
+          if (action === 'click' && Array.isArray(args.modifiers) && args.modifiers.length) {
+            fail('BROWSER_BIDI_UNSUPPORTED', 'click modifiers are supported in Chromium tabs only.');
+          }
           await this.call(tab, domElement, ['prepareClick'], sharedId, request); check(request);
           const button = ({ left: 0, middle: 1, right: 2 })[args.button ?? 'left'];
           if (button === undefined) fail('INVALID_ARGUMENTS', 'unknown mouse button');

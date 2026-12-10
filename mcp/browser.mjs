@@ -850,6 +850,321 @@ function nodeLine(node, name) {
   return states.length ? `${line} (${states.join(', ')})` : line;
 }
 
+// Page targets for batch steps (#136). A step can name its element by what the
+// page shows (its text, the text of its row, its control type and state)
+// instead of an element id read in an earlier call. The server matches it
+// against the accessibility tree just before the action, as find does; no
+// page script runs.
+export const LOCATOR_STATES = ['checked', 'selected', 'expanded', 'disabled'];
+const SEMANTIC_ROW_ROLES = new Set(['row', 'listitem', 'treeitem', 'option', 'article']);
+// Boundaries that non-semantic row search must never cross or treat as a
+// repeating list container.
+const ROW_STOP_ROLES = new Set([
+  'RootWebArea', 'document', 'Iframe', 'main', 'navigation', 'complementary',
+  'banner', 'contentinfo', 'dialog', 'alertdialog', 'form', 'region',
+  'menubar', 'toolbar', 'tablist',
+]);
+// Structural/landmark roles that a genuine non-semantic list row does not wrap.
+const ROW_INNER_STOP_ROLES = new Set([
+  ...ROW_STOP_ROLES, 'table', 'grid', 'treegrid', 'list', 'listbox', 'tree', 'heading',
+]);
+export function locatorState(node, name) {
+  const value = property(node, name);
+  if (name === 'disabled') return value === true;
+  if (value === true || value === 'true') return true;
+  if (value === false || value === 'false') return false;
+  return undefined;
+}
+
+// The nodes of a CDP accessibility tree (frames included) that match locator,
+// in page order: { count, matches: [{ node, row }] } with at most limit
+// matches. text is in the element's own name or value. rowText prefers a
+// semantic row ancestor (row/listitem/treeitem/option/article) in the same
+// frame; without semantic row roles it uses the highest local container that
+// holds only this element inside a peer container holding at least two matching
+// controls, never climbing past document/landmark/list boundaries or treating
+// an entire single-control page as one row.
+export function locatePageNodes(nodes, locator, limit = 50) {
+  const roleOf = node => node.role?.value ?? '';
+  const frameOf = id => { const sep = String(id ?? '').indexOf('|'); return sep >= 0 ? id.slice(0, sep) : ''; };
+  const type = String(locator.controlType ?? '').toLowerCase().replace(/[^a-z]/g, '');
+  const roles = locator.controlType ? (CONTROL_ROLES[type] ?? [locator.controlType]) : null;
+  const byId = new Map(nodes.map(node => [node.nodeId, node]));
+  const parent = new Map();
+  for (const node of nodes) for (const child of node.childIds ?? []) if (byId.has(child) && !parent.has(child)) parent.set(child, node.nodeId);
+  const up = id => { const chain = []; for (let at = parent.get(id); at !== undefined && chain.length < 1000; at = parent.get(at)) chain.push(at); return chain; };
+  const sameFrameUp = id => {
+    const frame = frameOf(id), chain = [];
+    for (let at = parent.get(id); at !== undefined && chain.length < 1000; at = parent.get(at)) {
+      if (frameOf(at) !== frame) break;
+      chain.push(at);
+    }
+    return chain;
+  };
+  const order = [], seen = new Set();
+  const root = nodes.find(node => roleOf(node) === 'RootWebArea' && !parent.has(node.nodeId)) ?? nodes[0];
+  for (const stack = root ? [root.nodeId] : []; stack.length;) {
+    const id = stack.pop();
+    if (seen.has(id) || !byId.has(id)) continue;
+    seen.add(id); order.push(byId.get(id));
+    const children = byId.get(id).childIds ?? [];
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+  }
+  for (const node of nodes) if (!seen.has(node.nodeId)) order.push(node);
+  const typed = node => !node.ignored && Boolean(node.backendDOMNodeId) && !SKIPPED.has(roleOf(node)) &&
+    (roles ? roles.includes(roleOf(node)) : roleOf(node) !== 'RootWebArea');
+  const text = locator.text === undefined ? null : fold(locator.text);
+  const ownText = node => {
+    if (text === null) return true;
+    const name = fold(node.name?.value), value = fold(node.value?.value);
+    return locator.exact ? name === text || (value !== '' && value === text) : name.includes(text) || value.includes(text);
+  };
+  const inState = node => LOCATOR_STATES.every(name => locator[name] === undefined || locatorState(node, name) === locator[name]);
+  let rowOf = () => undefined;
+  if (locator.rowText !== undefined) {
+    // Count peer controls within the same frame and record the depth from each
+    // single-control ancestor down to its peer control. When text is also
+    // specified (e.g. a row with multiple buttons such as Download and Delete),
+    // count peers that match that text too so each row holds one match.
+    const rowSubject = node => typed(node) && (text !== null ? ownText(node) : true);
+    const held = new Map(), subjectDepth = new Map();
+    for (const node of nodes) {
+      if (!rowSubject(node)) continue;
+      const chain = [node.nodeId, ...sameFrameUp(node.nodeId)];
+      for (let depth = 0; depth < chain.length; depth++) {
+        const id = chain[depth];
+        const nextCount = (held.get(id) ?? 0) + 1;
+        held.set(id, nextCount);
+        if (nextCount === 1) subjectDepth.set(id, depth);
+        else subjectDepth.delete(id);
+      }
+    }
+    const rowTextCache = new Map(), innerStopCache = new Map();
+    let totalVisits = 0;
+    const MAX_TOTAL_VISITS = 50000;
+    const hasInnerStop = (topId, frame) => {
+      if (innerStopCache.has(topId)) return innerStopCache.get(topId);
+      let foundStop = false, visits = 0;
+      for (const stack = [...(byId.get(topId)?.childIds ?? [])]; stack.length && visits < 2000 && totalVisits < MAX_TOTAL_VISITS; visits++, totalVisits++) {
+        const item = byId.get(stack.pop());
+        if (!item || frameOf(item.nodeId) !== frame) continue;
+        if (ROW_INNER_STOP_ROLES.has(roleOf(item))) { foundStop = true; break; }
+        for (const childId of item.childIds ?? []) stack.push(childId);
+      }
+      if (visits >= 2000 || totalVisits >= MAX_TOTAL_VISITS) foundStop = true;
+      innerStopCache.set(topId, foundStop);
+      return foundStop;
+    };
+    const nonIgnoredChildCount = id => (byId.get(id)?.childIds ?? []).filter(cid => {
+      const child = byId.get(cid);
+      return child && !child.ignored;
+    }).length;
+    const collectRowText = (topId, frame) => {
+      if (rowTextCache.has(topId)) return rowTextCache.get(topId);
+      const parts = [];
+      let length = 0, visits = 0;
+      for (const stack = [topId]; stack.length && length < 2000 && visits < 5000 && totalVisits < MAX_TOTAL_VISITS; visits++, totalVisits++) {
+        const item = byId.get(stack.pop());
+        if (!item || frameOf(item.nodeId) !== frame) continue;
+        const role = roleOf(item);
+        if (role === 'Iframe' || (item.nodeId !== topId && role === 'RootWebArea')) continue;
+        const name = item.ignored ? '' : squash(item.name?.value);
+        if (name && parts.at(-1) !== name) { parts.push(name); length += name.length + 1; }
+        const children = item.childIds ?? [];
+        for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+      }
+      const joined = parts.join(' ');
+      rowTextCache.set(topId, joined);
+      return joined;
+    };
+    const SEMANTIC_STOP_ROLES = new Set([...ROW_STOP_ROLES, 'table', 'grid', 'treegrid', 'list', 'listbox', 'tree', 'menu']);
+    rowOf = node => {
+      const frame = frameOf(node.nodeId);
+      const ancestors = sameFrameUp(node.nodeId);
+      // 1. Prefer an explicit semantic row container within the same frame.
+      for (const id of ancestors) {
+        const role = roleOf(byId.get(id));
+        if (SEMANTIC_STOP_ROLES.has(role)) break;
+        if (SEMANTIC_ROW_ROLES.has(role)) return collectRowText(id, frame);
+      }
+      // 2. Fallback for lists without row roles: check ancestor stop boundaries
+      //    FIRST (never let RootWebArea/main/dialog/form/region act as a list),
+      //    then verify a repeating sibling-row structure inside the list
+      //    container (same role, same depth to peer control, no nested landmarks
+      //    or headings, and compatible child arity when nested). Fail closed
+      //    when no repeating row structure can be established.
+      let top = node.nodeId, containerId = null;
+      for (const id of ancestors) {
+        const role = roleOf(byId.get(id));
+        if (ROW_STOP_ROLES.has(role)) break;
+        const count = held.get(id) ?? 0;
+        if (count > 1) { containerId = id; break; }
+        if (count === 1) top = id;
+      }
+      if (!containerId || top === node.nodeId) return undefined;
+      const depth = subjectDepth.get(top);
+      if (depth === undefined || depth < 1 || depth > 4) return undefined;
+      if (hasInnerStop(top, frame)) return undefined;
+      const topRole = roleOf(byId.get(top));
+      const topChildren = nonIgnoredChildCount(top);
+      const containerChildren = byId.get(containerId)?.childIds ?? [];
+      const hasPeerSibling = containerChildren.some(sibId => {
+        if (sibId === top || frameOf(sibId) !== frame) return false;
+        if (held.get(sibId) !== 1) return false;
+        if (roleOf(byId.get(sibId)) !== topRole) return false;
+        if (subjectDepth.get(sibId) !== depth) return false;
+        if (hasInnerStop(sibId, frame)) return false;
+        if (depth >= 2 && topChildren > 1 && nonIgnoredChildCount(sibId) <= 1) return false;
+        return true;
+      });
+      if (!hasPeerSibling) return undefined;
+      return collectRowText(top, frame);
+    };
+  }
+  const rowText = locator.rowText === undefined ? null : fold(locator.rowText);
+  const matched = [];
+  for (const node of order) {
+    if (!typed(node) || !ownText(node) || !inState(node)) continue;
+    const row = rowOf(node);
+    if (rowText !== null && (row === undefined || !fold(row).includes(rowText))) continue;
+    matched.push({ node, row });
+  }
+  // A name taken from the contents repeats inside the element (a button and
+  // its text, a link and its text): such a nested match counts once, as the
+  // outer element.
+  const ids = new Set(matched.map(hit => hit.node.nodeId));
+  const outer = matched.filter(hit => !up(hit.node.nodeId).some(id => ids.has(id)));
+  return { count: outer.length, matches: outer.slice(0, limit) };
+}
+
+export function isTransientLocateError(error) {
+  const msg = String(error?.message ?? '');
+  if (/^(?:WCU_|COMPUTER_USE_CANCELLED|BROWSER_INTERNAL_PAGE|BROWSER_BIDI_UNSUPPORTED|BROWSER_LOCATOR_UNSUPPORTED|BROWSER_DIALOG_OPEN|BROWSER_TAB_CLOSED|BROWSER_TAB_NOT_FOUND|BROWSER_TAB_CRASHED|BROWSER_LANE_UNAVAILABLE|INVALID_ARGUMENTS)\b/.test(msg)) return false;
+  return /(?:Cannot find context|Execution context was destroyed|Inspected target navigated or closed|Frame with the given id was not found|No frame for given id|Cannot find default execution context|Node with given id does not belong to the document|Document changed|frame was detached|Navigation interrupted)/i.test(msg);
+}
+
+// Pure production runner for browser batch `expect` (#136): enforces a single
+// absolute deadline across locate and state reads (rejecting late arrivals),
+// detects new windows/tabs opened during the wait (matching or not), verifies
+// consistent document/load generation, and retries only classified transient
+// navigation/frame errors within timeoutMs.
+export async function runBatchExpect({
+  locator,
+  min,
+  max,
+  timeoutMs = 0,
+  deadline,
+  batchDeadline,
+  baselineWindows = null,
+  locate,
+  state,
+  isCancelled,
+  wait,
+  classifyError,
+  now = Date.now,
+}) {
+  const startedAt = now();
+  const hardEnd = Math.min(deadline, batchDeadline);
+  const expectEnd = timeoutMs > 0 ? Math.min(startedAt + timeoutMs, hardEnd) : hardEnd;
+  const hasNewWindow = windows => Array.isArray(baselineWindows) && Array.isArray(windows) && windows.some(id => !baselineWindows.includes(id));
+  const remainingBudget = () => {
+    const rem = expectEnd - now();
+    return rem <= 0 ? 0 : Math.min(15000, rem);
+  };
+  const expiredAfterRead = () => {
+    const t = now();
+    if (t >= hardEnd) return 'deadline';
+    if (timeoutMs > 0 && t > expectEnd) return 'expectation';
+    return null;
+  };
+  const expiredOnTimeout = () => {
+    const t = now();
+    if (t >= hardEnd) return 'deadline';
+    if (timeoutMs > 0 && t >= expectEnd) return 'expectation';
+    return null;
+  };
+  let found = null, syncedBefore = null, satisfied = false, staleDocument = false, timedOut = false;
+  for (;;) {
+    if (isCancelled()) return { ok: false, reason: 'cancelled', found, syncedBefore };
+    const locBudget = remainingBudget();
+    if (locBudget <= 0) {
+      const reason = now() >= hardEnd ? 'deadline' : 'expectation';
+      return { ok: false, reason, timedOut: reason === 'expectation', found, syncedBefore };
+    }
+    try { found = await locate(locator, locBudget); }
+    catch (error) {
+      if (isCancelled()) return { ok: false, reason: 'cancelled', found, syncedBefore };
+      const kind = classifyError(error);
+      if (kind !== 'error') return { ok: false, reason: kind, error: error.message, found, syncedBefore };
+      if (/^BROWSER_TIMEOUT\b/.test(String(error?.message ?? ''))) {
+        const exp = expiredOnTimeout();
+        if (exp) return { ok: false, reason: exp, timedOut: exp === 'expectation', found, syncedBefore };
+      }
+      if (isTransientLocateError(error) && timeoutMs > 0 && now() < expectEnd) {
+        const waitMs = Math.min(250, Math.max(20, expectEnd - now()));
+        if (!await wait(waitMs)) return { ok: false, reason: 'cancelled', found, syncedBefore };
+        continue;
+      }
+      return { ok: false, reason: 'error', error: error.message, found, syncedBefore };
+    }
+    if (isCancelled()) return { ok: false, reason: 'cancelled', found, syncedBefore };
+    if (found?.dialog) {
+      return { ok: false, reason: 'dialog', dialog: found.dialog, error: 'BROWSER_DIALOG_OPEN: a JavaScript dialog opened while checking expect.', found, syncedBefore };
+    }
+    if (hasNewWindow(found?.windows)) {
+      return { ok: false, reason: 'newWindow', error: 'BATCH_NEW_WINDOW: a new browser tab or window opened while checking expect.', found, syncedBefore: null };
+    }
+    const postLocateExpired = expiredAfterRead();
+    if (postLocateExpired) {
+      return { ok: false, reason: postLocateExpired, timedOut: postLocateExpired === 'expectation', found, syncedBefore: null };
+    }
+    if (found && found.count >= min && found.count <= max) {
+      const stateBudget = remainingBudget();
+      if (stateBudget <= 0) {
+        const reason = now() >= hardEnd ? 'deadline' : 'expectation';
+        return { ok: false, reason, timedOut: reason === 'expectation', found, syncedBefore: null };
+      }
+      let synced;
+      try { synced = await state(stateBudget); }
+      catch (error) {
+        if (isCancelled()) return { ok: false, reason: 'cancelled', found, syncedBefore: null };
+        if (/^BROWSER_TIMEOUT\b/.test(String(error?.message ?? ''))) {
+          const exp = expiredOnTimeout();
+          if (exp) return { ok: false, reason: exp, timedOut: exp === 'expectation', found, syncedBefore: null };
+        }
+        return { ok: false, reason: classifyError(error), error: error.message, found, syncedBefore: null };
+      }
+      if (isCancelled()) return { ok: false, reason: 'cancelled', found, syncedBefore: null };
+      if (synced.closed) return { ok: false, reason: 'targetClosed', error: 'BROWSER_TAB_CLOSED: the tab closed during expect.', found, syncedBefore: null };
+      if (synced.dialog) return { ok: false, reason: 'dialog', dialog: synced.dialog, error: 'BROWSER_DIALOG_OPEN: a JavaScript dialog opened during expect.', found, syncedBefore: null };
+      if (hasNewWindow(synced.windows)) {
+        return { ok: false, reason: 'newWindow', error: 'BATCH_NEW_WINDOW: a new browser tab or window opened during expect.', found, syncedBefore: null };
+      }
+      const postStateExpired = expiredAfterRead();
+      if (postStateExpired) {
+        return { ok: false, reason: postStateExpired, timedOut: postStateExpired === 'expectation', found, syncedBefore: null };
+      }
+      const docMismatch = (found.document !== undefined && synced.document !== found.document)
+        || (found.load !== undefined && synced.load !== found.load);
+      if (docMismatch) {
+        syncedBefore = synced;
+        if (timeoutMs > 0 && now() < expectEnd) continue;
+        staleDocument = true;
+        break;
+      }
+      syncedBefore = synced;
+      satisfied = true;
+      break;
+    }
+    if (timeoutMs <= 0) break;
+    const remainingMs = expectEnd - now();
+    if (remainingMs <= 0) { timedOut = true; break; }
+    const waitMs = Math.min(250, Math.max(20, remainingMs));
+    if (!await wait(waitMs)) return { ok: false, reason: 'cancelled', found, syncedBefore };
+  }
+  return { ok: satisfied, reason: satisfied ? null : 'expectation', staleDocument, timedOut, found, syncedBefore };
+}
+
 // Flatten the CDP accessibility tree into indented lines. Unnamed wrappers
 // disappear, text runs within a line merge, and text that repeats its parent's
 // or its control's name is dropped; this is the compaction that keeps pages readable.
@@ -2259,8 +2574,8 @@ export class BrowserLane {
 
   // The agent browser shows only its own isolated tabs; a user's browser shows
   // web pages and blank new tabs, not settings or other browser pages.
-  async pages(browser) {
-    const { targetInfos } = await browser.cdp.send('Target.getTargets');
+  async pages(browser, timeoutMs = 15000) {
+    const { targetInfos } = await browser.cdp.send('Target.getTargets', {}, undefined, timeoutMs);
     const listed = targetInfos.filter(info => info.type === 'page' && (browser.contextId ? info.browserContextId === browser.contextId : !INTERNAL_PAGE.test(info.url) || BLANK_PAGE.test(info.url)))
       .map(info => this.tabFor(browser, info));
     if (personal(browser) || this.inWsl) this.syncUserTabs();
@@ -2470,15 +2785,30 @@ export class BrowserLane {
   }
 
   async batchState(args, request) {
-    const tab = await this.findTab(args.browserTab, request);
-    await this.session(tab);
-    const { targetInfo } = await tab.browser.cdp.send('Target.getTargetInfo', { targetId: tab.targetId });
+    const budget = Number.isFinite(args?.timeoutMs) ? Math.max(1, Math.min(15000, Math.floor(args.timeoutMs))) : 15000;
+    const deadlineAt = Date.now() + budget;
+    const rem = () => { const ms = deadlineAt - Date.now(); if (ms <= 0) fail('BROWSER_TIMEOUT', `batchState exceeded ${budget} ms`); return Math.min(15000, ms); };
+    const timed = async start => {
+      const ms = rem();
+      const promise = Promise.resolve().then(start);
+      promise.catch(() => {});
+      let timer;
+      try {
+        return await Promise.race([
+          promise,
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`BROWSER_TIMEOUT: batchState exceeded ${budget} ms`)), ms); })
+        ]);
+      } finally { clearTimeout(timer); }
+    };
+    const tab = await timed(() => this.findTab(args.browserTab, request));
+    await timed(() => this.session(tab));
+    const { targetInfo } = await tab.browser.cdp.send('Target.getTargetInfo', { targetId: tab.targetId }, undefined, rem());
     if (Number.isInteger(targetInfo?.documentVersion) && tab.documentVersion !== targetInfo.documentVersion) {
       tab.documentVersion = targetInfo.documentVersion;
       if (personal(tab.browser)) this.syncUserTabs();
     }
     return { url: targetInfo.url, document: tab.document, load: tab.loadSeq, dialog: !!tab.dialog, closed: !!tab.closed,
-      windows: (await this.pages(tab.browser)).map(item => item.key).sort() };
+      windows: (await this.pages(tab.browser, rem())).map(item => item.key).sort() };
   }
 
   async session(tab) {
@@ -2698,12 +3028,14 @@ export class BrowserLane {
     }
   }
 
-  async redactNodes(tab, nodes) {
+  async redactNodes(tab, nodes, deadlineAt) {
     await Promise.all(nodes.filter(node => node.value?.value && node.backendDOMNodeId).map(async node => {
       let sensitive = property(node,'protected') === true;
       if (!sensitive) {
         try {
-          const {node:dom} = await this.send(tab,'DOM.describeNode',{backendNodeId:node.backendDOMNodeId,depth:0});
+          const timeoutMs = deadlineAt ? Math.max(1, Math.min(15000, deadlineAt - Date.now())) : 15000;
+          if (deadlineAt && deadlineAt - Date.now() <= 0) throw new Error('BROWSER_TIMEOUT: locate deadline reached');
+          const {node:dom} = await this.send(tab,'DOM.describeNode',{backendNodeId:node.backendDOMNodeId,depth:0},timeoutMs);
           const rawAttrs = dom.attributes ?? [];
           for (let i = 0; i + 1 < rawAttrs.length; i += 2) {
             const attrName = rawAttrs[i], attrVal = rawAttrs[i + 1];
@@ -2724,8 +3056,10 @@ export class BrowserLane {
     return nodes;
   }
 
-  async checkLocation(tab, request) {
-    try { tab.url = (await this.send(tab, 'Runtime.evaluate', { expression: 'location.href', returnByValue: true })).result.value ?? tab.url; } catch { }
+  async checkLocation(tab, request, deadlineAt) {
+    const timeoutMs = deadlineAt ? Math.max(1, Math.min(15000, deadlineAt - Date.now())) : 15000;
+    if (deadlineAt && deadlineAt - Date.now() <= 0) fail('BROWSER_TIMEOUT', 'locate deadline reached');
+    try { tab.url = (await this.send(tab, 'Runtime.evaluate', { expression: 'location.href', returnByValue: true }, timeoutMs)).result.value ?? tab.url; } catch { }
     this.guardPage(tab, request);
     for (const [frameId, frame] of [...(tab.frames?.entries() ?? [])]) {
       if (frame.parentId && !/^about:(?:blank|srcdoc)$/i.test(frame.url ?? '')) {
@@ -2955,12 +3289,13 @@ export class BrowserLane {
     return await this.untilDialog(tab, this.send(tab, method, params).then(() => true)) !== null;
   }
 
-  async mouse(tab, x, y, button = 'left', clickCount = 1) {
+  async mouse(tab, x, y, button = 'left', clickCount = 1, modifiers = 0) {
     const buttons = { left: 1, right: 2, middle: 4 }[button];
-    if (!await this.input(tab, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' })) return;
+    const mod = modifiers ? { modifiers } : {};
+    if (!await this.input(tab, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none', ...mod })) return;
     for (let count = 1; count <= clickCount; count++) {
-      if (!await this.input(tab, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons, clickCount: count })) return;
-      if (!await this.input(tab, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, buttons: 0, clickCount: count })) return;
+      if (!await this.input(tab, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons, clickCount: count, ...mod })) return;
+      if (!await this.input(tab, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, buttons: 0, clickCount: count, ...mod })) return;
     }
   }
 
@@ -3163,6 +3498,9 @@ export class BrowserLane {
     await this.working(tab, call);
     // An open alert/confirm/prompt blocks the page: every other call would hang.
     if (tab.dialog) {
+      if (action === 'locate') {
+        return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
+      }
       if (action === 'type_text' && tab.dialog.type === 'prompt') {
         tab.dialog.text = args.text;
         return { meta: { ok: true, action, channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, verification: 'sent', verificationNote: 'keypress Enter answers the prompt with this text; Escape cancels it.' } };
@@ -3192,6 +3530,7 @@ export class BrowserLane {
         return result;
       }
       case 'find': return this.find(tab, args, request);
+      case 'locate': return this.locate(tab, args, request);
       case 'wait_for': return this.waitFor(tab, args, request);
       case 'element_info': {
         await this.frames.validate(tab, node);
@@ -3259,15 +3598,25 @@ export class BrowserLane {
     try {
       switch (action) {
         case 'click': case 'double_click': case 'invoke': {
-          if(coordinatePoint){await this.pointAt(tab,coordinatePoint,true);await this.mouse(tab,coordinatePoint.x,coordinatePoint.y,args.button??'left',action==='double_click'?2:1);break;}
-          if (args.button === undefined || args.button === 'left') {
+          const clickModifiers = action === 'click' && Array.isArray(args.modifiers) && args.modifiers.length ? args.modifiers : null;
+          let modMask = 0;
+          if (clickModifiers) {
+            for (const raw of clickModifiers) {
+              const entry = MODIFIERS[String(raw).toLowerCase()];
+              if (!entry) fail('INVALID_ARGUMENTS', `unsupported click modifier '${raw}'; use Control, Shift, or Alt`);
+              modMask |= entry[0];
+            }
+            detail.modifiers = clickModifiers;
+          }
+          if(coordinatePoint){await this.pointAt(tab,coordinatePoint,true);await this.mouse(tab,coordinatePoint.x,coordinatePoint.y,args.button??'left',action==='double_click'?2:1,modMask);break;}
+          if (!modMask && (args.button === undefined || args.button === 'left')) {
             const chosen = await this.chooseOption(tab, node, resolvedObj);
             if (chosen) { Object.assign(detail, chosen); break; }
           }
           await this.refuseDisabled(tab, node, target, resolvedObj);
           const point = await this.pointFor(tab, node, resolvedObj);
           await this.pointAt(tab, point, true);
-          await this.mouse(tab, point.x, point.y, action === 'invoke' ? 'left' : args.button, action === 'double_click' ? 2 : 1);
+          await this.mouse(tab, point.x, point.y, action === 'invoke' ? 'left' : args.button, action === 'double_click' ? 2 : 1, modMask);
           break;
         }
         case 'move': {
@@ -3508,6 +3857,50 @@ export class BrowserLane {
     }
     const text = results.length ? results.map(hit => `[${hit.id}] ${hit.line}`).join('\n') : `no element in tab ${tab.key} matches "${args.query}"`;
     return { meta: { ok: true, action: 'find', channel: 'browser', tab: this.describeTab(tab), query: args.query, count: results.length, results: results.map(({ line, ...hit }) => hit) }, text };
+  }
+
+  // Batch page targets and expect (#136): the elements that match a locator on
+  // the page now in the tab, read like find. The batch acts on them by id.
+  // Captures document/load generation BEFORE reading AX and verifies unchanged
+  // afterward so stale AX trees are never stamped with a newer generation.
+  // Races against JavaScript dialogs like waitFor so an alert never stalls CDP.
+  async locate(tab, args, request) {
+    if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled');
+    if (tab.closed || tab.crashed) fail('BROWSER_TAB_CLOSED', 'The page closed while locating elements.');
+    if (tab.dialog) return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
+    this.guardPage(tab, request);
+    const readBudget = Number.isFinite(args?.timeoutMs) ? Math.max(1, Math.min(15000, Math.floor(args.timeoutMs))) : 15000;
+    const deadlineAt = Date.now() + readBudget;
+    const rem = () => { const ms = deadlineAt - Date.now(); if (ms <= 0) fail('BROWSER_TIMEOUT', `locate exceeded ${readBudget} ms`); return Math.min(15000, ms); };
+    const docBefore = tab.document, loadBefore = tab.loadSeq;
+    const ax = await this.untilDialog(tab, this.frames.readAX(tab, request, rem()));
+    if (ax === null || tab.dialog) return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
+    const { nodes } = ax;
+    if (await this.untilDialog(tab, this.redactNodes(tab, nodes, deadlineAt)) === null || tab.dialog) {
+      return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
+    }
+    if (await this.untilDialog(tab, this.checkLocation(tab, request, deadlineAt)) === null || tab.dialog) {
+      return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
+    }
+    const pageList = await this.untilDialog(tab, this.pages(tab.browser, rem()));
+    if (pageList === null || tab.dialog) {
+      return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
+    }
+    if (Date.now() > deadlineAt) fail('BROWSER_TIMEOUT', `locate exceeded ${readBudget} ms`);
+    if (tab.document !== docBefore || tab.loadSeq !== loadBefore) {
+      throw new Error('Document changed during locate');
+    }
+    const windows = pageList.map(item => item.key).sort();
+    const { count, matches } = locatePageNodes(nodes, args.locator ?? {}, args.limit ?? 50);
+    return { meta: { ok: true, action: 'locate', channel: 'browser', tab: this.describeTab(tab), document: docBefore, load: loadBefore, windows, count, matches: matches.map(({ node, row }) => {
+      const role = node.role?.value ?? '', name = squash(node.name?.value), value = squash(node.value?.value);
+      const id = this.idFor(tab, node.backendDOMNodeId);
+      const states = {};
+      for (const state of LOCATOR_STATES) { const on = locatorState(node, state); if (on !== undefined && (state !== 'disabled' || on)) states[state] = on; }
+      const rowKey = row !== undefined && fold(row) ? `${role}\n${fold(row)}` : undefined;
+      return { id, role: ROLE_NAMES[role] ?? role, name: clip(name, 160), ...(value && value !== name ? { value: clip(value, 120) } : {}),
+        ...(row !== undefined ? { row: clip(row, 160) } : {}), ...states, ...(rowKey ? { rowKey } : {}) };
+    }) } };
   }
 
   async waitFor(tab, args, request) {

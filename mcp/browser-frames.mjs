@@ -173,10 +173,26 @@ export class BrowserFrames {
     if(method==='Accessibility.getPartialAXTree')for(const node of result.nodes??[])if(node.backendDOMNodeId)node.backendDOMNodeId=this.node(context,node.backendDOMNodeId);
     return result;
   }
-  async readAX(tab,request){
-    const frames=await this.refresh(tab,request),merged=[],byFrame=new Map();
+  async readAX(tab,request,timeoutMs=15000){
+    const budget=Math.max(1,Math.min(15000,Number.isFinite(timeoutMs)?Math.floor(timeoutMs):15000));
+    const deadlineAt=Date.now()+budget;
+    const rem=()=>{const ms=deadlineAt-Date.now();if(ms<=0)throw new Error(`BROWSER_TIMEOUT: AX read exceeded ${budget} ms`);return Math.min(15000,ms);};
+    const timed=async start=>{
+      const ms=rem();
+      const promise=Promise.resolve().then(start);
+      promise.catch(()=>{});
+      let timer;
+      try{
+        return await Promise.race([
+          promise,
+          new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(`BROWSER_TIMEOUT: AX read exceeded ${budget} ms`)),ms);})
+        ]);
+      }finally{clearTimeout(timer);}
+    };
+    const frames=await timed(()=>this.refresh(tab,request)),merged=[],byFrame=new Map();
+    const axRem=rem();
     const frameTrees=await Promise.all(frames.map(async frame=>{
-      const {nodes}=await this.raw(tab,frame.sessionId,'Accessibility.getFullAXTree',{frameId:frame.id},15000);
+      const {nodes}=await this.raw(tab,frame.sessionId,'Accessibility.getFullAXTree',{frameId:frame.id},axRem);
       return [frame,nodes];
     }));
     for(const [frame,nodes] of frameTrees){
@@ -185,9 +201,10 @@ export class BrowserFrames {
     }
     const children=frames.filter(frame=>frame.parentId);
     if(children.length){
+      const ownerRem=rem();
       const owners=await Promise.all(children.map(async frame=>{
         const parent=tab.frames.get(frame.parentId);
-        const {backendNodeId}=await this.raw(tab,parent.sessionId,'DOM.getFrameOwner',{frameId:frame.id});
+        const {backendNodeId}=await this.raw(tab,parent.sessionId,'DOM.getFrameOwner',{frameId:frame.id},ownerRem);
         return [frame,parent,backendNodeId];
       }));
       for(const [frame,parent,backendNodeId] of owners){
