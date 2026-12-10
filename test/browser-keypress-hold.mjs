@@ -39,31 +39,43 @@ function assertExtensionCompatibleKeyEvent(params) {
 // --- Part 1: Deterministic unit contracts ---
 {
   const lane = new BrowserLane({ env: { ...process.env, WCU_BROWSER_HEADLESS: '1', WCU_BROWSER_PROFILE: path.join(tempRoot, 'unit') } });
-  const makeTab = sendImpl => {
+  const makeTab = (sendImpl, overrides = {}) => {
     const sent = [];
     const tab = {
       key: 'tunit1',
       targetId: 'target-1',
       sessionId: 'sess-1',
       document: 'doc-1',
+      navSeq: 0,
+      dialogSeq: 0,
+      activeDialogId: null,
+      pendingKeyUps: null,
+      pendingKeyUpFlush: null,
       dialog: null,
       dialogWaiters: [],
+      loadWaiters: [],
+      requests: new Set(),
+      downloads: [],
       closed: false,
       crashed: false,
+      acting: 0,
       browser: {
         key: 'bunit1',
-        source: 'agent',
+        source: overrides.source ?? 'agent',
         cdp: {
           closed: false,
-          async send(method, params, sessionId) {
+          async send(method, params, sessionId, timeoutMs) {
             if (method === 'Input.dispatchKeyEvent') assertExtensionCompatibleKeyEvent(params);
-            sent.push({ method, params, sessionId });
-            if (sendImpl) return sendImpl(method, params, sessionId, sent, tab);
+            sent.push({ method, params, sessionId, timeoutMs, at: performance.now() });
+            if (sendImpl) return sendImpl(method, params, sessionId, sent, tab, timeoutMs);
             return {};
           },
         },
       },
+      ...overrides.tab,
     };
+    lane.bySession.set(tab.sessionId, tab);
+    lane.byTarget.set(tab.targetId, tab);
     return { tab, sent };
   };
 
@@ -166,13 +178,162 @@ function assertExtensionCompatibleKeyEvent(params) {
     assert.equal(sent.filter(e => e.params.type === 'keyUp').length, 0, 'Closed transport must not attempt send on dead socket');
   }
 
-  // 1g. Navigation mid-hold stops early and releases on original session.
+  // 1g. Navigation mid-hold stops early and MUST NOT leak keyUp to the replacement document.
   {
     const { tab, sent } = makeTab();
     setTimeout(() => { tab.document = 'doc-2'; }, 70);
     const res = await lane.key(tab, ['w'], { holdMs: 2000 });
     assert.equal(res.releasedEarly, 'navigated');
-    assert.equal(sent.filter(e => e.params.type === 'keyUp' && e.sessionId === 'sess-1').length, 1);
+    assert.equal(res.releaseUnconfirmed, true);
+    assert.equal(sent.filter(e => e.params.type === 'keyUp').length, 0, 'Must not send keyUp to replacement document');
+  }
+
+  // 1g2. Mid-chord document change during modifier ack stops main keyDown AND skips keyUp to new document.
+  {
+    const { tab, sent } = makeTab(async (_method, params, _sessionId, _sent, curTab) => {
+      if (params.key === 'Shift' && params.type === 'rawKeyDown') {
+        await delay(20);
+        curTab.document = 'doc-2';
+      }
+      return {};
+    });
+    const res = await lane.key(tab, ['shift', 'w'], { holdMs: 200 });
+    assert.equal(res.releasedEarly, 'navigated');
+    assert.equal(res.releaseUnconfirmed, true);
+    assert.deepEqual(sent.map(e => `${e.params.type}:${e.params.key}`), ['rawKeyDown:Shift'], 'Main keyDown and keyUps must not hit new document');
+  }
+
+  // 1g3. Extension tab documentVersion bump mid-chord also aborts before main keyDown.
+  {
+    const { tab, sent } = makeTab(async (_method, params, _sessionId, _sent, curTab) => {
+      if (params.key === 'Shift' && params.type === 'rawKeyDown') {
+        await delay(20);
+        curTab.documentVersion = 2;
+      }
+      return {};
+    }, { source: 'extension', tab: { documentVersion: 1 } });
+    const res = await lane.key(tab, ['shift', 'w'], { holdMs: 200 });
+    assert.equal(res.releasedEarly, 'navigated');
+    assert.equal(res.releaseUnconfirmed, true);
+    assert.deepEqual(sent.map(e => `${e.params.type}:${e.params.key}`), ['rawKeyDown:Shift'], 'Extension documentVersion bump must stop remaining chord dispatch');
+  }
+
+  // 1g4. User manually closing JS dialog (Page.javascriptDialogClosed) replays pending keyUps once; duplicate close is a no-op.
+  {
+    const { tab, sent } = makeTab();
+    setTimeout(() => {
+      lane.onEvent(tab.browser, { method: 'Page.javascriptDialogOpening', sessionId: 'sess-1', params: { type: 'alert', message: 'manual close' } });
+    }, 50);
+    const res = await lane.key(tab, ['k'], { holdMs: 2000 });
+    assert.equal(res.releasedEarly, 'dialog');
+    assert.ok(tab.pendingKeyUps?.events?.length === 1);
+    const upsBeforeClose = sent.filter(e => e.params.type === 'keyUp').length;
+    assert.equal(upsBeforeClose, 1);
+
+    // Simulate manual browser dismissal via CDP event (not tool Page.handleJavaScriptDialog)
+    lane.onEvent(tab.browser, { method: 'Page.javascriptDialogClosed', sessionId: 'sess-1', params: { result: true } });
+    assert.equal(tab.pendingKeyUps, null, 'pendingKeyUps must be claimed atomically on close event');
+    await lane.settlePendingKeyUps(tab, 500);
+    assert.equal(sent.filter(e => e.params.type === 'keyUp').length, 2, 'Manual dialog close must replay keyUp once');
+
+    // Duplicate Page.javascriptDialogClosed must NOT replay a second time
+    lane.onEvent(tab.browser, { method: 'Page.javascriptDialogClosed', sessionId: 'sess-1', params: { result: true } });
+    await lane.settlePendingKeyUps(tab, 500);
+    assert.equal(sent.filter(e => e.params.type === 'keyUp').length, 2, 'Duplicate close event must not double-replay keyUp');
+  }
+
+  // 1g5. Navigation before manual dialog close invalidates pendingKeyUps (0 replayed to new document).
+  {
+    const { tab, sent } = makeTab();
+    setTimeout(() => {
+      lane.onEvent(tab.browser, { method: 'Page.javascriptDialogOpening', sessionId: 'sess-1', params: { type: 'alert', message: 'nav stale' } });
+    }, 50);
+    const res = await lane.key(tab, ['k'], { holdMs: 2000 });
+    assert.equal(res.releasedEarly, 'dialog');
+    const upsBeforeNav = sent.filter(e => e.params.type === 'keyUp').length;
+    lane.onEvent(tab.browser, { method: 'Page.frameNavigated', sessionId: 'sess-1', params: { frame: { id: 'f1', loaderId: 'doc-2', url: 'https://example.com/next' } } });
+    assert.equal(tab.pendingKeyUps, null, 'Main-frame navigation must invalidate pendingKeyUps');
+    lane.onEvent(tab.browser, { method: 'Page.javascriptDialogClosed', sessionId: 'sess-1', params: { result: true } });
+    await lane.settlePendingKeyUps(tab, 500);
+    assert.equal(sent.filter(e => e.params.type === 'keyUp').length, upsBeforeNav, 'No keyUp may be replayed after navigation');
+  }
+
+  // 1g6. Dialog closed BEFORE finally registers pendingKeyUps (close event wins race) replays immediately without leaving stale state.
+  {
+    const { tab, sent } = makeTab(async (_method, params, _sessionId, _sent, curTab) => {
+      if (params.type === 'keyUp' && curTab.dialog) {
+        // Close the dialog while finally's direct keyUp is still in flight.
+        lane.onEvent(curTab.browser, { method: 'Page.javascriptDialogClosed', sessionId: 'sess-1', params: { result: true } });
+      }
+      return {};
+    });
+    setTimeout(() => {
+      lane.onEvent(tab.browser, { method: 'Page.javascriptDialogOpening', sessionId: 'sess-1', params: { type: 'alert', message: 'early close race' } });
+    }, 40);
+    const res = await lane.key(tab, ['k'], { holdMs: 2000 });
+    assert.equal(res.releasedEarly, 'dialog');
+    assert.equal(tab.pendingKeyUps, null, 'Early close race must not leave orphaned pendingKeyUps');
+    assert.equal(sent.filter(e => e.params.type === 'keyUp').length, 2, 'Early close race must immediately replay keyUp once');
+  }
+
+  // 1g7. Slow keyDown ack respects mid-ack cancellation & tight batch deadline without waiting for 15s CDP default.
+  {
+    const { tab, sent } = makeTab(async (_method, params) => {
+      if (params.type === 'keyDown') await delay(400);
+      return {};
+    });
+    const request = { cancelled: false, deadlineMs: Date.now() + 260 };
+    setTimeout(() => { request.cancelled = true; }, 40);
+    const t0 = performance.now();
+    await assert.rejects(() => lane.key(tab, ['w'], { holdMs: 40, request }), /COMPUTER_USE_CANCELLED/);
+    const elapsed = performance.now() - t0;
+    assert.ok(elapsed < 180, `Cancel during slow keyDown ack must exit promptly, took ${Math.round(elapsed)} ms`);
+    assert.ok(sent[0].timeoutMs < 300, `keyDown CDP timeout must reflect budget, got ${sent[0].timeoutMs}`);
+    assert.equal(sent.filter(e => e.params.type === 'keyUp').length, 1, 'Pre-registered keyUp must still be sent on cancel');
+  }
+
+  // 1g8. Slow keyDown + slow keyUp cleanup stay strictly bounded by batch deadline (no 100ms overrun).
+  {
+    const { tab } = makeTab(async () => {
+      await delay(500);
+      return {};
+    });
+    const request = { cancelled: false, deadlineMs: Date.now() + 220 };
+    const t0 = performance.now();
+    await assert.rejects(() => lane.key(tab, ['w'], { holdMs: 40, request }), /BROWSER_TIMEOUT.*unconfirmed/);
+    const elapsed = performance.now() - t0;
+    assert.ok(elapsed < 320, `Slow down+up must stay bounded by deadline (220ms), took ${Math.round(elapsed)} ms`);
+  }
+
+  // 1g9. Multi-modifier hold times from MAIN keyDown ack and excludes keyUp ack latency.
+  {
+    let mainDownDoneAt = 0;
+    let mainUpSentAt = 0;
+    const { tab } = makeTab(async (_method, params) => {
+      if (params.type === 'rawKeyDown' && params.key === 'Shift') {
+        await delay(90);
+      } else if (params.type === 'rawKeyDown' && params.key === 'W') {
+        mainDownDoneAt = performance.now();
+      } else if (params.type === 'keyUp' && params.key === 'W') {
+        mainUpSentAt = performance.now();
+        await delay(70);
+      }
+      return {};
+    });
+    const res = await lane.key(tab, ['ctrl', 'shift', 'w'], { holdMs: 50 });
+    const actualMainHold = mainUpSentAt - mainDownDoneAt;
+    assert.ok(actualMainHold >= 45, `Main key must actually be held >= 45ms despite slow modifier, got ${Math.round(actualMainHold)} ms`);
+    assert.ok(res.heldMs >= 45 && res.heldMs < 115, `Reported heldMs must measure main key hold excluding modifier/release delays, got ${res.heldMs}`);
+  }
+
+  // 1g10. Slow modifier exhausting batch deadline before main key hold finishes reports BROWSER_TIMEOUT (never falsely succeeds).
+  {
+    const { tab } = makeTab(async (_method, params) => {
+      if (params.type === 'rawKeyDown' && params.key === 'Shift') await delay(110);
+      return {};
+    });
+    const request = { cancelled: false, deadlineMs: Date.now() + 240 };
+    await assert.rejects(() => lane.key(tab, ['ctrl', 'shift', 'w'], { holdMs: 50, request }), /BROWSER_TIMEOUT/);
   }
 
   // 1h. Firefox BiDi explicitly rejects holdMs > 0 with BROWSER_BIDI_UNSUPPORTED.
@@ -332,6 +493,40 @@ try {
   const afterAccept = await call('keypress', { browserTab: dlgTab, keys: ['Enter'] });
   assert.equal(afterAccept.meta.handledDialog, 'accepted');
   assert.match(afterAccept.page, /downs=1 ups=1/, `Key must have been released despite alert(), meta=${JSON.stringify(dlgHold.meta)}, got:\n${afterAccept.page}`);
+
+  // 2g. Real Chromium manual browser-side dialog dismissal (CDP Page.javascriptDialogClosed without tool call)
+  // must also replay pendingKeyUps once so the page never stays stuck with key held.
+  {
+    const directLane = new BrowserLane({
+      env: {
+        ...process.env,
+        WCU_BROWSER_HEADLESS: '1',
+        WCU_BROWSER_ATTACH_USER: '0',
+        WCU_BROWSER_EXTENSION_PIPE: '',
+        WCU_BROWSER_SIGNIN: '0',
+        WCU_BROWSER_PROFILE: path.join(tempRoot, 'direct-dialog-profile'),
+      },
+    });
+    try {
+      const openRes = await directLane.run('set_value', { elementId: 'new-tab', value: `${baseUrl}/dialog-on-key` }, {});
+      const rawTab = directLane.tabs.get(openRes.meta.opened.id);
+      assert.ok(rawTab, 'Expected direct BrowserLane tab');
+      const holdRes = await directLane.key(rawTab, ['k'], { holdMs: 1500 });
+      assert.equal(holdRes.releasedEarly, 'dialog');
+      assert.ok(rawTab.dialog, 'Dialog should still be open after early hold release');
+      assert.ok(rawTab.pendingKeyUps?.events?.length === 1, 'Expected pendingKeyUps registered for manual close');
+      // Dismiss directly via CDP, bypassing BrowserLane.key(Enter), simulating user clicking OK in browser UI.
+      await rawTab.browser.cdp.send('Page.handleJavaScriptDialog', { accept: true }, rawTab.sessionId, 5000);
+      for (let i = 0; i < 40 && (rawTab.dialog || rawTab.pendingKeyUps || rawTab.pendingKeyUpFlush); i++) await delay(25);
+      await directLane.settlePendingKeyUps(rawTab, 1000);
+      assert.equal(rawTab.dialog, null);
+      assert.equal(rawTab.pendingKeyUps, null);
+      const logEval = await directLane.send(rawTab, 'Runtime.evaluate', { expression: 'document.getElementById("log").textContent', returnByValue: true });
+      assert.equal(logEval.result.value, 'downs=1 ups=1', `Manual browser dismissal must replay keyUp in real Chromium, got: ${logEval.result.value}`);
+    } finally {
+      directLane.close();
+    }
+  }
 
   console.log(JSON.stringify({
     passed: true,
