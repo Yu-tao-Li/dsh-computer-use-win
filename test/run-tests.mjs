@@ -135,6 +135,7 @@ const suites = [
   ['browser-transport', process.execPath, ['test/browser-transport.mjs']],
   ['browser-bidi-offline', process.execPath, ['test/browser-bidi.mjs']],
   ['browser-lane', process.execPath, ['test/browser-lane.mjs']],
+  ['browser-crash-recovery', process.execPath, ['test/browser-crash-recovery.mjs']],
   ['browser-visible', process.execPath, ['test/browser-visible.mjs']],
   ['browser-reconnect', process.execPath, ['test/browser-reconnect.mjs']],
   ['browser-signin', process.execPath, ['test/browser-signin.mjs']],
