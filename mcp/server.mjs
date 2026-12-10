@@ -589,10 +589,10 @@ const tools = [
   }
 ];
 
-const batchActions = ['click','double_click','move','drag','scroll','type_text','keypress','focus','invoke','set_value','wait'];
+const batchActions = ['click','double_click','move','drag','scroll','type_text','keypress','focus','invoke','set_value','wait','expect'];
 // Self-learning: only when the user asks, never on the model's own initiative.
 const experienceText = learningMode === 'off' ? '' : ' experience: when the user asks you to learn or remember how this was done (学一下/记住这次的做法), save one or two short sentences on what worked (kind avoid: what failed) in this window\'s program or tab\'s site, such as which control or method; never typed text or personal data. Later observations of that app return its notes; list and forget manage them.';
-tools.push({ name: 'windows_computer_use_batch', description: 'Run 1–20 already-planned actions on one explicit window or browserTab, in order, then observe once. Each action retains its normal validation, enabled-tool checks, stop and input guards. Stops before the next action on error, uncertain dispatch, navigation, a dialog or new window; such a change after the last action completes the plan and is reported as afterLastStep. Do not batch a decision that depends on unseen output. Never send scripts; steps are action names and their usual arguments. Alternatively use testCase for saved workflows (固定工作流): list/show local Markdown cases, save a completed flow without repeating its actions (verifies the final expectation), or run one by name on a fresh explicit target. Save steps by exact name/controlType, ending in expect. Native expectText explicitly uses OCR. Supply set_value parameters only at run time.' + experienceText,
+tools.push({ name: 'windows_computer_use_batch', description: 'Run 1–20 already-planned actions on one explicit window or browserTab, in order, then observe once. Each action retains its normal validation, enabled-tool checks, stop and input guards. Stops before the next action on error, uncertain dispatch, navigation, a dialog or new window; such a change after the last action completes the plan and is reported as afterLastStep. Do not batch a decision that depends on unseen output, except one stated with target or expect. Never send scripts; steps are action names and their usual arguments. In a browserTab a step may name its element by target instead of elementId: {text|rowText, controlType, exact, checked|selected|expanded|disabled, match:one|first|all, max}, matched on the live page just before the action like find. rowText is text in the element row: the largest part of the page holding no other element of that controlType. one stops on none or several (notFound/ambiguous); all acts once on each match, reading the page again after each, up to max (10). expect {target, count, timeoutMs<=15000} waits until the page shows count matches (default at least 1), else stops (expectation); only expect may follow a navigation. Alternatively use testCase for saved workflows (固定工作流): list/show local Markdown cases, save a completed flow without repeating its actions (verifies the final expectation), or run one by name on a fresh explicit target. Save steps by exact name/controlType, ending in expect. Native expectText explicitly uses OCR. Supply set_value parameters only at run time.' + experienceText,
   inputSchema: { type: 'object', additionalProperties: false, properties: {
     testCase:caseTools.testCaseSchema,
     ...(learningMode === 'off' ? {} : { experience: learning.experienceSchema }),
@@ -608,7 +608,7 @@ for (const tool of tools) tool.annotations = toolAnnotations(tool.name);
 // Keep execution/validation schemas intact; only the model-facing prose is
 // shortened. The discovery tool returns the original definition on demand.
 const conciseDescriptions = {
-  batch: 'Run up to 20 guarded actions on one target, or list, save and run saved workflows (固定工作流) with testCase.' + (learningMode === 'off' ? '' : ' When the user asks to learn (学一下), save app notes with experience.'),
+  batch: 'Run up to 20 guarded actions on one target (page elements by id or target; expect checks the page), or list, save and run saved workflows (固定工作流) with testCase.' + (learningMode === 'off' ? '' : ' When the user asks to learn (学一下), save app notes with experience.'),
   launch_app: 'Launch an executable, shortcut (.lnk), or installed app (persists after exit); Low disruption opens executables on a hidden desktop. Args and shortcuts need approval.',
   health: 'Check Windows backend and browser lane status.',
   snapshot: 'Screenshot and bounded UIA tree (use OCR if UIA is sparse). browserTab: page outline and viewport.',
@@ -655,7 +655,7 @@ const browserOnlyDescriptions = {
   screenshot: ['Capture a browser tab viewport image using browserTab.', 'Capture browserTab viewport pixels.'],
   wait_for: ['Wait for an element or literal text to appear or disappear in a browser tab (with browserTab).', 'Wait for a page element or text in browserTab.'],
   close_window: ['Close a browser tab (with browserTab).', 'Close browserTab.'],
-  batch: ['Run 1–20 planned browser actions on one browserTab, in order, then observe once.', 'Run guarded browser actions or save/run a saved workflow (固定工作流) with testCase.' + (learningMode === 'off' ? '' : ' When the user asks to learn (学一下), save site notes with experience.')]
+  batch: ['Run 1–20 planned browser actions on one browserTab, in order, then observe once. A step may name its element by target {text|rowText, controlType, state, match:one|first|all} instead of elementId, matched on the live page; expect {target, count, timeoutMs} checks the page and stops the plan when it does not hold.', 'Run guarded browser actions (elements by id or target; expect checks the page) or save/run a saved workflow (固定工作流) with testCase.' + (learningMode === 'off' ? '' : ' When the user asks to learn (学一下), save site notes with experience.')]
 };
 const desktopOnlyDescriptions = {
   health: ['Check that the Windows UI Automation backend, screenshot capture, and input stack are available.', 'Check Windows backend status.'],
@@ -2290,6 +2290,52 @@ const batchPrevalidated = new WeakSet();
 // so typing that adds or clears such a mark is not navigation.
 const withoutUnsavedMark = title => String(title ?? '').replace(/^\s*[*●•]+\s*|\s*[*●•]+\s*$/g, '').replace(/\s[*●•](?=\s)/g, '');
 const textData = result => { try { return JSON.parse(result.content?.find(part => part.type === 'text')?.text); } catch { return null; } };
+// Page targets and expect in a browser batch (#136). A target names the page
+// element of a step by what the page shows; the server matches it on the live
+// page right before the action, the way find reads the page, and the action
+// then runs with that element id through every usual check. No script runs.
+const LOCATOR_ACTIONS = new Set(['click','double_click','move','focus','invoke','set_value','scroll']);
+const LOCATOR_TEXT = ['text','rowText','controlType'], LOCATOR_FLAGS = ['exact','checked','selected','expanded','disabled'];
+function batchLocator(value, step, action) {
+  const bad = detail => new Error(`INVALID_ARGUMENTS: batch step ${step}: target ${detail}`);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw bad('must be an object such as {"text":"Save","controlType":"button"}.');
+  const allowed = new Set([...LOCATOR_TEXT, ...LOCATOR_FLAGS, ...(action ? ['match','max'] : [])]);
+  for (const key of Object.keys(value)) if (!allowed.has(key)) throw bad(`has no property ${key}.`);
+  const locator = {};
+  for (const key of LOCATOR_TEXT) if (value[key] !== undefined) {
+    if (typeof value[key] !== 'string' || !value[key].trim() || value[key].length > 200) throw bad(`${key} must be text of 1 to 200 characters.`);
+    locator[key] = value[key].trim();
+  }
+  for (const key of LOCATOR_FLAGS) if (value[key] !== undefined) {
+    if (typeof value[key] !== 'boolean') throw bad(`${key} must be true or false.`);
+    locator[key] = value[key];
+  }
+  if (!locator.text && !locator.rowText && !locator.controlType) throw bad('needs text, rowText or controlType.');
+  if (locator.rowText && !locator.controlType) throw bad('rowText needs controlType: a row is the largest part of the page that holds one element of that type.');
+  if (locator.exact && !locator.text) throw bad('exact needs text.');
+  if (action) {
+    locator.match = value.match ?? 'one';
+    if (!['one','first','all'].includes(locator.match)) throw bad('match must be "one", "first" or "all".');
+    if (value.max !== undefined && (locator.match !== 'all' || !Number.isInteger(value.max) || value.max < 1 || value.max > 20)) throw bad('max is a whole number from 1 to 20, with match "all".');
+    if (locator.match === 'all') locator.max = value.max ?? 10;
+  }
+  return locator;
+}
+function batchExpectation(value, step) {
+  const bad = detail => new Error(`INVALID_ARGUMENTS: batch step ${step}: expect ${detail}`);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw bad('takes {target, count, timeoutMs}.');
+  for (const key of Object.keys(value)) if (!['target','count','timeoutMs'].includes(key)) throw bad(`has no argument ${key}.`);
+  const locator = batchLocator(value.target, step, false);
+  const count = value.count, whole = n => Number.isInteger(n) && n >= 0 && n <= 50;
+  let min = 1, max = Infinity;
+  if (whole(count)) min = max = count;
+  else if (count && typeof count === 'object' && !Array.isArray(count) && Object.keys(count).length && Object.keys(count).every(key => ['min','max'].includes(key))
+    && [count.min, count.max].every(n => n === undefined || whole(n)) && (count.min ?? 0) <= (count.max ?? 50)) { min = count.min ?? 0; max = count.max ?? Infinity; }
+  else if (count !== undefined) throw bad('count is a whole number from 0 to 50, or {min, max}.');
+  const timeoutMs = value.timeoutMs ?? 0;
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 15000) throw bad('timeoutMs is a whole number from 0 to 15000.');
+  return { locator, min, max, timeoutMs };
+}
 async function runBatch(args, request) {
   if (args.experience !== undefined) return experienceRequest(args, request);
   const testCase=args.testCase;
@@ -2477,6 +2523,24 @@ async function runBatch(args, request) {
   // Validate the entire plan before its first read or action. A batch never
   // grants permission to an action disabled in settings.
   const plan = (args.steps??[]).map((step,index) => {
+    // expect reads the page as find does, so the find setting governs it.
+    if (step.action === 'expect') {
+      if (!target.browserTab) throw new Error(`INVALID_ARGUMENTS: batch step ${index + 1}: expect checks a page; use it in a browserTab batch.`);
+      if (!allowedTools.has(prefix + 'find')) throw new Error(`TOOL_DISABLED_IN_SETTINGS: batch step ${index + 1} (expect reads the page like find).`);
+      return { action: 'expect', expect: batchExpectation(step.arguments, index + 1) };
+    }
+    let locator;
+    if (step.arguments.target !== undefined) {
+      if (!target.browserTab) throw new Error(`INVALID_ARGUMENTS: batch step ${index + 1}: target finds a page element; use it in a browserTab batch.`);
+      if (!LOCATOR_ACTIONS.has(step.action)) throw new Error(`INVALID_ARGUMENTS: batch step ${index + 1}: ${step.action} does not take a target.`);
+      if (['elementId','x','y'].some(key => step.arguments[key] !== undefined)) throw new Error(`INVALID_ARGUMENTS: batch step ${index + 1}: use target or elementId/x/y, not both.`);
+      locator = batchLocator(step.arguments.target, index + 1, true);
+      // The step is checked with a stand-in element of this tab; the element
+      // its target matches on the page takes its place before the action.
+      const stepArguments = { ...step.arguments, elementId: `${target.browserTab}:0` };
+      delete stepArguments.target;
+      step = { ...step, arguments: stepArguments };
+    }
     const name = prefix + step.action;
     if (!allowedTools.has(name)) throw new Error(`TOOL_DISABLED_IN_SETTINGS: batch step ${index + 1} (${step.action}).`);
     for (const key of ['browserTab',...nativeTargetKeys]) {
@@ -2486,7 +2550,7 @@ async function runBatch(args, request) {
     const elementId=step.arguments.elementId ?? '';
     if (NEW_TAB.test(elementId) || USER_CONNECT.test(elementId)) throw new Error('INVALID_ARGUMENTS: open or connect a browser before batching.');
     if (LIBRARY_TARGET.test(elementId)) throw new Error('INVALID_ARGUMENTS: request or collect browser library results separately from a batch.');
-    if (target.browserTab && elementId && ELEMENT_ID.exec(elementId)?.[1] !== target.browserTab) throw new Error('INVALID_ARGUMENTS: batch element belongs to another tab.');
+    if (target.browserTab && elementId && !locator && ELEMENT_ID.exec(elementId)?.[1] !== target.browserTab) throw new Error('INVALID_ARGUMENTS: batch element belongs to another tab.');
     if (!target.browserTab && isBrowserCall(step.arguments)) throw new Error('INVALID_ARGUMENTS: a desktop batch cannot contain page elements.');
     const definition = toolByName.get(name);
     const stepSchema = scopedInputSchema(definition, step.action, request?.sessionScope);
@@ -2500,7 +2564,7 @@ async function runBatch(args, request) {
     const validated = validateTargetArgs(withoutDisplayArguments(validateArguments(stepSchema, combined)));
     validateActionArguments(step.action, validated);
     if (target.browserTab || step.action === 'wait') batchPrevalidated.add(validated);
-    return { name, action: step.action, args: validated };
+    return { name, action: step.action, args: validated, ...(locator ? { locator } : {}) };
   });
   const envBudget = Number(process.env.WCU_BATCH_BUDGET_MS);
   const totalBudgetMs = Math.min(args.timeoutMs + 15000, Number.isFinite(envBudget) && envBudget > 0 ? envBudget : 75000);
@@ -2559,26 +2623,24 @@ async function runBatch(args, request) {
       caseResult=await caseTools.executeCase(testCase,{first:before,state,call,allowed:tool=>allowedTools.has(prefix+tool),deadline:Math.min(deadline,batchDeadline),
         check(){if(request.cancelled || userStopped())throw Error('COMPUTER_USE_CANCELLED');}});
     }
-    for (const [index,step] of plan.entries()) {
-      if (stopReason !== 'completed') break;
-      if (request.cancelled || userStopped()) { stopReason = 'cancelled'; break; }
-      if (Date.now() >= Math.min(deadline, batchDeadline)) { stopReason = 'deadline'; break; }
-      // Native actions stay pinned to the originally resolved HWND.
-      if (!target.browserTab && step.action !== 'wait') step.args.nativeWindowHandle = Number(nativeHandle);
+    // One action of the plan. Returns why the plan stops after it, if it does;
+    // 'last' when its change completes the plan (reported as afterLastStep).
+    const perform = async (step, index, stepArgs, { last, beforeExpect = false }, extra = {}) => {
       let result;
-      try { result = await callTool(step.name, step.args, request); }
-      catch (error) { steps.push({ index: index + 1, action: step.action, ok: false, error: error.message }); stopReason = request.cancelled ? 'cancelled' : 'error'; break; }
+      try { result = await callTool(step.name, stepArgs, request); }
+      catch (error) { steps.push({ index: index + 1, action: step.action, ...extra, ok: false, error: error.message }); return request.cancelled ? 'cancelled' : 'error'; }
       const data = textData(result);
-      const summary = { index: index + 1, action: step.action, ok: result.isError !== true, verification: data?.verification ?? 'sent' };
+      const summary = { index: index + 1, action: step.action, ...extra, ok: result.isError !== true, verification: data?.verification ?? 'sent' };
       for (const key of ['dialog','openedTabs','fileChooser','stillLoading','tabClosed','warning']) if (data?.[key] !== undefined) summary[key] = data[key];
-      if (result.isError) { summary.error = result.content?.[0]?.text; stopReason = 'error'; }
+      if (result.isError) summary.error = result.content?.[0]?.text;
       steps.push(summary);
-      if (result.isError) break;
-      if (request.cancelled || userStopped()) { stopReason = 'cancelled'; break; }
-      if (data?.verification === 'unconfirmed' || data?.verified === false) { stopReason = 'unconfirmed'; break; }
+      if (result.isError) return 'error';
+      if (request.cancelled || userStopped()) return 'cancelled';
+      if (data?.verification === 'unconfirmed' || data?.verified === false) return 'unconfirmed';
       // What the action changed. Before another action this stops the plan; a
       // change caused by the last action (a submit that navigates, a confirm
       // dialog, a closed window) completes the plan and is reported with it.
+      // An expect step reads the page again, so a navigation may precede it.
       let change;
       if (data?.dialog || data?.fileChooser) change = 'dialog';
       else if (data?.openedTabs?.length) change = 'newWindow';
@@ -2591,7 +2653,77 @@ async function runBatch(args, request) {
         else if (after.url !== before.url || after.document !== before.document || after.load !== before.load || after.title !== before.title || data?.stillLoading) change = 'navigation';
         if (!after.closed) before = after;
       }
-      if (change) { if (index === plan.length - 1) afterLastStep = change; else stopReason = change; break; }
+      if (!change || (change === 'navigation' && beforeExpect)) return null;
+      if (last) { afterLastStep = change; return 'last'; }
+      return change;
+    };
+    // Targets and expect read the tab as find does (#136).
+    const locate = async locator => {
+      try { return (await (await loadBrowserLane()).run('locate', { browserTab: target.browserTab, locator }, request)).meta; }
+      catch (error) {
+        if (/^BROWSER_BIDI_UNSUPPORTED\b/.test(error.message)) throw new Error('BROWSER_LOCATOR_UNSUPPORTED: target and expect read the Chromium accessibility tree; in this Firefox tab use find and batch element ids.');
+        throw error;
+      }
+    };
+    const shown = ({ id, name, row }) => ({ id, name, ...(row !== undefined ? { row } : {}) });
+    const prevalidated = stepArgs => { batchPrevalidated.add(stepArgs); return stepArgs; };
+    // An action on the element its target matches now. match "all" acts on
+    // each match once, reading the page again after every action: a list can
+    // draw a row in another element, so a match is known by its text (key).
+    const performOn = async (step, index, { last, beforeExpect }) => {
+      const { locator } = step, acted = new Set();
+      const fail = (reason, extra) => { steps.push({ index: index + 1, action: step.action, ok: false, ...extra }); return reason; };
+      for (;;) {
+        if (acted.size && (request.cancelled || userStopped())) return 'cancelled';
+        if (acted.size && Date.now() >= Math.min(deadline, batchDeadline)) return 'deadline';
+        let found;
+        try { found = await locate(locator); }
+        catch (error) { return fail(request.cancelled ? 'cancelled' : 'error', { error: error.message }); }
+        if (locator.match !== 'all') {
+          if (!found.count) return fail('notFound', { error: 'BATCH_TARGET_NOT_FOUND: no element on the page matches target.' });
+          if (found.count > 1 && locator.match === 'one') return fail('ambiguous', { error: `BATCH_TARGET_AMBIGUOUS: ${found.count} elements match target; narrow it, or set match "first" or "all".`, candidates: found.matches.slice(0, 5).map(shown) });
+          const [hit] = found.matches;
+          return perform(step, index, prevalidated({ ...step.args, elementId: hit.id }), { last, beforeExpect }, { element: shown(hit) });
+        }
+        const pending = found.matches.filter(hit => !acted.has(hit.key));
+        const remaining = found.count - (found.matches.length - pending.length);
+        if (!remaining) {
+          if (!acted.size) steps.push({ index: index + 1, action: step.action, ok: true, matched: 0 });
+          return null;
+        }
+        if (acted.size + remaining > locator.max) return fail('tooMany', { error: `BATCH_TARGET_TOO_MANY: ${acted.size + remaining} elements match target, more than max (${locator.max}); narrow it or raise max (up to 20).` });
+        const [hit] = pending;
+        acted.add(hit.key);
+        const reason = await perform(step, index, prevalidated({ ...step.args, elementId: hit.id }), { last: last && remaining === 1, beforeExpect: beforeExpect && remaining === 1 }, { element: shown(hit) });
+        if (reason) return reason;
+      }
+    };
+    // expect: the page shows count matches of its target, waiting up to timeoutMs.
+    const check = async (step, index) => {
+      const { locator, min, max, timeoutMs } = step.expect, until = Math.min(Date.now() + timeoutMs, deadline, batchDeadline);
+      let found;
+      for (;;) {
+        try { found = await locate(locator); }
+        catch (error) { steps.push({ index: index + 1, action: 'expect', ok: false, error: error.message }); return request.cancelled ? 'cancelled' : 'error'; }
+        if ((found.count >= min && found.count <= max) || Date.now() + 250 > until) break;
+        if (request.cancelled || userStopped()) return 'cancelled';
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      const ok = found.count >= min && found.count <= max;
+      steps.push({ index: index + 1, action: 'expect', ok, count: found.count, expected: min === max ? min : { min, ...(Number.isFinite(max) ? { max } : {}) },
+        ...(found.matches.length ? { matches: found.matches.slice(0, 5).map(shown) } : {}), ...(ok ? {} : { error: `BATCH_EXPECTATION_FAILED: the page shows ${found.count} matching element(s).` }) });
+      return ok ? null : 'expectation';
+    };
+    for (const [index,step] of plan.entries()) {
+      if (stopReason !== 'completed') break;
+      if (request.cancelled || userStopped()) { stopReason = 'cancelled'; break; }
+      if (Date.now() >= Math.min(deadline, batchDeadline)) { stopReason = 'deadline'; break; }
+      // Native actions stay pinned to the originally resolved HWND.
+      if (!target.browserTab && step.action !== 'wait') step.args.nativeWindowHandle = Number(nativeHandle);
+      const position = { last: index === plan.length - 1, beforeExpect: Boolean(plan[index + 1]?.expect) };
+      const reason = step.expect ? await check(step, index) : step.locator ? await performOn(step, index, position) : await perform(step, index, step.args, position);
+      if (reason === 'last') break;
+      if (reason) { stopReason = reason; break; }
     }
   } catch (error) { stopReason = request.cancelled ? 'cancelled' : 'error'; message = error.message; }
   finally { request.batchSuppressObservation = false; }
@@ -2622,7 +2754,10 @@ async function runBatch(args, request) {
         finally { request.deadlineMs = previousDeadline; }
       }
     }
-    const result = { content: [{ type: 'text', text: safeJson({ ok: stopReason === 'completed', action: 'batch', planned: plan.length, completed: steps.filter(step => step.ok).length, stopReason, ...(afterLastStep ? { afterLastStep } : {}), steps, ...(message ? { message } : {}) }) }, ...content], ...(stopReason !== 'completed' ? { isError: true } : {}) };
+    // A step with a "match all" target reports one entry per element it acted on.
+    const completed = new Set(steps.filter(step => step.ok).map(step => step.index));
+    for (const step of steps) if (!step.ok) completed.delete(step.index);
+    const result = { content: [{ type: 'text', text: safeJson({ ok: stopReason === 'completed', action: 'batch', planned: plan.length, completed: completed.size, stopReason, ...(afterLastStep ? { afterLastStep } : {}), steps, ...(message ? { message } : {}) }) }, ...content], ...(stopReason !== 'completed' ? { isError: true } : {}) };
     request.batchResult = true;
     return result;
   } finally { try { if (lease) await takeover.end({ quiet: true }); } finally { batchOwner = null; } }

@@ -850,6 +850,89 @@ function nodeLine(node, name) {
   return states.length ? `${line} (${states.join(', ')})` : line;
 }
 
+// Page targets for batch steps (#136). A step can name its element by what the
+// page shows (its text, the text of its row, its control type and state)
+// instead of an element id read in an earlier call. The server matches it
+// against the accessibility tree just before the action, as find does; no
+// page script runs.
+export const LOCATOR_STATES = ['checked', 'selected', 'expanded', 'disabled'];
+export function locatorState(node, name) {
+  const value = property(node, name);
+  if (name === 'disabled') return value === true;
+  if (value === true || value === 'true') return true;
+  if (value === false || value === 'false') return false;
+  return undefined;
+}
+
+// The nodes of a CDP accessibility tree (frames included) that match locator,
+// in page order: { count, matches: [{ node, row }] } with at most limit
+// matches. text is in the element's own name or value. rowText is in the text
+// of its row: the largest part of the tree that holds no other element of the
+// control type, which finds a row's checkbox in a list that has no row roles.
+export function locatePageNodes(nodes, locator, limit = 50) {
+  const roleOf = node => node.role?.value ?? '';
+  const type = String(locator.controlType ?? '').toLowerCase().replace(/[^a-z]/g, '');
+  const roles = locator.controlType ? (CONTROL_ROLES[type] ?? [locator.controlType]) : null;
+  const byId = new Map(nodes.map(node => [node.nodeId, node]));
+  const parent = new Map();
+  for (const node of nodes) for (const child of node.childIds ?? []) if (byId.has(child) && !parent.has(child)) parent.set(child, node.nodeId);
+  const up = id => { const chain = []; for (let at = parent.get(id); at !== undefined && chain.length < 1000; at = parent.get(at)) chain.push(at); return chain; };
+  const order = [], seen = new Set();
+  const root = nodes.find(node => roleOf(node) === 'RootWebArea' && !parent.has(node.nodeId)) ?? nodes[0];
+  for (const stack = root ? [root.nodeId] : []; stack.length;) {
+    const id = stack.pop();
+    if (seen.has(id) || !byId.has(id)) continue;
+    seen.add(id); order.push(byId.get(id));
+    const children = byId.get(id).childIds ?? [];
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+  }
+  for (const node of nodes) if (!seen.has(node.nodeId)) order.push(node);
+  const typed = node => !node.ignored && Boolean(node.backendDOMNodeId) && !SKIPPED.has(roleOf(node)) &&
+    (roles ? roles.includes(roleOf(node)) : roleOf(node) !== 'RootWebArea');
+  const text = locator.text === undefined ? null : fold(locator.text);
+  const ownText = node => {
+    if (text === null) return true;
+    const name = fold(node.name?.value), value = fold(node.value?.value);
+    return locator.exact ? name === text || (value !== '' && value === text) : name.includes(text) || value.includes(text);
+  };
+  const inState = node => LOCATOR_STATES.every(name => locator[name] === undefined || locatorState(node, name) === locator[name]);
+  let rowOf = () => undefined;
+  if (locator.rowText !== undefined) {
+    // How many elements of the control type each part of the tree holds.
+    const held = new Map();
+    for (const node of nodes) if (typed(node)) for (const id of [node.nodeId, ...up(node.nodeId)]) held.set(id, (held.get(id) ?? 0) + 1);
+    rowOf = node => {
+      let top = node.nodeId;
+      for (const id of up(node.nodeId)) { if (held.get(id) !== 1) break; top = id; }
+      const parts = [];
+      let length = 0, visits = 0;
+      for (const stack = [top]; stack.length && length < 2000 && visits < 5000; visits++) {
+        const item = byId.get(stack.pop());
+        if (!item) continue;
+        const name = item.ignored ? '' : squash(item.name?.value);
+        if (name && parts.at(-1) !== name) { parts.push(name); length += name.length + 1; }
+        const children = item.childIds ?? [];
+        for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+      }
+      return parts.join(' ');
+    };
+  }
+  const rowText = locator.rowText === undefined ? null : fold(locator.rowText);
+  const matched = [];
+  for (const node of order) {
+    if (!typed(node) || !ownText(node) || !inState(node)) continue;
+    const row = rowOf(node);
+    if (rowText !== null && !fold(row).includes(rowText)) continue;
+    matched.push({ node, row });
+  }
+  // A name taken from the contents repeats inside the element (a button and
+  // its text, a link and its text): such a nested match counts once, as the
+  // outer element.
+  const ids = new Set(matched.map(hit => hit.node.nodeId));
+  const outer = matched.filter(hit => !up(hit.node.nodeId).some(id => ids.has(id)));
+  return { count: outer.length, matches: outer.slice(0, limit) };
+}
+
 // Flatten the CDP accessibility tree into indented lines. Unnamed wrappers
 // disappear, text runs within a line merge, and text that repeats its parent's
 // or its control's name is dropped; this is the compaction that keeps pages readable.
@@ -3192,6 +3275,7 @@ export class BrowserLane {
         return result;
       }
       case 'find': return this.find(tab, args, request);
+      case 'locate': return this.locate(tab, args, request);
       case 'wait_for': return this.waitFor(tab, args, request);
       case 'element_info': {
         await this.frames.validate(tab, node);
@@ -3508,6 +3592,26 @@ export class BrowserLane {
     }
     const text = results.length ? results.map(hit => `[${hit.id}] ${hit.line}`).join('\n') : `no element in tab ${tab.key} matches "${args.query}"`;
     return { meta: { ok: true, action: 'find', channel: 'browser', tab: this.describeTab(tab), query: args.query, count: results.length, results: results.map(({ line, ...hit }) => hit) }, text };
+  }
+
+  // Batch page targets and expect (#136): the elements that match a locator on
+  // the page now in the tab, read like find. The batch acts on them by id.
+  // key tells matches apart across reads: a list may draw a row in another
+  // element after an action, so it is the row's text, not the id.
+  async locate(tab, args, request) {
+    this.guardPage(tab, request);
+    const { nodes } = await this.frames.readAX(tab, request);
+    await this.redactNodes(tab, nodes);
+    await this.checkLocation(tab, request);
+    const { count, matches } = locatePageNodes(nodes, args.locator ?? {}, args.limit ?? 50);
+    return { meta: { ok: true, action: 'locate', channel: 'browser', tab: this.describeTab(tab), count, matches: matches.map(({ node, row }) => {
+      const role = node.role?.value ?? '', name = squash(node.name?.value), value = squash(node.value?.value);
+      const id = this.idFor(tab, node.backendDOMNodeId), shown = row ?? (name || value ? `${name}\n${value}` : '');
+      const states = {};
+      for (const state of LOCATOR_STATES) { const on = locatorState(node, state); if (on !== undefined && (state !== 'disabled' || on)) states[state] = on; }
+      return { id, role: ROLE_NAMES[role] ?? role, name: clip(name, 160), ...(value && value !== name ? { value: clip(value, 120) } : {}),
+        ...(row !== undefined ? { row: clip(row, 160) } : {}), ...states, key: shown ? `${role}\n${shown}` : `#${id}` };
+    }) } };
   }
 
   async waitFor(tab, args, request) {

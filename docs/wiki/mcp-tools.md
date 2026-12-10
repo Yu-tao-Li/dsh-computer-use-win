@@ -544,7 +544,7 @@ When the server runs inside WSL (`IN_WSL`), the agent browser discovers installe
 
 ## batch — guarded action sequences
 
-`windows_computer_use_batch` accepts one explicit native window (`nativeWindowHandle`, or an unambiguous `windowTitle`/`processId`) or a connected Chromium `browserTab`, and `steps` containing 1–20 `{action, arguments}` objects. Actions: click, double_click, move, drag, scroll, type_text, keypress, focus, invoke, set_value and wait. Each step uses its usual argument schema and semantic validation; the entire plan is checked before the first action. Per-action settings restrictions still apply even when batch itself is allowed. New-tab/connect operations and target changes are refused inside a batch. Chromium coordinate actions cannot fall through to desktop input; unsupported BiDi batch requests fail explicitly.
+`windows_computer_use_batch` accepts one explicit native window (`nativeWindowHandle`, or an unambiguous `windowTitle`/`processId`) or a connected Chromium `browserTab`, and `steps` containing 1–20 `{action, arguments}` objects. Actions: click, double_click, move, drag, scroll, type_text, keypress, focus, invoke, set_value and wait, plus expect in a `browserTab` (see [Page targets and expect](#page-targets-and-expect-browser)). Each step uses its usual argument schema and semantic validation; the entire plan is checked before the first action. Per-action settings restrictions still apply even when batch itself is allowed. New-tab/connect operations and target changes are refused inside a batch. Chromium coordinate actions cannot fall through to desktop input; unsupported BiDi batch requests fail explicitly.
 
 Actions execute sequentially with their existing cancellation, stale-element, foreground, stop-key and input checks. A batch holds the server lease so other MCP calls cannot interleave. It stops after an error, cancellation or uncertain dispatch. Detected navigation, a dialog/chooser, a closed target or a new window stops it before the next action, retaining the completed prefix (`ok: false`, `isError`, `stopReason` names the change). The same change caused by the last action completes the plan: `ok` is true, `stopReason` is `completed` and `afterLastStep` names the change, so a fill-and-submit plan whose submit navigates is not reported as a failure. `timeoutMs` is checked between actions; the current action keeps its own bounded deadline. UI changes scheduled for later are not predictable: do not batch an unseen decision. Native guards compare window identity/title, ignoring an unsaved-changes mark (`*`, `●` or `•`) at either end of the title, and top-level windows; another `#32770` dialog of the target's process blocks the plan, while the target itself may be a dialog. Use Chromium routing for reliable page navigation detection.
 
@@ -553,6 +553,51 @@ Intermediate Chromium outlines are suppressed. At the end the server returns com
 ```json
 {"browserTab":"t<current-tab>","steps":[{"action":"set_value","arguments":{"elementId":"t<current-tab>:<observed-input>","value":"text"}},{"action":"click","arguments":{"elementId":"t<current-tab>:<observed-button>"}}]}
 ```
+
+### Page targets and expect (browser)
+
+Some flows must read the page before they act, such as "tick only the rows whose name matches, then confirm" (#136). For these, a browser batch step can name its element by `target` instead of `elementId`, and an `expect` step can check the page. No page script runs. Right before each action, the server matches the target against the page's accessibility tree, the same way `find` reads it. The action then runs with the element id it found and keeps its usual validation, approval and stop checks.
+
+`target` takes:
+
+| Property | Meaning |
+| --- | --- |
+| `text` | Text in the element's own name or value. Case and spaces are ignored, as in `find`. With `exact: true` the whole name or value must match. |
+| `rowText` | Text in the element's row: the largest part of the page that holds no other element of `controlType`. This finds the checkbox of a list row even when the list has no row roles. Requires `controlType`. |
+| `controlType` | The same names as `find`: `button`, `checkbox`, `link`, `edit`, `listitem`, `text`, and so on. |
+| `checked`, `selected`, `expanded`, `disabled` | Only elements in that state. |
+| `match` | `one` (default): stop the plan when none or several match (`notFound`, or `ambiguous` with up to five candidates). `first`: the first match in page order. `all`: act on every match, reading the page again after each action (see below). |
+| `max` | With `match: "all"`, the most elements to act on: 10 by default, at most 20. |
+
+With `match: "all"`:
+
+- When nothing matches, the step does nothing and the plan goes on.
+- Each match is acted on once. A list may draw its rows again in new elements, so a match is told apart by the text of its row (or its name), not by its element id; two matches showing the same text are acted on once.
+- When more than `max` elements match, the plan stops with `tooMany` before acting.
+
+Targets work with click, double_click, move, focus, invoke, set_value and scroll. When an element's name repeats its container's, such as the text inside a button, the match counts once, as the outer element.
+
+`expect {target, count, timeoutMs}` waits until the page shows `count` matches of `target`:
+
+- `count` is a number from 0 to 50, or `{min, max}`. By default it is at least one.
+- `timeoutMs` is from 0 to 15000; by default the page is read once.
+- When the count does not hold, the plan stops with `stopReason: "expectation"` and the step reports the count it saw.
+- `expect` reads the page like `find`, so the `find` setting governs it.
+
+A navigation still stops the plan before an action, as with element ids, but not before an `expect`, which reads the new page.
+
+A `set_value` through a target is classified as a page element of the batch tab. A local file sent through it therefore asks for approval before the batch starts, like any upload.
+
+```json
+{"browserTab":"t<current-tab>","steps":[
+ {"action":"expect","arguments":{"target":{"text":"共 0 项"},"count":0,"timeoutMs":5000}},
+ {"action":"click","arguments":{"target":{"rowText":"Movie","controlType":"checkbox","checked":false,"match":"all"}}},
+ {"action":"expect","arguments":{"target":{"rowText":"Movie","controlType":"checkbox","checked":false},"count":0}},
+ {"action":"click","arguments":{"target":{"text":"确定","controlType":"button"}}},
+ {"action":"expect","arguments":{"target":{"text":"下载任务添加成功"},"timeoutMs":5000}}]}
+```
+
+Firefox (BiDi) tabs do not support targets or `expect` yet. There, read element ids with `find` and batch them.
 
 ### Save and run saved workflows
 

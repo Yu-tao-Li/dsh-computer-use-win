@@ -597,6 +597,14 @@ const targetTabKey = args => {
   return raw.replace(/^web:/i, '').toLowerCase();
 };
 const uploadFilesOf = value => String(value ?? '').split(/\r?\n|\|/).map(x => x.trim()).filter(Boolean);
+// A browser batch step can name its page element with a target that the server
+// matches on the page (#136). It is classified as the page element of its tab
+// that it becomes, so a file sent through it asks first, like any upload.
+const locatorStepArgs = stepArgs => {
+  if (stepArgs.elementId !== undefined || !stepArgs.target || typeof stepArgs.target !== 'object') return stepArgs;
+  const tabKey = targetTabKey(stepArgs);
+  return tabKey ? { ...stepArgs, elementId: `${tabKey}:0` } : stepArgs;
+};
 const existingLocalFile = (file, options = {}) => {
   const text = String(file ?? '').trim();
   if (!text || text.includes('\0') || unc(text)) return false;
@@ -823,7 +831,7 @@ export function prepareApprovalCheck(name, args = {}, envOrOptions = process.env
       }
       for (const step of Array.isArray(safeArgs.steps) ? safeArgs.steps : []) {
         if (!step || typeof step !== 'object') continue;
-        const stepArgs = {...safeArgs, ...(step.arguments && typeof step.arguments === 'object' ? step.arguments : {}), steps: undefined};
+        const stepArgs = locatorStepArgs({...safeArgs, ...(step.arguments && typeof step.arguments === 'object' ? step.arguments : {}), steps: undefined});
         const next = evaluate(step.action, stepArgs, localTabs);
         if (next.kind === 'deny') return next;
         if (next.kind === 'ask') asks.push(next);
@@ -1085,7 +1093,7 @@ export function assertOperation(name, args, {env = process.env, approved = false
     }
     for (const step of Array.isArray(args?.steps) ? args.steps : []) {
       if (!step || typeof step !== 'object') continue;
-      assertOperation(step.action, {...args, ...(step.arguments && typeof step.arguments === 'object' ? step.arguments : {}), steps: undefined}, {env, approved, grants, _userTabs, browserFs, inWsl, realpath, stat, windowsPath: winFn, linuxPath: linFn, convert, distro, mountsText});
+      assertOperation(step.action, locatorStepArgs({...args, ...(step.arguments && typeof step.arguments === 'object' ? step.arguments : {}), steps: undefined}), {env, approved, grants, _userTabs, browserFs, inWsl, realpath, stat, windowsPath: winFn, linuxPath: linFn, convert, distro, mountsText});
     }
     return;
   }
