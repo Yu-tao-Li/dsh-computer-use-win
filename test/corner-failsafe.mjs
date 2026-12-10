@@ -47,6 +47,11 @@ $e7 = $entered
 [long]$entered0 = -1
 $sHold0 = [WindowsComputerUseNative]::EvaluateCornerSample($true, -1920, -100, -1920, -100, 12, 0, 5000, [ref]$entered0)
 $sHold0ReadFail = [WindowsComputerUseNative]::EvaluateCornerSample($false, -1920, -100, -1920, -100, 12, 0, 5000, [ref]$entered0)
+# Extreme Int32.MinValue / Int32.MaxValue coordinates must NEVER throw OverflowException
+[long]$enteredMin = -1
+$sMinFar = [WindowsComputerUseNative]::EvaluateCornerSample($true, 0, 0, [int]::MinValue, 0, 12, 500, 1000, [ref]$enteredMin)
+$sMaxFar = [WindowsComputerUseNative]::EvaluateCornerSample($true, [int]::MinValue, [int]::MaxValue, [int]::MaxValue, [int]::MinValue, 12, 500, 1000, [ref]$enteredMin)
+$sMinHit = [WindowsComputerUseNative]::EvaluateCornerSample($true, [int]::MinValue, [int]::MinValue, [int]::MinValue, [int]::MinValue, 12, 0, 1000, [ref]$enteredMin)
 
 # 1b. Bounded env parsing (negative corner, overflow, invalid radius/hold)
 $env:WCU_FAILSAFE = '1'
@@ -65,7 +70,7 @@ $cfgBg = Get-CornerFailsafeConfig -AllowCorner:$true
 Remove-Item Env:WCU_BACKGROUND_DESKTOP -ErrorAction SilentlyContinue
 
 [ordered]@{
-  dwell = @($s1, $e1, $s2, $s3, $s4, $e4, $s5, $s6, $s7, $e7, $sHold0, $sHold0ReadFail)
+  dwell = @($s1, $e1, $s2, $s3, $s4, $e4, $s5, $s6, $s7, $e7, $sHold0, $sHold0ReadFail, $sMinFar, $sMaxFar, $sMinHit)
   cfgCustom = $cfgCustom
   cfgBounded = $cfgBounded
   cfgBg = $cfgBg
@@ -90,6 +95,9 @@ assert.deepEqual(unit.dwell, [
   false, -1,   // cursorReadOk=false -> reset, never trip
   true,        // holdMs=0 trips immediately when valid
   false,       // holdMs=0 still refuses to trip when cursorReadOk=false
+  false,       // Int32.MinValue corner vs (0,0) does not overflow
+  false,       // Int32.MinValue vs Int32.MaxValue does not overflow
+  true,        // Int32.MinValue corner hit with holdMs=0 works cleanly
 ]);
 
 assert.equal(unit.cfgCustom.x, -1920);

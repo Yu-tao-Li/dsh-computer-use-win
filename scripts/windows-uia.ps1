@@ -781,7 +781,11 @@ public static class WindowsComputerUseNative {
 
   public static bool EvaluateCornerSample(bool cursorReadOk, int cursorX, int cursorY, int cx, int cy, int radius, int holdMs, long nowMs, ref long enteredAtMs) {
     if (!cursorReadOk) { enteredAtMs = -1; return false; }
-    bool inCorner = Math.Abs(cursorX - cx) <= radius && Math.Abs(cursorY - cy) <= radius;
+    long dx = (long)cursorX - (long)cx;
+    long dy = (long)cursorY - (long)cy;
+    if (dx < 0) dx = -dx;
+    if (dy < 0) dy = -dy;
+    bool inCorner = dx <= (long)radius && dy <= (long)radius;
     if (!inCorner) { enteredAtMs = -1; return false; }
     if (enteredAtMs < 0) enteredAtMs = nowMs;
     return (nowMs - enteredAtMs) >= holdMs;
@@ -812,7 +816,7 @@ public static class WindowsComputerUseNative {
       if (enabled && startMonitor) {
         if (cornerTimer == null) {
           cornerTimer = new System.Threading.Timer(delegate(object state) {
-            lock (cornerLock) { SampleCornerLocked(); }
+            try { lock (cornerLock) { SampleCornerLocked(); } } catch { }
           }, null, 0, 30);
         }
         SampleCornerLocked();
@@ -845,7 +849,7 @@ public static class WindowsComputerUseNative {
       if (!SampleCornerLocked()) return;
       cx = cornerX; cy = cornerY; hold = cornerHoldMs;
     }
-    throw new InvalidOperationException("EMERGENCY STOP: the mouse stayed in the failsafe corner (" + cx + "," + cy + ") for " + hold + " ms and physical input is refused. Move the mouse away, then retry.");
+    throw new InvalidOperationException("EMERGENCY STOP: the mouse stayed in the failsafe corner (" + cx + "," + cy + ") for " + hold + " ms and foreground physical input is refused. Wait for the user to move the mouse away before retrying, and do not try to work around an emergency stop using background/PostMessage dispatch.");
   }
 
   [DllImport("user32.dll")]

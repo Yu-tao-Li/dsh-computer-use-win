@@ -5,23 +5,23 @@
     "helpers":  {
                     "native":  {
                                    "file":  "wcu-native-netfx.dll",
-                                   "sourceHash":  "b00418f6d5bf2058",
-                                   "sha256":  "2dbe23b0bca5fb7e78fe610936df43fb157693009f75a2d3f5c10bc43ed5cc38"
+                                   "sourceHash":  "554eadba4046739d",
+                                   "sha256":  "88903efdbf337d72d4b7d8419961076b6b52de618e742563b70eb2c569cec47e"
                                },
                     "ocr":  {
                                 "file":  "wcu-ocr-netfx.dll",
                                 "sourceHash":  "4be4c00822f73e47",
-                                "sha256":  "9397f99f174a056d7b45c4d025b10418e68c761f9fa19ce175f6d681116b81a3"
+                                "sha256":  "30535228ab976d5c3f1c5252d7ccd820fdcb0436b6882474d2d1f7d4cb421413"
                             },
                     "clipboard":  {
                                       "file":  "wcu-clipboard-netfx.dll",
                                       "sourceHash":  "2549f15ffe4931db",
-                                      "sha256":  "ff7c7c1341e76537eead59877b78f4921cfc835cf944e0031c29faa3b3929e90"
+                                      "sha256":  "1497507bbf3a262081637e5d3df92f9ec3de7636b7a1d9f7cc3ec9fe10a28229"
                                   },
                     "takeover":  {
                                      "file":  "wcu-takeover-netfx.dll",
                                      "sourceHash":  "a97cfaab18a37140",
-                                     "sha256":  "721e7f9d4f00d1f73754bfa2324241d9c8da5185542c39e5e7d3ad93e8f85c14"
+                                     "sha256":  "fe4c9e50a417c683cf4fa7d2c8998493073d94460bdeaade140df52d61776486"
                                  }
                 }
 }
