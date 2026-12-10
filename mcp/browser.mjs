@@ -66,6 +66,7 @@ const SHUTDOWN_CLOSE_MS = 10000;
 const OWNER_FILE = 'dsh-server-pid';
 const HOST_META_FILE = 'dsh-host-meta.json';
 const LEASE_PREFIX = 'dsh-client-';
+const SHARED_HISTORY_FILE = '.wcu-signin-shared-history.json';
 // A process that runs under a Windows compatibility layer passes
 // __COMPAT_LAYER on to every process it starts, and Edge relaunches itself
 // without the layer: the first process exits 0 about 50 ms after the start,
@@ -143,8 +144,13 @@ async function watchProfile(profile, url, pid) {
 function writeJsonAtomic(file, value) {
   mkdirSync(path.dirname(file), { recursive: true });
   const pending = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.pending`;
-  writeFileSync(pending, JSON.stringify(value));
-  renameSync(pending, file);
+  try {
+    writeFileSync(pending, JSON.stringify(value));
+    renameSync(pending, file);
+  } catch (error) {
+    try { rmSync(pending, { force: true }); } catch { }
+    throw error;
+  }
 }
 
 function sendWsServerFrame(socket, opcode, payload) {
@@ -2043,21 +2049,55 @@ export class BrowserLane {
   }
 
   resolveSharedAllowlistHistory(profile) {
+    const historyPath = path.join(profile, SHARED_HISTORY_FILE);
     const metaPath = path.join(profile, SITE_PROFILE_META_FILE);
-    let prev = null;
-    let parsedOk = false;
+    let historyDoc = null;
+    let historyValid = false;
+    try {
+      const raw = JSON.parse(readFileSync(historyPath, 'utf8'));
+      if (raw && typeof raw === 'object' && Array.isArray(raw.everAuthorizedSites)) {
+        historyDoc = raw;
+        historyValid = true;
+      }
+    } catch { }
+    let prevMeta = null;
+    let metaTracked = false;
     try {
       const raw = JSON.parse(readFileSync(metaPath, 'utf8'));
       if (raw && typeof raw === 'object') {
-        prev = raw;
-        parsedOk = true;
+        prevMeta = raw;
+        metaTracked = Array.isArray(raw.everAuthorizedSites) || Array.isArray(raw.sites);
       }
     } catch { }
     const hasExistingChromiumData = existsSync(path.join(profile, 'Default'));
-    const hasTrackedHistory = parsedOk && (Array.isArray(prev.everAuthorizedSites) || Array.isArray(prev.sites));
-    const unknownHistory = Boolean(prev?.unknownHistory) || (hasExistingChromiumData && !hasTrackedHistory);
-    const historicalSites = mergeAuthorizedSiteHistory(prev?.everAuthorizedSites, prev?.sites, this.signInSites);
-    return { historicalSites, unknownHistory };
+    const hasTrackedHistory = historyValid || metaTracked;
+    const unknownHistory = Boolean(historyDoc?.unknownHistory) || Boolean(prevMeta?.unknownHistory) || (hasExistingChromiumData && !hasTrackedHistory);
+    const persistedSites = mergeAuthorizedSiteHistory(historyDoc?.everAuthorizedSites, prevMeta?.everAuthorizedSites, prevMeta?.sites);
+    const historicalSites = mergeAuthorizedSiteHistory(persistedSites, this.signInSites);
+    const persistedSet = new Set(persistedSites);
+    const hasNewSites = historicalSites.some(site => !persistedSet.has(site));
+    const needsCommit = !historyValid || hasNewSites || (unknownHistory && !historyDoc?.unknownHistory);
+    return { historicalSites, persistedSites, unknownHistory, needsCommit };
+  }
+
+  commitSharedAllowlistHistory(profile) {
+    const history = this.resolveSharedAllowlistHistory(profile);
+    if (!history.needsCommit) return history;
+    const historyPath = path.join(profile, SHARED_HISTORY_FILE);
+    const writer = this._writeJsonAtomic ?? writeJsonAtomic;
+    try {
+      writer(historyPath, {
+        version: 1,
+        everAuthorizedSites: history.historicalSites,
+        ...(history.unknownHistory ? { unknownHistory: true } : {}),
+      });
+    } catch (error) {
+      fail(
+        'BROWSER_SIGNIN_HISTORY_PERSIST_FAILED',
+        `Could not persist shared allowlist site history in ${profile} (${error?.code || error?.message || 'write failed'}); refusing to enable newly authorized sites.`,
+      );
+    }
+    return { ...history, persistedSites: history.historicalSites, needsCommit: false };
   }
 
   writeSiteProfileMeta(profile, executable, { site = null, sharedAllowlist = false, sharedHistory = null } = {}, policyFp, activeUrl) {
@@ -2067,8 +2107,9 @@ export class BrowserLane {
     try { prev = JSON.parse(readFileSync(metaPath, 'utf8')); } catch { }
     const history = sharedAllowlist ? (sharedHistory ?? this.resolveSharedAllowlistHistory(profile)) : null;
     const now = Date.now();
+    const writer = this._writeJsonAtomic ?? writeJsonAtomic;
     try {
-      writeJsonAtomic(metaPath, {
+      writer(metaPath, {
         version: 2,
         kind: sharedAllowlist ? 'allowlist-shared' : 'site',
         site: sharedAllowlist ? null : site,
@@ -2389,7 +2430,10 @@ export class BrowserLane {
       ...(headless ? ['--headless=new', 'about:blank'] : [AGENT_THEME, '--no-startup-window']),
     ];
     if (keepProfile) {
-      const sharedHistory = sharedAllowlist ? this.resolveSharedAllowlistHistory(profile) : null;
+      // Commit cumulative shared-allowlist site history BEFORE spawning the host
+      // so a write failure can never enable newly authorized domains without
+      // persisting them into future subresource-isolation history (#142).
+      const sharedHistory = sharedAllowlist ? this.commitSharedAllowlistHistory(profile) : null;
       const nonce = randomBytes(6).toString('hex');
       const configFile = path.join(profile, `dsh-host-${process.pid}-${nonce}.json`);
       const readyFile = path.join(profile, `dsh-host-${process.pid}-${nonce}.ready.json`);
@@ -2652,15 +2696,22 @@ export class BrowserLane {
         return null;
       }
     }
+    let sharedHistory = null;
+    if (sharedAllowlist) {
+      try {
+        sharedHistory = this.commitSharedAllowlistHistory(profile);
+      } catch (error) {
+        browser.cdp.close();
+        this.browsers.delete(url);
+        throw error;
+      }
+      browser.sharedHistoricalSites = sharedHistory.historicalSites;
+      browser.sharedUnknownHistory = sharedHistory.unknownHistory;
+    }
     browser.agentSlot = slotKey;
     browser.allowedSite = site;
     browser.allowlistShared = sharedAllowlist;
     browser.siteMatchMode = (site || sharedAllowlist) ? this.signInMatch : null;
-    const sharedHistory = sharedAllowlist ? this.resolveSharedAllowlistHistory(profile) : null;
-    if (sharedAllowlist) {
-      browser.sharedHistoricalSites = sharedHistory.historicalSites;
-      browser.sharedUnknownHistory = sharedHistory.unknownHistory;
-    }
     let owner = NaN;
     try { owner = Number(readFileSync(path.join(profile, OWNER_FILE), 'utf8')); } catch { }
     browser.shared = owner !== process.pid && Number.isInteger(owner) && owner > 0 && this.isOwnPidAlive(owner, this.pidNs);

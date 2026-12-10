@@ -6,8 +6,8 @@
 //    allowlisted iframe, non-allowlisted confinement (0 leaked requests), multi-server policy conflict,
 //    policy fingerprint subresource fix, reversible switching, and whole-profile store inspection/clear.
 import assert from 'node:assert/strict';
-import { existsSync, realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -150,6 +150,55 @@ import { McpTestClient } from './mcp-test-client.mjs';
     assert.equal(unitLane.bySession.has('sess-blocked-1'), true, `Failed close (${mode}) must keep bySession index`);
     assert.equal(Boolean(keptTab.closed), false, `Failed close (${mode}) must not mark tab.closed`);
     unitLane.close();
+  }
+
+  // Codex Round-3 P1: If persisting cumulative shared-allowlist history fails (e.g. EBUSY),
+  // launchAgent MUST fail explicitly with BROWSER_SIGNIN_HISTORY_PERSIST_FAILED BEFORE
+  // launching any shared host or writing client leases, leaving the old valid record intact.
+  {
+    const persistRoot = await mkdtemp(path.join(os.tmpdir(), 'wcu-shared-history-fail-'));
+    try {
+      const failLane = new BrowserLane({
+        env: {
+          ...process.env,
+          WCU_BROWSER_HEADLESS: '1',
+          WCU_BROWSER_APP: 'edge',
+          WCU_BROWSER_PROFILE: persistRoot,
+          WCU_BROWSER_SIGNIN: '1',
+          WCU_BROWSER_SIGNIN_MODE: 'allowlist',
+          WCU_BROWSER_SIGNIN_ISOLATION: 'shared',
+          WCU_BROWSER_SIGNIN_MATCH: 'subdomains',
+          WCU_BROWSER_SIGNIN_SITES: JSON.stringify(['app.localhost', 'new-idp.localhost']),
+        },
+      });
+      const fakeExe = { key: 'edge', name: 'Microsoft Edge', path: 'C:\\fake\\msedge.exe' };
+      const sharedDir = failLane.keptDir(fakeExe, null, { sharedAllowlist: true });
+      await mkdir(sharedDir, { recursive: true });
+      const historyFile = path.join(sharedDir, '.wcu-signin-shared-history.json');
+      await writeFile(historyFile, JSON.stringify({ version: 1, everAuthorizedSites: ['app.localhost'] }));
+
+      failLane.agentExecutable = () => fakeExe;
+      failLane.keptBrowser = async () => null;
+      failLane._writeJsonAtomic = () => {
+        const err = new Error('EBUSY: resource busy or locked');
+        err.code = 'EBUSY';
+        throw err;
+      };
+
+      await assert.rejects(
+        () => failLane.launchAgent({ kept: true, site: null, sharedAllowlist: true, slotKey: 'allowlist-shared' }),
+        /BROWSER_SIGNIN_HISTORY_PERSIST_FAILED/
+      );
+      const entries = readdirSync(sharedDir);
+      assert.equal(entries.some(name => name.startsWith('dsh-client-') || name.startsWith('dsh-host-') || name.endsWith('.pending')), false,
+        `Failed history commit must not spawn host, write leases, or leave pending files: ${JSON.stringify(entries)}`);
+      const preserved = JSON.parse(readFileSync(historyFile, 'utf8'));
+      assert.deepEqual(preserved.everAuthorizedSites, ['app.localhost'], 'Existing valid history record must stay intact');
+      assert.equal(failLane.browsers.size, 0, 'No shared browser may be registered when history commit fails');
+      failLane.close();
+    } finally {
+      await rm(persistRoot, { recursive: true, force: true }).catch(() => { });
+    }
   }
 
   // Bare host extraction must be safe and directly accepted by normalizeSignInSite.
@@ -524,10 +573,11 @@ try {
       }
     }
 
-    // Corrupting/removing SITE_PROFILE_META_FILE on an existing shared profile must fail closed on external subresources.
+    // Corrupting/removing both history & site metadata files on an existing shared profile must fail closed on external subresources.
     {
       const sharedDir = path.join(agentDir, allowlistSharedProfileDirName('edge', ''));
       await rm(path.join(sharedDir, SITE_PROFILE_META_FILE), { force: true });
+      await rm(path.join(sharedDir, '.wcu-signin-shared-history.json'), { force: true });
       cdnHits = 0;
       const corruptClient = await startServer({
         WCU_BROWSER_SIGNIN_ISOLATION: 'shared',
