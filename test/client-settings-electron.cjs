@@ -422,6 +422,25 @@ app.whenReady().then(async()=>{
   await evaluate("document.getElementById('wincu-page-browserSignInMatch-exact').click()");
   await until("window.snapshot.value.browserSignInMatch==='exact'");
   assert.ok(await evaluate("document.querySelector('[data-wincu-signin-summary]').textContent.includes('仅精确域名')"));
+  // Sign-in data isolation toggle (#142): defaults to isolated, switches to shared with one-shot notice,
+  // hides per-site clear buttons in shared mode, labels allowlist-shared cleanly, and switches back cleanly.
+  assert.equal(await evaluate("document.querySelector('[data-wincu-signin-isolation]')?.dataset.wincuSigninIsolation"),'isolated','Allowlist isolation defaults to isolated');
+  await evaluate("window.signInStoreState.profiles.push({id:'kept-allowlist-edge',kind:'allowlist-shared',site:null,sites:['github.com','docs.notion.so'],browser:'edge',inAllowlist:true,active:false,lastUsedAt:Date.now()});document.querySelector('[data-wincu-signin-refresh]').click();void 0;");
+  await until("!!document.querySelector('[data-wincu-signin-profile=\"kept-allowlist-edge\"]')");
+  assert.ok(await evaluate("document.querySelector('[data-wincu-signin-profile=\"kept-allowlist-edge\"]').textContent.includes('白名单共用配置')"),'Shared allowlist profile renders its dedicated label');
+  await evaluate("document.getElementById('wincu-page-browserSignInIsolation-shared').click()");
+  await until("window.snapshot.value.browserSignInIsolation==='shared'&&document.querySelector('[data-wincu-signin-share-notice]')?.dataset.wincuSigninShareNotice==='shared'");
+  assert.ok(await evaluate("document.querySelector('[data-wincu-signin-summary]').textContent.includes('共用一套登录数据')"),'Shared mode updates allowlist summary');
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-signin-site-clear=\"github.com\"]')"),false,'Shared mode must not show fake per-site clear button on site rows');
+  assert.ok(await evaluate("document.querySelector('[data-wincu-signin-profile=\"kept-site-chrome-111111111111111111111111\"]').textContent.includes('未用于当前模式')"),'Earlier per-site profile stays visible and labeled in shared mode');
+  await layoutAt(559);
+  const sharedFit=await evaluate("(()=>{const p=document.querySelector('[data-wincu-signin-panel]'),r=p.getBoundingClientRect(),s=document.querySelector('[data-wincu-settings]').getBoundingClientRect(),wraps=[...p.querySelectorAll('.wcu-segment label')].filter(e=>e.getClientRects().length>1).map(e=>e.textContent);return {inside:r.left>=s.left-1&&r.right<=s.right+1,fits:p.scrollWidth<=p.clientWidth+1,wraps}})()");
+  assert.equal(sharedFit.inside&&sharedFit.fits&&sharedFit.wraps.length===0,true,'Shared sign-in panel fits 559px cleanly: '+JSON.stringify(sharedFit));
+  await layoutAt(0);
+  await evaluate("document.getElementById('wincu-page-browserSignInIsolation-isolated').click()");
+  await until("window.snapshot.value.browserSignInIsolation==='isolated'&&document.querySelector('[data-wincu-signin-share-notice]')?.dataset.wincuSigninShareNotice==='isolated'&&!!document.querySelector('[data-wincu-signin-site-clear=\"github.com\"]')");
+  await evaluate("window.signInStoreState.profiles=window.signInStoreState.profiles.filter(p=>p.id!=='kept-allowlist-edge');document.querySelector('[data-wincu-signin-refresh]').click();void 0;");
+  await until("!document.querySelector('[data-wincu-signin-profile=\"kept-allowlist-edge\"]')");
   // Stale prepare-clear response must NOT resurrect confirmation after panel collapses
   await evaluate("window.holdPrepare=new Promise(r=>{window.releasePrepare=r;});document.querySelector('[data-wincu-signin-clear=\"kept-edge\"]').click();void 0;");
   await evaluate("document.querySelector('[data-wincu-signin-panel]>summary').click()");

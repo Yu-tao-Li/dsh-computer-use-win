@@ -2,7 +2,7 @@
 // and the client build all consume these definitions.
 import {TOOL_NAMES} from './catalog.mjs';
 import {OVERLAY_STRINGS} from './overlay-strings.mjs';
-import {BROWSER_SIGNIN_MODES,BROWSER_SIGNIN_MATCH_MODES,MAX_SIGNIN_SITES,MAX_SIGNIN_SITE_LENGTH,normalizeSignInSites} from './browser-signin-policy.mjs';
+import {BROWSER_SIGNIN_MODES,BROWSER_SIGNIN_MATCH_MODES,BROWSER_SIGNIN_ISOLATIONS,MAX_SIGNIN_SITES,MAX_SIGNIN_SITE_LENGTH,normalizeSignInSites} from './browser-signin-policy.mjs';
 
 // custom: the program in browserPath (#109), a Firefox- or Chromium-family one.
 export const BROWSER_APPS = Object.freeze(['default', 'edge', 'chrome', 'firefox', 'custom']);
@@ -38,6 +38,7 @@ export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   browserSignIn: toggle(false, '记住登录 / Keep sign-ins'),
   browserSignInMode: choice(BROWSER_SIGNIN_MODES, 'all', '保留登录范围 / Keep sign-ins scope'),
   browserSignInMatch: choice(BROWSER_SIGNIN_MATCH_MODES, 'subdomains', '网站域名匹配方式 / Site domain matching'),
+  browserSignInIsolation: choice(BROWSER_SIGNIN_ISOLATIONS, 'isolated', '白名单登录数据隔离方式 / Selected-sites sign-in isolation'),
   browserSignInSites: {type:'domains',default:Object.freeze([]),maxItems:MAX_SIGNIN_SITES,maxLength:MAX_SIGNIN_SITE_LENGTH,description:'允许保留登录的网站 / Sites allowed to keep sign-ins'},
   browserAttachUser: toggle(false, '远程调试连接 / Remote debugging'),
   browserAttachApp: choice(['default','chrome','edge'], 'default', '远程调试的浏览器 / Remote debugging browser'),

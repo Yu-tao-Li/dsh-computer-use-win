@@ -7,13 +7,15 @@ import { getPublicSuffix, getRegistrableDomain, isPublicSuffix } from './public-
 
 export const BROWSER_SIGNIN_MODES = Object.freeze(['all', 'allowlist']);
 export const BROWSER_SIGNIN_MATCH_MODES = Object.freeze(['subdomains', 'exact']);
+export const BROWSER_SIGNIN_ISOLATIONS = Object.freeze(['isolated', 'shared']);
 export const MAX_SIGNIN_SITES = 64;
 export const MAX_SIGNIN_SITE_LENGTH = 253;
 
 export { getPublicSuffix, getRegistrableDomain, isPublicSuffix };
 
-export const KEPT_PROFILE_DIR_PATTERN = /^kept-(?:edge|chrome|custom-[a-f0-9]{24}|firefox-[a-f0-9]{16}|site-(?:edge|chrome|custom-[a-f0-9]{24})-[a-f0-9]{24})$/;
+export const KEPT_PROFILE_DIR_PATTERN = /^kept-(?:edge|chrome|custom-[a-f0-9]{24}|firefox-[a-f0-9]{16}|allowlist-(?:edge|chrome|custom-[a-f0-9]{24})|site-(?:edge|chrome|custom-[a-f0-9]{24})-[a-f0-9]{24})$/;
 export const KEPT_SITE_DIR_PATTERN = /^kept-site-(edge|chrome|custom-[a-f0-9]{24})-([a-f0-9]{24})$/;
+export const KEPT_ALLOWLIST_SHARED_DIR_PATTERN = /^kept-allowlist-(edge|chrome|custom-[a-f0-9]{24})$/;
 export const KEPT_ALL_DIR_PATTERN = /^kept-(edge|chrome|custom-[a-f0-9]{24}|firefox-[a-f0-9]{16})$/;
 
 const LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -276,6 +278,54 @@ export function shouldBlockSubresourceInSiteScope(rawUrl, { site, sites = [], ma
   return { blocked: false, matchedSite: null };
 }
 
+// Check whether a top-level or subframe Document navigation to `rawUrl` is
+// permitted inside the shared allowlist persistent profile (#142).
+export function isUrlAllowedInSharedAllowlist(rawUrl, { sites = [], match = 'subdomains' } = {}) {
+  const text = String(rawUrl ?? '').trim();
+  if (/^about:(?:blank|srcdoc)$/i.test(text)) return { allowed: true, matchedSite: null };
+  if (!Array.isArray(sites) || !sites.length) return { allowed: false, matchedSite: null };
+  const matched = matchSignInSite(text, { sites, match });
+  if (matched) return { allowed: true, matchedSite: matched };
+  return { allowed: false, matchedSite: null };
+}
+
+// Check whether a non-Document subresource request inside the shared allowlist
+// persistent profile must be blocked: allows allowlisted sites and unrelated
+// external CDNs, while blocking out-of-scope requests sharing a cookie boundary
+// (e.g. non-listed subdomains in exact mode or cleartext http/ws downgrades)
+// with ANY allowlisted site.
+export function shouldBlockSubresourceInSharedAllowlist(rawUrl, { sites = [], match = 'subdomains' } = {}) {
+  if (!rawUrl || !Array.isArray(sites) || !sites.length) return { blocked: false, matchedSite: null };
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl));
+  } catch {
+    return { blocked: false, matchedSite: null };
+  }
+  const proto = parsed.protocol.toLowerCase();
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(proto)) return { blocked: false, matchedSite: null };
+  const normalizedUrl = proto === 'ws:' ? 'http://' + parsed.host + parsed.pathname
+    : proto === 'wss:' ? 'https://' + parsed.host + parsed.pathname
+      : parsed.href;
+  const scope = isUrlAllowedInSharedAllowlist(normalizedUrl, { sites, match });
+  if (scope.allowed) return { blocked: false, matchedSite: scope.matchedSite };
+  const reqHost = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  if (!reqHost) return { blocked: false, matchedSite: null };
+  const reqReg = getRegistrableDomain(reqHost);
+  for (const site of sites) {
+    const siteLower = String(site).toLowerCase().replace(/\.$/, '');
+    const siteReg = getRegistrableDomain(siteLower);
+    const sameCookieBoundary = reqHost === siteLower
+      || reqHost.endsWith('.' + siteLower)
+      || siteLower.endsWith('.' + reqHost)
+      || (Boolean(reqReg) && reqReg === siteReg);
+    if (sameCookieBoundary) {
+      return { blocked: true, matchedSite: null, reason: 'cookieScope' };
+    }
+  }
+  return { blocked: false, matchedSite: null };
+}
+
 // Origin-only safe target description (never leaks pathname, query, or hash).
 export function safeDisplayOrigin(rawUrl) {
   const text = String(rawUrl ?? '').trim();
@@ -287,6 +337,21 @@ export function safeDisplayOrigin(rawUrl) {
     return `${parsed.protocol}//`;
   } catch {
     return 'that address';
+  }
+}
+
+// Bare lowercase hostname for copy-pasteable Settings guidance (never leaks
+// scheme, port, credentials, path, query, or OAuth tokens).
+export function safeDisplayHost(rawUrl) {
+  const text = String(rawUrl ?? '').trim();
+  try {
+    const parsed = new URL(text);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.hostname.toLowerCase().replace(/\.$/, '');
+    }
+    return '';
+  } catch {
+    return '';
   }
 }
 
@@ -304,33 +369,41 @@ export function siteProfileDirName(executableKey, executablePath, site) {
   return `kept-site-${tag}-${siteHash}`;
 }
 
-export function sitePolicyFingerprint({ site, sites = [], match = 'subdomains' } = {}) {
+export function allowlistSharedProfileDirName(executableKey, executablePath) {
+  const tag = browserProfileTag(executableKey, executablePath);
+  return `kept-allowlist-${tag}`;
+}
+
+export function sitePolicyFingerprint({ site = null, sites = [], match = 'subdomains', isolation = 'isolated' } = {}) {
   const matchMode = match === 'exact' ? 'exact' : 'subdomains';
-  // Only rules that could claim a subdomain of `site` affect confinement inside
-  // `site`'s profile; unrelated sites do not force a restart or conflict.
-  const overlapping = matchMode === 'subdomains'
-    ? [...new Set((sites ?? []).filter(other => other !== site && other.endsWith('.' + site)))].sort()
-    : [];
-  return JSON.stringify({ site, matchMode, overlapping });
+  const isoMode = isolation === 'shared' ? 'shared' : 'isolated';
+  const canonicalSites = [...new Set((sites ?? []).map(s => String(s).toLowerCase()))].sort();
+  if (isoMode === 'shared') {
+    return JSON.stringify({ version: 2, isolation: 'shared', matchMode, sites: canonicalSites });
+  }
+  // Include full canonical allowlist because shouldBlockSubresourceInSiteScope
+  // blocks subresources targeting ANY other allowlisted site, not only subdomains.
+  return JSON.stringify({ version: 2, isolation: 'isolated', site, matchMode, sites: canonicalSites });
 }
 
 // Single source of truth for the effective runtime sign-in policy shared by
 // toolSelectionKey (settings.mjs) and signInRoute (dsh-plugin.mjs).
 // Only when both browserEnabled and browserSignIn are on does mode matter, and
-// only in allowlist mode do match and sites affect the running bridge.
+// only in allowlist mode do match, isolation and sites affect the running bridge.
 export function effectiveSignInPolicy(settings = {}) {
   const enabled = Boolean(settings?.browserEnabled !== false && settings?.browserSignIn);
-  if (!enabled) return { enabled: false, mode: 'off', match: 'subdomains', sites: [] };
+  if (!enabled) return { enabled: false, mode: 'off', match: 'subdomains', isolation: 'isolated', sites: [] };
   const mode = settings.browserSignInMode === 'allowlist' ? 'allowlist' : 'all';
-  if (mode !== 'allowlist') return { enabled: true, mode: 'all', match: 'subdomains', sites: [] };
+  if (mode !== 'allowlist') return { enabled: true, mode: 'all', match: 'subdomains', isolation: 'isolated', sites: [] };
   const match = settings.browserSignInMatch === 'exact' ? 'exact' : 'subdomains';
+  const isolation = settings.browserSignInIsolation === 'shared' ? 'shared' : 'isolated';
   const sites = Array.isArray(settings.browserSignInSites) ? [...settings.browserSignInSites] : [];
-  return { enabled: true, mode: 'allowlist', match, sites };
+  return { enabled: true, mode: 'allowlist', match, isolation, sites };
 }
 
 export function effectiveSignInPolicyKey(settings = {}) {
   const p = effectiveSignInPolicy(settings);
-  return JSON.stringify([p.enabled, p.mode, p.match, p.sites]);
+  return JSON.stringify([p.enabled, p.mode, p.match, p.isolation, p.sites]);
 }
 
 export function isSignInPolicyTightening(prev, next) {
@@ -342,6 +415,7 @@ export function isSignInPolicyTightening(prev, next) {
   if (a.mode === 'all' && b.mode === 'allowlist') return true;
   if (a.mode === 'allowlist' && b.mode === 'allowlist') {
     if (a.match === 'subdomains' && b.match === 'exact') return true;
+    if (a.isolation === 'shared' && b.isolation === 'isolated') return true;
     const nextSites = new Set(b.sites);
     if (a.sites.some(site => !nextSites.has(site))) return true;
   }
