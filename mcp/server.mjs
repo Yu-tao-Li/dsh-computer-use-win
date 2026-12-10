@@ -202,7 +202,7 @@ const tools = [
   },
   {
     name: "windows_computer_use_health",
-    description: "Check that the Windows UI Automation backend, screenshot capture, and input stack are available.",
+    description: "Check that the Windows UI Automation backend, screenshot capture, and input stack are available. Returns coordinateSpace:'physical-pixels', physical virtualScreen, primary dpiScale, per-monitor monitors[] (physical bounds, logical size, dpiScale), and virtualScreenLogical when all monitors share one DPI scale.",
     inputSchema: { type: "object", additionalProperties: false, properties: {} }
   },
   {
@@ -292,7 +292,7 @@ const tools = [
   },
   {
     name: "windows_computer_use_element_info",
-    description: "Return UI Automation information for an element id or a screen point. A browser-lane page element id (t1a2b:57) returns its tag, text, value, link and page box.",
+    description: "Return UI Automation information for an element id or a signed physical screen pixel coordinate (not DPI-scaled; may be negative on monitors left/above primary). A browser-lane page element id (t1a2b:57) returns its tag, text, value, link and page box.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -301,14 +301,14 @@ const tools = [
         ...windowTargetProperties,
         ...treeViewProperties,
         ...treeDetailProperties,
-        x: { type: "integer" },
-        y: { type: "integer" }
+        x: { type: "integer", description: "Signed screen physical pixel X (not DPI-scaled)." },
+        y: { type: "integer", description: "Signed screen physical pixel Y (not DPI-scaled)." }
       }
     }
   },
   {
     name: "windows_computer_use_click",
-    description: "Click a screen coordinate or the center of a UI Automation element. dispatch:'auto' (default) = a left click on an element runs in the background (BM_CLICK on a Win32 button, else its UIA Invoke/Toggle pattern); a coordinate click is real SendInput input: the target comes forward for it, a point that shows another window is refused (POINT_COVERED), then the pointer and the foreground go back; dispatch:'background' = PostMessage into the target window's queue (no foreground steal, delivery unverified — Chromium/Electron/UWP may drop it, then retry with foreground); dispatch:'foreground' = always foreground SendInput. With an explicit observationToken, desktop coordinates compensate for movement since that observation; without it they are current screen coordinates. With browserTab, x/y are CSS pixels in the current page screenshot viewport. A page element id (t1a2b:57) is clicked inside the page itself, in the background; a covered element is refused and the covering element is named. Optional modifiers (Control, Shift, Alt) work on Chromium browser clicks for multi-select.",
+    description: "Click a signed screen physical pixel coordinate (not DPI-scaled; may be negative on monitors left/above primary; inspect health.dpiScale/monitors when converting external coordinates) or the center of a UI Automation element. dispatch:'auto' (default) = a left click on an element runs in the background (BM_CLICK on a Win32 button, else its UIA Invoke/Toggle pattern); a coordinate click is real SendInput input: the target comes forward for it, a point that shows another window is refused (POINT_COVERED), then the pointer and the foreground go back (physical SendInput returns sampled at:{x,y} in physical pixels before restore); dispatch:'background' = PostMessage into the target window's queue (no foreground steal, delivery unverified — Chromium/Electron/UWP may drop it, then retry with foreground); dispatch:'foreground' = always foreground SendInput. With an explicit observationToken, desktop coordinates compensate for movement since that observation; without it they are current physical screen coordinates. With browserTab, x/y are CSS pixels in the current page screenshot viewport (independent of Windows display scaling). A page element id (t1a2b:57) is clicked inside the page itself, in the background; a covered element is refused and the covering element is named. Optional modifiers (Control, Shift, Alt) work on Chromium browser clicks for multi-select.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -317,8 +317,8 @@ const tools = [
         ...windowTargetProperties,
         ...browserTabProperty,
         ...treeViewProperties,
-        x: { type: "integer" },
-        y: { type: "integer" },
+        x: { type: "integer", description: "Desktop: signed screen physical pixel X (not DPI-scaled). With browserTab: CSS viewport pixel X." },
+        y: { type: "integer", description: "Desktop: signed screen physical pixel Y (not DPI-scaled). With browserTab: CSS viewport pixel Y." },
         button: { type: "string", enum: ["left", "right", "middle"], default: "left" },
         modifiers: { type: "array", items: { type: "string", enum: ["Control", "Shift", "Alt"] }, maxItems: 3 },
         dispatch: { type: "string", enum: ["auto", "background", "foreground"], default: "auto" }
@@ -327,7 +327,7 @@ const tools = [
   },
   {
     name: "windows_computer_use_double_click",
-    description: "Double click a screen coordinate or the center of a UI Automation element. Supports the same dispatch modes as click (background posts a real WM_LBUTTONDBLCLK). With browserTab, x/y are CSS viewport pixels; page element ids are double-clicked inside the page.",
+    description: "Double click a signed screen physical pixel coordinate (not DPI-scaled; may be negative on monitors left/above primary) or the center of a UI Automation element. Supports the same dispatch modes as click (background posts a real WM_LBUTTONDBLCLK; physical SendInput returns sampled at:{x,y} in physical pixels before pointer restore). With browserTab, x/y are CSS viewport pixels (independent of Windows display scaling); page element ids are double-clicked inside the page.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -336,8 +336,8 @@ const tools = [
         ...windowTargetProperties,
         ...browserTabProperty,
         ...treeViewProperties,
-        x: { type: "integer" },
-        y: { type: "integer" },
+        x: { type: "integer", description: "Desktop: signed screen physical pixel X (not DPI-scaled). With browserTab: CSS viewport pixel X." },
+        y: { type: "integer", description: "Desktop: signed screen physical pixel Y (not DPI-scaled). With browserTab: CSS viewport pixel Y." },
         button: { type: "string", enum: ["left", "right", "middle"], default: "left" },
         dispatch: { type: "string", enum: ["auto", "background", "foreground"], default: "auto" }
       }
@@ -345,7 +345,7 @@ const tools = [
   },
   {
     name: "windows_computer_use_move",
-    description: "Move to a screen coordinate or element. With browserTab, x/y are CSS pixels in the current page screenshot viewport; page element ids hover inside the page. Browser operations do not move the desktop pointer.",
+    description: "Move to a signed screen physical pixel coordinate (not DPI-scaled; may be negative on monitors left/above primary) or UI Automation element; desktop moves return sampled at:{x,y} in physical pixels. With browserTab, x/y are CSS pixels in the current page screenshot viewport (independent of Windows display scaling); page element ids hover inside the page. Browser operations do not move the desktop pointer.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -354,14 +354,14 @@ const tools = [
         ...windowTargetProperties,
         ...browserTabProperty,
         ...treeViewProperties,
-        x: { type: "integer" },
-        y: { type: "integer" }
+        x: { type: "integer", description: "Desktop: signed screen physical pixel X (not DPI-scaled). With browserTab: CSS viewport pixel X." },
+        y: { type: "integer", description: "Desktop: signed screen physical pixel Y (not DPI-scaled). With browserTab: CSS viewport pixel Y." }
       }
     }
   },
   {
     name: "windows_computer_use_drag",
-    description: "Drag through a path of screen coordinates. With browserTab, the path is in CSS pixels of the current page screenshot viewport and input stays inside the page.",
+    description: "Drag through a path of signed screen physical pixel coordinates (not DPI-scaled; may be negative on monitors left/above primary). With browserTab, the path is in CSS pixels of the current page screenshot viewport (independent of Windows display scaling) and input stays inside the page.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -377,8 +377,8 @@ const tools = [
             required: ["x", "y"],
             additionalProperties: false,
             properties: {
-              x: { type: "integer" },
-              y: { type: "integer" }
+              x: { type: "integer", description: "Desktop: signed screen physical pixel X (not DPI-scaled). With browserTab: CSS viewport pixel X." },
+              y: { type: "integer", description: "Desktop: signed screen physical pixel Y (not DPI-scaled). With browserTab: CSS viewport pixel Y." }
             }
           }
         },
@@ -388,7 +388,7 @@ const tools = [
   },
   {
     name: "windows_computer_use_scroll",
-    description: "Scroll at a screen coordinate or an element. An element scrolls in the background first (WM_VSCROLL on a Win32 scroll bar, else the UIA ScrollPattern of the element or of its nearest scrolling ancestor) and reports scrollPercent before/after; otherwise the wheel is real input at the point, with the foreground and pointer given back. Positive deltaY scrolls down; 120 is one wheel notch. With browserTab (the page) or a browser-lane page element id, scroll inside the page in the background.",
+    description: "Scroll at a signed screen physical pixel coordinate (not DPI-scaled; may be negative on monitors left/above primary) or an element. An element scrolls in the background first (WM_VSCROLL on a Win32 scroll bar, else the UIA ScrollPattern of the element or of its nearest scrolling ancestor) and reports scrollPercent before/after; otherwise the wheel is real input at the point, with the foreground and pointer given back. Positive deltaY scrolls down; 120 is one wheel notch. With browserTab (the page, CSS viewport x/y independent of Windows display scaling) or a browser-lane page element id, scroll inside the page in the background.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -397,8 +397,8 @@ const tools = [
         ...windowTargetProperties,
         ...browserTabProperty,
         ...treeViewProperties,
-        x: { type: "integer" },
-        y: { type: "integer" },
+        x: { type: "integer", description: "Desktop: signed screen physical pixel X (not DPI-scaled). With browserTab: CSS viewport pixel X." },
+        y: { type: "integer", description: "Desktop: signed screen physical pixel Y (not DPI-scaled). With browserTab: CSS viewport pixel Y." },
         deltaY: { type: "integer", default: 480 },
         deltaX: { type: "integer", default: 0 }
       }
@@ -534,7 +534,7 @@ const tools = [
   },
   {
     name: "windows_computer_use_screenshot",
-    description: "Capture a window or desktop without querying UIA. Returns an image plus bounds and imageScale for mapping image pixels to SCREEN coordinates: screen = bounds origin + image / imageScale. Use when the accessibility provider is unavailable, or to locate icons visually. Capture does not prove an action succeeded; inspect the resulting state. A minimized window shows only its title strip; the result then says minimized:true with a warning (activate_window restores it). With browserTab, capture that tab's viewport inside the browser, also in the background; its pixels are page pixels, not screen coordinates.",
+    description: "Capture a window or desktop without querying UIA. Returns an image plus bounds (physical pixels) and imageScale for mapping image pixels to physical SCREEN coordinates: screen = bounds origin + image / imageScale (downscaled captures have imageScale < 1). Use when the accessibility provider is unavailable, or to locate icons visually. Capture does not prove an action succeeded; inspect the resulting state. A minimized window shows only its title strip; the result then says minimized:true with a warning (activate_window restores it). With browserTab, capture that tab's viewport inside the browser, also in the background; its pixels are CSS viewport pixels, independent of Windows display scaling.",
     inputSchema: { type: "object", additionalProperties: false, properties: {
       ...windowTargetProperties,
       ...browserTabProperty,
@@ -576,15 +576,15 @@ const tools = [
   },
   {
     name: "windows_computer_use_move_window",
-    description: "Move (not resize) a window to screen coordinates without activating it. Useful for arranging windows, and it also refreshes the homing cache for coordinate-based actions.",
+    description: "Move (not resize) a window to signed screen physical pixel coordinates (not DPI-scaled) without activating it. Useful for arranging windows, and it also refreshes the homing cache for coordinate-based actions.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       required: ["x", "y"],
       properties: {
         ...windowTargetProperties,
-        x: { type: "integer" },
-        y: { type: "integer" }
+        x: { type: "integer", description: "Signed screen physical pixel X (not DPI-scaled)." },
+        y: { type: "integer", description: "Signed screen physical pixel Y (not DPI-scaled)." }
       }
     }
   }
@@ -611,17 +611,17 @@ for (const tool of tools) tool.annotations = toolAnnotations(tool.name);
 const conciseDescriptions = {
   batch: 'Run up to 20 guarded actions on one target (page elements by id or target; expect checks the page), or list, save and run saved workflows (固定工作流) with testCase.' + (learningMode === 'off' ? '' : ' When the user asks to learn (学一下), save app notes with experience.'),
   launch_app: 'Launch an executable, shortcut (.lnk), or installed app (persists after exit); Low disruption opens executables on a hidden desktop. Args and shortcuts need approval.',
-  health: 'Check Windows backend and browser lane status.',
+  health: 'Check Windows backend (physical pixel coordinate space, dpiScale, monitors) and browser lane status.',
   snapshot: 'Screenshot and bounded UIA tree (use OCR if UIA is sparse). browserTab: page outline and viewport.',
   accessibility_tree: 'Read bounded UIA tree (partial tree does not prove absence). browserTab: page outline with element IDs. Check changes with find or wait_for instead of rereading.',
   list_windows: 'List native top-level windows (HWND/PID/responsiveness; minimized ones marked minimized:true) and browserLane tabs.',
-  find: 'Find UIA controls; sparse misses fall back to OCR (OCR hits use SCREEN x/y, not elementId).',
-  element_info: 'Inspect a UIA elementId, page elementId, or SCREEN x/y.',
-  click: 'Click elementId (background) or SCREEN x/y (real pointer, then restores). Page IDs act inside the page.',
-  double_click: 'Double-click elementId or SCREEN x/y (background delivery unverified).',
-  move: 'Move pointer to elementId or SCREEN x/y.',
-  drag: 'Drag across SCREEN points (brings target forward).',
-  scroll: 'Scroll elementId or SCREEN x/y (positive deltaY scrolls down).',
+  find: 'Find UIA controls; sparse misses fall back to OCR (OCR hits use physical SCREEN x/y, not elementId).',
+  element_info: 'Inspect a UIA elementId, page elementId, or physical SCREEN x/y (not DPI-scaled).',
+  click: 'Click elementId (background) or physical SCREEN x/y (not DPI-scaled; real pointer, returns physical at:{x,y}, then restores). browserTab: CSS viewport x/y or page ID.',
+  double_click: 'Double-click elementId or physical SCREEN x/y (not DPI-scaled; SendInput returns physical at:{x,y}; background unverified). browserTab: CSS viewport x/y.',
+  move: 'Move pointer to elementId or physical SCREEN x/y (not DPI-scaled; returns physical at:{x,y}). browserTab: CSS viewport x/y.',
+  drag: 'Drag across physical SCREEN points (not DPI-scaled; brings target forward). browserTab: CSS viewport points.',
+  scroll: 'Scroll elementId or physical SCREEN x/y (not DPI-scaled; positive deltaY scrolls down). browserTab: CSS viewport x/y.',
   type_text: 'Type into focus (Win32 background or clipboard-preserving paste).',
   keypress: 'Send a key chord (e.g. ["ctrl","a"]); thenKeys adds chords in the same foreground lease (Excel Ribbon). Win key blocked; background: 1 printable char.',
   focus: 'Focus a UIA element.',
@@ -629,11 +629,11 @@ const conciseDescriptions = {
   set_value: 'Set value in background (focus moves only in some apps: focus first if Enter must follow); page IDs fill fields; <tab>:address navigates; new-tab opens background tab.',
   activate_window: 'Bring target window to foreground; restores a minimized one (restored:true).',
   wait: 'Pause briefly before next observation.',
-  ocr: 'Read visible text via OCR; a literal query returns only matching lines; word x/y are SCREEN coordinates.',
-  screenshot: 'Capture window/screen; SCREEN = origin + px / imageScale. browserTab: viewport pixels.',
+  ocr: 'Read visible text via OCR; a literal query returns only matching lines; word x/y are physical SCREEN pixels.',
+  screenshot: 'Capture window/screen; physical SCREEN = bounds origin + px / imageScale. browserTab: CSS viewport pixels.',
   wait_for: 'Wait for window, UIA element, or literal OCR text.',
   close_window: 'Post WM_CLOSE in background.',
-  move_window: 'Move window to SCREEN x/y; updates coordinate homing.'
+  move_window: 'Move window to physical SCREEN x/y (not DPI-scaled); updates coordinate homing.'
 };
 const browserOnlyDescriptions = {
   health: ['Check browser lane availability.', 'Check browser lane status.'],
@@ -659,24 +659,24 @@ const browserOnlyDescriptions = {
   batch: ['Run 1–20 planned browser actions on one browserTab, in order, then observe once. A step may name its element by target {text|rowText, controlType, state, match:one|first|all} instead of elementId, matched on the live page; expect {target, count, timeoutMs} checks the page and stops the plan when it does not hold.', 'Run guarded browser actions (elements by id or target; expect checks the page) or save/run a saved workflow (固定工作流) with testCase.' + (learningMode === 'off' ? '' : ' When the user asks to learn (学一下), save site notes with experience.')]
 };
 const desktopOnlyDescriptions = {
-  health: ['Check that the Windows UI Automation backend, screenshot capture, and input stack are available.', 'Check Windows backend status.'],
+  health: ['Check that the Windows UI Automation backend, screenshot capture, and input stack are available. Returns coordinateSpace:"physical-pixels", physical virtualScreen, primary dpiScale, per-monitor monitors[], and virtualScreenLogical when DPI is uniform.', 'Check Windows backend status (physical pixel space, dpiScale, monitors).'],
   snapshot: ['Capture a screenshot and a UI Automation tree for the active window or desktop.' + webContentNote, 'Screenshot and bounded UIA tree (use OCR if UIA is sparse).'],
   accessibility_tree: ['Read the UI Automation tree without taking a screenshot.' + webContentNote, 'Read bounded UIA tree (partial tree does not prove absence). Check changes with find or wait_for instead of rereading.'],
   list_windows: ['List top-level windows visible to Windows UI Automation. Minimized windows are listed too, marked minimized:true; activate_window restores them.', 'List native top-level windows (HWND/PID/responsiveness; minimized ones marked minimized:true).'],
-  find: ['Find UIA elements by name, automation id, class, value or type. When UIA is sparse or incomplete and no match is found, read visible text with OCR if ocrFallback is enabled and controlType is unset. OCR cannot verify UIA control types. OCR candidates have SCREEN coordinates and source:\'ocr\', not UIA element ids. If the literal query misses, inspect ocr.lines and reformulate using the visible text.', 'Find UIA controls; sparse misses fall back to OCR (OCR hits use SCREEN x/y, not elementId).'],
-  element_info: ['Return UI Automation information for an element id or a screen point.', 'Inspect a UIA elementId or SCREEN x/y.'],
-  click: ['Click a screen coordinate or the center of a UI Automation element. dispatch:\'auto\' (default) = a left click on an element runs in the background (BM_CLICK on a Win32 button, else its UIA Invoke/Toggle pattern); a coordinate click is real SendInput input: the target comes forward for it, a point that shows another window is refused (POINT_COVERED), then the pointer and the foreground go back; dispatch:\'background\' = PostMessage into the target window\'s queue; dispatch:\'foreground\' = always foreground SendInput. With an explicit observationToken, desktop coordinates compensate for movement since that observation.', 'Click UIA elementId (background) or SCREEN x/y (real pointer, then restores).'],
-  double_click: ['Double click a screen coordinate or the center of a UI Automation element. Supports the same dispatch modes as click (background posts a real WM_LBUTTONDBLCLK).', 'Double-click UIA elementId or SCREEN x/y (background delivery unverified).'],
-  move: ['Move to a screen coordinate or UI Automation element.', 'Move pointer to UIA elementId or SCREEN x/y.'],
-  drag: ['Drag through a path of screen coordinates.', 'Drag across SCREEN points (brings target forward).'],
-  scroll: ['Scroll at a screen coordinate or a UI Automation element. An element scrolls in the background first and reports scrollPercent before/after; otherwise the wheel is real input at the point, with the foreground and pointer given back. Positive deltaY scrolls down; 120 is one wheel notch.', 'Scroll UIA elementId or SCREEN x/y (positive deltaY scrolls down).'],
+  find: ['Find UIA elements by name, automation id, class, value or type. When UIA is sparse or incomplete and no match is found, read visible text with OCR if ocrFallback is enabled and controlType is unset. OCR cannot verify UIA control types. OCR candidates have signed physical SCREEN coordinates (not DPI-scaled) and source:\'ocr\', not UIA element ids. If the literal query misses, inspect ocr.lines and reformulate using the visible text.', 'Find UIA controls; sparse misses fall back to OCR (OCR hits use physical SCREEN x/y, not elementId).'],
+  element_info: ['Return UI Automation information for an element id or a signed physical screen pixel point (not DPI-scaled).', 'Inspect a UIA elementId or physical SCREEN x/y (not DPI-scaled).'],
+  click: ['Click a signed screen physical pixel coordinate (not DPI-scaled; inspect health.dpiScale/monitors when converting external coordinates) or the center of a UI Automation element. dispatch:\'auto\' (default) = a left click on an element runs in the background (BM_CLICK on a Win32 button, else its UIA Invoke/Toggle pattern); a coordinate click is real SendInput input: the target comes forward for it, a point that shows another window is refused (POINT_COVERED), physical SendInput returns sampled at:{x,y} in physical pixels, then the pointer and the foreground go back; dispatch:\'background\' = PostMessage into the target window\'s queue; dispatch:\'foreground\' = always foreground SendInput. With an explicit observationToken, desktop coordinates compensate for movement since that observation.', 'Click UIA elementId (background) or physical SCREEN x/y (not DPI-scaled; real pointer, returns physical at:{x,y}, then restores).'],
+  double_click: ['Double click a signed screen physical pixel coordinate (not DPI-scaled) or the center of a UI Automation element. Supports the same dispatch modes as click (background posts a real WM_LBUTTONDBLCLK; physical SendInput returns sampled at:{x,y} in physical pixels before pointer restore).', 'Double-click UIA elementId or physical SCREEN x/y (not DPI-scaled; SendInput returns physical at:{x,y}; background unverified).'],
+  move: ['Move to a signed screen physical pixel coordinate (not DPI-scaled) or UI Automation element; returns sampled at:{x,y} in physical pixels.', 'Move pointer to UIA elementId or physical SCREEN x/y (not DPI-scaled; returns physical at:{x,y}).'],
+  drag: ['Drag through a path of signed screen physical pixel coordinates (not DPI-scaled).', 'Drag across physical SCREEN points (not DPI-scaled; brings target forward).'],
+  scroll: ['Scroll at a signed screen physical pixel coordinate (not DPI-scaled) or a UI Automation element. An element scrolls in the background first and reports scrollPercent before/after; otherwise the wheel is real input at the point, with the foreground and pointer given back. Positive deltaY scrolls down; 120 is one wheel notch.', 'Scroll UIA elementId or physical SCREEN x/y (not DPI-scaled; positive deltaY scrolls down).'],
   type_text: ['Type text into the focused control of the target (or active) window. method:\'auto\' (default) uses EM_REPLACESEL for focused Win32 edits or clipboard paste; method:\'clipboard\' always pastes; method:\'sendinput\' sends Unicode key events; method:\'background\' posts WM_CHAR to the focused control.', 'Type into focus (Win32 background or clipboard-preserving paste).'],
   keypress: ['Press a key or key chord, such as Ctrl+L, Enter, Alt+F4, or Shift+Tab. The Windows key is blocked by design. The keys go to the target window, else the window DSH last worked in this turn, else the window in front.', 'Send a key chord (e.g. ["ctrl","a"]); thenKeys adds chords in the same foreground lease (Excel Ribbon). Win key blocked; background: 1 printable char.'],
   focus: ['Set keyboard focus to a UI Automation element.', 'Focus a UIA element.'],
   invoke: ['Invoke a UI Automation element in the background: BM_CLICK on a Win32 button, else its Invoke, Toggle, SelectionItem, or ExpandCollapse pattern, with click fallback. action expands, collapses or scrolls the element into view instead.', 'Invoke/toggle/select/expand a UIA element in background (optional click fallback).'],
   set_value: ['Set a value in the background (EM_REPLACESEL on a Win32 edit, else the UI Automation ValuePattern), or focus and type as fallback. When a key must follow in that field, call focus on the element first.', 'Set UIA element value in background (focus first if Enter must follow).'],
   activate_window: ['Bring a top-level window to the foreground by title substring, process id, or native HWND. A minimized window is restored first; the result then says restored:true.', 'Bring target window to foreground; restores a minimized one (restored:true).'],
-  screenshot: ['Capture a window or desktop without querying UIA. Returns an image plus bounds and imageScale for mapping image pixels to SCREEN coordinates: screen = bounds origin + image / imageScale.', 'Capture window/screen; SCREEN = origin + px / imageScale.'],
+  screenshot: ['Capture a window or desktop without querying UIA. Returns an image plus physical bounds and imageScale for mapping image pixels to physical SCREEN coordinates: screen = bounds origin + image / imageScale (downscaled captures have imageScale < 1).', 'Capture window/screen; physical SCREEN = bounds origin + px / imageScale.'],
   wait_for: ['Wait for a window, a UIA element, or literal visible OCR text to appear/disappear. condition:\'window\' uses native window enumeration; \'element\' uses a bounded UIA query; \'text\' uses OCR without UIA.', 'Wait for window, UIA element, or literal OCR text.'],
   close_window: ['Close a window gracefully by posting WM_CLOSE (the app can veto with a save dialog).', 'Post WM_CLOSE in background.'],
   batch: ['Run 1–20 already-planned actions on one explicit window, in order, then observe once. Each action retains its normal validation, enabled-tool checks, stop and input guards.', 'Run guarded window actions or save/run a saved workflow (固定工作流) with testCase.' + (learningMode === 'off' ? '' : ' When the user asks to learn (学一下), save app notes with experience.')]

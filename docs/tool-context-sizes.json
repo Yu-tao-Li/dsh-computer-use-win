@@ -5,15 +5,15 @@
     {
       "mode": "full",
       "tools": 26,
-      "utf16CodeUnits": 34274,
-      "utf8Bytes": 34290,
+      "utf16CodeUnits": 34755,
+      "utf8Bytes": 34771,
       "instructionsUtf16CodeUnits": 4389
     },
     {
       "mode": "lite",
       "tools": 12,
-      "utf16CodeUnits": 17555,
-      "utf8Bytes": 17571,
+      "utf16CodeUnits": 17706,
+      "utf8Bytes": 17722,
       "instructionsUtf16CodeUnits": 4389
     },
     {
@@ -42,8 +42,8 @@
     {
       "mode": "desktopOnly",
       "tools": 26,
-      "utf16CodeUnits": 32647,
-      "utf8Bytes": 32663,
+      "utf16CodeUnits": 32979,
+      "utf8Bytes": 32995,
       "instructionsUtf16CodeUnits": 1889
     },
     {
