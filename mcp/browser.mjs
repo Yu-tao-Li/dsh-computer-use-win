@@ -1043,10 +1043,11 @@ export function isTransientLocateError(error) {
   return /(?:Cannot find context|Execution context was destroyed|Inspected target navigated or closed|Frame with the given id was not found|No frame for given id|Cannot find default execution context|Node with given id does not belong to the document|Document changed|frame was detached|Navigation interrupted)/i.test(msg);
 }
 
-// Pure production runner for browser batch `expect` (#136): verifies count on a
-// consistent document/load generation, propagates bounded per-read timeouts,
-// retries only classified transient navigation/frame errors within timeoutMs,
-// and never accepts a stale-generation count when the deadline expires.
+// Pure production runner for browser batch `expect` (#136): enforces a single
+// absolute deadline across locate and state reads (rejecting late arrivals),
+// detects new windows/tabs opened during the wait (matching or not), verifies
+// consistent document/load generation, and retries only classified transient
+// navigation/frame errors within timeoutMs.
 export async function runBatchExpect({
   locator,
   min,
@@ -1054,6 +1055,7 @@ export async function runBatchExpect({
   timeoutMs = 0,
   deadline,
   batchDeadline,
+  baselineWindows = null,
   locate,
   state,
   isCancelled,
@@ -1061,41 +1063,86 @@ export async function runBatchExpect({
   classifyError,
   now = Date.now,
 }) {
+  const startedAt = now();
   const hardEnd = Math.min(deadline, batchDeadline);
-  const until = Math.min(now() + timeoutMs, hardEnd);
-  let found = null, syncedBefore = null, satisfied = false, staleDocument = false;
-  const readTimeout = () => {
-    const cap = timeoutMs > 0 ? Math.max(until - now(), 100) : Math.max(hardEnd - now(), 100);
-    return Math.max(100, Math.min(15000, cap));
+  const expectEnd = timeoutMs > 0 ? Math.min(startedAt + timeoutMs, hardEnd) : hardEnd;
+  const hasNewWindow = windows => Array.isArray(baselineWindows) && Array.isArray(windows) && windows.some(id => !baselineWindows.includes(id));
+  const remainingBudget = () => {
+    const rem = expectEnd - now();
+    return rem <= 0 ? 0 : Math.min(15000, rem);
   };
+  const expiredAfterRead = () => {
+    const t = now();
+    if (t >= hardEnd) return 'deadline';
+    if (timeoutMs > 0 && t > expectEnd) return 'expectation';
+    return null;
+  };
+  let found = null, syncedBefore = null, satisfied = false, staleDocument = false, timedOut = false;
   for (;;) {
     if (isCancelled()) return { ok: false, reason: 'cancelled', found, syncedBefore };
-    try { found = await locate(locator, readTimeout()); }
+    const locBudget = remainingBudget();
+    if (locBudget <= 0) {
+      const reason = now() >= hardEnd ? 'deadline' : 'expectation';
+      return { ok: false, reason, timedOut: reason === 'expectation', found, syncedBefore };
+    }
+    try { found = await locate(locator, locBudget); }
     catch (error) {
       if (isCancelled()) return { ok: false, reason: 'cancelled', found, syncedBefore };
       const kind = classifyError(error);
       if (kind !== 'error') return { ok: false, reason: kind, error: error.message, found, syncedBefore };
-      if (isTransientLocateError(error) && now() < until) {
-        const waitMs = Math.min(250, Math.max(20, until - now()));
+      if (/^BROWSER_TIMEOUT\b/.test(String(error?.message ?? ''))) {
+        const exp = expiredAfterRead();
+        if (exp) return { ok: false, reason: exp, timedOut: exp === 'expectation', found, syncedBefore };
+      }
+      if (isTransientLocateError(error) && timeoutMs > 0 && now() < expectEnd) {
+        const waitMs = Math.min(250, Math.max(20, expectEnd - now()));
         if (!await wait(waitMs)) return { ok: false, reason: 'cancelled', found, syncedBefore };
         continue;
       }
       return { ok: false, reason: 'error', error: error.message, found, syncedBefore };
     }
+    if (isCancelled()) return { ok: false, reason: 'cancelled', found, syncedBefore };
     if (found?.dialog) {
       return { ok: false, reason: 'dialog', dialog: found.dialog, error: 'BROWSER_DIALOG_OPEN: a JavaScript dialog opened while checking expect.', found, syncedBefore };
     }
-    if (isCancelled()) return { ok: false, reason: 'cancelled', found, syncedBefore };
+    if (hasNewWindow(found?.windows)) {
+      return { ok: false, reason: 'newWindow', error: 'BATCH_NEW_WINDOW: a new browser tab or window opened while checking expect.', found, syncedBefore: null };
+    }
+    const postLocateExpired = expiredAfterRead();
+    if (postLocateExpired) {
+      return { ok: false, reason: postLocateExpired, timedOut: postLocateExpired === 'expectation', found, syncedBefore: null };
+    }
     if (found && found.count >= min && found.count <= max) {
-      const synced = await state(readTimeout());
-      if (isCancelled()) return { ok: false, reason: 'cancelled', found, syncedBefore };
-      if (synced.closed) return { ok: false, reason: 'targetClosed', error: 'BROWSER_TAB_CLOSED: the tab closed during expect.', found, syncedBefore };
-      if (synced.dialog) return { ok: false, reason: 'dialog', dialog: synced.dialog, error: 'BROWSER_DIALOG_OPEN: a JavaScript dialog opened during expect.', found, syncedBefore };
+      const stateBudget = remainingBudget();
+      if (stateBudget <= 0) {
+        const reason = now() >= hardEnd ? 'deadline' : 'expectation';
+        return { ok: false, reason, timedOut: reason === 'expectation', found, syncedBefore: null };
+      }
+      let synced;
+      try { synced = await state(stateBudget); }
+      catch (error) {
+        if (isCancelled()) return { ok: false, reason: 'cancelled', found, syncedBefore: null };
+        if (/^BROWSER_TIMEOUT\b/.test(String(error?.message ?? ''))) {
+          const exp = expiredAfterRead();
+          if (exp) return { ok: false, reason: exp, timedOut: exp === 'expectation', found, syncedBefore: null };
+        }
+        return { ok: false, reason: classifyError(error), error: error.message, found, syncedBefore: null };
+      }
+      if (isCancelled()) return { ok: false, reason: 'cancelled', found, syncedBefore: null };
+      if (synced.closed) return { ok: false, reason: 'targetClosed', error: 'BROWSER_TAB_CLOSED: the tab closed during expect.', found, syncedBefore: null };
+      if (synced.dialog) return { ok: false, reason: 'dialog', dialog: synced.dialog, error: 'BROWSER_DIALOG_OPEN: a JavaScript dialog opened during expect.', found, syncedBefore: null };
+      if (hasNewWindow(synced.windows)) {
+        return { ok: false, reason: 'newWindow', error: 'BATCH_NEW_WINDOW: a new browser tab or window opened during expect.', found, syncedBefore: null };
+      }
+      const postStateExpired = expiredAfterRead();
+      if (postStateExpired) {
+        return { ok: false, reason: postStateExpired, timedOut: postStateExpired === 'expectation', found, syncedBefore: null };
+      }
       const docMismatch = (found.document !== undefined && synced.document !== found.document)
         || (found.load !== undefined && synced.load !== found.load);
       if (docMismatch) {
         syncedBefore = synced;
-        if (now() < until) continue;
+        if (timeoutMs > 0 && now() < expectEnd) continue;
         staleDocument = true;
         break;
       }
@@ -1103,12 +1150,13 @@ export async function runBatchExpect({
       satisfied = true;
       break;
     }
-    const remainingMs = until - now();
-    if (remainingMs <= 0) break;
+    if (timeoutMs <= 0) break;
+    const remainingMs = expectEnd - now();
+    if (remainingMs <= 0) { timedOut = true; break; }
     const waitMs = Math.min(250, Math.max(20, remainingMs));
     if (!await wait(waitMs)) return { ok: false, reason: 'cancelled', found, syncedBefore };
   }
-  return { ok: satisfied, reason: satisfied ? null : 'expectation', staleDocument, found, syncedBefore };
+  return { ok: satisfied, reason: satisfied ? null : 'expectation', staleDocument, timedOut, found, syncedBefore };
 }
 
 // Flatten the CDP accessibility tree into indented lines. Unnamed wrappers
@@ -2520,8 +2568,8 @@ export class BrowserLane {
 
   // The agent browser shows only its own isolated tabs; a user's browser shows
   // web pages and blank new tabs, not settings or other browser pages.
-  async pages(browser) {
-    const { targetInfos } = await browser.cdp.send('Target.getTargets');
+  async pages(browser, timeoutMs = 15000) {
+    const { targetInfos } = await browser.cdp.send('Target.getTargets', {}, undefined, timeoutMs);
     const listed = targetInfos.filter(info => info.type === 'page' && (browser.contextId ? info.browserContextId === browser.contextId : !INTERNAL_PAGE.test(info.url) || BLANK_PAGE.test(info.url)))
       .map(info => this.tabFor(browser, info));
     if (personal(browser) || this.inWsl) this.syncUserTabs();
@@ -2733,14 +2781,16 @@ export class BrowserLane {
   async batchState(args, request) {
     const tab = await this.findTab(args.browserTab, request);
     await this.session(tab);
-    const timeoutMs = Number.isFinite(args?.timeoutMs) ? Math.max(100, Math.min(15000, Math.floor(args.timeoutMs))) : 15000;
-    const { targetInfo } = await tab.browser.cdp.send('Target.getTargetInfo', { targetId: tab.targetId }, undefined, timeoutMs);
+    const budget = Number.isFinite(args?.timeoutMs) ? Math.max(1, Math.min(15000, Math.floor(args.timeoutMs))) : 15000;
+    const deadlineAt = Date.now() + budget;
+    const rem = () => { const ms = deadlineAt - Date.now(); if (ms <= 0) fail('BROWSER_TIMEOUT', `batchState exceeded ${budget} ms`); return Math.min(15000, ms); };
+    const { targetInfo } = await tab.browser.cdp.send('Target.getTargetInfo', { targetId: tab.targetId }, undefined, rem());
     if (Number.isInteger(targetInfo?.documentVersion) && tab.documentVersion !== targetInfo.documentVersion) {
       tab.documentVersion = targetInfo.documentVersion;
       if (personal(tab.browser)) this.syncUserTabs();
     }
     return { url: targetInfo.url, document: tab.document, load: tab.loadSeq, dialog: !!tab.dialog, closed: !!tab.closed,
-      windows: (await this.pages(tab.browser)).map(item => item.key).sort() };
+      windows: (await this.pages(tab.browser, rem())).map(item => item.key).sort() };
   }
 
   async session(tab) {
@@ -2960,12 +3010,14 @@ export class BrowserLane {
     }
   }
 
-  async redactNodes(tab, nodes) {
+  async redactNodes(tab, nodes, deadlineAt) {
     await Promise.all(nodes.filter(node => node.value?.value && node.backendDOMNodeId).map(async node => {
       let sensitive = property(node,'protected') === true;
       if (!sensitive) {
         try {
-          const {node:dom} = await this.send(tab,'DOM.describeNode',{backendNodeId:node.backendDOMNodeId,depth:0});
+          const timeoutMs = deadlineAt ? Math.max(1, Math.min(15000, deadlineAt - Date.now())) : 15000;
+          if (deadlineAt && deadlineAt - Date.now() <= 0) throw new Error('BROWSER_TIMEOUT: locate deadline reached');
+          const {node:dom} = await this.send(tab,'DOM.describeNode',{backendNodeId:node.backendDOMNodeId,depth:0},timeoutMs);
           const rawAttrs = dom.attributes ?? [];
           for (let i = 0; i + 1 < rawAttrs.length; i += 2) {
             const attrName = rawAttrs[i], attrVal = rawAttrs[i + 1];
@@ -2986,8 +3038,10 @@ export class BrowserLane {
     return nodes;
   }
 
-  async checkLocation(tab, request) {
-    try { tab.url = (await this.send(tab, 'Runtime.evaluate', { expression: 'location.href', returnByValue: true })).result.value ?? tab.url; } catch { }
+  async checkLocation(tab, request, deadlineAt) {
+    const timeoutMs = deadlineAt ? Math.max(1, Math.min(15000, deadlineAt - Date.now())) : 15000;
+    if (deadlineAt && deadlineAt - Date.now() <= 0) fail('BROWSER_TIMEOUT', 'locate deadline reached');
+    try { tab.url = (await this.send(tab, 'Runtime.evaluate', { expression: 'location.href', returnByValue: true }, timeoutMs)).result.value ?? tab.url; } catch { }
     this.guardPage(tab, request);
     for (const [frameId, frame] of [...(tab.frames?.entries() ?? [])]) {
       if (frame.parentId && !/^about:(?:blank|srcdoc)$/i.test(frame.url ?? '')) {
@@ -3797,22 +3851,30 @@ export class BrowserLane {
     if (tab.closed || tab.crashed) fail('BROWSER_TAB_CLOSED', 'The page closed while locating elements.');
     if (tab.dialog) return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
     this.guardPage(tab, request);
-    const readTimeout = Number.isFinite(args?.timeoutMs) ? Math.max(100, Math.min(15000, Math.floor(args.timeoutMs))) : 15000;
+    const readBudget = Number.isFinite(args?.timeoutMs) ? Math.max(1, Math.min(15000, Math.floor(args.timeoutMs))) : 15000;
+    const deadlineAt = Date.now() + readBudget;
+    const rem = () => { const ms = deadlineAt - Date.now(); if (ms <= 0) fail('BROWSER_TIMEOUT', `locate exceeded ${readBudget} ms`); return Math.min(15000, ms); };
     const docBefore = tab.document, loadBefore = tab.loadSeq;
-    const ax = await this.untilDialog(tab, this.frames.readAX(tab, request, readTimeout));
+    const ax = await this.untilDialog(tab, this.frames.readAX(tab, request, rem()));
     if (ax === null || tab.dialog) return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
     const { nodes } = ax;
-    if (await this.untilDialog(tab, this.redactNodes(tab, nodes)) === null || tab.dialog) {
+    if (await this.untilDialog(tab, this.redactNodes(tab, nodes, deadlineAt)) === null || tab.dialog) {
       return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
     }
-    if (await this.untilDialog(tab, this.checkLocation(tab, request)) === null || tab.dialog) {
+    if (await this.untilDialog(tab, this.checkLocation(tab, request, deadlineAt)) === null || tab.dialog) {
       return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
     }
+    const pageList = await this.untilDialog(tab, this.pages(tab.browser, rem()));
+    if (pageList === null || tab.dialog) {
+      return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
+    }
+    if (Date.now() > deadlineAt) fail('BROWSER_TIMEOUT', `locate exceeded ${readBudget} ms`);
     if (tab.document !== docBefore || tab.loadSeq !== loadBefore) {
       throw new Error('Document changed during locate');
     }
+    const windows = pageList.map(item => item.key).sort();
     const { count, matches } = locatePageNodes(nodes, args.locator ?? {}, args.limit ?? 50);
-    return { meta: { ok: true, action: 'locate', channel: 'browser', tab: this.describeTab(tab), document: docBefore, load: loadBefore, count, matches: matches.map(({ node, row }) => {
+    return { meta: { ok: true, action: 'locate', channel: 'browser', tab: this.describeTab(tab), document: docBefore, load: loadBefore, windows, count, matches: matches.map(({ node, row }) => {
       const role = node.role?.value ?? '', name = squash(node.name?.value), value = squash(node.value?.value);
       const id = this.idFor(tab, node.backendDOMNodeId);
       const states = {};

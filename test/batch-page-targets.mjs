@@ -204,7 +204,65 @@ matcher.frames = true;
   assert.equal(res.ok, false);
   assert.equal(res.reason, 'cancelled');
 }
+// 4) Strict single absolute deadline (Codex Round-3 P1.2):
+// 4a) expect.timeoutMs=20, locate takes 45ms -> rejected as expectation; locate budget <= 20, state not called.
+{
+  let t = 1000, stateCalls = 0;
+  const locateBudgets = [];
+  const res = await runBatchExpect({
+    locator: { text: 'Ready' }, min: 1, max: 50, timeoutMs: 20, deadline: 10000, batchDeadline: 10000,
+    locate: async (_loc, ms) => { locateBudgets.push(ms); t += 45; return { count: 1, document: 'd1', load: 1, matches: [] }; },
+    state: async () => { stateCalls++; return { document: 'd1', load: 1, closed: false, dialog: false, windows: ['t1'] }; },
+    isCancelled: () => false, wait: async () => true, classifyError: () => 'error', now: () => t,
+  });
+  assert.equal(res.ok, false, 'Late locate after timeoutMs=20 must fail');
+  assert.equal(res.reason, 'expectation');
+  assert.deepEqual(locateBudgets, [20]);
+  assert.equal(stateCalls, 0);
+}
+// 4b) expect.timeoutMs=20, locate takes 10ms, state takes 35ms -> rejected as expectation; state budget <= 10.
+{
+  let t = 1000;
+  const stateBudgets = [];
+  const res = await runBatchExpect({
+    locator: { text: 'Ready' }, min: 1, max: 50, timeoutMs: 20, deadline: 10000, batchDeadline: 10000,
+    locate: async () => { t += 10; return { count: 1, document: 'd1', load: 1, windows: ['t1'], matches: [] }; },
+    state: async (ms) => { stateBudgets.push(ms); t += 35; return { document: 'd1', load: 1, closed: false, dialog: false, windows: ['t1'] }; },
+    isCancelled: () => false, wait: async () => true, classifyError: () => 'error', now: () => t,
+  });
+  assert.equal(res.ok, false, 'Late state after timeoutMs=20 must fail');
+  assert.equal(res.reason, 'expectation');
+  assert.deepEqual(stateBudgets, [10]);
+}
+// 4c) Batch hard deadline=25ms while expect.timeoutMs=500 -> rejected as deadline at 55ms.
+{
+  let t = 1000;
+  const locateBudgets = [];
+  const res = await runBatchExpect({
+    locator: { text: 'Ready' }, min: 1, max: 50, timeoutMs: 500, deadline: 1025, batchDeadline: 1025,
+    locate: async (_loc, ms) => { locateBudgets.push(ms); t += 55; return { count: 1, document: 'd1', load: 1, windows: ['t1'], matches: [] }; },
+    state: async () => ({ document: 'd1', load: 1, closed: false, dialog: false, windows: ['t1'] }),
+    isCancelled: () => false, wait: async () => true, classifyError: () => 'error', now: () => t,
+  });
+  assert.equal(res.ok, false, 'Match arriving past batch deadline must fail');
+  assert.equal(res.reason, 'deadline');
+  assert.deepEqual(locateBudgets, [25]);
+}
+// 4d) New window detected during non-matching expect returns newWindow immediately without updating baseline.
+{
+  const res = await runBatchExpect({
+    locator: { text: 'Never' }, min: 1, max: 50, timeoutMs: 500, deadline: 10000, batchDeadline: 10000,
+    baselineWindows: ['t1'],
+    locate: async () => ({ count: 0, document: 'd1', load: 1, windows: ['t1', 't2'], matches: [] }),
+    state: async () => ({ document: 'd1', load: 1, closed: false, dialog: false, windows: ['t1', 't2'] }),
+    isCancelled: () => false, wait: async () => true, classifyError: () => 'error', now: () => 1000,
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'newWindow');
+  assert.equal(res.syncedBefore, null);
+}
 matcher.expectGenerationAndCancel = true;
+matcher.expectStrictDeadlineAndNewWindow = true;
 
 const fixture = `<!doctype html><meta charset="utf-8"><title>Targets fixture</title>
 <p id="status">共 0 项</p>
@@ -313,12 +371,19 @@ const r2LonelyFixture = `<!doctype html><meta charset="utf-8"><title>Lonely row 
   <div id="settings-pane"><input type="checkbox" id="settings-cb"> <span>Dark mode</span></div>
 </div>`;
 
+const r3PopupFixture = `<!doctype html><meta charset="utf-8"><title>Round 3 popup fixture</title>
+<button id="delayed-popup" onclick="setTimeout(()=>{const w=window.open('/destination');if(w)document.querySelector('#p-status').textContent='Ready after popup';},300)">Delayed Popup</button>
+<button id="instant-popup" onclick="window.open('/destination')">Instant Popup</button>
+<button id="after-popup" onclick="document.querySelector('#p-out').textContent='MUST_NOT_CLICK_AFTER_POPUP'">After Popup Click</button>
+<p id="p-status">Waiting</p><p id="p-out">Clean</p>`;
+
 const site = http.createServer((request, response) => {
   response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
   if (request.url.startsWith('/destination')) response.end(destinationFixture);
   else if (request.url.startsWith('/edges')) response.end(edgeFixture);
   else if (request.url.startsWith('/r2-lonely')) response.end(r2LonelyFixture);
   else if (request.url.startsWith('/r2')) response.end(r2Fixture);
+  else if (request.url.startsWith('/r3-popup')) response.end(r3PopupFixture);
   else response.end(fixture);
 });
 await new Promise(resolve => site.listen(0, '127.0.0.1', resolve));
@@ -514,6 +579,43 @@ try {
   await call('keypress', { browserTab: tab, keys: ['Escape'] });
   await call('close_window', { browserTab: tab });
   report.round2AdversarialRegressions = true;
+
+  // Codex Round-3 real Chromium adversarial regressions (P1.1 & P2):
+  // P1.1: Delayed popup opening DURING expect (even when the expected text then
+  // appears) MUST stop with stopReason "newWindow" and never run step 3.
+  tab = await open('/r3-popup');
+  const delayedPopupBtnId = good(await call('find', { browserTab: tab, query: 'Delayed Popup', controlType: 'button' })).results[0].id;
+  result = await batch(tab, [
+    { action: 'click', arguments: { elementId: delayedPopupBtnId } },
+    { action: 'expect', arguments: { target: { text: 'Ready after popup' }, timeoutMs: 4000 } },
+    { action: 'click', arguments: { target: { text: 'After Popup Click', controlType: 'button' } } }
+  ]);
+  assert.equal(result.isError, true);
+  assert.equal(data(result).stopReason, 'newWindow', JSON.stringify(data(result)));
+  assert.equal(data(result).completed, 1, 'expect must not consume or continue after a new tab opens');
+  assert.equal(await shows(tab, 'MUST_NOT_CLICK_AFTER_POPUP'), false, 'Step 3 must not run after popup opened during expect');
+  // Close any popup tab opened during the test.
+  for (const listedTab of good(await call('list_windows')).browserLane?.browsers?.flatMap(b => b.tabs ?? []) ?? []) {
+    await call('close_window', { browserTab: listedTab.id });
+  }
+  // P2: Plain elementId click opening a popup must isolate openedTabs title/URL behind pageContentBoundary.
+  tab = await open('/r3-popup');
+  const instantPopupBtnId = good(await call('find', { browserTab: tab, query: 'Instant Popup', controlType: 'button' })).results[0].id;
+  const afterPopupBtnId = good(await call('find', { browserTab: tab, query: 'After Popup Click', controlType: 'button' })).results[0].id;
+  result = await batch(tab, [
+    { action: 'click', arguments: { elementId: instantPopupBtnId } },
+    { action: 'click', arguments: { elementId: afterPopupBtnId } }
+  ]);
+  assert.equal(result.isError, true);
+  const popSummary = data(result);
+  assert.equal(popSummary.stopReason, 'newWindow', JSON.stringify(popSummary));
+  assert.equal(result.content[0].text.includes('/destination'), false, 'Trusted JSON block must not leak untrusted openedTabs URL');
+  assert.match(popSummary.pageContentBoundary ?? '', /^wcu_untrusted_[0-9a-f]{32}$/);
+  assert.ok(detailsText(result).includes('/destination'), 'openedTabs URL must appear inside Batch page details boundary block');
+  for (const listedTab of good(await call('list_windows')).browserLane?.browsers?.flatMap(b => b.tabs ?? []) ?? []) {
+    await call('close_window', { browserTab: listedTab.id });
+  }
+  report.round3PopupAndBoundaryRegressions = true;
 
   // The plan is checked before its first read or action.
   tab = await open();

@@ -2646,6 +2646,20 @@ async function runBatch(args, request) {
       }
       return Boolean(dlg);
     };
+    const sanitizeOpenedTabs = (stepNum, openedTabs) => {
+      if (!Array.isArray(openedTabs)) return openedTabs;
+      return openedTabs.map(item => {
+        if (!item || typeof item !== 'object') return item;
+        const safe = {};
+        if (typeof item.id === 'string') safe.id = item.id;
+        if (typeof item.browser === 'string') safe.browser = item.browser;
+        const parts = [`step ${stepNum} opened-tab [${safe.id ?? '?'}]`];
+        if (item.title) parts.push(`title=${JSON.stringify(oneLineLabel(item.title))}`);
+        if (item.url) parts.push(`url=${JSON.stringify(oneLineLabel(item.url))}`);
+        if (parts.length > 1) targetTextLines.push(parts.join(' '));
+        return safe;
+      });
+    };
     const sanitizeStepError = (stepNum, rawError) => {
       const msg = String(rawError ?? '');
       if (!target.browserTab || !msg) return msg;
@@ -2668,7 +2682,8 @@ async function runBatch(args, request) {
       catch (error) { steps.push({ index: index + 1, action: step.action, ...extra, ok: false, error: sanitizeStepError(index + 1, error.message) }); return request.cancelled ? 'cancelled' : 'error'; }
       const data = textData(result);
       const summary = { index: index + 1, action: step.action, ...extra, ok: result.isError !== true, verification: data?.verification ?? 'sent' };
-      for (const key of ['openedTabs','fileChooser','stillLoading','tabClosed','warning']) if (data?.[key] !== undefined) summary[key] = data[key];
+      for (const key of ['fileChooser','stillLoading','tabClosed','warning']) if (data?.[key] !== undefined) summary[key] = data[key];
+      if (data?.openedTabs !== undefined) summary.openedTabs = sanitizeOpenedTabs(index + 1, data.openedTabs);
       if (data?.dialog !== undefined) summary.dialog = sanitizeDialog(index + 1, data.dialog);
       if (result.isError) summary.error = sanitizeStepError(index + 1, result.content?.[0]?.text);
       steps.push(summary);
@@ -2838,14 +2853,19 @@ async function runBatch(args, request) {
         timeoutMs,
         deadline,
         batchDeadline,
+        baselineWindows: before?.windows ?? [],
         locate,
         state,
         isCancelled: () => Boolean(request.cancelled || userStopped()),
         wait: waitInterruptible,
         classifyError: classifyLocateError,
       });
-      if (outcome.syncedBefore) before = outcome.syncedBefore;
+      if (outcome.syncedBefore && outcome.reason !== 'newWindow') before = outcome.syncedBefore;
       if (outcome.reason === 'cancelled') return 'cancelled';
+      if (outcome.reason === 'deadline') {
+        steps.push({ index: index + 1, action: 'expect', ok: false, error: 'BATCH_DEADLINE_EXCEEDED: batch deadline reached during expect.' });
+        return 'deadline';
+      }
       if (outcome.reason && outcome.reason !== 'expectation') {
         const entry = { index: index + 1, action: 'expect', ok: false };
         if (outcome.dialog !== undefined) entry.dialog = sanitizeDialog(index + 1, outcome.dialog);
@@ -2860,7 +2880,7 @@ async function runBatch(args, request) {
       for (const hit of shownMatches) recordTargetText(index + 1, 'match', hit);
       steps.push({ index: index + 1, action: 'expect', ok, count: found?.count ?? 0, expected: min === max ? min : { min, ...(Number.isFinite(max) ? { max } : {}) },
         ...(shownMatches.length ? { matchIds: shownMatches.map(hit => hit.id) } : {}),
-        ...(ok ? {} : { error: outcome.staleDocument ? 'BATCH_EXPECTATION_FAILED: the page navigated while checking expect before the timeout expired.' : `BATCH_EXPECTATION_FAILED: the page shows ${found?.count ?? 0} matching element(s).` }) });
+        ...(ok ? {} : { error: outcome.staleDocument ? 'BATCH_EXPECTATION_FAILED: the page navigated while checking expect before the timeout expired.' : outcome.timedOut ? `BATCH_EXPECTATION_FAILED: expect timed out after ${timeoutMs} ms.` : `BATCH_EXPECTATION_FAILED: the page shows ${found?.count ?? 0} matching element(s).` }) });
       return ok ? null : 'expectation';
     };
     for (const [index,step] of plan.entries()) {
