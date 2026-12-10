@@ -289,12 +289,30 @@ export function isUrlAllowedInSharedAllowlist(rawUrl, { sites = [], match = 'sub
   return { allowed: false, matchedSite: null };
 }
 
+// Normalize and deduplicate a list of hostnames that have ever been authorized
+// in a shared allowlist persistent profile.
+export function mergeAuthorizedSiteHistory(...lists) {
+  const merged = new Set();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const raw of list) {
+      const host = String(raw ?? '').trim().toLowerCase().replace(/\.$/, '');
+      if (host) merged.add(host);
+    }
+  }
+  return [...merged].sort();
+}
+
 // Check whether a non-Document subresource request inside the shared allowlist
-// persistent profile must be blocked: allows allowlisted sites and unrelated
-// external CDNs, while blocking out-of-scope requests sharing a cookie boundary
-// (e.g. non-listed subdomains in exact mode or cleartext http/ws downgrades)
-// with ANY allowlisted site.
-export function shouldBlockSubresourceInSharedAllowlist(rawUrl, { sites = [], match = 'subdomains' } = {}) {
+// persistent profile must be blocked: allows currently allowlisted sites and
+// unrelated external CDNs, while blocking out-of-scope requests sharing a
+// cookie boundary with ANY current OR previously authorized site in this shared
+// profile (so shrinking the allowlist or switching subdomains->exact can never
+// leak residual cookies via subresources).
+export function shouldBlockSubresourceInSharedAllowlist(
+  rawUrl,
+  { sites = [], match = 'subdomains', historicalSites = [], unknownHistory = false } = {}
+) {
   if (!rawUrl || !Array.isArray(sites) || !sites.length) return { blocked: false, matchedSite: null };
   let parsed;
   try {
@@ -309,18 +327,26 @@ export function shouldBlockSubresourceInSharedAllowlist(rawUrl, { sites = [], ma
       : parsed.href;
   const scope = isUrlAllowedInSharedAllowlist(normalizedUrl, { sites, match });
   if (scope.allowed) return { blocked: false, matchedSite: scope.matchedSite };
+  if (unknownHistory) {
+    return { blocked: true, matchedSite: null, reason: 'unknownHistory' };
+  }
   const reqHost = parsed.hostname.toLowerCase().replace(/\.$/, '');
   if (!reqHost) return { blocked: false, matchedSite: null };
   const reqReg = getRegistrableDomain(reqHost);
-  for (const site of sites) {
-    const siteLower = String(site).toLowerCase().replace(/\.$/, '');
+  const currentSet = new Set(sites.map(s => String(s).toLowerCase().replace(/\.$/, '')).filter(Boolean));
+  const checkDomains = mergeAuthorizedSiteHistory(sites, historicalSites);
+  for (const siteLower of checkDomains) {
     const siteReg = getRegistrableDomain(siteLower);
     const sameCookieBoundary = reqHost === siteLower
       || reqHost.endsWith('.' + siteLower)
       || siteLower.endsWith('.' + reqHost)
       || (Boolean(reqReg) && reqReg === siteReg);
     if (sameCookieBoundary) {
-      return { blocked: true, matchedSite: null, reason: 'cookieScope' };
+      return {
+        blocked: true,
+        matchedSite: null,
+        reason: currentSet.has(siteLower) ? 'cookieScope' : 'removedSiteCookieScope',
+      };
     }
   }
   return { blocked: false, matchedSite: null };

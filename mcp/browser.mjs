@@ -26,7 +26,7 @@ import {
 import {pluginDataRoot} from './data-paths.mjs';
 import { linuxPath } from './takeover.mjs';
 import { assertBrowserUrl, assertUpload, canonicalizeBrowserUrl, canonicalFileUrl, isBlockedRuntimeRequestUrl, browserChildEnv as browserEnv } from './policy.mjs';
-import { allowlistSharedProfileDirName, isUrlAllowedInSharedAllowlist, isUrlAllowedInSiteScope, matchSignInSite, parseSignInSitesEnv, safeDisplayHost, safeDisplayOrigin, shouldBlockSubresourceInSharedAllowlist, shouldBlockSubresourceInSiteScope, sitePolicyFingerprint, siteProfileDirName } from './browser-signin-policy.mjs';
+import { allowlistSharedProfileDirName, isUrlAllowedInSharedAllowlist, isUrlAllowedInSiteScope, matchSignInSite, mergeAuthorizedSiteHistory, parseSignInSitesEnv, safeDisplayHost, safeDisplayOrigin, shouldBlockSubresourceInSharedAllowlist, shouldBlockSubresourceInSiteScope, sitePolicyFingerprint, siteProfileDirName } from './browser-signin-policy.mjs';
 import { SITE_PROFILE_META_FILE } from './browser-signin-store.mjs';
 // Browser lane: Chromium pages over the Chrome DevTools Protocol (CDP).
 // A page is read as an accessibility outline whose element ids act inside the
@@ -517,7 +517,12 @@ async function hostKeptProfile(configFile) {
             }
           } else {
             const subCheck = siteGuard.mode === 'shared'
-              ? shouldBlockSubresourceInSharedAllowlist(reqUrl, { sites: siteGuard.sites, match: siteGuard.matchMode })
+              ? shouldBlockSubresourceInSharedAllowlist(reqUrl, {
+                sites: siteGuard.sites,
+                match: siteGuard.matchMode,
+                historicalSites: siteGuard.historicalSites ?? [],
+                unknownHistory: Boolean(siteGuard.unknownHistory),
+              })
               : shouldBlockSubresourceInSiteScope(reqUrl, { site: siteGuard.site, sites: siteGuard.sites, match: siteGuard.matchMode });
             if (subCheck.blocked) {
               sendInternal('Fetch.failRequest', { requestId: msg.params.requestId, errorReason: 'BlockedByClient' }, msg.sessionId, 3000).catch(() => { });
@@ -1999,7 +2004,12 @@ export class BrowserLane {
 
   shouldBlockSubresourceInTabBrowser(rawUrl, browser) {
     if (browser?.allowlistShared) {
-      return shouldBlockSubresourceInSharedAllowlist(rawUrl, { sites: this.signInSites, match: this.signInMatch });
+      return shouldBlockSubresourceInSharedAllowlist(rawUrl, {
+        sites: this.signInSites,
+        match: this.signInMatch,
+        historicalSites: browser.sharedHistoricalSites ?? [],
+        unknownHistory: Boolean(browser.sharedUnknownHistory),
+      });
     }
     if (!browser?.allowedSite) return { blocked: false, matchedSite: null };
     return shouldBlockSubresourceInSiteScope(rawUrl, { site: browser.allowedSite, sites: this.signInSites, match: this.signInMatch });
@@ -2032,18 +2042,41 @@ export class BrowserLane {
     return `BROWSER_SITE_ISOLATION_DENIED: this tab's saved sign-in profile belongs to ${allowedSite} (${scopeLabel}) and cannot open ${targetLabel}. To finish a third-party sign-in: ask the user to ${addGuidance} under Computer Use → Keep sign-ins. ${leaveHint}${externalHint}`;
   }
 
-  writeSiteProfileMeta(profile, executable, { site = null, sharedAllowlist = false } = {}, policyFp, activeUrl) {
+  resolveSharedAllowlistHistory(profile) {
+    const metaPath = path.join(profile, SITE_PROFILE_META_FILE);
+    let prev = null;
+    let parsedOk = false;
+    try {
+      const raw = JSON.parse(readFileSync(metaPath, 'utf8'));
+      if (raw && typeof raw === 'object') {
+        prev = raw;
+        parsedOk = true;
+      }
+    } catch { }
+    const hasExistingChromiumData = existsSync(path.join(profile, 'Default'));
+    const hasTrackedHistory = parsedOk && (Array.isArray(prev.everAuthorizedSites) || Array.isArray(prev.sites));
+    const unknownHistory = Boolean(prev?.unknownHistory) || (hasExistingChromiumData && !hasTrackedHistory);
+    const historicalSites = mergeAuthorizedSiteHistory(prev?.everAuthorizedSites, prev?.sites, this.signInSites);
+    return { historicalSites, unknownHistory };
+  }
+
+  writeSiteProfileMeta(profile, executable, { site = null, sharedAllowlist = false, sharedHistory = null } = {}, policyFp, activeUrl) {
     if (!site && !sharedAllowlist) return;
     const metaPath = path.join(profile, SITE_PROFILE_META_FILE);
     let prev = null;
     try { prev = JSON.parse(readFileSync(metaPath, 'utf8')); } catch { }
+    const history = sharedAllowlist ? (sharedHistory ?? this.resolveSharedAllowlistHistory(profile)) : null;
     const now = Date.now();
     try {
       writeJsonAtomic(metaPath, {
         version: 2,
         kind: sharedAllowlist ? 'allowlist-shared' : 'site',
         site: sharedAllowlist ? null : site,
-        ...(sharedAllowlist ? { sites: [...this.signInSites] } : {}),
+        ...(sharedAllowlist ? {
+          sites: [...this.signInSites],
+          everAuthorizedSites: history.historicalSites,
+          ...(history.unknownHistory ? { unknownHistory: true } : {}),
+        } : {}),
         isolation: sharedAllowlist ? 'shared' : 'isolated',
         browserKey: executable.key,
         executablePath: executable.path,
@@ -2356,6 +2389,7 @@ export class BrowserLane {
       ...(headless ? ['--headless=new', 'about:blank'] : [AGENT_THEME, '--no-startup-window']),
     ];
     if (keepProfile) {
+      const sharedHistory = sharedAllowlist ? this.resolveSharedAllowlistHistory(profile) : null;
       const nonce = randomBytes(6).toString('hex');
       const configFile = path.join(profile, `dsh-host-${process.pid}-${nonce}.json`);
       const readyFile = path.join(profile, `dsh-host-${process.pid}-${nonce}.ready.json`);
@@ -2366,7 +2400,15 @@ export class BrowserLane {
         profile,
         readyFile,
         ...(sharedAllowlist
-          ? { siteGuard: { mode: 'shared', sites: this.signInSites, matchMode: this.signInMatch } }
+          ? {
+            siteGuard: {
+              mode: 'shared',
+              sites: this.signInSites,
+              matchMode: this.signInMatch,
+              historicalSites: sharedHistory.historicalSites,
+              unknownHistory: sharedHistory.unknownHistory,
+            },
+          }
           : site
             ? { siteGuard: { mode: 'isolated', site, sites: this.signInSites, matchMode: this.signInMatch } }
             : {}),
@@ -2418,13 +2460,17 @@ export class BrowserLane {
       browser.allowedSite = site;
       browser.allowlistShared = sharedAllowlist;
       browser.siteMatchMode = (site || sharedAllowlist) ? this.signInMatch : null;
+      if (sharedAllowlist) {
+        browser.sharedHistoricalSites = sharedHistory.historicalSites;
+        browser.sharedUnknownHistory = sharedHistory.unknownHistory;
+      }
       if (Number.isInteger(ready.chromePid) && ready.chromePid > 0) {
         browser.launcherPid = ready.chromePid;
         if (!Number.isInteger(browser.pid) || browser.pid <= 0) browser.pid = ready.chromePid;
       }
       if (Number.isInteger(ready.hostPid) && ready.hostPid > 0) browser.hostPid = ready.hostPid;
       writeFileSync(path.join(profile, OWNER_FILE), String(process.pid));
-      if (site || sharedAllowlist) this.writeSiteProfileMeta(profile, executable, { site, sharedAllowlist }, policyFp, url);
+      if (site || sharedAllowlist) this.writeSiteProfileMeta(profile, executable, { site, sharedAllowlist, sharedHistory }, policyFp, url);
       joinProfile(browser);
       const watcher = spawn(process.execPath, [fileURLToPath(import.meta.url), '--watch-profile', profile, url, String(browser.pid)], { env: { ...browserEnv(this.env), ELECTRON_RUN_AS_NODE: '1' }, stdio: 'ignore', windowsHide: true, detached: true });
       watcher.on('error', () => { }); watcher.unref();
@@ -2610,11 +2656,16 @@ export class BrowserLane {
     browser.allowedSite = site;
     browser.allowlistShared = sharedAllowlist;
     browser.siteMatchMode = (site || sharedAllowlist) ? this.signInMatch : null;
+    const sharedHistory = sharedAllowlist ? this.resolveSharedAllowlistHistory(profile) : null;
+    if (sharedAllowlist) {
+      browser.sharedHistoricalSites = sharedHistory.historicalSites;
+      browser.sharedUnknownHistory = sharedHistory.unknownHistory;
+    }
     let owner = NaN;
     try { owner = Number(readFileSync(path.join(profile, OWNER_FILE), 'utf8')); } catch { }
     browser.shared = owner !== process.pid && Number.isInteger(owner) && owner > 0 && this.isOwnPidAlive(owner, this.pidNs);
     if (!browser.shared) writeFileSync(path.join(profile, OWNER_FILE), String(process.pid));
-    if (site || sharedAllowlist) this.writeSiteProfileMeta(profile, executable, { site, sharedAllowlist }, policyFp, url);
+    if (site || sharedAllowlist) this.writeSiteProfileMeta(profile, executable, { site, sharedAllowlist, sharedHistory }, policyFp, url);
     joinProfile(browser);
     return browser;
   }
@@ -3828,19 +3879,36 @@ export class BrowserLane {
     } catch (error) {
       // If a newly created DSH tab's initial navigation is immediately blocked by
       // site isolation (e.g. a 302 redirect to an external IdP), close only this
-      // newly created blank/error target so it does not linger as an unusable tab,
-      // and strip the deleted tab id from the guidance so callers never chase it.
+      // newly created blank/error target and strip its tab id ONLY once closure
+      // is confirmed by Target.targetDestroyed or Target.getTargets.
       if (tab.browser.source === 'agent' && /^BROWSER_SITE_ISOLATION_DENIED\b/.test(String(error?.message ?? ''))) {
-        try { await tab.browser.cdp.send('Target.closeTarget', { targetId: tab.targetId }, undefined, 3000); } catch { }
-        this.tabs.delete(tab.key);
-        this.byTarget.delete(tab.targetId);
-        if (tab.sessionId) this.bySession.delete(tab.sessionId);
-        tab.closed = true;
-        const cleaned = String(error.message).replace(
-          /To leave this page: close it with close_window on browserTab [^,]+, or set_value [^ ]+ to return to an allowed page\./,
-          'The newly opened tab was closed automatically.'
-        );
-        if (cleaned !== error.message) throw new Error(cleaned, { cause: error });
+        let closeRes = null;
+        try { closeRes = await tab.browser.cdp.send('Target.closeTarget', { targetId: tab.targetId }, undefined, 3000); } catch { }
+        let confirmedClosed = false;
+        if (closeRes?.success === true) {
+          for (let i = 0; i < 16 && !tab.closed; i++) await sleep(25);
+          if (tab.closed) {
+            confirmedClosed = true;
+          } else {
+            try {
+              const { targetInfos } = await tab.browser.cdp.send('Target.getTargets', {}, undefined, 2000);
+              if (Array.isArray(targetInfos) && targetInfos.every(info => info.targetId !== tab.targetId)) {
+                confirmedClosed = true;
+              }
+            } catch { }
+          }
+        }
+        if (confirmedClosed) {
+          this.tabs.delete(tab.key);
+          this.byTarget.delete(tab.targetId);
+          if (tab.sessionId) this.bySession.delete(tab.sessionId);
+          tab.closed = true;
+          const cleaned = String(error.message).replace(
+            /To leave this page: close it with close_window on browserTab [^,]+, or set_value [^ ]+ to return to an allowed page\./,
+            'The newly opened tab was closed automatically.'
+          );
+          if (cleaned !== error.message) throw new Error(cleaned, { cause: error });
+        }
       }
       this.reclassifyIfBrowserDead(tab.browser, error, { tabKey: tab.key });
     }

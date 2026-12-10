@@ -12,19 +12,21 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { BrowserLane } from '../mcp/browser.mjs';
 import {
   allowlistSharedProfileDirName,
   effectiveSignInPolicy,
   effectiveSignInPolicyKey,
   isSignInPolicyTightening,
   isUrlAllowedInSharedAllowlist,
+  mergeAuthorizedSiteHistory,
   normalizeSignInSite,
   safeDisplayHost,
   shouldBlockSubresourceInSharedAllowlist,
   sitePolicyFingerprint,
   siteProfileDirName,
 } from '../mcp/browser-signin-policy.mjs';
-import { clearKeptProfiles, inspectKeptProfiles } from '../mcp/browser-signin-store.mjs';
+import { clearKeptProfiles, inspectKeptProfiles, SITE_PROFILE_META_FILE } from '../mcp/browser-signin-store.mjs';
 import { browserRoutingInstructions, normalizeSettings, repairStaleSettings, toolSelectionKey } from '../mcp/settings.mjs';
 import { McpTestClient } from './mcp-test-client.mjs';
 
@@ -66,6 +68,90 @@ import { McpTestClient } from './mcp-test-client.mjs';
   assert.equal(shouldBlockSubresourceInSharedAllowlist('http://idp.example.com/api', { sites: ['app.example.com', 'idp.example.com'], match: 'subdomains' }).blocked, true);
   assert.equal(shouldBlockSubresourceInSharedAllowlist('https://cdn.jsdelivr.net/app.js', { sites: ['app.example.com', 'idp.example.com'], match: 'exact' }).blocked, false);
 
+  // Codex Round-2 P1: Removed historical sites (including completely independent eTLD+1 domains)
+  // remain blocked as subresources in shared profile (incl. subdomains & exact switches).
+  assert.deepEqual(mergeAuthorizedSiteHistory(['IDP.Other-Idp.ORG.'], ['app.example.com', 'idp.other-idp.org']), ['app.example.com', 'idp.other-idp.org']);
+  const removedRes = shouldBlockSubresourceInSharedAllowlist('https://idp.other-idp.org/pixel', {
+    sites: ['app.example.com'],
+    match: 'subdomains',
+    historicalSites: ['app.example.com', 'idp.other-idp.org'],
+  });
+  assert.equal(removedRes.blocked, true);
+  assert.equal(removedRes.reason, 'removedSiteCookieScope');
+  assert.equal(
+    shouldBlockSubresourceInSharedAllowlist('https://sub.idp.other-idp.org/api', {
+      sites: ['app.example.com'],
+      match: 'exact',
+      historicalSites: ['app.example.com', 'idp.other-idp.org'],
+    }).blocked,
+    true
+  );
+  assert.equal(
+    shouldBlockSubresourceInSharedAllowlist('https://cdn.jsdelivr.net/app.js', {
+      sites: ['app.example.com'],
+      match: 'exact',
+      historicalSites: ['app.example.com', 'idp.other-idp.org'],
+    }).blocked,
+    false
+  );
+  assert.equal(
+    shouldBlockSubresourceInSharedAllowlist('https://cdn.jsdelivr.net/app.js', {
+      sites: ['app.example.com'],
+      match: 'subdomains',
+      unknownHistory: true,
+    }).blocked,
+    true,
+    'Unknown history on existing Chromium profile must fail closed on non-allowlisted subresources'
+  );
+
+  // Codex Round-2 P2-1: openTab must NOT delete tab indices or report "closed automatically"
+  // when Target.closeTarget fails ({ success: false }) or times out.
+  for (const mode of ['falseResult', 'throwTimeout', 'stillListed']) {
+    const unitLane = new BrowserLane({ env: { ...process.env, WCU_BROWSER_HEADLESS: '1', WCU_BROWSER_SIGNIN: '0' } });
+    const fakeBrowser = {
+      key: 'bunit142',
+      source: 'agent',
+      headless: true,
+      allowedSite: 'app.localhost',
+      cdp: {
+        closed: false,
+        async send(method) {
+          if (method === 'Target.createTarget') return { targetId: 'target-blocked-1' };
+          if (method === 'Target.closeTarget') {
+            if (mode === 'falseResult') return { success: false };
+            if (mode === 'throwTimeout') throw new Error('BROWSER_TIMEOUT: closeTarget timed out');
+            return { success: true };
+          }
+          if (method === 'Target.getTargets') {
+            return { targetInfos: [{ targetId: 'target-blocked-1', type: 'page', url: 'chrome-error://chromewebdata/' }] };
+          }
+          return {};
+        },
+      },
+    };
+    unitLane.newTabBrowser = async () => fakeBrowser;
+    unitLane.session = async tab => { tab.sessionId = 'sess-blocked-1'; unitLane.bySession.set(tab.sessionId, tab); return tab.sessionId; };
+    unitLane.navigate = async tab => {
+      throw new Error(unitLane.siteIsolationDeniedMessage('http://evil.localhost/oauth', tab.browser, null, tab.key));
+    };
+    let caught = null;
+    try {
+      await unitLane.openTab(undefined, 'http://app.localhost/redirect', {}, null);
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(caught, `Expected BROWSER_SITE_ISOLATION_DENIED for mode=${mode}`);
+    assert.match(caught.message, /BROWSER_SITE_ISOLATION_DENIED/);
+    assert.match(caught.message, /close_window on browserTab/, `Failed close (${mode}) must preserve close_window guidance`);
+    assert.equal(/closed automatically/i.test(caught.message), false, `Failed close (${mode}) must NOT claim auto-closed`);
+    const keptTab = unitLane.byTarget.get('target-blocked-1');
+    assert.ok(keptTab, `Failed close (${mode}) must keep byTarget index`);
+    assert.equal(unitLane.tabs.has(keptTab.key), true, `Failed close (${mode}) must keep tabs index`);
+    assert.equal(unitLane.bySession.has('sess-blocked-1'), true, `Failed close (${mode}) must keep bySession index`);
+    assert.equal(Boolean(keptTab.closed), false, `Failed close (${mode}) must not mark tab.closed`);
+    unitLane.close();
+  }
+
   // Bare host extraction must be safe and directly accepted by normalizeSignInSite.
   const bare = safeDisplayHost('https://Login.MicrosoftOnline.COM:443/common/oauth2?code=TOPSECRET#frag');
   assert.equal(bare, 'login.microsoftonline.com');
@@ -86,15 +172,26 @@ import { McpTestClient } from './mcp-test-client.mjs';
   assert.equal(sharedInstr.includes('secret-idp.example'), false, 'Allowlist domains must not leak into shared instructions');
 }
 
-// --- Part 2: Local RP + IdP + Evil HTTP test fixture ---
+// --- Part 2: Local RP + IdP + Evil + CDN HTTP test fixture ---
 let evilHits = 0;
 let evilCookies = [];
+let removedIdpSubresHits = 0;
+let removedIdpSubresCookies = [];
+let cdnHits = 0;
 const server = http.createServer((req, res) => {
   const hostHeader = String(req.headers.host || '').toLowerCase();
   const host = hostHeader.split(':')[0];
   const url = new URL(req.url, `http://${hostHeader || '127.0.0.1'}`);
   const port = server.address().port;
   const cookie = String(req.headers.cookie || '');
+
+  if (host === 'cdn.localhost') {
+    cdnHits++;
+    res.setHeader('access-control-allow-origin', '*');
+    res.setHeader('content-type', 'text/plain; charset=utf-8');
+    res.end('CDN_ASSET_OK');
+    return;
+  }
 
   if (host === 'evil.localhost') {
     evilHits++;
@@ -146,6 +243,42 @@ const server = http.createServer((req, res) => {
       res.statusCode = 302;
       res.setHeader('location', `http://app.localhost:${port}/home`);
       res.end();
+      return;
+    }
+    if (url.pathname === '/subres-check') {
+      const rpSignedIn = /rp_session=ok142/.test(cookie);
+      res.end(`<!doctype html><title>SUBRES-CHECK</title>
+        <p id="rp">RP=${rpSignedIn ? 'SIGNED-IN' : 'GUEST'}</p>
+        <p id="out">PENDING</p>
+        <img id="idp-img" src="http://idp.localhost:${port}/subres-probe?kind=img" />
+        <script>
+          (async () => {
+            const probe = async (u, creds) => {
+              try {
+                const r = await fetch(u, creds ? { credentials: 'include' } : {});
+                return r.ok ? 'OK' : 'HTTP_' + r.status;
+              } catch {
+                return 'BLOCKED';
+              }
+            };
+            const idp = await probe('http://idp.localhost:${port}/subres-probe?kind=fetch', true);
+            const subIdp = await probe('http://sub.idp.localhost:${port}/subres-probe?kind=sub', true);
+            const cdn = await probe('http://cdn.localhost:${port}/asset.txt', false);
+            document.getElementById('out').textContent = 'IDP=' + idp + ' SUBIDP=' + subIdp + ' CDN=' + cdn;
+          })();
+        </script>`);
+      return;
+    }
+  }
+
+  if (host === 'idp.localhost' || host === 'sub.idp.localhost') {
+    if (url.pathname === '/subres-probe') {
+      removedIdpSubresHits++;
+      if (cookie) removedIdpSubresCookies.push({ host, cookie });
+      res.setHeader('access-control-allow-origin', `http://app.localhost:${port}`);
+      res.setHeader('access-control-allow-credentials', 'true');
+      res.setHeader('content-type', 'text/plain; charset=utf-8');
+      res.end(`LEAKED:${cookie}`);
       return;
     }
   }
@@ -362,6 +495,54 @@ try {
     await endServer(conflictClient);
 
     await endServer(sharedClient);
+
+    // 4e2. Codex Round-2 P1: After shrinking the shared allowlist (removing idp.localhost),
+    //      restarting across both subdomains and exact modes MUST keep app.localhost signed in
+    //      while blocking ALL subresources to previously authorized idp.localhost / sub.idp.localhost
+    //      (0 leaked cookies), still allowing unrelated cdn.localhost; and corrupted metadata fails closed.
+    for (const matchMode of ['subdomains', 'exact']) {
+      removedIdpSubresHits = 0;
+      removedIdpSubresCookies = [];
+      cdnHits = 0;
+      const shrunkClient = await startServer({
+        WCU_BROWSER_SIGNIN_ISOLATION: 'shared',
+        WCU_BROWSER_SIGNIN_MATCH: matchMode,
+        WCU_BROWSER_SIGNIN_SITES: JSON.stringify(['app.localhost']),
+      });
+      try {
+        const opened = await call(shrunkClient, 'set_value', { elementId: 'new-tab', value: siteUrl('app.localhost', '/subres-check') });
+        const checkTabId = opened.meta.opened.id;
+        await call(shrunkClient, 'wait_for', { browserTab: checkTabId, condition: 'text', query: 'IDP=BLOCKED', timeoutMs: 8000 });
+        const snap = await call(shrunkClient, 'accessibility_tree', { browserTab: checkTabId });
+        assert.match(snap.page, /RP=SIGNED-IN/, `Remaining allowlisted site must stay signed in after shrink (${matchMode})`);
+        assert.match(snap.page, /IDP=BLOCKED SUBIDP=BLOCKED CDN=OK/, `Removed historical site subresources must be blocked while unrelated CDN works (${matchMode}), got:\n${snap.page}`);
+        assert.equal(removedIdpSubresHits, 0, `Removed historical site must receive 0 subresource requests (${matchMode})`);
+        assert.equal(removedIdpSubresCookies.length, 0, `Removed historical site must receive 0 leaked cookies (${matchMode})`);
+        assert.ok(cdnHits >= 1, `Unrelated never-authorized CDN should still load (${matchMode})`);
+      } finally {
+        await endServer(shrunkClient);
+      }
+    }
+
+    // Corrupting/removing SITE_PROFILE_META_FILE on an existing shared profile must fail closed on external subresources.
+    {
+      const sharedDir = path.join(agentDir, allowlistSharedProfileDirName('edge', ''));
+      await rm(path.join(sharedDir, SITE_PROFILE_META_FILE), { force: true });
+      cdnHits = 0;
+      const corruptClient = await startServer({
+        WCU_BROWSER_SIGNIN_ISOLATION: 'shared',
+        WCU_BROWSER_SIGNIN_MATCH: 'subdomains',
+        WCU_BROWSER_SIGNIN_SITES: JSON.stringify(['app.localhost']),
+      });
+      try {
+        const opened = await call(corruptClient, 'set_value', { elementId: 'new-tab', value: siteUrl('app.localhost', '/subres-check') });
+        const checkTabId = opened.meta.opened.id;
+        await call(corruptClient, 'wait_for', { browserTab: checkTabId, condition: 'text', query: 'CDN=BLOCKED', timeoutMs: 8000 });
+        assert.equal(cdnHits, 0, 'Missing metadata on an existing shared profile must fail closed on non-allowlisted subresources');
+      } finally {
+        await endServer(corruptClient);
+      }
+    }
 
     // 4f. Store inspection recognizes both kept-allowlist-edge AND earlier kept-site-* on disk, and clears whole shared profile cleanly.
     const inspected = inspectKeptProfiles({
