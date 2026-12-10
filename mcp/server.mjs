@@ -320,7 +320,7 @@ const tools = [
         x: { type: "integer" },
         y: { type: "integer" },
         button: { type: "string", enum: ["left", "right", "middle"], default: "left" },
-        modifiers: { type: "array", items: { type: "string", enum: ["Control", "Shift", "Alt"] }, maxItems: 3, uniqueItems: true },
+        modifiers: { type: "array", items: { type: "string", enum: ["Control", "Shift", "Alt"] }, maxItems: 3 },
         dispatch: { type: "string", enum: ["auto", "background", "foreground"], default: "auto" }
       }
     }
