@@ -173,10 +173,11 @@ export class BrowserFrames {
     if(method==='Accessibility.getPartialAXTree')for(const node of result.nodes??[])if(node.backendDOMNodeId)node.backendDOMNodeId=this.node(context,node.backendDOMNodeId);
     return result;
   }
-  async readAX(tab,request){
+  async readAX(tab,request,timeoutMs=15000){
+    const readTimeout=Math.max(100,Math.min(15000,Number.isFinite(timeoutMs)?Math.floor(timeoutMs):15000));
     const frames=await this.refresh(tab,request),merged=[],byFrame=new Map();
     const frameTrees=await Promise.all(frames.map(async frame=>{
-      const {nodes}=await this.raw(tab,frame.sessionId,'Accessibility.getFullAXTree',{frameId:frame.id},15000);
+      const {nodes}=await this.raw(tab,frame.sessionId,'Accessibility.getFullAXTree',{frameId:frame.id},readTimeout);
       return [frame,nodes];
     }));
     for(const [frame,nodes] of frameTrees){
@@ -187,7 +188,7 @@ export class BrowserFrames {
     if(children.length){
       const owners=await Promise.all(children.map(async frame=>{
         const parent=tab.frames.get(frame.parentId);
-        const {backendNodeId}=await this.raw(tab,parent.sessionId,'DOM.getFrameOwner',{frameId:frame.id});
+        const {backendNodeId}=await this.raw(tab,parent.sessionId,'DOM.getFrameOwner',{frameId:frame.id},readTimeout);
         return [frame,parent,backendNodeId];
       }));
       for(const [frame,parent,backendNodeId] of owners){

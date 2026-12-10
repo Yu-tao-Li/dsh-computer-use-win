@@ -9,7 +9,7 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { locatePageNodes } from '../mcp/browser.mjs';
+import { locatePageNodes, runBatchExpect } from '../mcp/browser.mjs';
 import { McpTestClient } from './mcp-test-client.mjs';
 
 let serial = 0;
@@ -30,7 +30,7 @@ function axTree(spec, frame = 'main') {
 const box = checked => node('checkbox', '', [], states({ checked: String(checked) }));
 const page = axTree(node('RootWebArea', 'Fixture title', [
   node('generic', undefined, [node('StaticText', '共 4 项')]),
-  node('generic', undefined, [box(false), node('StaticText', '名称')]),
+  node('row', undefined, [box(false), node('StaticText', '名称')]),
   node('generic', undefined, [
     node('generic', undefined, [box(false), node('StaticText', 'Movie A.mkv'), node('StaticText', '1.2 GB')]),
     node('generic', undefined, [box(false), node('StaticText', 'Show B.mkv')]),
@@ -107,13 +107,41 @@ const multiBtnDiv = axTree(node('RootWebArea', 'DivTable', [
   ])
 ]));
 assert.equal(locatePageNodes(multiBtnDiv, { rowText: 'Movie A', controlType: 'button', text: 'Download' }).count, 1);
+// Negative case (Codex P1.2): a single non-semantic file row plus sidebar
+// text "Movie" inside an outer generic container AND an unrelated settings
+// checkbox elsewhere on the page must NOT borrow the unrelated checkbox to
+// claim "Movie Show B.mkv" as a row.
+const crossSectionBorrow = axTree(node('RootWebArea', 'App', [
+  node('generic', undefined, [
+    node('generic', undefined, [
+      node('generic', undefined, [node('StaticText', 'Movie')]),
+      node('generic', undefined, [box(false), node('StaticText', 'Show B.mkv')])
+    ]),
+    node('generic', undefined, [box(false), node('StaticText', 'Dark mode')])
+  ])
+]));
+assert.equal(locatePageNodes(crossSectionBorrow, { rowText: 'Movie', controlType: 'checkbox' }).count, 0, 'Must not borrow unrelated settings checkbox across layout panes');
+const crossSectionSameDepth = axTree(node('RootWebArea', 'AppSameDepth', [
+  node('generic', undefined, [
+    node('generic', undefined, [
+      node('generic', undefined, [node('StaticText', 'Movie')]),
+      node('generic', undefined, [box(false), node('StaticText', 'Show B.mkv')])
+    ]),
+    node('generic', undefined, [
+      node('generic', undefined, [box(false), node('StaticText', 'Dark mode')])
+    ])
+  ])
+]));
+assert.equal(locatePageNodes(crossSectionSameDepth, { rowText: 'Movie', controlType: 'checkbox' }).count, 0, 'Must not match asymmetric layout pane even at equal nesting depth');
 matcher.rowBoundaries = true;
 
 // A frame's tree hangs under its iframe, as BrowserFrames.readAX links it.
 const main = axTree(node('RootWebArea', 'Main', [node('StaticText', 'ParentOnly'), node('Iframe', 'netdisk')]), 'main');
 const child = axTree(node('RootWebArea', 'Netdisk', [
-  node('generic', undefined, [box(false), node('StaticText', 'Movie E.mkv')]),
-  node('generic', undefined, [box(false), node('StaticText', 'Show F.mkv')])
+  node('generic', undefined, [
+    node('generic', undefined, [box(false), node('StaticText', 'Movie E.mkv')]),
+    node('generic', undefined, [box(false), node('StaticText', 'Show F.mkv')])
+  ])
 ]), 'child');
 main.find(item => item.role.value === 'Iframe').childIds.push(child[0].nodeId);
 found = locatePageNodes([...main, ...child], { rowText: 'movie e', controlType: 'checkbox' });
@@ -125,6 +153,58 @@ const loop = axTree(node('RootWebArea', 'Loop', [node('generic', undefined, [box
 loop[1].childIds.push(loop[0].nodeId);
 assert.ok(locatePageNodes(loop, { rowText: 'cycle', controlType: 'checkbox' }).count <= 1);
 matcher.frames = true;
+
+// Deterministic unit tests for runBatchExpect (Codex P1.3):
+// 1) timeoutMs=0 with generation mismatch between locate and state MUST fail, never pass on stale doc.
+{
+  let t = 1000;
+  const res = await runBatchExpect({
+    locator: { text: 'Ready' }, min: 1, max: 50, timeoutMs: 0, deadline: 5000, batchDeadline: 5000,
+    locate: async () => ({ count: 1, document: 'doc-1', load: 1, matches: [] }),
+    state: async () => ({ document: 'doc-2', load: 2, closed: false, dialog: false }),
+    isCancelled: () => false, wait: async () => true, classifyError: () => 'error', now: () => t,
+  });
+  assert.equal(res.ok, false, 'Must refuse stale-generation match when timeoutMs=0');
+  assert.equal(res.reason, 'expectation');
+  assert.equal(res.staleDocument, true);
+}
+// 2) Positive timeoutMs propagates bounded per-read timeout and retries once generation settles.
+{
+  let t = 1000, calls = 0;
+  const locateTimeouts = [], stateTimeouts = [];
+  const res = await runBatchExpect({
+    locator: { text: 'Ready' }, min: 1, max: 50, timeoutMs: 250, deadline: 10000, batchDeadline: 10000,
+    locate: async (_loc, ms) => {
+      locateTimeouts.push(ms);
+      calls++;
+      return { count: 1, document: calls === 1 ? 'doc-1' : 'doc-2', load: calls === 1 ? 1 : 2, matches: [] };
+    },
+    state: async (ms) => {
+      stateTimeouts.push(ms);
+      t += 50;
+      return { document: 'doc-2', load: 2, closed: false, dialog: false };
+    },
+    isCancelled: () => false, wait: async () => true, classifyError: () => 'error', now: () => t,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(calls, 2);
+  assert.equal(res.syncedBefore.document, 'doc-2');
+  assert.ok(locateTimeouts.every(ms => ms >= 100 && ms <= 250), `Bounded locate timeouts: ${locateTimeouts}`);
+  assert.ok(stateTimeouts.every(ms => ms >= 100 && ms <= 250), `Bounded state timeouts: ${stateTimeouts}`);
+}
+// 3) Cancellation happening during the final state() read must return cancelled (never ok).
+{
+  let cancelled = false;
+  const res = await runBatchExpect({
+    locator: { text: 'Ready' }, min: 1, max: 50, timeoutMs: 500, deadline: 10000, batchDeadline: 10000,
+    locate: async () => ({ count: 1, document: 'doc-1', load: 1, matches: [] }),
+    state: async () => { cancelled = true; return { document: 'doc-1', load: 1, closed: false, dialog: false }; },
+    isCancelled: () => cancelled, wait: async () => true, classifyError: () => 'error', now: () => 1000,
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'cancelled');
+}
+matcher.expectGenerationAndCancel = true;
 
 const fixture = `<!doctype html><meta charset="utf-8"><title>Targets fixture</title>
 <p id="status">共 0 项</p>
@@ -199,10 +279,46 @@ function selRow(el,ev){
 }
 </script>`;
 
+const r2Fixture = `<!doctype html><meta charset="utf-8"><title>Round 2 adversarial fixture</title>
+<div id="layout-outer">
+  <div id="dir-pane">
+    <div id="sidebar-note"><span>Movie</span></div>
+    <div id="lonely-file"><input type="checkbox" id="lonely-cb"> <span>Show B.mkv</span></div>
+  </div>
+  <div id="settings-pane"><input type="checkbox" id="settings-cb"> <span>Dark mode</span></div>
+</div>
+<div id="reuse-list">
+  <div class="r"><input type="checkbox" id="reuse-1" onchange="onReuse1()"> <span id="reuse-l1">Movie Alpha</span></div>
+  <div class="r"><input type="checkbox" id="reuse-2" onchange="onReuse2()"> <span id="reuse-l2">Movie Bravo</span></div>
+</div>
+<p id="reuse-out">REUSE:NONE</p>
+<div id="vanish-list">
+  <div class="v"><input type="checkbox" id="vanish-1" onchange="onVanish1()"> <span>Film One</span></div>
+  <div class="v" id="vanish-row-2"><input type="checkbox" id="vanish-2"> <span>Film Two</span></div>
+</div>
+<button id="plain-alert" onclick="setTimeout(()=>{alert('SECRET_DIALOG_PAYLOAD_R2')},120)">Plain Alert Trigger</button>
+<script>
+const reuseHits=[];
+function onReuse1(){reuseHits.push(document.querySelector('#reuse-l1').textContent);document.querySelector('#reuse-l2').textContent='Movie Charlie';document.querySelector('#reuse-out').textContent='REUSE:'+reuseHits.join(',');}
+function onReuse2(){reuseHits.push(document.querySelector('#reuse-l2').textContent);document.querySelector('#reuse-out').textContent='REUSE:'+reuseHits.join(',');}
+function onVanish1(){document.querySelector('#vanish-row-2')?.remove();}
+</script>`;
+
+const r2LonelyFixture = `<!doctype html><meta charset="utf-8"><title>Lonely row with unrelated settings</title>
+<div id="layout-outer">
+  <div id="dir-pane">
+    <div id="sidebar-note"><span>Movie</span></div>
+    <div id="lonely-file"><input type="checkbox" id="lonely-cb"> <span>Show B.mkv</span></div>
+  </div>
+  <div id="settings-pane"><input type="checkbox" id="settings-cb"> <span>Dark mode</span></div>
+</div>`;
+
 const site = http.createServer((request, response) => {
   response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
   if (request.url.startsWith('/destination')) response.end(destinationFixture);
   else if (request.url.startsWith('/edges')) response.end(edgeFixture);
+  else if (request.url.startsWith('/r2-lonely')) response.end(r2LonelyFixture);
+  else if (request.url.startsWith('/r2')) response.end(r2Fixture);
   else response.end(fixture);
 });
 await new Promise(resolve => site.listen(0, '127.0.0.1', resolve));
@@ -211,7 +327,7 @@ await mkdir(path.join(root, 'local'));
 const client = new McpTestClient(process.execPath, [fileURLToPath(new URL('../mcp/server.mjs', import.meta.url))], { env: { ...process.env, NODE_ENV: 'test', WCU_TEST_NO_TAKEOVER: '1', WCU_BROWSER_HEADLESS: '1', WCU_IMAGE_MODE: 'file', LOCALAPPDATA: path.join(root, 'local'), WCU_BROWSER_PROFILE: path.join(root, 'agent') } });
 const call = (name, args = {}) => client.call('windows_computer_use_' + name, args);
 const data = result => JSON.parse(result.content[0].text);
-const detailsText = result => result.content.find(part => part.type === 'text' && /^Batch target details · </.test(part.text))?.text ?? '';
+const detailsText = result => result.content.find(part => part.type === 'text' && /^Batch page details · </.test(part.text))?.text ?? '';
 const good = result => { assert.equal(result.isError, undefined, JSON.stringify(result)); return data(result); };
 const open = async (urlPath = '/') => good(await call('set_value', { elementId: 'new-tab', value: `http://127.0.0.1:${site.address().port}${urlPath}` })).opened.id;
 const shows = async (tab, query) => good(await call('find', { browserTab: tab, query, maxResults: 20 })).results.length > 0;
@@ -352,6 +468,52 @@ try {
   await call('close_window', { browserTab: tab });
   report.edgeRegressions = true;
   report.ctrlShiftMultiSelect = true;
+
+  // Codex Round-2 real Chromium adversarial regressions (P1.1, P1.2, P1.4):
+  // P1.2 exact reproduction: lonely Show B.mkv + sidebar "Movie" + unrelated settings checkbox -> 0 matches!
+  tab = await open('/r2-lonely');
+  result = await batch(tab, [{ action: 'expect', arguments: { target: { rowText: 'Movie', controlType: 'checkbox' }, count: 0 } }]);
+  good(result);
+  result = await batch(tab, [{ action: 'click', arguments: { target: { rowText: 'Movie', controlType: 'checkbox' } } }]);
+  assert.equal(data(result).stopReason, 'notFound', 'Unrelated settings checkbox must NOT let Show B.mkv borrow sidebar Movie');
+  await call('close_window', { browserTab: tab });
+
+  tab = await open('/r2');
+  // P1.2 check on mixed page: lonely Show B.mkv must not match rowText either.
+  result = await batch(tab, [{ action: 'expect', arguments: { target: { rowText: 'Show B.mkv', controlType: 'checkbox' }, count: 1 } }]);
+  assert.equal(data(result).stopReason, 'expectation', 'Unrelated settings checkbox must not synthesize a row for lonely Show B.mkv');
+  // P1.1a: In-place DOM node reuse (row 2 label changes Movie Bravo -> Movie Charlie on same checkbox DOM node)
+  // must stop instead of clicking Movie Charlie.
+  result = await batch(tab, [{ action: 'click', arguments: { target: { rowText: 'Movie', controlType: 'checkbox', checked: false, match: 'all' } } }]);
+  assert.equal(result.isError, true);
+  assert.equal(data(result).stopReason, 'ambiguous', JSON.stringify(data(result)));
+  assert.equal(data(result).completed, 0, 'Partial in-place reuse stop must not mark step completed');
+  assert.equal(data(result).steps.at(-1).acted, 1);
+  assert.ok(await shows(tab, 'REUSE:Movie Alpha'), 'Only Movie Alpha was clicked');
+  assert.equal(await shows(tab, 'Movie Charlie'), true);
+  assert.equal(await shows(tab, 'REUSE:Movie Alpha,Movie Charlie'), false, 'Reused checkbox now showing Movie Charlie must NOT be clicked');
+  // P1.1b: Disappearing second match (ticking Film One removes Film Two) must stop partial, not completed.
+  result = await batch(tab, [{ action: 'click', arguments: { target: { rowText: 'Film', controlType: 'checkbox', checked: false, match: 'all' } } }]);
+  assert.equal(result.isError, true);
+  assert.equal(data(result).stopReason, 'ambiguous', JSON.stringify(data(result)));
+  assert.equal(data(result).completed, 0, 'Disappearing target during match "all" must not mark step completed');
+  assert.equal(data(result).steps.at(-1).acted, 1);
+  // P1.4: Plain elementId click (ZERO text locators!) + delayed alert during expect ->
+  // dialog message MUST NOT appear in trusted first JSON block, and MUST be wrapped behind pageContentBoundary.
+  const alertBtnId = good(await call('find', { browserTab: tab, query: 'Plain Alert Trigger', controlType: 'button' })).results[0].id;
+  result = await batch(tab, [
+    { action: 'click', arguments: { elementId: alertBtnId } },
+    { action: 'expect', arguments: { target: { text: 'Never Appears R2' }, timeoutMs: 3000 } }
+  ]);
+  assert.equal(result.isError, true);
+  const dlgSummary = data(result);
+  assert.equal(dlgSummary.stopReason, 'dialog', JSON.stringify(dlgSummary));
+  assert.equal(result.content[0].text.includes('SECRET_DIALOG_PAYLOAD_R2'), false, 'Trusted JSON block must NEVER leak raw dialog message');
+  assert.match(dlgSummary.pageContentBoundary ?? '', /^wcu_untrusted_[0-9a-f]{32}$/);
+  assert.ok(detailsText(result).includes('SECRET_DIALOG_PAYLOAD_R2'), 'Dialog message must be isolated inside Batch page details boundary block');
+  await call('keypress', { browserTab: tab, keys: ['Escape'] });
+  await call('close_window', { browserTab: tab });
+  report.round2AdversarialRegressions = true;
 
   // The plan is checked before its first read or action.
   tab = await open();

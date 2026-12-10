@@ -586,7 +586,7 @@ Targets work with click, double_click, move, focus, invoke, set_value and scroll
 
 A navigation still stops the plan before an action, as with element ids, but not before an `expect`, which reads the new page.
 
-Readable page labels (`name` and `row`) from matched targets, ambiguous candidates, and `expect` hits are placed in a separate `Batch target details` block wrapped with the per-call `pageContentBoundary` (not inside the trusted JSON summary).
+Readable page labels (`name` and `row`) from matched targets, ambiguous candidates, `expect` hits, and browser dialog messages are placed in a separate `Batch page details` block wrapped with the per-call `pageContentBoundary` (not inside the trusted JSON summary).
 
 A `set_value` through a target is classified as a page element of the batch tab. A local file sent through it therefore asks for approval before the batch starts, like any upload; local file uploads refuse `match: "all"` so an upload approval always binds to a single target.
 

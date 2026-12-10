@@ -857,10 +857,16 @@ function nodeLine(node, name) {
 // page script runs.
 export const LOCATOR_STATES = ['checked', 'selected', 'expanded', 'disabled'];
 const SEMANTIC_ROW_ROLES = new Set(['row', 'listitem', 'treeitem', 'option', 'article']);
+// Boundaries that non-semantic row search must never cross or treat as a
+// repeating list container.
 const ROW_STOP_ROLES = new Set([
   'RootWebArea', 'document', 'Iframe', 'main', 'navigation', 'complementary',
-  'banner', 'contentinfo', 'dialog', 'alertdialog', 'table', 'grid', 'treegrid',
-  'list', 'listbox', 'tree', 'menu', 'menubar', 'tablist', 'toolbar', 'region', 'form',
+  'banner', 'contentinfo', 'dialog', 'alertdialog', 'form', 'region',
+  'menubar', 'toolbar', 'tablist',
+]);
+// Structural/landmark roles that a genuine non-semantic list row does not wrap.
+const ROW_INNER_STOP_ROLES = new Set([
+  ...ROW_STOP_ROLES, 'table', 'grid', 'treegrid', 'list', 'listbox', 'tree', 'heading',
 ]);
 export function locatorState(node, name) {
   const value = property(node, name);
@@ -916,18 +922,43 @@ export function locatePageNodes(nodes, locator, limit = 50) {
   const inState = node => LOCATOR_STATES.every(name => locator[name] === undefined || locatorState(node, name) === locator[name]);
   let rowOf = () => undefined;
   if (locator.rowText !== undefined) {
-    // Count peer controls within the same frame. When text is also specified
-    // (e.g. a row with multiple buttons such as Download and Delete), count
-    // peers that match that text too so each row's container holds one match.
+    // Count peer controls within the same frame and record the depth from each
+    // single-control ancestor down to its peer control. When text is also
+    // specified (e.g. a row with multiple buttons such as Download and Delete),
+    // count peers that match that text too so each row holds one match.
     const rowSubject = node => typed(node) && (text !== null ? ownText(node) : true);
-    const held = new Map();
+    const held = new Map(), subjectDepth = new Map();
     for (const node of nodes) {
       if (!rowSubject(node)) continue;
-      for (const id of [node.nodeId, ...sameFrameUp(node.nodeId)]) held.set(id, (held.get(id) ?? 0) + 1);
+      const chain = [node.nodeId, ...sameFrameUp(node.nodeId)];
+      for (let depth = 0; depth < chain.length; depth++) {
+        const id = chain[depth];
+        const nextCount = (held.get(id) ?? 0) + 1;
+        held.set(id, nextCount);
+        if (nextCount === 1) subjectDepth.set(id, depth);
+        else subjectDepth.delete(id);
+      }
     }
-    const rowTextCache = new Map();
+    const rowTextCache = new Map(), innerStopCache = new Map();
     let totalVisits = 0;
     const MAX_TOTAL_VISITS = 50000;
+    const hasInnerStop = (topId, frame) => {
+      if (innerStopCache.has(topId)) return innerStopCache.get(topId);
+      let foundStop = false, visits = 0;
+      for (const stack = [...(byId.get(topId)?.childIds ?? [])]; stack.length && visits < 2000 && totalVisits < MAX_TOTAL_VISITS; visits++, totalVisits++) {
+        const item = byId.get(stack.pop());
+        if (!item || frameOf(item.nodeId) !== frame) continue;
+        if (ROW_INNER_STOP_ROLES.has(roleOf(item))) { foundStop = true; break; }
+        for (const childId of item.childIds ?? []) stack.push(childId);
+      }
+      if (visits >= 2000 || totalVisits >= MAX_TOTAL_VISITS) foundStop = true;
+      innerStopCache.set(topId, foundStop);
+      return foundStop;
+    };
+    const nonIgnoredChildCount = id => (byId.get(id)?.childIds ?? []).filter(cid => {
+      const child = byId.get(cid);
+      return child && !child.ignored;
+    }).length;
     const collectRowText = (topId, frame) => {
       if (rowTextCache.has(topId)) return rowTextCache.get(topId);
       const parts = [];
@@ -946,29 +977,47 @@ export function locatePageNodes(nodes, locator, limit = 50) {
       rowTextCache.set(topId, joined);
       return joined;
     };
+    const SEMANTIC_STOP_ROLES = new Set([...ROW_STOP_ROLES, 'table', 'grid', 'treegrid', 'list', 'listbox', 'tree', 'menu']);
     rowOf = node => {
       const frame = frameOf(node.nodeId);
       const ancestors = sameFrameUp(node.nodeId);
       // 1. Prefer an explicit semantic row container within the same frame.
       for (const id of ancestors) {
         const role = roleOf(byId.get(id));
-        if (ROW_STOP_ROLES.has(role)) break;
+        if (SEMANTIC_STOP_ROLES.has(role)) break;
         if (SEMANTIC_ROW_ROLES.has(role)) return collectRowText(id, frame);
       }
-      // 2. Fallback for lists without row roles: find the highest non-landmark
-      //    ancestor that holds only this control, strictly inside a peer
-      //    container that holds at least two peer controls. If no repeating
-      //    peer container exists in the frame, fail closed (undefined) so a
-      //    single-control page never turns unrelated sidebar text into a row.
-      let top = node.nodeId, confirmed = false;
+      // 2. Fallback for lists without row roles: check ancestor stop boundaries
+      //    FIRST (never let RootWebArea/main/dialog/form/region act as a list),
+      //    then verify a repeating sibling-row structure inside the list
+      //    container (same role, same depth to peer control, no nested landmarks
+      //    or headings, and compatible child arity when nested). Fail closed
+      //    when no repeating row structure can be established.
+      let top = node.nodeId, containerId = null;
       for (const id of ancestors) {
-        const count = held.get(id) ?? 0;
-        if (count > 1) { confirmed = true; break; }
         const role = roleOf(byId.get(id));
         if (ROW_STOP_ROLES.has(role)) break;
+        const count = held.get(id) ?? 0;
+        if (count > 1) { containerId = id; break; }
         if (count === 1) top = id;
       }
-      if (!confirmed) return undefined;
+      if (!containerId || top === node.nodeId) return undefined;
+      const depth = subjectDepth.get(top);
+      if (depth === undefined || depth < 1 || depth > 4) return undefined;
+      if (hasInnerStop(top, frame)) return undefined;
+      const topRole = roleOf(byId.get(top));
+      const topChildren = nonIgnoredChildCount(top);
+      const containerChildren = byId.get(containerId)?.childIds ?? [];
+      const hasPeerSibling = containerChildren.some(sibId => {
+        if (sibId === top || frameOf(sibId) !== frame) return false;
+        if (held.get(sibId) !== 1) return false;
+        if (roleOf(byId.get(sibId)) !== topRole) return false;
+        if (subjectDepth.get(sibId) !== depth) return false;
+        if (hasInnerStop(sibId, frame)) return false;
+        if (depth >= 2 && topChildren > 1 && nonIgnoredChildCount(sibId) <= 1) return false;
+        return true;
+      });
+      if (!hasPeerSibling) return undefined;
       return collectRowText(top, frame);
     };
   }
@@ -986,6 +1035,80 @@ export function locatePageNodes(nodes, locator, limit = 50) {
   const ids = new Set(matched.map(hit => hit.node.nodeId));
   const outer = matched.filter(hit => !up(hit.node.nodeId).some(id => ids.has(id)));
   return { count: outer.length, matches: outer.slice(0, limit) };
+}
+
+export function isTransientLocateError(error) {
+  const msg = String(error?.message ?? '');
+  if (/^(?:WCU_|COMPUTER_USE_CANCELLED|BROWSER_INTERNAL_PAGE|BROWSER_BIDI_UNSUPPORTED|BROWSER_LOCATOR_UNSUPPORTED|BROWSER_DIALOG_OPEN|BROWSER_TAB_CLOSED|BROWSER_TAB_NOT_FOUND|BROWSER_TAB_CRASHED|BROWSER_LANE_UNAVAILABLE|INVALID_ARGUMENTS)\b/.test(msg)) return false;
+  return /(?:Cannot find context|Execution context was destroyed|Inspected target navigated or closed|Frame with the given id was not found|No frame for given id|Cannot find default execution context|Node with given id does not belong to the document|Document changed|frame was detached|Navigation interrupted)/i.test(msg);
+}
+
+// Pure production runner for browser batch `expect` (#136): verifies count on a
+// consistent document/load generation, propagates bounded per-read timeouts,
+// retries only classified transient navigation/frame errors within timeoutMs,
+// and never accepts a stale-generation count when the deadline expires.
+export async function runBatchExpect({
+  locator,
+  min,
+  max,
+  timeoutMs = 0,
+  deadline,
+  batchDeadline,
+  locate,
+  state,
+  isCancelled,
+  wait,
+  classifyError,
+  now = Date.now,
+}) {
+  const hardEnd = Math.min(deadline, batchDeadline);
+  const until = Math.min(now() + timeoutMs, hardEnd);
+  let found = null, syncedBefore = null, satisfied = false, staleDocument = false;
+  const readTimeout = () => {
+    const cap = timeoutMs > 0 ? Math.max(until - now(), 100) : Math.max(hardEnd - now(), 100);
+    return Math.max(100, Math.min(15000, cap));
+  };
+  for (;;) {
+    if (isCancelled()) return { ok: false, reason: 'cancelled', found, syncedBefore };
+    try { found = await locate(locator, readTimeout()); }
+    catch (error) {
+      if (isCancelled()) return { ok: false, reason: 'cancelled', found, syncedBefore };
+      const kind = classifyError(error);
+      if (kind !== 'error') return { ok: false, reason: kind, error: error.message, found, syncedBefore };
+      if (isTransientLocateError(error) && now() < until) {
+        const waitMs = Math.min(250, Math.max(20, until - now()));
+        if (!await wait(waitMs)) return { ok: false, reason: 'cancelled', found, syncedBefore };
+        continue;
+      }
+      return { ok: false, reason: 'error', error: error.message, found, syncedBefore };
+    }
+    if (found?.dialog) {
+      return { ok: false, reason: 'dialog', dialog: found.dialog, error: 'BROWSER_DIALOG_OPEN: a JavaScript dialog opened while checking expect.', found, syncedBefore };
+    }
+    if (isCancelled()) return { ok: false, reason: 'cancelled', found, syncedBefore };
+    if (found && found.count >= min && found.count <= max) {
+      const synced = await state(readTimeout());
+      if (isCancelled()) return { ok: false, reason: 'cancelled', found, syncedBefore };
+      if (synced.closed) return { ok: false, reason: 'targetClosed', error: 'BROWSER_TAB_CLOSED: the tab closed during expect.', found, syncedBefore };
+      if (synced.dialog) return { ok: false, reason: 'dialog', dialog: synced.dialog, error: 'BROWSER_DIALOG_OPEN: a JavaScript dialog opened during expect.', found, syncedBefore };
+      const docMismatch = (found.document !== undefined && synced.document !== found.document)
+        || (found.load !== undefined && synced.load !== found.load);
+      if (docMismatch) {
+        syncedBefore = synced;
+        if (now() < until) continue;
+        staleDocument = true;
+        break;
+      }
+      syncedBefore = synced;
+      satisfied = true;
+      break;
+    }
+    const remainingMs = until - now();
+    if (remainingMs <= 0) break;
+    const waitMs = Math.min(250, Math.max(20, remainingMs));
+    if (!await wait(waitMs)) return { ok: false, reason: 'cancelled', found, syncedBefore };
+  }
+  return { ok: satisfied, reason: satisfied ? null : 'expectation', staleDocument, found, syncedBefore };
 }
 
 // Flatten the CDP accessibility tree into indented lines. Unnamed wrappers
@@ -2610,7 +2733,8 @@ export class BrowserLane {
   async batchState(args, request) {
     const tab = await this.findTab(args.browserTab, request);
     await this.session(tab);
-    const { targetInfo } = await tab.browser.cdp.send('Target.getTargetInfo', { targetId: tab.targetId });
+    const timeoutMs = Number.isFinite(args?.timeoutMs) ? Math.max(100, Math.min(15000, Math.floor(args.timeoutMs))) : 15000;
+    const { targetInfo } = await tab.browser.cdp.send('Target.getTargetInfo', { targetId: tab.targetId }, undefined, timeoutMs);
     if (Number.isInteger(targetInfo?.documentVersion) && tab.documentVersion !== targetInfo.documentVersion) {
       tab.documentVersion = targetInfo.documentVersion;
       if (personal(tab.browser)) this.syncUserTabs();
@@ -3665,13 +3789,17 @@ export class BrowserLane {
 
   // Batch page targets and expect (#136): the elements that match a locator on
   // the page now in the tab, read like find. The batch acts on them by id.
+  // Captures document/load generation BEFORE reading AX and verifies unchanged
+  // afterward so stale AX trees are never stamped with a newer generation.
   // Races against JavaScript dialogs like waitFor so an alert never stalls CDP.
   async locate(tab, args, request) {
     if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled');
     if (tab.closed || tab.crashed) fail('BROWSER_TAB_CLOSED', 'The page closed while locating elements.');
     if (tab.dialog) return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
     this.guardPage(tab, request);
-    const ax = await this.untilDialog(tab, this.frames.readAX(tab, request));
+    const readTimeout = Number.isFinite(args?.timeoutMs) ? Math.max(100, Math.min(15000, Math.floor(args.timeoutMs))) : 15000;
+    const docBefore = tab.document, loadBefore = tab.loadSeq;
+    const ax = await this.untilDialog(tab, this.frames.readAX(tab, request, readTimeout));
     if (ax === null || tab.dialog) return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
     const { nodes } = ax;
     if (await this.untilDialog(tab, this.redactNodes(tab, nodes)) === null || tab.dialog) {
@@ -3680,8 +3808,11 @@ export class BrowserLane {
     if (await this.untilDialog(tab, this.checkLocation(tab, request)) === null || tab.dialog) {
       return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
     }
+    if (tab.document !== docBefore || tab.loadSeq !== loadBefore) {
+      throw new Error('Document changed during locate');
+    }
     const { count, matches } = locatePageNodes(nodes, args.locator ?? {}, args.limit ?? 50);
-    return { meta: { ok: true, action: 'locate', channel: 'browser', tab: this.describeTab(tab), document: tab.document, load: tab.loadSeq, count, matches: matches.map(({ node, row }) => {
+    return { meta: { ok: true, action: 'locate', channel: 'browser', tab: this.describeTab(tab), document: docBefore, load: loadBefore, count, matches: matches.map(({ node, row }) => {
       const role = node.role?.value ?? '', name = squash(node.name?.value), value = squash(node.value?.value);
       const id = this.idFor(tab, node.backendDOMNodeId);
       const states = {};
