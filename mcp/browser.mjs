@@ -2952,6 +2952,7 @@ export class BrowserLane {
     if (method === 'Target.targetDestroyed') {
       const tab = this.byTarget.get(params.targetId);
       if (tab) {
+        tab.pendingKeyUps = null;
         this.tabs.delete(tab.key); this.byTarget.delete(tab.targetId); this.bySession.delete(tab.sessionId); tab.closed = true;
         void this.runRecordingCleanups(tab.key);
         if (personal(browser) || this.inWsl) this.syncUserTabs();
@@ -2961,6 +2962,7 @@ export class BrowserLane {
     if (method === 'Target.detachedFromTarget') {
       const tab = this.bySession.get(params.sessionId);
       if (tab) {
+        tab.pendingKeyUps = null;
         if (browser.source === 'extension') {
           if (params.reason === 'revoked') tab.downloads = [];
           else endDownloadTracking(tab);
@@ -2984,6 +2986,7 @@ export class BrowserLane {
     } else if (method === 'Page.frameNavigated') {
       this.frames.invalidate(tab,params.frame);
       if(!params.frame.parentId){
+        tab.navSeq = (tab.navSeq ?? 0) + 1;
         if (Number.isInteger(tab.documentVersion)) {
           tab.documentVersion++;
           if (personal(browser)) this.syncUserTabs();
@@ -2993,6 +2996,10 @@ export class BrowserLane {
           else tab.downloads = [];
         }
         tab.document = params.frame.loaderId; tab.navigatingTo = null; tab.crashed = false; tab.statusContextId = null;
+        if (tab.pendingKeyUps && !this.matchesHoldTarget(tab, tab.pendingKeyUps)) {
+          tab.pendingKeyUps = null;
+          tab.lastPendingKeyUpFlush = { status: 'stale', sent: 0 };
+        }
         if (tab.approvedFileUrl && (!/^file:/i.test(params.frame.url ?? '') || canonicalFileUrl(params.frame.url)!==tab.approvedFileUrl)) {
           tab.approvedFileUrl=undefined;
         }
@@ -3004,10 +3011,15 @@ export class BrowserLane {
     else if (method === 'Network.requestWillBeSent') { if (['Document', 'XHR', 'Fetch'].includes(params.type)) tab.requests.add(params.requestId); }
     else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') tab.requests.delete(params.requestId);
     else if (method === 'Page.javascriptDialogOpening') {
+      tab.dialogSeq = (tab.dialogSeq ?? 0) + 1;
+      tab.activeDialogId = tab.dialogSeq;
       tab.dialog = { type: params.type, message: clip(String(params.message ?? ''), 300), ...(params.type === 'prompt' ? { defaultPrompt: params.defaultPrompt ?? '' } : {}) };
       for (const resolve of tab.dialogWaiters.splice(0)) resolve();
     } else if (method === 'Page.javascriptDialogClosed') {
+      const closedDialogId = tab.activeDialogId ?? null;
+      tab.activeDialogId = null;
       tab.dialog = null;
+      if (tab.pendingKeyUps) this.schedulePendingKeyUpFlush(tab, closedDialogId);
       this.updateIndicator(tab).catch(() => {});
       // A dialog the user answered outside a lane action still ends what that action turned on.
       if (!tab.acting) this.release(tab);
@@ -3136,7 +3148,7 @@ export class BrowserLane {
     let created = false;
     if (!tab) {
       const key = this.shortKey('t', createHash('sha1').update(this.salt + info.targetId).digest('hex'), key => this.tabs.has(key));
-      tab = { key, browser, targetId: info.targetId, sessionId: null, loadWaiters: [], dialogWaiters: [], dialog: null, last: null, openedTabs: [], blockedPopups: [], document: null, issued: null, chooser: null, requests: new Set(), downloads: [],
+      tab = { key, browser, targetId: info.targetId, sessionId: null, loadWaiters: [], dialogWaiters: [], dialog: null, dialogSeq: 0, activeDialogId: null, pendingKeyUps: null, pendingKeyUpFlush: null, last: null, openedTabs: [], blockedPopups: [], document: null, navSeq: 0, issued: null, chooser: null, requests: new Set(), downloads: [],
         loadSeq: 0, domReady: true, acting: 0, network: false, intercepting: false, queue: Promise.resolve(), idDocument: undefined, ids: new Map(), numbers: new Map() };
       this.tabs.set(tab.key, tab); this.byTarget.set(info.targetId, tab);
       created = true;
@@ -3145,6 +3157,10 @@ export class BrowserLane {
     let docVersionChanged = false;
     if (Number.isInteger(info?.documentVersion) && tab.documentVersion !== info.documentVersion) {
       tab.documentVersion = info.documentVersion;
+      if (tab.pendingKeyUps && !this.matchesHoldTarget(tab, tab.pendingKeyUps)) {
+        tab.pendingKeyUps = null;
+        tab.lastPendingKeyUpFlush = { status: 'stale', sent: 0 };
+      }
       docVersionChanged = true;
     }
     if ((created || docVersionChanged) && (personal(browser) || this.inWsl)) this.syncUserTabs();
@@ -3770,27 +3786,209 @@ export class BrowserLane {
     }
   }
 
-  async key(tab, keys) {
+  matchesHoldTarget(tab, snap) {
+    if (!snap || !tab || tab.closed || tab.crashed) return false;
+    if (!snap.cdp || snap.cdp.closed || tab.browser?.cdp !== snap.cdp) return false;
+    if (!snap.sessionId || tab.sessionId !== snap.sessionId) return false;
+    if (tab.document !== snap.document) return false;
+    if ((tab.documentVersion ?? null) !== (snap.documentVersion ?? null)) return false;
+    if ((tab.navSeq ?? 0) !== (snap.navSeq ?? 0)) return false;
+    return true;
+  }
+
+  schedulePendingKeyUpFlush(tab, closedDialogId = null, timeoutMs = 500) {
+    const pending = tab.pendingKeyUps;
+    if (!pending) return tab.pendingKeyUpFlush ?? Promise.resolve({ status: 'none', sent: 0 });
+    if (tab.dialog) {
+      // A successor dialog is already open: keep pending keyUps bound to it
+      // rather than flushing early or discarding them.
+      if (!this.matchesHoldTarget(tab, pending)) {
+        tab.pendingKeyUps = null;
+        const res = { status: 'stale', sent: 0 };
+        tab.lastPendingKeyUpFlush = res;
+        return Promise.resolve(res);
+      }
+      pending.dialogId = tab.activeDialogId ?? null;
+      return Promise.resolve({ status: 'deferred', sent: 0 });
+    }
+    if (pending.dialogId !== null && closedDialogId !== null && pending.dialogId !== closedDialogId) {
+      return tab.pendingKeyUpFlush ?? Promise.resolve({ status: 'mismatch', sent: 0 });
+    }
+    // Atomically claim once so duplicate close events or tool+event races never replay twice.
+    tab.pendingKeyUps = null;
+    const prev = tab.pendingKeyUpFlush ?? Promise.resolve();
+    const run = prev.catch(() => { }).then(() => this.replayPendingKeyUps(tab, pending, timeoutMs));
+    tab.pendingKeyUpFlush = run;
+    run.finally(() => {
+      if (tab.pendingKeyUpFlush === run) tab.pendingKeyUpFlush = null;
+    });
+    return run;
+  }
+
+  sendWithExactTimeout(cdp, method, params, sessionId, timeoutMs) {
+    const ms = Math.max(1, Math.floor(timeoutMs));
+    const pending = cdp.send(method, params, sessionId, ms);
+    pending.catch(() => { });
+    let timer;
+    return Promise.race([
+      pending,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`BROWSER_TIMEOUT: ${method} did not answer within ${ms} ms`)), ms);
+        timer.unref?.();
+      }),
+    ]).finally(() => clearTimeout(timer));
+  }
+
+  async replayPendingKeyUps(tab, pending, timeoutMs = 500) {
+    if (!pending?.events?.length) return { status: 'none', sent: 0 };
+    if (!this.matchesHoldTarget(tab, pending)) {
+      const res = { status: 'stale', sent: 0 };
+      tab.lastPendingKeyUpFlush = res;
+      return res;
+    }
+    if (tab.dialog) {
+      // A successor dialog opened before replay ran: defer release until it closes.
+      if (!tab.pendingKeyUps) {
+        tab.pendingKeyUps = { ...pending, dialogId: tab.activeDialogId ?? null };
+      }
+      const res = { status: 'deferred', sent: 0 };
+      tab.lastPendingKeyUpFlush = res;
+      return res;
+    }
+    const deadline = performance.now() + Math.max(1, timeoutMs);
+    let sent = 0;
+    let failed = false;
+    let deferred = false;
+    for (const upEvent of pending.events) {
+      if (!this.matchesHoldTarget(tab, pending)) {
+        failed = true;
+        break;
+      }
+      if (tab.dialog) {
+        const remaining = pending.events.slice(sent);
+        if (remaining.length && !tab.pendingKeyUps) {
+          tab.pendingKeyUps = { ...pending, dialogId: tab.activeDialogId ?? null, events: remaining };
+        }
+        deferred = true;
+        break;
+      }
+      const left = Math.floor(deadline - performance.now());
+      if (left <= 0) { failed = true; break; }
+      try {
+        await this.sendWithExactTimeout(pending.cdp, 'Input.dispatchKeyEvent', upEvent, pending.sessionId, left);
+        sent++;
+      } catch {
+        failed = true;
+        break;
+      }
+    }
+    const res = { status: deferred ? 'deferred' : failed ? 'failed' : 'flushed', sent };
+    tab.lastPendingKeyUpFlush = res;
+    return res;
+  }
+
+  async settlePendingKeyUps(tab, timeoutMs = 500) {
+    if (tab.pendingKeyUpFlush) {
+      const waitMs = Math.max(1, Math.floor(timeoutMs));
+      await Promise.race([tab.pendingKeyUpFlush.catch(() => null), sleep(waitMs)]);
+    }
+    if (!tab.dialog && tab.pendingKeyUps) {
+      return await this.schedulePendingKeyUpFlush(tab, null, timeoutMs);
+    }
+    return { status: 'none', sent: 0 };
+  }
+
+  async awaitHoldGate(tab, pendingPromise, { request, stopAtPerf = null, startSnap = null, checkDoc = false } = {}) {
+    pendingPromise.catch(() => { });
+    const immediate = () => {
+      if (request?.cancelled) return { kind: 'cancelled' };
+      if (tab.dialog) return { kind: 'dialog' };
+      if (tab.closed || tab.crashed || (startSnap ? (startSnap.cdp?.closed || tab.browser?.cdp !== startSnap.cdp) : tab.browser?.cdp?.closed)) return { kind: 'closed' };
+      if (checkDoc && startSnap && !this.matchesHoldTarget(tab, startSnap)) return { kind: 'navigated' };
+      if (stopAtPerf !== null && performance.now() >= stopAtPerf) return { kind: 'deadline' };
+      return null;
+    };
+    const nowState = immediate();
+    if (nowState) return nowState;
+    let wakeDialog;
+    let pollTimer;
+    let deadlineTimer;
+    const gate = new Promise(resolve => {
+      let settled = false;
+      const done = value => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      wakeDialog = () => done({ kind: 'dialog' });
+      tab.dialogWaiters.push(wakeDialog);
+      pollTimer = setInterval(() => {
+        const st = immediate();
+        if (st) done(st);
+      }, 10);
+      pollTimer.unref?.();
+      if (stopAtPerf !== null) {
+        const waitMs = Math.max(0, Math.ceil(stopAtPerf - performance.now()));
+        deadlineTimer = setTimeout(() => done({ kind: 'deadline' }), waitMs);
+        deadlineTimer.unref?.();
+      }
+      pendingPromise.then(
+        value => done({ kind: 'ok', value }),
+        error => done({ kind: 'error', error }),
+      );
+    });
+    try { return await gate; }
+    finally {
+      clearInterval(pollTimer);
+      clearTimeout(deadlineTimer);
+      if (wakeDialog) tab.dialogWaiters = tab.dialogWaiters.filter(fn => fn !== wakeDialog);
+    }
+  }
+
+  async key(tab, keys, options = {}) {
+    const holdMs = Number.isInteger(options?.holdMs) && options.holdMs > 0 ? options.holdMs : 0;
+    const request = options?.request;
     for (const raw of keys) {
       if (/[\x00-\x1f\x7f\uE000-\uF8FF]/.test(String(raw))) fail('INVALID_ARGUMENTS', 'Control and private-use characters are not allowed in key names.');
     }
-    const modifiers = [], names = keys.map(key => String(key).toLowerCase());
-    let main = null;
-    for (const name of names) { if (MODIFIERS[name]) modifiers.push(MODIFIERS[name]); else main = name; }
+    const modifiers = [], seenModBits = new Set(), nonModifiers = [], names = keys.map(key => String(key).toLowerCase());
+    for (const name of names) {
+      const mod = MODIFIERS[name];
+      if (mod) {
+        if (!seenModBits.has(mod[0])) { seenModBits.add(mod[0]); modifiers.push(mod); }
+      } else {
+        nonModifiers.push(name);
+      }
+    }
+    if (nonModifiers.length !== 1) fail('INVALID_ARGUMENTS', 'keypress needs exactly one non-modifier key per chord');
+    const main = nonModifiers[0];
     const chord = [...new Set(modifiers.map(item => item[1] === 'Control' ? 'ctrl' : item[1].toLowerCase()))].sort((a, b) => ['ctrl', 'alt', 'shift'].indexOf(a) - ['ctrl', 'alt', 'shift'].indexOf(b)).concat(main ?? '').join('+');
     if (tab.dialog) {
+      if (holdMs > 0) fail('BROWSER_DIALOG_OPEN', 'holdMs cannot be used while a JavaScript dialog is open; press Enter to accept or Escape to dismiss it without holdMs');
       if (main === 'enter' || main === 'escape' || main === 'esc') {
         const dialog = tab.dialog, accept = main === 'enter';
+        const closedDialogId = tab.activeDialogId ?? null;
         // Accepting a prompt answers with the text given by type_text, else its default, as Enter would.
         const promptText = dialog.type === 'prompt' && accept ? dialog.text ?? dialog.defaultPrompt : undefined;
         await this.send(tab, 'Page.handleJavaScriptDialog', { accept, ...(promptText !== undefined ? { promptText } : {}) });
-        tab.dialog = null;
+        // Only clear the specific dialog generation we answered; a successor
+        // dialog opened before this RPC returned must stay intact.
+        if (tab.activeDialogId === closedDialogId && tab.dialog === dialog) {
+          tab.activeDialogId = null;
+          tab.dialog = null;
+        }
         if (dialog.type === 'beforeunload' && !accept) tab.loading = false;
-        return { handledDialog: accept ? 'accepted' : 'dismissed', ...(promptText !== undefined ? { promptText } : {}) };
+        const flushResult = await this.schedulePendingKeyUpFlush(tab, closedDialogId, 500);
+        return {
+          handledDialog: accept ? 'accepted' : 'dismissed',
+          ...(promptText !== undefined ? { promptText } : {}),
+          ...(flushResult?.status === 'stale' || flushResult?.status === 'failed' ? { pendingKeyUpRelease: flushResult.status } : {}),
+        };
       }
       fail('BROWSER_DIALOG_OPEN', 'a JavaScript dialog is open on this page; press Enter to accept or Escape to dismiss it');
     }
     if (chord === 'alt+left' || chord === 'alt+right') {
+      if (holdMs > 0) fail('INVALID_ARGUMENTS', `holdMs cannot be used with browser navigation shortcut '${chord}'`);
       const { currentIndex, entries } = await this.send(tab, 'Page.getNavigationHistory');
       const entry = entries[currentIndex + (chord === 'alt+left' ? -1 : 1)];
       if (!entry) fail('BROWSER_NO_HISTORY', `there is no page to go ${chord === 'alt+left' ? 'back' : 'forward'} to`);
@@ -3801,7 +3999,11 @@ export class BrowserLane {
       await this.send(tab, 'Page.navigateToHistoryEntry', { entryId: entry.id });
       return { navigated: chord === 'alt+left' ? 'back' : 'forward' };
     }
-    if (chord === 'f5' || chord === 'ctrl+r') { await this.send(tab, 'Page.reload'); return { navigated: 'reload' }; }
+    if (chord === 'f5' || chord === 'ctrl+r') {
+      if (holdMs > 0) fail('INVALID_ARGUMENTS', `holdMs cannot be used with browser reload shortcut '${chord}'`);
+      await this.send(tab, 'Page.reload');
+      return { navigated: 'reload' };
+    }
     if ((modifiers.some(item=>item[1]==='Control')&&['c','v','x','insert'].includes(main)) || (modifiers.some(item=>item[1]==='Shift')&&['insert','delete'].includes(main))) fail('BROWSER_CLIPBOARD_SHORTCUT', 'Page input must not read or replace the system clipboard; use type_text or set_value.');
     if (BROWSER_SHORTCUTS.has(chord)) fail('BROWSER_UI_SHORTCUT', `${chord} is a browser-window shortcut that page input cannot reach; navigate with set_value ${tab.key}:address, open tabs with set_value new-tab, close with close_window browserTab`);
     const named = KEYS[main];
@@ -3818,12 +4020,220 @@ export class BrowserLane {
       text = mask & 3 ? undefined : key;
     } else fail('INVALID_ARGUMENTS', `unknown key '${main}'`);
     if (mask & 3) text = undefined;
-    const events = [...modifiers.map(item => ({ type: 'rawKeyDown', modifiers: mask, key: item[1], code: item[2], windowsVirtualKeyCode: item[3] })),
-      { type: text ? 'keyDown' : 'rawKeyDown', modifiers: mask, key, code, windowsVirtualKeyCode: vk, ...(text ? { text, unmodifiedText: text } : {}) },
-      { type: 'keyUp', modifiers: mask, key, code, windowsVirtualKeyCode: vk },
-      ...[...modifiers].reverse().map(item => ({ type: 'keyUp', modifiers: 0, key: item[1], code: item[2], windowsVirtualKeyCode: item[3] }))];
-    for (const event of events) if (!await this.input(tab, 'Input.dispatchKeyEvent', event)) break;
-    return {};
+    if (holdMs === 0) {
+      await this.settlePendingKeyUps(tab, 500);
+      const events = [...modifiers.map(item => ({ type: 'rawKeyDown', modifiers: mask, key: item[1], code: item[2], windowsVirtualKeyCode: item[3] })),
+        { type: text ? 'keyDown' : 'rawKeyDown', modifiers: mask, key, code, windowsVirtualKeyCode: vk, ...(text ? { text, unmodifiedText: text } : {}) },
+        { type: 'keyUp', modifiers: mask, key, code, windowsVirtualKeyCode: vk },
+        ...[...modifiers].reverse().map(item => ({ type: 'keyUp', modifiers: 0, key: item[1], code: item[2], windowsVirtualKeyCode: item[3] }))];
+      const tapSession = await this.session(tab);
+      const tapSnap = {
+        cdp: tab.browser.cdp,
+        sessionId: tapSession,
+        document: tab.document,
+        documentVersion: tab.documentVersion ?? null,
+        navSeq: tab.navSeq ?? 0,
+      };
+      for (const event of events) {
+        if (!this.matchesHoldTarget(tab, tapSnap)) break;
+        if (!await this.input(tab, 'Input.dispatchKeyEvent', event)) break;
+      }
+      return {};
+    }
+    const CLEANUP_RESERVE_MS = 150;
+    const hasDeadline = Number.isFinite(request?.deadlineMs);
+    const perfDeadline = hasDeadline ? performance.now() + (request.deadlineMs - Date.now()) : null;
+    const budgetLeft = () => (perfDeadline === null ? Infinity : perfDeadline - performance.now());
+    if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled before keypress hold');
+    if (hasDeadline && budgetLeft() < holdMs + CLEANUP_RESERVE_MS) {
+      fail('BROWSER_TIMEOUT', `remaining budget (${Math.max(0, Math.round(budgetLeft()))} ms) is shorter than holdMs (${holdMs} ms); no key was pressed`);
+    }
+    if (tab.pendingKeyUpFlush || tab.pendingKeyUps) {
+      const settleBudget = hasDeadline ? Math.max(1, Math.min(500, Math.floor(budgetLeft() - holdMs - CLEANUP_RESERVE_MS))) : 500;
+      await this.settlePendingKeyUps(tab, settleBudget);
+      if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled before keypress hold');
+      if (tab.dialog) fail('BROWSER_DIALOG_OPEN', 'holdMs cannot be used while a JavaScript dialog is open; press Enter to accept or Escape to dismiss it without holdMs');
+      if (hasDeadline && budgetLeft() < holdMs + CLEANUP_RESERVE_MS) {
+        fail('BROWSER_TIMEOUT', `remaining budget (${Math.max(0, Math.round(budgetLeft()))} ms) is shorter than holdMs (${holdMs} ms); no key was pressed`);
+      }
+    }
+    // Keep only extension-whitelisted Input.dispatchKeyEvent fields (autoRepeat
+    // defaults to false in CDP and is omitted for extension 0.1.1 compatibility).
+    const downPairs = [];
+    let activeMask = 0;
+    for (const item of modifiers) {
+      const prevMask = activeMask;
+      activeMask |= item[0];
+      downPairs.push({
+        down: { type: 'rawKeyDown', modifiers: activeMask, key: item[1], code: item[2], windowsVirtualKeyCode: item[3] },
+        up: { type: 'keyUp', modifiers: prevMask, key: item[1], code: item[2], windowsVirtualKeyCode: item[3] },
+      });
+    }
+    downPairs.push({
+      down: { type: text ? 'keyDown' : 'rawKeyDown', modifiers: mask, key, code, windowsVirtualKeyCode: vk, ...(text ? { text, unmodifiedText: text } : {}) },
+      up: { type: 'keyUp', modifiers: mask, key, code, windowsVirtualKeyCode: vk },
+    });
+    const prepStopAtPerf = hasDeadline ? perfDeadline - holdMs - CLEANUP_RESERVE_MS : null;
+    const sessionGate = await this.awaitHoldGate(tab, this.session(tab), { request, stopAtPerf: prepStopAtPerf });
+    if (sessionGate.kind === 'error') throw sessionGate.error;
+    if (sessionGate.kind === 'cancelled') fail('COMPUTER_USE_CANCELLED', 'cancelled before keypress hold');
+    if (sessionGate.kind === 'dialog') fail('BROWSER_DIALOG_OPEN', 'holdMs cannot be used while a JavaScript dialog is open; press Enter to accept or Escape to dismiss it without holdMs');
+    if (sessionGate.kind === 'deadline') fail('BROWSER_TIMEOUT', `remaining budget (${Math.max(0, Math.round(budgetLeft()))} ms) is shorter than holdMs (${holdMs} ms); no key was pressed`);
+    if (sessionGate.kind === 'closed') fail('BROWSER_DISCONNECTED', 'browser tab or connection closed before keypress hold');
+    const startSession = sessionGate.value;
+    if (hasDeadline && budgetLeft() < holdMs + CLEANUP_RESERVE_MS) {
+      fail('BROWSER_TIMEOUT', `remaining budget (${Math.max(0, Math.round(budgetLeft()))} ms) is shorter than holdMs (${holdMs} ms); no key was pressed`);
+    }
+    const startCdp = tab.browser.cdp;
+    const startSnap = {
+      cdp: startCdp,
+      sessionId: startSession,
+      document: tab.document,
+      documentVersion: tab.documentVersion ?? null,
+      navSeq: tab.navSeq ?? 0,
+    };
+    const downStopAtPerf = hasDeadline ? perfDeadline - CLEANUP_RESERVE_MS : null;
+    const releaseStack = [];
+    let releasedEarly = null;
+    let releaseUnconfirmed = false;
+    let triggerDialogId = null;
+    let mainDownAt = null;
+    let holdEndedAt = null;
+    let downError = null;
+    try {
+      for (let i = 0; i < downPairs.length; i++) {
+        const pair = downPairs[i];
+        if (request?.cancelled) { releasedEarly = 'cancelled'; break; }
+        if (tab.dialog) { releasedEarly = 'dialog'; triggerDialogId = tab.activeDialogId ?? null; break; }
+        if (tab.closed || tab.crashed || startCdp?.closed || tab.browser?.cdp !== startCdp) { releasedEarly = 'closed'; break; }
+        if (!this.matchesHoldTarget(tab, startSnap)) { releasedEarly = 'navigated'; break; }
+        if (downStopAtPerf !== null && performance.now() >= downStopAtPerf) { releasedEarly = 'deadline'; break; }
+        // Register paired keyUp BEFORE sending keyDown so lost acks still trigger cleanup.
+        releaseStack.push(pair.up);
+        const sendTimeoutMs = downStopAtPerf !== null ? Math.max(1, Math.floor(downStopAtPerf - performance.now())) : 15000;
+        const downPromise = startCdp.send('Input.dispatchKeyEvent', pair.down, startSession, sendTimeoutMs);
+        const step = await this.awaitHoldGate(tab, downPromise, { request, stopAtPerf: downStopAtPerf, startSnap, checkDoc: true });
+        if (step.kind === 'error') {
+          if (downStopAtPerf !== null && performance.now() >= downStopAtPerf - 5 && /BROWSER_TIMEOUT/.test(step.error?.message ?? '')) {
+            releasedEarly = 'deadline';
+            break;
+          }
+          throw step.error;
+        }
+        if (step.kind !== 'ok') {
+          releasedEarly = step.kind;
+          if (step.kind === 'dialog') triggerDialogId = tab.activeDialogId ?? null;
+          break;
+        }
+        if (request?.cancelled) { releasedEarly = 'cancelled'; break; }
+        if (tab.dialog) { releasedEarly = 'dialog'; triggerDialogId = tab.activeDialogId ?? null; break; }
+        if (tab.closed || tab.crashed || startCdp?.closed || tab.browser?.cdp !== startCdp) { releasedEarly = 'closed'; break; }
+        if (!this.matchesHoldTarget(tab, startSnap)) { releasedEarly = 'navigated'; break; }
+        if (i === downPairs.length - 1) {
+          mainDownAt = performance.now();
+          if (downStopAtPerf !== null && mainDownAt >= downStopAtPerf) { releasedEarly = 'deadline'; break; }
+        } else if (downStopAtPerf !== null && performance.now() >= downStopAtPerf) {
+          releasedEarly = 'deadline';
+          break;
+        }
+      }
+      if (!releasedEarly && mainDownAt !== null) {
+        for (;;) {
+          const now = performance.now();
+          const elapsed = now - mainDownAt;
+          if (elapsed >= holdMs) break;
+          if (request?.cancelled) { releasedEarly = 'cancelled'; break; }
+          if (tab.dialog) { releasedEarly = 'dialog'; triggerDialogId = tab.activeDialogId ?? null; break; }
+          if (tab.closed || tab.crashed || startCdp?.closed || tab.browser?.cdp !== startCdp) { releasedEarly = 'closed'; break; }
+          if (!this.matchesHoldTarget(tab, startSnap)) { releasedEarly = 'navigated'; break; }
+          if (downStopAtPerf !== null && now >= downStopAtPerf) { releasedEarly = 'deadline'; break; }
+          const untilHoldEnd = holdMs - elapsed;
+          const untilDeadline = downStopAtPerf !== null ? downStopAtPerf - now : Infinity;
+          await sleep(Math.min(25, Math.max(1, Math.ceil(Math.min(untilHoldEnd, untilDeadline)))));
+        }
+      }
+      if (mainDownAt !== null) holdEndedAt = performance.now();
+    } catch (error) {
+      if (mainDownAt !== null && holdEndedAt === null) holdEndedAt = performance.now();
+      downError = error;
+    } finally {
+      if (mainDownAt !== null && holdEndedAt === null) holdEndedAt = performance.now();
+      if (releaseStack.length > 0) {
+        const defaultCleanupCap = releasedEarly === 'dialog' ? 300 : 1500;
+        const cleanupDeadlinePerf = hasDeadline
+          ? Math.min(performance.now() + defaultCleanupCap, perfDeadline)
+          : performance.now() + defaultCleanupCap;
+        const perEventCap = releasedEarly === 'dialog' ? 250 : 800;
+        if (!this.matchesHoldTarget(tab, startSnap)) {
+          // Do NOT leak keyUp events to a replacement document, new session, or closed tab.
+          releaseUnconfirmed = true;
+        } else {
+          // Send keyUp directly on the original captured CDP & session (bypassing untilDialog)
+          // so an open JS dialog never swallows the release while leaving the dialog untouched.
+          for (let i = releaseStack.length - 1; i >= 0; i--) {
+            const upEvent = releaseStack[i];
+            if (!this.matchesHoldTarget(tab, startSnap)) {
+              releaseUnconfirmed = true;
+              break;
+            }
+            const left = Math.floor(cleanupDeadlinePerf - performance.now());
+            if (left <= 0) {
+              releaseUnconfirmed = true;
+              break;
+            }
+            const evTimeout = Math.min(perEventCap, left);
+            try {
+              await this.sendWithExactTimeout(startCdp, 'Input.dispatchKeyEvent', upEvent, startSession, evTimeout);
+            } catch {
+              releaseUnconfirmed = true;
+            }
+          }
+          if (releasedEarly === 'dialog' && this.matchesHoldTarget(tab, startSnap)) {
+            // Chromium's renderer drops page-level keyup listeners while blocked inside a
+            // synchronous JS modal dialog even when CDP acks keyUp; replay once after dismissal.
+            const pending = {
+              dialogId: triggerDialogId,
+              cdp: startCdp,
+              sessionId: startSession,
+              document: startSnap.document,
+              documentVersion: startSnap.documentVersion,
+              navSeq: startSnap.navSeq,
+              events: [...releaseStack].reverse(),
+            };
+            if (!tab.dialog) {
+              // Dialog closed before pendingKeyUps could be registered: replay immediately once.
+              const replayBudget = hasDeadline
+                ? Math.floor(cleanupDeadlinePerf - performance.now())
+                : 300;
+              if (replayBudget > 0) {
+                const replayRes = await this.replayPendingKeyUps(tab, pending, Math.min(300, replayBudget));
+                if (replayRes.status !== 'flushed') releaseUnconfirmed = true;
+              } else {
+                releaseUnconfirmed = true;
+              }
+            } else {
+              if (pending.dialogId !== null && tab.activeDialogId !== null && tab.activeDialogId !== pending.dialogId) {
+                pending.dialogId = tab.activeDialogId;
+              }
+              tab.pendingKeyUps = pending;
+            }
+          }
+        }
+      }
+    }
+    const heldMs = mainDownAt === null ? 0 : Math.max(0, Math.round((holdEndedAt ?? performance.now()) - mainDownAt));
+    if (downError) throw downError;
+    if (releasedEarly === 'cancelled') {
+      fail('COMPUTER_USE_CANCELLED', `keypress hold cancelled after ${heldMs} ms (${releaseUnconfirmed ? 'key release unconfirmed' : 'keys released'})`);
+    }
+    if (releasedEarly === 'deadline') {
+      fail('BROWSER_TIMEOUT', `keypress hold stopped early at budget deadline after ${heldMs} ms (${releaseUnconfirmed ? 'key release unconfirmed' : 'keys released'})`);
+    }
+    return {
+      heldMs,
+      ...(releasedEarly ? { releasedEarly } : {}),
+      ...(releaseUnconfirmed ? { releaseUnconfirmed: true } : {}),
+    };
   }
 
   normalizeUrl(value, request) {
@@ -4182,6 +4592,9 @@ export class BrowserLane {
     if (ready && !tab.network && action !== 'focus' && action !== 'move') {
       tab.network = true; await this.send(tab, 'Network.enable', { maxPostDataSize: 0 }, 3000).catch(() => { });
     }
+    if (!tab.dialog && (tab.pendingKeyUpFlush || tab.pendingKeyUps) && ['click', 'double_click', 'invoke', 'drag', 'set_value', 'type_text', 'scroll'].includes(action)) {
+      await this.settlePendingKeyUps(tab, 500);
+    }
     try {
       switch (action) {
         case 'click': case 'double_click': case 'invoke': {
@@ -4320,7 +4733,7 @@ export class BrowserLane {
             detail.verifyValue = clip(String((await this.frames.focusedValue(tab,FOCUSED_VALUE)).result.value ?? ''), 200);
           break;
         }
-        case 'keypress': Object.assign(detail, await this.key(tab, args.keys)); break;
+        case 'keypress': Object.assign(detail, await this.key(tab, args.keys, { holdMs: args.holdMs ?? 0, request })); break;
         case 'scroll': {
           const deltaX = args.deltaX ?? 0, deltaY = args.deltaY ?? 480;
           let objectId = null;

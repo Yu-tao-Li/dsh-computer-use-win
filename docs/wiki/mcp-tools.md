@@ -314,6 +314,7 @@ Press a key or key chord, such as Ctrl+L, Enter, Alt+F4, or Shift+Tab. The Windo
 | keys | array | min items: 1; required |
 | thenKeys | array of chords | 1–19 following chords; desktop foreground only |
 | intervalMs | integer | 0–500 ms between chords; default: 60 |
+| holdMs | integer | 0–10000 ms; default: 0; Chromium `browserTab` only (holds the key chord across animation frames before releasing; guaranteed `keyUp` cleanup on cancel/dialog/deadline) |
 | dispatch | string | foreground/background; default: "foreground" |
 
 For Excel Ribbon commands, keep the chord sequence in one foreground lease:

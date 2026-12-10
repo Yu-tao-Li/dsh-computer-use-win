@@ -5,15 +5,15 @@
     {
       "mode": "full",
       "tools": 26,
-      "utf16CodeUnits": 34755,
-      "utf8Bytes": 34771,
+      "utf16CodeUnits": 34833,
+      "utf8Bytes": 34851,
       "instructionsUtf16CodeUnits": 4389
     },
     {
       "mode": "lite",
       "tools": 12,
-      "utf16CodeUnits": 17706,
-      "utf8Bytes": 17722,
+      "utf16CodeUnits": 17784,
+      "utf8Bytes": 17802,
       "instructionsUtf16CodeUnits": 4389
     },
     {
@@ -28,8 +28,8 @@
     {
       "mode": "browserOnly",
       "tools": 23,
-      "utf16CodeUnits": 15813,
-      "utf8Bytes": 15829,
+      "utf16CodeUnits": 15881,
+      "utf8Bytes": 15897,
       "instructionsUtf16CodeUnits": 3105
     },
     {
@@ -42,8 +42,8 @@
     {
       "mode": "desktopOnly",
       "tools": 26,
-      "utf16CodeUnits": 32979,
-      "utf8Bytes": 32995,
+      "utf16CodeUnits": 33047,
+      "utf8Bytes": 33063,
       "instructionsUtf16CodeUnits": 1889
     },
     {
