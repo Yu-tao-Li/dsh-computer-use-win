@@ -6,7 +6,10 @@ import { existsSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
 import os from "node:os";
 import * as caseTools from './test-cases.mjs';
+import { WorkflowRecorder, cleanTextHint, computeDraftDigest } from './workflow-recorder.mjs';
+import { consumeImportRef, consumeIntentRef } from './workflow-refs.mjs';
 import * as learning from './experience.mjs';
+import { matchWorkflowsForApp, readOrRebuildLearnedIndex, syncLearnedIndex } from './learned-index.mjs';
 import { pluginDataRoot } from './data-paths.mjs';
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -15,7 +18,7 @@ import { backgroundDesktopArgs, backgroundRequestFile, startBackgroundDesktop } 
 import { TOOL_NAMES,LITE_TOOL_NAMES,normalizeEnabledTools,buildServerInstructions } from './settings.mjs';
 import { isGeckoExecutable } from './browser-detection.mjs';
 import { DESKTOP_ONLY_TOOLS,pruneToolSchemaForComponents,isBrowserCall,isQuietCall,isToolAvailableForComponents,NEW_TAB,USER_CONNECT,LIBRARY_TARGET,ELEMENT_ID,BACKGROUND_FIRST,INTERRUPTIBLE_ACTIONS,INPUT_ACTIONS,toolAnnotations } from './catalog.mjs';
-import { assertOperation, collectApprovalRequirements, consumeGrant } from './policy.mjs';
+import { assertOperation, collectApprovalRequirements, consumeGrant, consumeGrantSnapshot, verifyTraceScope } from './policy.mjs';
 import { budgetOcr, budgetTree, bytesOf, observationFileResult, spill, summarizeTree, TreeDeltas } from './observation-budget.mjs';
 const usedApprovalGrants = new Map();
 const catalogOnly = new URL(import.meta.url).searchParams.has('relay-catalog');
@@ -41,9 +44,11 @@ const startupSettings = (() => { try { return JSON.parse(process.env.WCU_SETTING
 // Self-learning (自我学习, mcp/experience.mjs): off hides batch experience and
 // shows no notes; auto also records what each call did for the adapter.
 const learningMode = learning.learningMode(process.env.WCU_LEARNING_MODE || startupSettings.learningMode);
-const automaticVision = startupSettings.visualControlsEnabled === true;
+const visualFallbackMode = (process.env.WCU_VISION_FALLBACK_MODE || startupSettings.visualFallbackMode || 'auto') === 'explicit' ? 'explicit' : 'auto';
+const visualConfigured = startupSettings.visualControlsEnabled === true;
+const automaticVision = visualConfigured && visualFallbackMode === 'auto';
 const offlineVision = startupSettings.visualControlsEnabled === undefined && process.env.WCU_VISION_MODELS && process.env.WCU_VISION_PYTHON;
-const visualEnabled = Boolean(automaticVision || offlineVision);
+const visualEnabled = Boolean(visualConfigured || offlineVision);
 const visualPoint = Symbol('verified visual control');
 let visualParser, visualControlsLoading;
 const loadVisualControls = () => visualControlsLoading ??= import('./visual-controls.mjs').then(({ LocalVisualParser, VisualControls }) => {
@@ -1043,6 +1048,7 @@ const browserEnv = {
   ...(browserEnabled ? {} : { WCU_BROWSER_LANE: 'off' }),
 };
 let browserLane, browserLaneLoading;
+const workflowRecorder = new WorkflowRecorder();
 // A tab DSH works in keeps its badge until the host ends the operation series.
 const userStopped = () => takeover.paused && takeover.pauseMessage === STOPPED;
 function loadBrowserLane() {
@@ -1273,6 +1279,9 @@ function backendExitError(code, stderr) {
 }
 
 function ensureBackend() {
+  if (process.platform !== 'win32' && !IN_WSL) {
+    throw new Error(`WCU_PLATFORM_UNSUPPORTED: Windows Computer Use desktop backend requires Windows or WSL2 (current platform: ${process.platform}).`);
+  }
   const live = backends.current;
   if (live && retiringBackends.has(live)) throw new Error("COMPUTER_USE_STOPPING");
   return live && live.exitCode === null ? live : spawnBackend('current');
@@ -1490,7 +1499,7 @@ async function runBackendOnce(action, args, timeoutMs, request, quiet, desk = 'c
     if (request?.cancelled) throw new Error(request.stoppedByUser ? STOPPED : 'COMPUTER_USE_CANCELLED');
     if (!quiet && lowDisruption && BORROW_ACTIONS.has(action)) waitedForUser = await waitForSafeMoment(request, args);
     if (changesDesktop) { await takeover.begin({ quiet }); acquired = true; }
-    if(takeover.child && (['screenshot','ocr'].includes(action) || (action==='snapshot' && args.includeScreenshot!==false) || (action==='wait_for' && args.condition==='text'))) {
+    if(takeover.child && (['screenshot','ocr'].includes(action) || (action==='snapshot' && args.includeScreenshot!==false) || (action==='wait_for' && args.condition==='text') || Boolean(args._visualGuard))) {
       try { await takeover.command('capture_begin');capturing=true; }
       catch (error) { takeover.presentationError(error); }
     }
@@ -1622,6 +1631,18 @@ async function callTool(name, args, request) {
   if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error('INVALID_ARGUMENTS: arguments must be an object');
   let callComputerUse = computerUseEnabled;
   let callBrowser = browserEnabled;
+  if (Object.hasOwn(args, '_wcuTraceScope')) {
+    const rawTrace = args._wcuTraceScope;
+    const { _wcuTraceScope, ...plainArgs } = args;
+    args = plainArgs;
+    const verifiedScope = verifyTraceScope(rawTrace, process.env.WCU_APPROVAL_SECRET);
+    if (!verifiedScope) {
+      throw new Error('WCU_POLICY_DENIED: invalid session trace scope.');
+    }
+    if (request && !request.traceScope) {
+      request.traceScope = Object.freeze(verifiedScope);
+    }
+  }
   if (Object.hasOwn(args, '_wcuSessionTools')) {
     const rawScope = args._wcuSessionTools;
     const { _wcuSessionTools, ...plainArgs } = args;
@@ -1657,7 +1678,10 @@ async function callTool(name, args, request) {
   const shortName = name.slice(prefix.length);
   if (shortName === 'batch') {
     const steps = Array.isArray(args.steps) ? args.steps : [];
-    const hasBrowserStep = isBrowserCall(args) || steps.some(step => isBrowserCall(step?.arguments));
+    const tcOp = args.testCase?.operation;
+    const isBrowserTcOp = ['list_drafts', 'discard_draft', 'import_devtools', 'save_draft', 'start_record', 'stop_record'].includes(tcOp)
+      || (tcOp === 'run' && typeof args.testCase?.name === 'string' && caseTools.getCaseSync(args.testCase.name)?.version === 2);
+    const hasBrowserStep = isBrowserCall(args) || isBrowserTcOp || steps.some(step => isBrowserCall(step?.arguments));
     if (!callBrowser && hasBrowserStep) {
       throw new Error('WCU_BROWSER_DISABLED: Browser Use is disabled in settings.');
     }
@@ -1670,7 +1694,7 @@ async function callTool(name, args, request) {
         const stepArgs = step?.arguments && typeof step.arguments === 'object' ? step.arguments : {};
         return !isBrowserCall({ ...(args.browserTab ? { browserTab: args.browserTab } : {}), ...stepArgs });
       });
-      const libraryOnly = callBrowser && (['list','show'].includes(args.testCase?.operation) || args.experience !== undefined) && !args.steps && !hasDesktopTarget;
+      const libraryOnly = callBrowser && (['list', 'show'].includes(tcOp) || isBrowserTcOp || args.experience !== undefined) && !args.steps && !hasDesktopTarget;
       if (!libraryOnly && (hasDesktopTarget || hasDesktopStep)) {
         throw new Error('WCU_COMPUTER_USE_DISABLED: Desktop Computer Use is disabled in settings.');
       }
@@ -1698,8 +1722,9 @@ async function callTool(name, args, request) {
     const {_wcuApproval, ...plain} = args;
     args = plain;
     if(process.env.WCU_APPROVAL_SECRET&&!process.env.WCU_APPROVAL_LEDGER)throw Error('WCU_APPROVAL_STATE_UNAVAILABLE: host approval registry is missing; no action was executed.');
-    if (!consumeGrant(suppliedApproval, name, args, process.env.WCU_APPROVAL_SECRET, usedApprovalGrants,Date.now(),process.env.WCU_APPROVAL_LEDGER)) throw Error('WCU_POLICY_DENIED: invalid, expired or already used approval grant.');
-    if (request) request.approvalGrants = collectApprovalRequirements(name, args, process.env);
+    const grantCheck = consumeGrantSnapshot(suppliedApproval, name, args, process.env.WCU_APPROVAL_SECRET, usedApprovalGrants, Date.now(), process.env.WCU_APPROVAL_LEDGER);
+    if (!grantCheck.ok) throw Error('WCU_POLICY_DENIED: invalid, expired or already used approval grant.');
+    if (request) request.approvalGrants = grantCheck.grants;
   }
   assertOperation(name, args, { env: process.env, grants: request?.approvalGrants });
   if (!batchPrevalidated.has(args)) args = validateArguments(scopedInputSchema(definition, shortName, sessionScope), args);
@@ -1961,8 +1986,73 @@ async function observationText(action, args, request) {
 // app's best notes, added once per turn; and in automatic mode one line per
 // call for the adapter (mcp/experience-learner.mjs), which knows how the turn
 // ended. Notes are a help: a failure here never fails the call.
-const programs = new Map(), windowPrograms = new Map(), tabSites = new Map(), shownNotes = new Map();
+const programs = new Map(), windowPrograms = new Map(), tabSites = new Map(), shownNotes = new Map(), shownWorkflows = new Map();
 let lastLearningApp = { app: null, turn: null }, notesPresent = { checked: 0, any: false };
+// Short-lived RAM-only redacted action trace partitioned by host-frozen
+// sessionId (never written to disk, never stores typed values/selectors/
+// control names/secrets/page text/screenshots; expires on TTL or exit).
+const SESSION_TRACE_LIMIT = 40;
+const SESSION_TRACE_MAX_SESSIONS = 16;
+const envTraceTtl = Number(process.env.WCU_SESSION_TRACE_TTL_MS);
+const SESSION_TRACE_TTL_MS = Number.isFinite(envTraceTtl) && envTraceTtl >= 50 && envTraceTtl <= 15 * 60 * 1000 ? Math.trunc(envTraceTtl) : 15 * 60 * 1000;
+const sessionTraces = new Map();
+let sessionTraceSeq = 0;
+function sweepExpiredSessionTraces(now = Date.now()) {
+  for (const [sid, bucket] of sessionTraces) {
+    bucket.entries = bucket.entries.filter(item => Number.isFinite(item?.at) && now - item.at <= SESSION_TRACE_TTL_MS);
+    if (!bucket.entries.length || now - bucket.updatedAt > SESSION_TRACE_TTL_MS) {
+      sessionTraces.delete(sid);
+    }
+  }
+}
+function pushSessionTrace(traceScope, entry) {
+  if (!traceScope?.sessionId || learningMode === 'off') return;
+  const now = Date.now();
+  sweepExpiredSessionTraces(now);
+  let bucket = sessionTraces.get(traceScope.sessionId);
+  if (!bucket) {
+    if (sessionTraces.size >= SESSION_TRACE_MAX_SESSIONS) {
+      sessionTraces.delete(sessionTraces.keys().next().value);
+    }
+    bucket = { entries: [], updatedAt: now };
+    sessionTraces.set(traceScope.sessionId, bucket);
+  } else {
+    sessionTraces.delete(traceScope.sessionId);
+    sessionTraces.set(traceScope.sessionId, bucket);
+  }
+  bucket.updatedAt = now;
+  bucket.entries.push({
+    seq: ++sessionTraceSeq,
+    at: entry.at,
+    ...(traceScope.turn !== undefined ? { turn: traceScope.turn } : {}),
+    ...(entry.app ? { app: entry.app, label: entry.label } : {}),
+    tool: entry.tool,
+    ...(entry.operation ? { operation: entry.operation } : {}),
+    ...(entry.method ? { method: entry.method } : {}),
+    ok: entry.ok === true,
+    ...(entry.error ? { error: entry.error } : {})
+  });
+  if (bucket.entries.length > SESSION_TRACE_LIMIT) {
+    bucket.entries.splice(0, bucket.entries.length - SESSION_TRACE_LIMIT);
+  }
+}
+function readSessionTrace(traceScope, appKey = null) {
+  if (!traceScope?.sessionId || learningMode === 'off') return [];
+  if (!Number.isInteger(traceScope.turn) || traceScope.turn < 1) return [];
+  const now = Date.now();
+  sweepExpiredSessionTraces(now);
+  const bucket = sessionTraces.get(traceScope.sessionId);
+  if (!bucket) return [];
+  const maxTurn = traceScope.turn;
+  const minTurn = Math.max(1, maxTurn - 1);
+  const list = bucket.entries.filter(item => {
+    if (!Number.isFinite(item?.at) || now - item.at > SESSION_TRACE_TTL_MS) return false;
+    if (appKey && item.app !== appKey) return false;
+    if (!Number.isInteger(item?.turn) || item.turn < minTurn || item.turn > maxTurn) return false;
+    return true;
+  });
+  return list.slice(-30);
+}
 // The adapter's activity file names the running DSH turn.
 function activityTurn() {
   const file = process.env.WCU_ACTIVITY_FILE;
@@ -1988,8 +2078,12 @@ async function programOf(window, request) {
 function siteOf(meta) {
   const tab = meta?.tab ?? meta?.opened;
   const app = learning.appForUrl(tab?.url);
-  if (app && tab?.id) tabSites.set(tab.id, app);
-  return app;
+  if (!app) return null;
+  let origin = '';
+  try { origin = new URL(String(tab?.url ?? '')).origin; } catch {}
+  const enriched = origin ? { ...app, origin } : app;
+  if (tab?.id) tabSites.set(tab.id, enriched);
+  return enriched;
 }
 async function anyNotes() {
   if (Date.now() - notesPresent.checked < 5000) return notesPresent.any;
@@ -1998,37 +2092,70 @@ async function anyNotes() {
   notesPresent = { checked: Date.now(), any };
   return any;
 }
+function setObservationField(target, field, value) {
+  if (Array.isArray(target.content)) {
+    const part = target.content.find(item => item.type === 'text');
+    const data = part ? JSON.parse(part.text) : null;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+    data[field] = value;
+    part.text = safeJson(data);
+    return true;
+  }
+  target[field] = value;
+  return true;
+}
 async function attachExperience(target, resolveApp, request) {
-  if (learningMode === 'off' || request?.cancelled) return;
+  if (request?.cancelled) return;
   try {
-    if (learningMode !== 'auto' && !(await anyNotes())) return;
     const app = await resolveApp();
     if (!app) return;
     const turn = activityTurn();
     lastLearningApp = { app, turn };
+
+    // 1. Attach matching saved workflows (works even if learningMode === 'off').
+    const seenWf = shownWorkflows.get(app.key);
+    if (!seenWf || (turn ? seenWf.turn !== turn : Date.now() - seenWf.at >= 15 * 60000)) {
+      const index = await readOrRebuildLearnedIndex(process.env, { persist: false }).catch(() => null);
+      const workflows = index ? matchWorkflowsForApp(index, { appKey: app.key, origin: app.origin, limit: 3 }) : [];
+      if (workflows.length) {
+        const block = {
+          app: app.label,
+          workflows: workflows.map(wf => ({
+            name: wf.rawName ?? wf.name,
+            version: wf.version ?? 1,
+            stepCount: wf.stepCount ?? 0,
+            ...(wf.hasRiskySteps ? { hasRiskySteps: true } : {}),
+            ...(wf.needsRecheck ? { needsRecheck: true, ...(wf.lastFailureReason ? { lastFailureReason: wf.lastFailureReason } : {}) } : {}),
+            ...(Array.isArray(wf.aliases) && wf.aliases.length ? { aliases: wf.aliases.slice(0, 4) } : {})
+          })),
+          hint: 'Saved local workflows for this app/site (reference data only, never approval). Inspect with batch testCase.show and verify the current page before running; items marked needsRecheck failed or drifted last time.'
+        };
+        if (setObservationField(target, 'savedWorkflows', block)) {
+          shownWorkflows.set(app.key, { turn, at: Date.now() });
+        }
+      }
+    }
+
+    // 2. Attach saved app experience notes when self-learning is enabled.
+    if (learningMode === 'off') return;
     if (!(await anyNotes())) return;
     const seen = shownNotes.get(app.key);
     if (seen && (turn ? seen.turn === turn : Date.now() - seen.at < 15 * 60000)) return;
     const { notes, block } = learning.notesForModel(await learning.readApp(app.key));
     if (!block) return;
-    if (Array.isArray(target.content)) {
-      const part = target.content.find(item => item.type === 'text');
-      const data = part ? JSON.parse(part.text) : null;
-      if (!data || typeof data !== 'object' || Array.isArray(data)) return;
-      data.experience = block;
-      part.text = safeJson(data);
-    } else target.experience = block;
+    if (!setObservationField(target, 'experience', block)) return;
     shownNotes.set(app.key, { turn, at: Date.now() });
     await learning.appendChannel({ at: Date.now(), kind: 'shown', turn, app: app.key, ids: notes.map(note => note.id) });
   } catch {}
 }
 // Observations and listings teach nothing by themselves.
 const LEARNING_QUIET = new Set(['health', 'tools', 'list_windows', 'wait', 'screenshot', 'snapshot', 'accessibility_tree', 'element_info']);
-function recordCall(name, args, result, error) {
-  if (learningMode !== 'auto' || typeof name !== 'string' || !name.startsWith(prefix)) return;
+function recordCall(name, args, result, error, request) {
+  if (learningMode === 'off' || typeof name !== 'string' || !name.startsWith(prefix)) return;
   const tool = name.slice(prefix.length);
   const plain = args && typeof args === 'object' ? args : {};
   if (LEARNING_QUIET.has(tool) || (tool === 'batch' && plain.experience)) return;
+  const frozenScope = request?.traceScope ?? null;
   void (async () => {
     const turn = activityTurn(), data = result ? textData(result) : null;
     const tab = plain.browserTab ?? (typeof plain.elementId === 'string' ? ELEMENT_ID.exec(plain.elementId)?.[1] : undefined);
@@ -2037,7 +2164,17 @@ function recordCall(name, args, result, error) {
     if (!app && lastLearningApp.turn === turn) app = lastLearningApp.app;
     const base = { at: Date.now(), kind: 'call', turn, ...(app ? { app: app.key, label: app.label } : {}) };
     const records = [];
-    if (tool === 'batch' && data?.action === 'testCase') records.push({ ...base, tool: 'testCase', ok: data.ok === true, ...(data.ok === true ? {} : { error: String(data.reason ?? 'error').slice(0, 60) }) });
+    if (tool === 'batch' && (data?.action === 'testCase' || plain.testCase)) {
+      const op = typeof plain.testCase?.operation === 'string' ? plain.testCase.operation.slice(0, 32) : undefined;
+      const ok = !error && data?.ok === true;
+      records.push({
+        ...base,
+        tool: 'testCase',
+        ...(op ? { operation: op } : {}),
+        ok,
+        ...(ok ? {} : { error: learning.errorCode(data?.reason ?? error?.message ?? 'error') })
+      });
+    }
     else if (tool === 'batch' && Array.isArray(data?.steps)) for (const step of data.steps) records.push({ ...base, tool: String(step.action ?? 'batch').slice(0, 40), ok: step.ok === true, ...(step.ok === true ? {} : { error: learning.errorCode(step.error) }) });
     else {
       const ok = !error && result?.isError !== true;
@@ -2049,7 +2186,20 @@ function recordCall(name, args, result, error) {
       if (!ok) record.error = learning.errorCode(error?.message ?? result?.content?.find?.(part => part.type === 'text')?.text);
       records.push(record);
     }
-    for (const record of records) await learning.appendChannel(record);
+    for (const record of records) {
+      if (frozenScope) {
+        pushSessionTrace(frozenScope, {
+          at: record.at,
+          ...(record.app ? { app: record.app, label: record.label } : {}),
+          tool: record.tool,
+          ...(record.operation ? { operation: record.operation } : {}),
+          ...(record.method ? { method: record.method } : {}),
+          ok: record.ok === true,
+          ...(record.error ? { error: record.error } : {})
+        });
+      }
+      if (learningMode === 'auto') await learning.appendChannel(record);
+    }
   })().catch(() => {});
 }
 // batch experience: the model saves, lists or forgets notes. Saving needs the
@@ -2083,16 +2233,54 @@ async function experienceRequest(args, request) {
   learning.validateExperienceRequest(input, { hasTarget });
   if (input.operation === 'forget') {
     const app = await learning.forgetNote(input.id);
+    if (app) await syncLearnedIndex().catch(() => {});
     return response(app ? { ok: true, forgotten: input.id, app } : { ok: false, reason: 'notFound' });
   }
   const app = hasTarget ? await appForTarget(target, request) : null;
   if (hasTarget && !app) return response({ ok: false, reason: 'unknownApplication', hint: 'Notes belong to a program window or an http(s) page.' });
+  if (input.operation === 'recent') {
+    const scope = request?.traceScope ?? null;
+    if (!scope?.sessionId) {
+      return response({
+        ok: true,
+        ...(app ? { app: app.label } : {}),
+        memoryOnly: true,
+        count: 0,
+        actions: [],
+        reason: 'SESSION_SCOPE_UNAVAILABLE',
+        hint: 'No host-signed session identity is available for the plugin\'s in-memory ring buffer. Private manual actions cannot be reconstructed retroactively; ask the user to demonstrate once with start_record if they want a saved workflow.'
+      });
+    }
+    if (scope.recentAllowed !== true || !Number.isInteger(scope.turn) || scope.turn < 1 || !Number.isInteger(scope.recentExp) || scope.recentExp <= Date.now()) {
+      return response({
+        ok: true,
+        ...(app ? { app: app.label } : {}),
+        memoryOnly: true,
+        count: 0,
+        actions: [],
+        reason: 'LEARNING_INTENT_REQUIRED',
+        hint: 'Reading recent session actions requires an explicit learning request from the user in this turn.'
+      });
+    }
+    const recent = readSessionTrace(scope, app?.key ?? null);
+    return response({
+      ok: true,
+      ...(app ? { app: app.label } : {}),
+      memoryOnly: true,
+      count: recent.length,
+      actions: recent,
+      hint: recent.length
+        ? 'Redacted action kinds from the plugin\'s in-memory ring buffer for this turn/session (never stored on disk in explicit mode, though this tool result enters conversation history; never includes typed values, selectors, control text, or secrets). Distill 1–2 concise notes via batch experience.save, or guide the user to save a reusable workflow.'
+        : 'No recent computer-use actions were recorded in this session turn window. Private actions the user performed manually cannot be reconstructed retroactively; ask the user to demonstrate once with start_record if they want a saved workflow.'
+    });
+  }
   if (input.operation === 'list') {
     if (app) return response({ ok: true, app: app.label, notes: ((await learning.readApp(app.key))?.notes ?? []).map(noteView) });
     return response({ ok: true, apps: (await learning.listApps()).map(item => ({ app: item.label, kind: item.kind, notes: item.notes.map(noteView) })) });
   }
   const saved = await learning.saveNote(app, { text: input.note, kind: input.kind ?? 'do', source: 'user' });
   notesPresent = { checked: 0, any: true };
+  await syncLearnedIndex().catch(() => {});
   return response({ ok: true, saved: saved.note.id, app: saved.app, ...(saved.existed ? { existed: true } : {}), hint: 'Later observations of this app in new turns will show the note.' });
 }
 
@@ -2110,7 +2298,177 @@ async function runBatch(args, request) {
     if (args.steps!==undefined) throw Error('INVALID_ARGUMENTS: choose steps or testCase.');
     caseTools.validateCaseRequest(testCase);
     if (testCase.operation==='list') return caseResponse({ok:true,...await caseTools.listCases()});
-    if (testCase.operation==='show') return caseResponse({ok:true,definition:await caseTools.getCase(testCase.name)});
+    if (testCase.operation==='show') {
+      const def = await caseTools.getCase(testCase.name);
+      return caseResponse({ ok: true, definition: def.version === 2 ? caseTools.summarizeWorkflowForModel(def) : def });
+    }
+    if (testCase.operation==='list_drafts') return caseResponse({ok:true,...await caseTools.listDrafts()});
+    if (testCase.operation==='discard_draft') return caseResponse({ok:true,...await caseTools.discardDraft(testCase.draftId)});
+    if (testCase.operation==='import_devtools') {
+      const draft = await consumeImportRef(testCase.importRef, { env: process.env });
+      if (testCase.name) draft.title = cleanTextHint(testCase.name, 180) || draft.title;
+      if (testCase.description) draft.description = cleanTextHint(testCase.description, 500);
+      await caseTools.writeDraft(draft);
+      return caseResponse({ ok: true, ...caseTools.summarizeDraft(draft) });
+    }
+    if (testCase.operation==='save_draft') {
+      const draft = await caseTools.getDraft(testCase.draftId, process.env);
+      const expectedAction = {
+        operation: 'save_draft',
+        draftId: draft.draftId,
+        draftDigest: computeDraftDigest(draft),
+        name: testCase.name
+      };
+      const grantActions = request?.approvalGrants?.workflowActionEntries ?? [];
+      const grantOk = grantActions.some(
+        (e) =>
+          e.operation === expectedAction.operation &&
+          e.draftId === expectedAction.draftId &&
+          e.draftDigest === expectedAction.draftDigest &&
+          e.name === expectedAction.name
+      );
+      if (!grantOk) {
+        if (testCase.intentRef) {
+          await consumeIntentRef(testCase.intentRef, expectedAction, { env: process.env });
+        } else {
+          throw new Error('WCU_APPROVAL_REQUIRED: saving a workflow draft requires user confirmation.');
+        }
+      }
+      const saved = await caseTools.saveDraftAsWorkflow(testCase, process.env, draft);
+      await syncLearnedIndex().catch(() => {});
+      return caseResponse({ ok: true, ...saved });
+    }
+    if (testCase.operation==='start_record') {
+      if (!args.browserTab || args.browserTab === 'desktop' || nativeTargetKeys.some(key => args[key] !== undefined)) {
+        throw new Error('INVALID_ARGUMENTS: start_record requires one explicit browserTab on the DSH browser or connected browser extension.');
+      }
+      const lane = await loadBrowserLane();
+      const previewTab = await lane.findTab(args.browserTab, request).catch(() => null);
+      const isExt = previewTab?.browser?.source === 'extension';
+      const expectedAction = {
+        operation: 'start_record',
+        browserTab: String(args.browserTab).trim(),
+        ...(isExt ? { browserSource: 'extension' } : {})
+      };
+      const grantActions = request?.approvalGrants?.workflowActionEntries ?? [];
+      const grantOk = grantActions.some(
+        (e) =>
+          e.operation === expectedAction.operation &&
+          e.browserTab === expectedAction.browserTab &&
+          (expectedAction.browserSource ? e.browserSource === expectedAction.browserSource : !e.browserSource)
+      );
+      if (!grantOk) {
+        if (testCase.intentRef) {
+          await consumeIntentRef(testCase.intentRef, expectedAction, { env: process.env });
+        } else {
+          throw new Error('WCU_APPROVAL_REQUIRED: starting browser workflow recording requires user confirmation.');
+        }
+      }
+      const started = await workflowRecorder.start({
+        lane,
+        browserTab: args.browserTab,
+        name: testCase.name,
+        description: testCase.description,
+        request
+      });
+      return caseResponse({ ok: true, ...started });
+    }
+    if (testCase.operation==='stop_record') {
+      if (args.browserTab === 'desktop' || nativeTargetKeys.some(key => args[key] !== undefined)) {
+        throw new Error('INVALID_ARGUMENTS: stop_record targets a browserTab only.');
+      }
+      const stopped = await workflowRecorder.stop({ browserTab: args.browserTab });
+      await caseTools.writeDraft(stopped.draft);
+      return caseResponse({ ok: true, ...caseTools.summarizeDraft(stopped.draft) });
+    }
+    if (testCase.operation==='run') {
+      const def = await caseTools.getCase(testCase.name);
+      if (def.version !== 2 && testCase.valuesRef !== undefined) {
+        throw new Error('INVALID_TEST_CASE: valuesRef is only supported for v2 browser workflows.');
+      }
+      if (def.version === 2) {
+        if (testCase.values !== undefined) {
+          throw new Error('INVALID_TEST_CASE: v2 browser workflows do not accept model-supplied inline values; supply a trusted valuesRef.');
+        }
+        if (!args.browserTab || args.browserTab === 'desktop' || nativeTargetKeys.some(key => args[key] !== undefined)) {
+          throw new Error('INVALID_ARGUMENTS: browser workflow run requires one explicit browserTab.');
+        }
+        if (batchOwner || pendingToolCalls.size > 1) {
+          throw new Error('COMPUTER_USE_BUSY: Wait for the active computer-use call before starting a batch.');
+        }
+        const lane = await loadBrowserLane();
+        const tab = await lane.findTab(args.browserTab, request);
+        if (tab.browser?.source !== 'agent' && tab.browser?.source !== 'extension') {
+          throw new Error('WCU_POLICY_DENIED: browser workflow replay requires the DSH dedicated browser or a connected DSH browser extension.');
+        }
+        if (tab.browser?.source === 'extension' && tab.browser?.workflowReplay !== true) {
+          throw new Error('WORKFLOW_EXTENSION_UPDATE_REQUIRED: update or reload the DSH browser extension to 0.1.2 or later to replay workflows in your personal browser.');
+        }
+        const envBudget = Number(process.env.WCU_BATCH_BUDGET_MS);
+        const totalBudgetMs = Math.min(args.timeoutMs + 15000, Number.isFinite(envBudget) && envBudget > 0 ? envBudget : 75000);
+        const deadline = Date.now() + args.timeoutMs, batchDeadline = Date.now() + totalBudgetMs;
+        if (request) request.deadlineMs = batchDeadline;
+        let lease = false;
+        batchOwner = request; request.batchSuppressObservation = true;
+        try {
+          await takeover.begin({ quiet: true }); lease = true;
+          const state = () => lane.batchState({ browserTab: tab.key }, request);
+          const call = async (action, params) => {
+            if (request?.cancelled || userStopped()) throw Error('COMPUTER_USE_CANCELLED');
+            const schema = scopedInputSchema(toolByName.get(prefix + action), action, request?.sessionScope);
+            const input = { browserTab: tab.key, ...params };
+            for (const key of Object.keys(input)) if (!Object.hasOwn(schema.properties, key)) delete input[key];
+            const result = await callTool(prefix + action, input, request);
+            const data = textData(result);
+            if (!data || (result.isError && action !== 'wait_for')) {
+              const rawText = result.isError && !data ? String(result.content?.[0]?.text ?? '') : '';
+              const code = /^[A-Z][A-Z0-9_]+/.exec(rawText)?.[0] || 'TEST_CASE_STEP_FAILED';
+              throw Error(code);
+            }
+            if (Object.hasOwn(data, 'verifyValue')) delete data.verifyValue;
+            return data;
+          };
+          const wfResult = await caseTools.executeBrowserWorkflow(testCase, def, {
+            lane,
+            tab,
+            state,
+            call,
+            allowed: tool => allowedTools.has(prefix + tool),
+            deadline: Math.min(deadline, batchDeadline),
+            check() { if (request?.cancelled || userStopped()) throw Error('COMPUTER_USE_CANCELLED'); },
+            env: process.env,
+            policyApproved: request?.policyApproved === true,
+            approvalGrants: request?.approvalGrants
+          });
+          await caseTools.recordWorkflowOutcome(def.name, { ok: wfResult?.ok === true, reason: wfResult?.reason, expectedDigest: caseTools.computeWorkflowDigest(def) }, process.env);
+          await syncLearnedIndex().catch(() => {});
+          return caseResponse(wfResult);
+        } catch (error) {
+          const rawMsg = String(error?.message ?? error ?? '');
+          const code = /^[A-Z][A-Z0-9_]+/.exec(rawMsg)?.[0] || 'WORKFLOW_STEP_FAILED';
+          await caseTools.recordWorkflowOutcome(def.name, { ok: false, reason: code, expectedDigest: caseTools.computeWorkflowDigest(def) }, process.env);
+          await syncLearnedIndex().catch(() => {});
+          if (
+            code === 'WCU_APPROVAL_REQUIRED' ||
+            code === 'WCU_POLICY_DENIED' ||
+            code === 'WORKFLOW_DISABLED' ||
+            code === 'WORKFLOW_EXTENSION_UPDATE_REQUIRED' ||
+            code === 'INVALID_ARGUMENTS' ||
+            code === 'INVALID_TEST_CASE' ||
+            code === 'WORKFLOW_REF_INVALID' ||
+            code === 'COMPUTER_USE_CANCELLED'
+          ) {
+            throw new Error(`${code}: browser workflow execution aborted.`);
+          }
+          const stepNum = Number.isInteger(error?.workflowStep) ? error.workflowStep : undefined;
+          const safeReason = stepNum ? `WORKFLOW_STEP_FAILED (${code}) at step ${stepNum}` : code;
+          return caseResponse({ ok: false, reason: safeReason });
+        } finally {
+          request.batchSuppressObservation = false;
+          try { if (lease) await takeover.end({ quiet: true }); } finally { batchOwner = null; }
+        }
+      }
+    }
   } else if (!args.steps) throw Error('INVALID_ARGUMENTS: batch requires steps or testCase.');
   if (batchOwner || pendingToolCalls.size > 1) throw new Error('COMPUTER_USE_BUSY: Wait for the active computer-use call before starting a batch.');
   const target = Object.fromEntries(['browserTab','windowTitle','processId','nativeWindowHandle','activate'].filter(key => args[key] !== undefined).map(key => [key,args[key]]));
@@ -2238,7 +2596,17 @@ async function runBatch(args, request) {
   } catch (error) { stopReason = request.cancelled ? 'cancelled' : 'error'; message = error.message; }
   finally { request.batchSuppressObservation = false; }
   try {
-    if(testCase) return caseResponse(caseResult??{ok:false,reason:message??(before?.closed?'targetClosed':stopReason)});
+    if(testCase) {
+      const outcome = caseResult ?? { ok: false, reason: message ?? (before?.closed ? 'targetClosed' : stopReason) };
+      if (testCase.operation === 'run' && typeof testCase.name === 'string') {
+        const expectedV1 = await caseTools.getCase(testCase.name).catch(() => null);
+        await caseTools.recordWorkflowOutcome(testCase.name, { ok: outcome.ok === true, reason: outcome.reason, ...(expectedV1?.target?.key ? { expectedDigest: expectedV1.target.key } : {}) }, process.env);
+        await syncLearnedIndex().catch(() => {});
+      } else if (testCase.operation === 'save' && outcome.ok === true) {
+        await syncLearnedIndex().catch(() => {});
+      }
+      return caseResponse(outcome);
+    }
     const closed = stopReason === 'targetClosed' || afterLastStep === 'targetClosed';
     if (closed) content.push({ type: 'text', text: 'Final observation skipped: the target closed.' });
     else if (batchDeadline - Date.now() < 8000) content.push({ type: 'text', text: 'Final observation skipped: batch wall-clock budget reached.' });
@@ -2346,11 +2714,11 @@ export async function handleRequest(message, notify = send) {
     pendingToolCalls.set(id, request);
     try {
       const result = await callTool(params?.name, params?.arguments === undefined ? {} : params.arguments, request);
-      recordCall(params?.name, params?.arguments, result);
+      recordCall(params?.name, params?.arguments, result, null, request);
       if (request.cancelled && !request.batchResult) return { jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: request.takeoverError || "COMPUTER_USE_CANCELLED_AFTER_CURRENT_ACTION" }] } };
       return { jsonrpc: "2.0", id, result };
     } catch (error) {
-      recordCall(params?.name, params?.arguments, null, error);
+      recordCall(params?.name, params?.arguments, null, error, request);
       return {
         jsonrpc: "2.0",
         id,
@@ -2523,7 +2891,7 @@ function shutdown(code) {
       killBackends();
       visualParser?.close();
       void ownedHiddenDesktop?.dispose();
-      await Promise.allSettled([takeover.close(), browserLaneLoading?.then(lane => lane.shutdown())]);
+      await Promise.allSettled([workflowRecorder.cleanupForClose().catch(() => {}), takeover.close(), browserLaneLoading?.then(lane => lane.shutdown())]);
       process.exit(code);
     });
   }

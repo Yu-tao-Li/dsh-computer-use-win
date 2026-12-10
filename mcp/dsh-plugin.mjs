@@ -8,9 +8,10 @@ import path from 'node:path';
 import { DEFAULT_SETTINGS, normalizeSettings, enabledToolsForSettings, toolSelectionKey, repairStaleSettings, vmTargetOf } from './settings.mjs';
 import {createSettingsFields} from './settings-schema.mjs';
 import { BROWSER_EXTENSION_ROUTE, createBrowserExtensionHandler, extensionPaths, extensionPipe, extensionSetupAllowed, installExtensionHost } from './browser-extension-install.mjs';
-import { atomicJson, atomicJsonAsync } from './takeover.mjs';
+import { atomicJson, atomicJsonAsync, IN_WSL } from './takeover.mjs';
 import { installActivity } from './activity.mjs';
 import { installLearner, createExperienceHandler, EXPERIENCE_ROUTE } from './experience-learner.mjs';
+import { applyLearnedRecallPreStep, attachLearnedRecallToAssembly, extractClaimedHumanPrompt, hasExplicitLearningIntent } from './learned-index.mjs';
 import { systemLocale } from './overlay-strings.mjs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { DESKTOP_ONLY_TOOLS } from './catalog.mjs';
@@ -37,6 +38,8 @@ import { createUpdateReadyHandler, UPDATE_READY_ROUTE } from './update-guard.mjs
 import { createNpmUpdateHandler, NPM_UPDATE_ROUTE } from './npm-update.mjs';
 import { createVisionCheckHandler, VISION_CHECK_ROUTE } from './vision-check.mjs';
 import { createBrowserCheckHandler, BROWSER_CHECK_ROUTE } from './browser-check.mjs';
+import { createBrowserSignInHandler, BROWSER_SIGNIN_ROUTE } from './browser-signin-store.mjs';
+import { effectiveSignInPolicyKey, isSignInPolicyTightening } from './browser-signin-policy.mjs';
 import { backgroundRequestFile, startBackgroundDesktop } from './background-desktop.mjs';
 
 export const name = 'windows-computer-use';
@@ -102,7 +105,7 @@ const CONTROL_PREFIX='dsh-wcu-control-',CONTROL_MAX_AGE_MS=7*24*3600*1000;
 // How often the adapter checks that its control files still exist (#115).
 const CONTROL_CHECK_MS=2000;
 const processAlive=pid=>{try{process.kill(pid,0);return true;}catch(error){return error.code==='EPERM';}};
-const controlPipe=dir=>'\\\\.\\pipe\\'+path.basename(dir);
+const controlPipe=dir=>process.platform==='win32'?'\\\\.\\pipe\\'+path.basename(dir):path.join(dir,'control.sock');
 // A pipe belongs to this adapter lifetime; unlike a PID it cannot be reused
 // by an unrelated process after a crash. No polling or process queries.
 export async function holdControlDir(dir){
@@ -163,13 +166,13 @@ export function bridgeConfig(config = {}, runtime = {}) {
   const toolMode = settings.toolPreset === 'lazy' ? 'lazy' : settings.mode === 'lite' ? 'lite' : 'full';
   return {
     serverName: 'wincu', transport: 'stdio', command: process.execPath, args: [entry],
-    env: { ELECTRON_RUN_AS_NODE: '1', WCU_IMAGE_MODE: 'file', WCU_COMPUTER_USE_ENABLED: settings.computerUseEnabled?'1':'0', WCU_BROWSER_ENABLED: settings.browserEnabled?'1':'0', WCU_BROWSER_ATTACH_USER: settings.browserAttachUser?'1':'0', WCU_BROWSER_ATTACH_APP: settings.browserAttachApp, WCU_BROWSER_HEADLESS: settings.browserVisible?'0':'1', WCU_BROWSER_APP: settings.browserApp, ...(settings.browserApp === 'custom' && settings.browserPath ? { WCU_BROWSER_EXE: settings.browserPath } : {}), WCU_BROWSER_SIGNIN: settings.browserSignIn?'1':'0', WCU_TOOL_MODE: toolMode, WCU_ENABLED_TOOLS: JSON.stringify(enabledToolsForSettings(settings)), WCU_SETTINGS_JSON: JSON.stringify(settings),
+    env: { ELECTRON_RUN_AS_NODE: '1', WCU_IMAGE_MODE: 'file', WCU_COMPUTER_USE_ENABLED: settings.computerUseEnabled?'1':'0', WCU_BROWSER_ENABLED: settings.browserEnabled?'1':'0', WCU_BROWSER_ATTACH_USER: settings.browserAttachUser?'1':'0', WCU_BROWSER_ATTACH_APP: settings.browserAttachApp, WCU_BROWSER_HEADLESS: settings.browserVisible?'0':'1', WCU_BROWSER_APP: settings.browserApp, ...(settings.browserApp === 'custom' && settings.browserPath ? { WCU_BROWSER_EXE: settings.browserPath } : {}), WCU_BROWSER_SIGNIN: settings.browserSignIn?'1':'0', WCU_BROWSER_SIGNIN_MODE: settings.browserSignInMode, WCU_BROWSER_SIGNIN_MATCH: settings.browserSignInMatch, WCU_BROWSER_SIGNIN_SITES: JSON.stringify(settings.browserSignInSites), WCU_TOOL_MODE: toolMode, WCU_ENABLED_TOOLS: JSON.stringify(enabledToolsForSettings(settings)), WCU_SETTINGS_JSON: JSON.stringify(settings),
       ...(runtime.backgroundFile && !isolated ? {WCU_BACKGROUND_FILE:runtime.backgroundFile} : {}),
       ...(process.env.DSH_HOME ? { DSH_HOME: process.env.DSH_HOME } : {}),
       ...(runtime.approvalSecret ? {WCU_APPROVAL_SECRET: runtime.approvalSecret,WCU_APPROVAL_LEDGER:runtime.approvalLedger, WCU_HOST_PID: String(process.pid),WCU_HOST_EXECUTABLE:process.execPath, WCU_HOST_PORTS: (runtime.hostPorts ?? []).join('|'), WCU_HOST_PORT_FILE:runtime.hostPortFile, WCU_USER_TABS_FILE:runtime.userTabsFile} : {}),
       ...(runtime.configFile ? { WCU_CONFIG_FILE: runtime.configFile, WCU_STATE_FILE: runtime.stateFile } : {}),
       ...(!isolated && settings.visualControlsEnabled ? Object.fromEntries(
-        ['WCU_VISION_PYTHON','WCU_VISION_MODELS','WCU_VISION_DEVICE'].filter(key=>process.env[key]).map(key=>[key,process.env[key]])
+        ['WCU_VISION_PYTHON','WCU_VISION_MODELS','WCU_VISION_DEVICE','WCU_VISION_FALLBACK_MODE'].filter(key=>process.env[key]).map(key=>[key,process.env[key]])
       ) : {}),
       ...(runtime.activityFile ? {WCU_ACTIVITY_FILE:runtime.activityFile}: {}),
       // DSH Desktop's window belongs to the process that started this host,
@@ -191,6 +194,10 @@ export function bridgeConfig(config = {}, runtime = {}) {
   };
 }
 export async function apply(ctx, config) {
+  if (process.platform !== 'win32' && !IN_WSL) {
+    ctx.logger?.warn?.('dsh-computer-use-win: only Windows and WSL2 are supported; plugin tools are disabled on %s.', process.platform);
+    return;
+  }
   const bridge = await import('@deepseek-ai/dsh-mcp-client');
   const support = bridgeSupport();
   const logError = limitedErrorLog(ctx.logger);
@@ -581,6 +588,66 @@ export async function apply(ctx, config) {
       try { return owner.webServer.register({ kind: 'exact', path: BROWSER_CHECK_ROUTE, handler: createBrowserCheckHandler({ settings: readSavedConfig }) }); }
       catch (error) { owner.logger.warn('dsh-computer-use-win: the browser check route is unavailable: %s', error?.message ?? error); return () => {}; }
     });
+    if (typeof owner.webServer.register === 'function') {
+      const isSignInClearBusy = () => {
+        if (owner.get('agents')?.list().some(agent => agent?.status === 'running')) return true;
+        try {
+          const saved = JSON.parse(readFileSync(runtime.stateFile, 'utf8'));
+          const guest = runningDesktop ? JSON.parse(runningDesktop)[0] === 'hyperv' : false;
+          if (saved.active > 0 && (guest || !Number.isSafeInteger(saved.pid) || processAlive(saved.pid))) return true;
+        } catch (error) {
+          if (['EACCES', 'EBUSY', 'EPERM'].includes(error?.code)) return true;
+        }
+        return false;
+      };
+      registerRoute(BROWSER_SIGNIN_ROUTE, createBrowserSignInHandler({
+        settings: readSavedConfig,
+        agentsRunning: isSignInClearBusy,
+        policyApplying: () => runtime.browserSignInPending?.() ?? false,
+        withIdleBrowserReleased: async (fn, activeIds = []) => {
+          let outcome;
+          selectionPending++;
+          const job = updates.then(async () => {
+            if (stopped) return;
+            if (isSignInClearBusy()) {
+              outcome = { removed: [], busy: [], inUse: activeIds };
+              return;
+            }
+            const previous = connection;
+            connection = undefined;
+            runningSelection = runningDesktop = runningSignIn = runningSignInSettings = undefined;
+            if (previous) {
+              try { await previous.dispose(); } catch (error) { logError(error); }
+              try { await previous.await(); } catch { }
+            }
+            try {
+              outcome = await fn();
+            } finally {
+              if (!stopped) {
+                const latest = { ...desired }, latestSelection = desiredKey;
+                try {
+                  const nextBridge = await prepareBridge({ ...config, ...latest });
+                  if (!stopped) {
+                    await replaceBridge(nextBridge);
+                    runningSelection = latestSelection;
+                    runningDesktop = desktopRoute(latest);
+                    runningSignIn = signInRoute(latest);
+                    runningSignInSettings = latest;
+                    syncAllAgents();
+                  }
+                } catch (error) {
+                  logError(error);
+                  selectionRetry = { at: Date.now() + 500, delay: 500 };
+                }
+              }
+            }
+          }).finally(() => { selectionPending--; });
+          updates = job.catch(() => {});
+          await job;
+          return outcome;
+        },
+      }));
+    }
     // Self-learning: the settings page lists, switches and deletes notes and
     // asks for a review. The learner is installed below; requests come later.
     if (typeof owner.webServer.register === 'function') owner.effect(() => {
@@ -770,7 +837,61 @@ export async function apply(ctx, config) {
           } catch {}
         }
       }
-      return filterAssemblyForSession(assembled, { sessionState, globalSettings: desired, sdkSectionText });
+      const filtered = filterAssemblyForSession(assembled, { sessionState, globalSettings: desired, sdkSectionText });
+      return attachLearnedRecallToAssembly(filtered, {
+        sessionState,
+        globalSettings: desired,
+      });
+    }, { global: true });
+  } catch {}
+  const LEARNING_INTENT_TTL_MS = 5 * 60 * 1000;
+  const learningIntents = new Map();
+  runtime.learningIntentFor = (sessionId, turn) => {
+    if (typeof sessionId !== 'string' || !sessionId) return null;
+    if (!Number.isInteger(turn) || turn < 1) return null;
+    const now = Date.now();
+    const entry = learningIntents.get(sessionId);
+    if (!entry || entry.expiresAt <= now) {
+      learningIntents.delete(sessionId);
+      return null;
+    }
+    if (!Number.isInteger(entry.boundTurn) || entry.boundTurn !== turn) {
+      learningIntents.delete(sessionId);
+      return null;
+    }
+    return { expiresAt: entry.expiresAt, turn: entry.boundTurn };
+  };
+  try {
+    ctx.on?.('agent/pre-step', async (payload, next) => {
+      const decision = await next();
+      if (!decision || decision.kind !== 'enter') return decision;
+      const agent = payload?.agent;
+      const session = agent?.session;
+      const sessionId = session?.id ?? agent?.id;
+      if (!sessionId) return decision;
+      if (agent) trackAgent(agent);
+      if (session) trackSession(session);
+      const stepTurn = Number.isInteger(payload?.turn) && payload.turn >= 1
+        ? payload.turn
+        : (agent?.phase?.kind === 'running' && Number.isInteger(agent.phase.turn) && agent.phase.turn >= 1 ? agent.phase.turn : undefined);
+      const humanPrompt = extractClaimedHumanPrompt(payload?.messages);
+      if (humanPrompt) {
+        if (Number.isInteger(stepTurn) && stepTurn >= 1 && hasExplicitLearningIntent(humanPrompt)) {
+          if (learningIntents.size >= 64 && !learningIntents.has(sessionId)) {
+            learningIntents.delete(learningIntents.keys().next().value);
+          }
+          learningIntents.set(sessionId, { expiresAt: Date.now() + LEARNING_INTENT_TTL_MS, boundTurn: stepTurn });
+        } else {
+          learningIntents.delete(sessionId);
+        }
+      }
+      const sessionState = resolveSessionState({ sessionId, session, agent });
+      return applyLearnedRecallPreStep({
+        messages: payload?.messages,
+        decision,
+        sessionState,
+        globalSettings: desired,
+      });
     }, { global: true });
   } catch {}
   installHostPolicy(ctx, runtime);
@@ -797,8 +918,10 @@ export async function apply(ctx, config) {
   if (liveAdapters.size > 1) ctx.logger.warn('dsh-computer-use-win: %d entries of this plugin run in one profile, and DSH keeps only one set of mcp__wincu tools. Remove the extra entry from dsh.profile.bundles in the profile package.json or from its cordis.patch.yml.', liveAdapters.size);
   let runningSelection, connection, stopped = false;
   const desktopRoute = settings => JSON.stringify(!settings.computerUseEnabled ? ['disabled', ''] : settings.desktopTarget === 'hyperv' ? ['hyperv', settings.vmBackend, vmTargetOf(settings)] : ['local', '']);
-  let runningDesktop;
+  const signInRoute = effectiveSignInPolicyKey;
+  let runningDesktop, runningSignIn, runningSignInSettings;
   runtime.desktopRoutePending = () => runningDesktop !== desktopRoute(desired);
+  runtime.browserSignInPending = () => runningSignIn !== signInRoute(desired);
   runtime.usesGuestLoopback = () => desired.computerUseEnabled && desired.desktopTarget === 'hyperv';
   const writeConfigIfChanged = (settings, json = JSON.stringify(settings)) => {
     if (json === lastWrittenConfigJson) return;
@@ -918,7 +1041,7 @@ export async function apply(ctx, config) {
     const pending = updates.then(async () => {try{
       if (stopped || (reconnectVm && !isSelectedVm(reconnectVm))) return;
       if (!reconnectVm && runningSelection === desiredKey) return;
-      while (!reconnectVm && !stopped && Date.now() - settingsChangedAt < SETTINGS_SETTLE_MS) await new Promise(resolve => setTimeout(resolve, 100));
+      while (!reconnectVm && !isSignInPolicyTightening(runningSignInSettings, desired) && !stopped && Date.now() - settingsChangedAt < SETTINGS_SETTLE_MS) await new Promise(resolve => setTimeout(resolve, 100));
       if (stopped || (!reconnectVm && runningSelection === desiredKey)) return;
       const deadline = Date.now() + 65000;
       while (runningDesktop !== undefined) {
@@ -945,9 +1068,9 @@ export async function apply(ctx, config) {
       // The virtual machine cannot reach the hidden desktop's apps: choosing it
       // (or disabling Computer Use) closes them, whether or not the machine connects.
       if (latest.desktopTarget === 'hyperv' || !latest.computerUseEnabled) await closeBackground();
-      runningSelection = runningDesktop = undefined;
+      runningSelection = runningDesktop = runningSignIn = runningSignInSettings = undefined;
       await replaceBridge(nextBridge);
-      runningSelection = latestSelection; runningDesktop = desktopRoute(latest);selectionRetry={at:0,delay:0};
+      runningSelection = latestSelection; runningDesktop = desktopRoute(latest); runningSignIn = signInRoute(latest); runningSignInSettings = latest; selectionRetry={at:0,delay:0};
       syncAllAgents();
     }catch(error){
       const delay=Math.min((selectionRetry.delay||250)*2,60000);selectionRetry={at:Date.now()+delay,delay};throw error;
@@ -1088,6 +1211,8 @@ export async function apply(ctx, config) {
     await replaceBridge(options);
     runningSelection = initialSelection;
     runningDesktop = desktopRoute(initial);
+    runningSignIn = signInRoute(initial);
+    runningSignInSettings = initial;
     syncAllAgents();
   }).catch(error => {
     logError(error);

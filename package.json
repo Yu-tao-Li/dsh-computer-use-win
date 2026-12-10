@@ -1,6 +1,6 @@
 {
   "name": "dsh-computer-use-win",
-  "version": "0.6.8",
+  "version": "0.6.9",
   "description": "Windows computer use for DeepSeek Harness: an MCP stdio server + PowerShell UIA backend, bridged into DSH via @deepseek-ai/dsh-mcp-client. Read/act on real Windows desktop apps (UI Automation tree, screenshots, typed input, OCR, window management).",
   "type": "module",
   "bin": {
@@ -19,14 +19,20 @@
     "mcp/browser-frames.mjs",
     "mcp/browser-pipe.mjs",
     "mcp/browser-profile-lock.mjs",
+    "mcp/browser-signin-policy.mjs",
+    "mcp/browser-signin-store.mjs",
+    "mcp/public-suffix-list.mjs",
+    "mcp/browser-wsl.mjs",
     "mcp/browser.mjs",
     "mcp/catalog.mjs",
     "mcp/data-paths.mjs",
+    "mcp/devtools-importer.mjs",
     "mcp/diagnostics.mjs",
     "mcp/client.js",
     "mcp/dsh-plugin.mjs",
     "mcp/experience.mjs",
     "mcp/experience-learner.mjs",
+    "mcp/learned-index.mjs",
     "mcp/host-compat.mjs",
     "mcp/hyperv-relay.mjs",
     "mcp/overlay-strings.mjs",
@@ -39,6 +45,8 @@
     "mcp/server.mjs",
     "mcp/session-tools.mjs",
     "mcp/test-cases.mjs",
+    "mcp/workflow-recorder.mjs",
+    "mcp/workflow-refs.mjs",
     "mcp/settings-schema.mjs",
     "mcp/settings.mjs",
     "mcp/takeover.mjs",
@@ -56,6 +64,7 @@
     "scripts/virtualbox-guest.ps1",
     "scripts/wsb-desktop.ps1",
     "scripts/restart-dsh.ps1",
+    "scripts/workflow-local.mjs",
     "extension/manifest.json",
     "extension/page-operations.js",
     "extension/debug-policy.js",
@@ -152,7 +161,8 @@
     "node": ">=22"
   },
   "os": [
-    "win32"
+    "win32",
+    "linux"
   ],
   "license": "MIT",
   "devDependencies": {

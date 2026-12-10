@@ -41,9 +41,26 @@ export class BrowserFrames {
     const rootSession=await this.lane.session(tab),previous=this.state(tab),current=new Map();
     const {targetInfos}=await tab.browser.cdp.send('Target.getTargets');
     const remotes=new Set(targetInfos.filter(info=>info.type==='iframe').map(info=>info.targetId));
+    const isFrameAllowed = (url, parentId) => {
+      if (parentId == null || !tab.browser?.allowedSite) return true;
+      const text = String(url ?? '').trim();
+      if (!text || /^about:(?:blank|srcdoc)$/i.test(text)) return true;
+      if (/^chrome-error:/i.test(text)) return false;
+      return this.lane.isAllowedInTabBrowser(text, tab.browser).allowed;
+    };
+    const detachFrameSession = async sid => {
+      if (!sid || sid === rootSession) return;
+      this.sessions.delete(sid);
+      await tab.browser.cdp.send('Target.detachFromTarget', { sessionId: sid }).catch(() => {});
+    };
     const walk=async(tree,sessionId,rendererRoot,parentId)=>{
       if(current.size>=64)throw new Error('BROWSER_FRAME_LIMIT: This page has more than 64 frames.');
       const info=tree.frame;
+      if(!isFrameAllowed(info.url,parentId)){
+        const old=previous.get(info.id);
+        if(old?.sessionId)await detachFrameSession(old.sessionId);
+        return;
+      }
       let session=sessionId,renderer=rendererRoot,frameTree=tree;
       if(info.id!==rendererRoot&&remotes.has(info.id)){
         const old=previous.get(info.id);
@@ -65,6 +82,10 @@ export class BrowserFrames {
         frameTree=(await this.raw(tab,session,'Page.getFrameTree')).frameTree;
       }
       const value=frameTree.frame;
+      if(!isFrameAllowed(value.url,parentId)){
+        await detachFrameSession(session);
+        return;
+      }
       if(!/^about:(?:blank|srcdoc)$/i.test(value.url??''))assertBrowserUrl(value.url||'about:blank',parentId==null?{env:this.lane.env,approvedFileUrl:tab.approvedFileUrl,grants:request?.approvalGrants,approved:request?.policyApproved===true}:{env:this.lane.env,approvedFileUrl:tab.approvedFileUrl});
       const old=previous.get(info.id);
       const frame={id:info.id,parentId:parentId??value.parentId??null,sessionId:session,rendererRoot:renderer,document:value.loaderId??info.loaderId??'',url:value.url};
@@ -75,7 +96,7 @@ export class BrowserFrames {
       // Chromium omits OOPIFs from Page.getFrameTree. Only attach targets with
       // an explicit parent frame already verified inside this tab.
       for(const target of targetInfos.filter(target=>target.type==='iframe'&&target.parentFrameId===frame.id)){
-        if(!current.has(target.targetId))await walk({frame:{id:target.targetId,url:target.url}},session,renderer,frame.id);
+        if(!current.has(target.targetId)&&isFrameAllowed(target.url,frame.id))await walk({frame:{id:target.targetId,url:target.url}},session,renderer,frame.id);
       }
     };
     const tree=(await this.raw(tab,rootSession,'Page.getFrameTree')).frameTree;

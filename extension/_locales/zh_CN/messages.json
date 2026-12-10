@@ -67,5 +67,31 @@
   },
   "popup_tab_error": {
     "message": "请回到要授权的网页，重新打开扩展菜单。"
+  },
+  "state_recording": {
+    "message": "正在示范学习"
+  },
+  "popup_recording": {
+    "message": "正在示范学习（REC）"
+  },
+  "popup_stop_record": {
+    "message": "停止录制"
+  },
+  "popup_recording_hint": {
+    "message": "仅记录 $ORIGIN$ 的步骤，不记输入内容。",
+    "placeholders": { "origin": { "content": "$1" } }
+  },
+  "popup_recording_blocked": {
+    "message": "示范期间已拦截自动操作，请继续手动演示或点击停止录制。"
+  },
+  "popup_allow_record": {
+    "message": "允许示范录制此标签页"
+  },
+  "popup_record_note": {
+    "message": "只记步骤，不授权自动操作，跨站自动停。"
+  },
+  "record_approval_hint": {
+    "message": "在此标签页打开“$NAME$”，然后点“$ACTION$”。",
+    "placeholders": { "name": { "content": "$1" }, "action": { "content": "$2" } }
   }
 }

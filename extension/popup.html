@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <title data-text="name"></title>
 <style>
-  :root { --fg: #1f1f1f; --muted: #5f6368; --line: #e3e3e3; --bg: #fff; --ok: #188038; --wait: #9aa0a6; --warn: #b06000; --work: #1a73e8; --track: #c4c7c5; }
-  @media (prefers-color-scheme: dark) { :root { --fg: #e3e3e3; --muted: #9aa0a6; --line: #3c4043; --bg: #202124; --ok: #81c995; --warn: #fdd663; --work: #8ab4f8; --track: #5f6368; } }
+  :root { --fg: #1f1f1f; --muted: #5f6368; --line: #e3e3e3; --bg: #fff; --ok: #188038; --wait: #9aa0a6; --warn: #b06000; --work: #1a73e8; --rec: #d93025; --track: #c4c7c5; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #e3e3e3; --muted: #9aa0a6; --line: #3c4043; --bg: #202124; --ok: #81c995; --warn: #fdd663; --work: #8ab4f8; --rec: #f28b82; --track: #5f6368; } }
   html, body { margin: 0; background: var(--bg); color: var(--fg); }
   body { width: 300px; padding: 12px 14px; box-sizing: border-box; font: 13px/1.45 system-ui, "Microsoft YaHei UI", sans-serif; }
   header { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; }
@@ -16,7 +16,7 @@
   .status { display: flex; align-items: center; gap: 8px; margin: 10px 0 2px; min-height: 26px; }
   #state { flex: 1; display: flex; align-items: center; gap: 7px; font-weight: 500; }
   #state::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--dot, var(--wait)); flex: none; }
-  #hint { margin: 0 0 0 15px; color: var(--muted); font-size: 12px; }
+  #hint { margin: 0 0 0 15px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
   #hint:empty { display: none; }
   .row { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
   .row label { flex: 1; cursor: pointer; }
@@ -36,10 +36,12 @@
   details { margin-top: 8px; color: var(--muted); }
   summary { cursor: pointer; }
   details label { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; gap: 8px; }
-  #tab-access { margin: 8px 0 0 15px; }
-  #tab-access button { color: var(--work); }
-  #tab-access p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
-  #tab-origin { display: block; margin-bottom: 4px; overflow-wrap: anywhere; }
+  #tab-access, #record-access { margin: 8px 0 0 15px; }
+  #tab-access button { color: var(--work); white-space: nowrap; }
+  #record-access button { color: var(--rec); border-color: var(--rec); white-space: nowrap; }
+  #stop-record { color: var(--rec); border-color: var(--rec); white-space: nowrap; }
+  #tab-access p, #record-access p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+  #tab-origin, #record-origin { display: block; margin-bottom: 4px; overflow-wrap: anywhere; }
   button[hidden] { display: none; }
   footer { margin-top: 12px; color: var(--muted); font-size: 12px; }
   footer a { display: block; width: fit-content; color: var(--work); }
@@ -47,12 +49,18 @@
 </head>
 <body>
 <header><img src="icons/icon-32.png" alt=""><span id="extension-name" data-text="name"></span><small id="version"></small></header>
-<div class="status"><div id="state" role="status"></div><button id="stop" type="button" data-text="popup_stop" hidden></button></div>
+<div class="status"><div id="state" role="status"></div><button id="stop-record" type="button" data-text="popup_stop_record" hidden></button><button id="stop" type="button" data-text="popup_stop" hidden></button></div>
 <p id="hint"></p>
 <div id="tab-access" hidden>
   <bdi id="tab-origin" dir="ltr"></bdi>
   <button id="allow-tab" type="button" aria-describedby="tab-origin" data-text="popup_allow_tab"></button>
   <p id="tab-error" role="status" hidden></p>
+</div>
+<div id="record-access" hidden>
+  <bdi id="record-origin" dir="ltr"></bdi>
+  <button id="allow-record" type="button" aria-describedby="record-origin record-note" data-text="popup_allow_record"></button>
+  <p id="record-note" data-text="popup_record_note"></p>
+  <p id="record-error" role="status" hidden></p>
 </div>
 <div class="row"><label for="allow" data-text="popup_allow"></label><input id="allow" type="checkbox" role="switch"></div>
 <section id="extension-update" aria-labelledby="update-title" hidden>

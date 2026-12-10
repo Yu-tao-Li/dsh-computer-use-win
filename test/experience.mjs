@@ -245,7 +245,7 @@ const call = (method, body, headers = { host: '127.0.0.1:5000', 'x-wcu-request':
       (async function* () {
         if (body) yield Buffer.from(JSON.stringify(body));
       })(),
-      { method, headers }
+      { method, headers, socket: { remoteAddress: '127.0.0.1' } }
     );
     const response = {
       writeHead(status) {

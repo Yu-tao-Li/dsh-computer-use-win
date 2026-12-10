@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
-import {mkdtemp, mkdir, writeFile, rm} from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import {mkdtemp, mkdir, writeFile, rm, readFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { crc32, deflateSync } from 'node:zlib';
 import {LocalVisualParser, VisualControls} from '../mcp/visual-controls.mjs';
+import {DEFAULT_SETTINGS, normalizeSettings, toolSelectionKey} from '../mcp/settings.mjs';
+import {backgroundDesktopArgs, startBackgroundDesktop} from '../mcp/background-desktop.mjs';
+import {McpTestClient} from './mcp-test-client.mjs';
 
 if (process.platform === 'win32') {
   const originalLocal = process.env.LOCALAPPDATA;
@@ -134,4 +140,214 @@ await assert.rejects(dynamic.resolve('click', { elementId: liveId }), /WCU_VISUA
 liveRaw.windowObservation.processId--;
 for (const frame of dynamic.frames.values()) frame.expires = Date.now() - 1;
 await assert.rejects(dynamic.resolve('click', { elementId: liveId }), /WCU_VISUAL_STALE/);
-console.log(JSON.stringify({passed:true,screenMapping:true,mergedSources:true,staleRefusal:true,cache:true,animatedWindow:true,controlPixelsChanged:true}));
+
+// Issue #132: visualFallbackMode ("auto" | "explicit") schema, restart key, and MCP server behavior.
+assert.equal(DEFAULT_SETTINGS.visualFallbackMode, 'auto');
+assert.equal(normalizeSettings({ visualControlsEnabled: true, visualFallbackMode: 'explicit' }).visualFallbackMode, 'explicit');
+assert.throws(() => normalizeSettings({ visualFallbackMode: 'invalid' }), /visualFallbackMode must be auto, explicit/);
+assert.notEqual(
+  toolSelectionKey({ computerUseEnabled: true, visualControlsEnabled: true, visualFallbackMode: 'auto' }),
+  toolSelectionKey({ computerUseEnabled: true, visualControlsEnabled: true, visualFallbackMode: 'explicit' }),
+  'Changing visualFallbackMode while vision is enabled must trigger MCP restart'
+);
+assert.equal(
+  toolSelectionKey({ computerUseEnabled: true, visualControlsEnabled: false, visualFallbackMode: 'auto' }),
+  toolSelectionKey({ computerUseEnabled: true, visualControlsEnabled: false, visualFallbackMode: 'explicit' }),
+  'Changing visualFallbackMode while vision is disabled must not restart MCP'
+);
+
+// Verify MCP tool schema & explicit-only mode over real stdio JSON-RPC (no GPU or OmniParser weights needed):
+{
+  const serverPath = path.resolve(import.meta.dirname, '../mcp/server.mjs');
+  const explicitClient = new McpTestClient(process.execPath, [serverPath], {
+    env: {
+      ...process.env,
+      NODE_ENV: 'test',
+      WCU_TEST_NO_TAKEOVER: '1',
+      WCU_BROWSER_LANE: 'off',
+      WCU_SETTINGS_JSON: JSON.stringify({
+        computerUseEnabled: true,
+        browserEnabled: false,
+        visualControlsEnabled: true,
+        visualFallbackMode: 'explicit',
+        progressOverlayEnabled: false,
+        indicatorEnabled: false
+      })
+    }
+  });
+  const disabledClient = new McpTestClient(process.execPath, [serverPath], {
+    env: {
+      ...process.env,
+      NODE_ENV: 'test',
+      WCU_TEST_NO_TAKEOVER: '1',
+      WCU_BROWSER_LANE: 'off',
+      WCU_SETTINGS_JSON: JSON.stringify({
+        computerUseEnabled: true,
+        browserEnabled: false,
+        visualControlsEnabled: false,
+        progressOverlayEnabled: false,
+        indicatorEnabled: false
+      })
+    }
+  });
+  try {
+    await explicitClient.init();
+    const explicitTools = (await explicitClient.request('tools/list')).tools;
+    const snapSchema = explicitTools.find((t) => t.name === 'windows_computer_use_snapshot')?.inputSchema?.properties;
+    assert.ok(snapSchema && Object.hasOwn(snapSchema, 'vision'), 'explicit mode must keep vision in tool schema');
+    assert.ok(snapSchema && Object.hasOwn(snapSchema, 'visualRegion'), 'explicit mode must keep visualRegion in tool schema');
+
+    await disabledClient.init();
+    const disabledTools = (await disabledClient.request('tools/list')).tools;
+    const disabledSnapSchema = disabledTools.find((t) => t.name === 'windows_computer_use_snapshot')?.inputSchema?.properties;
+    assert.equal(Object.hasOwn(disabledSnapSchema, 'vision'), false, 'disabled visual controls omits vision from tool schema');
+    const disabledErr = await disabledClient.call('windows_computer_use_snapshot', { vision: true });
+    assert.equal(disabledErr.isError, true);
+    assert.match(disabledErr.content[0].text, /INVALID_ARGUMENTS/);
+  } finally {
+    explicitClient.close();
+    disabledClient.close();
+  }
+}
+
+// Issue #132 behavioral spawn-count proof on an isolated hidden desktop with a sparse WinForms window (0 GPU/weights, 0 physical input):
+// Proves explicit mode spawns visual worker 0 times on ordinary sparse UIA snapshot and 1 time on explicit vision:true,
+// whereas auto mode spawns visual worker 1 time on ordinary sparse UIA snapshot.
+let explicitZeroSpawnVerified = false;
+if (process.platform === 'win32') {
+  const ps = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+  const spyRoot = await mkdtemp(path.join(os.tmpdir(), 'wcu-vis-mode-'));
+  const formCs = path.join(spyRoot, 'sparse.cs');
+  const formExe = path.join(spyRoot, 'sparse.exe');
+  const spyCs = path.join(spyRoot, 'spy-py.cs');
+  const spyExe = path.join(spyRoot, 'spy-py.exe');
+  await writeFile(formCs, String.raw`
+using System;
+using System.Drawing;
+using System.Windows.Forms;
+class SparseForm : Form {
+  SparseForm() {
+    Text = "Wincu Explicit Mode Fixture";
+    FormBorderStyle = FormBorderStyle.None;
+    ClientSize = new Size(320, 180);
+    StartPosition = FormStartPosition.Manual;
+    Location = new Point(40, 40);
+    Controls.Add(new Button { Text = "Go", Location = new Point(20, 20), Size = new Size(70, 28) });
+  }
+  protected override void OnPaint(PaintEventArgs e) {
+    e.Graphics.Clear(Color.FromArgb(245, 247, 250));
+    e.Graphics.FillRectangle(Brushes.SteelBlue, 120, 60, 60, 40);
+  }
+  [STAThread] static void Main() { Application.Run(new SparseForm()); }
+}`);
+  await writeFile(spyCs, String.raw`
+using System;
+using System.IO;
+class SpyPython {
+  static void Main() {
+    string countFile = Environment.GetEnvironmentVariable("WCU_SPY_COUNT_FILE");
+    if (!string.IsNullOrEmpty(countFile)) File.AppendAllText(countFile, "spawn\n");
+    string line;
+    while ((line = Console.ReadLine()) != null) {
+      if (!string.IsNullOrEmpty(countFile)) File.AppendAllText(countFile, "parse\n");
+      Console.Out.WriteLine("{\"device\":\"cpu\",\"controls\":[{\"bbox\":[0.35,0.3,0.6,0.6],\"name\":\"SpyIcon\"}]}");
+      Console.Out.Flush();
+    }
+  }
+}`);
+  execFileSync(ps, ['-NoProfile', '-NonInteractive', '-Command',
+    'Add-Type -Path $env:WCU_SRC -OutputAssembly $env:WCU_OUT -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms,System.Drawing'],
+    { windowsHide: true, env: { ...process.env, WCU_SRC: formCs, WCU_OUT: formExe } });
+  execFileSync(ps, ['-NoProfile', '-NonInteractive', '-Command',
+    'Add-Type -Path $env:WCU_SRC -OutputAssembly $env:WCU_OUT -OutputType ConsoleApplication'],
+    { windowsHide: true, env: { ...process.env, WCU_SRC: spyCs, WCU_OUT: spyExe } });
+
+  const owner = startBackgroundDesktop();
+  const countEvents = async (file) => {
+    const raw = await readFile(file, 'utf8').catch(() => '');
+    const lines = raw.trim().split(/\r?\n/).filter(Boolean);
+    return {
+      spawns: lines.filter((l) => l === 'spawn').length,
+      parses: lines.filter((l) => l === 'parse').length
+    };
+  };
+  const runModeProbe = async (mode, spyLogFile, launchFixture) => {
+    const c = new McpTestClient(
+      ps,
+      [...backgroundDesktopArgs(owner.name), '-Executable', process.execPath, '-EntryPath', path.resolve(import.meta.dirname, '../mcp/server.mjs')],
+      {
+        env: {
+          ...process.env,
+          WCU_IMAGE_MODE: 'file',
+          WCU_BROWSER_LANE: 'off',
+          WCU_SPY_COUNT_FILE: spyLogFile,
+          WCU_SETTINGS_JSON: JSON.stringify({
+            computerUseEnabled: true,
+            browserEnabled: false,
+            visualControlsEnabled: true,
+            visualFallbackMode: mode,
+            visualPython: spyExe,
+            progressOverlayEnabled: false,
+            indicatorEnabled: false
+          })
+        }
+      }
+    );
+    const call = async (name, args = {}) => {
+      const res = await c.call('windows_computer_use_' + name, args);
+      assert.equal(Boolean(res.isError), false, res.content[0].text);
+      return JSON.parse(res.content[0].text);
+    };
+    try {
+      await c.init();
+      if (launchFixture) await call('launch_app', { target: formExe, workingDirectory: spyRoot });
+      let win;
+      for (let i = 0; i < 40 && !win; i++) {
+        win = (await call('list_windows')).windows.find((w) => w.name === 'Wincu Explicit Mode Fixture');
+        if (!win) await delay(150);
+      }
+      assert.ok(win, 'Sparse WinForms fixture window should exist on isolated desktop');
+      const target = { nativeWindowHandle: win.nativeWindowHandle };
+      const plain = await call('snapshot', { ...target, includeScreenshot: false });
+      const afterPlain = await countEvents(spyLogFile);
+      if (mode === 'explicit') {
+        assert.equal(plain.vision, undefined, 'explicit mode must NOT attach vision on ordinary sparse UIA snapshot');
+        assert.equal(afterPlain.spawns, 0, 'explicit mode must spawn Python worker 0 times on ordinary sparse snapshot');
+        const explicit = await call('snapshot', { ...target, vision: true, includeScreenshot: false });
+        assert.equal(explicit.vision?.status, 'ready', 'explicit mode MUST run vision when vision:true is passed');
+        const afterExplicit = await countEvents(spyLogFile);
+        assert.equal(afterExplicit.spawns, 1, 'explicit vision:true must spawn worker once');
+        assert.equal(afterExplicit.parses, 1, 'explicit vision:true must parse once');
+      } else {
+        assert.ok(['ready', 'loading'].includes(plain.vision?.status), 'auto mode must trigger vision on sparse UIA snapshot');
+        const afterAuto = await countEvents(spyLogFile);
+        assert.equal(afterAuto.spawns, 1, 'auto mode must spawn worker once on sparse UIA snapshot');
+      }
+    } finally {
+      if (c.child.exitCode === null) {
+        const closed = once(c.child, 'close');
+        c.child.stdin.end();
+        await Promise.race([closed, delay(4000, undefined, { ref: false })]);
+        if (c.child.exitCode === null) c.close();
+      }
+    }
+  };
+  try {
+    await owner.ready;
+    await runModeProbe('explicit', path.join(spyRoot, 'explicit-count.txt'), true);
+    await runModeProbe('auto', path.join(spyRoot, 'auto-count.txt'), false);
+    explicitZeroSpawnVerified = true;
+  } finally {
+    await owner.dispose();
+    await rm(spyRoot, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+// Issue #124: foreground visual clicks (_visualGuard) must run capture_begin so takeover overlay & compact DSH window do not taint Confirm-VisualPoint.
+{
+  const serverSrc = await readFile(path.resolve(import.meta.dirname, '../mcp/server.mjs'), 'utf8');
+  assert.match(serverSrc, /Boolean\(args\._visualGuard\)/, 'runBackendOnce must issue capture_begin for _visualGuard actions');
+  assert.match(serverSrc, /visualFallbackMode\s*===\s*'auto'/, 'automaticVision must gate on visualFallbackMode === auto');
+}
+
+console.log(JSON.stringify({passed:true,screenMapping:true,mergedSources:true,staleRefusal:true,cache:true,animatedWindow:true,controlPixelsChanged:true,visualFallbackMode:true,explicitZeroSpawnVerified,foregroundVisualCaptureGuard:true}));

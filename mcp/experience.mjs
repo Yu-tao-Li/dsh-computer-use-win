@@ -42,13 +42,13 @@ const CHANNEL_KEEP_MS = 6 * 3600 * 1000;
 const LOCK_STALE_MS = 10000;
 const DAY_MS = 24 * 3600 * 1000;
 
-export const experienceDir = () =>
-  process.env.WCU_EXPERIENCE_DIR ||
-  path.join(pluginDataRoot(), 'experience');
-const appsDir = () => path.join(experienceDir(), 'apps');
-const channelFile = () => path.join(experienceDir(), 'calls.jsonl');
-const tracesFile = () => path.join(experienceDir(), 'traces.jsonl');
-const stateFile = () => path.join(experienceDir(), 'learning-state.json');
+export const experienceDir = (env = process.env) =>
+  env.WCU_EXPERIENCE_DIR ||
+  path.join(pluginDataRoot(env), 'experience');
+const appsDir = (env = process.env) => path.join(experienceDir(env), 'apps');
+const channelFile = (env = process.env) => path.join(experienceDir(env), 'calls.jsonl');
+const tracesFile = (env = process.env) => path.join(experienceDir(env), 'traces.jsonl');
+const stateFile = (env = process.env) => path.join(experienceDir(env), 'learning-state.json');
 
 export const learningMode = (value) => (LEARNING_MODES.includes(value) ? value : 'explicit');
 const digest = (text) => createHash('sha256').update(text).digest('hex');
@@ -80,9 +80,9 @@ export function appForUrl(url) {
 }
 
 const validKey = (key) => typeof key === 'string' && /^(?:win|web):[^\x00-\x1f\x7f]{1,200}$/u.test(key);
-const fileFor = (key) =>
+const fileFor = (key, env = process.env) =>
   path.join(
-    appsDir(),
+    appsDir(env),
     Array.from(key.replace(/[^\p{L}\p{N}_.-]+/gu, '-'))
       .slice(0, 40)
       .join('') +
@@ -168,8 +168,8 @@ function normalizeNote(note) {
     off: note.off === true
   };
 }
-function normalizeApp(data, file) {
-  if (!data || data.version !== 1 || !validKey(data.key) || (file && path.basename(fileFor(data.key)) !== path.basename(file)))
+function normalizeApp(data, file, env = process.env) {
+  if (!data || data.version !== 1 || !validKey(data.key) || (file && path.basename(fileFor(data.key, env)) !== path.basename(file)))
     return null;
   const notes = (Array.isArray(data.notes) ? data.notes : []).map(normalizeNote).filter(Boolean);
   return {
@@ -180,7 +180,7 @@ function normalizeApp(data, file) {
     notes
   };
 }
-async function loadApp(file) {
+async function loadApp(file, env = process.env) {
   let text;
   try {
     text = await readFile(file, 'utf8');
@@ -189,7 +189,7 @@ async function loadApp(file) {
     throw error;
   }
   try {
-    return normalizeApp(JSON.parse(text), file);
+    return normalizeApp(JSON.parse(text), file, env);
   } catch {
     return null;
   }
@@ -207,14 +207,14 @@ export function rankNotes(notes) {
     );
 }
 
-export async function readApp(key) {
-  return validKey(key) ? loadApp(fileFor(key)) : null;
+export async function readApp(key, env = process.env) {
+  return validKey(key) ? loadApp(fileFor(key, env), env) : null;
 }
 
-export async function listApps() {
+export async function listApps(env = process.env) {
   let names;
   try {
-    names = await readdir(appsDir());
+    names = await readdir(appsDir(env));
   } catch (error) {
     if (error.code === 'ENOENT') return [];
     throw error;
@@ -222,7 +222,7 @@ export async function listApps() {
   const apps = [];
   for (const name of names) {
     if (!/-[a-f0-9]{16}\.json$/.test(name)) continue;
-    const app = await loadApp(path.join(appsDir(), name)).catch(() => null);
+    const app = await loadApp(path.join(appsDir(env), name), env).catch(() => null);
     if (app?.notes.length) apps.push(app);
   }
   return apps.sort((a, b) => a.label.localeCompare(b.label));
@@ -347,7 +347,7 @@ export const experienceSchema = {
   additionalProperties: false,
   required: ['operation'],
   properties: {
-    operation: { type: 'string', enum: ['list', 'save', 'forget'] },
+    operation: { type: 'string', enum: ['list', 'save', 'forget', 'recent'] },
     note: { type: 'string', minLength: 1, maxLength: NOTE_MAX_CHARS },
     kind: { type: 'string', enum: ['do', 'avoid'] },
     id: { type: 'string', pattern: '^[a-f0-9]{8}$' }
@@ -363,9 +363,9 @@ export function validateExperienceRequest(input, { hasTarget }) {
   } else if (operation === 'forget') {
     if (typeof id !== 'string') invalid('forget takes the id from list.');
     if (note !== undefined || kind !== undefined) invalid('forget takes only id.');
-  } else if (operation === 'list') {
-    if (note !== undefined || kind !== undefined || id !== undefined) invalid('list takes no options.');
-  } else invalid('operation is list, save or forget.');
+  } else if (operation === 'list' || operation === 'recent') {
+    if (note !== undefined || kind !== undefined || id !== undefined) invalid(`${operation} takes no options.`);
+  } else invalid('operation is list, save, forget or recent.');
 }
 
 // What an observation carries: the app's best few notes. "Avoid" notes say so.
