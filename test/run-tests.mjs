@@ -161,7 +161,12 @@ for (const [name, command, args, timeout = 180000] of suites) {
     const start = Date.now();
     const result = spawnSync(command, args.map(arg => arg === path.join(root, name) ? temp : arg), {
       cwd: checkout,
-      env: { ...process.env, TEMP: temp, TMP: temp, NODE_ENV: 'test', WCU_BROWSER_HEADLESS: '1', WCU_TEST_NO_TAKEOVER: '1', WCU_INDICATOR: '0', WINDOWS_CU_POWERSHELL: powershell },
+      // Many suites run PowerShell scripts (-File or dot-sourced). Windows
+      // client editions default to the Restricted execution policy, which
+      // refuses them. Like the plugin's own -ExecutionPolicy Bypass launches,
+      // the suites bypass it in their own processes only. A policy set by
+      // Group Policy still wins.
+      env: { ...process.env, TEMP: temp, TMP: temp, NODE_ENV: 'test', WCU_BROWSER_HEADLESS: '1', WCU_TEST_NO_TAKEOVER: '1', WCU_INDICATOR: '0', WINDOWS_CU_POWERSHELL: powershell, PSExecutionPolicyPreference: process.env.PSExecutionPolicyPreference || 'Bypass' },
       windowsHide: true,
       encoding: 'utf8',
       timeout,
