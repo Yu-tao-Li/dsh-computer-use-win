@@ -177,8 +177,10 @@ export class BrowserFrames {
     const budget=Math.max(1,Math.min(15000,Number.isFinite(timeoutMs)?Math.floor(timeoutMs):15000));
     const deadlineAt=Date.now()+budget;
     const rem=()=>{const ms=deadlineAt-Date.now();if(ms<=0)throw new Error(`BROWSER_TIMEOUT: AX read exceeded ${budget} ms`);return Math.min(15000,ms);};
-    const timed=async promise=>{
+    const timed=async start=>{
       const ms=rem();
+      const promise=Promise.resolve().then(start);
+      promise.catch(()=>{});
       let timer;
       try{
         return await Promise.race([
@@ -187,7 +189,7 @@ export class BrowserFrames {
         ]);
       }finally{clearTimeout(timer);}
     };
-    const frames=await timed(this.refresh(tab,request)),merged=[],byFrame=new Map();
+    const frames=await timed(()=>this.refresh(tab,request)),merged=[],byFrame=new Map();
     const axRem=rem();
     const frameTrees=await Promise.all(frames.map(async frame=>{
       const {nodes}=await this.raw(tab,frame.sessionId,'Accessibility.getFullAXTree',{frameId:frame.id},axRem);

@@ -1077,6 +1077,12 @@ export async function runBatchExpect({
     if (timeoutMs > 0 && t > expectEnd) return 'expectation';
     return null;
   };
+  const expiredOnTimeout = () => {
+    const t = now();
+    if (t >= hardEnd) return 'deadline';
+    if (timeoutMs > 0 && t >= expectEnd) return 'expectation';
+    return null;
+  };
   let found = null, syncedBefore = null, satisfied = false, staleDocument = false, timedOut = false;
   for (;;) {
     if (isCancelled()) return { ok: false, reason: 'cancelled', found, syncedBefore };
@@ -1091,7 +1097,7 @@ export async function runBatchExpect({
       const kind = classifyError(error);
       if (kind !== 'error') return { ok: false, reason: kind, error: error.message, found, syncedBefore };
       if (/^BROWSER_TIMEOUT\b/.test(String(error?.message ?? ''))) {
-        const exp = expiredAfterRead();
+        const exp = expiredOnTimeout();
         if (exp) return { ok: false, reason: exp, timedOut: exp === 'expectation', found, syncedBefore };
       }
       if (isTransientLocateError(error) && timeoutMs > 0 && now() < expectEnd) {
@@ -1123,7 +1129,7 @@ export async function runBatchExpect({
       catch (error) {
         if (isCancelled()) return { ok: false, reason: 'cancelled', found, syncedBefore: null };
         if (/^BROWSER_TIMEOUT\b/.test(String(error?.message ?? ''))) {
-          const exp = expiredAfterRead();
+          const exp = expiredOnTimeout();
           if (exp) return { ok: false, reason: exp, timedOut: exp === 'expectation', found, syncedBefore: null };
         }
         return { ok: false, reason: classifyError(error), error: error.message, found, syncedBefore: null };
@@ -2779,11 +2785,23 @@ export class BrowserLane {
   }
 
   async batchState(args, request) {
-    const tab = await this.findTab(args.browserTab, request);
-    await this.session(tab);
     const budget = Number.isFinite(args?.timeoutMs) ? Math.max(1, Math.min(15000, Math.floor(args.timeoutMs))) : 15000;
     const deadlineAt = Date.now() + budget;
     const rem = () => { const ms = deadlineAt - Date.now(); if (ms <= 0) fail('BROWSER_TIMEOUT', `batchState exceeded ${budget} ms`); return Math.min(15000, ms); };
+    const timed = async start => {
+      const ms = rem();
+      const promise = Promise.resolve().then(start);
+      promise.catch(() => {});
+      let timer;
+      try {
+        return await Promise.race([
+          promise,
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`BROWSER_TIMEOUT: batchState exceeded ${budget} ms`)), ms); })
+        ]);
+      } finally { clearTimeout(timer); }
+    };
+    const tab = await timed(() => this.findTab(args.browserTab, request));
+    await timed(() => this.session(tab));
     const { targetInfo } = await tab.browser.cdp.send('Target.getTargetInfo', { targetId: tab.targetId }, undefined, rem());
     if (Number.isInteger(targetInfo?.documentVersion) && tab.documentVersion !== targetInfo.documentVersion) {
       tab.documentVersion = targetInfo.documentVersion;

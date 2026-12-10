@@ -9,7 +9,8 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { locatePageNodes, runBatchExpect } from '../mcp/browser.mjs';
+import { BrowserLane, locatePageNodes, runBatchExpect } from '../mcp/browser.mjs';
+import { BrowserFrames } from '../mcp/browser-frames.mjs';
 import { McpTestClient } from './mcp-test-client.mjs';
 
 let serial = 0;
@@ -261,8 +262,68 @@ matcher.frames = true;
   assert.equal(res.reason, 'newWindow');
   assert.equal(res.syncedBefore, null);
 }
+// 4e) Exact-boundary BROWSER_TIMEOUT at t === expectEnd classifies as expectation, not error (Codex R4 P2).
+{
+  let t = 1000;
+  const res = await runBatchExpect({
+    locator: { text: 'Ready' }, min: 1, max: 50, timeoutMs: 20, deadline: 10000, batchDeadline: 10000,
+    baselineWindows: ['t1'],
+    locate: async () => { t = 1020; throw new Error('BROWSER_TIMEOUT: locate exceeded 20 ms'); },
+    state: async () => ({ document: 'd1', load: 1, closed: false, dialog: false, windows: ['t1'] }),
+    isCancelled: () => false, wait: async () => true, classifyError: () => 'error', now: () => t,
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'expectation');
+  assert.equal(res.timedOut, true);
+}
+// 5) BrowserFrames.readAX & BrowserLane.batchState timeout hygiene (Codex R4 P1 & P2):
+//    - exhausted budget before refresh never invokes refresh;
+//    - refresh rejecting AFTER timeout triggers ZERO unhandledRejection events;
+//    - slow findTab/session in batchState aborts at budget without issuing Target.getTargetInfo.
+{
+  const unhandled = [];
+  const onUnhandled = err => unhandled.push(err);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    // 5a) Budget already elapsed before refresh -> refresh must not be started.
+    const framesA = new BrowserFrames({ session: async () => 's' });
+    let refreshCalls = 0;
+    framesA.refresh = async () => { refreshCalls++; return []; };
+    const realNow = Date.now;
+    let tick = 5000;
+    Date.now = () => { const v = tick; tick += 5; return v; };
+    try {
+      await assert.rejects(() => framesA.readAX({}, {}, 1), /BROWSER_TIMEOUT/);
+    } finally { Date.now = realNow; }
+    assert.equal(refreshCalls, 0, 'Exhausted budget must not start refresh');
+
+    // 5b) Refresh rejects AFTER readAX times out -> must NOT emit unhandledRejection.
+    const framesB = new BrowserFrames({ session: async () => 's' });
+    framesB.refresh = () => new Promise((_, reject) => setTimeout(() => reject(new Error('late cdp close')), 35));
+    await assert.rejects(() => framesB.readAX({}, {}, 5), /BROWSER_TIMEOUT/);
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(unhandled.length, 0, `Late refresh rejection must be absorbed, got: ${unhandled}`);
+
+    // 5c) Slow session setup in batchState times out within budget without sending Target.getTargetInfo.
+    const lane = new BrowserLane({ env: {} });
+    let cdpSent = 0;
+    const fakeTab = { key: 't1', targetId: 'tid', browser: { cdp: { send: async () => { cdpSent++; return {}; } } } };
+    lane.findTab = async () => fakeTab;
+    lane.session = () => new Promise((_, reject) => setTimeout(() => reject(new Error('late session fail')), 80));
+    const started = performance.now();
+    await assert.rejects(() => lane.batchState({ browserTab: 't1', timeoutMs: 20 }, {}), /BROWSER_TIMEOUT/);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 75, `batchState must honor 20ms budget during session setup, took ${Math.round(elapsed)} ms`);
+    assert.equal(cdpSent, 0, 'Timed-out batchState must not issue Target.getTargetInfo');
+    await new Promise(r => setTimeout(r, 90));
+    assert.equal(unhandled.length, 0, `Late session rejection must be absorbed, got: ${unhandled}`);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+}
 matcher.expectGenerationAndCancel = true;
 matcher.expectStrictDeadlineAndNewWindow = true;
+matcher.timeoutHygieneNoUnhandledRejection = true;
 
 const fixture = `<!doctype html><meta charset="utf-8"><title>Targets fixture</title>
 <p id="status">共 0 项</p>
