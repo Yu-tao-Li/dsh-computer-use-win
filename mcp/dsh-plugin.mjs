@@ -249,11 +249,16 @@ export async function apply(ctx, config) {
   const collectDiagnostics = () => {
     const profiles = ctx.get?.('desktopProfiles');
     let current; try { current = profiles?.current; } catch {}
+    // DSH Desktop 0.1 names its profile through desktopProfiles. DeepSeek
+    // Harness 0.2 has none: its Host runs on the Desktop's own Electron in
+    // Node mode, and profileContext names the profile folder (#121, #123).
+    let profile; try { profile = ctx.get?.('profileContext'); } catch {}
+    const desktop = Boolean(current || process.versions.electron);
     let version = 'unknown'; try { version = JSON.parse(readFileSync(path.join(pluginRoot, 'package.json'), 'utf8')).version; } catch {}
-    return exportDiagnostics({ version, settings: desired, calls: callLog.list(), host: current ? 'DSH Desktop' : 'DSH',
+    return exportDiagnostics({ version, settings: desired, calls: callLog.list(), host: desktop ? 'DSH Desktop' : 'DSH',
       mcpClient: support.version, bridge: { ...bridgeDiagnostics(bridge, connection, ctx.tools, enabledToolsForSettings(desired).length, support.peerMismatches),
         liveAdapterCount: liveAdapters.size, firstBridgeStartupMs },
-      dshLocale: getLocale(), installSpec: readInstallSpec(pluginRoot, current?.dir),
+      dshLocale: getLocale(), installSpec: readInstallSpec(pluginRoot, current?.dir ?? profile?.dir),
       secrets: [runtime.approvalSecret], serverPath: fileURLToPath(new URL('./server.mjs', import.meta.url)) });
   };
   let desired = normalizeSettings(config), desiredJson = JSON.stringify(desired), desiredKey = toolSelectionKey(desired), lastWrittenConfigJson = desiredJson;
