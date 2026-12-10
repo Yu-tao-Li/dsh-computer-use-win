@@ -34,7 +34,7 @@ import { SITE_PROFILE_META_FILE } from './browser-signin-store.mjs';
 // pointer, no keyboard focus, no clipboard and no window activation.
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import tls from 'node:tls';
 import os from 'node:os';
@@ -64,6 +64,7 @@ const CLOSE_MS = 3000;
 const SHUTDOWN_CLOSE_MS = 10000;
 // The process id of the server that runs the browser of a kept profile.
 const OWNER_FILE = 'dsh-server-pid';
+const HOST_META_FILE = 'dsh-host-meta.json';
 const LEASE_PREFIX = 'dsh-client-';
 // A process that runs under a Windows compatibility layer passes
 // __COMPAT_LAYER on to every process it starts, and Edge relaunches itself
@@ -74,6 +75,20 @@ const LEASE_PREFIX = 'dsh-client-';
 // (Playwright passes the same switch); other browsers ignore it.
 const NO_COMPAT_RELAUNCH = '--edge-skip-compat-layer-relaunch';
 export { browserEnv };
+
+function isChromiumProfileLockHeld(profile) {
+  const lockfile = path.join(profile, 'lockfile');
+  if (!existsSync(lockfile)) return false;
+  let fd = null;
+  try {
+    fd = openSync(lockfile, 'r+');
+    return false;
+  } catch (error) {
+    return error?.code === 'EBUSY' || error?.code === 'EACCES' || error?.code === 'EPERM';
+  } finally {
+    if (fd !== null) try { closeSync(fd); } catch { }
+  }
+}
 
 function otherClients(browser, activeAfter = -Infinity) {
   if (!browser.kept) return [];
@@ -228,6 +243,11 @@ async function hostKeptProfile(configFile) {
     for (const entry of inflight.values()) entry.reject?.(new Error('Browser closed during startup'));
     inflight.clear();
     try { if (activePort(profile) === pipeUrl) rmSync(activePortFile, { force: true }); } catch { }
+    try {
+      const metaPath = path.join(profile, HOST_META_FILE);
+      const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+      if (meta?.url === pipeUrl) rmSync(metaPath, { force: true });
+    } catch { }
     try { pipeServer.close(); } catch { }
   };
 
@@ -586,6 +606,14 @@ async function hostKeptProfile(configFile) {
     return;
   }
 
+  try {
+    writeJsonAtomic(path.join(profile, HOST_META_FILE), {
+      url: pipeUrl,
+      hostPid: process.pid,
+      chromePid: child.pid,
+      pidNs: process.platform === 'win32' ? 'win32' : 'linux',
+    });
+  } catch { }
   const pendingPort = `${activePortFile}.${process.pid}.pending`;
   writeFileSync(pendingPort, `0\n${pipeRoute}\n`);
   renameSync(pendingPort, activePortFile);
@@ -1342,6 +1370,7 @@ export class BrowserLane {
     this.attachAttempts = new Map(); this.attachRequests = new Set();
     this.agentDir = resolveWslAgentDir(env, { ...this.wslOpts, pluginDataRoot: env.WCU_BROWSER_PROFILE ? undefined : pluginDataRoot(env) });
     this.browsers = new Map(); // ws url -> browser record
+    this._heldProfileLocks = new Set();
     this.tabs = new Map(); // tab key -> tab record
     this.byTarget = new Map(); this.bySession = new Map();
     this.backoff = new Map(); this.nextTab = 0; this.lastUsed = Date.now();
@@ -2108,7 +2137,7 @@ export class BrowserLane {
         const executable = this.agentExecutable();
         if (!slot.kept || !executable) return this.launchAgent(slot);
         mkdirSync(this.agentDir, { recursive: true });
-        return profileLock(this.keptDir(executable, slot.site), () => this.launchAgent(slot));
+        return this.withProfileLock(this.keptDir(executable, slot.site), () => this.launchAgent(slot));
       })().then(browser => {
         this.agentStartError = undefined;
         this.exitedAgentSlots.delete(slot.slotKey);
@@ -2425,6 +2454,15 @@ export class BrowserLane {
     return browser;
   }
 
+  async withProfileLock(profile, action) {
+    if (this._heldProfileLocks.has(profile)) return action();
+    return profileLock(profile, async () => {
+      this._heldProfileLocks.add(profile);
+      try { return await action(); }
+      finally { this._heldProfileLocks.delete(profile); }
+    });
+  }
+
   // A DSH browser may still run on the kept profile: another server's, or one
   // a server left when it ended without closing it. A second launch would only
   // hand its window to that browser, so the lane connects to it instead. The
@@ -2439,13 +2477,38 @@ export class BrowserLane {
       this.backoff.delete(url);
       const errDetail = `${error?.code ?? ''} ${error?.cause?.code ?? ''} ${error?.message ?? ''}`;
       const isTimeout = /^BROWSER_TIMEOUT\b/i.test(String(error?.message ?? '')) || /\bETIMEDOUT\b/i.test(errDetail);
-      const isStaleEndpoint = !isTimeout && /\b(?:ENOENT|ECONNREFUSED|EPIPE|ENOTFOUND|ECONNRESET)\b/i.test(errDetail);
-      if (isStaleEndpoint) {
-        if (activePort(profile) === url) {
-          try { rmSync(path.join(profile, 'DevToolsActivePort'), { force: true }); } catch { }
+      // Single-session resets (ECONNRESET / EPIPE) do NOT prove the shared browser exited.
+      const isEndpointAbsent = !isTimeout && /\b(?:ENOENT|ECONNREFUSED|ENOTFOUND)\b/i.test(errDetail);
+      const canRelaunch = await this.withProfileLock(profile, async () => {
+        const currentUrl = activePort(profile);
+        if (!currentUrl) return true;
+        if (currentUrl !== url) return false;
+        if (otherClients({ kept: profile, url }).length > 0) return false;
+        let hostMeta = null;
+        try { hostMeta = JSON.parse(readFileSync(path.join(profile, HOST_META_FILE), 'utf8')); } catch { }
+        let hostProvenDead = false;
+        if (hostMeta && hostMeta.url === url) {
+          const hasHostPid = Number.isInteger(hostMeta.hostPid) && hostMeta.hostPid > 0;
+          const hasChromePid = Number.isInteger(hostMeta.chromePid) && hostMeta.chromePid > 0;
+          const hostAlive = hasHostPid && this.isOwnPidAlive(hostMeta.hostPid, hostMeta.pidNs);
+          const chromeAlive = hasChromePid && this.isOwnPidAlive(hostMeta.chromePid, hostMeta.pidNs);
+          if (hostAlive || chromeAlive) return false;
+          if (hostMeta.pidNs === this.pidNs && hasHostPid && hasChromePid) hostProvenDead = true;
         }
-        return null;
-      }
+        if (isChromiumProfileLockHeld(profile)) return false;
+        if (!isTimeout && (isEndpointAbsent || hostProvenDead)) {
+          if (activePort(profile) === url) {
+            try { rmSync(path.join(profile, 'DevToolsActivePort'), { force: true }); } catch { }
+            if (hostMeta && hostMeta.url === url) {
+              try { rmSync(path.join(profile, HOST_META_FILE), { force: true }); } catch { }
+            }
+            return true;
+          }
+          return false;
+        }
+        return false;
+      });
+      if (canRelaunch) return null;
       fail('BROWSER_PROFILE_BUSY', `Could not connect to the kept DSH browser (${error?.message || 'temporary connection error'}); its DevToolsActivePort file was kept to avoid launching a duplicate browser. Retry shortly.`);
     }
     browser.kept = profile;

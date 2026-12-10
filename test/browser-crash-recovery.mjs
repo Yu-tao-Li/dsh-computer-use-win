@@ -1,6 +1,7 @@
 // Regression tests for Issue #145: dead browser process detection, truthful health/listing,
 // distinct BROWSER_PROCESS_EXITED errors, and clean relaunch across both direct-pipe and kept-profile modes.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import http from 'node:http';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -345,6 +346,97 @@ try {
     const staleResult = await keptProbeLane.keptBrowser(fakeProfile, { key: 'edge', name: 'Microsoft Edge', path: executable });
     assert.equal(staleResult, null, 'ENOENT stale pipe should allow clean relaunch');
     assert.equal(existsSync(fakePortFile), false, 'ENOENT stale pipe should remove stale DevToolsActivePort');
+
+    // 10b. Codex Round-2 P1: Transient ECONNRESET / EPIPE with a live peer lease (or unknown host status,
+    //      or live host/chrome PID in dsh-host-meta.json) MUST preserve DevToolsActivePort, return
+    //      BROWSER_PROFILE_BUSY, and never launch a duplicate browser. Only proven-dead host or absent
+    //      endpoint with no live lease may clean up.
+    {
+      const peerChild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      try {
+        assert.ok(Number.isInteger(peerChild.pid) && peerChild.pid > 0);
+        const leaseProfile = path.join(tempRoot, 'kept-lease-reset-profile');
+        await mkdirAsync(leaseProfile, { recursive: true });
+        const portFile = path.join(leaseProfile, 'DevToolsActivePort');
+        const route = '/devtools/pipe/dsh-wcu-cdp-leasereset/devtools/browser/lease-guid';
+        const expectedUrl = `ws+pipe://127.0.0.1${route}`;
+        await writeFileAsync(portFile, `0\n${route}\n`);
+        const leaseFile = path.join(leaseProfile, `dsh-client-${peerChild.pid}`);
+        await writeFileAsync(leaseFile, expectedUrl);
+
+        for (const code of ['ECONNRESET', 'EPIPE', 'ENOENT']) {
+          keptProbeLane.connect = async () => { const e = new Error(`connect ${code}`); e.code = code; throw e; };
+          await assert.rejects(
+            () => keptProbeLane.keptBrowser(leaseProfile, { key: 'edge', name: 'Microsoft Edge', path: executable }),
+            /BROWSER_PROFILE_BUSY/,
+            `${code} with a live peer lease must return BROWSER_PROFILE_BUSY`
+          );
+          assert.equal(existsSync(portFile), true, `${code} with live peer lease must NOT delete DevToolsActivePort`);
+        }
+
+        // Even via launchAgent(), transient reset with live peer lease must abort instead of spawning a 2nd browser.
+        const guardLane = createLane({
+          WCU_BROWSER_SIGNIN: '1',
+          WCU_BROWSER_SIGNIN_MODE: 'all',
+          WCU_BROWSER_PROFILE: leaseProfile,
+        });
+        const keptDir = guardLane.keptDir({ key: 'edge', name: 'Microsoft Edge', path: executable }, null);
+        await mkdirAsync(keptDir, { recursive: true });
+        const keptPortFile = path.join(keptDir, 'DevToolsActivePort');
+        await writeFileAsync(keptPortFile, `0\n${route}\n`);
+        await writeFileAsync(path.join(keptDir, `dsh-client-${peerChild.pid}`), expectedUrl);
+        guardLane.agentExecutable = () => ({ key: 'edge', name: 'Microsoft Edge', path: executable });
+        guardLane.connect = async () => { const e = new Error('read ECONNRESET'); e.code = 'ECONNRESET'; throw e; };
+        await assert.rejects(
+          () => guardLane.ensureAgent({}, `${baseUrl}/`),
+          /BROWSER_PROFILE_BUSY/,
+          'ensureAgent must refuse launching a second browser when a peer lease is alive'
+        );
+        assert.equal(existsSync(keptPortFile), true, 'ensureAgent must preserve DevToolsActivePort on live peer ECONNRESET');
+
+        // Remove peer lease: transient ECONNRESET with unknown host status must STILL preserve DevToolsActivePort.
+        await rm(leaseFile, { force: true });
+        keptProbeLane.connect = async () => { const e = new Error('read ECONNRESET'); e.code = 'ECONNRESET'; throw e; };
+        await assert.rejects(
+          () => keptProbeLane.keptBrowser(leaseProfile, { key: 'edge', name: 'Microsoft Edge', path: executable }),
+          /BROWSER_PROFILE_BUSY/
+        );
+        assert.equal(existsSync(portFile), true, 'Unproven ECONNRESET without host exit proof must preserve DevToolsActivePort');
+
+        // Live host/chrome PID recorded in dsh-host-meta.json also protects DevToolsActivePort even on ENOENT.
+        const hostMetaFile = path.join(leaseProfile, 'dsh-host-meta.json');
+        await writeFileAsync(hostMetaFile, JSON.stringify({
+          url: expectedUrl,
+          hostPid: peerChild.pid,
+          chromePid: 999993,
+          pidNs: keptProbeLane.pidNs,
+        }));
+        keptProbeLane.connect = async () => { const e = new Error('connect ENOENT'); e.code = 'ENOENT'; throw e; };
+        await assert.rejects(
+          () => keptProbeLane.keptBrowser(leaseProfile, { key: 'edge', name: 'Microsoft Edge', path: executable }),
+          /BROWSER_PROFILE_BUSY/
+        );
+        assert.equal(existsSync(portFile), true, 'Live hostPid in dsh-host-meta.json must protect DevToolsActivePort');
+
+        // Once both hostPid and chromePid are proven dead (and no live lease), cleanup succeeds even after ECONNRESET.
+        await writeFileAsync(hostMetaFile, JSON.stringify({
+          url: expectedUrl,
+          hostPid: 999994,
+          chromePid: 999993,
+          pidNs: keptProbeLane.pidNs,
+        }));
+        keptProbeLane.connect = async () => { const e = new Error('read ECONNRESET'); e.code = 'ECONNRESET'; throw e; };
+        const provenDeadRes = await keptProbeLane.keptBrowser(leaseProfile, { key: 'edge', name: 'Microsoft Edge', path: executable });
+        assert.equal(provenDeadRes, null, 'Proven dead host+chrome with no live lease should allow clean relaunch');
+        assert.equal(existsSync(portFile), false, 'Proven dead host+chrome should remove stale DevToolsActivePort');
+        assert.equal(existsSync(hostMetaFile), false, 'Proven dead host+chrome should remove stale dsh-host-meta.json');
+      } finally {
+        try { peerChild.kill(); } catch { }
+      }
+    }
 
     // 11. Startup failure before ever reaching connected must keep agentStartup state "failed", not "dead".
     const failLane = createLane({ WCU_BROWSER_SIGNIN: '0' });
