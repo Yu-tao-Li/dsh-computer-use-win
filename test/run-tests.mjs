@@ -51,6 +51,7 @@ const suites = [
   ['printwindow-alignment',powershell,['-NoProfile','-File','test/printwindow-alignment.ps1']],
   ['native-host-guard',process.execPath,['test/native-host-guard.mjs']],
   ['input-safety-contract',powershell,['-NoProfile','-File','test/input-safety-contract.ps1']],
+  ['corner-failsafe',process.execPath,['test/corner-failsafe.mjs']],
   ['native-click-packet',powershell,['-NoProfile','-File','test/native-click-packet.ps1']],
   ['policy',process.execPath,['test/policy.mjs']],
   ['security-regressions',process.execPath,['test/security-regressions.mjs']],

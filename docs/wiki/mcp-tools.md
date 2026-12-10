@@ -87,6 +87,8 @@ keypress and type_text report `deliveredTo`: the window that got the input (`nat
 
 Reads, list_windows, wait, background dispatch and element actions that start in the background take a quiet lease: they honour a stopped series but show no indicator and arm no global Esc. An element action (invoke, set_value, scroll on an element) or type_text in auto mode that turns out to need real input fails in the background attempt with WCU_NEEDS_INPUT before anything is sent, and the server runs it again with the indicator and Esc. Text DSH pastes carries the clipboard formats that keep it out of clipboard history and the cloud clipboard, and the previous clipboard is restored.
 
+Foreground physical input (SendInput mouse/keyboard, SetCursorPos, drag, foreground scroll/type_text/keypress, including quiet-upgraded foreground borrows) is also protected by the physical corner failsafe (enabled by default; disable with `WCU_FAILSAFE=0`, tune with `WCU_FAILSAFE_CORNER="x,y"`, `WCU_FAILSAFE_RADIUS` 1–100 default 12, `WCU_FAILSAFE_HOLD_MS` 0–10000 default 500). Parking the physical mouse in the reachable top-left corner for `holdMs` refuses further foreground physical input (`EMERGENCY STOP`) before moving the pointer or stealing focus; moving the mouse away resumes. Pure background UIA patterns, `PostMessage`, hidden desktops (`desktop:"background"`), and the browser lane are exempt from the host cursor corner check and use DSH stop/cancellation instead. `health` reports both boolean `failsafe` and structured `failsafeDetails`.
+
 ## Published tool contracts
 
 ### tools — discovery and on-demand loading

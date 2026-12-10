@@ -526,6 +526,7 @@ public static class WindowsComputerUseNative {
     int size = Marshal.SizeOf(typeof(INPUT));
     while (sent < n) {
       ThrowIfCancelled();
+      ThrowIfCornerFailsafe();
       if (GetForegroundWindow() != front || FocusedWindow(front) != focus) return false;
       int chunk = Math.Min(64, n - sent);
       if (sent + chunk < n && Char.IsHighSurrogate(chars[(sent + chunk) / 2 - 1]) &&
@@ -745,6 +746,113 @@ public static class WindowsComputerUseNative {
   }
 
   [DllImport("user32.dll")]
+  private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+  public static bool IsPointOnAnyMonitor(int x, int y) {
+    POINT pt; pt.x = x; pt.y = y;
+    return MonitorFromPoint(pt, 0u) != IntPtr.Zero;
+  }
+  public static bool TryReadCornerCursor(out int x, out int y) {
+    POINT p;
+    try {
+      if (GetPhysicalCursorPos(out p)) { x = p.x; y = p.y; return true; }
+    } catch (EntryPointNotFoundException) {
+    }
+    if (GetCursorPos(out p)) { x = p.x; y = p.y; return true; }
+    x = 0; y = 0;
+    return false;
+  }
+  public static void GetDefaultFailsafeCorner(out int cx, out int cy) {
+    int vx = GetSystemMetrics(76);
+    int vy = GetSystemMetrics(77);
+    if (IsPointOnAnyMonitor(vx, vy)) { cx = vx; cy = vy; return; }
+    cx = 0; cy = 0;
+  }
+
+  private static readonly object cornerLock = new object();
+  private static readonly System.Diagnostics.Stopwatch cornerClock = System.Diagnostics.Stopwatch.StartNew();
+  private static System.Threading.Timer cornerTimer = null;
+  private static bool cornerEnabled = false;
+  private static int cornerX = 0;
+  private static int cornerY = 0;
+  private static int cornerRadius = 12;
+  private static int cornerHoldMs = 500;
+  private static long cornerEnteredAtMs = -1;
+  private static bool cornerTripped = false;
+
+  public static bool EvaluateCornerSample(bool cursorReadOk, int cursorX, int cursorY, int cx, int cy, int radius, int holdMs, long nowMs, ref long enteredAtMs) {
+    if (!cursorReadOk) { enteredAtMs = -1; return false; }
+    long dx = (long)cursorX - (long)cx;
+    long dy = (long)cursorY - (long)cy;
+    if (dx < 0) dx = -dx;
+    if (dy < 0) dy = -dy;
+    bool inCorner = dx <= (long)radius && dy <= (long)radius;
+    if (!inCorner) { enteredAtMs = -1; return false; }
+    if (enteredAtMs < 0) enteredAtMs = nowMs;
+    return (nowMs - enteredAtMs) >= holdMs;
+  }
+
+  private static bool SampleCornerLocked() {
+    if (!cornerEnabled) { cornerEnteredAtMs = -1; cornerTripped = false; return false; }
+    bool readOk = false;
+    int px = 0, py = 0;
+    if (IsInputDesktopAvailable()) readOk = TryReadCornerCursor(out px, out py);
+    long nowMs = cornerClock.ElapsedMilliseconds;
+    cornerTripped = EvaluateCornerSample(readOk, px, py, cornerX, cornerY, cornerRadius, cornerHoldMs, nowMs, ref cornerEnteredAtMs);
+    return cornerTripped;
+  }
+
+  public static void ConfigureCornerFailsafe(bool enabled, int cx, int cy, int radius, int holdMs, bool startMonitor) {
+    lock (cornerLock) {
+      bool changed = (cornerEnabled != enabled) || (cornerX != cx) || (cornerY != cy) || (cornerRadius != radius) || (cornerHoldMs != holdMs);
+      cornerEnabled = enabled;
+      cornerX = cx;
+      cornerY = cy;
+      cornerRadius = radius;
+      cornerHoldMs = holdMs;
+      if (changed || !enabled) {
+        cornerEnteredAtMs = -1;
+        cornerTripped = false;
+      }
+      if (enabled && startMonitor) {
+        if (cornerTimer == null) {
+          cornerTimer = new System.Threading.Timer(delegate(object state) {
+            try { lock (cornerLock) { SampleCornerLocked(); } } catch { }
+          }, null, 0, 30);
+        }
+        SampleCornerLocked();
+      } else if (!enabled && cornerTimer != null) {
+        try { cornerTimer.Dispose(); } catch { }
+        cornerTimer = null;
+      }
+    }
+  }
+
+  public static void StopCornerMonitor() {
+    lock (cornerLock) {
+      cornerEnabled = false;
+      cornerEnteredAtMs = -1;
+      cornerTripped = false;
+      if (cornerTimer != null) {
+        try { cornerTimer.Dispose(); } catch { }
+        cornerTimer = null;
+      }
+    }
+  }
+
+  public static bool IsCornerFailsafeActive() {
+    lock (cornerLock) { return SampleCornerLocked(); }
+  }
+
+  public static void ThrowIfCornerFailsafe() {
+    int cx, cy, hold;
+    lock (cornerLock) {
+      if (!SampleCornerLocked()) return;
+      cx = cornerX; cy = cornerY; hold = cornerHoldMs;
+    }
+    throw new InvalidOperationException("EMERGENCY STOP: the mouse stayed in the failsafe corner (" + cx + "," + cy + ") for " + hold + " ms and foreground physical input is refused. Wait for the user to move the mouse away before retrying, and do not try to work around an emergency stop using background/PostMessage dispatch.");
+  }
+
+  [DllImport("user32.dll")]
   public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
   public const uint SWP_NOSIZE = 0x0001;
   public const uint SWP_NOZORDER = 0x0004;
@@ -789,6 +897,7 @@ public static class WindowsComputerUseNative {
       int lastX = fromX, lastY = fromY;
       while (true) {
         ThrowIfCancelled();
+        ThrowIfCornerFailsafe();
         double t = Math.Min(1, clock.Elapsed.TotalMilliseconds / ms), e = GlideEase(t);
         int px = (int)Math.Round(fromX + dx * e), py = (int)Math.Round(fromY + dy * e);
         if (px != lastX || py != lastY || t >= 1) { place(px, py); lastX = px; lastY = py; }
@@ -2013,7 +2122,8 @@ function Resolve-InputWindow {
 # -NoActivate the input itself brings it forward (a click on an uncovered
 # point, a UIA SetFocus); it is given back all the same.
 function Start-Input {
-  param([object]$InputObject, [long]$Hwnd, [switch]$NoActivate)
+  param([object]$InputObject, [long]$Hwnd, [switch]$NoActivate, [switch]$NoCornerFailsafe)
+  if (-not $NoCornerFailsafe -and (Get-Command Test-Failsafe -ErrorAction SilentlyContinue)) { [void](Test-Failsafe -Corner) }
   Assert-NativeInputTarget $Hwnd
   # Low disruption: from here until Complete-Input the user's own keys and
   # mouse actions are held, then replayed to their window. A modifier or
@@ -2444,41 +2554,83 @@ function Assert-WindowIdentity {
 
 # ============================================================================
 # Emergency-stop failsafe: parking the physical cursor in the top-left corner
-# of the virtual screen for ~500ms refuses further input actions (the user's
-# panic brake). Config: WCU_FAILSAFE=0 disables; WCU_FAILSAFE_CORNER="x,y"
-# moves the corner; WCU_FAILSAFE_RADIUS (default 12) and WCU_FAILSAFE_HOLD_MS
-# (default 500) tune it.
+# of the screen for ~500ms refuses foreground physical input (mouse/keyboard
+# SendInput & SetCursorPos). Background UIA patterns, PostMessage, hidden
+# desktops and the browser lane stay governed by existing cancellation/stop.
+# Config: WCU_FAILSAFE=0 disables; WCU_FAILSAFE_CORNER="x,y" moves the corner;
+# WCU_FAILSAFE_RADIUS (1..100, default 12) and WCU_FAILSAFE_HOLD_MS (0..10000,
+# default 500) tune it.
 # ============================================================================
 
-$script:FailsafeFirstSeen = 0
+function Get-CornerFailsafeConfig {
+  param([bool]$AllowCorner = $true)
+  $background = $env:WCU_BACKGROUND_DESKTOP -eq '1'
+  $envEnabled = [string]$env:WCU_FAILSAFE -ne '0'
+  $enabled = [bool]($AllowCorner -and $envEnabled)
+  $supported = [bool](-not $background)
+
+  $radius = 12
+  $parsedRadius = 0
+  if (-not [string]::IsNullOrWhiteSpace([string]$env:WCU_FAILSAFE_RADIUS) -and [int]::TryParse(([string]$env:WCU_FAILSAFE_RADIUS).Trim(), [ref]$parsedRadius) -and $parsedRadius -ge 1 -and $parsedRadius -le 100) {
+    $radius = $parsedRadius
+  }
+
+  $holdMs = 500
+  $parsedHold = 0
+  if (-not [string]::IsNullOrWhiteSpace([string]$env:WCU_FAILSAFE_HOLD_MS) -and [int]::TryParse(([string]$env:WCU_FAILSAFE_HOLD_MS).Trim(), [ref]$parsedHold) -and $parsedHold -ge 0 -and $parsedHold -le 10000) {
+    $holdMs = $parsedHold
+  }
+
+  $cx = 0; $cy = 0
+  $customCorner = $false
+  $rawCorner = [string]$env:WCU_FAILSAFE_CORNER
+  if ($rawCorner -match '^\s*(-?\d+)\s*,\s*(-?\d+)\s*$') {
+    $px = 0; $py = 0
+    if ([int]::TryParse($Matches[1], [ref]$px) -and [int]::TryParse($Matches[2], [ref]$py)) {
+      $cx = $px; $cy = $py; $customCorner = $true
+    }
+  }
+  if (-not $customCorner) {
+    if ([WindowsComputerUseNative].GetMethod('GetDefaultFailsafeCorner') -ne $null) {
+      [WindowsComputerUseNative]::GetDefaultFailsafeCorner([ref]$cx, [ref]$cy)
+    } else {
+      $vs = Invoke-Safe { [System.Windows.Forms.SystemInformation]::VirtualScreen } $null
+      if ($null -ne $vs) { $cx = [int]$vs.Left; $cy = [int]$vs.Top }
+    }
+  }
+
+  return [ordered]@{
+    enabled = $enabled
+    supported = $supported
+    x = [int]$cx
+    y = [int]$cy
+    radius = [int]$radius
+    holdMs = [int]$holdMs
+    scope = 'foreground-physical-input'
+  }
+}
+
+function Sync-CornerFailsafe {
+  param([bool]$AllowCorner = $true, [bool]$StartMonitor = $false)
+  $cfg = Get-CornerFailsafeConfig -AllowCorner:$AllowCorner
+  if ([WindowsComputerUseNative].GetMethod('ConfigureCornerFailsafe') -ne $null) {
+    [WindowsComputerUseNative]::ConfigureCornerFailsafe([bool]($cfg.enabled -and $cfg.supported), [int]$cfg.x, [int]$cfg.y, [int]$cfg.radius, [int]$cfg.holdMs, [bool]$StartMonitor)
+  }
+  return $cfg
+}
 
 function Test-Failsafe {
+  param([switch]$Corner)
   # Quiet actions are cancelled by the host's request/series state. They do not
   # arm the global stop listener; requiring its event here rejects the very
   # first background UIA/BM_CLICK/EM_REPLACESEL call in a real DSH session.
   # Assert-InputAllowed refuses physical input until the host upgrades the lease.
   if ($env:WCU_CANCEL_EVENT -and -not $script:WcuQuiet) { [WindowsComputerUseNative]::ThrowIfCancelled() }
-  # Returns $true when an input action is ALLOWED. Throws when the failsafe
-  # is engaged (cursor parked in the corner beyond the hold time).
+  if (-not $Corner) { return $true }
+  if ($env:WCU_BACKGROUND_DESKTOP -eq '1') { return $true }
   if ([string]$env:WCU_FAILSAFE -eq '0' -or $script:WcuCornerFailsafe -eq $false) { return $true }
-  $radius = 12
-  if ("$env:WCU_FAILSAFE_RADIUS" -match '^\d+$') { $radius = [int]$env:WCU_FAILSAFE_RADIUS }
-  $holdMs = 500
-  if ("$env:WCU_FAILSAFE_HOLD_MS" -match '^\d+$') { $holdMs = [int]$env:WCU_FAILSAFE_HOLD_MS }
-
-  $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
-  $cx = $vs.Left
-  $cy = $vs.Top
-  if ("$env:WCU_FAILSAFE_CORNER" -match '^(-?\d+)\s*,\s*(-?\d+)$') { $cx = [int]$Matches[1]; $cy = [int]$Matches[2] }
-
-  $p = New-Object WindowsComputerUseNative+POINT
-  [void][WindowsComputerUseNative]::GetCursorPos([ref]$p)
-  $inCorner = [Math]::Abs($p.x - $cx) -le $radius -and [Math]::Abs($p.y - $cy) -le $radius
-  if (-not $inCorner) { $script:FailsafeFirstSeen = 0; return $true }
-  $now = [DateTimeOffset]::Now.ToUnixTimeMilliseconds()
-  if ($script:FailsafeFirstSeen -eq 0) { $script:FailsafeFirstSeen = $now; return $true }
-  if (($now - $script:FailsafeFirstSeen) -ge $holdMs) {
-    throw "EMERGENCY STOP: the mouse is parked in the failsafe corner ($cx,$cy) and input is refused. Move the mouse away to resume."
+  if ([WindowsComputerUseNative].GetMethod('ThrowIfCornerFailsafe') -ne $null) {
+    [WindowsComputerUseNative]::ThrowIfCornerFailsafe()
   }
   return $true
 }
@@ -3440,10 +3592,11 @@ function Get-ButtonFlags {
 function Click-At {
   param([int]$X, [int]$Y, [string]$Button = "left", [int]$Count = 1, [hashtable]$State)
   $flags = Get-ButtonFlags $Button
-  # Foreground: the real pointer glides there first, then the helper rings the click.
+  # Foreground: check corner failsafe BEFORE gliding the pointer away from the corner.
+  [void](Test-Failsafe -Corner)
   if (-not $script:WcuLowDisruption) { [WindowsComputerUseNative]::GlideCursor($X, $Y) }
   for ($i = 0; $i -lt $Count; $i++) {
-    [void](Test-Failsafe)
+    [void](Test-Failsafe -Corner)
     Assert-PointOnTarget $X $Y $State.target $State
     if ($i -eq 0) { [WindowsComputerUseNative]::ShowAgentPointer([int]$script:TakeoverProcessId, $X, $Y, $true) }
     $sent = [WindowsComputerUseNative]::SendClick($X, $Y, [uint32]$flags[0], [uint32]$flags[1])
@@ -3460,7 +3613,7 @@ function Move-ToPoint {
   param([int]$X, [int]$Y, [switch]$DragWaypoint)
   # A drag can cross windows. Only the compact host needs to yield along the path.
   if ($DragWaypoint -and $script:WcuHostCompact) { [void](Get-InputWindowAt $X $Y) }
-  [void](Test-Failsafe)
+  [void](Test-Failsafe -Corner)
   [WindowsComputerUseNative]::ShowAgentPointer([int]$script:TakeoverProcessId, $X, $Y, $false)
   if (-not $DragWaypoint -and -not $script:WcuLowDisruption) { [WindowsComputerUseNative]::GlideCursor($X, $Y) }
   if (-not [WindowsComputerUseNative]::SetCursorPos($X, $Y)) { throw 'COMPUTER_USE_INPUT_UNAVAILABLE: Windows rejected cursor positioning. Restore the interactive desktop before retrying.' }
@@ -3500,10 +3653,10 @@ function Type-Text {
   $position = New-Object WindowsComputerUseNative+POINT
   if (-not [WindowsComputerUseNative]::GetCursorPos([ref]$position)) { throw 'COMPUTER_USE_INPUT_UNAVAILABLE: Windows input desktop is unavailable.' }
   $script:LastPasteInfo = $null
-  [void](Test-Failsafe)
+  [void](Test-Failsafe -Corner)
   $lease = Begin-ClipboardLease -Text $Text -RestoreClipboard $RestoreClipboard
   try {
-    [void](Test-Failsafe)
+    [void](Test-Failsafe -Corner)
     $pasteTarget=[WindowsComputerUseNative]::FocusedWindow([WindowsComputerUseNative]::GetForegroundWindow())
     if (-not $lease.TryPasteNative($pasteTarget)) {
       if (-not [WindowsComputerUseNative]::SendKeyChord(@('ctrl','v'))) { throw 'COMPUTER_USE_INPUT_UNAVAILABLE: Windows rejected paste input.' }
@@ -4565,6 +4718,9 @@ function Invoke-Action {
 
   $script:WcuImageData = [bool](Get-Prop $inputObject '_wcuImageData' ($env:WCU_IMAGE_MODE -ne 'file'))
   $script:WcuCornerFailsafe = [bool](Get-Prop $inputObject '_wcuCornerFailsafe' $true)
+  $cornerCfg = if (Get-Command Sync-CornerFailsafe -ErrorAction SilentlyContinue) {
+    Sync-CornerFailsafe -AllowCorner:$script:WcuCornerFailsafe -StartMonitor:([bool]$Persistent)
+  } else { $null }
   # Set by the server: a background attempt (no indicator, no Esc stop) and the
   # operation series (host turn) this call belongs to.
   $script:WcuQuiet = [bool](Get-Prop $inputObject '_wcuQuiet' $false)
@@ -4617,7 +4773,8 @@ function Invoke-Action {
       Update-WindowCache $active
       Write-BackendStage 'health-native-window-complete'
       $virtualScreen = [ordered]@{ x = $screen.Left; y = $screen.Top; width = $screen.Width; height = $screen.Height }
-      $healthResult = [ordered]@{
+      $failsafeBool = if ($null -ne $cornerCfg) { [bool]($cornerCfg.enabled -and $cornerCfg.supported) } else { [bool]($script:WcuCornerFailsafe -and [string]$env:WCU_FAILSAFE -ne '0' -and -not $background) }
+      $healthOut = [ordered]@{
         ok = $true
         platform = "Windows"
         powershell = $PSVersionTable.PSVersion.ToString()
@@ -4630,7 +4787,7 @@ function Invoke-Action {
         postmessage = $true
         ocr = "lazy"
         homing = $true
-        failsafe = ($script:WcuCornerFailsafe -and [string]$env:WCU_FAILSAFE -ne '0')
+        failsafe = $failsafeBool
         activeWindow = $active
         uiAutomationProviderChecked = $false
         targetResponsive = Get-WindowResponsive $active
@@ -4645,9 +4802,23 @@ function Invoke-Action {
           if ($code -eq 2) { 'per-monitor-v2' } elseif ($code -eq 1) { 'system' } else { 'unknown' }
         }
         $coordSummary = Get-DisplayCoordinateSummary -VirtualScreen $virtualScreen -RawMonitors $rawMonitors -DpiAwareness $dpiMode
-        foreach ($ck in $coordSummary.Keys) { $healthResult[$ck] = $coordSummary[$ck] }
+        foreach ($ck in $coordSummary.Keys) { $healthOut[$ck] = $coordSummary[$ck] }
       }
-      return $healthResult
+      if ($null -ne $cornerCfg) {
+        $activeNow = if ($failsafeBool -and [WindowsComputerUseNative].GetMethod('IsCornerFailsafeActive') -ne $null) {
+          Invoke-Safe { [WindowsComputerUseNative]::IsCornerFailsafeActive() } $false
+        } else { $false }
+        $healthOut['failsafeDetails'] = [ordered]@{
+          enabled = [bool]$cornerCfg.enabled
+          supported = [bool]$cornerCfg.supported
+          active = [bool]$activeNow
+          corner = [ordered]@{ x = [int]$cornerCfg.x; y = [int]$cornerCfg.y }
+          radius = [int]$cornerCfg.radius
+          holdMs = [int]$cornerCfg.holdMs
+          scope = $cornerCfg.scope
+        }
+      }
+      return $healthOut
     }
     "snapshot" {
       $scope = Get-Prop $inputObject "scope" "active_window"
@@ -4893,7 +5064,7 @@ function Invoke-Action {
       return $result
     }
     "move" {
-      [void](Test-Failsafe)
+      [void](Test-Failsafe -Corner)
       $point = Get-PointFromArgs $inputObject
       $result = [ordered]@{ ok = $true; action = "move"; x = $point.x; y = $point.y; elementId = $point.elementId }
       Activate-TargetIfRequested $inputObject
@@ -4941,10 +5112,12 @@ function Invoke-Action {
         $state.moved = $first
         Start-Sleep -Milliseconds 50
         Assert-PointOnTarget $first.x $first.y $hwnd $state
-        [void](Test-Failsafe)
+        [void](Test-Failsafe -Corner)
         $state.drain = $true
+        $mouseDown = $false
         try {
           if ([WindowsComputerUseNative]::SendMouseEvent(0, 0, [uint32]$flags[0], 0) -ne 1) { throw 'COMPUTER_USE_INPUT_UNAVAILABLE: Windows rejected mouse input.' }
+          $mouseDown = $true
           # Under Low disruption the user's input waits for the stroke, so a
           # long one moves faster: about a second at most.
           $pause = if ($script:WcuLowDisruption -and $path.Count -gt 40) { [Math]::Max(8, [int](1000 / $path.Count)) } else { 25 }
@@ -4956,7 +5129,7 @@ function Invoke-Action {
           }
           if ($script:WcuHostCompact) { [void](Get-InputWindowAt $last.x $last.y) }
         } finally {
-          if ([WindowsComputerUseNative]::SendMouseEvent(0, 0, [uint32]$flags[1], 0) -ne 1) { throw 'COMPUTER_USE_INPUT_UNAVAILABLE: Windows rejected mouse release.' }
+          if ($mouseDown -and [WindowsComputerUseNative]::SendMouseEvent(0, 0, [uint32]$flags[1], 0) -ne 1) { throw 'COMPUTER_USE_INPUT_UNAVAILABLE: Windows rejected mouse release.' }
         }
       } finally { Complete-Input $state $result }
       return $result
@@ -4996,7 +5169,7 @@ function Invoke-Action {
           Move-ToPoint -X $point.x -Y $point.y
           Start-Sleep -Milliseconds 30
           Assert-PointOnTarget $point.x $point.y $hwnd $state
-          [void](Test-Failsafe)
+          [void](Test-Failsafe -Corner)
           if ($deltaY -ne 0) {
             if ([WindowsComputerUseNative]::SendMouseEvent(0, 0, [uint32][WindowsComputerUseNative]::MOUSEEVENTF_WHEEL, (-1 * $deltaY)) -ne 1) { throw 'COMPUTER_USE_INPUT_UNAVAILABLE: Windows rejected scroll input.' }
           }
@@ -5094,7 +5267,7 @@ function Invoke-Action {
           if ([WindowsComputerUseNative]::GetForegroundWindow() -ne $front -or [WindowsComputerUseNative]::FocusedWindow($front) -ne $focus) {
             throw 'INPUT_FOCUS_CHANGED: focus changed before typing. No input was sent.'
           }
-          [void](Test-Failsafe)
+          [void](Test-Failsafe -Corner)
           $ok = [bool][WindowsComputerUseNative]::SendUnicodeText($text, $front, $focus)
           $typed = Wait-SendInputEdit $front $focus $edit $text.Length
           if (-not $ok -or $typed -eq 'incomplete') {
@@ -5171,7 +5344,7 @@ function Invoke-Action {
       try {
         for($i=0;$i -lt $sequence.Count;$i++){
           if($i -gt 0){Start-Sleep -Milliseconds ([int](Get-Prop $inputObject 'intervalMs' 60))}
-          [void](Test-Failsafe)
+          [void](Test-Failsafe -Corner)
           # The keys reach the focused control of the window in front: name both
           # (deliveredTo), so a result shows where they went, not only "sent".
           if($i -eq 0){$destination=Get-KeyDestination ([WindowsComputerUseNative]::GetForegroundWindow().ToInt64()) $via}
@@ -5191,7 +5364,7 @@ function Invoke-Action {
       # Keyboard focus brings the element's window forward; it is given back,
       # and typing without a target goes to this window again.
       $result = [ordered]@{ ok = $true; action = "focus"; elementId = $elementId }
-      $state = Start-Input -InputObject $inputObject -Hwnd (Get-ElementWindow $el) -NoActivate
+      $state = Start-Input -InputObject $inputObject -Hwnd (Get-ElementWindow $el) -NoActivate -NoCornerFailsafe
       try { $el.SetFocus() } finally { Complete-Input $state $result }
       return $result
     }
@@ -5600,11 +5773,13 @@ Write-BackendStage 'backend-ready'
 $nativeOnlyActions = @('list_windows','test_case_application','wait','input_state','release_input')
 
 if ($Persistent) {
+  [void](Sync-CornerFailsafe -AllowCorner:$true -StartMonitor:$true)
   [Console]::Out.WriteLine((@{type='ready';protocol=1;pid=$PID}|ConvertTo-Json -Compress))
   [Console]::Out.Flush()
   # Persistent mode: one JSON request per stdin line, one JSON response per
   # stdout line. Stays alive between actions so repeated calls skip process
   # startup, assembly loading and native-DLL resolution entirely.
+  try {
   while ($null -ne ($line = [Console]::In.ReadLine())) {
     if ([string]::IsNullOrWhiteSpace($line)) { continue }
     $req = $null
@@ -5638,6 +5813,9 @@ if ($Persistent) {
     Write-BackendStage 'response-serialize-start'
     [Console]::Out.WriteLine(($result | ConvertTo-Json -Depth 50 -Compress))
     [Console]::Out.Flush()
+  }
+  } finally {
+    if ([WindowsComputerUseNative].GetMethod('StopCornerMonitor') -ne $null) { [WindowsComputerUseNative]::StopCornerMonitor() }
   }
   exit 0
 } else {
