@@ -1,50 +1,50 @@
 {
-  "version": "0.6.8",
+  "version": "0.6.9",
   "measurement": "JSON.stringify({tools: tools/list.tools}); instructions measured separately; no token estimate",
   "modes": [
     {
       "mode": "full",
       "tools": 26,
-      "utf16CodeUnits": 33428,
-      "utf8Bytes": 33444,
-      "instructionsUtf16CodeUnits": 3790
+      "utf16CodeUnits": 34108,
+      "utf8Bytes": 34124,
+      "instructionsUtf16CodeUnits": 4389
     },
     {
       "mode": "lite",
       "tools": 12,
-      "utf16CodeUnits": 16709,
-      "utf8Bytes": 16725,
-      "instructionsUtf16CodeUnits": 3790
+      "utf16CodeUnits": 17389,
+      "utf8Bytes": 17405,
+      "instructionsUtf16CodeUnits": 4389
     },
     {
       "mode": "lazy",
       "tools": 1,
       "utf16CodeUnits": 703,
       "utf8Bytes": 703,
-      "instructionsUtf16CodeUnits": 4262
+      "instructionsUtf16CodeUnits": 4861
     }
   ],
   "componentModes": [
     {
       "mode": "browserOnly",
       "tools": 23,
-      "utf16CodeUnits": 14933,
-      "utf8Bytes": 14949,
-      "instructionsUtf16CodeUnits": 2506
+      "utf16CodeUnits": 15613,
+      "utf8Bytes": 15629,
+      "instructionsUtf16CodeUnits": 3105
     },
     {
       "mode": "browserOnlyLazy",
       "tools": 1,
       "utf16CodeUnits": 701,
       "utf8Bytes": 701,
-      "instructionsUtf16CodeUnits": 2892
+      "instructionsUtf16CodeUnits": 3491
     },
     {
       "mode": "desktopOnly",
       "tools": 26,
-      "utf16CodeUnits": 31958,
-      "utf8Bytes": 31974,
-      "instructionsUtf16CodeUnits": 1290
+      "utf16CodeUnits": 32638,
+      "utf8Bytes": 32654,
+      "instructionsUtf16CodeUnits": 1889
     },
     {
       "mode": "disabled",

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.9 (unreleased)
+## 0.6.9 — 2026-12-09
 
 本版落地第一批 WSL 浏览器适配（[#127](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/127)）、正式实现网页工作流录制与受信本地导入/回放（[#125](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/125)，并配套升级**浏览器连接扩展 0.1.2** 支持外部 Chrome/Edge 标签页演示录制与受控回放）、打通“事前/事后直接说‘学一下’+ 统一设置页管理 + 首轮与观察期及时召回”完整学习闭环，新增“保留网站登录”按网站白名单独立隔离配置与管理（[#133](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/133)），修复非拉丁键盘布局下的快捷键发送（[#131](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/131)）与前台视觉点击抓图隔离（[#124](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/124)），新增本地视觉识别仅显式调用模式（[#132](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/132)），并启用按界面语言匹配的 Chrome/Edge 扩展商店链接。
 
@@ -39,7 +39,7 @@ This release ships Batch 1 of WSL browser lane support ([#127](https://github.co
   - **External Chrome/Edge support (Browser Connector `0.1.2`, zero new permissions)**: adds static MV3 demonstration recording (`DSH.recordStart`/`DSH.recordStop`) and static guarded replay helpers (`DSH.workflowResolveSelector`/`InspectInput`/`InspectClick` with `documentVersion` TOCTOU checks) with zero dynamic JS over native messaging. Uses a completely separate per-tab recording consent (`record-access-allow`) distinct from normal tab control, enforces a positive-allowlist write fence blocking all AI tab/frame/target commands (`RECORDING_INPUT_BLOCKED`) during recording, exempts recorded tabs from the 60s idle-detach timer under a hard 15-minute ceiling, shows a visible red `REC` badge and popup **Stop recording** control, and performs stop-first teardown on cross-origin/tab close/cancel/disconnect. Replaying workflows on connected personal browser tabs enforces an independent non-skippable host confirmation gate binding `personalReplay`, `browserSource`, `tabKey`, `browserKey`, `connectionId`, `tabOrigin`, and `digest` (even with zero risky steps). Extension `0.1.1` remains backward compatible and returns `WORKFLOW_EXTENSION_UPDATE_REQUIRED` for workflow operations; unpacked `0.1.1 -> 0.1.2` updates are supported directly in the popup (store listings will follow upon store submission).
   - **Core recording & trusted local import**: extends `windows_computer_use_batch.testCase` without adding top-level tools (keeping `version: 1` workflows intact) with `start_record`, `stop_record`, `list_drafts`, `discard_draft`, `save_draft`, and `import_devtools`, issuing single-use TTL- and profile-bound `importRef`/`valuesRef`/`intentRef` tokens via `scripts/workflow-local.mjs`, neutral parameter keys (`field_1`, `field_2`), strict model-facing metadata whitelists, and unconditional `WORKFLOW_MANUAL_BARRIER` halts on sensitive fields.
 
-## 0.6.8 (unreleased)
+## 0.6.8 — 2026-12-07
 
 本版把推荐的本地浏览器放在设置页前面，扩展连上后新标签优先在本地浏览器打开。Windows 沙盒和虚拟机等到第一次桌面调用再启动，空闲桌面工作进程会定时回收。窗口其他区域发生变化时，像素未变的视觉目标可以继续使用原来的 ID。感谢 [@xiaobaijunya](https://github.com/xiaobaijunya) 和 [@mortvyyded](https://github.com/mortvyyded) 的反馈。
 
