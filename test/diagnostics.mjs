@@ -192,6 +192,15 @@ try {
   assert.deepEqual(dshLogDirs(env02), [crashDir], 'The DSH 0.2 logs folder');
   const crashes = dshCrashReports(dshLogDirs(env02));
   assert.deepEqual(crashes.map(report => report.name), crashNames.slice(1).reverse(), 'The newest three valid regular files, newest first');
+  // An invalid directory entry in an earlier folder must not shadow a valid
+  // crash report with the same name in a later folder.
+  const secondCrashDir = path.join(root, 'second-crash-logs');
+  await mkdir(secondCrashDir, { recursive: true });
+  const shadowedName = 'crash-2026-12-05T10-00-00-000Z-host.log';
+  await writeFile(path.join(secondCrashDir, shadowedName), crashReport('host', ['TypeError: fallback dir ok']));
+  const withSecondDir = dshCrashReports([crashDir, secondCrashDir]);
+  assert.equal(withSecondDir[0].name, shadowedName, 'Valid file in second folder must not be shadowed by invalid entry in first folder');
+  assert.deepEqual(withSecondDir[0].error, ['TypeError: fallback dir ok']);
   assert.deepEqual(crashes[2], {
     name: 'crash-2026-12-02T10-00-00-000Z-main.log', source: 'main', phase: 'running', app: 'DeepSeek Harness 0.2.2-rc.5',
     error: crashError.slice(0, 8),

@@ -287,31 +287,38 @@ export function dshCrashReports(dirs, { limit = CRASH_REPORT_LIMIT, markers = PL
     const resolvedDir = path.resolve(dir);
     try {
       for (const name of readdirSync(resolvedDir)) {
-        if (CRASH_REPORT_NAME.test(name) && !candidates.has(name)) {
-          candidates.set(name, { dir: resolvedDir, file: path.resolve(resolvedDir, name) });
-        }
+        if (!CRASH_REPORT_NAME.test(name)) continue;
+        let list = candidates.get(name);
+        if (!list) { list = []; candidates.set(name, list); }
+        list.push({ dir: resolvedDir, file: path.resolve(resolvedDir, name) });
       }
     } catch { }
   }
   const reports = [];
   // A report's name starts with the failure time, so names sort by time.
+  // Deduplicate by name only after reading a valid regular file, so an invalid
+  // directory or symlink in an earlier folder never shadows a real report in a
+  // later folder.
   for (const name of [...candidates.keys()].sort().reverse()) {
     if (reports.length >= limit) break;
-    const { dir: resolvedDir, file } = candidates.get(name);
-    const rel = path.relative(resolvedDir, file);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || rel.includes(path.sep)) continue;
-    let text;
-    try {
-      const lstat = lstatSync(file);
-      if (lstat.isSymbolicLink() || !lstat.isFile()) continue;
-      const fd = openSync(file, 'r');
+    let text = null;
+    for (const { dir: resolvedDir, file } of candidates.get(name)) {
+      const rel = path.relative(resolvedDir, file);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || rel.includes(path.sep)) continue;
       try {
-        const fstat = fstatSync(fd);
-        if (!fstat.isFile()) continue;
-        const buffer = Buffer.alloc(Math.min(fstat.size, CRASH_READ_BYTES));
-        text = buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, 0)).toString('utf8');
-      } finally { closeSync(fd); }
-    } catch { continue; }
+        const lstat = lstatSync(file);
+        if (lstat.isSymbolicLink() || !lstat.isFile()) continue;
+        const fd = openSync(file, 'r');
+        try {
+          const fstat = fstatSync(fd);
+          if (!fstat.isFile()) continue;
+          const buffer = Buffer.alloc(Math.min(fstat.size, CRASH_READ_BYTES));
+          text = buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, 0)).toString('utf8');
+          break;
+        } finally { closeSync(fd); }
+      } catch { continue; }
+    }
+    if (text === null) continue;
     const sections = [['', []]];
     for (const rawLine of text.split(/\r?\n/)) {
       const line = stripControl(rawLine);
