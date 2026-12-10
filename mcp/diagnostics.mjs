@@ -10,7 +10,7 @@
 // electron-util's debugInfo + openNewGitHubIssue (the material attached to a
 // new issue).
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, openSync, readSync, closeSync } from 'node:fs';
+import { existsSync, fstatSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, openSync, readSync, closeSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SETTINGS_SCHEMA, STOP_SHORTCUT_PATTERN } from './settings-schema.mjs';
@@ -24,6 +24,16 @@ const LOG_TAIL_BYTES = 2 * 1024 * 1024;
 const VALUE_KEYS = new Set(['text', 'value', 'keys', 'thenKeys', 'query', 'url', 'urlTemplate', 'expectedOrigin', 'description', 'devtoolsPath', 'valuesPath', 'path', 'paths', 'title', 'windowTitle', 'name', 'content', 'password', 'script', 'arguments', 'args', 'prompt', 'filter']);
 const LABEL_KEYS = new Set(['action', 'button', 'direction', 'elementId', 'scope', 'browserTab', 'operation']);
 const PLUGIN_MARKERS = ['windows-computer-use', 'dsh-computer-use-win', 'wincu', 'WCU_'];
+// DSH 0.2 (DeepSeek Harness) writes one crash report per fatal Desktop failure
+// to its logs folder, named in this exact syntax, and keeps the newest ten.
+const CRASH_REPORT_NAME = /^crash-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-(?:host|web-boot|renderer|main)\.log$/;
+const CRASH_REPORT_LIMIT = 3, CRASH_SECTION_LINES = 8, CRASH_PLUGIN_LINES = 10, CRASH_READ_BYTES = 1024 * 1024;
+const CRASH_LINE_CHARS = 400, CRASH_REPORT_CHARS = 6000;
+const CRASH_HEADER_SOURCE = /^(?:host|web-boot|renderer|main)$/i;
+const CRASH_HEADER_PHASE = /^[A-Za-z0-9._-]{1,64}$/;
+const CRASH_HEADER_APP = /^[\x20-\x7e]{1,120}$/;
+export const DESKTOP_VERSION_PATTERN = /^\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const stripControl = text => String(text ?? '').replace(/\x1b(?:\[[0-9;?]*[ -/]*[@-~])?/g, '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
 const CREDENTIAL_HEADER = 'cookie|set-cookie|authorization|proxy-authorization';
 // A field named token, alone or with a prefix: token, access_token, idToken, csrftoken.
 const TOKEN_FIELD = '[a-z]*[_-]?token';
@@ -167,7 +177,8 @@ $cv=Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'
 $o.windows=[ordered]@{product=$cv.ProductName;display=$cv.DisplayVersion;build=$cv.CurrentBuild;ubr=$cv.UBR;edition=$cv.EditionID}
 $o.powershell=$PSVersionTable.PSVersion.ToString()
 $o.pwsh=[bool](Get-Command pwsh -ErrorAction SilentlyContinue)
-try{$o.desktopVersions=@(Get-Process -Name 'DSH Desktop' | ForEach-Object {$_.FileVersion} | Where-Object {$_ -match '^\\d+(\\.\\d+){1,3}$'} | Sort-Object -Unique)}catch{}
+# DSH Desktop 0.1 runs as "DSH Desktop"; DeepSeek Harness 0.2 has versions such as 0.2.2-rc.5 or 0.2.3-alpha.4.
+try{$o.desktopVersions=@(Get-Process -Name 'DSH Desktop','DeepSeek Harness' | ForEach-Object {$_.FileVersion} | Where-Object {$_ -match '^\\d+(\\.\\d+){1,3}(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$'} | Sort-Object -Unique)}catch{}
 try{Add-Type -AssemblyName System.Windows.Forms,System.Drawing;$g=[System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero);$o.systemDpi=[int]$g.DpiX;$g.Dispose();$o.screens=@([System.Windows.Forms.Screen]::AllScreens|ForEach-Object{[ordered]@{primary=$_.Primary;bounds="$($_.Bounds.Width)x$($_.Bounds.Height)@$($_.Bounds.X),$($_.Bounds.Y)"}})}catch{}
 $k='HKCU:\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https'
 $o.defaultBrowser=(Get-ItemProperty "$k\\UserChoiceLatest\\ProgId").ProgId
@@ -232,12 +243,13 @@ export async function runSelfTest(serverPath, { timeout = 45000, env = process.e
 // The plugin's lines from DSH's own log files (newest two per folder, their
 // last 2 MiB), the last 200 of them. DSH writes warnings to its main log and
 // its error log alike, so a line already taken from one file is not repeated.
+// Crash reports have a section of their own (dshCrashReports).
 export function pluginLogLines(dirs, { limit = LOG_LINE_LIMIT, markers = PLUGIN_MARKERS } = {}) {
   const lines = [], seen = new Set();
   for (const dir of dirs) {
     let names = [];
     try {
-      names = readdirSync(dir).filter(name => name.endsWith('.log')).flatMap(name => {
+      names = readdirSync(dir).filter(name => name.endsWith('.log') && !CRASH_REPORT_NAME.test(name)).flatMap(name => {
         try { return [{name,at:statSync(path.join(dir,name)).mtimeMs}]; }
         catch { return []; }
       }).sort((a,b)=>b.at-a.at).slice(0,2).map(item=>item.name).reverse();
@@ -264,9 +276,92 @@ export function pluginLogLines(dirs, { limit = LOG_LINE_LIMIT, markers = PLUGIN_
   return lines.slice(-limit);
 }
 
+// The newest DSH crash reports, newest first (#123): only structured header
+// fields (source, phase, app), the opening lines of the error and Host
+// diagnostic sections, and later lines in those structured error/host sections
+// that name the plugin. Renderer console sections are excluded completely so
+// arbitrary page or chat text that mentions the plugin never enters diagnostics.
+export function dshCrashReports(dirs, { limit = CRASH_REPORT_LIMIT, markers = PLUGIN_MARKERS } = {}) {
+  const candidates = new Map();
+  for (const dir of dirs) {
+    const resolvedDir = path.resolve(dir);
+    try {
+      for (const name of readdirSync(resolvedDir)) {
+        if (!CRASH_REPORT_NAME.test(name)) continue;
+        let list = candidates.get(name);
+        if (!list) { list = []; candidates.set(name, list); }
+        list.push({ dir: resolvedDir, file: path.resolve(resolvedDir, name) });
+      }
+    } catch { }
+  }
+  const reports = [];
+  // A report's name starts with the failure time, so names sort by time.
+  // Deduplicate by name only after reading a valid regular file, so an invalid
+  // directory or symlink in an earlier folder never shadows a real report in a
+  // later folder.
+  for (const name of [...candidates.keys()].sort().reverse()) {
+    if (reports.length >= limit) break;
+    let text = null;
+    for (const { dir: resolvedDir, file } of candidates.get(name)) {
+      const rel = path.relative(resolvedDir, file);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || rel.includes(path.sep)) continue;
+      try {
+        const lstat = lstatSync(file);
+        if (lstat.isSymbolicLink() || !lstat.isFile()) continue;
+        const fd = openSync(file, 'r');
+        try {
+          const fstat = fstatSync(fd);
+          if (!fstat.isFile()) continue;
+          const buffer = Buffer.alloc(Math.min(fstat.size, CRASH_READ_BYTES));
+          text = buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, 0)).toString('utf8');
+          break;
+        } finally { closeSync(fd); }
+      } catch { continue; }
+    }
+    if (text === null) continue;
+    const sections = [['', []]];
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = stripControl(rawLine);
+      const heading = /^--- (.+) ---$/.exec(line);
+      if (heading) sections.push([heading[1].trim(), []]); else sections.at(-1)[1].push(line);
+    }
+    const header = {};
+    for (const line of sections[0][1]) {
+      const match = /^(source|phase|app): (.+)$/.exec(line);
+      if (!match) continue;
+      const [, key, rawVal] = match;
+      const value = rawVal.trim();
+      if (key === 'source' && CRASH_HEADER_SOURCE.test(value)) header.source = value.toLowerCase();
+      else if (key === 'phase' && CRASH_HEADER_PHASE.test(value)) header.phase = value;
+      else if (key === 'app' && CRASH_HEADER_APP.test(value)) header.app = value;
+    }
+    const isStructuredDiag = heading => {
+      const lower = heading.toLowerCase();
+      if (!lower || lower.startsWith('renderer')) return false;
+      return lower === 'error' || lower.startsWith('error ') || lower.startsWith('error(')
+        || lower === 'host diagnostic' || lower.startsWith('host diagnostic ') || lower.startsWith('host diagnostic(');
+    };
+    const opening = title => sections.find(([heading]) => heading.toLowerCase().startsWith(title))?.[1].filter(line => line.trim()).slice(0, CRASH_SECTION_LINES) ?? [];
+    const error = opening('error'), host = opening('host diagnostic'), shown = new Set([...error, ...host]), plugin = [];
+    for (const [heading, lines] of sections) {
+      if (!isStructuredDiag(heading)) continue;
+      for (const line of lines) {
+        if (plugin.length >= CRASH_PLUGIN_LINES) break;
+        if (!shown.has(line) && markers.some(marker => line.includes(marker))) { shown.add(line); plugin.push(line); }
+      }
+      if (plugin.length >= CRASH_PLUGIN_LINES) break;
+    }
+    reports.push({ name, ...header, error, host, plugin });
+  }
+  return reports;
+}
+
+// DSH Desktop 0.1 logs under "DSH Desktop". DeepSeek Harness 0.2 keeps its
+// logs folder, with the crash reports, under its Electron app name
+// (@deepseek-ai/dsh-desktop). The DSH CLI logs under DSH_HOME.
 export function dshLogDirs(env = process.env) {
   const dirs = [];
-  if (env.APPDATA) for (const sub of ['DSH Desktop/logs', 'DSH Desktop/logs/host']) dirs.push(path.join(env.APPDATA, sub));
+  if (env.APPDATA) for (const sub of ['DSH Desktop/logs', 'DSH Desktop/logs/host', '@deepseek-ai/dsh-desktop/logs']) dirs.push(path.join(env.APPDATA, sub));
   const home = env.DSH_HOME || path.join(os.homedir(), '.dsh');
   dirs.push(path.join(home, 'logs'));
   return dirs.filter(dir => { try { return statSync(dir).isDirectory(); } catch { return false; } });
@@ -292,7 +387,13 @@ export function environmentSummary(facts) {
 
 // The file is plain text (Notepad opens it on any Windows): a heading line
 // per section, one call per line.
-export function diagnosticsText(facts, { calls = [], logs = [], at = new Date() } = {}) {
+// One crash report: its file name and facts, then its excerpts, indented.
+const crashReportText = report => [
+  `${report.name}: ${['source', 'phase', 'app'].filter(key => report[key]).map(key => `${key} ${report[key]}`).join(', ') || 'no header'}`,
+  ...['error', 'host', 'plugin'].flatMap(kind => (report[kind] ?? []).map(line => `  ${kind}: ${line}`)),
+].join('\n');
+
+export function diagnosticsText(facts, { calls = [], logs = [], crashes = [], at = new Date() } = {}) {
   const oneLine = text => String(text ?? '').replace(/\s*\r?\n\s*/g, ' ');
   const section = (title, body) => ['', `== ${title} ==`, body];
   const callLines = calls.length
@@ -309,6 +410,7 @@ export function diagnosticsText(facts, { calls = [], logs = [], at = new Date() 
     ...section('自检 / Self-test', JSON.stringify(facts.selfTest ?? { ok: false, error: 'not run' }, null, 2)),
     ...section(`最近的电脑操控调用 / Recent computer-use calls (${calls.length})`, callLines),
     ...section(`DSH 日志里和本插件相关的行 / Plugin lines in the DSH log (${logs.length})`, logs.length ? logs.join('\n') : '没有找到。/ None found.'),
+    ...section(`DSH 最近的崩溃报告 / Recent DSH crash reports (${crashes.length})`, crashes.length ? crashes.map(crashReportText).join('\n') : '没有找到。/ None found.'),
     '',
   ].join('\n');
 }
@@ -351,10 +453,30 @@ export async function exportDiagnostics({ version, settings = {}, calls = [], ho
     compatLayer: Object.entries(env).find(([key]) => key.toUpperCase() === '__COMPAT_LAYER')?.[1],
     selfTest: health,
   };
-  const logs = (given?.logs ?? pluginLogLines(dshLogDirs(env))).map(line => clip(redact(line), 600));
+  const logDirs = dshLogDirs(env);
+  const logs = (given?.logs ?? pluginLogLines(logDirs)).map(line => clip(redact(line), 600));
+  const crashes = (given?.crashes ?? dshCrashReports(logDirs)).map(report => {
+    let remaining = CRASH_REPORT_CHARS;
+    const takeLines = items => {
+      const out = [];
+      for (const raw of items ?? []) {
+        if (remaining <= 0) break;
+        const safe = clip(redact(stripControl(raw)), Math.min(CRASH_LINE_CHARS, remaining));
+        out.push(safe);
+        remaining -= safe.length + 1;
+      }
+      return out;
+    };
+    return {
+      ...Object.fromEntries(['name', 'source', 'phase', 'app'].filter(key => typeof report[key] === 'string').map(key => [key, clip(redact(stripControl(report[key])), 160)])),
+      error: takeLines(report.error),
+      host: takeLines(report.host),
+      plugin: takeLines(report.plugin),
+    };
+  });
   // A BOM and CRLF line ends, so every Notepad shows the Chinese and the lines right.
   const text = diagnosticsText(redactDiagnosticValue(facts, redact), {
-    calls: redactDiagnosticValue(calls, redact), logs, at,
+    calls: redactDiagnosticValue(calls, redact), logs, crashes, at,
   }).replace(/\r?\n/g, '\r\n');
   const fileName = `wincu-diagnostics-${stamp(at)}.txt`;
   const contents = '\ufeff' + text;

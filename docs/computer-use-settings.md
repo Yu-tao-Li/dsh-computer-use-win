@@ -34,7 +34,7 @@
 
 ### 反馈问题
 
-标题右侧的“反馈问题”每次导出一份 TXT。下载文件夹写入失败时，Windows 会弹出“另存诊断文件”，可选择其他位置。保存后，插件在资源管理器中选中文件，并请求默认浏览器打开 GitHub 新建问题页。对话框显示文件名、完整路径，以及反馈页是否已打开。TXT 包含运行环境、相关设置、自检、最近 30 次工具调用和最多 200 行插件日志。工具输入文字只保留长度，无法可靠脱敏的日志条目会被省略，截图可由用户另行附上。
+标题右侧的“反馈问题”每次导出一份 TXT。下载文件夹写入失败时，Windows 会弹出“另存诊断文件”，可选择其他位置。保存后，插件在资源管理器中选中文件，并请求默认浏览器打开 GitHub 新建问题页。对话框显示文件名、完整路径，以及反馈页是否已打开。TXT 包含运行环境、相关设置、自检、最近 30 次工具调用、最多 200 行插件日志，以及 DSH 最近 3 份崩溃报告的摘要：来源、阶段、版本，错误和宿主诊断的开头几行，以及这两节中提到本插件的行。渲染进程控制台输出完全不写入（即使其中出现插件名）。工具输入文字只保留长度，无法可靠脱敏的日志条目会被省略，截图可由用户另行附上。
 
 ### 工作方式
 
@@ -205,7 +205,7 @@ The settings page of 0.6.4 and earlier waits for the plugin market to list the n
 
 Reloading settings in the same window recovers the confirmation for an update started there. **Later** or Escape dismisses the dialog. **Restart to finish** stays by the title while a restart is required and can reopen the dialog.
 
-Report a problem exports one TXT at a time. If writing to Windows Downloads fails, Save As lets you choose another location. After saving, the plugin selects the file in File Explorer and asks the default browser to open GitHub’s new-issue page. The dialog shows the file name, full path and whether the issue page opened. The TXT contains environment details, relevant settings, a self-test, the last 30 tool calls and up to 200 plugin log lines. Tool input text is kept as its length. Log entries that cannot be reliably redacted are omitted. You can attach screenshots separately.
+Report a problem exports one TXT at a time. If writing to Windows Downloads fails, Save As lets you choose another location. After saving, the plugin selects the file in File Explorer and asks the default browser to open GitHub’s new-issue page. The dialog shows the file name, full path and whether the issue page opened. The TXT contains environment details, relevant settings, a self-test, the last 30 tool calls, up to 200 plugin log lines and a summary of DSH's 3 newest crash reports: their source, phase and version, the opening lines of the error and of the Host's diagnostic, and any later lines in those two sections that name the plugin. Renderer console output is excluded completely, even when a line mentions the plugin. Tool input text is kept as its length. Log entries that cannot be reliably redacted are omitted. You can attach screenshots separately.
 
 ### Plugin data folder
 
