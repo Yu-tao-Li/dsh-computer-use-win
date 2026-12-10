@@ -253,7 +253,7 @@ export async function apply(ctx, config) {
     // Harness 0.2 has none: its Host runs on the Desktop's own Electron in
     // Node mode, and profileContext names the profile folder (#121, #123).
     let profile; try { profile = ctx.get?.('profileContext'); } catch {}
-    const desktop = Boolean(current || process.versions.electron);
+    const desktop = Boolean(current || profile?.name === 'desktop' || process.versions.electron);
     let version = 'unknown'; try { version = JSON.parse(readFileSync(path.join(pluginRoot, 'package.json'), 'utf8')).version; } catch {}
     return exportDiagnostics({ version, settings: desired, calls: callLog.list(), host: desktop ? 'DSH Desktop' : 'DSH',
       mcpClient: support.version, bridge: { ...bridgeDiagnostics(bridge, connection, ctx.tools, enabledToolsForSettings(desired).length, support.peerMismatches),

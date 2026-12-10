@@ -2,11 +2,11 @@
 // opens, the route. No desktop input; the export runs on given facts in a
 // temporary folder, and the windows are recorded, not opened.
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  ISSUE_URL, createDiagnosticsHandler, describeArgs, diagnosticsText, environmentSummary, exportDiagnostics,
+  DESKTOP_VERSION_PATTERN, ISSUE_URL, createDiagnosticsHandler, describeArgs, diagnosticsText, environmentSummary, exportDiagnostics,
   dshCrashReports, dshLogDirs, installCallLog, makeRedactor, pluginLogLines, readInstallSpec, revealAndOpen, trustedRequest,
 } from '../mcp/diagnostics.mjs';
 
@@ -157,31 +157,46 @@ try {
   assert.deepEqual(pluginLogLines([logs]), ['logs/dsh-2026-11-18.error.log: windows-computer-use MCP server 0.6.1 ready', 'logs/dsh-2026-11-18.log: wincu: second']);
 
   // DSH 0.2 keeps crash reports in its own logs folder (#123): the newest
-  // three, newest first, each with the opening lines of its error and of the
-  // Host's diagnostic and its plugin lines, never the rest of the renderer
-  // console. The plugin log lines leave crash reports to that section.
+  // three valid regular files, newest first, each with structured header fields,
+  // the opening lines of its error and Host diagnostic, and any later lines in
+  // those structured sections that name the plugin. Renderer console lines are
+  // excluded completely, even when they mention the plugin.
+  for (const goodVer of ['2.0.18', '0.2.2-rc.5', '0.2.3-alpha.4', '0.2.3-alpha-1.4+win64.9']) {
+    assert.match(goodVer, DESKTOP_VERSION_PATTERN, `Must accept desktop version ${goodVer}`);
+  }
+  for (const badVer of ['0.2.3 alpha', 'not-a-version', '0.2.3;evil']) {
+    assert.doesNotMatch(badVer, DESKTOP_VERSION_PATTERN, `Must reject invalid desktop version ${badVer}`);
+  }
   const appData = path.join(root, 'AppData'), crashDir = path.join(appData, '@deepseek-ai', 'dsh-desktop', 'logs');
   await mkdir(crashDir, { recursive: true });
   const crashReport = (source, error) => [
     'time: 2026-12-03T10:00:00.000Z', `source: ${source}`, 'phase: running', 'app: DeepSeek Harness 0.2.2-rc.5', 'platform: win32 x64', '',
     '--- error ---', ...error, '',
-    '--- host diagnostic (as reported by the Host process) ---', 'TypeError: boom', '    at refresh (file:///C:/Users/Alice/.dsh/profiles/desktop/node_modules/dsh-computer-use-win/mcp/activity.mjs:9:1)', '',
-    '--- renderer console (error level, oldest first) ---', 'private page text', 'wincu settings page: request failed', '',
+    '--- host diagnostic (as reported by the Host process) ---', 'TypeError: boom\x07\x1b[31m',
+    ...Array.from({ length: 8 }, (_, i) => `    at hostFrame${i} (internal:1:1)`),
+    '    at refresh (file:///C:/Users/Alice/.dsh/profiles/desktop/node_modules/dsh-computer-use-win/mcp/activity.mjs:9:1)', '',
+    '--- renderer console (error level, oldest first) ---', 'private page text', 'wincu: private customer invoice #998811', 'WCU_SECRET_USER_NOTE from page', '',
   ].join('\r\n');
   const crashNames = ['crash-2026-12-01T10-00-00-000Z-host.log', 'crash-2026-12-02T10-00-00-000Z-main.log', 'crash-2026-12-03T10-00-00-000Z-host.log', 'crash-2026-12-04T10-00-00-000Z-renderer.log'];
   const crashError = ['TypeError: fetch failed', '    at async forwardWebRequest (node:internal/deps/undici:1:1)', '  [cause]: Error: read ECONNRESET', ...Array.from({ length: 10 }, (_, i) => `    at frame${i}`)];
   for (const name of crashNames) await writeFile(path.join(crashDir, name), crashReport(name.slice(31, -4), crashError));
+  // A directory or symlink matching the crash-report name must be skipped and
+  // must not consume the 3-report limit.
+  await mkdir(path.join(crashDir, 'crash-2026-12-05T10-00-00-000Z-host.log'));
+  const outsideSecret = path.join(root, 'outside-secret.log');
+  await writeFile(outsideSecret, 'source: host\nphase: running\n--- error ---\nOUTSIDE_SYMLINK_LEAK\n');
+  try { await symlink(outsideSecret, path.join(crashDir, 'crash-2026-12-06T10-00-00-000Z-host.log'), 'file'); } catch { /* unprivileged Windows without Dev Mode */ }
   await writeFile(path.join(crashDir, 'crash-notes.log'), 'dsh-computer-use-win: a log that is not a crash report\n');
   await writeFile(path.join(crashDir, 'update-cleanup.jsonl'), '{"event":"update-cache-cleanup-failed"}\n');
   const env02 = { APPDATA: appData, DSH_HOME: path.join(root, 'no-dsh-home') };
   assert.deepEqual(dshLogDirs(env02), [crashDir], 'The DSH 0.2 logs folder');
   const crashes = dshCrashReports(dshLogDirs(env02));
-  assert.deepEqual(crashes.map(report => report.name), crashNames.slice(1).reverse(), 'The newest three, newest first');
+  assert.deepEqual(crashes.map(report => report.name), crashNames.slice(1).reverse(), 'The newest three valid regular files, newest first');
   assert.deepEqual(crashes[2], {
     name: 'crash-2026-12-02T10-00-00-000Z-main.log', source: 'main', phase: 'running', app: 'DeepSeek Harness 0.2.2-rc.5',
     error: crashError.slice(0, 8),
-    host: ['TypeError: boom', '    at refresh (file:///C:/Users/Alice/.dsh/profiles/desktop/node_modules/dsh-computer-use-win/mcp/activity.mjs:9:1)'],
-    plugin: ['wincu settings page: request failed'],
+    host: ['TypeError: boom', ...Array.from({ length: 7 }, (_, i) => `    at hostFrame${i} (internal:1:1)`)],
+    plugin: ['    at refresh (file:///C:/Users/Alice/.dsh/profiles/desktop/node_modules/dsh-computer-use-win/mcp/activity.mjs:9:1)'],
   });
   assert.deepEqual(pluginLogLines([crashDir]), ['logs/crash-notes.log: dsh-computer-use-win: a log that is not a crash report']);
   const crashExport = await exportDiagnostics({ version: '0.6.9', env: env02, outDir: out, at: new Date(2026, 11, 10, 1, 2, 3), selfTest: { ok: true }, facts: { system: {}, browsers: {} } });
@@ -189,8 +204,8 @@ try {
   const logsAt = crashText.indexOf('Plugin lines in the DSH log (1) =='), crashesAt = crashText.indexOf('Recent DSH crash reports (3) ==');
   assert.ok(logsAt > 0 && crashesAt > logsAt, 'Crash reports follow the plugin log lines');
   assert.ok(crashText.includes('crash-2026-12-02T10-00-00-000Z-main.log: source main, phase running, app DeepSeek Harness 0.2.2-rc.5\r\n  error: TypeError: fetch failed\r\n'));
-  assert.ok(crashText.includes('  error:   [cause]: Error: read ECONNRESET\r\n') && crashText.includes('  plugin: wincu settings page: request failed\r\n'));
-  assert.ok(!/private page text|Alice|frame9/.test(crashText), 'No other renderer output, no path and no lines past the opening');
+  assert.ok(crashText.includes('  error:   [cause]: Error: read ECONNRESET\r\n') && crashText.includes('  plugin:     at refresh (<url>\r\n'));
+  assert.ok(!/private page text|998811|WCU_SECRET_USER_NOTE|OUTSIDE_SYMLINK_LEAK|Alice|frame9|\x07|\x1b|\[31m/.test(crashText), 'Renderer console (even with plugin markers), symlinks, paths, control chars, ANSI escapes, and extra frames stay out');
 
   // Settings in the file: no button tokens, and a tool list only for a custom preset.
   const second = await exportDiagnostics({ version: '0.6.1', settings: { toolPreset: 'full', enabledTools: ['click'], previewToken: 5, progressPreviewToken: 6 }, env, outDir: out, at: new Date(2026, 10, 18, 2, 3, 5), selfTest: { ok: true }, facts: { system: {}, browsers: {}, logs: [], crashes: [] } });

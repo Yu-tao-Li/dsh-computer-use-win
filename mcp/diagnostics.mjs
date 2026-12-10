@@ -10,7 +10,7 @@
 // electron-util's debugInfo + openNewGitHubIssue (the material attached to a
 // new issue).
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, openSync, readSync, closeSync } from 'node:fs';
+import { existsSync, fstatSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, openSync, readSync, closeSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SETTINGS_SCHEMA, STOP_SHORTCUT_PATTERN } from './settings-schema.mjs';
@@ -27,7 +27,13 @@ const PLUGIN_MARKERS = ['windows-computer-use', 'dsh-computer-use-win', 'wincu',
 // DSH 0.2 (DeepSeek Harness) writes one crash report per fatal Desktop failure
 // to its logs folder, named in this exact syntax, and keeps the newest ten.
 const CRASH_REPORT_NAME = /^crash-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-(?:host|web-boot|renderer|main)\.log$/;
-const CRASH_REPORT_LIMIT = 3, CRASH_SECTION_LINES = 8, CRASH_PLUGIN_LINES = 20, CRASH_READ_BYTES = 1024 * 1024;
+const CRASH_REPORT_LIMIT = 3, CRASH_SECTION_LINES = 8, CRASH_PLUGIN_LINES = 10, CRASH_READ_BYTES = 1024 * 1024;
+const CRASH_LINE_CHARS = 400, CRASH_REPORT_CHARS = 6000;
+const CRASH_HEADER_SOURCE = /^(?:host|web-boot|renderer|main)$/i;
+const CRASH_HEADER_PHASE = /^[A-Za-z0-9._-]{1,64}$/;
+const CRASH_HEADER_APP = /^[\x20-\x7e]{1,120}$/;
+export const DESKTOP_VERSION_PATTERN = /^\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const stripControl = text => String(text ?? '').replace(/\x1b(?:\[[0-9;?]*[ -/]*[@-~])?/g, '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
 const CREDENTIAL_HEADER = 'cookie|set-cookie|authorization|proxy-authorization';
 // A field named token, alone or with a prefix: token, access_token, idToken, csrftoken.
 const TOKEN_FIELD = '[a-z]*[_-]?token';
@@ -171,8 +177,8 @@ $cv=Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'
 $o.windows=[ordered]@{product=$cv.ProductName;display=$cv.DisplayVersion;build=$cv.CurrentBuild;ubr=$cv.UBR;edition=$cv.EditionID}
 $o.powershell=$PSVersionTable.PSVersion.ToString()
 $o.pwsh=[bool](Get-Command pwsh -ErrorAction SilentlyContinue)
-# DSH Desktop 0.1 runs as "DSH Desktop"; DeepSeek Harness 0.2 has versions such as 0.2.2-rc.5.
-try{$o.desktopVersions=@(Get-Process -Name 'DSH Desktop','DeepSeek Harness' | ForEach-Object {$_.FileVersion} | Where-Object {$_ -match '^\\d+(\\.\\d+){1,3}(-[0-9A-Za-z.]+)?$'} | Sort-Object -Unique)}catch{}
+# DSH Desktop 0.1 runs as "DSH Desktop"; DeepSeek Harness 0.2 has versions such as 0.2.2-rc.5 or 0.2.3-alpha.4.
+try{$o.desktopVersions=@(Get-Process -Name 'DSH Desktop','DeepSeek Harness' | ForEach-Object {$_.FileVersion} | Where-Object {$_ -match '^\\d+(\\.\\d+){1,3}(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$'} | Sort-Object -Unique)}catch{}
 try{Add-Type -AssemblyName System.Windows.Forms,System.Drawing;$g=[System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero);$o.systemDpi=[int]$g.DpiX;$g.Dispose();$o.screens=@([System.Windows.Forms.Screen]::AllScreens|ForEach-Object{[ordered]@{primary=$_.Primary;bounds="$($_.Bounds.Width)x$($_.Bounds.Height)@$($_.Bounds.X),$($_.Bounds.Y)"}})}catch{}
 $k='HKCU:\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https'
 $o.defaultBrowser=(Get-ItemProperty "$k\\UserChoiceLatest\\ProgId").ProgId
@@ -270,36 +276,73 @@ export function pluginLogLines(dirs, { limit = LOG_LINE_LIMIT, markers = PLUGIN_
   return lines.slice(-limit);
 }
 
-// The newest DSH crash reports, newest first (#123): the failure's source,
-// phase and app version, the first lines of its error and of the Host's own
-// diagnostic, and the lines that name the plugin. The rest of the renderer
-// console stays out: it can carry page text.
+// The newest DSH crash reports, newest first (#123): only structured header
+// fields (source, phase, app), the opening lines of the error and Host
+// diagnostic sections, and later lines in those structured error/host sections
+// that name the plugin. Renderer console sections are excluded completely so
+// arbitrary page or chat text that mentions the plugin never enters diagnostics.
 export function dshCrashReports(dirs, { limit = CRASH_REPORT_LIMIT, markers = PLUGIN_MARKERS } = {}) {
-  const files = new Map();
+  const candidates = new Map();
   for (const dir of dirs) {
-    try { for (const name of readdirSync(dir)) if (CRASH_REPORT_NAME.test(name) && !files.has(name)) files.set(name, path.join(dir, name)); }
-    catch { }
+    const resolvedDir = path.resolve(dir);
+    try {
+      for (const name of readdirSync(resolvedDir)) {
+        if (CRASH_REPORT_NAME.test(name) && !candidates.has(name)) {
+          candidates.set(name, { dir: resolvedDir, file: path.resolve(resolvedDir, name) });
+        }
+      }
+    } catch { }
   }
   const reports = [];
   // A report's name starts with the failure time, so names sort by time.
-  for (const name of [...files.keys()].sort().reverse()) {
+  for (const name of [...candidates.keys()].sort().reverse()) {
     if (reports.length >= limit) break;
+    const { dir: resolvedDir, file } = candidates.get(name);
+    const rel = path.relative(resolvedDir, file);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || rel.includes(path.sep)) continue;
     let text;
     try {
-      const file = files.get(name), buffer = Buffer.alloc(Math.min(statSync(file).size, CRASH_READ_BYTES)), fd = openSync(file, 'r');
-      try { text = buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, 0)).toString('utf8'); } finally { closeSync(fd); }
+      const lstat = lstatSync(file);
+      if (lstat.isSymbolicLink() || !lstat.isFile()) continue;
+      const fd = openSync(file, 'r');
+      try {
+        const fstat = fstatSync(fd);
+        if (!fstat.isFile()) continue;
+        const buffer = Buffer.alloc(Math.min(fstat.size, CRASH_READ_BYTES));
+        text = buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, 0)).toString('utf8');
+      } finally { closeSync(fd); }
     } catch { continue; }
     const sections = [['', []]];
-    for (const line of text.split(/\r?\n/)) {
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = stripControl(rawLine);
       const heading = /^--- (.+) ---$/.exec(line);
-      if (heading) sections.push([heading[1], []]); else sections.at(-1)[1].push(line);
+      if (heading) sections.push([heading[1].trim(), []]); else sections.at(-1)[1].push(line);
     }
-    const header = Object.fromEntries(sections[0][1].map(line => /^(source|phase|app): (.+)$/.exec(line)).filter(Boolean).map(([, key, value]) => [key, value]));
-    const opening = title => sections.find(([heading]) => heading.startsWith(title))?.[1].filter(line => line.trim()).slice(0, CRASH_SECTION_LINES) ?? [];
+    const header = {};
+    for (const line of sections[0][1]) {
+      const match = /^(source|phase|app): (.+)$/.exec(line);
+      if (!match) continue;
+      const [, key, rawVal] = match;
+      const value = rawVal.trim();
+      if (key === 'source' && CRASH_HEADER_SOURCE.test(value)) header.source = value.toLowerCase();
+      else if (key === 'phase' && CRASH_HEADER_PHASE.test(value)) header.phase = value;
+      else if (key === 'app' && CRASH_HEADER_APP.test(value)) header.app = value;
+    }
+    const isStructuredDiag = heading => {
+      const lower = heading.toLowerCase();
+      if (!lower || lower.startsWith('renderer')) return false;
+      return lower === 'error' || lower.startsWith('error ') || lower.startsWith('error(')
+        || lower === 'host diagnostic' || lower.startsWith('host diagnostic ') || lower.startsWith('host diagnostic(');
+    };
+    const opening = title => sections.find(([heading]) => heading.toLowerCase().startsWith(title))?.[1].filter(line => line.trim()).slice(0, CRASH_SECTION_LINES) ?? [];
     const error = opening('error'), host = opening('host diagnostic'), shown = new Set([...error, ...host]), plugin = [];
-    for (const line of sections.flatMap(([, lines]) => lines)) {
+    for (const [heading, lines] of sections) {
+      if (!isStructuredDiag(heading)) continue;
+      for (const line of lines) {
+        if (plugin.length >= CRASH_PLUGIN_LINES) break;
+        if (!shown.has(line) && markers.some(marker => line.includes(marker))) { shown.add(line); plugin.push(line); }
+      }
       if (plugin.length >= CRASH_PLUGIN_LINES) break;
-      if (!shown.has(line) && markers.some(marker => line.includes(marker))) { shown.add(line); plugin.push(line); }
     }
     reports.push({ name, ...header, error, host, plugin });
   }
@@ -405,10 +448,25 @@ export async function exportDiagnostics({ version, settings = {}, calls = [], ho
   };
   const logDirs = dshLogDirs(env);
   const logs = (given?.logs ?? pluginLogLines(logDirs)).map(line => clip(redact(line), 600));
-  const crashes = (given?.crashes ?? dshCrashReports(logDirs)).map(report => ({
-    ...Object.fromEntries(['name', 'source', 'phase', 'app'].filter(key => typeof report[key] === 'string').map(key => [key, clip(redact(report[key]), 160)])),
-    ...Object.fromEntries(['error', 'host', 'plugin'].map(key => [key, (report[key] ?? []).map(line => clip(redact(line), 600))])),
-  }));
+  const crashes = (given?.crashes ?? dshCrashReports(logDirs)).map(report => {
+    let remaining = CRASH_REPORT_CHARS;
+    const takeLines = items => {
+      const out = [];
+      for (const raw of items ?? []) {
+        if (remaining <= 0) break;
+        const safe = clip(redact(stripControl(raw)), Math.min(CRASH_LINE_CHARS, remaining));
+        out.push(safe);
+        remaining -= safe.length + 1;
+      }
+      return out;
+    };
+    return {
+      ...Object.fromEntries(['name', 'source', 'phase', 'app'].filter(key => typeof report[key] === 'string').map(key => [key, clip(redact(stripControl(report[key])), 160)])),
+      error: takeLines(report.error),
+      host: takeLines(report.host),
+      plugin: takeLines(report.plugin),
+    };
+  });
   // A BOM and CRLF line ends, so every Notepad shows the Chinese and the lines right.
   const text = diagnosticsText(redactDiagnosticValue(facts, redact), {
     calls: redactDiagnosticValue(calls, redact), logs, crashes, at,
