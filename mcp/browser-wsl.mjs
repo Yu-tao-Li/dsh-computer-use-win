@@ -355,10 +355,11 @@ export function assertWslDisplay(env = process.env, opts = {}) {
   return check;
 }
 
-function runCommandAsync(file, args, timeoutMs) {
+function runCommandAsync(file, args, timeoutMs, { utf16 = false, execFileImpl = execFile } = {}) {
   return new Promise(resolve => {
-    execFile(file, args, { encoding: 'utf8', timeout: timeoutMs, windowsHide: true }, (error, stdout) => {
-      resolve(error ? '' : String(stdout ?? '').trim());
+    execFileImpl(file, args, { encoding: utf16 ? 'buffer' : 'utf8', timeout: timeoutMs, windowsHide: true }, (error, stdout) => {
+      if (error) return resolve('');
+      resolve((utf16 ? Buffer.from(stdout ?? '').toString('utf16le') : String(stdout ?? '')).trim());
     });
   });
 }
@@ -372,16 +373,22 @@ export async function resolveWindowsLocalAppData(env = process.env, opts = {}) {
       ? linuxPath(override, { wsl: true, convert: opts.convert })
       : override;
   }
-  if (!opts.execCmd && !opts.noCache && cachedWinLocalAppData !== undefined) {
+  const injected = Boolean(opts.execCmd || opts.execFile);
+  if (!injected && !opts.noCache && cachedWinLocalAppData !== undefined) {
     return cachedWinLocalAppData;
   }
-  const execCmd = opts.execCmd ?? (() => runCommandAsync('cmd.exe', ['/c', 'echo', '%LOCALAPPDATA%'], 2000));
+  // `cmd /u` writes an internal command's output to a pipe as UTF-16LE. Without
+  // it cmd.exe uses the console code page (437, 936, ...), which cannot carry
+  // every profile path: a Chinese user name came back as "??" or mojibake and
+  // DevToolsActivePort was never found. `/d` skips AutoRun commands, whose
+  // output would come before the path.
+  const execCmd = opts.execCmd ?? (() => runCommandAsync('cmd.exe', ['/d', '/u', '/c', 'echo', '%LOCALAPPDATA%'], 2000, { utf16: true, execFileImpl: opts.execFile }));
   let raw = '';
   try { raw = String((await execCmd()) ?? '').trim(); } catch { raw = ''; }
   const valid = raw && raw !== '%LOCALAPPDATA%' && /^[A-Za-z]:[\\/]/.test(raw)
     ? linuxPath(raw, { wsl: true, convert: opts.convert })
     : null;
-  if (!opts.execCmd && !opts.noCache) cachedWinLocalAppData = valid;
+  if (!injected && !opts.noCache) cachedWinLocalAppData = valid;
   return valid;
 }
 

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -652,6 +653,33 @@ try {
       ),
       '/mnt/d/Users/Bob/AppData/Local'
     );
+    // The default lookup reads `cmd /u` output as UTF-16LE, so a non-ASCII
+    // Windows profile path survives whatever the console code page is.
+    {
+      const profile = 'C:\\Users\\\u5f20\u4e09\\AppData\\Local';
+      const calls = [];
+      const utf16Cmd = (file, args, options, callback) => {
+        calls.push({ file, args, options });
+        callback(null, Buffer.from(profile + '\r\n', 'utf16le'));
+      };
+      assert.equal(
+        await resolveWindowsLocalAppData({}, { execFile: utf16Cmd, convert: () => '' }),
+        '/mnt/c/Users/\u5f20\u4e09/AppData/Local'
+      );
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].file, 'cmd.exe');
+      assert.deepEqual(calls[0].args, ['/d', '/u', '/c', 'echo', '%LOCALAPPDATA%']);
+      assert.equal(calls[0].options.encoding, 'buffer');
+      if (process.platform === 'win32') {
+        // The real cmd.exe, which WSL interop starts as well.
+        const realCmd = (file, args, options, callback) =>
+          execFile(file, args, { ...options, env: { ...process.env, LOCALAPPDATA: profile } }, callback);
+        assert.equal(
+          await resolveWindowsLocalAppData({}, { execFile: realCmd, convert: () => '' }),
+          '/mnt/c/Users/\u5f20\u4e09/AppData/Local'
+        );
+      }
+    }
 
     // wslinfo networking mode & diagnostics info
     assert.equal(await getWslNetworkingMode({ execWslInfo: async () => 'mirrored\n' }), 'mirrored');
