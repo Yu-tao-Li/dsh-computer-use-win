@@ -666,6 +666,81 @@ public static class WindowsComputerUseNative {
   [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint command);
   [DllImport("user32.dll")]
   public static extern bool GetCursorPos(out POINT p);
+  [DllImport("user32.dll")]
+  public static extern bool GetPhysicalCursorPos(out POINT p);
+  public static bool TryGetPhysicalCursor(out int x, out int y) {
+    POINT p;
+    try {
+      if (GetPhysicalCursorPos(out p)) { x = p.x; y = p.y; return true; }
+    } catch (EntryPointNotFoundException) {
+    }
+    if (GetCursorPos(out p)) { x = p.x; y = p.y; return true; }
+    x = 0; y = 0;
+    return false;
+  }
+
+  [DllImport("user32.dll")] private static extern uint GetDpiForSystem();
+  [DllImport("user32.dll")] private static extern IntPtr GetThreadDpiAwarenessContext();
+  [DllImport("user32.dll")] private static extern int GetAwarenessFromDpiAwarenessContext(IntPtr value);
+  [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+  public delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
+  [DllImport("user32.dll")] private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
+  [StructLayout(LayoutKind.Sequential)]
+  private struct MONITORINFO {
+    public int cbSize;
+    public RECT rcMonitor;
+    public RECT rcWork;
+    public uint dwFlags;
+  }
+  [DllImport("user32.dll")] private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+  public struct MonitorMetrics {
+    public bool Primary;
+    public int X;
+    public int Y;
+    public int Width;
+    public int Height;
+    public int Dpi;
+  }
+  public static int GetCurrentDpiAwareness() {
+    // 2 = PER_MONITOR_AWARE (includes V2), 1 = SYSTEM_AWARE, 0 = UNAWARE, -1 = UNKNOWN
+    try {
+      IntPtr ctx = GetThreadDpiAwarenessContext();
+      if (ctx != IntPtr.Zero) return GetAwarenessFromDpiAwarenessContext(ctx);
+    } catch (EntryPointNotFoundException) {
+    }
+    return -1;
+  }
+  public static MonitorMetrics[] GetMonitors() {
+    var list = new System.Collections.Generic.List<MonitorMetrics>();
+    int awareness = GetCurrentDpiAwareness();
+    uint fallbackSystemDpi = 0;
+    if (awareness == 1) {
+      try { fallbackSystemDpi = GetDpiForSystem(); } catch (EntryPointNotFoundException) { }
+    }
+    EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate(IntPtr hMon, IntPtr hdc, ref RECT rect, IntPtr data) {
+      MONITORINFO info = new MONITORINFO();
+      info.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+      if (!GetMonitorInfo(hMon, ref info)) return true;
+      int dpi = 0;
+      try {
+        uint dx = 0, dy = 0;
+        if (GetDpiForMonitor(hMon, 0, out dx, out dy) == 0 && dx >= 48 && dx <= 960) dpi = (int)dx;
+      } catch (DllNotFoundException) {
+      } catch (EntryPointNotFoundException) {
+      }
+      if (dpi == 0 && fallbackSystemDpi >= 48 && fallbackSystemDpi <= 960) dpi = (int)fallbackSystemDpi;
+      MonitorMetrics m = new MonitorMetrics();
+      m.Primary = (info.dwFlags & 1u) != 0u;
+      m.X = info.rcMonitor.left;
+      m.Y = info.rcMonitor.top;
+      m.Width = info.rcMonitor.right - info.rcMonitor.left;
+      m.Height = info.rcMonitor.bottom - info.rcMonitor.top;
+      m.Dpi = dpi;
+      list.Add(m);
+      return true;
+    }, IntPtr.Zero);
+    return list.ToArray();
+  }
 
   [DllImport("user32.dll")]
   public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
@@ -1418,8 +1493,85 @@ function Set-DpiAware {
   $ok = $false
   try { $ok = [WindowsComputerUseNative]::SetProcessDpiAwarenessContext([IntPtr]::new(-4)) }
   catch [EntryPointNotFoundException] {}
-  if (-not $ok) {
-    [void][WindowsComputerUseNative]::SetProcessDPIAware()
+  if ($ok) {
+    $script:DpiAwarenessMode = 'per-monitor-v2'
+    return
+  }
+  $sysOk = $false
+  try { $sysOk = [WindowsComputerUseNative]::SetProcessDPIAware() } catch {}
+  $script:DpiAwarenessMode = if ($sysOk) { 'system' } else { 'unknown' }
+}
+
+function Get-DisplayCoordinateSummary {
+  param(
+    [object]$VirtualScreen,
+    [object[]]$RawMonitors = @(),
+    [string]$DpiAwareness = 'unknown'
+  )
+  $summary = [ordered]@{
+    coordinateSpace = 'physical-pixels'
+    dpiAwareness = if ([string]::IsNullOrWhiteSpace($DpiAwareness)) { 'unknown' } else { $DpiAwareness }
+  }
+  $monitors = @()
+  $primaryScale = $null
+  $knownScales = @()
+  $allKnown = $RawMonitors.Count -gt 0
+  # System-aware multi-monitor processes cannot claim independent per-monitor scales.
+  $trustPerMonitor = ($DpiAwareness -eq 'per-monitor-v2') -or ($RawMonitors.Count -le 1)
+  foreach ($m in @($RawMonitors)) {
+    if ($null -eq $m) { continue }
+    $mx = [int]$m.X; $my = [int]$m.Y; $mw = [int]$m.Width; $mh = [int]$m.Height
+    $dpi = [int]$m.Dpi
+    $isPrimary = [bool]$m.Primary
+    $entry = [ordered]@{
+      primary = $isPrimary
+      physical = [ordered]@{ x = $mx; y = $my; width = $mw; height = $mh }
+    }
+    $canTrustDpi = ($dpi -ge 48 -and $dpi -le 960) -and ($trustPerMonitor -or $isPrimary)
+    if ($canTrustDpi) {
+      $scale = [Math]::Round($dpi / 96.0, 4)
+      $entry['dpi'] = $dpi
+      $entry['dpiScale'] = $scale
+      $entry['logical'] = [ordered]@{
+        width = [int][Math]::Round($mw / $scale)
+        height = [int][Math]::Round($mh / $scale)
+      }
+      if ($isPrimary) { $primaryScale = $scale }
+      $knownScales += $scale
+    } else {
+      $allKnown = $false
+    }
+    $monitors += $entry
+  }
+  if ($monitors.Count -gt 0) { $summary['monitors'] = $monitors }
+  if ($null -ne $primaryScale) { $summary['dpiScale'] = $primaryScale }
+  if ($allKnown -and $knownScales.Count -eq $monitors.Count -and $monitors.Count -gt 0) {
+    $distinct = @($knownScales | Select-Object -Unique)
+    if ($distinct.Count -eq 1 -and ($monitors.Count -eq 1 -or $DpiAwareness -eq 'per-monitor-v2')) {
+      $uScale = [double]$distinct[0]
+      if ($null -ne $VirtualScreen -and $uScale -gt 0) {
+        $summary['virtualScreenLogical'] = [ordered]@{
+          x = [int][Math]::Round(([double]$VirtualScreen.x) / $uScale)
+          y = [int][Math]::Round(([double]$VirtualScreen.y) / $uScale)
+          width = [int][Math]::Round(([double]$VirtualScreen.width) / $uScale)
+          height = [int][Math]::Round(([double]$VirtualScreen.height) / $uScale)
+          dpiScale = $uScale
+        }
+      }
+    } elseif ($distinct.Count -gt 1) {
+      $summary['mixedDpi'] = $true
+    }
+  }
+  return $summary
+}
+
+function Add-SampledCursorPoint {
+  param([System.Collections.IDictionary]$Result)
+  if ([WindowsComputerUseNative].GetMethod('TryGetPhysicalCursor') -eq $null) { return }
+  $ax = 0; $ay = 0
+  $sampled = Invoke-Safe { [WindowsComputerUseNative]::TryGetPhysicalCursor([ref]$ax, [ref]$ay) } $false
+  if ($sampled) {
+    $Result['at'] = [ordered]@{ x = [int]$ax; y = [int]$ay }
   }
 }
 
@@ -4458,7 +4610,8 @@ function Invoke-Action {
       $active = Get-ObservationWindow ([pscustomobject]@{}) -Foreground
       Update-WindowCache $active
       Write-BackendStage 'health-native-window-complete'
-      return ([ordered]@{
+      $virtualScreen = [ordered]@{ x = $screen.Left; y = $screen.Top; width = $screen.Width; height = $screen.Height }
+      $healthResult = [ordered]@{
         ok = $true
         platform = "Windows"
         powershell = $PSVersionTable.PSVersion.ToString()
@@ -4476,8 +4629,19 @@ function Invoke-Action {
         uiAutomationProviderChecked = $false
         targetResponsive = Get-WindowResponsive $active
         inputDesktopAvailable = Invoke-Safe { if ([WindowsComputerUseNative].GetMethod('IsInputDesktopAvailable') -ne $null) { [WindowsComputerUseNative]::IsInputDesktopAvailable() } else { $true } } $false
-        virtualScreen = [ordered]@{ x = $screen.Left; y = $screen.Top; width = $screen.Width; height = $screen.Height }
-      })
+        coordinateSpace = "physical-pixels"
+        virtualScreen = $virtualScreen
+      }
+      if ([WindowsComputerUseNative].GetMethod('GetMonitors') -ne $null -and (Get-Command Get-DisplayCoordinateSummary -ErrorAction SilentlyContinue)) {
+        $rawMonitors = Invoke-Safe { [WindowsComputerUseNative]::GetMonitors() } @()
+        $dpiMode = if ($script:DpiAwarenessMode) { $script:DpiAwarenessMode } else {
+          $code = Invoke-Safe { if ([WindowsComputerUseNative].GetMethod('GetCurrentDpiAwareness') -ne $null) { [WindowsComputerUseNative]::GetCurrentDpiAwareness() } else { -1 } } -1
+          if ($code -eq 2) { 'per-monitor-v2' } elseif ($code -eq 1) { 'system' } else { 'unknown' }
+        }
+        $coordSummary = Get-DisplayCoordinateSummary -VirtualScreen $virtualScreen -RawMonitors $rawMonitors -DpiAwareness $dpiMode
+        foreach ($ck in $coordSummary.Keys) { $healthResult[$ck] = $coordSummary[$ck] }
+      }
+      return $healthResult
     }
     "snapshot" {
       $scope = Get-Prop $inputObject "scope" "active_window"
@@ -4669,6 +4833,7 @@ function Invoke-Action {
         $state.moved = @{ x = $point.x; y = $point.y }
         $state.drain = $true
         Click-At -X $point.x -Y $point.y -Button $button -Count 1 -State $state
+        if (Get-Command Add-SampledCursorPoint -ErrorAction SilentlyContinue) { Add-SampledCursorPoint $result }
         $result["method"] = "sendinput"
       } finally { Complete-Input $state $result }
       return $result
@@ -4716,6 +4881,7 @@ function Invoke-Action {
         $state.moved = @{ x = $point.x; y = $point.y }
         $state.drain = $true
         Click-At -X $point.x -Y $point.y -Button $button -Count 2 -State $state
+        if (Get-Command Add-SampledCursorPoint -ErrorAction SilentlyContinue) { Add-SampledCursorPoint $result }
         $result["method"] = "sendinput"
       } finally { Complete-Input $state $result }
       return $result
@@ -4734,6 +4900,7 @@ function Invoke-Action {
         if ($null -ne $homed.homed) { $result["homed"] = $homed.homed }
       }
       Move-ToPoint -X $point.x -Y $point.y
+      if (Get-Command Add-SampledCursorPoint -ErrorAction SilentlyContinue) { Add-SampledCursorPoint $result }
       return $result
     }
     "drag" {
