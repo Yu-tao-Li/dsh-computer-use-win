@@ -1,0 +1,373 @@
+// Regression tests for Issue #145: dead browser process detection, truthful health/listing,
+// distinct BROWSER_PROCESS_EXITED errors, and clean relaunch across both direct-pipe and kept-profile modes.
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { BrowserLane } from '../mcp/browser.mjs';
+import { makePrivateTemp } from './private-temp.mjs';
+
+const executable = ['Google/Chrome/Application/chrome.exe', 'Microsoft/Edge/Application/msedge.exe']
+  .flatMap(relative => [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(Boolean).map(root => path.join(root, relative)))
+  .find(existsSync);
+assert.ok(executable, 'Chrome or Edge is required');
+
+const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'wcu-crash-recovery-'));
+makePrivateTemp(tempRoot);
+
+let sideEffectHits = 0;
+let slowRelease = null;
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://127.0.0.1');
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  if (url.pathname === '/set-state') {
+    res.setHeader('set-cookie', 'wcu_session=alive145; Path=/; Max-Age=3600');
+    res.end(`<!doctype html><title>STATE-SET</title><script>localStorage.setItem('wcu_persist', 'kept-145');</script><p>State written</p>`);
+    return;
+  }
+  if (url.pathname === '/check-state') {
+    res.end(`<!doctype html><title>STATE-CHECK</title><p id="out"></p><script>
+      const ls = localStorage.getItem('wcu_persist') || 'missing';
+      const ck = document.cookie || 'none';
+      document.getElementById('out').textContent = 'LS=' + ls + '; CK=' + ck;
+    </script>`);
+    return;
+  }
+  if (url.pathname === '/side-effect') {
+    sideEffectHits++;
+    res.end(`<!doctype html><title>SIDE-EFFECT-${sideEffectHits}</title><p>hit ${sideEffectHits}</p>`);
+    return;
+  }
+  if (url.pathname === '/slow') {
+    slowRelease = () => {
+      try {
+        res.end(`<!doctype html><title>SLOW-OK</title><p>done</p>`);
+      } catch { }
+    };
+    return;
+  }
+  res.end(`<!doctype html><title>HELLO-145</title><main><button id="btn">Click Me</button></main>`);
+});
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+async function killAndWait(pid, timeoutMs = 8000) {
+  assert.ok(Number.isInteger(pid) && pid > 0, `expected positive pid, got ${pid}`);
+  try { process.kill(pid, 'SIGKILL'); } catch {
+    try { process.kill(pid); } catch { }
+  }
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline && isPidAlive(pid)) await delay(50);
+  assert.equal(isPidAlive(pid), false, `browser process ${pid} did not exit after kill`);
+}
+
+function makeFakeBrowser(lane, overrides = {}) {
+  const browser = {
+    key: overrides.key ?? 'bfake1',
+    url: overrides.url ?? 'pipe://fake/1',
+    name: overrides.name ?? 'Fake Chrome (agent)',
+    source: overrides.source ?? 'agent',
+    status: overrides.status ?? 'connected',
+    pid: overrides.pid ?? process.pid,
+    pidNs: overrides.pidNs ?? lane.pidNs,
+    agentSlot: overrides.agentSlot ?? 'ephemeral',
+    gen: overrides.gen ?? ++lane.nextBrowserGen,
+    cdp: overrides.cdp ?? {
+      closed: false,
+      lastOkAt: Date.now(),
+      close() { this.closed = true; },
+      async send() { return {}; },
+    },
+    ...overrides,
+  };
+  return browser;
+}
+
+const lanesToClose = [];
+const createLane = (extraEnv = {}) => {
+  const lane = new BrowserLane({
+    env: {
+      ...process.env,
+      WCU_BROWSER_HEADLESS: '1',
+      WCU_BROWSER_ATTACH_USER: '0',
+      WCU_BROWSER_EXTENSION_PIPE: '',
+      WCU_BROWSER_PROFILE: path.join(tempRoot, `profile-${lanesToClose.length}`),
+      ...extraEnv,
+    },
+  });
+  lanesToClose.push(lane);
+  return lane;
+};
+
+try {
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  // --- Part A: Deterministic unit contracts ---
+  {
+    const unitLane = createLane({ WCU_BROWSER_SIGNIN: '0' });
+
+    // 1. Late exit callback from an old generation must NOT evict a newer live browser at the same URL/slot.
+    const url = 'pipe://same-url/1';
+    const oldBrowser = makeFakeBrowser(unitLane, { key: 'bold1', url, agentSlot: 'ephemeral', gen: 1, pid: 999999 });
+    const newBrowser = makeFakeBrowser(unitLane, { key: 'bnew2', url, agentSlot: 'ephemeral', gen: 2, pid: process.pid });
+    unitLane.browsers.set(url, newBrowser);
+    unitLane.evictDeadBrowser(oldBrowser, { provenDead: true, reason: 'late old-gen exit' });
+    assert.equal(unitLane.browsers.get(url), newBrowser, 'late old-generation eviction must not remove the new generation');
+    assert.equal(unitLane.exitedAgentSlots.has('ephemeral'), false, 'superseded old generation must not mark live slot dead');
+    assert.equal(unitLane.agentStartup().state, 'ready');
+
+    // 2. Cross-namespace / unknown PID must NEVER be treated as dead by probeBrowserLiveness or sweepDeadBrowsers.
+    const remoteBrowser = makeFakeBrowser(unitLane, {
+      key: 'bremote',
+      url: 'ws://127.0.0.1:9222/devtools/browser/remote',
+      pid: 999998,
+      pidNs: unitLane.pidNs === 'win32' ? 'linux' : 'win32',
+      agentSlot: 'remote',
+    });
+    unitLane.browsers.set(remoteBrowser.url, remoteBrowser);
+    assert.equal(unitLane.probeBrowserLiveness(remoteBrowser).status, 'alive', 'cross-namespace PID must remain alive');
+    unitLane.sweepDeadBrowsers();
+    assert.equal(unitLane.browsers.get(remoteBrowser.url), remoteBrowser, 'sweep must not evict cross-namespace browser');
+
+    // 3. Distinct launcher child exit must NOT evict a still-alive real browser PID.
+    const launcherChild = { pid: 999997, exitCode: 0, signalCode: null, killed: false };
+    const distinctPidBrowser = makeFakeBrowser(unitLane, {
+      key: 'bdistinct',
+      url: 'pipe://distinct/1',
+      pid: process.pid,
+      launcherPid: 999997,
+      child: launcherChild,
+      agentSlot: 'distinct',
+    });
+    assert.equal(unitLane.probeBrowserLiveness(distinctPidBrowser).status, 'alive', 'launcher exit with distinct live real PID must remain alive');
+
+    // 4. Slow live browser timeout must stay BROWSER_TIMEOUT (never misclassified as BROWSER_PROCESS_EXITED).
+    assert.throws(
+      () => unitLane.reclassifyIfBrowserDead(newBrowser, new Error('BROWSER_TIMEOUT: Page.navigate timed out after 15000 ms')),
+      err => /BROWSER_TIMEOUT/.test(err.message) && !/BROWSER_PROCESS_EXITED/.test(err.message),
+      'live slow browser must preserve BROWSER_TIMEOUT'
+    );
+
+    // 5. Multi-slot coexistence: killing one slot keeps agentStartup ready while listing exitedSlots;
+    //    killing the last live slot transitions agentStartup to dead.
+    unitLane.browsers.delete(remoteBrowser.url);
+    const slotB = makeFakeBrowser(unitLane, { key: 'bslotb', url: 'pipe://slot/b', agentSlot: 'site:example.com', pid: process.pid });
+    unitLane.browsers.set(slotB.url, slotB);
+    unitLane.evictDeadBrowser(slotB, { provenDead: true, reason: 'simulated crash slot B' });
+    const partialStartup = unitLane.agentStartup();
+    assert.equal(partialStartup.state, 'ready', 'another live slot should keep agent state ready');
+    assert.equal(partialStartup.exitedSlots?.length, 1);
+    assert.equal(partialStartup.exitedSlots[0].slotKey, 'site:example.com');
+    unitLane.evictDeadBrowser(newBrowser, { provenDead: true, reason: 'simulated crash slot A' });
+    const allDeadStartup = unitLane.agentStartup();
+    assert.equal(allDeadStartup.state, 'dead', 'when all agent slots exit, agent state must be dead');
+    assert.equal(allDeadStartup.exitedSlots?.length, 2);
+
+    // 6. Pre-navigation 1-shot retry: dead transport during Target.createTarget auto-recovers once.
+    const retryLane = createLane({ WCU_BROWSER_SIGNIN: '0' });
+    let launchCalls = 0;
+    const deadBeforeNav = makeFakeBrowser(retryLane, {
+      key: 'bdead0',
+      url: 'pipe://retry/dead',
+      pid: 999991,
+      cdp: {
+        closed: true,
+        lastOkAt: Date.now() - 5000,
+        close() { this.closed = true; },
+        async send() { throw new Error('BROWSER_DISCONNECTED: pipe closed'); },
+      },
+    });
+    const freshAfterNav = makeFakeBrowser(retryLane, {
+      key: 'bfresh1',
+      url: 'pipe://retry/fresh',
+      pid: process.pid,
+      cdp: {
+        closed: false,
+        lastOkAt: Date.now(),
+        close() { this.closed = true; },
+        async send(method) {
+          if (method === 'Target.createTarget') return { targetId: 'target-fresh-1' };
+          return {};
+        },
+      },
+    });
+    retryLane.browsers.set(deadBeforeNav.url, deadBeforeNav);
+    retryLane.newTabBrowser = async () => {
+      launchCalls++;
+      if (launchCalls === 1) return deadBeforeNav;
+      retryLane.browsers.set(freshAfterNav.url, freshAfterNav);
+      return freshAfterNav;
+    };
+    retryLane.session = async tab => { tab.sessionId = 'sess-fresh-1'; return tab.sessionId; };
+    retryLane.navigate = async (tab, u) => { tab.url = u; tab.loading = false; };
+    retryLane.settle = async () => { };
+    const recoveredTab = await retryLane.openTab(undefined, `${baseUrl}/`, {}, null);
+    assert.equal(launchCalls, 2, 'openTab must auto-retry once before navigation when transport is dead');
+    assert.equal(recoveredTab.browser, freshAfterNav);
+
+    // 7. Post-navigation crash MUST NOT replay the navigation (no duplicate HTTP side effects).
+    const noReplayLane = createLane({ WCU_BROWSER_SIGNIN: '0' });
+    sideEffectHits = 0;
+    let noReplayLaunches = 0;
+    const crashAfterNavBrowser = makeFakeBrowser(noReplayLane, {
+      key: 'bcrashnav',
+      url: 'pipe://noreplay/1',
+      pid: process.pid,
+      cdp: {
+        closed: false,
+        lastOkAt: Date.now(),
+        close() { this.closed = true; },
+        async send(method) {
+          if (method === 'Target.createTarget') return { targetId: 'target-side-effect' };
+          return {};
+        },
+      },
+    });
+    noReplayLane.browsers.set(crashAfterNavBrowser.url, crashAfterNavBrowser);
+    noReplayLane.newTabBrowser = async () => {
+      noReplayLaunches++;
+      return crashAfterNavBrowser;
+    };
+    noReplayLane.session = async tab => { tab.sessionId = 'sess-side'; return tab.sessionId; };
+    noReplayLane.navigate = async (_tab, u) => {
+      await fetch(u);
+      // Simulate the browser dying immediately after the request hit the server.
+      crashAfterNavBrowser.pid = 999992;
+      crashAfterNavBrowser.cdp.closed = true;
+      throw new Error('BROWSER_DISCONNECTED: pipe closed mid-navigation');
+    };
+    await assert.rejects(
+      () => noReplayLane.openTab(undefined, `${baseUrl}/side-effect`, {}, null),
+      err => /BROWSER_PROCESS_EXITED/.test(err.message) && /not a network problem/i.test(err.message)
+    );
+    assert.equal(noReplayLaunches, 1, 'openTab must NEVER retry after navigate has started');
+    assert.equal(sideEffectHits, 1, 'HTTP server must receive exactly 1 side-effect request');
+  }
+
+  // --- Part B: Real headless Chromium/Edge direct-pipe crash & recovery ---
+  {
+    const lane = createLane({ WCU_BROWSER_SIGNIN: '0' });
+    const opened = await lane.run('set_value', { elementId: 'new-tab', value: `${baseUrl}/` }, {});
+    const tabId = opened.meta.opened.id;
+    assert.match(opened.text, /HELLO-145/);
+
+    const aliveHealth = await lane.health();
+    assert.equal(aliveHealth.agent.state, 'ready');
+    assert.equal(aliveHealth.connected.length, 1);
+    const oldPid = aliveHealth.connected[0].processId;
+    assert.ok(Number.isInteger(oldPid) && oldPid > 0, 'health must report live browser PID');
+    assert.ok(typeof aliveHealth.connected[0].lastCdpOkAt === 'string' && !Number.isNaN(Date.parse(aliveHealth.connected[0].lastCdpOkAt)), 'health must report lastCdpOkAt');
+    assert.ok(Number.isInteger(aliveHealth.connected[0].lastCdpOkAgeMs) && aliveHealth.connected[0].lastCdpOkAgeMs >= 0);
+
+    // Force-kill the real browser process out-of-band.
+    await killAndWait(oldPid);
+    await delay(150);
+
+    const deadHealth = await lane.health();
+    assert.equal(deadHealth.agent.state, 'dead', `expected dead after SIGKILL, got ${JSON.stringify(deadHealth.agent)}`);
+    assert.equal(deadHealth.connected.length, 0, 'dead browser must be evicted from health.connected');
+    assert.match(deadHealth.agent.hint ?? '', /new-tab/i);
+
+    const deadList = await lane.annotateWindows({ windows: [] });
+    assert.equal(deadList.browserLane.agent.state, 'dead');
+    assert.equal(deadList.browserLane.browsers.length, 0, 'list_windows must not show ghost tabs from a dead browser');
+
+    // Operating on the stale tab ID must immediately return BROWSER_PROCESS_EXITED (never BROWSER_TIMEOUT or generic tab-not-found).
+    await assert.rejects(
+      () => lane.run('tree', { browserTab: tabId }, {}),
+      err => /BROWSER_PROCESS_EXITED/.test(err.message) && /not a network problem/i.test(err.message) && /new-tab/i.test(err.message),
+      'stale tab after browser death must throw BROWSER_PROCESS_EXITED'
+    );
+
+    // Opening a new tab must automatically relaunch a fresh browser and clear the dead state.
+    const relaunched = await lane.run('set_value', { elementId: 'new-tab', value: `${baseUrl}/` }, {});
+    assert.match(relaunched.text, /HELLO-145/);
+    const recoveredHealth = await lane.health();
+    assert.equal(recoveredHealth.agent.state, 'ready');
+    assert.equal(recoveredHealth.connected.length, 1);
+    const newPid = recoveredHealth.connected[0].processId;
+    assert.ok(Number.isInteger(newPid) && newPid > 0 && newPid !== oldPid, `expected new PID != ${oldPid}, got ${newPid}`);
+
+    // Intentional shutdown must NOT record dead state.
+    await lane.shutdown();
+    const afterShutdown = lane.agentStartup();
+    assert.notEqual(afterShutdown.state, 'dead', 'intentional shutdown must not report dead');
+  }
+
+  // --- Part C: Real headless Chromium/Edge kept-profile crash, stale DevToolsActivePort cleanup & state preservation ---
+  {
+    const keptRoot = path.join(tempRoot, 'kept-profile-test');
+    const keptEnv = {
+      WCU_BROWSER_PROFILE: keptRoot,
+      WCU_BROWSER_SIGNIN: '1',
+      WCU_BROWSER_SIGNIN_MODE: 'all',
+    };
+
+    // First persist a sign-in cleanly so Chromium flushes cookies/localStorage to the kept profile on disk.
+    const seedLane = createLane(keptEnv);
+    const seeded = await seedLane.run('set_value', { elementId: 'new-tab', value: `${baseUrl}/set-state` }, {});
+    assert.match(seeded.text, /STATE-SET/);
+    await seedLane.shutdown();
+
+    // Now launch a fresh lane on the same kept profile, verify state loaded, then SIGKILL the browser mid-session.
+    const lane = createLane(keptEnv);
+    const first = await lane.run('set_value', { elementId: 'new-tab', value: `${baseUrl}/check-state` }, {});
+    const oldTabId = first.meta.opened.id;
+    assert.match(first.text, /LS=kept-145/, `seeded kept-profile state should load before crash, got:\n${first.text}`);
+
+    const aliveHealth = await lane.health();
+    assert.equal(aliveHealth.agent.state, 'ready');
+    assert.ok(aliveHealth.keptProfile, 'keptProfile path must be reported');
+    const oldPid = aliveHealth.connected[0].processId;
+    assert.ok(Number.isInteger(oldPid) && oldPid > 0);
+    const portFile = path.join(aliveHealth.keptProfile, 'DevToolsActivePort');
+    assert.equal(existsSync(portFile), true, 'kept-profile host should write DevToolsActivePort while alive');
+
+    // Kill the real browser process directly (simulating OOM/crash/Task Manager kill).
+    await killAndWait(oldPid);
+    // Allow kept-profile host to observe cdpPipe.onclose and clean up DevToolsActivePort.
+    for (let i = 0; i < 40 && existsSync(portFile); i++) await delay(100);
+    assert.equal(existsSync(portFile), false, 'kept-profile host must clean up stale DevToolsActivePort on browser death');
+
+    const deadHealth = await lane.health();
+    assert.equal(deadHealth.agent.state, 'dead', `expected dead for kept-profile crash, got ${JSON.stringify(deadHealth.agent)}`);
+    assert.equal(deadHealth.connected.length, 0);
+
+    await assert.rejects(
+      () => lane.run('snapshot', { browserTab: oldTabId }, {}),
+      err => /BROWSER_PROCESS_EXITED/.test(err.message) && /not a network problem/i.test(err.message)
+    );
+
+    // Relaunch with new-tab: must seamlessly recover on the SAME kept profile and preserve persisted sign-in state.
+    const second = await lane.run('set_value', { elementId: 'new-tab', value: `${baseUrl}/check-state` }, {});
+    assert.match(second.text, /LS=kept-145/, `kept-profile localStorage should survive browser crash & relaunch, got:\n${second.text}`);
+    assert.match(second.text, /wcu_session=alive145/, `kept-profile cookie should survive browser crash & relaunch, got:\n${second.text}`);
+    const recoveredHealth = await lane.health();
+    assert.equal(recoveredHealth.agent.state, 'ready');
+    assert.notEqual(recoveredHealth.connected[0].processId, oldPid);
+
+    await lane.shutdown();
+  }
+
+  console.log(JSON.stringify({ passed: true, suite: 'browser-crash-recovery' }));
+} finally {
+  if (slowRelease) slowRelease();
+  for (const lane of lanesToClose) {
+    try { await lane.shutdown(2000); } catch { try { lane.close(); } catch { } }
+  }
+  server.closeAllConnections();
+  server.close();
+  await rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => { });
+}

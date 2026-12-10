@@ -117,10 +117,13 @@ try {
   const tabs = (await call(second, 'list_windows', {})).meta.browserLane.browsers.flatMap(browser => browser.tabs);
   assert.ok(!tabs.some(tab => tab.url === origin + '/set'), `no restored tabs: ${JSON.stringify(tabs)}`);
 
-  // A killed server leaves its port file; the next launch is not misled by it.
+  // A killed server lets the kept-profile host close cleanly; even if a stale
+  // port file is left behind (e.g. hard crash), the next launch is not misled by it.
   second.child.kill();
   for (let i = 0; i < 100 && browsersOn(kept); i++) await delay(100);
-  assert.ok(existsSync(path.join(kept, 'DevToolsActivePort')), 'a killed server leaves a stale port file');
+  if (!existsSync(path.join(kept, 'DevToolsActivePort'))) {
+    await writeFile(path.join(kept, 'DevToolsActivePort'), 'ws+pipe://127.0.0.1/devtools/pipe/dsh-stale-test\n/devtools/browser/stale-test');
+  }
   const third = await server({ WCU_BROWSER_SIGNIN: '1' });
   let started = Date.now();
   assert.ok(signedIn((await call(third, 'set_value', { elementId: 'new-tab', value: origin + '/who' })).page));

@@ -227,6 +227,7 @@ async function hostKeptProfile(configFile) {
     guardSessions.clear();
     for (const entry of inflight.values()) entry.reject?.(new Error('Browser closed during startup'));
     inflight.clear();
+    try { if (activePort(profile) === pipeUrl) rmSync(activePortFile, { force: true }); } catch { }
     try { pipeServer.close(); } catch { }
   };
 
@@ -248,7 +249,17 @@ async function hostKeptProfile(configFile) {
   });
 
   cdpPipe.onclose = () => {
-    setTimeout(() => { if (exitingCode !== null || child.exitCode !== null || child.signalCode !== null) shutdownHost(); }, 200).unref();
+    // Upstream Chromium pipe closed: drop downstream MCP clients immediately so
+    // they observe disconnect instead of hanging on timeouts (#145). Ordinary
+    // client disconnects only run cleanupClient() and never close cdpPipe.
+    shutdownHost();
+    if (!explicitClose && exitingCode === null && child.exitCode === null && child.signalCode === null) {
+      setTimeout(() => {
+        if (exitingCode === null && child.exitCode === null && child.signalCode === null) {
+          try { child.kill(); } catch { }
+        }
+      }, SHUTDOWN_CLOSE_MS).unref();
+    }
   };
 
   const pipeServer = net.createServer(socket => {
@@ -777,7 +788,7 @@ class Socket {
 // One JSON message per WebSocket frame; flattened target sessions share the socket.
 class Cdp {
   constructor(socket) {
-    this.socket = socket; this.nextId = 0; this.pending = new Map(); this.listeners = new Set(); this.closed = false;
+    this.socket = socket; this.nextId = 0; this.pending = new Map(); this.listeners = new Set(); this.closed = false; this.lastOkAt = null;
     socket.onmessage = data => this.receive(data);
     socket.onclose = () => this.fail(new Error('BROWSER_DISCONNECTED: the browser closed its DevTools connection'));
   }
@@ -792,7 +803,7 @@ class Cdp {
     if (!waiter) return;
     this.pending.delete(message.id); clearTimeout(waiter.timer);
     if (message.error) waiter.reject(new Error(`${waiter.method}: ${message.error.message}`));
-    else waiter.resolve(message.result);
+    else { this.lastOkAt = Date.now(); waiter.resolve(message.result); }
   }
   send(method, params = {}, sessionId, timeoutMs = 15000) {
     if (this.closed) return Promise.reject(this.closedError);
@@ -811,7 +822,7 @@ class Cdp {
     this.pending.clear();
     for (const listener of this.listeners) listener({ method: 'Lane.closed' });
   }
-  close() { try { this.socket.close(); } catch { } this.fail(new Error('BROWSER_DISCONNECTED: closed by the server')); }
+  close(error = new Error('BROWSER_DISCONNECTED: closed by the server')) { try { this.socket.close(); } catch { } this.fail(error); }
 }
 
 // Roles that only wrap their children; an unnamed one adds no line.
@@ -1334,6 +1345,9 @@ export class BrowserLane {
     this.tabs = new Map(); // tab key -> tab record
     this.byTarget = new Map(); this.bySession = new Map();
     this.backoff = new Map(); this.nextTab = 0; this.lastUsed = Date.now();
+    this.nextBrowserGen = 0;
+    this.exitedAgentSlots = new Map(); // slotKey -> { slotKey, site?, processId, exitedAt, reason }
+    this.exitedTabs = new Map(); // bounded LRU of tab keys lost when their browser exited (#145)
     this.agentLaunches = new Map();
     this.agentChildren = new Set();
     this.recordingTabs = new Set();
@@ -1357,6 +1371,161 @@ export class BrowserLane {
 
   isOwnPidAlive(pid, pidNs = this.pidNs) {
     return isLocalPidAlive(pid, pidNs, { ...this.wslOpts, currentNs: this.pidNs });
+  }
+
+  processExitedMessage(browser, reason = '', tabKey = null) {
+    const pidText = Number.isInteger(browser?.pid) && browser.pid > 0 ? ` (pid ${browser.pid})` : '';
+    const detail = reason ? ` [${reason}]` : '';
+    if (browser?.source === 'agent') {
+      const prefix = tabKey
+        ? `tab ${tabKey} belonged to a DSH browser process that exited${pidText}${detail}`
+        : `the DSH browser process exited${pidText}${detail}`;
+      return `BROWSER_PROCESS_EXITED: ${prefix}; this is not a network problem. Call set_value elementId "new-tab" to relaunch it; saved sign-ins in kept profiles are preserved.`;
+    }
+    const prefix = tabKey
+      ? `tab ${tabKey} belonged to ${browser?.name || 'the browser'} whose process exited${pidText}${detail}`
+      : `${browser?.name || 'the browser'} process exited${pidText}${detail}`;
+    return `BROWSER_PROCESS_EXITED: ${prefix}; this is not a network problem. Reopen the browser and call list_windows.`;
+  }
+
+  // Classify browser liveness without treating unknown/cross-namespace PIDs as dead (#145).
+  probeBrowserLiveness(browser) {
+    if (!browser) return { status: 'disconnected', reason: 'missing browser' };
+    if (browser.evicted) return { status: browser.provenDead ? 'dead' : 'disconnected', reason: browser.evictReason || 'evicted', pid: browser.pid };
+    const hasOwnPid = Number.isInteger(browser.pid) && browser.pid > 0 && (!browser.pidNs || browser.pidNs === this.pidNs);
+    let pidProbe = null;
+    if (hasOwnPid) {
+      pidProbe = probeLocalPid(browser.pid, browser.pidNs, { ...this.wslOpts, currentNs: this.pidNs });
+      if (pidProbe.known && !pidProbe.alive) {
+        return { status: 'dead', reason: `process ${browser.pid} is no longer running`, pid: browser.pid };
+      }
+    }
+    if (browser.child && (browser.child.exitCode !== null || browser.child.signalCode !== null)) {
+      const distinctAliveBrowserPid = hasOwnPid && browser.pid !== browser.child.pid && pidProbe?.known && pidProbe.alive;
+      if (!distinctAliveBrowserPid) {
+        const why = browser.child.signalCode ? `signal ${browser.child.signalCode}` : `exit code ${browser.child.exitCode}`;
+        return { status: 'dead', reason: `browser process exited (${why})`, pid: browser.pid ?? browser.child.pid };
+      }
+    }
+    if (browser.cdp?.closed || (browser.status !== undefined && browser.status !== 'connected')) {
+      return { status: 'disconnected', reason: browser.cdp?.closedError?.message || 'DevTools connection closed', pid: browser.pid };
+    }
+    return { status: 'alive', pid: browser.pid };
+  }
+
+  recordExitedTab(tabKey, info) {
+    if (!tabKey) return;
+    if (this.exitedTabs.has(tabKey)) this.exitedTabs.delete(tabKey);
+    this.exitedTabs.set(tabKey, info);
+    while (this.exitedTabs.size > 64) {
+      const oldest = this.exitedTabs.keys().next().value;
+      this.exitedTabs.delete(oldest);
+    }
+  }
+
+  evictDeadBrowser(browser, { provenDead = false, reason = '', intentional = false } = {}) {
+    if (!browser) return;
+    if (browser.evicted) {
+      if (provenDead && !browser.provenDead) browser.provenDead = true;
+      return;
+    }
+    browser.evicted = true;
+    browser.provenDead = Boolean(provenDead);
+    browser.evictReason = reason || (provenDead ? 'process exited' : 'connection closed');
+    browser.status = 'failed';
+    browser.error = provenDead ? 'exited' : 'disconnected';
+    if (this.browsers.get(browser.url) === browser) {
+      this.browsers.delete(browser.url);
+    }
+    const err = provenDead
+      ? new Error(this.processExitedMessage(browser, reason))
+      : new Error('BROWSER_DISCONNECTED: the browser closed its DevTools connection');
+    const exitedAt = new Date().toISOString();
+    for (const [key, tab] of [...this.tabs]) {
+      if (tab.browser !== browser) continue;
+      this.tabs.delete(key);
+      this.byTarget.delete(tab.targetId);
+      if (tab.sessionId) this.bySession.delete(tab.sessionId);
+      tab.closed = true;
+      for (const resolve of tab.loadWaiters.splice(0)) resolve();
+      for (const resolve of tab.dialogWaiters.splice(0)) resolve();
+      if (!intentional) {
+        this.recordExitedTab(key, {
+          pid: browser.pid ?? null,
+          source: browser.source,
+          name: browser.name,
+          slotKey: browser.agentSlot || 'ephemeral',
+          site: browser.allowedSite || null,
+          provenDead: Boolean(provenDead),
+          exitedAt,
+          reason: browser.evictReason,
+        });
+      }
+      void this.runRecordingCleanups(key);
+    }
+    if (browser.source === 'agent' && !intentional) {
+      const slotKey = browser.agentSlot || 'ephemeral';
+      const hasLiveSlotReplacement = [...this.browsers.values()].some(
+        other => other !== browser && other.source === 'agent' && (other.agentSlot || 'ephemeral') === slotKey
+          && other.status === 'connected' && !other.cdp?.closed && !other.evicted
+          && (other.gen ?? 0) >= (browser.gen ?? 0)
+      );
+      if (!hasLiveSlotReplacement) {
+        this.exitedAgentSlots.set(slotKey, {
+          slotKey,
+          ...(browser.allowedSite ? { site: browser.allowedSite } : {}),
+          processId: browser.pid ?? null,
+          exitedAt,
+          reason: browser.evictReason,
+        });
+      }
+    }
+    if (browser.kept && provenDead && !browser.relinquished) {
+      try {
+        if (activePort(browser.kept) === browser.url && otherClients(browser).length === 0) {
+          rmSync(path.join(browser.kept, 'DevToolsActivePort'), { force: true });
+        }
+      } catch { }
+    }
+    if (personal(browser) || this.inWsl) this.syncUserTabs();
+    if (personal(browser)) {
+      const attempt = this.attachAttempts.get(browser.key);
+      if (attempt?.url === browser.url && attempt.status === 'connected') attempt.status = 'disconnected';
+      if (browser.source === 'extension') this.extensionStateChanged();
+    }
+    try { browser.cdp?.fail(err); } catch { }
+    try { browser.cdp?.socket?.close(); } catch { }
+  }
+
+  // Read-only liveness sweep: evicts proven-dead/disconnected browsers without starting new ones.
+  sweepDeadBrowsers() {
+    for (const browser of [...this.browsers.values()]) {
+      if (browser.status === 'connecting') continue;
+      const probe = this.probeBrowserLiveness(browser);
+      if (probe.status === 'dead') {
+        this.evictDeadBrowser(browser, { provenDead: true, reason: probe.reason });
+      } else if (probe.status === 'disconnected') {
+        this.evictDeadBrowser(browser, { provenDead: false, reason: probe.reason });
+      }
+    }
+  }
+
+  reclassifyIfBrowserDead(browser, error, { tabKey = null, throwOnAlive = true } = {}) {
+    if (browser) {
+      const probe = this.probeBrowserLiveness(browser);
+      if (probe.status === 'dead') {
+        this.evictDeadBrowser(browser, { provenDead: true, reason: probe.reason });
+        if (throwOnAlive) throw new Error(this.processExitedMessage(browser, probe.reason, tabKey));
+        return true;
+      }
+      if (probe.status === 'disconnected') {
+        this.evictDeadBrowser(browser, { provenDead: false, reason: probe.reason });
+        if (throwOnAlive) throw new Error('BROWSER_DISCONNECTED: the browser closed its DevTools connection');
+        return true;
+      }
+    }
+    if (throwOnAlive) throw error;
+    return false;
   }
 
   onCdpEvent(tab, handler) {
@@ -1658,9 +1827,10 @@ export class BrowserLane {
   // its own isolated persistent browser and all other URLs route to a separate
   // ephemeral browser.
   async newTabBrowser(browserKey, request, targetUrl = '') {
+    this.sweepDeadBrowsers();
     if (browserKey === DSH_BROWSER) return this.ensureAgent(request, targetUrl);
     if (browserKey) {
-      const browser = [...this.browsers.values()].find(item => item.key === browserKey && item.status === 'connected' && !item.cdp.closed);
+      const browser = [...this.browsers.values()].find(item => item.key === browserKey && item.status === 'connected' && !item.cdp.closed && !item.evicted);
       if (!browser) fail('BROWSER_TAB_NOT_FOUND', `no connected browser ${browserKey}; call list_windows for current browser ids`);
       if (browser.allowedSite && targetUrl) {
         const check = this.isAllowedInTabBrowser(targetUrl, browser);
@@ -1841,6 +2011,7 @@ export class BrowserLane {
     const guid = /\/devtools\/browser\/([^/?#]+)/.exec(candidate.url)?.[1] ?? candidate.url;
     const key = candidate.key ?? existing?.key ?? this.shortKey('b', guid, key => [...this.browsers.values()].some(browser => browser.key === key));
     const record = {
+      gen: ++this.nextBrowserGen,
       key,
       name: candidate.name,
       source: candidate.source,
@@ -1883,7 +2054,7 @@ export class BrowserLane {
       : handshake;
     record.ready = timed.finally(() => { if (timer) clearTimeout(timer); }).catch(error => {
       if (!candidate.isolated) record.cdp?.close();
-      this.browsers.delete(candidate.url);
+      if (this.browsers.get(candidate.url) === record) this.browsers.delete(candidate.url);
       record.status = 'failed'; record.error = error.message;
       if (candidate.discover) this.backoff.set(candidate.url, Date.now() + BACKOFF_MS);
       throw error;
@@ -1894,6 +2065,7 @@ export class BrowserLane {
 
   async discover(waitMs = 0) {
     if (this.disabled) return [];
+    this.sweepDeadBrowsers();
     const pending = [];
     for (const candidate of this.candidates()) {
       const known = this.browsers.get(candidate.url);
@@ -1903,15 +2075,16 @@ export class BrowserLane {
       pending.push(this.connect({ ...candidate, discover: true }));
     }
     if (waitMs && pending.length) await Promise.race([Promise.allSettled(pending), sleep(waitMs)]);
-    return [...this.browsers.values()].filter(browser => browser.status === 'connected' && !browser.cdp.closed);
+    return [...this.browsers.values()].filter(browser => browser.status === 'connected' && !browser.cdp.closed && !browser.evicted);
   }
 
   // Calls that arrive while an agent browser slot starts share that launch;
   // each still answers its own cancellation.
   async ensureAgent(request, targetUrl = '') {
+    this.sweepDeadBrowsers();
     const slot = this.resolveAgentSlot(targetUrl);
     const running = !this.agentLaunches.has(slot.slotKey) && [...this.browsers.values()].find(
-      browser => browser.source === 'agent' && browser.agentSlot === slot.slotKey && browser.status === 'connected' && !browser.cdp.closed
+      browser => browser.source === 'agent' && browser.agentSlot === slot.slotKey && browser.status === 'connected' && !browser.cdp.closed && !browser.evicted
     );
     if (running) return running;
     let pending = this.agentLaunches.get(slot.slotKey);
@@ -1927,6 +2100,7 @@ export class BrowserLane {
         return profileLock(this.keptDir(executable, slot.site), () => this.launchAgent(slot));
       })().then(browser => {
         this.agentStartError = undefined;
+        this.exitedAgentSlots.delete(slot.slotKey);
         return browser;
       }, error => {
         const detail = String(error.message);
@@ -1949,8 +2123,22 @@ export class BrowserLane {
 
   agentStartup() {
     if (this.disabled) return { state: 'disabled' };
-    if (this.agentLaunches.size > 0) return { state: 'starting' };
-    if ([...this.browsers.values()].some(browser => browser.source === 'agent' && browser.status === 'connected' && !browser.cdp.closed)) return { state: 'ready' };
+    const exitedSlots = [...this.exitedAgentSlots.values()];
+    if (this.agentLaunches.size > 0) return { state: 'starting', ...(exitedSlots.length ? { exitedSlots } : {}) };
+    if ([...this.browsers.values()].some(browser => browser.source === 'agent' && browser.status === 'connected' && !browser.cdp.closed && !browser.evicted)) {
+      return { state: 'ready', ...(exitedSlots.length ? { exitedSlots } : {}) };
+    }
+    if (exitedSlots.length > 0) {
+      const latest = exitedSlots[exitedSlots.length - 1];
+      return {
+        state: 'dead',
+        processId: latest.processId,
+        exitedAt: latest.exitedAt,
+        reason: latest.reason,
+        exitedSlots,
+        hint: 'The DSH browser process exited; call set_value elementId "new-tab" with a URL to relaunch it automatically (saved sign-in profiles are preserved).',
+      };
+    }
     if (this.agentStartError) return { state: 'failed', error: this.agentStartError };
     return { state: 'notStarted' };
   }
@@ -2121,7 +2309,10 @@ export class BrowserLane {
       browser.agentSlot = slotKey;
       browser.allowedSite = site;
       browser.siteMatchMode = site ? this.signInMatch : null;
-      if (Number.isInteger(ready.chromePid) && ready.chromePid > 0) browser.pid = ready.chromePid;
+      if (Number.isInteger(ready.chromePid) && ready.chromePid > 0) {
+        browser.launcherPid = ready.chromePid;
+        if (!Number.isInteger(browser.pid) || browser.pid <= 0) browser.pid = ready.chromePid;
+      }
       if (Number.isInteger(ready.hostPid) && ready.hostPid > 0) browser.hostPid = ready.hostPid;
       writeFileSync(path.join(profile, OWNER_FILE), String(process.pid));
       if (site) this.writeSiteProfileMeta(profile, executable, site, policyFp, url);
@@ -2145,6 +2336,7 @@ export class BrowserLane {
     const processEnd = Promise.withResolvers();
     const url = `pipe://${process.pid}/${child.pid}`;
     const pipeCdp = new Cdp(new BrowserPipe(child));
+    let browser;
     child.once('exit', (code, signal) => {
       this.agentChildren.delete(child);
       if (this.agentChild === child) this.agentChild = null;
@@ -2153,13 +2345,18 @@ export class BrowserLane {
         try { writeJsonAtomic(path.join(profile, '.wcu-profile-meta.json'), profileMeta); } catch { }
       }
       processEnd.resolve({ ...(code !== null ? { exitCode: code } : {}), ...(signal ? { signal } : {}) });
+      if (browser && !browser.evicted && !browser.relinquished) {
+        const probe = this.probeBrowserLiveness(browser);
+        if (probe.status === 'dead') {
+          this.evictDeadBrowser(browser, { provenDead: true, reason: probe.reason, intentional: Boolean(this._closing || browser.closingIntentionally) });
+        }
+      }
       // A throwaway profile goes with its browser.
       setTimeout(() => {
         try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { }
       }, 500).unref();
     });
     child.once('error', error => { this.agentChildren.delete(child); processEnd.resolve({ processError: error.code ?? 'spawn error' }); });
-    let browser;
     try {
       browser = await this.connect({ url, cdp: pipeCdp, name: browserLabel, source: 'agent', child, isolated: true, fs: this.inWsl ? 'linux' : 'win32', pidNs: this.pidNs }, 10000);
       browser.headless = headless;
@@ -2167,6 +2364,10 @@ export class BrowserLane {
       browser.agentSlot = slotKey;
       browser.allowedSite = null;
       browser.siteMatchMode = null;
+      if (Number.isInteger(child.pid) && child.pid > 0) {
+        browser.launcherPid = child.pid;
+        if (!Number.isInteger(browser.pid) || browser.pid <= 0) browser.pid = child.pid;
+      }
       if (profileMeta && Number.isInteger(browser.pid) && browser.pid > 0 && browser.pid !== profileMeta.browserPid) {
         profileMeta.browserPid = browser.pid;
         try { writeJsonAtomic(path.join(profile, '.wcu-profile-meta.json'), profileMeta); } catch { }
@@ -2178,7 +2379,7 @@ export class BrowserLane {
       try { pipeCdp.close(); } catch { }
       if (!end) try { child.kill(); } catch { }
       try { rmSync(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { }
-      this.browsers.delete(url);
+      if (!browser || this.browsers.get(url) === browser) this.browsers.delete(url);
       const reason = end?.processError ? `failed to start (${end.processError})`
         : end?.exitCode !== undefined ? `exited during startup (code ${end.exitCode})`
         : end?.signal ? `ended during startup (${end.signal})` : `could not connect its DevTools pipe: ${error.message}`;
@@ -2212,12 +2413,15 @@ export class BrowserLane {
     let browser;
     try { browser = await this.connect({ url, name: browserLabel, source: 'agent' }, 3000); }
     catch {
-      this.browsers.delete(url); this.backoff.delete(url);
-      rmSync(path.join(profile, 'DevToolsActivePort'), { force: true });
+      this.backoff.delete(url);
+      if (activePort(profile) === url) {
+        try { rmSync(path.join(profile, 'DevToolsActivePort'), { force: true }); } catch { }
+      }
       return null;
     }
     browser.kept = profile;
     const closeAndClear = async () => {
+      browser.closingIntentionally = true;
       try { await browser.cdp.send('Browser.close', {}, undefined, SHUTDOWN_CLOSE_MS); } catch { }
       const until = Date.now() + SHUTDOWN_CLOSE_MS;
       while (browser.pid && this.isOwnPidAlive(browser.pid, browser.pidNs) && Date.now() < until) await sleep(50);
@@ -2272,6 +2476,7 @@ export class BrowserLane {
       if([...this.tabs.values()].some(tab=>tab.browser===browser&&(tab.dialog||tab.acting||tab.loading||this.recordingTabs.has(tab.key))))continue;
       const close = async () => {
         if (otherClients(browser, Date.now() - idleMs).length) return;
+        browser.closingIntentionally = true;
         try { await browser.cdp.send('Browser.close', {}, undefined, 5000); } catch { }
         const until = Date.now() + 5000;
         while (Date.now() < until && (!browser.cdp.closed || (browser.pid && this.isOwnPidAlive(browser.pid, browser.pidNs)))) await sleep(50);
@@ -2301,6 +2506,7 @@ export class BrowserLane {
         return;
       }
       try { rmSync(path.join(browser.kept, OWNER_FILE), { force: true }); } catch { }
+      browser.closingIntentionally = true;
       const until = Date.now() + timeoutMs;
       try { await browser.cdp.send('Browser.close', {}, undefined, timeoutMs); } catch { }
       while (Date.now() < until && running(browser)) await sleep(50);
@@ -2313,6 +2519,7 @@ export class BrowserLane {
       if (!running(browser) && activePort(browser.kept) === browser.url) try { rmSync(path.join(browser.kept, 'DevToolsActivePort'), { force: true }); } catch { }
     })));
     const nonKeptAgents = [...this.browsers.values()].filter(browser => !browser.kept && browser.source === 'agent' && browser.status === 'connected' && !browser.cdp?.closed);
+    for (const browser of nonKeptAgents) browser.closingIntentionally = true;
     await Promise.allSettled(nonKeptAgents.map(browser => browser.cdp.send('Browser.close', {}, undefined, Math.min(timeoutMs, 1500)).catch(() => { })));
     const tempDirs = [...this.browsers.values()].filter(browser => !browser.kept && browser.tempProfileDir).map(browser => ({ dir: browser.tempProfileDir, child: browser.child }));
     this.close();
@@ -2332,6 +2539,7 @@ export class BrowserLane {
   }
 
   close() {
+    this._closing = true;
     for (const tabKey of [...this.recordingCleanups.keys()]) void this.runRecordingCleanups(tabKey);
     for (const request of this.attachRequests) request.cancelled = true;
     this.extensionServer?.close();
@@ -2370,19 +2578,10 @@ export class BrowserLane {
     if(this.frames.onEvent(browser,message))return;
     const { method, params = {}, sessionId } = message;
     if (method === 'Lane.closed') {
-      browser.status = 'failed'; browser.error = 'disconnected';
-      for (const [key, tab] of this.tabs) if (tab.browser === browser) {
-        this.tabs.delete(key); this.byTarget.delete(tab.targetId); this.bySession.delete(tab.sessionId); tab.closed = true;
-        void this.runRecordingCleanups(key);
-      }
-      if (personal(browser) || this.inWsl) this.syncUserTabs();
-      if (personal(browser)) {
-        // The user's browser closed the connection (it quit, or debugging was
-        // stopped there), so the listing must not keep calling it connected.
-        const attempt = this.attachAttempts.get(browser.key);
-        if (attempt?.url === browser.url && attempt.status === 'connected') attempt.status = 'disconnected';
-        if (browser.source === 'extension') this.extensionStateChanged();
-      }
+      const probe = this.probeBrowserLiveness(browser);
+      const provenDead = probe.status === 'dead';
+      const intentional = Boolean(this._closing || browser.relinquished || browser.closingIntentionally);
+      this.evictDeadBrowser(browser, { provenDead, reason: probe.reason || 'DevTools connection closed', intentional });
       // An agent browser the lane can no longer drive is closed, not left
       // running. A closing browser drops the connection before it exits, so it
       // first gets CLOSE_MS to save its profile: killed sooner, a kept profile
@@ -2711,7 +2910,8 @@ export class BrowserLane {
     const listed = [];
     for (const browser of browsers) {
       let tabs = [];
-      try { tabs = (await this.pages(browser)).map(tab => { const shown = this.describeTab(tab); return { id: tab.key, title: clip(shown.title || '', 120), url: clip(shown.url || '', 200) }; }); } catch { continue; }
+      try { tabs = (await this.pages(browser)).map(tab => { const shown = this.describeTab(tab); return { id: tab.key, title: clip(shown.title || '', 120), url: clip(shown.url || '', 200) }; }); }
+      catch (err) { this.reclassifyIfBrowserDead(browser, err, { throwOnAlive: false }); continue; }
       listed.push({ id: browser.key, name: browser.name, source: browser.source, processId: browser.pid, ...(browser.source === 'agent' ? { visible: !browser.headless, ...(browser.allowedSite ? { site: browser.allowedSite, persistent: true, siteMatchMode: browser.siteMatchMode } : this.signInMode === 'allowlist' && this.keepSignIns ? { persistent: false } : {}) } : {}), ...(personal(browser) ? { status: 'connected' } : {}), tabs: tabs.slice(0, MAX_LISTED_TABS),
         ...(tabs.length > MAX_LISTED_TABS ? { moreTabs: tabs.length - MAX_LISTED_TABS } : {}), newTab: `${browser.key}:${NEW_TAB_ID}`,
         ...(browser.extensionUpdatePending ? { updateHint: 'Extension update pending. Ask the user to open Browser Connector in this browser’s toolbar and choose Apply extension update.' } : {}),
@@ -2774,12 +2974,22 @@ export class BrowserLane {
 
   async findTab(key, request) {
     this.lastUsed = Date.now();
+    this.sweepDeadBrowsers();
     let tab = this.tabs.get(key);
     if (!tab) {
-      for (const browser of await this.discover(3000)) { try { await this.pages(browser); } catch { } }
+      for (const browser of await this.discover(3000)) { try { await this.pages(browser); } catch (err) { this.reclassifyIfBrowserDead(browser, err, { throwOnAlive: false }); } }
       tab = this.tabs.get(key);
     }
-    if (!tab || tab.closed) fail('BROWSER_TAB_NOT_FOUND', `no open browser tab ${key}; call list_windows for current tab ids`);
+    if (!tab || tab.closed) {
+      const lost = this.exitedTabs.get(key);
+      if (lost) {
+        if (lost.provenDead) {
+          throw new Error(this.processExitedMessage({ pid: lost.pid, source: lost.source, name: lost.name }, lost.reason, key));
+        }
+        fail('BROWSER_DISCONNECTED', `tab ${key} belonged to ${lost.name || 'a browser'} whose DevTools connection closed (${lost.reason}); call set_value elementId "new-tab" to open a new tab.`);
+      }
+      fail('BROWSER_TAB_NOT_FOUND', `no open browser tab ${key}; call list_windows for current tab ids`);
+    }
     if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled');
     return tab;
   }
@@ -2801,14 +3011,18 @@ export class BrowserLane {
       } finally { clearTimeout(timer); }
     };
     const tab = await timed(() => this.findTab(args.browserTab, request));
-    await timed(() => this.session(tab));
-    const { targetInfo } = await tab.browser.cdp.send('Target.getTargetInfo', { targetId: tab.targetId }, undefined, rem());
-    if (Number.isInteger(targetInfo?.documentVersion) && tab.documentVersion !== targetInfo.documentVersion) {
-      tab.documentVersion = targetInfo.documentVersion;
-      if (personal(tab.browser)) this.syncUserTabs();
+    try {
+      await timed(() => this.session(tab));
+      const { targetInfo } = await tab.browser.cdp.send('Target.getTargetInfo', { targetId: tab.targetId }, undefined, rem());
+      if (Number.isInteger(targetInfo?.documentVersion) && tab.documentVersion !== targetInfo.documentVersion) {
+        tab.documentVersion = targetInfo.documentVersion;
+        if (personal(tab.browser)) this.syncUserTabs();
+      }
+      return { url: targetInfo.url, document: tab.document, load: tab.loadSeq, dialog: !!tab.dialog, closed: !!tab.closed,
+        windows: (await this.pages(tab.browser, rem())).map(item => item.key).sort() };
+    } catch (error) {
+      this.reclassifyIfBrowserDead(tab.browser, error, { tabKey: tab.key });
     }
-    return { url: targetInfo.url, document: tab.document, load: tab.loadSeq, dialog: !!tab.dialog, closed: !!tab.closed,
-      windows: (await this.pages(tab.browser, rem())).map(item => item.key).sort() };
   }
 
   async session(tab) {
@@ -3376,7 +3590,19 @@ export class BrowserLane {
       tab.loading = true; tab.crashed = false; tab.navigatingTo = null; tab.lastBlockedReason = null;
       const result = await this.untilDialog(tab, Promise.race([this.send(tab, 'Page.navigate', { url }, 120000), sleep(15000).then(() => 'slow')]));
       if (!result) return;
-      if (result === 'slow') { tab.navigatingTo = url; return; }
+      if (result === 'slow') {
+        const probe = this.probeBrowserLiveness(tab.browser);
+        if (probe.status === 'dead') {
+          this.evictDeadBrowser(tab.browser, { provenDead: true, reason: probe.reason });
+          throw new Error(this.processExitedMessage(tab.browser, probe.reason, tab.key));
+        }
+        if (probe.status === 'disconnected') {
+          this.evictDeadBrowser(tab.browser, { provenDead: false, reason: probe.reason });
+          throw new Error('BROWSER_DISCONNECTED: the browser closed its DevTools connection');
+        }
+        tab.navigatingTo = url;
+        return;
+      }
       if (tab.browser.source === 'extension' && result.isDownload === true) {
         tab.loading = false;
         return;
@@ -3399,18 +3625,57 @@ export class BrowserLane {
 
   async openTab(browserKey, value, request, call) {
     const url = this.normalizeUrl(value, request);
-    const browser = await this.newTabBrowser(browserKey, request, url);
-    browser.usedAt = Date.now();
-    const firstVisibleWindow = browser.source === 'agent' && !browser.headless && ![...this.tabs.values()].some(tab => tab.browser === browser && !tab.closed);
-    const { targetId } = await browser.cdp.send('Target.createTarget', { url: 'about:blank', background: true, ...(firstVisibleWindow ? { newWindow: true } : {}), ...(browser.contextId ? { browserContextId: browser.contextId } : {}) });
-    const tab = this.tabFor(browser, { targetId, title: '', url: 'about:blank' });
-    tab.approvedFileUrl = /^file:/i.test(url) ? canonicalFileUrl(url) : undefined;
-    tab.opened = true;
-    await this.session(tab);
+    let tab = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const browser = await this.newTabBrowser(browserKey, request, url);
+      browser.usedAt = Date.now();
+      const canAutoRecover = attempt === 0 && browser.source === 'agent' && (!browserKey || browserKey === DSH_BROWSER);
+      let createdTab = null;
+      try {
+        const firstVisibleWindow = browser.source === 'agent' && !browser.headless && ![...this.tabs.values()].some(item => item.browser === browser && !item.closed);
+        const { targetId } = await browser.cdp.send('Target.createTarget', { url: 'about:blank', background: true, ...(firstVisibleWindow ? { newWindow: true } : {}), ...(browser.contextId ? { browserContextId: browser.contextId } : {}) });
+        createdTab = this.tabFor(browser, { targetId, title: '', url: 'about:blank' });
+        createdTab.approvedFileUrl = /^file:/i.test(url) ? canonicalFileUrl(url) : undefined;
+        createdTab.opened = true;
+        await this.session(createdTab);
+        tab = createdTab;
+        break;
+      } catch (error) {
+        if (createdTab) {
+          this.tabs.delete(createdTab.key);
+          this.byTarget.delete(createdTab.targetId);
+          if (createdTab.sessionId) this.bySession.delete(createdTab.sessionId);
+          createdTab.closed = true;
+        }
+        const probe = this.probeBrowserLiveness(browser);
+        const transportLost = probe.status === 'dead' || probe.status === 'disconnected'
+          || /^BROWSER_(?:PROCESS_EXITED|DISCONNECTED)\b/.test(String(error?.message ?? ''));
+        if (transportLost) {
+          this.evictDeadBrowser(browser, { provenDead: probe.status === 'dead', reason: probe.reason || error.message });
+          if (canAutoRecover && !request?.cancelled) continue;
+          if (probe.status === 'dead') throw new Error(this.processExitedMessage(browser, probe.reason));
+          throw error;
+        }
+        throw error;
+      }
+    }
     if (call) await this.working(tab, call);
     const since = tab.loadSeq;
-    await this.navigate(tab, url);
-    await this.settle(tab, request, since);
+    try {
+      await this.navigate(tab, url);
+      await this.settle(tab, request, since);
+    } catch (error) {
+      this.reclassifyIfBrowserDead(tab.browser, error, { tabKey: tab.key });
+    }
+    const afterProbe = this.probeBrowserLiveness(tab.browser);
+    if (afterProbe.status === 'dead') {
+      this.evictDeadBrowser(tab.browser, { provenDead: true, reason: afterProbe.reason });
+      throw new Error(this.processExitedMessage(tab.browser, afterProbe.reason, tab.key));
+    }
+    if (afterProbe.status === 'disconnected') {
+      this.evictDeadBrowser(tab.browser, { provenDead: false, reason: afterProbe.reason });
+      throw new Error('BROWSER_DISCONNECTED: the browser closed its DevTools connection');
+    }
     return tab;
   }
 
@@ -3478,13 +3743,26 @@ export class BrowserLane {
       const fallback = !opener[1] && tab.browser.source === 'agent' ? await this.localFallbackNote() : {};
       if (tab.dialog) return { meta: { ok: true, action, channel: 'browser', opened: this.describeTab(tab), background: true, ...fallback, dialog: tab.dialog, verification: 'sent', verificationNote: DIALOG_NOTE } };
       if (tab.navigatingTo) return { meta: { ok: true, action, channel: 'browser', opened: this.describeTab(tab), background: true, ...fallback, ...this.slowNavigation(tab) } };
-      const outline = await this.outline(tab, undefined, request);
+      let outline;
+      try {
+        outline = await this.outline(tab, undefined, request);
+      } catch (error) {
+        this.reclassifyIfBrowserDead(tab.browser, error, { tabKey: tab.key });
+      }
       this.remember(tab, outline);
       return this.page({ ok: true, action, opened: this.describeTab(tab), background: true, ...fallback }, `${this.header(tab)}\n${render(outline.lines)}`, outline);
     }
     const tabKey = match?.[1] ?? args.browserTab;
     if (match && args.browserTab && args.browserTab !== match[1]) fail('INVALID_ARGUMENTS', `elementId ${args.elementId} belongs to tab ${match[1]}, not ${args.browserTab}`);
     const tab = await this.findTab(tabKey, request);
+    try {
+      return await this.runTabAction(action, args, request, call, tab, match, coordinates);
+    } catch (error) {
+      this.reclassifyIfBrowserDead(tab.browser, error, { tabKey: tab.key });
+    }
+  }
+
+  async runTabAction(action, args, request, call, tab, match, coordinates) {
     if (tab.browser.source === 'user' && !tab.opened && !tab.userTabApproved && (this.env.WCU_APPROVAL_SECRET || this.env.WCU_USER_TABS_FILE)) {
       if (request?.policyApproved === true || request?.approvalGrants?.userTabs?.has(tab.key)) {
         tab.userTabApproved = true;
@@ -3566,7 +3844,14 @@ export class BrowserLane {
   async act(tab, action, args, request, node, address, document) {
     if(node!==null)await this.frames.validate(tab,node);
     // The action before this one may have left a dialog or a new page.
-    if (tab.closed) fail('BROWSER_TAB_NOT_FOUND', `tab ${tab.key} was closed; call list_windows for current tab ids`);
+    if (tab.closed) {
+      const lost = this.exitedTabs.get(tab.key);
+      if (lost) {
+        if (lost.provenDead) throw new Error(this.processExitedMessage({ pid: lost.pid, source: lost.source, name: lost.name }, lost.reason, tab.key));
+        fail('BROWSER_DISCONNECTED', `tab ${tab.key} belonged to ${lost.name || 'a browser'} whose DevTools connection closed (${lost.reason}); call set_value elementId "new-tab" to open a new tab.`);
+      }
+      fail('BROWSER_TAB_NOT_FOUND', `tab ${tab.key} was closed; call list_windows for current tab ids`);
+    }
     if (tab.dialog && action !== 'keypress') fail('BROWSER_DIALOG_OPEN', `a JavaScript ${tab.dialog.type} is open (“${tab.dialog.message}”); keypress Enter with browserTab ${tab.key} accepts it, Escape dismisses it`);
     if (node !== null && tab.document !== document) fail('BROWSER_ELEMENT_STALE', `element ${args.elementId} belongs to the page tab ${tab.key} showed before it navigated; read the page again with accessibility_tree or find`);
     if (!address) {
@@ -3909,7 +4194,14 @@ export class BrowserLane {
     for (; ;) {
       if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled');
       if(tab.dialog) return {meta:{ok:false,action:'wait_for',channel:'browser',tab:this.describeTab(tab),dialog:tab.dialog,verification:'blocked',verificationNote:DIALOG_NOTE}};
-      if(tab.closed||tab.crashed)fail('BROWSER_TAB_CLOSED','The page closed while waiting.');
+      if(tab.closed||tab.crashed){
+        const lost = this.exitedTabs.get(tab.key);
+        if (lost) {
+          if (lost.provenDead) throw new Error(this.processExitedMessage({ pid: lost.pid, source: lost.source, name: lost.name }, lost.reason, tab.key));
+          fail('BROWSER_DISCONNECTED', `tab ${tab.key} belonged to ${lost.name || 'a browser'} whose DevTools connection closed (${lost.reason}); call set_value elementId "new-tab" to open a new tab.`);
+        }
+        fail('BROWSER_TAB_CLOSED','The page closed while waiting.');
+      }
       // Text waits read visible text locally rather than downloading the AX
       // tree on every poll. A dialog races the read and returns immediately.
       const pending=args.condition==='text'
@@ -4000,12 +4292,14 @@ export class BrowserLane {
   async health() {
     const bidi = await this.bidiBackend();
     if (bidi) return bidi.health();
+    this.sweepDeadBrowsers();
     await this.resolveApp();
     const executable = this.agentExecutable();
     const attachCandidate = await this.userCandidate();
     const attachAttempt = attachCandidate ? this.attachAttempts.get(attachCandidate.key) : null;
     const natUnreachable = Boolean(this.inWsl && (attachCandidate?.natUnreachable || (this._wslNetworkingConfirmed && this._wslNetworkingMode === 'nat')));
     const networkingUnknown = Boolean(this.inWsl && !natUnreachable && (attachCandidate?.networkingUnknown || this._wslNetworkingUnknown));
+    const now = Date.now();
     return { enabled: !this.disabled, visible: this.env.WCU_BROWSER_HEADLESS !== '1', app: this.app, ...(this.resolvedApp !== undefined ? { resolvedApp: this.resolvedApp } : {}), keepSignIns: this.keepSignIns, ...(this.keepSignIns ? { signInMode: this.signInMode, ...(this.signInMode === 'allowlist' ? { signInMatch: this.signInMatch, signInSites: this.signInSites } : {}) } : {}), ...(this.inWsl && this.keepSignIns ? { keptProfileUnsupportedInWsl: true } : {}), agent: this.agentStartup(),
       agentBrowser: executable?.path ?? null, agentProfile: this.agentDir, ...(!this.inWsl && this.keepSignIns && this.signInMode === 'all' && executable ? { keptProfile: this.keptDir(executable) } : {}), ...(!this.inWsl && this.keepSignIns && this.signInMode === 'allowlist' && executable ? { keptSiteProfiles: Object.fromEntries(this.signInSites.map(site => [site, this.keptDir(executable, site)])) } : {}),
       endpoints: [...this.candidates(),...(attachCandidate?[attachCandidate]:[])].map(candidate => ({ name: candidate.name, source: candidate.source })),
@@ -4014,7 +4308,13 @@ export class BrowserLane {
         : networkingUnknown
           ? { enabled: true, available: false, status: 'networkingUnknown', error: NETWORKING_UNKNOWN_MESSAGE }
           : { enabled: true, available: !!attachCandidate, ...(attachCandidate ? { connect: attachCandidate.key + ':connect', status: attachAttempt?.status ?? 'available', ...(attachAttempt?.error ? { error: attachAttempt.error } : {}) } : {}) } } : {}),
-      connected: [...this.browsers.values()].filter(browser => browser.status === 'connected').map(browser => ({ id: browser.key, name: browser.name, source: browser.source })) };
+      connected: [...this.browsers.values()].filter(browser => browser.status === 'connected' && !browser.cdp?.closed && !browser.evicted).map(browser => ({
+        id: browser.key,
+        name: browser.name,
+        source: browser.source,
+        ...(Number.isInteger(browser.pid) && browser.pid > 0 ? { processId: browser.pid } : {}),
+        ...(browser.cdp?.lastOkAt ? { lastCdpOkAt: new Date(browser.cdp.lastOkAt).toISOString(), lastCdpOkAgeMs: Math.max(0, now - browser.cdp.lastOkAt) } : {}),
+      })) };
   }
 }
 
