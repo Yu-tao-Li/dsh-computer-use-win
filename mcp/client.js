@@ -174,6 +174,7 @@ window.__ModuleLoader__.load({
   "browserSignIn": false,
   "browserSignInMode": "all",
   "browserSignInMatch": "subdomains",
+  "browserSignInIsolation": "isolated",
   "browserSignInSites": [],
   "browserAttachUser": false,
   "browserAttachApp": "default",
@@ -298,6 +299,9 @@ window.__ModuleLoader__.load({
     "type": "enum"
   },
   "browserSignInMatch": {
+    "type": "enum"
+  },
+  "browserSignInIsolation": {
     "type": "enum"
   },
   "browserSignInSites": {
@@ -714,12 +718,13 @@ window.__ModuleLoader__.load({
     "signInScope": "保留范围",
     "signInScopeBriefCount": "仅指定网站 · {count} 个",
     "signInScopeBriefEmpty": "仅指定网站 · 暂未添加",
-    "signInScopeHint": "选“仅指定网站”后，只有列出的网站独立保留登录，其余网站都走临时配置。",
+    "signInScopeHint": "选“仅指定网站”后，仅列出的网站保留登录（可各自隔离或共用），其余走临时配置。",
     "signInModeAll": "全部网站",
     "signInModeAllowlist": "仅指定网站",
     "signInSummaryAll": "在 DSH 浏览器中登录过的网站都会保留登录；改选“仅指定网站”可缩小暴露范围。",
     "signInSummaryEmpty": "尚未添加网站，当前所有网页都走临时配置，不会保留登录。",
     "signInSummaryAllowlist": "仅以下 {count} 个网站各自独立保留登录（{match}），其余网站全走临时配置。",
+    "signInSummaryAllowlistShared": "仅以下 {count} 个网站共用一套登录数据（{match}），其余网站全走临时配置。",
     "signInSitePlaceholder": "输入域名或网址，如 github.com",
     "signInSiteAdd": "添加",
     "signInSiteRemove": "移除",
@@ -741,6 +746,14 @@ window.__ModuleLoader__.load({
     "signInMatchExact": "仅精确域名",
     "signInMatchDescSubdomains": "如填 github.com，gist.github.com 等子域名也共用该网站的独立登录配置。",
     "signInMatchDescExact": "如填 github.com，仅 github.com 本身保留登录，其他子域名走临时配置。",
+    "signInShareTitle": "登录数据",
+    "signInShareIsolated": "各自隔离",
+    "signInShareShared": "白名单共用",
+    "signInShareDescIsolated": "每个网站一套登录数据，互不互通，最安全。",
+    "signInShareDescShared": "名单内网站使用同一份浏览器配置，便于跳转登录和复用已有登录态，登录数据按整组清除；名单外仍走临时配置。",
+    "signInShareSwitchedShared": "已切换为白名单共用。名单内网站现在使用同一份浏览器配置，下次访问需重新登录一次；原有单站数据仍保存在本机。",
+    "signInShareSwitchedIsolated": "已切换为各自隔离。各网站重新使用独立登录数据；若本机已有对应单站数据可直接复用。",
+    "signInShareAddNote": "名单内网站使用同一份浏览器配置，便于跳转登录和复用已有登录态，并按整组清除登录数据。",
     "signInStoredTitle": "已保存的登录数据",
     "signInStoredOtherTitle": "其他已保存的数据",
     "signInStoredCountMeta": "共 {count} 份",
@@ -751,6 +764,7 @@ window.__ModuleLoader__.load({
     "signInStoredRefresh": "刷新",
     "signInStoredEmpty": "本地还没有保存过网站登录数据。",
     "signInStoredAllLabel": "全部网站共享配置",
+    "signInStoredSharedLabel": "白名单共用配置",
     "signInStoredUnknownSite": "独立站点配置",
     "signInStoredClear": "清除数据",
     "signInStoredClearAll": "清空全部",
@@ -765,7 +779,7 @@ window.__ModuleLoader__.load({
     "signInConfirmSinglePrompt": "清除 {target} 的登录数据？不影响站点名单。",
     "signInConfirmEveryPrompt": "清空全部 {count} 份本机登录数据（含当前生效与历史配置）？不影响站点名单。",
     "signInLeftoverHint": "已关闭保留，以下数据仍保存在本机，可按需清除。",
-    "signInStepAllowlist": "独立站点配置会拦截跨站页面、嵌入页及同域/跨名单子资源，无关外域子资源可加载；第三方单点登录请改用扩展。",
+    "signInStepAllowlist": "隔离会挡住跳去其他域名的登录页。改用“白名单共用”，或用浏览器扩展登录。",
     "signInApplying": "正在应用新的登录隔离设置，生效前会暂停浏览器操作…",
     "signInErrEmpty": "请输入网站域名，例如 github.com。",
     "signInErrScheme": "仅支持 HTTPS 网站域名，不支持 http:// 或其他协议。",
@@ -1458,12 +1472,13 @@ window.__ModuleLoader__.load({
     "signInScope": "Keep scope",
     "signInScopeBriefCount": "Selected sites · {count}",
     "signInScopeBriefEmpty": "Selected sites · none",
-    "signInScopeHint": "With Selected sites only, each listed site gets its own persistent profile; all other sites stay temporary.",
+    "signInScopeHint": "Only listed sites keep sign-ins (isolated per site or shared for SSO); all other sites stay in temporary profiles.",
     "signInModeAll": "All sites",
     "signInModeAllowlist": "Selected sites",
     "signInSummaryAll": "Every site you sign in to in the DSH browser stays signed in. Switch to Selected sites to reduce exposure.",
     "signInSummaryEmpty": "No sites selected yet. All pages currently open in a temporary profile without keeping sign-ins.",
     "signInSummaryAllowlist": "Only the {count} site(s) below keep sign-ins in isolated profiles ({match}); all other sites stay temporary.",
+    "signInSummaryAllowlistShared": "Only the {count} site(s) below share one persistent sign-in profile ({match}); all other sites stay temporary.",
     "signInSitePlaceholder": "Domain or URL, e.g. github.com",
     "signInSiteAdd": "Add",
     "signInSiteRemove": "Remove",
@@ -1485,6 +1500,14 @@ window.__ModuleLoader__.load({
     "signInMatchExact": "Exact domain only",
     "signInMatchDescSubdomains": "For example, github.com also covers subdomains such as gist.github.com inside that site's isolated profile.",
     "signInMatchDescExact": "For example, github.com matches only github.com itself; subdomains open in a separate temporary profile.",
+    "signInShareTitle": "Sign-in data",
+    "signInShareIsolated": "Isolated per site",
+    "signInShareShared": "Shared",
+    "signInShareDescIsolated": "Each site keeps its own sign-in data and cannot read another's. Safest.",
+    "signInShareDescShared": "Listed sites share one browser profile for sign-in redirects and saved sessions, and clear as one group. Other sites stay temporary.",
+    "signInShareSwitchedShared": "Switched to Shared. Listed sites now share one sign-in profile; sign in again once. Earlier per-site profiles remain on disk.",
+    "signInShareSwitchedIsolated": "Switched to Isolated per site. Each listed site uses its own profile again; existing per-site profiles on disk are reused.",
+    "signInShareAddNote": "Listed sites share one browser profile for sign-in redirects and saved sessions, and clear as one group.",
     "signInStoredTitle": "Saved sign-in data",
     "signInStoredOtherTitle": "Other saved data",
     "signInStoredCountMeta": "{count} saved",
@@ -1495,6 +1518,7 @@ window.__ModuleLoader__.load({
     "signInStoredRefresh": "Refresh",
     "signInStoredEmpty": "No saved website sign-in data found locally.",
     "signInStoredAllLabel": "All-sites shared profile",
+    "signInStoredSharedLabel": "Shared selected-sites profile",
     "signInStoredUnknownSite": "Isolated site profile",
     "signInStoredClear": "Clear data",
     "signInStoredClearAll": "Clear all",
@@ -1509,7 +1533,7 @@ window.__ModuleLoader__.load({
     "signInConfirmSinglePrompt": "Clear saved sign-in data for {target}? Your site list stays unchanged.",
     "signInConfirmEveryPrompt": "Clear all {count} saved profile(s) (active and inactive)? Your site list stays unchanged.",
     "signInLeftoverHint": "Keep sign-ins is off; the local data below remains until cleared.",
-    "signInStepAllowlist": "Isolated profiles block cross-site pages, iframes and same-domain/other-listed subresources (other domains' subresources load). Use the extension for SSO.",
+    "signInStepAllowlist": "Isolation blocks sign-in pages on other domains. Switch Sign-in data to Shared, or sign in through the extension.",
     "signInApplying": "Applying updated sign-in isolation settings; browser actions pause until ready…",
     "signInErrEmpty": "Enter a website domain such as github.com.",
     "signInErrScheme": "Only HTTPS website domains are supported.",
@@ -3473,6 +3497,7 @@ window.__ModuleLoader__.load({
       const [signInClearing,setSignInClearing]=React.useState('');
       const [signInClearConfirm,setSignInClearConfirm]=React.useState(null);
       const [signInClearNote,setSignInClearNote]=React.useState(null);
+      const [signInShareNotice,setSignInShareNotice]=React.useState(null);
       const [signInPanelOpen,setSignInPanelOpen]=React.useState(false);
       const [signInNoticeOpen,setSignInNoticeOpen]=React.useState(false);
       const [signInOtherOpen,setSignInOtherOpen]=React.useState(false);
@@ -4112,6 +4137,7 @@ window.__ModuleLoader__.load({
             view.browserEnabled&&view.browserApp!=='firefox'&&(()=>{
               const signInMode=view.browserSignInMode==='allowlist'?'allowlist':'all';
               const signInMatch=view.browserSignInMatch==='exact'?'exact':'subdomains';
+              const signInIsolation=view.browserSignInIsolation==='shared'?'shared':'isolated';
               const signInSites=Array.isArray(view.browserSignInSites)?view.browserSignInSites:[];
               const maxSites=settingRules.browserSignInSites?.maxItems??64;
               const storedProfiles=Array.isArray(signInStore?.profiles)?signInStore.profiles:[];
@@ -4124,12 +4150,15 @@ window.__ModuleLoader__.load({
                 }
               }
               const extraProfiles=signInMode==='allowlist'
-                ?storedProfiles.filter(p=>!(p.kind==='site'&&p.site&&signInSites.includes(p.site)))
+                ?(signInIsolation==='shared'
+                  ?storedProfiles
+                  :storedProfiles.filter(p=>!(p.kind==='site'&&p.site&&signInSites.includes(p.site))))
                 :storedProfiles;
               const browserLabel=id=>id==='edge'?'Edge':id==='chrome'?'Chrome':id==='firefox'?'Firefox':t('signInBrowserCustom');
-              const profileTargetLabel=entry=>(entry.kind==='site'&&entry.site?entry.site:t(entry.kind==='all'?'signInStoredAllLabel':'signInStoredUnknownSite'))+' · '+browserLabel(entry.browser);
+              const profileTargetLabel=entry=>(entry.kind==='site'&&entry.site?entry.site:t(entry.kind==='allowlist-shared'?'signInStoredSharedLabel':entry.kind==='all'?'signInStoredAllLabel':'signInStoredUnknownSite'))+' · '+browserLabel(entry.browser);
               const signInScopeSupported=supportsSetting('browserSignInMode')&&supportsSetting('browserSignInSites');
               const signInMatchSupported=supportsSetting('browserSignInMatch');
+              const signInIsolationSupported=supportsSetting('browserSignInIsolation');
               const addSignInSites=()=>{
                 const raw=signInSiteInput.trim();
                 if(!raw){setSignInSiteError(t('signInErrEmpty'));return;}
@@ -4149,6 +4178,7 @@ window.__ModuleLoader__.load({
                 if(signInSites.length+fresh.length>maxSites){setSignInSiteError(fill(t('signInErrLimit'),{max:maxSites}));return;}
                 setSignInSiteError('');
                 setSignInSiteInput('');
+                setSignInShareNotice(null);
                 commit({browserSignInSites:[...signInSites,...fresh]});
               };
               const allowStoredSite=site=>{
@@ -4157,11 +4187,13 @@ window.__ModuleLoader__.load({
                 if(signInSites.length>=maxSites){setSignInSiteError(fill(t('signInErrLimit'),{max:maxSites}));return;}
                 resetSignInClearConfirm();
                 setSignInSiteError('');
+                setSignInShareNotice(null);
                 commit({browserSignInSites:[...signInSites,site]});
               };
               const removeSignInSite=site=>{
                 if(disabled||browserDisabled||!signInScopeSupported)return;
                 resetSignInClearConfirm();
+                setSignInShareNotice(null);
                 commit({browserSignInSites:signInSites.filter(item=>item!==site)});
               };
               const requestClearConfirm=async(target,id='',label='',count=0)=>{
@@ -4225,15 +4257,17 @@ window.__ModuleLoader__.load({
                 const targetLabel=profileTargetLabel(entry);
                 const statusTag=entry.active
                   ?{key:'signInSiteActiveTag',accent:true}
-                  :entry.kind==='site'
-                    ?{key:statusMode==='allowlist'?'signInSiteOffTag':statusMode==='off'?'signInStoredKeptLocalTag':'signInStoredNotUsedTag',accent:false}
-                    :statusMode==='off'?{key:'signInStoredKeptLocalTag',accent:false}:null;
+                  :entry.kind==='allowlist-shared'
+                    ?(statusMode==='off'?{key:'signInStoredKeptLocalTag',accent:false}:(statusMode!=='allowlist'||signInIsolation!=='shared')?{key:'signInStoredNotUsedTag',accent:false}:null)
+                    :entry.kind==='site'
+                      ?{key:statusMode==='allowlist'?(signInIsolation==='shared'?'signInStoredNotUsedTag':'signInSiteOffTag'):statusMode==='off'?'signInStoredKeptLocalTag':'signInStoredNotUsedTag',accent:false}
+                      :statusMode==='off'?{key:'signInStoredKeptLocalTag',accent:false}:null;
                 return h('li',{key:entry.id,className:'wcu-signin-item','data-wincu-signin-profile':entry.id,'data-kind':entry.kind},
                   h('div',{className:'wcu-signin-item-row'},
                     h('div',{className:'wcu-signin-item-main'},
                       entry.kind==='site'&&entry.site
                         ?h('span',{className:'wcu-signin-domain'},entry.site)
-                        :h('span',{className:'wcu-signin-entry-name'},t(entry.kind==='all'?'signInStoredAllLabel':'signInStoredUnknownSite')),
+                        :h('span',{className:'wcu-signin-entry-name'},t(entry.kind==='allowlist-shared'?'signInStoredSharedLabel':entry.kind==='all'?'signInStoredAllLabel':'signInStoredUnknownSite')),
                       h('span',{className:'wcu-tag'},browserLabel(entry.browser)),
                       statusTag&&h('span',{className:'wcu-tag',...(statusTag.accent?{'data-tone':'accent'}:{})},t(statusTag.key))),
                     h('div',{className:'wcu-signin-actions'},
@@ -4289,7 +4323,7 @@ window.__ModuleLoader__.load({
                       h('div',{className:'wcu-signin-stored-tools'},
                         h('button',{type:'button',className:'wcu-signin-link','data-wincu-signin-refresh':true,disabled:Boolean(signInClearing),onClick:()=>{setSignInClearNote(null);void loadSignInStore();}},t('signInStoredRefresh')))));
                 }
-                const listTitle=signInMode==='allowlist'?t('signInStoredOtherTitle'):t('signInStoredTitle');
+                const listTitle=signInMode==='allowlist'&&signInIsolation!=='shared'?t('signInStoredOtherTitle'):t('signInStoredTitle');
                 const listMeta=fill(t('signInStoredCountMeta'),{count:extraProfiles.length});
                 return h('div',{className:'wcu-signin-divider','data-wincu-signin-stored':true},
                   h('details',{className:'wcu-detail wcu-signin-subfold','data-wincu-signin-stored-details':true,open:signInOtherOpen,onToggle:e=>{const next=e.currentTarget.open;setSignInOtherOpen(next);if(!next)resetSignInClearConfirm();else void loadSignInStore();}},
@@ -4311,13 +4345,13 @@ window.__ModuleLoader__.load({
                     h('div',{className:'wcu-signin-mode-row','data-wincu-signin-mode':signInMode},
                       h('div',{className:'wcu-segment',role:'radiogroup','aria-label':t('signInScope')},
                         ...[['all','signInModeAll'],['allowlist','signInModeAllowlist']].map(([value,label])=>h('label',{key:value},
-                          h('input',{type:'radio',name:idPrefix+'-browserSignInMode',id:idPrefix+'-browserSignInMode-'+value,value,checked:signInMode===value,disabled:disabled||browserDisabled,onChange:()=>{resetSignInClearConfirm();setSignInSiteError('');commit({browserSignInMode:value});}}),t(label)))),
+                          h('input',{type:'radio',name:idPrefix+'-browserSignInMode',id:idPrefix+'-browserSignInMode-'+value,value,checked:signInMode===value,disabled:disabled||browserDisabled,onChange:()=>{resetSignInClearConfirm();setSignInSiteError('');setSignInShareNotice(null);commit({browserSignInMode:value});}}),t(label)))),
                       info('signInScopeHint')),
                     h('p',{className:'wcu-signin-summary','data-wincu-signin-summary':signInMode,'data-tone':signInMode==='allowlist'&&!signInSites.length?'warning':undefined},
                       signInMode==='all'
                         ?t('signInSummaryAll')
                         :signInSites.length
-                          ?fill(t('signInSummaryAllowlist'),{count:signInSites.length,match:t(signInMatch==='exact'?'signInMatchExact':'signInMatchSubdomains')})
+                          ?fill(t(signInIsolation==='shared'?'signInSummaryAllowlistShared':'signInSummaryAllowlist'),{count:signInSites.length,match:t(signInMatch==='exact'?'signInMatchExact':'signInMatchSubdomains')})
                           :t('signInSummaryEmpty')),
                     signInMode==='allowlist'&&h('div',{'data-wincu-signin-allowlist':true},
                       h('div',{className:'wcu-signin-add','data-wincu-signin-add-row':true},
@@ -4326,9 +4360,10 @@ window.__ModuleLoader__.load({
                           onKeyDown:e=>{if(e.nativeEvent?.isComposing||e.isComposing)return;if(e.key==='Enter'){e.preventDefault();addSignInSites();}}}),
                         h('button',{type:'button',className:'wcu-signin-add-btn','data-wincu-signin-add':true,disabled:disabled||browserDisabled,onClick:addSignInSites},t('signInSiteAdd'))),
                       signInSiteError&&h('p',{role:'status',className:'wcu-hint','data-tone':'error','data-wincu-signin-error':true},signInSiteError),
+                      signInIsolation==='shared'&&h('p',{className:'wcu-signin-note','data-wincu-signin-share-add-note':true},t('signInShareAddNote')),
                       signInSites.length>0&&h(React.Fragment,null,
                         h('ul',{className:'wcu-signin-list','data-wincu-signin-sites':true},...signInSites.map(site=>{
-                          const matches=storedBySite.get(site)??[];
+                          const matches=signInIsolation==='shared'?[]:(storedBySite.get(site)??[]);
                           const isActive=matches.some(m=>m.active);
                           const singleProfile=matches.length===1?matches[0]:null;
                           const multiExpanded=matches.length>1&&Boolean(signInExpandedSites[site]);
@@ -4363,8 +4398,16 @@ window.__ModuleLoader__.load({
                           h('span',{className:'wcu-signin-label',id:idPrefix+'-signInMatch-label'},t('signInMatchTitle'),info('signInMatchHint')),
                           h('div',{className:'wcu-segment',role:'radiogroup','aria-labelledby':idPrefix+'-signInMatch-label'},
                             ...[['subdomains','signInMatchSubdomains'],['exact','signInMatchExact']].map(([value,label])=>h('label',{key:value},
-                              h('input',{type:'radio',name:idPrefix+'-browserSignInMatch',id:idPrefix+'-browserSignInMatch-'+value,value,checked:signInMatch===value,disabled:disabled||browserDisabled,onChange:()=>commit({browserSignInMatch:value})}),t(label))))),
-                        h('p',{className:'wcu-signin-summary'},t(signInMatch==='exact'?'signInMatchDescExact':'signInMatchDescSubdomains')))),
+                              h('input',{type:'radio',name:idPrefix+'-browserSignInMatch',id:idPrefix+'-browserSignInMatch-'+value,value,checked:signInMatch===value,disabled:disabled||browserDisabled,onChange:()=>{setSignInShareNotice(null);commit({browserSignInMatch:value});}}),t(label))))),
+                        h('p',{className:'wcu-signin-summary'},t(signInMatch==='exact'?'signInMatchDescExact':'signInMatchDescSubdomains'))),
+                      signInIsolationSupported&&h('div',{className:'wcu-signin-divider','data-wincu-signin-isolation':signInIsolation},
+                        h('div',{className:'wcu-signin-row'},
+                          h('span',{className:'wcu-signin-label',id:idPrefix+'-signInIsolation-label'},t('signInShareTitle')),
+                          h('div',{className:'wcu-segment',role:'radiogroup','aria-labelledby':idPrefix+'-signInIsolation-label'},
+                            ...[['isolated','signInShareIsolated'],['shared','signInShareShared']].map(([value,label])=>h('label',{key:value},
+                              h('input',{type:'radio',name:idPrefix+'-browserSignInIsolation',id:idPrefix+'-browserSignInIsolation-'+value,value,checked:signInIsolation===value,disabled:disabled||browserDisabled,onChange:()=>{resetSignInClearConfirm();setSignInShareNotice(value==='shared'?'signInShareSwitchedShared':'signInShareSwitchedIsolated');commit({browserSignInIsolation:value});}}),t(label))))),
+                        h('p',{className:'wcu-signin-summary'},t(signInIsolation==='shared'?'signInShareDescShared':'signInShareDescIsolated')),
+                        signInShareNotice&&h('p',{role:'status','aria-live':'polite',className:'wcu-signin-alert','data-tone':'info','data-wincu-signin-share-notice':signInIsolation},t(signInShareNotice)))),
                     renderStoredSection())),
                 h('details',{className:'wcu-detail wcu-signin-notice-fold','data-wincu-signin-notice':true,open:signInNoticeOpen,onToggle:e=>setSignInNoticeOpen(e.currentTarget.open)},
                   h('summary',{'data-wincu-collapse':t('compactNote')},t('signInSetup')),

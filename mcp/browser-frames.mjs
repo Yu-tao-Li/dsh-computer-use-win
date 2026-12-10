@@ -42,7 +42,7 @@ export class BrowserFrames {
     const {targetInfos}=await tab.browser.cdp.send('Target.getTargets');
     const remotes=new Set(targetInfos.filter(info=>info.type==='iframe').map(info=>info.targetId));
     const isFrameAllowed = (url, parentId) => {
-      if (parentId == null || !tab.browser?.allowedSite) return true;
+      if (parentId == null || (!tab.browser?.allowedSite && !tab.browser?.allowlistShared)) return true;
       const text = String(url ?? '').trim();
       if (!text || /^about:(?:blank|srcdoc)$/i.test(text)) return true;
       if (/^chrome-error:/i.test(text)) return false;

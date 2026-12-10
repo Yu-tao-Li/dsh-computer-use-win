@@ -9,7 +9,7 @@ export function normalizeEnabledTools(value) {
 import {DEFAULT_SETTINGS,SETTINGS_SCHEMA,BROWSER_APPS,SETTING_CHOICES,SETTING_SWITCHES,validateSetting} from './settings-schema.mjs';
 import {effectiveSignInPolicy,effectiveSignInPolicyKey,isSignInPolicyTightening,normalizeSignInSites,repairSignInSites} from './browser-signin-policy.mjs';
 export {DEFAULT_SETTINGS,BROWSER_APPS,STOP_SHORTCUT_PATTERN} from './settings-schema.mjs';
-export {BROWSER_SIGNIN_MODES,BROWSER_SIGNIN_MATCH_MODES,MAX_SIGNIN_SITES,effectiveSignInPolicy,effectiveSignInPolicyKey,isSignInPolicyTightening,normalizeSignInSite,normalizeSignInSites,parseSignInSitesInput,matchSignInSite,isUrlAllowedInSiteScope} from './browser-signin-policy.mjs';
+export {BROWSER_SIGNIN_MODES,BROWSER_SIGNIN_MATCH_MODES,BROWSER_SIGNIN_ISOLATIONS,MAX_SIGNIN_SITES,effectiveSignInPolicy,effectiveSignInPolicyKey,isSignInPolicyTightening,normalizeSignInSite,normalizeSignInSites,parseSignInSitesInput,matchSignInSite,isUrlAllowedInSiteScope,isUrlAllowedInSharedAllowlist,shouldBlockSubresourceInSharedAllowlist,allowlistSharedProfileDirName,safeDisplayHost} from './browser-signin-policy.mjs';
 
 export function normalizeStopShortcut(value) {
   if (typeof value !== 'string') throw new Error('stopShortcut must be a string');
@@ -121,7 +121,7 @@ export function toolSelectionKey(input = {}) {
 }
 
 export function browserRoutingInstructions(settings = {}, allowed = enabledToolsForSettings(settings)) {
-  const { computerUseEnabled, browserEnabled, browserFirst, browserVisible, browserSignIn, browserSignInMode, browserSignInMatch, browserSignInSites, browserApp, browserAttachUser, browserExtension, desktopTarget } = normalizeSettings(settings);
+  const { computerUseEnabled, browserEnabled, browserFirst, browserVisible, browserSignIn, browserSignInMode, browserSignInMatch, browserSignInIsolation, browserSignInSites, browserApp, browserAttachUser, browserExtension, desktopTarget } = normalizeSettings(settings);
   if (!browserEnabled) return '';
   // The user's own browser comes first when one can be connected (the
   // extension, or remote debugging); a VM work mode has none.
@@ -157,7 +157,9 @@ export function browserRoutingInstructions(settings = {}, allowed = enabledTools
       : browserSignIn && browserSignInMode === 'allowlist'
         ? (browserSignInSites.length
           ? 'For a new web task use set_value elementId "new-tab" with the URL. ' + (local ? 'While the user\'s own browser is connected (list_windows lists it first, source "extension" or "user"), it opens there with their sign-ins; otherwise it opens ' : 'It opens ') +
-            `a background tab in the DSH browser: only user-selected sites (matching ${browserSignInMatch === 'exact' ? 'exact domain only' : 'domain and subdomains'}) use their own isolated persistent profiles, while all other sites open in a separate temporary profile without sign-ins. Inside a persistent site tab, navigating outside that site is blocked; open external URLs in an isolated DSH tab with set_value elementId "dsh:new-tab" instead. ` +
+            (browserSignInIsolation === 'shared'
+              ? `a background tab in the DSH browser: user-selected sites (matching ${browserSignInMatch === 'exact' ? 'exact domain only' : 'domain and subdomains'}) share one persistent profile so cross-domain sign-in redirects (OAuth/SSO) between listed sites work, while all other sites open in a separate temporary profile without sign-ins. Inside the shared selected-sites browser, navigating outside your selected sites is blocked; open non-listed URLs in an isolated DSH tab with set_value elementId "dsh:new-tab" instead. `
+              : `a background tab in the DSH browser: only user-selected sites (matching ${browserSignInMatch === 'exact' ? 'exact domain only' : 'domain and subdomains'}) use their own isolated persistent profiles, while all other sites open in a separate temporary profile without sign-ins. Inside a persistent site tab, navigating outside that site is blocked; open external URLs in an isolated DSH tab with set_value elementId "dsh:new-tab" instead. `) +
             dshTab + 'When a page asks to sign in, never type passwords or codes yourself: ask the user to sign in once in the DSH browser window (the window with the blue frame), wait until they say they are done, then read the page again. ' +
             (browserVisible ? '' : 'The DSH browser window is hidden now, so first ask the user to turn on "Show window" (显示浏览器窗口) under Web and browser (网页与浏览器) in DSH Settings → Computer Use. ') +
             'Signed in, you act as the user: before sending, posting, buying, deleting or changing account settings, ask the user unless they asked for exactly that step. '

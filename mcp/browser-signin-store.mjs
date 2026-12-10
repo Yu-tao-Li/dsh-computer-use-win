@@ -9,7 +9,7 @@ import { pluginDataRoot } from './data-paths.mjs';
 import { trustedRequest } from './diagnostics.mjs';
 import { IN_WSL, resolveWslAgentDir } from './browser-wsl.mjs';
 import { acquireProfileLock } from './browser-profile-lock.mjs';
-import { KEPT_ALL_DIR_PATTERN, KEPT_PROFILE_DIR_PATTERN, KEPT_SITE_DIR_PATTERN } from './browser-signin-policy.mjs';
+import { KEPT_ALL_DIR_PATTERN, KEPT_ALLOWLIST_SHARED_DIR_PATTERN, KEPT_PROFILE_DIR_PATTERN, KEPT_SITE_DIR_PATTERN } from './browser-signin-policy.mjs';
 
 export const BROWSER_SIGNIN_ROUTE = '/dsh-computer-use-win/api/browser-signin';
 export const SITE_PROFILE_META_FILE = 'dsh-site-profile.json';
@@ -136,6 +136,7 @@ export function inspectKeptProfiles({ agentDir, settings = {}, env = process.env
   const dir = agentDir || resolveSignInAgentDir({ env, inWsl });
   const mode = settings.browserSignInMode === 'allowlist' ? 'allowlist' : 'all';
   const match = settings.browserSignInMatch === 'exact' ? 'exact' : 'subdomains';
+  const isolation = settings.browserSignInIsolation === 'shared' ? 'shared' : 'isolated';
   const sites = Array.isArray(settings.browserSignInSites) ? [...settings.browserSignInSites] : [];
   const allowSet = new Set(sites);
   const profiles = [];
@@ -169,6 +170,29 @@ export function inspectKeptProfiles({ agentDir, settings = {}, env = process.env
         continue;
       }
 
+      const sharedMatch = KEPT_ALLOWLIST_SHARED_DIR_PATTERN.exec(name);
+      if (sharedMatch) {
+        const browser = browserLabelFromTag(sharedMatch[1]);
+        const meta = readSiteMeta(full);
+        let updatedAt = Number.isFinite(meta?.lastUsedAt) ? meta.lastUsedAt : Math.round(st.mtimeMs);
+        try {
+          const defStat = statSync(path.join(full, 'Default'));
+          if (defStat.mtimeMs > updatedAt) updatedAt = Math.round(defStat.mtimeMs);
+        } catch { }
+        profiles.push({
+          id: name,
+          kind: 'allowlist-shared',
+          site: null,
+          sites: Array.isArray(meta?.sites) ? meta.sites : [],
+          browser,
+          inAllowlist: mode === 'allowlist' && isolation === 'shared' && sites.length > 0,
+          active: isProfileActive(full, browser),
+          lastUsedAt: updatedAt,
+          ...(meta?.matchMode ? { matchMode: meta.matchMode } : {}),
+        });
+        continue;
+      }
+
       const allMatch = KEPT_ALL_DIR_PATTERN.exec(name);
       if (allMatch) {
         const browser = browserLabelFromTag(allMatch[1]);
@@ -190,8 +214,15 @@ export function inspectKeptProfiles({ agentDir, settings = {}, env = process.env
     }
   }
 
+  const kindOrder = kind => {
+    if (mode === 'allowlist' && isolation === 'shared') {
+      return kind === 'allowlist-shared' ? 0 : kind === 'site' ? 1 : 2;
+    }
+    return kind === 'site' ? 0 : kind === 'allowlist-shared' ? 1 : 2;
+  };
   profiles.sort((a, b) => {
-    if (a.kind !== b.kind) return a.kind === 'site' ? -1 : 1;
+    const ka = kindOrder(a.kind), kb = kindOrder(b.kind);
+    if (ka !== kb) return ka - kb;
     if (a.inAllowlist !== b.inAllowlist) return a.inAllowlist ? -1 : 1;
     return (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0) || a.id.localeCompare(b.id);
   });
@@ -204,6 +235,7 @@ export function inspectKeptProfiles({ agentDir, settings = {}, env = process.env
     enabled: Boolean(settings.browserSignIn),
     mode,
     match,
+    isolation,
     sites,
     profiles,
   };

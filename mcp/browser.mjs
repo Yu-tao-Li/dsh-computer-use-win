@@ -26,7 +26,7 @@ import {
 import {pluginDataRoot} from './data-paths.mjs';
 import { linuxPath } from './takeover.mjs';
 import { assertBrowserUrl, assertUpload, canonicalizeBrowserUrl, canonicalFileUrl, isBlockedRuntimeRequestUrl, browserChildEnv as browserEnv } from './policy.mjs';
-import { isUrlAllowedInSiteScope, matchSignInSite, parseSignInSitesEnv, safeDisplayOrigin, shouldBlockSubresourceInSiteScope, sitePolicyFingerprint, siteProfileDirName } from './browser-signin-policy.mjs';
+import { allowlistSharedProfileDirName, isUrlAllowedInSharedAllowlist, isUrlAllowedInSiteScope, matchSignInSite, mergeAuthorizedSiteHistory, parseSignInSitesEnv, safeDisplayHost, safeDisplayOrigin, shouldBlockSubresourceInSharedAllowlist, shouldBlockSubresourceInSiteScope, sitePolicyFingerprint, siteProfileDirName } from './browser-signin-policy.mjs';
 import { SITE_PROFILE_META_FILE } from './browser-signin-store.mjs';
 // Browser lane: Chromium pages over the Chrome DevTools Protocol (CDP).
 // A page is read as an accessibility outline whose element ids act inside the
@@ -66,6 +66,7 @@ const SHUTDOWN_CLOSE_MS = 10000;
 const OWNER_FILE = 'dsh-server-pid';
 const HOST_META_FILE = 'dsh-host-meta.json';
 const LEASE_PREFIX = 'dsh-client-';
+const SHARED_HISTORY_FILE = '.wcu-signin-shared-history.json';
 // A process that runs under a Windows compatibility layer passes
 // __COMPAT_LAYER on to every process it starts, and Edge relaunches itself
 // without the layer: the first process exits 0 about 50 ms after the start,
@@ -143,8 +144,13 @@ async function watchProfile(profile, url, pid) {
 function writeJsonAtomic(file, value) {
   mkdirSync(path.dirname(file), { recursive: true });
   const pending = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.pending`;
-  writeFileSync(pending, JSON.stringify(value));
-  renameSync(pending, file);
+  try {
+    writeFileSync(pending, JSON.stringify(value));
+    renameSync(pending, file);
+  } catch (error) {
+    try { rmSync(pending, { force: true }); } catch { }
+    throw error;
+  }
 }
 
 function sendWsServerFrame(socket, opcode, payload) {
@@ -479,7 +485,10 @@ async function hostKeptProfile(configFile) {
           const isDocument = resourceType === 'Document';
           const isTopPage = guard.targetType === 'page' && (!guard.mainFrameId || !msg.params?.frameId || msg.params.frameId === guard.mainFrameId);
           if (isDocument) {
-            const check = isUrlAllowedInSiteScope(reqUrl, { site: siteGuard.site, sites: siteGuard.sites, match: siteGuard.matchMode });
+            const isSharedGuard = siteGuard.mode === 'shared';
+            const check = isSharedGuard
+              ? isUrlAllowedInSharedAllowlist(reqUrl, { sites: siteGuard.sites, match: siteGuard.matchMode })
+              : isUrlAllowedInSiteScope(reqUrl, { site: siteGuard.site, sites: siteGuard.sites, match: siteGuard.matchMode });
             if (!check.allowed) {
               if (isTopPage) {
                 const isPopupBlock = Boolean(guard.openerId && !guard.allowedDocLoaded);
@@ -491,7 +500,8 @@ async function hostKeptProfile(configFile) {
                     targetId: guard.targetId,
                     openerId: guard.openerId,
                     url: safeDisplayOrigin(reqUrl),
-                    allowedSite: siteGuard.site,
+                    isolation: isSharedGuard ? 'shared' : 'isolated',
+                    allowedSite: isSharedGuard ? null : siteGuard.site,
                     matchMode: siteGuard.matchMode,
                     matchedOtherSite: check.matchedSite || null,
                     popup: isPopupBlock,
@@ -512,7 +522,14 @@ async function hostKeptProfile(configFile) {
               sendInternal('Fetch.continueRequest', { requestId: msg.params.requestId }, msg.sessionId, 3000).catch(() => { });
             }
           } else {
-            const subCheck = shouldBlockSubresourceInSiteScope(reqUrl, { site: siteGuard.site, sites: siteGuard.sites, match: siteGuard.matchMode });
+            const subCheck = siteGuard.mode === 'shared'
+              ? shouldBlockSubresourceInSharedAllowlist(reqUrl, {
+                sites: siteGuard.sites,
+                match: siteGuard.matchMode,
+                historicalSites: siteGuard.historicalSites ?? [],
+                unknownHistory: Boolean(siteGuard.unknownHistory),
+              })
+              : shouldBlockSubresourceInSiteScope(reqUrl, { site: siteGuard.site, sites: siteGuard.sites, match: siteGuard.matchMode });
             if (subCheck.blocked) {
               sendInternal('Fetch.failRequest', { requestId: msg.params.requestId, errorReason: 'BlockedByClient' }, msg.sessionId, 3000).catch(() => { });
             } else {
@@ -1365,6 +1382,7 @@ export class BrowserLane {
     this.keepSignIns = env.WCU_BROWSER_SIGNIN === '1';
     this.signInMode = this.keepSignIns && env.WCU_BROWSER_SIGNIN_MODE === 'allowlist' ? 'allowlist' : 'all';
     this.signInMatch = env.WCU_BROWSER_SIGNIN_MATCH === 'exact' ? 'exact' : 'subdomains';
+    this.signInIsolation = this.signInMode === 'allowlist' && env.WCU_BROWSER_SIGNIN_ISOLATION === 'shared' ? 'shared' : 'isolated';
     this.signInSites = this.signInMode === 'allowlist' ? parseSignInSitesEnv(env.WCU_BROWSER_SIGNIN_SITES) : [];
     this.attachUser = env.WCU_BROWSER_ATTACH_USER === '1';
     this.attachAttempts = new Map(); this.attachRequests = new Set();
@@ -1870,9 +1888,9 @@ export class BrowserLane {
     if (browserKey) {
       const browser = [...this.browsers.values()].find(item => item.key === browserKey && item.status === 'connected' && !item.cdp.closed && !item.evicted);
       if (!browser) fail('BROWSER_TAB_NOT_FOUND', `no connected browser ${browserKey}; call list_windows for current browser ids`);
-      if (browser.allowedSite && targetUrl) {
+      if (this.hasAllowlistConfinement(browser) && targetUrl) {
         const check = this.isAllowedInTabBrowser(targetUrl, browser);
-        if (!check.allowed) throw new Error(this.siteIsolationDeniedMessage(targetUrl, browser.allowedSite, check.matchedSite));
+        if (!check.allowed) throw new Error(this.siteIsolationDeniedMessage(targetUrl, browser, check.matchedSite));
       }
       return browser;
     }
@@ -1963,42 +1981,144 @@ export class BrowserLane {
   }
 
   resolveAgentSlot(rawUrl = '') {
-    if (!this.keepSignIns) return { kind: 'ephemeral', slotKey: 'ephemeral', kept: false, site: null };
-    if (this.signInMode === 'all') return { kind: 'kept-all', slotKey: 'kept-all', kept: true, site: null };
+    if (!this.keepSignIns) return { kind: 'ephemeral', slotKey: 'ephemeral', kept: false, site: null, sharedAllowlist: false };
+    if (this.signInMode === 'all') return { kind: 'kept-all', slotKey: 'kept-all', kept: true, site: null, sharedAllowlist: false };
     // allowlist mode: fail closed (0 persistent sites when the list is empty).
     const matched = this.signInSites.length && rawUrl
       ? matchSignInSite(rawUrl, { sites: this.signInSites, match: this.signInMatch })
       : null;
-    if (matched) return { kind: 'kept-site', slotKey: `site:${matched}`, kept: true, site: matched };
-    return { kind: 'ephemeral', slotKey: 'ephemeral', kept: false, site: null };
+    if (matched) {
+      if (this.signInIsolation === 'shared') {
+        return { kind: 'kept-allowlist-shared', slotKey: 'allowlist-shared', kept: true, site: null, sharedAllowlist: true };
+      }
+      return { kind: 'kept-site', slotKey: `site:${matched}`, kept: true, site: matched, sharedAllowlist: false };
+    }
+    return { kind: 'ephemeral', slotKey: 'ephemeral', kept: false, site: null, sharedAllowlist: false };
+  }
+
+  hasAllowlistConfinement(browser) {
+    return Boolean(browser?.allowedSite || browser?.allowlistShared);
   }
 
   isAllowedInTabBrowser(rawUrl, browser) {
+    if (browser?.allowlistShared) {
+      return isUrlAllowedInSharedAllowlist(rawUrl, { sites: this.signInSites, match: this.signInMatch });
+    }
     if (!browser?.allowedSite) return { allowed: true, matchedSite: null };
     return isUrlAllowedInSiteScope(rawUrl, { site: browser.allowedSite, sites: this.signInSites, match: this.signInMatch });
+  }
+
+  shouldBlockSubresourceInTabBrowser(rawUrl, browser) {
+    if (browser?.allowlistShared) {
+      return shouldBlockSubresourceInSharedAllowlist(rawUrl, {
+        sites: this.signInSites,
+        match: this.signInMatch,
+        historicalSites: browser.sharedHistoricalSites ?? [],
+        unknownHistory: Boolean(browser.sharedUnknownHistory),
+      });
+    }
+    if (!browser?.allowedSite) return { blocked: false, matchedSite: null };
+    return shouldBlockSubresourceInSiteScope(rawUrl, { site: browser.allowedSite, sites: this.signInSites, match: this.signInMatch });
   }
 
   safeDisplayTarget(rawUrl) {
     return safeDisplayOrigin(rawUrl);
   }
 
-  siteIsolationDeniedMessage(rawUrl, allowedSite, matchedOtherSite = null) {
+  siteIsolationDeniedMessage(rawUrl, browserOrSite, matchedOtherSite = null, tabKey = null) {
     const targetLabel = this.safeDisplayTarget(rawUrl);
+    const host = safeDisplayHost(rawUrl);
     const scopeLabel = this.signInMatch === 'exact' ? 'exact domain only' : 'domain and subdomains';
-    const otherNote = matchedOtherSite ? ` (which belongs to its own separate persistent profile for ${matchedOtherSite})` : '';
-    return `BROWSER_SITE_ISOLATION_DENIED: this persistent DSH browser profile is isolated to ${allowedSite} (${scopeLabel}) and cannot navigate to ${targetLabel}${otherNote}. Open external addresses in an isolated DSH tab with set_value elementId "dsh:new-tab" so they run in their own profile without carrying cookies or form data.`;
+    const isShared = Boolean(typeof browserOrSite === 'object' && browserOrSite?.allowlistShared);
+    const allowedSite = typeof browserOrSite === 'string' ? browserOrSite : browserOrSite?.allowedSite || null;
+    const leaveHint = tabKey
+      ? `To leave this page: close it with close_window on browserTab ${tabKey}, or set_value ${tabKey}:address to return to an allowed page.`
+      : 'Open external addresses in an isolated DSH tab with set_value elementId "dsh:new-tab".';
+    const externalHint = tabKey ? ' Or open external addresses in a separate temporary DSH tab with set_value elementId "dsh:new-tab".' : '';
+    if (!isShared && matchedOtherSite) {
+      return `BROWSER_SITE_ISOLATION_DENIED: ${targetLabel} is in Selected sites but keeps its own separate profile (${matchedOtherSite}), so this tab's profile (${allowedSite}) cannot open it. Ask the user to switch Sign-in data to "Shared" under Computer Use → Keep sign-ins, then retry. ${leaveHint}${externalHint}`;
+    }
+    if (isShared) {
+      const addTarget = host ? `add ${host} to Selected sites` : 'add that domain to Selected sites';
+      return `BROWSER_SITE_ISOLATION_DENIED: this shared selected-sites DSH browser profile (${scopeLabel}) cannot open ${targetLabel} because it is not in Selected sites. To finish a third-party sign-in: ask the user to ${addTarget} under Computer Use → Keep sign-ins. ${leaveHint}${externalHint}`;
+    }
+    const addGuidance = host
+      ? `add ${host} to Selected sites and switch Sign-in data to "Shared"`
+      : 'add that domain to Selected sites and switch Sign-in data to "Shared"';
+    return `BROWSER_SITE_ISOLATION_DENIED: this tab's saved sign-in profile belongs to ${allowedSite} (${scopeLabel}) and cannot open ${targetLabel}. To finish a third-party sign-in: ask the user to ${addGuidance} under Computer Use → Keep sign-ins. ${leaveHint}${externalHint}`;
   }
 
-  writeSiteProfileMeta(profile, executable, site, policyFp, activeUrl) {
-    if (!site) return;
+  resolveSharedAllowlistHistory(profile) {
+    const historyPath = path.join(profile, SHARED_HISTORY_FILE);
+    const metaPath = path.join(profile, SITE_PROFILE_META_FILE);
+    let historyDoc = null;
+    let historyValid = false;
+    try {
+      const raw = JSON.parse(readFileSync(historyPath, 'utf8'));
+      if (raw && typeof raw === 'object' && Array.isArray(raw.everAuthorizedSites)) {
+        historyDoc = raw;
+        historyValid = true;
+      }
+    } catch { }
+    let prevMeta = null;
+    try {
+      const raw = JSON.parse(readFileSync(metaPath, 'utf8'));
+      if (raw && typeof raw === 'object') prevMeta = raw;
+    } catch { }
+    const hasExistingChromiumData = existsSync(path.join(profile, 'Default'));
+    // Display metadata (.wcu-signin-site.json) is non-authoritative and may lag behind
+    // authoritative history (.wcu-signin-shared-history.json); it can supplement known
+    // sites, but NEVER clear unknownHistory when authoritative history is missing/corrupt.
+    const unknownHistory = Boolean(historyDoc?.unknownHistory)
+      || Boolean(prevMeta?.unknownHistory)
+      || (hasExistingChromiumData && !historyValid);
+    const persistedSites = mergeAuthorizedSiteHistory(historyDoc?.everAuthorizedSites, prevMeta?.everAuthorizedSites, prevMeta?.sites);
+    const historicalSites = mergeAuthorizedSiteHistory(persistedSites, this.signInSites);
+    const persistedSet = new Set(persistedSites);
+    const hasNewSites = historicalSites.some(site => !persistedSet.has(site));
+    const needsCommit = !historyValid || hasNewSites || (unknownHistory && !historyDoc?.unknownHistory);
+    return { historicalSites, persistedSites, unknownHistory, needsCommit };
+  }
+
+  commitSharedAllowlistHistory(profile) {
+    const history = this.resolveSharedAllowlistHistory(profile);
+    if (!history.needsCommit) return history;
+    const historyPath = path.join(profile, SHARED_HISTORY_FILE);
+    const writer = this._writeJsonAtomic ?? writeJsonAtomic;
+    try {
+      writer(historyPath, {
+        version: 1,
+        everAuthorizedSites: history.historicalSites,
+        ...(history.unknownHistory ? { unknownHistory: true } : {}),
+      });
+    } catch (error) {
+      fail(
+        'BROWSER_SIGNIN_HISTORY_PERSIST_FAILED',
+        `Could not persist shared allowlist site history in ${profile} (${error?.code || error?.message || 'write failed'}); refusing to enable newly authorized sites.`,
+      );
+    }
+    return { ...history, persistedSites: history.historicalSites, needsCommit: false };
+  }
+
+  writeSiteProfileMeta(profile, executable, { site = null, sharedAllowlist = false, sharedHistory = null } = {}, policyFp, activeUrl) {
+    if (!site && !sharedAllowlist) return;
     const metaPath = path.join(profile, SITE_PROFILE_META_FILE);
     let prev = null;
     try { prev = JSON.parse(readFileSync(metaPath, 'utf8')); } catch { }
+    const history = sharedAllowlist ? (sharedHistory ?? this.resolveSharedAllowlistHistory(profile)) : null;
     const now = Date.now();
+    const writer = this._writeJsonAtomic ?? writeJsonAtomic;
     try {
-      writeJsonAtomic(metaPath, {
-        version: 1,
-        site,
+      writer(metaPath, {
+        version: 2,
+        kind: sharedAllowlist ? 'allowlist-shared' : 'site',
+        site: sharedAllowlist ? null : site,
+        ...(sharedAllowlist ? {
+          sites: [...this.signInSites],
+          everAuthorizedSites: history.historicalSites,
+          ...(history.unknownHistory ? { unknownHistory: true } : {}),
+        } : {}),
+        isolation: sharedAllowlist ? 'shared' : 'isolated',
         browserKey: executable.key,
         executablePath: executable.path,
         matchMode: this.signInMatch,
@@ -2021,9 +2141,10 @@ export class BrowserLane {
     return null;
   }
 
-  // The kept profile of a browser (or a single allowlisted site); names stay
-  // clear of the throwaway profiles' profile-<pid>-* pattern.
-  keptDir(executable, site = null) {
+  // The kept profile of a browser (all sites, shared allowlist, or a single allowlisted site);
+  // names stay clear of the throwaway profiles' profile-<pid>-* pattern.
+  keptDir(executable, site = null, { sharedAllowlist = false } = {}) {
+    if (sharedAllowlist) return path.join(this.agentDir, allowlistSharedProfileDirName(executable.key, executable.path));
     if (site) return path.join(this.agentDir, siteProfileDirName(executable.key, executable.path, site));
     if (executable.key === 'custom') {
       const identity = path.resolve(executable.path).toLowerCase();
@@ -2137,7 +2258,7 @@ export class BrowserLane {
         const executable = this.agentExecutable();
         if (!slot.kept || !executable) return this.launchAgent(slot);
         mkdirSync(this.agentDir, { recursive: true });
-        return this.withProfileLock(this.keptDir(executable, slot.site), () => this.launchAgent(slot));
+        return this.withProfileLock(this.keptDir(executable, slot.site, { sharedAllowlist: slot.sharedAllowlist }), () => this.launchAgent(slot));
       })().then(browser => {
         this.agentStartError = undefined;
         this.exitedAgentSlots.delete(slot.slotKey);
@@ -2198,7 +2319,8 @@ export class BrowserLane {
   async launchAgent(slot = this.resolveAgentSlot()) {
     const keepProfile = Boolean(slot?.kept);
     const site = slot?.site || null;
-    const slotKey = slot?.slotKey || (keepProfile ? (site ? `site:${site}` : 'kept-all') : 'ephemeral');
+    const sharedAllowlist = Boolean(slot?.sharedAllowlist);
+    const slotKey = slot?.slotKey || (keepProfile ? (sharedAllowlist ? 'allowlist-shared' : site ? `site:${site}` : 'kept-all') : 'ephemeral');
     if (this.inWsl && (keepProfile || (this.keepSignIns && this.signInMode === 'all'))) {
       fail('BROWSER_KEPT_PROFILE_UNSUPPORTED_IN_WSL', 'Persistent kept-profile sign-ins (browserSignIn) are not supported in WSL yet; disable "Keep sign-ins" (WCU_BROWSER_SIGNIN=0) to use a temporary Linux browser session.');
     }
@@ -2256,12 +2378,16 @@ export class BrowserLane {
     }
     let profile;
     let profileMeta = null;
-    const browserLabel = site ? `${executable.name} (agent: ${site})` : `${executable.name} (agent)`;
-    const policyFp = site ? sitePolicyFingerprint({ site, sites: this.signInSites, match: this.signInMatch }) : null;
+    const browserLabel = sharedAllowlist ? `${executable.name} (agent: selected sites)` : site ? `${executable.name} (agent: ${site})` : `${executable.name} (agent)`;
+    const policyFp = sharedAllowlist
+      ? sitePolicyFingerprint({ sites: this.signInSites, match: this.signInMatch, isolation: 'shared' })
+      : site
+        ? sitePolicyFingerprint({ site, sites: this.signInSites, match: this.signInMatch, isolation: 'isolated' })
+        : null;
     if (keepProfile) {
-      profile = this.keptDir(executable, site);
+      profile = this.keptDir(executable, site, { sharedAllowlist });
       mkdirSync(profile, { recursive: true });
-      const running = await this.keptBrowser(profile, executable, { slotKey, site, policyFp, browserLabel });
+      const running = await this.keptBrowser(profile, executable, { slotKey, site, sharedAllowlist, policyFp, browserLabel });
       if (running) return this.prepareAgent(running);
       // A headless browser would reopen the last tabs; with no session files
       // there are none. The session cookies stay (they are kept by the switch).
@@ -2304,6 +2430,10 @@ export class BrowserLane {
       ...(headless ? ['--headless=new', 'about:blank'] : [AGENT_THEME, '--no-startup-window']),
     ];
     if (keepProfile) {
+      // Commit cumulative shared-allowlist site history BEFORE spawning the host
+      // so a write failure can never enable newly authorized domains without
+      // persisting them into future subresource-isolation history (#142).
+      const sharedHistory = sharedAllowlist ? this.commitSharedAllowlistHistory(profile) : null;
       const nonce = randomBytes(6).toString('hex');
       const configFile = path.join(profile, `dsh-host-${process.pid}-${nonce}.json`);
       const readyFile = path.join(profile, `dsh-host-${process.pid}-${nonce}.ready.json`);
@@ -2313,7 +2443,19 @@ export class BrowserLane {
         args: launchArgs,
         profile,
         readyFile,
-        ...(site ? { siteGuard: { site, sites: this.signInSites, matchMode: this.signInMatch } } : {}),
+        ...(sharedAllowlist
+          ? {
+            siteGuard: {
+              mode: 'shared',
+              sites: this.signInSites,
+              matchMode: this.signInMatch,
+              historicalSites: sharedHistory.historicalSites,
+              unknownHistory: sharedHistory.unknownHistory,
+            },
+          }
+          : site
+            ? { siteGuard: { mode: 'isolated', site, sites: this.signInSites, matchMode: this.signInMatch } }
+            : {}),
       });
       const host = spawn(process.execPath, [fileURLToPath(import.meta.url), '--host-kept-profile', configFile], {
         env: { ...browserEnv(this.env), ELECTRON_RUN_AS_NODE: '1' },
@@ -2360,14 +2502,19 @@ export class BrowserLane {
       browser.kept = profile;
       browser.agentSlot = slotKey;
       browser.allowedSite = site;
-      browser.siteMatchMode = site ? this.signInMatch : null;
+      browser.allowlistShared = sharedAllowlist;
+      browser.siteMatchMode = (site || sharedAllowlist) ? this.signInMatch : null;
+      if (sharedAllowlist) {
+        browser.sharedHistoricalSites = sharedHistory.historicalSites;
+        browser.sharedUnknownHistory = sharedHistory.unknownHistory;
+      }
       if (Number.isInteger(ready.chromePid) && ready.chromePid > 0) {
         browser.launcherPid = ready.chromePid;
         if (!Number.isInteger(browser.pid) || browser.pid <= 0) browser.pid = ready.chromePid;
       }
       if (Number.isInteger(ready.hostPid) && ready.hostPid > 0) browser.hostPid = ready.hostPid;
       writeFileSync(path.join(profile, OWNER_FILE), String(process.pid));
-      if (site) this.writeSiteProfileMeta(profile, executable, site, policyFp, url);
+      if (site || sharedAllowlist) this.writeSiteProfileMeta(profile, executable, { site, sharedAllowlist, sharedHistory }, policyFp, url);
       joinProfile(browser);
       const watcher = spawn(process.execPath, [fileURLToPath(import.meta.url), '--watch-profile', profile, url, String(browser.pid)], { env: { ...browserEnv(this.env), ELECTRON_RUN_AS_NODE: '1' }, stdio: 'ignore', windowsHide: true, detached: true });
       watcher.on('error', () => { }); watcher.unref();
@@ -2415,6 +2562,7 @@ export class BrowserLane {
       browser.tempProfileDir = profile;
       browser.agentSlot = slotKey;
       browser.allowedSite = null;
+      browser.allowlistShared = false;
       browser.siteMatchMode = null;
       if (Number.isInteger(child.pid) && child.pid > 0) {
         browser.launcherPid = child.pid;
@@ -2468,7 +2616,7 @@ export class BrowserLane {
   // hand its window to that browser, so the lane connects to it instead. The
   // live-client leases decide when it can close, regardless of which client
   // started it. A port file of a browser that is gone is removed.
-  async keptBrowser(profile, executable, { slotKey = 'kept-all', site = null, policyFp = null, browserLabel = `${executable.name} (agent)` } = {}) {
+  async keptBrowser(profile, executable, { slotKey = 'kept-all', site = null, sharedAllowlist = false, policyFp = null, browserLabel = `${executable.name} (agent)` } = {}) {
     const url = activePort(profile);
     if (!url) return null;
     let browser;
@@ -2532,29 +2680,43 @@ export class BrowserLane {
       await closeAndClear();
       return null;
     }
-    // For site-isolated profiles, never share a running browser whose host-side
-    // site confinement policy (match mode or overlapping subdomain rules) differs.
-    if (site && policyFp) {
+    // For allowlist profiles (per-site isolated or shared selected-sites), never share
+    // a running browser whose host-side confinement policy differs.
+    if ((site || sharedAllowlist) && policyFp) {
       let meta = null;
       try { meta = JSON.parse(readFileSync(path.join(profile, SITE_PROFILE_META_FILE), 'utf8')); } catch { }
       if (!meta || meta.activeUrl !== url || meta.policyFingerprint !== policyFp) {
         const clients = otherClients(browser);
         if (clients.length) {
           browser.cdp.close(); this.browsers.delete(url);
-          fail('BROWSER_SIGNIN_POLICY_CONFLICT', `Another DSH session is using the persistent browser for ${site} with a different domain matching policy. End that session or align Keep sign-ins settings, then retry.`);
+          const scopeName = sharedAllowlist ? 'selected sites (shared)' : site;
+          fail('BROWSER_SIGNIN_POLICY_CONFLICT', `Another DSH session is using the persistent browser for ${scopeName} with a different Keep sign-ins policy. End that session or align Keep sign-ins settings, then retry.`);
         }
         await closeAndClear();
         return null;
       }
     }
+    let sharedHistory = null;
+    if (sharedAllowlist) {
+      try {
+        sharedHistory = this.commitSharedAllowlistHistory(profile);
+      } catch (error) {
+        browser.cdp.close();
+        this.browsers.delete(url);
+        throw error;
+      }
+      browser.sharedHistoricalSites = sharedHistory.historicalSites;
+      browser.sharedUnknownHistory = sharedHistory.unknownHistory;
+    }
     browser.agentSlot = slotKey;
     browser.allowedSite = site;
-    browser.siteMatchMode = site ? this.signInMatch : null;
+    browser.allowlistShared = sharedAllowlist;
+    browser.siteMatchMode = (site || sharedAllowlist) ? this.signInMatch : null;
     let owner = NaN;
     try { owner = Number(readFileSync(path.join(profile, OWNER_FILE), 'utf8')); } catch { }
     browser.shared = owner !== process.pid && Number.isInteger(owner) && owner > 0 && this.isOwnPidAlive(owner, this.pidNs);
     if (!browser.shared) writeFileSync(path.join(profile, OWNER_FILE), String(process.pid));
-    if (site) this.writeSiteProfileMeta(profile, executable, site, policyFp, url);
+    if (site || sharedAllowlist) this.writeSiteProfileMeta(profile, executable, { site, sharedAllowlist, sharedHistory }, policyFp, url);
     joinProfile(browser);
     return browser;
   }
@@ -2692,11 +2854,12 @@ export class BrowserLane {
       return;
     }
     if (method === 'DSH.siteIsolationBlocked') {
-      if (browser.source === 'agent' && browser.allowedSite) {
+      if (browser.source === 'agent' && this.hasAllowlistConfinement(browser)) {
         const targetUrl = params.url ?? '';
-        const reason = this.siteIsolationDeniedMessage(targetUrl, params.allowedSite || browser.allowedSite, params.matchedOtherSite || null);
         const tab = params.targetId ? this.byTarget.get(params.targetId) : null;
         const opener = params.openerId ? this.byTarget.get(params.openerId) : null;
+        const scopeTarget = params.isolation === 'shared' || browser.allowlistShared ? browser : (params.allowedSite || browser.allowedSite);
+        const reason = this.siteIsolationDeniedMessage(targetUrl, scopeTarget, params.matchedOtherSite || null, tab?.key ?? opener?.key ?? null);
         if (params.popup && opener) {
           opener.blockedPopups ??= [];
           opener.blockedPopups.push({ url: this.safeDisplayTarget(targetUrl), reason });
@@ -3004,7 +3167,7 @@ export class BrowserLane {
       let tabs = [];
       try { tabs = (await this.pages(browser)).map(tab => { const shown = this.describeTab(tab); return { id: tab.key, title: clip(shown.title || '', 120), url: clip(shown.url || '', 200) }; }); }
       catch (err) { this.reclassifyIfBrowserDead(browser, err, { throwOnAlive: false }); continue; }
-      listed.push({ id: browser.key, name: browser.name, source: browser.source, processId: browser.pid, ...(browser.source === 'agent' ? { visible: !browser.headless, ...(browser.allowedSite ? { site: browser.allowedSite, persistent: true, siteMatchMode: browser.siteMatchMode } : this.signInMode === 'allowlist' && this.keepSignIns ? { persistent: false } : {}) } : {}), ...(personal(browser) ? { status: 'connected' } : {}), tabs: tabs.slice(0, MAX_LISTED_TABS),
+      listed.push({ id: browser.key, name: browser.name, source: browser.source, processId: browser.pid, ...(browser.source === 'agent' ? { visible: !browser.headless, ...(browser.allowlistShared ? { persistent: true, allowlistShared: true, siteMatchMode: browser.siteMatchMode } : browser.allowedSite ? { site: browser.allowedSite, persistent: true, siteMatchMode: browser.siteMatchMode } : this.signInMode === 'allowlist' && this.keepSignIns ? { persistent: false } : {}) } : {}), ...(personal(browser) ? { status: 'connected' } : {}), tabs: tabs.slice(0, MAX_LISTED_TABS),
         ...(tabs.length > MAX_LISTED_TABS ? { moreTabs: tabs.length - MAX_LISTED_TABS } : {}), newTab: `${browser.key}:${NEW_TAB_ID}`,
         ...(browser.extensionUpdatePending ? { updateHint: 'Extension update pending. Ask the user to open Browser Connector in this browser’s toolbar and choose Apply extension update.' } : {}),
         ...(browser.librarySearch ? { library: { sources: ['bookmarks','history','sessions','topSites','downloads'],
@@ -3048,7 +3211,9 @@ export class BrowserLane {
         : 'agent.state "notStarted" is normal before the first tab. set_value with only elementId "new-tab" and value "<url>" starts the DSH browser on demand. The new tab opens ' +
           (this.keepSignIns && this.signInMode === 'allowlist'
             ? (this.signInSites.length
-              ? `in an isolated persistent DSH browser profile for selected sites (${this.signInSites.join(', ')}; ${this.signInMatch === 'exact' ? 'exact domain only' : 'domain and subdomains'}), and in a separate temporary profile without sign-ins for all other sites.`
+              ? (this.signInIsolation === 'shared'
+                ? `in a shared persistent DSH browser profile for selected sites (${this.signInSites.join(', ')}; ${this.signInMatch === 'exact' ? 'exact domain only' : 'domain and subdomains'}), and in a separate temporary profile without sign-ins for all other sites.`
+                : `in an isolated persistent DSH browser profile for selected sites (${this.signInSites.join(', ')}; ${this.signInMatch === 'exact' ? 'exact domain only' : 'domain and subdomains'}), and in a separate temporary profile without sign-ins for all other sites.`)
               : 'in a temporary isolated DSH browser without sign-ins (Keep sign-ins is limited to selected sites and none are selected yet).')
             : this.keepSignIns ? 'in the DSH browser, whose profile is kept: sites the user signed in to there are still signed in.' : 'in a separate agent browser without sign-ins.')) +
         ' Use opened.id as browserTab for page reads. For desktop fallback, copy nativeWindowHandle from windows and omit browserTab or use "desktop"; observe fresh before using desktop coordinates.' +
@@ -3185,17 +3350,17 @@ export class BrowserLane {
       reason = 'WCU_POLICY_DENIED: invalid request URL.';
     }
     const isMainFrame = !tab.mainFrameId || !params?.frameId || params.frameId === tab.mainFrameId;
-    if (!blocked && tab.browser?.allowedSite) {
+    if (!blocked && this.hasAllowlistConfinement(tab.browser)) {
       if (isDocument) {
         const siteCheck = this.isAllowedInTabBrowser(reqUrl, tab.browser);
         if (!siteCheck.allowed) {
           blocked = true;
           reason = isMainFrame
-            ? this.siteIsolationDeniedMessage(reqUrl, tab.browser.allowedSite, siteCheck.matchedSite)
+            ? this.siteIsolationDeniedMessage(reqUrl, tab.browser, siteCheck.matchedSite, tab.key)
             : '';
         }
       } else {
-        const subCheck = shouldBlockSubresourceInSiteScope(reqUrl, { site: tab.browser.allowedSite, sites: this.signInSites, match: this.signInMatch });
+        const subCheck = this.shouldBlockSubresourceInTabBrowser(reqUrl, tab.browser);
         if (subCheck.blocked) {
           blocked = true;
           reason = '';
@@ -3328,9 +3493,9 @@ export class BrowserLane {
     if (/^(?:chrome|edge|brave|about|chrome-extension|extension|moz-extension|devtools|view-source|chrome-error):/i.test(tab.url || '') && !/^about:blank$/i.test(tab.url))
       fail('BROWSER_INTERNAL_PAGE', `${this.describeTab(tab).url} is a browser page that the lane does not read or operate; navigate the tab to a web address with set_value ${tab.key}:address`);
     assertBrowserUrl(tab.url || 'about:blank', { env: this.env, approved: request?.policyApproved === true, approvedFileUrl: tab.approvedFileUrl, grants: request?.approvalGrants });
-    if (tab.browser?.allowedSite) {
+    if (this.hasAllowlistConfinement(tab.browser)) {
       const siteCheck = this.isAllowedInTabBrowser(tab.url || 'about:blank', tab.browser);
-      if (!siteCheck.allowed) throw new Error(this.siteIsolationDeniedMessage(tab.url || '', tab.browser.allowedSite, siteCheck.matchedSite));
+      if (!siteCheck.allowed) throw new Error(this.siteIsolationDeniedMessage(tab.url || '', tab.browser, siteCheck.matchedSite, tab.key));
     }
   }
 
@@ -3370,11 +3535,11 @@ export class BrowserLane {
     for (const [frameId, frame] of [...(tab.frames?.entries() ?? [])]) {
       if (frame.parentId && !/^about:(?:blank|srcdoc)$/i.test(frame.url ?? '')) {
         assertBrowserUrl(frame.url || 'about:blank', { env: this.env, approvedFileUrl: tab.approvedFileUrl });
-        if (tab.browser?.allowedSite) {
+        if (this.hasAllowlistConfinement(tab.browser)) {
           const siteCheck = this.isAllowedInTabBrowser(frame.url || '', tab.browser);
           if (!siteCheck.allowed) {
             tab.frames.delete(frameId);
-            throw new Error(this.siteIsolationDeniedMessage(frame.url || '', tab.browser.allowedSite, siteCheck.matchedSite));
+            throw new Error(this.siteIsolationDeniedMessage(frame.url || '', tab.browser, siteCheck.matchedSite, tab.key));
           }
         }
       }
@@ -3629,9 +3794,9 @@ export class BrowserLane {
       const { currentIndex, entries } = await this.send(tab, 'Page.getNavigationHistory');
       const entry = entries[currentIndex + (chord === 'alt+left' ? -1 : 1)];
       if (!entry) fail('BROWSER_NO_HISTORY', `there is no page to go ${chord === 'alt+left' ? 'back' : 'forward'} to`);
-      if (tab.browser?.allowedSite) {
+      if (this.hasAllowlistConfinement(tab.browser)) {
         const siteCheck = this.isAllowedInTabBrowser(entry.url || '', tab.browser);
-        if (!siteCheck.allowed) throw new Error(this.siteIsolationDeniedMessage(entry.url || '', tab.browser.allowedSite, siteCheck.matchedSite));
+        if (!siteCheck.allowed) throw new Error(this.siteIsolationDeniedMessage(entry.url || '', tab.browser, siteCheck.matchedSite, tab.key));
       }
       await this.send(tab, 'Page.navigateToHistoryEntry', { entryId: entry.id });
       return { navigated: chord === 'alt+left' ? 'back' : 'forward' };
@@ -3702,9 +3867,7 @@ export class BrowserLane {
       if (result.errorText) {
         tab.loading = false;
         if (result.errorText === 'net::ERR_BLOCKED_BY_CLIENT' && tab.lastBlockedReason) {
-          const reason = tab.lastBlockedReason;
-          tab.lastBlockedReason = null;
-          throw new Error(reason);
+          throw new Error(tab.lastBlockedReason);
         }
         fail('BROWSER_NAVIGATION_FAILED', `${url}: ${result.errorText}`);
       }
@@ -3765,6 +3928,39 @@ export class BrowserLane {
       await this.navigate(tab, url);
       await this.settle(tab, request, since);
     } catch (error) {
+      // If a newly created DSH tab's initial navigation is immediately blocked by
+      // site isolation (e.g. a 302 redirect to an external IdP), close only this
+      // newly created blank/error target and strip its tab id ONLY once closure
+      // is confirmed by Target.targetDestroyed or Target.getTargets.
+      if (tab.browser.source === 'agent' && /^BROWSER_SITE_ISOLATION_DENIED\b/.test(String(error?.message ?? ''))) {
+        let closeRes = null;
+        try { closeRes = await tab.browser.cdp.send('Target.closeTarget', { targetId: tab.targetId }, undefined, 3000); } catch { }
+        let confirmedClosed = false;
+        if (closeRes?.success === true) {
+          for (let i = 0; i < 16 && !tab.closed; i++) await sleep(25);
+          if (tab.closed) {
+            confirmedClosed = true;
+          } else {
+            try {
+              const { targetInfos } = await tab.browser.cdp.send('Target.getTargets', {}, undefined, 2000);
+              if (Array.isArray(targetInfos) && targetInfos.every(info => info.targetId !== tab.targetId)) {
+                confirmedClosed = true;
+              }
+            } catch { }
+          }
+        }
+        if (confirmedClosed) {
+          this.tabs.delete(tab.key);
+          this.byTarget.delete(tab.targetId);
+          if (tab.sessionId) this.bySession.delete(tab.sessionId);
+          tab.closed = true;
+          const cleaned = String(error.message).replace(
+            /To leave this page: close it with close_window on browserTab [^,]+, or set_value [^ ]+ to return to an allowed page\./,
+            'The newly opened tab was closed automatically.'
+          );
+          if (cleaned !== error.message) throw new Error(cleaned, { cause: error });
+        }
+      }
       this.reclassifyIfBrowserDead(tab.browser, error, { tabKey: tab.key });
     }
     const afterProbe = this.probeBrowserLiveness(tab.browser);
@@ -3872,7 +4068,9 @@ export class BrowserLane {
         throw new Error('WCU_APPROVAL_REQUIRED: accessing this existing browser tab requires approval.');
       }
     }
-    if (!/:address$/.test(args.elementId ?? '')) this.guardPage(tab, request);
+    const skipGuardForRecovery = /:address$/.test(args.elementId ?? '')
+      || (action === 'close_window' && tab.browser.source === 'agent');
+    if (!skipGuardForRecovery) this.guardPage(tab, request);
     await this.working(tab, call);
     // An open alert/confirm/prompt blocks the page: every other call would hang.
     if (tab.dialog) {
@@ -3923,8 +4121,12 @@ export class BrowserLane {
         await tab.browser.cdp.send('Target.activateTarget', { targetId: tab.targetId });
         return { meta: { ok: true, action, channel: 'browser', tab: this.describeTab(tab), activated: true, verification: 'sent' } };
       case 'close_window': {
-        await this.untilDialog(tab, this.send(tab, 'Page.close'));
-        for (let i = 0; i < 20 && !tab.closed && !tab.dialog; i++) await sleep(50);
+        await this.untilDialog(tab, this.send(tab, 'Page.close').catch(() => { }));
+        for (let i = 0; i < 6 && !tab.closed && !tab.dialog; i++) await sleep(50);
+        if (!tab.closed && !tab.dialog && tab.browser.source === 'agent' && (/^chrome-error:/i.test(tab.url || '') || tab.lastBlockedReason)) {
+          await tab.browser.cdp.send('Target.closeTarget', { targetId: tab.targetId }, undefined, 3000).catch(() => { });
+        }
+        for (let i = 0; i < 14 && !tab.closed && !tab.dialog; i++) await sleep(50);
         if (tab.dialog) return { meta: { ok: true, action, channel: 'browser', tab: this.describeTab(tab), closed: false, dialog: tab.dialog, verification: 'sent', verificationNote: 'The page asks before it closes: keypress Enter closes it, Escape keeps it open.' } };
         return { meta: { ok: true, action, channel: 'browser', tab: this.describeTab(tab), closed: Boolean(tab.closed), verification: tab.closed ? 'observed' : 'sent', ...(tab.closed ? {} : { verificationNote: 'The tab has not closed yet; list_windows shows whether it is gone.' }) } };
       }
@@ -4034,9 +4236,9 @@ export class BrowserLane {
         case 'set_value': {
           if (address) {
             const url = this.normalizeUrl(args.value, request);
-            if (tab.browser?.allowedSite) {
+            if (this.hasAllowlistConfinement(tab.browser)) {
               const siteCheck = this.isAllowedInTabBrowser(url, tab.browser);
-              if (!siteCheck.allowed) throw new Error(this.siteIsolationDeniedMessage(url, tab.browser.allowedSite, siteCheck.matchedSite));
+              if (!siteCheck.allowed) throw new Error(this.siteIsolationDeniedMessage(url, tab.browser, siteCheck.matchedSite, tab.key));
             }
             tab.approvedFileUrl = /^file:/i.test(url) ? canonicalFileUrl(url) : undefined;
             await this.navigate(tab, url);
@@ -4157,7 +4359,7 @@ export class BrowserLane {
       tab.requests.clear();
     }
     // What the action set off beyond this page: new tabs, downloads, a file chooser, a load still running.
-    if (tab.browser?.allowedSite && tab.openedTabs.some(item => !item.closed && (!item.url || /^about:blank$/i.test(item.url)))) {
+    if (this.hasAllowlistConfinement(tab.browser) && tab.openedTabs.some(item => !item.closed && (!item.url || /^about:blank$/i.test(item.url)))) {
       for (let wait = Date.now() + 600; Date.now() < wait && tab.openedTabs.some(item => !item.closed && (!item.url || /^about:blank$/i.test(item.url)));) {
         await sleep(30);
       }
@@ -4165,8 +4367,10 @@ export class BrowserLane {
     const opened = tab.openedTabs.splice(0).filter(item => !item.closed).map(item => this.describeTab(item));
     const blockedPopups = (tab.blockedPopups ?? []).splice(0);
     const blockedNavigation = tab.lastBlockedReason || null;
-    if (blockedNavigation && (/^chrome-error:/i.test(tab.url || '') || (tab.browser?.allowedSite && !this.isAllowedInTabBrowser(tab.url || 'about:blank', tab.browser).allowed))) {
-      tab.lastBlockedReason = null;
+    if (blockedNavigation && (/^chrome-error:/i.test(tab.url || '') || (this.hasAllowlistConfinement(tab.browser) && !this.isAllowedInTabBrowser(tab.url || 'about:blank', tab.browser).allowed))) {
+      // Keep tab.lastBlockedReason intact while the tab rests on chrome-error so
+      // subsequent reads keep showing the actionable site-isolation guidance;
+      // close_window or set_value <tab>:address clears it cleanly.
       throw new Error(blockedNavigation);
     }
     tab.lastBlockedReason = null;
@@ -4400,8 +4604,8 @@ export class BrowserLane {
     const natUnreachable = Boolean(this.inWsl && (attachCandidate?.natUnreachable || (this._wslNetworkingConfirmed && this._wslNetworkingMode === 'nat')));
     const networkingUnknown = Boolean(this.inWsl && !natUnreachable && (attachCandidate?.networkingUnknown || this._wslNetworkingUnknown));
     const now = Date.now();
-    return { enabled: !this.disabled, visible: this.env.WCU_BROWSER_HEADLESS !== '1', app: this.app, ...(this.resolvedApp !== undefined ? { resolvedApp: this.resolvedApp } : {}), keepSignIns: this.keepSignIns, ...(this.keepSignIns ? { signInMode: this.signInMode, ...(this.signInMode === 'allowlist' ? { signInMatch: this.signInMatch, signInSites: this.signInSites } : {}) } : {}), ...(this.inWsl && this.keepSignIns ? { keptProfileUnsupportedInWsl: true } : {}), agent: this.agentStartup(),
-      agentBrowser: executable?.path ?? null, agentProfile: this.agentDir, ...(!this.inWsl && this.keepSignIns && this.signInMode === 'all' && executable ? { keptProfile: this.keptDir(executable) } : {}), ...(!this.inWsl && this.keepSignIns && this.signInMode === 'allowlist' && executable ? { keptSiteProfiles: Object.fromEntries(this.signInSites.map(site => [site, this.keptDir(executable, site)])) } : {}),
+    return { enabled: !this.disabled, visible: this.env.WCU_BROWSER_HEADLESS !== '1', app: this.app, ...(this.resolvedApp !== undefined ? { resolvedApp: this.resolvedApp } : {}), keepSignIns: this.keepSignIns, ...(this.keepSignIns ? { signInMode: this.signInMode, ...(this.signInMode === 'allowlist' ? { signInMatch: this.signInMatch, signInIsolation: this.signInIsolation, signInSites: this.signInSites } : {}) } : {}), ...(this.inWsl && this.keepSignIns ? { keptProfileUnsupportedInWsl: true } : {}), agent: this.agentStartup(),
+      agentBrowser: executable?.path ?? null, agentProfile: this.agentDir, ...(!this.inWsl && this.keepSignIns && this.signInMode === 'all' && executable ? { keptProfile: this.keptDir(executable) } : {}), ...(!this.inWsl && this.keepSignIns && this.signInMode === 'allowlist' && executable ? (this.signInIsolation === 'shared' ? { keptAllowlistProfile: this.keptDir(executable, null, { sharedAllowlist: true }) } : { keptSiteProfiles: Object.fromEntries(this.signInSites.map(site => [site, this.keptDir(executable, site)])) }) : {}),
       endpoints: [...this.candidates(),...(attachCandidate?[attachCandidate]:[])].map(candidate => ({ name: candidate.name, source: candidate.source })),
       ...(this.attachUser ? { attachUser: natUnreachable
         ? { enabled: true, available: false, status: 'natUnreachable', error: NAT_UNREACHABLE_MESSAGE }
