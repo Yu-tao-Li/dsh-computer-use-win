@@ -276,6 +276,56 @@ function assertExtensionCompatibleKeyEvent(params) {
     assert.equal(sent.filter(e => e.params.type === 'keyUp').length, 2, 'Early close race must immediately replay keyUp once');
   }
 
+  // 1g6b. Codex Round-3 P1: Back-to-back dialogs where dialog 1 closes and dialog 2 opens BEFORE
+  //       the first Page.handleJavaScriptDialog RPC resolves MUST keep dialog 2 intact, defer pendingKeyUps
+  //       until dialog 2 closes, and replay exactly once (never early, never lost, never duplicated).
+  {
+    let handleCalls = 0;
+    const { tab, sent } = makeTab(async (method, _params, _sessionId, _sent, curTab) => {
+      if (method === 'Page.handleJavaScriptDialog') {
+        handleCalls++;
+        if (handleCalls === 1) {
+          // Dialog 1 closes, then successor Dialog 2 immediately opens before RPC returns.
+          lane.onEvent(curTab.browser, { method: 'Page.javascriptDialogClosed', sessionId: 'sess-1', params: { result: true } });
+          lane.onEvent(curTab.browser, { method: 'Page.javascriptDialogOpening', sessionId: 'sess-1', params: { type: 'confirm', message: 'second dialog' } });
+          await delay(20);
+        } else if (handleCalls === 2) {
+          lane.onEvent(curTab.browser, { method: 'Page.javascriptDialogClosed', sessionId: 'sess-1', params: { result: true } });
+        }
+      }
+      return {};
+    });
+    setTimeout(() => {
+      lane.onEvent(tab.browser, { method: 'Page.javascriptDialogOpening', sessionId: 'sess-1', params: { type: 'alert', message: 'first dialog' } });
+    }, 40);
+    const holdRes = await lane.key(tab, ['k'], { holdMs: 2000 });
+    assert.equal(holdRes.releasedEarly, 'dialog');
+    assert.equal(tab.activeDialogId, 1);
+    const upsAfterHold = sent.filter(e => e.params.type === 'keyUp').length;
+    assert.equal(upsAfterHold, 1);
+
+    // Answer dialog 1 -> dialog 2 opens before RPC returns.
+    const ans1 = await lane.key(tab, ['Enter']);
+    assert.equal(ans1.handledDialog, 'accepted');
+    assert.equal(tab.activeDialogId, 2, 'Successor dialog 2 generation must remain active');
+    assert.deepEqual(tab.dialog, { type: 'confirm', message: 'second dialog' }, 'Late RPC return for dialog 1 must NOT wipe successor dialog 2');
+    assert.equal(sent.filter(e => e.params.type === 'keyUp').length, upsAfterHold, 'Pending keyUp must NOT fire while successor dialog 2 is open');
+    assert.ok(tab.pendingKeyUps?.events?.length === 1, 'Pending keyUp must stay deferred for successor dialog 2 (never lost)');
+    assert.equal(tab.pendingKeyUps.dialogId, 2, 'Deferred pendingKeyUps must rebind to successor dialog 2');
+
+    // Now answer dialog 2 -> pendingKeyUps replays once cleanly, and duplicate close is a no-op.
+    const ans2 = await lane.key(tab, ['Enter']);
+    assert.equal(ans2.handledDialog, 'accepted');
+    assert.equal(tab.dialog, null);
+    assert.equal(tab.activeDialogId, null);
+    assert.equal(tab.pendingKeyUps, null);
+    assert.equal(sent.filter(e => e.params.type === 'keyUp').length, upsAfterHold + 1, 'Dismissing successor dialog 2 must replay pending keyUp exactly once');
+
+    lane.onEvent(tab.browser, { method: 'Page.javascriptDialogClosed', sessionId: 'sess-1', params: { result: true } });
+    await lane.settlePendingKeyUps(tab, 500);
+    assert.equal(sent.filter(e => e.params.type === 'keyUp').length, upsAfterHold + 1, 'Duplicate close after successor dialog must not double-replay');
+  }
+
   // 1g7. Slow keyDown ack respects mid-ack cancellation & tight batch deadline without waiting for 15s CDP default.
   {
     const { tab, sent } = makeTab(async (_method, params) => {

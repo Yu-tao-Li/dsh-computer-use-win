@@ -3799,6 +3799,18 @@ export class BrowserLane {
   schedulePendingKeyUpFlush(tab, closedDialogId = null, timeoutMs = 500) {
     const pending = tab.pendingKeyUps;
     if (!pending) return tab.pendingKeyUpFlush ?? Promise.resolve({ status: 'none', sent: 0 });
+    if (tab.dialog) {
+      // A successor dialog is already open: keep pending keyUps bound to it
+      // rather than flushing early or discarding them.
+      if (!this.matchesHoldTarget(tab, pending)) {
+        tab.pendingKeyUps = null;
+        const res = { status: 'stale', sent: 0 };
+        tab.lastPendingKeyUpFlush = res;
+        return Promise.resolve(res);
+      }
+      pending.dialogId = tab.activeDialogId ?? null;
+      return Promise.resolve({ status: 'deferred', sent: 0 });
+    }
     if (pending.dialogId !== null && closedDialogId !== null && pending.dialogId !== closedDialogId) {
       return tab.pendingKeyUpFlush ?? Promise.resolve({ status: 'mismatch', sent: 0 });
     }
@@ -3829,22 +3841,35 @@ export class BrowserLane {
 
   async replayPendingKeyUps(tab, pending, timeoutMs = 500) {
     if (!pending?.events?.length) return { status: 'none', sent: 0 };
-    if (tab.dialog) {
-      const res = { status: 'blocked', sent: 0 };
+    if (!this.matchesHoldTarget(tab, pending)) {
+      const res = { status: 'stale', sent: 0 };
       tab.lastPendingKeyUpFlush = res;
       return res;
     }
-    if (!this.matchesHoldTarget(tab, pending)) {
-      const res = { status: 'stale', sent: 0 };
+    if (tab.dialog) {
+      // A successor dialog opened before replay ran: defer release until it closes.
+      if (!tab.pendingKeyUps) {
+        tab.pendingKeyUps = { ...pending, dialogId: tab.activeDialogId ?? null };
+      }
+      const res = { status: 'deferred', sent: 0 };
       tab.lastPendingKeyUpFlush = res;
       return res;
     }
     const deadline = performance.now() + Math.max(1, timeoutMs);
     let sent = 0;
     let failed = false;
+    let deferred = false;
     for (const upEvent of pending.events) {
-      if (tab.dialog || !this.matchesHoldTarget(tab, pending)) {
+      if (!this.matchesHoldTarget(tab, pending)) {
         failed = true;
+        break;
+      }
+      if (tab.dialog) {
+        const remaining = pending.events.slice(sent);
+        if (remaining.length && !tab.pendingKeyUps) {
+          tab.pendingKeyUps = { ...pending, dialogId: tab.activeDialogId ?? null, events: remaining };
+        }
+        deferred = true;
         break;
       }
       const left = Math.floor(deadline - performance.now());
@@ -3857,7 +3882,7 @@ export class BrowserLane {
         break;
       }
     }
-    const res = { status: failed ? 'failed' : 'flushed', sent };
+    const res = { status: deferred ? 'deferred' : failed ? 'failed' : 'flushed', sent };
     tab.lastPendingKeyUpFlush = res;
     return res;
   }
@@ -3946,8 +3971,12 @@ export class BrowserLane {
         // Accepting a prompt answers with the text given by type_text, else its default, as Enter would.
         const promptText = dialog.type === 'prompt' && accept ? dialog.text ?? dialog.defaultPrompt : undefined;
         await this.send(tab, 'Page.handleJavaScriptDialog', { accept, ...(promptText !== undefined ? { promptText } : {}) });
-        if (tab.activeDialogId === closedDialogId) tab.activeDialogId = null;
-        tab.dialog = null;
+        // Only clear the specific dialog generation we answered; a successor
+        // dialog opened before this RPC returned must stay intact.
+        if (tab.activeDialogId === closedDialogId && tab.dialog === dialog) {
+          tab.activeDialogId = null;
+          tab.dialog = null;
+        }
         if (dialog.type === 'beforeunload' && !accept) tab.loading = false;
         const flushResult = await this.schedulePendingKeyUpFlush(tab, closedDialogId, 500);
         return {
