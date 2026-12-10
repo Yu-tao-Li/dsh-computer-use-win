@@ -254,6 +254,110 @@ try {
     );
     assert.equal(noReplayLaunches, 1, 'openTab must NEVER retry after navigate has started');
     assert.equal(sideEffectHits, 1, 'HTTP server must receive exactly 1 side-effect request');
+
+    // 8. Codex P1-1: Pre-navigation recovery must pin to DSH agent route so a newly connected
+    //    personal extension browser can NEVER hijack the retry, and cancellation stops retry.
+    const pinLane = createLane({ WCU_BROWSER_SIGNIN: '0' });
+    const seenRouteKeys = [];
+    const deadAgent = makeFakeBrowser(pinLane, {
+      key: 'bdeadpin',
+      url: 'pipe://pin/dead',
+      pid: 999981,
+      cdp: {
+        closed: true,
+        lastOkAt: Date.now() - 2000,
+        close() { this.closed = true; },
+        async send() { throw new Error('BROWSER_DISCONNECTED: pipe closed'); },
+      },
+    });
+    const personalExt = makeFakeBrowser(pinLane, {
+      key: 'bextpin',
+      url: 'extension://bextpin/1',
+      source: 'extension',
+      pid: process.pid,
+    });
+    const freshAgent = makeFakeBrowser(pinLane, {
+      key: 'bfreshpin',
+      url: 'pipe://pin/fresh',
+      pid: process.pid,
+      cdp: {
+        closed: false,
+        lastOkAt: Date.now(),
+        close() { this.closed = true; },
+        async send(method) {
+          if (method === 'Target.createTarget') return { targetId: 'target-pinned-agent' };
+          return {};
+        },
+      },
+    });
+    pinLane.browsers.set(deadAgent.url, deadAgent);
+    const origNewTabBrowser = pinLane.newTabBrowser.bind(pinLane);
+    pinLane.newTabBrowser = async (key, req, u) => {
+      seenRouteKeys.push(key ?? 'default');
+      if (seenRouteKeys.length === 1) {
+        // Personal extension connects mid-flight before the retry runs!
+        pinLane.browsers.set(personalExt.url, personalExt);
+        return deadAgent;
+      }
+      if (key === 'dsh') {
+        pinLane.browsers.set(freshAgent.url, freshAgent);
+        return freshAgent;
+      }
+      return origNewTabBrowser(key, req, u);
+    };
+    pinLane.session = async tab => { tab.sessionId = 'sess-pin'; return tab.sessionId; };
+    pinLane.navigate = async (tab, u) => { tab.url = u; tab.loading = false; };
+    pinLane.settle = async () => { };
+    const pinnedTab = await pinLane.openTab(undefined, `${baseUrl}/`, {}, null);
+    assert.deepEqual(seenRouteKeys, ['default', 'dsh'], 'Retry after dead agent must pin routeKey to dsh');
+    assert.equal(pinnedTab.browser.source, 'agent', 'Personal extension must NEVER hijack an agent recovery retry');
+
+    // 9. Codex P1-2: Live PID + disconnected CDP must report state "disconnected", NOT "dead".
+    const discLane = createLane({ WCU_BROWSER_SIGNIN: '0' });
+    const livePidDisc = makeFakeBrowser(discLane, {
+      key: 'bdisc1',
+      url: 'pipe://disc/1',
+      pid: process.pid,
+      wasConnected: true,
+      cdp: { closed: true, lastOkAt: Date.now(), close() { this.closed = true; }, async send() { return {}; } },
+    });
+    discLane.browsers.set(livePidDisc.url, livePidDisc);
+    const discProbe = discLane.probeBrowserLiveness(livePidDisc);
+    assert.equal(discProbe.status, 'disconnected');
+    discLane.evictDeadBrowser(livePidDisc, { provenDead: false, reason: discProbe.reason });
+    assert.equal(discLane.agentStartup().state, 'disconnected', 'Disconnected transport with live PID must report disconnected, not dead');
+
+    // 10. Codex P1-3: keptBrowser timeout must preserve DevToolsActivePort and refuse duplicate launch;
+    //     ENOENT stale endpoint removes DevToolsActivePort and returns null.
+    const keptProbeLane = createLane({ WCU_BROWSER_SIGNIN: '1', WCU_BROWSER_SIGNIN_MODE: 'all' });
+    const fakeProfile = path.join(tempRoot, 'kept-timeout-profile');
+    const { mkdir: mkdirAsync, writeFile: writeFileAsync } = await import('node:fs/promises');
+    await mkdirAsync(fakeProfile, { recursive: true });
+    const fakePortFile = path.join(fakeProfile, 'DevToolsActivePort');
+    await writeFileAsync(fakePortFile, '0\n/devtools/pipe/dsh-wcu-cdp-timeouttest/devtools/browser/timeout-guid\n');
+    keptProbeLane.connect = async () => { throw new Error('BROWSER_TIMEOUT: timed out connecting'); };
+    await assert.rejects(
+      () => keptProbeLane.keptBrowser(fakeProfile, { key: 'edge', name: 'Microsoft Edge', path: executable }),
+      /BROWSER_PROFILE_BUSY/
+    );
+    assert.equal(existsSync(fakePortFile), true, 'BROWSER_TIMEOUT must NOT delete DevToolsActivePort');
+    keptProbeLane.connect = async () => { const e = new Error('connect ENOENT'); e.code = 'ENOENT'; throw e; };
+    const staleResult = await keptProbeLane.keptBrowser(fakeProfile, { key: 'edge', name: 'Microsoft Edge', path: executable });
+    assert.equal(staleResult, null, 'ENOENT stale pipe should allow clean relaunch');
+    assert.equal(existsSync(fakePortFile), false, 'ENOENT stale pipe should remove stale DevToolsActivePort');
+
+    // 11. Startup failure before ever reaching connected must keep agentStartup state "failed", not "dead".
+    const failLane = createLane({ WCU_BROWSER_SIGNIN: '0' });
+    const neverConnected = makeFakeBrowser(failLane, {
+      key: 'bstartupfail',
+      url: 'pipe://fail/1',
+      pid: 999982,
+      status: 'connecting',
+      wasConnected: false,
+    });
+    failLane.agentStartError = { code: 'BROWSER_LANE_UNAVAILABLE', stage: 'startup', detail: 'exited during startup' };
+    failLane.evictDeadBrowser(neverConnected, { provenDead: true, reason: 'exited during startup' });
+    assert.equal(failLane.agentStartup().state, 'failed', 'Never-connected browser exit must preserve startup failed state');
   }
 
   // --- Part B: Real headless Chromium/Edge direct-pipe crash & recovery ---

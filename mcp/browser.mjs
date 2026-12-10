@@ -1401,11 +1401,19 @@ export class BrowserLane {
       }
     }
     if (browser.child && (browser.child.exitCode !== null || browser.child.signalCode !== null)) {
-      const distinctAliveBrowserPid = hasOwnPid && browser.pid !== browser.child.pid && pidProbe?.known && pidProbe.alive;
-      if (!distinctAliveBrowserPid) {
-        const why = browser.child.signalCode ? `signal ${browser.child.signalCode}` : `exit code ${browser.child.exitCode}`;
-        return { status: 'dead', reason: `browser process exited (${why})`, pid: browser.pid ?? browser.child.pid };
+      const distinctBrowserPid = hasOwnPid && browser.pid !== browser.child.pid;
+      if (distinctBrowserPid) {
+        if (pidProbe?.known && !pidProbe.alive) {
+          return { status: 'dead', reason: `process ${browser.pid} is no longer running`, pid: browser.pid };
+        }
+        // Launcher exited while real browser PID is alive or unknown: never falsely report dead.
+        if (browser.cdp?.closed || (browser.status !== undefined && browser.status !== 'connected')) {
+          return { status: 'disconnected', reason: browser.cdp?.closedError?.message || 'DevTools connection closed', pid: browser.pid };
+        }
+        return { status: 'alive', pid: browser.pid };
       }
+      const why = browser.child.signalCode ? `signal ${browser.child.signalCode}` : `exit code ${browser.child.exitCode}`;
+      return { status: 'dead', reason: `browser process exited (${why})`, pid: browser.pid ?? browser.child.pid };
     }
     if (browser.cdp?.closed || (browser.status !== undefined && browser.status !== 'connected')) {
       return { status: 'disconnected', reason: browser.cdp?.closedError?.message || 'DevTools connection closed', pid: browser.pid };
@@ -1463,7 +1471,7 @@ export class BrowserLane {
       }
       void this.runRecordingCleanups(key);
     }
-    if (browser.source === 'agent' && !intentional) {
+    if (browser.source === 'agent' && !intentional && browser.wasConnected !== false) {
       const slotKey = browser.agentSlot || 'ephemeral';
       const hasLiveSlotReplacement = [...this.browsers.values()].some(
         other => other !== browser && other.source === 'agent' && (other.agentSlot || 'ephemeral') === slotKey
@@ -1475,6 +1483,7 @@ export class BrowserLane {
           slotKey,
           ...(browser.allowedSite ? { site: browser.allowedSite } : {}),
           processId: browser.pid ?? null,
+          provenDead: Boolean(provenDead),
           exitedAt,
           reason: browser.evictReason,
         });
@@ -1490,7 +1499,7 @@ export class BrowserLane {
     if (personal(browser) || this.inWsl) this.syncUserTabs();
     if (personal(browser)) {
       const attempt = this.attachAttempts.get(browser.key);
-      if (attempt?.url === browser.url && attempt.status === 'connected') attempt.status = 'disconnected';
+      if (attempt && attempt.url === browser.url && attempt.status === 'connected') attempt.status = 'disconnected';
       if (browser.source === 'extension') this.extensionStateChanged();
     }
     try { browser.cdp?.fail(err); } catch { }
@@ -2018,6 +2027,7 @@ export class BrowserLane {
       url: candidate.url,
       child: candidate.child,
       status: 'connecting',
+      wasConnected: false,
       fs: candidate.fs ?? (this.inWsl && (candidate.source === 'user' || candidate.source === 'extension') ? 'win32' : this.inWsl ? 'linux' : 'win32'),
       pidNs: candidate.pidNs ?? (candidate.source === 'user' || candidate.source === 'extension' ? 'win32' : this.pidNs),
     };
@@ -2047,6 +2057,7 @@ export class BrowserLane {
       }
       if (timedOut) fail('BROWSER_TIMEOUT', 'DevTools connected after the startup deadline');
       record.status = 'connected';
+      record.wasConnected = true;
       return record;
     })();
     const timed = timeoutMs > 0
@@ -2129,14 +2140,26 @@ export class BrowserLane {
       return { state: 'ready', ...(exitedSlots.length ? { exitedSlots } : {}) };
     }
     if (exitedSlots.length > 0) {
+      const deadSlots = exitedSlots.filter(slot => slot.provenDead);
+      if (deadSlots.length > 0) {
+        const latest = deadSlots[deadSlots.length - 1];
+        return {
+          state: 'dead',
+          processId: latest.processId,
+          exitedAt: latest.exitedAt,
+          reason: latest.reason,
+          exitedSlots,
+          hint: 'The DSH browser process exited; call set_value elementId "new-tab" with a URL to relaunch it automatically (saved sign-in profiles are preserved).',
+        };
+      }
       const latest = exitedSlots[exitedSlots.length - 1];
       return {
-        state: 'dead',
+        state: 'disconnected',
         processId: latest.processId,
         exitedAt: latest.exitedAt,
         reason: latest.reason,
         exitedSlots,
-        hint: 'The DSH browser process exited; call set_value elementId "new-tab" with a URL to relaunch it automatically (saved sign-in profiles are preserved).',
+        hint: 'The DSH browser DevTools connection closed (process exit not confirmed); call set_value elementId "new-tab" with a URL to reconnect or relaunch.',
       };
     }
     if (this.agentStartError) return { state: 'failed', error: this.agentStartError };
@@ -2412,12 +2435,18 @@ export class BrowserLane {
     if (!url) return null;
     let browser;
     try { browser = await this.connect({ url, name: browserLabel, source: 'agent' }, 3000); }
-    catch {
+    catch (error) {
       this.backoff.delete(url);
-      if (activePort(profile) === url) {
-        try { rmSync(path.join(profile, 'DevToolsActivePort'), { force: true }); } catch { }
+      const errDetail = `${error?.code ?? ''} ${error?.cause?.code ?? ''} ${error?.message ?? ''}`;
+      const isTimeout = /^BROWSER_TIMEOUT\b/i.test(String(error?.message ?? '')) || /\bETIMEDOUT\b/i.test(errDetail);
+      const isStaleEndpoint = !isTimeout && /\b(?:ENOENT|ECONNREFUSED|EPIPE|ENOTFOUND|ECONNRESET)\b/i.test(errDetail);
+      if (isStaleEndpoint) {
+        if (activePort(profile) === url) {
+          try { rmSync(path.join(profile, 'DevToolsActivePort'), { force: true }); } catch { }
+        }
+        return null;
       }
-      return null;
+      fail('BROWSER_PROFILE_BUSY', `Could not connect to the kept DSH browser (${error?.message || 'temporary connection error'}); its DevToolsActivePort file was kept to avoid launching a duplicate browser. Retry shortly.`);
     }
     browser.kept = profile;
     const closeAndClear = async () => {
@@ -3626,10 +3655,12 @@ export class BrowserLane {
   async openTab(browserKey, value, request, call) {
     const url = this.normalizeUrl(value, request);
     let tab = null;
+    let routeKey = browserKey;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const browser = await this.newTabBrowser(browserKey, request, url);
+      if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled before opening tab');
+      const browser = await this.newTabBrowser(routeKey, request, url);
       browser.usedAt = Date.now();
-      const canAutoRecover = attempt === 0 && browser.source === 'agent' && (!browserKey || browserKey === DSH_BROWSER);
+      const canAutoRecover = attempt === 0 && browser.source === 'agent' && (!routeKey || routeKey === DSH_BROWSER);
       let createdTab = null;
       try {
         const firstVisibleWindow = browser.source === 'agent' && !browser.headless && ![...this.tabs.values()].some(item => item.browser === browser && !item.closed);
@@ -3652,7 +3683,13 @@ export class BrowserLane {
           || /^BROWSER_(?:PROCESS_EXITED|DISCONNECTED)\b/.test(String(error?.message ?? ''));
         if (transportLost) {
           this.evictDeadBrowser(browser, { provenDead: probe.status === 'dead', reason: probe.reason || error.message });
-          if (canAutoRecover && !request?.cancelled) continue;
+          if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled while recovering browser');
+          if (canAutoRecover) {
+            // Pin the 1-shot recovery retry to the dedicated DSH browser route so a
+            // newly connected personal extension can never hijack the retry.
+            routeKey = DSH_BROWSER;
+            continue;
+          }
           if (probe.status === 'dead') throw new Error(this.processExitedMessage(browser, probe.reason));
           throw error;
         }
