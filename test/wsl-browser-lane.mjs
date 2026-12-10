@@ -653,14 +653,15 @@ try {
       ),
       '/mnt/d/Users/Bob/AppData/Local'
     );
-    // The default lookup reads `cmd /u` output as UTF-16LE, so a non-ASCII
-    // Windows profile path survives whatever the console code page is.
+    // The default lookup reads `cmd /d /u /v:off /c set LOCALAPPDATA` as UTF-16LE,
+    // so non-ASCII paths and cmd metacharacters (`&`, `!`, spaces) never enter cmd parsing.
     {
       const profile = 'C:\\Users\\\u5f20\u4e09\\AppData\\Local';
+      const specialProfile = 'C:\\Users\\\u5f20 \u4e09 & Co!1\\AppData\\Local';
       const calls = [];
       const utf16Cmd = (file, args, options, callback) => {
         calls.push({ file, args, options });
-        callback(null, Buffer.from(profile + '\r\n', 'utf16le'));
+        callback(null, Buffer.from(`LOCALAPPDATA=${profile}\r\n`, 'utf16le'));
       };
       assert.equal(
         await resolveWindowsLocalAppData({}, { execFile: utf16Cmd, convert: () => '' }),
@@ -668,15 +669,57 @@ try {
       );
       assert.equal(calls.length, 1);
       assert.equal(calls[0].file, 'cmd.exe');
-      assert.deepEqual(calls[0].args, ['/d', '/u', '/c', 'echo', '%LOCALAPPDATA%']);
+      assert.deepEqual(calls[0].args, ['/d', '/u', '/v:off', '/c', 'set', 'LOCALAPPDATA']);
       assert.equal(calls[0].options.encoding, 'buffer');
-      if (process.platform === 'win32') {
-        // The real cmd.exe, which WSL interop starts as well.
-        const realCmd = (file, args, options, callback) =>
-          execFile(file, args, { ...options, env: { ...process.env, LOCALAPPDATA: profile } }, callback);
+
+      // UTF-16LE BOM, case-insensitive key, and same-prefix sibling variables
+      const bomAndPrefix = (_file, _args, _options, callback) =>
+        callback(null, Buffer.from(`\uFEFFLOCALAPPDATA_EXTRA=C:\\Wrong\r\nlocalappdata=${specialProfile}\r\n`, 'utf16le'));
+      assert.equal(
+        await resolveWindowsLocalAppData({}, { execFile: bomAndPrefix, convert: () => '' }),
+        '/mnt/c/Users/\u5f20 \u4e09 & Co!1/AppData/Local'
+      );
+
+      // Missing exact LOCALAPPDATA (only sibling prefix), duplicate lines, stray output, non-drive path
+      for (const badOut of [
+        'LOCALAPPDATA_EXTRA=C:\\OnlyPrefix\r\n',
+        `LOCALAPPDATA=${profile}\r\nLOCALAPPDATA=${profile}\r\n`,
+        `AutoRun banner\r\nLOCALAPPDATA=${profile}\r\n`,
+        'LOCALAPPDATA=\\\\server\\share\\Local\r\n',
+        ''
+      ]) {
+        const badCmd = (_file, _args, _options, callback) =>
+          callback(null, Buffer.from(badOut, 'utf16le'));
         assert.equal(
-          await resolveWindowsLocalAppData({}, { execFile: realCmd, convert: () => '' }),
-          '/mnt/c/Users/\u5f20\u4e09/AppData/Local'
+          await resolveWindowsLocalAppData({}, { execFile: badCmd, convert: () => '' }),
+          null,
+          `Must reject unexpected set output: ${JSON.stringify(badOut)}`
+        );
+      }
+
+      if (process.platform === 'win32') {
+        // Real cmd.exe (as started via WSL interop) with Chinese, spaces, `&`, `!`, and a same-prefix sibling var.
+        for (const realProfile of [profile, specialProfile]) {
+          const realCmd = (file, args, options, callback) =>
+            execFile(
+              file,
+              args,
+              { ...options, env: { ...process.env, LOCALAPPDATA: realProfile, LOCALAPPDATA_SIBLING: 'C:\\Ignored' } },
+              callback
+            );
+          assert.equal(
+            await resolveWindowsLocalAppData({}, { execFile: realCmd, convert: () => '' }),
+            `/mnt/c/${realProfile.slice(3).replace(/\\/g, '/')}`
+          );
+        }
+        // Missing LOCALAPPDATA in real cmd.exe returns null cleanly.
+        const missingEnv = { ...process.env, LOCALAPPDATA_SIBLING: 'C:\\Ignored' };
+        for (const k of Object.keys(missingEnv)) if (k.toUpperCase() === 'LOCALAPPDATA') delete missingEnv[k];
+        const missingCmd = (file, args, options, callback) =>
+          execFile(file, args, { ...options, env: missingEnv }, callback);
+        assert.equal(
+          await resolveWindowsLocalAppData({}, { execFile: missingCmd, convert: () => '' }),
+          null
         );
       }
     }

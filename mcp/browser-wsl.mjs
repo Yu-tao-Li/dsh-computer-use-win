@@ -366,6 +366,24 @@ function runCommandAsync(file, args, timeoutMs, { utf16 = false, execFileImpl = 
 
 let cachedWinLocalAppData;
 
+export function parseSetLocalAppData(output) {
+  const cleaned = String(output ?? '').replace(/^\uFEFF/, '');
+  const lines = cleaned.split(/\r?\n/).filter(line => line.length > 0);
+  if (!lines.length) return null;
+  let found = null;
+  for (const line of lines) {
+    // `cmd /d /u /v:off /c set LOCALAPPDATA` lists only variables whose names
+    // start with LOCALAPPDATA. Reject any unexpected or duplicate line.
+    if (!/^LOCALAPPDATA[^=]*=/i.test(line)) return null;
+    const match = /^LOCALAPPDATA=(.*)$/i.exec(line);
+    if (!match) continue;
+    if (found !== null) return null;
+    found = match[1];
+  }
+  if (!found || found === '%LOCALAPPDATA%' || !/^[A-Za-z]:[\\/]/.test(found)) return null;
+  return found;
+}
+
 export async function resolveWindowsLocalAppData(env = process.env, opts = {}) {
   const override = String(env.WCU_WIN_LOCALAPPDATA ?? '').trim();
   if (override) {
@@ -377,16 +395,25 @@ export async function resolveWindowsLocalAppData(env = process.env, opts = {}) {
   if (!injected && !opts.noCache && cachedWinLocalAppData !== undefined) {
     return cachedWinLocalAppData;
   }
-  // `cmd /u` writes an internal command's output to a pipe as UTF-16LE. Without
-  // it cmd.exe uses the console code page (437, 936, ...), which cannot carry
-  // every profile path: a Chinese user name came back as "??" or mojibake and
-  // DevToolsActivePort was never found. `/d` skips AutoRun commands, whose
-  // output would come before the path.
-  const execCmd = opts.execCmd ?? (() => runCommandAsync('cmd.exe', ['/d', '/u', '/c', 'echo', '%LOCALAPPDATA%'], 2000, { utf16: true, execFileImpl: opts.execFile }));
-  let raw = '';
-  try { raw = String((await execCmd()) ?? '').trim(); } catch { raw = ''; }
-  const valid = raw && raw !== '%LOCALAPPDATA%' && /^[A-Za-z]:[\\/]/.test(raw)
-    ? linuxPath(raw, { wsl: true, convert: opts.convert })
+  // `cmd /u` writes an internal command's output to a pipe as UTF-16LE, so
+  // non-ASCII Windows profile paths survive any console code page. `/d` skips
+  // AutoRun commands, `/v:off` disables delayed `!` expansion, and `set`
+  // prints the raw variable value without expanding it into cmd syntax (so
+  // paths containing `&`, spaces, or `!` are never parsed as commands).
+  let resolvedPath = null;
+  if (opts.execCmd) {
+    let raw = '';
+    try { raw = String((await opts.execCmd()) ?? '').trim(); } catch { raw = ''; }
+    if (raw && raw !== '%LOCALAPPDATA%' && /^[A-Za-z]:[\\/]/.test(raw)) resolvedPath = raw;
+  } else {
+    let raw = '';
+    try {
+      raw = await runCommandAsync('cmd.exe', ['/d', '/u', '/v:off', '/c', 'set', 'LOCALAPPDATA'], 2000, { utf16: true, execFileImpl: opts.execFile });
+    } catch { raw = ''; }
+    resolvedPath = parseSetLocalAppData(raw);
+  }
+  const valid = resolvedPath
+    ? linuxPath(resolvedPath, { wsl: true, convert: opts.convert })
     : null;
   if (!injected && !opts.noCache) cachedWinLocalAppData = valid;
   return valid;
