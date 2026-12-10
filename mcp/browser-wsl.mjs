@@ -355,15 +355,34 @@ export function assertWslDisplay(env = process.env, opts = {}) {
   return check;
 }
 
-function runCommandAsync(file, args, timeoutMs) {
+function runCommandAsync(file, args, timeoutMs, { utf16 = false, execFileImpl = execFile } = {}) {
   return new Promise(resolve => {
-    execFile(file, args, { encoding: 'utf8', timeout: timeoutMs, windowsHide: true }, (error, stdout) => {
-      resolve(error ? '' : String(stdout ?? '').trim());
+    execFileImpl(file, args, { encoding: utf16 ? 'buffer' : 'utf8', timeout: timeoutMs, windowsHide: true }, (error, stdout) => {
+      if (error) return resolve('');
+      resolve((utf16 ? Buffer.from(stdout ?? '').toString('utf16le') : String(stdout ?? '')).trim());
     });
   });
 }
 
 let cachedWinLocalAppData;
+
+export function parseSetLocalAppData(output) {
+  const cleaned = String(output ?? '').replace(/^\uFEFF/, '');
+  const lines = cleaned.split(/\r?\n/).filter(line => line.length > 0);
+  if (!lines.length) return null;
+  let found = null;
+  for (const line of lines) {
+    // `cmd /d /u /v:off /c set LOCALAPPDATA` lists only variables whose names
+    // start with LOCALAPPDATA. Reject any unexpected or duplicate line.
+    if (!/^LOCALAPPDATA[^=]*=/i.test(line)) return null;
+    const match = /^LOCALAPPDATA=(.*)$/i.exec(line);
+    if (!match) continue;
+    if (found !== null) return null;
+    found = match[1];
+  }
+  if (!found || found === '%LOCALAPPDATA%' || !/^[A-Za-z]:[\\/]/.test(found)) return null;
+  return found;
+}
 
 export async function resolveWindowsLocalAppData(env = process.env, opts = {}) {
   const override = String(env.WCU_WIN_LOCALAPPDATA ?? '').trim();
@@ -372,16 +391,31 @@ export async function resolveWindowsLocalAppData(env = process.env, opts = {}) {
       ? linuxPath(override, { wsl: true, convert: opts.convert })
       : override;
   }
-  if (!opts.execCmd && !opts.noCache && cachedWinLocalAppData !== undefined) {
+  const injected = Boolean(opts.execCmd || opts.execFile);
+  if (!injected && !opts.noCache && cachedWinLocalAppData !== undefined) {
     return cachedWinLocalAppData;
   }
-  const execCmd = opts.execCmd ?? (() => runCommandAsync('cmd.exe', ['/c', 'echo', '%LOCALAPPDATA%'], 2000));
-  let raw = '';
-  try { raw = String((await execCmd()) ?? '').trim(); } catch { raw = ''; }
-  const valid = raw && raw !== '%LOCALAPPDATA%' && /^[A-Za-z]:[\\/]/.test(raw)
-    ? linuxPath(raw, { wsl: true, convert: opts.convert })
+  // `cmd /u` writes an internal command's output to a pipe as UTF-16LE, so
+  // non-ASCII Windows profile paths survive any console code page. `/d` skips
+  // AutoRun commands, `/v:off` disables delayed `!` expansion, and `set`
+  // prints the raw variable value without expanding it into cmd syntax (so
+  // paths containing `&`, spaces, or `!` are never parsed as commands).
+  let resolvedPath = null;
+  if (opts.execCmd) {
+    let raw = '';
+    try { raw = String((await opts.execCmd()) ?? '').trim(); } catch { raw = ''; }
+    if (raw && raw !== '%LOCALAPPDATA%' && /^[A-Za-z]:[\\/]/.test(raw)) resolvedPath = raw;
+  } else {
+    let raw = '';
+    try {
+      raw = await runCommandAsync('cmd.exe', ['/d', '/u', '/v:off', '/c', 'set', 'LOCALAPPDATA'], 2000, { utf16: true, execFileImpl: opts.execFile });
+    } catch { raw = ''; }
+    resolvedPath = parseSetLocalAppData(raw);
+  }
+  const valid = resolvedPath
+    ? linuxPath(resolvedPath, { wsl: true, convert: opts.convert })
     : null;
-  if (!opts.execCmd && !opts.noCache) cachedWinLocalAppData = valid;
+  if (!injected && !opts.noCache) cachedWinLocalAppData = valid;
   return valid;
 }
 
