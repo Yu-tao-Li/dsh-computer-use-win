@@ -314,6 +314,45 @@ try {
   ]) {
     assert.equal(hasExplicitLearningIntent(neg), false, `Expected negative/non-intent for: ${neg}`);
   }
+
+  // #135: the static recall hint is pushed straight into the system-prompt/assemble
+  // waterfall, bypassing systemPrompt.section()'s finite-order check. DSH's session
+  // store snapshots the sections losslessly (an `order: undefined` key fails the
+  // whole turn), so every section must carry a finite order and survive a JSON
+  // round trip unchanged.
+  const hostSections = [
+    { name: 'harness:identity', order: -1000, text: 'identity' },
+    { name: 'mcp:wincu', order: 3100, text: 'wincu' },
+    { name: 'deployment:persona-suffix', order: 10200, text: '' }
+  ];
+  const withHint = await attachLearnedRecallToAssembly(
+    { sections: hostSections, contexts: [], variables: {} },
+    { sessionState: { computerUse: true, browser: false }, globalSettings: { learningMode: 'explicit' }, env }
+  );
+  const hint = withHint.sections.find(section => section?.name === 'wincu:learned-recall-hint');
+  assert.ok(hint, 'Enabled learned items must add the static recall hint');
+  assert.equal(hint.text, STATIC_RECALL_GUIDANCE);
+  for (const section of withHint.sections) {
+    assert.ok(Number.isFinite(section.order), `Section ${section.name} must carry a finite order`);
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(withHint.sections)), withHint.sections, 'Assembled sections must survive a lossless JSON round trip');
+  assert.equal(withHint.sections.at(-1), hint, 'The hint stays the trailing section');
+  assert.ok(hint.order > 10200, 'The hint order sorts after every host section');
+  assert.equal(hostSections.length, 3, 'The upstream sections array must not be mutated');
+  const reapplied = await attachLearnedRecallToAssembly(withHint, {
+    sessionState: { computerUse: true, browser: true },
+    globalSettings: { learningMode: 'explicit' },
+    env
+  });
+  assert.equal(reapplied.sections.filter(section => section?.name === 'wincu:learned-recall-hint').length, 1, 'Reassembly must not duplicate the hint');
+  assert.equal(reapplied.sections.at(-1).order, hint.order, 'Reassembly keeps the same hint order');
+  const offAssembly = { sections: hostSections };
+  assert.equal(
+    await attachLearnedRecallToAssembly(offAssembly, { sessionState: {}, globalSettings: { learningMode: 'explicit' }, env }),
+    offAssembly,
+    'Sessions without computer use or browser keep the assembly untouched'
+  );
+  report.recallHintSectionOrder = true;
   report.indexAndRecall = true;
 
   // -------------------------------------------------------------------------
