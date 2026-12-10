@@ -2061,17 +2061,17 @@ export class BrowserLane {
       }
     } catch { }
     let prevMeta = null;
-    let metaTracked = false;
     try {
       const raw = JSON.parse(readFileSync(metaPath, 'utf8'));
-      if (raw && typeof raw === 'object') {
-        prevMeta = raw;
-        metaTracked = Array.isArray(raw.everAuthorizedSites) || Array.isArray(raw.sites);
-      }
+      if (raw && typeof raw === 'object') prevMeta = raw;
     } catch { }
     const hasExistingChromiumData = existsSync(path.join(profile, 'Default'));
-    const hasTrackedHistory = historyValid || metaTracked;
-    const unknownHistory = Boolean(historyDoc?.unknownHistory) || Boolean(prevMeta?.unknownHistory) || (hasExistingChromiumData && !hasTrackedHistory);
+    // Display metadata (.wcu-signin-site.json) is non-authoritative and may lag behind
+    // authoritative history (.wcu-signin-shared-history.json); it can supplement known
+    // sites, but NEVER clear unknownHistory when authoritative history is missing/corrupt.
+    const unknownHistory = Boolean(historyDoc?.unknownHistory)
+      || Boolean(prevMeta?.unknownHistory)
+      || (hasExistingChromiumData && !historyValid);
     const persistedSites = mergeAuthorizedSiteHistory(historyDoc?.everAuthorizedSites, prevMeta?.everAuthorizedSites, prevMeta?.sites);
     const historicalSites = mergeAuthorizedSiteHistory(persistedSites, this.signInSites);
     const persistedSet = new Set(persistedSites);

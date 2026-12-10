@@ -196,6 +196,34 @@ import { McpTestClient } from './mcp-test-client.mjs';
       assert.deepEqual(preserved.everAuthorizedSites, ['app.localhost'], 'Existing valid history record must stay intact');
       assert.equal(failLane.browsers.size, 0, 'No shared browser may be registered when history commit fails');
       failLane.close();
+
+      // Codex Round-4 P1: If the authoritative history file is corrupted/missing on an existing
+      // Chromium profile, a valid-but-stale display metadata file (.wcu-signin-site.json) MUST NOT
+      // clear unknownHistory back to false.
+      await mkdir(path.join(sharedDir, 'Default'), { recursive: true });
+      await writeFile(
+        path.join(sharedDir, SITE_PROFILE_META_FILE),
+        JSON.stringify({ version: 2, kind: 'allowlist-shared', sites: ['app.localhost'], everAuthorizedSites: ['app.localhost'] })
+      );
+      await writeFile(historyFile, '{corrupt json!!!');
+      const recoverLane = new BrowserLane({
+        env: {
+          ...process.env,
+          WCU_BROWSER_HEADLESS: '1',
+          WCU_BROWSER_APP: 'edge',
+          WCU_BROWSER_PROFILE: persistRoot,
+          WCU_BROWSER_SIGNIN: '1',
+          WCU_BROWSER_SIGNIN_MODE: 'allowlist',
+          WCU_BROWSER_SIGNIN_ISOLATION: 'shared',
+          WCU_BROWSER_SIGNIN_MATCH: 'subdomains',
+          WCU_BROWSER_SIGNIN_SITES: JSON.stringify(['app.localhost']),
+        },
+      });
+      const recoveredHistory = recoverLane.commitSharedAllowlistHistory(sharedDir);
+      assert.equal(recoveredHistory.unknownHistory, true, 'Corrupt authoritative history must stay unknownHistory:true even when display metadata is valid');
+      const rewritten = JSON.parse(readFileSync(historyFile, 'utf8'));
+      assert.equal(rewritten.unknownHistory, true, 'Rewritten authoritative history must persist unknownHistory:true');
+      recoverLane.close();
     } finally {
       await rm(persistRoot, { recursive: true, force: true }).catch(() => { });
     }
@@ -573,11 +601,11 @@ try {
       }
     }
 
-    // Corrupting/removing both history & site metadata files on an existing shared profile must fail closed on external subresources.
+    // Corrupting ONLY the authoritative history file while display metadata remains valid
+    // on an existing shared profile must still fail closed on external subresources.
     {
       const sharedDir = path.join(agentDir, allowlistSharedProfileDirName('edge', ''));
-      await rm(path.join(sharedDir, SITE_PROFILE_META_FILE), { force: true });
-      await rm(path.join(sharedDir, '.wcu-signin-shared-history.json'), { force: true });
+      await writeFile(path.join(sharedDir, '.wcu-signin-shared-history.json'), '{corrupt-authoritative');
       cdnHits = 0;
       const corruptClient = await startServer({
         WCU_BROWSER_SIGNIN_ISOLATION: 'shared',
