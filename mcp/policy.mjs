@@ -878,6 +878,9 @@ export function prepareApprovalCheck(name, args = {}, envOrOptions = process.env
       if (files.some(unc)) return verdict('deny', 'WCU_POLICY_DENIED: network file paths are not supported.');
       const uploadOpts = { ...options, env, args: safeArgs };
       if (files.length && isPageId(safeArgs.elementId) && files.every(file => existingLocalFile(file, uploadOpts))) {
+        if (safeArgs.target && typeof safeArgs.target === 'object' && safeArgs.target.match === 'all') {
+          return verdict('deny', 'WCU_POLICY_DENIED: uploading local files cannot use target match "all"; match a single upload control.');
+        }
         let targets;
         try {
           targets = files.map(file => resolveUploadTarget(file, uploadOpts));

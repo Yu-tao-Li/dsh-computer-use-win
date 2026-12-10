@@ -33,8 +33,9 @@ const cases=[
  ['set_value',{elementId:'t123:4',value:'ordinary text'},'allow'],
  ['batch',{steps:[{action:'set_value',arguments:{elementId:'t123:4',value:file}},{action:'set_value',arguments:{elementId:'t123:address',value:'http://169.254.169.254/'}}]},'deny'],
  // #136: a page target becomes a page element of the batch tab, so a file
- // sent through it is an upload and asks first.
+ // sent through it is an upload and asks first; match "all" uploads are denied.
  ['batch',{browserTab:'t123',steps:[{action:'set_value',arguments:{target:{text:'Attach'},value:file}}]},'ask'],
+ ['batch',{browserTab:'t123',steps:[{action:'set_value',arguments:{target:{text:'Attach',match:'all'},value:file}}]},'deny'],
  ['batch',{browserTab:'t123',steps:[{action:'set_value',arguments:{target:{text:'Name'},value:'ordinary text'}}]},'allow'],
 ];
 for(const [name,args,kind] of cases)assert.equal(classifyOperation(name,args,{WCU_HOST_PORTS:'8088'}).kind,kind,JSON.stringify({name,args}));
@@ -46,6 +47,10 @@ await symlink(outside,path.join(inside,'escape'),'junction');
 assert.throws(()=>assertUpload([path.join(inside,'escape','private.txt')],{env:{WCU_ALLOWED_UPLOAD_ROOTS:inside}}),/APPROVAL_REQUIRED/);
 assert.throws(()=>assertOperation('launch_app',{target:'app.exe',arguments:'x'}),/APPROVAL_REQUIRED/);
 assert.throws(()=>assertOperation('batch',{browserTab:'t123',steps:[{action:'set_value',arguments:{target:{text:'Attach'},value:file}}]}),/APPROVAL_REQUIRED/,'A file sent through a page target is an upload');
+assert.throws(()=>assertOperation('batch',{browserTab:'t123',steps:[{action:'set_value',arguments:{target:{text:'Attach',match:'all'},value:file}}]}),/POLICY_DENIED/,'Local file upload must refuse target match all');
+const userTabsFile=path.join(root,'user-tabs.json');await writeFile(userTabsFile,JSON.stringify({tabs:{t123:{requiresApproval:true,approved:false,label:'Example Tab'}}}));
+assert.equal(classifyOperation('batch',{browserTab:'t123',steps:[{action:'expect',arguments:{target:{text:'Ready'}}}]},{WCU_USER_TABS_FILE:userTabsFile}).kind,'ask','expect on an unapproved user tab asks first');
+assert.throws(()=>assertOperation('batch',{browserTab:'t123',steps:[{action:'expect',arguments:{target:{text:'Ready'}}}]},{env:{WCU_USER_TABS_FILE:userTabsFile}}),/APPROVAL_REQUIRED/,'assertOperation blocks expect on an unapproved user tab');
 assert.throws(()=>assertBrowserUrl('http://169.254.169.254',{approved:true}),/POLICY_DENIED/);
 const portFile=path.join(root,'ports.json');await writeFile(portFile,JSON.stringify({ports:['9876']}));
 assert.throws(()=>assertBrowserUrl('http://localhost:9876',{env:{WCU_HOST_PORT_FILE:portFile}}),/POLICY_DENIED/);

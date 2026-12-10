@@ -72,11 +72,45 @@ found = locatePageNodes(page, { text: 'movie' }, 2);
 assert.equal(found.count, 4); assert.equal(found.matches.length, 2, 'count covers every match; matches stop at the limit');
 matcher.limits = true;
 
-// With one checkbox on the page its row is the whole page.
-const single = axTree(node('RootWebArea', 'One', [node('generic', undefined, [node('StaticText', 'Agree to the terms')]), box(false)]));
-assert.equal(locatePageNodes(single, { rowText: 'agree', controlType: 'checkbox' }).count, 1);
+// Negative case: a single checkbox in a div-soup page with no semantic row and
+// no peer checkbox must NOT treat the entire page (including a sidebar) as its row.
+const singleNoRow = axTree(node('RootWebArea', 'One', [
+  node('generic', undefined, [node('StaticText', 'Picker'), node('StaticText', 'Movie')]),
+  node('generic', undefined, [box(false), node('StaticText', 'Show B.mkv')])
+]));
+assert.equal(locatePageNodes(singleNoRow, { rowText: 'Movie', controlType: 'checkbox' }).count, 0, 'Single-control div-soup page must fail closed instead of matching sidebar text');
+// A single row WITH an explicit semantic row role still resolves cleanly and ignores sidebar text.
+const singleSemantic = axTree(node('RootWebArea', 'OneSemantic', [
+  node('generic', undefined, [node('StaticText', 'SidebarOnly')]),
+  node('list', undefined, [
+    node('listitem', undefined, [box(false), node('StaticText', 'Movie A.mkv')])
+  ])
+]));
+assert.equal(locatePageNodes(singleSemantic, { rowText: 'Movie A', controlType: 'checkbox' }).count, 1);
+assert.equal(locatePageNodes(singleSemantic, { rowText: 'SidebarOnly', controlType: 'checkbox' }).count, 0);
+// Semantic table row with multiple buttons per row: rowText + text finds the exact button.
+const multiBtnTable = axTree(node('RootWebArea', 'Table', [
+  node('table', undefined, [
+    node('row', undefined, [node('StaticText', 'Movie A.mkv'), node('button', 'Download'), node('button', 'Delete')]),
+    node('row', undefined, [node('StaticText', 'Show B.mkv'), node('button', 'Download'), node('button', 'Delete')])
+  ])
+]));
+found = locatePageNodes(multiBtnTable, { rowText: 'Movie A', controlType: 'button', text: 'Download' });
+assert.equal(found.count, 1);
+assert.equal(found.matches[0].node.name.value, 'Download');
+assert.match(found.matches[0].row, /Movie A\.mkv/);
+// Div-soup rows with multiple buttons per row also work when text narrows the peer button.
+const multiBtnDiv = axTree(node('RootWebArea', 'DivTable', [
+  node('generic', undefined, [
+    node('generic', undefined, [node('StaticText', 'Movie A.mkv'), node('button', 'Download'), node('button', 'Delete')]),
+    node('generic', undefined, [node('StaticText', 'Show B.mkv'), node('button', 'Download'), node('button', 'Delete')])
+  ])
+]));
+assert.equal(locatePageNodes(multiBtnDiv, { rowText: 'Movie A', controlType: 'button', text: 'Download' }).count, 1);
+matcher.rowBoundaries = true;
+
 // A frame's tree hangs under its iframe, as BrowserFrames.readAX links it.
-const main = axTree(node('RootWebArea', 'Main', [node('Iframe', 'netdisk')]), 'main');
+const main = axTree(node('RootWebArea', 'Main', [node('StaticText', 'ParentOnly'), node('Iframe', 'netdisk')]), 'main');
 const child = axTree(node('RootWebArea', 'Netdisk', [
   node('generic', undefined, [box(false), node('StaticText', 'Movie E.mkv')]),
   node('generic', undefined, [box(false), node('StaticText', 'Show F.mkv')])
@@ -84,6 +118,8 @@ const child = axTree(node('RootWebArea', 'Netdisk', [
 main.find(item => item.role.value === 'Iframe').childIds.push(child[0].nodeId);
 found = locatePageNodes([...main, ...child], { rowText: 'movie e', controlType: 'checkbox' });
 assert.equal(found.count, 1); assert.ok(found.matches[0].node.nodeId.startsWith('child|'));
+// Cross-frame isolation: child iframe must never pull parent frame text into its row.
+assert.equal(locatePageNodes([...main, ...child], { rowText: 'ParentOnly', controlType: 'checkbox' }).count, 0);
 // A malformed tree that points back at its root still ends.
 const loop = axTree(node('RootWebArea', 'Loop', [node('generic', undefined, [box(false), node('StaticText', 'Cycle row')])]));
 loop[1].childIds.push(loop[0].nodeId);
@@ -98,6 +134,8 @@ const fixture = `<!doctype html><meta charset="utf-8"><title>Targets fixture</ti
 <div role="listbox" id="folders" hidden><div role="option" aria-selected="false" onclick="pick(this)">Movie</div><div role="option" aria-selected="false" onclick="pick(this)">TV</div></div>
 <button onclick="confirmAdd()">确定</button>
 <button onclick="location.href='/destination'">Navigate</button>
+<button onclick="setTimeout(()=>{location.href='/destination'},180)">Delayed Navigate</button>
+<button onclick="setTimeout(()=>{alert('Popup during expect')},120)">Alert Soon</button>
 <button onclick="document.querySelector('#out').textContent='MUST_NOT_RUN'">Forbidden later step</button>
 <p id="out">Ready</p><div id="toast" role="status"></div>
 <script>
@@ -117,15 +155,65 @@ setTimeout(draw,400);
 function pick(item){for(const option of document.querySelectorAll('[role=option]'))option.setAttribute('aria-selected',String(option===item));folder=item.textContent;}
 function confirmAdd(){setTimeout(()=>{document.querySelector('#out').textContent='ADDED:'+rows.filter(row=>row[2]).map(row=>row[0]).join(',')+'>'+folder;document.querySelector('#toast').textContent='下载任务添加成功';},200);}
 </script>`;
-const site = http.createServer((request, response) => { response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); response.end(request.url.startsWith('/destination') ? '<!doctype html><title>Destination</title><h1>Destination</h1>' : fixture); });
+
+const destinationFixture = `<!doctype html><meta charset="utf-8"><title>Destination</title>
+<h1>Destination</h1>
+<button onclick="document.querySelector('#dest-step').textContent='STEP1_OK'">Dest Step 1</button>
+<button onclick="document.querySelector('#dest-done').textContent='DEST_DONE'">Dest Step 2</button>
+<p id="dest-step">Init</p><p id="dest-done">Pending</p>`;
+
+const edgeFixture = `<!doctype html><meta charset="utf-8"><title>Edge cases</title>
+<aside><span>Picker</span> <span>Movie</span></aside>
+<div id="single-row"><input type="checkbox" id="only-cb"> <span>Show B.mkv</span></div>
+<div id="same-name">
+  <button id="dup1" onclick="window.__dups=(window.__dups||0)+1;this.dataset.hit='1';document.querySelector('#dup-out').textContent='DUPS:'+window.__dups">Add</button>
+  <button id="dup2" onclick="window.__dups=(window.__dups||0)+1;this.dataset.hit='1';document.querySelector('#dup-out').textContent='DUPS:'+window.__dups">Add</button>
+</div>
+<p id="dup-out">DUPS:0</p>
+<button id="mut" onclick="window.__mut=(window.__mut||0)+1;this.textContent='Toggle Item (clicked '+window.__mut+')';document.querySelector('#mut-out').textContent='MUT:'+window.__mut">Toggle Item</button>
+<p id="mut-out">MUT:0</p>
+<div id="nav-pair">
+  <button onclick="location.href='/destination'">NavBtn</button>
+  <button onclick="document.querySelector('#mut-out').textContent='SECOND_NAV_RAN'">NavBtn</button>
+</div>
+<table>
+  <tr><td>Movie A.mkv</td><td><button onclick="document.querySelector('#tbl-out').textContent='DL:MovieA'">Download</button></td><td><button onclick="document.querySelector('#tbl-out').textContent='DEL:MovieA'">Delete</button></td></tr>
+  <tr><td>Show B.mkv</td><td><button onclick="document.querySelector('#tbl-out').textContent='DL:ShowB'">Download</button></td><td><button onclick="document.querySelector('#tbl-out').textContent='DEL:ShowB'">Delete</button></td></tr>
+</table>
+<p id="tbl-out">TBL:NONE</p>
+<div role="listbox" id="ctrl-list">
+  <div role="option" aria-selected="false" onclick="selRow(this,event)">Row Alpha</div>
+  <div role="option" aria-selected="false" onclick="selRow(this,event)">Row Beta</div>
+  <div role="option" aria-selected="false" onclick="selRow(this,event)">Row Gamma</div>
+</div>
+<p id="sel-out">SEL:NONE</p>
+<script>
+const picked=new Set();
+let lastMods='';
+function selRow(el,ev){
+  if(!ev.ctrlKey && !ev.shiftKey) picked.clear();
+  picked.add(el.textContent);
+  lastMods=(ev.ctrlKey?'C':'')+(ev.shiftKey?'S':'');
+  for(const o of document.querySelectorAll('#ctrl-list [role=option]')) o.setAttribute('aria-selected',String(picked.has(o.textContent)));
+  document.querySelector('#sel-out').textContent='SEL:'+Array.from(picked).join(',')+'|MODS:'+lastMods;
+}
+</script>`;
+
+const site = http.createServer((request, response) => {
+  response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+  if (request.url.startsWith('/destination')) response.end(destinationFixture);
+  else if (request.url.startsWith('/edges')) response.end(edgeFixture);
+  else response.end(fixture);
+});
 await new Promise(resolve => site.listen(0, '127.0.0.1', resolve));
 const root = await mkdtemp(path.join(os.tmpdir(), 'wcu-batch-targets-'));
 await mkdir(path.join(root, 'local'));
 const client = new McpTestClient(process.execPath, [fileURLToPath(new URL('../mcp/server.mjs', import.meta.url))], { env: { ...process.env, NODE_ENV: 'test', WCU_TEST_NO_TAKEOVER: '1', WCU_BROWSER_HEADLESS: '1', WCU_IMAGE_MODE: 'file', LOCALAPPDATA: path.join(root, 'local'), WCU_BROWSER_PROFILE: path.join(root, 'agent') } });
 const call = (name, args = {}) => client.call('windows_computer_use_' + name, args);
 const data = result => JSON.parse(result.content[0].text);
+const detailsText = result => result.content.find(part => part.type === 'text' && /^Batch target details · </.test(part.text))?.text ?? '';
 const good = result => { assert.equal(result.isError, undefined, JSON.stringify(result)); return data(result); };
-const open = async () => good(await call('set_value', { elementId: 'new-tab', value: `http://127.0.0.1:${site.address().port}/` })).opened.id;
+const open = async (urlPath = '/') => good(await call('set_value', { elementId: 'new-tab', value: `http://127.0.0.1:${site.address().port}${urlPath}` })).opened.id;
 const shows = async (tab, query) => good(await call('find', { browserTab: tab, query, maxResults: 20 })).results.length > 0;
 const batch = (tab, steps) => call('batch', { browserTab: tab, steps });
 const loaded = { action: 'expect', arguments: { target: { text: '共 0 项' }, count: 0, timeoutMs: 5000 } };
@@ -155,8 +243,15 @@ try {
   const outcome = good(result);
   assert.equal(outcome.ok, true); assert.equal(outcome.stopReason, 'completed');
   assert.equal(outcome.planned, flow.length); assert.equal(outcome.completed, flow.length);
+  // Untrusted page labels must be isolated behind pageContentBoundary, never inside the first JSON summary.
+  assert.match(outcome.pageContentBoundary ?? '', /^wcu_untrusted_[0-9a-f]{32}$/);
+  assert.ok(String(outcome.pageContentTrust ?? '').includes(outcome.pageContentBoundary));
+  assert.equal(result.content[0].text.includes('Movie A.mkv'), false, 'Trusted JSON block must not contain raw webpage row text');
+  const detailBlock = detailsText(result);
+  assert.ok(detailBlock.includes(`<${outcome.pageContentBoundary}>`) && detailBlock.includes(`</${outcome.pageContentBoundary}>`));
+  assert.ok(detailBlock.includes('Movie A.mkv') && detailBlock.includes('Movie C.mkv'));
   const ticks = outcome.steps.filter(step => step.index === 2);
-  assert.deepEqual(ticks.map(step => step.element.row.replace(/ [\d.]+ GB$/, '')), ['Movie A.mkv', 'Movie C.mkv'], 'Each unticked matching row is ticked once; the ticked one is left alone');
+  assert.equal(ticks.length, 2, 'Each unticked matching row is ticked once; the ticked one is left alone');
   assert.ok(ticks.every(step => step.ok && /^t[0-9a-z]+:\d+$/.test(step.element.id)));
   assert.equal(outcome.steps.find(step => step.index === 4).count, 3);
   assert.ok(await shows(tab, 'ADDED:Movie A.mkv,Movie C.mkv,Movie D.mkv>Movie'), 'The page received the ticks, the folder and the confirmation');
@@ -168,33 +263,98 @@ try {
   tab = await open();
   result = await batch(tab, [loaded, { action: 'click', arguments: { target: movieBoxes() } }]);
   assert.equal(result.isError, true); assert.equal(data(result).stopReason, 'ambiguous'); assert.equal(data(result).completed, 1);
-  assert.equal(data(result).steps.at(-1).candidates.length, 3);
+  assert.equal(data(result).steps.at(-1).candidateCount, 3);
+  assert.equal(data(result).steps.at(-1).candidateIds.length, 3);
+  assert.ok(detailsText(result).includes('candidate'), 'Ambiguous candidates appear inside the untrusted boundary block');
   result = await batch(tab, [{ action: 'click', arguments: { target: movieBoxes({ checked: false, match: 'all', max: 1 }) } }]);
   assert.equal(data(result).stopReason, 'tooMany'); assert.equal(data(result).completed, 0);
   result = await batch(tab, [{ action: 'click', arguments: { target: { text: 'No such button', controlType: 'button' } } }]);
   assert.equal(data(result).stopReason, 'notFound');
   good(await batch(tab, [checkedMovies(1)]));
   // match "first" takes the first match in page order.
-  result = good(await batch(tab, [{ action: 'click', arguments: { target: movieBoxes({ checked: false, match: 'first' }) } }, checkedMovies(2)]));
-  assert.match(result.steps[0].element.row, /^Movie A\.mkv/);
-  // A failed expect stops the plan before the next action.
-  result = await batch(tab, [{ action: 'expect', arguments: { target: { text: 'Never shown' }, timeoutMs: 300 } }, { action: 'click', arguments: { target: { text: 'Forbidden later step' } } }]);
+  result = await batch(tab, [{ action: 'click', arguments: { target: movieBoxes({ checked: false, match: 'first' }) } }, checkedMovies(2)]);
+  good(result);
+  assert.ok(detailsText(result).includes('Movie A.mkv'));
+  // A failed expect (including short timeoutMs < 250ms) stops the plan before the next action.
+  result = await batch(tab, [{ action: 'expect', arguments: { target: { text: 'Never shown' }, timeoutMs: 180 } }, { action: 'click', arguments: { target: { text: 'Forbidden later step' } } }]);
   assert.equal(result.isError, true); assert.equal(data(result).stopReason, 'expectation');
   assert.equal(data(result).steps.length, 1); assert.equal(data(result).steps[0].count, 0);
   assert.equal(await shows(tab, 'MUST_NOT_RUN'), false);
   report.stops = ['ambiguous', 'tooMany', 'notFound', 'expectation'];
 
-  // An expect may follow a navigation: it reads the new page. Another action
-  // still stops at the navigation, as with element ids.
-  result = good(await batch(tab, [{ action: 'click', arguments: { target: { text: 'Navigate', controlType: 'button' } } }, { action: 'expect', arguments: { target: { text: 'Destination', controlType: 'heading' }, timeoutMs: 5000 } }]));
-  assert.equal(result.completed, 2); assert.equal(result.stopReason, 'completed');
+  // Delayed navigation -> expect -> multiple actions on the new page MUST all
+  // succeed without a false "navigation" stop after expect refreshes baseline.
+  result = good(await batch(tab, [
+    { action: 'click', arguments: { target: { text: 'Delayed Navigate', controlType: 'button' } } },
+    { action: 'expect', arguments: { target: { text: 'Destination', controlType: 'heading' }, timeoutMs: 5000 } },
+    { action: 'click', arguments: { target: { text: 'Dest Step 1', controlType: 'button' } } },
+    { action: 'click', arguments: { target: { text: 'Dest Step 2', controlType: 'button' } } },
+    { action: 'expect', arguments: { target: { text: 'DEST_DONE' }, timeoutMs: 2000 } }
+  ]));
+  assert.equal(result.completed, 5); assert.equal(result.stopReason, 'completed');
   await call('close_window', { browserTab: tab });
+
+  // A click that navigates followed immediately by another action (no expect)
+  // still stops with navigation.
   tab = await open();
-  result = await batch(tab, [{ action: 'click', arguments: { target: { text: 'Navigate', controlType: 'button' } } }, { action: 'click', arguments: { target: { text: 'Destination' } } }]);
+  result = await batch(tab, [{ action: 'click', arguments: { target: { text: 'Navigate', exact: true, controlType: 'button' } } }, { action: 'click', arguments: { target: { text: 'Destination' } } }]);
   assert.equal(data(result).stopReason, 'navigation'); assert.equal(data(result).completed, 1);
+  await call('close_window', { browserTab: tab });
+
+  // Dialog opening during expect must stop immediately with stopReason "dialog",
+  // not hang or become "error", and must not run later actions.
+  tab = await open();
+  const dialogStart = performance.now();
+  result = await batch(tab, [
+    { action: 'click', arguments: { target: { text: 'Alert Soon', controlType: 'button' } } },
+    { action: 'expect', arguments: { target: { text: 'Never Appears' }, timeoutMs: 5000 } },
+    { action: 'click', arguments: { target: { text: 'Forbidden later step' } } }
+  ]);
+  const dialogElapsed = performance.now() - dialogStart;
+  assert.equal(result.isError, true);
+  assert.equal(data(result).stopReason, 'dialog', JSON.stringify(data(result)));
+  assert.ok(dialogElapsed < 4000, `Dialog during expect must return promptly, took ${Math.round(dialogElapsed)} ms`);
+  await call('keypress', { browserTab: tab, keys: ['Escape'] });
+  assert.equal(await shows(tab, 'MUST_NOT_RUN'), false);
+  await call('close_window', { browserTab: tab });
   report.navigation = true;
+  report.dialogDuringExpect = true;
+
+  // Real Chromium edge regressions (Codex Round-1 findings + Ctrl/Shift multi-select):
+  tab = await open('/edges');
+  // 1) Single-row div-soup must NOT falsely match sidebar "Movie".
+  result = await batch(tab, [{ action: 'click', arguments: { target: { rowText: 'Movie', controlType: 'checkbox' } } }]);
+  assert.equal(data(result).stopReason, 'notFound', 'Single-row div-soup page must not match sidebar text');
+  // 2) Semantic table row with two buttons (Download & Delete) matches cleanly.
+  good(await batch(tab, [{ action: 'click', arguments: { target: { rowText: 'Movie A', controlType: 'button', text: 'Download' } } }]));
+  assert.ok(await shows(tab, 'DL:MovieA'), 'Multi-button table row must click Download on Movie A');
+  // 3) Two identically-named buttons with match "all": BOTH clicked once.
+  result = good(await batch(tab, [{ action: 'click', arguments: { target: { text: 'Add', exact: true, controlType: 'button', match: 'all' } } }]));
+  assert.equal(result.steps.filter(s => s.index === 1).length, 2);
+  assert.ok(await shows(tab, 'DUPS:2'), 'Both identical buttons must be clicked');
+  // 4) Single button whose text mutates on click while still matching: clicked ONCE, never twice.
+  result = good(await batch(tab, [{ action: 'click', arguments: { target: { text: 'Toggle Item', controlType: 'button', match: 'all' } } }]));
+  assert.equal(result.steps.filter(s => s.index === 1).length, 1);
+  assert.ok(await shows(tab, 'MUT:1'), 'Mutating-label button must be clicked exactly once');
+  // 5) Ctrl+click and Shift+click multi-select in browser batch (#136 real NAS requirement).
+  good(await batch(tab, [
+    { action: 'click', arguments: { target: { text: 'Row Alpha', controlType: 'listitem' } } },
+    { action: 'click', arguments: { target: { text: 'Row Beta', controlType: 'listitem' }, modifiers: ['Control'] } },
+    { action: 'expect', arguments: { target: { controlType: 'listitem', selected: true }, count: 2 } },
+    { action: 'click', arguments: { target: { text: 'Row Gamma', controlType: 'listitem' }, modifiers: ['Shift'] } },
+    { action: 'expect', arguments: { target: { controlType: 'listitem', selected: true }, count: 3 } }
+  ]));
+  assert.ok(await shows(tab, 'SEL:Row Alpha,Row Beta,Row Gamma|MODS:S'), 'Ctrl and Shift modifiers must preserve multi-selection');
+  // 6) Partial match "all" interrupted by navigation on click 1 of 2 must NOT count step 1 as completed.
+  result = await batch(tab, [{ action: 'click', arguments: { target: { text: 'NavBtn', exact: true, controlType: 'button', match: 'all' } } }]);
+  assert.equal(data(result).stopReason, 'navigation');
+  assert.equal(data(result).completed, 0, 'Interrupted partial match "all" step must not be counted as completed');
+  await call('close_window', { browserTab: tab });
+  report.edgeRegressions = true;
+  report.ctrlShiftMultiSelect = true;
 
   // The plan is checked before its first read or action.
+  tab = await open();
   const refused = async (args, pattern) => {
     const answer = await call('batch', args);
     assert.equal(answer.isError, true, JSON.stringify(answer));
@@ -208,11 +368,35 @@ try {
   await refused({ browserTab: tab, steps: [{ action: 'expect', arguments: { target: { text: 'A' }, count: 51 } }] }, /INVALID_ARGUMENTS: .*count/);
   await refused({ browserTab: tab, steps: [{ action: 'expect', arguments: { target: { text: 'A', match: 'all' } } }] }, /INVALID_ARGUMENTS: .*no property match/);
   await refused({ nativeWindowHandle: 1, steps: [{ action: 'expect', arguments: { target: { text: 'A' } } }] }, /INVALID_ARGUMENTS: .*browserTab batch/);
+  // Desktop click with modifiers must be refused explicitly.
+  const desktopModRes = await call('click', { x: 10, y: 10, modifiers: ['Control'] });
+  assert.equal(desktopModRes.isError, true);
+  assert.match(desktopModRes.content.map(part => part.text ?? '').join('\n'), /INVALID_ARGUMENTS: .*browser tabs only/);
   report.validation = true;
   await call('close_window', { browserTab: tab });
 
+  // Unified find setting guard: disabling find must refuse BOTH expect AND action target.
+  const noFindClient = new McpTestClient(process.execPath, [fileURLToPath(new URL('../mcp/server.mjs', import.meta.url))], {
+    env: { ...process.env, NODE_ENV: 'test', WCU_TEST_NO_TAKEOVER: '1', WCU_BROWSER_HEADLESS: '1', WCU_ENABLED_TOOLS: JSON.stringify(['batch', 'click', 'list_windows', 'set_value']) }
+  });
+  try {
+    await noFindClient.init();
+    const noFindTarget = await noFindClient.call('windows_computer_use_batch', { browserTab: 't1', steps: [{ action: 'click', arguments: { target: { text: 'Save' } } }] });
+    assert.equal(noFindTarget.isError, true);
+    assert.match(noFindTarget.content.map(p => p.text ?? '').join('\n'), /TOOL_DISABLED_IN_SETTINGS: .*target reads the page like find/);
+    const noFindExpect = await noFindClient.call('windows_computer_use_batch', { browserTab: 't1', steps: [{ action: 'expect', arguments: { target: { text: 'Save' } } }] });
+    assert.equal(noFindExpect.isError, true);
+    assert.match(noFindExpect.content.map(p => p.text ?? '').join('\n'), /TOOL_DISABLED_IN_SETTINGS: .*expect reads the page like find/);
+    report.findSettingGuard = true;
+  } finally {
+    noFindClient.child.stdin.end();
+    const t = setTimeout(() => noFindClient.child.kill(), 4000);
+    if (noFindClient.child.exitCode === null) await new Promise(resolve => noFindClient.child.once('exit', resolve));
+    clearTimeout(t);
+  }
+
   const artifact = path.join(root, 'results.json');
-  await writeFile(artifact, JSON.stringify({ passed: true, report, scope: 'fixed accessibility trees, then real headless Chromium on a local list that redraws its rows; no model inference', root }, null, 2));
+  await writeFile(artifact, JSON.stringify({ passed: true, report, scope: 'fixed accessibility trees, then real headless Chromium covering virtual list, delayed navigation, dialog racing, single-row fail-closed, multi-button rows, same-name/mutating match-all, Ctrl/Shift multi-select, untrusted boundary, and find-setting guard', root }, null, 2));
   console.log(JSON.stringify({ passed: true, report, artifact }));
 } finally {
   client.child.stdin.end(); const timer = setTimeout(() => client.child.kill(), 6000);

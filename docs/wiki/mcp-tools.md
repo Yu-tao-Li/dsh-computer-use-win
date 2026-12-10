@@ -556,14 +556,14 @@ Intermediate Chromium outlines are suppressed. At the end the server returns com
 
 ### Page targets and expect (browser)
 
-Some flows must read the page before they act, such as "tick only the rows whose name matches, then confirm" (#136). For these, a browser batch step can name its element by `target` instead of `elementId`, and an `expect` step can check the page. No page script runs. Right before each action, the server matches the target against the page's accessibility tree, the same way `find` reads it. The action then runs with the element id it found and keeps its usual validation, approval and stop checks.
+Some flows must read the page before they act, such as "tick only the rows whose name matches, then confirm" (#136). For these, a browser batch step can name its element by `target` instead of `elementId`, and an `expect` step can check the page. No page script runs. Right before each action, the server matches the target against the page's accessibility tree, the same way `find` reads it. The action then runs with the element id it found and keeps its usual validation, approval and stop checks. Both `target` and `expect` read the page like `find`, so the `find` setting governs both.
 
 `target` takes:
 
 | Property | Meaning |
 | --- | --- |
 | `text` | Text in the element's own name or value. Case and spaces are ignored, as in `find`. With `exact: true` the whole name or value must match. |
-| `rowText` | Text in the element's row: the largest part of the page that holds no other element of `controlType`. This finds the checkbox of a list row even when the list has no row roles. Requires `controlType`. |
+| `rowText` | Text in the element's row: prefers a same-frame semantic row (`row`, `listitem`, `treeitem`, `option`, `article`). Without row roles, uses the highest local container holding only this peer control inside a repeating container of at least two peer controls; never crosses landmarks/lists/iframes or treats a single-control page as one row. Requires `controlType`. |
 | `controlType` | The same names as `find`: `button`, `checkbox`, `link`, `edit`, `listitem`, `text`, and so on. |
 | `checked`, `selected`, `expanded`, `disabled` | Only elements in that state. |
 | `match` | `one` (default): stop the plan when none or several match (`notFound`, or `ambiguous` with up to five candidates). `first`: the first match in page order. `all`: act on every match, reading the page again after each action (see below). |
@@ -571,22 +571,24 @@ Some flows must read the page before they act, such as "tick only the rows whose
 
 With `match: "all"`:
 
-- When nothing matches, the step does nothing and the plan goes on.
-- Each match is acted on once. A list may draw its rows again in new elements, so a match is told apart by the text of its row (or its name), not by its element id; two matches showing the same text are acted on once.
-- When more than `max` elements match, the plan stops with `tooMany` before acting.
+- When nothing matches, the step does nothing (`matched: 0, acted: 0`) and the plan goes on.
+- Initial candidates are bounded before acting (`tooMany` if over `max`). Stable elements in the same document are deduplicated by their element id (so two same-name buttons are each acted on once, and a button whose label changes on click is never clicked twice). When a virtual list redraws rows into new DOM nodes, unique row text identifies remaining rows; if redrawn elements lack unique identities or new unplanned matches appear, the step stops (`ambiguous`) instead of guessing.
+- An interrupted `match: "all"` step is not counted in `completed`.
 
-Targets work with click, double_click, move, focus, invoke, set_value and scroll. When an element's name repeats its container's, such as the text inside a button, the match counts once, as the outer element.
+Targets work with click, double_click, move, focus, invoke, set_value and scroll. Browser `click` also accepts optional `modifiers` (`["Control"]`, `["Shift"]`, `["Alt"]`) on Chromium tabs for multi-select (such as Ctrl-clicking list rows); desktop clicks and Firefox BiDi tabs refuse `modifiers` explicitly. When an element's name repeats its container's, such as the text inside a button, the match counts once, as the outer element.
 
 `expect {target, count, timeoutMs}` waits until the page shows `count` matches of `target`:
 
 - `count` is a number from 0 to 50, or `{min, max}`. By default it is at least one.
-- `timeoutMs` is from 0 to 15000; by default the page is read once.
+- `timeoutMs` is from 0 to 15000; by default the page is read once. Transient navigation/frame errors retry within `timeoutMs`; dialogs stop immediately with `stopReason: "dialog"`.
 - When the count does not hold, the plan stops with `stopReason: "expectation"` and the step reports the count it saw.
-- `expect` reads the page like `find`, so the `find` setting governs it.
+- Once satisfied, `expect` refreshes the batch's page baseline on the same document so later steps on a newly navigated page continue cleanly.
 
 A navigation still stops the plan before an action, as with element ids, but not before an `expect`, which reads the new page.
 
-A `set_value` through a target is classified as a page element of the batch tab. A local file sent through it therefore asks for approval before the batch starts, like any upload.
+Readable page labels (`name` and `row`) from matched targets, ambiguous candidates, and `expect` hits are placed in a separate `Batch target details` block wrapped with the per-call `pageContentBoundary` (not inside the trusted JSON summary).
+
+A `set_value` through a target is classified as a page element of the batch tab. A local file sent through it therefore asks for approval before the batch starts, like any upload; local file uploads refuse `match: "all"` so an upload approval always binds to a single target.
 
 ```json
 {"browserTab":"t<current-tab>","steps":[
@@ -597,7 +599,7 @@ A `set_value` through a target is classified as a page element of the batch tab.
  {"action":"expect","arguments":{"target":{"text":"下载任务添加成功"},"timeoutMs":5000}}]}
 ```
 
-Firefox (BiDi) tabs do not support targets or `expect` yet. There, read element ids with `find` and batch them.
+Firefox (BiDi) tabs do not support targets, `expect`, or `click.modifiers` yet. There, read element ids with `find` and batch them.
 
 ### Save and run saved workflows
 

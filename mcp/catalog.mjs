@@ -64,6 +64,7 @@ export function pruneToolSchemaForComponents(schema, shortName, { computerUseEna
     }
   } else if (!browserEnabled) {
     delete props.browserTab;
+    if (shortName === 'click') delete props.modifiers;
   }
   const next = { ...schema, properties: props };
   if (Array.isArray(schema.required)) {

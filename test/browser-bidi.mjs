@@ -347,6 +347,12 @@ await test('new-tab routing, address navigation, full/diff and field verificatio
   const edit = await lane.run('set_value', { elementId: id, value: '中文' }); assert.equal(edit.meta.verifyValue, '中文'); assert.match(edit.text, /^\+ .*value="中文"/m);
   assert.equal((await lane.run('set_value', { elementId: `${tab.key}:address`, value: 'https://other.test' })).meta.pageChange, 'full');
 });
+await test('click modifiers and locate fail explicitly on Firefox BiDi tabs', async () => {
+  const { lane, tab } = fixture();
+  const btnId = (await lane.outline(tab)).rows[1].id;
+  await assert.rejects(lane.run('click', { elementId: btnId, modifiers: ['Control'] }), /BROWSER_BIDI_UNSUPPORTED:.*modifiers/);
+  await assert.rejects(lane.run('locate', { browserTab: tab.key, locator: { text: '提交' } }), /BROWSER_BIDI_UNSUPPORTED/);
+});
 // #109 follow-up: as in the Chromium lane, a navigation that is not
 // interactive within 15 s keeps loading in its tab and the call says so.
 await test('a navigation slower than 15 s keeps loading in its tab instead of failing', async () => {

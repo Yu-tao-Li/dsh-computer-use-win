@@ -856,6 +856,12 @@ function nodeLine(node, name) {
 // against the accessibility tree just before the action, as find does; no
 // page script runs.
 export const LOCATOR_STATES = ['checked', 'selected', 'expanded', 'disabled'];
+const SEMANTIC_ROW_ROLES = new Set(['row', 'listitem', 'treeitem', 'option', 'article']);
+const ROW_STOP_ROLES = new Set([
+  'RootWebArea', 'document', 'Iframe', 'main', 'navigation', 'complementary',
+  'banner', 'contentinfo', 'dialog', 'alertdialog', 'table', 'grid', 'treegrid',
+  'list', 'listbox', 'tree', 'menu', 'menubar', 'tablist', 'toolbar', 'region', 'form',
+]);
 export function locatorState(node, name) {
   const value = property(node, name);
   if (name === 'disabled') return value === true;
@@ -866,17 +872,29 @@ export function locatorState(node, name) {
 
 // The nodes of a CDP accessibility tree (frames included) that match locator,
 // in page order: { count, matches: [{ node, row }] } with at most limit
-// matches. text is in the element's own name or value. rowText is in the text
-// of its row: the largest part of the tree that holds no other element of the
-// control type, which finds a row's checkbox in a list that has no row roles.
+// matches. text is in the element's own name or value. rowText prefers a
+// semantic row ancestor (row/listitem/treeitem/option/article) in the same
+// frame; without semantic row roles it uses the highest local container that
+// holds only this element inside a peer container holding at least two matching
+// controls, never climbing past document/landmark/list boundaries or treating
+// an entire single-control page as one row.
 export function locatePageNodes(nodes, locator, limit = 50) {
   const roleOf = node => node.role?.value ?? '';
+  const frameOf = id => { const sep = String(id ?? '').indexOf('|'); return sep >= 0 ? id.slice(0, sep) : ''; };
   const type = String(locator.controlType ?? '').toLowerCase().replace(/[^a-z]/g, '');
   const roles = locator.controlType ? (CONTROL_ROLES[type] ?? [locator.controlType]) : null;
   const byId = new Map(nodes.map(node => [node.nodeId, node]));
   const parent = new Map();
   for (const node of nodes) for (const child of node.childIds ?? []) if (byId.has(child) && !parent.has(child)) parent.set(child, node.nodeId);
   const up = id => { const chain = []; for (let at = parent.get(id); at !== undefined && chain.length < 1000; at = parent.get(at)) chain.push(at); return chain; };
+  const sameFrameUp = id => {
+    const frame = frameOf(id), chain = [];
+    for (let at = parent.get(id); at !== undefined && chain.length < 1000; at = parent.get(at)) {
+      if (frameOf(at) !== frame) break;
+      chain.push(at);
+    }
+    return chain;
+  };
   const order = [], seen = new Set();
   const root = nodes.find(node => roleOf(node) === 'RootWebArea' && !parent.has(node.nodeId)) ?? nodes[0];
   for (const stack = root ? [root.nodeId] : []; stack.length;) {
@@ -898,23 +916,60 @@ export function locatePageNodes(nodes, locator, limit = 50) {
   const inState = node => LOCATOR_STATES.every(name => locator[name] === undefined || locatorState(node, name) === locator[name]);
   let rowOf = () => undefined;
   if (locator.rowText !== undefined) {
-    // How many elements of the control type each part of the tree holds.
+    // Count peer controls within the same frame. When text is also specified
+    // (e.g. a row with multiple buttons such as Download and Delete), count
+    // peers that match that text too so each row's container holds one match.
+    const rowSubject = node => typed(node) && (text !== null ? ownText(node) : true);
     const held = new Map();
-    for (const node of nodes) if (typed(node)) for (const id of [node.nodeId, ...up(node.nodeId)]) held.set(id, (held.get(id) ?? 0) + 1);
-    rowOf = node => {
-      let top = node.nodeId;
-      for (const id of up(node.nodeId)) { if (held.get(id) !== 1) break; top = id; }
+    for (const node of nodes) {
+      if (!rowSubject(node)) continue;
+      for (const id of [node.nodeId, ...sameFrameUp(node.nodeId)]) held.set(id, (held.get(id) ?? 0) + 1);
+    }
+    const rowTextCache = new Map();
+    let totalVisits = 0;
+    const MAX_TOTAL_VISITS = 50000;
+    const collectRowText = (topId, frame) => {
+      if (rowTextCache.has(topId)) return rowTextCache.get(topId);
       const parts = [];
       let length = 0, visits = 0;
-      for (const stack = [top]; stack.length && length < 2000 && visits < 5000; visits++) {
+      for (const stack = [topId]; stack.length && length < 2000 && visits < 5000 && totalVisits < MAX_TOTAL_VISITS; visits++, totalVisits++) {
         const item = byId.get(stack.pop());
-        if (!item) continue;
+        if (!item || frameOf(item.nodeId) !== frame) continue;
+        const role = roleOf(item);
+        if (role === 'Iframe' || (item.nodeId !== topId && role === 'RootWebArea')) continue;
         const name = item.ignored ? '' : squash(item.name?.value);
         if (name && parts.at(-1) !== name) { parts.push(name); length += name.length + 1; }
         const children = item.childIds ?? [];
         for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
       }
-      return parts.join(' ');
+      const joined = parts.join(' ');
+      rowTextCache.set(topId, joined);
+      return joined;
+    };
+    rowOf = node => {
+      const frame = frameOf(node.nodeId);
+      const ancestors = sameFrameUp(node.nodeId);
+      // 1. Prefer an explicit semantic row container within the same frame.
+      for (const id of ancestors) {
+        const role = roleOf(byId.get(id));
+        if (ROW_STOP_ROLES.has(role)) break;
+        if (SEMANTIC_ROW_ROLES.has(role)) return collectRowText(id, frame);
+      }
+      // 2. Fallback for lists without row roles: find the highest non-landmark
+      //    ancestor that holds only this control, strictly inside a peer
+      //    container that holds at least two peer controls. If no repeating
+      //    peer container exists in the frame, fail closed (undefined) so a
+      //    single-control page never turns unrelated sidebar text into a row.
+      let top = node.nodeId, confirmed = false;
+      for (const id of ancestors) {
+        const count = held.get(id) ?? 0;
+        if (count > 1) { confirmed = true; break; }
+        const role = roleOf(byId.get(id));
+        if (ROW_STOP_ROLES.has(role)) break;
+        if (count === 1) top = id;
+      }
+      if (!confirmed) return undefined;
+      return collectRowText(top, frame);
     };
   }
   const rowText = locator.rowText === undefined ? null : fold(locator.rowText);
@@ -922,7 +977,7 @@ export function locatePageNodes(nodes, locator, limit = 50) {
   for (const node of order) {
     if (!typed(node) || !ownText(node) || !inState(node)) continue;
     const row = rowOf(node);
-    if (rowText !== null && !fold(row).includes(rowText)) continue;
+    if (rowText !== null && (row === undefined || !fold(row).includes(rowText))) continue;
     matched.push({ node, row });
   }
   // A name taken from the contents repeats inside the element (a button and
@@ -3038,12 +3093,13 @@ export class BrowserLane {
     return await this.untilDialog(tab, this.send(tab, method, params).then(() => true)) !== null;
   }
 
-  async mouse(tab, x, y, button = 'left', clickCount = 1) {
+  async mouse(tab, x, y, button = 'left', clickCount = 1, modifiers = 0) {
     const buttons = { left: 1, right: 2, middle: 4 }[button];
-    if (!await this.input(tab, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' })) return;
+    const mod = modifiers ? { modifiers } : {};
+    if (!await this.input(tab, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none', ...mod })) return;
     for (let count = 1; count <= clickCount; count++) {
-      if (!await this.input(tab, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons, clickCount: count })) return;
-      if (!await this.input(tab, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, buttons: 0, clickCount: count })) return;
+      if (!await this.input(tab, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons, clickCount: count, ...mod })) return;
+      if (!await this.input(tab, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, buttons: 0, clickCount: count, ...mod })) return;
     }
   }
 
@@ -3246,6 +3302,9 @@ export class BrowserLane {
     await this.working(tab, call);
     // An open alert/confirm/prompt blocks the page: every other call would hang.
     if (tab.dialog) {
+      if (action === 'locate') {
+        return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
+      }
       if (action === 'type_text' && tab.dialog.type === 'prompt') {
         tab.dialog.text = args.text;
         return { meta: { ok: true, action, channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, verification: 'sent', verificationNote: 'keypress Enter answers the prompt with this text; Escape cancels it.' } };
@@ -3343,15 +3402,25 @@ export class BrowserLane {
     try {
       switch (action) {
         case 'click': case 'double_click': case 'invoke': {
-          if(coordinatePoint){await this.pointAt(tab,coordinatePoint,true);await this.mouse(tab,coordinatePoint.x,coordinatePoint.y,args.button??'left',action==='double_click'?2:1);break;}
-          if (args.button === undefined || args.button === 'left') {
+          const clickModifiers = action === 'click' && Array.isArray(args.modifiers) && args.modifiers.length ? args.modifiers : null;
+          let modMask = 0;
+          if (clickModifiers) {
+            for (const raw of clickModifiers) {
+              const entry = MODIFIERS[String(raw).toLowerCase()];
+              if (!entry) fail('INVALID_ARGUMENTS', `unsupported click modifier '${raw}'; use Control, Shift, or Alt`);
+              modMask |= entry[0];
+            }
+            detail.modifiers = clickModifiers;
+          }
+          if(coordinatePoint){await this.pointAt(tab,coordinatePoint,true);await this.mouse(tab,coordinatePoint.x,coordinatePoint.y,args.button??'left',action==='double_click'?2:1,modMask);break;}
+          if (!modMask && (args.button === undefined || args.button === 'left')) {
             const chosen = await this.chooseOption(tab, node, resolvedObj);
             if (chosen) { Object.assign(detail, chosen); break; }
           }
           await this.refuseDisabled(tab, node, target, resolvedObj);
           const point = await this.pointFor(tab, node, resolvedObj);
           await this.pointAt(tab, point, true);
-          await this.mouse(tab, point.x, point.y, action === 'invoke' ? 'left' : args.button, action === 'double_click' ? 2 : 1);
+          await this.mouse(tab, point.x, point.y, action === 'invoke' ? 'left' : args.button, action === 'double_click' ? 2 : 1, modMask);
           break;
         }
         case 'move': {
@@ -3596,21 +3665,30 @@ export class BrowserLane {
 
   // Batch page targets and expect (#136): the elements that match a locator on
   // the page now in the tab, read like find. The batch acts on them by id.
-  // key tells matches apart across reads: a list may draw a row in another
-  // element after an action, so it is the row's text, not the id.
+  // Races against JavaScript dialogs like waitFor so an alert never stalls CDP.
   async locate(tab, args, request) {
+    if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled');
+    if (tab.closed || tab.crashed) fail('BROWSER_TAB_CLOSED', 'The page closed while locating elements.');
+    if (tab.dialog) return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
     this.guardPage(tab, request);
-    const { nodes } = await this.frames.readAX(tab, request);
-    await this.redactNodes(tab, nodes);
-    await this.checkLocation(tab, request);
+    const ax = await this.untilDialog(tab, this.frames.readAX(tab, request));
+    if (ax === null || tab.dialog) return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
+    const { nodes } = ax;
+    if (await this.untilDialog(tab, this.redactNodes(tab, nodes)) === null || tab.dialog) {
+      return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
+    }
+    if (await this.untilDialog(tab, this.checkLocation(tab, request)) === null || tab.dialog) {
+      return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
+    }
     const { count, matches } = locatePageNodes(nodes, args.locator ?? {}, args.limit ?? 50);
-    return { meta: { ok: true, action: 'locate', channel: 'browser', tab: this.describeTab(tab), count, matches: matches.map(({ node, row }) => {
+    return { meta: { ok: true, action: 'locate', channel: 'browser', tab: this.describeTab(tab), document: tab.document, load: tab.loadSeq, count, matches: matches.map(({ node, row }) => {
       const role = node.role?.value ?? '', name = squash(node.name?.value), value = squash(node.value?.value);
-      const id = this.idFor(tab, node.backendDOMNodeId), shown = row ?? (name || value ? `${name}\n${value}` : '');
+      const id = this.idFor(tab, node.backendDOMNodeId);
       const states = {};
       for (const state of LOCATOR_STATES) { const on = locatorState(node, state); if (on !== undefined && (state !== 'disabled' || on)) states[state] = on; }
+      const rowKey = row !== undefined && fold(row) ? `${role}\n${fold(row)}` : undefined;
       return { id, role: ROLE_NAMES[role] ?? role, name: clip(name, 160), ...(value && value !== name ? { value: clip(value, 120) } : {}),
-        ...(row !== undefined ? { row: clip(row, 160) } : {}), ...states, key: shown ? `${role}\n${shown}` : `#${id}` };
+        ...(row !== undefined ? { row: clip(row, 160) } : {}), ...states, ...(rowKey ? { rowKey } : {}) };
     }) } };
   }
 

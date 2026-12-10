@@ -1946,10 +1946,17 @@ async function createExtensionHarness() {
       if (r.exceptionDetails) throw new Error(r.exceptionDetails.text || 'Page eval error');
       return r.result?.value;
     };
-    for (let i = 0; i < 40; i++) {
-      if (await evalPage('document.readyState === "complete" && Boolean(window.__log)')) break;
+    let pageReady = false;
+    for (let i = 0; i < 200; i++) {
+      const state = await evalPage('({ ready: document.readyState, href: location.href, hasLog: Boolean(window.__log) })').catch(() => null);
+      if (state && state.ready === 'complete' && state.hasLog && String(state.href).startsWith(fixtureOrigin)) {
+        pageReady = true;
+        break;
+      }
       await new Promise((r) => setTimeout(r, 50));
     }
+    const finalState = await evalPage('({ ready: document.readyState, href: location.href, hasLog: Boolean(window.__log) })').catch((e) => ({ error: e.message }));
+    assert.equal(pageReady, true, `Fixture page did not become ready on ${fixtureOrigin}: ${JSON.stringify(finalState)}`);
 
     const policyCmd = (method, params = {}) =>
       prodPolicy.command(method, params, rawSend, () => {}, () => liveDocVersion);
