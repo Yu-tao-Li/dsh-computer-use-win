@@ -54,6 +54,10 @@ $unknownDpi = Get-DisplayCoordinateSummary -VirtualScreen @{ x=0; y=0; width=192
   [pscustomobject]@{ Primary=$true; X=0; Y=0; Width=1920; Height=1080; Dpi=0 }
 ) -DpiAwareness 'unknown'
 
+$unknownWith96 = Get-DisplayCoordinateSummary -VirtualScreen @{ x=0; y=0; width=1920; height=1080 } -RawMonitors @(
+  [pscustomobject]@{ Primary=$true; X=0; Y=0; Width=1920; Height=1080; Dpi=96 }
+) -DpiAwareness 'unknown'
+
 $systemMulti = Get-DisplayCoordinateSummary -VirtualScreen @{ x=-1920; y=0; width=3840; height=1080 } -RawMonitors @(
   [pscustomobject]@{ Primary=$false; X=-1920; Y=0; Width=1920; Height=1080; Dpi=96 },
   [pscustomobject]@{ Primary=$true;  X=0;     Y=0; Width=1920; Height=1080; Dpi=120 }
@@ -71,6 +75,7 @@ Add-SampledCursorPoint $atFail
   single150 = $single150
   mixedNeg = $mixedNeg
   unknownDpi = $unknownDpi
+  unknownWith96 = $unknownWith96
   systemMulti = $systemMulti
   atOk = $atOk
   atFail = $atFail
@@ -109,6 +114,12 @@ assert.equal(unit.mixedNeg.monitors[1].dpiScale, 1.5);
 assert.equal(unit.unknownDpi.dpiScale, undefined, 'Unknown DPI must not be faked as 1');
 assert.equal(unit.unknownDpi.virtualScreenLogical, undefined);
 assert.equal(unit.unknownDpi.monitors[0].dpiScale, undefined);
+
+assert.equal(unit.unknownWith96.dpiAwareness, 'unknown');
+assert.equal(unit.unknownWith96.dpiScale, undefined, 'Unknown DPI awareness must not publish virtualized 96 DPI as dpiScale=1');
+assert.equal(unit.unknownWith96.virtualScreenLogical, undefined, 'Unknown DPI awareness must omit virtualScreenLogical');
+assert.equal(unit.unknownWith96.monitors[0].dpiScale, undefined);
+assert.equal(unit.unknownWith96.monitors[0].logical, undefined);
 
 assert.equal(unit.systemMulti.dpiScale, 1.25);
 assert.equal(unit.systemMulti.monitors[0].dpiScale, undefined, 'System-aware mode must not claim non-primary per-monitor DPI');
@@ -172,7 +183,7 @@ try {
 
 console.log(JSON.stringify({
   passed: true,
-  unitCases: ['single100', 'single125', 'single150', 'mixedNeg', 'unknownDpi', 'systemMulti', 'atOk', 'atFail'],
+  unitCases: ['single100', 'single125', 'single150', 'mixedNeg', 'unknownDpi', 'unknownWith96', 'systemMulti', 'atOk', 'atFail'],
   liveHealth: {
     coordinateSpace: liveHealth.coordinateSpace,
     dpiAwareness: liveHealth.dpiAwareness,

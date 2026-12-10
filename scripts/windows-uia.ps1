@@ -672,9 +672,11 @@ public static class WindowsComputerUseNative {
     POINT p;
     try {
       if (GetPhysicalCursorPos(out p)) { x = p.x; y = p.y; return true; }
+      x = 0; y = 0;
+      return false;
     } catch (EntryPointNotFoundException) {
     }
-    if (GetCursorPos(out p)) { x = p.x; y = p.y; return true; }
+    if (GetCurrentDpiAwareness() >= 1 && GetCursorPos(out p)) { x = p.x; y = p.y; return true; }
     x = 0; y = 0;
     return false;
   }
@@ -1508,16 +1510,20 @@ function Get-DisplayCoordinateSummary {
     [object[]]$RawMonitors = @(),
     [string]$DpiAwareness = 'unknown'
   )
+  $dpiMode = if ([string]::IsNullOrWhiteSpace($DpiAwareness)) { 'unknown' } else { $DpiAwareness }
   $summary = [ordered]@{
     coordinateSpace = 'physical-pixels'
-    dpiAwareness = if ([string]::IsNullOrWhiteSpace($DpiAwareness)) { 'unknown' } else { $DpiAwareness }
+    dpiAwareness = $dpiMode
   }
   $monitors = @()
   $primaryScale = $null
   $knownScales = @()
   $allKnown = $RawMonitors.Count -gt 0
+  # Unaware / unknown DPI processes can receive virtualized 96 DPI from Windows;
+  # never publish unverified scales or logical dimensions unless awareness is confirmed.
+  $awarenessConfirmed = ($dpiMode -eq 'per-monitor-v2') -or ($dpiMode -eq 'system')
   # System-aware multi-monitor processes cannot claim independent per-monitor scales.
-  $trustPerMonitor = ($DpiAwareness -eq 'per-monitor-v2') -or ($RawMonitors.Count -le 1)
+  $trustPerMonitor = ($dpiMode -eq 'per-monitor-v2') -or ($dpiMode -eq 'system' -and $RawMonitors.Count -le 1)
   foreach ($m in @($RawMonitors)) {
     if ($null -eq $m) { continue }
     $mx = [int]$m.X; $my = [int]$m.Y; $mw = [int]$m.Width; $mh = [int]$m.Height
@@ -1527,7 +1533,7 @@ function Get-DisplayCoordinateSummary {
       primary = $isPrimary
       physical = [ordered]@{ x = $mx; y = $my; width = $mw; height = $mh }
     }
-    $canTrustDpi = ($dpi -ge 48 -and $dpi -le 960) -and ($trustPerMonitor -or $isPrimary)
+    $canTrustDpi = $awarenessConfirmed -and ($dpi -ge 48 -and $dpi -le 960) -and ($trustPerMonitor -or $isPrimary)
     if ($canTrustDpi) {
       $scale = [Math]::Round($dpi / 96.0, 4)
       $entry['dpi'] = $dpi
