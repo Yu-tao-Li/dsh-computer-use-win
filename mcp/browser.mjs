@@ -3770,15 +3770,26 @@ export class BrowserLane {
     }
   }
 
-  async key(tab, keys) {
+  async key(tab, keys, options = {}) {
+    const holdMs = Number.isInteger(options?.holdMs) && options.holdMs > 0 ? options.holdMs : 0;
+    const request = options?.request;
     for (const raw of keys) {
       if (/[\x00-\x1f\x7f\uE000-\uF8FF]/.test(String(raw))) fail('INVALID_ARGUMENTS', 'Control and private-use characters are not allowed in key names.');
     }
-    const modifiers = [], names = keys.map(key => String(key).toLowerCase());
-    let main = null;
-    for (const name of names) { if (MODIFIERS[name]) modifiers.push(MODIFIERS[name]); else main = name; }
+    const modifiers = [], seenModBits = new Set(), nonModifiers = [], names = keys.map(key => String(key).toLowerCase());
+    for (const name of names) {
+      const mod = MODIFIERS[name];
+      if (mod) {
+        if (!seenModBits.has(mod[0])) { seenModBits.add(mod[0]); modifiers.push(mod); }
+      } else {
+        nonModifiers.push(name);
+      }
+    }
+    if (nonModifiers.length !== 1) fail('INVALID_ARGUMENTS', 'keypress needs exactly one non-modifier key per chord');
+    const main = nonModifiers[0];
     const chord = [...new Set(modifiers.map(item => item[1] === 'Control' ? 'ctrl' : item[1].toLowerCase()))].sort((a, b) => ['ctrl', 'alt', 'shift'].indexOf(a) - ['ctrl', 'alt', 'shift'].indexOf(b)).concat(main ?? '').join('+');
     if (tab.dialog) {
+      if (holdMs > 0) fail('BROWSER_DIALOG_OPEN', 'holdMs cannot be used while a JavaScript dialog is open; press Enter to accept or Escape to dismiss it without holdMs');
       if (main === 'enter' || main === 'escape' || main === 'esc') {
         const dialog = tab.dialog, accept = main === 'enter';
         // Accepting a prompt answers with the text given by type_text, else its default, as Enter would.
@@ -3786,11 +3797,21 @@ export class BrowserLane {
         await this.send(tab, 'Page.handleJavaScriptDialog', { accept, ...(promptText !== undefined ? { promptText } : {}) });
         tab.dialog = null;
         if (dialog.type === 'beforeunload' && !accept) tab.loading = false;
+        if (tab.pendingKeyUps?.events?.length) {
+          const pending = tab.pendingKeyUps;
+          tab.pendingKeyUps = null;
+          if (pending.sessionId === tab.sessionId && pending.document === tab.document && !tab.closed && !tab.crashed && !tab.browser.cdp?.closed) {
+            for (const upEvent of pending.events) {
+              await tab.browser.cdp.send('Input.dispatchKeyEvent', upEvent, pending.sessionId, 500).catch(() => { });
+            }
+          }
+        }
         return { handledDialog: accept ? 'accepted' : 'dismissed', ...(promptText !== undefined ? { promptText } : {}) };
       }
       fail('BROWSER_DIALOG_OPEN', 'a JavaScript dialog is open on this page; press Enter to accept or Escape to dismiss it');
     }
     if (chord === 'alt+left' || chord === 'alt+right') {
+      if (holdMs > 0) fail('INVALID_ARGUMENTS', `holdMs cannot be used with browser navigation shortcut '${chord}'`);
       const { currentIndex, entries } = await this.send(tab, 'Page.getNavigationHistory');
       const entry = entries[currentIndex + (chord === 'alt+left' ? -1 : 1)];
       if (!entry) fail('BROWSER_NO_HISTORY', `there is no page to go ${chord === 'alt+left' ? 'back' : 'forward'} to`);
@@ -3801,7 +3822,11 @@ export class BrowserLane {
       await this.send(tab, 'Page.navigateToHistoryEntry', { entryId: entry.id });
       return { navigated: chord === 'alt+left' ? 'back' : 'forward' };
     }
-    if (chord === 'f5' || chord === 'ctrl+r') { await this.send(tab, 'Page.reload'); return { navigated: 'reload' }; }
+    if (chord === 'f5' || chord === 'ctrl+r') {
+      if (holdMs > 0) fail('INVALID_ARGUMENTS', `holdMs cannot be used with browser reload shortcut '${chord}'`);
+      await this.send(tab, 'Page.reload');
+      return { navigated: 'reload' };
+    }
     if ((modifiers.some(item=>item[1]==='Control')&&['c','v','x','insert'].includes(main)) || (modifiers.some(item=>item[1]==='Shift')&&['insert','delete'].includes(main))) fail('BROWSER_CLIPBOARD_SHORTCUT', 'Page input must not read or replace the system clipboard; use type_text or set_value.');
     if (BROWSER_SHORTCUTS.has(chord)) fail('BROWSER_UI_SHORTCUT', `${chord} is a browser-window shortcut that page input cannot reach; navigate with set_value ${tab.key}:address, open tabs with set_value new-tab, close with close_window browserTab`);
     const named = KEYS[main];
@@ -3818,12 +3843,114 @@ export class BrowserLane {
       text = mask & 3 ? undefined : key;
     } else fail('INVALID_ARGUMENTS', `unknown key '${main}'`);
     if (mask & 3) text = undefined;
-    const events = [...modifiers.map(item => ({ type: 'rawKeyDown', modifiers: mask, key: item[1], code: item[2], windowsVirtualKeyCode: item[3] })),
-      { type: text ? 'keyDown' : 'rawKeyDown', modifiers: mask, key, code, windowsVirtualKeyCode: vk, ...(text ? { text, unmodifiedText: text } : {}) },
-      { type: 'keyUp', modifiers: mask, key, code, windowsVirtualKeyCode: vk },
-      ...[...modifiers].reverse().map(item => ({ type: 'keyUp', modifiers: 0, key: item[1], code: item[2], windowsVirtualKeyCode: item[3] }))];
-    for (const event of events) if (!await this.input(tab, 'Input.dispatchKeyEvent', event)) break;
-    return {};
+    if (holdMs === 0) {
+      const events = [...modifiers.map(item => ({ type: 'rawKeyDown', modifiers: mask, key: item[1], code: item[2], windowsVirtualKeyCode: item[3] })),
+        { type: text ? 'keyDown' : 'rawKeyDown', modifiers: mask, key, code, windowsVirtualKeyCode: vk, ...(text ? { text, unmodifiedText: text } : {}) },
+        { type: 'keyUp', modifiers: mask, key, code, windowsVirtualKeyCode: vk },
+        ...[...modifiers].reverse().map(item => ({ type: 'keyUp', modifiers: 0, key: item[1], code: item[2], windowsVirtualKeyCode: item[3] }))];
+      for (const event of events) if (!await this.input(tab, 'Input.dispatchKeyEvent', event)) break;
+      return {};
+    }
+    if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled before keypress hold');
+    if (Number.isFinite(request?.deadlineMs)) {
+      const remaining = request.deadlineMs - Date.now();
+      if (remaining < holdMs + 150) {
+        fail('BROWSER_TIMEOUT', `remaining budget (${Math.max(0, Math.round(remaining))} ms) is shorter than holdMs (${holdMs} ms); no key was pressed`);
+      }
+    }
+    // Keep only extension-whitelisted Input.dispatchKeyEvent fields (autoRepeat
+    // defaults to false in CDP and is omitted for extension 0.1.1 compatibility).
+    const downPairs = [];
+    let activeMask = 0;
+    for (const item of modifiers) {
+      const prevMask = activeMask;
+      activeMask |= item[0];
+      downPairs.push({
+        down: { type: 'rawKeyDown', modifiers: activeMask, key: item[1], code: item[2], windowsVirtualKeyCode: item[3] },
+        up: { type: 'keyUp', modifiers: prevMask, key: item[1], code: item[2], windowsVirtualKeyCode: item[3] },
+      });
+    }
+    downPairs.push({
+      down: { type: text ? 'keyDown' : 'rawKeyDown', modifiers: mask, key, code, windowsVirtualKeyCode: vk, ...(text ? { text, unmodifiedText: text } : {}) },
+      up: { type: 'keyUp', modifiers: mask, key, code, windowsVirtualKeyCode: vk },
+    });
+    const startSession = await this.session(tab);
+    const startDoc = tab.document;
+    const releaseStack = [];
+    let releasedEarly = null;
+    let releaseUnconfirmed = false;
+    let downAt = null;
+    let downError = null;
+    try {
+      for (const pair of downPairs) {
+        if (request?.cancelled) { releasedEarly = 'cancelled'; break; }
+        if (tab.dialog) { releasedEarly = 'dialog'; break; }
+        if (tab.closed || tab.crashed || tab.browser.cdp?.closed) { releasedEarly = 'closed'; break; }
+        // Register paired keyUp BEFORE sending keyDown so lost acks still trigger cleanup.
+        releaseStack.push(pair.up);
+        const sent = await this.untilDialog(tab, tab.browser.cdp.send('Input.dispatchKeyEvent', pair.down, startSession));
+        if (downAt === null) downAt = performance.now();
+        if (sent === null || tab.dialog) { releasedEarly = 'dialog'; break; }
+      }
+      if (!releasedEarly && downAt !== null) {
+        for (;;) {
+          const elapsed = performance.now() - downAt;
+          if (elapsed >= holdMs) break;
+          if (request?.cancelled) { releasedEarly = 'cancelled'; break; }
+          if (tab.dialog) { releasedEarly = 'dialog'; break; }
+          if (tab.closed || tab.crashed || tab.browser.cdp?.closed) { releasedEarly = 'closed'; break; }
+          if (tab.document !== startDoc || tab.sessionId !== startSession) { releasedEarly = 'navigated'; break; }
+          if (Number.isFinite(request?.deadlineMs) && Date.now() >= request.deadlineMs - 150) { releasedEarly = 'deadline'; break; }
+          await sleep(Math.min(25, Math.max(1, Math.ceil(holdMs - elapsed))));
+        }
+      }
+    } catch (error) {
+      downError = error;
+    } finally {
+      if (releaseStack.length > 0) {
+        const releaseDeadline = Date.now() + (releasedEarly === 'dialog' ? 300 : 1500);
+        const unconfirmedEvents = [];
+        if (!startSession || tab.browser.cdp?.closed || tab.closed || tab.crashed) {
+          releaseUnconfirmed = true;
+        } else {
+          // Send keyUp directly on the original session (bypassing untilDialog) so an
+          // open JS dialog never swallows the release while leaving the dialog untouched.
+          for (let i = releaseStack.length - 1; i >= 0; i--) {
+            const upEvent = releaseStack[i];
+            const left = releaseDeadline - Date.now();
+            if (left <= 0 || tab.browser.cdp?.closed || tab.closed || tab.crashed) {
+              releaseUnconfirmed = true;
+              unconfirmedEvents.push(upEvent);
+              continue;
+            }
+            try {
+              await tab.browser.cdp.send('Input.dispatchKeyEvent', upEvent, startSession, Math.min(releasedEarly === 'dialog' ? 250 : 800, Math.max(100, left)));
+            } catch {
+              releaseUnconfirmed = true;
+              unconfirmedEvents.push(upEvent);
+            }
+          }
+        }
+        if (releasedEarly === 'dialog' && releaseStack.length > 0 && !tab.closed && !tab.crashed && !tab.browser.cdp?.closed) {
+          // Chromium's renderer drops page-level keyup listeners while blocked inside a
+          // synchronous JS modal dialog even when CDP acks keyUp; replay once after dismissal.
+          tab.pendingKeyUps = { sessionId: startSession, document: startDoc, events: [...releaseStack].reverse() };
+        }
+      }
+    }
+    const heldMs = downAt === null ? 0 : Math.round(performance.now() - downAt);
+    if (downError) throw downError;
+    if (releasedEarly === 'cancelled') {
+      fail('COMPUTER_USE_CANCELLED', `keypress hold cancelled after ${heldMs} ms (${releaseUnconfirmed ? 'key release unconfirmed' : 'keys released'})`);
+    }
+    if (releasedEarly === 'deadline') {
+      fail('BROWSER_TIMEOUT', `keypress hold stopped early at budget deadline after ${heldMs} ms (${releaseUnconfirmed ? 'key release unconfirmed' : 'keys released'})`);
+    }
+    return {
+      heldMs,
+      ...(releasedEarly ? { releasedEarly } : {}),
+      ...(releaseUnconfirmed ? { releaseUnconfirmed: true } : {}),
+    };
   }
 
   normalizeUrl(value, request) {
@@ -4320,7 +4447,7 @@ export class BrowserLane {
             detail.verifyValue = clip(String((await this.frames.focusedValue(tab,FOCUSED_VALUE)).result.value ?? ''), 200);
           break;
         }
-        case 'keypress': Object.assign(detail, await this.key(tab, args.keys)); break;
+        case 'keypress': Object.assign(detail, await this.key(tab, args.keys, { holdMs: args.holdMs ?? 0, request })); break;
         case 'scroll': {
           const deltaX = args.deltaX ?? 0, deltaY = args.deltaY ?? 480;
           let objectId = null;

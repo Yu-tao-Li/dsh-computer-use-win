@@ -423,7 +423,7 @@ const tools = [
   },
   {
     name: "windows_computer_use_keypress",
-    description: "Press a key or key chord, such as Ctrl+L, Enter, Alt+F4, or Shift+Tab. The Windows key is blocked by design. The keys go to the target window, else the window DSH last worked in this turn, else the window in front; it comes forward for them and then gives the foreground back, unless a menu or dialog they opened is showing. The result's deliveredTo names the window and its focused control that received the keys. dispatch:'background' supports only a single printable character (posted as WM_CHAR to the focused control of the target window, no foreground steal); chords and functional keys must use dispatch:'foreground' (SendInput). With browserTab, the key goes to that page inside the browser: Alt+Left/Alt+Right/F5 go back/forward/reload, Enter/Escape answer an open JavaScript dialog, and browser-window shortcuts such as Ctrl+L or Ctrl+T are refused.",
+    description: "Press a key or key chord, such as Ctrl+L, Enter, Alt+F4, or Shift+Tab. The Windows key is blocked by design. The keys go to the target window, else the window DSH last worked in this turn, else the window in front; it comes forward for them and then gives the foreground back, unless a menu or dialog they opened is showing. The result's deliveredTo names the window and its focused control that received the keys. dispatch:'background' supports only a single printable character (posted as WM_CHAR to the focused control of the target window, no foreground steal); chords and functional keys must use dispatch:'foreground' (SendInput). With browserTab, the key goes to that page inside the browser: Alt+Left/Alt+Right/F5 go back/forward/reload, Enter/Escape answer an open JavaScript dialog, browser-window shortcuts such as Ctrl+L or Ctrl+T are refused, and optional holdMs (0–10000 ms, Chromium only) keeps the key held down across animation frames before releasing.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -438,6 +438,7 @@ const tools = [
         },
         thenKeys: { type: "array", minItems: 1, maxItems: 19, items: { type: "array", minItems: 1, maxItems: 8, items: { type: "string" } }, description: 'Desktop foreground only: chords sent after keys while retaining the same foreground lease, e.g. keys:["alt","h"], thenKeys:[["o"],["w"]] opens Excel Column Width.' },
         intervalMs: { type: "integer", minimum: 0, maximum: 500, default: 60, description: 'Pause between ordered chords for application menus to update.' },
+        holdMs: { type: "integer", minimum: 0, maximum: 10000, default: 0, description: 'Browser tab only (Chromium): hold the key chord down for this many milliseconds before releasing (0 = normal tap). Useful for games and hold-sensitive controls.' },
         dispatch: { type: "string", enum: ["foreground", "background"], default: "foreground" }
       }
     }
@@ -623,7 +624,7 @@ const conciseDescriptions = {
   drag: 'Drag across physical SCREEN points (not DPI-scaled; brings target forward). browserTab: CSS viewport points.',
   scroll: 'Scroll elementId or physical SCREEN x/y (not DPI-scaled; positive deltaY scrolls down). browserTab: CSS viewport x/y.',
   type_text: 'Type into focus (Win32 background or clipboard-preserving paste).',
-  keypress: 'Send a key chord (e.g. ["ctrl","a"]); thenKeys adds chords in the same foreground lease (Excel Ribbon). Win key blocked; background: 1 printable char.',
+  keypress: 'Send a key chord (e.g. ["ctrl","a"]); holdMs (0–10000, Chromium browserTab) holds the key down; thenKeys adds chords in the same desktop lease. Win key blocked.',
   focus: 'Focus a UIA element.',
   invoke: 'Invoke/toggle/select/expand a UIA element in background (optional click fallback).',
   set_value: 'Set value in background (focus moves only in some apps: focus first if Enter must follow); page IDs fill fields; <tab>:address navigates; new-tab opens background tab.',
@@ -1567,6 +1568,9 @@ function validateActionArguments(actionName, args) {
     throw new Error('INVALID_ARGUMENTS: click modifiers are supported in browser tabs only.');
   }
   if (actionName === 'keypress') {
+    const holdMs = args.holdMs ?? 0;
+    if (holdMs > 0 && !browser) throw Error('INVALID_ARGUMENTS: holdMs is supported for browserTab keypresses only.');
+    if (holdMs > 0 && args.thenKeys) throw Error('INVALID_ARGUMENTS: holdMs cannot be combined with thenKeys.');
     if(args.thenKeys&&(browser||args.dispatch==='background'))throw Error('INVALID_ARGUMENTS: thenKeys requires desktop foreground dispatch');
     for(const keys of [args.keys,...(args.thenKeys??[])])if(keys.filter(key=>!/^(ctrl|control|alt|option|shift)$/i.test(key)).length!==1)throw Error('INVALID_ARGUMENTS: keypress needs exactly one non-modifier key per chord');
   }

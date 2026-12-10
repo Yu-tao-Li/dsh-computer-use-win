@@ -565,7 +565,10 @@ export class BidiBrowserLane {
           const actions = Array.from(args.text).flatMap(value => [{ type: 'keyDown', value }, { type: 'keyUp', value }]);
           if (actions.length) await this.perform(tab, [{ type: 'key', id: 'dsh-keyboard', actions }]);
           if (!tab.dialog) detail.verifyValue = await this.call(tab, domElement, ['read'], focused.sharedId, request);
-        } else if (action === 'keypress') await this.perform(tab, [{ type: 'key', id: 'dsh-keyboard', actions: keyActions(args.keys) }]);
+        } else if (action === 'keypress') {
+          if ((args.holdMs ?? 0) > 0) fail('BROWSER_BIDI_UNSUPPORTED', 'keypress holdMs is supported in Chromium tabs only.');
+          await this.perform(tab, [{ type: 'key', id: 'dsh-keyboard', actions: keyActions(args.keys) }]);
+        }
         else if (action === 'scroll') {
           const dx = args.deltaX ?? 0, dy = args.deltaY ?? 480;
           if (![dx, dy].every(Number.isFinite)) fail('INVALID_ARGUMENTS', 'scroll deltas must be finite');
