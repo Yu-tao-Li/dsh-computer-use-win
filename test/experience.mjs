@@ -91,6 +91,29 @@ assert.deepEqual((await learning.takeChannel({ turn: 's:1', since: 900, until: 1
 assert.deepEqual((await learning.takeChannel({ turn: 's:9', since: 4000, until: 6000 })).map((r) => r.tool), ['invoke']);
 assert.deepEqual((await learning.takeChannel({ turn: 's:2', since: 0, until: 2000 })).map((r) => r.tool), ['find']);
 
+// Concurrent in-process channel appends must serialize in FIFO order without dropping records,
+// and an error inside withLock must not wedge queued callers.
+await Promise.all(
+  Array.from({ length: 20 }, (_, seq) =>
+    learning.appendChannel({ at: 6000 + seq, kind: 'call', turn: 's:fifo', app: notepad.key, tool: 'step_' + seq })
+  )
+);
+assert.deepEqual(
+  (await learning.takeChannel({ turn: 's:fifo', since: 5000, until: 7000 })).map((r) => r.tool),
+  Array.from({ length: 20 }, (_, seq) => 'step_' + seq)
+);
+const lockTarget = path.join(dir, 'store', 'lock-recovery.json');
+const [failedLock, recoveredLock] = await Promise.allSettled([
+  learning.withLock(lockTarget, async () => {
+    throw new Error('BOOM');
+  }),
+  learning.withLock(lockTarget, async () => 'ok')
+]);
+assert.equal(failedLock.status, 'rejected');
+assert.equal(recoveredLock.status, 'fulfilled');
+assert.equal(recoveredLock.value, 'ok');
+await assert.rejects(learning.withLock(null, async () => 'x'), TypeError);
+
 assert.equal(learning.controlLabel({ controlType: 'Button', query: '保存' }), 'Button "保存"');
 assert.equal(learning.controlLabel({ query: 'x'.repeat(41) }), undefined);
 assert.equal(learning.errorCode('Error: TOOL_DISABLED_IN_SETTINGS: off'), 'TOOL_DISABLED_IN_SETTINGS');
@@ -361,16 +384,37 @@ try {
   await invoke('set_value', { elementId: city.id, value: 'private-secret-4711' });
   await invoke('find', { browserTab: tab2, query: 'Save', controlType: 'Button' });
   await invoke('invoke', { elementId: 'b9:t9:e1' }, true);
-  let lines = [];
-  for (let i = 0; i < 50 && lines.filter((line) => line.kind === 'call').length < 4; i++) {
+  const parseChannel = (text) => {
+    const rawLines = text.trim().split('\n').filter(Boolean);
+    const parsed = [];
+    for (const line of rawLines) {
+      try {
+        parsed.push(JSON.parse(line));
+      } catch {
+        // Tolerate a mid-write torn line while polling; verified zero after flush below.
+      }
+    }
+    return { parsed, skipped: rawLines.length - parsed.length };
+  };
+  let snapshot = { parsed: [], skipped: 0 };
+  let calls = [];
+  for (let i = 0; i < 50 && calls.length < 5; i++) {
     await delay(100);
-    lines = (await channel()).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    snapshot = parseChannel(await channel());
+    calls = snapshot.parsed.filter((line) => line.kind === 'call' && line.turn === 'srv:7');
   }
-  const calls = lines.filter((line) => line.kind === 'call' && line.turn === 'srv:7');
+  assert.equal(snapshot.skipped, 0, 'channel file must not contain torn JSON lines');
+  // These 5 records correspond strictly to the 5 non-quiet invoke() calls after setTurn(7).
+  assert.deepEqual(
+    calls.map((line) => line.tool),
+    ['set_value', 'find', 'set_value', 'find', 'invoke']
+  );
   const findCall = calls.find((line) => line.tool === 'find' && line.control === 'Button "Save"');
+  assert.ok(findCall, 'expected find Button "Save" call record');
   assert.equal(findCall.app, siteKey);
   assert.equal(findCall.found, 1);
   const setCall = calls.find((line) => line.tool === 'set_value' && line.app === siteKey);
+  assert.ok(setCall, 'expected set_value call record for site');
   assert.equal(setCall.ok, true);
   assert.ok(calls.some((line) => line.tool === 'invoke' && line.ok === false && line.error));
   assert.ok(!(await channel()).includes('private-secret-4711'));
