@@ -250,9 +250,12 @@ try {
   await recordWorkflowOutcome('月度差旅报销', { ok: false, reason: 'WORKFLOW_TARGET_NOT_FOUND', expectedDigest: savedExpense.digest }, env);
   await syncLearnedIndex(env);
 
-  // Human prompt extraction: reject missing source, tool/plugin messages, and earlier turns.
+  // Human prompt extraction: reject missing source, tool/plugin messages (legacy V3 & V4 shapes), and earlier turns.
   assert.equal(extractClaimedHumanPrompt([{ role: 'user', content: [{ type: 'text', text: '报销' }] }]), null, 'Missing source must not be treated as trusted human');
+  // Legacy V3 plugin shape kept intentionally to ensure historical messages are still filtered.
   assert.equal(extractClaimedHumanPrompt([{ role: 'user', source: { kind: 'plugin', plugin: 'other' }, content: [{ type: 'text', text: '报销' }] }]), null);
+  assert.equal(extractClaimedHumanPrompt([{ role: 'user', source: { kind: 'plugin:other' }, content: [{ type: 'text', text: '报销' }] }]), null);
+  assert.equal(extractClaimedHumanPrompt([{ role: 'user', source: { kind: 'plugin:windows-computer-use', form: 'recall' }, content: [{ type: 'text', text: '报销' }] }]), null);
   assert.equal(extractClaimedHumanPrompt([{ role: 'user', source: { kind: 'user' }, content: [{ type: 'image', data: 'abc' }] }]), null, 'Non-text block only yields null');
   assert.equal(
     extractCurrentTurnHumanPrompt([
@@ -273,6 +276,20 @@ try {
     env
   });
   assert.deepEqual(rejected, { kind: 'reject', reason: 'blocked' });
+
+  // #155: injected recall message must carry a V4 producer-owned source.kind (never retired 'plugin').
+  const entered = await applyLearnedRecallPreStep({
+    messages: [{ id: 'm1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '帮我报销' }] }],
+    decision: { kind: 'enter', messages: [{ id: 'm1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '帮我报销' }] }] },
+    sessionState: { computerUse: true, browser: true },
+    globalSettings: { learningMode: 'explicit' },
+    env
+  });
+  assert.equal(entered.messages.length, 2, 'Matching prompt must append one recall message');
+  const recallSource = entered.messages[1].source;
+  assert.notEqual(recallSource.kind, 'plugin', 'DSH v4 rejects retired literal source.kind === "plugin"');
+  assert.equal(Object.hasOwn(recallSource, 'plugin'), false, 'V4 producer-owned source must omit retired plugin field');
+  assert.deepEqual(recallSource, { kind: 'plugin:windows-computer-use', form: 'recall' });
   // Stale cache must NEVER slip modified capability/origins past active session gating!
   const staleMisclassifiedCandidate = [{ ...hitExpense[0], capability: 'desktop', origins: ['https://stale.example.test'] }];
   const recheckedWithBrowserOff = await verifyCandidatesAgainstSources(staleMisclassifiedCandidate, {

@@ -771,7 +771,8 @@ export async function applyLearnedRecallPreStep({
     const recallMessage = {
       id: randomUUID(),
       role: 'user',
-      source: { kind: 'plugin', plugin: 'windows-computer-use', form: 'recall' },
+      // DSH v4 rejects retired source.kind === 'plugin' (#155); matches producerKind() fallback.
+      source: { kind: 'plugin:windows-computer-use', form: 'recall' },
       content: [{ type: 'text', text }]
     };
     const baseMessages = Array.isArray(decision.messages) ? decision.messages : [];
