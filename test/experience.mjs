@@ -112,6 +112,7 @@ const [failedLock, recoveredLock] = await Promise.allSettled([
 assert.equal(failedLock.status, 'rejected');
 assert.equal(recoveredLock.status, 'fulfilled');
 assert.equal(recoveredLock.value, 'ok');
+await assert.rejects(learning.withLock(null, async () => 'x'), TypeError);
 
 assert.equal(learning.controlLabel({ controlType: 'Button', query: '保存' }), 'Button "保存"');
 assert.equal(learning.controlLabel({ query: 'x'.repeat(41) }), undefined);
@@ -383,24 +384,27 @@ try {
   await invoke('set_value', { elementId: city.id, value: 'private-secret-4711' });
   await invoke('find', { browserTab: tab2, query: 'Save', controlType: 'Button' });
   await invoke('invoke', { elementId: 'b9:t9:e1' }, true);
-  const parseChannel = (text) =>
-    text
-      .trim()
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => {
-        try {
-          return JSON.parse(line);
-        } catch {
-          return null;
-        }
-      })
-      .filter(Boolean);
+  const parseChannel = (text) => {
+    const rawLines = text.trim().split('\n').filter(Boolean);
+    const parsed = [];
+    for (const line of rawLines) {
+      try {
+        parsed.push(JSON.parse(line));
+      } catch {
+        // Tolerate a mid-write torn line while polling; verified zero after flush below.
+      }
+    }
+    return { parsed, skipped: rawLines.length - parsed.length };
+  };
+  let snapshot = { parsed: [], skipped: 0 };
   let calls = [];
   for (let i = 0; i < 50 && calls.length < 5; i++) {
     await delay(100);
-    calls = parseChannel(await channel()).filter((line) => line.kind === 'call' && line.turn === 'srv:7');
+    snapshot = parseChannel(await channel());
+    calls = snapshot.parsed.filter((line) => line.kind === 'call' && line.turn === 'srv:7');
   }
+  assert.equal(snapshot.skipped, 0, 'channel file must not contain torn JSON lines');
+  // These 5 records correspond strictly to the 5 non-quiet invoke() calls after setTurn(7).
   assert.deepEqual(
     calls.map((line) => line.tool),
     ['set_value', 'find', 'set_value', 'find', 'invoke']

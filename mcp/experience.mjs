@@ -152,7 +152,7 @@ async function acquireFileLock(file, fn) {
   }
 }
 
-export function withLock(file, fn) {
+export async function withLock(file, fn) {
   const key = lockKey(file);
   const prev = localLocks.get(key) ?? Promise.resolve();
   const run = prev.then(() => acquireFileLock(file, fn));
