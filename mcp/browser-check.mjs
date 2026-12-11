@@ -3,34 +3,18 @@
 // comes back with its reason (mcp/browser-bidi.mjs geckoStartError), so the
 // page can say what to do instead of showing a timeout.
 import { execFile, spawn } from 'node:child_process';
-import { accessSync, chmodSync, closeSync, constants, existsSync, mkdtempSync, openSync, readdirSync, readSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { accessSync, chmodSync, closeSync, constants, existsSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { BrowserPipe } from './browser-pipe.mjs';
-import { isGeckoExecutable } from './browser-detection.mjs';
+import { chromiumApplication, isGeckoExecutable } from './browser-detection.mjs';
 import { IN_WSL, isDrvFsPath, resolveWslAgentDir } from './browser-wsl.mjs';
 import { browserChildEnv } from './policy.mjs';
 import { trustedRequest } from './diagnostics.mjs';
 
 export const BROWSER_CHECK_ROUTE = '/dsh-computer-use-win/api/browser-check';
-
-// A Chromium-family browser keeps its engine in a DLL beside the program or in
-// a version folder (Chrome: 131.0.6778.86\chrome.dll). Electron apps carry no
-// such DLL, so they are not mistaken for a browser and never started here.
-const CHROMIUM_DLLS = ['chrome.dll', 'msedge.dll', 'vivaldi.dll', 'opera_browser.dll'];
-export function chromiumApplication(executable) {
-  const dir = path.dirname(executable);
-  let names;
-  try { names = readdirSync(dir); } catch { return null; }
-  const name = path.basename(executable, path.extname(executable));
-  if (names.some(entry => CHROMIUM_DLLS.includes(entry.toLowerCase()))) return { engine: 'chromium', name, version: null };
-  for (const entry of names) {
-    if (!/^\d+(?:\.\d+){3}$/.test(entry)) continue;
-    try { if (readdirSync(path.join(dir, entry)).some(file => CHROMIUM_DLLS.includes(file.toLowerCase()))) return { engine: 'chromium', name, version: entry }; } catch { }
-  }
-  return null;
-}
+export { chromiumApplication };
 
 const killTree = pid => new Promise(resolve => execFile('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 10000 }, () => resolve()));
 

@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_SETTINGS, normalizeSettings, enabledToolsForSettings, toolSelectionKey, repairStaleSettings, vmTargetOf } from './settings.mjs';
 import {createSettingsFields} from './settings-schema.mjs';
-import { BROWSER_EXTENSION_ROUTE, createBrowserExtensionHandler, extensionPaths, extensionPipe, extensionSetupAllowed, installExtensionHost } from './browser-extension-install.mjs';
+import { BROWSER_EXTENSION_ROUTE, createBrowserExtensionHandler, createExtensionHostSetup, extensionPaths, extensionPipe, extensionSetupAllowed, installExtensionHost } from './browser-extension-install.mjs';
 import { atomicJson, atomicJsonAsync, IN_WSL } from './takeover.mjs';
 import { installActivity } from './activity.mjs';
 import { installLearner, createExperienceHandler, EXPERIENCE_ROUTE } from './experience-learner.mjs';
@@ -228,22 +228,13 @@ export async function apply(ctx, config) {
     const paths = extensionPaths();
     runtime.browserExtension = { pipe: extensionPipe(), secretFile: paths.secretFile, seenFile: paths.seenFile, stateFile: path.join(root, 'browser-extension.json') };
   }
-  let extensionSetup = null;
-  let extensionSetupJob = null;
-  const setupExtensionHost = () => {
-    extensionSetupJob ??= installExtensionHost({ pluginRoot, executable: process.execPath })
-      .then(result => {
-        if (result.nativeHostIssue) ctx.logger.warn('dsh-computer-use-win: browser extension host %s', result.nativeHostIssue);
-        else ctx.logger.info?.('dsh-computer-use-win: browser extension host %o', result.registrations);
-        return result;
-      })
-      .finally(() => { extensionSetupJob = null; });
-    return extensionSetupJob;
-  };
+  const extensionHost = createExtensionHostSetup({
+    install: browsers => installExtensionHost({ pluginRoot, executable: process.execPath, browsers }),
+    logger: ctx.logger,
+  });
   const ensureExtensionHost = settings => {
-    if (!runtime.browserExtension || !settings.browserEnabled || !settings.browserExtension || extensionSetup) return;
-    extensionSetup = Promise.resolve().then(setupExtensionHost)
-      .catch(error => { extensionSetup = null; ctx.logger.warn('dsh-computer-use-win: browser extension host setup failed: %s', error?.message ?? error); });
+    if (!runtime.browserExtension || !settings.browserEnabled || !settings.browserExtension) return;
+    extensionHost.ensure(settings);
   };
   let firstBridgeStartupMs;
   const collectDiagnostics = () => {
@@ -663,8 +654,8 @@ export async function apply(ctx, config) {
     if (typeof owner.webServer.register === 'function') {
       registerRoute(BROWSER_EXTENSION_ROUTE, createBrowserExtensionHandler({
         allowed: () => Boolean(runtime.browserExtension), stateFile: runtime.browserExtension?.stateFile,
-        getSetupResult: () => extensionSetup,
-        setup: () => { const run = setupExtensionHost(); extensionSetup = run.catch(() => { extensionSetup = null; }); return run; },
+        getSetupResult: () => extensionHost.getResult(),
+        setup: () => extensionHost.setup(desired),
       }));
       registerRoute(NPM_UPDATE_ROUTE, npmUpdate);
     }
