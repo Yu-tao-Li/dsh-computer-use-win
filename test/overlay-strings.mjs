@@ -93,6 +93,10 @@ assert.equal(previewProgress('zh-CN').steps[0].actions[0].label,'打开新标签
 console.log('PASS English step names, summary input and preview');
 assert.equal(actionLabel('windows_computer_use_scroll',{},'ru-RU'),'Прокрутить окно');
 assert.equal(actionLabel('windows_computer_use_scroll',{browserTab:'t1'},'ru-RU'),'Прокрутить страницу');
+assert.equal(actionLabel('windows_computer_use_batch',{steps:[{action:'click'},{action:'scroll'}]},'ru-RU'),'Выполнить 2 действия: Клик, Прокрутить окно');
+assert.equal(actionLabel('windows_computer_use_batch',{steps:Array(4).fill({action:'click'})},'ru-RU'),'Выполнить 4 действия: Клик');
+assert.equal(actionLabel('windows_computer_use_batch',{steps:Array(5).fill({action:'click'})},'ru-RU'),'Выполнить 5 действий: Клик');
+assert.equal(actionLabel('windows_computer_use_batch',{steps:Array(12).fill({action:'click'})},'ru-RU'),'Выполнить 12 действий: Клик');
 assert.equal(previewProgress('ru-RU').steps[0].actions[0].label,'Открыть новую вкладку');
 assert.ok(summaryInput({step:1,status:'done',steps:[{step:1,actions:[],reasoning:'Проверено.',reply:'Готово.'}]},2400,'ru-RU').startsWith('Состояние задачи: готово; сейчас шаг 1'));
 assert.equal(overlayLocale(readDshLocale({describe:()=>[{ns:'locale',value:{preference:'ru-RU'}}]})),'ru');
