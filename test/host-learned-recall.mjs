@@ -44,7 +44,11 @@ const [
   load('@deepseek-ai/dsh-llm')
 ]);
 
-const legacyPersistence = Boolean(persistencePlugin.JsonlSessionPersistence);
+// 0.2.x exports a Cordis plugin namespace (`apply`); 0.1.x only exports the class `JsonlSessionPersistence`.
+const modernPersistence = typeof persistencePlugin.apply === 'function';
+if (!hostLoopPkg.version.startsWith('0.1.')) {
+  assert.equal(modernPersistence, true, `Expected modern V4 JSONL persistence plugin on DSH ${hostLoopPkg.version}`);
+}
 const eventsOf = (session) => session.snapshotEvents?.() ?? session.events;
 
 let InvariantRegistry;
@@ -152,7 +156,9 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
   await ctx.plugin(CommandRuntime);
   await ctx.plugin(AgentRegistry);
   await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 });
-  await ctx.plugin(persistencePlugin.JsonlSessionPersistence ?? persistencePlugin, { root: persistRoot, compression: 'none' });
+  if (modernPersistence) {
+    await ctx.plugin(persistencePlugin, { root: persistRoot, compression: 'none' });
+  }
   ctx.provide('profileContext', { home: root, dir: root, name: 'host-learned-test' });
 
   const capturedRequests = [];
@@ -223,18 +229,33 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     await until(() => capturedRequests.length >= expectedReqs && agent.status === 'idle', 15000, `agent idle (reqs=${expectedReqs})`);
   };
   const persistAndReload = async (session) => {
-    if (legacyPersistence) return;
+    if (!modernPersistence) return 0;
     const sessions = ctx.get('sessions');
     const flushed = await sessions.flush(session);
     assert.equal(flushed, true, `Expected session persistence flush listener for ${session.id}`);
     const events = eventsOf(session);
     const reader = await ctx.sessionPersistence.open(session.id, 'read');
+    let persistedRecallMsgs = 0;
     try {
       const reloaded = await reader.read();
       assert.equal(reloaded.events.length, events.length, `Persisted V4 round-trip count mismatch for ${session.id}`);
+      for (const ev of reloaded.events) {
+        const msgs = ev?.type === 'agent/inbox/spliced' && Array.isArray(ev.data?.inserted)
+          ? ev.data.inserted
+          : ev?.type === 'user/message' && ev.data
+            ? [ev.data]
+            : [];
+        for (const msg of msgs) {
+          if (msg?.source?.form === 'recall') {
+            assert.deepEqual(msg.source, { kind: 'plugin:windows-computer-use', form: 'recall' });
+            persistedRecallMsgs++;
+          }
+        }
+      }
     } finally {
       await reader.close();
     }
+    return persistedRecallMsgs;
   };
 
   try {
@@ -405,8 +426,12 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     await assert.rejects(readFile(path.join(expDir, 'calls.jsonl'), 'utf8'));
 
     // Verify every session survives real DSH JSONL persistence (including V4 assertV4MessageSources on 0.2.x, #155).
+    let persistedRecallCount = 0;
     for (const agent of [agent1, agentPluginMsg, agentRejected, agentNoBrowser, agentAllOff, agentIntent]) {
-      await persistAndReload(agent.session);
+      persistedRecallCount += await persistAndReload(agent.session);
+    }
+    if (modernPersistence) {
+      assert.ok(persistedRecallCount >= 2, `Expected >=2 persisted V4 recall messages across sessions, got ${persistedRecallCount}`);
     }
 
     // Verify renderPrompt / renderContextSnapshot remain healthy on live system prompt.
@@ -421,7 +446,8 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       nonHumanAndRejectedIsolated: true,
       capabilityGatingVerified: true,
       learningIntentRecentLifecycle: true,
-      v4PersistenceVerified: !legacyPersistence
+      v4PersistenceVerified: modernPersistence,
+      persistedRecallCount
     }));
   } finally {
     await adapterFork.dispose();
