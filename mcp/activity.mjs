@@ -46,7 +46,8 @@ export function actionLabel(name,args={},locale='zh'){
   if(tool==='batch'){
     const steps=Array.isArray(args.steps)?args.steps:[];
     const kinds=[...new Set(steps.map(step=>actionLabel(step?.action,{...callArguments(step?.arguments),browserTab:args.browserTab},locale)).filter(Boolean))];
-    const count=formatText(steps.length===1?words.batchOne:words.batch,steps.length);
+    const n=steps.length,few=n%10>=2&&n%10<=4&&(n%100<12||n%100>14);
+    const count=formatText(n===1?words.batchOne:few?words.batchFew:words.batch,n);
     if(!kinds.length)return count;
     const listed=kinds.slice(0,2).join(words.listSeparator);
     return formatText(words.batchKinds,count,kinds.length>2?formatText(words.batchMore,listed):listed);
