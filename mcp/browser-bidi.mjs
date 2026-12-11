@@ -182,7 +182,7 @@ export const FIREFOX_PREFS = Object.freeze({
   'browser.aboutwelcome.enabled': false, 'browser.newtabpage.enabled': false,
   'browser.sessionstore.resume_from_crash': false, 'browser.sessionstore.resume_session_once': false,
   'browser.tabs.warnOnClose': false, 'browser.warnOnQuitShortcut': false,
-  'app.update.auto': false, 'app.update.enabled': false, 'app.normandy.enabled': false,
+  'app.update.auto': false, 'app.update.enabled': false, 'app.update.disabledForTesting': true, 'app.normandy.enabled': false,
   'datareporting.policy.dataSubmissionEnabled': false, 'datareporting.healthreport.uploadEnabled': false,
   'toolkit.telemetry.enabled': false, 'toolkit.telemetry.unified': false,
   'browser.discovery.enabled': false,
@@ -245,8 +245,12 @@ export async function launchGecko({ executable, root, headless = true, keep = fa
   let child;
   try {
     writeFileSync(path.join(profile, 'user.js'), Object.entries(FIREFOX_PREFS).map(([k, v]) => `user_pref(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('\n') + '\n');
+    // Mozilla Bug 2055849: stop startup ProcessUpdates() from spawning updater.exe,
+    // exiting 0 before WebDriver BiDi binds, or force-restarting the user's own Firefox.
+    const childEnv = Object.fromEntries(Object.entries(browserChildEnv(env)).filter(([k]) => k.toUpperCase() !== 'MOZ_DISABLE_UPDATE_PROCESSING'));
+    childEnv.MOZ_DISABLE_UPDATE_PROCESSING = '1';
     trace('launch', { executable, args, profile });
-    child = spawnImpl(executable, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env:browserChildEnv(env) });
+    child = spawnImpl(executable, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: childEnv });
   } catch (error) {
     await release();
     if (!keep) rmSync(profile, { recursive: true, force: true });
