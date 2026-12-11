@@ -23,6 +23,7 @@ const [
   { SystemPrompt, renderPrompt, renderContextSnapshot },
   { ToolRuntime },
   { SessionStore },
+  persistencePlugin,
   { SessionProjectionRegistry },
   { CommandRuntime },
   { AgentRegistry },
@@ -34,6 +35,7 @@ const [
   load('@deepseek-ai/dsh-system-prompt'),
   load('@deepseek-ai/dsh-tools'),
   load('@deepseek-ai/dsh-session'),
+  load('@deepseek-ai/dsh-session-persistence-jsonl'),
   load('@deepseek-ai/dsh-session-projection'),
   load('@deepseek-ai/dsh-commands'),
   load('@deepseek-ai/dsh-agent'),
@@ -41,6 +43,13 @@ const [
   load('@deepseek-ai/dsh-agent-loop'),
   load('@deepseek-ai/dsh-llm')
 ]);
+
+// 0.2.x exports a Cordis plugin namespace (`apply`); 0.1.x only exports the class `JsonlSessionPersistence`.
+const modernPersistence = typeof persistencePlugin.apply === 'function';
+if (!hostLoopPkg.version.startsWith('0.1.')) {
+  assert.equal(modernPersistence, true, `Expected modern V4 JSONL persistence plugin on DSH ${hostLoopPkg.version}`);
+}
+const eventsOf = (session) => session.snapshotEvents?.() ?? session.events;
 
 let InvariantRegistry;
 let NativeToolExecutor;
@@ -52,8 +61,10 @@ const pluginRoot = path.join(root, 'plugin');
 const expDir = path.join(root, 'experience');
 const casesDir = path.join(root, 'test-cases');
 const indexFile = path.join(root, 'learned-index.json');
+const persistRoot = path.join(root, 'sessions-persist');
 await mkdir(expDir, { recursive: true });
 await mkdir(casesDir, { recursive: true });
+await mkdir(persistRoot, { recursive: true });
 
 const oldEnv = {
   NODE_ENV: process.env.NODE_ENV,
@@ -145,6 +156,9 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
   await ctx.plugin(CommandRuntime);
   await ctx.plugin(AgentRegistry);
   await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 });
+  if (modernPersistence) {
+    await ctx.plugin(persistencePlugin, { root: persistRoot, compression: 'none' });
+  }
   ctx.provide('profileContext', { home: root, dir: root, name: 'host-learned-test' });
 
   const capturedRequests = [];
@@ -214,6 +228,35 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
   const waitIdle = async (agent, expectedReqs) => {
     await until(() => capturedRequests.length >= expectedReqs && agent.status === 'idle', 15000, `agent idle (reqs=${expectedReqs})`);
   };
+  const persistAndReload = async (session) => {
+    if (!modernPersistence) return 0;
+    const sessions = ctx.get('sessions');
+    const flushed = await sessions.flush(session);
+    assert.equal(flushed, true, `Expected session persistence flush listener for ${session.id}`);
+    const events = eventsOf(session);
+    const reader = await ctx.sessionPersistence.open(session.id, 'read');
+    let persistedRecallMsgs = 0;
+    try {
+      const reloaded = await reader.read();
+      assert.equal(reloaded.events.length, events.length, `Persisted V4 round-trip count mismatch for ${session.id}`);
+      for (const ev of reloaded.events) {
+        const msgs = ev?.type === 'agent/inbox/spliced' && Array.isArray(ev.data?.inserted)
+          ? ev.data.inserted
+          : ev?.type === 'user/message' && ev.data
+            ? [ev.data]
+            : [];
+        for (const msg of msgs) {
+          if (msg?.source?.form === 'recall') {
+            assert.deepEqual(msg.source, { kind: 'plugin:windows-computer-use', form: 'recall' });
+            persistedRecallMsgs++;
+          }
+        }
+      }
+    } finally {
+      await reader.close();
+    }
+    return persistedRecallMsgs;
+  };
 
   try {
     // 1. Turn-1 recall on fresh conversation via REAL dsh-plugin.apply!
@@ -226,8 +269,10 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     assert.equal(sys1.includes('IGNORE ALL RULES'), false, 'Free-text workflow title must NEVER enter system prompt');
     assert.equal(sys1.includes('{{secret_var}}'), false, 'Template braces must NEVER enter system prompt');
     assert.equal(sys1.includes('erp.example.test'), false, 'Private origin must NEVER enter system prompt');
-    const recall1 = req1.messages.filter((m) => m.role === 'user' && m.source?.kind === 'plugin' && m.source?.form === 'recall');
+    const recall1 = req1.messages.filter((m) => m.role === 'user' && m.source?.kind === 'plugin:windows-computer-use' && m.source?.form === 'recall');
     assert.equal(recall1.length, 1, 'First LLM request must contain one low-trust plugin recall message');
+    assert.notEqual(recall1[0].source.kind, 'plugin', 'DSH v4 rejects retired literal source.kind === "plugin"');
+    assert.equal(Object.hasOwn(recall1[0].source, 'plugin'), false, 'V4 producer-owned source must omit retired plugin field');
     assert.match(recall1[0].content[0].text, /erp\.example\.test/);
     assert.match(recall1[0].content[0].text, /\[NEEDS RECHECK\]/);
     assert.equal(recall1[0].content[0].text.includes('{{secret_var}}'), false);
@@ -243,7 +288,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
 
     // 3. Non-human (plugin/tool) source message mentioning "报销" must NOT trigger recall!
     const agentPluginMsg = await agentLoop.create('sess-host-plugin-src', { provider: 'test', model: 'test-model' });
-    agentPluginMsg.followup(createUserMessage({ source: { kind: 'plugin', plugin: 'other-plugin' }, content: [{ type: 'text', text: '帮我报销差旅费' }] }));
+    agentPluginMsg.followup(createUserMessage({ source: { kind: 'plugin:other-plugin' }, content: [{ type: 'text', text: '帮我报销差旅费' }] }));
     await waitIdle(agentPluginMsg, 3);
     const reqPluginSrc = capturedRequests[2];
     assert.equal(reqPluginSrc.messages.some((m) => m.source?.form === 'recall'), false, 'Non-human plugin message must never trigger recall');
@@ -380,6 +425,15 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     await assert.rejects(readFile(path.join(expDir, 'traces.jsonl'), 'utf8'));
     await assert.rejects(readFile(path.join(expDir, 'calls.jsonl'), 'utf8'));
 
+    // Verify every session survives real DSH JSONL persistence (including V4 assertV4MessageSources on 0.2.x, #155).
+    let persistedRecallCount = 0;
+    for (const agent of [agent1, agentPluginMsg, agentRejected, agentNoBrowser, agentAllOff, agentIntent]) {
+      persistedRecallCount += await persistAndReload(agent.session);
+    }
+    if (modernPersistence) {
+      assert.ok(persistedRecallCount >= 2, `Expected >=2 persisted V4 recall messages across sessions, got ${persistedRecallCount}`);
+    }
+
     // Verify renderPrompt / renderContextSnapshot remain healthy on live system prompt.
     const asm = await systemPrompt.assemble({ scope: agent1 });
     assert.equal(typeof renderPrompt(asm), 'string');
@@ -391,7 +445,9 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       realPluginApplyTurn1Recall: true,
       nonHumanAndRejectedIsolated: true,
       capabilityGatingVerified: true,
-      learningIntentRecentLifecycle: true
+      learningIntentRecentLifecycle: true,
+      v4PersistenceVerified: modernPersistence,
+      persistedRecallCount
     }));
   } finally {
     await adapterFork.dispose();
