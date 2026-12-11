@@ -6,10 +6,11 @@
 // that host for our extension ids only. Nothing here touches a browser profile.
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { chromiumApplication, isGeckoExecutable } from './browser-detection.mjs';
 import { pluginDataPath, pluginDataRoot } from './data-paths.mjs';
 import { IN_WSL } from './takeover.mjs';
 
@@ -78,6 +79,96 @@ function browserExecutable(browser, env) {
 
 export function installedBrowsers(env = process.env) {
   return Object.keys(BROWSER_EXES).filter(browser => browserExecutable(browser, env));
+}
+
+const CUSTOM_BROWSER_EXES = Object.freeze({
+  'chrome.exe': 'chrome',
+  'msedge.exe': 'edge',
+  'brave.exe': 'brave',
+});
+
+// Recognize a user-configured custom executable for HKCU native-host
+// registration only when it is a local Chromium-family Chrome/Edge/Brave
+// binary. openBrowserStore remains restricted to standard install roots.
+export function extensionBrowserForPath(executable) {
+  if (typeof executable !== 'string') return null;
+  const trimmed = executable.trim();
+  if (!trimmed || !/^[a-z]:[\\/]/i.test(trimmed)) return null;
+  const browser = CUSTOM_BROWSER_EXES[path.win32.basename(trimmed).toLowerCase()];
+  if (!browser) return null;
+  try { if (!statSync(trimmed).isFile()) return null; } catch { return null; }
+  if (isGeckoExecutable(trimmed) || !chromiumApplication(trimmed)) return null;
+  return browser;
+}
+
+export function extensionBrowsersFor(settings, env = process.env) {
+  const browsers = installedBrowsers(env);
+  const custom = settings?.browserApp === 'custom' ? extensionBrowserForPath(settings.browserPath) : null;
+  return custom && !browsers.includes(custom) ? [...browsers, custom] : browsers;
+}
+
+// Serializes background extension-host setup calls and re-runs once when a
+// settings change adds a custom Chromium browser path not yet registered.
+export function createExtensionHostSetup({ install, browsersFor = extensionBrowsersFor, logger } = {}) {
+  let latest = null;
+  let activeJob = null;
+  let activeBrowsers = new Set();
+  const attemptedBrowsers = new Set();
+
+  const run = settings => {
+    const browsers = browsersFor(settings);
+    if (activeJob && browsers.every(browser => activeBrowsers.has(browser))) return activeJob;
+    const previous = activeJob;
+    const merged = [...new Set([...activeBrowsers, ...browsers])];
+    const runBrowsers = new Set(merged);
+    const job = (previous ? previous.catch(() => {}) : Promise.resolve())
+      .then(() => install(merged))
+      .then(result => {
+        if (result?.nativeHostIssue) {
+          logger?.warn?.('dsh-computer-use-win: browser extension host %s', result.nativeHostIssue);
+          for (const browser of merged) attemptedBrowsers.add(browser);
+        } else {
+          logger?.info?.('dsh-computer-use-win: browser extension host %o', result?.registrations);
+          for (const browser of merged) {
+            const status = result?.registrations?.[browser];
+            if (status === 'added' || status === 'kept') attemptedBrowsers.add(browser);
+          }
+        }
+        return result;
+      })
+      .finally(() => {
+        if (activeJob === job) {
+          activeJob = null;
+          activeBrowsers = new Set();
+        }
+      });
+    activeJob = job;
+    activeBrowsers = runBrowsers;
+    return job;
+  };
+
+  return {
+    getResult: () => latest,
+    ensure(settings) {
+      const browsers = browsersFor(settings);
+      if (latest && browsers.every(browser => attemptedBrowsers.has(browser) || activeBrowsers.has(browser))) return latest;
+      const job = run(settings);
+      const tracked = job.catch(error => {
+        if (latest === tracked) latest = null;
+        logger?.warn?.('dsh-computer-use-win: browser extension host setup failed: %s', error?.message ?? error);
+      });
+      latest = tracked;
+      return tracked;
+    },
+    setup(settings) {
+      const job = run(settings);
+      const tracked = job.catch(() => {
+        if (latest === tracked) latest = null;
+      });
+      latest = tracked;
+      return job;
+    },
+  };
 }
 
 function openBrowserStore(browser, url) {

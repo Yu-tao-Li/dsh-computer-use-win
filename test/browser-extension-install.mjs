@@ -7,7 +7,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statS
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { EXTENSION_IDS, REGISTRY_ROOTS, createBrowserExtensionHandler, cscPath, extensionHostState, extensionIds, extensionInProfiles, extensionPipe, extensionSetupAllowed, installExtensionHost, installedBrowsers, storeFor, uninstallExtensionHost } from '../mcp/browser-extension-install.mjs';
+import { EXTENSION_IDS, REGISTRY_ROOTS, createBrowserExtensionHandler, createExtensionHostSetup, cscPath, extensionBrowserForPath, extensionBrowsersFor, extensionHostState, extensionIds, extensionInProfiles, extensionPipe, extensionSetupAllowed, installExtensionHost, installedBrowsers, storeFor, uninstallExtensionHost } from '../mcp/browser-extension-install.mjs';
 
 const pluginRoot = fileURLToPath(new URL('..', import.meta.url));
 const localAppData = mkdtempSync(path.join(os.tmpdir(), 'wcu-extension-install-'));
@@ -51,6 +51,146 @@ try {
   writeFileSync(path.join(programs, 'Microsoft/Edge/Application/msedge.exe'), '');
   assert.deepEqual(installedBrowsers({ ProgramFiles: programs }), ['edge']);
   assert.deepEqual(installedBrowsers({}), []);
+
+  // Issue #159: a custom Chromium browser path registers its native-messaging host
+  // without mutating installedBrowsers() or expanding openBrowserStore().
+  const customRoot = mkdtempSync(path.join(os.tmpdir(), 'wcu-custom-browsers-'));
+  const customChromeDir = path.join(customRoot, 'CustomChrome');
+  const customChrome = path.join(customChromeDir, 'chrome.exe');
+  mkdirSync(path.join(customChromeDir, '134.0.6998.89'), { recursive: true });
+  writeFileSync(customChrome, '');
+  writeFileSync(path.join(customChromeDir, '134.0.6998.89', 'chrome.dll'), '');
+  const customEdgeDir = path.join(customRoot, 'CustomEdge');
+  const customEdge = path.join(customEdgeDir, 'msedge.exe');
+  mkdirSync(customEdgeDir, { recursive: true });
+  writeFileSync(customEdge, '');
+  writeFileSync(path.join(customEdgeDir, 'msedge.dll'), '');
+  const customBraveDir = path.join(customRoot, 'CustomBrave');
+  const customBrave = path.join(customBraveDir, 'brave.exe');
+  mkdirSync(path.join(customBraveDir, '134.0.0.1'), { recursive: true });
+  writeFileSync(customBrave, '');
+  writeFileSync(path.join(customBraveDir, '134.0.0.1', 'chrome.dll'), '');
+  const fakeGeckoDir = path.join(customRoot, 'GeckoAsChrome');
+  const fakeGecko = path.join(fakeGeckoDir, 'chrome.exe');
+  mkdirSync(fakeGeckoDir, { recursive: true });
+  writeFileSync(fakeGecko, '');
+  writeFileSync(path.join(fakeGeckoDir, 'chrome.dll'), '');
+  writeFileSync(path.join(fakeGeckoDir, 'application.ini'), '[App]\nID={ec8030f7-c20a-464f-9b0e-13a3a9e97384}\n');
+  const electronDir = path.join(customRoot, 'ElectronAsChrome');
+  const electronFake = path.join(electronDir, 'chrome.exe');
+  mkdirSync(electronDir, { recursive: true });
+  writeFileSync(electronFake, '');
+  const unknownExeDir = path.join(customRoot, 'Vivaldi');
+  const unknownExe = path.join(unknownExeDir, 'vivaldi.exe');
+  mkdirSync(unknownExeDir, { recursive: true });
+  writeFileSync(unknownExe, '');
+  writeFileSync(path.join(unknownExeDir, 'chrome.dll'), '');
+  const folderNamedExe = path.join(customRoot, 'FolderExe', 'chrome.exe');
+  mkdirSync(folderNamedExe, { recursive: true });
+  writeFileSync(path.join(customRoot, 'FolderExe', 'chrome.dll'), '');
+
+  assert.equal(extensionBrowserForPath(customChrome), 'chrome');
+  assert.equal(extensionBrowserForPath(`  ${customChrome.replaceAll('\\', '/').toUpperCase()}  `), 'chrome');
+  assert.equal(extensionBrowserForPath(customEdge), 'edge');
+  assert.equal(extensionBrowserForPath(customBrave), 'brave');
+  assert.equal(extensionBrowserForPath(fakeGecko), null, 'Gecko disguised as chrome.exe is rejected');
+  assert.equal(extensionBrowserForPath(electronFake), null, 'Executable without Chromium DLL is rejected');
+  assert.equal(extensionBrowserForPath(unknownExe), null, 'Unknown Chromium basename is not guessed');
+  assert.equal(extensionBrowserForPath(folderNamedExe), null, 'Directory named chrome.exe is rejected');
+  assert.equal(extensionBrowserForPath('chrome.exe'), null, 'Relative path is rejected');
+  assert.equal(extensionBrowserForPath('\\\\server\\share\\chrome.exe'), null, 'UNC path is rejected');
+  assert.equal(extensionBrowserForPath(path.join(customRoot, 'missing', 'chrome.exe')), null);
+  assert.equal(extensionBrowserForPath(''), null);
+  assert.equal(extensionBrowserForPath(null), null);
+
+  assert.deepEqual(installedBrowsers({}), [], 'Custom browser helper leaves installedBrowsers pure');
+  assert.deepEqual(extensionBrowsersFor({ browserApp: 'default', browserPath: customChrome }, { ProgramFiles: programs }), ['edge'], 'browserPath is ignored unless browserApp is custom');
+  assert.deepEqual(extensionBrowsersFor({ browserApp: 'custom', browserPath: customChrome }, { ProgramFiles: programs }), ['edge', 'chrome']);
+  assert.deepEqual(extensionBrowsersFor({ browserApp: 'custom', browserPath: customChrome }, {}), ['chrome']);
+  assert.deepEqual(extensionBrowsersFor({ browserApp: 'custom', browserPath: customEdge }, { ProgramFiles: programs }), ['edge'], 'Already-detected browser is not duplicated');
+
+  // Verify real HKCU registration when only custom Chrome is resolved.
+  const customOnlyHostName = `${hostName}.custom`;
+  const customLocalAppData = mkdtempSync(path.join(os.tmpdir(), 'wcu-extension-custom-'));
+  try {
+    const customInstalled = await installExtensionHost({
+      pluginRoot, localAppData: customLocalAppData, hostName: customOnlyHostName,
+      executable: 'C:\\DSH\\DSH Desktop.exe',
+      browsers: extensionBrowsersFor({ browserApp: 'custom', browserPath: customChrome }, {}),
+      native: false,
+    });
+    assert.deepEqual(customInstalled.registrations, { chrome: 'added' });
+    const customState = await extensionHostState({ localAppData: customLocalAppData, hostName: customOnlyHostName });
+    assert.deepEqual(customState.registrations, { chrome: true, edge: false, brave: false, chromium: false });
+  } finally {
+    await uninstallExtensionHost({ localAppData: customLocalAppData, hostName: customOnlyHostName });
+  }
+
+  // Coordinator: serializes overlapping setups and re-runs once when custom path adds a browser.
+  {
+    const calls = [];
+    let inFlight = 0, maxInFlight = 0, gate = null;
+    const coord = createExtensionHostSetup({
+      browsersFor: settings => extensionBrowsersFor(settings, { ProgramFiles: programs }),
+      install: async browsers => {
+        calls.push([...browsers]);
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          if (gate) { const pending = gate; gate = null; await pending.promise; }
+          return { registrations: Object.fromEntries(browsers.map(b => [b, 'added'])) };
+        } finally {
+          inFlight--;
+        }
+      },
+    });
+    gate = Promise.withResolvers();
+    const firstRun = coord.ensure({ browserApp: 'default', browserPath: '' });
+    const secondRun = coord.ensure({ browserApp: 'custom', browserPath: customChrome });
+    gate.resolve();
+    await Promise.all([firstRun, secondRun]);
+    assert.equal(maxInFlight, 1, 'Overlapping extension host setups serialize instead of racing');
+    assert.deepEqual(calls, [['edge'], ['edge', 'chrome']]);
+    // Unchanged browsers do not re-run.
+    await coord.ensure({ browserApp: 'custom', browserPath: customChrome });
+    await coord.ensure({ browserApp: 'default', browserPath: '' });
+    assert.equal(calls.length, 2, 'Already-registered browsers do not trigger redundant runs');
+    // Explicit setup() (UI retry) always runs fresh when idle.
+    await coord.setup({ browserApp: 'custom', browserPath: customChrome });
+    assert.equal(calls.length, 3);
+  }
+  {
+    // Transient failure / failed registration retries; nativeHostIssue does not spam until explicit retry.
+    const calls = [];
+    let mode = 'throw';
+    const coord = createExtensionHostSetup({
+      browsersFor: settings => extensionBrowsersFor(settings, {}),
+      install: async browsers => {
+        calls.push([...browsers]);
+        if (mode === 'throw') throw new Error('transient reg failure');
+        if (mode === 'failed') return { registrations: Object.fromEntries(browsers.map(b => [b, 'failed'])) };
+        if (mode === 'policy') return { nativeHostIssue: 'policy-blocked', registrations: {} };
+        return { registrations: Object.fromEntries(browsers.map(b => [b, 'added'])) };
+      },
+    });
+    const customSettings = { browserApp: 'custom', browserPath: customChrome };
+    await coord.ensure(customSettings);
+    assert.equal(coord.getResult(), null, 'Rejected ensure clears latest so next ensure retries');
+    mode = 'failed';
+    await coord.ensure(customSettings);
+    assert.equal(calls.length, 2);
+    mode = 'policy';
+    await coord.ensure(customSettings);
+    assert.equal(calls.length, 3, 'A failed browser registration is retried by ensure');
+    assert.equal((await coord.getResult())?.nativeHostIssue, 'policy-blocked');
+    await coord.ensure(customSettings);
+    assert.equal(calls.length, 3, 'nativeHostIssue does not spam retries on unchanged browsers');
+    mode = 'ok';
+    const retried = await coord.setup(customSettings);
+    assert.equal(calls.length, 4, 'Explicit setup() retries and clears nativeHostIssue');
+    assert.equal(retried.nativeHostIssue, undefined);
+    assert.deepEqual((await coord.getResult())?.registrations, { chrome: 'added' });
+  }
 
   const first = await installExtensionHost({ pluginRoot, localAppData, hostName, executable: 'C:\\DSH\\DSH Desktop.exe', browsers: all });
   assert.deepEqual(first.registrations, { chrome: 'added', edge: 'added', brave: 'added', chromium: 'added' });
@@ -309,7 +449,10 @@ try {
   assert.deepEqual(removed, { chrome: true, edge: true, brave: true, chromium: true });
   for (const browser of all) assert.equal(value(browser), undefined);
   assert.deepEqual((await extensionHostState({ localAppData, hostName })).registrations, { chrome: false, edge: false, brave: false, chromium: false });
-  console.log(JSON.stringify({ passed: true, testsNeverRegister: true, installedBrowsersOnly: true, registersFourBrowsers: true, idempotent: true, secretKept: true, compiledHost: Boolean(cscPath()), updatesInPlace: true, settingsRoute: true, profileRecords: true, storeListing: true, uninstallRemovesOnlyOurs: true }));
+  console.log(JSON.stringify({ passed: true, testsNeverRegister: true, installedBrowsersOnly: true, customBrowserPathRegistration: true, registersFourBrowsers: true, idempotent: true, secretKept: true, compiledHost: Boolean(cscPath()), updatesInPlace: true, settingsRoute: true, profileRecords: true, storeListing: true, uninstallRemovesOnlyOurs: true }));
 } finally {
-  for (const root of Object.values(REGISTRY_ROOTS)) reg('delete', `${root}\\${hostName}`, '/f');
+  for (const root of Object.values(REGISTRY_ROOTS)) {
+    reg('delete', `${root}\\${hostName}`, '/f');
+    reg('delete', `${root}\\${hostName}.custom`, '/f');
+  }
 }
