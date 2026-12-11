@@ -1880,38 +1880,49 @@ app.whenReady().then(async()=>{
     const ctx4={...window.ctx,slots:{...window.ctx.slots,register:(entry,card)=>{window.entries4.push({entry,card});return ()=>{}}}};
     window.clientModule.apply(ctx4);
     window.composerRaceComp=window.entries4.find(x=>x.entry.name==='conversation.input.left').card;
-    window.renderRace=(sid,projVal=window.composerState)=>window.composerRoot.render(React.createElement(window.composerRaceComp,{
-      sessionId:sid,
-      useProjection:()=>projVal,
-      useSession:sel=>sel({locked:false}),
-      useInput:sel=>sel({locked:false}),
-      t:k=>window.dictionary.en[k]
-    }));
-    window.renderRace('sess-dbl');
+    window.raceSettledKey=null;
+    window.raceRenderSeq=0;
+    const RaceHarness=({comp,sid,projVal,seq})=>{
+      React.useEffect(()=>{window.raceSettledKey=sid+'#'+seq;},[comp,sid,seq]);
+      return React.createElement(comp,{
+        sessionId:sid,
+        useProjection:()=>projVal,
+        useSession:sel=>sel({locked:false}),
+        useInput:sel=>sel({locked:false}),
+        t:k=>window.dictionary.en[k]
+      });
+    };
+    window.renderRace=(sid,projVal=window.composerState,comp=window.composerRaceComp)=>{
+      const seq=++window.raceRenderSeq;
+      window.raceSettledKey=null;
+      window.composerRoot.render(React.createElement(RaceHarness,{comp,sid,projVal,seq}));
+      return sid+'#'+seq;
+    };
+    window.raceDblKey=window.renderRace('sess-dbl');
   })()`);
-  await until("!!document.querySelector('#composer button[data-wincu-composer-toggle]')&&!document.querySelector('#composer button').disabled");
+  await until("window.raceSettledKey===window.raceDblKey&&!!document.querySelector('#composer button[data-wincu-composer-toggle]')&&!document.querySelector('#composer button').disabled");
   await evaluate("const b=document.querySelector('#composer button');b.click();b.click()");
   await until("window.cmdCalls.length===1");
   await new Promise(r=>setTimeout(r,30));
   assert.equal(await evaluate("window.cmdCalls.length"),1,'Synchronous rapid double-click dispatches only 1 toggle');
-  await evaluate("window.renderRace('sess-old')");
-  await until("!document.querySelector('#composer button').disabled");
+  const oldKey=await evaluate("window.renderRace('sess-old')");
+  await until(`window.raceSettledKey===${JSON.stringify(oldKey)}&&!document.querySelector('#composer button').disabled`);
   await evaluate("document.querySelector('#composer button').click()");
   await until("window.cmdCalls.some(c=>c.sid==='sess-old')");
-  await evaluate("window.renderRace('sess-new')");
-  await new Promise(r=>setTimeout(r,60));
+  const newKey=await evaluate("window.renderRace('sess-new')");
+  await until(`window.raceSettledKey===${JSON.stringify(newKey)}`);
   await evaluate("window.rejectOld()");
   await new Promise(r=>setTimeout(r,60));
   assert.equal(await evaluate("!!document.querySelector('.wcu-composer-error')"),false,'Stale failure from sess-old must not leak error onto sess-new');
   // Multi-switch same-session bounce race: sess-bounce (req1) -> sess-other -> sess-bounce (req2), reject req1 while req2 is in flight
-  await evaluate("window.renderRace('sess-bounce')");
-  await until("!document.querySelector('#composer button').disabled");
+  const bounce1Key=await evaluate("window.renderRace('sess-bounce')");
+  await until(`window.raceSettledKey===${JSON.stringify(bounce1Key)}&&!document.querySelector('#composer button').disabled`);
   await evaluate("document.querySelector('#composer button').click()");
   await until("!!window.bounceControls.req1");
-  await evaluate("window.renderRace('sess-other')");
-  await until("!document.querySelector('#composer button').disabled");
-  await evaluate("window.renderRace('sess-bounce')");
-  await until("!document.querySelector('#composer button').disabled");
+  const otherKey=await evaluate("window.renderRace('sess-other')");
+  await until(`window.raceSettledKey===${JSON.stringify(otherKey)}&&!document.querySelector('#composer button').disabled`);
+  const bounce2Key=await evaluate("window.renderRace('sess-bounce')");
+  await until(`window.raceSettledKey===${JSON.stringify(bounce2Key)}&&!document.querySelector('#composer button').disabled`);
   await evaluate("document.querySelector('#composer button').click()");
   await until("!!window.bounceControls.req2&&document.querySelector('#composer button').disabled");
   await evaluate("window.bounceControls.req1.rej(new Error('stale req1'))");
@@ -1922,8 +1933,8 @@ app.whenReady().then(async()=>{
   await until("!document.querySelector('#composer button').disabled");
   assert.equal(await evaluate("!!document.querySelector('.wcu-composer-error')"),false);
   // Command result with { result: { kind:'error' } } falls back to HTTP POST, and partial browser toggle in (F,T) omits computerUse
-  await evaluate("window.snapshot={...window.snapshot,value:{...window.snapshot.value,computerUseEnabled:false,browserEnabled:true}};for(const fn of window.listeners)fn();window.composerState={computerUse:false,browser:true,globalComputerUse:false,globalBrowser:true};window.renderRace('sess-cmd-err')");
-  await until("!document.querySelector('[data-wincu-composer-chevron]').disabled");
+  const cmdErrKey=await evaluate("window.snapshot={...window.snapshot,value:{...window.snapshot.value,computerUseEnabled:false,browserEnabled:true}};for(const fn of window.listeners)fn();window.composerState={computerUse:false,browser:true,globalComputerUse:false,globalBrowser:true};window.renderRace('sess-cmd-err')");
+  await until(`window.raceSettledKey===${JSON.stringify(cmdErrKey)}&&!document.querySelector('[data-wincu-composer-chevron]').disabled`);
   await evaluate("document.querySelector('[data-wincu-composer-chevron]').click()");
   await until("!!document.querySelector('[data-wincu-composer-item=browser]')");
   assert.equal(await evaluate("document.querySelector('[data-wincu-composer-item=desktop]').disabled"),true);
@@ -1943,9 +1954,9 @@ app.whenReady().then(async()=>{
   await until("!!document.querySelector('[data-wincu-composer-toggle=off]')");
   await evaluate("window.finishInitialRead();new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-composer-toggle=off]')"),true,'Late initial state must not undo a successful session edit');
-  await evaluate(`window.fakeFetch=async()=>({status:404,body:null});
-    window.composerRoot.render(React.createElement(window.composerFallbackComp,{sessionId:'sess-old-backend',useProjection:()=>window.composerState,t:k=>window.dictionary.en[k]}))`);
-  await until("!document.querySelector('[data-wincu-composer-toggle]').disabled");
+  const oldBackendKey=await evaluate(`window.fakeFetch=async()=>({status:404,body:null});
+    window.renderRace('sess-old-backend',window.composerState,window.composerFallbackComp)`);
+  await until(`window.raceSettledKey===${JSON.stringify(oldBackendKey)}&&!document.querySelector('[data-wincu-composer-toggle]').disabled`);
   await evaluate("document.querySelector('[data-wincu-composer-toggle]').click()");
   await until("document.querySelector('.wcu-composer-error')?.textContent.includes('system tray')");
   assert.equal(await evaluate("document.querySelector('[data-wincu-composer-toggle]').getAttribute('aria-pressed')"),'true');
