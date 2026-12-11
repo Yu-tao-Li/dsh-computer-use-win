@@ -2159,13 +2159,14 @@ async function attachExperience(target, resolveApp, request) {
 }
 // Observations and listings teach nothing by themselves.
 const LEARNING_QUIET = new Set(['health', 'tools', 'list_windows', 'wait', 'screenshot', 'snapshot', 'accessibility_tree', 'element_info']);
+let learningChannelQueue = Promise.resolve();
 function recordCall(name, args, result, error, request) {
   if (learningMode === 'off' || typeof name !== 'string' || !name.startsWith(prefix)) return;
   const tool = name.slice(prefix.length);
   const plain = args && typeof args === 'object' ? args : {};
   if (LEARNING_QUIET.has(tool) || (tool === 'batch' && plain.experience)) return;
   const frozenScope = request?.traceScope ?? null;
-  void (async () => {
+  try {
     const turn = activityTurn(), data = result ? textData(result) : null;
     const tab = plain.browserTab ?? (typeof plain.elementId === 'string' ? ELEMENT_ID.exec(plain.elementId)?.[1] : undefined);
     let app = tab ? tabSites.get(tab) : plain.nativeWindowHandle !== undefined ? windowPrograms.get(String(plain.nativeWindowHandle)) : undefined;
@@ -2207,9 +2208,15 @@ function recordCall(name, args, result, error, request) {
           ...(record.error ? { error: record.error } : {})
         });
       }
-      if (learningMode === 'auto') await learning.appendChannel(record);
     }
-  })().catch(() => {});
+    if (learningMode === 'auto' && records.length) {
+      learningChannelQueue = learningChannelQueue
+        .then(async () => {
+          for (const record of records) await learning.appendChannel(record);
+        })
+        .catch(() => {});
+    }
+  } catch {}
 }
 // batch experience: the model saves, lists or forgets notes. Saving needs the
 // window or tab the note is about; nothing is clicked or typed.

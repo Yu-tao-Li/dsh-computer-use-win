@@ -113,14 +113,27 @@ async function writeJsonAtomic(file, data) {
   }
 }
 
-export async function withLock(file, fn) {
+const localLocks = new Map();
+const lockKey = (file) => {
+  const resolved = path.resolve(file);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+};
+
+async function acquireFileLock(file, fn) {
   const lock = file + '.lock';
   await mkdir(path.dirname(file), { recursive: true });
+  let permAttempts = 0;
   for (let attempt = 0; ; attempt++) {
     try {
       await (await open(lock, 'wx')).close();
       break;
     } catch (error) {
+      // Windows can transiently return EPERM/EACCES/EBUSY right after unlink (STATUS_DELETE_PENDING).
+      if (['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) {
+        if (++permAttempts > 20) throw error;
+        await delay(20);
+        continue;
+      }
       if (error.code !== 'EEXIST') throw error;
       // A process that died while holding the lock leaves it behind.
       const held = await stat(lock).then((info) => Date.now() - info.mtimeMs, () => 0);
@@ -137,6 +150,18 @@ export async function withLock(file, fn) {
   } finally {
     await unlink(lock).catch(() => {});
   }
+}
+
+export function withLock(file, fn) {
+  const key = lockKey(file);
+  const prev = localLocks.get(key) ?? Promise.resolve();
+  const run = prev.then(() => acquireFileLock(file, fn));
+  const tail = run.catch(() => {});
+  localLocks.set(key, tail);
+  tail.finally(() => {
+    if (localLocks.get(key) === tail) localLocks.delete(key);
+  });
+  return run;
 }
 
 // ---------------------------------------------------------------------------
