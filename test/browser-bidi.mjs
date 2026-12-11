@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { McpTestClient } from './mcp-test-client.mjs';
-import { BidiConnection, BidiBrowserLane, GECKO_APP_ID, geckoApplication, geckoPolicyBlock, geckoProfileBusy, geckoProfileName, discoverGecko, oemText, remoteValue, localValue, keyActions, bidiUrl, launchGecko } from '../mcp/browser-bidi.mjs';
+import { BidiConnection, BidiBrowserLane, FIREFOX_PREFS, GECKO_APP_ID, geckoApplication, geckoPolicyBlock, geckoProfileBusy, geckoProfileName, discoverGecko, oemText, remoteValue, localValue, keyActions, bidiUrl, launchGecko } from '../mcp/browser-bidi.mjs';
 import { domElement, domOutline } from '../mcp/browser-bidi-dom.mjs';
 import { BrowserLane, appForProgId, isBrowserCall, isQuietCall } from '../mcp/browser.mjs';
 import { normalizeSettings } from '../mcp/settings.mjs';
@@ -149,13 +149,22 @@ await test('kept profiles are executable-specific; a live owner blocks, a dead o
 await test('owned launch has isolated flags, parses split stderr and cleanup is idempotent', async () => {
   const root = mkdtempSync(path.join(process.env.WCU_TEST_OUTPUT || os.tmpdir(), 'wcu-bidi-launch-')), traces = [];
   try {
-    const owned = await launchGecko({ executable: path.join(root, 'fixture.exe'), root, trace: (kind, data) => traces.push({ kind, data }),
+    assert.equal(FIREFOX_PREFS['app.update.disabledForTesting'], true);
+    let capturedEnv;
+    const owned = await launchGecko({ executable: path.join(root, 'fixture.exe'), root,
+      env: { ...process.env, moz_disable_update_processing: '', WCU_APPROVAL_SECRET: 'must-strip' },
+      trace: (kind, data) => traces.push({ kind, data }),
       spawnImpl: (exe, args, options) => {
         assert.ok(args.includes('-no-remote')); assert.ok(args.includes('-new-instance')); assert.ok(args.includes('-headless')); assert.equal(options.windowsHide, true);
+        capturedEnv = options.env;
         const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.pid = 99999;
         child.kill = () => child.emit('exit', null, 'SIGTERM');
         queueMicrotask(() => { child.stderr.emit('data', 'WebDriver BiDi listen'); child.stderr.emit('data', 'ing on ws://127.0.0.1:1234\n'); }); return child;
       } });
+    assert.equal(capturedEnv.MOZ_DISABLE_UPDATE_PROCESSING, '1');
+    assert.equal(Object.keys(capturedEnv).filter(k => k.toUpperCase() === 'MOZ_DISABLE_UPDATE_PROCESSING').length, 1);
+    assert.equal(capturedEnv.WCU_APPROVAL_SECRET, undefined);
+    assert.match(readFileSync(path.join(owned.profile, 'user.js'), 'utf8'), /user_pref\("app\.update\.disabledForTesting", true\);/);
     assert.equal(owned.endpoint, 'ws://127.0.0.1:1234'); assert.equal(existsSync(owned.profile), true);
     await owned.stop(); await owned.stop(); assert.equal(existsSync(owned.profile), false); assert.ok(!traces.some(t => t.kind === 'cleanupError'));
   } finally { rmSync(root, { recursive: true, force: true }); }

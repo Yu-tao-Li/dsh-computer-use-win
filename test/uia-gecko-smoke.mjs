@@ -49,7 +49,9 @@ await writeFile(path.join(profile, 'user.js'), [
 ].map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});`).join('\n') + '\n');
 if (process.env.WCU_TEST_WINDOW_X) await writeFile(path.join(profile, 'xulstore.json'), JSON.stringify({ 'chrome://browser/content/browser.xhtml': { 'main-window': { screenX: String(process.env.WCU_TEST_WINDOW_X), screenY: '60', width: '1200', height: '820', sizemode: 'normal' } } }));
 const env = { ...process.env, WCU_INDICATOR: '0' };
-const browser = spawn(firefox, ['-no-remote', '-new-instance', '-profile', profile, url], { windowsHide: false, stdio: 'ignore' });
+const browserEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== 'MOZ_DISABLE_UPDATE_PROCESSING'));
+browserEnv.MOZ_DISABLE_UPDATE_PROCESSING = '1';
+const browser = spawn(firefox, ['-no-remote', '-new-instance', '-profile', profile, url], { windowsHide: false, stdio: 'ignore', env: browserEnv });
 const client = new McpTestClient(process.execPath, [path.join(import.meta.dirname, '../mcp/server.mjs')], { env });
 const results = [];
 // A loaded CI runner can keep Firefox's UI thread busy past the backend's
