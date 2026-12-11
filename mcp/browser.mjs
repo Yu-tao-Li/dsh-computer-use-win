@@ -2188,7 +2188,10 @@ export class BrowserLane {
       if (timedOut) { cdp.close(); fail('BROWSER_TIMEOUT', `timed out connecting to ${candidate.url}`); }
       record.cdp = cdp;
       cdp.listeners.add(message => this.onEvent(record, message));
-      await cdp.send('Target.setDiscoverTargets', { discover: true });
+      // Direct DevTools pipes absorb browser cold-start time into the first RPC;
+      // keep WS attach/discover paths capped at 15 s so slow handshakes fail fast.
+      const handshakeMs = candidate.cdp ? Math.max(15000, timeoutMs) : 15000;
+      await cdp.send('Target.setDiscoverTargets', { discover: true }, undefined, handshakeMs);
       const version = await cdp.send('Browser.getVersion');
       record.product = version.product;
       if (candidate.source === 'extension') {
@@ -2557,7 +2560,7 @@ export class BrowserLane {
     });
     child.once('error', error => { this.agentChildren.delete(child); processEnd.resolve({ processError: error.code ?? 'spawn error' }); });
     try {
-      browser = await this.connect({ url, cdp: pipeCdp, name: browserLabel, source: 'agent', child, isolated: true, fs: this.inWsl ? 'linux' : 'win32', pidNs: this.pidNs }, 10000);
+      browser = await this.connect({ url, cdp: pipeCdp, name: browserLabel, source: 'agent', child, isolated: true, fs: this.inWsl ? 'linux' : 'win32', pidNs: this.pidNs }, 20000);
       browser.headless = headless;
       browser.tempProfileDir = profile;
       browser.agentSlot = slotKey;

@@ -26,6 +26,27 @@ wire.receive(Buffer.alloc(101,65));assert.equal(wire.closed,true,'Oversized unte
   assert.equal(lane.browsers.size, 0);
   await lane.shutdown();
 }
+// Direct DevTools pipes absorb cold browser startup into the first RPC, so a
+// 20 s connect deadline must also extend Target.setDiscoverTargets beyond 15 s.
+{
+  const lane = new BrowserLane({ env: {} });
+  const seen = [];
+  const fakeCdp = {
+    listeners: new Set(),
+    closed: false,
+    close() { this.closed = true; },
+    async send(method, _params, _sessionId, timeoutMs) {
+      seen.push({ method, timeoutMs });
+      if (method === 'Browser.getVersion') return { product: 'Chrome/152.0', userAgent: 'HeadlessChrome' };
+      if (method === 'SystemInfo.getProcessInfo') return { processInfo: [] };
+      if (method === 'Target.createBrowserContext') return { browserContextId: 'ctx-1' };
+      return {};
+    },
+  };
+  await lane.connect({ url: 'pipe://budget-fixture', source: 'agent', isolated: true, cdp: fakeCdp }, 20000);
+  assert.deepEqual(seen[0], { method: 'Target.setDiscoverTargets', timeoutMs: 20000 });
+  await lane.shutdown();
+}
 const root=await mkdtemp(path.join(os.tmpdir(),'wcu-browser-private-')),results=[];
 for(const app of ['edge','chrome']){
   const lane=new BrowserLane({env:{...process.env,WCU_BROWSER_APP:app,WCU_BROWSER_PROFILE:path.join(root,app),WCU_BROWSER_HEADLESS:'1',WCU_BROWSER_SIGNIN:'0'}});
