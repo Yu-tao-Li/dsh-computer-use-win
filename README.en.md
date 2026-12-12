@@ -4,7 +4,7 @@
 
 [![npm](https://img.shields.io/npm/v/dsh-computer-use-win?label=npm&color=blue)](https://www.npmjs.com/package/dsh-computer-use-win) [![CI](https://github.com/Yu-tao-Li/dsh-computer-use-win/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Yu-tao-Li/dsh-computer-use-win/actions/workflows/ci.yml) ![Windows](https://img.shields.io/badge/platform-Windows-0078D6) [![MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-Your [**Star ⭐ ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win) keeps me motivated to update this project. Please, it means a lot to me! Found a problem or have a wish? [**Open an Issue ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new) — **you make the wish, I’ll work on it!**
+If you like this project, please give it a [**Star ⭐ ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win)! It means a lot to me and motivates me to keep the updates coming. Found a bug or have a feature in mind? [**Open an issue ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new). **You make the wish. I’ll make it happen!**
 
 **Companion Browser Extension (Recommended):** Install **dsh-computer-use-win Browser Connector** to work directly in your signed-in Edge or Chrome
 
