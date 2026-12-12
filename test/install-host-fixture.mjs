@@ -10,7 +10,13 @@ if(existing.length)throw new Error('Refusing to overwrite an existing host fixtu
 const response=await fetch(`https://registry.npmjs.org/@deepseek-ai%2Fdsh/${version}`);
 if(!response.ok)throw new Error('Cannot read the exact host manifest: '+response.status);
 const meta=await response.json();
-const overrides=Object.fromEntries(Object.entries(meta.dependencies??{}).filter(([name,range])=>name.startsWith('@deepseek-ai/')&&range.includes(version)).map(([name])=>[name,version]));
+// Pin same-version DSH packages and keep 0.1.x caret @deepseek-ai/* ranges on
+// their original minor line so newer cordis/schemastery releases cannot drift
+// into historical 0.1.0-rc fixtures.
+const overrides=Object.fromEntries(Object.entries(meta.dependencies??{})
+  .filter(([name,range])=>name.startsWith('@deepseek-ai/')&&(range.includes(version)||/^\^\d+\.\d+\.\d+/.test(range)))
+  .map(([name,range])=>[name,range.includes(version)?version:'~'+range.slice(1)]));
+if(version.startsWith('0.1.')&&!overrides['@deepseek-ai/schemastery'])overrides['@deepseek-ai/schemastery']='~3.18.1';
 for(const name of ['dsh-tools','dsh-settings','dsh-mcp-client'])overrides['@deepseek-ai/'+name]=version;
 await mkdir(directory,{recursive:true});
 await writeFile(path.join(directory,'package.json'),JSON.stringify({private:true,description:'Isolated fixed-version host test fixture',dependencies:{'@deepseek-ai/dsh':version},overrides},null,2)+'\n');
@@ -22,4 +28,6 @@ for(const name of ['dsh-tools','dsh-settings','dsh-mcp-client']){
   const installed=JSON.parse(await readFile(require.resolve('@deepseek-ai/'+name+'/package.json'),'utf8'));
   if(installed.version!==version)throw new Error('Host fixture drift: '+name+' '+installed.version);
 }
-console.log(JSON.stringify({passed:true,version,modules:path.join(directory,'node_modules'),exactHostPackages:true}));
+const cordisVersion=JSON.parse(await readFile(require.resolve('@deepseek-ai/cordis/package.json'),'utf8')).version;
+if(version.startsWith('0.1.')&&!cordisVersion.startsWith('4.0.'))throw new Error('Host fixture drift: cordis '+cordisVersion);
+console.log(JSON.stringify({passed:true,version,cordisVersion,modules:path.join(directory,'node_modules'),exactHostPackages:true}));
