@@ -690,6 +690,21 @@ const r5AdversarialCases = (() => {
     'ol-renumber': { body: '<ol id=src>' + a + b + '</ol>', change: "by('a-row').remove()", target: rowAll, expected: 'a,b' },
     'replace-plus-valid': { body: '<ul id=src>' + a + b + li('c', 'File Z') + '</ul><ul id=dest></ul>', change: "dest.append(by('c-row'))", target: rowAll, expected: 'a' },
     'remove-plus-valid': { body: '<ul id=src>' + a + b + li('c', 'File Z') + '</ul>', change: "by('c-row').remove()", target: rowAll, expected: 'a' },
+    'duplicate-uncheck': { body: '<ul>' + a + b + '<li id=z-row><input type=checkbox id=z checked>File Y</li></ul>', change: "by('b').checked=true;by('z').checked=false", target: rowAll, expected: 'a' },
+    'duplicate-remove': { body: '<ul>' + a + b + '<li id=z-row><input type=checkbox id=z checked>File Y</li></ul>', change: "by('b-row').remove();by('z').checked=false", target: rowAll, expected: 'a' },
+    'duplicate-replace': { body: '<ul>' + a + b + '<li id=z-row><input type=checkbox id=z checked>File Y</li></ul>', change: "by('b-row').innerHTML='<input type=checkbox id=c>File Y'", target: rowAll, expected: 'a' },
+    'duplicate-plain': { body: '<ul>' + a + b + '<li id=z-row><input type=checkbox id=z checked>File Y</li></ul>', target: rowAll, expected: 'a,b' },
+    'duplicate-both': { body: '<ul>' + a + b + '<li id=z-row><input type=checkbox id=z>File Y</li></ul>', target: rowAll, expected: 'a,b,z' },
+    'group-filter': { body: '<div role=group aria-label="Files"><div>File X <input type=checkbox id=a aria-label="Select"></div><div>File Y <input type=checkbox id=b aria-label="Publish"></div></div>', target: { rowText: 'File Y', text: 'Select', controlType: 'checkbox', exact: true }, expected: '' },
+    'fieldset-filter': { body: '<fieldset><legend>Files</legend><div>File X <input type=checkbox id=a aria-label="Select"></div><div>File Y <input type=checkbox id=b aria-label="Publish"></div></fieldset>', target: { rowText: 'File Y', text: 'Select', controlType: 'checkbox', exact: true }, expected: '' },
+    'group-filter-hit': { body: '<div role=group aria-label="Files"><div>File X <input type=checkbox id=a aria-label="Select"></div><div>File Y <input type=checkbox id=b aria-label="Publish"></div></div>', target: { rowText: 'File X', text: 'Select', controlType: 'checkbox', exact: true }, expected: 'a' },
+    'change-column-redraw': { body: '<table><thead><tr><th>Name</th><th>Select file</th><th>Publish link</th></tr></thead><tbody><tr><td>File X</td><td><input type=checkbox id=a></td><td></td></tr><tr id=y><td>File Y</td><td id=l><input type=checkbox id=b></td><td id=r></td></tr></tbody></table>', change: "by('l').innerHTML='';by('r').innerHTML='<input type=checkbox id=d>'", target: rowAll, expected: 'a' },
+    'change-column-redraw-row': { body: '<table><thead><tr><th>Name</th><th>Select file</th><th>Publish link</th></tr></thead><tbody><tr><td>File X</td><td><input type=checkbox id=a></td><td></td></tr><tr id=y><td>File Y</td><td id=l><input type=checkbox id=b></td><td id=r></td></tr></tbody></table>', change: "by('y').innerHTML='<td>File Y</td><td></td><td><input type=checkbox id=d></td>'", target: rowAll, expected: 'a' },
+    'layout-column-redraw': { body: '<table><tbody><tr><td>Name</td><td>Select file</td><td>Publish link</td></tr><tr><td>File X</td><td><input type=checkbox id=a></td><td></td></tr><tr id=y><td>File Y</td><td id=l><input type=checkbox id=b></td><td id=r></td></tr></tbody></table>', change: "by('l').innerHTML='';by('r').innerHTML='<input type=checkbox id=d>'", target: rowAll, expected: 'a' },
+    'same-column-redraw-row': { body: '<table><thead><tr><th>Name</th><th>Select file</th><th>Publish link</th></tr></thead><tbody><tr><td>File X</td><td><input type=checkbox id=a></td><td></td></tr><tr id=y><td>File Y</td><td id=l><input type=checkbox id=b></td><td id=r></td></tr></tbody></table>', change: "by('y').innerHTML='<td>File Y</td><td><input type=checkbox id=c></td><td></td>'", target: rowAll, expected: 'a,c' },
+    'slot-cross-text': { body: '<ul>' + a + '<li id=y><span>File Y</span><span>Keep</span><input type=checkbox id=b><span>Publish</span></li></ul>', change: "by('y').append(by('b'))", target: rowAll, expected: 'a' },
+    'slot-redraw-text': { body: '<ul>' + a + '<li id=y><span>File Y</span><span>Keep</span><input type=checkbox id=b><span>Publish</span></li></ul>', change: "by('b').remove();by('y').insertAdjacentHTML('beforeend','<input id=d type=checkbox>')", target: rowAll, expected: 'a' },
+    'big-budget-no-row': { body: '<ul>' + a + '<li id=y><input type=checkbox id=b>File Y<span role=group aria-label="files">' + '<span>detail</span>'.repeat(3500) + '</span></li></ul>', change: "by('y').childNodes[1].data='Different name Z'", target: noRowAll, expected: 'a' },
   };
 })();
 
@@ -1025,7 +1040,7 @@ try {
     tab = await open(`/r5-adv?case=${caseName}`);
     result = await batch(tab, [{ action: 'click', arguments: { target: tc.target } }]);
     const rawText = JSON.stringify(result);
-    assert.equal(rawText.includes('scopeKey') || rawText.includes('rowKey') || rawText.includes('origRowSig') || rawText.includes('targetSig'), false, `${caseName}: internal keys must never leak`);
+    assert.equal(rawText.includes('scopeKey') || rawText.includes('rowKey') || rawText.includes('origRowSig') || rawText.includes('targetSig') || rawText.includes('excludedIds'), false, `${caseName}: internal keys must never leak`);
     const foundLog = good(await call('find', { browserTab: tab, query: 'R5RES:', maxResults: 3 }));
     const actualActed = (foundLog.results?.[0]?.name ?? '').slice('R5RES:'.length).trim().split(/\s+/).filter(Boolean).join(',');
     assert.equal(actualActed, tc.expected, `${caseName}: expected "${tc.expected}", got "${actualActed}" (stopReason=${data(result).stopReason})`);
