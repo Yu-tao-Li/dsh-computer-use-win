@@ -35,9 +35,13 @@ const CRASH_HEADER_APP = /^[\x20-\x7e]{1,120}$/;
 const EXT_DIAG_READ_BYTES = 32 * 1024;
 const EXT_DIAG_LOG_LIMIT = 15;
 const EXT_ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
-const EXT_ERROR_CODE = /^[A-Z0-9_]{2,32}$/;
+const EXT_ERROR_CODES = new Set([
+  'EACCES', 'EPERM', 'ENOENT', 'EISDIR', 'EBUSY', 'EPIPE',
+  'ECONNRESET', 'ETIMEDOUT', 'EADDRINUSE', 'EINVAL', 'EIO', 'EOF',
+]);
 const EXT_VERSION = /^\d+(?:\.\d+){0,3}$/;
 const EXT_BROWSERS = new Set(['chrome', 'edge', 'brave', 'chromium']);
+const EXT_HOST_SLOTS = ['chrome', 'edge', 'brave', 'chromium', 'unknown'];
 const EXT_HOST_KINDS = new Set(['exe', 'node']);
 const EXT_HOST_STATES = new Set(['connected', 'waiting']);
 const EXT_HOST_STAGES = new Set(['config', 'connect', 'secret', 'handshake', 'runtime', 'connected']);
@@ -374,8 +378,9 @@ export function dshCrashReports(dirs, { limit = CRASH_REPORT_LIMIT, markers = PL
 }
 
 // Redacted local diagnostics for the browser extension native host and named
-// pipe listener (#154). Only finite status codes, timestamps and browser names
-// are kept; paths, secrets, nonces, MACs and free-form strings are dropped.
+// pipe listener (#154). Only finite allowlisted status/error codes, timestamps,
+// PIDs and browser labels are kept; paths, secrets, nonces, MACs and free-form
+// strings are dropped.
 function readRegularText(file, maxBytes = EXT_DIAG_READ_BYTES) {
   if (typeof file !== 'string' || !file) return null;
   try {
@@ -408,10 +413,58 @@ function sanitizeHostDiagEntry(raw) {
   if (EXT_BROWSERS.has(raw.browser)) entry.browser = raw.browser;
   if (EXT_HOST_STAGES.has(raw.stage)) entry.stage = raw.stage;
   if (EXT_HOST_REASONS.has(raw.reason)) entry.reason = raw.reason;
-  if (typeof raw.errorCode === 'string' && EXT_ERROR_CODE.test(raw.errorCode)) entry.errorCode = raw.errorCode;
+  if (typeof raw.errorCode === 'string' && EXT_ERROR_CODES.has(raw.errorCode)) entry.errorCode = raw.errorCode;
   if (Number.isSafeInteger(raw.win32Error) && raw.win32Error > 0 && raw.win32Error <= 0xFFFF) entry.win32Error = raw.win32Error;
   if (Number.isSafeInteger(raw.repeats) && raw.repeats > 0) entry.repeats = raw.repeats;
   return entry;
+}
+
+export function sanitizeBrowserExtensionDiagnostics(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out = {};
+  if (EXT_NATIVE_HOST_ISSUES.has(raw.nativeHostIssue)) out.nativeHostIssue = raw.nativeHostIssue;
+  if (EXT_LISTENER_STATES.has(raw.listener?.state)) {
+    const listener = { state: raw.listener.state };
+    if (typeof raw.listener.errorCode === 'string' && EXT_ERROR_CODES.has(raw.listener.errorCode)) listener.errorCode = raw.listener.errorCode;
+    if (typeof raw.listener.at === 'string' && EXT_ISO_TIME.test(raw.listener.at)) listener.at = raw.listener.at;
+    out.listener = listener;
+  }
+  if (EXT_HANDSHAKE_REASONS.has(raw.lastHandshakeError?.reason)) {
+    const handshake = { reason: raw.lastHandshakeError.reason };
+    if (typeof raw.lastHandshakeError.errorCode === 'string' && EXT_ERROR_CODES.has(raw.lastHandshakeError.errorCode)) handshake.errorCode = raw.lastHandshakeError.errorCode;
+    if (typeof raw.lastHandshakeError.at === 'string' && EXT_ISO_TIME.test(raw.lastHandshakeError.at)) handshake.at = raw.lastHandshakeError.at;
+    out.lastHandshakeError = handshake;
+  }
+  if (Array.isArray(raw.connectedBrowsers)) {
+    const connected = [];
+    for (const item of raw.connectedBrowsers.slice(0, 16)) {
+      if (!item || typeof item !== 'object' || !EXT_BROWSERS.has(item.app)) continue;
+      const entry = { app: item.app };
+      if (typeof item.extensionVersion === 'string' && EXT_VERSION.test(item.extensionVersion)) entry.extensionVersion = item.extensionVersion;
+      if (item.updatePending === true) entry.updatePending = true;
+      connected.push(entry);
+    }
+    out.connectedBrowsers = connected;
+  }
+  const hostStatus = sanitizeHostDiagEntry(raw.hostStatus);
+  if (hostStatus) out.hostStatus = hostStatus;
+  if (raw.hostStatusByBrowser && typeof raw.hostStatusByBrowser === 'object' && !Array.isArray(raw.hostStatusByBrowser)) {
+    const byBrowser = {};
+    for (const slot of EXT_HOST_SLOTS) {
+      const sanitized = sanitizeHostDiagEntry(raw.hostStatusByBrowser[slot]);
+      if (sanitized) byBrowser[slot] = sanitized;
+    }
+    if (Object.keys(byBrowser).length) out.hostStatusByBrowser = byBrowser;
+  }
+  if (Array.isArray(raw.recentHostEvents)) {
+    const events = [];
+    for (const item of raw.recentHostEvents) {
+      const sanitized = sanitizeHostDiagEntry(item);
+      if (sanitized) events.push(sanitized);
+    }
+    if (events.length) out.recentHostEvents = events.slice(-EXT_DIAG_LOG_LIMIT);
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 export function browserExtensionDiagnostics({ hostDir, stateFile, nativeHostIssue } = {}) {
@@ -423,44 +476,43 @@ export function browserExtensionDiagnostics({ hostDir, stateFile, nativeHostIssu
       try {
         const parsed = JSON.parse(rawState);
         if (parsed && typeof parsed === 'object') {
-          if (EXT_LISTENER_STATES.has(parsed.listener?.state)) {
-            const listener = { state: parsed.listener.state };
-            if (typeof parsed.listener.errorCode === 'string' && EXT_ERROR_CODE.test(parsed.listener.errorCode)) listener.errorCode = parsed.listener.errorCode;
-            if (typeof parsed.listener.at === 'string' && EXT_ISO_TIME.test(parsed.listener.at)) listener.at = parsed.listener.at;
-            out.listener = listener;
-          }
-          if (EXT_HANDSHAKE_REASONS.has(parsed.lastHandshakeError?.reason)) {
-            const handshake = { reason: parsed.lastHandshakeError.reason };
-            if (typeof parsed.lastHandshakeError.errorCode === 'string' && EXT_ERROR_CODE.test(parsed.lastHandshakeError.errorCode)) handshake.errorCode = parsed.lastHandshakeError.errorCode;
-            if (typeof parsed.lastHandshakeError.at === 'string' && EXT_ISO_TIME.test(parsed.lastHandshakeError.at)) handshake.at = parsed.lastHandshakeError.at;
-            out.lastHandshakeError = handshake;
-          }
-          if (Array.isArray(parsed.browsers)) {
-            const connected = [];
-            for (const item of parsed.browsers.slice(0, 16)) {
-              if (!item || typeof item !== 'object' || !EXT_BROWSERS.has(item.app)) continue;
-              const entry = { app: item.app };
-              if (typeof item.extensionVersion === 'string' && EXT_VERSION.test(item.extensionVersion)) entry.extensionVersion = item.extensionVersion;
-              if (item.updatePending === true) entry.updatePending = true;
-              connected.push(entry);
-            }
-            out.connectedBrowsers = connected;
-          }
+          if (parsed.listener) out.listener = parsed.listener;
+          if (parsed.lastHandshakeError) out.lastHandshakeError = parsed.lastHandshakeError;
+          if (Array.isArray(parsed.browsers)) out.connectedBrowsers = parsed.browsers;
         }
       } catch { }
     }
   }
   if (typeof hostDir === 'string' && hostDir) {
-    const rawStatus = readRegularText(path.join(hostDir, 'host-status.json'));
-    if (rawStatus !== null) {
+    const byBrowser = {};
+    for (const slot of EXT_HOST_SLOTS) {
+      const rawStatus = readRegularText(path.join(hostDir, `host-status-${slot}.json`));
+      if (rawStatus === null) continue;
       try {
         const sanitized = sanitizeHostDiagEntry(JSON.parse(rawStatus));
-        if (sanitized) out.hostStatus = sanitized;
+        if (sanitized) byBrowser[slot] = sanitized;
       } catch { }
     }
-    const rawLog = readRegularText(path.join(hostDir, 'host-diagnostics.log'));
-    if (rawLog !== null) {
-      const entries = [];
+    if (!Object.keys(byBrowser).length) {
+      const legacyStatus = readRegularText(path.join(hostDir, 'host-status.json'));
+      if (legacyStatus !== null) {
+        try {
+          const sanitized = sanitizeHostDiagEntry(JSON.parse(legacyStatus));
+          if (sanitized) byBrowser[sanitized.browser ?? 'unknown'] = sanitized;
+        } catch { }
+      }
+    }
+    const statusList = Object.values(byBrowser);
+    if (statusList.length) {
+      out.hostStatusByBrowser = byBrowser;
+      const byTimeDesc = (a, b) => String(b.at ?? '').localeCompare(String(a.at ?? ''));
+      const waiting = statusList.filter(item => item.state === 'waiting').sort(byTimeDesc);
+      out.hostStatus = waiting[0] ?? [...statusList].sort(byTimeDesc)[0];
+    }
+    const entries = [];
+    for (const slot of EXT_HOST_SLOTS) {
+      const rawLog = readRegularText(path.join(hostDir, `host-diagnostics-${slot}.log`));
+      if (rawLog === null) continue;
       for (const line of rawLog.split(/\r?\n/)) {
         if (!line.trim()) continue;
         try {
@@ -468,10 +520,25 @@ export function browserExtensionDiagnostics({ hostDir, stateFile, nativeHostIssu
           if (sanitized) entries.push(sanitized);
         } catch { }
       }
-      if (entries.length) out.recentHostEvents = entries.slice(-EXT_DIAG_LOG_LIMIT);
+    }
+    if (!entries.length) {
+      const legacyLog = readRegularText(path.join(hostDir, 'host-diagnostics.log'));
+      if (legacyLog !== null) {
+        for (const line of legacyLog.split(/\r?\n/)) {
+          if (!line.trim()) continue;
+          try {
+            const sanitized = sanitizeHostDiagEntry(JSON.parse(line));
+            if (sanitized) entries.push(sanitized);
+          } catch { }
+        }
+      }
+    }
+    if (entries.length) {
+      entries.sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? '')));
+      out.recentHostEvents = entries.slice(-EXT_DIAG_LOG_LIMIT);
     }
   }
-  return Object.keys(out).length ? out : undefined;
+  return sanitizeBrowserExtensionDiagnostics(out);
 }
 
 // DSH Desktop 0.1 logs under "DSH Desktop". DeepSeek Harness 0.2 keeps its
@@ -564,7 +631,7 @@ export async function exportDiagnostics({ version, settings = {}, calls = [], ho
   ]);
   const installSource = !installSpec ? undefined : /^(?:file|link):/.test(installSpec) ? 'local' : /^(?:git|https?:|github:)/.test(installSpec) ? 'git' : 'registry';
   const facts = {
-    version, host, mcpClient, bridge, browserExtension, dshLocale, installSource, settings: diagnosticSettings(settings),
+    version, host, mcpClient, bridge, browserExtension: sanitizeBrowserExtensionDiagnostics(browserExtension), dshLocale, installSource, settings: diagnosticSettings(settings),
     desktopVersions: host === 'DSH Desktop' ? system.desktopVersions : undefined,
     node: process.versions.node, electron: process.versions.electron, arch: process.arch, osRelease: `${os.type()} ${os.release()}`,
     windows: system.windows, powershell: system.powershell, pwsh: system.pwsh, screens: system.screens, systemDpi: system.systemDpi,

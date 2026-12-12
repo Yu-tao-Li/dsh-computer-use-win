@@ -7,13 +7,14 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { copyFileSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serveExtension } from '../mcp/browser-extension.mjs';
 import { compileWithCsc, cscPath } from '../mcp/browser-extension-install.mjs';
+import { browserExtensionDiagnostics } from '../mcp/diagnostics.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const root = await mkdtemp(path.join(os.tmpdir(), 'wcu-extension-pipe-'));
@@ -21,9 +22,9 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const until = async (check, ms = 8000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) { const value = check(); if (value) return value; } throw new Error('timed out'); };
 const children = [];
 
-async function readDiag(folder) {
-  const status = JSON.parse(await readFile(path.join(folder, 'host-status.json'), 'utf8'));
-  const log = (await readFile(path.join(folder, 'host-diagnostics.log'), 'utf8'))
+async function readDiag(folder, slot = 'edge') {
+  const status = JSON.parse(await readFile(path.join(folder, `host-status-${slot}.json`), 'utf8'));
+  const log = (await readFile(path.join(folder, `host-diagnostics-${slot}.log`), 'utf8'))
     .split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
   return { status, log };
 }
@@ -85,8 +86,9 @@ let kind = 'node';
 // The extension's side: framed JSON on the host's stdio. The compiled host
 // reads host-config.json beside itself, so each folder gets a copy.
 function startHost(folder, { hello = true, product = 'Edg/158.0.0.0' } = {}) {
-  if (kind === 'exe') copyFileSync(exe, path.join(folder, 'browser-host.exe'));
-  const child = kind === 'exe' ? spawn(path.join(folder, 'browser-host.exe'), [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+  const exePath = path.join(folder, 'browser-host.exe');
+  if (kind === 'exe') { try { copyFileSync(exe, exePath); } catch { /* already copied for concurrent host */ } }
+  const child = kind === 'exe' ? spawn(exePath, [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
     : spawn(process.execPath, [path.join(folder, 'host.mjs')], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   children.push(child);
   const received = []; let input = Buffer.alloc(0); let stderr = ''; let frameError = null;
@@ -127,7 +129,7 @@ for (kind of hosts) {
     assert.deepEqual(lines[0], { id: 1, result: { product: 'Edge' } });
     browser.socket.send(JSON.stringify({ id: 2, method: 'Target.getTargets' }));
     await until(() => host.received.some(message => message.id === 2));
-    const diag = await readDiag(folder);
+    const diag = await readDiag(folder, 'edge');
     assert.equal(diag.status.state, 'connected');
     assert.equal(diag.status.stage, 'connected');
     assert.equal(diag.status.reason, undefined);
@@ -163,7 +165,7 @@ for (kind of hosts) {
     assert.equal(waiting.stage, 'handshake');
     assert.equal(host.received.some(message => message.state === 'connected'), false, 'The host must not call an impostor connected');
     assert.equal(host.received.some(message => message.id === 9), false, 'Nothing from an impostor reaches the extension');
-    const diag = await readDiag(folder);
+    const diag = await readDiag(folder, 'edge');
     assert.equal(diag.status.stage, 'handshake');
     assert.equal(diag.status.reason, 'server_auth_failed');
     assert.equal(host.getFrameError(), null);
@@ -184,14 +186,14 @@ for (kind of hosts) {
     assert.equal(browsers.length, 0, 'A host without the secret drives nothing');
     assert.equal(host.received.some(message => message.state === 'connected'), false);
     assert.ok(statuses.some(s => s.state === 'handshake_error' && s.reason === 'auth_denied'), 'Server records auth_denied');
-    const diag = await readDiag(folder);
+    const diag = await readDiag(folder, 'edge');
     assert.equal(diag.status.stage, 'handshake');
     assert.equal(diag.status.reason, 'auth_denied');
     assertNoLeak(JSON.stringify({ received: host.received, diag, statuses }), [strangerSecret.toString('hex'), strangerSecretFile, secretFile, folder, pipe]);
     server.close(); host.child.kill();
   }
   // 4. The pipe is still held by a stopping server: the new one takes over
-  // once it is free, and the host reconnects to it.
+  // once it is free, and EADDRINUSE retries are deduplicated.
   {
     const pipe = `\\\\.\\pipe\\wcu-extension-pipe-${randomBytes(6).toString('hex')}`;
     const secret = randomBytes(32);
@@ -199,9 +201,9 @@ for (kind of hosts) {
     const old = net.createServer(stream => stream.destroy());
     await new Promise(resolve => old.listen(pipe, resolve));
     const browsers = [], errors = [], statuses = [];
-    const server = serveExtension({ pipe, secretFile, retryMs: 200, onBrowser: browser => browsers.push(browser), onError: error => errors.push(error), onStatus: status => statuses.push(status) });
-    await sleep(500);
-    assert.ok(statuses.some(s => s.state === 'retrying' && s.errorCode === 'EADDRINUSE'));
+    const server = serveExtension({ pipe, secretFile, retryMs: 80, onBrowser: browser => browsers.push(browser), onError: error => errors.push(error), onStatus: status => statuses.push(status) });
+    await sleep(400);
+    assert.equal(statuses.filter(s => s.state === 'retrying' && s.errorCode === 'EADDRINUSE').length, 1, 'Repeated EADDRINUSE retries must be deduplicated');
     await new Promise(resolve => old.close(resolve));
     const host = startHost(folder);
     await until(() => browsers.length);
@@ -210,7 +212,8 @@ for (kind of hosts) {
     server.close(); host.child.kill();
   }
   // 5. No server yet: host reports waiting_for_dsh (rate-limited on disk), then
-  // clears the stale error once DSH starts listening and connects.
+  // clears the stale error once DSH starts listening without leaking old repeats
+  // onto the connected event.
   {
     const pipe = `\\\\.\\pipe\\wcu-extension-pipe-${randomBytes(6).toString('hex')}`;
     const secret = randomBytes(32);
@@ -219,29 +222,29 @@ for (kind of hosts) {
     const waiting = await until(() => host.received.find(message => message.type === 'state' && message.state === 'waiting'));
     assert.equal(waiting.stage, 'connect');
     assert.equal(waiting.reason, 'waiting_for_dsh');
-    // Let a second retry tick run to verify disk logging is rate-limited.
     await until(() => host.received.filter(message => message.type === 'state' && message.state === 'waiting').length >= 2, 7000);
-    const before = await readDiag(folder);
+    const before = await readDiag(folder, 'chrome');
     assert.equal(before.status.stage, 'connect');
     assert.equal(before.status.reason, 'waiting_for_dsh');
-    // At most 2 entries (initial before/after extension-hello browser tag), never unbounded per retry.
-    assert.ok(before.log.length <= 2, `Expected rate-limited waiting log, got ${before.log.length}`);
+    assert.equal(before.log.length, 1, `Expected rate-limited waiting log, got ${before.log.length}`);
     const browsers = [];
     const server = serveExtension({ pipe, secretFile, onBrowser: browser => browsers.push(browser) });
     await until(() => host.received.some(message => message.type === 'state' && message.state === 'connected'), 7000);
     await until(() => browsers.length);
-    const after = await readDiag(folder);
+    const after = await readDiag(folder, 'chrome');
     assert.equal(after.status.state, 'connected');
     assert.equal(after.status.stage, 'connected');
     assert.equal(after.status.reason, undefined, 'Stale waiting_for_dsh must be cleared once connected');
     assert.equal(after.status.errorCode, undefined);
     assert.equal(after.status.win32Error, undefined);
+    assert.equal(after.status.repeats, undefined, 'Suppressed waiting repeats must not be attributed to connected');
     assert.equal(after.status.browser, 'chrome');
     assert.equal(host.getFrameError(), null);
     server.close(); host.child.kill();
   }
   // 6. Secret file replaced by a directory: host reports secret_unreadable
-  // without crashing, keeps retrying, and connects once the secret is restored.
+  // without crashing, recovers once restored, and the server's handshake timer
+  // from the earlier closed socket does NOT fire a stale hello_timeout.
   {
     const pipe = `\\\\.\\pipe\\wcu-extension-pipe-${randomBytes(6).toString('hex')}`;
     const secret = randomBytes(32);
@@ -249,24 +252,26 @@ for (kind of hosts) {
     await mkdir(secretFile);
     const serverSecretFile = path.join(folder, 'server-secret');
     await writeFile(serverSecretFile, secret);
-    const browsers = [];
-    const server = serveExtension({ pipe, secretFile: serverSecretFile, onBrowser: browser => browsers.push(browser) });
+    const browsers = [], statuses = [];
+    const server = serveExtension({ pipe, secretFile: serverSecretFile, helloTimeoutMs: 400, onBrowser: browser => browsers.push(browser), onStatus: status => statuses.push(status) });
     const host = startHost(folder);
     const waiting = await until(() => host.received.find(message => message.type === 'state' && message.state === 'waiting' && message.stage === 'secret'));
     assert.equal(waiting.reason, 'secret_unreadable');
     assert.equal(waiting.errorCode, 'EISDIR');
     assert.equal(host.child.exitCode, null, 'Secret read failure must not crash the host');
-    const badDiag = await readDiag(folder);
+    const badDiag = await readDiag(folder, 'edge');
     assert.equal(badDiag.status.stage, 'secret');
     assert.equal(badDiag.status.reason, 'secret_unreadable');
     assert.equal(badDiag.status.errorCode, 'EISDIR');
     assertNoLeak(JSON.stringify({ received: host.received, badDiag }), [secretFile, folder, pipe]);
-    // Restore the real secret file and confirm the still-running host recovers.
+    // Restore the real secret file and confirm recovery + no stale hello_timeout.
     await rm(secretFile, { recursive: true, force: true });
     await writeFile(secretFile, secret);
     await until(() => host.received.some(message => message.type === 'state' && message.state === 'connected'), 7000);
     await until(() => browsers.length);
-    const recoveredDiag = await readDiag(folder);
+    await sleep(600);
+    assert.equal(statuses.some(s => s.reason === 'hello_timeout'), false, 'Closed pre-hello socket must cancel server handshake timer');
+    const recoveredDiag = await readDiag(folder, 'edge');
     assert.equal(recoveredDiag.status.state, 'connected');
     assert.equal(recoveredDiag.status.reason, undefined);
     server.close(); host.child.kill();
@@ -287,7 +292,7 @@ for (kind of hosts) {
     } else {
       assert.ok(['EPERM', 'EACCES'].includes(waiting.errorCode), `Expected EPERM/EACCES, got ${waiting.errorCode}`);
     }
-    const diag = await readDiag(folder);
+    const diag = await readDiag(folder, 'chrome');
     assert.equal(diag.status.stage, 'connect');
     assert.equal(diag.status.reason, 'access_denied');
     if (kind === 'exe') assert.equal(diag.status.win32Error, 5);
@@ -295,45 +300,161 @@ for (kind of hosts) {
     assertNoLeak(JSON.stringify({ received: host.received, diag }), [secretFile, folder, pipe, pipeId]);
     roServer.kill(); host.child.kill();
   }
-  // 8. Unreadable/corrupted host-config.json: records config_unreadable, emits
-  // a framed waiting diagnostic, and exits 2 cleanly.
+  // 8. Unreadable/corrupted host-config.json: records config_unreadable, flushes
+  // a framed waiting diagnostic to stdout, and exits 2 cleanly.
   {
     const { folder } = await hostFolder('bad-config', '\\\\.\\pipe\\unused', randomBytes(32));
     await writeFile(path.join(folder, 'host-config.json'), '{not-json');
     const host = startHost(folder, { hello: false });
-    const code = await new Promise(resolve => host.child.once('exit', resolve));
+    const code = await new Promise(resolve => host.child.once('close', resolve));
     assert.equal(code, 2);
     const waiting = host.received.find(message => message.type === 'state' && message.state === 'waiting');
     assert.equal(waiting?.stage, 'config');
     assert.equal(waiting?.reason, 'config_unreadable');
-    const diag = await readDiag(folder);
+    const diag = await readDiag(folder, 'unknown');
     assert.equal(diag.status.stage, 'config');
     assert.equal(diag.status.reason, 'config_unreadable');
     assert.equal(host.getFrameError(), null);
     assertNoLeak(JSON.stringify({ received: host.received, diag }), [folder]);
   }
+  // 9. Empty 0-byte secret and missing secret: both report secret_unreadable
+  // with EINVAL / ENOENT without crashing.
+  for (const [label, createEmpty, expectedCode] of [['empty-secret', true, 'EINVAL'], ['missing-secret', false, 'ENOENT']]) {
+    const pipe = `\\\\.\\pipe\\wcu-extension-pipe-${randomBytes(6).toString('hex')}`;
+    const { folder, secretFile } = await hostFolder(label, pipe, null);
+    if (createEmpty) await writeFile(secretFile, Buffer.alloc(0));
+    const serverSecretFile = path.join(folder, 'server-secret');
+    await writeFile(serverSecretFile, randomBytes(32));
+    const server = serveExtension({ pipe, secretFile: serverSecretFile, onBrowser: () => assert.fail('Must not connect') });
+    const host = startHost(folder);
+    const waiting = await until(() => host.received.find(message => message.type === 'state' && message.state === 'waiting' && message.stage === 'secret'));
+    assert.equal(waiting.reason, 'secret_unreadable');
+    assert.equal(waiting.errorCode, expectedCode);
+    assert.equal(host.child.exitCode, null);
+    server.close(); host.child.kill();
+  }
+  // 10. Non-object JSON and out-of-order handshake frames behave identically on
+  // both C# and Node hosts without crashing.
+  {
+    const pipe = `\\\\.\\pipe\\wcu-extension-pipe-${randomBytes(6).toString('hex')}`;
+    const { folder } = await hostFolder('handshake-order', pipe, randomBytes(32));
+    let turn = 0;
+    const quirky = net.createServer(stream => {
+      stream.setEncoding('utf8');
+      stream.on('error', () => { });
+      const step = turn++;
+      if (step === 0) {
+        stream.write('null\n');
+      } else if (step === 1) {
+        stream.write(JSON.stringify({ type: 'denied' }) + '\n');
+      } else {
+        stream.on('data', chunk => {
+          if (chunk.includes('"hello"')) stream.write(JSON.stringify({ type: 'challenge', nonce: randomBytes(32).toString('hex') }) + '\n');
+        });
+        stream.write(JSON.stringify({ type: 'challenge', nonce: randomBytes(32).toString('hex') }) + '\n');
+      }
+    });
+    await new Promise(resolve => quirky.listen(pipe, resolve));
+    const host = startHost(folder);
+    await until(() => host.received.filter(m => m.type === 'state' && m.state === 'waiting').length >= 3, 9000);
+    const waitings = host.received.filter(m => m.type === 'state' && m.state === 'waiting');
+    assert.equal(waitings[0].reason, 'challenge_invalid', 'null JSON frame');
+    assert.equal(waitings[1].reason, 'challenge_invalid', 'denied before challenge');
+    assert.equal(waitings[2].reason, 'server_auth_failed', 'second challenge after hello');
+    assert.equal(host.child.exitCode, null);
+    quirky.close(); host.child.kill();
+  }
+  // 11. Extension never sends extension-hello: both hosts report extension_hello_timeout.
+  {
+    const pipe = `\\\\.\\pipe\\wcu-extension-pipe-${randomBytes(6).toString('hex')}`;
+    const { folder, secretFile } = await hostFolder('hello-timeout', pipe, randomBytes(32));
+    const server = serveExtension({ pipe, secretFile, onBrowser: () => assert.fail('Must not connect') });
+    const host = startHost(folder, { hello: false });
+    const waiting = await until(() => host.received.find(message => message.type === 'state' && message.state === 'waiting' && message.reason === 'extension_hello_timeout'), 8000);
+    assert.equal(waiting.stage, 'handshake');
+    assert.equal(waiting.errorCode, 'ETIMEDOUT');
+    server.close(); host.child.kill();
+  }
+  // 12. Oversized diagnostic log rotation: tail-read bounds memory, drops bogus
+  // oversized lines, and keeps the log under 16 KiB.
+  {
+    const pipe = `\\\\.\\pipe\\wcu-extension-pipe-${randomBytes(6).toString('hex')}`;
+    const secret = randomBytes(32);
+    const { folder, secretFile } = await hostFolder('rotate', pipe, secret);
+    const logPath = path.join(folder, 'host-diagnostics-edge.log');
+    const bogus = 'X'.repeat(1200);
+    const validLine = JSON.stringify({ at: '2026-12-12T07:00:00.000Z', host: kind, pid: 1, browser: 'edge', state: 'waiting', stage: 'connect', reason: 'waiting_for_dsh' });
+    await writeFile(logPath, Array.from({ length: 34 }, (_, i) => i % 2 === 0 ? bogus : validLine).join('\n') + '\n');
+    assert.ok((await stat(logPath)).size > 16384, 'Fixture log must exceed 16 KiB rotation threshold');
+    const server = serveExtension({ pipe, secretFile, onBrowser: () => { } });
+    const host = startHost(folder);
+    await until(() => host.received.some(message => message.type === 'state' && message.state === 'connected'));
+    const info = await stat(logPath);
+    assert.ok(info.size < 16384, `Expected rotated log < 16 KiB, got ${info.size}`);
+    const rotated = await readFile(logPath, 'utf8');
+    assert.equal(rotated.includes('XXXX'), false, 'Oversized bogus line must be dropped during rotation');
+    assert.ok(rotated.includes('"state":"connected"'));
+    server.close(); host.child.kill();
+  }
 }
-  // 9. Server-side diagnostics: secret_unreadable on handshake is reported
-  // via onStatus without leaking paths or crashing the server.
+  // 13. Dual-browser concurrent isolation in one shared hostDir: Edge connected
+  // and Chrome access_denied (or waiting_for_dsh) do not overwrite each other.
+  {
+    kind = hosts.includes('exe') ? 'exe' : 'node';
+    const goodPipe = `\\\\.\\pipe\\wcu-extension-pipe-${randomBytes(6).toString('hex')}`;
+    const secret = randomBytes(32);
+    const { folder, secretFile } = await hostFolder('dual-browser', goodPipe, secret);
+    const server = serveExtension({ pipe: goodPipe, secretFile, onBrowser: () => { } });
+    const edgeHost = startHost(folder, { product: 'Edg/158.0.0.0' });
+    await until(() => edgeHost.received.some(m => m.type === 'state' && m.state === 'connected'));
+    // Second browser (Chrome) shares the same host directory while hitting a
+    // read-only pipe in a separate host process (config switched after Edge loaded it).
+    let roServer = null;
+    const badPipeId = `wcu-dual-ro-${randomBytes(6).toString('hex')}`;
+    const badPipe = `\\\\.\\pipe\\${badPipeId}`;
+    if (process.platform === 'win32') roServer = await startReadOnlyPipe(badPipeId);
+    await writeFile(path.join(folder, 'host-config.json'), JSON.stringify({ pipe: badPipe, secretFile }));
+    const chromeHost = startHost(folder, { product: 'Chrome/140.0.0.0' });
+    const expectedReason = process.platform === 'win32' ? 'access_denied' : 'waiting_for_dsh';
+    await until(() => chromeHost.received.some(m => m.type === 'state' && m.state === 'waiting' && m.reason === expectedReason));
+    const combined = browserExtensionDiagnostics({ hostDir: folder });
+    assert.equal(combined.hostStatusByBrowser.edge.state, 'connected');
+    assert.equal(combined.hostStatusByBrowser.chrome.state, 'waiting');
+    assert.equal(combined.hostStatusByBrowser.chrome.reason, expectedReason);
+    assert.equal(combined.hostStatus.browser, 'chrome', 'Active waiting failure must not be hidden by Edge connected');
+    roServer?.kill(); server.close(); edgeHost.child.kill(); chromeHost.child.kill();
+  }
+  // 14. Server-side diagnostics: secret_unreadable, hello_invalid, and hello_timeout.
   {
     const pipe = `\\\\.\\pipe\\wcu-extension-pipe-${randomBytes(6).toString('hex')}`;
     const badSecretDir = path.join(root, 'server-secret-dir');
     await mkdir(badSecretDir);
     const statuses = [];
-    const server = serveExtension({ pipe, secretFile: badSecretDir, onBrowser: () => assert.fail('Must not connect'), onStatus: status => statuses.push(status) });
+    const server = serveExtension({ pipe, secretFile: badSecretDir, helloTimeoutMs: 250, onBrowser: () => assert.fail('Must not connect'), onStatus: status => statuses.push(status) });
     await until(() => statuses.some(s => s.state === 'listening'));
-    const client = net.connect(pipe);
-    client.setEncoding('utf8');
-    client.on('data', chunk => {
-      if (chunk.includes('"challenge"')) client.write(JSON.stringify({ type: 'hello', nonce: 'a'.repeat(64), mac: '0'.repeat(64) }) + '\n');
-    });
-    const hsErr = await until(() => statuses.find(s => s.state === 'handshake_error'));
-    assert.equal(hsErr.reason, 'secret_unreadable');
-    assert.equal(hsErr.errorCode, 'EISDIR');
+    // (a) secret_unreadable
+    const c1 = net.connect(pipe);
+    c1.setEncoding('utf8');
+    c1.on('data', chunk => { if (chunk.includes('"challenge"')) c1.write(JSON.stringify({ type: 'hello', nonce: 'a'.repeat(64), mac: '0'.repeat(64) }) + '\n'); });
+    const secErr = await until(() => statuses.find(s => s.state === 'handshake_error' && s.reason === 'secret_unreadable'));
+    assert.equal(secErr.errorCode, 'EISDIR');
+    c1.destroy();
+    // (b) hello_invalid (non-object JSON)
+    const c2 = net.connect(pipe);
+    c2.setEncoding('utf8');
+    c2.on('data', chunk => { if (chunk.includes('"challenge"')) c2.write('null\n'); });
+    const invErr = await until(() => statuses.find(s => s.state === 'handshake_error' && s.reason === 'hello_invalid'));
+    assert.equal(invErr.errorCode, 'EINVAL');
+    c2.destroy();
+    // (c) hello_timeout (silent client)
+    const c3 = net.connect(pipe);
+    const toErr = await until(() => statuses.find(s => s.state === 'handshake_error' && s.reason === 'hello_timeout'));
+    assert.equal(toErr.errorCode, 'ETIMEDOUT');
+    c3.destroy();
     assertNoLeak(JSON.stringify(statuses), [badSecretDir, pipe]);
-    client.destroy(); server.close();
+    server.close();
   }
-  console.log(JSON.stringify({ passed: true, hosts, bothProofs: true, impostorIgnored: true, strangerDenied: true, waitsForPipe: true, stagedDiagnostics: true }));
+  console.log(JSON.stringify({ passed: true, hosts, bothProofs: true, impostorIgnored: true, strangerDenied: true, waitsForPipe: true, stagedDiagnostics: true, dualBrowserIsolation: true }));
 } finally {
   for (const child of children) child.kill();
 }

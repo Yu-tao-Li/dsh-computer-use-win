@@ -31,8 +31,10 @@ static class BrowserHost {
   static readonly ManualResetEvent HelloSeen = new ManualResetEvent(false);
   static readonly Stopwatch Clock = Stopwatch.StartNew();
   const long DiagRepeatIntervalMs = 60000;
+  const int HandshakeReadTimeoutMs = 5000;
   const int DiagLogMaxBytes = 16384;
   const int DiagLogKeepLines = 40;
+  const int DiagLogMaxLineChars = 512;
   static Stream stdout;
   static string hostDir, pipeName, secretFile, extensionDir;
   static volatile string extensionHello;
@@ -41,6 +43,7 @@ static class BrowserHost {
   static string lastDiagKey;
   static long lastDiagWriteMs = -DiagRepeatIntervalMs;
   static int suppressedDiagCount;
+  static bool wroteUnknownStatus;
 
   static int Main(string[] args) {
     if (args.Length == 1 && args[0] == "--probe") return 0;
@@ -205,7 +208,13 @@ static class BrowserHost {
         stage = "handshake"; reason = "disconnected"; errorCode = null; win32Error = 0;
         var lines = new StreamReader(stream, Utf8, false, 65536);
         var writer = new StreamWriter(stream, Utf8, 65536) { AutoFlush = false };
-        var challenge = Parse(lines.ReadLine());
+        bool readTimedOut;
+        string challengeLine = ReadLineWithTimeout(stream, lines, HandshakeReadTimeoutMs, out readTimedOut);
+        if (readTimedOut) {
+          reason = "challenge_invalid"; errorCode = "ETIMEDOUT";
+          return;
+        }
+        var challenge = Parse(challengeLine);
         string serverNonce = challenge != null ? GetString(challenge, "nonce") : null;
         if (challenge == null || GetString(challenge, "type") != "challenge" || string.IsNullOrEmpty(serverNonce)) {
           reason = "challenge_invalid";
@@ -237,7 +246,11 @@ static class BrowserHost {
         string hello = "{\"type\":\"hello\",\"nonce\":\"" + nonce + "\",\"mac\":\"" + hostMac +
           "\",\"extension\":" + ExtensionObject() + ",\"hostPid\":" + Process.GetCurrentProcess().Id + "}";
         writer.Write(hello + "\n"); writer.Flush();
-        string welcomeLine = lines.ReadLine();
+        string welcomeLine = ReadLineWithTimeout(stream, lines, HandshakeReadTimeoutMs, out readTimedOut);
+        if (readTimedOut) {
+          reason = "server_auth_failed"; errorCode = "ETIMEDOUT";
+          return;
+        }
         var welcome = Parse(welcomeLine);
         if (welcomeLine == null) {
           reason = "disconnected";
@@ -266,7 +279,7 @@ static class BrowserHost {
       reason = "access_denied";
     } catch (IOException ex) {
       Classify(ex, null, out errorCode, out win32Error);
-      reason = (wasReady && (win32Error == 109 || win32Error == 232 || win32Error == 233)) ? "disconnected"
+      reason = (win32Error == 109 || win32Error == 232 || win32Error == 233) ? "disconnected"
         : (win32Error == 5 ? "access_denied" : "io_error");
     } catch (Exception ex) {
       Classify(ex, null, out errorCode, out win32Error);
@@ -276,6 +289,27 @@ static class BrowserHost {
       lock (PipeLock) { ready = false; pipeWriter = null; Waiting.Clear(); }
       if (wasReady) ToExtension("{\"type\":\"reset\"}");
       ReportWaiting(stage, reason, errorCode, win32Error);
+    }
+  }
+
+  static string ReadLineWithTimeout(Stream stream, StreamReader reader, int timeoutMs, out bool timedOut) {
+    int expired = 0;
+    timedOut = false;
+    using (var timer = new Timer(_ => {
+      Interlocked.Exchange(ref expired, 1);
+      try { stream.Close(); } catch (Exception) { }
+    }, null, timeoutMs, Timeout.Infinite)) {
+      try {
+        return reader.ReadLine();
+      } catch (Exception) {
+        if (Interlocked.CompareExchange(ref expired, 0, 0) != 0) {
+          timedOut = true;
+          return null;
+        }
+        throw;
+      } finally {
+        timer.Change(Timeout.Infinite, Timeout.Infinite);
+      }
     }
   }
 
@@ -306,7 +340,7 @@ static class BrowserHost {
   static int ExtractWin32Error(Exception ex) {
     for (Exception cur = ex; cur != null; cur = cur.InnerException) {
       var w32 = cur as Win32Exception;
-      if (w32 != null && w32.NativeErrorCode > 0) return w32.NativeErrorCode;
+      if (w32 != null && w32.NativeErrorCode > 0 && w32.NativeErrorCode <= 0xFFFF) return w32.NativeErrorCode;
       int hr = Marshal.GetHRForException(cur);
       if ((((uint)hr) & 0xFFFF0000u) == 0x80070000u) {
         int code = hr & 0xFFFF;
@@ -320,18 +354,23 @@ static class BrowserHost {
     try { return Directory.Exists(path); } catch (Exception) { return false; }
   }
 
-  static bool IsReparsePoint(string path) {
+  // Fail closed: if checking attributes throws anything other than missing
+  // file/dir, refuse to write so reparse points cannot be bypassed.
+  static bool IsSafeWriteTarget(string path, bool mustExist) {
     try {
-      return File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+      if (!File.Exists(path) && !Directory.Exists(path)) return !mustExist;
+      return (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0;
     } catch (Exception) { return false; }
   }
 
-  // Only finite status codes and timestamps enter disk diagnostics; never
+  // Only finite status codes, timestamps and PID enter disk diagnostics; never
   // paths, secrets, nonces, MACs, user agents or raw exception messages.
+  // Files are isolated per browser slot so Edge and Chrome never overwrite each other.
   static void RecordDiagnostic(string state, string stage, string reason, string errorCode, int win32Error) {
-    if (string.IsNullOrEmpty(hostDir)) return;
+    if (string.IsNullOrEmpty(hostDir) || !IsSafeWriteTarget(hostDir, true)) return;
     string browser = BrowserLabel();
-    string key = state + "|" + (stage ?? "") + "|" + (reason ?? "") + "|" + (errorCode ?? "") + "|" + win32Error + "|" + (browser ?? "");
+    string slot = browser ?? "unknown";
+    string key = state + "|" + (stage ?? "") + "|" + (reason ?? "") + "|" + (errorCode ?? "") + "|" + win32Error + "|" + slot;
     lock (DiagLock) {
       long now = Clock.ElapsedMilliseconds;
       bool changed = key != lastDiagKey;
@@ -339,14 +378,15 @@ static class BrowserHost {
         suppressedDiagCount++;
         return;
       }
-      int repeats = suppressedDiagCount;
+      int repeats = changed ? 0 : suppressedDiagCount;
       suppressedDiagCount = 0;
       lastDiagKey = key;
       lastDiagWriteMs = now;
+      int pid = Process.GetCurrentProcess().Id;
       var entry = new Dictionary<string, object>();
       entry["at"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
       entry["host"] = "exe";
-      entry["pid"] = Process.GetCurrentProcess().Id;
+      entry["pid"] = pid;
       if (browser != null) entry["browser"] = browser;
       entry["state"] = state;
       if (stage != null) entry["stage"] = stage;
@@ -355,38 +395,124 @@ static class BrowserHost {
       if (win32Error > 0) entry["win32Error"] = win32Error;
       if (repeats > 0) entry["repeats"] = repeats;
       string json = Json.Serialize(entry);
-      WriteAtomicText(Path.Combine(hostDir, "host-status.json"), json + "\n");
-      AppendBoundedLog(Path.Combine(hostDir, "host-diagnostics.log"), json);
+      WriteAtomicText(Path.Combine(hostDir, "host-status-" + slot + ".json"), json + "\n");
+      if (browser == null) {
+        wroteUnknownStatus = true;
+      } else if (wroteUnknownStatus) {
+        wroteUnknownStatus = false;
+        ClearOwnUnknownStatus(pid);
+      }
+      AppendBoundedLog(Path.Combine(hostDir, "host-diagnostics-" + slot + ".log"), Path.Combine(hostDir, "host-diag-" + slot + ".lock"), json);
     }
   }
 
-  static void WriteAtomicText(string target, string text) {
-    if (IsReparsePoint(target)) return;
-    string tmp = target + "." + Process.GetCurrentProcess().Id + ".tmp";
+  static void ClearOwnUnknownStatus(int pid) {
+    string unknownPath = Path.Combine(hostDir, "host-status-unknown.json");
+    if (!IsSafeWriteTarget(unknownPath, true)) return;
     try {
-      File.WriteAllText(tmp, text, Utf8);
-      if (File.Exists(target)) File.Replace(tmp, target, null, true);
-      else File.Move(tmp, target);
+      var data = Parse(File.ReadAllText(unknownPath, Utf8));
+      object ownerPid;
+      if (data != null && data.TryGetValue("pid", out ownerPid) && Convert.ToInt32(ownerPid) == pid) {
+        File.Delete(unknownPath);
+      }
+    } catch (Exception) { }
+  }
+
+  static void WriteAtomicText(string target, string text) {
+    if (!IsSafeWriteTarget(hostDir, true) || !IsSafeWriteTarget(target, false)) return;
+    string tmp = target + "." + Process.GetCurrentProcess().Id + "." + Nonce().Substring(0, 8) + ".tmp";
+    try {
+      byte[] data = Utf8.GetBytes(text);
+      using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+        fs.Write(data, 0, data.Length);
+        fs.Flush(true);
+      }
+      for (int attempt = 0; attempt < 3; attempt++) {
+        try {
+          if (!IsSafeWriteTarget(target, false)) return;
+          if (File.Exists(target)) File.Replace(tmp, target, null, true);
+          else File.Move(tmp, target);
+          return;
+        } catch (IOException) {
+          if (attempt < 2) Thread.Sleep(15);
+        } catch (UnauthorizedAccessException) {
+          if (attempt < 2) Thread.Sleep(15);
+        }
+      }
     } catch (Exception) {
-      try { if (!IsReparsePoint(target) && File.Exists(tmp)) File.Copy(tmp, target, true); } catch (Exception) { }
     } finally {
       try { if (File.Exists(tmp)) File.Delete(tmp); } catch (Exception) { }
     }
   }
 
-  static void AppendBoundedLog(string logPath, string line) {
-    if (IsReparsePoint(logPath)) return;
+  static bool TryAcquireRotationLock(string lockPath) {
+    if (!IsSafeWriteTarget(lockPath, false)) return false;
+    for (int i = 0; i < 2; i++) {
+      try {
+        using (var fs = new FileStream(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+          byte[] b = Utf8.GetBytes(Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture));
+          fs.Write(b, 0, b.Length);
+        }
+        return true;
+      } catch (IOException) {
+        try {
+          if (IsSafeWriteTarget(lockPath, true) && (DateTime.UtcNow - File.GetLastWriteTimeUtc(lockPath)).TotalSeconds > 10) {
+            File.Delete(lockPath);
+            continue;
+          }
+        } catch (Exception) { }
+        return false;
+      } catch (Exception) { return false; }
+    }
+    return false;
+  }
+
+  static void AppendBoundedLog(string logPath, string lockPath, string line) {
+    if (!IsSafeWriteTarget(hostDir, true) || !IsSafeWriteTarget(logPath, false)) return;
     try {
       if (File.Exists(logPath) && new FileInfo(logPath).Length >= DiagLogMaxBytes) {
-        string[] existing = File.ReadAllLines(logPath, Utf8);
-        int start = Math.Max(0, existing.Length - (DiagLogKeepLines - 1));
-        var kept = new List<string>(DiagLogKeepLines);
-        for (int i = start; i < existing.Length; i++) if (existing[i].Length > 0) kept.Add(existing[i]);
-        kept.Add(line);
-        WriteAtomicText(logPath, string.Join("\n", kept.ToArray()) + "\n");
+        if (!TryAcquireRotationLock(lockPath)) return;
+        try {
+          var kept = new List<string>(DiagLogKeepLines);
+          if (IsSafeWriteTarget(logPath, true)) {
+            string tail = "";
+            using (var fs = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) {
+              long start = Math.Max(0, fs.Length - DiagLogMaxBytes);
+              int toRead = (int)Math.Min(DiagLogMaxBytes, fs.Length - start);
+              fs.Seek(start, SeekOrigin.Begin);
+              var buf = new byte[toRead];
+              int offset = 0;
+              while (offset < toRead) {
+                int got = fs.Read(buf, offset, toRead - offset);
+                if (got <= 0) break;
+                offset += got;
+              }
+              tail = Utf8.GetString(buf, 0, offset);
+              if (start > 0) {
+                int nl = tail.IndexOf('\n');
+                tail = nl < 0 ? "" : tail.Substring(nl + 1);
+              }
+            }
+            string[] existing = tail.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < existing.Length; i++) {
+              string item = existing[i];
+              if (item.Length <= DiagLogMaxLineChars && item.StartsWith("{\"at\":", StringComparison.Ordinal) && Parse(item) != null) {
+                kept.Add(item);
+              }
+            }
+            if (kept.Count >= DiagLogKeepLines) kept.RemoveRange(0, kept.Count - (DiagLogKeepLines - 1));
+          }
+          kept.Add(line);
+          WriteAtomicText(logPath, string.Join("\n", kept.ToArray()) + "\n");
+        } finally {
+          try { if (File.Exists(lockPath)) File.Delete(lockPath); } catch (Exception) { }
+        }
         return;
       }
-      File.AppendAllText(logPath, line + "\n", Utf8);
+      byte[] payload = Utf8.GetBytes(line + "\n");
+      using (var fs = new FileStream(logPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)) {
+        fs.Write(payload, 0, payload.Length);
+      }
     } catch (Exception) { }
   }
 

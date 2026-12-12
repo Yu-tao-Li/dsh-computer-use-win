@@ -10,24 +10,32 @@
 // after a plugin update brought a newer copy.
 import net from 'node:net';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { appendFileSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HOST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const RETRY_MS = 2000;
 const HELLO_WAIT_MS = 4000;
+const HANDSHAKE_READ_MS = 5000;
 const DIAG_REPEAT_INTERVAL_MS = 60000;
 const DIAG_LOG_MAX_BYTES = 16384;
 const DIAG_LOG_KEEP_LINES = 40;
+const DIAG_LOG_MAX_LINE_CHARS = 512;
+const KNOWN_ERROR_CODES = new Set([
+  'EACCES', 'EPERM', 'ENOENT', 'EISDIR', 'EBUSY', 'EPIPE',
+  'ECONNRESET', 'ETIMEDOUT', 'EADDRINUSE', 'EINVAL', 'EIO', 'EOF',
+]);
 let extensionHello = null, pipe = null, ready = false, input = Buffer.alloc(0);
 let lastDiagKey = null, lastDiagWriteMs = -DIAG_REPEAT_INTERVAL_MS, suppressedDiagCount = 0;
+let wroteUnknownStatus = false;
 const toPipe = [];
 
 process.stdout.on('error', () => process.exit(0));
 
-function safeCode(code) {
-  return typeof code === 'string' && /^[A-Z0-9_]{2,32}$/.test(code) ? code : undefined;
+function safeCode(code, fallback) {
+  if (typeof code === 'string' && KNOWN_ERROR_CODES.has(code)) return code;
+  return fallback;
 }
 
 function browserLabel() {
@@ -39,52 +47,137 @@ function browserLabel() {
   return undefined;
 }
 
-function isSymlink(file) {
-  try { return lstatSync(file).isSymbolicLink(); } catch { return false; }
+// Fail closed: any lstat error other than ENOENT (when !mustExist) refuses writing.
+function isSafeWriteTarget(target, mustExist = false) {
+  try {
+    const info = lstatSync(target);
+    return !info.isSymbolicLink();
+  } catch (error) {
+    return !mustExist && error?.code === 'ENOENT';
+  }
 }
 
 function writeAtomicText(target, text) {
-  if (isSymlink(target)) return;
-  const tmp = `${target}.${process.pid}.tmp`;
+  if (!isSafeWriteTarget(HOST_DIR, true) || !isSafeWriteTarget(target, false)) return;
+  const tmp = `${target}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   try {
-    writeFileSync(tmp, text, 'utf8');
-    try { renameSync(tmp, target); } catch {
-      if (!isSymlink(target)) writeFileSync(target, text, 'utf8');
+    writeFileSync(tmp, text, { encoding: 'utf8', flag: 'wx' });
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        if (!isSafeWriteTarget(target, false)) return;
+        renameSync(tmp, target);
+        return;
+      } catch (error) {
+        if (attempt < 2 && (error?.code === 'EBUSY' || error?.code === 'EPERM' || error?.code === 'EACCES')) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+          continue;
+        }
+        return;
+      }
     }
   } catch { } finally {
     try { rmSync(tmp, { force: true }); } catch { }
   }
 }
 
-function appendBoundedLog(logPath, line) {
-  if (isSymlink(logPath)) return;
+function acquireRotationLock(lockPath) {
+  if (!isSafeWriteTarget(lockPath, false)) return false;
+  for (let i = 0; i < 2; i++) {
+    try {
+      writeFileSync(lockPath, String(process.pid), { encoding: 'utf8', flag: 'wx' });
+      return true;
+    } catch (error) {
+      if (error?.code === 'EEXIST') {
+        try {
+          const info = lstatSync(lockPath);
+          if (!info.isSymbolicLink() && (Date.now() - info.mtimeMs) > 10000) {
+            rmSync(lockPath, { force: true });
+            continue;
+          }
+        } catch { }
+      }
+      return false;
+    }
+  }
+  return false;
+}
+
+function appendBoundedLog(logPath, lockPath, line) {
+  if (!isSafeWriteTarget(HOST_DIR, true) || !isSafeWriteTarget(logPath, false)) return;
   try {
     let size = 0;
-    try { size = lstatSync(logPath).size; } catch { }
+    try {
+      const info = lstatSync(logPath);
+      if (info.isSymbolicLink() || !info.isFile()) return;
+      size = info.size;
+    } catch (error) {
+      if (error?.code !== 'ENOENT') return;
+    }
     if (size >= DIAG_LOG_MAX_BYTES) {
-      const existing = readFileSync(logPath, 'utf8').split(/\r?\n/).filter(Boolean);
-      const kept = existing.slice(-(DIAG_LOG_KEEP_LINES - 1));
-      kept.push(line);
-      writeAtomicText(logPath, kept.join('\n') + '\n');
+      if (!acquireRotationLock(lockPath)) return;
+      try {
+        const kept = [];
+        if (isSafeWriteTarget(logPath, true)) {
+          const fd = openSync(logPath, 'r');
+          let tail = '';
+          try {
+            const info = fstatSync(fd);
+            if (info.isFile()) {
+              const start = Math.max(0, info.size - DIAG_LOG_MAX_BYTES);
+              const buf = Buffer.alloc(info.size - start);
+              const got = readSync(fd, buf, 0, buf.length, start);
+              tail = buf.subarray(0, got).toString('utf8');
+              if (start > 0) {
+                const nl = tail.indexOf('\n');
+                tail = nl < 0 ? '' : tail.slice(nl + 1);
+              }
+            }
+          } finally { closeSync(fd); }
+          for (const item of tail.split(/\r?\n/)) {
+            if (!item || item.length > DIAG_LOG_MAX_LINE_CHARS || !item.startsWith('{"at":')) continue;
+            try {
+              const parsed = JSON.parse(item);
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) kept.push(item);
+            } catch { }
+          }
+        }
+        const trimmed = kept.slice(-(DIAG_LOG_KEEP_LINES - 1));
+        trimmed.push(line);
+        writeAtomicText(logPath, trimmed.join('\n') + '\n');
+      } finally {
+        try { rmSync(lockPath, { force: true }); } catch { }
+      }
       return;
     }
     appendFileSync(logPath, line + '\n', 'utf8');
   } catch { }
 }
 
-// Only finite status codes and timestamps enter disk diagnostics; never
+function clearOwnUnknownStatus() {
+  const unknownPath = path.join(HOST_DIR, 'host-status-unknown.json');
+  if (!isSafeWriteTarget(unknownPath, true)) return;
+  try {
+    const parsed = JSON.parse(readFileSync(unknownPath, 'utf8'));
+    if (parsed && parsed.pid === process.pid) rmSync(unknownPath, { force: true });
+  } catch { }
+}
+
+// Only finite status codes, timestamps and PID enter disk diagnostics; never
 // paths, secrets, nonces, MACs, user agents or raw error messages.
+// Files are isolated per browser slot so Edge and Chrome never overwrite each other.
 function recordDiagnostic(state, { stage, reason, errorCode } = {}) {
+  if (!isSafeWriteTarget(HOST_DIR, true)) return;
   const browser = browserLabel();
+  const slot = browser ?? 'unknown';
   const code = safeCode(errorCode);
-  const key = [state, stage ?? '', reason ?? '', code ?? '', browser ?? ''].join('|');
+  const key = [state, stage ?? '', reason ?? '', code ?? '', slot].join('|');
   const now = Date.now();
   const changed = key !== lastDiagKey;
   if (!changed && (now - lastDiagWriteMs) < DIAG_REPEAT_INTERVAL_MS) {
     suppressedDiagCount++;
     return;
   }
-  const repeats = suppressedDiagCount;
+  const repeats = changed ? 0 : suppressedDiagCount;
   suppressedDiagCount = 0;
   lastDiagKey = key;
   lastDiagWriteMs = now;
@@ -100,14 +193,34 @@ function recordDiagnostic(state, { stage, reason, errorCode } = {}) {
     ...(repeats > 0 ? { repeats } : {}),
   };
   const line = JSON.stringify(entry);
-  writeAtomicText(path.join(HOST_DIR, 'host-status.json'), line + '\n');
-  appendBoundedLog(path.join(HOST_DIR, 'host-diagnostics.log'), line);
+  writeAtomicText(path.join(HOST_DIR, `host-status-${slot}.json`), line + '\n');
+  if (!browser) {
+    wroteUnknownStatus = true;
+  } else if (wroteUnknownStatus) {
+    wroteUnknownStatus = false;
+    clearOwnUnknownStatus();
+  }
+  appendBoundedLog(path.join(HOST_DIR, `host-diagnostics-${slot}.log`), path.join(HOST_DIR, `host-diag-${slot}.lock`), line);
+}
+
+function encodeFrame(message) {
+  const body = Buffer.from(JSON.stringify(message), 'utf8');
+  const head = Buffer.alloc(4); head.writeUInt32LE(body.length);
+  return Buffer.concat([head, body]);
 }
 
 function toExtension(message) {
-  const body = Buffer.from(JSON.stringify(message), 'utf8');
-  const head = Buffer.alloc(4); head.writeUInt32LE(body.length);
-  try { process.stdout.write(Buffer.concat([head, body])); } catch { process.exit(0); }
+  try { process.stdout.write(encodeFrame(message)); } catch { process.exit(0); }
+}
+
+function toExtensionSync(message) {
+  const frame = encodeFrame(message);
+  try {
+    let offset = 0;
+    while (offset < frame.length) offset += writeSync(1, frame, offset, frame.length - offset);
+  } catch {
+    try { process.stdout.write(frame); } catch { }
+  }
 }
 
 let config;
@@ -120,10 +233,10 @@ try {
   }
   config = parsed;
 } catch (error) {
-  const errorCode = safeCode(error?.code) ?? 'EINVAL';
+  const errorCode = safeCode(error?.code, 'EINVAL');
   const diag = { stage: 'config', reason: 'config_unreadable', errorCode };
   recordDiagnostic('waiting', diag);
-  toExtension({ type: 'state', state: 'waiting', ...diag });
+  toExtensionSync({ type: 'state', state: 'waiting', ...diag });
   process.exit(2);
 }
 
@@ -149,18 +262,20 @@ function reportConnected() {
 }
 
 function reportWaiting(diag) {
+  const code = safeCode(diag?.errorCode);
   const safeDiag = {
     stage: diag?.stage ?? 'connect',
     reason: diag?.reason ?? 'waiting_for_dsh',
-    ...(safeCode(diag?.errorCode) ? { errorCode: safeCode(diag.errorCode) } : {}),
+    ...(code ? { errorCode: code } : {}),
   };
   recordDiagnostic('waiting', safeDiag);
   toState('waiting', safeDiag);
 }
 
 function fromExtension(message) {
-  if (message?.type === 'extension-hello') { extensionHello = message; tryHello(); return; }
-  if (message?.type) return;
+  if (!message || typeof message !== 'object' || Array.isArray(message)) return;
+  if (message.type === 'extension-hello') { extensionHello = message; tryHello(); return; }
+  if (message.type) return;
   if (ready && pipe && !pipe.destroyed) { try { pipe.write(JSON.stringify(message) + '\n'); } catch { } }
   else toPipe.push(message);
 }
@@ -178,7 +293,7 @@ const sameMac = (given, expected) => {
 
 let challenge = null, sent = null, activeAttempt = null;
 function tryHello() {
-  if (!pipe || !challenge || !extensionHello || !activeAttempt) return;
+  if (!pipe || !challenge || !extensionHello || !activeAttempt || activeAttempt.phase !== 'awaiting_hello') return;
   const attempt = activeAttempt;
   clearTimeout(attempt.helloTimer);
   attempt.helloTimer = null;
@@ -193,7 +308,7 @@ function tryHello() {
       throw empty;
     }
   } catch (error) {
-    attempt.failure ??= { stage: 'secret', reason: 'secret_unreadable', errorCode: safeCode(error?.code) ?? 'EIO' };
+    attempt.failure ??= { stage: 'secret', reason: 'secret_unreadable', errorCode: safeCode(error?.code, 'EIO') };
     pipe.destroy();
     return;
   }
@@ -202,23 +317,44 @@ function tryHello() {
   const expectedServerMac = macWithSecret(secret, 'server', nonce, serverNonce);
   secret.fill(0);
   sent = { serverNonce, nonce, expectedServerMac };
+  attempt.phase = 'awaiting_welcome';
+  attempt.welcomeTimer = setTimeout(() => {
+    attempt.welcomeTimer = null;
+    if (!ready && activeAttempt === attempt && attempt.phase === 'awaiting_welcome') {
+      attempt.failure ??= { stage: 'handshake', reason: 'server_auth_failed', errorCode: 'ETIMEDOUT' };
+      pipe?.destroy();
+    }
+  }, HANDSHAKE_READ_MS);
   try {
     pipe.write(JSON.stringify({ type: 'hello', nonce, mac: hostMac, extension: extensionHello, hostPid: process.pid }) + '\n');
   } catch (error) {
-    attempt.failure ??= { stage: 'handshake', reason: 'io_error', errorCode: safeCode(error?.code) ?? 'EIO' };
+    attempt.failure ??= { stage: 'handshake', reason: 'io_error', errorCode: safeCode(error?.code, 'EIO') };
     pipe.destroy();
   }
 }
 
 function connect() {
   let lines = '';
-  const attempt = { connected: false, failure: null, helloTimer: null };
+  const attempt = { connected: false, phase: 'connecting', failure: null, challengeTimer: null, helloTimer: null, welcomeTimer: null };
   activeAttempt = attempt;
+  const clearTimers = () => {
+    clearTimeout(attempt.challengeTimer); attempt.challengeTimer = null;
+    clearTimeout(attempt.helloTimer); attempt.helloTimer = null;
+    clearTimeout(attempt.welcomeTimer); attempt.welcomeTimer = null;
+  };
   const socket = net.connect(config.pipe);
   socket.setEncoding('utf8');
   socket.on('connect', () => {
     attempt.connected = true;
+    attempt.phase = 'awaiting_challenge';
     pipe = socket;
+    attempt.challengeTimer = setTimeout(() => {
+      attempt.challengeTimer = null;
+      if (!ready && activeAttempt === attempt && attempt.phase === 'awaiting_challenge') {
+        attempt.failure ??= { stage: 'handshake', reason: 'challenge_invalid', errorCode: 'ETIMEDOUT' };
+        socket.destroy();
+      }
+    }, HANDSHAKE_READ_MS);
   });
   socket.on('data', chunk => {
     lines += chunk;
@@ -227,44 +363,58 @@ function connect() {
       if (!line.trim()) continue;
       let message;
       try { message = JSON.parse(line); } catch {
-        if (!ready) attempt.failure ??= { stage: 'handshake', reason: sent ? 'server_auth_failed' : 'challenge_invalid', errorCode: 'EINVAL' };
+        if (!ready) attempt.failure ??= { stage: 'handshake', reason: attempt.phase === 'awaiting_welcome' ? 'server_auth_failed' : 'challenge_invalid', errorCode: 'EINVAL' };
         socket.destroy();
         return;
       }
-      if (!ready && message.type === 'challenge') {
-        if (typeof message.nonce !== 'string' || !message.nonce) {
-          attempt.failure ??= { stage: 'handshake', reason: 'challenge_invalid', errorCode: 'EINVAL' };
+      if (!message || typeof message !== 'object' || Array.isArray(message)) {
+        if (!ready) {
+          attempt.failure ??= { stage: 'handshake', reason: attempt.phase === 'awaiting_welcome' ? 'server_auth_failed' : 'challenge_invalid', errorCode: 'EINVAL' };
+          socket.destroy();
+        }
+        return;
+      }
+      if (!ready) {
+        if (attempt.phase === 'awaiting_challenge') {
+          clearTimeout(attempt.challengeTimer); attempt.challengeTimer = null;
+          if (message.type !== 'challenge' || typeof message.nonce !== 'string' || !message.nonce) {
+            attempt.failure ??= { stage: 'handshake', reason: 'challenge_invalid' };
+            socket.destroy();
+            return;
+          }
+          challenge = message.nonce;
+          attempt.phase = 'awaiting_hello';
+          if (!extensionHello && !attempt.helloTimer) {
+            attempt.helloTimer = setTimeout(() => {
+              attempt.helloTimer = null;
+              if (!ready && activeAttempt === attempt && attempt.phase === 'awaiting_hello') {
+                attempt.failure ??= { stage: 'handshake', reason: 'extension_hello_timeout', errorCode: 'ETIMEDOUT' };
+                socket.destroy();
+              }
+            }, HELLO_WAIT_MS);
+          }
+          tryHello();
+        } else if (attempt.phase === 'awaiting_welcome') {
+          clearTimeout(attempt.welcomeTimer); attempt.welcomeTimer = null;
+          if (message.type === 'denied') {
+            attempt.failure ??= { stage: 'handshake', reason: 'auth_denied' };
+            socket.destroy();
+            return;
+          }
+          if (message.type !== 'welcome' || !sent || !sameMac(message.mac, sent.expectedServerMac)) {
+            attempt.failure ??= { stage: 'handshake', reason: 'server_auth_failed' };
+            socket.destroy();
+            return;
+          }
+          ready = true;
+          attempt.phase = 'ready';
+          reportConnected();
+          for (const queued of toPipe.splice(0)) { try { socket.write(JSON.stringify(queued) + '\n'); } catch { } }
+        } else {
+          attempt.failure ??= { stage: 'handshake', reason: 'challenge_invalid' };
           socket.destroy();
           return;
         }
-        challenge = message.nonce;
-        if (!extensionHello && !attempt.helloTimer) {
-          attempt.helloTimer = setTimeout(() => {
-            attempt.helloTimer = null;
-            if (!ready && !sent && activeAttempt === attempt) {
-              attempt.failure ??= { stage: 'handshake', reason: 'extension_hello_timeout', errorCode: 'ETIMEDOUT' };
-              socket.destroy();
-            }
-          }, HELLO_WAIT_MS);
-        }
-        tryHello();
-      } else if (!ready && message.type === 'welcome') {
-        if (!sent || !sameMac(message.mac, sent.expectedServerMac)) {
-          attempt.failure ??= { stage: 'handshake', reason: 'server_auth_failed' };
-          socket.destroy();
-          return;
-        }
-        ready = true;
-        reportConnected();
-        for (const queued of toPipe.splice(0)) { try { socket.write(JSON.stringify(queued) + '\n'); } catch { } }
-      } else if (!ready && message.type === 'denied') {
-        attempt.failure ??= { stage: 'handshake', reason: 'auth_denied' };
-        socket.destroy();
-        return;
-      } else if (!ready) {
-        attempt.failure ??= { stage: 'handshake', reason: sent ? 'server_auth_failed' : 'challenge_invalid' };
-        socket.destroy();
-        return;
       } else {
         toExtension(message);
       }
@@ -272,27 +422,27 @@ function connect() {
   });
   socket.on('error', error => {
     if (attempt.failure) return;
-    const code = safeCode(error?.code);
+    const code = safeCode(error?.code, 'EIO');
     if (!attempt.connected) {
       const reason = (code === 'EACCES' || code === 'EPERM') ? 'access_denied'
         : code === 'ENOENT' ? 'waiting_for_dsh' : 'io_error';
-      attempt.failure = { stage: 'connect', reason, ...(code ? { errorCode: code } : {}) };
+      attempt.failure = { stage: 'connect', reason, errorCode: code };
     } else if (!ready) {
-      const reason = (code === 'EACCES' || code === 'EPERM') ? 'access_denied' : 'io_error';
-      attempt.failure = { stage: 'handshake', reason, ...(code ? { errorCode: code } : {}) };
+      const reason = (code === 'EACCES' || code === 'EPERM') ? 'access_denied'
+        : (code === 'EPIPE' || code === 'ECONNRESET' || code === 'EOF') ? 'disconnected' : 'io_error';
+      attempt.failure = { stage: 'handshake', reason, errorCode: code };
     } else {
       const reason = (code === 'EPIPE' || code === 'ECONNRESET' || code === 'EOF') ? 'disconnected' : 'io_error';
-      attempt.failure = { stage: 'runtime', reason, ...(code ? { errorCode: code } : {}) };
+      attempt.failure = { stage: 'runtime', reason, errorCode: code };
     }
   });
   socket.on('close', () => {
-    clearTimeout(attempt.helloTimer);
-    attempt.helloTimer = null;
+    clearTimers();
     const wasReady = ready;
     const diag = attempt.failure ?? (
       wasReady ? { stage: 'runtime', reason: 'disconnected' }
         : !attempt.connected ? { stage: 'connect', reason: 'waiting_for_dsh' }
-          : !sent && !challenge ? { stage: 'handshake', reason: 'challenge_invalid' }
+          : attempt.phase === 'awaiting_challenge' ? { stage: 'handshake', reason: 'challenge_invalid' }
             : { stage: 'handshake', reason: 'disconnected' }
     );
     if (activeAttempt === attempt) activeAttempt = null;
