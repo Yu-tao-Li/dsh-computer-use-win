@@ -12,8 +12,12 @@
 // { pipe, secretFile, extensionDir }. C# 5: the Windows compiler is that old.
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -22,27 +26,47 @@ using System.Web.Script.Serialization;
 static class BrowserHost {
   static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
   static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
-  static readonly object OutLock = new object(), PipeLock = new object();
+  static readonly object OutLock = new object(), PipeLock = new object(), DiagLock = new object();
   static readonly Queue<string> Waiting = new Queue<string>();
   static readonly ManualResetEvent HelloSeen = new ManualResetEvent(false);
+  static readonly Stopwatch Clock = Stopwatch.StartNew();
+  const long DiagRepeatIntervalMs = 60000;
+  const int DiagLogMaxBytes = 16384;
+  const int DiagLogKeepLines = 40;
   static Stream stdout;
-  static string pipeName, secretFile, extensionDir, extensionHello;
+  static string hostDir, pipeName, secretFile, extensionDir;
+  static volatile string extensionHello;
   static StreamWriter pipeWriter;
   static volatile bool ready;
+  static string lastDiagKey;
+  static long lastDiagWriteMs = -DiagRepeatIntervalMs;
+  static int suppressedDiagCount;
 
   static int Main(string[] args) {
     if (args.Length == 1 && args[0] == "--probe") return 0;
+    hostDir = AppDomain.CurrentDomain.BaseDirectory;
+    try { stdout = Console.OpenStandardOutput(); } catch (Exception) { stdout = null; }
+    string configPath = Path.Combine(hostDir, "host-config.json");
     try {
-      string dir = AppDomain.CurrentDomain.BaseDirectory;
-      var config = (Dictionary<string, object>)Json.DeserializeObject(File.ReadAllText(Path.Combine(dir, "host-config.json"), Utf8));
-      string pipe = (string)config["pipe"];
+      var config = Json.DeserializeObject(File.ReadAllText(configPath, Utf8)) as Dictionary<string, object>;
+      if (config == null) throw new FormatException();
+      string pipe = GetString(config, "pipe");
+      string secret = GetString(config, "secretFile");
+      if (string.IsNullOrEmpty(pipe) || string.IsNullOrEmpty(secret)) throw new FormatException();
       const string prefix = @"\\.\pipe\";
       pipeName = pipe.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? pipe.Substring(prefix.Length) : pipe;
-      secretFile = (string)config["secretFile"];
-      object folder;
-      if (config.TryGetValue("extensionDir", out folder)) extensionDir = folder as string;
-    } catch (Exception) { return 2; }
-    stdout = Console.OpenStandardOutput();
+      if (string.IsNullOrEmpty(pipeName)) throw new FormatException();
+      secretFile = secret;
+      extensionDir = GetString(config, "extensionDir");
+    } catch (Exception ex) {
+      string errCode; int win32;
+      Classify(ex, configPath, out errCode, out win32);
+      if (errCode == null) errCode = "EINVAL";
+      RecordDiagnostic("waiting", "config", "config_unreadable", errCode, win32);
+      if (stdout != null) State("waiting", "config", "config_unreadable", errCode, win32);
+      return 2;
+    }
+    if (stdout == null) return 2;
     // No error dialog, ever: the browser starts this program unseen.
     AppDomain.CurrentDomain.UnhandledException += (sender, e) => Environment.Exit(3);
     var reader = new Thread(ReadExtension) { IsBackground = true };
@@ -93,6 +117,7 @@ static class BrowserHost {
 
   // The browser closed the port: nothing is left to do.
   static void ToExtension(string text) {
+    if (stdout == null) return;
     byte[] body = Utf8.GetBytes(text);
     lock (OutLock) {
       try {
@@ -103,26 +128,39 @@ static class BrowserHost {
     }
   }
 
-  static void State(string state) {
+  static void State(string state, string stage, string reason, string errorCode, int win32Error) {
     var message = new Dictionary<string, object> { { "type", "state" }, { "state", state } };
+    if (stage != null) message["stage"] = stage;
+    if (reason != null) message["reason"] = reason;
+    if (errorCode != null) message["errorCode"] = errorCode;
+    if (win32Error > 0) message["win32Error"] = win32Error;
     string version = ShippedVersion();
     if (version != null) message["extensionVersion"] = version;
     ToExtension(Json.Serialize(message));
   }
 
+  static void ReportConnected() {
+    RecordDiagnostic("connected", "connected", null, null, 0);
+    State("connected", null, null, null, 0);
+  }
+
+  static void ReportWaiting(string stage, string reason, string errorCode, int win32Error) {
+    RecordDiagnostic("waiting", stage, reason, errorCode, win32Error);
+    State("waiting", stage, reason, errorCode, win32Error);
+  }
+
   static string ShippedVersion() {
     if (string.IsNullOrEmpty(extensionDir)) return null;
     try {
-      var manifest = (Dictionary<string, object>)Json.DeserializeObject(File.ReadAllText(Path.Combine(extensionDir, "manifest.json"), Utf8));
-      object version;
-      return manifest.TryGetValue("version", out version) ? version as string : null;
+      var manifest = Json.DeserializeObject(File.ReadAllText(Path.Combine(extensionDir, "manifest.json"), Utf8)) as Dictionary<string, object>;
+      return GetString(manifest, "version");
     } catch (Exception) { return null; }
   }
 
   // Same as handshakeMac in mcp/browser-extension.mjs: each side signs both
   // nonces, its own last, with its role in front.
-  static string Mac(string role, string theirNonce, string ownNonce) {
-    using (var hmac = new HMACSHA256(File.ReadAllBytes(secretFile))) {
+  static string Mac(byte[] secret, string role, string theirNonce, string ownNonce) {
+    using (var hmac = new HMACSHA256(secret)) {
       byte[] hash = hmac.ComputeHash(Utf8.GetBytes("dsh-wincu-browser\n" + role + "\n" + theirNonce + "\n" + ownNonce));
       return BitConverter.ToString(hash).Replace("-", "").ToLowerInvariant();
     }
@@ -144,42 +182,233 @@ static class BrowserHost {
   // One connection to the server: challenge, both proofs, then lines both ways.
   static void RunPipe() {
     bool wasReady = false;
+    string stage = "connect", reason = "waiting_for_dsh", errorCode = null;
+    int win32Error = 0;
+    byte[] secretBytes = null;
     try {
       using (var stream = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous)) {
-        try { stream.Connect(1000); } catch (TimeoutException) { State("waiting"); return; }
+        try {
+          stream.Connect(1000);
+        } catch (TimeoutException) {
+          stage = "connect"; reason = "waiting_for_dsh"; errorCode = "ETIMEDOUT"; win32Error = 0;
+          return;
+        } catch (UnauthorizedAccessException ex) {
+          stage = "connect"; reason = "access_denied";
+          Classify(ex, null, out errorCode, out win32Error);
+          return;
+        } catch (Exception ex) {
+          stage = "connect";
+          Classify(ex, null, out errorCode, out win32Error);
+          reason = win32Error == 5 ? "access_denied" : (win32Error == 2 ? "waiting_for_dsh" : "io_error");
+          return;
+        }
+        stage = "handshake"; reason = "disconnected"; errorCode = null; win32Error = 0;
         var lines = new StreamReader(stream, Utf8, false, 65536);
         var writer = new StreamWriter(stream, Utf8, 65536) { AutoFlush = false };
         var challenge = Parse(lines.ReadLine());
-        if (challenge == null || (challenge["type"] as string) != "challenge") return;
-        string serverNonce = challenge["nonce"] as string;
+        string serverNonce = challenge != null ? GetString(challenge, "nonce") : null;
+        if (challenge == null || GetString(challenge, "type") != "challenge" || string.IsNullOrEmpty(serverNonce)) {
+          reason = "challenge_invalid";
+          return;
+        }
         // The server gives a host 5 s to answer; the extension says hello at once.
-        if (!HelloSeen.WaitOne(4000)) return;
+        if (!HelloSeen.WaitOne(4000)) {
+          reason = "extension_hello_timeout"; errorCode = "ETIMEDOUT";
+          return;
+        }
+        stage = "secret";
+        try {
+          secretBytes = File.ReadAllBytes(secretFile);
+          if (secretBytes == null || secretBytes.Length == 0) {
+            reason = "secret_unreadable"; errorCode = "EINVAL"; win32Error = 0;
+            return;
+          }
+        } catch (Exception ex) {
+          reason = "secret_unreadable";
+          Classify(ex, secretFile, out errorCode, out win32Error);
+          return;
+        }
+        stage = "handshake";
         string nonce = Nonce();
-        string hello = "{\"type\":\"hello\",\"nonce\":\"" + nonce + "\",\"mac\":\"" + Mac("host", serverNonce, nonce) +
-          "\",\"extension\":" + ExtensionObject() + ",\"hostPid\":" + System.Diagnostics.Process.GetCurrentProcess().Id + "}";
+        string hostMac = Mac(secretBytes, "host", serverNonce, nonce);
+        string expectedServerMac = Mac(secretBytes, "server", nonce, serverNonce);
+        Array.Clear(secretBytes, 0, secretBytes.Length);
+        secretBytes = null;
+        string hello = "{\"type\":\"hello\",\"nonce\":\"" + nonce + "\",\"mac\":\"" + hostMac +
+          "\",\"extension\":" + ExtensionObject() + ",\"hostPid\":" + Process.GetCurrentProcess().Id + "}";
         writer.Write(hello + "\n"); writer.Flush();
-        var welcome = Parse(lines.ReadLine());
-        if (welcome == null || (welcome["type"] as string) != "welcome" || !SameMac(welcome["mac"] as string, Mac("server", nonce, serverNonce))) return;
+        string welcomeLine = lines.ReadLine();
+        var welcome = Parse(welcomeLine);
+        if (welcomeLine == null) {
+          reason = "disconnected";
+          return;
+        }
+        string welcomeType = welcome != null ? GetString(welcome, "type") : null;
+        if (welcomeType == "denied") {
+          reason = "auth_denied";
+          return;
+        }
+        if (welcome == null || welcomeType != "welcome" || !SameMac(GetString(welcome, "mac"), expectedServerMac)) {
+          reason = "server_auth_failed";
+          return;
+        }
         lock (PipeLock) {
           pipeWriter = writer; ready = true; wasReady = true;
           while (Waiting.Count > 0) writer.Write(Waiting.Dequeue() + "\n");
           writer.Flush();
         }
-        State("connected");
+        ReportConnected();
+        stage = "runtime"; reason = "disconnected"; errorCode = null; win32Error = 0;
         for (string line; (line = lines.ReadLine()) != null; ) if (line.Trim().Length > 0) ToExtension(line);
       }
-    } catch (IOException) {
-    } catch (UnauthorizedAccessException) {
+    } catch (UnauthorizedAccessException ex) {
+      Classify(ex, null, out errorCode, out win32Error);
+      reason = "access_denied";
+    } catch (IOException ex) {
+      Classify(ex, null, out errorCode, out win32Error);
+      reason = (wasReady && (win32Error == 109 || win32Error == 232 || win32Error == 233)) ? "disconnected"
+        : (win32Error == 5 ? "access_denied" : "io_error");
+    } catch (Exception ex) {
+      Classify(ex, null, out errorCode, out win32Error);
+      reason = win32Error == 5 ? "access_denied" : "io_error";
     } finally {
+      if (secretBytes != null) Array.Clear(secretBytes, 0, secretBytes.Length);
       lock (PipeLock) { ready = false; pipeWriter = null; Waiting.Clear(); }
       if (wasReady) ToExtension("{\"type\":\"reset\"}");
+      ReportWaiting(stage, reason, errorCode, win32Error);
     }
-    State("waiting");
+  }
+
+  static void Classify(Exception ex, string pathHint, out string errorCode, out int win32Error) {
+    errorCode = null;
+    win32Error = ExtractWin32Error(ex);
+    if (pathHint != null && SafeIsDirectory(pathHint)) {
+      errorCode = "EISDIR";
+      return;
+    }
+    if (ex is TimeoutException) { errorCode = "ETIMEDOUT"; return; }
+    if (win32Error == 5 || ex is UnauthorizedAccessException) {
+      errorCode = "EACCES";
+      if (win32Error == 0) win32Error = 5;
+      return;
+    }
+    if (win32Error == 2 || win32Error == 3 || ex is FileNotFoundException || ex is DirectoryNotFoundException) {
+      errorCode = "ENOENT";
+      if (win32Error == 0) win32Error = (ex is DirectoryNotFoundException) ? 3 : 2;
+      return;
+    }
+    if (win32Error == 32 || win32Error == 33 || win32Error == 231) { errorCode = "EBUSY"; return; }
+    if (win32Error == 109 || win32Error == 232 || win32Error == 233) { errorCode = "EPIPE"; return; }
+    if (ex is ArgumentException || ex is FormatException) { errorCode = "EINVAL"; return; }
+    if (ex is IOException) { errorCode = "EIO"; return; }
+  }
+
+  static int ExtractWin32Error(Exception ex) {
+    for (Exception cur = ex; cur != null; cur = cur.InnerException) {
+      var w32 = cur as Win32Exception;
+      if (w32 != null && w32.NativeErrorCode > 0) return w32.NativeErrorCode;
+      int hr = Marshal.GetHRForException(cur);
+      if ((((uint)hr) & 0xFFFF0000u) == 0x80070000u) {
+        int code = hr & 0xFFFF;
+        if (code > 0) return code;
+      }
+    }
+    return 0;
+  }
+
+  static bool SafeIsDirectory(string path) {
+    try { return Directory.Exists(path); } catch (Exception) { return false; }
+  }
+
+  static bool IsReparsePoint(string path) {
+    try {
+      return File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+    } catch (Exception) { return false; }
+  }
+
+  // Only finite status codes and timestamps enter disk diagnostics; never
+  // paths, secrets, nonces, MACs, user agents or raw exception messages.
+  static void RecordDiagnostic(string state, string stage, string reason, string errorCode, int win32Error) {
+    if (string.IsNullOrEmpty(hostDir)) return;
+    string browser = BrowserLabel();
+    string key = state + "|" + (stage ?? "") + "|" + (reason ?? "") + "|" + (errorCode ?? "") + "|" + win32Error + "|" + (browser ?? "");
+    lock (DiagLock) {
+      long now = Clock.ElapsedMilliseconds;
+      bool changed = key != lastDiagKey;
+      if (!changed && (now - lastDiagWriteMs) < DiagRepeatIntervalMs) {
+        suppressedDiagCount++;
+        return;
+      }
+      int repeats = suppressedDiagCount;
+      suppressedDiagCount = 0;
+      lastDiagKey = key;
+      lastDiagWriteMs = now;
+      var entry = new Dictionary<string, object>();
+      entry["at"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
+      entry["host"] = "exe";
+      entry["pid"] = Process.GetCurrentProcess().Id;
+      if (browser != null) entry["browser"] = browser;
+      entry["state"] = state;
+      if (stage != null) entry["stage"] = stage;
+      if (reason != null) entry["reason"] = reason;
+      if (errorCode != null) entry["errorCode"] = errorCode;
+      if (win32Error > 0) entry["win32Error"] = win32Error;
+      if (repeats > 0) entry["repeats"] = repeats;
+      string json = Json.Serialize(entry);
+      WriteAtomicText(Path.Combine(hostDir, "host-status.json"), json + "\n");
+      AppendBoundedLog(Path.Combine(hostDir, "host-diagnostics.log"), json);
+    }
+  }
+
+  static void WriteAtomicText(string target, string text) {
+    if (IsReparsePoint(target)) return;
+    string tmp = target + "." + Process.GetCurrentProcess().Id + ".tmp";
+    try {
+      File.WriteAllText(tmp, text, Utf8);
+      if (File.Exists(target)) File.Replace(tmp, target, null, true);
+      else File.Move(tmp, target);
+    } catch (Exception) {
+      try { if (!IsReparsePoint(target) && File.Exists(tmp)) File.Copy(tmp, target, true); } catch (Exception) { }
+    } finally {
+      try { if (File.Exists(tmp)) File.Delete(tmp); } catch (Exception) { }
+    }
+  }
+
+  static void AppendBoundedLog(string logPath, string line) {
+    if (IsReparsePoint(logPath)) return;
+    try {
+      if (File.Exists(logPath) && new FileInfo(logPath).Length >= DiagLogMaxBytes) {
+        string[] existing = File.ReadAllLines(logPath, Utf8);
+        int start = Math.Max(0, existing.Length - (DiagLogKeepLines - 1));
+        var kept = new List<string>(DiagLogKeepLines);
+        for (int i = start; i < existing.Length; i++) if (existing[i].Length > 0) kept.Add(existing[i]);
+        kept.Add(line);
+        WriteAtomicText(logPath, string.Join("\n", kept.ToArray()) + "\n");
+        return;
+      }
+      File.AppendAllText(logPath, line + "\n", Utf8);
+    } catch (Exception) { }
   }
 
   static Dictionary<string, object> Parse(string line) {
     if (line == null) return null;
     try { return Json.DeserializeObject(line) as Dictionary<string, object>; } catch (Exception) { return null; }
+  }
+
+  static string GetString(Dictionary<string, object> map, string key) {
+    object value;
+    return map != null && map.TryGetValue(key, out value) ? value as string : null;
+  }
+
+  static string BrowserLabel() {
+    var hello = Parse(extensionHello);
+    string product = GetString(hello, "product");
+    if (string.IsNullOrEmpty(product)) return null;
+    if (product.StartsWith("Edge", StringComparison.Ordinal) || product.StartsWith("Edg/", StringComparison.Ordinal)) return "edge";
+    if (product.StartsWith("Brave", StringComparison.Ordinal)) return "brave";
+    if (product.StartsWith("Chromium", StringComparison.Ordinal)) return "chromium";
+    if (product.StartsWith("Chrome", StringComparison.Ordinal)) return "chrome";
+    return null;
   }
 
   // The extension's hello, minus its "type", is what the server reads as

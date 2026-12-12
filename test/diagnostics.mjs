@@ -6,7 +6,7 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import {
-  DESKTOP_VERSION_PATTERN, ISSUE_URL, createDiagnosticsHandler, describeArgs, diagnosticsText, environmentSummary, exportDiagnostics,
+  DESKTOP_VERSION_PATTERN, ISSUE_URL, browserExtensionDiagnostics, createDiagnosticsHandler, describeArgs, diagnosticsText, environmentSummary, exportDiagnostics,
   dshCrashReports, dshLogDirs, installCallLog, makeRedactor, pluginLogLines, readInstallSpec, revealAndOpen, trustedRequest,
 } from '../mcp/diagnostics.mjs';
 
@@ -242,6 +242,44 @@ try {
   assert.equal(await readFile(rejectedFolder, 'utf8'), 'unchanged');
   assert.equal((await readFile(chosenFile, 'utf8')).charCodeAt(0), 0xfeff);
   assert.deepEqual(await exportDiagnostics({ ...fallbackOptions, saveAs: () => null }), { cancelled: true });
+
+  // Browser extension pipe & host diagnostics (#154): only allowlisted finite
+  // codes enter the report; injected paths/secrets/free-form fields are dropped.
+  const extHostDir = path.join(root, 'ext-host');
+  await mkdir(extHostDir, { recursive: true });
+  const extStateFile = path.join(root, 'browser-extension.json');
+  await writeFile(path.join(extHostDir, 'host-status.json'), JSON.stringify({
+    at: '2026-12-12T07:30:00.000Z', host: 'exe', pid: 4242, browser: 'chrome',
+    state: 'waiting', stage: 'connect', reason: 'access_denied', errorCode: 'EACCES', win32Error: 5,
+    secret: 'SUPER-SECRET-SHOULD-DROP', path: 'C:\\Users\\Alice\\secret', freeform: 'private',
+  }));
+  await writeFile(path.join(extHostDir, 'host-diagnostics.log'), [
+    JSON.stringify({ at: '2026-12-12T07:29:00.000Z', host: 'exe', pid: 4242, browser: 'chrome', state: 'waiting', stage: 'connect', reason: 'waiting_for_dsh', errorCode: 'ETIMEDOUT', repeats: 3 }),
+    '{invalid-json',
+    JSON.stringify({ state: 'bogus', stage: 'connect', reason: 'access_denied' }),
+    JSON.stringify({ at: '2026-12-12T07:30:00.000Z', host: 'exe', pid: 4242, browser: 'chrome', state: 'waiting', stage: 'connect', reason: 'access_denied', errorCode: 'EACCES', win32Error: 5, extra: 'C:\\Users\\Alice\\leak' }),
+  ].join('\n') + '\n');
+  await writeFile(extStateFile, JSON.stringify({
+    browsers: [{ id: 'b1234', app: 'edge', product: 'Edg/158.0.0.0', extensionVersion: '0.1.2' }],
+    listener: { state: 'listening', at: '2026-12-12T07:28:00.000Z', pipe: '\\\\.\\pipe\\private' },
+    lastHandshakeError: { reason: 'auth_denied', at: '2026-12-12T07:29:30.000Z', mac: 'deadbeef' },
+  }));
+  const extDiag = browserExtensionDiagnostics({ hostDir: extHostDir, stateFile: extStateFile, nativeHostIssue: 'policy-blocked' });
+  assert.deepEqual(extDiag, {
+    nativeHostIssue: 'policy-blocked',
+    listener: { state: 'listening', at: '2026-12-12T07:28:00.000Z' },
+    lastHandshakeError: { reason: 'auth_denied', at: '2026-12-12T07:29:30.000Z' },
+    connectedBrowsers: [{ app: 'edge', extensionVersion: '0.1.2' }],
+    hostStatus: { state: 'waiting', at: '2026-12-12T07:30:00.000Z', host: 'exe', pid: 4242, browser: 'chrome', stage: 'connect', reason: 'access_denied', errorCode: 'EACCES', win32Error: 5 },
+    recentHostEvents: [
+      { state: 'waiting', at: '2026-12-12T07:29:00.000Z', host: 'exe', pid: 4242, browser: 'chrome', stage: 'connect', reason: 'waiting_for_dsh', errorCode: 'ETIMEDOUT', repeats: 3 },
+      { state: 'waiting', at: '2026-12-12T07:30:00.000Z', host: 'exe', pid: 4242, browser: 'chrome', stage: 'connect', reason: 'access_denied', errorCode: 'EACCES', win32Error: 5 },
+    ],
+  });
+  const extExport = await exportDiagnostics({ version: '0.6.10', env, outDir: out, at: new Date(2026, 11, 12, 7, 30, 0), selfTest: { ok: true }, browserExtension: extDiag, facts: { system: {}, browsers: {}, logs: [], crashes: [] } });
+  const extExportText = await readFile(extExport.file, 'utf8');
+  assert.match(extExportText, /== 浏览器扩展连接 \/ Browser extension ==[\s\S]+"reason": "access_denied"[\s\S]+"win32Error": 5[\s\S]+== 自检 \/ Self-test ==/);
+  assert.ok(!/SUPER-SECRET|deadbeef|freeform|b1234/.test(extExportText));
 } finally {
   await rm(root, { recursive: true, force: true });
 }

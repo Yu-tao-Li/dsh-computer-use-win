@@ -76,35 +76,81 @@ const sameMac = (given, expected) => {
 // Calls onBrowser({ socket, hello }) for each host that answers the challenge.
 // While another server still holds the pipe (the previous tool server is
 // stopping, or a second DSH runs), it retries until that one lets go.
-export function serveExtension({ pipe, secretFile, onBrowser, onError = () => { }, retryMs = 1000 }) {
+const safeErrorCode = code => typeof code === 'string' && /^[A-Z0-9_]{2,32}$/.test(code) ? code : undefined;
+
+export function serveExtension({ pipe, secretFile, onBrowser, onError = () => { }, onStatus = () => { }, retryMs = 1000 }) {
   let closed = false, retry;
+  const emitStatus = status => {
+    try { onStatus({ ...status, at: new Date().toISOString() }); } catch { }
+  };
   const server = net.createServer(stream => {
     const nonce = randomBytes(32).toString('hex');
     let buffer = '';
     stream.setEncoding('utf8');
     stream.on('error', () => { });
-    const timer = setTimeout(() => stream.destroy(), HELLO_TIMEOUT_MS);
+    const timer = setTimeout(() => {
+      emitStatus({ state: 'handshake_error', reason: 'hello_timeout', errorCode: 'ETIMEDOUT' });
+      stream.destroy();
+    }, HELLO_TIMEOUT_MS);
     const onData = chunk => {
       buffer += chunk;
       const at = buffer.indexOf('\n');
-      if (at < 0) { if (buffer.length > 65536) stream.destroy(); return; }
+      if (at < 0) {
+        if (buffer.length > 65536) {
+          stream.off('data', onData); clearTimeout(timer);
+          emitStatus({ state: 'handshake_error', reason: 'hello_invalid', errorCode: 'EINVAL' });
+          stream.destroy();
+        }
+        return;
+      }
       stream.off('data', onData); clearTimeout(timer);
       let hello, secret;
-      try { hello = JSON.parse(buffer.slice(0, at)); secret = readFileSync(secretFile); } catch { stream.destroy(); return; }
+      try { hello = JSON.parse(buffer.slice(0, at)); } catch {
+        emitStatus({ state: 'handshake_error', reason: 'hello_invalid', errorCode: 'EINVAL' });
+        stream.destroy();
+        return;
+      }
+      try {
+        secret = readFileSync(secretFile);
+        if (!secret.length) {
+          const empty = new Error('empty secret');
+          empty.code = 'EINVAL';
+          throw empty;
+        }
+      } catch (error) {
+        emitStatus({ state: 'handshake_error', reason: 'secret_unreadable', errorCode: safeErrorCode(error?.code) ?? 'EIO' });
+        stream.destroy();
+        return;
+      }
       const hostNonce = typeof hello?.nonce === 'string' && /^[0-9a-f]{64}$/.test(hello.nonce) ? hello.nonce : null;
-      if (hello?.type !== 'hello' || !hostNonce || !sameMac(hello.mac, handshakeMac(secret, 'host', nonce, hostNonce))) {
+      const hostOk = hello?.type === 'hello' && Boolean(hostNonce) && sameMac(hello.mac, handshakeMac(secret, 'host', nonce, hostNonce));
+      if (!hostOk) {
+        secret.fill(0);
+        emitStatus({ state: 'handshake_error', reason: 'auth_denied' });
         stream.end(JSON.stringify({ type: 'denied' }) + '\n');
         return;
       }
-      stream.write(JSON.stringify({ type: 'welcome', mac: handshakeMac(secret, 'server', hostNonce, nonce) }) + '\n');
+      const serverMac = handshakeMac(secret, 'server', hostNonce, nonce);
+      secret.fill(0);
+      stream.write(JSON.stringify({ type: 'welcome', mac: serverMac }) + '\n');
       onBrowser({ socket: new LineSocket(stream, buffer.slice(at + 1)), hello });
     };
     stream.on('data', onData);
     stream.write(JSON.stringify({ type: 'challenge', nonce }) + '\n');
   });
+  server.on('listening', () => {
+    if (!closed) emitStatus({ state: 'listening' });
+  });
   server.on('error', error => {
     if (closed) return;
-    if (error.code === 'EADDRINUSE') { retry = setTimeout(() => { if (!closed) server.listen(pipe); }, retryMs); retry.unref?.(); return; }
+    const errorCode = safeErrorCode(error?.code);
+    if (error.code === 'EADDRINUSE') {
+      emitStatus({ state: 'retrying', errorCode: 'EADDRINUSE' });
+      retry = setTimeout(() => { if (!closed) server.listen(pipe); }, retryMs);
+      retry.unref?.();
+      return;
+    }
+    emitStatus({ state: 'error', ...(errorCode ? { errorCode } : { errorCode: 'EIO' }) });
     onError(error);
   });
   server.listen(pipe);
