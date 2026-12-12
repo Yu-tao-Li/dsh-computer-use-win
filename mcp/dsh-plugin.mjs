@@ -31,7 +31,7 @@ import {
   createSessionToolsHandler,
 } from './session-tools.mjs';
 import { settingsMode,findOwnEntry,bridgeSupport,bridgeDiagnostics } from './host-compat.mjs';
-import { installCallLog, createDiagnosticsHandler, exportDiagnostics, DIAGNOSTICS_ROUTE, readInstallSpec } from './diagnostics.mjs';
+import { browserExtensionDiagnostics, installCallLog, createDiagnosticsHandler, exportDiagnostics, DIAGNOSTICS_ROUTE, readInstallSpec } from './diagnostics.mjs';
 import { createHypervSetupHandler, HYPERV_ROUTE } from './hyperv-relay.mjs';
 import { createRestartHandler, RESTART_ROUTE } from './restart.mjs';
 import { createUpdateReadyHandler, UPDATE_READY_ROUTE } from './update-guard.mjs';
@@ -237,7 +237,7 @@ export async function apply(ctx, config) {
     extensionHost.ensure(settings);
   };
   let firstBridgeStartupMs;
-  const collectDiagnostics = () => {
+  const collectDiagnostics = async () => {
     const profiles = ctx.get?.('desktopProfiles');
     let current; try { current = profiles?.current; } catch {}
     // DSH Desktop 0.1 names its profile through desktopProfiles. DeepSeek
@@ -246,9 +246,20 @@ export async function apply(ctx, config) {
     let profile; try { profile = ctx.get?.('profileContext'); } catch {}
     const desktop = Boolean(current || profile?.name === 'desktop' || process.versions.electron);
     let version = 'unknown'; try { version = JSON.parse(readFileSync(path.join(pluginRoot, 'package.json'), 'utf8')).version; } catch {}
+    let setupTimer;
+    const setupResult = await Promise.race([
+      Promise.resolve(extensionHost.getResult()).catch(() => null),
+      new Promise(resolve => { setupTimer = setTimeout(() => resolve(null), 200); setupTimer.unref?.(); }),
+    ]).finally(() => clearTimeout(setupTimer));
+    const browserExtension = runtime.browserExtension ? browserExtensionDiagnostics({
+      hostDir: path.dirname(runtime.browserExtension.secretFile),
+      stateFile: runtime.browserExtension.stateFile,
+      nativeHostIssue: setupResult?.nativeHostIssue,
+    }) : undefined;
     return exportDiagnostics({ version, settings: desired, calls: callLog.list(), host: desktop ? 'DSH Desktop' : 'DSH',
       mcpClient: support.version, bridge: { ...bridgeDiagnostics(bridge, connection, ctx.tools, enabledToolsForSettings(desired).length, support.peerMismatches),
         liveAdapterCount: liveAdapters.size, firstBridgeStartupMs },
+      browserExtension,
       dshLocale: getLocale(), installSpec: readInstallSpec(pluginRoot, current?.dir ?? profile?.dir),
       secrets: [runtime.approvalSecret], serverPath: fileURLToPath(new URL('./server.mjs', import.meta.url)) });
   };

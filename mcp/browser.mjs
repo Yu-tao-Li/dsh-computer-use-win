@@ -2152,11 +2152,37 @@ export class BrowserLane {
   async serveExtension() {
     const { serveExtension, supportsExtensionPolicy } = await import('./browser-extension.mjs');
     const { EXTENSION_IDS } = await import('./browser-extension-install.mjs');
+    this.extensionListener = { state: 'starting', at: new Date().toISOString() };
+    this.extensionLastHandshakeError = null;
+    this.extensionStateChanged();
     this.extensionServer = serveExtension({
       pipe: this.env.WCU_BROWSER_EXTENSION_PIPE, secretFile: this.env.WCU_BROWSER_EXTENSION_SECRET_FILE,
+      onStatus: status => {
+        if (status?.state === 'handshake_error') {
+          this.extensionLastHandshakeError = {
+            reason: status.reason,
+            ...(status.errorCode ? { errorCode: status.errorCode } : {}),
+            at: status.at,
+          };
+        } else if (status?.state === 'listening' || status?.state === 'retrying' || status?.state === 'error') {
+          this.extensionListener = {
+            state: status.state,
+            ...(status.errorCode ? { errorCode: status.errorCode } : {}),
+            at: status.at,
+          };
+        } else {
+          return;
+        }
+        this.extensionStateChanged();
+      },
       onBrowser: ({ socket, hello }) => {
         const extension = hello.extension ?? {};
-        if (!supportsExtensionPolicy(extension)) { socket.close(); return; }
+        if (!supportsExtensionPolicy(extension)) {
+          this.extensionLastHandshakeError = { reason: 'policy_unsupported', at: new Date().toISOString() };
+          this.extensionStateChanged();
+          socket.close();
+          return;
+        }
         const key = 'b' + createHash('sha1').update(`extension:${extension.id ?? ''}:${extension.profile ?? extension.product ?? ''}`).digest('hex').slice(0, 16);
         for (const [url, browser] of this.browsers) if (browser.key === key && browser.status !== 'connected') this.browsers.delete(url);
         const app = /^Edge/.test(extension.product ?? '') ? 'edge' : /^Brave/.test(extension.product ?? '') ? 'brave' : /^Chromium/.test(extension.product ?? '') ? 'chromium' : 'chrome';
@@ -2171,6 +2197,7 @@ export class BrowserLane {
             browser.workflowRecording = extension.workflowRecording === 1;
             browser.workflowReplay = extension.workflowReplay === 1;
             browser.extensionUpdatePending = EXTENSION_IDS.includes(extension.id) && extension.version === '0.1.1' && (!browser.librarySearch || !browser.workflowRecording);
+            this.extensionLastHandshakeError = null;
             this.extensionStateChanged(browser);
             return this.pages(browser);
           }).catch(() => { });
@@ -2183,7 +2210,15 @@ export class BrowserLane {
   // (kept beside the host), so the page tells "not installed" from "closed".
   extensionStateChanged(connected) {
     const live = [...this.browsers.values()].filter(browser => browser.source === 'extension' && browser.status === 'connected' && !browser.cdp?.closed);
-    try { if (this.env.WCU_BROWSER_EXTENSION_STATE_FILE) writeJsonAtomic(this.env.WCU_BROWSER_EXTENSION_STATE_FILE, { browsers: live.map(browser => ({ id: browser.key, app: browser.app, product: browser.product, extensionVersion: browser.extensionVersion, ...(browser.extensionUpdatePending ? { updatePending: true } : {}) })) }); } catch { }
+    try {
+      if (this.env.WCU_BROWSER_EXTENSION_STATE_FILE) {
+        writeJsonAtomic(this.env.WCU_BROWSER_EXTENSION_STATE_FILE, {
+          browsers: live.map(browser => ({ id: browser.key, app: browser.app, product: browser.product, extensionVersion: browser.extensionVersion, ...(browser.extensionUpdatePending ? { updatePending: true } : {}) })),
+          ...(this.extensionListener ? { listener: this.extensionListener } : {}),
+          ...(this.extensionLastHandshakeError ? { lastHandshakeError: this.extensionLastHandshakeError } : {}),
+        });
+      }
+    } catch { }
     const seenFile = this.env.WCU_BROWSER_EXTENSION_SEEN_FILE;
     if (!connected || !seenFile) return;
     let seen = {};
