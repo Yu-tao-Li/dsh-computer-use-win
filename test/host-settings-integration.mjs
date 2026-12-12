@@ -1,6 +1,8 @@
 // Run against the supplied installed DSH modules, in an isolated profile fixture.
 // The settings and MCP services are real; the config editor writes this fixture
 // only, and commits volatile references with DSH's own cosmokit implementation.
+import {mountNativeTools,executeNative} from './host-native-tools.mjs';
+import {hostTools} from '../mcp/host-compat.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { cp, mkdtemp, mkdir, rm, symlink, writeFile, readFile, readdir } from 'node:fs/promises';
@@ -40,8 +42,7 @@ ctx.provide('systemPrompt',{tools(){return ()=>{}},section(){return ()=>{}},getS
 ctx.provide('profileContext',{home:root,dir:root,name:'isolated-wcu-test'});
 ctx.provide('configEditor',editor);ctx.provide('loader',{await:async()=>{}});
 const tools=new ToolRuntime(ctx),settings=new SettingsForms(ctx);
-// DSH 0.2.2 runs tool calls through a separate executor plugin.
-try{await ctx.plugin(await load('@deepseek-ai/dsh-tool-executor-native'));}catch(error){if(!/MODULE_NOT_FOUND/.test(error.code??''))throw error;}
+await mountNativeTools(ctx,tools,load);
 // The Loader keeps what ctx.plugin() returns on its entry: cordis-plugin-loader
 // 1.1 (DSH 0.2.2) keeps that wrapper of the plugin's fiber, 1.0 kept the fiber (#72).
 let loaderVersion='1.0.0';try{loaderVersion=require('@deepseek-ai/cordis-plugin-loader/package.json').version;}catch{}
@@ -51,15 +52,15 @@ const fiber=ctx.plugin(adapter,raw);entry={id:1,options:{id:'mcp-dsh-computer-us
 const until=async test=>{const deadline=Date.now()+30000;while(!await test()){if(Date.now()>deadline)throw Error('Host integration condition timed out; fixture='+root);await new Promise(r=>setTimeout(r,40))}};
 try {
   await fiber;
-  await until(()=>tools.schemas().length===26);
+  await until(()=>hostTools(tools).length===26);
   const idleSoakMs = Number(process.env.WCU_HOST_IDLE_SOAK_MS ?? 0);
   if (idleSoakMs > 0) {
     console.log(JSON.stringify({ idleSoakStarted: true, durationMs: idleSoakMs, fixture: root }));
     await new Promise(resolve => setTimeout(resolve, idleSoakMs));
-    assert.equal(tools.schemas().length, 26, 'Idle DSH host must still have all expected tools');
+    assert.equal(hostTools(tools).length, 26, 'Idle DSH host must still have all expected tools');
     console.log(JSON.stringify({ idleSoakPassed: true, durationMs: idleSoakMs }));
   }
-  const computerUseNames = scope => tools.schemas(scope).map(tool=>tool.name).filter(name=>name.startsWith('mcp__wincu__')).sort();
+  const computerUseNames = scope => hostTools(tools,scope).map(tool=>tool.name).filter(name=>name.startsWith('mcp__wincu__')).sort();
   const registered = computerUseNames();
   assert.equal(registered.length,26);
   assert.deepEqual(computerUseNames({}),registered,'An unrestricted Agent inherits the global computer-use tools');
@@ -220,25 +221,25 @@ try {
   await settings.update(entry.options.id,{stopShortcut:''});
   await until(async()=>JSON.parse(await readFile(liveFile,'utf8')).stopShortcut==='');
   await settings.update(entry.options.id,{toolPreset:'custom',enabledTools:['screenshot','wait']});
-  await until(()=>tools.schemas().length===2);
+  await until(()=>hostTools(tools).length===2);
   assert.equal(JSON.parse(await readFile(editor.documentPath,'utf8')).enabledTools.length,2);
   await settings.update(entry.options.id,{enabledTools:[]});
-  await until(()=>tools.schemas().length===0);
+  await until(()=>hostTools(tools).length===0);
   await assert.rejects(settings.update(entry.options.id,{enabledTools:['unknown']}));
   assert.deepEqual(settings.describe().find(x=>x.ns===entry.options.id).value.enabledTools,[]);
   await settings.update(entry.options.id,{enabledTools:row.value.enabledTools});
-  await until(()=>tools.schemas().length===26);
+  await until(()=>hostTools(tools).length===26);
   await settings.update(entry.options.id,{toolPreset:'custom',enabledTools:['wait']});
-  await until(()=>tools.schemas().length===1);
+  await until(()=>hostTools(tools).length===1);
   await settings.update(entry.options.id,{toolPreset:'lite'});
-  await until(()=>tools.schemas().length===12);
+  await until(()=>hostTools(tools).length===12);
   await settings.update(entry.options.id,{toolPreset:'full'});
-  await until(()=>tools.schemas().length===26);
+  await until(()=>hostTools(tools).length===26);
   assert.deepEqual(settings.describe().find(x=>x.ns===entry.options.id).value.enabledTools,['wait'],'Changing a preset must preserve the custom list');
   await settings.update(entry.options.id,{toolPreset:'custom'});
-  await until(()=>tools.schemas().length===1);
+  await until(()=>hostTools(tools).length===1);
   await settings.update(entry.options.id,{toolPreset:'full',enabledTools:row.value.enabledTools});
-  await until(()=>tools.schemas().length===26);
+  await until(()=>hostTools(tools).length===26);
   for (const key of ['browserFirst','browserVisible']) {
     assert.equal(settings.describe().find(x=>x.ns===entry.options.id).value[key],true);
     await settings.update(entry.options.id,{[key]:false});
@@ -254,24 +255,19 @@ try {
   await settings.update(entry.options.id,{browserApp:'default',browserSignIn:false});
   await until(async()=>{const live=JSON.parse(await readFile(liveFile,'utf8'));return live.browserApp==='default'&&live.browserSignIn===false;});
   await settings.update(entry.options.id,{toolPreset:'lazy'});
-  await until(()=>tools.schemas().length===1&&tools.schemas()[0].name.endsWith('windows_computer_use_tools'));
+  await until(()=>hostTools(tools).length===1&&hostTools(tools)[0].name.endsWith('windows_computer_use_tools'));
   assert.equal(JSON.parse(await readFile(editor.documentPath,'utf8')).toolPreset,'lazy');
-  // DSH 0.2.2 runs a batch of calls through its executor; 0.2.1 took one call.
-  const runTool=async(name,args)=>{
-    const signal=new AbortController().signal,callId='lazy-'+Date.now();
-    if(typeof tools.setExecutor==='function')return (await tools.execute({calls:[{id:callId,name,arguments:JSON.stringify(args)}],signal})).results[0].result;
-    return tools.execute({callId,name,arguments:args,signal});
-  };
+  const runTool=(name,args)=>executeNative(tools,'lazy-'+Date.now(),name,args);
   const manage=async args=>{
     const result=await runTool('mcp__wincu__windows_computer_use_tools',args);
     assert.ok(!result.isError,JSON.stringify(result));return result;
   };
   await manage({operation:'enable',names:['wait','health']});
-  await until(()=>tools.schemas().length===3);
+  await until(()=>hostTools(tools).length===3);
   await manage({operation:'enable',names:['*']});
-  await until(()=>tools.schemas().length===26);
+  await until(()=>hostTools(tools).length===26);
   // Restart a fresh official bridge from the persisted settings, not runtime state.
-  const caseTool=tools.schemas().find(tool=>tool.name.endsWith('windows_computer_use_batch'));
+  const caseTool=hostTools(tools).find(tool=>tool.name.endsWith('windows_computer_use_batch'));
   assert.ok(caseTool.parameters.properties.testCase);
   const library=await runTool(caseTool.name,{testCase:{operation:'list'}});
   assert.ok(!library.isError,JSON.stringify(library));
@@ -279,39 +275,40 @@ try {
   const restarted=new Context();
   restarted.provide('systemPrompt',{tools(){return ()=>{}},section(){return ()=>{}},getSectionOrder(){return 0}});
   const restartedTools=new ToolRuntime(restarted);
+  await mountNativeTools(restarted,restartedTools,load);
   try{
     await restarted.plugin(adapter,JSON.parse(await readFile(editor.documentPath,'utf8')));
-    await until(()=>restartedTools.schemas().length===1);
-    assert.ok(restartedTools.schemas()[0].name.endsWith('windows_computer_use_tools'));
+    await until(()=>hostTools(restartedTools).length===1);
+    assert.ok(hostTools(restartedTools)[0].name.endsWith('windows_computer_use_tools'));
   }finally{await restarted.fiber.dispose();}
   await manage({operation:'disable',names:['*']});
-  await until(()=>tools.schemas().length===1);
+  await until(()=>hostTools(tools).length===1);
   await manage({operation:'enable',names:['wait']});
-  await until(()=>tools.schemas().length===2);
+  await until(()=>hostTools(tools).length===2);
   await manage({operation:'reset'});
-  await until(()=>tools.schemas().length===1);
+  await until(()=>hostTools(tools).length===1);
   await settings.update(entry.options.id,{toolPreset:'full'});
-  await until(()=>tools.schemas().length===26);
+  await until(()=>hostTools(tools).length===26);
   await settings.update(entry.options.id,{toolPreset:'lazy'});
-  await until(()=>tools.schemas().length===1);
+  await until(()=>hostTools(tools).length===1);
   await settings.update(entry.options.id,{toolPreset:'custom',enabledTools:['wait']});
-  await until(()=>tools.schemas().length===1&&tools.schemas()[0].name.endsWith('windows_computer_use_wait'));
+  await until(()=>hostTools(tools).length===1&&hostTools(tools)[0].name.endsWith('windows_computer_use_wait'));
   await settings.update(entry.options.id,{toolPreset:'full'});
-  await until(()=>tools.schemas().length===26);
-  // M2 component decoupling: computerUseEnabled & browserEnabled update tools.schemas() and liveFile cleanly.
+  await until(()=>hostTools(tools).length===26);
+  // M2 component decoupling: computerUseEnabled & browserEnabled update hostTools(tools) and liveFile cleanly.
   await settings.update(entry.options.id,{computerUseEnabled:false,browserEnabled:true});
-  await until(()=>tools.schemas().length===23);
-  assert.equal(tools.schemas().some(t=>t.name.endsWith('launch_app')),false);
+  await until(()=>hostTools(tools).length===23);
+  assert.equal(hostTools(tools).some(t=>t.name.endsWith('launch_app')),false);
   assert.equal(JSON.parse(await readFile(liveFile,'utf8')).computerUseEnabled,false);
   await settings.update(entry.options.id,{computerUseEnabled:true,browserEnabled:false});
   const setValueHasBrowserTab=()=>{
-    const properties=tools.schemas().find(t=>t.name.endsWith('set_value'))?.parameters?.properties;
+    const properties=hostTools(tools).find(t=>t.name.endsWith('set_value'))?.parameters?.properties;
     return properties && Object.hasOwn(properties,'browserTab');
   };
-  await until(()=>tools.schemas().length===26&&setValueHasBrowserTab()===false);
+  await until(()=>hostTools(tools).length===26&&setValueHasBrowserTab()===false);
   assert.equal(JSON.parse(await readFile(liveFile,'utf8')).browserEnabled,false);
   await settings.update(entry.options.id,{computerUseEnabled:true,browserEnabled:true});
-  await until(()=>tools.schemas().length===26&&setValueHasBrowserTab()===true);
+  await until(()=>hostTools(tools).length===26&&setValueHasBrowserTab()===true);
   await assert.rejects(settings.update(entry.options.id,{toolPreset:'unknown'}));
   assert.equal(fiber.uid,originalFiber,'Tool changes keep the adapter owner while refreshing its bridge');
   await settings.update(entry.options.id,{resumeToken:1,previewToken:1});
@@ -334,18 +331,18 @@ try {
     const before=logged.length;
     await settings.update(entry.options.id,{desktopTarget:'hyperv',hypervVm:'wcu-unreachable-vm'});
     await until(async()=>await backgroundName()===undefined);
-    await until(()=>tools.schemas().length===26);
+    await until(()=>hostTools(tools).length===26);
     assert.ok(!logged.slice(before).some(text=>/WCU_HYPERV_/.test(text)), 'Listing tools must not attempt a guest connection');
     await until(async()=>{
-      if (tools.schemas().length!==26) return false;
+      if (hostTools(tools).length!==26) return false;
       try {
         const result = await runTool('mcp__wincu__windows_computer_use_health',{});
         return result.isError && /WCU_HYPERV_/.test(JSON.stringify(result));
       } catch { return false; }
     });
-    assert.equal(tools.schemas().length,26,'Guest failure must not unregister the MCP tools');
+    assert.equal(hostTools(tools).length,26,'Guest failure must not unregister the MCP tools');
     await settings.update(entry.options.id,{desktopTarget:'quiet',hypervVm:''});
-    await until(()=>tools.schemas().length===26);
+    await until(()=>hostTools(tools).length===26);
   }finally{process.off('unhandledRejection',onRejection);}
   assert.deepEqual(rejected,[],'A desktop that cannot start rejects nothing outside the adapter');
   const settingsMatrix=process.env.WCU_TEST_ALL_SETTINGS==='1'

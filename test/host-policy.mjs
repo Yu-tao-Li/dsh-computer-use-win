@@ -1,5 +1,7 @@
 // Real host tools, approval gate, MCP bridge and SDK; only the native worker is
 // a no-input fixture. Never launches a user program or edits a user profile.
+import {mountNativeTools,executeNative} from './host-native-tools.mjs';
+import {hostTools} from '../mcp/host-compat.mjs';
 import assert from 'node:assert/strict';import {createRequire} from 'node:module';
 import {cp,mkdir,mkdtemp,symlink,writeFile,readFile} from 'node:fs/promises';
 import os from 'node:os';import path from 'node:path';import {pathToFileURL} from 'node:url';
@@ -33,17 +35,16 @@ let choice='rejected';const asks=[];
 let approvalPolicy='ask',sandboxMode='workspace-write';
 ctx.provide('approval',{request:async req=>{asks.push({name:req.toolName,reason:req.displayReason});return choice},effectivePolicy:()=>approvalPolicy});
 ctx.provide('sandboxPolicy',{resolve:()=>({mode:sandboxMode,workspaceRoot:root})});
-try{await ctx.plugin(await load('@deepseek-ai/dsh-tool-executor-native'));}catch(error){if(error.code!=='MODULE_NOT_FOUND')throw error;}
+await mountNativeTools(ctx,tools,load);
 const agent={ctx};
 const execute=async(args,action='launch_app')=>{
- const name='mcp__wincu__windows_computer_use_'+action,id='policy-'+Date.now(),signal=new AbortController().signal;
- if(typeof tools.setExecutor==='function')return (await tools.execute({calls:[{id,name,arguments:JSON.stringify(args)}],agent,signal})).results[0].result;
- return tools.execute({callId:id,name,arguments:args,agent,signal});
+ const name='mcp__wincu__windows_computer_use_'+action,id='policy-'+Date.now();
+ return executeNative(tools,id,name,args,agent);
 };
 const text=result=>JSON.stringify(result);
 try{
  const adapter=await import(pathToFileURL(path.join(pluginRoot,'mcp/dsh-plugin.mjs')));await ctx.plugin(adapter,{toolPreset:'full',indicatorEnabled:false,progressOverlayEnabled:false});
- const deadline=Date.now()+30000;while(tools.schemas().length!==26){if(Date.now()>deadline)throw Error('Bridge did not register');await new Promise(r=>setTimeout(r,50));}
+ const deadline=Date.now()+30000;while(hostTools(tools).length!==26){if(Date.now()>deadline)throw Error('Bridge did not register');await new Promise(r=>setTimeout(r,50));}
  const pendingPort=await execute({elementId:'new-tab',value:'http://127.0.0.1:9876/'},'set_value');assert.match(text(pendingPort),/POLICY_UNAVAILABLE/);
  webServer.port=9876;await new Promise(r=>setTimeout(r,350));
  const hostAddress=await execute({elementId:'new-tab',value:'http://127.0.0.1:9876/'},'set_value');assert.match(text(hostAddress),/POLICY_DENIED/);await assert.rejects(readFile(marker),{code:'ENOENT'});
@@ -79,15 +80,14 @@ try{
  lazyCtx.provide('webServer',{port:9876});
  lazyCtx.provide('approval',{request:async ()=>'rejected',effectivePolicy:()=>'ask'});
  lazyCtx.provide('sandboxPolicy',{resolve:()=>({mode:'workspace-write',workspaceRoot:root})});
- try{await lazyCtx.plugin(await load('@deepseek-ai/dsh-tool-executor-native'));}catch(error){if(error.code!=='MODULE_NOT_FOUND')throw error;}
+ await mountNativeTools(lazyCtx,lazyTools,load);
  try{
   // Per-conversation choices apply only with the chat switch on in settings.
   await lazyCtx.plugin(adapter,{toolPreset:'lazy',showChatControls:true,indicatorEnabled:false,progressOverlayEnabled:false});
-  const lazyDeadline=Date.now()+30000;while(lazyTools.schemas().length!==1){if(Date.now()>lazyDeadline)throw Error('Lazy bridge did not register');await new Promise(r=>setTimeout(r,50));}
+  const lazyDeadline=Date.now()+30000;while(hostTools(lazyTools).length!==1){if(Date.now()>lazyDeadline)throw Error('Lazy bridge did not register');await new Promise(r=>setTimeout(r,50));}
   const execLazy=async(sessionAgent,action,input)=>{
-   const name='mcp__wincu__windows_computer_use_'+action,id='lazy-pol-'+Math.random().toString(36).slice(2,8),signal=new AbortController().signal;
-   if(typeof lazyTools.setExecutor==='function')return (await lazyTools.execute({calls:[{id,name,arguments:JSON.stringify(input)}],agent:sessionAgent,signal})).results[0].result;
-   return lazyTools.execute({callId:id,name,arguments:input,agent:sessionAgent,signal});
+   const name='mcp__wincu__windows_computer_use_'+action,id='lazy-pol-'+Math.random().toString(36).slice(2,8);
+   return executeNative(lazyTools,id,name,input,sessionAgent);
   };
   const ffAgent={id:'hp-ff',ctx:lazyCtx,session:{id:'hp-ff',events:[{type:'command/run',data:{commandId:'hp-ff-1',name:'wincu',args:' off'}}]}};
   const ffWildcard=await execLazy(ffAgent,'tools',{operation:'enable',names:['*']});
@@ -101,6 +101,39 @@ try{
   assert.equal(ftEnabled.length,23);
   assert.equal(ftEnabled.some(n=>n.endsWith('_launch_app')||n.endsWith('_ocr')||n.endsWith('_move_window')),false);
  }finally{await lazyCtx.fiber.dispose();}
+ // DSH 0.3 code mode exposes only run_code at the root. Restrictions must
+ // still mask program bindings, including tools that register after the agent.
+ if(typeof tools.setRoot==='function'){
+  const {PtcToolRegistry}=await load('@deepseek-ai/dsh-tool-registry-ptc');
+  const {createScope}=await load('@deepseek-ai/dsh-scope');
+  const codeCtx=new Context();
+  codeCtx.provide('systemPrompt',{tools(){return ()=>{}},section(){return ()=>{}},getSectionOrder(){return 0}});
+  codeCtx.provide('profileContext',{home:root,dir:root,name:'isolated-code-policy'});
+  const codeTools=new ToolRuntime(codeCtx),registry=new PtcToolRegistry(codeCtx,{name:'run_code'});
+  codeTools.setRoot(registry);
+  const sessions=[' off',' desktop off',' on'].map((args,i)=>{
+   const id='code-'+i,agent={id,session:{id,events:[{type:'command/run',data:{commandId:id,name:'wincu',args}}]}};
+   const scope=createScope(codeCtx,agent);
+   agent.ctx=scope.ctx;
+   return {scope,agent};
+  });
+  codeCtx.provide('agents',{list:()=>sessions.map(s=>s.agent)});
+  try{
+   await codeCtx.plugin(adapter,{toolPreset:'full',showChatControls:true,indicatorEnabled:false,progressOverlayEnabled:false});
+   const names=agent=>registry.bindings(agent).map(t=>t.name).filter(n=>n.startsWith('mcp__wincu__')).sort();
+   const end=Date.now()+30000;
+   while(names().length!==26&&Date.now()<end)await new Promise(r=>setTimeout(r,50));
+   assert.deepEqual(codeTools.getAll().map(t=>t.name),['run_code']);
+   assert.equal(names().length,26);
+   const [off,browser,full]=sessions.map(s=>names(s.agent));
+   assert.deepEqual(off,[]);
+   assert.deepEqual(full,names());
+   assert.deepEqual(full.filter(n=>!browser.includes(n)),['launch_app','move_window','ocr'].map(n=>'mcp__wincu__windows_computer_use_'+n));
+  }finally{
+   for(const {scope} of sessions)await scope.dispose();
+   await codeCtx.fiber.dispose();
+  }
+ }
  const report={fullAccessSkipsPrompt:true,restrictedNeverStillAsks:true,missingPreExecuteFailsClosed:true,laterHostDenialPreserved:true,lazyFtWildcardAllowed:true,passed:true,hostVersion:require('@deepseek-ai/dsh/package.json').version,bridgeVersion:require('@deepseek-ai/dsh-mcp-client/package.json').version,rejectedNoDispatch:true,cancelledNoDispatch:true,allowedThroughRealMcpSdk:true,forgedCredentialDenied:true,lateHostPortProtected:true,physicalInputSent:false,root};
  await writeFile(path.join(root,'results.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report));
 }finally{delete globalThis.wcuPolicyFixture;await ctx.fiber.dispose();for(const [key,value]of Object.entries(oldEnv))if(value===undefined)delete process.env[key];else process.env[key]=value;}
