@@ -2794,7 +2794,7 @@ async function runBatch(args, request) {
       }
       const plannedMatches = initial.count;
       const initialById = new Map(initial.matches.map(hit => [hit.id, hit]));
-      const initialExcludedIds = new Set(initial.excludedIds ?? []);
+      const initialTypedRefs = new Set(initial.knownTypedRefs ?? []);
       const initialRowKeys = initial.matches.map(hit => hit.rowKey).filter(Boolean);
       const uniqueRowMode = initialRowKeys.length === initial.matches.length && new Set(initialRowKeys).size === initialRowKeys.length;
       const remainingRowKeys = uniqueRowMode ? new Set(initialRowKeys) : null;
@@ -2844,7 +2844,7 @@ async function runBatch(args, request) {
               }
             } else {
               const sameRowCount = uniqueRowMode && item.rowKey ? found.matches.filter(candidate => candidate.rowKey === item.rowKey).length : 0;
-              if (!uniqueRowMode || !item.rowKey || initialExcludedIds.has(item.id) || !remainingRowKeys.has(item.rowKey) || sameRowCount !== 1 || seenRedrawnRowKeys.has(item.rowKey)) {
+              if (!uniqueRowMode || !item.rowKey || !item.refId || initialTypedRefs.has(item.refId) || !remainingRowKeys.has(item.rowKey) || sameRowCount !== 1 || seenRedrawnRowKeys.has(item.rowKey)) {
                 return fail('ambiguous', { error: 'BATCH_TARGET_IDENTITY_CHANGED: matching elements were redrawn without a unique stable row identity; narrow target or act step by step.', planned: plannedMatches, acted: actedCount });
               }
               seenRedrawnRowKeys.add(item.rowKey);

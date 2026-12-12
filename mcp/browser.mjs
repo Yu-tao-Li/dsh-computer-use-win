@@ -914,6 +914,7 @@ function nodeLine(node, name) {
 export const LOCATOR_STATES = ['checked', 'selected', 'expanded', 'disabled'];
 const SEMANTIC_ROW_ROLES = new Set(['row', 'listitem', 'treeitem', 'option', 'article', 'LayoutTableRow']);
 const LIST_CONTAINER_ROLES = new Set(['list', 'listbox', 'table', 'grid', 'treegrid', 'tree', 'menu', 'LayoutTable']);
+const TABLE_ROLES = new Set(['table', 'grid', 'treegrid']);
 const CELL_ROLES = new Set(['cell', 'gridcell', 'columnheader', 'rowheader', 'LayoutTableCell']);
 // Boundaries that non-semantic row search must never cross or treat as a
 // repeating list container.
@@ -1121,8 +1122,8 @@ export function locatePageNodes(nodes, locator, limit = 50) {
   };
   const findNonSemanticRow = node => {
     const { held, subjectDepth, typedHeld, typedDepth } = getPeerCounts();
-    return findNonSemanticRowWith(node, held, subjectDepth) ??
-      (text !== null ? findNonSemanticRowWith(node, typedHeld, typedDepth) : null);
+    return findNonSemanticRowWith(node, typedHeld, typedDepth) ??
+      (text !== null ? findNonSemanticRowWith(node, held, subjectDepth) : null);
   };
   // Collect a row's own searchable text (pruning nested sub-lists/tables/rows/
   // landmarks/named groups) AND a private structured identity that preserves
@@ -1190,9 +1191,19 @@ export function locatePageNodes(nodes, locator, limit = 50) {
     };
     const sourceAllowsName = item => {
       const sources = item.name?.sources;
-      if (!Array.isArray(sources) || !sources.length) return !hasPruned.has(item.nodeId);
+      if (!Array.isArray(sources) || !sources.length) {
+        // When CDP AXValue.sources is unavailable (e.g. browser extension
+        // debug-policy filtering strips sources) and this row pruned nested
+        // subtrees, only trust clean StaticText nodes so wrapped <label> or
+        // aria-labelledby cannot smuggle pruned text into the outer row.
+        if (prunedCount > 0) return roleOf(item) === 'StaticText' && !hasPruned.has(item.nodeId);
+        return !hasPruned.has(item.nodeId);
+      }
       const active = sources.filter(src => src && !src.superseded && !src.invalid && Boolean(squash(src.value?.value)));
-      if (!active.length) return !hasPruned.has(item.nodeId);
+      if (!active.length) {
+        if (prunedCount > 0) return roleOf(item) === 'StaticText' && !hasPruned.has(item.nodeId);
+        return !hasPruned.has(item.nodeId);
+      }
       for (const src of active) {
         if (src.type === 'contents') {
           if (hasPruned.has(item.nodeId)) return false;
@@ -1257,33 +1268,79 @@ export function locatePageNodes(nodes, locator, limit = 50) {
     rowTextCache.set(topId, info);
     return info;
   };
+  const tableHeadersCache = new Map();
+  const findTableHeaders = (tableId, frame) => {
+    if (tableHeadersCache.has(tableId)) return tableHeadersCache.get(tableId);
+    const headers = [], visited = new Set();
+    const stack = [...(byId.get(tableId)?.childIds ?? [])].reverse();
+    let visits = 0;
+    while (stack.length && visits < 2000 && totalVisits < MAX_TOTAL_VISITS) {
+      const id = stack.pop();
+      if (visited.has(id)) continue;
+      visited.add(id);
+      visits++; totalVisits++;
+      const item = byId.get(id);
+      if (!item || frameOf(item.nodeId) !== frame) continue;
+      const role = roleOf(item);
+      if (TABLE_ROLES.has(role) || role === 'LayoutTable' || role === 'Iframe' || role === 'RootWebArea') continue;
+      if (!item.ignored && role === 'columnheader') {
+        headers.push(item);
+        continue;
+      }
+      const children = item.childIds ?? [];
+      for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+    }
+    tableHeadersCache.set(tableId, headers);
+    return headers;
+  };
+  const findEnclosingTableId = rowTopId => {
+    for (const id of sameFrameUp(rowTopId)) {
+      const anc = byId.get(id);
+      if (!anc) continue;
+      const role = roleOf(anc);
+      if (TABLE_ROLES.has(role)) return id;
+      if (ROW_STOP_ROLES.has(role) || role === 'LayoutTable') break;
+    }
+    return null;
+  };
   // Compute a target's own identity within its row BEFORE state filtering
   // (control role, raw name/value, 0-based slot among same-role controls,
-  // semantic cell column index/count including empty cells, and text-segment
-  // counts before/after the control) so swapping states or moving across empty
-  // table columns / inline labels never aliases one control onto another.
+  // semantic cell column index/count including empty cells, enclosing table
+  // column headers, and text-segment counts before/after the control). When a
+  // table row's cell count differs from its columnheader count (colspan), also
+  // return tableColCheck so BrowserLane.locate verifies geometric column span.
   const targetIdentityOf = (node, rowTopId, frame) => {
     const role = roleOf(node);
     const rawName = String(node.name?.value ?? '');
     const rawValue = String(node.value?.value ?? '');
-    if (!rowTopId) return JSON.stringify([role, rawName, rawValue]);
+    if (!rowTopId) return { targetSig: JSON.stringify([role, rawName, rawValue]), tableColCheck: null };
     const info = collectRowText(rowTopId, frame);
-    if (!info || info.kept == null) return undefined;
+    if (!info || info.kept == null) return { targetSig: undefined, tableColCheck: null };
     const sameRole = info.kept.filter(item => !item.ignored && Boolean(item.backendDOMNodeId) && roleOf(item) === role);
     const slotIndex = sameRole.findIndex(item => item.nodeId === node.nodeId);
-    if (slotIndex < 0) return undefined;
-    let cellPos = null;
+    if (slotIndex < 0) return { targetSig: undefined, tableColCheck: null };
+    let cellPos = null, headerNames = null, tableColCheck = null;
     const cells = info.kept.filter(item => !item.ignored && CELL_ROLES.has(roleOf(item)));
     if (cells.length > 0) {
-      let ownCellId = null;
+      let ownCell = null;
       for (const id of sameFrameUp(node.nodeId)) {
         if (id === rowTopId) break;
         const anc = byId.get(id);
-        if (anc && !anc.ignored && CELL_ROLES.has(roleOf(anc))) { ownCellId = id; break; }
+        if (anc && !anc.ignored && CELL_ROLES.has(roleOf(anc))) { ownCell = anc; break; }
       }
-      if (ownCellId) {
-        const cellIndex = cells.findIndex(c => c.nodeId === ownCellId);
+      if (ownCell) {
+        const cellIndex = cells.findIndex(c => c.nodeId === ownCell.nodeId);
         if (cellIndex >= 0) cellPos = [cellIndex, cells.length];
+        const tableId = findEnclosingTableId(rowTopId);
+        if (tableId) {
+          const headers = findTableHeaders(tableId, frame);
+          if (headers.length > 0) {
+            headerNames = headers.map(h => String(h.name?.value ?? ''));
+            if (cells.length !== headers.length) {
+              tableColCheck = { tableId, cellNode: ownCell, headerNodes: headers };
+            }
+          }
+        }
       }
     }
     const nodeIdx = info.kept.findIndex(item => item.nodeId === node.nodeId);
@@ -1293,7 +1350,10 @@ export function locatePageNodes(nodes, locator, limit = 50) {
       if (i < nodeIdx) textBefore++;
       else textAfter++;
     }
-    return JSON.stringify([role, rawName, rawValue, slotIndex, sameRole.length, cellPos, textBefore, textAfter]);
+    return {
+      targetSig: JSON.stringify([role, rawName, rawValue, slotIndex, sameRole.length, cellPos, headerNames, textBefore, textAfter]),
+      tableColCheck,
+    };
   };
   const rowInfoOf = node => {
     const frame = frameOf(node.nodeId);
@@ -1302,13 +1362,14 @@ export function locatePageNodes(nodes, locator, limit = 50) {
     if (semanticRowId) {
       const info = collectRowText(semanticRowId, frame);
       const redrawContainers = ancestorChain(semanticRowId);
-      const targetSig = targetIdentityOf(node, semanticRowId, frame);
+      const { targetSig, tableColCheck } = targetIdentityOf(node, semanticRowId, frame);
       return {
         row: locator.rowText !== undefined ? info.text : undefined,
         rowIdentity: locator.rowText !== undefined ? info.rowIdentity : undefined,
         origRowSig: info.origRowSig,
         hasRow: true,
         targetSig,
+        tableColCheck,
         rowTruncated: info.truncated,
         origAncestors,
         redrawContainers: locator.rowText !== undefined ? redrawContainers : null,
@@ -1319,25 +1380,28 @@ export function locatePageNodes(nodes, locator, limit = 50) {
     if (nonSemantic) {
       const info = collectRowText(nonSemantic.top, frame);
       const redrawContainers = ancestorChain(nonSemantic.top);
-      const targetSig = targetIdentityOf(node, nonSemantic.top, frame);
+      const { targetSig, tableColCheck } = targetIdentityOf(node, nonSemantic.top, frame);
       return {
         row: locator.rowText !== undefined ? info.text : undefined,
         rowIdentity: locator.rowText !== undefined ? info.rowIdentity : undefined,
         origRowSig: info.origRowSig,
         hasRow: true,
         targetSig,
+        tableColCheck,
         rowTruncated: info.truncated,
         origAncestors,
         redrawContainers: locator.rowText !== undefined ? redrawContainers : null,
         container: locator.rowText !== undefined ? (byId.get(nonSemantic.containerId) ?? redrawContainers?.[0] ?? null) : null,
       };
     }
+    const { targetSig, tableColCheck } = targetIdentityOf(node, null, frame);
     return {
       row: undefined,
       rowIdentity: undefined,
       origRowSig: undefined,
       hasRow: false,
-      targetSig: targetIdentityOf(node, null, frame),
+      targetSig,
+      tableColCheck,
       rowTruncated: false,
       origAncestors,
       redrawContainers: null,
@@ -1348,14 +1412,15 @@ export function locatePageNodes(nodes, locator, limit = 50) {
   const preKeyOf = (node, info) => (!info.rowTruncated && info.rowIdentity && info.redrawContainers && info.targetSig)
     ? `${frameOf(node.nodeId)}\x1f${info.redrawContainers.map(c => c.nodeId).join('\x1e')}\x1f${info.targetSig}\x1f${info.rowIdentity}`
     : null;
-  const matched = [], excludedNodes = [];
+  const knownTypedNodes = order.filter(typed);
+  const matched = [];
   if (rowText !== null) {
     // Evaluate candidates BEFORE state filtering so duplicate sibling rows
     // differing only in checked/disabled state cannot masquerade as redraws.
     const preCandidates = [];
     const preKeyCounts = new Map();
-    for (const node of order) {
-      if (!typed(node) || !ownText(node)) continue;
+    for (const node of knownTypedNodes) {
+      if (!ownText(node)) continue;
       const info = rowInfoOf(node);
       if (info.row === undefined || !fold(info.row).includes(rowText)) continue;
       const preKey = preKeyOf(node, info);
@@ -1363,10 +1428,7 @@ export function locatePageNodes(nodes, locator, limit = 50) {
       preCandidates.push({ node, info, preKey, stateOk: inState(node) });
     }
     for (const { node, info, preKey, stateOk } of preCandidates) {
-      if (!stateOk) {
-        excludedNodes.push(node);
-        continue;
-      }
+      if (!stateOk) continue;
       const uniqueBeforeState = Boolean(preKey && preKeyCounts.get(preKey) === 1);
       matched.push({
         node,
@@ -1375,6 +1437,7 @@ export function locatePageNodes(nodes, locator, limit = 50) {
         origRowSig: info.origRowSig,
         hasRow: info.hasRow,
         targetSig: info.targetSig,
+        tableColCheck: info.tableColCheck,
         rowTruncated: info.rowTruncated,
         origAncestors: info.origAncestors,
         redrawContainers: info.redrawContainers,
@@ -1382,9 +1445,8 @@ export function locatePageNodes(nodes, locator, limit = 50) {
       });
     }
   } else {
-    for (const node of order) {
-      if (!typed(node) || !ownText(node)) continue;
-      if (!inState(node)) { excludedNodes.push(node); continue; }
+    for (const node of knownTypedNodes) {
+      if (!ownText(node) || !inState(node)) continue;
       const info = rowInfoOf(node);
       matched.push({ node, ...info });
     }
@@ -1394,7 +1456,7 @@ export function locatePageNodes(nodes, locator, limit = 50) {
   // outer element.
   const ids = new Set(matched.map(hit => hit.node.nodeId));
   const outer = matched.filter(hit => !up(hit.node.nodeId).some(id => ids.has(id)));
-  return { count: outer.length, matches: outer.slice(0, limit), excludedNodes };
+  return { count: outer.length, matches: outer.slice(0, limit), knownTypedNodes };
 }
 
 export function isTransientLocateError(error) {
@@ -5200,8 +5262,7 @@ export class BrowserLane {
       throw new Error('Document changed during locate');
     }
     const windows = pageList.map(item => item.key).sort();
-    const { count, matches, excludedNodes } = locatePageNodes(nodes, args.locator ?? {}, args.limit ?? 50);
-    const excludedIds = (excludedNodes ?? []).map(node => this.idFor(tab, node.backendDOMNodeId));
+    const { count, matches, knownTypedNodes } = locatePageNodes(nodes, args.locator ?? {}, args.limit ?? 50);
     const refIdentity = ref => {
       if (ref && typeof ref === 'object' && ref.backendNodeId !== undefined) {
         return `${ref.frameId ?? ''}\x1f${ref.sessionId ?? ''}\x1f${ref.document ?? ''}\x1f${ref.backendNodeId}`;
@@ -5211,6 +5272,7 @@ export class BrowserLane {
       }
       return null;
     };
+    const knownTypedRefs = (knownTypedNodes ?? []).map(node => refIdentity(node.backendDOMNodeId)).filter(Boolean);
     const frameScopeOf = ref => {
       if (ref && typeof ref === 'object' && ref.frameId !== undefined) {
         return `${ref.frameId}\x1f${ref.sessionId ?? ''}\x1f${ref.document ?? ''}`;
@@ -5227,9 +5289,75 @@ export class BrowserLane {
       }
       return parts.join('\x1e');
     };
-    return { meta: { ok: true, action: 'locate', channel: 'browser', tab: this.describeTab(tab), document: docBefore, load: loadBefore, windows, count, ...(excludedIds.length ? { excludedIds } : {}), matches: matches.map(({ node, row, rowIdentity, origRowSig, hasRow, targetSig, rowTruncated, origAncestors, redrawContainers }) => {
+    // For table rows whose cell count differs from columnheader count (colspan),
+    // verify logical column alignment via DOM.getBoxModel (allowed by both
+    // direct CDP and extension debug-policy 0.1.2). Fail closed if geometry is
+    // unavailable.
+    const colAlignByMatch = new Map();
+    const colChecks = matches.filter(m => m.tableColCheck);
+    if (colChecks.length) {
+      const boxCache = new Map();
+      const readHorizBounds = async domNode => {
+        const ref = domNode?.backendDOMNodeId;
+        const key = refIdentity(ref);
+        if (!key) return null;
+        if (boxCache.has(key)) return boxCache.get(key);
+        const backendNodeId = typeof ref === 'object' ? ref.backendNodeId : ref;
+        const sessionId = (typeof ref === 'object' && ref.sessionId !== undefined) ? ref.sessionId : await this.session(tab);
+        try {
+          const res = await this.untilDialog(tab, this.frames.raw(tab, sessionId, 'DOM.getBoxModel', { backendNodeId }, rem()));
+          if (res === null || tab.dialog) return null;
+          const quad = res?.model?.border ?? res?.model?.content;
+          if (!Array.isArray(quad) || quad.length < 8) { boxCache.set(key, null); return null; }
+          const xs = [quad[0], quad[2], quad[4], quad[6]];
+          const minX = Math.min(...xs), maxX = Math.max(...xs);
+          const bounds = Number.isFinite(minX) && Number.isFinite(maxX) && maxX - minX > 0 ? { minX, maxX } : null;
+          boxCache.set(key, bounds);
+          return bounds;
+        } catch {
+          boxCache.set(key, null);
+          return null;
+        }
+      };
+      for (const hit of colChecks) {
+        const { cellNode, headerNodes } = hit.tableColCheck;
+        const cellBox = await readHorizBounds(cellNode);
+        if (tab.dialog) return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
+        if (!cellBox) { colAlignByMatch.set(hit, null); continue; }
+        const headerBoxes = [];
+        let allValid = true;
+        for (const h of headerNodes) {
+          const hb = await readHorizBounds(h);
+          if (tab.dialog) return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
+          if (!hb) { allValid = false; break; }
+          headerBoxes.push({ hb, name: String(h.name?.value ?? '') });
+        }
+        if (!allValid) { colAlignByMatch.set(hit, null); continue; }
+        const cellW = cellBox.maxX - cellBox.minX;
+        const aligned = [];
+        for (let idx = 0; idx < headerBoxes.length; idx++) {
+          const { hb, name } = headerBoxes[idx];
+          const overlap = Math.min(cellBox.maxX, hb.maxX) - Math.max(cellBox.minX, hb.minX);
+          const minW = Math.min(cellW, hb.maxX - hb.minX);
+          if (overlap >= Math.max(1, 0.25 * minW)) aligned.push([idx, name]);
+        }
+        colAlignByMatch.set(hit, aligned.length ? JSON.stringify(aligned) : null);
+      }
+      if (Date.now() > deadlineAt) fail('BROWSER_TIMEOUT', `locate exceeded ${readBudget} ms`);
+      if (tab.document !== docBefore || tab.loadSeq !== loadBefore) {
+        throw new Error('Document changed during locate');
+      }
+    }
+    return { meta: { ok: true, action: 'locate', channel: 'browser', tab: this.describeTab(tab), document: docBefore, load: loadBefore, windows, count, ...(knownTypedRefs.length ? { knownTypedRefs } : {}), matches: matches.map(hit => {
+      const { node, row, rowIdentity, origRowSig, hasRow, tableColCheck, rowTruncated, origAncestors, redrawContainers } = hit;
+      let { targetSig } = hit;
+      if (tableColCheck) {
+        const colAlign = colAlignByMatch.get(hit);
+        targetSig = (targetSig && colAlign) ? `${targetSig}\x1fCOL:${colAlign}` : undefined;
+      }
       const role = node.role?.value ?? '', name = squash(node.name?.value), value = squash(node.value?.value);
       const id = this.idFor(tab, node.backendDOMNodeId);
+      const refId = refIdentity(node.backendDOMNodeId);
       const states = {};
       for (const state of LOCATOR_STATES) { const on = locatorState(node, state); if (on !== undefined && (state !== 'disabled' || on)) states[state] = on; }
       const frameScope = frameScopeOf(node.backendDOMNodeId);
@@ -5241,7 +5369,7 @@ export class BrowserLane {
         : undefined;
       return { id, role: ROLE_NAMES[role] ?? role, name: clip(name, 160), ...(value && value !== name ? { value: clip(value, 120) } : {}),
         ...(row !== undefined ? { row: clip(row, 160) } : {}), ...states,
-        ...(scopeKey ? { scopeKey } : {}), ...(hasRow ? { origRowSig } : {}), ...(targetSig ? { targetSig } : {}), ...(rowKey ? { rowKey } : {}) };
+        ...(refId ? { refId } : {}), ...(scopeKey ? { scopeKey } : {}), ...(hasRow ? { origRowSig } : {}), ...(targetSig ? { targetSig } : {}), ...(rowKey ? { rowKey } : {}) };
     }) } };
   }
 

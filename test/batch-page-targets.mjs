@@ -12,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 import { BrowserLane, locatePageNodes, runBatchExpect } from '../mcp/browser.mjs';
 import { BrowserFrames } from '../mcp/browser-frames.mjs';
 import { McpTestClient } from './mcp-test-client.mjs';
+import '../extension/page-operations.js';
+import '../extension/debug-policy.js';
 
 let serial = 0;
 const node = (role, name, children = [], extra = {}) => ({ role, name, children, extra });
@@ -274,6 +276,53 @@ matcher.frames = true;
   const twoFound = locatePageNodes(twoLists, { rowText: 'File 2', controlType: 'checkbox' });
   assert.equal(twoFound.count, 2);
   assert.notEqual(twoFound.matches[0].container.nodeId, twoFound.matches[1].container.nodeId);
+
+  // Production extension/debug-policy.js AXValue filtering strips name.sources:
+  // verify pruned rows reject unverified non-StaticText names (wrap-label,
+  // for-label, input-aria-labelledby, sibling-aria-labelledby) while preserving
+  // clean StaticText (pruned-positive) and normal unpruned <label>/aria-label rows.
+  const extFilter = async rawNodes => {
+    const res = await globalThis.dshDebugPolicy.command('Accessibility.getFullAXTree', {}, async method => {
+      if (method === 'Accessibility.getFullAXTree') return { nodes: rawNodes };
+      return { node: { attributes: [] } };
+    });
+    return res.nodes;
+  };
+  const extWrapLabel = await extFilter(axTree(node('RootWebArea', 'ExtWrap', [
+    node('list', undefined, [
+      node('listitem', undefined, [
+        node('LabelText', undefined, [
+          node('checkbox', undefined, [], {
+            ...states({ checked: 'false' }),
+            name: { type: 'computedString', value: 'ParentChildOnly77', sources: [{ type: 'relatedElement', nativeSource: 'labelwrapped', value: { type: 'computedString', value: 'ParentChildOnly77' } }] }
+          }),
+          node('StaticText', 'Parent'),
+          node('list', undefined, [node('listitem', undefined, [node('StaticText', 'ChildOnly77')])])
+        ])
+      ])
+    ])
+  ])));
+  assert.equal(extWrapLabel.some(n => n.name?.sources), false, 'Production extension debug-policy strips AXValue.sources');
+  assert.equal(locatePageNodes(extWrapLabel, { rowText: 'ChildOnly77', controlType: 'checkbox' }).count, 0, 'Extension-filtered wrap-label must NEVER match pruned child text');
+  assert.equal(locatePageNodes(extWrapLabel, { rowText: 'Parent', controlType: 'checkbox' }).count, 1, 'Extension-filtered row still matches clean local StaticText');
+  const extInputLabelledBy = await extFilter(axTree(node('RootWebArea', 'ExtInputLbl', [
+    node('list', undefined, [
+      node('listitem', undefined, [
+        node('checkbox', undefined, [], { ...states({ checked: 'false' }), name: { type: 'computedString', value: 'ChildOnly77' }, properties: [{ name: 'labelledby', value: {} }] }),
+        node('StaticText', 'Parent'),
+        node('list', undefined, [node('listitem', undefined, [node('StaticText', 'ChildOnly77')])])
+      ])
+    ])
+  ])));
+  assert.equal(locatePageNodes(extInputLabelledBy, { rowText: 'ChildOnly77', controlType: 'checkbox' }).count, 0, 'Extension-filtered input aria-labelledby must NEVER match pruned child text');
+  const extNormalUnpruned = await extFilter(axTree(node('RootWebArea', 'ExtNormal', [
+    node('list', undefined, [
+      node('listitem', undefined, [
+        node('checkbox', undefined, [], { ...states({ checked: 'false' }), name: { type: 'computedString', value: 'Movie A' } })
+      ])
+    ])
+  ])));
+  assert.equal(locatePageNodes(extNormalUnpruned, { rowText: 'Movie A', controlType: 'checkbox' }).count, 1, 'Normal unpruned rows keep checkbox label matching under extension filtering');
 }
 matcher.nestedRowPruningAndScopeContainers = true;
 
@@ -705,6 +754,17 @@ const r5AdversarialCases = (() => {
     'slot-cross-text': { body: '<ul>' + a + '<li id=y><span>File Y</span><span>Keep</span><input type=checkbox id=b><span>Publish</span></li></ul>', change: "by('y').append(by('b'))", target: rowAll, expected: 'a' },
     'slot-redraw-text': { body: '<ul>' + a + '<li id=y><span>File Y</span><span>Keep</span><input type=checkbox id=b><span>Publish</span></li></ul>', change: "by('b').remove();by('y').insertAdjacentHTML('beforeend','<input id=d type=checkbox>')", target: rowAll, expected: 'a' },
     'big-budget-no-row': { body: '<ul>' + a + '<li id=y><input type=checkbox id=b>File Y<span role=group aria-label="files">' + '<span>detail</span>'.repeat(3500) + '</span></li></ul>', change: "by('y').childNodes[1].data='Different name Z'", target: noRowAll, expected: 'a' },
+    'group-twopairs': { body: '<div role=group aria-label="Files"><div><div>File X <input type=checkbox id=a aria-label="Select"></div><div>File Y <input type=checkbox id=b aria-label="Publish"></div></div><div><div>File Z <input type=checkbox id=c aria-label="Select"></div><div>File W <input type=checkbox id=d aria-label="Publish"></div></div></div>', target: { rowText: 'File Y', text: 'Select', controlType: 'checkbox', exact: true }, expected: '' },
+    'group-paired-action': { body: '<div role=group aria-label="Files"><div>File X <input type=checkbox id=a aria-label="Select"><input type=checkbox id=b aria-label="Publish"></div><div>File Y <input type=checkbox id=c aria-label="Select"><input type=checkbox id=d aria-label="Publish"></div></div>', target: { rowText: 'File Y', text: 'Select', controlType: 'checkbox', exact: true }, expected: 'c' },
+    'old-unmatched-move': { body: '<ul id=src>' + a + b + '</ul><ul id=second><li id=other><input type=checkbox id=z>Other Z</li></ul>', change: "by('b-row').remove();by('other').lastChild.data='File Y';by('src').append(by('other'))", target: rowAll, expected: 'a' },
+    'old-other-control': { body: '<ul><li id=a-row><input type=checkbox id=a aria-label="Select">File X</li><li id=y>File Y <input type=checkbox id=b aria-label="Select"><input type=checkbox id=z aria-label="Other"></li></ul>', change: "by('b').remove();by('z').setAttribute('aria-label','Select');by('y').insertAdjacentHTML('beforeend','<input type=checkbox id=d aria-label=Other>')", target: { ...rowAll, text: 'Select', exact: true }, expected: 'a' },
+    'reuse-node': { body: '<ul id=src>' + a + b + '</ul><ul id=second><li>Public link <input type=checkbox id=z></li></ul>', change: "by('b').replaceWith(by('z'))", target: rowAll, expected: 'a' },
+    'reuse-new': { body: '<ul id=src>' + a + b + '</ul><ul id=second><li>Public link <input type=checkbox id=z></li></ul>', change: "by('b').outerHTML='<input type=checkbox id=c>'", target: rowAll, expected: 'a,c' },
+    'column-label-switch': { body: '<table><thead><tr><th>Name</th><th id=h1>Select</th><th id=h2>Publish</th></tr></thead><tbody><tr><td>File X</td><td><input type=checkbox id=a></td><td></td></tr><tr id=y><td>File Y</td><td id=l><input type=checkbox id=b></td><td></td></tr></tbody></table>', change: "by('h1').textContent='Publish';by('h2').textContent='Select';by('l').innerHTML='<input type=checkbox id=d>'", target: rowAll, expected: 'a' },
+    'column-heading-rename': { body: '<table><thead><tr><th>Name</th><th id=h1>Select</th><th id=h2>Publish</th></tr></thead><tbody><tr><td>File X</td><td><input type=checkbox id=a></td><td></td></tr><tr id=y><td>File Y</td><td id=l><input type=checkbox id=b></td><td></td></tr></tbody></table>', change: "by('h1').textContent='Publish';by('h2').textContent='Select'", target: rowAll, expected: 'a' },
+    'span-shift-old': { body: '<table><thead><tr><th>Name</th><th>Select</th><th>Publish</th><th>Extra</th></tr></thead><tbody><tr><td>File X</td><td><input type=checkbox id=a></td><td></td><td></td></tr><tr id=y><td id=n>File Y</td><td id=l><input type=checkbox id=b></td><td id=u colspan=2></td></tr></tbody></table>', change: "by('n').colSpan=2;by('u').colSpan=1", target: rowAll, expected: 'a' },
+    'span-shift-new': { body: '<table><thead><tr><th>Name</th><th>Select</th><th>Publish</th><th>Extra</th></tr></thead><tbody><tr><td>File X</td><td><input type=checkbox id=a></td><td></td><td></td></tr><tr id=y><td id=n>File Y</td><td id=l><input type=checkbox id=b></td><td id=u colspan=2></td></tr></tbody></table>', change: "by('y').innerHTML='<td colspan=2>File Y</td><td><input type=checkbox id=d></td><td></td>'", target: rowAll, expected: 'a' },
+    'span-stable': { body: '<table><thead><tr><th>Name</th><th>Select</th><th>Publish</th><th>Extra</th></tr></thead><tbody><tr><td>File X</td><td><input type=checkbox id=a></td><td></td><td></td></tr><tr id=y><td id=n>File Y</td><td id=l><input type=checkbox id=b></td><td id=u colspan=2></td></tr></tbody></table>', change: "by('l').innerHTML='<input type=checkbox id=c>'", target: rowAll, expected: 'a,c' },
   };
 })();
 
@@ -1040,7 +1100,7 @@ try {
     tab = await open(`/r5-adv?case=${caseName}`);
     result = await batch(tab, [{ action: 'click', arguments: { target: tc.target } }]);
     const rawText = JSON.stringify(result);
-    assert.equal(rawText.includes('scopeKey') || rawText.includes('rowKey') || rawText.includes('origRowSig') || rawText.includes('targetSig') || rawText.includes('excludedIds'), false, `${caseName}: internal keys must never leak`);
+    assert.equal(rawText.includes('scopeKey') || rawText.includes('rowKey') || rawText.includes('origRowSig') || rawText.includes('targetSig') || rawText.includes('knownTypedRefs') || rawText.includes('refId'), false, `${caseName}: internal keys must never leak`);
     const foundLog = good(await call('find', { browserTab: tab, query: 'R5RES:', maxResults: 3 }));
     const actualActed = (foundLog.results?.[0]?.name ?? '').slice('R5RES:'.length).trim().split(/\s+/).filter(Boolean).join(',');
     assert.equal(actualActed, tc.expected, `${caseName}: expected "${tc.expected}", got "${actualActed}" (stopReason=${data(result).stopReason})`);
