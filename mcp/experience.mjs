@@ -18,9 +18,10 @@
 // tells the adapter which notes it showed, and in automatic mode what it did,
 // through calls.jsonl.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { appendFile, link, mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
+import { hostname } from 'node:os';
 import { pluginDataRoot } from './data-paths.mjs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -256,20 +257,58 @@ async function inspectCoexistenceLock(lock) {
   return owner ? { state: 'owned', owner, mtimeMs } : { state: 'legacy', mtimeMs };
 }
 
-// Acquire the companion .lock file while ALREADY holding this platform's kernel
+let cachedLockNamespaceId = null;
+
+// Identify the OS-kernel IPC endpoint namespace so dead same-namespace v2 locks
+// clear immediately while cross-machine, cross-container/netns, and cross-OS
+// locks never unlink each other. Fails closed to a per-process ephemeral id if
+// host identity cannot be read.
+function lockNamespaceId() {
+  if (cachedLockNamespaceId) return cachedLockNamespaceId;
+  try {
+    if (process.platform === 'linux') {
+      const bootId = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+      const netNs = readlinkSync('/proc/self/ns/net').trim();
+      if (bootId && netNs) {
+        cachedLockNamespaceId = 'linux:' + digest(`linux\0${bootId}\0${netNs}`).slice(0, 24);
+        return cachedLockNamespaceId;
+      }
+    } else if (process.platform === 'win32') {
+      const host = hostname().trim().toLowerCase();
+      let volDev = '';
+      for (const probe of [process.env.SystemRoot, process.env.windir, 'C:\\Windows', path.parse(process.execPath).root]) {
+        if (!probe) continue;
+        try {
+          volDev = statSync(probe, { bigint: true }).dev.toString(16);
+          if (volDev) break;
+        } catch {}
+      }
+      if (host && volDev) {
+        cachedLockNamespaceId = 'win32:' + digest(`win32\0${host}\0${volDev}`).slice(0, 24);
+        return cachedLockNamespaceId;
+      }
+    }
+  } catch {}
+  cachedLockNamespaceId = `${process.platform}:ephemeral:${randomUUID()}`;
+  return cachedLockNamespaceId;
+}
+
+// Acquire the companion .lock file while ALREADY holding this namespace's kernel
 // IPC mutex. Publish the full JSON payload atomically via link(tmp, lock) so a
 // SIGKILL can never leave a 0-byte lock file behind.
 //
 // Ownership domains are strictly disjoint:
-// - Because this platform's kernel IPC mutex guarantees no other live v2 peer
-//   on this platform can enter concurrently, a leftover { v: 2, host: self }
-//   lock is mathematically proven crashed and cleared immediately (0 ms).
-// - Foreign-host v2 locks (Windows <-> WSL2 shared directory), older v1 locks,
-//   and 0-byte legacy locks are NEVER unlinked automatically (fail closed with
-//   EXPERIENCE_BUSY), eliminating cross-host concurrent stale-reclaim races.
+// - Because this namespace's kernel IPC mutex guarantees no other live v2 peer
+//   in the same endpoint namespace can enter concurrently, a leftover
+//   { v: 2, host: lockNamespaceId() } lock is mathematically proven crashed and
+//   cleared immediately (0 ms).
+// - Foreign-namespace v2 locks (Windows <-> WSL2, distinct containers/netns, or
+//   distinct machines sharing a folder), older v1 locks, and 0-byte legacy locks
+//   are NEVER unlinked automatically (fail closed with EXPERIENCE_BUSY).
 async function acquireCoexistenceLockFile(lock, deadline, { hasKernelLock = true } = {}) {
   const token = randomUUID();
-  const payload = JSON.stringify({ pid: process.pid, token, v: 2, host: process.platform });
+  const namespaceId = lockNamespaceId();
+  const payload = JSON.stringify({ pid: process.pid, token, v: 2, host: namespaceId });
   const tmp = lock + '.' + randomUUID() + '.tmp';
   let useLink = true;
   await writeFile(tmp, payload, 'utf8');
@@ -319,7 +358,7 @@ async function acquireCoexistenceLockFile(lock, deadline, { hasKernelLock = true
         if (Date.now() >= deadline) throw busyLockError();
         const inspected = await inspectCoexistenceLock(lock);
         if (inspected.state === 'missing') continue;
-        if (hasKernelLock && inspected.state === 'owned' && inspected.owner.v === 2 && inspected.owner.host === process.platform) {
+        if (hasKernelLock && inspected.state === 'owned' && inspected.owner.v === 2 && inspected.owner.host === namespaceId) {
           const staleToken = inspected.owner.token;
           try {
             await retryWindowsFs(async () => {
@@ -332,7 +371,7 @@ async function acquireCoexistenceLockFile(lock, deadline, { hasKernelLock = true
           } catch {}
           continue;
         }
-        // Foreign-host v2 lock, legacy/v1 lock, or unreadable lock: fail closed.
+        // Foreign-namespace v2 lock, legacy/v1 lock, or unreadable lock: fail closed.
         if (Date.now() >= deadline) throw busyLockError();
         await delay(Math.min(20, Math.max(1, deadline - Date.now())));
       }

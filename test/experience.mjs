@@ -837,14 +837,20 @@ assert.ok(lateRequests.at(-1).messages[0].content[0].text.includes('press_keys')
       const raceApp = learning.appForImage('RaceApp.exe');
       await learning.saveNote(raceApp, { text: 'Seed' });
       const [appJson] = (await fsp.readdir(path.join(stressDir, 'apps'))).filter((f) => f.endsWith('.json'));
-      // Leftover crashed same-platform v2 lock and abandoned .reclaim file must
+      const appJsonPath = path.join(stressDir, 'apps', appJson);
+      let myNamespaceId = null;
+      await learning.withLock(appJsonPath, async () => {
+        myNamespaceId = JSON.parse(await readFile(appJsonPath + '.lock', 'utf8')).host;
+      });
+      assert.match(myNamespaceId, /^(?:win32|linux):[0-9a-f]{24}$/);
+      // Leftover crashed same-namespace v2 lock and abandoned .reclaim file must
       // never block concurrent saveNote writers.
       writeFileSync(
-        path.join(stressDir, 'apps', appJson + '.lock'),
-        JSON.stringify({ pid: 99999999, token: 'crashed-v2-stress', v: 2, host: process.platform }),
+        appJsonPath + '.lock',
+        JSON.stringify({ pid: 99999999, token: 'crashed-v2-stress', v: 2, host: myNamespaceId }),
         'utf8'
       );
-      writeFileSync(path.join(stressDir, 'apps', appJson + '.lock.reclaim'), 'legacy-reclaim', 'utf8');
+      writeFileSync(appJsonPath + '.lock.reclaim', 'legacy-reclaim', 'utf8');
       const results = await Promise.all(
         Array.from({ length: 8 }, (_, idx) => new Promise((resolve) => {
           const c = fork(import.meta.filename, ['--lock-helper', 'saveNote', stressDir, `Writer-${idx}`], { silent: true, windowsHide: true });
@@ -924,20 +930,29 @@ assert.ok(lateRequests.at(-1).messages[0].content[0].text.includes('press_keys')
     }
     {
       // Disjoint ownership & atomic link() publication:
-      // (a) legacy 0-byte locks, v1 locks (even dead/aged), and foreign-host v2 locks
-      //     are NEVER unlinked automatically (eliminating cross-host stale-reclaim races);
-      // (b) same-platform crashed v2 locks clear immediately (0 ms) under kernel mutex;
+      // (a) legacy 0-byte locks, v1 locks (even dead/aged), foreign-platform v2
+      //     locks, and same-platform foreign-namespace v2 locks (e.g. another
+      //     container/netns or machine sharing a folder) are NEVER unlinked;
+      // (b) same-namespace crashed v2 locks clear immediately (0 ms) under kernel mutex;
       // (c) active lock file is published atomically with full v2 payload and cleaned on release.
       const coDir = path.join(dir, 'lock-coexist');
       await mkdir(coDir, { recursive: true });
       const coFile = path.join(coDir, 'calls.jsonl');
       const coLock = coFile + '.lock';
+      let myNamespaceId = null;
+      await learning.withLock(coFile, async () => {
+        myNamespaceId = JSON.parse(await readFile(coLock, 'utf8')).host;
+      });
+      assert.match(myNamespaceId, /^(?:win32|linux):[0-9a-f]{24}$/);
       const oldTime = new Date(Date.now() - 25000);
-      const foreignHost = process.platform === 'win32' ? 'linux' : 'win32';
+      const foreignPlatform = process.platform === 'win32' ? 'linux' : 'win32';
+      const samePlatformForeignNs = `${process.platform}:${myNamespaceId.endsWith('0') ? '1'.repeat(24) : '0'.repeat(24)}`;
       for (const [label, body] of [
         ['legacy-empty', ''],
         ['v1-dead', JSON.stringify({ pid: 99999999, token: 'dead-v1' })],
-        ['foreign-v2', JSON.stringify({ pid: 12345, token: 'foreign-v2', v: 2, host: foreignHost })],
+        ['foreign-platform-v2', JSON.stringify({ pid: 12345, token: 'foreign-v2', v: 2, host: `${foreignPlatform}:${'a'.repeat(24)}` })],
+        ['same-platform-foreign-ns-v2', JSON.stringify({ pid: 12345, token: 'foreign-ns-v2', v: 2, host: samePlatformForeignNs })],
+        ['bare-platform-v2', JSON.stringify({ pid: 12345, token: 'bare-platform-v2', v: 2, host: process.platform })],
       ]) {
         writeFileSync(coLock, body, 'utf8');
         utimesSync(coLock, oldTime, oldTime);
@@ -945,17 +960,17 @@ assert.ok(lateRequests.at(-1).messages[0].content[0].text.includes('press_keys')
         assert.equal(existsSync(coLock), true, `${label} lock must never be stolen`);
         await unlink(coLock);
       }
-      // Same-platform crashed v2 lock (0 ms old, fresh mtime) clears immediately under kernel mutex.
-      writeFileSync(coLock, JSON.stringify({ pid: 99999999, token: 'crashed-v2', v: 2, host: process.platform }), 'utf8');
+      // Same-namespace crashed v2 lock (0 ms old, fresh mtime) clears immediately under kernel mutex.
+      writeFileSync(coLock, JSON.stringify({ pid: 99999999, token: 'crashed-v2', v: 2, host: myNamespaceId }), 'utf8');
       const t0 = Date.now();
       let seenPayload = null;
       assert.equal(await learning.withLock(coFile, async () => {
         seenPayload = JSON.parse(await readFile(coLock, 'utf8'));
         return 'instant-v2';
       }), 'instant-v2');
-      assert.ok(Date.now() - t0 < 1000, 'crashed same-platform v2 lock must clear immediately');
+      assert.ok(Date.now() - t0 < 1000, 'crashed same-namespace v2 lock must clear immediately');
       assert.equal(seenPayload?.v, 2);
-      assert.equal(seenPayload?.host, process.platform);
+      assert.equal(seenPayload?.host, myNamespaceId);
       assert.equal(seenPayload?.pid, process.pid);
       assert.equal(existsSync(coLock), false);
     }
