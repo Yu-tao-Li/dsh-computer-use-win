@@ -442,6 +442,76 @@ try {
   await bothStoresRoute({ method: 'GET', url: '/dsh-computer-use-win/api/browser-extension?hl=en', headers: { 'x-wcu-request': '1' } }, { writeHead() {}, end(body) { bothEn = JSON.parse(body).browsers; } });
   assert.deepEqual(bothZh.map(b => [b.id, b.store, b.altStore ?? null]), [['edge', edgeUrl + '?hl=zh-CN', chromeUrl + '?hl=zh-CN'], ['chrome', chromeUrl + '?hl=zh-CN', null]]);
   assert.deepEqual(bothEn.map(b => [b.id, b.store, b.altStore ?? null]), [['edge', edgeUrl + '?hl=en', chromeUrl + '?hl=en'], ['chrome', chromeUrl + '?hl=en', null]]);
+  // Issue #159: settings card discovery follows extensionBrowsersFor(settings),
+  // exposing official store link for custom-path Chrome while keeping openStore
+  // strictly gated to standard install roots (launchableBrowsers).
+  {
+    const customOnlyData = mkdtempSync(path.join(os.tmpdir(), 'wcu-extension-159-route-'));
+    const customStateFile = path.join(customOnlyData, 'browser-extension.json');
+    let currentSettings = { browserApp: 'custom', browserPath: customChrome };
+    let currentEnv = {};
+    const customOpenCalls = [];
+    let customSetupCalls = 0;
+    const customRoute = createBrowserExtensionHandler({
+      allowed: () => true,
+      stateFile: customStateFile,
+      localAppData: customOnlyData,
+      hostName: `${hostName}.159`,
+      browsers: () => extensionBrowsersFor(currentSettings, currentEnv),
+      launchableBrowsers: () => installedBrowsers(currentEnv),
+      stores: { ...publicStores, edge: stores.edge },
+      setup: async () => { customSetupCalls++; return { registrations: { chrome: 'added', edge: 'added' } }; },
+      openStore: async (browser, url) => { customOpenCalls.push([browser, url]); },
+    });
+    const ask159 = async (method, url = '/dsh-computer-use-win/api/browser-extension') => {
+      const reply = {};
+      await customRoute({ method, url, headers: { host: '127.0.0.1:7000', 'x-wcu-request': '1' } },
+        { writeHead: status => { reply.status = status; }, end: text => { reply.body = JSON.parse(text); } });
+      return reply;
+    };
+    try {
+      const firstOnly = await ask159('GET', '/dsh-computer-use-win/api/browser-extension?hl=zh-CN');
+      assert.equal(firstOnly.status, 200);
+      assert.deepEqual(
+        firstOnly.body.browsers.map(b => [b.id, b.installed, b.canOpenStore, Boolean(b.customPath), b.store]),
+        [['chrome', true, false, true, chromeUrl + '?hl=zh-CN']],
+        'Custom-path-only Chrome with zero seen/live history still surfaces official store URL and customPath flag'
+      );
+      const blockedOpen = await ask159('POST', '/dsh-computer-use-win/api/browser-extension?openStore=chrome&hl=zh-CN');
+      assert.equal(blockedOpen.status, 404, 'openStore must refuse custom-path-only Chrome and never spawn browserPath');
+      assert.equal(customSetupCalls, 0);
+      assert.deepEqual(customOpenCalls, []);
+
+      // Hot-switching to an invalid custom path removes Chrome immediately.
+      currentSettings = { browserApp: 'custom', browserPath: electronFake };
+      assert.deepEqual((await ask159('GET')).body.browsers, []);
+
+      // Standard Edge + custom Chrome coexist: Edge can launch store, custom Chrome cannot.
+      currentEnv = { ProgramFiles: programs };
+      currentSettings = { browserApp: 'custom', browserPath: customChrome };
+      const mixed = await ask159('GET', '/dsh-computer-use-win/api/browser-extension?hl=en');
+      assert.deepEqual(
+        mixed.body.browsers.map(b => [b.id, b.installed, b.canOpenStore, Boolean(b.customPath), b.store]),
+        [
+          ['edge', true, true, false, edgeUrl + '?hl=en'],
+          ['chrome', true, false, true, chromeUrl + '?hl=en'],
+        ]
+      );
+      assert.equal((await ask159('POST', '/dsh-computer-use-win/api/browser-extension?openStore=edge&hl=en')).status, 200);
+      assert.deepEqual(customOpenCalls, [['edge', edgeUrl + '?hl=en']]);
+      assert.equal((await ask159('POST', '/dsh-computer-use-win/api/browser-extension?openStore=chrome&hl=en')).status, 404);
+      assert.equal(customOpenCalls.length, 1, 'Custom-path Chrome must still never trigger openStore');
+
+      // After connecting from custom-path Chrome, GET reflects connected: true.
+      writeFileSync(customStateFile, JSON.stringify({ browsers: [{ id: 'c1', app: 'chrome', product: 'Chrome/134.0.0.0' }] }));
+      const connected = (await ask159('GET')).body.browsers.find(b => b.id === 'chrome');
+      assert.equal(connected.connected, true);
+      assert.equal(connected.customPath, true);
+      assert.equal(connected.canOpenStore, false);
+    } finally {
+      rmSync(customOnlyData, { recursive: true, force: true });
+    }
+  }
   const off = createBrowserExtensionHandler({ allowed: () => false, localAppData });
   const closed = {}; await off({ method: 'GET', headers: { 'x-wcu-request': '1' } }, { writeHead: status => { closed.status = status; }, end: text => { closed.body = JSON.parse(text); } });
   assert.deepEqual(closed.body, { ok: true, available: false, profileFolder: process.env.WCU_BROWSER_PROFILE || path.join(localAppData, 'dsh-computer-use-win', 'agent-browser'), browsers: [] });

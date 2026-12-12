@@ -677,10 +677,70 @@ app.whenReady().then(async()=>{
   await evaluate("document.querySelector('[data-wincu-ask-dsh=extension-local] button').click()");
   assert.equal(await evaluate('window.copiedText'),localPrompt,'The local button copies the local prompt');
   await evaluate("delete navigator.clipboard;document.querySelector('[data-wincu-browser-fallback] > summary').click();void 0");
-  await evaluate("Object.assign(window.extensionState.browsers[0],{inProfile:null,store:null,seenAt:'2026-11-30T05:00:00.000Z'});void 0");
-  await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionSeen'");
+  // Issue #159: custom-path Chrome refreshes extension state on browserApp/browserPath
+  // changes, prefers the custom browser when opening the guide, registers native host
+  // via POST when unregistered, and shows copyable official store URL instead of a
+  // broken openStore button.
   await evaluate("document.querySelector('[data-wincu-extension-fold]').click()");
   await until("!document.querySelector('[data-wincu-extension-guide]')");
+  await evaluate(`(()=>{
+    window._savedExtensionBrowsers=JSON.parse(JSON.stringify(window.extensionState.browsers));
+    window.extensionState.browsers=[
+      {id:'edge',installed:true,registered:true,connected:false,seenAt:null,page:'edge://extensions',inProfile:null,store:'https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga',canOpenStore:true},
+      {id:'chrome',installed:true,registered:false,connected:false,seenAt:null,page:'chrome://extensions',inProfile:null,store:'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp',canOpenStore:false,customPath:true}
+    ];
+    window.fetchCalls=[];
+    window.snapshot={...window.snapshot,revision:window.snapshot.revision+1,value:{...window.snapshot.value,browserApp:'custom',browserPath:'D:\\\\Portable\\\\Chrome\\\\chrome.exe'}};
+    for(const fn of window.listeners)fn();
+  })()`);
+  await until("window.fetchCalls.some(c=>c.url==='/dsh-computer-use-win/api/browser-extension'&&c.method==='GET')");
+  await evaluate("window.fetchCalls=[];document.querySelector('[data-wincu-extension-install]').click()");
+  await until("document.querySelector('[data-wincu-extension-guide=chrome]')?.dataset.wincuExtensionWay==='store'");
+  await until("window.fetchCalls.some(c=>c.url==='/dsh-computer-use-win/api/browser-extension'&&c.method==='POST')");
+  const customStoreGuide=await evaluate(`(()=>{
+    const g=document.querySelector('[data-wincu-extension-guide=chrome]');
+    return {
+      hasOpenButton:!!g.querySelector('[data-wincu-open-extension-store]'),
+      hasManualStep:!!g.querySelector('[data-wincu-store-manual]'),
+      manualCode:g.querySelector('[data-wincu-store-manual] code')?.textContent??null,
+      hasAskDsh:!!g.querySelector('[data-wincu-ask-dsh=extension-store]'),
+      openStoreCalls:window.fetchCalls.filter(c=>c.url.includes('openStore=')).length,
+    };
+  })()`);
+  assert.deepEqual(customStoreGuide,{
+    hasOpenButton:false,
+    hasManualStep:true,
+    manualCode:'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN',
+    hasAskDsh:true,
+    openStoreCalls:0,
+  },'Custom-path Chrome renders manual store URL + copy button and never offers openStore');
+  // Hot-switching to an invalid path when only a connected browser remains closes the guide
+  // rather than showing setup steps for the already-connected browser.
+  await evaluate(`(()=>{
+    window.extensionState.browsers=[
+      {id:'edge',installed:true,registered:true,connected:true,seenAt:'2026-11-30T05:00:00.000Z',page:'edge://extensions',inProfile:null,store:'https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga',canOpenStore:true}
+    ];
+    window.fetchCalls=[];
+    window.snapshot={...window.snapshot,revision:window.snapshot.revision+1,value:{...window.snapshot.value,browserPath:'D:\\\\Missing\\\\chrome.exe'}};
+    for(const fn of window.listeners)fn();
+  })()`);
+  await until("window.fetchCalls.some(c=>c.url==='/dsh-computer-use-win/api/browser-extension'&&c.method==='GET')&&!document.querySelector('[data-wincu-extension-guide]')&&!document.querySelector('[data-wincu-extension-install]')");
+  // Hot-switching to an empty browser list also hides install and guide cleanly.
+  await evaluate(`(()=>{
+    window.extensionState.browsers=[];
+    window.fetchCalls=[];
+    window.snapshot={...window.snapshot,revision:window.snapshot.revision+1,value:{...window.snapshot.value,browserPath:'D:\\\\Missing2\\\\chrome.exe'}};
+    for(const fn of window.listeners)fn();
+  })()`);
+  await until("window.fetchCalls.some(c=>c.url==='/dsh-computer-use-win/api/browser-extension'&&c.method==='GET')&&!document.querySelector('[data-wincu-extension-guide]')&&!document.querySelector('[data-wincu-extension-install]')");
+  await evaluate(`(()=>{
+    window.extensionState.browsers=window._savedExtensionBrowsers;
+    delete window._savedExtensionBrowsers;
+    Object.assign(window.extensionState.browsers[0],{inProfile:null,store:null,seenAt:'2026-11-30T05:00:00.000Z'});
+    window.snapshot={...window.snapshot,revision:window.snapshot.revision+1,value:{...window.snapshot.value,browserApp:'default',browserPath:''}};
+    for(const fn of window.listeners)fn();
+  })()`);
+  await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionSeen'");
   await evaluate("window.extensionState.nativeHostIssue='policy-blocked';void 0");
   await until("document.querySelector('[data-wincu-extension-host-issue=policy-blocked]')?.textContent.includes('Windows 应用控制')");
   assert.ok(await evaluate("document.querySelector('[data-wincu-extension-host-issue]').textContent.includes('DSH 专用浏览器')"));

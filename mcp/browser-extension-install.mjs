@@ -432,6 +432,7 @@ export const EXTENSION_PAGES = { edge: 'edge://extensions', chrome: 'chrome://ex
 // once a minute, and again right after a setup.
 const REGISTRATIONS_TTL_MS = 60000;
 export function createBrowserExtensionHandler({ allowed = () => false, stateFile, setup = async () => { }, localAppData, hostName = HOST_NAME, reg = runReg, browsers = () => installedBrowsers(),
+  launchableBrowsers = browsers,
   stores = EXTENSION_STORES, openStore = openBrowserStore, profiles = browser => extensionInProfiles(browser, { localAppData, ids: extensionIds(stores) }),
   getSetupResult = () => null, inWsl = IN_WSL } = {}) {
   let registrations = null, askedAt = 0;
@@ -451,7 +452,9 @@ export function createBrowserExtensionHandler({ allowed = () => false, stateFile
     const openIn = query.get('openStore');
     if (openIn !== null) {
       if (request.method !== 'POST') return send(405, { ok: false });
-      const store = browsers().includes(openIn) ? storeFor(openIn, stores, hl) : null;
+      // Never spawn user-configured arbitrary browserPath executables; only
+      // standard install roots reported by launchableBrowsers may open the store.
+      const store = launchableBrowsers().includes(openIn) ? storeFor(openIn, stores, hl) : null;
       if (!store) return send(404, { ok: false });
       try {
         const ready = await setup();
@@ -472,6 +475,7 @@ export function createBrowserExtensionHandler({ allowed = () => false, stateFile
     let live = [];
     try { live = JSON.parse(await readFile(stateFile, 'utf8')).browsers ?? []; } catch { }
     const installed = browsers();
+    const launchable = launchableBrowsers();
     const ids = [...new Set([...installed, ...Object.keys(state.seen ?? {}), ...live.map(item => item.app)])].filter(id => EXTENSION_PAGES[id]);
     // inProfile: what the browser's own profiles say (installed, switched
     // on), so a closed browser and a switched-off extension read differently.
@@ -482,11 +486,15 @@ export function createBrowserExtensionHandler({ allowed = () => false, stateFile
         const connected = live.find(item => item.app === id), seen = state.seen?.[id];
         const store = storeFor(id, stores, hl);
         const altStore = id === 'edge' && store?.name === 'edge' ? storeFor('chrome', stores, hl) : null;
-        return { id, installed: installed.includes(id), registered: Boolean(state.registrations[id]), connected: Boolean(connected),
+        const isInstalled = installed.includes(id);
+        const canOpenStore = Boolean(store && launchable.includes(id));
+        const customPath = isInstalled && !launchable.includes(id);
+        return { id, installed: isInstalled, registered: Boolean(state.registrations[id]), connected: Boolean(connected),
           ...(live.some(item => item.app === id && item.updatePending === true) ? { updatePending: true } : {}),
           product: connected?.product ?? seen?.product ?? null, seenAt: seen?.at ?? null, page: EXTENSION_PAGES[id],
           inProfile: inProfiles[id] ? { installed: inProfiles[id].installed, enabled: inProfiles[id].enabled } : null,
-          store: store?.url ?? null, ...(altStore ? { altStore: altStore.url } : {}), ...(id === 'edge' && store?.name === 'chrome' ? { otherStore: true } : {}) };
+          store: store?.url ?? null, canOpenStore, ...(customPath ? { customPath: true } : {}),
+          ...(altStore ? { altStore: altStore.url } : {}), ...(id === 'edge' && store?.name === 'chrome' ? { otherStore: true } : {}) };
       }) });
   };
 }
