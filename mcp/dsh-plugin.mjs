@@ -14,7 +14,7 @@ import { installLearner, createExperienceHandler, EXPERIENCE_ROUTE } from './exp
 import { applyLearnedRecallPreStep, attachLearnedRecallToAssembly, extractClaimedHumanPrompt, hasExplicitLearningIntent } from './learned-index.mjs';
 import { systemLocale } from './overlay-strings.mjs';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { DESKTOP_ONLY_TOOLS } from './catalog.mjs';
+import { DESKTOP_ONLY_TOOLS, TOOL_NAMES } from './catalog.mjs';
 import { installHostPolicy, isWincuTool } from './policy.mjs';
 import {
   SESSION_TOOLS_ROUTE,
@@ -401,14 +401,18 @@ export async function apply(ctx, config) {
   const syncAgentRestriction = agent => {
     const unchanged = () => ({ changed: false, ready: agent ? agentRestrictions.get(agent)?.ready : undefined });
     if (!agent || syncingAgents.has(agent)) return unchanged();
-    if (!agent.ctx || typeof ctx.tools?.schemas !== 'function') return unchanged();
+    if (!agent.ctx || !ctx.tools) return unchanged();
     if (typeof ctx.tools?.restrict !== 'function' && typeof agent.ctx.tools?.restrict !== 'function') return unchanged();
     const canInject = typeof agent.ctx.inject === 'function';
     if (!canInject && typeof agent.ctx.tools?.restrict !== 'function') return unchanged();
     syncingAgents.add(agent);
     try {
       const { computerUse, browser } = resolveSessionState({ agent, session: agent.session, sessionId: agent.session?.id ?? agent.id });
-      const registeredWincu = ctx.tools.schemas().map(t => t.name).filter(isWincuTool);
+      // DSH 0.3 permits denying names before registration. Its PTC root only
+      // lists run_code, so enumerating getAll() would miss program bindings.
+      const registeredWincu = typeof ctx.tools.schemas === 'function'
+        ? ctx.tools.schemas().map(t => t.name).filter(isWincuTool)
+        : TOOL_NAMES.map(name => 'mcp__wincu__windows_computer_use_' + name);
       let denyList = [];
       if (!computerUse && !browser) {
         denyList = registeredWincu;
@@ -496,6 +500,36 @@ export async function apply(ctx, config) {
     if (!sessionId && !agent.session) return undefined;
     return resolveSessionState({ agent, session: agent.session, sessionId });
   };
+  // DSH 0.3 appends tools after the prompt waterfall. Project the returned
+  // schemas only: ToolStep checks the identity of registered definitions.
+  ctx.inject(['tools','systemPrompt'], owner => {
+    const prompt = owner.systemPrompt;
+    if (typeof owner.tools.setRoot !== 'function' || typeof prompt.assemble !== 'function') return;
+    const previous = Object.getOwnPropertyDescriptor(prompt, 'assemble');
+    const read = prompt.assemble;
+    let prepare = context => {
+      const agent = context?.agent ?? context?.scope;
+      const session = agent?.session ?? context?.session;
+      const sessionId = session?.id ?? agent?.id ?? context?.sessionId;
+      if (!sessionId || disposedAgents.has(agent)) return;
+      return { agent, session, sessionId, ready: agent && syncAgentRestriction(agent).ready };
+    };
+    async function assemble(...args) {
+      const view = prepare?.(args[0]);
+      if (view?.ready) await view.ready;
+      const result = await read.apply(this, args);
+      if (!view || !prepare || disposedAgents.has(view.agent) || !Array.isArray(result?.tools)) return result;
+      const tools = sessionToolDefinitions(result.tools, resolveSessionState(view));
+      return tools === result.tools ? result : { ...result, tools };
+    }
+    Object.defineProperty(prompt, 'assemble', { configurable: true, writable: true, value: assemble });
+    return () => {
+      prepare = undefined;
+      if (Object.getOwnPropertyDescriptor(prompt, 'assemble')?.value !== assemble) return;
+      if (previous) Object.defineProperty(prompt, 'assemble', previous);
+      else delete prompt.assemble;
+    };
+  });
   ctx.inject(['tools'], owner => {
     const registry = owner.tools;
     // 0.2.2 executors read declarations from definitions(scope, toolSet) outside

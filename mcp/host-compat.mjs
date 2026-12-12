@@ -3,7 +3,7 @@
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url);
 const bridgePackage='@deepseek-ai/dsh-mcp-client/package.json';
-const testedBridges=new Set(['0.1.0-rc.6','0.1.0-rc.7','0.2.1-rc.2','0.2.2-rc.1','0.2.2-rc.3','0.2.2-rc.5']);
+const testedBridges=new Set(['0.1.0-rc.6','0.1.0-rc.7','0.2.1-rc.2','0.2.2-rc.1','0.2.2-rc.3','0.2.2-rc.5','0.3.0-alpha.1']);
 export const settingsMode=service=>typeof service?.register==='function'?'namespace':'entry';
 export const profileFiber=entry=>entry?.fiber?.ctx?.fiber??entry?.fiber;
 export const findOwnEntry=(entries,fiber)=>entries.find(entry=>entry===fiber.entry)??entries.find(entry=>profileFiber(entry)===fiber);
@@ -26,11 +26,16 @@ export function bridgeSupport(){
   return {version,tested:testedBridges.has(version),legacyApprovalUiUnverified:/^0\.1\./.test(version),peerMismatches};
 }
 
+// Native tool registries replaced schemas() in DSH 0.3.
+export function hostTools(tools,scope){
+  return typeof tools?.schemas==='function'?tools.schemas(scope):tools?.getAll?.(scope);
+}
+
 export function bridgeDiagnostics(bridge, connection, tools, configuredToolCount, peerMismatches){
   let status, registeredToolCount;
   try { if(connection)status=bridge.connectionStatusOf?.(connection)?.current(); } catch {}
   try {
-    const schemas=tools?.schemas?.();
+    const schemas=hostTools(tools);
     if(Array.isArray(schemas))registeredToolCount=schemas.filter(tool=>tool?.name?.startsWith('mcp__wincu__')).length;
   } catch {}
   return {
