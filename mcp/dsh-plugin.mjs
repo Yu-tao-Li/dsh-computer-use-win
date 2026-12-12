@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_SETTINGS, normalizeSettings, enabledToolsForSettings, toolSelectionKey, repairStaleSettings, vmTargetOf } from './settings.mjs';
 import {createSettingsFields} from './settings-schema.mjs';
-import { BROWSER_EXTENSION_ROUTE, createBrowserExtensionHandler, createExtensionHostSetup, extensionPaths, extensionPipe, extensionSetupAllowed, installExtensionHost } from './browser-extension-install.mjs';
+import { BROWSER_EXTENSION_ROUTE, createBrowserExtensionHandler, createExtensionHostSetup, extensionBrowsersFor, extensionPaths, extensionPipe, extensionSetupAllowed, installedBrowsers, installExtensionHost } from './browser-extension-install.mjs';
 import { atomicJson, atomicJsonAsync, IN_WSL } from './takeover.mjs';
 import { installActivity } from './activity.mjs';
 import { installLearner, createExperienceHandler, EXPERIENCE_ROUTE } from './experience-learner.mjs';
@@ -661,12 +661,15 @@ export async function apply(ctx, config) {
       try { return owner.webServer.register({ kind: 'exact', path: EXPERIENCE_ROUTE, handler: createExperienceHandler({ status: () => learner.status(), reviewNow: () => learner.reviewNow() }) }); }
       catch (error) { owner.logger.warn('dsh-computer-use-win: the self-learning route is unavailable: %s', error?.message ?? error); return () => {}; }
     });
-    // #112: the settings page's browser extension card.
+    // #112 / #159: the settings page's browser extension card.
     if (typeof owner.webServer.register === 'function') {
+      const latestSettings = () => { try { return readSavedConfig() ?? desired; } catch { return desired; } };
       registerRoute(BROWSER_EXTENSION_ROUTE, createBrowserExtensionHandler({
         allowed: () => Boolean(runtime.browserExtension), stateFile: runtime.browserExtension?.stateFile,
+        browsers: () => extensionBrowsersFor(latestSettings()),
+        launchableBrowsers: () => installedBrowsers(),
         getSetupResult: () => extensionHost.getResult(),
-        setup: () => extensionHost.setup(desired),
+        setup: () => extensionHost.setup(latestSettings()),
       }));
       registerRoute(NPM_UPDATE_ROUTE, npmUpdate);
     }
@@ -1041,6 +1044,7 @@ export async function apply(ctx, config) {
       desiredJson = json;
       desiredKey = toolSelectionKey(desired);
       settingsChangedAt = Date.now();
+      ensureExtensionHost(desired);
       syncAllAgents();
       syncWincuCommand();
     }

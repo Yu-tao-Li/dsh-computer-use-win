@@ -1606,18 +1606,46 @@ window.__ModuleLoader__.load({
       },[loadSignInStore,signInStore?.applying,view.browserEnabled,view.browserApp]);
       const keptFolder=signInStore?.profileFolder || extension?.profileFolder || (extension ? '%LOCALAPPDATA%\\dsh-computer-use-win\\agent-browser' : null); // Hosts predating #117
       const extensionOn=view.browserEnabled&&view.browserExtension!==false&&supportsSetting('browserExtension');
-      const loadExtension=(method='GET')=>requestJson(BROWSER_EXTENSION_ROUTE,{method,...(method==='POST'?{body:{}}:{}),headers:{'x-wcu-request':'1'},timeoutMs:30000})
-        .then(({status,data})=>{if(status===200&&data?.ok)setExtension(data);}).catch(()=>{});
+      const extensionSeqRef=React.useRef(0);
+      const extensionPostInFlightRef=React.useRef(0);
+      const loadExtension=(method='GET',{poll=false}={})=>{
+        if(poll&&extensionPostInFlightRef.current>0)return Promise.resolve();
+        const seq=++extensionSeqRef.current;
+        if(method==='POST')extensionPostInFlightRef.current++;
+        return requestJson(BROWSER_EXTENSION_ROUTE,{method,...(method==='POST'?{body:{}}:{}),headers:{'x-wcu-request':'1'},timeoutMs:30000})
+          .then(({status,data})=>{if(extensionSeqRef.current===seq&&status===200&&data?.ok)setExtension(data);})
+          .catch(()=>{})
+          .finally(()=>{if(method==='POST')extensionPostInFlightRef.current=Math.max(0,extensionPostInFlightRef.current-1);});
+      };
       const extensionConnected=Boolean(extension?.browsers?.some(item=>item.connected));
       const extensionSeen=Boolean(extension?.browsers?.some(item=>item.seenAt||item.inProfile?.installed));
-      React.useEffect(()=>{if(supportsSetting('browserExtension'))void loadExtension();},[extensionOn]);
+      React.useEffect(()=>{if(supportsSetting('browserExtension'))void loadExtension();},[extensionOn,saved.browserApp,saved.browserPath]);
       React.useEffect(()=>{
         if(!extensionOn||!(extensionGuide||extensionSeen||extensionConnected))return;
-        const timer=setInterval(()=>void loadExtension(),extensionConnected?5000:3000);
+        const timer=setInterval(()=>void loadExtension('GET',{poll:true}),extensionConnected?5000:3000);
         return ()=>clearInterval(timer);
       },[extensionOn,extensionConnected,extensionGuide,extensionSeen]);
-      const guideConnected=Boolean(extension?.browsers?.some(entry=>entry.id===guideBrowser&&entry.connected));
-      React.useEffect(()=>{if(guideConnected){setExtensionGuide(false);setBrowserFallback(false);}},[guideConnected]);
+      const pickGuideBrowser=(browsers,prefer,current)=>{
+        const available=(browsers??[]).filter(entry=>entry.installed&&!entry.connected);
+        const ids=available.map(entry=>entry.id);
+        const customId=view.browserApp==='custom'?available.find(entry=>entry.customPath)?.id:undefined;
+        const directStore=available.find(entry=>entry.store&&!entry.otherStore)?.id;
+        return [prefer,customId,current,view.browserApp,directStore,'edge',...ids].find(name=>ids.includes(name))??'';
+      };
+      const guideEntry=extension?.browsers?.find(entry=>entry.id===guideBrowser);
+      const guideConnected=Boolean(guideEntry?.connected);
+      React.useEffect(()=>{
+        if(!extensionGuide||!extension?.available)return;
+        if(guideConnected){setExtensionGuide(false);setBrowserFallback(false);return;}
+        if(guideEntry?.installed)return;
+        const nextId=pickGuideBrowser(extension.browsers);
+        if(!nextId){setExtensionGuide(false);setBrowserFallback(false);setGuideBrowser('');return;}
+        setStoreError('');setGuideBrowser(nextId);
+        const nextEntry=extension.browsers.find(entry=>entry.id===nextId);
+        const willOpenFallback=!nextEntry.store&&!nextEntry.inProfile?.installed&&!browserFallback;
+        if(willOpenFallback)setBrowserFallback(true);
+        if(nextEntry.inProfile?.installed||(!nextEntry.registered&&!willOpenFallback))void loadExtension('POST');
+      },[extensionGuide,extension,guideBrowser,guideEntry,guideConnected,view.browserApp]);
       // Auto-update installs nothing where the plugin cannot install (a
       // command-line `dsh web`), so the switch locks there. Asked only with
       // Auto-check on: with it off, the switch is locked anyway.
@@ -1916,15 +1944,13 @@ window.__ModuleLoader__.load({
       // registers the host for browsers installed since DSH started. Turn
       // on opens it for the browser where the extension is switched off.
       const openExtensionGuide=prefer=>{
-        const installed=extension?.browsers?.filter(entry=>entry.installed&&!entry.connected)??[];
-        const ids=installed.map(entry=>entry.id);
-        const directStore=installed.find(entry=>entry.store&&!entry.otherStore)?.id;
-        const id=[prefer,guideBrowser,view.browserApp,directStore,'edge',...ids].find(name=>ids.includes(name));
+        const id=pickGuideBrowser(extension?.browsers,prefer,guideBrowser);
         if(!id)return;
         setStoreError('');setGuideBrowser(id);setExtensionGuide(true);
-        const entry=installed.find(entry=>entry.id===id);
-        if(!entry.store&&!entry.inProfile?.installed)setBrowserFallback(true);
-        if(entry.inProfile?.installed)void loadExtension('POST');
+        const entry=extension.browsers.find(item=>item.id===id);
+        const willOpenFallback=!entry.store&&!entry.inProfile?.installed&&!browserFallback;
+        if(willOpenFallback)setBrowserFallback(true);
+        if(entry.inProfile?.installed||(!entry.registered&&!willOpenFallback))void loadExtension('POST');
       };
       const storeHl=(value=>value==='zh-CN'||value==='en'?value:'')(t('extensionStoreHl'));
       const localizeStoreUrl=url=>{
@@ -2087,7 +2113,7 @@ window.__ModuleLoader__.load({
                     !hostIssue&&!extensionBlocked&&extensionOn&&extension?.available&&extension.browsers.some(entry=>entry.installed&&!entry.connected)&&!extensionGuide&&
                       button(connectedBrowser?'extensionAddBrowserShort':offBrowser?'extensionEnable':seenBrowser?'extensionReinstall':'extensionInstall',{className:'wcu-compact-action','data-wincu-extension-install':true,
                         title:connectedBrowser?t('extensionAddBrowser'):undefined,'aria-label':connectedBrowser?t('extensionAddBrowser'):undefined,
-                        disabled,onClick:()=>openExtensionGuide(offBrowser?.id??seenBrowser?.id)}))))),
+                        disabled,onClick:()=>openExtensionGuide(connectedBrowser?undefined:(offBrowser?.id??seenBrowser?.id))}))))),
             // One line each under the tiles, not squeezed into the state tile.
             !extensionBlocked&&extension?.reason==='wsl'&&(extensionStatus==='extensionUnavailable'||extensionStatus==='extensionPaused')&&h('p',{role:'status',className:'wcu-lane-hint','data-wincu-extension-wsl':true},t('extensionWslNote')),
             hostIssue&&h('p',{role:'status',className:'wcu-lane-hint','data-wincu-extension-host-issue':hostIssue},
@@ -2096,10 +2122,13 @@ window.__ModuleLoader__.load({
             ...(!extensionBlocked&&extensionOn?pendingExtensions:[]).map(entry=>h('p',{key:entry.id,className:'wcu-lane-hint','data-wincu-extension-update':entry.id},fill(t('extensionUpdatePending'),{browser:extensionName(entry.id)}))),
             extensionOn&&!extensionBlocked&&!hostIssue&&extensionGuide&&!guideConnected&&extension?.available&&(()=>{
               const ids=extension.browsers.filter(entry=>entry.installed).map(entry=>entry.id);
-              const id=guideBrowser||ids[0]||'edge',chromeLike=id!=='edge',entry=extension.browsers.find(item=>item.id===id);
+              const id=ids.includes(guideBrowser)?guideBrowser:pickGuideBrowser(extension.browsers);
+              if(!id)return null;
+              const chromeLike=id!=='edge',entry=extension.browsers.find(item=>item.id===id);
               const enable=Boolean(entry?.inProfile?.installed&&!entry.inProfile.enabled);
               const installed=Boolean(entry?.inProfile?.enabled);
               const store=!enable&&!installed&&typeof entry?.store==='string'?localizeStoreUrl(entry.store):null;
+              const canOpenStore=Boolean(store&&entry?.canOpenStore!==false);
               const otherStore=Boolean(store&&entry?.otherStore);
               const altStore=!enable&&!installed&&id==='edge'&&!otherStore&&typeof entry?.altStore==='string'?localizeStoreUrl(entry.altStore):null;
               const values={browser:extensionName(id),page:entry?.page??(chromeLike?'chrome://extensions':'edge://extensions'),
@@ -2111,14 +2140,21 @@ window.__ModuleLoader__.load({
               const checkPopup=h('li',{key:'switch'},t('extensionCheckPopup'));
               const steps=enable?[h('li',{key:1},fill(t('extensionStep1'),values),address(values.page)),h('li',{key:2},fill(t('extensionEnableStep2'),values)),checkPopup,allowTab]
                 :installed?[h('li',{key:1},fill(t('extensionConnectInstalled'),values)),checkPopup,allowTab]
-                :store?[h('li',{key:1},button(storeOpening?'extensionOpeningStore':'extensionOpenStore',{className:'wcu-small','data-wincu-open-extension-store':true,disabled:storeOpening||disabled,onClick:()=>{void launchStore(id);}}),
-                  storeError===id&&h('p',{role:'status',className:'wcu-hint','data-wincu-store-error':true},fill(t('extensionStoreStep1'),values)),
-                  otherStore&&h('p',{className:'wcu-hint'},t('extensionAllowOtherStores'))),
+                :store?[canOpenStore
+                  ?h('li',{key:1},button(storeOpening?'extensionOpeningStore':'extensionOpenStore',{className:'wcu-small','data-wincu-open-extension-store':true,disabled:storeOpening||disabled,onClick:()=>{void launchStore(id);}}),
+                    storeError===id&&h('p',{role:'status',className:'wcu-hint','data-wincu-store-error':true},fill(t('extensionStoreStep1'),values)),
+                    otherStore&&h('p',{className:'wcu-hint'},t('extensionAllowOtherStores')))
+                  :h('li',{key:1,'data-wincu-store-manual':true},fill(t('extensionStep1'),values),address(store),
+                    otherStore&&h('p',{className:'wcu-hint'},t('extensionAllowOtherStores'))),
                   h('li',{key:2},fill(t('extensionStoreStep2'),values)),checkPopup,allowTab]:null;
               return h('div',{className:'wcu-notice','data-wincu-extension-guide':id,'data-wincu-extension-way':enable?'enable':installed?'connect':store?'store':'unpacked'},
                 h('div',{className:'wcu-guide-head'},h('strong',null,t(enable?'extensionRepair':installed?'extensionReinstall':'extensionSetup')),
                   ids.length>1&&h('div',{className:'wcu-segment',role:'radiogroup','aria-label':t('browserApp')},...ids.map(value=>h('label',{key:value},
-                    h('input',{type:'radio',name:idPrefix+'-extension-browser',value,checked:id===value,onChange:()=>setGuideBrowser(value)}),extensionName(value)))),
+                    h('input',{type:'radio',name:idPrefix+'-extension-browser',value,checked:id===value,onChange:()=>{
+                      setStoreError('');setGuideBrowser(value);
+                      const chosen=extension.browsers.find(item=>item.id===value);
+                      if(chosen&&(chosen.inProfile?.installed||!chosen.registered))void loadExtension('POST');
+                    }}),extensionName(value)))),
                   h('button',{type:'button',className:'wcu-fold','data-wincu-extension-fold':true,onClick:()=>{setExtensionGuide(false);setBrowserFallback(false);}},t('compactNote'))),
                 // Keep DSH's sentence ahead of the manual steps, matching the
                 // VM and vision guides; the store address stays at the end.
