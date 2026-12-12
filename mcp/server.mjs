@@ -2826,20 +2826,30 @@ async function runBatch(args, request) {
         if (actedCount >= plannedMatches || actedCount + pending.length > plannedMatches) {
           return fail('ambiguous', { error: 'BATCH_TARGET_CHANGED: new matching elements appeared while executing match "all"; inspect the page before retrying.', planned: plannedMatches, acted: actedCount });
         }
-        const [hit] = pending;
         if (actedCount > 0) {
-          const orig = initialById.get(hit.id);
-          if (orig) {
-            if (!orig.scopeKey || hit.scopeKey !== orig.scopeKey || (locator.rowText !== undefined && (!hit.rowKey || hit.rowKey !== orig.rowKey))) {
-              return fail('ambiguous', { error: 'BATCH_TARGET_IDENTITY_CHANGED: a matched target changed container or row content while executing match "all"; inspect the page before retrying.', planned: plannedMatches, acted: actedCount });
-            }
-          } else {
-            const sameRowCount = uniqueRowMode && hit.rowKey ? found.matches.filter(item => item.rowKey === hit.rowKey).length : 0;
-            if (!uniqueRowMode || !hit.rowKey || !remainingRowKeys.has(hit.rowKey) || sameRowCount !== 1) {
-              return fail('ambiguous', { error: 'BATCH_TARGET_IDENTITY_CHANGED: matching elements were redrawn without a unique stable row identity; narrow target or act step by step.', planned: plannedMatches, acted: actedCount });
+          if (actedCount + pending.length < plannedMatches) {
+            return fail('ambiguous', { error: `BATCH_TARGET_CHANGED: only ${actedCount + pending.length} of ${plannedMatches} initially matched elements remained available; inspect the page before retrying.`, planned: plannedMatches, acted: actedCount });
+          }
+          const seenRedrawnRowKeys = new Set();
+          for (const item of pending) {
+            const orig = initialById.get(item.id);
+            if (orig) {
+              if (!orig.scopeKey || item.scopeKey !== orig.scopeKey) {
+                return fail('ambiguous', { error: 'BATCH_TARGET_IDENTITY_CHANGED: a matched target changed container or position while executing match "all"; inspect the page before retrying.', planned: plannedMatches, acted: actedCount });
+              }
+              if ((locator.rowText !== undefined || orig.origRowSig !== undefined) && (!item.origRowSig || item.origRowSig !== orig.origRowSig)) {
+                return fail('ambiguous', { error: 'BATCH_TARGET_IDENTITY_CHANGED: a matched row changed content in place while executing match "all"; inspect the page before retrying.', planned: plannedMatches, acted: actedCount });
+              }
+            } else {
+              const sameRowCount = uniqueRowMode && item.rowKey ? found.matches.filter(candidate => candidate.rowKey === item.rowKey).length : 0;
+              if (!uniqueRowMode || !item.rowKey || !remainingRowKeys.has(item.rowKey) || sameRowCount !== 1 || seenRedrawnRowKeys.has(item.rowKey)) {
+                return fail('ambiguous', { error: 'BATCH_TARGET_IDENTITY_CHANGED: matching elements were redrawn without a unique stable row identity; narrow target or act step by step.', planned: plannedMatches, acted: actedCount });
+              }
+              seenRedrawnRowKeys.add(item.rowKey);
             }
           }
         }
+        const [hit] = pending;
         actedIds.add(hit.id);
         if (uniqueRowMode && hit.rowKey) {
           actedRowKeys.add(hit.rowKey);

@@ -224,16 +224,47 @@ matcher.frames = true;
   assert.equal(locatePageNodes(nestedTableAndTree, { rowText: 'Inner-Leaf', controlType: 'checkbox' }).count, 0, 'Outer treeitem must not bleed nested treeitem inside group');
   assert.equal(locatePageNodes(nestedTableAndTree, { rowText: 'Outer-Tree', controlType: 'checkbox' }).count, 1);
 
-  // Truncated row text (>2000 chars) must flag rowTruncated so redraw matching fails closed.
+  // Truncated row text (>2000 chars), including a single over-2000 segment,
+  // must flag rowTruncated and omit rowIdentity (failing closed on redraw)
+  // while keeping origRowSig so un-redrawn static rows still work.
   const longText = 'LongRow ' + 'x'.repeat(2050);
   const longTree = axTree(node('RootWebArea', 'Long', [
     node('list', undefined, [
-      node('listitem', undefined, [box(false), node('StaticText', longText), node('StaticText', 'TailMarker')])
+      node('listitem', undefined, [box(false), node('StaticText', longText)])
     ])
   ]));
   const longHit = locatePageNodes(longTree, { rowText: 'LongRow', controlType: 'checkbox' });
   assert.equal(longHit.count, 1);
   assert.equal(longHit.matches[0].rowTruncated, true);
+  assert.equal(longHit.matches[0].rowIdentity, undefined);
+  assert.ok(longHit.matches[0].origRowSig, 'Static original row keeps full-content signature');
+
+  // Structured rowIdentity preserves case, spaces and column boundaries while skipping ListMarker.
+  const segTree = axTree(node('RootWebArea', 'Segments', [
+    node('list', undefined, [
+      node('listitem', undefined, [node('ListMarker', '1. '), box(false), node('StaticText', 'File A'), node('StaticText', 'B C')]),
+      node('listitem', undefined, [node('ListMarker', '2. '), box(false), node('StaticText', 'File A B'), node('StaticText', 'C')]),
+      node('listitem', undefined, [box(false), node('StaticText', 'File Project 1.xlsx')]),
+      node('listitem', undefined, [box(false), node('StaticText', 'File Project1.xlsx')]),
+      node('listitem', undefined, [box(false), node('StaticText', 'File Budget.xlsx')]),
+      node('listitem', undefined, [box(false), node('StaticText', 'File budget.xlsx')])
+    ])
+  ]));
+  const segHits = locatePageNodes(segTree, { rowText: 'File', controlType: 'checkbox' }).matches;
+  assert.equal(segHits.length, 6);
+  assert.equal(new Set(segHits.map(hit => hit.rowIdentity)).size, 6, 'rowIdentity must distinguish column split, whitespace, and case');
+  assert.equal(segHits[0].row.includes('1.'), false, 'ListMarker must not enter row text or identity');
+
+  // A semantic container lacking backendDOMNodeId must fail closed (origAncestors/redrawContainers null).
+  const missingContainerId = axTree(node('RootWebArea', 'NoBackendContainer', [
+    node('list', undefined, [
+      node('listitem', undefined, [box(false), node('StaticText', 'File 1')])
+    ], { backendDOMNodeId: undefined })
+  ]));
+  const missingFound = locatePageNodes(missingContainerId, { rowText: 'File 1', controlType: 'checkbox' });
+  assert.equal(missingFound.count, 1);
+  assert.equal(missingFound.matches[0].origAncestors, null, 'Missing container backendDOMNodeId must fail closed');
+  assert.equal(missingFound.matches[0].redrawContainers, null);
 
   // Sibling lists bind matches to distinct containers.
   const twoLists = axTree(node('RootWebArea', 'TwoLists', [
@@ -602,6 +633,40 @@ const r4NestedFixture = `<!doctype html><meta charset="utf-8"><title>Nested row 
 <p id="nested-log">CLEAN-OUTER</p>
 <p id="pair-log">PAIR:</p>`;
 
+const r5AdversarialCases = (() => {
+  const m = 'ChildOnly77', cb = '<input id="a" type=checkbox>';
+  const sub = '<ul><li id="inner">' + m + '</li></ul>';
+  const subSpan = '<span role="list"><span role="listitem" id="inner">' + m + '</span></span>';
+  const ul1 = (body, attrs = '') => '<ul><li ' + attrs + '>' + body + '</li></ul>';
+  const li = (id, label) => '<li id="' + id + '-row"><input type=checkbox id="' + id + '">' + label + '</li>';
+  const a = li('a', 'File X'), b = li('b', 'File Y');
+  const rowAll = { rowText: 'File', controlType: 'checkbox', checked: false, match: 'all' };
+  const noRowAll = { controlType: 'checkbox', checked: false, match: 'all' };
+  return {
+    'wrap-label': { body: ul1('<label>' + cb + 'Parent' + subSpan + '</label>'), target: { rowText: m, controlType: 'checkbox' }, expected: '' },
+    'for-label': { body: ul1(cb + '<label for="a">Parent' + subSpan + '</label>'), target: { rowText: m, controlType: 'checkbox' }, expected: '' },
+    'wrap-exclusive': { body: ul1('<label>' + cb + 'Parent</label>' + subSpan), target: { rowText: 'Parent', controlType: 'checkbox' }, expected: 'a' },
+    'row-labelledby-child': { body: ul1(cb + 'Parent' + sub, 'aria-labelledby=inner'), target: { rowText: m, controlType: 'checkbox' }, expected: '' },
+    'input-labelledby-child': { body: ul1('<input id=a type=checkbox aria-labelledby=inner>Parent' + sub), target: { rowText: m, controlType: 'checkbox' }, expected: '' },
+    'row-labelledby-local': { body: ul1(cb + '<span id=tag hidden>Parent</span>' + sub, 'aria-labelledby=tag'), target: { rowText: 'Parent', controlType: 'checkbox' }, expected: 'a' },
+    'nested-form-toolbar': { body: ul1(cb + 'Parent<form aria-label="P">' + m + '</form><div role=toolbar aria-label="T">ToolOnly88</div>'), target: { rowText: m, controlType: 'checkbox' }, expected: '' },
+    'nested-layout-table': { body: ul1(cb + 'Parent<table><tr><td>' + m + '</td></tr></table>'), target: { rowText: m, controlType: 'checkbox' }, expected: '' },
+    'nested-fieldset': { body: ul1(cb + 'Parent<fieldset><legend>Payment</legend>' + m + '</fieldset>'), target: { rowText: m, controlType: 'checkbox' }, expected: '' },
+    'move-labeled-group': { body: '<div id=src role=group aria-label=First>' + cb + 'File X<input type=checkbox id=b>File Y</div><div id=dest role=group aria-label=Second></div>', change: "dest.append(by('b'))", target: noRowAll, expected: 'a' },
+    'move-div-norow': { body: '<div id=src>' + a.replaceAll('li', 'div') + b.replaceAll('li', 'div') + '</div><div id=dest><div>Other</div></div>', change: "dest.append(by('b-row'))", target: noRowAll, expected: 'a' },
+    'move-same-ul-item': { body: '<ul id=src>' + a + b + '<li id=c-row>Project N</li></ul>', change: "by('c-row').prepend(by('b'))", target: noRowAll, expected: 'a' },
+    'rename-no-row': { body: '<ul id=src>' + a + b + '</ul>', change: "by('b-row').lastChild.data='Different item'", target: noRowAll, expected: 'a' },
+    'rowgroup-redraw': { body: '<table><thead><tr><th>File</th></tr></thead><tbody id=src><tr><td>' + cb + 'File X</td></tr><tr id=b-row><td><input type=checkbox id=b>File Y</td></tr></tbody><tbody id=dest><tr><td>Other</td></tr></tbody></table>', change: "by('b-row').remove();dest.insertAdjacentHTML('beforeend','<tr><td><input id=d type=checkbox>File Y</td></tr>')", target: rowAll, expected: 'a' },
+    'spaces-collision': { body: '<ul id=src>' + a + li('b', 'File Project 1.xlsx') + '</ul>', change: "by('b-row').outerHTML='" + li('d', 'File Project1.xlsx') + "'", target: rowAll, expected: 'a' },
+    'columns-collision': { body: '<ul id=src>' + a + '<li id=b-row><input type=checkbox id=b><span>File A</span><span>B C</span></li></ul>', change: "by('b-row').outerHTML='<li><input type=checkbox id=d><span>File A B</span><span>C</span></li>'", target: rowAll, expected: 'a' },
+    'single-cap-2200': { body: '<ul id=src>' + a + '<li id=b-row><input type=checkbox id=b aria-label="File ' + 'z'.repeat(2200) + '0"></li></ul>', change: "by('b-row').outerHTML='<li id=d-row><input type=checkbox id=d aria-label=\"File " + 'z'.repeat(2200) + "0\"></li>'", target: rowAll, expected: 'a' },
+    'stable-long-row': { body: '<ul id=src>' + a + li('b', 'File ' + 'X'.repeat(2100) + '<span>suffix</span>') + '</ul>', target: rowAll, expected: 'a,b' },
+    'ol-renumber': { body: '<ol id=src>' + a + b + '</ol>', change: "by('a-row').remove()", target: rowAll, expected: 'a,b' },
+    'replace-plus-valid': { body: '<ul id=src>' + a + b + li('c', 'File Z') + '</ul><ul id=dest></ul>', change: "dest.append(by('c-row'))", target: rowAll, expected: 'a' },
+    'remove-plus-valid': { body: '<ul id=src>' + a + b + li('c', 'File Z') + '</ul>', change: "by('c-row').remove()", target: rowAll, expected: 'a' },
+  };
+})();
+
 const site = http.createServer((request, response) => {
   response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
   const parsed = new URL(request.url, 'http://127.0.0.1');
@@ -613,6 +678,10 @@ const site = http.createServer((request, response) => {
   else if (parsed.pathname === '/r4-scope-iframe') response.end(r4ScopeIframeFixture);
   else if (parsed.pathname === '/r4-scope') response.end(r4ScopeFixture(parsed.searchParams.get('mode') || 'same'));
   else if (parsed.pathname === '/r4-nested') response.end(r4NestedFixture);
+  else if (parsed.pathname === '/r5-adv') {
+    const tc = r5AdversarialCases[parsed.searchParams.get('case') || ''];
+    response.end(tc ? `<!doctype html><meta charset="utf-8"><p id="r5log">R5RES:</p>${tc.body}<script>const by=k=>document.getElementById(k),dest=by('dest'),src=by('src');document.onchange=e=>{by('r5log').textContent+=' '+e.target.id;if(e.target.id==='a'){${tc.change || ''}}};</script>` : '');
+  }
   else response.end(fixture);
 });
 await new Promise(resolve => site.listen(0, '127.0.0.1', resolve));
@@ -920,6 +989,23 @@ try {
   assert.equal(await shows(tab, 'FIRED-PARENT'), false);
   await call('close_window', { browserTab: tab });
   report.round4ScopeAndNestedRowRegressions = true;
+
+  // Codex & Qoder Round-5 real Chromium adversarial regressions (relatedElement
+  // label/labelledby pruning, form/toolbar/LayoutTable/fieldset boundaries,
+  // no-rowText container/row move & rename, rowgroup redraw, exact column/space
+  // identity, single-segment >2000 cap vs static long row, <ol> renumber, and
+  // whole-pending validation before clicking B).
+  for (const [caseName, tc] of Object.entries(r5AdversarialCases)) {
+    tab = await open(`/r5-adv?case=${caseName}`);
+    result = await batch(tab, [{ action: 'click', arguments: { target: tc.target } }]);
+    const rawText = JSON.stringify(result);
+    assert.equal(rawText.includes('scopeKey') || rawText.includes('rowKey') || rawText.includes('origRowSig'), false, `${caseName}: internal keys must never leak`);
+    const foundLog = good(await call('find', { browserTab: tab, query: 'R5RES:', maxResults: 3 }));
+    const actualActed = (foundLog.results?.[0]?.name ?? '').slice('R5RES:'.length).trim().split(/\s+/).filter(Boolean).join(',');
+    assert.equal(actualActed, tc.expected, `${caseName}: expected "${tc.expected}", got "${actualActed}" (stopReason=${data(result).stopReason})`);
+    await call('close_window', { browserTab: tab });
+  }
+  report.round5AdversarialMatrix = Object.keys(r5AdversarialCases).length;
 
   // The plan is checked before its first read or action.
   tab = await open();
