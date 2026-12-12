@@ -2820,18 +2820,18 @@ async function runBatch(args, request) {
           if (!stepCounted) { completedSteps++; stepCounted = true; }
           return null;
         }
-        if (actedCount >= plannedMatches) {
-          return fail('ambiguous', { error: 'BATCH_TARGET_CHANGED: new matching elements appeared while executing match "all"; inspect the page before retrying.', planned: plannedMatches, acted: actedCount });
-        }
         if (found.count > locator.max || actedCount + pending.length > locator.max) {
           return fail('tooMany', { error: `BATCH_TARGET_TOO_MANY: ${Math.max(found.count, actedCount + pending.length)} elements match target, more than max (${locator.max}); narrow it or raise max (up to 20).`, planned: plannedMatches, acted: actedCount });
+        }
+        if (actedCount >= plannedMatches || actedCount + pending.length > plannedMatches) {
+          return fail('ambiguous', { error: 'BATCH_TARGET_CHANGED: new matching elements appeared while executing match "all"; inspect the page before retrying.', planned: plannedMatches, acted: actedCount });
         }
         const [hit] = pending;
         if (actedCount > 0) {
           const orig = initialById.get(hit.id);
           if (orig) {
-            if (locator.rowText !== undefined && (!hit.rowKey || hit.rowKey !== orig.rowKey)) {
-              return fail('ambiguous', { error: 'BATCH_TARGET_IDENTITY_CHANGED: a matched row changed content in place while executing match "all"; inspect the page before retrying.', planned: plannedMatches, acted: actedCount });
+            if (!orig.scopeKey || hit.scopeKey !== orig.scopeKey || (locator.rowText !== undefined && (!hit.rowKey || hit.rowKey !== orig.rowKey))) {
+              return fail('ambiguous', { error: 'BATCH_TARGET_IDENTITY_CHANGED: a matched target changed container or row content while executing match "all"; inspect the page before retrying.', planned: plannedMatches, acted: actedCount });
             }
           } else {
             const sameRowCount = uniqueRowMode && hit.rowKey ? found.matches.filter(item => item.rowKey === hit.rowKey).length : 0;

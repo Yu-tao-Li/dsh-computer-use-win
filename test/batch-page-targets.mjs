@@ -155,6 +155,97 @@ loop[1].childIds.push(loop[0].nodeId);
 assert.ok(locatePageNodes(loop, { rowText: 'cycle', controlType: 'checkbox' }).count <= 1);
 matcher.frames = true;
 
+// Nested semantic sub-lists, sub-tables and treeitems must NOT bleed their text
+// into the outer row's text, even when Chromium synthesizes a contents-derived
+// name on the outer row; explicit non-contents labels (e.g. aria-label) stay.
+{
+  const nestedList = axTree(node('RootWebArea', 'Nested', [
+    node('list', undefined, [
+      node('listitem', undefined, [
+        box(false),
+        node('StaticText', 'Outer-A'),
+        node('list', undefined, [
+          node('listitem', 'Marker-Nested', [node('StaticText', 'Marker-Nested')])
+        ])
+      ], { name: { value: 'Outer-A Marker-Nested', sources: [{ type: 'contents', value: { value: 'Outer-A Marker-Nested' } }] } }),
+      node('listitem', 'Outer-NoSources Marker-NoSources', [
+        box(false),
+        node('StaticText', 'Outer-NoSources'),
+        node('list', undefined, [
+          node('listitem', undefined, [box(false), node('StaticText', 'Marker-NoSources')])
+        ])
+      ]),
+      node('listitem', undefined, [
+        box(false),
+        node('list', undefined, [
+          node('listitem', undefined, [node('StaticText', 'Marker-AriaChild')])
+        ])
+      ], { name: { value: 'Outer-CustomLabel', sources: [{ type: 'attribute', attribute: 'aria-label', value: { value: 'Outer-CustomLabel' } }, { type: 'contents', superseded: true, value: { value: 'Marker-AriaChild' } }] } })
+    ])
+  ]));
+  assert.equal(locatePageNodes(nestedList, { rowText: 'Marker-Nested', controlType: 'checkbox' }).count, 0, 'Outer listitem must not inherit nested list text');
+  const outerA = locatePageNodes(nestedList, { rowText: 'Outer-A', controlType: 'checkbox' });
+  assert.equal(outerA.count, 1);
+  assert.equal(outerA.matches[0].row, 'Outer-A');
+  const innerOnly = locatePageNodes(nestedList, { rowText: 'Marker-NoSources', controlType: 'checkbox' });
+  assert.equal(innerOnly.count, 1, 'Only the inner checkbox matches Marker-NoSources');
+  assert.equal(innerOnly.matches[0].row, 'Marker-NoSources');
+  const outerOnly = locatePageNodes(nestedList, { rowText: 'Outer-NoSources', controlType: 'checkbox' });
+  assert.equal(outerOnly.count, 1, 'Only the outer checkbox matches Outer-NoSources');
+  assert.equal(outerOnly.matches[0].row, 'Outer-NoSources');
+  assert.notEqual(innerOnly.matches[0].container.nodeId, outerOnly.matches[0].container.nodeId, 'Inner and outer rows bind to distinct list containers');
+  assert.equal(locatePageNodes(nestedList, { rowText: 'Outer-CustomLabel', controlType: 'checkbox' }).count, 1, 'Explicit aria-label on pruned outer row stays');
+  assert.equal(locatePageNodes(nestedList, { rowText: 'Marker-AriaChild', controlType: 'checkbox' }).count, 0, 'Nested child text still pruned when outer row has aria-label');
+
+  // Nested table inside tr and nested treeitem inside group inside treeitem.
+  const nestedTableAndTree = axTree(node('RootWebArea', 'NestedTableTree', [
+    node('table', undefined, [
+      node('row', 'Outer-RowCell Inner-TD', [
+        node('cell', undefined, [box(false), node('StaticText', 'Outer-RowCell')]),
+        node('cell', undefined, [
+          node('table', undefined, [
+            node('row', undefined, [node('cell', undefined, [node('StaticText', 'Inner-TD')])])
+          ])
+        ])
+      ])
+    ]),
+    node('tree', undefined, [
+      node('treeitem', 'Outer-Tree Inner-Leaf', [
+        box(false),
+        node('StaticText', 'Outer-Tree'),
+        node('group', 'Inner-Leaf', [
+          node('treeitem', 'Inner-Leaf', [node('StaticText', 'Inner-Leaf')])
+        ])
+      ])
+    ])
+  ]));
+  assert.equal(locatePageNodes(nestedTableAndTree, { rowText: 'Inner-TD', controlType: 'checkbox' }).count, 0, 'Outer tr must not bleed nested table text');
+  assert.equal(locatePageNodes(nestedTableAndTree, { rowText: 'Outer-RowCell', controlType: 'checkbox' }).count, 1);
+  assert.equal(locatePageNodes(nestedTableAndTree, { rowText: 'Inner-Leaf', controlType: 'checkbox' }).count, 0, 'Outer treeitem must not bleed nested treeitem inside group');
+  assert.equal(locatePageNodes(nestedTableAndTree, { rowText: 'Outer-Tree', controlType: 'checkbox' }).count, 1);
+
+  // Truncated row text (>2000 chars) must flag rowTruncated so redraw matching fails closed.
+  const longText = 'LongRow ' + 'x'.repeat(2050);
+  const longTree = axTree(node('RootWebArea', 'Long', [
+    node('list', undefined, [
+      node('listitem', undefined, [box(false), node('StaticText', longText), node('StaticText', 'TailMarker')])
+    ])
+  ]));
+  const longHit = locatePageNodes(longTree, { rowText: 'LongRow', controlType: 'checkbox' });
+  assert.equal(longHit.count, 1);
+  assert.equal(longHit.matches[0].rowTruncated, true);
+
+  // Sibling lists bind matches to distinct containers.
+  const twoLists = axTree(node('RootWebArea', 'TwoLists', [
+    node('list', undefined, [node('listitem', undefined, [box(false), node('StaticText', 'File 2')])]),
+    node('list', undefined, [node('listitem', undefined, [box(false), node('StaticText', 'File 2')])])
+  ]));
+  const twoFound = locatePageNodes(twoLists, { rowText: 'File 2', controlType: 'checkbox' });
+  assert.equal(twoFound.count, 2);
+  assert.notEqual(twoFound.matches[0].container.nodeId, twoFound.matches[1].container.nodeId);
+}
+matcher.nestedRowPruningAndScopeContainers = true;
+
 // Deterministic unit tests for runBatchExpect (Codex P1.3):
 // 1) timeoutMs=0 with generation mismatch between locate and state MUST fail, never pass on stale doc.
 {
@@ -438,13 +529,90 @@ const r3PopupFixture = `<!doctype html><meta charset="utf-8"><title>Round 3 popu
 <button id="after-popup" onclick="document.querySelector('#p-out').textContent='MUST_NOT_CLICK_AFTER_POPUP'">After Popup Click</button>
 <p id="p-status">Waiting</p><p id="p-out">Clean</p>`;
 
+const r4ScopeIframeFixture = `<!doctype html><meta charset="utf-8"><title>Scope iframe B</title>
+<ul id="listB"></ul><p id="b-log">B:NONE</p>
+<script>
+const hits=[];
+window.addEventListener('message', ev => {
+  if (ev.data === 'inject-b2') {
+    const li = document.createElement('li');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.onchange = () => { hits.push('B2'); document.querySelector('#b-log').textContent = 'B:' + hits.join(','); };
+    li.append(cb, ' File 2');
+    document.querySelector('#listB').append(li);
+  }
+});
+</script>`;
+
+const r4ScopeFixture = mode => `<!doctype html><meta charset="utf-8"><title>Scope ${mode}</title>
+<ul id="listA">
+  <li id="li1"><input type="checkbox" id="a1"> File 1</li>
+  <li id="li2"><input type="checkbox" id="a2"> File 2</li>
+</ul>
+<ul id="listB"></ul>
+${mode === 'cross' ? '<iframe id="sub" src="/r4-scope-iframe" style="width:240px;height:120px"></iframe>' : ''}
+<p id="log">A:NONE</p>
+<script>
+const mode = ${JSON.stringify(mode)};
+const log = [];
+function show() { document.querySelector('#log').textContent = 'A:' + log.join(','); }
+function wire(id, label) {
+  const el = document.querySelector('#' + id);
+  if (el) el.onchange = () => { log.push(label); show(); if (id === 'a1') afterA1(); };
+}
+function afterA1() {
+  if (mode === 'same') {
+    const listA = document.querySelector('#listA');
+    listA.innerHTML = '<li><input type="checkbox" checked> File 1</li><li><input type="checkbox" id="a2n"> File 2</li>';
+    wire('a2n', 'A2');
+  } else if (mode === 'otherlist') {
+    document.querySelector('#li2')?.remove();
+    document.querySelector('#listB').innerHTML = '<li><input type="checkbox" id="b2"> File 2</li>';
+    wire('b2', 'B2');
+  } else if (mode === 'cross') {
+    document.querySelector('#li2')?.remove();
+    document.querySelector('#sub').contentWindow.postMessage('inject-b2', '*');
+  } else if (mode === 'move' || mode === 'move-norow') {
+    document.querySelector('#listB').appendChild(document.querySelector('#li2'));
+  } else if (mode === 'inject') {
+    document.querySelector('#listB').innerHTML = '<li><input type="checkbox" id="b2"> File 2</li>';
+    wire('b2', 'B2');
+  }
+}
+wire('a1', 'A1');
+wire('a2', 'A2');
+</script>`;
+
+const r4NestedFixture = `<!doctype html><meta charset="utf-8"><title>Nested row isolation</title>
+<ul id="tree">
+  <li>
+    <input type="checkbox" id="outer-only" onchange="document.querySelector('#nested-log').textContent='FIRED-OUTER'"> Outer-A
+    <ul>
+      <li>Marker-Nested</li>
+    </ul>
+  </li>
+  <li>
+    <input type="checkbox" id="parent-cb" onchange="document.querySelector('#pair-log').textContent+='FIRED-PARENT,'"> Parent-Folder
+    <ul>
+      <li><input type="checkbox" id="inner-cb" onchange="document.querySelector('#pair-log').textContent+='FIRED-INNER,'"> Inner-Only</li>
+    </ul>
+  </li>
+</ul>
+<p id="nested-log">CLEAN-OUTER</p>
+<p id="pair-log">PAIR:</p>`;
+
 const site = http.createServer((request, response) => {
   response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-  if (request.url.startsWith('/destination')) response.end(destinationFixture);
-  else if (request.url.startsWith('/edges')) response.end(edgeFixture);
-  else if (request.url.startsWith('/r2-lonely')) response.end(r2LonelyFixture);
-  else if (request.url.startsWith('/r2')) response.end(r2Fixture);
-  else if (request.url.startsWith('/r3-popup')) response.end(r3PopupFixture);
+  const parsed = new URL(request.url, 'http://127.0.0.1');
+  if (parsed.pathname === '/destination') response.end(destinationFixture);
+  else if (parsed.pathname === '/edges') response.end(edgeFixture);
+  else if (parsed.pathname === '/r2-lonely') response.end(r2LonelyFixture);
+  else if (parsed.pathname === '/r2') response.end(r2Fixture);
+  else if (parsed.pathname === '/r3-popup') response.end(r3PopupFixture);
+  else if (parsed.pathname === '/r4-scope-iframe') response.end(r4ScopeIframeFixture);
+  else if (parsed.pathname === '/r4-scope') response.end(r4ScopeFixture(parsed.searchParams.get('mode') || 'same'));
+  else if (parsed.pathname === '/r4-nested') response.end(r4NestedFixture);
   else response.end(fixture);
 });
 await new Promise(resolve => site.listen(0, '127.0.0.1', resolve));
@@ -677,6 +845,81 @@ try {
     await call('close_window', { browserTab: listedTab.id });
   }
   report.round3PopupAndBoundaryRegressions = true;
+
+  // Codex Round-4 real Chromium regressions (#136 C-1 scope/container identity & C-2 nested sub-list pruning):
+  // 1) Same-container redraw still completes cleanly.
+  tab = await open('/r4-scope?mode=same');
+  result = good(await batch(tab, [{ action: 'click', arguments: { target: { rowText: 'File', controlType: 'checkbox', checked: false, match: 'all' } } }]));
+  assert.equal(result.stopReason, 'completed');
+  assert.equal(result.completed, 1);
+  assert.equal(JSON.stringify(result).includes('scopeKey'), false, 'Internal scopeKey must not leak into response');
+  assert.equal(JSON.stringify(result).includes('rowKey'), false, 'Internal rowKey must not leak into response');
+  assert.ok(await shows(tab, 'A:A1,A2'), 'Same-list redraw must tick both A1 and A2');
+  await call('close_window', { browserTab: tab });
+
+  // 2) Same-document replacement in another list (#listB) MUST NOT click B2.
+  tab = await open('/r4-scope?mode=otherlist');
+  result = await batch(tab, [{ action: 'click', arguments: { target: { rowText: 'File', controlType: 'checkbox', checked: false, match: 'all' } } }]);
+  assert.equal(result.isError, true);
+  assert.equal(data(result).stopReason, 'ambiguous', JSON.stringify(data(result)));
+  assert.equal(data(result).steps.at(-1).acted, 1);
+  assert.ok(await shows(tab, 'A:A1'));
+  assert.equal(await shows(tab, 'B2'), false, 'Replacement row in another list must NEVER be clicked');
+  await call('close_window', { browserTab: tab });
+
+  // 3) Cross-iframe replacement (iframe #listB) MUST NOT click B2.
+  tab = await open('/r4-scope?mode=cross');
+  result = await batch(tab, [{ action: 'click', arguments: { target: { rowText: 'File', controlType: 'checkbox', checked: false, match: 'all' } } }]);
+  assert.equal(result.isError, true);
+  assert.equal(data(result).stopReason, 'ambiguous', JSON.stringify(data(result)));
+  assert.equal(data(result).steps.at(-1).acted, 1);
+  assert.ok(await shows(tab, 'A:A1'));
+  assert.ok(await shows(tab, 'B:NONE'), 'Cross-iframe replacement row B2 must NEVER be clicked');
+  await call('close_window', { browserTab: tab });
+
+  // 4) Original DOM row moved into another list (#listB) MUST NOT click moved A2 (with or without rowText).
+  tab = await open('/r4-scope?mode=move');
+  result = await batch(tab, [{ action: 'click', arguments: { target: { rowText: 'File', controlType: 'checkbox', checked: false, match: 'all' } } }]);
+  assert.equal(result.isError, true);
+  assert.equal(data(result).stopReason, 'ambiguous', JSON.stringify(data(result)));
+  assert.equal(data(result).steps.at(-1).acted, 1);
+  assert.ok(await shows(tab, 'A:A1'));
+  assert.equal(await shows(tab, 'A:A1,A2'), false, 'DOM row moved to another list must NEVER be clicked');
+  await call('close_window', { browserTab: tab });
+
+  tab = await open('/r4-scope?mode=move-norow');
+  result = await batch(tab, [{ action: 'click', arguments: { target: { controlType: 'checkbox', checked: false, match: 'all' } } }]);
+  assert.equal(result.isError, true);
+  assert.equal(data(result).stopReason, 'ambiguous', JSON.stringify(data(result)));
+  assert.equal(data(result).steps.at(-1).acted, 1);
+  assert.ok(await shows(tab, 'A:A1'));
+  assert.equal(await shows(tab, 'A:A1,A2'), false, 'Moved checkbox without rowText must still be stopped by scopeKey');
+  await call('close_window', { browserTab: tab });
+
+  // 5) New matching element injected mid-batch stops immediately instead of clicking extra items.
+  tab = await open('/r4-scope?mode=inject');
+  result = await batch(tab, [{ action: 'click', arguments: { target: { rowText: 'File', controlType: 'checkbox', checked: false, match: 'all' } } }]);
+  assert.equal(result.isError, true);
+  assert.equal(data(result).stopReason, 'ambiguous', JSON.stringify(data(result)));
+  assert.equal(data(result).steps.at(-1).acted, 1);
+  assert.ok(await shows(tab, 'A:A1'));
+  assert.equal(await shows(tab, 'B2'), false);
+  await call('close_window', { browserTab: tab });
+
+  // 6) Nested sub-list text must NOT trigger the outer row's checkbox, while inner checkboxes stay independently targetable.
+  tab = await open('/r4-nested');
+  result = await batch(tab, [{ action: 'click', arguments: { target: { rowText: 'Marker-Nested', controlType: 'checkbox' } } }]);
+  assert.equal(result.isError, true);
+  assert.equal(data(result).stopReason, 'notFound', JSON.stringify(data(result)));
+  assert.ok(await shows(tab, 'CLEAN-OUTER'), 'Outer checkbox must NEVER fire on nested sub-list marker');
+  assert.equal(await shows(tab, 'FIRED-OUTER'), false);
+  good(await batch(tab, [{ action: 'click', arguments: { target: { rowText: 'Outer-A', controlType: 'checkbox' } } }]));
+  assert.ok(await shows(tab, 'FIRED-OUTER'), 'Outer checkbox still matches its own Outer-A label');
+  good(await batch(tab, [{ action: 'click', arguments: { target: { rowText: 'Inner-Only', controlType: 'checkbox' } } }]));
+  assert.ok(await shows(tab, 'PAIR:FIRED-INNER,'), 'Nested checkbox matches Inner-Only without clicking parent');
+  assert.equal(await shows(tab, 'FIRED-PARENT'), false);
+  await call('close_window', { browserTab: tab });
+  report.round4ScopeAndNestedRowRegressions = true;
 
   // The plan is checked before its first read or action.
   tab = await open();

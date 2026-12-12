@@ -913,6 +913,7 @@ function nodeLine(node, name) {
 // page script runs.
 export const LOCATOR_STATES = ['checked', 'selected', 'expanded', 'disabled'];
 const SEMANTIC_ROW_ROLES = new Set(['row', 'listitem', 'treeitem', 'option', 'article']);
+const LIST_CONTAINER_ROLES = new Set(['list', 'listbox', 'table', 'grid', 'treegrid', 'tree', 'menu']);
 // Boundaries that non-semantic row search must never cross or treat as a
 // repeating list container.
 const ROW_STOP_ROLES = new Set([
@@ -924,6 +925,16 @@ const ROW_STOP_ROLES = new Set([
 const ROW_INNER_STOP_ROLES = new Set([
   ...ROW_STOP_ROLES, 'table', 'grid', 'treegrid', 'list', 'listbox', 'tree', 'heading',
 ]);
+// Nested sub-lists, sub-rows, frames and landmarks inside a semantic row do not
+// belong to the outer row's own text.
+const ROW_TEXT_PRUNE_ROLES = new Set([
+  ...SEMANTIC_ROW_ROLES,
+  ...LIST_CONTAINER_ROLES,
+  'rowgroup',
+  'RootWebArea', 'document', 'Iframe', 'dialog', 'alertdialog',
+  'main', 'navigation', 'complementary', 'banner', 'contentinfo', 'region',
+]);
+const SEMANTIC_STOP_ROLES = new Set([...ROW_STOP_ROLES, ...LIST_CONTAINER_ROLES]);
 export function locatorState(node, name) {
   const value = property(node, name);
   if (name === 'disabled') return value === true;
@@ -976,7 +987,44 @@ export function locatePageNodes(nodes, locator, limit = 50) {
     return locator.exact ? name === text || (value !== '' && value === text) : name.includes(text) || value.includes(text);
   };
   const inState = node => LOCATOR_STATES.every(name => locator[name] === undefined || locatorState(node, name) === locator[name]);
-  let rowOf = () => undefined;
+  // Resolve the enclosing stable container for a semantic row within the same
+  // frame so match "all" binds row identity to the originating list/table/group.
+  const findSemanticContainer = rowNodeId => {
+    let preferred = null, fallbackVisible = null, fallbackAny = null, stopFallback = null;
+    for (const id of sameFrameUp(rowNodeId)) {
+      const anc = byId.get(id);
+      if (!anc) continue;
+      const role = roleOf(anc);
+      if (LIST_CONTAINER_ROLES.has(role) && anc.backendDOMNodeId) {
+        preferred = anc;
+        break;
+      }
+      if (SEMANTIC_ROW_ROLES.has(role) || ROW_STOP_ROLES.has(role)) {
+        if (anc.backendDOMNodeId) stopFallback = anc;
+        break;
+      }
+      if (anc.backendDOMNodeId) {
+        if (!anc.ignored && !fallbackVisible) fallbackVisible = anc;
+        if (!fallbackAny) fallbackAny = anc;
+      }
+    }
+    return preferred ?? fallbackVisible ?? fallbackAny ?? stopFallback ?? null;
+  };
+  const findScopeContainer = node => {
+    for (const id of sameFrameUp(node.nodeId)) {
+      const anc = byId.get(id);
+      if (!anc) continue;
+      const role = roleOf(anc);
+      if (SEMANTIC_ROW_ROLES.has(role)) return findSemanticContainer(id);
+      if (LIST_CONTAINER_ROLES.has(role)) return anc.backendDOMNodeId ? anc : null;
+      if (ROW_STOP_ROLES.has(role)) return anc.backendDOMNodeId ? anc : null;
+    }
+    return null;
+  };
+  const hasExplicitNonContentsName = item => Array.isArray(item.name?.sources) && item.name.sources.some(src =>
+    src && src.type !== 'contents' && !src.superseded && !src.invalid && Boolean(squash(src.value?.value))
+  );
+  let rowInfoOf = node => ({ row: undefined, rowTruncated: false, container: findScopeContainer(node) });
   if (locator.rowText !== undefined) {
     // Count peer controls within the same frame and record the depth from each
     // single-control ancestor down to its peer control. When text is also
@@ -1015,33 +1063,60 @@ export function locatePageNodes(nodes, locator, limit = 50) {
       const child = byId.get(cid);
       return child && !child.ignored;
     }).length;
+    // Collect a row's own text without pulling text from nested sub-lists,
+    // sub-tables, nested rows, or embedded frames/landmarks, and skip
+    // contents-derived names on ancestors whose nested subtrees were pruned.
     const collectRowText = (topId, frame) => {
       if (rowTextCache.has(topId)) return rowTextCache.get(topId);
-      const parts = [];
-      let length = 0, visits = 0;
-      for (const stack = [topId]; stack.length && length < 2000 && visits < 5000 && totalVisits < MAX_TOTAL_VISITS; visits++, totalVisits++) {
-        const item = byId.get(stack.pop());
+      const kept = [], visited = new Set(), hasPruned = new Set();
+      let visits = 0, truncated = false;
+      const stack = [topId];
+      while (stack.length && visits < 5000 && totalVisits < MAX_TOTAL_VISITS) {
+        visits++; totalVisits++;
+        const id = stack.pop();
+        if (visited.has(id)) continue;
+        visited.add(id);
+        const item = byId.get(id);
         if (!item || frameOf(item.nodeId) !== frame) continue;
         const role = roleOf(item);
-        if (role === 'Iframe' || (item.nodeId !== topId && role === 'RootWebArea')) continue;
-        const name = item.ignored ? '' : squash(item.name?.value);
-        if (name && parts.at(-1) !== name) { parts.push(name); length += name.length + 1; }
+        if (item.nodeId !== topId && ROW_TEXT_PRUNE_ROLES.has(role)) {
+          for (let p = parent.get(item.nodeId), hops = 0; p !== undefined && hops < 1000; p = parent.get(p), hops++) {
+            hasPruned.add(p);
+            if (p === topId) break;
+          }
+          continue;
+        }
+        kept.push(item);
         const children = item.childIds ?? [];
         for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
       }
-      const joined = parts.join(' ');
-      rowTextCache.set(topId, joined);
-      return joined;
+      if (stack.length > 0) truncated = true;
+      const parts = [];
+      let length = 0;
+      for (const item of kept) {
+        if (item.ignored) continue;
+        if (hasPruned.has(item.nodeId) && !hasExplicitNonContentsName(item)) continue;
+        const name = squash(item.name?.value);
+        if (!name || parts.at(-1) === name) continue;
+        if (length >= 2000) { truncated = true; break; }
+        parts.push(name);
+        length += name.length + 1;
+      }
+      const info = { text: parts.join(' '), truncated };
+      rowTextCache.set(topId, info);
+      return info;
     };
-    const SEMANTIC_STOP_ROLES = new Set([...ROW_STOP_ROLES, 'table', 'grid', 'treegrid', 'list', 'listbox', 'tree', 'menu']);
-    rowOf = node => {
+    rowInfoOf = node => {
       const frame = frameOf(node.nodeId);
       const ancestors = sameFrameUp(node.nodeId);
       // 1. Prefer an explicit semantic row container within the same frame.
       for (const id of ancestors) {
         const role = roleOf(byId.get(id));
         if (SEMANTIC_STOP_ROLES.has(role)) break;
-        if (SEMANTIC_ROW_ROLES.has(role)) return collectRowText(id, frame);
+        if (SEMANTIC_ROW_ROLES.has(role)) {
+          const info = collectRowText(id, frame);
+          return { row: info.text, rowTruncated: info.truncated, container: findSemanticContainer(id) };
+        }
       }
       // 2. Fallback for lists without row roles: check ancestor stop boundaries
       //    FIRST (never let RootWebArea/main/dialog/form/region act as a list),
@@ -1057,10 +1132,10 @@ export function locatePageNodes(nodes, locator, limit = 50) {
         if (count > 1) { containerId = id; break; }
         if (count === 1) top = id;
       }
-      if (!containerId || top === node.nodeId) return undefined;
+      if (!containerId || top === node.nodeId) return { row: undefined, rowTruncated: false, container: null };
       const depth = subjectDepth.get(top);
-      if (depth === undefined || depth < 1 || depth > 4) return undefined;
-      if (hasInnerStop(top, frame)) return undefined;
+      if (depth === undefined || depth < 1 || depth > 4) return { row: undefined, rowTruncated: false, container: null };
+      if (hasInnerStop(top, frame)) return { row: undefined, rowTruncated: false, container: null };
       const topRole = roleOf(byId.get(top));
       const topChildren = nonIgnoredChildCount(top);
       const containerChildren = byId.get(containerId)?.childIds ?? [];
@@ -1073,17 +1148,18 @@ export function locatePageNodes(nodes, locator, limit = 50) {
         if (depth >= 2 && topChildren > 1 && nonIgnoredChildCount(sibId) <= 1) return false;
         return true;
       });
-      if (!hasPeerSibling) return undefined;
-      return collectRowText(top, frame);
+      if (!hasPeerSibling) return { row: undefined, rowTruncated: false, container: null };
+      const info = collectRowText(top, frame);
+      return { row: info.text, rowTruncated: info.truncated, container: byId.get(containerId) ?? null };
     };
   }
   const rowText = locator.rowText === undefined ? null : fold(locator.rowText);
   const matched = [];
   for (const node of order) {
     if (!typed(node) || !ownText(node) || !inState(node)) continue;
-    const row = rowOf(node);
+    const { row, rowTruncated, container } = rowInfoOf(node);
     if (rowText !== null && (row === undefined || !fold(row).includes(rowText))) continue;
-    matched.push({ node, row });
+    matched.push({ node, row, rowTruncated, container });
   }
   // A name taken from the contents repeats inside the element (a button and
   // its text, a link and its text): such a nested match counts once, as the
@@ -4897,14 +4973,36 @@ export class BrowserLane {
     }
     const windows = pageList.map(item => item.key).sort();
     const { count, matches } = locatePageNodes(nodes, args.locator ?? {}, args.limit ?? 50);
-    return { meta: { ok: true, action: 'locate', channel: 'browser', tab: this.describeTab(tab), document: docBefore, load: loadBefore, windows, count, matches: matches.map(({ node, row }) => {
+    const refIdentity = ref => {
+      if (ref && typeof ref === 'object' && ref.backendNodeId !== undefined) {
+        return `${ref.frameId ?? ''}\x1f${ref.sessionId ?? ''}\x1f${ref.document ?? ''}\x1f${ref.backendNodeId}`;
+      }
+      if (typeof ref === 'number' || typeof ref === 'string') {
+        return `root\x1f\x1f${docBefore ?? ''}\x1f${ref}`;
+      }
+      return null;
+    };
+    const frameScopeOf = ref => {
+      if (ref && typeof ref === 'object' && ref.frameId !== undefined) {
+        return `${ref.frameId}\x1f${ref.sessionId ?? ''}\x1f${ref.document ?? ''}`;
+      }
+      return `root\x1f\x1f${docBefore ?? ''}`;
+    };
+    return { meta: { ok: true, action: 'locate', channel: 'browser', tab: this.describeTab(tab), document: docBefore, load: loadBefore, windows, count, matches: matches.map(({ node, row, rowTruncated, container }) => {
       const role = node.role?.value ?? '', name = squash(node.name?.value), value = squash(node.value?.value);
       const id = this.idFor(tab, node.backendDOMNodeId);
       const states = {};
       for (const state of LOCATOR_STATES) { const on = locatorState(node, state); if (on !== undefined && (state !== 'disabled' || on)) states[state] = on; }
-      const rowKey = row !== undefined && fold(row) ? `${role}\n${fold(row)}` : undefined;
+      const frameScope = frameScopeOf(node.backendDOMNodeId);
+      const containerIdentity = container ? refIdentity(container.backendDOMNodeId) : null;
+      const scopeKey = container
+        ? (containerIdentity ? `${frameScope}\x1fC:${containerIdentity}` : undefined)
+        : `${frameScope}\x1fC:none`;
+      const rowKey = !rowTruncated && row !== undefined && fold(row) && containerIdentity
+        ? `${frameScope}\x1fC:${containerIdentity}\x1f${role}\x1f${fold(row)}`
+        : undefined;
       return { id, role: ROLE_NAMES[role] ?? role, name: clip(name, 160), ...(value && value !== name ? { value: clip(value, 120) } : {}),
-        ...(row !== undefined ? { row: clip(row, 160) } : {}), ...states, ...(rowKey ? { rowKey } : {}) };
+        ...(row !== undefined ? { row: clip(row, 160) } : {}), ...states, ...(scopeKey ? { scopeKey } : {}), ...(rowKey ? { rowKey } : {}) };
     }) } };
   }
 
