@@ -49,8 +49,12 @@ const routeOf = (session) => {
 
 // One request on the session's own route, without tools, screenshots, user
 // prompts or the conversation: only the records and the current notes.
-export async function reviewWithModel(ctx, route, input, signal, locale = 'zh') {
-  signal.throwIfAborted();
+export async function reviewWithModel(ctx, route, input, signal, locale = 'zh', { canProceed } = {}) {
+  const ensureAllowed = () => {
+    signal.throwIfAborted();
+    if (typeof canProceed === 'function' && !canProceed()) throw Error('The review was cancelled');
+  };
+  ensureAllowed();
   const llm = typeof ctx.get === 'function' ? ctx.get('llm') : ctx.llm;
   if (!llm?.prepareCall || !route?.provider || !route?.model) throw Error('The review model is unavailable');
   const call = await llm.prepareCall(
@@ -61,7 +65,7 @@ export async function reviewWithModel(ctx, route, input, signal, locale = 'zh') 
       return { ...controls, ...(effort === undefined ? {} : { reasoningEffort: effort }) };
     }
   );
-  signal.throwIfAborted();
+  ensureAllowed();
   const options = {
     ...call.config,
     ...(route.sessionId ? { sessionId: route.sessionId } : {}),
@@ -75,11 +79,11 @@ export async function reviewWithModel(ctx, route, input, signal, locale = 'zh') 
   let text = '',
     finish;
   for await (const chunk of call.stream(options)) {
-    signal.throwIfAborted();
+    ensureAllowed();
     if (chunk.type === 'text-delta') text = (text + String(chunk.text ?? '')).slice(0, 20000);
     if (chunk.type === 'finish') finish = chunk.reason?.kind;
   }
-  signal.throwIfAborted();
+  ensureAllowed();
   if (!text.trim() || !['stop', 'max-tokens'].includes(finish)) throw Error('The review did not produce a usable answer');
   return text;
 }
@@ -261,9 +265,11 @@ export function installLearner(
     }
   }
 
-  function rememberTurn(stateEntry) {
-    recentTurns.delete(stateEntry.turnKey);
-    recentTurns.set(stateEntry.turnKey, stateEntry);
+  function abortReviewIfInactive() {
+    if (activeReviewController && (closed || mode() !== 'auto')) activeReviewController.abort();
+  }
+
+  function pruneRecentTurns() {
     while (recentTurns.size > MAX_RECENT_TURNS) {
       let evictKey = null;
       for (const [key, item] of recentTurns) {
@@ -280,8 +286,12 @@ export function installLearner(
 
   function reconcileChannel({ currentQuery = null, currentState = null } = {}) {
     const run = reconcileChain.then(async () => {
+      abortReviewIfInactive();
       const priorStates = [...recentTurns.values()].filter((item) => item !== currentState);
-      if (currentState) rememberTurn(currentState);
+      if (currentState) {
+        recentTurns.delete(currentState.turnKey);
+        recentTurns.set(currentState.turnKey, currentState);
+      }
       const queries = [];
       const states = [];
       if (currentQuery && currentState) {
@@ -306,6 +316,9 @@ export function installLearner(
       for (const item of flushOrder) {
         if (item.traceDirty || item.pendingShown.size) await flushTurnState(item);
       }
+      // Prune only AFTER ingest and flush so any dirty/failed entry remains
+      // reachable in recentTurns for retry on the next turn or review.
+      pruneRecentTurns();
     });
     reconcileChain = run.catch(() => {});
     return run;
@@ -337,11 +350,13 @@ export function installLearner(
 
   // Starts a review when one is due (or asked for), in the background.
   function startReview(force, { skipReconcile = false } = {}) {
+    abortReviewIfInactive();
     if (closed) return Promise.resolve({ started: false, reason: 'closed' });
     if (mode() !== 'auto') return Promise.resolve({ started: false, reason: 'notAuto' });
     if (reviewing || startingReview) return Promise.resolve({ started: false, reason: 'running' });
     startingReview = true;
-    const run = (async () => {
+    let run;
+    run = (async () => {
       try {
         if (!skipReconcile && recentTurns.size && !closed) await reconcileChannel().catch(warn);
         if (closed) return { started: false, reason: 'closed' };
@@ -392,11 +407,18 @@ export function installLearner(
     if (closed || mode() !== 'auto') return null;
     const controller = new AbortController();
     activeReviewController = controller;
+    const canProceed = () => {
+      if (closed || mode() !== 'auto' || activeReviewController !== controller) {
+        controller.abort();
+        return false;
+      }
+      return true;
+    };
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     timer.unref?.();
     try {
       const stored = await learning.listApps();
-      if (closed || mode() !== 'auto') return null;
+      if (!canProceed()) return null;
       const labels = Object.assign({}, ...pending.map((trace) => trace.labels ?? {}));
       const keys = [...new Set(pending.flatMap((trace) => trace.apps))];
       const apps = keys.map(
@@ -408,9 +430,9 @@ export function installLearner(
             notes: []
           }
       );
-      if (closed || mode() !== 'auto') return null;
-      const text = await review(ctx, route, learning.reviewInput(pending, apps), controller.signal, locale());
-      if (closed || mode() !== 'auto') return null;
+      if (!canProceed()) return null;
+      const text = await review(ctx, route, learning.reviewInput(pending, apps), controller.signal, locale(), { canProceed });
+      if (!canProceed()) return null;
       const { notes, retire } = learning.parseReview(text, { apps, keys });
       let added = 0;
       for (const note of notes) {
@@ -514,10 +536,16 @@ export function installLearner(
   });
 
   return {
-    status,
+    status: () => {
+      abortReviewIfInactive();
+      return status();
+    },
     // From the settings page: review now, or at the next turn end when no
     // model route is known yet.
-    reviewNow: () => (mode() === 'auto' ? startReview(true) : Promise.resolve({ started: false, reason: 'notAuto' })),
+    reviewNow: () => {
+      abortReviewIfInactive();
+      return mode() === 'auto' ? startReview(true) : Promise.resolve({ started: false, reason: 'notAuto' });
+    },
     // Resolves when finished turns and a running review are written.
     async settled() {
       while (finishing.size || startPromise || reviewing) {

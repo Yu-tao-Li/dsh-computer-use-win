@@ -20,22 +20,33 @@ if (process.argv[2] === '--lock-helper') {
   const helperLearning = await import('../mcp/experience.mjs');
   const targetFile = path.join(helperDir, 'calls.jsonl');
   const lockPath = targetFile + '.lock';
-  if (mode === 'exitGap' || mode === 'unlinkBusy') {
+  if (mode === 'exitGap' || mode === 'unlinkBusy' || mode === 'readEacces') {
     const origUnlink = fsp.unlink;
-    let injected = false;
-    fsp.unlink = async (file, ...args) => {
-      if (file !== lockPath) return origUnlink(file, ...args);
-      if (mode === 'unlinkBusy' && !injected) {
-        injected = true;
-        throw Object.assign(new Error('simulated EBUSY'), { code: 'EBUSY' });
-      }
-      await origUnlink(file, ...args);
-      if (mode === 'exitGap') {
-        process.send('removed');
-        await once(process, 'message');
-        process.exit(0);
-      }
-    };
+    const origRead = fsp.readFile;
+    let injected = 0;
+    if (mode === 'exitGap' || mode === 'unlinkBusy') {
+      fsp.unlink = async (file, ...args) => {
+        if (file !== lockPath) return origUnlink(file, ...args);
+        if (mode === 'unlinkBusy' && !injected) {
+          injected++;
+          throw Object.assign(new Error('simulated EBUSY'), { code: 'EBUSY' });
+        }
+        await origUnlink(file, ...args);
+        if (mode === 'exitGap') {
+          process.send('removed');
+          await once(process, 'message');
+          process.exit(0);
+        }
+      };
+    } else if (mode === 'readEacces') {
+      fsp.readFile = async (file, ...args) => {
+        if (file === lockPath && injected < 6) {
+          injected++;
+          throw Object.assign(new Error('simulated EACCES'), { code: 'EACCES' });
+        }
+        return origRead(file, ...args);
+      };
+    }
     syncBuiltinESMExports();
   }
   try {
@@ -640,7 +651,7 @@ assert.ok(lateRequests.at(-1).messages[0].content[0].text.includes('press_keys')
       await injectOnce('rename', (_a, b) => String(b).endsWith('traces.jsonl'), 'ENOSPC', () => env.runTurn(3, [env.makeRec(3)]));
       await env.runTurn(4, [env.makeRec(4)]);
       const traces = await learning.readTraces();
-      assert.deepEqual(traces.map((t) => t.turn), ['s:1', 's:2', 's:3', 's:4']);
+      assert.deepEqual(traces.map((t) => t.turn).sort(), ['s:1', 's:2', 's:3', 's:4']);
       assert.deepEqual(traces.find((t) => t.turn === 's:1').steps.map((s) => s.tool), ['find', 'click']);
       assert.deepEqual(traces.find((t) => t.turn === 's:2').steps.map((s) => s.tool), ['find', 'invoke']);
     }
@@ -771,6 +782,202 @@ assert.ok(lateRequests.at(-1).messages[0].content[0].text.includes('press_keys')
       assert.equal(b.msg, 'held', 'dead holder stale lock must be reclaimed');
       await b.end();
       assert.equal(existsSync(b.lockPath), false);
+    }
+    // Production reviewWithModel gate: switching mode to off/explicit while llm.prepareCall is pending
+    // must abort and never invoke call.stream.
+    for (const targetMode of ['off', 'explicit', 'auto']) {
+      const subDir = path.join(dir, 'iso-prepare-' + targetMode);
+      await mkdir(subDir, { recursive: true });
+      process.env.WCU_EXPERIENCE_DIR = subDir;
+      let currentMode = 'auto';
+      let releasePrepare, enteredPrepare;
+      const prepareGate = new Promise((r) => (releasePrepare = r));
+      const prepareEntered = new Promise((r) => (enteredPrepare = r));
+      let streamCalls = 0;
+      let lastSignal = null;
+      const h = {};
+      const stubLlm = {
+        async prepareCall(_opts, signal) {
+          lastSignal = signal;
+          enteredPrepare();
+          await prepareGate;
+          return {
+            config: {},
+            async *stream() {
+              streamCalls++;
+              yield { type: 'text-delta', text: '{"notes":[],"retire":[]}' };
+              yield { type: 'finish', reason: { kind: 'stop' } };
+            }
+          };
+        }
+      };
+      const sessionObj = { id: 'p', requestHeader: () => ({ config: { provider: 'stub', model: 'local' } }) };
+      const prodLearner = installLearner(
+        { on: (k, f) => (h[k] = f), get: (k) => (k === 'llm' ? stubLlm : undefined), effect() {}, logger: { warn() {} } },
+        { getSettings: () => ({ learningMode: currentMode, learningFrequency: 'tasks20' }) }
+      );
+      await h['tools/execute'](
+        { name: 'windows_computer_use_find', arguments: {}, agent: { session: sessionObj, phase: { kind: 'running', turn: 1 } } },
+        async () => ({ isError: false })
+      );
+      await learning.appendChannel({ turn: 'p:1', kind: 'call', tool: 'find', id: 'pm-1', app: 'web:prepare.test', at: Date.now(), ok: true });
+      h['session/event'](sessionObj, { type: 'turn/end', data: { turn: 1, reason: { kind: 'done' } } });
+      await prodLearner.settled();
+      const started = await prodLearner.reviewNow();
+      assert.equal(started.started, true);
+      await prepareEntered;
+      currentMode = targetMode;
+      releasePrepare();
+      await prodLearner.settled();
+      if (targetMode === 'auto') {
+        assert.equal(streamCalls, 1);
+      } else {
+        assert.equal(streamCalls, 0, `switching to ${targetMode} during prepareCall must block call.stream`);
+        assert.equal(lastSignal.aborted, true, `switching to ${targetMode} during prepareCall must abort signal`);
+      }
+    }
+
+    // 16-turn boundary + ENOSPC: s:1 late click must stay retryable even when turn 17 enters,
+    // and when 16 prior turns are all dirty, turn 17 must not be prematurely evicted.
+    {
+      const env = makeIsoLearner('boundary-16');
+      await mkdir(env.subDir, { recursive: true });
+      for (let i = 1; i <= 16; i++) await env.runTurn(i, [env.makeRec(i, 'find')]);
+      await learning.appendChannel(env.makeRec(1, 'click'));
+      await injectOnce('rename', (_a, b) => String(b).endsWith('traces.jsonl'), 'ENOSPC', () =>
+        env.runTurn(17, [env.makeRec(17, 'find')])
+      );
+      await env.runTurn(18, [env.makeRec(18, 'find')]);
+      const traces = await learning.readTraces();
+      assert.equal(traces.length, 18);
+      assert.deepEqual(traces.find((t) => t.turn === 's:1').steps.map((s) => s.tool), ['find', 'click']);
+    }
+    {
+      const env = makeIsoLearner('window-all-dirty');
+      await mkdir(env.subDir, { recursive: true });
+      const origRename = fsp.rename;
+      let failAll = true;
+      fsp.rename = async (a, b, ...rest) => {
+        if (failAll && String(b).endsWith('traces.jsonl')) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+        return origRename(a, b, ...rest);
+      };
+      syncBuiltinESMExports();
+      try {
+        for (let i = 1; i <= 17; i++) await env.runTurn(i, [env.makeRec(i, 'find')]);
+      } finally {
+        failAll = false;
+        fsp.rename = origRename;
+        syncBuiltinESMExports();
+      }
+      await env.runTurn(18, [env.makeRec(18, 'find')]);
+      const traces = await learning.readTraces();
+      assert.equal(traces.length, 18, 'all 17 dirty turns + turn 18 must survive disk-full recovery');
+    }
+
+    // Revision ordering in reviewInput & appendTrace: late update to an older turn (turn 5 in tasks20,
+    // or turn 1 in 13-turn manual review) moves to the latest 12 window and is seen by the model.
+    {
+      const env = makeIsoLearner('autolate-20');
+      await mkdir(env.subDir, { recursive: true });
+      for (let i = 1; i <= 19; i++) await env.runTurn(i, [env.makeRec(i, 'find')]);
+      await learning.appendChannel(env.makeRec(5, 'click'));
+      await env.runTurn(20, [env.makeRec(20, 'find')]);
+      assert.equal(env.prompts.length, 1);
+      assert.ok(env.prompts[0].includes('click'), 'auto-review on turn 20 must include late click from turn 5');
+    }
+    {
+      const env = makeIsoLearner('manual-13');
+      await mkdir(env.subDir, { recursive: true });
+      for (let i = 1; i <= 13; i++) await env.runTurn(i, [env.makeRec(i, 'find')]);
+      await learning.appendChannel(env.makeRec(1, 'click'));
+      assert.equal((await env.learner.reviewNow()).started, true);
+      await env.learner.settled();
+      assert.ok(env.prompts[0].includes('click'), 'manual review of 13 turns must include late click from turn 1');
+    }
+
+    // Cross-batch late win correction: turn 3 done arriving at turn 5 reconciles auto-off back to streak=1/off=false,
+    // while never overriding a manual setNoteOff(..., true).
+    {
+      const env = makeIsoLearner('score-cross-batch');
+      await mkdir(env.subDir, { recursive: true });
+      const app = learning.appForImage('CrossBatch.exe');
+      const autoNote = (await learning.saveNote(app, { text: 'Auto off reversible by late win.' })).note;
+      const manualNote = (await learning.saveNote(app, { text: 'Manual off must stay off.' })).note;
+      const shownBoth = (n, t) => ({ turn: 's:' + n, id: 'cb:' + n, at: t, kind: 'shown', app: app.key, ids: [autoNote.id, manualNote.id] });
+      await env.runTurn(1, [shownBoth(1, env.getClock() + 100)], 'error');
+      await env.runTurn(2, [shownBoth(2, env.getClock() + 100)], 'error');
+      await env.runTurn(3, [], 'done');
+      const late3 = shownBoth(3, env.getClock());
+      await env.runTurn(4, [shownBoth(4, env.getClock() + 100)], 'error');
+      // After turn 4, both hit 3 consecutive failures -> auto-disabled; manually disable manualNote as well.
+      assert.equal((await learning.readApp(app.key)).notes.find((n) => n.id === autoNote.id).off, true);
+      await learning.setNoteOff(app.key, manualNote.id, true);
+      await learning.appendChannel(late3);
+      await env.runTurn(5, [], 'done');
+      const afterNotes = (await learning.readApp(app.key)).notes;
+      const a = afterNotes.find((n) => n.id === autoNote.id);
+      const m = afterNotes.find((n) => n.id === manualNote.id);
+      assert.deepEqual([a.shown, a.wins, a.losses, a.streak, a.off], [4, 1, 3, 1, false]);
+      assert.deepEqual([m.shown, m.wins, m.losses, m.streak, m.off], [4, 1, 3, 1, true]);
+    }
+
+    // Lock edge regressions: unreadable stale lock (6x EACCES) never steals live lock;
+    // release read failure self-recovers via abandoned token; persistent stale unlink EBUSY respects 3s deadline.
+    {
+      const a = await spawnLockHelper('normal', 'stale-eacces');
+      assert.equal(a.msg, 'held');
+      const old = new Date(Date.now() - 21000);
+      utimesSync(a.lockPath, old, old);
+      const b = await spawnLockHelper('readEacces', 'stale-eacces');
+      assert.equal(b.msg, 'error:EXPERIENCE_BUSY', 'transient read EACCES on stale lock must never delete live lock');
+      assert.equal(existsSync(a.lockPath), true);
+      await a.end();
+      assert.equal(existsSync(a.lockPath), false);
+    }
+    {
+      const selfFile = path.join(dir, 'lock-self-recover', 'calls.jsonl');
+      const selfLock = selfFile + '.lock';
+      const origRead = fsp.readFile;
+      let blockReads = true;
+      fsp.readFile = async (f, ...rest) => {
+        if (blockReads && f === selfLock) throw Object.assign(new Error('sim EACCES'), { code: 'EACCES' });
+        return origRead(f, ...rest);
+      };
+      syncBuiltinESMExports();
+      try {
+        await learning.withLock(selfFile, async () => 'first');
+      } finally {
+        blockReads = false;
+        fsp.readFile = origRead;
+        syncBuiltinESMExports();
+      }
+      assert.equal(existsSync(selfLock), true, 'lock remained during simulated persistent read EACCES');
+      const second = await learning.withLock(selfFile, async () => 'recovered');
+      assert.equal(second, 'recovered');
+      assert.equal(existsSync(selfLock), false);
+    }
+    {
+      const busyFile = path.join(dir, 'lock-stale-busy', 'calls.jsonl');
+      const busyLock = busyFile + '.lock';
+      await mkdir(path.dirname(busyFile), { recursive: true });
+      writeFileSync(busyLock, 'legacy-stuck');
+      const old = new Date(Date.now() - 20000);
+      utimesSync(busyLock, old, old);
+      const origUnlink = fsp.unlink;
+      fsp.unlink = async (f, ...rest) => {
+        if (f === busyLock) throw Object.assign(new Error('stuck EBUSY'), { code: 'EBUSY' });
+        return origUnlink(f, ...rest);
+      };
+      syncBuiltinESMExports();
+      const t0 = Date.now();
+      try {
+        await assert.rejects(learning.withLock(busyFile, async () => 'never'), (err) => err?.code === 'EXPERIENCE_BUSY');
+      } finally {
+        fsp.unlink = origUnlink;
+        syncBuiltinESMExports();
+        await unlink(busyLock).catch(() => {});
+      }
+      assert.ok(Date.now() - t0 < 5500, 'persistent stale unlink EBUSY must honor shared 3s lock deadline');
     }
   } finally {
     process.env.WCU_EXPERIENCE_DIR = prevDir;

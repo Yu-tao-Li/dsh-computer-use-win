@@ -41,6 +41,8 @@ const TRACE_STEPS = 40;
 const CHANNEL_LIMIT_BYTES = 512 * 1024;
 const CHANNEL_KEEP_MS = 6 * 3600 * 1000;
 const LOCK_STALE_MS = 10000;
+const LOCK_WAIT_MS = 3000;
+const LOCK_HARD_STALE_MS = 120000;
 const DAY_MS = 24 * 3600 * 1000;
 
 export const experienceDir = (env = process.env) =>
@@ -124,6 +126,7 @@ async function writeJsonAtomic(file, data) {
 
 const localLocks = new Map();
 const ownedLocks = new Map();
+const abandonedLockTokens = new Map();
 let exitCleanupInstalled = false;
 
 function parseLockOwner(text) {
@@ -138,12 +141,16 @@ function parseLockOwner(text) {
   }
 }
 
-async function readLockOwner(lock) {
+async function inspectLockOwner(lock) {
+  let text;
   try {
-    return parseLockOwner(await retryWindowsFs(() => readFile(lock, 'utf8'), { attempts: 5, waitMs: 10 }));
-  } catch {
-    return null;
+    text = await retryWindowsFs(() => readFile(lock, 'utf8'), { attempts: 5, waitMs: 10 });
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { state: 'missing' };
+    return { state: 'unreadable', error };
   }
+  const owner = parseLockOwner(text);
+  return owner ? { state: 'owned', owner } : { state: 'legacy' };
 }
 
 function readLockOwnerSync(lock) {
@@ -164,27 +171,57 @@ function isPidAlive(pid) {
   }
 }
 
-async function releaseOwnedLock(lock, token) {
+function busyLockError() {
+  const busy = new Error('EXPERIENCE_BUSY: the notes are being written; try again.');
+  busy.code = 'EXPERIENCE_BUSY';
+  return busy;
+}
+
+function rememberAbandonedLock(lock, token) {
+  abandonedLockTokens.delete(lock);
+  abandonedLockTokens.set(lock, token);
+  while (abandonedLockTokens.size > 32) {
+    abandonedLockTokens.delete(abandonedLockTokens.keys().next().value);
+  }
+}
+
+async function tryUnlinkOwnedToken(lock, token, { attempts = 20, waitMs = 25 } = {}) {
   try {
     await retryWindowsFs(async () => {
-      const current = await readLockOwner(lock);
-      if (!current || current.token !== token) return;
+      const inspected = await inspectLockOwner(lock);
+      if (inspected.state === 'missing') return;
+      if (inspected.state === 'unreadable') throw inspected.error;
+      if (inspected.state !== 'owned' || inspected.owner.token !== token) return;
       await unlink(lock);
-    }, { attempts: 20, waitMs: 25 });
-  } catch {}
+    }, { attempts, waitMs });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function releaseOwnedLock(lock, token) {
+  const cleaned = await tryUnlinkOwnedToken(lock, token, { attempts: 20, waitMs: 25 });
+  if (cleaned) {
+    if (abandonedLockTokens.get(lock) === token) abandonedLockTokens.delete(lock);
+  } else {
+    rememberAbandonedLock(lock, token);
+  }
 }
 
 function ensureOwnedLockExitCleanup() {
   if (exitCleanupInstalled) return;
   exitCleanupInstalled = true;
   process.once('exit', () => {
-    for (const [lock, token] of ownedLocks) {
-      try {
-        const current = readLockOwnerSync(lock);
-        if (current && current.token === token) unlinkSync(lock);
-      } catch {}
+    for (const map of [ownedLocks, abandonedLockTokens]) {
+      for (const [lock, token] of map) {
+        try {
+          const current = readLockOwnerSync(lock);
+          if (current && current.token === token) unlinkSync(lock);
+        } catch {}
+      }
+      map.clear();
     }
-    ownedLocks.clear();
   });
 }
 const lockKey = (file) => {
@@ -197,6 +234,12 @@ async function acquireFileLock(file, fn) {
   const token = randomUUID();
   const payload = JSON.stringify({ pid: process.pid, token });
   await mkdir(path.dirname(file), { recursive: true });
+  const priorToken = abandonedLockTokens.get(lock);
+  if (priorToken) {
+    const cleaned = await tryUnlinkOwnedToken(lock, priorToken, { attempts: 3, waitMs: 15 });
+    if (cleaned && abandonedLockTokens.get(lock) === priorToken) abandonedLockTokens.delete(lock);
+  }
+  const deadline = Date.now() + LOCK_WAIT_MS;
   let permAttempts = 0;
   for (let attempt = 0; ; attempt++) {
     try {
@@ -215,33 +258,33 @@ async function acquireFileLock(file, fn) {
     } catch (error) {
       // Windows can transiently return EPERM/EACCES/EBUSY right after unlink (STATUS_DELETE_PENDING).
       if (['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) {
-        if (++permAttempts > 20) throw error;
+        if (++permAttempts > 20 || Date.now() >= deadline) throw error;
         await delay(20);
         continue;
       }
       if (error.code !== 'EEXIST') throw error;
-      // Only reclaim a stale lock when its recorded holder is no longer alive
-      // (or it is an unowned legacy lock older than LOCK_STALE_MS).
-      const held = await stat(lock).then((info) => Date.now() - info.mtimeMs, () => 0);
+      if (Date.now() >= deadline || attempt >= 150) throw busyLockError();
+      const info = await stat(lock).catch(() => null);
+      const held = info ? Date.now() - info.mtimeMs : 0;
       if (held > LOCK_STALE_MS) {
-        const owner = await readLockOwner(lock);
-        if (!owner || !isPidAlive(owner.pid)) {
-          await retryWindowsFs(async () => {
-            if (owner) {
-              const latest = await readLockOwner(lock);
-              if (!latest || latest.token !== owner.token) return;
-            }
-            await unlink(lock);
-          }, { attempts: 5, waitMs: 15 }).catch(() => {});
-          continue;
+        const inspected = await inspectLockOwner(lock);
+        if (inspected.state === 'missing') continue;
+        if (inspected.state === 'owned') {
+          const { pid, token: staleToken } = inspected.owner;
+          const abandonedBySelf = pid === process.pid && abandonedLockTokens.get(lock) === staleToken;
+          if (!isPidAlive(pid) || abandonedBySelf || held > LOCK_HARD_STALE_MS) {
+            const removed = await tryUnlinkOwnedToken(lock, staleToken, { attempts: 3, waitMs: 15 });
+            if (removed && abandonedBySelf && abandonedLockTokens.get(lock) === staleToken) abandonedLockTokens.delete(lock);
+            if (removed) continue;
+          }
+        } else if (inspected.state === 'legacy') {
+          const removed = await retryWindowsFs(() => unlink(lock), { attempts: 3, waitMs: 15 }).then(() => true, () => false);
+          if (removed) continue;
         }
+        // inspected.state === 'unreadable': unknown owner, never delete; fall through to shared deadline wait.
       }
-      if (attempt >= 150) {
-        const busy = new Error('EXPERIENCE_BUSY: the notes are being written; try again.');
-        busy.code = 'EXPERIENCE_BUSY';
-        throw busy;
-      }
-      await delay(20);
+      if (Date.now() >= deadline) throw busyLockError();
+      await delay(Math.min(20, Math.max(1, deadline - Date.now())));
     }
   }
   try {
@@ -279,9 +322,32 @@ export function cleanNote(text) {
 const sameText = (a, b) => cleanNote(a).toLowerCase() === cleanNote(b).toLowerCase();
 const count = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
 
+const OUTCOME_HISTORY_LIMIT = 8;
+function normalizeRecentOutcomes(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((item) => item && Number.isFinite(item.at) && item.at > 0 && ['done', 'failed', 'stopped'].includes(item.outcome))
+    .map((item) => ({ at: item.at, outcome: item.outcome }))
+    .sort((a, b) => a.at - b.at)
+    .slice(-OUTCOME_HISTORY_LIMIT);
+}
+function summarizeOutcomeWindow(list) {
+  let maxFailRun = 0,
+    run = 0;
+  for (const item of list) {
+    if (item.outcome === 'done') run = 0;
+    else if (item.outcome === 'failed') {
+      run++;
+      if (run > maxFailRun) maxFailRun = run;
+    }
+  }
+  return { trailingStreak: run, maxFailRun };
+}
+
 function normalizeNote(note) {
   const text = cleanNote(note?.text);
   if (!text || typeof note.id !== 'string' || !/^[a-f0-9]{8}$/.test(note.id)) return null;
+  const recentOutcomes = normalizeRecentOutcomes(note.recentOutcomes);
   return {
     id: note.id,
     text,
@@ -293,7 +359,9 @@ function normalizeNote(note) {
     losses: count(note.losses),
     streak: count(note.streak),
     off: note.off === true,
-    ...(Number.isFinite(note.lastOutcomeAt) && note.lastOutcomeAt > 0 ? { lastOutcomeAt: note.lastOutcomeAt } : {})
+    ...(note.autoOff === true ? { autoOff: true } : {}),
+    ...(Number.isFinite(note.lastOutcomeAt) && note.lastOutcomeAt > 0 ? { lastOutcomeAt: note.lastOutcomeAt } : {}),
+    ...(recentOutcomes.length ? { recentOutcomes } : {})
   };
 }
 function normalizeApp(data, file, env = process.env) {
@@ -388,6 +456,8 @@ export async function saveNote(app, { text, kind = 'do', source = 'user' } = {})
     if (same) {
       // Saying it again revives it; a user note never turns into an automatic one.
       Object.assign(same, { kind, off: false, streak: 0 }, source === 'user' ? { source } : {});
+      delete same.autoOff;
+      delete same.recentOutcomes;
       return { app: current.label, note: same, existed: true };
     }
     const note = {
@@ -441,15 +511,19 @@ export async function setNoteOff(key, id, off) {
     const note = current.notes.find((item) => item.id === id);
     if (!note) return false;
     note.off = off === true;
-    if (!note.off) note.streak = 0;
+    delete note.autoOff;
+    if (!note.off) {
+      note.streak = 0;
+      delete note.recentOutcomes;
+    }
     return true;
   });
 }
 
 // How the turns that showed these notes ended. A stop by the user counts
 // against a note but does not by itself turn it off. When `at` is provided,
-// an older late-arriving turn still updates shown/wins/losses without
-// clobbering the streak set by a newer turn.
+// outcomes are ordered inside a small bounded window so late-arriving turns
+// reconcile streak/autoOff chronologically without overriding manual disable.
 export async function recordOutcome(key, ids, outcome, { at } = {}) {
   const app = await readApp(key);
   if (!app || !ids?.length) return;
@@ -458,18 +532,35 @@ export async function recordOutcome(key, ids, outcome, { at } = {}) {
     for (const note of current.notes) {
       if (!ids.includes(note.id)) continue;
       note.shown++;
-      const latest = !timed || at >= (note.lastOutcomeAt ?? 0);
-      if (outcome === 'done') {
-        note.wins++;
-        if (latest) note.streak = 0;
-      } else {
-        note.losses++;
-        if (latest) {
+      if (outcome === 'done') note.wins++;
+      else note.losses++;
+      if (!timed) {
+        if (outcome === 'done') note.streak = 0;
+        else {
           if (outcome === 'failed') note.streak++;
-          if (note.streak >= OFF_AFTER) note.off = true;
+          if (note.streak >= OFF_AFTER && !note.off) {
+            note.off = true;
+            note.autoOff = true;
+          }
         }
+        continue;
       }
-      if (timed && latest) note.lastOutcomeAt = at;
+      const prevLatest = note.lastOutcomeAt ?? 0;
+      const outOfOrder = at < prevLatest;
+      const history = normalizeRecentOutcomes([...(note.recentOutcomes ?? []), { at, outcome }]);
+      note.recentOutcomes = history;
+      note.lastOutcomeAt = Math.max(prevLatest, at);
+      const { trailingStreak, maxFailRun } = summarizeOutcomeWindow(history);
+      note.streak = trailingStreak;
+      if (trailingStreak >= OFF_AFTER) {
+        if (!note.off) {
+          note.off = true;
+          note.autoOff = true;
+        }
+      } else if (outOfOrder && note.off && note.autoOff === true && maxFailRun < OFF_AFTER) {
+        note.off = false;
+        delete note.autoOff;
+      }
     }
   });
 }
@@ -701,8 +792,7 @@ export async function takeChannelBatch(queries) {
         if (q?.turn && record.turn) {
           mine = record.turn === q.turn;
         } else if (!record.turn) {
-          if (q?.exactTurnOnly) mine = false;
-          else if (q?.lateWindow) mine = Number.isFinite(q.since) && Number.isFinite(q.until) && record.at >= q.since && record.at <= q.until;
+          if (q?.lateWindow) mine = Number.isFinite(q.since) && Number.isFinite(q.until) && record.at >= q.since && record.at <= q.until;
           else mine = record.at >= q?.since && record.at <= until + 1000;
         }
         if (mine) {
@@ -787,19 +877,16 @@ export async function appendTrace(trace) {
     }
     const lines = text.split('\n').filter((line) => line.trim());
     const encoded = JSON.stringify(trace);
-    let replaced = false;
     if (typeof trace.turn === 'string' && trace.turn) {
       for (let i = lines.length - 1; i >= 0; i--) {
         try {
           if (JSON.parse(lines[i])?.turn === trace.turn) {
-            lines[i] = encoded;
-            replaced = true;
-            break;
+            lines.splice(i, 1);
           }
         } catch {}
       }
     }
-    if (!replaced) lines.push(encoded);
+    lines.push(encoded);
     await writeTextAtomic(file, lines.slice(-TRACE_LIMIT).join('\n') + '\n');
   });
 }
@@ -889,7 +976,8 @@ export function reviewInput(traces, apps) {
         `- [${note.id}] ${note.source}/${note.kind}, shown in ${note.shown} runs, ${note.wins} went well: ${note.text}`
       );
     lines.push('Runs (oldest first):');
-    for (const run of runs.slice(-12)) {
+    const latestRuns = [...runs].sort((a, b) => a.at - b.at).slice(-12);
+    for (const run of latestRuns) {
       const steps = run.steps
         .filter((step) => !step.app || step.app === key)
         .map(
