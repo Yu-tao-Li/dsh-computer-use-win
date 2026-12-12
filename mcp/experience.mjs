@@ -143,15 +143,24 @@ function parseLockOwner(text) {
 }
 
 async function inspectLockOwner(lock) {
-  let text;
+  let text, mtimeMs;
   try {
-    text = await retryWindowsFs(() => readFile(lock, 'utf8'), { attempts: 5, waitMs: 10 });
+    ({ text, mtimeMs } = await retryWindowsFs(async () => {
+      const handle = await open(lock, 'r');
+      try {
+        const info = await handle.stat();
+        const content = await handle.readFile({ encoding: 'utf8' });
+        return { text: content, mtimeMs: info.mtimeMs };
+      } finally {
+        await handle.close().catch(() => {});
+      }
+    }, { attempts: 5, waitMs: 10 }));
   } catch (error) {
     if (error?.code === 'ENOENT') return { state: 'missing' };
     return { state: 'unreadable', error };
   }
   const owner = parseLockOwner(text);
-  return owner ? { state: 'owned', owner } : { state: 'legacy' };
+  return owner ? { state: 'owned', owner, mtimeMs } : { state: 'legacy', mtimeMs };
 }
 
 function readLockOwnerSync(lock) {
@@ -186,15 +195,32 @@ function rememberAbandonedLock(lock, token) {
   }
 }
 
-async function tryUnlinkOwnedToken(lock, token, { attempts = 20, waitMs = 25 } = {}) {
+async function tryUnlinkOwnedToken(lock, token, { attempts = 20, waitMs = 25, minAgeMs = 0 } = {}) {
   try {
     await retryWindowsFs(async () => {
       const inspected = await inspectLockOwner(lock);
       if (inspected.state === 'missing') return;
       if (inspected.state === 'unreadable') throw inspected.error;
       if (inspected.state !== 'owned' || inspected.owner.token !== token) return;
+      if (minAgeMs > 0 && Date.now() - inspected.mtimeMs <= minAgeMs) return;
       await unlink(lock);
     }, { attempts, waitMs });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function tryUnlinkLegacyStale(lock, minAgeMs) {
+  try {
+    await retryWindowsFs(async () => {
+      const inspected = await inspectLockOwner(lock);
+      if (inspected.state === 'missing') return;
+      if (inspected.state === 'unreadable') throw inspected.error;
+      if (inspected.state !== 'legacy') return;
+      if (Date.now() - inspected.mtimeMs <= minAgeMs) return;
+      await unlink(lock);
+    }, { attempts: 3, waitMs: 15 });
     return true;
   } catch {
     return false;
@@ -270,19 +296,24 @@ async function acquireFileLock(file, fn) {
       if (held > LOCK_STALE_MS) {
         const inspected = await inspectLockOwner(lock);
         if (inspected.state === 'missing') continue;
-        if (inspected.state === 'owned') {
+        // Always compute age from the same open file handle that supplied the
+        // owner token, so an old stat() age can never be applied to a fresh lock.
+        const handleAge = Number.isFinite(inspected.mtimeMs) ? Date.now() - inspected.mtimeMs : 0;
+        if (inspected.state === 'owned' && handleAge > LOCK_STALE_MS) {
           const { pid, token: staleToken } = inspected.owner;
           const abandonedBySelf = pid === process.pid && abandonedLockTokens.get(lock) === staleToken;
-          if (!isPidAlive(pid) || abandonedBySelf || held > LOCK_HARD_STALE_MS) {
-            const removed = await tryUnlinkOwnedToken(lock, staleToken, { attempts: 3, waitMs: 15 });
+          const hardStale = handleAge > LOCK_HARD_STALE_MS;
+          if (!isPidAlive(pid) || abandonedBySelf || hardStale) {
+            const minAgeMs = !isPidAlive(pid) || abandonedBySelf ? 0 : LOCK_HARD_STALE_MS;
+            const removed = await tryUnlinkOwnedToken(lock, staleToken, { attempts: 3, waitMs: 15, minAgeMs });
             if (removed && abandonedBySelf && abandonedLockTokens.get(lock) === staleToken) abandonedLockTokens.delete(lock);
             if (removed) continue;
           }
-        } else if (inspected.state === 'legacy') {
-          const removed = await retryWindowsFs(() => unlink(lock), { attempts: 3, waitMs: 15 }).then(() => true, () => false);
+        } else if (inspected.state === 'legacy' && handleAge > LOCK_STALE_MS) {
+          const removed = await tryUnlinkLegacyStale(lock, LOCK_STALE_MS);
           if (removed) continue;
         }
-        // inspected.state === 'unreadable': unknown owner, never delete; fall through to shared deadline wait.
+        // inspected.state === 'unreadable' or newly replaced fresh lock: never delete; wait against shared deadline.
       }
       if (Date.now() >= deadline) throw busyLockError();
       await delay(Math.min(20, Math.max(1, deadline - Date.now())));

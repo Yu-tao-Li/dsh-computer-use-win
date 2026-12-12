@@ -39,12 +39,13 @@ if (process.argv[2] === '--lock-helper') {
         }
       };
     } else if (mode === 'readEacces') {
-      fsp.readFile = async (file, ...args) => {
-        if (file === lockPath && injected < 6) {
+      const origOpen = fsp.open;
+      fsp.open = async (file, flags, ...args) => {
+        if (file === lockPath && flags === 'r' && injected < 6) {
           injected++;
           throw Object.assign(new Error('simulated EACCES'), { code: 'EACCES' });
         }
-        return origRead(file, ...args);
+        return origOpen(file, flags, ...args);
       };
     }
     syncBuiltinESMExports();
@@ -930,11 +931,50 @@ assert.ok(lateRequests.at(-1).messages[0].content[0].text.includes('press_keys')
       await learning.withLock(beatFile, async () => {
         const staleDate = new Date(Date.now() - 150000);
         utimesSync(beatLock, staleDate, staleDate);
-        await delay(3400);
-        const ageMs = Date.now() - (await fsp.stat(beatLock)).mtimeMs;
+        let ageMs = Infinity;
+        for (let i = 0; i < 60; i++) {
+          await delay(100);
+          ageMs = Date.now() - (await fsp.stat(beatLock)).mtimeMs;
+          if (ageMs < 5000) break;
+        }
         assert.ok(ageMs < 5000, `lock heartbeat must refresh mtimeMs for live long holders (age=${ageMs} ms)`);
       });
       assert.equal(existsSync(beatLock), false);
+    }
+    // Stale-lock handover race: if a >120s stale lock is replaced by a fresh live lock between stat()
+    // and inspectLockOwner(), the acquirer must read the fresh lock's own mtime from the same handle
+    // and refuse to delete it.
+    {
+      const handDir = path.join(dir, 'lock-mp-stale-handover');
+      await mkdir(handDir, { recursive: true });
+      const handFile = path.join(handDir, 'calls.jsonl');
+      const handLock = handFile + '.lock';
+      writeFileSync(handLock, JSON.stringify({ pid: process.pid, token: 'old-expired' }), 'utf8');
+      const old = new Date(Date.now() - 150000);
+      utimesSync(handLock, old, old);
+      let swapped = false;
+      let freshHolder = null;
+      const origStat = fsp.stat;
+      fsp.stat = async (f, ...rest) => {
+        const info = await origStat(f, ...rest);
+        if (!swapped && f === handLock) {
+          swapped = true;
+          await unlink(handLock);
+          freshHolder = await spawnLockHelper('normal', 'stale-handover');
+          assert.equal(freshHolder.msg, 'held');
+        }
+        return info;
+      };
+      syncBuiltinESMExports();
+      try {
+        await assert.rejects(learning.withLock(handFile, async () => 'stole-fresh'), (err) => err?.code === 'EXPERIENCE_BUSY');
+        assert.equal(existsSync(handLock), true, 'fresh lock acquired during handover must not be deleted');
+      } finally {
+        fsp.stat = origStat;
+        syncBuiltinESMExports();
+        if (freshHolder) await freshHolder.end();
+      }
+      assert.equal(existsSync(handLock), false);
     }
     {
       const a = await spawnLockHelper('normal', 'stale-eacces');
@@ -950,18 +990,18 @@ assert.ok(lateRequests.at(-1).messages[0].content[0].text.includes('press_keys')
     {
       const selfFile = path.join(dir, 'lock-self-recover', 'calls.jsonl');
       const selfLock = selfFile + '.lock';
-      const origRead = fsp.readFile;
+      const origOpen = fsp.open;
       let blockReads = true;
-      fsp.readFile = async (f, ...rest) => {
-        if (blockReads && f === selfLock) throw Object.assign(new Error('sim EACCES'), { code: 'EACCES' });
-        return origRead(f, ...rest);
+      fsp.open = async (f, flags, ...rest) => {
+        if (blockReads && f === selfLock && flags === 'r') throw Object.assign(new Error('sim EACCES'), { code: 'EACCES' });
+        return origOpen(f, flags, ...rest);
       };
       syncBuiltinESMExports();
       try {
         await learning.withLock(selfFile, async () => 'first');
       } finally {
         blockReads = false;
-        fsp.readFile = origRead;
+        fsp.open = origOpen;
         syncBuiltinESMExports();
       }
       assert.equal(existsSync(selfLock), true, 'lock remained during simulated persistent read EACCES');
