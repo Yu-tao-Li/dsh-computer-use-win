@@ -837,10 +837,13 @@ assert.ok(lateRequests.at(-1).messages[0].content[0].text.includes('press_keys')
       const raceApp = learning.appForImage('RaceApp.exe');
       await learning.saveNote(raceApp, { text: 'Seed' });
       const [appJson] = (await fsp.readdir(path.join(stressDir, 'apps'))).filter((f) => f.endsWith('.json'));
-      const ancientLock = path.join(stressDir, 'apps', appJson + '.lock');
-      writeFileSync(ancientLock, 'legacy-leftover', 'utf8');
-      const ancientTime = new Date(Date.now() - 25000);
-      utimesSync(ancientLock, ancientTime, ancientTime);
+      // Leftover crashed same-platform v2 lock and abandoned .reclaim file must
+      // never block concurrent saveNote writers.
+      writeFileSync(
+        path.join(stressDir, 'apps', appJson + '.lock'),
+        JSON.stringify({ pid: 99999999, token: 'crashed-v2-stress', v: 2, host: process.platform }),
+        'utf8'
+      );
       writeFileSync(path.join(stressDir, 'apps', appJson + '.lock.reclaim'), 'legacy-reclaim', 'utf8');
       const results = await Promise.all(
         Array.from({ length: 8 }, (_, idx) => new Promise((resolve) => {
@@ -920,37 +923,40 @@ assert.ok(lateRequests.at(-1).messages[0].content[0].text.includes('press_keys')
       }
     }
     {
-      // Protocol coexistence: (a) live old v1 lock (upgrade overlap) is respected,
-      // (b) dead aged v1 lock is cleaned, (c) foreign-host v2 lock (Windows <-> WSL2)
-      // is never stolen even if aged, (d) same-platform crashed v2 lock is cleared at once.
+      // Disjoint ownership & atomic link() publication:
+      // (a) legacy 0-byte locks, v1 locks (even dead/aged), and foreign-host v2 locks
+      //     are NEVER unlinked automatically (eliminating cross-host stale-reclaim races);
+      // (b) same-platform crashed v2 locks clear immediately (0 ms) under kernel mutex;
+      // (c) active lock file is published atomically with full v2 payload and cleaned on release.
       const coDir = path.join(dir, 'lock-coexist');
       await mkdir(coDir, { recursive: true });
       const coFile = path.join(coDir, 'calls.jsonl');
       const coLock = coFile + '.lock';
       const oldTime = new Date(Date.now() - 25000);
-      // (a) Live v1 lock (even aged >10s) must never be stolen.
-      writeFileSync(coLock, JSON.stringify({ pid: process.pid, token: 'live-v1' }), 'utf8');
-      utimesSync(coLock, oldTime, oldTime);
-      await assert.rejects(learning.withLock(coFile, async () => 'stole-v1'), (err) => err?.code === 'EXPERIENCE_BUSY');
-      assert.equal(existsSync(coLock), true);
-      await unlink(coLock);
-      // (b) Dead aged v1 lock is recovered safely under the kernel lock.
-      writeFileSync(coLock, JSON.stringify({ pid: 99999999, token: 'dead-v1' }), 'utf8');
-      utimesSync(coLock, oldTime, oldTime);
-      assert.equal(await learning.withLock(coFile, async () => 'recovered-v1'), 'recovered-v1');
-      assert.equal(existsSync(coLock), false);
-      // (c) Foreign-host v2 lock (simulating Windows <-> WSL2 shared directory) is never stolen.
       const foreignHost = process.platform === 'win32' ? 'linux' : 'win32';
-      writeFileSync(coLock, JSON.stringify({ pid: 12345, token: 'foreign-v2', v: 2, host: foreignHost }), 'utf8');
-      utimesSync(coLock, oldTime, oldTime);
-      await assert.rejects(learning.withLock(coFile, async () => 'stole-foreign'), (err) => err?.code === 'EXPERIENCE_BUSY');
-      assert.equal(existsSync(coLock), true);
-      await unlink(coLock);
-      // (d) Same-platform crashed v2 lock (0 ms old, fresh mtime) is cleared instantly while holding kernel lock.
+      for (const [label, body] of [
+        ['legacy-empty', ''],
+        ['v1-dead', JSON.stringify({ pid: 99999999, token: 'dead-v1' })],
+        ['foreign-v2', JSON.stringify({ pid: 12345, token: 'foreign-v2', v: 2, host: foreignHost })],
+      ]) {
+        writeFileSync(coLock, body, 'utf8');
+        utimesSync(coLock, oldTime, oldTime);
+        await assert.rejects(learning.withLock(coFile, async () => `stole-${label}`), (err) => err?.code === 'EXPERIENCE_BUSY');
+        assert.equal(existsSync(coLock), true, `${label} lock must never be stolen`);
+        await unlink(coLock);
+      }
+      // Same-platform crashed v2 lock (0 ms old, fresh mtime) clears immediately under kernel mutex.
       writeFileSync(coLock, JSON.stringify({ pid: 99999999, token: 'crashed-v2', v: 2, host: process.platform }), 'utf8');
       const t0 = Date.now();
-      assert.equal(await learning.withLock(coFile, async () => 'instant-v2'), 'instant-v2');
+      let seenPayload = null;
+      assert.equal(await learning.withLock(coFile, async () => {
+        seenPayload = JSON.parse(await readFile(coLock, 'utf8'));
+        return 'instant-v2';
+      }), 'instant-v2');
       assert.ok(Date.now() - t0 < 1000, 'crashed same-platform v2 lock must clear immediately');
+      assert.equal(seenPayload?.v, 2);
+      assert.equal(seenPayload?.host, process.platform);
+      assert.equal(seenPayload?.pid, process.pid);
       assert.equal(existsSync(coLock), false);
     }
     // Production reviewWithModel gate: switching mode to off/explicit while llm.prepareCall is pending

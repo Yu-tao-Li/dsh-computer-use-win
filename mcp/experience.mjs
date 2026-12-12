@@ -19,7 +19,7 @@
 // through calls.jsonl.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { appendFile, mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, link, mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { pluginDataRoot } from './data-paths.mjs';
 import path from 'node:path';
@@ -41,7 +41,6 @@ export const TRACE_LIMIT = 200;
 const TRACE_STEPS = 40;
 const CHANNEL_LIMIT_BYTES = 512 * 1024;
 const CHANNEL_KEEP_MS = 6 * 3600 * 1000;
-const LOCK_STALE_MS = 10000;
 const LOCK_WAIT_MS = 3000;
 const DAY_MS = 24 * 3600 * 1000;
 
@@ -257,69 +256,71 @@ async function inspectCoexistenceLock(lock) {
   return owner ? { state: 'owned', owner, mtimeMs } : { state: 'legacy', mtimeMs };
 }
 
-function isPidAlive(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === 'EPERM';
-  }
-}
-
 // Acquire the companion .lock file while ALREADY holding this platform's kernel
-// IPC mutex. This preserves mutual exclusion across:
-//   (1) live upgrade overlap with older lockfile-only plugin versions, and
-//   (2) explicit Windows <-> WSL2 shared-directory deployments.
-// Because the kernel IPC mutex guarantees no other same-platform v2 process can
-// enter here concurrently, any leftover v2 lock from this same platform is
-// guaranteed dead and cleared immediately; foreign-host or live v1 locks are
-// never stolen (fail closed with EXPERIENCE_BUSY).
+// IPC mutex. Publish the full JSON payload atomically via link(tmp, lock) so a
+// SIGKILL can never leave a 0-byte lock file behind.
+//
+// Ownership domains are strictly disjoint:
+// - Because this platform's kernel IPC mutex guarantees no other live v2 peer
+//   on this platform can enter concurrently, a leftover { v: 2, host: self }
+//   lock is mathematically proven crashed and cleared immediately (0 ms).
+// - Foreign-host v2 locks (Windows <-> WSL2 shared directory), older v1 locks,
+//   and 0-byte legacy locks are NEVER unlinked automatically (fail closed with
+//   EXPERIENCE_BUSY), eliminating cross-host concurrent stale-reclaim races.
 async function acquireCoexistenceLockFile(lock, deadline, { hasKernelLock = true } = {}) {
   const token = randomUUID();
   const payload = JSON.stringify({ pid: process.pid, token, v: 2, host: process.platform });
+  const tmp = lock + '.' + randomUUID() + '.tmp';
+  let useLink = true;
+  await writeFile(tmp, payload, 'utf8');
   let permAttempts = 0;
-  for (;;) {
-    try {
-      const handle = await open(lock, 'wx');
+  try {
+    for (;;) {
       try {
-        await handle.writeFile(payload, 'utf8');
-      } catch (writeError) {
-        await handle.close().catch(() => {});
-        await unlink(lock).catch(() => {});
-        throw writeError;
-      }
-      await handle.close();
-      return async () => {
-        try {
-          await retryWindowsFs(async () => {
-            const inspected = await inspectCoexistenceLock(lock);
-            if (inspected.state === 'missing') return;
-            if (inspected.state === 'unreadable') throw inspected.error;
-            if (inspected.state !== 'owned' || inspected.owner.token !== token) return;
-            await unlink(lock);
-          }, { attempts: 20, waitMs: 25 });
-        } catch {}
-      };
-    } catch (error) {
-      if (['EPERM', 'EACCES', 'EBUSY'].includes(error?.code)) {
-        if (++permAttempts > 20 || Date.now() >= deadline) throw busyLockError();
-        await delay(Math.min(20, Math.max(1, deadline - Date.now())));
-        continue;
-      }
-      if (error?.code !== 'EEXIST') throw error;
-      if (Date.now() >= deadline) throw busyLockError();
-      const inspected = await inspectCoexistenceLock(lock);
-      if (inspected.state === 'missing') continue;
-      const age = Number.isFinite(inspected.mtimeMs) ? Date.now() - inspected.mtimeMs : 0;
-      if (inspected.state === 'owned') {
-        const { pid, token: staleToken, v, host } = inspected.owner;
-        // Same-platform v2 lock: impossible to be held by a live peer while we
-        // hold this platform's kernel IPC mutex -> crashed v2 corpse, clean now.
-        const deadSamePlatformV2 = hasKernelLock && v === 2 && host === process.platform;
-        // Older v1 lock (upgrade overlap): only clean if aged > 10s AND PID dead.
-        const deadUpgradeV1 = v === 1 && age > LOCK_STALE_MS && !isPidAlive(pid);
-        if (deadSamePlatformV2 || deadUpgradeV1) {
+        if (useLink) {
+          try {
+            await link(tmp, lock);
+          } catch (linkError) {
+            if (['ENOTSUP', 'ENOSYS', 'EXDEV', 'EOPNOTSUPP'].includes(linkError?.code)) {
+              useLink = false;
+              continue;
+            }
+            throw linkError;
+          }
+        } else {
+          const handle = await open(lock, 'wx');
+          try {
+            await handle.writeFile(payload, 'utf8');
+          } catch (writeError) {
+            await handle.close().catch(() => {});
+            await unlink(lock).catch(() => {});
+            throw writeError;
+          }
+          await handle.close();
+        }
+        return async () => {
+          try {
+            await retryWindowsFs(async () => {
+              const inspected = await inspectCoexistenceLock(lock);
+              if (inspected.state === 'missing') return;
+              if (inspected.state === 'unreadable') throw inspected.error;
+              if (inspected.state !== 'owned' || inspected.owner.token !== token) return;
+              await unlink(lock);
+            }, { attempts: 20, waitMs: 25 });
+          } catch {}
+        };
+      } catch (error) {
+        if (['EPERM', 'EACCES', 'EBUSY'].includes(error?.code)) {
+          if (++permAttempts > 20 || Date.now() >= deadline) throw busyLockError();
+          await delay(Math.min(20, Math.max(1, deadline - Date.now())));
+          continue;
+        }
+        if (error?.code !== 'EEXIST') throw error;
+        if (Date.now() >= deadline) throw busyLockError();
+        const inspected = await inspectCoexistenceLock(lock);
+        if (inspected.state === 'missing') continue;
+        if (hasKernelLock && inspected.state === 'owned' && inspected.owner.v === 2 && inspected.owner.host === process.platform) {
+          const staleToken = inspected.owner.token;
           try {
             await retryWindowsFs(async () => {
               const check = await inspectCoexistenceLock(lock);
@@ -331,25 +332,13 @@ async function acquireCoexistenceLockFile(lock, deadline, { hasKernelLock = true
           } catch {}
           continue;
         }
-      } else if (inspected.state === 'legacy' && age > LOCK_STALE_MS) {
-        // Aged non-JSON leftover from an ancient pre-v1 crash (>10s avoids any
-        // open('wx') -> writeFile startup gap on live peers).
-        try {
-          await retryWindowsFs(async () => {
-            const check = await inspectCoexistenceLock(lock);
-            if (check.state === 'missing') return;
-            if (check.state === 'unreadable') throw check.error;
-            if (check.state !== 'legacy' || check.mtimeMs !== inspected.mtimeMs) return;
-            await unlink(lock);
-          }, { attempts: 3, waitMs: 15 });
-        } catch {}
-        continue;
+        // Foreign-host v2 lock, legacy/v1 lock, or unreadable lock: fail closed.
+        if (Date.now() >= deadline) throw busyLockError();
+        await delay(Math.min(20, Math.max(1, deadline - Date.now())));
       }
-      // Foreign-host v2 lock (Windows <-> WSL2), live v1 lock, fresh legacy lock,
-      // or unreadable lock: never steal; wait until released or EXPERIENCE_BUSY.
-      if (Date.now() >= deadline) throw busyLockError();
-      await delay(Math.min(20, Math.max(1, deadline - Date.now())));
     }
+  } finally {
+    await unlink(tmp).catch(() => {});
   }
 }
 
