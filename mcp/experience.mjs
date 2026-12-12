@@ -18,7 +18,7 @@
 // tells the adapter which notes it showed, and in automatic mode what it did,
 // through calls.jsonl.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { unlinkSync } from 'node:fs';
+import { readFileSync, unlinkSync } from 'node:fs';
 import { appendFile, mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { pluginDataRoot } from './data-paths.mjs';
 import path from 'node:path';
@@ -125,15 +125,64 @@ async function writeJsonAtomic(file, data) {
 const localLocks = new Map();
 const ownedLocks = new Map();
 let exitCleanupInstalled = false;
+
+function parseLockOwner(text) {
+  try {
+    const data = JSON.parse(text);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+    if (typeof data.token !== 'string' || !data.token) return null;
+    const pid = Number.isSafeInteger(data.pid) && data.pid > 0 ? data.pid : null;
+    return { pid, token: data.token };
+  } catch {
+    return null;
+  }
+}
+
+async function readLockOwner(lock) {
+  try {
+    return parseLockOwner(await retryWindowsFs(() => readFile(lock, 'utf8'), { attempts: 5, waitMs: 10 }));
+  } catch {
+    return null;
+  }
+}
+
+function readLockOwnerSync(lock) {
+  try {
+    return parseLockOwner(readFileSync(lock, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function isPidAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === 'EPERM';
+  }
+}
+
+async function releaseOwnedLock(lock, token) {
+  try {
+    await retryWindowsFs(async () => {
+      const current = await readLockOwner(lock);
+      if (!current || current.token !== token) return;
+      await unlink(lock);
+    }, { attempts: 20, waitMs: 25 });
+  } catch {}
+}
+
 function ensureOwnedLockExitCleanup() {
   if (exitCleanupInstalled) return;
   exitCleanupInstalled = true;
   process.once('exit', () => {
-    const now = Date.now();
-    for (const [lock, acquiredAt] of ownedLocks) {
-      if (now - acquiredAt < LOCK_STALE_MS - 1000) {
-        try { unlinkSync(lock); } catch {}
-      }
+    for (const [lock, token] of ownedLocks) {
+      try {
+        const current = readLockOwnerSync(lock);
+        if (current && current.token === token) unlinkSync(lock);
+      } catch {}
     }
     ownedLocks.clear();
   });
@@ -145,13 +194,23 @@ const lockKey = (file) => {
 
 async function acquireFileLock(file, fn) {
   const lock = file + '.lock';
+  const token = randomUUID();
+  const payload = JSON.stringify({ pid: process.pid, token });
   await mkdir(path.dirname(file), { recursive: true });
   let permAttempts = 0;
   for (let attempt = 0; ; attempt++) {
     try {
-      await (await open(lock, 'wx')).close();
+      const handle = await open(lock, 'wx');
+      try {
+        await handle.writeFile(payload, 'utf8');
+      } catch (writeError) {
+        await handle.close().catch(() => {});
+        await unlink(lock).catch(() => {});
+        throw writeError;
+      }
+      await handle.close();
       ensureOwnedLockExitCleanup();
-      ownedLocks.set(lock, Date.now());
+      ownedLocks.set(lock, token);
       break;
     } catch (error) {
       // Windows can transiently return EPERM/EACCES/EBUSY right after unlink (STATUS_DELETE_PENDING).
@@ -161,24 +220,37 @@ async function acquireFileLock(file, fn) {
         continue;
       }
       if (error.code !== 'EEXIST') throw error;
-      // A process that died while holding the lock leaves it behind.
+      // Only reclaim a stale lock when its recorded holder is no longer alive
+      // (or it is an unowned legacy lock older than LOCK_STALE_MS).
       const held = await stat(lock).then((info) => Date.now() - info.mtimeMs, () => 0);
       if (held > LOCK_STALE_MS) {
-        await unlink(lock).catch(() => {});
-        continue;
+        const owner = await readLockOwner(lock);
+        if (!owner || !isPidAlive(owner.pid)) {
+          await retryWindowsFs(async () => {
+            if (owner) {
+              const latest = await readLockOwner(lock);
+              if (!latest || latest.token !== owner.token) return;
+            }
+            await unlink(lock);
+          }, { attempts: 5, waitMs: 15 }).catch(() => {});
+          continue;
+        }
       }
-      if (attempt >= 150) throw Error('EXPERIENCE_BUSY: the notes are being written; try again.');
+      if (attempt >= 150) {
+        const busy = new Error('EXPERIENCE_BUSY: the notes are being written; try again.');
+        busy.code = 'EXPERIENCE_BUSY';
+        throw busy;
+      }
       await delay(20);
     }
   }
   try {
     return await fn();
   } finally {
-    try {
-      await unlink(lock).catch(() => {});
-    } finally {
-      ownedLocks.delete(lock);
-    }
+    // Revoke exit-hook ownership BEFORE async unlink so exiting during the
+    // release gap can never delete a lock subsequently acquired by another process.
+    ownedLocks.delete(lock);
+    await releaseOwnedLock(lock, token);
   }
 }
 
@@ -220,7 +292,8 @@ function normalizeNote(note) {
     wins: count(note.wins),
     losses: count(note.losses),
     streak: count(note.streak),
-    off: note.off === true
+    off: note.off === true,
+    ...(Number.isFinite(note.lastOutcomeAt) && note.lastOutcomeAt > 0 ? { lastOutcomeAt: note.lastOutcomeAt } : {})
   };
 }
 function normalizeApp(data, file, env = process.env) {
@@ -374,22 +447,29 @@ export async function setNoteOff(key, id, off) {
 }
 
 // How the turns that showed these notes ended. A stop by the user counts
-// against a note but does not by itself turn it off.
-export async function recordOutcome(key, ids, outcome) {
+// against a note but does not by itself turn it off. When `at` is provided,
+// an older late-arriving turn still updates shown/wins/losses without
+// clobbering the streak set by a newer turn.
+export async function recordOutcome(key, ids, outcome, { at } = {}) {
   const app = await readApp(key);
   if (!app || !ids?.length) return;
+  const timed = Number.isFinite(at) && at > 0;
   await updateApp(app, (current) => {
     for (const note of current.notes) {
       if (!ids.includes(note.id)) continue;
       note.shown++;
+      const latest = !timed || at >= (note.lastOutcomeAt ?? 0);
       if (outcome === 'done') {
         note.wins++;
-        note.streak = 0;
+        if (latest) note.streak = 0;
       } else {
         note.losses++;
-        if (outcome === 'failed') note.streak++;
-        if (note.streak >= OFF_AFTER) note.off = true;
+        if (latest) {
+          if (outcome === 'failed') note.streak++;
+          if (note.streak >= OFF_AFTER) note.off = true;
+        }
       }
+      if (timed && latest) note.lastOutcomeAt = at;
     }
   });
 }
@@ -442,6 +522,21 @@ export function notesForModel(app, limit = NOTES_SHOWN) {
 // The server-to-adapter channel: which notes a turn saw, and in automatic
 // mode what the turn did. Lines older than six hours are dropped.
 
+async function fileNeedsLeadingNewline(file, size) {
+  if (!size) return false;
+  let handle;
+  try {
+    handle = await open(file, 'r');
+    const tail = Buffer.alloc(1);
+    const { bytesRead } = await handle.read(tail, 0, 1, size - 1);
+    return bytesRead === 1 && tail[0] !== 0x0a;
+  } catch {
+    return false;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
 export async function appendChannelBatch(records) {
   const list = Array.isArray(records) ? records : [records];
   const lines = [];
@@ -456,8 +551,12 @@ export async function appendChannelBatch(records) {
   const payload = lines.join('\n') + '\n';
   await withLock(file, async () => {
     const size = await stat(file).then((info) => info.size, () => 0);
-    if (size > CHANNEL_LIMIT_BYTES) await writeTextAtomic(file, payload);
-    else await retryWindowsFs(() => appendFile(file, payload, 'utf8'));
+    if (size > CHANNEL_LIMIT_BYTES) {
+      await writeTextAtomic(file, payload);
+    } else {
+      const prefix = (await fileNeedsLeadingNewline(file, size)) ? '\n' : '';
+      await retryWindowsFs(() => appendFile(file, prefix + payload, 'utf8'));
+    }
   });
   return lines.length;
 }
@@ -469,10 +568,16 @@ export async function appendChannel(record) {
 // Coalescing, fault-isolated in-process channel writer. Each record gets a
 // per-process id so late reconciliation can deduplicate cleanly; one failing
 // write falls back per-record and never cancels sibling or later writes.
-export function createChannelWriter({ appendBatch = appendChannelBatch, pid = process.pid } = {}) {
+export function createChannelWriter({ appendBatch = appendChannelBatch, pid = process.pid, onError = null } = {}) {
   let seq = 0;
   const pending = [];
   let active = null;
+  const reportError = (error) => {
+    if (typeof onError !== 'function') return;
+    try {
+      onError(error);
+    } catch {}
+  };
   const stamp = (record) => {
     if (!record || typeof record !== 'object') return record;
     try {
@@ -492,14 +597,21 @@ export function createChannelWriter({ appendBatch = appendChannelBatch, pid = pr
       try {
         if (allRecords.length) await appendBatch(allRecords);
       } catch (error) {
-        if (allRecords.length > 1 && !String(error?.message ?? '').startsWith('EXPERIENCE_BUSY')) {
+        const isBusy = error?.code === 'EXPERIENCE_BUSY' || String(error?.message ?? '').startsWith('EXPERIENCE_BUSY');
+        if (allRecords.length > 1 && !isBusy) {
+          let lastError = null;
           for (const item of batch) {
             for (const record of item.records) {
               try {
                 await appendBatch([record]);
-              } catch {}
+              } catch (singleError) {
+                lastError = singleError;
+              }
             }
           }
+          if (lastError) reportError(lastError);
+        } else {
+          reportError(error);
         }
       } finally {
         for (const item of batch) item.resolve();
@@ -549,11 +661,12 @@ export function createChannelWriter({ appendBatch = appendChannelBatch, pid = pr
       if (timedOut) break;
     }
   }
-  return { enqueue, drain, pendingCount: () => pending.length + (active ? 1 : 0) };
+  return { enqueue, drain };
 }
 
 // Takes records for one or more turn queries under a single file lock.
-// Queries with exactTurnOnly match only records tagged with that exact turn.
+// Tagged records match only their own turn; queries with lateWindow match
+// untagged records only strictly inside [since, until].
 export async function takeChannelBatch(queries) {
   const specs = Array.isArray(queries) ? queries : [];
   if (!specs.length) return [];
@@ -561,7 +674,7 @@ export async function takeChannelBatch(queries) {
   return withLock(file, async () => {
     let text;
     try {
-      text = await readFile(file, 'utf8');
+      text = await retryWindowsFs(() => readFile(file, 'utf8'));
     } catch (error) {
       if (error.code === 'ENOENT') return specs.map(() => []);
       throw error;
@@ -579,15 +692,19 @@ export async function takeChannelBatch(queries) {
       } catch {
         continue;
       }
+      if (!record || typeof record !== 'object' || Array.isArray(record)) continue;
       let matched = -1;
       for (let i = 0; i < specs.length; i++) {
         const q = specs[i];
         const until = Number.isFinite(q?.until) ? q.until : maxUntil;
-        const mine = q?.exactTurnOnly
-          ? Boolean(q.turn && record.turn && record.turn === q.turn)
-          : q?.turn && record.turn
-            ? record.turn === q.turn
-            : record.at >= q?.since && record.at <= until + 1000;
+        let mine = false;
+        if (q?.turn && record.turn) {
+          mine = record.turn === q.turn;
+        } else if (!record.turn) {
+          if (q?.exactTurnOnly) mine = false;
+          else if (q?.lateWindow) mine = Number.isFinite(q.since) && Number.isFinite(q.until) && record.at >= q.since && record.at <= q.until;
+          else mine = record.at >= q?.since && record.at <= until + 1000;
+        }
         if (mine) {
           matched = i;
           break;
@@ -661,7 +778,13 @@ export async function appendTrace(trace) {
   if (!trace) return;
   const file = tracesFile();
   await withLock(file, async () => {
-    const text = await readFile(file, 'utf8').catch(() => '');
+    let text;
+    try {
+      text = await retryWindowsFs(() => readFile(file, 'utf8'));
+    } catch (error) {
+      if (error.code === 'ENOENT') text = '';
+      else throw error;
+    }
     const lines = text.split('\n').filter((line) => line.trim());
     const encoded = JSON.stringify(trace);
     let replaced = false;
@@ -682,7 +805,13 @@ export async function appendTrace(trace) {
 }
 
 export async function readTraces() {
-  const text = await readFile(tracesFile(), 'utf8').catch(() => '');
+  let text;
+  try {
+    text = await retryWindowsFs(() => readFile(tracesFile(), 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
   return text
     .split('\n')
     .filter((line) => line.trim())

@@ -93,8 +93,14 @@ export function installLearner(
     finishing = new Set();
   const MAX_RECENT_TURNS = 16;
   const MAX_RECENT_RECORDS = 500;
+  const MAX_SEEN_IDS = 2000;
   let lastRoute = null,
     reviewing = null,
+    activeReviewController = null,
+    startingReview = false,
+    startPromise = null,
+    lastTraceStamp = 0,
+    traceStampSeeded = false,
     reconcileChain = Promise.resolve(),
     queued = false,
     closed = false;
@@ -160,52 +166,116 @@ export function installLearner(
     { global: true }
   );
 
-  async function applyTurnRecords(stateEntry, incoming) {
+  function ingestTurnRecords(stateEntry, incoming) {
     if (!stateEntry || !Array.isArray(incoming) || !incoming.length) return;
-    const shown = new Map();
-    let newCalls = 0;
     for (const record of incoming) {
-      if (!record || typeof record !== 'object') continue;
-      if (typeof record.id === 'string' && record.id) {
-        if (stateEntry.seenIds.has(record.id)) continue;
-        if (stateEntry.seenIds.size < MAX_RECENT_RECORDS) stateEntry.seenIds.add(record.id);
-      }
+      if (!record || typeof record !== 'object' || Array.isArray(record)) continue;
       if (record.kind === 'shown' && record.app && Array.isArray(record.ids)) {
-        const fresh = [];
         for (const id of record.ids) {
+          if (typeof id !== 'string' || !id) continue;
           const key = `${record.app}\0${id}`;
           if (stateEntry.creditedShown.has(key)) continue;
-          stateEntry.creditedShown.add(key);
-          fresh.push(id);
+          let pending = stateEntry.pendingShown.get(record.app);
+          if (!pending) {
+            pending = new Set();
+            stateEntry.pendingShown.set(record.app, pending);
+          }
+          pending.add(id);
         }
-        if (fresh.length) shown.set(record.app, [...(shown.get(record.app) ?? []), ...fresh]);
       } else if (record.kind === 'call') {
-        if (stateEntry.records.length < MAX_RECENT_RECORDS) {
-          stateEntry.records.push(record);
-          newCalls++;
+        if (typeof record.id === 'string' && record.id) {
+          if (stateEntry.seenCallIds.has(record.id)) continue;
+          stateEntry.seenCallIds.add(record.id);
+          if (stateEntry.seenCallIds.size > MAX_SEEN_IDS) {
+            stateEntry.seenCallIds.delete(stateEntry.seenCallIds.values().next().value);
+          }
+        }
+        if (stateEntry.records.length >= MAX_RECENT_RECORDS) {
+          const appCounts = new Map();
+          for (const item of stateEntry.records) {
+            if (item.app) appCounts.set(item.app, (appCounts.get(item.app) ?? 0) + 1);
+          }
+          let dropAt = 10;
+          for (let i = 10; i < stateEntry.records.length - 1; i++) {
+            const app = stateEntry.records[i].app;
+            if (!app || (appCounts.get(app) ?? 0) > 1) {
+              dropAt = i;
+              break;
+            }
+          }
+          stateEntry.records.splice(dropAt, 1);
+        }
+        stateEntry.records.push(record);
+        if (stateEntry.allowAutoTrace) stateEntry.traceDirty = true;
+      }
+    }
+  }
+
+  async function flushTurnState(stateEntry) {
+    if (!stateEntry) return;
+    if (mode() !== 'off' && stateEntry.pendingShown.size) {
+      for (const [appKey, idSet] of [...stateEntry.pendingShown.entries()]) {
+        const ids = [...idSet].filter((id) => !stateEntry.creditedShown.has(`${appKey}\0${id}`));
+        if (!ids.length) {
+          stateEntry.pendingShown.delete(appKey);
+          continue;
+        }
+        try {
+          await learning.recordOutcome(appKey, ids, stateEntry.outcome, { at: stateEntry.at });
+          for (const id of ids) {
+            stateEntry.creditedShown.add(`${appKey}\0${id}`);
+            idSet.delete(id);
+          }
+          if (!idSet.size) stateEntry.pendingShown.delete(appKey);
+        } catch (error) {
+          warn(error);
         }
       }
     }
-    if (mode() !== 'off') {
-      for (const [key, ids] of shown) await learning.recordOutcome(key, [...new Set(ids)], stateEntry.outcome);
+    if (!stateEntry.traceDirty || !stateEntry.allowAutoTrace || mode() !== 'auto' || closed) return;
+    if (!traceStampSeeded) {
+      traceStampSeeded = true;
+      try {
+        const state = await learning.readLearningState();
+        if (state.reviewedUntil > lastTraceStamp) lastTraceStamp = state.reviewedUntil;
+      } catch {}
     }
-    if (!stateEntry.allowAutoTrace || mode() !== 'auto' || closed || !newCalls) return;
-    const traceAt = stateEntry.traceAt ?? Math.max(stateEntry.at, now());
+    const nextAt = Math.max(now(), stateEntry.at, (stateEntry.traceAt ?? 0) + 1, lastTraceStamp + 1);
     const trace = learning.buildTrace({
       records: stateEntry.records,
       outcome: stateEntry.outcome,
-      at: traceAt,
+      at: nextAt,
       turn: stateEntry.turnKey
     });
-    if (!trace) return;
-    if (stateEntry.traceAt === null) stateEntry.traceAt = trace.at;
-    await learning.appendTrace(trace);
+    if (!trace) {
+      stateEntry.traceDirty = false;
+      return;
+    }
+    try {
+      await learning.appendTrace(trace);
+      lastTraceStamp = Math.max(lastTraceStamp, trace.at);
+      stateEntry.traceAt = trace.at;
+      stateEntry.traceDirty = false;
+    } catch (error) {
+      warn(error);
+    }
   }
 
   function rememberTurn(stateEntry) {
     recentTurns.delete(stateEntry.turnKey);
     recentTurns.set(stateEntry.turnKey, stateEntry);
-    while (recentTurns.size > MAX_RECENT_TURNS) recentTurns.delete(recentTurns.keys().next().value);
+    while (recentTurns.size > MAX_RECENT_TURNS) {
+      let evictKey = null;
+      for (const [key, item] of recentTurns) {
+        if (!item.traceDirty && !item.pendingShown.size) {
+          evictKey = key;
+          break;
+        }
+      }
+      if (evictKey !== null) recentTurns.delete(evictKey);
+      else if (recentTurns.size > MAX_RECENT_TURNS * 2) recentTurns.delete(recentTurns.keys().next().value);
+      else break;
+    }
   }
 
   function reconcileChannel({ currentQuery = null, currentState = null } = {}) {
@@ -218,15 +288,23 @@ export function installLearner(
         queries.push(currentQuery);
         states.push(currentState);
       }
-      const until = now();
       for (const item of priorStates) {
-        queries.push({ turn: item.turnKey, since: 0, until, exactTurnOnly: true });
+        queries.push({ turn: item.turnKey, since: item.startedAt, until: item.at, lateWindow: true });
         states.push(item);
       }
-      if (!queries.length) return;
-      const batches = await learning.takeChannelBatch(queries);
-      for (let i = 0; i < states.length; i++) {
-        if (batches[i]?.length) await applyTurnRecords(states[i], batches[i]);
+      if (queries.length) {
+        try {
+          const batches = await learning.takeChannelBatch(queries);
+          for (let i = 0; i < states.length; i++) {
+            if (batches[i]?.length) ingestTurnRecords(states[i], batches[i]);
+          }
+        } catch (error) {
+          warn(error);
+        }
+      }
+      const flushOrder = currentState ? [...priorStates, currentState] : priorStates;
+      for (const item of flushOrder) {
+        if (item.traceDirty || item.pendingShown.size) await flushTurnState(item);
       }
     });
     reconcileChain = run.catch(() => {});
@@ -238,13 +316,16 @@ export function installLearner(
     const turnKey = `${sessionId}:${entry.turn}`;
     const currentState = {
       turnKey,
+      startedAt: entry.startedAt,
       outcome,
       at: endAt,
       traceAt: null,
       allowAutoTrace: mode() === 'auto',
       creditedShown: new Set(),
-      seenIds: new Set(),
-      records: []
+      pendingShown: new Map(),
+      seenCallIds: new Set(),
+      records: [],
+      traceDirty: false
     };
     await reconcileChannel({
       currentQuery: { turn: turnKey, since: entry.startedAt, until: endAt },
@@ -255,41 +336,67 @@ export function installLearner(
   }
 
   // Starts a review when one is due (or asked for), in the background.
-  async function startReview(force, { skipReconcile = false } = {}) {
-    if (reviewing) return { started: false, reason: 'running' };
-    if (!skipReconcile && recentTurns.size && !closed) await reconcileChannel().catch(warn);
-    const state = await learning.readLearningState();
-    const pending = learning.pendingTraces(await learning.readTraces(), state.reviewedUntil);
-    if (!pending.length) {
-      queued = false;
-      return { started: false, reason: 'nothingNew' };
-    }
-    if (!force && !queued) {
-      if (state.retryAfter && now() < state.retryAfter) return { started: false, reason: 'retryLater' };
-      if (!learning.reviewDue({ frequency: frequency(), lastRun: state.lastRun, pending: pending.length, now: now() }))
-        return { started: false, reason: 'notDue' };
-    }
-    // Asked from the settings page before any turn this run: the next turn
-    // end, which brings a model route, runs it.
-    if (!lastRoute) {
-      queued = true;
-      return { started: false, reason: 'nextTurn' };
-    }
-    queued = false;
-    reviewing = runReview(pending, lastRoute, state)
-      .catch(warn)
-      .finally(() => {
-        reviewing = null;
-      });
-    return { started: true, runs: pending.length };
+  function startReview(force, { skipReconcile = false } = {}) {
+    if (closed) return Promise.resolve({ started: false, reason: 'closed' });
+    if (mode() !== 'auto') return Promise.resolve({ started: false, reason: 'notAuto' });
+    if (reviewing || startingReview) return Promise.resolve({ started: false, reason: 'running' });
+    startingReview = true;
+    const run = (async () => {
+      try {
+        if (!skipReconcile && recentTurns.size && !closed) await reconcileChannel().catch(warn);
+        if (closed) return { started: false, reason: 'closed' };
+        if (mode() !== 'auto') return { started: false, reason: 'notAuto' };
+        const state = await learning.readLearningState();
+        const traces = await learning.readTraces();
+        if (closed) return { started: false, reason: 'closed' };
+        if (mode() !== 'auto') return { started: false, reason: 'notAuto' };
+        traceStampSeeded = true;
+        for (const trace of traces) {
+          if (trace.at > lastTraceStamp) lastTraceStamp = trace.at;
+        }
+        if (state.reviewedUntil > lastTraceStamp) lastTraceStamp = state.reviewedUntil;
+        const pending = learning.pendingTraces(traces, state.reviewedUntil);
+        if (!pending.length) {
+          queued = false;
+          return { started: false, reason: 'nothingNew' };
+        }
+        if (!force && !queued) {
+          if (state.retryAfter && now() < state.retryAfter) return { started: false, reason: 'retryLater' };
+          if (!learning.reviewDue({ frequency: frequency(), lastRun: state.lastRun, pending: pending.length, now: now() }))
+            return { started: false, reason: 'notDue' };
+        }
+        // Asked from the settings page before any turn this run: the next turn
+        // end, which brings a model route, runs it.
+        if (!lastRoute) {
+          queued = true;
+          return { started: false, reason: 'nextTurn' };
+        }
+        queued = false;
+        const job = runReview(pending, lastRoute, state)
+          .catch(warn)
+          .finally(() => {
+            if (reviewing === job) reviewing = null;
+          });
+        reviewing = job;
+        return { started: true, runs: pending.length };
+      } finally {
+        startingReview = false;
+        if (startPromise === run) startPromise = null;
+      }
+    })();
+    startPromise = run;
+    return run;
   }
 
   async function runReview(pending, route, state) {
+    if (closed || mode() !== 'auto') return null;
     const controller = new AbortController();
+    activeReviewController = controller;
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     timer.unref?.();
     try {
       const stored = await learning.listApps();
+      if (closed || mode() !== 'auto') return null;
       const labels = Object.assign({}, ...pending.map((trace) => trace.labels ?? {}));
       const keys = [...new Set(pending.flatMap((trace) => trace.apps))];
       const apps = keys.map(
@@ -301,7 +408,9 @@ export function installLearner(
             notes: []
           }
       );
+      if (closed || mode() !== 'auto') return null;
       const text = await review(ctx, route, learning.reviewInput(pending, apps), controller.signal, locale());
+      if (closed || mode() !== 'auto') return null;
       const { notes, retire } = learning.parseReview(text, { apps, keys });
       let added = 0;
       for (const note of notes) {
@@ -325,6 +434,7 @@ export function installLearner(
       });
       return result;
     } catch (error) {
+      if (closed || mode() !== 'auto') return null;
       await learning.writeLearningState({
         ...state,
         retryAfter: now() + REVIEW_RETRY_MS,
@@ -333,6 +443,7 @@ export function installLearner(
       throw error;
     } finally {
       clearTimeout(timer);
+      if (activeReviewController === controller) activeReviewController = null;
     }
   }
 
@@ -397,21 +508,25 @@ export function installLearner(
 
   ctx.effect?.(() => () => {
     closed = true;
+    activeReviewController?.abort();
     turns.clear();
     recentTurns.clear();
   });
 
   return {
     status,
-    reconcile: () => reconcileChannel(),
     // From the settings page: review now, or at the next turn end when no
     // model route is known yet.
     reviewNow: () => (mode() === 'auto' ? startReview(true) : Promise.resolve({ started: false, reason: 'notAuto' })),
     // Resolves when finished turns and a running review are written.
     async settled() {
-      while (finishing.size) await Promise.allSettled([...finishing]);
+      while (finishing.size || startPromise || reviewing) {
+        if (finishing.size) await Promise.allSettled([...finishing]);
+        if (startPromise) await startPromise.catch(() => {});
+        await reconcileChain;
+        if (reviewing) await reviewing;
+      }
       await reconcileChain;
-      await reviewing;
     }
   };
 }
