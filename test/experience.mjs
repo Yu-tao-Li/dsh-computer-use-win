@@ -3,16 +3,47 @@
 // accounting and review through a stand-in model.
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
+import cluster from 'node:cluster';
 import { once } from 'node:events';
-import { existsSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, utimesSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
-import fsp, { mkdir, mkdtemp, open, readFile, unlink, writeFile } from 'node:fs/promises';
+import fsp, { mkdir, mkdtemp, readFile, unlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { McpTestClient } from './mcp-test-client.mjs';
 import { signTraceScope } from '../mcp/policy.mjs';
+
+if (process.argv[2] === '--cluster-helper') {
+  const [, , , clusterDir] = process.argv;
+  process.env.WCU_EXPERIENCE_DIR = clusterDir;
+  if (cluster.isPrimary) {
+    cluster.setupPrimary({ exec: import.meta.filename, args: ['--cluster-helper', clusterDir], silent: true });
+    const wA = cluster.fork({ WCU_CLUSTER_ROLE: 'A' });
+    const [aMsg] = await once(wA, 'message');
+    assert.equal(aMsg, 'held');
+    const wB = cluster.fork({ WCU_CLUSTER_ROLE: 'B' });
+    const [bMsg] = await once(wB, 'message');
+    wA.send('go');
+    await Promise.all([once(wA, 'exit'), once(wB, 'exit')]);
+    process.send?.({ aMsg, bMsg });
+    process.exit(0);
+  } else {
+    const helperLearning = await import('../mcp/experience.mjs');
+    const targetFile = path.join(clusterDir, 'calls.jsonl');
+    try {
+      await helperLearning.withLock(targetFile, async () => {
+        process.send?.('held');
+        if (process.env.WCU_CLUSTER_ROLE === 'A') await once(process, 'message');
+      });
+      process.exit(0);
+    } catch (error) {
+      process.send?.('error:' + (error?.code || error?.message || error));
+      process.exit(2);
+    }
+  }
+}
 
 if (process.argv[2] === '--lock-helper') {
   const [, , , mode, helperDir, extra, appImage] = process.argv;
@@ -806,7 +837,10 @@ assert.ok(lateRequests.at(-1).messages[0].content[0].text.includes('press_keys')
       const raceApp = learning.appForImage('RaceApp.exe');
       await learning.saveNote(raceApp, { text: 'Seed' });
       const [appJson] = (await fsp.readdir(path.join(stressDir, 'apps'))).filter((f) => f.endsWith('.json'));
-      writeFileSync(path.join(stressDir, 'apps', appJson + '.lock'), 'legacy-leftover', 'utf8');
+      const ancientLock = path.join(stressDir, 'apps', appJson + '.lock');
+      writeFileSync(ancientLock, 'legacy-leftover', 'utf8');
+      const ancientTime = new Date(Date.now() - 25000);
+      utimesSync(ancientLock, ancientTime, ancientTime);
       writeFileSync(path.join(stressDir, 'apps', appJson + '.lock.reclaim'), 'legacy-reclaim', 'utf8');
       const results = await Promise.all(
         Array.from({ length: 8 }, (_, idx) => new Promise((resolve) => {
@@ -835,6 +869,89 @@ assert.ok(lateRequests.at(-1).messages[0].content[0].text.includes('press_keys')
         : path.join(normDir, '.', 'calls.jsonl');
       await assert.rejects(learning.withLock(altPath, async () => 'stole'), (err) => err?.code === 'EXPERIENCE_BUSY');
       await a.end();
+    }
+    {
+      // Node cluster workers: { path, exclusive: true } prevents handle sharing
+      // on Linux and setSimultaneousAccepts crashes on Windows.
+      const clusterDir = path.join(dir, 'lock-mp-cluster');
+      await mkdir(clusterDir, { recursive: true });
+      const primary = fork(import.meta.filename, ['--cluster-helper', clusterDir], { silent: true, windowsHide: true });
+      const primaryExit = once(primary, 'exit');
+      const [clusterResult] = await once(primary, 'message');
+      const [exitCode] = await primaryExit;
+      assert.equal(exitCode, 0);
+      assert.deepEqual(clusterResult, { aMsg: 'held', bMsg: 'error:EXPERIENCE_BUSY' });
+      assert.equal(existsSync(path.join(clusterDir, 'calls.jsonl.lock')), false);
+    }
+    {
+      // Fail-closed canonical key: persistent realpath/stat EACCES must throw
+      // instead of falling back to an unresolved parent path.
+      const failDir = path.join(dir, 'lock-fail-closed');
+      await mkdir(failDir, { recursive: true });
+      const failFile = path.join(failDir, 'calls.jsonl');
+      if (process.platform === 'linux') {
+        const origStat = fsp.stat;
+        fsp.stat = async (p, ...rest) => {
+          if (path.resolve(String(p)) === path.resolve(failDir)) throw Object.assign(new Error('sim EACCES'), { code: 'EACCES' });
+          return origStat(p, ...rest);
+        };
+        syncBuiltinESMExports();
+        try {
+          await assert.rejects(learning.withLock(failFile, async () => 'never'), (err) => err?.code === 'EACCES');
+        } finally {
+          fsp.stat = origStat;
+          syncBuiltinESMExports();
+        }
+      } else {
+        const origNative = fs.realpathSync.native;
+        fs.realpathSync.native = (p, ...rest) => {
+          if (path.resolve(String(p)).toLowerCase() === path.resolve(failDir).toLowerCase()) {
+            throw Object.assign(new Error('sim EACCES'), { code: 'EACCES' });
+          }
+          return origNative(p, ...rest);
+        };
+        syncBuiltinESMExports();
+        try {
+          await assert.rejects(learning.withLock(failFile, async () => 'never'), (err) => err?.code === 'EACCES');
+        } finally {
+          fs.realpathSync.native = origNative;
+          syncBuiltinESMExports();
+        }
+      }
+    }
+    {
+      // Protocol coexistence: (a) live old v1 lock (upgrade overlap) is respected,
+      // (b) dead aged v1 lock is cleaned, (c) foreign-host v2 lock (Windows <-> WSL2)
+      // is never stolen even if aged, (d) same-platform crashed v2 lock is cleared at once.
+      const coDir = path.join(dir, 'lock-coexist');
+      await mkdir(coDir, { recursive: true });
+      const coFile = path.join(coDir, 'calls.jsonl');
+      const coLock = coFile + '.lock';
+      const oldTime = new Date(Date.now() - 25000);
+      // (a) Live v1 lock (even aged >10s) must never be stolen.
+      writeFileSync(coLock, JSON.stringify({ pid: process.pid, token: 'live-v1' }), 'utf8');
+      utimesSync(coLock, oldTime, oldTime);
+      await assert.rejects(learning.withLock(coFile, async () => 'stole-v1'), (err) => err?.code === 'EXPERIENCE_BUSY');
+      assert.equal(existsSync(coLock), true);
+      await unlink(coLock);
+      // (b) Dead aged v1 lock is recovered safely under the kernel lock.
+      writeFileSync(coLock, JSON.stringify({ pid: 99999999, token: 'dead-v1' }), 'utf8');
+      utimesSync(coLock, oldTime, oldTime);
+      assert.equal(await learning.withLock(coFile, async () => 'recovered-v1'), 'recovered-v1');
+      assert.equal(existsSync(coLock), false);
+      // (c) Foreign-host v2 lock (simulating Windows <-> WSL2 shared directory) is never stolen.
+      const foreignHost = process.platform === 'win32' ? 'linux' : 'win32';
+      writeFileSync(coLock, JSON.stringify({ pid: 12345, token: 'foreign-v2', v: 2, host: foreignHost }), 'utf8');
+      utimesSync(coLock, oldTime, oldTime);
+      await assert.rejects(learning.withLock(coFile, async () => 'stole-foreign'), (err) => err?.code === 'EXPERIENCE_BUSY');
+      assert.equal(existsSync(coLock), true);
+      await unlink(coLock);
+      // (d) Same-platform crashed v2 lock (0 ms old, fresh mtime) is cleared instantly while holding kernel lock.
+      writeFileSync(coLock, JSON.stringify({ pid: 99999999, token: 'crashed-v2', v: 2, host: process.platform }), 'utf8');
+      const t0 = Date.now();
+      assert.equal(await learning.withLock(coFile, async () => 'instant-v2'), 'instant-v2');
+      assert.ok(Date.now() - t0 < 1000, 'crashed same-platform v2 lock must clear immediately');
+      assert.equal(existsSync(coLock), false);
     }
     // Production reviewWithModel gate: switching mode to off/explicit while llm.prepareCall is pending
     // must abort and never invoke call.stream.

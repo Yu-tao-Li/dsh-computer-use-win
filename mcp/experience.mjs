@@ -41,6 +41,7 @@ export const TRACE_LIMIT = 200;
 const TRACE_STEPS = 40;
 const CHANNEL_LIMIT_BYTES = 512 * 1024;
 const CHANNEL_KEEP_MS = 6 * 3600 * 1000;
+const LOCK_STALE_MS = 10000;
 const LOCK_WAIT_MS = 3000;
 const DAY_MS = 24 * 3600 * 1000;
 
@@ -131,29 +132,36 @@ function busyLockError() {
   return busy;
 }
 
-// Resolve existing ancestors through native realpath so Windows 8.3 short names,
-// casing differences, and junctions map to the exact same mutex endpoint.
-function canonicalLockKey(file) {
-  let head = path.resolve(file), tail = '';
-  for (;;) {
-    try {
-      const real = tail ? path.join(realpathSync.native(head), tail) : realpathSync.native(head);
-      return process.platform === 'win32' ? real.toLowerCase() : real;
-    } catch {}
-    const parent = path.dirname(head);
-    if (parent === head) {
-      const resolved = path.resolve(file);
-      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-    }
-    tail = tail ? path.join(path.basename(head), tail) : path.basename(head);
-    head = parent;
-  }
+function stripWin32ExtendedPrefix(p) {
+  if (/^\\\\\?\\UNC\\/i.test(p)) return '\\\\' + p.slice(8);
+  if (/^\\\\\?\\[A-Za-z]:\\/.test(p)) return p.slice(4);
+  return p;
 }
 
-// OS-kernel-owned exclusive IPC mutex: Windows named pipe (FILE_FLAG_FIRST_PIPE_INSTANCE
-// via libuv) or Linux abstract-namespace Unix socket. The kernel enforces atomic
-// mutual exclusion and releases the lock immediately on process exit or SIGKILL,
-// eliminating stale-lock files, path unlink TOCTOU, PID reuse, and sleep/stall races.
+// Resolve a fail-closed canonical mutex key after the parent directory exists:
+// - Windows: native realpath (with transient retry) resolving 8.3 short names,
+//   junctions, extended prefixes, and case-folding. Any persistent error throws
+//   rather than falling back to an unresolved parent path.
+// - Linux/WSL: parent directory kernel (dev, ino) + lowercased basename, so
+//   case-insensitive /mnt/c mounts and symlinks map to the exact same endpoint
+//   and remain invariant across atomic rename(tmp, file).
+async function resolveCanonicalLockKey(file) {
+  const abs = path.resolve(file);
+  const dir = path.dirname(abs);
+  const base = path.basename(abs);
+  if (process.platform === 'linux') {
+    const info = await retryWindowsFs(() => stat(dir, { bigint: true }), { attempts: 5, waitMs: 15 });
+    return `linux:${info.dev}:${info.ino}:${base.toLowerCase()}`;
+  }
+  const realDir = await retryWindowsFs(() => Promise.resolve().then(() => realpathSync.native(dir)), { attempts: 5, waitMs: 15 });
+  const target = path.join(realDir, base);
+  return process.platform === 'win32' ? stripWin32ExtendedPrefix(target).toLowerCase() : target;
+}
+
+// OS-kernel-owned exclusive IPC mutex: Windows named pipe or Linux abstract
+// Unix socket with { exclusive: true } (also safe under Node cluster workers).
+// The OS kernel enforces atomic mutual exclusion and releases immediately on
+// process exit or SIGKILL, eliminating stale-reclaim TOCTOU and stall/sleep races.
 function kernelLockEndpoint(key) {
   const hash = digest('dsh-wincu-exp-lock\0' + key).slice(0, 32);
   if (process.platform === 'win32') return `\\\\.\\pipe\\dsh-wincu-exp-lock-${hash}`;
@@ -161,15 +169,28 @@ function kernelLockEndpoint(key) {
   return null;
 }
 
-function tryAcquireKernelLock(endpoint) {
+function tryAcquireKernelLock(endpoint, timeoutMs = 1500) {
   return new Promise((resolve, reject) => {
+    let settled = false;
     const sockets = new Set();
     const server = createServer((socket) => {
       sockets.add(socket);
       socket.once('close', () => sockets.delete(socket));
       socket.destroy();
     });
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      server.off('error', onError);
+      server.off('listening', onListening);
+      try { server.close(); } catch {}
+      resolve(null);
+    }, Math.max(50, timeoutMs));
+    timer.unref?.();
     const onError = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       server.off('listening', onListening);
       try { server.close(); } catch {}
       if (error?.code === 'EADDRINUSE' || error?.code === 'EACCES' || error?.code === 'EPERM') {
@@ -179,6 +200,9 @@ function tryAcquireKernelLock(endpoint) {
       reject(error);
     };
     const onListening = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       server.off('error', onError);
       server.on('error', () => {});
       resolve(async () => {
@@ -191,62 +215,191 @@ function tryAcquireKernelLock(endpoint) {
     server.once('error', onError);
     server.once('listening', onListening);
     try {
-      server.listen(endpoint);
+      server.listen({ path: endpoint, exclusive: true });
     } catch (error) {
       onError(error);
     }
   });
 }
 
-async function acquireFileLock(file, fn) {
-  await mkdir(path.dirname(file), { recursive: true });
-  const endpoint = kernelLockEndpoint(canonicalLockKey(file));
-  const deadline = Date.now() + LOCK_WAIT_MS;
-  if (endpoint) {
-    let release = null;
-    for (;;) {
-      release = await tryAcquireKernelLock(endpoint);
-      if (release) break;
-      if (Date.now() >= deadline) throw busyLockError();
-      const wait = 10 + Math.floor(Math.random() * 15);
-      await delay(Math.min(wait, Math.max(1, deadline - Date.now())));
-    }
-    try {
-      return await fn();
-    } finally {
-      await release();
-    }
+function parseCoexistenceLock(text) {
+  try {
+    const data = JSON.parse(text);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+    if (typeof data.token !== 'string' || !data.token) return null;
+    const pid = Number.isSafeInteger(data.pid) && data.pid > 0 ? data.pid : null;
+    const v = Number.isSafeInteger(data.v) ? data.v : 1;
+    const host = typeof data.host === 'string' ? data.host : null;
+    return { pid, token: data.token, v, host };
+  } catch {
+    return null;
   }
-  // Fallback for unsupported non-Windows/non-Linux environments: exclusive file
-  // without destructive stale-lock unlinking.
-  const lock = file + '.lock';
-  let handle = null;
+}
+
+async function inspectCoexistenceLock(lock) {
+  let text, mtimeMs;
+  try {
+    ({ text, mtimeMs } = await retryWindowsFs(async () => {
+      const handle = await open(lock, 'r');
+      try {
+        const info = await handle.stat();
+        const content = await handle.readFile({ encoding: 'utf8' });
+        return { text: content, mtimeMs: info.mtimeMs };
+      } finally {
+        await handle.close().catch(() => {});
+      }
+    }, { attempts: 5, waitMs: 10 }));
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { state: 'missing' };
+    return { state: 'unreadable', error };
+  }
+  const owner = parseCoexistenceLock(text);
+  return owner ? { state: 'owned', owner, mtimeMs } : { state: 'legacy', mtimeMs };
+}
+
+function isPidAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === 'EPERM';
+  }
+}
+
+// Acquire the companion .lock file while ALREADY holding this platform's kernel
+// IPC mutex. This preserves mutual exclusion across:
+//   (1) live upgrade overlap with older lockfile-only plugin versions, and
+//   (2) explicit Windows <-> WSL2 shared-directory deployments.
+// Because the kernel IPC mutex guarantees no other same-platform v2 process can
+// enter here concurrently, any leftover v2 lock from this same platform is
+// guaranteed dead and cleared immediately; foreign-host or live v1 locks are
+// never stolen (fail closed with EXPERIENCE_BUSY).
+async function acquireCoexistenceLockFile(lock, deadline, { hasKernelLock = true } = {}) {
+  const token = randomUUID();
+  const payload = JSON.stringify({ pid: process.pid, token, v: 2, host: process.platform });
+  let permAttempts = 0;
   for (;;) {
     try {
-      handle = await open(lock, 'wx');
-      break;
+      const handle = await open(lock, 'wx');
+      try {
+        await handle.writeFile(payload, 'utf8');
+      } catch (writeError) {
+        await handle.close().catch(() => {});
+        await unlink(lock).catch(() => {});
+        throw writeError;
+      }
+      await handle.close();
+      return async () => {
+        try {
+          await retryWindowsFs(async () => {
+            const inspected = await inspectCoexistenceLock(lock);
+            if (inspected.state === 'missing') return;
+            if (inspected.state === 'unreadable') throw inspected.error;
+            if (inspected.state !== 'owned' || inspected.owner.token !== token) return;
+            await unlink(lock);
+          }, { attempts: 20, waitMs: 25 });
+        } catch {}
+      };
     } catch (error) {
+      if (['EPERM', 'EACCES', 'EBUSY'].includes(error?.code)) {
+        if (++permAttempts > 20 || Date.now() >= deadline) throw busyLockError();
+        await delay(Math.min(20, Math.max(1, deadline - Date.now())));
+        continue;
+      }
       if (error?.code !== 'EEXIST') throw error;
+      if (Date.now() >= deadline) throw busyLockError();
+      const inspected = await inspectCoexistenceLock(lock);
+      if (inspected.state === 'missing') continue;
+      const age = Number.isFinite(inspected.mtimeMs) ? Date.now() - inspected.mtimeMs : 0;
+      if (inspected.state === 'owned') {
+        const { pid, token: staleToken, v, host } = inspected.owner;
+        // Same-platform v2 lock: impossible to be held by a live peer while we
+        // hold this platform's kernel IPC mutex -> crashed v2 corpse, clean now.
+        const deadSamePlatformV2 = hasKernelLock && v === 2 && host === process.platform;
+        // Older v1 lock (upgrade overlap): only clean if aged > 10s AND PID dead.
+        const deadUpgradeV1 = v === 1 && age > LOCK_STALE_MS && !isPidAlive(pid);
+        if (deadSamePlatformV2 || deadUpgradeV1) {
+          try {
+            await retryWindowsFs(async () => {
+              const check = await inspectCoexistenceLock(lock);
+              if (check.state === 'missing') return;
+              if (check.state === 'unreadable') throw check.error;
+              if (check.state !== 'owned' || check.owner.token !== staleToken) return;
+              await unlink(lock);
+            }, { attempts: 3, waitMs: 15 });
+          } catch {}
+          continue;
+        }
+      } else if (inspected.state === 'legacy' && age > LOCK_STALE_MS) {
+        // Aged non-JSON leftover from an ancient pre-v1 crash (>10s avoids any
+        // open('wx') -> writeFile startup gap on live peers).
+        try {
+          await retryWindowsFs(async () => {
+            const check = await inspectCoexistenceLock(lock);
+            if (check.state === 'missing') return;
+            if (check.state === 'unreadable') throw check.error;
+            if (check.state !== 'legacy' || check.mtimeMs !== inspected.mtimeMs) return;
+            await unlink(lock);
+          }, { attempts: 3, waitMs: 15 });
+        } catch {}
+        continue;
+      }
+      // Foreign-host v2 lock (Windows <-> WSL2), live v1 lock, fresh legacy lock,
+      // or unreadable lock: never steal; wait until released or EXPERIENCE_BUSY.
       if (Date.now() >= deadline) throw busyLockError();
       await delay(Math.min(20, Math.max(1, deadline - Date.now())));
     }
   }
+}
+
+async function acquireFileLock(file, fn) {
+  await mkdir(path.dirname(file), { recursive: true });
+  const key = await resolveCanonicalLockKey(file);
+  const endpoint = kernelLockEndpoint(key);
+  const lock = file + '.lock';
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  if (endpoint) {
+    let releaseKernel = null;
+    for (;;) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw busyLockError();
+      releaseKernel = await tryAcquireKernelLock(endpoint, remaining);
+      if (releaseKernel) break;
+      if (Date.now() >= deadline) throw busyLockError();
+      const wait = 10 + Math.floor(Math.random() * 15);
+      await delay(Math.min(wait, Math.max(1, deadline - Date.now())));
+    }
+    let releaseFile = null;
+    try {
+      releaseFile = await acquireCoexistenceLockFile(lock, deadline, { hasKernelLock: true });
+      return await fn();
+    } finally {
+      // Release order is strictly reverse of acquire: remove companion .lock
+      // BEFORE closing the kernel IPC mutex so no same-platform peer can race.
+      if (releaseFile) await releaseFile();
+      await releaseKernel();
+    }
+  }
+  // Fallback for unsupported non-Windows/non-Linux environments.
+  const releaseFile = await acquireCoexistenceLockFile(lock, deadline, { hasKernelLock: false });
   try {
     return await fn();
   } finally {
-    await handle.close().catch(() => {});
-    await unlink(lock).catch(() => {});
+    await releaseFile();
   }
 }
 
 export async function withLock(file, fn) {
-  const key = canonicalLockKey(file);
-  const prev = localLocks.get(key) ?? Promise.resolve();
+  // Enqueue synchronously to preserve FIFO order for concurrent same-process calls.
+  const resolved = path.resolve(file);
+  const localKey = process.platform === 'win32' ? stripWin32ExtendedPrefix(resolved).toLowerCase() : resolved;
+  const prev = localLocks.get(localKey) ?? Promise.resolve();
   const run = prev.then(() => acquireFileLock(file, fn));
   const tail = run.catch(() => {});
-  localLocks.set(key, tail);
+  localLocks.set(localKey, tail);
   tail.finally(() => {
-    if (localLocks.get(key) === tail) localLocks.delete(key);
+    if (localLocks.get(localKey) === tail) localLocks.delete(localKey);
   });
   return run;
 }
