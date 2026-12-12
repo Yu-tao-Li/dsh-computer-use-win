@@ -396,6 +396,26 @@ for (kind of hosts) {
     assert.ok(rotated.includes('"state":"connected"'));
     server.close(); host.child.kill();
   }
+  // 12b. Unknown-slot transition: host fails before extension-hello (writes
+  // host-status-unknown.json), then once extension-hello arrives and connects
+  // it removes its own unknown status file (under lock) without leaving stale unknown.
+  {
+    const pipe = `\\\\.\\pipe\\wcu-extension-pipe-${randomBytes(6).toString('hex')}`;
+    const secret = randomBytes(32);
+    const { folder, secretFile } = await hostFolder('unknown-cleanup', pipe, secret);
+    const host = startHost(folder, { hello: false });
+    await until(() => host.received.some(m => m.type === 'state' && m.state === 'waiting'));
+    const unknownBefore = await readDiag(folder, 'unknown');
+    assert.equal(unknownBefore.status.pid, host.child.pid);
+    // Start server and now send extension-hello -> transitions unknown -> chrome.
+    const server = serveExtension({ pipe, secretFile, onBrowser: () => { } });
+    host.send({ type: 'extension-hello', id: 'pjibdllmlcihclpkkdagglpoghdnhdoi', product: 'Chrome/140.0.0.0' });
+    await until(() => host.received.some(m => m.type === 'state' && m.state === 'connected'), 7000);
+    const chromeAfter = await readDiag(folder, 'chrome');
+    assert.equal(chromeAfter.status.state, 'connected');
+    await assert.rejects(stat(path.join(folder, 'host-status-unknown.json')), { code: 'ENOENT' });
+    server.close(); host.child.kill();
+  }
 }
   // 13. Dual-browser concurrent isolation in one shared hostDir: Edge connected
   // and Chrome access_denied (or waiting_for_dsh) do not overwrite each other.

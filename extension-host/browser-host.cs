@@ -395,15 +395,27 @@ static class BrowserHost {
       if (win32Error > 0) entry["win32Error"] = win32Error;
       if (repeats > 0) entry["repeats"] = repeats;
       string json = Json.Serialize(entry);
-      WriteAtomicText(Path.Combine(hostDir, "host-status-" + slot + ".json"), json + "\n");
+      string statusPath = Path.Combine(hostDir, "host-status-" + slot + ".json");
+      string unknownLock = Path.Combine(hostDir, "host-diag-unknown.lock");
       if (browser == null) {
-        wroteUnknownStatus = true;
-      } else if (wroteUnknownStatus) {
-        wroteUnknownStatus = false;
-        ClearOwnUnknownStatus(pid);
+        if (WithFileLock(unknownLock, () => WriteAtomicText(statusPath, json + "\n"))) wroteUnknownStatus = true;
+      } else {
+        WriteAtomicText(statusPath, json + "\n");
+        if (wroteUnknownStatus && WithFileLock(unknownLock, () => ClearOwnUnknownStatus(pid))) wroteUnknownStatus = false;
       }
       AppendBoundedLog(Path.Combine(hostDir, "host-diagnostics-" + slot + ".log"), Path.Combine(hostDir, "host-diag-" + slot + ".lock"), json);
     }
+  }
+
+  static bool WithFileLock(string lockPath, Action action) {
+    for (int attempt = 0; attempt < 3; attempt++) {
+      if (TryAcquireRotationLock(lockPath)) {
+        try { action(); return true; }
+        finally { try { if (File.Exists(lockPath)) File.Delete(lockPath); } catch (Exception) { } }
+      }
+      if (attempt < 2) Thread.Sleep(15);
+    }
+    return false;
   }
 
   static void ClearOwnUnknownStatus(int pid) {

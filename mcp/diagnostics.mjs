@@ -34,6 +34,7 @@ const CRASH_HEADER_PHASE = /^[A-Za-z0-9._-]{1,64}$/;
 const CRASH_HEADER_APP = /^[\x20-\x7e]{1,120}$/;
 const EXT_DIAG_READ_BYTES = 32 * 1024;
 const EXT_DIAG_LOG_LIMIT = 15;
+const EXT_ACTIVE_FAILURE_MS = 5 * 60 * 1000;
 const EXT_ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
 const EXT_ERROR_CODES = new Set([
   'EACCES', 'EPERM', 'ENOENT', 'EISDIR', 'EBUSY', 'EPIPE',
@@ -467,7 +468,7 @@ export function sanitizeBrowserExtensionDiagnostics(raw) {
   return Object.keys(out).length ? out : undefined;
 }
 
-export function browserExtensionDiagnostics({ hostDir, stateFile, nativeHostIssue } = {}) {
+export function browserExtensionDiagnostics({ hostDir, stateFile, nativeHostIssue, now = Date.now() } = {}) {
   const out = {};
   if (EXT_NATIVE_HOST_ISSUES.has(nativeHostIssue)) out.nativeHostIssue = nativeHostIssue;
   if (typeof stateFile === 'string' && stateFile) {
@@ -506,8 +507,15 @@ export function browserExtensionDiagnostics({ hostDir, stateFile, nativeHostIssu
     if (statusList.length) {
       out.hostStatusByBrowser = byBrowser;
       const byTimeDesc = (a, b) => String(b.at ?? '').localeCompare(String(a.at ?? ''));
-      const waiting = statusList.filter(item => item.state === 'waiting').sort(byTimeDesc);
-      out.hostStatus = waiting[0] ?? [...statusList].sort(byTimeDesc)[0];
+      // Only prioritize a waiting failure when its heartbeat is still fresh
+      // (hosts refresh steady waiting states every 60 s), so a historical error
+      // from a closed browser cannot overshadow a later healthy connection.
+      const freshWaiting = statusList.filter(item => {
+        if (item.state !== 'waiting' || typeof item.at !== 'string') return false;
+        const ts = Date.parse(item.at);
+        return Number.isFinite(ts) && (now - ts) <= EXT_ACTIVE_FAILURE_MS;
+      }).sort(byTimeDesc);
+      out.hostStatus = freshWaiting[0] ?? [...statusList].sort(byTimeDesc)[0];
     }
     const entries = [];
     for (const slot of EXT_HOST_SLOTS) {

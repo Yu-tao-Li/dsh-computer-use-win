@@ -271,7 +271,7 @@ try {
     listener: { state: 'listening', at: '2026-12-12T07:28:00.000Z', pipe: '\\\\.\\pipe\\private' },
     lastHandshakeError: { reason: 'auth_denied', errorCode: 'BOGUS_CODE', at: '2026-12-12T07:29:30.000Z', mac: 'deadbeef' },
   }));
-  const extDiag = browserExtensionDiagnostics({ hostDir: extHostDir, stateFile: extStateFile, nativeHostIssue: 'policy-blocked' });
+  const extDiag = browserExtensionDiagnostics({ hostDir: extHostDir, stateFile: extStateFile, nativeHostIssue: 'policy-blocked', now: Date.parse('2026-12-12T07:32:00.000Z') });
   const expectedChrome = { state: 'waiting', at: '2026-12-12T07:30:00.000Z', host: 'exe', pid: 4242, browser: 'chrome', stage: 'connect', reason: 'access_denied', errorCode: 'EACCES', win32Error: 5 };
   const expectedEdge = { state: 'connected', at: '2026-12-12T07:31:00.000Z', host: 'exe', pid: 4343, browser: 'edge', stage: 'connected' };
   assert.deepEqual(extDiag, {
@@ -287,6 +287,12 @@ try {
       expectedEdge,
     ],
   });
+  // Once a historical waiting failure is older than the 5-minute heartbeat window,
+  // hostStatus stops prioritizing it ahead of a newer healthy connection while
+  // keeping the historical slot intact in hostStatusByBrowser.
+  const agedDiag = browserExtensionDiagnostics({ hostDir: extHostDir, stateFile: extStateFile, now: Date.parse('2026-12-12T08:00:00.000Z') });
+  assert.deepEqual(agedDiag.hostStatus, expectedEdge);
+  assert.deepEqual(agedDiag.hostStatusByBrowser.chrome, expectedChrome);
   // Even direct callers of exportDiagnostics must have browserExtension strictly sanitized.
   const extExport = await exportDiagnostics({
     version: '0.6.10', env, outDir: out, at: new Date(2026, 11, 12, 7, 30, 0), selfTest: { ok: true },

@@ -153,6 +153,17 @@ function appendBoundedLog(logPath, lockPath, line) {
   } catch { }
 }
 
+function withFileLock(lockPath, fn) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (acquireRotationLock(lockPath)) {
+      try { fn(); return true; }
+      finally { try { rmSync(lockPath, { force: true }); } catch { } }
+    }
+    if (attempt < 2) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+  }
+  return false;
+}
+
 function clearOwnUnknownStatus() {
   const unknownPath = path.join(HOST_DIR, 'host-status-unknown.json');
   if (!isSafeWriteTarget(unknownPath, true)) return;
@@ -193,12 +204,13 @@ function recordDiagnostic(state, { stage, reason, errorCode } = {}) {
     ...(repeats > 0 ? { repeats } : {}),
   };
   const line = JSON.stringify(entry);
-  writeAtomicText(path.join(HOST_DIR, `host-status-${slot}.json`), line + '\n');
+  const statusPath = path.join(HOST_DIR, `host-status-${slot}.json`);
+  const unknownLock = path.join(HOST_DIR, 'host-diag-unknown.lock');
   if (!browser) {
-    wroteUnknownStatus = true;
-  } else if (wroteUnknownStatus) {
-    wroteUnknownStatus = false;
-    clearOwnUnknownStatus();
+    if (withFileLock(unknownLock, () => writeAtomicText(statusPath, line + '\n'))) wroteUnknownStatus = true;
+  } else {
+    writeAtomicText(statusPath, line + '\n');
+    if (wroteUnknownStatus && withFileLock(unknownLock, clearOwnUnknownStatus)) wroteUnknownStatus = false;
   }
   appendBoundedLog(path.join(HOST_DIR, `host-diagnostics-${slot}.log`), path.join(HOST_DIR, `host-diag-${slot}.lock`), line);
 }
