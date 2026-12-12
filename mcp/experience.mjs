@@ -18,8 +18,9 @@
 // tells the adapter which notes it showed, and in automatic mode what it did,
 // through calls.jsonl.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { readFileSync, unlinkSync } from 'node:fs';
-import { appendFile, mkdir, open, readFile, readdir, rename, stat, unlink, utimes, writeFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { appendFile, mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { pluginDataRoot } from './data-paths.mjs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -40,12 +41,7 @@ export const TRACE_LIMIT = 200;
 const TRACE_STEPS = 40;
 const CHANNEL_LIMIT_BYTES = 512 * 1024;
 const CHANNEL_KEEP_MS = 6 * 3600 * 1000;
-const LOCK_STALE_MS = 10000;
 const LOCK_WAIT_MS = 3000;
-const LOCK_HEARTBEAT_MS = 1000;
-const LOCK_HARD_STALE_MS = 120000;
-const LOCK_LIVE_RECLAIM_OBSERVE_MS = 2200;
-const RECLAIM_STALE_MS = 10000;
 const DAY_MS = 24 * 3600 * 1000;
 
 export const experienceDir = (env = process.env) =>
@@ -128,61 +124,6 @@ async function writeJsonAtomic(file, data) {
 }
 
 const localLocks = new Map();
-const ownedLocks = new Map();
-const ownedSentinels = new Map();
-const abandonedLockTokens = new Map();
-let exitCleanupInstalled = false;
-
-function parseLockOwner(text) {
-  try {
-    const data = JSON.parse(text);
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
-    if (typeof data.token !== 'string' || !data.token) return null;
-    const pid = Number.isSafeInteger(data.pid) && data.pid > 0 ? data.pid : null;
-    return { pid, token: data.token };
-  } catch {
-    return null;
-  }
-}
-
-async function inspectLockOwner(lock) {
-  let text, mtimeMs;
-  try {
-    ({ text, mtimeMs } = await retryWindowsFs(async () => {
-      const handle = await open(lock, 'r');
-      try {
-        const info = await handle.stat();
-        const content = await handle.readFile({ encoding: 'utf8' });
-        return { text: content, mtimeMs: info.mtimeMs };
-      } finally {
-        await handle.close().catch(() => {});
-      }
-    }, { attempts: 5, waitMs: 10 }));
-  } catch (error) {
-    if (error?.code === 'ENOENT') return { state: 'missing' };
-    return { state: 'unreadable', error };
-  }
-  const owner = parseLockOwner(text);
-  return owner ? { state: 'owned', owner, mtimeMs } : { state: 'legacy', mtimeMs };
-}
-
-function readLockOwnerSync(lock) {
-  try {
-    return parseLockOwner(readFileSync(lock, 'utf8'));
-  } catch {
-    return null;
-  }
-}
-
-function isPidAlive(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === 'EPERM';
-  }
-}
 
 function busyLockError() {
   const busy = new Error('EXPERIENCE_BUSY: the notes are being written; try again.');
@@ -190,321 +131,116 @@ function busyLockError() {
   return busy;
 }
 
-function rememberAbandonedLock(lock, token) {
-  abandonedLockTokens.delete(lock);
-  abandonedLockTokens.set(lock, token);
-  while (abandonedLockTokens.size > 32) {
-    abandonedLockTokens.delete(abandonedLockTokens.keys().next().value);
-  }
-}
-
-// Serialize stale-lock unlinks and lock releases through an exclusive per-lock
-// sentinel so two processes can never race to unlink a newly acquired lock.
-async function acquireReclaimSentinel(lock, { waitMs = 0 } = {}) {
-  const sentinel = lock + '.reclaim';
-  const sentinelToken = randomUUID();
-  const payload = JSON.stringify({ pid: process.pid, token: sentinelToken });
-  const deadline = Date.now() + waitMs;
+// Resolve existing ancestors through native realpath so Windows 8.3 short names,
+// casing differences, and junctions map to the exact same mutex endpoint.
+function canonicalLockKey(file) {
+  let head = path.resolve(file), tail = '';
   for (;;) {
     try {
-      const handle = await open(sentinel, 'wx');
-      try {
-        await handle.writeFile(payload, 'utf8');
-      } catch (writeError) {
-        await handle.close().catch(() => {});
-        await unlink(sentinel).catch(() => {});
-        throw writeError;
-      }
-      await handle.close();
-      ensureOwnedLockExitCleanup();
-      ownedSentinels.set(sentinel, sentinelToken);
-      return { sentinel, sentinelToken };
-    } catch (error) {
-      if (error?.code === 'EEXIST') {
-        const inspected = await inspectLockOwner(sentinel);
-        if (inspected.state === 'missing') continue;
-        const age = Number.isFinite(inspected.mtimeMs) ? Date.now() - inspected.mtimeMs : 0;
-        const staleOwned = inspected.state === 'owned' && ((!isPidAlive(inspected.owner.pid) && age > 1000) || age > RECLAIM_STALE_MS);
-        const staleLegacy = inspected.state === 'legacy' && age > RECLAIM_STALE_MS;
-        if (staleOwned || staleLegacy) {
-          // Only reclaim an abandoned sentinel if its identity is still unchanged.
-          try {
-            const check = await inspectLockOwner(sentinel);
-            const stillSame = staleOwned
-              ? (check.state === 'owned' && check.owner.token === inspected.owner.token && check.mtimeMs === inspected.mtimeMs)
-              : (check.state === 'legacy' && check.mtimeMs === inspected.mtimeMs);
-            if (stillSame) await unlink(sentinel).catch(() => {});
-          } catch {}
-          if (Date.now() < deadline) continue;
-        }
-        if (Date.now() >= deadline) return null;
-        await delay(Math.min(20, Math.max(1, deadline - Date.now())));
-        continue;
-      }
-      if (['EPERM', 'EACCES', 'EBUSY'].includes(error?.code) && Date.now() < deadline) {
-        await delay(Math.min(20, Math.max(1, deadline - Date.now())));
-        continue;
-      }
-      return null;
+      const real = tail ? path.join(realpathSync.native(head), tail) : realpathSync.native(head);
+      return process.platform === 'win32' ? real.toLowerCase() : real;
+    } catch {}
+    const parent = path.dirname(head);
+    if (parent === head) {
+      const resolved = path.resolve(file);
+      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
     }
+    tail = tail ? path.join(path.basename(head), tail) : path.basename(head);
+    head = parent;
   }
 }
 
-async function releaseReclaimSentinel(sentinel, sentinelToken) {
-  ownedSentinels.delete(sentinel);
-  try {
-    await retryWindowsFs(async () => {
-      const inspected = await inspectLockOwner(sentinel);
-      if (inspected.state === 'missing') return;
-      if (inspected.state === 'unreadable') throw inspected.error;
-      if (inspected.state !== 'owned' || inspected.owner.token !== sentinelToken) return;
-      await unlink(sentinel);
-    }, { attempts: 10, waitMs: 15 });
-  } catch {}
+// OS-kernel-owned exclusive IPC mutex: Windows named pipe (FILE_FLAG_FIRST_PIPE_INSTANCE
+// via libuv) or Linux abstract-namespace Unix socket. The kernel enforces atomic
+// mutual exclusion and releases the lock immediately on process exit or SIGKILL,
+// eliminating stale-lock files, path unlink TOCTOU, PID reuse, and sleep/stall races.
+function kernelLockEndpoint(key) {
+  const hash = digest('dsh-wincu-exp-lock\0' + key).slice(0, 32);
+  if (process.platform === 'win32') return `\\\\.\\pipe\\dsh-wincu-exp-lock-${hash}`;
+  if (process.platform === 'linux') return `\0dsh-wincu-exp-lock-${hash}`;
+  return null;
 }
 
-async function withReclaimSentinel(lock, fn, options) {
-  const held = await acquireReclaimSentinel(lock, options);
-  if (!held) return { acquired: false };
-  try {
-    return { acquired: true, value: await fn() };
-  } finally {
-    await releaseReclaimSentinel(held.sentinel, held.sentinelToken);
-  }
-}
-
-// Must only be called while holding the per-lock reclaim sentinel.
-async function unlinkMatchingOwnedLock(lock, token, { attempts = 20, waitMs = 25, minAgeMs = 0, expectedMtimeMs = null } = {}) {
-  try {
-    let outcome = 'mismatch';
-    await retryWindowsFs(async () => {
-      const inspected = await inspectLockOwner(lock);
-      if (inspected.state === 'missing') { outcome = 'gone'; return; }
-      if (inspected.state === 'unreadable') throw inspected.error;
-      if (inspected.state !== 'owned' || inspected.owner.token !== token) { outcome = 'mismatch'; return; }
-      if (expectedMtimeMs !== null && inspected.mtimeMs !== expectedMtimeMs) { outcome = 'mismatch'; return; }
-      if (minAgeMs > 0 && Date.now() - inspected.mtimeMs <= minAgeMs) { outcome = 'mismatch'; return; }
-      await unlink(lock);
-      outcome = 'removed';
-    }, { attempts, waitMs });
-    return outcome;
-  } catch {
-    return 'failed';
-  }
-}
-
-// Must only be called while holding the per-lock reclaim sentinel.
-async function unlinkMatchingLegacyLock(lock, minAgeMs) {
-  try {
-    let outcome = 'mismatch';
-    await retryWindowsFs(async () => {
-      const inspected = await inspectLockOwner(lock);
-      if (inspected.state === 'missing') { outcome = 'gone'; return; }
-      if (inspected.state === 'unreadable') throw inspected.error;
-      if (inspected.state !== 'legacy') { outcome = 'mismatch'; return; }
-      if (Date.now() - inspected.mtimeMs <= minAgeMs) { outcome = 'mismatch'; return; }
-      await unlink(lock);
-      outcome = 'removed';
-    }, { attempts: 3, waitMs: 15 });
-    return outcome;
-  } catch {
-    return 'failed';
-  }
-}
-
-async function createOwnedLockFile(lock, payload, token) {
-  const handle = await open(lock, 'wx');
-  try {
-    await handle.writeFile(payload, 'utf8');
-  } catch (writeError) {
-    await handle.close().catch(() => {});
-    await unlink(lock).catch(() => {});
-    throw writeError;
-  }
-  await handle.close();
-  ensureOwnedLockExitCleanup();
-  ownedLocks.set(lock, token);
-}
-
-async function releaseOwnedLock(lock, token) {
-  const res = await withReclaimSentinel(lock, () => unlinkMatchingOwnedLock(lock, token, { attempts: 20, waitMs: 25 }), { waitMs: 500 });
-  const cleaned = res.acquired && (res.value === 'removed' || res.value === 'gone' || res.value === 'mismatch');
-  if (cleaned) {
-    if (abandonedLockTokens.get(lock) === token) abandonedLockTokens.delete(lock);
-  } else {
-    rememberAbandonedLock(lock, token);
-  }
-}
-
-function ensureOwnedLockExitCleanup() {
-  if (exitCleanupInstalled) return;
-  exitCleanupInstalled = true;
-  process.once('exit', () => {
-    for (const map of [ownedLocks, abandonedLockTokens, ownedSentinels]) {
-      for (const [lock, token] of map) {
-        try {
-          const current = readLockOwnerSync(lock);
-          if (current && current.token === token) unlinkSync(lock);
-        } catch {}
+function tryAcquireKernelLock(endpoint) {
+  return new Promise((resolve, reject) => {
+    const sockets = new Set();
+    const server = createServer((socket) => {
+      sockets.add(socket);
+      socket.once('close', () => sockets.delete(socket));
+      socket.destroy();
+    });
+    const onError = (error) => {
+      server.off('listening', onListening);
+      try { server.close(); } catch {}
+      if (error?.code === 'EADDRINUSE' || error?.code === 'EACCES' || error?.code === 'EPERM') {
+        resolve(null);
+        return;
       }
-      map.clear();
+      reject(error);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      server.on('error', () => {});
+      resolve(async () => {
+        for (const socket of sockets) socket.destroy();
+        await new Promise((done) => {
+          try { server.close(() => done()); } catch { done(); }
+        });
+      });
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    try {
+      server.listen(endpoint);
+    } catch (error) {
+      onError(error);
     }
   });
 }
-const lockKey = (file) => {
-  const resolved = path.resolve(file);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-};
 
 async function acquireFileLock(file, fn) {
-  const lock = file + '.lock';
-  const token = randomUUID();
-  const payload = JSON.stringify({ pid: process.pid, token });
   await mkdir(path.dirname(file), { recursive: true });
-  const priorToken = abandonedLockTokens.get(lock);
-  if (priorToken) {
-    const res = await withReclaimSentinel(lock, () => unlinkMatchingOwnedLock(lock, priorToken, { attempts: 3, waitMs: 15 }), { waitMs: 100 });
-    if (res.acquired && (res.value === 'removed' || res.value === 'gone' || res.value === 'mismatch') && abandonedLockTokens.get(lock) === priorToken) {
-      abandonedLockTokens.delete(lock);
+  const endpoint = kernelLockEndpoint(canonicalLockKey(file));
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  if (endpoint) {
+    let release = null;
+    for (;;) {
+      release = await tryAcquireKernelLock(endpoint);
+      if (release) break;
+      if (Date.now() >= deadline) throw busyLockError();
+      const wait = 10 + Math.floor(Math.random() * 15);
+      await delay(Math.min(wait, Math.max(1, deadline - Date.now())));
+    }
+    try {
+      return await fn();
+    } finally {
+      await release();
     }
   }
-  const deadline = Date.now() + LOCK_WAIT_MS;
-  let permAttempts = 0;
-  let liveHardStaleObserved = null;
-  for (let attempt = 0; ; attempt++) {
+  // Fallback for unsupported non-Windows/non-Linux environments: exclusive file
+  // without destructive stale-lock unlinking.
+  const lock = file + '.lock';
+  let handle = null;
+  for (;;) {
     try {
-      await createOwnedLockFile(lock, payload, token);
+      handle = await open(lock, 'wx');
       break;
     } catch (error) {
-      // Windows can transiently return EPERM/EACCES/EBUSY right after unlink (STATUS_DELETE_PENDING).
-      if (['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) {
-        if (++permAttempts > 20 || Date.now() >= deadline) throw error;
-        await delay(20);
-        continue;
-      }
-      if (error.code !== 'EEXIST') throw error;
-      if (Date.now() >= deadline || attempt >= 150) throw busyLockError();
-      const info = await stat(lock).catch(() => null);
-      const held = info ? Date.now() - info.mtimeMs : 0;
-      if (held > LOCK_STALE_MS) {
-        const pre = await inspectLockOwner(lock);
-        if (pre.state === 'missing') continue;
-        const preAge = Number.isFinite(pre.mtimeMs) ? Date.now() - pre.mtimeMs : 0;
-        let wantReclaim = false;
-        if (pre.state === 'owned' && preAge > LOCK_STALE_MS) {
-          const { pid, token: preToken } = pre.owner;
-          const abandonedBySelf = pid === process.pid && abandonedLockTokens.get(lock) === preToken;
-          if (!isPidAlive(pid) || abandonedBySelf) {
-            liveHardStaleObserved = null;
-            wantReclaim = true;
-          } else if (preAge > LOCK_HARD_STALE_MS) {
-            // A live PID with an aged lock may have just woken from Windows
-            // sleep before its heartbeat ticked. Require mtimeMs to remain
-            // frozen across >2 heartbeat intervals before reclaiming.
-            if (!liveHardStaleObserved || liveHardStaleObserved.token !== preToken || liveHardStaleObserved.mtimeMs !== pre.mtimeMs) {
-              liveHardStaleObserved = { pid, token: preToken, mtimeMs: pre.mtimeMs, firstSeenAt: Date.now() };
-            } else if (Date.now() - liveHardStaleObserved.firstSeenAt >= LOCK_LIVE_RECLAIM_OBSERVE_MS) {
-              wantReclaim = true;
-            }
-          } else {
-            liveHardStaleObserved = null;
-          }
-        } else if (pre.state === 'legacy' && preAge > LOCK_STALE_MS) {
-          liveHardStaleObserved = null;
-          wantReclaim = true;
-        } else {
-          liveHardStaleObserved = null;
-        }
-        if (wantReclaim) {
-          // Never consume the pre-sentinel inspection to unlink: re-inspect
-          // inside the exclusive reclaim sentinel, unlink, and immediately
-          // claim the replacement lock while still holding the sentinel.
-          let claimedInsideSentinel = false;
-          const res = await withReclaimSentinel(lock, async () => {
-            const cur = await inspectLockOwner(lock);
-            if (cur.state === 'missing') {
-              try { await createOwnedLockFile(lock, payload, token); claimedInsideSentinel = true; } catch {}
-              return;
-            }
-            if (cur.state === 'unreadable') return;
-            const curAge = Number.isFinite(cur.mtimeMs) ? Date.now() - cur.mtimeMs : 0;
-            if (curAge <= LOCK_STALE_MS) return;
-            let unlinked = false;
-            if (cur.state === 'owned') {
-              const { pid, token: curToken } = cur.owner;
-              const abandonedBySelf = pid === process.pid && abandonedLockTokens.get(lock) === curToken;
-              const deadOrAbandoned = !isPidAlive(pid) || abandonedBySelf;
-              const frozenLiveHardStale = !deadOrAbandoned
-                && curAge > LOCK_HARD_STALE_MS
-                && liveHardStaleObserved
-                && liveHardStaleObserved.token === curToken
-                && liveHardStaleObserved.mtimeMs === cur.mtimeMs
-                && (Date.now() - liveHardStaleObserved.firstSeenAt) >= LOCK_LIVE_RECLAIM_OBSERVE_MS;
-              if (deadOrAbandoned || frozenLiveHardStale) {
-                const outcome = await unlinkMatchingOwnedLock(lock, curToken, {
-                  attempts: 3,
-                  waitMs: 15,
-                  minAgeMs: deadOrAbandoned ? LOCK_STALE_MS : LOCK_HARD_STALE_MS,
-                  expectedMtimeMs: frozenLiveHardStale ? liveHardStaleObserved.mtimeMs : null,
-                });
-                if (outcome === 'removed' || outcome === 'gone') {
-                  if (abandonedBySelf && abandonedLockTokens.get(lock) === curToken) abandonedLockTokens.delete(lock);
-                  unlinked = true;
-                }
-              }
-            } else if (cur.state === 'legacy') {
-              const outcome = await unlinkMatchingLegacyLock(lock, LOCK_STALE_MS);
-              if (outcome === 'removed' || outcome === 'gone') unlinked = true;
-            }
-            if (unlinked) {
-              try {
-                await retryWindowsFs(() => createOwnedLockFile(lock, payload, token), { attempts: 5, waitMs: 15 });
-                claimedInsideSentinel = true;
-              } catch {}
-            }
-          });
-          if (claimedInsideSentinel) break;
-          if (res.acquired) continue;
-        }
-      } else {
-        liveHardStaleObserved = null;
-      }
+      if (error?.code !== 'EEXIST') throw error;
       if (Date.now() >= deadline) throw busyLockError();
       await delay(Math.min(20, Math.max(1, deadline - Date.now())));
     }
   }
-  let released = false;
-  let beatInFlight = null;
-  const heartbeat = setInterval(() => {
-    if (released || beatInFlight) return;
-    beatInFlight = (async () => {
-      try {
-        const cur = await inspectLockOwner(lock);
-        if (!released && cur.state === 'owned' && cur.owner.token === token) {
-          const ts = new Date();
-          await utimes(lock, ts, ts);
-        }
-      } catch {}
-    })().finally(() => {
-      beatInFlight = null;
-    });
-  }, LOCK_HEARTBEAT_MS);
-  heartbeat.unref?.();
   try {
     return await fn();
   } finally {
-    released = true;
-    clearInterval(heartbeat);
-    if (beatInFlight) await beatInFlight;
-    // Revoke exit-hook ownership BEFORE async unlink so exiting during the
-    // release gap can never delete a lock subsequently acquired by another process.
-    ownedLocks.delete(lock);
-    await releaseOwnedLock(lock, token);
+    await handle.close().catch(() => {});
+    await unlink(lock).catch(() => {});
   }
 }
 
 export async function withLock(file, fn) {
-  const key = lockKey(file);
+  const key = canonicalLockKey(file);
   const prev = localLocks.get(key) ?? Promise.resolve();
   const run = prev.then(() => acquireFileLock(file, fn));
   const tail = run.catch(() => {});

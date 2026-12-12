@@ -15,42 +15,38 @@ import { McpTestClient } from './mcp-test-client.mjs';
 import { signTraceScope } from '../mcp/policy.mjs';
 
 if (process.argv[2] === '--lock-helper') {
-  const [, , , mode, helperDir] = process.argv;
+  const [, , , mode, helperDir, extra, appImage] = process.argv;
   process.env.WCU_EXPERIENCE_DIR = helperDir;
   const helperLearning = await import('../mcp/experience.mjs');
   const targetFile = path.join(helperDir, 'calls.jsonl');
-  const lockPath = targetFile + '.lock';
-  if (mode === 'exitGap' || mode === 'unlinkBusy' || mode === 'readEacces') {
-    const origUnlink = fsp.unlink;
-    const origRead = fsp.readFile;
-    let injected = 0;
-    if (mode === 'exitGap' || mode === 'unlinkBusy') {
-      fsp.unlink = async (file, ...args) => {
-        if (file !== lockPath) return origUnlink(file, ...args);
-        if (mode === 'unlinkBusy' && !injected) {
-          injected++;
-          throw Object.assign(new Error('simulated EBUSY'), { code: 'EBUSY' });
-        }
-        await origUnlink(file, ...args);
-        if (mode === 'exitGap') {
-          process.send('removed');
-          await once(process, 'message');
-          process.exit(0);
-        }
-      };
-    } else if (mode === 'readEacces') {
-      const origOpen = fsp.open;
-      fsp.open = async (file, flags, ...args) => {
-        if (file === lockPath && flags === 'r' && injected < 6) {
-          injected++;
-          throw Object.assign(new Error('simulated EACCES'), { code: 'EACCES' });
-        }
-        return origOpen(file, flags, ...args);
-      };
-    }
-    syncBuiltinESMExports();
-  }
   try {
+    if (mode === 'saveNote') {
+      const app = helperLearning.appForImage(appImage || 'RaceApp.exe');
+      const res = await helperLearning.saveNote(app, { text: extra || `Note-${process.pid}` });
+      process.send?.({ ok: true, id: res.note.id, text: res.note.text });
+      process.exit(0);
+    }
+    if (mode === 'stallSave') {
+      // Simulate a live writer whose event loop freezes for 3.5 s right before
+      // atomic rename (longer than LOCK_WAIT_MS = 3 s). Kernel pipe lock must
+      // never be stolen by a concurrent writer during the stall.
+      const origRename = fsp.rename;
+      let stalled = false;
+      fsp.rename = async (a, b, ...rest) => {
+        if (!stalled && String(b).endsWith('.json')) {
+          stalled = true;
+          await new Promise((resolve) => process.send('before-rename', resolve));
+          const until = Date.now() + 3500;
+          while (Date.now() < until) { /* intentional synchronous event-loop stall */ }
+        }
+        return origRename(a, b, ...rest);
+      };
+      syncBuiltinESMExports();
+      const app = helperLearning.appForImage(appImage || 'StallApp.exe');
+      const res = await helperLearning.saveNote(app, { text: extra || 'Writer A' });
+      process.send?.({ ok: true, text: res.note.text });
+      process.exit(0);
+    }
     await helperLearning.withLock(targetFile, async () => {
       process.send('held');
       await once(process, 'message');
@@ -612,25 +608,47 @@ assert.ok(lateRequests.at(-1).messages[0].content[0].text.includes('press_keys')
       assert.equal(res.filter((r) => r.started).length, 1);
       assert.equal(env.prompts.length, 1);
     }
+    const spawnLockHelper = async (mode, folderOrGroup, extra) => {
+      const folder = path.isAbsolute(folderOrGroup) ? folderOrGroup : path.join(dir, 'lock-mp-' + folderOrGroup);
+      await mkdir(folder, { recursive: true });
+      const args = ['--lock-helper', mode, folder, ...(extra !== undefined ? [extra] : [])];
+      const child = fork(import.meta.filename, args, { silent: true, windowsHide: true });
+      const done = once(child, 'exit');
+      const [msg] = await once(child, 'message');
+      return {
+        child,
+        msg,
+        done,
+        go: () => child.send('go'),
+        end: async () => {
+          child.send('go');
+          return (await done)[0];
+        },
+        folder
+      };
+    };
     for (const action of ['off', 'close']) {
       const env = makeIsoLearner('gate-' + action);
       await mkdir(env.subDir, { recursive: true });
       await env.runTurn(1, [env.makeRec(1)]);
-      const lock = path.join(env.subDir, 'calls.jsonl.lock');
-      writeFileSync(lock, 'gate-lock', { flag: 'wx' });
+      const holder = await spawnLockHelper('normal', env.subDir);
+      assert.equal(holder.msg, 'held');
       try {
         const pending = env.learner.reviewNow();
         await delay(60);
         assert.equal(env.prompts.length, 0);
         if (action === 'off') env.setMode('off');
         else env.close();
-        unlink(lock).catch(() => {});
+        await holder.end();
         const out = await pending;
         await env.learner.settled();
         assert.equal(out.started, false);
         assert.equal(env.prompts.length, 0, `${action} during review prep must not invoke model`);
       } finally {
-        await unlink(lock).catch(() => {});
+        if (holder.child.exitCode === null) {
+          holder.child.kill('SIGKILL');
+          await holder.done.catch(() => {});
+        }
       }
     }
 
@@ -721,68 +739,102 @@ assert.ok(lateRequests.at(-1).messages[0].content[0].text.includes('press_keys')
       assert.deepEqual(t2.steps.map((s) => s.tool), ['find', 'click']);
     }
 
-    // Multi-process lock identity & handover: abrupt, unlinkBusy, exitGap, live-stale not stolen, dead-stale reclaimed.
-    const spawnLockHelper = async (mode, group) => {
-      const folder = path.join(dir, 'lock-mp-' + group);
-      await mkdir(folder, { recursive: true });
-      const child = fork(import.meta.filename, ['--lock-helper', mode, folder], { silent: true, windowsHide: true });
-      const done = once(child, 'exit');
-      const [msg] = await once(child, 'message');
-      return {
-        child,
-        msg,
-        done,
-        go: () => child.send('go'),
-        end: async () => {
-          child.send('go');
-          return (await done)[0];
-        },
-        lockPath: path.join(folder, 'calls.jsonl.lock')
-      };
-    };
-    for (const mode of ['abrupt', 'unlinkBusy', 'normal']) {
+    // Multi-process OS-kernel IPC mutex regressions: normal release, abrupt exit,
+    // SIGKILL instant kernel release, 3.5s event-loop stall protection, concurrent
+    // multi-process saveNote durability, leftover legacy .lock/.reclaim tolerance,
+    // and cross-process release handover.
+    for (const mode of ['abrupt', 'normal']) {
       const a = await spawnLockHelper(mode, mode);
       assert.equal(a.msg, 'held');
-      assert.equal(existsSync(a.lockPath), true);
       await a.end();
-      assert.equal(existsSync(a.lockPath), false, `${mode} lock must be cleaned up`);
-    }
-    {
-      const a = await spawnLockHelper('exitGap', 'gap');
-      assert.equal(a.msg, 'held');
-      const removed = once(a.child, 'message');
-      a.go();
-      await removed;
-      const b = await spawnLockHelper('normal', 'gap');
-      assert.equal(b.msg, 'held');
-      assert.equal(existsSync(b.lockPath), true);
-      await a.end();
-      assert.equal(existsSync(b.lockPath), true, 'exiting during release gap must never delete next holder lock');
+      const b = await spawnLockHelper('normal', mode);
+      assert.equal(b.msg, 'held', `${mode} exit must release kernel lock immediately`);
       await b.end();
-      assert.equal(existsSync(b.lockPath), false);
     }
     {
-      const a = await spawnLockHelper('normal', 'stale-live');
-      assert.equal(a.msg, 'held');
-      const old = new Date(Date.now() - 15000);
-      utimesSync(a.lockPath, old, old);
-      const b = await spawnLockHelper('normal', 'stale-live');
-      assert.equal(b.msg, 'error:EXPERIENCE_BUSY', 'live holder lock >10s must not be stolen');
-      assert.equal(existsSync(a.lockPath), true);
-      await a.end();
-      assert.equal(existsSync(a.lockPath), false);
-    }
-    {
-      const a = await spawnLockHelper('normal', 'stale-dead');
+      // SIGKILL instant kernel release (zero stale wait, zero leftover files).
+      const a = await spawnLockHelper('normal', 'sigkill-release');
       assert.equal(a.msg, 'held');
       a.child.kill('SIGKILL');
       await a.done;
-      const old = new Date(Date.now() - 15000);
-      utimesSync(a.lockPath, old, old);
-      const b = await spawnLockHelper('normal', 'stale-dead');
-      assert.equal(b.msg, 'held', 'dead holder stale lock must be reclaimed');
+      const t0 = Date.now();
+      const b = await spawnLockHelper('normal', 'sigkill-release');
+      assert.equal(b.msg, 'held', 'SIGKILL must release kernel lock immediately');
+      assert.ok(Date.now() - t0 < 2000, 'SIGKILL recovery must not wait on stale timeout');
       await b.end();
-      assert.equal(existsSync(b.lockPath), false);
+    }
+    {
+      // Live holder contention: second process gets EXPERIENCE_BUSY after 3s
+      // and never steals or disrupts the live holder.
+      const a = await spawnLockHelper('normal', 'live-busy');
+      assert.equal(a.msg, 'held');
+      const b = await spawnLockHelper('normal', 'live-busy');
+      assert.equal(b.msg, 'error:EXPERIENCE_BUSY', 'contended live kernel lock must return EXPERIENCE_BUSY');
+      await a.end();
+      const c = await spawnLockHelper('normal', 'live-busy');
+      assert.equal(c.msg, 'held');
+      await c.end();
+    }
+    {
+      // Event-loop stall before rename (3.5s > LOCK_WAIT_MS): kernel handle stays
+      // open throughout the synchronous stall, so concurrent saveNote gets
+      // EXPERIENCE_BUSY and Writer A's commit is never lost.
+      const stallDir = path.join(dir, 'lock-mp-stall');
+      await mkdir(stallDir, { recursive: true });
+      process.env.WCU_EXPERIENCE_DIR = stallDir;
+      const stallApp = learning.appForImage('StallApp.exe');
+      await learning.saveNote(stallApp, { text: 'Seed' });
+      const aChild = fork(import.meta.filename, ['--lock-helper', 'stallSave', stallDir, 'Writer A', 'StallApp.exe'], { silent: true, windowsHide: true });
+      const aDone = once(aChild, 'exit');
+      const [aMsg] = await once(aChild, 'message');
+      assert.equal(aMsg, 'before-rename');
+      const bChild = fork(import.meta.filename, ['--lock-helper', 'saveNote', stallDir, 'Writer B', 'StallApp.exe'], { silent: true, windowsHide: true });
+      const bDone = once(bChild, 'exit');
+      const [bMsg] = await once(bChild, 'message');
+      await Promise.all([aDone, bDone]);
+      assert.equal(bMsg, 'error:EXPERIENCE_BUSY', 'concurrent writer during 3.5s event-loop stall must return EXPERIENCE_BUSY');
+      const saved = (await learning.readApp(stallApp.key)).notes.map((n) => n.text).sort();
+      assert.deepEqual(saved, ['Seed', 'Writer A'], 'Writer A commit must never be overwritten during event-loop stall');
+    }
+    {
+      // 8-process concurrent saveNote stress test + leftover legacy .lock/.reclaim
+      // files on disk: every writer that succeeds must appear in final notes.json,
+      // and legacy lockfiles on disk must never block kernel-pipe acquisition.
+      const stressDir = path.join(dir, 'lock-mp-8proc');
+      await mkdir(path.join(stressDir, 'apps'), { recursive: true });
+      process.env.WCU_EXPERIENCE_DIR = stressDir;
+      const raceApp = learning.appForImage('RaceApp.exe');
+      await learning.saveNote(raceApp, { text: 'Seed' });
+      const [appJson] = (await fsp.readdir(path.join(stressDir, 'apps'))).filter((f) => f.endsWith('.json'));
+      writeFileSync(path.join(stressDir, 'apps', appJson + '.lock'), 'legacy-leftover', 'utf8');
+      writeFileSync(path.join(stressDir, 'apps', appJson + '.lock.reclaim'), 'legacy-reclaim', 'utf8');
+      const results = await Promise.all(
+        Array.from({ length: 8 }, (_, idx) => new Promise((resolve) => {
+          const c = fork(import.meta.filename, ['--lock-helper', 'saveNote', stressDir, `Writer-${idx}`], { silent: true, windowsHide: true });
+          let reply = null;
+          c.once('message', (m) => { reply = m; });
+          c.once('exit', (code) => resolve({ code, reply }));
+        }))
+      );
+      const succeeded = results.filter((r) => r.code === 0 && r.reply?.ok === true).map((r) => r.reply.text);
+      assert.equal(succeeded.length, 8, `all 8 concurrent saveNote writers should succeed within 3s lock wait: ${JSON.stringify(results)}`);
+      const finalTexts = (await learning.readApp(raceApp.key)).notes.map((n) => n.text);
+      assert.ok(finalTexts.includes('Seed'));
+      for (const text of succeeded) {
+        assert.ok(finalTexts.includes(text), `committed note ${text} must never be lost`);
+      }
+    }
+    {
+      // Path casing / separator normalization on Windows maps to the same kernel lock.
+      const normDir = path.join(dir, 'lock-mp-norm');
+      await mkdir(normDir, { recursive: true });
+      const a = await spawnLockHelper('normal', normDir);
+      assert.equal(a.msg, 'held');
+      const altPath = process.platform === 'win32'
+        ? path.join(normDir, 'CALLS.JSONL').replaceAll('\\', '/')
+        : path.join(normDir, '.', 'calls.jsonl');
+      await assert.rejects(learning.withLock(altPath, async () => 'stole'), (err) => err?.code === 'EXPERIENCE_BUSY');
+      await a.end();
     }
     // Production reviewWithModel gate: switching mode to off/explicit while llm.prepareCall is pending
     // must abort and never invoke call.stream.
@@ -920,221 +972,6 @@ assert.ok(lateRequests.at(-1).messages[0].content[0].text.includes('press_keys')
       const m = afterNotes.find((n) => n.id === manualNote.id);
       assert.deepEqual([a.shown, a.wins, a.losses, a.streak, a.off], [4, 1, 3, 1, false]);
       assert.deepEqual([m.shown, m.wins, m.losses, m.streak, m.off], [4, 1, 3, 1, true]);
-    }
-
-    // Lock edge regressions: live-lock heartbeat refreshes mtimeMs so long writers never hit LOCK_HARD_STALE_MS;
-    // unreadable stale lock (6x EACCES) never steals live lock; release read failure self-recovers;
-    // persistent stale unlink EBUSY respects 3s deadline.
-    {
-      const beatFile = path.join(dir, 'lock-heartbeat', 'calls.jsonl');
-      const beatLock = beatFile + '.lock';
-      await learning.withLock(beatFile, async () => {
-        const staleDate = new Date(Date.now() - 150000);
-        utimesSync(beatLock, staleDate, staleDate);
-        let ageMs = Infinity;
-        for (let i = 0; i < 60; i++) {
-          await delay(100);
-          ageMs = Date.now() - (await fsp.stat(beatLock)).mtimeMs;
-          if (ageMs < 5000) break;
-        }
-        assert.ok(ageMs < 5000, `lock heartbeat must refresh mtimeMs for live long holders (age=${ageMs} ms)`);
-      });
-      assert.equal(existsSync(beatLock), false);
-    }
-    // Stale-lock handover race: if a >120s stale lock is replaced by a fresh live lock between stat()
-    // and inspectLockOwner(), the acquirer must read the fresh lock's own mtime from the same handle
-    // and refuse to delete it.
-    {
-      const handDir = path.join(dir, 'lock-mp-stale-handover');
-      await mkdir(handDir, { recursive: true });
-      const handFile = path.join(handDir, 'calls.jsonl');
-      const handLock = handFile + '.lock';
-      writeFileSync(handLock, JSON.stringify({ pid: process.pid, token: 'old-expired' }), 'utf8');
-      const old = new Date(Date.now() - 150000);
-      utimesSync(handLock, old, old);
-      let swapped = false;
-      let freshHolder = null;
-      const origStat = fsp.stat;
-      fsp.stat = async (f, ...rest) => {
-        const info = await origStat(f, ...rest);
-        if (!swapped && f === handLock) {
-          swapped = true;
-          await unlink(handLock);
-          freshHolder = await spawnLockHelper('normal', 'stale-handover');
-          assert.equal(freshHolder.msg, 'held');
-        }
-        return info;
-      };
-      syncBuiltinESMExports();
-      try {
-        await assert.rejects(learning.withLock(handFile, async () => 'stole-fresh'), (err) => err?.code === 'EXPERIENCE_BUSY');
-        assert.equal(existsSync(handLock), true, 'fresh lock acquired during handover must not be deleted');
-      } finally {
-        fsp.stat = origStat;
-        syncBuiltinESMExports();
-        if (freshHolder) await freshHolder.end();
-      }
-      assert.equal(existsSync(handLock), false);
-    }
-    {
-      const a = await spawnLockHelper('normal', 'stale-eacces');
-      assert.equal(a.msg, 'held');
-      const old = new Date(Date.now() - 21000);
-      utimesSync(a.lockPath, old, old);
-      const b = await spawnLockHelper('readEacces', 'stale-eacces');
-      assert.equal(b.msg, 'error:EXPERIENCE_BUSY', 'transient read EACCES on stale lock must never delete live lock');
-      assert.equal(existsSync(a.lockPath), true);
-      await a.end();
-      assert.equal(existsSync(a.lockPath), false);
-    }
-    {
-      const selfFile = path.join(dir, 'lock-self-recover', 'calls.jsonl');
-      const selfLock = selfFile + '.lock';
-      const origOpen = fsp.open;
-      let blockReads = true;
-      fsp.open = async (f, flags, ...rest) => {
-        if (blockReads && f === selfLock && flags === 'r') throw Object.assign(new Error('sim EACCES'), { code: 'EACCES' });
-        return origOpen(f, flags, ...rest);
-      };
-      syncBuiltinESMExports();
-      try {
-        await learning.withLock(selfFile, async () => 'first');
-      } finally {
-        blockReads = false;
-        fsp.open = origOpen;
-        syncBuiltinESMExports();
-      }
-      assert.equal(existsSync(selfLock), true, 'lock remained during simulated persistent read EACCES');
-      const second = await learning.withLock(selfFile, async () => 'recovered');
-      assert.equal(second, 'recovered');
-      assert.equal(existsSync(selfLock), false);
-    }
-    {
-      const busyFile = path.join(dir, 'lock-stale-busy', 'calls.jsonl');
-      const busyLock = busyFile + '.lock';
-      await mkdir(path.dirname(busyFile), { recursive: true });
-      writeFileSync(busyLock, 'legacy-stuck');
-      const old = new Date(Date.now() - 20000);
-      utimesSync(busyLock, old, old);
-      const origUnlink = fsp.unlink;
-      fsp.unlink = async (f, ...rest) => {
-        if (f === busyLock) throw Object.assign(new Error('stuck EBUSY'), { code: 'EBUSY' });
-        return origUnlink(f, ...rest);
-      };
-      syncBuiltinESMExports();
-      const t0 = Date.now();
-      try {
-        await assert.rejects(learning.withLock(busyFile, async () => 'never'), (err) => err?.code === 'EXPERIENCE_BUSY');
-      } finally {
-        fsp.unlink = origUnlink;
-        syncBuiltinESMExports();
-        await unlink(busyLock).catch(() => {});
-      }
-      assert.ok(Date.now() - t0 < 5500, 'persistent stale unlink EBUSY must honor shared 3s lock deadline');
-    }
-    // Concurrent stale-lock reclaim race (both owned-token and legacy stale locks):
-    // if Process A reclaims the stale lock and holds a fresh lock right after
-    // Process B finished its pre-sentinel inspection, Process B must re-verify
-    // inside the exclusive reclaim sentinel, refuse to unlink A's fresh lock,
-    // and fail with EXPERIENCE_BUSY instead of causing a lost update.
-    for (const staleKind of ['token', 'legacy']) {
-      const raceSub = `reclaim-race-${staleKind}`;
-      const raceDir = path.join(dir, 'lock-mp-' + raceSub);
-      await mkdir(raceDir, { recursive: true });
-      const raceFile = path.join(raceDir, 'calls.jsonl');
-      const raceLock = raceFile + '.lock';
-      const raceSentinel = raceLock + '.reclaim';
-      writeFileSync(
-        raceLock,
-        staleKind === 'token' ? JSON.stringify({ pid: 99999999, token: 'dead-old-token' }) : 'legacy-stale',
-        'utf8'
-      );
-      const old = new Date(Date.now() - 25000);
-      utimesSync(raceLock, old, old);
-      let raced = false;
-      let winnerA = null;
-      const origOpen = fsp.open;
-      fsp.open = async (f, flags, ...rest) => {
-        const handle = await origOpen(f, flags, ...rest);
-        // Pause Process B right after reading the stale lock, before sentinel entry,
-        // and let real child Process A reclaim the stale lock and hold a fresh one.
-        if (!raced && f === raceLock && flags === 'r') {
-          raced = true;
-          const origClose = handle.close.bind(handle);
-          handle.close = async () => {
-            await origClose();
-            winnerA = await spawnLockHelper('normal', raceSub);
-            assert.equal(winnerA.msg, 'held', `${staleKind}: Process A must reclaim and hold fresh lock`);
-          };
-        }
-        return handle;
-      };
-      syncBuiltinESMExports();
-      try {
-        await assert.rejects(
-          learning.withLock(raceFile, async () => 'lost-update-from-B'),
-          (err) => err?.code === 'EXPERIENCE_BUSY'
-        );
-        assert.equal(raced, true);
-        assert.equal(existsSync(raceLock), true, `${staleKind}: Process B must never unlink Process A fresh lock`);
-        assert.equal(existsSync(raceSentinel), false, `${staleKind}: reclaim sentinel must not remain`);
-      } finally {
-        fsp.open = origOpen;
-        syncBuiltinESMExports();
-        if (winnerA) await winnerA.end();
-      }
-      assert.equal(existsSync(raceLock), false);
-      assert.equal(existsSync(raceSentinel), false);
-    }
-    // Windows sleep wake simulation: a live writer whose lock mtime looks >120s
-    // old immediately on wake refreshes mtime via its 1s heartbeat before the
-    // 2.2s observation window expires, so a second writer must NOT steal it.
-    {
-      const a = await spawnLockHelper('normal', 'sleep-wake');
-      assert.equal(a.msg, 'held');
-      const old = new Date(Date.now() - 180000);
-      utimesSync(a.lockPath, old, old);
-      const b = await spawnLockHelper('normal', 'sleep-wake');
-      assert.equal(b.msg, 'error:EXPERIENCE_BUSY', 'live holder waking with >120s mtime must be protected by heartbeat observation');
-      assert.equal(existsSync(a.lockPath), true);
-      await a.end();
-      assert.equal(existsSync(a.lockPath), false);
-      assert.equal(existsSync(a.lockPath + '.reclaim'), false);
-    }
-    // PID-recycled frozen-mtime hard-stale lock (>120s, live PID with no heartbeat):
-    // reclaimed only after the 2.2s frozen-mtime observation window, still within the 3s deadline.
-    {
-      const recDir = path.join(dir, 'lock-pid-recycled');
-      await mkdir(recDir, { recursive: true });
-      const recFile = path.join(recDir, 'calls.jsonl');
-      const recLock = recFile + '.lock';
-      writeFileSync(recLock, JSON.stringify({ pid: process.pid, token: 'recycled-pid-foreign-token' }), 'utf8');
-      const old = new Date(Date.now() - 180000);
-      utimesSync(recLock, old, old);
-      const t0 = Date.now();
-      const got = await learning.withLock(recFile, async () => 'reclaimed-after-observe');
-      const elapsed = Date.now() - t0;
-      assert.equal(got, 'reclaimed-after-observe');
-      assert.ok(elapsed >= 2000 && elapsed < 3800, `Expected 2.2s observation reclaim within deadline, got ${elapsed} ms`);
-      assert.equal(existsSync(recLock), false);
-      assert.equal(existsSync(recLock + '.reclaim'), false);
-    }
-    // Stale abandoned .reclaim sentinel alongside stale dead-PID lock recovers cleanly.
-    {
-      const sentDir = path.join(dir, 'lock-stale-sentinel');
-      await mkdir(sentDir, { recursive: true });
-      const sentFile = path.join(sentDir, 'calls.jsonl');
-      const sentLock = sentFile + '.lock';
-      const sentSentinel = sentLock + '.reclaim';
-      writeFileSync(sentLock, JSON.stringify({ pid: 99999999, token: 'dead-lock' }), 'utf8');
-      writeFileSync(sentSentinel, JSON.stringify({ pid: 99999998, token: 'dead-sentinel' }), 'utf8');
-      const old = new Date(Date.now() - 25000);
-      utimesSync(sentLock, old, old);
-      utimesSync(sentSentinel, old, old);
-      const got = await learning.withLock(sentFile, async () => 'recovered-sentinel');
-      assert.equal(got, 'recovered-sentinel');
-      assert.equal(existsSync(sentLock), false);
-      assert.equal(existsSync(sentSentinel), false);
     }
   } finally {
     process.env.WCU_EXPERIENCE_DIR = prevDir;
@@ -1328,15 +1165,16 @@ try {
     const pipeLines = (await readFile(path.join(pipeStore, 'calls.jsonl'), 'utf8')).trim().split('\n').filter(Boolean);
     assert.equal(pipeLines.length, 20);
 
-    // 5d. Cancellation wakes flush wait immediately under a contended calls.jsonl.lock,
+    // 5d. Cancellation wakes flush wait immediately under a contended kernel lock,
     // and graceful exit still drains cleanly once the external lock is released.
     const lockStore = path.join(dir, 'lock-store');
     const lockAct = path.join(dir, 'lock-act.json');
     await writeFile(lockAct, JSON.stringify({ active: true, sessionId: 'lock', turn: 1 }), 'utf8');
     process.env.WCU_EXPERIENCE_DIR = lockStore;
     await mkdir(lockStore, { recursive: true });
-    const extLock = path.join(lockStore, 'calls.jsonl.lock');
-    await (await open(extLock, 'wx')).close();
+    const extHolder = fork(import.meta.filename, ['--lock-helper', 'normal', lockStore], { silent: true, windowsHide: true });
+    const extHolderDone = once(extHolder, 'exit');
+    assert.equal((await once(extHolder, 'message'))[0], 'held');
     try {
       client = launchIsolated(lockStore, lockAct);
       await client.init();
@@ -1352,15 +1190,18 @@ try {
       // Start graceful EOF while external lock is still held, then release external lock after 120ms.
       client.child.stdin.end();
       await delay(120);
-      await unlink(extLock);
+      extHolder.send('go');
+      await extHolderDone;
       const lockExit = await new Promise((resolve) => client.child.once('exit', (code) => resolve(code)));
       client = null;
       assert.equal(lockExit, 0);
-      assert.equal(existsSync(extLock), false);
       const drainedLines = (await readFile(path.join(lockStore, 'calls.jsonl'), 'utf8')).trim().split('\n').filter(Boolean);
       assert.equal(drainedLines.length, 1, 'queued record must still drain cleanly on graceful exit once lock frees');
     } finally {
-      await unlink(extLock).catch(() => {});
+      if (extHolder.exitCode === null) {
+        extHolder.kill('SIGKILL');
+        await extHolderDone.catch(() => {});
+      }
     }
 
     // 5e. Signed _wcuTraceScope freezes turn across mid-call activity.json flip, shown+call share one <=1000ms wait cap,
@@ -1395,8 +1236,9 @@ try {
     const mixTab = (await invoke('set_value', { elementId: 'new-tab', value: url })).opened.id;
     await learning.saveNote(learning.appForUrl(url), { text: 'Use Save button.' });
     await writeFile(mixAct, JSON.stringify({ active: true, sessionId: 'sim', turn: 2 }), 'utf8');
-    const mixLock = path.join(mixStore, 'calls.jsonl.lock');
-    writeFileSync(mixLock, 'mix-lock', { flag: 'wx' });
+    const mixHolder = fork(import.meta.filename, ['--lock-helper', 'normal', mixStore], { silent: true, windowsHide: true });
+    const mixHolderDone = once(mixHolder, 'exit');
+    assert.equal((await once(mixHolder, 'message'))[0], 'held');
     let mixMs = 0;
     try {
       const t0 = Date.now();
@@ -1409,9 +1251,9 @@ try {
       clearTimeout(flip);
       mixMs = Date.now() - t0;
       assert.ok(found.experience, 'find must attach saved experience note');
-      assert.equal(readFileSync(mixLock, 'utf8'), 'mix-lock');
     } finally {
-      await unlink(mixLock).catch(() => {});
+      mixHolder.send('go');
+      await mixHolderDone.catch(() => {});
     }
     assert.ok(mixMs < 1700, `shown + call must share one 1000ms flush budget (took ${mixMs} ms)`);
     await writeFile(mixAct, JSON.stringify({ active: true, sessionId: 'snap', turn: 4 }), 'utf8');
@@ -1428,7 +1270,6 @@ try {
     const mixExit = await new Promise((resolve) => client.child.once('exit', (code) => resolve(code)));
     client = null;
     assert.equal(mixExit, 0);
-    assert.equal(existsSync(mixLock), false);
   } finally {
     process.env.WCU_EXPERIENCE_DIR = prevExpDir;
   }
