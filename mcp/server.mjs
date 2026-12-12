@@ -2794,6 +2794,7 @@ async function runBatch(args, request) {
       }
       const plannedMatches = initial.count;
       const initialById = new Map(initial.matches.map(hit => [hit.id, hit]));
+      const initialTypedRefs = new Set(initial.knownTypedRefs ?? []);
       const initialRowKeys = initial.matches.map(hit => hit.rowKey).filter(Boolean);
       const uniqueRowMode = initialRowKeys.length === initial.matches.length && new Set(initialRowKeys).size === initialRowKeys.length;
       const remainingRowKeys = uniqueRowMode ? new Set(initialRowKeys) : null;
@@ -2820,26 +2821,37 @@ async function runBatch(args, request) {
           if (!stepCounted) { completedSteps++; stepCounted = true; }
           return null;
         }
-        if (actedCount >= plannedMatches) {
-          return fail('ambiguous', { error: 'BATCH_TARGET_CHANGED: new matching elements appeared while executing match "all"; inspect the page before retrying.', planned: plannedMatches, acted: actedCount });
-        }
         if (found.count > locator.max || actedCount + pending.length > locator.max) {
           return fail('tooMany', { error: `BATCH_TARGET_TOO_MANY: ${Math.max(found.count, actedCount + pending.length)} elements match target, more than max (${locator.max}); narrow it or raise max (up to 20).`, planned: plannedMatches, acted: actedCount });
         }
-        const [hit] = pending;
+        if (actedCount >= plannedMatches || actedCount + pending.length > plannedMatches) {
+          return fail('ambiguous', { error: 'BATCH_TARGET_CHANGED: new matching elements appeared while executing match "all"; inspect the page before retrying.', planned: plannedMatches, acted: actedCount });
+        }
         if (actedCount > 0) {
-          const orig = initialById.get(hit.id);
-          if (orig) {
-            if (locator.rowText !== undefined && (!hit.rowKey || hit.rowKey !== orig.rowKey)) {
-              return fail('ambiguous', { error: 'BATCH_TARGET_IDENTITY_CHANGED: a matched row changed content in place while executing match "all"; inspect the page before retrying.', planned: plannedMatches, acted: actedCount });
-            }
-          } else {
-            const sameRowCount = uniqueRowMode && hit.rowKey ? found.matches.filter(item => item.rowKey === hit.rowKey).length : 0;
-            if (!uniqueRowMode || !hit.rowKey || !remainingRowKeys.has(hit.rowKey) || sameRowCount !== 1) {
-              return fail('ambiguous', { error: 'BATCH_TARGET_IDENTITY_CHANGED: matching elements were redrawn without a unique stable row identity; narrow target or act step by step.', planned: plannedMatches, acted: actedCount });
+          if (actedCount + pending.length < plannedMatches) {
+            return fail('ambiguous', { error: `BATCH_TARGET_CHANGED: only ${actedCount + pending.length} of ${plannedMatches} initially matched elements remained available; inspect the page before retrying.`, planned: plannedMatches, acted: actedCount });
+          }
+          const seenRedrawnRowKeys = new Set();
+          for (const item of pending) {
+            const orig = initialById.get(item.id);
+            if (orig) {
+              if (!orig.scopeKey || item.scopeKey !== orig.scopeKey || !orig.targetSig || item.targetSig !== orig.targetSig) {
+                return fail('ambiguous', { error: 'BATCH_TARGET_IDENTITY_CHANGED: a matched target changed container, slot, or label while executing match "all"; inspect the page before retrying.', planned: plannedMatches, acted: actedCount });
+              }
+              const needRowSig = locator.rowText !== undefined || orig.origRowSig !== undefined || item.origRowSig !== undefined;
+              if (needRowSig && (!orig.origRowSig || item.origRowSig !== orig.origRowSig)) {
+                return fail('ambiguous', { error: 'BATCH_TARGET_IDENTITY_CHANGED: a matched row changed content or could not be verified while executing match "all"; inspect the page before retrying.', planned: plannedMatches, acted: actedCount });
+              }
+            } else {
+              const sameRowCount = uniqueRowMode && item.rowKey ? found.matches.filter(candidate => candidate.rowKey === item.rowKey).length : 0;
+              if (!uniqueRowMode || !item.rowKey || !item.refId || initialTypedRefs.has(item.refId) || !remainingRowKeys.has(item.rowKey) || sameRowCount !== 1 || seenRedrawnRowKeys.has(item.rowKey)) {
+                return fail('ambiguous', { error: 'BATCH_TARGET_IDENTITY_CHANGED: matching elements were redrawn without a unique stable row identity; narrow target or act step by step.', planned: plannedMatches, acted: actedCount });
+              }
+              seenRedrawnRowKeys.add(item.rowKey);
             }
           }
         }
+        const [hit] = pending;
         actedIds.add(hit.id);
         if (uniqueRowMode && hit.rowKey) {
           actedRowKeys.add(hit.rowKey);

@@ -912,7 +912,10 @@ function nodeLine(node, name) {
 // against the accessibility tree just before the action, as find does; no
 // page script runs.
 export const LOCATOR_STATES = ['checked', 'selected', 'expanded', 'disabled'];
-const SEMANTIC_ROW_ROLES = new Set(['row', 'listitem', 'treeitem', 'option', 'article']);
+const SEMANTIC_ROW_ROLES = new Set(['row', 'listitem', 'treeitem', 'option', 'article', 'LayoutTableRow']);
+const LIST_CONTAINER_ROLES = new Set(['list', 'listbox', 'table', 'grid', 'treegrid', 'tree', 'menu', 'LayoutTable']);
+const TABLE_ROLES = new Set(['table', 'grid', 'treegrid']);
+const CELL_ROLES = new Set(['cell', 'gridcell', 'columnheader', 'rowheader', 'LayoutTableCell']);
 // Boundaries that non-semantic row search must never cross or treat as a
 // repeating list container.
 const ROW_STOP_ROLES = new Set([
@@ -922,7 +925,22 @@ const ROW_STOP_ROLES = new Set([
 ]);
 // Structural/landmark roles that a genuine non-semantic list row does not wrap.
 const ROW_INNER_STOP_ROLES = new Set([
-  ...ROW_STOP_ROLES, 'table', 'grid', 'treegrid', 'list', 'listbox', 'tree', 'heading',
+  ...ROW_STOP_ROLES, 'table', 'grid', 'treegrid', 'list', 'listbox', 'tree', 'LayoutTable', 'heading',
+]);
+// Nested sub-lists, sub-rows, frames, layout tables and independent landmarks
+// inside a row do not belong to the outer row's own text.
+const ROW_TEXT_PRUNE_ROLES = new Set([
+  ...ROW_STOP_ROLES,
+  ...SEMANTIC_ROW_ROLES,
+  ...LIST_CONTAINER_ROLES,
+  'rowgroup',
+]);
+const SEMANTIC_STOP_ROLES = new Set([...ROW_STOP_ROLES, ...LIST_CONTAINER_ROLES]);
+const SCOPE_REQUIRED_ROLES = new Set([
+  ...SEMANTIC_ROW_ROLES,
+  ...LIST_CONTAINER_ROLES,
+  ...ROW_STOP_ROLES,
+  'rowgroup', 'group',
 ]);
 export function locatorState(node, name) {
   const value = property(node, name);
@@ -976,17 +994,53 @@ export function locatePageNodes(nodes, locator, limit = 50) {
     return locator.exact ? name === text || (value !== '' && value === text) : name.includes(text) || value.includes(text);
   };
   const inState = node => LOCATOR_STATES.every(name => locator[name] === undefined || locatorState(node, name) === locator[name]);
-  let rowOf = () => undefined;
-  if (locator.rowText !== undefined) {
-    // Count peer controls within the same frame and record the depth from each
-    // single-control ancestor down to its peer control. When text is also
-    // specified (e.g. a row with multiple buttons such as Download and Delete),
-    // count peers that match that text too so each row holds one match.
-    const rowSubject = node => typed(node) && (text !== null ? ownText(node) : true);
+  const rawBackendId = ref => {
+    if (ref && typeof ref === 'object' && ref.backendNodeId !== undefined) return ref.backendNodeId;
+    if (typeof ref === 'number' || typeof ref === 'string') return ref;
+    return null;
+  };
+  const ancestorChain = startId => {
+    const chain = [];
+    for (const id of sameFrameUp(startId)) {
+      const anc = byId.get(id);
+      if (!anc) continue;
+      if (anc.backendDOMNodeId) {
+        chain.push(anc);
+      } else if (SCOPE_REQUIRED_ROLES.has(roleOf(anc))) {
+        return null;
+      }
+    }
+    return chain.length ? chain : null;
+  };
+  const isNamedGroup = item => Boolean(item) && roleOf(item) === 'group' && Boolean(squash(item.name?.value));
+  const isPrunedSubtree = item => {
+    const role = roleOf(item);
+    return ROW_TEXT_PRUNE_ROLES.has(role) || isNamedGroup(item);
+  };
+  const rowTextCache = new Map(), innerStopCache = new Map();
+  let totalVisits = 0;
+  const MAX_TOTAL_VISITS = 200000;
+  // Lazily count peer controls within the same frame for non-semantic row
+  // detection and named-group disambiguation. Track both structural type-only
+  // counts (ignoring text/state filters) and text-narrowed counts (for rows
+  // holding multiple buttons such as Download and Delete).
+  const rowSubject = node => typed(node) && (text !== null ? ownText(node) : true);
+  let peerCounts = null;
+  const getPeerCounts = () => {
+    if (peerCounts) return peerCounts;
     const held = new Map(), subjectDepth = new Map();
+    const typedHeld = new Map(), typedDepth = new Map();
     for (const node of nodes) {
-      if (!rowSubject(node)) continue;
+      if (!typed(node)) continue;
       const chain = [node.nodeId, ...sameFrameUp(node.nodeId)];
+      for (let depth = 0; depth < chain.length; depth++) {
+        const id = chain[depth];
+        const nextTyped = (typedHeld.get(id) ?? 0) + 1;
+        typedHeld.set(id, nextTyped);
+        if (nextTyped === 1) typedDepth.set(id, depth);
+        else typedDepth.delete(id);
+      }
+      if (!rowSubject(node)) continue;
       for (let depth = 0; depth < chain.length; depth++) {
         const id = chain[depth];
         const nextCount = (held.get(id) ?? 0) + 1;
@@ -995,102 +1049,429 @@ export function locatePageNodes(nodes, locator, limit = 50) {
         else subjectDepth.delete(id);
       }
     }
-    const rowTextCache = new Map(), innerStopCache = new Map();
-    let totalVisits = 0;
-    const MAX_TOTAL_VISITS = 50000;
-    const hasInnerStop = (topId, frame) => {
-      if (innerStopCache.has(topId)) return innerStopCache.get(topId);
-      let foundStop = false, visits = 0;
-      for (const stack = [...(byId.get(topId)?.childIds ?? [])]; stack.length && visits < 2000 && totalVisits < MAX_TOTAL_VISITS; visits++, totalVisits++) {
-        const item = byId.get(stack.pop());
-        if (!item || frameOf(item.nodeId) !== frame) continue;
-        if (ROW_INNER_STOP_ROLES.has(roleOf(item))) { foundStop = true; break; }
-        for (const childId of item.childIds ?? []) stack.push(childId);
+    peerCounts = { held, subjectDepth, typedHeld, typedDepth };
+    return peerCounts;
+  };
+  const hasInnerStop = (topId, frame) => {
+    if (innerStopCache.has(topId)) return innerStopCache.get(topId);
+    let foundStop = false, visits = 0;
+    for (const stack = [...(byId.get(topId)?.childIds ?? [])]; stack.length && visits < 2000 && totalVisits < MAX_TOTAL_VISITS; visits++, totalVisits++) {
+      const item = byId.get(stack.pop());
+      if (!item || frameOf(item.nodeId) !== frame) continue;
+      if (ROW_INNER_STOP_ROLES.has(roleOf(item)) || isNamedGroup(item)) {
+        foundStop = true; break;
       }
-      if (visits >= 2000 || totalVisits >= MAX_TOTAL_VISITS) foundStop = true;
-      innerStopCache.set(topId, foundStop);
-      return foundStop;
+      for (const childId of item.childIds ?? []) stack.push(childId);
+    }
+    if (visits >= 2000 || totalVisits >= MAX_TOTAL_VISITS) foundStop = true;
+    innerStopCache.set(topId, foundStop);
+    return foundStop;
+  };
+  const nonIgnoredChildCount = id => (byId.get(id)?.childIds ?? []).filter(cid => {
+    const child = byId.get(cid);
+    return child && !child.ignored;
+  }).length;
+  // Upward semantic row resolution mirrors downward pruning boundaries:
+  // never climb out of SEMANTIC_STOP_ROLES, LayoutTable, or named groups.
+  // Named-group disambiguation uses unfiltered structural type counts so a
+  // text filter never collapses a multi-row group into a single row.
+  const findSemanticRowId = node => {
+    for (const id of sameFrameUp(node.nodeId)) {
+      const anc = byId.get(id);
+      if (!anc) continue;
+      const role = roleOf(anc);
+      if (SEMANTIC_STOP_ROLES.has(role)) break;
+      if (isNamedGroup(anc)) {
+        const { typedHeld } = getPeerCounts();
+        return typedHeld.get(id) === 1 ? id : null;
+      }
+      if (SEMANTIC_ROW_ROLES.has(role)) return id;
+    }
+    return null;
+  };
+  const findNonSemanticRowWith = (node, countMap, depthMap) => {
+    const frame = frameOf(node.nodeId);
+    const ancestors = sameFrameUp(node.nodeId);
+    let top = node.nodeId, containerId = null;
+    for (const id of ancestors) {
+      const anc = byId.get(id);
+      const role = roleOf(anc);
+      if (ROW_STOP_ROLES.has(role) || role === 'LayoutTable') break;
+      const count = countMap.get(id) ?? 0;
+      if (count > 1) { containerId = id; break; }
+      if (isNamedGroup(anc)) break;
+      if (count === 1) top = id;
+    }
+    if (!containerId || top === node.nodeId) return null;
+    const depth = depthMap.get(top);
+    if (depth === undefined || depth < 1 || depth > 4) return null;
+    if (hasInnerStop(top, frame)) return null;
+    const topRole = roleOf(byId.get(top));
+    const topChildren = nonIgnoredChildCount(top);
+    const containerChildren = byId.get(containerId)?.childIds ?? [];
+    const hasPeerSibling = containerChildren.some(sibId => {
+      if (sibId === top || frameOf(sibId) !== frame) return false;
+      if (countMap.get(sibId) !== 1) return false;
+      if (roleOf(byId.get(sibId)) !== topRole) return false;
+      if (depthMap.get(sibId) !== depth) return false;
+      if (hasInnerStop(sibId, frame)) return false;
+      if (depth >= 2 && topChildren > 1 && nonIgnoredChildCount(sibId) <= 1) return false;
+      return true;
+    });
+    return hasPeerSibling ? { top, containerId } : null;
+  };
+  const findNonSemanticRow = node => {
+    const { held, subjectDepth, typedHeld, typedDepth } = getPeerCounts();
+    const byType = findNonSemanticRowWith(node, typedHeld, typedDepth);
+    if (byType && text === null) return byType;
+    if (byType) {
+      const info = collectRowText(byType.top, frameOf(node.nodeId));
+      const hasIndependentText = info.kept.some(item => item.nodeId !== node.nodeId && !item.ignored && info.cleanTextNodeIds.has(item.nodeId));
+      if (hasIndependentText) return byType;
+    }
+    if (text !== null) {
+      const bySubject = findNonSemanticRowWith(node, held, subjectDepth);
+      if (bySubject) return bySubject;
+    }
+    return byType;
+  };
+  // Collect a row's own searchable text (pruning nested sub-lists/tables/rows/
+  // landmarks/named groups) AND a private structured identity that preserves
+  // exact raw text (spaces, NBSP, case, column splits) plus a digest of any
+  // pruned subtrees so hidden sub-panel mutations still fail closed on match "all".
+  const collectRowText = (topId, frame) => {
+    if (rowTextCache.has(topId)) return rowTextCache.get(topId);
+    const kept = [], visited = new Set(), hasPruned = new Set();
+    const prunedHash = createHash('sha256');
+    let visits = 0, pass1Truncated = false, prunedIncomplete = false, prunedCount = 0;
+    const stack = [topId];
+    while (stack.length && visits < 5000 && totalVisits < MAX_TOTAL_VISITS) {
+      const id = stack.pop();
+      if (visited.has(id)) continue;
+      visited.add(id);
+      visits++; totalVisits++;
+      const item = byId.get(id);
+      if (!item || frameOf(item.nodeId) !== frame) continue;
+      if (item.nodeId !== topId && isPrunedSubtree(item)) {
+        prunedCount++;
+        for (let p = parent.get(item.nodeId), hops = 0; p !== undefined && hops < 1000; p = parent.get(p), hops++) {
+          hasPruned.add(p);
+          if (p === topId) break;
+        }
+        prunedHash.update(JSON.stringify(['P', roleOf(item), String(item.name?.value ?? ''), String(item.value?.value ?? '')]));
+        prunedHash.update('\x1d');
+        const sub = [];
+        const rootChildren = item.childIds ?? [];
+        for (let i = rootChildren.length - 1; i >= 0; i--) sub.push(rootChildren[i]);
+        while (sub.length && visits < 5000 && totalVisits < MAX_TOTAL_VISITS) {
+          const cid = sub.pop();
+          if (visited.has(cid)) continue;
+          visited.add(cid);
+          visits++; totalVisits++;
+          const child = byId.get(cid);
+          if (!child || frameOf(child.nodeId) !== frame) continue;
+          const crole = roleOf(child);
+          if (!child.ignored && crole !== 'ListMarker' && crole !== 'InlineTextBox') {
+            prunedHash.update(JSON.stringify([crole, String(child.name?.value ?? ''), String(child.value?.value ?? '')]));
+            prunedHash.update('\x1d');
+          }
+          const gchildren = child.childIds ?? [];
+          for (let i = gchildren.length - 1; i >= 0; i--) sub.push(gchildren[i]);
+        }
+        if (sub.length > 0) prunedIncomplete = true;
+        continue;
+      }
+      kept.push(item);
+      const children = item.childIds ?? [];
+      for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+    }
+    if (stack.length > 0) pass1Truncated = true;
+    const cleanKeptBIds = new Set();
+    for (const item of kept) {
+      if (hasPruned.has(item.nodeId)) continue;
+      const bId = rawBackendId(item.backendDOMNodeId);
+      if (bId !== null) cleanKeptBIds.add(`${frame}\x1f${bId}`);
+    }
+    const relatedNodesOf = src => {
+      const out = [];
+      for (const list of [src.attributeValue?.relatedNodes, src.nativeSourceValue?.relatedNodes, src.value?.relatedNodes, src.relatedNodes]) {
+        if (Array.isArray(list)) out.push(...list);
+      }
+      return out;
     };
-    const nonIgnoredChildCount = id => (byId.get(id)?.childIds ?? []).filter(cid => {
-      const child = byId.get(cid);
-      return child && !child.ignored;
-    }).length;
-    const collectRowText = (topId, frame) => {
-      if (rowTextCache.has(topId)) return rowTextCache.get(topId);
-      const parts = [];
-      let length = 0, visits = 0;
-      for (const stack = [topId]; stack.length && length < 2000 && visits < 5000 && totalVisits < MAX_TOTAL_VISITS; visits++, totalVisits++) {
-        const item = byId.get(stack.pop());
-        if (!item || frameOf(item.nodeId) !== frame) continue;
-        const role = roleOf(item);
-        if (role === 'Iframe' || (item.nodeId !== topId && role === 'RootWebArea')) continue;
-        const name = item.ignored ? '' : squash(item.name?.value);
-        if (name && parts.at(-1) !== name) { parts.push(name); length += name.length + 1; }
-        const children = item.childIds ?? [];
-        for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+    const hasLabelledByProp = item => Array.isArray(item.properties) && item.properties.some(prop => prop?.name === 'labelledby');
+    const sourceAllowsName = item => {
+      const sources = item.name?.sources;
+      if (!Array.isArray(sources) || !sources.length) {
+        // When CDP AXValue.sources is unavailable (e.g. browser extension
+        // debug-policy filtering strips sources):
+        // - if this row pruned nested subtrees, only trust clean StaticText;
+        // - even without pruning, reject unverified labelledby-derived names so
+        //   cross-row aria-labelledby cannot borrow a sibling row's text
+        //   (local visible StaticText in the row is collected independently).
+        if (prunedCount > 0) return roleOf(item) === 'StaticText' && !hasPruned.has(item.nodeId);
+        if (hasLabelledByProp(item)) return false;
+        return !hasPruned.has(item.nodeId);
       }
-      const joined = parts.join(' ');
-      rowTextCache.set(topId, joined);
-      return joined;
+      const active = sources.filter(src => src && !src.superseded && !src.invalid && Boolean(squash(src.value?.value)));
+      if (!active.length) {
+        if (prunedCount > 0) return roleOf(item) === 'StaticText' && !hasPruned.has(item.nodeId);
+        if (hasLabelledByProp(item)) return false;
+        return !hasPruned.has(item.nodeId);
+      }
+      for (const src of active) {
+        if (src.type === 'contents') {
+          if (hasPruned.has(item.nodeId)) return false;
+          continue;
+        }
+        const related = relatedNodesOf(src);
+        if (src.type === 'relatedElement' || related.length > 0) {
+          if (prunedIncomplete || !related.length) return false;
+          if (!related.every(rn => {
+            const bId = rawBackendId(rn?.backendDOMNodeId);
+            return bId !== null && cleanKeptBIds.has(`${frame}\x1f${bId}`);
+          })) return false;
+          continue;
+        }
+        if (src.type !== 'attribute' && src.type !== 'placeholder' && src.type !== 'stylist' && src.type !== 'implicit') {
+          if (hasPruned.has(item.nodeId)) return false;
+        }
+      }
+      return true;
     };
-    const SEMANTIC_STOP_ROLES = new Set([...ROW_STOP_ROLES, 'table', 'grid', 'treegrid', 'list', 'listbox', 'tree', 'menu']);
-    rowOf = node => {
-      const frame = frameOf(node.nodeId);
-      const ancestors = sameFrameUp(node.nodeId);
-      // 1. Prefer an explicit semantic row container within the same frame.
-      for (const id of ancestors) {
-        const role = roleOf(byId.get(id));
-        if (SEMANTIC_STOP_ROLES.has(role)) break;
-        if (SEMANTIC_ROW_ROLES.has(role)) return collectRowText(id, frame);
+    const parts = [], segments = [], cleanTextNodeIds = new Set();
+    const hash = createHash('sha256');
+    let length = 0, textTruncated = pass1Truncated || prunedIncomplete;
+    for (const item of kept) {
+      if (item.ignored) continue;
+      const role = roleOf(item);
+      if (role === 'ListMarker' || role === 'InlineTextBox') continue;
+      if (!sourceAllowsName(item)) continue;
+      const rawName = String(item.name?.value ?? '');
+      const name = squash(rawName);
+      if (!name) continue;
+      cleanTextNodeIds.add(item.nodeId);
+      const seg = JSON.stringify([role, rawName]);
+      hash.update(seg);
+      hash.update('\x1d');
+      const remaining = 2000 - length;
+      if (length + rawName.length > 2000) {
+        textTruncated = true;
+        if (remaining > 0 && parts.at(-1) !== name) {
+          parts.push(name.slice(0, remaining));
+          length = 2000;
+        }
+      } else {
+        if (parts.at(-1) !== name) parts.push(name);
+        segments.push(seg);
+        length += rawName.length + 1;
       }
-      // 2. Fallback for lists without row roles: check ancestor stop boundaries
-      //    FIRST (never let RootWebArea/main/dialog/form/region act as a list),
-      //    then verify a repeating sibling-row structure inside the list
-      //    container (same role, same depth to peer control, no nested landmarks
-      //    or headings, and compatible child arity when nested). Fail closed
-      //    when no repeating row structure can be established.
-      let top = node.nodeId, containerId = null;
-      for (const id of ancestors) {
-        const role = roleOf(byId.get(id));
-        if (ROW_STOP_ROLES.has(role)) break;
-        const count = held.get(id) ?? 0;
-        if (count > 1) { containerId = id; break; }
-        if (count === 1) top = id;
-      }
-      if (!containerId || top === node.nodeId) return undefined;
-      const depth = subjectDepth.get(top);
-      if (depth === undefined || depth < 1 || depth > 4) return undefined;
-      if (hasInnerStop(top, frame)) return undefined;
-      const topRole = roleOf(byId.get(top));
-      const topChildren = nonIgnoredChildCount(top);
-      const containerChildren = byId.get(containerId)?.childIds ?? [];
-      const hasPeerSibling = containerChildren.some(sibId => {
-        if (sibId === top || frameOf(sibId) !== frame) return false;
-        if (held.get(sibId) !== 1) return false;
-        if (roleOf(byId.get(sibId)) !== topRole) return false;
-        if (subjectDepth.get(sibId) !== depth) return false;
-        if (hasInnerStop(sibId, frame)) return false;
-        if (depth >= 2 && topChildren > 1 && nonIgnoredChildCount(sibId) <= 1) return false;
-        return true;
-      });
-      if (!hasPeerSibling) return undefined;
-      return collectRowText(top, frame);
+    }
+    const prunedDigest = prunedCount > 0 ? prunedHash.digest('hex') : '';
+    if (prunedDigest) {
+      hash.update('P:');
+      hash.update(prunedDigest);
+    }
+    const info = {
+      text: parts.join(' '),
+      rowIdentity: !textTruncated && segments.length ? JSON.stringify([segments, prunedDigest]) : undefined,
+      origRowSig: !pass1Truncated && !prunedIncomplete ? hash.digest('hex') : null,
+      truncated: textTruncated,
+      kept,
+      cleanTextNodeIds,
     };
-  }
+    rowTextCache.set(topId, info);
+    return info;
+  };
+  const tableHeadersCache = new Map();
+  const findTableHeaders = (tableId, frame) => {
+    if (tableHeadersCache.has(tableId)) return tableHeadersCache.get(tableId);
+    const headers = [], visited = new Set();
+    const stack = [...(byId.get(tableId)?.childIds ?? [])].reverse();
+    let visits = 0;
+    while (stack.length && visits < 2000 && totalVisits < MAX_TOTAL_VISITS) {
+      const id = stack.pop();
+      if (visited.has(id)) continue;
+      visited.add(id);
+      visits++; totalVisits++;
+      const item = byId.get(id);
+      if (!item || frameOf(item.nodeId) !== frame) continue;
+      const role = roleOf(item);
+      if (TABLE_ROLES.has(role) || role === 'LayoutTable' || role === 'Iframe' || role === 'RootWebArea') continue;
+      if (!item.ignored && role === 'columnheader') {
+        headers.push(item);
+        continue;
+      }
+      const children = item.childIds ?? [];
+      for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+    }
+    tableHeadersCache.set(tableId, headers);
+    return headers;
+  };
+  const findEnclosingTableId = rowTopId => {
+    for (const id of sameFrameUp(rowTopId)) {
+      const anc = byId.get(id);
+      if (!anc) continue;
+      const role = roleOf(anc);
+      if (TABLE_ROLES.has(role)) return id;
+      if (ROW_STOP_ROLES.has(role) || role === 'LayoutTable') break;
+    }
+    return null;
+  };
+  // Compute a target's own identity within its row BEFORE state filtering
+  // (control role, raw name/value, 0-based slot among same-role controls,
+  // semantic cell column index/count including empty cells, enclosing table
+  // column headers, and text-segment counts before/after the control). When a
+  // table row's cell count differs from its columnheader count (colspan), also
+  // return tableColCheck so BrowserLane.locate verifies geometric column span.
+  const targetIdentityOf = (node, rowTopId, frame) => {
+    const role = roleOf(node);
+    const rawName = String(node.name?.value ?? '');
+    const rawValue = String(node.value?.value ?? '');
+    if (!rowTopId) return { targetSig: JSON.stringify([role, rawName, rawValue]), tableColCheck: null };
+    const info = collectRowText(rowTopId, frame);
+    if (!info || info.kept == null) return { targetSig: undefined, tableColCheck: null };
+    const sameRole = info.kept.filter(item => !item.ignored && Boolean(item.backendDOMNodeId) && roleOf(item) === role);
+    const slotIndex = sameRole.findIndex(item => item.nodeId === node.nodeId);
+    if (slotIndex < 0) return { targetSig: undefined, tableColCheck: null };
+    let cellPos = null, headerNames = null, tableColCheck = null;
+    const cells = info.kept.filter(item => !item.ignored && CELL_ROLES.has(roleOf(item)));
+    if (cells.length > 0) {
+      let ownCell = null;
+      for (const id of sameFrameUp(node.nodeId)) {
+        if (id === rowTopId) break;
+        const anc = byId.get(id);
+        if (anc && !anc.ignored && CELL_ROLES.has(roleOf(anc))) { ownCell = anc; break; }
+      }
+      if (ownCell) {
+        const cellIndex = cells.findIndex(c => c.nodeId === ownCell.nodeId);
+        if (cellIndex >= 0) cellPos = [cellIndex, cells.length];
+        const tableId = findEnclosingTableId(rowTopId);
+        if (tableId) {
+          const headers = findTableHeaders(tableId, frame);
+          if (headers.length > 0) {
+            headerNames = headers.map(h => String(h.name?.value ?? ''));
+            if (locator.match === 'all' || cells.length !== headers.length) {
+              tableColCheck = { tableId, cellNode: ownCell, headerNodes: headers };
+            }
+          }
+        }
+      }
+    }
+    const nodeIdx = info.kept.findIndex(item => item.nodeId === node.nodeId);
+    let textBefore = 0, textAfter = 0;
+    for (let i = 0; i < info.kept.length; i++) {
+      if (i === nodeIdx || !info.cleanTextNodeIds.has(info.kept[i].nodeId)) continue;
+      if (i < nodeIdx) textBefore++;
+      else textAfter++;
+    }
+    return {
+      targetSig: JSON.stringify([role, rawName, rawValue, slotIndex, sameRole.length, cellPos, headerNames, textBefore, textAfter]),
+      tableColCheck,
+    };
+  };
+  const rowInfoOf = node => {
+    const frame = frameOf(node.nodeId);
+    const origAncestors = ancestorChain(node.nodeId);
+    const semanticRowId = findSemanticRowId(node);
+    if (semanticRowId) {
+      const info = collectRowText(semanticRowId, frame);
+      const redrawContainers = ancestorChain(semanticRowId);
+      const { targetSig, tableColCheck } = targetIdentityOf(node, semanticRowId, frame);
+      return {
+        row: locator.rowText !== undefined ? info.text : undefined,
+        rowIdentity: locator.rowText !== undefined ? info.rowIdentity : undefined,
+        origRowSig: info.origRowSig,
+        hasRow: true,
+        targetSig,
+        tableColCheck,
+        rowTruncated: info.truncated,
+        origAncestors,
+        redrawContainers: locator.rowText !== undefined ? redrawContainers : null,
+        container: locator.rowText !== undefined ? (redrawContainers?.[0] ?? null) : null,
+      };
+    }
+    const nonSemantic = findNonSemanticRow(node);
+    if (nonSemantic) {
+      const info = collectRowText(nonSemantic.top, frame);
+      const redrawContainers = ancestorChain(nonSemantic.top);
+      const { targetSig, tableColCheck } = targetIdentityOf(node, nonSemantic.top, frame);
+      return {
+        row: locator.rowText !== undefined ? info.text : undefined,
+        rowIdentity: locator.rowText !== undefined ? info.rowIdentity : undefined,
+        origRowSig: info.origRowSig,
+        hasRow: true,
+        targetSig,
+        tableColCheck,
+        rowTruncated: info.truncated,
+        origAncestors,
+        redrawContainers: locator.rowText !== undefined ? redrawContainers : null,
+        container: locator.rowText !== undefined ? (byId.get(nonSemantic.containerId) ?? redrawContainers?.[0] ?? null) : null,
+      };
+    }
+    const { targetSig, tableColCheck } = targetIdentityOf(node, null, frame);
+    return {
+      row: undefined,
+      rowIdentity: undefined,
+      origRowSig: undefined,
+      hasRow: false,
+      targetSig,
+      tableColCheck,
+      rowTruncated: false,
+      origAncestors,
+      redrawContainers: null,
+      container: null,
+    };
+  };
   const rowText = locator.rowText === undefined ? null : fold(locator.rowText);
+  const preKeyOf = (node, info) => (!info.rowTruncated && info.rowIdentity && info.redrawContainers && info.targetSig)
+    ? `${frameOf(node.nodeId)}\x1f${info.redrawContainers.map(c => c.nodeId).join('\x1e')}\x1f${info.targetSig}\x1f${info.rowIdentity}`
+    : null;
+  const knownTypedNodes = order.filter(typed);
   const matched = [];
-  for (const node of order) {
-    if (!typed(node) || !ownText(node) || !inState(node)) continue;
-    const row = rowOf(node);
-    if (rowText !== null && (row === undefined || !fold(row).includes(rowText))) continue;
-    matched.push({ node, row });
+  if (rowText !== null) {
+    // Evaluate candidates BEFORE state filtering so duplicate sibling rows
+    // differing only in checked/disabled state cannot masquerade as redraws.
+    const preCandidates = [];
+    const preKeyCounts = new Map();
+    for (const node of knownTypedNodes) {
+      if (!ownText(node)) continue;
+      const info = rowInfoOf(node);
+      if (info.row === undefined || !fold(info.row).includes(rowText)) continue;
+      const preKey = preKeyOf(node, info);
+      if (preKey) preKeyCounts.set(preKey, (preKeyCounts.get(preKey) ?? 0) + 1);
+      preCandidates.push({ node, info, preKey, stateOk: inState(node) });
+    }
+    for (const { node, info, preKey, stateOk } of preCandidates) {
+      if (!stateOk) continue;
+      const uniqueBeforeState = Boolean(preKey && preKeyCounts.get(preKey) === 1);
+      matched.push({
+        node,
+        row: info.row,
+        rowIdentity: uniqueBeforeState ? info.rowIdentity : undefined,
+        origRowSig: info.origRowSig,
+        hasRow: info.hasRow,
+        targetSig: info.targetSig,
+        tableColCheck: info.tableColCheck,
+        rowTruncated: info.rowTruncated,
+        origAncestors: info.origAncestors,
+        redrawContainers: info.redrawContainers,
+        container: info.container,
+      });
+    }
+  } else {
+    for (const node of knownTypedNodes) {
+      if (!ownText(node) || !inState(node)) continue;
+      const info = rowInfoOf(node);
+      matched.push({ node, ...info });
+    }
   }
   // A name taken from the contents repeats inside the element (a button and
   // its text, a link and its text): such a nested match counts once, as the
   // outer element.
   const ids = new Set(matched.map(hit => hit.node.nodeId));
   const outer = matched.filter(hit => !up(hit.node.nodeId).some(id => ids.has(id)));
-  return { count: outer.length, matches: outer.slice(0, limit) };
+  return { count: outer.length, matches: outer.slice(0, limit), knownTypedNodes };
 }
 
 export function isTransientLocateError(error) {
@@ -4896,15 +5277,114 @@ export class BrowserLane {
       throw new Error('Document changed during locate');
     }
     const windows = pageList.map(item => item.key).sort();
-    const { count, matches } = locatePageNodes(nodes, args.locator ?? {}, args.limit ?? 50);
-    return { meta: { ok: true, action: 'locate', channel: 'browser', tab: this.describeTab(tab), document: docBefore, load: loadBefore, windows, count, matches: matches.map(({ node, row }) => {
+    const { count, matches, knownTypedNodes } = locatePageNodes(nodes, args.locator ?? {}, args.limit ?? 50);
+    const refIdentity = ref => {
+      if (ref && typeof ref === 'object' && ref.backendNodeId !== undefined) {
+        return `${ref.frameId ?? ''}\x1f${ref.sessionId ?? ''}\x1f${ref.document ?? ''}\x1f${ref.backendNodeId}`;
+      }
+      if (typeof ref === 'number' || typeof ref === 'string') {
+        return `root\x1f\x1f${docBefore ?? ''}\x1f${ref}`;
+      }
+      return null;
+    };
+    const knownTypedRefs = (knownTypedNodes ?? []).map(node => refIdentity(node.backendDOMNodeId)).filter(Boolean);
+    const frameScopeOf = ref => {
+      if (ref && typeof ref === 'object' && ref.frameId !== undefined) {
+        return `${ref.frameId}\x1f${ref.sessionId ?? ''}\x1f${ref.document ?? ''}`;
+      }
+      return `root\x1f\x1f${docBefore ?? ''}`;
+    };
+    const chainIdentity = chain => {
+      if (!Array.isArray(chain) || !chain.length) return null;
+      const parts = [];
+      for (const item of chain) {
+        const id = refIdentity(item?.backendDOMNodeId);
+        if (!id) return null;
+        parts.push(id);
+      }
+      return parts.join('\x1e');
+    };
+    // For table rows whose cell count differs from columnheader count (colspan),
+    // verify logical column alignment via DOM.getBoxModel (allowed by both
+    // direct CDP and extension debug-policy 0.1.2). Fail closed if geometry is
+    // unavailable.
+    const colAlignByMatch = new Map();
+    const colChecks = matches.filter(m => m.tableColCheck);
+    if (colChecks.length) {
+      const boxCache = new Map();
+      const readHorizBounds = async domNode => {
+        const ref = domNode?.backendDOMNodeId;
+        const key = refIdentity(ref);
+        if (!key) return null;
+        if (boxCache.has(key)) return boxCache.get(key);
+        const backendNodeId = typeof ref === 'object' ? ref.backendNodeId : ref;
+        const sessionId = (typeof ref === 'object' && ref.sessionId !== undefined) ? ref.sessionId : await this.session(tab);
+        try {
+          const res = await this.untilDialog(tab, this.frames.raw(tab, sessionId, 'DOM.getBoxModel', { backendNodeId }, rem()));
+          if (res === null || tab.dialog) return null;
+          const quad = res?.model?.border ?? res?.model?.content;
+          if (!Array.isArray(quad) || quad.length < 8) { boxCache.set(key, null); return null; }
+          const xs = [quad[0], quad[2], quad[4], quad[6]];
+          const minX = Math.min(...xs), maxX = Math.max(...xs);
+          const bounds = Number.isFinite(minX) && Number.isFinite(maxX) && maxX - minX > 0 ? { minX, maxX } : null;
+          boxCache.set(key, bounds);
+          return bounds;
+        } catch {
+          boxCache.set(key, null);
+          return null;
+        }
+      };
+      for (const hit of colChecks) {
+        const { cellNode, headerNodes } = hit.tableColCheck;
+        const cellBox = await readHorizBounds(cellNode);
+        if (tab.dialog) return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
+        if (!cellBox) { colAlignByMatch.set(hit, null); continue; }
+        const headerBoxes = [];
+        let allValid = true;
+        for (const h of headerNodes) {
+          const hb = await readHorizBounds(h);
+          if (tab.dialog) return { meta: { ok: false, action: 'locate', channel: 'browser', tab: this.describeTab(tab), dialog: tab.dialog, count: 0, matches: [] } };
+          if (!hb) { allValid = false; break; }
+          headerBoxes.push({ hb, name: String(h.name?.value ?? '') });
+        }
+        if (!allValid) { colAlignByMatch.set(hit, null); continue; }
+        const cellW = cellBox.maxX - cellBox.minX;
+        const aligned = [];
+        for (let idx = 0; idx < headerBoxes.length; idx++) {
+          const { hb, name } = headerBoxes[idx];
+          const overlap = Math.min(cellBox.maxX, hb.maxX) - Math.max(cellBox.minX, hb.minX);
+          const minW = Math.min(cellW, hb.maxX - hb.minX);
+          if (overlap >= Math.max(1, 0.25 * minW)) aligned.push([idx, name]);
+        }
+        colAlignByMatch.set(hit, aligned.length ? JSON.stringify(aligned) : null);
+      }
+      if (Date.now() > deadlineAt) fail('BROWSER_TIMEOUT', `locate exceeded ${readBudget} ms`);
+      if (tab.document !== docBefore || tab.loadSeq !== loadBefore) {
+        throw new Error('Document changed during locate');
+      }
+    }
+    return { meta: { ok: true, action: 'locate', channel: 'browser', tab: this.describeTab(tab), document: docBefore, load: loadBefore, windows, count, ...(knownTypedRefs.length ? { knownTypedRefs } : {}), matches: matches.map(hit => {
+      const { node, row, rowIdentity, origRowSig, hasRow, tableColCheck, rowTruncated, origAncestors, redrawContainers } = hit;
+      let { targetSig } = hit;
+      if (tableColCheck) {
+        const colAlign = colAlignByMatch.get(hit);
+        targetSig = (targetSig && colAlign) ? `${targetSig}\x1fCOL:${colAlign}` : undefined;
+      }
       const role = node.role?.value ?? '', name = squash(node.name?.value), value = squash(node.value?.value);
       const id = this.idFor(tab, node.backendDOMNodeId);
+      const refId = refIdentity(node.backendDOMNodeId);
       const states = {};
       for (const state of LOCATOR_STATES) { const on = locatorState(node, state); if (on !== undefined && (state !== 'disabled' || on)) states[state] = on; }
-      const rowKey = row !== undefined && fold(row) ? `${role}\n${fold(row)}` : undefined;
+      const frameScope = frameScopeOf(node.backendDOMNodeId);
+      const origChainId = chainIdentity(origAncestors);
+      const redrawChainId = chainIdentity(redrawContainers);
+      const scopeKey = origChainId ? `${frameScope}\x1fS:${origChainId}` : undefined;
+      const rowKey = !rowTruncated && rowIdentity && redrawChainId && targetSig
+        ? `${frameScope}\x1fR:${redrawChainId}\x1fT:${targetSig}\x1f${rowIdentity}`
+        : undefined;
       return { id, role: ROLE_NAMES[role] ?? role, name: clip(name, 160), ...(value && value !== name ? { value: clip(value, 120) } : {}),
-        ...(row !== undefined ? { row: clip(row, 160) } : {}), ...states, ...(rowKey ? { rowKey } : {}) };
+        ...(row !== undefined ? { row: clip(row, 160) } : {}), ...states,
+        ...(refId ? { refId } : {}), ...(scopeKey ? { scopeKey } : {}), ...(hasRow ? { origRowSig } : {}), ...(targetSig ? { targetSig } : {}), ...(rowKey ? { rowKey } : {}) };
     }) } };
   }
 
