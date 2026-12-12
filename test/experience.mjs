@@ -1032,6 +1032,110 @@ assert.ok(lateRequests.at(-1).messages[0].content[0].text.includes('press_keys')
       }
       assert.ok(Date.now() - t0 < 5500, 'persistent stale unlink EBUSY must honor shared 3s lock deadline');
     }
+    // Concurrent stale-lock reclaim race (both owned-token and legacy stale locks):
+    // if Process A reclaims the stale lock and holds a fresh lock right after
+    // Process B finished its pre-sentinel inspection, Process B must re-verify
+    // inside the exclusive reclaim sentinel, refuse to unlink A's fresh lock,
+    // and fail with EXPERIENCE_BUSY instead of causing a lost update.
+    for (const staleKind of ['token', 'legacy']) {
+      const raceSub = `reclaim-race-${staleKind}`;
+      const raceDir = path.join(dir, 'lock-mp-' + raceSub);
+      await mkdir(raceDir, { recursive: true });
+      const raceFile = path.join(raceDir, 'calls.jsonl');
+      const raceLock = raceFile + '.lock';
+      const raceSentinel = raceLock + '.reclaim';
+      writeFileSync(
+        raceLock,
+        staleKind === 'token' ? JSON.stringify({ pid: 99999999, token: 'dead-old-token' }) : 'legacy-stale',
+        'utf8'
+      );
+      const old = new Date(Date.now() - 25000);
+      utimesSync(raceLock, old, old);
+      let raced = false;
+      let winnerA = null;
+      const origOpen = fsp.open;
+      fsp.open = async (f, flags, ...rest) => {
+        const handle = await origOpen(f, flags, ...rest);
+        // Pause Process B right after reading the stale lock, before sentinel entry,
+        // and let real child Process A reclaim the stale lock and hold a fresh one.
+        if (!raced && f === raceLock && flags === 'r') {
+          raced = true;
+          const origClose = handle.close.bind(handle);
+          handle.close = async () => {
+            await origClose();
+            winnerA = await spawnLockHelper('normal', raceSub);
+            assert.equal(winnerA.msg, 'held', `${staleKind}: Process A must reclaim and hold fresh lock`);
+          };
+        }
+        return handle;
+      };
+      syncBuiltinESMExports();
+      try {
+        await assert.rejects(
+          learning.withLock(raceFile, async () => 'lost-update-from-B'),
+          (err) => err?.code === 'EXPERIENCE_BUSY'
+        );
+        assert.equal(raced, true);
+        assert.equal(existsSync(raceLock), true, `${staleKind}: Process B must never unlink Process A fresh lock`);
+        assert.equal(existsSync(raceSentinel), false, `${staleKind}: reclaim sentinel must not remain`);
+      } finally {
+        fsp.open = origOpen;
+        syncBuiltinESMExports();
+        if (winnerA) await winnerA.end();
+      }
+      assert.equal(existsSync(raceLock), false);
+      assert.equal(existsSync(raceSentinel), false);
+    }
+    // Windows sleep wake simulation: a live writer whose lock mtime looks >120s
+    // old immediately on wake refreshes mtime via its 1s heartbeat before the
+    // 2.2s observation window expires, so a second writer must NOT steal it.
+    {
+      const a = await spawnLockHelper('normal', 'sleep-wake');
+      assert.equal(a.msg, 'held');
+      const old = new Date(Date.now() - 180000);
+      utimesSync(a.lockPath, old, old);
+      const b = await spawnLockHelper('normal', 'sleep-wake');
+      assert.equal(b.msg, 'error:EXPERIENCE_BUSY', 'live holder waking with >120s mtime must be protected by heartbeat observation');
+      assert.equal(existsSync(a.lockPath), true);
+      await a.end();
+      assert.equal(existsSync(a.lockPath), false);
+      assert.equal(existsSync(a.lockPath + '.reclaim'), false);
+    }
+    // PID-recycled frozen-mtime hard-stale lock (>120s, live PID with no heartbeat):
+    // reclaimed only after the 2.2s frozen-mtime observation window, still within the 3s deadline.
+    {
+      const recDir = path.join(dir, 'lock-pid-recycled');
+      await mkdir(recDir, { recursive: true });
+      const recFile = path.join(recDir, 'calls.jsonl');
+      const recLock = recFile + '.lock';
+      writeFileSync(recLock, JSON.stringify({ pid: process.pid, token: 'recycled-pid-foreign-token' }), 'utf8');
+      const old = new Date(Date.now() - 180000);
+      utimesSync(recLock, old, old);
+      const t0 = Date.now();
+      const got = await learning.withLock(recFile, async () => 'reclaimed-after-observe');
+      const elapsed = Date.now() - t0;
+      assert.equal(got, 'reclaimed-after-observe');
+      assert.ok(elapsed >= 2000 && elapsed < 3800, `Expected 2.2s observation reclaim within deadline, got ${elapsed} ms`);
+      assert.equal(existsSync(recLock), false);
+      assert.equal(existsSync(recLock + '.reclaim'), false);
+    }
+    // Stale abandoned .reclaim sentinel alongside stale dead-PID lock recovers cleanly.
+    {
+      const sentDir = path.join(dir, 'lock-stale-sentinel');
+      await mkdir(sentDir, { recursive: true });
+      const sentFile = path.join(sentDir, 'calls.jsonl');
+      const sentLock = sentFile + '.lock';
+      const sentSentinel = sentLock + '.reclaim';
+      writeFileSync(sentLock, JSON.stringify({ pid: 99999999, token: 'dead-lock' }), 'utf8');
+      writeFileSync(sentSentinel, JSON.stringify({ pid: 99999998, token: 'dead-sentinel' }), 'utf8');
+      const old = new Date(Date.now() - 25000);
+      utimesSync(sentLock, old, old);
+      utimesSync(sentSentinel, old, old);
+      const got = await learning.withLock(sentFile, async () => 'recovered-sentinel');
+      assert.equal(got, 'recovered-sentinel');
+      assert.equal(existsSync(sentLock), false);
+      assert.equal(existsSync(sentSentinel), false);
+    }
   } finally {
     process.env.WCU_EXPERIENCE_DIR = prevDir;
   }
