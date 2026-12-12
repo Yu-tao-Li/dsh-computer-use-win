@@ -295,7 +295,9 @@ function lockNamespaceId() {
 
 // Acquire the companion .lock file while ALREADY holding this namespace's kernel
 // IPC mutex. Publish the full JSON payload atomically via link(tmp, lock) so a
-// SIGKILL can never leave a 0-byte lock file behind.
+// SIGKILL can never leave a 0-byte lock file behind. Filesystems without hard
+// link support fail closed before creating .lock rather than falling back to
+// a non-atomic open('wx') + writeFile window.
 //
 // Ownership domains are strictly disjoint:
 // - Because this namespace's kernel IPC mutex guarantees no other live v2 peer
@@ -310,33 +312,12 @@ async function acquireCoexistenceLockFile(lock, deadline, { hasKernelLock = true
   const namespaceId = lockNamespaceId();
   const payload = JSON.stringify({ pid: process.pid, token, v: 2, host: namespaceId });
   const tmp = lock + '.' + randomUUID() + '.tmp';
-  let useLink = true;
-  await writeFile(tmp, payload, 'utf8');
   let permAttempts = 0;
   try {
+    await writeFile(tmp, payload, 'utf8');
     for (;;) {
       try {
-        if (useLink) {
-          try {
-            await link(tmp, lock);
-          } catch (linkError) {
-            if (['ENOTSUP', 'ENOSYS', 'EXDEV', 'EOPNOTSUPP'].includes(linkError?.code)) {
-              useLink = false;
-              continue;
-            }
-            throw linkError;
-          }
-        } else {
-          const handle = await open(lock, 'wx');
-          try {
-            await handle.writeFile(payload, 'utf8');
-          } catch (writeError) {
-            await handle.close().catch(() => {});
-            await unlink(lock).catch(() => {});
-            throw writeError;
-          }
-          await handle.close();
-        }
+        await link(tmp, lock);
         return async () => {
           try {
             await retryWindowsFs(async () => {
@@ -349,6 +330,13 @@ async function acquireCoexistenceLockFile(lock, deadline, { hasKernelLock = true
           } catch {}
         };
       } catch (error) {
+        if (['ENOTSUP', 'ENOSYS', 'EXDEV', 'EOPNOTSUPP'].includes(error?.code)) {
+          const unsupported = new Error(
+            `EXPERIENCE_LOCK_UNSUPPORTED: hard links (${error.code}) are required for atomic lock files.`
+          );
+          unsupported.code = error.code;
+          throw unsupported;
+        }
         if (['EPERM', 'EACCES', 'EBUSY'].includes(error?.code)) {
           if (++permAttempts > 20 || Date.now() >= deadline) throw busyLockError();
           await delay(Math.min(20, Math.max(1, deadline - Date.now())));

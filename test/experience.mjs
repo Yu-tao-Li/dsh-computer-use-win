@@ -974,6 +974,57 @@ assert.ok(lateRequests.at(-1).messages[0].content[0].text.includes('press_keys')
       assert.equal(seenPayload?.pid, process.pid);
       assert.equal(existsSync(coLock), false);
     }
+    {
+      // Filesystems without hard links must fail closed before creating .lock
+      // (zero 0-byte crash window) and clean up .tmp; partial ENOSPC during
+      // writeFile(tmp) must likewise leave neither .lock nor .tmp behind.
+      const nlDir = path.join(dir, 'lock-no-hardlink');
+      await mkdir(nlDir, { recursive: true });
+      const nlFile = path.join(nlDir, 'calls.jsonl');
+      const nlLock = nlFile + '.lock';
+      const origLink = fsp.link;
+      fsp.link = async (src, dst, ...rest) => {
+        if (path.resolve(String(dst)) === path.resolve(nlLock)) {
+          throw Object.assign(new Error('sim ENOTSUP'), { code: 'ENOTSUP' });
+        }
+        return origLink(src, dst, ...rest);
+      };
+      syncBuiltinESMExports();
+      try {
+        await assert.rejects(
+          learning.withLock(nlFile, async () => 'never'),
+          (err) => err?.code === 'ENOTSUP' && /EXPERIENCE_LOCK_UNSUPPORTED/.test(err?.message || '')
+        );
+      } finally {
+        fsp.link = origLink;
+        syncBuiltinESMExports();
+      }
+      assert.equal(existsSync(nlLock), false, 'failed hard link must never create a 0-byte .lock file');
+      assert.deepEqual(await fsp.readdir(nlDir), [], 'failed hard link must clean up .tmp file');
+      // Directory stays usable once hard links are supported.
+      assert.equal(await learning.withLock(nlFile, async () => 'ok'), 'ok');
+
+      const origWriteFile = fsp.writeFile;
+      fsp.writeFile = async (p, ...rest) => {
+        if (String(p).startsWith(nlLock + '.') && String(p).endsWith('.tmp')) {
+          await origWriteFile(p, '{"pid":1', 'utf8');
+          throw Object.assign(new Error('sim ENOSPC'), { code: 'ENOSPC' });
+        }
+        return origWriteFile(p, ...rest);
+      };
+      syncBuiltinESMExports();
+      try {
+        await assert.rejects(
+          learning.withLock(nlFile, async () => 'never'),
+          (err) => err?.code === 'ENOSPC'
+        );
+      } finally {
+        fsp.writeFile = origWriteFile;
+        syncBuiltinESMExports();
+      }
+      assert.equal(existsSync(nlLock), false, 'partial ENOSPC writeFile(tmp) must not create .lock');
+      assert.deepEqual(await fsp.readdir(nlDir), [], 'partial ENOSPC writeFile(tmp) must clean up .tmp');
+    }
     // Production reviewWithModel gate: switching mode to off/explicit while llm.prepareCall is pending
     // must abort and never invoke call.stream.
     for (const targetMode of ['off', 'explicit', 'auto']) {
