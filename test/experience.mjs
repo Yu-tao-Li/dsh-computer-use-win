@@ -921,8 +921,21 @@ assert.ok(lateRequests.at(-1).messages[0].content[0].text.includes('press_keys')
       assert.deepEqual([m.shown, m.wins, m.losses, m.streak, m.off], [4, 1, 3, 1, true]);
     }
 
-    // Lock edge regressions: unreadable stale lock (6x EACCES) never steals live lock;
-    // release read failure self-recovers via abandoned token; persistent stale unlink EBUSY respects 3s deadline.
+    // Lock edge regressions: live-lock heartbeat refreshes mtimeMs so long writers never hit LOCK_HARD_STALE_MS;
+    // unreadable stale lock (6x EACCES) never steals live lock; release read failure self-recovers;
+    // persistent stale unlink EBUSY respects 3s deadline.
+    {
+      const beatFile = path.join(dir, 'lock-heartbeat', 'calls.jsonl');
+      const beatLock = beatFile + '.lock';
+      await learning.withLock(beatFile, async () => {
+        const staleDate = new Date(Date.now() - 150000);
+        utimesSync(beatLock, staleDate, staleDate);
+        await delay(3400);
+        const ageMs = Date.now() - (await fsp.stat(beatLock)).mtimeMs;
+        assert.ok(ageMs < 5000, `lock heartbeat must refresh mtimeMs for live long holders (age=${ageMs} ms)`);
+      });
+      assert.equal(existsSync(beatLock), false);
+    }
     {
       const a = await spawnLockHelper('normal', 'stale-eacces');
       assert.equal(a.msg, 'held');

@@ -19,7 +19,7 @@
 // through calls.jsonl.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync, unlinkSync } from 'node:fs';
-import { appendFile, mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, open, readFile, readdir, rename, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { pluginDataRoot } from './data-paths.mjs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -42,6 +42,7 @@ const CHANNEL_LIMIT_BYTES = 512 * 1024;
 const CHANNEL_KEEP_MS = 6 * 3600 * 1000;
 const LOCK_STALE_MS = 10000;
 const LOCK_WAIT_MS = 3000;
+const LOCK_HEARTBEAT_MS = 3000;
 const LOCK_HARD_STALE_MS = 120000;
 const DAY_MS = 24 * 3600 * 1000;
 
@@ -287,9 +288,29 @@ async function acquireFileLock(file, fn) {
       await delay(Math.min(20, Math.max(1, deadline - Date.now())));
     }
   }
+  let released = false;
+  let beatInFlight = null;
+  const heartbeat = setInterval(() => {
+    if (released || beatInFlight) return;
+    beatInFlight = (async () => {
+      try {
+        const cur = await inspectLockOwner(lock);
+        if (!released && cur.state === 'owned' && cur.owner.token === token) {
+          const ts = new Date();
+          await utimes(lock, ts, ts);
+        }
+      } catch {}
+    })().finally(() => {
+      beatInFlight = null;
+    });
+  }, LOCK_HEARTBEAT_MS);
+  heartbeat.unref?.();
   try {
     return await fn();
   } finally {
+    released = true;
+    clearInterval(heartbeat);
+    if (beatInFlight) await beatInFlight;
     // Revoke exit-hook ownership BEFORE async unlink so exiting during the
     // release gap can never delete a lock subsequently acquired by another process.
     ownedLocks.delete(lock);

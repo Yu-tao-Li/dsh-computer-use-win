@@ -456,7 +456,7 @@ export function installLearner(
       });
       return result;
     } catch (error) {
-      if (closed || mode() !== 'auto') return null;
+      if (!canProceed()) return null;
       await learning.writeLearningState({
         ...state,
         retryAfter: now() + REVIEW_RETRY_MS,
