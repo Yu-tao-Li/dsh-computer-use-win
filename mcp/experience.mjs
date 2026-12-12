@@ -18,6 +18,7 @@
 // tells the adapter which notes it showed, and in automatic mode what it did,
 // through calls.jsonl.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { unlinkSync } from 'node:fs';
 import { appendFile, mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { pluginDataRoot } from './data-paths.mjs';
 import path from 'node:path';
@@ -94,26 +95,49 @@ const fileFor = (key, env = process.env) =>
 // ---------------------------------------------------------------------------
 // Files: atomic writes, a lock per file shared by both processes.
 
-async function writeJsonAtomic(file, data) {
-  await mkdir(path.dirname(file), { recursive: true });
-  const tmp = file + '.' + randomUUID() + '.tmp';
-  await writeFile(tmp, JSON.stringify(data, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+async function retryWindowsFs(fn, { attempts = 20, waitMs = 25 } = {}) {
   for (let attempt = 0; ; attempt++) {
     try {
-      await rename(tmp, file);
-      return;
+      return await fn();
     } catch (error) {
-      // Windows refuses a rename while another process reads the target.
-      if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt >= 20) {
-        await unlink(tmp).catch(() => {});
-        throw error;
-      }
-      await delay(50);
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt >= attempts) throw error;
+      await delay(waitMs);
     }
   }
 }
 
+async function writeTextAtomic(file, text, mode) {
+  await mkdir(path.dirname(file), { recursive: true });
+  const tmp = file + '.' + randomUUID() + '.tmp';
+  await writeFile(tmp, text, mode === undefined ? { encoding: 'utf8' } : { encoding: 'utf8', mode });
+  try {
+    await retryWindowsFs(() => rename(tmp, file), { attempts: 20, waitMs: 50 });
+  } catch (error) {
+    await unlink(tmp).catch(() => {});
+    throw error;
+  }
+}
+
+async function writeJsonAtomic(file, data) {
+  await writeTextAtomic(file, JSON.stringify(data, null, 2) + '\n', 0o600);
+}
+
 const localLocks = new Map();
+const ownedLocks = new Map();
+let exitCleanupInstalled = false;
+function ensureOwnedLockExitCleanup() {
+  if (exitCleanupInstalled) return;
+  exitCleanupInstalled = true;
+  process.once('exit', () => {
+    const now = Date.now();
+    for (const [lock, acquiredAt] of ownedLocks) {
+      if (now - acquiredAt < LOCK_STALE_MS - 1000) {
+        try { unlinkSync(lock); } catch {}
+      }
+    }
+    ownedLocks.clear();
+  });
+}
 const lockKey = (file) => {
   const resolved = path.resolve(file);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
@@ -126,6 +150,8 @@ async function acquireFileLock(file, fn) {
   for (let attempt = 0; ; attempt++) {
     try {
       await (await open(lock, 'wx')).close();
+      ensureOwnedLockExitCleanup();
+      ownedLocks.set(lock, Date.now());
       break;
     } catch (error) {
       // Windows can transiently return EPERM/EACCES/EBUSY right after unlink (STATUS_DELETE_PENDING).
@@ -148,7 +174,11 @@ async function acquireFileLock(file, fn) {
   try {
     return await fn();
   } finally {
-    await unlink(lock).catch(() => {});
+    try {
+      await unlink(lock).catch(() => {});
+    } finally {
+      ownedLocks.delete(lock);
+    }
   }
 }
 
@@ -412,44 +442,172 @@ export function notesForModel(app, limit = NOTES_SHOWN) {
 // The server-to-adapter channel: which notes a turn saw, and in automatic
 // mode what the turn did. Lines older than six hours are dropped.
 
-export async function appendChannel(record) {
+export async function appendChannelBatch(records) {
+  const list = Array.isArray(records) ? records : [records];
+  const lines = [];
+  for (const record of list) {
+    if (!record || typeof record !== 'object') continue;
+    try {
+      lines.push(JSON.stringify(record));
+    } catch {}
+  }
+  if (!lines.length) return 0;
   const file = channelFile();
+  const payload = lines.join('\n') + '\n';
   await withLock(file, async () => {
     const size = await stat(file).then((info) => info.size, () => 0);
-    if (size > CHANNEL_LIMIT_BYTES) await writeFile(file, '', 'utf8');
-    await appendFile(file, JSON.stringify(record) + '\n', 'utf8');
+    if (size > CHANNEL_LIMIT_BYTES) await writeTextAtomic(file, payload);
+    else await retryWindowsFs(() => appendFile(file, payload, 'utf8'));
   });
+  return lines.length;
 }
 
-// Takes the records a finished turn left: the ones tagged with its turn, or
-// untagged ones from its time span. The rest stay for their own turns.
-export async function takeChannel({ turn, since, until = Date.now() }) {
+export async function appendChannel(record) {
+  await appendChannelBatch([record]);
+}
+
+// Coalescing, fault-isolated in-process channel writer. Each record gets a
+// per-process id so late reconciliation can deduplicate cleanly; one failing
+// write falls back per-record and never cancels sibling or later writes.
+export function createChannelWriter({ appendBatch = appendChannelBatch, pid = process.pid } = {}) {
+  let seq = 0;
+  const pending = [];
+  let active = null;
+  const stamp = (record) => {
+    if (!record || typeof record !== 'object') return record;
+    try {
+      if (typeof record.id === 'string' && record.id) return record;
+      return { ...record, id: `${pid}:${++seq}` };
+    } catch {
+      return record;
+    }
+  };
+  const flushLoop = async () => {
+    while (pending.length) {
+      const batch = pending.splice(0, pending.length);
+      const allRecords = [];
+      for (const item of batch) {
+        for (const record of item.records) allRecords.push(record);
+      }
+      try {
+        if (allRecords.length) await appendBatch(allRecords);
+      } catch (error) {
+        if (allRecords.length > 1 && !String(error?.message ?? '').startsWith('EXPERIENCE_BUSY')) {
+          for (const item of batch) {
+            for (const record of item.records) {
+              try {
+                await appendBatch([record]);
+              } catch {}
+            }
+          }
+        }
+      } finally {
+        for (const item of batch) item.resolve();
+      }
+    }
+  };
+  const kick = () => {
+    if (!active && pending.length) {
+      active = flushLoop().finally(() => {
+        active = null;
+        if (pending.length) kick();
+      });
+    }
+    return active;
+  };
+  function enqueue(records) {
+    const list = (Array.isArray(records) ? records : [records]).map(stamp);
+    if (!list.length) return Promise.resolve();
+    let resolve;
+    const done = new Promise((res) => {
+      resolve = res;
+    });
+    pending.push({ records: list, resolve });
+    kick();
+    return done;
+  }
+  async function drain(timeoutMs = 3000) {
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    while (active || pending.length) {
+      const current = active ?? kick();
+      if (!current) break;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      let timedOut = false;
+      await new Promise((resolve) => {
+        let settled = false;
+        const finish = (flag) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          timedOut = flag;
+          resolve();
+        };
+        const timer = setTimeout(() => finish(true), remaining);
+        current.then(() => finish(false), () => finish(false));
+      });
+      if (timedOut) break;
+    }
+  }
+  return { enqueue, drain, pendingCount: () => pending.length + (active ? 1 : 0) };
+}
+
+// Takes records for one or more turn queries under a single file lock.
+// Queries with exactTurnOnly match only records tagged with that exact turn.
+export async function takeChannelBatch(queries) {
+  const specs = Array.isArray(queries) ? queries : [];
+  if (!specs.length) return [];
   const file = channelFile();
   return withLock(file, async () => {
     let text;
     try {
       text = await readFile(file, 'utf8');
     } catch (error) {
-      if (error.code === 'ENOENT') return [];
+      if (error.code === 'ENOENT') return specs.map(() => []);
       throw error;
     }
-    const taken = [],
-      kept = [];
+    const buckets = specs.map(() => []);
+    const kept = [];
+    const maxUntil = specs.reduce((acc, q) => Math.max(acc, Number.isFinite(q?.until) ? q.until : Date.now()), 0) || Date.now();
+    let rawCount = 0;
     for (const line of text.split('\n')) {
       if (!line.trim()) continue;
+      rawCount++;
       let record;
       try {
         record = JSON.parse(line);
       } catch {
         continue;
       }
-      const mine = turn && record.turn ? record.turn === turn : record.at >= since && record.at <= until + 1000;
-      if (mine) taken.push(record);
-      else if (until - record.at < CHANNEL_KEEP_MS) kept.push(line);
+      let matched = -1;
+      for (let i = 0; i < specs.length; i++) {
+        const q = specs[i];
+        const until = Number.isFinite(q?.until) ? q.until : maxUntil;
+        const mine = q?.exactTurnOnly
+          ? Boolean(q.turn && record.turn && record.turn === q.turn)
+          : q?.turn && record.turn
+            ? record.turn === q.turn
+            : record.at >= q?.since && record.at <= until + 1000;
+        if (mine) {
+          matched = i;
+          break;
+        }
+      }
+      if (matched >= 0) buckets[matched].push(record);
+      else if (maxUntil - record.at < CHANNEL_KEEP_MS) kept.push(line);
     }
-    await writeFile(file, kept.length ? kept.join('\n') + '\n' : '', 'utf8');
-    return taken;
+    if (kept.length !== rawCount || buckets.some((b) => b.length > 0)) {
+      await writeTextAtomic(file, kept.length ? kept.join('\n') + '\n' : '');
+    }
+    return buckets;
   });
+}
+
+// Takes the records a finished turn left: the ones tagged with its turn, or
+// untagged ones from its time span. The rest stay for their own turns.
+export async function takeChannel({ turn, since, until = Date.now() }) {
+  const [taken] = await takeChannelBatch([{ turn, since, until }]);
+  return taken;
 }
 
 // ---------------------------------------------------------------------------
@@ -470,7 +628,7 @@ export function controlLabel(args = {}) {
   return [type, name].filter(Boolean).join(' ') || undefined;
 }
 
-export function buildTrace({ records, outcome, at = Date.now() }) {
+export function buildTrace({ records, outcome, at = Date.now(), turn }) {
   const calls = records.filter((record) => record.kind === 'call');
   if (!calls.length) return null;
   const steps = calls.map((call) => {
@@ -489,7 +647,14 @@ export function buildTrace({ records, outcome, at = Date.now() }) {
   for (const call of calls)
     if (validKey(call.app) && typeof call.label === 'string' && call.label && !labels[call.app])
       labels[call.app] = call.label.slice(0, 120);
-  return { at, outcome: ['done', 'failed', 'stopped'].includes(outcome) ? outcome : 'done', apps, labels, steps: kept };
+  return {
+    ...(typeof turn === 'string' && turn ? { turn } : {}),
+    at,
+    outcome: ['done', 'failed', 'stopped'].includes(outcome) ? outcome : 'done',
+    apps,
+    labels,
+    steps: kept
+  };
 }
 
 export async function appendTrace(trace) {
@@ -498,8 +663,21 @@ export async function appendTrace(trace) {
   await withLock(file, async () => {
     const text = await readFile(file, 'utf8').catch(() => '');
     const lines = text.split('\n').filter((line) => line.trim());
-    lines.push(JSON.stringify(trace));
-    await writeFile(file, lines.slice(-TRACE_LIMIT).join('\n') + '\n', 'utf8');
+    const encoded = JSON.stringify(trace);
+    let replaced = false;
+    if (typeof trace.turn === 'string' && trace.turn) {
+      for (let i = lines.length - 1; i >= 0; i--) {
+        try {
+          if (JSON.parse(lines[i])?.turn === trace.turn) {
+            lines[i] = encoded;
+            replaced = true;
+            break;
+          }
+        } catch {}
+      }
+    }
+    if (!replaced) lines.push(encoded);
+    await writeTextAtomic(file, lines.slice(-TRACE_LIMIT).join('\n') + '\n');
   });
 }
 

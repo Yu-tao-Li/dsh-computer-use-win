@@ -89,9 +89,13 @@ export function installLearner(
   { getSettings = () => ({}), getLocale = systemLocale, now = Date.now, review = reviewWithModel, timeoutMs = REVIEW_TIMEOUT_MS } = {}
 ) {
   const turns = new Map(),
+    recentTurns = new Map(),
     finishing = new Set();
+  const MAX_RECENT_TURNS = 16;
+  const MAX_RECENT_RECORDS = 500;
   let lastRoute = null,
     reviewing = null,
+    reconcileChain = Promise.resolve(),
     queued = false,
     closed = false;
   const mode = () => learning.learningMode(getSettings().learningMode);
@@ -156,21 +160,104 @@ export function installLearner(
     { global: true }
   );
 
-  async function finish(sessionId, entry, outcome) {
-    const records = await learning.takeChannel({ turn: `${sessionId}:${entry.turn}`, since: entry.startedAt, until: now() });
+  async function applyTurnRecords(stateEntry, incoming) {
+    if (!stateEntry || !Array.isArray(incoming) || !incoming.length) return;
     const shown = new Map();
-    for (const record of records)
-      if (record.kind === 'shown' && Array.isArray(record.ids))
-        shown.set(record.app, [...(shown.get(record.app) ?? []), ...record.ids]);
-    for (const [key, ids] of shown) await learning.recordOutcome(key, [...new Set(ids)], outcome);
+    let newCalls = 0;
+    for (const record of incoming) {
+      if (!record || typeof record !== 'object') continue;
+      if (typeof record.id === 'string' && record.id) {
+        if (stateEntry.seenIds.has(record.id)) continue;
+        if (stateEntry.seenIds.size < MAX_RECENT_RECORDS) stateEntry.seenIds.add(record.id);
+      }
+      if (record.kind === 'shown' && record.app && Array.isArray(record.ids)) {
+        const fresh = [];
+        for (const id of record.ids) {
+          const key = `${record.app}\0${id}`;
+          if (stateEntry.creditedShown.has(key)) continue;
+          stateEntry.creditedShown.add(key);
+          fresh.push(id);
+        }
+        if (fresh.length) shown.set(record.app, [...(shown.get(record.app) ?? []), ...fresh]);
+      } else if (record.kind === 'call') {
+        if (stateEntry.records.length < MAX_RECENT_RECORDS) {
+          stateEntry.records.push(record);
+          newCalls++;
+        }
+      }
+    }
+    if (mode() !== 'off') {
+      for (const [key, ids] of shown) await learning.recordOutcome(key, [...new Set(ids)], stateEntry.outcome);
+    }
+    if (!stateEntry.allowAutoTrace || mode() !== 'auto' || closed || !newCalls) return;
+    const traceAt = stateEntry.traceAt ?? Math.max(stateEntry.at, now());
+    const trace = learning.buildTrace({
+      records: stateEntry.records,
+      outcome: stateEntry.outcome,
+      at: traceAt,
+      turn: stateEntry.turnKey
+    });
+    if (!trace) return;
+    if (stateEntry.traceAt === null) stateEntry.traceAt = trace.at;
+    await learning.appendTrace(trace);
+  }
+
+  function rememberTurn(stateEntry) {
+    recentTurns.delete(stateEntry.turnKey);
+    recentTurns.set(stateEntry.turnKey, stateEntry);
+    while (recentTurns.size > MAX_RECENT_TURNS) recentTurns.delete(recentTurns.keys().next().value);
+  }
+
+  function reconcileChannel({ currentQuery = null, currentState = null } = {}) {
+    const run = reconcileChain.then(async () => {
+      const priorStates = [...recentTurns.values()].filter((item) => item !== currentState);
+      if (currentState) rememberTurn(currentState);
+      const queries = [];
+      const states = [];
+      if (currentQuery && currentState) {
+        queries.push(currentQuery);
+        states.push(currentState);
+      }
+      const until = now();
+      for (const item of priorStates) {
+        queries.push({ turn: item.turnKey, since: 0, until, exactTurnOnly: true });
+        states.push(item);
+      }
+      if (!queries.length) return;
+      const batches = await learning.takeChannelBatch(queries);
+      for (let i = 0; i < states.length; i++) {
+        if (batches[i]?.length) await applyTurnRecords(states[i], batches[i]);
+      }
+    });
+    reconcileChain = run.catch(() => {});
+    return run;
+  }
+
+  async function finish(sessionId, entry, outcome) {
+    const endAt = now();
+    const turnKey = `${sessionId}:${entry.turn}`;
+    const currentState = {
+      turnKey,
+      outcome,
+      at: endAt,
+      traceAt: null,
+      allowAutoTrace: mode() === 'auto',
+      creditedShown: new Set(),
+      seenIds: new Set(),
+      records: []
+    };
+    await reconcileChannel({
+      currentQuery: { turn: turnKey, since: entry.startedAt, until: endAt },
+      currentState
+    });
     if (mode() !== 'auto' || closed) return;
-    await learning.appendTrace(learning.buildTrace({ records, outcome, at: now() }));
-    await startReview(false);
+    await startReview(false, { skipReconcile: true });
   }
 
   // Starts a review when one is due (or asked for), in the background.
-  async function startReview(force) {
+  async function startReview(force, { skipReconcile = false } = {}) {
     if (reviewing) return { started: false, reason: 'running' };
+    if (!skipReconcile && recentTurns.size && !closed) await reconcileChannel().catch(warn);
     const state = await learning.readLearningState();
     const pending = learning.pendingTraces(await learning.readTraces(), state.reviewedUntil);
     if (!pending.length) {
@@ -311,16 +398,19 @@ export function installLearner(
   ctx.effect?.(() => () => {
     closed = true;
     turns.clear();
+    recentTurns.clear();
   });
 
   return {
     status,
+    reconcile: () => reconcileChannel(),
     // From the settings page: review now, or at the next turn end when no
     // model route is known yet.
     reviewNow: () => (mode() === 'auto' ? startReview(true) : Promise.resolve({ started: false, reason: 'notAuto' })),
     // Resolves when finished turns and a running review are written.
     async settled() {
       while (finishing.size) await Promise.allSettled([...finishing]);
+      await reconcileChain;
       await reviewing;
     }
   };

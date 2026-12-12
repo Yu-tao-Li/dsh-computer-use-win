@@ -1131,6 +1131,7 @@ function dispatchNextBackend(proc) {
 function cancelBackendRequest(request) {
   if (request) request.cancelled = true;
   request?.cancelVision?.();
+  request?.cancelLearningWait?.();
   const proc = request?.proc;
   const entry = [...backendWaiters.entries()].find(([, w]) => w.request === request);
   if (!proc || !entry) return;
@@ -2154,17 +2155,42 @@ async function attachExperience(target, resolveApp, request) {
     if (!block) return;
     if (!setObservationField(target, 'experience', block)) return;
     shownNotes.set(app.key, { turn, at: Date.now() });
-    await learning.appendChannel({ at: Date.now(), kind: 'shown', turn, app: app.key, ids: notes.map(note => note.id) });
+    const flush = learningChannel.enqueue([{ at: Date.now(), kind: 'shown', turn, app: app.key, ids: notes.map(note => note.id) }]);
+    if (!request?.cancelled && !request?.takeoverError) await waitLearningFlush(flush, LEARNING_CALL_FLUSH_MS, request);
   } catch {}
 }
 // Observations and listings teach nothing by themselves.
 const LEARNING_QUIET = new Set(['health', 'tools', 'list_windows', 'wait', 'screenshot', 'snapshot', 'accessibility_tree', 'element_info']);
-let learningChannelQueue = Promise.resolve();
+const LEARNING_CALL_FLUSH_MS = 1000;
+const LEARNING_SHUTDOWN_DRAIN_MS = 3000;
+const LEARNING_SIGNAL_DRAIN_MS = 500;
+const learningChannel = learning.createChannelWriter();
+function isUrgentLearningStop(request, result, error) {
+  if (request?.cancelled || request?.takeoverError) return true;
+  const text = String(error?.message ?? result?.content?.find?.(part => part?.type === 'text')?.text ?? '');
+  return /COMPUTER_USE_(?:STOPPED|CANCELLED)/.test(text);
+}
+function waitLearningFlush(promise, ms, request) {
+  if (!promise || ms <= 0 || request?.cancelled || request?.takeoverError) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (request && request.cancelLearningWait === done) delete request.cancelLearningWait;
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    if (request) request.cancelLearningWait = done;
+    Promise.resolve(promise).then(done, done);
+  });
+}
 function recordCall(name, args, result, error, request) {
-  if (learningMode === 'off' || typeof name !== 'string' || !name.startsWith(prefix)) return;
+  if (learningMode === 'off' || typeof name !== 'string' || !name.startsWith(prefix)) return null;
   const tool = name.slice(prefix.length);
   const plain = args && typeof args === 'object' ? args : {};
-  if (LEARNING_QUIET.has(tool) || (tool === 'batch' && plain.experience)) return;
+  if (LEARNING_QUIET.has(tool) || (tool === 'batch' && plain.experience)) return null;
   const frozenScope = request?.traceScope ?? null;
   try {
     const turn = activityTurn(), data = result ? textData(result) : null;
@@ -2210,13 +2236,10 @@ function recordCall(name, args, result, error, request) {
       }
     }
     if (learningMode === 'auto' && records.length) {
-      learningChannelQueue = learningChannelQueue
-        .then(async () => {
-          for (const record of records) await learning.appendChannel(record);
-        })
-        .catch(() => {});
+      return learningChannel.enqueue(records);
     }
   } catch {}
+  return null;
 }
 // batch experience: the model saves, lists or forgets notes. Saving needs the
 // window or tab the note is about; nothing is clicked or typed.
@@ -3048,11 +3071,17 @@ export async function handleRequest(message, notify = send) {
     pendingToolCalls.set(id, request);
     try {
       const result = await callTool(params?.name, params?.arguments === undefined ? {} : params.arguments, request);
-      recordCall(params?.name, params?.arguments, result, null, request);
+      const flush = recordCall(params?.name, params?.arguments, result, null, request);
+      if (flush && !isUrgentLearningStop(request, result, null)) {
+        await waitLearningFlush(flush, LEARNING_CALL_FLUSH_MS, request);
+      }
       if (request.cancelled && !request.batchResult) return { jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: request.takeoverError || "COMPUTER_USE_CANCELLED_AFTER_CURRENT_ACTION" }] } };
       return { jsonrpc: "2.0", id, result };
     } catch (error) {
-      recordCall(params?.name, params?.arguments, null, error, request);
+      const flush = recordCall(params?.name, params?.arguments, null, error, request);
+      if (flush && !isUrgentLearningStop(request, null, error)) {
+        await waitLearningFlush(flush, LEARNING_CALL_FLUSH_MS, request);
+      }
       return {
         jsonrpc: "2.0",
         id,
@@ -3225,7 +3254,12 @@ function shutdown(code) {
       killBackends();
       visualParser?.close();
       void ownedHiddenDesktop?.dispose();
-      await Promise.allSettled([workflowRecorder.cleanupForClose().catch(() => {}), takeover.close(), browserLaneLoading?.then(lane => lane.shutdown())]);
+      await Promise.allSettled([
+        workflowRecorder.cleanupForClose().catch(() => {}),
+        takeover.close(),
+        browserLaneLoading?.then(lane => lane.shutdown()),
+        learningChannel.drain(code === 0 ? LEARNING_SHUTDOWN_DRAIN_MS : LEARNING_SIGNAL_DRAIN_MS).catch(() => {})
+      ]);
       process.exit(code);
     });
   }

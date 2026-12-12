@@ -2,8 +2,9 @@
 // note display, automatic records without typed text, and the adapter's turn
 // accounting and review through a stand-in model.
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import http from 'node:http';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, readFile, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -113,6 +114,55 @@ assert.equal(failedLock.status, 'rejected');
 assert.equal(recoveredLock.status, 'fulfilled');
 assert.equal(recoveredLock.value, 'ok');
 await assert.rejects(learning.withLock(null, async () => 'x'), TypeError);
+
+// Batch append skips unserializable records without dropping siblings, and
+// createChannelWriter isolates failing records and bounds drain() on hangs.
+const writtenBatch = await learning.appendChannelBatch([
+  { at: 7001, kind: 'call', turn: 's:batch-iso', app: notepad.key, tool: 'first_ok' },
+  { at: 7002, kind: 'call', turn: 's:batch-iso', app: notepad.key, bad: 1n },
+  { at: 7003, kind: 'call', turn: 's:batch-iso', app: notepad.key, tool: 'second_ok' }
+]);
+assert.equal(writtenBatch, 2);
+assert.deepEqual(
+  (await learning.takeChannel({ turn: 's:batch-iso', since: 6900, until: 7100 })).map((r) => r.tool),
+  ['first_ok', 'second_ok']
+);
+const delivered = [];
+let releaseGate;
+const gate = new Promise((resolve) => {
+  releaseGate = resolve;
+});
+let batchCalls = 0;
+const writer = learning.createChannelWriter({
+  pid: 4242,
+  async appendBatch(records) {
+    batchCalls++;
+    if (batchCalls === 1) await gate;
+    if (records.some((r) => r.poison)) throw new Error('INJECTED_WRITE_FAILURE');
+    delivered.push(...records);
+  }
+});
+const pFirst = writer.enqueue([{ kind: 'call', tool: 'first' }]);
+const pSecond = writer.enqueue([{ kind: 'call', tool: 'poison_item', poison: true }, { kind: 'call', tool: 'sibling_ok' }]);
+const pThird = writer.enqueue([{ kind: 'call', tool: 'after_poison' }]);
+releaseGate();
+await Promise.all([pFirst, pSecond, pThird]);
+await writer.drain(1000);
+assert.deepEqual(
+  delivered.map((r) => r.tool),
+  ['first', 'sibling_ok', 'after_poison']
+);
+assert.equal(new Set(delivered.map((r) => r.id)).size, 3);
+assert.ok(delivered.every((r) => /^4242:\d+$/.test(r.id)));
+const hangingWriter = learning.createChannelWriter({
+  async appendBatch() {
+    await new Promise(() => {});
+  }
+});
+void hangingWriter.enqueue([{ kind: 'call', tool: 'stuck' }]);
+const drainStart = Date.now();
+await hangingWriter.drain(80);
+assert.ok(Date.now() - drainStart < 1000, 'drain must stop at timeout when a write hangs');
 
 assert.equal(learning.controlLabel({ controlType: 'Button', query: '保存' }), 'Button "保存"');
 assert.equal(learning.controlLabel({ query: 'x'.repeat(41) }), undefined);
@@ -293,6 +343,69 @@ assert.equal((await call('POST', { op: 'nope' })).status, 400);
 // Asked before any turn of a fresh adapter: the next turn end runs it.
 const fresh = installLearner(fakeCtx(llm), { getSettings: () => settings });
 assert.equal((await fresh.reviewNow()).reason, 'nextTurn');
+
+// Late-arriving records after turn/end: reconciled and deduplicated by record id
+// without duplicating traces or double-crediting shown notes.
+const lateApp = learning.appForImage('LateApp.exe');
+const lateNoteA = (await learning.saveNote(lateApp, { text: 'Late note A.' })).note;
+const lateNoteB = (await learning.saveNote(lateApp, { text: 'Late note B.' })).note;
+const lateRequests = [];
+const lateLlm = {
+  async prepareCall() {
+    return {
+      config: {},
+      async *stream(call) {
+        lateRequests.push(call);
+        yield { type: 'text-delta', text: JSON.stringify({ notes: [], retire: [] }) };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      }
+    };
+  }
+};
+const lateSettings = { learningMode: 'auto', learningFrequency: 'tasks20' };
+const lateCtx = fakeCtx(lateLlm);
+const lateLearner = installLearner(lateCtx, { getSettings: () => lateSettings });
+await useComputer(lateCtx, 'late', 1);
+await learning.appendChannelBatch([
+  { id: 'p:1', at: Date.now(), kind: 'shown', turn: 'late:1', app: lateApp.key, ids: [lateNoteA.id] },
+  { id: 'p:2', at: Date.now(), kind: 'call', turn: 'late:1', app: lateApp.key, label: lateApp.label, tool: 'find', ok: true },
+  { id: 'p:3', at: Date.now(), kind: 'call', turn: 'late:1', app: lateApp.key, label: lateApp.label, tool: 'click', ok: true }
+]);
+endTurn(lateCtx, 'late', 1);
+await lateLearner.settled();
+// Simulate late arrivals for late:1 (duplicate id p:3, duplicate shown note A, new shown note B, 2 new calls).
+await learning.appendChannelBatch([
+  { id: 'p:3', at: Date.now(), kind: 'call', turn: 'late:1', app: lateApp.key, label: lateApp.label, tool: 'click', ok: true },
+  { id: 'p:4', at: Date.now(), kind: 'shown', turn: 'late:1', app: lateApp.key, ids: [lateNoteA.id, lateNoteB.id] },
+  { id: 'p:5', at: Date.now(), kind: 'call', turn: 'late:1', app: lateApp.key, label: lateApp.label, tool: 'set_value', ok: true },
+  { id: 'p:6', at: Date.now(), kind: 'call', turn: 'late:1', app: lateApp.key, label: lateApp.label, tool: 'invoke', ok: true }
+]);
+// Next turn end reconciles late:1 in place without creating a second trace.
+await useComputer(lateCtx, 'late', 2);
+await learning.appendChannel({ id: 'p:7', at: Date.now(), kind: 'call', turn: 'late:2', app: lateApp.key, label: lateApp.label, tool: 'find', ok: true });
+endTurn(lateCtx, 'late', 2);
+await lateLearner.settled();
+const lateTraces = (await learning.readTraces()).filter((t) => t.turn === 'late:1');
+assert.equal(lateTraces.length, 1, 'late reconciliation must update the turn trace in place');
+assert.deepEqual(
+  lateTraces[0].steps.map((s) => s.tool),
+  ['find', 'click', 'set_value', 'invoke']
+);
+const lateStored = await learning.readApp(lateApp.key);
+assert.equal(lateStored.notes.find((n) => n.id === lateNoteA.id).wins, 1, 'shown note A must not be double-credited');
+assert.equal(lateStored.notes.find((n) => n.id === lateNoteB.id).wins, 1, 'late shown note B must be credited once');
+
+// Turn whose initial takeChannel saw 0 records is still captured when late records arrive before reviewNow().
+await useComputer(lateCtx, 'late', 3);
+endTurn(lateCtx, 'late', 3);
+await lateLearner.settled();
+assert.equal((await learning.readTraces()).filter((t) => t.turn === 'late:3').length, 0);
+await learning.appendChannel({ id: 'p:8', at: Date.now(), kind: 'call', turn: 'late:3', app: lateApp.key, label: lateApp.label, tool: 'press_keys', ok: true });
+const lateReview = await lateLearner.reviewNow();
+assert.equal(lateReview.started, true);
+await lateLearner.settled();
+assert.equal((await learning.readTraces()).filter((t) => t.turn === 'late:3').length, 1);
+assert.ok(lateRequests.at(-1).messages[0].content[0].text.includes('press_keys'));
 report.adapter = true;
 
 // --- 4. Server: batch experience, notes with observations, auto records -----
@@ -384,31 +497,15 @@ try {
   await invoke('set_value', { elementId: city.id, value: 'private-secret-4711' });
   await invoke('find', { browserTab: tab2, query: 'Save', controlType: 'Button' });
   await invoke('invoke', { elementId: 'b9:t9:e1' }, true);
-  const parseChannel = (text) => {
-    const rawLines = text.trim().split('\n').filter(Boolean);
-    const parsed = [];
-    for (const line of rawLines) {
-      try {
-        parsed.push(JSON.parse(line));
-      } catch {
-        // Tolerate a mid-write torn line while polling; verified zero after flush below.
-      }
-    }
-    return { parsed, skipped: rawLines.length - parsed.length };
-  };
-  let snapshot = { parsed: [], skipped: 0 };
-  let calls = [];
-  for (let i = 0; i < 50 && calls.length < 5; i++) {
-    await delay(100);
-    snapshot = parseChannel(await channel());
-    calls = snapshot.parsed.filter((line) => line.kind === 'call' && line.turn === 'srv:7');
-  }
-  assert.equal(snapshot.skipped, 0, 'channel file must not contain torn JSON lines');
-  // These 5 records correspond strictly to the 5 non-quiet invoke() calls after setTurn(7).
+  // Responses now flush call records before returning, so immediate read sees all 5 with zero torn lines.
+  const rawImmediate = (await channel()).trim().split('\n').filter(Boolean);
+  const parsedImmediate = rawImmediate.map((line) => JSON.parse(line));
+  const calls = parsedImmediate.filter((line) => line.kind === 'call' && line.turn === 'srv:7');
   assert.deepEqual(
     calls.map((line) => line.tool),
     ['set_value', 'find', 'set_value', 'find', 'invoke']
   );
+  assert.ok(calls.every((line) => typeof line.id === 'string' && line.id.length > 0));
   const findCall = calls.find((line) => line.tool === 'find' && line.control === 'Button "Save"');
   assert.ok(findCall, 'expected find Button "Save" call record');
   assert.equal(findCall.app, siteKey);
@@ -418,6 +515,123 @@ try {
   assert.equal(setCall.ok, true);
   assert.ok(calls.some((line) => line.tool === 'invoke' && line.ok === false && line.error));
   assert.ok(!(await channel()).includes('private-secret-4711'));
+  client.close();
+  client = null;
+
+  // --- 5. Stress: rapid 20 calls -> immediate takeChannel, graceful stdin EOF drain & cancel priority ---
+  const launchIsolated = (storeDir, actFile) =>
+    new McpTestClient(process.execPath, [path.resolve(import.meta.dirname, '../mcp/server.mjs')], {
+      env: {
+        ...process.env,
+        WCU_TEST_NO_TAKEOVER: '1',
+        WCU_INDICATOR: '0',
+        WCU_EXPERIENCE_DIR: storeDir,
+        WCU_ACTIVITY_FILE: actFile,
+        WCU_LEARNING_MODE: 'auto',
+        WCU_BROWSER_HEADLESS: '1',
+        WCU_BROWSER_VISIBLE: '0',
+        WCU_BROWSER_EXTENSION_SETUP: '0',
+        WCU_COMPUTER_USE_ENABLED: '0',
+        WCU_BROWSER_ENABLED: '1',
+        WCU_TOOL_MODE: 'full'
+      }
+    });
+  const prevExpDir = process.env.WCU_EXPERIENCE_DIR;
+  try {
+    // 5a. 20 rapid sequential calls -> immediate takeChannel sees all 20/20 with 0 late leftovers.
+    const rapidStore = path.join(dir, 'rapid-store');
+    const rapidAct = path.join(dir, 'rapid-act.json');
+    await writeFile(rapidAct, JSON.stringify({ active: true, sessionId: 'rapid', turn: 1 }), 'utf8');
+    process.env.WCU_EXPERIENCE_DIR = rapidStore;
+    client = launchIsolated(rapidStore, rapidAct);
+    await client.init();
+    const rapidStart = Date.now();
+    for (let i = 0; i < 20; i++) {
+      await invoke('invoke', { elementId: 'bad:' + i }, true);
+    }
+    const rapidImmediate = await learning.takeChannel({ turn: 'rapid:1', since: rapidStart, until: Date.now() });
+    assert.equal(rapidImmediate.length, 20, 'all 20 rapid calls must be flushed before turn/end takeChannel');
+    assert.equal(new Set(rapidImmediate.map((r) => r.id)).size, 20);
+    client.child.stdin.end();
+    const rapidExit = await new Promise((resolve) => client.child.once('exit', (code) => resolve(code)));
+    client = null;
+    assert.equal(rapidExit, 0);
+    assert.equal(existsSync(path.join(rapidStore, 'calls.jsonl.lock')), false);
+    assert.equal((await learning.takeChannel({ turn: 'rapid:1', since: rapidStart, until: Date.now() })).length, 0);
+
+    // 5b. 5 failed calls followed immediately by stdin EOF -> exits 0, all 5 rows saved, no lock left.
+    const exitStore = path.join(dir, 'exit-store');
+    const exitAct = path.join(dir, 'exit-act.json');
+    await writeFile(exitAct, JSON.stringify({ active: true, sessionId: 'eof', turn: 1 }), 'utf8');
+    process.env.WCU_EXPERIENCE_DIR = exitStore;
+    client = launchIsolated(exitStore, exitAct);
+    await client.init();
+    for (let i = 0; i < 5; i++) {
+      await invoke('invoke', { elementId: 'eof:' + i }, true);
+    }
+    client.child.stdin.end();
+    const eofExit = await new Promise((resolve) => client.child.once('exit', (code) => resolve(code)));
+    client = null;
+    assert.equal(eofExit, 0);
+    assert.equal(existsSync(path.join(exitStore, 'calls.jsonl.lock')), false, 'graceful exit must not leave calls.jsonl.lock');
+    const eofLines = (await readFile(path.join(exitStore, 'calls.jsonl'), 'utf8')).trim().split('\n').filter(Boolean);
+    assert.equal(eofLines.length, 5);
+
+    // 5c. 20 pipelined (concurrent) calls + immediate stdin EOF -> all 20 rows saved, no lock left.
+    const pipeStore = path.join(dir, 'pipe-store');
+    const pipeAct = path.join(dir, 'pipe-act.json');
+    await writeFile(pipeAct, JSON.stringify({ active: true, sessionId: 'pipe', turn: 1 }), 'utf8');
+    process.env.WCU_EXPERIENCE_DIR = pipeStore;
+    client = launchIsolated(pipeStore, pipeAct);
+    await client.init();
+    const pipelined = Array.from({ length: 20 }, (_, i) => invoke('invoke', { elementId: 'pipe:' + i }, true));
+    client.child.stdin.end();
+    await Promise.all(pipelined);
+    const pipeExit = await new Promise((resolve) => client.child.once('exit', (code) => resolve(code)));
+    client = null;
+    assert.equal(pipeExit, 0);
+    assert.equal(existsSync(path.join(pipeStore, 'calls.jsonl.lock')), false);
+    const pipeLines = (await readFile(path.join(pipeStore, 'calls.jsonl'), 'utf8')).trim().split('\n').filter(Boolean);
+    assert.equal(pipeLines.length, 20);
+
+    // 5d. Cancellation wakes flush wait immediately under a contended calls.jsonl.lock,
+    // and graceful exit still drains cleanly once the external lock is released.
+    const lockStore = path.join(dir, 'lock-store');
+    const lockAct = path.join(dir, 'lock-act.json');
+    await writeFile(lockAct, JSON.stringify({ active: true, sessionId: 'lock', turn: 1 }), 'utf8');
+    process.env.WCU_EXPERIENCE_DIR = lockStore;
+    const { mkdir } = await import('node:fs/promises');
+    await mkdir(lockStore, { recursive: true });
+    const extLock = path.join(lockStore, 'calls.jsonl.lock');
+    await (await open(extLock, 'wx')).close();
+    try {
+      client = launchIsolated(lockStore, lockAct);
+      await client.init();
+      const cancelId = client.next;
+      const t0 = Date.now();
+      const callPromise = client.call('windows_computer_use_invoke', { elementId: 'blocked:1' });
+      await delay(80);
+      client.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: cancelId } }) + '\n');
+      const cancelResult = await callPromise;
+      const elapsed = Date.now() - t0;
+      assert.equal(cancelResult.isError, true);
+      assert.ok(elapsed < 700, `cancellation must wake learning flush wait promptly (took ${elapsed} ms)`);
+      // Start graceful EOF while external lock is still held, then release external lock after 120ms.
+      client.child.stdin.end();
+      await delay(120);
+      await unlink(extLock);
+      const lockExit = await new Promise((resolve) => client.child.once('exit', (code) => resolve(code)));
+      client = null;
+      assert.equal(lockExit, 0);
+      assert.equal(existsSync(extLock), false);
+      const drainedLines = (await readFile(path.join(lockStore, 'calls.jsonl'), 'utf8')).trim().split('\n').filter(Boolean);
+      assert.equal(drainedLines.length, 1, 'queued record must still drain cleanly on graceful exit once lock frees');
+    } finally {
+      await unlink(extLock).catch(() => {});
+    }
+  } finally {
+    process.env.WCU_EXPERIENCE_DIR = prevExpDir;
+  }
   report.server = true;
 } finally {
   client?.close();
