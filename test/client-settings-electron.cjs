@@ -714,6 +714,52 @@ app.whenReady().then(async()=>{
     hasAskDsh:true,
     openStoreCalls:0,
   },'Custom-path Chrome renders manual store URL + copy button and never offers openStore');
+  // While the guide stays open, hot-switching custom path from Chrome to unregistered custom Brave
+  // must re-target Brave (customId priority), keep manual store instructions (no Edge openStore button),
+  // synchronize guideBrowser, and issue exactly one POST to register Brave's native host.
+  await evaluate(`(()=>{
+    window.extensionState.browsers=[
+      {id:'edge',installed:true,registered:true,connected:false,seenAt:null,page:'edge://extensions',inProfile:null,store:'https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga',canOpenStore:true},
+      {id:'brave',installed:true,registered:false,connected:false,seenAt:null,page:'brave://extensions',inProfile:null,store:'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp',canOpenStore:false,customPath:true}
+    ];
+    window.fetchCalls=[];
+    window.snapshot={...window.snapshot,revision:window.snapshot.revision+1,value:{...window.snapshot.value,browserPath:'D:\\\\Portable\\\\Brave\\\\brave.exe'}};
+    for(const fn of window.listeners)fn();
+  })()`);
+  await until("document.querySelector('[data-wincu-extension-guide=brave]')?.dataset.wincuExtensionWay==='store'&&window.fetchCalls.some(c=>c.url==='/dsh-computer-use-win/api/browser-extension'&&c.method==='POST')");
+  const hotBraveGuide=await evaluate(`(()=>{
+    const g=document.querySelector('[data-wincu-extension-guide=brave]');
+    return {
+      hasOpenButton:!!g.querySelector('[data-wincu-open-extension-store]'),
+      hasManualStep:!!g.querySelector('[data-wincu-store-manual]'),
+      postCount:window.fetchCalls.filter(c=>c.url==='/dsh-computer-use-win/api/browser-extension'&&c.method==='POST').length,
+      openStoreCalls:window.fetchCalls.filter(c=>c.url.includes('openStore=')).length,
+    };
+  })()`);
+  assert.deepEqual(hotBraveGuide,{hasOpenButton:false,hasManualStep:true,postCount:1,openStoreCalls:0},'Hot-switching custom Chrome -> custom Brave while open must re-target Brave with manual store step and one POST');
+  // Hot-switching single-custom Brave -> single-custom unregistered Chrome must synchronize guideBrowser
+  // and issue one POST, so when Chrome subsequently connects alongside an unconnected Edge, the guide closes.
+  await evaluate(`(()=>{
+    window.extensionState.browsers=[
+      {id:'chrome',installed:true,registered:false,connected:false,seenAt:null,page:'chrome://extensions',inProfile:null,store:'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp',canOpenStore:false,customPath:true}
+    ];
+    window.fetchCalls=[];
+    window.snapshot={...window.snapshot,revision:window.snapshot.revision+1,value:{...window.snapshot.value,browserPath:'D:\\\\Portable\\\\Chrome2\\\\chrome.exe'}};
+    for(const fn of window.listeners)fn();
+  })()`);
+  await until("document.querySelector('[data-wincu-extension-guide=chrome]')?.dataset.wincuExtensionWay==='store'&&window.fetchCalls.some(c=>c.url==='/dsh-computer-use-win/api/browser-extension'&&c.method==='POST')");
+  assert.equal(await evaluate("window.fetchCalls.filter(c=>c.url==='/dsh-computer-use-win/api/browser-extension'&&c.method==='POST').length"),1,'Hot-switching Brave -> unregistered Chrome triggers exactly one POST');
+  await evaluate(`(()=>{
+    window.extensionState.browsers=[
+      {id:'edge',installed:true,registered:true,connected:false,seenAt:null,page:'edge://extensions',inProfile:null,store:'https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga',canOpenStore:true},
+      {id:'chrome',installed:true,registered:true,connected:true,seenAt:'2026-11-30T05:00:00.000Z',page:'chrome://extensions',inProfile:null,store:'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp',canOpenStore:false,customPath:true}
+    ];
+    void 0;
+  })()`);
+  await until("!document.querySelector('[data-wincu-extension-guide]')&&document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionConnected'");
+  // Re-opening via "Connect another browser" while Chrome is connected still opens unconnected Edge cleanly.
+  await evaluate("document.querySelector('[data-wincu-extension-install]').click()");
+  await until("document.querySelector('[data-wincu-extension-guide=edge]')?.dataset.wincuExtensionWay==='store'");
   // Hot-switching to an invalid path when only a connected browser remains closes the guide
   // rather than showing setup steps for the already-connected browser.
   await evaluate(`(()=>{

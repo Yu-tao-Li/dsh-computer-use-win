@@ -1625,13 +1625,27 @@ window.__ModuleLoader__.load({
         const timer=setInterval(()=>void loadExtension('GET',{poll:true}),extensionConnected?5000:3000);
         return ()=>clearInterval(timer);
       },[extensionOn,extensionConnected,extensionGuide,extensionSeen]);
-      const guideConnected=Boolean(extension?.browsers?.some(entry=>entry.id===guideBrowser&&entry.connected));
+      const pickGuideBrowser=(browsers,prefer,current)=>{
+        const available=(browsers??[]).filter(entry=>entry.installed&&!entry.connected);
+        const ids=available.map(entry=>entry.id);
+        const customId=view.browserApp==='custom'?available.find(entry=>entry.customPath)?.id:undefined;
+        const directStore=available.find(entry=>entry.store&&!entry.otherStore)?.id;
+        return [prefer,customId,current,view.browserApp,directStore,'edge',...ids].find(name=>ids.includes(name))??'';
+      };
+      const guideEntry=extension?.browsers?.find(entry=>entry.id===guideBrowser);
+      const guideConnected=Boolean(guideEntry?.connected);
       React.useEffect(()=>{
         if(!extensionGuide||!extension?.available)return;
-        if(guideConnected||!extension.browsers.some(entry=>entry.installed&&!entry.connected)){
-          setExtensionGuide(false);setBrowserFallback(false);
-        }
-      },[extensionGuide,extension,guideConnected]);
+        if(guideConnected){setExtensionGuide(false);setBrowserFallback(false);return;}
+        if(guideEntry?.installed)return;
+        const nextId=pickGuideBrowser(extension.browsers);
+        if(!nextId){setExtensionGuide(false);setBrowserFallback(false);setGuideBrowser('');return;}
+        setStoreError('');setGuideBrowser(nextId);
+        const nextEntry=extension.browsers.find(entry=>entry.id===nextId);
+        const willOpenFallback=!nextEntry.store&&!nextEntry.inProfile?.installed&&!browserFallback;
+        if(willOpenFallback)setBrowserFallback(true);
+        if(nextEntry.inProfile?.installed||(!nextEntry.registered&&!willOpenFallback))void loadExtension('POST');
+      },[extensionGuide,extension,guideBrowser,guideEntry,guideConnected,view.browserApp]);
       // Auto-update installs nothing where the plugin cannot install (a
       // command-line `dsh web`), so the switch locks there. Asked only with
       // Auto-check on: with it off, the switch is locked anyway.
@@ -1930,14 +1944,10 @@ window.__ModuleLoader__.load({
       // registers the host for browsers installed since DSH started. Turn
       // on opens it for the browser where the extension is switched off.
       const openExtensionGuide=prefer=>{
-        const installed=extension?.browsers?.filter(entry=>entry.installed&&!entry.connected)??[];
-        const ids=installed.map(entry=>entry.id);
-        const customId=view.browserApp==='custom'?installed.find(entry=>entry.customPath)?.id:undefined;
-        const directStore=installed.find(entry=>entry.store&&!entry.otherStore)?.id;
-        const id=[prefer,customId,guideBrowser,view.browserApp,directStore,'edge',...ids].find(name=>ids.includes(name));
+        const id=pickGuideBrowser(extension?.browsers,prefer,guideBrowser);
         if(!id)return;
         setStoreError('');setGuideBrowser(id);setExtensionGuide(true);
-        const entry=installed.find(entry=>entry.id===id);
+        const entry=extension.browsers.find(item=>item.id===id);
         const willOpenFallback=!entry.store&&!entry.inProfile?.installed&&!browserFallback;
         if(willOpenFallback)setBrowserFallback(true);
         if(entry.inProfile?.installed||(!entry.registered&&!willOpenFallback))void loadExtension('POST');
@@ -2103,7 +2113,7 @@ window.__ModuleLoader__.load({
                     !hostIssue&&!extensionBlocked&&extensionOn&&extension?.available&&extension.browsers.some(entry=>entry.installed&&!entry.connected)&&!extensionGuide&&
                       button(connectedBrowser?'extensionAddBrowserShort':offBrowser?'extensionEnable':seenBrowser?'extensionReinstall':'extensionInstall',{className:'wcu-compact-action','data-wincu-extension-install':true,
                         title:connectedBrowser?t('extensionAddBrowser'):undefined,'aria-label':connectedBrowser?t('extensionAddBrowser'):undefined,
-                        disabled,onClick:()=>openExtensionGuide(offBrowser?.id??seenBrowser?.id)}))))),
+                        disabled,onClick:()=>openExtensionGuide(connectedBrowser?undefined:(offBrowser?.id??seenBrowser?.id))}))))),
             // One line each under the tiles, not squeezed into the state tile.
             !extensionBlocked&&extension?.reason==='wsl'&&(extensionStatus==='extensionUnavailable'||extensionStatus==='extensionPaused')&&h('p',{role:'status',className:'wcu-lane-hint','data-wincu-extension-wsl':true},t('extensionWslNote')),
             hostIssue&&h('p',{role:'status',className:'wcu-lane-hint','data-wincu-extension-host-issue':hostIssue},
@@ -2112,8 +2122,7 @@ window.__ModuleLoader__.load({
             ...(!extensionBlocked&&extensionOn?pendingExtensions:[]).map(entry=>h('p',{key:entry.id,className:'wcu-lane-hint','data-wincu-extension-update':entry.id},fill(t('extensionUpdatePending'),{browser:extensionName(entry.id)}))),
             extensionOn&&!extensionBlocked&&!hostIssue&&extensionGuide&&!guideConnected&&extension?.available&&(()=>{
               const ids=extension.browsers.filter(entry=>entry.installed).map(entry=>entry.id);
-              const fallbackId=extension.browsers.find(entry=>entry.installed&&!entry.connected)?.id;
-              const id=ids.includes(guideBrowser)?guideBrowser:fallbackId;
+              const id=ids.includes(guideBrowser)?guideBrowser:pickGuideBrowser(extension.browsers);
               if(!id)return null;
               const chromeLike=id!=='edge',entry=extension.browsers.find(item=>item.id===id);
               const enable=Boolean(entry?.inProfile?.installed&&!entry.inProfile.enabled);
