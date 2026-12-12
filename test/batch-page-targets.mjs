@@ -323,6 +323,27 @@ matcher.frames = true;
     ])
   ])));
   assert.equal(locatePageNodes(extNormalUnpruned, { rowText: 'Movie A', controlType: 'checkbox' }).count, 1, 'Normal unpruned rows keep checkbox label matching under extension filtering');
+  // Unpruned row with cross-row aria-labelledby under extension filtering (sources stripped,
+  // labelledby property kept) must NOT borrow sibling row text, while local StaticText still passes.
+  const extSiblingIdref = await extFilter(axTree(node('RootWebArea', 'ExtSiblingIdref', [
+    node('list', undefined, [
+      node('listitem', undefined, [
+        node('StaticText', 'File X'),
+        node('checkbox', undefined, [], { ...states({ checked: 'false' }), name: { type: 'computedString', value: 'File Y' }, properties: [{ name: 'labelledby', value: {} }] })
+      ]),
+      node('listitem', undefined, [node('StaticText', 'File Y')])
+    ])
+  ])));
+  assert.equal(locatePageNodes(extSiblingIdref, { rowText: 'File Y', controlType: 'checkbox' }).count, 0, 'Extension-filtered unpruned row must reject unverified labelledby pointing outside the row');
+  const extLocalIdref = await extFilter(axTree(node('RootWebArea', 'ExtLocalIdref', [
+    node('list', undefined, [
+      node('listitem', undefined, [
+        node('StaticText', 'File Y'),
+        node('checkbox', undefined, [], { ...states({ checked: 'false' }), name: { type: 'computedString', value: 'File Y' }, properties: [{ name: 'labelledby', value: {} }] })
+      ])
+    ])
+  ])));
+  assert.equal(locatePageNodes(extLocalIdref, { rowText: 'File Y', controlType: 'checkbox' }).count, 1, 'Extension-filtered row with local StaticText still matches');
 }
 matcher.nestedRowPruningAndScopeContainers = true;
 
@@ -765,6 +786,15 @@ const r5AdversarialCases = (() => {
     'span-shift-old': { body: '<table><thead><tr><th>Name</th><th>Select</th><th>Publish</th><th>Extra</th></tr></thead><tbody><tr><td>File X</td><td><input type=checkbox id=a></td><td></td><td></td></tr><tr id=y><td id=n>File Y</td><td id=l><input type=checkbox id=b></td><td id=u colspan=2></td></tr></tbody></table>', change: "by('n').colSpan=2;by('u').colSpan=1", target: rowAll, expected: 'a' },
     'span-shift-new': { body: '<table><thead><tr><th>Name</th><th>Select</th><th>Publish</th><th>Extra</th></tr></thead><tbody><tr><td>File X</td><td><input type=checkbox id=a></td><td></td><td></td></tr><tr id=y><td id=n>File Y</td><td id=l><input type=checkbox id=b></td><td id=u colspan=2></td></tr></tbody></table>', change: "by('y').innerHTML='<td colspan=2>File Y</td><td><input type=checkbox id=d></td><td></td>'", target: rowAll, expected: 'a' },
     'span-stable': { body: '<table><thead><tr><th>Name</th><th>Select</th><th>Publish</th><th>Extra</th></tr></thead><tbody><tr><td>File X</td><td><input type=checkbox id=a></td><td></td><td></td></tr><tr id=y><td id=n>File Y</td><td id=l><input type=checkbox id=b></td><td id=u colspan=2></td></tr></tbody></table>', change: "by('l').innerHTML='<input type=checkbox id=c>'", target: rowAll, expected: 'a,c' },
+    'equal-count-old': { body: '<table><thead><tr><th>Name</th><th>Select</th><th colspan=2>Publish</th></tr></thead><tbody><tr><td>File X</td><td><input type=checkbox id=a></td><td colspan=2></td></tr><tr id=y><td id=n>File Y</td><td id=l><input type=checkbox id=b></td><td id=u colspan=2></td></tr></tbody></table>', change: "by('n').colSpan=2;by('u').colSpan=1", target: rowAll, expected: 'a' },
+    'equal-count-new': { body: '<table><thead><tr><th>Name</th><th>Select</th><th colspan=2>Publish</th></tr></thead><tbody><tr><td>File X</td><td><input type=checkbox id=a></td><td colspan=2></td></tr><tr id=y><td id=n>File Y</td><td id=l><input type=checkbox id=b></td><td id=u colspan=2></td></tr></tbody></table>', change: "by('y').innerHTML='<td colspan=2>File Y</td><td><input type=checkbox id=d></td><td></td>'", target: rowAll, expected: 'a' },
+    'equal-count-stable': { body: '<table><thead><tr><th>Name</th><th>Select</th><th colspan=2>Publish</th></tr></thead><tbody><tr><td>File X</td><td><input type=checkbox id=a></td><td colspan=2></td></tr><tr id=y><td id=n>File Y</td><td id=l><input type=checkbox id=b></td><td id=u colspan=2></td></tr></tbody></table>', change: "by('l').innerHTML='<input type=checkbox id=d>'", target: rowAll, expected: 'a,d' },
+    'span-header': { body: '<table><thead><tr><th colspan=2>Name and size</th><th>Select</th><th>Publish</th></tr></thead><tbody><tr><td colspan=2>File X</td><td><input type=checkbox id=a></td><td></td></tr><tr id=y><td id=n colspan=2>File Y</td><td id=l><input type=checkbox id=b></td><td id=u></td></tr></tbody></table>', change: "by('n').colSpan=1;by('u').colSpan=2", target: rowAll, expected: 'a' },
+    'span-header-static': { body: '<table><thead><tr><th colspan=2>Name and size</th><th>Select</th><th>Publish</th></tr></thead><tbody><tr><td colspan=2>File X</td><td><input type=checkbox id=a></td><td></td></tr><tr id=y><td id=n colspan=2>File Y</td><td id=l><input type=checkbox id=b></td><td id=u></td></tr></tbody></table>', change: "by('l').innerHTML='<input type=checkbox id=d>'", target: rowAll, expected: 'a,d' },
+    'wrapped-div': { body: '<div role=group aria-label="Files"><div>File X <div><div><input type=checkbox id=a aria-label="Select"></div><div><input type=checkbox id=b aria-label="Publish"></div></div></div><div>File Y <div><div><input type=checkbox id=c aria-label="Select"></div><div><input type=checkbox id=d aria-label="Publish"></div></div></div></div>', target: { rowText: 'File Y', text: 'Select', controlType: 'checkbox', exact: true }, expected: 'c' },
+    'wrapped-label': { body: '<div role=group aria-label="Files"><div>File X <div><label><input type=checkbox id=a aria-label="Select"></label><label><input type=checkbox id=b aria-label="Publish"></label></div></div><div>File Y <div><label><input type=checkbox id=c aria-label="Select"></label><label><input type=checkbox id=d aria-label="Publish"></label></div></div></div>', target: { rowText: 'File Y', text: 'Select', controlType: 'checkbox', exact: true }, expected: 'c' },
+    'old-unmatched-keep': { body: '<ul id=src>' + a + b + '</ul><ul id=second><li id=other><input type=checkbox id=z>Other Z</li></ul>', change: "by('other').lastChild.data='Another Z'", target: rowAll, expected: 'a,b' },
+    'reuse-untouched': { body: '<ul id=src>' + a + b + '</ul><ul id=second><li>Public link <input type=checkbox id=z></li></ul>', target: rowAll, expected: 'a,b' },
   };
 })();
 

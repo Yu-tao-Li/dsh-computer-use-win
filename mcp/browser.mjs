@@ -1122,8 +1122,18 @@ export function locatePageNodes(nodes, locator, limit = 50) {
   };
   const findNonSemanticRow = node => {
     const { held, subjectDepth, typedHeld, typedDepth } = getPeerCounts();
-    return findNonSemanticRowWith(node, typedHeld, typedDepth) ??
-      (text !== null ? findNonSemanticRowWith(node, held, subjectDepth) : null);
+    const byType = findNonSemanticRowWith(node, typedHeld, typedDepth);
+    if (byType && text === null) return byType;
+    if (byType) {
+      const info = collectRowText(byType.top, frameOf(node.nodeId));
+      const hasIndependentText = info.kept.some(item => item.nodeId !== node.nodeId && !item.ignored && info.cleanTextNodeIds.has(item.nodeId));
+      if (hasIndependentText) return byType;
+    }
+    if (text !== null) {
+      const bySubject = findNonSemanticRowWith(node, held, subjectDepth);
+      if (bySubject) return bySubject;
+    }
+    return byType;
   };
   // Collect a row's own searchable text (pruning nested sub-lists/tables/rows/
   // landmarks/named groups) AND a private structured identity that preserves
@@ -1189,19 +1199,24 @@ export function locatePageNodes(nodes, locator, limit = 50) {
       }
       return out;
     };
+    const hasLabelledByProp = item => Array.isArray(item.properties) && item.properties.some(prop => prop?.name === 'labelledby');
     const sourceAllowsName = item => {
       const sources = item.name?.sources;
       if (!Array.isArray(sources) || !sources.length) {
         // When CDP AXValue.sources is unavailable (e.g. browser extension
-        // debug-policy filtering strips sources) and this row pruned nested
-        // subtrees, only trust clean StaticText nodes so wrapped <label> or
-        // aria-labelledby cannot smuggle pruned text into the outer row.
+        // debug-policy filtering strips sources):
+        // - if this row pruned nested subtrees, only trust clean StaticText;
+        // - even without pruning, reject unverified labelledby-derived names so
+        //   cross-row aria-labelledby cannot borrow a sibling row's text
+        //   (local visible StaticText in the row is collected independently).
         if (prunedCount > 0) return roleOf(item) === 'StaticText' && !hasPruned.has(item.nodeId);
+        if (hasLabelledByProp(item)) return false;
         return !hasPruned.has(item.nodeId);
       }
       const active = sources.filter(src => src && !src.superseded && !src.invalid && Boolean(squash(src.value?.value)));
       if (!active.length) {
         if (prunedCount > 0) return roleOf(item) === 'StaticText' && !hasPruned.has(item.nodeId);
+        if (hasLabelledByProp(item)) return false;
         return !hasPruned.has(item.nodeId);
       }
       for (const src of active) {
@@ -1336,7 +1351,7 @@ export function locatePageNodes(nodes, locator, limit = 50) {
           const headers = findTableHeaders(tableId, frame);
           if (headers.length > 0) {
             headerNames = headers.map(h => String(h.name?.value ?? ''));
-            if (cells.length !== headers.length) {
+            if (locator.match === 'all' || cells.length !== headers.length) {
               tableColCheck = { tableId, cellNode: ownCell, headerNodes: headers };
             }
           }
