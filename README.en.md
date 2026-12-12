@@ -253,6 +253,8 @@ MIT License. Derived from [cgissing/windows-computer-use](https://github.com/cgi
 
 ## 简体中文
 
+您的 [**Star ⭐ ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win) 就是我更新的动力，球球了，这对我很重要！如有问题，欢迎去 [**提 Issue ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new)，**您来许愿，我来实现！**
+
 **配套浏览器扩展（推荐）**：安装 **dsh-computer-use-win 浏览器连接扩展**，直接操作已登录的 Edge / Chrome，无需重复登录
 
 <p>

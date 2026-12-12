@@ -253,6 +253,8 @@ MIT 许可，基于 [cgissing/windows-computer-use](https://github.com/cgissing/
 
 ## English
 
+If you like this project, please give it a [**Star ⭐ ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win)! It means a lot to me and motivates me to keep the updates coming. Found a bug or have a feature in mind? [**Open an issue ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new). **You make the wish. I’ll make it happen!**
+
 **Companion Browser Extension (Recommended):** Install **dsh-computer-use-win Browser Connector** to work directly in your signed-in Edge or Chrome
 
 <p>
