@@ -2834,10 +2834,12 @@ async function runBatch(args, request) {
           for (const item of pending) {
             const orig = initialById.get(item.id);
             if (orig) {
-              if (!orig.scopeKey || item.scopeKey !== orig.scopeKey) {
-                return fail('ambiguous', { error: 'BATCH_TARGET_IDENTITY_CHANGED: a matched target changed container or position while executing match "all"; inspect the page before retrying.', planned: plannedMatches, acted: actedCount });
+              if (!orig.scopeKey || item.scopeKey !== orig.scopeKey || !orig.targetSig || item.targetSig !== orig.targetSig) {
+                return fail('ambiguous', { error: 'BATCH_TARGET_IDENTITY_CHANGED: a matched target changed container, slot, or label while executing match "all"; inspect the page before retrying.', planned: plannedMatches, acted: actedCount });
               }
-              if ((locator.rowText !== undefined || orig.origRowSig !== undefined) && (!item.origRowSig || item.origRowSig !== orig.origRowSig)) {
+              if (locator.rowText !== undefined
+                ? (!orig.origRowSig || item.origRowSig !== orig.origRowSig)
+                : (orig.origRowSig !== item.origRowSig)) {
                 return fail('ambiguous', { error: 'BATCH_TARGET_IDENTITY_CHANGED: a matched row changed content in place while executing match "all"; inspect the page before retrying.', planned: plannedMatches, acted: actedCount });
               }
             } else {

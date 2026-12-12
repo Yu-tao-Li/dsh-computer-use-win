@@ -642,6 +642,10 @@ const r5AdversarialCases = (() => {
   const a = li('a', 'File X'), b = li('b', 'File Y');
   const rowAll = { rowText: 'File', controlType: 'checkbox', checked: false, match: 'all' };
   const noRowAll = { controlType: 'checkbox', checked: false, match: 'all' };
+  const wrap2 = h => '<ul id=src>' + a + '<li id=y>File Y ' + h + '</li></ul>';
+  const cb1 = '<input id=b type=checkbox aria-label="Select file">';
+  const cb2 = '<input id=d type=checkbox aria-label="Publish link" checked>';
+  const cbRev = '<input id=c type=checkbox aria-label="Select file" checked><input id=e type=checkbox aria-label="Publish link">';
   return {
     'wrap-label': { body: ul1('<label>' + cb + 'Parent' + subSpan + '</label>'), target: { rowText: m, controlType: 'checkbox' }, expected: '' },
     'for-label': { body: ul1(cb + '<label for="a">Parent' + subSpan + '</label>'), target: { rowText: m, controlType: 'checkbox' }, expected: '' },
@@ -652,13 +656,35 @@ const r5AdversarialCases = (() => {
     'nested-form-toolbar': { body: ul1(cb + 'Parent<form aria-label="P">' + m + '</form><div role=toolbar aria-label="T">ToolOnly88</div>'), target: { rowText: m, controlType: 'checkbox' }, expected: '' },
     'nested-layout-table': { body: ul1(cb + 'Parent<table><tr><td>' + m + '</td></tr></table>'), target: { rowText: m, controlType: 'checkbox' }, expected: '' },
     'nested-fieldset': { body: ul1(cb + 'Parent<fieldset><legend>Payment</legend>' + m + '</fieldset>'), target: { rowText: m, controlType: 'checkbox' }, expected: '' },
+    'fieldset-reverse': { body: ul1('Parent-A <fieldset><legend>Invoices</legend>' + cb + 'January</fieldset>'), target: { rowText: 'Parent-A', controlType: 'checkbox' }, expected: '' },
+    'namedgroup-reverse': { body: ul1('Parent-A <div role=group aria-label=Invoices>' + cb + 'January</div>'), target: { rowText: 'Parent-A', controlType: 'checkbox' }, expected: '' },
+    'namedgroup-label': { body: ul1('Parent-A <div role=group aria-label=Invoices>' + cb + 'January</div>'), target: { rowText: 'January', controlType: 'checkbox' }, expected: 'a' },
+    'table-reverse': { body: ul1('Parent-A <table><tr><td>' + cb + 'January</td></tr></table>'), target: { rowText: 'Parent-A', controlType: 'checkbox' }, expected: '' },
+    'unnamedgroup': { body: ul1('Parent-A <div role=group>' + cb + 'January</div>'), target: { rowText: 'Parent-A', controlType: 'checkbox' }, expected: 'a' },
+    'no-row-stable': { body: '<ul id=src>' + a + b + '</ul>', target: noRowAll, expected: 'a,b' },
     'move-labeled-group': { body: '<div id=src role=group aria-label=First>' + cb + 'File X<input type=checkbox id=b>File Y</div><div id=dest role=group aria-label=Second></div>', change: "dest.append(by('b'))", target: noRowAll, expected: 'a' },
     'move-div-norow': { body: '<div id=src>' + a.replaceAll('li', 'div') + b.replaceAll('li', 'div') + '</div><div id=dest><div>Other</div></div>', change: "dest.append(by('b-row'))", target: noRowAll, expected: 'a' },
     'move-same-ul-item': { body: '<ul id=src>' + a + b + '<li id=c-row>Project N</li></ul>', change: "by('c-row').prepend(by('b'))", target: noRowAll, expected: 'a' },
     'rename-no-row': { body: '<ul id=src>' + a + b + '</ul>', change: "by('b-row').lastChild.data='Different item'", target: noRowAll, expected: 'a' },
+    'textless-rename': { body: '<ul id=src>' + a + '<li id=y><input type=checkbox id=b></li></ul>', change: "by('y').append('New object')", target: noRowAll, expected: 'a' },
+    'rename-visible-nonsemantic': { body: '<div><div>' + cb + 'File X</div><div id=y><input id=b type=checkbox>File Y</div></div>', change: "by('y').lastChild.data='Different object'", target: noRowAll, expected: 'a' },
     'rowgroup-redraw': { body: '<table><thead><tr><th>File</th></tr></thead><tbody id=src><tr><td>' + cb + 'File X</td></tr><tr id=b-row><td><input type=checkbox id=b>File Y</td></tr></tbody><tbody id=dest><tr><td>Other</td></tr></tbody></table>', change: "by('b-row').remove();dest.insertAdjacentHTML('beforeend','<tr><td><input id=d type=checkbox>File Y</td></tr>')", target: rowAll, expected: 'a' },
     'spaces-collision': { body: '<ul id=src>' + a + li('b', 'File Project 1.xlsx') + '</ul>', change: "by('b-row').outerHTML='" + li('d', 'File Project1.xlsx') + "'", target: rowAll, expected: 'a' },
     'columns-collision': { body: '<ul id=src>' + a + '<li id=b-row><input type=checkbox id=b><span>File A</span><span>B C</span></li></ul>', change: "by('b-row').outerHTML='<li><input type=checkbox id=d><span>File A B</span><span>C</span></li>'", target: rowAll, expected: 'a' },
+    'double-space': { body: '<ul id=src>' + a + '<li id=y><input id=b type=checkbox><span style="white-space:pre">File Sample  1.zip</span></li></ul>', change: "by('y').innerHTML='<input type=checkbox id=d><span style=\"white-space:pre\">File Sample 1.zip</span>'", target: rowAll, expected: 'a' },
+    'nbsp-name': { body: '<ul id=src>' + a + '<li id=y><input id=b type=checkbox>File Sample&nbsp;1.zip</li></ul>', change: "by('y').innerHTML='<input type=checkbox id=d>File Sample 1.zip'", target: rowAll, expected: 'a' },
+    'whitespace-pre-stable': { body: '<ul id=src>' + a + '<li id=y><input id=b type=checkbox><span style="white-space:pre">File Sample  1.zip</span></li></ul>', change: "by('y').innerHTML='<input type=checkbox id=d><span style=\"white-space:pre\">File Sample  1.zip</span>'", target: rowAll, expected: 'a,d' },
+    'swap-checkbox': { body: wrap2(cb1 + cb2), change: "by('b').checked=true;by('d').checked=false", target: rowAll, expected: 'a' },
+    'swap-redraw': { body: wrap2(cb1 + cb2), change: "by('y').innerHTML='File Y " + cbRev + "'", target: rowAll, expected: 'a' },
+    'swap-disabled': { body: wrap2(cb1 + cb2.replace(' checked', ' disabled')), change: "by('b').disabled=true;by('d').disabled=false", target: { ...rowAll, disabled: false }, expected: 'a' },
+    'no-inner-names': { body: wrap2('<input type=checkbox id=b><input type=checkbox checked id=d>'), change: "by('b').checked=true;by('d').checked=false", target: rowAll, expected: 'a' },
+    'same-row-react-swap': { body: wrap2(cb1 + cb2), change: "by('y').insertBefore(by('d'),by('b'));by('b').setAttribute('aria-label','Publish link');by('d').setAttribute('aria-label','Select file')", target: rowAll, expected: 'a' },
+    'swap-control-redraw': { body: wrap2(cb1 + cb2), change: "by('y').innerHTML='File Y " + cb1.replace('id=b', 'id=c') + cb2 + "'", target: rowAll, expected: 'a,c' },
+    'pruned-identity': { body: '<ul id=src>' + a + '<li id=y><input type=checkbox id=b>File <span role=group aria-label=Info>Archive A</span></li></ul>', change: "by('y').innerHTML='<input type=checkbox id=d>File <span role=group aria-label=Info>Archive B</span>'", target: rowAll, expected: 'a' },
+    'inner-panel-rename': { body: '<ul id=src>' + a + '<li id=y><input type=checkbox id=b>File <span role=group aria-label=Info>Archive A</span></li></ul>', change: "by('y').querySelector('span').textContent='Archive B'", target: rowAll, expected: 'a' },
+    'simple-prune-stable': { body: '<ul id=src>' + a + '<li id=y><input type=checkbox id=b>File <span role=group aria-label=Info>Archive A</span></li></ul>', target: rowAll, expected: 'a,b' },
+    'wrap-reflow': { body: '<ul id=src>' + a + '<li id=y style="width:600px"><input id=b type=checkbox>File A reasonably long name to wrap on two lines.xls</li></ul>', change: "by('y').style.width='170px'", target: rowAll, expected: 'a,b' },
+    'reflow-original-blank': { body: '<ul id=src>' + a + '<li id=y style="width:600px"><input id=b type=checkbox>File A reasonably long name to wrap on two lines.xls</li></ul>', change: "by('y').style.width='160px'", target: noRowAll, expected: 'a,b' },
     'single-cap-2200': { body: '<ul id=src>' + a + '<li id=b-row><input type=checkbox id=b aria-label="File ' + 'z'.repeat(2200) + '0"></li></ul>', change: "by('b-row').outerHTML='<li id=d-row><input type=checkbox id=d aria-label=\"File " + 'z'.repeat(2200) + "0\"></li>'", target: rowAll, expected: 'a' },
     'stable-long-row': { body: '<ul id=src>' + a + li('b', 'File ' + 'X'.repeat(2100) + '<span>suffix</span>') + '</ul>', target: rowAll, expected: 'a,b' },
     'ol-renumber': { body: '<ol id=src>' + a + b + '</ol>', change: "by('a-row').remove()", target: rowAll, expected: 'a,b' },
@@ -999,7 +1025,7 @@ try {
     tab = await open(`/r5-adv?case=${caseName}`);
     result = await batch(tab, [{ action: 'click', arguments: { target: tc.target } }]);
     const rawText = JSON.stringify(result);
-    assert.equal(rawText.includes('scopeKey') || rawText.includes('rowKey') || rawText.includes('origRowSig'), false, `${caseName}: internal keys must never leak`);
+    assert.equal(rawText.includes('scopeKey') || rawText.includes('rowKey') || rawText.includes('origRowSig') || rawText.includes('targetSig'), false, `${caseName}: internal keys must never leak`);
     const foundLog = good(await call('find', { browserTab: tab, query: 'R5RES:', maxResults: 3 }));
     const actualActed = (foundLog.results?.[0]?.name ?? '').slice('R5RES:'.length).trim().split(/\s+/).filter(Boolean).join(',');
     assert.equal(actualActed, tc.expected, `${caseName}: expected "${tc.expected}", got "${actualActed}" (stopReason=${data(result).stopReason})`);
