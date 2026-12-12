@@ -407,10 +407,10 @@ static class BrowserHost {
     }
   }
 
-  static bool WithFileLock(string lockPath, Action action) {
+  static bool WithFileLock(string lockPath, Func<bool> action) {
     for (int attempt = 0; attempt < 3; attempt++) {
       if (TryAcquireRotationLock(lockPath)) {
-        try { action(); return true; }
+        try { return action(); }
         finally { try { if (File.Exists(lockPath)) File.Delete(lockPath); } catch (Exception) { } }
       }
       if (attempt < 2) Thread.Sleep(15);
@@ -418,20 +418,28 @@ static class BrowserHost {
     return false;
   }
 
-  static void ClearOwnUnknownStatus(int pid) {
+  // Returns true once our own unknown status is gone (missing, superseded by
+  // another PID, or deleted); returns false on transient read/delete failure so
+  // the caller retries on the next transition.
+  static bool ClearOwnUnknownStatus(int pid) {
     string unknownPath = Path.Combine(hostDir, "host-status-unknown.json");
-    if (!IsSafeWriteTarget(unknownPath, true)) return;
+    if (!File.Exists(unknownPath)) return true;
+    if (!IsSafeWriteTarget(unknownPath, true)) return false;
     try {
       var data = Parse(File.ReadAllText(unknownPath, Utf8));
       object ownerPid;
-      if (data != null && data.TryGetValue("pid", out ownerPid) && Convert.ToInt32(ownerPid) == pid) {
-        File.Delete(unknownPath);
-      }
-    } catch (Exception) { }
+      if (data == null || !data.TryGetValue("pid", out ownerPid) || Convert.ToInt32(ownerPid) != pid) return true;
+      File.Delete(unknownPath);
+      return !File.Exists(unknownPath);
+    } catch (FileNotFoundException) {
+      return true;
+    } catch (Exception) {
+      return false;
+    }
   }
 
-  static void WriteAtomicText(string target, string text) {
-    if (!IsSafeWriteTarget(hostDir, true) || !IsSafeWriteTarget(target, false)) return;
+  static bool WriteAtomicText(string target, string text) {
+    if (!IsSafeWriteTarget(hostDir, true) || !IsSafeWriteTarget(target, false)) return false;
     string tmp = target + "." + Process.GetCurrentProcess().Id + "." + Nonce().Substring(0, 8) + ".tmp";
     try {
       byte[] data = Utf8.GetBytes(text);
@@ -441,17 +449,19 @@ static class BrowserHost {
       }
       for (int attempt = 0; attempt < 3; attempt++) {
         try {
-          if (!IsSafeWriteTarget(target, false)) return;
+          if (!IsSafeWriteTarget(target, false)) return false;
           if (File.Exists(target)) File.Replace(tmp, target, null, true);
           else File.Move(tmp, target);
-          return;
+          return true;
         } catch (IOException) {
           if (attempt < 2) Thread.Sleep(15);
         } catch (UnauthorizedAccessException) {
           if (attempt < 2) Thread.Sleep(15);
         }
       }
+      return false;
     } catch (Exception) {
+      return false;
     } finally {
       try { if (File.Exists(tmp)) File.Delete(tmp); } catch (Exception) { }
     }

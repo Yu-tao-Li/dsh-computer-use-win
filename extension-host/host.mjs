@@ -10,7 +10,7 @@
 // after a plugin update brought a newer copy.
 import net from 'node:net';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { appendFileSync, closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -58,24 +58,25 @@ function isSafeWriteTarget(target, mustExist = false) {
 }
 
 function writeAtomicText(target, text) {
-  if (!isSafeWriteTarget(HOST_DIR, true) || !isSafeWriteTarget(target, false)) return;
+  if (!isSafeWriteTarget(HOST_DIR, true) || !isSafeWriteTarget(target, false)) return false;
   const tmp = `${target}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   try {
     writeFileSync(tmp, text, { encoding: 'utf8', flag: 'wx' });
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        if (!isSafeWriteTarget(target, false)) return;
+        if (!isSafeWriteTarget(target, false)) return false;
         renameSync(tmp, target);
-        return;
+        return true;
       } catch (error) {
         if (attempt < 2 && (error?.code === 'EBUSY' || error?.code === 'EPERM' || error?.code === 'EACCES')) {
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
           continue;
         }
-        return;
+        return false;
       }
     }
-  } catch { } finally {
+    return false;
+  } catch { return false; } finally {
     try { rmSync(tmp, { force: true }); } catch { }
   }
 }
@@ -156,7 +157,7 @@ function appendBoundedLog(logPath, lockPath, line) {
 function withFileLock(lockPath, fn) {
   for (let attempt = 0; attempt < 3; attempt++) {
     if (acquireRotationLock(lockPath)) {
-      try { fn(); return true; }
+      try { return Boolean(fn()); }
       finally { try { rmSync(lockPath, { force: true }); } catch { } }
     }
     if (attempt < 2) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
@@ -164,13 +165,31 @@ function withFileLock(lockPath, fn) {
   return false;
 }
 
+// Returns true once our own unknown status is gone (missing, superseded by
+// another PID, or unlinked); returns false on transient read/unlink error so
+// the caller retries on the next diagnostic transition.
 function clearOwnUnknownStatus() {
   const unknownPath = path.join(HOST_DIR, 'host-status-unknown.json');
-  if (!isSafeWriteTarget(unknownPath, true)) return;
   try {
-    const parsed = JSON.parse(readFileSync(unknownPath, 'utf8'));
-    if (parsed && parsed.pid === process.pid) rmSync(unknownPath, { force: true });
-  } catch { }
+    const info = lstatSync(unknownPath);
+    if (info.isSymbolicLink() || !info.isFile()) return false;
+  } catch (error) {
+    return error?.code === 'ENOENT';
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(unknownPath, 'utf8'));
+  } catch (error) {
+    if (error?.code === 'ENOENT') return true;
+    return error instanceof SyntaxError;
+  }
+  if (!parsed || parsed.pid !== process.pid) return true;
+  try {
+    unlinkSync(unknownPath);
+    return true;
+  } catch (error) {
+    return error?.code === 'ENOENT';
+  }
 }
 
 // Only finite status codes, timestamps and PID enter disk diagnostics; never

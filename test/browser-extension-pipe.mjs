@@ -19,7 +19,7 @@ import { browserExtensionDiagnostics } from '../mcp/diagnostics.mjs';
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const root = await mkdtemp(path.join(os.tmpdir(), 'wcu-extension-pipe-'));
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const until = async (check, ms = 8000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) { const value = check(); if (value) return value; } throw new Error('timed out'); };
+const until = async (check, ms = 8000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) { const value = await check(); if (value) return value; } throw new Error('timed out'); };
 const children = [];
 
 async function readDiag(folder, slot = 'edge') {
@@ -397,24 +397,37 @@ for (kind of hosts) {
     server.close(); host.child.kill();
   }
   // 12b. Unknown-slot transition: host fails before extension-hello (writes
-  // host-status-unknown.json), then once extension-hello arrives and connects
-  // it removes its own unknown status file (under lock) without leaving stale unknown.
+  // host-status-unknown.json); if initial cleanup fails because the unknown
+  // lock is held, wroteUnknownStatus stays set and retries cleanup on the next
+  // diagnostic transition once the lock is released.
   {
     const pipe = `\\\\.\\pipe\\wcu-extension-pipe-${randomBytes(6).toString('hex')}`;
     const secret = randomBytes(32);
     const { folder, secretFile } = await hostFolder('unknown-cleanup', pipe, secret);
     const host = startHost(folder, { hello: false });
     await until(() => host.received.some(m => m.type === 'state' && m.state === 'waiting'));
+    const unknownPath = path.join(folder, 'host-status-unknown.json');
+    const unknownLock = path.join(folder, 'host-diag-unknown.lock');
     const unknownBefore = await readDiag(folder, 'unknown');
     assert.equal(unknownBefore.status.pid, host.child.pid);
-    // Start server and now send extension-hello -> transitions unknown -> chrome.
-    const server = serveExtension({ pipe, secretFile, onBrowser: () => { } });
+    // Hold the unknown lock so the first cleanup attempt fails transiently.
+    await writeFile(unknownLock, '999999');
+    const browsers = [];
+    const server = serveExtension({ pipe, secretFile, onBrowser: browser => browsers.push(browser) });
     host.send({ type: 'extension-hello', id: 'pjibdllmlcihclpkkdagglpoghdnhdoi', product: 'Chrome/140.0.0.0' });
     await until(() => host.received.some(m => m.type === 'state' && m.state === 'connected'), 7000);
+    await until(() => browsers.length);
     const chromeAfter = await readDiag(folder, 'chrome');
     assert.equal(chromeAfter.status.state, 'connected');
-    await assert.rejects(stat(path.join(folder, 'host-status-unknown.json')), { code: 'ENOENT' });
-    server.close(); host.child.kill();
+    assert.ok((await stat(unknownPath)).isFile(), 'Held lock must defer unknown cleanup');
+    // Release the lock and disconnect the active pipe so the next transition retries cleanup.
+    await rm(unknownLock, { force: true });
+    browsers[0].socket.close();
+    server.close();
+    await until(() => host.received.some(m => m.type === 'reset'), 7000);
+    await until(async () => { try { await stat(unknownPath); return false; } catch { return true; } }, 4000);
+    await assert.rejects(stat(unknownPath), { code: 'ENOENT' });
+    host.child.kill();
   }
 }
   // 13. Dual-browser concurrent isolation in one shared hostDir: Edge connected
