@@ -354,13 +354,18 @@ static class BrowserHost {
     try { return Directory.Exists(path); } catch (Exception) { return false; }
   }
 
-  // Fail closed: if checking attributes throws anything other than missing
-  // file/dir, refuse to write so reparse points cannot be bypassed.
+  // Fail closed: use File.GetAttributes so access errors are never mistaken
+  // for a missing file, and refuse reparse points.
   static bool IsSafeWriteTarget(string path, bool mustExist) {
     try {
-      if (!File.Exists(path) && !Directory.Exists(path)) return !mustExist;
       return (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0;
-    } catch (Exception) { return false; }
+    } catch (FileNotFoundException) {
+      return !mustExist;
+    } catch (DirectoryNotFoundException) {
+      return !mustExist;
+    } catch (Exception) {
+      return false;
+    }
   }
 
   // Only finite status codes, timestamps and PID enter disk diagnostics; never
@@ -419,19 +424,21 @@ static class BrowserHost {
   }
 
   // Returns true once our own unknown status is gone (missing, superseded by
-  // another PID, or deleted); returns false on transient read/delete failure so
-  // the caller retries on the next transition.
+  // another PID, or deleted); returns false on transient access/delete failure
+  // so the caller retries on the next transition.
   static bool ClearOwnUnknownStatus(int pid) {
     string unknownPath = Path.Combine(hostDir, "host-status-unknown.json");
-    if (!File.Exists(unknownPath)) return true;
-    if (!IsSafeWriteTarget(unknownPath, true)) return false;
     try {
+      FileAttributes attrs = File.GetAttributes(unknownPath);
+      if ((attrs & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0) return false;
       var data = Parse(File.ReadAllText(unknownPath, Utf8));
       object ownerPid;
       if (data == null || !data.TryGetValue("pid", out ownerPid) || Convert.ToInt32(ownerPid) != pid) return true;
       File.Delete(unknownPath);
-      return !File.Exists(unknownPath);
+      return true;
     } catch (FileNotFoundException) {
+      return true;
+    } catch (DirectoryNotFoundException) {
       return true;
     } catch (Exception) {
       return false;
