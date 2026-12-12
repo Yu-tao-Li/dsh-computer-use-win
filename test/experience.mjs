@@ -2,12 +2,67 @@
 // note display, automatic records without typed text, and the adapter's turn
 // accounting and review through a stand-in model.
 import assert from 'node:assert/strict';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import fsp, { mkdir, mkdtemp, open, readFile, unlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { McpTestClient } from './mcp-test-client.mjs';
+import { signTraceScope } from '../mcp/policy.mjs';
+
+if (process.argv[2] === '--lock-helper') {
+  const [, , , mode, helperDir] = process.argv;
+  process.env.WCU_EXPERIENCE_DIR = helperDir;
+  const helperLearning = await import('../mcp/experience.mjs');
+  const targetFile = path.join(helperDir, 'calls.jsonl');
+  const lockPath = targetFile + '.lock';
+  if (mode === 'exitGap' || mode === 'unlinkBusy' || mode === 'readEacces') {
+    const origUnlink = fsp.unlink;
+    const origRead = fsp.readFile;
+    let injected = 0;
+    if (mode === 'exitGap' || mode === 'unlinkBusy') {
+      fsp.unlink = async (file, ...args) => {
+        if (file !== lockPath) return origUnlink(file, ...args);
+        if (mode === 'unlinkBusy' && !injected) {
+          injected++;
+          throw Object.assign(new Error('simulated EBUSY'), { code: 'EBUSY' });
+        }
+        await origUnlink(file, ...args);
+        if (mode === 'exitGap') {
+          process.send('removed');
+          await once(process, 'message');
+          process.exit(0);
+        }
+      };
+    } else if (mode === 'readEacces') {
+      const origOpen = fsp.open;
+      fsp.open = async (file, flags, ...args) => {
+        if (file === lockPath && flags === 'r' && injected < 6) {
+          injected++;
+          throw Object.assign(new Error('simulated EACCES'), { code: 'EACCES' });
+        }
+        return origOpen(file, flags, ...args);
+      };
+    }
+    syncBuiltinESMExports();
+  }
+  try {
+    await helperLearning.withLock(targetFile, async () => {
+      process.send('held');
+      await once(process, 'message');
+      if (mode === 'abrupt') process.exit(0);
+    });
+    process.send?.('done');
+    process.exit(0);
+  } catch (error) {
+    process.send?.('error:' + (error?.code || error?.message || error));
+    process.exit(2);
+  }
+}
 
 const dir = await mkdtemp(path.join(os.tmpdir(), 'wcu-experience-'));
 process.env.WCU_EXPERIENCE_DIR = path.join(dir, 'store');
@@ -113,6 +168,55 @@ assert.equal(failedLock.status, 'rejected');
 assert.equal(recoveredLock.status, 'fulfilled');
 assert.equal(recoveredLock.value, 'ok');
 await assert.rejects(learning.withLock(null, async () => 'x'), TypeError);
+
+// Batch append skips unserializable records without dropping siblings, and
+// createChannelWriter isolates failing records and bounds drain() on hangs.
+const writtenBatch = await learning.appendChannelBatch([
+  { at: 7001, kind: 'call', turn: 's:batch-iso', app: notepad.key, tool: 'first_ok' },
+  { at: 7002, kind: 'call', turn: 's:batch-iso', app: notepad.key, bad: 1n },
+  { at: 7003, kind: 'call', turn: 's:batch-iso', app: notepad.key, tool: 'second_ok' }
+]);
+assert.equal(writtenBatch, 2);
+assert.deepEqual(
+  (await learning.takeChannel({ turn: 's:batch-iso', since: 6900, until: 7100 })).map((r) => r.tool),
+  ['first_ok', 'second_ok']
+);
+const delivered = [];
+let releaseGate;
+const gate = new Promise((resolve) => {
+  releaseGate = resolve;
+});
+let batchCalls = 0;
+const writer = learning.createChannelWriter({
+  pid: 4242,
+  async appendBatch(records) {
+    batchCalls++;
+    if (batchCalls === 1) await gate;
+    if (records.some((r) => r.poison)) throw new Error('INJECTED_WRITE_FAILURE');
+    delivered.push(...records);
+  }
+});
+const pFirst = writer.enqueue([{ kind: 'call', tool: 'first' }]);
+const pSecond = writer.enqueue([{ kind: 'call', tool: 'poison_item', poison: true }, { kind: 'call', tool: 'sibling_ok' }]);
+const pThird = writer.enqueue([{ kind: 'call', tool: 'after_poison' }]);
+releaseGate();
+await Promise.all([pFirst, pSecond, pThird]);
+await writer.drain(1000);
+assert.deepEqual(
+  delivered.map((r) => r.tool),
+  ['first', 'sibling_ok', 'after_poison']
+);
+assert.equal(new Set(delivered.map((r) => r.id)).size, 3);
+assert.ok(delivered.every((r) => /^4242:\d+$/.test(r.id)));
+const hangingWriter = learning.createChannelWriter({
+  async appendBatch() {
+    await new Promise(() => {});
+  }
+});
+void hangingWriter.enqueue([{ kind: 'call', tool: 'stuck' }]);
+const drainStart = Date.now();
+await hangingWriter.drain(80);
+assert.ok(Date.now() - drainStart < 1000, 'drain must stop at timeout when a write hangs');
 
 assert.equal(learning.controlLabel({ controlType: 'Button', query: '保存' }), 'Button "保存"');
 assert.equal(learning.controlLabel({ query: 'x'.repeat(41) }), undefined);
@@ -293,6 +397,645 @@ assert.equal((await call('POST', { op: 'nope' })).status, 400);
 // Asked before any turn of a fresh adapter: the next turn end runs it.
 const fresh = installLearner(fakeCtx(llm), { getSettings: () => settings });
 assert.equal((await fresh.reviewNow()).reason, 'nextTurn');
+
+// Late-arriving records after turn/end: reconciled and deduplicated by record id
+// without duplicating traces or double-crediting shown notes.
+const lateApp = learning.appForImage('LateApp.exe');
+const lateNoteA = (await learning.saveNote(lateApp, { text: 'Late note A.' })).note;
+const lateNoteB = (await learning.saveNote(lateApp, { text: 'Late note B.' })).note;
+const lateRequests = [];
+const lateLlm = {
+  async prepareCall() {
+    return {
+      config: {},
+      async *stream(call) {
+        lateRequests.push(call);
+        yield { type: 'text-delta', text: JSON.stringify({ notes: [], retire: [] }) };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      }
+    };
+  }
+};
+const lateSettings = { learningMode: 'auto', learningFrequency: 'tasks20' };
+const lateCtx = fakeCtx(lateLlm);
+const lateLearner = installLearner(lateCtx, { getSettings: () => lateSettings });
+await useComputer(lateCtx, 'late', 1);
+await learning.appendChannelBatch([
+  { id: 'p:1', at: Date.now(), kind: 'shown', turn: 'late:1', app: lateApp.key, ids: [lateNoteA.id] },
+  { id: 'p:2', at: Date.now(), kind: 'call', turn: 'late:1', app: lateApp.key, label: lateApp.label, tool: 'find', ok: true },
+  { id: 'p:3', at: Date.now(), kind: 'call', turn: 'late:1', app: lateApp.key, label: lateApp.label, tool: 'click', ok: true }
+]);
+endTurn(lateCtx, 'late', 1);
+await lateLearner.settled();
+// Simulate late arrivals for late:1 (duplicate id p:3, duplicate shown note A, new shown note B, 2 new calls).
+await learning.appendChannelBatch([
+  { id: 'p:3', at: Date.now(), kind: 'call', turn: 'late:1', app: lateApp.key, label: lateApp.label, tool: 'click', ok: true },
+  { id: 'p:4', at: Date.now(), kind: 'shown', turn: 'late:1', app: lateApp.key, ids: [lateNoteA.id, lateNoteB.id] },
+  { id: 'p:5', at: Date.now(), kind: 'call', turn: 'late:1', app: lateApp.key, label: lateApp.label, tool: 'set_value', ok: true },
+  { id: 'p:6', at: Date.now(), kind: 'call', turn: 'late:1', app: lateApp.key, label: lateApp.label, tool: 'invoke', ok: true }
+]);
+// Next turn end reconciles late:1 in place without creating a second trace.
+await useComputer(lateCtx, 'late', 2);
+await learning.appendChannel({ id: 'p:7', at: Date.now(), kind: 'call', turn: 'late:2', app: lateApp.key, label: lateApp.label, tool: 'find', ok: true });
+endTurn(lateCtx, 'late', 2);
+await lateLearner.settled();
+const lateTraces = (await learning.readTraces()).filter((t) => t.turn === 'late:1');
+assert.equal(lateTraces.length, 1, 'late reconciliation must update the turn trace in place');
+assert.deepEqual(
+  lateTraces[0].steps.map((s) => s.tool),
+  ['find', 'click', 'set_value', 'invoke']
+);
+const lateStored = await learning.readApp(lateApp.key);
+assert.equal(lateStored.notes.find((n) => n.id === lateNoteA.id).wins, 1, 'shown note A must not be double-credited');
+assert.equal(lateStored.notes.find((n) => n.id === lateNoteB.id).wins, 1, 'late shown note B must be credited once');
+
+// Turn whose initial takeChannel saw 0 records is still captured when late records arrive before reviewNow().
+await useComputer(lateCtx, 'late', 3);
+endTurn(lateCtx, 'late', 3);
+await lateLearner.settled();
+assert.equal((await learning.readTraces()).filter((t) => t.turn === 'late:3').length, 0);
+await learning.appendChannel({ id: 'p:8', at: Date.now(), kind: 'call', turn: 'late:3', app: lateApp.key, label: lateApp.label, tool: 'press_keys', ok: true });
+const lateReview = await lateLearner.reviewNow();
+assert.equal(lateReview.started, true);
+await lateLearner.settled();
+assert.equal((await learning.readTraces()).filter((t) => t.turn === 'late:3').length, 1);
+assert.ok(lateRequests.at(-1).messages[0].content[0].text.includes('press_keys'));
+
+// --- 3b. R2 regressions: revision stamps, fault isolation, mode/close gating, chronological scoring, torn/null lines, locks ---
+{
+  const prevDir = process.env.WCU_EXPERIENCE_DIR;
+  const injectOnce = async (op, predicate, code, fn) => {
+    const orig = fsp[op];
+    let hit = 0;
+    fsp[op] = async (...args) => {
+      if (!hit && predicate(...args)) {
+        hit++;
+        throw Object.assign(new Error('injected ' + code), { code });
+      }
+      return orig(...args);
+    };
+    syncBuiltinESMExports();
+    try {
+      await fn();
+    } finally {
+      fsp[op] = orig;
+      syncBuiltinESMExports();
+    }
+    assert.equal(hit, 1, `expected injected ${op}/${code} to trigger`);
+  };
+  const makeIsoLearner = (sub, reviewFn = async () => {}) => {
+    const subDir = path.join(dir, 'iso-' + sub);
+    mkdir(subDir, { recursive: true });
+    process.env.WCU_EXPERIENCE_DIR = subDir;
+    const h = {};
+    const warnings = [];
+    const prompts = [];
+    let currentMode = 'auto';
+    let dispose = () => {};
+    let clock = Date.now();
+    const tick = (ms = 100) => (clock += ms);
+    const s = { id: 's', requestHeader: () => ({ config: { provider: 'stub', model: 'local' } }) };
+    const l = installLearner(
+      {
+        on: (k, f) => (h[k] = f),
+        effect(fn) {
+          dispose = fn();
+        },
+        logger: { warn: (...p) => warnings.push(String(p.at(-1))) }
+      },
+      {
+        getSettings: () => ({ learningMode: currentMode, learningFrequency: 'tasks20' }),
+        now: () => clock,
+        review: async (_c, _r, input) => {
+          prompts.push(input);
+          await reviewFn();
+          return '{"notes":[],"retire":[]}';
+        }
+      }
+    );
+    const makeRec = (n, tool = 'find', id = `${tool}-${n}`, app = 'web:fixture.test') => ({
+      turn: `s:${n}`,
+      kind: 'call',
+      tool,
+      id,
+      app,
+      at: clock,
+      ok: true
+    });
+    const emitTurn = async (n, rs = [], kind = 'done') => {
+      tick();
+      await h['tools/execute'](
+        { name: 'windows_computer_use_find', arguments: {}, agent: { session: s, phase: { kind: 'running', turn: n } } },
+        async () => ({ isError: false })
+      );
+      if (rs.length) await learning.appendChannelBatch(rs);
+      h['session/event'](s, { type: 'turn/end', data: { turn: n, reason: { kind } } });
+    };
+    const runTurn = async (...args) => {
+      await emitTurn(...args);
+      await l.settled();
+    };
+    return {
+      subDir,
+      learner: l,
+      prompts,
+      warnings,
+      makeRec,
+      emitTurn,
+      runTurn,
+      tick,
+      getClock: () => clock,
+      setClock: (v) => (clock = v),
+      setMode: (m) => (currentMode = m),
+      close: () => dispose()
+    };
+  };
+  try {
+    // Late step after review, during review (public 20-turn auto trigger), same-ms/clock-rollback, duplicate id no-op.
+    for (const variant of ['afterReview', 'publicDuringReview']) {
+      let release, started;
+      const gate = new Promise((r) => (release = r));
+      const ready = new Promise((r) => (started = r));
+      const env = makeIsoLearner(variant, async () => {
+        started();
+        await gate;
+      });
+      await mkdir(env.subDir, { recursive: true });
+      if (variant === 'afterReview') {
+        await env.runTurn(1, [env.makeRec(1, 'find')]);
+        assert.equal((await env.learner.reviewNow()).started, true);
+        await ready;
+        release();
+        await env.learner.settled();
+        // Same-millisecond late arrival (no tick!) must still advance trace revision strictly above reviewedUntil.
+        await learning.appendChannel(env.makeRec(1, 'click'));
+        const second = await env.learner.reviewNow();
+        await env.learner.settled();
+        assert.equal(second.started, true);
+        assert.ok(env.prompts[0].includes('find') && !env.prompts[0].includes('click'));
+        assert.ok(env.prompts[1].includes('click'));
+        // Duplicate id must not re-mark pending.
+        await learning.appendChannel(env.makeRec(1, 'click'));
+        assert.deepEqual(await env.learner.reviewNow(), { started: false, reason: 'nothingNew' });
+        // Clock rollback on next turn must still be pending.
+        env.setClock(env.getClock() - 500);
+        await env.runTurn(2, [env.makeRec(2, 'scroll')]);
+        assert.equal((await env.learner.reviewNow()).started, true);
+        await env.learner.settled();
+      } else {
+        for (let i = 1; i < 20; i++) await env.runTurn(i, [env.makeRec(i, 'find')]);
+        await env.emitTurn(20, [env.makeRec(20, 'find')]);
+        await ready;
+        await learning.appendChannel(env.makeRec(20, 'click'));
+        await env.emitTurn(21, []);
+        for (let i = 0; i < 40; i++) {
+          const t20 = (await learning.readTraces()).find((t) => t.turn === 's:20');
+          if (t20?.steps.length === 2) break;
+          await delay(10);
+        }
+        release();
+        await env.learner.settled();
+        const second = await env.learner.reviewNow();
+        await env.learner.settled();
+        assert.equal(second.started, true);
+        assert.ok(env.prompts.some((text) => text.includes('click')));
+      }
+    }
+
+    // Parallel reviewNow race -> exactly 1 model request; mode=off or close() while waiting on lock -> 0 model requests.
+    {
+      const env = makeIsoLearner('parallel-race', () => delay(80));
+      await mkdir(env.subDir, { recursive: true });
+      await env.runTurn(1, [env.makeRec(1)]);
+      const res = await Promise.all(Array.from({ length: 5 }, () => env.learner.reviewNow()));
+      await env.learner.settled();
+      assert.equal(res.filter((r) => r.started).length, 1);
+      assert.equal(env.prompts.length, 1);
+    }
+    for (const action of ['off', 'close']) {
+      const env = makeIsoLearner('gate-' + action);
+      await mkdir(env.subDir, { recursive: true });
+      await env.runTurn(1, [env.makeRec(1)]);
+      const lock = path.join(env.subDir, 'calls.jsonl.lock');
+      writeFileSync(lock, 'gate-lock', { flag: 'wx' });
+      try {
+        const pending = env.learner.reviewNow();
+        await delay(60);
+        assert.equal(env.prompts.length, 0);
+        if (action === 'off') env.setMode('off');
+        else env.close();
+        unlink(lock).catch(() => {});
+        const out = await pending;
+        await env.learner.settled();
+        assert.equal(out.started, false);
+        assert.equal(env.prompts.length, 0, `${action} during review prep must not invoke model`);
+      } finally {
+        await unlink(lock).catch(() => {});
+      }
+    }
+
+    // Fault isolation: traceRead EBUSY preserves history; ENOSPC rename & EACCES score isolate buckets and retry cleanly.
+    {
+      const env = makeIsoLearner('fault-traceRead');
+      await mkdir(env.subDir, { recursive: true });
+      await env.runTurn(1, [env.makeRec(1)]);
+      await env.runTurn(2, [env.makeRec(2)]);
+      await injectOnce('readFile', (f) => String(f).endsWith('traces.jsonl'), 'EBUSY', () => env.runTurn(3, [env.makeRec(3)]));
+      assert.deepEqual((await learning.readTraces()).map((t) => t.turn), ['s:1', 's:2', 's:3']);
+    }
+    {
+      const env = makeIsoLearner('fault-upsert');
+      await mkdir(env.subDir, { recursive: true });
+      await env.runTurn(1, [env.makeRec(1)]);
+      await env.runTurn(2, [env.makeRec(2)]);
+      await learning.appendChannelBatch([env.makeRec(1, 'click'), env.makeRec(2, 'invoke')]);
+      await injectOnce('rename', (_a, b) => String(b).endsWith('traces.jsonl'), 'ENOSPC', () => env.runTurn(3, [env.makeRec(3)]));
+      await env.runTurn(4, [env.makeRec(4)]);
+      const traces = await learning.readTraces();
+      assert.deepEqual(traces.map((t) => t.turn).sort(), ['s:1', 's:2', 's:3', 's:4']);
+      assert.deepEqual(traces.find((t) => t.turn === 's:1').steps.map((s) => s.tool), ['find', 'click']);
+      assert.deepEqual(traces.find((t) => t.turn === 's:2').steps.map((s) => s.tool), ['find', 'invoke']);
+    }
+    {
+      const env = makeIsoLearner('fault-score');
+      await mkdir(env.subDir, { recursive: true });
+      const app = learning.appForImage('ScoreIso.exe');
+      const note = (await learning.saveNote(app, { text: 'Score isolation note.' })).note;
+      await env.runTurn(1, [env.makeRec(1)]);
+      await learning.appendChannel(env.makeRec(1, 'invoke'));
+      const shownRec = { kind: 'shown', app: app.key, turn: 's:2', at: env.getClock(), id: 'sh2', ids: [note.id] };
+      await injectOnce('readFile', (f) => String(f).includes(path.sep + 'apps' + path.sep), 'EACCES', () =>
+        env.runTurn(2, [shownRec, env.makeRec(2)])
+      );
+      await env.runTurn(3, [env.makeRec(3)]);
+      assert.equal((await learning.readApp(app.key)).notes[0].shown, 1);
+      assert.deepEqual((await learning.readTraces()).map((t) => t.turn), ['s:1', 's:2', 's:3']);
+      assert.deepEqual((await learning.readTraces()).find((t) => t.turn === 's:1').steps.map((s) => s.tool), ['find', 'invoke']);
+    }
+
+    // Chronological scoring: late win in same batch (err, err, done-late, err -> streak=1, off=false)
+    // and older late failure after newer win (err x3, err-late@4, done@5 -> streak=0).
+    {
+      const env = makeIsoLearner('score-lateWin');
+      await mkdir(env.subDir, { recursive: true });
+      const app = learning.appForImage('ClockWin.exe');
+      const note = (await learning.saveNote(app, { text: 'Chronological win.' })).note;
+      const shown = (n) => ({ turn: 's:' + n, id: 'w:' + n, at: env.getClock(), kind: 'shown', app: app.key, ids: [note.id] });
+      await env.runTurn(1, [shown(1)], 'error');
+      await env.runTurn(2, [shown(2)], 'error');
+      await env.runTurn(3, [], 'done');
+      await learning.appendChannel(shown(3));
+      await env.runTurn(4, [shown(4)], 'error');
+      const n1 = (await learning.readApp(app.key)).notes[0];
+      assert.deepEqual([n1.shown, n1.wins, n1.losses, n1.streak, n1.off], [4, 1, 3, 1, false]);
+    }
+    {
+      const env = makeIsoLearner('score-rollover');
+      await mkdir(env.subDir, { recursive: true });
+      const app = learning.appForImage('ClockRoll.exe');
+      const note = (await learning.saveNote(app, { text: 'No stale streak clobber.' })).note;
+      const shown = (n) => ({ turn: 's:' + n, id: 'r:' + n, at: env.getClock(), kind: 'shown', app: app.key, ids: [note.id] });
+      for (let n = 1; n <= 3; n++) await env.runTurn(n, [shown(n)], 'error');
+      await env.runTurn(4, [], 'error');
+      const late4 = shown(4);
+      await env.runTurn(5, [shown(5)], 'done');
+      await learning.appendChannel(late4);
+      await env.runTurn(6, [], 'done');
+      const n1 = (await learning.readApp(app.key)).notes[0];
+      assert.deepEqual([n1.shown, n1.wins, n1.losses, n1.streak], [5, 1, 4, 0]);
+    }
+
+    // >500 records keep tail failure; damaged null/non-object lines & torn tail without trailing newline do not swallow next records.
+    {
+      const env = makeIsoLearner('tail-and-corrupt');
+      await mkdir(env.subDir, { recursive: true });
+      const recs = Array.from({ length: 501 }, (_, i) => env.makeRec(1, 'step' + i, 't-' + i));
+      recs[500].ok = false;
+      await env.runTurn(1, recs);
+      const t1 = (await learning.readTraces()).find((t) => t.turn === 's:1');
+      assert.equal(t1.steps.at(-1).tool, 'step500');
+      assert.equal(t1.steps.at(-1).ok, false);
+      writeFileSync(path.join(env.subDir, 'calls.jsonl'), 'null\n123\n{"kind":"torn');
+      await env.runTurn(2, [env.makeRec(2, 'find'), env.makeRec(2, 'click')]);
+      const t2 = (await learning.readTraces()).find((t) => t.turn === 's:2');
+      assert.deepEqual(t2.steps.map((s) => s.tool), ['find', 'click']);
+    }
+
+    // Multi-process lock identity & handover: abrupt, unlinkBusy, exitGap, live-stale not stolen, dead-stale reclaimed.
+    const spawnLockHelper = async (mode, group) => {
+      const folder = path.join(dir, 'lock-mp-' + group);
+      await mkdir(folder, { recursive: true });
+      const child = fork(import.meta.filename, ['--lock-helper', mode, folder], { silent: true, windowsHide: true });
+      const done = once(child, 'exit');
+      const [msg] = await once(child, 'message');
+      return {
+        child,
+        msg,
+        done,
+        go: () => child.send('go'),
+        end: async () => {
+          child.send('go');
+          return (await done)[0];
+        },
+        lockPath: path.join(folder, 'calls.jsonl.lock')
+      };
+    };
+    for (const mode of ['abrupt', 'unlinkBusy', 'normal']) {
+      const a = await spawnLockHelper(mode, mode);
+      assert.equal(a.msg, 'held');
+      assert.equal(existsSync(a.lockPath), true);
+      await a.end();
+      assert.equal(existsSync(a.lockPath), false, `${mode} lock must be cleaned up`);
+    }
+    {
+      const a = await spawnLockHelper('exitGap', 'gap');
+      assert.equal(a.msg, 'held');
+      const removed = once(a.child, 'message');
+      a.go();
+      await removed;
+      const b = await spawnLockHelper('normal', 'gap');
+      assert.equal(b.msg, 'held');
+      assert.equal(existsSync(b.lockPath), true);
+      await a.end();
+      assert.equal(existsSync(b.lockPath), true, 'exiting during release gap must never delete next holder lock');
+      await b.end();
+      assert.equal(existsSync(b.lockPath), false);
+    }
+    {
+      const a = await spawnLockHelper('normal', 'stale-live');
+      assert.equal(a.msg, 'held');
+      const old = new Date(Date.now() - 15000);
+      utimesSync(a.lockPath, old, old);
+      const b = await spawnLockHelper('normal', 'stale-live');
+      assert.equal(b.msg, 'error:EXPERIENCE_BUSY', 'live holder lock >10s must not be stolen');
+      assert.equal(existsSync(a.lockPath), true);
+      await a.end();
+      assert.equal(existsSync(a.lockPath), false);
+    }
+    {
+      const a = await spawnLockHelper('normal', 'stale-dead');
+      assert.equal(a.msg, 'held');
+      a.child.kill('SIGKILL');
+      await a.done;
+      const old = new Date(Date.now() - 15000);
+      utimesSync(a.lockPath, old, old);
+      const b = await spawnLockHelper('normal', 'stale-dead');
+      assert.equal(b.msg, 'held', 'dead holder stale lock must be reclaimed');
+      await b.end();
+      assert.equal(existsSync(b.lockPath), false);
+    }
+    // Production reviewWithModel gate: switching mode to off/explicit while llm.prepareCall is pending
+    // must abort and never invoke call.stream.
+    for (const targetMode of ['off', 'explicit', 'auto']) {
+      const subDir = path.join(dir, 'iso-prepare-' + targetMode);
+      await mkdir(subDir, { recursive: true });
+      process.env.WCU_EXPERIENCE_DIR = subDir;
+      let currentMode = 'auto';
+      let releasePrepare, enteredPrepare;
+      const prepareGate = new Promise((r) => (releasePrepare = r));
+      const prepareEntered = new Promise((r) => (enteredPrepare = r));
+      let streamCalls = 0;
+      let lastSignal = null;
+      const h = {};
+      const stubLlm = {
+        async prepareCall(_opts, signal) {
+          lastSignal = signal;
+          enteredPrepare();
+          await prepareGate;
+          return {
+            config: {},
+            async *stream() {
+              streamCalls++;
+              yield { type: 'text-delta', text: '{"notes":[],"retire":[]}' };
+              yield { type: 'finish', reason: { kind: 'stop' } };
+            }
+          };
+        }
+      };
+      const sessionObj = { id: 'p', requestHeader: () => ({ config: { provider: 'stub', model: 'local' } }) };
+      const prodLearner = installLearner(
+        { on: (k, f) => (h[k] = f), get: (k) => (k === 'llm' ? stubLlm : undefined), effect() {}, logger: { warn() {} } },
+        { getSettings: () => ({ learningMode: currentMode, learningFrequency: 'tasks20' }) }
+      );
+      await h['tools/execute'](
+        { name: 'windows_computer_use_find', arguments: {}, agent: { session: sessionObj, phase: { kind: 'running', turn: 1 } } },
+        async () => ({ isError: false })
+      );
+      await learning.appendChannel({ turn: 'p:1', kind: 'call', tool: 'find', id: 'pm-1', app: 'web:prepare.test', at: Date.now(), ok: true });
+      h['session/event'](sessionObj, { type: 'turn/end', data: { turn: 1, reason: { kind: 'done' } } });
+      await prodLearner.settled();
+      const started = await prodLearner.reviewNow();
+      assert.equal(started.started, true);
+      await prepareEntered;
+      currentMode = targetMode;
+      releasePrepare();
+      await prodLearner.settled();
+      if (targetMode === 'auto') {
+        assert.equal(streamCalls, 1);
+      } else {
+        assert.equal(streamCalls, 0, `switching to ${targetMode} during prepareCall must block call.stream`);
+        assert.equal(lastSignal.aborted, true, `switching to ${targetMode} during prepareCall must abort signal`);
+      }
+    }
+
+    // 16-turn boundary + ENOSPC: s:1 late click must stay retryable even when turn 17 enters,
+    // and when 16 prior turns are all dirty, turn 17 must not be prematurely evicted.
+    {
+      const env = makeIsoLearner('boundary-16');
+      await mkdir(env.subDir, { recursive: true });
+      for (let i = 1; i <= 16; i++) await env.runTurn(i, [env.makeRec(i, 'find')]);
+      await learning.appendChannel(env.makeRec(1, 'click'));
+      await injectOnce('rename', (_a, b) => String(b).endsWith('traces.jsonl'), 'ENOSPC', () =>
+        env.runTurn(17, [env.makeRec(17, 'find')])
+      );
+      await env.runTurn(18, [env.makeRec(18, 'find')]);
+      const traces = await learning.readTraces();
+      assert.equal(traces.length, 18);
+      assert.deepEqual(traces.find((t) => t.turn === 's:1').steps.map((s) => s.tool), ['find', 'click']);
+    }
+    {
+      const env = makeIsoLearner('window-all-dirty');
+      await mkdir(env.subDir, { recursive: true });
+      const origRename = fsp.rename;
+      let failAll = true;
+      fsp.rename = async (a, b, ...rest) => {
+        if (failAll && String(b).endsWith('traces.jsonl')) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+        return origRename(a, b, ...rest);
+      };
+      syncBuiltinESMExports();
+      try {
+        for (let i = 1; i <= 17; i++) await env.runTurn(i, [env.makeRec(i, 'find')]);
+      } finally {
+        failAll = false;
+        fsp.rename = origRename;
+        syncBuiltinESMExports();
+      }
+      await env.runTurn(18, [env.makeRec(18, 'find')]);
+      const traces = await learning.readTraces();
+      assert.equal(traces.length, 18, 'all 17 dirty turns + turn 18 must survive disk-full recovery');
+    }
+
+    // Revision ordering in reviewInput & appendTrace: late update to an older turn (turn 5 in tasks20,
+    // or turn 1 in 13-turn manual review) moves to the latest 12 window and is seen by the model.
+    {
+      const env = makeIsoLearner('autolate-20');
+      await mkdir(env.subDir, { recursive: true });
+      for (let i = 1; i <= 19; i++) await env.runTurn(i, [env.makeRec(i, 'find')]);
+      await learning.appendChannel(env.makeRec(5, 'click'));
+      await env.runTurn(20, [env.makeRec(20, 'find')]);
+      assert.equal(env.prompts.length, 1);
+      assert.ok(env.prompts[0].includes('click'), 'auto-review on turn 20 must include late click from turn 5');
+    }
+    {
+      const env = makeIsoLearner('manual-13');
+      await mkdir(env.subDir, { recursive: true });
+      for (let i = 1; i <= 13; i++) await env.runTurn(i, [env.makeRec(i, 'find')]);
+      await learning.appendChannel(env.makeRec(1, 'click'));
+      assert.equal((await env.learner.reviewNow()).started, true);
+      await env.learner.settled();
+      assert.ok(env.prompts[0].includes('click'), 'manual review of 13 turns must include late click from turn 1');
+    }
+
+    // Cross-batch late win correction: turn 3 done arriving at turn 5 reconciles auto-off back to streak=1/off=false,
+    // while never overriding a manual setNoteOff(..., true).
+    {
+      const env = makeIsoLearner('score-cross-batch');
+      await mkdir(env.subDir, { recursive: true });
+      const app = learning.appForImage('CrossBatch.exe');
+      const autoNote = (await learning.saveNote(app, { text: 'Auto off reversible by late win.' })).note;
+      const manualNote = (await learning.saveNote(app, { text: 'Manual off must stay off.' })).note;
+      const shownBoth = (n, t) => ({ turn: 's:' + n, id: 'cb:' + n, at: t, kind: 'shown', app: app.key, ids: [autoNote.id, manualNote.id] });
+      await env.runTurn(1, [shownBoth(1, env.getClock() + 100)], 'error');
+      await env.runTurn(2, [shownBoth(2, env.getClock() + 100)], 'error');
+      await env.runTurn(3, [], 'done');
+      const late3 = shownBoth(3, env.getClock());
+      await env.runTurn(4, [shownBoth(4, env.getClock() + 100)], 'error');
+      // After turn 4, both hit 3 consecutive failures -> auto-disabled; manually disable manualNote as well.
+      assert.equal((await learning.readApp(app.key)).notes.find((n) => n.id === autoNote.id).off, true);
+      await learning.setNoteOff(app.key, manualNote.id, true);
+      await learning.appendChannel(late3);
+      await env.runTurn(5, [], 'done');
+      const afterNotes = (await learning.readApp(app.key)).notes;
+      const a = afterNotes.find((n) => n.id === autoNote.id);
+      const m = afterNotes.find((n) => n.id === manualNote.id);
+      assert.deepEqual([a.shown, a.wins, a.losses, a.streak, a.off], [4, 1, 3, 1, false]);
+      assert.deepEqual([m.shown, m.wins, m.losses, m.streak, m.off], [4, 1, 3, 1, true]);
+    }
+
+    // Lock edge regressions: live-lock heartbeat refreshes mtimeMs so long writers never hit LOCK_HARD_STALE_MS;
+    // unreadable stale lock (6x EACCES) never steals live lock; release read failure self-recovers;
+    // persistent stale unlink EBUSY respects 3s deadline.
+    {
+      const beatFile = path.join(dir, 'lock-heartbeat', 'calls.jsonl');
+      const beatLock = beatFile + '.lock';
+      await learning.withLock(beatFile, async () => {
+        const staleDate = new Date(Date.now() - 150000);
+        utimesSync(beatLock, staleDate, staleDate);
+        let ageMs = Infinity;
+        for (let i = 0; i < 60; i++) {
+          await delay(100);
+          ageMs = Date.now() - (await fsp.stat(beatLock)).mtimeMs;
+          if (ageMs < 5000) break;
+        }
+        assert.ok(ageMs < 5000, `lock heartbeat must refresh mtimeMs for live long holders (age=${ageMs} ms)`);
+      });
+      assert.equal(existsSync(beatLock), false);
+    }
+    // Stale-lock handover race: if a >120s stale lock is replaced by a fresh live lock between stat()
+    // and inspectLockOwner(), the acquirer must read the fresh lock's own mtime from the same handle
+    // and refuse to delete it.
+    {
+      const handDir = path.join(dir, 'lock-mp-stale-handover');
+      await mkdir(handDir, { recursive: true });
+      const handFile = path.join(handDir, 'calls.jsonl');
+      const handLock = handFile + '.lock';
+      writeFileSync(handLock, JSON.stringify({ pid: process.pid, token: 'old-expired' }), 'utf8');
+      const old = new Date(Date.now() - 150000);
+      utimesSync(handLock, old, old);
+      let swapped = false;
+      let freshHolder = null;
+      const origStat = fsp.stat;
+      fsp.stat = async (f, ...rest) => {
+        const info = await origStat(f, ...rest);
+        if (!swapped && f === handLock) {
+          swapped = true;
+          await unlink(handLock);
+          freshHolder = await spawnLockHelper('normal', 'stale-handover');
+          assert.equal(freshHolder.msg, 'held');
+        }
+        return info;
+      };
+      syncBuiltinESMExports();
+      try {
+        await assert.rejects(learning.withLock(handFile, async () => 'stole-fresh'), (err) => err?.code === 'EXPERIENCE_BUSY');
+        assert.equal(existsSync(handLock), true, 'fresh lock acquired during handover must not be deleted');
+      } finally {
+        fsp.stat = origStat;
+        syncBuiltinESMExports();
+        if (freshHolder) await freshHolder.end();
+      }
+      assert.equal(existsSync(handLock), false);
+    }
+    {
+      const a = await spawnLockHelper('normal', 'stale-eacces');
+      assert.equal(a.msg, 'held');
+      const old = new Date(Date.now() - 21000);
+      utimesSync(a.lockPath, old, old);
+      const b = await spawnLockHelper('readEacces', 'stale-eacces');
+      assert.equal(b.msg, 'error:EXPERIENCE_BUSY', 'transient read EACCES on stale lock must never delete live lock');
+      assert.equal(existsSync(a.lockPath), true);
+      await a.end();
+      assert.equal(existsSync(a.lockPath), false);
+    }
+    {
+      const selfFile = path.join(dir, 'lock-self-recover', 'calls.jsonl');
+      const selfLock = selfFile + '.lock';
+      const origOpen = fsp.open;
+      let blockReads = true;
+      fsp.open = async (f, flags, ...rest) => {
+        if (blockReads && f === selfLock && flags === 'r') throw Object.assign(new Error('sim EACCES'), { code: 'EACCES' });
+        return origOpen(f, flags, ...rest);
+      };
+      syncBuiltinESMExports();
+      try {
+        await learning.withLock(selfFile, async () => 'first');
+      } finally {
+        blockReads = false;
+        fsp.open = origOpen;
+        syncBuiltinESMExports();
+      }
+      assert.equal(existsSync(selfLock), true, 'lock remained during simulated persistent read EACCES');
+      const second = await learning.withLock(selfFile, async () => 'recovered');
+      assert.equal(second, 'recovered');
+      assert.equal(existsSync(selfLock), false);
+    }
+    {
+      const busyFile = path.join(dir, 'lock-stale-busy', 'calls.jsonl');
+      const busyLock = busyFile + '.lock';
+      await mkdir(path.dirname(busyFile), { recursive: true });
+      writeFileSync(busyLock, 'legacy-stuck');
+      const old = new Date(Date.now() - 20000);
+      utimesSync(busyLock, old, old);
+      const origUnlink = fsp.unlink;
+      fsp.unlink = async (f, ...rest) => {
+        if (f === busyLock) throw Object.assign(new Error('stuck EBUSY'), { code: 'EBUSY' });
+        return origUnlink(f, ...rest);
+      };
+      syncBuiltinESMExports();
+      const t0 = Date.now();
+      try {
+        await assert.rejects(learning.withLock(busyFile, async () => 'never'), (err) => err?.code === 'EXPERIENCE_BUSY');
+      } finally {
+        fsp.unlink = origUnlink;
+        syncBuiltinESMExports();
+        await unlink(busyLock).catch(() => {});
+      }
+      assert.ok(Date.now() - t0 < 5500, 'persistent stale unlink EBUSY must honor shared 3s lock deadline');
+    }
+  } finally {
+    process.env.WCU_EXPERIENCE_DIR = prevDir;
+  }
+}
 report.adapter = true;
 
 // --- 4. Server: batch experience, notes with observations, auto records -----
@@ -384,31 +1127,15 @@ try {
   await invoke('set_value', { elementId: city.id, value: 'private-secret-4711' });
   await invoke('find', { browserTab: tab2, query: 'Save', controlType: 'Button' });
   await invoke('invoke', { elementId: 'b9:t9:e1' }, true);
-  const parseChannel = (text) => {
-    const rawLines = text.trim().split('\n').filter(Boolean);
-    const parsed = [];
-    for (const line of rawLines) {
-      try {
-        parsed.push(JSON.parse(line));
-      } catch {
-        // Tolerate a mid-write torn line while polling; verified zero after flush below.
-      }
-    }
-    return { parsed, skipped: rawLines.length - parsed.length };
-  };
-  let snapshot = { parsed: [], skipped: 0 };
-  let calls = [];
-  for (let i = 0; i < 50 && calls.length < 5; i++) {
-    await delay(100);
-    snapshot = parseChannel(await channel());
-    calls = snapshot.parsed.filter((line) => line.kind === 'call' && line.turn === 'srv:7');
-  }
-  assert.equal(snapshot.skipped, 0, 'channel file must not contain torn JSON lines');
-  // These 5 records correspond strictly to the 5 non-quiet invoke() calls after setTurn(7).
+  // Responses now flush call records before returning, so immediate read sees all 5 with zero torn lines.
+  const rawImmediate = (await channel()).trim().split('\n').filter(Boolean);
+  const parsedImmediate = rawImmediate.map((line) => JSON.parse(line));
+  const calls = parsedImmediate.filter((line) => line.kind === 'call' && line.turn === 'srv:7');
   assert.deepEqual(
     calls.map((line) => line.tool),
     ['set_value', 'find', 'set_value', 'find', 'invoke']
   );
+  assert.ok(calls.every((line) => typeof line.id === 'string' && line.id.length > 0));
   const findCall = calls.find((line) => line.tool === 'find' && line.control === 'Button "Save"');
   assert.ok(findCall, 'expected find Button "Save" call record');
   assert.equal(findCall.app, siteKey);
@@ -418,6 +1145,189 @@ try {
   assert.equal(setCall.ok, true);
   assert.ok(calls.some((line) => line.tool === 'invoke' && line.ok === false && line.error));
   assert.ok(!(await channel()).includes('private-secret-4711'));
+  client.close();
+  client = null;
+
+  // --- 5. Stress: rapid 20 calls -> immediate takeChannel, graceful stdin EOF drain & cancel priority ---
+  const launchIsolated = (storeDir, actFile) =>
+    new McpTestClient(process.execPath, [path.resolve(import.meta.dirname, '../mcp/server.mjs')], {
+      env: {
+        ...process.env,
+        WCU_TEST_NO_TAKEOVER: '1',
+        WCU_INDICATOR: '0',
+        WCU_EXPERIENCE_DIR: storeDir,
+        WCU_ACTIVITY_FILE: actFile,
+        WCU_LEARNING_MODE: 'auto',
+        WCU_BROWSER_HEADLESS: '1',
+        WCU_BROWSER_VISIBLE: '0',
+        WCU_BROWSER_EXTENSION_SETUP: '0',
+        WCU_COMPUTER_USE_ENABLED: '0',
+        WCU_BROWSER_ENABLED: '1',
+        WCU_TOOL_MODE: 'full'
+      }
+    });
+  const prevExpDir = process.env.WCU_EXPERIENCE_DIR;
+  try {
+    // 5a. 20 rapid sequential calls -> immediate takeChannel sees all 20/20 with 0 late leftovers.
+    const rapidStore = path.join(dir, 'rapid-store');
+    const rapidAct = path.join(dir, 'rapid-act.json');
+    await writeFile(rapidAct, JSON.stringify({ active: true, sessionId: 'rapid', turn: 1 }), 'utf8');
+    process.env.WCU_EXPERIENCE_DIR = rapidStore;
+    client = launchIsolated(rapidStore, rapidAct);
+    await client.init();
+    const rapidStart = Date.now();
+    for (let i = 0; i < 20; i++) {
+      await invoke('invoke', { elementId: 'bad:' + i }, true);
+    }
+    const rapidImmediate = await learning.takeChannel({ turn: 'rapid:1', since: rapidStart, until: Date.now() });
+    assert.equal(rapidImmediate.length, 20, 'all 20 rapid calls must be flushed before turn/end takeChannel');
+    assert.equal(new Set(rapidImmediate.map((r) => r.id)).size, 20);
+    client.child.stdin.end();
+    const rapidExit = await new Promise((resolve) => client.child.once('exit', (code) => resolve(code)));
+    client = null;
+    assert.equal(rapidExit, 0);
+    assert.equal(existsSync(path.join(rapidStore, 'calls.jsonl.lock')), false);
+    assert.equal((await learning.takeChannel({ turn: 'rapid:1', since: rapidStart, until: Date.now() })).length, 0);
+
+    // 5b. 5 failed calls followed immediately by stdin EOF -> exits 0, all 5 rows saved, no lock left.
+    const exitStore = path.join(dir, 'exit-store');
+    const exitAct = path.join(dir, 'exit-act.json');
+    await writeFile(exitAct, JSON.stringify({ active: true, sessionId: 'eof', turn: 1 }), 'utf8');
+    process.env.WCU_EXPERIENCE_DIR = exitStore;
+    client = launchIsolated(exitStore, exitAct);
+    await client.init();
+    for (let i = 0; i < 5; i++) {
+      await invoke('invoke', { elementId: 'eof:' + i }, true);
+    }
+    client.child.stdin.end();
+    const eofExit = await new Promise((resolve) => client.child.once('exit', (code) => resolve(code)));
+    client = null;
+    assert.equal(eofExit, 0);
+    assert.equal(existsSync(path.join(exitStore, 'calls.jsonl.lock')), false, 'graceful exit must not leave calls.jsonl.lock');
+    const eofLines = (await readFile(path.join(exitStore, 'calls.jsonl'), 'utf8')).trim().split('\n').filter(Boolean);
+    assert.equal(eofLines.length, 5);
+
+    // 5c. 20 pipelined (concurrent) calls + immediate stdin EOF -> all 20 rows saved, no lock left.
+    const pipeStore = path.join(dir, 'pipe-store');
+    const pipeAct = path.join(dir, 'pipe-act.json');
+    await writeFile(pipeAct, JSON.stringify({ active: true, sessionId: 'pipe', turn: 1 }), 'utf8');
+    process.env.WCU_EXPERIENCE_DIR = pipeStore;
+    client = launchIsolated(pipeStore, pipeAct);
+    await client.init();
+    const pipelined = Array.from({ length: 20 }, (_, i) => invoke('invoke', { elementId: 'pipe:' + i }, true));
+    client.child.stdin.end();
+    await Promise.all(pipelined);
+    const pipeExit = await new Promise((resolve) => client.child.once('exit', (code) => resolve(code)));
+    client = null;
+    assert.equal(pipeExit, 0);
+    assert.equal(existsSync(path.join(pipeStore, 'calls.jsonl.lock')), false);
+    const pipeLines = (await readFile(path.join(pipeStore, 'calls.jsonl'), 'utf8')).trim().split('\n').filter(Boolean);
+    assert.equal(pipeLines.length, 20);
+
+    // 5d. Cancellation wakes flush wait immediately under a contended calls.jsonl.lock,
+    // and graceful exit still drains cleanly once the external lock is released.
+    const lockStore = path.join(dir, 'lock-store');
+    const lockAct = path.join(dir, 'lock-act.json');
+    await writeFile(lockAct, JSON.stringify({ active: true, sessionId: 'lock', turn: 1 }), 'utf8');
+    process.env.WCU_EXPERIENCE_DIR = lockStore;
+    await mkdir(lockStore, { recursive: true });
+    const extLock = path.join(lockStore, 'calls.jsonl.lock');
+    await (await open(extLock, 'wx')).close();
+    try {
+      client = launchIsolated(lockStore, lockAct);
+      await client.init();
+      const cancelId = client.next;
+      const t0 = Date.now();
+      const callPromise = client.call('windows_computer_use_invoke', { elementId: 'blocked:1' });
+      await delay(80);
+      client.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: cancelId } }) + '\n');
+      const cancelResult = await callPromise;
+      const elapsed = Date.now() - t0;
+      assert.equal(cancelResult.isError, true);
+      assert.ok(elapsed < 700, `cancellation must wake learning flush wait promptly (took ${elapsed} ms)`);
+      // Start graceful EOF while external lock is still held, then release external lock after 120ms.
+      client.child.stdin.end();
+      await delay(120);
+      await unlink(extLock);
+      const lockExit = await new Promise((resolve) => client.child.once('exit', (code) => resolve(code)));
+      client = null;
+      assert.equal(lockExit, 0);
+      assert.equal(existsSync(extLock), false);
+      const drainedLines = (await readFile(path.join(lockStore, 'calls.jsonl'), 'utf8')).trim().split('\n').filter(Boolean);
+      assert.equal(drainedLines.length, 1, 'queued record must still drain cleanly on graceful exit once lock frees');
+    } finally {
+      await unlink(extLock).catch(() => {});
+    }
+
+    // 5e. Signed _wcuTraceScope freezes turn across mid-call activity.json flip, shown+call share one <=1000ms wait cap,
+    // and quiet observation (accessibility_tree) still flushes shown before response.
+    const mixStore = path.join(dir, 'mix-store');
+    const mixAct = path.join(dir, 'mix-act.json');
+    const mixKey = 'experience-mix-key';
+    await mkdir(mixStore, { recursive: true });
+    await writeFile(mixAct, JSON.stringify({ active: true, sessionId: 'sim', turn: 1 }), 'utf8');
+    process.env.WCU_EXPERIENCE_DIR = mixStore;
+    client = new McpTestClient(process.execPath, [path.resolve(import.meta.dirname, '../mcp/server.mjs')], {
+      env: {
+        ...process.env,
+        WCU_TEST_NO_TAKEOVER: '1',
+        WCU_INDICATOR: '0',
+        WCU_EXPERIENCE_DIR: mixStore,
+        WCU_ACTIVITY_FILE: mixAct,
+        WCU_LEARNING_MODE: 'auto',
+        WCU_BROWSER_HEADLESS: '1',
+        WCU_BROWSER_VISIBLE: '0',
+        WCU_BROWSER_EXTENSION_SETUP: '0',
+        WCU_BROWSER_APP: 'chrome',
+        WCU_BROWSER_PROFILE: path.join(dir, 'mix-browser'),
+        WCU_COMPUTER_USE_ENABLED: '0',
+        WCU_BROWSER_ENABLED: '1',
+        WCU_TOOL_MODE: 'full',
+        WCU_APPROVAL_SECRET: mixKey,
+        WCU_APPROVAL_LEDGER: path.join(dir, 'mix-ledger.json')
+      }
+    });
+    await client.init();
+    const mixTab = (await invoke('set_value', { elementId: 'new-tab', value: url })).opened.id;
+    await learning.saveNote(learning.appForUrl(url), { text: 'Use Save button.' });
+    await writeFile(mixAct, JSON.stringify({ active: true, sessionId: 'sim', turn: 2 }), 'utf8');
+    const mixLock = path.join(mixStore, 'calls.jsonl.lock');
+    writeFileSync(mixLock, 'mix-lock', { flag: 'wx' });
+    let mixMs = 0;
+    try {
+      const t0 = Date.now();
+      const flip = setTimeout(() => writeFileSync(mixAct, JSON.stringify({ active: true, sessionId: 'other', turn: 3 })), 300);
+      const found = await invoke('find', {
+        browserTab: mixTab,
+        query: 'Save',
+        _wcuTraceScope: { sessionId: 'sim', turn: 2, sig: signTraceScope('sim', 2, mixKey) }
+      });
+      clearTimeout(flip);
+      mixMs = Date.now() - t0;
+      assert.ok(found.experience, 'find must attach saved experience note');
+      assert.equal(readFileSync(mixLock, 'utf8'), 'mix-lock');
+    } finally {
+      await unlink(mixLock).catch(() => {});
+    }
+    assert.ok(mixMs < 1700, `shown + call must share one 1000ms flush budget (took ${mixMs} ms)`);
+    await writeFile(mixAct, JSON.stringify({ active: true, sessionId: 'snap', turn: 4 }), 'utf8');
+    const snapTree = await invoke('accessibility_tree', { browserTab: mixTab });
+    assert.ok(snapTree.experience);
+    const mixImmediate = (await readFile(path.join(mixStore, 'calls.jsonl'), 'utf8')).trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    assert.deepEqual(
+      mixImmediate.filter((r) => r.turn === 'sim:2').map((r) => r.kind).sort(),
+      ['call', 'shown']
+    );
+    assert.equal(mixImmediate.some((r) => r.turn === 'other:3'), false);
+    assert.equal(mixImmediate.some((r) => r.turn === 'snap:4' && r.kind === 'shown'), true);
+    client.child.stdin.end();
+    const mixExit = await new Promise((resolve) => client.child.once('exit', (code) => resolve(code)));
+    client = null;
+    assert.equal(mixExit, 0);
+    assert.equal(existsSync(mixLock), false);
+  } finally {
+    process.env.WCU_EXPERIENCE_DIR = prevExpDir;
+  }
   report.server = true;
 } finally {
   client?.close();

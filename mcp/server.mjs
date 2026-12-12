@@ -1131,6 +1131,7 @@ function dispatchNextBackend(proc) {
 function cancelBackendRequest(request) {
   if (request) request.cancelled = true;
   request?.cancelVision?.();
+  request?.cancelLearningWait?.();
   const proc = request?.proc;
   const entry = [...backendWaiters.entries()].find(([, w]) => w.request === request);
   if (!proc || !entry) return;
@@ -2118,7 +2119,7 @@ async function attachExperience(target, resolveApp, request) {
   try {
     const app = await resolveApp();
     if (!app) return;
-    const turn = activityTurn();
+    const turn = learningTurnOf(request);
     lastLearningApp = { app, turn };
 
     // 1. Attach matching saved workflows (works even if learningMode === 'off').
@@ -2154,12 +2155,61 @@ async function attachExperience(target, resolveApp, request) {
     if (!block) return;
     if (!setObservationField(target, 'experience', block)) return;
     shownNotes.set(app.key, { turn, at: Date.now() });
-    await learning.appendChannel({ at: Date.now(), kind: 'shown', turn, app: app.key, ids: notes.map(note => note.id) });
+    queueLearningFlush(request, learningChannel.enqueue([{ at: Date.now(), kind: 'shown', turn, app: app.key, ids: notes.map(note => note.id) }]));
   } catch {}
 }
 // Observations and listings teach nothing by themselves.
 const LEARNING_QUIET = new Set(['health', 'tools', 'list_windows', 'wait', 'screenshot', 'snapshot', 'accessibility_tree', 'element_info']);
-let learningChannelQueue = Promise.resolve();
+const LEARNING_CALL_FLUSH_MS = 1000;
+const LEARNING_SHUTDOWN_DRAIN_MS = 3000;
+const LEARNING_SIGNAL_DRAIN_MS = 500;
+let lastLearningWriteWarnAt = 0;
+const learningChannel = learning.createChannelWriter({
+  onError(error) {
+    const now = Date.now();
+    if (now - lastLearningWriteWarnAt < 60000) return;
+    lastLearningWriteWarnAt = now;
+    const code = typeof error?.code === 'string' && error.code ? error.code : error?.name || 'WRITE_ERROR';
+    try { process.stderr.write(`windows-computer-use: learning channel write failed (${code})\n`); } catch {}
+  }
+});
+function learningTurnOf(request) {
+  const scope = request?.traceScope;
+  if (scope?.sessionId && scope.turn !== null && scope.turn !== undefined) {
+    return `${scope.sessionId}:${scope.turn}`;
+  }
+  if (request && Object.hasOwn(request, 'entryActivityTurn')) return request.entryActivityTurn;
+  return activityTurn();
+}
+function queueLearningFlush(request, promise) {
+  if (!promise) return;
+  if (request?.learningFlushes) request.learningFlushes.push(promise);
+}
+function isUrgentLearningStop(request, result, error) {
+  if (request?.cancelled || request?.takeoverError) return true;
+  if (error) return /COMPUTER_USE_(?:STOPPED|CANCELLED)/.test(String(error?.message ?? error));
+  if (result?.isError === true) {
+    const text = String(result?.content?.find?.(part => part?.type === 'text')?.text ?? '');
+    return /COMPUTER_USE_(?:STOPPED|CANCELLED)/.test(text);
+  }
+  return false;
+}
+function waitLearningFlush(promise, ms, request) {
+  if (!promise || ms <= 0 || request?.cancelled || request?.takeoverError) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (request && request.cancelLearningWait === done) delete request.cancelLearningWait;
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    if (request) request.cancelLearningWait = done;
+    Promise.resolve(promise).then(done, done);
+  });
+}
 function recordCall(name, args, result, error, request) {
   if (learningMode === 'off' || typeof name !== 'string' || !name.startsWith(prefix)) return;
   const tool = name.slice(prefix.length);
@@ -2167,7 +2217,7 @@ function recordCall(name, args, result, error, request) {
   if (LEARNING_QUIET.has(tool) || (tool === 'batch' && plain.experience)) return;
   const frozenScope = request?.traceScope ?? null;
   try {
-    const turn = activityTurn(), data = result ? textData(result) : null;
+    const turn = learningTurnOf(request), data = result ? textData(result) : null;
     const tab = plain.browserTab ?? (typeof plain.elementId === 'string' ? ELEMENT_ID.exec(plain.elementId)?.[1] : undefined);
     let app = tab ? tabSites.get(tab) : plain.nativeWindowHandle !== undefined ? windowPrograms.get(String(plain.nativeWindowHandle)) : undefined;
     if (!app && plain.processId !== undefined) app = programs.get(Number(plain.processId));
@@ -2210,11 +2260,7 @@ function recordCall(name, args, result, error, request) {
       }
     }
     if (learningMode === 'auto' && records.length) {
-      learningChannelQueue = learningChannelQueue
-        .then(async () => {
-          for (const record of records) await learning.appendChannel(record);
-        })
-        .catch(() => {});
+      queueLearningFlush(request, learningChannel.enqueue(records));
     }
   } catch {}
 }
@@ -3044,15 +3090,21 @@ export async function handleRequest(message, notify = send) {
   if (method === "tools/call") {
     if (catalogOnly && params?.name !== discoveryName) return rpcError(id, -32601, 'Desktop calls must be handled by the isolated worker.');
     if (pendingToolCalls.has(id)) return rpcError(id, -32600, 'Duplicate in-flight request id');
-    const request = { proc: null, notify };
+    const request = { proc: null, notify, entryActivityTurn: activityTurn(), learningFlushes: [] };
     pendingToolCalls.set(id, request);
     try {
       const result = await callTool(params?.name, params?.arguments === undefined ? {} : params.arguments, request);
       recordCall(params?.name, params?.arguments, result, null, request);
+      if (request.learningFlushes.length && !isUrgentLearningStop(request, result, null)) {
+        await waitLearningFlush(Promise.all(request.learningFlushes), LEARNING_CALL_FLUSH_MS, request);
+      }
       if (request.cancelled && !request.batchResult) return { jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: request.takeoverError || "COMPUTER_USE_CANCELLED_AFTER_CURRENT_ACTION" }] } };
       return { jsonrpc: "2.0", id, result };
     } catch (error) {
       recordCall(params?.name, params?.arguments, null, error, request);
+      if (request.learningFlushes.length && !isUrgentLearningStop(request, null, error)) {
+        await waitLearningFlush(Promise.all(request.learningFlushes), LEARNING_CALL_FLUSH_MS, request);
+      }
       return {
         jsonrpc: "2.0",
         id,
@@ -3225,7 +3277,13 @@ function shutdown(code) {
       killBackends();
       visualParser?.close();
       void ownedHiddenDesktop?.dispose();
-      await Promise.allSettled([workflowRecorder.cleanupForClose().catch(() => {}), takeover.close(), browserLaneLoading?.then(lane => lane.shutdown())]);
+      const isSignal = code === 130 || code === 143;
+      await Promise.allSettled([
+        workflowRecorder.cleanupForClose().catch(() => {}),
+        takeover.close(),
+        browserLaneLoading?.then(lane => lane.shutdown()),
+        learningChannel.drain(isSignal ? LEARNING_SIGNAL_DRAIN_MS : LEARNING_SHUTDOWN_DRAIN_MS).catch(() => {})
+      ]);
       process.exit(code);
     });
   }
