@@ -232,6 +232,11 @@ Browser Use adds no extra tool names — pass a tab ID from `list_windows` (`bro
 - **Plugin or update not showing up?** Closing the DSH window leaves it running in the tray — right-click the tray icon, choose **Quit**, and reopen DSH Desktop. Confirm installation targeted the active profile (`desktop` for DSH Desktop).
 - **Clicks or typing had no effect?** Covered click points are rejected for safety, and elevated targets (such as UAC dialogs) are blocked by Windows integrity isolation. Some Chromium, Electron, and WinUI windows ignore background messages — prefer UIA actions or foreground mode.
 - **PowerShell 7 or WSL support?** Windows only; DSH inside WSL (`dsh web`) drives the Windows desktop via WSL interop (`powershell.exe`). Defaults to PowerShell 5.1 (live-tested WinRT OCR); PowerShell 7 OCR is protocol-tested only.
+- **Browser extension says the data folder is not a "private NTFS folder" ([WCU-ACL])?** The extension host writes its secret into a private NTFS folder; when `DSH_HOME` is relocated to a non-system drive root (e.g. `D:\DSH_HOME`), the data folder often inherits `Authenticated Users: Modify` and similar ACLs, so the safety check refuses to install (the host log contains `private NTFS`). First inspect the targets read-only (`root`, `browser-host`, `browser-host\secret`, `browser-extension`):
+  ```powershell
+  icacls "$env:DSH_HOME\dsh-computer-use-win"
+  ```
+  Then make the smallest change based on the inherited / explicit `Allow` rule named in the error: prefer removing the inherited source, and avoid blind `/inheritance:r`, `/T`, or `/reset`; use SIDs (`*S-1-5-18`, `*S-1-5-32-544`) for built-in accounts to avoid non-English localization. Re-run the check by **restarting DSH**, switching the browser selector, or expanding "Can't install the extension? See alternatives" on the extension card and saving a settings change.
 - **Reporting a problem:** Click **Report a problem** at the top right of Settings to save a sanitized diagnostic TXT (input lengths only) to Downloads and open GitHub’s new-issue page, then drag the TXT into the issue after review.
 
 #### 8.2 Data and privacy
@@ -475,6 +480,11 @@ DSH 专用 Chromium 浏览器（Chrome / Edge）采用独立配置，显示窗�
 - **装好或升级后看不到新版？** 最常见原因是只关了窗口、DSH 仍在托盘运行旧版，请右键托盘选 **退出** 后重开，并确认安装到了当前 profile（桌面端为 `desktop`）。
 - **点击或输入没反应？** 目标被遮挡会拒绝点击，管理员权限高于插件的窗口（如 UAC）会被系统隔离拒绝。部分 Chromium / Electron / WinUI 窗口不响应后台消息，优先用 UIA 控件或切前台操作。
 - **支持 WSL 或 PowerShell 7 吗？** 仅支持 Windows，但在 WSL 里跑 `dsh web` 时可通过 WSL 互操作调用 Windows `powershell.exe` 操控桌面。默认使用 PowerShell 5.1（WinRT OCR 实测可用），PowerShell 7 的 OCR 暂仅覆盖协议测试。
+- **浏览器扩展提示数据目录不是「私有 NTFS 目录」（[WCU-ACL]）？** 扩展宿主要把密钥写进私有 NTFS 目录；当 `DSH_HOME` 迁移到非系统盘根目录（如 `D:\DSH_HOME`）时，数据目录常继承 `Authenticated Users: Modify` 等 ACL，安全检查会拒绝安装（宿主日志含 `private NTFS`）。先**只读**查看目标（`root`、`browser-host`、`browser-host\secret`、`browser-extension`）的 ACL：
+  ```powershell
+  icacls "$env:DSH_HOME\dsh-computer-use-win"
+  ```
+  再按报错指出的 inherited / explicit `Allow` 规则**做最小改动**：优先移除继承来源，避免盲用 `/inheritance:r`、`/T`、`/reset`；内置账号用 SID `*S-1-5-18` / `*S-1-5-32-544` 避免非英文系统本地化差异。改完**重启 DSH**、切换浏览器选择器，或在扩展卡片展开「查看替代方案」后保存一次设置，即可重新检查。
 - **遇到问题怎么反馈？** 点设置页右上角 **反馈问题**，自动把脱敏诊断 TXT 存进下载目录并打开 GitHub 新建 Issue 页面（输入文字只留长度），检查无敏感信息后拖入 Issue 即可。
 
 #### 8.2 数据与隐私
