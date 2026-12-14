@@ -12,7 +12,7 @@
   <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-zh-light.png"><img alt="Edge 加载项商店 — 安装 dsh-computer-use-win 浏览器连接扩展" src="assets/diagrams/store-edge-zh-light.png" width="229" height="54"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-zh-light.png"><img alt="Chrome 应用商店 — 安装 dsh-computer-use-win 浏览器连接扩展" src="assets/diagrams/store-chrome-zh-light.png" width="234" height="54"></picture></a>
 </p>
 
-**语言 / Language:** [简体中文](#简体中文) · [English](#english) · [Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) · [npm](https://www.npmjs.com/package/dsh-computer-use-win) · [Issues](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues)
+**语言 / Language:** [简体中文](#简体中文) · [English](#english) · [Wiki](https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki) · [Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) · [npm](https://www.npmjs.com/package/dsh-computer-use-win) · [Issues](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues)
 
 ---
 
@@ -242,7 +242,7 @@ DSH 专用 Chromium 浏览器（Chrome / Edge）采用独立配置，显示窗�
 
 ### 9. 文档与开发
 
-- **详细文档**：[设置与停止](docs/computer-use-settings.md) · [工具参数](docs/wiki/mcp-tools.md) · [工具加载](docs/tool-context.md) · [架构说明](docs/wiki/architecture.md) · [安全说明](docs/wiki/safety.md) · [浏览器排错](docs/browser-setup.md) · [更新日志](CHANGELOG.md)
+- **详细文档**：[Wiki](https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki) · [设置与停止](docs/computer-use-settings.md) · [工具参数](docs/wiki/mcp-tools.md) · [工具加载](docs/tool-context.md) · [架构说明](docs/wiki/architecture.md) · [安全说明](docs/wiki/safety.md) · [浏览器排错](docs/browser-setup.md) · [更新日志](CHANGELOG.md)
 - **本地验证**：独立 MCP 服务零第三方运行依赖。运行 `npm ci` 与 `npm test` 执行 **122 套隔离回归测试**（不发真实键鼠输入，不改已装 DSH 配置）。修改 `assets/diagrams/*.html` 后运行 `node assets/diagrams/render.mjs` 即可用本机 Chrome / Edge 重导出全部中英浅深图件与商店按钮 PNG 并做防溢出自检。
 
 MIT 许可，基于 [cgissing/windows-computer-use](https://github.com/cgissing/windows-computer-use) 衍生，版权与来源见 [THIRD_PARTY.md](THIRD_PARTY.md)。
@@ -485,7 +485,7 @@ Browser Use adds no extra tool names — pass a tab ID from `list_windows` (`bro
 
 ### 9. Docs and development
 
-- **Documentation:** [Settings & stopping](docs/computer-use-settings.md) · [Tool parameters](docs/wiki/mcp-tools.md) · [Tool loading](docs/tool-context.md) · [Architecture](docs/wiki/architecture.md) · [Safety](docs/wiki/safety.md) · [Browser setup (zh)](docs/browser-setup.md) · [Changelog](CHANGELOG.md)
+- **Documentation:** [Wiki](https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki#english) · [Settings & stopping](docs/computer-use-settings.md) · [Tool parameters](docs/wiki/mcp-tools.md) · [Tool loading](docs/tool-context.md) · [Architecture](docs/wiki/architecture.md) · [Safety](docs/wiki/safety.md) · [Browser setup (zh)](docs/browser-setup.md) · [Changelog](CHANGELOG.md)
 - **Local checks:** Zero third-party runtime dependencies for standalone MCP. Run `npm ci` and `npm test` for **122 isolated regression suites** (no real mouse/keyboard input, never touches your DSH profile). After editing `assets/diagrams/*.html`, run `node assets/diagrams/render.mjs` to regenerate all light/dark Chinese and English diagram and button PNGs with built-in layout checks.
 
 MIT License. Derived from [cgissing/windows-computer-use](https://github.com/cgissing/windows-computer-use); see [THIRD_PARTY.md](THIRD_PARTY.md).
