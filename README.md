@@ -232,6 +232,13 @@ DSH 专用 Chromium 浏览器（Chrome / Edge）采用独立配置，显示窗�
 - **装好或升级后看不到新版？** 最常见原因是只关了窗口、DSH 仍在托盘运行旧版，请右键托盘选 **退出** 后重开，并确认安装到了当前 profile（桌面端为 `desktop`）。
 - **点击或输入没反应？** 目标被遮挡会拒绝点击，管理员权限高于插件的窗口（如 UAC）会被系统隔离拒绝。部分 Chromium / Electron / WinUI 窗口不响应后台消息，优先用 UIA 控件或切前台操作。
 - **支持 WSL 或 PowerShell 7 吗？** 仅支持 Windows，但在 WSL 里跑 `dsh web` 时可通过 WSL 互操作调用 Windows `powershell.exe` 操控桌面。默认使用 PowerShell 5.1（WinRT OCR 实测可用），PowerShell 7 的 OCR 暂仅覆盖协议测试。
+- **浏览器扩展装不上 / 一直连不上（宿主状态 `waiting/handshake/disconnected`）？** 扩展宿主要把密钥写进**私有 NTFS 目录**。当 `DSH_HOME` 被迁移到非系统盘根目录（如 `D:\DSH_HOME`）时，数据目录常会继承 `Authenticated Users: Modify`、`Users: ReadAndExecute` 等 ACL，安全检查因此拒绝安装。收紧 ACL 即可（自动取当前账号）：
+  ```powershell
+  $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+  $dir = "$env:DSH_HOME\dsh-computer-use-win"
+  icacls $dir /inheritance:r /grant:r "${me}:(OI)(CI)F" "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F"
+  ```
+  之后在设置页重新开启浏览器扩展，安装会再跑一次检查。
 - **遇到问题怎么反馈？** 点设置页右上角 **反馈问题**，自动把脱敏诊断 TXT 存进下载目录并打开 GitHub 新建 Issue 页面（输入文字只留长度），检查无敏感信息后拖入 Issue 即可。
 
 #### 8.2 数据与隐私
@@ -475,6 +482,13 @@ Browser Use adds no extra tool names — pass a tab ID from `list_windows` (`bro
 - **Plugin or update not showing up?** Closing the DSH window leaves it running in the tray — right-click the tray icon, choose **Quit**, and reopen DSH Desktop. Confirm installation targeted the active profile (`desktop` for DSH Desktop).
 - **Clicks or typing had no effect?** Covered click points are rejected for safety, and elevated targets (such as UAC dialogs) are blocked by Windows integrity isolation. Some Chromium, Electron, and WinUI windows ignore background messages — prefer UIA actions or foreground mode.
 - **PowerShell 7 or WSL support?** Windows only; DSH inside WSL (`dsh web`) drives the Windows desktop via WSL interop (`powershell.exe`). Defaults to PowerShell 5.1 (live-tested WinRT OCR); PowerShell 7 OCR is protocol-tested only.
+- **Browser extension won't install / keeps failing to connect (host state `waiting/handshake/disconnected`)?** The extension host writes its secret into a **private NTFS folder**. When `DSH_HOME` is relocated to a non-system drive root (e.g. `D:\DSH_HOME`), the data folder often inherits `Authenticated Users: Modify` / `Users: ReadAndExecute` ACLs, which the safety check rejects. Restrict the ACL (this picks the current account automatically):
+  ```powershell
+  $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+  $dir = "$env:DSH_HOME\dsh-computer-use-win"
+  icacls $dir /inheritance:r /grant:r "${me}:(OI)(CI)F" "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F"
+  ```
+  Then re-enable the browser extension in settings; the install re-runs the check.
 - **Reporting a problem:** Click **Report a problem** at the top right of Settings to save a sanitized diagnostic TXT (input lengths only) to Downloads and open GitHub’s new-issue page, then drag the TXT into the issue after review.
 
 #### 8.2 Data and privacy

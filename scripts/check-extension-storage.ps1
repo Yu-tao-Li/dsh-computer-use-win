@@ -13,7 +13,9 @@ foreach ($item in @($Root, (Join-Path $Root 'browser-host'), (Join-Path $Root 'b
   if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) { throw 'The plugin data folder must be owned by your account or local administrators.' }
   foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
     if ($rule.AccessControlType -eq 'Allow' -and ($rule.FileSystemRights -band $rights) -and $rule.IdentityReference.Value -notin $trusted) {
-      throw 'Use a private NTFS folder for DSH data. Other accounts have access to the browser connector files.'
+      $who = $rule.IdentityReference.Value
+      try { $who = $rule.IdentityReference.Translate([Security.Principal.NTAccount]).Value } catch { }
+      throw "The plugin data folder is not private: identity '$who' has '$($rule.FileSystemRights)' access to '$item'. Restrict the ACL so only your account, SYSTEM and Administrators are granted, then enable the browser extension again (see README 'Browser extension needs a private data folder')."
     }
   }
 }
