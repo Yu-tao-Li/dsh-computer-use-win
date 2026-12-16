@@ -1871,7 +1871,7 @@ async function createExtensionHarness() {
       '--window-size=1024,768',
       '--remote-debugging-port=0',
       `--user-data-dir=${profileDir}`,
-      fixtureUrl
+      'about:blank'
     ],
     { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true }
   );
@@ -1899,7 +1899,7 @@ async function createExtensionHarness() {
     let pageTarget = null;
     for (let i = 0; i < 60 && !pageTarget; i++) {
       const list = await fetch(`http://127.0.0.1:${debugPort}/json/list`).then((r) => r.json()).catch(() => []);
-      pageTarget = list.find((t) => t.type === 'page' && typeof t.url === 'string' && t.url.startsWith(fixtureOrigin) && t.webSocketDebuggerUrl);
+      pageTarget = list.find((t) => t.type === 'page' && typeof t.url === 'string' && t.url === 'about:blank' && t.webSocketDebuggerUrl);
       if (!pageTarget) await new Promise((r) => setTimeout(r, 100));
     }
     assert.ok(pageTarget, 'Fixture page target must appear in real Chromium');
@@ -1948,6 +1948,9 @@ async function createExtensionHarness() {
       if (r.exceptionDetails) throw new Error(r.exceptionDetails.text || 'Page eval error');
       return r.result?.value;
     };
+    // Navigate the exact page we attached to, after Chromium has finished startup.
+    const navigation = await rawSend('Page.navigate', { url: fixtureUrl });
+    assert.ok(!navigation.errorText, navigation.errorText);
     let pageReady = false;
     for (let i = 0; i < 200; i++) {
       const state = await evalPage('({ ready: document.readyState, href: location.href, hasLog: Boolean(window.__log) })').catch(() => null);

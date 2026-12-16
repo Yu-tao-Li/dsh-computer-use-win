@@ -327,7 +327,9 @@ if (spec !== undefined) {
   if (selected || !/^[1-9]\d*\/[1-9]\d*$/.test(spec))
     throw new Error('WCU_TEST_SHARD requires k/n and cannot be combined with WCU_TEST_SUITES');
   const [index, count] = spec.split('/').map(Number);
-  const bin = planShards(suites, count)[index - 1];
+  const hostSuite = process.env.WCU_HOST_SUITE;
+  if (hostSuite && !suites.some(([name]) => name === hostSuite)) throw new Error('Unknown WCU_HOST_SUITE');
+  const bin = planShards(suites.filter(([name]) => name !== hostSuite), count)[index - 1];
   if (!bin?.tasks.length) throw new Error('Invalid or empty shard ' + spec);
   tasks = bin.tasks;
   console.error('Shard ' + spec + ': ' + tasks.length + ' tasks, estimated ' + bin.seconds + 's including post-tests');
