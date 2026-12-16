@@ -637,7 +637,6 @@ function Load-AstFunc([string]$Name, [scriptblock]$Transform = $null) {
 foreach ($fnName in @('Get-Prop','Invoke-Safe','Test-PrivacyCurtainActive','Assert-NoPrivacyCurtain','Resolve-GridCellClip','Get-SomBoxesFromTree','Invoke-DrawBitmapAnnotations')) {
   Load-AstFunc $fnName
 }
-$script:PrivacyCurtainCache = @{ path = ''; ticks = [long]-1; active = $false }
 
 # Verify static isolation contracts: OCR and Confirm-VisualPoint explicitly force -Grid 'none' -Annotate 'none'
 $confirmFn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Confirm-VisualPoint' }, $true)

@@ -5459,7 +5459,6 @@ function Activate-TargetIfRequested {
 # password/credential zero-write guard, IM newline protection & micro-probe
 # ============================================================================
 
-$script:PrivacyCurtainCache = @{ path = $null; ticks = [long]-1; active = $false }
 $script:CredentialProcessNames = @(
   'credentialuibroker.exe','consent.exe','logonui.exe','winlogon.exe','lockapp.exe',
   'credwiz.exe','authhost.exe','microsoft.aad.brokerplugin.exe','cloudexperiencehostbroker.exe',
@@ -5479,53 +5478,22 @@ function Test-PrivacyCurtainActive {
   $dir = [string]$env:WCU_CONTROL_DIR
   if ([string]::IsNullOrWhiteSpace($dir)) { return $false }
   $path = Join-Path $dir 'handoff.json'
-  if (-not [IO.File]::Exists($path)) {
-    $script:PrivacyCurtainCache = @{ path = $path; ticks = [long]-1; active = $false }
-    return $false
-  }
-  $maxAttempts = 3
-  for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+  # The file is small. Rapid state changes can share both mtime and length,
+  # so a cached "off" decision cannot safely authorize the next operation.
+  if (-not [IO.File]::Exists($path)) { return $false }
+  for ($attempt = 1; $attempt -le 3; $attempt++) {
     try {
-      $fi = New-Object System.IO.FileInfo -ArgumentList $path
-      if (-not $fi.Exists) {
-        $script:PrivacyCurtainCache = @{ path = $path; ticks = [long]-1; active = $false }
-        return $false
-      }
-      $ticks = $fi.LastWriteTimeUtc.Ticks
-      $length = $fi.Length
-      if ($length -gt 0 -and $script:PrivacyCurtainCache.path -eq $path -and $script:PrivacyCurtainCache.ticks -eq $ticks) {
-        return [bool]$script:PrivacyCurtainCache.active
-      }
-      if ($length -eq 0) {
-        # Zero-byte handoff.json (truncated/mid-write): retry briefly, then Fail-Closed.
-        if ($attempt -lt $maxAttempts) { Start-Sleep -Milliseconds 15; continue }
-        $script:PrivacyCurtainCache = @{ path = $path; ticks = [long]-1; active = $true }
-        return $true
-      }
       $raw = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)
-      if ([string]::IsNullOrWhiteSpace($raw)) {
-        if ($attempt -lt $maxAttempts) { Start-Sleep -Milliseconds 15; continue }
-        $script:PrivacyCurtainCache = @{ path = $path; ticks = [long]-1; active = $true }
-        return $true
-      }
-      try {
-        $doc = $raw | ConvertFrom-Json
+      if (-not [string]::IsNullOrWhiteSpace($raw)) {
+        $doc = $raw | ConvertFrom-Json -ErrorAction Stop
         $curtainFlag = [bool](Get-Prop $doc 'privacyCurtain' $false)
         $stateVal = ("" + (Get-Prop $doc 'state' '')).Trim().ToLowerInvariant()
-        $active = $curtainFlag -or ($stateVal -in @('awaiting_human', 'paused_by_user'))
-        $script:PrivacyCurtainCache = @{ path = $path; ticks = $ticks; active = $active }
-        return $active
-      } catch {
-        # Malformed or truncated JSON: retry briefly, then Fail-Closed without caching stale ticks.
-        if ($attempt -lt $maxAttempts) { Start-Sleep -Milliseconds 15; continue }
-        $script:PrivacyCurtainCache = @{ path = $path; ticks = [long]-1; active = $true }
-        return $true
+        return ($curtainFlag -or ($stateVal -in @('awaiting_human', 'paused_by_user')))
       }
     } catch {
-      if ($attempt -lt $maxAttempts) { Start-Sleep -Milliseconds 15; continue }
-      $script:PrivacyCurtainCache = @{ path = $path; ticks = [long]-1; active = $true }
-      return $true
+      # Retry a partial write or read error, then fail closed.
     }
+    if ($attempt -lt 3) { Start-Sleep -Milliseconds 15 }
   }
   return $true
 }

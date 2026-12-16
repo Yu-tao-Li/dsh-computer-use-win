@@ -272,7 +272,7 @@ Load-AstFunc 'Register-ObservedElement'
 Load-AstFunc 'Prune-WindowIdentityCache'
 
 # Load $script:CredentialProcessNames and $script:NativeEditClass assignments
-foreach ($varName in @('PrivacyCurtainCache', 'CredentialProcessNames', 'ImProcessNames', 'NativeEditClass')) {
+foreach ($varName in @('CredentialProcessNames', 'ImProcessNames', 'NativeEditClass')) {
   $node = $uiaAst.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.VariablePath.UserPath -eq ('script:' + $varName) }, $true)
   if ($null -eq $node) { throw "Missing script variable $varName" }
   . ([scriptblock]::Create($node.Extent.Text))
@@ -301,9 +301,14 @@ if (-not (Test-PrivacyCurtainActive)) { throw 'state=awaiting_human MUST activat
 [IO.File]::WriteAllText($handoffPath, '{"privacyCurtain":false,"state":"paused_by_user"}', [Text.Encoding]::UTF8)
 if (-not (Test-PrivacyCurtainActive)) { throw 'state=paused_by_user MUST activate curtain' }
 
-# Explicit idle + false -> false (resume cleanly without stuck cache!)
-[IO.File]::WriteAllText($handoffPath, '{"privacyCurtain":false,"state":"idle"}', [Text.Encoding]::UTF8)
-if (Test-PrivacyCurtainActive) { throw 'Valid idle handoff.json with privacyCurtain=false must clear curtain' }
+# Equal byte lengths and a shared past timestamp, even on a delayed first read.
+$sameTick = [DateTime]::UtcNow.AddSeconds(-2)
+foreach ($expected in @($false, $true, $false)) {
+  $flag = if ($expected) { 'true ' } else { 'false' }
+  [IO.File]::WriteAllText($handoffPath, ('{"privacyCurtain":' + $flag + ',"state":"idle"}'), [Text.Encoding]::UTF8)
+  [IO.File]::SetLastWriteTimeUtc($handoffPath, $sameTick)
+  if ((Test-PrivacyCurtainActive) -ne $expected) { throw "Same timestamp: expected privacyCurtain=$expected" }
+}
 [IO.File]::Delete($handoffPath)
 
 # 2.6 D-03: NativeEditClass excludes RichEditD2DPT while retaining classic Win32 Edit/RichEdit

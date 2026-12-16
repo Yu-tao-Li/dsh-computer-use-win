@@ -391,7 +391,6 @@ function Get-AstScriptLiteral([string]$VarName) {
 foreach ($fnName in @('Get-Prop','Invoke-Safe','Test-PrivacyCurtainActive','Assert-NoPrivacyCurtain','Resolve-GridCellClip','Get-SomBoxesFromTree','Invoke-DrawBitmapAnnotations','Test-TreeHasTableControl','Get-StructuredDesktopExcerpt','Invoke-Ocr')) {
   Load-AstFunc $fnName
 }
-$script:PrivacyCurtainCache = @{ path = ''; ticks = [long]-1; active = $false }
 
 # 4.2 Resolve-GridCellClip parity with JS
 $r1 = Resolve-GridCellClip -Bounds @{ x = 100; y = 50; width = 1200; height = 900 } -Grid '3x3' -GridCell 'B2'
@@ -501,7 +500,6 @@ try {
 $env:WCU_CONTROL_DIR = $ControlDir
 $handoffFile = Join-Path $ControlDir 'handoff.json'
 [IO.File]::WriteAllText($handoffFile, '{"state":"awaiting_human","privacyCurtain":true}', [Text.Encoding]::UTF8)
-$script:PrivacyCurtainCache = @{ path = ''; ticks = [long]-1; active = $false }
 
 $bmpPriv = New-Object System.Drawing.Bitmap 300, 200
 try {
@@ -524,7 +522,6 @@ if ($null -ne $privExcerpt) { throw 'Get-StructuredDesktopExcerpt must return nu
 
 # Disarm privacy curtain for remaining checks
 [IO.File]::WriteAllText($handoffFile, '{"state":"running","privacyCurtain":false}', [Text.Encoding]::UTF8)
-$script:PrivacyCurtainCache = @{ path = ''; ticks = [long]-1; active = $false }
 
 # Explorer non-matching HWND must return null cleanly without leaking other windows (strict HWND isolation + COM cleanup)
 $noMatchExplorer = Get-StructuredDesktopExcerpt -Window @{ nativeWindowHandle = 987654321; processId = 0; className = 'CabinetWClass'; name = 'NonExistentExplorer' } -BudgetMs 200
