@@ -12,16 +12,16 @@ Choose **All / Lite / Lazy / Custom** in the preset selector. The DSH bundle def
 node test/measure-tool-context.mjs --write
 ```
 
-发版前 `node scripts/check-build.mjs --pack` 会强制校验 `docs/tool-context-sizes.json` 中的 `version` 与 `package.json` 一致。`v0.7.0` 当前实测结果如下（较早期基线累计缩减约 **30.6%**）：
+发版前 `node scripts/check-build.mjs --pack` 会强制校验 `docs/tool-context-sizes.json` 中的 `version` 与 `package.json` 一致。`v0.7.0` 当前实测结果如下（较早期基线累计缩减约 **30%+**）：
 
 | 模式 / Mode | 工具数 / Tools | `tools/list` 字符 / UTF-16 | `instructions` 字符 / UTF-16 | 说明 / Notes |
 | --- | ---: | ---: | ---: | --- |
-| `full`（全部） | 26 | 43,202 | 1,874 | 完整桌面 + 浏览器工具集；关闭自我学习可进一步省去 `experience` 说明 |
-| `lite`（精简） | 12 | 24,102 | 1,874 | 常用 11 项工具 + 管理入口（不含树、快照与控件详情） |
-| `lazy`（懒启动） | 1 | 1,785 | 2,072 | 仅注册管理入口，首次操作前需调用 `tools` 加载 |
-| `browserOnly` | 23 | 31,851 | 1,245 | 关闭桌面操控时隐藏 `launch_app`/`ocr`/`move_window` 并裁剪桌面参数 |
-| `browserOnlyLazy` | 1 | 1,493 | 1,439 | 仅浏览器 + 懒启动 |
-| `desktopOnly` | 26 | 38,538 | 1,038 | 关闭浏览器操控时裁剪 `browserTab` 与网页参数 |
+| `full`（全部） | 26 | 43,281 | 1,968 | 完整桌面 + 浏览器工具集；关闭自我学习可进一步省去 `experience` 说明 |
+| `lite`（精简） | 12 | 24,247 | 1,968 | 常用 11 项工具 + 管理入口（不含树、快照与控件详情） |
+| `lazy`（懒启动） | 1 | 1,785 | 2,166 | 仅注册管理入口，首次操作前需调用 `tools` 加载 |
+| `browserOnly` | 23 | 31,944 | 1,339 | 关闭桌面操控时隐藏 `launch_app`/`ocr`/`move_window` 并裁剪桌面参数 |
+| `browserOnlyLazy` | 1 | 1,493 | 1,533 | 仅浏览器 + 懒启动 |
+| `desktopOnly` | 26 | 38,585 | 1,038 | 关闭浏览器操控时裁剪 `browserTab` 与网页参数 |
 | `disabled` | 1 | 666 | 0 | 两项均关闭时仅留管理入口，无初始化说明 |
 
 Exact serialized character and UTF-8 byte counts for `tools/list` and `initialize.instructions` are recorded in [tool-context-sizes.json](tool-context-sizes.json) via `node test/measure-tool-context.mjs --write`. Release gating (`node scripts/check-build.mjs --pack`) verifies that `docs/tool-context-sizes.json` matches `package.json` `version`.
