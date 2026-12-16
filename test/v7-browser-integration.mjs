@@ -289,6 +289,8 @@ async function withMcpClient(extraEnv, fn) {
     WCU_BROWSER_PROFILE: profileDir,
     WCU_CONTROL_DIR: controlDir,
     DSH_HOME: dshHome,
+    // Share only the fixture recipes between the DSH and standalone clients.
+    WCU_DATA_DIR: dataDir,
     WCU_TEST_NO_TAKEOVER: '1',
   };
   delete env.WCU_ENABLED_TOOLS;

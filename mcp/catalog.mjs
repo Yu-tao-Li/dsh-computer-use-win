@@ -618,7 +618,7 @@ export const TREE_DETAIL_LEVEL_PROP = Object.freeze({
   description: 'outline: compact indented text (85%+ smaller); summary: id, type, name, states; compact: omits empty/heavy fields; full: all node metadata/patterns.',
 });
 export const TREE_DETAIL_LEVEL_CONCISE_DESC =
-  'compact omits empty/heavy fields; summary keeps only IDs, types, names and states; outline returns indented text.';
+  'compact skips empty/heavy. summary keeps only IDs, types, names and states. outline: text.';
 export const ARTIFACT_REF_PREFIX = '$artifact:';
 export const ARTIFACT_REF_PATTERN = '^\\$artifact:(art_[0-9a-f]{8})$';
 export const ARTIFACT_REF_RE = /^\$artifact:(art_[0-9a-f]{8})$/;

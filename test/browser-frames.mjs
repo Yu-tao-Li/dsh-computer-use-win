@@ -52,9 +52,17 @@ try{
     const item=response.meta.results.find(item=>item.role!=='text')??response.meta.results[0];
     assert(item,'Missing frame element: '+query);return item.id;
   };
-  assert.match(result.text,/Frame input/);assert.match(result.text,/Same input/);assert.match(result.text,/Nested click/);
-  assert.equal(result.text.includes('frame-secret'),false);
-  assert.equal(result.text.replaceAll(tab.key,' ').includes('123456'),false,'OTP must be absent from the outline text');
+  // Navigation can return the parent before the isolated frame renderer is ready.
+  // Check redaction on every observation, including the initial response.
+  let outline=result.text;
+  for(let attempt=0;;attempt++){
+    assert.equal(outline.includes('frame-secret'),false);
+    assert.equal(outline.replaceAll(tab.key,' ').includes('123456'),false,'OTP must be absent from the outline text');
+    if(attempt===10 || ['Frame input','Same input','Nested click'].every(label=>outline.includes(label)))break;
+    await delay(100);
+    outline=(await lane.run('accessibility_tree',{browserTab:tab.key},{})).text;
+  }
+  assert.match(outline,/Frame input/);assert.match(outline,/Same input/);assert.match(outline,/Nested click/);
   assert.equal([...tab.frames.values()].some(frame=>frame.sessionId!==tab.sessionId),true,'The cross-site frame must use a separate CDP renderer session');checks.push('oopif-and-nested-outline');
   const input=await find('Frame input');
   const written=await lane.run('set_value',{elementId:input,value:'frame value'},{});assert.equal(written.meta.verifyValue,'frame value');

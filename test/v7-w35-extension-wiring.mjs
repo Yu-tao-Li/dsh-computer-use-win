@@ -369,7 +369,7 @@ const fixtureHtml = `<!doctype html>
       '--window-size=1024,768',
       '--remote-debugging-port=0',
       `--user-data-dir=${profileDir}`,
-      fixtureUrl,
+      'about:blank',
     ],
     { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true },
   );
@@ -390,7 +390,7 @@ const fixtureHtml = `<!doctype html>
     let pageTarget = null;
     for (let i = 0; i < 60 && !pageTarget; i++) {
       const list = await fetch(`http://127.0.0.1:${debugPort}/json/list`).then(r => r.json()).catch(() => []);
-      pageTarget = list.find(t => t.type === 'page' && String(t.url || '').startsWith(fixtureOrigin) && t.webSocketDebuggerUrl);
+      pageTarget = list.find(t => t.type === 'page' && t.url === 'about:blank' && t.webSocketDebuggerUrl);
       if (!pageTarget) await sleep(100);
     }
     assert.ok(pageTarget, 'Fixture page must appear in headless Chromium');
@@ -433,11 +433,18 @@ const fixtureHtml = `<!doctype html>
       return r.result?.value;
     };
 
-    for (let i = 0; i < 100; i++) {
-      const ready = await evalMain('document.readyState === "complete" && Boolean(document.getElementById("checkout-submit"))').catch(() => false);
-      if (ready) break;
-      await sleep(50);
+    // Navigate the attached target explicitly. A startup tab can still hold a
+    // Chromium placeholder when its URL first appears in /json/list.
+    const navigation = await cdp('Page.navigate', { url: fixtureUrl });
+    assert.ok(!navigation.errorText, navigation.errorText);
+    let ready = false;
+    for (let i = 0; i < 100 && !ready; i++) {
+      ready = await evalMain(`location.href === ${JSON.stringify(fixtureUrl)} &&
+        document.readyState === 'complete' && !!document.getElementById('main-article') &&
+        !!document.getElementById('checkout-submit')`).catch(() => false);
+      if (!ready) await sleep(50);
     }
+    assert.ok(ready, 'Fixture document and article must be ready before extraction');
 
     // ------------------------------------------------------------------------
     // 1. #2 EXTRACT_ARTICLE: CSS visual hiding + same-color + Unicode stego

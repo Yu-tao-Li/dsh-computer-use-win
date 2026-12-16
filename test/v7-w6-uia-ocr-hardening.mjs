@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { psDotSourceCoreReferences } from './netfx-helpers.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const uiaPath = path.join(repoRoot, 'scripts', 'windows-uia.ps1');
@@ -145,7 +146,8 @@ function Get-AstScriptLiteral([string]$VarName) {
 }
 
 # 2.2 Compile both embedded C# sources (WcuCs & WcuOcrCs) with real .NET Framework 4.x csc.exe into temp dir
-$fw = [Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
+__WCU_CORE_REFS__
+$fw = Get-NetFxFrameworkDir
 $csc = Join-Path $fw 'csc.exe'
 if (-not [IO.File]::Exists($csc)) { throw "csc.exe not found at $csc" }
 
@@ -175,24 +177,51 @@ if ($hasWinmd) {
   $ocrArgs = @('/nologo','/warnaserror','/codepage:65001','/target:library',"/out:$ocrDllFile") + $ocrRefs + @($ocrCsFile)
   $ocrOut = & $csc @ocrArgs 2>&1
   if ($LASTEXITCODE -ne 0) { throw "WcuOcrCs csc.exe failed: $($ocrOut | Out-String)" }
-  [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($ocrDllFile))
-  $ocrCompiled = $true
+  if ($PSVersionTable.PSEdition -eq 'Core') {
+    # WinRT .winmd assembly reflection requires .NET Framework 4.x (matching production Read-OcrWithWindowsPowerShell).
+    $winPs51 = Get-WindowsPowerShellExe
+    $ocrCheckScript = Join-Path $CompileDir 'w6-ocr-scale-check.ps1'
+    $ocrCheckCode = @'
+param([string]$OcrDllFile)
+$ErrorActionPreference = 'Stop'
+[void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($OcrDllFile))
+$adoptedLow = $true
+$sLow = [WindowsComputerUseOcr]::ResolveResultScale(1.0, 50, 2.5, 10, [ref]$adoptedLow)
+if ($adoptedLow -or [Math]::Abs($sLow - 1.0) -gt 0.0001) { throw "OCR scale low failed: scale=$sLow adopted=$adoptedLow" }
+$adoptedHigh = $false
+$sHigh = [WindowsComputerUseOcr]::ResolveResultScale(1.0, 50, 2.5, 65, [ref]$adoptedHigh)
+if (-not $adoptedHigh -or [Math]::Abs($sHigh - 2.5) -gt 0.0001) { throw "OCR scale high failed: scale=$sHigh adopted=$adoptedHigh" }
+$adoptedTie = $false
+$sTie = [WindowsComputerUseOcr]::ResolveResultScale(1.0, 40, 2.0, 40, [ref]$adoptedTie)
+if (-not $adoptedTie -or [Math]::Abs($sTie - 2.0) -gt 0.0001) { throw "OCR scale tie failed: scale=$sTie adopted=$adoptedTie" }
+Write-Output 'OCR_SCALE_OK'
+'@
+    [IO.File]::WriteAllText($ocrCheckScript, $ocrCheckCode, [Text.UTF8Encoding]::new($true))
+    $ocrCheckOut = & $winPs51 -NoProfile -ExecutionPolicy Bypass -File $ocrCheckScript -OcrDllFile $ocrDllFile 2>&1
+    if ($LASTEXITCODE -ne 0 -or ($ocrCheckOut -join '; ') -notmatch 'OCR_SCALE_OK') {
+      throw "WcuOcrCs WinRT 5.1 ResolveResultScale check failed: $($ocrCheckOut | Out-String)"
+    }
+    $ocrCompiled = $true
+  } else {
+    [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($ocrDllFile))
+    $ocrCompiled = $true
 
-  # Verify ResolveResultScale contract directly on compiled WindowsComputerUseOcr
-  $adoptedLow = $true
-  $sLow = [WindowsComputerUseOcr]::ResolveResultScale(1.0, 50, 2.5, 10, [ref]$adoptedLow)
-  if ($adoptedLow -or [Math]::Abs($sLow - 1.0) -gt 0.0001) {
-    throw "OCR scale must stay at initialScale (1.0) when enlarged score (10) < initial score (50), got scale=$sLow adopted=$adoptedLow"
-  }
-  $adoptedHigh = $false
-  $sHigh = [WindowsComputerUseOcr]::ResolveResultScale(1.0, 50, 2.5, 65, [ref]$adoptedHigh)
-  if (-not $adoptedHigh -or [Math]::Abs($sHigh - 2.5) -gt 0.0001) {
-    throw "OCR scale must adopt candidateScale (2.5) when enlarged score (65) >= initial score (50), got scale=$sHigh adopted=$adoptedHigh"
-  }
-  $adoptedTie = $false
-  $sTie = [WindowsComputerUseOcr]::ResolveResultScale(1.0, 40, 2.0, 40, [ref]$adoptedTie)
-  if (-not $adoptedTie -or [Math]::Abs($sTie - 2.0) -gt 0.0001) {
-    throw "OCR scale must adopt candidateScale on equal score tie, got scale=$sTie adopted=$adoptedTie"
+    # Verify ResolveResultScale contract directly on compiled WindowsComputerUseOcr
+    $adoptedLow = $true
+    $sLow = [WindowsComputerUseOcr]::ResolveResultScale(1.0, 50, 2.5, 10, [ref]$adoptedLow)
+    if ($adoptedLow -or [Math]::Abs($sLow - 1.0) -gt 0.0001) {
+      throw "OCR scale must stay at initialScale (1.0) when enlarged score (10) < initial score (50), got scale=$sLow adopted=$adoptedLow"
+    }
+    $adoptedHigh = $false
+    $sHigh = [WindowsComputerUseOcr]::ResolveResultScale(1.0, 50, 2.5, 65, [ref]$adoptedHigh)
+    if (-not $adoptedHigh -or [Math]::Abs($sHigh - 2.5) -gt 0.0001) {
+      throw "OCR scale must adopt candidateScale (2.5) when enlarged score (65) >= initial score (50), got scale=$sHigh adopted=$adoptedHigh"
+    }
+    $adoptedTie = $false
+    $sTie = [WindowsComputerUseOcr]::ResolveResultScale(1.0, 40, 2.0, 40, [ref]$adoptedTie)
+    if (-not $adoptedTie -or [Math]::Abs($sTie - 2.0) -gt 0.0001) {
+      throw "OCR scale must adopt candidateScale on equal score tie, got scale=$sTie adopted=$adoptedTie"
+    }
   }
 }
 
@@ -243,7 +272,7 @@ Load-AstFunc 'Register-ObservedElement'
 Load-AstFunc 'Prune-WindowIdentityCache'
 
 # Load $script:CredentialProcessNames and $script:NativeEditClass assignments
-foreach ($varName in @('PrivacyCurtainCache', 'CredentialProcessNames', 'ImProcessNames', 'NativeEditClass')) {
+foreach ($varName in @('CredentialProcessNames', 'ImProcessNames', 'NativeEditClass')) {
   $node = $uiaAst.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.VariablePath.UserPath -eq ('script:' + $varName) }, $true)
   if ($null -eq $node) { throw "Missing script variable $varName" }
   . ([scriptblock]::Create($node.Extent.Text))
@@ -272,9 +301,14 @@ if (-not (Test-PrivacyCurtainActive)) { throw 'state=awaiting_human MUST activat
 [IO.File]::WriteAllText($handoffPath, '{"privacyCurtain":false,"state":"paused_by_user"}', [Text.Encoding]::UTF8)
 if (-not (Test-PrivacyCurtainActive)) { throw 'state=paused_by_user MUST activate curtain' }
 
-# Explicit idle + false -> false (resume cleanly without stuck cache!)
-[IO.File]::WriteAllText($handoffPath, '{"privacyCurtain":false,"state":"idle"}', [Text.Encoding]::UTF8)
-if (Test-PrivacyCurtainActive) { throw 'Valid idle handoff.json with privacyCurtain=false must clear curtain' }
+# Equal byte lengths and a shared past timestamp, even on a delayed first read.
+$sameTick = [DateTime]::UtcNow.AddSeconds(-2)
+foreach ($expected in @($false, $true, $false)) {
+  $flag = if ($expected) { 'true ' } else { 'false' }
+  [IO.File]::WriteAllText($handoffPath, ('{"privacyCurtain":' + $flag + ',"state":"idle"}'), [Text.Encoding]::UTF8)
+  [IO.File]::SetLastWriteTimeUtc($handoffPath, $sameTick)
+  if ((Test-PrivacyCurtainActive) -ne $expected) { throw "Same timestamp: expected privacyCurtain=$expected" }
+}
 [IO.File]::Delete($handoffPath)
 
 # 2.6 D-03: NativeEditClass excludes RichEditD2DPT while retaining classic Win32 Edit/RichEdit
@@ -300,7 +334,7 @@ if ($rNotepad.unsafe) { throw 'Ordinary Notepad edit must be allowed' }
 # 2.8 Stub WindowsComputerUseNative for DPI, Credential Window, Clip, Monitor, Confirm-VisualPoint, Cache Pruning
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
-$drawRefs = @([Drawing.Graphics].Assembly.Location, [Drawing.Size].Assembly.Location) | Select-Object -Unique
+$drawRefs = Get-HelperReferences
 Add-Type -ReferencedAssemblies $drawRefs -TypeDefinition @'
 using System;
 using System.Collections.Generic;
@@ -648,7 +682,7 @@ if ($c1.state -ne 'ready' -or $c1.contentState -ne 'content' -or $c2.state -ne '
 } | ConvertTo-Json -Compress
 `;
 
-  writeFileSync(harnessPath, '\ufeff' + psHarness, 'utf8');
+  writeFileSync(harnessPath, '\ufeff' + psHarness.replace('__WCU_CORE_REFS__', psDotSourceCoreReferences()), 'utf8');
   const res = spawnSync(
     powershell,
     [
@@ -855,7 +889,16 @@ if ($script:PastedText -ne $imMultiline) {
   assert.equal(readyMsg.type, 'ready');
   assert.equal(healthMsg.id, 1);
   assert.equal(healthMsg.ok, true);
-  assert.equal(healthMsg.dpiAwareness, 'per-monitor-v2');
+  // Windows can lock the process to system DPI before our native helper runs.
+  // The PMv2 detection contract is tested separately above with a fixed context.
+  assert.equal(healthMsg.coordinateSpace, 'physical-pixels');
+  assert.ok(['per-monitor-v2', 'system'].includes(healthMsg.dpiAwareness), JSON.stringify(healthMsg));
+  if (healthMsg.dpiAwareness === 'system' && healthMsg.monitors.length > 1) {
+    for (const m of healthMsg.monitors.filter(m => !m.primary)) {
+      assert.equal(m.dpiScale, undefined);
+      assert.equal(m.logical, undefined);
+    }
+  }
   results.persistentHealthCleanJsonRpc = {
     dpiAwareness: healthMsg.dpiAwareness,
     inputDesktopAvailable: healthMsg.inputDesktopAvailable,

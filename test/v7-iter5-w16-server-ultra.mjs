@@ -18,7 +18,7 @@
 //            docs/tool-context-sizes.json UTF-8 without BOM.
 
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1147,10 +1147,14 @@ await import('./server.mjs');
     // 5A. compactionEpoch & stateHashRegistry
     const epochFile = path.join(tmpRoot, 'compaction-epoch.json');
     await writeFile(epochFile, JSON.stringify({ version: 1, globalEpoch: 1, sessions: { 'sess-ep': { epoch: 1, updatedAt: Date.now() } } }), 'utf8');
+    // Rapid equal-length writes can share one Windows filesystem timestamp.
+    const tick = Math.floor(Date.now() / 1000);
+    await utimes(epochFile, tick, tick);
     const ep1 = syncCompactionEpochForSession('sess-ep', { filePath: epochFile });
     assert.equal(ep1.epoch, 1);
     assert.equal(getStateHashRegistry().get('sess-ep')?.epoch, 1);
     await writeFile(epochFile, JSON.stringify({ version: 1, globalEpoch: 2, sessions: { 'sess-ep': { epoch: 3, updatedAt: Date.now() } } }), 'utf8');
+    await utimes(epochFile, tick, tick);
     const ep2 = syncCompactionEpochForSession('sess-ep', { filePath: epochFile });
     assert.equal(ep2.epoch, 3);
     assert.equal(ep2.invalidated, true);

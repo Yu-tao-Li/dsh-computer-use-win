@@ -680,6 +680,7 @@ export class TakeoverControl {
       && !this.helperFailed
       && this.config.progressOverlayEnabled !== false
       && process.env.WCU_PROGRESS_OVERLAY !== '0'
+      && (this.testMode || process.env.WCU_INDICATOR !== '0')
     );
   }
   buildStandaloneProgressPayload(status, { endedAt = 0 } = {}) {

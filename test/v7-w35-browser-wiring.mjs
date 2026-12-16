@@ -857,6 +857,7 @@ while($null -ne ($line=[Console]::In.ReadLine())){
       WCU_CONTROL_DIR: controlDir,
       WCU_ACTIVITY_FILE: mainActivityFile,
       DSH_HOME: dshHomeDir,
+      WCU_DATA_DIR: path.join(dshHomeDir, 'dsh-computer-use-win'),
       LOCALAPPDATA: localDir,
       WCU_BROWSER_PROFILE: profileDir,
     },

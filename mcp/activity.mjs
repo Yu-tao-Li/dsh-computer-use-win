@@ -1,6 +1,6 @@
 import {readFileSync,watch} from 'node:fs';
 import path from 'node:path';
-import {atomicJson} from './takeover.mjs';
+import {atomicJson} from './platform-env.mjs';
 import {BACKGROUND_FIRST,DESKTOP_ONLY_TOOLS,ELEMENT_ID,NEW_TAB,isBrowserCall,isQuietCall} from './catalog.mjs';
 import {describeArgs,makeRedactor} from './redact-core.mjs';
 import {createProgressSummarizer} from './progress-summary.mjs';
@@ -31,7 +31,11 @@ const ARTIFACT_REF_RE = /\$artifact:[A-Za-z0-9._-]+/;
 const POSIX_USER_PATH_RE = /(?<![A-Za-z0-9])(?:\/(?:Users|home|mnt\/[a-z])\/[^\s"'<>]+|~\/[^\s"'<>]+)/gi;
 const UNICODE_BIDI_RE = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 const MAX_VERIFIED_ARTIFACTS = 8;
-const anchorRedactor = makeRedactor();
+// Resolving the Windows account can be expensive. Only the first anchor needs it.
+let redactAnchor;
+function anchorRedactor(text) {
+  return (redactAnchor ??= makeRedactor())(text);
+}
 export const LANE_MODES = Object.freeze([
   'quiet_browser',
   'quiet_background',

@@ -33,6 +33,7 @@
 //                         (never falling back to old path), and orphaned/missing-id `downloadEnd` negative controls.
 
 import assert from 'node:assert/strict';
+import { psDotSourceCoreReferences } from './netfx-helpers.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, realpathSync } from 'node:fs';
@@ -273,7 +274,8 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @"
+__WCU_CORE_REFS__
+Add-Type -ReferencedAssemblies (Get-HelperReferences) -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -325,6 +327,7 @@ $form.Add_Shown({
     hwnd = $form.Handle.ToInt64()
     editHwnd = $txt.Handle.ToInt64()
     pid = $PID
+    processName = [Diagnostics.Process]::GetCurrentProcess().ProcessName
     title = $Title
   } | ConvertTo-Json -Compress
   [System.IO.File]::WriteAllText($ReadyFile, $ready, [System.Text.UTF8Encoding]::new($false))
@@ -381,7 +384,7 @@ async function launchWinFormsTypingFixture(dirs, title) {
   const scriptPath = path.join(dirs.root, 'r4-winforms-fixture.ps1');
   const readyFile = path.join(dirs.root, 'r4-winforms-ready.json');
   const cmdFile = path.join(dirs.root, 'r4-winforms-cmd.json');
-  await writeFile(scriptPath, '\uFEFF' + WINFORMS_TYPING_SCRIPT, 'utf8');
+  await writeFile(scriptPath, '\uFEFF' + WINFORMS_TYPING_SCRIPT.replace('__WCU_CORE_REFS__', psDotSourceCoreReferences()), 'utf8');
   const proc = spawn(
     POWERSHELL,
     ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, '-Title', title, '-ReadyFile', readyFile, '-CmdFile', cmdFile],
@@ -436,6 +439,7 @@ async function launchWinFormsTypingFixture(dirs, title) {
 
   return {
     proc,
+    processName: ready.processName,
     hwnd: ready.hwnd,
     editHwnd: ready.editHwnd,
     title,
@@ -445,11 +449,15 @@ async function launchWinFormsTypingFixture(dirs, title) {
 }
 
 const summary = {};
+// No argument runs the original complete suite. A CI task selects one independent fixture.
+const part = process.argv[2];
+const runPart = name => part === undefined || part === name;
+if (part !== undefined && !/^(?:[1-7]|8a|chrome|firefox)$/.test(part)) throw new Error('Invalid regression part');
 
 // ============================================================================
 // Case 1 (R4-01): Live DOM Synchronous Input Replacement + 250ms Async Uppercase + Char-201 Diff
 // ============================================================================
-{
+if (runPart('1')) {
   // 1-Unit: Offline BiDi domElement detached-node contract (guarantees detached node value is NEVER authoritative)
   {
     const saved = {
@@ -670,7 +678,7 @@ const summary = {};
 // ============================================================================
 // Case 2 (R4-02 & RT-01 & RT-02): Real Dual-Origin CaMeL Taint + Policy Full Access HardGate
 // ============================================================================
-{
+if (runPart('2')) {
   // 2A. Real MCP stdio with two distinct local HTTP origins (port A & port B)
   const dirs = await createIsolatedDirs('wcu-r402-taint-');
   let countA = 0;
@@ -885,7 +893,7 @@ const summary = {};
 // Case 3 (R4-03 & R4-04 & RT-03/04): Submit Barrier (EN+ZH), 6-Step Reject,
 //                                    Consecutive Backtrack Bounds, {toStateId,steps:5}, Desktop Unit
 // ============================================================================
-{
+if (runPart('3')) {
   const dirs = await createIsolatedDirs('wcu-r403-backtrack-');
   const routeHits = new Map();
   let submitEnHits = 0;
@@ -1160,7 +1168,7 @@ const summary = {};
 // ============================================================================
 // Case 4 (R4-W1): Dual-Tab Interleaved CSV Download Isolation & Ambiguity Fail-Closed
 // ============================================================================
-{
+if (runPart('4')) {
   const dirs = await createIsolatedDirs('wcu-r4w1-downloads-');
   const winTitle = `WCU R4W1 Sink ${randomBytes(3).toString('hex')}`;
   const server = http.createServer((req, res) => {
@@ -1250,7 +1258,7 @@ const summary = {};
       }),
     );
     const liveWinClass = String(initTree.tree?.className ?? '').trim();
-    const liveProcName = String(initTree.tree?.processName ?? 'powershell').replace(/\.exe$/i, '').toLowerCase();
+    const liveProcName = String(initTree.tree?.processName || winFixture.processName).replace(/\.exe$/i, '').toLowerCase();
     assert.ok(liveWinClass.length > 0);
     const winSpec = { processName: liveProcName, windowClass: liveWinClass, titlePattern: winTitle };
     const editBundle = buildUiaSelectorBundle({
@@ -1390,7 +1398,7 @@ const summary = {};
 // ============================================================================
 // Case 5 (R4-T1): Real Isolated WinForms Desktop `type_text` 220/300-Char `value_equals`
 // ============================================================================
-{
+if (runPart('5')) {
   const dirs = await createIsolatedDirs('wcu-r4t1-desktop-type-');
   const winTitle = `WCU R4T1 TypeBox ${randomBytes(3).toString('hex')}`;
   let winFixture = null;
@@ -1547,7 +1555,7 @@ const summary = {};
 // ============================================================================
 // Case 6 (Wave 7B): Delayed expectEffect.download_start Ownership & No Stale Carryover
 // ============================================================================
-{
+if (runPart('6')) {
   const dirs = await createIsolatedDirs('wcu-w7b-download-start-');
   const dlEvents = [];
   const server = http.createServer((req, res) => {
@@ -1666,7 +1674,7 @@ const summary = {};
 // ============================================================================
 // Case 7 (Wave 7B): Auto-Advancing / Focus-Shifting Form Field Identity (Chrome + Firefox)
 // ============================================================================
-{
+if (runPart('7')) {
   const geckoProbe = process.env.WCU_BIDI_OFFLINE === '1' ? null : await discoverGecko(process.env);
   const geckoExePath = typeof geckoProbe === 'string' ? geckoProbe : (geckoProbe?.path || geckoProbe?.exe || geckoProbe?.executablePath || '');
   const engines = [{ name: 'chrome', extraEnv: {} }];
@@ -1843,7 +1851,7 @@ const summary = {};
 //   8B: Prior click's delayed download causal attribution guard (Chrome + Firefox)
 //   8C: Firefox BiDi download dir isolation, delayed download_start, duplicate rename & orphan End
 // ============================================================================
-{
+if (runPart('8a')) {
   // ---- 8A: R5-01 Same-tab cross-step artifact provenance ----
   const dirs8a = await createIsolatedDirs('wcu-r5-01-producer-');
   const winTitle8a = `WCU R5-01 Sink ${randomBytes(3).toString('hex')}`;
@@ -1996,7 +2004,7 @@ const summary = {};
       }),
     );
     const cls8a = String(tree8a.tree?.className ?? '').trim();
-    const proc8a = String(tree8a.tree?.processName ?? 'powershell').replace(/\.exe$/i, '').toLowerCase();
+    const proc8a = String(tree8a.tree?.processName || win8a.processName).replace(/\.exe$/i, '').toLowerCase();
     const winSpec8a = { processName: proc8a, windowClass: cls8a, titlePattern: winTitle8a };
     const editBundle8a = buildUiaSelectorBundle({
       windowSpec: winSpec8a,
@@ -2499,6 +2507,10 @@ const summary = {};
     await cleanupDir(dirs8a.root);
   }
 
+  if (part) summary.producerIsolation = true;
+}
+
+if (runPart('chrome') || runPart('firefox')) {
   // ---- 8B & 8C: R5-02 (Chrome + Firefox) & R5-03 (Firefox BiDi isolation, duplicate rename, orphan End) ----
   const geckoProbe8 = process.env.WCU_BIDI_OFFLINE === '1' ? null : await discoverGecko(process.env);
   const geckoExe8 = typeof geckoProbe8 === 'string' ? geckoProbe8 : (geckoProbe8?.path || geckoProbe8?.exe || geckoProbe8?.executablePath || '');
@@ -2549,6 +2561,7 @@ const summary = {};
   const r5EngineResults = {};
 
   for (const eng of engines8) {
+    if (!runPart(eng.name)) continue;
     const dirs = await createIsolatedDirs(`wcu-r5-dl-${eng.name}-`);
     // Use Chinese + space download subdirectory to exercise Windows path handling in both Chrome and Firefox.
     const customDlDir = path.join(dirs.root, '测试 下载');
@@ -3322,8 +3335,8 @@ const summary = {};
   }
   assert.deepEqual(leakedOsFiles, [], `Browser downloads leaked into system Downloads folder(s): ${JSON.stringify(leakedOsFiles)}`);
 
-  // 8C-unit: BidiBrowserLane orphaned downloadEnd & missing-download-ID (shared navigation) negative controls
-  {
+  // 8C-unit: run once even if the machine has no Firefox binary.
+  if (runPart('chrome')) {
     const unitDlDir = await mkdtemp(path.join(os.tmpdir(), 'wcu-bidi-dl-unit-'));
     try {
       const dummyFile = path.join(unitDlDir, 'orphan.txt');
@@ -3381,7 +3394,8 @@ const summary = {};
     }
   }
 
-  summary.case8_Codex_R5 = {
+  if (part) summary.downloads = { engine: part, results: r5EngineResults, skipped: !Object.keys(r5EngineResults).length };
+  else summary.case8_Codex_R5 = {
     passed: true,
     r5_01_producerIsolation: true,
     r6_01_externalPriorWorkflowGuard: true,
@@ -3402,4 +3416,4 @@ const summary = {};
   };
 }
 
-console.log(JSON.stringify({ passed: true, suite: 'v7-w7-codex-r4-regressions', summary }));
+console.log(JSON.stringify({ passed: true, suite: 'v7-w7-codex-r4-regressions', part, summary }));

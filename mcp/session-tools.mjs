@@ -104,7 +104,7 @@ export function effectiveSessionView(override, globalSettings = {}, fallback, { 
     } else if (globalComputerUse) {
       effectiveDesktopEngine = 'wincu';
     } else if (!active && officialAvailable) {
-      // When the chat switch is hidden and the user disabled WinCU desktop globally,
+      // When the chat switch is hidden and the user disabled CUWin desktop globally,
       // never interfere with DSH's own built-in CUA.
       effectiveDesktopEngine = 'official';
     }

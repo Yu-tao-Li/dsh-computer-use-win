@@ -14,6 +14,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { psDotSourceCoreReferences } from './netfx-helpers.mjs';
 import zlib, { deflateSync, inflateSync } from 'node:zlib';
 
 import {
@@ -390,7 +391,6 @@ function Get-AstScriptLiteral([string]$VarName) {
 foreach ($fnName in @('Get-Prop','Invoke-Safe','Test-PrivacyCurtainActive','Assert-NoPrivacyCurtain','Resolve-GridCellClip','Get-SomBoxesFromTree','Invoke-DrawBitmapAnnotations','Test-TreeHasTableControl','Get-StructuredDesktopExcerpt','Invoke-Ocr')) {
   Load-AstFunc $fnName
 }
-$script:PrivacyCurtainCache = @{ path = ''; ticks = [long]-1; active = $false }
 
 # 4.2 Resolve-GridCellClip parity with JS
 $r1 = Resolve-GridCellClip -Bounds @{ x = 100; y = 50; width = 1200; height = 900 } -Grid '3x3' -GridCell 'B2'
@@ -500,7 +500,6 @@ try {
 $env:WCU_CONTROL_DIR = $ControlDir
 $handoffFile = Join-Path $ControlDir 'handoff.json'
 [IO.File]::WriteAllText($handoffFile, '{"state":"awaiting_human","privacyCurtain":true}', [Text.Encoding]::UTF8)
-$script:PrivacyCurtainCache = @{ path = ''; ticks = [long]-1; active = $false }
 
 $bmpPriv = New-Object System.Drawing.Bitmap 300, 200
 try {
@@ -523,7 +522,6 @@ if ($null -ne $privExcerpt) { throw 'Get-StructuredDesktopExcerpt must return nu
 
 # Disarm privacy curtain for remaining checks
 [IO.File]::WriteAllText($handoffFile, '{"state":"running","privacyCurtain":false}', [Text.Encoding]::UTF8)
-$script:PrivacyCurtainCache = @{ path = ''; ticks = [long]-1; active = $false }
 
 # Explorer non-matching HWND must return null cleanly without leaking other windows (strict HWND isolation + COM cleanup)
 $noMatchExplorer = Get-StructuredDesktopExcerpt -Window @{ nativeWindowHandle = 987654321; processId = 0; className = 'CabinetWClass'; name = 'NonExistentExplorer' } -BudgetMs 200
@@ -550,6 +548,7 @@ if ($extractedSom.somBoxes.Count -ne 1 -or $extractedSom.somBoxes[0].elementId -
 }
 
 # 4.5 Capture-Screenshot gridCell crop + scaleX/scaleY/origin + ReturnBitmap (no PNG encode when InMemory)
+__WCU_CORE_REFS__
 Add-Type -TypeDefinition @'
 using System;
 using System.Drawing;
@@ -585,7 +584,7 @@ public sealed class W6bFakeGraphics : IDisposable {
   public void DrawImage(Image img, int x, int y, int w, int h) { _inner.DrawImage(img, x, y, w, h); }
   public void Dispose() { _inner.Dispose(); }
 }
-'@ -ReferencedAssemblies @('System.Drawing')
+'@ -ReferencedAssemblies (Get-HelperReferences)
 
 function script:Get-ExtendedFrameBounds { param([long]$Hwnd) return @{ x = 100; y = 50; width = 1200; height = 900 } }
 function script:Test-WindowScreenCapture { param($Hwnd, $Bounds, $VirtualScreen) return $true }
@@ -643,7 +642,7 @@ try {
 
 # 4.6 Real csc.exe /warnaserror compile of WcuOcrCs with exact build-native.ps1 references
 #     and Live WinRT OCR Direct BGRA (RecognizeRawBgra / Invoke-Ocr -Bitmap) vs RecognizeStream parity
-$fw = [Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
+$fw = Get-NetFxFrameworkDir
 $csc = Join-Path $fw 'csc.exe'
 $winmdDir = Join-Path ([Environment]::GetEnvironmentVariable('SystemRoot')) 'System32\WinMetadata'
 $winmds = @('Windows.Media.winmd','Windows.Storage.winmd','Windows.Graphics.winmd','Windows.Foundation.winmd','Windows.Globalization.winmd')
@@ -662,15 +661,116 @@ $ocrRefs = @($winmds | ForEach-Object { '/r:' + (Join-Path $winmdDir $_) }) + @(
 )
 $ocrOut = & $csc (@('/nologo','/warnaserror','/optimize+','/codepage:65001','/target:library',"/out:$ocrDllFile") + $ocrRefs + @($ocrCsFile)) 2>&1
 if ($LASTEXITCODE -ne 0) { throw "WcuOcrCs csc.exe /warnaserror failed: $($ocrOut | Out-String)" }
-[void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($ocrDllFile))
-function script:Get-OcrHelper { }
 
+$installed = @()
+$ocrParityChecked = $false
+$ocrCasesSummary = @()
+
+if ($PSVersionTable.PSEdition -eq 'Core') {
+  # WinRT .winmd projection requires .NET Framework 4.x (matching production Read-OcrWithWindowsPowerShell).
+  $winPs51 = Get-WindowsPowerShellExe
+  $winRtScript = Join-Path $CompileDir 'w6b-ocr-winrt.ps1'
+  $winRtBody = @'
+param([string]$UiaPath, [string]$OcrDllFile)
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Drawing
+$uiaSrc = [IO.File]::ReadAllText($UiaPath, [Text.Encoding]::UTF8)
+$t = $null; $e = $null
+$uiaAst = [System.Management.Automation.Language.Parser]::ParseInput($uiaSrc, [ref]$t, [ref]$e)
+foreach ($fn in @('Get-Prop','Invoke-Safe','Convert-BitmapToBgraBytes','Get-OcrLruCacheKey','Get-OcrLruCachedResult','Set-OcrLruCachedResult','Invoke-Ocr')) {
+  $n = $uiaAst.Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $fn }, $true)
+  if ($null -ne $n) { . ([scriptblock]::Create(([regex]::Replace($n.Extent.Text, '^\s*function\s+' + [regex]::Escape($fn) + '\b', "function script:$fn")))) }
+}
+$script:OcrResultCache = @{}
+$script:OcrResultCacheOrder = New-Object System.Collections.Generic.List[string]
+$script:OcrResultCacheMax = 16
+function script:Assert-NoPrivacyCurtain { param([string]$Op) }
+function script:Get-OcrHelper { }
+[void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($OcrDllFile))
 $installedText = [WindowsComputerUseOcr]::InstalledLanguages()
 $installed = @(([regex]::Match($installedText, 'languages: (.+?)\. ')).Groups[1].Value -split ', ' | Where-Object { $_ -and $_ -ne 'none' })
 $ocrParityChecked = $false
 $ocrCasesSummary = @()
-
 if ($installed.Count -gt 0) {
+  function New-TextBitmap {
+    param([string[]]$Lines, [int]$Px, [bool]$Dark = $false, [string]$FontName = 'Segoe UI')
+    $b = New-Object System.Drawing.Bitmap 640, (48 + 56 * $Lines.Count)
+    $gr = [System.Drawing.Graphics]::FromImage($b)
+    $font = $null; $brush = $null
+    try {
+      if ($Dark) {
+        $gr.Clear([System.Drawing.Color]::FromArgb(255, 20, 24, 30))
+        $brush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 235, 240, 245))
+      } else {
+        $gr.Clear([System.Drawing.Color]::White)
+        $brush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 24, 24, 24))
+      }
+      $gr.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::ClearTypeGridFit
+      $font = New-Object System.Drawing.Font $FontName, ([float]$Px), ([System.Drawing.FontStyle]::Regular), ([System.Drawing.GraphicsUnit]::Pixel)
+      for ($i = 0; $i -lt $Lines.Count; $i++) { $gr.DrawString($Lines[$i], $font, $brush, 24, (20 + 56 * $i)) }
+    } finally {
+      if ($null -ne $font) { $font.Dispose() }
+      if ($null -ne $brush) { $brush.Dispose() }
+      $gr.Dispose()
+    }
+    return $b
+  }
+  $cases = @(
+    @{ name = 'normal28px'; lines = @('Settings', 'Display scale'); px = 28; dark = $false; font = 'Segoe UI'; expect = @('Settings', 'Display') },
+    @{ name = 'small12px';  lines = @('Settings', 'Display scale'); px = 12; dark = $false; font = 'Segoe UI'; expect = @('Settings') },
+    @{ name = 'dark24px';   lines = @('Settings', 'Window');        px = 24; dark = $true;  font = 'Segoe UI'; expect = @('Settings') }
+  )
+  $zhLang = @($installed | Where-Object { $_ -like 'zh*' })[0]
+  if ($zhLang) {
+    $cases += @{ name = 'cjk20px'; lines = @('安装选项', '确定'); px = 20; dark = $false; font = 'Microsoft YaHei UI'; expect = @('安装选项'); lang = $zhLang }
+  }
+  foreach ($tc in $cases) {
+    $tb = New-TextBitmap -Lines $tc.lines -Px $tc.px -Dark $tc.dark -FontName $tc.font
+    try {
+      $ms = New-Object System.IO.MemoryStream
+      try { $tb.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); $pngBytes = $ms.ToArray() } finally { $ms.Dispose() }
+      $langArg = if ($tc.ContainsKey('lang')) { [string]$tc.lang } else { '' }
+      $resBgra = Invoke-Ocr -Bitmap $tb -Language $langArg
+      $resPng  = Invoke-Ocr -PngBytes $pngBytes -Language $langArg
+      if ($resBgra.language -ne $resPng.language) { throw "OCR language mismatch on $($tc.name)" }
+      foreach ($tok in $tc.expect) {
+        if (($resBgra.text -replace '\s', '') -notmatch [regex]::Escape(($tok -replace '\s', ''))) { throw "Direct BGRA OCR missed '$tok' on $($tc.name)" }
+        if (($resPng.text -replace '\s', '') -notmatch [regex]::Escape(($tok -replace '\s', ''))) { throw "PNG Stream OCR missed '$tok' on $($tc.name)" }
+      }
+      if ($resBgra.lines.Count -eq 0 -or $resPng.lines.Count -eq 0) { throw "Empty OCR lines on $($tc.name)" }
+      $wBgra = $resBgra.lines[0].words[0]; $wPng = $resPng.lines[0].words[0]
+      if ($null -eq $wBgra -or $null -eq $wPng) { throw "Missing expected word box on $($tc.name)" }
+      if ([Math]::Abs($wBgra.x - $wPng.x) -gt 4 -or [Math]::Abs($wBgra.y - $wPng.y) -gt 4 -or [Math]::Abs($wBgra.width - $wPng.width) -gt 6 -or [Math]::Abs($wBgra.height - $wPng.height) -gt 6) {
+        throw "OCR word box parity exceeded tolerance on $($tc.name)"
+      }
+      $resBgraCached = Invoke-Ocr -Bitmap $tb -Language $langArg
+      if (($resBgraCached | ConvertTo-Json -Depth 15 -Compress) -ne ($resBgra | ConvertTo-Json -Depth 15 -Compress)) {
+        throw "Direct BGRA OCR cache hit diverged on $($tc.name)"
+      }
+      $ocrCasesSummary += [ordered]@{ name = $tc.name; bgraScale = $resBgra.readScale; pngScale = $resPng.readScale; language = $resBgra.language }
+    } finally { $tb.Dispose() }
+  }
+  $ocrParityChecked = $true
+}
+@{ installed = $installed; ocrParityChecked = $ocrParityChecked; ocrCases = $ocrCasesSummary } | ConvertTo-Json -Depth 6 -Compress
+'@
+  [IO.File]::WriteAllText($winRtScript, $winRtBody, [Text.UTF8Encoding]::new($true))
+  $winRtOut = & $winPs51 -NoProfile -STA -ExecutionPolicy Bypass -File $winRtScript -UiaPath $UiaPath -OcrDllFile $ocrDllFile 2>&1
+  if ($LASTEXITCODE -ne 0) { throw "WinRT OCR 5.1 parity sub-check failed: $($winRtOut | Out-String)" }
+  $winRtJson = ($winRtOut | Where-Object { $_ -is [string] -and $_.Trim().StartsWith('{') } | Select-Object -Last 1) | ConvertFrom-Json
+  $installed = @($winRtJson.installed)
+  $ocrParityChecked = [bool]$winRtJson.ocrParityChecked
+  $ocrCasesSummary = @($winRtJson.ocrCases)
+} else {
+  [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($ocrDllFile))
+  function script:Get-OcrHelper { }
+
+  $installedText = [WindowsComputerUseOcr]::InstalledLanguages()
+  $installed = @(([regex]::Match($installedText, 'languages: (.+?)\. ')).Groups[1].Value -split ', ' | Where-Object { $_ -and $_ -ne 'none' })
+}
+
+if ($PSVersionTable.PSEdition -ne 'Core' -and $installed.Count -gt 0) {
   function New-TextBitmap {
     param([string[]]$Lines, [int]$Px, [bool]$Dark = $false, [string]$FontName = 'Segoe UI')
     $b = New-Object System.Drawing.Bitmap 640, (48 + 56 * $Lines.Count)
@@ -772,7 +872,7 @@ if ($installed.Count -gt 0) {
 } | ConvertTo-Json -Depth 6 -Compress
 `;
 
-  writeFileSync(harnessPath, '\ufeff' + psHarness, 'utf8');
+  writeFileSync(harnessPath, '\ufeff' + psHarness.replace('__WCU_CORE_REFS__', psDotSourceCoreReferences()), 'utf8');
   const res = spawnSync(
     powershell,
     [

@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { makePrivateTemp } from './private-temp.mjs';
+import { psDotSourceCoreReferences } from './netfx-helpers.mjs';
 
 const ownedTmp = !process.argv[2];
 const artifacts = process.argv[2]
@@ -37,7 +38,8 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
+${psDotSourceCoreReferences()}
+Add-Type -ReferencedAssemblies (Get-HelperReferences) -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -666,8 +668,8 @@ if ($PSVersionTable.PSEdition -ne 'Core') {
 
 # Verify Try-PrintWindowCapture skips top 36px titlebar and rejects all-black & all-white client areas
 Add-Type -AssemblyName System.Drawing
-$drawRefs = @([Drawing.Graphics].Assembly.Location, [Drawing.Size].Assembly.Location) | Select-Object -Unique
-Add-Type -ReferencedAssemblies $drawRefs -TypeDefinition @'
+${psDotSourceCoreReferences()}
+Add-Type -ReferencedAssemblies (Get-HelperReferences) -TypeDefinition @'
 using System; using System.Drawing;
 public static class W5PrintFixture {
   public struct RECT { public int left, top, right, bottom; }

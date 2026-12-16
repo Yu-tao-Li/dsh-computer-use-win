@@ -646,6 +646,7 @@
   "composerBrowserItem": "Browser Use",
   "composerSwitchOn": "On",
   "composerSwitchOff": "Off",
+  "composerSwitchNoneSelected": "No lane selected",
   "composerSwitchInactive": "Inactive",
   "composerEngineGroupLabel": "Choose control engine",
   "composerEngineWincu": "CUWin Plugin",

@@ -403,6 +403,11 @@ if (
 }
 const startupConfigLoad = loadStandaloneStartupSettings(process.env);
 const startupSettings = startupConfigLoad.settings;
+if (process.env.WCU_INDICATOR === '0') {
+  startupSettings.indicatorEnabled = false;
+  startupSettings.cursorIndicatorEnabled = false;
+  startupSettings.progressOverlayEnabled = false;
+}
 if (startupConfigLoad.loadError) {
   process.stderr.write(`[wcu] ${startupConfigLoad.loadError.code}: ${startupConfigLoad.loadError.message}\n`);
 }
@@ -1181,12 +1186,12 @@ for (const tool of tools) tool.annotations = toolAnnotations(tool.name);
 const conciseDescriptions = {
   batch: (learningMode === 'off' ? 'steps/testCase/recipe' : 'steps/testCase/experience/recipe') + ' on browserTab/nativeWindowHandle (step.arguments, step.target, step.expectEffect, finalObservation, collectObservations:"content"|"outline").',
   launch_app: 'Launch exe/.lnk/app.',
-  health: 'Backend (physical px, dpiScale, monitors). Skip on routine tasks.',
+  health: 'Physical px, dpiScale, monitors. Skip on routine tasks.',
   snapshot: 'Screenshot + UIA/browserTab outline.',
-  accessibility_tree: 'UIA/browserTab outline; use find/wait_for for changes.',
-  list_windows: 'List windows & browserLane tabs.',
+  accessibility_tree: 'UIA/browserTab outline. Changes: find/wait_for.',
+  list_windows: 'Windows & browserLane tabs.',
   find: 'Find UIA/OCR (physical x/y) or browserTab elements.',
-  element_info: 'Inspect elementId or physical x/y (not DPI-scaled); skip if outline/find suffices.',
+  element_info: 'Inspect elementId or physical x/y (not DPI-scaled) if outline/find lack detail.',
   click: 'Click elementId or physical x/y (not DPI-scaled; CSS on tab).',
   double_click: 'Double-click elementId or physical x/y (not DPI-scaled; CSS on tab).',
   move: 'Move to elementId or physical x/y (not DPI-scaled; CSS on tab).',
@@ -3197,12 +3202,16 @@ let camelTaintLedgerInstance = createTaintLedger();
 // and ambiguous directory script execution across turns).
 let trajectoryInvariantLedger = createTrajectoryInvariantLedger();
 const taintTurnBySession = new Map(); // sessionId -> turnId
-let taintScopeFileCache = { path: '', statKey: '', data: null };
+
+// Epoch and scope files are small. Equal-size updates can share a timestamp
+// on Windows, so check the current contents before using session state.
+function readControlJson(file) {
+  return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
+}
 
 // I5-R3 M3: Compaction-epoch synchronized stateHashRegistry — invalidates cached
 // dHash / delta / outline / shortcuts entries whenever a session's compactionEpoch advances.
 const stateHashRegistry = new Map(); // sessionId -> { epoch: number, updatedAt: number, hashes: Map<string, string> }
-let compactionEpochFileCache = { path: '', statKey: '', data: null };
 
 export function getServerTrajectoryLedger() {
   return trajectoryInvariantLedger;
@@ -3219,14 +3228,7 @@ function readCompactionEpochForSession(sessionId, { filePath } = {}) {
   const epochFile = envFile || (dir ? path.join(dir, 'compaction-epoch.json') : '');
   if (!epochFile) return 0;
   try {
-    const st = statSync(epochFile, { bigint: true, throwIfNoEntry: false });
-    if (!st) return 0;
-    const key = `${st.mtimeNs}:${st.size}`;
-    if (compactionEpochFileCache.path !== epochFile || compactionEpochFileCache.statKey !== key) {
-      const parsed = JSON.parse(readFileSync(epochFile, 'utf8'));
-      compactionEpochFileCache = { path: epochFile, statKey: key, data: parsed };
-    }
-    const data = compactionEpochFileCache.data;
+    const data = readControlJson(epochFile);
     if (!data || typeof data !== 'object' || Array.isArray(data)) return 0;
     const globalEpoch = Number.isInteger(data.globalEpoch) && data.globalEpoch >= 0 ? data.globalEpoch : 0;
     const sessEntry = data.sessions && typeof data.sessions === 'object' ? data.sessions[sid] : null;
@@ -3620,14 +3622,7 @@ function syncExternalTaintUserScope(sessionId) {
   const scopeFile = envScopeFile || (dir ? path.join(dir, 'taint-scope.json') : '');
   if (!scopeFile) return;
   try {
-    const st = statSync(scopeFile, { bigint: true, throwIfNoEntry: false });
-    if (!st) return;
-    const key = `${st.mtimeNs}:${st.size}`;
-    if (taintScopeFileCache.path !== scopeFile || taintScopeFileCache.statKey !== key) {
-      const parsed = JSON.parse(readFileSync(scopeFile, 'utf8'));
-      taintScopeFileCache = { path: scopeFile, statKey: key, data: parsed };
-    }
-    const map = taintScopeFileCache.data;
+    const map = readControlJson(scopeFile);
     if (map && typeof map === 'object') {
       const sessionsMap = map.sessions && typeof map.sessions === 'object' ? map.sessions : map;
       const entry = sessionsMap[sid] ?? sessionsMap.default ?? null;
@@ -13308,7 +13303,6 @@ async function callToolInner(name, args, request) {
           if (entry.depth === 1) delete entry.depth;
           if (entry.controlType === 'Window') delete entry.controlType;
           if (entry.isEnabled === true) delete entry.isEnabled;
-          if (entry.isOffscreen === false) delete entry.isOffscreen;
           if (entry.hasKeyboardFocus === false) delete entry.hasKeyboardFocus;
           if (entry.source === 'win32') delete entry.source;
           if (Object.hasOwn(entry, 'observationToken')) delete entry.observationToken;
@@ -13318,14 +13312,21 @@ async function callToolInner(name, args, request) {
             delete entry.boundingBox;
             delete entry.visibleBounds;
             delete entry.bounds;
-            if (entry.nativeWindowHandle && /^uia:hwnd:\d+:pid:\d+$/.test(String(entry.id ?? ''))) {
+            if (!explicitMaxWindows && entry.nativeWindowHandle && /^uia:hwnd:\d+:pid:\d+$/.test(String(entry.id ?? ''))) {
               delete entry.id;
             }
-          } else if (entry.boundingBox && typeof entry.boundingBox === 'object') {
-            const { centerX: _cx, centerY: _cy, ...slimBox } = entry.boundingBox;
-            entry.boundingBox = slimBox;
           }
           slimmed.push(entry);
+        }
+        if (explicitMaxWindows && slimmed.length === 0 && result.windows.length > 0) {
+          for (const w of result.windows) {
+            if (!w || typeof w !== 'object') continue;
+            const entry = { ...w };
+            if (Object.hasOwn(entry, 'observationToken')) delete entry.observationToken;
+            if (Object.hasOwn(entry, 'centerX')) delete entry.centerX;
+            if (Object.hasOwn(entry, 'centerY')) delete entry.centerY;
+            slimmed.push(entry);
+          }
         }
         result.windows = slimmed;
       }

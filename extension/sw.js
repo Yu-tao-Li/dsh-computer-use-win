@@ -438,7 +438,7 @@ function resolveSessionIdentity(rawSessionId) {
   const hostName = matchedHost?.name || (isDsh ? 'DeepSeek Harness' : 'Windows Computer Use');
   const brandTag = matchedHost
     ? (matchedHost.id !== 'dsh' && matchedHost.shortName ? matchedHost.shortName : DEFAULT_SESSION_TAG)
-    : (isDsh ? DEFAULT_SESSION_TAG : 'WinCU');
+    : (isDsh ? DEFAULT_SESSION_TAG : 'CUWin');
   if (sid === 'default') {
     return { hostSessionId: 'default', accentColor: DEFAULT_SESSION_COLOR, sessionTag: brandTag, brandTag, hostId, hostName, isDsh, unknownHost: false };
   }
@@ -453,7 +453,7 @@ function resolveTabGroupStyle(rawSessionId) {
   if (ident.isDsh !== false) {
     return { groupKey: 'dsh', title: DEFAULT_SESSION_TAG, color: 'blue' };
   }
-  const cleanTitle = String(ident.brandTag || 'WinCU').replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 24) || 'WinCU';
+  const cleanTitle = String(ident.brandTag || 'CUWin').replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 24) || 'CUWin';
   if (ident.unknownHost) {
     const color = TAB_GROUP_NON_DSH_COLORS[hashSessionId(ident.hostSessionId) % TAB_GROUP_NON_DSH_COLORS.length];
     return { groupKey: `sid:${ident.hostSessionId}`, title: cleanTitle, color };
@@ -2487,7 +2487,7 @@ async function browserCommand(method, params = {}, hostSessionId = 'default') {
           : (chrome.i18n?.getMessage?.('notify_handoff_confirm_title') || 'DSH waiting for high-risk confirmation');
         const notifyBody = handoffState.summary ||
           chrome.i18n?.getMessage?.('notify_handoff_body') ||
-          'Open the DSH companion panel to review and confirm.';
+          'Open the side panel to review and confirm.';
         void notifyIfPermitted('dsh-handoff', notifyTitle, notifyBody);
       }
       if (nextCurtain) {

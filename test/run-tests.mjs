@@ -1,7 +1,8 @@
 // Each suite gets a separate process and TEMP/TMP directory. No physical input.
 // Live UIA suites open and close only dedicated fixture windows.
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, writeFile, appendFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, writeFile, appendFile } from 'node:fs/promises';
+import { planShards } from './ci-shards.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,9 +11,8 @@ import { makePrivateTemp } from './private-temp.mjs';
 if (process.platform !== 'win32') throw new Error('These backend regression tests require Windows.');
 const checkout = fileURLToPath(new URL('../', import.meta.url));
 const powershell = process.env.WINDOWS_CU_POWERSHELL || 'powershell.exe';
-const root = await mkdtemp(path.join(process.env.WCU_TEST_OUTPUT || os.tmpdir(), 'wcu-isolated-tests-'));
-makePrivateTemp(root);
-if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `artifactRoot=${root}\n`);
+const listOnly = process.argv.includes('--list');
+const root = listOnly ? '' : await realpath(await mkdtemp(path.join(process.env.WCU_TEST_OUTPUT || os.tmpdir(), 'wcu-isolated-tests-')));
 const suites = [
   ['data-paths',process.execPath,['test/data-paths.mjs']],
   ['background-desktop',process.execPath,['test/background-desktop.mjs']],
@@ -314,24 +314,47 @@ const suites = [
   ['v7-tierA-installer', process.execPath, ['test/v7-tierA-installer.mjs']],
   ['v7-tierA-harness-kit-download', process.execPath, ['test/v7-tierA-harness-kit-download.mjs']],
   ['v7-tierA-settings-cli-web', process.execPath, ['test/v7-tierA-settings-cli-web.mjs']],
-  ['v7-tierA-multi-harness-extension', process.execPath, ['test/v7-tierA-multi-harness-extension.mjs']]
+  ['v7-tierA-multi-harness-extension', process.execPath, ['test/v7-tierA-multi-harness-extension.mjs']],
+  ['usage-history', process.execPath, ['test/usage-history.mjs']]
 ];
 const results = [];
 const selected = process.env.WCU_TEST_SUITES?.split(',').filter(Boolean);
 if (selected?.some(name => !suites.some(suite => suite[0] === name))) throw new Error('Unknown WCU_TEST_SUITES selection');
+const spec = process.env.WCU_TEST_SHARD;
+let tasks = suites.filter(([name]) => !selected || selected.includes(name))
+  .map(([name, command, args, timeout]) => ({name, suite:name, command, args, timeout}));
+if (spec !== undefined) {
+  if (selected || !/^[1-9]\d*\/[1-9]\d*$/.test(spec))
+    throw new Error('WCU_TEST_SHARD requires k/n and cannot be combined with WCU_TEST_SUITES');
+  const [index, count] = spec.split('/').map(Number);
+  const hostSuite = process.env.WCU_HOST_SUITE;
+  if (hostSuite && !suites.some(([name]) => name === hostSuite)) throw new Error('Unknown WCU_HOST_SUITE');
+  const bin = planShards(suites.filter(([name]) => name !== hostSuite), count)[index - 1];
+  if (!bin?.tasks.length) throw new Error('Invalid or empty shard ' + spec);
+  tasks = bin.tasks;
+  console.error('Shard ' + spec + ': ' + tasks.length + ' tasks, estimated ' + bin.seconds + 's including post-tests');
+}
+if (listOnly) {
+  console.log(JSON.stringify(tasks.map(t => t.name)));
+  process.exit(0);
+}
+// Let each PowerShell rebuild its own module path. Inheriting pwsh's modules
+// can break Windows PowerShell 5.1 Get-Acl even inside a nested child.
+if (process.env.GITHUB_ACTIONS === 'true') delete process.env.PSModulePath;
+makePrivateTemp(root);
+if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `artifactRoot=${root}\n`);
 console.log(`Isolated test artifacts: ${root}`);
 // CI runners differ a lot in speed, and the live suites drive real browsers
 // and UIA providers. On CI a failed suite runs once more in a fresh directory;
 // both attempts keep their diagnostics, and only a repeated failure fails the
 // run. Local runs never retry.
 const attempts = process.env.CI ? 2 : 1;
-for (const [name, command, args, timeout = 180000] of suites) {
-  if (selected && !selected.includes(name)) continue;
+for (const {name, suite, command, args, timeout = 180000} of tasks) {
   for (let attempt = 1; attempt <= attempts; attempt++) {
     const temp = path.join(root, attempt === 1 ? name : `${name}-retry`);
     await mkdir(temp);
     const start = Date.now();
-    const result = spawnSync(command, args.map(arg => arg === path.join(root, name) ? temp : arg), {
+    const result = spawnSync(command, args.map(arg => arg === path.join(root, suite) ? temp : arg), {
       cwd: checkout,
       // Many suites run PowerShell scripts (-File or dot-sourced). Windows
       // client editions default to the Restricted execution policy, which

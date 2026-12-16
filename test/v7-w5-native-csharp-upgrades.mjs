@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { TakeoverControl } from '../mcp/takeover.mjs';
 import { DEFAULT_SETTINGS } from '../mcp/settings.mjs';
 import { HANDOFF_HELPER_KEYS, HELPER_KEYS } from '../mcp/overlay-strings.mjs';
+import { WINDOWS_POWERSHELL_EXE, locateNetFxCsc } from './netfx-helpers.mjs';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const clipboardCsPath = path.join(repoRoot, 'scripts', 'windows-clipboard.cs');
@@ -41,19 +42,7 @@ const EXPECTED_IME_CLASSES = [
 ];
 
 function locateCsc() {
-  const probe = spawnSync(
-    powershell,
-    [
-      '-NoProfile',
-      '-Command',
-      '[IO.Path]::Combine([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory(), "csc.exe")',
-    ],
-    { encoding: 'utf8', windowsHide: true, timeout: 15000 }
-  );
-  assert.equal(probe.status, 0, `Failed to locate .NET Framework csc.exe: ${probe.stderr}`);
-  const cscPath = probe.stdout.trim();
-  assert.ok(cscPath.toLowerCase().endsWith('csc.exe'), `Unexpected csc.exe path: ${cscPath}`);
-  return cscPath;
+  return locateNetFxCsc();
 }
 
 function compileTempDll(cscPath, sourcePath, outPath, references) {
@@ -582,9 +571,10 @@ public static class W5NativeHarness {
 [W5NativeHarness]::RunPrivateStationTests($FileA, $FileB)
 Write-Output 'W5_DLL_HARNESS_OK'
 `;
-    await writeFile(harnessPath, harnessScript, 'utf8');
+    await writeFile(harnessPath, '\ufeff' + harnessScript, 'utf8');
+    // clipboardDll/takeoverDll are compiled with .NET Framework 4.x csc.exe; run the DLL harness on Windows PowerShell 5.1.
     const run = spawnSync(
-      powershell,
+      WINDOWS_POWERSHELL_EXE,
       [
         '-NoProfile',
         '-STA',

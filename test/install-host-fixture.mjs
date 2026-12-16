@@ -21,7 +21,13 @@ for(const name of ['dsh-tools','dsh-settings','dsh-mcp-client'])overrides['@deep
 await mkdir(directory,{recursive:true});
 await writeFile(path.join(directory,'package.json'),JSON.stringify({private:true,description:'Isolated fixed-version host test fixture',dependencies:{'@deepseek-ai/dsh':version},overrides},null,2)+'\n');
 const npm=process.env.npm_execpath||path.join(path.dirname(process.execPath),'node_modules/npm/bin/npm-cli.js');
-const result=spawnSync(process.execPath,[npm,'install','--prefix',directory,'--ignore-scripts','--no-audit','--no-fund'],{windowsHide:true,stdio:'inherit'});
+// Cache package-lock only, never node_modules or a user's profile. An invalid
+// cached graph must fail npm ci rather than silently re-resolving dependencies.
+const cache=process.env.WCU_FIXTURE_LOCK;
+const lock=path.join(directory,'package-lock.json');
+const cached=cache && await readFile(cache).catch(error=>{if(error.code!=='ENOENT')throw error;});
+if(cached)await writeFile(lock,cached,{flag:'wx'});
+const result=spawnSync(process.execPath,[npm,cached?'ci':'install','--prefix',directory,'--ignore-scripts','--no-audit','--no-fund'],{windowsHide:true,stdio:'inherit'});
 if(result.error||result.status!==0)throw result.error??new Error('Host fixture install failed');
 const require=createRequire(path.join(directory,'package.json'));
 for(const name of ['dsh-tools','dsh-settings','dsh-mcp-client']){
@@ -30,4 +36,5 @@ for(const name of ['dsh-tools','dsh-settings','dsh-mcp-client']){
 }
 const cordisVersion=JSON.parse(await readFile(require.resolve('@deepseek-ai/cordis/package.json'),'utf8')).version;
 if(version.startsWith('0.1.')&&!cordisVersion.startsWith('4.0.'))throw new Error('Host fixture drift: cordis '+cordisVersion);
+if(cache&&!cached)await writeFile(cache,await readFile(lock),{flag:'wx'});
 console.log(JSON.stringify({passed:true,version,cordisVersion,modules:path.join(directory,'node_modules'),exactHostPackages:true}));

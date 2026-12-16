@@ -43,6 +43,7 @@ import {
   mapVisualPointToScreen,
 } from '../mcp/visual-controls.mjs';
 import { makePrivateTemp } from './private-temp.mjs';
+import { locateNetFxCsc, psDotSourceCoreReferences } from './netfx-helpers.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const mcpDir = path.join(repoRoot, 'mcp');
@@ -168,24 +169,7 @@ function renderSolidPng(width, height, rgb = [48, 96, 160]) {
 }
 
 function locateCsc() {
-  const found = cscPath();
-  if (found) return found;
-  const probe = spawnSync(
-    powershell,
-    [
-      '-NoProfile',
-      '-NonInteractive',
-      '-WindowStyle',
-      'Hidden',
-      '-Command',
-      '[IO.Path]::Combine([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory(), "csc.exe")',
-    ],
-    { encoding: 'utf8', windowsHide: true, timeout: 15000, env: buildPs51Env() }
-  );
-  assert.equal(probe.status, 0, `Failed to locate csc.exe: ${probe.stderr}`);
-  const resolved = probe.stdout.trim();
-  assert.ok(existsSync(resolved), `csc.exe not found at ${resolved}`);
-  return resolved;
+  return cscPath() || locateNetFxCsc();
 }
 
 function compileCSharp(cscExe, sourcePath, outPath, { target = 'library', references = [], warnAsError = true } = {}) {
@@ -1051,7 +1035,8 @@ function UnpackSigned16([int64]$word) {
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
+${psDotSourceCoreReferences()}
+Add-Type -ReferencedAssemblies (Get-HelperReferences) -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;

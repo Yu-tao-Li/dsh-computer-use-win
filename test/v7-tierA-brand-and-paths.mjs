@@ -69,7 +69,7 @@ function runPsDataRoot(envOverrides) {
   assert.equal(dshId.displayBrand.shortName, 'DSH');
   assert.equal(bindClientDisplayBrand(dshId, 'Cursor'), dshId, 'DSH host brand must never be overridden by clientInfo');
 
-  // Fresh standalone with no env defaults to neutral WinCU
+  // Fresh standalone with no env defaults to neutral CUWin
   const neutral = resolveStartupIdentity({});
   assert.equal(neutral.launchMode, 'standalone');
   assert.equal(neutral.storageNamespace, 'wincu');

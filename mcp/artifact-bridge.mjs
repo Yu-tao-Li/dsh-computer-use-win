@@ -784,7 +784,7 @@ function queryWindowsKnownFoldersLive(env = process.env, execFn = execFileSync) 
     const regOut = execFn(
       'reg.exe',
       ['query', WINDOWS_USER_SHELL_FOLDERS_KEY],
-      { ...execOpts, timeout: 2500 },
+      { ...execOpts, timeout: 2500, windowsHide: true },
     );
     const regParsed = parseUserShellFoldersOutputDetailed(regOut, env);
     regFallbackData = regParsed.data;

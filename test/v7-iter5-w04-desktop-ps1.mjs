@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CORE_REFERENCES_PS1 } from './netfx-helpers.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const uiaPath = path.join(repoRoot, 'scripts', 'windows-uia.ps1');
@@ -102,9 +103,10 @@ try {
   // ==========================================================================
   const nativeHarnessPath = path.join(scratch, 'i5-w04-native.ps1');
   const psNativeHarness = String.raw`
-param([string]$UiaPath, [string]$ScratchDir)
+param([string]$UiaPath, [string]$ScratchDir, [string]$CoreRefsPath)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
+. $CoreRefsPath
 
 function Assert-True { param([bool]$Cond, [string]$Msg) if (-not $Cond) { throw "ASSERT_TRUE FAILED: $Msg" } }
 function Assert-Eq { param($Actual, $Expected, [string]$Msg) if ($Actual -ne $Expected) { throw "ASSERT_EQ FAILED ($Msg): expected='$Expected' actual='$Actual'" } }
@@ -118,7 +120,7 @@ if ($parseErrors.Count -gt 0) {
 }
 
 # 2.2 Compile BOTH $script:WcuCs and $script:WcuOcrCs with /warnaserror into os.tmpdir()
-$fw = [System.Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory().TrimEnd('\')
+$fw = Get-NetFxFrameworkDir
 $csc = Join-Path $fw 'csc.exe'
 $wcuCsVal = [string]$ast.Find({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.VariablePath.UserPath -eq 'script:WcuCs' }, $true).Right.Expression.Value
 $wcuOcrVal = [string]$ast.Find({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.VariablePath.UserPath -eq 'script:WcuOcrCs' }, $true).Right.Expression.Value
@@ -139,7 +141,9 @@ $cOut2 = & $csc (@('/nologo','/warnaserror','/target:library','/optimize+','/cod
 if ($LASTEXITCODE -ne 0) { throw ("WcuOcrCs csc /warnaserror failed: " + ($cOut2 -join '; ')) }
 
 [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($nativeDll))
-[void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($ocrDll))
+if ($PSVersionTable.PSEdition -ne 'Core') {
+  [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($ocrDll))
+}
 
 # 2.3 IME conversion mode bit-clearing + 2-arg/3-arg signatures + zero AmbiguousMatchException audit
 Assert-Eq ([WindowsComputerUseNative]::ComputeClearedImeConversionMode(0x0409)) 0x0400 'Clears NATIVE|FULLSHAPE while preserving other IME bits'
@@ -166,12 +170,14 @@ foreach ($sm in $singleNativeMatches) {
   }
 }
 $singleOcrMatches = [regex]::Matches($uiaRaw, '\[WindowsComputerUseOcr\]\.GetMethod\(\s*[''"]([A-Za-z0-9_]+)[''"]\s*\)')
-foreach ($sm in $singleOcrMatches) {
-  $mName = $sm.Groups[1].Value
-  try {
-    [void]([WindowsComputerUseOcr].GetMethod($mName))
-  } catch [System.Reflection.AmbiguousMatchException] {
-    throw "AmbiguousMatchException for single-arg [WindowsComputerUseOcr].GetMethod('$mName')"
+if ($PSVersionTable.PSEdition -ne 'Core') {
+  foreach ($sm in $singleOcrMatches) {
+    $mName = $sm.Groups[1].Value
+    try {
+      [void]([WindowsComputerUseOcr].GetMethod($mName))
+    } catch [System.Reflection.AmbiguousMatchException] {
+      throw "AmbiguousMatchException for single-arg [WindowsComputerUseOcr].GetMethod('$mName')"
+    }
   }
 }
 Assert-True ($checkedNativeMethods.Count -gt 10) 'Audited real single-arg GetMethod calls against compiled WindowsComputerUseNative'
@@ -210,11 +216,24 @@ Assert-True (-not $doneHang) 'InvokeMethodWithTimeout returns false on timeout'
 Assert-True ($swTo.ElapsedMilliseconds -lt 600) "InvokeMethodWithTimeout exits promptly after 120ms (took $($swTo.ElapsedMilliseconds)ms)"
 
 # 2.6 WinRT OCR winning preprocess mode propagation helpers
+if ($PSVersionTable.PSEdition -eq 'Core') {
+  $winPs51 = Get-WindowsPowerShellExe
+  $ocrSubScript = Join-Path $ScratchDir 'i5-ocr-winrt-check.ps1'
+  $ocrSubBody = @'
+param([string]$UiaPath, [string]$OcrDll)
+$ErrorActionPreference = 'Stop'
+function Assert-Eq { param($Actual, $Expected, [string]$Msg) if ($Actual -ne $Expected) { throw "ASSERT_EQ FAILED ($Msg): expected='$Expected' actual='$Actual'" } }
+[void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($OcrDll))
+$uiaRaw = [IO.File]::ReadAllText($UiaPath, [Text.Encoding]::UTF8)
+foreach ($sm in [regex]::Matches($uiaRaw, '\[WindowsComputerUseOcr\]\.GetMethod\(\s*[''"]([A-Za-z0-9_]+)[''"]\s*\)')) {
+  $mName = $sm.Groups[1].Value
+  try { [void]([WindowsComputerUseOcr].GetMethod($mName)) }
+  catch [System.Reflection.AmbiguousMatchException] { throw "AmbiguousMatchException for single-arg [WindowsComputerUseOcr].GetMethod('$mName')" }
+}
 Assert-Eq ([WindowsComputerUseOcr]::ResolveWinningPreprocessMode($null, 12)) 'normal' 'Non-empty normal pass1 locks normal'
 Assert-Eq ([WindowsComputerUseOcr]::ResolveWinningPreprocessMode('invert', 24)) 'invert' 'Non-empty invert pass1 locks invert'
 Assert-Eq ([WindowsComputerUseOcr]::ResolveWinningPreprocessMode('color_invert', 8)) 'color_invert' 'Non-empty color_invert pass1 locks color_invert'
 Assert-Eq ([WindowsComputerUseOcr]::ResolveWinningPreprocessMode('invert', 0)) $null 'Zero-char pass1 leaves mode unlocked for discovery'
-
 $mDisc = [WindowsComputerUseOcr]::SelectPreprocessModes($null, $true, $false, $true)
 Assert-Eq $mDisc.Length 3 'Pass 1 discovery on dark+colored probes 3 modes (-1, 1, 2)'
 $mInv = [WindowsComputerUseOcr]::SelectPreprocessModes('invert', $true, $false, $true)
@@ -226,6 +245,31 @@ Assert-Eq $mNorm[0] -1 'Propagated normal selects raw bitmap (-1)'
 $mCol = [WindowsComputerUseOcr]::SelectPreprocessModes('color_invert', $true, $false, $true)
 Assert-Eq $mCol.Length 1 'Pass 2/3 with propagated color_invert runs ONLY 1 mode'
 Assert-Eq $mCol[0] 2 'Propagated color_invert selects mode 2'
+Write-Output 'I5_OCR_WINRT_OK'
+'@
+  [IO.File]::WriteAllText($ocrSubScript, $ocrSubBody, [Text.UTF8Encoding]::new($true))
+  $ocrSubOut = & $winPs51 -NoProfile -ExecutionPolicy Bypass -File $ocrSubScript -UiaPath $UiaPath -OcrDll $ocrDll 2>&1
+  if ($LASTEXITCODE -ne 0 -or ($ocrSubOut -join '; ') -notmatch 'I5_OCR_WINRT_OK') {
+    throw "I5 WinRT OCR 5.1 check failed: $($ocrSubOut | Out-String)"
+  }
+} else {
+  Assert-Eq ([WindowsComputerUseOcr]::ResolveWinningPreprocessMode($null, 12)) 'normal' 'Non-empty normal pass1 locks normal'
+  Assert-Eq ([WindowsComputerUseOcr]::ResolveWinningPreprocessMode('invert', 24)) 'invert' 'Non-empty invert pass1 locks invert'
+  Assert-Eq ([WindowsComputerUseOcr]::ResolveWinningPreprocessMode('color_invert', 8)) 'color_invert' 'Non-empty color_invert pass1 locks color_invert'
+  Assert-Eq ([WindowsComputerUseOcr]::ResolveWinningPreprocessMode('invert', 0)) $null 'Zero-char pass1 leaves mode unlocked for discovery'
+
+  $mDisc = [WindowsComputerUseOcr]::SelectPreprocessModes($null, $true, $false, $true)
+  Assert-Eq $mDisc.Length 3 'Pass 1 discovery on dark+colored probes 3 modes (-1, 1, 2)'
+  $mInv = [WindowsComputerUseOcr]::SelectPreprocessModes('invert', $true, $false, $true)
+  Assert-Eq $mInv.Length 1 'Pass 2/3 with propagated invert runs ONLY 1 mode (67% savings)'
+  Assert-Eq $mInv[0] 1 'Propagated invert selects mode 1'
+  $mNorm = [WindowsComputerUseOcr]::SelectPreprocessModes('normal', $true, $false, $true)
+  Assert-Eq $mNorm.Length 1 'Pass 2/3 with propagated normal runs ONLY 1 mode'
+  Assert-Eq $mNorm[0] -1 'Propagated normal selects raw bitmap (-1)'
+  $mCol = [WindowsComputerUseOcr]::SelectPreprocessModes('color_invert', $true, $false, $true)
+  Assert-Eq $mCol.Length 1 'Pass 2/3 with propagated color_invert runs ONLY 1 mode'
+  Assert-Eq $mCol[0] 2 'Propagated color_invert selects mode 2'
+}
 
 @{
   astZeroErrors = $true
@@ -237,10 +281,10 @@ Assert-Eq $mCol[0] 2 'Propagated color_invert selects mode 2'
   ocrPreprocessPropagation = $true
 } | ConvertTo-Json -Compress
 `;
-  writeFileSync(nativeHarnessPath, psNativeHarness, 'utf8');
+  writeFileSync(nativeHarnessPath, '\ufeff' + psNativeHarness, 'utf8');
   const nativeRun = spawnSync(
     powershell,
-    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', nativeHarnessPath, '-UiaPath', uiaPath, '-ScratchDir', scratch],
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', nativeHarnessPath, '-UiaPath', uiaPath, '-ScratchDir', scratch, '-CoreRefsPath', CORE_REFERENCES_PS1],
     {
       encoding: 'utf8',
       timeout: 60000,

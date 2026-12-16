@@ -33,6 +33,7 @@ import {
 import { createHandoffStore } from '../mcp/handoff-store.mjs';
 import { DEFAULT_SETTINGS } from '../mcp/settings.mjs';
 import { HANDOFF_HELPER_KEYS, HELPER_KEYS } from '../mcp/overlay-strings.mjs';
+import { WINDOWS_POWERSHELL_EXE, locateNetFxCsc } from './netfx-helpers.mjs';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const clipboardCsPath = path.join(repoRoot, 'scripts', 'windows-clipboard.cs');
@@ -45,17 +46,7 @@ const stripComments = (source) =>
   source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:"'])\/\/.*$/gm, '$1');
 
 function locateCsc() {
-  const probe = spawnSync(
-    powershell,
-    [
-      '-NoProfile',
-      '-Command',
-      '[IO.Path]::Combine([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory(), "csc.exe")',
-    ],
-    { encoding: 'utf8', windowsHide: true, timeout: 15000 }
-  );
-  assert.equal(probe.status, 0, `Failed to locate .NET Framework csc.exe: ${probe.stderr}`);
-  return probe.stdout.trim();
+  return locateNetFxCsc();
 }
 
 function compileTempDll(cscPath, sourcePath, outPath, references) {
@@ -433,8 +424,9 @@ public static class W6NativeHarness {
 Write-Output 'W6_NATIVE_DLL_OK'
 `;
     await writeFile(harnessPath, '\ufeff' + harnessScript, 'utf8');
+    // clipboardDll/takeoverDll are compiled with .NET Framework 4.x csc.exe; run the DLL harness on Windows PowerShell 5.1.
     const run = spawnSync(
-      powershell,
+      WINDOWS_POWERSHELL_EXE,
       ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', harnessPath, '-ClipboardDll', clipboardDll, '-TakeoverDll', takeoverDll],
       { encoding: 'utf8', windowsHide: true, timeout: 45000 }
     );

@@ -120,7 +120,7 @@ try {
     assert.equal(policyGraph.has('mcp/devtools-importer.mjs'), false, 'devtools-importer.mjs must not appear in policy.mjs transitive graph');
 
     const digestGraph = collectTransitiveLocalImports(path.join(repoRoot, 'mcp', 'workflow-digest.mjs'));
-    assert.deepEqual([...digestGraph].sort(), ['mcp/data-paths.mjs', 'mcp/workflow-digest.mjs']);
+    assert.deepEqual([...digestGraph].sort(), ['mcp/data-paths.mjs', 'mcp/harness-brand.mjs', 'mcp/workflow-digest.mjs']);
   });
 
   test('I4-R4 #4: workflow-digest.mjs exports are 100% identical & backward-compatible with workflow-recorder.mjs and policy.mjs', () => {

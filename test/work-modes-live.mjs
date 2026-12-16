@@ -95,7 +95,14 @@ try {
 
   const refusal = await call('keypress', { ...target, keys: ['Ctrl', 'A'] }, /WCU_BACKGROUND_DESKTOP_LIMIT/);
   assert.match(refusal, /desktop:"current"/);
-  await call('click', { ...target, x: fixture.boundingBox.centerX, y: fixture.boundingBox.centerY }, /WCU_BACKGROUND_DESKTOP_LIMIT/);
+  const cx = Number.isFinite(fixture.boundingBox?.centerX)
+    ? fixture.boundingBox.centerX
+    : Math.round(fixture.boundingBox.x + fixture.boundingBox.width / 2);
+  const cy = Number.isFinite(fixture.boundingBox?.centerY)
+    ? fixture.boundingBox.centerY
+    : Math.round(fixture.boundingBox.y + fixture.boundingBox.height / 2);
+  assert.ok(Number.isFinite(cx) && Number.isFinite(cy), `Expected finite hidden window center coordinates: ${JSON.stringify(fixture.boundingBox)}`);
+  await call('click', { ...target, x: cx, y: cy }, /WCU_BACKGROUND_DESKTOP_LIMIT/);
   // Only an executable opens there: an explicit desktop:"background" refuses
   // anything else instead of opening it on the user's desktop.
   await call('launch_app', { target: path.join(root, 'project.txt'), desktop: 'background' }, /LAUNCH_|WCU_BACKGROUND_DESKTOP_LIMIT/);

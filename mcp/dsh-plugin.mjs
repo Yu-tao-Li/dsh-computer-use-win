@@ -12,7 +12,7 @@ import { Readable } from 'node:stream';
 import { DEFAULT_SETTINGS, normalizeSettings, enabledToolsForSettings, toolSelectionKey, repairStaleSettings, vmTargetOf } from './settings.mjs';
 import {createSettingsFields} from './settings-schema.mjs';
 import { chromiumApplication, chromePlusUserDataDir, isGeckoExecutable } from './browser-detection.mjs';
-import { atomicJson, atomicJsonAsync, IN_WSL } from './takeover.mjs';
+import { atomicJson, IN_WSL } from './platform-env.mjs';
 import { PLAN_NUDGE_TEXT, buildDirtyEditReminder, buildWorkingAnchor, installActivity } from './activity.mjs';
 import { systemLocale } from './overlay-strings.mjs';
 import { DESKTOP_ONLY_TOOLS, TOOL_NAMES } from './catalog.mjs';
@@ -31,6 +31,12 @@ import {
   serializeWorkingAnchorDeterministic,
   sortObjectKeysDeep,
 } from './observation-budget.mjs';
+
+// Avoid loading the takeover controller and standalone storage on plugin import.
+async function atomicJsonAsync(file, value) {
+  const takeover = await import('./takeover.mjs');
+  return takeover.atomicJsonAsync(file, value);
+}
 export {
   EVIDENCE_DIGEST_MAX_CHARS,
   OBSERVATION_ROLE_TIERS,

@@ -6,7 +6,8 @@ Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Utility') -Force
 [Console]::WriteLine('{"phase":"utility-loaded"}')
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
+. (Join-Path $PSScriptRoot 'core-references.ps1')
+Add-Type -ReferencedAssemblies (Get-HelperReferences) -TypeDefinition @'
 public class InactiveFixtureForm : System.Windows.Forms.Form {
   protected override bool ShowWithoutActivation {get {return true;}}
   [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -50,7 +51,7 @@ $timer.Add_Tick({
   if ($command.id -eq $script:last) {return};$script:last=$command.id
   if ($command.action -eq 'hang') {
     [Console]::WriteLine('{"hanging":true}')
-    [Threading.Thread]::Sleep(3000)
+    [Threading.Thread]::Sleep(4000)
     [Console]::WriteLine('{"recovered":true}')
   }
   # Focus inside this thread only: the window stays in the background.

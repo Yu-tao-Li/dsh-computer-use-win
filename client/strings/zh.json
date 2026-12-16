@@ -646,6 +646,7 @@
   "composerBrowserItem": "浏览器操控",
   "composerSwitchOn": "已开启",
   "composerSwitchOff": "已关闭",
+  "composerSwitchNoneSelected": "未选择操控项",
   "composerSwitchInactive": "未生效",
   "composerEngineGroupLabel": "选择操控引擎",
   "composerEngineWincu": "CUWin 插件",

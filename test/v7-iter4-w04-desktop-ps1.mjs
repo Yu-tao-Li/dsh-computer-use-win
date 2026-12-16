@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { psDotSourceCoreReferences } from './netfx-helpers.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const uiaPath = path.join(repoRoot, 'scripts', 'windows-uia.ps1');
@@ -100,7 +101,8 @@ if ($parseErrors.Count -gt 0) {
 }
 
 # 2.2 Compile BOTH $script:WcuCs and $script:WcuOcrCs with /warnaserror into temp dir
-$fw = [System.Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory().TrimEnd('\')
+__WCU_CORE_REFS__
+$fw = Get-NetFxFrameworkDir
 $csc = Join-Path $fw 'csc.exe'
 $wcuCsVal = [string]$ast.Find({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.VariablePath.UserPath -eq 'script:WcuCs' }, $true).Right.Expression.Value
 $wcuOcrVal = [string]$ast.Find({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.VariablePath.UserPath -eq 'script:WcuOcrCs' }, $true).Right.Expression.Value
@@ -121,10 +123,10 @@ $cOut2 = & $csc (@('/nologo','/warnaserror','/target:library','/optimize+','/cod
 if ($LASTEXITCODE -ne 0) { throw ("WcuOcrCs csc /warnaserror failed: " + ($cOut2 -join '; ')) }
 
 # 2.3 Load compiled WcuCs assembly and verify pure C# helper logic (ZERO live desktop calls)
-[void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($nativeDll))
+[void][Reflection.Assembly]::LoadFrom($nativeDll)
 
 # 2.3a Mixed-DPI 2-pass SetCursorPosCheckedCore & ButtonClickPacket
-Add-Type -ReferencedAssemblies @($nativeDll) -TypeDefinition @'
+Add-Type -ReferencedAssemblies (Get-HelperReferences -Extra @($nativeDll)) -TypeDefinition @'
 using System;
 public static class W04CursorProbe {
   public static int SetCalls;
@@ -289,7 +291,7 @@ $pendingUserField.SetValue($null, [IntPtr]::Zero)
   wcuInputHoldSnapshotReturningFix = $true
 } | ConvertTo-Json -Compress
 `;
-  writeFileSync(nativeHarnessPath, psNativeHarness, 'utf8');
+  writeFileSync(nativeHarnessPath, '\ufeff' + psNativeHarness.replace('__WCU_CORE_REFS__', psDotSourceCoreReferences()), 'utf8');
   const nativeRun = spawnSync(
     powershell,
     ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', nativeHarnessPath, '-UiaPath', uiaPath, '-ScratchDir', scratch],
@@ -1222,7 +1224,7 @@ $results.screenshotMaxWidthPolicy = $true
 
 $results | ConvertTo-Json -Compress
 `;
-  writeFileSync(psHarnessPath, psBehavioralHarness, 'utf8');
+  writeFileSync(psHarnessPath, '\ufeff' + psBehavioralHarness, 'utf8');
   const behavRun = spawnSync(
     powershell,
     ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', psHarnessPath, '-UiaPath', uiaPath, '-DropFile1', dropFile1, '-DropFile2', dropFile2],
@@ -1281,7 +1283,7 @@ if ($info.clipboardLeaseUsed -ne $false) { throw 'Expected clipboardLeaseUsed=fa
 if ($info.clipboardRestored -ne $false -or $info.clipboardRestoreFailed -ne $true) { throw 'Expected clipboardRestored=false and clipboardRestoreFailed=true when snapshot capture returned null' }
 @{ fallbackNullSnapshotNeverWipesClipboard = $true } | ConvertTo-Json -Compress
 `;
-  writeFileSync(fbHarnessPath, psFbHarness, 'utf8');
+  writeFileSync(fbHarnessPath, '\ufeff' + psFbHarness, 'utf8');
   const fbRun = spawnSync(
     powershell,
     ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', fbHarnessPath, '-UiaPath', uiaPath, '-DropFile1', dropFile1],
