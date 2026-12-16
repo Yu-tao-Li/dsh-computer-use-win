@@ -17,7 +17,7 @@
 //      headers + compact pipe rows retaining 100% of clickable `[id]`s & names with >= 35-40%
 //      byte reduction on 60-file Explorer folders.
 // 3. [Cold-Start & RoleKV]: preserves lazy `camel-taint.mjs` (`camelLoadedAtImport: false`),
-//    fast cold-start (`<= 35 ms`), and `stride=6` quantization (`<= ceil(steps/6)` mutations).
+//    fast cold-start (`<= 45 ms`), and `stride=6` quantization (`<= ceil(steps/6)` mutations).
 // Strictly headless; zero host GUI windows.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -797,14 +797,14 @@ try {
   }
 
   // =========================================================================
-  // 4. Cold-Start (`camelLoadedAtImport: false`, <= 35 ms) & RoleKV stride=6
+  // 4. Cold-Start (`camelLoadedAtImport: false`, <= 45 ms) & RoleKV stride=6
   // =========================================================================
   {
     const pluginUrl = pathToFileURL(path.join(MCP_DIR, 'dsh-plugin.mjs')).href;
     const probeCode = `
       import module from 'node:module';
       let camelLoaded = false;
-      if (typeof module.registerHooks === 'function') {
+      if (process.env.WCU_PROBE_IMPORT_GRAPH === '1' && typeof module.registerHooks === 'function') {
         module.registerHooks({
           resolve(specifier, context, nextResolve) {
             if (specifier.includes('camel-taint.mjs')) camelLoaded = true;
@@ -826,14 +826,18 @@ try {
       WCU_BIDI_OFFLINE: '1',
     };
     const samples = [];
-    for (let i = 0; i < 3; i++) {
-      const out = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', probeCode], { encoding: 'utf8', env }).trim());
+    // Check the import graph separately. Resolver instrumentation is not part of
+    // production startup. Every timing sample still starts a fresh Node process.
+    for (let i = 0; i <= 7; i++) {
+      const out = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', probeCode], {
+        encoding: 'utf8', env: { ...env, WCU_PROBE_IMPORT_GRAPH: i === 0 ? '1' : '0' },
+      }).trim());
       assert.equal(out.camelLoaded, false, 'camel-taint.mjs must NOT load during dsh-plugin.mjs cold import');
       assert.equal(out.hasDetect, true);
-      samples.push(out.coldMs);
+      if (i > 0) samples.push(out.coldMs);
     }
     samples.sort((a, b) => a - b);
-    const medianColdMs = samples[1];
+    const medianColdMs = samples[Math.floor(samples.length / 2)];
     assert.ok(medianColdMs <= 45, `dsh-plugin.mjs cold-import must remain fast, got median ${medianColdMs} ms (samples=${samples.join(',')})`);
 
     // RoleKV stride=6 stability check (30 steps -> <= ceil(30/6) = 5 prefix mutations)

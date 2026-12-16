@@ -1,6 +1,6 @@
 import {readFileSync,watch} from 'node:fs';
 import path from 'node:path';
-import {atomicJson} from './takeover.mjs';
+import {atomicJson} from './platform-env.mjs';
 import {BACKGROUND_FIRST,DESKTOP_ONLY_TOOLS,ELEMENT_ID,NEW_TAB,isBrowserCall,isQuietCall} from './catalog.mjs';
 import {describeArgs,makeRedactor} from './redact-core.mjs';
 import {createProgressSummarizer} from './progress-summary.mjs';

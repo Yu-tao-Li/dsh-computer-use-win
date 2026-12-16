@@ -648,8 +648,8 @@ test('2b. M6 threshold (< 4 not folded), diffOutlineLines determinism, focusQuer
   // Performance: O(N) < 2ms on >= 2000 outline lines!
   const bigTable = buildOutline(makeTableFixture(255).nodes, idOf, 5000);
   assert.ok(bigTable.allLines.length >= 2000, `expected >= 2000 lines, got ${bigTable.allLines.length}`);
-  // Warmup JIT
-  for (let w = 0; w < 5; w++) foldHomogeneousSiblingRuns(bigTable.allLines);
+  // Warm the full folding path before measuring steady state on Windows runners.
+  for (let w = 0; w < 60; w++) foldHomogeneousSiblingRuns(bigTable.allLines);
   const samples = [];
   for (let r = 0; r < 11; r++) {
     const t0 = performance.now();
