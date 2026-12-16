@@ -1,9 +1,16 @@
 name: CI
 
 on:
+  # PRs test the merge result. The release workflow calls this suite for tags.
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
   workflow_call:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   selftest:
@@ -14,6 +21,8 @@ jobs:
       fail-fast: false
       matrix:
         powershell: [powershell.exe, pwsh.exe]
+        # Independent Windows desktops. No competing focus or clipboard tests on a runner.
+        shard: ['1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8', '8/8']
     env:
       WINDOWS_CU_POWERSHELL: ${{ matrix.powershell }}
       WCU_BACKEND_TRACE: '1'
@@ -23,11 +32,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: npm
 
       # Runtime remains dependency-free. Test-only dependencies parse the DSH
       # bundle and launch real Node/Electron children through the official SDK.
       - name: Install regression dependencies
-        run: npm ci
+        run: npm ci --no-audit --no-fund
 
       - name: Download Electron test runtime
         run: node test/install-electron.mjs
@@ -39,7 +49,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: electron-install-${{ matrix.powershell }}
+          name: electron-install-${{ matrix.powershell }}-${{ strategy.job-index }}
           path: ${{ runner.temp }}/electron-install.log
           if-no-files-found: warn
 
@@ -48,13 +58,17 @@ jobs:
       # UIA cache smokes open/close only owned native/Chromium fixture windows.
       - name: Isolated backend regression suite
         id: regression
+        env:
+          WCU_TEST_SHARD: ${{ matrix.shard }}
         run: npm test
-        timeout-minutes: 25
+        timeout-minutes: 18
 
       - name: Check generated client and native artifacts
+        if: matrix.shard == '4/8'
         run: npm run check:pack
 
       - name: Live Firefox BiDi verification
+        if: matrix.shard == '2/8'
         run: node test/browser-bidi.mjs --live
 
       # The one check that sends real input, so it runs here and never in the
@@ -62,10 +76,12 @@ jobs:
       # window under Low disruption, and every character must land where it
       # was typed.
       - name: Live input hold
+        if: matrix.shard == '3/8'
         run: node test/input-hold-live.mjs
         timeout-minutes: 5
 
       - name: Legacy settings page transport
+        if: matrix.shard == '1/8'
         run: node test/client-settings-contract.mjs
         env:
           WCU_SETTINGS_TEST_API: legacy
@@ -76,7 +92,7 @@ jobs:
         if: ${{ always() && steps.regression.outputs.artifactRoot != '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: regression-${{ matrix.powershell }}
+          name: regression-${{ matrix.powershell }}-${{ strategy.job-index }}
           path: |
             ${{ steps.regression.outputs.artifactRoot }}/results.json
             ${{ steps.regression.outputs.artifactRoot }}/*/*.log
@@ -100,6 +116,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: npm
       - name: Install test dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install exact host fixture
