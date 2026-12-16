@@ -1,7 +1,7 @@
 // Each suite gets a separate process and TEMP/TMP directory. No physical input.
 // Live UIA suites open and close only dedicated fixture windows.
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, writeFile, appendFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, writeFile, appendFile } from 'node:fs/promises';
 import { planShards } from './ci-shards.mjs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,7 +12,7 @@ if (process.platform !== 'win32') throw new Error('These backend regression test
 const checkout = fileURLToPath(new URL('../', import.meta.url));
 const powershell = process.env.WINDOWS_CU_POWERSHELL || 'powershell.exe';
 const listOnly = process.argv.includes('--list');
-const root = listOnly ? '' : await mkdtemp(path.join(process.env.WCU_TEST_OUTPUT || os.tmpdir(), 'wcu-isolated-tests-'));
+const root = listOnly ? '' : await realpath(await mkdtemp(path.join(process.env.WCU_TEST_OUTPUT || os.tmpdir(), 'wcu-isolated-tests-')));
 const suites = [
   ['data-paths',process.execPath,['test/data-paths.mjs']],
   ['background-desktop',process.execPath,['test/background-desktop.mjs']],
@@ -330,12 +330,15 @@ if (spec !== undefined) {
   const bin = planShards(suites, count)[index - 1];
   if (!bin?.tasks.length) throw new Error('Invalid or empty shard ' + spec);
   tasks = bin.tasks;
-  console.log('Shard ' + spec + ': ' + tasks.length + ' tasks, estimated ' + bin.seconds + 's including post-tests');
+  console.error('Shard ' + spec + ': ' + tasks.length + ' tasks, estimated ' + bin.seconds + 's including post-tests');
 }
 if (listOnly) {
   console.log(JSON.stringify(tasks.map(t => t.name)));
   process.exit(0);
 }
+// Let each PowerShell rebuild its own module path. Inheriting pwsh's modules
+// can break Windows PowerShell 5.1 Get-Acl even inside a nested child.
+if (process.env.GITHUB_ACTIONS === 'true') delete process.env.PSModulePath;
 makePrivateTemp(root);
 if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `artifactRoot=${root}\n`);
 console.log(`Isolated test artifacts: ${root}`);
