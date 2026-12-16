@@ -7377,7 +7377,7 @@ window.__ModuleLoader__.load({
         const savedWincuDesktop=typeof proj?.savedWincuDesktop==='boolean'?proj.savedWincuDesktop:(proj===undefined&&typeof sameFetched?.savedWincuDesktop==='boolean'?sameFetched.savedWincuDesktop:(rawCU??fallbackCU));
         const savedWincuBrowser=typeof proj?.savedWincuBrowser==='boolean'?proj.savedWincuBrowser:(proj===undefined&&typeof sameFetched?.savedWincuBrowser==='boolean'?sameFetched.savedWincuBrowser:(rawBR??fallbackBR));
         const rawEnabled=typeof proj?.enabled==='boolean'?proj.enabled:(proj===undefined&&typeof sameFetched?.enabled==='boolean'?sameFetched.enabled:null);
-        // When both global WinCU toggles are off and official is unavailable, global disable wins immediately.
+        // When both global CUWin toggles are off and official is unavailable, global disable wins immediately.
         const enabled=!globallyDisabled&&(rawEnabled!==null
           ?rawEnabled
           :(selectedEngine==='official'?Boolean(rawCU??fallbackCU):Boolean((globalCU&&savedWincuDesktop)||(globalBR&&savedWincuBrowser))));
@@ -7464,7 +7464,7 @@ window.__ModuleLoader__.load({
           :(selectedEngine==='official'
             ?(officialCuaAvailable?'composerOfficialDesktopOnly':'composerOfficialUnavailable')
             :cuwinLabelKey(wincuDesktop,browser));
-        const masterStatusKey=!masterOn?'composerSwitchOff':(anyOn?'composerSwitchOn':(manualBothOff?'composerSwitchOff':'composerSwitchInactive'));
+        const masterStatusKey=!masterOn?'composerSwitchOff':(anyOn?'composerSwitchOn':(manualBothOff?'composerSwitchNoneSelected':'composerSwitchInactive'));
         const toggleTitle=globallyDisabled?tr('composerGlobalOffTitle'):tr('composerToggleTitle');
         const reEnableMaster=({keepMenuOpen=false}={})=>{
           if(selectedEngine==='official'){
@@ -7508,16 +7508,10 @@ window.__ModuleLoader__.load({
         };
         const selectEngine=nextEngine=>{
           if(nextEngine===selectedEngine&&masterOn)return;
-          if(nextEngine==='official'){
-            const payload={desktopEngine:'official',controlEnabled:true};
-            executeToggle('/wincu '+JSON.stringify(payload),payload,{keepMenuOpen:true});
-            return;
-          }
-          // Switching back to CUWin preserves remembered CUWin lanes even if globally blocked;
-          // never escalate Browser-only into Desktop when global Browser was turned off.
-          const payload=(!hasSavedCuwinPref&&cuwinAvailable)
-            ?{desktopEngine:'wincu',controlEnabled:true,...(globalCU?{computerUse:true}:{}),...(globalBR?{browser:true}:{})}
-            :{desktopEngine:'wincu',controlEnabled:true};
+          // Engine switching only changes the active engine and master state; never auto-enable
+          // lanes the user explicitly turned off (or has not enabled under chatDefault:"off"),
+          // keeping UI clicks aligned with `/wincu engine <engine>`.
+          const payload={desktopEngine:nextEngine,controlEnabled:true};
           executeToggle('/wincu '+JSON.stringify(payload),payload,{keepMenuOpen:true});
         };
         const toggleSubSwitch=kind=>{

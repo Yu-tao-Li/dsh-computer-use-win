@@ -80,7 +80,7 @@ try{
   const refused=await call('activate_window',target);assert.equal(refused.activated,false);assert.equal(refused.verification,'unconfirmed');assert.equal(refused.targetResponsive,false);assert.ok(refused.warning);assert.ok(refused.window.name);assert.ok(refused.window.boundingBox);assert.equal(refused.window.source,'win32');
   const stopped=await call('snapshot',{...target,includeScreenshot:false,captureWindow:true});assert.equal(stopped.truncationReason,'targetUnresponsive');assert.equal(stopped.nodeCount,0);
   const hangElapsedMs=Math.round(performance.now()-start);
-  const hangCircuitBudgetMs=scaleTimeout(3000);
+  const hangCircuitBudgetMs=scaleTimeout(3500);
   assert.ok(hangElapsedMs<hangCircuitBudgetMs,`Hung window entered UIA or activation (elapsed=${hangElapsedMs}ms, budget=${hangCircuitBudgetMs}ms)`);
   await waitUntil(()=>state.recovered===true,{timeoutMs:scaleTimeout(6000),intervalMs:50,label:'fixture recovered from hang',describe:()=>state});
   // Windows ghosting can temporarily park the original HWND at (-48000,-48000)

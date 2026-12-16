@@ -50,7 +50,7 @@ $timer.Add_Tick({
   if ($command.id -eq $script:last) {return};$script:last=$command.id
   if ($command.action -eq 'hang') {
     [Console]::WriteLine('{"hanging":true}')
-    [Threading.Thread]::Sleep(3000)
+    [Threading.Thread]::Sleep(4000)
     [Console]::WriteLine('{"recovered":true}')
   }
   # Focus inside this thread only: the window stays in the background.

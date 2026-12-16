@@ -558,4 +558,71 @@ try {
   server.close();
 }
 
+// 6. Explicit both-off CUWin -> Official -> CUWin round-trip parity (UI JSON payloads vs slash commands + reload/replay)
+{
+  const chatOnGlobal = { ...DEFAULT_SETTINGS, showChatControls: true, computerUseEnabled: true, browserEnabled: true };
+  const chatOffGlobal = { ...chatOnGlobal, chatDefault: 'off', chatDefaultSince: 100 };
+  const noDeskGlobal = { ...chatOnGlobal, computerUseEnabled: false, browserEnabled: true };
+  const replay = (argsList, settings = chatOnGlobal, timeBase = 200) => {
+    const events = argsList.map((args, idx) => ({
+      type: 'command/run',
+      time: timeBase + idx,
+      data: { name: 'wincu', args, commandId: `cmd-${idx}` },
+    }));
+    const raw = foldWincuSessionEvents(events, settings);
+    return { raw, view: effectiveSessionView(raw, settings, undefined, { officialCuaAvailable: true }) };
+  };
+
+  // UI sequence: browser-only -> turn off browser -> switch Official -> switch CUWin
+  const uiRoundTrip = replay([
+    '{"computerUse":false,"controlEnabled":true}',
+    '{"browser":false,"controlEnabled":true}',
+    '{"desktopEngine":"official","controlEnabled":true}',
+    '{"desktopEngine":"wincu","controlEnabled":true}',
+  ]);
+  const cmdRoundTrip = replay([
+    '{"computerUse":false,"controlEnabled":true}',
+    '{"browser":false,"controlEnabled":true}',
+    'engine official',
+    'engine wincu',
+  ]);
+  for (const [label, res] of [['ui', uiRoundTrip], ['cmd', cmdRoundTrip]]) {
+    assert.equal(res.view.enabled, true, `${label}: master stays on`);
+    assert.equal(res.view.desktopEngine, 'wincu', `${label}: engine returned to wincu`);
+    assert.equal(res.view.savedWincuDesktop, false, `${label}: desktop stays off`);
+    assert.equal(res.view.savedWincuBrowser, false, `${label}: browser stays off`);
+    assert.equal(res.view.wincuDesktop, false, `${label}: wincuDesktop stays false`);
+    assert.equal(res.view.browser, false, `${label}: browser stays false`);
+    assert.equal(res.view.officialDesktop, false, `${label}: officialDesktop stays false`);
+  }
+
+  // Global desktop disabled: explicit both-off -> Official -> CUWin still stays F/F (never auto-enables browser)
+  const noDeskRoundTrip = replay([
+    '{"computerUse":false,"controlEnabled":true}',
+    '{"browser":false,"controlEnabled":true}',
+    '{"desktopEngine":"official","controlEnabled":true}',
+    '{"desktopEngine":"wincu","controlEnabled":true}',
+  ], noDeskGlobal);
+  assert.equal(noDeskRoundTrip.view.savedWincuDesktop, false);
+  assert.equal(noDeskRoundTrip.view.savedWincuBrowser, false);
+  assert.equal(noDeskRoundTrip.view.browser, false);
+
+  // chatDefault:"off": switching Official -> CUWin without explicit lane enable keeps F/F
+  const defaultOffSwitch = replay([
+    '{"desktopEngine":"official","controlEnabled":true}',
+    '{"desktopEngine":"wincu","controlEnabled":true}',
+  ], chatOffGlobal, 200);
+  assert.equal(defaultOffSwitch.view.enabled, true);
+  assert.equal(defaultOffSwitch.view.wincuDesktop, false);
+  assert.equal(defaultOffSwitch.view.browser, false);
+
+  // Legacy /wincu off: explicit re-enable with lanes restores T/T, while bare engine switch never auto-enables
+  const legacyOffThenEngine = replay(['off', '{"desktopEngine":"wincu","controlEnabled":true}'], chatOnGlobal, 200);
+  assert.equal(legacyOffThenEngine.view.savedWincuDesktop, false);
+  assert.equal(legacyOffThenEngine.view.savedWincuBrowser, false);
+  const legacyOffThenReenable = replay(['off', '{"controlEnabled":true,"desktopEngine":"wincu","computerUse":true,"browser":true}'], chatOnGlobal, 200);
+  assert.equal(legacyOffThenReenable.view.wincuDesktop, true);
+  assert.equal(legacyOffThenReenable.view.browser, true);
+}
+
 console.log(JSON.stringify({ passed: true, unitAndHttpContracts: true }));

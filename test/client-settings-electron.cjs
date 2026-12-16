@@ -2071,7 +2071,14 @@ app.whenReady().then(async()=>{
   await until("!!document.querySelector('[data-wincu-composer-panel=wincu]')&&document.querySelector('[data-wincu-composer-item=desktop]')?.getAttribute('aria-checked')==='false'&&document.querySelector('[data-wincu-composer-item=browser]')?.getAttribute('aria-checked')==='false'");
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-composer-off-note]')"),false,'Both sub-switches off must not collapse panel');
   assert.equal(await evaluate("document.querySelector('[data-wincu-composer-master]')?.dataset.manualOff"),'true','Manual both-off stays neutral rather than red error');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-composer-master] .wcu-composer-switch-text').textContent"),'未选择操控项','Manual both-off displays neutral none-selected label');
   assert.equal(await evaluate("document.querySelector('#composer .wcu-composer-label')?.textContent"),'操控已关闭');
+  // Switching from explicit both-off CUWin -> DSH Official -> back to CUWin must NOT auto-enable both lanes
+  await evaluate(`window.composerState={...window.composerState,computerUse:true,browser:false,enabled:true,savedWincuDesktop:false,savedWincuBrowser:false,overrideComputerUse:false,overrideBrowser:false,desktopEngine:'official',overrideDesktopEngine:'official',effectiveDesktopEngine:'official',officialCuaAvailable:true,wincuDesktop:false,officialDesktop:true};window.renderComposer();void 0`);
+  await until("document.querySelector('[data-wincu-composer-official-note]')?.dataset.wincuComposerOfficialNote==='active'");
+  await evaluate("document.querySelector('[data-wincu-composer-engine=wincu]').click()");
+  await until("window.cmdCalls.length===4");
+  assert.deepEqual(await evaluate("window.cmdCalls[3]"),{sid:'sess-ui-1',cmd:'/wincu {"desktopEngine":"wincu","controlEnabled":true}',attachments:[]},'Switching Official -> CUWin after explicit both-off must preserve F/F and never auto-enable lanes');
   // Official unavailable: master shows Inactive (never contradicts red warning) and never silently falls back to CUWin
   await evaluate(`window.composerState={...window.composerState,computerUse:false,browser:false,enabled:true,savedWincuDesktop:false,savedWincuBrowser:true,overrideComputerUse:false,overrideBrowser:true,desktopEngine:'official',overrideDesktopEngine:'official',officialCuaAvailable:false,effectiveDesktopEngine:'none',officialDesktop:false};window.renderComposer();void 0`);
   await until("document.querySelector('[data-wincu-composer-official-note]')?.dataset.wincuComposerOfficialNote==='unavailable'");
@@ -2083,21 +2090,21 @@ app.whenReady().then(async()=>{
     window.composerState={...window.composerState,officialCuaAvailable:true,globalComputerUse:true,globalBrowser:false,savedWincuDesktop:false,savedWincuBrowser:true,enabled:true,desktopEngine:'official',effectiveDesktopEngine:'official',officialDesktop:true,computerUse:true,browser:false};window.renderComposer();void 0`);
   await until("document.querySelector('[data-wincu-composer-official-note]')?.dataset.wincuComposerOfficialNote==='active'");
   await evaluate("document.querySelector('[data-wincu-composer-engine=wincu]').click()");
-  await until("window.cmdCalls.length===4");
-  assert.deepEqual(await evaluate("window.cmdCalls[3]"),{sid:'sess-ui-1',cmd:'/wincu {"desktopEngine":"wincu","controlEnabled":true}',attachments:[]},'Returning to CUWin with globally blocked Browser-only must never silently grant desktop');
+  await until("window.cmdCalls.length===5");
+  assert.deepEqual(await evaluate("window.cmdCalls[4]"),{sid:'sess-ui-1',cmd:'/wincu {"desktopEngine":"wincu","controlEnabled":true}',attachments:[]},'Returning to CUWin with globally blocked Browser-only must never silently grant desktop');
   await evaluate(`window.composerState={...window.composerState,desktopEngine:'wincu',overrideDesktopEngine:'wincu',effectiveDesktopEngine:'none',officialDesktop:false,wincuDesktop:false,computerUse:false,browser:false,enabled:false};window.renderComposer();void 0`);
   await until("document.querySelector('[data-wincu-composer-off-note]')?.dataset.wincuComposerOffNote==='blocked'");
   assert.equal(await evaluate("document.querySelector('[data-wincu-composer-off-note]').textContent.includes('操控已关闭')"),false,'Off note never claims re-enabling restores Control off');
   await evaluate("document.querySelector('[data-wincu-composer-master]').click()");
-  await until("window.cmdCalls.length===5");
-  assert.deepEqual(await evaluate("window.cmdCalls[4]"),{sid:'sess-ui-1',cmd:'/wincu {"controlEnabled":true}',attachments:[]},'Re-enabling master with blocked Browser-only must not escalate to desktop');
-  // Global WinCU both off + Official available + chat on wincu & off -> explicit Use DSH Official entry (never auto-upgrades)
+  await until("window.cmdCalls.length===6");
+  assert.deepEqual(await evaluate("window.cmdCalls[5]"),{sid:'sess-ui-1',cmd:'/wincu {"controlEnabled":true}',attachments:[]},'Re-enabling master with blocked Browser-only must not escalate to desktop');
+  // Global CUWin both off + Official available + chat on wincu & off -> explicit Use DSH Official entry (never auto-upgrades)
   await evaluate(`window.snapshot={...window.snapshot,value:{...window.snapshot.value,computerUseEnabled:false,browserEnabled:false}};for(const fn of window.listeners)fn();
     window.composerState={computerUse:false,browser:false,enabled:false,savedWincuDesktop:true,savedWincuBrowser:true,globalComputerUse:false,globalBrowser:false,desktopEngine:'wincu',overrideDesktopEngine:'wincu',effectiveDesktopEngine:'none',officialCuaAvailable:true,wincuDesktop:false,officialDesktop:false};window.renderComposer();void 0`);
   await until("!!document.querySelector('[data-wincu-composer-enable-official]')");
   await evaluate("document.querySelector('[data-wincu-composer-enable-official]').click()");
-  await until("window.cmdCalls.length===6");
-  assert.deepEqual(await evaluate("window.cmdCalls[5]"),{sid:'sess-ui-1',cmd:'/wincu {"desktopEngine":"official","controlEnabled":true}',attachments:[]});
+  await until("window.cmdCalls.length===7");
+  assert.deepEqual(await evaluate("window.cmdCalls[6]"),{sid:'sess-ui-1',cmd:'/wincu {"desktopEngine":"official","controlEnabled":true}',attachments:[]});
   await evaluate(`window.snapshot={...window.snapshot,value:{...window.snapshot.value,computerUseEnabled:true,browserEnabled:true}};for(const fn of window.listeners)fn();
     window.composerState={computerUse:true,browser:true,globalComputerUse:true,globalBrowser:true};window.renderComposer();void 0`);
   // Fallback HTTP GET + POST when remote.commands is absent and useProjection returns undefined

@@ -26017,7 +26017,7 @@ export class BrowserLane {
       let answer = null, failure = null, inFlight = 0, wake = () => { };
       const ask = () => {
         inFlight++;
-        void this.send(tab, 'Page.captureScreenshot', params, 15000)
+        void this.send(tab, 'Page.captureScreenshot', params, 25000)
           .then(value => { answer ??= value; }, error => { failure ??= error; })
           .finally(() => { inFlight--; wake(); });
       };

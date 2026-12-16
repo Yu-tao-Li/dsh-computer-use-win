@@ -67,7 +67,7 @@ const browsersOn = dir => Number(execFileSync('powershell.exe', ['-NoProfile', '
 try {
   async function server(env = {}) {
     const client = new McpTestClient(process.execPath, [path.join(import.meta.dirname, '../mcp/server.mjs')], {
-      env: { ...process.env, LOCALAPPDATA: local, DSH_HOME: dshHome, WCU_BROWSER_HEADLESS: '1', WCU_BROWSER_PROFILE: '', WCU_BROWSER_APP: 'edge', ...env }
+      env: { ...process.env, WCU_DSH_HOST: '1', LOCALAPPDATA: local, DSH_HOME: dshHome, WCU_BROWSER_HEADLESS: '1', WCU_BROWSER_PROFILE: '', WCU_BROWSER_APP: 'edge', ...env }
     });
     clients.push(client);
     await client.init();
@@ -155,7 +155,13 @@ try {
   await end(off);
   console.log(JSON.stringify({ passed: true, defaultProgId: progId, kept: path.basename(kept) }));
 } finally {
-  for (const client of clients) client.close();
+  for (const client of clients) {
+    try { client.child.stdin?.end(); } catch {}
+  }
+  for (const client of clients) {
+    for (let i = 0; i < 30 && client.child.exitCode === null && client.child.signalCode === null; i++) await delay(100);
+    client.close();
+  }
   site.close(); held.close();
   await delay(1000);
   await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }).catch(() => { });

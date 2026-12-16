@@ -403,6 +403,11 @@ if (
 }
 const startupConfigLoad = loadStandaloneStartupSettings(process.env);
 const startupSettings = startupConfigLoad.settings;
+if (process.env.WCU_INDICATOR === '0') {
+  startupSettings.indicatorEnabled = false;
+  startupSettings.cursorIndicatorEnabled = false;
+  startupSettings.progressOverlayEnabled = false;
+}
 if (startupConfigLoad.loadError) {
   process.stderr.write(`[wcu] ${startupConfigLoad.loadError.code}: ${startupConfigLoad.loadError.message}\n`);
 }
@@ -13308,7 +13313,6 @@ async function callToolInner(name, args, request) {
           if (entry.depth === 1) delete entry.depth;
           if (entry.controlType === 'Window') delete entry.controlType;
           if (entry.isEnabled === true) delete entry.isEnabled;
-          if (entry.isOffscreen === false) delete entry.isOffscreen;
           if (entry.hasKeyboardFocus === false) delete entry.hasKeyboardFocus;
           if (entry.source === 'win32') delete entry.source;
           if (Object.hasOwn(entry, 'observationToken')) delete entry.observationToken;
@@ -13318,14 +13322,21 @@ async function callToolInner(name, args, request) {
             delete entry.boundingBox;
             delete entry.visibleBounds;
             delete entry.bounds;
-            if (entry.nativeWindowHandle && /^uia:hwnd:\d+:pid:\d+$/.test(String(entry.id ?? ''))) {
+            if (!explicitMaxWindows && entry.nativeWindowHandle && /^uia:hwnd:\d+:pid:\d+$/.test(String(entry.id ?? ''))) {
               delete entry.id;
             }
-          } else if (entry.boundingBox && typeof entry.boundingBox === 'object') {
-            const { centerX: _cx, centerY: _cy, ...slimBox } = entry.boundingBox;
-            entry.boundingBox = slimBox;
           }
           slimmed.push(entry);
+        }
+        if (explicitMaxWindows && slimmed.length === 0 && result.windows.length > 0) {
+          for (const w of result.windows) {
+            if (!w || typeof w !== 'object') continue;
+            const entry = { ...w };
+            if (Object.hasOwn(entry, 'observationToken')) delete entry.observationToken;
+            if (Object.hasOwn(entry, 'centerX')) delete entry.centerX;
+            if (Object.hasOwn(entry, 'centerY')) delete entry.centerY;
+            slimmed.push(entry);
+          }
         }
         result.windows = slimmed;
       }

@@ -5549,30 +5549,51 @@ function Get-WindowProbeStatus {
   return 'responsive'
 }
 
+$script:RecentHungWindows = @{}
 function Test-WindowResponsive {
   # H01: Keep fast 500ms first probe; if status=='hung' AND !IsHungAppWindow(hwnd),
   # run ONE bounded 1500ms confirmation probe before declaring hung (0ms cost on normal windows).
+  # If the same HWND already failed the bounded confirmation within the last 4s, skip repeating
+  # the 1500ms confirmation on back-to-back calls (still runs the fresh 500ms probe to detect recovery).
   param(
     [long]$Hwnd,
     [uint32]$InitialTimeoutMs = 500,
-    [uint32]$ConfirmTimeoutMs = 1500
+    [uint32]$ConfirmTimeoutMs = 1500,
+    [string]$PreProbedStatus = ''
   )
   if (-not $Hwnd) { return $false }
   $ptr = [IntPtr]$Hwnd
   $hasProbe2 = [WindowsComputerUseNative].GetMethod('ProbeWindowStatus', [type[]]@([IntPtr], [uint32])) -ne $null
   $hasIsHung = [WindowsComputerUseNative].GetMethod('IsHungAppWindow') -ne $null
   if ($hasProbe2) {
-    $status = [WindowsComputerUseNative]::ProbeWindowStatus($ptr, $InitialTimeoutMs)
-    if ($status -eq 'responsive') { return $true }
+    $nowTick = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $recentlyConfirmedHung = ($null -ne $script:RecentHungWindows -and $script:RecentHungWindows.ContainsKey($Hwnd) -and ($nowTick - [long]$script:RecentHungWindows[$Hwnd]) -lt 4000)
+    $effectiveInitialMs = if ($recentlyConfirmedHung -and $InitialTimeoutMs -gt 150) { [uint32]150 } else { $InitialTimeoutMs }
+    $status = if ([string]::IsNullOrEmpty($PreProbedStatus)) {
+      [WindowsComputerUseNative]::ProbeWindowStatus($ptr, $effectiveInitialMs)
+    } else {
+      $PreProbedStatus
+    }
+    if ($status -eq 'responsive') {
+      if ($null -ne $script:RecentHungWindows) { [void]$script:RecentHungWindows.Remove($Hwnd) }
+      return $true
+    }
     if ($status -eq 'uipi_denied') {
       return (-not ($hasIsHung -and [WindowsComputerUseNative]::IsHungAppWindow($ptr)))
     }
-    if ($status -eq 'hung' -and -not ($hasIsHung -and [WindowsComputerUseNative]::IsHungAppWindow($ptr))) {
-      $confirm = [WindowsComputerUseNative]::ProbeWindowStatus($ptr, $ConfirmTimeoutMs)
-      if ($confirm -eq 'responsive') { return $true }
-      if ($confirm -eq 'uipi_denied') {
-        return (-not ($hasIsHung -and [WindowsComputerUseNative]::IsHungAppWindow($ptr)))
+    if ($status -eq 'hung') {
+      if (-not $recentlyConfirmedHung -and -not ($hasIsHung -and [WindowsComputerUseNative]::IsHungAppWindow($ptr))) {
+        $confirm = [WindowsComputerUseNative]::ProbeWindowStatus($ptr, $ConfirmTimeoutMs)
+        if ($confirm -eq 'responsive') {
+          if ($null -ne $script:RecentHungWindows) { [void]$script:RecentHungWindows.Remove($Hwnd) }
+          return $true
+        }
+        if ($confirm -eq 'uipi_denied') {
+          return (-not ($hasIsHung -and [WindowsComputerUseNative]::IsHungAppWindow($ptr)))
+        }
       }
+      if ($null -eq $script:RecentHungWindows) { $script:RecentHungWindows = @{} }
+      $script:RecentHungWindows[$Hwnd] = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     }
     return $false
   }
@@ -15911,11 +15932,11 @@ function Get-ObservationWindow {
 }
 
 function Get-WindowResponsive {
-  param([object]$Window)
+  param([object]$Window, [string]$PreProbedStatus = '')
   if ($null -eq $Window) { return $null }
   $hwndVal = [int64]$Window.nativeWindowHandle
   if (Test-Path function:Test-WindowResponsive) {
-    return (Test-WindowResponsive -Hwnd $hwndVal)
+    return (Test-WindowResponsive -Hwnd $hwndVal -PreProbedStatus $PreProbedStatus)
   }
   $hwnd = [IntPtr]$hwndVal
   return [WindowsComputerUseNative]::IsResponsive($hwnd)
@@ -23189,7 +23210,7 @@ function Invoke-Action {
       if ($probeStatus -eq 'uipi_denied') {
         throw 'ELEVATED_TARGET_DENIED: the target window is running at a higher Windows integrity level and is blocked by UIPI (uipiBlocked: true). Activation cannot proceed; hand off to the user.'
       }
-      $responsive = Get-WindowResponsive $window
+      $responsive = Get-WindowResponsive $window -PreProbedStatus ([string]$probeStatus)
       $result = [ordered]@{ok=$true; action="activate_window"; activated=$false; window=$window; targetResponsive=$responsive}
       if (-not $responsive) {
         $result["warning"] = "The target window is unresponsive; activation was skipped. Do not retry tree or input calls until the target recovers."
