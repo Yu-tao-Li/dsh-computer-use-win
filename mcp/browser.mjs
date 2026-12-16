@@ -4524,7 +4524,16 @@ const IS_CLIPPED_BY_SCROLL_ANCESTOR_FN = `function () {
               const targetLeft = cur.scrollLeft + (r.left - cr.left) - Math.max(0, (cr.width - r.width) / 2);
               cur.scrollLeft = Math.max(0, Math.min(cur.scrollWidth - cur.clientWidth, Math.round(targetLeft)));
             }
-            return { clipped: true, scrolledAncestor: true, ...(fingerprint ? { fingerprint } : {}) };
+            // A virtual list can replace its rows in the scroll handler or in
+            // the next animation frame. Let both run before testing identity.
+            const result = { clipped: true, scrolledAncestor: true, ...(fingerprint ? { fingerprint } : {}) };
+            return new Promise(resolve => {
+              const timer = setTimeout(() => resolve(result), 120);
+              requestAnimationFrame(() => requestAnimationFrame(() => {
+                clearTimeout(timer);
+                resolve(result);
+              }));
+            });
           }
         }
       }
@@ -16763,7 +16772,7 @@ export class BrowserLane {
       if (clipCheck?.clipped === true) {
         if (clipCheck.scrolledAncestor) {
           scrolledVirtualAncestor = true;
-          await sleep(25);
+          if (isExt) await sleep(25);
           geometry = await readGeometry().catch(() => null);
           const stillConnected = await this.call(tab, targetObj, 'function () { return Boolean(this && this.isConnected); }').catch(() => false);
           const needsRebind = !geometry || !Array.isArray(geometry.quads) || geometry.quads.length === 0 || !stillConnected;
