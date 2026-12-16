@@ -668,8 +668,8 @@ if ($PSVersionTable.PSEdition -ne 'Core') {
 
 # Verify Try-PrintWindowCapture skips top 36px titlebar and rejects all-black & all-white client areas
 Add-Type -AssemblyName System.Drawing
-$drawRefs = @([Drawing.Graphics].Assembly.Location, [Drawing.Size].Assembly.Location) | Select-Object -Unique
-Add-Type -ReferencedAssemblies $drawRefs -TypeDefinition @'
+${psDotSourceCoreReferences()}
+Add-Type -ReferencedAssemblies (Get-HelperReferences) -TypeDefinition @'
 using System; using System.Drawing;
 public static class W5PrintFixture {
   public struct RECT { public int left, top, right, bottom; }
