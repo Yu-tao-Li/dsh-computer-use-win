@@ -26,7 +26,7 @@ const UNSAFE_DISPLAY_CHARS_RE = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-
 
 export const CURATED_HARNESS_BRANDS = Object.freeze({
   dsh: Object.freeze({ id: 'dsh', name: 'DeepSeek Harness', shortName: 'DSH', isDsh: true }),
-  wincu: Object.freeze({ id: 'wincu', name: 'Windows Computer Use', shortName: 'WinCU', isDsh: false }),
+  wincu: Object.freeze({ id: 'wincu', name: 'Windows Computer Use', shortName: 'CUWin', isDsh: false }),
   'claude-code': Object.freeze({ id: 'claude-code', name: 'Claude Code', shortName: 'Claude Code', isDsh: false }),
   'claude-desktop': Object.freeze({ id: 'claude-desktop', name: 'Claude Desktop', shortName: 'Claude', isDsh: false }),
   codex: Object.freeze({ id: 'codex', name: 'OpenAI Codex', shortName: 'Codex', isDsh: false }),
@@ -203,7 +203,7 @@ export function resolveStartupIdentity(env = process.env) {
   const customName = rawCustomName && !RESERVED_DSH_NAME_RE.test(rawCustomName) ? rawCustomName : '';
   const customShort = rawCustomShort && !RESERVED_DSH_NAME_RE.test(rawCustomShort) ? rawCustomShort : '';
   // Reserve DeepSeek Harness display brand strictly for real WCU_DSH_HOST=1 launches;
-  // standalone WCU_HARNESS_ID=dsh keeps storage path semantics but displays neutrally as WinCU.
+  // standalone WCU_HARNESS_ID=dsh keeps storage path semantics but displays neutrally as CUWin.
   const brandId = explicitId === 'dsh' ? '' : explicitId;
   const baseBrand = brandId
     ? (CURATED_HARNESS_BRANDS[brandId] ?? Object.freeze({

@@ -858,7 +858,7 @@ async function waitUntil(pred, timeoutMs = 4000, stepMs = 20) {
   assert.equal(sanitizeBrokerHostIdentity({ name: '用户账户控制' }), null);
   assert.equal(sanitizeBrokerHostIdentity({ id: 'antigravity', name: 'DeepSeek Harness' }), null, 'Non-DSH harness must not spoof DeepSeek Harness');
   assert.equal(sanitizeBrokerHostIdentity({ id: 'custom-bot', name: 'DSH' }), null, 'Non-DSH harness must not spoof DSH');
-  // R2 P2-3: Standalone WCU_HARNESS_ID=dsh (without WCU_DSH_HOST=1) must display neutrally as WinCU, NOT DeepSeek Harness
+  // R2 P2-3: Standalone WCU_HARNESS_ID=dsh (without WCU_DSH_HOST=1) must display neutrally as CUWin, NOT DeepSeek Harness
   const fakeDshStandalone = resolveStartupIdentity({ WCU_HARNESS_ID: 'dsh' });
   assert.equal(fakeDshStandalone.launchMode, 'standalone');
   assert.equal(fakeDshStandalone.displayBrand.id, 'wincu');
@@ -1331,11 +1331,11 @@ async function waitUntil(pred, timeoutMs = 4000, stepMs = 20) {
   ]);
   assert.ok(lastActionTitle.includes('Antigravity'), 'Extension toolbar tooltip should include connected harness');
   assert.match(swCtx.dshSessionIdentity.resolve('ag-primary-1').sessionTag, /^Antigravity · #[0-9a-f]{4}$/);
-  assert.match(swCtx.dshSessionIdentity.resolve('unknown-overflow-sid').sessionTag, /^WinCU · #[0-9a-f]{4}$/, 'Unknown sid on non-DSH connection must not fall back to DSH');
+  assert.match(swCtx.dshSessionIdentity.resolve('unknown-overflow-sid').sessionTag, /^CUWin · #[0-9a-f]{4}$/, 'Unknown sid on non-DSH connection must not fall back to DSH');
   const agStyle = swCtx.dshSessionIdentity.resolveTabGroupStyle('ag-primary-1');
   assert.equal(agStyle.title, 'Antigravity');
   assert.notEqual(agStyle.color, 'blue');
-  assert.equal(swCtx.dshSessionIdentity.resolveTabGroupStyle('default').title, 'WinCU', 'Default sid on non-DSH-only host resolves neutral WinCU');
+  assert.equal(swCtx.dshSessionIdentity.resolveTabGroupStyle('default').title, 'CUWin', 'Default sid on non-DSH-only host resolves neutral CUWin');
 
   // P1-3 defense-in-depth in sw.js: Primary activates privacyCurtain, Secondary CANNOT clear it!
   for (const fn of portListeners.message) {
@@ -1364,7 +1364,7 @@ async function waitUntil(pred, timeoutMs = 4000, stepMs = 20) {
   assert.equal(portPosted.find(p => p.id === 620).result?.stopped, false);
 
   // P2-2 regression: When Primary is DSH and >8 hosts overflow the list, an unlisted non-default sid
-  // must resolve to neutral WinCU + its own non-blue tab group (NEVER misattributed to DSH / blue group).
+  // must resolve to neutral CUWin + its own non-blue tab group (NEVER misattributed to DSH / blue group).
   for (const fn of portListeners.message) fn({ type: 'welcome', hostSessionId: 'dsh-prim-1' });
   for (const fn of portListeners.message) {
     fn({
@@ -1386,9 +1386,9 @@ async function waitUntil(pred, timeoutMs = 4000, stepMs = 20) {
   assert.equal(swCtx.dshSessionIdentity.resolveTabGroupStyle('dsh-prim-1').color, 'blue');
   const overflowIdent = swCtx.dshSessionIdentity.resolve('ag-overflow-9');
   assert.equal(overflowIdent.isDsh, false, 'Unlisted non-default sid under DSH Primary must NOT be attributed to DSH');
-  assert.match(overflowIdent.sessionTag, /^WinCU · #[0-9a-f]{4}$/);
+  assert.match(overflowIdent.sessionTag, /^CUWin · #[0-9a-f]{4}$/);
   const overflowGrp = swCtx.dshSessionIdentity.resolveTabGroupStyle('ag-overflow-9');
-  assert.equal(overflowGrp.title, 'WinCU');
+  assert.equal(overflowGrp.title, 'CUWin');
   assert.equal(overflowGrp.groupKey, 'sid:ag-overflow-9');
   assert.notEqual(overflowGrp.color, 'blue');
 

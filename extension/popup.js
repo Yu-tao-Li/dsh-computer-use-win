@@ -304,8 +304,8 @@ function resolveStructuredDiag(status) {
       return {
         reason: rawReason,
         message: isZhUi()
-          ? `连接失败（${tag}）：请打开 DSH 伴侣侧边栏查看详细诊断。`
-          : `Connection failed (${tag}). Open the DSH Companion panel for details.`,
+          ? `连接失败（${tag}）：请打开侧栏查看详细诊断。`
+          : `Connection failed (${tag}). Open the side panel for details.`,
       };
     }
   }
@@ -682,7 +682,7 @@ chrome.windows.getCurrent().then(current => {
       const msg = chrome.i18n.getMessage?.('popup_non_normal_window');
       errEl.textContent = msg || (isZhUi()
         ? '隐身窗口或非标准浏览器窗口无法打开 DSH Companion 侧边栏，请切换至常规窗口。'
-        : 'DSH Companion side panel is unavailable in incognito or non-standard windows. Switch to a regular browser window.');
+        : 'Open the side panel in a regular browser window.');
       errEl.hidden = false;
     }
     return;

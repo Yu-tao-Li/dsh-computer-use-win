@@ -3,7 +3,7 @@
     "message": "dsh-computer-use-win Browser Connector"
   },
   "description": {
-    "message": "dsh-computer-use-win Browser Connector for DSH Desktop on Windows. Requires plugin 0.6.6 or later (Edge Add-ons: 0.6.7 or later)."
+    "message": "Connect DeepSeek Harness (DSH), Antigravity, WorkBuddy, TRAE and opencode at once. Work across browser tabs and Windows apps."
   },
   "state_off": {
     "message": "Not connected to DSH"
@@ -121,7 +121,7 @@
     "message": "Send page or selection to DSH"
   },
   "popup_open_companion": {
-    "message": "Open DSH Companion Panel"
+    "message": "Open side panel"
   },
   "popup_policy_strict": {
     "message": "Strict single-tab"
@@ -170,7 +170,7 @@
     "message": "Browser and DSH elevation levels do not match. Run both with the same user privileges."
   },
   "popup_diag_pipe_busy": {
-    "message": "Another DSH session is holding the pipe. Wait briefly or close extra windows."
+    "message": "Another session is using this connection. Try again shortly."
   },
   "popup_diag_auth_failed": {
     "message": "Local handshake check failed. Restart DSH Desktop to refresh credentials."
@@ -182,7 +182,7 @@
     "message": "Multi-session primary broker is failing over. Reconnecting automatically."
   },
   "companion_title": {
-    "message": "DSH Companion Workbench"
+    "message": "Browser Connector"
   },
   "tab_live": {
     "message": "Live Tasks"
@@ -299,7 +299,7 @@
     "message": "Passwords, CAPTCHAs, payments, uploads, dialogs, submits, and deletes remain protected in every tier."
   },
   "settings_circuit_reset": {
-    "message": "Reset circuit breaker"
+    "message": "Restore access settings"
   },
   "settings_trusted_heading": {
     "message": "Trusted Exact HTTPS Sites"
@@ -326,10 +326,10 @@
     "message": "Right-click send & search menu (contextMenus)"
   },
   "settings_perm_notifications": {
-    "message": "Takeover & completion alerts (notifications)"
+    "message": "Handoff, confirmation and debugging lock alerts (notifications)"
   },
   "settings_diag_heading": {
-    "message": "Layered Diagnostics & Capabilities"
+    "message": "Connection and available features"
   },
   "settings_diag_copy": {
     "message": "Copy sanitized diagnostics"
@@ -473,7 +473,7 @@
     "message": "Reduce low-risk read prompts on listed exact HTTPS sites"
   },
   "cmd_op_diag_refresh_title": {
-    "message": "Refresh layered diagnostics"
+    "message": "Refresh diagnostics"
   },
   "cmd_op_diag_refresh_desc": {
     "message": "Reload connection state, optional permissions, and diagnostics"
@@ -630,7 +630,7 @@
     "message": "Reconnecting…"
   },
   "popup_non_normal_window": {
-    "message": "DSH Companion side panel is unavailable in incognito or non-standard windows. Switch to a regular browser window."
+    "message": "Open the side panel in a regular browser window."
   },
   "notify_handoff_curtain_title": {
     "message": "DSH paused for human takeover"
@@ -639,7 +639,7 @@
     "message": "DSH waiting for high-risk confirmation"
   },
   "notify_handoff_body": {
-    "message": "Open the DSH Companion side panel to review and confirm."
+    "message": "Open the side panel to review and confirm."
   },
   "notify_cancel_lock_title": {
     "message": "DSH locked and stopped"
@@ -679,16 +679,16 @@
     "message": "Enable & connect"
   },
   "cmd_op_reconnect_title": {
-    "message": "Reconnect to DSH host"
+    "message": "Reconnect now"
   },
   "cmd_op_reconnect_desc": {
-    "message": "Retry native host pipe connection and report live handshake status"
+    "message": "Reconnect to the client and show the result"
   },
   "cmd_toast_reconnected": {
-    "message": "Connected to DSH Desktop."
+    "message": "Reconnected."
   },
   "cmd_toast_reconnect_waiting": {
-    "message": "Waiting for DSH Desktop to answer on the local pipe."
+    "message": "Reconnecting. Waiting for the client to respond."
   },
   "cmd_toast_reconnect_failed": {
     "message": "Reconnect failed: $REASON$",

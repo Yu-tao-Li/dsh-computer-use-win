@@ -668,7 +668,7 @@ const [libraryHtml, libraryJs, libraryCss, popupHtml, popupJs, zhRaw, enRaw] = a
   const denyBtn = doc.getElementById('live-borrow-pending-list').querySelector('.btn-subtle');
   await denyBtn.dispatch('click');
   assert.ok(sentMessages.some(m => m.type === 'tab-borrow-deny' && m.requestId === 'req-b2'));
-  assert.match(doc.getElementById('settings-circuit-text').textContent, /连拒熔断/);
+  assert.match(doc.getElementById('settings-circuit-text').textContent, /已拒绝.*次请求，目前只允许操作单个标签页/);
   await doc.getElementById('settings-circuit-reset').dispatch('click');
   assert.ok(sentMessages.some(m => m.type === 'policy-reset-circuit-breaker'));
   assert.match(doc.getElementById('settings-circuit-text').textContent, /正常/);

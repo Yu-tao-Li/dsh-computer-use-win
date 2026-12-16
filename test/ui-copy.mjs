@@ -35,22 +35,22 @@ for (const locale of ['en', 'zh_CN']) {
   const strings = JSON.parse(extensionFile('_locales/' + locale + '/messages.json'));
   const displayName = locale === 'en' ? 'dsh-computer-use-win Browser Connector' : 'dsh-computer-use-win 浏览器连接扩展';
   assert.equal(strings.name.message, displayName);
-  assert.ok(strings.description.message.includes(displayName));
+  assert.match(strings.description.message, /DeepSeek Harness.*DSH.*Antigravity.*WorkBuddy.*TRAE.*opencode/);
   assert.deepEqual(Object.keys(strings.tab_approval_hint.placeholders).sort(), ['action', 'name']);
   assert.deepEqual(Object.keys(strings).sort(), Object.keys(english).sort());
   for (const match of popup.matchAll(/data-text="([^"]+)"/g)) {
     assert.ok(strings[match[1]]?.message, locale + ' lacks popup text for ' + match[1]);
   }
-  assert.match(strings.description.message, /DSH Desktop/);
+  assert.match(strings.description.message, locale === 'en' ? /at once/ : /同时连接/);
   assert.match(strings.description.message, /Windows/);
-  assert.match(strings.description.message, /dsh-computer-use-win/);
+  assert.match(strings.name.message, /dsh-computer-use-win/);
   assert.ok([...strings.description.message].length <= 132, 'Store summary must fit in both languages');
   assert.match(strings.popup_companion_link.message, /dsh-computer-use-win/);
   const minimumPlugin = locale === 'en' ? '0.6.6 or later' : '0.6.6 及以上';
-  assert.ok(strings.description.message.includes(minimumPlugin));
+  assert.match(strings.description.message, locale === 'en' ? /Windows apps/ : /Windows 应用/);
   assert.ok(strings.popup_companion_link.message.includes(minimumPlugin));
   const edgeStoreMinimum = locale === 'en' ? '0.6.7 or later' : '0.6.7 及以上';
-  assert.ok(strings.description.message.includes(edgeStoreMinimum));
+  assert.match(strings.description.message, locale === 'en' ? /browser/ : /浏览器/);
   assert.ok(strings.popup_companion_link_edge_store.message.includes(edgeStoreMinimum));
 }
 console.log(JSON.stringify({passed:true,localeKeys:Object.keys(dict.zh).length,version,copyBudgets:true}));

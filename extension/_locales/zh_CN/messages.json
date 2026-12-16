@@ -3,7 +3,7 @@
     "message": "dsh-computer-use-win 浏览器连接扩展"
   },
   "description": {
-    "message": "dsh-computer-use-win 浏览器连接扩展将标签页连接到 Windows 版 DSH Desktop。需要“电脑操控”插件 0.6.6 及以上，Microsoft Edge 加载项商店版需要 0.6.7 及以上。"
+    "message": "DeepSeek Harness（DSH）、Antigravity、WorkBuddy、TRAE、opencode 等客户端可同时连接同一个浏览器。让 AI 在网页上查资料，再把结果填进 Windows 应用。"
   },
   "state_off": {
     "message": "没有连上 DSH"
@@ -121,7 +121,7 @@
     "message": "将当前页或选中内容发给 DSH"
   },
   "popup_open_companion": {
-    "message": "打开 DSH 伴侣侧边栏"
+    "message": "打开侧栏"
   },
   "popup_policy_strict": {
     "message": "严格单标签"
@@ -170,7 +170,7 @@
     "message": "浏览器与 DSH 权限级别不一致（如一方以管理员运行），请统一以普通用户运行。"
   },
   "popup_diag_pipe_busy": {
-    "message": "另一个 DSH 会话正在占用连接管道，请稍候或关闭多余窗口。"
+    "message": "另一个会话正在使用此连接，请稍后重试。"
   },
   "popup_diag_auth_failed": {
     "message": "本地握手校验未通过，请重启 DSH Desktop 刷新密钥。"
@@ -182,7 +182,7 @@
     "message": "多会话主连接正在切换，请稍候自动恢复。"
   },
   "companion_title": {
-    "message": "DSH 伴侣工作台"
+    "message": "浏览器连接扩展"
   },
   "tab_live": {
     "message": "实时任务"
@@ -299,7 +299,7 @@
     "message": "密码、验证码、付款、上传、原生弹窗、提交与删除在任何档位下均受强保护，绝不自动放行。"
   },
   "settings_circuit_reset": {
-    "message": "解除熔断降级"
+    "message": "恢复原授权设置"
   },
   "settings_trusted_heading": {
     "message": "受信 HTTPS 精确站点"
@@ -326,7 +326,7 @@
     "message": "右键发送选区与查找入口（contextMenus）"
   },
   "settings_perm_notifications": {
-    "message": "人工接管与完成提醒（notifications）"
+    "message": "人工交接、操作确认和调试取消后的锁定提醒（notifications）"
   },
   "settings_diag_heading": {
     "message": "连接分层诊断与能力状态"
@@ -476,7 +476,7 @@
     "message": "刷新分层连接诊断"
   },
   "cmd_op_diag_refresh_desc": {
-    "message": "重新拉取连接状态、可选权限与 10 类分层诊断"
+    "message": "更新连接状态、可选权限和诊断结果"
   },
   "cmd_op_diag_copy_title": {
     "message": "复制脱敏诊断快照"
@@ -485,10 +485,10 @@
     "message": "复制不含 URL、路径或密钥的 JSON 诊断快照"
   },
   "cmd_op_return_all_title": {
-    "message": "一键收回全部已借用标签页"
+    "message": "收回所有借出的标签页"
   },
   "cmd_op_return_all_desc": {
-    "message": "收回所有任务租约（绝不关闭任何网页）"
+    "message": "停止借用，保留你打开的标签页"
   },
   "cmd_op_tab_live_title": {
     "message": "切换页签：实时任务"
@@ -506,7 +506,7 @@
     "message": "切换页签：资料库"
   },
   "cmd_op_tab_library_desc": {
-    "message": "隐私闸门下的书签、历史与下载本地搜索"
+    "message": "在本机搜索书签、历史记录和下载记录"
   },
   "cmd_op_tab_settings_title": {
     "message": "切换页签：权限与诊断"
@@ -630,7 +630,7 @@
     "message": "重连中…"
   },
   "popup_non_normal_window": {
-    "message": "隐身窗口或非标准浏览器窗口无法打开 DSH 伴侣侧边栏，请切换至普通浏览器窗口。"
+    "message": "请在普通浏览器窗口中打开侧栏。"
   },
   "notify_handoff_curtain_title": {
     "message": "DSH 已暂停等待人工接管"
@@ -679,16 +679,16 @@
     "message": "开启控制并连接"
   },
   "cmd_op_reconnect_title": {
-    "message": "重新连接 DSH 宿主"
+    "message": "立即重连"
   },
   "cmd_op_reconnect_desc": {
-    "message": "立即重试本地宿主通道并回报真实握手状态"
+    "message": "重新连接客户端并显示结果"
   },
   "cmd_toast_reconnected": {
-    "message": "已连接到 DSH Desktop。"
+    "message": "已恢复连接。"
   },
   "cmd_toast_reconnect_waiting": {
-    "message": "已触发重连，仍在等待 DSH Desktop 本地通道上线。"
+    "message": "正在重连，等待客户端响应。"
   },
   "cmd_toast_reconnect_failed": {
     "message": "重连未成功：$REASON$",

@@ -5960,7 +5960,7 @@ const BROWSER_WORKFLOW_OPS = new Set([
 ]);
 const LIBRARY_WORKFLOW_OPS = new Set(['list', 'show', ...BROWSER_WORKFLOW_OPS]);
 
-// computerUse includes the host's desktop engine. Only WinCU's own desktop
+// computerUse includes the host's desktop engine. Only CUWin's own desktop
 // capability may reach the MCP server. Older hosts supply just the two flags.
 function wincuSessionScope(state) {
   if (!state) return undefined;

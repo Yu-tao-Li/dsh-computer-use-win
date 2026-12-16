@@ -1,12 +1,12 @@
 # Privacy notice for dsh-computer-use-win Browser Connector
 
-This notice covers the Chrome and Edge extension **dsh-computer-use-win Browser Connector** (`0.2.0`), listed in Simplified Chinese as **dsh-computer-use-win 浏览器连接扩展**. Updated December 13, 2026.
+This notice covers the Chrome and Edge extension **dsh-computer-use-win Browser Connector** (`0.2.0`), listed in Simplified Chinese as **dsh-computer-use-win 浏览器连接扩展**. Updated December 16, 2026.
 
 ## English
 
 ### What the extension does
 
-dsh-computer-use-win Browser Connector connects Chrome or Edge to the **Computer Use** plugin for DSH Desktop on Windows (npm package `dsh-computer-use-win`). Chrome Web Store and developer-mode installations remain compatible with desktop plugin `0.6.6+` (and Microsoft Edge Add-ons with `0.6.7+`) for core connectivity; the full `0.2.0` feature set (3-tier access modes, task-scoped tab borrowing, 4-tab companion side panel, Class A/B risk gating, Privacy Curtain, and trusted-UI workflow recording) requires desktop plugin **`0.7.0` or later**. Install the plugin in the DSH Desktop plugin market or from DSH Terminal, turn on **Browser extension** in Computer Use settings, and open the extension toolbar menu (**Connected to DSH** confirms the connection). [Windows desktop download](https://github.com/anywhere-labs/dsh-desktop/releases) · [Plugin installation and versions](https://github.com/Yu-tao-Li/dsh-computer-use-win)
+dsh-computer-use-win Browser Connector connects Chrome or Edge to local Windows Computer Use services powered by `dsh-computer-use-win`, including **DeepSeek Harness (DSH)** Desktop and standalone MCP AI clients (such as Antigravity, WorkBuddy, TRAE, opencode, Cursor, and Codex), and supports connecting multiple local AI clients to the same browser concurrently with per-client session and tab isolation. Chrome Web Store and developer-mode installations remain compatible with DSH plugin `0.6.6+` (and Microsoft Edge Add-ons with `0.6.7+`) for core DSH connectivity; the full `0.2.0` feature set (concurrent multi-client brokering, 3-tier access modes, same-origin session grants, task-scoped tab borrowing, 4-tab side panel, Class A/B risk gating, Privacy Curtain, and trusted-UI workflow recording) requires **`dsh-computer-use-win` `0.7.0` or later**. Install the plugin in DSH Desktop or configure your standalone MCP client, turn on **Browser extension** in Computer Use settings, and open the extension toolbar menu to verify the active local connection(s). [Windows desktop download](https://github.com/anywhere-labs/dsh-desktop/releases) · [Plugin installation and versions](https://github.com/Yu-tao-Li/dsh-computer-use-win)
 
 Browser extension `0.2.0` connects exclusively to the local Windows native messaging companion (`extension-host`) over a current-user authenticated Windows named pipe (HMAC challenge-response). It runs no remote code, performs zero dynamic JavaScript execution (`eval` / `new Function`), and keeps `incognito: "not_allowed"` (private/incognito windows are never accessed). For a store installation, the store-assigned extension ID must be listed in the companion's allowed origins.
 
@@ -14,16 +14,16 @@ Browser extension `0.2.0` connects exclusively to the local Windows native messa
 
 - **Required permissions (7 — unchanged from `0.1.2`, zero new required permissions):**
   - `debugger`: attaches to explicitly authorized or DSH-opened tabs to inspect page structure, capture visible viewports, and execute packaged actions while DSH works on a task; detaches when idle or stopped.
-  - `nativeMessaging`: communicates locally with the Windows DSH companion host on the same computer.
+  - `nativeMessaging`: communicates locally with the Windows `dsh-computer-use-win` companion host on the same computer (which brokers local DSH Desktop and standalone MCP clients over a current-user named pipe).
   - `tabs`: discovers eligible non-incognito tabs (stripping query strings, fragments, and embedded credentials) and coordinates tab focus, navigation checks, and task-scoped borrowing.
   - `storage`: stores the extension control switch, random profile ID, access-tier preferences, trusted HTTPS site list, and short-lived session leases in browser-local storage.
-  - `tabGroups`: groups DSH-opened task tabs into a visual blue **DSH** tab group so they stay distinct from personal tabs.
+  - `tabGroups`: groups task-opened tabs into visual per-client tab groups (such as a blue **DSH** group or distinct colored groups for connected standalone clients) so they stay distinct from personal tabs.
   - `sidePanel`: renders the 4-tab companion side panel (**Live Tasks**, **Recording**, **Library**, **Access & Diagnostics**).
   - `alarms`: runs lightweight MV3 lease expiry, housekeeping, and reconnect timers when the service worker wakes.
 - **Optional permissions (7 — requested only on demand with your explicit browser prompt):**
   - `bookmarks`, `history`, `sessions`, `topSites`, `downloads`: power local optional searches in the **Library** tab; results stay inside the browser unless you preview and explicitly click **Share selected**.
   - `contextMenus`: adds an optional right-click page selection preview entry to send reviewed snippets into the **Live Tasks** Context Inbox (tagged as untrusted page text).
-  - `notifications` (**new in `0.2.0`, optional**): displays local desktop notifications only when you enable notification alerts, such as when DSH pauses for human handoff/Privacy Curtain or when a debugging cancellation lock activates.
+  - `notifications` (**new in `0.2.0`, optional**): displays local desktop notifications only when you enable notification alerts, such as when a connected client pauses for human handoff/Privacy Curtain, requests high-risk confirmation, or when a debugging cancellation lock activates.
 
 ### Access tiers, tab borrowing, and risk gates
 
@@ -49,7 +49,7 @@ Browser extension `0.2.0` connects exclusively to the local Windows native messa
 
 - **Optional browser searches:** Local searches across bookmarks, history, recently closed sessions, top sites, or downloads stay inside your browser unless you preview and select up to 10 entries and click **Share selected**. Web entries share only the reviewed title and stripped origin/path (no query string or fragment); download entries share only the displayed filename and state. Pending share requests expire after 3 minutes and clear on collection, stop, pause, or disconnect.
 - **Download status correlation:** For supported downloads started by DSH in an authorized `read_write` tab, the extension reports suggested filename, byte count, transfer state, and originating tab metadata (`targetId`/`tabId`) to the local companion so DSH can verify the final file on disk. Download destinations remain under your browser's control.
-- **Local companion and model provider:** Commands and observations exchange locally over Windows Native Messaging. DSH may include task observations in your conversation and send them to the model provider you configured; retention depends on your DSH settings and provider. Websites receive actions and form submissions you authorize. The extension contains **zero developer analytics, telemetry, advertising, or data-sale services**.
+- **Local companion, connected MCP clients, and model providers:** Commands and observations exchange locally on the same Windows machine over Native Messaging and a current-user authenticated named pipe (including Primary/Secondary brokering when DSH Desktop and standalone MCP clients connect concurrently; each client receives only observations from tabs authorized for its own session). The connected AI client (DSH Desktop or your standalone MCP client) may include task observations in your conversation and send them to the model provider you configured; retention depends on that client's settings and provider. Websites receive actions and form submissions you authorize. The extension contains **zero developer analytics, telemetry, advertising, or data-sale services**.
 
 ### Your controls
 
@@ -67,7 +67,7 @@ For questions about this notice, use the project's public issue tracker. Share n
 
 ### 扩展用途
 
-「dsh-computer-use-win 浏览器连接扩展」（`0.2.0`）将 Chrome 或 Edge 连接到 Windows 版 DSH Desktop 的「电脑操控」插件（npm 包名 `dsh-computer-use-win`）。基础连接继续兼容桌面插件 `0.6.6+`（Chrome 网上应用店 / 开发者模式）与 `0.6.7+`（Edge 加载项商店）；完整的 `0.2.0` 能力（三档权限模式、任务级多标签借还、4 页签伴侣侧栏、A/B 类高危分级与隐私幕布、受信 UI 示教录制）需要搭配桌面插件 **`0.7.0` 及以上版本**。可在 DSH Desktop 插件市场或 DSH 终端安装插件，在「设置 → 电脑操控」中开启「浏览器扩展」，再点击浏览器工具栏扩展图标确认显示「已连上 DSH」。[Windows 桌面版下载](https://github.com/anywhere-labs/dsh-desktop/releases) · [插件安装和版本说明](https://github.com/Yu-tao-Li/dsh-computer-use-win)
+「dsh-computer-use-win 浏览器连接扩展」（`0.2.0`）将 Chrome 或 Edge 连接到本机 Windows 上的 `dsh-computer-use-win` 电脑操控服务，既支持 **DeepSeek Harness（DSH）Desktop**，也支持 **Antigravity、WorkBuddy、TRAE、opencode、Cursor、Codex** 等独立 MCP AI 客户端，并允许多个本机客户端同时连接同一个浏览器（按客户端与会话严格隔离标签页）。基础 DSH 连接继续兼容桌面插件 `0.6.6+`（Chrome 网上应用店 / 开发者模式）与 `0.6.7+`（Edge 加载项商店）；完整的 `0.2.0` 能力（多客户端同时连接与管道复用、三档权限模式、同源会话授权、任务级多标签借还、4 页签侧栏、A/B 类高危分级与隐私幕布、受信 UI 示教录制）需要搭配 **`dsh-computer-use-win` `0.7.0` 及以上版本**。在 DSH Desktop 安装插件或配置你的独立 MCP 客户端后，开启「浏览器扩展」并在浏览器工具栏点击扩展图标即可查看已连接的客户端状态。[Windows 桌面版下载](https://github.com/anywhere-labs/dsh-desktop/releases) · [插件安装和版本说明](https://github.com/Yu-tao-Li/dsh-computer-use-win)
 
 浏览器扩展 `0.2.0` 仅通过当前 Windows 用户的原生消息宿主（`extension-host`）与本机命名管道建立双向 HMAC 鉴权连接。扩展不含任何远程代码，**零动态 JS 执行**（不使用 `eval` 或 `new Function`），且保持 `incognito: "not_allowed"`（绝不访问无痕 / InPrivate 窗口）。商店版本安装时，对应商店分配的扩展 ID 须列在本机通信组件的允许来源白名单中。
 
@@ -75,16 +75,16 @@ For questions about this notice, use the project's public issue tracker. Share n
 
 - **7 项必填权限（与 `0.1.2` 完全一致，零新增必填权限）：**
   - `debugger`：仅在 DSH 执行任务时附着到你已授权或 DSH 新开的标签页，用于读取页面结构、可见区域截图与执行包内预置动作；空闲或停止后自动释放。
-  - `nativeMessaging`：与同一台 Windows 电脑上的本地 DSH 伴随宿主通信。
+  - `nativeMessaging`：与同一台 Windows 电脑上的本地 `dsh-computer-use-win` 通信宿主交换消息（由其通过当前用户命名管道向本机 DSH Desktop 及独立 MCP 客户端提供多路复用桥接）。
   - `tabs`：发现符合条件的普通非无痕标签页（发往本机前自动去除查询参数、片段与内嵌凭据），并配合导航核验与任务级标签借还。
   - `storage`：在浏览器本地保存控制开关、随机配置标识、三档权限设置、受信 HTTPS 站点列表及短周期会话租约。
-  - `tabGroups`：将 DSH 为任务新开的标签页归入蓝色「DSH」标签组，方便与个人标签页区分。
+  - `tabGroups`：将任务新开的标签页按客户端归入可视化标签组（如蓝色「DSH」标签组或其他客户端的专属彩色标签组），方便与个人标签页区分。
   - `sidePanel`：呈现 4 页签伴侣侧边栏（**实时任务 / 示教录制 / 资料库 / 权限与诊断**）。
   - `alarms`：用于 MV3 Service Worker 唤醒后的轻量租约过期清理、巡检与重连定时。
 - **7 项可选权限（默认未授予，仅在你主动开启对应功能并经浏览器弹窗确认后生效）：**
   - `bookmarks`、`history`、`sessions`、`topSites`、`downloads`：用于「资料库」页签内的本地按需查找；结果仅在浏览器内展示，除非你本地预览并手动点击「分享所选结果」。
   - `contextMenus`：用于在网页右键菜单添加可选的「发送选区预览」入口，将你审核后的片段送入「实时任务」上下文收件箱（标记为非受信网页文本）。
-  - `notifications`（**`0.2.0` 新增，纯可选**）：仅在你主动开启通知提醒后使用，用于在 DSH 触发人工交接 / 隐私幕布或调试栏取消锁定时弹出本地系统提醒。
+  - `notifications`（**`0.2.0` 新增，纯可选**）：仅在你主动开启通知提醒后使用，用于在已连接客户端触发人工交接 / 隐私幕布、请求高危操作确认或调试栏取消锁定时弹出本地系统提醒。
 
 ### 三档权限、任务级标签借还与高危拦截
 
@@ -110,7 +110,7 @@ For questions about this notice, use the project's public issue tracker. Share n
 
 - **可选本地查找**：在「资料库」中对书签、历史、最近关闭、常用站点和下载记录的检索默认只在浏览器本地完成。仅当你预览并主动勾选最多 10 项点击「分享所选结果」时，才会把已去除查询参数与片段的标题/来源路径（或下载的显示文件名与状态）发往 DSH 对话；待分享请求 3 分钟后过期，领取、停止、暂停或断连后立即清除。
 - **下载状态关联**：DSH 在已授权的可写标签页发起受支持下载时，扩展仅将建议文件名、字节数、传输状态与所属标签页标识（`targetId`/`tabId`）同步给本机组件，用于本地磁盘二次验真；文件保存目录始终由你的浏览器设置控制。
-- **本机组件与模型服务**：扩展仅通过 Windows Native Messaging 与本机 DSH 交换指令和结果。DSH 可能将任务观察结果加入对话并发送给你自行配置的模型服务，留存策略取决于你的 DSH 设置与所选模型服务商。目标网站仅收到你在任务中授权的页面交互或提交内容。扩展内**不含任何开发者统计、遥测、广告或数据出售服务**。
+- **本机组件、已连接 MCP 客户端与模型服务**：扩展仅通过 Windows Native Messaging 与当前用户鉴权的本机命名管道，与同一台电脑上的 DSH Desktop 或独立 MCP 客户端交换指令与结果（多客户端同时连接时经由主从 Broker 严格按会话隔离，每个客户端仅接收其获准操作标签页的观察结果）。已连接的 AI 客户端（DSH Desktop 或独立 MCP 客户端）可能将任务观察结果加入对话并发送给你自行配置的模型服务，留存策略取决于对应客户端设置与所选模型服务商。目标网站仅收到你在任务中授权的页面交互或提交内容。扩展内**不含任何开发者统计、遥测、广告或数据出售服务**。
 
 ### 如何控制
 
