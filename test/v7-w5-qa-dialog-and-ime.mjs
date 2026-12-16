@@ -38,6 +38,11 @@ import {
 } from '../mcp/handoff-store.mjs';
 import { buildDesktopV7 } from '../mcp/cross-lane-guard.mjs';
 import { makePrivateTemp } from './private-temp.mjs';
+import {
+  WINDOWS_POWERSHELL_EXE,
+  locateNetFxCsc,
+  psDotSourceCoreReferences,
+} from './netfx-helpers.mjs';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const uiaScriptPath = path.join(repoRoot, 'scripts', 'windows-uia.ps1');
@@ -57,19 +62,7 @@ const summary = {
 };
 
 function locateCsc() {
-  const probe = spawnSync(
-    powershell,
-    [
-      '-NoProfile',
-      '-Command',
-      '[IO.Path]::Combine([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory(), "csc.exe")',
-    ],
-    { encoding: 'utf8', windowsHide: true, timeout: 15000 },
-  );
-  assert.equal(probe.status, 0, `Failed to locate .NET Framework csc.exe: ${probe.stderr}`);
-  const cscPath = probe.stdout.trim();
-  assert.ok(cscPath.toLowerCase().endsWith('csc.exe'), `Unexpected csc.exe path: ${cscPath}`);
-  return cscPath;
+  return locateNetFxCsc();
 }
 
 function compileTempDll(cscPath, sourcePath, outPath, references) {
@@ -96,9 +89,9 @@ function compileTempDll(cscPath, sourcePath, outPath, references) {
   );
 }
 
-function runPsScript(scriptFile, args = [], timeout = 45000) {
+function runPsScript(scriptFile, args = [], timeout = 45000, psExe = powershell) {
   const res = spawnSync(
-    powershell,
+    psExe,
     ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', scriptFile, ...args],
     {
       encoding: 'utf8',
@@ -599,8 +592,9 @@ if ($null -eq $wcuDef) { throw 'Could not locate $script:WcuCs in windows-uia.ps
 Invoke-Expression $wcuDef.Extent.Text
 Add-Type -TypeDefinition $script:WcuCs -OutputAssembly $OutDllPath
 [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($OutDllPath))
+${psDotSourceCoreReferences()}
 
-Add-Type -ReferencedAssemblies @($OutDllPath) -TypeDefinition @'
+Add-Type -ReferencedAssemblies (Get-HelperReferences -Extra @($OutDllPath)) -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -1303,7 +1297,8 @@ $checks++
 #    Proves a chat box where bare Enter increments SentMessageCount receives 0 accidental sends
 #    when Shift+Enter or EM_REPLACESEL/paste delivers multiline text!
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-Add-Type -ReferencedAssemblies @('System.Windows.Forms','System.Drawing') -TypeDefinition @'
+${psDotSourceCoreReferences()}
+Add-Type -ReferencedAssemblies (Get-HelperReferences) -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -1832,7 +1827,13 @@ $passed = [QaClipboardRedTeam]::RunInPrivateStation($FileA, $FileB)
 Write-Output ("CLIPBOARD_REDTEAM_OK:" + $passed)
 `;
     fs.writeFileSync(clipPsPath, '\ufeff' + clipPs, 'utf8');
-    const clipOut = runPsScript(clipPsPath, ['-ClipboardDll', clipDllPath, '-FileA', dropFileA, '-FileB', dropFileB], 60000);
+    // clipDllPath is compiled with .NET Framework 4.x csc.exe; run its DLL harness on Windows PowerShell 5.1.
+    const clipOut = runPsScript(
+      clipPsPath,
+      ['-ClipboardDll', clipDllPath, '-FileA', dropFileA, '-FileB', dropFileB],
+      60000,
+      WINDOWS_POWERSHELL_EXE,
+    );
     const clipMatch = /CLIPBOARD_REDTEAM_OK:(\d+)/.exec(clipOut);
     assert.ok(clipMatch, `Expected CLIPBOARD_REDTEAM_OK marker, got:\n${clipOut}`);
     summary.clipboardRedTeamChecks = Number(clipMatch[1]);

@@ -27,6 +27,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { psDotSourceCoreReferences } from './netfx-helpers.mjs';
 
 import * as crossLaneGuardMod from '../mcp/cross-lane-guard.mjs';
 import {
@@ -254,7 +255,8 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @"
+__WCU_CORE_REFS__
+Add-Type -ReferencedAssemblies (Get-HelperReferences) -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -436,7 +438,7 @@ async function launchUxWinForms(dirs, title) {
   const scriptPath = path.join(dirs.root, 'w7-ux-winforms.ps1');
   const readyFile = path.join(dirs.root, 'w7-ux-ready.json');
   const cmdFile = path.join(dirs.root, 'w7-ux-cmd.json');
-  await writeFile(scriptPath, '\uFEFF' + WINFORMS_UX_SCRIPT, 'utf8');
+  await writeFile(scriptPath, '\uFEFF' + WINFORMS_UX_SCRIPT.replace('__WCU_CORE_REFS__', psDotSourceCoreReferences()), 'utf8');
   const proc = spawn(
     POWERSHELL,
     [

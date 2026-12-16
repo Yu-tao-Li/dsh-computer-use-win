@@ -15,6 +15,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { psDotSourceCoreReferences } from './netfx-helpers.mjs';
 import zlib, { deflateSync, inflateSync } from 'node:zlib';
 
 import {
@@ -808,7 +809,8 @@ foreach ($case in @(
 
 # 4.4 Capture-Screenshot end-to-end: whole window scaled (0.5x), clip+zoom (2x) + gridLabels:false,
 #     negative multi-monitor window + passwordRects, and grid='coords'+gridCell rejection
-Add-Type -TypeDefinition @'
+__WCU_CORE_REFS__
+Add-Type -ReferencedAssemblies (Get-HelperReferences) -TypeDefinition @'
 using System;
 using System.Drawing;
 public static class Issue165NativeStub {
@@ -838,7 +840,7 @@ public sealed class Issue165FakeGraphics : IDisposable {
   public void DrawImage(Image img, int x, int y, int w, int h) { _inner.DrawImage(img, x, y, w, h); }
   public void Dispose() { _inner.Dispose(); }
 }
-'@ -ReferencedAssemblies @('System.Drawing')
+'@
 
 $script:MockWinRect = @{ x = 100; y = 50; width = 1200; height = 900 }
 function script:Get-ExtendedFrameBounds { param([long]$Hwnd) return $script:MockWinRect }
@@ -948,7 +950,7 @@ try {
 } | ConvertTo-Json -Compress
 `;
 
-  writeFileSync(harnessPath, '\ufeff' + psHarness, 'utf8');
+  writeFileSync(harnessPath, '\ufeff' + psHarness.replace('__WCU_CORE_REFS__', psDotSourceCoreReferences()), 'utf8');
   const res = spawnSync(
     powershell,
     ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', harnessPath, '-UiaPath', uiaPath],

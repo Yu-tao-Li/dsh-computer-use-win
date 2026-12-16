@@ -30,13 +30,15 @@ import {
 import { buildSelectorBundle, buildUiaSelectorBundle } from '../mcp/selector-bundle.mjs';
 import { createValuesRef } from '../mcp/workflow-refs.mjs';
 import { McpTestClient } from './mcp-test-client.mjs';
+import { psDotSourceCoreReferences } from './netfx-helpers.mjs';
 
 const WINFORMS_SCRIPT = String.raw`
 param([Parameter(Mandatory=$true)][string]$Title, [Parameter(Mandatory=$true)][string]$ReadyFile)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @"
+__WCU_CORE_REFS__
+Add-Type -ReferencedAssemblies (Get-HelperReferences) -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -289,7 +291,7 @@ await Promise.all([
   mkdir(localAppData, { recursive: true }),
   mkdir(browserProfileDir, { recursive: true }),
 ]);
-await writeFile(fixturePs1, '\uFEFF' + WINFORMS_SCRIPT, 'utf8');
+await writeFile(fixturePs1, '\uFEFF' + WINFORMS_SCRIPT.replace('__WCU_CORE_REFS__', psDotSourceCoreReferences()), 'utf8');
 
 const portalSubmissions = [];
 const httpServer = http.createServer((req, res) => {

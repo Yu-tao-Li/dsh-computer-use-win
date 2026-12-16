@@ -25,6 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { makePrivateTemp } from './private-temp.mjs';
+import { psDotSourceCoreReferences } from './netfx-helpers.mjs';
 import {
   sanitizeDesktopErrorText,
   sanitizeDesktopObservation,
@@ -128,7 +129,8 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
+${psDotSourceCoreReferences()}
+Add-Type -ReferencedAssemblies (Get-HelperReferences) -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -376,7 +378,8 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
+${psDotSourceCoreReferences()}
+Add-Type -ReferencedAssemblies (Get-HelperReferences) -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -1099,6 +1102,7 @@ foreach ($fn in @(
   'Get-ProcessImageBaseName',
   'Test-IsCredentialProcess',
   'Get-WindowProbeStatus',
+  'Test-WindowResponsive',
   'Get-WindowResponsive',
   'Assert-InputProcess',
   'Assert-NativeInputTarget'

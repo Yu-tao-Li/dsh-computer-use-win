@@ -6,7 +6,8 @@ Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Utility') -Force
 [Console]::WriteLine('{"phase":"utility-loaded"}')
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
+. (Join-Path $PSScriptRoot 'core-references.ps1')
+Add-Type -ReferencedAssemblies (Get-HelperReferences) -TypeDefinition @'
 public class InactiveFixtureForm : System.Windows.Forms.Form {
   protected override bool ShowWithoutActivation {get {return true;}}
   [System.Runtime.InteropServices.DllImport("user32.dll")]

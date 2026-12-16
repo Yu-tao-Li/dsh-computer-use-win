@@ -24462,6 +24462,21 @@ function Invoke-Action {
             isForeground = ($hv -eq $fgHwnd)
             hasKeyboardFocus = ($hv -eq $fgHwnd)
           }
+          $wDlg = $null
+          if ($wCls -eq '#32770' -and $hasInspectDlg) {
+            $wDlg = [WindowsComputerUseNative]::InspectDialog($h)
+            if ($null -ne $wDlg) {
+              $wEntry['dialogMeta'] = [ordered]@{ kind = $wDlg.Kind; ownerHwnd = $wDlg.OwnerHwnd; blocksOwner = $wDlg.BlocksOwner }
+            }
+          } elseif ($wCls -match '^Qt\d*QWindowIcon$' -and $hasGetWin -and $hasIsWin -and $hasIsEn) {
+            $qtOwner = [WindowsComputerUseNative]::GetWindow($h, 4)
+            if ($qtOwner -ne [IntPtr]::Zero -and [WindowsComputerUseNative]::IsWindow($qtOwner)) {
+              $blocksQt = -not [WindowsComputerUseNative]::IsWindowEnabled($qtOwner)
+              if ($blocksQt -or ($wTitle -match '(?i)(保存|另存为|覆盖|提示|确认|警告|save|replace|overwrite|confirm|alert)')) {
+                $wEntry['dialogMeta'] = [ordered]@{ kind = 'qt_dialog'; ownerHwnd = $qtOwner.ToInt64(); blocksOwner = $blocksQt }
+              }
+            }
+          }
           $winList.Add($wEntry)
           if ($hasKnownFilter -and -not $isKnownHwnd) {
             $newWinList.Add($wEntry)
@@ -24485,7 +24500,7 @@ function Invoke-Action {
             if ($ownedBlockingModal -or $sameProcDialog -or $crossProcSysModal) {
               $dlgKind = $null
               if ($wCls -eq '#32770' -and $hasInspectDlg) {
-                $dInfo = [WindowsComputerUseNative]::InspectDialog($h)
+                $dInfo = if ($null -ne $wDlg) { $wDlg } else { [WindowsComputerUseNative]::InspectDialog($h) }
                 if ($null -ne $dInfo) {
                   $dlgKind = $dInfo.Kind
                   if ($dInfo.BlocksOwner) { $blocksOwner = $true }

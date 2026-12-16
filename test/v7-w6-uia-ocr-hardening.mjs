@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { psDotSourceCoreReferences } from './netfx-helpers.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const uiaPath = path.join(repoRoot, 'scripts', 'windows-uia.ps1');
@@ -145,7 +146,8 @@ function Get-AstScriptLiteral([string]$VarName) {
 }
 
 # 2.2 Compile both embedded C# sources (WcuCs & WcuOcrCs) with real .NET Framework 4.x csc.exe into temp dir
-$fw = [Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
+__WCU_CORE_REFS__
+$fw = Get-NetFxFrameworkDir
 $csc = Join-Path $fw 'csc.exe'
 if (-not [IO.File]::Exists($csc)) { throw "csc.exe not found at $csc" }
 
@@ -175,24 +177,51 @@ if ($hasWinmd) {
   $ocrArgs = @('/nologo','/warnaserror','/codepage:65001','/target:library',"/out:$ocrDllFile") + $ocrRefs + @($ocrCsFile)
   $ocrOut = & $csc @ocrArgs 2>&1
   if ($LASTEXITCODE -ne 0) { throw "WcuOcrCs csc.exe failed: $($ocrOut | Out-String)" }
-  [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($ocrDllFile))
-  $ocrCompiled = $true
+  if ($PSVersionTable.PSEdition -eq 'Core') {
+    # WinRT .winmd assembly reflection requires .NET Framework 4.x (matching production Read-OcrWithWindowsPowerShell).
+    $winPs51 = Get-WindowsPowerShellExe
+    $ocrCheckScript = Join-Path $CompileDir 'w6-ocr-scale-check.ps1'
+    $ocrCheckCode = @'
+param([string]$OcrDllFile)
+$ErrorActionPreference = 'Stop'
+[void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($OcrDllFile))
+$adoptedLow = $true
+$sLow = [WindowsComputerUseOcr]::ResolveResultScale(1.0, 50, 2.5, 10, [ref]$adoptedLow)
+if ($adoptedLow -or [Math]::Abs($sLow - 1.0) -gt 0.0001) { throw "OCR scale low failed: scale=$sLow adopted=$adoptedLow" }
+$adoptedHigh = $false
+$sHigh = [WindowsComputerUseOcr]::ResolveResultScale(1.0, 50, 2.5, 65, [ref]$adoptedHigh)
+if (-not $adoptedHigh -or [Math]::Abs($sHigh - 2.5) -gt 0.0001) { throw "OCR scale high failed: scale=$sHigh adopted=$adoptedHigh" }
+$adoptedTie = $false
+$sTie = [WindowsComputerUseOcr]::ResolveResultScale(1.0, 40, 2.0, 40, [ref]$adoptedTie)
+if (-not $adoptedTie -or [Math]::Abs($sTie - 2.0) -gt 0.0001) { throw "OCR scale tie failed: scale=$sTie adopted=$adoptedTie" }
+Write-Output 'OCR_SCALE_OK'
+'@
+    [IO.File]::WriteAllText($ocrCheckScript, $ocrCheckCode, [Text.UTF8Encoding]::new($true))
+    $ocrCheckOut = & $winPs51 -NoProfile -ExecutionPolicy Bypass -File $ocrCheckScript -OcrDllFile $ocrDllFile 2>&1
+    if ($LASTEXITCODE -ne 0 -or ($ocrCheckOut -join '; ') -notmatch 'OCR_SCALE_OK') {
+      throw "WcuOcrCs WinRT 5.1 ResolveResultScale check failed: $($ocrCheckOut | Out-String)"
+    }
+    $ocrCompiled = $true
+  } else {
+    [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($ocrDllFile))
+    $ocrCompiled = $true
 
-  # Verify ResolveResultScale contract directly on compiled WindowsComputerUseOcr
-  $adoptedLow = $true
-  $sLow = [WindowsComputerUseOcr]::ResolveResultScale(1.0, 50, 2.5, 10, [ref]$adoptedLow)
-  if ($adoptedLow -or [Math]::Abs($sLow - 1.0) -gt 0.0001) {
-    throw "OCR scale must stay at initialScale (1.0) when enlarged score (10) < initial score (50), got scale=$sLow adopted=$adoptedLow"
-  }
-  $adoptedHigh = $false
-  $sHigh = [WindowsComputerUseOcr]::ResolveResultScale(1.0, 50, 2.5, 65, [ref]$adoptedHigh)
-  if (-not $adoptedHigh -or [Math]::Abs($sHigh - 2.5) -gt 0.0001) {
-    throw "OCR scale must adopt candidateScale (2.5) when enlarged score (65) >= initial score (50), got scale=$sHigh adopted=$adoptedHigh"
-  }
-  $adoptedTie = $false
-  $sTie = [WindowsComputerUseOcr]::ResolveResultScale(1.0, 40, 2.0, 40, [ref]$adoptedTie)
-  if (-not $adoptedTie -or [Math]::Abs($sTie - 2.0) -gt 0.0001) {
-    throw "OCR scale must adopt candidateScale on equal score tie, got scale=$sTie adopted=$adoptedTie"
+    # Verify ResolveResultScale contract directly on compiled WindowsComputerUseOcr
+    $adoptedLow = $true
+    $sLow = [WindowsComputerUseOcr]::ResolveResultScale(1.0, 50, 2.5, 10, [ref]$adoptedLow)
+    if ($adoptedLow -or [Math]::Abs($sLow - 1.0) -gt 0.0001) {
+      throw "OCR scale must stay at initialScale (1.0) when enlarged score (10) < initial score (50), got scale=$sLow adopted=$adoptedLow"
+    }
+    $adoptedHigh = $false
+    $sHigh = [WindowsComputerUseOcr]::ResolveResultScale(1.0, 50, 2.5, 65, [ref]$adoptedHigh)
+    if (-not $adoptedHigh -or [Math]::Abs($sHigh - 2.5) -gt 0.0001) {
+      throw "OCR scale must adopt candidateScale (2.5) when enlarged score (65) >= initial score (50), got scale=$sHigh adopted=$adoptedHigh"
+    }
+    $adoptedTie = $false
+    $sTie = [WindowsComputerUseOcr]::ResolveResultScale(1.0, 40, 2.0, 40, [ref]$adoptedTie)
+    if (-not $adoptedTie -or [Math]::Abs($sTie - 2.0) -gt 0.0001) {
+      throw "OCR scale must adopt candidateScale on equal score tie, got scale=$sTie adopted=$adoptedTie"
+    }
   }
 }
 
@@ -300,7 +329,7 @@ if ($rNotepad.unsafe) { throw 'Ordinary Notepad edit must be allowed' }
 # 2.8 Stub WindowsComputerUseNative for DPI, Credential Window, Clip, Monitor, Confirm-VisualPoint, Cache Pruning
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
-$drawRefs = @([Drawing.Graphics].Assembly.Location, [Drawing.Size].Assembly.Location) | Select-Object -Unique
+$drawRefs = Get-HelperReferences
 Add-Type -ReferencedAssemblies $drawRefs -TypeDefinition @'
 using System;
 using System.Collections.Generic;
@@ -648,7 +677,7 @@ if ($c1.state -ne 'ready' -or $c1.contentState -ne 'content' -or $c2.state -ne '
 } | ConvertTo-Json -Compress
 `;
 
-  writeFileSync(harnessPath, '\ufeff' + psHarness, 'utf8');
+  writeFileSync(harnessPath, '\ufeff' + psHarness.replace('__WCU_CORE_REFS__', psDotSourceCoreReferences()), 'utf8');
   const res = spawnSync(
     powershell,
     [

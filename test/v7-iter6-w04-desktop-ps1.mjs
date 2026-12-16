@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CORE_REFERENCES_PS1 } from './netfx-helpers.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const uiaPath = path.join(repoRoot, 'scripts', 'windows-uia.ps1');
@@ -84,9 +85,10 @@ try {
   // ==========================================================================
   const nativeHarnessPath = path.join(scratch, 'i6-w04-native.ps1');
   const psNativeHarness = String.raw`
-param([string]$UiaPath, [string]$ScratchDir)
+param([string]$UiaPath, [string]$ScratchDir, [string]$CoreRefsPath)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
+. $CoreRefsPath
 
 function Assert-True { param([bool]$Cond, [string]$Msg) if (-not $Cond) { throw "ASSERT_TRUE FAILED: $Msg" } }
 function Assert-Eq { param($Actual, $Expected, [string]$Msg) if ($Actual -ne $Expected) { throw "ASSERT_EQ FAILED ($Msg): expected='$Expected' actual='$Actual'" } }
@@ -100,7 +102,7 @@ if ($parseErrors.Count -gt 0) {
 }
 
 # 2.2 Dry-compile BOTH $script:WcuCs and $script:WcuOcrCs via csc.exe /warnaserror into os.tmpdir()
-$fw = [System.Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory().TrimEnd('\')
+$fw = Get-NetFxFrameworkDir
 $csc = Join-Path $fw 'csc.exe'
 $wcuCsVal = [string]$ast.Find({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.VariablePath.UserPath -eq 'script:WcuCs' }, $true).Right.Expression.Value
 $wcuOcrVal = [string]$ast.Find({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.VariablePath.UserPath -eq 'script:WcuOcrCs' }, $true).Right.Expression.Value
@@ -121,7 +123,9 @@ $cOut2 = & $csc (@('/nologo','/warnaserror','/target:library','/optimize+','/cod
 if ($LASTEXITCODE -ne 0) { throw ("WcuOcrCs csc /warnaserror failed: " + ($cOut2 -join '; ')) }
 
 [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($nativeDll))
-[void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($ocrDll))
+if ($PSVersionTable.PSEdition -ne 'Core') {
+  [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($ocrDll))
+}
 
 # 2.3 Audit EVERY single-arg .GetMethod('<name>') on WindowsComputerUseNative / WindowsComputerUseOcr -> 0 AmbiguousMatchException
 $uiaRaw = [IO.File]::ReadAllText($UiaPath, [Text.Encoding]::UTF8)
@@ -138,12 +142,34 @@ foreach ($sm in $singleNativeMatches) {
   }
 }
 $singleOcrMatches = [regex]::Matches($uiaRaw, '\[WindowsComputerUseOcr\]\.GetMethod\(\s*[''"]([A-Za-z0-9_]+)[''"]\s*\)')
-foreach ($sm in $singleOcrMatches) {
+if ($PSVersionTable.PSEdition -eq 'Core') {
+  $winPs51 = Get-WindowsPowerShellExe
+  $ocrAuditScript = Join-Path $ScratchDir 'i6-ocr-getmethod-audit.ps1'
+  $ocrAuditBody = @'
+param([string]$UiaPath, [string]$OcrDll)
+$ErrorActionPreference = 'Stop'
+[void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($OcrDll))
+$uiaRaw = [IO.File]::ReadAllText($UiaPath, [Text.Encoding]::UTF8)
+foreach ($sm in [regex]::Matches($uiaRaw, '\[WindowsComputerUseOcr\]\.GetMethod\(\s*[''"]([A-Za-z0-9_]+)[''"]\s*\)')) {
   $mName = $sm.Groups[1].Value
-  try {
-    [void]([WindowsComputerUseOcr].GetMethod($mName))
-  } catch [System.Reflection.AmbiguousMatchException] {
-    throw "AmbiguousMatchException for single-arg [WindowsComputerUseOcr].GetMethod('$mName')"
+  try { [void]([WindowsComputerUseOcr].GetMethod($mName)) }
+  catch [System.Reflection.AmbiguousMatchException] { throw "AmbiguousMatchException for single-arg [WindowsComputerUseOcr].GetMethod('$mName')" }
+}
+Write-Output 'OCR_GETMETHOD_OK'
+'@
+  [IO.File]::WriteAllText($ocrAuditScript, $ocrAuditBody, [Text.UTF8Encoding]::new($true))
+  $ocrAuditOut = & $winPs51 -NoProfile -ExecutionPolicy Bypass -File $ocrAuditScript -UiaPath $UiaPath -OcrDll $ocrDll 2>&1
+  if ($LASTEXITCODE -ne 0 -or ($ocrAuditOut -join '; ') -notmatch 'OCR_GETMETHOD_OK') {
+    throw "WindowsComputerUseOcr GetMethod audit failed on 5.1: $($ocrAuditOut | Out-String)"
+  }
+} else {
+  foreach ($sm in $singleOcrMatches) {
+    $mName = $sm.Groups[1].Value
+    try {
+      [void]([WindowsComputerUseOcr].GetMethod($mName))
+    } catch [System.Reflection.AmbiguousMatchException] {
+      throw "AmbiguousMatchException for single-arg [WindowsComputerUseOcr].GetMethod('$mName')"
+    }
   }
 }
 Assert-True ($checkedNative.Count -ge 15) "Audited single-arg GetMethod calls (count=$($checkedNative.Count))"
@@ -201,7 +227,7 @@ Assert-True (-not [string]::IsNullOrWhiteSpace($dlPath)) "Downloads KnownFolder 
 Assert-Eq ([WindowsComputerUseNative]::GetKnownFolderPath('not-a-guid')) $null 'Invalid GUID fails closed to null'
 
 # 2.7 LegacyIAccessible C# COM helper (strictly password-gated & STATE_SYSTEM_PROTECTED blocked)
-Add-Type -ReferencedAssemblies $nativeDll -TypeDefinition @'
+Add-Type -ReferencedAssemblies (Get-HelperReferences -Extra @($nativeDll)) -TypeDefinition @'
 using System;
 public sealed class MockLegacyAcc : WindowsComputerUseNative.ILegacyAccessibleCom {
   public string NameVal;
@@ -340,7 +366,7 @@ Assert-True $rkSub.HasShellPipe 'Detects $() subshell substitution'
   writeFileSync(nativeHarnessPath, '\uFEFF' + psNativeHarness, 'utf8');
   const nativeRun = spawnSync(
     powershell,
-    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', nativeHarnessPath, '-UiaPath', uiaPath, '-ScratchDir', scratch],
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', nativeHarnessPath, '-UiaPath', uiaPath, '-ScratchDir', scratch, '-CoreRefsPath', CORE_REFERENCES_PS1],
     {
       encoding: 'utf8',
       timeout: 60000,

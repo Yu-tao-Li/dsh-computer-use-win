@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { psDotSourceCoreReferences } from './netfx-helpers.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const uiaPath = path.join(repoRoot, 'scripts', 'windows-uia.ps1');
@@ -110,7 +111,8 @@ if ($e2.Count -gt 0) {
 }
 
 # --- 2.2 Compile inline C# blocks (WcuCs, WcuOcrCs, background-desktop) in temp dir ---
-$fw = [System.Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory().TrimEnd('\')
+__WCU_CORE_REFS__
+$fw = Get-NetFxFrameworkDir
 $csc = Join-Path $fw 'csc.exe'
 $wcuCsAst = $uiaAst.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.VariablePath.UserPath -eq 'script:WcuCs' }, $true)
 $wcuOcrAst = $uiaAst.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.VariablePath.UserPath -eq 'script:WcuOcrCs' }, $true)
@@ -1049,7 +1051,7 @@ $results.ok = $true
 $results | ConvertTo-Json -Compress
 `;
 
-  writeFileSync(harnessPath, '\ufeff' + psHarness, 'utf8');
+  writeFileSync(harnessPath, '\ufeff' + psHarness.replace('__WCU_CORE_REFS__', psDotSourceCoreReferences()), 'utf8');
   const res = spawnSync(
     powershell,
     ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', harnessPath, '-UiaPath', uiaPath, '-BgPath', bgPath, '-ScratchDir', scratch],

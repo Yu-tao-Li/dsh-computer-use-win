@@ -1,7 +1,8 @@
 param([string]$Before,[string]$During,[string]$After)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Drawing
-Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+. (Join-Path $PSScriptRoot 'core-references.ps1')
+Add-Type -ReferencedAssemblies (Get-HelperReferences) -TypeDefinition @'
 using System.Drawing;
 public static class CapturePixels {
  public static double Background(string file){using(var image=new Bitmap(file)){

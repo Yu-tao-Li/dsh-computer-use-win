@@ -33,6 +33,7 @@
 //                         (never falling back to old path), and orphaned/missing-id `downloadEnd` negative controls.
 
 import assert from 'node:assert/strict';
+import { psDotSourceCoreReferences } from './netfx-helpers.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, realpathSync } from 'node:fs';
@@ -273,7 +274,8 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @"
+__WCU_CORE_REFS__
+Add-Type -ReferencedAssemblies (Get-HelperReferences) -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -381,7 +383,7 @@ async function launchWinFormsTypingFixture(dirs, title) {
   const scriptPath = path.join(dirs.root, 'r4-winforms-fixture.ps1');
   const readyFile = path.join(dirs.root, 'r4-winforms-ready.json');
   const cmdFile = path.join(dirs.root, 'r4-winforms-cmd.json');
-  await writeFile(scriptPath, '\uFEFF' + WINFORMS_TYPING_SCRIPT, 'utf8');
+  await writeFile(scriptPath, '\uFEFF' + WINFORMS_TYPING_SCRIPT.replace('__WCU_CORE_REFS__', psDotSourceCoreReferences()), 'utf8');
   const proc = spawn(
     POWERSHELL,
     ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, '-Title', title, '-ReadyFile', readyFile, '-CmdFile', cmdFile],
