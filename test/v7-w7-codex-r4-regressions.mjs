@@ -327,6 +327,7 @@ $form.Add_Shown({
     hwnd = $form.Handle.ToInt64()
     editHwnd = $txt.Handle.ToInt64()
     pid = $PID
+    processName = [Diagnostics.Process]::GetCurrentProcess().ProcessName
     title = $Title
   } | ConvertTo-Json -Compress
   [System.IO.File]::WriteAllText($ReadyFile, $ready, [System.Text.UTF8Encoding]::new($false))
@@ -438,6 +439,7 @@ async function launchWinFormsTypingFixture(dirs, title) {
 
   return {
     proc,
+    processName: ready.processName,
     hwnd: ready.hwnd,
     editHwnd: ready.editHwnd,
     title,
@@ -1256,7 +1258,7 @@ if (runPart('4')) {
       }),
     );
     const liveWinClass = String(initTree.tree?.className ?? '').trim();
-    const liveProcName = String(initTree.tree?.processName ?? 'powershell').replace(/\.exe$/i, '').toLowerCase();
+    const liveProcName = String(initTree.tree?.processName || winFixture.processName).replace(/\.exe$/i, '').toLowerCase();
     assert.ok(liveWinClass.length > 0);
     const winSpec = { processName: liveProcName, windowClass: liveWinClass, titlePattern: winTitle };
     const editBundle = buildUiaSelectorBundle({
@@ -2002,7 +2004,7 @@ if (runPart('8a')) {
       }),
     );
     const cls8a = String(tree8a.tree?.className ?? '').trim();
-    const proc8a = String(tree8a.tree?.processName ?? 'powershell').replace(/\.exe$/i, '').toLowerCase();
+    const proc8a = String(tree8a.tree?.processName || win8a.processName).replace(/\.exe$/i, '').toLowerCase();
     const winSpec8a = { processName: proc8a, windowClass: cls8a, titlePattern: winTitle8a };
     const editBundle8a = buildUiaSelectorBundle({
       windowSpec: winSpec8a,

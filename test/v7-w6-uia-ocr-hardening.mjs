@@ -889,7 +889,16 @@ if ($script:PastedText -ne $imMultiline) {
   assert.equal(readyMsg.type, 'ready');
   assert.equal(healthMsg.id, 1);
   assert.equal(healthMsg.ok, true);
-  assert.equal(healthMsg.dpiAwareness, 'per-monitor-v2');
+  // Windows can lock the process to system DPI before our native helper runs.
+  // The PMv2 detection contract is tested separately above with a fixed context.
+  assert.equal(healthMsg.coordinateSpace, 'physical-pixels');
+  assert.ok(['per-monitor-v2', 'system'].includes(healthMsg.dpiAwareness), JSON.stringify(healthMsg));
+  if (healthMsg.dpiAwareness === 'system' && healthMsg.monitors.length > 1) {
+    for (const m of healthMsg.monitors.filter(m => !m.primary)) {
+      assert.equal(m.dpiScale, undefined);
+      assert.equal(m.logical, undefined);
+    }
+  }
   results.persistentHealthCleanJsonRpc = {
     dpiAwareness: healthMsg.dpiAwareness,
     inputDesktopAvailable: healthMsg.inputDesktopAvailable,

@@ -123,7 +123,7 @@ $cOut2 = & $csc (@('/nologo','/warnaserror','/target:library','/optimize+','/cod
 if ($LASTEXITCODE -ne 0) { throw ("WcuOcrCs csc /warnaserror failed: " + ($cOut2 -join '; ')) }
 
 # 2.3 Load compiled WcuCs assembly and verify pure C# helper logic (ZERO live desktop calls)
-[void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($nativeDll))
+[void][Reflection.Assembly]::LoadFrom($nativeDll)
 
 # 2.3a Mixed-DPI 2-pass SetCursorPosCheckedCore & ButtonClickPacket
 Add-Type -ReferencedAssemblies (Get-HelperReferences -Extra @($nativeDll)) -TypeDefinition @'

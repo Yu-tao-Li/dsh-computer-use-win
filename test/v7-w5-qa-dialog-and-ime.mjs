@@ -591,7 +591,7 @@ $wcuDef = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.As
 if ($null -eq $wcuDef) { throw 'Could not locate $script:WcuCs in windows-uia.ps1' }
 Invoke-Expression $wcuDef.Extent.Text
 Add-Type -TypeDefinition $script:WcuCs -OutputAssembly $OutDllPath
-[void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($OutDllPath))
+[void][Reflection.Assembly]::LoadFrom($OutDllPath)
 ${psDotSourceCoreReferences()}
 
 Add-Type -ReferencedAssemblies (Get-HelperReferences -Extra @($OutDllPath)) -TypeDefinition @'
@@ -1416,9 +1416,10 @@ Write-Output ("IM_NEWLINE_GUARD_OK:" + $checks)
 param([string]$ClipboardDll, [string]$FileA, [string]$FileB)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-[void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($ClipboardDll))
+[void][Reflection.Assembly]::LoadFrom($ClipboardDll)
 
-Add-Type -ReferencedAssemblies @('System.Windows.Forms', 'System.Drawing', $ClipboardDll) -TypeDefinition @'
+${psDotSourceCoreReferences()}
+Add-Type -ReferencedAssemblies (Get-HelperReferences -Extra @($ClipboardDll)) -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;

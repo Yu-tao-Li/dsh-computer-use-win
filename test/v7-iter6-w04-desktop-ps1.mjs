@@ -122,7 +122,7 @@ $fRefs = @('System.Runtime.dll','System.dll','System.Runtime.WindowsRuntime.dll'
 $cOut2 = & $csc (@('/nologo','/warnaserror','/target:library','/optimize+','/codepage:65001',"/out:$ocrDll") + $winmds + $fRefs + @($ocrCs)) 2>&1
 if ($LASTEXITCODE -ne 0) { throw ("WcuOcrCs csc /warnaserror failed: " + ($cOut2 -join '; ')) }
 
-[void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($nativeDll))
+[void][Reflection.Assembly]::LoadFrom($nativeDll)
 if ($PSVersionTable.PSEdition -ne 'Core') {
   [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($ocrDll))
 }
