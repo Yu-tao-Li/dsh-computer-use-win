@@ -1428,7 +1428,8 @@ try {
       assert.deepEqual(slimHwnds, [101, 104, 105, 106, 107], 'list_windows default must keep named, #32770, focused, visible untitled (>=80x60), and background untitled windows while dropping shadow/IME/tiny/offscreen noise');
       assert.equal(slimLw.observationToken, undefined, 'list_windows must omit top-level observationToken');
       const w101 = slimLw.windows.find(w => w.nativeWindowHandle === 101);
-      for (const defaultKey of ['depth', 'controlType', 'isEnabled', 'isOffscreen', 'hasKeyboardFocus', 'source', 'observationToken']) {
+      assert.equal(w101.isOffscreen, false, 'visibility must remain explicit for desktop callers');
+      for (const defaultKey of ['depth', 'controlType', 'isEnabled', 'hasKeyboardFocus', 'source', 'observationToken']) {
         assert.equal(Object.hasOwn(w101, defaultKey), false, `list_windows must omit default key ${defaultKey}`);
       }
       const w105 = slimLw.windows.find(w => w.nativeWindowHandle === 105);

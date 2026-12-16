@@ -150,7 +150,7 @@ for (const [name, fn] of [
 // 2. I4-R4 #4: Static import graph decoupling assertions
 // ---------------------------------------------------------------------------
 const expGraph = await collectStaticImportGraph('experience.mjs');
-assert.deepEqual(expGraph.transitive, ['data-paths.mjs'], 'experience.mjs must only statically depend on data-paths.mjs');
+assert.deepEqual(expGraph.transitive, ['data-paths.mjs', 'harness-brand.mjs'], 'experience imports must stay limited to data paths and harness identity');
 
 const tcGraph = await collectStaticImportGraph('test-cases.mjs');
 for (const forbidden of [

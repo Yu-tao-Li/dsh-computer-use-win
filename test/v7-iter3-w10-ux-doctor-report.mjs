@@ -394,7 +394,7 @@ try {
         logger: { error: (e) => { throw e; } },
       },
       actFile,
-      { getSettings: () => currentSettings },
+      { getSettings: () => currentSettings, getLocale: () => 'zh' },
     );
     const session = { id: 'sess-w10' };
     const agent = { session, phase: { kind: 'running', turn: 1 } };

@@ -1431,7 +1431,7 @@ test('11c. R1 P1-2: DSH.tabBorrowChanged syncs popup approve/return and extensio
             type: 'hello',
             nonce: clientNonce,
             mac: handshakeMac(secret, 'host', msg.nonce, clientNonce),
-            extension: { version: '0.2.0', tabPolicy: 1, profile: 'Default' },
+            extension: { version: '0.2.0', tabPolicy: 1, brokerMux: 1, profile: 'Default' },
           }) + '\n');
         } else if (msg.id !== undefined) {
           extRequests.push(msg);

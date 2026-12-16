@@ -119,6 +119,10 @@ try {
           browserSignInPending: () => false,
         },
         getExtensionHostResult: () => null,
+        // Model an installed extension without relying on a personal browser profile.
+        getInstalledBrowsers: () => ['edge'],
+        getExtensionInProfiles: async () => ({ installed: true, enabled: true }),
+        getExtensionHostState: async () => ({ registrations: { edge: true } }),
         getExtensionDiagnostics: extState ? () => extState : browserExtensionDiagnostics,
         getHandoffSnapshot: () => ({ privacyCurtain: false, state: 'idle' }),
         getHibernationState: () => ({ hibernated: false, hibernationCount: 0 }),
