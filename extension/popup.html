@@ -2,67 +2,72 @@
 <html>
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
 <title data-text="name"></title>
-<style>
-  :root { --fg: #1f1f1f; --muted: #5f6368; --line: #e3e3e3; --bg: #fff; --ok: #188038; --wait: #9aa0a6; --warn: #b06000; --work: #1a73e8; --rec: #d93025; --track: #c4c7c5; }
-  @media (prefers-color-scheme: dark) { :root { --fg: #e3e3e3; --muted: #9aa0a6; --line: #3c4043; --bg: #202124; --ok: #81c995; --warn: #fdd663; --work: #8ab4f8; --rec: #f28b82; --track: #5f6368; } }
-  html, body { margin: 0; background: var(--bg); color: var(--fg); }
-  body { width: 300px; padding: 12px 14px; box-sizing: border-box; font: 13px/1.45 system-ui, "Microsoft YaHei UI", sans-serif; }
-  header { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; }
-  header img { width: 20px; height: 20px; }
-  #extension-name { overflow-wrap: anywhere; }
-  #extension-name span { display: block; }
-  header small { white-space: nowrap; font-weight: 400; color: var(--muted); font-size: 11.5px; }
-  .status { display: flex; align-items: center; gap: 8px; margin: 10px 0 2px; min-height: 26px; }
-  #state { flex: 1; display: flex; align-items: center; gap: 7px; font-weight: 500; }
-  #state::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--dot, var(--wait)); flex: none; }
-  #hint { margin: 0 0 0 15px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-  #hint:empty { display: none; }
-  .row { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
-  .row label { flex: 1; cursor: pointer; }
-  input[type=checkbox] { appearance: none; width: 32px; height: 18px; border-radius: 9px; background: var(--track); position: relative; cursor: pointer; margin: 0; flex: none; transition: background .15s; }
-  input[type=checkbox]::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: left .15s; }
-  input[type=checkbox]:checked { background: var(--work); }
-  input[type=checkbox]:checked::after { left: 16px; }
-  button { flex: none; padding: 2px 12px; border: 1px solid var(--line); border-radius: 13px; background: transparent; color: var(--fg); font: inherit; cursor: pointer; }
-  button:hover { border-color: var(--muted); }
-  #library { margin-top: 10px; }
-  #library-error { margin: 4px 0; color: var(--muted); }
-  #extension-update { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; }
-  #extension-update p { margin: 5px 0 8px; }
-  #update-state { color: var(--muted); }
-  #update-state:empty { display: none; }
-  button:disabled { cursor: default; opacity: .65; }
-  details { margin-top: 8px; color: var(--muted); }
-  summary { cursor: pointer; }
-  details label { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; gap: 8px; }
-  #tab-access, #record-access { margin: 8px 0 0 15px; }
-  #tab-access button { color: var(--work); white-space: nowrap; }
-  #record-access button { color: var(--rec); border-color: var(--rec); white-space: nowrap; }
-  #stop-record { color: var(--rec); border-color: var(--rec); white-space: nowrap; }
-  #tab-access p, #record-access p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
-  #tab-origin, #record-origin { display: block; margin-bottom: 4px; overflow-wrap: anywhere; }
-  button[hidden] { display: none; }
-  footer { margin-top: 12px; color: var(--muted); font-size: 12px; }
-  footer a { display: block; width: fit-content; color: var(--work); }
-</style>
+<link rel="stylesheet" href="popup.css">
 </head>
 <body>
 <header><img src="icons/icon-32.png" alt=""><span id="extension-name" data-text="name"></span><small id="version"></small></header>
-<div class="status"><div id="state" role="status"></div><button id="stop-record" type="button" data-text="popup_stop_record" hidden></button><button id="stop" type="button" data-text="popup_stop" hidden></button></div>
-<p id="hint"></p>
+<button id="open-companion" type="button" data-text="popup_open_companion" disabled></button>
+<div class="status">
+  <div id="state" role="status"></div>
+  <span id="policy-badge" hidden></span>
+  <button id="stop-record" type="button" data-text="popup_stop_record" hidden></button>
+  <button id="stop" type="button" data-text="popup_stop" hidden></button>
+  <button id="reconnect-now" type="button" data-text="popup_reconnect_now" data-reconnect-now="true" aria-describedby="state hint" hidden></button>
+</div>
+<div id="connected-hosts" class="connected-hosts" hidden></div>
+<p id="hint" role="status" aria-live="polite" aria-atomic="true"></p>
+
+<section id="cancel-lock-banner" class="banner" role="alert" hidden>
+  <strong data-text="popup_cancel_lock_title"></strong>
+  <p data-text="popup_cancel_lock_body"></p>
+  <div class="banner-actions">
+    <button id="resume-cancel" class="primary" type="button" data-text="popup_resume_cancel"></button>
+  </div>
+</section>
+
+<section id="handoff-banner" class="banner" role="status" hidden>
+  <strong id="handoff-title" data-text="popup_handoff_title"></strong>
+  <p id="handoff-curtain" class="curtain-pill" data-text="popup_handoff_curtain" hidden></p>
+  <p id="handoff-summary" hidden></p>
+  <div class="banner-actions">
+    <button id="handoff-focus" type="button" data-text="popup_handoff_focus" hidden></button>
+    <button id="handoff-open" class="primary" type="button" data-text="popup_handoff_open"></button>
+  </div>
+</section>
+
+<section id="borrow-banner" class="banner" role="status" hidden>
+  <strong data-text="popup_borrow_title"></strong>
+  <p id="borrow-summary"></p>
+  <div class="banner-actions">
+    <button id="borrow-review" class="primary" type="button" data-text="popup_borrow_review"></button>
+  </div>
+</section>
+
 <div id="tab-access" hidden>
   <bdi id="tab-origin" dir="ltr"></bdi>
-  <button id="allow-tab" type="button" aria-describedby="tab-origin" data-text="popup_allow_tab"></button>
+  <div class="tab-access-actions">
+    <button id="allow-tab" type="button" aria-describedby="tab-origin" data-text="popup_allow_tab"></button>
+    <button id="allow-site" type="button" aria-describedby="tab-origin tab-site-note" data-text="popup_allow_site"></button>
+  </div>
+  <p id="tab-site-note" data-text="popup_allow_site_note"></p>
   <p id="tab-error" role="status" hidden></p>
 </div>
+<div id="site-grant" hidden>
+  <div class="site-grant-row">
+    <span id="site-grant-label"></span>
+    <button id="revoke-site" type="button" data-text="popup_revoke_site"></button>
+  </div>
+</div>
+<p id="site-grant-error" role="status" hidden></p>
 <div id="record-access" hidden>
   <bdi id="record-origin" dir="ltr"></bdi>
   <button id="allow-record" type="button" aria-describedby="record-origin record-note" data-text="popup_allow_record"></button>
   <p id="record-note" data-text="popup_record_note"></p>
   <p id="record-error" role="status" hidden></p>
 </div>
-<div class="row"><label for="allow" data-text="popup_allow"></label><input id="allow" type="checkbox" role="switch"></div>
+<div class="row"><label for="allow" data-text="popup_allow"></label><input id="allow" type="checkbox" role="switch" disabled></div>
 <section id="extension-update" aria-labelledby="update-title" hidden>
   <strong id="update-title"></strong>
   <p id="update-permissions"></p>
@@ -71,12 +76,12 @@
   <button type="button" id="defer-extension-update"></button>
 </section>
 <div id="library-controls" hidden>
-<button type="button" id="library" data-text="library_open" disabled></button>
-<p id="library-error" role="status" hidden data-text="library_unavailable"></p>
-<details><summary data-text="library_options"></summary>
-  <label><span data-text="library_panel"></span><input type="checkbox" role="switch" data-entry="sidePanel" disabled></label>
-  <label><span data-text="library_menu"></span><input type="checkbox" role="switch" data-entry="contextMenus" disabled></label>
-</details>
+  <button type="button" id="library" data-text="library_open" disabled></button>
+  <p id="library-error" role="status" hidden data-text="library_unavailable"></p>
+  <details><summary data-text="library_options"></summary>
+    <label><span data-text="library_panel"></span><input type="checkbox" role="switch" data-entry="sidePanel" disabled></label>
+    <label><span data-text="library_menu"></span><input type="checkbox" role="switch" data-entry="contextMenus" disabled></label>
+  </details>
 </div>
 <footer><span data-text="popup_companion"></span><a href="https://github.com/Yu-tao-Li/dsh-computer-use-win" target="_blank" rel="noopener noreferrer" data-text="popup_companion_link"></a></footer>
 <script src="browser-tools.js"></script>

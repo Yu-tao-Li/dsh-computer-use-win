@@ -80,8 +80,13 @@ try {
   const electronFake = path.join(electronDir, 'chrome.exe');
   mkdirSync(electronDir, { recursive: true });
   writeFileSync(electronFake, '');
-  const unknownExeDir = path.join(customRoot, 'Vivaldi');
-  const unknownExe = path.join(unknownExeDir, 'vivaldi.exe');
+  const customVivaldiDir = path.join(customRoot, 'Vivaldi');
+  const customVivaldi = path.join(customVivaldiDir, 'vivaldi.exe');
+  mkdirSync(customVivaldiDir, { recursive: true });
+  writeFileSync(customVivaldi, '');
+  writeFileSync(path.join(customVivaldiDir, 'chrome.dll'), '');
+  const unknownExeDir = path.join(customRoot, 'Opera');
+  const unknownExe = path.join(unknownExeDir, 'opera.exe');
   mkdirSync(unknownExeDir, { recursive: true });
   writeFileSync(unknownExe, '');
   writeFileSync(path.join(unknownExeDir, 'chrome.dll'), '');
@@ -93,6 +98,7 @@ try {
   assert.equal(extensionBrowserForPath(`  ${customChrome.replaceAll('\\', '/').toUpperCase()}  `), 'chrome');
   assert.equal(extensionBrowserForPath(customEdge), 'edge');
   assert.equal(extensionBrowserForPath(customBrave), 'brave');
+  assert.equal(extensionBrowserForPath(customVivaldi), 'chrome');
   assert.equal(extensionBrowserForPath(fakeGecko), null, 'Gecko disguised as chrome.exe is rejected');
   assert.equal(extensionBrowserForPath(electronFake), null, 'Executable without Chromium DLL is rejected');
   assert.equal(extensionBrowserForPath(unknownExe), null, 'Unknown Chromium basename is not guessed');

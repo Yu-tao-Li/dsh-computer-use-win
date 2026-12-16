@@ -77,13 +77,16 @@ const pluginRoot = path.join(root, 'plugin');
 const psSpawnLog = path.join(root, 'ps-spawns.log');
 const psReqLog = path.join(root, 'ps-reqs.jsonl');
 const persistRoot = path.join(root, 'sessions-persist');
+const testDataDir = path.join(root, 'wcu-data');
 await mkdir(persistRoot, { recursive: true });
+await mkdir(testDataDir, { recursive: true });
 
 const oldEnv = {
   NODE_ENV: process.env.NODE_ENV,
   WCU_TEST_NO_TAKEOVER: process.env.WCU_TEST_NO_TAKEOVER,
   WCU_BROWSER_HEADLESS: process.env.WCU_BROWSER_HEADLESS,
   WCU_BROWSER_VISIBLE: process.env.WCU_BROWSER_VISIBLE,
+  WCU_DATA_DIR: process.env.WCU_DATA_DIR,
   TEMP: process.env.TEMP,
   TMP: process.env.TMP,
 };
@@ -91,6 +94,7 @@ process.env.NODE_ENV = 'test';
 process.env.WCU_TEST_NO_TAKEOVER = '1';
 process.env.WCU_BROWSER_HEADLESS = '1';
 process.env.WCU_BROWSER_VISIBLE = '0';
+process.env.WCU_DATA_DIR = testDataDir;
 process.env.TEMP = root;
 process.env.TMP = root;
 
@@ -321,6 +325,25 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
 
   // === Scenario 1-4, 6, 7, 8 on full global config ===
   const host = await createFullHost({ toolPreset: 'full' });
+  const expectProjView = (actual, expected) => {
+    const cu = expected.computerUse;
+    const br = expected.browser;
+    const savedCU = expected.overrideComputerUse === null || expected.overrideComputerUse === undefined ? true : expected.overrideComputerUse;
+    const savedBR = expected.overrideBrowser === null || expected.overrideBrowser === undefined ? true : expected.overrideBrowser;
+    assert.deepEqual(actual, {
+      enabled: expected.enabled ?? (cu || br || savedCU || savedBR),
+      savedWincuDesktop: expected.savedWincuDesktop ?? savedCU,
+      savedWincuBrowser: expected.savedWincuBrowser ?? savedBR,
+      priorCuwinUsage: expected.priorCuwinUsage ?? true,
+      desktopEngine: 'wincu',
+      effectiveDesktopEngine: cu ? 'wincu' : 'none',
+      overrideDesktopEngine: null,
+      officialCuaAvailable: false,
+      wincuDesktop: cu,
+      officialDesktop: false,
+      ...expected,
+    });
+  };
   try {
     const initialGlobalCount = hostTools(host.tools).filter(t => t.name.startsWith('mcp__wincu__')).length;
     assert.equal(initialGlobalCount, 26);
@@ -328,14 +351,15 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     const { agent: agentA, session: sessionA } = await host.makeAgent('sess-a');
     const { agent: agentB, session: sessionB } = await host.makeAgent('sess-b');
 
-    // 1. Default projection state inherits global (true, true)
-    assert.deepEqual(host.sessionProjections.snapshot(sessionA).values.wincu, {
+    // 1. Default projection state inherits global (true, true); fresh data dir has priorCuwinUsage=false
+    expectProjView(host.sessionProjections.snapshot(sessionA).values.wincu, {
       computerUse: true,
       browser: true,
       globalComputerUse: true,
       globalBrowser: true,
       overrideComputerUse: null,
       overrideBrowser: null,
+      priorCuwinUsage: false,
     });
 
     // Baseline prompt sizes
@@ -347,13 +371,14 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     // 2. Toggle sessionA OFF via /wincu off command -> two-session isolation
     const cmdRes = await executeCommand(host.commandRuntime, agentA, '/wincu off');
     assert.equal(cmdRes.result.kind, 'success');
-    assert.deepEqual(host.sessionProjections.snapshot(sessionA).values.wincu, {
+    expectProjView(host.sessionProjections.snapshot(sessionA).values.wincu, {
       computerUse: false,
       browser: false,
       globalComputerUse: true,
       globalBrowser: true,
       overrideComputerUse: false,
       overrideBrowser: false,
+      priorCuwinUsage: false,
     });
     assert.deepEqual(host.sessionProjections.snapshot(sessionB).values.wincu.computerUse, true);
     if (typeof host.sessionProjections.viewCheckpoint === 'function') {
@@ -440,7 +465,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       assert.ok(real.parameters.properties.nativeWindowHandle, 'The registered schema stays available to other sessions');
     }
     const ftWaitFor = ftWincuTools.find(t => t.name.endsWith('_wait_for'));
-    assert.deepEqual(ftWaitFor.parameters.properties.condition.enum, ['element', 'text']);
+    assert.deepEqual(ftWaitFor.parameters.properties.condition.enum, ['element', 'text', 'url', 'network_idle', 'network_status']);
     const ftSection = ftAssemblyA.sections.find(s => s.name === 'mcp:wincu')?.text ?? '';
     assert.match(ftSection, /Browser-only policy/i);
     assert.doesNotMatch(ftSection, /Excel:|Computer Use is the fallback/i);
@@ -637,13 +662,15 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     const unreg = hostReload.agents.register(restoredAgent);
     await unreg;
     try {
-      assert.deepEqual(hostReload.sessionProjections.snapshot(restoredSession).values.wincu, {
+      // After prior real tool execution in the first host, reloading sees priorCuwinUsage=true.
+      expectProjView(hostReload.sessionProjections.snapshot(restoredSession).values.wincu, {
         computerUse: false,
         browser: true,
         globalComputerUse: true,
         globalBrowser: true,
         overrideComputerUse: false,
         overrideBrowser: true,
+        priorCuwinUsage: true,
       });
       const reloadedAssembly = await hostReload.systemPrompt.assemble({ agent: restoredAgent, scope: restoredAgent });
       assert.equal(reloadedAssembly.tools.filter(t => t.name.startsWith('mcp__wincu__')).length, 23);
@@ -763,7 +790,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
         assert.equal(httpOff.status, 200);
         await swapSettings.update('windows-computer-use', { toolPreset: 'full', computerUseEnabled: true, browserEnabled: true, showChatControls: true });
         await until(() => hostTools(swapTools).filter(t => t.name.startsWith('mcp__wincu__')).length === 26, 30000, 'swap restored 26 TT tools');
-        assert.deepEqual(swapProj.snapshot(sCmd.session).values.wincu, {
+        expectProjView(swapProj.snapshot(sCmd.session).values.wincu, {
           computerUse: true,
           browser: false,
           globalComputerUse: true,
@@ -771,7 +798,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
           overrideComputerUse: null,
           overrideBrowser: false,
         });
-        assert.deepEqual(swapProj.snapshot(sHttp.session).values.wincu, {
+        expectProjView(swapProj.snapshot(sHttp.session).values.wincu, {
           computerUse: true,
           browser: false,
           globalComputerUse: true,
@@ -787,7 +814,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
         // choices stay recorded and apply again when the switch comes back.
         await swapSettings.update('windows-computer-use', { toolPreset: 'full', computerUseEnabled: true, browserEnabled: true, showChatControls: false });
         await until(() => swapProj.snapshot(sCmd.session).values.wincu.browser === true, 15000, 'paused choice follows the settings');
-        assert.deepEqual(swapProj.snapshot(sCmd.session).values.wincu, {
+        expectProjView(swapProj.snapshot(sCmd.session).values.wincu, {
           computerUse: true,
           browser: true,
           globalComputerUse: true,
@@ -875,7 +902,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     const tog1 = await executeCommand(toggleSeedHost.commandRuntime, freshTogAgent, '/wincu toggle');
     assert.equal(tog1.result.kind, 'success');
     assert.match(tog1.result.text, statusRe(false, false));
-    assert.deepEqual(toggleSeedHost.sessionProjections.snapshot(freshTogSess).values.wincu, {
+    expectProjView(toggleSeedHost.sessionProjections.snapshot(freshTogSess).values.wincu, {
       computerUse: false, browser: false, globalComputerUse: true, globalBrowser: true, overrideComputerUse: false, overrideBrowser: false,
     });
     assert.deepEqual(foldWincuSessionEvents(eventsOf(freshTogSess)), { computerUse: false, browser: false });
@@ -922,7 +949,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       const rTog = await executeCommand(toggleReloadHost.commandRuntime, reloadAgent, '/wincu toggle');
       assert.equal(rTog.result.kind, 'success');
       assert.match(rTog.result.text, statusRe(true, true));
-      assert.deepEqual(toggleReloadHost.sessionProjections.snapshot(prepAll.session).values.wincu, {
+      expectProjView(toggleReloadHost.sessionProjections.snapshot(prepAll.session).values.wincu, {
         computerUse: true, browser: true, globalComputerUse: true, globalBrowser: true, overrideComputerUse: true, overrideBrowser: true,
       });
       assert.deepEqual(foldWincuSessionEvents(eventsOf(prepAll.session)), { computerUse: true, browser: true });
@@ -1037,7 +1064,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     assert.match(wincuDoneEvents[0].data.text, statusRe(false, true));
     assert.match(wincuDoneEvents[1].data.text, statusRe(true, true));
     assert.deepEqual(foldWincuSessionEvents(eventsOf(raceSession)), { computerUse: true, browser: true });
-    assert.deepEqual(advHost.sessionProjections.snapshot(raceSession).values.wincu, {
+    expectProjView(advHost.sessionProjections.snapshot(raceSession).values.wincu, {
       computerUse: true, browser: true, globalComputerUse: true, globalBrowser: true, overrideComputerUse: true, overrideBrowser: true,
     });
     const getAfterRace = await (await fetch(`${advHost.baseUrl}/dsh-computer-use-win/api/session-tools?sessionId=${encodeURIComponent(raceSession.id)}`, { headers: { 'x-wcu-request': '1' } })).json();
@@ -1097,7 +1124,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     const mix2Get = await (await fetch(`${advHost.baseUrl}/dsh-computer-use-win/api/session-tools?sessionId=${encodeURIComponent(mix2Sess.id)}`, { headers: { 'x-wcu-request': '1' } })).json();
     assert.deepEqual({ cu: mix2Get.computerUse, br: mix2Get.browser }, { cu: true, br: true });
     assert.deepEqual(foldWincuSessionEvents(eventsOf(mix2Sess)), { computerUse: true, browser: true });
-    assert.deepEqual(advHost.sessionProjections.snapshot(mix2Sess).values.wincu, {
+    expectProjView(advHost.sessionProjections.snapshot(mix2Sess).values.wincu, {
       computerUse: true, browser: true, globalComputerUse: true, globalBrowser: true, overrideComputerUse: true, overrideBrowser: true,
     });
     assert.equal(hostTools(advHost.tools, mix2Agent).filter(t => t.name.startsWith('mcp__wincu__')).length, 26);
@@ -1137,7 +1164,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     const mix3Get = await (await fetch(`${advHost.baseUrl}/dsh-computer-use-win/api/session-tools?sessionId=${encodeURIComponent(mix3Sess.id)}`, { headers: { 'x-wcu-request': '1' } })).json();
     assert.deepEqual({ cu: mix3Get.computerUse, br: mix3Get.browser }, { cu: true, br: true });
     assert.deepEqual(foldWincuSessionEvents(eventsOf(mix3Sess)), { computerUse: true, browser: true });
-    assert.deepEqual(advHost.sessionProjections.snapshot(mix3Sess).values.wincu, {
+    expectProjView(advHost.sessionProjections.snapshot(mix3Sess).values.wincu, {
       computerUse: true, browser: true, globalComputerUse: true, globalBrowser: true, overrideComputerUse: true, overrideBrowser: true,
     });
     assert.equal(hostTools(advHost.tools, mix3Agent).filter(t => t.name.startsWith('mcp__wincu__')).length, 26);
@@ -1175,7 +1202,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     const m3bGet = await (await fetch(`${advHost.baseUrl}/dsh-computer-use-win/api/session-tools?sessionId=${encodeURIComponent(mix3bSess.id)}`, { headers: { 'x-wcu-request': '1' } })).json();
     assert.deepEqual({ cu: m3bGet.computerUse, br: m3bGet.browser }, { cu: true, br: false });
     assert.deepEqual(foldWincuSessionEvents(eventsOf(mix3bSess)), { computerUse: true, browser: false });
-    assert.deepEqual(advHost.sessionProjections.snapshot(mix3bSess).values.wincu, {
+    expectProjView(advHost.sessionProjections.snapshot(mix3bSess).values.wincu, {
       computerUse: true, browser: false, globalComputerUse: true, globalBrowser: true, overrideComputerUse: true, overrideBrowser: false,
     });
   } finally {
@@ -1197,7 +1224,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     const pausedBody = await pausedPost.json();
     assert.deepEqual([pausedBody.computerUse, pausedBody.browser, pausedBody.overrideComputerUse, pausedBody.overrideBrowser, pausedBody.paused], [true, true, false, false, true],
       'A choice made while paused is recorded but the conversation follows the settings');
-    assert.deepEqual(pausedHost.sessionProjections.snapshot(pausedSess).values.wincu, {
+    expectProjView(pausedHost.sessionProjections.snapshot(pausedSess).values.wincu, {
       computerUse: true, browser: true, globalComputerUse: true, globalBrowser: true, overrideComputerUse: false, overrideBrowser: false,
     });
     assert.equal(hostTools(pausedHost.tools, pausedAgent).filter(t => t.name.startsWith('mcp__wincu__')).length, 26, 'Paused choices restrict no tools');

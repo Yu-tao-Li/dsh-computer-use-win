@@ -33,6 +33,9 @@ for (const hello of [null, {}, {tabPolicy: 1}, {version: '0.1.1'}, {version: '0.
 
 const policy = globalThis.dshDebugPolicy;
 for (const [method, params] of [
+  ['DSH.elementFunction', { operation:'selectOption', objectId:'example', arguments:[{value:'West'},{value:'other'}] }],
+  ['DSH.elementFunction', { operation:'selectOption', objectId:'example', arguments:[{value:'West'},{value:'label',objectId:'other'}] }],
+  ['DSH.elementFunction', { operation:'setValue', objectId:'example', arguments:[{value:'West'},{value:'label'}] }],
   ['Example.unavailable', {}], ['Runtime.evaluate', { expression: '1' }],
   ['Runtime.callFunctionOn', { functionDeclaration: 'function () { return 1; }' }],
   ['Page.addScriptToEvaluateOnNewDocument', { source: '1' }],
@@ -106,6 +109,7 @@ const route = (request, response) => {
   }
   const pages = {
     '/page': '<!doctype html><meta charset="utf-8"><title>Extension fixture</title><h1 id="state">Waiting</h1>' +
+      '<select aria-label="Region"><option value="east">West</option><option value="West">North</option><option value="east">South</option></select>' +
       '<button onclick="document.getElementById(\'state\').textContent=\'Clicked \' + event.isTrusted">Press me</button>' +
       '<label>Name <input oninput="document.getElementById(\'echo\').textContent=\'Typed \' + this.value"></label><p id="echo"></p>' +
       '<button onclick="alert(\'Hello from the page\')">Raise alert</button>' +
@@ -366,6 +370,11 @@ try {
   assert.match(page, /Clicked true/, 'The click reaches the page as a trusted event');
   assert.match(page, /Frame clicked true/, 'A click inside the cross-site frame lands');
 
+  const region = idOf(page, /combobox "Region"/);
+  const choose = (value, matchBy) => lane.run('set_value', { browserTab: tab.id, elementId: region, value, matchBy }, {});
+  await assert.rejects(choose('West'), /BROWSER_OPTION_AMBIGUOUS/);
+  assert.equal((await choose('West', 'value')).meta.verifyValue, 'North');
+  assert.equal((await choose('South', 'label')).meta.verifyValue, 'South');
   const field = idOf(page, /textbox "Name"/);
   let result = await lane.run('set_value', { browserTab: tab.id, elementId: field, value: 'Li Lei' }, {});
   assert.equal(result.meta.verifyValue, 'Li Lei');

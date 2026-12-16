@@ -483,4 +483,33 @@ $result=Invoke-Action find ([pscustomobject]@{query='Fixture';treeTimeoutMs=400}
 Assert-Equal $result.webContent.renderers 1 'Find forwards page state'
 [WindowsComputerUseNative]::Renderers=@()
 Assert-Equal (Get-TreeResult active_window 1 10 ([pscustomobject]@{})).Contains('webContent') $false 'Windows without renderers report no page state'
-Write-Output 'PASS cached compact/full, stable ids, lazy wide/deep limits, Chromium layout depth, bounded page warm-up, page content verdicts, partial deadlines, provider errors, value search, activation refusal/success/hung diagnostics and element_info detail contract'
+
+# Iteration 1 (Group 2): Benign bidi marks (U+200E/200F/061C) in Element-Matches and Convert-Tree find
+Reset-Fixture
+$lrm = [string][char]0x200E
+$rlo = [string][char]0x202E
+$bidiBtn = New-Node 601 Button "${lrm}2026${lrm}年${lrm}12月14日" Win32
+$spoofBtn = New-Node 602 Button "abc${rlo}def" Win32
+$script:Root.Add($bidiBtn)
+$script:Root.Add($spoofBtn)
+$bidiFind = Invoke-Action find ([pscustomobject]@{query='2026年12月14日';treeTimeoutMs=1000})
+Assert-Equal $bidiFind.results.Count 1 'Find matches Win11 date with embedded U+200E marks'
+Assert-Equal $bidiFind.results[0].name "${lrm}2026${lrm}年${lrm}12月14日" 'Find preserves original unmutated element name'
+$bidiOnlyFind = Invoke-Action find ([pscustomobject]@{query=$lrm;treeTimeoutMs=1000})
+Assert-Equal $bidiOnlyFind.results.Count 0 'Bidi-only query must never match everything'
+$spoofFind = Invoke-Action find ([pscustomobject]@{query='abcdef';treeTimeoutMs=1000})
+Assert-Equal $spoofFind.results.Count 0 'Dangerous bidi override U+202E must never be stripped'
+
+# Iteration 1 (Group 6): Initialize-ChromiumPages caps waiting for hidden background tabs to 150ms when >=1 renderer is ready with text
+Reset-Fixture
+[WindowsComputerUseNative]::Renderers=@([IntPtr]121,[IntPtr]122)
+$script:PageReadyAt=@{'121'=1}
+$script:PageContentAt=@{'121'=@{hasText=$true;truncated=$false}}
+$script:PageProbes=0
+$capRes = Get-TreeResult active_window 1 10 ([pscustomobject]@{treeTimeoutMs=5000})
+Assert-Equal $capRes.webContent.state partial 'Background tab still unready -> partial'
+Assert-Equal $capRes.webContent.contentState content 'Ready foreground tab with text -> content'
+if ($capRes.webContent.waitedMs -gt 300) { throw "Background tab wait must be capped at ~150ms when active tab has text (waited=$($capRes.webContent.waitedMs)ms)" }
+[WindowsComputerUseNative]::Renderers=@()
+
+Write-Output 'PASS cached compact/full, stable ids, lazy wide/deep limits, Chromium layout depth, bounded page warm-up, page content verdicts, partial deadlines, provider errors, value search, activation refusal/success/hung diagnostics, bidi matching, Chromium hidden-tab cap and element_info detail contract'

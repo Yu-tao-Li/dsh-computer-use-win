@@ -13,38 +13,68 @@ function alive(pid) {
   catch (error) { return error.code === 'EPERM'; }
 }
 
-function removeEmpty(directory) {
-  try { rmdirSync(directory); }
-  catch (error) { if (!mightBeBusy(error)) throw error; }
+async function unlinkWithRetry(filePath) {
+  for (let attempt = 0; ; attempt++) {
+    try { unlinkSync(filePath); return; }
+    catch (error) {
+      if (error.code === 'ENOENT') return;
+      if (!contention.has(error.code) || attempt >= 5) return;
+      await delay(50);
+    }
+  }
+}
+
+async function removeEmpty(directory) {
+  for (let attempt = 0; ; attempt++) {
+    try { rmdirSync(directory); return; }
+    catch (error) {
+      if (error.code === 'ENOENT') return;
+      if (!contention.has(error.code)) throw error;
+      if (attempt >= 5) return;
+      await delay(50);
+    }
+  }
 }
 
 function reap(lock, deadStaging = false) {
   try {
-    const entry = lstatSync(lock);
+    const entry = lstatSync(lock, { bigint: true });
     if (entry.isFile()) {
       const pid = Number(readFileSync(lock, 'utf8'));
       if (Number.isSafeInteger(pid) && pid > 0 && pid <= 0xffffffff) {
         if (alive(pid)) return { pid };
-      } else if (Date.now() - entry.mtimeMs < incompleteClaimMs) {
+      } else if (Date.now() - Number(entry.mtimeMs) < incompleteClaimMs) {
         // An old server may still be between creating its PID file and writing it.
         return {};
       }
-      const current = lstatSync(lock);
+      const current = lstatSync(lock, { bigint: true });
       if (!current.isFile() || current.ino !== entry.ino || current.mtimeMs !== entry.mtimeMs || current.size !== entry.size) return {};
       unlinkSync(lock);
       return { removed: true };
     }
     if (!entry.isDirectory()) return { unexpected: true };
     const entries = readdirSync(lock);
-    if (entries.length > 1) return { unexpected: true };
-    if (!entries.length && !deadStaging && Date.now() - entry.mtimeMs < incompleteClaimMs) return {};
-    if (entries.length === 1) {
-      const owner = ownerPattern.exec(entries[0]);
-      if (!owner) return { unexpected: true };
-      const pid = Number(owner[1]);
-      if (alive(pid)) return { pid };
-      unlinkSync(path.join(lock, entries[0]));
+    if (!entries.length) {
+      if (!deadStaging && Date.now() - Number(entry.mtimeMs) < incompleteClaimMs) return {};
+      rmdirSync(lock);
+      return { removed: true };
     }
+    const parsed = [];
+    for (const name of entries) {
+      const owner = ownerPattern.exec(name);
+      if (!owner) return { unexpected: true };
+      parsed.push({ name, pid: Number(owner[1]) });
+    }
+    let livePid = null;
+    for (const { name, pid } of parsed) {
+      if (alive(pid)) {
+        if (livePid === null) livePid = pid;
+      } else {
+        try { unlinkSync(path.join(lock, name)); }
+        catch (error) { if (!mightBeBusy(error)) throw error; }
+      }
+    }
+    if (livePid !== null) return { pid: livePid };
     rmdirSync(lock);
     return { removed: true };
   } catch (error) {
@@ -56,15 +86,20 @@ function reap(lock, deadStaging = false) {
 // Windows rename can replace an existing regular file with a directory.
 // Claim with mkdir there, so an older server's live PID file remains intact.
 // Only a successful creation AND owner marker on the same directory grant the lock.
-function claim(lock, pending, marker) {
+async function claim(lock, pending, marker) {
   if (process.platform !== 'win32') { renameSync(pending, lock); return; }
   mkdirSync(lock);
-  const created = lstatSync(lock);
+  const created = lstatSync(lock, { bigint: true });
   try { writeFileSync(path.join(lock, marker), '', { flag: 'wx' }); }
-  catch (error) { if (error.code !== 'ENOENT') removeEmpty(lock); throw error; }
-  const current = lstatSync(lock);
+  catch (error) { if (error.code !== 'ENOENT') await removeEmpty(lock); throw error; }
+  let current;
+  try { current = lstatSync(lock, { bigint: true }); }
+  catch (error) {
+    await unlinkWithRetry(path.join(lock, marker));
+    throw error;
+  }
   if (current.ino === created.ino) return;
-  unlinkSync(path.join(lock, marker));
+  await unlinkWithRetry(path.join(lock, marker));
   const error = new Error('Another server replaced the empty lock directory');
   error.code = 'EBUSY';
   throw error;
@@ -77,21 +112,14 @@ export async function acquireProfileLock(lock, { timeoutMs = 30000 } = {}) {
   const pending = process.platform === 'win32' ? null : mkdtempSync(path.join(directory, prefix + process.pid + '-'));
   let acquired = false;
   const release = async target => {
-    for (let attempt = 0; ; attempt++) {
-      try { unlinkSync(path.join(target, marker)); break; }
-      catch (error) {
-        if (error.code === 'ENOENT') break;
-        if (!contention.has(error.code) || attempt >= 5) break;
-        await delay(50);
-      }
-    }
-    removeEmpty(target);
+    await unlinkWithRetry(path.join(target, marker));
+    await removeEmpty(target);
   };
   try {
     if (pending) writeFileSync(path.join(pending, marker), '', { flag: 'wx' });
     let retriedRemoval = false;
     for (;;) {
-      try { claim(lock, pending, marker); acquired = true; break; }
+      try { await claim(lock, pending, marker); acquired = true; break; }
       catch (error) { if (!mightBeBusy(error)) throw error; }
       const { removed, pid, unexpected } = reap(lock);
       if (removed && !retriedRemoval) { retriedRemoval = true; continue; }

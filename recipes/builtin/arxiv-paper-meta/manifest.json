@@ -1,0 +1,166 @@
+{
+  "schemaVersion": "dsh-site-recipe/v1",
+  "site": "arxiv-paper-meta",
+  "version": "1.0.0",
+  "title": "arXiv 论文检索与只读元数据提取",
+  "description": "在 arxiv.org 上按关键词检索论文或查看近期预印本列表，并提取论文标题、作者与同源摘要链接（纯声明式只读示范配方）。",
+  "author": "builtin",
+  "license": "MIT",
+  "match": {
+    "origins": ["https://arxiv.org"],
+    "domains": ["arxiv.org"],
+    "pathPrefixes": ["/search", "/abs", "/list"]
+  },
+  "preconditions": {
+    "loginRequired": false,
+    "loggedInSignals": [],
+    "loggedOutSignals": [
+      {
+        "type": "text",
+        "contains": "Please sign in",
+        "failReason": "LOGIN_REQUIRED"
+      }
+    ]
+  },
+  "commands": {
+    "search": {
+      "summary": "按关键词搜索 arXiv 论文列表并提取标题与摘要链接",
+      "aliases": ["搜论文", "查预印本", "arxiv search"],
+      "risk": {
+        "readOnly": true,
+        "level": "read",
+        "sideEffects": []
+      },
+      "parameters": {
+        "query": {
+          "type": "string",
+          "displayLabel": "检索关键词",
+          "description": "论文标题、作者或主题关键词",
+          "required": true,
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "searchtype": {
+          "type": "string",
+          "displayLabel": "检索字段",
+          "required": false,
+          "enum": ["all", "title", "author", "abstract"],
+          "default": "all"
+        }
+      },
+      "steps": [
+        {
+          "type": "navigate",
+          "urlTemplate": "https://arxiv.org/search/",
+          "origin": "https://arxiv.org",
+          "queryParams": [
+            { "name": "query", "paramKey": "query", "required": true, "maxLen": 200 },
+            { "name": "searchtype", "paramKey": "searchtype", "enum": ["all", "title", "author", "abstract"], "default": "all" },
+            { "name": "source", "literal": "header" }
+          ]
+        },
+        {
+          "type": "wait_for",
+          "selector": "ol.breathe-horizontal",
+          "selectorBundle": {
+            "version": 1,
+            "inShadowDom": false,
+            "shadowDepth": 0,
+            "bestScore": 88,
+            "stability": "high",
+            "fragile": false,
+            "entries": [
+              { "strategy": "aria", "expr": "aria/Search results[role=\"region\"]", "score": 88, "unique": true },
+              { "strategy": "css", "expr": "ol.breathe-horizontal", "score": 68, "unique": true },
+              { "strategy": "xpath", "expr": "xpath///main//ol[@class=\"breathe-horizontal\"]", "score": 60, "unique": true }
+            ]
+          },
+          "timeoutMs": 8000
+        },
+        {
+          "type": "extract",
+          "mode": "list",
+          "containerSelector": "li.arxiv-result",
+          "maxItems": 20,
+          "fields": {
+            "title": { "selector": "p.title", "attr": "text", "maxLen": 240 },
+            "authors": { "selector": "p.authors", "attr": "text", "maxLen": 240 },
+            "url": { "selector": "p.list-title a", "attr": "href", "sameOriginOnly": true }
+          }
+        }
+      ],
+      "successEvidence": [
+        { "type": "url_prefix", "urlPrefix": "https://arxiv.org/search/" },
+        { "type": "selector_present", "selector": "ol.breathe-horizontal" }
+      ],
+      "invalidationConditions": [
+        { "type": "selector_present", "selector": "iframe[src*=\"captcha\" i]", "reason": "CAPTCHA_CHALLENGE" },
+        { "type": "http_status", "statuses": [403, 429, 503], "reason": "RATE_LIMITED_OR_BLOCKED" },
+        { "type": "consecutive_failures", "threshold": 3, "action": "mark_needs_recheck" }
+      ]
+    },
+    "recent": {
+      "summary": "查看 arXiv cs.AI 近期最新提交预印本列表",
+      "aliases": ["最新论文", "cs.AI近期"],
+      "risk": {
+        "readOnly": true,
+        "level": "read",
+        "sideEffects": []
+      },
+      "parameters": {
+        "show": {
+          "type": "string",
+          "displayLabel": "展示条数",
+          "required": false,
+          "enum": ["25", "50", "100"],
+          "default": "25"
+        }
+      },
+      "steps": [
+        {
+          "type": "navigate",
+          "urlTemplate": "https://arxiv.org/list/cs.AI/recent",
+          "origin": "https://arxiv.org",
+          "queryParams": [
+            { "name": "show", "paramKey": "show", "enum": ["25", "50", "100"], "default": "25" }
+          ]
+        },
+        {
+          "type": "wait_for",
+          "selector": "#articles",
+          "selectorBundle": {
+            "version": 1,
+            "inShadowDom": false,
+            "shadowDepth": 0,
+            "bestScore": 85,
+            "stability": "high",
+            "fragile": false,
+            "entries": [
+              { "strategy": "id", "expr": "#articles", "score": 85, "unique": true },
+              { "strategy": "css", "expr": "dl#articles", "score": 68, "unique": true }
+            ]
+          },
+          "timeoutMs": 8000
+        },
+        {
+          "type": "extract",
+          "mode": "list",
+          "containerSelector": "#articles dd",
+          "maxItems": 25,
+          "fields": {
+            "title": { "selector": "div.list-title", "attr": "text", "maxLen": 240 },
+            "authors": { "selector": "div.list-authors", "attr": "text", "maxLen": 240 }
+          }
+        }
+      ],
+      "successEvidence": [
+        { "type": "url_prefix", "urlPrefix": "https://arxiv.org/list/cs.AI/recent" },
+        { "type": "selector_present", "selector": "#articles" }
+      ],
+      "invalidationConditions": [
+        { "type": "http_status", "statuses": [403, 429, 503], "reason": "RATE_LIMITED_OR_BLOCKED" },
+        { "type": "consecutive_failures", "threshold": 3, "action": "mark_needs_recheck" }
+      ]
+    }
+  }
+}

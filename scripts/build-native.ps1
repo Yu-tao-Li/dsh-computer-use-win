@@ -1,4 +1,4 @@
-# Run with Windows PowerShell 5.1; generated artifacts are used by that runtime.
+﻿# Run with Windows PowerShell 5.1; generated artifacts are used by that runtime.
 param([switch]$Check)
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSEdition -eq 'Core') { throw 'Use Windows PowerShell 5.1 to build/check .NET Framework helpers.' }

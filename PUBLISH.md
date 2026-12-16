@@ -120,7 +120,7 @@ dsh plugin --profile web add github:Yu-tao-Li/dsh-computer-use-win
 
 ## npm 发布（受信任发布，不用 token）
 
-推送 `vX.Y.Z` 标签后，`.github/workflows/release.yml` 先对标签所在的提交跑完整 CI（`verify` 任务调用 `ci.yml`），再依次核对标签与 `package.json` 版本、检查构建和包内文件，都通过才执行 `npm publish`。npm 通过受信任发布（OIDC）确认上传来自本仓库的这个工作流，仓库和本机都不保存 npm token，也就没有 token 过期的问题。npm 会自动附上来源证明（provenance），包页面能看到构建它的提交和运行记录。
+推送 `vX.Y.Z` 标签后，`.github/workflows/release.yml` 先对标签所在的提交跑完整 CI（`verify` 任务调用 `ci.yml`），再依次核对标签与主包及可选工具包 `package.json` 版本、检查双制品构建和包内文件、**从 `registry.npmjs.org` 强制回读已发布的 `dsh-computer-use-win-harnesses@X.Y.Z` 确认字节数与 SHA-256 与主包内置清单 `mcp/harness-kit-manifest.mjs` 逐字节一致**，都通过才执行主包 `npm publish`。npm 通过受信任发布（OIDC）确认上传来自本仓库的这个工作流，仓库和本机都不保存 npm token，也就没有 token 过期的问题。npm 会自动附上来源证明（provenance），包页面能看到构建它的提交和运行记录。
 
 ### 一次性设置（npmjs.com）
 
@@ -138,19 +138,38 @@ dsh plugin --profile web add github:Yu-tao-Li/dsh-computer-use-win
 - 受信任发布需要 npm 11.5.1 或更高，工作流会先检查。`package.json` 的 `repository.url` 必须与本仓库完全一致。
 - 第一次发布成功后，在包的 Settings → Publishing access 选 “Require two-factor authentication and disallow tokens”，点 Update Package Settings 保存。受信任发布照常可用，token 不能再用来发布。旧 token 可在账号的 Access Tokens 页面撤销。
 
-### 每次发版
+### 每次发版（双制品强一致顺序）
 
-1. 改 `package.json` 版本和 `CHANGELOG.md`，经 PR 合入 `main`，等 CI 通过。
-2. 给 `main` 打标签并推送（以 0.6.3 为例）。推送标签就会发布：
+主包 `dsh-computer-use-win` 内置了可选工具包 `dsh-computer-use-win-harnesses` 的固定字节数与 SHA-256（`mcp/harness-kit-manifest.mjs`）。由于常规 `npm pack` / 目录直发会重新打包时间戳与 gzip 头导致摘要变化，**必须按以下顺序发布同一份确定性 `.tgz` 文件**：
+
+1. 同步更新根 `package.json`、`packages/harness-kit/package.json` 版本和 `CHANGELOG.md`，运行 `npm run build:harness-kit`（生成确定性 `dist/dsh-computer-use-win-harnesses-X.Y.Z.tgz` 并写入 `mcp/harness-kit-manifest.mjs`）、`npm run build:client` 与 `npm run check:pack`，经 PR 合入 `main`，等 CI 通过。
+2. **先发布可选工具包的精确原文件**（绝不对 `packages/harness-kit/` 目录直接执行 `npm publish`）：
+
+   ```powershell
+   # 在合入后的 main 提交上重建同一份确定性 .tgz 并做幂等前检（已存在且同摘要则跳过；若摘要冲突必须停步排查）
+   npm run build:harness-kit
+   node scripts/verify-harness-kit-published.mjs --allow-missing
+
+   # 仅在 status === "not_published" 时发布该精确 .tgz 原文件：
+   npm publish dist/dsh-computer-use-win-harnesses-0.7.0.tgz --access public
+
+   # 回读确认线上 npm 字节数与 SHA-256 与主包清单逐字节匹配：
+   node scripts/verify-harness-kit-published.mjs
+   ```
+
+3. 给 `main` 打标签并推送（以 0.7.0 为例）。推送标签会触发主包发布（`.github/workflows/release.yml` 在 `npm publish` 前会再次强制回读验证第 2 步的 kit 摘要）：
 
    ```powershell
    git fetch origin main
-   git tag v0.6.3 origin/main
-   git push origin v0.6.3
+   git tag v0.7.0 origin/main
+   git push origin v0.7.0
    ```
 
-3. 在 Actions 的 Release 运行里确认成功。运行先跑完整 CI，大约 15–35 分钟，之后才上传。npm 会先扫描新版本，通常几分钟，有时十几分钟，之后 `npm view dsh-computer-use-win version` 才显示新版本。
-4. 创建 GitHub Release，附件用 npm 上的同一个包：`npm pack dsh-computer-use-win@0.6.3` 会下载 `dsh-computer-use-win-0.6.3.tgz`。
+4. 在 Actions 的 Release 运行里确认成功。运行先跑完整 CI，大约 15–35 分钟，之后才上传。npm 会先扫描新版本，通常几分钟，有时十几分钟，之后 `npm view dsh-computer-use-win version` 才显示新版本。
+5. 创建 GitHub Release，附件同时复用线上精确原件：
+   - 主包：`npm pack dsh-computer-use-win@0.7.0` 获取 `dsh-computer-use-win-0.7.0.tgz`；
+   - 可选多端工具包：直接复用第 2 步的同一份 `dist/dsh-computer-use-win-harnesses-0.7.0.tgz`（确保离线兜底包与主包内置 SHA-256 完全一致）；
+   - 配套浏览器扩展安装包 `.zip`。
 
 发布失败时（例如 npmjs.com 还没配好），修好后在 Actions 里重跑失败的任务，不要在本机再发布同一版本。只有 `v1.2.3` 这种正式版本标签会触发发布，`v1.2.3-rc.1` 之类的预发布标签不会。
 

@@ -106,17 +106,20 @@ assert.equal(await entry.openLibrary(1), true);
 assert.deepEqual(calls.splice(0), [['tab', 1]]);
 entry.reconnectWhen(true);
 entry.reconnectWhen(false);
-assert.deepEqual(calls, [['dsh-native-reconnect', 1], ['clear', 'dsh-native-reconnect']]);
+assert.deepEqual(calls, [['dsh-native-reconnect', 0.5], ['clear', 'dsh-native-reconnect']]);
 alarmListener({ name: 'other' });
 alarmListener({ name: 'dsh-native-reconnect' });
 assert.equal(wakeups, 1);
 
-// The 0.6.6 and 0.6.7 development extensions used manifest version 0.1.1, while
-// 0.6.9 ships 0.1.2 with the same permissions. Exercise both legacy 0.1.1 -> 0.1.1
-// and 0.1.1 -> 0.1.2 staged worker upgrades.
+// The 0.6.6 and 0.6.7 development extensions used manifest version 0.1.1, 0.6.9
+// shipped 0.1.2, and 0.7.0 ships 0.2.0 (adding optional notifications only).
+// Exercise legacy 0.1.1 -> 0.2.0 and 0.1.2 -> 0.2.0 staged worker upgrades.
 const updateSource = await readFile(new URL('../extension/popup-update.js', import.meta.url), 'utf8');
 const staged = JSON.parse(await readFile(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
-const staged011 = { ...staged, version: '0.1.1' };
+assert.equal(staged.version, '0.2.0');
+assert.ok(staged.optional_permissions.includes('notifications'), '0.2.0 manifest includes optional notifications permission');
+const staged011 = { ...staged, version: '0.1.1', optional_permissions: staged.optional_permissions.filter(p => p !== 'notifications') };
+const staged012 = { ...staged, version: '0.1.2', optional_permissions: staged.optional_permissions.filter(p => p !== 'notifications') };
 const old = { ...staged011, permissions: ['debugger', 'storage', 'nativeMessaging', 'tabs'] };
 delete old.side_panel; delete old.optional_permissions;
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -153,7 +156,7 @@ async function updateFixture(options = {}) {
   return Object.assign(fixture, { doc, section: elements.get('extension-update'), button: elements.get('apply-extension-update'),
     defer: elements.get('defer-extension-update'), explanation: elements.get('update-permissions'), hint: elements.get('update-state') });
 }
-for (const loaded of [old, staged011, staged]) {
+for (const loaded of [old, staged011, staged012, staged]) {
   const f = await updateFixture({ loaded });
   assert.equal(f.section.hidden, false);
   assert.equal(f.button.disabled, false);
@@ -162,13 +165,13 @@ for (const loaded of [old, staged011, staged]) {
   await f.button.click({ isTrusted: true }); assert.equal(f.reloads, 1);
   await f.button.click({ isTrusted: true }); assert.equal(f.reloads, 1);
 }
-// Cached 0.1.1 worker with library-pending + 0.1.2 on disk offers explicit reload.
-{
-  const f = await updateFixture({ loaded: staged011, workerVersion: '0.1.1', capability: { pending: false }, staged });
-  assert.equal(f.section.hidden, false, 'Cached 0.1.1 worker with 0.1.2 on disk must offer update');
+// Cached 0.1.1 / 0.1.2 workers with library-pending + 0.2.0 on disk offer explicit reload.
+for (const [loaded, workerVersion] of [[staged011, '0.1.1'], [staged012, '0.1.2']]) {
+  const f = await updateFixture({ loaded, workerVersion, capability: { pending: false }, staged });
+  assert.equal(f.section.hidden, false, `Cached ${workerVersion} worker with 0.2.0 on disk must offer update`);
   await f.button.click({ isTrusted: true }); assert.equal(f.reloads, 1);
 }
-for (const unsupported of [{ loaded: staged, workerVersion: '0.1.2', capability: { pending: false } }, { loaded: staged011, staged: staged011, capability: { pending: true } },
+for (const unsupported of [{ loaded: staged, workerVersion: '0.2.0', capability: { pending: false } }, { loaded: staged011, staged: staged011, capability: { pending: true } },
   { installType: 'normal' }, { realPopup: false }, { private: true }, { noReceiver: true }, { capability: { unknown: 1 } },
   { staged: old }, { staged: { ...staged, permissions: [...staged.permissions, 'management'] } },
   { staged: { ...staged, host_permissions: ['<all_urls>'] } }]) {

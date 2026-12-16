@@ -1,8 +1,7 @@
 // Shared setting metadata. No host dependency: Node validation, the host schema
 // and the client build all consume these definitions.
-import {TOOL_NAMES} from './catalog.mjs';
+import {TOOL_NAMES,BROWSER_SIGNIN_MODES,BROWSER_SIGNIN_MATCH_MODES,BROWSER_SIGNIN_ISOLATIONS,MAX_SIGNIN_SITES,MAX_SIGNIN_SITE_LENGTH} from './catalog.mjs';
 import {OVERLAY_STRINGS} from './overlay-strings.mjs';
-import {BROWSER_SIGNIN_MODES,BROWSER_SIGNIN_MATCH_MODES,BROWSER_SIGNIN_ISOLATIONS,MAX_SIGNIN_SITES,MAX_SIGNIN_SITE_LENGTH,normalizeSignInSites} from './browser-signin-policy.mjs';
 
 // custom: the program in browserPath (#109), a Firefox- or Chromium-family one.
 export const BROWSER_APPS = Object.freeze(['default', 'edge', 'chrome', 'firefox', 'custom']);
@@ -15,7 +14,8 @@ const command = () => integer(0, Number.MAX_SAFE_INTEGER, 0, undefined, {draft:f
 
 export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   computerUseEnabled: toggle(true, '启用桌面操控 / Enable Computer Use'),
-  showChatControls: toggle(false, '对话操控按钮 / Chat control button'),
+  desktopEngine: choice(['wincu', 'official'], 'wincu', '桌面操控引擎 / Desktop control engine'),
+  showChatControls: toggle(true, '对话操控按钮 / Chat control button'),
   // #116: with the chat switch shown, whether a new chat starts with control
   // on. 'off' applies to chats created from chatDefaultSince on, which the
   // settings page sets when Default off is chosen; earlier chats keep control.
@@ -47,6 +47,7 @@ export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   // 0.6.8: DSH's own window, made small in a corner, shows the progress; the
   // separate overlay is off unless chosen.
   compactWindowEnabled: toggle(true, '缩小 DSH 窗口（前台方式） / Shrink the DSH window (Foreground mode)'),
+  preventSleepDuringTasks: toggle(false, '任务期间防止系统休眠 / Prevent system sleep during tasks'),
   // The chat's task list: DeepSeek's own plan (the tools' plan and task
   // arguments, a few hundred bytes more per turn) or the plugin's grouping.
   taskListMode: choice(['plan','auto'], 'plan', '对话任务清单：DeepSeek 先列计划或插件自动分组 / Chat task list: DeepSeek plan or automatic grouping'),
@@ -117,5 +118,13 @@ export function validateSetting(key, value) {
   if(field.type==='enum'&&!field.values.includes(value))throw new Error(`${key} must be ${field.values.join(', ')}`);
   if(field.type==='integer'&&(!Number.isSafeInteger(value)||value<field.min||value>field.max))throw new Error(`${key} must be an integer between ${field.min} and ${field.max}`);
   if(field.type==='text'&&(typeof value!=='string'||(!field.allowEmpty&&!value.trim())||value.length>field.maxLength||/[\r\n\x00-\x1f]/.test(value)))throw new Error(`${key} must be one line of ${field.allowEmpty?0:1}–${field.maxLength} characters`);
-  if(field.type==='domains')normalizeSignInSites(value);
+  if(field.type==='domains'){
+    if(!Array.isArray(value))throw new Error(`${key} must be an array of website domains`);
+    if(value.length>field.maxItems)throw new Error(`${key} allows at most ${field.maxItems} sites`);
+    for(const item of value){
+      if(typeof item!=='string'||!item.trim()||item.length>2048||/[\r\n\x00-\x1f\s]/.test(item)){
+        throw new Error(`${key}: invalid website domain`);
+      }
+    }
+  }
 }

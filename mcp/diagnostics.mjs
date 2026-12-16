@@ -10,19 +10,19 @@
 // electron-util's debugInfo + openNewGitHubIssue (the material attached to a
 // new issue).
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, fstatSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, openSync, readSync, closeSync } from 'node:fs';
+import { fstatSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, openSync, readSync, closeSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SETTINGS_SCHEMA, STOP_SHORTCUT_PATTERN } from './settings-schema.mjs';
+import { SENSITIVE_FIELD, describeArgs, makeRedactor } from './redact-core.mjs';
+
+export { describeArgs, makeRedactor };
 
 export const ISSUE_URL = 'https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new';
 export const DIAGNOSTICS_ROUTE = '/dsh-computer-use-win/api/diagnostics';
 const CALL_LIMIT = 30;
 const LOG_LINE_LIMIT = 200;
 const LOG_TAIL_BYTES = 2 * 1024 * 1024;
-// Argument values that can carry what the user typed or read: kept as a length.
-const VALUE_KEYS = new Set(['text', 'value', 'keys', 'thenKeys', 'query', 'url', 'urlTemplate', 'expectedOrigin', 'description', 'devtoolsPath', 'valuesPath', 'path', 'paths', 'title', 'windowTitle', 'name', 'content', 'password', 'script', 'arguments', 'args', 'prompt', 'filter']);
-const LABEL_KEYS = new Set(['action', 'button', 'direction', 'elementId', 'scope', 'browserTab', 'operation']);
 const PLUGIN_MARKERS = ['windows-computer-use', 'dsh-computer-use-win', 'wincu', 'WCU_'];
 // DSH 0.2 (DeepSeek Harness) writes one crash report per fatal Desktop failure
 // to its logs folder, named in this exact syntax, and keeps the newest ten.
@@ -51,72 +51,16 @@ const EXT_HOST_REASONS = new Set([
   'extension_hello_timeout', 'challenge_invalid', 'auth_denied', 'server_auth_failed',
   'disconnected', 'io_error',
 ]);
-const EXT_LISTENER_STATES = new Set(['starting', 'listening', 'retrying', 'error']);
+const EXT_LISTENER_STATES = new Set(['starting', 'listening', 'connected', 'retrying', 'error']);
+const EXT_LISTENER_ROLES = new Set(['primary', 'secondary']);
 const EXT_HANDSHAKE_REASONS = new Set(['hello_timeout', 'hello_invalid', 'secret_unreadable', 'auth_denied', 'policy_unsupported']);
 const EXT_NATIVE_HOST_ISSUES = new Set(['policy-blocked', 'launch-failed']);
 export const DESKTOP_VERSION_PATTERN = /^\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const stripControl = text => String(text ?? '').replace(/\x1b(?:\[[0-9;?]*[ -/]*[@-~])?/g, '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
-const CREDENTIAL_HEADER = 'cookie|set-cookie|authorization|proxy-authorization';
-// A field named token, alone or with a prefix: token, access_token, idToken, csrftoken.
-const TOKEN_FIELD = '[a-z]*[_-]?token';
-const CREDENTIAL_FIELD = CREDENTIAL_HEADER + `|cookies|${TOKEN_FIELD}|api[_-]?key|password|secret`;
-const SENSITIVE_FIELD = new RegExp(`^(?:${CREDENTIAL_FIELD})$`, 'i');
-const QUOTED_CREDENTIAL = new RegExp(`(["'](?:${CREDENTIAL_FIELD})["'][ \\t]*[:=][ \\t]*)(?:"(?:\\\\.|[^"\\\\\\r\\n])*"|'(?:\\\\.|[^'\\\\\\r\\n])*')`, 'gi');
-const RAW_CREDENTIAL = new RegExp(`(\\b(?:${CREDENTIAL_HEADER})[ \\t]*[:=][ \\t]*)[^\\r\\n]*(?:\\r?\\n[ \\t]+[^\\r\\n]*)*`, 'gi');
-const MASKED_CREDENTIAL = new RegExp(`(?:["'](?:${CREDENTIAL_FIELD})["']|\\b(?:${CREDENTIAL_FIELD}))\\s*[:=]\\s*(?:"<secret>"|<secret>)`, 'gi');
-const LABELED_SECRET = new RegExp(`(["']?(?:${TOKEN_FIELD}|api[_-]?key|password|secret)["']?\\s*[:=]\\s*)(?:"[^"\\r\\n]*"|'[^'\\r\\n]*'|[^\\s,;]+)(?=\\s|[,;}]|$)`, 'gi');
-const STRUCTURED_CREDENTIAL = new RegExp(`["'](?:${CREDENTIAL_FIELD})["']\\s*[:,=]|[=:]\\s*["'](?:${CREDENTIAL_HEADER})["']|\\b(?:${CREDENTIAL_FIELD})\\s*[:=]\\s*[\\[{]`, 'i');
-// Unquoted Windows paths can contain spaces. In a free-form message, remove
-// the whole ambiguous path span up to a quote or line boundary.
-const WINDOWS_PATH = /(?<![\w])(?:[A-Z]:[\\/]+|\\\\+[^\\/\s"<>|]+[\\/]+|%USERPROFILE%[\\/]+)[^"<>|\r\n]*/gi;
-const WINDOWS_PATH_ON_SLASHES = /(?:\b[A-Z]:\/|\/\/[^/\s"<>|]+\/|%USERPROFILE%\/)/i;
-
-// Inspect common nested JSON encodings without printing the decoded payload.
-// If a credential container or an encoded path survives the scalar masks,
-// there is no reliable boundary in the free-form line to keep safely.
-function omitSensitiveLine(line) {
-  const normalized = line
-    .replace(/\\+u([\da-f]{4})/gi, (_match, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
-    .replace(/\\+(?=["'/])/g, '');
-  return STRUCTURED_CREDENTIAL.test(normalized.replace(MASKED_CREDENTIAL, ''))
-    || (normalized !== line && (normalized.search(WINDOWS_PATH) >= 0 || WINDOWS_PATH_ON_SLASHES.test(normalized)));
-}
 
 const desktopCall = name => /^(?:mcp__wincu__)?windows_computer_use_[a-z_]+$/.test(String(name ?? ''));
 const shortName = name => String(name ?? '').replace(/^(?:mcp__wincu__)?windows_computer_use_/, '');
-const parseArgs = value => {
-  if (typeof value === 'string') try { return JSON.parse(value); } catch { return {}; }
-  return value && typeof value === 'object' ? value : {};
-};
 const clip = (text, max) => text.length > max ? text.slice(0, max - 1) + '…' : text;
-
-// Redact complete credential headers and absolute Windows paths before making
-// free-form errors or logs available for public feedback.
-export function makeRedactor({ user = safeUserName(), host = os.hostname(), home = os.homedir(), secrets = [] } = {}) {
-  const words = [];
-  for (const [value, mark] of [[user, '<user>'], [host, '<computer>']]) {
-    if (typeof value === 'string' && value.trim().length >= 3) words.push([new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(value.trim())}(?![A-Za-z0-9])`, 'gi'), mark]);
-  }
-  const hidden = secrets.filter(secret => typeof secret === 'string' && secret.length >= 8);
-  const homePath = home && new RegExp(home.split(/[\\/]+/).map(escapeRegExp).join('[\\\\/]+') + '[^"\'<>|\\r\\n]*', 'gi');
-  return value => {
-    let text = String(value ?? '');
-    for (const secret of hidden) text = text.split(secret).join('<secret>');
-    text = text.replace(QUOTED_CREDENTIAL, '$1"<secret>"').replace(RAW_CREDENTIAL, '$1<secret>');
-    if (text.split('\n').some(omitSensitiveLine)) return '<redacted diagnostic entry>';
-    text = text.replace(/\b(?:https?|wss?|file):\/\/[^\s"'<>]+/gi, '<url>');
-    text = text.replace(WINDOWS_PATH, '<path>');
-    if (homePath) text = text.replace(homePath, '<path>');
-    text = text.replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '<email>');
-    // Bearer tokens, GitHub and npm tokens, and sk- API keys (DeepSeek, OpenAI, Anthropic) even without a label.
-    text = text.replace(/\b(?:Bearer\s+[A-Za-z0-9._~+\/-]+|(?:gh[pousr]_|github_pat_|npm_)[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9][A-Za-z0-9_-]{15,})/gi, '<secret>');
-    text = text.replace(LABELED_SECRET, '$1<secret>');
-    for (const [pattern, mark] of words) text = text.replace(pattern, mark);
-    return text;
-  };
-}
-function safeUserName() { try { return os.userInfo().username; } catch { return process.env.USERNAME ?? ''; } }
-function escapeRegExp(text) { return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
 function redactDiagnosticValue(value, redact) {
   if (typeof value === 'string') return redact(value);
@@ -125,29 +69,6 @@ function redactDiagnosticValue(value, redact) {
     redact(key), SENSITIVE_FIELD.test(key) ? '<secret>' : redactDiagnosticValue(item, redact),
   ]));
   return value;
-}
-
-// The shape of a call, never what it typed: value-like strings become their
-// length, other strings are clipped, nested steps are described the same way.
-export function describeArgs(value, redact = text => text, depth = 0) {
-  const args = parseArgs(value);
-  const out = {};
-  for (const [key, item] of Object.entries(args)) {
-    if (item === undefined) continue;
-    if (key === 'values' && item !== null) { out[key] = '<test inputs omitted>'; continue; }
-    if (key === 'valuesPath' && item !== null) { out[key] = '<values path omitted>'; continue; }
-    if (key === 'devtoolsJson' && item !== null) { out[key] = typeof item === 'string' ? `<devtools json ${[...item].length} chars omitted>` : '<devtools json omitted>'; continue; }
-    if (key === 'devtoolsPath' && item !== null) { out[key] = '<devtools path omitted>'; continue; }
-    if (key === 'draftId' && item !== null) { out[key] = '<draftId omitted>'; continue; }
-    if ((key === 'importRef' || key === 'valuesRef' || key === 'intentRef') && item !== null) { out[key] = '<workflow ref omitted>'; continue; }
-    if ((key === '_wcuApproval' || key === '_wcuSessionTools' || key === '_wcuTraceScope') && item !== null) { continue; }
-    if (VALUE_KEYS.has(key) && (typeof item === 'string' || Array.isArray(item))) out[key] = typeof item === 'string' ? `<${[...item].length} chars>` : `<${item.length} items>`;
-    else if (typeof item === 'string') out[key] = LABEL_KEYS.has(key) && /^[\w:-]{1,64}$/.test(item) ? redact(item) : `<${[...item].length} chars>`;
-    else if (typeof item === 'number' || typeof item === 'boolean' || item === null) out[key] = item;
-    else if (Array.isArray(item)) out[key] = depth < 2 ? item.slice(0, 12).map(entry => entry && typeof entry === 'object' ? describeArgs(entry, redact, depth + 1) : typeof entry === 'string' ? `<${[...entry].length} chars>` : entry) : `<${item.length} items>`;
-    else if (typeof item === 'object') out[key] = depth < 2 ? describeArgs(item, redact, depth + 1) : '<object>';
-  }
-  return out;
 }
 
 function errorText(result) {
@@ -426,6 +347,7 @@ export function sanitizeBrowserExtensionDiagnostics(raw) {
   if (EXT_NATIVE_HOST_ISSUES.has(raw.nativeHostIssue)) out.nativeHostIssue = raw.nativeHostIssue;
   if (EXT_LISTENER_STATES.has(raw.listener?.state)) {
     const listener = { state: raw.listener.state };
+    if (EXT_LISTENER_ROLES.has(raw.listener.role)) listener.role = raw.listener.role;
     if (typeof raw.listener.errorCode === 'string' && EXT_ERROR_CODES.has(raw.listener.errorCode)) listener.errorCode = raw.listener.errorCode;
     if (typeof raw.listener.at === 'string' && EXT_ISO_TIME.test(raw.listener.at)) listener.at = raw.listener.at;
     out.listener = listener;
@@ -436,9 +358,12 @@ export function sanitizeBrowserExtensionDiagnostics(raw) {
     if (typeof raw.lastHandshakeError.at === 'string' && EXT_ISO_TIME.test(raw.lastHandshakeError.at)) handshake.at = raw.lastHandshakeError.at;
     out.lastHandshakeError = handshake;
   }
-  if (Array.isArray(raw.connectedBrowsers)) {
+  const rawConnectedList = Array.isArray(raw.connectedBrowsers)
+    ? raw.connectedBrowsers
+    : (Array.isArray(raw.connected) ? raw.connected : null);
+  if (rawConnectedList) {
     const connected = [];
-    for (const item of raw.connectedBrowsers.slice(0, 16)) {
+    for (const item of rawConnectedList.slice(0, 16)) {
       if (!item || typeof item !== 'object' || !EXT_BROWSERS.has(item.app)) continue;
       const entry = { app: item.app };
       if (typeof item.extensionVersion === 'string' && EXT_VERSION.test(item.extensionVersion)) entry.extensionVersion = item.extensionVersion;
@@ -465,7 +390,15 @@ export function sanitizeBrowserExtensionDiagnostics(raw) {
     }
     if (events.length) out.recentHostEvents = events.slice(-EXT_DIAG_LOG_LIMIT);
   }
-  return Object.keys(out).length ? out : undefined;
+  if (!Object.keys(out).length) return undefined;
+  // Expose explicit boolean `connected` alongside `connectedBrowsers` to eliminate
+  // connected vs connectedBrowsers mismatch without breaking strict deepEqual snapshots.
+  Object.defineProperty(out, 'connected', {
+    value: Array.isArray(out.connectedBrowsers) && out.connectedBrowsers.length > 0,
+    enumerable: false,
+    configurable: true,
+  });
+  return out;
 }
 
 export function browserExtensionDiagnostics({ hostDir, stateFile, nativeHostIssue, now = Date.now() } = {}) {

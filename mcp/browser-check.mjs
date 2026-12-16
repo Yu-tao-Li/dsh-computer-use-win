@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { BrowserPipe } from './browser-pipe.mjs';
-import { chromiumApplication, isGeckoExecutable } from './browser-detection.mjs';
+import { chromiumApplication, chromePlusLaunchArgs, isGeckoExecutable } from './browser-detection.mjs';
 import { IN_WSL, isDrvFsPath, resolveWslAgentDir } from './browser-wsl.mjs';
 import { browserChildEnv } from './policy.mjs';
 import { trustedRequest } from './diagnostics.mjs';
@@ -129,7 +129,11 @@ export async function probeChromium({ executable, name, timeoutMs = 20000, spawn
   }
 
   const profile = mkdtempSync(path.join(os.tmpdir(), 'wcu-browser-check-'));
-  const args = ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', 'about:blank'];
+  const args = chromePlusLaunchArgs(
+    executable,
+    ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', 'about:blank'],
+    { cacheDir: path.join(profile, 'Cache') },
+  );
   const killWin = kill ?? killTree;
   let child, stderr = '', exited = false;
   try {

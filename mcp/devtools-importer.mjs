@@ -1,5 +1,6 @@
 import { closeSync, lstatSync, openSync, readSync } from 'node:fs';
 import path from 'node:path';
+import { checkMaxDepth } from './shared-utils.mjs';
 import {
   MAX_SELECTOR_LENGTH,
   MAX_WORKFLOW_STEPS,
@@ -15,18 +16,6 @@ const UNSUPPORTED_PREFIX_RE = /^(?:xpath|pierce)\//i;
 const MAX_JSON_DEPTH = 32;
 const MAX_DEVTOOLS_BYTES = 512 * 1024;
 const UNC_OR_FILE_URL_RE = /^(?:[\\/]{2}|[\\/]\?[\\/]|file:\/\/)/i;
-
-function checkMaxDepth(value, depth = 0) {
-  if (depth > MAX_JSON_DEPTH) {
-    throw Error(`WORKFLOW_IMPORT_INVALID: DevTools Recorder JSON exceeds maximum nesting depth (${MAX_JSON_DEPTH}).`);
-  }
-  if (!value || typeof value !== 'object') return;
-  if (Array.isArray(value)) {
-    for (const item of value) checkMaxDepth(item, depth + 1);
-  } else {
-    for (const key of Object.keys(value)) checkMaxDepth(value[key], depth + 1);
-  }
-}
 
 function attrEscape(value) {
   return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
@@ -139,7 +128,7 @@ export function parseDevtoolsJson(devtoolsJson) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw Error('WORKFLOW_IMPORT_INVALID: DevTools Recorder payload must be a JSON object.');
   }
-  checkMaxDepth(parsed);
+  checkMaxDepth(parsed, MAX_JSON_DEPTH, `WORKFLOW_IMPORT_INVALID: DevTools Recorder JSON exceeds maximum nesting depth (${MAX_JSON_DEPTH}).`);
   if (typeof parsed.title !== 'string' || !parsed.title.trim() || /[\x00-\x1f\x7f]/.test(parsed.title) || [...parsed.title.trim()].length > 200) {
     throw Error('WORKFLOW_IMPORT_INVALID: DevTools Recorder JSON requires a valid title.');
   }
@@ -230,6 +219,25 @@ export function importDevtoolsRecording(devtoolsJson, { title, description, now 
   let currentRouteQueryOrHashRedacted = false;
   let viewport;
   let pendingEnterKeyDown = false;
+  const pushAssertedWaits = (waits) => {
+    for (const w of waits) {
+      steps.push(w);
+      if (w.urlPrefix) {
+        currentRoute = w.urlPrefix;
+        currentRouteQueryOrHashRedacted = Boolean(w.queryOrHashRedacted);
+      }
+    }
+  };
+  const pushEnterStep = () => {
+    steps.push({
+      type: 'keypress',
+      key: 'Enter',
+      ...(currentRoute ? { expectedRoute: currentRoute } : {}),
+      ...(currentRouteQueryOrHashRedacted ? { queryOrHashRedacted: true } : {}),
+      risky: true,
+      riskReason: 'enter_keypress_submit'
+    });
+  };
 
   for (const [index, rawStep] of parsed.steps.entries()) {
     if (!rawStep || typeof rawStep !== 'object' || Array.isArray(rawStep)) {
@@ -310,13 +318,7 @@ export function importDevtoolsRecording(devtoolsJson, { title, description, now 
           ...(currentRouteQueryOrHashRedacted ? { queryOrHashRedacted: true } : {}),
           ...(risk.risky ? { risky: true, riskReason: risk.riskReason } : {})
         });
-        for (const w of assertedWaits) {
-          steps.push(w);
-          if (w.urlPrefix) {
-            currentRoute = w.urlPrefix;
-            currentRouteQueryOrHashRedacted = Boolean(w.queryOrHashRedacted);
-          }
-        }
+        pushAssertedWaits(assertedWaits);
         break;
       }
 
@@ -380,22 +382,9 @@ export function importDevtoolsRecording(devtoolsJson, { title, description, now 
         if (rawStep.key !== 'Enter') {
           throw Error(`WORKFLOW_IMPORT_UNSUPPORTED_STEP: step ${index + 1} (keyDown for non-Enter key is not supported in 0.6.9).`);
         }
-        steps.push({
-          type: 'keypress',
-          key: 'Enter',
-          ...(currentRoute ? { expectedRoute: currentRoute } : {}),
-          ...(currentRouteQueryOrHashRedacted ? { queryOrHashRedacted: true } : {}),
-          risky: true,
-          riskReason: 'enter_keypress_submit'
-        });
+        pushEnterStep();
         pendingEnterKeyDown = true;
-        for (const w of assertedWaits) {
-          steps.push(w);
-          if (w.urlPrefix) {
-            currentRoute = w.urlPrefix;
-            currentRouteQueryOrHashRedacted = Boolean(w.queryOrHashRedacted);
-          }
-        }
+        pushAssertedWaits(assertedWaits);
         break;
       }
 
@@ -405,30 +394,10 @@ export function importDevtoolsRecording(devtoolsJson, { title, description, now 
         }
         if (pendingEnterKeyDown) {
           pendingEnterKeyDown = false;
-          for (const w of assertedWaits) {
-            steps.push(w);
-            if (w.urlPrefix) {
-              currentRoute = w.urlPrefix;
-              currentRouteQueryOrHashRedacted = Boolean(w.queryOrHashRedacted);
-            }
-          }
         } else {
-          steps.push({
-            type: 'keypress',
-            key: 'Enter',
-            ...(currentRoute ? { expectedRoute: currentRoute } : {}),
-            ...(currentRouteQueryOrHashRedacted ? { queryOrHashRedacted: true } : {}),
-            risky: true,
-            riskReason: 'enter_keypress_submit'
-          });
-          for (const w of assertedWaits) {
-            steps.push(w);
-            if (w.urlPrefix) {
-              currentRoute = w.urlPrefix;
-              currentRouteQueryOrHashRedacted = Boolean(w.queryOrHashRedacted);
-            }
-          }
+          pushEnterStep();
         }
+        pushAssertedWaits(assertedWaits);
         break;
       }
 

@@ -1,0 +1,930 @@
+#!/usr/bin/env node
+// Standalone settings CLI & optional short-lived hardened localhost Web UI (bin: wcu-settings).
+//
+// Security invariants (Tier-A A3):
+//   - CLI-first (`get`, `set`, `reset`, `resume`, `doctor`, `web`).
+//   - Strict field allowlist ONLY via mcp/standalone-settings.mjs (hot vs restart clearly labeled).
+//     NEVER edits experience notes, credentials, executable paths, login retention lists, or extension registry.
+//   - Hardened optional Web UI:
+//     * Listens strictly on 127.0.0.1 with ephemeral random port (port: 0).
+//     * Exact Host header check (`127.0.0.1:${port}`) rejecting DNS rebinding & alternate hosts.
+//     * One-time short-lived pairing secret delivered via URI fragment (`#pair=...`) or manual entry;
+//       immediately wiped via `history.replaceState` and exchanged ONCE via POST /api/pair for an
+//       in-memory `X-WCU-Token` header (never query string, never localStorage/sessionStorage, never cookie auth).
+//     * Zero CORS headers; strict same-origin `Origin` + `Sec-Fetch-Site: same-origin` on all POST mutations;
+//       strict `Content-Type: application/json` + 16 KiB body cap; read-only GETs; static shell has ZERO data;
+//       CSP `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
+//       `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`.
+//     * Idle auto-exit timer. Does NOT claim defense against same-user local malicious processes.
+
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { sharedExtensionDataPath, standaloneSettingsPath } from './data-paths.mjs';
+import { CURATED_HARNESS_BRANDS, resolveStartupIdentity, validateHarnessId } from './harness-brand.mjs';
+import { checkStandaloneNpmUpdate } from './npm-update.mjs';
+import { indicatorText as resolveBrandedIndicatorText } from './overlay-strings.mjs';
+import { makeRedactor } from './redact-core.mjs';
+import { SHELL_CSS, SHELL_HTML, SHELL_JS } from './settings-web-ui.mjs';
+import {
+  STANDALONE_ALLOWED_FIELDS,
+  STANDALONE_FIELD_META,
+  STANDALONE_HOT_FIELDS,
+  STANDALONE_RESTART_FIELDS,
+  parseStrictPositivePid,
+  readStandaloneSettingsRecord,
+  resetStandaloneSettings,
+  standaloneResumePath,
+  validateStandalonePatch,
+  validateStandaloneSettingValue,
+  writeStandaloneResumeSignal,
+  writeStandaloneSettingsPatch,
+} from './standalone-settings.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PACKAGE_ROOT = path.resolve(__dirname, '..');
+const MAX_BODY_BYTES = 16 * 1024;
+const DEFAULT_PAIR_TTL_MS = 120_000;
+const DEFAULT_IDLE_SECONDS = 300;
+const EXPECTED_NATIVE_DLLS = Object.freeze([
+  'wcu-native-netfx.dll',
+  'wcu-ocr-netfx.dll',
+  'wcu-clipboard-netfx.dll',
+  'wcu-takeover-netfx.dll',
+]);
+
+function makeError(code, message) {
+  const err = new Error(`${code}: ${message}`);
+  err.code = code;
+  return err;
+}
+
+function getPackageVersion() {
+  try {
+    return JSON.parse(readFileSync(path.join(PACKAGE_ROOT, 'package.json'), 'utf8')).version || 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+function safeTokenEquals(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+function scopedEnv(baseEnv = process.env, harnessId = undefined) {
+  const env = { ...baseEnv };
+  delete env.WCU_DSH_HOST;
+  if (harnessId !== undefined && harnessId !== '') {
+    env.WCU_HARNESS_ID = validateHarnessId(harnessId);
+  }
+  return env;
+}
+
+export function runStandaloneDoctor({ env = process.env, harnessId } = {}) {
+  const effEnv = scopedEnv(env, harnessId);
+  const redact = makeRedactor();
+  const pkgVersion = getPackageVersion();
+  const nodeMajor = Number(process.versions.node.split('.')[0]) || 0;
+  const nativeDir = path.join(PACKAGE_ROOT, 'scripts', 'native');
+  const presentDlls = EXPECTED_NATIVE_DLLS.filter(name => existsSync(path.join(nativeDir, name)));
+
+  let settingsExists = false;
+  let settingsVersion = 0;
+  let settingsError = null;
+  try {
+    const rec = readStandaloneSettingsRecord(effEnv);
+    settingsExists = rec.exists;
+    settingsVersion = rec.version;
+  } catch (err) {
+    settingsError = redact(err.message);
+  }
+
+  let extensionPresent = false;
+  let extensionError = null;
+  try {
+    const base = sharedExtensionDataPath(effEnv);
+    extensionPresent = existsSync(path.join(base, 'browser-host', 'com.dsh.computer_use.json'))
+      || existsSync(path.join(base, 'browser-host', 'host-config.json'))
+      || existsSync(path.join(base, 'browser-host', 'secret'))
+      || existsSync(path.join(base, 'browser-extension', 'manifest.json'))
+      || existsSync(path.join(base, 'browser-host', 'host-manifest.json'))
+      || existsSync(path.join(base, 'extension', 'manifest.json'));
+  } catch (err) {
+    extensionError = redact(err.message);
+  }
+
+  const checks = [
+    { id: 'node_runtime', ok: nodeMajor >= 22, version: process.versions.node, required: '>=22' },
+    { id: 'native_helpers', ok: presentDlls.length === EXPECTED_NATIVE_DLLS.length, presentCount: presentDlls.length, expectedCount: EXPECTED_NATIVE_DLLS.length },
+    { id: 'standalone_settings', ok: settingsError === null, exists: settingsExists, version: settingsVersion, ...(settingsError ? { error: settingsError } : {}) },
+    { id: 'shared_extension_host', ok: extensionPresent, status: extensionPresent ? 'present' : 'not_installed_yet', ...(extensionError ? { error: extensionError } : {}) },
+  ];
+
+  return {
+    ok: checks.filter(c => c.id !== 'shared_extension_host').every(c => c.ok),
+    packageVersion: pkgVersion,
+    platform: process.platform,
+    harnessNamespace: effEnv.WCU_HARNESS_ID || 'wincu',
+    checks,
+  };
+}
+
+function parseScalarCliValue(key, raw) {
+  const meta = STANDALONE_FIELD_META[key];
+  if (!meta) throw makeError('STANDALONE_SETTINGS_UNKNOWN_KEY', `Setting "${key}" is not allowed in standalone settings.`);
+  if (raw === 'null' || raw === 'default') return null;
+  if (meta.type === 'boolean') {
+    const low = String(raw).trim().toLowerCase();
+    if (['true', '1', 'on', 'yes'].includes(low)) return true;
+    if (['false', '0', 'off', 'no'].includes(low)) return false;
+    throw makeError('STANDALONE_SETTINGS_INVALID_VALUE', `Setting "${key}" expects true or false.`);
+  }
+  if (meta.type === 'integer') {
+    const num = Number(raw);
+    if (!Number.isInteger(num)) throw makeError('STANDALONE_SETTINGS_INVALID_VALUE', `Setting "${key}" expects an integer.`);
+    return num;
+  }
+  return validateStandaloneSettingValue(key, raw);
+}
+
+const HOST_PREF_ID_RE = /^[a-z][a-zA-Z0-9_-]{0,63}$/;
+const HOST_PREF_SECTIONS = new Set(['browser', 'work', 'extra']);
+
+function isDshHostEnvFlag(env) {
+  const raw = String(env?.WCU_DSH_HOST ?? '').trim().toLowerCase();
+  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
+}
+
+function parseOptionalExpectedVersion(raw, fieldName = 'expectedVersion') {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0) {
+    throw makeError('INVALID_EXPECTED_VERSION', `${fieldName} must be a non-negative safe integer.`);
+  }
+  return raw;
+}
+
+function serializeHostPreferences(adapter) {
+  if (!adapter || typeof adapter.items !== 'function') return null;
+  const rawItems = adapter.items();
+  if (!Array.isArray(rawItems) || rawItems.length === 0) return null;
+  const items = [];
+  for (const item of rawItems) {
+    if (!item || typeof item !== 'object') continue;
+    if (typeof item.id !== 'string' || !HOST_PREF_ID_RE.test(item.id)) continue;
+    if (typeof item.label !== 'string' || !item.label.trim()) continue;
+    const section = HOST_PREF_SECTIONS.has(item.section) ? item.section : 'extra';
+    items.push({
+      id: item.id,
+      section,
+      type: 'boolean',
+      label: String(item.label).slice(0, 120),
+      ...(typeof item.labelEn === 'string' ? { labelEn: item.labelEn.slice(0, 120) } : {}),
+      ...(typeof item.description === 'string' ? { description: item.description.slice(0, 320) } : {}),
+      ...(typeof item.descriptionEn === 'string' ? { descriptionEn: item.descriptionEn.slice(0, 320) } : {}),
+      ...(typeof item.badge === 'string' ? { badge: item.badge.slice(0, 64) } : {}),
+      ...(typeof item.badgeEn === 'string' ? { badgeEn: item.badgeEn.slice(0, 64) } : {}),
+      value: Boolean(item.value),
+    });
+  }
+  if (items.length === 0) return null;
+  const rawVer = typeof adapter.version === 'function' ? adapter.version() : 0;
+  const version = Number.isSafeInteger(rawVer) && rawVer >= 0 ? rawVer : 0;
+  return {
+    title: typeof adapter.title === 'string' ? adapter.title.slice(0, 80) : '',
+    version,
+    items,
+  };
+}
+
+function validateHostPreferencePatch(rawPatch, serializedPrefs) {
+  if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) {
+    throw makeError('INVALID_HOST_PREFERENCE', 'hostPatch must be a plain JSON object.');
+  }
+  if (!serializedPrefs || !Array.isArray(serializedPrefs.items)) {
+    throw makeError('HOST_PREFERENCES_UNAVAILABLE', 'No host preference extensions are registered for this session.');
+  }
+  const allowedIds = new Set(serializedPrefs.items.map(it => it.id));
+  const cleaned = {};
+  for (const [key, val] of Object.entries(rawPatch)) {
+    if (!HOST_PREF_ID_RE.test(key) || !allowedIds.has(key)) {
+      throw makeError('INVALID_HOST_PREFERENCE', `Host preference "${key}" is not allowed.`);
+    }
+    if (typeof val !== 'boolean') {
+      throw makeError('INVALID_HOST_PREFERENCE', `Host preference "${key}" must be a boolean.`);
+    }
+    cleaned[key] = val;
+  }
+  return cleaned;
+}
+
+function isInsideOrSameDir(baseDir, candidatePath) {
+  const rel = path.relative(baseDir, candidatePath);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function verifySiblingKitEntryBeforeImport(kitDir, { expectedParentDir = null, expectedRepoRoot = null } = {}) {
+  const kitSt = lstatSync(kitDir, { throwIfNoEntry: false });
+  if (!kitSt || kitSt.isSymbolicLink() || !kitSt.isDirectory()) return null;
+  const realKitDir = realpathSync.native(kitDir);
+  if (/[/\\]\.pnpm[/\\]/i.test(realKitDir)) return null;
+  if (expectedParentDir) {
+    if (path.dirname(realKitDir).toLowerCase() !== expectedParentDir.toLowerCase()) return null;
+    if (path.basename(realKitDir).toLowerCase() !== 'dsh-computer-use-win-harnesses') return null;
+  }
+  if (expectedRepoRoot) {
+    if (!isInsideOrSameDir(expectedRepoRoot, realKitDir)) return null;
+  }
+  const pkgPath = path.join(realKitDir, 'package.json');
+  const pkgSt = lstatSync(pkgPath, { throwIfNoEntry: false });
+  if (!pkgSt || pkgSt.isSymbolicLink() || !pkgSt.isFile()) return null;
+  const kitPkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+  if (kitPkg?.name !== 'dsh-computer-use-win-harnesses') return null;
+  if (typeof kitPkg?.version !== 'string' || !kitPkg.version.trim()) return null;
+  if (kitPkg?.exports?.['.'] !== './lib/install-harness.mjs') return null;
+  const entryPath = path.join(realKitDir, 'lib', 'install-harness.mjs');
+  const libSt = lstatSync(path.join(realKitDir, 'lib'), { throwIfNoEntry: false });
+  const entrySt = lstatSync(entryPath, { throwIfNoEntry: false });
+  if (!libSt || libSt.isSymbolicLink() || !libSt.isDirectory()) return null;
+  if (!entrySt || entrySt.isSymbolicLink() || !entrySt.isFile()) return null;
+  const realEntry = realpathSync.native(entryPath);
+  if (!isInsideOrSameDir(realKitDir, realEntry)) return null;
+  return realEntry;
+}
+
+export async function loadOptionalSiblingHostPreferences(effEnv, { rawEnv = effEnv, packageRoot = PACKAGE_ROOT } = {}) {
+  if (isDshHostEnvFlag(rawEnv) || isDshHostEnvFlag(effEnv)) return null;
+  const harnessId = String(effEnv.WCU_HARNESS_ID || '').trim();
+  if (!harnessId) return null;
+  try {
+    const absRoot = path.resolve(packageRoot);
+    if (/[/\\]\.pnpm[/\\]/i.test(absRoot)) return null;
+    const realRoot = realpathSync.native(absRoot);
+    if (/[/\\]\.pnpm[/\\]/i.test(realRoot)) return null;
+    const parentDir = path.dirname(realRoot);
+    let candidate = null;
+
+    if (path.basename(parentDir).toLowerCase() === 'node_modules') {
+      const prefixDir = path.dirname(parentDir);
+      // Refuse DSH Desktop profiles AND project-local node_modules BEFORE any dynamic import.
+      if (existsSync(path.join(prefixDir, 'package.json'))) return null;
+      const siblingDir = path.join(parentDir, 'dsh-computer-use-win-harnesses');
+      candidate = verifySiblingKitEntryBeforeImport(siblingDir, { expectedParentDir: parentDir });
+    } else {
+      // Strict monorepo dev layout check BEFORE any dynamic import.
+      const rootPkgPath = path.join(realRoot, 'package.json');
+      const buildMarkerPath = path.join(realRoot, 'scripts', 'build-harness-kit.mjs');
+      const rootPkgSt = lstatSync(rootPkgPath, { throwIfNoEntry: false });
+      const markerSt = lstatSync(buildMarkerPath, { throwIfNoEntry: false });
+      if (!rootPkgSt?.isFile() || rootPkgSt.isSymbolicLink() || !markerSt?.isFile() || markerSt.isSymbolicLink()) return null;
+      const rootPkg = JSON.parse(readFileSync(rootPkgPath, 'utf8'));
+      if (rootPkg?.name !== 'dsh-computer-use-win') return null;
+      const pkgsDirSt = lstatSync(path.join(realRoot, 'packages'), { throwIfNoEntry: false });
+      if (!pkgsDirSt?.isDirectory() || pkgsDirSt.isSymbolicLink()) return null;
+      const devKitDir = path.join(realRoot, 'packages', 'harness-kit');
+      candidate = verifySiblingKitEntryBeforeImport(devKitDir, { expectedRepoRoot: realRoot });
+    }
+
+    if (!candidate) return null;
+    const kit = await import(pathToFileURL(candidate).href);
+    if (kit?.KIT_PACKAGE_NAME !== 'dsh-computer-use-win-harnesses') return null;
+    if (kit?.EXPECTED_RUNTIME_API_VERSION !== 1) return null;
+    if (typeof kit?.createHarnessSettingsExtension !== 'function') return null;
+    return await kit.createHarnessSettingsExtension({ harnessId, env: effEnv });
+  } catch {
+    return null;
+  }
+}
+
+const CSP_HEADER = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+function applySecurityHeaders(res, contentType) {
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Content-Security-Policy', CSP_HEADER);
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+}
+
+function sendJson(res, status, payload) {
+  applySecurityHeaders(res, 'application/json; charset=utf-8');
+  res.writeHead(status);
+  res.end(JSON.stringify(payload));
+}
+
+function readLimitedJson(req) {
+  return new Promise((resolve, reject) => {
+    const ct = String(req.headers['content-type'] || '').toLowerCase();
+    if (!ct.startsWith('application/json')) {
+      reject(Object.assign(new Error('Content-Type must be application/json'), { status: 415 }));
+      return;
+    }
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    req.on('data', chunk => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > MAX_BODY_BYTES) {
+        settled = true;
+        req.resume();
+        reject(Object.assign(new Error('Request body too large'), { status: 413 }));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      try {
+        const text = Buffer.concat(chunks).toString('utf8');
+        const parsed = text.trim() ? JSON.parse(text) : {};
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          reject(Object.assign(new Error('JSON body must be an object'), { status: 400 }));
+          return;
+        }
+        resolve(parsed);
+      } catch {
+        reject(Object.assign(new Error('Invalid JSON body'), { status: 400 }));
+      }
+    });
+    req.on('error', err => {
+      if (!settled) { settled = true; reject(err); }
+    });
+  });
+}
+
+export async function startSettingsWebServer({
+  env = process.env,
+  harnessId,
+  idleSeconds = DEFAULT_IDLE_SECONDS,
+  pairTtlMs = DEFAULT_PAIR_TTL_MS,
+  checkAcl = true,
+  checkUpdateFn = null,
+  hostPreferences = null,
+} = {}) {
+  const effEnv = scopedEnv(env, harnessId);
+  const harnessNamespace = effEnv.WCU_HARNESS_ID || 'wincu';
+  const startupBrand = resolveStartupIdentity({ ...effEnv, WCU_HARNESS_ID: harnessNamespace }).displayBrand;
+  const harnessDisplayName = CURATED_HARNESS_BRANDS[harnessNamespace]?.name || (harnessNamespace === 'wincu' ? '独立 MCP' : startupBrand.name);
+  const defaultIndicatorTexts = {
+    zh: resolveBrandedIndicatorText('', 'zh', startupBrand),
+    en: resolveBrandedIndicatorText('', 'en', startupBrand),
+  };
+  const packageVersion = getPackageVersion();
+  const settingsFile = standaloneSettingsPath(effEnv);
+  const resumeFile = standaloneResumePath(effEnv);
+  if (!settingsFile) {
+    throw makeError('STANDALONE_SETTINGS_UNAVAILABLE', 'Standalone settings Web UI is disabled in DSH host mode.');
+  }
+  const pairCode = randomBytes(32).toString('hex');
+  const pairExpiresAt = Date.now() + pairTtlMs;
+  let pairConsumed = false;
+  let pairAttempts = 0;
+  const MAX_PAIR_ATTEMPTS = 5;
+  let activeSessionToken = null;
+  let expectedHost = '';
+  let expectedOrigin = '';
+  let closed = false;
+  let idleTimer = null;
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      touchIdle();
+      // 1. Exact Host header check (prevents DNS rebinding & alternate Host headers)
+      if (String(req.headers.host || '') !== expectedHost) {
+        sendJson(res, 403, { error: 'FORBIDDEN_HOST' });
+        return;
+      }
+      const rawUrl = String(req.url || '/');
+      if (rawUrl.includes('?')) {
+        // Refuse query strings (especially ?token=...) on all routes!
+        sendJson(res, 400, { error: 'QUERY_PARAMETERS_NOT_ALLOWED' });
+        return;
+      }
+      const method = req.method || 'GET';
+
+      // Static read-only assets (ZERO sensitive data)
+      if (method === 'GET' && rawUrl === '/') {
+        applySecurityHeaders(res, 'text/html; charset=utf-8');
+        res.writeHead(200);
+        res.end(SHELL_HTML);
+        return;
+      }
+      if (method === 'GET' && rawUrl === '/app.css') {
+        applySecurityHeaders(res, 'text/css; charset=utf-8');
+        res.writeHead(200);
+        res.end(SHELL_CSS);
+        return;
+      }
+      if (method === 'GET' && rawUrl === '/app.js') {
+        applySecurityHeaders(res, 'application/javascript; charset=utf-8');
+        res.writeHead(200);
+        res.end(SHELL_JS);
+        return;
+      }
+
+      // Reject CORS preflight or cross-origin requests unconditionally
+      if (method === 'OPTIONS') {
+        sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' });
+        return;
+      }
+
+      // Strict Fetch Metadata & Origin check on ALL state-changing POST endpoints
+      if (method === 'POST') {
+        if (String(req.headers.origin || '') !== expectedOrigin) {
+          sendJson(res, 403, { error: 'FORBIDDEN_ORIGIN' });
+          return;
+        }
+        const fetchSite = req.headers['sec-fetch-site'];
+        if (fetchSite !== undefined && String(fetchSite) !== 'same-origin') {
+          sendJson(res, 403, { error: 'FORBIDDEN_FETCH_SITE' });
+          return;
+        }
+      }
+
+      // One-time pairing exchange -> returns in-memory session token
+      if (method === 'POST' && rawUrl === '/api/pair') {
+        const body = await readLimitedJson(req);
+        if (pairConsumed || pairAttempts >= MAX_PAIR_ATTEMPTS || Date.now() > pairExpiresAt) {
+          sendJson(res, 401, { error: 'PAIR_CODE_EXPIRED_OR_USED' });
+          return;
+        }
+        if (!safeTokenEquals(String(body.pairCode || ''), pairCode)) {
+          pairAttempts += 1;
+          if (pairAttempts >= MAX_PAIR_ATTEMPTS) pairConsumed = true;
+          sendJson(res, 401, { error: 'INVALID_PAIR_CODE' });
+          return;
+        }
+        pairConsumed = true;
+        activeSessionToken = randomBytes(32).toString('hex');
+        sendJson(res, 200, { ok: true, token: activeSessionToken });
+        return;
+      }
+
+      // Every other /api/* route requires valid in-memory X-WCU-Token header
+      const suppliedToken = String(req.headers['x-wcu-token'] || '');
+      if (!activeSessionToken || !safeTokenEquals(suppliedToken, activeSessionToken)) {
+        sendJson(res, 401, { error: 'UNAUTHORIZED' });
+        return;
+      }
+
+      if (method === 'GET' && rawUrl === '/api/state') {
+        try {
+          const record = readStandaloneSettingsRecord(settingsFile, { env: effEnv });
+          sendJson(res, 200, {
+            ok: true,
+            version: record.version,
+            updatedAt: record.updatedAt,
+            settings: record.settings,
+            effective: record.effective,
+            hotFields: STANDALONE_HOT_FIELDS,
+            restartFields: STANDALONE_RESTART_FIELDS,
+            meta: STANDALONE_FIELD_META,
+            harnessNamespace,
+            harnessDisplayName,
+            defaultIndicatorTexts,
+            packageVersion,
+            hostPreferences: serializeHostPreferences(hostPreferences),
+          });
+        } catch (err) {
+          sendJson(res, 422, { error: err.message, code: err.code || 'STANDALONE_SETTINGS_CORRUPT', corrupt: true });
+        }
+        return;
+      }
+
+      if (method === 'GET' && rawUrl === '/api/doctor') {
+        sendJson(res, 200, runStandaloneDoctor({ env: effEnv }));
+        return;
+      }
+
+      if (method === 'GET' && rawUrl === '/api/update-check') {
+        try {
+          const checker = typeof checkUpdateFn === 'function' ? checkUpdateFn : checkStandaloneNpmUpdate;
+          const info = await checker({ currentVersion: getPackageVersion() });
+          sendJson(res, 200, info);
+        } catch (err) {
+          sendJson(res, 502, { error: err?.message || 'Update check failed', code: err?.updateCode || 'NPM_CHECK_FAILED' });
+        }
+        return;
+      }
+
+      if (method === 'POST' && rawUrl === '/api/settings') {
+        const body = await readLimitedJson(req);
+        if (!body.patch || typeof body.patch !== 'object' || Array.isArray(body.patch)) {
+          sendJson(res, 400, { error: 'MISSING_PATCH_OBJECT' });
+          return;
+        }
+        let mainSaved = null;
+        try {
+          const expectedVersion = parseOptionalExpectedVersion(body.expectedVersion, 'expectedVersion');
+          const expectedHostVersion = parseOptionalExpectedVersion(body.expectedHostVersion, 'expectedHostVersion');
+          const hasMainKeys = Object.keys(body.patch).length > 0;
+          const currentHostPrefs = serializeHostPreferences(hostPreferences);
+          let validatedHostPatch = null;
+          if (body.hostPatch !== undefined) {
+            validatedHostPatch = validateHostPreferencePatch(body.hostPatch, currentHostPrefs);
+          }
+          const hasHostKeys = Boolean(validatedHostPatch && Object.keys(validatedHostPatch).length > 0);
+
+          // Preflight BOTH main settings and host preferences BEFORE committing either side
+          // so mixed-save validation/ownership/version conflicts fail cleanly with zero partial mutation.
+          const currentRec = readStandaloneSettingsRecord(settingsFile, { env: effEnv });
+          if (expectedVersion !== undefined && currentRec.version !== expectedVersion) {
+            const conflict = makeError('STANDALONE_SETTINGS_VERSION_CONFLICT', `Expected version ${expectedVersion}, found ${currentRec.version}.`);
+            conflict.currentVersion = currentRec.version;
+            throw conflict;
+          }
+          if (hasMainKeys) {
+            validateStandalonePatch(body.patch, currentRec.settings);
+          }
+          if (hasHostKeys) {
+            if (typeof hostPreferences?.apply !== 'function') {
+              throw makeError('HOST_PREFERENCES_UNAVAILABLE', 'Host preference extension is read-only.');
+            }
+            if (expectedHostVersion !== undefined && currentHostPrefs && currentHostPrefs.version !== expectedHostVersion) {
+              const hConflict = makeError(
+                'HOST_PREFERENCE_VERSION_CONFLICT',
+                `Expected host preference version ${expectedHostVersion}, found ${currentHostPrefs.version}.`,
+              );
+              hConflict.currentHostVersion = currentHostPrefs.version;
+              throw hConflict;
+            }
+            if (typeof hostPreferences.preflight === 'function') {
+              await hostPreferences.preflight(validatedHostPatch, { expectedVersion: expectedHostVersion });
+            }
+          }
+
+          let saved;
+          if (hasMainKeys || !hasHostKeys) {
+            saved = await writeStandaloneSettingsPatch(body.patch, {
+              env: effEnv,
+              filePath: settingsFile,
+              expectedVersion,
+              checkAcl,
+            });
+            if (hasMainKeys) mainSaved = saved;
+          } else {
+            saved = {
+              version: currentRec.version,
+              updatedAt: currentRec.updatedAt,
+              settings: currentRec.settings,
+              effective: currentRec.effective,
+              hotChanged: [],
+              restartChanged: [],
+              restartRequired: false,
+            };
+          }
+
+          let hostApplied = null;
+          let hostMessage = '';
+          if (hasHostKeys) {
+            const hostRes = await hostPreferences.apply(validatedHostPatch, { expectedVersion: expectedHostVersion });
+            hostApplied = hostRes?.applied ?? Object.keys(validatedHostPatch);
+            hostMessage = typeof hostRes?.message === 'string' ? hostRes.message.slice(0, 240) : '';
+          }
+          sendJson(res, 200, {
+            ok: true,
+            version: saved.version,
+            updatedAt: saved.updatedAt,
+            settings: saved.settings,
+            effective: saved.effective,
+            hotChanged: saved.hotChanged,
+            restartChanged: saved.restartChanged,
+            restartRequired: saved.restartRequired,
+            hostPreferences: serializeHostPreferences(hostPreferences),
+            ...(hostApplied ? { hostApplied, hostMessage } : {}),
+          });
+        } catch (err) {
+          const isConflict = err.code === 'STANDALONE_SETTINGS_VERSION_CONFLICT'
+            || err.code === 'HOST_PREFERENCE_VERSION_CONFLICT';
+          const isLockBusy = err.code === 'STANDALONE_SETTINGS_LOCK_TIMEOUT'
+            || err.code === 'INSTALLER_LOCK_TIMEOUT'
+            || err.code === 'EXPERIENCE_BUSY';
+          const status = isConflict ? 409 : (isLockBusy ? 503 : 400);
+          sendJson(res, status, {
+            error: err.message,
+            code: err.code || 'SETTINGS_ERROR',
+            ...(err.currentVersion !== undefined ? { currentVersion: err.currentVersion } : {}),
+            ...(err.currentHostVersion !== undefined ? { currentHostVersion: err.currentHostVersion } : {}),
+            ...(mainSaved ? {
+              partialSuccess: true,
+              mainSaved: true,
+              version: mainSaved.version,
+              updatedAt: mainSaved.updatedAt,
+              settings: mainSaved.settings,
+              effective: mainSaved.effective,
+              hotChanged: mainSaved.hotChanged,
+              restartChanged: mainSaved.restartChanged,
+              restartRequired: mainSaved.restartRequired,
+              hostPreferences: serializeHostPreferences(hostPreferences),
+            } : {}),
+          });
+        }
+        return;
+      }
+
+      if (method === 'POST' && rawUrl === '/api/reset') {
+        const body = await readLimitedJson(req);
+        try {
+          const expectedVersion = parseOptionalExpectedVersion(body.expectedVersion, 'expectedVersion');
+          const saved = await resetStandaloneSettings({
+            env: effEnv,
+            filePath: settingsFile,
+            expectedVersion,
+            checkAcl,
+          });
+          sendJson(res, 200, {
+            ok: true,
+            version: saved.version,
+            updatedAt: saved.updatedAt,
+            settings: saved.settings,
+            effective: saved.effective,
+            restartRequired: saved.restartRequired,
+          });
+        } catch (err) {
+          const status = err.code === 'STANDALONE_SETTINGS_VERSION_CONFLICT' ? 409
+            : (err.code === 'STANDALONE_SETTINGS_LOCK_TIMEOUT' ? 503 : 400);
+          sendJson(res, status, { error: err.message, code: err.code || 'RESET_ERROR' });
+        }
+        return;
+      }
+
+      if (method === 'POST' && rawUrl === '/api/resume') {
+        const body = await readLimitedJson(req);
+        try {
+          const all = body.all === true;
+          const pid = body.pid !== undefined ? parseStrictPositivePid(body.pid) : undefined;
+          const sig = await writeStandaloneResumeSignal({ filePath: resumeFile, pid, all, checkAcl });
+          sendJson(res, 200, { ok: true, scope: sig.scope, resumedAt: sig.resumedAt, ...(sig.targetPid ? { targetPid: sig.targetPid } : {}) });
+        } catch (err) {
+          const status = err.code === 'STANDALONE_SETTINGS_LOCK_TIMEOUT' ? 503 : 400;
+          sendJson(res, status, { error: err.message, code: err.code || 'INVALID_RESUME_TARGET' });
+        }
+        return;
+      }
+
+      if (method === 'POST' && rawUrl === '/api/shutdown') {
+        await readLimitedJson(req);
+        sendJson(res, 200, { ok: true, closing: true });
+        setTimeout(() => { void close(); }, 25).unref?.();
+        return;
+      }
+
+      sendJson(res, 404, { error: 'NOT_FOUND' });
+    } catch (err) {
+      const status = Number.isInteger(err?.status) ? err.status : 500;
+      if (status === 413) res.setHeader('Connection', 'close');
+      sendJson(res, status, { error: status === 500 ? 'INTERNAL_ERROR' : err.message });
+    }
+  });
+
+  const close = () => {
+    if (closed) return Promise.resolve();
+    closed = true;
+    clearTimeout(idleTimer);
+    return new Promise(resolve => server.close(() => resolve()));
+  };
+
+  const idleMs = Math.max(5, Number(idleSeconds) || DEFAULT_IDLE_SECONDS) * 1000;
+  function touchIdle() {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => { void close(); }, idleMs);
+    idleTimer.unref?.();
+  }
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  expectedHost = `127.0.0.1:${port}`;
+  expectedOrigin = `http://${expectedHost}`;
+  touchIdle();
+
+  return {
+    host: expectedHost,
+    origin: expectedOrigin,
+    port,
+    pairCode,
+    urlWithFragment: `${expectedOrigin}/#pair=${pairCode}`,
+    baseUrl: `${expectedOrigin}/`,
+    close,
+    server,
+  };
+}
+
+export async function runSettingsWebCli({
+  env = process.env,
+  harnessId,
+  idleSeconds = DEFAULT_IDLE_SECONDS,
+  noOpen = false,
+  manualPair = false,
+  hostPreferences = null,
+} = {}) {
+  const effEnv = scopedEnv(env, harnessId);
+  const idleSec = Number.isFinite(Number(idleSeconds)) ? Number(idleSeconds) : DEFAULT_IDLE_SECONDS;
+  const resolvedHostPrefs = hostPreferences ?? await loadOptionalSiblingHostPreferences(effEnv, { rawEnv: env });
+  const srv = await startSettingsWebServer({
+    env: effEnv,
+    idleSeconds: idleSec,
+    hostPreferences: resolvedHostPrefs,
+  });
+  process.stdout.write(`Local settings UI listening at ${srv.baseUrl} (idle exit after ${idleSec}s).\n`);
+  if (manualPair || noOpen) {
+    process.stdout.write(`One-time pairing code (expires in 120s, never logged to URL): ${srv.pairCode}\n`);
+    if (!noOpen) openBrowserQuiet(srv.baseUrl);
+  } else {
+    openBrowserQuiet(srv.urlWithFragment);
+  }
+  await new Promise(resolve => {
+    srv.server.once('close', resolve);
+    process.once('SIGINT', () => { void srv.close(); });
+    process.once('SIGTERM', () => { void srv.close(); });
+  });
+  return 0;
+}
+
+function openBrowserQuiet(url) {
+  if (process.platform === 'win32') {
+    spawn('cmd.exe', ['/d', '/c', 'start', '', url], { windowsHide: true, detached: true, stdio: 'ignore' }).unref();
+  }
+}
+
+function parseCliArgs(argv) {
+  const args = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (['--json', '--no-open', '--manual-pair', '--all', '--help', '-h'].includes(a)) {
+      flags[a.replace(/^-+/, '')] = true;
+    } else if (['--harness', '--expected-version', '--idle-seconds', '--pid'].includes(a)) {
+      if (i + 1 >= argv.length) throw makeError('INVALID_ARGS', `Missing value for ${a}`);
+      flags[a.slice(2)] = argv[++i];
+    } else if (a.startsWith('-')) {
+      throw makeError('INVALID_ARGS', `Unknown option "${a}"`);
+    } else {
+      args.push(a);
+    }
+  }
+  return { args, flags };
+}
+
+function printUsage() {
+  process.stdout.write([
+    'wcu-settings — Standalone MCP settings & control CLI (non-DSH)',
+    '',
+    'Usage:',
+    '  wcu-settings get [key] [--harness <id>] [--json]',
+    '  wcu-settings set <key> <value> [--harness <id>] [--expected-version <n>] [--json]',
+    '  wcu-settings reset [--harness <id>] [--expected-version <n>] [--json]',
+    '  wcu-settings resume --pid <pid> | --all [--harness <id>] [--json]',
+    '  wcu-settings doctor [--harness <id>] [--json]',
+    '  wcu-settings check-update [--json]',
+    '  wcu-settings web [--harness <id>] [--idle-seconds <n>] [--no-open] [--manual-pair]',
+    '',
+    `Hot-reload fields: ${STANDALONE_HOT_FIELDS.join(', ')}`,
+    `Restart fields:    ${STANDALONE_RESTART_FIELDS.join(', ')}`,
+    '',
+  ].join('\n'));
+}
+
+function parseCliExpectedVersion(raw) {
+  if (raw === undefined) return undefined;
+  const s = String(raw).trim();
+  if (!/^(?:0|[1-9]\d{0,15})$/.test(s)) {
+    throw makeError('INVALID_EXPECTED_VERSION', `--expected-version must be a non-negative integer, got "${raw}".`);
+  }
+  return parseOptionalExpectedVersion(Number(s), 'expectedVersion');
+}
+
+export async function runCli(argv = process.argv.slice(2), env = process.env) {
+  const { args, flags } = parseCliArgs(argv);
+  const cmd = args[0];
+  if (!cmd || flags.help || flags.h) {
+    printUsage();
+    return 0;
+  }
+  const effEnv = scopedEnv(env, flags.harness);
+
+  if (cmd === 'get') {
+    const key = args[1];
+    const rec = readStandaloneSettingsRecord(effEnv);
+    if (key) {
+      if (!STANDALONE_ALLOWED_FIELDS.includes(key)) {
+        throw makeError('STANDALONE_SETTINGS_UNKNOWN_KEY', `Setting "${key}" is not allowed in standalone settings.`);
+      }
+      const out = { key, value: rec.effective[key], overridden: Object.hasOwn(rec.settings, key), apply: STANDALONE_FIELD_META[key].apply, version: rec.version };
+      if (flags.json) process.stdout.write(JSON.stringify(out, null, 2) + '\n');
+      else process.stdout.write(`${key} = ${JSON.stringify(out.value)} (${out.apply})\n`);
+      return 0;
+    }
+    const out = { version: rec.version, updatedAt: rec.updatedAt, settings: rec.settings, effective: rec.effective };
+    if (flags.json) process.stdout.write(JSON.stringify(out, null, 2) + '\n');
+    else {
+      process.stdout.write(`Standalone settings (version=${rec.version}, namespace=${effEnv.WCU_HARNESS_ID || 'wincu'})\n`);
+      for (const k of STANDALONE_ALLOWED_FIELDS) {
+        const tag = STANDALONE_FIELD_META[k].apply === 'hot' ? 'hot' : 'restart';
+        const mark = Object.hasOwn(rec.settings, k) ? '*' : ' ';
+        process.stdout.write(`  ${mark} ${k.padEnd(26)} ${JSON.stringify(rec.effective[k]).padEnd(14)} [${tag}]\n`);
+      }
+    }
+    return 0;
+  }
+
+  if (cmd === 'set') {
+    const key = args[1];
+    const rawVal = args[2];
+    if (!key || rawVal === undefined) throw makeError('INVALID_ARGS', 'Usage: wcu-settings set <key> <value>');
+    const val = parseScalarCliValue(key, rawVal);
+    const expectedVersion = parseCliExpectedVersion(flags['expected-version']);
+    const saved = await writeStandaloneSettingsPatch({ [key]: val }, { env: effEnv, expectedVersion });
+    if (flags.json) process.stdout.write(JSON.stringify(saved, null, 2) + '\n');
+    else {
+      process.stdout.write(`Saved ${key} (version=${saved.version}). ${saved.restartRequired ? 'Restart the MCP server instance for this change to take effect.' : 'Applies live on next operation.'}\n`);
+    }
+    return 0;
+  }
+
+  if (cmd === 'reset') {
+    const expectedVersion = parseCliExpectedVersion(flags['expected-version']);
+    const saved = await resetStandaloneSettings({ env: effEnv, expectedVersion });
+    if (flags.json) process.stdout.write(JSON.stringify(saved, null, 2) + '\n');
+    else process.stdout.write(`Reset standalone settings to defaults (version=${saved.version}).\n`);
+    return 0;
+  }
+
+  if (cmd === 'resume') {
+    const pid = flags.pid !== undefined ? parseStrictPositivePid(flags.pid) : undefined;
+    const all = Boolean(flags.all);
+    const sig = await writeStandaloneResumeSignal({ env: effEnv, pid, all });
+    if (flags.json) process.stdout.write(JSON.stringify({ ok: true, scope: sig.scope, resumedAt: sig.resumedAt, ...(sig.targetPid ? { targetPid: sig.targetPid } : {}) }, null, 2) + '\n');
+    else process.stdout.write(`Resume signal written (scope=${sig.scope}${sig.targetPid ? `, pid=${sig.targetPid}` : ''}, resumedAt=${sig.resumedAt}).\n`);
+    return 0;
+  }
+
+  if (cmd === 'doctor') {
+    const report = runStandaloneDoctor({ env: effEnv });
+    if (flags.json) process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+    else {
+      process.stdout.write(`Windows Computer Use Standalone Doctor (v${report.packageVersion}, ok=${report.ok})\n`);
+      for (const c of report.checks) {
+        process.stdout.write(`  [${c.ok ? 'OK' : 'WARN'}] ${c.id}\n`);
+      }
+    }
+    return report.ok ? 0 : 1;
+  }
+
+  if (cmd === 'check-update') {
+    const info = await checkStandaloneNpmUpdate({ currentVersion: getPackageVersion() });
+    if (flags.json) process.stdout.write(JSON.stringify(info, null, 2) + '\n');
+    else if (info.updateAvailable) {
+      process.stdout.write(`Update available: ${info.currentVersion} -> ${info.latestVersion} (via ${info.registry})\nRun: ${info.upgradeCommand}\nThen restart your MCP client(s).\n`);
+    } else {
+      process.stdout.write(`Up to date: v${info.currentVersion} (latest v${info.latestVersion} via ${info.registry}).\n`);
+    }
+    return 0;
+  }
+
+  if (cmd === 'web') {
+    const idleSec = flags['idle-seconds'] !== undefined ? Number(flags['idle-seconds']) : DEFAULT_IDLE_SECONDS;
+    return runSettingsWebCli({
+      env,
+      harnessId: flags.harness,
+      idleSeconds: idleSec,
+      noOpen: Boolean(flags['no-open']),
+      manualPair: Boolean(flags['manual-pair']),
+    });
+  }
+
+  throw makeError('INVALID_ARGS', `Unknown command "${cmd}". Run "wcu-settings --help".`);
+}
+
+const isDirectRun = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+  }
+})();
+
+if (isDirectRun) {
+  runCli(process.argv.slice(2)).then(
+    code => { process.exitCode = code; },
+    err => { process.stderr.write(`${err?.message ?? err}\n`); process.exitCode = 1; },
+  );
+}

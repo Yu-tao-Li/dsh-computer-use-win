@@ -99,27 +99,37 @@ async function main() {
       const method = init.method || 'GET';
       const headers = init.headers || {};
       const body = init.body ? JSON.parse(init.body) : undefined;
-      window.fetchCalls.push({ url: u, method, headers, body });
+      const call = { url: u, method, headers, body, done: false };
+      window.fetchCalls.push(call);
+      const jsonResponse = (status, ok, value) => ({
+        status,
+        ok,
+        json: async () => {
+          const out = typeof value === 'function' ? await value() : value;
+          call.done = true;
+          return out;
+        },
+      });
       if (u.startsWith('/dsh-computer-use-win/api/hyperv')) {
         if (method === 'GET') {
           const parsed = new URL(u, 'http://127.0.0.1');
           const backend = parsed.searchParams.get('backend') || 'hyperv';
           const res = window.probeByBackend[backend] || { ok: true, backend, available: true, reason: null };
-          return { status: 200, ok: true, json: async () => res };
+          return jsonResponse(200, true, res);
         }
         if (method === 'POST') {
-          return { status: 200, ok: true, json: async () => ({ ok: true, missing: null }) };
+          return jsonResponse(200, true, { ok: true, missing: null });
         }
       }
       if (u.startsWith('/dsh-computer-use-win/api/session-tools')) {
         if (method === 'POST' && body && typeof body === 'object') {
           window.sessionToolsState = { ...window.sessionToolsState, ...body };
           window.notifyProjection?.(window.sessionToolsState);
-          return { status: 200, ok: true, json: async () => ({ ok: true, ...window.sessionToolsState }) };
+          return jsonResponse(200, true, { ok: true, ...window.sessionToolsState });
         }
-        return { status: 200, ok: true, json: async () => ({ ok: true, ...window.sessionToolsState }) };
+        return jsonResponse(200, true, { ok: true, ...window.sessionToolsState });
       }
-      return { status: 404, ok: false, json: async () => null };
+      return jsonResponse(404, false, null);
     };
     window.V = ${JSON.stringify(require(path.join(repoRoot, 'package.json')).version)};
     window.snapshot = { value: ${JSON.stringify(initialSettings)}, revision: 1, writable: true };
@@ -216,10 +226,37 @@ async function main() {
     window.clientModule.apply(window.ctx);
     window.page = window.entries.find(x => x.entry.name === 'settings.section');
     window.settingsRoot = window.__ReactDOM.createRoot(document.getElementById('app'));
+    window.__settingsCommitWaiters = [];
+    window.__settingsBumpCommit = null;
+    function SettingsCommitHost({ Comp, props }) {
+      const [commitTick, setCommitTick] = window.__React.useState(0);
+      window.__settingsBumpCommit = () => setCommitTick(n => n + 1);
+      window.__React.useEffect(() => {
+        const list = window.__settingsCommitWaiters.splice(0);
+        for (const fn of list) fn(commitTick);
+      }, [commitTick]);
+      return window.__React.createElement(Comp, props);
+    }
+    window.__wcuDrainMicrotasks = () => new Promise(resolve => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => resolve();
+      ch.port2.postMessage(0);
+    });
+    window.__wcuFlushSettingsCommit = async () => {
+      await window.__wcuDrainMicrotasks();
+      if (typeof window.__settingsBumpCommit !== 'function') return;
+      await new Promise(resolve => {
+        window.__settingsCommitWaiters.push(resolve);
+        window.__settingsBumpCommit();
+      });
+    };
     window.renderSettings = (lang = 'zh') => {
       if (!window.page) return false;
       const Comp = window.page.comp;
-      window.settingsRoot.render(window.__React.createElement(Comp, { ...window.page.entry.inject?.(), t: k => window.dictionary[lang][k] ?? k }));
+      window.settingsRoot.render(window.__React.createElement(SettingsCommitHost, {
+        Comp,
+        props: { ...window.page.entry.inject?.(), t: k => window.dictionary[lang][k] ?? k },
+      }));
       return true;
     };
     void 0;
@@ -231,8 +268,9 @@ async function main() {
     await evaluate(`window.renderSettings('zh');`);
     await until(`document.getElementById('wincu-page-desktopTarget')`);
     await evaluate(`(e=>{Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(e,'hyperv');e.dispatchEvent(new Event('change',{bubbles:true}))})(document.getElementById('wincu-page-desktopTarget'))`);
-    await until(`document.querySelector('[data-wincu-hyperv-steps]')`);
-    const hypervProbeWait = await evaluate(`window.fetchCalls.some(c => c.url.includes('/api/hyperv'))`);
+    await until(`document.querySelector('[data-wincu-hyperv-steps]') && window.fetchCalls.some(c => c.url.includes('/api/hyperv') && c.done)`);
+    await evaluate(`window.__wcuFlushSettingsCommit()`);
+    const hypervProbeWait = await evaluate(`window.fetchCalls.some(c => c.url.includes('/api/hyperv') && c.done)`);
     // Hyper-V without a machine name waits: nothing is saved and Configure stays off.
     await until(`Boolean(document.querySelector('[data-wincu-vm-held]'))`);
     const configureBtnDisabledBeforeSave = await evaluate(`Boolean(document.querySelector('.wcu-hyperv-action button')?.disabled) && window.snapshot.value.desktopTarget !== 'hyperv'`);
@@ -240,13 +278,13 @@ async function main() {
     assert.ok(hasWsbRadio, 'Issue #105 UI missing #wincu-page-vmBackend-wsb radio button');
     // Windows Sandbox needs no name or address, so choosing it applies at once.
     await evaluate(`document.getElementById('wincu-page-vmBackend-wsb').click()`);
-    await until(`window.fetchCalls.some(c => c.url.includes('backend=wsb'))`);
+    await until(`window.fetchCalls.some(c => c.url.includes('backend=wsb') && c.done) && window.snapshot.value.desktopTarget === 'hyperv' && window.snapshot.value.vmBackend === 'wsb'`);
+    await evaluate(`window.__wcuFlushSettingsCommit()`);
     const hasTargetInputInWsb = await evaluate(`Boolean(document.getElementById('wincu-page-hypervVm') || document.getElementById('wincu-page-remoteHost'))`);
     assert.equal(hasTargetInputInWsb, false, 'WSB mode must not render hypervVm or remoteHost input');
-    await until(`window.snapshot.value.desktopTarget === 'hyperv' && window.snapshot.value.vmBackend === 'wsb'`);
     await until(`Boolean(document.querySelector('.wcu-hyperv-action button') && !document.querySelector('.wcu-hyperv-action button').disabled)`);
     await evaluate(`document.querySelector('.wcu-hyperv-action button').click()`);
-    await until(`window.fetchCalls.some(c => c.url === '/dsh-computer-use-win/api/hyperv' && c.method === 'POST') && Boolean(document.querySelector('[data-wincu-hyperv-result]'))`);
+    await until(`window.fetchCalls.some(c => c.url === '/dsh-computer-use-win/api/hyperv' && c.method === 'POST' && c.done) && Boolean(document.querySelector('[data-wincu-hyperv-result]'))`);
     const postConfigureCalls = await evaluate(`window.fetchCalls.filter(c => c.url === '/dsh-computer-use-win/api/hyperv' && c.method === 'POST')`);
     const configureResultTone = await evaluate(`document.querySelector('[data-wincu-hyperv-result]')?.getAttribute('data-tone') || null`);
     result = {
@@ -305,7 +343,7 @@ async function main() {
     const disabledWhenLocked = await evaluate(`Boolean(document.querySelector('#composer button').disabled)`);
     if (!payload.locked) {
       await evaluate(`document.querySelector('#composer button').click()`);
-      await until(`window.commandCalls.length > 0 || window.fetchCalls.some(c => c.url.includes('/api/session-tools'))`);
+      await until(`window.commandCalls.length > 0 || window.fetchCalls.some(c => c.url.includes('/api/session-tools') && c.done)`);
     }
     result = {
       ok: true,
@@ -333,32 +371,42 @@ async function main() {
         const method = init.method || 'GET';
         const headers = init.headers || {};
         const body = init.body ? JSON.parse(init.body) : undefined;
-        window.fetchCalls.push({ url: u, method, headers, body });
+        const call = { url: u, method, headers, body, done: false };
+        window.fetchCalls.push(call);
+        const jsonResponse = (status, ok, value) => ({
+          status,
+          ok,
+          json: async () => {
+            const out = typeof value === 'function' ? await value() : value;
+            call.done = true;
+            return out;
+          },
+        });
         if (u.startsWith('/dsh-computer-use-win/api/session-tools')) {
           if (method === 'GET') {
             const parsed = new URL(u, 'http://127.0.0.1');
             const sid = parsed.searchParams.get('sessionId') || 'sess-adv-fetch';
-            return { status: 200, ok: true, json: async () => ({ ok: true, sessionId: sid, ...(window.advSessionStates[sid] || window.sessionToolsState) }) };
+            return jsonResponse(200, true, { ok: true, sessionId: sid, ...(window.advSessionStates[sid] || window.sessionToolsState) });
           }
           if (method === 'POST') {
             if (window.advMode.slowPost) {
               return await new Promise(resolve => {
-                window.slowPostResolvers.push(() => resolve({
-                  status: 200,
-                  ok: true,
-                  json: async () => ({ ok: true, sessionId: body.sessionId, computerUse: false, browser: false, globalComputerUse: true, globalBrowser: true }),
-                }));
+                window.slowPostResolvers.push(() => resolve(jsonResponse(
+                  200,
+                  true,
+                  { ok: true, sessionId: body.sessionId, computerUse: false, browser: false, globalComputerUse: true, globalBrowser: true },
+                )));
               });
             }
             if (window.advMode.postStatus !== 200) {
-              return { status: window.advMode.postStatus, ok: false, json: async () => ({ ok: false }) };
+              return jsonResponse(window.advMode.postStatus, false, { ok: false });
             }
             const next = { ...(window.advSessionStates[body.sessionId] || window.sessionToolsState), ...body };
             window.advSessionStates[body.sessionId] = next;
-            return { status: 200, ok: true, json: async () => ({ ok: true, sessionId: body.sessionId, ...next }) };
+            return jsonResponse(200, true, { ok: true, sessionId: body.sessionId, ...next });
           }
         }
-        return { status: 404, ok: false, json: async () => null };
+        return jsonResponse(404, false, null);
       };
       window.ctx.remote.commands.execute = async (sessionId, line) => {
         window.commandCalls.push({ sessionId, line });
@@ -367,15 +415,34 @@ async function main() {
         }
         return { ok: true, value: { commandId: 'cmd-ok', result: { kind: 'success', text: 'ok' } } };
       };
-      window.renderAdv = (patch = {}) => {
-        Object.assign(window.advMode, patch);
-        window.composerRoot.render(window.__React.createElement(Comp, {
-          sessionId: window.advMode.sid,
-          useProjection: () => window.advMode.useProj ? window.advSessionStates[window.advMode.sid] : undefined,
-          useSession: sel => sel({ id: window.advMode.sid, openState: window.advMode.openState }),
+      window.__advCommitWaiters = [];
+      window.__advBumpCommit = null;
+      function AdvCommitHost({ mode }) {
+        const [commitTick, setCommitTick] = window.__React.useState(0);
+        window.__advBumpCommit = () => setCommitTick(n => n + 1);
+        window.__React.useEffect(() => {
+          const list = window.__advCommitWaiters.splice(0);
+          for (const fn of list) fn(commitTick);
+        }, [commitTick, mode.sid, mode.useProj, mode.openState]);
+        return window.__React.createElement(Comp, {
+          sessionId: mode.sid,
+          useProjection: () => mode.useProj ? window.advSessionStates[mode.sid] : undefined,
+          useSession: sel => sel({ id: mode.sid, openState: mode.openState }),
           useInput: sel => sel({ text: '' }),
           t: k => (window.dictionary?.en?.[k] ?? k),
-        }));
+        });
+      }
+      window.__wcuFlushAdvCommit = async () => {
+        await window.__wcuDrainMicrotasks();
+        if (typeof window.__advBumpCommit !== 'function') return;
+        await new Promise(resolve => {
+          window.__advCommitWaiters.push(resolve);
+          window.__advBumpCommit();
+        });
+      };
+      window.renderAdv = (patch = {}) => {
+        Object.assign(window.advMode, patch);
+        window.composerRoot.render(window.__React.createElement(AdvCommitHost, { mode: { ...window.advMode } }));
       };
       window.renderAdv();
     `);
@@ -393,7 +460,9 @@ async function main() {
 
     // 1b. Live globalCapsStore update overrides populated HTTP sameFetched (Bug #2)
     await evaluate(`window.renderAdv({ sid: 'sess-adv-fetch', useProj: false })`);
-    await until(`window.fetchCalls.some(c => c.method === 'GET' && c.url.includes('sess-adv-fetch')) && document.querySelector('#composer .wcu-composer-pill')?.dataset.active === 'true'`);
+    await until(`window.fetchCalls.some(c => c.method === 'GET' && c.url.includes('sess-adv-fetch') && c.done)`);
+    await evaluate(`window.__wcuFlushAdvCommit()`);
+    await until(`document.querySelector('#composer .wcu-composer-pill')?.dataset.active === 'true'`);
     await evaluate(`window.scope.mutate([{ op: 'set', path: ['computerUseEnabled'], value: false }, { op: 'set', path: ['browserEnabled'], value: false }], window.snapshot.revision)`);
     await until(`document.querySelector('#composer .wcu-composer-pill')?.dataset.active === 'false' && document.querySelector('#composer button')?.disabled === true`);
     const fetchedAfterGlobalDisable = await evaluate(`({ active: document.querySelector('#composer .wcu-composer-pill').dataset.active, disabled: document.querySelector('#composer button').disabled, label: document.querySelector('.wcu-composer-label').textContent })`);
@@ -405,9 +474,10 @@ async function main() {
     await evaluate(`window.fetchCalls = []; window.commandCalls = []; window.renderAdv({ sid: 'sess-adv-proj', useProj: true, cmdBehavior: 'error-shape', postStatus: 200 });`);
     await until(`document.querySelector('#composer .wcu-composer-pill')?.dataset.active === 'true' && !document.querySelector('#composer button').disabled`);
     await evaluate(`document.querySelector('#composer button').click()`);
-    await until(`window.fetchCalls.some(c => c.method === 'POST' && c.body?.sessionId === 'sess-adv-proj')`);
+    await until(`window.fetchCalls.some(c => c.method === 'POST' && c.body?.sessionId === 'sess-adv-proj' && c.done) && document.querySelector('#composer button')?.disabled === false`);
+    await evaluate(`window.__wcuFlushAdvCommit()`);
     await evaluate(`window.fetchCalls = []; window.advMode.postStatus = 500; document.querySelector('#composer button').click()`);
-    await until(`Boolean(document.querySelector('.wcu-composer-error'))`);
+    await until(`window.fetchCalls.some(c => c.method === 'POST' && c.body?.sessionId === 'sess-adv-proj' && c.done) && Boolean(document.querySelector('.wcu-composer-error'))`);
     const errorBannerText = await evaluate(`document.querySelector('.wcu-composer-error').textContent`);
     assert.ok(errorBannerText.length > 0);
 
@@ -421,7 +491,8 @@ async function main() {
     await evaluate(`window.renderAdv({ sid: 'sess-adv-a' })`);
     await until(`document.querySelector('#composer button').disabled === false`);
     await evaluate(`window.slowPostResolvers.shift()()`);
-    await new Promise(r => setTimeout(r, 60));
+    await until(`window.fetchCalls.some(c => c.method === 'POST' && c.body?.sessionId === 'sess-adv-a' && c.done)`);
+    await evaluate(`window.__wcuFlushAdvCommit()`);
     const pillActiveAfterStalePost = await evaluate(`document.querySelector('#composer .wcu-composer-pill').dataset.active`);
     assert.equal(pillActiveAfterStalePost, 'true', 'Stale POST resolution after A->B->A switch must be ignored');
 

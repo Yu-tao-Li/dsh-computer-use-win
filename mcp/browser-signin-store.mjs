@@ -3,12 +3,14 @@
 // implicitly when settings change — only on an explicit trusted POST request.
 import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { lstat, open, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pluginDataRoot } from './data-paths.mjs';
 import { trustedRequest } from './diagnostics.mjs';
 import { IN_WSL, resolveWslAgentDir } from './browser-wsl.mjs';
 import { acquireProfileLock } from './browser-profile-lock.mjs';
+import { isGeckoExecutable } from './browser-detection.mjs';
 import { KEPT_ALL_DIR_PATTERN, KEPT_ALLOWLIST_SHARED_DIR_PATTERN, KEPT_PROFILE_DIR_PATTERN, KEPT_SITE_DIR_PATTERN } from './browser-signin-policy.mjs';
 
 export const BROWSER_SIGNIN_ROUTE = '/dsh-computer-use-win/api/browser-signin';
@@ -80,12 +82,33 @@ function liveLeasePids(dir, activeUrl) {
 }
 
 function isFileBusy(filePath) {
+  let st;
+  try { st = lstatSync(filePath); } catch { return false; }
+  if (st.isSymbolicLink() || !st.isFile()) return false;
+  let fd = null;
   try {
-    const fd = openSync(filePath, 'r+');
-    closeSync(fd);
+    fd = openSync(filePath, 'r+');
     return false;
   } catch (error) {
     return error?.code === 'EBUSY' || error?.code === 'EACCES' || error?.code === 'EPERM';
+  } finally {
+    if (fd !== null) {
+      try { closeSync(fd); } catch { }
+    }
+  }
+}
+
+function isFirefoxUnsupported(settings = {}) {
+  return settings.browserApp === 'firefox'
+    || (settings.browserApp === 'custom' && isGeckoExecutable(settings.browserPath));
+}
+
+async function waitWhileFileBusy(filePath, maxWaitMs = 2500) {
+  const deadline = Date.now() + Math.max(0, maxWaitMs);
+  for (;;) {
+    if (!existsSync(filePath) || !isFileBusy(filePath)) return false;
+    if (Date.now() >= deadline) return true;
+    await delay(100);
   }
 }
 
@@ -130,6 +153,113 @@ function readSiteMeta(dir) {
   } catch {
     return null;
   }
+}
+
+async function readActivePortUrlAsync(dir) {
+  try {
+    const [port, wsPath] = (await readFile(path.join(dir, 'DevToolsActivePort'), 'utf8')).trim().split(/\r?\n/);
+    if (port === '0' && /^\/devtools\/pipe\/[a-z0-9._-]+\/devtools\/browser\/[a-z0-9-]+$/i.test(wsPath ?? '')) {
+      return `ws+pipe://127.0.0.1${wsPath}`;
+    }
+    if (/^\d+$/.test(port) && Number(port) > 0 && wsPath?.startsWith('/devtools/browser/')) {
+      return `ws://127.0.0.1:${port}${wsPath}`;
+    }
+  } catch { }
+  return null;
+}
+
+async function liveLeasePidsAsync(dir, activeUrl) {
+  if (!activeUrl) return [];
+  let files;
+  try { files = await readdir(dir); } catch { return []; }
+  const candidates = [];
+  for (const file of files) {
+    if (!file.startsWith(LEASE_PREFIX)) continue;
+    const pid = Number(file.slice(LEASE_PREFIX.length));
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    if (!processAlive(pid)) continue;
+    candidates.push({ file, pid });
+  }
+  if (!candidates.length) return [];
+  const matched = await Promise.all(candidates.map(async ({ file, pid }) => {
+    try {
+      return (await readFile(path.join(dir, file), 'utf8')) === activeUrl ? pid : null;
+    } catch {
+      return null;
+    }
+  }));
+  return matched.filter(pid => pid !== null);
+}
+
+async function isFileBusyAsync(filePath) {
+  let st;
+  try { st = await lstat(filePath); } catch { return false; }
+  if (st.isSymbolicLink() || !st.isFile()) return false;
+  let handle;
+  try {
+    handle = await open(filePath, 'r+');
+    return false;
+  } catch (error) {
+    return error?.code === 'EBUSY' || error?.code === 'EACCES' || error?.code === 'EPERM';
+  } finally {
+    if (handle) await handle.close().catch(() => { });
+  }
+}
+
+async function isGeckoOwnerLockActiveAsync(dir) {
+  const lockPath = path.join(dir, 'dsh-bidi-owner');
+  let st;
+  try { st = await lstat(lockPath); } catch { return false; }
+  if (st.isFile()) {
+    try {
+      const pid = Number(await readFile(lockPath, 'utf8'));
+      return Number.isSafeInteger(pid) && pid > 0 && processAlive(pid);
+    } catch { return false; }
+  }
+  if (!st.isDirectory()) return false;
+  try {
+    for (const entry of await readdir(lockPath)) {
+      const m = /^owner-(\d+)-[a-f0-9]{16}$/.exec(entry);
+      if (m && processAlive(Number(m[1]))) return true;
+    }
+  } catch { }
+  return false;
+}
+
+async function isProfileActiveAsync(dir, kindBrowser) {
+  if (kindBrowser === 'firefox') {
+    if (await isGeckoOwnerLockActiveAsync(dir)) return true;
+    return isFileBusyAsync(path.join(dir, 'parent.lock'));
+  }
+  const activeUrl = await readActivePortUrlAsync(dir);
+  if (activeUrl && (await liveLeasePidsAsync(dir, activeUrl)).length > 0) return true;
+  return isFileBusyAsync(path.join(dir, 'lockfile'));
+}
+
+async function readSiteMetaAsync(dir) {
+  try {
+    const raw = JSON.parse(await readFile(path.join(dir, SITE_PROFILE_META_FILE), 'utf8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+function sortKeptProfiles(profiles, mode, isolation) {
+  const kindOrder = kind => {
+    if (mode === 'allowlist' && isolation === 'shared') {
+      return kind === 'allowlist-shared' ? 0 : kind === 'site' ? 1 : 2;
+    }
+    return kind === 'site' ? 0 : kind === 'allowlist-shared' ? 1 : 2;
+  };
+  profiles.sort((a, b) => {
+    const ka = kindOrder(a.kind), kb = kindOrder(b.kind);
+    if (ka !== kb) return ka - kb;
+    if (a.inAllowlist !== b.inAllowlist) return a.inAllowlist ? -1 : 1;
+    return (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0) || a.id.localeCompare(b.id);
+  });
+  return profiles;
 }
 
 export function inspectKeptProfiles({ agentDir, settings = {}, env = process.env, inWsl = IN_WSL } = {}) {
@@ -214,24 +344,13 @@ export function inspectKeptProfiles({ agentDir, settings = {}, env = process.env
     }
   }
 
-  const kindOrder = kind => {
-    if (mode === 'allowlist' && isolation === 'shared') {
-      return kind === 'allowlist-shared' ? 0 : kind === 'site' ? 1 : 2;
-    }
-    return kind === 'site' ? 0 : kind === 'allowlist-shared' ? 1 : 2;
-  };
-  profiles.sort((a, b) => {
-    const ka = kindOrder(a.kind), kb = kindOrder(b.kind);
-    if (ka !== kb) return ka - kb;
-    if (a.inAllowlist !== b.inAllowlist) return a.inAllowlist ? -1 : 1;
-    return (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0) || a.id.localeCompare(b.id);
-  });
+  sortKeptProfiles(profiles, mode, isolation);
 
   return {
     ok: true,
     profileFolder: dir,
     wslUnsupported: Boolean(inWsl),
-    firefoxUnsupported: settings.browserApp === 'firefox',
+    firefoxUnsupported: isFirefoxUnsupported(settings),
     enabled: Boolean(settings.browserSignIn),
     mode,
     match,
@@ -241,7 +360,105 @@ export function inspectKeptProfiles({ agentDir, settings = {}, env = process.env
   };
 }
 
-async function removeProfileDir(full, browserKind) {
+// Asynchronous counterpart to inspectKeptProfiles for HTTP routes and async
+// host callers so profile directory sweeps never block Node's event loop.
+export async function inspectKeptProfilesAsync({ agentDir, settings = {}, env = process.env, inWsl = IN_WSL } = {}) {
+  const dir = agentDir || resolveSignInAgentDir({ env, inWsl });
+  const mode = settings.browserSignInMode === 'allowlist' ? 'allowlist' : 'all';
+  const match = settings.browserSignInMatch === 'exact' ? 'exact' : 'subdomains';
+  const isolation = settings.browserSignInIsolation === 'shared' ? 'shared' : 'isolated';
+  const sites = Array.isArray(settings.browserSignInSites) ? [...settings.browserSignInSites] : [];
+  const allowSet = new Set(sites);
+
+  let entries = [];
+  try { entries = await readdir(dir); } catch { entries = []; }
+  const candidates = entries.filter(name => KEPT_PROFILE_DIR_PATTERN.test(name));
+
+  const inspected = await Promise.all(candidates.map(async name => {
+    const full = path.join(dir, name);
+    let st;
+    try { st = await lstat(full); } catch { return null; }
+    if (st.isSymbolicLink() || !st.isDirectory()) return null;
+
+    const siteMatch = KEPT_SITE_DIR_PATTERN.exec(name);
+    if (siteMatch) {
+      const browser = browserLabelFromTag(siteMatch[1]);
+      const [meta, active] = await Promise.all([readSiteMetaAsync(full), isProfileActiveAsync(full, browser)]);
+      const site = typeof meta?.site === 'string' && meta.site ? meta.site : null;
+      const lastUsedAt = Number.isFinite(meta?.lastUsedAt) ? meta.lastUsedAt : Math.round(st.mtimeMs);
+      return {
+        id: name,
+        kind: 'site',
+        site,
+        browser,
+        inAllowlist: Boolean(site && allowSet.has(site)),
+        active,
+        lastUsedAt,
+        ...(meta?.matchMode ? { matchMode: meta.matchMode } : {}),
+      };
+    }
+
+    const sharedMatch = KEPT_ALLOWLIST_SHARED_DIR_PATTERN.exec(name);
+    if (sharedMatch) {
+      const browser = browserLabelFromTag(sharedMatch[1]);
+      const [meta, active, defStat] = await Promise.all([
+        readSiteMetaAsync(full),
+        isProfileActiveAsync(full, browser),
+        stat(path.join(full, 'Default')).catch(() => null),
+      ]);
+      let updatedAt = Number.isFinite(meta?.lastUsedAt) ? meta.lastUsedAt : Math.round(st.mtimeMs);
+      if (defStat && defStat.mtimeMs > updatedAt) updatedAt = Math.round(defStat.mtimeMs);
+      return {
+        id: name,
+        kind: 'allowlist-shared',
+        site: null,
+        sites: Array.isArray(meta?.sites) ? meta.sites : [],
+        browser,
+        inAllowlist: mode === 'allowlist' && isolation === 'shared' && sites.length > 0,
+        active,
+        lastUsedAt: updatedAt,
+        ...(meta?.matchMode ? { matchMode: meta.matchMode } : {}),
+      };
+    }
+
+    const allMatch = KEPT_ALL_DIR_PATTERN.exec(name);
+    if (allMatch) {
+      const browser = browserLabelFromTag(allMatch[1]);
+      const [active, defStat] = await Promise.all([
+        isProfileActiveAsync(full, browser),
+        stat(path.join(full, 'Default')).catch(() => null),
+      ]);
+      let updatedAt = Math.round(st.mtimeMs);
+      if (defStat && defStat.mtimeMs > updatedAt) updatedAt = Math.round(defStat.mtimeMs);
+      return {
+        id: name,
+        kind: 'all',
+        site: null,
+        browser,
+        inAllowlist: false,
+        active,
+        lastUsedAt: updatedAt,
+      };
+    }
+    return null;
+  }));
+
+  const profiles = sortKeptProfiles(inspected.filter(Boolean), mode, isolation);
+  return {
+    ok: true,
+    profileFolder: dir,
+    wslUnsupported: Boolean(inWsl),
+    firefoxUnsupported: isFirefoxUnsupported(settings),
+    enabled: Boolean(settings.browserSignIn),
+    mode,
+    match,
+    isolation,
+    sites,
+    profiles,
+  };
+}
+
+async function removeProfileDir(full, browserKind, { lockWaitMs = 2500 } = {}) {
   if (!existsSync(full)) return { status: 'removed' };
   let st;
   try { st = lstatSync(full); } catch (error) {
@@ -269,7 +486,7 @@ async function removeProfileDir(full, browserKind) {
       }
       try {
         const lock = path.join(full, 'parent.lock');
-        if (existsSync(lock) && isFileBusy(lock)) return { status: 'inUse' };
+        if (await waitWhileFileBusy(lock, lockWaitMs)) return { status: 'busy' };
       } finally {
         await releaseOwner();
       }
@@ -291,7 +508,7 @@ async function removeProfileDir(full, browserKind) {
       if (activeUrl && liveLeasePids(full, activeUrl).length > 0) {
         return { status: 'inUse' };
       }
-      if (existsSync(path.join(full, 'lockfile')) && isFileBusy(path.join(full, 'lockfile'))) {
+      if (await waitWhileFileBusy(path.join(full, 'lockfile'), lockWaitMs)) {
         return { status: 'busy' };
       }
       // Lock directory sits beside `full` (`<full>.dsh-lock`), so removing `full`
@@ -322,7 +539,7 @@ export async function clearKeptProfiles({
   releaseIdleBrowser = null,
 } = {}) {
   const dir = agentDir || resolveSignInAgentDir({ env, inWsl });
-  const before = inspectKeptProfiles({ agentDir: dir, settings, env, inWsl });
+  const before = await inspectKeptProfilesAsync({ agentDir: dir, settings, env, inWsl });
   let targets = [];
   if (target === 'every') {
     targets = before.profiles;
@@ -369,7 +586,7 @@ export async function clearKeptProfiles({
   }
   const { removed = [], busy = [], inUse = [] } = outcome ?? {};
 
-  const after = inspectKeptProfiles({ agentDir: dir, settings, env, inWsl });
+  const after = await inspectKeptProfilesAsync({ agentDir: dir, settings, env, inWsl });
   const ok = busy.length === 0 && inUse.length === 0;
   return {
     ...after,
@@ -435,7 +652,8 @@ export function createBrowserSignInHandler({
     if (!isTrustedLocalSignInRequest(request, { trustTransport })) return send(403, { ok: false });
     const current = settings() ?? {};
     if (request.method === 'GET') {
-      return send(200, { ...inspectKeptProfiles({ agentDir, settings: current, env, inWsl }), applying: Boolean(policyApplying()) });
+      const inspected = await inspectKeptProfilesAsync({ agentDir, settings: current, env, inWsl });
+      return send(200, { ...inspected, applying: Boolean(policyApplying()) });
     }
     if (request.method !== 'POST') return send(405, { ok: false });
     let body;

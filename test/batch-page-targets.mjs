@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { BrowserLane, locatePageNodes, runBatchExpect } from '../mcp/browser.mjs';
 import { BrowserFrames } from '../mcp/browser-frames.mjs';
 import { McpTestClient } from './mcp-test-client.mjs';
+import { scaleTimeout } from './wave6/telemetry.mjs';
 import '../extension/page-operations.js';
 import '../extension/debug-policy.js';
 
@@ -491,23 +492,39 @@ matcher.nestedRowPruningAndScopeContainers = true;
 
     // 5b) Refresh rejects AFTER readAX times out -> must NOT emit unhandledRejection.
     const framesB = new BrowserFrames({ session: async () => 's' });
-    framesB.refresh = () => new Promise((_, reject) => setTimeout(() => reject(new Error('late cdp close')), 35));
+    let rejectLateRefresh = null;
+    framesB.refresh = () => new Promise((_, reject) => { rejectLateRefresh = reject; });
     await assert.rejects(() => framesB.readAX({}, {}, 5), /BROWSER_TIMEOUT/);
-    await new Promise(r => setTimeout(r, 60));
+    assert.ok(rejectLateRefresh, 'refresh must have been started before timeout');
+    rejectLateRefresh(new Error('late cdp close'));
+    await new Promise(r => setTimeout(r, 20));
     assert.equal(unhandled.length, 0, `Late refresh rejection must be absorbed, got: ${unhandled}`);
 
     // 5c) Slow session setup in batchState times out within budget without sending Target.getTargetInfo.
     const lane = new BrowserLane({ env: {} });
     let cdpSent = 0;
+    let sessionSettled = false;
+    let rejectLateSession = null;
+    let fallbackSessionTimer = null;
     const fakeTab = { key: 't1', targetId: 'tid', browser: { cdp: { send: async () => { cdpSent++; return {}; } } } };
     lane.findTab = async () => fakeTab;
-    lane.session = () => new Promise((_, reject) => setTimeout(() => reject(new Error('late session fail')), 80));
+    lane.session = () => new Promise((_, reject) => {
+      rejectLateSession = err => {
+        if (sessionSettled) return;
+        sessionSettled = true;
+        clearTimeout(fallbackSessionTimer);
+        reject(err);
+      };
+      fallbackSessionTimer = setTimeout(() => rejectLateSession(new Error('late session fail')), 500);
+    });
     const started = performance.now();
     await assert.rejects(() => lane.batchState({ browserTab: 't1', timeoutMs: 20 }, {}), /BROWSER_TIMEOUT/);
     const elapsed = performance.now() - started;
-    assert.ok(elapsed < 75, `batchState must honor 20ms budget during session setup, took ${Math.round(elapsed)} ms`);
+    assert.equal(sessionSettled, false, 'batchState must short-circuit on 20ms budget before slow session setup settles');
+    assert.ok(elapsed < scaleTimeout(300), `batchState must short-circuit promptly on 20ms budget, took ${Math.round(elapsed)} ms`);
     assert.equal(cdpSent, 0, 'Timed-out batchState must not issue Target.getTargetInfo');
-    await new Promise(r => setTimeout(r, 90));
+    rejectLateSession(new Error('late session fail'));
+    await new Promise(r => setTimeout(r, 20));
     assert.equal(unhandled.length, 0, `Late session rejection must be absorbed, got: ${unhandled}`);
   } finally {
     process.off('unhandledRejection', onUnhandled);
@@ -911,6 +928,43 @@ try {
   assert.equal(data(result).stopReason, 'navigation'); assert.equal(data(result).completed, 1);
   await call('close_window', { browserTab: tab });
 
+  // Trailing wait after navigation completes cleanly (no isError), and wait before expect
+  // lets delayed navigation + wait + expect + post-navigation actions all succeed;
+  // wait followed by a non-expect action still stops on navigation.
+  tab = await open();
+  result = good(await batch(tab, [
+    { action: 'click', arguments: { target: { text: 'Navigate', exact: true, controlType: 'button' } } },
+    { action: 'wait', arguments: { milliseconds: 100 } },
+  ]));
+  assert.equal(result.completed, 2);
+  assert.equal(result.stopReason, 'completed');
+  assert.equal(result.afterLastStep, 'navigation');
+  await call('close_window', { browserTab: tab });
+
+  tab = await open();
+  result = good(await batch(tab, [
+    { action: 'click', arguments: { target: { text: 'Delayed Navigate', controlType: 'button' } } },
+    { action: 'wait', arguments: { milliseconds: 120 } },
+    { action: 'expect', arguments: { target: { text: 'Destination', controlType: 'heading' }, timeoutMs: 5000 } },
+    { action: 'click', arguments: { target: { text: 'Dest Step 1', controlType: 'button' } } },
+    { action: 'click', arguments: { target: { text: 'Dest Step 2', controlType: 'button' } } },
+    { action: 'expect', arguments: { target: { text: 'DEST_DONE' }, timeoutMs: 2000 } },
+  ]));
+  assert.equal(result.completed, 6);
+  assert.equal(result.stopReason, 'completed');
+  await call('close_window', { browserTab: tab });
+
+  tab = await open();
+  result = await batch(tab, [
+    { action: 'click', arguments: { target: { text: 'Navigate', exact: true, controlType: 'button' } } },
+    { action: 'wait', arguments: { milliseconds: 80 } },
+    { action: 'click', arguments: { target: { text: 'Destination' } } },
+  ]);
+  assert.equal(result.isError, true);
+  assert.equal(data(result).stopReason, 'navigation');
+  assert.equal(data(result).completed, 1);
+  await call('close_window', { browserTab: tab });
+
   // Dialog opening during expect must stop immediately with stopReason "dialog",
   // not hang or become "error", and must not run later actions.
   tab = await open();
@@ -1152,11 +1206,11 @@ try {
   await refused({ browserTab: tab, steps: [{ action: 'keypress', arguments: { target: { text: 'A' }, keys: ['Enter'] } }] }, /INVALID_ARGUMENTS: .*does not take a target/);
   await refused({ browserTab: tab, steps: [{ action: 'expect', arguments: { target: { text: 'A' }, count: 51 } }] }, /INVALID_ARGUMENTS: .*count/);
   await refused({ browserTab: tab, steps: [{ action: 'expect', arguments: { target: { text: 'A', match: 'all' } } }] }, /INVALID_ARGUMENTS: .*no property match/);
-  await refused({ nativeWindowHandle: 1, steps: [{ action: 'expect', arguments: { target: { text: 'A' } } }] }, /INVALID_ARGUMENTS: .*browserTab batch/);
-  // Desktop click with modifiers must be refused explicitly.
-  const desktopModRes = await call('click', { x: 10, y: 10, modifiers: ['Control'] });
+  await refused({ nativeWindowHandle: 1, steps: [{ action: 'click', saveTabAs: 't', arguments: { x: 1, y: 1 } }] }, /INVALID_ARGUMENTS: .*browserTab batch/);
+  // Desktop click with modifiers + explicit background dispatch must be refused explicitly.
+  const desktopModRes = await call('click', { x: 10, y: 10, modifiers: ['Control'], dispatch: 'background' });
   assert.equal(desktopModRes.isError, true);
-  assert.match(desktopModRes.content.map(part => part.text ?? '').join('\n'), /INVALID_ARGUMENTS: .*browser tabs only/);
+  assert.match(desktopModRes.content.map(part => part.text ?? '').join('\n'), /INVALID_ARGUMENTS: .*foreground|background/i);
   report.validation = true;
   await call('close_window', { browserTab: tab });
 

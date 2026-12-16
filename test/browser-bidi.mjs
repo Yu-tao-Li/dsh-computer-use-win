@@ -1,6 +1,7 @@
 // No packages required. Default: offline unit tests. --live additionally starts
 // one owned headless Gecko instance; no registered Gecko => explicit skip.
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, utimesSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
@@ -558,25 +559,35 @@ else {
       await competing.ensure();
       assert.ok([...competing.tabs.values()].some(t => /External%20fixture|External fixture/.test(t.url)));
       await competing.shutdown(); assert.equal(owned.exited, false);
-      client = new McpTestClient(process.execPath, [path.join(import.meta.dirname, '../mcp/server.mjs')], {
-        env: { ...process.env, WCU_BROWSER_BIDI_URL: owned.endpoint, WCU_INDICATOR: '0', WCU_TEST_NO_TAKEOVER: '1' },
+      const liveHttp = http.createServer((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end('<!doctype html><meta charset="utf-8"><h1>MCP BiDi fixture</h1><label>Name<input></label>');
       });
-      const call = async (name, args) => {
-        const result = await client.call('windows_computer_use_' + name, args);
-        assert.ok(!result.isError, JSON.stringify(result)); return result;
-      };
-      await client.init();
-      const mcpPage = await call('set_value', { elementId: 'new-tab', value: 'data:text/html,<h1>MCP BiDi fixture</h1><label>Name<input></label>' });
-      const mcpMeta = JSON.parse(mcpPage.content.find(c => c.type === 'text').text);
-      assert.equal(mcpMeta.backend, 'bidi');
-      const found = await call('find', { browserTab: mcpMeta.opened.id, query: 'Name' });
-      const field = JSON.parse(found.content.find(c => c.type === 'text').text).results[0].id;
-      const set = await call('set_value', { elementId: field, value: 'MCP 中文' });
-      assert.equal(JSON.parse(set.content.find(c => c.type === 'text').text).verifyValue, 'MCP 中文');
-      assert.ok((await call('screenshot', { browserTab: mcpMeta.opened.id })).content.some(c => c.type === 'image' && c.mimeType === 'image/png'));
-      client.child.stdin.end();
-      for (let i = 0; client.child.exitCode === null && i < 50; i++) await delay(100);
-      assert.equal(client.child.exitCode, 0, client.stderr); assert.equal(owned.exited, false);
+      await new Promise(resolve => liveHttp.listen(0, '127.0.0.1', resolve));
+      const liveOrigin = `http://127.0.0.1:${liveHttp.address().port}`;
+      try {
+        client = new McpTestClient(process.execPath, [path.join(import.meta.dirname, '../mcp/server.mjs')], {
+          env: { ...process.env, WCU_BROWSER_BIDI_URL: owned.endpoint, WCU_INDICATOR: '0', WCU_TEST_NO_TAKEOVER: '1', WCU_ALLOW_LOCALHOST_TEST: '1' },
+        });
+        const call = async (name, args) => {
+          const result = await client.call('windows_computer_use_' + name, args);
+          assert.ok(!result.isError, JSON.stringify(result)); return result;
+        };
+        await client.init();
+        const mcpPage = await call('set_value', { elementId: 'new-tab', value: `${liveOrigin}/bidi-mcp-fixture` });
+        const mcpMeta = JSON.parse(mcpPage.content.find(c => c.type === 'text').text);
+        assert.equal(mcpMeta.backend, 'bidi');
+        const found = await call('find', { browserTab: mcpMeta.opened.id, query: 'Name' });
+        const field = JSON.parse(found.content.find(c => c.type === 'text').text).results[0].id;
+        const set = await call('set_value', { elementId: field, value: 'MCP 中文' });
+        assert.equal(JSON.parse(set.content.find(c => c.type === 'text').text).verifyValue, 'MCP 中文');
+        assert.ok((await call('screenshot', { browserTab: mcpMeta.opened.id })).content.some(c => c.type === 'image' && c.mimeType === 'image/png'));
+        client.child.stdin.end();
+        for (let i = 0; client.child.exitCode === null && i < 50; i++) await delay(100);
+        assert.equal(client.child.exitCode, 0, client.stderr); assert.equal(owned.exited, false);
+      } finally {
+        await new Promise(resolve => liveHttp.close(resolve));
+      }
       verify = await BidiConnection.open(owned.endpoint);
       await verify.send('session.new', { capabilities: {} });
       assert.ok((await verify.send('browsingContext.getTree')).contexts.length >= 2);

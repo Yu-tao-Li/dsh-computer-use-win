@@ -1,0 +1,745 @@
+// Batch 3B (Tier-A A3-Settings) regression suite:
+// - wcu-settings CLI: get / set / reset / resume / doctor + allowlist + version conflicts + hot vs restart
+// - Hardened optional localhost Web UI security invariants:
+//   * 127.0.0.1 ephemeral port only, exact Host check (rejects DNS rebinding & localhost)
+//   * Rejects query tokens, cross-origin Origin, cross-site Fetch Metadata, non-JSON, oversized body
+//   * Zero CORS headers, strict CSP (default-src 'none', zero unsafe-inline), no-store, no-referrer, X-Frame-Options DENY
+//   * Static HTML shell contains zero embedded settings data
+//   * One-time pairing secret exchange for in-memory X-WCU-Token; replay & brute-force lockout rejected
+//   * Allowlisted reads/writes, 409 optimistic concurrency conflict, explicit human resume signal, clean shutdown
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import http from 'node:http';
+import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import {
+  loadStandaloneStartupSettings,
+  readStandaloneResumeSignal,
+  readStandaloneSettingsRecord,
+  standaloneResumePath,
+} from '../mcp/standalone-settings.mjs';
+import { loadOptionalSiblingHostPreferences, runCli, runStandaloneDoctor, startSettingsWebServer } from '../mcp/settings-web.mjs';
+import { makePrivateTemp } from './private-temp.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+const scratch = mkdtempSync(path.join(os.tmpdir(), 'wcu-tierA-settings-'));
+makePrivateTemp(scratch);
+const localApp = path.join(scratch, 'LocalAppData');
+mkdirSync(localApp, { recursive: true });
+const testEnv = { ...process.env, LOCALAPPDATA: localApp, USERPROFILE: scratch, WCU_HARNESS_ID: 'antigravity' };
+
+function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, body }) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method, path: reqPath, headers }, res => {
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        let json = null;
+        try { json = JSON.parse(text); } catch { }
+        resolve({ status: res.statusCode, headers: res.headers, text, json });
+      });
+    });
+    req.on('error', reject);
+    if (body !== undefined) req.write(typeof body === 'string' ? body : JSON.stringify(body));
+    req.end();
+  });
+}
+
+// ============================================================================
+// 1. CLI commands (get / set / reset / resume / doctor)
+// ============================================================================
+{
+  const capture = async argv => {
+    let out = '';
+    const origWrite = process.stdout.write.bind(process.stdout);
+    process.stdout.write = chunk => { out += String(chunk); return true; };
+    try {
+      const code = await runCli(argv, testEnv);
+      return { code, out };
+    } finally {
+      process.stdout.write = origWrite;
+    }
+  };
+
+  const g0 = await capture(['get', '--json']);
+  assert.equal(g0.code, 0);
+  assert.equal(JSON.parse(g0.out).version, 0);
+
+  // Set hot key
+  const s1 = await capture(['set', 'progressOverlayOpacity', '80', '--expected-version', '0', '--json']);
+  assert.equal(s1.code, 0);
+  const s1Json = JSON.parse(s1.out);
+  assert.equal(s1Json.version, 1);
+  assert.equal(s1Json.restartRequired, false);
+
+  // Set restart key
+  const s2 = await capture(['set', 'toolPreset', 'lazy', '--expected-version', '1', '--json']);
+  assert.equal(s2.code, 0);
+  const s2Json = JSON.parse(s2.out);
+  assert.equal(s2Json.version, 2);
+  assert.equal(s2Json.restartRequired, true);
+
+  // Disallowed / sensitive keys MUST fail
+  await assert.rejects(() => runCli(['set', 'browserPath', 'C:\\evil.exe'], testEnv), /STANDALONE_SETTINGS_UNKNOWN_KEY/);
+  await assert.rejects(() => runCli(['set', 'progressOverlayOpacity', '85', '--expected-version', '0'], testEnv), /STANDALONE_SETTINGS_VERSION_CONFLICT/);
+
+  // Explicit human resume via CLI: invalid PID & missing target rejected without writing file; valid --pid & --all work
+  const resumePath = standaloneResumePath(testEnv);
+  await assert.rejects(() => runCli(['resume'], testEnv), /INVALID_RESUME_TARGET/);
+  await assert.rejects(() => runCli(['resume', '--pid', 'bad-pid'], testEnv), /INVALID_PID/);
+  await assert.rejects(() => runCli(['resume', '--pid', '0'], testEnv), /INVALID_PID/);
+  await assert.rejects(() => runCli(['resume', '--pid', '12abc'], testEnv), /INVALID_PID/);
+  assert.equal(existsSync(resumePath), false, 'Invalid --pid must NEVER write resume signal file');
+
+  const resPid = await capture(['resume', '--pid', '48364', '--json']);
+  assert.equal(resPid.code, 0);
+  const sigPid = readStandaloneResumeSignal(resumePath, 48364);
+  assert.equal(sigPid?.scope, 'pid');
+  assert.equal(sigPid?.targetPid, 48364);
+  assert.equal(readStandaloneResumeSignal(resumePath, 99999), null, 'Unrelated PID must not match single-PID resume');
+
+  // R2 P2-1: Sequential per-PID resumes MUST NOT overwrite each other, and TTL prunes stale signals!
+  const resPid2 = await capture(['resume', '--pid', '14200', '--json']);
+  assert.equal(resPid2.code, 0);
+  assert.equal(readStandaloneResumeSignal(resumePath, 48364)?.targetPid, 48364, 'First PID resume must survive second PID resume');
+  assert.equal(readStandaloneResumeSignal(resumePath, 14200)?.targetPid, 14200, 'Second PID resume must be readable');
+  assert.equal(readStandaloneResumeSignal(resumePath, 48364, { now: Date.now() + 20 * 60 * 1000 }), null, 'Expired resume signal must be ignored by TTL');
+
+  const resAll = await capture(['resume', '--all', '--json']);
+  assert.equal(resAll.code, 0);
+  const sigAll = readStandaloneResumeSignal(resumePath, 99999);
+  assert.equal(sigAll?.scope, 'all');
+  assert.equal(sigAll?.targetPid, null);
+
+  // Doctor is redacted and healthy
+  const doc = runStandaloneDoctor({ env: testEnv });
+  assert.equal(doc.ok, true);
+  assert.equal(doc.harnessNamespace, 'antigravity');
+}
+
+// ============================================================================
+// 2. Hardened localhost Web UI security invariants
+// ============================================================================
+{
+  const srv = await startSettingsWebServer({
+    env: testEnv,
+    idleSeconds: 60,
+    checkAcl: false,
+    checkUpdateFn: async ({ currentVersion }) => ({
+      ok: true,
+      packageName: 'dsh-computer-use-win',
+      currentVersion,
+      latestVersion: '0.7.1',
+      updateAvailable: true,
+      registry: 'https://registry.npmjs.org',
+      upgradeCommand: 'npm install -g dsh-computer-use-win@latest',
+    }),
+  });
+  try {
+    assert.equal(srv.host, `127.0.0.1:${srv.port}`);
+    assert.equal(srv.port > 0, true);
+
+    // 2A. Exact Host check (rejects DNS rebinding & localhost alias)
+    const badHost = await rawHttpRequest({ port: srv.port, reqPath: '/', headers: { Host: `evil.example:${srv.port}` } });
+    assert.equal(badHost.status, 403);
+    assert.equal(badHost.json?.error, 'FORBIDDEN_HOST');
+    const localhostAlias = await rawHttpRequest({ port: srv.port, reqPath: '/', headers: { Host: `localhost:${srv.port}` } });
+    assert.equal(localhostAlias.status, 403);
+
+    // 2B. Query parameters refused (prevents ?token=... leaks in history/Referer)
+    const queryRefused = await rawHttpRequest({ port: srv.port, reqPath: '/?token=abc', headers: { Host: srv.host } });
+    assert.equal(queryRefused.status, 400);
+    assert.equal(queryRefused.json?.error, 'QUERY_PARAMETERS_NOT_ALLOWED');
+
+    // 2C. Static shell headers & zero embedded data
+    const shell = await rawHttpRequest({ port: srv.port, reqPath: '/', headers: { Host: srv.host } });
+    assert.equal(shell.status, 200);
+    assert.equal(shell.headers['access-control-allow-origin'], undefined, 'Must emit ZERO CORS headers');
+    assert.equal(shell.headers['cache-control'], 'no-store');
+    assert.equal(shell.headers['referrer-policy'], 'no-referrer');
+    assert.equal(shell.headers['x-content-type-options'], 'nosniff');
+    assert.equal(shell.headers['x-frame-options'], 'DENY');
+    assert.match(String(shell.headers['content-security-policy']), /default-src 'none'/);
+    assert.equal(String(shell.headers['content-security-policy']).includes('unsafe-inline'), false, 'CSP must NOT allow unsafe-inline');
+    assert.equal(shell.text.includes('progressOverlayOpacity'), false, 'Static shell must contain ZERO settings data');
+    assert.equal(shell.text.includes(srv.pairCode), false, 'Static shell must never embed pairCode');
+
+    // 2D. Sensitive reads require X-WCU-Token
+    const unauthState = await rawHttpRequest({ port: srv.port, reqPath: '/api/state', headers: { Host: srv.host } });
+    assert.equal(unauthState.status, 401);
+    const unauthDoctor = await rawHttpRequest({ port: srv.port, reqPath: '/api/doctor', headers: { Host: srv.host } });
+    assert.equal(unauthDoctor.status, 401);
+    const unauthUpdate = await rawHttpRequest({ port: srv.port, reqPath: '/api/update-check', headers: { Host: srv.host } });
+    assert.equal(unauthUpdate.status, 401);
+
+    // 2E. Origin / Sec-Fetch-Site / Content-Type / body limit enforcement on POST
+    const badOrigin = await rawHttpRequest({
+      port: srv.port, method: 'POST', reqPath: '/api/pair',
+      headers: { Host: srv.host, Origin: 'http://evil.example', 'Content-Type': 'application/json' },
+      body: { pairCode: srv.pairCode },
+    });
+    assert.equal(badOrigin.status, 403);
+    assert.equal(badOrigin.json?.error, 'FORBIDDEN_ORIGIN');
+
+    const crossSite = await rawHttpRequest({
+      port: srv.port, method: 'POST', reqPath: '/api/pair',
+      headers: { Host: srv.host, Origin: srv.origin, 'Sec-Fetch-Site': 'cross-site', 'Content-Type': 'application/json' },
+      body: { pairCode: srv.pairCode },
+    });
+    assert.equal(crossSite.status, 403);
+    assert.equal(crossSite.json?.error, 'FORBIDDEN_FETCH_SITE');
+
+    const badCt = await rawHttpRequest({
+      port: srv.port, method: 'POST', reqPath: '/api/pair',
+      headers: { Host: srv.host, Origin: srv.origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'text/plain' },
+      body: JSON.stringify({ pairCode: srv.pairCode }),
+    });
+    assert.equal(badCt.status, 415);
+
+    const tooBig = await rawHttpRequest({
+      port: srv.port, method: 'POST', reqPath: '/api/pair',
+      headers: { Host: srv.host, Origin: srv.origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pad: 'a'.repeat(20 * 1024) }),
+    });
+    assert.equal(tooBig.status, 413);
+
+    // 2F. One-time pairCode exchange -> single-use!
+    const paired = await rawHttpRequest({
+      port: srv.port, method: 'POST', reqPath: '/api/pair',
+      headers: { Host: srv.host, Origin: srv.origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json' },
+      body: { pairCode: srv.pairCode },
+    });
+    assert.equal(paired.status, 200);
+    const token = paired.json?.token;
+    assert.ok(typeof token === 'string' && token.length >= 64);
+
+    // Replay of pairCode MUST fail!
+    const replay = await rawHttpRequest({
+      port: srv.port, method: 'POST', reqPath: '/api/pair',
+      headers: { Host: srv.host, Origin: srv.origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json' },
+      body: { pairCode: srv.pairCode },
+    });
+    assert.equal(replay.status, 401);
+    assert.equal(replay.json?.error, 'PAIR_CODE_EXPIRED_OR_USED');
+
+    const authHeaders = {
+      Host: srv.host,
+      Origin: srv.origin,
+      'Sec-Fetch-Site': 'same-origin',
+      'Content-Type': 'application/json',
+      'X-WCU-Token': token,
+    };
+
+    // 2G. Authenticated read + allowlisted write + unknown key rejection + 409 conflict + resume + reset + shutdown
+    const st = await rawHttpRequest({ port: srv.port, reqPath: '/api/state', headers: { Host: srv.host, 'X-WCU-Token': token } });
+    assert.equal(st.status, 200);
+    assert.equal(st.json.version, 2);
+
+    const updRes = await rawHttpRequest({ port: srv.port, reqPath: '/api/update-check', headers: { Host: srv.host, 'X-WCU-Token': token } });
+    assert.equal(updRes.status, 200);
+    assert.equal(updRes.json?.updateAvailable, true);
+    assert.equal(updRes.json?.latestVersion, '0.7.1');
+
+    const badField = await rawHttpRequest({
+      port: srv.port, method: 'POST', reqPath: '/api/settings', headers: authHeaders,
+      body: { expectedVersion: 2, patch: { browserPath: 'C:\\bad.exe' } },
+    });
+    assert.equal(badField.status, 400);
+    assert.equal(badField.json?.code, 'STANDALONE_SETTINGS_UNKNOWN_KEY');
+
+    const conflict = await rawHttpRequest({
+      port: srv.port, method: 'POST', reqPath: '/api/settings', headers: authHeaders,
+      body: { expectedVersion: 0, patch: { indicatorEnabled: false } },
+    });
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.json?.code, 'STANDALONE_SETTINGS_VERSION_CONFLICT');
+
+    const saved = await rawHttpRequest({
+      port: srv.port, method: 'POST', reqPath: '/api/settings', headers: authHeaders,
+      body: { expectedVersion: 2, patch: { indicatorEnabled: false, desktopTarget: 'quiet' } },
+    });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.json.version, 3);
+    assert.equal(saved.json.restartRequired, false);
+
+    // P1-2: Web POST /api/resume requires strict pid or explicit all: true
+    const badResumeEmpty = await rawHttpRequest({ port: srv.port, method: 'POST', reqPath: '/api/resume', headers: authHeaders, body: {} });
+    assert.equal(badResumeEmpty.status, 400);
+    const badResumePid = await rawHttpRequest({ port: srv.port, method: 'POST', reqPath: '/api/resume', headers: authHeaders, body: { pid: 'bad-pid' } });
+    assert.equal(badResumePid.status, 400);
+    const resumedPid = await rawHttpRequest({ port: srv.port, method: 'POST', reqPath: '/api/resume', headers: authHeaders, body: { pid: 48364 } });
+    assert.equal(resumedPid.status, 200);
+    assert.equal(resumedPid.json.scope, 'pid');
+    assert.equal(resumedPid.json.targetPid, 48364);
+    const resumed = await rawHttpRequest({ port: srv.port, method: 'POST', reqPath: '/api/resume', headers: authHeaders, body: { all: true } });
+    assert.equal(resumed.status, 200);
+    assert.equal(resumed.json.scope, 'all');
+    assert.ok(resumed.json.resumedAt > 0);
+
+    const docRes = await rawHttpRequest({ port: srv.port, reqPath: '/api/doctor', headers: { Host: srv.host, 'X-WCU-Token': token } });
+    assert.equal(docRes.status, 200);
+    assert.equal(docRes.json.ok, true);
+
+    const shut = await rawHttpRequest({ port: srv.port, method: 'POST', reqPath: '/api/shutdown', headers: authHeaders, body: {} });
+    assert.equal(shut.status, 200);
+    await new Promise(resolve => srv.server.once('close', resolve));
+  } finally {
+    await srv.close();
+  }
+}
+
+// 2H. Brute-force lockout on pairCode (5 bad guesses invalidate even the real code)
+{
+  const srv2 = await startSettingsWebServer({ env: testEnv, idleSeconds: 30, checkAcl: false });
+  try {
+    const hdrs = { Host: srv2.host, Origin: srv2.origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json' };
+    for (let i = 0; i < 5; i++) {
+      const bad = await rawHttpRequest({ port: srv2.port, method: 'POST', reqPath: '/api/pair', headers: hdrs, body: { pairCode: '0'.repeat(64) } });
+      assert.equal(bad.status, 401);
+    }
+    const locked = await rawHttpRequest({ port: srv2.port, method: 'POST', reqPath: '/api/pair', headers: hdrs, body: { pairCode: srv2.pairCode } });
+    assert.equal(locked.status, 401);
+    assert.equal(locked.json?.error, 'PAIR_CODE_EXPIRED_OR_USED');
+  } finally {
+    await srv2.close();
+  }
+}
+
+// 3. R1 P1-3: Default Web UI form round-trip sends ONLY changed keys & preserves explicit learningMode + direct mode
+{
+  const formEnv = { ...process.env, LOCALAPPDATA: localApp, USERPROFILE: scratch, WCU_HARNESS_ID: 'cursor' };
+  const srv3 = await startSettingsWebServer({ env: formEnv, idleSeconds: 30, checkAcl: false });
+  try {
+    const appJsRes = await rawHttpRequest({ port: srv3.port, reqPath: '/app.js', headers: { Host: srv3.host } });
+    assert.equal(appJsRes.status, 200);
+    const elements = new Map();
+    const makeEl = (tag = 'div', id = '') => {
+      const el = {
+        tagName: tag.toUpperCase(),
+        id,
+        className: '',
+        textContent: '',
+        value: '',
+        checked: false,
+        dataset: {},
+        children: [],
+        listeners: new Map(),
+        classList: {
+          add() {},
+          remove() {},
+        },
+        setAttribute() {},
+        appendChild(child) {
+          this.children.push(child);
+          if (child.id) elements.set(child.id, child);
+          if (this.tagName === 'SELECT' && child.tagName === 'OPTION') {
+            if (child.selected || this.children.length === 1) this.value = child.value;
+          }
+          return child;
+        },
+        addEventListener(ev, fn) { this.listeners.set(ev, fn); },
+      };
+      Object.defineProperty(el, 'textContent', {
+        get() { return this._tc || ''; },
+        set(v) { this._tc = String(v); if (v === '') this.children = []; },
+      });
+      if (id) elements.set(id, el);
+      return el;
+    };
+    for (const id of ['status-bar', 'hot-fields', 'restart-fields', 'settings-root', 'pair-box', 'pair-input', 'doctor-out', 'btn-pair', 'btn-save', 'btn-reset', 'btn-resume-pid', 'btn-resume-all', 'resume-pid', 'btn-doctor', 'btn-check-update', 'btn-shutdown']) {
+      makeEl('div', id);
+    }
+    let lastSettingsPatch = null;
+    const sandbox = {
+      location: { hash: `#pair=${srv3.pairCode}` },
+      history: { replaceState() {} },
+      document: {
+        getElementById: id => elements.get(id) || null,
+        createElement: tag => makeEl(tag),
+      },
+      fetch: async (url, opts = {}) => {
+        if (url === '/api/settings' && opts.body) lastSettingsPatch = JSON.parse(opts.body).patch;
+        const res = await rawHttpRequest({
+          port: srv3.port,
+          method: opts.method || 'GET',
+          reqPath: url,
+          headers: {
+            Host: srv3.host,
+            Origin: srv3.origin,
+            'Sec-Fetch-Site': 'same-origin',
+            ...(opts.headers || {}),
+          },
+          body: opts.body,
+        });
+        return { ok: res.status >= 200 && res.status < 300, status: res.status, json: async () => res.json };
+      },
+      console,
+    };
+    vm.runInNewContext(appJsRes.text, sandbox);
+    await new Promise(r => setTimeout(r, 150));
+
+    // Only uncheck progressOverlayEnabled and click Save!
+    const overlayEl = elements.get('f-progressOverlayEnabled');
+    assert.ok(overlayEl, 'Expected f-progressOverlayEnabled checkbox');
+    assert.equal(overlayEl.checked, true);
+    assert.equal(elements.get('f-learningMode')?.value, 'explicit');
+    assert.equal(elements.get('f-desktopTarget')?.value, '');
+    overlayEl.checked = false;
+    await elements.get('btn-save').listeners.get('click')();
+
+    assert.deepEqual(lastSettingsPatch, { progressOverlayEnabled: false }, 'Web UI must submit ONLY modified keys');
+    const disk = readStandaloneSettingsRecord(formEnv);
+    assert.deepEqual(disk.settings, { progressOverlayEnabled: false });
+    assert.equal(disk.effective.learningMode, 'explicit', 'Unmodified learningMode must stay explicit');
+    assert.equal(disk.effective.desktopTarget, null, 'Unmodified desktopTarget must stay unset');
+    const loaded = loadStandaloneStartupSettings(formEnv);
+    assert.equal(loaded.hasExplicitDesktopTarget, false, 'Saving overlay must NOT flip standalone default direct mode');
+  } finally {
+    await srv3.close();
+  }
+}
+
+// 4. R1 P1-4: Concurrent cross-process CLI saves with same --expected-version 0 -> strictly 1 succeeds, 1 conflicts
+{
+  const raceEnv = { ...process.env, LOCALAPPDATA: localApp, USERPROFILE: scratch, WCU_HARNESS_ID: 'windsurf' };
+  const spawnSet = (key, val) => new Promise(resolve => {
+    const child = spawn(process.execPath, [path.join(ROOT, 'mcp', 'settings-web.mjs'), 'set', key, val, '--expected-version', '0', '--json'], {
+      cwd: ROOT,
+      env: raceEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    let out = '', err = '';
+    child.stdout.on('data', d => { out += d; });
+    child.stderr.on('data', d => { err += d; });
+    child.on('exit', code => resolve({ code, out, err }));
+  });
+  const [r1, r2] = await Promise.all([
+    spawnSet('toolPreset', 'lite'),
+    spawnSet('learningMode', 'off'),
+  ]);
+  const winners = [r1, r2].filter(r => r.code === 0);
+  const losers = [r1, r2].filter(r => r.code !== 0);
+  assert.equal(winners.length, 1, `Expected strictly 1 winner in concurrent expected-version=0 race, got ${winners.length}`);
+  assert.equal(losers.length, 1);
+  assert.match(losers[0].err, /STANDALONE_SETTINGS_VERSION_CONFLICT/);
+  const finalRec = readStandaloneSettingsRecord(raceEnv);
+  assert.equal(finalRec.version, 1);
+  assert.equal(Object.keys(finalRec.settings).length, 1);
+
+  // R2 P1-2: OS-kernel lock NEVER steals a live holder's lock, AND immediately recovers on holder SIGKILL!
+  const { withLock } = await import('../mcp/experience.mjs');
+  const { writeStandaloneSettingsPatch } = await import('../mcp/standalone-settings.mjs');
+  const lockFileTarget = path.join(scratch, 'kernel-lock-settings.json');
+  const holderScript = `
+    import { withLock } from ${JSON.stringify(new URL('../mcp/experience.mjs', import.meta.url).href)};
+    const target = ${JSON.stringify(lockFileTarget)};
+    await withLock(target, async () => {
+      process.stdout.write('LOCKED\\n');
+      await new Promise(r => setTimeout(r, 60000));
+    });
+  `;
+  const holder = spawn(process.execPath, ['--input-type=module', '-e', holderScript], {
+    cwd: ROOT,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('holder lock timeout')), 5000);
+    holder.stdout.on('data', d => { if (String(d).includes('LOCKED')) { clearTimeout(t); resolve(); } });
+    holder.on('exit', c => { clearTimeout(t); reject(new Error(`holder exited early: ${c}`)); });
+  });
+  try {
+    await assert.rejects(
+      () => writeStandaloneSettingsPatch({ toolPreset: 'lite' }, { filePath: lockFileTarget, checkAcl: false, lockWaitMs: 350 }),
+      /STANDALONE_SETTINGS_LOCK_TIMEOUT/,
+      'Live kernel lock holder MUST NOT be stolen',
+    );
+  } finally {
+    holder.kill('SIGKILL');
+    await new Promise(r => holder.once('exit', r));
+  }
+  // Immediately after SIGKILL, OS kernel frees the IPC mutex -> next writer succeeds without manual cleanup!
+  const afterCrash = await writeStandaloneSettingsPatch({ toolPreset: 'lite' }, { filePath: lockFileTarget, checkAcl: false, lockWaitMs: 3000 });
+  assert.equal(afterCrash.version, 1);
+  assert.equal(afterCrash.settings.toolPreset, 'lite');
+
+  // R3 P1: A resume request already waiting for the lock MUST NOT clear a stop that happened afterward!
+  const { writeStandaloneResumeSignal } = await import('../mcp/standalone-settings.mjs');
+  const { TakeoverControl } = await import('../mcp/takeover.mjs');
+  for (const target of [{ all: true }, { pid: process.pid }]) {
+    const filePath = path.join(scratch, target.all ? 'pending-all.json' : 'pending-pid.json');
+    const control = new TakeoverControl({
+      standaloneMode: true,
+      standaloneResumeFile: filePath,
+      configFile: null,
+      activityFile: null,
+      stateFile: null,
+      computerUseDisabled: true,
+      testMode: true,
+    });
+    const request = () => writeStandaloneResumeSignal({ filePath, checkAcl: false, ...target });
+    let pending;
+    await withLock(filePath, async () => {
+      pending = request();
+      await new Promise(resolve => setTimeout(resolve, 15));
+      control.stopLocal();
+      await new Promise(resolve => setTimeout(resolve, 35));
+    });
+    await pending;
+    assert.equal(control.isStandaloneStopped(), true, 'Later stop must take precedence over an earlier queued resume');
+    await new Promise(resolve => setTimeout(resolve, 10));
+    await request();
+    assert.equal(control.isStandaloneStopped(), false, 'A fresh resume issued after stop still resumes cleanly');
+  }
+
+  // R3 P2: POST /api/resume returns HTTP 503 + STANDALONE_SETTINGS_LOCK_TIMEOUT when resume lock is held
+  const resumeLockEnv = { ...process.env, LOCALAPPDATA: localApp, USERPROFILE: scratch, WCU_HARNESS_ID: 'cline' };
+  const resumeTargetFile = standaloneResumePath(resumeLockEnv);
+  const srvLock = await startSettingsWebServer({ env: resumeLockEnv, idleSeconds: 60, checkAcl: false });
+  const rHolderScript = `
+    import { withLock } from ${JSON.stringify(new URL('../mcp/experience.mjs', import.meta.url).href)};
+    await withLock(${JSON.stringify(resumeTargetFile)}, async () => {
+      process.stdout.write('RESUME_LOCKED\\n');
+      await new Promise(r => setTimeout(r, 60000));
+    });
+  `;
+  const rHolder = spawn(process.execPath, ['--input-type=module', '-e', rHolderScript], {
+    cwd: ROOT,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('resume holder timeout')), 5000);
+      rHolder.stdout.on('data', d => { if (String(d).includes('RESUME_LOCKED')) { clearTimeout(t); resolve(); } });
+      rHolder.on('exit', c => { clearTimeout(t); reject(new Error(`resume holder exited: ${c}`)); });
+    });
+    const pairLock = await rawHttpRequest({
+      port: srvLock.port,
+      method: 'POST',
+      reqPath: '/api/pair',
+      headers: { Host: srvLock.host, Origin: srvLock.origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json' },
+      body: { pairCode: srvLock.pairCode },
+    });
+    const lockTok = pairLock.json?.token;
+    assert.ok(lockTok);
+    const lockedRes = await rawHttpRequest({
+      port: srvLock.port,
+      method: 'POST',
+      reqPath: '/api/resume',
+      headers: { Host: srvLock.host, Origin: srvLock.origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', 'X-WCU-Token': lockTok },
+      body: { pid: 48364 },
+    });
+    assert.equal(lockedRes.status, 503, `Expected 503 on resume lock timeout, got ${lockedRes.status}`);
+    assert.equal(lockedRes.json?.code, 'STANDALONE_SETTINGS_LOCK_TIMEOUT');
+  } finally {
+    rHolder.kill('SIGKILL');
+    await new Promise(r => rHolder.once('exit', r));
+    await srvLock.close();
+  }
+}
+
+// 5. Generic hostPreferences extension contract (P1-3 preflight + partialSuccess, P1-4 sibling gate, P2 strict versions)
+{
+  const hpEnv = { ...process.env, LOCALAPPDATA: localApp, USERPROFILE: scratch, WCU_HARNESS_ID: 'antigravity' };
+  let toggleState = false;
+  let hostVer = 0;
+  let applyCalls = 0;
+  let forcePreflightFail = false;
+  let forceApplyFail = false;
+  const srvHp = await startSettingsWebServer({
+    env: hpEnv,
+    idleSeconds: 60,
+    checkAcl: false,
+    hostPreferences: {
+      title: 'Test Host',
+      version: () => hostVer,
+      items: () => [{
+        id: 'preferExternalBrowser',
+        section: 'browser',
+        type: 'boolean',
+        label: '优先使用外部本地浏览器',
+        description: '测试描述',
+        badge: '推荐',
+        value: toggleState,
+      }],
+      preflight: async (_patch, { expectedVersion } = {}) => {
+        if (expectedVersion !== undefined && expectedVersion !== hostVer) {
+          throw Object.assign(new Error('HOST_PREFERENCE_VERSION_CONFLICT'), { code: 'HOST_PREFERENCE_VERSION_CONFLICT', currentHostVersion: hostVer });
+        }
+        if (forcePreflightFail) {
+          throw Object.assign(new Error('FOREIGN_PLUGIN_CONFLICT'), { code: 'FOREIGN_PLUGIN_CONFLICT' });
+        }
+      },
+      apply: async (patch, { expectedVersion } = {}) => {
+        applyCalls += 1;
+        if (expectedVersion !== undefined && expectedVersion !== hostVer) {
+          throw Object.assign(new Error('HOST_PREFERENCE_VERSION_CONFLICT'), { code: 'HOST_PREFERENCE_VERSION_CONFLICT', currentHostVersion: hostVer });
+        }
+        if (forceApplyFail) {
+          throw Object.assign(new Error('HOST_PREFERENCE_VERSION_CONFLICT'), { code: 'HOST_PREFERENCE_VERSION_CONFLICT', currentHostVersion: hostVer + 1 });
+        }
+        if (Object.hasOwn(patch, 'preferExternalBrowser')) toggleState = Boolean(patch.preferExternalBrowser);
+        hostVer += 1;
+        return { applied: Object.keys(patch), hostVersion: hostVer, message: 'host-ok' };
+      },
+    },
+  });
+  try {
+    const pair = await rawHttpRequest({
+      port: srvHp.port,
+      method: 'POST',
+      reqPath: '/api/pair',
+      headers: { Host: srvHp.host, Origin: srvHp.origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json' },
+      body: { pairCode: srvHp.pairCode },
+    });
+    const tok = pair.json?.token;
+    assert.ok(tok);
+    const hdrs = { Host: srvHp.host, Origin: srvHp.origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', 'X-WCU-Token': tok };
+
+    const st0 = await rawHttpRequest({ port: srvHp.port, reqPath: '/api/state', headers: { Host: srvHp.host, 'X-WCU-Token': tok } });
+    assert.equal(st0.status, 200);
+    assert.equal(st0.json.harnessNamespace, 'antigravity');
+    assert.equal(st0.json.harnessDisplayName, 'Antigravity');
+    assert.equal(st0.json.defaultIndicatorTexts?.zh, 'Antigravity 正在使用你的电脑');
+    assert.equal(st0.json.defaultIndicatorTexts?.en, 'Antigravity is using your computer');
+    assert.equal(st0.json.effective.indicatorText.includes('DeepSeek Harness'), false, 'Standalone Antigravity default indicatorText must never say DeepSeek Harness');
+    assert.equal(st0.json.effective.indicatorText.includes('Antigravity'), true, 'Standalone Antigravity default indicatorText must reflect Antigravity brand');
+    assert.equal(
+      readStandaloneSettingsRecord({ ...hpEnv, WCU_HARNESS_ID: 'cursor' }).effective.indicatorText.includes('Cursor'),
+      true,
+      'Standalone Cursor default indicatorText must reflect Cursor brand',
+    );
+    assert.equal(st0.json.hostPreferences?.items?.[0]?.id, 'preferExternalBrowser');
+    assert.equal(st0.json.hostPreferences?.items?.[0]?.value, false);
+    assert.equal(st0.json.hostPreferences?.version, 0);
+
+    // P2: Non-numeric expectedVersion / expectedHostVersion MUST be rejected with 400
+    const badExpVer = await rawHttpRequest({
+      port: srvHp.port, method: 'POST', reqPath: '/api/settings', headers: hdrs,
+      body: { expectedVersion: 'not-a-number', patch: {}, hostPatch: { preferExternalBrowser: true } },
+    });
+    assert.equal(badExpVer.status, 400);
+    assert.equal(badExpVer.json?.code, 'INVALID_EXPECTED_VERSION');
+    const badHostExpVer = await rawHttpRequest({
+      port: srvHp.port, method: 'POST', reqPath: '/api/settings', headers: hdrs,
+      body: { expectedVersion: st0.json.version, expectedHostVersion: 'bad', patch: {}, hostPatch: { preferExternalBrowser: true } },
+    });
+    assert.equal(badHostExpVer.status, 400);
+    assert.equal(badHostExpVer.json?.code, 'INVALID_EXPECTED_VERSION');
+
+    // Reject unknown host preference key and non-boolean value BEFORE touching anything
+    const badHostKey = await rawHttpRequest({
+      port: srvHp.port, method: 'POST', reqPath: '/api/settings', headers: hdrs,
+      body: { expectedVersion: st0.json.version, patch: {}, hostPatch: { unknownKey: true } },
+    });
+    assert.equal(badHostKey.status, 400);
+    assert.equal(badHostKey.json?.code, 'INVALID_HOST_PREFERENCE');
+    const badHostType = await rawHttpRequest({
+      port: srvHp.port, method: 'POST', reqPath: '/api/settings', headers: hdrs,
+      body: { expectedVersion: st0.json.version, patch: {}, hostPatch: { preferExternalBrowser: 'yes' } },
+    });
+    assert.equal(badHostType.status, 400);
+    assert.equal(badHostType.json?.code, 'INVALID_HOST_PREFERENCE');
+    assert.equal(applyCalls, 0);
+
+    // P1-3: Mixed save where host preflight fails MUST NOT mutate standalone-settings.json!
+    forcePreflightFail = true;
+    const beforeVer = st0.json.version;
+    const beforeInd = st0.json.effective.indicatorEnabled;
+    const mixedPreflightFail = await rawHttpRequest({
+      port: srvHp.port, method: 'POST', reqPath: '/api/settings', headers: hdrs,
+      body: { expectedVersion: beforeVer, expectedHostVersion: 0, patch: { indicatorEnabled: !beforeInd }, hostPatch: { preferExternalBrowser: true } },
+    });
+    forcePreflightFail = false;
+    assert.equal(mixedPreflightFail.status, 400);
+    assert.equal(mixedPreflightFail.json?.code, 'FOREIGN_PLUGIN_CONFLICT');
+    assert.equal(mixedPreflightFail.json?.partialSuccess, undefined);
+    const stAfterRefused = await rawHttpRequest({ port: srvHp.port, reqPath: '/api/state', headers: { Host: srvHp.host, 'X-WCU-Token': tok } });
+    assert.equal(stAfterRefused.json.version, beforeVer, 'Main settings version must remain unchanged when host preflight fails');
+    assert.equal(stAfterRefused.json.effective.indicatorEnabled, beforeInd, 'Main settings value must remain unchanged when host preflight fails');
+
+    // Optimistic version conflict on main OR host MUST block apply
+    const staleHost = await rawHttpRequest({
+      port: srvHp.port, method: 'POST', reqPath: '/api/settings', headers: hdrs,
+      body: { expectedVersion: beforeVer + 99, patch: {}, hostPatch: { preferExternalBrowser: true } },
+    });
+    assert.equal(staleHost.status, 409);
+    const staleHostVer = await rawHttpRequest({
+      port: srvHp.port, method: 'POST', reqPath: '/api/settings', headers: hdrs,
+      body: { expectedVersion: beforeVer, expectedHostVersion: 5, patch: {}, hostPatch: { preferExternalBrowser: true } },
+    });
+    assert.equal(staleHostVer.status, 409);
+    assert.equal(staleHostVer.json?.code, 'HOST_PREFERENCE_VERSION_CONFLICT');
+    assert.equal(applyCalls, 0);
+
+    // Valid hostPatch-only save works without bumping standalone version, bumps hostVersion to 1
+    const okHost = await rawHttpRequest({
+      port: srvHp.port, method: 'POST', reqPath: '/api/settings', headers: hdrs,
+      body: { expectedVersion: beforeVer, expectedHostVersion: 0, patch: {}, hostPatch: { preferExternalBrowser: true } },
+    });
+    assert.equal(okHost.status, 200);
+    assert.equal(applyCalls, 1);
+    assert.equal(toggleState, true);
+    assert.equal(okHost.json.hostPreferences?.items?.[0]?.value, true);
+    assert.equal(okHost.json.hostPreferences?.version, 1);
+    assert.equal(okHost.json.hostMessage, 'host-ok');
+    assert.equal(okHost.json.version, beforeVer);
+
+    // P2: Stale host write with expectedHostVersion: 0 now gets 409 HOST_PREFERENCE_VERSION_CONFLICT!
+    const staleSecond = await rawHttpRequest({
+      port: srvHp.port, method: 'POST', reqPath: '/api/settings', headers: hdrs,
+      body: { expectedVersion: beforeVer, expectedHostVersion: 0, patch: {}, hostPatch: { preferExternalBrowser: false } },
+    });
+    assert.equal(staleSecond.status, 409);
+    assert.equal(staleSecond.json?.code, 'HOST_PREFERENCE_VERSION_CONFLICT');
+    assert.equal(staleSecond.json?.currentHostVersion, 1);
+
+    // P1-3: Rare mid-flight host apply failure AFTER main save returns partialSuccess + new version/effective cleanly!
+    forceApplyFail = true;
+    const partialRes = await rawHttpRequest({
+      port: srvHp.port, method: 'POST', reqPath: '/api/settings', headers: hdrs,
+      body: { expectedVersion: beforeVer, expectedHostVersion: 1, patch: { indicatorEnabled: !beforeInd }, hostPatch: { preferExternalBrowser: false } },
+    });
+    forceApplyFail = false;
+    assert.equal(partialRes.status, 409);
+    assert.equal(partialRes.json?.partialSuccess, true);
+    assert.equal(partialRes.json?.mainSaved, true);
+    assert.equal(partialRes.json?.version, beforeVer + 1);
+    assert.equal(partialRes.json?.effective?.indicatorEnabled, !beforeInd);
+  } finally {
+    await srvHp.close();
+  }
+
+  // P1-4: Pre-import sibling layout & WCU_DSH_HOST guard!
+  assert.equal(
+    await loadOptionalSiblingHostPreferences(
+      { ...hpEnv, WCU_HARNESS_ID: 'antigravity' },
+      { rawEnv: { ...hpEnv, WCU_DSH_HOST: '1' } },
+    ),
+    null,
+    'WCU_DSH_HOST=1 in rawEnv must block sibling kit loading BEFORE import',
+  );
+  const dshPrefix = path.join(scratch, 'dsh-profile-prefix');
+  const dshMain = path.join(dshPrefix, 'node_modules', 'dsh-computer-use-win');
+  const dshKit = path.join(dshPrefix, 'node_modules', 'dsh-computer-use-win-harnesses', 'lib');
+  mkdirSync(dshMain, { recursive: true });
+  mkdirSync(dshKit, { recursive: true });
+  const { writeFileSync } = await import('node:fs');
+  writeFileSync(path.join(dshPrefix, 'package.json'), JSON.stringify({ name: 'dsh-desktop', dsh: { profile: true } }), 'utf8');
+  writeFileSync(path.join(dshPrefix, 'node_modules', 'dsh-computer-use-win-harnesses', 'package.json'), JSON.stringify({ name: 'dsh-computer-use-win-harnesses', version: '0.7.0', exports: { '.': './lib/install-harness.mjs' } }), 'utf8');
+  writeFileSync(path.join(dshKit, 'install-harness.mjs'), 'throw new Error("MUST_NEVER_BE_IMPORTED_FROM_DSH_PROFILE");\n', 'utf8');
+  assert.equal(
+    await loadOptionalSiblingHostPreferences({ ...hpEnv, WCU_HARNESS_ID: 'antigravity' }, { rawEnv: hpEnv, packageRoot: dshMain }),
+    null,
+    'DSH profile / project-local prefix must refuse BEFORE importing sibling kit',
+  );
+}
+
+console.log('PASS v7-tierA-settings-cli-web');

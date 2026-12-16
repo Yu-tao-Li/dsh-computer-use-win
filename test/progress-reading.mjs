@@ -107,6 +107,12 @@ try{
  data={...history,status:'stopped'};status=await show();assert.ok(status.progressContent.startsWith('DSH · 已停止 · 第 3 步'));
  data={...history,status:'acting',endedAt:0,action:'截图查看页面'};status=await show();
  assert.ok(status.progressContent.startsWith('DSH · 第 3 步 · 执行中\n截图查看页面'),status.progressContent.slice(0,60));
+ data={...history,step:11,status:'thinking',endedAt:0,action:'',brief:'读取最近 10 封邮件内容'};status=await show();
+ assert.ok(status.progressContent.startsWith('DSH · 第 11 步 · 读取最近 10 封邮件内容 · 思考中\n\n'),status.progressContent.slice(0,80));
+ data={...history,step:11,status:'acting',endedAt:0,action:'点击页面元素',brief:'读取最近 10 封邮件内容'};status=await show();
+ assert.ok(status.progressContent.startsWith('DSH · 第 11 步 · 读取最近 10 封邮件内容 · 执行中\n点击页面元素'),status.progressContent.slice(0,80));
+ data={...history,step:11,status:'acting',endedAt:0,action:'点击页面元素',brief:'点击页面元素'};status=await show();
+ assert.ok(status.progressContent.startsWith('DSH · 第 11 步 · 点击页面元素 · 执行中\n\n'),status.progressContent.slice(0,80));
  data={...history,displayMode:'summary',summaries:[],summaryStatus:'working'};status=await show();
  assert.ok(status.progressReading.text.startsWith('第 1 步 · 打开新标签页\n第 2 步'),'Before the first summary the step names stand in');
  assert.ok(status.progressReading.text.endsWith('正在总结结果…'));
@@ -130,6 +136,8 @@ try{
  data={...english,status:'failed'};status=await show();assert.ok(status.progressContent.startsWith('DSH · Error · step 3'));
  data={...english,status:'acting',endedAt:0,action:'Screenshot of the page'};status=await show();
  assert.ok(status.progressContent.startsWith('DSH · Step 3 · Acting\nScreenshot of the page'),status.progressContent.slice(0,60));
+ data={...english,step:11,status:'thinking',endedAt:0,action:'',brief:'Read recent 10 emails'};status=await show();
+ assert.ok(status.progressContent.startsWith('DSH · Step 11 · Read recent 10 emails · Thinking\n\n'),status.progressContent.slice(0,80));
  data={...english,displayMode:'summary',summaries:[],summaryStatus:'unavailable'};status=await show();
  assert.ok(status.progressReading.text.includes('Step 3\nNo summary right now; showing the steps.\nReply\nReached the bottom of the page.'),status.progressReading.text);
  data={...english,displayMode:'summary',summaries:[{step:2,text:'Opened the search page.',final:false},{step:3,text:'Reached the bottom.',final:true}]};status=await show();
@@ -153,6 +161,8 @@ try{
  assert.equal(status.progressReading.text,'Сводка ИИ · результат\nРезультат подтверждён.');
  data={step:3,status:'waiting',tool:'',reasoning:'',reply:''};status=await show();
  assert.equal(status.progressReading.text,'Жду вывода DSH…');
+ data={step:11,status:'thinking',tool:'',action:'',brief:'Прочитать 10 писем',reasoning:'',reply:''};status=await show();
+ assert.ok(status.progressContent.startsWith('DSH · шаг 11 · Прочитать 10 писем · Думает\n\n'),status.progressContent.slice(0,80));
  control.locale='zh';
  // The lock button. Resting the user's own pointer on the padlock unlocks the
  // window for adjusting; DSH's pointer never does (injected input, or a cursor

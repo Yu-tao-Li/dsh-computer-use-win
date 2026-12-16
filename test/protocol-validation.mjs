@@ -13,21 +13,24 @@ try{
  const visit=schema=>{for(const key of Object.keys(schema))assert(supported.has(key),'Unsupported schema keyword '+key);for(const child of Object.values(schema.properties??{}))visit(child);if(schema.items)visit(schema.items);};
  for(const tool of schemas)visit(tool.inputSchema);
  const keySchema=schemas.find(tool=>tool.name==='windows_computer_use_keypress').inputSchema;
- assert.equal(keySchema.properties.thenKeys.maxItems,19);
+ assert.equal(keySchema.properties.thenKeys.maxItems,40);
  assert.equal(keySchema.properties.intervalMs.default,60);
  for(const args of [
   {keys:['alt','h'],thenKeys:[]},
   {keys:['alt','h'],thenKeys:[['ctrl','a','b']]},
   {keys:['alt','h'],thenKeys:[['o']],dispatch:'background'},
-  {keys:['alt','h'],thenKeys:[['o']],browserTab:'t1a'},
+  {keys:['alt','h'],thenKeys:[['o']],holdMs:100,browserTab:'t1a'},
   {keys:['alt','h'],thenKeys:[['o']],intervalMs:'60'},
+  {keys:['a'],thenKeys:Array.from({length:21},()=>['b']),intervalMs:500},
+  {keys:['a'],thenKeys:[['win','r']]},
+  {keys:['a'],thenKeys:[['meta','k']]},
  ]){
   const result=await client.call('windows_computer_use_keypress',args);assert.equal(result.isError,true);assert.match(text(result),/INVALID_ARGUMENTS/);
  }
  // plan and task: display-only arguments for the chat's task list. Every tool
  // but health and tools takes them; they are checked, then dropped before the action.
  for(const tool of schemas){const props=tool.inputSchema.properties??{},expected=!['windows_computer_use_health','windows_computer_use_tools'].includes(tool.name);assert.equal(Object.hasOwn(props,'plan'),expected,tool.name);assert.equal(Object.hasOwn(props,'task'),expected,tool.name);}
- for(const [args,pattern] of [[{milliseconds:1,task:0},/task must be >= 1/],[{milliseconds:1,plan:'x'},/plan must be an array/],[{milliseconds:1,plan:['x'.repeat(41)]},/at most 40/],[{milliseconds:1,plan:Array(9).fill('x')},/too many items/]]){
+ for(const [args,pattern] of [[{milliseconds:1,task:0},/task must be >= 1/],[{milliseconds:1,plan:'x'},/plan must be an array/],[{milliseconds:1,plan:['x'.repeat(81)]},/at most 80/],[{milliseconds:1,plan:Array(9).fill('x')},/too many items/]]){
   const bad=await client.call('windows_computer_use_wait',args);assert.equal(bad.isError,true);assert.match(text(bad),pattern);
  }
  {const planned=await client.call('windows_computer_use_wait',{milliseconds:1,plan:['打开 Edge','搜索'],task:2});assert.notEqual(planned.isError,true,text(planned));}

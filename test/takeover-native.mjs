@@ -99,7 +99,7 @@ try {
       if(onTopShown)await until(async()=>(await window()).topmost,'A point elsewhere must bring the DSH window forward again');
       await control.end();
       await until(async()=>!(await control.command('status')).hostCompact,'The DSH window must return after the turn');
-      const after=await window();
+      const after=await until(async()=>{const v=await window();return !v.topmost&&['x','y','width','height'].every(side=>Math.abs(v[side]-before[side])<=2)&&v;},'Back in place after the turn');
       assert.equal(after.topmost,false,'No longer on top after the turn');
       for(const side of ['x','y','width','height'])assert.ok(Math.abs(after[side]-before[side])<=2,`Back in place (${side}): `+JSON.stringify({before,after}));
     }finally{
@@ -136,6 +136,7 @@ try {
       const raised=(await control.command('status')).hostCompactRaises;
       const held=await control.command('capture_begin');
       assert.equal(held.hostCompactHeld,true,'A screenshot holds the DSH window back');
+      await until(async()=>!(await window()).topmost,'The DSH window is not on top during a screenshot',1500);
       assert.equal((await window()).topmost,false,'The DSH window is not on top during a screenshot');
       await control.command('capture_end');
       assert.equal((await control.command('status')).hostCompactHeld,false);
@@ -281,9 +282,8 @@ try {
   await control.command('test_render_pointer',{path:cursorPreview});
   const negative=await control.command('test_pointer_layout',{x:-1000,y:100,left:-1920,top:0,width:1920,height:1080,scale:1.5});
   assert.equal(negative.left+69,-1000);assert.equal(negative.top+66,100);assert.equal(negative.width,144);
-  // The banner pill follows the preview drawn on a 1280-wide screen: it grows
-  // with the screen's width, between its CSS size and 1.5 times that.
-  for(const [width,scale,want] of [[2560,1.5,2],[1920,1,1.5],[1280,1,1],[1366,1,1366/1280],[3840,1.5,2.25],[1920,1.5,1.5]])
+  // All hosts share one DPI-based banner, including on wide and mixed-DPI displays.
+  for(const [width,scale,want] of [[2560,1.5,1.5],[1920,1,1],[1280,1,1],[1366,1.25,1.25],[3840,1.5,1.5],[1920,1.5,1.5],[3840,2,2],[1024,0,1]])
     assert.ok(Math.abs((await control.command('test_pill_scale',{width,scale})).scale-want)<1e-4,`pill scale for ${width}px at ${scale}`);
   const edge=await control.command('test_pointer_layout',{x:1919,y:1079,scale:2});
   assert.equal(edge.left+92,1919);assert.equal(edge.top+88,1079);

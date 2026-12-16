@@ -56,7 +56,9 @@ public static class ClipboardRequesterProbe {
       }
       System.Windows.Forms.Clipboard.SetText("original before monitor");
       using(var lease=new WcuClipboardLease("monitored text",true,pid)){
-       if(Read(System.IntPtr.Zero)!="monitored text")throw new System.Exception("Monitor did not read delayed text");
+       var peek=Read(System.IntPtr.Zero);
+       if(!string.IsNullOrEmpty(peek))throw new System.Exception("RED-13: Anonymous monitor must not receive delayed plaintext");
+       if(lease.RejectedRequestCount<1)throw new System.Exception("RED-13: Rejected anonymous monitor request was not counted");
        lease.Dispose();
        lease.Complete(1500);
        if(!lease.Restored||System.Windows.Forms.Clipboard.GetText()!="original before monitor")
@@ -69,20 +71,20 @@ public static class ClipboardRequesterProbe {
        if(!lease.IsCompleted||System.Windows.Forms.Clipboard.ContainsText())
         throw new System.Exception("Cancellation populated an empty clipboard");
       }
-      // A remote clipboard monitor can consume delayed text before Ctrl+V.
-      // No second WM_RENDERFORMAT occurs when the edit subsequently pastes.
+      // RED-13: An anonymous clipboard monitor probing before Ctrl+V is denied plaintext,
+      // leaving the delayed payload intact for the authorized native edit to paste and restore.
       foreach(var edit in new System.Windows.Forms.TextBoxBase[]{new SlowEdit{Multiline=true},new System.Windows.Forms.RichTextBox()}){
        using(edit){
         var editWindow=edit.Handle;
         System.Windows.Forms.Clipboard.SetText("old monitor fixture");
         using(var lease=new WcuClipboardLease("new\r\nmonitor fixture",true,pid)){
-         if(Read(System.IntPtr.Zero)!="new\r\nmonitor fixture")throw new System.Exception("Monitor did not materialize text");
+         var peek=Read(System.IntPtr.Zero);
+         if(!string.IsNullOrEmpty(peek))throw new System.Exception("RED-13: Anonymous monitor must not materialize plaintext");
          if(lease.Complete(0))throw new System.Exception("An unknown monitor was mistaken for the recipient");
          if(!lease.TryPasteNative(editWindow))throw new System.Exception("Native edit paste was not dispatched");
          lease.Complete(1000);
          if(edit.Text.Replace("\r\n","\n")!="new\nmonitor fixture")throw new System.Exception("Native edit received wrong text: "+edit.GetType().Name+"="+edit.Text);
          if(!lease.IsCompleted||!lease.NativePasteCompleted||!lease.Restored)throw new System.Exception("Monitor-first paste did not restore the clipboard");
-         if(lease.RequestProcessId!=0)throw new System.Exception("The monitor must not be reported as a confirmed target read");
          if(System.Windows.Forms.Clipboard.GetText()!="old monitor fixture")throw new System.Exception("Monitor-first previous content not restored");
         }
        }
@@ -100,7 +102,8 @@ public static class ClipboardRequesterProbe {
        if(lease.TryPasteNative(window))throw new System.Exception("A custom window must retain the keyboard paste path");
        lease.MarkPasteSent(window);
        lease.Dispose();lease.Complete(1000);
-       if(lease.Restored||System.Windows.Forms.Clipboard.GetText()!="new unsupported fixture")throw new System.Exception("Unconfirmed paste must remain available for a slow consumer");
+       // RED-13: Closing an unconfirmed lease must restore the user's previous clipboard instead of stranding undelivered plaintext.
+       if(!lease.Restored||System.Windows.Forms.Clipboard.GetText()!="old unsupported fixture")throw new System.Exception("Unconfirmed lease close must restore previous clipboard");
       }
       System.Threading.Thread.Sleep(100);
      }
@@ -108,7 +111,7 @@ public static class ClipboardRequesterProbe {
    });
    worker.IsBackground=true;worker.SetApartmentState(System.Threading.ApartmentState.STA);worker.Start();
    if(!worker.Join(8000))throw new System.TimeoutException("Clipboard requester fixture hung");
-   if(failure!=null)throw new System.Exception("Requester fixture failed",failure);
+   if(failure!=null)throw new System.Exception("Requester fixture failed: "+failure.Message,failure);
   }finally{SetProcessWindowStation(original);if(desktop!=System.IntPtr.Zero)CloseDesktop(desktop);CloseWindowStation(station);}
  }
 }

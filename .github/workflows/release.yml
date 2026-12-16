@@ -37,8 +37,10 @@ jobs:
         shell: pwsh
         run: |
           $pkg = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          $kit = (Get-Content -Raw packages/harness-kit/package.json | ConvertFrom-Json).version
           $tag = "${{ github.ref_name }}".TrimStart('v')
           if ($pkg -ne $tag) { throw "Tag $tag does not match package.json version $pkg" }
+          if ($kit -ne $tag) { throw "Tag $tag does not match packages/harness-kit/package.json version $kit" }
 
       - name: Check npm supports trusted publishing
         shell: pwsh
@@ -51,6 +53,9 @@ jobs:
 
       - name: Verify build and pack hygiene
         run: npm run check:pack
+
+      - name: Verify pinned optional harness-kit tarball matches on npm
+        run: node scripts/verify-harness-kit-published.mjs
 
       - name: Publish to npm
         run: npm publish

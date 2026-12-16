@@ -39,7 +39,7 @@ const report = {};
 // ---------------------------------------------------------------------------
 {
   const manifest = JSON.parse(await readExt('manifest.json'));
-  assert.equal(manifest.version, '0.1.2');
+  assert.equal(manifest.version, '0.2.0');
   assert.deepEqual(
     [...manifest.permissions].sort(),
     ['alarms', 'debugger', 'nativeMessaging', 'sidePanel', 'storage', 'tabGroups', 'tabs'],
@@ -1437,8 +1437,10 @@ async function createExtensionHarness() {
       set value(v) { this._val = String(v); }
     },
     HTMLSelectElement: class HTMLSelectElement {
-      get value() { return this._val ?? ''; }
-      set value(v) { this._val = String(v); }
+      get selectedOptions() { return this.options.filter(o => o.selected); }
+      set selectedIndex(index) { this.options.forEach((o, i) => { o.selected = i === index; }); }
+      get value() { return this.selectedOptions[0]?.value ?? ''; }
+      set value(v) { this.selectedIndex = this.options.findIndex(o => o.value === v); }
     }
   });
   domCtx.globalThis = domCtx;
@@ -1542,7 +1544,7 @@ async function createExtensionHarness() {
     const grants = consumeGrantSnapshot(tok, 'windows_computer_use_batch', runArgs, secret, new Map(), Date.now(), undefined, { env }).grants;
     const extTab = { key: 'tsv', targetId: 'tgt-sv', url: 'https://erp.example.test/form', closed: false, browser: { source: 'extension', key: 'b2', connectionId: 'c2', status: 'connected', workflowRecording: true, workflowReplay: true, cdp: { closed: false } } };
 
-    for (const [extReason, expectedReason] of [['set_value_exception', 'WORKFLOW_SET_VALUE_FAILED'], ['control_readonly', 'WORKFLOW_MANUAL_BARRIER'], ['unsupported_control', 'WORKFLOW_MANUAL_BARRIER']]) {
+    for (const [extReason, expectedReason] of [['set_value_exception', 'WORKFLOW_SET_VALUE_FAILED'], ['control_readonly', 'WORKFLOW_MANUAL_BARRIER'], ['unsupported_control', 'WORKFLOW_MANUAL_BARRIER'], ['option_ambiguous', 'WORKFLOW_MANUAL_BARRIER']]) {
       const res = await executeBrowserWorkflow({ operation: 'run', name: 'SetValFlow' }, def, {
         lane: {
           send: async (_t, m) => {

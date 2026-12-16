@@ -4,7 +4,7 @@ import { accessSync, chmodSync, closeSync, constants, existsSync, lstatSync, mkd
 import os from 'node:os';
 import path from 'node:path';
 import { isGeckoExecutable } from './browser-detection.mjs';
-import { linuxPath } from './takeover.mjs';
+import { linuxPath } from './platform-env.mjs';
 
 const readText = file => {
   try { return readFileSync(file, 'utf8'); } catch { return ''; }

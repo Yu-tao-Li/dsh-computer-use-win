@@ -68,7 +68,11 @@ assert.equal(Object.is(unit.apply(s0, { type: 'command/run', data: { name: 'winc
 const s1 = unit.apply(s0, { type: 'command/run', data: { name: 'wincu', args: ' off' } });
 assert.deepEqual(s1, { computerUse: false, browser: false });
 assert.equal(Object.is(unit.apply(s1, { type: 'command/run', data: { name: 'wincu', args: ' off' } }), s1), true, 'Idempotent transition preserves Object.is');
-assert.deepEqual(unit.schema.parse(unit.view(s1)), { computerUse: false, browser: false, globalComputerUse: true, globalBrowser: true, overrideComputerUse: false, overrideBrowser: false });
+assert.deepEqual(unit.schema.parse(unit.view(s1)), {
+  enabled: false, savedWincuDesktop: false, savedWincuBrowser: false, priorCuwinUsage: false,
+  computerUse: false, browser: false, globalComputerUse: true, globalBrowser: true, overrideComputerUse: false, overrideBrowser: false,
+  desktopEngine: 'wincu', effectiveDesktopEngine: 'none', overrideDesktopEngine: null, officialCuaAvailable: false, wincuDesktop: false, officialDesktop: false,
+});
 
 const s2 = unit.apply(s1, { type: 'command/run', data: { name: 'wincu', args: ' browser on' } });
 assert.deepEqual(s2, { computerUse: false, browser: true });
@@ -99,8 +103,15 @@ assert.deepEqual(unitCUOff.view({ computerUse: true, browser: true }), {
   browser: true,
   globalComputerUse: false,
   globalBrowser: true,
+  enabled: true, savedWincuDesktop: true, savedWincuBrowser: true, priorCuwinUsage: false,
   overrideComputerUse: true,
   overrideBrowser: true,
+  desktopEngine: 'wincu',
+  effectiveDesktopEngine: 'none',
+  overrideDesktopEngine: null,
+  officialCuaAvailable: false,
+  wincuDesktop: false,
+  officialDesktop: false,
 });
 assert.deepEqual(parseWincuCommandArgs('browser off', { computerUse: null, browser: null }, globalCUOff), {
   computerUse: null,
@@ -125,8 +136,15 @@ assert.deepEqual(unitPartialInherit.view(partialState), {
   browser: false,
   globalComputerUse: false,
   globalBrowser: true,
+  enabled: true, savedWincuDesktop: true, savedWincuBrowser: false, priorCuwinUsage: false,
   overrideComputerUse: null,
   overrideBrowser: false,
+  desktopEngine: 'wincu',
+  effectiveDesktopEngine: 'none',
+  overrideDesktopEngine: null,
+  officialCuaAvailable: false,
+  wincuDesktop: false,
+  officialDesktop: false,
 });
 activeGlobalForUnit = global;
 assert.deepEqual(unitPartialInherit.view(partialState), {
@@ -134,8 +152,15 @@ assert.deepEqual(unitPartialInherit.view(partialState), {
   browser: false,
   globalComputerUse: true,
   globalBrowser: true,
+  enabled: true, savedWincuDesktop: true, savedWincuBrowser: false, priorCuwinUsage: false,
   overrideComputerUse: null,
   overrideBrowser: false,
+  desktopEngine: 'wincu',
+  effectiveDesktopEngine: 'wincu',
+  overrideDesktopEngine: null,
+  officialCuaAvailable: false,
+  wincuDesktop: true,
+  officialDesktop: false,
 });
 
 // Per-chat choices apply only while the chat switch is on in settings. Off,
@@ -146,11 +171,19 @@ const chatOff = normalizeSettings({ computerUseEnabled: true, browserEnabled: tr
 const chatOn = normalizeSettings({ computerUseEnabled: true, browserEnabled: true, showChatControls: true });
 assert.deepEqual(effectiveSessionView({ computerUse: false, browser: false }, chatOff), {
   computerUse: true, browser: true, globalComputerUse: true, globalBrowser: true,
-  overrideComputerUse: false, overrideBrowser: false, defaultComputerUse: true, defaultBrowser: true, paused: true,
+  enabled: true, savedWincuDesktop: false, savedWincuBrowser: false,
+  overrideComputerUse: false, overrideBrowser: false, defaultComputerUse: true, defaultBrowser: true,
+  desktopEngine: 'wincu', effectiveDesktopEngine: 'wincu', globalDesktopEngine: 'wincu',
+  overrideDesktopEngine: null, defaultDesktopEngine: 'wincu', wincuDesktop: true, officialDesktop: false, officialCuaAvailable: false,
+  paused: true,
 });
 assert.deepEqual(effectiveSessionView({ computerUse: false, browser: null }, chatOn), {
   computerUse: false, browser: true, globalComputerUse: true, globalBrowser: true,
-  overrideComputerUse: false, overrideBrowser: null, defaultComputerUse: true, defaultBrowser: true, paused: false,
+  enabled: true, savedWincuDesktop: false, savedWincuBrowser: true,
+  overrideComputerUse: false, overrideBrowser: null, defaultComputerUse: true, defaultBrowser: true,
+  desktopEngine: 'wincu', effectiveDesktopEngine: 'none', globalDesktopEngine: 'wincu',
+  overrideDesktopEngine: null, defaultDesktopEngine: 'wincu', wincuDesktop: false, officialDesktop: false, officialCuaAvailable: false,
+  paused: false,
 });
 // #116: new chats can start off. A chat's own choice still wins, the
 // adapter's per-chat fallback (older chat, subagent) wins over the setting,
@@ -159,7 +192,11 @@ const startsOff = normalizeSettings({ computerUseEnabled: true, browserEnabled: 
 assert.deepEqual(DEFAULTS_CHAT, { chatDefault: 'on', chatDefaultSince: 0 });
 assert.deepEqual(effectiveSessionView(null, startsOff), {
   computerUse: false, browser: false, globalComputerUse: true, globalBrowser: true,
-  overrideComputerUse: null, overrideBrowser: null, defaultComputerUse: false, defaultBrowser: false, paused: false,
+  enabled: false, savedWincuDesktop: false, savedWincuBrowser: false,
+  overrideComputerUse: null, overrideBrowser: null, defaultComputerUse: false, defaultBrowser: false,
+  desktopEngine: 'wincu', effectiveDesktopEngine: 'none', globalDesktopEngine: 'wincu',
+  overrideDesktopEngine: null, defaultDesktopEngine: 'wincu', wincuDesktop: false, officialDesktop: false, officialCuaAvailable: false,
+  paused: false,
 });
 assert.deepEqual([effectiveSessionView({ computerUse: true, browser: null }, startsOff).computerUse, effectiveSessionView({ computerUse: true, browser: null }, startsOff).browser], [true, false], 'Own choice first, then the default');
 assert.deepEqual([effectiveSessionView(null, startsOff, { computerUse: true, browser: false }).computerUse, effectiveSessionView(null, startsOff, { computerUse: true, browser: false }).browser], [true, false], 'A per-chat fallback replaces the setting');
@@ -195,8 +232,119 @@ assert.equal(formatSessionToolsStatus({ computerUse: false, browser: true }, cha
 assert.equal(formatSessionToolsStatus({ computerUse: false, browser: true }, globalCUOff, 'zh'), '本对话：桌面操控 关（设置中已关闭） · 浏览器操控 开');
 assert.match(formatSessionToolsStatus({ computerUse: true, browser: true }, chatOff, 'zh'), /本对话按设置执行$/);
 assert.match(formatSessionToolsStatus({ computerUse: true, browser: true }, chatOff, 'en-US'), /follows the settings\.$/);
-assert.equal(wincuUsageText('ru'), 'Usage: /wincu [on|off|toggle|desktop on|off|browser on|off]');
+assert.equal(wincuUsageText('ru'), 'Usage: /wincu [on|off|toggle|desktop on|off|wincu|official|browser on|off|engine wincu|official]');
 assert.match(wincuUsageText('zh-Hans'), /^用法：\/wincu/);
+
+// 2b. Desktop engine coexistence & built-in CUA stripping (DSH 0.3.0-rc.3)
+assert.deepEqual(parseWincuCommandArgs('desktop official', { computerUse: null, browser: null }), { computerUse: true, browser: null, desktopEngine: 'official' });
+assert.deepEqual(parseWincuCommandArgs('desktop off', { computerUse: true, browser: true, desktopEngine: 'official' }), { computerUse: false, browser: true, desktopEngine: 'official' }, 'Turning desktop off preserves remembered desktopEngine');
+assert.deepEqual(parseWincuCommandArgs('off', { computerUse: true, browser: true, desktopEngine: 'official' }), { computerUse: false, browser: false, desktopEngine: 'official' });
+assert.deepEqual(parseWincuCommandArgs('engine wincu', { computerUse: false, browser: true, desktopEngine: 'official' }), { computerUse: false, browser: true, desktopEngine: 'wincu' });
+assert.deepEqual(parseWincuCommandArgs('official', { computerUse: null, browser: false }), { computerUse: true, browser: false, desktopEngine: 'official' });
+// Projected and persisted choices must agree after reopening the chat.
+for (const [desk, web] of [[false, true], [true, false], [true, true]]) {
+  const unit = createSessionToolsProjectionUnit(() => chatOn, { isOfficialCuaAvailable: () => true, getPriorCuwinUsage: () => true });
+  const events = [];
+  let state = unit.init();
+  const step = (patch, expected) => {
+    const args = typeof patch === 'string' ? patch : JSON.stringify(patch);
+    const commandId = `wcu-http-${events.length + 1}`;
+    const ev = { type: 'command/run', data: { commandId, name: 'wincu', args } };
+    const done = { type: 'command/done', data: { commandId, kind: 'success' } };
+    events.push(ev, done);
+    state = unit.stateSchema.parse(JSON.parse(JSON.stringify(unit.apply(unit.apply(state, ev), done))));
+    assert.deepEqual(state, foldWincuSessionEvents(events, chatOn));
+    const v = unit.wire.viewSchema.parse(unit.view(state));
+    assert.deepEqual([v.enabled, v.wincuDesktop, v.browser, v.officialDesktop], expected);
+    assert.deepEqual([v.savedWincuDesktop, v.savedWincuBrowser, v.priorCuwinUsage], [desk, web, true]);
+  };
+  const off = [false, false, false, false];
+  const plugin = [true, desk, web, false];
+  const official = [true, false, false, true];
+  step({ computerUse: desk, browser: web, controlEnabled: true }, plugin);
+  step({ desktopEngine: 'official', controlEnabled: true }, official);
+  const missing = effectiveSessionView(state, chatOn);
+  assert.deepEqual([missing.computerUse, missing.browser, missing.effectiveDesktopEngine], [false, false, 'none']);
+  step({ controlEnabled: false }, off);
+  step({ controlEnabled: true }, official);
+  step({ desktopEngine: 'wincu' }, plugin);
+  step('off', off);
+  step('on', plugin);
+  if (desk !== web) {
+    step(desk ? 'desktop off' : 'browser off', off);
+    step('toggle', plugin);
+  }
+  assert.throws(() => unit.stateSchema.parse({ ...state, controlEnabled: 'true' }));
+}
+assert.equal(effectiveSessionView(null, chatOn, { controlEnabled: false, computerUse: true, browser: true }).browser, false);
+const officialViewOn = effectiveSessionView({ computerUse: true, browser: true, desktopEngine: 'official' }, chatOn, undefined, { officialCuaAvailable: true });
+assert.equal(officialViewOn.effectiveDesktopEngine, 'official');
+assert.equal(officialViewOn.officialDesktop, true);
+assert.equal(officialViewOn.wincuDesktop, false);
+assert.equal(officialViewOn.browser, false);
+assert.equal(officialViewOn.overrideBrowser, true, 'Official keeps the saved preference but blocks WinCU web');
+assert.equal(formatSessionToolsStatus(officialViewOn, chatOn, 'zh-CN'), '本对话：桌面操控 开（DSH 官方） · 浏览器操控 关');
+const officialViewFallback = effectiveSessionView({ computerUse: true, browser: true, desktopEngine: 'official' }, chatOn, undefined, { officialCuaAvailable: false });
+assert.equal(officialViewFallback.effectiveDesktopEngine, 'none', 'Losing CUA must never activate WinCU');
+assert.equal(officialViewFallback.browser, false);
+const engineProjection = createSessionToolsProjectionUnit(() => chatOn, { isOfficialCuaAvailable: () => true });
+const switchEngine = (s, args) => engineProjection.apply(s, { type: 'command/run', data: { name: 'wincu', args } });
+for (const browser of [false, true]) {
+  const raw = { computerUse: true, browser };
+  const selected = switchEngine(raw, 'engine official');
+  const view = engineProjection.schema.parse(engineProjection.view(selected));
+  assert.equal(view.officialDesktop, true);
+  assert.equal(view.browser, false);
+  assert.equal(view.overrideBrowser, browser);
+  assert.deepEqual(switchEngine(selected, 'engine wincu'), { ...raw, desktopEngine: 'wincu' });
+}
+assert.equal(effectiveSessionView(null, chatOn, officialViewOn, { officialCuaAvailable: true }).browser, false);
+assert.equal(effectiveSessionView(null, { ...chatOn, desktopEngine: 'official' }, undefined, { officialCuaAvailable: true }).browser, false);
+const pausedGlobalOffOfficial = effectiveSessionView(null, normalizeSettings({ computerUseEnabled: false, browserEnabled: true, showChatControls: false }), undefined, { officialCuaAvailable: true });
+assert.equal(pausedGlobalOffOfficial.officialDesktop, true, 'Disabling WinCU desktop with hidden chat switch must not interfere with built-in CUA');
+
+const dualAssembly = {
+  tools: [
+    { name: 'shell', parameters: { type: 'object', properties: {} } },
+    { name: 'cua_run_code', parameters: { type: 'object', properties: { code: { type: 'string' } } } },
+    { name: 'cua', parameters: { type: 'object', properties: {} } },
+    { name: `${PFX}launch_app`, parameters: { type: 'object', properties: { target: { type: 'string' } } } },
+    { name: `${PFX}click`, parameters: { type: 'object', properties: { browserTab: { type: 'string' }, nativeWindowHandle: { type: 'integer' } } } },
+  ],
+  sections: [
+    { name: 'computer-use:dsh-cua', text: 'A'.repeat(16500) },
+    { name: 'mcp:wincu', text: buildServerInstructions(global, enabledToolsForSettings(global)) },
+  ],
+};
+const wincuEngineAsm = filterAssemblyForSession(dualAssembly, {
+  sessionState: effectiveSessionView({ computerUse: true, browser: true, desktopEngine: 'wincu' }, chatOn, undefined, { officialCuaAvailable: true }),
+  globalSettings: global,
+});
+assert.equal(wincuEngineAsm.tools.some(t => t.name === 'cua_run_code' || t.name === 'cua'), false, 'WinCU engine strips built-in CUA tools');
+assert.equal(wincuEngineAsm.sections.some(s => s.name === 'computer-use:dsh-cua'), false, 'WinCU engine strips 16.5 KB computer-use:dsh-cua prompt');
+assert.match(wincuEngineAsm.sections.find(s => s.name === 'mcp:wincu').text, /without loading the built-in computer-use skill/i);
+assert.match(wincuEngineAsm.sections.find(s => s.name === 'mcp:wincu').text, /maxDepth<=12/);
+
+for (const state of [officialViewOn, { ...officialViewOn, browser: true, wincuDesktop: true }]) {
+  const view = filterAssemblyForSession(dualAssembly, { sessionState: state, globalSettings: global });
+  assert.deepEqual(view.tools.map(t => t.name), ['shell', 'cua_run_code', 'cua']);
+  assert.deepEqual(view.sections.map(s => s.name), ['computer-use:dsh-cua']);
+}
+
+const officialOnlyAsm = filterAssemblyForSession(dualAssembly, {
+  sessionState: effectiveSessionView({ computerUse: true, browser: false, desktopEngine: 'official' }, chatOn, undefined, { officialCuaAvailable: true }),
+  globalSettings: global,
+});
+assert.equal(officialOnlyAsm.tools.some(t => t.name === 'cua_run_code'), true);
+assert.equal(officialOnlyAsm.tools.some(t => t.name.startsWith(PFX)), false);
+assert.equal(officialOnlyAsm.sections.some(s => s.name === 'mcp:wincu'), false);
+
+const bothOffAsm = filterAssemblyForSession(dualAssembly, {
+  sessionState: effectiveSessionView({ computerUse: false, browser: false, desktopEngine: 'official' }, chatOn, undefined, { officialCuaAvailable: true }),
+  globalSettings: global,
+});
+assert.equal(bothOffAsm.tools.some(t => t.name === 'cua_run_code' || t.name.startsWith(PFX)), false);
+assert.equal(bothOffAsm.sections.length, 0);
 
 // 3. filterAssemblyForSession across (T,T), (F,F), (F,T), (T,F)
 const globalInstructions = buildServerInstructions(global, enabledToolsForSettings(global));
@@ -267,6 +415,20 @@ const sdkSampleAssembly = {
     { name: 'tools:sdk', text: 'stale sdk with launch_app and other_tool' },
   ],
 };
+for (const desktop of [false, true]) {
+  for (const kind of ['recipe', 'experience/recipe']) {
+    const desc = 'steps/testCase/' + kind + ' on browserTab/nativeWindowHandle (step.arguments)';
+    const target = desktop ? 'nativeWindowHandle' : 'browserTab';
+    const unrelated = 'other: browserTab/nativeWindowHandle';
+    const result = filterAssemblyForSession({
+      tools: [{ name: PFX + 'batch', description: desc, parameters: { type: 'object', properties: {} } }],
+      sections: [{ name: 'tools:sdk', text: desc + '\n' + unrelated }],
+    }, { sessionState: { computerUse: desktop, browser: !desktop }, globalSettings: chatOn });
+    const expected = desc.replace('browserTab/nativeWindowHandle', target);
+    assert.equal(result.tools[0].description, expected);
+    assert.equal(result.sections[0].text, expected + '\n' + unrelated);
+  }
+}
 const sdkUpdatedFF = filterAssemblyForSession(sdkSampleAssembly, {
   sessionState: { computerUse: false, browser: false },
   globalSettings: global,
@@ -287,6 +449,17 @@ assert.match(checkSessionToolAccess(`${PFX}wait`, {}, { computerUse: false, brow
 assert.match(checkSessionToolAccess(`${PFX}tools`, {}, { computerUse: false, browser: false }), /^WCU_DISABLED_IN_SESSION/);
 for (const desktopTool of DESKTOP_ONLY_TOOLS) {
   assert.match(checkSessionToolAccess(`${PFX}${desktopTool}`, {}, { computerUse: false, browser: true }), /^WCU_DISABLED_IN_SESSION/);
+}
+// A remembered web preference must not dispatch any plugin calls while CUA is active.
+{
+  const official = effectiveSessionView({ desktopEngine: 'official', computerUse: true, browser: true },
+    { showChatControls: true }, undefined, { officialCuaAvailable: true });
+  assert.equal(official.computerUse, true);
+  assert.equal(official.wincuDesktop, false);
+  assert.match(checkSessionToolAccess(PFX + 'click', { x: 10, y: 5 }, official), /^WCU_DISABLED_IN_SESSION/);
+  assert.match(checkSessionToolAccess(PFX + 'batch', { nativeWindowHandle: 42, steps: [{ action: 'click', arguments: { x: 10, y: 5 } }] }, official), /^WCU_DISABLED_IN_SESSION/);
+  assert.match(checkSessionToolAccess(PFX + 'click', { browserTab: 't1', elementId: 't1:5' }, official), /^WCU_DISABLED_IN_SESSION/);
+  assert.match(checkSessionToolAccess(PFX + 'wait', {}, { ...official, browser: false }), /^WCU_DISABLED_IN_SESSION/);
 }
 assert.match(checkSessionToolAccess(`${PFX}click`, { x: 10, y: 10 }, { computerUse: false, browser: true }), /^WCU_DISABLED_IN_SESSION/);
 assert.equal(checkSessionToolAccess(`${PFX}click`, { elementId: 't1:5' }, { computerUse: false, browser: true }), null);
@@ -351,6 +524,13 @@ try {
   assert.equal(r400b.status, 400);
   const r400c = await fetch(baseUrl, { method: 'POST', headers: { 'content-type': 'application/json', 'x-wcu-request': '1' }, body: JSON.stringify({ sessionId: 's1', computerUse: 'nope' }) });
   assert.equal(r400c.status, 400);
+
+  for (const [controlEnabled, status] of [[false, 200], [true, 200], [null, 400], ['false', 400]]) {
+    const res = await fetch(baseUrl, { method: 'POST', headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+      body: JSON.stringify({ sessionId: 'master', controlEnabled, priorCuwinUsage: true }) });
+    assert.equal(res.status, status);
+    if (status === 200) assert.equal((await res.json()).priorCuwinUsage, false);
+  }
 
   // 413 >64 KiB payload
   const big = JSON.stringify({ sessionId: 's1', computerUse: false, pad: 'x'.repeat(70 * 1024) });

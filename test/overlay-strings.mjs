@@ -85,6 +85,9 @@ assert.equal(actionLabel('windows_computer_use_set_value',{elementId:'t1:new-tab
 assert.equal(actionLabel('windows_computer_use_batch',{steps:[{action:'click'},{action:'type_text'},{action:'keypress'}]},'en'),'Run 3 actions: Click, Type text and more');
 assert.equal(actionLabel('windows_computer_use_batch',{steps:[{action:'click'}]},'en'),'Run 1 action: Click');
 assert.equal(actionLabel('windows_computer_use_batch',{steps:[{action:'click'},{action:'scroll'}]}),'连续执行 2 个操作：点击、滚动窗口');
+assert.equal(actionLabel('windows_computer_use_batch',{experience:{operation:'list'}},'zh'),'查看经验笔记');
+assert.equal(actionLabel('windows_computer_use_batch',{recipe:{op:'list'}},'en'),'Site recipe');
+assert.equal(actionLabel('windows_computer_use_batch',{testCase:{operation:'run'}},'ru'),'Сценарий');
 assert.equal(actionLabel('web_search',{},'en'),'Search the web');
 const input=summaryInput({step:2,status:'done',intent:'Check the settings page.',steps:[{step:2,actions:[{label:'Read the page',state:'done'},{label:'Click',state:'error'}],reasoning:'Looking.',reply:'All set.'}]},2400,'en');
 assert.equal(input,'Task status: done; current step 2\nModel output at the start of the task: Check the settings page.\nStep 2: Read the page, Click (error)\n  Model output: Looking.\nReply to the user: All set.');

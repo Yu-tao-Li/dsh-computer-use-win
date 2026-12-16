@@ -1,8 +1,81 @@
-# Shared, integrity-checked helper loader. The main Win32 interop assembly
+﻿# Shared, integrity-checked helper loader. The main Win32 interop assembly
 # uses APIs shared by .NET Framework and modern .NET. The other packaged
 # helpers target .NET Framework and still need a separate Core build.
-# Keep in step with mcp/data-paths.mjs. This lookup never creates either root.
+# Keep in step with mcp/data-paths.mjs & mcp/harness-brand.mjs. This lookup never creates any root.
+$script:WcuReservedNames = @('con','prn','aux','nul','com1','com2','com3','com4','com5','com6','com7','com8','com9','lpt1','lpt2','lpt3','lpt4','lpt5','lpt6','lpt7','lpt8','lpt9')
+
+function Test-WcuNoReparsePrefix {
+  param([string]$TargetPath)
+  $full = [IO.Path]::GetFullPath($TargetPath)
+  $root = [IO.Path]::GetPathRoot($full)
+  $rel = $full.Substring($root.Length)
+  $parts = @($rel -split '[\\/]+' | Where-Object { $_ })
+  $cur = $root
+  foreach ($part in $parts) {
+    $cur = Join-Path $cur $part
+    $item = Get-Item -LiteralPath $cur -Force -ErrorAction SilentlyContinue
+    if ($null -eq $item) { break }
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+      throw "INVALID_WCU_DATA_DIR: Data root prefix '$cur' must not be a symlink or junction."
+    }
+  }
+}
+
+function Resolve-WcuValidatedDataDir {
+  param([string]$Raw)
+  if ([string]::IsNullOrEmpty($Raw)) { return '' }
+  if ($Raw -cne $Raw.Trim() -or $Raw -match '[\x00-\x1F\x7F]') {
+    throw 'INVALID_WCU_DATA_DIR: WCU_DATA_DIR must not contain control characters or surrounding whitespace.'
+  }
+  if ($Raw.StartsWith('\\') -or $Raw.StartsWith('//')) {
+    throw 'INVALID_WCU_DATA_DIR: UNC and Windows device paths are not allowed.'
+  }
+  if ($Raw -notmatch '^[A-Za-z]:[\\/]') {
+    throw 'INVALID_WCU_DATA_DIR: WCU_DATA_DIR must be a full local drive path.'
+  }
+  $rest = $Raw.Substring(2)
+  if ($rest.Contains(':')) {
+    throw 'INVALID_WCU_DATA_DIR: Alternate Data Streams (:) are not allowed.'
+  }
+  $segments = @($rest -split '[\\/]+' | Where-Object { $_ })
+  if ($segments.Count -eq 0) {
+    throw 'INVALID_WCU_DATA_DIR: WCU_DATA_DIR cannot be a bare drive root.'
+  }
+  foreach ($seg in $segments) {
+    if ($seg -eq '.' -or $seg -eq '..' -or $seg -match '[*?"<>|]' -or $seg -match '[. ]$') {
+      throw "INVALID_WCU_DATA_DIR: Illegal path segment '$seg'."
+    }
+    $base = ($seg -split '\.')[0].ToLowerInvariant()
+    if ($script:WcuReservedNames -contains $base) {
+      throw "INVALID_WCU_DATA_DIR: Reserved Windows device name '$seg' is not allowed."
+    }
+  }
+  $normalized = [IO.Path]::GetFullPath($Raw).TrimEnd('\')
+  Test-WcuNoReparsePrefix $normalized
+  return $normalized
+}
+
+function Resolve-WcuValidatedHarnessId {
+  param([string]$Raw)
+  if ([string]::IsNullOrEmpty($Raw)) { return '' }
+  if ($Raw -cnotmatch '^[a-z][a-z0-9-]{0,31}$' -or ($script:WcuReservedNames -contains $Raw)) {
+    throw "INVALID_HARNESS_ID: '$Raw' is not a valid harness identifier."
+  }
+  return $Raw
+}
+
 function Get-WcuDataPath {
+  $explicit = Resolve-WcuValidatedDataDir $env:WCU_DATA_DIR
+  if ($explicit) { return $explicit }
+  if ($env:WCU_DSH_HOST -cne '1') {
+    $harnessId = Resolve-WcuValidatedHarnessId $env:WCU_HARNESS_ID
+    if ($harnessId -and $harnessId -cne 'dsh') {
+      $local = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $env:USERPROFILE 'AppData\Local' }
+      $isolated = Join-Path (Join-Path (Join-Path $local 'win-computer-use') 'harnesses') $harnessId
+      Test-WcuNoReparsePrefix $isolated
+      return $isolated
+    }
+  }
   $dshHome = $env:DSH_HOME
   if (-not $dshHome -or [IO.Path]::GetPathRoot($dshHome).Length -lt 3) {
     $dshHome = Join-Path $env:USERPROFILE '.dsh'
@@ -174,6 +247,51 @@ function Remove-StaleHelperParts {
   } catch { }
 }
 
+function Invoke-WithDefenderRetry {
+  param(
+    [Parameter(Mandatory = $true)]
+    [scriptblock]$Operation,
+    [int]$MaxAttempts = 6,
+    [int[]]$BackoffMs = @(30, 60, 120, 240, 480)
+  )
+  for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+    try {
+      $value = & $Operation
+      # Preserve array return types (especially [byte[]] from File.ReadAllBytes)
+      # without PowerShell pipeline enumeration turning [byte[]] into [object[]].
+      if ($value -is [System.Array]) { return ,$value }
+      return $value
+    } catch [IO.IOException], [UnauthorizedAccessException] {
+      if ($attempt -ge $MaxAttempts) { throw }
+      $idx = [Math]::Min($attempt - 1, $BackoffMs.Length - 1)
+      $delay = if ($BackoffMs.Length -gt 0 -and $BackoffMs[$idx] -gt 0) { [int]$BackoffMs[$idx] } else { 30 }
+      Start-Sleep -Milliseconds $delay
+    }
+  }
+}
+
+function Move-HelperFileWithRetry {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$Source,
+    [Parameter(Mandatory = $true)]
+    [string]$Destination,
+    [int]$MaxAttempts = 6,
+    [int[]]$BackoffMs = @(30, 60, 120, 240, 480)
+  )
+  # Windows Defender real-time scan frequently holds a transient handle on a
+  # newly compiled unsigned DLL/sha256 for 50-1000ms, causing IOException or
+  # UnauthorizedAccessException on File.Replace / File.Move.
+  [void](Invoke-WithDefenderRetry -MaxAttempts $MaxAttempts -BackoffMs $BackoffMs -Operation {
+    if ([IO.File]::Exists($Destination)) {
+      [void][IO.File]::Replace($Source, $Destination, [NullString]::Value)
+    } else {
+      [void][IO.File]::Move($Source, $Destination)
+    }
+    return $null
+  })
+}
+
 function Import-HelperAssembly {
   param([string]$Path, [scriptblock]$Compile)
   $directory = [IO.Path]::GetDirectoryName($Path)
@@ -188,20 +306,19 @@ function Import-HelperAssembly {
     if ([IO.File]::Exists($Path)) { Assert-PrivateHelperPath $Path }
     if ([IO.File]::Exists($digestFile)) { Assert-PrivateHelperPath $digestFile }
     if ([IO.File]::Exists($Path) -and [IO.File]::Exists($digestFile)) {
-      $bytes = [IO.File]::ReadAllBytes($Path)
-      if ((Get-HelperDigest $bytes) -ceq [IO.File]::ReadAllText($digestFile)) {
+      [byte[]]$bytes = Invoke-WithDefenderRetry -Operation { [byte[]]$b = [IO.File]::ReadAllBytes($Path); return ,$b }
+      [string]$savedDigest = Invoke-WithDefenderRetry -Operation { return [IO.File]::ReadAllText($digestFile) }
+      if ((Get-HelperDigest $bytes) -ceq $savedDigest) {
         [void][Reflection.Assembly]::Load($bytes)
         return
       }
     }
     Remove-StaleHelperParts $directory
-    & $Compile $partial
-    $bytes = [IO.File]::ReadAllBytes($partial)
-    [IO.File]::WriteAllText("$partial.sha256",(Get-HelperDigest $bytes))
-    if ([IO.File]::Exists($Path)) { [IO.File]::Replace($partial,$Path,[NullString]::Value) }
-    else { [IO.File]::Move($partial,$Path) }
-    if ([IO.File]::Exists($digestFile)) { [IO.File]::Replace("$partial.sha256",$digestFile,[NullString]::Value) }
-    else { [IO.File]::Move("$partial.sha256",$digestFile) }
+    [void](& $Compile $partial)
+    [byte[]]$bytes = Invoke-WithDefenderRetry -Operation { [byte[]]$b = [IO.File]::ReadAllBytes($partial); return ,$b }
+    [void][IO.File]::WriteAllText("$partial.sha256",(Get-HelperDigest $bytes))
+    Move-HelperFileWithRetry -Source $partial -Destination $Path
+    Move-HelperFileWithRetry -Source "$partial.sha256" -Destination $digestFile
     [void][Reflection.Assembly]::Load($bytes)
   } finally {
     foreach ($file in @($partial,"$partial.cs","$partial.sha256")) {
