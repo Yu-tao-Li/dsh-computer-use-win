@@ -1300,7 +1300,8 @@ async function loadClientRuntime({
   assert.equal(sbGuidance.props['data-wincu-doctor-ext-action'], 'folder-copied');
   sidebarInst.unmount();
 
-  // 5d) Non-Settings DoctorPanel #3: ComposerToggle Doctor modal -> live open_store + graceful fallback when route fails
+  // 5d) Non-Settings DoctorPanel #3: SidebarMonitorPane live open_store + 503 graceful fallback,
+  // and ComposerToggle keeps only the workflows shortcut (no doctor/handoff/diagnostics clutter).
   const composerSlot = rt.registeredSlots.find((s) => s.entry.name === 'conversation.input.left');
   assert.ok(composerSlot, 'conversation.input.left slot registered');
   await rt.scope.mutate([{ op: 'set', path: ['showChatControls'], value: true }]);
@@ -1312,33 +1313,37 @@ async function loadClientRuntime({
     t: tEn,
   });
   findAll(composerInst.tree, (n) => n.props?.['data-wincu-composer-chevron'] === true)[0].props.onClick();
-  findAll(composerInst.tree, (n) => n.props?.['data-wincu-composer-action'] === 'doctor')[0].props.onClick();
+  const composerActions = findAll(composerInst.tree, (n) => typeof n.props?.['data-wincu-composer-action'] === 'string').map((n) => n.props['data-wincu-composer-action']);
+  assert.deepEqual(composerActions, ['workflows'], 'ComposerToggle menu keeps only workflows action');
+  composerInst.unmount();
+
+  const sidebarInst2 = rt.mountComponent(rt.hooks.SidebarMonitorPane, { t: tEn });
   await new Promise((r) => setTimeout(r, 90));
   await flushMicrotasks();
 
   extRequests.length = 0;
-  const compStoreBtn = findAll(composerInst.tree, (n) => n.props?.['data-wincu-doctor-fix'] === 'open_store')[0];
-  assert.ok(compStoreBtn, 'ComposerToggle Doctor modal renders open_store fix');
+  const compStoreBtn = findAll(sidebarInst2.tree, (n) => n.props?.['data-wincu-doctor-fix'] === 'open_store')[0];
+  assert.ok(compStoreBtn, 'SidebarMonitorPane Doctor panel renders open_store fix');
   await compStoreBtn.props.onClick();
   await flushMicrotasks();
   assert.ok(extRequests.some((r) => r.method === 'POST' && r.url.includes('openStore=edge')));
   assert.equal(
-    findAll(composerInst.tree, (n) => n.props?.['data-wincu-doctor-guidance'] === 'true')[0].props['data-wincu-doctor-ext-action'],
+    findAll(sidebarInst2.tree, (n) => n.props?.['data-wincu-doctor-guidance'] === 'true')[0].props['data-wincu-doctor-ext-action'],
     'store-opened',
   );
 
   // Graceful fallback when /api/browser-extension is unavailable (503)
   extRouteAvailable = false;
   extRequests.length = 0;
-  await findAll(composerInst.tree, (n) => n.props?.['data-wincu-doctor-fix'] === 'open_extension_guide')[0].props.onClick();
+  await findAll(sidebarInst2.tree, (n) => n.props?.['data-wincu-doctor-fix'] === 'open_extension_guide')[0].props.onClick();
   await flushMicrotasks();
   assert.deepEqual(extRequests, [{ url: '/dsh-computer-use-win/api/browser-extension', method: 'GET' }]);
   assert.equal(unexpectedSetupPosts, 0, 'open_extension_guide NEVER triggers POST setup() side effects');
-  const fallbackGuidance = findAll(composerInst.tree, (n) => n.props?.['data-wincu-doctor-guidance'] === 'true')[0];
+  const fallbackGuidance = findAll(sidebarInst2.tree, (n) => n.props?.['data-wincu-doctor-guidance'] === 'true')[0];
   assert.equal(fallbackGuidance.props['data-wincu-doctor-ext-action'], 'fallback');
   assert.equal(collectText(fallbackGuidance), en.doctorExtGuideFallback);
 
-  composerInst.unmount();
+  sidebarInst2.unmount();
   rt.dispose();
 }
 

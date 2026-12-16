@@ -7225,7 +7225,7 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
     const circleInfoIcon=()=>h('svg',{className:'wcu-composer-ctx-icon',viewBox:'0 0 24 24','aria-hidden':true,focusable:false},
       h('circle',{cx:12,cy:12,r:9}),
       h('path',{d:'M12 11v5M12 8h.01'}));
-    const composerCss=`.wcu-composer{position:relative;display:inline-flex;align-items:center;font-family:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei UI','Microsoft YaHei',sans-serif)}.wcu-composer-pill{display:inline-flex;align-items:center;height:30px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.24));background:var(--dsw-alias-bg-layer-1,transparent);color:var(--dsw-alias-label-secondary,#646d7d);overflow:hidden;box-shadow:0 1px 3px rgba(30,49,85,.04);transition:background .15s,border-color .15s,color .15s}.wcu-composer-pill[data-active=true]{background:var(--dsw-alias-state-business-tertiary,rgba(50,104,237,.1));border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#3268ed) 32%,transparent);color:var(--dsw-alias-state-business-primary,#3268ed)}.wcu-composer-toggle,.wcu-composer-chevron{display:inline-flex;align-items:center;gap:5px;height:100%;border:0;background:transparent;color:inherit;font:500 13px/20px inherit;cursor:pointer;white-space:nowrap}.wcu-composer-toggle{padding:0 8px 0 11px}.wcu-composer-chevron{padding:0 8px 0 5px;border-left:1px solid color-mix(in srgb,currentColor 16%,transparent)}.wcu-composer-toggle:hover:enabled,.wcu-composer-chevron:hover:enabled{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.09))}.wcu-composer-toggle:focus-visible,.wcu-composer-chevron:focus-visible,.wcu-composer-menu-item:focus-visible,.wcu-composer-switch-btn:focus-visible,.wcu-composer-engine-tab:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#3268ed);outline-offset:-2px}.wcu-composer-toggle:disabled,.wcu-composer-chevron:disabled{opacity:.5;cursor:not-allowed}.wcu-composer-toggle svg{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}.wcu-composer-chevron svg{width:12px;height:12px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;transition:transform .16s ease}.wcu-composer-chevron[aria-expanded=false] svg{transform:rotate(180deg)}.wcu-composer-dot{width:7px;height:7px;border-radius:50%;flex:none;background:#e08600;animation:wcu-dot-pulse 1.4s ease-in-out infinite}.wcu-composer-dot[data-state=recording]{background:#d93025}@keyframes wcu-dot-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.82)}}@media (prefers-reduced-motion:reduce){.wcu-composer-dot{animation:none}}.wcu-composer-menu{position:absolute;left:0;bottom:calc(100% + 10px);width:min(312px,calc(100vw - 24px));padding:15px 16px 10px;border:1px solid var(--dsw-alias-border-l3,rgba(128,128,128,.24));border-radius:17px;background:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-1,Canvas));color:var(--dsw-alias-label-primary,CanvasText);box-shadow:0 8px 26px rgba(31,53,81,.12),0 2px 6px rgba(27,48,69,.06);z-index:40;box-sizing:border-box}.wcu-composer-menu::after{content:"";position:absolute;bottom:-5px;left:22px;width:9px;height:9px;transform:rotate(45deg);background:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-1,Canvas));border-right:1px solid var(--dsw-alias-border-l3,rgba(128,128,128,.24));border-bottom:1px solid var(--dsw-alias-border-l3,rgba(128,128,128,.24))}.wcu-composer-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.wcu-composer-master-title{display:inline-flex;align-items:center;gap:9px;font:650 15.5px/22px inherit;color:var(--dsw-alias-label-primary,CanvasText);white-space:nowrap}.wcu-composer-section-icon{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}.wcu-composer-row-icon{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;color:var(--dsw-alias-label-secondary,#646d7d)}.wcu-composer-ctx-icon{width:16px;height:16px;margin-top:2px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;color:var(--dsw-alias-label-secondary,#646d7d)}.wcu-composer-check-icon{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}.wcu-composer-switch-btn{display:inline-flex;align-items:center;gap:8px;min-height:28px;padding:0;border:0;border-radius:8px;background:transparent;color:inherit;font:500 12px/18px inherit;cursor:pointer;white-space:nowrap}.wcu-composer-switch-btn:disabled{opacity:.48;cursor:not-allowed}.wcu-composer-switch-text{font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary,#646d7d);transition:color .15s}.wcu-composer-switch-btn[aria-checked=true] .wcu-composer-switch-text{color:var(--dsw-alias-state-business-primary,#3268ed)}.wcu-composer-switch-btn[data-inactive=true] .wcu-composer-switch-text{color:var(--dsw-alias-state-error-primary,#c93b3b)}.wcu-composer-switch-track{position:relative;display:inline-flex;align-items:center;width:35px;height:20px;padding:3px;border-radius:18px;background:var(--dsw-alias-border-l3,#a8b0bd);box-sizing:border-box;transition:background .16s ease}.wcu-composer-switch-btn[aria-checked=true] .wcu-composer-switch-track{background:var(--dsw-alias-state-business-primary,#386ff5)}.wcu-composer-switch-btn[data-inactive=true] .wcu-composer-switch-track{background:var(--dsw-alias-border-l3,#a8b0bd)}.wcu-composer-switch-thumb{width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.18);transform:translateX(0);transition:transform .16s ease}.wcu-composer-switch-btn[aria-checked=true] .wcu-composer-switch-thumb{transform:translateX(15px)}.wcu-composer-engines{display:grid;grid-template-columns:1fr 1fr;gap:2px;background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.12));border-radius:10px;padding:3px;margin:12px 0 0}.wcu-composer-engine-tab{display:flex;align-items:center;justify-content:center;gap:4px;height:34px;padding:0 6px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary,#646d7d);font:500 13px/18px inherit;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s,box-shadow .15s}.wcu-composer-engine-tab[aria-checked=true]{background:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-1,Canvas));box-shadow:0 1px 4px rgba(23,40,67,.14);color:var(--dsw-alias-state-business-primary,#3268ed);font-weight:600}.wcu-composer-engine-tab:hover:enabled:not([aria-checked=true]){color:var(--dsw-alias-label-primary,CanvasText)}.wcu-composer-engine-tab:disabled{opacity:.48;cursor:not-allowed}.wcu-composer-context,.wcu-composer-note{display:flex;align-items:flex-start;gap:8px;font-size:13px;line-height:1.6;color:var(--dsw-alias-label-secondary,#646d7d);padding:12px 1px}.wcu-composer-context{border-bottom:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.2));margin-bottom:2px}.wcu-composer-context strong,.wcu-composer-note strong{display:block;margin-bottom:3px;font-weight:600;color:var(--dsw-alias-label-primary,CanvasText)}.wcu-composer-context span{display:block}.wcu-composer-note{padding:14px 2px 8px}.wcu-composer-note p{margin:3px 0 0}.wcu-composer-note[data-unavailable=true] .wcu-composer-ctx-icon,.wcu-composer-note[data-unavailable=true] strong{color:var(--dsw-alias-state-error-primary,#c93b3b)}.wcu-composer-row{display:flex;align-items:center;justify-content:space-between;gap:10px;height:44px}.wcu-composer-row+.wcu-composer-row{border-top:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.2))}.wcu-composer-row-label{display:inline-flex;align-items:center;gap:9px;font:400 14px/20px inherit;color:var(--dsw-alias-label-primary,CanvasText);white-space:nowrap}.wcu-composer-row-controls{display:inline-flex;align-items:center;gap:6px}.wcu-composer-off-note{font-size:13px;line-height:1.7;color:var(--dsw-alias-label-secondary,#646d7d);margin:12px 0 6px;padding-top:12px;border-top:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.2))}.wcu-composer-off-action{margin-top:8px;display:inline-flex;align-items:center;gap:6px;padding:5px 12px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-business-primary,#3268ed) 38%,transparent);border-radius:8px;background:var(--dsw-alias-state-business-tertiary,rgba(50,104,237,.1));color:var(--dsw-alias-state-business-primary,#3268ed);font:500 12.5px/18px inherit;cursor:pointer}.wcu-composer-off-action:hover:enabled{background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#3268ed) 16%,transparent)}.wcu-composer-off-action:disabled{opacity:.5;cursor:not-allowed}.wcu-composer-sep{height:1px;margin:6px 0;background:var(--dsw-alias-border-l2,rgba(128,128,128,.2))}.wcu-composer-menu-item{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:7px 8px;border:0;border-radius:8px;background:transparent;color:inherit;font:13px/18px inherit;text-align:left;cursor:pointer}.wcu-composer-menu-item:hover:enabled{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.1))}.wcu-composer-menu-item:disabled{opacity:.5;cursor:not-allowed}.wcu-composer-badge{font-size:11px;color:var(--dsw-alias-label-tertiary,#81858c);white-space:nowrap}.wcu-composer-error{position:absolute;left:0;bottom:calc(100% + 6px);max-width:min(320px,calc(100vw - 32px));padding:4px 8px;border-radius:6px;background:var(--dsw-alias-bg-layer-1,Canvas);border:1px solid var(--dsw-alias-state-error-primary,#c93b3b);color:var(--dsw-alias-state-error-primary,#c93b3b);font-size:12px;white-space:normal;overflow-wrap:anywhere;z-index:42}.wcu-composer-error[data-menu-open=true]{display:none}.wcu-composer-status{position:absolute;left:0;bottom:calc(100% + 6px);padding:4px 8px;border-radius:6px;background:var(--dsw-alias-bg-layer-1,Canvas);border:1px solid var(--dsw-alias-border-l3,rgba(128,128,128,.34));color:var(--dsw-alias-label-secondary,#61666b);font-size:12px;white-space:nowrap;z-index:41}@container (width <= 460px){.wcu-composer-label{display:none}.wcu-composer-toggle{padding:0 8px}}`;
+    const composerCss=`.wcu-composer{position:relative;display:inline-flex;align-items:center;font-family:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei UI','Microsoft YaHei',sans-serif)}.wcu-composer-pill{display:inline-flex;align-items:center;height:30px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.24));background:var(--dsw-alias-bg-layer-1,Canvas);color:var(--dsw-alias-label-secondary,#646d7d);overflow:hidden;box-shadow:0 1px 3px rgba(30,49,85,.04);transition:background .15s,border-color .15s,color .15s}.wcu-composer-pill[data-active=true]{background:var(--dsw-alias-state-business-tertiary,rgba(50,104,237,.12));border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#3268ed) 32%,transparent);color:var(--dsw-alias-state-business-primary,#3268ed)}.wcu-composer-toggle,.wcu-composer-chevron{display:inline-flex;align-items:center;gap:5px;height:100%;border:0;background:transparent;color:inherit;font:500 13px/20px inherit;cursor:pointer;white-space:nowrap}.wcu-composer-toggle{padding:0 8px 0 11px}.wcu-composer-chevron{padding:0 8px 0 5px;border-left:1px solid color-mix(in srgb,currentColor 16%,transparent)}.wcu-composer-toggle:hover:enabled,.wcu-composer-chevron:hover:enabled{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.09))}.wcu-composer-toggle:focus-visible,.wcu-composer-chevron:focus-visible,.wcu-composer-menu-item:focus-visible,.wcu-composer-switch-btn:focus-visible,.wcu-composer-engine-tab:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#3268ed);outline-offset:-2px}.wcu-composer-toggle:disabled,.wcu-composer-chevron:disabled{opacity:.5;cursor:not-allowed}.wcu-composer-toggle svg{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}.wcu-composer-chevron svg{width:12px;height:12px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;transition:transform .16s ease}.wcu-composer-chevron[aria-expanded=false] svg{transform:rotate(180deg)}.wcu-composer-dot{width:7px;height:7px;border-radius:50%;flex:none;background:#e08600;animation:wcu-dot-pulse 1.4s ease-in-out infinite}.wcu-composer-dot[data-state=recording]{background:#d93025}@keyframes wcu-dot-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.82)}}@media (prefers-reduced-motion:reduce){.wcu-composer-dot{animation:none}}.wcu-composer-menu{position:absolute;left:0;bottom:calc(100% + 8px);width:min(296px,calc(100vw - 24px));padding:10px 13px 8px;border:1px solid var(--dsw-alias-border-l3,rgba(128,128,128,.28));border-radius:14px;background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1,#ffffff));color:var(--dsw-alias-label-primary,CanvasText);box-shadow:0 10px 28px rgba(0,0,0,.26),0 2px 6px rgba(0,0,0,.12);z-index:200;isolation:isolate;box-sizing:border-box}.wcu-composer-menu::after{content:"";position:absolute;bottom:-5px;left:22px;width:9px;height:9px;transform:rotate(45deg);background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1,#ffffff));border-right:1px solid var(--dsw-alias-border-l3,rgba(128,128,128,.28));border-bottom:1px solid var(--dsw-alias-border-l3,rgba(128,128,128,.28))}.wcu-composer-head{display:flex;align-items:center;justify-content:space-between;gap:8px}.wcu-composer-master-title{display:inline-flex;align-items:center;gap:7px;font:600 14.5px/20px inherit;color:var(--dsw-alias-label-primary,CanvasText);white-space:nowrap}.wcu-composer-section-icon{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}.wcu-composer-row-icon{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;color:var(--dsw-alias-label-secondary,#646d7d)}.wcu-composer-ctx-icon{width:15px;height:15px;margin-top:2px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;color:var(--dsw-alias-label-secondary,#646d7d)}.wcu-composer-check-icon{width:13px;height:13px;flex:none;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}.wcu-composer-switch-btn{display:inline-flex;align-items:center;gap:6px;min-height:24px;padding:0;border:0;border-radius:8px;background:transparent;color:inherit;font:500 12px/16px inherit;cursor:pointer;white-space:nowrap}.wcu-composer-switch-btn:disabled{opacity:.48;cursor:not-allowed}.wcu-composer-switch-text{font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary,#646d7d);transition:color .15s}.wcu-composer-switch-btn[aria-checked=true] .wcu-composer-switch-text{color:var(--dsw-alias-state-business-primary,#3268ed)}.wcu-composer-switch-btn[data-manual-off=true] .wcu-composer-switch-text{color:var(--dsw-alias-label-secondary,#646d7d)}.wcu-composer-switch-btn[data-inactive=true] .wcu-composer-switch-text{color:var(--dsw-alias-state-error-primary,#c93b3b)}.wcu-composer-switch-track{position:relative;display:inline-flex;align-items:center;width:34px;height:18px;padding:2px;border-radius:18px;background:var(--dsw-alias-border-l3,#a8b0bd);box-sizing:border-box;transition:background .16s ease}.wcu-composer-switch-btn[aria-checked=true] .wcu-composer-switch-track{background:var(--dsw-alias-state-business-primary,#386ff5)}.wcu-composer-switch-btn[data-inactive=true] .wcu-composer-switch-track,.wcu-composer-switch-btn[data-manual-off=true] .wcu-composer-switch-track{background:var(--dsw-alias-border-l3,#a8b0bd)}.wcu-composer-switch-thumb{width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.18);transform:translateX(0);transition:transform .16s ease}.wcu-composer-switch-btn[aria-checked=true] .wcu-composer-switch-thumb{transform:translateX(16px)}.wcu-composer-engines{display:grid;grid-template-columns:1fr 1fr;gap:2px;background:var(--dsw-alias-bg-base,#eef1f6);border-radius:9px;padding:2px;margin:8px 0 0}.wcu-composer-engine-tab{display:flex;align-items:center;justify-content:center;gap:4px;height:28px;padding:0 6px;border:0;border-radius:7px;background:transparent;color:var(--dsw-alias-label-secondary,#646d7d);font:500 12.5px/16px inherit;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s,box-shadow .15s}.wcu-composer-engine-tab[aria-checked=true]{background:var(--dsw-alias-bg-layer-3,var(--dsw-alias-bg-layer-1,#ffffff));box-shadow:0 1px 3px rgba(0,0,0,.14);color:var(--dsw-alias-state-business-primary,#3268ed);font-weight:600}.wcu-composer-engine-tab:hover:enabled:not([aria-checked=true]){color:var(--dsw-alias-label-primary,CanvasText)}.wcu-composer-engine-tab:disabled{opacity:.48;cursor:not-allowed}.wcu-composer-context,.wcu-composer-note{display:flex;align-items:flex-start;gap:7px;font-size:12px;line-height:1.45;color:var(--dsw-alias-label-secondary,#646d7d);padding:7px 1px}.wcu-composer-context{border-bottom:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.2));margin-bottom:0}.wcu-composer-context strong,.wcu-composer-note strong{display:block;margin-bottom:1px;font-weight:600;color:var(--dsw-alias-label-primary,CanvasText)}.wcu-composer-context span{display:block}.wcu-composer-note{padding:8px 2px 3px}.wcu-composer-note p{margin:2px 0 0}.wcu-composer-note[data-unavailable=true] .wcu-composer-ctx-icon,.wcu-composer-note[data-unavailable=true] strong{color:var(--dsw-alias-state-error-primary,#c93b3b)}.wcu-composer-row{display:flex;align-items:center;justify-content:space-between;gap:8px;height:34px}.wcu-composer-row+.wcu-composer-row{border-top:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.2))}.wcu-composer-row-label{display:inline-flex;align-items:center;gap:8px;font:400 13.5px/18px inherit;color:var(--dsw-alias-label-primary,CanvasText);white-space:nowrap}.wcu-composer-row-controls{display:inline-flex;align-items:center;gap:6px}.wcu-composer-off-note{font-size:12.5px;line-height:1.45;color:var(--dsw-alias-label-secondary,#646d7d);margin:8px 0 2px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.2))}.wcu-composer-off-action{margin-top:6px;display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-business-primary,#3268ed) 38%,transparent);border-radius:7px;background:var(--dsw-alias-state-business-tertiary,rgba(50,104,237,.12));color:var(--dsw-alias-state-business-primary,#3268ed);font:500 12px/16px inherit;cursor:pointer}.wcu-composer-off-action:hover:enabled{background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#3268ed) 18%,transparent)}.wcu-composer-off-action:disabled{opacity:.5;cursor:not-allowed}.wcu-composer-sep{height:1px;margin:4px 0;background:var(--dsw-alias-border-l2,rgba(128,128,128,.2))}.wcu-composer-menu-item{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:5px 6px;border:0;border-radius:7px;background:transparent;color:inherit;font:12.5px/18px inherit;text-align:left;cursor:pointer}.wcu-composer-menu-item:hover:enabled{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.1))}.wcu-composer-menu-item:disabled{opacity:.5;cursor:not-allowed}.wcu-composer-badge{font-size:11px;color:var(--dsw-alias-label-tertiary,#81858c);white-space:nowrap}.wcu-composer-error{position:absolute;left:0;bottom:calc(100% + 6px);max-width:min(320px,calc(100vw - 32px));padding:4px 8px;border-radius:6px;background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1,#ffffff));border:1px solid var(--dsw-alias-state-error-primary,#c93b3b);color:var(--dsw-alias-state-error-primary,#c93b3b);font-size:12px;white-space:normal;overflow-wrap:anywhere;z-index:202}.wcu-composer-error[data-menu-open=true]{display:none}.wcu-composer-status{position:absolute;left:0;bottom:calc(100% + 6px);padding:4px 8px;border-radius:6px;background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1,#ffffff));border:1px solid var(--dsw-alias-border-l3,rgba(128,128,128,.34));color:var(--dsw-alias-label-secondary,#61666b);font-size:12px;white-space:nowrap;z-index:201}@container (width <= 460px){.wcu-composer-label{display:none}.wcu-composer-toggle{padding:0 8px}}`;
     // A /wincu row in the conversation (the switch beside the message box runs
     // /wincu). The plugin writes its status in DSH's language, and earlier
     // builds wrote English; the row reads either back and shows one short line
@@ -7511,14 +7511,11 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
         const [quickWorkflows,setQuickWorkflows]=React.useState([]);
         const [quickWorkflowsLoading,setQuickWorkflowsLoading]=React.useState(false);
         const [quickWorkflowsError,setQuickWorkflowsError]=React.useState(false);
-        const [diagRunning,setDiagRunning]=React.useState(false);
         const [runningWf,setRunningWf]=React.useState(null);
-        const [diagDialog,setDiagDialog]=React.useState(null);
         const rootRef=React.useRef(null);
         const chevronRef=React.useRef(null);
         const menuRef=React.useRef(null);
         const masterSwitchRef=React.useRef(null);
-        const diagRunningRef=React.useRef(false);
         const busyRef=React.useRef(false);
         const activeSessionRef=React.useRef(sessionId);
         const requestIdRef=React.useRef(0);
@@ -7641,10 +7638,11 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
         const wincuActive=wincuDesktop||browser;
         const masterOn=enabled;
         const anyOn=officialDesktop||wincuActive;
-        const masterInactive=masterOn&&!anyOn;
         const hasSavedCuwinPref=savedWincuDesktop||savedWincuBrowser;
         const hasEffectiveCuwinPref=(savedWincuDesktop&&globalCU)||(savedWincuBrowser&&globalBR);
         const cuwinOffOnlyOfficial=!cuwinAvailable&&officialCuaAvailable&&selectedEngine==='wincu';
+        const manualBothOff=masterOn&&selectedEngine==='wincu'&&!hasSavedCuwinPref;
+        const masterInactive=masterOn&&!anyOn&&!manualBothOff;
         const locked=!sessionId||Boolean(props.locked)||Boolean(sessionSnap?.locked)||Boolean(inputSnap?.locked)||Boolean(sessionSnap?.removed)||(sessionSnap?.openState!==undefined&&sessionSnap.openState!=='open')||(sessionSnap?.subagent?.address?.mode==='continuable'&&!sessionSnap?.subagent?.parentAvailable);
         const disabled=locked||globallyDisabled||busy;
         React.useEffect(()=>{if(locked||globallyDisabled)setMenuOpen(false);},[locked,globallyDisabled]);
@@ -7707,11 +7705,11 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
           :(hasEffectiveCuwinPref
             ?cuwinLabelKey(savedWincuDesktop&&globalCU,savedWincuBrowser&&globalBR)
             :(!hasSavedCuwinPref&&cuwinAvailable?cuwinLabelKey(globalCU,globalBR):null));
-        const labelKey=!masterOn?'composerOff'
+        const labelKey=(!masterOn||manualBothOff)?'composerOff'
           :(selectedEngine==='official'
             ?(officialCuaAvailable?'composerOfficialDesktopOnly':'composerOfficialUnavailable')
             :cuwinLabelKey(wincuDesktop,browser));
-        const masterStatusKey=!masterOn?'composerSwitchOff':(anyOn?'composerSwitchOn':'composerSwitchInactive');
+        const masterStatusKey=!masterOn?'composerSwitchOff':(anyOn?'composerSwitchOn':(manualBothOff?'composerSwitchOff':'composerSwitchInactive'));
         const toggleTitle=globallyDisabled?tr('composerGlobalOffTitle'):tr('composerToggleTitle');
         const reEnableMaster=({keepMenuOpen=false}={})=>{
           if(selectedEngine==='official'){
@@ -7721,14 +7719,14 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
           }
           // Preserve any recorded non-empty CUWin preference even if globally blocked right now;
           // never silently grant another lane (e.g. escalating Browser-only to Desktop).
-          // Only when no CUWin lane was saved at all (e.g. legacy /wincu off) seed available global lanes.
+          // Only when no CUWin lane was saved at all (e.g. legacy /wincu off or both lanes off) seed available global lanes.
           const payload=(!hasSavedCuwinPref&&cuwinAvailable)
             ?{controlEnabled:true,desktopEngine:'wincu',...(globalCU?{computerUse:true}:{}),...(globalBR?{browser:true}:{})}
             :{controlEnabled:true};
           executeToggle('/wincu '+JSON.stringify(payload),payload,{keepMenuOpen});
         };
         const togglePrimary=()=>{
-          if(masterOn){
+          if(anyOn){
             if(selectedEngine==='official'||savedWincuDesktop!==savedWincuBrowser){
               const payload={controlEnabled:false};
               executeToggle('/wincu '+JSON.stringify(payload),payload);
@@ -7737,7 +7735,7 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
             }
             return;
           }
-          if(cuwinOffOnlyOfficial||(hasSavedCuwinPref&&!hasEffectiveCuwinPref)){
+          if(masterInactive||cuwinOffOnlyOfficial||(hasSavedCuwinPref&&!hasEffectiveCuwinPref)){
             // Open the menu so the user explicitly picks an available lane or DSH Official without silent escalation.
             setErrorText('');
             setMenuOpen(true);
@@ -7770,13 +7768,8 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
         const toggleSubSwitch=kind=>{
           const isDesk=kind==='desktop';
           const cur=isDesk?wincuDesktop:browser;
-          const other=isDesk?browser:wincuDesktop;
-          // Turning off the last active sub-toggle turns off the master switch while preserving that choice.
-          if(cur&&!other){
-            const payload={controlEnabled:false};
-            executeToggle('/wincu '+JSON.stringify(payload),payload,{keepMenuOpen:true,focusMasterAfter:true});
-            return;
-          }
+          // Keep the panel expanded even when both Desktop and Browser sub-switches are turned off;
+          // only the top master switch collapses the panel.
           const payload=isDesk?{computerUse:!cur,controlEnabled:true}:{browser:!cur,controlEnabled:true};
           executeToggle('/wincu '+JSON.stringify(payload),payload,{keepMenuOpen:true});
         };
@@ -7801,37 +7794,6 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
           [props.pendingContextItems,props.contextInbox,props.sharedContext,extractContextInboxRaw(proj),extractContextInboxRaw(sameFetched),handoffSnap?.contextInbox,inboxSnap.items],
           inboxSnap.dismissedIds
         );
-        const triggerHandoffMenu=async()=>{
-          setMenuOpen(false);
-          setErrorText('');
-          const res=hasActiveHandoff
-            ?await handoffClientStore.submitAction({op:'complete',handoffId:activeHandoff.handoffId,revision:activeHandoff.revision,sessionId:sessionId||undefined,source:'composer_menu'})
-            :await handoffClientStore.submitAction({op:'pause',sessionId:sessionId||undefined,source:'composer_menu',reason:'user_composer_pause'});
-          if(!res?.ok){
-            const help=humanizeError(res?.data?.error||res?.error,tr);
-            setErrorText(help?help.summary:tr('handoffActionFailed'));
-          }else if(hasActiveHandoff&&res.data?.manualResumeRequired){
-            const resumePrompt=String(res.data.manualResumePrompt||'').trim()||tr('handoffResumePromptText');
-            const sent=await sendPromptToHostChat(resumePrompt,{onRunPrompt:composerRunPrompt,issued:{handoffId:res.data.handoff?.handoffId??activeHandoff.handoffId,manualResume:true},copyFallback:true});
-            handoffClientStore.setManualResumeStatus?.(sent.ok?'sent':sent.copied?'fallback-copied':'fallback-failed');
-          }
-        };
-        const exportDiagnosticsFromMenu=async()=>{
-          setMenuOpen(false);
-          if(diagRunningRef.current||typeof fetch!=='function')return;
-          diagRunningRef.current=true;
-          setDiagRunning(true);
-          let dialog={tone:'failed',text:tr('reportUnconfirmed'),link:true};
-          try{
-            const {status,data}=await requestJson('/dsh-computer-use-win/api/diagnostics',{method:'POST',body:{},headers:{'x-wcu-request':'1'},timeoutMs:165000});
-            if(status===200&&data?.ok)dialog={tone:'saved',text:tr('reportSaved'),fileName:data.fileName,filePath:data.filePath,detail:tr(data.issueOpened===true?'reportIssueOpened':'reportAttachFile')};
-            else if(status===200&&data?.cancelled)dialog={tone:'failed',text:tr('reportCancelled'),detail:tr('reportDescribeIssue')};
-            else if(status===409)dialog={tone:'busy',text:tr('reportBusy')};
-            else if(status===500&&data?.ok===false)dialog={tone:'failed',text:tr('reportFailed'),detail:tr('reportDescribeIssue')};
-          }catch{}
-          finally{diagRunningRef.current=false;setDiagRunning(false);}
-          setDiagDialog(dialog);
-        };
         return h('div',{ref:rootRef,className:'wcu-composer','data-wincu-composer':true},
           h('style',null,composerCss),
           h('div',{className:'wcu-composer-pill','data-active':anyOn?'true':'false'},
@@ -7864,8 +7826,9 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
                 type:'button',
                 role:'switch',
                 className:'wcu-composer-switch-btn',
-                'data-wincu-composer-master':!masterOn?'off':(anyOn?'on':'inactive'),
+                'data-wincu-composer-master':!masterOn?'off':(masterInactive?'inactive':'on'),
                 'data-inactive':masterInactive?'true':undefined,
+                'data-manual-off':manualBothOff?'true':undefined,
                 'aria-label':tr('composerMasterAria'),
                 'aria-checked':masterOn,
                 disabled,
@@ -7942,12 +7905,9 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
                   :(restoreLabelKey
                     ?fill(tr('composerOffRestoreNote'),{label:tr(restoreLabelKey)})
                     :tr('composerOffBlockedNote'))),
-            h('div',{className:'wcu-composer-sep',role:'separator'}),
-            wincuActive&&h('button',{type:'button',role:'menuitem',className:'wcu-composer-menu-item','data-wincu-composer-action':'workflows',disabled:busy,onClick:()=>{void openQuickWorkflows();}},tr('composerRunWorkflow')),
-            (wincuActive||hasActiveHandoff)&&h('button',{type:'button',role:'menuitem',className:'wcu-composer-menu-item','data-wincu-composer-action':'handoff',disabled:busy||handoffSnap.busy,onClick:()=>{void triggerHandoffMenu();}},tr(hasActiveHandoff?'composerResume':'composerPause')),
-            h('button',{type:'button',role:'menuitem',className:'wcu-composer-menu-item','data-wincu-composer-action':'doctor',disabled:busy,onClick:()=>{setMenuOpen(false);setQuickPanel('doctor');}},tr('composerDoctor')),
-            h('button',{type:'button',role:'menuitem',className:'wcu-composer-menu-item','data-wincu-composer-action':'diagnostics',disabled:busy||diagRunning,onClick:()=>{void exportDiagnosticsFromMenu();}},tr(diagRunning?'composerExportDiagRunning':'composerExportDiag'))),
-          diagRunning&&!menuOpen&&h('div',{className:'wcu-composer-status',role:'status','data-wincu-composer-diag-running':true},tr('composerExportDiagRunning')),
+            wincuActive&&h(React.Fragment,null,
+              h('div',{className:'wcu-composer-sep',role:'separator'}),
+              h('button',{type:'button',role:'menuitem',className:'wcu-composer-menu-item','data-wincu-composer-action':'workflows',disabled:busy,onClick:()=>{void openQuickWorkflows();}},tr('composerRunWorkflow')))),
           errorText&&h('div',{className:'wcu-composer-error',role:'status','data-menu-open':menuOpen?'true':undefined},errorText),
           quickPanel==='workflows'&&h(ComposerDialogShell,{title:tr('composerQuickPickTitle'),closeLabel:tr('wfRunClose'),dataAttr:'data-wincu-composer-workflows-dialog',onClose:()=>setQuickPanel(null)},
             quickWorkflowsLoading?h('p',{className:'wcu-dialog-body',role:'status'},tr('wfRunLoading'))
@@ -7958,8 +7918,6 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
               :h('div',{className:'wcu-cmd-wf-list'},...quickWorkflows.map(wf=>h('div',{key:wf.name,className:'wcu-cmd-wf-row'},
                 h('div',{className:'wcu-cmd-wf-info'},h('span',{className:'wcu-cmd-wf-name'},wf.name),h('span',{className:'wcu-cmd-wf-meta'},[wf.origin||wf.appLabel,fill(tr('workflowSteps'),{steps:wf.stepCount??0})].filter(Boolean).join(' · '))),
                 h('button',{type:'button',className:'wcu-small','data-wincu-composer-pick-wf':wf.name,disabled:Boolean(wf.disabled),onClick:()=>{setQuickPanel(null);setRunningWf(wf);}},tr('wfRun')))))),
-          quickPanel==='doctor'&&h(ComposerDialogShell,{title:tr('composerDoctorTitle'),closeLabel:tr('wfRunClose'),dataAttr:'data-wincu-composer-doctor-dialog',onClose:()=>setQuickPanel(null)},
-            h(DoctorPanel,{t:tr,compact:true,liveExtensionActions:true,onOpenExtensionGuide:()=>tr('doctorExtGuideFallback'),onOpenStore:()=>tr('doctorOpenStoreFallback')})),
           allPendingContextItems.length>0&&h(ContextInboxBanner,{t:tr,items:allPendingContextItems,onFillPrompt:composerFillPrompt,onDismissContext:props.onDismissContext}),
           runningWf&&h(WorkflowRunDialog,{
             t:tr,
@@ -7967,7 +7925,6 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
             onClose:()=>setRunningWf(null),
             onRunPrompt:composerRunPrompt
           }),
-          diagDialog&&h(ReportDialog,{t:tr,dialog:diagDialog,onClose:()=>setDiagDialog(null)}),
           h(HandoffDockPortal,{t:tr,onRunPrompt:composerRunPrompt}));
       }
       ctx.slots.inject('conversation.input.left',()=>ctx.slots.register({name:'conversation.input.left',id:'wincu-session-tools',order:20,locale:NS},ChatControls));

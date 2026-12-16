@@ -2063,9 +2063,17 @@ app.whenReady().then(async()=>{
   await evaluate(`window.composerState={...window.composerState,computerUse:true,browser:false,desktopEngine:'official',effectiveDesktopEngine:'official',overrideDesktopEngine:'official',wincuDesktop:false,officialDesktop:true};window.renderComposer();void 0`);
   await until("document.querySelector('#composer .wcu-composer-label')?.textContent==='DSH 官方'&&!!document.querySelector('[data-wincu-composer-official-note=active]')");
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-composer-action=workflows]')"),false,'WinCU workflows button hidden in DSH Official mode');
-  assert.equal(await evaluate("!!document.querySelector('[data-wincu-composer-action=handoff]')"),false,'WinCU handoff button hidden in DSH Official mode when idle');
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-composer-action=handoff]')"),false,'Removed handoff shortcut from composer menu');
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-composer-action=doctor]')"),false,'Removed doctor shortcut from composer menu');
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-composer-action=diagnostics]')"),false,'Removed diagnostics shortcut from composer menu');
+  // Turning off both CUWin sub-switches keeps the menu expanded (never auto-collapses to off-note)
+  await evaluate(`window.composerState={computerUse:false,browser:false,enabled:true,savedWincuDesktop:false,savedWincuBrowser:false,priorCuwinUsage:true,globalComputerUse:true,globalBrowser:true,overrideComputerUse:false,overrideBrowser:false,desktopEngine:'wincu',overrideDesktopEngine:'wincu',effectiveDesktopEngine:'none',officialCuaAvailable:true,wincuDesktop:false,officialDesktop:false};window.renderComposer();void 0`);
+  await until("!!document.querySelector('[data-wincu-composer-panel=wincu]')&&document.querySelector('[data-wincu-composer-item=desktop]')?.getAttribute('aria-checked')==='false'&&document.querySelector('[data-wincu-composer-item=browser]')?.getAttribute('aria-checked')==='false'");
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-composer-off-note]')"),false,'Both sub-switches off must not collapse panel');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-composer-master]')?.dataset.manualOff"),'true','Manual both-off stays neutral rather than red error');
+  assert.equal(await evaluate("document.querySelector('#composer .wcu-composer-label')?.textContent"),'操控已关闭');
   // Official unavailable: master shows Inactive (never contradicts red warning) and never silently falls back to CUWin
-  await evaluate(`window.composerState={...window.composerState,computerUse:false,officialCuaAvailable:false,effectiveDesktopEngine:'none',officialDesktop:false};window.renderComposer();void 0`);
+  await evaluate(`window.composerState={...window.composerState,computerUse:false,browser:false,enabled:true,savedWincuDesktop:false,savedWincuBrowser:true,overrideComputerUse:false,overrideBrowser:true,desktopEngine:'official',overrideDesktopEngine:'official',officialCuaAvailable:false,effectiveDesktopEngine:'none',officialDesktop:false};window.renderComposer();void 0`);
   await until("document.querySelector('[data-wincu-composer-official-note]')?.dataset.wincuComposerOfficialNote==='unavailable'");
   assert.equal(await evaluate("document.querySelector('[data-wincu-composer-master]').dataset.wincuComposerMaster"),'inactive');
   assert.equal(await evaluate("document.querySelector('[data-wincu-composer-master] .wcu-composer-switch-text').textContent"),'未生效');
@@ -2221,7 +2229,7 @@ app.whenReady().then(async()=>{
   await evaluate("window.bounceControls.req2.res({ok:true,value:{commandId:'c-ok-2',result:{kind:'success',text:'ok'}}})");
   await until("!document.querySelector('#composer button').disabled");
   assert.equal(await evaluate("!!document.querySelector('.wcu-composer-error')"),false);
-  // Command result with { result: { kind:'error' } } falls back to HTTP POST; turning off the last active lane turns off master while preserving that lane
+  // Command result with { result: { kind:'error' } } falls back to HTTP POST; turning off the last active sub-switch keeps panel expanded (controlEnabled:true)
   const cmdErrKey=await evaluate("window.snapshot={...window.snapshot,value:{...window.snapshot.value,computerUseEnabled:false,browserEnabled:true}};for(const fn of window.listeners)fn();window.composerState={computerUse:false,browser:true,enabled:true,savedWincuDesktop:false,savedWincuBrowser:true,globalComputerUse:false,globalBrowser:true};window.renderRace('sess-cmd-err')");
   await until(`window.raceSettledKey===${JSON.stringify(cmdErrKey)}&&!document.querySelector('[data-wincu-composer-chevron]').disabled`);
   await evaluate("document.querySelector('[data-wincu-composer-chevron]').click()");
@@ -2229,7 +2237,7 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("document.querySelector('[data-wincu-composer-item=desktop]').disabled"),true);
   await evaluate("document.querySelector('[data-wincu-composer-item=browser]').click()");
   await until("window.fetchCalls.some(c=>c.url==='/dsh-computer-use-win/api/session-tools'&&c.method==='POST'&&c.body?.sessionId==='sess-cmd-err')");
-  assert.deepEqual(await evaluate("window.fetchCalls.find(c=>c.url==='/dsh-computer-use-win/api/session-tools'&&c.method==='POST'&&c.body?.sessionId==='sess-cmd-err').body"),{sessionId:'sess-cmd-err',controlEnabled:false});
+  assert.deepEqual(await evaluate("window.fetchCalls.find(c=>c.url==='/dsh-computer-use-win/api/session-tools'&&c.method==='POST'&&c.body?.sessionId==='sess-cmd-err').body"),{sessionId:'sess-cmd-err',browser:false,controlEnabled:true});
   // A slow initial GET on hosts without a projection must not undo a completed toggle.
   await evaluate(`(()=>{
     const prior=window.fakeFetch;

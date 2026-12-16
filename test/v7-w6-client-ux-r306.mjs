@@ -541,8 +541,8 @@ function contrastRatio(hex1, hex2) {
   assert.ok(mainSource.includes('[data-wincu-settings][data-density="compact"] .wcu-doctor-layer:not([data-status="ok"]) .wcu-doctor-detail{white-space:normal}'));
   assert.equal(
     (mainSource.match(/onOpenExtensionGuide:\(\)=>(?:t|tr)\('doctorExtGuideFallback'\)/g) || []).length,
-    3,
-    'All 3 non-Settings DoctorPanel mounts (WincuCommandRow, SidebarMonitorPane, ComposerToggle) pass fallback guidance',
+    2,
+    'All 2 non-Settings DoctorPanel mounts (WincuCommandRow, SidebarMonitorPane) pass fallback guidance',
   );
 
   // WorkflowRunDialog & Learned draft guard

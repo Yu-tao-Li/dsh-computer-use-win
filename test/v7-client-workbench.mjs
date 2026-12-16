@@ -845,24 +845,15 @@ function electronRunner() {
       labelText: document.querySelector('.wcu-composer-label')?.textContent,
     })`);
     assert.equal(composerPre.firstBtnIsToggle, true, 'ComposerToggle keeps toggle button first');
-    assert.equal(composerPre.labelText, '电脑操控', 'ComposerToggle label text remains pure');
+    assert.equal(composerPre.labelText, 'CUWin · 桌面与浏览器', 'ComposerToggle label reflects CUWin active lanes');
 
     await evalJs("document.querySelector('[data-wincu-composer-chevron]').click()");
-    await waitFor("document.querySelectorAll('[data-wincu-composer-action]').length === 4");
+    await waitFor("document.querySelectorAll('[data-wincu-composer-action]').length === 1");
     const menuActions = await evalJs("Array.from(document.querySelectorAll('[data-wincu-composer-action]')).map(b => [b.getAttribute('data-wincu-composer-action'), b.textContent])");
-    assert.deepEqual(menuActions.map((x) => x[0]), ['workflows', 'handoff', 'doctor', 'diagnostics']);
-    assert.equal(menuActions[1][1], '我已完成，继续', 'Menu flips pause button to resume while handoff active');
+    assert.deepEqual(menuActions.map((x) => x[0]), ['workflows']);
 
-    // Click diagnostics action -> opens ReportDialog
-    await evalJs("document.querySelector('[data-wincu-composer-action=\"diagnostics\"]').click()");
-    await waitFor("document.querySelector('[data-wincu-report-dialog=\"saved\"]')");
-    await evalJs("document.querySelector('[data-wincu-report-dialog] button').click()");
-    await waitFor("!document.querySelector('[data-wincu-report-dialog]')");
-
-    // Clear handoff state and verify pause menu label + workflows dialog
+    // Clear handoff state and verify workflows quick-pick dialog
     await evalJs("window.__wcuTestHooks.handoffClientStore.resetForTest({});");
-    await evalJs("document.querySelector('[data-wincu-composer-chevron]').click()");
-    await waitFor("document.querySelector('[data-wincu-composer-action=\"handoff\"]').textContent === '暂停并接管当前操控'");
     await evalJs("document.querySelector('[data-wincu-composer-action=\"workflows\"]').click()");
     await waitFor("document.querySelector('[data-wincu-composer-workflows-dialog]')");
 
