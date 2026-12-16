@@ -64,16 +64,19 @@ def intersection(a, b):
 
 
 def area(box):
-    return (box[2] - box[0]) * (box[3] - box[1])
+    return max(0.0, box[2] - box[0]) * max(0.0, box[3] - box[1])
 
 
 def border_fragment(box, parent):
     """A thin detection straddling one full edge of a larger control."""
-    if intersection(box, parent) < 0.45 * area(box):
+    box_area = area(box)
+    if box_area <= 0 or area(parent) <= 0 or intersection(box, parent) < 0.45 * box_area:
         return False
     for along, across in ((0, 1), (1, 0)):
         length = parent[along + 2] - parent[along]
         depth = parent[across + 2] - parent[across]
+        if length <= 0 or depth <= 0:
+            return False
         if (abs(box[along] - parent[along]) <= 0.15 * length and
                 abs(box[along + 2] - parent[along + 2]) <= 0.15 * length and
                 box[across + 2] - box[across] <= 0.28 * depth):
@@ -81,6 +84,50 @@ def border_fragment(box, parent):
             if min(abs(center - parent[across]), abs(center - parent[across + 2])) <= 0.15 * depth:
                 return True
     return False
+
+
+def crop_region(image, region):
+    """Crop an image by normalized [left, top, right, bottom] fractions, matching Node buildVisualRegionClip."""
+    if not isinstance(region, (list, tuple)) or len(region) != 4:
+        raise ValueError("Invalid window crop")
+    if not all(isinstance(v, (float, int)) and not isinstance(v, bool) and math.isfinite(v) and 0 <= v <= 1 for v in region):
+        raise ValueError("Invalid window crop")
+    if region[0] >= region[2] or region[1] >= region[3]:
+        raise ValueError("Empty window crop")
+    width, height = image.size
+    left = max(0, min(width, math.floor(width * region[0])))
+    top = max(0, min(height, math.floor(height * region[1])))
+    right = max(left, min(width, math.ceil(width * region[2])))
+    bottom = max(top, min(height, math.ceil(height * region[3])))
+    if left >= right or top >= bottom:
+        raise ValueError("Empty window crop")
+    return image.crop((left, top, right, bottom))
+
+
+def _normalize_rel_box(box, width, height):
+    if not isinstance(box, (list, tuple)) or len(box) != 4:
+        return None
+    if not all(isinstance(v, (float, int)) and not isinstance(v, bool) and math.isfinite(v) for v in box):
+        return None
+    x1 = max(0.0, min(float(width), float(box[0]) * width))
+    y1 = max(0.0, min(float(height), float(box[1]) * height))
+    x2 = max(0.0, min(float(width), float(box[2]) * width))
+    y2 = max(0.0, min(float(height), float(box[3]) * height))
+    if x2 <= x1 or y2 <= y1:
+        return None
+    return (x1, y1, x2, y2)
+
+
+def _import_windows_glyphs():
+    try:
+        from vision_glyphs import WindowsGlyphs
+        return WindowsGlyphs
+    except ImportError:
+        script_dir = str(Path(__file__).resolve().parent)
+        if script_dir not in sys.path:
+            sys.path.insert(0, script_dir)
+        from vision_glyphs import WindowsGlyphs
+        return WindowsGlyphs
 
 
 def signature(image, box):
@@ -101,7 +148,7 @@ def signature(image, box):
 class Parser:
     def __init__(self, root=None):
         import torch
-        from vision_glyphs import WindowsGlyphs
+        WindowsGlyphs = _import_windows_glyphs()
         self.root = root
         device = os.getenv("WCU_VISION_DEVICE", "auto")
         self.device = ("cuda" if torch.cuda.is_available() else "cpu") if device == "auto" else device
@@ -128,7 +175,11 @@ class Parser:
         from torchvision.ops import nms
         side = 1280
         scale = side / max(image.size)
-        scaled = image.resize(tuple(max(1, round(s * scale)) for s in image.size), Image.Resampling.BILINEAR)
+        scaled_w = max(1, round(image.width * scale))
+        scaled_h = max(1, round(image.height * scale))
+        scaled = image.resize((scaled_w, scaled_h), Image.Resampling.BILINEAR)
+        scale_x = scaled_w / image.width
+        scale_y = scaled_h / image.height
         canvas = Image.new("RGB", (side, side), (114, 114, 114))
         canvas.paste(scaled)
         batch = torch.from_numpy(np.array(canvas)).permute(2, 0, 1)[None].to(self.device).float() / 255
@@ -139,11 +190,21 @@ class Parser:
                 score = heads[2 * i][0, 0].sigmoid()
                 gy, gx = torch.meshgrid(*(torch.arange(n, device=self.device) + 0.5 for n in score.shape), indexing="ij")
                 left, top, right, bottom = heads[2 * i + 1][0]
-                box = torch.stack((gx - left, gy - top, gx + right, gy + bottom), dim=-1) * stride / scale
+                box = torch.stack(
+                    (
+                        (gx - left) * stride / scale_x,
+                        (gy - top) * stride / scale_y,
+                        (gx + right) * stride / scale_x,
+                        (gy + bottom) * stride / scale_y,
+                    ),
+                    dim=-1,
+                )
                 keep = score > 0.05
                 boxes.append(box[keep])
                 scores.append(score[keep])
             boxes, scores = torch.cat(boxes), torch.cat(scores)
+            if boxes.numel() == 0:
+                return []
             indices = nms(boxes, scores, 0.45)
             result = []
             for coords in boxes[indices].round().int().cpu().tolist():
@@ -197,10 +258,23 @@ class Parser:
             return self.processor.batch_decode(ids, skip_special_tokens=True)
 
     def parse(self, image, controls=(), words=()):
-        bounds = (image.width, image.height) * 2
-        # The caller supplies known boxes in fractions of this crop.
-        controls = [tuple(v * size for v, size in zip(box, bounds)) for box in controls]
-        words = [{"text":w["text"], "box":[v * s for v, s in zip(w["box"], bounds)]} for w in words]
+        if image.width <= 0 or image.height <= 0:
+            return []
+        # The caller supplies known boxes in fractions of this crop; drop degenerate boxes to avoid divide-by-zero.
+        norm_controls = []
+        for box in controls:
+            rect = _normalize_rel_box(box, image.width, image.height)
+            if rect is not None:
+                norm_controls.append(rect)
+        controls = norm_controls
+        norm_words = []
+        for w in words:
+            if not isinstance(w, dict) or not isinstance(w.get("text"), str):
+                continue
+            rect = _normalize_rel_box(w.get("box"), image.width, image.height)
+            if rect is not None:
+                norm_words.append({"text": w["text"], "box": rect})
+        words = norm_words
         digest = (image.size, hashlib.sha256(image.tobytes()).digest())
         if self.last_frame != digest:
             # Single-colour patches carry no icon. Also drop group boxes around
@@ -214,12 +288,15 @@ class Parser:
             self.labels.clear()
         candidates, missing = [], {}
         for box in self.last_boxes:
+            box_area = area(box)
+            if box_area <= 0:
+                continue
             cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
             if any((other[0] <= cx < other[2] and other[1] <= cy < other[3]) or border_fragment(box, other) or
-                   (intersection(box, other) >= 0.65 * min(area(box), area(other))
-                    and 0.35 <= area(box) / area(other) <= 2.8) for other in controls):
+                   (area(other) > 0 and intersection(box, other) >= 0.65 * min(box_area, area(other))
+                    and 0.35 <= box_area / area(other) <= 2.8) for other in controls):
                 continue
-            text = [w["text"] for w in words if intersection(box, w["box"]) >= 0.75 * area(w["box"])]
+            text = [w["text"] for w in words if area(w["box"]) > 0 and intersection(box, w["box"]) >= 0.75 * area(w["box"])]
             digest = signature(image, box)
             # At 150% scaling Windows OCR can read the curved Undo symbol as
             # a lone "9". Keep real text unless the local font confirms a glyph.
@@ -228,7 +305,7 @@ class Parser:
                 if symbol:
                     self.labels[digest] = (symbol, "windowsGlyph")
                     text = []
-            entry = dict(box=box, signature=digest, label=" ".join(text), source="ocr" if text else "vision", labelSource="ocr")
+            entry = dict(box=box, signature=digest, label=" ".join(text)[:160], source="ocr" if text else "vision", labelSource="ocr")
             candidates.append(entry)
             if not text and digest not in self.labels and digest not in missing:
                 crop = image.crop(box)
@@ -243,7 +320,7 @@ class Parser:
         for start in range(0, len(keys), 4):
             batch = keys[start:start + 4]
             labels = self.describe([missing[k] for k in batch])
-            self.labels.update((key, (label.strip() or "unlabelled icon", "caption")) for key, label in zip(batch, labels))
+            self.labels.update((key, ((label.strip() or "unlabelled icon")[:160], "caption")) for key, label in zip(batch, labels))
         for c in candidates:
             if c["source"] == "vision":
                 c["label"], c["labelSource"] = self.labels[c["signature"]]
@@ -272,16 +349,19 @@ def main():
                     image = source.convert("RGB")
                 region = req.get("region")
                 if region is not None:
-                    if len(region) != 4 or not all(isinstance(v, (float, int)) and 0 <= v <= 1 for v in region):
-                        raise ValueError("Invalid window crop")
-                    coords = tuple(round(s*v) for s,v in zip(image.size*2,region))
-                    if coords[0] >= coords[2] or coords[1] >= coords[3]:
-                        raise ValueError("Empty window crop")
-                    image = image.crop(coords)
+                    image = crop_region(image, region)
                 candidates = parser.parse(image, req.get("controls", []), req.get("words", []))
-                controls = [{"bbox":[v/s for v,s in zip(c["box"],image.size*2)], "name":c["label"],
-                             "source":c["source"], "labelSource":c["labelSource"]} for c in candidates]
-                response = {"controls":controls, "device":parser.device}
+                controls = []
+                for c in candidates:
+                    bbox = [max(0.0, min(1.0, v / s)) for v, s in zip(c["box"], image.size * 2)]
+                    if bbox[2] > bbox[0] and bbox[3] > bbox[1]:
+                        controls.append({
+                            "bbox": bbox,
+                            "name": c["label"],
+                            "source": c["source"],
+                            "labelSource": c["labelSource"],
+                        })
+                response = {"controls": controls, "device": parser.device}
         except Exception as error:
             response = {"error": type(error).__name__ + ": " + str(error)[:500]}
         print(json.dumps(response, ensure_ascii=True), flush=True)

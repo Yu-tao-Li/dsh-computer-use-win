@@ -27,7 +27,11 @@ let checks=0;
 const call=async(name,args,pattern)=>{const r=await client.call('windows_computer_use_'+name,args);checks++;if(pattern){assert.equal(r.isError,true,text(r));assert.match(text(r),pattern);return r;}assert.notEqual(r.isError,true,text(r));return r;};
 const data=r=>JSON.parse(r.content[0].text);
 const noSecrets=(result, observedTab)=>{
- let visible=text(result).replace(/wcu_untrusted_[0-9a-f]{32}/g,' ');
+ let visible=text(result)
+  .replace(/wcu_untrusted_[0-9a-f]{32}/g,' ')
+  // Structured navigation action tokens (nav_<12 hex>) are server-generated random IDs
+  // and can legitimately contain short numeric substrings such as "987".
+  .replace(/"navActionId"\s*:\s*"nav_[0-9a-f]{12}"/g,'"navActionId":"<redacted-id>"');
  // Generated fixture addresses and IDs can also contain the short test value.
  for(const marker of [site,observedTab?.id,observedTab?.browser]){
   if(marker)visible=visible.replaceAll(marker,' ');
@@ -38,7 +42,9 @@ try{
  const boundary='wcu_untrusted_987'+'a'.repeat(29);
  const response=body=>({content:[{type:'text',text:body}]});
  assert.doesNotThrow(()=>noSecrets(response(`<${boundary}>[redacted]</${boundary}>`)));
+ assert.doesNotThrow(()=>noSecrets(response('{"ok":true,"navActionId":"nav_123456987abc"}')));
  assert.throws(()=>noSecrets(response(`<${boundary}>987</${boundary}>`)),/Leaked sensitive field value/);
+ assert.throws(()=>noSecrets(response('{"ok":true,"navActionId":"nav_123456987abc","value":"987"}')),/Leaked sensitive field value/);
  await client.init();
  await call('set_value',{elementId:'new-tab',value:pathToFileURL(local).href},/APPROVAL_REQUIRED/);
  await call('set_value',{elementId:'new-tab',value:`http://127.0.0.1:${protectedPort}/`},/POLICY_DENIED/);

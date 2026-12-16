@@ -1,4 +1,4 @@
-# Restart DSH Desktop after a plugin update the plugin market cannot restart
+﻿# Restart DSH Desktop after a plugin update the plugin market cannot restart
 # itself (its restart API refuses a host that DSH Desktop supervises). Started
 # by mcp/restart.mjs through Explorer, so it runs outside DSH's process tree, on
 # the user's desktop, and survives DSH quitting. Asks the running DSH Desktop to quit the way DSH's own

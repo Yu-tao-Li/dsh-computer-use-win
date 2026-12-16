@@ -1,4 +1,4 @@
-# A relocated DSH home can inherit read/write access for all users of a drive.
+﻿# A relocated DSH home can inherit read/write access for all users of a drive.
 # Verify the folder before writing executable host files or a native pipe secret.
 param([Parameter(Mandatory)][string]$Root)
 $ErrorActionPreference = 'Stop'
@@ -6,22 +6,142 @@ $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 try { $trusted = @($identity.User.Value, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-3-4') }
 finally { $identity.Dispose() }
 $rights = [Security.AccessControl.FileSystemRights]'ReadData,WriteData,AppendData,DeleteSubdirectoriesAndFiles,Delete,ChangePermissions,TakeOwnership'
-$targets = @(
-  @{ path = $Root; label = 'root' },
-  @{ path = (Join-Path $Root 'browser-host'); label = 'browser-host' },
-  @{ path = (Join-Path $Root 'browser-host\secret'); label = 'browser-host\secret' },
-  @{ path = (Join-Path $Root 'browser-extension'); label = 'browser-extension' }
-)
-foreach ($target in $targets) {
-  $item = $target.path
-  if (-not (Test-Path -LiteralPath $item -ErrorAction Stop)) { continue }
-  $entry = Get-Item -Force -LiteralPath $item
-  $acl = if ($PSVersionTable.PSEdition -eq 'Core') { [IO.FileSystemAclExtensions]::GetAccessControl($entry) } else { $entry.GetAccessControl() }
-  if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) { throw 'The plugin data folder must be owned by your account or local administrators.' }
+# Include Win32 generic masks (GenericRead=0x80000000 | GenericWrite=0x40000000 | GenericAll=0x10000000 = 0xD0000000)
+# so InheritOnly generic ACEs cannot bypass specific-right checks.
+$rightsMask = [uint32]([int64][int]$rights -bor 0xD0000000L)
+$fullRoot = [IO.Path]::GetFullPath($Root)
+$rootPath = if ($fullRoot -match '^[A-Za-z]:\\$|^\\\\\?\\[A-Za-z]:\\$') { $fullRoot } else { $fullRoot.TrimEnd('\', '/') }
+
+function Fail-StorageCheck {
+  param([string]$Message)
+  # Write directly to stderr so PowerShell 5.1 does not hard-wrap long SIDs at 120 columns.
+  [Console]::Error.WriteLine($Message)
+  exit 1
+}
+
+function Get-ItemNoFollow {
+  param([string]$LiteralPath)
+  try {
+    return Get-Item -Force -LiteralPath $LiteralPath -ErrorAction Stop
+  } catch [Management.Automation.ItemNotFoundException] {
+    return $null
+  } catch [IO.FileNotFoundException] {
+    return $null
+  } catch [IO.DirectoryNotFoundException] {
+    return $null
+  }
+}
+
+$wellKnownSidNames = @{
+  'S-1-1-0' = 'Everyone'
+  'S-1-5-2' = 'Network'
+  'S-1-5-4' = 'Interactive'
+  'S-1-5-6' = 'Service'
+  'S-1-5-7' = 'Anonymous'
+  'S-1-5-11' = 'Authenticated Users'
+  'S-1-5-32-545' = 'BUILTIN\Users'
+  'S-1-5-32-546' = 'BUILTIN\Guests'
+}
+
+function Format-UntrustedSid {
+  param([string]$SidValue)
+  if ($wellKnownSidNames.ContainsKey($SidValue)) {
+    return "$SidValue ($($wellKnownSidNames[$SidValue]))"
+  }
+  try {
+    $sidObj = New-Object Security.Principal.SecurityIdentifier($SidValue)
+    [void]$sidObj.Translate([Security.Principal.NTAccount])
+    # Omit third-party NTAccount names so error strings flowing to logs never leak another local/domain username.
+    return "$SidValue [account SID]"
+  } catch [Security.Principal.IdentityNotMappedException] {
+    return "$SidValue [unresolved SID]"
+  } catch {
+    return "$SidValue [unverified SID]"
+  }
+}
+
+function Assert-EntryAclAndReparse {
+  param([IO.FileSystemInfo]$Entry, [string]$Label)
+  if (($Entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+    Fail-StorageCheck "Use a private NTFS folder for DSH data. Reparse point is not allowed on $Label. See README [WCU-ACL]."
+  }
+  $acl = if ($PSVersionTable.PSEdition -eq 'Core') { [IO.FileSystemAclExtensions]::GetAccessControl($Entry) } else { $Entry.GetAccessControl() }
+  $ownerSid = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+  if ($ownerSid -notin $trusted) {
+    $ownerDesc = Format-UntrustedSid -SidValue $ownerSid
+    Fail-StorageCheck "The plugin data folder must be owned by your account or local administrators. Check owner on $Label ($ownerDesc). See README [WCU-ACL]."
+  }
   foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
-    if ($rule.AccessControlType -eq 'Allow' -and ($rule.FileSystemRights -band $rights) -and $rule.IdentityReference.Value -notin $trusted) {
+    $ruleMask = [uint32]([int64][int]$rule.FileSystemRights -band 0xFFFFFFFFL)
+    $sidValue = $rule.IdentityReference.Value
+    if ($rule.AccessControlType -eq 'Allow' -and (($ruleMask -band $rightsMask) -ne 0) -and $sidValue -notin $trusted) {
       $source = if ($rule.IsInherited) { 'inherited' } else { 'explicit' }
-      throw "Use a private NTFS folder for DSH data. Check $source Allow rule on $($target.label) ($($rule.FileSystemRights)). See README [WCU-ACL]."
+      $sidDesc = Format-UntrustedSid -SidValue $sidValue
+      Fail-StorageCheck "Use a private NTFS folder for DSH data. Check $source Allow rule on $Label for $sidDesc ($($rule.FileSystemRights)). See README [WCU-ACL]."
     }
   }
 }
+
+# Walk EVERY existing ancestor of $rootPath top-down from volume root BEFORE
+# touching $rootPath or any descendants so an ancestor junction/symlink is
+# rejected without ever traversing through it.
+$ancestors = New-Object 'System.Collections.Generic.List[string]'
+$cursor = $rootPath
+while ($true) {
+  $parent = Split-Path -Parent $cursor
+  if ([string]::IsNullOrEmpty($parent) -or $parent -eq $cursor) { break }
+  $ancestors.Add($parent)
+  $cursor = $parent
+}
+$ancestors.Reverse()
+foreach ($ancestor in $ancestors) {
+  $ancEntry = Get-ItemNoFollow -LiteralPath $ancestor
+  if ($null -eq $ancEntry) { break }
+  if (($ancEntry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+    Fail-StorageCheck "Use a private NTFS folder for DSH data. Reparse point is not allowed on ancestor ($ancestor). See README [WCU-ACL]."
+  }
+  if (-not $ancEntry.PSIsContainer) {
+    Fail-StorageCheck "Use a private NTFS folder for DSH data. Ancestor path must be a directory ($ancestor). See README [WCU-ACL]."
+  }
+}
+
+# Inspect the root directory's own attributes BEFORE traversing any descendants
+# so a symlink/junction at -Root is rejected immediately without dereferencing it.
+$rootEntry = Get-ItemNoFollow -LiteralPath $rootPath
+if ($null -eq $rootEntry) { exit 0 }
+if (($rootEntry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+  Fail-StorageCheck "Use a private NTFS folder for DSH data. Reparse point is not allowed on root. See README [WCU-ACL]."
+}
+if (-not $rootEntry.PSIsContainer) {
+  Fail-StorageCheck "Use a private NTFS folder for DSH data. Root path must be a directory. See README [WCU-ACL]."
+}
+Assert-EntryAclAndReparse -Entry $rootEntry -Label 'root'
+
+function Assert-SubtreeSecurity {
+  param([string]$DirPath, [string]$BaseLabel)
+  $dirEntry = Get-ItemNoFollow -LiteralPath $DirPath
+  if ($null -eq $dirEntry) { return }
+  Assert-EntryAclAndReparse -Entry $dirEntry -Label $BaseLabel
+  if (-not $dirEntry.PSIsContainer) {
+    Fail-StorageCheck "Use a private NTFS folder for DSH data. Expected directory at $BaseLabel. See README [WCU-ACL]."
+  }
+  $queue = New-Object 'System.Collections.Generic.Queue[hashtable]'
+  $queue.Enqueue(@{ path = $dirEntry.FullName; label = $BaseLabel })
+  while ($queue.Count -gt 0) {
+    $curr = $queue.Dequeue()
+    foreach ($child in @(Get-ChildItem -LiteralPath $curr.path -Force -ErrorAction Stop)) {
+      $childLabel = $curr.label + '\' + $child.Name
+      Assert-EntryAclAndReparse -Entry $child -Label $childLabel
+      if ($child.PSIsContainer) {
+        $queue.Enqueue(@{ path = $child.FullName; label = $childLabel })
+      }
+    }
+  }
+}
+
+# Recursively validate ALL existing files and subdirectories under browser-host
+# and browser-extension (never following reparse points).
+$hostDir = Join-Path $rootPath 'browser-host'
+$extDir = Join-Path $rootPath 'browser-extension'
+Assert-SubtreeSecurity -DirPath $hostDir -BaseLabel 'browser-host'
+Assert-SubtreeSecurity -DirPath $extDir -BaseLabel 'browser-extension'

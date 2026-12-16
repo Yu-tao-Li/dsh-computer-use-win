@@ -1,5 +1,6 @@
 # dependencies
 node_modules/
+dist/
 
 # local runtime artifacts
 *.log

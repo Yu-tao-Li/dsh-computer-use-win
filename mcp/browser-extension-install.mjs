@@ -6,12 +6,12 @@
 // that host for our extension ids only. Nothing here touches a browser profile.
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { constants as fsConstants, existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { chromiumApplication, isGeckoExecutable } from './browser-detection.mjs';
-import { pluginDataPath, pluginDataRoot } from './data-paths.mjs';
+import { chromiumApplication, chromePlusUserDataDir, isGeckoExecutable } from './browser-detection.mjs';
+import { defaultExtensionPipeName, sharedExtensionDataPath, sharedExtensionDataRoot } from './data-paths.mjs';
 import { IN_WSL } from './takeover.mjs';
 
 export const HOST_NAME = 'com.dsh.computer_use';
@@ -58,8 +58,8 @@ const BROWSER_EXES = {
 const defaultLocalAppData = () => process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
 
 export function extensionPaths(localAppData) {
-  const base = localAppData ? path.join(localAppData, 'dsh-computer-use-win') : pluginDataRoot();
-  const installFolder = path.join(localAppData ? base : pluginDataPath(), 'browser-extension');
+  const base = localAppData ? path.join(localAppData, 'dsh-computer-use-win') : sharedExtensionDataRoot();
+  const installFolder = path.join(localAppData ? base : sharedExtensionDataPath(), 'browser-extension');
   const host = path.join(base, 'browser-host');
   // seen.json: which browsers the extension has connected from, kept by the
   // server, so the settings page knows it is installed while the browser is closed.
@@ -68,16 +68,37 @@ export function extensionPaths(localAppData) {
 
 // One pipe per Windows user, so two users' DSH never meet.
 export function extensionPipe(user = `${process.env.USERDOMAIN ?? ''}\\${os.userInfo().username}`) {
-  return `\\\\.\\pipe\\dsh-wincu-browser-${createHash('sha1').update(user.toLowerCase()).digest('hex').slice(0, 12)}`;
+  return defaultExtensionPipeName(user);
+}
+
+function browserExecutables(browser, env) {
+  if (!Object.hasOwn(BROWSER_EXES, browser)) return [];
+  const roots = [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA].filter(Boolean);
+  return roots.map(root => path.join(root, BROWSER_EXES[browser])).filter(file => existsSync(file));
 }
 
 function browserExecutable(browser, env) {
-  if (!Object.hasOwn(BROWSER_EXES, browser)) return undefined;
-  const roots = [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA].filter(Boolean);
-  return roots.map(root => path.join(root, BROWSER_EXES[browser])).find(file => existsSync(file));
+  return browserExecutables(browser, env)[0];
+}
+
+const INSTALLED_BROWSERS_TTL_MS = 30000;
+let installedBrowsersCache = null;
+
+export function invalidateInstalledBrowsersCache() {
+  installedBrowsersCache = null;
 }
 
 export function installedBrowsers(env = process.env) {
+  if (env === process.env) {
+    const envKey = `${env.ProgramFiles ?? ''}\0${env['ProgramFiles(x86)'] ?? ''}\0${env.LOCALAPPDATA ?? ''}`;
+    const now = Date.now();
+    if (installedBrowsersCache && installedBrowsersCache.envKey === envKey && installedBrowsersCache.expiresAt > now) {
+      return [...installedBrowsersCache.value];
+    }
+    const found = Object.keys(BROWSER_EXES).filter(browser => browserExecutable(browser, env));
+    installedBrowsersCache = { envKey, value: found, expiresAt: now + INSTALLED_BROWSERS_TTL_MS };
+    return [...found];
+  }
   return Object.keys(BROWSER_EXES).filter(browser => browserExecutable(browser, env));
 }
 
@@ -85,19 +106,57 @@ const CUSTOM_BROWSER_EXES = Object.freeze({
   'chrome.exe': 'chrome',
   'msedge.exe': 'edge',
   'brave.exe': 'brave',
+  'vivaldi.exe': 'chrome',
+  'chromium.exe': 'chromium',
+});
+
+const CHANNEL_BROWSER_EXES = Object.freeze({
+  chrome: [
+    'Google/Chrome Beta/Application/chrome.exe',
+    'Google/Chrome Dev/Application/chrome.exe',
+    'Google/Chrome SxS/Application/chrome.exe',
+  ],
+  edge: [
+    'Microsoft/Edge Beta/Application/msedge.exe',
+    'Microsoft/Edge Dev/Application/msedge.exe',
+    'Microsoft/Edge SxS/Application/msedge.exe',
+  ],
+});
+
+const CHANNEL_USER_DATA_DIRS = Object.freeze({
+  chrome: [
+    'Google/Chrome Beta/User Data',
+    'Google/Chrome Dev/User Data',
+    'Google/Chrome SxS/User Data',
+  ],
+  edge: [
+    'Microsoft/Edge Beta/User Data',
+    'Microsoft/Edge Dev/User Data',
+    'Microsoft/Edge SxS/User Data',
+  ],
 });
 
 // Recognize a user-configured custom executable for HKCU native-host
-// registration only when it is a local Chromium-family Chrome/Edge/Brave
-// binary. openBrowserStore remains restricted to standard install roots.
+// registration only when it is a local Chromium-family Chrome/Edge/Brave/
+// Vivaldi/Chromium binary. openBrowserStore remains restricted to standard install roots.
 export function extensionBrowserForPath(executable) {
   if (typeof executable !== 'string') return null;
   const trimmed = executable.trim();
   if (!trimmed || !/^[a-z]:[\\/]/i.test(trimmed)) return null;
-  const browser = CUSTOM_BROWSER_EXES[path.win32.basename(trimmed).toLowerCase()];
+  const baseName = path.win32.basename(trimmed).toLowerCase();
+  let browser = CUSTOM_BROWSER_EXES[baseName];
   if (!browser) return null;
   try { if (!statSync(trimmed).isFile()) return null; } catch { return null; }
   if (isGeckoExecutable(trimmed) || !chromiumApplication(trimmed)) return null;
+  if (baseName === 'chrome.exe') {
+    const parentDir = path.win32.dirname(trimmed);
+    const parentName = path.win32.basename(parentDir);
+    const grandParentName = path.win32.basename(path.win32.dirname(parentDir));
+    const candidateFolder = /^(?:application|app|bin)$/i.test(parentName) ? grandParentName : parentName;
+    if (/chromium/i.test(candidateFolder) && !/\bchrome\b/i.test(candidateFolder)) {
+      browser = 'chromium';
+    }
+  }
   return browser;
 }
 
@@ -107,12 +166,84 @@ export function extensionBrowsersFor(settings, env = process.env) {
   return custom && !browsers.includes(custom) ? [...browsers, custom] : browsers;
 }
 
+function siblingUserDataDir(executable) {
+  if (typeof executable !== 'string' || !executable.trim()) return null;
+  const candidate = path.resolve(path.dirname(executable.trim()), '..', 'User Data');
+  try {
+    return statSync(candidate).isDirectory() ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
+function channelBrowserExecutables(browser, env) {
+  const rels = Object.hasOwn(CHANNEL_BROWSER_EXES, browser) ? CHANNEL_BROWSER_EXES[browser] : [];
+  if (!rels.length) return [];
+  const roots = [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA].filter(Boolean);
+  const out = [];
+  for (const rel of rels) {
+    for (const root of roots) {
+      const file = path.join(root, rel);
+      if (existsSync(file)) out.push(file);
+    }
+  }
+  return out;
+}
+
+// Resolve portable profile roots (e.g. Chrome++ Data directories, sibling
+// ../User Data folders, and Beta/Dev/Canary channels) for a browser from
+// either a custom browserPath or standard install roots.
+export function portableProfileDirsFor(browser, { settings, env = process.env, includeStandard = true } = {}) {
+  if (!Object.hasOwn(USER_DATA_DIRS, browser)) return [];
+  const dirs = [];
+  const seen = new Set();
+  const addDir = (dir) => {
+    if (typeof dir !== 'string' || !dir.trim()) return;
+    const norm = path.resolve(dir).toLowerCase();
+    // INI-driven discovery must not probe UNC shares or device namespaces.
+    if (norm.startsWith('\\\\') && !/^\\\\\?\\[a-z]:\\/.test(norm)) return;
+    if (seen.has(norm)) return;
+    seen.add(norm);
+    dirs.push(dir);
+  };
+  if (settings?.browserApp === 'custom' && typeof settings?.browserPath === 'string' && extensionBrowserForPath(settings.browserPath) === browser) {
+    addDir(chromePlusUserDataDir(settings.browserPath, env));
+    addDir(siblingUserDataDir(settings.browserPath));
+  }
+  if (includeStandard) {
+    const defaultStableNorm = env.LOCALAPPDATA
+      ? path.resolve(path.join(env.LOCALAPPDATA, USER_DATA_DIRS[browser])).toLowerCase()
+      : null;
+    for (const exe of browserExecutables(browser, env)) {
+      addDir(chromePlusUserDataDir(exe, env));
+      const sib = siblingUserDataDir(exe);
+      if (sib && (!defaultStableNorm || path.resolve(sib).toLowerCase() !== defaultStableNorm)) {
+        addDir(sib);
+      }
+    }
+    for (const exe of channelBrowserExecutables(browser, env)) {
+      addDir(chromePlusUserDataDir(exe, env));
+      addDir(siblingUserDataDir(exe));
+    }
+    if (env.LOCALAPPDATA && Object.hasOwn(CHANNEL_USER_DATA_DIRS, browser)) {
+      for (const rel of CHANNEL_USER_DATA_DIRS[browser]) {
+        const candidate = path.join(env.LOCALAPPDATA, rel);
+        try {
+          if (statSync(candidate).isDirectory()) addDir(candidate);
+        } catch { }
+      }
+    }
+  }
+  return dirs;
+}
+
 // Serializes background extension-host setup calls and re-runs once when a
 // settings change adds a custom Chromium browser path not yet registered.
 export function createExtensionHostSetup({ install, browsersFor = extensionBrowsersFor, logger } = {}) {
   let latest = null;
   let activeJob = null;
   let activeBrowsers = new Set();
+  let lastIssueTransient = false;
   const attemptedBrowsers = new Set();
 
   const run = settings => {
@@ -126,8 +257,15 @@ export function createExtensionHostSetup({ install, browsersFor = extensionBrows
       .then(result => {
         if (result?.nativeHostIssue) {
           logger?.warn?.('dsh-computer-use-win: browser extension host %s', result.nativeHostIssue);
-          for (const browser of merged) attemptedBrowsers.add(browser);
+          if (result.nativeHostIssue === 'policy-blocked') {
+            lastIssueTransient = false;
+            for (const browser of merged) attemptedBrowsers.add(browser);
+          } else {
+            // Transient failures (e.g. launch-failed) must not permanently lock out ensure() retries.
+            lastIssueTransient = true;
+          }
         } else {
+          lastIssueTransient = false;
           logger?.info?.('dsh-computer-use-win: browser extension host %o', result?.registrations);
           for (const browser of merged) {
             const status = result?.registrations?.[browser];
@@ -151,7 +289,7 @@ export function createExtensionHostSetup({ install, browsersFor = extensionBrows
     getResult: () => latest,
     ensure(settings) {
       const browsers = browsersFor(settings);
-      if (latest && browsers.every(browser => attemptedBrowsers.has(browser) || activeBrowsers.has(browser))) return latest;
+      if (latest && !lastIssueTransient && browsers.every(browser => attemptedBrowsers.has(browser) || activeBrowsers.has(browser))) return latest;
       const job = run(settings);
       const tracked = job.catch(error => {
         if (latest === tracked) latest = null;
@@ -207,8 +345,234 @@ export function extensionSetupAllowed({ pluginRoot, home, env = process.env, tmp
   return !existsSync(path.join(pluginRoot, '.git'));
 }
 
-const runReg = (...args) => new Promise(resolve => execFile('reg', args, { encoding: 'utf8', windowsHide: true }, (error, stdout) => resolve({ status: error ? (error.code ?? 1) : 0, stdout: stdout ?? '' })));
+const OEM_ENCODINGS = Object.freeze({
+  874: 'windows-874',
+  932: 'shift_jis',
+  936: 'gbk',
+  949: 'euc-kr',
+  950: 'big5',
+  1250: 'windows-1250',
+  1251: 'windows-1251',
+  1252: 'windows-1252',
+  1253: 'windows-1253',
+  1254: 'windows-1254',
+  1255: 'windows-1255',
+  1256: 'windows-1256',
+  1257: 'windows-1257',
+  1258: 'windows-1258',
+});
+
+export const DEFENDER_RETRY_CODES = Object.freeze(['EPERM', 'EBUSY', 'EACCES']);
+const DEFENDER_RETRY_SET = new Set(DEFENDER_RETRY_CODES);
+export const DEFENDER_RENAME_DELAYS_MS = Object.freeze([50, 75, 100, 150, 200, 250, 325, 400]);
+
+export function decodeRegOutput(bytes, oemCodePage) {
+  if (typeof bytes === 'string') return bytes;
+  if (!bytes || bytes.length === 0) return '';
+  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  } catch {}
+  const pageNum = Number(oemCodePage);
+  const label = OEM_ENCODINGS[pageNum] ?? (Number.isInteger(pageNum) && pageNum > 0 ? `cp${pageNum}` : 'gbk');
+  try {
+    return new TextDecoder(label).decode(buf);
+  } catch {
+    return new TextDecoder('utf-8').decode(buf);
+  }
+}
+
+export async function renameWithDefenderRetry(
+  source,
+  target,
+  {
+    renameFn = rename,
+    delaysMs = DEFENDER_RENAME_DELAYS_MS,
+    maxAttempts = DEFENDER_RENAME_DELAYS_MS.length,
+    sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms)),
+  } = {},
+) {
+  const attemptsLimit = Math.max(1, Number.isInteger(maxAttempts) ? maxAttempts : DEFENDER_RENAME_DELAYS_MS.length);
+  let lastError;
+  for (let attempt = 0; attempt < attemptsLimit; attempt++) {
+    try {
+      await renameFn(source, target);
+      return { ok: true, attempts: attempt + 1 };
+    } catch (error) {
+      lastError = error;
+      const code = error?.code;
+      if (typeof code !== 'string' || !DEFENDER_RETRY_SET.has(code) || attempt + 1 >= attemptsLimit) {
+        throw error;
+      }
+      const delayMs = Number.isFinite(delaysMs[attempt])
+        ? delaysMs[attempt]
+        : (delaysMs[delaysMs.length - 1] ?? 400);
+      if (delayMs > 0) await sleep(delayMs);
+    }
+  }
+  throw lastError;
+}
+
+export function buildHostCmdContent(executable, { hostDir = '', forceUtf8 = false } = {}) {
+  const escapedExecutable = String(executable ?? '').replace(/%/g, '%%');
+  const cmdLine = `@set ELECTRON_RUN_AS_NODE=1&& "${escapedExecutable}" "%~dp0host.mjs" %*\r\n`;
+  const hasNonAscii = /[^\x00-\x7f]/.test(String(executable ?? '')) || /[^\x00-\x7f]/.test(String(hostDir ?? ''));
+  if (forceUtf8 || hasNonAscii) {
+    return `@echo off\r\n@chcp 65001 >nul\r\n${cmdLine}`;
+  }
+  return cmdLine;
+}
+
+const windowsRoot = (env = process.env) => env.SystemRoot || env.WINDIR || 'C:\\Windows';
+const powershellExe = (env = process.env) => path.join(windowsRoot(env), 'System32/WindowsPowerShell/v1.0/powershell.exe');
+const regExe = (env = process.env) => process.platform === 'win32'
+  ? path.win32.join(windowsRoot(env), 'System32', 'reg.exe')
+  : 'reg';
+
+let cachedOemCodePage;
+function runRegRaw(args, { timeout = 10000 } = {}) {
+  const bin = regExe();
+  return new Promise(resolve => execFile(bin, args, { windowsHide: true, encoding: 'buffer', timeout }, (error, stdout) => {
+    resolve({ status: error ? (error.code ?? 1) : 0, stdout: stdout ?? Buffer.alloc(0) });
+  }));
+}
+
+async function detectOemCodePage() {
+  if (cachedOemCodePage !== undefined) return cachedOemCodePage;
+  const res = await runRegRaw(['query', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage', '/v', 'OEMCP'], { timeout: 5000 });
+  const match = /OEMCP\s+REG_SZ\s+(\d+)/.exec(res.stdout.toString('latin1'));
+  cachedOemCodePage = match ? Number(match[1]) : 936;
+  return cachedOemCodePage;
+}
+
+export function readRegistryDefaultValueUtf8(key) {
+  if (process.platform !== 'win32' || typeof key !== 'string' || !key.trim()) return Promise.resolve(null);
+  const psPath = key.replace(/^HKCU\\/i, 'Registry::HKEY_CURRENT_USER\\').replace(/^HKLM\\/i, 'Registry::HKEY_LOCAL_MACHINE\\');
+  const ps = powershellExe();
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    '$v = (Get-ItemProperty -LiteralPath $env:WCU_REG_KEY_PATH -Name "(default)")."(default)"',
+    'if ($null -ne $v) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$v)) }',
+  ].join('; ');
+  return new Promise(resolve => execFile(ps, ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script], {
+    windowsHide: true,
+    timeout: 8000,
+    encoding: 'utf8',
+    env: { ...process.env, WCU_REG_KEY_PATH: psPath },
+  }, (error, stdout) => {
+    if (error) return resolve(null);
+    const b64 = String(stdout ?? '').trim().split(/\s+/).pop();
+    if (!b64) return resolve(null);
+    try { resolve(Buffer.from(b64, 'base64').toString('utf8').trim()); } catch { resolve(null); }
+  }));
+}
+
+export async function runReg(...args) {
+  const { status, stdout } = await runRegRaw(args);
+  if (!stdout || stdout.length === 0) return { status, stdout: '' };
+  let decoded;
+  try {
+    decoded = new TextDecoder('utf-8', { fatal: true }).decode(stdout);
+  } catch {
+    decoded = decodeRegOutput(stdout, await detectOemCodePage());
+  }
+  return { status, stdout: decoded };
+}
 const manifestVersion = async folder => { try { return JSON.parse(await readFile(path.join(folder, 'manifest.json'), 'utf8')).version; } catch { return null; } };
+
+function assertNoAncestorReparsePoints(targetPath, label = 'extension storage path') {
+  const resolved = path.resolve(targetPath);
+  const chain = [];
+  let cur = resolved;
+  for (;;) {
+    chain.push(cur);
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  chain.reverse();
+  for (const dir of chain) {
+    let st = null;
+    try {
+      st = lstatSync(dir);
+    } catch (error) {
+      if (error?.code === 'ENOENT') break;
+      throw error;
+    }
+    if (st.isSymbolicLink()) {
+      const err = new Error(`Refusing symlink or junction in ${label}: ${dir}`);
+      err.code = 'ELOOP';
+      throw err;
+    }
+    if (!st.isDirectory()) {
+      const err = new Error(`Expected directory in ${label}: ${dir}`);
+      err.code = 'ENOTDIR';
+      throw err;
+    }
+  }
+}
+
+function assertNotSymlinkFile(filePath, label = 'target file') {
+  let st = null;
+  try {
+    st = lstatSync(filePath);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw error;
+  }
+  if (st.isSymbolicLink()) {
+    const err = new Error(`Refusing symlink or junction for ${label}: ${filePath}`);
+    err.code = 'ELOOP';
+    throw err;
+  }
+  if (st.isDirectory() || !st.isFile()) {
+    const err = new Error(`Refusing directory or non-regular file for ${label}: ${filePath}`);
+    err.code = 'EISDIR';
+    throw err;
+  }
+  return st;
+}
+
+function assertNoSymlinksInTree(rootDir, label = 'directory') {
+  let rootStat = null;
+  try {
+    rootStat = lstatSync(rootDir);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return;
+    throw error;
+  }
+  if (rootStat.isSymbolicLink()) {
+    const err = new Error(`Refusing symlink or junction at ${label}: ${rootDir}`);
+    err.code = 'ELOOP';
+    throw err;
+  }
+  if (!rootStat.isDirectory()) {
+    const err = new Error(`Expected directory at ${label}: ${rootDir}`);
+    err.code = 'ENOTDIR';
+    throw err;
+  }
+  const stack = [rootDir];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    let names;
+    try {
+      names = readdirSync(dir);
+    } catch (error) {
+      if (error?.code === 'ENOENT') continue;
+      throw error;
+    }
+    for (const name of names) {
+      const full = path.join(dir, name);
+      const st = lstatSync(full);
+      if (st.isSymbolicLink()) {
+        const err = new Error(`Refusing symlink or junction inside ${label}: ${full}`);
+        err.code = 'ELOOP';
+        throw err;
+      }
+      if (st.isDirectory()) stack.push(full);
+    }
+  }
+}
 
 // The browser keeps loading an unpacked extension from this folder, so the
 // folder itself stays: files are overwritten in place, files the new version
@@ -223,32 +587,101 @@ async function folderHash(root) {
   for (const file of (await filesIn(root)).sort()) hash.update(file.replaceAll('\\', '/') + '\0').update(await readFile(path.join(root, file))).update('\0');
   return hash.digest('hex');
 }
-async function refreshFolder(source, target) {
+async function refreshFolder(source, target, { renameFn = rename, retryDelaysMs = DEFENDER_RENAME_DELAYS_MS } = {}) {
+  assertNoAncestorReparsePoints(target, 'browser extension directory');
+  assertNoSymlinksInTree(target, 'browser extension directory');
   const wanted = await filesIn(source);
+  const copyFileSafely = async (relFile) => {
+    const src = path.join(source, relFile);
+    const dest = path.join(target, relFile);
+    const destDir = path.dirname(dest);
+    assertNoAncestorReparsePoints(destDir, 'browser extension subdirectory');
+    await mkdir(destDir, { recursive: true });
+    assertNotSymlinkFile(dest, `browser extension file ${relFile}`);
+    const tmp = `${dest}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+    try {
+      await copyFile(src, tmp, fsConstants.COPYFILE_EXCL);
+      assertNotSymlinkFile(dest, `browser extension file ${relFile}`);
+      await renameWithDefenderRetry(tmp, dest, { renameFn, delaysMs: retryDelaysMs });
+    } finally {
+      await rm(tmp, { force: true }).catch(() => { });
+    }
+  };
   for (const file of wanted.filter(file => file !== 'manifest.json')) {
-    await mkdir(path.dirname(path.join(target, file)), { recursive: true });
-    await copyFile(path.join(source, file), path.join(target, file));
+    await copyFileSafely(file);
   }
   const keep = new Set(wanted.map(file => file.toLowerCase()));
-  for (const file of await filesIn(target)) if (!keep.has(file.toLowerCase())) await rm(path.join(target, file), { force: true });
-  await copyFile(path.join(source, 'manifest.json'), path.join(target, 'manifest.json'));
+  for (const file of await filesIn(target)) {
+    if (!keep.has(file.toLowerCase())) {
+      const stale = path.join(target, file);
+      assertNotSymlinkFile(stale, `stale browser extension file ${file}`);
+      await rm(stale, { force: true });
+    }
+  }
+  await copyFileSafely('manifest.json');
 }
-const registered = async (reg, key) => /REG_SZ\s+(.+)\s*$/m.exec((await reg('query', key, '/ve')).stdout ?? '')?.[1]?.trim();
+export async function registeredValue(reg, key, { expected } = {}) {
+  const result = await reg('query', key, '/ve');
+  const rawOut = result?.stdout;
+  const text = Buffer.isBuffer(rawOut) ? decodeRegOutput(rawOut, await detectOemCodePage()) : String(rawOut ?? '');
+  const parsed = /REG_SZ\s+(.+)\s*$/m.exec(text)?.[1]?.trim();
+  if (parsed && expected && parsed === expected) return parsed;
+  // On non-CJK OEM code pages (e.g. CP437 English Windows with a CJK username),
+  // reg.exe replaces unmappable characters with '?'. Fall back to hidden UTF-8
+  // PowerShell registry read only when reg.exe output looks lossy or mismatched.
+  if (reg === runReg && process.platform === 'win32' && (!parsed || parsed.includes('?') || parsed.includes('\uFFFD') || (expected && /[^\x00-\x7f]/.test(expected) && parsed !== expected))) {
+    const utf8Val = await readRegistryDefaultValueUtf8(key);
+    if (utf8Val !== null) return utf8Val;
+  }
+  return parsed;
+}
+const registered = async (reg, key, expected) => registeredValue(reg, key, { expected });
 
 // Idempotent: unchanged files and registrations are left alone, so running it
 // at every DSH start costs a few file reads and one registry query per
 // browser, all off DSH's main thread.
 export async function installExtensionHost({ pluginRoot, executable = process.execPath, localAppData, hostName = HOST_NAME, ids = extensionIds(),
-  browsers = installedBrowsers(), pipe = extensionPipe(), reg = runReg, native = true, compile = compileWithCsc, probe = probeNativeHost } = {}) {
+  browsers = installedBrowsers(), pipe = extensionPipe(), reg = runReg, native = true, allowNodeFallback, compile = compileWithCsc, probe = probeNativeHost,
+  renameFn = rename, retryDelaysMs = DEFENDER_RENAME_DELAYS_MS, forceUtf8HostCmd = false } = {}) {
   const paths = extensionPaths(localAppData);
+  // Fail closed BEFORE mkdir if any existing ancestor or target root is a symlink/junction.
+  assertNoAncestorReparsePoints(paths.base, 'extension storage root');
+  if (localAppData === undefined) {
+    const logicalBase = sharedExtensionDataPath();
+    if (lstatSync(logicalBase, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      const err = new Error(`Refusing symlink or junction at extension storage root: ${logicalBase}`);
+      err.code = 'ELOOP';
+      throw err;
+    }
+  }
   await mkdir(paths.base, { recursive: true });
   if (process.platform === 'win32' && localAppData === undefined) {
-    const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+    const powershell = powershellExe();
     const check = path.join(pluginRoot, 'scripts', 'check-extension-storage.ps1');
-    await new Promise((resolve, reject) => execFile(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', check, '-Root', realpathSync.native(paths.base)],
+    // Pass the unresolved path so check-extension-storage.ps1 inspects the root's own
+    // ReparsePoint attribute instead of dereferencing a symlink/junction at paths.base.
+    await new Promise((resolve, reject) => execFile(powershell, ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', check, '-Root', path.resolve(paths.base)],
       { windowsHide: true, timeout: 15000 }, (error, _stdout, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve()));
   }
+  assertNoAncestorReparsePoints(paths.host, 'browser host directory');
   await mkdir(paths.host, { recursive: true });
+  assertNoSymlinksInTree(paths.host, 'browser host directory');
+  assertNoSymlinksInTree(paths.extension, 'browser extension directory');
+  const write = async (file, text, label = path.basename(file)) => {
+    assertNoAncestorReparsePoints(path.dirname(file), `${label} directory`);
+    assertNotSymlinkFile(file, label);
+    let old = null;
+    try { old = await readFile(file, 'utf8'); } catch { }
+    if (old === text) return;
+    const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+    try {
+      await writeFile(tmp, text, { encoding: 'utf8', flag: 'wx' });
+      assertNotSymlinkFile(file, label);
+      await renameWithDefenderRetry(tmp, file, { renameFn, delaysMs: retryDelaysMs });
+    } finally {
+      await rm(tmp, { force: true }).catch(() => { });
+    }
+  };
   // The extension copy changes only when the plugin brings other files: a new
   // version, or changed files under the same version (a forgotten version
   // bump must not leave users on old code). The hash of the copied files is
@@ -257,62 +690,191 @@ export async function installExtensionHost({ pluginRoot, executable = process.ex
   const shippedVersion = await manifestVersion(source);
   const shippedHash = await folderHash(source);
   const stampFile = path.join(paths.host, 'extension-copy.json');
+  assertNotSymlinkFile(stampFile, 'extension copy stamp file');
   let stamp = null; try { stamp = JSON.parse(await readFile(stampFile, 'utf8')); } catch { }
+  const isValidHostSourceHash = (val) => typeof val === 'string' && /^[0-9a-f]{12}$/.test(val);
+  const buildStampPayload = ({ fallbackMode = null, fallbackToNodeHost = false, hostSourceHash = null } = {}) => {
+    const payload = {
+      ...(shippedVersion ? { version: shippedVersion } : {}),
+      ...(shippedHash ? { hash: shippedHash } : {}),
+    };
+    if (fallbackMode === 'node-policy-blocked' && fallbackToNodeHost === true && isValidHostSourceHash(hostSourceHash)) {
+      payload.fallbackMode = 'node-policy-blocked';
+      payload.fallbackToNodeHost = true;
+      payload.hostSourceHash = hostSourceHash;
+    }
+    return JSON.stringify(payload) + '\n';
+  };
   let extensionUpdated = false;
   if (shippedVersion && (await manifestVersion(paths.extension) !== shippedVersion || stamp?.hash !== shippedHash)) {
-    await refreshFolder(source, paths.extension);
-    await writeFile(stampFile, JSON.stringify({ version: shippedVersion, hash: shippedHash }) + '\n');
+    await refreshFolder(source, paths.extension, { renameFn, retryDelaysMs });
+    const preservedFallback =
+      stamp?.fallbackMode === 'node-policy-blocked' &&
+      stamp?.fallbackToNodeHost === true &&
+      isValidHostSourceHash(stamp?.hostSourceHash)
+        ? { fallbackMode: 'node-policy-blocked', fallbackToNodeHost: true, hostSourceHash: stamp.hostSourceHash }
+        : {};
+    await write(stampFile, buildStampPayload(preservedFallback), 'extension copy stamp file');
     extensionUpdated = true;
   }
   const manifest = path.join(paths.host, hostName + '.json');
+  assertNotSymlinkFile(manifest, 'native host manifest');
   const setup = { pipe, secretFile: paths.secretFile, manifest, extension: paths.installFolder, extensionVersion: shippedVersion, extensionUpdated };
-  const compiled = native ? await compileHost({ pluginRoot, folder: paths.host, compile }) : null;
-  if (compiled) {
-    let nativeHostIssue;
-    try { nativeHostIssue = await probe(path.join(paths.host, compiled)); } catch { nativeHostIssue = 'launch-failed'; }
-    // Leave existing working registrations and their files alone. A denied
-    // launch is different from having no compiled host to attempt.
-    if (nativeHostIssue) return { ...setup, program: null, nativeHostIssue, registrations: {} };
+  let existingWorkingManifest = false;
+  let existingWorkingCompiledExe = false;
+  try {
+    const existing = JSON.parse(await readFile(manifest, 'utf8'));
+    const existingProg = typeof existing?.path === 'string' ? existing.path.trim() : '';
+    if (existingProg && !path.isAbsolute(existingProg) && !existingProg.includes('..') && existsSync(path.join(paths.host, existingProg))) {
+      existingWorkingManifest = true;
+      if (/^browser-host-[^\\/]+\.exe$/i.test(existingProg)) {
+        existingWorkingCompiledExe = true;
+      }
+    }
+  } catch { }
+  const hostSourceHash = native ? await nativeHostSourceHash(pluginRoot) : null;
+  const fallbackStampHit = Boolean(
+    native &&
+    allowNodeFallback !== false &&
+    !existingWorkingCompiledExe &&
+    stamp?.fallbackMode === 'node-policy-blocked' &&
+    stamp?.fallbackToNodeHost === true &&
+    typeof stamp.hostSourceHash === 'string' &&
+    /^[0-9a-f]{12}$/.test(stamp.hostSourceHash) &&
+    Boolean(hostSourceHash) &&
+    stamp.hostSourceHash === hostSourceHash,
+  );
+  let compiled = null;
+  let usedNodePolicyFallback = false;
+  if (fallbackStampHit) {
+    usedNodePolicyFallback = true;
+  } else if (native) {
+    const compileResult = await compileHost({ pluginRoot, folder: paths.host, compile, renameFn, retryDelaysMs });
+    compiled = compileResult.program;
+    let nativeHostIssue = compileResult.issue;
+    if (!nativeHostIssue && compiled) {
+      try { nativeHostIssue = await probe(path.join(paths.host, compiled)); } catch { nativeHostIssue = 'launch-failed'; }
+    }
+    if (nativeHostIssue === 'policy-blocked') {
+      const canFallbackOnPolicyBlocked =
+        allowNodeFallback === true
+        || (
+          allowNodeFallback !== false &&
+          (!existingWorkingManifest || (!existingWorkingCompiledExe && stamp?.fallbackMode === 'node-policy-blocked' && stamp?.fallbackToNodeHost === true))
+        );
+      if (!canFallbackOnPolicyBlocked) {
+        // Leave existing working registrations and their files alone. A denied
+        // launch is different from having no compiled host to attempt.
+        return { ...setup, program: null, nativeHostIssue, registrations: {} };
+      }
+      if (compiled) {
+        const blockedExe = path.join(paths.host, compiled);
+        assertNotSymlinkFile(blockedExe, compiled);
+        await rm(blockedExe, { force: true }).catch(() => { });
+      }
+      compiled = null;
+      usedNodePolicyFallback = true;
+    } else if (nativeHostIssue) {
+      // Leave existing working registrations and their files alone. A denied
+      // launch is different from having no compiled host to attempt.
+      return { ...setup, program: null, nativeHostIssue, registrations: {} };
+    }
   }
-  const write = async (file, text) => { let old = null; try { old = await readFile(file, 'utf8'); } catch { } if (old !== text) await writeFile(file, text); };
   await write(path.join(paths.host, 'host.mjs'), await readFile(path.join(pluginRoot, 'extension-host', 'host.mjs'), 'utf8'));
   // Keep the native host and its secret together in the user's private plugin data.
-  if (!existsSync(paths.secretFile)) await writeFile(paths.secretFile, randomBytes(32), { flag: 'wx' }).catch(error => { if (error.code !== 'EEXIST') throw error; });
+  // Reject symlinks/directories with lstatSync; rebuild if missing or corrupted (non-32-byte).
+  let secretStat = null;
+  try {
+    secretStat = lstatSync(paths.secretFile);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  if (secretStat) {
+    if (secretStat.isSymbolicLink()) {
+      const err = new Error('Refusing symlink for browser host secret file.');
+      err.code = 'ELOOP';
+      throw err;
+    }
+    if (secretStat.isDirectory() || !secretStat.isFile()) {
+      const err = new Error('Refusing directory or non-regular file for browser host secret file.');
+      err.code = 'EISDIR';
+      throw err;
+    }
+  }
+  const secretOk = Boolean(secretStat && secretStat.size === 32);
+  if (!secretOk) {
+    if (!secretStat) {
+      await writeFile(paths.secretFile, randomBytes(32), { flag: 'wx' }).catch(error => { if (error.code !== 'EEXIST') throw error; });
+    } else {
+      const tmpSecret = `${paths.secretFile}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+      try {
+        await writeFile(tmpSecret, randomBytes(32));
+        await renameWithDefenderRetry(tmpSecret, paths.secretFile, { renameFn, delaysMs: retryDelaysMs });
+      } finally {
+        await rm(tmpSecret, { force: true }).catch(() => { });
+      }
+    }
+  }
   await write(paths.config, JSON.stringify({ pipe, secretFile: paths.secretFile, extensionDir: paths.installFolder }, null, 1) + '\n');
   // DSH Desktop is Electron: ELECTRON_RUN_AS_NODE lets it run the host script.
   // That stays as the fallback; the small compiled host is preferred.
-  await write(path.join(paths.host, 'host.cmd'), `@set ELECTRON_RUN_AS_NODE=1&& "${executable}" "%~dp0host.mjs" %*\r\n`);
+  await write(path.join(paths.host, 'host.cmd'), buildHostCmdContent(executable, { hostDir: paths.host, forceUtf8: forceUtf8HostCmd }));
   const program = compiled ?? 'host.cmd';
   await write(manifest, JSON.stringify({ name: hostName, description: 'DSH Computer Use browser host', path: program, type: 'stdio',
     allowed_origins: ids.map(id => `chrome-extension://${id}/`) }, null, 1) + '\n');
   const registrations = Object.fromEntries(await Promise.all(browsers.map(async browser => {
     const key = `${REGISTRY_ROOTS[browser]}\\${hostName}`;
-    if (await registered(reg, key) === manifest) return [browser, 'kept'];
+    if (await registered(reg, key, manifest) === manifest) return [browser, 'kept'];
     return [browser, (await reg('add', key, '/ve', '/t', 'REG_SZ', '/d', manifest, '/f')).status === 0 ? 'added' : 'failed'];
   })));
+  if (usedNodePolicyFallback) {
+    await write(
+      stampFile,
+      buildStampPayload({ fallbackMode: 'node-policy-blocked', fallbackToNodeHost: true, hostSourceHash }),
+      'extension copy stamp file',
+    );
+  } else if (native && compiled && (stamp?.fallbackMode || stamp?.fallbackToNodeHost || stamp?.hostSourceHash)) {
+    await write(stampFile, buildStampPayload(), 'extension copy stamp file');
+  }
   if (compiled) for (const entry of await readdir(paths.host)) {
     if (/^browser-host-[0-9a-f]{12}\.exe$/.test(entry) && entry !== compiled) await rm(path.join(paths.host, entry), { force: true }).catch(() => { });
   }
-  return { ...setup, program, registrations };
+  invalidateExtensionHostCache({ localAppData, hostName, reg });
+  invalidateInstalledBrowsersCache();
+  return {
+    ...setup,
+    program,
+    registrations,
+    ...(usedNodePolicyFallback ? { fallbackMode: 'node-policy-blocked', fallbackToNodeHost: true } : {}),
+  };
 }
 
-async function probeNativeHost(target) {
-  const failure = await new Promise(resolve => execFile(target, ['--probe'], { windowsHide: true, timeout: 5000 }, error => resolve(error)))
-    .catch(error => error);
-  if (!failure) return null;
-  // Node can report process creation denials as UNKNOWN. Only classify a policy
-  // block once Windows itself has returned a corresponding native error.
-  if (failure.killed || typeof failure.code === 'number') return 'launch-failed';
-  const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
-  const command = [
+export function buildNativeHostProbeCommand() {
+  return [
     'try { $start = New-Object System.Diagnostics.ProcessStartInfo',
-    "$start.FileName = $env:WCU_BROWSER_HOST_PROBE; $start.Arguments = '--probe'; $start.UseShellExecute = $false",
+    "$start.FileName = $env:WCU_BROWSER_HOST_PROBE; $start.Arguments = '--probe'; $start.UseShellExecute = $false; $start.CreateNoWindow = $true; $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden;",
     '$process = [Diagnostics.Process]::Start($start)',
     'if (-not $process.WaitForExit(3000)) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue } }',
     'catch { for ($err = $_.Exception; $null -ne $err; $err = $err.InnerException) {',
     'if ($err -is [ComponentModel.Win32Exception]) { Write-Output $err.NativeErrorCode; break } } }',
   ].join('\n');
-  const code = await new Promise(resolve => execFile(powershell, ['-NoProfile', '-NonInteractive', '-Command', command], {
+}
+
+export async function probeNativeHost(target) {
+  let failure = null;
+  for (const waitMs of [0, 150, 300]) {
+    if (waitMs > 0) await new Promise(resolve => setTimeout(resolve, waitMs));
+    failure = await new Promise(resolve => execFile(target, ['--probe'], { windowsHide: true, timeout: 5000 }, error => resolve(error)))
+      .catch(error => error);
+    if (!failure) return null;
+    if (!['EBUSY', 'ETXTBSY', 'EPERM', 'EACCES'].includes(failure.code)) break;
+  }
+  // Node can report process creation denials as UNKNOWN. Only classify a policy
+  // block once Windows itself has returned a corresponding native error.
+  if (failure.killed || typeof failure.code === 'number') return 'launch-failed';
+  const powershell = powershellExe();
+  const command = buildNativeHostProbeCommand();
+  const code = await new Promise(resolve => execFile(powershell, ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', command], {
     env: { ...process.env, WCU_BROWSER_HOST_PROBE: target }, windowsHide: true, timeout: 5000,
   }, (error, stdout) => resolve(error ? null : Number(stdout.trim()))));
   return [577, 1260, 4551].includes(code) ? 'policy-blocked' : 'launch-failed';
@@ -329,35 +891,139 @@ export async function compileWithCsc(source, output) {
   const csc = cscPath();
   if (!csc) throw new Error('csc.exe not found');
   source = path.win32.resolve(source); output = path.win32.resolve(output);
-  await new Promise((resolve, reject) => execFile(csc, ['/nologo', '/codepage:65001', '/target:winexe', '/optimize+', `/out:${output}`, '/r:System.Web.Extensions.dll', source],
-    { windowsHide: true, timeout: 60000 }, (error, stdout) => error ? reject(new Error(String(stdout || error.message).trim().slice(0, 500))) : resolve()));
+  const res = await new Promise(resolve => execFile(csc, ['/nologo', '/codepage:65001', '/target:winexe', '/optimize+', `/out:${output}`, '/r:System.Web.Extensions.dll', source],
+    { windowsHide: true, timeout: 60000, encoding: 'buffer' }, (error, stdout) => resolve({ error, stdout })));
+  if (res.error) {
+    const decoded = res.stdout?.length ? decodeRegOutput(res.stdout, await detectOemCodePage()) : '';
+    throw new Error(String(decoded || res.error.message).trim().slice(0, 500));
+  }
+}
+
+async function nativeHostSourceHash(pluginRoot) {
+  try {
+    const source = path.join(pluginRoot, 'extension-host', 'browser-host.cs');
+    return createHash('sha256').update(await readFile(source)).digest('hex').slice(0, 12);
+  } catch {
+    return null;
+  }
+}
+
+function isPolicyBlockedError(error) {
+  if (!error) return false;
+  if (error === 'policy-blocked') return true;
+  if (error?.code === 'policy-blocked' || error?.nativeHostIssue === 'policy-blocked') return true;
+  const code = Number(error?.errno ?? error?.win32Error ?? error?.nativeErrorCode);
+  if ([577, 1260, 4551].includes(code)) return true;
+  const msg = String(error?.message ?? '');
+  return /\bpolicy-blocked\b|\b4551\b|\b1260\b|\b577\b|Smart App Control|Application Control policy/i.test(msg);
 }
 
 // The C# host (extension-host/browser-host.cs) is compiled here, once per
 // source: its name carries the source hash, so a browser still running an
 // older one never blocks the update.
-// Returns the program's file name, or null to keep host.cmd.
-async function compileHost({ pluginRoot, folder, compile }) {
+// Returns `{ program, issue }` (`program: null` keeps host.cmd; `issue: 'policy-blocked'`
+// signals OS Smart App Control / WDAC policy block).
+async function compileHost({ pluginRoot, folder, compile, renameFn = rename, retryDelaysMs = DEFENDER_RENAME_DELAYS_MS }) {
   try {
     const source = path.join(pluginRoot, 'extension-host', 'browser-host.cs');
     const hash = createHash('sha256').update(await readFile(source)).digest('hex').slice(0, 12);
     const name = `browser-host-${hash}.exe`, target = path.join(folder, name);
+    assertNotSymlinkFile(target, name);
     if (!existsSync(target)) {
       const staging = path.join(folder, `browser-host-${hash}.${process.pid}.tmp.exe`);
-      try { await compile(source, staging); await rename(staging, target); }
+      try {
+        await compile(source, staging);
+        assertNotSymlinkFile(target, name);
+        await renameWithDefenderRetry(staging, target, { renameFn, delaysMs: retryDelaysMs });
+      }
       finally { await rm(staging, { force: true }).catch(() => { }); }
     }
-    return name;
-  } catch { return null; }
+    return { program: name, issue: null };
+  } catch (error) {
+    if (error?.code === 'ELOOP' || error?.code === 'EISDIR') throw error;
+    if (isPolicyBlockedError(error)) return { program: null, issue: 'policy-blocked' };
+    return { program: null, issue: null };
+  }
+}
+
+// Shared registrations TTL cache + in-flight Promise coalescing keyed per `reg`
+// runner and `(hostDir, hostName)`. Eliminates duplicate `reg.exe` sweeps when
+// settings-page `/api/browser-extension` and `/api/doctor` probe concurrently.
+const REGISTRATIONS_TTL_MS = 60000;
+const registrationsCacheByReg = new WeakMap();
+
+function registrationsCacheKey(paths, hostName) {
+  return `${path.resolve(paths.host).toLowerCase()}|${hostName}`;
+}
+
+function getRegCacheMap(reg) {
+  let map = registrationsCacheByReg.get(reg);
+  if (!map) {
+    map = new Map();
+    registrationsCacheByReg.set(reg, map);
+  }
+  return map;
+}
+
+export function invalidateExtensionHostCache({ localAppData, hostName = HOST_NAME, reg } = {}) {
+  const paths = extensionPaths(localAppData);
+  const key = registrationsCacheKey(paths, hostName);
+  const runners = reg && reg !== runReg ? [reg, runReg] : [runReg];
+  for (const runner of runners) {
+    const map = registrationsCacheByReg.get(runner);
+    const entry = map?.get(key);
+    if (entry) {
+      entry.generation += 1;
+      entry.value = null;
+      entry.expiresAt = 0;
+      entry.inFlight = null;
+    }
+  }
+}
+
+async function queryRegistrationsCached({ reg, paths, hostName, manifest, fresh = false }) {
+  const map = getRegCacheMap(reg);
+  const key = registrationsCacheKey(paths, hostName);
+  let entry = map.get(key);
+  if (!entry) {
+    entry = { generation: 0, value: null, expiresAt: 0, inFlight: null };
+    map.set(key, entry);
+    if (map.size > 16) map.delete(map.keys().next().value);
+  }
+  const now = Date.now();
+  if (!fresh && entry.value && entry.expiresAt > now) {
+    return { ...entry.value };
+  }
+  if (!fresh && entry.inFlight) {
+    return { ...(await entry.inFlight) };
+  }
+  const gen = entry.generation;
+  const pending = Promise.all(
+    Object.keys(REGISTRY_ROOTS).map(async browser => [
+      browser,
+      await registered(reg, `${REGISTRY_ROOTS[browser]}\\${hostName}`, manifest) === manifest,
+    ]),
+  ).then(entries => Object.fromEntries(entries));
+  entry.inFlight = pending;
+  try {
+    const resolved = await pending;
+    if (entry.generation === gen) {
+      entry.value = resolved;
+      entry.expiresAt = Date.now() + REGISTRATIONS_TTL_MS;
+    }
+    return { ...resolved };
+  } finally {
+    if (entry.inFlight === pending) entry.inFlight = null;
+  }
 }
 
 // What the settings page shows: which browsers can start the host, and where
 // the extension folder is. Reads only.
 // `registrations` given: reuse them instead of asking the registry again.
-export async function extensionHostState({ localAppData, hostName = HOST_NAME, reg = runReg, registrations } = {}) {
+export async function extensionHostState({ localAppData, hostName = HOST_NAME, reg = runReg, registrations, fresh = false } = {}) {
   const paths = extensionPaths(localAppData);
   const manifest = path.join(paths.host, `${hostName}.json`);
-  registrations ??= Object.fromEntries(await Promise.all(Object.keys(REGISTRY_ROOTS).map(async browser => [browser, await registered(reg, `${REGISTRY_ROOTS[browser]}\\${hostName}`) === manifest])));
+  registrations ??= await queryRegistrationsCached({ reg, paths, hostName, manifest, fresh });
   let seen = {}; try { seen = JSON.parse(await readFile(paths.seenFile, 'utf8')); } catch { }
   return { extension: paths.installFolder, extensionVersion: await manifestVersion(paths.extension), registrations, seen };
 }
@@ -393,26 +1059,40 @@ async function extensionRecords(file, ids) {
   if (profileRecords.size > 64) profileRecords.delete(profileRecords.keys().next().value);
   return records;
 }
-export async function extensionInProfiles(browser, { localAppData = defaultLocalAppData(), ids = extensionIds() } = {}) {
+export async function extensionInProfiles(browser, { localAppData = defaultLocalAppData(), ids = extensionIds(), extraUserDataDirs = [], includeDefault = true } = {}) {
   const none = { profiles: 0, installed: false, enabled: false };
   if (!USER_DATA_DIRS[browser]) return none;
-  const root = path.join(localAppData, USER_DATA_DIRS[browser]);
-  let names;
-  try { names = (await readdir(root, { withFileTypes: true })).filter(entry => entry.isDirectory() && (entry.name === 'Default' || /^Profile \d+$/.test(entry.name))).map(entry => entry.name); }
-  catch { return none; }
+  const roots = [];
+  const seenRoots = new Set();
+  const addRoot = (dir) => {
+    if (typeof dir !== 'string' || !dir.trim()) return;
+    const norm = path.resolve(dir).toLowerCase();
+    if (seenRoots.has(norm)) return;
+    seenRoots.add(norm);
+    roots.push(dir);
+  };
+  if (includeDefault) addRoot(path.join(localAppData, USER_DATA_DIRS[browser]));
+  if (Array.isArray(extraUserDataDirs)) {
+    for (const extra of extraUserDataDirs) addRoot(extra);
+  }
   const result = { ...none };
-  for (const name of names) {
-    const dir = path.join(root, name);
-    if (!existsSync(path.join(dir, 'Preferences'))) continue;
-    result.profiles++;
-    const [plain, secure] = await Promise.all(['Preferences', 'Secure Preferences'].map(file => extensionRecords(path.join(dir, file), ids)));
-    // Secure Preferences wins per ID. An old development copy can coexist with a store installation.
-    for (const [id, record] of new Map([...plain, ...secure])) {
-      const unpacked = Boolean(record.path) && path.isAbsolute(record.path) && existsSync(record.path);
-      const packed = (await readdir(path.join(dir, 'Extensions', id), { withFileTypes: true }).catch(() => [])).some(entry => entry.isDirectory());
-      if (!unpacked && !packed) continue;
-      result.installed = true;
-      if (!record.disabled) result.enabled = true;
+  for (const root of roots) {
+    let names;
+    try { names = (await readdir(root, { withFileTypes: true })).filter(entry => entry.isDirectory() && (entry.name === 'Default' || /^Profile \d+$/.test(entry.name))).map(entry => entry.name); }
+    catch { continue; }
+    for (const name of names) {
+      const dir = path.join(root, name);
+      if (!existsSync(path.join(dir, 'Preferences'))) continue;
+      result.profiles++;
+      const [plain, secure] = await Promise.all(['Preferences', 'Secure Preferences'].map(file => extensionRecords(path.join(dir, file), ids)));
+      // Secure Preferences wins per ID. An old development copy can coexist with a store installation.
+      for (const [id, record] of new Map([...plain, ...secure])) {
+        const unpacked = Boolean(record.path) && path.isAbsolute(record.path) && existsSync(record.path);
+        const packed = (await readdir(path.join(dir, 'Extensions', id), { withFileTypes: true }).catch(() => [])).some(entry => entry.isDirectory());
+        if (!unpacked && !packed) continue;
+        result.installed = true;
+        if (!record.disabled) result.enabled = true;
+      }
     }
   }
   return result;
@@ -428,14 +1108,13 @@ export const BROWSER_EXTENSION_ROUTE = '/dsh-computer-use-win/api/browser-extens
 export const EXTENSION_PAGES = { edge: 'edge://extensions', chrome: 'chrome://extensions', brave: 'brave://extensions', chromium: 'chrome://extensions' };
 
 // The page asks every few seconds while it waits for the extension; the
-// registrations change only through setup, so the registry is asked at most
-// once a minute, and again right after a setup.
-const REGISTRATIONS_TTL_MS = 60000;
+// registrations change only through setup, so extensionHostState shares a 60s
+// TTL + in-flight coalesced registry cache across callers and bypasses it on POST.
 export function createBrowserExtensionHandler({ allowed = () => false, stateFile, setup = async () => { }, localAppData, hostName = HOST_NAME, reg = runReg, browsers = () => installedBrowsers(),
   launchableBrowsers = browsers,
-  stores = EXTENSION_STORES, openStore = openBrowserStore, profiles = browser => extensionInProfiles(browser, { localAppData, ids: extensionIds(stores) }),
+  extraUserDataDirs = () => [],
+  stores = EXTENSION_STORES, openStore = openBrowserStore, profiles = browser => extensionInProfiles(browser, { localAppData, ids: extensionIds(stores), extraUserDataDirs: extraUserDataDirs(browser) }),
   getSetupResult = () => null, inWsl = IN_WSL } = {}) {
-  let registrations = null, askedAt = 0;
   return async (request, response) => {
     const send = (status, body) => {
       response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -467,11 +1146,12 @@ export function createBrowserExtensionHandler({ allowed = () => false, stateFile
       }
     }
     let setupError = null, result;
-    if (request.method === 'POST') try { result = await setup(); } catch (error) { setupError = String(error?.message ?? error).slice(0, 300); }
+    if (request.method === 'POST') {
+      invalidateInstalledBrowsersCache();
+      try { result = await setup(); } catch (error) { setupError = String(error?.message ?? error).slice(0, 300); }
+    }
     const nativeHostIssue = (result ?? await getSetupResult())?.nativeHostIssue;
-    const fresh = request.method === 'POST' || !registrations || Date.now() - askedAt > REGISTRATIONS_TTL_MS;
-    const state = await extensionHostState({ localAppData, hostName, reg, ...(fresh ? {} : { registrations }) });
-    if (fresh) { registrations = state.registrations; askedAt = Date.now(); }
+    const state = await extensionHostState({ localAppData, hostName, reg, fresh: request.method === 'POST' });
     let live = [];
     try { live = JSON.parse(await readFile(stateFile, 'utf8')).browsers ?? []; } catch { }
     const installed = browsers();
@@ -505,9 +1185,11 @@ export async function uninstallExtensionHost({ localAppData, hostName = HOST_NAM
   // Only a registration that points at our manifest is ours to remove.
   const removed = Object.fromEntries(await Promise.all(browsers.map(async browser => {
     const key = `${REGISTRY_ROOTS[browser]}\\${hostName}`;
-    return [browser, await registered(reg, key) === manifest ? (await reg('delete', key, '/f')).status === 0 : false];
+    return [browser, await registered(reg, key, manifest) === manifest ? (await reg('delete', key, '/f')).status === 0 : false];
   })));
   // A host a browser still runs keeps its program until that browser lets go.
   await rm(paths.host, { recursive: true, force: true, maxRetries: 2 }).catch(() => { });
+  invalidateExtensionHostCache({ localAppData, hostName, reg });
+  invalidateInstalledBrowsersCache();
   return removed;
 }

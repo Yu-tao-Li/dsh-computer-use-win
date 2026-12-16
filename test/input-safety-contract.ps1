@@ -8,7 +8,7 @@ $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../scripts/windows-ui
 $tokens=$null; $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'Backend does not parse'}
-foreach($name in @('Get-Prop','Invoke-Safe','Test-TargetMatch','Select-TargetWindow','Assert-InputProcess','Assert-NativeInputTarget','Test-InputWindow','Assert-InFront','Step-AsideHostWindow','Get-InputWindowAt','Assert-PointOnTarget','Assert-ElementFocus','Assert-ElementPoint','Confirm-ElementPoint','Register-ObservedElement','Resolve-Element','Get-SendInputEdit','Wait-SendInputEdit','Invoke-Action')) {
+foreach($name in @('Get-Prop','Invoke-Safe','Get-RootWindow','Test-TargetMatch','Select-TargetWindow','Assert-InputProcess','Assert-NativeInputTarget','Test-InputWindow','Assert-InFront','Step-AsideHostWindow','Get-InputWindowAt','Assert-PointOnTarget','Assert-ElementFocus','Assert-ElementPoint','Confirm-ElementPoint','Register-ObservedElement','Resolve-Element','Get-SendInputEdit','Wait-SendInputEdit','Invoke-Action')) {
   $f=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
   $body=$f.Extent.Text.Replace('System.Windows.Automation.AutomationElement','Fixture.Element').Replace('System.Windows.Automation.TreeWalker','Fixture.Walker').Replace('System.Windows.Point','Fixture.Point').Replace('System.Windows.Forms','Fixture.Forms')
   . ([scriptblock]::Create($body))
@@ -35,6 +35,7 @@ public static class WindowsComputerUseNative {
  public static bool IsWindow(IntPtr h){return h.ToInt64()==200;}
  public static uint GetWindowThreadProcessId(IntPtr h,out uint pid){pid=2;return 1;}
  public static IntPtr GetWindow(IntPtr h,uint command){long owner;return new IntPtr(Owners.TryGetValue(h.ToInt64(),out owner)?owner:0);}
+ public static IntPtr GetAncestor(IntPtr h,uint flags){return h;}
  public static long[] VisiblePopups(uint pid){return Popups.ToArray();}
  public static int GetWindowText(IntPtr h,StringBuilder b,int n){return 0;}
  public static int GetClassName(IntPtr h,StringBuilder b,int n){if(h.ToInt64()!=190)return 0;b.Append("Edit");return 4;}

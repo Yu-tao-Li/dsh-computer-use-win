@@ -61,7 +61,17 @@ globalThis.dshBrowserTools = (() => {
   function reconnectWhen(disconnected) {
     if (disconnected) {
       // MV3 may suspend the worker and discard its in-memory retry timer.
-      void chrome.alarms.create(alarmName, { delayInMinutes: 1, periodInMinutes: 1 });
+      // Prefer 30s keepalive (Chrome 120+ allows >= 0.5 min); gracefully fall back to 1 min.
+      try {
+        const res = chrome.alarms.create(alarmName, { delayInMinutes: 0.5, periodInMinutes: 0.5 });
+        if (res && typeof res.catch === 'function') {
+          void res.catch(() => {
+            try { void chrome.alarms.create(alarmName, { delayInMinutes: 1, periodInMinutes: 1 }); } catch {}
+          });
+        }
+      } catch {
+        try { void chrome.alarms.create(alarmName, { delayInMinutes: 1, periodInMinutes: 1 }); } catch {}
+      }
     } else {
       void chrome.alarms.clear(alarmName);
     }

@@ -1,40 +1,71 @@
-# 工具加载 / Tool loading
+# 工具加载与上下文体积 / Tool loading & context budget
 
-外层提供“精简 / 全部 / 懒启动 / 自定义”四种加载方案。DSH 组合包默认全部（0.6.4 曾默认懒启动，0.6.5 实测后改回）。选择“自定义”后可按项或按组勾选。切换方案保留自定义清单，保存后在当前动作结束时生效。精简固定加载 12 项，全部加载 26 项，自定义可逐项选择或全部关闭。
+外层提供 **全部（All）/ 精简（Lite）/ 懒启动（Lazy）/ 自定义（Custom）** 四种加载方案。DSH 组合包默认 **全部（26 项）**（`0.6.4` 曾默认懒启动，`0.6.5` 实测后改回；`0.7.0` 保持原有 26 / 12 / 1 工具数与工具名向后兼容）。选择「自定义」后可按项或按组勾选。切换方案保留自定义清单，保存后在当前动作结束时生效。精简固定加载 12 项，全部加载 26 项，自定义可逐项选择或全部关闭。
 
-Choose Lite / All / Lazy / Custom in the preset selector. The DSH bundle defaults to All (0.6.4 defaulted to Lazy; 0.6.5 moved back after measuring it). Custom reveals the per-tool checklist. Switching presets preserves your custom selection. Saved changes take effect after the current action finishes. Lite loads 12 tools, All loads 26, and Custom allows any selection, including an empty set.
+Choose **All / Lite / Lazy / Custom** in the preset selector. The DSH bundle defaults to **All (26 tools)** (`0.6.4` defaulted to Lazy; `0.6.5` moved back after benchmarking; `0.7.0` keeps the existing 26 / 12 / 1 tool counts and tool names backward-compatible). Custom reveals the per-tool checklist. Switching presets preserves your custom selection, and saved changes take effect after the current action finishes.
 
-## 懒启动 / Lazy startup
+## 权威测量基线 / Authoritative measurements
 
-选择 `toolPreset: "lazy"` 时，用户允许全部 26 项，但启动只注册管理入口。先用 `enable` 加载任务所需工具；已有 `names: ["screenshot","click"]` 支持一次加载多项。新增 `names: ["*"]` 可一次启用全部已允许的桌面工具，或配合 `disable` 卸载它们，始终保留管理入口。通配符必须单独使用，不能用于 `list`、`describe` 或 `reset`。精简和自定义方案的限制同样适用于通配符。`reset` 在懒启动中回到 1 项；重新连接也回到保存的启动方案。
+工具定义与初始化说明的字符/字节数随发版实测生成，权威基线以仓库中的 [tool-context-sizes.json](tool-context-sizes.json) 为准（非 token 估算，token 数取决于目标模型分词器与真实宿主请求）：
 
-`toolPreset: "lazy"` permits all 26 tools but starts with management only. Enable the tools needed for a task using a name array, or use `names: ["*"]` with enable/disable for all allowed desktop tools. Management stays loaded. The wildcard must stand alone and is rejected for list/describe/reset. Lite and Custom restrictions still apply. Reset and reconnect return Lazy to its single management entry.
+```bash
+node test/measure-tool-context.mjs --write
+```
 
-收益来自尚未加载的工具定义；加载后的定义仍占上下文，已有对话记录不会删除。桌面任务需要额外的加载调用。当前候选版同口径列表为：全部 34,293、精简 17,574、懒启动 703 字符（较全部减少 98.0%；初始化说明 4,861 字符），并非 token 数。自我学习选“关闭”时，全部和精简各少 380 字符。精简方案的启动清单不含树、快照和控件详情工具。
+发版前 `node scripts/check-build.mjs --pack` 会强制校验 `docs/tool-context-sizes.json` 中的 `version` 与 `package.json` 一致。`v0.7.0` 当前实测结果如下（较早期基线累计缩减约 **30%+**）：
 
-0.6.5 在 DSH Desktop 2.0.18 上用默认模型（deepseek-flash）实测懒启动与全部：两类只读任务各 5 次，交替运行。列出窗口的中位数是 14.6 秒对 11.4 秒、4 步对 2 步；浏览器读网页是 32.6 秒对 24.8 秒、16 步对 9 步。懒启动每个任务先调 2–5 次管理入口；工具列表一变，之前缓存的提示就用不上，所以未命中缓存的输入和输出 token 都比全部多（读网页时未命中缓存的输入平均约 20.7k 对 6.3k）；它只在第一次请求时小得多（约 1.7k 对 9.5k token）。启动本身没有差别：从启动到发出第一次请求，两种都约 2.5 秒。所以 DSH 组合包默认改回全部。很少用电脑操控的对话，可以用“对话里单独开关”关掉，或在工具加载里选懒启动。
+| 模式 / Mode | 工具数 / Tools | `tools/list` 字符 / UTF-16 | `instructions` 字符 / UTF-16 | 说明 / Notes |
+| --- | ---: | ---: | ---: | --- |
+| `full`（全部） | 26 | 43,281 | 1,968 | 完整桌面 + 浏览器工具集；关闭自我学习可进一步省去 `experience` 说明 |
+| `lite`（精简） | 12 | 24,247 | 1,968 | 常用 11 项工具 + 管理入口（不含树、快照与控件详情） |
+| `lazy`（懒启动） | 1 | 1,785 | 2,166 | 仅注册管理入口，首次操作前需调用 `tools` 加载 |
+| `browserOnly` | 23 | 31,944 | 1,339 | 关闭桌面操控时隐藏 `launch_app`/`ocr`/`move_window` 并裁剪桌面参数 |
+| `browserOnlyLazy` | 1 | 1,493 | 1,533 | 仅浏览器 + 懒启动 |
+| `desktopOnly` | 26 | 38,585 | 1,038 | 关闭浏览器操控时裁剪 `browserTab` 与网页参数 |
+| `disabled` | 1 | 666 | 0 | 两项均关闭时仅留管理入口，无初始化说明 |
 
-此外，组件级解耦进一步缩小工具与指令上下文：仅启用浏览器操控（`computerUseEnabled=false, browserEnabled=true`）隐藏桌面专属工具（`launch_app`、`ocr`、`move_window`）并裁剪桌面参数，全量 `tools/list` 为 15,832 字符（减少 53.8%）、初始化说明 3,105 字符（减少 29.3%）；配合懒启动仅 701 字符（初始化说明 3,491 字符）。仅启用桌面操控（`computerUseEnabled=true, browserEnabled=false`）裁剪 `browserTab` 与浏览器引导语，全量 `tools/list` 为 32,647 字符、初始化说明 1,889 字符（减少 57.0%）。两项均关闭时仅保留管理入口（515 字符，无初始化说明）。
+Exact serialized character and UTF-8 byte counts for `tools/list` and `initialize.instructions` are recorded in [tool-context-sizes.json](tool-context-sizes.json) via `node test/measure-tool-context.mjs --write`. Release gating (`node scripts/check-build.mjs --pack`) verifies that `docs/tool-context-sizes.json` matches `package.json` `version`.
 
-服务器在 MCP initialize 中提供与加载方案和开关匹配的 instructions。懒启动只有管理入口，说明会提醒模型先加载需要的工具。任务清单选「先列计划」时，说明也会介绍显示任务进度的 plan 和 task 参数。两种操控都关闭时，只剩管理入口，没有初始化说明。
+- **DSH `0.3.0-rc.3` 引擎二选一节省提示词**：在单次对话选择 **CUWin 插件** 时，适配器自动隐藏官方 `cua_run_code`/`cua` 工具并剥离约 `16.5 KB` 的官方 `computer-use:dsh-cua` 系统提示词；切至 **DSH 官方** 时则暂停并隐藏全部 CUWin 工具、提示词与经验召回，避免两套上下文叠加。
+- **DSH `0.3.0-rc.3` mutual-exclusion context savings:** Selecting **CUWin Plugin** in a chat hides official `cua_run_code`/`cua` tools and strips the ~16.5 KB `computer-use:dsh-cua` system prompt section; switching to **DSH Official** hides all CUWin tools, prompts, and recall so the two context footprints never stack.
 
-Savings apply to definitions not yet loaded. Loaded definitions and conversation history still use context, and desktop tasks need a loading call. Current candidate definitions are measured by `node test/measure-tool-context.mjs --write` (All: 34,293, Lite: 17,574, Lazy: 703 chars — 98.0% smaller; Lazy initialization `instructions`: 4,861 chars); see [tool-context-sizes.json](tool-context-sizes.json) for versioned sizes. With self-learning set to Off, All and Lite are 380 characters smaller. These are serialized character counts, not token counts. The Lite startup list leaves out the tree, snapshot and element details tools.
+## 运行时上下文压缩（`0.7.0`） / Runtime observation compaction (`0.7.0`)
 
-0.6.5 measured Lazy against All on DSH Desktop 2.0.18 with the default model (deepseek-flash): two read-only tasks, five alternating runs each. Listing windows took a median 14.6 s against 11.4 s (4 steps against 2); reading a web page took 32.6 s against 24.8 s (16 steps against 9). Lazy calls the management entry 2–5 times per task, and each change to the tool list leaves the cached prompt unusable, so a task sends more uncached input and output tokens than All (reading a web page: about 20.7k against 6.3k uncached input tokens on average); only the first request is much smaller (about 1.7k against 9.5k tokens). Startup itself is the same: about 2.5 s from launch to the first request in both modes. The DSH bundle therefore defaults to All again. For chats that rarely need computer use, turn it off with the per-chat switch, or choose Lazy under Tool loading.
+工具定义体量只影响固定前缀；**长任务真正决定上下文消耗的是每轮返回的界面观察与截图体量**。除懒启动外，`v0.7.0` 提供以下运行时压缩机制：
 
-Component-level decoupling reduces tool and instruction context further: Browser-only (`computerUseEnabled=false, browserEnabled=true`) hides desktop-only tools (`launch_app`, `ocr`, `move_window`) and strips desktop parameters (`tools/list`: 15,832 chars, 53.8% smaller; `instructions`: 3,105 chars, 29.3% smaller; or 701 chars / 3,491 `instructions` chars with Lazy). Desktop-only (`computerUseEnabled=true, browserEnabled=false`) strips `browserTab` and browser routing instructions (`tools/list`: 32,647 chars; `instructions`: 1,889 chars, 57.0% smaller). Disabling both components leaves only the management entry (515 chars, 0 `instructions`).
+- **桌面与浏览器大纲折叠**：桌面 `snapshot` / `accessibility_tree` 支持 `detailLevel: "outline"`、线性 O(N) `budgetPrunedDesktopTree`、双语 `focusQuery` 子树展开与同窗口未变更静态外框折叠（资源管理器与记事本二次观察缩减 69%–71%）；浏览器大纲修复 `cell -> StaticText` 折叠、省略纯静态角色 `[id]`、改用 1 空格缩进并折叠同文档静态外框（复杂页约 -61.0%）；双端均支持同类重复兄弟节点无损折叠 `@repeat(N)`，`list_windows` 省略常量与噪声窗（约 -70.7%+）。
+- **只读多步采集整包预算**：`batch.collectObservations` 在单次调用中遍历多条同源列表或邮件详情，按整包 `<10 KiB` UTF-8 预算自适应保留短正文、对长正文按 7:3 保留头尾并折叠重复页眉页脚。
+- **OCR 空间预算、无损 PNG 压缩与精确帧去重**：`budgetOcr` 裁剪超大 OCR 词框；PNG 升级 Filter Type 1（Sub）+ `level: 4`（渐变 UI 帧无损缩减约 56.8%）；`screenshot(skipIfUnchanged: true)` 按精确帧哈希跳过未变化画面（附 64 位 `dHash` 相似度元数据）。
+- **KV 缓存友好三层历史压缩（`RoleKV`）**：DSH 宿主保留证据层（`keepEvidence = 6`，超额折为最长 560 字符非敏感摘要），并将 wincu 临时截图（含 `read_image` 块，不触碰用户自有图片）按 `stride = 6` 量化边界折叠至最新 1 张全分辨率截图，将 20 步序列前缀变动由 17 次压至 3 次。
+- **按需诊断与工作记忆锚点**：`v7.recovery.learnedHint` 仅在报错或拦截时附加（成功路径零额外开销）；超过 5 步的任务自动附加不超过 350 字符的脱敏工作记忆锚点，减少长任务跑偏与重复重读。
 
-MCP initialize returns instructions for the loading preset and enabled features. Lazy starts with the management entry and explains how to load the tools needed for a task. Plan mode adds guidance for the display-only plan and task arguments. When both control features are off, only the management entry remains and no instructions are returned.
+Tool definitions are only the fixed prefix; **runtime observations and screenshots dominate context usage in multi-step tasks**. Alongside Lazy startup, `v0.7.0` adds:
 
-## 简体中文
+- **Desktop and browser outline folding:** desktop `detailLevel: "outline"`, linear O(N) pruning, bilingual `focusQuery`, and unchanged static-chrome folding (-69% to -71% on repeat Explorer/Notepad reads); browser outline compaction (-61.0% on complex pages) with same-document shell folding; lossless `@repeat(N)` homogeneous-sibling folding on both lanes; and `list_windows` noise trimming (-70.7%+).
+- **Whole-response collection budget:** `batch.collectObservations` traverses multiple same-origin list/email items in one call under a `<10 KiB` UTF-8 budget, keeping short bodies intact and applying 7:3 head+tail truncation on long items.
+- **OCR budgets, PNG Sub filter, and exact frame dedup:** `budgetOcr` trims oversized OCR word lists; PNG Filter Type 1 (Sub) cuts lossless UI frame size by ~56.8%; `screenshot(skipIfUnchanged: true)` skips unchanged frames by exact frame hash (attaching 64-bit `dHash` metadata).
+- **KV-cache-friendly `RoleKV` host compaction:** preserves 3-tier evidence (`keepEvidence = 6`, up to 560-char non-sensitive digests) and folds wincu screenshots (including `read_image` blocks, leaving user images untouched) at quantized `stride = 6` boundaries to the latest 1 full-resolution image, cutting 20-step prefix mutations from 17 to 3.
+- **Error-only hints and working-memory anchors:** `v7.recovery.learnedHint` adds zero overhead on success, and tasks past 5 steps receive a redacted working-memory anchor (`<= 350` chars).
 
-已保存的 `toolPreset` 优先。旧配置中的非完整工具清单仍按“自定义”加载。组合包的默认方案用于没有这些设置的配置。
+### 懒启动使用方式 / Using Lazy startup
 
-DSH 0.2 使用插件条目 ID `mcp-dsh-computer-use-win` 的实时 Config 表单，旧宿主保留可配置插件卡片与 `windows-computer-use` 命名空间。适配器继续使用官方 `@deepseek-ai/dsh-mcp-client`，不需要手动新增第二个 `wincu` MCP 服务。
+选择 `toolPreset: "lazy"` 时，用户允许全部 26 项，但启动只注册管理入口 `windows_computer_use_tools`。先用 `enable` 加载任务所需工具（支持数组如 `names: ["screenshot","click"]`，也支持单独使用 `names: ["*"]` 一次启用或用 `disable` 卸载全部已允许工具，管理入口始终保留）。通配符不可用于 `list`、`describe` 或 `reset`；精简和自定义方案的限制同样生效。`reset` 与重连均恢复保存的启动方案。
 
-清单分为“屏幕与内容”“鼠标与键盘”“窗口与控件”“等待与工具管理”四组，共 25 项桌面工具及管理工具 `windows_computer_use_tools`。取消勾选的工具不再出现在 MCP 列表中，直接调用也返回 `TOOL_DISABLED_IN_SETTINGS`。agent 无法通过管理工具重新开启用户关闭的工具；管理工具本身也可关闭。原工具名称、调用参数和后台实现保留。
+`0.6.5` 在 DSH Desktop 2.0.18 上用默认模型（deepseek-flash）实测懒启动与全部：两类只读任务各 5 次交替运行。列出窗口中位数 14.6 秒对 11.4 秒（4 步对 2 步）；浏览器读网页 32.6 秒对 24.8 秒（16 步对 9 步）。因为懒启动每次动态改工具列表都会令前缀提示缓存失效，未命中缓存的输入与输出 token 反而高于全量加载（读网页时平均约 20.7k 对 6.3k），仅首轮请求显著更小（约 1.7k 对 9.5k token），两者冷启动耗时均约 2.5 秒。因此 DSH 默认采用 **全部（26 项）**；很少使用电脑操控的对话，推荐通过输入框旁的「对话开关」关闭，或按需切为 **精简 / 懒启动**。
 
-发现工具操作示例（在 DSH 中名称为 `mcp__wincu__windows_computer_use_tools`）：
+With `toolPreset: "lazy"`, all 26 tools remain allowed while startup registers only `windows_computer_use_tools`. Call `enable` with an explicit name array or standalone `names: ["*"]` (and `disable` to unload; management stays loaded). Wildcards are rejected for `list`, `describe`, and `reset`, and Lite/Custom restrictions still apply. Both `reset` and reconnect restore the saved startup preset.
+
+In `0.6.5` benchmarks on DSH Desktop 2.0.18 (`deepseek-flash`, two read-only tasks × 5 alternating runs), Lazy took a median 14.6 s vs. 11.4 s (4 steps vs. 2) to list windows and 32.6 s vs. 24.8 s (16 steps vs. 9) to read a page because changing the tool list invalidates prompt caching (averaging ~20.7k vs. ~6.3k uncached input tokens on web reads, even though turn 1 is ~1.7k vs. ~9.5k). Startup latency was identical (~2.5 s). DSH therefore defaults to **All (26)**; for chats that rarely need automation, turn control off per chat via the composer switch or pick **Lite / Lazy**.
+
+## 简体中文：配置与接口细节
+
+已保存的 `toolPreset` 优先。旧配置中的非完整工具清单仍按「自定义」加载。组合包的默认方案用于没有这些设置的配置。
+
+DSH 0.2+ 使用插件条目 ID `mcp-dsh-computer-use-win` 的实时 Config 表单，旧宿主保留可配置插件卡片与 `windows-computer-use` 命名空间。适配器继续使用官方 `@deepseek-ai/dsh-mcp-client`，不需要手动新增第二个 `wincu` MCP 服务。
+
+清单分为「屏幕与内容」「鼠标与键盘」「窗口与控件」「等待与工具管理」四组，共 25 项操作工具及管理工具 `windows_computer_use_tools`。取消勾选的工具不再出现在 MCP 列表中，直接调用也返回 `TOOL_DISABLED_IN_SETTINGS`。Agent 无法通过管理工具重新开启用户关闭的工具；管理工具本身也可关闭。原工具名称、调用参数和后台实现保持向后兼容。
+
+发现与管理工具操作示例（在 DSH 中名称为 `mcp__wincu__windows_computer_use_tools`；`0.7.0` 同步提供 `browser_borrow` / `browser_return` 标签页借还、`list_artifacts` / `register_artifact` / `rename_artifact` / `reverify_artifact` 产物管理与 `print_to_pdf` 本地 PDF 打印）：
 
 ```json
 {"operation":"list"}
@@ -44,26 +75,18 @@ DSH 0.2 使用插件条目 ID `mcp-dsh-computer-use-win` 的实时 Config 表单
 {"operation":"reset"}
 ```
 
-如果保留管理工具，`list` 返回目录及 `enabled`、`available` 状态。`describe` 只读取一个工具的完整说明和原始参数定义，不启动 PowerShell 或读取桌面。`enable` 只能加载用户已允许的工具；`disable` 临时卸载定义；`reset` 恢复用户保存的启动集合。名称可写短名或完整原名。运行时加载状态仅属于当前 MCP worker，不改写用户设置。
+如果保留管理工具，`list` 返回目录及 `enabled`、`available` 状态；`describe` 只读取一个工具的完整说明和原始参数定义，不启动 PowerShell 或读取桌面；`enable` 只能加载用户已允许的工具；`disable` 临时卸载定义；`reset` 恢复用户保存的启动集合。名称可写短名或完整原名。运行时加载状态仅属于当前 MCP worker，不改写用户设置。
 
-这是按需注入工具定义，不是删除后端功能或模型自动判断语义。标准 MCP `notifications/tools/list_changed` 通知客户端刷新；已验证官方 DSH 桥的注册、调用、移除流程。其他客户端若不处理该通知，需要显式刷新工具列表、重连，或使用全能模式。已有对话中的说明、调用结果和历史消息不会因卸载而消失。
+该机制按需注入工具定义，不删除后端能力。标准 MCP `notifications/tools/list_changed` 通知客户端刷新；已验证官方 DSH 桥的注册、调用与移除流程。其他客户端若不处理该通知，需显式刷新工具列表、重连，或使用全量模式。已有对话中的历史调用记录不会因卸载而消失。
 
-独立 MCP 可设置 `WCU_TOOL_MODE=lazy` 启用懒启动；若同时指定 `WCU_ENABLED_TOOLS`，它仍限制允许范围且必须包含 `tools`。
+独立 MCP 可设置 `WCU_TOOL_MODE=lazy` 启用懒启动；若同时指定 `WCU_ENABLED_TOOLS`，它仍限制允许范围且必须包含 `tools`。直接使用独立 MCP / `wcu-mcp` 时默认全部加载。未设置 `WCU_ENABLED_TOOLS` 时，`WCU_TOOL_MODE=lite` 保留 11 项常用工具及管理工具，`full` 加载全部 26 项。可用 `WCU_ENABLED_TOOLS` 的 JSON 数组指定集合（如 `["screenshot","wait"]`）；显式选择优先于旧 mode，允许 `[]`，非法名称会报错。
 
-直接使用独立 MCP / `wcu-mcp` 时默认全部加载。未设置 `WCU_ENABLED_TOOLS` 时，`WCU_TOOL_MODE=lite` 保留 11 项常用工具及管理工具，`full` 加载全部工具。可用 `WCU_ENABLED_TOOLS` 的 JSON 数组指定集合，例如 `["screenshot","wait"]`；显式选择优先于旧 mode，允许 `[]`，非法名称会报错。独立服务无第三方运行时依赖；DSH 适配器使用宿主已有的 Schemastery 与官方 MCP 桥。
+## English: Configuration & contract details
 
-0.4.0 同样序列化的 `tools/list`：0.3.1 是 43,495 字符；精简模式 9,046 字符（减少 79.2%），全能模式 20,259 字符（减少 53.4%）。字符数可复核；token 数必须由目标模型的分词器和真实宿主请求测量。参数 schema 的约束与执行校验没有删减，只缩短注入模型的说明。
+Choose **All / Lite / Lazy / Custom** in **Settings → Computer Use** (or `wcu-settings web` for standalone clients). Saved presets take precedence; legacy partial tool lists load as Custom.
 
-## English
+Unchecked tools are omitted from discovery, and direct calls return `TOOL_DISABLED_IN_SETTINGS`. The agent cannot re-enable user-disabled tools through management, and management itself can also be disabled. Its `list` response includes `enabled` and `available`; `describe` reads one full contract without starting PowerShell; `disable` temporarily unloads an allowed tool; `enable` reloads allowed tools only; `reset` restores the user's startup selection. In `0.7.0`, `windows_computer_use_tools` also serves `browser_borrow` / `browser_return` (`1..20` tabs, `read_only`/`read_write`), `list_artifacts` / `register_artifact` / `rename_artifact` / `reverify_artifact`, and `print_to_pdf`. Runtime management never overwrites saved settings.
 
-Choose Lite / All / Lazy / Custom in Settings → Computer Use. Saved presets take precedence. A legacy list with fewer than all tools keeps its Custom selection. The bundle default applies when neither choice is saved.
+The examples above accept short or complete original names. Standard MCP `notifications/tools/list_changed` updates the official DSH registry; other clients must handle notifications, explicitly refresh/reconnect, or use Full. Unloading never removes history already recorded in the conversation.
 
-Unchecked tools are omitted from discovery, and direct calls return `TOOL_DISABLED_IN_SETTINGS`. The agent cannot re-enable user-disabled tools through management. Management itself can also be disabled. Its `list` response includes `enabled` and `available`; `describe` reads one full contract without starting PowerShell; `disable` temporarily unloads an allowed tool; `enable` reloads allowed tools only; `reset` restores the user's startup selection. Runtime management never overwrites the saved configuration.
-
-The examples above accept short or complete original names. Standard MCP tool-list change notifications update the official DSH registry. Other clients must support notifications, explicitly refresh/reconnect, or use Full. Unloading cannot remove instructions or results already recorded in conversation history.
-
-Set `WCU_TOOL_MODE=lazy` for standalone Lazy startup. An explicit `WCU_ENABLED_TOOLS` still restricts permissions and must include `tools`.
-
-Standalone MCP defaults to all tools. Without `WCU_ENABLED_TOOLS`, `WCU_TOOL_MODE=lite` retains eleven common tools plus management, while `full` loads all tools. An explicit JSON array in `WCU_ENABLED_TOOLS`, such as `["screenshot","wait"]`, takes precedence and permits an empty selection. Unknown names fail validation. The standalone server has no third-party runtime dependencies. The DSH adapter consumes the host's existing Schemastery and MCP bridge as optional peers.
-
-Measured `tools/list` for 0.4.0: 43,495 characters in 0.3.1, 9,046 in Lite and 20,259 in Full. Token counts depend on the target tokenizer and host request. Type, enum, bounds, required-property and default validation remains intact; only model-facing prose is shortened.
+Set `WCU_TOOL_MODE=lazy` for standalone Lazy startup (when combined with `WCU_ENABLED_TOOLS`, the allowlist still applies and must include `tools`). Standalone MCP defaults to All (26); without `WCU_ENABLED_TOOLS`, `WCU_TOOL_MODE=lite` retains 11 common tools plus management. An explicit JSON array in `WCU_ENABLED_TOOLS` (such as `["screenshot","wait"]`) takes precedence, permits an empty selection, and rejects unknown names. Parameter schema type, enum, bounds, required-property, and default validation always remains intact even when advertised model-facing prose is shortened.

@@ -17,7 +17,9 @@ async function open(c,p='/who'){return call(c,'set_value',{elementId:'new-tab',v
 async function end(c){c.child.stdin.end();for(let i=0;i<160&&c.child.exitCode===null&&c.child.signalCode===null;i++)await delay(100);if(c.child.exitCode===null&&c.child.signalCode===null)throw Error('shutdown timeout');}
 async function check(name,fn){const start=Date.now();try{await fn();results.push({name,passed:true,ms:Date.now()-start});}catch(e){results.push({name,passed:false,error:e.message,ms:Date.now()-start});}console.log(JSON.stringify(results.at(-1)));fs.writeFileSync(path.join(out,'results.json'),JSON.stringify(results,null,2));}
 const assert=(b,m)=>{if(!b)throw Error(m)};
-try{for(const app of ['chrome','edge']){
+const browsers=['chrome','edge'], requested=process.argv[3];
+if(requested!==undefined&&!browsers.includes(requested))throw new Error('Unknown profile browser');
+try{for(const app of requested?[requested]:browsers){
  const dir=path.join(out,app+'-sequential');
  let a,b;
  await check(app+' cookies initial',async()=>{a=await server(app,dir);await open(a,'/set');assert((await open(a)).page.includes('session=acceptance'),'session cookie missing');await end(a);});

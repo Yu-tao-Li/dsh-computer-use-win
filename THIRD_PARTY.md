@@ -33,11 +33,33 @@
 - **测试套件**：self-test / MCP 协议 / Notepad E2E / 功能综合 / 延迟基准
 - CI（windows-latest）、发布材料（assets/、publish/、PUBLISH.md）
 
-## 借鉴（仅思想/技术路线，未复制代码）
+## 借鉴与致谢（仅设计思想与技术路线，未复制代码）
 
-- 坐标 homing 与 failsafe 急停：参考 desktop-touch-mcp 的思路
-- OCR 盲区回退策略：参考 PeekabooWin / iris-mcp 的思路
+以下开源项目、DSH 生态插件与学术研究在设计阶段为我们提供了宝贵的架构思路、交互范式与实证依据，在此诚挚致谢。**所有对应功能均基于本项目零第三方运行依赖架构独立设计与实现，未直接复制任何外部源码。**
+
+### 开源项目与工程实践
+
+- 坐标 homing 与 failsafe 急停：参考 `desktop-touch-mcp` 的思路
+- OCR 盲区回退策略：参考 `PeekabooWin` / `iris-mcp` 的思路
+- 真实浏览器扩展通道、虚拟列表行身份校验与宿主解耦边界：参考 [Tencent/BrowserSkill](https://github.com/Tencent/BrowserSkill)（MIT）与 [alibaba/qz-browser-agent](https://github.com/alibaba/qz-browser-agent)（Apache-2.0）
+- Windows 桌面混合控制层与 UIA 推测多步批处理：参考 [microsoft/UFO](https://github.com/microsoft/UFO)（MIT，含 UFO² 架构）
+- 紧凑语义大纲、按需报错诊断与确定性动作后校验：参考 [ChromeDevTools/chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp)（Apache-2.0）、[vercel-labs/agent-browser](https://github.com/vercel-labs/agent-browser)（Apache-2.0）与 [remorses/playwriter](https://github.com/remorses/playwriter)（MIT）
+- 零依赖网页纯净正文抽取启发式思路：参考 [kepano/defuddle](https://github.com/kepano/defuddle)（MIT）
+- 单文件离线 HTML 回合战报呈现方式：参考 [web-infra-dev/midscene](https://github.com/web-infra-dev/midscene)（MIT）
+- 声明式本地站点配方与只读站点工具探测：参考 [jackwener/OpenCLI](https://github.com/jackwener/OpenCLI) / [jackwener/BrowserMCP](https://github.com/jackwener/BrowserMCP)（Apache-2.0）与 [WebMCP-org](https://github.com/WebMCP-org/npm-packages)
+- 多策略选择器稳定度评分与工作流脱敏录制：参考 [hamad501/pagewalk](https://github.com/hamad501/pagewalk)（MIT）与 Chrome DevTools Recorder
+- Windows 桌面控件树裁剪、混合视觉/结构化定位与跨端协同参考：[CursorTouch/Windows-MCP](https://github.com/CursorTouch/Windows-MCP)、[trycua/cua](https://github.com/trycua/cua)、[browserbase/stagehand](https://github.com/browserbase/stagehand)
+- DSH 社区插件工作台、零 Token 命令与防休眠交互参考：[omdsh-dev/DSH-better-sidebar](https://github.com/omdsh-dev/DSH-better-sidebar)、[zhu1090093659/dsh-web-ui](https://github.com/zhu1090093659/dsh-web-ui)、[wuhobin/dsh-mcp-manage](https://github.com/wuhobin/dsh-mcp-manage)
 - MCP 协议本身为开放协议（非本项目或上游的版权内容）
+
+### 学术研究与安全/人机协同参考
+
+- **数据流污点隔离与跨源能力升级门禁**：Debenedetti et al., *Defeating Prompt Injections by Design (CaMeL)*, SaTML 2026（[arXiv:2503.18813](https://arxiv.org/abs/2503.18813)）
+- **桌面混合控制与推测多步执行**：Zhang et al., *UFO²: The Desktop AgentOS*, Microsoft Research（[arXiv:2504.14603](https://arxiv.org/abs/2504.14603)）
+- **状态图检查点与有界安全回溯**：*BEAP-Agent: Backtrackable Execution and Adaptive Planning for GUI Agents*（[arXiv:2601.21352](https://arxiv.org/abs/2601.21352)）
+- **局部裁剪放大与视觉 Set-of-Mark 定位**：Luo et al., *Visual Test-time Scaling for GUI Agent Grounding (RegionFocus)*, ICCV 2025（[arXiv:2505.00684](https://arxiv.org/abs/2505.00684)）；Lu et al., *OmniParser for Pure Vision Based GUI Agent*（[arXiv:2408.00203](https://arxiv.org/abs/2408.00203)）
+- **人机协同交接（HITL）交互原语**：Huq et al., *CowPilot: A Framework for Autonomous and Human-Agent Collaborative Web Navigation*, NAACL 2025（[arXiv:2501.16609](https://arxiv.org/abs/2501.16609)）；Mozannar et al., *Magentic-UI: Towards Human-in-the-loop Agentic Systems*, Microsoft Research（[arXiv:2507.22358](https://arxiv.org/abs/2507.22358)）
+- **确定性前后置校验、循环熔断、终态验收与写操作自愈红线**：Lee et al., *VeriSafe Agent*（[arXiv:2503.18492](https://arxiv.org/abs/2503.18492)）；Yu et al., *Vigil*（[arXiv:2612.08860](https://arxiv.org/abs/2612.08860)）；Bu et al., *GUI-RobustEval*, ICML 2026（[arXiv:2605.29447](https://arxiv.org/abs/2605.29447)）；Yuan et al., *OSWorld 2.0*（[arXiv:2606.29537](https://arxiv.org/abs/2606.29537)）；Wang et al., *Recovery Gone Too Far*（[arXiv:2611.19886](https://arxiv.org/abs/2611.19886)）
 
 按 MIT 许可，以上衍生与再分发均被允许；本项目保留双方版权声明
 （见 LICENSE）。

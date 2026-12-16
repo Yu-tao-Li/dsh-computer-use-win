@@ -1,46 +1,506 @@
 // DSH owns MCP transport/cancellation. Display changes do not kill input.
 import z from '@deepseek-ai/schemastery';
 import { fileURLToPath } from 'node:url';
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { spawn } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, connect } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { DEFAULT_SETTINGS, normalizeSettings, enabledToolsForSettings, toolSelectionKey, repairStaleSettings, vmTargetOf } from './settings.mjs';
 import {createSettingsFields} from './settings-schema.mjs';
-import { BROWSER_EXTENSION_ROUTE, createBrowserExtensionHandler, createExtensionHostSetup, extensionBrowsersFor, extensionPaths, extensionPipe, extensionSetupAllowed, installedBrowsers, installExtensionHost } from './browser-extension-install.mjs';
-import { atomicJson, atomicJsonAsync, IN_WSL } from './takeover.mjs';
-import { installActivity } from './activity.mjs';
-import { installLearner, createExperienceHandler, EXPERIENCE_ROUTE } from './experience-learner.mjs';
-import { applyLearnedRecallPreStep, attachLearnedRecallToAssembly, extractClaimedHumanPrompt, hasExplicitLearningIntent } from './learned-index.mjs';
+import { chromiumApplication, chromePlusUserDataDir, isGeckoExecutable } from './browser-detection.mjs';
+import { atomicJson, IN_WSL } from './platform-env.mjs';
+import { PLAN_NUDGE_TEXT, buildDirtyEditReminder, buildWorkingAnchor, installActivity } from './activity.mjs';
 import { systemLocale } from './overlay-strings.mjs';
-import { randomBytes, randomUUID } from 'node:crypto';
 import { DESKTOP_ONLY_TOOLS, TOOL_NAMES } from './catalog.mjs';
-import { installHostPolicy, isWincuTool } from './policy.mjs';
-import {
-  SESSION_TOOLS_ROUTE,
-  shortWincuName,
-  parseWincuCommandArgs,
-  foldWincuSessionEvents,
-  createSessionToolsProjectionUnit,
-  filterAssemblyForSession,
-  sessionToolDefinitions,
-  formatSessionToolsStatus,
-  wincuUsageText,
-  effectiveSessionView,
-  chatStartsOn,
-  createSessionToolsHandler,
-} from './session-tools.mjs';
+import { defaultExtensionPipeName, pluginDataPath, pluginDataRoot } from './data-paths.mjs';
+import { detectPriorCuwinUsage, recordCuwinToolUse } from './usage-history.mjs';
 import { settingsMode,findOwnEntry,bridgeSupport,bridgeDiagnostics } from './host-compat.mjs';
-import { browserExtensionDiagnostics, installCallLog, createDiagnosticsHandler, exportDiagnostics, DIAGNOSTICS_ROUTE, readInstallSpec } from './diagnostics.mjs';
-import { createHypervSetupHandler, HYPERV_ROUTE } from './hyperv-relay.mjs';
-import { createRestartHandler, RESTART_ROUTE } from './restart.mjs';
-import { createUpdateReadyHandler, UPDATE_READY_ROUTE } from './update-guard.mjs';
-import { createNpmUpdateHandler, NPM_UPDATE_ROUTE } from './npm-update.mjs';
-import { createVisionCheckHandler, VISION_CHECK_ROUTE } from './vision-check.mjs';
-import { createBrowserCheckHandler, BROWSER_CHECK_ROUTE } from './browser-check.mjs';
-import { createBrowserSignInHandler, BROWSER_SIGNIN_ROUTE } from './browser-signin-store.mjs';
 import { effectiveSignInPolicyKey, isSignInPolicyTightening } from './browser-signin-policy.mjs';
-import { backgroundRequestFile, startBackgroundDesktop } from './background-desktop.mjs';
+import {
+  EVIDENCE_DIGEST_MAX_CHARS,
+  OBSERVATION_ROLE_TIERS,
+  TIER_ACTION_TRACE,
+  TIER_EPHEMERAL_NAV,
+  TIER_EVIDENCE,
+  classifyObservationRole,
+  formatEvidenceCompactedDigest,
+  serializeWorkingAnchorDeterministic,
+  sortObjectKeysDeep,
+} from './observation-budget.mjs';
+
+// Avoid loading the takeover controller and standalone storage on plugin import.
+async function atomicJsonAsync(file, value) {
+  const takeover = await import('./takeover.mjs');
+  return takeover.atomicJsonAsync(file, value);
+}
+export {
+  EVIDENCE_DIGEST_MAX_CHARS,
+  OBSERVATION_ROLE_TIERS,
+  TIER_ACTION_TRACE,
+  TIER_EPHEMERAL_NAV,
+  TIER_EVIDENCE,
+  classifyObservationRole,
+  formatEvidenceCompactedDigest,
+  serializeWorkingAnchorDeterministic,
+};
+
+const isWincuTool = name => /^(?:mcp__[^_]+__|web:)?windows_computer_use_[a-z_]+$/.test(name);
+const shortWincuName = name => String(name ?? '').replace(/^(?:mcp__[^_]+__|web:)?windows_computer_use_/, '');
+
+// Route paths and lightweight constants for non-startup modules that are
+// lazily imported on demand (Tier 1/2 cold-start optimization).
+const EXPERIENCE_ROUTE = '/dsh-computer-use-win/api/experience';
+const BROWSER_EXTENSION_ROUTE = '/dsh-computer-use-win/api/browser-extension';
+const DIAGNOSTICS_ROUTE = '/dsh-computer-use-win/api/diagnostics';
+const HANDOFF_ROUTE = '/dsh-computer-use-win/api/handoff';
+const HANDOFF_STREAM_ROUTE = '/dsh-computer-use-win/api/handoff/stream';
+const HYPERV_ROUTE = '/dsh-computer-use-win/api/hyperv';
+const RESTART_ROUTE = '/dsh-computer-use-win/api/restart';
+const UPDATE_READY_ROUTE = '/dsh-computer-use-win/api/update-ready';
+const NPM_UPDATE_ROUTE = '/dsh-computer-use-win/api/npm-update';
+const HARNESS_KIT_ROUTE = '/dsh-computer-use-win/api/harness-kit';
+const VISION_CHECK_ROUTE = '/dsh-computer-use-win/api/vision-check';
+const BROWSER_CHECK_ROUTE = '/dsh-computer-use-win/api/browser-check';
+const BROWSER_SIGNIN_ROUTE = '/dsh-computer-use-win/api/browser-signin';
+const DOCTOR_ROUTE = '/dsh-computer-use-win/api/doctor';
+const TURN_REPORT_ROUTE = '/dsh-computer-use-win/api/turn-report';
+const WORKFLOWS_ROUTE = '/dsh-computer-use-win/api/workflows';
+const RECIPES_ROUTE = '/dsh-computer-use-win/api/recipes';
+
+const HOST_NAME = 'com.dsh.computer_use';
+const DEFAULT_EXTENSION_IDS = Object.freeze([
+  'pjibdllmlcihclpkkdagglpoghdnhdoi',
+  'gkkafiaamdmjfffnegnineckhabkbmgp',
+  'jjoeekfcdjepbhjbkfaepdjoaihdnkga',
+]);
+const USER_HANDOFF_COMPLETED_RULE =
+  'USER_HANDOFF_COMPLETED: The user completed the manual action. Do NOT replay the previous write action automatically. First run a read-only observation (snapshot / accessibility_tree / list_windows) to verify the current page/window state before deciding the next step.';
+const MANUAL_RESUME_PROMPT_ZH =
+  '我已完成刚才的手动操作，请先只读查看当前页面状态核对结果，不要重复提交，然后继续后续步骤。';
+const MANUAL_RESUME_PROMPT_EN =
+  'I have completed the manual action. Please inspect the current page/window state read-only first without re-submitting, then continue.';
+
+function createCachedModuleLoader(importer) {
+  let cached = null;
+  let pending = null;
+  return () => {
+    if (cached) return Promise.resolve(cached);
+    if (!pending) {
+      pending = Promise.resolve()
+        .then(() => importer())
+        .then((mod) => {
+          cached = mod;
+          return mod;
+        })
+        .catch((err) => {
+          pending = null;
+          throw err;
+        });
+    }
+    return pending;
+  };
+}
+
+const loadBrowserExtensionInstallModule = createCachedModuleLoader(() => import('./browser-extension-install.mjs'));
+const loadCrossLaneGuardModule = createCachedModuleLoader(() => import('./cross-lane-guard.mjs'));
+const loadExperienceLearnerModule = createCachedModuleLoader(() => import('./experience-learner.mjs'));
+const loadLearnedIndexModule = createCachedModuleLoader(() => import('./learned-index.mjs'));
+const loadDiagnosticsModule = createCachedModuleLoader(() => import('./diagnostics.mjs'));
+const loadBackgroundDesktopModule = createCachedModuleLoader(() => import('./background-desktop.mjs'));
+const loadHandoffStoreModule = createCachedModuleLoader(() => import('./handoff-store.mjs'));
+const loadPolicyModule = createCachedModuleLoader(() => import('./policy.mjs'));
+const loadSessionToolsModule = createCachedModuleLoader(() => import('./session-tools.mjs'));
+let cachedCamelTaintModule = null;
+const loadCamelTaintModule = createCachedModuleLoader(async () => {
+  const mod = await import('./camel-taint.mjs');
+  cachedCamelTaintModule = mod;
+  return mod;
+});
+
+const backgroundRequestFileLocal = (file) => file.replace(/\.json$/i, '') + '-request.json';
+
+function defaultTrustedRequest(request) {
+  const headers = request?.headers ?? {};
+  const host = headers.host;
+  if (host !== undefined && !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(String(host))) return false;
+  if (headers['sec-fetch-site'] === 'cross-site') return false;
+  if (headers['x-wcu-request'] !== '1') return false;
+  const origin = headers.origin;
+  if (origin === undefined) return true;
+  if (host === undefined) return false;
+  try {
+    const page = new URL(origin);
+    return ['http:', 'https:'].includes(page.protocol) && page.host === new URL(page.protocol + '//' + host).host;
+  } catch {
+    return false;
+  }
+}
+
+const EXTENSION_BROWSER_EXES_LOCAL = Object.freeze({
+  chrome: 'Google/Chrome/Application/chrome.exe',
+  edge: 'Microsoft/Edge/Application/msedge.exe',
+  brave: 'BraveSoftware/Brave-Browser/Application/brave.exe',
+  chromium: 'Chromium/Application/chrome.exe',
+});
+const EXTENSION_CUSTOM_EXES_LOCAL = Object.freeze({
+  'chrome.exe': 'chrome',
+  'msedge.exe': 'edge',
+  'brave.exe': 'brave',
+  'vivaldi.exe': 'chrome',
+  'chromium.exe': 'chromium',
+});
+
+function extensionIdsLocal() {
+  return [...DEFAULT_EXTENSION_IDS];
+}
+
+function extensionPathsLocal(localAppData) {
+  const base = localAppData ? path.join(localAppData, 'dsh-computer-use-win') : pluginDataRoot();
+  const installFolder = path.join(localAppData ? base : pluginDataPath(), 'browser-extension');
+  const host = path.join(base, 'browser-host');
+  return {
+    base,
+    installFolder,
+    extension: path.join(base, 'browser-extension'),
+    host,
+    secretFile: path.join(host, 'secret'),
+    config: path.join(host, 'host-config.json'),
+    seenFile: path.join(host, 'seen.json'),
+  };
+}
+
+function extensionPipeLocal(user = `${process.env.USERDOMAIN ?? ''}\\${os.userInfo().username}`) {
+  return defaultExtensionPipeName(user);
+}
+
+function installedBrowsersLocal(env = process.env) {
+  const roots = [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA].filter(Boolean);
+  return Object.keys(EXTENSION_BROWSER_EXES_LOCAL).filter((browser) =>
+    roots.some((root) => existsSync(path.join(root, EXTENSION_BROWSER_EXES_LOCAL[browser]))),
+  );
+}
+
+function extensionBrowserForPathLocal(executable) {
+  if (typeof executable !== 'string') return null;
+  const trimmed = executable.trim();
+  if (!trimmed || !/^[a-z]:[\\/]/i.test(trimmed)) return null;
+  const baseName = path.win32.basename(trimmed).toLowerCase();
+  let browser = EXTENSION_CUSTOM_EXES_LOCAL[baseName];
+  if (!browser) return null;
+  try { if (!statSync(trimmed).isFile()) return null; } catch { return null; }
+  if (isGeckoExecutable(trimmed) || !chromiumApplication(trimmed)) return null;
+  if (baseName === 'chrome.exe') {
+    const parentDir = path.win32.dirname(trimmed);
+    const parentName = path.win32.basename(parentDir);
+    const grandParentName = path.win32.basename(path.win32.dirname(parentDir));
+    const candidateFolder = /^(?:application|app|bin)$/i.test(parentName) ? grandParentName : parentName;
+    if (/chromium/i.test(candidateFolder) && !/\bchrome\b/i.test(candidateFolder)) {
+      browser = 'chromium';
+    }
+  }
+  return browser;
+}
+
+function extensionBrowsersForLocal(settings, env = process.env) {
+  const browsers = installedBrowsersLocal(env);
+  const custom = settings?.browserApp === 'custom' ? extensionBrowserForPathLocal(settings.browserPath) : null;
+  return custom && !browsers.includes(custom) ? [...browsers, custom] : browsers;
+}
+
+const WPS_ET_CLASS_RE_LOCAL = /^(?:xlmain|etmain|etframe|kwps[_-]?et|wps[_-]?et)/i;
+const WPS_ET_TITLE_RE_LOCAL = /\.xlsx?\b|\.xlsm\b|\.et\b|\.csv\b|wps\s*表格|金山表格|spreadsheets/i;
+const WPS_WPP_CLASS_RE_LOCAL = /^(?:wppmain|wppframe|pptframeclass|kwps[_-]?wpp|wps[_-]?wpp)/i;
+const WPS_WPP_TITLE_RE_LOCAL = /\.pptx?\b|\.dps\b|wps\s*演示|金山演示|presentation/i;
+const WPS_WRITER_CLASS_RE_LOCAL = /^(?:opusapp|wpsmain|wpsframe|kwps[_-]?wps|wps[_-]?writer)/i;
+const WPS_WRITER_TITLE_RE_LOCAL = /\.docx?\b|\.wps\b|\.rtf\b|wps\s*文字|金山文字|writer/i;
+
+function cleanExeBaseNameLocal(raw) {
+  let text = String(raw ?? '').trim();
+  if (!text) return '';
+  text = text.replace(/^win:/i, '');
+  const hashIdx = text.indexOf('#');
+  const head = hashIdx >= 0 ? text.slice(0, hashIdx) : text;
+  const sub = hashIdx >= 0 ? text.slice(hashIdx + 1).trim().toLowerCase() : '';
+  const base = path.win32.basename(head).replace(/\.exe$/i, '').trim().toLowerCase();
+  if (!base || base.length > 120 || /[\x00-\x1f\x7f\\/:*?"<>|]/.test(base)) return '';
+  if (sub && !/^[a-z0-9._-]{1,40}$/.test(sub)) return '';
+  return sub ? `${base}#${sub}` : base;
+}
+
+function normalizeDesktopAppKeyLocal({ processName = '', windowClass = '', windowTitle = '', childProcessName = '' } = {}) {
+  const cleaned = cleanExeBaseNameLocal(processName);
+  const childCleaned = cleanExeBaseNameLocal(childProcessName);
+  const cls = String(windowClass ?? '').trim();
+  const title = String(windowTitle ?? '').trim();
+  if (!cleaned) {
+    if (childCleaned && childCleaned !== 'applicationframehost') {
+      return `win:${childCleaned.split('#')[0]}`;
+    }
+    return null;
+  }
+  const [base, explicitSub = ''] = cleaned.split('#');
+  if (base === 'applicationframehost') {
+    const childBase = childCleaned.split('#')[0];
+    if (childBase && childBase !== 'applicationframehost') return `win:${childBase}`;
+    const lowerTitle = title.toLowerCase();
+    if (lowerTitle === '计算器' || lowerTitle === 'calculator') return 'win:calculatorapp';
+    if (lowerTitle === '设置' || lowerTitle === 'settings') return 'win:systemsettings';
+    if (lowerTitle === 'microsoft store' || lowerTitle === '应用商店') return 'win:winstore.app';
+    return 'win:applicationframehost';
+  }
+  if (base === 'et') return 'win:wps#et';
+  if (base === 'wpp') return 'win:wps#wpp';
+  if (base === 'wps' || base === 'wpsoffice') {
+    if (explicitSub === 'et' || explicitSub === 'wpp') return `win:wps#${explicitSub}`;
+    if (explicitSub === 'wps' || explicitSub === 'wpswriter') return 'win:wps#wpswriter';
+    if (WPS_ET_CLASS_RE_LOCAL.test(cls) || WPS_ET_TITLE_RE_LOCAL.test(title)) return 'win:wps#et';
+    if (WPS_WPP_CLASS_RE_LOCAL.test(cls) || WPS_WPP_TITLE_RE_LOCAL.test(title)) return 'win:wps#wpp';
+    if (WPS_WRITER_CLASS_RE_LOCAL.test(cls) || WPS_WRITER_TITLE_RE_LOCAL.test(title)) return 'win:wps#wpswriter';
+    return 'win:wps';
+  }
+  if (base === 'wechatappex' || base === 'weixin' || base === 'weixinappex') return 'win:wechat';
+  return explicitSub ? `win:${base}#${explicitSub}` : `win:${base}`;
+}
+
+function extractFallbackVerifyTargetLocal(where) {
+  if (!where || typeof where !== 'object' || Array.isArray(where)) return null;
+  if (where.fallbackVerifyTarget && typeof where.fallbackVerifyTarget === 'object' && !Array.isArray(where.fallbackVerifyTarget)) {
+    const fb = structuredClone(where.fallbackVerifyTarget);
+    if (!fb.browserTab) {
+      const parentTab = typeof fb.parentBrowserTab === 'string' && fb.parentBrowserTab.trim()
+        ? fb.parentBrowserTab.trim()
+        : (typeof fb.openerTabKey === 'string' && fb.openerTabKey.trim() ? fb.openerTabKey.trim() : '');
+      if (parentTab) fb.browserTab = parentTab;
+    }
+    if (!fb.nativeWindowHandle) {
+      const ownerHandle = fb.ownerWindowHandle !== undefined && fb.ownerWindowHandle !== null && String(fb.ownerWindowHandle).trim()
+        ? String(fb.ownerWindowHandle).trim()
+        : (fb.ownerHwnd !== undefined && fb.ownerHwnd !== null && String(fb.ownerHwnd).trim() ? String(fb.ownerHwnd).trim() : '');
+      if (ownerHandle) fb.nativeWindowHandle = ownerHandle;
+    }
+    return fb;
+  }
+  const derived = {};
+  if (typeof where.parentBrowserTab === 'string' && where.parentBrowserTab.trim()) {
+    derived.parentBrowserTab = where.parentBrowserTab.trim();
+    derived.browserTab = where.parentBrowserTab.trim();
+  }
+  if (typeof where.openerTabKey === 'string' && where.openerTabKey.trim()) {
+    derived.openerTabKey = where.openerTabKey.trim();
+    if (!derived.browserTab) derived.browserTab = where.openerTabKey.trim();
+  }
+  if (where.ownerWindowHandle !== undefined && where.ownerWindowHandle !== null && String(where.ownerWindowHandle).trim()) {
+    derived.ownerWindowHandle = String(where.ownerWindowHandle).trim();
+    derived.nativeWindowHandle = String(where.ownerWindowHandle).trim();
+  }
+  if (where.ownerHwnd !== undefined && where.ownerHwnd !== null && String(where.ownerHwnd).trim()) {
+    derived.ownerHwnd = String(where.ownerHwnd).trim();
+    if (!derived.nativeWindowHandle) derived.nativeWindowHandle = String(where.ownerHwnd).trim();
+  }
+  return Object.keys(derived).length ? derived : null;
+}
+
+function resolveHandoffVerifyTargetEntriesLocal(recordOrWhere) {
+  if (!recordOrWhere || typeof recordOrWhere !== 'object') {
+    return { targets: [], hasPrimary: false };
+  }
+  const isRecord =
+    Object.hasOwn(recordOrWhere, 'handoffId') ||
+    Object.hasOwn(recordOrWhere, 'verifyTarget') ||
+    Object.hasOwn(recordOrWhere, 'where');
+  const primary = recordOrWhere.verifyTarget && typeof recordOrWhere.verifyTarget === 'object'
+    ? structuredClone(recordOrWhere.verifyTarget)
+    : (recordOrWhere.where && typeof recordOrWhere.where === 'object'
+      ? structuredClone(recordOrWhere.where)
+      : (isRecord ? null : structuredClone(recordOrWhere)));
+  const targets = [];
+  let hasPrimary = false;
+  if (primary && typeof primary === 'object' && !Array.isArray(primary)) {
+    const ownKeys = Object.keys(primary).filter((k) => k !== 'fallbackVerifyTarget');
+    if (ownKeys.length) {
+      targets.push(primary);
+      hasPrimary = true;
+    }
+  }
+  const explicitFallback = recordOrWhere.fallbackVerifyTarget && typeof recordOrWhere.fallbackVerifyTarget === 'object'
+    ? extractFallbackVerifyTargetLocal({ fallbackVerifyTarget: recordOrWhere.fallbackVerifyTarget })
+    : extractFallbackVerifyTargetLocal(primary);
+  if (explicitFallback) {
+    targets.push(explicitFallback);
+  }
+  return { targets, hasPrimary };
+}
+
+function getHandoffVerifyTargetsLocal(recordOrWhere) {
+  return resolveHandoffVerifyTargetEntriesLocal(recordOrWhere).targets;
+}
+
+function buildHandoffResumePayloadLocal(record = {}) {
+  const outcomeState = record?.outcomeState === 'dispatched_unverified'
+    ? 'dispatched_unverified'
+    : 'not_dispatched';
+  const manualResumeRequired = record?.suspendMode === 'turn_ended_manual_resume';
+  const fallbackVerifyTarget = record?.fallbackVerifyTarget
+    ? structuredClone(record.fallbackVerifyTarget)
+    : extractFallbackVerifyTargetLocal(record?.verifyTarget ?? record?.where);
+  return {
+    ok: true,
+    handoffCompleted: true,
+    code: 'USER_HANDOFF_COMPLETED',
+    handoffId: typeof record?.handoffId === 'string' ? record.handoffId : null,
+    previousActionState: outcomeState,
+    replayPreviousWrite: false,
+    readOnlyVerifyRequired: true,
+    manualResumeRequired,
+    ...(typeof record?.handoffKind === 'string' && record.handoffKind ? { handoffKind: record.handoffKind } : {}),
+    ...(Number.isFinite(record?.unlockDetectedAt) ? { unlockDetectedAt: record.unlockDetectedAt } : {}),
+    ...(typeof record?.verifyReason === 'string' && record.verifyReason ? { verifyReason: record.verifyReason } : {}),
+    ...(fallbackVerifyTarget ? { fallbackVerifyTarget } : {}),
+    ...(record?.fallbackVerifyUnlocked === true ? { fallbackVerifyUnlocked: true } : {}),
+    ...(typeof record?.fallbackVerifyUnlockReason === 'string' && record.fallbackVerifyUnlockReason
+      ? { fallbackVerifyUnlockReason: record.fallbackVerifyUnlockReason }
+      : {}),
+    nextStepRule: USER_HANDOFF_COMPLETED_RULE,
+  };
+}
+
+function createLazyRouteHandler(loadHandler) {
+  let handler = null;
+  let loading = null;
+  return async (request, response) => {
+    if (!handler) {
+      if (!loading) {
+        loading = Promise.resolve()
+          .then(() => loadHandler())
+          .then(resolved => {
+            handler = resolved;
+            return resolved;
+          })
+          .finally(() => {
+            loading = null;
+          });
+      }
+      await loading;
+    }
+    return await handler(request, response);
+  };
+}
+
+const SUPPORTED_CUSTOM_EXTENSION_BROWSERS = new Set(['chrome', 'edge', 'brave', 'chromium']);
+const FALLBACK_CUSTOM_CHROMIUM_EXES = Object.freeze({
+  'chrome.exe': 'chrome',
+  'msedge.exe': 'edge',
+  'brave.exe': 'brave',
+  'chromium.exe': 'chromium',
+  'vivaldi.exe': 'chrome',
+});
+
+// Resolves a custom Chromium-family browser executable to its HKCU native-host
+// registry family ('chrome' | 'edge' | 'brave' | 'chromium'), never rejecting
+// 'chromium' and handling Chromium / Vivaldi executables consistently.
+export function resolveCustomExtensionBrowser(executable, { lookup = extensionBrowserForPathLocal } = {}) {
+  if (typeof executable !== 'string') return null;
+  const trimmed = executable.trim();
+  if (!trimmed) return null;
+  const useDefaultLookup = lookup === extensionBrowserForPathLocal;
+  if (typeof lookup === 'function') {
+    const direct = lookup(trimmed);
+    if (typeof direct === 'string' && SUPPORTED_CUSTOM_EXTENSION_BROWSERS.has(direct.trim().toLowerCase())) {
+      return direct.trim().toLowerCase();
+    }
+    if (!useDefaultLookup) return null;
+  }
+  if (!/^[a-z]:[\\/]/i.test(trimmed)) return null;
+  const fallback = FALLBACK_CUSTOM_CHROMIUM_EXES[path.win32.basename(trimmed).toLowerCase()];
+  if (!fallback || !SUPPORTED_CUSTOM_EXTENSION_BROWSERS.has(fallback)) return null;
+  try { if (!statSync(trimmed).isFile()) return null; } catch { return null; }
+  if (isGeckoExecutable(trimmed) || !chromiumApplication(trimmed)) return null;
+  return fallback;
+}
+
+export function resolveExtensionBrowsersFor(settings, { env = process.env, lookup = extensionBrowserForPathLocal } = {}) {
+  const base = lookup === extensionBrowserForPathLocal
+    ? extensionBrowsersForLocal(settings, env)
+    : installedBrowsersLocal(env);
+  const custom = settings?.browserApp === 'custom'
+    ? resolveCustomExtensionBrowser(settings.browserPath, { lookup })
+    : null;
+  return custom && !base.includes(custom) ? [...base, custom] : [...base];
+}
+
+function resolvePortableProfileDirs(
+  browser,
+  { settings, env = process.env, includeStandard = true, lookup = extensionBrowserForPathLocal, portableDirsFor } = {},
+) {
+  const dirs = [];
+  const seen = new Set();
+  const addDir = (dir) => {
+    if (typeof dir !== 'string' || !dir.trim()) return;
+    const norm = path.resolve(dir).toLowerCase();
+    if (norm.startsWith('\\\\') && !/^\\\\\?\\[a-z]:\\/.test(norm)) return;
+    if (seen.has(norm)) return;
+    seen.add(norm);
+    dirs.push(dir);
+  };
+  if (typeof portableDirsFor === 'function') {
+    for (const dir of portableDirsFor(browser, { settings, env, includeStandard })) {
+      addDir(dir);
+    }
+  }
+  if (
+    settings?.browserApp === 'custom' &&
+    typeof settings?.browserPath === 'string' &&
+    resolveCustomExtensionBrowser(settings.browserPath, { lookup }) === browser
+  ) {
+    addDir(chromePlusUserDataDir(settings.browserPath, env));
+  }
+  return dirs;
+}
+
+export function createRegisterCustomBrowserHandler({
+  getLatestSettings,
+  isExtensionSetupEnabled,
+  setupExtensionHost,
+  resolveBrowserId = (browserPath) => resolveCustomExtensionBrowser(browserPath),
+} = {}) {
+  return async () => {
+    const latest = typeof getLatestSettings === 'function' ? getLatestSettings() : {};
+    const hasCustomBrowserPath = Boolean(latest?.browserApp === 'custom' && typeof latest?.browserPath === 'string' && latest.browserPath.trim());
+    if (typeof isExtensionSetupEnabled === 'function' && !isExtensionSetupEnabled()) {
+      return {
+        ok: true,
+        action: 'register_custom_browser',
+        skipped: true,
+        reason: 'extension_setup_disabled',
+        registered: false,
+        hasCustomBrowserPath,
+      };
+    }
+    const res = typeof setupExtensionHost === 'function' ? await setupExtensionHost(latest) : null;
+    const customBrowserId = hasCustomBrowserPath ? resolveBrowserId(latest.browserPath) : null;
+    const normalizedBrowserId =
+      typeof customBrowserId === 'string' && SUPPORTED_CUSTOM_EXTENSION_BROWSERS.has(customBrowserId.trim().toLowerCase())
+        ? customBrowserId.trim().toLowerCase()
+        : null;
+    const regStatus = normalizedBrowserId ? res?.registrations?.[normalizedBrowserId] : null;
+    const customOk = !hasCustomBrowserPath || (Boolean(normalizedBrowserId) && (regStatus === 'added' || regStatus === 'kept' || regStatus === true));
+    const ok = !res?.nativeHostIssue && customOk;
+    return {
+      ok,
+      action: 'register_custom_browser',
+      registered: ok,
+      hasCustomBrowserPath,
+      ...(normalizedBrowserId ? { browser: normalizedBrowserId } : {}),
+      ...(res?.nativeHostIssue ? { nativeHostIssue: res.nativeHostIssue } : {}),
+      ...(hasCustomBrowserPath && !normalizedBrowserId ? { reason: 'unsupported_custom_browser' } : {}),
+      ...(normalizedBrowserId && !customOk && !res?.nativeHostIssue ? { reason: 'registry_write_failed' } : {}),
+    };
+  };
+}
 
 export const name = 'windows-computer-use';
 export const inject = ['tools'];
@@ -159,6 +619,4949 @@ export function readDshLocale(settings) {
   } catch {}
   return systemLocale();
 }
+export function extractHandoffSuspendPayload(result) {
+  if (!result || typeof result !== 'object') return null;
+  if (result.handoffSuspend === true) {
+    return result.handoff && typeof result.handoff === 'object' ? result.handoff : result;
+  }
+  const text = Array.isArray(result.content)
+    ? result.content.find(part => part?.type === 'text' && typeof part.text === 'string')?.text
+    : typeof result.text === 'string'
+      ? result.text
+      : '';
+  if (!text || text[0] !== '{') return null;
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === 'object' && parsed.handoffSuspend === true) {
+      return parsed.handoff && typeof parsed.handoff === 'object' ? parsed.handoff : parsed;
+    }
+  } catch {}
+  return null;
+}
+
+const HANDOFF_READ_ONLY_OBSERVE_TOOLS = new Set([
+  'snapshot',
+  'accessibility_tree',
+  'find',
+  'element_info',
+  'screenshot',
+  'ocr',
+  'wait_for',
+]);
+const HANDOFF_READ_ONLY_PASS_TOOLS = new Set(['health', 'tools', 'wait', 'list_windows']);
+const HANDOFF_BATCH_READ_ONLY_STEPS = new Set([
+  ...HANDOFF_READ_ONLY_OBSERVE_TOOLS,
+  ...HANDOFF_READ_ONLY_PASS_TOOLS,
+  'expect',
+]);
+
+function parseExecArguments(raw) {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch {}
+  }
+  return {};
+}
+
+function classifyResumingVerifyCall(short, args) {
+  if (HANDOFF_READ_ONLY_PASS_TOOLS.has(short)) {
+    return { allowed: true, verifies: false };
+  }
+  if (HANDOFF_READ_ONLY_OBSERVE_TOOLS.has(short)) {
+    return { allowed: true, verifies: true };
+  }
+  if (short === 'batch') {
+    if (!args || typeof args !== 'object' || args.recipe || args.testCase || !Array.isArray(args.steps) || args.steps.length === 0) {
+      return { allowed: false, verifies: false };
+    }
+    let hasObserve = false;
+    for (const step of args.steps) {
+      if (!step || typeof step !== 'object') return { allowed: false, verifies: false };
+      const stepAction = shortWincuName(step.action ?? step.tool ?? '');
+      if (!HANDOFF_BATCH_READ_ONLY_STEPS.has(stepAction)) {
+        return { allowed: false, verifies: false };
+      }
+      if (HANDOFF_READ_ONLY_OBSERVE_TOOLS.has(stepAction) || stepAction === 'expect') {
+        hasObserve = true;
+      }
+    }
+    return { allowed: true, verifies: hasObserve };
+  }
+  return { allowed: false, verifies: false };
+}
+
+function parseToolResultJson(result) {
+  if (typeof result === 'string') {
+    const trimmed = result.trim();
+    if (!trimmed || trimmed[0] !== '{') return null;
+    try {
+      const parsed = JSON.parse(trimmed);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  if (!result || typeof result !== 'object') return null;
+  const content = Array.isArray(result.content)
+    ? result.content
+    : (Array.isArray(result.value?.content) ? result.value.content : null);
+  const text = content
+    ? content.find(part => part?.type === 'text' && typeof part.text === 'string')?.text
+    : typeof result.text === 'string'
+      ? result.text
+      : (typeof result.value?.text === 'string' ? result.value.text : '');
+  if (!text || text[0] !== '{') return null;
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function isReadOnlyObservationSuccess(result) {
+  if (!result || typeof result !== 'object' || result.isError === true || result.ok === false) return false;
+  const parsed = parseToolResultJson(result);
+  if (parsed && (parsed.ok === false || (typeof parsed.error === 'string' && parsed.error))) return false;
+  return true;
+}
+
+function extractExplicitBrowserTab(args) {
+  if (!args || typeof args !== 'object') return null;
+  if (typeof args.browserTab === 'string' && args.browserTab.trim() && args.browserTab !== 'desktop') {
+    return args.browserTab.trim();
+  }
+  if (typeof args.elementId === 'string') {
+    const m = /^(?:web:)?(t[0-9a-z]+):/i.exec(args.elementId.trim());
+    if (m) return m[1];
+  }
+  return null;
+}
+
+function extractResultBrowserTab(parsed) {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const direct =
+    parsed.browserTab ??
+    parsed.tab?.key ??
+    parsed.tab?.id ??
+    parsed.target?.browserTab ??
+    null;
+  if (typeof direct === 'string' && direct.trim() && direct.trim() !== 'desktop') {
+    return direct.trim();
+  }
+  return null;
+}
+
+function normalizeWindowHandle(value) {
+  if (value === undefined || value === null) return null;
+  const raw = String(value).trim();
+  if (!raw) return null;
+  if (/^0x[0-9a-f]+$/i.test(raw)) {
+    const num = Number.parseInt(raw.slice(2), 16);
+    if (Number.isSafeInteger(num)) return String(num);
+  }
+  if (/^\d+$/.test(raw)) {
+    const num = Number.parseInt(raw, 10);
+    if (Number.isSafeInteger(num)) return String(num);
+  }
+  return raw.toLowerCase();
+}
+
+function extractWindowHandle(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  return normalizeWindowHandle(
+    obj.nativeWindowHandle ??
+    obj.windowHandle ??
+    obj.hwnd ??
+    obj.window?.nativeWindowHandle ??
+    obj.window?.windowHandle ??
+    obj.window?.handle ??
+    obj.window?.hwnd ??
+    obj.activeWindow?.nativeWindowHandle ??
+    obj.activeWindow?.windowHandle ??
+    obj.activeWindow?.handle ??
+    null
+  );
+}
+
+function extractNormalizedOrigin(raw) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s) return null;
+  try {
+    const u = new URL(s);
+    if (u.protocol === 'http:' || u.protocol === 'https:') return u.origin.toLowerCase();
+  } catch {}
+  return null;
+}
+
+function extractResultOrigin(parsed) {
+  if (!parsed || typeof parsed !== 'object') return null;
+  for (const cand of [parsed.origin, parsed.url, parsed.tab?.origin, parsed.tab?.url, parsed.page?.url]) {
+    const o = extractNormalizedOrigin(cand);
+    if (o) return o;
+  }
+  return null;
+}
+
+function extractResultUrl(parsed) {
+  if (!parsed || typeof parsed !== 'object') return null;
+  for (const cand of [parsed.url, parsed.tab?.url, parsed.page?.url]) {
+    if (typeof cand === 'string' && cand.trim()) return cand.trim();
+  }
+  return null;
+}
+
+function extractWindowTitle(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  for (const cand of [obj.windowTitle, obj.title, obj.window?.title, obj.window?.name, obj.activeWindow?.title, obj.window]) {
+    if (typeof cand === 'string' && cand.trim()) return cand.trim().toLowerCase();
+  }
+  return null;
+}
+
+function extractBrowserKey(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  for (const cand of [obj.browserKey, obj.tab?.browserKey, obj.target?.browserKey]) {
+    if (typeof cand === 'string' && cand.trim()) return cand.trim().toLowerCase();
+  }
+  return null;
+}
+
+function extractBrowserApp(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  for (const cand of [obj.browserApp, obj.browser, obj.tab?.browserApp, obj.tab?.browser, obj.target?.browserApp]) {
+    if (typeof cand === 'string' && cand.trim()) return cand.trim().toLowerCase();
+  }
+  return null;
+}
+
+function collectBatchObservationIdentity(short, args, parsed) {
+  let tab = null;
+  let handle = null;
+  let hasDesktopStep = false;
+  if (short !== 'batch') return { tab, handle, hasDesktopStep };
+  if (Array.isArray(args?.steps)) {
+    for (const step of args.steps) {
+      const stepAction = shortWincuName(step?.action ?? step?.tool ?? '');
+      if (step?.arguments?.browserTab === 'desktop') hasDesktopStep = true;
+      if (HANDOFF_READ_ONLY_OBSERVE_TOOLS.has(stepAction) || stepAction === 'expect') {
+        const sTab = extractExplicitBrowserTab(step?.arguments);
+        if (sTab && !tab) tab = sTab;
+        const sHandle = extractWindowHandle(step?.arguments);
+        if (sHandle && !handle) handle = sHandle;
+      }
+    }
+  }
+  if (Array.isArray(parsed?.results)) {
+    for (const item of parsed.results) {
+      const iTab = extractResultBrowserTab(item);
+      if (iTab && !tab) tab = iTab;
+      const iHandle = extractWindowHandle(item);
+      if (iHandle && !handle) handle = iHandle;
+    }
+  }
+  return { tab, handle, hasDesktopStep };
+}
+
+function extractFailureDiagnosticText(result, parsed, thrownError) {
+  const parts = [];
+  const push = (val) => {
+    if (typeof val === 'string' && val.trim()) parts.push(val.trim());
+  };
+  if (thrownError) {
+    push(thrownError.code);
+    push(thrownError.message);
+    if (typeof thrownError === 'string') push(thrownError);
+  }
+  if (result && typeof result === 'object') {
+    push(result.code);
+    push(result.errorCode);
+    if (typeof result.error === 'string') push(result.error);
+    else if (result.error && typeof result.error === 'object') {
+      push(result.error.code);
+      push(result.error.message);
+    }
+    const content = Array.isArray(result.content)
+      ? result.content
+      : (Array.isArray(result.value?.content) ? result.value.content : null);
+    if (content) {
+      for (const part of content) {
+        if (part?.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
+          parts.push(part.text.trim());
+        }
+      }
+    }
+    push(result.text);
+    push(result.value?.text);
+  }
+  if (parsed && typeof parsed === 'object') {
+    push(parsed.code);
+    push(parsed.errorCode);
+    push(parsed.v7?.errorCode);
+    if (typeof parsed.error === 'string') push(parsed.error);
+    else if (parsed.error && typeof parsed.error === 'object') {
+      push(parsed.error.code);
+      push(parsed.error.message);
+    }
+    push(parsed.message);
+  }
+  return parts.join(' | ');
+}
+
+function classifyBrowserTargetGoneReason(errText) {
+  if (!errText) return null;
+  if (/\bBROWSER_TAB_NOT_FOUND\b/i.test(errText)) return 'BROWSER_TAB_NOT_FOUND';
+  if (/\bBROWSER_TAB_CLOSED\b/i.test(errText)) return 'BROWSER_TAB_CLOSED';
+  if (/\bNo\s+tab\b|\bno\s+open\s+(?:browser|firefox\s+bidi)\s+tab\b|\btab\s+[^\s]+\s+(?:was\s+closed|is\s+closed|not\s+found)\b/i.test(errText)) {
+    return 'No tab';
+  }
+  if (/\bTarget\s+closed\b|\bTARGET_CLOSED\b|\bNo\s+target\s+with\s+given\s+id\b|\bInspected\s+target\s+navigated\s+or\s+closed\b|\bTarget\s+page,\s+context\s+or\s+browser\s+has\s+been\s+closed\b/i.test(errText)) {
+    return 'Target closed';
+  }
+  return null;
+}
+
+function classifyDesktopTargetGoneReason(errText) {
+  if (!errText) return null;
+  if (/\bWINDOW_NOT_FOUND\b/i.test(errText)) return 'WINDOW_NOT_FOUND';
+  if (/!\s*IsWindow\b|\bIsWindow\s*(?:===?\s*false|returned\s+false|failed)\b/i.test(errText)) return '!IsWindow';
+  if (/\b(?:INVALID_WINDOW_HANDLE|Invalid\s+window\s+handle|HWND_NOT_FOUND|WINDOW_CLOSED)\b/i.test(errText)) {
+    return 'WINDOW_NOT_FOUND';
+  }
+  if (/\b(?:window|hwnd)\b[^.\n]{0,40}\b(?:not\s+found|no\s+longer\s+exists?|does\s+not\s+exist|was\s+closed|is\s+closed|destroyed)\b|\bno\s+(?:matching|such|open)\s+window\b/i.test(errText)) {
+    return 'WINDOW_NOT_FOUND';
+  }
+  return null;
+}
+
+export function detectVerifyTargetGoneFailure(recordOrTarget, short, args, result, thrownError = null) {
+  if (!recordOrTarget || typeof recordOrTarget !== 'object' || short === 'list_windows') {
+    return { gone: false, reason: null, lane: null };
+  }
+  const { targets, hasPrimary } = resolveHandoffVerifyTargetEntriesLocal(recordOrTarget);
+  if (!hasPrimary || !targets.length) return { gone: false, reason: null, lane: null };
+  const primary = targets[0];
+  const primaryTab = typeof primary.browserTab === 'string' && primary.browserTab.trim() && primary.browserTab.trim() !== 'desktop'
+    ? primary.browserTab.trim()
+    : null;
+  const primaryHandle = normalizeWindowHandle(primary.nativeWindowHandle ?? primary.windowHandle ?? null);
+  const primaryOrigin = extractNormalizedOrigin(primary.origin || primary.url || '');
+  const primaryUrl = typeof primary.url === 'string' && primary.url.trim() ? primary.url.trim() : null;
+  const primaryTitle = typeof (primary.windowTitle || primary.title) === 'string' && String(primary.windowTitle || primary.title).trim()
+    ? String(primary.windowTitle || primary.title).trim().toLowerCase()
+    : null;
+
+  const explicitTab = extractExplicitBrowserTab(args);
+  const argHandle = extractWindowHandle(args);
+  let targetedLane = null;
+
+  if (primaryTab) {
+    if (short !== 'ocr' && args?.browserTab !== 'desktop') {
+      let matchedTab = explicitTab === primaryTab;
+      if (!matchedTab && short === 'batch' && Array.isArray(args?.steps)) {
+        let sawConflict = false;
+        let sawMatch = false;
+        for (const step of args.steps) {
+          const stepAction = shortWincuName(step?.action ?? step?.tool ?? '');
+          if (step?.arguments?.browserTab === 'desktop') { sawConflict = true; break; }
+          const stepTab = extractExplicitBrowserTab(step?.arguments);
+          if (stepTab && stepTab !== primaryTab) { sawConflict = true; break; }
+          if ((HANDOFF_READ_ONLY_OBSERVE_TOOLS.has(stepAction) || stepAction === 'expect') && stepTab === primaryTab) {
+            sawMatch = true;
+          }
+        }
+        matchedTab = sawMatch && !sawConflict;
+      }
+      if (matchedTab) targetedLane = 'browser';
+    }
+    if (!targetedLane && primaryHandle && !explicitTab && argHandle === primaryHandle) {
+      targetedLane = 'desktop';
+    }
+  } else if (primaryHandle) {
+    if (!explicitTab) {
+      let matchedHandle = argHandle === primaryHandle;
+      if (!matchedHandle && short === 'batch' && Array.isArray(args?.steps)) {
+        let sawConflict = false;
+        let sawMatch = false;
+        for (const step of args.steps) {
+          const stepAction = shortWincuName(step?.action ?? step?.tool ?? '');
+          const stepHandle = extractWindowHandle(step?.arguments);
+          if (stepHandle && stepHandle !== primaryHandle) { sawConflict = true; break; }
+          if ((HANDOFF_READ_ONLY_OBSERVE_TOOLS.has(stepAction) || stepAction === 'expect') && stepHandle === primaryHandle) {
+            sawMatch = true;
+          }
+        }
+        matchedHandle = sawMatch && !sawConflict;
+      }
+      if (matchedHandle) targetedLane = 'desktop';
+    }
+  } else if (primaryOrigin || primaryUrl) {
+    if (args?.browserTab !== 'desktop') {
+      const argOrigin = extractNormalizedOrigin(args?.origin || args?.url || '');
+      const argUrl = typeof args?.url === 'string' && args.url.trim() ? args.url.trim() : null;
+      if (
+        (primaryOrigin && argOrigin === primaryOrigin) ||
+        (primaryUrl && argUrl && (argUrl === primaryUrl || argUrl.startsWith(primaryUrl)))
+      ) {
+        targetedLane = 'browser';
+      }
+    }
+  } else if (primaryTitle) {
+    const argTitle = extractWindowTitle(args);
+    if (argTitle && (argTitle === primaryTitle || argTitle.includes(primaryTitle))) {
+      targetedLane = 'desktop';
+    }
+  }
+
+  if (!targetedLane) return { gone: false, reason: null, lane: null };
+
+  const parsed = parseToolResultJson(result);
+  const errText = extractFailureDiagnosticText(result, parsed, thrownError);
+  const reason = targetedLane === 'browser'
+    ? classifyBrowserTargetGoneReason(errText)
+    : classifyDesktopTargetGoneReason(errText);
+  if (!reason) return { gone: false, reason: null, lane: targetedLane };
+  return { gone: true, reason, lane: targetedLane };
+}
+
+function matchesUnlockedTargetGoneFallback(primary, short, args, result) {
+  if (short === 'list_windows') return false;
+  const parsed = parseToolResultJson(result);
+  const batchId = collectBatchObservationIdentity(short, args, parsed);
+  const obsTab = extractExplicitBrowserTab(args) || extractResultBrowserTab(parsed) || batchId.tab;
+  const obsOrigin = extractNormalizedOrigin(args?.origin || args?.url || '') || extractResultOrigin(parsed);
+  const obsUrl = (typeof args?.url === 'string' && args.url.trim() ? args.url.trim() : null) || extractResultUrl(parsed);
+  const obsHandle = extractWindowHandle(args) || extractWindowHandle(parsed) || batchId.handle;
+  const obsTitle = extractWindowTitle(args) || extractWindowTitle(parsed);
+  const hasBrowserIdentity =
+    short !== 'ocr' &&
+    args?.browserTab !== 'desktop' &&
+    !batchId.hasDesktopStep &&
+    Boolean(obsTab || obsOrigin || obsUrl);
+  const hasDesktopIdentity = !obsTab && Boolean(obsHandle || obsTitle);
+
+  const primaryTab = typeof primary?.browserTab === 'string' && primary.browserTab.trim() && primary.browserTab.trim() !== 'desktop'
+    ? primary.browserTab.trim()
+    : null;
+  const primaryHandle = normalizeWindowHandle(primary?.nativeWindowHandle ?? primary?.windowHandle ?? null);
+  const primaryOrigin = extractNormalizedOrigin(primary?.origin || primary?.url || '');
+  const primaryUrl = typeof primary?.url === 'string' && primary.url.trim() ? primary.url.trim() : null;
+  const isBrowserPrimary = Boolean(
+    primaryTab ||
+    (!primaryHandle && (primaryOrigin || primaryUrl || primary?.surface === 'extension_tab' || primary?.surface === 'browser')),
+  );
+
+  if (isBrowserPrimary) {
+    if (!hasBrowserIdentity) return false;
+    const primaryBrowserKey = extractBrowserKey(primary);
+    const obsBrowserKey = extractBrowserKey(args) || extractBrowserKey(parsed);
+    if (primaryBrowserKey && obsBrowserKey && obsBrowserKey !== primaryBrowserKey) return false;
+    const primaryBrowserApp = extractBrowserApp(primary);
+    const obsBrowserApp = extractBrowserApp(args) || extractBrowserApp(parsed);
+    if (primaryBrowserApp && obsBrowserApp && obsBrowserApp !== primaryBrowserApp) return false;
+    return true;
+  }
+
+  return hasDesktopIdentity || hasBrowserIdentity;
+}
+
+function matchesSingleHandoffVerifyTarget(
+  verifyTarget,
+  short,
+  args,
+  result,
+  { requireIdentity = false, allowOwnerHandleFallback = false } = {},
+) {
+  if (short === 'list_windows') return false;
+  if (!verifyTarget || typeof verifyTarget !== 'object') return !requireIdentity;
+  const rawTab = typeof verifyTarget.browserTab === 'string' && verifyTarget.browserTab.trim()
+    ? verifyTarget.browserTab.trim()
+    : (typeof verifyTarget.parentBrowserTab === 'string' && verifyTarget.parentBrowserTab.trim()
+      ? verifyTarget.parentBrowserTab.trim()
+      : (typeof verifyTarget.openerTabKey === 'string' && verifyTarget.openerTabKey.trim()
+        ? verifyTarget.openerTabKey.trim()
+        : ''));
+  const targetTab = rawTab && rawTab !== 'desktop' ? rawTab : null;
+  const targetHandle = normalizeWindowHandle(
+    verifyTarget.nativeWindowHandle ??
+    verifyTarget.windowHandle ??
+    verifyTarget.ownerWindowHandle ??
+    verifyTarget.ownerHwnd ??
+    null,
+  );
+  const targetOrigin = extractNormalizedOrigin(verifyTarget.origin || verifyTarget.url || '');
+  const targetUrl = typeof verifyTarget.url === 'string' && verifyTarget.url.trim() ? verifyTarget.url.trim() : null;
+  const targetTitle = typeof (verifyTarget.windowTitle || verifyTarget.title) === 'string' && String(verifyTarget.windowTitle || verifyTarget.title).trim()
+    ? String(verifyTarget.windowTitle || verifyTarget.title).trim().toLowerCase()
+    : null;
+  const targetBrowserKey = extractBrowserKey(verifyTarget);
+  const targetBrowserApp = extractBrowserApp(verifyTarget);
+
+  const hasTargetIdentity = Boolean(
+    targetTab || targetHandle || targetOrigin || targetUrl || targetTitle || targetBrowserKey || targetBrowserApp,
+  );
+  if (!hasTargetIdentity) return !requireIdentity;
+
+  const parsed = parseToolResultJson(result);
+  const explicitTab = extractExplicitBrowserTab(args);
+  const resultTab = extractResultBrowserTab(parsed);
+
+  const checkHandleMatch = () => {
+    if (!targetHandle) return false;
+    if (explicitTab || resultTab) return false;
+    const argHandle = extractWindowHandle(args);
+    if (argHandle && argHandle !== targetHandle) return false;
+    const resHandle = extractWindowHandle(parsed);
+    if (resHandle && resHandle !== targetHandle) return false;
+    let batchConfirmedHandle = false;
+    if (short === 'batch' && Array.isArray(args?.steps)) {
+      for (const step of args.steps) {
+        const stepAction = shortWincuName(step?.action ?? step?.tool ?? '');
+        const stepHandle = extractWindowHandle(step?.arguments);
+        if (stepHandle && stepHandle !== targetHandle) return false;
+        if (
+          (HANDOFF_READ_ONLY_OBSERVE_TOOLS.has(stepAction) || stepAction === 'expect') &&
+          (stepHandle === targetHandle || argHandle === targetHandle)
+        ) {
+          batchConfirmedHandle = true;
+        }
+      }
+      if (!batchConfirmedHandle && Array.isArray(parsed?.results)) {
+        for (const item of parsed.results) {
+          const itemHandle = extractWindowHandle(item);
+          if (itemHandle && itemHandle !== targetHandle) return false;
+          if (itemHandle === targetHandle) batchConfirmedHandle = true;
+        }
+      }
+    }
+    return argHandle === targetHandle || resHandle === targetHandle || batchConfirmedHandle;
+  };
+
+  if (targetTab) {
+    if (explicitTab && explicitTab !== targetTab) return false;
+    if (resultTab && resultTab !== targetTab) return false;
+
+    if (short !== 'ocr' && args?.browserTab !== 'desktop') {
+      let batchConfirmedTab = false;
+      let batchHasDesktopStep = false;
+      if (short === 'batch' && Array.isArray(args?.steps)) {
+        for (const step of args.steps) {
+          const stepAction = shortWincuName(step?.action ?? step?.tool ?? '');
+          if (step?.arguments?.browserTab === 'desktop') {
+            batchHasDesktopStep = true;
+            break;
+          }
+          const stepTab = extractExplicitBrowserTab(step?.arguments);
+          if (stepTab && stepTab !== targetTab) return false;
+          if (
+            (HANDOFF_READ_ONLY_OBSERVE_TOOLS.has(stepAction) || stepAction === 'expect') &&
+            (stepTab === targetTab || explicitTab === targetTab)
+          ) {
+            batchConfirmedTab = true;
+          }
+        }
+        if (!batchHasDesktopStep && !batchConfirmedTab && Array.isArray(parsed?.results)) {
+          for (const item of parsed.results) {
+            const itemTab = extractResultBrowserTab(item);
+            if (itemTab && itemTab !== targetTab) return false;
+            if (itemTab === targetTab) batchConfirmedTab = true;
+          }
+        }
+      }
+
+      if (!batchHasDesktopStep) {
+        if (targetHandle) {
+          const argHandle = extractWindowHandle(args);
+          if (argHandle && argHandle !== targetHandle) return false;
+          const resHandle = extractWindowHandle(parsed);
+          if (resHandle && resHandle !== targetHandle) return false;
+        }
+        if (explicitTab === targetTab || resultTab === targetTab || batchConfirmedTab) {
+          return true;
+        }
+      }
+    }
+
+    if (allowOwnerHandleFallback && targetHandle) {
+      return checkHandleMatch();
+    }
+    return false;
+  }
+
+  if (targetHandle) {
+    return checkHandleMatch();
+  }
+
+  if (targetOrigin || targetUrl) {
+    if (args?.browserTab === 'desktop') return false;
+    const argOrigin = extractNormalizedOrigin(args?.origin || args?.url || '');
+    const resOrigin = extractResultOrigin(parsed);
+    if (targetOrigin) {
+      if (resOrigin && resOrigin !== targetOrigin) return false;
+      if (argOrigin && argOrigin !== targetOrigin) return false;
+      return resOrigin === targetOrigin || argOrigin === targetOrigin;
+    }
+    const resUrl = extractResultUrl(parsed);
+    const argUrl = typeof args?.url === 'string' && args.url.trim() ? args.url.trim() : null;
+    return Boolean(
+      (resUrl && (resUrl === targetUrl || resUrl.startsWith(targetUrl))) ||
+      (argUrl && (argUrl === targetUrl || argUrl.startsWith(targetUrl))),
+    );
+  }
+
+  if (targetTitle) {
+    const argTitle = extractWindowTitle(args);
+    const resTitle = extractWindowTitle(parsed);
+    return Boolean(
+      (resTitle && (resTitle === targetTitle || resTitle.includes(targetTitle))) ||
+      (argTitle && (argTitle === targetTitle || argTitle.includes(targetTitle))),
+    );
+  }
+
+  if (targetBrowserKey || targetBrowserApp) {
+    if (short === 'ocr' || args?.browserTab === 'desktop') return false;
+    const hasActiveBrowserObs = Boolean(explicitTab || resultTab || extractResultOrigin(parsed) || extractResultUrl(parsed));
+    if (!hasActiveBrowserObs) return false;
+    const obsBrowserKey = extractBrowserKey(args) || extractBrowserKey(parsed);
+    const obsBrowserApp = extractBrowserApp(args) || extractBrowserApp(parsed);
+    if (targetBrowserKey) return obsBrowserKey === targetBrowserKey;
+    return obsBrowserApp === targetBrowserApp;
+  }
+
+  return false;
+}
+
+export function matchHandoffVerifyTarget(recordOrTarget, short, args, result) {
+  if (short === 'list_windows') return { matched: false, verifiedVia: null };
+  if (!recordOrTarget || typeof recordOrTarget !== 'object') {
+    return { matched: true, verifiedVia: 'primary' };
+  }
+  const isRecord =
+    Object.hasOwn(recordOrTarget, 'handoffId') ||
+    Object.hasOwn(recordOrTarget, 'verifyTarget') ||
+    Object.hasOwn(recordOrTarget, 'where');
+  const hasAnyTargetObj =
+    !isRecord ||
+    (recordOrTarget.verifyTarget && typeof recordOrTarget.verifyTarget === 'object') ||
+    (recordOrTarget.where && typeof recordOrTarget.where === 'object') ||
+    (recordOrTarget.fallbackVerifyTarget && typeof recordOrTarget.fallbackVerifyTarget === 'object');
+  if (!hasAnyTargetObj) {
+    return { matched: true, verifiedVia: 'primary' };
+  }
+  const { targets, hasPrimary } = resolveHandoffVerifyTargetEntriesLocal(recordOrTarget);
+  if (!targets.length) {
+    return { matched: true, verifiedVia: 'primary' };
+  }
+  if (
+    hasPrimary &&
+    matchesSingleHandoffVerifyTarget(targets[0], short, args, result, {
+      requireIdentity: false,
+      allowOwnerHandleFallback: false,
+    })
+  ) {
+    return { matched: true, verifiedVia: 'primary' };
+  }
+  const hasExplicitFallback = targets.length > (hasPrimary ? 1 : 0);
+  for (let i = hasPrimary ? 1 : 0; i < targets.length; i++) {
+    if (
+      matchesSingleHandoffVerifyTarget(targets[i], short, args, result, {
+        requireIdentity: true,
+        allowOwnerHandleFallback: true,
+      })
+    ) {
+      return { matched: true, verifiedVia: 'fallback' };
+    }
+  }
+  if (
+    !hasExplicitFallback &&
+    recordOrTarget.fallbackVerifyUnlocked === true &&
+    recordOrTarget.fallbackVerifyConsumed !== true &&
+    matchesUnlockedTargetGoneFallback(hasPrimary ? targets[0] : null, short, args, result)
+  ) {
+    return { matched: true, verifiedVia: 'target_gone_fallback' };
+  }
+  return { matched: false, verifiedVia: null };
+}
+
+export function matchesHandoffVerifyTarget(verifyTarget, short, args, result) {
+  return matchHandoffVerifyTarget(verifyTarget, short, args, result).matched;
+}
+
+export function writeHandoffFocusRequest(controlDir, record, meta = {}) {
+  if (typeof controlDir !== 'string' || !controlDir) return null;
+  const where = record?.where && typeof record.where === 'object'
+    ? record.where
+    : (record?.verifyTarget && typeof record.verifyTarget === 'object' ? record.verifyTarget : null);
+  const payload = {
+    requestId: randomUUID(),
+    handoffId: typeof record?.handoffId === 'string' ? record.handoffId : null,
+    sessionId: typeof record?.sessionId === 'string' ? record.sessionId : null,
+    where,
+    requestedAt: Date.now(),
+    ...(typeof meta?.source === 'string' && meta.source.trim() ? { source: meta.source.trim() } : {}),
+  };
+  atomicJson(path.join(controlDir, 'handoff-focus.json'), payload);
+  return payload;
+}
+
+export function classifyWorkflowDraftKind(draft) {
+  const kind = typeof draft?.kind === 'string' ? draft.kind : '';
+  const surfaces = Array.isArray(draft?.surfaces) ? draft.surfaces : [];
+  if (kind === 'mixed_workflow_draft' || (surfaces.includes('browser') && surfaces.includes('desktop'))) {
+    return {
+      kind: 'mixed_workflow_draft',
+      surfaceKind: 'mixed',
+      surfaces: ['browser', 'desktop'],
+      labelZh: '跨端混合工作流草稿（浏览器 + 桌面）',
+      labelEn: 'cross-lane mixed workflow draft (browser + desktop)',
+    };
+  }
+  if (kind === 'desktop_workflow_draft' || surfaces.includes('desktop')) {
+    return {
+      kind: 'desktop_workflow_draft',
+      surfaceKind: 'desktop',
+      surfaces: ['desktop'],
+      labelZh: '桌面工作流草稿',
+      labelEn: 'desktop workflow draft',
+    };
+  }
+  return {
+    kind: 'browser_workflow_draft',
+    surfaceKind: 'browser',
+    surfaces: ['browser'],
+    labelZh: '浏览器工作流草稿',
+    labelEn: 'browser workflow draft',
+  };
+}
+
+const SKIP_APP_HINT_WINDOW_CLASSES = new Set(['#32770', 'shell_traywnd', 'shell_secondarytraywnd']);
+
+function formatRecallQueryHintForAppKey(appKey) {
+  if (appKey === 'win:wps#et') return 'win:wps#et wps表格';
+  if (appKey === 'win:wps#wpp') return 'win:wps#wpp wps演示';
+  if (appKey === 'win:wps#wps' || appKey === 'win:wps#wpswriter') return 'win:wps#wps win:wps#wpswriter wps文字';
+  return appKey;
+}
+
+export function extractActiveAppHint(timeline) {
+  const steps = Array.isArray(timeline?.steps) ? timeline.steps : null;
+  if (!steps || !steps.length) return { key: '', queryHint: '' };
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i];
+    if (!step || typeof step !== 'object') continue;
+    const rawClass = String(step.windowClass ?? step.desktopWindow?.windowClass ?? '').trim().toLowerCase();
+    const isDesktopLike =
+      step.lane === 'desktop' ||
+      (!step.origin && Boolean(step.desktopWindow?.processName || step.processName || (typeof step.appKey === 'string' && step.appKey.startsWith('win:'))));
+    if (isDesktopLike && rawClass && SKIP_APP_HINT_WINDOW_CLASSES.has(rawClass)) {
+      continue;
+    }
+    if (isDesktopLike) {
+      const rawAppKey = typeof step.appKey === 'string' ? step.appKey.trim() : '';
+      const rawProc = step.desktopWindow?.processName || step.processName || '';
+      const rawTitle = step.windowTitle || step.desktopWindow?.title || step.pageTitle || '';
+      const normalizedKey = rawAppKey.startsWith('win:')
+        ? (normalizeDesktopAppKeyLocal({
+            processName: rawAppKey,
+            windowClass: step.windowClass || step.desktopWindow?.windowClass || '',
+            windowTitle: rawTitle,
+            childProcessName: step.childProcessName || '',
+          }) || rawAppKey)
+        : (rawProc
+          ? normalizeDesktopAppKeyLocal({
+              processName: rawProc,
+              windowClass: step.windowClass || step.desktopWindow?.windowClass || '',
+              windowTitle: rawTitle,
+              childProcessName: step.childProcessName || '',
+            })
+          : '');
+      if (normalizedKey) {
+        return { key: normalizedKey, queryHint: formatRecallQueryHintForAppKey(normalizedKey) };
+      }
+      if (rawAppKey) return { key: rawAppKey, queryHint: rawAppKey };
+      if (typeof rawTitle === 'string' && rawTitle.trim()) {
+        const cleanTitle = rawTitle.trim();
+        return { key: cleanTitle, queryHint: cleanTitle };
+      }
+      continue;
+    }
+    if (typeof step.origin === 'string' && step.origin.trim()) {
+      const origin = step.origin.trim();
+      return { key: origin, queryHint: origin };
+    }
+    if (typeof step.appKey === 'string' && step.appKey.trim()) {
+      const appKey = step.appKey.trim();
+      return { key: appKey, queryHint: formatRecallQueryHintForAppKey(appKey) };
+    }
+    if (typeof step.pageTitle === 'string' && step.pageTitle.trim()) {
+      const title = step.pageTitle.trim();
+      return { key: title, queryHint: title };
+    }
+  }
+  return { key: '', queryHint: '' };
+}
+
+function isBrowserOnlyToolArgs(args) {
+  if (!args || typeof args !== 'object') return false;
+  if (typeof args.browserTab === 'string' && args.browserTab.trim() && args.browserTab.trim() !== 'desktop') {
+    return true;
+  }
+  if (typeof args.elementId === 'string' && /^(?:web:)?(?:t[0-9a-z]+:|b[0-9a-z]+:|page:)/i.test(args.elementId.trim())) {
+    return true;
+  }
+  return false;
+}
+
+function argsSpecifyExplicitElementName(args) {
+  if (!args || typeof args !== 'object') return false;
+  for (const cand of [
+    args.elementName,
+    args.targetName,
+    args.itemName,
+    args.name,
+    args.target?.text,
+    args.target?.name,
+  ]) {
+    if (typeof cand === 'string' && cand.trim()) return true;
+  }
+  return false;
+}
+
+export function extractTargetWindowFromTimeline(timeline, args = {}) {
+  if (isBrowserOnlyToolArgs(args)) return undefined;
+  const steps = Array.isArray(timeline?.steps) ? timeline.steps : null;
+  if (!steps || !steps.length) return undefined;
+
+  const requestedHandle = normalizeWindowHandle(args?.nativeWindowHandle ?? args?.windowHandle ?? null);
+  const requestedTitle = typeof args?.windowTitle === 'string' && args.windowTitle.trim()
+    ? args.windowTitle.trim().toLowerCase()
+    : '';
+  const hasExplicitElementName = argsSpecifyExplicitElementName(args);
+
+  let matchedStep = null;
+  let processName = '';
+  let title = '';
+  let handle = '';
+  let className = '';
+  let elementName = '';
+
+  const readStepDesktop = (step) => {
+    const win = step?.desktopWindow && typeof step.desktopWindow === 'object' ? step.desktopWindow : null;
+    const proc = String(win?.processName || step?.processName || '').trim();
+    const winTitle = String(win?.title || step?.windowTitle || (step?.lane === 'desktop' ? (step?.pageTitle || '') : '')).trim();
+    const winHandle = String(win?.handle || step?.nativeWindowHandle || '').trim();
+    const winClass = String(win?.className || win?.windowClass || step?.windowClass || step?.className || '').trim();
+    const isLaunchStep = shortWincuName(step?.tool || step?.action || '') === 'launch_app';
+    const elName = !isLaunchStep && typeof step?.elementName === 'string' && step.elementName.trim() ? step.elementName.trim() : '';
+    return { proc, winTitle, winHandle, winClass, elName };
+  };
+
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i];
+    if (!step || typeof step !== 'object') continue;
+    const info = readStepDesktop(step);
+    const hasDesktopMeta = Boolean(info.proc || info.winTitle || info.winHandle);
+    if (!hasDesktopMeta) continue;
+    if (step.lane === 'browser' && !step.desktopWindow && !info.proc && !info.winHandle) continue;
+
+    if (requestedHandle) {
+      const stepNormHandle = normalizeWindowHandle(info.winHandle);
+      if (!stepNormHandle || stepNormHandle !== requestedHandle) continue;
+    } else if (requestedTitle) {
+      const lowerWinTitle = info.winTitle.toLowerCase();
+      if (!lowerWinTitle || (!lowerWinTitle.includes(requestedTitle) && !requestedTitle.includes(lowerWinTitle))) {
+        continue;
+      }
+    }
+
+    if (!matchedStep) {
+      matchedStep = step;
+      processName = info.proc;
+      title = info.winTitle;
+      handle = info.winHandle;
+      className = info.winClass;
+      if (!hasExplicitElementName && info.elName) elementName = info.elName;
+      if (processName && title) break;
+      continue;
+    }
+
+    // Backfill missing processName or title from an earlier step for the same window handle.
+    const matchedNorm = normalizeWindowHandle(handle);
+    const stepNorm = normalizeWindowHandle(info.winHandle);
+    if (matchedNorm && stepNorm && matchedNorm === stepNorm) {
+      if (!processName && info.proc) processName = info.proc;
+      if (!title && info.winTitle) title = info.winTitle;
+      if (!className && info.winClass) className = info.winClass;
+      if (processName && title) break;
+    }
+  }
+
+  if (!matchedStep) return undefined;
+  return {
+    ...(processName ? { processName } : {}),
+    ...(title ? { title, windowTitle: title } : {}),
+    ...(handle ? { nativeWindowHandle: handle } : {}),
+    ...(className ? { className } : {}),
+    ...(elementName ? { elementName } : {}),
+  };
+}
+
+function readStateFileSafe(stateFile) {
+  if (typeof stateFile !== 'string' || !stateFile) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(stateFile, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function probeDirWritable(dir) {
+  if (typeof dir !== 'string' || !dir || !existsSync(dir)) return false;
+  const probeFile = path.join(dir, `.wcu-doctor-write-${process.pid}-${randomBytes(4).toString('hex')}.tmp`);
+  try {
+    writeFileSync(probeFile, '1', { flag: 'wx' });
+    rmSync(probeFile, { force: true });
+    return true;
+  } catch {
+    try { rmSync(probeFile, { force: true }); } catch {}
+    return false;
+  }
+}
+
+function checkSecretFileReadable(secretFile) {
+  if (typeof secretFile !== 'string' || !secretFile || !existsSync(secretFile)) return null;
+  try {
+    const data = readFileSync(secretFile);
+    return data.length === 32;
+  } catch {
+    return false;
+  }
+}
+
+function checkConfigFileReadable(configFile) {
+  if (typeof configFile !== 'string' || !configFile || !existsSync(configFile)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(configFile, 'utf8'));
+    return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed));
+  } catch {
+    return false;
+  }
+}
+
+function countUserTabsSafe(userTabsFile) {
+  if (typeof userTabsFile !== 'string' || !userTabsFile || !existsSync(userTabsFile)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(userTabsFile, 'utf8'));
+    if (Array.isArray(parsed)) return parsed.length;
+    if (parsed && typeof parsed === 'object') {
+      if (Array.isArray(parsed.tabs)) return parsed.tabs.length;
+      if (parsed.tabs && typeof parsed.tabs === 'object') return Object.keys(parsed.tabs).length;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildTurnReportAllowedImageDirs({
+  controlDir,
+  tmpDir = os.tmpdir(),
+  dataRoot = pluginDataRoot(),
+} = {}) {
+  const dirs = [];
+  const pushDir = (dir) => {
+    if (typeof dir !== 'string' || !dir.trim()) return;
+    const resolved = path.resolve(dir);
+    if (!dirs.includes(resolved)) dirs.push(resolved);
+  };
+  pushDir(controlDir);
+  if (typeof tmpDir === 'string' && tmpDir.trim()) {
+    pushDir(path.join(tmpDir, 'dsh-wcu-browser-screenshots'));
+    pushDir(path.join(tmpDir, 'dsh-wcu-isolated-screenshots'));
+    pushDir(path.join(tmpDir, 'dsh-wcu-desktop-screenshots'));
+  }
+  if (typeof dataRoot === 'string' && dataRoot.trim()) {
+    pushDir(path.join(dataRoot, 'screenshots'));
+  }
+  return dirs;
+}
+
+export function resolveHostRequestSessionId(request, { findSession } = {}) {
+  const candidates = [
+    request?.dshSessionId,
+    request?.peer?.sessionId,
+    request?.peer?.agent?.session?.id,
+    request?.auth?.sessionId,
+    request?.session?.id,
+    request?.sessionId,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
+  }
+  const referer = request?.headers?.referer;
+  const host = request?.headers?.host;
+  if (typeof referer === 'string' && referer.trim() && typeof host === 'string' && host.trim() && typeof findSession === 'function') {
+    try {
+      const refUrl = new URL(referer);
+      const expectedHost = new URL(`${refUrl.protocol}//${host}`).host;
+      if (['http:', 'https:'].includes(refUrl.protocol) && refUrl.host === expectedHost) {
+        const fromQuery = refUrl.searchParams.get('sessionId') || refUrl.searchParams.get('session');
+        const fromPath = /\/(?:sessions?|chats?)\/([A-Za-z0-9._:-]{1,128})(?:\/|$)/.exec(refUrl.pathname)?.[1];
+        let fromHash = '';
+        if (refUrl.hash && refUrl.hash.length > 1) {
+          const hashBody = refUrl.hash.slice(1);
+          const hashQueryIdx = hashBody.indexOf('?');
+          if (hashQueryIdx >= 0) {
+            const hashParams = new URLSearchParams(hashBody.slice(hashQueryIdx + 1));
+            fromHash = hashParams.get('sessionId') || hashParams.get('session') || '';
+          }
+          if (!fromHash) {
+            fromHash = /\/(?:sessions?|chats?)\/([A-Za-z0-9._:-]{1,128})(?:\/|\?|$)/.exec(hashBody)?.[1] || '';
+          }
+        }
+        const candidate = (fromQuery || fromPath || fromHash || '').trim();
+        if (candidate && findSession(candidate)) return candidate;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+const ACTIVE_RECORDING_FILE = 'active-recording.json';
+const ACTIVE_RECORDING_MAX_BYTES = 64 * 1024;
+
+export function readActiveRecordingFile(controlDir) {
+  if (typeof controlDir !== 'string' || !controlDir.trim()) return null;
+  const filePath = path.join(controlDir, ACTIVE_RECORDING_FILE);
+  try {
+    const lst = lstatSync(filePath);
+    if (lst.isSymbolicLink() || !lst.isFile() || lst.size <= 0 || lst.size > ACTIVE_RECORDING_MAX_BYTES) {
+      return null;
+    }
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    if (parsed.active === false || parsed.recording === false) return null;
+    const state = typeof parsed.state === 'string' ? parsed.state.trim().toLowerCase() : '';
+    if (state === 'idle' || state === 'stopped' || state === 'cancelled' || state === 'canceled') return null;
+    if (parsed.stoppedAt !== undefined && parsed.stoppedAt !== null && parsed.active !== true) return null;
+    if (parsed.recording && typeof parsed.recording === 'object' && !Array.isArray(parsed.recording)) {
+      return parsed.recording;
+    }
+    return Object.keys(parsed).length > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function createHostWorkflowRoute({
+  env = process.env,
+  trustedRequest: trust = defaultTrustedRequest,
+  controlDir = '',
+  getTurnTimeline = null,
+  getActiveRecording = null,
+  getLocale = null,
+  resolveSessionId = resolveHostRequestSessionId,
+  onIndexChanged = null,
+  ...rest
+} = {}) {
+  const effectiveGetActiveRecording = typeof getActiveRecording === 'function'
+    ? getActiveRecording
+    : (controlDir ? () => readActiveRecordingFile(controlDir) : null);
+  const inner = createLazyRouteHandler(async () => {
+    const { createWorkflowHttpHandler } = await import('./workflow-http.mjs');
+    return createWorkflowHttpHandler({
+      ...rest,
+      env,
+      trustedRequest: trust,
+      controlDir,
+      getTurnTimeline,
+      ...(effectiveGetActiveRecording ? { getActiveRecording: effectiveGetActiveRecording } : {}),
+      ...(typeof getLocale === 'function' ? { getLocale } : {}),
+      resolveSessionId,
+      onIndexChanged,
+    });
+  });
+  const MAX_BUFFERED_BYTES = 512 * 1024;
+  return async (request, response) => {
+    if (String(request?.method ?? '').toUpperCase() !== 'POST') {
+      return await inner(request, response);
+    }
+    if (typeof trust === 'function' && !trust(request)) {
+      return await inner(request, response);
+    }
+    const chunks = [];
+    let total = 0;
+    let tooLarge = false;
+    for await (const chunk of request) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > MAX_BUFFERED_BYTES) {
+        tooLarge = true;
+        break;
+      }
+      chunks.push(buf);
+    }
+    if (tooLarge) {
+      response.writeHead(413, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      response.end(JSON.stringify({ ok: false, error: 'PAYLOAD_TOO_LARGE' }));
+      return;
+    }
+    let forwardBuf = Buffer.concat(chunks);
+    const rawText = forwardBuf.toString('utf8').trim();
+    if (rawText && rawText[0] === '{') {
+      try {
+        const parsed = JSON.parse(rawText);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.op === 'draft-from-turn') {
+          const trustedSid = typeof resolveSessionId === 'function' ? resolveSessionId(request) : null;
+          const normTrusted = typeof trustedSid === 'string' && trustedSid.trim() ? trustedSid.trim() : '';
+          const claimedSid = typeof parsed.sessionId === 'string' && parsed.sessionId.trim() ? parsed.sessionId.trim() : '';
+          if (normTrusted && claimedSid && claimedSid !== normTrusted) {
+            response.writeHead(403, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+            response.end(JSON.stringify({ ok: false, error: 'WORKFLOW_SESSION_MISMATCH' }));
+            return;
+          }
+          if (!claimedSid && !Array.isArray(parsed.traceSteps)) {
+            let fallbackSid = normTrusted;
+            if (!fallbackSid && typeof getTurnTimeline === 'function') {
+              try {
+                const tl = getTurnTimeline(undefined, parsed.turn) ?? getTurnTimeline(undefined, undefined);
+                if (typeof tl?.sessionId === 'string' && tl.sessionId.trim()) {
+                  fallbackSid = tl.sessionId.trim();
+                }
+              } catch {}
+            }
+            if (fallbackSid) {
+              forwardBuf = Buffer.from(JSON.stringify({ ...parsed, sessionId: fallbackSid }), 'utf8');
+            }
+          }
+        }
+      } catch {}
+    }
+    const replayReq = Readable.from(forwardBuf.length ? [forwardBuf] : []);
+    replayReq.method = request.method;
+    replayReq.url = request.url;
+    replayReq.headers = request.headers;
+    replayReq.socket = request.socket;
+    replayReq.connection = request.connection;
+    if (request.dshSessionId !== undefined) replayReq.dshSessionId = request.dshSessionId;
+    if (request.peer !== undefined) replayReq.peer = request.peer;
+    if (request.auth !== undefined) replayReq.auth = request.auth;
+    if (request.session !== undefined) replayReq.session = request.session;
+    if (request.sessionId !== undefined) replayReq.sessionId = request.sessionId;
+    return await inner(replayReq, response);
+  };
+}
+
+export function createHostHandoffRoute(
+  handoffStore,
+  {
+    trustedRequest: trust = defaultTrustedRequest,
+    resolveSessionId = resolveHostRequestSessionId,
+    requireSessionBinding = false,
+  } = {},
+) {
+  const boundHandler = createLazyRouteHandler(async () => {
+    const { createHandoffHttpHandler } = await loadHandoffStoreModule();
+    return createHandoffHttpHandler(handoffStore, {
+      trustedRequest: trust,
+      resolveSessionId,
+    });
+  });
+  const compatHandler = createLazyRouteHandler(async () => {
+    const { createHandoffHttpHandler } = await loadHandoffStoreModule();
+    return createHandoffHttpHandler(handoffStore, {
+      trustedRequest: trust,
+    });
+  });
+  return async (request, response) => {
+    const resolved = typeof resolveSessionId === 'function' ? resolveSessionId(request) : null;
+    const hasResolvedSession = typeof resolved === 'string' && resolved.trim().length > 0;
+    if (requireSessionBinding || hasResolvedSession) {
+      return await boundHandler(request, response);
+    }
+    return await compatHandler(request, response);
+  };
+}
+
+export function createHostTurnReportRoute({
+  allowedImageDirs = [],
+  outDir = null,
+  loadTurnTimeline,
+  trustedRequest: trust = defaultTrustedRequest,
+  resolveSessionId = resolveHostRequestSessionId,
+  getLocale,
+  locale,
+  ...rest
+} = {}) {
+  const sessionScope = new AsyncLocalStorage();
+  const resolveEffectiveLocale = () => (typeof getLocale === 'function' ? getLocale() : locale);
+  const inner = createLazyRouteHandler(async () => {
+    const { createTurnReportHttpHandler } = await import('./turn-report.mjs');
+    return createTurnReportHttpHandler({
+      ...rest,
+      allowedImageDirs,
+      outDir,
+      trustedRequest: trust,
+      resolveSessionId,
+      getLocale: resolveEffectiveLocale,
+      locale: resolveEffectiveLocale(),
+      loadTurnData: async ({ sessionId, turn, turnId } = {}) => {
+        const trustedSid = sessionScope.getStore() ?? null;
+        const requestedSid = typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : null;
+        if (trustedSid && requestedSid && requestedSid !== trustedSid) {
+          const error = new Error('TURN_REPORT_SESSION_MISMATCH');
+          error.statusCode = 403;
+          error.code = 'TURN_REPORT_SESSION_MISMATCH';
+          throw error;
+        }
+        const effectiveSid = trustedSid ?? requestedSid;
+        if (typeof loadTurnTimeline !== 'function') return null;
+        if (!effectiveSid) {
+          const wantedTurn = turn ?? turnId;
+          const byTurn = wantedTurn !== undefined && wantedTurn !== null && wantedTurn !== ''
+            ? await loadTurnTimeline(undefined, wantedTurn)
+            : null;
+          return byTurn ?? (await loadTurnTimeline(undefined, undefined));
+        }
+        return await loadTurnTimeline(effectiveSid, turn ?? turnId);
+      },
+    });
+  });
+  return async (request, response) => {
+    const trustedSid = typeof resolveSessionId === 'function' ? resolveSessionId(request) : null;
+    const normalizedSid = typeof trustedSid === 'string' && trustedSid.trim() ? trustedSid.trim() : null;
+    try {
+      return await sessionScope.run(normalizedSid, () => inner(request, response));
+    } catch (error) {
+      if (error?.statusCode === 403 && !response.headersSent && !response.destroyed && !response.writableEnded) {
+        response.writeHead(403, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        response.end(JSON.stringify({ ok: false, error: error.code || 'FORBIDDEN' }));
+        return;
+      }
+      throw error;
+    }
+  };
+}
+
+export function createHostHypervRoute({
+  settings,
+  reconnect,
+  probeBackend,
+  setup,
+} = {}) {
+  const targetScope = new AsyncLocalStorage();
+  const targetForBackend = (cfg, backendId) => (
+    backendId === 'winrm'
+      ? (cfg?.remoteHost ?? '')
+      : backendId === 'virtualbox'
+        ? (cfg?.virtualboxVm ?? '')
+        : backendId === 'hyperv'
+          ? (cfg?.hypervVm ?? '')
+          : ''
+  );
+  const inner = createLazyRouteHandler(async () => {
+    const { createHypervSetupHandler } = await import('./hyperv-relay.mjs');
+    return createHypervSetupHandler({
+      settings,
+      reconnect,
+      ...(typeof setup === 'function' ? { setup } : {}),
+      probe: async (backendId = 'hyperv') => {
+        const queryTarget = targetScope.getStore();
+        const cfg = typeof settings === 'function' ? settings() : {};
+        const target = typeof queryTarget === 'string' && queryTarget.trim()
+          ? queryTarget.trim()
+          : String(targetForBackend(cfg, backendId) ?? '').trim();
+        if (typeof probeBackend === 'function') {
+          return await probeBackend(backendId, { target });
+        }
+        const { vmBackend } = await import('./vm-backends.mjs');
+        const backend = vmBackend(backendId);
+        const result = await backend.probe(target ? { target } : {});
+        return { capabilities: backend.capabilities, ...result, backend: result?.backend ?? backendId };
+      },
+    });
+  });
+  return async (request, response) => {
+    let queryTarget = '';
+    if (String(request?.method ?? '').toUpperCase() === 'GET') {
+      try {
+        queryTarget = new URL(request?.url || HYPERV_ROUTE, 'http://127.0.0.1').searchParams.get('target') ?? '';
+      } catch {}
+    }
+    return await targetScope.run(queryTarget, () => inner(request, response));
+  };
+}
+
+export function createHostDoctorProbes({
+  getDesired,
+  getBridgeDiag,
+  getConnection,
+  getSelectionPending,
+  root,
+  runtime,
+  getExtensionHostResult,
+  getExtensionDiagnostics,
+  getExtensionHostState,
+  getExtensionInProfiles,
+  getInstalledBrowsers,
+  getExtensionBrowserForPath,
+  localAppData,
+  getHandoffSnapshot,
+  getHibernationState,
+  probeVm,
+  platform = process.platform,
+  inWsl = IN_WSL,
+} = {}) {
+  const EXT_DIAG_MICRO_CACHE_MS = 500;
+  const STATE_FILE_MICRO_CACHE_MS = 500;
+  const WRITABLE_CACHE_MS = 30 * 1000;
+  let extDiagCache = null;
+  let stateFileCache = null;
+  let writableOkAt = 0;
+
+  const fileStamp = (filePath) => {
+    if (typeof filePath !== 'string' || !filePath) return '';
+    try {
+      const st = statSync(filePath);
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return 'missing';
+    }
+  };
+  const readExtDiag = async () => {
+    if (!runtime?.browserExtension) return null;
+    const setupRes = await Promise.resolve()
+      .then(() => getExtensionHostResult?.())
+      .catch(() => null);
+    const nativeHostIssue = setupRes?.nativeHostIssue ?? null;
+    const stateFile = runtime.browserExtension.stateFile;
+    const stateStamp = fileStamp(stateFile);
+    const now = Date.now();
+    if (
+      extDiagCache &&
+      extDiagCache.nativeHostIssue === nativeHostIssue &&
+      extDiagCache.stateFile === stateFile &&
+      extDiagCache.stateStamp === stateStamp &&
+      (now - extDiagCache.at) < EXT_DIAG_MICRO_CACHE_MS
+    ) {
+      return extDiagCache.value;
+    }
+    const extDiagFn = typeof getExtensionDiagnostics === 'function'
+      ? getExtensionDiagnostics
+      : (await loadDiagnosticsModule()).browserExtensionDiagnostics;
+    const value = await extDiagFn({
+      hostDir: path.dirname(runtime.browserExtension.secretFile),
+      stateFile,
+      nativeHostIssue: nativeHostIssue ?? undefined,
+    });
+    extDiagCache = { at: now, nativeHostIssue, stateFile, stateStamp, value };
+    return value;
+  };
+  const readStateCached = () => {
+    const file = runtime?.stateFile;
+    if (typeof file !== 'string' || !file) return null;
+    const stamp = fileStamp(file);
+    const now = Date.now();
+    if (
+      stateFileCache &&
+      stateFileCache.file === file &&
+      stateFileCache.stamp === stamp &&
+      (now - stateFileCache.at) < STATE_FILE_MICRO_CACHE_MS
+    ) {
+      return stateFileCache.value;
+    }
+    const value = readStateFileSafe(file);
+    stateFileCache = { at: now, file, stamp, value };
+    return value;
+  };
+  const checkRootWritable = () => {
+    if (typeof root !== 'string' || !root || !existsSync(root)) {
+      writableOkAt = 0;
+      return false;
+    }
+    const now = Date.now();
+    if (writableOkAt > 0 && (now - writableOkAt) < WRITABLE_CACHE_MS) {
+      return true;
+    }
+    const ok = probeDirWritable(root);
+    writableOkAt = ok ? now : 0;
+    return ok;
+  };
+  const extractExtConnection = (extDiag) => {
+    const connectedBrowsers = Array.isArray(extDiag?.connectedBrowsers)
+      ? extDiag.connectedBrowsers
+      : (Array.isArray(extDiag?.connected) ? extDiag.connected : []);
+    const connected = extDiag?.connected === true || connectedBrowsers.length > 0;
+    return { connected, connectedBrowsers };
+  };
+
+  return {
+    invalidateCache: ({ preserveWritable = false } = {}) => {
+      extDiagCache = null;
+      stateFileCache = null;
+      if (!preserveWritable) writableOkAt = 0;
+    },
+    desktopBackend: async () => {
+      const desired = getDesired();
+      const configuredTools = enabledToolsForSettings(desired).length;
+      const diag = getBridgeDiag(desired, configuredTools);
+      const anyEnabled = desired.computerUseEnabled || desired.browserEnabled;
+      const bridgeState = !anyEnabled
+        ? 'connected'
+        : (getConnection() && (diag?.registeredToolCount ?? 0) > 0)
+          ? 'connected'
+          : (getSelectionPending() > 0 ? 'reconnecting' : 'disconnected');
+      const stateInfo = readStateCached();
+      const stateLastError = typeof stateInfo?.lastError === 'string'
+        ? stateInfo.lastError
+        : (typeof stateInfo?.error === 'string' ? stateInfo.error : '');
+      const controlDirWritable = Boolean(
+        root &&
+        runtime?.configFile &&
+        existsSync(runtime.configFile) &&
+        checkRootWritable(),
+      );
+      const hibernated = Boolean(getHibernationState?.()?.hibernated);
+      const baseFacts = {
+        bridgeState,
+        registeredTools: diag?.registeredToolCount ?? 0,
+        configuredTools,
+        controlDirWritable,
+        desktopTarget: desired.desktopTarget,
+        inWsl: Boolean(inWsl),
+        hibernated,
+        ...(stateInfo?.privilege ? { privilege: stateInfo.privilege } : {}),
+        ...(typeof stateInfo?.elevated === 'boolean' ? { elevated: stateInfo.elevated } : {}),
+        ...(typeof stateInfo?.hasElevatedWindows === 'boolean' ? { hasElevatedWindows: stateInfo.hasElevatedWindows } : {}),
+        ...(stateInfo?.lastInterception ? { lastInterception: stateInfo.lastInterception } : {}),
+        ...(stateInfo?.smartAppControlBlocked === true ? { smartAppControlBlocked: true } : {}),
+        ...(typeof stateInfo?.lastErrorCode === 'string' && stateInfo.lastErrorCode ? { lastErrorCode: stateInfo.lastErrorCode } : {}),
+        ...(stateLastError ? { lastError: stateLastError } : {}),
+      };
+
+      if (desired.desktopTarget === 'hyperv') {
+        const vmBackendId = desired.vmBackend || 'hyperv';
+        const vmTarget = vmTargetOf(desired);
+        let vmProbe = null;
+        let vmProbeError = '';
+        try {
+          const effectiveProbeVm = typeof probeVm === 'function'
+            ? probeVm
+            : (await import('./vm-backends.mjs')).probeVmForDoctor;
+          vmProbe = await effectiveProbeVm({
+            backendId: vmBackendId,
+            target: vmTarget,
+            lastError: stateLastError,
+          });
+        } catch (error) {
+          vmProbeError = String(error?.message ?? error);
+        }
+        const vmAvailable = Boolean(vmProbe && vmProbe.ok !== false && vmProbe.available === true);
+        const vmConfigured = Boolean(vmProbe && vmProbe.ok !== false && vmProbe.vmConfigured === true && vmAvailable);
+        const guestLocked = Boolean(
+          vmProbe?.guestLocked === true ||
+          vmProbe?.guestLockCode === 'WCU_HYPERV_DESKTOP_LOCKED' ||
+          stateInfo?.guestLocked === true ||
+          stateInfo?.lastErrorCode === 'WCU_HYPERV_DESKTOP_LOCKED' ||
+          stateLastError.includes('WCU_HYPERV_DESKTOP_LOCKED'),
+        );
+        const vmReady = vmConfigured && vmAvailable && !guestLocked;
+        return {
+          ...baseFacts,
+          vmMode: true,
+          vmBackend: vmProbe?.backend || vmBackendId,
+          vmTarget,
+          vmConfigured,
+          vmAvailable,
+          guestLocked,
+          uiaOk: vmReady && stateInfo?.uiaOk !== false,
+          screenshotOk: vmReady && stateInfo?.screenshotOk !== false,
+          ...(vmProbe?.reason ? { vmReason: vmProbe.reason } : {}),
+          ...(vmProbe?.vmmsStatus ? { vmmsStatus: vmProbe.vmmsStatus } : {}),
+          ...(typeof vmProbe?.trustedHostMatched === 'boolean' ? { trustedHostMatched: vmProbe.trustedHostMatched } : {}),
+          ...(vmProbe?.guestAdditions ? { guestAdditions: vmProbe.guestAdditions } : {}),
+          ...(vmProbe?.guestLockState ? { guestLockState: vmProbe.guestLockState } : {}),
+          ...(vmProbe?.guestLockCode ? { guestLockCode: vmProbe.guestLockCode } : {}),
+          ...(vmProbeError ? { error: vmProbeError } : {}),
+        };
+      }
+
+      const platformSupported = platform === 'win32' || Boolean(inWsl);
+      const bridgeHealthy = bridgeState !== 'disconnected' && bridgeState !== 'error';
+      return {
+        ...baseFacts,
+        vmMode: false,
+        uiaOk: platformSupported && bridgeHealthy && stateInfo?.uiaOk !== false,
+        screenshotOk: platformSupported && bridgeHealthy && stateInfo?.screenshotOk !== false,
+      };
+    },
+    extensionPipe: async () => {
+      const desired = getDesired();
+      const vmMode = desired.desktopTarget === 'hyperv';
+      if (!desired.browserEnabled || !desired.browserExtension || !runtime?.browserExtension) {
+        return { enabled: false, desktopTarget: desired.desktopTarget, vmMode, inWsl: Boolean(inWsl) };
+      }
+      const extDiag = await readExtDiag();
+      const { connected, connectedBrowsers } = extractExtConnection(extDiag);
+      const secretFile = runtime.browserExtension.secretFile;
+      const configFile = path.join(path.dirname(secretFile), 'host-config.json');
+      const diskSecretOk = checkSecretFileReadable(secretFile);
+      const diskConfigOk = checkConfigFileReadable(configFile);
+      const secretReadable = extDiag?.secretReadable === false
+        ? false
+        : (diskSecretOk === false ? false : true);
+      const configReadable = extDiag?.configReadable === false
+        ? false
+        : (diskConfigOk === false ? false : true);
+      return {
+        enabled: true,
+        desktopTarget: desired.desktopTarget,
+        vmMode,
+        inWsl: Boolean(inWsl),
+        connected,
+        connectedBrowsers,
+        listener: extDiag?.listener ?? (connected ? { state: 'listening' } : { state: 'starting' }),
+        hostStatus: extDiag?.hostStatus ?? {},
+        lastHandshakeError: extDiag?.lastHandshakeError ?? {},
+        nativeHostIssue: extDiag?.nativeHostIssue ?? null,
+        secretReadable,
+        configReadable,
+      };
+    },
+    extensionConnection: async () => {
+      const desired = getDesired();
+      const vmMode = desired.desktopTarget === 'hyperv';
+      if (!desired.browserEnabled || !desired.browserExtension || !runtime?.browserExtension) {
+        return { enabled: false, desktopTarget: desired.desktopTarget, vmMode, inWsl: Boolean(inWsl) };
+      }
+      const extDiag = await readExtDiag();
+      const { connected, connectedBrowsers } = extractExtConnection(extDiag);
+      const extInstallMod = await loadBrowserExtensionInstallModule();
+      const effExtensionBrowserForPath = typeof getExtensionBrowserForPath === 'function'
+        ? getExtensionBrowserForPath
+        : extInstallMod.extensionBrowserForPath;
+      const effExtensionHostState = typeof getExtensionHostState === 'function'
+        ? getExtensionHostState
+        : extInstallMod.extensionHostState;
+      const effExtensionInProfiles = typeof getExtensionInProfiles === 'function'
+        ? getExtensionInProfiles
+        : extInstallMod.extensionInProfiles;
+      const effInstalledBrowsers = typeof getInstalledBrowsers === 'function'
+        ? getInstalledBrowsers
+        : extInstallMod.installedBrowsers;
+      const customBrowserPath = desired.browserApp === 'custom' ? String(desired.browserPath ?? '').trim() : '';
+      const customBrowserId = customBrowserPath
+        ? resolveCustomExtensionBrowser(customBrowserPath, { lookup: effExtensionBrowserForPath })
+        : null;
+
+      let hostState = null;
+      try {
+        hostState = await effExtensionHostState(localAppData !== undefined ? { localAppData } : {});
+      } catch {}
+
+      let installedList = [];
+      try {
+        const found = effInstalledBrowsers();
+        if (Array.isArray(found)) installedList = found;
+      } catch {}
+      const browsersToCheck = [...new Set([...installedList, ...(customBrowserId ? [customBrowserId] : [])])];
+      const profileResults = await Promise.all(browsersToCheck.map(async (browser) => {
+        try {
+          const extraUserDataDirs = resolvePortableProfileDirs(browser, {
+            settings: desired,
+            includeStandard: localAppData === undefined,
+            lookup: effExtensionBrowserForPath,
+            portableDirsFor: extInstallMod.portableProfileDirsFor,
+          });
+          const profileOpts = {
+            ...(localAppData !== undefined ? { localAppData } : {}),
+            ...(extraUserDataDirs.length ? { extraUserDataDirs } : {}),
+          };
+          const info = await effExtensionInProfiles(browser, profileOpts);
+          return [browser, info];
+        } catch {
+          return [browser, null];
+        }
+      }));
+      const profileMap = Object.fromEntries(profileResults);
+
+      let customProfileRegistered;
+      let customProfileExtensionEnabled;
+      if (customBrowserPath) {
+        if (!customBrowserId) {
+          customProfileRegistered = false;
+        } else if (hostState?.registrations && Object.hasOwn(hostState.registrations, customBrowserId)) {
+          customProfileRegistered = hostState.registrations[customBrowserId] === true;
+        } else {
+          customProfileRegistered = false;
+        }
+        let customProf = customBrowserId ? profileMap[customBrowserId] : null;
+        // A standard Chrome/Chromium profile cannot establish the state of the selected portable one.
+        if (customBrowserId) {
+          const selected = resolvePortableProfileDirs(customBrowserId, {
+            settings: desired,
+            includeStandard: false,
+            lookup: effExtensionBrowserForPath,
+            portableDirsFor: extInstallMod.portableProfileDirsFor,
+          });
+          if (selected.length) {
+            try {
+              customProf = await effExtensionInProfiles(customBrowserId, { extraUserDataDirs: selected, includeDefault: false });
+            } catch { customProf = null; }
+          }
+        }
+        if (customProf && customProf.profiles > 0) {
+          customProfileExtensionEnabled = customProf.enabled === true;
+        }
+      }
+
+      let totalProfiles = 0;
+      let anyInstalled = connected || Object.keys(hostState?.seen ?? {}).length > 0;
+      let anyEnabled = connected;
+      let anyProfileDisabled = false;
+      for (const [, info] of profileResults) {
+        if (!info || typeof info !== 'object') continue;
+        if (Number.isSafeInteger(info.profiles) && info.profiles > 0) totalProfiles += info.profiles;
+        if (info.installed) anyInstalled = true;
+        if (info.enabled) anyEnabled = true;
+        if (info.installed && !info.enabled) anyProfileDisabled = true;
+      }
+
+      let extensionInstalled;
+      let extensionDisabled = false;
+      if (connected) {
+        extensionInstalled = true;
+        extensionDisabled = false;
+      } else if (anyProfileDisabled && !anyEnabled) {
+        extensionInstalled = true;
+        extensionDisabled = true;
+      } else if (totalProfiles > 0 && !anyInstalled) {
+        extensionInstalled = false;
+        extensionDisabled = false;
+      } else if (anyInstalled) {
+        extensionInstalled = true;
+        extensionDisabled = false;
+      }
+
+      return {
+        enabled: true,
+        desktopTarget: desired.desktopTarget,
+        vmMode,
+        inWsl: Boolean(inWsl),
+        connected,
+        connectedBrowsers,
+        customBrowserPath,
+        ...(customProfileRegistered !== undefined ? { customProfileRegistered } : {}),
+        ...(customProfileExtensionEnabled !== undefined ? { customProfileExtensionEnabled } : {}),
+        ...(extensionInstalled !== undefined ? { extensionInstalled } : {}),
+        extensionDisabled,
+      };
+    },
+    targetProbe: async () => {
+      const desired = getDesired();
+      const vmMode = desired.desktopTarget === 'hyperv';
+      const stateInfo = readStateCached();
+      const handoffSnap = getHandoffSnapshot?.();
+      let activeTabs = 0;
+      if (Number.isSafeInteger(stateInfo?.activeTabs) && stateInfo.activeTabs >= 0) {
+        activeTabs = stateInfo.activeTabs;
+      } else if (!vmMode) {
+        const userTabCount = countUserTabsSafe(runtime?.userTabsFile);
+        if (Number.isSafeInteger(userTabCount) && userTabCount > 0) {
+          activeTabs = userTabCount;
+        } else if (desired.browserEnabled && desired.browserExtension && runtime?.browserExtension) {
+          try {
+            const extDiag = await readExtDiag();
+            const { connected, connectedBrowsers } = extractExtConnection(extDiag);
+            if (connected && connectedBrowsers.length > 0) {
+              activeTabs = connectedBrowsers.length;
+            }
+          } catch {
+            // Best-effort extension fallback: never reject targetProbe on diagnostics failure.
+          }
+        }
+      }
+      return {
+        desktopTarget: desired.desktopTarget,
+        vmMode,
+        inWsl: Boolean(inWsl),
+        activeTabs,
+        ...(Number.isSafeInteger(stateInfo?.authorizedTabCount) && stateInfo.authorizedTabCount >= 0
+          ? { authorizedTabCount: stateInfo.authorizedTabCount }
+          : {}),
+        managedBrowserAlive: stateInfo?.managedBrowserAlive !== false,
+        managedBrowserStale: stateInfo?.managedBrowserStale === true,
+        ...(stateInfo?.probeTimedOut === true ? { probeTimedOut: true } : {}),
+        ...(stateInfo?.protectedPage === true ? { protectedPage: true } : {}),
+        ...(typeof stateInfo?.protectedUrlScheme === 'string' ? { protectedUrlScheme: stateInfo.protectedUrlScheme } : {}),
+        privacyCurtain: Boolean(handoffSnap?.privacyCurtain),
+        signInPolicyPending: Boolean(runtime?.browserSignInPending?.()),
+      };
+    },
+    hibernation: () => getHibernationState?.(),
+  };
+}
+
+// 90s MCP tool timeout detachment middleware (v0.7.0 §6.4.1):
+// - Pre-call: if a user pause or human handoff is active, suspend right here
+//   with ZERO timeout before invoking next().
+// - Resuming verify barrier (P1-9): after resume, stay in `resuming_verify` and
+//   block all non-read-only/write tools (0 next() calls) until a same-session
+//   read-only observation succeeds and clears verification.
+// - Post-call: if the MCP tool returned { handoffSuspend: true }, enter
+//   handoffStore and await human completion with ZERO timeout. When
+//   canSuspendForHuman() returns false (headless / non-interactive runtime with
+//   no human approval surface), fail closed immediately without entering
+//   handoffStore or awaiting forever.
+// - On resume: ALWAYS return buildHandoffResumePayload() and NEVER re-invoke
+//   next(), guaranteeing the prior write action is never replayed.
+export function createHandoffExecuteMiddleware({
+  handoffStore,
+  isTargetTool = isWincuTool,
+  canSuspendForHuman = () => true,
+} = {}) {
+  const stoppedResult = () => ({
+    isError: true,
+    content: [{ type: 'text', text: 'Error: COMPUTER_USE_STOPPED_IN_DSH: Stopped by user during handoff. Do not retry in this turn.' }],
+    error: { message: 'COMPUTER_USE_STOPPED_IN_DSH' },
+  });
+  const resumeResult = (record) => {
+    const payload = buildHandoffResumePayloadLocal(record);
+    const content = [{ type: 'text', text: JSON.stringify(payload) }];
+    return {
+      isError: false,
+      content,
+      value: { content },
+      handoffResumed: true,
+      resumePayload: payload,
+    };
+  };
+  const verifyRequiredResult = (record) => {
+    const payload = {
+      ok: false,
+      code: 'WCU_HANDOFF_VERIFY_REQUIRED',
+      handoffId: typeof record?.handoffId === 'string' ? record.handoffId : null,
+      state: 'resuming_verify',
+      readOnlyVerifyRequired: true,
+      verifyTarget: record?.verifyTarget ?? record?.where ?? null,
+      ...(record?.fallbackVerifyTarget ? { fallbackVerifyTarget: record.fallbackVerifyTarget } : {}),
+      ...(record?.fallbackVerifyUnlocked === true ? { fallbackVerifyUnlocked: true } : {}),
+      ...(typeof record?.fallbackVerifyUnlockReason === 'string' && record.fallbackVerifyUnlockReason
+        ? { fallbackVerifyUnlockReason: record.fallbackVerifyUnlockReason }
+        : {}),
+      nextStepRule: USER_HANDOFF_COMPLETED_RULE,
+    };
+    return {
+      isError: true,
+      ok: false,
+      code: 'WCU_HANDOFF_VERIFY_REQUIRED',
+      nextStepRule: USER_HANDOFF_COMPLETED_RULE,
+      content: [{ type: 'text', text: JSON.stringify(payload) }],
+      error: { message: 'WCU_HANDOFF_VERIFY_REQUIRED', code: 'WCU_HANDOFF_VERIFY_REQUIRED' },
+    };
+  };
+  const noInteractiveSurfaceResult = (result, suspendPayload) => {
+    const envelope = (result && typeof result === 'object' && result.handoffSuspend === true)
+      ? result
+      : (parseToolResultJson(result) ?? null);
+    let handoff = (envelope?.handoff && typeof envelope.handoff === 'object')
+      ? envelope.handoff
+      : (suspendPayload && typeof suspendPayload === 'object' ? suspendPayload : { reason: 'workflow_handoff_required' });
+    if (handoff && Object.hasOwn(handoff, 'handoffSuspend')) {
+      const { handoffSuspend: _dropped, ...restHandoff } = handoff;
+      handoff = restHandoff;
+    }
+    const code = (typeof envelope?.code === 'string' && envelope.code)
+      ? envelope.code
+      : (typeof handoff?.code === 'string' && handoff.code ? handoff.code : 'WORKFLOW_HANDOFF_REQUIRED');
+    const rawSourceCode = envelope?.sourceCode ?? handoff?.sourceCode;
+    const sourceCode = typeof rawSourceCode === 'string' && rawSourceCode ? rawSourceCode : undefined;
+    const rawRiskClass = envelope?.riskClass ?? handoff?.riskClass;
+    const riskClass = typeof rawRiskClass === 'string' && rawRiskClass ? rawRiskClass : undefined;
+    const privacyCurtain = envelope?.privacyCurtain === true || handoff?.privacyCurtain === true;
+    const v7 = (envelope?.v7 && typeof envelope.v7 === 'object')
+      ? envelope.v7
+      : (handoff?.v7 && typeof handoff.v7 === 'object' ? handoff.v7 : undefined);
+    const reason = 'no_interactive_handoff_surface';
+    const message = `${code}${sourceCode ? ` (${sourceCode})` : ''}: human handoff/approval is required, but no interactive handoff UI surface is available in this non-interactive environment. The blocked action was not dispatched (0 characters written); do not retry automatically.`;
+    const payload = {
+      ok: false,
+      verification: 'blocked',
+      handoffSuspend: false,
+      interactiveUiUnavailable: true,
+      reason,
+      code,
+      ...(sourceCode ? { sourceCode } : {}),
+      ...(riskClass ? { riskClass } : {}),
+      ...(privacyCurtain ? { privacyCurtain: true } : {}),
+      error: message,
+      handoff,
+      ...(v7 ? { v7 } : {}),
+    };
+    return {
+      isError: true,
+      ok: false,
+      interactiveUiUnavailable: true,
+      reason,
+      code,
+      ...(sourceCode ? { sourceCode } : {}),
+      ...(riskClass ? { riskClass } : {}),
+      ...(privacyCurtain ? { privacyCurtain: true } : {}),
+      handoff,
+      ...(v7 ? { v7 } : {}),
+      content: [{ type: 'text', text: JSON.stringify(payload) }],
+      error: {
+        message,
+        code,
+        ...(sourceCode ? { sourceCode } : {}),
+        reason,
+      },
+    };
+  };
+  return async (exec, next) => {
+    if (!handoffStore || !isTargetTool(exec?.name)) return next();
+    const short = shortWincuName(exec.name);
+    if (short === 'health' || short === 'tools') return next();
+    const sessionId = exec?.agent?.session?.id ?? exec?.agent?.id ?? '';
+    const turn = exec?.agent?.phase?.kind === 'running' ? exec.agent.phase.turn : undefined;
+    const snap = handoffStore.getSnapshot();
+    const current = snap?.current;
+    const matchesSession = Boolean(current && (!current.sessionId || !sessionId || current.sessionId === sessionId));
+
+    if (
+      current &&
+      (snap.state === 'paused_by_user' || snap.state === 'awaiting_human') &&
+      matchesSession
+    ) {
+      const resolution = await handoffStore.awaitResolution(current.handoffId, exec.signal);
+      if (resolution?.stopped) return stoppedResult();
+      // Keep state in resuming_verify until a same-session read-only observation succeeds.
+      return resumeResult(resolution?.handoff ?? current);
+    }
+
+    if (current && snap.state === 'resuming_verify' && matchesSession) {
+      const args = parseExecArguments(exec?.arguments);
+      const classification = classifyResumingVerifyCall(short, args);
+      if (!classification.allowed) {
+        return verifyRequiredResult(current);
+      }
+      const sameOwnerSession = !current.sessionId || sessionId === current.sessionId;
+      let result;
+      try {
+        result = await next();
+      } catch (err) {
+        if (
+          classification.verifies &&
+          sameOwnerSession &&
+          current.fallbackVerifyUnlocked !== true &&
+          typeof handoffStore.unlockFallbackVerifyOnTargetGone === 'function'
+        ) {
+          const gone = detectVerifyTargetGoneFailure(current, short, args, null, err);
+          if (gone.gone) {
+            try {
+              handoffStore.unlockFallbackVerifyOnTargetGone(sessionId || undefined, {
+                handoffId: current.handoffId,
+                reason: gone.reason,
+              });
+            } catch {}
+          }
+        }
+        throw err;
+      }
+      const hasSuspend = Boolean(extractHandoffSuspendPayload(result));
+      const obsSucceeded = !hasSuspend && isReadOnlyObservationSuccess(result);
+      const verifyMatch =
+        classification.verifies &&
+        obsSucceeded &&
+        sameOwnerSession
+          ? matchHandoffVerifyTarget(current, short, args, result)
+          : { matched: false, verifiedVia: null };
+      if (verifyMatch.matched) {
+        try {
+          handoffStore.completeVerification(current.handoffId, {
+            sessionId: sessionId || undefined,
+            verifiedByTool: short,
+            ...(verifyMatch.verifiedVia ? { verifiedVia: verifyMatch.verifiedVia } : {}),
+          });
+        } catch {}
+      } else if (
+        classification.verifies &&
+        !hasSuspend &&
+        !obsSucceeded &&
+        sameOwnerSession &&
+        current.fallbackVerifyUnlocked !== true &&
+        typeof handoffStore.unlockFallbackVerifyOnTargetGone === 'function'
+      ) {
+        const gone = detectVerifyTargetGoneFailure(current, short, args, result, null);
+        if (gone.gone) {
+          try {
+            handoffStore.unlockFallbackVerifyOnTargetGone(sessionId || undefined, {
+              handoffId: current.handoffId,
+              reason: gone.reason,
+            });
+          } catch {}
+        }
+      }
+      return result;
+    }
+
+    const result = await next();
+    const suspendPayload = extractHandoffSuspendPayload(result);
+    if (!suspendPayload) return result;
+    if (typeof canSuspendForHuman === 'function' && !canSuspendForHuman()) {
+      return noInteractiveSurfaceResult(result, suspendPayload);
+    }
+
+    const latestSnap = handoffStore.getSnapshot();
+    let record = latestSnap?.current && suspendPayload.handoffId && latestSnap.current.handoffId === suspendPayload.handoffId
+      ? latestSnap.current
+      : null;
+    if (!record) {
+      record = handoffStore.requestHandoff({
+        ...suspendPayload,
+        sessionId: suspendPayload.sessionId || sessionId || undefined,
+        turn: suspendPayload.turn ?? turn,
+      });
+    }
+    const resolution = await handoffStore.awaitResolution(record.handoffId, exec.signal);
+    if (resolution?.stopped) return stoppedResult();
+    // Keep state in resuming_verify until a same-session read-only observation succeeds.
+    return resumeResult(resolution?.handoff ?? record);
+  };
+}
+
+export function attachWorkingAnchorToDecision(decision, timeline, options = {}) {
+  if (!decision || decision.kind !== 'enter') return decision;
+  const anchor = buildWorkingAnchor(timeline, options);
+  const dirtyReminder = options?.dirtyReminder !== undefined
+    ? String(options.dirtyReminder || '').trim().slice(0, 60)
+    : buildDirtyEditReminder(timeline, {
+        dirtyLedger: options?.dirtyLedger ?? null,
+        sessionId: options?.sessionId ?? '',
+        maxChars: 60,
+      });
+  const planNudgeText = options?.planNudge === true
+    ? PLAN_NUDGE_TEXT
+    : (typeof options?.planNudge === 'string' ? options.planNudge.trim() : '');
+  const rawCompactionAnchor = options?.compactionAnchor;
+  const compactionAnchorText = typeof rawCompactionAnchor === 'string'
+    ? rawCompactionAnchor.trim()
+    : (typeof rawCompactionAnchor?.text === 'string' ? rawCompactionAnchor.text.trim() : '');
+  let mergedAnchor = anchor;
+  if (compactionAnchorText) {
+    if (mergedAnchor) {
+      const stripped = compactionAnchorText.replace(/^\[Working Anchor\]\s*/i, '').trim();
+      mergedAnchor = stripped ? `${mergedAnchor} | ${stripped}` : mergedAnchor;
+    } else {
+      mergedAnchor = compactionAnchorText;
+    }
+  }
+  const combinedText = [mergedAnchor, dirtyReminder, planNudgeText].filter(Boolean).join('\n');
+  if (!combinedText) return decision;
+  // Append strictly at the tail with deterministically sorted object keys so the
+  // preceding prompt prefix remains 100% pure for KV-cache reuse.
+  const anchorMessage = sortObjectKeysDeep({
+    content: [{ text: combinedText, type: 'text' }],
+    id: randomUUID(),
+    role: 'user',
+    source: { form: 'working-anchor', kind: 'plugin:windows-computer-use' },
+  });
+  const baseMessages = Array.isArray(decision.messages) ? decision.messages : [];
+  return { ...decision, messages: [...baseMessages, anchorMessage] };
+}
+
+const COMPACTABLE_OBSERVATION_TOOLS = new Set([
+  'snapshot',
+  'accessibility_tree',
+  'ocr',
+  'screenshot',
+  'list_windows',
+  'find',
+]);
+const COMPACTABLE_ACTION_OUTLINE_TOOLS = new Set([
+  'click',
+  'set_value',
+  'type_text',
+  'keypress',
+  'scroll',
+  'invoke',
+  'batch',
+]);
+const COMPACTABLE_ACTION_MAP = new Map([
+  ['snapshot', 'snapshot'],
+  ['accessibility_tree', 'accessibility_tree'],
+  ['tree', 'accessibility_tree'],
+  ['ocr', 'ocr'],
+  ['screenshot', 'screenshot'],
+  ['list_windows', 'list_windows'],
+  ['windows', 'list_windows'],
+  ['find', 'find'],
+  ['locate', 'find'],
+]);
+const COMPACTABLE_ACTION_OUTLINE_MAP = new Map([
+  ['click', 'click'],
+  ['set_value', 'set_value'],
+  ['type_text', 'type_text'],
+  ['keypress', 'keypress'],
+  ['scroll', 'scroll'],
+  ['invoke', 'invoke'],
+  ['batch', 'batch'],
+]);
+
+function normalizeCompactableWincuTool(rawName) {
+  if (typeof rawName !== 'string' || !rawName.trim()) return '';
+  const trimmed = rawName.trim();
+  if (!isWincuTool(trimmed) && !/^windows_computer_use_/.test(trimmed)) return '';
+  const short = shortWincuName(trimmed);
+  if (COMPACTABLE_OBSERVATION_TOOLS.has(short) || COMPACTABLE_ACTION_OUTLINE_TOOLS.has(short)) {
+    return short;
+  }
+  return '';
+}
+
+function resolveAnyWincuShortTool(rawName) {
+  if (typeof rawName !== 'string' || !rawName.trim()) return '';
+  const trimmed = rawName.trim();
+  if (!isWincuTool(trimmed) && !/^windows_computer_use_/.test(trimmed)) return '';
+  return shortWincuName(trimmed);
+}
+
+function isInlineImageBlock(part) {
+  if (!part || typeof part !== 'object') return false;
+  if (part.type === 'image' || part.type === 'image_url') return true;
+  if (part.type === 'file') {
+    const mime = String(part.mediaType ?? part.mimeType ?? '').trim().toLowerCase();
+    if (mime.startsWith('image/')) return true;
+  }
+  return false;
+}
+
+function isHostReadImageTool(rawName) {
+  if (typeof rawName !== 'string') return false;
+  const trimmed = rawName.trim();
+  if (!trimmed || /windows_computer_use_/i.test(trimmed)) return false;
+  return /^(?:[a-z0-9_.-]+__)?read[_-]?image$/i.test(trimmed);
+}
+
+const WINCU_SHOT_NAME_RE = /^(?:windows-computer-use-|wcu-shot-)[a-z0-9._-]+\.(?:png|jpe?g|webp)$/i;
+const WINCU_UUID_SHOT_NAME_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.(?:png|jpe?g|webp)$/i;
+const WINCU_SHOT_DIR_RE = /(?:^|\/)(?:dsh-wcu-(?:browser|isolated|desktop)-screenshots|dsh-computer-use-win\/screenshots|wcu-screenshots)(?:\/|$)/i;
+const GENERIC_TEMP_DIR_RE = /(?:^|\/)(?:temp|tmp)(?:\/|$)/i;
+
+function normalizePosixLikePath(rawPath) {
+  let s = String(rawPath ?? '').trim();
+  if (!s) return '';
+  if (/^file:\/\//i.test(s)) {
+    try {
+      s = decodeURIComponent(s.replace(/^file:\/\/\/?/i, ''));
+      if (!/^[a-z]:[\\/]/i.test(s) && !s.startsWith('/')) s = '/' + s;
+    } catch {
+      return '';
+    }
+  }
+  s = s.replace(/\\+/g, '/');
+  const drivePrefix = /^[a-z]:/i.exec(s)?.[0]?.toLowerCase() ?? '';
+  const body = drivePrefix ? s.slice(2) : s;
+  const normalizedBody = path.posix.normalize(body);
+  return drivePrefix ? `${drivePrefix}${normalizedBody.startsWith('/') ? '' : '/'}${normalizedBody}` : normalizedBody;
+}
+
+function matchWincuScreenshotPath(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
+  const raw = rawPath.trim();
+  const hasDir = /[\\/]/.test(raw);
+  const norm = normalizePosixLikePath(raw);
+  if (!norm) return null;
+  const lastSlash = norm.lastIndexOf('/');
+  const base = lastSlash >= 0 ? norm.slice(lastSlash + 1) : norm;
+  const dir = lastSlash >= 0 ? norm.slice(0, lastSlash) : '';
+  if (!base || base === '.' || base === '..') return null;
+
+  if (!hasDir) {
+    if (raw.includes('..')) return null;
+    return WINCU_SHOT_NAME_RE.test(base) ? { basename: base } : null;
+  }
+
+  const lowerDir = dir.toLowerCase();
+  if (WINCU_SHOT_DIR_RE.test(lowerDir)) {
+    if (WINCU_SHOT_NAME_RE.test(base) || WINCU_UUID_SHOT_NAME_RE.test(base)) {
+      return { basename: base };
+    }
+    return null;
+  }
+
+  const normTmp = normalizePosixLikePath(os.tmpdir()).replace(/\/+$/, '').toLowerCase();
+  const underOsTmp = Boolean(normTmp && (lowerDir === normTmp || lowerDir.startsWith(`${normTmp}/`)));
+  const isTempDir = underOsTmp || GENERIC_TEMP_DIR_RE.test(lowerDir);
+  if (isTempDir && WINCU_SHOT_NAME_RE.test(base)) {
+    return { basename: base };
+  }
+  return null;
+}
+
+function parseLooseToolArgs(rawArgs) {
+  if (!rawArgs) return null;
+  if (typeof rawArgs === 'object' && !Array.isArray(rawArgs)) return rawArgs;
+  if (typeof rawArgs === 'string') {
+    const trimmed = rawArgs.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+      } catch {}
+    }
+  }
+  return null;
+}
+
+function extractReadImagePathFromArgs(args) {
+  if (!args || typeof args !== 'object') return '';
+  for (const key of ['path', 'filePath', 'file_path', 'imagePath', 'image_path', 'file', 'src', 'target']) {
+    const val = args[key];
+    if (typeof val === 'string' && val.trim()) return val.trim();
+  }
+  return '';
+}
+
+function formatCompactedWincuScreenshotPlaceholder(basename, maxSummaryChars, imageCount = 1) {
+  const cap = Math.max(40, Math.min(1000, Number.isInteger(maxSummaryChars) ? maxSummaryChars : 220));
+  const safeBase = collapseInlineText(basename || 'screenshot.png', 96);
+  const suffix = imageCount > 1 ? ` (images=${imageCount})` : '';
+  const text = `[compacted wincu screenshot: ${safeBase}]${suffix}`;
+  return text.length <= cap ? text : text.slice(0, cap);
+}
+
+const INLINE_HTTP_URL_RE = /https?:\/\/[^\s"'<>)\]]+/gi;
+const INLINE_PROTO_REL_URL_RE = /(^|[\s"'(\[:=])(\/\/[^\s"'<>)\]]+)/g;
+const INLINE_RELATIVE_URL_QUERY_RE = /(^|[\s"'(\[:=])((?:\.{0,2}\/)[^\s"'<>)\]?#]*)[?#][^\s"'<>)\]]*/g;
+const NON_CONFIRMED_OUTCOMES = new Set([
+  'unconfirmed',
+  'pending',
+  'unverified',
+  'blocked',
+  'failed',
+  'rejected',
+  'error',
+  'timeout',
+  'aborted',
+  'cancelled',
+  'canceled',
+  'skipped',
+]);
+const NON_CONFIRMED_VERIFICATIONS = new Set([
+  'unconfirmed',
+  'pending',
+  'unverified',
+  'blocked',
+  'rejected',
+  'failed',
+]);
+
+function sanitizeNarrativeUrl(rawUrl, maxLen = 84) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '';
+  const trimmed = rawUrl.trim();
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+      // Strictly strip userinfo/credentials, ?query, and #hash -> origin + pathname only.
+      const pathname = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname : '';
+      return collapseInlineText(`${parsed.origin}${pathname}`, maxLen);
+    } catch {
+      return '';
+    }
+  }
+  if (trimmed.startsWith('//')) {
+    try {
+      const parsed = new URL(`https:${trimmed}`);
+      const pathname = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname : '';
+      return collapseInlineText(`//${parsed.host}${pathname}`, maxLen);
+    } catch {
+      return '';
+    }
+  }
+  if (/^\.{0,2}\//.test(trimmed)) {
+    const cleanPath = trimmed.split(/[?#]/, 1)[0];
+    return cleanPath ? collapseInlineText(cleanPath, maxLen) : '';
+  }
+  return '';
+}
+
+function sanitizeInlineUrls(text) {
+  if (typeof text !== 'string' || !text) return '';
+  return text
+    .replace(INLINE_HTTP_URL_RE, (match) => sanitizeNarrativeUrl(match, 96) || '[url]')
+    .replace(INLINE_PROTO_REL_URL_RE, (match, prefix, url) => `${prefix}${sanitizeNarrativeUrl(url, 96) || '[url]'}`)
+    .replace(INLINE_RELATIVE_URL_QUERY_RE, '$1$2');
+}
+
+function isSensitiveCompactionStep(parsed, callArgs) {
+  if (parsed && typeof parsed === 'object') {
+    if (
+      parsed.sensitive === true ||
+      parsed.isPassword === true ||
+      parsed.privacyCurtain === true ||
+      parsed.redacted === true ||
+      parsed.target?.sensitive === true ||
+      parsed.target?.isPassword === true ||
+      parsed.element?.sensitive === true ||
+      parsed.element?.isPassword === true ||
+      parsed.v7?.sensitive === true ||
+      parsed.v7?.isPassword === true
+    ) {
+      return true;
+    }
+    const kind = String(parsed.inputType ?? parsed.controlType ?? parsed.role ?? parsed.target?.inputType ?? parsed.element?.inputType ?? '').trim().toLowerCase();
+    if (kind === 'password') return true;
+  }
+  if (callArgs && typeof callArgs === 'object') {
+    if (callArgs.sensitive === true || callArgs.isPassword === true) return true;
+    const argKind = String(callArgs.inputType ?? callArgs.controlType ?? '').trim().toLowerCase();
+    if (argKind === 'password') return true;
+  }
+  return false;
+}
+
+function classifyCompactionStepStatus(parsed, { isError = false } = {}) {
+  const v7Outcome = typeof parsed?.v7?.outcome === 'string' ? parsed.v7.outcome.trim().toLowerCase() : '';
+  const topOutcome = typeof parsed?.outcome === 'string' ? parsed.outcome.trim().toLowerCase() : '';
+  const rawOutcome = v7Outcome || topOutcome;
+  const nonConfirmedOutcome = NON_CONFIRMED_OUTCOMES.has(v7Outcome)
+    ? v7Outcome
+    : (NON_CONFIRMED_OUTCOMES.has(topOutcome) ? topOutcome : '');
+  const verification = typeof (parsed?.verification ?? parsed?.v7?.verification) === 'string'
+    ? String(parsed?.verification ?? parsed?.v7?.verification).trim().toLowerCase()
+    : '';
+  const errorCode = collapseInlineText(
+    parsed?.errorCode ?? parsed?.blockedCode ?? parsed?.v7?.errorCode ?? (parsed?.ok === false ? parsed?.code : '') ?? '',
+    48,
+  );
+  const explicitlyUnconfirmed = Boolean(
+    NON_CONFIRMED_VERIFICATIONS.has(verification) ||
+    parsed?.verified === false ||
+    parsed?.confirmed === false ||
+    parsed?.v7?.verified === false ||
+    parsed?.v7?.confirmed === false,
+  );
+  const failed = Boolean(
+    isError === true ||
+    parsed?.isError === true ||
+    parsed?.ok === false ||
+    verification === 'blocked' ||
+    verification === 'rejected' ||
+    verification === 'failed' ||
+    Boolean(nonConfirmedOutcome) ||
+    (errorCode && /^(?:WCU_|ERR_|HANDOFF_|POLICY_|BLOCKED_|ELEMENT_|TIMEOUT)/i.test(errorCode)),
+  );
+  const confirmed = !failed && !explicitlyUnconfirmed && (
+    v7Outcome === 'confirmed' ||
+    v7Outcome === 'verified' ||
+    v7Outcome === 'ok' ||
+    topOutcome === 'confirmed' ||
+    topOutcome === 'verified' ||
+    topOutcome === 'ok' ||
+    (!rawOutcome && parsed?.ok === true)
+  );
+  const outcomeLabel = (isError === true || parsed?.isError === true)
+    ? (nonConfirmedOutcome || (NON_CONFIRMED_VERIFICATIONS.has(verification) ? verification : 'error'))
+    : (nonConfirmedOutcome ||
+      (NON_CONFIRMED_VERIFICATIONS.has(verification) ? verification : '') ||
+      (explicitlyUnconfirmed ? 'unconfirmed' : '') ||
+      rawOutcome ||
+      (failed ? 'error' : 'ok'));
+  return { confirmed, failed, outcomeLabel, errorCode };
+}
+
+function extractSanitizedUrlFromResult(parsed, obs, callArgs) {
+  for (const cand of [
+    parsed?.url,
+    parsed?.tab?.url,
+    parsed?.page?.url,
+    obs?.url,
+    obs?.tab?.url,
+    obs?.page?.url,
+    parsed?.origin,
+    parsed?.tab?.origin,
+    obs?.origin,
+    obs?.tab?.origin,
+    callArgs?.url,
+  ]) {
+    const clean = sanitizeNarrativeUrl(cand, 96);
+    if (clean) return clean;
+  }
+  return '';
+}
+
+function extractSafeTargetDescriptor(toolShort, parsed, callArgs, { sensitive = false, maxLen = 48 } = {}) {
+  if (sensitive) return '[redacted]';
+  const obs = (parsed?.finalObservation && typeof parsed.finalObservation === 'object')
+    ? parsed.finalObservation
+    : ((parsed?.observation && typeof parsed.observation === 'object') ? parsed.observation : null);
+  const labelCand =
+    parsed?.target?.label ??
+    parsed?.target?.name ??
+    parsed?.element?.name ??
+    parsed?.fieldLabel ??
+    callArgs?.fieldLabel ??
+    callArgs?.name ??
+    callArgs?.label ??
+    parsed?.tab?.title ??
+    parsed?.page?.title ??
+    parsed?.windowObservation?.title ??
+    parsed?.window?.title ??
+    parsed?.window?.name ??
+    parsed?.windowTitle ??
+    parsed?.tree?.name ??
+    parsed?.title ??
+    obs?.tab?.title ??
+    obs?.window?.title ??
+    obs?.title ??
+    '';
+  const cleanLabel = labelCand ? collapseInlineText(sanitizeInlineUrls(String(labelCand)), maxLen) : '';
+  if (cleanLabel) return cleanLabel;
+  const elemId = collapseInlineText(parsed?.elementId ?? callArgs?.elementId ?? '', 32);
+  if (elemId) return elemId;
+  const cleanUrl = extractSanitizedUrlFromResult(parsed, obs, callArgs);
+  if (cleanUrl) return collapseInlineText(cleanUrl, maxLen);
+  if (toolShort === 'batch') {
+    const stepCount = Number.isSafeInteger(parsed?.completed)
+      ? parsed.completed
+      : (Array.isArray(parsed?.results) ? parsed.results.length : (Array.isArray(parsed?.steps) ? parsed.steps.length : null));
+    if (stepCount !== null) return `${stepCount} steps`;
+  }
+  return 'surface';
+}
+
+// Deterministic 1-line causal narrative formatter (`<action> <target> -> <outcome>`)
+// with strict URL (origin + pathname only) and sensitive-field redaction invariants.
+export function formatCausalStepNarrative(toolShort, parsed, { callArgs = null, isError = false, maxChars = 160 } = {}) {
+  const cap = Math.max(32, Math.min(500, Number.isInteger(maxChars) ? maxChars : 160));
+  const action = collapseInlineText(toolShort || parsed?.action || 'step', 32) || 'step';
+  const sensitive = isSensitiveCompactionStep(parsed, callArgs);
+  const target = extractSafeTargetDescriptor(action, parsed, callArgs, { sensitive, maxLen: 52 });
+  const status = classifyCompactionStepStatus(parsed, { isError });
+  const outcomePart = status.errorCode && status.failed
+    ? `${status.outcomeLabel} (${status.errorCode})`
+    : status.outcomeLabel;
+  const targetFormatted = target === '[redacted]' || target === 'surface' || /^https?:\/\//i.test(target)
+    ? target
+    : JSON.stringify(target);
+  const line = `${action} ${targetFormatted} -> ${outcomePart}`;
+  return line.length <= cap ? line : line.slice(0, cap);
+}
+
+function extractRiskRawText(raw) {
+  if (raw === null || raw === undefined) return '';
+  if (typeof raw === 'string') return raw;
+  if (typeof raw === 'number' || typeof raw === 'boolean') return String(raw);
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    if (raw.sensitive === true || raw.isPassword === true) return 'sensitive_risk';
+    for (const cand of [raw.label, raw.kind, raw.key, raw.code, raw.name, raw.id]) {
+      if (typeof cand === 'string' && cand.trim()) return cand;
+    }
+    return '';
+  }
+  return '';
+}
+
+function sanitizeRiskToken(raw) {
+  const rawText = extractRiskRawText(raw);
+  if (!rawText) return '';
+  const urlSanitized = sanitizeInlineUrls(rawText)
+    .replace(/\?[^\s"'<>)\]]*/g, '')
+    .replace(/([A-Za-z0-9_./-])#[^\s"'<>)\]]*/g, '$1');
+  const cleaned = collapseInlineText(urlSanitized, 48)
+    .replace(/[^A-Za-z0-9_.:/@* -]/g, '')
+    .trim();
+  return cleaned;
+}
+
+// Builds a lightweight Working Anchor summary (`confirmedSlots` + `unsettledRisk`)
+// strictly from compacted slots at a quantized stride boundary.
+// Invariants:
+// - Never leaks credentials, `?query`, `#hash`, raw input values, or sensitive labels/keys.
+// - Never registers `confirmedSlots` or honors `settleRisks` on unconfirmed/pending/blocked/failed/isError steps.
+// - Deterministically sorts all object keys for pure KV-cache serialization stability.
+export function buildCompactionWorkingAnchor(compactedSlots, { maxChars = 240, compactionEpoch } = {}) {
+  if (!Array.isArray(compactedSlots) || compactedSlots.length === 0) return null;
+  const cap = Math.max(60, Math.min(600, Number.isInteger(maxChars) ? maxChars : 240));
+  const confirmedSlots = [];
+  const explicitRiskSet = new Set();
+  const derivedRiskSet = new Set();
+  let foldedImageCount = 0;
+
+  for (const slot of compactedSlots) {
+    if (!slot || typeof slot !== 'object') continue;
+    if (slot.hostReadImage) {
+      foldedImageCount += Math.max(1, Number(slot.imageCount) || 1);
+      continue;
+    }
+    if (slot.imageCount > 0 && slot.compactionKind === 'image_only') {
+      foldedImageCount += slot.imageCount;
+    }
+    const parsed = slot.parsed && typeof slot.parsed === 'object' ? slot.parsed : null;
+    const callArgs = slot.callArgs && typeof slot.callArgs === 'object' ? slot.callArgs : null;
+    const sensitive = isSensitiveCompactionStep(parsed, callArgs);
+    const status = classifyCompactionStepStatus(parsed, { isError: slot.isError === true });
+    const target = extractSafeTargetDescriptor(slot.tool, parsed, callArgs, { sensitive, maxLen: 40 });
+    const obs = (parsed?.finalObservation && typeof parsed.finalObservation === 'object')
+      ? parsed.finalObservation
+      : ((parsed?.observation && typeof parsed.observation === 'object') ? parsed.observation : null);
+    const cleanUrl = sensitive ? '' : extractSanitizedUrlFromResult(parsed, obs, callArgs);
+
+    // Record any explicit risks declared by the step (sanitized).
+    const declaredRisks = [];
+    if (Array.isArray(parsed?.risks)) declaredRisks.push(...parsed.risks);
+    if (Array.isArray(parsed?.unsettledRisk)) declaredRisks.push(...parsed.unsettledRisk);
+    else if (typeof parsed?.unsettledRisk === 'string' && parsed.unsettledRisk.trim()) declaredRisks.push(parsed.unsettledRisk);
+    else if (parsed?.unsettledRisk && typeof parsed.unsettledRisk === 'object') declaredRisks.push(parsed.unsettledRisk);
+    if (typeof parsed?.risk === 'string' && parsed.risk.trim()) declaredRisks.push(parsed.risk);
+    else if (parsed?.risk && typeof parsed.risk === 'object') declaredRisks.push(parsed.risk);
+    if (parsed?.osDialog && typeof parsed.osDialog === 'object' && parsed.osDialog.closed !== true && parsed.osDialog.active !== false) {
+      declaredRisks.push(`os_dialog:${sanitizeRiskToken(parsed.osDialog.kind || 'active') || 'active'}`);
+    }
+    const winTitle = !sensitive ? String(parsed?.windowObservation?.title ?? parsed?.window?.title ?? '') : '';
+    if (winTitle && /(?:^\*|\*\s*(?:-|—|$))/.test(winTitle.trim())) {
+      declaredRisks.push('unsaved_window');
+    }
+    for (const r of declaredRisks) {
+      const tok = sensitive ? 'sensitive_risk' : sanitizeRiskToken(r);
+      if (tok) explicitRiskSet.add(tok);
+    }
+
+    if (status.confirmed === true) {
+      // Only genuinely confirmed steps may register confirmedSlots and honor settleRisks.
+      const toSettle = [];
+      if (Array.isArray(parsed?.settleRisks)) toSettle.push(...parsed.settleRisks);
+      else if (typeof parsed?.settleRisks === 'string' && parsed.settleRisks.trim()) toSettle.push(parsed.settleRisks);
+      else if (parsed?.settleRisks && typeof parsed.settleRisks === 'object') toSettle.push(parsed.settleRisks);
+      for (const s of toSettle) {
+        const tok = sanitizeRiskToken(s);
+        if (tok) {
+          explicitRiskSet.delete(tok);
+          derivedRiskSet.delete(tok);
+        }
+      }
+      confirmedSlots.push({
+        outcome: status.outcomeLabel,
+        target,
+        tool: slot.tool,
+        ...(cleanUrl && cleanUrl !== target ? { url: cleanUrl } : {}),
+      });
+    } else {
+      // Unconfirmed / pending / blocked / failed / isError steps NEVER register confirmedSlots
+      // and NEVER settle prior risks; instead keep/add unsettled risk.
+      const riskTag = status.errorCode
+        ? `${slot.tool}:${status.errorCode}`
+        : `${slot.tool}:${status.outcomeLabel}`;
+      const safeTag = sanitizeRiskToken(riskTag);
+      if (safeTag) derivedRiskSet.add(safeTag);
+    }
+  }
+
+  // Keep explicit/structural unsettled risks prioritized so bursts of derived step
+  // failures never evict unsettled declared risks (such as unsaved edits or dialogs).
+  const unsettledRisk = [
+    ...explicitRiskSet,
+    ...[...derivedRiskSet].filter((r) => !explicitRiskSet.has(r)),
+  ].slice(0, 16);
+  const recentConfirmed = confirmedSlots
+    .slice(-3)
+    .map((entry) => `${entry.tool}(${entry.target === '[redacted]' ? '[redacted]' : collapseInlineText(entry.target, 24)})`)
+    .join(',');
+  const riskStr = unsettledRisk.length ? unsettledRisk.slice(0, 6).join(',') : 'none';
+  const confirmedPart = confirmedSlots.length
+    ? `confirmedSlots=${confirmedSlots.length}${recentConfirmed ? `[${recentConfirmed}]` : ''}`
+    : 'confirmedSlots=0';
+  const imgPart = foldedImageCount > 0 ? ` foldedImages=${foldedImageCount}` : '';
+  const hasEpoch = Number.isSafeInteger(compactionEpoch) && compactionEpoch >= 0;
+  const epochPart = hasEpoch && compactionEpoch > 0 ? ` epoch=${compactionEpoch}` : '';
+  let text = `[Working Anchor] ${confirmedPart} unsettledRisk=${riskStr}${imgPart}${epochPart}`;
+  if (text.length > cap) {
+    text = `[Working Anchor] confirmedSlots=${confirmedSlots.length} unsettledRisk=${riskStr}${imgPart}${epochPart}`;
+  }
+  if (text.length > cap) {
+    text = text.slice(0, cap - 3) + '...';
+  }
+  return sortObjectKeysDeep({
+    compactedCount: compactedSlots.length,
+    ...(hasEpoch ? { compactionEpoch } : {}),
+    confirmedSlots,
+    foldedImageCount,
+    text,
+    unsettledRisk,
+  });
+}
+
+// ============================================================================
+// RoleKV Helpers & Compaction Epoch Store
+// (RoleKV tier constants, classifyObservationRole, formatEvidenceCompactedDigest,
+//  and serializeWorkingAnchorDeterministic are re-exported directly from
+//  ./observation-budget.mjs as the single source of truth.)
+// ============================================================================
+
+function measureSlotTextChars(rawContent) {
+  if (typeof rawContent === 'string') return rawContent.length;
+  if (Array.isArray(rawContent)) {
+    let total = 0;
+    for (const part of rawContent) {
+      if (typeof part === 'string') total += part.length;
+      else if (part && typeof part === 'object' && part.type === 'text' && typeof part.text === 'string') {
+        total += part.text.length;
+      }
+    }
+    return total;
+  }
+  return 0;
+}
+
+// Per-session monotonic compactionEpoch store (syncs stride-6 folds to controlDir/compaction-epoch.json
+// so server.mjs's stateHashRegistry never retains dangling back-references across compaction epochs).
+export function createCompactionEpochStore({
+  maxSessions = 64,
+  epochFile = null,
+  writeEpochAsync = atomicJsonAsync,
+  onEpochAdvance = null,
+} = {}) {
+  const cap = Math.max(1, Number.isInteger(maxSessions) ? maxSessions : 64);
+  const sessions = new Map();
+  let globalEpoch = 0;
+  let writeChain = Promise.resolve();
+  let pendingSnapshot = null;
+  let drainingPersist = false;
+  let persistGeneration = 0;
+
+  const buildSnapshot = () => {
+    const sortedSessions = {};
+    for (const sid of [...sessions.keys()].sort()) {
+      const entry = sessions.get(sid);
+      sortedSessions[sid] = {
+        epoch: entry.epoch,
+        updatedAt: entry.updatedAt,
+      };
+    }
+    return sortObjectKeysDeep({
+      globalEpoch,
+      sessions: sortedSessions,
+      updatedAt: Date.now(),
+      version: 1,
+    });
+  };
+
+  const scheduleDrain = () => {
+    if (drainingPersist || !pendingSnapshot) return;
+    drainingPersist = true;
+    writeChain = writeChain.then(async () => {
+      try {
+        while (pendingSnapshot) {
+          const body = pendingSnapshot;
+          pendingSnapshot = null;
+          try {
+            await writeEpochAsync(epochFile, body);
+          } catch {}
+        }
+      } finally {
+        drainingPersist = false;
+        if (pendingSnapshot) scheduleDrain();
+      }
+    });
+  };
+
+  const persist = () => {
+    if (!epochFile || typeof writeEpochAsync !== 'function') return;
+    pendingSnapshot = buildSnapshot();
+    persistGeneration += 1;
+    scheduleDrain();
+  };
+
+  const flush = async () => {
+    while (true) {
+      const gen = persistGeneration;
+      const chain = writeChain;
+      await chain;
+      if (!pendingSnapshot && !drainingPersist && gen === persistGeneration && chain === writeChain) {
+        return;
+      }
+    }
+  };
+
+  const getEpoch = (sessionId) => {
+    const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (!sid) return globalEpoch;
+    return sessions.get(sid)?.epoch ?? 0;
+  };
+
+  const recordFold = (sessionId, foldSignature) => {
+    const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (!sid) return { epoch: globalEpoch, advanced: false };
+    const existing = sessions.get(sid);
+    if (!foldSignature) {
+      return { epoch: existing?.epoch ?? 0, advanced: false };
+    }
+    if (existing && existing.lastFoldSignature === foldSignature) {
+      return { epoch: existing.epoch, advanced: false };
+    }
+    const nextEpoch = (existing?.epoch ?? 0) + 1;
+    globalEpoch += 1;
+    if (existing) sessions.delete(sid);
+    sessions.set(sid, {
+      epoch: nextEpoch,
+      lastFoldSignature: foldSignature,
+      updatedAt: Date.now(),
+    });
+    while (sessions.size > cap) {
+      const oldest = sessions.keys().next().value;
+      if (oldest !== undefined) sessions.delete(oldest);
+      else break;
+    }
+    persist();
+    if (typeof onEpochAdvance === 'function') {
+      try { onEpochAdvance(sid, nextEpoch, { foldSignature }); } catch {}
+    }
+    return { epoch: nextEpoch, advanced: true };
+  };
+
+  const clear = () => {
+    sessions.clear();
+    globalEpoch = 0;
+    pendingSnapshot = null;
+  };
+
+  return {
+    getEpoch,
+    recordFold,
+    getSnapshot: () => (sessions.size > 0 || globalEpoch > 0 ? buildSnapshot() : null),
+    flush,
+    clear,
+  };
+}
+
+function countInlineImageBlocks(rawContent) {
+  if (!Array.isArray(rawContent)) return 0;
+  let count = 0;
+  for (const part of rawContent) {
+    if (isInlineImageBlock(part)) count++;
+  }
+  return count;
+}
+
+function parseObservationJson(content) {
+  const candidates = [];
+  if (typeof content === 'string') {
+    candidates.push(content);
+  } else if (Array.isArray(content)) {
+    for (const part of content) {
+      if (typeof part === 'string') candidates.push(part);
+      else if (part && typeof part === 'object' && part.type === 'text' && typeof part.text === 'string') {
+        candidates.push(part.text);
+      }
+    }
+  }
+  for (const raw of candidates) {
+    const s = raw.trim();
+    if (!s || s[0] !== '{') continue;
+    try {
+      const parsed = JSON.parse(s);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch {}
+  }
+  return null;
+}
+
+function inferCompactableToolFromPayload(parsed) {
+  if (!parsed || typeof parsed !== 'object') return '';
+  const actionKey = String(parsed.action ?? '').trim().toLowerCase();
+  const mappedObs = COMPACTABLE_ACTION_MAP.get(actionKey);
+  if (mappedObs) {
+    const looksLikeWincu = Boolean(
+      parsed.v7 ||
+      parsed.windowObservation ||
+      parsed.pageContentBoundary ||
+      parsed.screenshot ||
+      parsed.tree ||
+      parsed.outline !== undefined ||
+      Array.isArray(parsed.lines) ||
+      Array.isArray(parsed.windows) ||
+      Array.isArray(parsed.tabs) ||
+      Array.isArray(parsed.matches) ||
+      Array.isArray(parsed.elements) ||
+      parsed.budget?.fullResultPath ||
+      parsed.ocrScale !== undefined ||
+      parsed.imageScale !== undefined,
+    );
+    return looksLikeWincu ? mappedObs : '';
+  }
+  const mappedAction = COMPACTABLE_ACTION_OUTLINE_MAP.get(actionKey);
+  if (mappedAction) {
+    const hasWincuPayload = Boolean(
+      parsed.v7 ||
+      parsed.pageContentBoundary ||
+      parsed.finalObservation ||
+      parsed.observation ||
+      parsed.outline !== undefined ||
+      parsed.tree !== undefined ||
+      Array.isArray(parsed.results) ||
+      parsed.screenshot ||
+      parsed.roiDiffRatio !== undefined ||
+      parsed.roi,
+    );
+    return hasWincuPayload ? mappedAction : '';
+  }
+  return '';
+}
+
+function hasHeavyObservationPayload(toolShort, rawContent, parsed) {
+  if (!COMPACTABLE_ACTION_OUTLINE_TOOLS.has(toolShort)) return false;
+  if (Array.isArray(rawContent)) {
+    let extraTextChars = 0;
+    for (let i = 0; i < rawContent.length; i++) {
+      const part = rawContent[i];
+      if (!part || typeof part !== 'object') continue;
+      if (part.type === 'image' || part.type === 'image_url') return true;
+      if (part.type === 'text' && typeof part.text === 'string') {
+        if (i > 0) extraTextChars += part.text.length;
+        else if (part.text.length > 600) {
+          if (
+            parsed &&
+            (parsed.outline !== undefined ||
+              parsed.tree !== undefined ||
+              parsed.finalObservation !== undefined ||
+              parsed.observation !== undefined ||
+              Array.isArray(parsed.results) ||
+              Array.isArray(parsed.steps) ||
+              parsed.screenshot !== undefined ||
+              parsed.roi !== undefined ||
+              parsed.roiDiffRatio !== undefined)
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+    if (extraTextChars > 180) return true;
+    return false;
+  }
+  if (typeof rawContent === 'string' && rawContent.length > 600 && parsed && typeof parsed === 'object') {
+    return Boolean(
+      parsed.outline !== undefined ||
+      parsed.tree !== undefined ||
+      parsed.finalObservation !== undefined ||
+      parsed.observation !== undefined ||
+      Array.isArray(parsed.results) ||
+      Array.isArray(parsed.steps) ||
+      parsed.screenshot !== undefined ||
+      parsed.roi !== undefined ||
+      parsed.roiDiffRatio !== undefined,
+    );
+  }
+  return false;
+}
+
+function extractCompactRoiTag(parsed) {
+  if (!parsed || typeof parsed !== 'object') return '';
+  const ratioRaw =
+    parsed.roiDiffRatio ??
+    parsed.roi?.diffRatio ??
+    parsed.diffRatio ??
+    parsed.v7?.roiDiffRatio ??
+    parsed.screenshot?.roiDiffRatio ??
+    parsed.finalObservation?.roiDiffRatio ??
+    parsed.observation?.roiDiffRatio;
+  const parts = [];
+  if (ratioRaw !== undefined && ratioRaw !== null && Number.isFinite(Number(ratioRaw))) {
+    const num = Number(ratioRaw);
+    const pct = num >= 0 && num <= 1 ? `${(num * 100).toFixed(1)}%` : `${num.toFixed(1)}`;
+    parts.push(`roiDiff=${pct}`);
+  }
+  const roiBox = parsed.roi ?? parsed.screenshot?.roi ?? parsed.finalObservation?.roi;
+  if (roiBox && typeof roiBox === 'object') {
+    const w = Number(roiBox.width ?? roiBox.w);
+    const h = Number(roiBox.height ?? roiBox.h);
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+      parts.push(`roi=${Math.round(w)}x${Math.round(h)}`);
+    }
+  }
+  return parts.join(' ');
+}
+
+function collapseInlineText(raw, maxLen = 64) {
+  const clean = String(raw ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return '';
+  if (clean.length <= maxLen) return clean;
+  return maxLen > 3 ? `${clean.slice(0, maxLen - 3)}...` : clean.slice(0, maxLen);
+}
+
+function formatCompactedObservationSummary(
+  toolShort,
+  parsed,
+  maxSummaryChars,
+  { prefixOverride = '', extraTags = [], callArgs = null, isError = false } = {},
+) {
+  const cap = Math.max(40, Math.min(1000, Number.isInteger(maxSummaryChars) ? maxSummaryChars : 220));
+  const prefix = prefixOverride || `[compacted ${toolShort}]`;
+  const sensitive = isSensitiveCompactionStep(parsed, callArgs);
+  const status = classifyCompactionStepStatus(parsed, { isError });
+  const obs = (parsed?.finalObservation && typeof parsed.finalObservation === 'object')
+    ? parsed.finalObservation
+    : ((parsed?.observation && typeof parsed.observation === 'object') ? parsed.observation : null);
+  const cleanUrl = sensitive ? '' : extractSanitizedUrlFromResult(parsed, obs, callArgs);
+  const winRaw = sensitive
+    ? ''
+    : sanitizeInlineUrls(String(
+        parsed?.windowObservation?.title ??
+        parsed?.window?.title ??
+        parsed?.window?.name ??
+        parsed?.windowTitle ??
+        parsed?.tree?.name ??
+        obs?.window?.title ??
+        obs?.window?.name ??
+        '',
+      ));
+  const titleRaw = sensitive
+    ? ''
+    : sanitizeInlineUrls(String(
+        parsed?.tab?.title ??
+        parsed?.page?.title ??
+        parsed?.title ??
+        obs?.tab?.title ??
+        obs?.title ??
+        (!cleanUrl ? '' : winRaw) ??
+        '',
+      ));
+  const targetLabel = sensitive
+    ? '[redacted]'
+    : (titleRaw || winRaw || (!cleanUrl ? extractSafeTargetDescriptor(toolShort, parsed, callArgs, { sensitive: false, maxLen: 44 }) : ''));
+  const spilledPath = sensitive
+    ? ''
+    : collapseInlineText(
+        parsed?.budget?.fullResultPath ??
+        parsed?.fullResultPath ??
+        obs?.budget?.fullResultPath ??
+        '',
+        120,
+      );
+  const roiTag = extractCompactRoiTag(parsed);
+  const countTags = [...extraTags];
+  if (toolShort === 'list_windows') {
+    if (Array.isArray(parsed?.windows)) countTags.push(`wins=${parsed.windows.length}`);
+    if (Array.isArray(parsed?.tabs)) countTags.push(`tabs=${parsed.tabs.length}`);
+  } else if (toolShort === 'find') {
+    const matchCount = Array.isArray(parsed?.matches)
+      ? parsed.matches.length
+      : (Array.isArray(parsed?.elements) ? parsed.elements.length : null);
+    if (matchCount !== null) countTags.push(`matches=${matchCount}`);
+  } else if (toolShort === 'batch') {
+    const stepCount = Number.isSafeInteger(parsed?.completed)
+      ? parsed.completed
+      : (Array.isArray(parsed?.results) ? parsed.results.length : (Array.isArray(parsed?.steps) ? parsed.steps.length : null));
+    if (stepCount !== null) countTags.push(`steps=${stepCount}`);
+  }
+  const outcomeToken = status.errorCode && status.failed
+    ? `v7=${status.outcomeLabel}(${status.errorCode})`
+    : `v7=${status.outcomeLabel}`;
+
+  const assemble = ({ originLen = 56, targetLen = 44, pathLen = 96, includeRoi = true } = {}) => {
+    const parts = [prefix, toolShort];
+    if (sensitive) {
+      parts.push('[redacted]');
+    } else {
+      const safeTarget = targetLabel && targetLen > 0 ? collapseInlineText(targetLabel, targetLen) : '';
+      const safeOrigin = cleanUrl ? collapseInlineText(cleanUrl, originLen) : '';
+      if (safeTarget) parts.push(JSON.stringify(safeTarget));
+      if (safeOrigin) parts.push(`origin=${safeOrigin}`);
+      else if (!safeTarget && winRaw) parts.push(JSON.stringify(collapseInlineText(winRaw, Math.max(12, targetLen))));
+    }
+    if (countTags.length) parts.push(...countTags);
+    if (includeRoi && roiTag) parts.push(roiTag);
+    parts.push('->', outcomeToken);
+    if (spilledPath && pathLen > 0) {
+      parts.push(`fullResultPath=${collapseInlineText(spilledPath, pathLen)}`);
+    }
+    return parts.join(' ');
+  };
+
+  let out = assemble();
+  if (out.length <= cap) return out;
+  out = assemble({ originLen: 44, targetLen: 30, pathLen: 80 });
+  if (out.length <= cap) return out;
+  out = assemble({ originLen: 36, targetLen: 22, pathLen: 72 });
+  if (out.length <= cap) return out;
+  out = assemble({ originLen: 28, targetLen: 16, pathLen: Math.max(0, cap - 76) });
+  if (out.length <= cap) return out;
+  out = assemble({ originLen: 20, targetLen: 12, pathLen: 0, includeRoi: true });
+  if (out.length <= cap) return out;
+  return out.slice(0, cap);
+}
+
+function formatCompactedImagePlaceholder(toolShort, parsed, maxSummaryChars, imageCount = 1, { callArgs = null, isError = false } = {}) {
+  const extraTags = imageCount > 1 ? [`images=${imageCount}`] : [];
+  return formatCompactedObservationSummary(toolShort, parsed, maxSummaryChars, {
+    prefixOverride: `[compacted image: ${toolShort}]`,
+    extraTags,
+    callArgs,
+    isError,
+  });
+}
+
+function buildCompactedImageParts(rawContent, placeholder) {
+  if (!Array.isArray(rawContent)) return placeholder;
+  const out = [];
+  let inserted = false;
+  for (const part of rawContent) {
+    if (isInlineImageBlock(part)) {
+      if (!inserted) {
+        out.push({ type: 'text', text: placeholder });
+        inserted = true;
+      }
+      continue;
+    }
+    out.push(part);
+  }
+  return out.length ? out : [{ type: 'text', text: placeholder }];
+}
+
+function buildCompactedActionOutlineParts(toolShort, rawContent, parsed, cap, { callArgs = null, isError = false } = {}) {
+  const summary = formatCompactedObservationSummary(toolShort, parsed, cap, { callArgs, isError });
+  if (!Array.isArray(rawContent)) return summary;
+  const first = rawContent[0];
+  if (
+    first &&
+    typeof first === 'object' &&
+    first.type === 'text' &&
+    typeof first.text === 'string' &&
+    first.text.length <= 320 &&
+    !isSensitiveCompactionStep(parsed, callArgs) &&
+    !(parsed && (parsed.outline !== undefined || parsed.tree !== undefined || parsed.finalObservation !== undefined || Array.isArray(parsed.results)))
+  ) {
+    return [first, { type: 'text', text: summary }];
+  }
+  return [{ type: 'text', text: summary }];
+}
+
+function computeQuantizedBoundary(total, keep, stride) {
+  const excess = Math.max(0, total - keep);
+  if (excess === 0) return 0;
+  if (stride <= 1) return excess;
+  // Phase-aligned stride quantization: triggers once `firstBatch` excess items
+  // accumulate (e.g. keep=3 -> compact 3 at total=6), then advances strictly
+  // in fixed `stride` increments (3 -> 9 -> 15 -> ...) so the KV-cache prefix
+  // stays byte-identical across `stride` consecutive steps.
+  const firstBatch = keep > 0 && keep < stride ? keep : stride;
+  if (excess < firstBatch) return 0;
+  return firstBatch + Math.floor((excess - firstBatch) / stride) * stride;
+}
+
+// Non-destructive KV-cache-friendly RoleKV 3-tier stride-quantized observation
+// compaction + decoupled image-history folding (universal local clear_tool_uses):
+// - Advances ALL folding strictly on quantized `stride` boundaries (default 6)
+//   so the prompt prefix remains byte-identical across `stride` consecutive steps
+//   instead of busting KV-cache mid-window (`<= ceil(steps/6)` prefix mutations).
+// - RoleKV 3-tier policies:
+//   * `TIER_EPHEMERAL_NAV` & `TIER_ACTION_TRACE`: `keepRecent = 3`, compacted to
+//     `<= 220 chars` deterministic causal line (`<action> <target> -> <outcome>`).
+//   * `TIER_EVIDENCE` (`viewMode:"content"`, `contentMarkdown`, `structuredExcerpt`,
+//     non-empty `ocr.lines`, `find` with matches, `downloads`/`$artifact:`/`$snippet:`,
+//     `validationErrors`, `isError`): dedicated retention window `keepEvidence = 6`
+//     (single slot cap `<= 4000 chars`, total evidence pool cap `<= 12000 chars`);
+//     when folded beyond `keepEvidence` or caps, folds via `formatEvidenceCompactedDigest`
+//     (`<= 560 chars`, strictly redacting sensitive steps & stripping URL secrets).
+// - Increments per-session `compactionEpoch` only when a stride-6 fold advances.
+// - Includes both inline wincu tool images AND host `read_image` tool results
+//   referencing wincu's temporary screenshots (`windows-computer-use-*.png`,
+//   `wcu-shot-*.png`, or plugin screenshot dir) in the exact same quantized
+//   `stride = 6` folding schedule (never touching user/project images).
+// - Honest stride-6 image retention tradeoff: `keepRecentImages = 1` converges
+//   history to 1 full-resolution image AT each quantized `stride = 6` boundary
+//   (e.g., steps 6, 12, 18), while intermediate steps inside a window (e.g.,
+//   steps 6–11) hold up to `stride` (6) single-image turns before folding at
+//   the next boundary so the KV-cache prefix remains byte-identical.
+export function compactHistoricalObservationsWithAnchor(
+  messages,
+  {
+    keepRecent = 3,
+    keepEvidence = 6,
+    maxEvidenceSlotChars = 4000,
+    maxEvidencePoolChars = 12000,
+    maxEvidenceDigestChars = EVIDENCE_DIGEST_MAX_CHARS,
+    keepRecentActionOutlines = 2,
+    keepRecentImages = 1,
+    stride = 6,
+    maxSummaryChars = 220,
+    sessionId = '',
+    workingAnchorStore = null,
+    compactionEpochStore = null,
+    onCompactionAnchor = null,
+    onCompactionEpoch = null,
+  } = {},
+) {
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+  const readCurrentEpoch = () => {
+    if (!sid || !compactionEpochStore) return 0;
+    if (typeof compactionEpochStore.getEpoch === 'function') return compactionEpochStore.getEpoch(sid);
+    if (typeof compactionEpochStore.get === 'function') {
+      const entry = compactionEpochStore.get(sid);
+      return Number.isSafeInteger(entry?.epoch) ? entry.epoch : (Number.isSafeInteger(entry) ? entry : 0);
+    }
+    return 0;
+  };
+  if (!Array.isArray(messages)) return { messages: [], anchor: null, compactionEpoch: readCurrentEpoch(), epochAdvanced: false };
+  if (messages.length === 0) return { messages: [], anchor: null, compactionEpoch: readCurrentEpoch(), epochAdvanced: false };
+  const keep = Math.max(0, Number.isInteger(keepRecent) ? keepRecent : 3);
+  const keepEv = Math.max(0, Number.isInteger(keepEvidence) ? keepEvidence : 6);
+  const maxEvSlot = Math.max(256, Number.isInteger(maxEvidenceSlotChars) ? maxEvidenceSlotChars : 4000);
+  const maxEvPool = Math.max(maxEvSlot, Number.isInteger(maxEvidencePoolChars) ? maxEvidencePoolChars : 12000);
+  const maxEvDigest = Math.max(64, Number.isInteger(maxEvidenceDigestChars) ? maxEvidenceDigestChars : EVIDENCE_DIGEST_MAX_CHARS);
+  const keepAction = Math.max(0, Number.isInteger(keepRecentActionOutlines) ? keepRecentActionOutlines : 2);
+  const keepImages = Math.max(0, Number.isInteger(keepRecentImages) ? keepRecentImages : 1);
+  const quantStride = Math.max(1, Number.isInteger(stride) ? stride : 6);
+  const cap = Math.max(40, Number.isInteger(maxSummaryChars) ? maxSummaryChars : 220);
+
+  // Map toolCallId / tool_use_id -> wincu short tool name, call args, and
+  // host `read_image` target file paths from assistant tool calls.
+  const callIdToTool = new Map();
+  const callIdToAnyWincu = new Map();
+  const callIdToCallArgs = new Map();
+  const callIdToReadImagePath = new Map();
+  const recordToolCall = (id, rawName, rawArgs) => {
+    if (typeof id !== 'string' || !id.trim()) return;
+    const key = id.trim();
+    const parsedArgs = parseLooseToolArgs(rawArgs);
+    if (parsedArgs) callIdToCallArgs.set(key, parsedArgs);
+    if (isHostReadImageTool(rawName)) {
+      const imgPath = extractReadImagePathFromArgs(parsedArgs);
+      if (imgPath) callIdToReadImagePath.set(key, imgPath);
+      return;
+    }
+    const anyShort = resolveAnyWincuShortTool(rawName);
+    if (anyShort) callIdToAnyWincu.set(key, anyShort);
+    const short = normalizeCompactableWincuTool(rawName);
+    if (short) callIdToTool.set(key, short);
+  };
+
+  for (const msg of messages) {
+    if (!msg || typeof msg !== 'object') continue;
+    if (Array.isArray(msg.tool_calls)) {
+      for (const tc of msg.tool_calls) {
+        recordToolCall(
+          tc?.id ?? tc?.toolCallId,
+          tc?.function?.name ?? tc?.name ?? tc?.toolName,
+          tc?.function?.arguments ?? tc?.arguments ?? tc?.args ?? tc?.input,
+        );
+      }
+    }
+    if (Array.isArray(msg.content)) {
+      for (const block of msg.content) {
+        if (!block || typeof block !== 'object') continue;
+        if (block.type === 'tool-call' || block.type === 'tool_use' || block.type === 'function_call') {
+          recordToolCall(
+            block.toolCallId ?? block.id ?? block.call_id,
+            block.toolName ?? block.name,
+            block.args ?? block.input ?? block.arguments,
+          );
+        }
+      }
+    }
+  }
+
+  // Locate primary observation slots, heavy action-outline slots, and inline image slots
+  // (including host `read_image` tool results pointing to wincu temp screenshots).
+  const obsSlots = [];
+  const actionOutlineSlots = [];
+  const imageSlots = [];
+  const enrollSlot = (slot) => {
+    slot.role = classifyObservationRole(slot);
+    slot.textChars = measureSlotTextChars(slot.rawContent);
+    if (slot.hostReadImage) {
+      if (slot.imageCount > 0) imageSlots.push(slot);
+      return;
+    }
+    if (COMPACTABLE_OBSERVATION_TOOLS.has(slot.tool) || (slot.tool === 'element_info' && slot.role === TIER_EVIDENCE)) {
+      obsSlots.push(slot);
+    } else if (hasHeavyObservationPayload(slot.tool, slot.rawContent, slot.parsed)) {
+      actionOutlineSlots.push(slot);
+    }
+    if (slot.imageCount > 0) {
+      imageSlots.push(slot);
+    }
+  };
+
+  const resolveHostReadImageMatch = (rawName, callKey, holder, parsed) => {
+    const isReadImage = isHostReadImageTool(rawName) || callIdToReadImagePath.has(callKey);
+    if (!isReadImage) return null;
+    const inlineArgs = parseLooseToolArgs(holder?.args ?? holder?.input ?? holder?.arguments);
+    const candidatePath =
+      callIdToReadImagePath.get(callKey) ||
+      extractReadImagePathFromArgs(inlineArgs) ||
+      extractReadImagePathFromArgs(parsed);
+    return matchWincuScreenshotPath(candidatePath);
+  };
+
+  for (let mi = 0; mi < messages.length; mi++) {
+    const msg = messages[mi];
+    if (!msg || typeof msg !== 'object') continue;
+    const hasToolResultBlocks = Array.isArray(msg.content) && msg.content.some(
+      b => b && typeof b === 'object' && (b.type === 'tool-result' || b.type === 'tool_result'),
+    );
+    if (hasToolResultBlocks) {
+      for (let bi = 0; bi < msg.content.length; bi++) {
+        const block = msg.content[bi];
+        if (!block || typeof block !== 'object' || (block.type !== 'tool-result' && block.type !== 'tool_result')) {
+          continue;
+        }
+        const rawBlockContent = block.content !== undefined ? block.content : block.result;
+        const parsed = parseObservationJson(rawBlockContent);
+        const callKey = String(block.toolCallId ?? block.tool_use_id ?? '').trim();
+        const callArgs = callIdToCallArgs.get(callKey) ?? parseLooseToolArgs(block.args ?? block.input ?? block.arguments);
+        const rawBlockName = block.toolName ?? block.name ?? block.tool ?? '';
+        const isError = block.isError === true || block.is_error === true || msg.isError === true;
+        const explicitTool =
+          normalizeCompactableWincuTool(rawBlockName) ||
+          callIdToTool.get(callKey) ||
+          '';
+        const resolvedTool =
+          explicitTool ||
+          (!block.toolName && !block.name ? inferCompactableToolFromPayload(parsed) : '') ||
+          resolveAnyWincuShortTool(rawBlockName) ||
+          callIdToAnyWincu.get(callKey) ||
+          '';
+        const imageCount = countInlineImageBlocks(rawBlockContent);
+        if (!resolvedTool) {
+          if (imageCount > 0) {
+            const shotMatch = resolveHostReadImageMatch(rawBlockName, callKey, block, parsed);
+            if (shotMatch) {
+              enrollSlot({
+                msgIndex: mi,
+                blockIndex: bi,
+                tool: 'read_image',
+                hostReadImage: true,
+                screenshotBasename: shotMatch.basename,
+                parsed,
+                callArgs,
+                rawContent: rawBlockContent,
+                imageCount,
+                isError,
+              });
+            }
+          }
+          continue;
+        }
+        const isEvidenceElementInfo = resolvedTool === 'element_info' && parsed?.structuredExcerpt !== undefined;
+        if (!COMPACTABLE_OBSERVATION_TOOLS.has(resolvedTool) && !COMPACTABLE_ACTION_OUTLINE_TOOLS.has(resolvedTool) && !isEvidenceElementInfo && imageCount === 0) {
+          continue;
+        }
+        enrollSlot({ msgIndex: mi, blockIndex: bi, tool: resolvedTool, parsed, callArgs, rawContent: rawBlockContent, imageCount, isError });
+      }
+      continue;
+    }
+    if (msg.role === 'tool') {
+      const parsed = parseObservationJson(msg.content);
+      const callKey = String(msg.toolCallId ?? msg.tool_call_id ?? '').trim();
+      const callArgs = callIdToCallArgs.get(callKey) ?? parseLooseToolArgs(msg.args ?? msg.input ?? msg.arguments);
+      const rawMsgName = msg.toolName ?? msg.name ?? msg.tool ?? '';
+      const isError = msg.isError === true || msg.is_error === true;
+      const explicitTool =
+        normalizeCompactableWincuTool(rawMsgName) ||
+        callIdToTool.get(callKey) ||
+        '';
+      const resolvedTool =
+        explicitTool ||
+        (!msg.toolName && !msg.name ? inferCompactableToolFromPayload(parsed) : '') ||
+        resolveAnyWincuShortTool(rawMsgName) ||
+        callIdToAnyWincu.get(callKey) ||
+        '';
+      const imageCount = countInlineImageBlocks(msg.content);
+      if (!resolvedTool) {
+        if (imageCount > 0) {
+          const shotMatch = resolveHostReadImageMatch(rawMsgName, callKey, msg, parsed);
+          if (shotMatch) {
+            enrollSlot({
+              msgIndex: mi,
+              blockIndex: -1,
+              tool: 'read_image',
+              hostReadImage: true,
+              screenshotBasename: shotMatch.basename,
+              parsed,
+              callArgs,
+              rawContent: msg.content,
+              imageCount,
+              isError,
+            });
+          }
+        }
+        continue;
+      }
+      const isEvidenceElementInfo = resolvedTool === 'element_info' && parsed?.structuredExcerpt !== undefined;
+      if (!COMPACTABLE_OBSERVATION_TOOLS.has(resolvedTool) && !COMPACTABLE_ACTION_OUTLINE_TOOLS.has(resolvedTool) && !isEvidenceElementInfo && imageCount === 0) {
+        continue;
+      }
+      enrollSlot({ msgIndex: mi, blockIndex: -1, tool: resolvedTool, parsed, callArgs, rawContent: msg.content, imageCount, isError });
+    }
+  }
+
+  const slotKey = (slot) => `${slot.msgIndex}:${slot.blockIndex}`;
+  const slotAtOrBefore = (slot, cutoff) =>
+    slot.msgIndex < cutoff.msgIndex ||
+    (slot.msgIndex === cutoff.msgIndex && slot.blockIndex <= cutoff.blockIndex);
+
+  const compactObsCount = computeQuantizedBoundary(obsSlots.length, keep, quantStride);
+  const anchoredObsEnd = compactObsCount > 0 ? Math.min(obsSlots.length, compactObsCount + keep) : 0;
+  const obsAnchorCutoff = compactObsCount > 0
+    ? obsSlots[anchoredObsEnd - 1]
+    : null;
+
+  // Compute a single monotonic prefix fold/compaction count across the unified
+  // chronological timeline (`slots[0 .. count - 1]`), eliminating any anchored-vs-tail
+  // inversion where older slots stay unfolded while newer tail slots get folded:
+  // - At quantized obs boundaries (`obsAnchorCutoff`), folds anchored excess beyond `keep`.
+  // - Between obs boundaries, additional tail overflow advances strictly in quantized
+  //   `stride` increments from index 0 (`Math.floor(Math.max(0, total - anchoredFold - keep) / stride) * stride`),
+  //   preserving byte-identical KV-cache prefixes across `stride` consecutive steps.
+  const computeMonotonicAnchoredCount = (slots, keepCount) => {
+    if (!slots.length) return 0;
+    if (!obsAnchorCutoff) {
+      return computeQuantizedBoundary(slots.length, keepCount, quantStride);
+    }
+    let anchoredCount = 0;
+    for (const s of slots) {
+      if (slotAtOrBefore(s, obsAnchorCutoff)) anchoredCount++;
+    }
+    const anchoredFoldCount = Math.max(0, anchoredCount - keepCount);
+    const tailOverflow = Math.max(0, slots.length - anchoredFoldCount - keepCount);
+    const extraStrideFold = quantStride <= 1
+      ? tailOverflow
+      : Math.floor(tailOverflow / quantStride) * quantStride;
+    return Math.min(slots.length, anchoredFoldCount + extraStrideFold);
+  };
+
+  // Align heavy action-outline compaction with the same quantized `stride = 6`
+  // anchor using a single monotonic chronological cutoff.
+  const compactActionCount = computeMonotonicAnchoredCount(actionOutlineSlots, keepAction);
+  const actionsToCompact = actionOutlineSlots.slice(0, compactActionCount);
+
+  // Quantized `stride = 6` image folding (covers both inline wincu tool images
+  // and matched host `read_image` wincu temporary screenshots):
+  // `keepRecentImages = 1` folds images AT quantized `stride = 6` boundaries
+  // (converging to `keepRecentImages` full-res images at each boundary, e.g.,
+  // step 6 / 12 / 18). Between boundaries (e.g., steps 6–11), newly arriving
+  // image turns are intentionally held untouched — up to `stride` (6) single-
+  // image turns — until the next quantized boundary fires, explicitly balancing
+  // byte-identical KV-cache prefix stability against visual-token growth, while
+  // strictly folding older images before newer ones on the unified timeline.
+  const foldImageCount = computeMonotonicAnchoredCount(imageSlots, keepImages);
+  const imagesToFold = imageSlots.slice(0, foldImageCount);
+
+  if (compactObsCount === 0 && actionsToCompact.length === 0 && imagesToFold.length === 0) {
+    return { messages: [...messages], anchor: null, compactionEpoch: readCurrentEpoch(), epochAdvanced: false };
+  }
+
+  // RoleKV TIER_EVIDENCE retention budget evaluated strictly over the quantized
+  // anchored horizon (`obsSlots[0 .. anchoredObsEnd - 1]`) so prefix decisions
+  // NEVER shift mid-window between stride-6 boundaries:
+  // - Live recent slots (`[compactObsCount .. anchoredObsEnd - 1]`) always stay
+  //   verbatim and account toward the `keepEvidence = 6` / `12000 chars` pool.
+  // - Non-sensitive TIER_EVIDENCE slots in `[0 .. compactObsCount - 1]` stay
+  //   verbatim while within `keepEvidence`, `<= 4000 chars` single-slot cap, and
+  //   `<= 12000 chars` cumulative pool cap; once exceeded, fold monotonically to
+  //   `formatEvidenceCompactedDigest(parsed, 560)`.
+  // - Sensitive slots are NEVER retained in the evidence pool beyond `keepRecent`.
+  const retainedEvidenceKeys = new Set();
+  if (compactObsCount > 0 && keepEv > 0) {
+    let retainedCount = 0;
+    let retainedPoolChars = 0;
+    let poolFull = false;
+    for (let i = anchoredObsEnd - 1; i >= 0; i--) {
+      const slot = obsSlots[i];
+      if (slot.role !== TIER_EVIDENCE) continue;
+      const sensitive = isSensitiveCompactionStep(slot.parsed, slot.callArgs);
+      if (i >= compactObsCount) {
+        if (!sensitive) {
+          retainedCount += 1;
+          retainedPoolChars += Math.min(slot.textChars, maxEvSlot);
+          if (retainedCount >= keepEv || retainedPoolChars >= maxEvPool) {
+            poolFull = true;
+          }
+        }
+        continue;
+      }
+      if (sensitive) continue;
+      if (slot.textChars > maxEvSlot) {
+        // Oversized single evidence slot folds to digest without prematurely
+        // evicting smaller evidence slots within the pool budget.
+        continue;
+      }
+      if (!poolFull && retainedCount < keepEv && (retainedPoolChars + slot.textChars) <= maxEvPool) {
+        retainedEvidenceKeys.add(slotKey(slot));
+        retainedCount += 1;
+        retainedPoolChars += slot.textChars;
+        if (retainedCount >= keepEv || retainedPoolChars >= maxEvPool) {
+          poolFull = true;
+        }
+      } else {
+        poolFull = true;
+      }
+    }
+  }
+
+  const compactByMsg = new Map();
+  const fullCompactedKeys = new Set();
+  const compactedSlotsForAnchor = [];
+  const foldSignatureTokens = [];
+  const pushEdit = (slot, edit) => {
+    let bucket = compactByMsg.get(slot.msgIndex);
+    if (!bucket) {
+      bucket = [];
+      compactByMsg.set(slot.msgIndex, bucket);
+    }
+    bucket.push({ blockIndex: slot.blockIndex, ...edit });
+    foldSignatureTokens.push(`${slot.msgIndex}:${slot.blockIndex}:${edit.kind}`);
+  };
+
+  for (let i = 0; i < compactObsCount; i++) {
+    const slot = obsSlots[i];
+    const key = slotKey(slot);
+    if (slot.role === TIER_EVIDENCE) {
+      if (retainedEvidenceKeys.has(key)) {
+        continue;
+      }
+      fullCompactedKeys.add(key);
+      compactedSlotsForAnchor.push({ ...slot, compactionKind: 'evidence_digest' });
+      pushEdit(slot, {
+        kind: 'evidence_digest',
+        summary: formatEvidenceCompactedDigest(slot.parsed, maxEvDigest, {
+          tool: slot.tool,
+          callArgs: slot.callArgs,
+          isError: slot.isError,
+        }),
+      });
+      continue;
+    }
+    fullCompactedKeys.add(key);
+    compactedSlotsForAnchor.push({ ...slot, compactionKind: 'observation' });
+    pushEdit(slot, {
+      kind: 'observation',
+      summary: formatCompactedObservationSummary(slot.tool, slot.parsed, cap, {
+        callArgs: slot.callArgs,
+        isError: slot.isError,
+      }),
+    });
+  }
+  for (const slot of actionsToCompact) {
+    fullCompactedKeys.add(slotKey(slot));
+    if (slot.role === TIER_EVIDENCE) {
+      compactedSlotsForAnchor.push({ ...slot, compactionKind: 'evidence_digest' });
+      const digest = formatEvidenceCompactedDigest(slot.parsed, maxEvDigest, {
+        tool: slot.tool,
+        callArgs: slot.callArgs,
+        isError: slot.isError,
+      });
+      pushEdit(slot, {
+        kind: 'evidence_digest',
+        summary: digest,
+      });
+      continue;
+    }
+    compactedSlotsForAnchor.push({ ...slot, compactionKind: 'action_outline' });
+    pushEdit(slot, {
+      kind: 'action_outline',
+      summary: formatCompactedObservationSummary(slot.tool, slot.parsed, cap, {
+        callArgs: slot.callArgs,
+        isError: slot.isError,
+      }),
+      parts: buildCompactedActionOutlineParts(slot.tool, slot.rawContent, slot.parsed, cap, {
+        callArgs: slot.callArgs,
+        isError: slot.isError,
+      }),
+    });
+  }
+  for (const slot of imagesToFold) {
+    if (fullCompactedKeys.has(slotKey(slot))) continue;
+    compactedSlotsForAnchor.push({ ...slot, compactionKind: 'image_only' });
+    const placeholder = slot.hostReadImage
+      ? formatCompactedWincuScreenshotPlaceholder(slot.screenshotBasename, cap, slot.imageCount)
+      : formatCompactedImagePlaceholder(slot.tool, slot.parsed, cap, slot.imageCount, {
+          callArgs: slot.callArgs,
+          isError: slot.isError,
+        });
+    pushEdit(slot, {
+      kind: 'image_only',
+      summary: placeholder,
+      parts: buildCompactedImageParts(slot.rawContent, placeholder),
+    });
+  }
+
+  if (compactByMsg.size === 0) {
+    return { messages: [...messages], anchor: null, compactionEpoch: readCurrentEpoch(), epochAdvanced: false };
+  }
+
+  // Advance per-session compactionEpoch strictly when a quantized stride fold changes.
+  foldSignatureTokens.sort();
+  const foldSignature = foldSignatureTokens.join(',');
+  let compactionEpoch = 1;
+  let epochAdvanced = true;
+  if (sid && compactionEpochStore) {
+    if (typeof compactionEpochStore.recordFold === 'function') {
+      const rec = compactionEpochStore.recordFold(sid, foldSignature);
+      compactionEpoch = rec.epoch;
+      epochAdvanced = rec.advanced;
+    } else if (typeof compactionEpochStore.get === 'function' && typeof compactionEpochStore.set === 'function') {
+      const prev = compactionEpochStore.get(sid);
+      const prevEpoch = Number.isSafeInteger(prev?.epoch) ? prev.epoch : (Number.isSafeInteger(prev) ? prev : 0);
+      const prevSig = typeof prev?.lastFoldSignature === 'string' ? prev.lastFoldSignature : '';
+      if (prevSig === foldSignature && prevEpoch > 0) {
+        compactionEpoch = prevEpoch;
+        epochAdvanced = false;
+      } else {
+        compactionEpoch = prevEpoch + 1;
+        epochAdvanced = true;
+        if (compactionEpochStore.size >= 64 && !compactionEpochStore.has(sid)) {
+          const oldestKey = compactionEpochStore.keys().next().value;
+          if (oldestKey !== undefined) compactionEpochStore.delete(oldestKey);
+        }
+        compactionEpochStore.set(sid, { epoch: compactionEpoch, lastFoldSignature: foldSignature, updatedAt: Date.now() });
+      }
+    }
+  }
+  if (epochAdvanced && typeof onCompactionEpoch === 'function') {
+    try { onCompactionEpoch(compactionEpoch, { sessionId: sid, foldSignature }); } catch {}
+  }
+
+  // Sort compacted slots chronologically so causal Working Anchor state transitions
+  // (confirmedSlots + settleRisks) are evaluated in strict execution order.
+  compactedSlotsForAnchor.sort((a, b) => (a.msgIndex - b.msgIndex) || (a.blockIndex - b.blockIndex));
+  const anchor = buildCompactionWorkingAnchor(compactedSlotsForAnchor, { compactionEpoch });
+  if (anchor) {
+    if (sid && workingAnchorStore && typeof workingAnchorStore.set === 'function') {
+      if (workingAnchorStore.size >= 64 && !workingAnchorStore.has(sid)) {
+        const oldestKey = workingAnchorStore.keys().next().value;
+        if (oldestKey !== undefined) workingAnchorStore.delete(oldestKey);
+      }
+      workingAnchorStore.set(sid, anchor);
+    }
+    if (typeof onCompactionAnchor === 'function') {
+      try { onCompactionAnchor(anchor); } catch {}
+    }
+  }
+
+  const applyCompactEdit = (existing, edit) => {
+    if ((edit.kind === 'action_outline' || edit.kind === 'image_only') && Array.isArray(existing) && Array.isArray(edit.parts)) {
+      return edit.parts;
+    }
+    if (typeof existing === 'string') return edit.summary;
+    if (Array.isArray(existing)) return [{ type: 'text', text: edit.summary }];
+    return edit.summary;
+  };
+
+  const compactedMessages = messages.map((msg, mi) => {
+    const edits = compactByMsg.get(mi);
+    if (!edits || !msg || typeof msg !== 'object') return msg;
+    const wholeEdit = edits.find(e => e.blockIndex === -1);
+    if (wholeEdit) {
+      return { ...msg, content: applyCompactEdit(msg.content, wholeEdit) };
+    }
+    if (!Array.isArray(msg.content)) return msg;
+    const editByBlock = new Map(edits.map(e => [e.blockIndex, e]));
+    const nextContent = msg.content.map((block, bi) => {
+      const edit = editByBlock.get(bi);
+      if (edit === undefined || !block || typeof block !== 'object') return block;
+      if (block.content !== undefined) {
+        return { ...block, content: applyCompactEdit(block.content, edit) };
+      }
+      if (block.result !== undefined) {
+        return { ...block, result: applyCompactEdit(block.result, edit) };
+      }
+      return { ...block, content: edit.summary };
+    });
+    return { ...msg, content: nextContent };
+  });
+  return { messages: compactedMessages, anchor, compactionEpoch, epochAdvanced };
+}
+
+export function compactHistoricalObservations(messages, options = {}) {
+  return compactHistoricalObservationsWithAnchor(messages, options).messages;
+}
+
+const DIRTY_BROWSER_BACKENDS = new Set(['cdp', 'extension_020', 'extension_012', 'bidi']);
+
+function extractRawWindowTitle(obj) {
+  if (!obj || typeof obj !== 'object') return '';
+  for (const cand of [
+    obj.windowObservation?.title,
+    obj.afterState?.title,
+    obj.window?.title,
+    obj.window?.name,
+    obj.desktopWindow?.title,
+    obj.activeWindow?.title,
+    obj.windowTitle,
+    obj.title,
+  ]) {
+    if (typeof cand === 'string' && cand.trim()) return cand.trim();
+  }
+  return '';
+}
+
+function extractAnyWindowHandle(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  return (
+    extractWindowHandle(obj) ??
+    normalizeWindowHandle(
+      obj.windowObservation?.nativeWindowHandle ??
+      obj.windowObservation?.windowHandle ??
+      obj.windowObservation?.hwnd ??
+      obj.afterState?.nativeWindowHandle ??
+      obj.afterState?.windowHandle ??
+      obj.afterState?.hwnd ??
+      obj.desktopWindow?.nativeWindowHandle ??
+      obj.desktopWindow?.windowHandle ??
+      obj.desktopWindow?.handle ??
+      obj.desktopWindow?.hwnd ??
+      null,
+    )
+  );
+}
+
+function extractProcessName(obj) {
+  if (!obj || typeof obj !== 'object') return '';
+  for (const cand of [
+    obj.windowObservation?.processName,
+    obj.afterState?.processName,
+    obj.window?.processName,
+    obj.desktopWindow?.processName,
+    obj.processName,
+  ]) {
+    if (typeof cand === 'string' && cand.trim()) return cand.trim();
+  }
+  return '';
+}
+
+function unwrapToolPayloadForDirtyLedger(result, explicitParsed) {
+  if (explicitParsed && typeof explicitParsed === 'object' && !Array.isArray(explicitParsed)) {
+    return explicitParsed;
+  }
+  const fromJson = parseToolResultJson(result);
+  if (fromJson) return fromJson;
+  if (
+    result &&
+    typeof result === 'object' &&
+    !Array.isArray(result) &&
+    !Array.isArray(result.content) &&
+    !Array.isArray(result.value?.content) &&
+    (
+      Object.hasOwn(result, 'ok') ||
+      Object.hasOwn(result, 'action') ||
+      Object.hasOwn(result, 'v7') ||
+      Object.hasOwn(result, 'windowObservation') ||
+      Object.hasOwn(result, 'window') ||
+      Object.hasOwn(result, 'windows') ||
+      Object.hasOwn(result, 'tab') ||
+      Object.hasOwn(result, 'steps') ||
+      Object.hasOwn(result, 'results') ||
+      Object.hasOwn(result, 'afterState')
+    )
+  ) {
+    return result;
+  }
+  return null;
+}
+
+function isFailedOrRejectedToolPayload(result, parsed) {
+  if (!result || result.isError === true || result.ok === false) return true;
+  if (!parsed || typeof parsed !== 'object') return false;
+  if (parsed.ok === false) return true;
+  const ver = typeof parsed.verification === 'string' ? parsed.verification.trim().toLowerCase() : '';
+  if (ver === 'blocked' || ver === 'rejected') return true;
+  const outcome = typeof parsed.v7?.outcome === 'string' ? parsed.v7.outcome.trim().toLowerCase() : '';
+  if (outcome === 'rejected') return true;
+  if (typeof parsed.error === 'string' && parsed.error.trim()) return true;
+  if (typeof parsed.errorCode === 'string' && parsed.errorCode.trim()) return true;
+  return false;
+}
+
+// Bridges host `tools/execute` outcomes to `DirtyEditLedger` (cross-lane-guard.mjs),
+// translating MCP/DSH tool results into zero-plaintext `recordActionOutcome` /
+// `observeWindowState` updates so pre-step dirty-edit reminders work end-to-end.
+export function recordDirtyLedgerToolResult(
+  dirtyLedger,
+  { sessionId = '', tool = '', args = {}, result = null, parsed: explicitParsed = null } = {},
+) {
+  if (!dirtyLedger || typeof dirtyLedger !== 'object') return null;
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+  if (!sid) return null;
+  const short = shortWincuName(tool);
+  if (!short) return null;
+  const safeArgs = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+  const parsed = unwrapToolPayloadForDirtyLedger(result, explicitParsed);
+  const batchItems = short === 'batch'
+    ? (Array.isArray(parsed?.steps) ? parsed.steps : (Array.isArray(parsed?.results) ? parsed.results : []))
+    : null;
+  const hasSuccessfulBatchSteps = Boolean(
+    batchItems && batchItems.some((s) => s && typeof s === 'object' && !isFailedOrRejectedToolPayload({ isError: false }, s)),
+  );
+  if (isFailedOrRejectedToolPayload(result, parsed) && !hasSuccessfulBatchSteps) return null;
+
+  if (typeof dirtyLedger.recordActionOutcome !== 'function') {
+    if (typeof dirtyLedger.recordToolResult === 'function') {
+      return dirtyLedger.recordToolResult(sid, short, safeArgs, parsed);
+    }
+    if (typeof dirtyLedger.observe === 'function') {
+      return dirtyLedger.observe({ sessionId: sid, tool: short, args: safeArgs, result: parsed });
+    }
+    return null;
+  }
+
+  const recordSingle = (actionName, stepArgs, stepParsed, inherited = {}) => {
+    if (stepParsed && isFailedOrRejectedToolPayload({ isError: false }, stepParsed)) return;
+    const act = shortWincuName(actionName);
+    if (!act) return;
+    if (act === 'list_windows' && Array.isArray(stepParsed?.windows) && typeof dirtyLedger.observeWindowState === 'function') {
+      for (const win of stepParsed.windows) {
+        if (!win || typeof win !== 'object') continue;
+        const hwnd = normalizeWindowHandle(win.nativeWindowHandle ?? win.windowHandle ?? win.hwnd ?? win.handle ?? null);
+        const title = typeof (win.title ?? win.name) === 'string' ? String(win.title ?? win.name).trim() : '';
+        if (hwnd && title) {
+          dirtyLedger.observeWindowState({
+            sessionId: sid,
+            windowHandle: hwnd,
+            title,
+            processName: typeof win.processName === 'string' ? win.processName : '',
+          });
+        }
+      }
+      return;
+    }
+
+    const tabKey =
+      extractResultBrowserTab(stepParsed) ??
+      extractExplicitBrowserTab(stepArgs) ??
+      inherited.tabKey ??
+      undefined;
+    const backend = String(stepParsed?.v7?.backend ?? '').trim().toLowerCase();
+    const isBrowser = Boolean(
+      DIRTY_BROWSER_BACKENDS.has(backend) ||
+      tabKey ||
+      isBrowserOnlyToolArgs(stepArgs),
+    );
+    const lane = isBrowser ? 'browser' : 'desktop';
+    const windowHandle =
+      extractAnyWindowHandle(stepParsed) ??
+      extractAnyWindowHandle(stepArgs) ??
+      inherited.windowHandle ??
+      undefined;
+    const windowTitle =
+      extractRawWindowTitle(stepParsed) ||
+      (typeof stepArgs?.windowTitle === 'string' ? stepArgs.windowTitle.trim() : '') ||
+      inherited.windowTitle ||
+      '';
+    const processName = extractProcessName(stepParsed) || inherited.processName || '';
+    const elementId =
+      (typeof stepArgs?.elementId === 'string' && stepArgs.elementId.trim() ? stepArgs.elementId.trim() : undefined) ??
+      (typeof stepParsed?.elementId === 'string' && stepParsed.elementId.trim() ? stepParsed.elementId.trim() : undefined) ??
+      (typeof stepParsed?.target?.elementId === 'string' && stepParsed.target.elementId.trim() ? stepParsed.target.elementId.trim() : undefined) ??
+      (typeof stepParsed?.resolvedTarget?.id === 'string' && stepParsed.resolvedTarget.id.trim() ? stepParsed.resolvedTarget.id.trim() : undefined);
+    const normalizedKeysArg = Array.isArray(stepArgs?.keys)
+      ? stepArgs.keys.map((k) => String(k ?? '').trim()).filter(Boolean).join('+') || undefined
+      : (typeof stepArgs?.keys === 'string' && stepArgs.keys.trim() ? stepArgs.keys.trim() : undefined);
+    const keys =
+      normalizedKeysArg ??
+      (typeof stepArgs?.key === 'string' && stepArgs.key.trim()
+        ? (Array.isArray(stepArgs.modifiers) && stepArgs.modifiers.length
+            ? [...stepArgs.modifiers.map((m) => String(m ?? '').trim()).filter(Boolean), stepArgs.key.trim()].join('+')
+            : stepArgs.key.trim())
+        : undefined);
+    const controlName =
+      (typeof stepArgs?.controlName === 'string' && stepArgs.controlName.trim() ? stepArgs.controlName.trim() : undefined) ??
+      (typeof stepArgs?.elementName === 'string' && stepArgs.elementName.trim() ? stepArgs.elementName.trim() : undefined) ??
+      (typeof stepArgs?.name === 'string' && stepArgs.name.trim() ? stepArgs.name.trim() : undefined) ??
+      (typeof stepParsed?.controlName === 'string' && stepParsed.controlName.trim() ? stepParsed.controlName.trim() : undefined) ??
+      (typeof stepParsed?.elementName === 'string' && stepParsed.elementName.trim() ? stepParsed.elementName.trim() : undefined) ??
+      (typeof stepParsed?.resolvedTarget?.name === 'string' && stepParsed.resolvedTarget.name.trim() ? stepParsed.resolvedTarget.name.trim() : undefined);
+    const fieldLabel =
+      (typeof stepArgs?.fieldLabel === 'string' && stepArgs.fieldLabel.trim() ? stepArgs.fieldLabel.trim() : undefined) ??
+      controlName;
+    const targetKey =
+      elementId ??
+      (typeof stepArgs?.targetKey === 'string' && stepArgs.targetKey.trim() ? stepArgs.targetKey.trim() : undefined) ??
+      controlName ??
+      keys ??
+      (typeof stepParsed?.targetKey === 'string' && stepParsed.targetKey.trim() ? stepParsed.targetKey.trim() : undefined);
+    const focusedElementId =
+      (typeof stepParsed?.focusedElementId === 'string' && stepParsed.focusedElementId.trim() ? stepParsed.focusedElementId.trim() : undefined) ??
+      (typeof stepParsed?.focusedId === 'string' && stepParsed.focusedId.trim() ? stepParsed.focusedId.trim() : undefined) ??
+      (typeof stepParsed?.afterState?.focusedId === 'string' && stepParsed.afterState.focusedId.trim() ? stepParsed.afterState.focusedId.trim() : undefined);
+    const commit = stepArgs?.commit ?? stepParsed?.commit;
+    const closed = act === 'close_window' || stepParsed?.closed === true || stepParsed?.windowClosed === true;
+    const artifactSaved = Boolean(
+      stepParsed?.artifactSaved === true ||
+      stepParsed?.saved === true ||
+      stepParsed?.registeredArtifact ||
+      stepParsed?.reverifiedArtifact,
+    );
+
+    const isBrowserNavSetValue = Boolean(
+      act === 'set_value'
+      && (
+        Boolean(stepParsed?.opened)
+        || /^(?:new-tab|.*:(?:new-tab|address))$/i.test(String(elementId ?? targetKey ?? '').trim())
+      ),
+    );
+    dirtyLedger.recordActionOutcome({
+      sessionId: sid,
+      lane,
+      action: isBrowserNavSetValue ? 'navigate' : act,
+      ...(targetKey ? { targetKey } : {}),
+      ...(elementId ? { elementId } : {}),
+      ...(tabKey ? { tabKey } : {}),
+      ...(windowHandle ? { windowHandle } : {}),
+      ...(windowTitle ? { windowTitle } : {}),
+      ...(processName ? { processName } : {}),
+      ...(fieldLabel ? { fieldLabel } : {}),
+      ...(keys ? { keys } : {}),
+      ...(focusedElementId ? { focusedElementId } : {}),
+      ...(controlName ? { controlName } : {}),
+      ...(artifactSaved ? { artifactSaved: true } : {}),
+      ...(commit !== undefined ? { commit } : {}),
+      ...(closed ? { closed: true } : {}),
+    });
+  };
+
+  if (short === 'batch') {
+    const outerInherited = {
+      tabKey: extractResultBrowserTab(parsed) ?? extractExplicitBrowserTab(safeArgs) ?? undefined,
+      windowHandle: extractAnyWindowHandle(parsed) ?? extractAnyWindowHandle(safeArgs) ?? undefined,
+      windowTitle: extractRawWindowTitle(parsed) || (typeof safeArgs?.windowTitle === 'string' ? safeArgs.windowTitle.trim() : ''),
+      processName: extractProcessName(parsed),
+    };
+    const argSteps = Array.isArray(safeArgs.steps) ? safeArgs.steps : [];
+    const resItems = Array.isArray(parsed?.steps)
+      ? parsed.steps
+      : (Array.isArray(parsed?.results) ? parsed.results : []);
+    if (resItems.length > 0) {
+      for (let i = 0; i < resItems.length; i++) {
+        const stepRes = resItems[i] && typeof resItems[i] === 'object' ? resItems[i] : null;
+        if (!stepRes) continue;
+        if (stepRes.skipped === true) continue;
+        if (isFailedOrRejectedToolPayload({ isError: false }, stepRes)) continue;
+        const argIdx = Number.isInteger(stepRes.index) && stepRes.index >= 1 && stepRes.index <= argSteps.length
+          ? stepRes.index - 1
+          : i;
+        const stepArg = argSteps[argIdx] && typeof argSteps[argIdx] === 'object' ? argSteps[argIdx] : {};
+        const stepAction = stepRes.action ?? stepArg.action ?? stepArg.tool ?? '';
+        const stepParams = stepArg.arguments && typeof stepArg.arguments === 'object' ? stepArg.arguments : stepArg;
+        recordSingle(stepAction, stepParams, stepRes, outerInherited);
+      }
+    } else {
+      for (let i = 0; i < argSteps.length; i++) {
+        const stepArg = argSteps[i] && typeof argSteps[i] === 'object' ? argSteps[i] : {};
+        const stepAction = stepArg.action ?? stepArg.tool ?? '';
+        const stepParams = stepArg.arguments && typeof stepArg.arguments === 'object' ? stepArg.arguments : stepArg;
+        recordSingle(stepAction, stepParams, null, outerInherited);
+      }
+    }
+    const finalObs = parsed?.finalObservation ?? parsed?.observation ?? null;
+    if (finalObs && typeof finalObs === 'object' && typeof dirtyLedger.observeWindowState === 'function') {
+      const finalHwnd = extractAnyWindowHandle(finalObs) ?? outerInherited.windowHandle;
+      const finalTitle = extractRawWindowTitle(finalObs);
+      if (finalHwnd && finalTitle) {
+        dirtyLedger.observeWindowState({
+          sessionId: sid,
+          windowHandle: finalHwnd,
+          title: finalTitle,
+          processName: extractProcessName(finalObs) || outerInherited.processName,
+        });
+      }
+    }
+    return typeof dirtyLedger.getPendingCommit === 'function' ? dirtyLedger.getPendingCommit(sid) : null;
+  }
+
+  recordSingle(short, safeArgs, parsed);
+  return typeof dirtyLedger.getPendingCommit === 'function' ? dirtyLedger.getPendingCommit(sid) : null;
+}
+
+const EXTENSION_HOST_STAMP_VERSION = 1;
+const EXTENSION_HOST_STAMP_FILE = 'host-install-stamp.json';
+
+function statStampToken(filePath) {
+  if (typeof filePath !== 'string' || !filePath) return null;
+  try {
+    const st = statSync(filePath);
+    if (!st.isFile()) return null;
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return null;
+  }
+}
+
+function collectDirFileStamps(rootDir, relDir = '', out = []) {
+  let entries;
+  try {
+    entries = readdirSync(path.join(rootDir, relDir), { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
+    const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
+    const full = path.join(rootDir, rel);
+    if (entry.isDirectory()) {
+      collectDirFileStamps(rootDir, rel, out);
+    } else if (entry.isFile()) {
+      const tok = statStampToken(full);
+      if (tok) out.push(`${rel}=${tok}`);
+    }
+  }
+  return out;
+}
+
+function hashStrings(parts) {
+  const hash = createHash('sha256');
+  for (const part of parts) {
+    hash.update(String(part));
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+function computeHostConfigDigest(configFile, { pipe, secretFile, extensionDir }) {
+  const tok = statStampToken(configFile);
+  if (!tok) return null;
+  try {
+    const raw = readFileSync(configFile, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      parsed.pipe !== pipe ||
+      parsed.secretFile !== secretFile ||
+      parsed.extensionDir !== extensionDir
+    ) {
+      return null;
+    }
+    return `${tok}:${createHash('sha256').update(raw).digest('hex').slice(0, 16)}`;
+  } catch {
+    return null;
+  }
+}
+
+export function computeExtensionHostFingerprint({
+  pluginRoot,
+  executable = process.execPath,
+  localAppData,
+  hostName = HOST_NAME,
+  ids = extensionIdsLocal(),
+  pipe = extensionPipeLocal(),
+  native = true,
+  program = null,
+} = {}) {
+  if (typeof pluginRoot !== 'string' || !pluginRoot) return null;
+  const paths = extensionPathsLocal(localAppData);
+  const extDir = path.join(pluginRoot, 'extension');
+  const extFiles = collectDirFileStamps(extDir).sort();
+  if (extFiles.length === 0) return null;
+  const pkgStamp = statStampToken(path.join(pluginRoot, 'package.json'));
+  const csStamp = statStampToken(path.join(pluginRoot, 'extension-host', 'browser-host.cs'));
+  const hostMjsSrcStamp = statStampToken(path.join(pluginRoot, 'extension-host', 'host.mjs'));
+  if (!pkgStamp || !csStamp || !hostMjsSrcStamp) return null;
+
+  const secretTok = statStampToken(paths.secretFile);
+  let secretValid = false;
+  if (secretTok) {
+    try { secretValid = statSync(paths.secretFile).size === 32; } catch {}
+  }
+  const configDigest = computeHostConfigDigest(paths.config, {
+    pipe,
+    secretFile: paths.secretFile,
+    extensionDir: paths.installFolder,
+  });
+  const targetHostMjs = statStampToken(path.join(paths.host, 'host.mjs'));
+  const targetHostCmd = statStampToken(path.join(paths.host, 'host.cmd'));
+  const targetManifest = statStampToken(path.join(paths.host, `${hostName}.json`));
+  const targetExtManifest = statStampToken(path.join(paths.extension, 'manifest.json'));
+  const targetProgram = typeof program === 'string' && program ? statStampToken(path.join(paths.host, program)) : null;
+
+  const sourceDigest = hashStrings([
+    EXTENSION_HOST_STAMP_VERSION,
+    path.resolve(pluginRoot).toLowerCase(),
+    path.resolve(executable).toLowerCase(),
+    hostName,
+    pipe,
+    native ? 'native' : 'node',
+    [...ids].sort().join(','),
+    pkgStamp,
+    csStamp,
+    hostMjsSrcStamp,
+    ...extFiles,
+  ]);
+
+  const targetReady = Boolean(
+    secretValid &&
+    configDigest &&
+    targetHostMjs &&
+    targetHostCmd &&
+    targetManifest &&
+    targetExtManifest &&
+    targetProgram,
+  );
+  const targetDigest = targetReady
+    ? hashStrings([
+        secretTok,
+        configDigest,
+        targetHostMjs,
+        targetHostCmd,
+        targetManifest,
+        targetExtManifest,
+        program,
+        targetProgram,
+      ])
+    : null;
+
+  return {
+    version: EXTENSION_HOST_STAMP_VERSION,
+    stampFile: path.join(paths.host, EXTENSION_HOST_STAMP_FILE),
+    sourceDigest,
+    targetDigest,
+    targetReady,
+  };
+}
+
+// Lightweight stamp-cached wrapper around `installExtensionHost()`:
+// compares source & target key file mtime/size, stamp protocol version, and
+// host-config.json digest; when everything matches and all requested browsers
+// are already registered, skips the ~250ms PowerShell ACL check + host probe.
+export async function installExtensionHostWithStampCache({
+  pluginRoot,
+  executable = process.execPath,
+  localAppData,
+  hostName = HOST_NAME,
+  ids = extensionIdsLocal(),
+  browsers = installedBrowsersLocal(),
+  pipe = extensionPipeLocal(),
+  native = true,
+  force = false,
+  install,
+  ...rest
+} = {}) {
+  const reqBrowsers = [...new Set((Array.isArray(browsers) ? browsers : []).filter(Boolean))].sort();
+  const cacheEnabled = !force && process.env.WCU_EXTENSION_HOST_STAMP_CACHE !== '0';
+  const paths = extensionPathsLocal(localAppData);
+  const stampFile = path.join(paths.host, EXTENSION_HOST_STAMP_FILE);
+
+  if (cacheEnabled) {
+    try {
+      const saved = JSON.parse(readFileSync(stampFile, 'utf8'));
+      const savedProgram = typeof saved?.program === 'string' && saved.program ? saved.program : null;
+      const savedRegs = saved?.registrations && typeof saved.registrations === 'object' ? saved.registrations : null;
+      const browsersCovered = Boolean(
+        savedRegs &&
+        reqBrowsers.every(b => savedRegs[b] === 'added' || savedRegs[b] === 'kept'),
+      );
+      if (
+        saved &&
+        saved.version === EXTENSION_HOST_STAMP_VERSION &&
+        saved.native === Boolean(native) &&
+        savedProgram &&
+        browsersCovered
+      ) {
+        const fp = computeExtensionHostFingerprint({
+          pluginRoot,
+          executable,
+          localAppData,
+          hostName,
+          ids,
+          pipe,
+          native,
+          program: savedProgram,
+        });
+        if (
+          fp &&
+          fp.targetReady &&
+          fp.sourceDigest === saved.sourceDigest &&
+          fp.targetDigest === saved.targetDigest &&
+          saved.result &&
+          typeof saved.result === 'object'
+        ) {
+          return {
+            ...saved.result,
+            extensionUpdated: false,
+            registrations: Object.fromEntries(reqBrowsers.map(b => [b, 'kept'])),
+            fromStampCache: true,
+          };
+        }
+      }
+    } catch {}
+  }
+
+  const installFn = typeof install === 'function'
+    ? install
+    : (await loadBrowserExtensionInstallModule()).installExtensionHost;
+  const result = await installFn({
+    pluginRoot,
+    executable,
+    localAppData,
+    hostName,
+    ids,
+    browsers: reqBrowsers,
+    pipe,
+    native,
+    ...rest,
+  });
+
+  if (
+    result &&
+    !result.nativeHostIssue &&
+    typeof result.program === 'string' &&
+    result.program &&
+    reqBrowsers.every(b => result.registrations?.[b] === 'added' || result.registrations?.[b] === 'kept')
+  ) {
+    try {
+      const fp = computeExtensionHostFingerprint({
+        pluginRoot,
+        executable,
+        localAppData,
+        hostName,
+        ids,
+        pipe,
+        native,
+        program: result.program,
+      });
+      if (fp && fp.targetReady) {
+        let prevRegs = {};
+        try {
+          const prev = JSON.parse(readFileSync(stampFile, 'utf8'));
+          if (
+            prev?.version === EXTENSION_HOST_STAMP_VERSION &&
+            prev.sourceDigest === fp.sourceDigest &&
+            prev.targetDigest === fp.targetDigest &&
+            prev.registrations &&
+            typeof prev.registrations === 'object'
+          ) {
+            prevRegs = prev.registrations;
+          }
+        } catch {}
+        const mergedRegs = {
+          ...prevRegs,
+          ...Object.fromEntries(reqBrowsers.map(b => [b, 'kept'])),
+        };
+        await atomicJsonAsync(stampFile, {
+          version: EXTENSION_HOST_STAMP_VERSION,
+          native: Boolean(native),
+          program: result.program,
+          sourceDigest: fp.sourceDigest,
+          targetDigest: fp.targetDigest,
+          registrations: mergedRegs,
+          result: {
+            pipe: result.pipe,
+            secretFile: result.secretFile,
+            manifest: result.manifest,
+            extension: result.extension,
+            extensionVersion: result.extensionVersion ?? null,
+            program: result.program,
+          },
+          updatedAt: Date.now(),
+        });
+      }
+    } catch {}
+  }
+
+  return result;
+}
+
+// Per-call serialized controller for browser extension-host setup.
+// Eliminates shared mutable `force` flags: every `forceSetup()` waits for any
+// in-flight job to settle and then invokes `install(browsers, { force: true })`
+// explicitly, never coalescing with or being downgraded by concurrent `ensure()`.
+// Unified Win11 Smart App Control auto-fallback (I5-R5 P1-4): when the native
+// C# host executable hits `policy-blocked`, seamlessly retries inside the same
+// serialized job with `native: false` (Node host `host.cmd`) and updates `latest`
+// without permanently abandoning browsers in `attemptedBrowsers`.
+export function createSerializedExtensionHostController({
+  install,
+  browsersFor = resolveExtensionBrowsersFor,
+  logger,
+  allowNodeFallback = true,
+} = {}) {
+  let latest = null;
+  let activeJob = null;
+  let activeBrowsers = new Set();
+  let lastIssueTransient = false;
+  let preferNodeHost = false;
+  const attemptedBrowsers = new Set();
+
+  const run = (settings, { force = false, allowNodeFallback: runAllowNodeFallback = allowNodeFallback } = {}) => {
+    const browsers = browsersFor(settings);
+    if (!force && activeJob && browsers.every((browser) => activeBrowsers.has(browser))) {
+      return activeJob;
+    }
+    const previous = activeJob;
+    const merged = force ? [...new Set(browsers)] : [...new Set([...activeBrowsers, ...browsers])];
+    const runBrowsers = new Set(merged);
+    const job = (previous ? previous.catch(() => {}) : Promise.resolve())
+      .then(async () => {
+        const wantNative = !preferNodeHost;
+        let result = await install(merged, { force, native: wantNative });
+        if (result?.nativeHostIssue === 'policy-blocked' && wantNative && runAllowNodeFallback !== false) {
+          logger?.warn?.('dsh-computer-use-win: browser extension native host policy-blocked; retrying with Node native host fallback');
+          const nodeFallback = await Promise.resolve()
+            .then(() => install(merged, { force: true, native: false }))
+            .catch(() => null);
+          if (nodeFallback && !nodeFallback.nativeHostIssue) {
+            preferNodeHost = true;
+            result = {
+              ...nodeFallback,
+              fallbackToNodeHost: true,
+              nativeHostFallbackReason: 'policy-blocked',
+            };
+          }
+        } else if (!wantNative && result && !result.nativeHostIssue && result.fallbackToNodeHost !== true) {
+          result = {
+            ...result,
+            fallbackToNodeHost: true,
+            nativeHostFallbackReason: 'policy-blocked',
+          };
+        }
+        return result;
+      })
+      .then((result) => {
+        if (result?.nativeHostIssue) {
+          logger?.warn?.('dsh-computer-use-win: browser extension host %s', result.nativeHostIssue);
+          // Never permanently abandon browsers in attemptedBrowsers on policy-blocked
+          // or transient failures so subsequent ensure()/repair_native_host can recover.
+          lastIssueTransient = true;
+        } else {
+          lastIssueTransient = false;
+          logger?.info?.('dsh-computer-use-win: browser extension host %o', result?.registrations);
+          for (const browser of merged) {
+            const status = result?.registrations?.[browser];
+            if (status === 'added' || status === 'kept') attemptedBrowsers.add(browser);
+          }
+        }
+        return result;
+      })
+      .finally(() => {
+        if (activeJob === job) {
+          activeJob = null;
+          activeBrowsers = new Set();
+        }
+      });
+    activeJob = job;
+    activeBrowsers = runBrowsers;
+    return job;
+  };
+
+  return {
+    getResult: () => latest,
+    ensure(settings, opts = {}) {
+      const browsers = browsersFor(settings);
+      if (latest && !lastIssueTransient && browsers.every((browser) => attemptedBrowsers.has(browser) || activeBrowsers.has(browser))) {
+        return latest;
+      }
+      const job = run(settings, {
+        force: false,
+        ...(opts && typeof opts === 'object' && opts.allowNodeFallback !== undefined ? { allowNodeFallback: opts.allowNodeFallback } : {}),
+      });
+      const tracked = job.catch((error) => {
+        if (latest === tracked) latest = null;
+        logger?.warn?.('dsh-computer-use-win: browser extension host setup failed: %s', error?.message ?? error);
+      });
+      latest = tracked;
+      return tracked;
+    },
+    forceSetup(settings, opts = {}) {
+      const job = run(settings, {
+        force: true,
+        ...(opts && typeof opts === 'object' && opts.allowNodeFallback !== undefined ? { allowNodeFallback: opts.allowNodeFallback } : {}),
+      });
+      const tracked = job.catch(() => {
+        if (latest === tracked) latest = null;
+      });
+      latest = tracked;
+      return job;
+    },
+  };
+}
+
+function shallowSettingEqual(a, b, depth = 0) {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!Object.is(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (depth >= 2) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const k = keysA[i];
+    if (!Object.hasOwn(b, k)) return false;
+    if (!shallowSettingEqual(a[k], b[k], depth + 1)) return false;
+  }
+  return true;
+}
+
+function cloneShallowSettingValue(val, depth = 0) {
+  if (!val || typeof val !== 'object') return val;
+  if (Array.isArray(val)) return [...val];
+  if (depth >= 2) return val;
+  const copy = {};
+  for (const k of Object.keys(val)) {
+    copy[k] = cloneShallowSettingValue(val[k], depth + 1);
+  }
+  return copy;
+}
+
+// Fast-path guard for the 250ms settings poll loop: checks file stat
+// (mtimeMs + size) and zero-allocation shallow references/volatile values
+// before running repairStaleSettings + normalizeSettings + JSON.stringify.
+export function createSettingsPollGuard({
+  getFilePath = () => '',
+  getSource = () => 'entry',
+  getNamespaceConfig = () => undefined,
+  getEntryConfig = () => undefined,
+  volatileEntries = [],
+  statFile = (filePath) => statSync(filePath, { throwIfNoEntry: false }),
+} = {}) {
+  let initialized = false;
+  let dirty = false;
+  let lastFilePath = '';
+  let lastFileStat = '';
+  let lastSource = '';
+  let lastRawSnap = undefined;
+  const lastVolatileValues = new Array(volatileEntries.length);
+
+  const readFileStatKey = (filePath) => {
+    if (typeof filePath !== 'string' || !filePath) return '';
+    try {
+      const st = statFile(filePath);
+      return st ? `${st.mtimeMs}:${st.size}` : 'missing';
+    } catch {
+      return 'missing';
+    }
+  };
+
+  const hasChanged = () => {
+    if (!initialized || dirty) return true;
+    const filePath = typeof getFilePath === 'function' ? (getFilePath() || '') : '';
+    const fileStat = readFileStatKey(filePath);
+    if (filePath !== lastFilePath || fileStat !== lastFileStat) return true;
+    const source = typeof getSource === 'function' ? getSource() : 'entry';
+    if (source !== lastSource) return true;
+    if (source === 'namespace') {
+      const raw = typeof getNamespaceConfig === 'function' ? getNamespaceConfig() : undefined;
+      return !shallowSettingEqual(raw, lastRawSnap);
+    }
+    for (let i = 0; i < volatileEntries.length; i++) {
+      const current = volatileEntries[i][1].get();
+      if (!shallowSettingEqual(current, lastVolatileValues[i])) return true;
+    }
+    const entryCfg = typeof getEntryConfig === 'function' ? getEntryConfig() : undefined;
+    return !shallowSettingEqual(entryCfg, lastRawSnap);
+  };
+
+  const commitSnapshot = () => {
+    lastFilePath = typeof getFilePath === 'function' ? (getFilePath() || '') : '';
+    lastFileStat = readFileStatKey(lastFilePath);
+    lastSource = typeof getSource === 'function' ? getSource() : 'entry';
+    const raw = lastSource === 'namespace'
+      ? (typeof getNamespaceConfig === 'function' ? getNamespaceConfig() : undefined)
+      : (typeof getEntryConfig === 'function' ? getEntryConfig() : undefined);
+    lastRawSnap = cloneShallowSettingValue(raw);
+    for (let i = 0; i < volatileEntries.length; i++) {
+      lastVolatileValues[i] = cloneShallowSettingValue(volatileEntries[i][1].get());
+    }
+    initialized = true;
+    dirty = false;
+  };
+
+  const markDirty = () => {
+    dirty = true;
+  };
+
+  return { hasChanged, commitSnapshot, markDirty };
+}
+
+const TAINT_NAV_ELEMENT_RE = /(?:^|:)(?:address|new-tab)$/i;
+const TAINT_CONTENT_READ_TOOLS = new Set([
+  'snapshot',
+  'accessibility_tree',
+  'find',
+  'element_info',
+  'ocr',
+  'screenshot',
+  'batch',
+]);
+
+export function createLazyTaintLedgerProxy({ loader = null } = {}) {
+  const useCustomLoader = typeof loader === 'function';
+  let realLedger = useCustomLoader ? null : (cachedCamelTaintModule?.createTaintLedger?.() ?? null);
+  const pendingOps = [];
+  const MAX_PENDING_OPS = 256;
+  let loadingStarted = false;
+
+  const ensureHydrating = () => {
+    if (realLedger || loadingStarted) return;
+    loadingStarted = true;
+    const loadPromise = useCustomLoader
+      ? Promise.resolve().then(() => loader())
+      : loadCamelTaintModule();
+    void loadPromise
+      .then((mod) => {
+        if (!realLedger && typeof mod?.createTaintLedger === 'function') {
+          const instance = mod.createTaintLedger();
+          for (const op of pendingOps) {
+            try { instance[op.method]?.(...op.args); } catch {}
+          }
+          pendingOps.length = 0;
+          realLedger = instance;
+        }
+      })
+      .catch(() => {
+        loadingStarted = false;
+      });
+  };
+
+  const queueOp = (method, args) => {
+    ensureHydrating();
+    if (pendingOps.length < MAX_PENDING_OPS) {
+      pendingOps.push({ method, args });
+    }
+  };
+
+  return {
+    get ready() {
+      return Boolean(realLedger);
+    },
+    setUserScope(...args) {
+      if (realLedger) return realLedger.setUserScope(...args);
+      queueOp('setUserScope', args);
+      return { origins: [], domains: [], apps: [] };
+    },
+    markTainted(...args) {
+      if (realLedger) return realLedger.markTainted(...args);
+      queueOp('markTainted', args);
+      return { tainted: true, level: 'untrusted_external' };
+    },
+    markLocalConfidentialSource(...args) {
+      if (realLedger) return realLedger.markLocalConfidentialSource(...args);
+      queueOp('markLocalConfidentialSource', args);
+      return { tainted: true, matched: true, added: true };
+    },
+    recordAxLabelDivergence(...args) {
+      if (realLedger) return realLedger.recordAxLabelDivergence(...args);
+      queueOp('recordAxLabelDivergence', args);
+      return { tainted: true, added: true };
+    },
+    recordDestinationSpoof(...args) {
+      if (realLedger) return realLedger.recordDestinationSpoof(...args);
+      queueOp('recordDestinationSpoof', args);
+      return { tainted: true, added: true };
+    },
+    recordArtifactRegistration(...args) {
+      if (realLedger) return realLedger.recordArtifactRegistration(...args);
+      queueOp('recordArtifactRegistration', args);
+      return { tainted: false, added: true };
+    },
+    inheritArtifactTaintOnRename(...args) {
+      if (realLedger) return realLedger.inheritArtifactTaintOnRename(...args);
+      queueOp('inheritArtifactTaintOnRename', args);
+      return { tainted: false, added: false };
+    },
+    recordArtifactRename(...args) {
+      if (realLedger) return realLedger.recordArtifactRename(...args);
+      queueOp('recordArtifactRename', args);
+      return { tainted: false, added: false };
+    },
+    getArtifactProvenance(...args) {
+      if (realLedger) return realLedger.getArtifactProvenance(...args);
+      ensureHydrating();
+      return null;
+    },
+    getTaintState(...args) {
+      if (realLedger) return realLedger.getTaintState(...args);
+      ensureHydrating();
+      return { tainted: false, level: 'clean', sources: [] };
+    },
+    checkEscalation(...args) {
+      if (realLedger) return realLedger.checkEscalation(...args);
+      ensureHydrating();
+      return { escalated: false };
+    },
+    clearTurn(...args) {
+      if (realLedger) return realLedger.clearTurn(...args);
+      queueOp('clearTurn', args);
+      return false;
+    },
+    clearTaint(...args) {
+      if (realLedger) return realLedger.clearTaint(...args);
+      queueOp('clearTaint', args);
+      return false;
+    },
+    hasActiveTaint(...args) {
+      if (realLedger) return realLedger.hasActiveTaint(...args);
+      ensureHydrating();
+      return false;
+    },
+    hasAnyActiveTaint(...args) {
+      if (realLedger) return realLedger.hasAnyActiveTaint(...args);
+      ensureHydrating();
+      return false;
+    },
+  };
+}
+
+// Codex R4-02 & RT-01: Single host-shared CaMeL taint bridge synchronized across
+// policy.mjs pre-execute checks, agent/pre-step user scope & turn transitions,
+// session/event turn/end cleanup, tools/execute observation ingestion, and
+// sanitized non-secret taint-scope.json mirror for the stdio MCP server.
+export function createHostTaintBridge({
+  taintLedger = cachedCamelTaintModule?.createTaintLedger?.() ?? createLazyTaintLedgerProxy(),
+  getTimeline = null,
+  taintScopeFile = null,
+  writeScopeAsync = atomicJsonAsync,
+} = {}) {
+  const ledger = taintLedger;
+  const sessionTurns = new Map();
+  const tabOrigins = new Map();
+  const sessionLastOrigin = new Map();
+  const persistedScopes = new Map();
+  let scopeWriteChain = Promise.resolve();
+
+  const rememberBounded = (map, key, value, max) => {
+    if (map.has(key)) map.delete(key);
+    map.set(key, value);
+    while (map.size > max) map.delete(map.keys().next().value);
+  };
+
+  const buildScopeFileBody = () => ({
+    version: 1,
+    updatedAt: Date.now(),
+    sessions: Object.fromEntries(persistedScopes),
+  });
+
+  const persistScopes = () => {
+    if (!taintScopeFile || typeof writeScopeAsync !== 'function') return;
+    const body = buildScopeFileBody();
+    scopeWriteChain = scopeWriteChain
+      .then(() => writeScopeAsync(taintScopeFile, body))
+      .catch(() => {});
+  };
+
+  const syncPreStep = ({ sessionId, turn, humanPrompt } = {}) => {
+    const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (!sid) return null;
+    const turnId = Number.isInteger(turn) && turn >= 1 ? turn : undefined;
+    const prevTurn = sessionTurns.get(sid);
+    if (turnId !== undefined && prevTurn !== undefined && prevTurn !== turnId) {
+      if (typeof ledger.clearTurn === 'function') ledger.clearTurn(sid, prevTurn);
+      else ledger.clearTaint?.(sid, { clearScope: false, turnId: prevTurn });
+    }
+    if (turnId !== undefined) {
+      rememberBounded(sessionTurns, sid, turnId, 64);
+    }
+    if (typeof humanPrompt === 'string' && humanPrompt.trim()) {
+      const scope = ledger.setUserScope(sid, humanPrompt, turnId !== undefined ? { turnId } : undefined);
+      // Persist ONLY sanitized origins/domains/apps + turnId; NEVER raw prompt text.
+      rememberBounded(persistedScopes, sid, {
+        origins: Array.isArray(scope?.origins) ? scope.origins : [],
+        domains: Array.isArray(scope?.domains) ? scope.domains : [],
+        apps: Array.isArray(scope?.apps) ? scope.apps : [],
+        ...(turnId !== undefined ? { turnId } : {}),
+      }, 32);
+      persistScopes();
+      return scope;
+    }
+    return null;
+  };
+
+  const onTurnEnd = (sessionId, turn) => {
+    const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (!sid) return false;
+    const turnId = Number.isInteger(turn) && turn >= 1 ? turn : sessionTurns.get(sid);
+    if (typeof ledger.clearTurn === 'function') {
+      return ledger.clearTurn(sid, turnId);
+    }
+    return Boolean(ledger.clearTaint?.(sid, { clearScope: false, turnId }));
+  };
+
+  const recordToolResult = (exec, args, result) => {
+    if (!isWincuTool(exec?.name) || !result || result.isError) return;
+    const sidRaw = exec?.agent?.session?.id ?? exec?.agent?.id ?? '';
+    const sid = typeof sidRaw === 'string' ? sidRaw.trim() : '';
+    if (!sid) return;
+    const turnId = exec?.agent?.phase?.kind === 'running' && Number.isInteger(exec.agent.phase.turn) && exec.agent.phase.turn >= 1
+      ? exec.agent.phase.turn
+      : sessionTurns.get(sid);
+    const parsed = parseToolResultJson(result);
+    if (!parsed) return;
+    const short = shortWincuName(exec.name);
+
+    // 1. Track tab -> origin mappings without prematurely tainting on list_windows.
+    if (Array.isArray(parsed.tabs)) {
+      for (const tab of parsed.tabs) {
+        if (!tab || typeof tab !== 'object') continue;
+        const key = typeof (tab.key ?? tab.id) === 'string' ? String(tab.key ?? tab.id).trim() : '';
+        const orig = extractNormalizedOrigin(tab.url || tab.origin || '');
+        if (key && orig) rememberBounded(tabOrigins, `${sid}:${key}`, orig, 128);
+      }
+    }
+    const pageOrigin = extractResultOrigin(parsed);
+    const pageUrl = extractResultUrl(parsed);
+    const tabKey = extractResultBrowserTab(parsed) || extractExplicitBrowserTab(args);
+    if (pageOrigin) {
+      if (tabKey) rememberBounded(tabOrigins, `${sid}:${tabKey}`, pageOrigin, 128);
+      rememberBounded(sessionLastOrigin, sid, pageOrigin, 64);
+    }
+
+    // 2. Record untrusted external provenance (cross-origin iframes, MOTW artifacts,
+    //    explicit server taint signals, and non-user-declared web page reads).
+    const crossOriginIframe = Boolean(
+      parsed.crossOriginIframe === true ||
+      parsed.frame?.crossOrigin === true ||
+      parsed.v7?.crossOriginIframe === true ||
+      parsed.taint?.kind === 'cross_origin_iframe',
+    );
+    if (crossOriginIframe) {
+      ledger.markTainted(sid, {
+        kind: 'cross_origin_iframe',
+        crossOriginIframe: true,
+        ...(pageOrigin ? { origin: pageOrigin } : {}),
+        ...(pageUrl ? { url: pageUrl } : {}),
+        source: short,
+        ...(turnId !== undefined ? { turnId } : {}),
+      }, turnId !== undefined ? { turnId } : undefined);
+    }
+
+    const rawMotw =
+      parsed.motwZone ??
+      parsed.registeredArtifact?.motwZone ??
+      parsed.reverifiedArtifact?.motwZone ??
+      parsed.artifact?.motwZone ??
+      parsed.taint?.motwZone;
+    if (rawMotw !== undefined && rawMotw !== null && Number.isFinite(Number(rawMotw)) && Number(rawMotw) >= 3) {
+      const artifactId = parsed.registeredArtifact?.id || parsed.reverifiedArtifact?.id || parsed.artifact?.id || undefined;
+      ledger.markTainted(sid, {
+        kind: 'motw_artifact',
+        motwZone: Math.trunc(Number(rawMotw)),
+        ...(artifactId ? { artifactId } : {}),
+        ...(pageOrigin ? { origin: pageOrigin } : {}),
+        source: short,
+        ...(turnId !== undefined ? { turnId } : {}),
+      }, turnId !== undefined ? { turnId } : undefined);
+    }
+
+    const rawTaintList = Array.isArray(parsed.taint)
+      ? parsed.taint
+      : (parsed.taint && typeof parsed.taint === 'object' ? [parsed.taint]
+        : (Array.isArray(parsed.v7?.taint) ? parsed.v7.taint : (parsed.v7?.taint && typeof parsed.v7.taint === 'object' ? [parsed.v7.taint] : [])));
+    for (const item of rawTaintList) {
+      if (!item || typeof item !== 'object') continue;
+      ledger.markTainted(sid, {
+        ...item,
+        source: item.source || short,
+        ...(turnId !== undefined && item.turnId === undefined ? { turnId } : {}),
+      }, turnId !== undefined ? { turnId } : undefined);
+    }
+
+    const carriesPageContent = Boolean(
+      TAINT_CONTENT_READ_TOOLS.has(short) ||
+      parsed.pageContentBoundary ||
+      parsed.outline !== undefined ||
+      parsed.finalObservation !== undefined,
+    );
+    if (pageOrigin && short !== 'list_windows' && carriesPageContent) {
+      ledger.markTainted(sid, {
+        kind: 'external_page',
+        origin: pageOrigin,
+        ...(pageUrl ? { url: pageUrl } : {}),
+        source: short,
+        ...(turnId !== undefined ? { turnId } : {}),
+      }, turnId !== undefined ? { turnId } : undefined);
+    }
+  };
+
+  const taintContextFor = (exec, args) => {
+    const sidRaw = exec?.agent?.session?.id ?? exec?.agent?.id ?? '';
+    const sid = typeof sidRaw === 'string' ? sidRaw.trim() : '';
+    const turnId = exec?.agent?.phase?.kind === 'running' && Number.isInteger(exec.agent.phase.turn) && exec.agent.phase.turn >= 1
+      ? exec.agent.phase.turn
+      : (sid ? sessionTurns.get(sid) : undefined);
+    const short = shortWincuName(exec?.name ?? '');
+    const isNavSetValue = short === 'set_value' && TAINT_NAV_ELEMENT_RE.test(String(args?.elementId ?? ''));
+
+    let targetOrigin = '';
+    if (!isNavSetValue && sid) {
+      const tabKey = extractExplicitBrowserTab(args);
+      if (tabKey && tabOrigins.has(`${sid}:${tabKey}`)) {
+        targetOrigin = tabOrigins.get(`${sid}:${tabKey}`);
+      } else if (isBrowserOnlyToolArgs(args)) {
+        targetOrigin = sessionLastOrigin.get(sid) || '';
+      }
+      if (!targetOrigin && isBrowserOnlyToolArgs(args) && typeof getTimeline === 'function') {
+        try {
+          const tl = getTimeline(sid, turnId);
+          const steps = Array.isArray(tl?.steps) ? tl.steps : [];
+          for (let i = steps.length - 1; i >= 0; i--) {
+            const orig = extractNormalizedOrigin(steps[i]?.origin || steps[i]?.url || '');
+            if (orig) {
+              targetOrigin = orig;
+              break;
+            }
+          }
+        } catch {}
+      }
+    }
+
+    return {
+      ...(sid ? { sessionId: sid } : {}),
+      ...(turnId !== undefined ? { turnId } : {}),
+      ...(targetOrigin ? { targetOrigin } : {}),
+    };
+  };
+
+  const clear = () => {
+    sessionTurns.clear();
+    tabOrigins.clear();
+    sessionLastOrigin.clear();
+    persistedScopes.clear();
+  };
+
+  return {
+    ledger,
+    syncPreStep,
+    onTurnEnd,
+    recordToolResult,
+    taintContextFor,
+    getScopeSnapshot: () => (persistedScopes.size > 0 ? buildScopeFileBody() : null),
+    clear,
+  };
+}
+
+export function createIdleHibernationController({
+  idleMs = 15 * 60 * 1000,
+  getGates,
+  onHibernate,
+  onHibernateConfirmed,
+  onCancelHibernate,
+  onWake,
+  now = Date.now,
+  checkIntervalMs,
+} = {}) {
+  const effectiveIdleMs = Number.isFinite(Number(idleMs)) && Number(idleMs) >= 0
+    ? Number(idleMs)
+    : 15 * 60 * 1000;
+  let hibernated = false;
+  let hibernatePending = false;
+  let hibernateRequestedAt = null;
+  let hibernateAckAt = null;
+  let hibernationCount = 0;
+  let lastActivityAt = now();
+  let lastHibernatedAt = null;
+  let blockedReason = null;
+  let timer = null;
+
+  const getState = () => ({
+    hibernated,
+    hibernatePending,
+    hibernateRequestedAt,
+    hibernateAckAt,
+    hibernationCount,
+    lastActivityAt,
+    lastHibernatedAt,
+    idleMs: effectiveIdleMs,
+    blockedReason,
+  });
+
+  const invokeSafe = (fn, state) => {
+    if (typeof fn !== 'function') return;
+    try {
+      const out = fn(state);
+      if (out && typeof out.then === 'function') out.catch(() => {});
+    } catch {}
+  };
+
+  const evaluateGates = () => {
+    let gates;
+    try {
+      gates = typeof getGates === 'function'
+        ? getGates()
+        : { activeToolCalls: 0, handoffState: 'idle', recordingActive: false, downloadsActive: false };
+    } catch {
+      return { ok: false, reason: 'gates_unavailable', gates: null };
+    }
+    if (!gates || typeof gates !== 'object') {
+      return { ok: false, reason: 'gates_unavailable', gates: null };
+    }
+    const activeCalls = Number(gates.activeToolCalls ?? 0);
+    if (!Number.isFinite(activeCalls) || activeCalls !== 0) {
+      return { ok: false, reason: 'active_tool_calls', gates };
+    }
+    const handoffState = typeof gates.handoffState === 'string' ? gates.handoffState : 'idle';
+    if (handoffState !== 'idle') {
+      return { ok: false, reason: 'handoff_active', gates };
+    }
+    if (gates.recordingActive === true) {
+      return { ok: false, reason: 'recording_active', gates };
+    }
+    if (gates.downloadsActive === true) {
+      return { ok: false, reason: 'downloads_active', gates };
+    }
+    return { ok: true, reason: null, gates };
+  };
+
+  const cancelPending = (reason) => {
+    if (!hibernatePending) {
+      blockedReason = reason;
+      return;
+    }
+    hibernatePending = false;
+    hibernateRequestedAt = null;
+    blockedReason = reason;
+    invokeSafe(onCancelHibernate ?? onWake, getState());
+  };
+
+  const confirmHibernate = (ackTimestamp, confirmedLastAt) => {
+    const current = now();
+    hibernatePending = false;
+    hibernated = true;
+    hibernationCount += 1;
+    hibernateAckAt = Number.isFinite(Number(ackTimestamp)) ? Number(ackTimestamp) : current;
+    lastHibernatedAt = confirmedLastAt !== undefined && confirmedLastAt !== null ? confirmedLastAt : current;
+    blockedReason = null;
+    invokeSafe(onHibernateConfirmed, getState());
+  };
+
+  const noteActivity = () => {
+    const current = now();
+    lastActivityAt = current;
+    blockedReason = null;
+    if (hibernated) {
+      hibernated = false;
+      hibernatePending = false;
+      hibernateRequestedAt = null;
+      invokeSafe(onWake, getState());
+    } else if (hibernatePending) {
+      hibernatePending = false;
+      hibernateRequestedAt = null;
+      invokeSafe(onCancelHibernate ?? onWake, getState());
+    }
+    return getState();
+  };
+
+  const checkNow = () => {
+    if (effectiveIdleMs <= 0) {
+      cancelPending('disabled');
+      return getState();
+    }
+    if (hibernated) return getState();
+    const current = now();
+    if (current - lastActivityAt < effectiveIdleMs) {
+      cancelPending(null);
+      return getState();
+    }
+    const gateCheck = evaluateGates();
+    if (!gateCheck.ok) {
+      cancelPending(gateCheck.reason);
+      return getState();
+    }
+    const gates = gateCheck.gates;
+
+    if (hibernatePending) {
+      const ackAt = Number(gates.hibernateAckAt);
+      if (
+        Number.isFinite(ackAt) &&
+        hibernateRequestedAt !== null &&
+        ackAt >= hibernateRequestedAt &&
+        gates.recordingActive !== true &&
+        gates.downloadsActive !== true
+      ) {
+        confirmHibernate(ackAt, gates.lastHibernatedAt ?? current);
+        return getState();
+      }
+      blockedReason = 'awaiting_ack';
+      return getState();
+    }
+
+    hibernatePending = true;
+    hibernateRequestedAt = current;
+    blockedReason = 'awaiting_ack';
+
+    let ackResult;
+    if (typeof onHibernate === 'function') {
+      try {
+        ackResult = onHibernate(getState());
+        if (ackResult && typeof ackResult.then === 'function') {
+          ackResult.catch(() => {});
+          ackResult = undefined;
+        }
+      } catch {
+        hibernatePending = false;
+        hibernateRequestedAt = null;
+        blockedReason = 'hibernate_request_failed';
+        return getState();
+      }
+    }
+
+    if (ackResult === true || (ackResult && typeof ackResult === 'object' && ackResult.ack === true)) {
+      const ackAt = ackResult && typeof ackResult === 'object' && Number.isFinite(Number(ackResult.hibernateAckAt))
+        ? Number(ackResult.hibernateAckAt)
+        : current;
+      const confirmedLastAt = ackResult && typeof ackResult === 'object' && ackResult.lastHibernatedAt !== undefined
+        ? ackResult.lastHibernatedAt
+        : current;
+      confirmHibernate(ackAt, confirmedLastAt);
+    }
+    return getState();
+  };
+
+  const start = () => {
+    if (timer || effectiveIdleMs <= 0) return;
+    const interval = Number.isFinite(Number(checkIntervalMs)) && Number(checkIntervalMs) > 0
+      ? Number(checkIntervalMs)
+      : Math.max(250, Math.min(30000, Math.floor(effectiveIdleMs / 3) || 250));
+    timer = setInterval(() => { checkNow(); }, interval);
+    timer.unref?.();
+  };
+
+  const stop = () => {
+    if (!timer) return;
+    clearInterval(timer);
+    timer = null;
+  };
+
+  return { noteActivity, checkNow, getState, start, stop };
+}
+
+export const SESSION_OVERRIDES_MAX_ENTRIES = 512;
+export const WEAKREF_SWEEP_THRESHOLD = 64;
+
+// Bounded LRU session-override cache (max 512) + WeakRef-tracked session/agent
+// registries that sweep dead WeakRefs whenever size exceeds 64 (I5-R4 Rank 6).
+export function createBoundedSessionStore({
+  maxOverrides = SESSION_OVERRIDES_MAX_ENTRIES,
+  weakRefSweepThreshold = WEAKREF_SWEEP_THRESHOLD,
+  createWeakRef = (obj) => new WeakRef(obj),
+} = {}) {
+  const overrideCap = Math.max(1, Number.isInteger(maxOverrides) ? maxOverrides : SESSION_OVERRIDES_MAX_ENTRIES);
+  const sweepThreshold = Math.max(1, Number.isInteger(weakRefSweepThreshold) ? weakRefSweepThreshold : WEAKREF_SWEEP_THRESHOLD);
+  const sessionOverrides = new Map();
+  const trackedSessions = new Map();
+  const trackedAgents = new Set();
+  const trackedAgentSet = new WeakSet();
+  const trackedAgentRefs = new WeakMap();
+
+  const getOverride = (sessionId) => {
+    if (!sessionId || !sessionOverrides.has(sessionId)) return undefined;
+    const val = sessionOverrides.get(sessionId);
+    // True LRU touch on read
+    sessionOverrides.delete(sessionId);
+    sessionOverrides.set(sessionId, val);
+    return val;
+  };
+
+  const setOverride = (sessionId, value) => {
+    if (!sessionId) return;
+    if (sessionOverrides.has(sessionId)) {
+      sessionOverrides.delete(sessionId);
+    }
+    sessionOverrides.set(sessionId, value);
+    while (sessionOverrides.size > overrideCap) {
+      const oldestKey = sessionOverrides.keys().next().value;
+      if (oldestKey !== undefined) sessionOverrides.delete(oldestKey);
+      else break;
+    }
+  };
+
+  const sweepDeadSessions = () => {
+    let removed = 0;
+    for (const [id, ref] of trackedSessions) {
+      if (ref?.deref?.() === undefined) {
+        trackedSessions.delete(id);
+        removed++;
+      }
+    }
+    return removed;
+  };
+
+  const sweepDeadAgents = () => {
+    let removed = 0;
+    for (const ref of [...trackedAgents]) {
+      if (ref?.deref?.() === undefined) {
+        trackedAgents.delete(ref);
+        removed++;
+      }
+    }
+    return removed;
+  };
+
+  const trackSession = (session) => {
+    if (!session || typeof session.id !== 'string' || !session.id) return;
+    if (trackedSessions.size > sweepThreshold) sweepDeadSessions();
+    trackedSessions.set(session.id, createWeakRef(session));
+    if (trackedSessions.size > sweepThreshold) sweepDeadSessions();
+  };
+
+  const getTrackedSession = (sessionId) => {
+    if (!sessionId) return undefined;
+    const ref = trackedSessions.get(sessionId);
+    const live = ref?.deref?.();
+    if (ref && !live) trackedSessions.delete(sessionId);
+    return live;
+  };
+
+  const trackAgent = (agent) => {
+    if (!agent || typeof agent !== 'object') return;
+    if (agent.session) trackSession(agent.session);
+    if (trackedAgentSet.has(agent)) return;
+    if (trackedAgents.size > sweepThreshold) sweepDeadAgents();
+    trackedAgentSet.add(agent);
+    const ref = createWeakRef(agent);
+    trackedAgentRefs.set(agent, ref);
+    trackedAgents.add(ref);
+    if (trackedAgents.size > sweepThreshold) sweepDeadAgents();
+  };
+
+  const untrackAgent = (agent) => {
+    if (!agent || typeof agent !== 'object') return;
+    const ref = trackedAgentRefs.get(agent);
+    if (ref) {
+      trackedAgentRefs.delete(agent);
+      trackedAgents.delete(ref);
+    }
+    trackedAgentSet.delete(agent);
+  };
+
+  const clear = () => {
+    trackedAgents.clear();
+    trackedSessions.clear();
+    sessionOverrides.clear();
+  };
+
+  return {
+    sessionOverrides,
+    trackedSessions,
+    trackedAgents,
+    getOverride,
+    setOverride,
+    sweepDeadSessions,
+    sweepDeadAgents,
+    trackSession,
+    getTrackedSession,
+    trackAgent,
+    untrackAgent,
+    clear,
+  };
+}
+
 export function bridgeConfig(config = {}, runtime = {}) {
   const settings = normalizeSettings(config);
   const isolated = settings.computerUseEnabled && settings.desktopTarget === 'hyperv';
@@ -166,11 +5569,14 @@ export function bridgeConfig(config = {}, runtime = {}) {
   const toolMode = settings.toolPreset === 'lazy' ? 'lazy' : settings.mode === 'lite' ? 'lite' : 'full';
   return {
     serverName: 'wincu', transport: 'stdio', command: process.execPath, args: [entry],
-    env: { ELECTRON_RUN_AS_NODE: '1', WCU_IMAGE_MODE: 'file', WCU_COMPUTER_USE_ENABLED: settings.computerUseEnabled?'1':'0', WCU_BROWSER_ENABLED: settings.browserEnabled?'1':'0', WCU_BROWSER_ATTACH_USER: settings.browserAttachUser?'1':'0', WCU_BROWSER_ATTACH_APP: settings.browserAttachApp, WCU_BROWSER_HEADLESS: settings.browserVisible?'0':'1', WCU_BROWSER_APP: settings.browserApp, ...(settings.browserApp === 'custom' && settings.browserPath ? { WCU_BROWSER_EXE: settings.browserPath } : {}), WCU_BROWSER_SIGNIN: settings.browserSignIn?'1':'0', WCU_BROWSER_SIGNIN_MODE: settings.browserSignInMode, WCU_BROWSER_SIGNIN_MATCH: settings.browserSignInMatch, WCU_BROWSER_SIGNIN_ISOLATION: settings.browserSignInIsolation, WCU_BROWSER_SIGNIN_SITES: JSON.stringify(settings.browserSignInSites), WCU_TOOL_MODE: toolMode, WCU_ENABLED_TOOLS: JSON.stringify(enabledToolsForSettings(settings)), WCU_SETTINGS_JSON: JSON.stringify(settings),
+    env: { ELECTRON_RUN_AS_NODE: '1', WCU_DSH_HOST: '1', ...(runtime.controlDir ? { WCU_CONTROL_DIR: runtime.controlDir } : {}), WCU_IMAGE_MODE: 'file', WCU_COMPUTER_USE_ENABLED: settings.computerUseEnabled?'1':'0', WCU_BROWSER_ENABLED: settings.browserEnabled?'1':'0', WCU_BROWSER_ATTACH_USER: settings.browserAttachUser?'1':'0', WCU_BROWSER_ATTACH_APP: settings.browserAttachApp, WCU_BROWSER_HEADLESS: settings.browserVisible?'0':'1', WCU_BROWSER_APP: settings.browserApp, ...(settings.browserApp === 'custom' && settings.browserPath ? { WCU_BROWSER_EXE: settings.browserPath } : {}), WCU_BROWSER_SIGNIN: settings.browserSignIn?'1':'0', WCU_BROWSER_SIGNIN_MODE: settings.browserSignInMode, WCU_BROWSER_SIGNIN_MATCH: settings.browserSignInMatch, WCU_BROWSER_SIGNIN_ISOLATION: settings.browserSignInIsolation, WCU_BROWSER_SIGNIN_SITES: JSON.stringify(settings.browserSignInSites), WCU_TOOL_MODE: toolMode, WCU_ENABLED_TOOLS: JSON.stringify(enabledToolsForSettings(settings)), WCU_SETTINGS_JSON: JSON.stringify(settings),
       ...(runtime.backgroundFile && !isolated ? {WCU_BACKGROUND_FILE:runtime.backgroundFile} : {}),
       ...(process.env.DSH_HOME ? { DSH_HOME: process.env.DSH_HOME } : {}),
       ...(runtime.approvalSecret ? {WCU_APPROVAL_SECRET: runtime.approvalSecret,WCU_APPROVAL_LEDGER:runtime.approvalLedger, WCU_HOST_PID: String(process.pid),WCU_HOST_EXECUTABLE:process.execPath, WCU_HOST_PORTS: (runtime.hostPorts ?? []).join('|'), WCU_HOST_PORT_FILE:runtime.hostPortFile, WCU_USER_TABS_FILE:runtime.userTabsFile} : {}),
       ...(runtime.configFile ? { WCU_CONFIG_FILE: runtime.configFile, WCU_STATE_FILE: runtime.stateFile } : {}),
+      ...(runtime.evictBrowserFile ? { WCU_EVICT_BROWSER_FILE: runtime.evictBrowserFile } : {}),
+      ...(runtime.taintScopeFile ? { WCU_TAINT_SCOPE_FILE: runtime.taintScopeFile } : {}),
+      ...(runtime.compactionEpochFile ? { WCU_COMPACTION_EPOCH_FILE: runtime.compactionEpochFile } : {}),
       ...(!isolated && settings.visualControlsEnabled ? Object.fromEntries(
         ['WCU_VISION_PYTHON','WCU_VISION_MODELS','WCU_VISION_DEVICE','WCU_VISION_FALLBACK_MODE'].filter(key=>process.env[key]).map(key=>[key,process.env[key]])
       ) : {}),
@@ -206,36 +5612,370 @@ export async function apply(ctx, config) {
   let pipeHeld=false;
   const releaseControlDir=await holdControlDir(root).then(release=>{pipeHeld=true;return release;},error=>{ctx.logger.warn('dsh-computer-use-win: control directory pipe unavailable: %s',error?.message??error);return ()=>{};});
   ctx.effect(()=>releaseControlDir);
-  const runtime = { configFile: path.join(root,'settings.json'), stateFile: path.join(root,'state.json'), backgroundFile: path.join(root,'background-desktop.json'), activityFile:path.join(root,'activity.json'), layoutFile:path.join(root,'overlay-layout.json'), userTabsFile:path.join(root,'user-tabs.json'), getLocale: () => getLocale() };
+  const runtime = { controlDir: root, configFile: path.join(root,'settings.json'), stateFile: path.join(root,'state.json'), handoffFile: path.join(root,'handoff.json'), handoffFocusFile: path.join(root,'handoff-focus.json'), evictBrowserFile: path.join(root,'evict-dead-browser.json'), backgroundFile: path.join(root,'background-desktop.json'), activityFile:path.join(root,'activity.json'), layoutFile:path.join(root,'overlay-layout.json'), userTabsFile:path.join(root,'user-tabs.json'), getLocale: () => getLocale() };
   runtime.approvalSecret = randomBytes(32).toString('base64url');
   runtime.approvalLedger=path.join(root,'approval-grants.json');
+  runtime.taintScopeFile = path.join(root, 'taint-scope.json');
+  runtime.compactionEpochFile = path.join(root, 'compaction-epoch.json');
   runtime.hostPorts = [];
+  let stopped = false;
+  let activity;
+  let idleController;
+  let learner = null;
+  const compactionAnchors = new Map();
+  const syncActivityCompactionEpoch = (sid, nextEpoch) => {
+    if (!activity || !sid) return;
+    const current = typeof activity.getCompactionEpoch === 'function'
+      ? activity.getCompactionEpoch(sid)
+      : 0;
+    const delta = Number.isSafeInteger(nextEpoch) && nextEpoch > current
+      ? (nextEpoch - current)
+      : 1;
+    activity.bumpCompactionEpoch?.(sid, delta);
+  };
+  const compactionEpochStore = createCompactionEpochStore({
+    maxSessions: 64,
+    epochFile: runtime.compactionEpochFile,
+    onEpochAdvance: syncActivityCompactionEpoch,
+  });
+  runtime.getCompactionWorkingAnchor = (sid) => {
+    const key = typeof sid === 'string' ? sid.trim() : '';
+    return key ? (compactionAnchors.get(key) ?? null) : null;
+  };
+  runtime.getCompactionEpoch = (sid) => compactionEpochStore.getEpoch(sid);
+  runtime.getCompactionEpochSnapshot = () => compactionEpochStore.getSnapshot();
+  let getLocale = () => systemLocale();
+  let runningSelection, connection;
+  let runningDesktop, runningSignIn, runningSignInSettings;
+  let selectionPending = 0, selectionRetry = { at: 0, delay: 0 };
+  const [camelTaintMod, crossLaneGuardMod, handoffStoreMod, diagnosticsMod, extInstallMod, policyMod, sessionToolsMod] = await Promise.all([
+    loadCamelTaintModule(),
+    loadCrossLaneGuardModule(),
+    loadHandoffStoreModule(),
+    loadDiagnosticsModule(),
+    loadBrowserExtensionInstallModule(),
+    loadPolicyModule(),
+    loadSessionToolsModule(),
+  ]);
+  const taintBridge = createHostTaintBridge({
+    taintLedger: camelTaintMod.createTaintLedger(),
+    taintScopeFile: runtime.taintScopeFile,
+    getTimeline: (sid, turn) => (Number.isInteger(turn) ? activity?.getTurnTimeline?.(sid, turn) : null)
+      ?? activity?.getTurnTimeline?.(sid)
+      ?? null,
+  });
+  runtime.taintLedger = taintBridge.ledger;
+  runtime.getTaintLedger = () => taintBridge.ledger;
+  runtime.taintContextFor = (exec, args) => taintBridge.taintContextFor(exec, args);
+  runtime.setUserScope = (sessionId, promptText, opts) => taintBridge.ledger.setUserScope(sessionId, promptText, opts);
+  runtime.clearTaintTurn = (sessionId, turnId) => taintBridge.onTurnEnd(sessionId, turnId);
+  const { installHostPolicy } = policyMod;
+  const {
+    SESSION_TOOLS_ROUTE,
+    isOfficialCuaTool,
+    normalizeDesktopEngine,
+    parseWincuCommandArgs,
+    parseWincuOpsSubcommand,
+    formatWincuCommandBlock,
+    foldWincuSessionEvents,
+    createSessionToolsProjectionUnit,
+    filterAssemblyForSession,
+    sessionToolDefinitions,
+    formatSessionToolsStatus,
+    wincuUsageText,
+    chatControlsDisabledText,
+    sessionChoicesActive,
+    effectiveSessionView,
+    chatStartsOn,
+    createSessionToolsHandler,
+  } = sessionToolsMod;
+  const dirtyLedger = typeof crossLaneGuardMod.createDirtyEditLedger === 'function'
+    ? crossLaneGuardMod.createDirtyEditLedger()
+    : (typeof crossLaneGuardMod.DirtyEditLedger === 'function' ? new crossLaneGuardMod.DirtyEditLedger() : null);
+  if (dirtyLedger) runtime.dirtyLedger = dirtyLedger;
+  ctx.effect(() => () => {
+    taintBridge.clear();
+    try { dirtyLedger?.clear?.(); } catch {}
+  });
+  const handoffStateListeners = new Set();
+  runtime.handoffSnapshot = null;
+  runtime.onHandoffStateChange = listener => {
+    if (typeof listener !== 'function') return () => {};
+    handoffStateListeners.add(listener);
+    return () => { handoffStateListeners.delete(listener); };
+  };
+  const handoffStore = handoffStoreMod.createHandoffStore({
+    controlDir: root,
+    watchInbox: true,
+    onFocusTarget: (record, meta) => {
+      if (stopped) return;
+      try {
+        const payload = writeHandoffFocusRequest(root, record, meta);
+        runtime.lastHandoffFocus = payload;
+        try { ctx.emit?.('wincu/handoff-focus', payload); } catch {}
+      } catch (error) {
+        logError(error);
+      }
+    },
+    onStateChange: (snapshot) => {
+      runtime.handoffSnapshot = snapshot;
+      if (!stopped) {
+        try { idleController?.noteActivity?.(); } catch {}
+        try { activity?.refresh?.(); } catch {}
+      }
+      for (const listener of [...handoffStateListeners]) {
+        try { listener(snapshot); } catch {}
+      }
+      try { ctx.emit?.('wincu/handoff-state', snapshot); } catch {}
+    },
+    onStopTurn: (record) => {
+      try {
+        for (const agent of ctx.get?.('agents')?.list?.() ?? []) {
+          if (!record?.sessionId || agent?.session?.id === record.sessionId || agent?.id === record.sessionId) {
+            if (typeof agent?.cancel === 'function') {
+              void Promise.resolve(agent.cancel({ kind: 'user' }, { keepInbox: true })).catch(() => {});
+            }
+          }
+        }
+      } catch {}
+    },
+  });
+  ctx.effect(() => () => { handoffStateListeners.clear(); handoffStore.close(); });
+  // Detach human handoff/pause waits from DSH's 90s MCP toolCallTimeoutMs.
+  let activeToolCalls = 0;
+  let hibernateRequestedAt = null;
+  const rawIdleHibernateMs = process.env.WCU_IDLE_HIBERNATE_MS;
+  const idleHibernateMs = rawIdleHibernateMs !== undefined && rawIdleHibernateMs !== ''
+    ? (Number.isFinite(Number(rawIdleHibernateMs)) && Number(rawIdleHibernateMs) >= 0 ? Number(rawIdleHibernateMs) : 15 * 60 * 1000)
+    : 15 * 60 * 1000;
+  const parseTimestampMs = (val) => {
+    if (typeof val === 'number') return Number.isFinite(val) && val > 0 ? val : null;
+    if (typeof val === 'string' && val.trim()) {
+      const asNum = Number(val.trim());
+      if (Number.isFinite(asNum) && asNum > 0) return asNum;
+      const parsed = Date.parse(val.trim());
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+    return null;
+  };
+  const readServerGateFlags = () => {
+    try {
+      const saved = JSON.parse(readFileSync(runtime.stateFile, 'utf8'));
+      const rawAck = parseTimestampMs(saved?.hibernateAckAt);
+      return {
+        recordingActive: Boolean(saved?.recordingActive || saved?.activeRecording),
+        downloadsActive: Boolean(saved?.downloadsActive || Number(saved?.activeDownloads) > 0),
+        serverActive: Number(saved?.active) > 0,
+        hibernateAckAt: rawAck,
+        lastHibernatedAt: saved?.lastHibernatedAt ?? null,
+      };
+    } catch {
+      return {
+        recordingActive: false,
+        downloadsActive: false,
+        serverActive: false,
+        hibernateAckAt: null,
+        lastHibernatedAt: null,
+      };
+    }
+  };
+  const clearHibernateRequest = () => {
+    if (stopped) return;
+    hibernateRequestedAt = null;
+    try {
+      atomicJson(runtime.configFile, desired);
+      lastWrittenConfigJson = desiredJson;
+    } catch (error) { logError(error); }
+  };
+  idleController = createIdleHibernationController({
+    idleMs: idleHibernateMs,
+    getGates: () => {
+      const flags = readServerGateFlags();
+      return {
+        activeToolCalls: activeToolCalls + (flags.serverActive ? 1 : 0),
+        handoffState: handoffStore.getSnapshot()?.state ?? 'idle',
+        recordingActive: flags.recordingActive,
+        downloadsActive: flags.downloadsActive,
+        hibernateAckAt: flags.hibernateAckAt,
+        lastHibernatedAt: flags.lastHibernatedAt,
+      };
+    },
+    onHibernate: (state) => {
+      if (stopped) return { ack: false };
+      hibernateRequestedAt = state.hibernateRequestedAt ?? Date.now();
+      try {
+        atomicJson(runtime.configFile, { ...desired, hibernateRequestedAt });
+        lastWrittenConfigJson = '';
+      } catch (error) { logError(error); }
+      return { ack: false, pending: true };
+    },
+    onHibernateConfirmed: () => {
+      if (stopped) return;
+      try { learningIntents.clear(); } catch {}
+      // Default soft hibernation NEVER unregisters the 26 MCP tools or closes any tabs.
+      // Only opt-in WCU_BRIDGE_HIBERNATE=1 disposes the stdio bridge AFTER real server ack.
+      if (process.env.WCU_BRIDGE_HIBERNATE === '1' && connection) {
+        const pending = updates.then(async () => {
+          const latestFlags = readServerGateFlags();
+          if (
+            stopped ||
+            activeToolCalls > 0 ||
+            latestFlags.serverActive ||
+            latestFlags.recordingActive ||
+            latestFlags.downloadsActive ||
+            !idleController.getState().hibernated
+          ) {
+            return;
+          }
+          const prev = connection;
+          connection = undefined;
+          runningSelection = runningDesktop = runningSignIn = runningSignInSettings = undefined;
+          if (prev) {
+            try { await prev.dispose(); } catch (error) { logError(error); }
+            try { await prev.await(); } catch {}
+          }
+        });
+        updates = pending.catch(() => {});
+      }
+    },
+    onCancelHibernate: () => {
+      clearHibernateRequest();
+    },
+    onWake: () => {
+      clearHibernateRequest();
+      if (process.env.WCU_BRIDGE_HIBERNATE === '1' && !connection) {
+        void applySettings(desired, desiredJson).catch(logError);
+      }
+    },
+  });
+  ctx.effect(() => () => { idleController.stop(); });
+  const hasInteractiveHandoffSurface = () => (
+    webServerSeen === true ||
+    desired.progressOverlayEnabled !== false ||
+    Boolean(runtime.browserExtension && desired.browserEnabled && desired.browserExtension)
+  );
+  try {
+    ctx.on?.('tools/execute', async (exec, next) => {
+      if (!isWincuTool(exec?.name)) return next();
+      activeToolCalls += 1;
+      idleController.noteActivity();
+      try {
+        const result = await next();
+        try {
+          const parsedArgs = parseExecArguments(exec?.arguments);
+          taintBridge.recordToolResult(exec, parsedArgs, result);
+          if (dirtyLedger) {
+            const sid = exec?.agent?.session?.id ?? exec?.agent?.id ?? '';
+            const short = shortWincuName(exec.name);
+            recordDirtyLedgerToolResult(dirtyLedger, {
+              sessionId: sid,
+              tool: short,
+              args: parsedArgs,
+              result,
+            });
+          }
+        } catch {}
+        return result;
+      } finally {
+        activeToolCalls = Math.max(0, activeToolCalls - 1);
+        idleController.noteActivity();
+      }
+    }, { global: true });
+    ctx.on?.('tools/execute', createHandoffExecuteMiddleware({
+      handoffStore,
+      isTargetTool: isWincuTool,
+      canSuspendForHuman: hasInteractiveHandoffSurface,
+    }), { global: true });
+    ctx.on?.('session/event', (session, event) => {
+      if (event?.type !== 'turn/end') return;
+      try { taintBridge.onTurnEnd(session?.id, event?.data?.turn); } catch {}
+      try { if (session?.id) compactionAnchors.delete(session.id); } catch {}
+      try {
+        if (session?.id && dirtyLedger) {
+          if (typeof dirtyLedger.clearTurn === 'function') dirtyLedger.clearTurn(session.id, event?.data?.turn);
+          else if (typeof dirtyLedger.clearSession === 'function') dirtyLedger.clearSession(session.id);
+        }
+      } catch {}
+      const currentHandoff = handoffStore.getSnapshot()?.current;
+      if (!currentHandoff) return;
+      if (!currentHandoff.sessionId || currentHandoff.sessionId === session?.id) {
+        handoffStore.markTurnEnded(currentHandoff.handoffId);
+      }
+    }, { global: true });
+  } catch {}
   // The last body written, so a deleted file can be written again (#115).
   const writeHostPorts=body=>{atomicJson(runtime.hostPortFile,body);runtime.hostPortBody=body;};
   const writeHostPortsAsync=async body=>{await atomicJsonAsync(runtime.hostPortFile,body);runtime.hostPortBody=body;};
-  runtime.hostPortFile=path.join(root,'host-ports.json');writeHostPorts({ports:[],pending:true});let webServerSeen=false,hostPortsDisposed=false;const settleNoWebServer=setTimeout(()=>{if(!webServerSeen&&!hostPortsDisposed)void writeHostPortsAsync({ports:[]}).catch(logError);},1500);settleNoWebServer.unref?.();ctx.effect(()=>()=>{hostPortsDisposed=true;clearTimeout(settleNoWebServer);});
+  runtime.hostPortFile=path.join(root,'host-ports.json');
+  writeHostPorts({ports:[],pending:true});
+  let webServerSeen=false,hostPortsDisposed=false,hostPortsSettled=false,hostPortsSettling=false;
+  let settleReadyTimer;
+  const clearHostPortSettleTimers=()=>{
+    clearTimeout(settleNoWebServer);
+    if(settleReadyTimer){clearTimeout(settleReadyTimer);settleReadyTimer=undefined;}
+  };
+  const settleEmptyHostPorts=async()=>{
+    if(webServerSeen||hostPortsDisposed||hostPortsSettled||hostPortsSettling)return;
+    hostPortsSettling=true;
+    try{
+      await writeHostPortsAsync({ports:[]});
+      if(hostPortsDisposed)return;
+      if(webServerSeen){
+        if(!runtime.hostPorts.length){
+          try{writeHostPorts({ports:[],pending:true});}catch(error){logError(error);}
+        }
+        return;
+      }
+      hostPortsSettled=true;
+      clearHostPortSettleTimers();
+    }catch(error){
+      logError(error);
+    }finally{
+      hostPortsSettling=false;
+    }
+  };
+  const settleNoWebServer=setTimeout(()=>{void settleEmptyHostPorts();},1500);
+  settleNoWebServer.unref?.();
+  try{
+    ctx.on?.('ready',()=>{
+      if(webServerSeen||hostPortsDisposed||hostPortsSettled||settleReadyTimer)return;
+      settleReadyTimer=setTimeout(()=>{settleReadyTimer=undefined;void settleEmptyHostPorts();},200);
+      settleReadyTimer.unref?.();
+    },{global:true});
+  }catch{}
+  ctx.effect(()=>()=>{hostPortsDisposed=true;clearHostPortSettleTimers();});
   // "Report a problem" on the settings page: the page posts here, the export
   // writes the diagnostics file, then opens the Downloads folder and the
   // new-issue page (diagnostics.mjs).
-  const callLog = installCallLog(ctx);
+  const callLog = diagnosticsMod.installCallLog(ctx);
   const pluginRoot = fileURLToPath(new URL('..', import.meta.url));
   // #112: the DSH browser extension needs no step from the user. This user's
   // native host is registered (and the extension folder refreshed) in the
   // background whenever the setting is on; a plugin that tests run is never
   // set up (extensionSetupAllowed).
   let profileHome; try { profileHome = ctx.get?.('profileContext')?.home; } catch {}
-  if (extensionSetupAllowed({ pluginRoot, home: profileHome })) {
-    const paths = extensionPaths();
-    runtime.browserExtension = { pipe: extensionPipe(), secretFile: paths.secretFile, seenFile: paths.seenFile, stateFile: path.join(root, 'browser-extension.json') };
+  if (extInstallMod.extensionSetupAllowed({ pluginRoot, home: profileHome })) {
+    const paths = extInstallMod.extensionPaths();
+    runtime.browserExtension = { pipe: extInstallMod.extensionPipe(), secretFile: paths.secretFile, seenFile: paths.seenFile, stateFile: path.join(root, 'browser-extension.json') };
   }
-  const extensionHost = createExtensionHostSetup({
-    install: browsers => installExtensionHost({ pluginRoot, executable: process.execPath, browsers }),
+  const extensionHost = createSerializedExtensionHostController({
+    install: (browsers, { force = false, native = true } = {}) => installExtensionHostWithStampCache({
+      pluginRoot,
+      executable: process.execPath,
+      browsers,
+      native,
+      force,
+      install: extInstallMod.installExtensionHost,
+    }),
+    browsersFor: settings => resolveExtensionBrowsersFor(settings),
     logger: ctx.logger,
+    allowNodeFallback: true,
   });
   const ensureExtensionHost = settings => {
-    if (!runtime.browserExtension || !settings.browserEnabled || !settings.browserExtension) return;
-    extensionHost.ensure(settings);
+    if (!runtime.browserExtension || !settings.browserEnabled || !settings.browserExtension) return null;
+    return extensionHost.ensure(settings);
   };
+  const forceExtensionHostSetup = (settings, opts) => extensionHost.forceSetup(settings, opts);
   let firstBridgeStartupMs;
   const collectDiagnostics = async () => {
     const profiles = ctx.get?.('desktopProfiles');
@@ -251,25 +5991,25 @@ export async function apply(ctx, config) {
       Promise.resolve(extensionHost.getResult()).catch(() => null),
       new Promise(resolve => { setupTimer = setTimeout(() => resolve(null), 200); setupTimer.unref?.(); }),
     ]).finally(() => clearTimeout(setupTimer));
-    const browserExtension = runtime.browserExtension ? browserExtensionDiagnostics({
+    const browserExtension = runtime.browserExtension ? diagnosticsMod.browserExtensionDiagnostics({
       hostDir: path.dirname(runtime.browserExtension.secretFile),
       stateFile: runtime.browserExtension.stateFile,
       nativeHostIssue: setupResult?.nativeHostIssue,
     }) : undefined;
-    return exportDiagnostics({ version, settings: desired, calls: callLog.list(), host: desktop ? 'DSH Desktop' : 'DSH',
+    return diagnosticsMod.exportDiagnostics({ version, settings: desired, calls: callLog.list(), host: desktop ? 'DSH Desktop' : 'DSH',
       mcpClient: support.version, bridge: { ...bridgeDiagnostics(bridge, connection, ctx.tools, enabledToolsForSettings(desired).length, support.peerMismatches),
         liveAdapterCount: liveAdapters.size, firstBridgeStartupMs },
       browserExtension,
-      dshLocale: getLocale(), installSpec: readInstallSpec(pluginRoot, current?.dir ?? profile?.dir),
+      dshLocale: getLocale(), installSpec: diagnosticsMod.readInstallSpec(pluginRoot, current?.dir ?? profile?.dir),
       secrets: [runtime.approvalSecret], serverPath: fileURLToPath(new URL('./server.mjs', import.meta.url)) });
   };
   let desired = normalizeSettings(config), desiredJson = JSON.stringify(desired), desiredKey = toolSelectionKey(desired), lastWrittenConfigJson = desiredJson;
-  const sessionOverrides = new Map();
+  const sessionStore = createBoundedSessionStore({
+    maxOverrides: SESSION_OVERRIDES_MAX_ENTRIES,
+    weakRefSweepThreshold: WEAKREF_SWEEP_THRESHOLD,
+  });
+  const { sessionOverrides, trackedSessions, trackedAgents } = sessionStore;
   const sessionQueues = new Map();
-  const trackedSessions = new Map();
-  const trackedAgents = new Set();
-  const trackedAgentSet = new WeakSet();
-  const trackedAgentRefs = new WeakMap();
   const agentRestrictions = new WeakMap();
   const syncingAgents = new WeakSet();
   const enqueueSessionMutation = (sessionId, fn) => {
@@ -321,9 +6061,7 @@ export async function apply(ctx, config) {
     return undefined;
   };
   const trackSession = session => {
-    if (session && typeof session.id === 'string' && session.id) {
-      trackedSessions.set(session.id, new WeakRef(session));
-    }
+    sessionStore.trackSession(session);
   };
   const findSession = sessionId => {
     if (!sessionId) return undefined;
@@ -331,38 +6069,58 @@ export async function apply(ctx, config) {
       const fromStore = ctx.get?.('sessions')?.get?.(sessionId);
       if (fromStore) return fromStore;
     } catch {}
-    const ref = trackedSessions.get(sessionId);
-    const live = ref?.deref();
-    if (ref && !live) trackedSessions.delete(sessionId);
-    return live;
+    return sessionStore.getTrackedSession(sessionId);
   };
   const trackAgent = agent => {
-    if (!agent || typeof agent !== 'object') return;
-    if (agent.session) trackSession(agent.session);
-    if (trackedAgentSet.has(agent)) return;
-    trackedAgentSet.add(agent);
-    const ref = new WeakRef(agent);
-    trackedAgentRefs.set(agent, ref);
-    trackedAgents.add(ref);
+    sessionStore.trackAgent(agent);
+  };
+  // Detect verifiable prior CUWin usage once at startup; record first real tool use for future sessions.
+  const priorCuwinUsageAtBoot = detectPriorCuwinUsage({ env: process.env }).hasEvidence;
+  const getPriorCuwinUsage = () => priorCuwinUsageAtBoot;
+  let recordedToolUseThisBoot = false;
+  try {
+    ctx.on?.('tools/result', (exec, result) => {
+      if (recordedToolUseThisBoot || result?.isError) return;
+      const short = isWincuTool(exec?.name) ? shortWincuName(exec.name) : '';
+      if (!short || short === 'health' || short === 'tools') return;
+      recordedToolUseThisBoot = true;
+      recordCuwinToolUse({ env: process.env });
+    }, { global: true });
+  } catch {}
+  // Detect DSH 0.3+ built-in Computer Use (cuaEnabled service or registered cua tools).
+  let officialCuaServiceActive = false;
+  const isOfficialCuaAvailable = () => {
+    if (officialCuaServiceActive) return true;
+    try {
+      if (typeof ctx.tools?.schemas === 'function') {
+        return ctx.tools.schemas().some(t => isOfficialCuaTool(t?.name));
+      }
+    } catch {}
+    return false;
   };
   // Settings decide; a conversation's own choice narrows them only while the
   // chat switch is on in settings (effectiveSessionView).
-  const viewForOverride = (override, fallback) => effectiveSessionView(override, desired, fallback);
+  const viewForOverride = (override, fallback) => effectiveSessionView(override, desired, fallback, {
+    officialCuaAvailable: isOfficialCuaAvailable(),
+    priorCuwinUsage: getPriorCuwinUsage(),
+  });
   // Command rows read in DSH's language. getLocale is declared further down;
   // a call that comes before it exists reads the system language.
   const statusLocale = () => { try { return getLocale(); } catch { return systemLocale(); } };
   const statusFor = view => formatSessionToolsStatus(view, desired, statusLocale());
   // A chat's own recorded choice (null where it made none).
   const ownOverride = ({ resolvedSession, resolvedId, excludeCommandId, excludeOpenSlashCommands, fallback }) => {
-    let override = resolvedId ? sessionOverrides.get(resolvedId) : undefined;
+    let override = resolvedId ? sessionStore.getOverride(resolvedId) : undefined;
     if (override === undefined && resolvedSession) {
       const projected = !excludeCommandId && !excludeOpenSlashCommands
         ? ctx.get?.('sessionProjections')?.stateOf?.(resolvedSession, 'wincu')
         : undefined;
       const folded = projected ?? foldWincuSessionEvents(sessionEvents(resolvedSession), desired, { excludeCommandId, excludeOpenSlashCommands, fallback });
-      if (folded.computerUse !== null || folded.browser !== null) {
+      if (folded.computerUse !== null || folded.browser !== null
+        || normalizeDesktopEngine(folded.desktopEngine) !== null
+        || typeof folded.controlEnabled === 'boolean') {
         override = folded;
-        if (resolvedId) sessionOverrides.set(resolvedId, folded);
+        if (resolvedId) sessionStore.setOverride(resolvedId, folded);
       }
     }
     return override;
@@ -379,11 +6137,19 @@ export async function apply(ctx, config) {
     if (parent) {
       const parentFallback = chatFallback(parent, depth + 1);
       const own = ownOverride({ resolvedSession: parent, resolvedId: parent.id ?? parentId, fallback: parentFallback });
-      return { computerUse: own?.computerUse ?? parentFallback.computerUse, browser: own?.browser ?? parentFallback.browser };
+      const parentView = effectiveSessionView(own, { ...desired, showChatControls: true }, parentFallback, {
+        officialCuaAvailable: isOfficialCuaAvailable(),
+      });
+      return {
+        computerUse: own?.computerUse ?? parentFallback.computerUse,
+        browser: own?.browser ?? parentFallback.browser,
+        desktopEngine: normalizeDesktopEngine(own?.desktopEngine) ?? parentFallback.desktopEngine,
+        controlEnabled: parentView.enabled,
+      };
     }
     const since = desired.chatDefaultSince, createdAt = header?.createdAt;
     const on = chatStartsOn(desired) || (since > 0 && Number.isFinite(createdAt) && createdAt < since);
-    return { computerUse: on, browser: on };
+    return { computerUse: on, browser: on, desktopEngine: normalizeDesktopEngine(desired.desktopEngine) ?? 'wincu', controlEnabled: on };
   };
   const resolveSessionState = ({ sessionId, session, agent, excludeCommandId, excludeOpenSlashCommands } = {}) => {
     const resolvedSession = session ?? agent?.session ?? (sessionId ? findSession(sessionId) : undefined);
@@ -391,12 +6157,12 @@ export async function apply(ctx, config) {
     if (resolvedSession) trackSession(resolvedSession);
     const fallback = chatFallback(resolvedSession);
     const override = ownOverride({ resolvedSession, resolvedId, excludeCommandId, excludeOpenSlashCommands, fallback });
-    const { computerUse, browser } = viewForOverride(override, fallback);
-    return { computerUse, browser, fallback };
+    const view = viewForOverride(override, fallback);
+    return { ...view, fallback };
   };
   const resolveSessionToolsView = sessionId => {
     const { fallback } = resolveSessionState({ sessionId });
-    return viewForOverride(sessionId ? sessionOverrides.get(sessionId) : undefined, fallback);
+    return viewForOverride(sessionId ? sessionStore.getOverride(sessionId) : undefined, fallback);
   };
   const syncAgentRestriction = agent => {
     const unchanged = () => ({ changed: false, ready: agent ? agentRestrictions.get(agent)?.ready : undefined });
@@ -407,16 +6173,16 @@ export async function apply(ctx, config) {
     if (!canInject && typeof agent.ctx.tools?.restrict !== 'function') return unchanged();
     syncingAgents.add(agent);
     try {
-      const { computerUse, browser } = resolveSessionState({ agent, session: agent.session, sessionId: agent.session?.id ?? agent.id });
+      const { wincuDesktop, browser } = resolveSessionState({ agent, session: agent.session, sessionId: agent.session?.id ?? agent.id });
       // DSH 0.3 permits denying names before registration. Its PTC root only
       // lists run_code, so enumerating getAll() would miss program bindings.
       const registeredWincu = typeof ctx.tools.schemas === 'function'
         ? ctx.tools.schemas().map(t => t.name).filter(isWincuTool)
         : TOOL_NAMES.map(name => 'mcp__wincu__windows_computer_use_' + name);
       let denyList = [];
-      if (!computerUse && !browser) {
+      if (!wincuDesktop && !browser) {
         denyList = registeredWincu;
-      } else if (!computerUse && browser) {
+      } else if (!wincuDesktop && browser) {
         denyList = registeredWincu.filter(name => DESKTOP_ONLY_TOOLS.has(shortWincuName(name)));
       }
       denyList.sort();
@@ -462,6 +6228,16 @@ export async function apply(ctx, config) {
       if (!filterSessionId || id === filterSessionId) syncAgentRestriction(agent);
     }
   };
+  try {
+    ctx.inject?.(['cuaEnabled'], () => {
+      officialCuaServiceActive = true;
+      syncAllAgents();
+      return () => {
+        officialCuaServiceActive = false;
+        syncAllAgents();
+      };
+    });
+  } catch {}
   const appendSessionChoice = async (session, choice, text) => {
     const commandId = `wcu-http-${randomUUID()}`;
     await session.append('command/run', {
@@ -471,16 +6247,26 @@ export async function apply(ctx, config) {
   };
   const setSessionTools = (sessionId, patch) => enqueueSessionMutation(sessionId, async () => {
     const { fallback } = resolveSessionState({ sessionId, excludeOpenSlashCommands: true });
-    const prevOverride = sessionOverrides.get(sessionId);
+    const prevOverride = sessionStore.getOverride(sessionId);
+    const nextEngine = normalizeDesktopEngine(patch.desktopEngine) ?? normalizeDesktopEngine(prevOverride?.desktopEngine);
+    const nextControlEnabled = typeof patch.controlEnabled === 'boolean'
+      ? patch.controlEnabled
+      : (typeof prevOverride?.controlEnabled === 'boolean' ? prevOverride.controlEnabled : null);
     const nextOverride = {
       computerUse: typeof patch.computerUse === 'boolean' ? patch.computerUse : (prevOverride?.computerUse ?? null),
       browser: typeof patch.browser === 'boolean' ? patch.browser : (prevOverride?.browser ?? null),
+      ...(nextEngine ? { desktopEngine: nextEngine } : {}),
+      ...(typeof nextControlEnabled === 'boolean' ? { controlEnabled: nextControlEnabled } : {}),
     };
-    sessionOverrides.set(sessionId, nextOverride);
+    sessionStore.setOverride(sessionId, nextOverride);
     const session = findSession(sessionId);
     if (session && typeof session.append === 'function') {
       const folded = foldWincuSessionEvents(sessionEvents(session), desired, { excludeOpenSlashCommands: true, fallback });
-      if (folded.computerUse !== nextOverride.computerUse || folded.browser !== nextOverride.browser) {
+      const foldedControlEnabled = typeof folded.controlEnabled === 'boolean' ? folded.controlEnabled : null;
+      if (folded.computerUse !== nextOverride.computerUse
+        || folded.browser !== nextOverride.browser
+        || (normalizeDesktopEngine(folded.desktopEngine) ?? null) !== (nextEngine ?? null)
+        || foldedControlEnabled !== nextControlEnabled) {
         try {
           await appendSessionChoice(session, nextOverride, statusFor(viewForOverride(nextOverride, fallback)));
         } catch (error) {
@@ -530,6 +6316,48 @@ export async function apply(ctx, config) {
       else delete prompt.assemble;
     };
   });
+  // Guard tool selection and recheck at dispatch. A command can switch engines
+  // between these stages, or while an earlier call is still running.
+  ctx.inject(['tools'], owner => {
+    if (typeof owner.tools?.guard !== 'function') return;
+    const running = new Map();
+    const checkEngine = exec => {
+      const name = String(exec?.name ?? '');
+      const official = isOfficialCuaTool(name);
+      if (!official && !isWincuTool(name)) return;
+      const agent = exec.agent;
+      const id = agent?.session?.id ?? agent?.id;
+      if (agent && disposedAgents.has(agent)) return 'WCU_CONTROL_DISABLED_IN_SESSION: This session ended.';
+      const state = resolveSessionState({ agent, session: agent?.session, sessionId: id });
+      if (official && !state.officialDesktop) {
+        return state.wincuDesktop || state.browser
+          ? 'WCU_ENGINE_WINCU_ACTIVE: This conversation uses the CUWin plugin.'
+          : 'WCU_DESKTOP_DISABLED_IN_SESSION: DSH Official is off in this conversation.';
+      }
+      if (!official && !state.wincuDesktop && !state.browser) {
+        return state.officialDesktop
+          ? 'WCU_ENGINE_OFFICIAL_ACTIVE: This conversation uses DSH Official. CUWin is paused.'
+          : 'WCU_CONTROL_DISABLED_IN_SESSION: CUWin is off in this conversation.';
+      }
+      const active = running.get(id);
+      if (active && active.official !== official) {
+        return 'WCU_ENGINE_BUSY: The previous engine is still finishing a call. Wait for it to finish before retrying.';
+      }
+    };
+    owner.on('tools/execute', async (exec, next) => {
+      const official = isOfficialCuaTool(exec.name);
+      if (!official && !isWincuTool(exec.name)) return next();
+      const denial = checkEngine(exec);
+      if (denial) throw Error(denial);
+      const id = exec.agent?.session?.id ?? exec.agent?.id;
+      const active = running.get(id) ?? { official, count: 0 };
+      active.count++;
+      running.set(id, active);
+      try { return await next(); }
+      finally { if (--active.count === 0) running.delete(id); }
+    }, { global: true });
+    return owner.tools.guard(checkEngine);
+  });
   ctx.inject(['tools'], owner => {
     const registry = owner.tools;
     // 0.2.2 executors read declarations from definitions(scope, toolSet) outside
@@ -561,30 +6389,125 @@ export async function apply(ctx, config) {
         try { entry.dispose?.(); } catch {}
       }
     }
-    trackedAgents.clear();
-    trackedSessions.clear();
-    sessionOverrides.clear();
+    sessionStore.clear();
     sessionQueues.clear();
   });
 
+  const doctorProbes = createHostDoctorProbes({
+    getDesired: () => desired,
+    getBridgeDiag: (_settings, configuredTools) => bridgeDiagnostics(bridge, connection, ctx.tools, configuredTools, support.peerMismatches),
+    getConnection: () => connection,
+    getSelectionPending: () => selectionPending,
+    root,
+    runtime,
+    getExtensionHostResult: () => extensionHost.getResult?.(),
+    getHandoffSnapshot: () => handoffStore.getSnapshot(),
+    getHibernationState: () => idleController.checkNow(),
+  });
+  const doctorFixHandlers = {
+    restart_bridge: async () => {
+      await applySettings(desired, desiredJson, { forceRestart: true });
+      return { ok: true, action: 'restart_bridge', restarted: true };
+    },
+    restore_control_dir: async () => {
+      const restored = restoreControlFiles({ throwOnError: true });
+      doctorProbes.invalidateCache?.();
+      if (!probeDirWritable(root)) {
+        throw new Error('WCU_CONTROL_DIR_UNWRITABLE: control directory is not writable');
+      }
+      return { ok: true, action: 'restore_control_dir', restored };
+    },
+    repair_native_host: async () => {
+      const latest = (() => { try { return readSavedConfig() ?? desired; } catch { return desired; } })();
+      if (!runtime.browserExtension) {
+        return { ok: true, action: 'repair_native_host', skipped: true, reason: 'extension_setup_disabled' };
+      }
+      const res = await forceExtensionHostSetup(latest, { allowNodeFallback: true });
+      doctorProbes.invalidateCache?.({ preserveWritable: true });
+      const fallbackToNodeHost = Boolean(res?.fallbackToNodeHost);
+      return {
+        ok: !res?.nativeHostIssue,
+        action: 'repair_native_host',
+        ...(fallbackToNodeHost ? { fallbackToNodeHost: true } : {}),
+        ...(res?.nativeHostIssue ? { error: 'NATIVE_HOST_REPAIR_FAILED', nativeHostIssue: res.nativeHostIssue } : {}),
+        result: res ?? null,
+      };
+    },
+    register_custom_browser: createRegisterCustomBrowserHandler({
+      getLatestSettings: () => { try { return readSavedConfig() ?? desired; } catch { return desired; } },
+      isExtensionSetupEnabled: () => Boolean(runtime.browserExtension),
+      setupExtensionHost: (latest) => forceExtensionHostSetup(latest),
+      resolveBrowserId: (browserPath) => resolveCustomExtensionBrowser(browserPath),
+    }),
+    probe_target_page: async () => {
+      const [target, ext] = await Promise.all([
+        doctorProbes.targetProbe(),
+        doctorProbes.extensionConnection().catch(() => null),
+      ]);
+      return {
+        ok: true,
+        action: 'probe_target_page',
+        probedAt: Date.now(),
+        target,
+        ...(ext ? { extensionConnected: Boolean(ext.connected) } : {}),
+      };
+    },
+    evict_dead_browser: async ({ browserId } = {}) => {
+      const payload = {
+        requestId: randomUUID(),
+        action: 'evict_dead_browser',
+        browserId: typeof browserId === 'string' && browserId.trim() ? browserId.trim() : null,
+        requestedAt: Date.now(),
+      };
+      atomicJson(runtime.evictBrowserFile, payload);
+      runtime.lastEvictRequest = payload;
+      syncAllAgents();
+      await applySettings(desired, desiredJson, { forceRestart: true });
+      return {
+        ok: true,
+        action: 'evict_dead_browser',
+        evicted: payload.browserId ?? 'all',
+        requestId: payload.requestId,
+        requestedAt: payload.requestedAt,
+        bridgeRefreshed: true,
+      };
+    },
+  };
+  const runDoctorNow = async () => {
+    const { runFourLayerDoctor } = await import('./doctor.mjs');
+    return await runFourLayerDoctor(doctorProbes, {
+      fixHandlers: doctorFixHandlers,
+      locale: statusLocale(),
+      redact: (value) => typeof value === 'string' && runtime.approvalSecret ? value.replaceAll(runtime.approvalSecret, '[REDACTED]') : value,
+    });
+  };
+
   ctx.inject(['webServer'], owner => {
-    webServerSeen=true;clearTimeout(settleNoWebServer);
+    webServerSeen=true;clearHostPortSettleTimers();
     try { if(!owner.webServer.port)writeHostPorts({ports:[],pending:true}); }
     catch (error) { logError(error); }
     let timer;
+    let updating=false;
     const update=async()=>{
+      if (updating) return;
       const port=owner.webServer.port;
       if (!port) return;
-      if (!runtime.hostPorts.includes(String(port))) {
-        const ports = [String(port)];
-        if (hostPortsDisposed) return;
-        await writeHostPortsAsync({ ports });
-        if (hostPortsDisposed) return;
-        runtime.hostPorts = ports;
+      const portStr = String(port);
+      if (runtime.hostPortBody?.pending || !runtime.hostPorts.includes(portStr)) {
+        updating = true;
+        try {
+          const ports = [portStr];
+          if (hostPortsDisposed) return;
+          await writeHostPortsAsync({ ports });
+          if (hostPortsDisposed) return;
+          runtime.hostPorts = ports;
+        } finally {
+          updating = false;
+        }
       }
       clearInterval(timer);timer=undefined;
     };
-    owner.effect(()=>{timer=setInterval(()=>{void update().catch(logError);},250);timer.unref();return ()=>clearInterval(timer);});
+    owner.effect(()=>{timer=setInterval(()=>{void update().catch(logError);},50);timer.unref();return ()=>clearInterval(timer);});
     void update().catch(logError);
     const registerRoute = (path, handle) => owner.effect(() => {
       try {
@@ -604,31 +6527,50 @@ export async function apply(ctx, config) {
       }
     });
     if (typeof owner.webServer.register === 'function') owner.effect(() => {
-      try { return owner.webServer.register({ kind: 'exact', path: DIAGNOSTICS_ROUTE, handler: createDiagnosticsHandler({ collect: collectDiagnostics, logger: owner.logger }) }); }
+      try {
+        return owner.webServer.register({
+          kind: 'exact',
+          path: DIAGNOSTICS_ROUTE,
+          handler: createLazyRouteHandler(async () => {
+            const { createDiagnosticsHandler } = await loadDiagnosticsModule();
+            return createDiagnosticsHandler({ collect: collectDiagnostics, logger: owner.logger });
+          }),
+        });
+      }
       catch (error) { owner.logger.warn('dsh-computer-use-win: the problem-report route is unavailable: %s', error?.message ?? error); return () => {}; }
     });
     if (typeof owner.webServer.register === 'function') {
-      registerRoute(HYPERV_ROUTE, createHypervSetupHandler({ settings: () => desired, reconnect: (target, backend) => applySettings(desired, desiredJson, { target, backend }) }));
-      registerRoute(RESTART_ROUTE, createRestartHandler({ logger: owner.logger }));
+      registerRoute(HYPERV_ROUTE, createHostHypervRoute({ settings: () => desired, reconnect: (target, backend) => applySettings(desired, desiredJson, { target, backend }) }));
+      registerRoute(RESTART_ROUTE, createLazyRouteHandler(async () => {
+        const { createRestartHandler } = await import('./restart.mjs');
+        return createRestartHandler({ logger: owner.logger });
+      }));
     }
     // One update handler for this host: the folder check asks it whether an
     // update (started from another window, or at startup) is running.
-    const npmUpdate = createNpmUpdateHandler({
-      getProfile: () => owner.get('profileContext'),
-      agentsRunning: () => owner.get('agents')?.list().some(agent => agent?.status === 'running') ?? false,
+    let npmUpdateInstance = null;
+    const npmUpdateHandler = createLazyRouteHandler(async () => {
+      const { createNpmUpdateHandler } = await import('./npm-update.mjs');
+      npmUpdateInstance = createNpmUpdateHandler({
+        getProfile: () => owner.get('profileContext'),
+        agentsRunning: () => owner.get('agents')?.list().some(agent => agent?.status === 'running') ?? false,
+      });
+      return npmUpdateInstance;
     });
-    if (typeof owner.webServer.register === 'function') owner.effect(() => {
-      try { return owner.webServer.register({ kind: 'exact', path: UPDATE_READY_ROUTE, handler: createUpdateReadyHandler({ logger: owner.logger, busy: npmUpdate.busy }) }); }
-      catch (error) { owner.logger.warn('dsh-computer-use-win: the update check route is unavailable: %s', error?.message ?? error); return () => {}; }
-    });
-    if (typeof owner.webServer.register === 'function') owner.effect(() => {
-      try { return owner.webServer.register({ kind: 'exact', path: VISION_CHECK_ROUTE, handler: createVisionCheckHandler({ settings: () => desired }) }); }
-      catch (error) { owner.logger.warn('dsh-computer-use-win: the icon recognition check route is unavailable: %s', error?.message ?? error); return () => {}; }
-    });
-    if (typeof owner.webServer.register === 'function') owner.effect(() => {
-      try { return owner.webServer.register({ kind: 'exact', path: BROWSER_CHECK_ROUTE, handler: createBrowserCheckHandler({ settings: readSavedConfig }) }); }
-      catch (error) { owner.logger.warn('dsh-computer-use-win: the browser check route is unavailable: %s', error?.message ?? error); return () => {}; }
-    });
+    if (typeof owner.webServer.register === 'function') {
+      registerRoute(UPDATE_READY_ROUTE, createLazyRouteHandler(async () => {
+        const { createUpdateReadyHandler } = await import('./update-guard.mjs');
+        return createUpdateReadyHandler({ logger: owner.logger, busy: () => Boolean(npmUpdateInstance?.busy?.()) });
+      }));
+      registerRoute(VISION_CHECK_ROUTE, createLazyRouteHandler(async () => {
+        const { createVisionCheckHandler } = await import('./vision-check.mjs');
+        return createVisionCheckHandler({ settings: () => desired });
+      }));
+      registerRoute(BROWSER_CHECK_ROUTE, createLazyRouteHandler(async () => {
+        const { createBrowserCheckHandler } = await import('./browser-check.mjs');
+        return createBrowserCheckHandler({ settings: readSavedConfig });
+      }));
+    }
     if (typeof owner.webServer.register === 'function') {
       const isSignInClearBusy = () => {
         if (owner.get('agents')?.list().some(agent => agent?.status === 'running')) return true;
@@ -641,71 +6583,112 @@ export async function apply(ctx, config) {
         }
         return false;
       };
-      registerRoute(BROWSER_SIGNIN_ROUTE, createBrowserSignInHandler({
-        settings: readSavedConfig,
-        agentsRunning: isSignInClearBusy,
-        policyApplying: () => runtime.browserSignInPending?.() ?? false,
-        withIdleBrowserReleased: async (fn, activeIds = []) => {
-          let outcome;
-          selectionPending++;
-          const job = updates.then(async () => {
-            if (stopped) return;
-            if (isSignInClearBusy()) {
-              outcome = { removed: [], busy: [], inUse: activeIds };
-              return;
-            }
-            const previous = connection;
-            connection = undefined;
-            runningSelection = runningDesktop = runningSignIn = runningSignInSettings = undefined;
-            if (previous) {
-              try { await previous.dispose(); } catch (error) { logError(error); }
-              try { await previous.await(); } catch { }
-            }
-            try {
-              outcome = await fn();
-            } finally {
-              if (!stopped) {
-                const latest = { ...desired }, latestSelection = desiredKey;
-                try {
-                  const nextBridge = await prepareBridge({ ...config, ...latest });
-                  if (!stopped) {
-                    await replaceBridge(nextBridge);
-                    runningSelection = latestSelection;
-                    runningDesktop = desktopRoute(latest);
-                    runningSignIn = signInRoute(latest);
-                    runningSignInSettings = latest;
-                    syncAllAgents();
+      registerRoute(BROWSER_SIGNIN_ROUTE, createLazyRouteHandler(async () => {
+        const { createBrowserSignInHandler } = await import('./browser-signin-store.mjs');
+        return createBrowserSignInHandler({
+          settings: readSavedConfig,
+          agentsRunning: isSignInClearBusy,
+          policyApplying: () => runtime.browserSignInPending?.() ?? false,
+          withIdleBrowserReleased: async (fn, activeIds = []) => {
+            let outcome;
+            selectionPending++;
+            const job = updates.then(async () => {
+              if (stopped) return;
+              if (isSignInClearBusy()) {
+                outcome = { removed: [], busy: [], inUse: activeIds };
+                return;
+              }
+              const previous = connection;
+              connection = undefined;
+              runningSelection = runningDesktop = runningSignIn = runningSignInSettings = undefined;
+              if (previous) {
+                try { await previous.dispose(); } catch (error) { logError(error); }
+                try { await previous.await(); } catch { }
+              }
+              try {
+                outcome = await fn();
+              } finally {
+                if (!stopped) {
+                  const latest = { ...desired }, latestSelection = desiredKey;
+                  try {
+                    const nextBridge = await prepareBridge({ ...config, ...latest });
+                    if (!stopped) {
+                      await replaceBridge(nextBridge);
+                      runningSelection = latestSelection;
+                      runningDesktop = desktopRoute(latest);
+                      runningSignIn = signInRoute(latest);
+                      runningSignInSettings = latest;
+                      syncAllAgents();
+                    }
+                  } catch (error) {
+                    logError(error);
+                    selectionRetry = { at: Date.now() + 500, delay: 500 };
                   }
-                } catch (error) {
-                  logError(error);
-                  selectionRetry = { at: Date.now() + 500, delay: 500 };
                 }
               }
-            }
-          }).finally(() => { selectionPending--; });
-          updates = job.catch(() => {});
-          await job;
-          return outcome;
-        },
+            }).finally(() => { selectionPending--; });
+            updates = job.catch(() => {});
+            await job;
+            return outcome;
+          },
+        });
       }));
     }
     // Self-learning: the settings page lists, switches and deletes notes and
-    // asks for a review. The learner is installed below; requests come later.
+    // asks for a review. `learner` is pre-declared at the top of apply() to
+    // prevent any TDZ ReferenceError if requests arrive before installLearner().
     if (typeof owner.webServer.register === 'function') owner.effect(() => {
-      try { return owner.webServer.register({ kind: 'exact', path: EXPERIENCE_ROUTE, handler: createExperienceHandler({ status: () => learner.status(), reviewNow: () => learner.reviewNow() }) }); }
+      try {
+        return owner.webServer.register({
+          kind: 'exact',
+          path: EXPERIENCE_ROUTE,
+          handler: createLazyRouteHandler(async () => {
+            const { createExperienceHandler } = await loadExperienceLearnerModule();
+            return createExperienceHandler({
+              status: () => learner
+                ? learner.status()
+                : Promise.resolve({ ok: true, mode: desired.learningMode, pending: 0, running: false, apps: [], workflows: [] }),
+              reviewNow: () => learner
+                ? learner.reviewNow()
+                : Promise.resolve({ started: false, reason: 'initializing' }),
+            });
+          }),
+        });
+      }
       catch (error) { owner.logger.warn('dsh-computer-use-win: the self-learning route is unavailable: %s', error?.message ?? error); return () => {}; }
     });
     // #112 / #159: the settings page's browser extension card.
     if (typeof owner.webServer.register === 'function') {
       const latestSettings = () => { try { return readSavedConfig() ?? desired; } catch { return desired; } };
-      registerRoute(BROWSER_EXTENSION_ROUTE, createBrowserExtensionHandler({
-        allowed: () => Boolean(runtime.browserExtension), stateFile: runtime.browserExtension?.stateFile,
-        browsers: () => extensionBrowsersFor(latestSettings()),
-        launchableBrowsers: () => installedBrowsers(),
-        getSetupResult: () => extensionHost.getResult(),
-        setup: () => extensionHost.setup(latestSettings()),
+      registerRoute(BROWSER_EXTENSION_ROUTE, createLazyRouteHandler(async () => {
+        const mod = await loadBrowserExtensionInstallModule();
+        return mod.createBrowserExtensionHandler({
+          allowed: () => Boolean(runtime.browserExtension), stateFile: runtime.browserExtension?.stateFile,
+          browsers: () => resolveExtensionBrowsersFor(latestSettings()),
+          launchableBrowsers: () => mod.installedBrowsers(),
+          extraUserDataDirs: browser => resolvePortableProfileDirs(browser, { settings: latestSettings(), portableDirsFor: mod.portableProfileDirsFor }),
+          getSetupResult: () => extensionHost.getResult(),
+          setup: () => forceExtensionHostSetup(latestSettings()),
+        });
       }));
-      registerRoute(NPM_UPDATE_ROUTE, npmUpdate);
+      registerRoute(NPM_UPDATE_ROUTE, npmUpdateHandler);
+      let harnessKitInstance = null;
+      let harnessKitDisposed = false;
+      const isLocalWindowsHost = () => {
+        if (process.platform !== 'win32' || IN_WSL) return false;
+        let profile = null;
+        let desktopCurrent = null;
+        try { profile = owner.get?.('profileContext'); } catch { }
+        try { desktopCurrent = owner.get?.('desktopProfiles')?.current; } catch { }
+        return Boolean(desktopCurrent || profile?.name === 'desktop' || process.versions.electron);
+      };
+      registerRoute(HARNESS_KIT_ROUTE, createLazyRouteHandler(async () => {
+        const { createHarnessKitHandler } = await import('./harness-kit-download.mjs');
+        harnessKitInstance = createHarnessKitHandler({ isLocalWindowsHost });
+        if (harnessKitDisposed) harnessKitInstance.dispose();
+        return harnessKitInstance;
+      }));
+      owner.effect(() => () => { harnessKitDisposed = true; try { harnessKitInstance?.dispose?.(); } catch { } });
     }
     if (typeof owner.webServer.register === 'function') owner.effect(() => {
       try {
@@ -716,6 +6699,8 @@ export async function apply(ctx, config) {
             getSessionTools: sessionId => resolveSessionToolsView(sessionId),
             setSessionTools: (sessionId, patch) => setSessionTools(sessionId, patch),
             getGlobalDefaults: () => desired,
+            isOfficialCuaAvailable,
+            getPriorCuwinUsage,
           }),
         });
       } catch (error) {
@@ -723,21 +6708,84 @@ export async function apply(ctx, config) {
         return () => {};
       }
     });
+    if (typeof owner.webServer.register === 'function') {
+      const resolveSessionId = (request) => resolveHostRequestSessionId(request, { findSession });
+      const trustReq = diagnosticsMod.trustedRequest;
+      const syncIndexLazy = () => loadLearnedIndexModule().then(m => m.syncLearnedIndex()).catch(() => {});
+      const handoffHandler = createHostHandoffRoute(handoffStore, {
+        trustedRequest: trustReq,
+        resolveSessionId,
+      });
+      registerRoute(HANDOFF_ROUTE, handoffHandler);
+      registerRoute(HANDOFF_STREAM_ROUTE, handoffHandler);
+      registerRoute(DOCTOR_ROUTE, createLazyRouteHandler(async () => {
+        const { createDoctorHttpHandler } = await import('./doctor.mjs');
+        return createDoctorHttpHandler({
+          probes: doctorProbes,
+          fixHandlers: doctorFixHandlers,
+          trustedRequest: trustReq,
+          getLocale: statusLocale,
+        });
+      }));
+      const reportsOutDir = path.join(pluginDataRoot(), 'reports');
+      registerRoute(TURN_REPORT_ROUTE, createHostTurnReportRoute({
+        allowedImageDirs: buildTurnReportAllowedImageDirs({ controlDir: root }),
+        outDir: reportsOutDir,
+        openReport: process.platform === 'win32'
+          ? async ({ filePath }) => {
+              if (typeof filePath !== 'string' || !filePath.trim()) return false;
+              const realRoot = realpathSync(reportsOutDir);
+              const lst = lstatSync(filePath);
+              if (lst.isSymbolicLink() || !lst.isFile()) return false;
+              const realTarget = realpathSync(filePath);
+              const rel = path.relative(realRoot, realTarget);
+              if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !/\.html$/i.test(realTarget)) return false;
+              const explorer = path.join(process.env.WINDIR || process.env.SystemRoot || 'C:\\Windows', 'explorer.exe');
+              return await new Promise((resolve) => {
+                const child = spawn(explorer, [realTarget], { detached: true, stdio: 'ignore', windowsHide: true });
+                child.once('error', () => resolve(false));
+                child.once('spawn', () => { child.unref(); resolve(true); });
+              });
+            }
+          : undefined,
+        loadTurnTimeline: (sessionId, turn) => activity?.getTurnTimeline?.(sessionId, turn) ?? null,
+        trustedRequest: trustReq,
+        resolveSessionId,
+        getLocale: statusLocale,
+      }));
+      registerRoute(WORKFLOWS_ROUTE, createHostWorkflowRoute({
+        env: process.env,
+        trustedRequest: trustReq,
+        controlDir: root,
+        getTurnTimeline: (sid, turn) => activity?.getTurnTimeline?.(sid, turn) ?? null,
+        getActiveRecording: () => readActiveRecordingFile(root),
+        getLocale: statusLocale,
+        resolveSessionId,
+        onIndexChanged: syncIndexLazy,
+      }));
+      registerRoute(RECIPES_ROUTE, createLazyRouteHandler(async () => {
+        const { createRecipeHttpHandler } = await import('./recipe-store.mjs');
+        return createRecipeHttpHandler({
+          env: process.env,
+          trustedRequest: trustReq,
+          onIndexChanged: syncIndexLazy,
+        });
+      }));
+    }
   });
   ctx.inject(['sessionProjections'], owner => {
     if (typeof owner.sessionProjections?.register === 'function') owner.effect(() => {
-      try { return owner.sessionProjections.register(createSessionToolsProjectionUnit(() => desired)); }
+      try { return owner.sessionProjections.register(createSessionToolsProjectionUnit(() => desired, { isOfficialCuaAvailable, getPriorCuwinUsage })); }
       catch (error) { owner.logger.warn('dsh-computer-use-win: session projection registration unavailable: %s', error?.message ?? error); return () => {}; }
     });
   });
-  // /wincu exists while the chat switch is on in settings. With it off every
-  // conversation follows the settings, so there is nothing to switch; turning
-  // it on in settings registers the command again (syncWincuCommand runs on
-  // each settings change).
+  // /wincu is permanently registered for zero-model-token operational commands
+  // (doctor, pause, resume, workflows/wf). Per-chat capability toggles remain
+  // gated on desired.showChatControls === true and never pollute overrides when off.
   let wincuCommandsOwner, wincuCommandDispose;
   const syncWincuCommand = () => {
     const owner = wincuCommandsOwner;
-    const wanted = Boolean(owner) && desired.showChatControls === true;
+    const wanted = Boolean(owner);
     if (wanted === Boolean(wincuCommandDispose)) return;
     if (!wanted) {
       const dispose = wincuCommandDispose;
@@ -757,11 +6805,218 @@ export async function apply(ctx, config) {
   };
   const wincuCommand = {
           name: 'wincu',
-          description: 'Toggle Windows Computer Use or Browser Use for this conversation',
-          input: { hint: '[on|off|toggle|desktop on|off|browser on|off]' },
-          handler: ({ commandId, agent, rawInput }) => {
+          description: 'Manage Windows Computer Use (doctor, pause, resume, workflows, save-workflow, and session toggles)',
+          input: { hint: '[doctor|pause|resume|workflows|save-workflow|on|off|toggle|desktop on|off|wincu|official|browser on|off|engine wincu|official]' },
+          handler: ({ commandId, agent, rawInput, sessionId: ctxSessionId }) => {
             const session = agent?.session;
-            const sessionId = session?.id ?? agent?.id;
+            const sessionId = session?.id ?? ctxSessionId ?? agent?.id;
+            const ops = parseWincuOpsSubcommand(rawInput);
+            if (ops) {
+              return (async () => {
+                const isZh = /^zh/i.test(String(statusLocale() ?? ''));
+                if (ops.subcommand === 'doctor') {
+                  const report = await runDoctorNow();
+                  const layerSummary = report.layers.map(l => `${l.label || l.id}: ${l.status}`).join(' · ');
+                  const headline = isZh
+                    ? `自检结果：${report.overall.toUpperCase()}（${layerSummary}）`
+                    : `Doctor: ${report.overall.toUpperCase()} (${layerSummary})`;
+                  const block = formatWincuCommandBlock({
+                    cmd: 'doctor',
+                    overall: report.overall,
+                    layers: report.layers,
+                    fixActions: report.fixActions,
+                    wsl2: report.wsl2,
+                    hibernation: report.hibernation,
+                    checkedAt: report.checkedAt,
+                  });
+                  return { kind: 'success', text: `${headline}\n${block}` };
+                }
+                if (ops.subcommand === 'pause') {
+                  const paused = handoffStore.requestPause({
+                    sessionId: sessionId || undefined,
+                    reason: 'user_slash_pause',
+                    source: 'slash_command',
+                    ...(ops.args ? { instruction: ops.args.slice(0, 200) } : {}),
+                  });
+                  const rec = paused?.handoff ?? handoffStore.getSnapshot()?.current;
+                  const sameOwner = !rec?.sessionId || !sessionId || rec.sessionId === sessionId;
+                  const headline = isZh
+                    ? '已暂停当前电脑/浏览器操控；完成手动操作后运行 /wincu resume 或在卡片点击「我已完成，继续」。'
+                    : 'Paused desktop/browser automation; run /wincu resume or click "Done, continue" when ready.';
+                  const block = formatWincuCommandBlock({
+                    cmd: 'pause',
+                    state: rec?.state ?? handoffStore.getSnapshot().state,
+                    handoffId: sameOwner ? (rec?.handoffId ?? null) : null,
+                    sessionId: sessionId || null,
+                  });
+                  return { kind: 'success', text: `${headline}\n${block}` };
+                }
+                if (ops.subcommand === 'resume') {
+                  const snap = handoffStore.getSnapshot();
+                  let resumed = false;
+                  let handoffId = null;
+                  let errorCode = null;
+                  let manualResumeRequired = false;
+                  let manualResumePrompt = null;
+                  if (snap?.current && (snap.state === 'paused_by_user' || snap.state === 'awaiting_human')) {
+                    const res = handoffStore.handleAction(
+                      {
+                        op: 'complete',
+                        handoffId: snap.current.handoffId,
+                        revision: snap.current.revision,
+                        source: 'slash_command',
+                      },
+                      {
+                        trustedSessionId: sessionId || null,
+                        requireTrustedSession: true,
+                        channel: 'slash_command',
+                      },
+                    );
+                    if (res?.ok && res?.applied) {
+                      resumed = true;
+                      handoffId = snap.current.handoffId;
+                      manualResumeRequired = Boolean(res.manualResumeRequired || res.resumePayload?.manualResumeRequired);
+                      const rawPrompt = typeof res.manualResumePrompt === 'string' && res.manualResumePrompt.trim()
+                        ? res.manualResumePrompt.trim()
+                        : (typeof res.resumePayload?.manualResumePrompt === 'string' && res.resumePayload.manualResumePrompt.trim()
+                          ? res.resumePayload.manualResumePrompt.trim()
+                          : '');
+                      if (rawPrompt) {
+                        manualResumePrompt = rawPrompt;
+                      } else if (manualResumeRequired) {
+                        manualResumePrompt = isZh ? MANUAL_RESUME_PROMPT_ZH : MANUAL_RESUME_PROMPT_EN;
+                      }
+                    } else if (!res?.ok) {
+                      errorCode = res?.error || 'HANDOFF_RESUME_REJECTED';
+                    }
+                  }
+                  if (errorCode) {
+                    const isMismatch = errorCode === 'HANDOFF_SESSION_MISMATCH';
+                    const headline = isMismatch
+                      ? (isZh ? '拒绝恢复：当前暂停或人工交接属于其他会话，请在原会话中运行 /wincu resume。' : 'Resume refused: the active pause or human handoff belongs to another session.')
+                      : (isZh ? `拒绝恢复（${errorCode}）。` : `Resume refused (${errorCode}).`);
+                    const block = formatWincuCommandBlock({
+                      cmd: 'resume',
+                      resumed: false,
+                      error: errorCode,
+                      handoffId: null,
+                      state: handoffStore.getSnapshot(sessionId || undefined).state,
+                    });
+                    return { kind: 'error', text: `${headline}\n${block}` };
+                  }
+                  const headline = resumed
+                    ? (manualResumeRequired
+                      ? (isZh
+                        ? `已确认人工操作完成，但上一轮对话已结束，无法自动续跑。请在聊天框发送以下提示以继续（将先只读核对当前页面/窗口状态，不重复提交）：\n${manualResumePrompt}`
+                        : `Manual action confirmed, but the previous turn already ended so automatic resume cannot continue on its own. Send this message in chat to resume (read-only verification first, no re-submit):\n${manualResumePrompt}`)
+                      : (isZh ? '已恢复执行，系统将先只读核对当前页面/窗口状态后再继续写入操作。' : 'Resumed automation; a read-only state verification is required before continuing.'))
+                    : (isZh ? '当前没有等待恢复的暂停或人工交接任务。' : 'No active pause or human handoff to resume.');
+                  const block = formatWincuCommandBlock({
+                    cmd: 'resume',
+                    resumed,
+                    handoffId,
+                    state: handoffStore.getSnapshot(sessionId || undefined).state,
+                    manualResumeRequired,
+                    ...(manualResumePrompt ? { manualResumePrompt } : {}),
+                  });
+                  return {
+                    kind: 'success',
+                    text: `${headline}\n${block}`,
+                    manualResumeRequired,
+                    ...(manualResumePrompt ? { manualResumePrompt } : {}),
+                  };
+                }
+                if (ops.subcommand === 'save-workflow') {
+                  const normalizedSid = typeof sessionId === 'string' ? sessionId.trim() : '';
+                  if (!normalizedSid || normalizedSid.toLowerCase() === 'default') {
+                    const headline = isZh
+                      ? '本会话暂无可编译为工作流的成功浏览器或桌面操作步骤。'
+                      : 'No recordable browser or desktop steps found in this session.';
+                    const block = formatWincuCommandBlock({
+                      cmd: 'save-workflow',
+                      ok: false,
+                      error: 'NO_RECORDABLE_STEPS',
+                    });
+                    return { kind: 'error', text: `${headline}\n${block}` };
+                  }
+                  try {
+                    const [{ compileTurnTraceToDraft, readRedactedTurnTrace }, { writeDraft }] = await Promise.all([
+                      import('./workflow-http.mjs'),
+                      import('./workflow-recorder.mjs'),
+                    ]);
+                    const traceFile = path.join(root, 'turn-trace.jsonl');
+                    const traceSteps = await readRedactedTurnTrace(traceFile, { sessionId: normalizedSid });
+                    const timeline = activity?.getTurnTimeline?.(normalizedSid) ?? null;
+                    const draft = compileTurnTraceToDraft({
+                      traceSteps,
+                      timeline,
+                      name: ops.args || undefined,
+                      sessionId: normalizedSid,
+                    });
+                    await writeDraft(draft, process.env);
+                    const stepCount = draft.steps.length;
+                    const riskCount = draft.steps.filter(s => s.risky === true).length;
+                    const draftMeta = classifyWorkflowDraftKind(draft);
+                    const headline = isZh
+                      ? `已将本会话存为${draftMeta.labelZh}「${draft.title}」（${stepCount} 步，其中 ${riskCount} 步需确认），可在「设置 → 已学到的内容 → 待审草稿」审阅并转正。`
+                      : `Saved session as ${draftMeta.labelEn} "${draft.title}" (${stepCount} steps, ${riskCount} risky). Review and promote it in Settings → Learned → Pending drafts.`;
+                    const block = formatWincuCommandBlock({
+                      cmd: 'save-workflow',
+                      ok: true,
+                      kind: draftMeta.kind,
+                      surfaceKind: draftMeta.surfaceKind,
+                      surfaces: draftMeta.surfaces,
+                      draftId: draft.draftId,
+                      title: draft.title,
+                      stepCount,
+                      riskCount,
+                      expectedOrigin: draft.expectedOrigin || '',
+                      ...(Array.isArray(draft.desktopApps) && draft.desktopApps.length
+                        ? { desktopApps: draft.desktopApps.map(a => a.appKey || a.processName).filter(Boolean) }
+                        : {}),
+                      ...(Array.isArray(draft.artifacts) && draft.artifacts.length
+                        ? { artifactCount: draft.artifacts.length }
+                        : {}),
+                    });
+                    return { kind: 'success', text: `${headline}\n${block}` };
+                  } catch (error) {
+                    const raw = String(error?.message ?? error);
+                    const code = /^[A-Z][A-Z0-9_]+/.exec(raw)?.[0] || 'NO_RECORDABLE_STEPS';
+                    const headline = code === 'NO_RECORDABLE_STEPS'
+                      ? (isZh ? '本会话暂无可编译为工作流的成功浏览器或桌面操作步骤。' : 'No recordable browser or desktop steps found in this session.')
+                      : (isZh ? `保存工作流草稿失败（${code}）。` : `Could not save workflow draft (${code}).`);
+                    const block = formatWincuCommandBlock({
+                      cmd: 'save-workflow',
+                      ok: false,
+                      error: code,
+                    });
+                    return { kind: 'error', text: `${headline}\n${block}` };
+                  }
+                }
+                // workflows / wf
+                const { listCaseDetails } = await import('./test-cases.mjs');
+                const { cases } = await listCaseDetails(process.env).catch(() => ({ cases: [] }));
+                const items = cases.map(def => ({
+                  name: def.name,
+                  version: def.version ?? 1,
+                  stepCount: Array.isArray(def.steps) ? def.steps.length : 0,
+                  disabled: def.disabled === true,
+                  needsRecheck: def.needsRecheck === true,
+                  origin: def.version === 2 ? String(def.target?.origin ?? '') : '',
+                }));
+                const headline = items.length
+                  ? (isZh
+                      ? `已保存 ${items.length} 条本地工作流：${items.slice(0, 8).map(w => w.name + (w.needsRecheck ? '（待复核）' : w.disabled ? '（已停用）' : '')).join('、')}`
+                      : `Saved workflows (${items.length}): ${items.slice(0, 8).map(w => w.name + (w.needsRecheck ? ' [needs recheck]' : w.disabled ? ' [disabled]' : '')).join(', ')}`)
+                  : (isZh ? '当前暂无已保存的本地工作流。' : 'No saved local workflows yet.');
+                const block = formatWincuCommandBlock({
+                  cmd: 'workflows',
+                  count: items.length,
+                  workflows: items,
+                });
+                return { kind: 'success', text: `${headline}\n${block}` };
+              })();
+            }
             return enqueueSessionMutation(sessionId, async () => {
               if (agent) trackAgent(agent);
               if (session) trackSession(session);
@@ -769,18 +7024,30 @@ export async function apply(ctx, config) {
               const current = resolveSessionState({ sessionId, session, agent, excludeCommandId: activeCommandId, excludeOpenSlashCommands: true });
               const trimmed = String(rawInput ?? '').trim();
               if (!trimmed || trimmed === 'status' || trimmed === '?') {
-                return { kind: 'success', text: statusFor(current) };
+                const baseText = statusFor(current);
+                if (trimmed === 'status' && idleController.checkNow().hibernated) {
+                  const isZh = /^zh/i.test(String(statusLocale() ?? ''));
+                  return { kind: 'success', text: `${baseText}${isZh ? ' · 空闲休眠中' : ' (Idle hibernated)'}` };
+                }
+                return { kind: 'success', text: baseText };
               }
-              const currentOverride = sessionId ? sessionOverrides.get(sessionId) : undefined;
+              if (!sessionChoicesActive(desired)) {
+                return { kind: 'error', text: chatControlsDisabledText(statusLocale()) };
+              }
+              const currentOverride = sessionId ? sessionStore.getOverride(sessionId) : undefined;
               const base = {
                 computerUse: currentOverride?.computerUse ?? null,
                 browser: currentOverride?.browser ?? null,
+                desktopEngine: normalizeDesktopEngine(currentOverride?.desktopEngine),
+                ...(typeof currentOverride?.controlEnabled === 'boolean' ? { controlEnabled: currentOverride.controlEnabled } : {}),
+                ...(typeof current.fallback?.controlEnabled === 'boolean' ? { defaultControlEnabled: current.fallback.controlEnabled } : {}),
+                officialCuaAvailable: isOfficialCuaAvailable(),
               };
-              const next = parseWincuCommandArgs(rawInput, { ...base, defaultComputerUse: current.fallback.computerUse, defaultBrowser: current.fallback.browser }, desired);
+              const next = parseWincuCommandArgs(rawInput, { ...base, defaultComputerUse: current.fallback.computerUse, defaultBrowser: current.fallback.browser, defaultDesktopEngine: current.fallback.desktopEngine }, desired);
               if (!next) {
                 return { kind: 'error', text: wincuUsageText(statusLocale()) };
               }
-              if (sessionId) sessionOverrides.set(sessionId, next);
+              if (sessionId) sessionStore.setOverride(sessionId, next);
               // Every agent: the subagents of this chat follow it (#116).
               syncAllAgents();
               const statusText = statusFor(viewForOverride(next, current.fallback));
@@ -801,7 +7068,10 @@ export async function apply(ctx, config) {
                 && (!chatStartsOn(desired) || !!session?.header?.parentSession);
               const folded = hasHttpAfterActive && foldWincuSessionEvents(events, desired, { fallback: current.fallback });
               if (typeof session?.append === 'function' && (usesChatDefault ||
-                  (folded && (folded.computerUse !== next.computerUse || folded.browser !== next.browser)))) {
+                  (folded && (folded.computerUse !== next.computerUse
+                    || folded.browser !== next.browser
+                    || (normalizeDesktopEngine(folded.desktopEngine) ?? null) !== (normalizeDesktopEngine(next.desktopEngine) ?? null)
+                    || (typeof folded.controlEnabled === 'boolean' ? folded.controlEnabled : null) !== (typeof next.controlEnabled === 'boolean' ? next.controlEnabled : null))))) {
                 try { await appendSessionChoice(session, next, statusText); }
                 catch (error) {
                   ctx.logger?.warn?.('dsh-computer-use-win: failed to reconcile session toggle event: %s', error?.message ?? error);
@@ -841,12 +7111,7 @@ export async function apply(ctx, config) {
           agentRestrictions.delete(agent);
           try { entry.dispose?.(); } catch {}
         }
-        const ref = trackedAgentRefs.get(agent);
-        if (ref) {
-          trackedAgentRefs.delete(agent);
-          trackedAgents.delete(ref);
-        }
-        trackedAgentSet.delete(agent);
+        sessionStore.untrackAgent(agent);
       }, { global: true });
     } catch (error) {
       owner.logger.warn('dsh-computer-use-win: agent tracking unavailable: %s', error?.message ?? error);
@@ -873,7 +7138,7 @@ export async function apply(ctx, config) {
       const sessionState = resolveSessionState({ sessionId, session, agent });
       let sdkSectionText;
       const hasSdkSection = Array.isArray(assembled?.sections) && assembled.sections.some(sec => sec?.name === 'tools:sdk');
-      if (hasSdkSection && agent && (restrictionChanged || !sessionState.computerUse || !sessionState.browser)) {
+      if (hasSdkSection && agent && (restrictionChanged || !sessionState.wincuDesktop || !sessionState.browser)) {
         const sdkSecDef = typeof ctx.tools?.sdkSection === 'function' ? ctx.tools.sdkSection() : undefined;
         if (typeof sdkSecDef?.text === 'function') {
           try {
@@ -882,6 +7147,7 @@ export async function apply(ctx, config) {
         }
       }
       const filtered = filterAssemblyForSession(assembled, { sessionState, globalSettings: desired, sdkSectionText });
+      const { attachLearnedRecallToAssembly } = await loadLearnedIndexModule();
       return attachLearnedRecallToAssembly(filtered, {
         sessionState,
         globalSettings: desired,
@@ -890,6 +7156,15 @@ export async function apply(ctx, config) {
   } catch {}
   const LEARNING_INTENT_TTL_MS = 5 * 60 * 1000;
   const learningIntents = new Map();
+  let recallTracker = null;
+  const ensureRecallTracker = async () => {
+    const learnedMod = await loadLearnedIndexModule();
+    if (!recallTracker) {
+      recallTracker = learnedMod.createSessionRecallTracker({ maxSessions: 64, cooldownTurns: 4 });
+    }
+    return { learnedMod, tracker: recallTracker };
+  };
+  ctx.effect(() => () => { recallTracker?.clear(); recallTracker = null; compactionAnchors.clear(); compactionEpochStore.clear(); });
   runtime.learningIntentFor = (sessionId, turn) => {
     if (typeof sessionId !== 'string' || !sessionId) return null;
     if (!Number.isInteger(turn) || turn < 1) return null;
@@ -918,9 +7193,13 @@ export async function apply(ctx, config) {
       const stepTurn = Number.isInteger(payload?.turn) && payload.turn >= 1
         ? payload.turn
         : (agent?.phase?.kind === 'running' && Number.isInteger(agent.phase.turn) && agent.phase.turn >= 1 ? agent.phase.turn : undefined);
-      const humanPrompt = extractClaimedHumanPrompt(payload?.messages);
+      const { learnedMod, tracker } = await ensureRecallTracker();
+      const humanPrompt = learnedMod.extractClaimedHumanPrompt(payload?.messages);
+      try {
+        taintBridge.syncPreStep({ sessionId, turn: stepTurn, humanPrompt });
+      } catch {}
       if (humanPrompt) {
-        if (Number.isInteger(stepTurn) && stepTurn >= 1 && hasExplicitLearningIntent(humanPrompt)) {
+        if (Number.isInteger(stepTurn) && stepTurn >= 1 && learnedMod.hasExplicitLearningIntent(humanPrompt)) {
           if (learningIntents.size >= 64 && !learningIntents.has(sessionId)) {
             learningIntents.delete(learningIntents.keys().next().value);
           }
@@ -929,15 +7208,75 @@ export async function apply(ctx, config) {
           learningIntents.delete(sessionId);
         }
       }
+      let latestTl = null;
+      let activeAppHint = '';
+      try {
+        latestTl = (Number.isInteger(stepTurn) ? activity?.getTurnTimeline?.(sessionId, stepTurn) : null)
+          ?? activity?.getTurnTimeline?.(sessionId)
+          ?? null;
+        const appHint = extractActiveAppHint(latestTl);
+        if (appHint.key && tracker.noteActiveApp(sessionId, appHint.key)) {
+          activeAppHint = appHint.queryHint || appHint.key;
+        }
+      } catch {}
       const sessionState = resolveSessionState({ sessionId, session, agent });
-      return applyLearnedRecallPreStep({
+      const withRecall = await learnedMod.applyLearnedRecallPreStep({
         messages: payload?.messages,
         decision,
         sessionState,
         globalSettings: desired,
+        recallTracker: tracker,
+        sessionId,
+        turn: stepTurn ?? 0,
+        activeAppHint,
+      });
+      if (!sessionState.wincuDesktop && !sessionState.browser) return withRecall;
+      const handoffState = handoffStore.getSnapshot(sessionId)?.state;
+      const anchorTimeline = latestTl
+        ? { ...latestTl, ...(handoffState && handoffState !== 'idle' ? { handoffState } : {}) }
+        : null;
+      const planStepCtx = activity?.consumePlanStepContext?.(sessionId, stepTurn) ?? {
+        redundantPlanSeen: false,
+        needsPlanNudge: false,
+      };
+      let compactedDecision = withRecall;
+      let compactionAnchor = null;
+      if (withRecall?.kind === 'enter' && Array.isArray(withRecall.messages) && withRecall.messages.length > 0) {
+        const compacted = compactHistoricalObservationsWithAnchor(withRecall.messages, {
+          sessionId,
+          workingAnchorStore: compactionAnchors,
+          compactionEpochStore,
+        });
+        compactedDecision = { ...withRecall, messages: compacted.messages };
+        compactionAnchor = compacted.anchor;
+        if (compacted.epochAdvanced) {
+          await compactionEpochStore.flush();
+        }
+      }
+      return attachWorkingAnchorToDecision(compactedDecision, anchorTimeline, {
+        dirtyLedger,
+        sessionId,
+        redundantPlanSeen: planStepCtx.redundantPlanSeen,
+        planNudge: planStepCtx.needsPlanNudge,
+        compactionAnchor,
       });
     }, { global: true });
   } catch {}
+  runtime.targetWindowFor = (exec, args) => {
+    try {
+      if (!activity) return undefined;
+      const sid = exec?.agent?.session?.id ?? exec?.agent?.id;
+      if (typeof sid !== 'string' || !sid.trim()) return undefined;
+      const turn = exec?.agent?.phase?.kind === 'running' && Number.isInteger(exec.agent.phase.turn)
+        ? exec.agent.phase.turn
+        : undefined;
+      const tl = (turn !== undefined ? activity.getTurnTimeline(sid, turn) : null)
+        ?? activity.getTurnTimeline(sid);
+      return extractTargetWindowFromTimeline(tl, args);
+    } catch {
+      return undefined;
+    }
+  };
   installHostPolicy(ctx, runtime);
   // The MCP server polls these files until DSH has closed its connection, which
   // runs alongside this adapter's disposal, and its next write would recreate a
@@ -960,10 +7299,8 @@ export async function apply(ctx, config) {
   }
   liveAdapters.add(self); ctx.effect(() => () => { liveAdapters.delete(self); });
   if (liveAdapters.size > 1) ctx.logger.warn('dsh-computer-use-win: %d entries of this plugin run in one profile, and DSH keeps only one set of mcp__wincu tools. Remove the extra entry from dsh.profile.bundles in the profile package.json or from its cordis.patch.yml.', liveAdapters.size);
-  let runningSelection, connection, stopped = false;
   const desktopRoute = settings => JSON.stringify(!settings.computerUseEnabled ? ['disabled', ''] : settings.desktopTarget === 'hyperv' ? ['hyperv', settings.vmBackend, vmTargetOf(settings)] : ['local', '']);
   const signInRoute = effectiveSignInPolicyKey;
-  let runningDesktop, runningSignIn, runningSignInSettings;
   runtime.desktopRoutePending = () => runningDesktop !== desktopRoute(desired);
   runtime.browserSignInPending = () => runningSignIn !== signInRoute(desired);
   runtime.usesGuestLoopback = () => desired.computerUseEnabled && desired.desktopTarget === 'hyperv';
@@ -976,14 +7313,23 @@ export async function apply(ctx, config) {
   // change notice: the locale entry may start after this plugin, and an idle
   // plugin never calls describe(), which announces every entry the first time.
   let settingsService, uiLocale = systemLocale(), localeReadAt = 0;
-  const getLocale = () => {
+  getLocale = () => {
     if (Date.now() - localeReadAt > 5000) { uiLocale = readDshLocale(settingsService); localeReadAt = Date.now(); }
     return uiLocale;
   };
   // The plan is asked for only while the tools take it: not with the task list
   // grouping calls by itself, nor in a virtual machine, whose server may be older.
-  const activity = installActivity(ctx,runtime.activityFile,{getSettings:()=>desired,getLocale,requirePlan:()=>desired.taskListMode!=='auto'&&desired.desktopTarget!=='hyperv',stateFile:runtime.stateFile});
-  const learner = installLearner(ctx,{getSettings:()=>desired,getLocale});
+  activity = installActivity(ctx,runtime.activityFile,{getSettings:()=>desired,getLocale,requirePlan:()=>desired.taskListMode!=='auto'&&desired.desktopTarget!=='hyperv',stateFile:runtime.stateFile});
+  const preExistingEpochSessions = compactionEpochStore.getSnapshot()?.sessions;
+  if (preExistingEpochSessions && typeof activity?.bumpCompactionEpoch === 'function') {
+    for (const [sid, rec] of Object.entries(preExistingEpochSessions)) {
+      const target = Number.isSafeInteger(rec?.epoch) ? rec.epoch : 0;
+      const current = typeof activity.getCompactionEpoch === 'function' ? activity.getCompactionEpoch(sid) : 0;
+      if (target > current) activity.bumpCompactionEpoch(sid, target - current);
+    }
+  }
+  const { installLearner } = await loadExperienceLearnerModule();
+  learner = installLearner(ctx,{getSettings:()=>desired,getLocale});
   // A new DSH language reaches the overlay while it is idle too. DSH sends its
   // change notice from inside describe(), so the language is read once that
   // call has returned.
@@ -1006,26 +7352,37 @@ export async function apply(ctx, config) {
   // to backgroundFile, which then holds its name) and closes with DSH or when
   // the virtual machine is chosen; closing it ends the apps on it.
   // backgroundReady: the name the file holds while the desktop is open.
-  let backgroundOwner, backgroundReady;
-  const backgroundRequest = backgroundRequestFile(runtime.backgroundFile);
+  let backgroundOwner, backgroundReady, backgroundOpening = false;
+  const backgroundRequest = backgroundRequestFileLocal(runtime.backgroundFile);
   const closeBackground = async () => {
+    backgroundOpening = false;
     const owner = backgroundOwner;
     backgroundOwner = backgroundReady = undefined;
     try { rmSync(runtime.backgroundFile, { force: true }); } catch {}
     return owner?.dispose();
   };
   const openBackground = () => {
-    const owner = startBackgroundDesktop(error => {
-      if (backgroundOwner !== owner) return;
-      void closeBackground().catch(logError);
-      logError(error);
-    });
-    backgroundOwner = owner;
-    owner.ready.then(() => {
-      if (backgroundOwner === owner) { atomicJson(runtime.backgroundFile, { name: owner.name }); backgroundReady = { name: owner.name }; }
-    }).catch(error => {
-      if (backgroundOwner !== owner) return;
-      backgroundOwner = undefined;
+    if (backgroundOwner || backgroundOpening) return;
+    backgroundOpening = true;
+    void loadBackgroundDesktopModule().then(({ startBackgroundDesktop }) => {
+      if (stopped || !backgroundOpening) return;
+      backgroundOpening = false;
+      const owner = startBackgroundDesktop(error => {
+        if (backgroundOwner !== owner) return;
+        void closeBackground().catch(logError);
+        logError(error);
+      });
+      backgroundOwner = owner;
+      owner.ready.then(() => {
+        if (backgroundOwner === owner) { atomicJson(runtime.backgroundFile, { name: owner.name }); backgroundReady = { name: owner.name }; }
+      }).catch(error => {
+        if (backgroundOwner !== owner) return;
+        backgroundOwner = undefined;
+        try { atomicJson(runtime.backgroundFile, { error: String(error?.message ?? error).slice(0, 400), at: Date.now() }); } catch {}
+        logError(error);
+      });
+    }, error => {
+      backgroundOpening = false;
       try { atomicJson(runtime.backgroundFile, { error: String(error?.message ?? error).slice(0, 400), at: Date.now() }); } catch {}
       logError(error);
     });
@@ -1050,13 +7407,22 @@ export async function apply(ctx, config) {
     connection = ctx.plugin(bridge, options);
     await connection;
   }
-  let saveOverlayPatch, settingsSource = 'entry', namespaceScope, layoutId, layoutStatKey = '', layoutSaving = false, layoutRetry = { id: undefined, at: 0, delay: 0 };
+  let saveOverlayPatch, configDocumentPath = '', settingsSource = 'entry', namespaceScope, layoutId, layoutStatKey = '', layoutSaving = false, layoutRetry = { id: undefined, at: 0, delay: 0 };
   // A path can be saved and checked between two polls of the desktop backend.
   function readSavedConfig() {
     const raw=settingsSource==='namespace' ? namespaceScope?.get() : {...config,...repairStaleSettings(ctx.fiber.entry?.options?.config).value};
     return raw && normalizeSettings(raw);
   }
-  let selectionPending=0,selectionRetry={at:0,delay:0};
+  const volatileConfigEntries = config && typeof config === 'object'
+    ? Object.entries(config).filter(([, value]) => typeof value?.get === 'function')
+    : [];
+  const settingsPollGuard = createSettingsPollGuard({
+    getFilePath: () => configDocumentPath,
+    getSource: () => settingsSource,
+    getNamespaceConfig: () => namespaceScope?.get(),
+    getEntryConfig: () => ctx.fiber.entry?.options?.config,
+    volatileEntries: volatileConfigEntries,
+  });
   // The settings page applies each change as it is made. A burst of changes
   // (a few switches within a second) restarts the tools once, after the last.
   const SETTINGS_SETTLE_MS = 700;
@@ -1064,7 +7430,11 @@ export async function apply(ctx, config) {
   atomicJson(runtime.configFile, desired);
   ctx.effect(() => () => { stopped = true; void closeBackground().catch(logError); });
   const isSelectedVm = ({ target, backend }) => desired.computerUseEnabled && desired.desktopTarget === 'hyperv' && desired.vmBackend === backend && vmTargetOf(desired) === target;
-  const applySettings = (next, nextJson, reconnectVm) => {
+  const applySettings = (next, nextJson, reconnectOptions) => {
+    const forceRestart = Boolean(reconnectOptions && typeof reconnectOptions === 'object' && reconnectOptions.forceRestart === true);
+    const reconnectVm = reconnectOptions && typeof reconnectOptions === 'object' && ('target' in reconnectOptions || 'backend' in reconnectOptions)
+      ? reconnectOptions
+      : null;
     const nextSettings = next === desired ? desired : normalizeSettings(next);
     const json = next === desired ? desiredJson : (nextJson ?? JSON.stringify(nextSettings));
     // A preview shows the DSH language of this moment. It goes into the
@@ -1085,9 +7455,9 @@ export async function apply(ctx, config) {
     selectionPending++;
     const pending = updates.then(async () => {try{
       if (stopped || (reconnectVm && !isSelectedVm(reconnectVm))) return;
-      if (!reconnectVm && runningSelection === desiredKey) return;
-      while (!reconnectVm && !isSignInPolicyTightening(runningSignInSettings, desired) && !stopped && Date.now() - settingsChangedAt < SETTINGS_SETTLE_MS) await new Promise(resolve => setTimeout(resolve, 100));
-      if (stopped || (!reconnectVm && runningSelection === desiredKey)) return;
+      if (!reconnectVm && !forceRestart && runningSelection === desiredKey) return;
+      while (!reconnectVm && !forceRestart && !isSignInPolicyTightening(runningSignInSettings, desired) && !stopped && Date.now() - settingsChangedAt < SETTINGS_SETTLE_MS) await new Promise(resolve => setTimeout(resolve, 100));
+      if (stopped || (!reconnectVm && !forceRestart && runningSelection === desiredKey)) return;
       const deadline = Date.now() + 65000;
       while (runningDesktop !== undefined) {
         let active = false;
@@ -1130,7 +7500,7 @@ export async function apply(ctx, config) {
   // adapter owns again within CONTROL_CHECK_MS. The server writes its own
   // files (state, overlay layout, user tabs, approvals) again itself.
   let controlCheckAt = 0, restoreWarnedAt = 0, restoresSinceWarning = 0;
-  const restoreControlFiles = () => {
+  const restoreControlFiles = ({ throwOnError = false } = {}) => {
     let present;
     try { present = new Set(readdirSync(root)); }
     catch (error) { if (error.code !== 'ENOENT') throw error; present = new Set(); }
@@ -1141,23 +7511,38 @@ export async function apply(ctx, config) {
       try { write(); restored.push(name); } catch (error) { failure ??= error; }
     };
     // settings.json first: its write puts the folder itself back.
-    restore('settings.json', () => { atomicJson(runtime.configFile, desired); lastWrittenConfigJson = desiredJson; });
+    restore('settings.json', () => {
+      atomicJson(runtime.configFile, hibernateRequestedAt !== null ? { ...desired, hibernateRequestedAt } : desired);
+      lastWrittenConfigJson = hibernateRequestedAt !== null ? '' : desiredJson;
+    });
+    restore('handoff.json', () => { atomicJson(runtime.handoffFile, handoffStore.getSnapshot()); });
+    const taintScopeSnap = taintBridge.getScopeSnapshot();
+    if (taintScopeSnap) restore('taint-scope.json', () => { atomicJson(runtime.taintScopeFile, taintScopeSnap); });
+    const compactionEpochSnap = compactionEpochStore.getSnapshot();
+    if (compactionEpochSnap) restore('compaction-epoch.json', () => { atomicJson(runtime.compactionEpochFile, compactionEpochSnap); });
     if (runtime.hostPortBody) restore('host-ports.json', () => atomicJson(runtime.hostPortFile, runtime.hostPortBody));
     restore('activity.json', () => activity.refresh());
     if (backgroundReady) restore('background-desktop.json', () => atomicJson(runtime.backgroundFile, backgroundReady));
     // The pipe still holds the folder; its marker keeps another DSH's sweep off it.
     if (pipeHeld) restore('.pipe-owner', () => writeFileSync(path.join(root, '.pipe-owner'), '1'));
-    if (failure) logError(failure);
-    if (!restored.length) return;
-    if (Date.now() - restoreWarnedAt < 60000) { restoresSinceWarning++; return; }
+    if (failure) {
+      logError(failure);
+      if (throwOnError) throw failure;
+    }
+    if (!restored.length) return restored;
+    if (Date.now() - restoreWarnedAt < 60000) { restoresSinceWarning++; return restored; }
     ctx.logger.warn('dsh-computer-use-win: files in %s were deleted while DSH was running (a temp-file cleanup?) and were written again: %s%s', root, restored.join(', '),
       restoresSinceWarning ? ` (${restoresSinceWarning} more times in the last minute)` : '');
     restoreWarnedAt = Date.now(); restoresSinceWarning = 0;
+    return restored;
   };
   // Volatile references belong to this adapter. Keep their polling lifetime
   // with the owner rather than a settings-service injection child.
   ctx.effect(() => {
     const timer = setInterval(()=>{
+      if (idleController.getState().hibernatePending) {
+        try { idleController.checkNow(); } catch (error) { logError(error); }
+      }
       if (Date.now() >= controlCheckAt) {
         controlCheckAt = Date.now() + CONTROL_CHECK_MS;
         try { restoreControlFiles(); } catch (error) { logError(error); }
@@ -1200,31 +7585,49 @@ export async function apply(ctx, config) {
       // Older validators keep plain values rather than volatile references.
       // The Loader still commits the validated raw options for those hosts.
       // The raw entry still holds any value the validator reset; reset it here too.
+      // Short-circuit idle ticks via file stat (mtimeMs + size) + zero-alloc
+      // shallow reference/volatile checks before normalizeSettings + JSON.stringify.
       try {
-        const next=readSavedConfig();
-        if(next){const nextJson=JSON.stringify(next);if(nextJson!==desiredJson)applySettings(next,nextJson).catch(logError);}
-        if(runningSelection!==desiredKey&&selectionPending===0&&Date.now()>=selectionRetry.at)applySettings(desired,desiredJson).catch(logError);
+        if (settingsPollGuard.hasChanged()) {
+          const next = readSavedConfig();
+          if (next) {
+            const nextJson = JSON.stringify(next);
+            if (nextJson !== desiredJson) applySettings(next, nextJson).catch(logError);
+          }
+          settingsPollGuard.commitSnapshot();
+        }
+        if (runningSelection !== desiredKey && selectionPending === 0 && Date.now() >= selectionRetry.at) {
+          applySettings(desired, desiredJson).catch(logError);
+        }
       }
-      catch(error){logError(error);}
+      catch (error) {
+        settingsPollGuard.markDirty();
+        logError(error);
+      }
     },250);
     timer.unref(); return ()=>clearInterval(timer);
   });
   ctx.inject(['settings'], settingsContext => {
     settingsService = settingsContext.settings; localeReadAt = 0;
     settingsContext.effect(() => () => { settingsService = undefined; localeReadAt = 0; });
-    settingsContext.on?.('settings/document-updated', ns => { if (String(ns) === 'locale') refreshLocale(); });
+    settingsContext.on?.('settings/document-updated', ns => {
+      if (String(ns) === 'locale') refreshLocale();
+      else settingsPollGuard.markDirty();
+    });
     if (settingsMode(settingsContext.settings) === 'entry') {
       if(typeof settingsContext.settings.update==='function')settingsContext.inject(['configEditor'],owner=>{
         // DSH 0.2.2's Loader (cordis 4.1) keeps a wrapper of the plugin's fiber
         // on its entry where 0.2.1 kept the fiber itself; the fiber knows its
         // entry either way (#72).
+        configDocumentPath = typeof owner.configEditor?.documentPath === 'string' ? owner.configEditor.documentPath : '';
+        settingsPollGuard.markDirty();
         saveOverlayPatch=patch=>{
           const entries=owner.configEditor.entries();
           const entry=findOwnEntry(entries,ctx.fiber);
           if(!entry)throw Error('DSH has no editable profile entry for this plugin (check if it is duplicated or nested inside another entry), so overlay position and size changes cannot be saved.');
           return owner.settings.update(entry.options.id,patch);
         };
-        return ()=>{saveOverlayPatch=undefined;};
+        return ()=>{saveOverlayPatch=undefined;configDocumentPath='';settingsPollGuard.markDirty();};
       });
       // DSH 0.2 uses volatile Config fields keyed by the profile entry id.
       if (settingsContext.settings.configure) settingsContext.effect(()=>settingsContext.settings.configure({auto:false},ctx.fiber));
@@ -1235,7 +7638,8 @@ export async function apply(ctx, config) {
     });
     settingsSource = 'namespace';
     namespaceScope=scope;
-    settingsContext.effect(() => () => { settingsSource = 'entry';namespaceScope=undefined;saveOverlayPatch=undefined; });
+    settingsPollGuard.markDirty();
+    settingsContext.effect(() => () => { settingsSource = 'entry';namespaceScope=undefined;saveOverlayPatch=undefined;settingsPollGuard.markDirty(); });
     saveOverlayPatch=patch=>scope.update(patch);
     desired = normalizeSettings(scope.get()); desiredJson = JSON.stringify(desired); desiredKey = toolSelectionKey(desired); writeConfigIfChanged(desired, desiredJson);
     syncAllAgents(); syncWincuCommand();
@@ -1248,6 +7652,7 @@ export async function apply(ctx, config) {
       catch (error) { logError(error); }
     }
   });
+  idleController.start();
   const initial = desired, initialSelection = desiredKey;
   const startupAt = performance.now();
   selectionPending++;

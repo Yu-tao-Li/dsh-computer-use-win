@@ -1,0 +1,166 @@
+{
+  "schemaVersion": "dsh-site-recipe/v1",
+  "site": "github-repo-meta",
+  "version": "1.0.0",
+  "title": "GitHub 仓库检索与只读元数据提取",
+  "description": "在 github.com 上按关键词检索开源仓库或浏览热门趋势列表，并提取标题、简介与同源链接（纯声明式只读示范配方）。",
+  "author": "builtin",
+  "license": "MIT",
+  "match": {
+    "origins": ["https://github.com"],
+    "domains": ["github.com"],
+    "pathPrefixes": ["/search", "/trending"]
+  },
+  "preconditions": {
+    "loginRequired": false,
+    "loggedInSignals": [],
+    "loggedOutSignals": [
+      {
+        "type": "text",
+        "contains": "You have exceeded a secondary rate limit",
+        "failReason": "RATE_LIMITED_OR_BLOCKED"
+      }
+    ]
+  },
+  "commands": {
+    "search": {
+      "summary": "按关键词搜索 GitHub 仓库列表并提取基础元数据",
+      "aliases": ["搜仓库", "查GitHub", "github search"],
+      "risk": {
+        "readOnly": true,
+        "level": "read",
+        "sideEffects": []
+      },
+      "parameters": {
+        "query": {
+          "type": "string",
+          "displayLabel": "仓库关键词",
+          "description": "要在 GitHub 中检索的仓库名或主题词",
+          "required": true,
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "sort": {
+          "type": "string",
+          "displayLabel": "排序方式",
+          "required": false,
+          "enum": ["best-match", "stars", "forks", "updated"],
+          "default": "best-match"
+        }
+      },
+      "steps": [
+        {
+          "type": "navigate",
+          "urlTemplate": "https://github.com/search",
+          "origin": "https://github.com",
+          "queryParams": [
+            { "name": "q", "paramKey": "query", "required": true, "maxLen": 200 },
+            { "name": "type", "literal": "repositories" },
+            { "name": "s", "paramKey": "sort", "enum": ["best-match", "stars", "forks", "updated"], "default": "best-match" }
+          ]
+        },
+        {
+          "type": "wait_for",
+          "selector": "[data-testid=\"results-list\"]",
+          "selectorBundle": {
+            "version": 1,
+            "inShadowDom": false,
+            "shadowDepth": 0,
+            "bestScore": 95,
+            "stability": "high",
+            "fragile": false,
+            "entries": [
+              { "strategy": "testAttr", "expr": "[data-testid=\"results-list\"]", "score": 95, "unique": true },
+              { "strategy": "aria", "expr": "aria/Search results[role=\"region\"]", "score": 88, "unique": true },
+              { "strategy": "css", "expr": "main ul.repo-list", "score": 68, "unique": true }
+            ]
+          },
+          "timeoutMs": 8000
+        },
+        {
+          "type": "extract",
+          "mode": "list",
+          "containerSelector": "[data-testid=\"results-list\"] > div",
+          "maxItems": 20,
+          "fields": {
+            "name": { "selector": "a[href]", "attr": "text", "maxLen": 140 },
+            "url": { "selector": "a[href]", "attr": "href", "sameOriginOnly": true },
+            "summary": { "selector": "p", "attr": "text", "maxLen": 280 }
+          }
+        }
+      ],
+      "successEvidence": [
+        { "type": "url_prefix", "urlPrefix": "https://github.com/search" },
+        { "type": "selector_present", "selector": "[data-testid=\"results-list\"]" }
+      ],
+      "invalidationConditions": [
+        { "type": "http_status", "statuses": [403, 429, 503], "reason": "RATE_LIMITED_OR_BLOCKED" },
+        { "type": "consecutive_failures", "threshold": 3, "action": "mark_needs_recheck" }
+      ]
+    },
+    "trending": {
+      "summary": "查看 GitHub Trending 热门开源仓库榜单",
+      "aliases": ["GitHub趋势", "热门仓库"],
+      "risk": {
+        "readOnly": true,
+        "level": "read",
+        "sideEffects": []
+      },
+      "parameters": {
+        "since": {
+          "type": "string",
+          "displayLabel": "统计周期",
+          "required": false,
+          "enum": ["daily", "weekly", "monthly"],
+          "default": "weekly"
+        }
+      },
+      "steps": [
+        {
+          "type": "navigate",
+          "urlTemplate": "https://github.com/trending",
+          "origin": "https://github.com",
+          "queryParams": [
+            { "name": "since", "paramKey": "since", "enum": ["daily", "weekly", "monthly"], "default": "weekly" }
+          ]
+        },
+        {
+          "type": "wait_for",
+          "selector": "article.Box-row",
+          "selectorBundle": {
+            "version": 1,
+            "inShadowDom": false,
+            "shadowDepth": 0,
+            "bestScore": 68,
+            "stability": "medium",
+            "fragile": false,
+            "entries": [
+              { "strategy": "css", "expr": "article.Box-row", "score": 68, "unique": true },
+              { "strategy": "xpath", "expr": "xpath///main//article", "score": 60, "unique": true }
+            ]
+          },
+          "timeoutMs": 8000
+        },
+        {
+          "type": "extract",
+          "mode": "list",
+          "containerSelector": "article.Box-row",
+          "maxItems": 25,
+          "fields": {
+            "name": { "selector": "h2 a", "attr": "text", "maxLen": 140 },
+            "url": { "selector": "h2 a", "attr": "href", "sameOriginOnly": true },
+            "summary": { "selector": "p", "attr": "text", "maxLen": 280 }
+          }
+        }
+      ],
+      "successEvidence": [
+        { "type": "url_prefix", "urlPrefix": "https://github.com/trending" },
+        { "type": "selector_present", "selector": "article.Box-row" }
+      ],
+      "invalidationConditions": [
+        { "type": "http_status", "statuses": [403, 429, 503], "reason": "RATE_LIMITED_OR_BLOCKED" },
+        { "type": "consecutive_failures", "threshold": 3, "action": "mark_needs_recheck" }
+      ]
+    }
+  }
+}

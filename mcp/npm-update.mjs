@@ -11,12 +11,117 @@ import { trustedRequest } from './diagnostics.mjs';
 import { PLUGIN_ROOT, probeReplaceable } from './update-guard.mjs';
 
 export const NPM_UPDATE_ROUTE = '/dsh-computer-use-win/api/npm-update';
-const name = 'dsh-computer-use-win';
-const officialRegistry = 'https://registry.npmjs.org';
+export const NPM_PACKAGE_NAME = 'dsh-computer-use-win';
+export const OFFICIAL_NPM_REGISTRY = 'https://registry.npmjs.org';
+const name = NPM_PACKAGE_NAME;
+const officialRegistry = OFFICIAL_NPM_REGISTRY;
 // Public npm mirrors in mainland China. The settings page finds the latest
 // version through them when npm itself cannot be reached; the install then
 // comes from the same place.
 const npmMirrors = ['https://mirrors.cloud.tencent.com/npm', 'https://registry.npmmirror.com'];
+export const DEFAULT_NPM_REGISTRIES = Object.freeze([officialRegistry, ...npmMirrors]);
+const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const cmpDigits = (a, b) => a.length - b.length || (a === b ? 0 : a < b ? -1 : 1);
+
+// Strict SemVer 2.0 comparison (no third-party dependencies).
+// Ignores +build metadata for precedence, rejects leading zeros in numeric identifiers,
+// and compares arbitrary-length numeric segments without precision loss.
+export function compareSemver(a, b) {
+  const ma = SEMVER_RE.exec(String(a ?? '').trim());
+  const mb = SEMVER_RE.exec(String(b ?? '').trim());
+  if (!ma || !mb || [ma, mb].some(m => m[4]?.split('.').some(v => /^0\d+$/.test(v)))) return null;
+  for (let i = 1; i <= 3; i++) {
+    const diff = cmpDigits(ma[i], mb[i]);
+    if (diff !== 0) return diff;
+  }
+  const pa = ma[4] ? ma[4].split('.') : null;
+  const pb = mb[4] ? mb[4].split('.') : null;
+  if (!pa && !pb) return 0;
+  if (!pa) return 1;
+  if (!pb) return -1;
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    if (i >= pa.length) return -1;
+    if (i >= pb.length) return 1;
+    const xa = pa[i], xb = pb[i];
+    const na = /^\d+$/.test(xa), nb = /^\d+$/.test(xb);
+    if (na && nb) {
+      const diff = cmpDigits(xa, xb);
+      if (diff !== 0) return diff;
+    } else if (na !== nb) {
+      return na ? -1 : 1;
+    } else if (xa !== xb) {
+      return xa < xb ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+// Read-only update check for standalone MCP CLIs / Web UI (opt-in only, never auto-runs).
+// Reuses the exact same official registry + China mirror failover policy as DSH Desktop.
+export async function checkStandaloneNpmUpdate({
+  currentVersion,
+  registries = DEFAULT_NPM_REGISTRIES,
+  timeoutMs = 8000,
+  fetchImpl = fetch,
+  signal,
+} = {}) {
+  const sources = Array.isArray(registries) && registries.length ? registries : DEFAULT_NPM_REGISTRIES;
+  let lastError = 'npm unavailable';
+  for (const source of sources) {
+    const cleanSource = String(source).replace(/\/+$/, '');
+    let response;
+    try {
+      const timeoutSig = AbortSignal.timeout(timeoutMs);
+      const reqSig = signal ? AbortSignal.any([signal, timeoutSig]) : timeoutSig;
+      response = await fetchImpl(`${cleanSource}/${NPM_PACKAGE_NAME}/latest`, {
+        cache: 'no-store',
+        redirect: 'error',
+        signal: reqSig,
+      });
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      lastError = String(err?.message ?? err).slice(0, 200);
+      continue;
+    }
+    if (response.status === 408 || response.status === 429 || response.status >= 500) {
+      lastError = `npm HTTP ${response.status}`;
+      continue;
+    }
+    if (!response.ok) {
+      throw fail('NPM_CHECK_FAILED', `npm HTTP ${response.status}`);
+    }
+    let manifest;
+    try {
+      manifest = await response.json();
+    } catch {
+      lastError = 'invalid registry JSON';
+      continue;
+    }
+    const latestVersion = typeof manifest?.version === 'string' ? manifest.version.trim() : '';
+    if (manifest?.name !== NPM_PACKAGE_NAME) {
+      throw fail('NPM_CHECK_FAILED', 'Unexpected package manifest returned by registry.');
+    }
+    const cmp = compareSemver(latestVersion, currentVersion);
+    if (cmp === null) {
+      throw fail('NPM_CHECK_FAILED', 'Invalid SemVer version returned or installed.');
+    }
+    const updateAvailable = cmp > 0;
+    const upgradeCommand = cleanSource === officialRegistry
+      ? `npm install -g ${NPM_PACKAGE_NAME}@latest`
+      : `npm install -g ${NPM_PACKAGE_NAME}@latest --registry=${cleanSource}`;
+    return {
+      ok: true,
+      packageName: NPM_PACKAGE_NAME,
+      currentVersion: String(currentVersion || 'unknown'),
+      latestVersion,
+      updateAvailable,
+      registry: cleanSource,
+      upgradeCommand,
+    };
+  }
+  throw fail('NPM_CHECK_FAILED', lastError);
+}
 const readManifest = directory => JSON.parse(readFileSync(path.join(directory, 'package.json'), 'utf8'));
 const fail = (code, message) => Object.assign(new Error(message), { updateCode: code });
 

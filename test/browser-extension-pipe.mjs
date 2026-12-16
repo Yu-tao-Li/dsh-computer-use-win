@@ -222,7 +222,9 @@ for (kind of hosts) {
     const waiting = await until(() => host.received.find(message => message.type === 'state' && message.state === 'waiting'));
     assert.equal(waiting.stage, 'connect');
     assert.equal(waiting.reason, 'waiting_for_dsh');
-    await until(() => host.received.filter(message => message.type === 'state' && message.state === 'waiting').length >= 2, 7000);
+    // Host deduplicates identical waiting frames so companion UI checkboxes are not reset every 2 s.
+    await new Promise(resolve => setTimeout(resolve, 2200));
+    assert.equal(host.received.filter(message => message.type === 'state' && message.state === 'waiting').length, 1, 'Identical waiting frames must be deduplicated while DSH is absent');
     const before = await readDiag(folder, 'chrome');
     assert.equal(before.status.stage, 'connect');
     assert.equal(before.status.reason, 'waiting_for_dsh');

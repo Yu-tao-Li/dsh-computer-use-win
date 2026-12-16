@@ -4,7 +4,7 @@ import {spawnSync} from 'node:child_process';
 import {createRequire} from 'node:module';
 import path from 'node:path';
 const [version,directory]=process.argv.slice(2);
-if(!['0.1.0-rc.6','0.1.0-rc.7','0.2.1-rc.2','0.2.2-rc.1','0.2.2-rc.3','0.2.2-rc.5','0.3.0-alpha.1'].includes(version)||!directory||!path.isAbsolute(directory))throw new Error('Pass a supported exact host version and an absolute empty fixture directory');
+if(!['0.1.0-rc.6','0.1.0-rc.7','0.2.1-rc.2','0.2.2-rc.1','0.2.2-rc.3','0.2.2-rc.5','0.3.0-alpha.1','0.3.0-rc.2','0.3.0-rc.3'].includes(version)||!directory||!path.isAbsolute(directory))throw new Error('Pass a supported exact host version and an absolute empty fixture directory');
 const existing=await readdir(directory).catch(error=>{if(error.code!=='ENOENT')throw error;return [];});
 if(existing.length)throw new Error('Refusing to overwrite an existing host fixture');
 const response=await fetch(`https://registry.npmjs.org/@deepseek-ai%2Fdsh/${version}`);
@@ -21,7 +21,13 @@ for(const name of ['dsh-tools','dsh-settings','dsh-mcp-client'])overrides['@deep
 await mkdir(directory,{recursive:true});
 await writeFile(path.join(directory,'package.json'),JSON.stringify({private:true,description:'Isolated fixed-version host test fixture',dependencies:{'@deepseek-ai/dsh':version},overrides},null,2)+'\n');
 const npm=process.env.npm_execpath||path.join(path.dirname(process.execPath),'node_modules/npm/bin/npm-cli.js');
-const result=spawnSync(process.execPath,[npm,'install','--prefix',directory,'--ignore-scripts','--no-audit','--no-fund'],{windowsHide:true,stdio:'inherit'});
+// Cache package-lock only, never node_modules or a user's profile. An invalid
+// cached graph must fail npm ci rather than silently re-resolving dependencies.
+const cache=process.env.WCU_FIXTURE_LOCK;
+const lock=path.join(directory,'package-lock.json');
+const cached=cache && await readFile(cache).catch(error=>{if(error.code!=='ENOENT')throw error;});
+if(cached)await writeFile(lock,cached,{flag:'wx'});
+const result=spawnSync(process.execPath,[npm,cached?'ci':'install','--prefix',directory,'--ignore-scripts','--no-audit','--no-fund'],{windowsHide:true,stdio:'inherit'});
 if(result.error||result.status!==0)throw result.error??new Error('Host fixture install failed');
 const require=createRequire(path.join(directory,'package.json'));
 for(const name of ['dsh-tools','dsh-settings','dsh-mcp-client']){
@@ -30,4 +36,5 @@ for(const name of ['dsh-tools','dsh-settings','dsh-mcp-client']){
 }
 const cordisVersion=JSON.parse(await readFile(require.resolve('@deepseek-ai/cordis/package.json'),'utf8')).version;
 if(version.startsWith('0.1.')&&!cordisVersion.startsWith('4.0.'))throw new Error('Host fixture drift: cordis '+cordisVersion);
+if(cache&&!cached)await writeFile(cache,await readFile(lock),{flag:'wx'});
 console.log(JSON.stringify({passed:true,version,cordisVersion,modules:path.join(directory,'node_modules'),exactHostPackages:true}));

@@ -28,19 +28,19 @@ for(const shell of shells){
     results.push({shell,fallback,elapsedMs:Math.round(performance.now()-started),nativeCacheDlls:caches.length});
   }
   const temp=await mkdtemp(path.join(root,'deferred-'));
-  const actions=['wait','list_windows','health','health'].map((action,id)=>JSON.stringify({action,id,args:{milliseconds:1,maxWindows:2}}));
+  const actions=['wait','list_windows','health','tree','tree'].map((action,id)=>JSON.stringify({action,id,args:{milliseconds:1,maxWindows:2,maxNodes:8}}));
   const deferred=run(shell,'scripts/windows-uia.ps1',['-Persistent'],{
     input:actions.join('\n')+'\n',
     env:{...process.env,TEMP:temp,TMP:temp,WCU_BACKEND_TRACE:'1',WCU_DISABLE_PRECOMPILED:'0'}
   });
   const [ready,...responses]=deferred.stdout.trim().split(/\r?\n/).map(line=>JSON.parse(line));
   assert.equal(ready.type,'ready');
-  assert.equal(responses.length,4);
+  assert.equal(responses.length,5);
   for(const response of responses)assert.equal(response.ok,true,JSON.stringify(response));
   const trace=deferred.stderr.split(/\r?\n/).map(line=>line.match(/^stage=(\S+)/)?.[1]).filter(Boolean);
   const serialized=trace.map((stage,index)=>stage==='response-serialize-start'?index:-1).filter(index=>index>=0);
   const uiaStart=trace.indexOf('uia-assemblies-start');
-  assert.ok(uiaStart>serialized[1]&&uiaStart<serialized[2],deferred.stderr);
+  assert.ok(uiaStart>serialized[2]&&uiaStart<serialized[3],deferred.stderr);
   assert.equal(trace.filter(stage=>stage==='uia-assemblies-start').length,1,'UIA loads once, only when needed');
 }
 await writeFile(path.join(root,'results.json'),JSON.stringify({passed:true,results},null,2));

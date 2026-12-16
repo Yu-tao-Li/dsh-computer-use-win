@@ -123,13 +123,13 @@ assert.equal(shown.block.app, 'Notepad');
 assert.deepEqual(shown.block.notes, ['Avoid: 另存为对话框里别用 type_text 输入路径。', '菜单项用 invoke， 不要用坐标点击。', '保存后标题栏的星号会消失。']);
 assert.equal(shown.notes.length, 3);
 
-// Outcomes: a user stop counts against a note but does not turn it off; three
-// failed turns in a row do.
+// Outcomes: a user stop is a neutral interruption (does not count as a loss or
+// turn a note off); three failed turns in a row turn an automatic note off.
 await learning.recordOutcome(notepad.key, [auto.note.id], 'stopped');
 await learning.recordOutcome(notepad.key, [auto.note.id], 'failed');
 await learning.recordOutcome(notepad.key, [auto.note.id], 'failed');
 let stored = (await learning.readApp(notepad.key)).notes.find((note) => note.id === auto.note.id);
-assert.deepEqual([stored.shown, stored.losses, stored.streak, stored.off], [3, 3, 2, false]);
+assert.deepEqual([stored.shown, stored.losses, stored.streak, stored.off], [3, 2, 2, false]);
 await learning.recordOutcome(notepad.key, [auto.note.id], 'failed');
 stored = (await learning.readApp(notepad.key)).notes.find((note) => note.id === auto.note.id);
 assert.equal(stored.off, true);
@@ -1143,8 +1143,8 @@ assert.ok(lateRequests.at(-1).messages[0].content[0].text.includes('press_keys')
       const env = makeIsoLearner('score-cross-batch');
       await mkdir(env.subDir, { recursive: true });
       const app = learning.appForImage('CrossBatch.exe');
-      const autoNote = (await learning.saveNote(app, { text: 'Auto off reversible by late win.' })).note;
-      const manualNote = (await learning.saveNote(app, { text: 'Manual off must stay off.' })).note;
+      const autoNote = (await learning.saveNote(app, { text: 'Auto off reversible by late win.', source: 'auto' })).note;
+      const manualNote = (await learning.saveNote(app, { text: 'Manual off must stay off.', source: 'auto' })).note;
       const shownBoth = (n, t) => ({ turn: 's:' + n, id: 'cb:' + n, at: t, kind: 'shown', app: app.key, ids: [autoNote.id, manualNote.id] });
       await env.runTurn(1, [shownBoth(1, env.getClock() + 100)], 'error');
       await env.runTurn(2, [shownBoth(2, env.getClock() + 100)], 'error');
@@ -1218,7 +1218,7 @@ try {
   const tab = (await invoke('set_value', { elementId: 'new-tab', value: url })).opened.id;
   assert.deepEqual((await invoke('batch', { experience: { operation: 'list' } })).apps, []);
   assert.match(await invoke('batch', { experience: { operation: 'save', note: 'no target' } }, true), /INVALID_EXPERIENCE/);
-  assert.match(await invoke('batch', { browserTab: tab, steps: [{ action: 'wait', arguments: { ms: 1 } }], experience: { operation: 'list' } }, true), /choose steps, testCase or experience/);
+  assert.match(await invoke('batch', { browserTab: tab, steps: [{ action: 'wait', arguments: { ms: 1 } }], experience: { operation: 'list' } }, true), /choose steps, testCase, experience or recipe/);
   const saved = await invoke('batch', { browserTab: tab, experience: { operation: 'save', note: 'City takes set_value; Save is a plain button.' } });
   assert.equal(saved.app, '127.0.0.1:' + server.address().port);
   // The first observation of the site in a turn carries its notes, later ones in that turn do not.

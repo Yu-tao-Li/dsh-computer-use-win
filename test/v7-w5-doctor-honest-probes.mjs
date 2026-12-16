@@ -1,0 +1,740 @@
+// W5-11 acceptance suite:
+// 1. mcp/diagnostics.mjs field parity (connectedBrowsers array + explicit boolean connected)
+// 2. mcp/doctor.mjs honest probes:
+//    - Layer 2 & 3 compatibility with connected===true & connectedBrowsers.length>0 + VM isolation
+//    - Layer 1 honest VM checks (vmConfigured, vmBackend, vmTarget, guestLocked -> VM_NOT_CONFIGURED / WCU_HYPERV_DESKTOP_LOCKED)
+//    - Layer 1 privilege (standard/admin) & redacted lastInterception overview
+//    - Complete fixActions contract metadata for all 8 actions + friendly degraded HTTP responses
+// 3. buildQuickTroubleshootSummary(report, { locale }) 8-12 line strictly redacted summary (zh & en)
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  browserExtensionDiagnostics,
+  sanitizeBrowserExtensionDiagnostics,
+} from '../mcp/diagnostics.mjs';
+import {
+  DOCTOR_FIX_ACTIONS,
+  DOCTOR_FIX_ACTION_META,
+  DOCTOR_ROUTE,
+  buildFixActionsContract,
+  buildQuickTroubleshootSummary,
+  createDoctorHttpHandler,
+  runFourLayerDoctor,
+} from '../mcp/doctor.mjs';
+
+const root = await mkdtemp(path.join(os.tmpdir(), 'wcu-w5-doctor-honest-'));
+
+try {
+  // =========================================================================
+  // PART 1: mcp/diagnostics.mjs connected vs connectedBrowsers parity
+  // =========================================================================
+  {
+    const extHostDir = path.join(root, 'ext-host');
+    await mkdir(extHostDir, { recursive: true });
+    const connectedStateFile = path.join(root, 'state-connected.json');
+    const emptyStateFile = path.join(root, 'state-empty.json');
+    const bogusStateFile = path.join(root, 'state-bogus.json');
+
+    await writeFile(connectedStateFile, JSON.stringify({
+      browsers: [{ id: 'b1', app: 'edge', extensionVersion: '0.2.0' }],
+      listener: { state: 'listening', at: '2026-12-12T10:00:00.000Z' },
+    }));
+    await writeFile(emptyStateFile, JSON.stringify({
+      browsers: [],
+      listener: { state: 'listening', at: '2026-12-12T10:00:00.000Z' },
+    }));
+    await writeFile(bogusStateFile, JSON.stringify({
+      browsers: [{ id: 'b2', app: 'not-allowlisted-browser', extensionVersion: '0.2.0' }],
+      listener: { state: 'listening', at: '2026-12-12T10:00:00.000Z' },
+    }));
+
+    const connectedDiag = browserExtensionDiagnostics({ hostDir: extHostDir, stateFile: connectedStateFile });
+    assert.deepEqual(connectedDiag.connectedBrowsers, [{ app: 'edge', extensionVersion: '0.2.0' }]);
+    assert.equal(connectedDiag.connected, true, 'connected must be boolean true when connectedBrowsers is non-empty');
+    assert.equal(Object.hasOwn(connectedDiag, 'connected'), true);
+
+    const emptyDiag = browserExtensionDiagnostics({ hostDir: extHostDir, stateFile: emptyStateFile });
+    assert.deepEqual(emptyDiag.connectedBrowsers, []);
+    assert.equal(emptyDiag.connected, false, 'connected must be boolean false when connectedBrowsers is empty');
+
+    const bogusDiag = browserExtensionDiagnostics({ hostDir: extHostDir, stateFile: bogusStateFile });
+    assert.deepEqual(bogusDiag.connectedBrowsers, []);
+    assert.equal(bogusDiag.connected, false, 'filtered-out browsers must yield connected === false');
+
+    // sanitizeBrowserExtensionDiagnostics handles both connectedBrowsers and connected array fallback
+    const fromFallback = sanitizeBrowserExtensionDiagnostics({
+      connected: [{ app: 'chrome', extensionVersion: '0.2.1' }],
+    });
+    assert.deepEqual(fromFallback.connectedBrowsers, [{ app: 'chrome', extensionVersion: '0.2.1' }]);
+    assert.equal(fromFallback.connected, true);
+
+    const listenerOnly = sanitizeBrowserExtensionDiagnostics({ listener: { state: 'listening' } });
+    assert.equal(listenerOnly.connected, false);
+    assert.equal(sanitizeBrowserExtensionDiagnostics({}), undefined);
+
+    // End-to-end parity: feeding diagnostics output (direct, spread, or boolean connected) into Doctor
+    // must NEVER produce false-positive EXT_NOT_CONNECTED yellow warning!
+    for (const [label, extProbe] of [
+      ['direct extDiag', connectedDiag],
+      ['spread extDiag', { enabled: true, ...connectedDiag }],
+      ['boolean connected only', { enabled: true, connected: connectedDiag.connected }],
+      ['connectedBrowsers array with empty connected', { enabled: true, connected: [], connectedBrowsers: connectedDiag.connectedBrowsers }],
+    ]) {
+      const rep = await runFourLayerDoctor({
+        desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },
+        extensionPipe: { enabled: true, listener: { state: 'listening' }, connected: connectedDiag.connected, connectedBrowsers: connectedDiag.connectedBrowsers },
+        extensionConnection: extProbe,
+        targetProbe: { activeTabs: 1, managedBrowserAlive: true },
+      });
+      assert.equal(rep.layers[2].status, 'ok', `${label}: Layer 3 must be green`);
+      assert.equal(rep.layers[2].code, 'OK', `${label}: Layer 3 must not false-warn EXT_NOT_CONNECTED`);
+      assert.equal(rep.layers[2].facts.connected, true, `${label}: facts.connected must be true`);
+      assert.equal(rep.overall, 'ok', `${label}: overall must be ok`);
+    }
+
+    // Conversely, genuinely disconnected extension still honestly warns EXT_NOT_CONNECTED
+    const discRep = await runFourLayerDoctor({
+      desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },
+      extensionPipe: { enabled: true, listener: { state: 'listening' }, connected: false, connectedBrowsers: [] },
+      extensionConnection: { enabled: true, connected: emptyDiag.connected, connectedBrowsers: emptyDiag.connectedBrowsers },
+      targetProbe: { activeTabs: 1, managedBrowserAlive: true },
+    });
+    assert.equal(discRep.layers[2].status, 'warn');
+    assert.equal(discRep.layers[2].code, 'EXT_NOT_CONNECTED');
+    assert.equal(discRep.layers[2].facts.connected, false);
+
+    // Layer 2: stale handshake error does not false-warn once extension is connected; still warns if disconnected
+    const pipeConnectedRep = await runFourLayerDoctor({
+      desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },
+      extensionPipe: {
+        enabled: true,
+        listener: { state: 'listening' },
+        lastHandshakeError: { reason: 'hello_timeout' },
+        connectedBrowsers: [{ app: 'edge', extensionVersion: '0.2.0' }],
+      },
+      extensionConnection: { enabled: true, connected: true },
+      targetProbe: { activeTabs: 1 },
+    });
+    assert.equal(pipeConnectedRep.layers[1].status, 'ok');
+    assert.equal(pipeConnectedRep.layers[1].facts.connected, true);
+
+    const pipeStaleWarnRep = await runFourLayerDoctor({
+      desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },
+      extensionPipe: {
+        enabled: true,
+        listener: { state: 'listening' },
+        lastHandshakeError: { reason: 'hello_timeout' },
+        connected: false,
+      },
+      extensionConnection: { enabled: true, connected: false },
+      targetProbe: { activeTabs: 1 },
+    });
+    assert.equal(pipeStaleWarnRep.layers[1].status, 'warn');
+    assert.equal(pipeStaleWarnRep.layers[1].code, 'PIPE_HANDSHAKE_WARN');
+  }
+
+  // =========================================================================
+  // PART 2: Layer 1 Honest VM Probes, Privilege & Cross-Endpoint Interception
+  // =========================================================================
+  {
+    const vmExtDisabledProbes = {
+      extensionPipe: { enabled: false },
+      extensionConnection: { enabled: false, connected: [], extensionInstalled: false },
+      targetProbe: { activeTabs: 0, managedBrowserAlive: true },
+    };
+
+    // 2a. VM mode with omitted vmConfigured MUST NOT report green!
+    const vmOmitted = await runFourLayerDoctor({
+      desktopBackend: {
+        bridgeState: 'connected',
+        registeredTools: 26,
+        uiaOk: true,
+        screenshotOk: true,
+        controlDirWritable: true,
+        desktopTarget: 'hyperv',
+      },
+      ...vmExtDisabledProbes,
+    });
+    assert.equal(vmOmitted.layers[0].status, 'warn');
+    assert.equal(vmOmitted.layers[0].code, 'VM_NOT_CONFIGURED');
+    assert.equal(vmOmitted.layers[0].facts.vmMode, true);
+    assert.equal(vmOmitted.layers[0].facts.vmConfigured, false);
+    assert.notEqual(vmOmitted.overall, 'ok', 'Unverified VM mode must never report overall ok');
+    // Layers 2, 3, 4 must NOT false-warn about host extension in VM mode!
+    for (const idx of [1, 2, 3]) {
+      assert.equal(vmOmitted.layers[idx].status, 'ok', `Layer ${idx + 1} must be ok in VM mode`);
+      assert.equal(vmOmitted.layers[idx].code, 'ISOLATED_IN_VM');
+      assert.ok(
+        vmOmitted.layers[idx].summary.includes('当前使用 VM 隔离桌面，浏览器运行在虚拟机内'),
+        `Layer ${idx + 1} summary must clearly state VM isolated desktop`,
+      );
+    }
+
+    // 2b. VM mode missing target (even if vmConfigured: true) MUST NOT report green!
+    for (const [backend, target] of [
+      ['hyperv', ''],
+      ['winrm', '   '],
+      ['virtualbox', undefined],
+    ]) {
+      const missingTargetRep = await runFourLayerDoctor({
+        desktopBackend: {
+          bridgeState: 'connected',
+          registeredTools: 26,
+          uiaOk: true,
+          screenshotOk: true,
+          controlDirWritable: true,
+          desktopTarget: 'hyperv',
+          vmConfigured: true,
+          vmBackend: backend,
+          ...(target !== undefined ? { vmTarget: target } : {}),
+        },
+        ...vmExtDisabledProbes,
+      });
+      assert.equal(missingTargetRep.layers[0].status, 'warn', `${backend} missing target must warn`);
+      assert.equal(missingTargetRep.layers[0].code, 'VM_NOT_CONFIGURED', `${backend} missing target code`);
+      assert.equal(missingTargetRep.layers[0].facts.hasVmTarget, false);
+      assert.equal(missingTargetRep.layers[0].facts.vmConfigured, false);
+      assert.notEqual(missingTargetRep.overall, 'ok');
+    }
+
+    // 2c. VM mode with credentials missing (vmConfigured: false) -> VM_NOT_CONFIGURED
+    const missingCredRep = await runFourLayerDoctor({
+      desktopBackend: {
+        bridgeState: 'connected',
+        registeredTools: 26,
+        uiaOk: true,
+        screenshotOk: true,
+        controlDirWritable: true,
+        desktopTarget: 'hyperv',
+        vmBackend: 'hyperv',
+        vmTarget: 'Win11-Dev',
+        vmConfigured: false,
+      },
+      ...vmExtDisabledProbes,
+    });
+    assert.equal(missingCredRep.layers[0].status, 'warn');
+    assert.equal(missingCredRep.layers[0].code, 'VM_NOT_CONFIGURED');
+    assert.match(missingCredRep.layers[0].detail, /凭据|配置连接/);
+
+    // 2d. VM guest locked -> error WCU_HYPERV_DESKTOP_LOCKED with unlock remediation
+    const lockedRep = await runFourLayerDoctor({
+      desktopBackend: {
+        bridgeState: 'connected',
+        registeredTools: 26,
+        uiaOk: true,
+        screenshotOk: true,
+        controlDirWritable: true,
+        desktopTarget: 'hyperv',
+        vmBackend: 'hyperv',
+        vmTarget: 'Win11-Dev',
+        vmConfigured: true,
+        guestLocked: true,
+      },
+      ...vmExtDisabledProbes,
+    });
+    assert.equal(lockedRep.layers[0].status, 'error');
+    assert.equal(lockedRep.layers[0].code, 'WCU_HYPERV_DESKTOP_LOCKED');
+    assert.equal(lockedRep.layers[0].facts.guestLocked, true);
+    assert.match(lockedRep.layers[0].detail, /锁屏/);
+    assert.match(lockedRep.layers[0].remediation, /解锁/);
+    assert.equal(lockedRep.overall, 'error');
+
+    // 2e. Properly configured Hyper-V VM (unlocked) -> all 4 layers green!
+    const vmOkRep = await runFourLayerDoctor({
+      desktopBackend: {
+        bridgeState: 'connected',
+        registeredTools: 26,
+        uiaOk: true,
+        screenshotOk: true,
+        controlDirWritable: true,
+        desktopTarget: 'hyperv',
+        vmBackend: 'hyperv',
+        vmTarget: 'Win11-Dev',
+        vmConfigured: true,
+        guestLocked: false,
+      },
+      ...vmExtDisabledProbes,
+    });
+    assert.equal(vmOkRep.overall, 'ok');
+    assert.equal(vmOkRep.layers[0].status, 'ok');
+    assert.equal(vmOkRep.layers[0].facts.vmBackend, 'hyperv');
+    assert.equal(vmOkRep.layers[0].facts.vmConfigured, true);
+    assert.equal(vmOkRep.layers[0].facts.guestLocked, false);
+    assert.equal(vmOkRep.layers[1].code, 'ISOLATED_IN_VM');
+    assert.equal(vmOkRep.layers[2].code, 'ISOLATED_IN_VM');
+    assert.equal(vmOkRep.layers[3].code, 'ISOLATED_IN_VM');
+
+    // 2f. Windows Sandbox (wsb) needs no vmTarget when vmConfigured: true, warns when vmConfigured: false
+    const wsbOk = await runFourLayerDoctor({
+      desktopBackend: {
+        bridgeState: 'connected',
+        registeredTools: 26,
+        uiaOk: true,
+        screenshotOk: true,
+        controlDirWritable: true,
+        vmMode: true,
+        vmBackend: 'wsb',
+        vmConfigured: true,
+      },
+      ...vmExtDisabledProbes,
+    });
+    assert.equal(wsbOk.overall, 'ok');
+    assert.equal(wsbOk.layers[0].status, 'ok');
+    assert.equal(wsbOk.layers[0].facts.vmBackend, 'wsb');
+
+    const wsbNotReady = await runFourLayerDoctor({
+      desktopBackend: {
+        bridgeState: 'connected',
+        registeredTools: 26,
+        uiaOk: true,
+        screenshotOk: true,
+        controlDirWritable: true,
+        vmMode: true,
+        vmBackend: 'wsb',
+        vmConfigured: false,
+      },
+      ...vmExtDisabledProbes,
+    });
+    assert.equal(wsbNotReady.layers[0].status, 'warn');
+    assert.equal(wsbNotReady.layers[0].code, 'VM_NOT_CONFIGURED');
+
+    // 2g. Direct vmMode: true on Layer 2/3 works even without Layer 1 hyperv target
+    const directVmL2 = await runFourLayerDoctor({
+      desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },
+      extensionPipe: { enabled: false, vmMode: true },
+      extensionConnection: { enabled: false, vmMode: true },
+      targetProbe: { activeTabs: 1 },
+    });
+    assert.equal(directVmL2.layers[1].status, 'ok');
+    assert.equal(directVmL2.layers[1].code, 'ISOLATED_IN_VM');
+    assert.equal(directVmL2.layers[2].status, 'ok');
+    assert.equal(directVmL2.layers[2].code, 'ISOLATED_IN_VM');
+
+    // 2h. Privilege level (standard vs admin) + recent cross-endpoint interception (redacted)
+    const privRep = await runFourLayerDoctor({
+      desktopBackend: {
+        bridgeState: 'connected',
+        registeredTools: 26,
+        uiaOk: true,
+        screenshotOk: true,
+        controlDirWritable: true,
+        privilege: 'admin',
+        lastInterception: {
+          code: 'WCU_POLICY_DENIED',
+          channel: 'browser',
+          source: 'policy',
+          reason: 'Blocked URL https://secret.corp/pay?token=LEAK_999 from C:\\Users\\Alice\\app.exe Bearer TOPSECRET123',
+          at: '2026-12-12T10:15:00.000Z',
+          count: 2,
+        },
+      },
+      extensionPipe: { enabled: true, listener: { state: 'listening' } },
+      extensionConnection: { enabled: true, connected: true },
+      targetProbe: { activeTabs: 1 },
+    });
+    assert.equal(privRep.layers[0].status, 'ok');
+    assert.equal(privRep.layers[0].facts.privilege, 'admin');
+    assert.equal(privRep.layers[0].facts.privilegeLabel, '管理员');
+    assert.equal(privRep.layers[0].facts.elevated, true);
+    assert.equal(privRep.layers[0].facts.integrityLevel, 'high');
+    assert.equal(privRep.layers[0].facts.lastInterception.code, 'WCU_POLICY_DENIED');
+    assert.equal(privRep.layers[0].facts.lastInterception.channel, 'browser');
+    assert.equal(privRep.layers[0].facts.lastInterception.count, 2);
+    assert.match(privRep.layers[0].detail, /权限 管理员/);
+    assert.match(privRep.layers[0].detail, /WCU_POLICY_DENIED/);
+    const serializedL1 = JSON.stringify(privRep.layers[0]);
+    for (const secret of ['LEAK_999', 'Alice', 'TOPSECRET123', 'secret.corp']) {
+      assert.equal(serializedL1.includes(secret), false, `Layer 1 interception must redact: ${secret}`);
+    }
+
+    const stdRep = await runFourLayerDoctor({
+      desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true, privilege: 'standard' },
+      extensionPipe: { enabled: true, listener: { state: 'listening' } },
+      extensionConnection: { enabled: true, connected: true },
+      targetProbe: { activeTabs: 1 },
+    });
+    assert.equal(stdRep.layers[0].facts.privilege, 'standard');
+    assert.equal(stdRep.layers[0].facts.privilegeLabel, '标准');
+    assert.equal(stdRep.layers[0].facts.elevated, false);
+  }
+
+  // =========================================================================
+  // PART 3: fixActions Metadata Contract (All 8 Actions) & Degraded Responses
+  // =========================================================================
+  {
+    assert.equal(DOCTOR_FIX_ACTIONS.length, 8);
+    assert.deepEqual(Object.keys(DOCTOR_FIX_ACTION_META).sort(), [...DOCTOR_FIX_ACTIONS].sort());
+
+    const contractNoHandlers = buildFixActionsContract(null);
+    for (const action of DOCTOR_FIX_ACTIONS) {
+      const meta = contractNoHandlers[action];
+      assert.ok(meta, `Missing metadata for ${action}`);
+      assert.equal(meta.action, action);
+      assert.ok(meta.layer >= 1 && meta.layer <= 4);
+      assert.ok(typeof meta.layerId === 'string' && meta.layerId.length > 0);
+      assert.ok(typeof meta.labelKey === 'string' && meta.labelKey.length > 0);
+      assert.ok(typeof meta.summary === 'string' && meta.summary.length > 0);
+      assert.ok(typeof meta.summaryEn === 'string' && meta.summaryEn.length > 0);
+      assert.ok(typeof meta.fallbackHint === 'string' && meta.fallbackHint.length > 0);
+      assert.ok(typeof meta.fallbackHintEn === 'string' && meta.fallbackHintEn.length > 0);
+      assert.ok(Array.isArray(meta.manualSteps) && meta.manualSteps.length > 0);
+      assert.ok(Array.isArray(meta.manualStepsEn) && meta.manualStepsEn.length > 0);
+    }
+
+    // 3a. HTTP handler with partial handlers (tests degraded responses for missing handlers!)
+    let targetProbeCount = 0;
+    const partialHandler = createDoctorHttpHandler({
+      probes: {
+        desktopBackend: () => ({ bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true }),
+        extensionPipe: () => ({ enabled: true, listener: { state: 'listening' } }),
+        extensionConnection: () => ({ enabled: true, connected: [], customBrowserPath: 'D:\\Portable\\chrome.exe', customProfileRegistered: false }),
+        targetProbe: () => {
+          targetProbeCount += 1;
+          return { activeTabs: targetProbeCount >= 2 ? 1 : 0, managedBrowserAlive: true };
+        },
+      },
+      fixHandlers: {
+        repair_native_host: async () => ({ repaired: true }),
+      },
+    });
+    const srv1 = http.createServer((req, res) => partialHandler(req, res));
+    await new Promise((resolve) => srv1.listen(0, '127.0.0.1', resolve));
+    const url1 = `http://127.0.0.1:${srv1.address().port}${DOCTOR_ROUTE}`;
+    try {
+      const getJson = await (await fetch(url1, { headers: { 'x-wcu-request': '1' } })).json();
+      assert.deepEqual(Object.keys(getJson.fixActions).sort(), [...DOCTOR_FIX_ACTIONS].sort());
+      assert.equal(getJson.fixActions.repair_native_host.handlerRegistered, true);
+      assert.equal(getJson.fixActions.repair_native_host.available, true);
+      assert.equal(getJson.fixActions.probe_target_page.handlerRegistered, false);
+      assert.equal(getJson.fixActions.probe_target_page.available, true, 'probe_target_page degrades to probe_refresh');
+      assert.equal(getJson.fixActions.open_extension_guide.available, true, 'open_extension_guide degrades to client_ui');
+      assert.equal(getJson.fixActions.open_store.available, true, 'open_store degrades to client_ui');
+      assert.equal(getJson.fixActions.register_custom_browser.available, false);
+      assert.equal(getJson.fixActions.evict_dead_browser.available, false);
+      assert.equal(getJson.layers[3].code, 'NO_ACTIVE_TAB');
+
+      // Degraded probe_target_page -> 200 with fresh re-probe & friendly guidance
+      const probeRes = await fetch(url1, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+        body: JSON.stringify({ op: 'fix', action: 'probe_target_page', layer: 4 }),
+      });
+      assert.equal(probeRes.status, 200);
+      const probeJson = await probeRes.json();
+      assert.equal(probeJson.ok, true);
+      assert.equal(probeJson.degraded, true);
+      assert.equal(probeJson.probed, true);
+      assert.equal(probeJson.layers[3].status, 'ok', 'Degraded probe_target_page must refresh Layer 4 probe');
+      assert.ok(probeJson.guidance.length > 0);
+
+      // Degraded open_extension_guide -> 200 clientActionRequired
+      const guideRes = await fetch(url1, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+        body: JSON.stringify({ op: 'fix', action: 'open_extension_guide', layer: 3 }),
+      });
+      assert.equal(guideRes.status, 200);
+      const guideJson = await guideRes.json();
+      assert.equal(guideJson.ok, true);
+      assert.equal(guideJson.degraded, true);
+      assert.equal(guideJson.clientActionRequired, true);
+      assert.ok(guideJson.guidance.length > 0);
+
+      // Degraded register_custom_browser & evict_dead_browser -> honest 501 with friendly degraded contract
+      for (const [action, layer] of [['register_custom_browser', 3], ['evict_dead_browser', 4]]) {
+        const res = await fetch(url1, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+          body: JSON.stringify({ op: 'fix', action, layer }),
+        });
+        assert.equal(res.status, 501);
+        const body = await res.json();
+        assert.equal(body.ok, false);
+        assert.equal(body.fixed, false);
+        assert.equal(body.degraded, true);
+        assert.equal(body.error, 'FIX_HANDLER_UNAVAILABLE');
+        assert.equal(body.action, action);
+        assert.equal(body.layer, layer);
+        assert.equal(body.fixAction.action, action);
+        assert.ok(typeof body.message === 'string' && body.message.length > 0);
+        assert.ok(typeof body.messageEn === 'string' && body.messageEn.length > 0);
+        assert.ok(Array.isArray(body.nextSteps) && body.nextSteps.length > 0);
+      }
+    } finally {
+      await new Promise((resolve) => srv1.close(resolve));
+    }
+
+    // 3b. HTTP handler WITH live handlers for register_custom_browser, probe_target_page, evict_dead_browser
+    let registeredCustom = false;
+    let evictedDead = false;
+    let liveProbed = false;
+    const fullHandler = createDoctorHttpHandler({
+      probes: {
+        desktopBackend: () => ({ bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true }),
+        extensionPipe: () => ({ enabled: true, listener: { state: 'listening' } }),
+        extensionConnection: () => (registeredCustom
+          ? { enabled: true, connectedBrowsers: [{ app: 'chrome', extensionVersion: '0.2.0' }], customBrowserPath: 'D:\\Portable\\chrome.exe', customProfileRegistered: true }
+          : { enabled: true, connectedBrowsers: [], customBrowserPath: 'D:\\Portable\\chrome.exe', customProfileRegistered: false }),
+        targetProbe: () => ({
+          activeTabs: liveProbed ? 2 : 0,
+          managedBrowserAlive: evictedDead,
+          managedBrowserStale: !evictedDead,
+        }),
+      },
+      fixHandlers: {
+        register_custom_browser: async () => { registeredCustom = true; return { registered: true }; },
+        evict_dead_browser: async ({ browserId }) => { evictedDead = true; return { evicted: browserId ?? 'default' }; },
+        probe_target_page: async () => { liveProbed = true; return { activeTabs: 2 }; },
+      },
+    });
+    const srv2 = http.createServer((req, res) => fullHandler(req, res));
+    await new Promise((resolve) => srv2.listen(0, '127.0.0.1', resolve));
+    const url2 = `http://127.0.0.1:${srv2.address().port}${DOCTOR_ROUTE}`;
+    try {
+      const rReg = await (await fetch(url2, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+        body: JSON.stringify({ op: 'fix', action: 'register_custom_browser', layer: 3 }),
+      })).json();
+      assert.equal(rReg.fixed, true);
+      assert.equal(rReg.degraded, false);
+      assert.equal(rReg.layers[2].status, 'ok');
+
+      const rEvict = await (await fetch(url2, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+        body: JSON.stringify({ op: 'fix', action: 'evict_dead_browser', layer: 4, browserId: 'managed_1' }),
+      })).json();
+      assert.equal(rEvict.fixed, true);
+      assert.equal(rEvict.fixResult.evicted, 'managed_1');
+
+      const rProbe = await (await fetch(url2, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+        body: JSON.stringify({ op: 'fix', action: 'probe_target_page', layer: 4 }),
+      })).json();
+      assert.equal(rProbe.fixed, true);
+      assert.equal(rProbe.degraded, false);
+      assert.equal(rProbe.overall, 'ok');
+    } finally {
+      await new Promise((resolve) => srv2.close(resolve));
+    }
+  }
+
+  // =========================================================================
+  // PART 4: buildQuickTroubleshootSummary (8-12 lines, strict redaction, zh/en)
+  // =========================================================================
+  {
+    const t0 = Date.now();
+    const healthyReport = await runFourLayerDoctor({
+      desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true, privilege: 'standard' },
+      extensionPipe: { enabled: true, listener: { state: 'listening' } },
+      extensionConnection: { enabled: true, connectedBrowsers: [{ app: 'edge', extensionVersion: '0.2.0' }] },
+      targetProbe: { activeTabs: 2, managedBrowserAlive: true },
+    }, { deps: { platform: 'win32' } });
+
+    const zhHealthy = buildQuickTroubleshootSummary(healthyReport, { locale: 'zh' });
+    const enHealthy = buildQuickTroubleshootSummary(healthyReport, { locale: 'en' });
+    assert.ok(Date.now() - t0 < 1000, 'Quick summary must generate well within 1 second');
+
+    for (const [tag, text] of [['zh-healthy', zhHealthy], ['en-healthy', enHealthy]]) {
+      const lines = text.split('\n');
+      assert.ok(lines.length >= 8 && lines.length <= 12, `${tag} expected 8-12 lines, got ${lines.length}:\n${text}`);
+      assert.ok(text.includes(healthyReport.version), `${tag} must include version`);
+      assert.match(text, /L1.*\[OK\]/);
+      assert.match(text, /L2.*\[OK\]/);
+      assert.match(text, /L3.*\[OK\]/);
+      assert.match(text, /L4.*\[OK\]/);
+    }
+    assert.match(zhHealthy, /排障摘要/);
+    assert.match(zhHealthy, /权限=标准/);
+    assert.match(enHealthy, /Troubleshoot Summary/);
+    assert.match(enHealthy, /Privilege=standard/);
+
+    // Complex report: VM locked + WSL2 NAT + interception + adversarial secrets/paths/newlines!
+    const complexReport = {
+      ok: true,
+      version: '0.7.0',
+      checkedAt: Date.parse('2026-12-12T12:34:56.000Z'),
+      overall: 'error',
+      summaryCounts: { ok: 2, warn: 0, error: 2 },
+      layers: [
+        {
+          index: 1,
+          id: 'desktop_backend',
+          status: 'error',
+          code: 'WCU_HYPERV_DESKTOP_LOCKED',
+          summary: '客机锁屏 C:\\Users\\VictimAlice\\Documents\\secret.docx\nFAKE_INJECTED_LINE\nBearer SUPER_SECRET_BEARER_777',
+          facts: {
+            desktopTarget: 'hyperv',
+            vmMode: true,
+            vmBackend: 'hyperv',
+            vmTarget: 'CorpPrivateVM-10.0.0.9',
+            hasVmTarget: true,
+            vmConfigured: true,
+            guestLocked: true,
+            privilege: 'admin',
+            elevated: true,
+            lastInterception: {
+              code: 'WCU_ELEVATED_WINDOW_UIPI',
+              channel: 'desktop',
+              reason: 'Blocked at /home/charlie/.ssh/id_rsa password=Hunter2Secret!',
+            },
+          },
+          fix: null,
+        },
+        {
+          index: 2,
+          id: 'extension_pipe',
+          status: 'ok',
+          code: 'ISOLATED_IN_VM',
+          summary: '当前使用 VM 隔离桌面，浏览器运行在虚拟机内 /mnt/c/Users/Dana/AppData/token.txt',
+          facts: { vmMode: true },
+          fix: null,
+        },
+        {
+          index: 3,
+          id: 'extension_connection',
+          status: 'ok',
+          code: 'ISOLATED_IN_VM',
+          summary: '当前使用 VM 隔离桌面，浏览器运行在虚拟机内 sk-live-secret-0123456789abcdef',
+          facts: { vmMode: true },
+          fix: null,
+        },
+        {
+          index: 4,
+          id: 'target_probe',
+          status: 'error',
+          code: 'MANAGED_BROWSER_STALE',
+          summary: '句柄失效 eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyOTkifQ.signatureSecretXYZ123456 alice@corp.example.com https://admin:Pass123@pay.example.test/x?token=Q_LEAK ghp_abcdefghijklmnopqrstuvwxyz123456 AKIAIOSFODNN7EXAMPLE',
+          facts: {},
+          fix: { action: 'evict_dead_browser', labelKey: 'doctorEvictDeadBrowser' },
+        },
+      ],
+      wsl2: {
+        id: 'wsl2',
+        applicable: true,
+        status: 'warn',
+        code: 'WSL2_NAT_NETWORKING',
+        facts: {
+          isWsl: true,
+          platform: 'linux',
+          distro: 'Ubuntu-24.04',
+          networkingMode: 'nat',
+          wslg: { ok: false },
+          windowsBrowserApp: 'edge',
+        },
+      },
+    };
+
+    const zhComplex = buildQuickTroubleshootSummary(complexReport, {
+      locale: 'zh',
+      secrets: ['CUSTOM_RUNTIME_SECRET_999'],
+    });
+    const enComplex = buildQuickTroubleshootSummary(complexReport, {
+      locale: 'en',
+      secrets: ['CUSTOM_RUNTIME_SECRET_999'],
+    });
+
+    const forbidden = [
+      'VictimAlice',
+      'secret.docx',
+      'SUPER_SECRET_BEARER_777',
+      'CorpPrivateVM-10.0.0.9',
+      '/home/charlie',
+      'id_rsa',
+      'Hunter2Secret!',
+      '/mnt/c/Users/Dana',
+      'sk-live-secret-0123456789abcdef',
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',
+      'signatureSecretXYZ123456',
+      'alice@corp.example.com',
+      'Pass123',
+      'Q_LEAK',
+      'ghp_abcdefghijklmnopqrstuvwxyz123456',
+      'AKIAIOSFODNN7EXAMPLE',
+      os.homedir(),
+    ];
+    for (const [tag, text] of [['zh-complex', zhComplex], ['en-complex', enComplex]]) {
+      const lines = text.split('\n');
+      assert.ok(lines.length >= 8 && lines.length <= 12, `${tag} expected 8-12 lines, got ${lines.length}:\n${text}`);
+      assert.ok(text.includes('WCU_HYPERV_DESKTOP_LOCKED'), `${tag} must surface WCU_HYPERV_DESKTOP_LOCKED`);
+      assert.ok(text.includes('MANAGED_BROWSER_STALE'), `${tag} must surface MANAGED_BROWSER_STALE`);
+      assert.ok(text.includes('WSL2_NAT_NETWORKING'), `${tag} must surface WSL2_NAT_NETWORKING`);
+      assert.ok(text.includes('WCU_ELEVATED_WINDOW_UIPI'), `${tag} must surface last interception code`);
+      assert.ok(text.includes('evict_dead_browser'), `${tag} must surface suggested fix action`);
+      for (const secret of forbidden) {
+        if (!secret) continue;
+        assert.equal(text.includes(secret), false, `${tag} leaked sensitive data: ${secret}`);
+      }
+    }
+
+    // Null / empty report degrades gracefully within 8-12 lines
+    for (const input of [null, undefined, {}]) {
+      const out = buildQuickTroubleshootSummary(input);
+      const lines = out.split('\n');
+      assert.ok(lines.length >= 8 && lines.length <= 12, `empty input must stay 8-12 lines, got ${lines.length}`);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 6. Issue #180 read-only sanitized ACL diagnostic (unresolved SID / storage_untrusted)
+  // -------------------------------------------------------------------------
+  {
+    const aclMsg = 'Use a private NTFS folder for DSH data. Check explicit Allow rule on root for S-1-5-21-601226627-751619230-1296381172-1002 [unresolved SID] (ReadAndExecute, Synchronize). See README [WCU-ACL].';
+    for (const locale of ['zh', 'en']) {
+      const rep = await runFourLayerDoctor({
+        desktopBackend: {
+          bridgeState: 'connected',
+          registeredTools: 26,
+          uiaOk: true,
+          screenshotOk: true,
+          controlDirWritable: true,
+        },
+        extensionPipe: {
+          enabled: true,
+          listener: {
+            state: 'error',
+            reason: 'storage_untrusted',
+            message: aclMsg,
+          },
+        },
+        browserExtension: { enabled: true, connected: false },
+        targetProbe: { enabled: true, probed: false },
+      }, { locale });
+      const layer2 = rep.layers.find((l) => l.id === 'extension_pipe');
+      assert.equal(layer2.status, 'error');
+      assert.equal(layer2.code, 'STORAGE_ACL_DENIED');
+      assert.equal(layer2.facts.storageAcl?.ruleHint?.sid, 'S-1-5-21-601226627-751619230-1296381172-1002');
+      assert.equal(layer2.facts.storageAcl?.ruleHint?.ruleSource, 'explicit');
+      assert.equal(layer2.facts.storageAcl?.ruleHint?.target, 'root');
+      assert.equal(layer2.facts.storageAcl?.ruleHint?.unresolvedSid, true);
+      assert.match(layer2.detail, /S-1-5-21-601226627-751619230-1296381172-1002/);
+      assert.match(layer2.detail, /\[unresolved SID\]/);
+      assert.match(layer2.detail, /\[WCU-ACL\]/);
+      if (locale === 'zh') {
+        assert.match(layer2.detail, /离线域账户/);
+        assert.match(layer2.detail, /不会自动修改/);
+      } else {
+        assert.match(layer2.detail, /offline domain account/i);
+        assert.match(layer2.detail, /never auto-modified/i);
+      }
+    }
+  }
+
+  console.log(JSON.stringify({
+    passed: true,
+    suite: 'v7-w5-doctor-honest-probes',
+    diagnosticsParity: true,
+    vmHonestProbes: true,
+    privilegeAndInterception: true,
+    fixActionsContractAndDegraded: true,
+    quickTroubleshootSummary: true,
+    issue180AclReadOnlyDiagnostic: true,
+  }));
+} finally {
+  await rm(root, { recursive: true, force: true });
+}

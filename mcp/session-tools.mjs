@@ -4,7 +4,59 @@ import { isWincuTool } from './policy.mjs';
 import { buildServerInstructions, enabledToolsForSettings, normalizeSettings } from './settings.mjs';
 
 export const SESSION_TOOLS_ROUTE = '/dsh-computer-use-win/api/session-tools';
+export const WINCU_OPS_SUBCOMMANDS = Object.freeze(['doctor', 'pause', 'resume', 'workflows', 'wf']);
+export const DESKTOP_ENGINES = Object.freeze(['wincu', 'official']);
+export const OFFICIAL_CUA_PROMPT_SECTION = 'computer-use:dsh-cua';
 const MAX_BODY_BYTES = 64 * 1024;
+
+export const isOfficialCuaTool = name => {
+  const s = String(name ?? '');
+  return s === 'cua_run_code'
+    || s === 'cua'
+    || s === 'cua_get_api_reference'
+    || s === 'cua_reset'
+    || /^mcp__[^_]+__cua_(?:run_code|get_api_reference|reset)$/.test(s);
+};
+
+export const normalizeDesktopEngine = value => {
+  const s = String(value ?? '').trim().toLowerCase();
+  if (s === 'official' || s === 'deepseek' || s === 'cua' || s === 'builtin') return 'official';
+  if (s === 'wincu' || s === 'plugin' || s === 'enhanced') return 'wincu';
+  return null;
+};
+
+function makeRawOverride(computerUse, browser, desktopEngine = null, controlEnabled) {
+  const out = { computerUse, browser };
+  if (desktopEngine === 'wincu' || desktopEngine === 'official') out.desktopEngine = desktopEngine;
+  if (typeof controlEnabled === 'boolean') out.controlEnabled = controlEnabled;
+  return out;
+}
+
+export function parseWincuOpsSubcommand(rawArgs) {
+  const trimmed = String(rawArgs ?? '').trim();
+  if (!trimmed) return null;
+  const match = /^([a-zA-Z_-]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+  if (!match) return null;
+  const head = match[1].toLowerCase();
+  const rest = (match[2] ?? '').trim();
+  if (head === 'doctor' || head === 'pause' || head === 'resume') {
+    return { subcommand: head, args: rest };
+  }
+  if (head === 'workflows' || head === 'wf') {
+    return { subcommand: 'workflows', alias: head, args: rest };
+  }
+  if (head === 'save-workflow' || head === 'save-wf') {
+    return { subcommand: 'save-workflow', alias: head, args: rest };
+  }
+  return null;
+}
+
+export const parseWincuOpsCommand = parseWincuOpsSubcommand;
+
+export function formatWincuCommandBlock(payload) {
+  const json = JSON.stringify(payload ?? {}).replaceAll('-->', '--\\u003e');
+  return `<!--wcu-cmd:v1:${json}-->`;
+}
 
 export const shortWincuName = name => String(name ?? '').replace(/^(?:mcp__[^_]+__|web:)?windows_computer_use_/, '');
 
@@ -21,18 +73,49 @@ export const sessionChoicesActive = (globalSettings = {}) => globalSettings?.sho
 // this settings-only answer applies.
 export const chatStartsOn = (globalSettings = {}) => globalSettings?.chatDefault !== 'off';
 
-export function effectiveSessionView(override, globalSettings = {}, fallback) {
+export function effectiveSessionView(override, globalSettings = {}, fallback, { officialCuaAvailable = false } = {}) {
   const globalComputerUse = Boolean(globalSettings?.computerUseEnabled ?? true);
   const globalBrowser = Boolean(globalSettings?.browserEnabled ?? true);
+  const globalDesktopEngine = normalizeDesktopEngine(globalSettings?.desktopEngine) ?? 'wincu';
+  const officialAvailable = Boolean(officialCuaAvailable);
   const active = sessionChoicesActive(globalSettings);
   const overrideComputerUse = typeof override?.computerUse === 'boolean' ? override.computerUse : null;
   const overrideBrowser = typeof override?.browser === 'boolean' ? override.browser : null;
+  const overrideDesktopEngine = normalizeDesktopEngine(override?.desktopEngine);
   const startsOn = chatStartsOn(globalSettings);
   const defaultComputerUse = typeof fallback?.computerUse === 'boolean' ? fallback.computerUse : startsOn;
   const defaultBrowser = typeof fallback?.browser === 'boolean' ? fallback.browser : startsOn;
+  const defaultDesktopEngine = normalizeDesktopEngine(fallback?.desktopEngine) ?? globalDesktopEngine;
+  const desktopEngine = active ? (overrideDesktopEngine ?? defaultDesktopEngine) : globalDesktopEngine;
+  // Keep the last CUWin combination independent of both the master and the selected engine.
+  const savedWincuDesktop = overrideComputerUse ?? defaultComputerUse;
+  const savedWincuBrowser = overrideBrowser ?? defaultBrowser;
+  const inherited = overrideComputerUse === null && overrideBrowser === null && !overrideDesktopEngine
+    ? fallback?.controlEnabled : undefined;
+  const master = override?.controlEnabled ?? inherited;
+  const enabled = !active || (typeof master === 'boolean' ? master
+    : (desktopEngine === 'official' ? savedWincuDesktop : savedWincuDesktop || savedWincuBrowser));
+  const wantsDesktop = enabled && (!active || desktopEngine === 'official' || savedWincuDesktop);
+  let effectiveDesktopEngine = 'none';
+  if (wantsDesktop) {
+    if (desktopEngine === 'official') {
+      // Losing the selected provider is not consent to give another provider control.
+      effectiveDesktopEngine = officialAvailable ? 'official' : 'none';
+    } else if (globalComputerUse) {
+      effectiveDesktopEngine = 'wincu';
+    } else if (!active && officialAvailable) {
+      // When the chat switch is hidden and the user disabled CUWin desktop globally,
+      // never interfere with DSH's own built-in CUA.
+      effectiveDesktopEngine = 'official';
+    }
+  }
+  const wincuDesktop = effectiveDesktopEngine === 'wincu';
+  const officialDesktop = effectiveDesktopEngine === 'official';
   return {
-    computerUse: globalComputerUse && (active ? (overrideComputerUse ?? defaultComputerUse) : true),
-    browser: globalBrowser && (active ? (overrideBrowser ?? defaultBrowser) : true),
+    computerUse: wincuDesktop || officialDesktop,
+    // Keep the saved browser flag for the return trip, never grant both engines.
+    enabled, savedWincuDesktop, savedWincuBrowser,
+    browser: enabled && desktopEngine === 'wincu' && !officialDesktop && globalBrowser && (!active || savedWincuBrowser),
     globalComputerUse,
     globalBrowser,
     // The recorded choices themselves, so a client that shows the switch can
@@ -42,6 +125,14 @@ export function effectiveSessionView(override, globalSettings = {}, fallback) {
     // What this chat gets where it has no choice of its own.
     defaultComputerUse,
     defaultBrowser,
+    desktopEngine,
+    effectiveDesktopEngine,
+    globalDesktopEngine,
+    overrideDesktopEngine,
+    defaultDesktopEngine,
+    wincuDesktop,
+    officialDesktop,
+    officialCuaAvailable: officialAvailable,
     paused: !active,
   };
 }
@@ -56,15 +147,20 @@ function parseBoolToken(token) {
 export function parseWincuCommandArgs(rawArgs, currentState = {}, globalSettings) {
   const trimmed = String(rawArgs ?? '').trim();
   if (!trimmed) return null;
+  if (parseWincuOpsSubcommand(trimmed)) return null;
   const baseCU = currentState?.computerUse === null || typeof currentState?.computerUse === 'boolean' ? currentState.computerUse : null;
   const baseBR = currentState?.browser === null || typeof currentState?.browser === 'boolean' ? currentState.browser : null;
+  const baseEngine = normalizeDesktopEngine(currentState?.desktopEngine);
+  const master = currentState?.controlEnabled;
   const hasGlobal = Boolean(globalSettings && typeof globalSettings === 'object');
   const globalCU = hasGlobal ? Boolean(globalSettings.computerUseEnabled ?? true) : true;
   const globalBR = hasGlobal ? Boolean(globalSettings.browserEnabled ?? true) : true;
+  const officialAvail = Boolean(currentState?.officialCuaAvailable);
   // "toggle" starts from what the chat has now, its default included (#116).
   const startsOn = hasGlobal ? chatStartsOn(globalSettings) : true;
-  const currentCU = globalCU && (baseCU ?? (typeof currentState?.defaultComputerUse === 'boolean' ? currentState.defaultComputerUse : startsOn));
-  const currentBR = globalBR && (baseBR ?? (typeof currentState?.defaultBrowser === 'boolean' ? currentState.defaultBrowser : startsOn));
+  const official = (baseEngine ?? normalizeDesktopEngine(currentState?.defaultDesktopEngine) ?? normalizeDesktopEngine(globalSettings?.desktopEngine)) === 'official';
+  const currentCU = official && typeof master === 'boolean' ? master : master !== false && (globalCU || officialAvail) && (baseCU ?? (typeof currentState?.defaultComputerUse === 'boolean' ? currentState.defaultComputerUse : startsOn));
+  const currentBR = master !== false && !official && globalBR && (baseBR ?? (typeof currentState?.defaultBrowser === 'boolean' ? currentState.defaultBrowser : startsOn));
 
   if (trimmed.startsWith('{')) {
     let parsed;
@@ -72,49 +168,82 @@ export function parseWincuCommandArgs(rawArgs, currentState = {}, globalSettings
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const hasCU = Object.hasOwn(parsed, 'computerUse') && typeof parsed.computerUse === 'boolean';
     const hasBR = Object.hasOwn(parsed, 'browser') && typeof parsed.browser === 'boolean';
+    const hasEngine = Object.hasOwn(parsed, 'desktopEngine') && normalizeDesktopEngine(parsed.desktopEngine) !== null;
     const resetCU = Object.hasOwn(parsed, 'computerUse') && parsed.computerUse === null;
     const resetBR = Object.hasOwn(parsed, 'browser') && parsed.browser === null;
-    if (!hasCU && !hasBR && !resetCU && !resetBR) return null;
-    return {
-      computerUse: hasCU ? parsed.computerUse : (resetCU ? null : baseCU),
-      browser: hasBR ? parsed.browser : (resetBR ? null : baseBR),
-    };
+    const resetEngine = Object.hasOwn(parsed, 'desktopEngine') && parsed.desktopEngine === null;
+    const hasMaster = Object.hasOwn(parsed, 'controlEnabled');
+    if (hasMaster && typeof parsed.controlEnabled !== 'boolean') return null;
+    if (!hasMaster && !hasCU && !hasBR && !hasEngine && !resetCU && !resetBR && !resetEngine) return null;
+    return makeRawOverride(
+      hasCU ? parsed.computerUse : (resetCU ? null : baseCU),
+      hasBR ? parsed.browser : (resetBR ? null : baseBR),
+      hasEngine ? normalizeDesktopEngine(parsed.desktopEngine) : (resetEngine ? null : baseEngine),
+      hasMaster ? parsed.controlEnabled : master,
+    );
   }
 
+  // Legacy commands have no master field. Preserve their wire shape on old logs.
+  const hasMaster = typeof master === 'boolean';
+  const switchLane = (web, flag) => {
+    if (!hasMaster) return makeRawOverride(web ? baseCU : flag, web ? flag : baseBR, baseEngine);
+    if (official) return makeRawOverride(baseCU, web ? flag : baseBR, baseEngine, web ? master : flag);
+    if (!flag && (!master || !(web ? currentCU : currentBR))) return makeRawOverride(baseCU, baseBR, baseEngine, false);
+    return makeRawOverride(web ? baseCU : flag, web ? flag : baseBR, baseEngine, true);
+  };
   const lower = trimmed.toLowerCase();
   if (['off', 'disable', 'disabled', 'false', '0'].includes(lower)) {
-    return { computerUse: false, browser: false };
+    return hasMaster ? makeRawOverride(baseCU, baseBR, baseEngine, false) : makeRawOverride(false, false, baseEngine);
   }
   if (['on', 'enable', 'enabled', 'true', '1'].includes(lower)) {
-    return { computerUse: true, browser: true };
+    return hasMaster ? makeRawOverride(baseCU, baseBR, baseEngine, true) : makeRawOverride(true, true, baseEngine);
   }
   if (lower === 'toggle') {
+    if (hasMaster) return makeRawOverride(baseCU, baseBR, baseEngine, !master);
     const next = !(currentCU || currentBR);
-    return { computerUse: next, browser: next };
+    return makeRawOverride(next, next, baseEngine);
+  }
+  if (lower === 'official' || lower === 'wincu') {
+    return hasMaster ? makeRawOverride(baseCU, baseBR, lower, true) : makeRawOverride(true, baseBR, lower);
+  }
+
+  const engineMatch = /^(?:engine|desktop-engine|desktopengine)\s+(wincu|official|deepseek|cua|builtin|plugin|enhanced)$/i.exec(trimmed);
+  if (engineMatch) {
+    const engine = normalizeDesktopEngine(engineMatch[1]);
+    return engine ? makeRawOverride(baseCU, baseBR, engine, master) : null;
+  }
+
+  const desktopEngineMatch = /^(?:desktop|computer-use|computeruse|cu)\s+(wincu|official|deepseek|cua|builtin|plugin|enhanced)$/i.exec(trimmed);
+  if (desktopEngineMatch) {
+    const engine = normalizeDesktopEngine(desktopEngineMatch[1]);
+    return engine ? makeRawOverride(hasMaster && engine === 'official' ? baseCU : true, baseBR, engine, hasMaster ? true : undefined) : null;
   }
 
   const singleMatch = /^(desktop|computer-use|computeruse|cu|browser)\s+(on|off|enable|enabled|disable|disabled|true|false|1|0|toggle)$/i.exec(trimmed);
   if (singleMatch) {
     const target = singleMatch[1].toLowerCase();
     const action = singleMatch[2].toLowerCase();
-    if (action === 'toggle') {
-      if (target === 'browser') return { computerUse: baseCU, browser: !currentBR };
-      return { computerUse: !currentCU, browser: baseBR };
-    }
-    const flag = parseBoolToken(action);
-    if (flag === undefined) return null;
-    if (target === 'browser') return { computerUse: baseCU, browser: flag };
-    return { computerUse: flag, browser: baseBR };
+    const web = target === 'browser';
+    const flag = action === 'toggle' ? !(web ? currentBR : currentCU) : parseBoolToken(action);
+    return flag === undefined ? null : switchLane(web, flag);
   }
 
   const pairs = trimmed.split(/\s+/);
   let nextCU = baseCU;
   let nextBR = baseBR;
+  let nextEngine = baseEngine;
   let matchedAny = false;
   for (const pair of pairs) {
-    const kv = /^([a-zA-Z_-]+)=([a-zA-Z0-9]+)$/.exec(pair);
+    const kv = /^([a-zA-Z_-]+)=([a-zA-Z0-9_-]+)$/.exec(pair);
     if (!kv) return null;
     const key = kv[1].toLowerCase();
+    if (['engine', 'desktopengine', 'desktop-engine'].includes(key)) {
+      const engine = normalizeDesktopEngine(kv[2]);
+      if (!engine) return null;
+      nextEngine = engine;
+      matchedAny = true;
+      continue;
+    }
     const flag = parseBoolToken(kv[2]);
     if (flag === undefined) return null;
     if (['computeruse', 'computer-use', 'desktop', 'cu'].includes(key)) {
@@ -127,7 +256,7 @@ export function parseWincuCommandArgs(rawArgs, currentState = {}, globalSettings
       return null;
     }
   }
-  return matchedAny ? { computerUse: nextCU, browser: nextBR } : null;
+  return matchedAny ? makeRawOverride(nextCU, nextBR, nextEngine, master) : null;
 }
 
 // Commands from before Default off was selected used the original on default.
@@ -143,32 +272,73 @@ function replayCommand(event, state, settings, fallback) {
 }
 
 export function foldWincuSessionEvents(events, globalSettings = {}, { excludeCommandId, excludeOpenSlashCommands, fallback } = {}) {
-  let doneIds;
-  if (excludeOpenSlashCommands) {
-    doneIds = new Set();
-    for (const event of events ?? []) {
-      if (event?.type === 'command/done' && event?.data?.commandId) {
-        doneIds.add(event.data.commandId);
-      }
+  const doneKinds = new Map();
+  for (const event of events ?? []) {
+    if (event?.type === 'command/done' && event?.data?.commandId) {
+      doneKinds.set(event.data.commandId, event.data.kind ?? 'success');
     }
   }
   let state = { computerUse: null, browser: null };
   for (const event of events ?? []) {
     if (event?.type !== 'command/run' || event?.data?.name !== 'wincu') continue;
+    if (parseWincuOpsSubcommand(event?.data?.args)) continue;
     const cid = event?.data?.commandId;
     if (excludeCommandId && cid === excludeCommandId) continue;
-    if (excludeOpenSlashCommands && cid && !String(cid).startsWith('wcu-http-') && !doneIds.has(cid)) continue;
+    if (cid && doneKinds.has(cid) && doneKinds.get(cid) !== 'success') continue;
+    if (excludeOpenSlashCommands && cid && !String(cid).startsWith('wcu-http-') && !doneKinds.has(cid)) continue;
     const next = replayCommand(event, state, globalSettings, fallback);
     if (!next) continue;
-    state = {
-      computerUse: next.computerUse === undefined ? state.computerUse : next.computerUse,
-      browser: next.browser === undefined ? state.browser : next.browser,
-    };
+    state = makeRawOverride(
+      next.computerUse === undefined ? state.computerUse : next.computerUse,
+      next.browser === undefined ? state.browser : next.browser,
+      next.desktopEngine === undefined ? (state.desktopEngine ?? null) : next.desktopEngine,
+      next.controlEnabled,
+    );
   }
   return state;
 }
 
-export function createSessionToolsProjectionUnit(getGlobalSettings = () => ({})) {
+export function createSessionToolsProjectionUnit(getGlobalSettings = () => ({}), { isOfficialCuaAvailable = () => false, getPriorCuwinUsage = () => false } = {}) {
+  const MAX_TRACKED_COMMANDS = 64;
+  const chainByState = new WeakMap();
+  const createChain = () => ({
+    deferredRuns: new Map(),
+    appliedRuns: new Map(),
+  });
+  const getChain = (state) => {
+    let chain = chainByState.get(state);
+    if (!chain) {
+      chain = createChain();
+      chainByState.set(state, chain);
+    }
+    return chain;
+  };
+  const trackWithCap = (map, key, value) => {
+    map.delete(key);
+    map.set(key, value);
+    while (map.size > MAX_TRACKED_COMMANDS) {
+      map.delete(map.keys().next().value);
+    }
+  };
+  const applyParsed = (baseState, event, global) => {
+    const next = replayCommand(event, baseState, global);
+    if (!next) return baseState;
+    const nextCU = next.computerUse === undefined ? baseState.computerUse : next.computerUse;
+    const nextBR = next.browser === undefined ? baseState.browser : next.browser;
+    const nextEngine = next.desktopEngine === undefined ? (baseState.desktopEngine ?? null) : next.desktopEngine;
+    if (next.controlEnabled === baseState.controlEnabled && nextCU === baseState.computerUse && nextBR === baseState.browser && nextEngine === (baseState.desktopEngine ?? null)) return baseState;
+    return makeRawOverride(nextCU, nextBR, nextEngine, next.controlEnabled);
+  };
+  const finalizeState = (state, candidate, chain) => {
+    if (candidate.controlEnabled === state.controlEnabled && candidate.computerUse === state.computerUse
+      && candidate.browser === state.browser
+      && (candidate.desktopEngine ?? null) === (state.desktopEngine ?? null)) {
+      return state;
+    }
+    const nextState = makeRawOverride(candidate.computerUse, candidate.browser, candidate.desktopEngine ?? null, candidate.controlEnabled);
+    chainByState.set(nextState, chain);
+    return nextState;
+  };
   const viewSchema = {
     parse(value) {
       if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -184,6 +354,19 @@ export function createSessionToolsProjectionUnit(getGlobalSettings = () => ({}))
           throw new TypeError(`wincu session projection "${field}" must be a boolean or null`);
         }
       }
+      for (const key of ['enabled', 'savedWincuDesktop', 'savedWincuBrowser', 'priorCuwinUsage']) {
+        if (value[key] !== undefined && typeof value[key] !== 'boolean') throw new TypeError('Expected boolean for ' + key);
+      }
+      const desktopEngine = normalizeDesktopEngine(value.desktopEngine) ?? 'wincu';
+      const effectiveDesktopEngine = value.effectiveDesktopEngine === 'official' || value.effectiveDesktopEngine === 'wincu' || value.effectiveDesktopEngine === 'none'
+        ? value.effectiveDesktopEngine
+        : (value.computerUse ? desktopEngine : 'none');
+      const overrideDesktopEngine = value.overrideDesktopEngine === undefined || value.overrideDesktopEngine === null
+        ? null
+        : normalizeDesktopEngine(value.overrideDesktopEngine);
+      const officialCuaAvailable = typeof value.officialCuaAvailable === 'boolean' ? value.officialCuaAvailable : false;
+      const wincuDesktop = typeof value.wincuDesktop === 'boolean' ? value.wincuDesktop : (effectiveDesktopEngine === 'wincu');
+      const officialDesktop = typeof value.officialDesktop === 'boolean' ? value.officialDesktop : (effectiveDesktopEngine === 'official');
       return {
         computerUse: value.computerUse,
         browser: value.browser,
@@ -191,13 +374,22 @@ export function createSessionToolsProjectionUnit(getGlobalSettings = () => ({}))
         globalBrowser: value.globalBrowser,
         overrideComputerUse: value.overrideComputerUse ?? null,
         overrideBrowser: value.overrideBrowser ?? null,
+        enabled: value.enabled ?? (value.computerUse || value.browser),
+        savedWincuDesktop: value.savedWincuDesktop ?? value.overrideComputerUse ?? wincuDesktop,
+        savedWincuBrowser: value.savedWincuBrowser ?? value.overrideBrowser ?? value.browser,
+        priorCuwinUsage: value.priorCuwinUsage === true,
+        desktopEngine,
+        effectiveDesktopEngine,
+        overrideDesktopEngine,
+        officialCuaAvailable,
+        wincuDesktop,
+        officialDesktop,
       };
     },
   };
   const view = (state) => {
-    const { computerUse, browser, globalComputerUse, globalBrowser, overrideComputerUse, overrideBrowser } =
-      effectiveSessionView(state, getGlobalSettings() ?? {});
-    return { computerUse, browser, globalComputerUse, globalBrowser, overrideComputerUse, overrideBrowser };
+    const stateView = effectiveSessionView(state, getGlobalSettings() ?? {}, undefined, { officialCuaAvailable: Boolean(isOfficialCuaAvailable?.()) });
+    return viewSchema.parse({ ...stateView, priorCuwinUsage: getPriorCuwinUsage() === true });
   };
   return {
     key: 'wincu',
@@ -216,34 +408,170 @@ export function createSessionToolsProjectionUnit(getGlobalSettings = () => ({}))
             throw new TypeError(`Expected boolean or null for wincu session override "${field}"`);
           }
         }
-        return { computerUse: value.computerUse, browser: value.browser };
+        let desktopEngine = null;
+        if (value.desktopEngine !== undefined && value.desktopEngine !== null) {
+          desktopEngine = normalizeDesktopEngine(value.desktopEngine);
+          if (!desktopEngine) {
+            throw new TypeError('Expected "wincu", "official", or null for wincu session override "desktopEngine"');
+          }
+        }
+        if (value.controlEnabled !== undefined && typeof value.controlEnabled !== 'boolean') throw new TypeError('Invalid controlEnabled');
+        return makeRawOverride(value.computerUse, value.browser, desktopEngine, value.controlEnabled);
       },
     },
-    init: () => ({ computerUse: null, browser: null }),
+    init: () => {
+      const initial = { computerUse: null, browser: null };
+      chainByState.set(initial, createChain());
+      return initial;
+    },
     apply: (state, event) => {
-      if (event?.type !== 'command/run' || event?.data?.name !== 'wincu') return state;
       const global = getGlobalSettings?.() ?? {};
-      const next = replayCommand(event, state, global);
-      if (!next) return state;
-      const nextCU = next.computerUse === undefined ? state.computerUse : next.computerUse;
-      const nextBR = next.browser === undefined ? state.browser : next.browser;
-      if (nextCU === state.computerUse && nextBR === state.browser) return state;
-      return { computerUse: nextCU, browser: nextBR };
+
+      if (event?.type === 'command/done') {
+        const cid = typeof event?.data?.commandId === 'string' ? event.data.commandId : '';
+        if (!cid) return state;
+        const chain = chainByState.get(state);
+        if (!chain) return state;
+        const isSuccess = (event?.data?.kind ?? 'success') === 'success';
+
+        if (!isSuccess) {
+          for (const entry of chain.deferredRuns.values()) {
+            for (const later of entry.laterEvents) {
+              if (later.commandId === cid) later.failed = true;
+            }
+          }
+          for (const entry of chain.appliedRuns.values()) {
+            for (const later of entry.laterEvents) {
+              if (later.commandId === cid) later.failed = true;
+            }
+          }
+        }
+
+        if (chain.deferredRuns.has(cid)) {
+          const entry = chain.deferredRuns.get(cid);
+          chain.deferredRuns.delete(cid);
+          if (!isSuccess) return state;
+          let candidate;
+          if (entry.laterEvents.length === 0) {
+            candidate = applyParsed(state, entry.event, global);
+          } else {
+            candidate = applyParsed(entry.stateAtRun, entry.event, global);
+            for (const later of entry.laterEvents) {
+              if (later.failed) continue;
+              candidate = applyParsed(candidate, later.event, global);
+            }
+          }
+          return finalizeState(state, candidate, chain);
+        }
+
+        if (chain.appliedRuns.has(cid)) {
+          const entry = chain.appliedRuns.get(cid);
+          chain.appliedRuns.delete(cid);
+          if (isSuccess) return state;
+          let candidate = entry.prevState;
+          for (const later of entry.laterEvents) {
+            if (later.failed) continue;
+            candidate = applyParsed(candidate, later.event, global);
+          }
+          return finalizeState(state, candidate, chain);
+        }
+
+        return state;
+      }
+
+      if (event?.type !== 'command/run' || event?.data?.name !== 'wincu') return state;
+      if (parseWincuOpsSubcommand(event?.data?.args)) return state;
+
+      const cid = typeof event?.data?.commandId === 'string' ? event.data.commandId : '';
+      // Bare command/run without commandId (legacy logs and contract fixtures) has no
+      // paired command/done, so record the choice even while showChatControls is off.
+      if (!cid) {
+        const chain = getChain(state);
+        const candidate = applyParsed(state, event, global);
+        return finalizeState(state, candidate, chain);
+      }
+
+      const parsed = replayCommand(event, state, global);
+      if (!parsed) return state;
+
+      const chain = getChain(state);
+      const isHttp = cid.startsWith('wcu-http-');
+      // When showChatControls is off, defer slash command/run (with commandId) until
+      // command/done distinguishes historical succeeded commands (kind === 'success')
+      // from newly refused commands (kind !== 'success'). HTTP wcu-http-* choices
+      // remain eagerly applied for paused-choice persistence.
+      if (!sessionChoicesActive(global) && !isHttp) {
+        trackWithCap(chain.deferredRuns, cid, {
+          event,
+          stateAtRun: state,
+          laterEvents: [],
+        });
+        return state;
+      }
+
+      const prevState = state;
+      const nextCU = parsed.computerUse === undefined ? state.computerUse : parsed.computerUse;
+      const nextBR = parsed.browser === undefined ? state.browser : parsed.browser;
+      const nextEngine = parsed.desktopEngine === undefined ? (state.desktopEngine ?? null) : parsed.desktopEngine;
+      const nextMaster = parsed.controlEnabled;
+      const candidate = (nextMaster === state.controlEnabled && nextCU === state.computerUse && nextBR === state.browser && nextEngine === (state.desktopEngine ?? null))
+        ? state
+        : makeRawOverride(nextCU, nextBR, nextEngine, nextMaster);
+      for (const entry of chain.deferredRuns.values()) {
+        entry.laterEvents.push({ commandId: cid, event, failed: false });
+      }
+      for (const entry of chain.appliedRuns.values()) {
+        entry.laterEvents.push({ commandId: cid, event, failed: false });
+      }
+      trackWithCap(chain.appliedRuns, cid, {
+        prevState,
+        laterEvents: [],
+      });
+      return finalizeState(state, candidate, chain);
     },
   };
 }
 
-export function sessionToolDefinitions(tools, { computerUse, browser }) {
-  if (computerUse && browser) return tools;
+// Also sanitize partial and older views where browser reflected the saved preference.
+function sessionLanes(state, defaults) {
+  const officialDesktop = state?.officialDesktop ?? Boolean(state?.officialCuaAvailable && state?.computerUse && state?.desktopEngine === 'official');
+  const usePlugin = !officialDesktop && state?.desktopEngine !== 'official';
+  return {
+    officialDesktop,
+    wincuDesktop: usePlugin && Boolean(state?.wincuDesktop ?? state?.computerUse ?? defaults?.computerUseEnabled),
+    browser: usePlugin && Boolean(state?.browser ?? defaults?.browserEnabled),
+  };
+}
+
+// Native tools and the rendered PTC SDK both use the batch description.
+function batchTargetText(text, desktop, browser) {
+  if (desktop === browser || typeof text !== 'string') return text;
+  return text.replace(/(steps\/testCase\/(?:experience\/)?recipe on )browserTab\/nativeWindowHandle/g,
+    desktop ? '$1nativeWindowHandle' : '$1browserTab');
+}
+
+export function sessionToolDefinitions(tools, state = {}) {
+  const { wincuDesktop, browser, officialDesktop } = sessionLanes(state);
+  const hasOfficialTools = Array.isArray(tools) && tools.some(t => isOfficialCuaTool(t?.name));
+  if (wincuDesktop && browser && !hasOfficialTools) return tools;
   const result = [];
   for (const tool of tools) {
+    if (isOfficialCuaTool(tool?.name)) {
+      if (officialDesktop) result.push(tool);
+      continue;
+    }
     if (!isWincuTool(tool?.name)) { result.push(tool); continue; }
+    if (wincuDesktop && browser) { result.push(tool); continue; }
     const short = shortWincuName(tool.name);
-    if (!computerUse && (!browser || DESKTOP_ONLY_TOOLS.has(short))) continue;
+    if (!wincuDesktop && (!browser || DESKTOP_ONLY_TOOLS.has(short))) continue;
+    const nextDesc = short === 'batch'
+      ? batchTargetText(tool.description, wincuDesktop, browser)
+      : tool.description;
     result.push(short === 'tools' ? tool : {
       ...tool,
+      ...(nextDesc !== tool.description ? { description: nextDesc } : {}),
       parameters: pruneToolSchemaForComponents(tool.parameters, short, {
-        computerUseEnabled: computerUse, browserEnabled: browser,
+        computerUseEnabled: wincuDesktop, browserEnabled: browser,
       }),
     });
   }
@@ -253,33 +581,51 @@ export function sessionToolDefinitions(tools, { computerUse, browser }) {
 export function filterAssemblyForSession(assembly, { sessionState, globalSettings = {}, sdkSectionText } = {}) {
   if (!assembly || typeof assembly !== 'object') return assembly;
   const normalizedGlobal = normalizeSettings(globalSettings);
-  const computerUse = Boolean(sessionState?.computerUse ?? normalizedGlobal.computerUseEnabled);
-  const browser = Boolean(sessionState?.browser ?? normalizedGlobal.browserEnabled);
-  if (computerUse === normalizedGlobal.computerUseEnabled && browser === normalizedGlobal.browserEnabled && sdkSectionText === undefined) {
+  const { wincuDesktop, browser, officialDesktop } = sessionLanes(sessionState, normalizedGlobal);
+  const tools = Array.isArray(assembly.tools) ? assembly.tools : [];
+  const sections = Array.isArray(assembly.sections) ? assembly.sections : [];
+  const hasOfficialTools = tools.some(t => isOfficialCuaTool(t?.name));
+  const hasOfficialPromptSection = sections.some(sec => sec?.name === OFFICIAL_CUA_PROMPT_SECTION);
+  const officialCuaAvailable = Boolean(sessionState?.officialCuaAvailable || hasOfficialTools || hasOfficialPromptSection);
+  const stripOfficial = !officialDesktop && (hasOfficialTools || hasOfficialPromptSection);
+  // DSH 0.3 renders the SDK before the assemble hook, without tools.sdkSection().
+  if (wincuDesktop !== browser) {
+    const sdk = sdkSectionText ?? sections.find(sec => sec?.name === 'tools:sdk')?.text;
+    const trimmed = batchTargetText(sdk, wincuDesktop, browser);
+    if (trimmed !== sdk) sdkSectionText = trimmed;
+  }
+  const needsCoexistenceGuidance = officialCuaAvailable && (wincuDesktop || browser);
+  if ((wincuDesktop || browser) && wincuDesktop === normalizedGlobal.computerUseEnabled
+    && browser === normalizedGlobal.browserEnabled
+    && sdkSectionText === undefined
+    && !stripOfficial
+    && !needsCoexistenceGuidance) {
     return assembly;
   }
 
-  const tools = Array.isArray(assembly.tools) ? assembly.tools : [];
-  const nextTools = sessionToolDefinitions(tools, { computerUse, browser });
+  const nextTools = sessionToolDefinitions(tools, { wincuDesktop, browser, officialDesktop, officialCuaAvailable });
 
-  const sections = Array.isArray(assembly.sections) ? assembly.sections : [];
   const hasMcpWincu = sections.some(sec => sec?.name === 'mcp:wincu');
   const hasSdkSection = typeof sdkSectionText === 'string' && sections.some(sec => sec?.name === 'tools:sdk');
   let nextSections;
-  if (!computerUse && !browser && !hasSdkSection) {
+  if (!wincuDesktop && !browser && !hasSdkSection && !stripOfficial) {
     nextSections = sections.filter(sec => sec?.name !== 'mcp:wincu');
-  } else if (hasMcpWincu || hasSdkSection) {
+  } else if (hasMcpWincu || hasSdkSection || stripOfficial) {
     let globalInstructions = '';
     let sessionInstructions = '';
-    if (hasMcpWincu && (computerUse || browser)) {
+    if (hasMcpWincu && (wincuDesktop || browser)) {
       const globalAllowed = enabledToolsForSettings(normalizedGlobal);
-      const sessionSettings = { ...normalizedGlobal, computerUseEnabled: computerUse, browserEnabled: browser };
+      const sessionSettings = { ...normalizedGlobal, computerUseEnabled: wincuDesktop, browserEnabled: browser };
       const sessionAllowed = enabledToolsForSettings(sessionSettings);
       globalInstructions = buildServerInstructions(normalizedGlobal, globalAllowed);
-      sessionInstructions = buildServerInstructions(sessionSettings, sessionAllowed);
+      sessionInstructions = buildServerInstructions(sessionSettings, sessionAllowed, {
+        officialCuaAvailable,
+        officialDesktop,
+      });
     }
     nextSections = [];
     for (const sec of sections) {
+      if (stripOfficial && sec?.name === OFFICIAL_CUA_PROMPT_SECTION) continue;
       if (sec?.name === 'tools:sdk' && typeof sdkSectionText === 'string') {
         nextSections.push({ ...sec, text: sdkSectionText });
         continue;
@@ -288,7 +634,7 @@ export function filterAssemblyForSession(assembly, { sessionState, globalSetting
         nextSections.push(sec);
         continue;
       }
-      if (!computerUse && !browser) continue;
+      if (!wincuDesktop && !browser) continue;
       const text = typeof sec.text === 'string' ? sec.text : '';
       if (globalInstructions && text.includes(globalInstructions)) {
         if (sessionInstructions) {
@@ -314,30 +660,42 @@ const STATUS_TEXT = {
   en: {
     line: parts => `Session capabilities — ${parts.join(', ')}.`,
     desktop: 'Desktop Computer Use', browser: 'Browser Use', on: 'ON', off: 'OFF', offGlobal: 'OFF (disabled globally)',
+    engineWincu: 'CUWin Plugin', engineOfficial: 'DSH Official',
     paused: ' Per-chat switches are off in settings, so this chat follows the settings.',
-    usage: 'Usage: /wincu [on|off|toggle|desktop on|off|browser on|off]',
+    disabledToggle: 'Per-chat switches are disabled in settings; enable "Chat control button" to change capabilities per conversation. Operational commands (/wincu doctor|pause|resume|workflows) remain available.',
+    usage: 'Usage: /wincu [on|off|toggle|desktop on|off|wincu|official|browser on|off|engine wincu|official]',
   },
   zh: {
     line: parts => `本对话：${parts.join(' · ')}`,
     desktop: '桌面操控', browser: '浏览器操控', on: '开', off: '关', offGlobal: '关（设置中已关闭）',
+    engineWincu: 'CUWin 插件', engineOfficial: 'DSH 官方',
     paused: '。设置里没打开“对话开关”，本对话按设置执行',
-    usage: '用法：/wincu on|off|toggle，或 /wincu desktop on|off、/wincu browser on|off',
+    disabledToggle: '设置中未开启“对话操控按钮”，无法在对话内单独开关能力；可继续使用 /wincu doctor|pause|resume|workflows。',
+    usage: '用法：/wincu doctor|pause|resume|workflows，或 /wincu on|off|toggle、/wincu desktop on|off|wincu|official、/wincu browser on|off',
   },
 };
 const statusText = locale => STATUS_TEXT[/^zh/i.test(String(locale ?? '')) ? 'zh' : 'en'];
-const statusPart = (text, label, on, globallyOn) => text === STATUS_TEXT.en
-  ? `${label}: ${on ? text.on : (globallyOn ? text.off : text.offGlobal)}`
-  : `${label} ${on ? text.on : (globallyOn ? text.off : text.offGlobal)}`;
+const statusPart = (text, label, on, globallyOn, engineTag = '') => text === STATUS_TEXT.en
+  ? `${label}: ${on ? (engineTag ? `${text.on} (${engineTag})` : text.on) : (globallyOn ? text.off : text.offGlobal)}`
+  : `${label} ${on ? (engineTag ? `${text.on}（${engineTag}）` : text.on) : (globallyOn ? text.off : text.offGlobal)}`;
 
-export function formatSessionToolsStatus({ computerUse, browser }, globalSettings = {}, locale) {
+export function formatSessionToolsStatus(view = {}, globalSettings = {}, locale) {
   const text = statusText(locale);
-  const globalCU = Boolean(globalSettings.computerUseEnabled ?? true);
+  const computerUse = Boolean(view?.computerUse);
+  const browser = Boolean(view?.browser);
+  const officialAvail = Boolean(view?.officialCuaAvailable);
+  const globalCU = Boolean(globalSettings.computerUseEnabled ?? true) || officialAvail;
   const globalBR = Boolean(globalSettings.browserEnabled ?? true);
-  const parts = [statusPart(text, text.desktop, computerUse, globalCU), statusPart(text, text.browser, browser, globalBR)];
+  const effEngine = view?.effectiveDesktopEngine ?? (view?.officialDesktop ? 'official' : (computerUse ? (normalizeDesktopEngine(view?.desktopEngine) ?? 'wincu') : 'none'));
+  const engineTag = !computerUse ? ''
+    : effEngine === 'official' ? text.engineOfficial
+      : (officialAvail ? text.engineWincu : '');
+  const parts = [statusPart(text, text.desktop, computerUse, globalCU, engineTag), statusPart(text, text.browser, browser, globalBR)];
   return text.line(parts) + (sessionChoicesActive(globalSettings) ? '' : text.paused);
 }
 
 export const wincuUsageText = locale => statusText(locale).usage;
+export const chatControlsDisabledText = locale => statusText(locale).disabledToggle;
 
 async function drainRequest(request) {
   if (!request || typeof request.on !== 'function' || request.complete || request.readableEnded) return;
@@ -391,7 +749,9 @@ async function readJsonBody(request, maxBytes = MAX_BODY_BYTES) {
 export function createSessionToolsHandler({
   getSessionTools,
   setSessionTools,
-  getGlobalDefaults = () => ({ computerUseEnabled: true, browserEnabled: true }),
+  getGlobalDefaults = () => ({ computerUseEnabled: true, browserEnabled: true, desktopEngine: 'wincu' }),
+  isOfficialCuaAvailable = () => false,
+  getPriorCuwinUsage = () => false,
 } = {}) {
   return async (request, response) => {
     const send = (status, body, extraHeaders = {}) => {
@@ -416,6 +776,8 @@ export function createSessionToolsHandler({
     const defaults = getGlobalDefaults() ?? {};
     const globalComputerUse = Boolean(defaults.computerUseEnabled ?? true);
     const globalBrowser = Boolean(defaults.browserEnabled ?? true);
+    const globalDesktopEngine = normalizeDesktopEngine(defaults.desktopEngine) ?? 'wincu';
+    const officialCuaAvailable = Boolean(isOfficialCuaAvailable?.());
 
     if (method === 'GET') {
       await drainRequest(request);
@@ -426,7 +788,7 @@ export function createSessionToolsHandler({
       }
       const state = sessionId && typeof getSessionTools === 'function'
         ? await getSessionTools(sessionId)
-        : { computerUse: globalComputerUse, browser: globalBrowser };
+        : effectiveSessionView(undefined, defaults, undefined, { officialCuaAvailable });
       return send(200, {
         ok: true,
         sessionId: sessionId || null,
@@ -434,6 +796,9 @@ export function createSessionToolsHandler({
         browser: Boolean(state?.browser),
         globalComputerUse,
         globalBrowser,
+        globalDesktopEngine,
+        officialCuaAvailable: typeof state?.officialCuaAvailable === 'boolean' ? state.officialCuaAvailable : officialCuaAvailable,
+        priorCuwinUsage: getPriorCuwinUsage() === true,
         ...overrideFields(state),
       });
     }
@@ -448,16 +813,25 @@ export function createSessionToolsHandler({
     }
     const hasCU = Object.hasOwn(body, 'computerUse') && body.computerUse !== undefined;
     const hasBR = Object.hasOwn(body, 'browser') && body.browser !== undefined;
-    if ((hasCU && typeof body.computerUse !== 'boolean') || (hasBR && typeof body.browser !== 'boolean') || (!hasCU && !hasBR)) {
+    const hasMaster = Object.hasOwn(body, 'controlEnabled');
+    const hasEngine = Object.hasOwn(body, 'desktopEngine') && body.desktopEngine !== undefined;
+    const normalizedEngine = hasEngine ? normalizeDesktopEngine(body.desktopEngine) : null;
+    if ((hasCU && typeof body.computerUse !== 'boolean')
+      || (hasBR && typeof body.browser !== 'boolean')
+      || (hasEngine && !normalizedEngine)
+      || (hasMaster && typeof body.controlEnabled !== 'boolean')
+      || (!hasCU && !hasBR && !hasEngine && !hasMaster)) {
       return send(400, { ok: false, error: 'INVALID_CAPABILITY_FLAGS' });
     }
     const patch = {
+      ...(hasMaster ? { controlEnabled: body.controlEnabled } : {}),
       ...(hasCU ? { computerUse: body.computerUse } : {}),
       ...(hasBR ? { browser: body.browser } : {}),
+      ...(hasEngine ? { desktopEngine: normalizedEngine } : {}),
     };
     const updated = typeof setSessionTools === 'function'
       ? await setSessionTools(body.sessionId, patch)
-      : { computerUse: patch.computerUse ?? globalComputerUse, browser: patch.browser ?? globalBrowser };
+      : effectiveSessionView(patch, defaults, undefined, { officialCuaAvailable });
     return send(200, {
       ok: true,
       sessionId: body.sessionId,
@@ -465,6 +839,9 @@ export function createSessionToolsHandler({
       browser: Boolean(updated?.browser),
       globalComputerUse: typeof updated?.globalComputerUse === 'boolean' ? updated.globalComputerUse : globalComputerUse,
       globalBrowser: typeof updated?.globalBrowser === 'boolean' ? updated.globalBrowser : globalBrowser,
+      globalDesktopEngine: normalizeDesktopEngine(updated?.globalDesktopEngine) ?? globalDesktopEngine,
+      officialCuaAvailable: typeof updated?.officialCuaAvailable === 'boolean' ? updated.officialCuaAvailable : officialCuaAvailable,
+      priorCuwinUsage: getPriorCuwinUsage() === true,
       ...overrideFields(updated),
     });
   };
@@ -478,9 +855,23 @@ function overrideFields(state) {
   for (const key of ['overrideComputerUse', 'overrideBrowser']) {
     if (state?.[key] === null || typeof state?.[key] === 'boolean') fields[key] = state[key];
   }
-  for (const key of ['defaultComputerUse', 'defaultBrowser']) {
+  for (const key of ['defaultComputerUse', 'defaultBrowser', 'enabled', 'savedWincuDesktop', 'savedWincuBrowser']) {
     if (typeof state?.[key] === 'boolean') fields[key] = state[key];
   }
+  if (state?.overrideDesktopEngine === null || normalizeDesktopEngine(state?.overrideDesktopEngine)) {
+    fields.overrideDesktopEngine = state.overrideDesktopEngine === null ? null : normalizeDesktopEngine(state.overrideDesktopEngine);
+  }
+  if (normalizeDesktopEngine(state?.defaultDesktopEngine)) {
+    fields.defaultDesktopEngine = normalizeDesktopEngine(state.defaultDesktopEngine);
+  }
+  if (normalizeDesktopEngine(state?.desktopEngine)) {
+    fields.desktopEngine = normalizeDesktopEngine(state.desktopEngine);
+  }
+  if (state?.effectiveDesktopEngine === 'wincu' || state?.effectiveDesktopEngine === 'official' || state?.effectiveDesktopEngine === 'none') {
+    fields.effectiveDesktopEngine = state.effectiveDesktopEngine;
+  }
+  if (typeof state?.wincuDesktop === 'boolean') fields.wincuDesktop = state.wincuDesktop;
+  if (typeof state?.officialDesktop === 'boolean') fields.officialDesktop = state.officialDesktop;
   if (typeof state?.paused === 'boolean') fields.paused = state.paused;
   return fields;
 }

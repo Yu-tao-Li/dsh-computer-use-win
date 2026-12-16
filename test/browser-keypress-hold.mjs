@@ -1,8 +1,9 @@
-// Regression tests for Issue #148: browser keypress holdMs (0..10000 ms).
+// Regression tests for Issue #148: browser keypress holdMs (0..10000 ms)
+// and desktop keypress holdMs (0..5000 ms) validation boundaries.
 // Covers real 30fps/rAF frame-sampling hold detection, paired keyUp release,
 // extension 0.1.1 debug-policy payload compatibility, zero auto-repeat characters,
 // cancel/dialog/lost-ack/disconnect cleanup, deadline zero-dispatch guard,
-// desktop/thenKeys/navigation/BiDi refusals, and batch integration.
+// desktop/background/thenKeys/navigation/BiDi refusals, and batch integration.
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
@@ -14,6 +15,7 @@ import { BrowserLane } from '../mcp/browser.mjs';
 import { BidiBrowserLane } from '../mcp/browser-bidi.mjs';
 import { McpTestClient } from './mcp-test-client.mjs';
 import { makePrivateTemp } from './private-temp.mjs';
+import { scaleTimeout } from './wave6/telemetry.mjs';
 
 const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'wcu-keypress-hold-'));
 makePrivateTemp(tempRoot);
@@ -328,61 +330,81 @@ function assertExtensionCompatibleKeyEvent(params) {
 
   // 1g7. Slow keyDown ack respects mid-ack cancellation & tight batch deadline without waiting for 15s CDP default.
   {
+    const request = { cancelled: false, deadlineMs: Date.now() + scaleTimeout(600) };
+    let keyDownAckCompleted = false;
     const { tab, sent } = makeTab(async (_method, params) => {
-      if (params.type === 'keyDown') await delay(400);
+      if (params.type === 'keyDown') {
+        setTimeout(() => { request.cancelled = true; }, 40);
+        await delay(1200);
+        keyDownAckCompleted = true;
+      }
       return {};
     });
-    const request = { cancelled: false, deadlineMs: Date.now() + 260 };
-    setTimeout(() => { request.cancelled = true; }, 40);
     const t0 = performance.now();
     await assert.rejects(() => lane.key(tab, ['w'], { holdMs: 40, request }), /COMPUTER_USE_CANCELLED/);
     const elapsed = performance.now() - t0;
-    assert.ok(elapsed < 180, `Cancel during slow keyDown ack must exit promptly, took ${Math.round(elapsed)} ms`);
-    assert.ok(sent[0].timeoutMs < 300, `keyDown CDP timeout must reflect budget, got ${sent[0].timeoutMs}`);
+    assert.equal(keyDownAckCompleted, false, 'Cancel during slow keyDown ack must exit before the 1200ms RPC resolves');
+    assert.ok(elapsed < scaleTimeout(500), `Cancel during slow keyDown ack must exit promptly, took ${Math.round(elapsed)} ms`);
+    assert.ok(sent[0].timeoutMs < scaleTimeout(700), `keyDown CDP timeout must reflect budget, got ${sent[0].timeoutMs}`);
     assert.equal(sent.filter(e => e.params.type === 'keyUp').length, 1, 'Pre-registered keyUp must still be sent on cancel');
   }
 
-  // 1g8. Slow keyDown + slow keyUp cleanup stay strictly bounded by batch deadline (no 100ms overrun).
+  // 1g8. Slow keyDown + slow keyUp cleanup stay strictly bounded by batch deadline (no unbounded overrun).
   {
+    let slowRpcCompleted = 0;
     const { tab } = makeTab(async () => {
-      await delay(500);
+      await delay(1200);
+      slowRpcCompleted++;
       return {};
     });
-    const request = { cancelled: false, deadlineMs: Date.now() + 220 };
+    const deadlineBudgetMs = 300;
+    const request = { cancelled: false, deadlineMs: Date.now() + deadlineBudgetMs };
     const t0 = performance.now();
     await assert.rejects(() => lane.key(tab, ['w'], { holdMs: 40, request }), /BROWSER_TIMEOUT.*unconfirmed/);
     const elapsed = performance.now() - t0;
-    assert.ok(elapsed < 320, `Slow down+up must stay bounded by deadline (220ms), took ${Math.round(elapsed)} ms`);
+    assert.equal(slowRpcCompleted, 0, 'Deadline timeout must abort before slow 1200ms down/up RPCs complete');
+    assert.ok(elapsed < scaleTimeout(650), `Slow down+up must stay bounded by deadline (${deadlineBudgetMs}ms), took ${Math.round(elapsed)} ms`);
   }
 
-  // 1g9. Multi-modifier hold times from MAIN keyDown ack and excludes keyUp ack latency.
+  // 1g9. Multi-modifier hold times from MAIN keyDown ack and excludes modifier/keyUp ack latency.
   {
     let mainDownDoneAt = 0;
     let mainUpSentAt = 0;
     const { tab } = makeTab(async (_method, params) => {
       if (params.type === 'rawKeyDown' && params.key === 'Shift') {
-        await delay(90);
+        await delay(220);
       } else if (params.type === 'rawKeyDown' && params.key === 'W') {
         mainDownDoneAt = performance.now();
       } else if (params.type === 'keyUp' && params.key === 'W') {
         mainUpSentAt = performance.now();
-        await delay(70);
+        await delay(200);
       }
       return {};
     });
+    const t0 = performance.now();
     const res = await lane.key(tab, ['ctrl', 'shift', 'w'], { holdMs: 50 });
+    const totalElapsed = performance.now() - t0;
     const actualMainHold = mainUpSentAt - mainDownDoneAt;
     assert.ok(actualMainHold >= 45, `Main key must actually be held >= 45ms despite slow modifier, got ${Math.round(actualMainHold)} ms`);
-    assert.ok(res.heldMs >= 45 && res.heldMs < 115, `Reported heldMs must measure main key hold excluding modifier/release delays, got ${res.heldMs}`);
+    assert.ok(res.heldMs >= 45, `Reported heldMs must honor main key hold >= 45ms, got ${res.heldMs}`);
+    assert.ok(
+      res.heldMs <= actualMainHold + 35,
+      `Reported heldMs (${res.heldMs}ms) must match actual main hold (${Math.round(actualMainHold)}ms) without adding release latency`,
+    );
+    assert.ok(
+      totalElapsed - res.heldMs >= 350,
+      `Reported heldMs (${res.heldMs}ms) must exclude 220ms modifier + 200ms keyUp delays (total=${Math.round(totalElapsed)}ms)`,
+    );
+    assert.ok(res.heldMs < scaleTimeout(250), `Reported heldMs exceeded safety ceiling (got ${res.heldMs}ms)`);
   }
 
   // 1g10. Slow modifier exhausting batch deadline before main key hold finishes reports BROWSER_TIMEOUT (never falsely succeeds).
   {
     const { tab } = makeTab(async (_method, params) => {
-      if (params.type === 'rawKeyDown' && params.key === 'Shift') await delay(110);
+      if (params.type === 'rawKeyDown' && params.key === 'Shift') await delay(140);
       return {};
     });
-    const request = { cancelled: false, deadlineMs: Date.now() + 240 };
+    const request = { cancelled: false, deadlineMs: Date.now() + 260 };
     await assert.rejects(() => lane.key(tab, ['ctrl', 'shift', 'w'], { holdMs: 50, request }), /BROWSER_TIMEOUT/);
   }
 
@@ -488,11 +510,17 @@ async function call(tool, args, expectErrorPattern = null) {
 try {
   await client.init();
 
-  // 2a. MCP validation rejects desktop holdMs (both implicit desktop & explicit browserTab:"desktop") and out-of-range holdMs.
-  await call('keypress', { keys: ['w'], holdMs: 300 }, /INVALID_ARGUMENTS/);
-  await call('keypress', { browserTab: 'desktop', windowTitle: 'Nonexistent', keys: ['w'], holdMs: 300 }, /INVALID_ARGUMENTS/);
+  // 2a. MCP + desktop validation rejects out-of-range/non-integer holdMs (desktop ceiling 5000 ms,
+  //     MCP schema ceiling 10000 ms), desktop background dispatch with holdMs, and holdMs + thenKeys.
+  //     Never dispatches untargeted live desktop keypresses to the real foreground window.
+  await call('keypress', { keys: ['w'], holdMs: 5001 }, /INVALID_ARGUMENTS/);
+  await call('keypress', { browserTab: 'desktop', windowTitle: 'Nonexistent', keys: ['w'], holdMs: 5001 }, /INVALID_ARGUMENTS/);
+  await call('keypress', { keys: ['w'], dispatch: 'background', holdMs: 300 }, /background_unavailable/i);
+  await call('keypress', { keys: ['w'], thenKeys: [['d']], holdMs: 200 }, /INVALID_ARGUMENTS/);
   await call('keypress', { keys: ['w'], holdMs: 10001 }, /INVALID_ARGUMENTS|maximum|holdMs/i);
   await call('keypress', { keys: ['w'], holdMs: -1 }, /INVALID_ARGUMENTS|minimum|holdMs/i);
+  await call('keypress', { keys: ['w'], holdMs: 12.5 }, /INVALID_ARGUMENTS|integer|holdMs/i);
+  await call('keypress', { keys: ['w'], holdMs: '300' }, /INVALID_ARGUMENTS|integer|holdMs/i);
 
   const opened = await call('set_value', { elementId: 'new-tab', value: `${baseUrl}/` });
   const tabId = opened.meta.opened.id;

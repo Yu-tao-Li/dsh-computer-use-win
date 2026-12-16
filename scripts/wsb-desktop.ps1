@@ -77,9 +77,107 @@ function Get-WsbCli {
   return $null
 }
 
-function Get-WsbInstanceIds([string]$Cli) {
-  $json = & $Cli list --raw | Out-String
-  if ($LASTEXITCODE -ne 0) { throw 'WCU_WSB_UNAVAILABLE: could not list Windows Sandbox instances.' }
+function Format-WsbProcessArgument([string]$Value) {
+  if ($null -eq $Value -or $Value.Length -eq 0) { return '""' }
+  $escaped = [regex]::Replace($Value, '(\\*)"', '$1$1\"')
+  $escaped = [regex]::Replace($escaped, '(\\*)$', '$1$1')
+  return '"' + $escaped + '"'
+}
+
+function Get-WsbCliTimeoutMs([string]$EnvName, [int]$DefaultMs) {
+  $raw = [Environment]::GetEnvironmentVariable($EnvName)
+  if ($raw -match '^\d+$') {
+    $parsed = 0
+    if ([int]::TryParse($raw, [ref]$parsed) -and $parsed -ge 100) {
+      return [Math]::Min($parsed, 300000)
+    }
+  }
+  return $DefaultMs
+}
+
+function Invoke-WsbCliCommand(
+  [string]$Cli,
+  [string]$Arguments,
+  [int]$TimeoutMs = 15000
+) {
+  $enc = [Text.UTF8Encoding]::new($false)
+  $psi = [Diagnostics.ProcessStartInfo]::new()
+  $psi.FileName = $Cli
+  $psi.Arguments = $Arguments
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.StandardOutputEncoding = $enc
+  $psi.StandardErrorEncoding = $enc
+  $proc = [Diagnostics.Process]::new()
+  $proc.StartInfo = $psi
+  try {
+    if (-not $proc.Start()) {
+      throw "WCU_WSB_UNAVAILABLE: failed to start Windows Sandbox CLI ($Cli)."
+    }
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    if (-not $proc.WaitForExit($TimeoutMs)) {
+      try { $proc.Kill() } catch {}
+      try { [void]$proc.WaitForExit(3000) } catch {}
+      return [ordered]@{ timedOut = $true; exitCode = -1; stdout = ''; stderr = "timed out after ${TimeoutMs}ms" }
+    }
+    try { $proc.WaitForExit() } catch {}
+    $stdout = ''
+    $stderr = ''
+    try { if ($outTask.Wait(2000)) { $stdout = $outTask.Result } } catch {}
+    try { if ($errTask.Wait(2000)) { $stderr = $errTask.Result } } catch {}
+    return [ordered]@{ timedOut = $false; exitCode = $proc.ExitCode; stdout = $stdout; stderr = $stderr }
+  } finally {
+    try { $proc.Dispose() } catch {}
+  }
+}
+
+function Stop-WsbProcessSafely($Process, [int]$GracefulWaitMs = 1000, [int]$KillWaitMs = 3000) {
+  if ($null -eq $Process) { return $false }
+  $terminated = $false
+  try {
+    if (-not $Process.HasExited) {
+      try { [void]$Process.CloseMainWindow() } catch {}
+      if (-not $Process.WaitForExit($GracefulWaitMs)) {
+        $Process.Kill()
+        [void]$Process.WaitForExit($KillWaitMs)
+      }
+      $terminated = $true
+    }
+  } catch {
+  } finally {
+    try { $Process.Dispose() } catch {}
+  }
+  return $terminated
+}
+
+function Stop-WsbStoreInstance([string]$Cli, [string]$Id, [int]$TimeoutMs = 0) {
+  if ([string]::IsNullOrWhiteSpace($Cli) -or [string]::IsNullOrWhiteSpace($Id)) { return $false }
+  $effectiveTimeout = if ($TimeoutMs -gt 0) { $TimeoutMs } else { Get-WsbCliTimeoutMs 'WCU_WSB_CLI_STOP_TIMEOUT_MS' 15000 }
+  try {
+    $args = 'stop --id ' + (Format-WsbProcessArgument $Id) + ' --raw'
+    $res = Invoke-WsbCliCommand -Cli $Cli -Arguments $args -TimeoutMs $effectiveTimeout
+    return (-not $res.timedOut -and $res.exitCode -eq 0)
+  } catch {
+    return $false
+  }
+}
+
+function Get-WsbInstanceIds([string]$Cli, [int]$TimeoutMs = 0) {
+  $effectiveTimeout = if ($TimeoutMs -gt 0) { $TimeoutMs } else { Get-WsbCliTimeoutMs 'WCU_WSB_CLI_LIST_TIMEOUT_MS' 10000 }
+  $res = Invoke-WsbCliCommand -Cli $Cli -Arguments 'list --raw' -TimeoutMs $effectiveTimeout
+  if ($res.timedOut) {
+    throw "WCU_WSB_UNAVAILABLE: wsb.exe list timed out after ${effectiveTimeout}ms."
+  }
+  if ($res.exitCode -ne 0) {
+    $detail = if (-not [string]::IsNullOrWhiteSpace($res.stderr)) { ' ' + $res.stderr.Trim() } else { '' }
+    throw "WCU_WSB_UNAVAILABLE: could not list Windows Sandbox instances.$detail"
+  }
+  $json = $res.stdout
+  if ([string]::IsNullOrWhiteSpace($json)) { return }
   foreach ($instance in ($json | ConvertFrom-Json).WindowsSandboxEnvironments) {
     if ($instance.Id) { [string]$instance.Id }
   }
@@ -96,16 +194,30 @@ function Get-WsbHandoffCli([int]$ExitCode, [string]$ReadyPath) {
   return $cli
 }
 
-function Start-WsbStoreDesktop([string]$Cli, [string]$Id, [string]$Xml) {
+function Start-WsbStoreDesktop([string]$Cli, [string]$Id, [string]$Xml, [int]$TimeoutMs = 0) {
   $configArg = ([xml]$Xml).OuterXml
-  if ($PSVersionTable.PSVersion -lt [version]'7.3' -or $PSNativeCommandArgumentPassing -eq 'Legacy') {
-    $configArg = $configArg.Replace('"', '\"')
+  $effectiveTimeout = if ($TimeoutMs -gt 0) { $TimeoutMs } else { Get-WsbCliTimeoutMs 'WCU_WSB_CLI_START_TIMEOUT_MS' 30000 }
+  $startArgs = 'start --id ' + (Format-WsbProcessArgument $Id) + ' --config ' + (Format-WsbProcessArgument $configArg) + ' --raw'
+  $res = Invoke-WsbCliCommand -Cli $Cli -Arguments $startArgs -TimeoutMs $effectiveTimeout
+  if ($res.timedOut) {
+    throw "WCU_WSB_UNAVAILABLE: Windows Sandbox start timed out after ${effectiveTimeout}ms."
   }
-  $reply = & $Cli start --id $Id --config $configArg --raw | Out-String
-  if ($LASTEXITCODE -ne 0) { throw "WCU_WSB_UNAVAILABLE: Windows Sandbox could not start. $reply" }
+  $reply = $res.stdout
+  if ($res.exitCode -ne 0) {
+    $detail = if (-not [string]::IsNullOrWhiteSpace($reply)) { $reply.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($res.stderr)) { $res.stderr.Trim() } else { "exit code $($res.exitCode)" }
+    throw "WCU_WSB_UNAVAILABLE: Windows Sandbox could not start. $detail"
+  }
   if (($reply | ConvertFrom-Json).Id -ne $Id) { throw 'WCU_WSB_UNAVAILABLE: unexpected sandbox ID.' }
   # connect may stay attached for the lifetime of the desktop. Serve the relay in parallel.
-  return Start-Process -FilePath $Cli -ArgumentList @('connect','--id',$Id,'--raw') -WindowStyle Hidden -PassThru
+  $psi = [Diagnostics.ProcessStartInfo]::new()
+  $psi.FileName = $Cli
+  $psi.Arguments = 'connect --id ' + (Format-WsbProcessArgument $Id) + ' --raw'
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+  $proc = [Diagnostics.Process]::Start($psi)
+  if (-not $proc) { throw 'WCU_WSB_UNAVAILABLE: could not connect to Windows Sandbox.' }
+  return $proc
 }
 
 function Get-WsbLegacyProcesses([string]$Executable) {
@@ -125,9 +237,21 @@ function Get-WsbProbeState {
   $sandboxExe = Get-WsbExecutable
   $nodeInfo = Get-WsbHostNode
   $alreadyRunning = [bool](Get-WsbLegacyProcesses $sandboxExe)
+  $cliError = $null
+  $storeCliAvailable = $false
+  $storeInstanceCount = 0
   if (-not $homeEdition -and $sandboxExe -and $nodeInfo -and -not $alreadyRunning) {
     $cli = Get-WsbCli
-    if ($cli) { $alreadyRunning = @(Get-WsbInstanceIds $cli).Count -gt 0 }
+    if ($cli) {
+      $storeCliAvailable = $true
+      try {
+        $ids = @(Get-WsbInstanceIds $cli)
+        $storeInstanceCount = $ids.Count
+        $alreadyRunning = $storeInstanceCount -gt 0
+      } catch {
+        $cliError = [string]$_.Exception.Message
+      }
+    }
   }
   $reason = $null
   $missing = $null
@@ -144,6 +268,10 @@ function Get-WsbProbeState {
     $available = $false
     $reason = 'node-required'
     $missing = 'WCU_WSB_NODE_REQUIRED'
+  } elseif ($cliError) {
+    $available = $false
+    $reason = 'wsb-service-error'
+    $missing = 'WCU_WSB_UNAVAILABLE'
   } elseif ($alreadyRunning) {
     $available = $false
     $reason = 'already-running'
@@ -158,12 +286,19 @@ function Get-WsbProbeState {
     edition = $edition
     sandboxExe = $sandboxExe
     node = $nodeInfo
+    vmmsStatus = $null
+    trustedHostMatched = $null
+    guestAdditions = $null
+    guestLocked = $null
     details = [ordered]@{
       homeEdition = $homeEdition
       sandboxInstalled = [bool]$sandboxExe
       nodeInstalled = [bool]$nodeInfo
       nodeVersion = if ($nodeInfo) { $nodeInfo.version } else { $null }
       alreadyRunning = $alreadyRunning
+      storeCliAvailable = $storeCliAvailable
+      storeInstanceCount = $storeInstanceCount
+      cliError = $cliError
     }
   }
 }
@@ -207,21 +342,343 @@ function Get-GuestLeaseState([string]$Path) {
   return 'active'
 }
 
-function Find-StaleWsbProcess($Processes, [string]$TempRoot) {
-  # The legacy executable retains the .wsb path in its command line. Restrict
-  # cleanup to this plugin's staging folders under this Windows profile's temp.
-  $prefix = [regex]::Escape([IO.Path]::GetFullPath($TempRoot).TrimEnd('\'))
-  $pattern = '(?i)(?:^|\s|")(?<file>' + $prefix + '\\wcu-wsb-[0-9a-f]{32}\\wincu\.wsb)(?:"|\s|$)'
-  foreach ($candidate in $Processes) {
-    if ($candidate.Name -ne 'WindowsSandbox.exe' -or $candidate.CommandLine -notmatch $pattern) { continue }
-    $configPath = $Matches.file
-    $stage = Split-Path -Parent $configPath
-    $stageItem = Get-Item -LiteralPath $stage -ErrorAction SilentlyContinue
-    if (-not $stageItem -or ($stageItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
-    $relay = Join-Path $stage 'relay'
-    if (-not [IO.File]::Exists($configPath) -or -not [IO.File]::Exists((Join-Path $relay 'worker.json'))) { continue }
-    if ((Get-GuestLeaseState (Join-Path $relay 'lease')) -ne 'active') { $candidate }
+function Find-StaleWsbProcess(
+  $Processes,
+  [string]$TempRoot,
+  [string[]]$StoreInstanceIds = @(),
+  [string]$RegistryPath = ''
+) {
+  # Legacy WindowsSandbox.exe retains the .wsb path in its command line.
+  # Windows 11 24H2 Store wsb.exe tracks instances by GUID via wsb-instance.json
+  # inside our temp staging directory and/or the plugin active registry file.
+  # Never touch active plugin sandboxes or user-created sandboxes.
+  $normalizedTemp = [IO.Path]::GetFullPath($TempRoot).TrimEnd('\')
+  $rawTemp = $TempRoot.TrimEnd('\')
+  $tempPrefixes = @($normalizedTemp)
+  if ($rawTemp -and $rawTemp -ine $normalizedTemp) { $tempPrefixes += $rawTemp }
+  $prefixRegex = ($tempPrefixes | ForEach-Object { [regex]::Escape($_) }) -join '|'
+  $legacyPattern = '(?i)(?:^|\s|")(?<file>(?:' + $prefixRegex + ')\\wcu-wsb-[0-9a-f]{32}\\wincu\.wsb)(?:"|\s|$)'
+  $guidPattern = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  $wsbIdPattern = '(?i)(?:^|\s)(?:--id|-i)(?:\s+|=)"?(?<id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"?(?:\s|$)'
+
+  # Collect plugin-owned 24H2 Store instance metadata from staging folders and registry.
+  $staleStoreRecords = @{}
+  $activeStoreIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+  $metaFiles = [Collections.Generic.List[string]]::new()
+  if ([IO.Directory]::Exists($normalizedTemp)) {
+    try {
+      foreach ($dir in [IO.Directory]::GetDirectories($normalizedTemp, 'wcu-wsb-*')) {
+        $dirName = [IO.Path]::GetFileName($dir)
+        if ($dirName -notmatch '^wcu-wsb-[0-9a-f]{32}$') { continue }
+        $dirItem = Get-Item -LiteralPath $dir -ErrorAction SilentlyContinue
+        if (-not $dirItem -or ($dirItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        $meta = Join-Path $dir 'wsb-instance.json'
+        if ([IO.File]::Exists($meta)) { $metaFiles.Add($meta) }
+      }
+    } catch {}
   }
+  if (-not [string]::IsNullOrWhiteSpace($RegistryPath) -and [IO.File]::Exists($RegistryPath)) {
+    $regItem = Get-Item -LiteralPath $RegistryPath -ErrorAction SilentlyContinue
+    if ($regItem -and -not ($regItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      $metaFiles.Add($RegistryPath)
+    }
+  }
+  foreach ($metaPath in $metaFiles) {
+    try {
+      $raw = [IO.File]::ReadAllText($metaPath, [Text.Encoding]::UTF8)
+      $record = $raw | ConvertFrom-Json
+      if (-not $record -or -not $record.instanceId) { continue }
+      $id = [string]$record.instanceId
+      if ($id -notmatch $guidPattern) { continue }
+      $stage = if ($record.stageRoot) { [string]$record.stageRoot } else { Split-Path -Parent $metaPath }
+      if ([string]::IsNullOrWhiteSpace($stage)) { continue }
+      $stageFull = [IO.Path]::GetFullPath($stage).TrimEnd('\')
+      if (-not $stageFull.StartsWith($normalizedTemp + '\wcu-wsb-', [StringComparison]::OrdinalIgnoreCase)) { continue }
+      if ([IO.Path]::GetFileName($stageFull) -notmatch '^wcu-wsb-[0-9a-f]{32}$') { continue }
+      $stageExists = [IO.Directory]::Exists($stageFull)
+      if ($stageExists) {
+        $stageItem = Get-Item -LiteralPath $stageFull -ErrorAction SilentlyContinue
+        if (-not $stageItem -or ($stageItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+      }
+      $lease = if ($record.leasePath) { [string]$record.leasePath } else { Join-Path (Join-Path $stageFull 'relay') 'lease' }
+      $leaseState = Get-GuestLeaseState $lease
+      $key = $id.ToLowerInvariant()
+      if ($leaseState -eq 'active') {
+        [void]$activeStoreIds.Add($key)
+        $staleStoreRecords.Remove($key)
+      } elseif (-not $activeStoreIds.Contains($key)) {
+        $staleStoreRecords[$key] = [pscustomobject]@{
+          instanceId = $id
+          stageRoot = $stageFull
+          leasePath = $lease
+          leaseState = $leaseState
+        }
+      }
+    } catch {}
+  }
+
+  $handledStoreIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+  foreach ($candidate in @($Processes)) {
+    if ($null -eq $candidate) { continue }
+    $procName = [string]$candidate.Name
+    $cmdLine = [string]$candidate.CommandLine
+    if ($procName -ieq 'WindowsSandbox.exe') {
+      if ($cmdLine -notmatch $legacyPattern) { continue }
+      $configPath = $Matches.file
+      $stage = Split-Path -Parent $configPath
+      $stageItem = Get-Item -LiteralPath $stage -ErrorAction SilentlyContinue
+      if (-not $stageItem -or ($stageItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+      $relay = Join-Path $stage 'relay'
+      if (-not [IO.File]::Exists($configPath) -or -not [IO.File]::Exists((Join-Path $relay 'worker.json'))) { continue }
+      if ((Get-GuestLeaseState (Join-Path $relay 'lease')) -ne 'active') {
+        if (-not $candidate.PSObject.Properties['StageRoot']) {
+          $candidate | Add-Member -NotePropertyName StageRoot -NotePropertyValue $stage
+        }
+        $candidate
+      }
+      continue
+    }
+    if ($procName -ieq 'wsb.exe' -and $cmdLine -match $wsbIdPattern) {
+      $matchedId = [string]$Matches.id
+      $key = $matchedId.ToLowerInvariant()
+      if ($activeStoreIds.Contains($key) -or -not $staleStoreRecords.ContainsKey($key)) { continue }
+      [void]$handledStoreIds.Add($key)
+      if (-not $candidate.PSObject.Properties['Kind']) {
+        $candidate | Add-Member -NotePropertyName Kind -NotePropertyValue 'store-process'
+      }
+      if (-not $candidate.PSObject.Properties['InstanceId']) {
+        $candidate | Add-Member -NotePropertyName InstanceId -NotePropertyValue $staleStoreRecords[$key].instanceId
+      }
+      if (-not $candidate.PSObject.Properties['StageRoot']) {
+        $candidate | Add-Member -NotePropertyName StageRoot -NotePropertyValue $staleStoreRecords[$key].stageRoot
+      }
+      $candidate
+    }
+  }
+
+  foreach ($instanceId in @($StoreInstanceIds)) {
+    if ([string]::IsNullOrWhiteSpace($instanceId) -or $instanceId -notmatch $guidPattern) { continue }
+    $key = $instanceId.ToLowerInvariant()
+    if ($activeStoreIds.Contains($key) -or $handledStoreIds.Contains($key)) { continue }
+    if (-not $staleStoreRecords.ContainsKey($key)) { continue }
+    [void]$handledStoreIds.Add($key)
+    $rec = $staleStoreRecords[$key]
+    [pscustomobject]@{
+      Kind = 'store-instance'
+      Name = 'wsb.exe'
+      ProcessId = $null
+      InstanceId = $rec.instanceId
+      StageRoot = $rec.stageRoot
+      LeasePath = $rec.leasePath
+      State = $rec.leaseState
+    }
+  }
+}
+
+function Remove-StaleWsbStageDirs(
+  [string]$TempRoot,
+  [string[]]$ForceStagePaths = @(),
+  [string[]]$ExcludePaths = @(),
+  [int]$OrphanMinAgeSeconds = 60
+) {
+  $removed = [Collections.Generic.List[string]]::new()
+  if ([string]::IsNullOrWhiteSpace($TempRoot) -or -not [IO.Directory]::Exists($TempRoot)) {
+    return @()
+  }
+  $normalizedTemp = [IO.Path]::GetFullPath($TempRoot).TrimEnd('\')
+  $excludeSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+  foreach ($ex in @($ExcludePaths)) {
+    if ([string]::IsNullOrWhiteSpace($ex)) { continue }
+    try { [void]$excludeSet.Add([IO.Path]::GetFullPath($ex).TrimEnd('\')) } catch {}
+  }
+  $forceSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+  foreach ($fp in @($ForceStagePaths)) {
+    if ([string]::IsNullOrWhiteSpace($fp)) { continue }
+    try { [void]$forceSet.Add([IO.Path]::GetFullPath($fp).TrimEnd('\')) } catch {}
+  }
+  $candidates = @()
+  try { $candidates = [IO.Directory]::GetDirectories($normalizedTemp, 'wcu-wsb-*') } catch { return @() }
+  foreach ($dir in $candidates) {
+    $dirFull = ''
+    try { $dirFull = [IO.Path]::GetFullPath($dir).TrimEnd('\') } catch { continue }
+    $dirName = [IO.Path]::GetFileName($dirFull)
+    if ($dirName -notmatch '^wcu-wsb-[0-9a-f]{32}$') { continue }
+    if ($excludeSet.Contains($dirFull)) { continue }
+    $dirItem = Get-Item -LiteralPath $dirFull -ErrorAction SilentlyContinue
+    if (-not $dirItem -or -not $dirItem.PSIsContainer -or ($dirItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+    $leasePath = Join-Path (Join-Path $dirFull 'relay') 'lease'
+    $leaseState = Get-GuestLeaseState $leasePath
+    if ($leaseState -eq 'active') { continue }
+    $isForced = $forceSet.Contains($dirFull)
+    $isExpiredLease = [IO.File]::Exists($leasePath) -and ($leaseState -eq 'expired')
+    $isAgedOrphan = (-not [IO.File]::Exists($leasePath)) -and (([DateTime]::UtcNow - $dirItem.LastWriteTimeUtc).TotalSeconds -ge $OrphanMinAgeSeconds)
+    if (-not ($isForced -or $isExpiredLease -or $isAgedOrphan)) { continue }
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+      try {
+        Remove-Item -LiteralPath $dirFull -Recurse -Force -ErrorAction Stop
+        $removed.Add($dirFull)
+        break
+      } catch {
+        Start-Sleep -Milliseconds 100
+      }
+    }
+  }
+  return @($removed)
+}
+
+function Wait-WsbCleared(
+  [string]$SandboxExe,
+  [string]$Cli = '',
+  [int]$TimeoutMs = 5000,
+  [int]$PollMs = 150
+) {
+  $deadline = [DateTime]::UtcNow.AddMilliseconds([Math]::Max(0, $TimeoutMs))
+  while ($true) {
+    $legacyCount = @(Get-WsbLegacyProcesses $SandboxExe).Count
+    $storeCount = 0
+    $storeChecked = $true
+    if (-not [string]::IsNullOrWhiteSpace($Cli)) {
+      try {
+        $storeCount = @(Get-WsbInstanceIds $Cli).Count
+      } catch {
+        $storeChecked = $false
+      }
+    }
+    if ($legacyCount -eq 0 -and $storeChecked -and $storeCount -eq 0) {
+      return $true
+    }
+    if ([DateTime]::UtcNow -ge $deadline) {
+      return $false
+    }
+    Start-Sleep -Milliseconds ([Math]::Max(20, $PollMs))
+  }
+}
+
+function Get-WsbActiveRegistryPath {
+  if (-not [string]::IsNullOrWhiteSpace($env:WCU_WSB_REGISTRY_FILE)) {
+    return $env:WCU_WSB_REGISTRY_FILE
+  }
+  if ($env:LOCALAPPDATA) {
+    return (Join-Path (Join-Path $env:LOCALAPPDATA 'dsh-computer-use-win') 'wsb-active.json')
+  }
+  return ''
+}
+
+function Save-WsbActiveInstance([string]$InstanceId, [string]$StageRoot, [string]$LeasePath, [string]$RegistryPath = '') {
+  $payload = ([ordered]@{
+    instanceId = $InstanceId
+    stageRoot = $StageRoot
+    leasePath = $LeasePath
+    startedAt = [DateTime]::UtcNow.ToString('o')
+  } | ConvertTo-Json -Compress)
+  foreach ($target in @((Join-Path $StageRoot 'wsb-instance.json'), $RegistryPath)) {
+    if ([string]::IsNullOrWhiteSpace($target)) { continue }
+    try {
+      $parent = Split-Path -Parent $target
+      if ($parent -and -not [IO.Directory]::Exists($parent)) { [void][IO.Directory]::CreateDirectory($parent) }
+      $tmp = $target + '.tmp'
+      [IO.File]::WriteAllText($tmp, $payload, $utf8)
+      if ([IO.File]::Exists($target)) { [IO.File]::Replace($tmp, $target, [NullString]::Value) }
+      else { [IO.File]::Move($tmp, $target) }
+    } catch {}
+  }
+}
+
+function Clear-WsbActiveInstance([string]$InstanceId, [string]$RegistryPath = '') {
+  if ([string]::IsNullOrWhiteSpace($RegistryPath) -or -not [IO.File]::Exists($RegistryPath)) { return }
+  try {
+    $existing = [IO.File]::ReadAllText($RegistryPath, $utf8) | ConvertFrom-Json
+    if ($existing -and [string]$existing.instanceId -ieq $InstanceId) {
+      [IO.File]::Delete($RegistryPath)
+    }
+  } catch {}
+}
+
+function New-WsbBootStageRecord(
+  [string]$Phase,
+  [int]$ElapsedMs = 0,
+  [string]$Detail = '',
+  [string]$ModeKind = 'legacy'
+) {
+  $meta = switch ($Phase) {
+    'launching_sandbox' { @{ step = 1; totalSteps = 3; label = '启动沙盒'; labelEn = 'Launching sandbox' } }
+    'waiting_guest_ready' { @{ step = 2; totalSteps = 3; label = '等待客机就绪'; labelEn = 'Waiting for guest ready' } }
+    'handshake_complete' { @{ step = 3; totalSteps = 3; label = '握手完成'; labelEn = 'Handshake complete' } }
+    'failed' { @{ step = 0; totalSteps = 3; label = '启动失败'; labelEn = 'Startup failed' } }
+    default { @{ step = 0; totalSteps = 3; label = $Phase; labelEn = $Phase } }
+  }
+  return [ordered]@{
+    phase = $Phase
+    step = $meta.step
+    totalSteps = $meta.totalSteps
+    label = $meta.label
+    labelEn = $meta.labelEn
+    detail = $Detail
+    mode = $ModeKind
+    elapsedMs = [Math]::Max(0, $ElapsedMs)
+    timestamp = [DateTime]::UtcNow.ToString('o')
+  }
+}
+
+function Write-WsbBootStage(
+  [string]$Phase,
+  [Collections.Generic.List[object]]$History,
+  [DateTime]$StartedAt,
+  [string]$Detail = '',
+  [string]$ModeKind = 'legacy',
+  [string[]]$Targets = @()
+) {
+  $elapsed = [int][Math]::Max(0, ([DateTime]::UtcNow - $StartedAt).TotalMilliseconds)
+  $entry = New-WsbBootStageRecord -Phase $Phase -ElapsedMs $elapsed -Detail $Detail -ModeKind $ModeKind
+  $isTransition = ($History.Count -eq 0 -or $History[$History.Count - 1].phase -ne $Phase)
+  if ($isTransition) {
+    $History.Add($entry)
+  } else {
+    $History[$History.Count - 1] = $entry
+  }
+  $snapshot = [ordered]@{
+    ok = ($Phase -ne 'failed')
+    backend = 'wsb'
+    phase = $entry.phase
+    step = $entry.step
+    totalSteps = $entry.totalSteps
+    label = $entry.label
+    labelEn = $entry.labelEn
+    detail = $entry.detail
+    mode = $ModeKind
+    elapsedMs = $elapsed
+    startedAt = $StartedAt.ToString('o')
+    updatedAt = $entry.timestamp
+    stages = @($History)
+  }
+  $json = $snapshot | ConvertTo-Json -Depth 6 -Compress
+  foreach ($target in @($Targets)) {
+    if ([string]::IsNullOrWhiteSpace($target)) { continue }
+    try {
+      $parent = Split-Path -Parent $target
+      if ($parent -and -not [IO.Directory]::Exists($parent)) { [void][IO.Directory]::CreateDirectory($parent) }
+      $tmp = $target + '.wsb-stage-tmp'
+      [IO.File]::WriteAllText($tmp, $json, $utf8)
+      if ([IO.File]::Exists($target)) { [IO.File]::Replace($tmp, $target, [NullString]::Value) }
+      else { [IO.File]::Move($tmp, $target) }
+    } catch {}
+  }
+  if ($isTransition -and $env:WCU_WSB_PROGRESS_STDERR -eq '1') {
+    $suffix = if ($Detail) { " - $Detail" } else { '' }
+    [Console]::Error.WriteLine("[WCU_WSB_STAGE] ($($entry.step)/$($entry.totalSteps)) $($entry.label) ($($entry.phase))$suffix")
+  }
+  return $snapshot
+}
+
+function Get-WsbRelayChunkSize {
+  $size = 1048576
+  if ($env:WCU_VM_RELAY_CHUNK_BYTES -match '^\d+$') {
+    $parsed = 0
+    if ([int]::TryParse($env:WCU_VM_RELAY_CHUNK_BYTES, [ref]$parsed) -and $parsed -gt 0) {
+      $size = [Math]::Min([Math]::Max($parsed, 16384), 4194304)
+    }
+  }
+  return $size
 }
 
 function Start-WsbGuestWorker([string]$Root) {
@@ -330,6 +787,10 @@ if ($Mode -eq 'Probe') {
     available = $probe.available
     reason = $probe.reason
     edition = $probe.edition
+    vmmsStatus = $null
+    trustedHostMatched = $null
+    guestAdditions = $null
+    guestLocked = $null
     details = $probe.details
   } | ConvertTo-Json -Compress))
   exit 0
@@ -360,22 +821,56 @@ $wsbProc = $null
 $connectProc = $null
 $instanceId = $null
 $cli = $null
+$activeRegistryPath = Get-WsbActiveRegistryPath
+$bootStartedAt = [DateTime]::UtcNow
+$bootHistory = [Collections.Generic.List[object]]::new()
+$progressTargets = [Collections.Generic.List[string]]::new()
+if (-not [string]::IsNullOrWhiteSpace($env:WCU_WSB_PROGRESS_FILE)) {
+  $progressTargets.Add($env:WCU_WSB_PROGRESS_FILE)
+}
+if (-not [string]::IsNullOrWhiteSpace($env:WCU_STATE_FILE)) {
+  $stateParent = Split-Path -Parent $env:WCU_STATE_FILE
+  if ($stateParent) { $progressTargets.Add((Join-Path $stateParent 'wsb-progress.json')) }
+}
+$bootModeKind = 'legacy'
 try {
   $probe = Get-WsbProbeState
   if ($probe.missing -eq 'WCU_WSB_ALREADY_RUNNING' -and -not ($env:NODE_ENV -eq 'test' -and $env:WCU_WSB_TEST_EXE)) {
-    $sandboxes = Get-CimInstance Win32_Process -Filter "Name='WindowsSandbox.exe'" -ErrorAction SilentlyContinue
-    $stale = @(Find-StaleWsbProcess $sandboxes ([IO.Path]::GetTempPath()))
-    foreach ($candidate in $stale) {
-      try {
-        $process = Get-Process -Id $candidate.ProcessId -ErrorAction Stop
-        if ($process.ProcessName -eq 'WindowsSandbox' -and $candidate.CreationDate -and
-            [Math]::Abs(($process.StartTime - $candidate.CreationDate).TotalSeconds) -lt 1) {
-          $process.Kill()
-          [void]$process.WaitForExit(3000)
-        }
-      } catch {}
+    $sandboxes = Get-CimInstance Win32_Process -Filter "Name='WindowsSandbox.exe' OR Name='wsb.exe'" -ErrorAction SilentlyContinue
+    $probeCli = Get-WsbCli
+    $activeStoreIds = @()
+    if ($probeCli) {
+      try { $activeStoreIds = @(Get-WsbInstanceIds $probeCli) } catch {}
     }
-    if ($stale.Count -gt 0) { $probe = Get-WsbProbeState }
+    $stale = @(Find-StaleWsbProcess $sandboxes ([IO.Path]::GetTempPath()) $activeStoreIds $activeRegistryPath)
+    $staleStageRoots = [Collections.Generic.List[string]]::new()
+    foreach ($candidate in $stale) {
+      if ($candidate.PSObject.Properties['StageRoot'] -and -not [string]::IsNullOrWhiteSpace([string]$candidate.StageRoot)) {
+        $staleStageRoots.Add([string]$candidate.StageRoot)
+      }
+      if ($candidate.PSObject.Properties['InstanceId'] -and $candidate.InstanceId -and $probeCli) {
+        [void](Stop-WsbStoreInstance -Cli $probeCli -Id ([string]$candidate.InstanceId))
+        Clear-WsbActiveInstance ([string]$candidate.InstanceId) $activeRegistryPath
+      }
+      if ($candidate.PSObject.Properties['ProcessId'] -and $null -ne $candidate.ProcessId) {
+        try {
+          $process = Get-Process -Id $candidate.ProcessId -ErrorAction Stop
+          if ($process.ProcessName -in @('WindowsSandbox', 'wsb') -and $candidate.CreationDate -and
+              [Math]::Abs(($process.StartTime - $candidate.CreationDate).TotalSeconds) -lt 1) {
+            $process.Kill()
+            [void]$process.WaitForExit(3000)
+          }
+        } catch {}
+      }
+    }
+    if ($stale.Count -gt 0) {
+      [void](Wait-WsbCleared -SandboxExe $probe.sandboxExe -Cli $probeCli -TimeoutMs 5000 -PollMs 150)
+      [void](Remove-StaleWsbStageDirs -TempRoot ([IO.Path]::GetTempPath()) -ForceStagePaths $staleStageRoots.ToArray())
+      $probe = Get-WsbProbeState
+    }
+  }
+  if (-not ($env:NODE_ENV -eq 'test' -and $env:WCU_WSB_TEST_EXE)) {
+    [void](Remove-StaleWsbStageDirs -TempRoot ([IO.Path]::GetTempPath()))
   }
   if ($probe.missing) {
     $msg = switch ($probe.missing) {
@@ -397,6 +892,7 @@ try {
   $relayDir = Join-Path $stageRoot 'relay'
   [void][IO.Directory]::CreateDirectory($workerDir)
   [void][IO.Directory]::CreateDirectory($relayDir)
+  $progressTargets.Add((Join-Path $relayDir 'progress.json'))
 
   $packageRoot = Split-Path -Parent $PSScriptRoot
   $package = Get-Content -LiteralPath (Join-Path $packageRoot 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -457,9 +953,12 @@ try {
   [IO.File]::WriteAllText($wsbFile, $wsbXml, $utf8)
 
   $cli = Get-WsbCli
+  $bootModeKind = if ($cli) { 'store-24h2' } else { 'legacy' }
+  [void](Write-WsbBootStage -Phase 'launching_sandbox' -History $bootHistory -StartedAt $bootStartedAt -Detail 'Starting Windows Sandbox container' -ModeKind $bootModeKind -Targets $progressTargets.ToArray())
   if ($cli) {
     # Store Sandbox hands off to a service. Track our assigned ID across that handoff.
     $instanceId = [Guid]::NewGuid().ToString()
+    Save-WsbActiveInstance -InstanceId $instanceId -StageRoot $stageRoot -LeasePath $leasePath -RegistryPath $activeRegistryPath
     $connectProc = Start-WsbStoreDesktop $cli $instanceId $wsbXml
     $nextStatus = [DateTime]::UtcNow.AddSeconds(5)
   } else {
@@ -480,6 +979,7 @@ try {
   $sequence = 0L
   $inputClosed = $false
   $knownOutputs = @{}
+  $relayChunkBytes = Get-WsbRelayChunkSize
   # On Store-capable Windows a first launch may download the entire client.
   $bootMs = if (-not $cli -and [Environment]::OSVersion.Version.Build -ge 26100) { 300000 } else { 60000 }
   if ($env:WCU_WSB_BOOT_TIMEOUT_MS -match '^\d+$' -and [int]$env:WCU_WSB_BOOT_TIMEOUT_MS -gt 0) {
@@ -490,6 +990,15 @@ try {
   $closedPath = Join-Path $relayDir 'closed'
   $failedPath = Join-Path $relayDir 'failed'
   $outPath = Join-Path $relayDir 'out.ndjson'
+  $handshakeRecorded = $false
+  $consecutiveStatusErrors = 0
+  $nextBootProgress = [DateTime]::UtcNow.AddSeconds(5)
+  $waitDetail = if (-not $cli -and [Environment]::OSVersion.Version.Build -ge 26100) {
+    'Waiting for guest worker ready (first launch on Windows 11 24H2 may download Store Sandbox client)'
+  } else {
+    'Waiting for guest desktop and MCP worker ready'
+  }
+  [void](Write-WsbBootStage -Phase 'waiting_guest_ready' -History $bootHistory -StartedAt $bootStartedAt -Detail $waitDetail -ModeKind $bootModeKind -Targets $progressTargets.ToArray())
 
   do {
     $pending = [Collections.Generic.List[string]]::new()
@@ -538,13 +1047,20 @@ try {
     }
 
     $bytesRead = 0
+    $hasMoreOutput = $false
     if ([IO.File]::Exists($outPath)) {
       $stream = [IO.FileStream]::new($outPath, 'Open', 'Read', 'ReadWrite')
       try {
+        if ($offset -gt $stream.Length) { $offset = $stream.Length }
         $stream.Position = $offset
-        $buffer = New-Object byte[] 131072
-        $bytesRead = $stream.Read($buffer, 0, $buffer.Length)
+        $buffer = New-Object byte[] $relayChunkBytes
+        while ($bytesRead -lt $relayChunkBytes) {
+          $readNow = $stream.Read($buffer, $bytesRead, $relayChunkBytes - $bytesRead)
+          if ($readNow -le 0) { break }
+          $bytesRead += $readNow
+        }
         $offset += $bytesRead
+        $hasMoreOutput = ($stream.Position -lt $stream.Length)
         if ($bytesRead -gt 0) {
           $output.Write($buffer, 0, $bytesRead)
           $output.Flush()
@@ -569,6 +1085,18 @@ try {
       } catch [IO.IOException] {}
     }
 
+    if (-not $handshakeRecorded) {
+      if ([IO.File]::Exists($readyPath)) {
+        $handshakeRecorded = $true
+        $guestSession = ''
+        try { $guestSession = [IO.File]::ReadAllText($readyPath, $utf8).Trim() } catch {}
+        $readyDetail = if ($guestSession) { "Guest worker session $guestSession ready" } else { 'Guest worker ready' }
+        [void](Write-WsbBootStage -Phase 'handshake_complete' -History $bootHistory -StartedAt $bootStartedAt -Detail $readyDetail -ModeKind $bootModeKind -Targets $progressTargets.ToArray())
+      } elseif ([DateTime]::UtcNow -ge $nextBootProgress) {
+        [void](Write-WsbBootStage -Phase 'waiting_guest_ready' -History $bootHistory -StartedAt $bootStartedAt -Detail $waitDetail -ModeKind $bootModeKind -Targets $progressTargets.ToArray())
+        $nextBootProgress = [DateTime]::UtcNow.AddSeconds(5)
+      }
+    }
     if ([IO.File]::Exists($failedPath)) {
       $failedText = ''
       try { $failedText = [IO.File]::ReadAllText($failedPath, $utf8).Trim() } catch {}
@@ -578,8 +1106,15 @@ try {
       throw 'WCU_WSB_WORKER_STOPPED: the Windows Sandbox worker exited.'
     }
     if ($instanceId -and [DateTime]::UtcNow -ge $nextStatus) {
-      if ($connectProc.HasExited -and $connectProc.ExitCode -ne 0) { throw 'WCU_WSB_UNAVAILABLE: could not connect to the sandbox desktop.' }
-      if (@(Get-WsbInstanceIds $cli) -notcontains $instanceId) { throw 'WCU_WSB_EXITED: the sandbox was closed.' }
+      if ($connectProc -and $connectProc.HasExited -and $connectProc.ExitCode -ne 0) { throw 'WCU_WSB_UNAVAILABLE: could not connect to the sandbox desktop.' }
+      try {
+        if (@(Get-WsbInstanceIds $cli) -notcontains $instanceId) { throw 'WCU_WSB_EXITED: the sandbox was closed.' }
+        $consecutiveStatusErrors = 0
+      } catch {
+        if ($_.Exception.Message -like 'WCU_WSB_EXITED:*') { throw }
+        $consecutiveStatusErrors++
+        if ($consecutiveStatusErrors -ge 3) { throw }
+      }
       $nextStatus = [DateTime]::UtcNow.AddSeconds(5)
     }
     if ($wsbProc -and $wsbProc.HasExited -and $bytesRead -eq 0) {
@@ -593,17 +1128,23 @@ try {
       if (-not $cli) { throw "WCU_WSB_EXITED: Windows Sandbox exited unexpectedly (exit code $($wsbProc.ExitCode))." }
       $wsbProc.Dispose()
       $wsbProc = $null
+      $bootModeKind = 'store-24h2'
       $instanceId = [Guid]::NewGuid().ToString()
+      Save-WsbActiveInstance -InstanceId $instanceId -StageRoot $stageRoot -LeasePath $leasePath -RegistryPath $activeRegistryPath
+      [void](Write-WsbBootStage -Phase 'launching_sandbox' -History $bootHistory -StartedAt $bootStartedAt -Detail 'Handing off to Windows 11 24H2 Store wsb.exe' -ModeKind $bootModeKind -Targets $progressTargets.ToArray())
       $connectProc = Start-WsbStoreDesktop $cli $instanceId $wsbXml
+      [void](Write-WsbBootStage -Phase 'waiting_guest_ready' -History $bootHistory -StartedAt $bootStartedAt -Detail 'Waiting for Store Windows Sandbox guest ready' -ModeKind $bootModeKind -Targets $progressTargets.ToArray())
       $nextStatus = [DateTime]::UtcNow.AddSeconds(5)
+      $nextBootProgress = [DateTime]::UtcNow.AddSeconds(5)
       $deadline = [DateTime]::UtcNow.AddMilliseconds($bootMs)
     }
     if (-not [IO.File]::Exists($readyPath) -and [DateTime]::UtcNow -gt $deadline) {
       throw 'WCU_WSB_BOOT_TIMEOUT: Windows Sandbox did not become ready in time. On first use, let Windows finish installing its Sandbox client, then retry.'
     }
-    if ($bytesRead -eq 0 -and -not $chunk) { Start-Sleep -Milliseconds 50 }
+    if ($bytesRead -eq 0 -and -not $chunk -and -not $hasMoreOutput) { Start-Sleep -Milliseconds 50 }
   } while ($true)
 } catch {
+  [void](Write-WsbBootStage -Phase 'failed' -History $bootHistory -StartedAt $bootStartedAt -Detail ([string]$_.Exception.Message) -ModeKind $bootModeKind -Targets $progressTargets.ToArray())
   Write-ProtocolError $_.Exception.Message
   exit 1
 } finally {
@@ -624,21 +1165,11 @@ try {
     }
   }
   if ($instanceId) {
-    $null = & $cli stop --id $instanceId --raw
+    if ($cli) { [void](Stop-WsbStoreInstance -Cli $cli -Id $instanceId) }
+    Clear-WsbActiveInstance $instanceId $activeRegistryPath
   }
-  if ($connectProc) { $connectProc.Dispose() }
-  if ($wsbProc) {
-    try {
-      if (-not $wsbProc.HasExited) {
-        try { [void]$wsbProc.CloseMainWindow() } catch {}
-        if (-not $wsbProc.WaitForExit(1000)) {
-          $wsbProc.Kill()
-          [void]$wsbProc.WaitForExit(3000)
-        }
-      }
-    } catch {}
-    $wsbProc.Dispose()
-  }
+  if ($connectProc) { [void](Stop-WsbProcessSafely -Process $connectProc -GracefulWaitMs 1000 -KillWaitMs 3000) }
+  if ($wsbProc) { [void](Stop-WsbProcessSafely -Process $wsbProc -GracefulWaitMs 1000 -KillWaitMs 3000) }
   if ($stageRoot -and (Test-Path -LiteralPath $stageRoot)) {
     for ($attempt = 0; $attempt -lt 6; $attempt++) {
       try {

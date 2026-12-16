@@ -273,3 +273,150 @@ try{
  for(const dispose of disposers)dispose?.();
  console.log(JSON.stringify({stopEndsTheTurn:true,lateStopDoesNotCancelNewTurn:true}));
 }
+// Session B hitting COMPUTER_USE_BUSY while Session A owns the desktop receives
+// actionable recovery guidance (without leaking Session A details) and may call
+// passive wait (without plan or busy rejection), waking early when Session A ends.
+{
+ const handlers={},disposers=[];let nextCalled=0;
+ installActivity({on:(name,fn)=>{handlers[name]=fn;},effect:fn=>disposers.push(fn()),logger:{error:error=>{throw error;}}},path.join(root,'busy-wait-activity.json'),{requirePlan:()=>true});
+ const sA={id:'sess-a'},sB={id:'sess-b'};
+ await handlers['tools/execute']({name:'mcp__wincu__windows_computer_use_click',arguments:{x:5,y:5,plan:['任务一'],task:1},agent:{session:sA,phase:{kind:'running',turn:1}},signal:new AbortController().signal},async()=>({content:[]}));
+ let busyErr=null;
+ try{
+  await handlers['tools/execute']({name:'mcp__wincu__windows_computer_use_list_windows',arguments:{},agent:{session:sB,phase:{kind:'running',turn:1}},signal:new AbortController().signal},async()=>({content:[]}));
+ }catch(e){busyErr=e;}
+ assert.ok(busyErr,'Session B must be rejected with COMPUTER_USE_BUSY while Session A owns desktop');
+ assert.match(busyErr.message,/COMPUTER_USE_BUSY:/);
+ assert.match(busyErr.message,/wait\(\{\s*milliseconds:/);
+ assert.match(busyErr.message,/Do not inspect processes/);
+ assert.equal(busyErr.message.includes('sess-a'),false,'Must never leak owner sessionId');
+ // Passive wait without plan succeeds while busy, does NOT call backend, and wakes early when Session A finishes.
+ const t0=Date.now();
+ setTimeout(()=>{handlers['session/event'](sA,{type:'turn/end',data:{turn:1,reason:{kind:'completed'}}});},180);
+ const waitRes=await handlers['tools/execute']({name:'mcp__wincu__windows_computer_use_wait',arguments:{milliseconds:4000},agent:{session:sB,phase:{kind:'running',turn:1}},signal:new AbortController().signal},async()=>{nextCalled++;return {content:[]};});
+ const elapsed=Date.now()-t0;
+ assert.equal(nextCalled,0,'Passive busy-wait must not invoke desktop backend');
+ assert.notEqual(waitRes.isError,true);
+ assert.deepEqual(waitRes.value,{content:waitRes.content},'DSH 0.3 validates middleware result.value');
+ const waitMeta=JSON.parse(waitRes.content[0].text);
+ assert.equal(waitMeta.ok,true);
+ assert.equal(waitMeta.desktopBusy,false);
+ assert.ok(elapsed<2000,`Passive busy-wait must wake early once owner finishes, took ${elapsed}ms`);
+ // Abort during the final sleep tick (e.g. 90ms wait aborted at 20ms) MUST return cancelled rather than ok.
+ await handlers['tools/execute']({name:'mcp__wincu__windows_computer_use_click',arguments:{x:5,y:5,plan:['任务二'],task:1},agent:{session:sA,phase:{kind:'running',turn:2}},signal:new AbortController().signal},async()=>({content:[]}));
+ const abortCtrl=new AbortController();
+ setTimeout(()=>abortCtrl.abort({kind:'user'}),20);
+ const abortedWait=await handlers['tools/execute']({name:'mcp__wincu__windows_computer_use_wait',arguments:{milliseconds:90},agent:{session:sB,phase:{kind:'running',turn:1}},signal:abortCtrl.signal},async()=>{nextCalled++;return {content:[]};});
+ assert.equal(nextCalled,0,'Aborted passive busy-wait must not invoke desktop backend');
+ assert.equal(abortedWait.isError,true,'Passive busy-wait aborted during final tick must report error');
+ assert.match(abortedWait.content[0].text,/COMPUTER_USE_STOPPED_IN_DSH|COMPUTER_USE_CANCELLED/);
+ // Wait with activate:true MUST stay guarded when busy.
+ await assert.rejects(
+  handlers['tools/execute']({name:'mcp__wincu__windows_computer_use_wait',arguments:{milliseconds:50,activate:true,plan:['激活'],task:1},agent:{session:sB,phase:{kind:'running',turn:1}},signal:new AbortController().signal},async()=>({content:[]})),
+  /COMPUTER_USE_BUSY/,
+  'wait with activate:true must remain blocked while another conversation owns the desktop'
+ );
+ for(const dispose of disposers)dispose?.();
+ console.log(JSON.stringify({busyWaitEarlyWake:true,elapsed}));
+}
+
+// Two DSH conversations may interleave independent browser turns. One MCP
+// dispatch at a time, with the active overlay and stop key following it.
+{
+ const handlers={},disposers=[],file=path.join(root,'dual-activity.json');
+ const activity=installActivity({on:(n,f)=>{handlers[n]=f;},effect:f=>disposers.push(f()),logger:{error:e=>{throw e;}}},file);
+ const first='t0000000000000001',second='t0000000000000002',popup='t0000000000000003',batchPopup='t0000000000000004';
+ const invoke=(id,tool,args,run=async()=>({content:[]}),signal=new AbortController().signal)=>
+  handlers['tools/execute']({agent:{session:{id},phase:{kind:'running',turn:1}},signal,name:'mcp__wincu__windows_computer_use_'+tool,arguments:JSON.stringify(args)},run);
+ const end=id=>handlers['session/event']({id},{type:'turn/end',data:{turn:1,reason:{kind:'completed'}}});
+ const state=async()=>JSON.parse(await readFile(file,'utf8'));
+ let writes=0;
+ const forbidden=async()=>{writes++;throw Error('unexpected dispatch');};
+ try{
+  await invoke('a','list_windows',{});
+  await invoke('a','batch',{recipe:{op:'list'}});
+  let finish;
+  const opening=invoke('a','set_value',{elementId:'new-tab'},()=>new Promise(resolve=>{finish=resolve;}));
+  const queued=invoke('b','list_windows',{},async()=>{assert.equal((await state()).sessionId,'b');return {content:[]};});
+  const late=assert.rejects(invoke('c','click',{browserTab:first},forbidden),/COMPUTER_USE_BUSY/);
+  const cancelled=assert.rejects(invoke('d','find',{browserTab:second},forbidden),/COMPUTER_USE_CANCELLED/);
+  end('d');
+  assert.equal((await state()).sessionId,'a');
+  // Verify value.content fallback (DSH 0.3 canonical result shape without top-level content).
+  finish({value:{content:[{type:'text',text:JSON.stringify({ok:true,opened:{id:first}})}]}});
+  await Promise.all([opening,queued,late,cancelled]);
+  await invoke('b','batch',{experience:{operation:'list'}});
+  await invoke('b','find',{browserTab:second});
+  // Single-tab invoke/focus/move/drag & scroll_until batch on tab A must share safely with tab B.
+  await invoke('a','invoke',{elementId:first+':4'});
+  await invoke('a','focus',{elementId:first+':4'});
+  await invoke('a','move',{elementId:first+':4'});
+  await invoke('a','drag',{fromElementId:first+':4',toElementId:first+':5'});
+  await invoke('a','batch',{browserTab:first,steps:[
+    {action:'scroll_until',arguments:{containerElementId:first+':9',find:{text:'More'}}},
+    {action:'click',arguments:{elementId:first+':4'}},
+  ]},async()=>({content:[{type:'text',text:JSON.stringify({ok:true,steps:[{action:'click',openedTabs:[{id:batchPopup}]}]})}]}));
+  assert.equal((await state()).sessionId,'a');
+  // Click returning trusted openedTabs reserves the spawned popup tab for session A.
+  await invoke('a','click',{browserTab:first,elementId:first+':7'},async()=>({
+    content:[{type:'text',text:JSON.stringify({ok:true,openedTabs:[{id:popup,url:'https://example.com/pop'}]})}]
+  }));
+  for(const [tool,args] of [
+   ['click',{browserTab:popup,elementId:popup+':1'}],
+   ['click',{browserTab:batchPopup,elementId:batchPopup+':1'}],
+   ['click',{elementId:'web:'+first+':5'}],['click',{x:1,y:5}],['snapshot',{browserTab:second,activate:true}],
+   ['drag',{fromElementId:second+':1',toElementId:first+':2'}],
+   ['drag',{fromElementId:second+':1',toElementId:'2'}],
+   ['batch',{browserTab:second,steps:[{action:'scroll_until',arguments:{containerElementId:first+':9',find:{text:'More'}}}]}],
+   ['batch',{browserTab:second,steps:[{action:'scroll_until',arguments:{target:{browserTab:first},find:{text:'More'}}}]}],
+   ['batch',{browserTab:second,steps:[{action:'click',arguments:{elementId:first+':4'}}]}],
+   ['batch',{browserTab:second,steps:[{action:'launch_app',arguments:{target:'example'}}]}],
+   ['batch',{recipe:{op:'run'}}],
+  ])await assert.rejects(invoke('b',tool,args,forbidden),/COMPUTER_USE_BUSY/);
+  assert.equal(writes,0);
+  end('a');
+  assert.equal((await state()).sessionId,'b');
+  assert.equal(activity.getTurnTimeline('a',1).status,'done');
+  await invoke('b','click',{browserTab:first});
+  end('b');
+  assert.equal((await state()).active,false);
+ }finally{for(const dispose of disposers)dispose?.();}
+ console.log(JSON.stringify({dualBrowserTurns:true,conflictDispatches:writes}));
+}
+
+// A keyed hardware stop must also cancel the other live browser turn and any queued call,
+// and stopped-turn short-circuit must include error.message (DSH 0.3 lossless JSON contract).
+{
+ const handlers={},disposers=[],stateFile=path.join(root,'dual-stop.json'),stops=[];
+ installActivity({on:(n,f)=>{handlers[n]=f;},effect:f=>disposers.push(f()),logger:{error:e=>{throw e;}}},path.join(root,'dual-stop-activity.json'),{stateFile,stateIntervalMs:15});
+ const run=(id,next)=>handlers['tools/execute']({name:'windows_computer_use_find',arguments:{browserTab:'t'+id},agent:{session:{id},phase:{kind:'running',turn:1},cancel:()=>stops.push(id)}},next);
+ try{
+  await run('a',async()=>({content:[]}));
+  let finish;
+  const pending=run('b',()=>new Promise(resolve=>{finish=resolve;}));
+  const blocked=assert.rejects(run('c',()=>assert.fail('queued after stop')),/COMPUTER_USE_CANCELLED/);
+  atomicJson(stateFile,{stoppedAt:Date.now(),stopEventSeriesKey:JSON.stringify(['b',1])});
+  await blocked;
+  assert.deepEqual(stops.sort(),['a','b']);
+  finish({content:[]});await pending;
+  const stoppedShort=await run('a',()=>assert.fail('stopped turn must short-circuit'));
+  assert.equal(stoppedShort.isError,true);
+  assert.equal(typeof stoppedShort.error?.message,'string','DSH 0.3 requires error.message on isError short-circuit');
+  assert.match(stoppedShort.error.message,/COMPUTER_USE_CANCELLED/);
+ }finally{for(const dispose of disposers)dispose?.();}
+}
+{
+ const handlers={},disposers=[],file=path.join(root,'failed-switch.json');
+ installActivity({on:(n,f)=>{handlers[n]=f;},effect:f=>disposers.push(f()),logger:{error:e=>{throw e;}}},file);
+ const run=(id,next)=>handlers['tools/execute']({name:'windows_computer_use_find',arguments:{browserTab:'t'+id},agent:{session:{id},phase:{kind:'running',turn:1}}},next);
+ try{
+  await run('a',async()=>({content:[]}));
+  await run('b',async()=>({content:[]}));
+  const fs=await import('node:fs/promises');
+  await fs.rename(file,file+'.saved');
+  await fs.mkdir(file);
+  await assert.rejects(run('a',()=>assert.fail('unpublished switch')),/COMPUTER_USE_BUSY/);
+  await fs.rmdir(file);
+  await run('a',async()=>({content:[]}));
+ }finally{for(const dispose of disposers)dispose?.();}
+}

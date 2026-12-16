@@ -38,9 +38,12 @@ try {
   assert.ok(observed.found||observed.conclusive===false,'A clear target must contain the fixture text');
   const absent=data(await client.call('windows_computer_use_wait_for',{nativeWindowHandle,condition:'text',query:'NEVER MATCH 428719',timeoutMs:900,intervalMs:100}));
   assert.equal(absent.timedOut,true);assert.deepEqual(await pictures(),[],'Internal OCR polls must not save PNGs');
-  const publicOcr=data(await client.call('windows_computer_use_ocr',{nativeWindowHandle,query:'MEMORY OCR FIXTURE'}));
+  const memoryOcr=data(await client.call('windows_computer_use_ocr',{nativeWindowHandle,query:'MEMORY OCR FIXTURE'}));
+  assert.ok(memoryOcr.matched.length||memoryOcr.occludedPossible===true);
+  assert.deepEqual(await pictures(),[],'Default OCR without includeScreenshot uses zero-disk in-memory Raw BGRA');
+  const publicOcr=data(await client.call('windows_computer_use_ocr',{nativeWindowHandle,query:'MEMORY OCR FIXTURE',includeScreenshot:true}));
   assert.ok(publicOcr.matched.length||publicOcr.occludedPossible===true);assert.ok(publicOcr.image);retained=publicOcr.image;await access(retained);
-  assert.equal((await pictures()).length,1,'Explicit OCR must preserve its public image path');
+  assert.equal((await pictures()).length,1,'Explicit OCR with includeScreenshot preserves its public image path');
   await writeFile(path.join(root,'evidence.json'),JSON.stringify({observed,absent,internalPngFiles:0,retained,captureMethod:publicOcr.captureMethod,occludedPossible:publicOcr.occludedPossible===true,targetReadVerified:observed.found&&publicOcr.matched.length>0},null,2));
   console.log('Target text independently verified on this desktop: '+(observed.found&&publicOcr.matched.length>0));
 } finally {

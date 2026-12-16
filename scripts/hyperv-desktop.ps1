@@ -1,4 +1,4 @@
-param(
+﻿param(
   [Parameter(Mandatory)][ValidateSet('Relay','Configure','Guest','Probe')][string]$Mode,
   [ValidateSet('HyperV','WinRM','VirtualBox')][string]$Backend = 'HyperV',
   [string]$VMName,
@@ -70,13 +70,125 @@ public static class WcuGuestProcess {
 }
 '@
   }
+  if (-not ('WcuGuestSessionState' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class WcuGuestSessionState {
+  private const int WTSSessionInfoEx = 25;
+  private const int WTS_SESSIONSTATE_LOCK = 0;
+  private const int WTS_SESSIONSTATE_UNLOCK = 1;
+
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  private struct WTSINFOEX_LEVEL1_W {
+    public uint SessionId;
+    public int SessionState;
+    public int SessionFlags;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 33)]
+    public string WinStationName;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 21)]
+    public string UserName;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 18)]
+    public string DomainName;
+    public long LogonTime;
+    public long ConnectTime;
+    public long DisconnectTime;
+    public long LastInputTime;
+    public long CurrentTime;
+    public uint IncomingBytes;
+    public uint OutgoingBytes;
+    public uint IncomingFrames;
+    public uint OutgoingFrames;
+    public uint IncomingCompressedBytes;
+    public uint OutgoingCompressedBytes;
+  }
+
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  private struct WTSINFOEXW {
+    public int Level;
+    public WTSINFOEX_LEVEL1_W Data;
+  }
+
+  [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  private static extern bool WTSQuerySessionInformation(
+    IntPtr hServer, int sessionId, int infoClass, out IntPtr ppBuffer, out int pBytesReturned);
+
+  [DllImport("wtsapi32.dll")]
+  private static extern void WTSFreeMemory(IntPtr memory);
+
+  public static string InterpretSessionFlags(int level, int sessionFlags, int osMajor, int osMinor) {
+    if (level != 1) return "unknown";
+    if (sessionFlags == unchecked((int)0xFFFFFFFF)) return "unknown";
+    // Windows 7 / Server 2008 R2 (6.1) reversed LOCK (1) and UNLOCK (0).
+    bool win7Reversed = (osMajor == 6 && osMinor == 1);
+    int lockValue = win7Reversed ? WTS_SESSIONSTATE_UNLOCK : WTS_SESSIONSTATE_LOCK;
+    int unlockValue = win7Reversed ? WTS_SESSIONSTATE_LOCK : WTS_SESSIONSTATE_UNLOCK;
+    if (sessionFlags == lockValue) return "locked";
+    if (sessionFlags == unlockValue) return "unlocked";
+    return "unknown";
+  }
+
+  public static string GetSessionLockState(int sessionId) {
+    if (sessionId <= 0) return "unknown";
+    IntPtr buffer = IntPtr.Zero;
+    int bytesReturned = 0;
+    try {
+      if (!WTSQuerySessionInformation(IntPtr.Zero, sessionId, WTSSessionInfoEx, out buffer, out bytesReturned)) {
+        return "unknown";
+      }
+      if (buffer == IntPtr.Zero || bytesReturned < Marshal.SizeOf(typeof(WTSINFOEXW))) {
+        return "unknown";
+      }
+      var info = (WTSINFOEXW)Marshal.PtrToStructure(buffer, typeof(WTSINFOEXW));
+      var ver = Environment.OSVersion.Version;
+      return InterpretSessionFlags(info.Level, info.Data.SessionFlags, ver.Major, ver.Minor);
+    } catch {
+      return "unknown";
+    } finally {
+      if (buffer != IntPtr.Zero) WTSFreeMemory(buffer);
+    }
+  }
+}
+'@
+  }
   $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
   try { $sid = $identity.User.Value } finally { $identity.Dispose() }
   $desktop = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object {
     $_.SessionId -gt 0 -and [WcuGuestProcess]::OwnerSid($_.Id) -eq $sid
   } | Select-Object -ExpandProperty SessionId -Unique)
   if ($desktop.Count -ne 1) {
-    return @{ missing='WCU_HYPERV_DESKTOP_REQUIRED'; message='WCU_HYPERV_DESKTOP_REQUIRED: sign in to the target desktop with the configured Windows account.' }
+    return @{
+      missing = 'WCU_HYPERV_DESKTOP_REQUIRED'
+      guestLocked = $null
+      lockSource = $null
+      sessionId = $null
+      message = 'WCU_HYPERV_DESKTOP_REQUIRED: sign in to the target desktop with the configured Windows account.'
+    }
+  }
+  $sessionId = [int]$desktop[0]
+  $wtsLockState = if (Get-Command Get-WcuTestSessionLockState -ErrorAction SilentlyContinue) {
+    [string](Get-WcuTestSessionLockState $sessionId)
+  } else {
+    [WcuGuestSessionState]::GetSessionLockState($sessionId)
+  }
+  $logonUiMatches = @(Get-Process -Name LogonUI -ErrorAction SilentlyContinue | Where-Object {
+    $_.SessionId -eq $sessionId -and (
+      ($_.PSObject.Properties['ProcessName'] -and [string]$_.ProcessName -ieq 'LogonUI') -or
+      ($_.PSObject.Properties['Name'] -and [string]$_.Name -ieq 'LogonUI')
+    )
+  })
+  $wtsLocked = ($wtsLockState -ieq 'locked')
+  $logonUiLocked = ($logonUiMatches.Count -gt 0)
+  if ($wtsLocked -or $logonUiLocked) {
+    $lockSource = if ($wtsLocked -and $logonUiLocked) { 'wts+logonui' } elseif ($wtsLocked) { 'wts' } else { 'logonui' }
+    return @{
+      missing = 'WCU_HYPERV_DESKTOP_LOCKED'
+      guestLocked = $true
+      lockSource = $lockSource
+      sessionId = $sessionId
+      message = 'WCU_HYPERV_DESKTOP_LOCKED: the target Windows desktop is locked. Unlock the VM or remote desktop and try again.'
+    }
   }
   $node = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
   if (-not $node) {
@@ -85,12 +197,133 @@ public static class WcuGuestProcess {
   }
   $version = if ($node) { & $node --version | Select-Object -First 1 }
   if ($version -notmatch '^v(\d+)\.' -or [int]$Matches[1] -lt 22) {
-    return @{ missing='WCU_HYPERV_NODE_REQUIRED'; message='WCU_HYPERV_NODE_REQUIRED: install Node.js 22 or newer on the target Windows.' }
+    return @{
+      missing = 'WCU_HYPERV_NODE_REQUIRED'
+      guestLocked = $false
+      lockSource = $null
+      sessionId = $sessionId
+      message = 'WCU_HYPERV_NODE_REQUIRED: install Node.js 22 or newer on the target Windows.'
+    }
   }
-  if (-not $name) { return @{ missing=$null } }
+  if (-not $name) {
+    return @{
+      missing = $null
+      guestLocked = $false
+      lockSource = $null
+      sessionId = $sessionId
+      message = $null
+    }
+  }
   $folder = Join-Path $env:LOCALAPPDATA ('dsh-computer-use-win\hyperv-workers\' + $name)
   [void][IO.Directory]::CreateDirectory($folder)
-  @{ root=$folder; node=$node; sessionId=$desktop[0]; userSid=$sid }
+  @{
+    root = $folder
+    node = $node
+    sessionId = $sessionId
+    userSid = $sid
+    missing = $null
+    guestLocked = $false
+    lockSource = $null
+    message = $null
+  }
+}
+
+$script:WcuSessionOption = $null
+
+function New-HyperVSessionOption([int]$OpenTimeoutMs = 20000, [int]$OperationTimeoutMs = 120000) {
+  $openMs = $OpenTimeoutMs
+  $opMs = $OperationTimeoutMs
+  if ($env:WCU_HYPERV_OPEN_TIMEOUT_MS -match '^\d+$') {
+    $parsed = 0
+    if ([int]::TryParse($env:WCU_HYPERV_OPEN_TIMEOUT_MS, [ref]$parsed) -and $parsed -ge 1000) {
+      $openMs = [Math]::Min($parsed, 300000)
+    }
+  }
+  if ($env:WCU_HYPERV_OPERATION_TIMEOUT_MS -match '^\d+$') {
+    $parsed = 0
+    if ([int]::TryParse($env:WCU_HYPERV_OPERATION_TIMEOUT_MS, [ref]$parsed) -and $parsed -ge 1000) {
+      $opMs = [Math]::Min($parsed, 600000)
+    }
+  }
+  return (New-PSSessionOption -OpenTimeout $openMs -OperationTimeout $opMs)
+}
+
+function Test-NewPSSessionVmSupportsOption {
+  $cmd = Get-Command New-PSSession -ErrorAction SilentlyContinue
+  if (-not $cmd) { return $false }
+  if ($cmd.CommandType -eq 'Function') {
+    return [bool]($cmd.Parameters -and $cmd.Parameters.ContainsKey('SessionOption'))
+  }
+  foreach ($psSet in @($cmd.ParameterSets)) {
+    if ($psSet.Name -eq 'VMId') {
+      foreach ($p in @($psSet.Parameters)) {
+        if ($p.Name -eq 'SessionOption') { return $true }
+      }
+      return $false
+    }
+  }
+  return $false
+}
+
+function Format-HyperVConfigureResult($Readiness) {
+  $getField = {
+    param($obj, [string]$key)
+    if ($null -eq $obj) { return $null }
+    if ($obj -is [Collections.IDictionary]) {
+      if ($obj.Contains($key)) { return $obj[$key] }
+      return $null
+    }
+    if ($obj.PSObject.Properties[$key]) { return $obj.$key }
+    return $null
+  }
+  $rawMissing = & $getField $Readiness 'missing'
+  $rawLocked = & $getField $Readiness 'guestLocked'
+  $rawLockSource = & $getField $Readiness 'lockSource'
+  $rawSessionId = & $getField $Readiness 'sessionId'
+  $rawMessage = & $getField $Readiness 'message'
+
+  $reportedMissing = if ($rawMissing -match '^WCU_HYPERV_(?:DESKTOP_REQUIRED|DESKTOP_LOCKED|NODE_REQUIRED)$') {
+    [string]$rawMissing
+  } else {
+    $null
+  }
+  $guestLocked = ($reportedMissing -eq 'WCU_HYPERV_DESKTOP_LOCKED') -or ($rawLocked -eq $true)
+  if ($guestLocked -and -not $reportedMissing) {
+    $reportedMissing = 'WCU_HYPERV_DESKTOP_LOCKED'
+  }
+  $sessionId = $null
+  if ($null -ne $rawSessionId -and "$rawSessionId" -ne '') {
+    $parsedSid = 0
+    if ([int]::TryParse([string]$rawSessionId, [ref]$parsedSid)) { $sessionId = $parsedSid }
+  }
+  $lockSource = if ($guestLocked -and -not [string]::IsNullOrWhiteSpace([string]$rawLockSource)) {
+    [string]$rawLockSource
+  } else {
+    $null
+  }
+  $message = $null
+  if ($reportedMissing) {
+    if (-not [string]::IsNullOrWhiteSpace([string]$rawMessage)) {
+      $message = [string]$rawMessage
+    } else {
+      $message = switch ($reportedMissing) {
+        'WCU_HYPERV_DESKTOP_LOCKED' { 'WCU_HYPERV_DESKTOP_LOCKED: the target Windows desktop is locked. Unlock the VM or remote desktop and try again.' }
+        'WCU_HYPERV_DESKTOP_REQUIRED' { 'WCU_HYPERV_DESKTOP_REQUIRED: sign in to the target desktop with the configured Windows account.' }
+        'WCU_HYPERV_NODE_REQUIRED' { 'WCU_HYPERV_NODE_REQUIRED: install Node.js 22 or newer on the target Windows.' }
+        default { $reportedMissing }
+      }
+    }
+  }
+  return [ordered]@{
+    ok = $true
+    ready = ($null -eq $reportedMissing)
+    missing = $reportedMissing
+    errorCode = $reportedMissing
+    guestLocked = [bool]$guestLocked
+    lockSource = $lockSource
+    sessionId = $sessionId
+    message = $message
+  }
 }
 
 function Connect-Guest($Vm, [pscredential]$Credential) {
@@ -110,7 +343,28 @@ function Connect-Guest($Vm, [pscredential]$Credential) {
   if (-not $env:COMPUTERNAME) { $env:COMPUTERNAME = [Environment]::MachineName }
   # The GUI user must already have an interactive desktop. PowerShell Direct is
   # used only for staging and transport and has no interactive desktop itself.
-  return (New-PSSession -VMId $Vm.Id -Credential $Credential)
+  $option = New-HyperVSessionOption
+  $script:WcuSessionOption = $option
+  $PSSessionOption = $option
+  $session = if (Test-NewPSSessionVmSupportsOption) {
+    New-PSSession -VMId $Vm.Id -Credential $Credential -SessionOption $option -ErrorAction Stop
+  } else {
+    New-PSSession -VMId $Vm.Id -Credential $Credential -ErrorAction Stop
+  }
+  if ($session -and $session.PSObject.Properties['Runspace'] -and $session.Runspace -and
+      $session.Runspace.PSObject.Properties['ConnectionInfo'] -and $session.Runspace.ConnectionInfo) {
+    try {
+      if ($option.PSObject.Properties['OpenTimeout'] -and $option.OpenTimeout) {
+        $session.Runspace.ConnectionInfo.OpenTimeout = [int]$option.OpenTimeout.TotalMilliseconds
+      }
+    } catch {}
+    try {
+      if ($option.PSObject.Properties['OperationTimeout'] -and $option.OperationTimeout) {
+        $session.Runspace.ConnectionInfo.OperationTimeout = [int]$option.OperationTimeout.TotalMilliseconds
+      }
+    } catch {}
+  }
+  return $session
 }
 
 function Resolve-Guest {
@@ -155,7 +409,13 @@ function Resolve-Guest {
 function Connect-Target($Guest, [pscredential]$Credential) {
   if ($Guest.Kind -eq 'VirtualBox') { return (Open-VBoxGuest $Guest $Credential) }
   if ($Guest.Kind -eq 'HyperV') { return (Connect-Guest $Guest.Vm $Credential) }
-  $option = New-PSSessionOption -OpenTimeout 20000 -OperationTimeout 120000
+  $option = if (Get-Command New-HyperVSessionOption -ErrorAction SilentlyContinue) {
+    New-HyperVSessionOption
+  } else {
+    New-PSSessionOption -OpenTimeout 20000 -OperationTimeout 120000
+  }
+  $script:WcuSessionOption = $option
+  $PSSessionOption = $option
   try {
     return (New-PSSession -ComputerName $Guest.Host -Port $Guest.Port -Credential $Credential -Authentication Negotiate -SessionOption $option -ErrorAction Stop)
   } catch {
@@ -192,6 +452,79 @@ function Get-GuestLeaseState([string]$Path) {
   if (-not [IO.File]::Exists($Path)) { return 'cancelled' }
   if (([DateTime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($Path)).TotalSeconds -gt 45) { return 'expired' }
   return 'active'
+}
+
+$script:WcuDefaultRelayChunkBytes = 1048576
+
+function Get-RelayChunkSize([int]$Requested = 0) {
+  $size = $Requested
+  if ($size -le 0 -and $env:WCU_VM_RELAY_CHUNK_BYTES -match '^\d+$') {
+    [void][int]::TryParse($env:WCU_VM_RELAY_CHUNK_BYTES, [ref]$size)
+  }
+  if ($size -le 0) { $size = 1048576 }
+  if ($size -lt 16384) { return 16384 }
+  if ($size -gt 4194304) { return 4194304 }
+  return $size
+}
+
+function Read-RelayOutputChunk([string]$Path, [long]$Offset = 0L, [int]$ChunkSize = 1048576) {
+  $effectiveChunk = if ($ChunkSize -gt 0) { [Math]::Min([Math]::Max($ChunkSize, 16384), 4194304) } else { 1048576 }
+  if (-not [IO.File]::Exists($Path)) {
+    return @{ bytes = ''; next = $Offset; bytesRead = 0; chunkSize = $effectiveChunk; hasMore = $false }
+  }
+  $stream = [IO.FileStream]::new($Path, 'Open', 'Read', 'ReadWrite')
+  try {
+    if ($Offset -lt 0) { $Offset = 0L }
+    if ($Offset -gt $stream.Length) { $Offset = $stream.Length }
+    $stream.Position = $Offset
+    $buffer = New-Object byte[] $effectiveChunk
+    $totalRead = 0
+    while ($totalRead -lt $effectiveChunk) {
+      $readNow = $stream.Read($buffer, $totalRead, $effectiveChunk - $totalRead)
+      if ($readNow -le 0) { break }
+      $totalRead += $readNow
+    }
+    $nextOffset = $Offset + $totalRead
+    $bytes = if ($totalRead -gt 0) { [Convert]::ToBase64String($buffer, 0, $totalRead) } else { '' }
+    $hasMore = ($stream.Position -lt $stream.Length)
+    return @{ bytes = $bytes; next = $nextOffset; bytesRead = $totalRead; chunkSize = $effectiveChunk; hasMore = $hasMore }
+  } finally {
+    $stream.Dispose()
+  }
+}
+
+function Test-WinRmTrustedHostMatch([string]$TrustedHosts, [string]$TargetHost) {
+  if ([string]::IsNullOrWhiteSpace($TargetHost)) { return $null }
+  $candidate = $TargetHost.Trim()
+  if ($candidate -match '^\[([0-9A-Fa-f:]+)\](?::\d+)?$') {
+    $candidate = $Matches[1]
+  } elseif ($candidate -match '^([^:\s]+):(\d+)$') {
+    $candidate = $Matches[1]
+  }
+  if ([string]::IsNullOrWhiteSpace($candidate)) { return $null }
+  if ([string]::IsNullOrWhiteSpace($TrustedHosts)) { return $false }
+  $entries = @($TrustedHosts -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+  foreach ($entry in $entries) {
+    if ($entry -eq '*') { return $true }
+    $normalizedEntry = if ($entry -match '^\[([0-9A-Fa-f:]+)\]$') { $Matches[1] } else { $entry }
+    $escaped = [regex]::Escape($normalizedEntry).Replace('\*', '.*').Replace('\?', '.')
+    if ($candidate -imatch ('^' + $escaped + '$')) { return $true }
+  }
+  return $false
+}
+
+function Format-TaskSchedulerResult([object]$Code) {
+  if ($null -eq $Code -or "$Code" -eq '') { return '' }
+  $num = 0L
+  if (-not [long]::TryParse([string]$Code, [ref]$num)) { return '' }
+  $u32 = [uint32]([BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$num), 0))
+  switch ($u32) {
+    0x00041301 { return 'task still starting (check guest antivirus or Node.js path)' }
+    0x80070520 { return 'interactive logon session unavailable (ensure the guest desktop is signed in and unlocked)' }
+    0x8007052E { return 'guest account logon failure (reconfigure VM credentials)' }
+    0x80070005 { return 'access denied starting interactive task in guest' }
+    default { return ('HRESULT 0x' + $u32.ToString('X8')) }
+  }
 }
 
 function Start-GuestWorker([string]$Root) {
@@ -266,6 +599,28 @@ function Start-GuestWorker([string]$Root) {
   return ($leaseState -eq 'expired')
 }
 
+function Remove-GuestScheduledTask([string]$TaskName) {
+  if ([string]::IsNullOrWhiteSpace($TaskName) -or $TaskName -notmatch '^Wincu-Guest-[0-9a-f]{32}$') { return $false }
+  $scheduler = $null
+  $folder = $null
+  try {
+    $scheduler = New-Object -ComObject 'Schedule.Service'
+    $scheduler.Connect()
+    $folder = $scheduler.GetFolder('\')
+    $folder.DeleteTask($TaskName, 0)
+    return $true
+  } catch {
+    return $false
+  } finally {
+    if ($folder -and [Runtime.InteropServices.Marshal]::IsComObject($folder)) {
+      try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($folder) } catch {}
+    }
+    if ($scheduler -and [Runtime.InteropServices.Marshal]::IsComObject($scheduler)) {
+      try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($scheduler) } catch {}
+    }
+  }
+}
+
 $guestCleanup = {
   param($root,$name)
   $directory = Join-Path $env:LOCALAPPDATA 'dsh-computer-use-win\hyperv-workers'
@@ -275,24 +630,84 @@ $guestCleanup = {
       ($owned.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
   # The worker exits when its lease disappears. Merely aging the lease by a
   # few seconds leaves it running during the entire cleanup wait.
-  [IO.File]::Delete((Join-Path $owned.FullName 'lease'))
+  try { [IO.File]::Delete((Join-Path $owned.FullName 'lease')) } catch {}
   $deadline = [DateTime]::UtcNow.AddSeconds(3)
   while ([IO.File]::Exists((Join-Path $root 'ready')) -and -not [IO.File]::Exists((Join-Path $root 'closed')) -and [DateTime]::UtcNow -lt $deadline) {
     Start-Sleep -Milliseconds 60
   }
+  $scheduler = $null
+  $folder = $null
   try {
     $scheduler = New-Object -ComObject 'Schedule.Service'
     $scheduler.Connect()
-    $scheduler.GetFolder('\').DeleteTask($name,0)
-  } catch {}
+    $folder = $scheduler.GetFolder('\')
+    $folder.DeleteTask($name,0)
+  } catch {} finally {
+    if ($folder -and [Runtime.InteropServices.Marshal]::IsComObject($folder)) {
+      try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($folder) } catch {}
+    }
+    if ($scheduler -and [Runtime.InteropServices.Marshal]::IsComObject($scheduler)) {
+      try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($scheduler) } catch {}
+    }
+  }
   # Keep guest application data; remove only the worker created for this relay.
   Remove-Item -LiteralPath $owned.FullName -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+function Invoke-GuestExitSelfCleanup(
+  [string]$Root,
+  [string]$TaskName,
+  [bool]$LeaseExpired = $false,
+  [bool]$HadError = $false,
+  [int]$GraceMs = 2000
+) {
+  $result = [ordered]@{
+    mode = if ($LeaseExpired) { 'lease-expired' } elseif ($HadError) { 'error-exit' } else { 'worker-exit' }
+    taskRemoved = $false
+    rootRemoved = $false
+  }
+  if ([string]::IsNullOrWhiteSpace($TaskName) -or $TaskName -notmatch '^Wincu-Guest-[0-9a-f]{32}$') {
+    return $result
+  }
+  if ($LeaseExpired) {
+    if (-not [string]::IsNullOrWhiteSpace($Root) -and [IO.Directory]::Exists($Root)) {
+      try { & $guestCleanup $Root $TaskName } catch {}
+    }
+    $result.taskRemoved = [bool](Remove-GuestScheduledTask $TaskName) -or (-not [IO.Directory]::Exists($Root))
+    $result.rootRemoved = (-not [string]::IsNullOrWhiteSpace($Root) -and -not [IO.Directory]::Exists($Root))
+    return $result
+  }
+  # On abnormal exit or early worker exit, give the host a brief window to poll
+  # failed/closed before removing the scheduled task so error diagnostics are
+  # never lost while preventing permanent orphaned scheduled tasks.
+  $leasePath = if (-not [string]::IsNullOrWhiteSpace($Root)) { Join-Path $Root 'lease' } else { '' }
+  if (-not [string]::IsNullOrWhiteSpace($Root) -and [IO.Directory]::Exists($Root)) {
+    $closedPath = Join-Path $Root 'closed'
+    if (-not [IO.File]::Exists($closedPath)) {
+      try { [IO.File]::WriteAllText($closedPath, '1', [Text.UTF8Encoding]::new($false)) } catch {}
+    }
+    $waitUntil = [DateTime]::UtcNow.AddMilliseconds([Math]::Max(0, $GraceMs))
+    while ([DateTime]::UtcNow -lt $waitUntil) {
+      if (-not [IO.Directory]::Exists($Root) -or ($leasePath -and (Get-GuestLeaseState $leasePath) -ne 'active')) {
+        break
+      }
+      Start-Sleep -Milliseconds 60
+    }
+  }
+  $result.taskRemoved = [bool](Remove-GuestScheduledTask $TaskName)
+  if (-not [string]::IsNullOrWhiteSpace($Root) -and [IO.Directory]::Exists($Root) -and
+      $leasePath -and (Get-GuestLeaseState $leasePath) -ne 'active') {
+    try { & $guestCleanup $Root $TaskName } catch {}
+    $result.rootRemoved = -not [IO.Directory]::Exists($Root)
+  }
+  return $result
 }
 
 function Invoke-GuestOperation {
   [CmdletBinding()]
   param($Session, [scriptblock]$ScriptBlock, [object[]]$ArgumentList)
   if ($Backend -eq 'VirtualBox') { return (Invoke-VBoxGuest $Session $ScriptBlock $ArgumentList) }
+  if ($script:WcuSessionOption) { $PSSessionOption = $script:WcuSessionOption }
   Invoke-Command @PSBoundParameters
 }
 
@@ -302,7 +717,23 @@ if ($Mode -eq 'Probe') {
     try {
       $manager = Get-VBoxManager
       $machines = @(if ($manager) { Get-VBoxMachines $manager })
-      [Console]::WriteLine((@{ok=$true; backend='virtualbox'; available=[bool]$manager; machines=$machines} | ConvertTo-Json -Depth 4 -Compress))
+      $guestAdditions = Get-VBoxGuestAdditionsSummary $machines $Target
+      [Console]::WriteLine(([ordered]@{
+        ok = $true
+        backend = 'virtualbox'
+        available = [bool]$manager
+        machines = $machines
+        vmmsStatus = $null
+        trustedHostMatched = $null
+        guestLocked = $null
+        guestAdditions = $guestAdditions
+        details = [ordered]@{
+          managerInstalled = [bool]$manager
+          machineCount = $machines.Count
+          runningCount = @($machines | Where-Object { $_.running }).Count
+          guestAdditions = $guestAdditions
+        }
+      } | ConvertTo-Json -Depth 6 -Compress))
       exit 0
     } catch { Write-ProtocolError $_.Exception.Message; exit 1 }
   }
@@ -331,23 +762,35 @@ if ($Mode -eq 'Probe') {
       } catch {}
       if ($trusted) { break }
     }
-    $trustedHostsConfigured = -not [string]::IsNullOrWhiteSpace($trusted)
+    $trustedEntries = @(if ($trusted) { $trusted -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' } })
+    $trustedHostsConfigured = $trustedEntries.Count -gt 0
+    $trustedHostsWildcard = [bool]($trustedEntries -contains '*')
+    $trustedHostMatched = Test-WinRmTrustedHostMatch $trusted $Target
     $available = $serviceExists -and $hasPsSession -and ($startType -ne 'Disabled')
     $reason = if ($available) { $null } elseif (-not $serviceExists -or -not $hasPsSession) { 'winrm-missing' } else { 'service-disabled' }
+    $details = [ordered]@{
+      serviceExists = $serviceExists
+      serviceStatus = $serviceStatus
+      serviceRunning = $serviceRunning
+      startType = $startType
+      hasPsSession = $hasPsSession
+      trustedHostsConfigured = $trustedHostsConfigured
+      trustedHostsWildcard = $trustedHostsWildcard
+      trustedHostsCount = $trustedEntries.Count
+      trustedHostMatched = $trustedHostMatched
+    }
+    if (-not [string]::IsNullOrWhiteSpace($Target)) { $details.targetHost = $Target.Trim() }
     [Console]::WriteLine(([ordered]@{
       ok = $true
       backend = 'winrm'
       available = $available
       reason = $reason
-      details = [ordered]@{
-        serviceExists = $serviceExists
-        serviceStatus = $serviceStatus
-        serviceRunning = $serviceRunning
-        startType = $startType
-        hasPsSession = $hasPsSession
-        trustedHostsConfigured = $trustedHostsConfigured
-      }
-    } | ConvertTo-Json -Compress))
+      vmmsStatus = $null
+      trustedHostMatched = $trustedHostMatched
+      guestAdditions = $null
+      guestLocked = $null
+      details = $details
+    } | ConvertTo-Json -Depth 5 -Compress))
     exit 0
   }
   $edition = ''
@@ -361,25 +804,93 @@ if ($Mode -eq 'Probe') {
   }
   $homeEdition = $edition -match '^Core'
   $tools = [bool](Get-Command Get-VM -ErrorAction SilentlyContinue)
-  $service = [bool](Get-Service vmms -ErrorAction SilentlyContinue)
-  $available = $tools -and $service
-  $reason = if ($available) { $null } elseif ($homeEdition) { 'home-edition' } else { 'not-enabled' }
-  [Console]::WriteLine(([ordered]@{ ok = $true; backend = 'hyperv'; available = $available; reason = $reason; edition = $edition } | ConvertTo-Json -Compress))
+  $vmmsSvc = Get-Service -Name vmms -ErrorAction SilentlyContinue
+  $service = [bool]$vmmsSvc
+  $vmmsStatus = if ($vmmsSvc) { [string]$vmmsSvc.Status } else { 'Missing' }
+  $vmmsRunning = [bool]($vmmsSvc -and $vmmsSvc.Status -eq 'Running')
+  $hasHyperVPermission = $false
+  try {
+    $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+    $hasHyperVPermission = [bool](
+      $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
+      $principal.IsInRole([Security.Principal.SecurityIdentifier]'S-1-5-32-578')
+    )
+  } catch {}
+  $machines = @()
+  if ($tools -and $vmmsRunning -and $hasHyperVPermission) {
+    try {
+      $machines = @(Get-VM -ComputerName localhost -ErrorAction Stop | ForEach-Object {
+        [ordered]@{
+          id = $_.Id.ToString('D')
+          name = [string]$_.Name
+          state = [string]$_.State
+          running = ($_.State -eq 'Running')
+        }
+      })
+    } catch {}
+  }
+  $available = $tools -and $vmmsRunning
+  $reason = if ($available) {
+    if ($hasHyperVPermission) { $null } else { 'permission' }
+  } elseif ($homeEdition) {
+    'home-edition'
+  } elseif ($tools -and $service -and -not $vmmsRunning) {
+    'vmms-stopped'
+  } else {
+    'not-enabled'
+  }
+  [Console]::WriteLine(([ordered]@{
+    ok = $true
+    backend = 'hyperv'
+    available = $available
+    reason = $reason
+    edition = $edition
+    vmmsStatus = $vmmsStatus
+    trustedHostMatched = $null
+    guestAdditions = $null
+    guestLocked = $null
+    machines = $machines
+    details = [ordered]@{
+      homeEdition = $homeEdition
+      toolsInstalled = $tools
+      serviceExists = $service
+      vmmsStatus = $vmmsStatus
+      vmmsRunning = $vmmsRunning
+      hasHyperVPermission = $hasHyperVPermission
+      machineCount = $machines.Count
+    }
+  } | ConvertTo-Json -Depth 5 -Compress))
   exit 0
 }
 
 if ($Mode -eq 'Guest') {
+  $guestTaskName = if (-not [string]::IsNullOrWhiteSpace($GuestRoot)) { [IO.Path]::GetFileName($GuestRoot.TrimEnd('\', '/')) } else { '' }
+  $leaseExpired = $false
+  $hadError = $false
   try {
     # When the host can no longer connect, the guest is the only side that
     # can remove the worker folder and its scheduled task.
-    if (Start-GuestWorker $GuestRoot) {
-      & $guestCleanup $GuestRoot ([IO.Path]::GetFileName($GuestRoot))
+    $leaseExpired = [bool](Start-GuestWorker $GuestRoot)
+  } catch {
+    $hadError = $true
+    if (-not [string]::IsNullOrWhiteSpace($GuestRoot) -and [IO.Directory]::Exists($GuestRoot)) {
+      try { [IO.File]::WriteAllText((Join-Path $GuestRoot 'failed'), $_.Exception.Message, $utf8) } catch {}
+    }
+  } finally {
+    if ($guestTaskName -match '^Wincu-Guest-[0-9a-f]{32}$') {
+      try {
+        $graceMs = 2000
+        if ($env:WCU_GUEST_CLEANUP_GRACE_MS -match '^\d+$') {
+          $parsedGrace = 0
+          if ([int]::TryParse($env:WCU_GUEST_CLEANUP_GRACE_MS, [ref]$parsedGrace)) {
+            $graceMs = [Math]::Max(0, [Math]::Min($parsedGrace, 10000))
+          }
+        }
+        [void](Invoke-GuestExitSelfCleanup -Root $GuestRoot -TaskName $guestTaskName -LeaseExpired $leaseExpired -HadError $hadError -GraceMs $graceMs)
+      } catch {}
     }
   }
-  catch {
-    [IO.File]::WriteAllText((Join-Path $GuestRoot 'failed'),$_.Exception.Message,$utf8)
-    exit 1
-  }
+  if ($hadError) { exit 1 }
   exit 0
 }
 
@@ -418,7 +929,8 @@ try {
     } finally {
       Remove-Item -LiteralPath $pendingCredential -ErrorAction SilentlyContinue
     }
-    [Console]::WriteLine((@{ ok = $true; missing = $(if ($missing -match '^WCU_HYPERV_(DESKTOP|NODE)_REQUIRED$') { [string]$missing } else { $null }) } | ConvertTo-Json -Compress))
+    $configPayload = Format-HyperVConfigureResult $readiness
+    [Console]::WriteLine(($configPayload | ConvertTo-Json -Compress))
     exit 0
   }
 
@@ -499,6 +1011,7 @@ try {
   $inputClosed = $false
   $updatedInputs = @{}
   $knownOutputs = @{}
+  $relayChunkBytes = Get-RelayChunkSize
   $deadline = [DateTime]::UtcNow.AddSeconds(17)
   do {
     $pending = [Collections.Generic.List[string]]::new()
@@ -517,8 +1030,8 @@ try {
       if ($updatedInputs[$hostFiles[$key]] -cne $body) { $mirrors[$hostFiles[$key]] = $body }
     }
     $chunk = if ($pending.Count) { ($pending -join "`n") + "`n" } else { '' }
-    $frame = Invoke-GuestOperation -Session $session -ArgumentList $remote,$offset,$chunk,$mirrors,$sequence -ScriptBlock {
-      param($root,$offset,$chunk,$mirrors,$sequence)
+    $frame = Invoke-GuestOperation -Session $session -ArgumentList $remote,$offset,$chunk,$mirrors,$sequence,$relayChunkBytes -ScriptBlock {
+      param($root,$offset,$chunk,$mirrors,$sequence,$chunkBytes = 1048576)
       $utf8 = [Text.UTF8Encoding]::new($false)
       $lease = Join-Path $root 'lease'
       [IO.File]::SetLastWriteTimeUtc($lease,[DateTime]::UtcNow)
@@ -547,16 +1060,30 @@ try {
           }
         }
       }
+      $effectiveChunk = if ($chunkBytes -is [int] -and $chunkBytes -gt 0) {
+        [Math]::Min([Math]::Max($chunkBytes, 16384), 4194304)
+      } else {
+        1048576
+      }
       $output = Join-Path $root 'out.ndjson'
       $bytes = ''
+      $bytesRead = 0
+      $hasMore = $false
       if ([IO.File]::Exists($output)) {
         $stream = [IO.FileStream]::new($output,'Open','Read','ReadWrite')
         try {
+          if ($offset -lt 0) { $offset = 0L }
+          if ($offset -gt $stream.Length) { $offset = $stream.Length }
           $stream.Position = $offset
-          $buffer = New-Object byte[] 131072
-          $size = $stream.Read($buffer,0,$buffer.Length)
-          $offset += $size
-          if ($size) { $bytes = [Convert]::ToBase64String($buffer,0,$size) }
+          $buffer = New-Object byte[] $effectiveChunk
+          while ($bytesRead -lt $effectiveChunk) {
+            $size = $stream.Read($buffer,$bytesRead,$effectiveChunk - $bytesRead)
+            if ($size -le 0) { break }
+            $bytesRead += $size
+          }
+          $offset += $bytesRead
+          if ($bytesRead -gt 0) { $bytes = [Convert]::ToBase64String($buffer,0,$bytesRead) }
+          $hasMore = ($stream.Position -lt $stream.Length)
         } finally { $stream.Dispose() }
       }
       $state = @{}
@@ -568,7 +1095,8 @@ try {
       }
       $failed = Join-Path $root 'failed'
       @{
-        next=$offset; bytes=$bytes; state=$state; mirrored=$mirrored
+        next=$offset; bytes=$bytes; bytesRead=$bytesRead; chunkSize=$effectiveChunk; hasMore=$hasMore
+        state=$state; mirrored=$mirrored
         ready=[IO.File]::Exists((Join-Path $root 'ready'))
         closed=[IO.File]::Exists((Join-Path $root 'closed'))
         failed=if ([IO.File]::Exists($failed)) { [IO.File]::ReadAllText($failed,$utf8) } else { '' }
@@ -588,24 +1116,34 @@ try {
         $knownOutputs[$key] = $body
       } catch [IO.IOException] {}
     }
+    $receivedLength = 0
     if ($frame.bytes) {
       $data = [Convert]::FromBase64String($frame.bytes)
+      $receivedLength = $data.Length
       $output.Write($data,0,$data.Length)
       $output.Flush()
     }
-    $offset = $frame.next
+    if ($null -ne $frame.next) { $offset = [long]$frame.next } else { $offset += $receivedLength }
     if ($frame.failed) { throw $frame.failed }
     if ($frame.closed -and -not $frame.bytes) { throw 'WCU_HYPERV_WORKER_STOPPED: the isolated desktop worker exited.' }
     if (-not $frame.ready -and [DateTime]::UtcNow -gt $deadline) {
-      $taskResult = Invoke-GuestOperation -Session $session -ArgumentList $taskName -ScriptBlock {
-        param($name)
-        $scheduler = New-Object -ComObject 'Schedule.Service'
-        $scheduler.Connect()
-        return $scheduler.GetFolder('\').GetTask($name).LastTaskResult
+      $taskResult = $null
+      try {
+        $taskResult = Invoke-GuestOperation -Session $session -ArgumentList $taskName -ScriptBlock {
+          param($name)
+          $scheduler = New-Object -ComObject 'Schedule.Service'
+          $scheduler.Connect()
+          return $scheduler.GetFolder('\').GetTask($name).LastTaskResult
+        }
+      } catch {
+        $taskResult = $null
       }
-      throw "WCU_HYPERV_DESKTOP_TIMEOUT: the worker could not start in the interactive VM session (Task Scheduler: $taskResult)."
+      $resultHint = Format-TaskSchedulerResult $taskResult
+      $taskDetail = if ($null -ne $taskResult -and "$taskResult" -ne '') { "Task Scheduler: $taskResult" } else { 'Task Scheduler status unavailable' }
+      $suffix = if ($resultHint) { " - $resultHint" } else { '' }
+      throw "WCU_HYPERV_DESKTOP_TIMEOUT: the worker could not start in the interactive VM session ($taskDetail$suffix)."
     }
-    if (-not $frame.bytes -and -not $chunk) { Start-Sleep -Milliseconds 150 }
+    if (-not $frame.bytes -and -not $chunk -and -not $frame.hasMore) { Start-Sleep -Milliseconds 150 }
   } while ($true)
 } catch {
   Write-ProtocolError $_.Exception.Message

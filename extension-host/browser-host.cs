@@ -7,9 +7,9 @@
 // then UTF-8 JSON. It connects to the DSH server's named pipe (one JSON
 // message per line); both ends prove they know the secret with an HMAC over
 // both fresh nonces, and the server's proof is checked before anything from
-// the pipe reaches the extension. While DSH is not running it retries every
-// 2 s and says so. Configuration: host-config.json beside the program,
-// { pipe, secretFile, extensionDir }. C# 5: the Windows compiler is that old.
+// the pipe reaches the extension. While DSH is not running it retries with
+// bounded backoff (<= 5 s) and says so. Configuration: host-config.json beside
+// the program, { pipe, secretFile, extensionDir }. C# 5: the Windows compiler is that old.
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -19,6 +19,7 @@ using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -26,24 +27,45 @@ using System.Web.Script.Serialization;
 static class BrowserHost {
   static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
   static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
-  static readonly object OutLock = new object(), PipeLock = new object(), DiagLock = new object();
+  static readonly object OutLock = new object(), PipeLock = new object(), DiagLock = new object(), StateLock = new object();
   static readonly Queue<string> Waiting = new Queue<string>();
   static readonly ManualResetEvent HelloSeen = new ManualResetEvent(false);
+  static readonly AutoResetEvent ReconnectNow = new AutoResetEvent(false);
   static readonly Stopwatch Clock = Stopwatch.StartNew();
+  static readonly int HostPid = Process.GetCurrentProcess().Id;
+  static readonly int BrowserPid = QueryParentProcessId(HostPid);
+  static readonly bool IsElevated = QueryIsElevated();
+  static readonly string DefaultHostSessionId = "host-" + HostPid.ToString(CultureInfo.InvariantCulture) + "-" + Nonce().Substring(0, 16);
+  const int RetryBaseMs = 1000;
+  const int RetryMaxMs = 5000;
   const long DiagRepeatIntervalMs = 60000;
   const int HandshakeReadTimeoutMs = 5000;
   const int DiagLogMaxBytes = 16384;
   const int DiagLogKeepLines = 40;
   const int DiagLogMaxLineChars = 512;
+  const int MaxToExtensionBytes = 950 * 1024;
+  const int MaxFromExtensionBytes = 64 * 1024 * 1024;
+  const int MaxHandshakeLineChars = 64 * 1024;
+  const int MaxRuntimeLineChars = 4 * 1024 * 1024;
+  const int MaxWaitingItems = 64;
+  const int MaxWaitingBytes = 2 * 1024 * 1024;
+  const long VersionCacheTtlMs = 5000;
   static Stream stdout;
   static string hostDir, pipeName, secretFile, extensionDir;
   static volatile string extensionHello;
+  static volatile string activeHostSessionId = DefaultHostSessionId;
   static StreamWriter pipeWriter;
   static volatile bool ready;
+  static int waitingBytes;
+  static int retryDelayMs = RetryBaseMs;
+  static string lastSentStateKey;
   static string lastDiagKey;
   static long lastDiagWriteMs = -DiagRepeatIntervalMs;
   static int suppressedDiagCount;
   static bool wroteUnknownStatus;
+  static string cachedShippedVersion;
+  static string cachedShippedVersionStatKey;
+  static int shuttingDown;
 
   static int Main(string[] args) {
     if (args.Length == 1 && args[0] == "--probe") return 0;
@@ -66,44 +88,149 @@ static class BrowserHost {
       Classify(ex, configPath, out errCode, out win32);
       if (errCode == null) errCode = "EINVAL";
       RecordDiagnostic("waiting", "config", "config_unreadable", errCode, win32);
-      if (stdout != null) State("waiting", "config", "config_unreadable", errCode, win32);
+      if (stdout != null) State("waiting", "config", "config_unreadable", errCode, win32, null);
       return 2;
     }
     if (stdout == null) return 2;
     // No error dialog, ever: the browser starts this program unseen.
-    AppDomain.CurrentDomain.UnhandledException += (sender, e) => Environment.Exit(3);
+    AppDomain.CurrentDomain.UnhandledException += (sender, e) => {
+      try { RecordDiagnostic("waiting", "runtime", "host_exception", "EIO", 0); } catch (Exception) { }
+      Shutdown(3, true);
+    };
     var reader = new Thread(ReadExtension) { IsBackground = true };
     reader.Start();
     for (;;) {
       try { RunPipe(); } catch (Exception) { }
-      Thread.Sleep(2000);
+      int currentDelay = Interlocked.CompareExchange(ref retryDelayMs, 0, 0);
+      if (currentDelay < RetryBaseMs) currentDelay = RetryBaseMs;
+      int nextDelay = Math.Min(currentDelay * 2, RetryMaxMs);
+      Interlocked.Exchange(ref retryDelayMs, nextDelay);
+      int waitMs = ComputeJitteredDelay(currentDelay);
+      ReconnectNow.WaitOne(waitMs);
     }
   }
 
-  // stdin: the extension's messages. Its own control messages start with
-  // "type" (extension-hello); everything else is DevTools protocol for DSH.
+  static int ComputeJitteredDelay(int baseMs) {
+    byte[] rnd = new byte[2];
+    using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(rnd);
+    double unit = BitConverter.ToUInt16(rnd, 0) / 65535.0;
+    int jittered = (int)Math.Round(baseMs * (0.85 + unit * 0.30));
+    return Math.Min(RetryMaxMs, Math.Max(250, jittered));
+  }
+
+  static void Shutdown(int exitCode, bool keepUnknownStatus) {
+    if (Interlocked.Exchange(ref shuttingDown, 1) != 0) return;
+    if (!keepUnknownStatus) {
+      try {
+        lock (DiagLock) {
+          if (wroteUnknownStatus && !string.IsNullOrEmpty(hostDir)) {
+            string unknownLock = Path.Combine(hostDir, "host-diag-unknown.lock");
+            if (WithFileLock(unknownLock, () => ClearOwnUnknownStatus(HostPid))) wroteUnknownStatus = false;
+          }
+        }
+      } catch (Exception) { }
+    }
+    Environment.Exit(exitCode);
+  }
+
+  // stdin: the extension's messages. Its own control messages carry a string
+  // "type" (extension-hello, reconnect-now); everything else is DevTools protocol for DSH.
   static void ReadExtension() {
     try { ReadFrames(); } catch (Exception) { }
-    Environment.Exit(0);
+    Shutdown(0, false);
   }
 
   static void ReadFrames() {
     var input = Console.OpenStandardInput();
     var head = new byte[4];
     for (;;) {
-      if (!ReadExactly(input, head, 4)) Environment.Exit(0);
-      int size = BitConverter.ToInt32(head, 0);
-      if (size < 0 || size > 64 * 1024 * 1024) Environment.Exit(1);
-      var body = new byte[size];
-      if (!ReadExactly(input, body, size)) Environment.Exit(0);
-      string text = Utf8.GetString(body);
-      if (text.StartsWith("{\"type\":", StringComparison.Ordinal)) {
-        if (text.StartsWith("{\"type\":\"extension-hello\"", StringComparison.Ordinal)) { extensionHello = text; HelloSeen.Set(); }
-        continue;
+      if (!ReadExactly(input, head, 4)) Shutdown(0, false);
+      uint rawSize = BitConverter.ToUInt32(head, 0);
+      if (rawSize > (uint)MaxFromExtensionBytes) {
+        RecordDiagnostic("waiting", "runtime", "frame_too_large", "EMSGSIZE", 0);
+        State("waiting", "runtime", "frame_too_large", "EMSGSIZE", 0, null);
+        Shutdown(1, true);
       }
+      int size = (int)rawSize;
+      var body = new byte[size];
+      if (!ReadExactly(input, body, size)) Shutdown(0, false);
+      string text = Utf8.GetString(body);
+      if (text.Length <= 65536 && text.IndexOf("\"type\"", StringComparison.Ordinal) >= 0) {
+        var ctrl = Parse(text);
+        string ctrlType = GetString(ctrl, "type");
+        if (!string.IsNullOrEmpty(ctrlType)) {
+          if (ctrlType == "extension-hello") {
+            extensionHello = text;
+            HelloSeen.Set();
+          } else if (ctrlType == "reconnect-now") {
+            HandleReconnectNow();
+          }
+          continue;
+        }
+      }
+      bool sentToPipe = false;
+      bool overflow = false;
       lock (PipeLock) {
-        if (ready && pipeWriter != null) { try { pipeWriter.Write(text + "\n"); pipeWriter.Flush(); } catch (IOException) { } }
-        else Waiting.Enqueue(text);
+        if (ready && pipeWriter != null) {
+          try { pipeWriter.Write(text + "\n"); pipeWriter.Flush(); sentToPipe = true; }
+          catch (IOException) { }
+        } else {
+          int itemBytes = Utf8.GetByteCount(text);
+          if (itemBytes > MaxWaitingBytes || Waiting.Count >= MaxWaitingItems || (waitingBytes + itemBytes) > MaxWaitingBytes) {
+            overflow = true;
+          } else {
+            Waiting.Enqueue(text);
+            waitingBytes += itemBytes;
+            sentToPipe = true;
+          }
+        }
+      }
+      if (!sentToPipe && overflow) {
+        RecordDiagnostic("waiting", "runtime", "queue_overflow", "EOVERFLOW", 0);
+        SendLocalErrorToExtension(text, "HOST_QUEUE_OVERFLOW: DSH pipe disconnected and outbound queue is full");
+      }
+    }
+  }
+
+  static void HandleReconnectNow() {
+    Interlocked.Exchange(ref retryDelayMs, RetryBaseMs);
+    lock (StateLock) { lastSentStateKey = null; }
+    if (ready) {
+      ReportConnected(activeHostSessionId);
+    } else {
+      ReconnectNow.Set();
+    }
+  }
+
+  static void SendLocalErrorToExtension(string rawJson, string message) {
+    if (string.IsNullOrEmpty(rawJson) || rawJson.IndexOf("\"id\"", StringComparison.Ordinal) < 0) return;
+    var parsed = Parse(rawJson);
+    object idVal;
+    if (parsed == null || !parsed.TryGetValue("id", out idVal) || idVal == null) return;
+    var err = new Dictionary<string, object> {
+      { "id", idVal },
+      { "error", new Dictionary<string, object> { { "code", -32000 }, { "message", message } } }
+    };
+    ToExtension(Json.Serialize(err));
+  }
+
+  static void SendDownstreamOversizeErrorToPipe(string rawJson, int byteLength) {
+    if (string.IsNullOrEmpty(rawJson) || rawJson.IndexOf("\"id\"", StringComparison.Ordinal) < 0) return;
+    var parsed = Parse(rawJson);
+    object idVal;
+    if (parsed == null || !parsed.TryGetValue("id", out idVal) || idVal == null) return;
+    var err = new Dictionary<string, object> {
+      { "id", idVal },
+      { "error", new Dictionary<string, object> {
+          { "code", -32000 },
+          { "message", "HOST_FRAME_TOO_LARGE: downstream message (" + byteLength.ToString(CultureInfo.InvariantCulture) + " bytes) exceeds Chromium native messaging limit (" + MaxToExtensionBytes.ToString(CultureInfo.InvariantCulture) + " bytes)" }
+        }
+      }
+    };
+    string line = Json.Serialize(err) + "\n";
+    lock (PipeLock) {
+      if (ready && pipeWriter != null) {
+        try { pipeWriter.Write(line); pipeWriter.Flush(); } catch (IOException) { }
       }
     }
   }
@@ -122,42 +249,77 @@ static class BrowserHost {
   static void ToExtension(string text) {
     if (stdout == null) return;
     byte[] body = Utf8.GetBytes(text);
+    if (body.Length > MaxToExtensionBytes) {
+      RecordDiagnostic("waiting", "runtime", "frame_too_large", "EMSGSIZE", 0);
+      SendDownstreamOversizeErrorToPipe(text, body.Length);
+      return;
+    }
     lock (OutLock) {
       try {
         stdout.Write(BitConverter.GetBytes(body.Length), 0, 4);
         stdout.Write(body, 0, body.Length);
         stdout.Flush();
-      } catch (IOException) { Environment.Exit(0); }
+      } catch (IOException) { Shutdown(0, false); }
     }
   }
 
-  static void State(string state, string stage, string reason, string errorCode, int win32Error) {
-    var message = new Dictionary<string, object> { { "type", "state" }, { "state", state } };
+  static void State(string state, string stage, string reason, string errorCode, int win32Error, string hostSessionId) {
+    string version = ShippedVersion();
+    string sid = !string.IsNullOrEmpty(hostSessionId) ? hostSessionId : (activeHostSessionId ?? DefaultHostSessionId);
+    string key = state + "|" + (stage ?? "") + "|" + (reason ?? "") + "|" + (errorCode ?? "") + "|" +
+      win32Error.ToString(CultureInfo.InvariantCulture) + "|" + (version ?? "") + "|" + (sid ?? "") + "|" + (IsElevated ? "1" : "0");
+    lock (StateLock) {
+      if (state == "waiting" && key == lastSentStateKey) return;
+      lastSentStateKey = key;
+    }
+    var message = new Dictionary<string, object> {
+      { "type", "state" },
+      { "state", state },
+      { "hostPid", HostPid },
+      { "elevated", IsElevated }
+    };
+    if (BrowserPid > 0) message["browserPid"] = BrowserPid;
+    if (!string.IsNullOrEmpty(sid)) message["hostSessionId"] = sid;
     if (stage != null) message["stage"] = stage;
     if (reason != null) message["reason"] = reason;
     if (errorCode != null) message["errorCode"] = errorCode;
     if (win32Error > 0) message["win32Error"] = win32Error;
-    string version = ShippedVersion();
     if (version != null) message["extensionVersion"] = version;
     ToExtension(Json.Serialize(message));
   }
 
-  static void ReportConnected() {
+  static void ReportConnected(string hostSessionId) {
+    Interlocked.Exchange(ref retryDelayMs, RetryBaseMs);
+    lock (StateLock) { lastSentStateKey = null; }
     RecordDiagnostic("connected", "connected", null, null, 0);
-    State("connected", null, null, null, 0);
+    State("connected", "connected", null, null, 0, hostSessionId);
   }
 
   static void ReportWaiting(string stage, string reason, string errorCode, int win32Error) {
     RecordDiagnostic("waiting", stage, reason, errorCode, win32Error);
-    State("waiting", stage, reason, errorCode, win32Error);
+    State("waiting", stage, reason, errorCode, win32Error, null);
   }
 
   static string ShippedVersion() {
     if (string.IsNullOrEmpty(extensionDir)) return null;
     try {
-      var manifest = Json.DeserializeObject(File.ReadAllText(Path.Combine(extensionDir, "manifest.json"), Utf8)) as Dictionary<string, object>;
-      return GetString(manifest, "version");
-    } catch (Exception) { return null; }
+      string manifestPath = Path.Combine(extensionDir, "manifest.json");
+      var info = new FileInfo(manifestPath);
+      if (!info.Exists) {
+        cachedShippedVersion = null;
+        cachedShippedVersionStatKey = null;
+        return null;
+      }
+      string statKey = info.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture) + ":" + info.Length.ToString(CultureInfo.InvariantCulture);
+      if (statKey == cachedShippedVersionStatKey) return cachedShippedVersion;
+      var manifest = Json.DeserializeObject(File.ReadAllText(manifestPath, Utf8)) as Dictionary<string, object>;
+      cachedShippedVersion = GetString(manifest, "version");
+      cachedShippedVersionStatKey = statKey;
+    } catch (Exception) {
+      cachedShippedVersion = null;
+      cachedShippedVersionStatKey = null;
+    }
+    return cachedShippedVersion;
   }
 
   // Same as handshakeMac in mcp/browser-extension.mjs: each side signs both
@@ -209,14 +371,27 @@ static class BrowserHost {
         var lines = new StreamReader(stream, Utf8, false, 65536);
         var writer = new StreamWriter(stream, Utf8, 65536) { AutoFlush = false };
         bool readTimedOut;
-        string challengeLine = ReadLineWithTimeout(stream, lines, HandshakeReadTimeoutMs, out readTimedOut);
+        bool lineTooLong;
+        string challengeLine = ReadLineWithTimeout(stream, lines, HandshakeReadTimeoutMs, MaxHandshakeLineChars, out readTimedOut, out lineTooLong);
         if (readTimedOut) {
           reason = "challenge_invalid"; errorCode = "ETIMEDOUT";
           return;
         }
+        if (lineTooLong) {
+          reason = "challenge_invalid"; errorCode = "EMSGSIZE";
+          return;
+        }
+        if (challengeLine == null) {
+          reason = "challenge_invalid";
+          return;
+        }
         var challenge = Parse(challengeLine);
-        string serverNonce = challenge != null ? GetString(challenge, "nonce") : null;
-        if (challenge == null || GetString(challenge, "type") != "challenge" || string.IsNullOrEmpty(serverNonce)) {
+        if (challenge == null) {
+          reason = "challenge_invalid"; errorCode = "EINVAL";
+          return;
+        }
+        string serverNonce = GetString(challenge, "nonce");
+        if (GetString(challenge, "type") != "challenge" || string.IsNullOrEmpty(serverNonce)) {
           reason = "challenge_invalid";
           return;
         }
@@ -243,36 +418,65 @@ static class BrowserHost {
         string expectedServerMac = Mac(secretBytes, "server", nonce, serverNonce);
         Array.Clear(secretBytes, 0, secretBytes.Length);
         secretBytes = null;
-        string hello = "{\"type\":\"hello\",\"nonce\":\"" + nonce + "\",\"mac\":\"" + hostMac +
-          "\",\"extension\":" + ExtensionObject() + ",\"hostPid\":" + Process.GetCurrentProcess().Id + "}";
-        writer.Write(hello + "\n"); writer.Flush();
-        string welcomeLine = ReadLineWithTimeout(stream, lines, HandshakeReadTimeoutMs, out readTimedOut);
+        var helloMap = new Dictionary<string, object> {
+          { "type", "hello" },
+          { "nonce", nonce },
+          { "mac", hostMac },
+          { "extension", ExtensionDictionary() },
+          { "hostPid", HostPid },
+          { "hostSessionId", DefaultHostSessionId }
+        };
+        if (BrowserPid > 0) helloMap["browserPid"] = BrowserPid;
+        writer.Write(Json.Serialize(helloMap) + "\n"); writer.Flush();
+        string welcomeLine = ReadLineWithTimeout(stream, lines, HandshakeReadTimeoutMs, MaxHandshakeLineChars, out readTimedOut, out lineTooLong);
         if (readTimedOut) {
           reason = "server_auth_failed"; errorCode = "ETIMEDOUT";
           return;
         }
-        var welcome = Parse(welcomeLine);
+        if (lineTooLong) {
+          reason = "server_auth_failed"; errorCode = "EMSGSIZE";
+          return;
+        }
         if (welcomeLine == null) {
           reason = "disconnected";
           return;
         }
-        string welcomeType = welcome != null ? GetString(welcome, "type") : null;
+        var welcome = Parse(welcomeLine);
+        if (welcome == null) {
+          reason = "server_auth_failed"; errorCode = "EINVAL";
+          return;
+        }
+        string welcomeType = GetString(welcome, "type");
         if (welcomeType == "denied") {
           reason = "auth_denied";
           return;
         }
-        if (welcome == null || welcomeType != "welcome" || !SameMac(GetString(welcome, "mac"), expectedServerMac)) {
+        if (welcomeType != "welcome" || !SameMac(GetString(welcome, "mac"), expectedServerMac)) {
           reason = "server_auth_failed";
           return;
         }
+        string serverSid = GetString(welcome, "hostSessionId");
+        string resolvedSid = !string.IsNullOrEmpty(serverSid) ? serverSid.Trim() : null;
+        if (!string.IsNullOrEmpty(resolvedSid) && resolvedSid.Length > 128) resolvedSid = resolvedSid.Substring(0, 128);
+        activeHostSessionId = !string.IsNullOrEmpty(resolvedSid) ? resolvedSid : DefaultHostSessionId;
         lock (PipeLock) {
           pipeWriter = writer; ready = true; wasReady = true;
           while (Waiting.Count > 0) writer.Write(Waiting.Dequeue() + "\n");
+          waitingBytes = 0;
           writer.Flush();
         }
-        ReportConnected();
+        ReportConnected(activeHostSessionId);
         stage = "runtime"; reason = "disconnected"; errorCode = null; win32Error = 0;
-        for (string line; (line = lines.ReadLine()) != null; ) if (line.Trim().Length > 0) ToExtension(line);
+        for (;;) {
+          bool runtimeExceeded;
+          string line = ReadLineBounded(lines, MaxRuntimeLineChars, out runtimeExceeded);
+          if (runtimeExceeded) {
+            reason = "frame_too_large"; errorCode = "EMSGSIZE";
+            break;
+          }
+          if (line == null) break;
+          if (line.Trim().Length > 0) ToExtension(line);
+        }
       }
     } catch (UnauthorizedAccessException ex) {
       Classify(ex, null, out errorCode, out win32Error);
@@ -286,21 +490,44 @@ static class BrowserHost {
       reason = win32Error == 5 ? "access_denied" : "io_error";
     } finally {
       if (secretBytes != null) Array.Clear(secretBytes, 0, secretBytes.Length);
-      lock (PipeLock) { ready = false; pipeWriter = null; Waiting.Clear(); }
-      if (wasReady) ToExtension("{\"type\":\"reset\"}");
+      lock (PipeLock) { ready = false; pipeWriter = null; Waiting.Clear(); waitingBytes = 0; }
+      if (wasReady) {
+        Interlocked.Exchange(ref retryDelayMs, RetryBaseMs);
+        lock (StateLock) { lastSentStateKey = null; }
+        ToExtension("{\"type\":\"reset\"}");
+      }
       ReportWaiting(stage, reason, errorCode, win32Error);
     }
   }
 
-  static string ReadLineWithTimeout(Stream stream, StreamReader reader, int timeoutMs, out bool timedOut) {
+  static string ReadLineBounded(StreamReader reader, int maxChars, out bool exceeded) {
+    exceeded = false;
+    var sb = new StringBuilder();
+    for (;;) {
+      int ch = reader.Read();
+      if (ch < 0) return sb.Length == 0 ? null : sb.ToString();
+      if (ch == '\n') {
+        if (sb.Length > 0 && sb[sb.Length - 1] == '\r') sb.Length--;
+        return sb.ToString();
+      }
+      if (sb.Length >= maxChars) {
+        exceeded = true;
+        return null;
+      }
+      sb.Append((char)ch);
+    }
+  }
+
+  static string ReadLineWithTimeout(Stream stream, StreamReader reader, int timeoutMs, int maxChars, out bool timedOut, out bool exceeded) {
     int expired = 0;
     timedOut = false;
+    exceeded = false;
     using (var timer = new Timer(_ => {
       Interlocked.Exchange(ref expired, 1);
       try { stream.Close(); } catch (Exception) { }
     }, null, timeoutMs, Timeout.Infinite)) {
       try {
-        return reader.ReadLine();
+        return ReadLineBounded(reader, maxChars, out exceeded);
       } catch (Exception) {
         if (Interlocked.CompareExchange(ref expired, 0, 0) != 0) {
           timedOut = true;
@@ -387,11 +614,13 @@ static class BrowserHost {
       suppressedDiagCount = 0;
       lastDiagKey = key;
       lastDiagWriteMs = now;
-      int pid = Process.GetCurrentProcess().Id;
+      int pid = HostPid;
       var entry = new Dictionary<string, object>();
       entry["at"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
       entry["host"] = "exe";
       entry["pid"] = pid;
+      if (BrowserPid > 0) entry["browserPid"] = BrowserPid;
+      entry["elevated"] = IsElevated;
       if (browser != null) entry["browser"] = browser;
       entry["state"] = state;
       if (stage != null) entry["stage"] = stage;
@@ -568,9 +797,66 @@ static class BrowserHost {
 
   // The extension's hello, minus its "type", is what the server reads as
   // hello.extension (id, version, product, profile).
-  static string ExtensionObject() {
+  static Dictionary<string, object> ExtensionDictionary() {
     var hello = Parse(extensionHello) ?? new Dictionary<string, object>();
     hello.Remove("type");
-    return Json.Serialize(hello);
+    return hello;
   }
+
+  static bool QueryIsElevated() {
+    try {
+      using (var identity = WindowsIdentity.GetCurrent()) {
+        if (identity == null) return false;
+        return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+      }
+    } catch (Exception) {
+      return false;
+    }
+  }
+
+  static int QueryParentProcessId(int childPid) {
+    if (childPid <= 0) return 0;
+    IntPtr snap = IntPtr.Zero;
+    try {
+      snap = CreateToolhelp32Snapshot(0x00000002u, 0u);
+      if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return 0;
+      var entry = new PROCESSENTRY32();
+      entry.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32));
+      if (Process32First(snap, ref entry)) {
+        do {
+          if (entry.th32ProcessID == (uint)childPid) {
+            return entry.th32ParentProcessID > 0 && entry.th32ParentProcessID <= (uint)int.MaxValue
+              ? (int)entry.th32ParentProcessID
+              : 0;
+          }
+          entry.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32));
+        } while (Process32Next(snap, ref entry));
+      }
+      return 0;
+    } catch (Exception) {
+      return 0;
+    } finally {
+      if (snap != IntPtr.Zero && snap != new IntPtr(-1)) CloseHandle(snap);
+    }
+  }
+
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  struct PROCESSENTRY32 {
+    public uint dwSize;
+    public uint cntUsage;
+    public uint th32ProcessID;
+    public IntPtr th32DefaultHeapID;
+    public uint th32ModuleID;
+    public uint cntThreads;
+    public uint th32ParentProcessID;
+    public int pcPriClassBase;
+    public uint dwFlags;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+    public string szExeFile;
+  }
+
+  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint processId);
+  [DllImport("kernel32.dll", EntryPoint = "Process32FirstW", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool Process32First(IntPtr snapshot, ref PROCESSENTRY32 entry);
+  [DllImport("kernel32.dll", EntryPoint = "Process32NextW", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool Process32Next(IntPtr snapshot, ref PROCESSENTRY32 entry);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr handle);
 }

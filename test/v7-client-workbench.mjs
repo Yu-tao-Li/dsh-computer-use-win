@@ -1,0 +1,966 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import electron from 'electron';
+
+const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
+const root = await mkdtemp(path.join(os.tmpdir(), 'wcu-v7-workbench-'));
+
+function electronRunner() {
+  const { app, BrowserWindow } = require('electron');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const assert = require('node:assert/strict');
+
+  app.commandLine.appendSwitch('disable-gpu');
+  app.setPath('userData', path.join(process.env.WCU_V7_TEST_ROOT, 'user-data'));
+
+  app.whenReady().then(async () => {
+    const win = new BrowserWindow({
+      show: false,
+      width: 1024,
+      height: 1280,
+      webPreferences: {
+        nodeIntegration: true,
+        contextIsolation: false,
+        sandbox: false,
+        offscreen: true,
+        backgroundThrottling: false,
+      },
+    });
+
+    const evalJs = async (code) => {
+      try {
+        return await win.webContents.executeJavaScript(code);
+      } catch (error) {
+        throw new Error('Workbench renderer evaluation failed: ' + code.slice(0, 220) + '\n' + error.message, { cause: error });
+      }
+    };
+
+    const waitFor = async (expr, timeoutMs = 10000) => {
+      const end = Date.now() + timeoutMs;
+      while (Date.now() < end) {
+        if (await evalJs('Boolean(' + expr + ')')) return;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error('Timed out waiting for: ' + expr);
+    };
+
+    await win.loadURL('data:text/html,<html><meta charset="utf-8"><body style="font-family:Arial;padding:16px;background:white;color:%231f2329"><div id="app"></div><div id="extra"></div></body></html>');
+
+    // Bootstrap real React 18, ReactDOM (createPortal), ReactDOMClient (createRoot) and mcp/client.js
+    await evalJs(
+      'const nativeRequire = window.require;' +
+      'window.__React = nativeRequire(' + JSON.stringify(process.env.WCU_REACT_ENTRY) + ');' +
+      'window.__ReactDOM = nativeRequire(' + JSON.stringify(process.env.WCU_REACT_DOM_BASE) + ');' +
+      'window.__ReactDOMClient = nativeRequire(' + JSON.stringify(process.env.WCU_REACT_DOM_CLIENT) + ');' +
+      'window.require = undefined;' +
+      'window.__wcuUpdateDelayMs = -1;' +
+      'window.__wcuEnableTestHooks = true;' +
+      'const lsMap = new Map();' +
+      'Object.defineProperty(window, "localStorage", { value: { getItem: k => lsMap.has(k) ? lsMap.get(k) : null, setItem: (k, v) => lsMap.set(k, String(v)), removeItem: k => lsMap.delete(k), clear: () => lsMap.clear() }, configurable: true });' +
+      'window.__copiedTexts = [];' +
+      'Object.defineProperty(navigator, "clipboard", { value: { writeText: async t => { window.__copiedTexts.push(String(t)); } }, configurable: true });' +
+      'window.__ModuleLoader__ = { load: entry => { window.clientModule = entry.factory(name => name === "react" ? window.__React : name === "react-dom" ? window.__ReactDOM : name === "react-dom/client" ? window.__ReactDOMClient : nativeRequire(name)); } };' +
+      'void 0;'
+    );
+
+    await evalJs(fs.readFileSync(path.join(process.env.WCU_REPO_ROOT, 'mcp/client.js'), 'utf8'));
+
+    // Set up comprehensive mock loopback APIs matching W2.3 mcp/dsh-plugin.mjs
+    await evalJs(`
+      window.__apiCalls = [];
+      window.__doctorState = {
+        ok: true,
+        overall: 'error',
+        checkedAt: Date.now(),
+        summaryCounts: { ok: 2, warn: 1, error: 1 },
+        layers: [
+          { index: 1, id: 'desktop_backend', status: 'ok', summary: 'Desktop backend ready', detail: 'Normal privilege', fix: null, askDshPromptKey: null },
+          { index: 2, id: 'extension_pipe', status: 'error', summary: 'Native messaging host missing', detail: 'Error 5 DACL', fix: { action: 'fix_native_host', labelKey: 'doctorFixNativeHost' }, askDshPromptKey: 'doctorAskDshPipe' },
+          { index: 3, id: 'extension_connection', status: 'warn', summary: 'Stale browser handle', detail: 'Custom profile needs check', fix: { action: 'evict_dead_browser', labelKey: 'doctorEvictDeadBrowser' }, askDshPromptKey: null },
+          { index: 4, id: 'target_probe', status: 'ok', summary: 'Target tab responsive', detail: '', fix: null, askDshPromptKey: null },
+        ],
+        fixActions: ['fix_native_host', 'evict_dead_browser'],
+      };
+      window.__handoffSnapshot = {
+        ok: true,
+        state: 'idle',
+        privacyCurtain: false,
+        active: null,
+        current: null,
+        bySession: {},
+        revision: 1,
+      };
+      window.__experienceState = {
+        ok: true,
+        notes: 1,
+        pending: 0,
+        reviewing: false,
+        apps: [
+          {
+            key: 'web:erp.example.com',
+            label: 'ERP Portal',
+            notes: [{ id: 'n-1', text: 'Wait for table spinner before export', kind: 'do', source: 'user', shown: 5, wins: 4, off: false }],
+          },
+        ],
+        workflows: [
+          {
+            name: 'submit-expense',
+            version: 2,
+            origin: 'https://erp.example.com',
+            appKey: 'web:erp.example.com',
+            appLabel: 'ERP Portal',
+            stepCount: 3,
+            aliases: ['报销'],
+            hasRiskySteps: true,
+            needsRecheck: false,
+            disabled: false,
+            pendingDriftCount: 1,
+            revision: 'rev-1',
+            digest: 'sha256:wf1',
+          },
+        ],
+      };
+      window.__workflowDetail = {
+        ok: true,
+        name: 'submit-expense',
+        revision: 'rev-1',
+        digest: 'sha256:wf1',
+        workflow: {
+          name: 'submit-expense',
+          version: 2,
+          target: { origin: 'https://erp.example.com' },
+          hasRiskySteps: true,
+          parameters: [
+            { key: 'orderCode', displayLabel: 'Order Code', required: true, sensitive: false, description: 'PO number' },
+            { key: 'otpCode', displayLabel: 'One-Time Password', required: true, sensitive: true, description: 'Enter manually' },
+          ],
+          steps: [
+            { type: 'navigate', textHint: 'Open ERP' },
+            { type: 'fill', textHint: 'Order input', inputKey: 'orderCode' },
+            { type: 'click', textHint: 'Submit order', risky: true },
+          ],
+        },
+        stepStability: [
+          { stability: 'high', fragile: false, bestScore: 96 },
+          { stability: 'medium', fragile: false, bestScore: 74 },
+          { stability: 'fragile', fragile: true, bestScore: 38 },
+        ],
+        driftLogs: [
+          { driftId: 'dr-1', stepIndex: 2, status: 'pending', suggestedSelector: '[data-testid="submit-order-v2"]' },
+        ],
+      };
+      window.__drafts = [
+        { draftId: 'draft-1', title: 'Draft Login Check', expectedOrigin: 'https://erp.example.com', stepCount: 2, draftDigest: 'sha256:dr1' },
+      ];
+      window.__recipes = [
+        {
+          site: 'github-issues',
+          title: 'GitHub Issues',
+          source: 'builtin',
+          domains: ['github.com'],
+          commands: [{ name: 'list-open', summary: 'List open issues', readOnly: true }],
+        },
+      ];
+      window.__downloads = [];
+      URL.createObjectURL = (blob) => { window.__downloads.push(blob); return 'blob:wcu-test'; };
+      URL.revokeObjectURL = () => {};
+
+      window.fetch = async (url, init = {}) => {
+        const u = String(url);
+        const method = String(init.method || 'GET').toUpperCase();
+        const headers = init.headers || {};
+        const body = init.body ? JSON.parse(init.body) : undefined;
+        window.__apiCalls.push({ url: u, method, headers, body });
+
+        const jsonRes = (status, data) => ({ status, ok: status >= 200 && status < 300, json: async () => data });
+
+        if (u.startsWith('/dsh-computer-use-win/api/npm-update')) return jsonRes(404, {});
+        if (u.startsWith('/dsh-computer-use-win/api/browser-extension')) return jsonRes(200, { ok: true, available: true, browsers: [] });
+        if (u.startsWith('/dsh-computer-use-win/api/browser-signin')) return jsonRes(404, {});
+        if (u.startsWith('/dsh-computer-use-win/api/handoff/stream')) return { status: 404, ok: false, body: null, json: async () => ({}) };
+
+        if (u.startsWith('/dsh-computer-use-win/api/handoff')) {
+          if (headers['x-wcu-request'] !== '1') return jsonRes(403, { ok: false, error: 'FORBIDDEN' });
+          if (method === 'GET') return jsonRes(200, window.__handoffSnapshot);
+          if (method === 'POST') {
+            if (body.op === 'pause') {
+              const rec = {
+                handoffId: 'hf-paused-1',
+                state: 'paused_by_user',
+                privacyCurtain: true,
+                outcomeState: 'not_dispatched',
+                riskLevel: 'medium',
+                revision: 2,
+                sessionId: body.sessionId || 'sess-1',
+                where: { domain: 'erp.example.com', windowTitle: 'ERP Tab' },
+                whatToDo: { headline: 'Paused by user', instruction: 'Finish manual step' },
+              };
+              window.__handoffSnapshot = { ok: true, state: 'paused_by_user', privacyCurtain: true, active: rec, current: rec, bySession: {}, revision: 2 };
+              return jsonRes(200, { ok: true, state: 'paused_by_user', handoff: rec });
+            }
+            if (body.op === 'focus') return jsonRes(200, { ok: true, focused: true, handoff: window.__handoffSnapshot.active });
+            if (body.op === 'complete' || body.op === 'approve_once' || body.op === 'stop') {
+              const manual = window.__nextCompleteManualResume === true;
+              window.__nextCompleteManualResume = false;
+              window.__handoffSnapshot = { ok: true, state: 'idle', privacyCurtain: false, active: null, current: null, bySession: {}, revision: 3 };
+              return jsonRes(200, {
+                ok: true,
+                state: 'idle',
+                manualResumeRequired: manual,
+                manualResumePrompt: manual ? 'Resume and inspect current page without re-submitting.' : undefined,
+              });
+            }
+          }
+        }
+
+        if (u.startsWith('/dsh-computer-use-win/api/doctor')) {
+          if (headers['x-wcu-request'] !== '1') return jsonRes(403, { ok: false, error: 'FORBIDDEN' });
+          if (method === 'GET') return jsonRes(200, window.__doctorState);
+          if (method === 'POST' && body.op === 'fix') {
+            window.__doctorState = {
+              ...window.__doctorState,
+              overall: 'ok',
+              summaryCounts: { ok: 4, warn: 0, error: 0 },
+              layers: window.__doctorState.layers.map((l) => ({ ...l, status: 'ok', fix: null, askDshPromptKey: null })),
+              fixActions: [],
+            };
+            return jsonRes(200, window.__doctorState);
+          }
+        }
+
+        if (u.startsWith('/dsh-computer-use-win/api/experience')) {
+          if (headers['x-wcu-request'] !== '1') return jsonRes(403, { ok: false, error: 'FORBIDDEN' });
+          if (method === 'GET') return jsonRes(200, window.__experienceState);
+          if (method === 'POST') {
+            if (body.op === 'edit-note') {
+              const app = window.__experienceState.apps.find((a) => a.key === body.key);
+              const note = app?.notes.find((n) => n.id === body.id);
+              if (note) { note.text = body.text; note.kind = body.kind; }
+              return jsonRes(200, { ok: true });
+            }
+            if (body.op === 'create-note') {
+              let app = window.__experienceState.apps.find((a) => a.key === body.key);
+              if (!app) {
+                app = { key: body.key, label: body.label || body.key, notes: [] };
+                window.__experienceState.apps.push(app);
+              }
+              app.notes.push({ id: 'n-new-' + (app.notes.length + 1), text: body.text, kind: body.kind || 'do', source: 'user', shown: 0, wins: 0, off: false });
+              window.__experienceState.notes += 1;
+              return jsonRes(200, { ok: true });
+            }
+            return jsonRes(200, { ok: true });
+          }
+        }
+
+        if (u.startsWith('/dsh-computer-use-win/api/workflows')) {
+          if (headers['x-wcu-request'] !== '1') return jsonRes(403, { ok: false, error: 'FORBIDDEN' });
+          if (method === 'GET') {
+            if (u.includes('op=list')) return jsonRes(200, { ok: true, workflows: window.__experienceState.workflows, drafts: window.__drafts, pendingDriftTotal: 1 });
+            if (u.includes('op=detail')) return jsonRes(200, window.__workflowDetail);
+            if (u.includes('op=draft-detail')) return jsonRes(200, { ok: true, draftDigest: 'sha256:dr1', draft: { ...(window.__drafts[0] || { draftId: 'draft-1', title: 'Draft Login Check', expectedOrigin: 'https://erp.example.com' }), steps: [{ type: 'navigate', urlTemplate: 'https://erp.example.com' }, { type: 'click', textHint: 'Submit' }] } });
+            if (u.includes('op=export')) return jsonRes(200, { ok: true, filename: 'submit-expense.dsh-workflow.json', bundle: { schemaVersion: 'dsh-workflow-bundle/v1', workflow: { name: 'submit-expense' } } });
+          }
+          if (method === 'POST') {
+            if (body.op === 'draft-from-turn') {
+              const d = { draftId: 'draft-turn-42', title: 'Turn 42 Flow', expectedOrigin: 'https://erp.example.com', stepCount: 2, steps: [{ type: 'click', textHint: 'Go' }] };
+              window.__drafts = [d];
+              return jsonRes(200, { ok: true, draftId: d.draftId, stepCount: 2, draft: d });
+            }
+            if (body.op === 'workflow-repin') {
+              window.__workflowDetail.driftLogs = [];
+              window.__experienceState.workflows[0].pendingDriftCount = 0;
+              return jsonRes(200, { ok: true });
+            }
+            if (body.op === 'workflow-values-ref') {
+              if (body.values && Object.hasOwn(body.values, 'otpCode')) {
+                return jsonRes(400, { ok: false, error: 'SENSITIVE_PARAM_REJECTED' });
+              }
+              return jsonRes(200, {
+                ok: true,
+                valuesRef: 'wval_77aabbcc',
+                triggerPrompt: 'Run saved workflow "submit-expense" with valuesRef=wval_77aabbcc (do not print parameter values).',
+              });
+            }
+            if (body.op === 'import-preview') {
+              return jsonRes(200, {
+                ok: true,
+                previewToken: 'ptok_9988',
+                summary: { title: 'Imported Chrome Flow' },
+                permissions: {
+                  origins: ['https://portal.example.com'],
+                  stepCount: 4,
+                  riskySteps: [3],
+                  manualBarriers: [2],
+                  fragileSteps: [],
+                  nameConflict: false,
+                },
+              });
+            }
+            if (body.op === 'import-commit') {
+              window.__experienceState.workflows.push({
+                name: body.name || 'Imported Chrome Flow',
+                version: 2,
+                origin: 'https://portal.example.com',
+                stepCount: 4,
+                aliases: body.aliases || [],
+                hasRiskySteps: true,
+                disabled: false,
+                revision: 'rev-2',
+                digest: 'sha256:wf2',
+              });
+              return jsonRes(200, { ok: true, name: body.name });
+            }
+            if (body.op === 'draft-promote' || body.op === 'draft-discard') {
+              window.__drafts = [];
+              return jsonRes(200, { ok: true });
+            }
+          }
+        }
+
+        if (u.startsWith('/dsh-computer-use-win/api/recipes')) {
+          if (headers['x-wcu-request'] !== '1') return jsonRes(403, { ok: false, error: 'FORBIDDEN' });
+          if (method === 'GET') {
+            if (u.includes('op=list')) return jsonRes(200, { ok: true, recipes: window.__recipes });
+            if (u.includes('op=detail')) return jsonRes(200, { ok: true, site: 'github-issues', manifest: { description: 'Read-only GitHub issues helper', commands: { 'list-open': { summary: 'List open issues' } } } });
+          }
+          if (method === 'POST') {
+            if (body.op === 'dry-run') return jsonRes(200, { ok: true, steps: [{ type: 'navigate' }, { type: 'extract' }], previewUrls: ['https://github.com/org/repo/issues'] });
+            if (body.op === 'eject') { window.__recipes[0].source = 'override'; return jsonRes(200, { ok: true }); }
+            if (body.op === 'reset') { window.__recipes[0].source = 'builtin'; return jsonRes(200, { ok: true }); }
+          }
+        }
+
+        if (u.startsWith('/dsh-computer-use-win/api/turn-report') && method === 'POST') {
+          if (headers['x-wcu-request'] !== '1') return jsonRes(403, { ok: false, error: 'FORBIDDEN' });
+          return jsonRes(200, {
+            ok: true,
+            format: 'html',
+            fileName: 'dsh-turn-report-20261212.html',
+            filePath: 'C:/Users/me/Downloads/dsh-turn-report-20261212.html',
+            opened: false,
+            stepCount: body.calls?.length || 0,
+            html: '<!doctype html><html><body>Turn Report</body></html>',
+          });
+        }
+
+        if (u.startsWith('/dsh-computer-use-win/api/diagnostics') && method === 'POST') {
+          if (headers['x-wcu-request'] !== '1') return jsonRes(403, { ok: false, error: 'FORBIDDEN' });
+          return jsonRes(200, { ok: true, fileName: 'wcu-diag-070.zip', filePath: 'C:/Users/me/Downloads/wcu-diag-070.zip', issueOpened: false });
+        }
+
+        if (u.startsWith('/dsh-computer-use-win/api/session-tools')) {
+          return jsonRes(200, { ok: true, sessionId: 'sess-1', computerUse: true, browser: true, globalComputerUse: true, globalBrowser: true });
+        }
+
+        return jsonRes(404, {});
+      };
+
+      window.writes = [];
+      window.listeners = new Set();
+      window.snapshot = {
+        value: {
+          computerUseEnabled: true,
+          browserEnabled: true,
+          showChatControls: true,
+          desktopTarget: 'quiet',
+          browserExtension: true,
+          learningMode: 'explicit',
+          mode: 'lite',
+          preventSleepDuringTasks: false,
+          indicatorEnabled: true,
+          indicatorText: 'DSH 正在控制电脑',
+          indicatorPosition: 'top',
+          indicatorIdleMs: 800,
+          stopShortcut: '',
+        },
+        revision: 1,
+        writable: true,
+      };
+      window.scope = {
+        getSnapshot: () => window.snapshot,
+        subscribe: (fn) => { window.listeners.add(fn); return () => window.listeners.delete(fn); },
+        load: async () => {},
+        mutate: async (ops, revision) => {
+          if (revision !== window.snapshot.revision) return false;
+          window.writes.push(ops);
+          const value = { ...window.snapshot.value };
+          for (const op of ops) {
+            if (op.op === 'unset') delete value[op.path[0]];
+            else value[op.path[0]] = JSON.parse(JSON.stringify(op.value));
+          }
+          window.snapshot = { ...window.snapshot, value, revision: window.snapshot.revision + 1 };
+          for (const fn of window.listeners) fn();
+          return true;
+        },
+      };
+
+      window.slotsMap = new Map();
+      window.effects = [];
+      window.sidebarTabs = [];
+      window.sidebarDisposed = 0;
+
+      window.makeCtx = (betterSidebarMode) => {
+        const slots = {
+          inject: (_name, factory) => {
+            const out = factory();
+            if (out && typeof out.next === 'function') for (const _ of out) {}
+          },
+          register: (entry, component) => {
+            window.slotsMap.set(entry.name + ':' + (entry.key || entry.id || ''), { entry, component });
+            return () => {};
+          },
+        };
+        const ctx = {
+          effect: (fn) => {
+            const cleanup = fn();
+            if (typeof cleanup === 'function') window.effects.push(cleanup);
+          },
+          locale: {
+            register: (_ns, dict) => { window.dictionary = dict; return () => {}; },
+            bind: () => (key) => window.dictionary.zh[key] ?? key,
+          },
+          slots,
+          uiConversation: { events: { register: () => () => {} } },
+          configForms: {
+            get: () => window.scope,
+            describe: () => ({ acceptView: () => {}, load: async () => {} }),
+          },
+          inject: (names, fn) => {
+            if (names.includes('uiConversation') || names.includes('configForms')) fn(ctx);
+          },
+        };
+        if (betterSidebarMode === 'present') {
+          ctx.betterSidebar = {
+            registerTab: (tab) => {
+              window.sidebarTabs.push(tab);
+              return () => { window.sidebarDisposed += 1; };
+            },
+          };
+        } else if (betterSidebarMode === 'throws') {
+          ctx.betterSidebar = {
+            registerTab: () => { throw new Error('Simulated incompatible betterSidebar'); },
+          };
+        }
+        return ctx;
+      };
+
+      // Suite 8 pre-check: missing & throwing betterSidebar must not throw
+      window.clientModule.apply(window.makeCtx('missing'));
+      window.clientModule.apply(window.makeCtx('throws'));
+      for (const c of window.effects.splice(0)) c();
+
+      // Strict Cordis Proxy regression: real DSH Desktop 2.0 throws on accessing
+      // uninjected ctx properties (e.g. ctx.composer / ctx.betterSidebar).
+      const allowedProps = new Set(['effect', 'inject', 'locale', 'slots', 'get', 'reflect']);
+      const baseStrict = window.makeCtx('missing');
+      const strictServices = new Map();
+      baseStrict.get = (name) => strictServices.get(name);
+      baseStrict.reflect = { get: (name) => strictServices.get(name) };
+      const strictCordisCtx = new Proxy(baseStrict, {
+        get(target, prop, receiver) {
+          if (typeof prop === 'symbol' || allowedProps.has(prop)) return Reflect.get(target, prop, receiver);
+          throw new Error('cannot get property "' + String(prop) + '" without inject');
+        },
+      });
+      window.clientModule.apply(strictCordisCtx);
+      for (const c of window.effects.splice(0)) c();
+
+      // Also verify strict Cordis Proxy WITHOUT ctx.get() still fails safe.
+      const bareStrict = window.makeCtx('missing');
+      const bareStrictProxy = new Proxy(bareStrict, {
+        get(target, prop, receiver) {
+          if (typeof prop === 'symbol' || prop === 'effect' || prop === 'inject' || prop === 'locale' || prop === 'slots') {
+            return Reflect.get(target, prop, receiver);
+          }
+          throw new Error('cannot get property "' + String(prop) + '" without inject');
+        },
+      });
+      window.clientModule.apply(bareStrictProxy);
+      for (const c of window.effects.splice(0)) c();
+
+      // Primary apply with present betterSidebar
+      window.mainCtx = window.makeCtx('present');
+      window.clientModule.apply(window.mainCtx);
+
+      window.tZh = (key) => window.dictionary.zh[key] ?? key;
+      window.root = window.__ReactDOMClient.createRoot(document.getElementById('app'));
+      window.extraRoot = window.__ReactDOMClient.createRoot(document.getElementById('extra'));
+      const settingsSlot = window.slotsMap.get('settings.section:computer-use');
+      window.root.render(window.__React.createElement(settingsSlot.component, { ...settingsSlot.entry.inject(), t: window.tZh }));
+      void 0;
+    `);
+
+    // =========================================================================
+    // Suite 1: 3-tier presets diff preview + 6 sections invariant + density + preventSleepDuringTasks
+    // =========================================================================
+    await waitFor("document.querySelector('[data-wincu-presets]') && document.querySelectorAll('[data-wincu-settings]>section').length === 6");
+    const layoutCheck = await evalJs(`({
+      sections: document.querySelectorAll('[data-wincu-settings]>section').length,
+      grids: Array.from(document.querySelectorAll('[data-wincu-settings] .wcu-grid')).map(g => g.children.length),
+      takeoverFields: document.querySelectorAll('[data-wincu-takeover] .wcu-fields > *').length,
+      presetButtons: document.querySelectorAll('[data-wincu-preset]').length,
+    })`);
+    assert.equal(layoutCheck.sections, 6, 'Settings page keeps exact 6 original <section> cards');
+    assert.deepEqual(layoutCheck.grids, [4, 2, 2, 2, 6, 2, 4], 'Settings .wcu-grid child counts stay strictly invariant');
+    assert.equal(layoutCheck.takeoverFields, 10, 'Takeover .wcu-fields keeps exact 10 fields');
+    assert.equal(layoutCheck.presetButtons, 3, 'Three scene preset buttons render');
+
+    // Preview privacy_isolated preset: must NOT write to backend before clicking Apply
+    await evalJs("document.querySelector('[data-wincu-preset=\"privacy_isolated\"]').click()");
+    await waitFor("document.querySelector('[data-wincu-preset-preview]')");
+    const previewCheck = await evalJs(`({
+      writesBeforeApply: window.writes.length,
+      diffText: document.querySelector('[data-wincu-preset-preview]').textContent,
+      hasNoExtTierNote: document.querySelector('[data-wincu-preset-preview]').textContent.includes('不会改动扩展侧授权档位'),
+    })`);
+    assert.equal(previewCheck.writesBeforeApply, 0, 'Previewing a scene preset must never write to disk');
+    assert.equal(previewCheck.hasNoExtTierNote, true, 'Preset diff preview reminds user extension tiers are untouched');
+
+    // Apply privacy preset in a single commit
+    await evalJs("document.querySelector('[data-wincu-preset-apply]').click()");
+    await waitFor("window.writes.length === 1 && !document.querySelector('[data-wincu-preset-preview]')");
+    const appliedCheck = await evalJs(`({
+      writes: window.writes.length,
+      browserExtension: window.snapshot.value.browserExtension,
+      learningMode: window.snapshot.value.learningMode,
+      wroteAnyTier: window.writes[0].some(op => /tier/i.test(String(op.path[0]))),
+    })`);
+    assert.equal(appliedCheck.writes, 1, 'Applying preset writes in a single batched mutation');
+    assert.equal(appliedCheck.browserExtension, false, 'Privacy preset disables browserExtension');
+    assert.equal(appliedCheck.learningMode, 'off', 'Privacy preset turns off learningMode');
+    assert.equal(appliedCheck.wroteAnyTier, false, 'Preset never writes extension tier keys');
+
+    // Density switch stores preference in localStorage only (no backend write)
+    await evalJs("document.querySelector('[data-wincu-density=\"full\"]').click()");
+    await waitFor("document.querySelector('[data-wincu-settings]').getAttribute('data-density') === 'full'");
+    assert.equal(await evalJs("window.localStorage.getItem('wcu.settingsViewDensity.v1')"), 'full', 'Density persisted to localStorage');
+    assert.equal(await evalJs("window.writes.length"), 1, 'Density toggle never writes backend settings schema');
+
+    // preventSleepDuringTasks switch writes to backend schema
+    await evalJs("document.getElementById('wincu-page-preventSleepDuringTasks').click()");
+    await waitFor("window.snapshot.value.preventSleepDuringTasks === true");
+
+    // =========================================================================
+    // Suite 2: 4-Layer Doctor dashboard (issues-only by default, optional show-all, explicit fix + Ask DSH)
+    // =========================================================================
+    await waitFor("document.querySelectorAll('[data-wincu-doctor-layer]').length === 2");
+    const doctorInit = await evalJs(`({
+      overall: document.querySelector('[data-wincu-doctor]').getAttribute('data-wincu-doctor'),
+      layerIds: [...document.querySelectorAll('[data-wincu-doctor-layer]')].map(n => n.getAttribute('data-wincu-doctor-layer')),
+      postFixesBeforeClick: window.__apiCalls.filter(c => c.url.includes('/api/doctor') && c.method === 'POST').length,
+      hasAskDshPipe: Boolean(document.querySelector('[data-wincu-doctor-ask-dsh=\"extension_pipe\"]')),
+    })`);
+    assert.equal(doctorInit.overall, 'error', 'Doctor shows error overall when Layer 2 fails');
+    assert.deepEqual(doctorInit.layerIds, ['extension_pipe', 'extension_connection'], 'Doctor shows only problematic layers by default');
+    assert.equal(doctorInit.postFixesBeforeClick, 0, 'Initial Doctor load is strictly read-only');
+    assert.equal(doctorInit.hasAskDshPipe, true, 'Layer 2 exposes copyable Ask DSH prompt');
+
+    // Expanding all layers reveals healthy layers too; toggling again returns to issues only
+    await evalJs("document.querySelector('[data-wincu-doctor-toggle]').click()");
+    await waitFor("document.querySelectorAll('[data-wincu-doctor-layer]').length === 4");
+    await evalJs("document.querySelector('[data-wincu-doctor-toggle]').click()");
+    await waitFor("document.querySelectorAll('[data-wincu-doctor-layer]').length === 2");
+
+    // Copy Ask DSH prompt
+    await evalJs("document.querySelector('[data-wincu-doctor-ask-dsh=\"extension_pipe\"]').click()");
+    await waitFor("window.__copiedTexts.length >= 1");
+    assert.match(await evalJs("window.__copiedTexts.at(-1)"), /DACL|管道|Native Messaging/i, 'Copied Ask DSH prompt targets pipe diagnosis');
+
+    // Recheck triggers GET ?fresh=1
+    await evalJs("document.querySelector('[data-wincu-doctor-recheck]').click()");
+    await waitFor("window.__apiCalls.some(c => c.url === '/dsh-computer-use-win/api/doctor?fresh=1' && c.method === 'GET' && c.headers['x-wcu-request'] === '1')");
+
+    // Explicit one-click fix sends POST op:'fix' and turns dashboard green (collapsing layer cards)
+    await evalJs("document.querySelector('[data-wincu-doctor-fix=\"fix_native_host\"]').click()");
+    await waitFor("document.querySelector('[data-wincu-doctor]').getAttribute('data-wincu-doctor') === 'ok' && document.querySelectorAll('[data-wincu-doctor-layer]').length === 0");
+    const fixCall = await evalJs("window.__apiCalls.find(c => c.url === '/dsh-computer-use-win/api/doctor' && c.method === 'POST')");
+    assert.deepEqual(fixCall.body, { op: 'fix', action: 'fix_native_host', layer: 2 });
+    // Dismiss button hides the all-healthy confirmation bar completely
+    await evalJs("document.querySelector('[data-wincu-doctor-close]').click()");
+    await waitFor("!document.querySelector('[data-wincu-doctor]')");
+
+    // =========================================================================
+    // Suite 6: Learned dual-tab GUI workbench (steps/stability/drift/valuesRef/import/recipes/notes)
+    // =========================================================================
+    await evalJs("document.querySelector('[data-wincu-learned-view]').click()");
+    await waitFor("document.querySelector('[data-wincu-workflow=\"submit-expense\"]') && document.querySelector('[data-wincu-recipe=\"github-issues\"]')");
+
+    // Expand steps + stability badges + pending drift -> apply repin
+    await evalJs("document.querySelector('[data-wincu-workflow-steps=\"submit-expense\"]').click()");
+    await waitFor("document.querySelectorAll('[data-wincu-step-stability]').length === 3 && document.querySelector('[data-wincu-workflow-repin=\"dr-1\"]')");
+    await evalJs("document.querySelector('[data-wincu-workflow-repin=\"dr-1\"]').click()");
+    await waitFor("window.__apiCalls.some(c => c.url.includes('/api/workflows') && c.body?.op === 'workflow-repin' && c.body?.action === 'apply')");
+
+    // Export portable bundle
+    await evalJs("document.querySelector('[data-wincu-workflow-export=\"submit-expense\"]').click()");
+    await waitFor("window.__apiCalls.some(c => c.url.includes('/api/workflows?op=export')) && window.__downloads.length >= 1");
+
+    // Run workflow dialog: mint zero-plaintext valuesRef (must omit sensitive param & never echo plaintext!)
+    await evalJs("document.querySelector('[data-wincu-workflow-run=\"submit-expense\"]').click()");
+    await waitFor("document.querySelector('[data-wincu-wf-run-dialog=\"submit-expense\"]') && document.querySelector('[data-wincu-wf-param=\"orderCode\"]')");
+    assert.equal(await evalJs("Boolean(document.querySelector('[data-wincu-wf-param-sensitive=\"otpCode\"]'))"), true, 'Sensitive parameter displays manual-entry notice');
+    assert.equal(await evalJs("Boolean(document.querySelector('[data-wincu-wf-param=\"otpCode\"]'))"), false, 'Sensitive parameter renders no text input');
+    await evalJs(`
+      (() => {
+        const inp = document.querySelector('[data-wincu-wf-param="orderCode"]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(inp, 'SECRET_PLAIN_ORDER_8899');
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })();
+    `);
+    await evalJs("document.querySelector('[data-wincu-wf-mint]').click()");
+    await waitFor("document.querySelector('[data-wincu-wf-issued=\"wval_77aabbcc\"]')");
+    const mintedPrompt = await evalJs("document.querySelector('[data-wincu-wf-trigger-prompt]').textContent");
+    assert.match(mintedPrompt, /valuesRef=wval_77aabbcc/, 'Trigger prompt carries valuesRef token');
+    assert.doesNotMatch(mintedPrompt, /SECRET_PLAIN_ORDER_8899/, 'Trigger prompt contains ZERO plaintext parameter values');
+    const mintCall = await evalJs("window.__apiCalls.find(c => c.url.includes('/api/workflows') && c.body?.op === 'workflow-values-ref')");
+    assert.equal(mintCall.body.values.orderCode, 'SECRET_PLAIN_ORDER_8899');
+    assert.equal('otpCode' in mintCall.body.values, false, 'Sensitive parameter never sent to workflow-values-ref');
+    await evalJs("document.querySelector('[data-wincu-wf-run-dialog] > .wcu-dialog-actions button').click()");
+    await waitFor("!document.querySelector('[data-wincu-wf-run-dialog]')");
+
+    // Import workflow dialog: preview -> commit
+    await evalJs("document.querySelector('[data-wincu-wf-import]').click()");
+    await waitFor("document.querySelector('[data-wincu-wf-import-dialog]')");
+    await evalJs(`
+      (() => {
+        const ta = document.querySelector('[data-wincu-wf-import-json]');
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(ta, JSON.stringify({ title: 'Chrome Flow', steps: [{ type: 'navigate', url: 'https://portal.example.com' }] }));
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      })();
+    `);
+    await evalJs("document.querySelector('[data-wincu-wf-import-preview]').click()");
+    await waitFor("document.querySelector('[data-wincu-wf-import-summary]')");
+    const summaryTxt = await evalJs("document.querySelector('[data-wincu-wf-import-summary]').textContent");
+    assert.match(summaryTxt, /portal\.example\.com/, 'Import preview displays target origins');
+    await evalJs("document.querySelector('[data-wincu-wf-import-commit]').click()");
+    await waitFor("!document.querySelector('[data-wincu-wf-import-dialog]') && window.__apiCalls.some(c => c.body?.op === 'import-commit' && c.body?.previewToken === 'ptok_9988')");
+
+    // Site recipes: dry-run, eject -> reset
+    await evalJs("document.querySelector('[data-wincu-recipe-dryrun=\"github-issues\"]').click()");
+    await waitFor("document.querySelector('[data-wincu-recipe-status=\"github-issues\"]')");
+    await evalJs("document.querySelector('[data-wincu-recipe-eject=\"github-issues\"]').click()");
+    await waitFor("document.querySelector('[data-wincu-recipe-reset=\"github-issues\"]')");
+    await evalJs("document.querySelector('[data-wincu-recipe-reset=\"github-issues\"]').click()");
+    await waitFor("document.querySelector('[data-wincu-recipe-eject=\"github-issues\"]')");
+
+    // Switch to Notes tab: verify attribution stats, edit-note, create-note
+    await evalJs("document.querySelector('[data-wincu-learned-tab=\"notes\"]').click()");
+    await waitFor("!document.querySelector('[data-wincu-learned-panel=\"notes\"]').hidden");
+    assert.match(await evalJs("document.querySelector('[data-wincu-app-stats=\"web:erp.example.com\"]').textContent"), /5.*4/, 'Notes tab displays app-level attribution stats');
+
+    await evalJs("document.querySelector('[data-wincu-note-edit=\"n-1\"]').click()");
+    await waitFor("document.querySelector('[data-wincu-note-edit-text=\"n-1\"]')");
+    await evalJs(`
+      (() => {
+        const inp = document.querySelector('[data-wincu-note-edit-text="n-1"]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(inp, 'Updated ERP tip');
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })();
+    `);
+    await evalJs("document.querySelector('[data-wincu-note-edit-save=\"n-1\"]').click()");
+    await waitFor("window.__apiCalls.some(c => c.url.includes('/api/experience') && c.body?.op === 'edit-note' && c.body?.text === 'Updated ERP tip') && !document.querySelector('[data-wincu-note-edit-text=\"n-1\"]') && !document.querySelector('[data-wincu-note-create-open]')?.disabled");
+
+    await evalJs("document.querySelector('[data-wincu-note-create-open]').click()");
+    await waitFor("document.querySelector('[data-wincu-note-new-key]')");
+    await evalJs(`
+      (() => {
+        const setVal = (sel, v) => {
+          const el = document.querySelector(sel);
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        setVal('[data-wincu-note-new-key]', 'win:notepad');
+        setVal('[data-wincu-note-new-label]', 'Notepad');
+        setVal('[data-wincu-note-new-text]', 'Press Ctrl+S before closing');
+      })();
+    `);
+    await evalJs("document.querySelector('[data-wincu-note-create-save]').click()");
+    await waitFor("window.__apiCalls.some(c => c.url.includes('/api/experience') && c.body?.op === 'create-note' && c.body?.key === 'win:notepad')");
+
+    // =========================================================================
+    // Suite 3: Global HandoffDock Portal + TaskCard synchronized handoff card + 4 buttons + manual resume
+    // =========================================================================
+    await evalJs(`
+      (() => {
+        const activeRec = {
+          handoffId: 'hf-pay-1',
+          state: 'awaiting_human',
+          privacyCurtain: true,
+          outcomeState: 'not_dispatched',
+          riskLevel: 'high',
+          allowApproveOnce: true,
+          suspendMode: 'in_turn_wait',
+          revision: 5,
+          sessionId: 'sess-1',
+          where: { domain: 'pay.example.com', title: 'Checkout', browserApp: 'Edge' },
+          whatToDo: {
+            headline: 'Confirm bank wire transfer',
+            instruction: 'Review amount and authorize transfer',
+            riskHighlights: {
+              targetControl: 'Confirm Wire Button',
+              destination: 'https://pay.example.com/wire',
+              outboundSummary: ['Recipient: Acme Corp', 'Amount: CNY 12,000'],
+              irreversibleConsequence: 'Funds transfer cannot be undone',
+            },
+          },
+        };
+        window.__handoffSnapshot = { ok: true, state: 'awaiting_human', privacyCurtain: true, active: activeRec, current: activeRec, bySession: {}, revision: 5 };
+        window.__wcuTestHooks.handoffClientStore.applySnapshot(window.__handoffSnapshot);
+
+        const TaskCard = window.slotsMap.get('conversation.chat.node:wincu-tasks').component;
+        const SeriesRow = window.slotsMap.get('conversation.chat.node:wincu-series').component;
+        const WincuCmd = window.slotsMap.get('conversation.chat.commandview:wincu').component;
+        const ChatControls = window.slotsMap.get('conversation.input.left:wincu-session-tools').component;
+        window.__components = { TaskCard, SeriesRow, WincuCmd, ChatControls };
+
+        const taskNode = {
+          visibility: 'visible',
+          data: {
+            sessionId: 'sess-1',
+            ended: false,
+            calls: [{ id: 'c1', name: 'mcp__wincu__windows_computer_use_click', args: { plan: ['Open checkout', 'Confirm transfer'], task: 2 }, seq: 1, status: 'working' }],
+          },
+        };
+        window.extraRoot.render(window.__React.createElement(TaskCard, { node: taskNode, t: window.tZh }));
+      })();
+    `);
+    await waitFor("document.querySelector('#wcu-handoff-dock-root [data-wincu-handoff-dock]') && document.querySelector('[data-wincu-tasks] [data-wincu-handoff=\"hf-pay-1\"]')");
+    const handoffDom = await evalJs(`({
+      dockPresent: Boolean(document.querySelector('#wcu-handoff-dock-root [data-wincu-handoff="hf-pay-1"]')),
+      privacy: document.querySelector('#wcu-handoff-dock-root [data-wincu-handoff-privacy]').getAttribute('data-wincu-handoff-privacy'),
+      outcome: document.querySelector('#wcu-handoff-dock-root [data-wincu-handoff-outcome]').getAttribute('data-wincu-handoff-outcome'),
+      hasRiskBox: Boolean(document.querySelector('#wcu-handoff-dock-root [data-wincu-handoff-risk]')),
+      hasApproveOnce: Boolean(document.querySelector('#wcu-handoff-dock-root [data-wincu-handoff-action="approve_once"]')),
+    })`);
+    assert.equal(handoffDom.dockPresent, true, 'HandoffDock auto-mounts into #wcu-handoff-dock-root when shell.overlay is not rendered');
+    assert.equal(handoffDom.privacy, 'on', 'Privacy curtain badge visible');
+    assert.equal(handoffDom.outcome, 'not_dispatched', 'Not-dispatched state rendered distinctly');
+    assert.equal(handoffDom.hasRiskBox, true, 'High-risk highlight box rendered');
+    assert.equal(handoffDom.hasApproveOnce, true, 'Class B approve_once button rendered');
+
+    // Verify focus -> approve_once -> complete (with manual resume prompt) -> stop
+    await evalJs("document.querySelector('#wcu-handoff-dock-root [data-wincu-handoff-action=\"focus\"]').click()");
+    await waitFor("window.__apiCalls.some(c => c.url === '/dsh-computer-use-win/api/handoff' && c.body?.op === 'focus' && c.body?.handoffId === 'hf-pay-1')");
+
+    await evalJs("document.querySelector('#wcu-handoff-dock-root [data-wincu-handoff-action=\"approve_once\"]').click()");
+    await waitFor("window.__apiCalls.some(c => c.url === '/dsh-computer-use-win/api/handoff' && c.body?.op === 'approve_once' && c.body?.handoffId === 'hf-pay-1')");
+
+    // Re-push active handoff to verify complete + manual resume prompt copy
+    await evalJs(`
+      (() => {
+        const rec2 = { handoffId: 'hf-pay-2', state: 'awaiting_human', privacyCurtain: true, outcomeState: 'not_dispatched', riskLevel: 'high', revision: 6, sessionId: 'sess-1', where: { domain: 'pay.example.com' }, whatToDo: { headline: 'Sign in', instruction: 'Finish 2FA' } };
+        window.__handoffSnapshot = { ok: true, state: 'awaiting_human', privacyCurtain: true, active: rec2, current: rec2, bySession: {}, revision: 6 };
+        window.__wcuTestHooks.handoffClientStore.applySnapshot(window.__handoffSnapshot);
+      })();
+    `);
+    await waitFor("document.querySelector('#wcu-handoff-dock-root [data-wincu-handoff=\"hf-pay-2\"]')");
+    await evalJs("window.__nextCompleteManualResume = true; document.querySelector('#wcu-handoff-dock-root [data-wincu-handoff-action=\"complete\"]').click()");
+    await waitFor("document.querySelector('#wcu-handoff-dock-root [data-wincu-handoff-manual-resume]')");
+    await evalJs("document.querySelector('#wcu-handoff-dock-root [data-wincu-handoff-copy-resume]').click()");
+    await waitFor("window.__copiedTexts.some(x => x.includes('Resume and inspect'))");
+
+    // Verify dispatched_unverified + turn_ended_manual_resume + stop action
+    await evalJs(`
+      (() => {
+        const dispRec = {
+          handoffId: 'hf-disp-2',
+          state: 'awaiting_human',
+          privacyCurtain: true,
+          outcomeState: 'dispatched_unverified',
+          riskLevel: 'medium',
+          allowApproveOnce: false,
+          suspendMode: 'turn_ended_manual_resume',
+          revision: 7,
+          sessionId: 'sess-1',
+          where: { domain: 'mail.example.com' },
+          whatToDo: { headline: 'Verify message status', instruction: 'Check Sent folder' },
+        };
+        window.__wcuTestHooks.handoffClientStore.applySnapshot({ state: 'awaiting_human', privacyCurtain: true, active: dispRec, current: dispRec, revision: 7 });
+      })();
+    `);
+    await waitFor("document.querySelector('#wcu-handoff-dock-root [data-wincu-handoff-outcome=\"dispatched_unverified\"]') && document.querySelector('#wcu-handoff-dock-root [data-wincu-handoff-manual-resume]')");
+    await evalJs("document.querySelector('#wcu-handoff-dock-root [data-wincu-handoff-action=\"stop\"]').click()");
+    await waitFor("window.__apiCalls.some(c => c.url === '/dsh-computer-use-win/api/handoff' && c.body?.op === 'stop' && c.body?.handoffId === 'hf-disp-2')");
+
+    // Verify shell.overlay deduplication when host actually renders shell.overlay
+    await evalJs(`
+      (() => {
+        const rec = { handoffId: 'hf-dedup-3', state: 'paused_by_user', privacyCurtain: true, outcomeState: 'not_dispatched', revision: 8, where: { domain: 'a.example.com' }, whatToDo: { headline: 'Paused', instruction: 'Resume' } };
+        window.__wcuTestHooks.handoffClientStore.applySnapshot({ state: 'paused_by_user', privacyCurtain: true, active: rec, current: rec, revision: 8 });
+        const OverlaySlot = window.slotsMap.get('shell.overlay:wcu-handoff-dock').component;
+        window.extraRoot.render(window.__React.createElement(OverlaySlot, { t: window.tZh }));
+      })();
+    `);
+    await waitFor("document.querySelectorAll('[data-wincu-handoff-dock]').length === 1 && !document.querySelector('#wcu-handoff-dock-root [data-wincu-handoff-dock]')");
+
+    // =========================================================================
+    // Suite 4: WincuCommandRow multi-mode rendering & <!--wcu-cmd:v1:...--> stripping
+    // =========================================================================
+    await evalJs(`
+      (() => {
+        const WincuCmd = window.__components.WincuCmd;
+        const doctorBlock = '<!--wcu-cmd:v1:' + JSON.stringify({ cmd: 'doctor', overall: 'warn', layers: window.__doctorState.layers, fixActions: [] }) + '-->';
+        const pauseBlock = '<!--wcu-cmd:v1:' + JSON.stringify({ cmd: 'pause', state: 'paused_by_user', handoffId: 'hf-dedup-3' }) + '-->';
+        const wfs = Array.from({ length: 10 }, (_, i) => ({ name: 'wf-' + (i + 1), origin: 'https://s' + i + '.example.com', stepCount: 3 }));
+        const wfBlock = '<!--wcu-cmd:v1:' + JSON.stringify({ cmd: 'workflows', count: 10, workflows: wfs }) + '-->';
+        window.extraRoot.render(window.__React.createElement('div', { id: 'cmd-suite' },
+          window.__React.createElement(WincuCmd, { node: { outcome: { kind: 'success', text: '自检结果：WARN\\n' + doctorBlock } }, t: window.tZh }),
+          window.__React.createElement(WincuCmd, { node: { outcome: { kind: 'success', text: '已暂停操控\\n' + pauseBlock } }, t: window.tZh }),
+          window.__React.createElement(WincuCmd, { node: { outcome: { kind: 'success', text: '已保存工作流（10 个）\\n' + wfBlock } }, t: window.tZh }),
+          window.__React.createElement(WincuCmd, { node: { outcome: { kind: 'success', text: 'Desktop Computer Use: ON, Browser Use: ON' } }, t: window.tZh }),
+        ));
+      })();
+    `);
+    await waitFor("document.querySelector('[data-wincu-cmd-kind=\"doctor\"]') && document.querySelector('[data-wincu-cmd-kind=\"workflows\"]')");
+    const cmdCheck = await evalJs(`({
+      rawCommentLeaked: document.getElementById('cmd-suite').textContent.includes('<!--wcu-cmd'),
+      doctorLayers: document.querySelectorAll('[data-wincu-cmd-kind="doctor"] [data-wincu-doctor-layer]').length,
+      wfCount: document.querySelectorAll('[data-wincu-cmd-workflow]').length,
+      moreHint: document.querySelector('[data-wincu-cmd-kind="workflows"]').textContent.includes('2'),
+      legacyRendered: document.getElementById('cmd-suite').textContent.includes('桌面操控 开'),
+    })`);
+    assert.equal(cmdCheck.rawCommentLeaked, false, 'HTML comment tail <!--wcu-cmd:v1:...--> is stripped from rendered text');
+    assert.equal(cmdCheck.doctorLayers, 4, 'WincuCommandRow renders 4-layer Doctor card');
+    assert.equal(cmdCheck.wfCount, 8, 'WincuCommandRow caps inline workflows list to 8 items');
+    assert.equal(cmdCheck.moreHint, true, 'WincuCommandRow notes remaining hidden workflows');
+    assert.equal(cmdCheck.legacyRendered, true, 'Legacy plain /wincu status text still renders cleanly');
+
+    // =========================================================================
+    // Suite 5: ComposerToggle breathing dot & 4 quick-action menu items
+    // =========================================================================
+    await evalJs(`
+      (() => {
+        const ChatControls = window.__components.ChatControls;
+        window.extraRoot.render(window.__React.createElement(ChatControls, { sessionId: 'sess-1', t: window.tZh }));
+      })();
+    `);
+    await waitFor("document.querySelector('[data-wincu-composer-dot=\"handoff\"]')");
+    const composerPre = await evalJs(`({
+      firstBtnIsToggle: document.querySelector('[data-wincu-composer] button')?.hasAttribute('data-wincu-composer-toggle'),
+      labelText: document.querySelector('.wcu-composer-label')?.textContent,
+    })`);
+    assert.equal(composerPre.firstBtnIsToggle, true, 'ComposerToggle keeps toggle button first');
+    assert.equal(composerPre.labelText, 'CUWin · 桌面与浏览器', 'ComposerToggle label reflects CUWin active lanes');
+
+    await evalJs("document.querySelector('[data-wincu-composer-chevron]').click()");
+    await waitFor("document.querySelectorAll('[data-wincu-composer-action]').length === 1");
+    const menuActions = await evalJs("Array.from(document.querySelectorAll('[data-wincu-composer-action]')).map(b => [b.getAttribute('data-wincu-composer-action'), b.textContent])");
+    assert.deepEqual(menuActions.map((x) => x[0]), ['workflows']);
+
+    // Clear handoff state and verify workflows quick-pick dialog
+    await evalJs("window.__wcuTestHooks.handoffClientStore.resetForTest({});");
+    await evalJs("document.querySelector('[data-wincu-composer-action=\"workflows\"]').click()");
+    await waitFor("document.querySelector('[data-wincu-composer-workflows-dialog]')");
+
+    // =========================================================================
+    // Suite 7: SeriesRow offline HTML turn-report export button
+    // =========================================================================
+    await evalJs(`
+      (() => {
+        window.__openedFiles = [];
+        const SeriesRow = window.__components.SeriesRow;
+        const seriesNode = {
+          id: 'turn-42',
+          visibility: 'visible',
+          data: {
+            sessionId: 'sess-1',
+            ended: true,
+            reason: 'completed',
+            calls: [
+              { id: 'c1', name: 'mcp__wincu__windows_computer_use_snapshot', args: {}, seq: 1, status: 'completed', message: { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: '{"ok":true}' }] } },
+              { id: 'c2', name: 'mcp__wincu__windows_computer_use_click', args: { x: 10, y: 20 }, seq: 2, status: 'completed', message: { role: 'tool', toolCallId: 'c2', content: [{ type: 'text', text: '{"ok":true}' }] } },
+            ],
+          },
+        };
+        window.extraRoot.render(window.__React.createElement(SeriesRow, { node: seriesNode, t: window.tZh, openFile: p => window.__openedFiles.push(p) }));
+      })();
+    `);
+    await waitFor("document.querySelector('[data-wincu-turn-report=\"idle\"]')");
+    assert.equal(await evalJs("document.querySelector('.wcu-activity-state').textContent"), '已完成 · 2 步操作', 'SeriesRow summary state text preserved');
+    assert.equal(await evalJs("document.querySelectorAll('[data-wincu-series] li').length"), 2, 'SeriesRow <li> count strictly equals calls.length');
+    assert.equal(await evalJs("document.querySelector('[data-wincu-series]').open"), false, 'SeriesRow starts collapsed');
+    await evalJs("document.querySelector('[data-wincu-turn-report]').click()");
+    await waitFor("document.querySelector('[data-wincu-turn-report-status=\"saved\"]')");
+    const reportBannerVisible = await evalJs("(() => { const b = document.querySelector('[data-wincu-turn-report-status=\"saved\"]'); const d = document.querySelector('[data-wincu-series]'); return Boolean(b && !d.open && !d.contains(b) && b.getBoundingClientRect().height > 0); })()");
+    assert.equal(reportBannerVisible, true, 'Turn report saved banner must stay visible outside collapsed <details>');
+    await evalJs("document.querySelector('[data-wincu-turn-report-open]').click()");
+    assert.equal(await evalJs("window.__openedFiles[0]"), 'C:/Users/me/Downloads/dsh-turn-report-20261212.html');
+
+    // Also verify Save as Workflow on collapsed SeriesRow without Settings panel mounted
+    await evalJs("window.root.render(null)");
+    await waitFor("!document.querySelector('[data-wincu-learned]')");
+    await evalJs("document.querySelector('[data-wincu-save-workflow]').click()");
+    await waitFor("document.querySelector('[data-wincu-save-workflow-status=\"saved\"]')");
+    const wfBannerVisible = await evalJs("(() => { const b = document.querySelector('[data-wincu-save-workflow-status=\"saved\"]'); const d = document.querySelector('[data-wincu-series]'); return Boolean(b && !d.open && !d.contains(b) && b.getBoundingClientRect().height > 0); })()");
+    assert.equal(wfBannerVisible, true, 'Workflow draft saved banner must stay visible outside collapsed <details>');
+    await evalJs("document.querySelector('[data-wincu-save-workflow-open]').click()");
+    await waitFor("document.querySelector('[data-wincu-turn-draft-dialog]') && !document.querySelector('[data-wincu-turn-draft-promote]')?.disabled");
+    await evalJs("document.querySelector('[data-wincu-turn-draft-promote]').click()");
+    await waitFor("document.querySelector('[data-wincu-save-workflow-status=\"promoted\"]')");
+
+    // =========================================================================
+    // Suite 8: Optional DSH-better-sidebar adapter render & clean disposal
+    // =========================================================================
+    const sidebarInfo = await evalJs("({ count: window.sidebarTabs.length, id: window.sidebarTabs[0]?.id })");
+    assert.equal(sidebarInfo.count, 1, 'betterSidebar registers wincu-monitor tab when host supports it');
+    assert.equal(sidebarInfo.id, 'wincu-monitor');
+    await evalJs("window.extraRoot.render(window.sidebarTabs[0].render())");
+    await waitFor("document.querySelector('[data-wincu-sidebar-pane]') && document.querySelector('[data-wincu-sidebar-idle]')");
+    await evalJs("for (const c of window.effects.splice(0)) c();");
+    assert.equal(await evalJs("window.sidebarDisposed"), 1, 'betterSidebar disposer runs cleanly on unmount');
+
+    console.log(JSON.stringify({
+      passed: true,
+      suites: [
+        'presets-diff-and-6-sections',
+        'doctor-4-layers',
+        'handoff-dock-portal-and-taskcard',
+        'wincu-command-row',
+        'composer-toggle-quick-menu',
+        'learned-workbench-valuesRef-import-recipes-notes',
+        'series-row-turn-report',
+        'better-sidebar-optional-adapter',
+      ],
+    }));
+    win.destroy();
+    app.quit();
+  }).catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+}
+
+try {
+  const runnerPath = path.join(root, 'v7-workbench-electron.cjs');
+  await writeFile(runnerPath, '(' + electronRunner.toString() + ')();\n', 'utf8');
+  const env = {
+    ...process.env,
+    ELECTRON_NO_ATTACH_CONSOLE: '1',
+    WCU_V7_TEST_ROOT: root,
+    WCU_REPO_ROOT: REPO_ROOT,
+    WCU_REACT_ENTRY: fileURLToPath(import.meta.resolve('react')),
+    WCU_REACT_DOM_BASE: fileURLToPath(import.meta.resolve('react-dom')),
+    WCU_REACT_DOM_CLIENT: fileURLToPath(import.meta.resolve('react-dom/client')),
+  };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const result = spawnSync(electron, [runnerPath], {
+    env,
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 90000,
+    maxBuffer: 2 * 1024 * 1024,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const lastLine = result.stdout.trim().split(/\r?\n/).at(-1);
+  const parsed = JSON.parse(lastLine);
+  assert.equal(parsed.passed, true);
+  console.log(lastLine);
+} finally {
+  await rm(root, { recursive: true, force: true }).catch(() => {});
+}

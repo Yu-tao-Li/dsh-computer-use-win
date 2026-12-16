@@ -1,0 +1,52 @@
+{
+  "name": "dsh-computer-use-win-harnesses",
+  "version": "0.7.0",
+  "description": "Optional multi-client MCP setup kit (wcu-install) for Windows Computer Use (dsh-computer-use-win). Supports 22 AI harnesses (7 safe JSON merge + 15 snippet-only).",
+  "type": "module",
+  "bin": {
+    "wcu-install": "bin/wcu-install.mjs"
+  },
+  "exports": {
+    ".": "./lib/install-harness.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "bin/wcu-install.mjs",
+    "lib/install-harness.mjs",
+    "templates/antigravity-plugin-rules-default.md",
+    "templates/antigravity-plugin-rules-prefer-external.md",
+    "templates/antigravity-wincu-skill.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "mcp",
+    "computer-use",
+    "windows",
+    "multi-harness",
+    "antigravity",
+    "openclaw",
+    "cursor",
+    "workbuddy"
+  ],
+  "author": "Yu-tao-Li",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Yu-tao-Li/dsh-computer-use-win.git",
+    "directory": "packages/harness-kit"
+  },
+  "bugs": {
+    "url": "https://github.com/Yu-tao-Li/dsh-computer-use-win/issues"
+  },
+  "homepage": "https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.0/docs/multi-harness.md",
+  "engines": {
+    "node": ">=22"
+  },
+  "os": [
+    "win32",
+    "linux"
+  ],
+  "license": "MIT"
+}

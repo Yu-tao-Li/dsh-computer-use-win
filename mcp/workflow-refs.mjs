@@ -10,7 +10,9 @@ export const DEFAULT_REF_TTL_MS = 5 * 60 * 1000;
 export const MAX_REF_TTL_MS = 15 * 60 * 1000;
 const MAX_REF_BYTES = 512 * 1024;
 const MAX_VALUES_BYTES = 262144;
+const CLAIMED_STALE_MS = 60 * 1000;
 const UNC_OR_FILE_URL_RE = /^(?:[\\/]{2}|[\\/]\?[\\/]|file:\/\/)/i;
+const inFlightConsumes = new Set();
 
 const invalidRef = (message) => {
   throw Error('WORKFLOW_REF_INVALID: ' + message);
@@ -48,8 +50,18 @@ export function sweepExpiredRefsSync(env = process.env, now = Date.now()) {
     return;
   }
   for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.startsWith('.')) continue;
+    if (!entry.isFile()) continue;
     const full = path.join(dir, entry.name);
+    if (entry.name.startsWith('.claimed-') || entry.name.startsWith('.pending-')) {
+      try {
+        const info = lstatSync(full);
+        if (info.isFile() && now - info.mtimeMs > CLAIMED_STALE_MS) {
+          unlinkSync(full);
+        }
+      } catch {}
+      continue;
+    }
+    if (!entry.name.endsWith('.json') || entry.name.startsWith('.')) continue;
     try {
       const info = lstatSync(full);
       if (!info.isFile() || info.size > MAX_REF_BYTES) continue;
@@ -117,49 +129,77 @@ function readRefRecordSync(refId, env = process.env) {
   }
 }
 
-async function consumeRefRecord(refId, expectedKind, env = process.env, now = Date.now()) {
+async function consumeRefRecord(refId, expectedKind, env = process.env, now = Date.now(), { taskId, sessionId } = {}) {
   const file = refFilePath(refId, env);
-  let info;
-  try {
-    info = await lstat(file);
-  } catch {
-    invalidRef('reference is missing, expired, or already used.');
+  const claimKey = `${workflowProfileKey(env)}:${refId}`;
+  // Synchronous in-process guard + atomic filesystem rename prevents concurrent
+  // single-use consumption races both within one process and across processes.
+  if (inFlightConsumes.has(claimKey)) {
+    invalidRef('reference is already being consumed.');
   }
-  if (!info.isFile() || info.size > MAX_REF_BYTES) {
-    invalidRef('invalid reference record.');
-  }
-  let parsed;
-  const handle = await open(file, 'r');
+  inFlightConsumes.add(claimKey);
+  const claimed = path.join(workflowRefsDir(env), `.claimed-${refId}-${randomBytes(8).toString('hex')}.json`);
   try {
-    const buf = Buffer.alloc(MAX_REF_BYTES + 1);
-    const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
-    if (bytesRead !== info.size || bytesRead > MAX_REF_BYTES) invalidRef('reference changed while reading.');
+    let preInfo;
     try {
-      parsed = JSON.parse(buf.subarray(0, bytesRead).toString('utf8'));
+      preInfo = await lstat(file);
     } catch {
-      invalidRef('malformed reference record.');
+      invalidRef('reference is missing, expired, or already used.');
     }
+    if (!preInfo.isFile() || preInfo.size > MAX_REF_BYTES) {
+      invalidRef('invalid reference record.');
+    }
+    try {
+      await rename(file, claimed);
+    } catch (err) {
+      if (err?.code === 'ENOENT') invalidRef('reference was already consumed.');
+      throw err;
+    }
+
+    let info;
+    let parsed;
+    try {
+      info = await lstat(claimed);
+      if (!info.isFile() || info.size > MAX_REF_BYTES) {
+        invalidRef('invalid reference record.');
+      }
+      const handle = await open(claimed, 'r');
+      try {
+        const buf = Buffer.alloc(MAX_REF_BYTES + 1);
+        const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+        if (bytesRead !== info.size || bytesRead > MAX_REF_BYTES) invalidRef('reference changed while reading.');
+        try {
+          parsed = JSON.parse(buf.subarray(0, bytesRead).toString('utf8'));
+        } catch {
+          invalidRef('malformed reference record.');
+        }
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      await unlink(claimed).catch(() => {});
+    }
+
+    if (!parsed || typeof parsed !== 'object' || parsed.refId !== refId || parsed.kind !== expectedKind) {
+      invalidRef('reference kind mismatch.');
+    }
+    if (parsed.profileKey !== workflowProfileKey(env)) {
+      invalidRef('reference does not belong to this profile.');
+    }
+    if (parsed.taskId && parsed.taskId !== taskId) {
+      invalidRef('reference does not belong to this task.');
+    }
+    if (parsed.sessionId && parsed.sessionId !== sessionId) {
+      invalidRef('reference does not belong to this session.');
+    }
+    if (!Number.isFinite(parsed.expiresAt) || parsed.expiresAt < now) {
+      invalidRef('reference has expired.');
+    }
+    sweepExpiredRefsSync(env, now);
+    return parsed;
   } finally {
-    await handle.close();
+    inFlightConsumes.delete(claimKey);
   }
-  if (!parsed || typeof parsed !== 'object' || parsed.refId !== refId || parsed.kind !== expectedKind) {
-    invalidRef('reference kind mismatch.');
-  }
-  if (parsed.profileKey !== workflowProfileKey(env)) {
-    invalidRef('reference does not belong to this profile.');
-  }
-  if (!Number.isFinite(parsed.expiresAt) || parsed.expiresAt < now) {
-    await unlink(file).catch(() => {});
-    invalidRef('reference has expired.');
-  }
-  // Single-use: remove atomically before returning contents.
-  try {
-    await unlink(file);
-  } catch (err) {
-    if (err?.code === 'ENOENT') invalidRef('reference was already consumed.');
-    throw err;
-  }
-  return parsed;
 }
 
 function readValuesJsonFile(valuesPath) {
@@ -198,6 +238,7 @@ function readValuesJsonFile(valuesPath) {
 }
 
 const FENCE = String.fromCharCode(96).repeat(3);
+const SUPPORTED_V2_WORKFLOW_KINDS = new Set(['browser_workflow', 'desktop_workflow', 'mixed_workflow']);
 function readSavedCaseSyncLocal(name, env = process.env) {
   const readable = Array.from(String(name).replace(/[^\p{L}\p{N}_-]+/gu, '-')).slice(0, 36).join('');
   const hash = createHash('sha256').update(String(name)).digest('hex');
@@ -211,15 +252,15 @@ function readSavedCaseSyncLocal(name, env = process.env) {
   const until = at === -1 ? -1 : text.indexOf(end, at + start.length);
   if (at === -1 || until === -1) throw Error('INVALID_TEST_CASE: missing saved workflow JSON.');
   const parsed = JSON.parse(text.slice(at + start.length, until));
-  if (!parsed || parsed.version !== 2 || parsed.kind !== 'browser_workflow' || parsed.name !== name) {
-    throw Error('INVALID_TEST_CASE: valuesRef requires a saved v2 browser workflow.');
+  if (!parsed || parsed.version !== 2 || !SUPPORTED_V2_WORKFLOW_KINDS.has(parsed.kind) || parsed.name !== name) {
+    throw Error('INVALID_TEST_CASE: valuesRef requires a saved v2 workflow.');
   }
   return parsed;
 }
 
 export { computeDraftDigest };
 
-export async function createImportRef({ devtoolsPath, devtoolsJson, title, description, ttlMs, env = process.env, now = Date.now() } = {}) {
+export async function createImportRef({ devtoolsPath, devtoolsJson, title, description, ttlMs, taskId, sessionId, env = process.env, now = Date.now() } = {}) {
   if ((devtoolsJson === undefined || devtoolsJson === null) && !devtoolsPath) {
     throw Error('WORKFLOW_IMPORT_INVALID: provide devtoolsPath or devtoolsJson.');
   }
@@ -229,6 +270,7 @@ export async function createImportRef({ devtoolsPath, devtoolsJson, title, descr
   const opts = { title, description, now: new Date(now) };
   // Parse & sanitize immediately so raw change.value and URL secrets never touch disk.
   const draft = devtoolsPath ? importDevtoolsFromFile(devtoolsPath, opts) : importDevtoolsRecording(devtoolsJson, opts);
+  const draftDigest = computeDraftDigest(draft);
   const refId = newRefId();
   const expiresAt = now + clampTtl(ttlMs);
   await writeRefRecord(
@@ -237,6 +279,9 @@ export async function createImportRef({ devtoolsPath, devtoolsJson, title, descr
       kind: 'import',
       refId,
       profileKey: workflowProfileKey(env),
+      draftDigest,
+      ...(typeof taskId === 'string' && taskId ? { taskId } : {}),
+      ...(typeof sessionId === 'string' && sessionId ? { sessionId } : {}),
       createdAt: new Date(now).toISOString(),
       expiresAt,
       draft
@@ -245,20 +290,28 @@ export async function createImportRef({ devtoolsPath, devtoolsJson, title, descr
   );
   return {
     importRef: refId,
+    draftDigest,
     expiresAt: new Date(expiresAt).toISOString(),
     summary: summarizeDraft(draft)
   };
 }
 
-export async function consumeImportRef(importRef, { env = process.env, now = Date.now() } = {}) {
-  const record = await consumeRefRecord(importRef, 'import', env, now);
+export async function consumeImportRef(importRef, { expectedDraftDigest, taskId, sessionId, env = process.env, now = Date.now() } = {}) {
+  const record = await consumeRefRecord(importRef, 'import', env, now, { taskId, sessionId });
   if (!record.draft || record.draft.kind !== 'browser_workflow_draft') {
     invalidRef('corrupted import reference.');
+  }
+  const liveDigest = computeDraftDigest(record.draft);
+  if (record.draftDigest && record.draftDigest !== liveDigest) {
+    invalidRef('importRef integrity digest mismatch.');
+  }
+  if (expectedDraftDigest !== undefined && liveDigest !== expectedDraftDigest) {
+    invalidRef('importRef does not match expected draft digest.');
   }
   return record.draft;
 }
 
-export async function createValuesRef({ name, values, valuesPath, ttlMs, env = process.env, now = Date.now() } = {}) {
+export async function createValuesRef({ name, values, valuesPath, ttlMs, taskId, sessionId, env = process.env, now = Date.now() } = {}) {
   if (typeof name !== 'string' || !name.trim()) {
     throw Error('INVALID_TEST_CASE: workflow name is required.');
   }
@@ -282,12 +335,32 @@ export async function createValuesRef({ name, values, valuesPath, ttlMs, env = p
   }
   const needed = new Map();
   for (const step of def.steps ?? []) {
-    if (step?.type !== 'set_value') continue;
-    const prev = needed.get(step.inputKey);
-    needed.set(step.inputKey, {
-      required: (prev?.required ?? false) || step.required !== false,
-      sensitive: (prev?.sensitive ?? false) || step.sensitive === true
-    });
+    if ((step?.type === 'set_value' || step?.type === 'desktop_set_value') && step.inputKey) {
+      const prev = needed.get(step.inputKey);
+      needed.set(step.inputKey, {
+        required: (prev?.required ?? false) || step.required !== false,
+        sensitive: (prev?.sensitive ?? false) || step.sensitive === true
+      });
+    } else if (step?.type === 'navigate' && Array.isArray(step.queryParams)) {
+      for (const spec of step.queryParams) {
+        const paramKey = typeof spec?.paramKey === 'string' ? spec.paramKey : '';
+        if (!paramKey) continue;
+        const prev = needed.get(paramKey);
+        needed.set(paramKey, {
+          required: (prev?.required ?? false) || (spec.required === true && spec.default === undefined),
+          sensitive: false
+        });
+      }
+    } else if (step?.type === 'click' && step.targetTextParam && typeof step.targetTextParam === 'object') {
+      const paramKey = typeof step.targetTextParam.paramKey === 'string' ? step.targetTextParam.paramKey : '';
+      if (paramKey) {
+        const prev = needed.get(paramKey);
+        needed.set(paramKey, {
+          required: (prev?.required ?? false) || step.targetTextParam.required !== false,
+          sensitive: false
+        });
+      }
+    }
   }
   const cleanValues = {};
   for (const [k, v] of Object.entries(rawInput)) {
@@ -301,7 +374,7 @@ export async function createValuesRef({ name, values, valuesPath, ttlMs, env = p
     cleanValues[k] = v;
   }
   for (const [k, meta] of needed) {
-    if (meta.sensitive) continue;
+    if (meta.sensitive || !meta.required) continue;
     if (!Object.hasOwn(cleanValues, k)) {
       throw Error('INVALID_TEST_CASE: missing required runtime value for ' + k);
     }
@@ -316,6 +389,8 @@ export async function createValuesRef({ name, values, valuesPath, ttlMs, env = p
       profileKey: workflowProfileKey(env),
       workflowName: def.name,
       workflowDigest: expectedDigest,
+      ...(typeof taskId === 'string' && taskId ? { taskId } : {}),
+      ...(typeof sessionId === 'string' && sessionId ? { sessionId } : {}),
       createdAt: new Date(now).toISOString(),
       expiresAt,
       values: cleanValues
@@ -331,9 +406,38 @@ export async function createValuesRef({ name, values, valuesPath, ttlMs, env = p
   };
 }
 
-export async function consumeValuesRef(valuesRef, { workflowName, workflowDigest, env = process.env, now = Date.now() } = {}) {
-  const record = await consumeRefRecord(valuesRef, 'values', env, now);
-  if (record.workflowName !== workflowName || record.workflowDigest !== workflowDigest) {
+export function peekValuesRef(valuesRef, { workflowName, workflowDigest, taskId, sessionId, env = process.env, now = Date.now() } = {}) {
+  const record = readRefRecordSync(valuesRef, env);
+  if (!record) {
+    invalidRef('reference is missing, expired, or already used.');
+  }
+  if (record.kind !== 'values') {
+    invalidRef('reference kind mismatch.');
+  }
+  if (record.profileKey !== workflowProfileKey(env)) {
+    invalidRef('reference does not belong to this profile.');
+  }
+  if (record.taskId && record.taskId !== taskId) {
+    invalidRef('reference does not belong to this task.');
+  }
+  if (record.sessionId && record.sessionId !== sessionId) {
+    invalidRef('reference does not belong to this session.');
+  }
+  if (!Number.isFinite(record.expiresAt) || record.expiresAt < now) {
+    invalidRef('reference has expired.');
+  }
+  if (typeof workflowDigest !== 'string' || !workflowDigest || record.workflowName !== workflowName || record.workflowDigest !== workflowDigest) {
+    invalidRef('valuesRef is not bound to this workflow version.');
+  }
+  if (!record.values || typeof record.values !== 'object' || Array.isArray(record.values)) {
+    invalidRef('corrupted values reference.');
+  }
+  return structuredClone(record.values);
+}
+
+export async function consumeValuesRef(valuesRef, { workflowName, workflowDigest, taskId, sessionId, env = process.env, now = Date.now() } = {}) {
+  const record = await consumeRefRecord(valuesRef, 'values', env, now, { taskId, sessionId });
+  if (typeof workflowDigest !== 'string' || !workflowDigest || record.workflowName !== workflowName || record.workflowDigest !== workflowDigest) {
     invalidRef('valuesRef is not bound to this workflow version.');
   }
   if (!record.values || typeof record.values !== 'object' || Array.isArray(record.values)) {
@@ -342,7 +446,7 @@ export async function consumeValuesRef(valuesRef, { workflowName, workflowDigest
   return record.values;
 }
 
-export async function createIntentRef({ operation, browserTab, draftId, name, ttlMs, env = process.env, now = Date.now() } = {}) {
+export async function createIntentRef({ operation, browserTab, draftId, name, ttlMs, taskId, sessionId, env = process.env, now = Date.now() } = {}) {
   if (!['start_record', 'save_draft'].includes(operation)) {
     invalidRef('intentRef supports start_record or save_draft only.');
   }
@@ -367,6 +471,8 @@ export async function createIntentRef({ operation, browserTab, draftId, name, tt
       kind: 'intent',
       refId,
       profileKey: workflowProfileKey(env),
+      ...(typeof taskId === 'string' && taskId ? { taskId } : {}),
+      ...(typeof sessionId === 'string' && sessionId ? { sessionId } : {}),
       createdAt: new Date(now).toISOString(),
       expiresAt,
       binding
@@ -400,12 +506,17 @@ export function peekValidIntentRefSync(intentRef, expected, env = process.env, n
   const record = readRefRecordSync(intentRef, env);
   if (!record || record.kind !== 'intent') return false;
   if (record.profileKey !== workflowProfileKey(env)) return false;
+  if (record.taskId && record.taskId !== expected?.taskId) return false;
+  if (record.sessionId && record.sessionId !== expected?.sessionId) return false;
   if (!Number.isFinite(record.expiresAt) || record.expiresAt < now) return false;
   return intentBindingMatches(record.binding, expected);
 }
 
-export async function consumeIntentRef(intentRef, expected, { env = process.env, now = Date.now() } = {}) {
-  const record = await consumeRefRecord(intentRef, 'intent', env, now);
+export async function consumeIntentRef(intentRef, expected, { taskId, sessionId, env = process.env, now = Date.now() } = {}) {
+  const record = await consumeRefRecord(intentRef, 'intent', env, now, {
+    taskId: taskId ?? expected?.taskId,
+    sessionId: sessionId ?? expected?.sessionId
+  });
   if (!intentBindingMatches(record.binding, expected)) {
     invalidRef('intentRef does not match the requested operation and target.');
   }

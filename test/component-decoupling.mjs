@@ -191,7 +191,8 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     assert.equal(setVal.inputSchema.properties.nativeWindowHandle, undefined);
     assert.equal(setVal.inputSchema.properties.fallbackType, undefined);
     const waitFor = listed.find(t => t.name === `${PFX}wait_for`);
-    assert.deepEqual(waitFor.inputSchema.properties.condition.enum, ['element', 'text']);
+    assert.deepEqual(waitFor.inputSchema.properties.condition.enum, ['element', 'text', 'url', 'network_idle', 'network_status']);
+    assert.equal(waitFor.inputSchema.properties.condition.enum.includes('window'), false, 'window condition must be pruned in browserOnly');
     assert.doesNotMatch(init.instructions, /Excel:|Computer Use is the fallback|Fall back to desktop UIA/i);
 
     // Schema parity between tools/list and tools describe
