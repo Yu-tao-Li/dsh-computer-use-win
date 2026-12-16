@@ -1,6 +1,6 @@
-# MCP tools for DeepSeek Harness
+# MCP tools (`dsh-computer-use-win` `v0.7.0`)
 
-The Node server enforces the same schemas returned by tools/list. Unknown properties, wrong types and out-of-range values fail before backend execution. Tool names are prefixed windows_computer_use_; the DSH bridge typically adds mcp__wincu__.
+The Node server enforces the same schemas returned by `tools/list` for both DeepSeek Harness (DSH) and standalone Windows AI Harnesses (see [computeruse.win](https://computeruse.win/)). Unknown properties, wrong types, and out-of-range values fail before backend execution. Tool names are prefixed `windows_computer_use_`; the DSH bridge adds `mcp__wincu__`. On DSH `0.3.0-rc.3+`, each chat selects either **CUWin Plugin** or **DSH Official** (mutually exclusive; if a call from the previous engine is still running in the same chat session, an overlapping call from the other engine returns `WCU_ENGINE_BUSY` until the in-flight call finishes, without locking the UI toggle or the whole turn).
 
 Every tool except health and tools accepts two display-only arguments: `plan`, up to eight short strings of at most 40 characters each, and `task`, its 1-based task number from 1 to 8. In DSH, Plan mode requires a plan on the first call of each local turn. A call missing that plan is refused before it runs. Send it again only when the plan changes. Auto mode groups similar calls without a plan. The server validates these arguments and removes them before dispatch to the action backend. MCP initialization explains both parameters.
 
@@ -91,12 +91,14 @@ Foreground physical input (SendInput mouse/keyboard, SetCursorPos, drag, foregro
 
 ## Published tool contracts
 
-### tools — discovery, on-demand loading & task tab borrowing
+### tools — discovery, on-demand loading, tab borrowing, artifacts & PDF printing
 
-The DSH bundle defaults to All: the 25 tools plus management; a saved preset or custom list is kept. Lazy starts with management alone, with all 25 desktop/action tools allowed on demand. Lite includes eleven common tools plus management; Custom loads the user's selection. Standalone MCP defaults to All. `windows_computer_use_tools` accepts `operation: list | describe | enable | disable | reset | browser_borrow | browser_return`:
+The DSH bundle defaults to All: the 25 tools plus management; a saved preset or custom list is kept. Lazy starts with management alone, with all 25 desktop/action tools allowed on demand. Lite includes eleven common tools plus management; Custom loads the user's selection. Standalone MCP defaults to All. `windows_computer_use_tools` accepts `operation: list | describe | enable | disable | reset | browser_borrow | browser_return | reverify_artifact | list_artifacts | register_artifact | rename_artifact | print_to_pdf`:
 
 - **Tool management (`list`, `describe`, `enable`, `disable`, `reset`)**: optional `names`, an array of short or complete tool names (or standalone `["*"]` with `enable`/`disable`). `describe` requires exactly one name and returns its original full description and schema. `enable`/`disable` require `names` and send a tool-list change notification on changes. `reset` takes no names and restores the user's startup set. Invalid names never partially change the list. Discovery does not start PowerShell.
-- **Task-scoped extension tab borrowing (`browser_borrow`, `browser_return`, `0.7.0`, Browser Connector `0.2.0`)**: requires `taskId` (1–128 chars) and optional `browserId` (1–64 chars). `browser_borrow` additionally requires `tabs` (1–20 entries, each `{ browserTab | tabId, access?: "read_only" | "read_write" }`, default `read_only`) to request user-approved borrowing of already-open non-incognito tabs without adding any new MCP tool name. `browser_return` returns all tabs borrowed by `taskId` (and DSH never closes user-owned tabs). These parameters are stripped when Browser Use is disabled.
+- **Task-scoped extension tab borrowing (`browser_borrow`, `browser_return`, requires Browser Connector `0.2.0`)**: requires `taskId` (1–128 chars) and optional `browserId` (1–64 chars). `browser_borrow` additionally requires `tabs` (1–20 entries, each `{ browserTab | tabId, access?: "read_only" | "read_write" }`, default `read_only`) to request user-approved borrowing of already-open non-incognito tabs. `browser_return` returns all tabs borrowed by `taskId` (user-owned tabs are never closed). Older `0.1.2` extensions return `BROWSER_EXTENSION_UPGRADE_REQUIRED`. Stripped when Browser Use is disabled.
+- **Artifact management (`list_artifacts`, `register_artifact`, `rename_artifact`, `reverify_artifact`)**: lists session-scoped `$artifact:<id>` tokens, registers or renames verified local files under full policy/privacy-curtain/component gates (preserving MOTW and CaMeL taint monotonically), and re-verifies in-place edited artifacts (`child_revision` lineage).
+- **Local PDF printing (`print_to_pdf`)**: separates physical printers (Class A high-risk) from local `Microsoft Print to PDF` / `WPS PDF`, and handles two-stage `splwow64.exe` / `PrintDialog.exe` Save Print Output As `#32770` dialogs.
 
 When the startup set is the management entry alone and at least one desktop tool is allowed (Lazy startup), `initialize` returns `instructions` describing the desktop capability and the requirement to enable tools first; that entry's own description states the capability too. A management-only start otherwise leaves no desktop tool name from which a model can infer what this server does. Other startup sets omit `instructions`, including a Custom checklist that allows no desktop tool: enabling one there is refused, so the capability must not be claimed.
 
@@ -204,7 +206,7 @@ Find UIA elements by name, automation id, class, value or type. When UIA is spar
 
 ### element_info
 
-Return UI Automation information for an element id or a screen point.
+Return UI Automation or browser element information for an `elementId` or a coordinate (`x`, `y`). When inspecting a browser coordinate, returns Top-4 `nearbyInteractive`, pointer `cursorKind`, a 3-level `containmentChain`, and flags ambiguous micro-targets (`COORDINATE_AMBIGUOUS_MICROTARGET`).
 
 | Argument | Type | Default / bounds |
 |---|---|---|
@@ -212,13 +214,14 @@ Return UI Automation information for an element id or a screen point.
 | windowTitle | string |  |
 | processId | integer | min: 1 |
 | nativeWindowHandle | integer | min: 1 |
+| browserTab | string | Browser tab handle |
 | activate | boolean | default: false |
 | viewMode | string | control/content/raw; default: "control" |
 | includeOffscreen | boolean | default: false |
 | detailLevel | string | compact/full; default: "compact" |
-| x | integer |  |
-| y | integer |  |
-| includeStructuredExcerpt | boolean | default: false; bounded (`<= 500 ms`) read-only UIA table/grid or File Explorer excerpt |
+| x | integer | Desktop physical pixel X or browser CSS viewport X |
+| y | integer | Desktop physical pixel Y or browser CSS viewport Y |
+| includeStructuredExcerpt | boolean | default: false; bounded (`<= 500 ms`) read-only UIA table/grid, Office/WPS COM (`<= 350 ms`), File Explorer, or browser table excerpt |
 
 ### click
 
@@ -241,8 +244,10 @@ Click a screen coordinate or the center of a UI Automation element (or a browser
 | button | string | left/right/middle; default: "left" |
 | modifiers | array | Chromium browser clicks: up to 3 of `Control` / `Shift` / `Alt` |
 | dispatch | string | auto/background/foreground; default: "auto" |
-| expectEffect | object | `{ kind, match?, timeoutMs? }` — inline post-action transition expectation (9 kinds, see below) |
+| expectEffect | object | `{ kind, match?, timeoutMs? }` — inline post-action transition expectation (13 kinds, see below) |
 | expectDialog | object | `{ action: "accept"|"dismiss", promptText? }` — `browserTab` only, non-high-risk JS dialogs (refuses `beforeunload` & Class A) |
+| observeAfter | string | `none` / `delta` / `outline`; attach post-action delta or outline observation inline (also supported on `double_click`, `move`, `drag`, `scroll`, `type_text`, `keypress`, `invoke`, `set_value`, and `launch_app`) |
+| focusQuery | string | 1–120 chars; bilingual intent filter used with `observeAfter` |
 
 ### double_click
 
@@ -476,6 +481,8 @@ Capture a window, monitor, desktop, or browser tab without querying UIA. Returns
 | browserTab | string | Browser tab handle |
 | activate | boolean | default: false |
 | scope | string | active_window/desktop; default: "active_window" |
+| elementId | string | Crop screenshot around a specific desktop or browser element (`padding` optional, mutually exclusive with `fullPage`/`gridCell`) |
+| padding | integer | Padding pixels around `elementId` crop |
 | clip | object | `{ x, y, width >= 4, height >= 4 }` — lossless ROI crop (mutually exclusive with `fullPage` and `gridCell`) |
 | clipSpace | string | `window` / `screen`; desktop only (window-relative or signed virtual-screen physical pixels) |
 | zoom | number | 1–4; lossless crop-zoom scale (`imageScale` reflects `zoom` so `screen = origin + img / imageScale` holds) |
@@ -487,20 +494,21 @@ Capture a window, monitor, desktop, or browser tab without querying UIA. Returns
 | gridStep | integer | 4–1000; default `50`; requires `grid: "coords"`: minor grid line spacing in target coordinate pixels |
 | gridMajorStep | integer | 4–4000; default `200` (`>= gridStep`); requires `grid: "coords"`: major grid line and label spacing |
 | gridLabels | boolean | default `true`; requires `grid: "coords"`: draw coordinate numbers on major lines (`false` for lines-only overlay on dense toolbars) |
-| skipIfUnchanged | boolean | default: false; skip returning image bytes when 64-bit PNG perceptual `dHash` matches previous capture |
+| skipIfUnchanged | boolean | default: false; skip returning image bytes when exact frame hash matches previous capture (also attaches 64-bit `dHash` similarity metadata) |
 | maxWidth | integer | default: 1600 (raised automatically up to 3840 when zoomed/cropped); min: 0; max: 7680 |
 
 ### wait_for
 
-Wait for a window, a UIA element, or literal visible OCR text to appear/disappear. condition:'window' uses native window enumeration; 'element' uses a bounded UIA query; 'text' uses OCR without UIA. Returns verification:'observed' only when the condition was observed; truncated UIA absence is inconclusive. Text is literal, so use the actual expected text, not an inferred semantic label.
+Wait for a window, UIA/DOM element, visible text, URL change, or browser network state. `condition: "window"` uses native window enumeration; `"element"` uses a bounded UIA or DOM query; `"text"` uses OCR on desktop or text search on `browserTab`; `"url"`, `"network_idle"`, and `"network_status"` apply to `browserTab` (`url` never echoes query tokens in results or diagnostics; `network_idle` / `network_status` return `BROWSER_NETWORK_UNAVAILABLE` if network monitoring is refused). Returns `verification: "observed"` only when the condition was verified; truncated UIA absence is inconclusive.
 
 | Argument | Type | Default / bounds |
 |---|---|---|
 | windowTitle | string |  |
 | processId | integer | min: 1 |
 | nativeWindowHandle | integer | min: 1 |
+| browserTab | string | Browser tab handle |
 | activate | boolean | default: false |
-| condition | string | window/element/text; default: "window" |
+| condition | string | `window` / `element` / `text` / `url` / `network_idle` / `network_status`; default: `"window"` |
 | query | string |  |
 | controlType | string |  |
 | scope | string | active_window/desktop; default: "active_window" |
@@ -542,12 +550,13 @@ Move, resize (`width`/`height >= 100`), snap to a monitor work area (`snap`), or
 | snap | string | optional; `left` / `right` / `top_left` / `top_right` / `bottom_left` / `bottom_right` / `center` |
 | monitor | integer | optional; 0–31 monitor index from `health.monitors[]` |
 
-## Dual-track `v7` outcomes, `expectEffect` & `$artifact:<id>` cross-lane bridge (`0.7.0`)
+## Dual-track `v7` outcomes, `expectEffect`, `$artifact:` / `$snippet:` bridges & concurrency (`0.7.0`)
 
-- **Dual-track `v7` outcomes**: both browser and desktop actions return a structured `v7` outcome block (`confirmed`, `unconfirmed`, `pending`, `rejected`) alongside legacy `verification` fields. When `requiresTerminal: true` is set on a batch step, subsequent write steps stop unless independent confirmation evidence is observed. Failed or intercepted calls can attach error-only diagnostic hints (`v7.recovery.learnedHint`, 0 tokens on success).
-- **Inline `expectEffect` (9 declarative kinds)**: accepted on `click`, `invoke`, `set_value`, `type_text`, `keypress`, and `batch` steps (`{ kind, match?, timeoutMs? }`, `timeoutMs` 50–15000): `same_page_update`, `url_prefix`, `text_appear`, `text_disappear`, `dialog_open`, `dialog_close`, `download_start`, `tab_open`, and `value_equals`. Unexpected redirects, modals, or missed transitions report `TRANSITION_MISMATCH`.
-- **`$artifact:<id>` cross-lane file bridge**: disk-verified browser downloads and verified desktop Save As outputs receive session-scoped `$artifact:art_<8-hex>` tokens usable in `launch_app.arguments`, `set_value.value`, `type_text.text`, and `drag.files`. Every cross-lane resolution runs second-pass TOCTOU identity and streaming full-file SHA-256 checks (up to `256 MiB`), blocking tampering (`WCU_ARTIFACT_TOCTOU_CHANGED`) and 45 executable/macro extensions (`WCU_ARTIFACT_EXECUTABLE_FORBIDDEN`).
-- **Native `#32770` & WPS Qt OS dialog relay**: browser-triggered open/save/overwrite/print/external-protocol dialogs acquire a 120 s TTL focus mutex (`BROWSER_OS_DIALOG_OPEN` blocks browser writes and `bringToFront` until cleared), pin key controls in `snapshot.nativeDialog`, and enforce `validateNativeDialogPath` (45 blocked executable/macro extensions, `WCU_NATIVE_DIALOG_PATH_DENIED`).
+- **Dual-track `v7` outcomes & universal `observeAfter`**: both browser and desktop actions return a structured `v7` outcome block (`confirmed`, `unconfirmed`, `pending`, `rejected`) alongside legacy `verification` fields. Interactive tools (`click`, `double_click`, `move`, `drag`, `scroll`, `type_text`, `keypress`, `invoke`, `set_value`, `launch_app`) accept optional `observeAfter` (`none` / `delta` / `outline`) and `focusQuery` to return post-action state inline; post-navigation browser `observeAfter` waits for bounded `load` + blocking-XHR completion (up to 1.4 s + 0.6 s). When `requiresTerminal: true` is set on a batch step, subsequent writes stop unless independent evidence is observed. Failed or intercepted calls can attach error-only diagnostic hints (`v7.recovery.learnedHint`, 0 tokens on success).
+- **Inline `expectEffect` (13 declarative kinds)**: accepted on `click`, `invoke`, `set_value`, `type_text`, `keypress`, `scroll`, and `batch` steps (`{ kind, match?, timeoutMs? }`, `timeoutMs` 50–15000): `same_page_update`, `url_prefix`, `url_contains`, `url_change`, `text_appear`, `text_disappear`, `dialog_open`, `dialog_close`, `download_start`, `tab_open`, `value_equals`, `window_change`, and `network_response`. Unexpected redirects, modals, or missed transitions report `TRANSITION_MISMATCH`. `download_start` requires synchronous click initiation proof and unique non-empty `frameId`/context/origin matching in `Browser.downloadWillBegin` (`download_attribution_ambiguous` on competition); `tab_open` on `new-tab` verifies the newly created tab without parent false positives.
+- **`$artifact:<id>` & `$snippet:` cross-lane bridges**: disk-verified browser downloads and verified desktop Save As outputs receive session-scoped `$artifact:art_<8-hex>` tokens usable in `launch_app.arguments`, `set_value.value`, `type_text.text`, and `drag.files`. Every cross-lane resolution runs second-pass TOCTOU identity and streaming full-file SHA-256 verification (up to **256 MiB**), blocking tampering (`WCU_ARTIFACT_TOCTOU_CHANGED`), OneDrive cloud placeholders (`WCU_ARTIFACT_CLOUD_PLACEHOLDER`), and **45** executable/macro extensions (`WCU_ARTIFACT_EXECUTABLE_FORBIDDEN`). Bidirectional `$snippet:snp_<8hex>` passes up to `256 KiB` of structured data between browser and desktop (inheriting CaMeL taint, warning on CSV/DDE formulas for spreadsheet targets, never issued on password fields).
+- **Native `#32770` & WPS Qt OS dialog relay**: browser-triggered open/save/overwrite/print/external-protocol dialogs acquire a 120 s TTL focus mutex (`BROWSER_OS_DIALOG_OPEN`), pin key controls in `snapshot.nativeDialog`, support `<15 ms` `inspect_native_dialog` and single-IPC `bridge_fill_and_confirm` (`BRIDGE_DIALOG_STILL_OPEN` if unclosed), and enforce `validateNativeDialogPath` (**45** blocked executable/macro extensions, `WCU_NATIVE_DIALOG_PATH_DENIED`).
+- **Locator cache & multi-conversation concurrency**: bounded `LiveLocatorCache` (500 entries / 7 days) caches unique `count === 1` non-Class-A anchors and re-verifies live before reuse. In DSH, multiple conversations can interleave browser work on different tabs (with a 15 s same-tab wait queue and hardware `Esc` cancellation); when another conversation holds the desktop lock (`COMPUTER_USE_BUSY`), passive `wait` wakes immediately upon lock release without disturbing the active turn.
 
 ## Browser lane
 
@@ -568,7 +577,7 @@ Chromium pages (Chrome, Edge, Brave) can be read and operated over the Chrome De
 | `t1a2b` | A tab, from `list_windows` → `browserLane.browsers[].tabs[].id`. Derived from the browser's target id and a salt of the server run: a tab keeps its id while the server runs, and after a server restart every tab gets a new one, so an id kept from before fails with `BROWSER_TAB_NOT_FOUND`. |
 | `t1a2b:57` | An element in that tab. The number is handed out by the server run, never reused, and tied to the document it was read from. After the tab navigates, an id from the previous page fails with `BROWSER_ELEMENT_STALE`, even once the new page has been read: a new renderer numbers its DOM nodes from 1 again, so DOM node ids could name an element of the next page. An element removed from the page fails the same way. `web:t1a2b:57` is accepted too. |
 | `t1a2b:address` | The tab's address. `set_value` with a web address navigates; text without a scheme that looks like a host gets `https://`. A search needs the site's own search URL. |
-| `new-tab`, `b1c2d:new-tab` | `set_value` with a web address opens a background tab: `new-tab` in the agent browser, `b1c2d:new-tab` in that connected browser. |
+| `new-tab`, `dsh:new-tab`, `agent:new-tab`, `b1c2d:new-tab` | `set_value` with a web address opens a background tab: `new-tab` uses the preferred connected browser or agent browser; `dsh:new-tab` / `agent:new-tab` target the isolated agent browser; `b1c2d:new-tab` targets that specific connected browser. |
 
 Chromium starts on demand. In `list_windows` and `health`, `browserLane.agent.state` distinguishes `notStarted`, `starting`, `ready` and `failed`. No browser entries are expected before the first request. Use `set_value` with only `{"elementId":"new-tab","value":"https://example.com/"}`, then pass `opened.id` as `browserTab` to read the page. A startup failure includes an error code and the process exit reason when available. To read the same visible Windows window after such a failure, take its `nativeWindowHandle` from `list_windows` and call `snapshot` with `browserTab` omitted or set to `"desktop"`. The explicit desktop marker requires a Windows target. Get a fresh desktop observation before using element IDs or coordinates. Desktop foreground keypresses may then use `thenKeys`.
 
@@ -576,18 +585,18 @@ Chromium starts on demand. In `list_windows` and `health`, `browserLane.agent.st
 
 | Tool | With `browserTab` or a page element id |
 |---|---|
-| `snapshot`, `accessibility_tree` | The page as an accessibility outline: one line per element, `[id] role "name" value="…" (states)`. Unnamed wrappers are dropped, text merges within a line but never across paragraphs or boxes, and a label's text right before its control is dropped; `maxNodes` caps the lines. `snapshot` adds the viewport image unless `includeScreenshot` is false. |
+| `snapshot`, `accessibility_tree` | The page as an accessibility outline: one line per element, `[id] role "name" value="…" (states)` with static-shell and `@repeat(N)` sibling folding, `treeDeltaBase` diffing, and `viewMode: "content"` direct DOM text extraction (merging same-origin `<iframe>` body text). `snapshot` adds the viewport image unless `includeScreenshot` is false. |
 | `find` | Elements whose name or value contains the query (case and whitespace ignored); `controlType` maps UIA names such as `Button`, `Edit` or `Hyperlink` to page roles. A match deep inside a long text shows the words around it. No OCR. |
-| `element_info` | Tag, type, link, placeholder, value, checked, text (up to 4,000 characters) and the element's box in page pixels; for a text line, the element around the text. |
-| `click`, `double_click`, `invoke` | Mouse events at the element's center inside the page, after scrolling it into view; a text line passes its click to the element around it. If another element would receive the click, the call fails with `BROWSER_ELEMENT_COVERED` and names it; layers with `pointer-events: none` do not count, as for a real pointer. A disabled element fails with `BROWSER_ELEMENT_DISABLED`. An option of a native drop-down (a `<select>` without `multiple` or `size`) has no box in the page, since the browser draws the list in a popup: a left click chooses it, the select fires input and change, and an open list closes; the result reports `chose`. A disabled option fails with `BROWSER_OPTION_DISABLED`. |
+| `element_info` | Tag, type, link, placeholder, value, checked, text (up to 4,000 characters), and page pixel bounds; supports coordinate inspection `(x, y)` with Top-4 `nearbyInteractive`, `cursorKind`, and 3-level `containmentChain`. |
+| `click`, `double_click`, `invoke` | Mouse events at the element's center inside the page after scrolling it into view (with 7-point occlusion recovery); `invoke` also supports `action: "expand" | "collapse" | "scroll_into_view"`. Covered elements fail with `BROWSER_ELEMENT_COVERED`; disabled elements fail with `BROWSER_ELEMENT_DISABLED`; `<select>` options resolve by `index`/`value`/`label`. |
 | `move` | Hover inside the page. |
 | `focus` | DOM focus; an element that cannot take focus fails with `BROWSER_NOT_FOCUSABLE`. |
-| `set_value` | Text fields and editable content: select all, then insert the text. Date, time, month, week, color and range inputs take the value whole; a number, date or time value the browser would drop fails with `BROWSER_VALUE_REJECTED`, and the field keeps its value. `<select>`: the option whose value or text matches; a multiple select takes one option per line, and an empty value clears it; a disabled option fails with `BROWSER_OPTION_DISABLED`. Checkbox and radio: `true` / `false`, and other words fail; a selected radio is cleared by selecting another option of its group. File input: absolute paths of existing files, one per line. A disabled or read-only control fails with `BROWSER_NOT_EDITABLE`. A label's text line stands for its control. |
-| `type_text` | Insert the text at the page's focused field, found through open shadow roots and same-origin frames. Fails with `BROWSER_NO_FOCUSED_FIELD` when nothing editable has focus and with `BROWSER_NOT_EDITABLE` when the field is disabled or read-only. While a prompt is open, it sets the prompt's answer. |
-| `keypress` | Key events inside the page, US layout (Shift+1 gives `!`). Alt+Left / Alt+Right / F5 / Ctrl+R go back, forward and reload. Enter accepts and Escape dismisses an open JavaScript dialog or leave-page prompt. Shortcuts of the browser window (Ctrl+L, Ctrl+T, Ctrl+W, …) fail with `BROWSER_UI_SHORTCUT`. |
-| `scroll` | With an element: a wheel event at it; the result also reports the offset of the nearest box that scrolls by itself. With `browserTab` alone: the document scrolls, and a wheel at the viewport center is used only when the document cannot move. The result reports the page offset before and after. |
-| `screenshot` | The tab's visual viewport without scroll bars, captured inside the browser. The stated width and height are the image's own; pixels are page pixels, not screen coordinates. A tab that is not painting (a background tab of a visible window, or a minimized window) answers a capture only while another one is pending, so the lane asks again every 0.5 s; it returned in 0.4–6 s on Chrome 155 and Edge 156, without activating or restoring the window. DSH's pointer is hidden for the capture. |
-| `wait_for` | `element` and `text` conditions poll the page. |
+| `set_value` | Text fields and editable content (native `Ctrl+A` + `Backspace` clear for rich editors, optional `commit: "enter"|"blur"`). Date, time, month, week, color and range inputs take ISO values; `<select>` resolves by `index`/`value`/`label`; checkbox/radio take `true`/`false`; file inputs accept absolute paths. |
+| `type_text` | Insert text at the focused field (locking original node identity across auto-advancing inputs) through open/closed shadow roots and same-origin frames. Fails with `BROWSER_NO_FOCUSED_FIELD` or `BROWSER_NOT_EDITABLE`. |
+| `keypress` | Key events inside the page (`thenKeys` supports up to 40 keys within a 10 s total interval budget). `Alt+ArrowLeft` / `Alt+ArrowRight` / `Alt+Left` / `Alt+Right` / `F5` / `Ctrl+R` navigate history and reload. `Enter` accepts and `Escape` dismisses JS dialogs. Browser UI shortcuts fail with `BROWSER_UI_SHORTCUT`. |
+| `scroll` | With an element: wheel event at it (reporting nearest inner scroll container offset); with `browserTab` alone: scrolls document. Supports `expectEffect`. |
+| `screenshot` | Visual viewport, `fullPage`, `clip` + `zoom` (1–4×), `elementId` + `padding`, or `grid: "coords"` ruler overlay inside the browser (CSS viewport pixels), with `skipIfUnchanged` exact frame-hash deduplication. |
+| `wait_for` | Polls `element`, `text`, `url`, `network_idle`, or `network_status` on `browserTab`. |
 | `activate_window` | Bring the tab to the front of its window. |
 | `close_window` | Close the tab. If the page asks before it closes, the result reports the dialog; `keypress` Enter closes the tab, Escape keeps it. |
 
@@ -627,14 +636,18 @@ When the server runs inside WSL (`IN_WSL`), the agent browser discovers installe
 
 ## batch — guarded action sequences, workflows & site recipes
 
-`windows_computer_use_batch` accepts one explicit native window (`nativeWindowHandle`, or an unambiguous `windowTitle`/`processId`) or a connected Chromium `browserTab`, and `steps` containing 1–20 `{action, arguments, ...}` objects. Supported actions: `click`, `double_click`, `move`, `drag`, `scroll`, `type_text`, `keypress`, `focus`, `invoke`, `set_value`, `wait`, `expect`, `scroll_until`, `backtrack`, and `bridge_wait_dialog`. Top-level `batch` also accepts `expectDialog`, `testCase` (saved workflows), `recipe` (declarative local site recipes), and `experience` (unless Self-learning is Off). Each step uses its usual argument schema and semantic validation; the entire plan is checked before the first action. Per-action settings restrictions, `hardGate` accumulation, and CaMeL cross-origin taint checks apply before dispatch.
+`windows_computer_use_batch` accepts one explicit native window (`nativeWindowHandle`, or an unambiguous `windowTitle`/`processId`) or a connected Chromium `browserTab`, and `steps` containing 1–20 `{action, arguments, ...}` objects. Supported actions: `click`, `double_click`, `move`, `drag`, `scroll`, `type_text`, `keypress`, `focus`, `invoke`, `set_value`, `wait`, `expect`, `scroll_until`, `backtrack`, and `bridge_wait_dialog`. Top-level `batch` also accepts `expectDialog`, `precondition`, `scopeEnvelope`, `parallel`, `collectObservations`, `finalObservation` (`auto | delta | outline | tree | screenshot | ocr | none`), `readBackIds` (up to 8 controls), `testCase` (saved workflows), `recipe` (declarative local site recipes), and `experience` (unless Learning is Off). Each step uses its usual argument schema and semantic validation; the entire plan is checked before the first action. Per-action settings restrictions, `hardGate` accumulation, and CaMeL cross-origin taint checks apply before dispatch.
 
-Key `0.7.0` step-level capabilities:
+Key `0.7.0` batch capabilities:
 
+- **`collectObservations`** (`"none"` default | `"content"` | `"outline"`, browser): read-only multi-step browser collection traversing multiple same-origin list/email items in a single call under a whole-response `<10 KiB` UTF-8 budget (preserving short items verbatim, applying 7:3 head+tail truncation with `truncated: true` on long items, folding repeated headers/footers, skipping returns to the starting list URL, citing the baseline step number on identical repeats, supporting `Alt+ArrowLeft`/`Alt+ArrowRight` history navigation, and strictly forbidding writes, downloads, and cross-origin transitions).
+- **`parallel: true`** (browser, read-only): executes independent read-only steps concurrently and returns step-ordered inline MCP `image` blocks bounded by decoded-byte and count limits (`BATCH_PARALLEL_IMAGE_BUDGET_EXCEEDED`).
+- **`precondition`** & **`scopeEnvelope`**: declarative pre-dispatch checks (`urlPrefix` with origin-only redacted diagnostics, `windowTitleContains`, `targetState`, `noActiveModal`, `onViolation: "reject_self_examine" | "skip_if_satisfied"`) and explicit allowed-scope envelopes (`WCU_SCOPE_ENVELOPE_VIOLATION`, re-checked on delayed redirects after trailing `wait`).
+- **Post-navigation trailing `wait` / `wait` + `expect`**: allows a trailing `wait` or `wait` + `expect` after a browser navigation step (`afterLastStep: "navigation"`) while continuing to block post-`wait` non-`expect` actions, and surfaces sanitized `downloads[]` (`$artifact:<id>`) on step summaries.
 - **`scroll_until`** (browser & desktop): declaratively scrolls a page or container (`containerElementId` or `elementId` alias, `deltaY`, `maxScrolls` `1..15` default `8`, `stopAtBottom` default `true`) until `find` (`{ name?, text?, rowText?, rowKey?, automationId?, controlType?, role?, exact? }`) matches, with zero dynamic JS; when `stopAtBottom: true`, `find` may be omitted to scroll to the bottom/end of the page or container; immediately aborts on cross-document or `pushState` navigation.
 - **`saveTabAs` & `$alias:<name>`** (browser): binds a newly opened tab in one step to a single-batch alias (`$alias:<name>` / `$alias:<name>:<id|address>`) for later steps in the same batch (forbids stale reuse on duplicate aliases).
 - **`onMismatch`** (`"stop"` default | `"skip"`): `"skip"` is strictly restricted to read-only/idempotent steps; write and destructive steps always fail closed (`"stop"`).
-- **`expectEffect` / `expectDialog` / `requiresTerminal`**: per-step inline transition expectations, safe non-high-risk dialog pre-authorization, and strict terminal-evidence gating before subsequent writes.
+- **`expectEffect` / `expectDialog` / `requiresTerminal`**: per-step inline transition expectations (13 kinds), safe non-high-risk dialog pre-authorization, and strict terminal-evidence gating before subsequent writes.
 - **`bridge_wait_dialog`** (desktop/cross-lane): waits for a browser-triggered `#32770` / WPS Qt native OS dialog, resolves live `uia:rt:...` control handles from `nativeDialog.controls`, and clears the modal relay lock cleanly on close/submit/cancel.
 - **`backtrack`** (`{ toStateId?, steps? }`): bounded rollback through the single authoritative BEAP `StateGraph` with a **hard maximum of 5 steps** (`BACKTRACK_LIMIT_EXCEEDED`), stepping strictly along verified plan steps while advancing the live cursor, refusing to cross any recorded irreversible action (`BACKTRACK_IRREVERSIBLE_BARRIER`), and reporting unsupported Firefox BiDi rollback explicitly at plan time.
 
@@ -731,7 +744,7 @@ For text-only checks, `expectText` reads the connected page or uses Windows OCR.
 
 **Browser, desktop, and hybrid v2 workflows, recording, drafts, and DevTools import (`0.6.9`–`0.7.0`, `version: 2`).** `batch.testCase.operation` also supports:
 
-- `start_record`: starts single-tab demonstration recording (`navigate`, `click`, `set_value` with neutral `field_1`/`field_2` slots and zero raw plaintext/passwords/OTPs, `keypress`, and `wait_for`). On a visible DSH dedicated browser it requires non-skippable host confirmation or a trusted single-use local `intentRef` (refusing headless browsers with `WORKFLOW_RECORDING_REQUIRES_VISIBLE_BROWSER`); on connected user Chrome/Edge tabs, **Browser Connector `0.1.2`/`0.2.0`** supports controlled single-tab recording initiated directly from the trusted companion **Recording** tab (untrusted MCP calls targeting user/extension tabs remain blocked with `WCU_POLICY_DENIED`).
+- `start_record`: starts single-tab demonstration recording (`navigate`, `click`, `set_value` with neutral `field_1`/`field_2` slots and zero raw plaintext/passwords/OTPs, `keypress`, and `wait_for`). On a visible DSH dedicated browser it requires non-skippable host confirmation or a trusted single-use local `intentRef` (refusing headless browsers with `WORKFLOW_RECORDING_REQUIRES_VISIBLE_BROWSER`); on connected user Chrome/Edge tabs, **Browser Connector `0.1.2`/`0.2.0`** supports controlled single-tab recording initiated directly from the extension side panel **Recording** tab (untrusted MCP calls targeting user/extension tabs remain blocked with `WCU_POLICY_DENIED`).
 - `stop_record` (optional `browserTab`, defaults to the active recording session): detaches listeners once (concurrent calls return the same draft) and saves an unconfirmed local draft (`draftId`) under `test-cases/drafts/`.
 - `list_drafts` / `discard_draft`: lists strictly field-whitelisted draft metadata or deletes one by `draftId` (no target required).
 - `import_devtools`: accepts only a trusted, single-use, TTL- and profile-bound `importRef` prepared locally via `scripts/workflow-local.mjs import <file>` (or the Settings workbench `/dsh-computer-use-win/api/workflows`). Strictly validates Chrome DevTools Recorder JSON exports into an unconfirmed local draft while discarding raw `step.value`.
@@ -740,7 +753,7 @@ For text-only checks, `expectText` reads the connected page or uses Windows OCR.
 
 ### Learning notes (自我学习)
 
-`batch.experience` saves, lists and forgets short notes about one program or site. The tool definition carries it unless Learning is **Off** (`learningMode`, default `explicit`; `WCU_LEARNING_MODE` for a standalone server). Use it only when the user asks to learn or remember how a task was done. A note belongs to the target's program (executable file name, such as `WeChat`) or site (host without `www.`, with a non-default port). `save` needs that window or `browserTab`; nothing is clicked or typed.
+`batch.experience` saves, lists and forgets short notes about one program or site (tainted sessions require explicit approval `WCU_MEMORY_WRITE_APPROVAL` before calling `experience.save` or `testCase.save`). The tool definition carries it unless Learning is **Off** (`learningMode`, default `explicit`; `WCU_LEARNING_MODE` for a standalone server). Use it only when the user asks to learn or remember how a task was done. A note belongs to the target's program (executable file name, such as `WeChat`) or site (host without `www.`, with a non-default port). `save` needs that window or `browserTab`; nothing is clicked or typed.
 
 ```json
 {"browserTab":"<current-tab>","experience":{"operation":"save","note":"Fill City with set_value; Save is a plain button.","kind":"do"}}
@@ -767,10 +780,10 @@ The DSH setting `browserExtension` (on by default, #112) passes these to the ser
 | `WCU_BROWSER_EXTENSION_SEEN_FILE` | The server records each browser the extension has connected from. |
 | `WCU_BROWSER_EXTENSION_SETUP` | `0` or `1` forces the adapter's per-user setup off or on; by default a plugin under TEMP or in a git checkout is not set up. |
 
-A connected extension browser is listed with `source: "extension"` and `status: "connected"`, with no connect handle, and `browserLane.extension` explains it only while one is connected. **Browser Connector `0.2.0`** keeps the exact same 7 required permissions as `0.1.2` (adding only optional `notifications`), executes zero dynamic JS, and supports:
+A connected extension browser is listed with `source: "extension"` and `status: "connected"`, with no connect handle, and `browserLane.extension` explains it only while one is connected. Note on store versions: **Chrome Web Store and Edge Add-ons currently serve `0.1.2`**, while **`0.2.0`** is submitted for store review alongside this release (Firefox has no browser extension and uses the experimental headless WebDriver BiDi lane). Existing `0.1.2` installations remain compatible for basic single-client control; multi-client Broker reuse returns `EXTENSION_UPGRADE_REQUIRED`, and `browser_borrow` / `browser_return` return `BROWSER_EXTENSION_UPGRADE_REQUIRED` until upgraded to `0.2.0` (via store update once approved, or local unpacked install). **Browser Connector `0.2.0`** executes no dynamic JS, adds optional `notifications`, falls back automatically to the Node host under Win11 Smart App Control, and supports:
 
-- **Three access modes & `chrome.storage.session` restart reconciliation**: **Strict** (per-tab prompt), **Balanced** (task-scoped origin reuse), and **Trusted Sites** (exact HTTPS origins only, reducing low-risk read prompts), with monotonic `docEpoch` write revocation on reloads.
-- **Task-scoped tab borrowing (`windows_computer_use_tools` `browser_borrow` / `browser_return`)**: borrows up to 20 open user tabs with `read_only`/`read_write` leases, returns them automatically, never closes user-owned tabs, and blocks downloads on `read_only` leases. DSH-owned tabs that navigate onto restricted pages (`chrome://`, etc.) can still be safely closed or navigated away without exposing restricted page content or touching user tabs.
-- **4-tab companion side panel & `Ctrl+K` palette**: **Live Tasks** (handoffs with 6-factor Class B `ticketFactors`, tab borrowing, Context Inbox), **Recording** (trusted-UI `start-recording`), **Library** (bookmarks/history/sessions/topSites/downloads local preview & share), and **Access & Diagnostics** (3-tier policy, trusted HTTPS sites, persisted `circuitBreaker` sync, 10-class diagnostics, and read-only `webMcpTools` discovery).
-- **Class A/B gating, Privacy Curtain & persistent cancel lock**: Class A actions (passwords, OTP, payment, file uploads, native dialogs, `beforeunload`) always enforce blind human takeover; Privacy Curtain clears deterministically on stop/disconnect/toggle-off/tab-close; Class B writes show 6-factor confirmations and scan up to 5 pre-checked checkboxes in the same `<form>`. Clicking **Cancel** on the browser's debugging bar immediately stops the turn (`DSH.userStopped` / `COMPUTER_USE_STOPPED_BY_USER`) and activates a **persistent safety lock** until explicitly unlocked in the extension menu.
-- **Library search & disk-verified downloads**: `set_value` with `<browser>:library-<source>` (`bookmarks`, `history`, `sessions`, `topSites`, `downloads`) and `<browser>:library-result` works as in `0.6.7+`. Downloads carry `targetId`/`tabId` correlation and reach `file_verified` only after local host disk verification (root bounds, non-`.crdownload`, non-executable). See [browser-extension-privacy.md](../browser-extension-privacy.md).
+- **Three access modes & same-origin session grants (`#178`)**: **Strict** (per-tab prompt), **Balanced** (task-scoped origin reuse), and **Trusted sites** (exact HTTPS origins only), plus an explicit **Allow this site (session)** popup option (in-memory, up to 30 min, covering open and newly opened same-origin tabs while never escalating `read_only` borrows or granting close rights on user tabs) and `chrome.storage.session` MV3 restart reconciliation.
+- **Task-scoped tab borrowing (`windows_computer_use_tools` `browser_borrow` / `browser_return`)**: borrows up to 20 open user tabs with `read_only`/`read_write` leases, returns them automatically, never closes user-owned tabs, and blocks downloads on `read_only` leases. DSH-owned tabs that navigate onto restricted pages (`chrome://`, etc.) can still be closed or navigated away without reading restricted content or touching user tabs.
+- **4-tab side panel, Level-4 PageOps & `Ctrl+K` palette**: **Live Tasks** (handoffs with 6-factor Class B `ticketFactors`, tab borrowing, Context Inbox), **Recording** (trusted-UI `start-recording`), **Library** (bookmarks/history/sessions/topSites/downloads local preview & share), and **Access & Diagnostics** (3-tier policy, trusted HTTPS sites, persisted `circuitBreaker` sync, 10-class diagnostics, and read-only `webMcpTools` discovery). Bundled **Level-4 PageOps** supports async rich-editor paste (ProseMirror/Slate/Lexical/Feishu), allowlisted `pasteHtml`, Cascader/virtual-select widgets, and inner-scroller sticky-header rescue.
+- **Class A/B gating, Privacy Curtain & persistent cancel lock**: Class A actions (passwords, OTP, payment, file uploads, native dialogs, `beforeunload`, QR/SSO iframes, SMS "Get Code") enforce human takeover; Privacy Curtain clears deterministically on stop/disconnect/toggle-off/tab-close; Class B writes show 6-factor confirmations and warn on up to 5 pre-checked checkboxes in the same `<form>`. Clicking **Cancel** on the browser's debugging bar immediately stops the turn (`DSH.userStopped` / `COMPUTER_USE_STOPPED_BY_USER`) and activates a **persistent safety lock** until explicitly unlocked in the extension menu.
+- **Library search & 12 s disk-verified downloads**: `set_value` with `<browser>:library-<source>` (`bookmarks`, `history`, `sessions`, `topSites`, `downloads`) and `<browser>:library-result` works as in `0.6.7+`. Downloads track tab-scoped triggers for 12 s (`<button>`/Blob/CDN/302) with `.crdownload`/Defender backoff retries and reach `file_verified` only after local host disk verification (root bounds, non-`.crdownload`, non-executable). See [browser-extension-privacy.md](../browser-extension-privacy.md).
