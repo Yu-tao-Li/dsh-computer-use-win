@@ -301,7 +301,7 @@
 
   async function grantedOptionalList() {
     const permsApi = globalThis.cuwinFirefoxPermissions || api.permissions;
-    const names = ['bookmarks', 'history', 'sessions', 'topSites', 'downloads', 'notifications'];
+    const names = ['bookmarks', 'history', 'sessions', 'topSites', 'downloads'];
     const out = [];
     for (const perm of names) {
       try {

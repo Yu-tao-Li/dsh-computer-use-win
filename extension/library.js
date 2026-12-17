@@ -1311,7 +1311,13 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
   const copy = messages[lang === 'en' ? 'en' : 'zh'];
   const byId = id => doc.getElementById(id);
   const send = msg => api.runtime.sendMessage(msg);
-  const tabOrder = ['live', 'workflows', 'library', 'settings'];
+  // Firefox omits recording and replay. Keep keyboard navigation, direct
+  // selection, command search and permission diagnostics aligned with its UI.
+  const tabOrder = ['live', 'workflows', 'library', 'settings']
+    .filter(key => !byId('tab-btn-' + key)?.hidden);
+  const workflowsEnabled = tabOrder.includes('workflows');
+  const panelPermissions = ['downloads', 'contextMenus', 'notifications']
+    .filter(key => !doc.querySelector(`input[data-opt-perm="${key}"]`)?.disabled);
   const tMsg = (i18nKey, fallback, args) => {
     if (typeof api?.i18n?.getMessage === 'function') {
       try {
@@ -1551,7 +1557,7 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
     byId('trusted-revoke-all').textContent = copy.trustedRevokeAllBtn;
     byId('trusted-origin-empty').textContent = copy.trustedEmpty;
     byId('settings-perms-heading').textContent = copy.settingsPermsHeading;
-    for (const perm of ['downloads', 'contextMenus', 'notifications']) {
+    for (const perm of panelPermissions) {
       byId('perm-label-' + perm).textContent = copy.permLabels[perm];
     }
     byId('settings-diag-heading').textContent = copy.settingsDiagHeading;
@@ -1573,7 +1579,9 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
     if (byId('cmd-trigger-kbd')) byId('cmd-trigger-kbd').textContent = isMacPlatform ? '⌘K' : 'Ctrl+K';
     if (byId('cmd-palette-title')) byId('cmd-palette-title').textContent = tMsg('cmd_palette_title', copy.cmdPaletteTitle);
     const cmdInput = byId('cmd-palette-input');
-    if (cmdInput) cmdInput.setAttribute('placeholder', tMsg('cmd_input_hint', copy.cmdInputHint));
+    if (cmdInput) cmdInput.setAttribute('placeholder', workflowsEnabled
+      ? tMsg('cmd_input_hint', copy.cmdInputHint)
+      : (lang === 'zh' ? '搜索命令，输入 # 查找标签页' : 'Search commands or type # to find a tab'));
     const cmdClose = byId('cmd-palette-close');
     if (cmdClose) cmdClose.setAttribute('aria-label', tMsg('cmd_close_label', copy.cmdCloseLabel));
     if (byId('cmd-close-kbd')) byId('cmd-close-kbd').textContent = tMsg('cmd_kbd_esc', copy.cmdKbdEsc);
@@ -2427,7 +2435,7 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
   }
 
   async function refreshOptionalPermissions() {
-    for (const perm of ['downloads', 'contextMenus', 'notifications']) {
+    for (const perm of panelPermissions) {
       let granted = false;
       try {
         granted = await api.permissions.contains({ permissions: [perm] });
@@ -2472,7 +2480,7 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
       ...(diag.fields.win32Error !== null ? [`win32=${diag.fields.win32Error}`] : []),
       ...(diag.fields.elevated !== null ? [`elevated=${diag.fields.elevated}`] : []),
     ];
-    const permParts = ['downloads', 'contextMenus', 'notifications'].map(p => `${p}:${optPermState[p] ? 'on' : 'off'}`);
+    const permParts = panelPermissions.map(p => `${p}:${optPermState[p] ? 'on' : 'off'}`);
     const browserIdParts = [
       ...(status?.browserProduct ? [String(status.browserProduct)] : []),
       ...(status?.profileTag ? [`profile:${status.profileTag}`] : []),
@@ -3166,7 +3174,8 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
         run: async () => { selectTab('settings', { focusButton: true, manual: true }); },
       },
     );
-    return items;
+    return workflowsEnabled ? items : items.filter(item =>
+      item.id !== 'cmd-toggle-recording' && item.id !== 'cmd-tab-workflows');
   }
 
   function buildTabItems() {
@@ -3483,6 +3492,10 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
     if (!input || !list) return;
 
     const parsed = parseCommandQuery(input.value);
+    if (!workflowsEnabled && parsed.mode === 'workflows') {
+      parsed.mode = 'commands';
+      parsed.query = input.value.trim();
+    }
     paletteMode = parsed.mode;
     const displayPrefix = parsed.mode === 'tabs' ? '#' : parsed.mode === 'workflows' ? '@' : '>';
     if (prefixEl) prefixEl.textContent = displayPrefix;
@@ -4095,6 +4108,7 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
 
     // Tab 4: Optional permission switches (directly inside user gesture)
     for (const toggle of doc.querySelectorAll('input[data-opt-perm]')) {
+      if (toggle.disabled) continue;
       const perm = toggle.dataset.optPerm;
       toggle.addEventListener('change', async event => {
         if (event && event.isTrusted === false) return;

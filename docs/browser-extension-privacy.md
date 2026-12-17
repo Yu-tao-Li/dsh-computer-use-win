@@ -1,8 +1,30 @@
 # Privacy notice for dsh-computer-use-win Browser Connector
 
-This notice covers the Chrome and Edge extension **dsh-computer-use-win Browser Connector** (`0.2.0`), listed in Simplified Chinese as **dsh-computer-use-win 浏览器连接扩展**. Updated December 16, 2026.
+This notice covers **dsh-computer-use-win Browser Connector** 0.2.0 (**dsh-computer-use-win 浏览器连接扩展**). Updated December 17, 2026.
+
+## Firefox · 简体中文
+
+Firefox 版通过原生消息将获准的标签页接入本机的 Computer Use Win。使用前请先安装支持 Firefox 扩展的 Windows 端，确认你信任连接的 AI 客户端和所选模型服务商。不同客户端分别申请标签页权限，但共用同一份 Firefox 配置及网站登录状态。扩展不在隐私窗口中运行。
+
+- Firefox 安装时会提示浏览活动（`browsingActivity`）和网站内容（`websiteContent`）。查找标签页和执行任务时，扩展会把所需的标签页信息、网址、标题、网页文字、控件信息或截图交给本机服务。截图可能包含私人信息。客户端可能转发给你选择的模型服务商，保存期限取决于该客户端和服务商。
+- 网站访问权限用于在获准页面上读取内容和操作控件。你可以只允许读取，也可以允许读写。处理密码或验证码时请亲自操作。开启隐私幕布会暂停网页读取和截图。可随时停止任务、收回标签页或关闭连接。
+- 资料库按需申请书签、历史记录、最近关闭的页面、常用网站或下载权限。分享书签还需允许书签数据（`bookmarksInfo`）。搜索结果先在本机预览，确认分享后才把选中项目发给客户端。开启下载权限后，服务还可收到与任务匹配的下载状态。
+- 浏览器在本机保存连接开关、配置标识、权限模式及受信网站。临时网站授权仅在内存中有效，最长 30 分钟。可在 Firefox 的附加组件管理器里撤销权限或移除扩展。已经发给客户端的内容需在相应客户端或服务中管理。
+
+## Firefox · English
+
+The Firefox add-on connects approved tabs to Computer Use Win through native messaging on Windows. Use a companion build that supports the Firefox add-on. Check which AI clients and model providers you trust before connecting. Clients get separate tab approvals but share the Firefox profile and its signed-in accounts. The add-on is disabled in private windows.
+
+- Firefox asks about browsing activity (`browsingActivity`) and website content (`websiteContent`) at installation. To find tabs and carry out tasks, the add-on sends relevant tab details, URLs, titles, page text, control information or screenshots to the local service. Screenshots may contain private information. Your client may forward this data to your selected model provider. Their retention settings and policies apply.
+- Website access lets the add-on read and interact with approved pages. Choose read-only or read-write access. Enter passwords and verification codes yourself. Privacy Curtain pauses page reading and screenshots. You can stop tasks, return tabs or turn off the connection at any time.
+- Library requests optional access to bookmarks, history, recently closed pages, top sites or downloads as needed. Sharing bookmarks also requires bookmark data consent (`bookmarksInfo`). Preview results locally and confirm which items to share. With download access, the service can also receive status updates for downloads associated with a task.
+- The browser stores the connection switch, profile identifier, permission mode and trusted sites locally. Temporary site grants stay in memory for up to 30 minutes. Revoke permissions or remove the add-on in Firefox Add-ons Manager. Manage data already sent to a client or provider with that service.
+
+[Questions or feedback · 联系项目](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues)
 
 ## English
+
+**Chrome and Edge**
 
 ### What the extension does
 
@@ -64,6 +86,8 @@ For questions about this notice, use the project's public issue tracker. Share n
 ---
 
 ## 简体中文
+
+**Chrome 和 Edge**
 
 ### 扩展用途
 

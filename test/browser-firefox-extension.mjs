@@ -69,6 +69,34 @@ async function runOfflineTests() {
   assert.ok(!reqDataPerms.includes('none'), 'AMO policy §6 covers nativeMessaging: required must not be "none"');
   assert.ok(reqDataPerms.includes('browsingActivity') && reqDataPerms.includes('websiteContent'));
 
+  // CI does not launch Firefox. Expose the local selector in a test-only VM
+  // and check that rejected input cannot partially change a multi-select.
+  {
+    const source = readFileSync(path.join(ROOT, 'extension-firefox', 'content-agent.js'), 'utf8');
+    const sandbox = { browser: { runtime: { onMessage: { addListener() {} } } }, Event };
+    vm.runInNewContext(source.replace('  const HANDLERS =', '  globalThis.choose = setSelectValue; const HANDLERS ='), sandbox);
+    const options = [['west', 'North'], ['south', 'West'], ['disabled', 'Closed']].map(([value, label], index) =>
+      ({ nodeType: 1, value, label, index, selected: index === 1 }));
+    options[2].parentElement = { nodeType: 1, disabled: true };
+    const events = [];
+    const select = {
+      isConnected: true, multiple: true, options,
+      get selectedOptions() { return options.filter(o => o.selected); },
+      dispatchEvent(event) { events.push(event.type); },
+    };
+    const choose = (text, mode) => sandbox.choose(select, text, mode);
+    assert.throws(() => choose('west'), { code: 'BROWSER_OPTION_AMBIGUOUS' });
+    assert.throws(() => choose('North|Missing', 'label'), { code: 'BROWSER_OPTION_NOT_FOUND' });
+    assert.throws(() => choose('Closed'), { code: 'BROWSER_OPTION_DISABLED' });
+    assert.deepEqual(select.selectedOptions, [options[1]]);
+    assert.deepEqual(events, []);
+    choose('west|south', 'value');
+    assert.deepEqual(select.selectedOptions, options.slice(0, 2));
+    assert.deepEqual(events, ['input', 'change']);
+    select.dispatchEvent = () => { options[0].selected = false; };
+    assert.throws(() => choose('west', 'value'), { code: 'BROWSER_VALUE_REJECTED' });
+  }
+
   // 1b. Verify fx-compat.js chrome.runtime.getContexts() resolves real tabId/windowId and filters tabIds
   {
     const libUrl = 'moz-extension://test-ext/library.html';
@@ -686,6 +714,38 @@ async function runLiveFirefoxTest(firefoxExe) {
         res.end();
         return;
       }
+      if (req.url === '/fx-controls' || req.url === '/fx-controls?client=2') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(`<!doctype html><meta charset="utf-8"><title>Controls</title>
+          <select aria-label="地区" id="region">
+            <option value="none">未选择</option>
+            <option value="west">North</option><option value="south">West</option>
+            <option value="a">东区</option><option value="b">东区</option>
+            <optgroup disabled label="Closed"><option value="closed">停用区域</option></optgroup>
+          </select>
+          <select aria-label="分类" multiple><option value="one">甲类</option><option value="two">乙类</option><option value="three">丙类</option></select>
+          <select aria-label="受控排序" oninput="this.selectedIndex=0"><option>默认</option><option>按时间</option></select>
+          <output id="events">区域事件0</output>
+          <input type="number" aria-label="件数" value="6">
+          <input type="date" aria-label="取件日期" value="2026-12-01">
+          <input type="checkbox" aria-label="锁定选项" onclick="event.preventDefault()">
+          <input type="radio" name="size" aria-label="小号" checked>
+          <input type="radio" name="size" aria-label="大号">
+          <textarea aria-label="备注"></textarea>
+          <input aria-label="受控名称" value="保留" oninput="this.value='保留'">
+          <input type="checkbox" aria-label="已选中" checked>
+          <input aria-label="固定名称" readonly value="固定">
+          <input aria-label="变更检查" onchange="this.value='拒绝变更'">
+          <div id="custom"></div>
+          <script>
+            let count=0;
+            document.getElementById('region').onchange=()=>{document.getElementById('events').textContent='区域事件'+(++count)};
+            const input=document.createElement('input');
+            input.setAttribute('aria-label','组件名称');
+            document.getElementById('custom').attachShadow({mode:'open'}).append(input);
+          </script>`);
+        return;
+      }
       if (req.url === '/next-item-clicked') {
         nextItemClicked += 1;
         res.writeHead(204);
@@ -1190,6 +1250,94 @@ async function runLiveFirefoxTest(firefoxExe) {
       'Pre-navigation elementId must fail with BROWSER_ELEMENT_STALE after navigation',
     );
 
+    // Firefox form regressions. Exercise the real content script via the native host.
+    await lane.run('set_value', { elementId: `${tabKey}:address`, value: `${origin}/fx-controls` });
+    const field = async (text) => {
+      const matches = (await lane.run('find', { browserTab: tabKey, text })).meta.matches;
+      assert.equal(matches.length, 1, text);
+      return matches[0].elementId;
+    };
+    const writeField = async (name, value, matchBy) => lane.run('set_value', { elementId: await field(name), value, matchBy });
+    const formCases = [
+      ['地区', 'west', undefined, 'BROWSER_OPTION_AMBIGUOUS'],
+      ['地区', '东区', 'label', 'BROWSER_OPTION_AMBIGUOUS'],
+      ['地区', '停用区域', 'label', 'BROWSER_OPTION_DISABLED'],
+      ['地区', '东', undefined, 'BROWSER_OPTION_NOT_FOUND'],
+      ['地区', 'west', 'value', 'North'],
+      ['地区', 'West', 'label', 'West'],
+      ['分类', '甲类|丙类', 'label', '甲类, 丙类'],
+      ['分类', '乙类|无此选项', 'label', 'BROWSER_OPTION_NOT_FOUND'],
+      ['受控排序', '按时间', undefined, 'BROWSER_VALUE_REJECTED'],
+      ['件数', 'bad', undefined, 'BROWSER_VALUE_REJECTED'],
+      ['取件日期', '2026-02-30', undefined, 'BROWSER_VALUE_REJECTED'],
+      ['锁定选项', 'true', undefined, 'BROWSER_VALUE_REJECTED'],
+      ['小号', 'false', undefined, 'BROWSER_VALUE_REJECTED'],
+      ['大号', 'true', undefined, 'checked'],
+      ['备注', '中文测试', undefined, '中文测试'],
+      ['组件名称', '自定义组件', undefined, '自定义组件'],
+      ['受控名称', '新值', undefined, 'BROWSER_VALUE_REJECTED'],
+    ];
+    const formFailures = [];
+    for (const [name, value, matchBy, expected] of formCases) {
+      let actual;
+      try { actual = (await writeField(name, value, matchBy)).meta.value; }
+      catch (error) { actual = error.code || error.message.slice(0, 90); }
+      if (actual !== expected) formFailures.push({ name, value, expected, actual });
+    }
+    assert.deepEqual(formFailures, []);
+    const formSnapshot = (await lane.run('snapshot', { browserTab: tabKey })).text;
+    assert.ok(formSnapshot.includes('区域事件2'));
+    assert.ok(formSnapshot.includes('甲类, 丙类'));
+    assert.ok(formSnapshot.includes('2026-12-01'));
+    assert.match(formSnapshot, /件数[^\n]*value="6"/);
+    assert.equal((await writeField('件数', '125')).meta.value, '125');
+    assert.equal((await writeField('取件日期', '2028-02-29')).meta.value, '2028-02-29');
+    assert.equal((await writeField('分类', '')).meta.value, '');
+    await assert.rejects(writeField('变更检查', '新内容'), /BROWSER_VALUE_REJECTED/);
+    await assert.rejects(writeField('已选中', 'perhaps'), /INVALID_ARGUMENTS/);
+    await assert.rejects(writeField('固定名称', '覆盖'), /READONLY/);
+    const typeField = async (name, text, replace = true) =>
+      lane.run('type_text', { elementId: await field(name), text, replace });
+    await assert.rejects(typeField('件数', 'NaN'), /BROWSER_VALUE_REJECTED/);
+    await assert.rejects(typeField('已选中', '任意文字'), /NOT_EDITABLE/);
+    await assert.rejects(typeField('受控名称', '编辑'), /BROWSER_VALUE_REJECTED/);
+    assert.equal((await typeField('备注', '重新')).meta.value, '重新');
+    assert.equal((await typeField('备注', '填写', false)).meta.value, '重新填写');
+    const finalForm = (await lane.run('snapshot', { browserTab: tabKey })).text;
+    assert.match(finalForm, /件数[^\n]*value="125"/);
+    assert.match(finalForm, /已选中[^\n]*\[checked\]/);
+
+    // The other client may see tab metadata, but must not inherit the primary's
+    // access to a same-origin page. Its own page should still be usable.
+    const second = new BrowserLane({
+      enableBrokerMux: true,
+      env: {
+        ...lane.env,
+        WCU_BROWSER_EXTENSION_STATE_FILE: path.join(root, 'second-state.json'),
+        WCU_BROWSER_EXTENSION_SEEN_FILE: path.join(root, 'second-seen.json'),
+      },
+    });
+    try {
+      await second.extensionReady;
+      const peer = await poll(() => second.liveFirefoxExtBrowsers()[0], 'second Firefox connection');
+      assert.equal(second.extensionServer.broker.role, 'secondary');
+      const secondTab = (await second.run('set_value', {
+        elementId: `${peer.key}:new-tab`, value: `${origin}/fx-controls?client=2`,
+      })).meta.opened.id;
+      assert.ok((await second.run('snapshot', { browserTab: secondTab })).text.includes('区域事件0'));
+      for (const [client, browserKey, ownTab] of [[second, peer.key, secondTab], [lane, fxBrowser.key, tabKey]]) {
+        const listedTabs = (await client.annotateWindows({ windows: [] })).browserLane.browsers
+          .find(b => b.id === browserKey).tabs;
+        const other = listedTabs.find(t => t.id !== ownTab && t.url.includes('/fx-controls'));
+        assert.ok(other, 'Expected the other task tab in this test profile');
+        await assert.rejects(client.run('snapshot', { browserTab: other.id }), { code: 'TAB_LEASED_BY_OTHER_SESSION' });
+      }
+      assert.equal((await second.run('close_window', { browserTab: secondTab })).meta.closed, true);
+    } finally {
+      second.close();
+    }
+    assert.match((await lane.run('snapshot', { browserTab: tabKey })).text, /件数[^\n]*value="125"/);
+
     // Close owned tab cleanly
     const closed = await lane.run('close_window', { browserTab: tabKey });
     assert.equal(closed.meta.closed, true);
@@ -1373,6 +1521,8 @@ async function runLiveFirefoxTest(firefoxExe) {
       pngBytes: pngBytes.length,
       trustedClickObserved: observedTrusted,
       mcpServerBatchPassed: true,
+      formCases: formCases.length,
+      crossClientIsolation: true,
     };
   } finally {
     if (mcp) { try { mcp.close(); } catch {} }

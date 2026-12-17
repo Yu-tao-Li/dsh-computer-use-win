@@ -893,6 +893,96 @@
     else el.value = nextVal;
   }
 
+  function valueRejected() {
+    throw Object.assign(new Error('BROWSER_VALUE_REJECTED: the field did not retain the requested value. Check the page before retrying.'), { code: 'BROWSER_VALUE_REJECTED' });
+  }
+
+  // Let Firefox normalize dates and numbers on a detached input first. Invalid
+  // values would otherwise silently clear the user's current value.
+  function writeInput(el, text, inputType, data, caret) {
+    const type = el.type;
+    if (!el.isConnected || isDisabledDeep(el) || el.readOnly || el.getAttribute('aria-readonly') === 'true' ||
+        isInsideSensitiveField(el)) valueRejected();
+    if (['checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'hidden', 'file'].includes(type)) {
+      throw Object.assign(new Error('NOT_EDITABLE: this control does not accept text.'), { code: 'NOT_EDITABLE' });
+    }
+    let expected = text;
+    if (el.tagName === 'TEXTAREA') {
+      expected = text.replace(/\r\n?/g, '\n');
+    } else {
+      const probe = document.createElement('input');
+      probe.type = type;
+      for (const attr of ['min', 'max', 'step', 'multiple']) {
+        if (el.hasAttribute(attr)) probe.setAttribute(attr, el.getAttribute(attr));
+      }
+      probe.value = text;
+      expected = probe.value;
+      if (text && !expected) valueRejected();
+      if (type === 'color' && expected !== text.toLowerCase()) valueRejected();
+      if (type === 'range' && (!text.trim() || Number(text) !== Number(expected))) valueRejected();
+    }
+    const verify = () => {
+      if (!el.isConnected || el.type !== type || el.value !== expected) valueRejected();
+    };
+    setNativeValue(el, text);
+    verify();
+    if (caret !== undefined) {
+      try { el.setSelectionRange(caret, caret); } catch {}
+    }
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType, data }));
+    verify();
+    el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+    verify();
+  }
+
+  // Follow the native select contract in extension/page-operations.js. Resolve the
+  // entire selection before changing it, including when values and labels collide.
+  function setSelectValue(el, text, matchBy = 'auto') {
+    const fail = (code, message) => { throw Object.assign(new Error(code + ': ' + message), { code }); };
+    if (!['auto', 'label', 'value'].includes(matchBy)) fail('INVALID_ARGUMENTS', 'Unknown option match mode.');
+    const names = el.multiple ? text.split(/\r?\n|\|/).map(n => n.trim()).filter(Boolean) : [text];
+    if (!names.length && text !== '') fail('BROWSER_OPTION_NOT_FOUND', 'No option specified.');
+    const label = option => (option.label || option.text || '').trim();
+    const options = Array.from(el.options);
+    const selected = new Map();
+    for (const name of new Set(names)) {
+      const folded = name.toLowerCase();
+      const hits = options.filter(o =>
+        (matchBy !== 'label' && o.value === name) ||
+        (matchBy !== 'value' && label(o).toLowerCase() === folded));
+      if (hits.length > 1) fail('BROWSER_OPTION_AMBIGUOUS', 'Choose a unique option using matchBy label or value.');
+      if (!hits.length) fail('BROWSER_OPTION_NOT_FOUND', 'No exact option match.');
+      const option = hits[0];
+      if (isDisabledDeep(option)) fail('BROWSER_OPTION_DISABLED', 'The option or its group is disabled.');
+      selected.set(option, { value: option.value, label: label(option) });
+    }
+    el.focus?.({ preventScroll: true });
+    // A focus handler can replace or reorder the options.
+    if (!el.isConnected || el.options.length !== options.length ||
+        options.some((o, i) => el.options[i] !== o)) valueRejected();
+    const verifyTargets = () => {
+      for (const [o, before] of selected) {
+        if (isDisabledDeep(o) || before.value !== o.value || before.label !== label(o)) valueRejected();
+      }
+    };
+    verifyTargets();
+    if (el.multiple) {
+      for (const option of options) option.selected = selected.has(option);
+    } else {
+      el.selectedIndex = selected.keys().next().value.index;
+    }
+    const verify = () => {
+      if (!el.isConnected || el.selectedOptions.length !== selected.size ||
+          Array.from(el.selectedOptions).some(o => !selected.has(o))) valueRejected();
+      verifyTargets();
+    };
+    for (const type of ['input', 'change']) {
+      verify();
+      el.dispatchEvent(new Event(type, { bubbles: true, composed: true }));
+    }
+    verify();
+  }
+
   function handleSetValue(params = {}) {
     const el = resolveTargetElement(params);
     if (isDisabledDeep(el)) {
@@ -918,36 +1008,18 @@
     const text = String(params.value ?? '');
 
     if (tag === 'SELECT') {
-      const options = Array.from(el.options || []);
-      const wanted = normMatch(text);
-      const matchBy = params.matchBy === 'label' || params.matchBy === 'value' ? params.matchBy : 'auto';
-      let match = null;
-      if (matchBy === 'value') {
-        match = options.find(o => o.value === text) || null;
-      } else if (matchBy === 'label') {
-        match = options.find(o => normMatch(o.label || o.text) === wanted)
-          || options.find(o => normMatch(o.label || o.text).includes(wanted)) || null;
-      } else {
-        match = options.find(o => o.value === text)
-          || options.find(o => normMatch(o.label || o.text) === wanted)
-          || options.find(o => normMatch(o.label || o.text).includes(wanted)) || null;
-      }
-      if (!match) {
-        throw Object.assign(new Error(`OPTION_NOT_FOUND: no option matching "${text.slice(0, 60)}".`), { code: 'OPTION_NOT_FOUND' });
-      }
-      if (match.disabled) {
-        throw Object.assign(new Error('DISABLED: matching option is disabled.'), { code: 'DISABLED' });
-      }
-      el.focus?.({ preventScroll: true });
-      el.selectedIndex = match.index;
-      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+      setSelectValue(el, text, params.matchBy);
       return { ok: true, trustedClick: false, value: readSafeValue(el), element: describeElement(el) };
     }
 
     if (tag === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
       const wantChecked = /^(?:true|1|yes|on|checked)$/i.test(text.trim());
-      if (Boolean(el.checked) !== wantChecked) el.click();
+      if (!wantChecked && !/^(?:false|0|no|off|unchecked)$/i.test(text.trim())) {
+        throw Object.assign(new Error('INVALID_ARGUMENTS: use true or false for this control.'), { code: 'INVALID_ARGUMENTS' });
+      }
+      if (el.type === 'radio' && el.checked && !wantChecked) valueRejected();
+      if (el.checked !== wantChecked) el.click();
+      if (!el.isConnected || el.checked !== wantChecked) valueRejected();
       return { ok: true, trustedClick: false, value: readSafeValue(el), element: describeElement(el) };
     }
 
@@ -960,9 +1032,7 @@
     }
 
     if (tag === 'INPUT' || tag === 'TEXTAREA') {
-      setNativeValue(el, text);
-      el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertReplacementText', data: text }));
-      el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+      writeInput(el, text, 'insertReplacementText', text);
       return { ok: true, trustedClick: false, value: readSafeValue(el), element: describeElement(el) };
     }
 
@@ -995,13 +1065,7 @@
       const start = Number.isInteger(el.selectionStart) ? el.selectionStart : current.length;
       const end = Number.isInteger(el.selectionEnd) ? el.selectionEnd : current.length;
       const next = append ? (current.slice(0, start) + text + current.slice(end)) : text;
-      setNativeValue(el, next);
-      try {
-        const caret = append ? start + text.length : next.length;
-        el.setSelectionRange?.(caret, caret);
-      } catch {}
-      el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: text }));
-      el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+      writeInput(el, next, 'insertText', text, append ? start + text.length : next.length);
       return { ok: true, trustedClick: false, value: readSafeValue(el), element: describeElement(el) };
     }
     if (el.isContentEditable) {

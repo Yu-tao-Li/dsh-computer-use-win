@@ -609,6 +609,36 @@ const [libraryHtml, libraryJs, libraryCss, popupHtml, popupJs, zhRaw, enRaw] = a
   const controller = createCompanionController({ api: mockApi, doc, win: mockWin, lang: 'zh', windowId: 1 });
   await controller.refresh();
 
+  // A Firefox user must not be offered unavailable recording or alert actions.
+  const fxHtml = await readFile(new URL('../extension-firefox/library.html', import.meta.url), 'utf8');
+  const fxManifest = JSON.parse(await readFile(new URL('../extension-firefox/manifest.json', import.meta.url), 'utf8'));
+  assert.ok(!fxManifest.optional_permissions.includes('notifications'));
+  for (const lang of ['en', 'zh']) {
+    const fxDoc = parseSimpleHtmlDocument(fxHtml);
+    const fx = createCompanionController({ api: mockApi, doc: fxDoc, win: mockWin, lang, windowId: 1 });
+    try {
+      await fx.refresh();
+      assert.ok(fxDoc.getElementById('tab-btn-workflows').hidden);
+      assert.ok(fxDoc.getElementById('cmd-chip-workflows').hidden);
+      for (const key of ['contextMenus', 'notifications']) {
+        assert.ok(fxDoc.querySelector(`input[data-opt-perm="${key}"]`).disabled);
+      }
+      await fxDoc.getElementById('companion-tabs').dispatch('keydown', { key: 'ArrowRight' });
+      assert.equal(fx.getActiveTab(), 'library');
+      fx.selectTab('workflows');
+      assert.equal(fx.getActiveTab(), 'library');
+      for (const query of ['', '@', 'recording', '录制']) {
+        fx.openCommandPalette(query);
+        const ids = fxDoc.getElementById('cmd-palette-list').children.map(el => el.getAttribute('data-cmd-id'));
+        if (!query) assert.ok(ids.includes('cmd-tab-library'));
+        assert.ok(!ids.some(id => /^cmd-(wf-|toggle-recording|tab-workflows)/.test(id)));
+        fx.closeCommandPalette();
+      }
+    } finally {
+      fx.destroy();
+    }
+  }
+
   // Keyboard navigation across 4 tabs
   assert.equal(controller.getActiveTab(), 'live');
   await doc.getElementById('companion-tabs').dispatch('keydown', { key: 'ArrowRight' });

@@ -33,7 +33,7 @@
         <span id="tab-label-live">Live Tasks</span>
         <span id="tab-badge-live" class="tab-badge" hidden></span>
       </button>
-      <button id="tab-btn-workflows" type="button" role="tab" aria-selected="false" aria-controls="panel-workflows" tabindex="-1" data-tab="workflows">
+      <button id="tab-btn-workflows" hidden type="button" role="tab" aria-selected="false" aria-controls="panel-workflows" tabindex="-1" data-tab="workflows">
         <span id="tab-label-workflows">Recording</span>
         <span id="tab-badge-workflows" class="tab-badge badge-rec" hidden></span>
       </button>
@@ -307,11 +307,11 @@
           </label>
           <label class="perm-row" hidden>
             <span id="perm-label-contextMenus"></span>
-            <input type="checkbox" role="switch" data-opt-perm="contextMenus">
+            <input type="checkbox" role="switch" disabled data-opt-perm="contextMenus">
           </label>
-          <label class="perm-row">
+          <label class="perm-row" hidden>
             <span id="perm-label-notifications"></span>
-            <input type="checkbox" role="switch" data-opt-perm="notifications">
+            <input type="checkbox" role="switch" disabled data-opt-perm="notifications">
           </label>
         </div>
         <p id="settings-perms-feedback" class="muted" role="status"></p>
@@ -366,7 +366,7 @@
         <div id="cmd-mode-chips" class="cmd-mode-row" role="group" aria-label="Command modes">
           <button id="cmd-chip-commands" type="button" class="cmd-chip" data-cmd-mode="commands" aria-pressed="true">&gt; Commands</button>
           <button id="cmd-chip-tabs" type="button" class="cmd-chip" data-cmd-mode="tabs" aria-pressed="false"># Tabs</button>
-          <button id="cmd-chip-workflows" type="button" class="cmd-chip" data-cmd-mode="workflows" aria-pressed="false">@ Workflows</button>
+          <button id="cmd-chip-workflows" hidden type="button" class="cmd-chip" data-cmd-mode="workflows" aria-pressed="false">@ Workflows</button>
         </div>
       </div>
       <div id="cmd-palette-body" class="cmd-body">
