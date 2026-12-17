@@ -586,14 +586,15 @@ function isLocalNamedPipePath(pipePath) {
 // Ensures same-user non-elevated extension hosts can connect when the primary
 // server runs elevated, without loosening WD/AN or blocking primary listening.
 function ensureCurrentUserPipeAccess(pipePath, { expectedPid = process.pid, signal } = {}) {
+  const done = (result) => ({ result: Promise.resolve(result), exited: Promise.resolve() });
   if (process.platform !== 'win32' || !isLocalNamedPipePath(pipePath)) {
-    return Promise.resolve({ ok: true, status: 'not_applicable' });
+    return done({ ok: true, status: 'not_applicable' });
   }
   if (!Number.isSafeInteger(expectedPid) || expectedPid <= 0) {
-    return Promise.resolve({ ok: false, status: 'degraded', code: 'invalid_pid' });
+    return done({ ok: false, status: 'degraded', code: 'invalid_pid' });
   }
   if (signal?.aborted) {
-    return Promise.resolve({ ok: false, status: 'aborted' });
+    return done({ ok: false, status: 'aborted' });
   }
   const systemRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
   const powershell = path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -603,20 +604,27 @@ function ensureCurrentUserPipeAccess(pipePath, { expectedPid = process.pid, sign
     if (v !== undefined && !/^psmodulepath$/i.test(k)) childEnv[k] = v;
   }
   childEnv.PSModulePath = ps51Modules;
-  return new Promise(resolve => {
+  let resolveExit;
+  const exited = new Promise(r => { resolveExit = r; });
+  const result = new Promise(resolve => {
     let settled = false;
     let aborted = false;
     let timedOut = false;
     let stdout = '';
     let childExited = false;
     let killGuardTimer = null;
-    const finish = (result) => {
+    const markExited = () => {
+      if (childExited) return;
+      childExited = true;
+      resolveExit();
+    };
+    const finish = (outcome) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeoutTimer);
       clearTimeout(killGuardTimer);
       signal?.removeEventListener?.('abort', onAbort);
-      resolve(result);
+      resolve(outcome);
     };
     const child = execFile(
       powershell,
@@ -630,12 +638,16 @@ function ensureCurrentUserPipeAccess(pipePath, { expectedPid = process.pid, sign
         stdout = String(out ?? '');
       },
     );
+    const hasSpawnedPid = () => typeof child.pid === 'number' && child.pid > 0;
+    let spawned = hasSpawnedPid();
+    child.once('spawn', () => { spawned = true; });
     const onAbort = () => {
       aborted = true;
       try { child.kill(); } catch { }
       if (childExited) {
         finish({ ok: false, status: 'aborted' });
       } else if (!killGuardTimer) {
+        // Bound the diagnostic promise without prematurely signaling process exit.
         killGuardTimer = setTimeout(() => finish({ ok: false, status: 'aborted' }), 2000);
         killGuardTimer.unref?.();
       }
@@ -652,12 +664,17 @@ function ensureCurrentUserPipeAccess(pipePath, { expectedPid = process.pid, sign
     }, PIPE_ACL_TIMEOUT_MS);
     timeoutTimer.unref?.();
     signal?.addEventListener?.('abort', onAbort, { once: true });
-    child.once('error', () => {
-      childExited = true;
-      finish(aborted ? { ok: false, status: 'aborted' } : { ok: false, status: 'degraded', code: 'helper_failed' });
+    child.on('error', () => {
+      // Only treat error as exited when spawn itself failed (never started).
+      // A kill() error on a live child must keep waiting for real exit/close.
+      if (!spawned && !hasSpawnedPid()) {
+        markExited();
+        finish(aborted ? { ok: false, status: 'aborted' } : { ok: false, status: 'degraded', code: 'helper_failed' });
+      }
     });
+    child.once('exit', markExited);
     child.once('close', () => {
-      childExited = true;
+      markExited();
       if (aborted) {
         finish({ ok: false, status: 'aborted' });
         return;
@@ -689,6 +706,7 @@ function ensureCurrentUserPipeAccess(pipePath, { expectedPid = process.pid, sign
     });
     child.unref?.();
   });
+  return { result, exited };
 }
 
 export function serveExtension({
@@ -716,6 +734,7 @@ export function serveExtension({
   let pipeAclAbort = null;
   let pipeAclState = null;
   let pipeAclPromise = Promise.resolve(null);
+  let pipeAclExitPromise = Promise.resolve();
   let pipeAclSpawned = false;
   let closeDeferred = false;
   let closeDone = false;
@@ -733,6 +752,7 @@ export function serveExtension({
   const ownSessionId = String(hostSessionId || '').trim() || `primary-${randomBytes(6).toString('hex')}`;
   let ownIdentity = sanitizeBrokerHostIdentity(hostIdentity) ?? DEFAULT_PRIMARY_IDENTITY;
   const secondaryClients = new Map(); // sessionId -> stream
+  const handshakeStreams = new Set(); // inbound streams not yet finished handshaking
   const secondaryIdentities = new Map(); // sessionId -> { id, name, shortName, custom }
   const secondarySessions = new Map(); // `${connId}\0${extSessionId}` -> { peerSessionId, connId, browserId, extSessionId }
   const proxiedBrowsers = new Map(); // browserId -> SecondaryProxySocket (Secondary role only)
@@ -1289,12 +1309,18 @@ export function serveExtension({
   });
 
   const server = net.createServer(stream => {
+    if (closed) {
+      stream.destroy();
+      return;
+    }
+    handshakeStreams.add(stream);
     const nonce = randomBytes(32).toString('hex');
     let buffer = '', settled = false;
     stream.setEncoding('utf8');
     const finishHandshake = () => {
       if (settled) return false;
       settled = true;
+      handshakeStreams.delete(stream);
       clearTimeout(timer);
       stream.off('data', onData);
       stream.off('close', onEarlyEnd);
@@ -1311,6 +1337,11 @@ export function serveExtension({
       stream.destroy();
     }, helloTimeoutMs);
     const onData = chunk => {
+      if (closed) {
+        finishHandshake();
+        stream.destroy();
+        return;
+      }
       buffer += chunk;
       const at = buffer.indexOf('\n');
       if (at < 0) {
@@ -1679,19 +1710,25 @@ export function serveExtension({
     // Register generation abort/promise BEFORE notifying callers and defer actual
     // helper spawn to a microtask so synchronous server.close() inside onStatus
     // aborts cleanly with zero child-process spawns.
+    let resolveGenExit;
+    pipeAclExitPromise = new Promise(r => { resolveGenExit = r; });
     pipeAclPromise = Promise.resolve().then(() => {
       if (closed || gen !== listenGen || role !== 'primary' || ac.signal.aborted) {
         if (pipeAclAbort === ac) pipeAclAbort = null;
+        resolveGenExit();
         return { ok: false, status: 'aborted' };
       }
       pipeAclSpawned = true;
-      return ensureCurrentUserPipeAccess(pipe, {
+      const run = ensureCurrentUserPipeAccess(pipe, {
         expectedPid: process.pid,
         signal: ac.signal,
-      }).finally(() => {
+      });
+      void run.exited.finally(() => {
         if (pipeAclAbort === ac) pipeAclAbort = null;
         pipeAclSpawned = false;
+        resolveGenExit();
       });
+      return run.result;
     }).then(result => {
       if (closed || gen !== listenGen || role !== 'primary') return result;
       pipeAclState = result;
@@ -1727,7 +1764,7 @@ export function serveExtension({
   const close = server.close.bind(server);
   server.close = (...args) => {
     const hadSpawnedAcl = pipeAclSpawned;
-    const pendingAcl = pipeAclPromise;
+    const pendingExit = pipeAclExitPromise;
     closed = true;
     role = 'closed';
     cancelPipeAcl();
@@ -1738,6 +1775,8 @@ export function serveExtension({
       secondaryBroker = null;
       void sb.close().catch(() => {});
     }
+    for (const sock of handshakeStreams) sock.destroy();
+    handshakeStreams.clear();
     for (const sock of secondaryClients.values()) sock.destroy();
     secondaryClients.clear();
     secondaryIdentities.clear();
@@ -1746,13 +1785,13 @@ export function serveExtension({
     tabLocks.clear();
     borrowedTabsBySession.clear();
     if ((hadSpawnedAcl || closeDeferred) && !closeDone) {
-      // Wait for the aborted in-flight helper process to fully exit BEFORE
+      // Wait for confirmed OS exit/close of the aborted in-flight helper BEFORE
       // releasing the named pipe so a same-PID successor cannot be touched.
       const cb = typeof args[0] === 'function' ? args[0] : null;
       if (cb) pendingCloseCbs.push(cb);
       if (!closeDeferred) {
         closeDeferred = true;
-        void pendingAcl.catch(() => {}).finally(() => {
+        void pendingExit.catch(() => {}).finally(() => {
           closeDone = true;
           const cbs = pendingCloseCbs.splice(0);
           try {

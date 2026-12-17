@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { BrowserLane } from '../mcp/browser.mjs';
-import { serveExtension } from '../mcp/browser-extension.mjs';
+import { createExtensionBroker, serveExtension } from '../mcp/browser-extension.mjs';
 import { compileWithCsc, cscPath } from '../mcp/browser-extension-install.mjs';
 import { browserExtensionDiagnostics, sanitizeBrowserExtensionDiagnostics } from '../mcp/diagnostics.mjs';
 import { runFourLayerDoctor } from '../mcp/doctor.mjs';
@@ -855,7 +855,66 @@ try {
     midSuccessor.close();
     assert.equal(statuses1.length, statuses1Snapshot, 'Closed generation must NEVER emit late status updates');
 
-    // 5C. Reopen serveExtension cleanly on a fresh pipe after churn
+    // 5C. Mid-flight close MUST reject immediate Secondary attach & fire close(cb) promptly
+    {
+      const racePipe = `\\\\.\\pipe\\wcu-i187-close-sec-${randomBytes(5).toString('hex')}`;
+      let secondaryAttaches = 0;
+      const closingSrv = serveExtension({
+        pipe: racePipe,
+        secretFile,
+        enableBrokerMux: true,
+        onBrowser: () => {},
+        onSecondaryAttach: () => { secondaryAttaches++; },
+      });
+      openServers.push(closingSrv);
+      await until(() => closingSrv.broker.role === 'primary');
+      await sleep(25); // allow microtask to spawn the helper child process
+      let closeCbFired = false;
+      const closeDone = new Promise(resolve => {
+        closingSrv.close(() => { closeCbFired = true; resolve(); });
+      });
+      const sec = createExtensionBroker({
+        pipePath: racePipe,
+        secretFile,
+        hostSessionId: 'r2-close-race-secondary',
+        secondaryOnly: true,
+      });
+      let secError = null;
+      try {
+        await sec.start();
+      } catch (err) {
+        secError = err;
+      } finally {
+        await sec.close().catch(() => {});
+      }
+      assert.ok(secError, 'Secondary attach against a closing primary MUST be rejected');
+      await until(() => closeCbFired, 5000);
+      await closeDone;
+      assert.equal(secondaryAttaches, 0, 'Closed primary must NEVER invoke onSecondaryAttach');
+      assert.equal(closingSrv.broker.getSecondaryCount(), 0, 'Closed primary must keep 0 secondary peers');
+
+      // Also verify an already-connected pending-handshake socket (received challenge, never sent hello)
+      // is torn down immediately on close() so multiple close(cb) callbacks fire without waiting on the peer.
+      const pendPipe = `\\\\.\\pipe\\wcu-i187-close-pend-${randomBytes(5).toString('hex')}`;
+      const pendSrv = serveExtension({ pipe: pendPipe, secretFile, onBrowser: () => {} });
+      openServers.push(pendSrv);
+      await until(() => pendSrv.broker.role === 'primary');
+      await sleep(25);
+      const idlePeer = net.connect(pendPipe);
+      idlePeer.on('error', () => {});
+      await new Promise((resolve, reject) => {
+        idlePeer.once('data', () => resolve());
+        idlePeer.once('error', reject);
+      });
+      let cb1 = false;
+      let cb2 = false;
+      pendSrv.close(() => { cb1 = true; });
+      pendSrv.close(() => { cb2 = true; });
+      await until(() => cb1 && cb2, 5000);
+      idlePeer.destroy();
+    }
+
+    // 5D. Reopen serveExtension cleanly on a fresh pipe after churn
     const reopenPipe = `\\\\.\\pipe\\wcu-i187-reopen-${randomBytes(5).toString('hex')}`;
     const statuses2 = [];
     const srv2 = serveExtension({ pipe: reopenPipe, secretFile, onBrowser: () => {}, onStatus: s => statuses2.push(s) });
