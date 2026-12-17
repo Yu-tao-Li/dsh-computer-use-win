@@ -5,7 +5,8 @@
 <h1 align="center">dsh-computer-use-win</h1>
 
 <p align="center">
-  <b>让 DSH 与 22+ 款 Windows AI 客户端读取并操作你的桌面应用与网页（<code>v0.7.0</code>）</b>
+  <b>让 DSH 与 22+ 款 Windows AI 客户端读取并操作你的桌面应用与网页（<code>v0.7.0</code>）</b><br>
+  Let DSH and 22+ Windows AI Harnesses read and operate your desktop apps and web pages (<code>v0.7.0</code>)
 </p>
 
 <p align="center">
