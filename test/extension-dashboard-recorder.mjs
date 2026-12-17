@@ -541,6 +541,114 @@ assert.equal((await Promise.all(index.map(item => store.getTask(item.id)))).ever
   await sleep(80);
 }
 
+// ---- history direct link + dashboard sender gates (behavior) ----------------
+{
+  const gatesSource = await readExt('dashboard-gates.js');
+  const gateCtx = vm.createContext({});
+  vm.runInContext(gatesSource, gateCtx);
+  const liveGate = gateCtx.dshDashboardGates.liveChannelWanted;
+  assert.equal(liveGate(true, false, ''), true, 'plain home URL with recording on may connect live');
+  assert.equal(liveGate(false, false, ''), false, 'recording off must not connect live');
+  assert.equal(liveGate(true, true, ''), false, 'history mode must not connect live');
+  assert.equal(liveGate(true, false, '?view=history'), false, 'history direct link must not connect live');
+  assert.equal(liveGate(true, false, '?foo=1'), false, 'unknown query must not connect live');
+  assert.equal(liveGate(true, false, '?view=home'), false, 'unknown view must not connect live');
+
+  const swForRoutes = await readExt('sw.js');
+  const guardMatch = swForRoutes.match(/function isTrustedDashboardSender\(sender\) \{[\s\S]*?\n\}/);
+  assert.ok(guardMatch, 'isTrustedDashboardSender must be a standalone function');
+  const guardCtx = vm.createContext({
+    chrome: { runtime: { id: 'extid', getURL: path => 'chrome-extension://extid/' + path } },
+  });
+  vm.runInContext(guardMatch[0], guardCtx);
+  const trusted = vm.runInContext('isTrustedDashboardSender', guardCtx);
+  const base = 'chrome-extension://extid/dashboard.html';
+  const goodSender = { id: 'extid', tab: { id: 1 }, frameId: 0, url: base };
+  assert.equal(trusted(goodSender), true, 'dashboard home sender must be trusted');
+  assert.equal(trusted({ ...goodSender, url: base + '?view=history' }), true, 'history sender must be trusted');
+  assert.equal(trusted({ ...goodSender, url: base + '?foo=1' }), false, 'unknown query sender must be rejected');
+  assert.equal(trusted({ ...goodSender, url: base + '?view=history&x=1' }), false, 'extra query sender must be rejected');
+  assert.equal(trusted({ ...goodSender, url: 'chrome-extension://extid/dashboard.js' }), false, 'other extension page must be rejected');
+  assert.equal(trusted({ ...goodSender, id: 'other' }), false, 'other extension id must be rejected');
+  assert.equal(trusted({ ...goodSender, tab: null }), false, 'non-tab sender must be rejected');
+  assert.equal(trusted({ ...goodSender, frameId: 1 }), false, 'subframe sender must be rejected');
+  assert.equal(trusted({ id: 'extid', frameId: 0, url: base }), false, 'sender without tab must be rejected');
+
+  // Execute the real dashboard route block from sw.js with stubbed handlers.
+  const startMarker = 'chrome.runtime.onMessage.addListener((message, sender, reply) => {';
+  const endMarker = '  if (!TRUSTED_UI_TYPES.has(message.type)) return;';
+  const startIdx = swForRoutes.indexOf(startMarker);
+  const endIdx = swForRoutes.indexOf(endMarker, startIdx);
+  assert.ok(startIdx >= 0 && endIdx > startIdx, 'dashboard message route block must exist');
+  const routeSrc = swForRoutes.slice(startIdx, endIdx) + '});';
+  const calls = [];
+  const routeChrome = {
+    runtime: {
+      id: 'extid',
+      getURL: path => 'chrome-extension://extid/' + path,
+      onMessage: { addListener(fn) { routeChrome._listener = fn; } },
+    },
+  };
+  const routeCtx = vm.createContext({
+    chrome: routeChrome,
+    TRUSTED_UI_TYPES: new Set(),
+    handleTrustedUiMessage: async () => ({ ok: false }),
+    userStop: source => { calls.push(['userStop', source]); return Promise.resolve(); },
+    stopTabByUser: (tabId, source) => { calls.push(['stopTabByUser', tabId, source]); return Promise.resolve({ ok: true, tabId }); },
+    dshTaskRecorder: {
+      deleteRecord: id => { calls.push(['deleteRecord', id]); return Promise.resolve({ ok: true }); },
+      clearAllRecords: () => { calls.push(['clearAllRecords']); return Promise.resolve({ ok: true }); },
+    },
+  });
+  vm.runInContext(guardMatch[0], routeCtx);
+  vm.runInContext(routeSrc, routeCtx);
+  const listener = routeChrome._listener;
+  assert.equal(typeof listener, 'function', 'dashboard route block must register a message listener');
+  const fire = async (type, extra, sender) => {
+    const replies = [];
+    const ret = listener({ type, ...extra }, sender, reply => replies.push(reply));
+    await new Promise(resolve => setTimeout(resolve, 5));
+    return { ret, replies };
+  };
+  const badSenders = [
+    { id: 'other', tab: { id: 1 }, frameId: 0, url: base },
+    { id: 'extid', tab: { id: 1 }, frameId: 0, url: base + '?foo=1' },
+    { id: 'extid', tab: { id: 1 }, frameId: 1, url: base },
+    { id: 'extid', frameId: 0, url: base },
+  ];
+  const routeMessages = [
+    ['dashboard-stop', {}],
+    ['dashboard-stop-tab', { tabId: 2 }],
+    ['dashboard-delete-record', { id: 'task-1' }],
+    ['dashboard-clear-records', {}],
+  ];
+  for (const sender of badSenders) {
+    for (const [type, extra] of routeMessages) {
+      const res = await fire(type, extra, sender);
+      assert.equal(res.ret, undefined, 'untrusted sender must not be handled: ' + type);
+      assert.equal(res.replies.length, 0, 'untrusted sender must not receive a reply: ' + type);
+    }
+  }
+  assert.equal(calls.length, 0, 'untrusted messages must not reach stop/delete/clear handlers');
+
+  const stopRes = await fire('dashboard-stop', {}, goodSender);
+  assert.equal(stopRes.ret, true);
+  assert.equal(stopRes.replies[0]?.ok, true);
+  assert.ok(calls.some(c => c[0] === 'userStop' && c[1] === 'dashboard'));
+  const stopTabRes = await fire('dashboard-stop-tab', { tabId: 7 }, goodSender);
+  assert.equal(stopTabRes.replies[0]?.ok, true);
+  assert.equal(stopTabRes.replies[0]?.tabId, 7);
+  assert.ok(calls.some(c => c[0] === 'stopTabByUser' && c[1] === 7));
+  const deleteRes = await fire('dashboard-delete-record', { id: 'task-1' }, { ...goodSender, url: base + '?view=history' });
+  assert.equal(deleteRes.replies[0]?.ok, true);
+  assert.ok(calls.some(c => c[0] === 'deleteRecord' && c[1] === 'task-1'));
+  const clearRes = await fire('dashboard-clear-records', {}, goodSender);
+  assert.equal(clearRes.replies[0]?.ok, true);
+  const badId = await fire('dashboard-delete-record', { id: '   ' }, goodSender);
+  assert.equal(badId.replies[0]?.ok, false);
+  assert.equal(badId.replies[0]?.error, 'INVALID_ID');
+}
+
 // ---- static wiring checks -------------------------------------------------
 const sw = await readExt('sw.js');
 assert.match(sw, /'library-requests\.js',\s*'record-store\.js',\s*'task-recorder\.js'/, 'sw.js must import record-store.js before task-recorder.js');
@@ -567,6 +675,7 @@ assert.match(dashboardJs, /type: 'dashboard-clear-records'/, 'dashboard must sen
 assert.match(dashboardJs, /dshRecordStore\.listIndex\(\)/, 'dashboard index must come from IndexedDB');
 assert.match(dashboardJs, /chrome\.i18n\?\.getUILanguage/, 'dashboard must select its language from chrome.i18n');
 assert.match(dashboardJs, /T\('dash_stop_page'/, 'dashboard buttons must go through the locale helper');
+assert.match(dashboardJs, /dshDashboardGates/, 'dashboard live gating must use the shared gate');
 assert.match(dashboardJs, /停止此页/, 'dashboard card stop must be labelled as a single-page stop');
 assert.match(dashboardJs, /RECENT_LIMIT = 9/, 'home must show the latest 9 records');
 assert.match(dashboardJs, /index\.slice\(0, RECENT_LIMIT\)/, 'home list must be limited to RECENT_LIMIT');
@@ -586,6 +695,7 @@ assert.match(dashboardHtml, /id="stop-btn"[^>]*>停止此页</, 'detail stop mus
 assert.match(dashboardHtml, /id="delete-btn"/, 'detail view must offer single-record delete');
 assert.match(dashboardHtml, /id="clear-all"/, 'dashboard must offer clear-all');
 assert.match(dashboardHtml, /src="record-store\.js"/, 'dashboard must load the IndexedDB store');
+assert.match(dashboardHtml, /src="dashboard-gates\.js"/, 'dashboard must load the shared live gate');
 const libraryHtml = await readExt('library.html');
 assert.match(libraryHtml, /id="live-recording-card"/, 'side panel must carry the recording card');
 assert.match(libraryHtml, /id="live-recording-toggle"/, 'side panel must carry the recording switch');

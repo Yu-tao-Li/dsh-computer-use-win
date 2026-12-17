@@ -109,6 +109,7 @@
     "extension/manifest.json",
     "extension/dashboard.html",
     "extension/dashboard.js",
+    "extension/dashboard-gates.js",
     "extension/record-store.js",
     "extension/task-recorder.js",
     "extension/access-policy.js",

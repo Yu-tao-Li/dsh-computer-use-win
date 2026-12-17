@@ -101,7 +101,9 @@
   function syncLive() {
     // Only the plain home URL is accepted by the service-worker live port;
     // any other query (e.g. ?view=home) must not start a reconnect loop.
-    liveWanted = recordingEnabled && !historyMode && params.toString() === '';
+    liveWanted = globalThis.dshDashboardGates
+      ? globalThis.dshDashboardGates.liveChannelWanted(recordingEnabled, historyMode, params.toString())
+      : (recordingEnabled && !historyMode && params.toString() === '');
     if (liveWanted) connectLive(); else disconnectLive();
   }
   function onPortMessage(message) {
