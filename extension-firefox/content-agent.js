@@ -1157,70 +1157,176 @@
     return { ok: true, trustedClick: false, from: { x: fx, y: fy }, to: { x: tx, y: ty } };
   }
 
+  const MAX_TEXT_SCAN_QUERY_LEN = 4000;
+  const MAX_TEXT_SHADOW_DEPTH = 16;
+  const BLOCK_DISPLAY_RE = /^(?:block|flex|grid|table|table-row|table-cell|table-caption|list-item|flow-root|inline-block|inline-flex|inline-grid|inline-table)$/;
+
+  function normalizeTextQuery(raw) {
+    return String(raw ?? '')
+      .replace(INVISIBLE_RE, '')
+      .replace(/[\t\r\n\f\u00a0 ]+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  function hasNonZeroTextRect(textNode) {
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(textNode);
+      const rects = range.getClientRects();
+      if (!rects || rects.length === 0) return false;
+      for (let i = 0; i < rects.length; i += 1) {
+        if (rects[i].width > 0.5 || rects[i].height > 0.5) return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
   function scanVisiblePageText(rawQuery, { maxChars = 120000 } = {}) {
-    const needle = normMatch(rawQuery);
+    const needle = normalizeTextQuery(rawQuery);
     if (!needle) return { found: false, truncated: false };
+    if (needle.length > MAX_TEXT_SCAN_QUERY_LEN) {
+      throw Object.assign(
+        new Error(`INVALID_ARGUMENTS: wait_for text query exceeds ${MAX_TEXT_SCAN_QUERY_LEN} characters.`),
+        { code: 'INVALID_ARGUMENTS' },
+      );
+    }
     const limit = Math.max(4000, Math.min(Number(maxChars) || 120000, 300000));
     const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'TEMPLATE']);
     const root = document.body || document.documentElement;
     if (!root) return { found: false, truncated: false };
-    const parts = [];
+
     let total = 0;
     let found = false;
     let truncated = false;
-    const overlapLen = Math.min(2000, Math.max(needle.length * 2, 128));
-    let tail = '';
+    let windowBuf = '';
+    const keepWindowLen = Math.max(needle.length * 2, 256);
 
-    const pushChunk = (raw) => {
-      const cleaned = String(raw ?? '').replace(INVISIBLE_RE, '').replace(/\s+/g, ' ').trim();
-      if (!cleaned) return;
+    const appendFragment = (raw, isBoundarySpace = false) => {
+      if (found || truncated) return;
+      if (isBoundarySpace) {
+        if (!windowBuf || windowBuf.endsWith(' ')) return;
+        if (total + 1 > limit) {
+          truncated = true;
+          return;
+        }
+        total += 1;
+        windowBuf += ' ';
+        if (windowBuf.length > keepWindowLen) {
+          windowBuf = windowBuf.slice(windowBuf.length - keepWindowLen);
+        }
+        if (windowBuf.includes(needle)) found = true;
+        return;
+      }
+      let normalized = String(raw ?? '')
+        .replace(INVISIBLE_RE, '')
+        .replace(/[\t\r\n\f\u00a0 ]+/g, ' ')
+        .toLowerCase();
+      if (!normalized) return;
+      if (normalized === ' ') {
+        appendFragment('', true);
+        return;
+      }
+      if ((!windowBuf || windowBuf.endsWith(' ')) && normalized.startsWith(' ')) {
+        normalized = normalized.slice(1);
+      }
+      if (!normalized) return;
       const room = limit - total;
       if (room <= 0) {
         truncated = true;
         return;
       }
-      const slice = cleaned.length > room ? (truncated = true, cleaned.slice(0, room)) : cleaned;
-      total += slice.length + 1;
-      parts.push(slice);
-      const combined = (tail ? `${tail} ${slice}` : slice).toLowerCase();
-      if (combined.includes(needle)) {
+      const slice = normalized.length > room ? (truncated = true, normalized.slice(0, room)) : normalized;
+      total += slice.length;
+      windowBuf += slice;
+      if (windowBuf.includes(needle)) {
         found = true;
         return;
       }
-      tail = combined.length > overlapLen ? combined.slice(combined.length - overlapLen) : combined;
+      if (windowBuf.length > keepWindowLen) {
+        windowBuf = windowBuf.slice(windowBuf.length - keepWindowLen);
+      }
     };
 
-    const visit = (node, depth) => {
-      if (!node || found || truncated || depth > MAX_SHADOW_DEPTH) return;
+    const visit = (node, depth, parentVisMode) => {
+      if (!node || found || truncated) return;
       if (node.nodeType === 3) {
-        pushChunk(node.nodeValue);
+        if (parentVisMode === 'hidden_text') return;
+        const val = String(node.nodeValue || '');
+        if (!val.trim()) {
+          if (val.length > 0) appendFragment('', true);
+          return;
+        }
+        if (parentVisMode === 'check_text_rect' && !hasNonZeroTextRect(node)) return;
+        appendFragment(val, false);
         return;
       }
       if (node.nodeType !== 1) return;
       if (isStatusOverlay(node)) return;
       const tag = String(node.tagName || '').toUpperCase();
       if (SKIP_TAGS.has(tag)) return;
-      if (node !== root && !isVisible(node)) return;
-      if (isSensitiveField(node) || isInsideSensitiveField(node)) return;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-        const val = readSafeValue(node);
-        if (val && val !== '[redacted]') pushChunk(val);
+      if (tag === 'BR' || tag === 'HR') {
+        appendFragment('', true);
         return;
       }
+      if (node.hasAttribute?.('hidden') || node.hasAttribute?.('inert') || node.getAttribute?.('aria-hidden') === 'true') {
+        return;
+      }
+      if (isSensitiveField(node) || isInsideSensitiveField(node)) return;
+
+      let cs = null;
+      try { cs = getComputedStyle(node); } catch {}
+      if (cs) {
+        if (cs.display === 'none' || Number(cs.opacity) === 0) return;
+      }
+      const isContents = cs?.display === 'contents';
+      const isVisHidden = cs?.visibility === 'hidden' || cs?.visibility === 'collapse';
+      const isBlock = Boolean(cs && BLOCK_DISPLAY_RE.test(cs.display));
+
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+        if (!isVisHidden && isVisible(node)) {
+          const val = readSafeValue(node);
+          if (val && val !== '[redacted]') {
+            appendFragment('', true);
+            appendFragment(val, false);
+            appendFragment('', true);
+          }
+        }
+        return;
+      }
+
+      let nextVisMode = 'visible';
+      if (isVisHidden) {
+        nextVisMode = 'hidden_text';
+      } else if (isContents) {
+        nextVisMode = 'check_text_rect';
+      } else if (node !== root) {
+        const rects = node.getClientRects?.();
+        const r = node.getBoundingClientRect?.();
+        if (!rects || rects.length === 0 || !r || (r.width <= 0.5 && r.height <= 0.5)) {
+          nextVisMode = 'check_text_rect';
+        }
+      }
+
+      if (isBlock) appendFragment('', true);
       if (node.shadowRoot) {
+        if (depth >= MAX_TEXT_SHADOW_DEPTH) {
+          truncated = true;
+          return;
+        }
         for (let child = node.shadowRoot.firstChild; child && !found && !truncated; child = child.nextSibling) {
-          visit(child, depth + 1);
+          visit(child, depth + 1, nextVisMode);
         }
       }
       for (let child = node.firstChild; child && !found && !truncated; child = child.nextSibling) {
-        visit(child, depth);
+        visit(child, depth, nextVisMode);
       }
+      if (isBlock) appendFragment('', true);
     };
 
-    visit(root, 0);
-    if (!found && parts.length) {
-      found = normMatch(parts.join(' ')).includes(needle);
-    }
+    visit(root, 0, 'visible');
     return { found, truncated };
   }
 

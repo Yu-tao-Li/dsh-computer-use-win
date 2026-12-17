@@ -148,6 +148,9 @@ function sanitizeAnnouncedExtensionHello(hello) {
   ext.workflowReplay = 0;
   ext.librarySearch = 0;
   ext.contextInbox = 0;
+  if (Array.isArray(ext.grantedOptionalPermissions)) {
+    ext.grantedOptionalPermissions = ext.grantedOptionalPermissions.filter(p => p !== 'contextMenus');
+  }
   return { extension: ext };
 }
 const BROKER_WRITE_METHODS = new Set([
@@ -1408,6 +1411,36 @@ export function serveExtension({
               }
               sendToSecondary(owner.peerSessionId, { type: 'broker-browser-event', browserId, event: parsed });
               return true;
+            }
+            return false;
+          }
+          if (parsed.method === 'DSH.capabilitiesUpdated' && parsed.params && typeof parsed.params === 'object') {
+            const entry = connectedBrowsers.get(connId);
+            if (entry?.hello?.extension && typeof entry.hello.extension === 'object') {
+              if (Array.isArray(parsed.params.grantedOptionalPermissions)) {
+                entry.hello.extension.grantedOptionalPermissions = parsed.params.grantedOptionalPermissions.filter(p => typeof p === 'string');
+              }
+              if (parsed.params.downloadTracking === 0 || parsed.params.downloadTracking === 1) {
+                entry.hello.extension.downloadTracking = parsed.params.downloadTracking;
+              }
+              if (parsed.params.contextInbox === 0 || parsed.params.contextInbox === 1) {
+                entry.hello.extension.contextInbox = parsed.params.contextInbox;
+              }
+            }
+            if (entry?.shareable === true) {
+              const safePerms = Array.isArray(parsed.params.grantedOptionalPermissions)
+                ? parsed.params.grantedOptionalPermissions.filter(p => typeof p === 'string' && p !== 'contextMenus')
+                : undefined;
+              const safeParams = {
+                ...(safePerms !== undefined ? { grantedOptionalPermissions: safePerms } : {}),
+                ...(parsed.params.downloadTracking === 0 || parsed.params.downloadTracking === 1 ? { downloadTracking: parsed.params.downloadTracking } : {}),
+                contextInbox: 0,
+              };
+              broadcastToSecondaries({
+                type: 'broker-browser-event',
+                browserId,
+                event: { method: 'DSH.capabilitiesUpdated', params: safeParams },
+              });
             }
             return false;
           }

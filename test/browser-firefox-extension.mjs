@@ -13,7 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { BrowserLane, getLazyModuleLoadStatus, runBatchExpect } from '../mcp/browser.mjs';
-import { LineSocket, negotiateExtensionCapabilities } from '../mcp/browser-extension.mjs';
+import { handshakeMac, LineSocket, negotiateExtensionCapabilities, serveExtension } from '../mcp/browser-extension.mjs';
 import { cscPath } from '../mcp/browser-extension-install.mjs';
 import { FirefoxExtensionBrowser } from '../mcp/browser-firefox-extension.mjs';
 import { assembleFirefoxExtension, auditFirefoxSources } from '../scripts/build-firefox-extension.mjs';
@@ -380,6 +380,121 @@ async function runOfflineTests() {
   assert.equal(fx.negotiatedCaps.downloadTracking, false);
   assert.deepEqual(fx.grantedOptionalPermissions, []);
 
+  // Verify Codex P2-1 (b3869b6): multi-client broker propagates DSH.capabilitiesUpdated to existing AND late-joining Secondaries!
+  {
+    const brokerRoot = mkdtempSync(path.join(os.tmpdir(), 'wcu-fx-broker-cap-'));
+    const brokerPipe = `\\\\.\\pipe\\wcu-fx-broker-cap-${randomBytes(5).toString('hex')}`;
+    const brokerSecretPath = path.join(brokerRoot, 'secret');
+    const brokerSecret = randomBytes(32);
+    writeFileSync(brokerSecretPath, brokerSecret, { flag: 'wx' });
+    const primaryEvents = [];
+    const sec1Events = [];
+    let sec2Hello = null;
+    let primarySrv = null;
+    let sec1Srv = null;
+    let sec2Srv = null;
+    let extClient = null;
+    try {
+      const { connect } = await import('node:net');
+      let primaryReady = false;
+      let sec1Ready = false;
+      primarySrv = serveExtension({
+        pipe: brokerPipe,
+        secretFile: brokerSecretPath,
+        hostSessionId: 'fx-cap-primary',
+        enableBrokerMux: true,
+        onBrowser: ({ socket }) => {
+          primaryReady = true;
+          socket.onmessage = (line) => {
+            try {
+              const m = JSON.parse(line);
+              if (m.method === 'DSH.capabilitiesUpdated') primaryEvents.push(m.params);
+            } catch {}
+          };
+        },
+      });
+      await poll(() => primarySrv.broker.role === 'primary', 'primary broker ready', 50, 20);
+      sec1Srv = serveExtension({
+        pipe: brokerPipe,
+        secretFile: brokerSecretPath,
+        hostSessionId: 'fx-cap-sec1',
+        enableBrokerMux: true,
+        onBrowser: ({ socket }) => {
+          sec1Ready = true;
+          socket.onmessage = (line) => {
+            try {
+              const m = JSON.parse(line);
+              if (m.method === 'DSH.capabilitiesUpdated') sec1Events.push(m.params);
+            } catch {}
+          };
+        },
+      });
+      await poll(() => sec1Srv.broker.role === 'secondary', 'secondary 1 attached', 50, 20);
+
+      extClient = connect(brokerPipe);
+      extClient.setEncoding('utf8');
+      let extWelcomed = false;
+      let extBuf = '';
+      const hostNonce = randomBytes(32).toString('hex');
+      extClient.on('data', (chunk) => {
+        extBuf += chunk;
+        for (let idx = extBuf.indexOf('\n'); idx >= 0; idx = extBuf.indexOf('\n')) {
+          const line = extBuf.slice(0, idx);
+          extBuf = extBuf.slice(idx + 1);
+          if (!line.trim()) continue;
+          const m = JSON.parse(line);
+          if (m.type === 'challenge') {
+            extClient.write(JSON.stringify({
+              type: 'hello',
+              nonce: hostNonce,
+              mac: handshakeMac(brokerSecret, 'host', m.nonce, hostNonce),
+              extension: {
+                id: 'cuwin-connector@computeruse.win',
+                version: '0.2.0',
+                product: 'Firefox',
+                transport: 'webext',
+                tabPolicy: 1,
+                brokerMux: 1,
+                downloadTracking: 1,
+                contextInbox: 1,
+                grantedOptionalPermissions: ['downloads', 'contextMenus'],
+              },
+            }) + '\n');
+          } else if (m.type === 'welcome') {
+            extWelcomed = true;
+          }
+        }
+      });
+      await poll(() => extWelcomed && primaryReady && sec1Ready, 'extension connected to primary + sec1', 60, 25);
+
+      extClient.write(JSON.stringify({
+        method: 'DSH.capabilitiesUpdated',
+        params: { grantedOptionalPermissions: [], downloadTracking: 0, contextInbox: 1 },
+      }) + '\n');
+      await poll(() => primaryEvents.length >= 1 && sec1Events.length >= 1, 'broker broadcasts DSH.capabilitiesUpdated', 40, 50);
+      assert.equal(primaryEvents[0].downloadTracking, 0);
+      assert.equal(sec1Events[0].downloadTracking, 0);
+      assert.equal(sec1Events[0].contextInbox, 0, 'Secondary must keep contextInbox stripped to 0');
+
+      sec2Srv = serveExtension({
+        pipe: brokerPipe,
+        secretFile: brokerSecretPath,
+        hostSessionId: 'fx-cap-sec2',
+        enableBrokerMux: true,
+        onBrowser: ({ hello }) => { sec2Hello = hello; },
+      });
+      await poll(() => sec2Hello !== null, 'late-joining Secondary receives updated hello', 60, 25);
+      assert.equal(sec2Hello.extension.downloadTracking, 0, 'Late-joining Secondary must receive updated downloadTracking=0');
+      assert.deepEqual(sec2Hello.extension.grantedOptionalPermissions, []);
+    } finally {
+      try { extClient?.destroy(); } catch {}
+      try { sec2Srv?.close(); } catch {}
+      try { sec1Srv?.close(); } catch {}
+      try { primarySrv?.close(); } catch {}
+      rmSync(brokerRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  }
+
   const closed = await fx.run('close_window', { browserTab: tabKey });
   assert.equal(closed.meta.closed, true);
   assert.equal(fx.hasTab(tabKey), false);
@@ -514,6 +629,32 @@ async function runLiveFirefoxTest(firefoxExe) {
           `<button type="button" onclick="fetch('/tap/many-${i + 1}').catch(()=>{})">ManyTap</button>`,
         ).join('');
         res.end(`<!doctype html><html><head><meta charset="utf-8"><title>Many Nth</title></head><body>${buttons}</body></html>`);
+        return;
+      }
+      if (req.url?.startsWith('/text-edge')) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(`<!doctype html><html><head><meta charset="utf-8"><title>Text Edge Cases</title></head><body>
+          <div id="inline-adj"><span>订单</span><b>已完成</b></div>
+          <div id="inline-space"><span>Packed</span> <b>Today</b></div>
+          <div style="display:contents"><span id="contents-child">ContentsVisibleText</span></div>
+          <div id="deep-shadow-host"></div>
+          <p id="long-query-p">${'abcD'.repeat(100)}RealSuffix</p>
+          <script>
+            let cur = document.getElementById('deep-shadow-host');
+            for (let i = 0; i < 7; i += 1) {
+              const sr = cur.attachShadow({ mode: 'open' });
+              const next = document.createElement('div');
+              sr.appendChild(next);
+              cur = next;
+            }
+            cur.textContent = 'DeepShadow7Visible';
+          </script>
+        </body></html>`);
+        return;
+      }
+      if (req.url?.startsWith('/huge-text')) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(`<!doctype html><html><head><meta charset="utf-8"><title>Huge Text</title></head><body><p>${'LongBodyChunk '.repeat(10000)}TailBeyondLimit</p></body></html>`);
         return;
       }
       if (req.url?.startsWith('/otp-only')) {
@@ -1091,6 +1232,29 @@ async function runLiveFirefoxTest(firefoxExe) {
     });
     assert.notEqual(nth50.isError, true, `MCP batch nth=50 failed: ${JSON.stringify(nth50)}`);
     await poll(() => tapLog.includes('many-50'), 'ManyTap nth=50 clicked', 40, 50);
+
+    // Verify Codex P1 (b3869b6): inline adjacency, display:contents, 7-level Shadow DOM, >400-char exact suffix, and huge-page inconclusive!
+    await mcp.call('windows_computer_use_set_value', { elementId: `${mcpTabKey}:address`, value: `${origin}/text-edge` });
+    assertWaitOk(await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: '订单已完成', timeoutMs: 2000 }), 'inline-no-fake-space');
+    const fakeSpaceRes = await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: '订单 已完成', timeoutMs: 250 });
+    const fakeSpaceTxt = fakeSpaceRes?.content?.map(c => c.text || '').join('\n') || '';
+    assert.ok(fakeSpaceRes?.structuredContent?.verification === 'timeout' || /"verification"\s*:\s*"timeout"/.test(fakeSpaceTxt), 'Inline <span>订单</span><b>已完成</b> must NOT match invented space');
+    assertWaitOk(await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: 'Packed Today', timeoutMs: 2000 }), 'inline-real-space');
+    assertWaitOk(await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: 'ContentsVisibleText', timeoutMs: 2000 }), 'display-contents');
+    assertWaitOk(await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: 'DeepShadow7Visible', timeoutMs: 2000 }), 'deep-shadow-7');
+    const longReal = `${'abcD'.repeat(100)}RealSuffix`;
+    const longWrong = `${'abcD'.repeat(100)}WrongSuffix`;
+    assertWaitOk(await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: longReal, timeoutMs: 2000 }), 'long-query-real-suffix');
+    const longWrongRes = await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: longWrong, timeoutMs: 250 });
+    const longWrongTxt = longWrongRes?.content?.map(c => c.text || '').join('\n') || '';
+    assert.ok(longWrongRes?.structuredContent?.verification === 'timeout' || /"verification"\s*:\s*"timeout"/.test(longWrongTxt), '>400-char query with wrong suffix must NOT match prefix');
+
+    // Huge 140k-char page: appear:false on absent token must time out WITH inconclusive:true preserved across poll loop!
+    await mcp.call('windows_computer_use_set_value', { elementId: `${mcpTabKey}:address`, value: `${origin}/huge-text` });
+    const hugeAbsent = await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: 'NeverPresentToken999', appear: false, timeoutMs: 350 });
+    const hugeTxt = hugeAbsent?.content?.map(c => c.text || '').join('\n') || '';
+    assert.ok(hugeAbsent?.structuredContent?.verification === 'timeout' || /"verification"\s*:\s*"timeout"/.test(hugeTxt), 'Truncated scan must NOT confirm disappear');
+    assert.ok(hugeAbsent?.structuredContent?.inconclusive === true || /"inconclusive"\s*:\s*true/.test(hugeTxt), `Truncated scan timeout must preserve inconclusive:true, got: ${hugeTxt.slice(0, 300)}`);
 
     await mcp.call('windows_computer_use_close_window', { browserTab: mcpTabKey });
 

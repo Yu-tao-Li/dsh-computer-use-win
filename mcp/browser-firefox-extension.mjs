@@ -1163,12 +1163,13 @@ export class FirefoxExtensionBrowser {
           text: `Condition not observed within ${timeoutMs}ms on Firefox tab ${tab.key}.`,
         });
         let probeCount = 0;
+        let lastRes = null;
         for (;;) {
           if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled');
           if (tab.closed) fail('BROWSER_TAB_CLOSED', 'The page closed while waiting.');
           const remainingBefore = deadline - Date.now();
           if (!singleProbe && probeCount > 0 && remainingBefore <= 0) {
-            return makeTimeoutResult();
+            return makeTimeoutResult(lastRes);
           }
           const rpcBudgetMs = singleProbe
             ? Math.max(50, Math.min(DEFAULT_RPC_TIMEOUT_MS, Number.isFinite(requestDeadline) ? Math.max(50, requestDeadline - Date.now()) : DEFAULT_RPC_TIMEOUT_MS))
@@ -1181,17 +1182,18 @@ export class FirefoxExtensionBrowser {
             if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled');
             if (tab.closed) fail('BROWSER_TAB_CLOSED', 'The page closed while waiting.');
             if (!singleProbe && extractErrorCode(err, '') === 'BROWSER_TIMEOUT' && Date.now() >= deadline) {
-              return makeTimeoutResult();
+              return makeTimeoutResult(lastRes);
             }
             throw err;
           }
           // Re-check cancellation, tab closure, and deadline BEFORE trusting a slow RPC response.
           if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled');
           if (tab.closed) fail('BROWSER_TAB_CLOSED', 'The page closed while waiting.');
+          lastRes = res;
           if (res.url) tab.url = res.url;
           if (res.title !== undefined) tab.title = res.title;
           if (!singleProbe && Date.now() > deadline) {
-            return makeTimeoutResult(res);
+            return makeTimeoutResult(lastRes);
           }
           if (res.passed) {
             return {
@@ -1214,11 +1216,11 @@ export class FirefoxExtensionBrowser {
             };
           }
           if (singleProbe) {
-            return makeTimeoutResult(res);
+            return makeTimeoutResult(lastRes);
           }
           const remaining = deadline - Date.now();
           if (remaining <= 0) {
-            return makeTimeoutResult(res);
+            return makeTimeoutResult(lastRes);
           }
           await delay(Math.min(intervalMs, remaining));
         }
