@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DESKTOP_ONLY_TOOLS, pruneToolSchemaForComponents } from './catalog.mjs';
-import { pluginDataRoot } from './data-paths.mjs';
+import { assertNoReparsePointsOnPrefix, pluginDataRoot } from './data-paths.mjs';
 import { trustedRequest } from './diagnostics.mjs';
+import { validateExplicitDataDir } from './harness-brand.mjs';
 import { isWincuTool } from './policy.mjs';
 import { buildServerInstructions, enabledToolsForSettings, normalizeSettings } from './settings.mjs';
 
@@ -13,7 +14,10 @@ export const WINCU_OPS_SUBCOMMANDS = Object.freeze(['doctor', 'pause', 'resume',
 export const DESKTOP_ENGINES = Object.freeze(['wincu', 'official']);
 export const OFFICIAL_CUA_PROMPT_SECTION = 'computer-use:dsh-cua';
 const MAX_BODY_BYTES = 64 * 1024;
-const MAX_LAST_CHOICE_BYTES = 64 * 1024;
+const MAX_LAST_CHOICE_BYTES = 128 * 1024;
+const MAX_SESSION_BASELINES = 256;
+const BUSY_FS_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export const isOfficialCuaTool = name => {
   const s = String(name ?? '');
@@ -48,13 +52,66 @@ export function normalizeLastChatChoice(raw) {
   };
 }
 
+function normalizeSessionBaselineEntry(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (typeof raw.computerUse !== 'boolean' || typeof raw.browser !== 'boolean' || typeof raw.controlEnabled !== 'boolean') {
+    return null;
+  }
+  const desktopEngine = normalizeDesktopEngine(raw.desktopEngine) ?? 'wincu';
+  const pinnedAt = Number.isSafeInteger(raw.pinnedAt) && raw.pinnedAt > 0 ? raw.pinnedAt : 0;
+  return {
+    computerUse: raw.computerUse,
+    browser: raw.browser,
+    desktopEngine,
+    controlEnabled: raw.controlEnabled,
+    pinnedAt,
+  };
+}
+
+function normalizeSessionBaselinesMap(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  const entries = Object.entries(raw);
+  const start = Math.max(0, entries.length - MAX_SESSION_BASELINES);
+  for (let i = start; i < entries.length; i++) {
+    const [key, val] = entries[i];
+    if (typeof key !== 'string' || !key || key.length > 256 || RESERVED_KEYS.has(key)) continue;
+    const norm = normalizeSessionBaselineEntry(val);
+    if (norm) out[key] = norm;
+  }
+  return out;
+}
+
+function sleepBrief(ms) {
+  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
+  catch { for (const end = Date.now() + ms; Date.now() < end;) {} }
+}
+
+function retryBusyFs(fn) {
+  for (let delay = 15, waited = 0; ; delay = Math.min(delay * 2, 160)) {
+    try { return fn(); }
+    catch (error) {
+      if (!BUSY_FS_CODES.has(error?.code) || waited >= 1000) throw error;
+      sleepBrief(delay);
+      waited += delay;
+    }
+  }
+}
+
 function resolveLastChoicePath({ dataRoot, env = process.env } = {}) {
-  let root = dataRoot;
-  if (!root) {
+  let root;
+  if (dataRoot !== undefined) {
+    try {
+      const explicit = validateExplicitDataDir(dataRoot);
+      if (!explicit) return null;
+      assertNoReparsePointsOnPrefix(explicit);
+      root = explicit;
+    } catch { return null; }
+  } else {
     try { root = pluginDataRoot(env); } catch { return null; }
   }
   if (typeof root !== 'string' || !root.trim()) return null;
-  return { root, filePath: path.join(root, LAST_CHAT_CHOICE_FILENAME) };
+  return { root, filePath: path.join(root, LAST_CHAT_CHOICE_FILENAME), explicitRoot: dataRoot !== undefined };
 }
 
 function isPlainDirectory(dir) {
@@ -64,46 +121,82 @@ function isPlainDirectory(dir) {
   } catch { return false; }
 }
 
-export function readLastChatChoice(options = {}) {
+export function readChatChoiceState(options = {}) {
   const loc = resolveLastChoicePath(options);
-  if (!loc || !isPlainDirectory(loc.root)) return null;
+  if (!loc || !isPlainDirectory(loc.root)) return { lastChoice: null, sessionBaselines: {} };
   try {
     const st = lstatSync(loc.filePath, { throwIfNoEntry: false });
-    if (!st || !st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > MAX_LAST_CHOICE_BYTES) return null;
-    return normalizeLastChatChoice(JSON.parse(readFileSync(loc.filePath, 'utf8')));
+    if (!st || !st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > MAX_LAST_CHOICE_BYTES) {
+      return { lastChoice: null, sessionBaselines: {} };
+    }
+    const parsed = JSON.parse(readFileSync(loc.filePath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { lastChoice: null, sessionBaselines: {} };
+    }
+    const lastChoice = parsed.cleared === true ? null : normalizeLastChatChoice(parsed);
+    const sessionBaselines = normalizeSessionBaselinesMap(parsed.sessionBaselines);
+    return { lastChoice, sessionBaselines };
   } catch {
-    return null;
+    return { lastChoice: null, sessionBaselines: {} };
   }
 }
 
-export function writeLastChatChoice(choice, options = {}) {
-  const at = Number.isSafeInteger(options.at) && options.at > 0 ? options.at : Date.now();
-  const normalized = normalizeLastChatChoice({ ...choice, updatedAt: at });
-  if (!normalized) return null;
+export function writeChatChoiceState({ lastChoice = null, sessionBaselines = {} } = {}, options = {}) {
+  const normalizedChoice = lastChoice
+    ? normalizeLastChatChoice({
+        ...lastChoice,
+        updatedAt: Number.isSafeInteger(options.at) && options.at > 0
+          ? options.at
+          : (Number.isSafeInteger(lastChoice.updatedAt) && lastChoice.updatedAt > 0 ? lastChoice.updatedAt : Date.now()),
+      })
+    : null;
+  const normalizedBaselines = normalizeSessionBaselinesMap(sessionBaselines);
   const loc = resolveLastChoicePath(options);
   if (!loc) return null;
+  const payload = normalizedChoice
+    ? (Object.keys(normalizedBaselines).length > 0
+        ? { ...normalizedChoice, schemaVersion: 2, sessionBaselines: normalizedBaselines }
+        : normalizedChoice)
+    : { schemaVersion: 2, cleared: true, sessionBaselines: normalizedBaselines };
   try {
     const rootSt = lstatSync(loc.root, { throwIfNoEntry: false });
     if (rootSt) {
       if (!rootSt.isDirectory() || rootSt.isSymbolicLink()) return null;
     } else {
       mkdirSync(loc.root, { recursive: true });
+      if (loc.explicitRoot) assertNoReparsePointsOnPrefix(loc.root);
       if (!isPlainDirectory(loc.root)) return null;
     }
     const targetSt = lstatSync(loc.filePath, { throwIfNoEntry: false });
     if (targetSt && (!targetSt.isFile() || targetSt.isSymbolicLink())) return null;
     const tmp = `${loc.filePath}.${process.pid}.${randomUUID()}.tmp`;
+    const serialized = JSON.stringify(payload, null, 2) + '\n';
     try {
-      writeFileSync(tmp, JSON.stringify(normalized, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
-      renameSync(tmp, loc.filePath);
+      retryBusyFs(() => writeFileSync(tmp, serialized, { encoding: 'utf8', flag: 'wx' }));
+      retryBusyFs(() => renameSync(tmp, loc.filePath));
     } catch (error) {
-      try { unlinkSync(tmp); } catch {}
+      for (let i = 0; i < 4; i++) {
+        try { unlinkSync(tmp); break; }
+        catch (u) { if (!BUSY_FS_CODES.has(u?.code)) break; sleepBrief(15 * (i + 1)); }
+      }
       throw error;
     }
-    return normalized;
+    return { lastChoice: normalizedChoice, sessionBaselines: normalizedBaselines };
   } catch {
     return null;
   }
+}
+
+export function readLastChatChoice(options = {}) {
+  return readChatChoiceState(options).lastChoice;
+}
+
+export function writeLastChatChoice(choice, options = {}) {
+  const at = Number.isSafeInteger(options.at) && options.at > 0 ? options.at : Date.now();
+  const normalized = normalizeLastChatChoice({ ...choice, updatedAt: at });
+  if (!normalized) return null;
+  const res = writeChatChoiceState({ lastChoice: normalized, sessionBaselines: {} }, { ...options, at });
+  return res?.lastChoice ?? null;
 }
 
 export function clearLastChatChoice(options = {}) {
@@ -113,7 +206,7 @@ export function clearLastChatChoice(options = {}) {
     const st = lstatSync(loc.filePath, { throwIfNoEntry: false });
     if (!st) return true;
     if (!st.isFile() || st.isSymbolicLink()) return false;
-    unlinkSync(loc.filePath);
+    retryBusyFs(() => unlinkSync(loc.filePath));
     return true;
   } catch {
     return false;
@@ -177,6 +270,7 @@ export function effectiveSessionView(override, globalSettings = {}, fallback, { 
   const overrideComputerUse = typeof override?.computerUse === 'boolean' ? override.computerUse : null;
   const overrideBrowser = typeof override?.browser === 'boolean' ? override.browser : null;
   const overrideDesktopEngine = normalizeDesktopEngine(override?.desktopEngine);
+  const overrideControlEnabled = typeof override?.controlEnabled === 'boolean' ? override.controlEnabled : null;
   const startsOn = chatStartsOn(globalSettings);
   const defaultComputerUse = typeof fallback?.computerUse === 'boolean' ? fallback.computerUse : startsOn;
   const defaultBrowser = typeof fallback?.browser === 'boolean' ? fallback.browser : startsOn;
@@ -217,6 +311,7 @@ export function effectiveSessionView(override, globalSettings = {}, fallback, { 
     // apply them before the plugin has read the newest settings.
     overrideComputerUse,
     overrideBrowser,
+    overrideControlEnabled,
     // What this chat gets where it has no choice of its own.
     defaultComputerUse,
     defaultBrowser,
@@ -247,7 +342,8 @@ export function parseWincuCommandArgs(rawArgs, currentState = {}, globalSettings
   const baseBR = currentState?.browser === null || typeof currentState?.browser === 'boolean' ? currentState.browser : null;
   const baseEngine = normalizeDesktopEngine(currentState?.desktopEngine);
   const master = currentState?.controlEnabled;
-  const effectiveMaster = typeof master === 'boolean' ? master : currentState?.defaultControlEnabled;
+  const inheritsDefaultMaster = baseCU === null && baseBR === null && baseEngine === null;
+  const effectiveMaster = typeof master === 'boolean' ? master : (inheritsDefaultMaster ? currentState?.defaultControlEnabled : undefined);
   const hasGlobal = Boolean(globalSettings && typeof globalSettings === 'object');
   const globalCU = hasGlobal ? Boolean(globalSettings.computerUseEnabled ?? true) : true;
   const globalBR = hasGlobal ? Boolean(globalSettings.browserEnabled ?? true) : true;
@@ -296,7 +392,7 @@ export function parseWincuCommandArgs(rawArgs, currentState = {}, globalSettings
   }
   if (lower === 'toggle') {
     if (hasMaster) return makeRawOverride(baseCU, baseBR, baseEngine, !master);
-    if (currentState?.defaultControlEnabled === false && (currentState?.defaultComputerUse || currentState?.defaultBrowser || official)) {
+    if (inheritsDefaultMaster && currentState?.defaultControlEnabled === false && (currentState?.defaultComputerUse || currentState?.defaultBrowser || official)) {
       return makeRawOverride(baseCU, baseBR, baseEngine, true);
     }
     const next = !(currentCU || currentBR);
@@ -364,9 +460,13 @@ export function parseWincuCommandArgs(rawArgs, currentState = {}, globalSettings
 function replayCommand(event, state, settings, fallback) {
   const predatesDefault = settings?.chatDefault === 'off' && Number.isFinite(event.time)
     && (!settings.chatDefaultSince || event.time < settings.chatDefaultSince);
-  const defaults = predatesDefault ? { computerUse: true, browser: true } : fallback;
+  const defaults = predatesDefault ? { computerUse: true, browser: true, controlEnabled: true } : fallback;
   return parseWincuCommandArgs(event.data.args, defaults ? {
-    ...state, defaultComputerUse: defaults.computerUse, defaultBrowser: defaults.browser,
+    ...state,
+    defaultComputerUse: defaults.computerUse,
+    defaultBrowser: defaults.browser,
+    ...(normalizeDesktopEngine(defaults.desktopEngine) ? { defaultDesktopEngine: normalizeDesktopEngine(defaults.desktopEngine) } : {}),
+    ...(typeof defaults.controlEnabled === 'boolean' ? { defaultControlEnabled: defaults.controlEnabled } : {}),
   } : state, settings);
 }
 
@@ -448,7 +548,7 @@ export function createSessionToolsProjectionUnit(getGlobalSettings = () => ({}),
           throw new TypeError(`wincu session projection "${field}" must be a boolean`);
         }
       }
-      for (const field of ['overrideComputerUse', 'overrideBrowser']) {
+      for (const field of ['overrideComputerUse', 'overrideBrowser', 'overrideControlEnabled']) {
         if (value[field] !== undefined && value[field] !== null && typeof value[field] !== 'boolean') {
           throw new TypeError(`wincu session projection "${field}" must be a boolean or null`);
         }
@@ -473,6 +573,7 @@ export function createSessionToolsProjectionUnit(getGlobalSettings = () => ({}),
         globalBrowser: value.globalBrowser,
         overrideComputerUse: value.overrideComputerUse ?? null,
         overrideBrowser: value.overrideBrowser ?? null,
+        overrideControlEnabled: value.overrideControlEnabled ?? null,
         enabled: value.enabled ?? (value.computerUse || value.browser),
         savedWincuDesktop: value.savedWincuDesktop ?? value.overrideComputerUse ?? wincuDesktop,
         savedWincuBrowser: value.savedWincuBrowser ?? value.overrideBrowser ?? value.browser,

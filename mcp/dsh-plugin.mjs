@@ -5687,8 +5687,8 @@ export async function apply(ctx, config) {
     SESSION_TOOLS_ROUTE,
     isOfficialCuaTool,
     normalizeDesktopEngine,
-    readLastChatChoice,
-    writeLastChatChoice,
+    readChatChoiceState,
+    writeChatChoiceState,
     clearLastChatChoice,
     parseWincuCommandArgs,
     parseWincuOpsSubcommand,
@@ -6078,11 +6078,16 @@ export async function apply(ctx, config) {
   };
   const SESSION_BASELINES_MAX_ENTRIES = 256;
   const sessionBirthBaselines = new Map();
+  const canonicalFsPath = p => {
+    const resolved = path.resolve(p);
+    try { return realpathSync.native(resolved); }
+    catch { return resolved; }
+  };
   const lastChoiceOptions = () => {
     if (process.env.WCU_DATA_DIR) return { env: process.env };
     if (typeof profileHome === 'string' && path.isAbsolute(profileHome)) {
-      const normalizedHome = path.resolve(profileHome);
-      const defaultDshHome = path.resolve(process.env.DSH_HOME && path.isAbsolute(process.env.DSH_HOME)
+      const normalizedHome = canonicalFsPath(profileHome);
+      const defaultDshHome = canonicalFsPath(process.env.DSH_HOME && path.isAbsolute(process.env.DSH_HOME)
         ? process.env.DSH_HOME
         : path.join(process.env.USERPROFILE || os.homedir(), '.dsh'));
       if (normalizedHome.toLowerCase() !== defaultDshHome.toLowerCase()) {
@@ -6091,7 +6096,34 @@ export async function apply(ctx, config) {
     }
     return { env: process.env };
   };
-  let lastChatChoice = readLastChatChoice(lastChoiceOptions());
+  const loadedChoiceState = readChatChoiceState(lastChoiceOptions());
+  let lastChatChoice = loadedChoiceState.lastChoice;
+  for (const [sid, entry] of Object.entries(loadedChoiceState.sessionBaselines)) {
+    sessionBirthBaselines.set(sid, { ...entry, fromRemembered: true, persisted: true });
+  }
+  const serializeSessionBaselines = () => {
+    const out = {};
+    for (const [sid, entry] of sessionBirthBaselines.entries()) {
+      if (!entry.persisted && !entry.fromRemembered) continue;
+      out[sid] = {
+        computerUse: Boolean(entry.computerUse),
+        browser: Boolean(entry.browser),
+        desktopEngine: normalizeDesktopEngine(entry.desktopEngine) ?? 'wincu',
+        controlEnabled: Boolean(entry.controlEnabled),
+        pinnedAt: Number.isSafeInteger(entry.pinnedAt) && entry.pinnedAt > 0 ? entry.pinnedAt : Date.now(),
+      };
+    }
+    return out;
+  };
+  const persistChatChoiceState = ({ at } = {}) => {
+    const baselinesObj = serializeSessionBaselines();
+    if (!lastChatChoice && Object.keys(baselinesObj).length === 0) {
+      clearLastChatChoice(lastChoiceOptions());
+      return null;
+    }
+    const opts = Number.isSafeInteger(at) && at > 0 ? { ...lastChoiceOptions(), at } : lastChoiceOptions();
+    return writeChatChoiceState({ lastChoice: lastChatChoice, sessionBaselines: baselinesObj }, opts);
+  };
   const computeTopLevelFallback = header => {
     const globalEngine = normalizeDesktopEngine(desired.desktopEngine) ?? 'wincu';
     if (!chatStartsOn(desired)) {
@@ -6111,58 +6143,71 @@ export async function apply(ctx, config) {
     }
     return { computerUse: true, browser: true, desktopEngine: globalEngine, controlEnabled: true, fromRemembered: false };
   };
-  const ensureSessionBaseline = session => {
+  const ensureSessionBaseline = (session, { persist = true } = {}) => {
     if (!session || typeof session !== 'object') return undefined;
     const header = session.header;
     if (typeof header?.parentSession === 'string' && header.parentSession) return undefined;
-    if (!chatStartsOn(desired)) return undefined;
     const id = typeof session.id === 'string' && session.id ? session.id : '';
     if (!id) return undefined;
     if (sessionBirthBaselines.has(id)) {
       const existing = sessionBirthBaselines.get(id);
+      if (!chatStartsOn(desired) && existing.controlEnabled !== false) return undefined;
       sessionBirthBaselines.delete(id);
       sessionBirthBaselines.set(id, existing);
       return existing;
     }
-    const baseline = computeTopLevelFallback(header);
+    if (!chatStartsOn(desired)) return undefined;
+    const computed = computeTopLevelFallback(header);
+    const baseline = { ...computed, pinnedAt: Date.now(), persisted: computed.fromRemembered };
     sessionBirthBaselines.set(id, baseline);
     while (sessionBirthBaselines.size > SESSION_BASELINES_MAX_ENTRIES) {
       const oldest = sessionBirthBaselines.keys().next().value;
       if (oldest !== undefined) sessionBirthBaselines.delete(oldest);
       else break;
     }
+    if (persist && baseline.fromRemembered) {
+      persistChatChoiceState();
+    }
     return baseline;
   };
-  const rememberChatChoice = ({ session, view }) => {
-    if (!sessionChoicesActive(desired) || !chatStartsOn(desired)) return;
-    if (typeof session?.header?.parentSession === 'string' && session.header.parentSession) return;
+  const pinLiveTopLevelSessions = () => {
     for (const ref of trackedSessions.values()) {
       const existing = ref.deref?.();
-      if (existing) ensureSessionBaseline(existing);
+      if (existing) ensureSessionBaseline(existing, { persist: false });
     }
     try {
       const listed = ctx.get?.('sessions')?.list?.();
       if (Array.isArray(listed)) {
-        for (const existing of listed) ensureSessionBaseline(existing);
+        for (const existing of listed) ensureSessionBaseline(existing, { persist: false });
       }
     } catch {}
+  };
+  const rememberChatChoice = ({ session, view }) => {
+    if (!sessionChoicesActive(desired) || !chatStartsOn(desired)) return;
+    if (!session || typeof session !== 'object') return;
+    if (typeof session.header?.parentSession === 'string' && session.header.parentSession) return;
+    pinLiveTopLevelSessions();
     const now = Date.now();
     const nextChoice = {
+      schemaVersion: 1,
       computerUse: Boolean(view.savedWincuDesktop),
       browser: Boolean(view.savedWincuBrowser),
       desktopEngine: normalizeDesktopEngine(view.desktopEngine) ?? (normalizeDesktopEngine(desired.desktopEngine) ?? 'wincu'),
       controlEnabled: Boolean(view.enabled),
+      updatedAt: now,
     };
-    const written = writeLastChatChoice(nextChoice, { ...lastChoiceOptions(), at: now });
-    lastChatChoice = written ?? { schemaVersion: 1, ...nextChoice, updatedAt: now };
+    lastChatChoice = nextChoice;
+    const written = persistChatChoiceState({ at: now });
+    if (written?.lastChoice) lastChatChoice = written.lastChoice;
   };
-  const materializeRememberedOverride = (override, fallback) => {
+  const materializeRememberedOverride = (override, fallback, { preservesMaster = false } = {}) => {
     if (!override || !fallback?.fromRemembered) return { override, materialized: false };
     const globalEngine = normalizeDesktopEngine(desired.desktopEngine) ?? 'wincu';
     let materialized = false;
     let computerUse = override.computerUse ?? null;
     let browser = override.browser ?? null;
     let desktopEngine = normalizeDesktopEngine(override.desktopEngine);
+    let controlEnabled = typeof override.controlEnabled === 'boolean' ? override.controlEnabled : undefined;
     if (computerUse === null && fallback.computerUse !== true) {
       computerUse = fallback.computerUse;
       materialized = true;
@@ -6175,10 +6220,19 @@ export async function apply(ctx, config) {
       desktopEngine = fallback.desktopEngine;
       materialized = true;
     }
+    if (controlEnabled === undefined && typeof fallback.controlEnabled === 'boolean') {
+      if (preservesMaster && fallback.controlEnabled === false) {
+        controlEnabled = false;
+        materialized = true;
+      } else if (fallback.controlEnabled === true && (desktopEngine ?? fallback.desktopEngine) === 'official' && computerUse === false) {
+        controlEnabled = true;
+        materialized = true;
+      }
+    }
     if (!materialized) return { override, materialized: false };
     const next = { computerUse, browser };
     if (desktopEngine) next.desktopEngine = desktopEngine;
-    if (typeof override.controlEnabled === 'boolean') next.controlEnabled = override.controlEnabled;
+    if (typeof controlEnabled === 'boolean') next.controlEnabled = controlEnabled;
     return { override: next, materialized: true };
   };
   const trackSession = session => {
@@ -6254,12 +6308,12 @@ export async function apply(ctx, config) {
   // Any other chat remembers the user's last top-level choice by default
   // (starting on before any choice is recorded), or starts off when settings
   // explicitly choose Always off (#116) for chats created from chatDefaultSince on.
-  const chatFallback = (session, depth = 0) => {
+  const chatFallback = (session, depth = 0, sessionId) => {
     const header = session?.header;
     const parentId = typeof header?.parentSession === 'string' && header.parentSession ? header.parentSession : undefined;
     const parent = parentId && depth < 8 ? findSession(parentId) : undefined;
     if (parent) {
-      const parentFallback = chatFallback(parent, depth + 1);
+      const parentFallback = chatFallback(parent, depth + 1, parent.id ?? parentId);
       const own = ownOverride({ resolvedSession: parent, resolvedId: parent.id ?? parentId, fallback: parentFallback });
       const parentView = effectiveSessionView(own, { ...desired, showChatControls: true }, parentFallback, {
         officialCuaAvailable: isOfficialCuaAvailable(),
@@ -6274,6 +6328,15 @@ export async function apply(ctx, config) {
     }
     const pinned = ensureSessionBaseline(session);
     if (pinned) return pinned;
+    const fallbackId = typeof sessionId === 'string' && sessionId ? sessionId : '';
+    if (!session && fallbackId && sessionBirthBaselines.has(fallbackId)) {
+      const existing = sessionBirthBaselines.get(fallbackId);
+      if (chatStartsOn(desired) || existing.controlEnabled === false) {
+        sessionBirthBaselines.delete(fallbackId);
+        sessionBirthBaselines.set(fallbackId, existing);
+        return existing;
+      }
+    }
     return computeTopLevelFallback(header);
   };
   const withHttpControlFields = (view, override, fallback) => ({
@@ -6285,7 +6348,7 @@ export async function apply(ctx, config) {
     const resolvedSession = session ?? agent?.session ?? (sessionId ? findSession(sessionId) : undefined);
     const resolvedId = sessionId ?? resolvedSession?.id ?? agent?.id;
     if (resolvedSession) trackSession(resolvedSession);
-    const fallback = chatFallback(resolvedSession);
+    const fallback = chatFallback(resolvedSession, 0, resolvedId);
     const override = ownOverride({ resolvedSession, resolvedId, excludeCommandId, excludeOpenSlashCommands, fallback });
     const view = viewForOverride(override, fallback);
     return { ...view, fallback };
@@ -6389,7 +6452,9 @@ export async function apply(ctx, config) {
       ...(nextEngine ? { desktopEngine: nextEngine } : {}),
       ...(typeof nextControlEnabled === 'boolean' ? { controlEnabled: nextControlEnabled } : {}),
     };
-    const { override: nextOverride } = materializeRememberedOverride(rawNextOverride, fallback);
+    const patchEnablesLane = patch.controlEnabled === true || patch.computerUse === true || patch.browser === true;
+    const preservesMaster = typeof patch.controlEnabled !== 'boolean' && typeof prevOverride?.controlEnabled !== 'boolean' && !patchEnablesLane;
+    const { override: nextOverride } = materializeRememberedOverride(rawNextOverride, fallback, { preservesMaster });
     const effectiveEngine = normalizeDesktopEngine(nextOverride.desktopEngine) ?? null;
     const effectiveControlEnabled = typeof nextOverride.controlEnabled === 'boolean' ? nextOverride.controlEnabled : null;
     sessionStore.setOverride(sessionId, nextOverride);
@@ -7167,7 +7232,13 @@ export async function apply(ctx, config) {
               if (!rawNext) {
                 return { kind: 'error', text: wincuUsageText(statusLocale()) };
               }
-              const { override: next, materialized } = materializeRememberedOverride(rawNext, current.fallback);
+              const cmdEnablesLane = rawNext.controlEnabled === true
+                || (rawNext.computerUse === true && base.computerUse !== true)
+                || (rawNext.browser === true && base.browser !== true);
+              const cmdPreservesMaster = typeof rawNext.controlEnabled !== 'boolean'
+                && typeof base.controlEnabled !== 'boolean'
+                && !cmdEnablesLane;
+              const { override: next, materialized } = materializeRememberedOverride(rawNext, current.fallback, { preservesMaster: cmdPreservesMaster });
               if (sessionId) sessionStore.setOverride(sessionId, next);
               const nextView = viewForOverride(next, current.fallback);
               rememberChatChoice({ session, view: nextView });
@@ -7572,23 +7643,24 @@ export async function apply(ctx, config) {
     // on a failed write so the next poll retries the pending settings.
     if (nextSettings !== desired) {
       const prevDesired = desired;
+      const chatModeChanged = prevDesired.chatDefault !== nextSettings.chatDefault
+        || prevDesired.chatDefaultSince !== nextSettings.chatDefaultSince
+        || prevDesired.desktopEngine !== nextSettings.desktopEngine;
+      if (chatModeChanged) pinLiveTopLevelSessions();
       desired = nextSettings;
       desiredJson = json;
       desiredKey = toolSelectionKey(desired);
       settingsChangedAt = Date.now();
-      const chatModeChanged = prevDesired.chatDefault !== desired.chatDefault
-        || prevDesired.chatDefaultSince !== desired.chatDefaultSince
-        || prevDesired.desktopEngine !== desired.desktopEngine;
       if (chatModeChanged) {
-        sessionBirthBaselines.clear();
         if (prevDesired.chatDefault === 'off' && desired.chatDefault !== 'off') {
           lastChatChoice = null;
-          clearLastChatChoice(lastChoiceOptions());
+          persistChatChoiceState();
         } else if (prevDesired.desktopEngine !== desired.desktopEngine && lastChatChoice) {
           const nextEngine = normalizeDesktopEngine(desired.desktopEngine) ?? 'wincu';
           const now = Date.now();
-          const updated = writeLastChatChoice({ ...lastChatChoice, desktopEngine: nextEngine }, { ...lastChoiceOptions(), at: now });
-          lastChatChoice = updated ?? { ...lastChatChoice, desktopEngine: nextEngine, updatedAt: now };
+          lastChatChoice = { ...lastChatChoice, desktopEngine: nextEngine, updatedAt: now };
+          const written = persistChatChoiceState({ at: now });
+          if (written?.lastChoice) lastChatChoice = written.lastChoice;
         }
       }
       ensureExtensionHost(desired);

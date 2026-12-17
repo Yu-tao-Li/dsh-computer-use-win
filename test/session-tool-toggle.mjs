@@ -339,6 +339,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       desktopEngine: 'wincu',
       effectiveDesktopEngine: cu ? 'wincu' : 'none',
       overrideDesktopEngine: null,
+      overrideControlEnabled: null,
       officialCuaAvailable: false,
       wincuDesktop: cu,
       officialDesktop: false,
@@ -1350,22 +1351,45 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       const v2 = await view('rem-chat-2');
       assert.deepEqual([v2.enabled, v2.defaultControlEnabled, v2.savedWincuDesktop, v2.savedWincuBrowser], [false, false, true, true]);
 
-      // 18b. Re-enabling in chat2 via /wincu updates remembered choice to ON for chat3.
+      // 18b. R9 P0-3 & P0-1: partial disable/engine commands on remembered OFF chat stay OFF (no privilege escalation),
+      //      and /wincu on -> /wincu toggle can turn OFF cleanly!
+      const { agent: chatOffPartial } = await remHost.makeAgent('rem-chat-off-partial');
+      const { agent: chatToggleCycle } = await remHost.makeAgent('rem-chat-toggle-cycle');
+      assert.equal(wincuCount(chatOffPartial), 0);
+      await executeCommand(remHost.commandRuntime, chatOffPartial, '/wincu desktop off');
+      assert.equal(wincuCount(chatOffPartial), 0, 'R9 P0-3: /wincu desktop off on remembered OFF must stay OFF (0 tools)');
+      await post('rem-chat-off-partial', { desktopEngine: 'official' });
+      assert.equal(wincuCount(chatOffPartial), 0, 'R9 P0-3: engine-only POST on remembered OFF must stay OFF');
+      await remHost.saveSession(chat2.session);
+
+      // R9 P0-1: /wincu on -> /wincu toggle on a chat that started remembered OFF (wincu) must turn back OFF!
+      assert.equal(wincuCount(chatToggleCycle), 0);
+      await executeCommand(remHost.commandRuntime, chatToggleCycle, '/wincu on');
+      assert.equal(wincuCount(chatToggleCycle), 26);
+      await executeCommand(remHost.commandRuntime, chatToggleCycle, '/wincu toggle');
+      assert.equal(wincuCount(chatToggleCycle), 0, 'R9 P0-1: /wincu toggle after /wincu on must disable tools');
+
+      // Re-enabling in chat2 via /wincu updates remembered choice to ON for chat3.
       await executeCommand(remHost.commandRuntime, chat2, '/wincu {"controlEnabled":true}');
       assert.equal(wincuCount(chat2), 26);
       const { agent: chat3 } = await remHost.makeAgent('rem-chat-3');
       assert.equal(wincuCount(chat3), 26, 'New chat must inherit remembered ON choice');
 
-      // 18c. Browser-only -> remembered for chat4; turning master OFF in chat4 remembers OFF + Browser-only for chat5;
+      // 18c. Browser-only -> remembered for chat4 (kept untouched for restart test!); turning master OFF in chat3 remembers OFF + Browser-only for chat5;
       //      re-enabling chat5 via /wincu toggle restores Browser-only (23 tools), NOT Desktop+Browser (26).
       await post('rem-chat-3', { computerUse: false, browser: true, controlEnabled: true });
       const { agent: chat4 } = await remHost.makeAgent('rem-chat-4');
       assert.equal(wincuCount(chat4), 23, 'New chat inherits remembered Browser-only');
       const v4 = await view('rem-chat-4');
       assert.deepEqual([v4.enabled, v4.wincuDesktop, v4.browser, v4.defaultComputerUse, v4.defaultBrowser], [true, false, true, false, true]);
-      await post('rem-chat-4', { controlEnabled: false });
+      await executeCommand(remHost.commandRuntime, chat4, '/wincu status');
+      await remHost.saveSession(chat4.session);
+      await post('rem-chat-3', { controlEnabled: false });
 
       const { agent: chat5 } = await remHost.makeAgent('rem-chat-5');
+      const { agent: chat5UntouchedOff } = await remHost.makeAgent('rem-chat-5-untouched-off');
+      await executeCommand(remHost.commandRuntime, chat5UntouchedOff, '/wincu status');
+      await remHost.saveSession(chat5UntouchedOff.session);
       assert.equal(wincuCount(chat5), 0, 'New chat inherits remembered master OFF');
       const v5Off = await view('rem-chat-5');
       assert.deepEqual([v5Off.enabled, v5Off.defaultControlEnabled, v5Off.savedWincuDesktop, v5Off.savedWincuBrowser], [false, false, false, true]);
@@ -1374,26 +1398,33 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       assert.equal(wincuCount(chat5), 23, '/wincu toggle on remembered OFF+Browser-only restores Browser-only (23 tools)');
       await remHost.saveSession(chat5.session);
 
-      // 18d. Subagent toggling OFF must NEVER overwrite remembered top-level choice.
+      // 18d. Subagent toggling OFF & unregistered sessionId HTTP POST must NEVER overwrite remembered top-level choice.
       const { agent: sub5 } = await remHost.makeAgent('rem-sub-5', { meta: { parentSession: 'rem-chat-5', origin: 'subagent', delegationDepth: 1 } });
       assert.equal(wincuCount(sub5), 23);
       await post('rem-sub-5', { controlEnabled: false });
       assert.equal(wincuCount(sub5), 0);
+      await post('rem-unknown-unregistered-subagent', { controlEnabled: false });
       const { agent: chat6 } = await remHost.makeAgent('rem-chat-6');
-      assert.equal(wincuCount(chat6), 23, 'Subagent toggle must not overwrite remembered top-level choice');
+      assert.equal(wincuCount(chat6), 23, 'Subagent toggle & unknown-session POST must not overwrite remembered top-level choice');
 
-      // 18e. Official engine choice is remembered across new chats & restarts.
+      // 18e. Official engine choice (with savedWincuDesktop=false!) is remembered & preserved on engine-only updates.
       remHost.ctx.provide('cuaEnabled', true);
       await executeCommand(remHost.commandRuntime, chat6, '/wincu {"desktopEngine":"official","controlEnabled":true}');
       const { agent: chat7 } = await remHost.makeAgent('rem-chat-7');
       const v7 = await view('rem-chat-7');
       assert.deepEqual([v7.enabled, v7.desktopEngine, v7.defaultDesktopEngine, v7.officialDesktop, v7.wincuDesktop, v7.browser], [true, 'official', 'official', true, false, false]);
       assert.equal(wincuCount(chat7), 0, 'New chat inheriting DSH Official exposes 0 CUWin tools');
+      // R9 P0-3: engine-only command on remembered Official + savedWincuDesktop=false must stay ON!
+      await executeCommand(remHost.commandRuntime, chat7, '/wincu engine official');
+      const v7After = await view('rem-chat-7');
+      assert.equal(v7After.officialDesktop, true, 'R9 P0-3: /wincu engine official on remembered Official+desktop=false stays ON');
     } finally {
       await remHost.dispose();
     }
 
-    // 18f. Restart host: new chats remember DSH Official from disk, ancient chats keep ON, saved chat5 replays Browser-only!
+    // 18f. Restart host: new chats remember DSH Official from disk, ancient chats keep ON,
+    //      saved chat5 replays Browser-only, AND untouched inherited chats (chat4 Browser-only,
+    //      chat5UntouchedOff OFF) preserve their pinned birth baseline even after updatedAt advanced (R9 P0-2)!
     const remRestarted = await createFullHost({ toolPreset: 'full' });
     try {
       remRestarted.ctx.provide('cuaEnabled', true);
@@ -1407,6 +1438,24 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       const { agent: ancient } = await remRestarted.makeAgent('rem-chat-ancient', { meta: { createdAt: 1 } });
       assert.equal(wincuCount(ancient), 26, 'Older chat created before remembered choice keeps its original default');
 
+      // R9 P0-2: untouched inherited-OFF chat5UntouchedOff & inherited-Browser-only chat4 survive later choices + restart!
+      const restoredOff = await remRestarted.reloadSession('rem-chat-5-untouched-off');
+      try {
+        const vOffReload = await view('rem-chat-5-untouched-off');
+        assert.equal(vOffReload.enabled, false, 'R9 P0-2: untouched inherited-OFF chat must stay OFF after restart even when lastChoice later changed');
+        assert.equal(vOffReload.wincuDesktop, false);
+        assert.equal(vOffReload.browser, false);
+      } finally {
+        await restoredOff.dispose?.();
+      }
+      const restored4 = await remRestarted.reloadSession('rem-chat-4');
+      try {
+        const v4Reload = await view('rem-chat-4');
+        assert.deepEqual([v4Reload.enabled, v4Reload.wincuDesktop, v4Reload.browser], [true, false, true], 'R9 P0-2: untouched inherited Browser-only chat preserves its birth baseline across restart');
+      } finally {
+        await restored4.dispose?.();
+      }
+
       const restored5 = await remRestarted.reloadSession('rem-chat-5');
       try {
         const snap5 = remRestarted.sessionProjections.snapshot(restored5.session).values.wincu;
@@ -1416,6 +1465,20 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       }
     } finally {
       await remRestarted.dispose();
+    }
+
+    // 18g. R9 P0-2: switching to stricter Always off (chatDefault='off') must NEVER re-enable a previously pinned OFF chat!
+    const stricterHost = await createFullHost({ toolPreset: 'full', chatDefault: 'off', chatDefaultSince: Date.now() + 60000 });
+    try {
+      const restoredOffUnderAlwaysOff = await stricterHost.reloadSession('rem-chat-5-untouched-off');
+      try {
+        const vStrict = await (await fetch(`${stricterHost.baseUrl}/dsh-computer-use-win/api/session-tools?sessionId=rem-chat-5-untouched-off`, { headers: { 'x-wcu-request': '1' } })).json();
+        assert.equal(vStrict.enabled, false, 'R9 P0-2: switching to Always off must never flip a pinned OFF chat back ON');
+      } finally {
+        await restoredOffUnderAlwaysOff.dispose?.();
+      }
+    } finally {
+      await stricterHost.dispose();
     }
   }
 

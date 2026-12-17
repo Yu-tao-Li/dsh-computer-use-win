@@ -7493,6 +7493,7 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
           activeSessionRef.current=sessionId;
           requestIdRef.current+=1;
           busyRef.current=false;
+          setFetched(null);
           setBusy(false);
           setMenuOpen(false);
           setErrorText('');
@@ -7516,10 +7517,10 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
         const projRecordedCU=recorded(proj,'ComputerUse');
         const projRecordedBR=recorded(proj,'Browser');
         const projRecordedEngine=recordedEngine(proj);
-        const projControlToggled=proj!==undefined&&typeof proj.enabled==='boolean'&&(
-          typeof proj.overrideControlEnabled==='boolean'
-            ?true
-            :(projRecordedCU?.value===null&&projRecordedBR?.value===null&&projRecordedEngine?.value===null&&proj.enabled!==!needDefault)
+        const projHasRecordedMaster=proj!==undefined&&typeof proj.overrideControlEnabled==='boolean';
+        const projControlToggled=projHasRecordedMaster||(
+          proj!==undefined&&proj.overrideControlEnabled===undefined&&typeof proj.enabled==='boolean'
+            &&projRecordedCU?.value===null&&projRecordedBR?.value===null&&projRecordedEngine?.value===null&&proj.enabled!==!needDefault
         );
         const projHasOwnChoice=proj!==undefined&&(
           (projRecordedCU!==undefined&&projRecordedCU.value!==null)
@@ -7527,7 +7528,12 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
           ||(projRecordedEngine!==undefined&&projRecordedEngine.value!==null)
           ||projControlToggled
         );
-        const needSessionDefault=!projHasOwnChoice;
+        const projHasUnresolvedLane=proj!==undefined&&(
+          projRecordedCU?.value===null
+          ||projRecordedBR?.value===null
+          ||projRecordedEngine?.value===null
+        );
+        const needSessionDefault=!projHasOwnChoice||projHasUnresolvedLane||needDefault;
         const needMetaProbe=menuOpen
           &&(typeof proj?.officialCuaAvailable!=='boolean'||typeof proj?.priorCuwinUsage!=='boolean')
           &&(typeof fetched?.officialCuaAvailable!=='boolean'||typeof fetched?.priorCuwinUsage!=='boolean');
@@ -7609,7 +7615,7 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
           :(globalSnap.desktopEngine==='official'?'official':'wincu');
         const fallbackControlEnabled=typeof sameFetched?.defaultControlEnabled==='boolean'
           ?sameFetched.defaultControlEnabled
-          :(sameFetched&&!sameFetchedHasOwnChoice&&typeof sameFetched.enabled==='boolean'?sameFetched.enabled:!needDefault);
+          :(sameFetched&&!sameFetchedHasOwnChoice&&typeof sameFetched.enabled==='boolean'?sameFetched.enabled:null);
         const rawCU=(projRecordedCU??recorded(sameFetched,'ComputerUse'))?.value??null;
         const rawBR=(projRecordedBR??recorded(sameFetched,'Browser'))?.value??null;
         const rawEngine=(projRecordedEngine??recordedEngine(sameFetched))?.value??null;
@@ -7623,7 +7629,11 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
           :(typeof proj?.savedWincuBrowser==='boolean'?(rawBR===null&&sameFetched!==null?fallbackBR:proj.savedWincuBrowser):(proj===undefined&&typeof sameFetched?.savedWincuBrowser==='boolean'?sameFetched.savedWincuBrowser:(rawBR??fallbackBR)));
         const rawEnabled=useFetchedForDefault
           ?(typeof sameFetched.enabled==='boolean'?sameFetched.enabled:fallbackControlEnabled)
-          :(typeof proj?.enabled==='boolean'?proj.enabled:(proj===undefined&&typeof sameFetched?.enabled==='boolean'?sameFetched.enabled:null));
+          :(projHasRecordedMaster
+            ?proj.overrideControlEnabled
+            :(projHasOwnChoice&&projHasUnresolvedLane&&sameFetched!==null
+              ?null
+              :(typeof proj?.enabled==='boolean'?proj.enabled:(proj===undefined&&typeof sameFetched?.enabled==='boolean'?sameFetched.enabled:null))));
         // When both global CUWin toggles are off and official is unavailable, global disable wins immediately.
         const enabled=!globallyDisabled&&(rawEnabled!==null
           ?rawEnabled

@@ -102,9 +102,9 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("!document.querySelector('[data-wincu-advanced-section] details:has(#wincu-page-advanced-title)')&&document.getElementById('wincu-page-advanced-title').tagName==='H3'&&document.getElementById('wincu-page-visualControlsEnabled').offsetParent!==null"),true,'Advanced is open like the other cards');
   assert.equal(await evaluate("[...document.querySelectorAll('button')].some(b=>/保存更改|放弃更改/.test(b.textContent))||!!document.querySelector('.wcu-footer')"),false,'No save bar');
   assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-capabilities] input[role=switch]')].map(s=>s.id+':'+s.checked)"),['wincu-page-computerUseEnabled:true','wincu-page-browserEnabled:true','wincu-page-browserFirst:true'],'Both capabilities on, web pages through the browser first');
-  // #116: the per-chat switch and how a new chat starts are one choice on
-  // the switch's line: hidden, Default on or Default off.
-  assert.deepEqual(await evaluate("(s=>[s.value,[...s.options].map(o=>o.value+':'+o.textContent)])(document.querySelector('[data-wincu-capabilities] select#wincu-page-chatControls'))"),['on',['hidden:不显示','on:默认开','off:默认关']],'The per-chat switch is enabled by default');
+  // #116 + remember-last: the per-chat switch and how a new chat starts are
+  // one choice on the switch's line: hidden, Remember last (default) or Always off.
+  assert.deepEqual(await evaluate("(s=>[s.value,[...s.options].map(o=>o.value+':'+o.textContent)])(document.querySelector('[data-wincu-capabilities] select#wincu-page-chatControls'))"),['on',['hidden:不显示','on:记住上次','off:每次默认关']],'The per-chat switch is enabled by default');
   assert.equal(await evaluate("document.querySelector('[data-wincu-capabilities] select#wincu-page-desktopEngine')?.value"),'wincu','Default control engine starts on CUWin Plugin');
   // Every card holds two settings to a row with no half-empty row, each
   // switch shares its line with its name, and no name or caption wraps.
