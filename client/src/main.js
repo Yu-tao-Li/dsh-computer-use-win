@@ -556,8 +556,8 @@ window.__ModuleLoader__.load({
       return parts.every(p=>SHORTCUT_MODS.includes(p))&&new Set(parts).size===parts.length&&SHORTCUT_KEY_RE.test(key);
     }
     const css=`
-      [data-wincu-settings]{--wcu-card:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-2,Canvas));--wcu-card-stroke:var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l4,rgba(128,128,128,.34)));--wcu-card-edge:color-mix(in srgb,var(--wcu-card-stroke) 64%,transparent);--wcu-card-shadow:0 1px 2px rgba(15,23,42,.04);--wcu-sunken:var(--dsw-alias-bg-module-platform,color-mix(in srgb,var(--wcu-fg) 4%,var(--wcu-card)));--wcu-control:var(--dsw-alias-bg-layer-1,Canvas);--wcu-fg:var(--dsw-alias-label-primary,CanvasText);--wcu-muted:var(--dsw-alias-label-secondary,#61666b);--wcu-subtle:var(--dsw-alias-label-tertiary,#81858c);--wcu-line:var(--dsw-alias-border-l2,rgba(128,128,128,.2));--wcu-soft-line:color-mix(in srgb,var(--wcu-line) 74%,transparent);--wcu-line-strong:var(--dsw-alias-border-l3,rgba(128,128,128,.3));--wcu-art-edge:color-mix(in srgb,var(--wcu-line) 72%,transparent);--wcu-art-hi:rgba(255,255,255,.72);--wcu-hover:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.1));--wcu-accent:var(--dsw-alias-state-business-primary,#4176e6);--wcu-link:var(--dsw-alias-label-link,#2563eb);--wcu-ok:var(--dsw-alias-state-success-primary,#156f40);--wcu-warn:var(--dsw-alias-state-warning-primary,#8a4b00);--wcu-err:var(--dsw-alias-state-error-primary,#b92b2b);--wcu-primary:var(--dsw-alias-button-primary-fill,#0f1115);--wcu-primary-fg:var(--dsw-alias-label-primary-foreground,#fff);--wcu-selected:var(--dsw-static-neutral-bluish-400,#adb2b8);--wcu-tip-bg:var(--dsw-alias-tooltip-bg,#2b2f36);--wcu-tip-fg:#fff;--wcu-upd-btn-bg:#c2410c;--wcu-upd-btn-hover:#9a3412;--wcu-upd-btn-fg:#ffffff;--wcu-upd-btn-border:#9a3412;--wcu-upd-banner-bg:#fff7ed;--wcu-upd-banner-border:#ea580c;--wcu-upd-banner-stripe:#c2410c;--wcu-upd-banner-title:#9a3412;--wcu-upd-banner-fg:#7c2d12;--wcu-upd-auto-bg:#ffffff;--wcu-upd-auto-hover:#ffedd5;--wcu-upd-auto-fg:#9a3412;--wcu-upd-auto-border:#c2410c;color:var(--wcu-fg);font:14px/1.55 var(--dsw-font-family,-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif);max-width:560px;list-style:none;box-sizing:border-box;margin:0;padding:0 0 12px}
-      body[data-ds-dark-theme] [data-wincu-settings]{--wcu-muted:var(--dsw-alias-label-secondary,#c0c1c6);--wcu-subtle:var(--dsw-alias-label-tertiary,#b2b3b9);--wcu-card-edge:rgba(255,255,255,.09);--wcu-card-shadow:0 1px 3px rgba(0,0,0,.26),inset 0 .5px 0 rgba(255,255,255,.045);--wcu-soft-line:rgba(255,255,255,.075);--wcu-art-edge:rgba(255,255,255,.095);--wcu-art-hi:rgba(255,255,255,.05);--wcu-link:var(--dsw-alias-label-link,#71a7ff);--wcu-ok:var(--dsw-alias-state-success-primary,#4ade80);--wcu-warn:var(--dsw-alias-state-warning-primary,#fbbf24);--wcu-err:var(--dsw-alias-state-error-primary,#f87171);--wcu-upd-btn-bg:#f59e0b;--wcu-upd-btn-hover:#fbbf24;--wcu-upd-btn-fg:#1c1917;--wcu-upd-btn-border:#fbbf24;--wcu-upd-banner-bg:#2f2108;--wcu-upd-banner-border:#f59e0b;--wcu-upd-banner-stripe:#fbbf24;--wcu-upd-banner-title:#fde68a;--wcu-upd-banner-fg:#fef3c7;--wcu-upd-auto-bg:#3b290b;--wcu-upd-auto-hover:#4b3410;--wcu-upd-auto-fg:#fde68a;--wcu-upd-auto-border:#f59e0b}
+      [data-wincu-settings]{--wcu-card:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-2,Canvas));--wcu-card-stroke:var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l4,rgba(128,128,128,.34)));--wcu-card-edge:color-mix(in srgb,var(--wcu-card-stroke) 64%,transparent);--wcu-card-shadow:0 1px 2px rgba(15,23,42,.04);--wcu-sunken:var(--dsw-alias-bg-module-platform,color-mix(in srgb,var(--wcu-fg) 4%,var(--wcu-card)));--wcu-control:var(--dsw-alias-bg-layer-1,Canvas);--wcu-fg:var(--dsw-alias-label-primary,CanvasText);--wcu-muted:var(--dsw-alias-label-secondary,#61666b);--wcu-subtle:var(--dsw-alias-label-tertiary,#81858c);--wcu-line:var(--dsw-alias-border-l2,rgba(128,128,128,.2));--wcu-soft-line:color-mix(in srgb,var(--wcu-line) 74%,transparent);--wcu-line-strong:var(--dsw-alias-border-l3,rgba(128,128,128,.3));--wcu-art-edge:color-mix(in srgb,var(--wcu-line) 72%,transparent);--wcu-art-hi:rgba(255,255,255,.72);--wcu-hover:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.1));--wcu-accent:var(--dsw-alias-state-business-primary,#4176e6);--wcu-link:var(--dsw-alias-label-link,#2563eb);--wcu-ok:var(--dsw-alias-state-success-primary,#156f40);--wcu-warn:var(--dsw-alias-state-warning-primary,#8a4b00);--wcu-err:var(--dsw-alias-state-error-primary,#b92b2b);--wcu-primary:var(--dsw-alias-button-primary-fill,#0f1115);--wcu-primary-fg:var(--dsw-alias-label-primary-foreground,#fff);--wcu-selected:var(--dsw-static-neutral-bluish-400,#adb2b8);--wcu-tip-bg:var(--dsw-alias-tooltip-bg,#2b2f36);--wcu-tip-fg:#fff;--wcu-upd-btn-bg:#edf4ff;--wcu-upd-btn-hover:#e0ecff;--wcu-upd-btn-fg:#315e9e;--wcu-upd-btn-border:#ccdcf4;--wcu-upd-panel:#fff;--wcu-upd-text:#202124;--wcu-upd-neutral-bg:#fafbfc;--wcu-upd-neutral-fg:#4c5564;--wcu-upd-neutral-border:#d8dbe1;color:var(--wcu-fg);font:14px/1.55 var(--dsw-font-family,-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif);max-width:560px;list-style:none;box-sizing:border-box;margin:0;padding:0 0 12px}
+      body[data-ds-dark-theme] [data-wincu-settings]{--wcu-muted:var(--dsw-alias-label-secondary,#c0c1c6);--wcu-subtle:var(--dsw-alias-label-tertiary,#b2b3b9);--wcu-card-edge:rgba(255,255,255,.09);--wcu-card-shadow:0 1px 3px rgba(0,0,0,.26),inset 0 .5px 0 rgba(255,255,255,.045);--wcu-soft-line:rgba(255,255,255,.075);--wcu-art-edge:rgba(255,255,255,.095);--wcu-art-hi:rgba(255,255,255,.05);--wcu-link:var(--dsw-alias-label-link,#71a7ff);--wcu-ok:var(--dsw-alias-state-success-primary,#4ade80);--wcu-warn:var(--dsw-alias-state-warning-primary,#fbbf24);--wcu-err:var(--dsw-alias-state-error-primary,#f87171);--wcu-upd-btn-bg:#303c50;--wcu-upd-btn-hover:#394b66;--wcu-upd-btn-fg:#b2cef7;--wcu-upd-btn-border:#485e7c;--wcu-upd-panel:#303033;--wcu-upd-text:#f4f4f5;--wcu-upd-neutral-bg:#363639;--wcu-upd-neutral-fg:#e2e3e7;--wcu-upd-neutral-border:#55565c;}
       [data-wincu-settings] *{box-sizing:border-box}
       [data-wincu-settings] h2{font-size:17px;line-height:1.4;font-weight:600;letter-spacing:-.015em;margin:0}
       [data-wincu-settings] h3{font-size:14.5px;line-height:22px;font-weight:600;letter-spacing:-.01em;margin:0}
@@ -569,15 +569,12 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-update{display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:18px;color:var(--wcu-muted);white-space:nowrap}
       [data-wincu-settings] .wcu-title-end button.wcu-small{height:28px;border-color:var(--wcu-soft-line);color:var(--wcu-muted)}
       [data-wincu-settings] .wcu-title-end button.wcu-small:hover:enabled{border-color:var(--wcu-line-strong);color:var(--wcu-fg)}
-      [data-wincu-settings] .wcu-update a.wcu-update-link{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 10px;border:1px solid var(--wcu-upd-btn-border);border-radius:var(--dsw-radius-sm,8px);background:var(--wcu-upd-btn-bg);color:var(--wcu-upd-btn-fg);font-size:12px;font-weight:600;text-decoration:none}
+      [data-wincu-settings] .wcu-update a.wcu-update-link{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 10px;border:1px solid var(--wcu-upd-btn-border);border-radius:var(--dsw-radius-sm,8px);background:var(--wcu-upd-btn-bg);color:var(--wcu-upd-btn-fg);font-size:12px;font-weight:400;text-decoration:none}
       [data-wincu-settings] .wcu-update a.wcu-update-link:hover{background:var(--wcu-upd-btn-hover);text-decoration:none}
       [data-wincu-settings] .wcu-update button.wcu-update-highlight svg,[data-wincu-settings] .wcu-update a.wcu-update-link svg{width:13px;height:13px;flex:none;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
-      [data-wincu-settings] .wcu-update-banner{margin:10px 0 4px;padding:10px 12px;border-radius:var(--dsw-radius-md,10px);border:1px solid var(--wcu-upd-banner-border);border-left:3.5px solid var(--wcu-upd-banner-stripe);background:var(--wcu-upd-banner-bg);color:var(--wcu-upd-banner-fg)}
-      [data-wincu-settings] .wcu-update-banner-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-      [data-wincu-settings] .wcu-update-banner-dot{width:8px;height:8px;border-radius:999px;background:var(--wcu-upd-banner-stripe);flex:none}
-      [data-wincu-settings] .wcu-update-banner-title{font-size:13px;font-weight:700;color:var(--wcu-upd-banner-title)}
-      [data-wincu-settings] .wcu-update-banner-ver{font-size:12px;color:var(--wcu-upd-banner-fg);opacity:.92}
-      [data-wincu-settings] .wcu-update-banner-auto{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:8px;padding-top:8px;border-top:1px dashed color-mix(in srgb,var(--wcu-upd-banner-border) 45%,transparent);font-size:12px;line-height:1.5;color:var(--wcu-upd-banner-fg)}
+      [data-wincu-settings] .wcu-update-menu{position:fixed;inset:auto;z-index:1000;box-sizing:border-box;width:max-content;min-width:min(246px,calc(100vw - 24px));max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);overflow:auto;margin:0;padding:14px;background:var(--wcu-upd-panel);color:var(--wcu-upd-text);border:1px solid var(--wcu-soft-line);border-radius:13px;box-shadow:0 6px 24px #0002,0 1px 4px #0001;text-align:left;white-space:normal;overflow-wrap:anywhere;font-size:14px;line-height:20px}
+      [data-wincu-settings] .wcu-update-actions{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:8px;margin-top:12px}
+      @media(max-width:320px){[data-wincu-settings] .wcu-update-actions{grid-auto-flow:row}}
       [data-wincu-settings] .wcu-update a:not(.wcu-update-link){color:var(--wcu-link);text-decoration:none;white-space:nowrap}
       [data-wincu-settings] .wcu-update a:not(.wcu-update-link):hover{text-decoration:underline}
       [data-wincu-settings] dialog.wcu-dialog{box-sizing:border-box;width:min(380px,calc(100vw - 32px));margin:auto;padding:20px 20px 16px;border:.5px solid var(--wcu-card-stroke);border-radius:var(--dsw-radius-xl,16px);background:var(--wcu-control);color:var(--wcu-fg);box-shadow:0 16px 48px rgba(0,0,0,.22)}
@@ -663,12 +660,13 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] button.wcu-primary{background:var(--wcu-primary);border-color:transparent;color:var(--wcu-primary-fg)}
       [data-wincu-settings] button.wcu-primary:hover:enabled{background:var(--wcu-primary);opacity:.86}
       [data-wincu-settings] button.wcu-small{height:28px;padding:0 10px;font-size:12px;border-radius:var(--dsw-radius-sm,8px)}
-      [data-wincu-settings] .wcu-update button.wcu-update-highlight{display:inline-flex;align-items:center;gap:4px;background:var(--wcu-upd-btn-bg);border:1px solid var(--wcu-upd-btn-border);color:var(--wcu-upd-btn-fg);font-weight:600;transition:none}
-      [data-wincu-settings] .wcu-update button.wcu-update-highlight:hover:enabled{background:var(--wcu-upd-btn-hover)}
-      [data-wincu-settings] .wcu-update-banner button.wcu-update-banner-cta,[data-wincu-settings] .wcu-update-banner a.wcu-update-banner-cta{margin-left:auto;display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 11px;border-radius:var(--dsw-radius-sm,8px);border:1px solid var(--wcu-upd-btn-border);background:var(--wcu-upd-btn-bg);color:var(--wcu-upd-btn-fg);font-size:12px;font-weight:600;text-decoration:none;cursor:pointer;transition:none}
-      [data-wincu-settings] .wcu-update-banner button.wcu-update-banner-cta:hover:enabled,[data-wincu-settings] .wcu-update-banner a.wcu-update-banner-cta:hover{background:var(--wcu-upd-btn-hover);text-decoration:none}
-      [data-wincu-settings] .wcu-update-banner button.wcu-update-banner-auto-btn{flex:none;height:26px;padding:0 10px;border-radius:var(--dsw-radius-sm,8px);border:1px solid var(--wcu-upd-auto-border);background:var(--wcu-upd-auto-bg);color:var(--wcu-upd-auto-fg);font-size:12px;font-weight:600;cursor:pointer;transition:none}
-      [data-wincu-settings] .wcu-update-banner button.wcu-update-banner-auto-btn:hover:enabled{background:var(--wcu-upd-auto-hover)}
+      [data-wincu-settings] .wcu-update button.wcu-update-highlight,[data-wincu-settings] .wcu-update-actions button{gap:4px;background:var(--wcu-upd-btn-bg);border:1px solid var(--wcu-upd-btn-border);color:var(--wcu-upd-btn-fg);font-weight:400;transition:none}
+      [data-wincu-settings] .wcu-update-actions button{height:30px;padding:0 5px;font-size:12px;border-radius:var(--dsw-radius-sm,8px)}
+      [data-wincu-settings] .wcu-update-actions [data-wincu-update-confirm]{background:var(--wcu-upd-neutral-bg);border-color:var(--wcu-upd-neutral-border);color:var(--wcu-upd-neutral-fg)}
+      [data-wincu-settings] .wcu-update button.wcu-update-highlight:hover:enabled,[data-wincu-settings] .wcu-update-actions [data-wincu-enable-auto-update]:hover:enabled{background:var(--wcu-upd-btn-hover);color:var(--wcu-upd-btn-fg)}
+      [data-wincu-settings] .wcu-update-actions [data-wincu-update-confirm]:hover:enabled{background:color-mix(in srgb,var(--wcu-upd-neutral-fg) 8%,var(--wcu-upd-neutral-bg))}
+      [data-wincu-settings] .wcu-update-actions [data-wincu-auto-update-enabled]{opacity:1;cursor:default}
+      [data-wincu-settings] .wcu-update-actions button:focus-visible{outline:2px solid var(--wcu-upd-btn-fg);outline-offset:1px}
       [data-wincu-settings] button:disabled,[data-wincu-settings] input:disabled,[data-wincu-settings] fieldset:disabled{opacity:.4;cursor:not-allowed}
       [data-wincu-settings] .wcu-control:focus-visible,[data-wincu-settings] button:focus-visible,[data-wincu-settings] input:focus-visible,[data-wincu-settings] summary:focus-visible{outline:2px solid var(--wcu-accent);outline-offset:2px}
       [data-wincu-settings] .wcu-reset-row{display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:6px;margin:10px 0 0;font-size:12px;color:var(--wcu-muted)}
@@ -4365,7 +4363,16 @@ window.__ModuleLoader__.load({
     // not settled within 800 ms (or fails), both China mirrors launch in parallel
     // and the first valid version wins while aborting slower requests.
     const UPDATE_REGISTRIES=['https://registry.npmjs.org','https://mirrors.cloud.tencent.com/npm','https://registry.npmmirror.com'];
-    async function latestNpmVersion(){
+    // Optional npm metadata on the official latest package only:
+    // wcuNotice: {below: "x.y.z", zh: "...", en: "..."}. Mirrors supply versions only.
+    function readUpdateNotice(data){
+      const n=data?.wcuNotice;
+      if(data?.name!==UPDATE_PACKAGE||typeof n?.below!=='string'||!/^(0|[1-9][0-9]{0,7})(?:\.(?:0|[1-9][0-9]{0,7})){2}$/.test(n.below))return null;
+      if(!(compareVersions(n.below,data.version)<=0))return null;
+      const plain=s=>typeof s==='string'&&s.length<=240&&!/[<>\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]|:\/\/|www\./i.test(s)?s.trim():'';
+      return {below:n.below,zh:plain(n.zh),en:plain(n.en)};
+    }
+    async function latestNpmVersion(onNotice){
       if(typeof fetch!=='function')return null;
       const controllers=[];
       let settled=false,mirrorsLaunched=false,pending=0,hedgeTimer=null;
@@ -4392,7 +4399,10 @@ window.__ModuleLoader__.load({
               const status=Number(response?.status)||0;
               if(response.ok){
                 const ver=versionParts(data?.version)?data.version:null;
-                if(ver){finish(ver);return;}
+                if(ver){
+                  if(registry===UPDATE_REGISTRIES[0]&&!response.redirected)onNotice?.(readUpdateNotice(data));
+                  finish(ver);return;
+                }
               }
               if(onEarlyFail&&status>=400&&status<500&&status!==408&&status!==429){
                 finish(null);return;
@@ -4445,7 +4455,7 @@ window.__ModuleLoader__.load({
       updateReceipt(null);
       return null;
     }
-    function settleUpdateCheck({found,latest,confirmation}){
+    function settleUpdateCheck({found,latest,confirmation,advisory=null}){
       if(confirmation?.tracking)return;
       const installed=confirmation?.installed??found?.installedVersion??PLUGIN_VERSION;
       const source=found?'npm':'help';
@@ -4453,7 +4463,7 @@ window.__ModuleLoader__.load({
       const phase=confirmation||compareVersions(installed,found?.runningVersion??PLUGIN_VERSION)>0?'updated':compareVersions(latest,installed)>0?'available':latest?'latest':'unknown';
       const success=phase==='updated';
       const restartRequired=confirmation?.restartRequired??success;
-      updateStore.set({phase,source,installed,latest,failure:null,waiting:null,notice:null,stage:null,bytes:null,stoppable:false,stopping:false,checkedAt:Date.now(),restartRequired,refreshRequired:confirmation?.refreshRequired??false,dialog:confirmation?.dialog??false,runtime:found?.profile&&found.profile!=='desktop'?'web':null});
+      updateStore.set({phase,source,installed,latest,advisory,failure:null,waiting:null,notice:null,stage:null,bytes:null,stoppable:false,stopping:false,checkedAt:Date.now(),restartRequired,refreshRequired:confirmation?.refreshRequired??false,dialog:confirmation?.dialog??false,runtime:found?.profile&&found.profile!=='desktop'?'web':null});
       if(restartRequired)void probeRestart();
     }
     // Checks run on their own: once per DSH start, and again when the settings
@@ -4463,9 +4473,10 @@ window.__ModuleLoader__.load({
       if(updateChecking)return updateChecking;
       updateStore.set({checking:true});
       updateChecking=(async()=>{
-        const [found,latest]=await Promise.all([installedPackage({fresh}),latestNpmVersion()]);
+        let advisory=null;
+        const [found,latest]=await Promise.all([installedPackage({fresh}),latestNpmVersion(value=>{advisory=value;})]);
         const confirmation=await recoverUpdateConfirmation(found,latest);
-        settleUpdateCheck({found,latest,confirmation});
+        settleUpdateCheck({found,latest,confirmation,advisory});
       })().finally(()=>{updateChecking=undefined;updateStore.set({checking:false});});
       return updateChecking;
     }
@@ -4693,10 +4704,38 @@ window.__ModuleLoader__.load({
     const quoteActivity=(t,value)=>{const tpl=typeof t==='function'?t('activityQuotedValue'):'';return typeof tpl==='string'&&tpl.includes('{value}')?fill(tpl,{value}):'\u300c'+value+'\u300d';};
     const UPDATE_STALE_MS=6*60*60*1000;
     const updateResultMs=()=>Number.isFinite(globalThis.__wcuUpdateResultMs)?globalThis.__wcuUpdateResultMs:4000;
-    // Left of the GitHub link, one transparent button: "Check for updates", or
-    // "Update" when a newer version can be installed; a word or two while
-    // either runs and after it. Versions sit in the tooltips.
-    function UpdateInline({t,autoCheck=true}){
+    // Only explicit confirmation starts installation. Browsing the menu never writes.
+    function UpdateMenu({t,state,arrow,autoUpdateOn,onEnableAutoUpdate}){
+      const anchor=React.useRef(null),menu=React.useRef(null);
+      const [open,setOpen]=React.useState(false);
+      React.useLayoutEffect(()=>{
+        if(!open)return;
+        const el=menu.current,button=anchor.current;
+        // The settings page may itself be inside a dialog with a scrolling body.
+        el.showPopover?.();
+        const rect=button.getBoundingClientRect(),view=document.documentElement;
+        const x=Math.min(rect.right-el.offsetWidth,view.clientWidth-el.offsetWidth-12);
+        const y=rect.bottom+7+el.offsetHeight<=view.clientHeight-12?rect.bottom+7:rect.top-el.offsetHeight-7;
+        Object.assign(el.style,{left:Math.max(12,x)+'px',top:Math.max(12,y)+'px'});
+        const close=()=>setOpen(false);
+        const outside=e=>{const path=e.composedPath();if(!path.includes(el)&&!path.includes(button))close();};
+        const escape=e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();button.focus({preventScroll:true});}};
+        const events={pointerdown:outside,focusin:outside,keydown:escape,scroll:outside,resize:close};
+        for(const [name,fn] of Object.entries(events))window.addEventListener(name,fn,true);
+        return ()=>{
+          for(const [name,fn] of Object.entries(events))window.removeEventListener(name,fn,true);
+          el.hidePopover?.();
+        };
+      },[open]);
+      return h(React.Fragment,null,
+        h('button',{ref:anchor,type:'button',className:'wcu-small wcu-update-highlight','data-wincu-update-now':true,disabled:state.checking,title:fill(t('updateAvailable'),{version:state.latest}),'aria-expanded':open,onClick:()=>setOpen(v=>!v)},arrow,t('updateNow')),
+        open&&h('div',{ref:menu,popover:'manual',className:'wcu-update-menu','data-wincu-update-menu':true,role:'group','aria-label':t('updateNow')},
+          h('strong',null,fill(t('updateMenuTitle'),{version:state.latest})),
+          h('div',{className:'wcu-update-actions'},
+            (autoUpdateOn||onEnableAutoUpdate)&&h('button',{type:'button',title:t('updateAutoGuide'),disabled:autoUpdateOn,'data-wincu-auto-update-enabled':autoUpdateOn||undefined,'data-wincu-enable-auto-update':!autoUpdateOn||undefined,onClick:onEnableAutoUpdate},t(autoUpdateOn?'updateAutoEnabled':'updateAutoEnable')),
+            h('button',{type:'button','data-wincu-update-confirm':true,disabled:state.checking,onClick:()=>{setOpen(false);void startUpdate();}},t('updateInstallNow')))));
+    }
+    function UpdateInline({t,autoCheck=true,autoUpdateOn,onEnableAutoUpdate}){
       const state=React.useSyncExternalStore(listener=>updateStore.subscribe(listener),()=>updateStore.state);
       // What a check the user asked for found, shown for a moment before the
       // button returns; null when nothing was asked.
@@ -4722,7 +4761,7 @@ window.__ModuleLoader__.load({
       }
       const updateArrow=()=>h('svg',{viewBox:'0 0 16 16','aria-hidden':true},h('path',{d:'M8 2.5v8m0 0l-3-3m3 3l3-3M3 13h10'}));
       if(state.phase==='available')return wrap('available',state.source!=='help'
-        ?h('button',{key:'update-now',type:'button',className:'wcu-small wcu-update-highlight','data-wincu-update-now':true,disabled:state.checking,title:fill(t('updateAvailable'),{version:state.latest}),onClick:()=>{void startUpdate();}},updateArrow(),t('updateNow'))
+        ?h(UpdateMenu,{key:state.latest,t,state,arrow:updateArrow(),autoUpdateOn,onEnableAutoUpdate})
         :h('a',{key:'update-help',className:'wcu-update-link',href:t('updateHelpUrl'),target:'_blank',rel:'noopener noreferrer',title:fill(t('updateAvailable'),{version:state.latest})+' · '+t('updateHow'),'data-wincu-update-help':true},updateArrow(),t('updateNow')));
       if(state.phase==='updating')return wrap('',h('span',{className:'wcu-spinner','aria-hidden':true}),h('span',null,t('updateRunning')+(state.percent!=null?' '+state.percent+'%':'')));
       // What finishes it comes from the operation: a restart, a page reload, or
@@ -4863,30 +4902,43 @@ window.__ModuleLoader__.load({
         state.stopLate?h('p',{className:'wcu-update-progress-note','data-wincu-update-stop-late':true},t('updateStopLate')):null,
         state.stopUnsupported?h('p',{className:'wcu-update-progress-note','data-wincu-update-stop-unsupported':true},t('updateStopUnsupported')):null);
     }
-    // Below the title: prominent dual-theme new-version banner (with auto-update
-    // guidance), active update progress, restart note, or failure hint.
-    function UpdateNote({t,autoUpdateOn=false,installable=true,canEditAutoUpdate=false,onEnableAutoUpdate}){
+    const REMINDER_KEY='dsh-computer-use-win.update-reminder.v1';
+    let snoozed=null;
+    function UpdateReminder({t,state}){
+      const dialog=React.useRef(null),{below,zh,en}=state.advisory;
+      React.useEffect(()=>{
+        const node=dialog.current;
+        if(!node?.showModal||!node.parentElement?.getClientRects().length||[...document.querySelectorAll('dialog[open]')].some(other=>!other.contains(node)))return;
+        let last=snoozed;
+        try{last=JSON.parse(localStorage.getItem(REMINDER_KEY))??last;}catch{}
+        if(last?.below===below&&last.at<=Date.now()&&Date.now()-last.at<7*86400000)return;
+        node.showModal();
+        return ()=>node.close();
+      },[below]);
+      const later=()=>{
+        snoozed={below,at:Date.now()};
+        try{localStorage.setItem(REMINDER_KEY,JSON.stringify(snoozed));}catch{}
+        updateStore.set({advisory:null});
+      };
+      const title=fill(t('updateNoticeTitle'),{version:state.installed});
+      const message=t('updateNoticeTitle')===dictionaries.zh.updateNoticeTitle?zh:en;
+      return h('dialog',{ref:dialog,className:'wcu-dialog','data-wincu-update-reminder-dialog':true,'aria-label':title,onCancel:e=>{e.preventDefault();later();}},
+        h('p',{className:'wcu-dialog-title'},title),
+        h('p',{className:'wcu-dialog-body'},message||fill(t('updateNoticeBody'),{version:below})),
+        h('p',{className:'wcu-dialog-detail'},fill(t('updateAvailable'),{version:state.latest})),
+        h('div',{className:'wcu-dialog-actions'},
+          h('button',{type:'button',className:'wcu-small','data-wincu-notice-later':true,onClick:later},t('updateNoticeLater')),
+          state.source==='npm'&&h('button',{type:'button',className:'wcu-small','data-wincu-notice-view':true,onClick:()=>{
+            const trigger=dialog.current.closest('[data-wincu-settings]')?.querySelector('[data-wincu-update-now]');
+            dialog.current.close();later();trigger?.focus({preventScroll:true});trigger?.click();
+          }},t('updateNoticeView'))));
+    }
+    function UpdateNote({t,allowReminder}){
       const state=React.useSyncExternalStore(listener=>updateStore.subscribe(listener),()=>updateStore.state);
       if(state.phase==='updating')return h(UpdateProgress,{t,state});
       if(state.phase==='available'&&state.notice?.kind==='stopped')return h('p',{className:'wcu-update-note','data-wincu-update-note':'stopped',role:'status'},fill(t('updateStopped'),{version:state.notice.version??PLUGIN_VERSION}));
-      if(state.phase==='available'&&state.latest){
-        const canInstallInPlace=state.source!=='help';
-        const showAutoGuide=installable&&canInstallInPlace;
-        return h('div',{className:'wcu-update-note wcu-update-banner','data-wincu-update-note':'available',role:'status'},
-          h('div',{className:'wcu-update-banner-head'},
-            h('span',{className:'wcu-update-banner-dot','aria-hidden':true}),
-            h('span',{className:'wcu-update-banner-title'},fill(t('updateBannerTitle'),{version:state.latest})),
-            h('span',{className:'wcu-update-banner-ver'},fill(t('updateBannerVersions'),{current:PLUGIN_VERSION,latest:state.latest})),
-            canInstallInPlace
-              ?h('button',{type:'button',className:'wcu-update-banner-cta','data-wincu-update-banner-now':true,disabled:state.checking,onClick:()=>{void startUpdate();}},t('updateBannerNow'))
-              :h('a',{className:'wcu-update-banner-cta',href:t('updateHelpUrl'),target:'_blank',rel:'noopener noreferrer','data-wincu-update-banner-help':true},t('updateHow'))),
-          showAutoGuide&&h('div',{className:'wcu-update-banner-auto'},
-            autoUpdateOn
-              ?h('span',{'data-wincu-auto-update-enabled':true},t('updateAutoEnabled'))
-              :h(React.Fragment,null,
-                h('span',null,t('updateAutoGuide')),
-                canEditAutoUpdate&&typeof onEnableAutoUpdate==='function'&&h('button',{type:'button',className:'wcu-update-banner-auto-btn','data-wincu-enable-auto-update':true,onClick:()=>{onEnableAutoUpdate();}},t('updateAutoEnable')))));
-      }
+      if(allowReminder&&state.phase==='available'&&!state.checking&&!state.notice&&state.advisory&&compareVersions(state.installed,state.advisory.below)<0)
+        return h(UpdateReminder,{t,state});
       if(state.phase==='updated'&&state.restartRequired&&state.restartVia===null)return h('p',{className:'wcu-update-note','data-wincu-update-note':'restart'},t(state.runtime==='web'?'updateRestartWeb':'updateRestartDesktop'));
       // One plain sentence and the upgrade steps; pnpm's own message is in the tooltip.
       if(state.phase==='failed'&&!['OPERATION_BUSY','UPDATE_STATUS_UNKNOWN'].includes(state.failure?.code)){
@@ -4899,7 +4951,7 @@ window.__ModuleLoader__.load({
       return null;
     }
 
-    const summaryCss=`[data-wincu-summary-update]{display:inline-flex;align-items:center;margin-right:6px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:600;line-height:18px;background:#c2410c;color:#ffffff}body[data-ds-dark-theme] [data-wincu-summary-update]{background:#f59e0b;color:#1c1917}`;
+    const summaryCss=`[data-wincu-summary-update]{display:inline-flex;align-items:center;margin-right:6px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:600;line-height:18px;background:#edf4ff;color:#315e9e}body[data-ds-dark-theme] [data-wincu-summary-update]{background:#303c50;color:#b2cef7}`;
     function ensureSummaryStyle(){
       if(typeof document==='undefined'||!document.head)return;
       if(document.getElementById('wcu-summary-style'))return;
@@ -5639,8 +5691,10 @@ window.__ModuleLoader__.load({
           // On the Plugins page DSH already shows the name and a description
           // right above this card, so the card shows only its version there.
           h('div',{className:'wcu-title-row'},!onPluginPage&&h('h2',null,t('title')),h('span',{className:'wcu-version','data-wincu-version':true},onPluginPage?fill(t('updateCurrent'),{version:PLUGIN_VERSION}):'v'+PLUGIN_VERSION),
-            h('div',{className:'wcu-title-end'},h('button',{type:'button',className:'wcu-small','data-wincu-open-palette':true,title:t('cmdPaletteTitle')+' (Ctrl+Shift+K)',onClick:()=>{if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function'&&typeof CustomEvent==='function'){try{window.dispatchEvent(new CustomEvent(OPEN_PALETTE_EVENT));}catch{}}}},t('cmdPaletteTriggerBtn')),h(UpdateInline,{t,autoCheck:view.updateCheck!==false}),h(ReportButton,{t}),noteCompact&&h('div',{className:'wcu-header-actions','data-compact':true},h('a',{href:'https://github.com/Yu-tao-Li/dsh-computer-use-win',target:'_blank',rel:'noopener noreferrer',className:'wcu-project-icon',title:t('projectTitle'),'aria-label':t('projectTitle')},linkIcon('github'),h('span',null,'GitHub')),noteToggle))),
-          h(UpdateNote,{t,autoUpdateOn:Boolean(view.updateCheck&&view.autoUpdate),installable,canEditAutoUpdate:!disabled&&supportsSetting('updateCheck')&&supportsSetting('autoUpdate'),onEnableAutoUpdate:()=>{commit({updateCheck:true,autoUpdate:true});}}),
+            h('div',{className:'wcu-title-end'},h('button',{type:'button',className:'wcu-small','data-wincu-open-palette':true,title:t('cmdPaletteTitle')+' (Ctrl+Shift+K)',onClick:()=>{if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function'&&typeof CustomEvent==='function'){try{window.dispatchEvent(new CustomEvent(OPEN_PALETTE_EVENT));}catch{}}}},t('cmdPaletteTriggerBtn')),h(UpdateInline,{t,autoCheck:view.updateCheck!==false,
+              autoUpdateOn:installable&&view.updateCheck&&view.autoUpdate,
+              onEnableAutoUpdate:installable&&!disabled&&supportsSetting('updateCheck')&&supportsSetting('autoUpdate')?()=>commit({updateCheck:true,autoUpdate:true}):undefined}),h(ReportButton,{t}),noteCompact&&h('div',{className:'wcu-header-actions','data-compact':true},h('a',{href:'https://github.com/Yu-tao-Li/dsh-computer-use-win',target:'_blank',rel:'noopener noreferrer',className:'wcu-project-icon',title:t('projectTitle'),'aria-label':t('projectTitle')},linkIcon('github'),h('span',null,'GitHub')),noteToggle))),
+          h(UpdateNote,{t,allowReminder:available&&!recording&&view.updateCheck&&!view.autoUpdate}),
           !onPluginPage&&h('p',null,t('intro')),
           !writable&&h('p',{className:'wcu-notice',role:'status','data-tone':'error','data-wincu-readonly':true},t(available?'unavailable':'notLoaded')),
           Object.keys(defaults).some(key=>!supportsSetting(key))&&h('p',{className:'wcu-notice',role:'status','data-wincu-settings-restart':true},t('settingsRestartHint'))),

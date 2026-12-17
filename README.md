@@ -1,12 +1,12 @@
 <div align="center">
-  <img src="assets/market/icon-180.png" alt="Computer Use Win (CUWin) logo" width="84" height="84">
+  <img src="assets/market/icon-180.png" alt="Computer Use Win logo" width="84" height="84">
 
   <h1>Computer Use Win</h1>
 
   <h3>AI 在动手，你不必停手。</h3>
 
   <p>
-    不止 DSH —— 优雅地接管 Windows 桌面与浏览器，与你协同工作<br>
+    不止 DeepSeek Harness —— 优雅地接管 Windows 桌面与浏览器，与你协同工作<br>
     <sub>AI gets to work. You keep going. — Let AI agents control your Windows apps and browser with finesse, right alongside you.</sub>
   </p>
 
@@ -15,7 +15,7 @@
     <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Yu-tao-Li/dsh-computer-use-win/actions/workflows/ci.yml/badge.svg?branch=main"></a>
     <img alt="Windows" src="https://img.shields.io/badge/platform-Windows-0078D6">
     <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-green"></a><br>
-    <sub>npm / DSH 包名：<code>dsh-computer-use-win</code></sub>
+    <sub>npm 包名：<code>dsh-computer-use-win</code></sub>
   </p>
 
   <p>
@@ -33,23 +33,27 @@
 您的 [**Star ⭐ ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win) 就是我更新的动力，球球了，这对我很重要！如有问题，欢迎去 [**提 Issue ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new)，**您来许愿，我来实现！**
 
 <p align="center">
-  🧩 <b>浏览器连接扩展 <code>0.2.0</code>（推荐）</b>：直接操作已登录的 Edge / Chrome
+  🧩 <b>Computer Use Win 浏览器连接扩展 <code>0.2.0</code>（推荐）</b>：直接操作已登录的 Edge、Chrome 与 Firefox 142+（Firefox 支持离线安装，商店审核中）
 </p>
 
 <p align="center">
-  <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-zh-light.png"><img alt="Edge 加载项商店 — 安装 dsh-computer-use-win 浏览器连接扩展" src="assets/diagrams/store-edge-zh-light.png" width="229" height="54"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-zh-light.png"><img alt="Chrome 应用商店 — 安装 dsh-computer-use-win 浏览器连接扩展" src="assets/diagrams/store-chrome-zh-light.png" width="234" height="54"></picture></a>
+  <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-zh-light.png"><img alt="Edge 加载项商店 — 安装 Computer Use Win 浏览器连接扩展" src="assets/diagrams/store-edge-zh-light.png" width="229" height="54"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-zh-light.png"><img alt="Chrome 应用商店 — 安装 Computer Use Win 浏览器连接扩展" src="assets/diagrams/store-chrome-zh-light.png" width="234" height="54"></picture></a>&nbsp;&nbsp;<a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-firefox-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-firefox-zh-light.png"><img alt="Firefox 离线安装（商店审核中）— 下载 Computer Use Win 浏览器连接扩展" src="assets/diagrams/store-firefox-zh-light.png" width="308" height="54"></picture></a>
 </p>
 
-**`v0.7.0` 更新**（[完整更新日志](CHANGELOG.md)）：
-- **22+ 款 AI 客户端**：除 DSH 外支持 Antigravity、Cursor、OpenClaw、WorkBuddy、TRAE 等，单包内置按需 `wcu-install` 与本机 Web 设置页（[接入向导](https://computeruse.win/zh/integrations/) · [配置文档](https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.0/docs/multi-harness.md#%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87)）
-- **DSH `0.3.0-rc.3` 二选一**：输入框旁默认开启开关，按对话在 **CUWin 插件** 与 **DSH 官方** 间互斥切换
-- **网页、桌面与效率**：扩展 `0.2.0`、多步网页读取与多对话并发、桌面与浏览器协同、工作流回放，工具上下文缩减约 30%+
+<p align="center">
+  <b>同时支持 Antigravity、OpenClaw、Cursor、WorkBuddy、TRAE 等 22+ 款 AI 客户端及任意 MCP 客户端</b>，自带 <code>wcu-install</code> 与本机 Web 设置页（<a href="https://computeruse.win/zh/integrations/">接入向导</a> · <a href="docs/multi-harness.md#%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87">配置文档</a>）
+</p>
+
+**`v0.7.1` 更新**（[完整更新日志](CHANGELOG.md)）：
+- **Firefox 142+ 扩展 `0.2.0`**（[#186](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/186)）：新增 MV3 Firefox 扩展与原生消息宿主注册，支持三档权限、30 分钟同源授权与侧栏控制（支持通过 [GitHub Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) 离线安装或 `about:debugging` 临时载入，Mozilla AMO 商店审核中）
+- **设置页与输入框入口**（[#190](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/190)、[#191](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/191)）：输入框旁操控按钮可一键隐藏与恢复；「新对话默认」默认改为「记住上次」并一次性迁移旧配置；顶部常驻 **自动检测** 状态条，标题栏提供紧凑 **更新** 菜单（开启自动更新 / 立即更新）
+- **提权管道连接修复**（[#187](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/187)、[#188](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/188)）：管理员权限启动主服务时仅为当前用户追加最小管道读写权限，修复非提权浏览器扩展宿主 `EACCES` 拒连，连接体检第 2 层支持权限不一致排查提示
 
 ---
 
 ## 简体中文
 
-面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）与 **22+ 款 Windows AI 客户端**的开源桌面与浏览器 MCP 服务（官网：[computeruse.win](https://computeruse.win)）。**网页任务优先在已登录的本地 Edge / Chrome 中执行，桌面任务默认在后台少打扰运行；支持桌面与浏览器协同、人工交接和工作流录制回放。**
+面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 与 **22+ 款 Windows AI 客户端**的开源桌面与浏览器 MCP 服务（官网：[computeruse.win](https://computeruse.win)）。**网页任务优先在已登录的本地 Edge / Chrome / Firefox 中执行，桌面任务默认在后台少打扰运行；支持桌面与浏览器协同、人工交接和工作流录制回放。**
 
 **22+ 款客户端支持 · 浏览器连接扩展 `0.2.0` · 桌面与浏览器协同 · 人工交接 · 分级安全审批**
 
@@ -75,21 +79,21 @@
    ```
 
 2. 右键托盘选 **退出** 并重开 DSH Desktop（仅关闭窗口不会加载新插件）。
-3. **安装浏览器连接扩展 `0.2.0`（推荐）**：从 [Edge 加载项商店](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN) 或 [Chrome 应用商店](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN) 安装 **dsh-computer-use-win 浏览器连接扩展**。未连接本地浏览器时会自动使用 **DSH 专用浏览器**。
-4. **连接体检与预设**：打开 **设置 → 电脑操控**，确认顶部 **连接体检（Doctor）** 全部通过（或在对话输入 `/wincu doctor`），按需选择顶部 **场景预设**（日常办公 / 隐私隔离 / 极速前台）。
+3. **安装浏览器连接扩展 `0.2.0`（推荐）**：从 [Edge 加载项商店](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN) 或 [Chrome 应用商店](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN) 安装 **Computer Use Win 浏览器连接扩展**；Firefox 142+ 支持从 [GitHub Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) 离线安装或按设置页引导临时载入（Mozilla AMO 商店审核中）。未连接本地浏览器时自动使用 **DSH 专用浏览器**。
+4. **连接体检与预设**：打开 **设置 → 电脑操控**，确认顶部 **自动检测** 与 **连接体检（Doctor）** 通过（或在对话输入 `/wincu doctor`），按需选择顶部 **场景预设**（日常协作 / 极速前台 / 隐私隔离）。
 
-> **DSH `0.3.0-rc.3+` 引擎二选一说明**：DSH `0.3.0-rc.3` 起默认启用官方内置电脑操控。单次对话中 **CUWin 插件** 与 **DSH 官方** 需**二选一**（严格互斥，不可同时运行）：对话输入框旁默认开启操控菜单，可随时一键在 **CUWin 插件**（含桌面/浏览器独立开关）与 **DSH 官方** 之间切换，自动隐藏未选引擎的工具与提示词（不改动官方设置，卸载插件即恢复官方功能）。
+> **DSH `0.3.0-rc.3+` 引擎二选一说明**：DSH `0.3.0-rc.3` 起默认启用官方内置电脑操控。单次对话中 **CUWin 插件** 与 **DSH 官方** **二选一互斥**，不同时运行。输入框旁按钮支持一键切换 **CUWin 插件**（含桌面/浏览器独立开关）与 **DSH 官方**，并支持隐藏按钮（**隐藏输入框按钮…**，可在 **设置 → 电脑操控 → 总开关 → 对话时开关** 恢复）；**新对话默认** 为 **记住上次**（自动延续上次的操控状态和引擎），切至任一引擎时自动隐藏另一引擎的工具与提示词，不修改官方配置。
 
 #### 1.2 升级
 
-- **设置页更新**：在 **设置 → 电脑操控** 点右上角 **检查更新 / 更新**（官方源不可达时自动切换国内镜像），安装后点 **立即重启**；也可在 **更新** 卡片开启 **自动更新**。
+- **设置页更新**：有新版本时点击设置页标题栏淡蓝 **更新** 按钮，在弹出菜单中点击 **立即更新**（官方源不可达时自动切换国内镜像）并点 **立即重启**；也可直接点菜单内的 **开启自动更新**，或在 **更新** 卡片中开启。
 - **终端升级**：重新运行 1.1 的 `add` 命令后从托盘退出重开。跨盘迁移数据见[插件数据目录](docs/computer-use-settings.md#插件数据目录)。
 
 #### 1.3 在其他 AI 客户端（多 Harness）中使用
 
-除 DSH 外，本包也可作为标准本地 `stdio` MCP 服务接入其他 Windows AI 客户端（需 Node.js 22+）。可在官网 [**多端接入向导 ↗**](https://computeruse.win/zh/integrations/) 选择客户端获取配置，或使用单包内置的按需配置命令 `wcu-install`（随本包一同分发但**默认完全不加载、不探测也不修改其他客户端**，仅在你显式运行命令时生效；也可在 DSH **设置 → 电脑操控 → 高级 → 在其他 AI 客户端中使用** 查看命令并复制提示词）：
+除 DSH 外，本包也可作为标准本地 `stdio` MCP 服务（`wcu-mcp`）接入任意支持 MCP 的 Windows AI 客户端（需 Node.js 22+）。可在官网 [**多端接入向导 ↗**](https://computeruse.win/zh/integrations/) 获取配置，或使用单包内置的按需配置命令 `wcu-install`（随本包分发但**默认不加载、不扫描也不改动其他客户端**，仅在你显式运行命令时生效；也可在 DSH **设置 → 电脑操控 → 配置其他 AI 客户端** 复制给 DSH 的配置提示词或展开命令）：
 
-- **独立模式功能**：启动后自动连接本地 Chrome / Edge 浏览器连接扩展 `0.2.0` 并在扩展界面显示当前客户端名称；支持本机 Web 设置页（`wcu-settings web`）、按客户端显示名称的思考与操作浮窗以及按实例停止（`#179`）。
+- **独立模式功能**：启动后自动连接本地 Edge / Chrome / Firefox 浏览器连接扩展 `0.2.0` 并在扩展界面显示当前客户端名称；支持本机 Web 设置页（`wcu-settings web`）、按客户端显示名称的思考与操作浮窗以及按实例停止（`#179`）。
 - **Antigravity 插件**：可通过 `wcu-install plugin antigravity --prefer-external-browser on` 安装原生插件，并设置优先操作外部已登录浏览器。
 
 ```powershell
@@ -111,7 +115,7 @@ npm install -g dsh-computer-use-win@latest
 <details>
 <summary>展开：22+ 款客户端支持方式、DSH Web / GitHub 安装及 DSH 0.3.0 二选一互斥说明</summary>
 
-完整配置说明与引导提示词见 [docs/multi-harness.md](https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.0/docs/multi-harness.md#%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87)。
+完整配置说明与引导提示词见 [docs/multi-harness.md](docs/multi-harness.md#%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87)。
 
 | 接入方式 | 支持客户端 | 说明 |
 |---|---|---|
@@ -131,17 +135,17 @@ wcu-settings check-update
 ```
 
 - **独立模式停止与恢复（[#179](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/179)）**：浮窗仅显示白名单动作名与活跃调用数；点击「停止本实例」或按 `Pause` 仅停止当前实例（物理 `Esc` 仍作用于全局），停止后需执行 `wcu-settings resume --harness <id> --pid <PID>` 或重启该实例。
-- **与 DSH `0.3.0-rc.3` 官方内置 Computer Use 二选一互斥（[#168](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/168)）**：单次对话中 **CUWin 插件** 与 **DSH 官方** 需**二选一**，不同时生效。输入框旁的对话操控开关默认开启（顶层总开关 + **CUWin 插件** / **DSH 官方** 分段切换）：选 **CUWin 插件** 时自动隐藏官方 `cua_run_code`/`cua` 与约 16.5 KB 提示词并支持独立开关桌面/浏览器；切至 **DSH 官方** 时暂停并隐藏全部 CUWin 工具、提示词与经验召回，记住原 CUWin 组合并在切回时恢复（不静默提权，官方服务未开时明确提示「未生效」而不回落至 CUWin）。底层通过 `tools.guard` 与在途任务锁（`WCU_ENGINE_BUSY`）防跨引擎并发冲突，不修改官方配置。
+- **与 DSH `0.3.0-rc.3` 官方内置 Computer Use 二选一互斥（[#168](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/168)、[#190](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/190)）**：单次对话中 **CUWin 插件** 与 **DSH 官方** **二选一互斥**，不同时生效。输入框旁为单按钮操控菜单（可在菜单内点击「隐藏输入框按钮…」隐藏，在 **设置 → 电脑操控 → 总开关 → 对话时开关** 恢复），**新对话默认** 沿用 **记住上次** 的操控状态和引擎：选 **CUWin 插件** 时自动隐藏官方 `cua_run_code`/`cua` 与约 16.5 KB 提示词并支持独立开关桌面/浏览器；切至 **DSH 官方** 时暂停并隐藏全部 CUWin 工具、提示词与经验召回，记住原 CUWin 组合并在切回时恢复（不静默提权，官方服务未开时明确提示「未生效」而不回落至 CUWin）。底层通过 `tools.guard` 与在途任务锁（`WCU_ENGINE_BUSY`）防跨引擎并发冲突，不修改官方配置。
 
 </details>
 
 ### 2. 界面预览
 
-点击任意图片可看原图（基础界面截屏沿自 `0.6.8`；`v0.7.0` 在设置页顶部新增 **场景预设** 与 **连接体检（Doctor）**，默认开启输入框旁 **CUWin 插件 / DSH 官方** 二选一操控开关，收紧接管胶囊与边缘光晕，在回合汇总行新增 **存为工作流** 与 **导出回合报告**，并为独立模式新增本机 Web 设置页 `wcu-settings web`）。
+点击任意图片可看原图（基础界面截屏沿自 `0.6.8`；`v0.7.0`–`v0.7.1` 调整了设置页顶部 **场景预设**、**自动检测** 状态条、**连接体检（Doctor）** 与标题栏紧凑 **更新** 菜单，在输入框旁提供可隐藏的 **CUWin 插件 / DSH 官方** 二选一操控按钮，收紧接管胶囊与边缘光晕，在回合汇总行增加 **存为工作流** 与 **导出回合报告**，并为独立模式提供本机 Web 设置页 `wcu-settings web`）。
 
 #### 2.1 网页与浏览器
 
-连接 [Edge](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN) / [Chrome](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN) 浏览器连接扩展 `0.2.0` 后，网页任务优先使用你的本地浏览器并沿用登录；未连接时自动切换至下方的蓝框 **DSH 专用浏览器**。
+连接 [Edge](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN) / [Chrome](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN) 或 Firefox 142+ 浏览器连接扩展 `0.2.0` 后，网页任务优先使用你的本地浏览器并沿用登录；未连接时自动切换至下方的蓝框 **DSH 专用浏览器**。
 
 ![网页与浏览器设置，本地浏览器推荐位在上，DSH 专用浏览器在下](assets/desktop-settings-browser-hd.png)
 
@@ -178,11 +182,11 @@ wcu-settings check-update
 
 ### 3. 核心能力一览
 
-| 类别 | 说明（`v0.7.0`） |
+| 类别 | 说明（`v0.7.1`） |
 |---|---|
-| 多客户端与 DSH `0.3.0` | 原生 DSH 插件（支持与 DSH `0.3.0-rc.3` 官方内置操控按对话**二选一互斥切换**，`#168`）+ 单包内置按需 `wcu-install`（22+ 款客户端，默认不运行）、本机 Web 设置页与扩展自动连接 |
+| 多客户端与 DSH `0.3.0` | 原生 DSH 插件（支持与 DSH `0.3.0-rc.3` 官方内置操控按对话**二选一互斥切换**，按钮可隐藏，默认记住上次，`#168`/`#190`）+ 单包内置按需 `wcu-install`（内置 22 款配置，支持任意 MCP 客户端）、本机 Web 设置页与扩展自动连接 |
 | 桌面与浏览器协同 | `$artifact:` 文件桥（SHA-256 / TOCTOU 校验，拒绝 45 类可执行/宏后缀）、双向 `$snippet:` 数据传递、`print_to_pdf`、原生系统弹窗焦点互斥锁与跨端乒乓熔断 |
-| 浏览器与扩展 `0.2.0` | 三档权限与同源会话授权、4 页签侧栏、富文本与现代组件操作、`batch.collectObservations` 只读多步采集、多对话标签页并发与任务级借用最多 20 个标签；未连扩展时回退 **DSH 专用浏览器**（含实验性 Firefox WebDriver BiDi） |
+| 浏览器与扩展 `0.2.0` | 支持 Edge / Chrome / Firefox 142+ 扩展 `0.2.0`：三档权限与同源会话授权、侧栏管控、富文本与现代组件操作、`batch.collectObservations` 只读多步采集、多对话标签页并发与任务级借用最多 20 个标签；未连扩展时回退 **DSH 专用浏览器**（含实验性 Firefox WebDriver BiDi） |
 | 桌面、视觉与压缩 | UIA 紧凑大纲 + 静态外框/`@repeat(N)` 折叠、Raw BGRA WinRT OCR、Set-of-Mark `[1]..[60]`、**像素坐标标尺网格 `grid: "coords"`（`#165`）**、WPS / Office / 资源管理器结构化摘录与可选本机 OmniParser |
 | 后台与虚拟机 | 默认后台与隐藏桌面执行，UIPI 高权窗与隐身窗过滤，多格式剪贴板还原与 6 类中文输入法避让；支持 Hyper-V、WSB、VirtualBox 7.2+ 与远程 WinRM |
 | 交接、安全与工作流 | 登录/验证码不超时、隐私幕布、完全权限下仍生效的审批门禁；工作流录制与受控回放、7 个内置 JSON 站点配方、连接体检（Doctor）与离线 HTML 回合报告 |
@@ -191,7 +195,7 @@ wcu-settings check-update
 
 #### 4.1 观察 → 定位 → 执行 → 确认
 
-每步按 **观察 → 定位 → 执行 → 确认** 推进。`v0.7.0` 在网页与桌面统一返回动作状态（`confirmed` / `unconfirmed` / `pending` / `rejected`），交互工具支持 `observeAfter` 附带增量观察，配合 **13 类**内联 `expectEffect` 或 `wait_for`（含 `url` / `network_idle` / `network_status`）确认状态变化后再执行下一步。
+每步按 **观察 → 定位 → 执行 → 确认** 推进。网页与桌面统一返回四态结果（`confirmed` / `unconfirmed` / `pending` / `rejected`），交互工具支持 `observeAfter` 附带增量观察，配合 **13 类**内联 `expectEffect` 或 `wait_for`（含 `url` / `network_idle` / `network_status`）确认状态变化后再执行下一步。
 
 #### 4.2 整体架构
 
@@ -215,12 +219,12 @@ wcu-settings check-update
 
 | 区域 / 卡片 | 核心选项（默认值） | 作用 |
 |---|---|---|
-| **顶部栏** | 场景预设（日常办公 / 隐私隔离 / 极速前台）· 视图密度 · 连接体检（Doctor）· `Ctrl+Shift+K` | 预览差异后切换预设（不改动扩展权限）；4 项连接体检 + WSL2 诊断 + 脱敏排障摘要 |
-| **总开关** | 桌面操控（开）· 浏览器操控（开）· 对话开关（默认开）· 默认操控引擎（CUWin 插件）· 优先网页控件（开） | 独立开关双端能力，按对话在 **CUWin 插件** 与 **DSH 官方** 间二选一互斥切换；注册 `/wincu` 本地命令（`status` / `doctor` / `pause` / `resume` / `workflows` / `save-workflow`） |
+| **顶部栏** | 场景预设（日常协作 / 极速前台 / 隐私隔离）· 视图密度 · 自动检测 · 连接体检（Doctor）· `Ctrl+Shift+K` | 预览差异后切换预设（不改动扩展权限）；常驻自动检测语义圆点 + 4 项连接体检 + WSL2 诊断 + 脱敏排障摘要 |
+| **总开关** | 桌面操控（开）· 浏览器操控（开）· 对话时开关（开）· 新对话默认（记住上次）· 优先网页控件（开） | 2×2 对称排布，支持隐藏输入框按钮与按对话 **CUWin 插件 / DSH 官方** 二选一互斥切换（共存时显示默认操控引擎）；常驻 `/wincu` 本地命令 |
 | **工作方式** | 桌面操控（少打扰）· 工具加载（全部 26） | 少打扰 / 前台操作 / 虚拟机（Hyper-V、WSB、VirtualBox 7.2+、WinRM）；工具加载支持全部 26 / 精简 12 / 懒启动 1 / 自定义 |
-| **网页与浏览器** | 浏览器连接扩展 `0.2.0`（开，推荐）· 远程调试（关）· 专用窗口（开）· 保留登录（关） | 优先连接本地 Edge / Chrome 扩展；**DSH 专用浏览器**支持 Chrome / Edge / Firefox（实验）/ Chrome++ 等自定义路径及白名单登录隔离 |
+| **网页与浏览器** | 浏览器连接扩展 `0.2.0`（开，推荐）· 远程调试（关）· 专用窗口（开）· 保留登录（关） | 分别为 Edge / Chrome / Firefox 提供扩展连接引导；**DSH 专用浏览器**支持 Chrome / Edge / Firefox（实验）/ Chrome++ 等自定义路径及白名单登录隔离 |
 | **接管提示与停止** | 边缘与提示条 / 鼠标高亮 / 缩小窗口 / 思考浮窗（均开）· 防休眠（关） | 支持预览、调整浮窗、自定义停止键、原文 / AI 总结与长任务防休眠（仅阻止系统睡眠，不强迫亮屏） |
-| **更新与高级** | 自动检查（开）· 自动更新（关）· 本机识别图标（关）· 已学到的内容 / 其他 AI 客户端 | 直连 npm 检查更新；按需配置 OmniParser、管理工作流/配方/经验，以及查看多端按需接入引导与提示词 |
+| **更新与高级** | 自动检查（开）· 自动更新（关）· 本机识别图标（关）· 已学到的内容 · 配置其他 AI 客户端 | 直连 npm 检查更新与标题栏紧凑更新菜单（开启自动更新 / 立即更新）；按需配置 OmniParser、管理工作流/配方/经验，以及按需接入其他 MCP 客户端 |
 
 #### 5.2 急停、人工交接与安全限制
 
@@ -266,7 +270,7 @@ wcu-settings check-update
 
 传入 `browserTab` 即可用同一套工具操作网页。**路由顺序**：已连接的本地浏览器（扩展优先于远程调试）→ 未连接时自动切换至 **DSH 专用浏览器**。
 
-- **浏览器连接扩展 `0.2.0`（推荐）**：从 [Edge 加载项商店](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN) 或 [Chrome 应用商店](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN) 安装。支持三档权限与 `#178` 同源会话授权、富文本与现代前端组件操作、4 页签侧栏与 `Ctrl+K` 面板、借用最多 20 个标签且不关闭用户自有标签，以及多会话/多客户端自动连接；无法访问商店时可在设置页加载本地扩展或启用远程调试。
+- **浏览器连接扩展 `0.2.0`（推荐）**：从 [Edge 加载项商店](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN) 或 [Chrome 应用商店](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN) 安装；Firefox 142+ 可通过 GitHub Release 离线包或在 `about:debugging` 临时载入（Mozilla AMO 商店签名版即将提交审核）。支持三档权限与 `#178` 同源会话授权、富文本与现代前端组件操作、侧栏管控（Chrome / Edge 含示教录制，Firefox 含实时任务 / 资料库 / 权限与诊断）、借用最多 20 个标签且不关闭用户自有标签，以及多会话/多客户端自动连接；无法访问商店时可在设置页加载本地扩展或启用远程调试。
 - **DSH 专用浏览器**：默认使用临时空白配置（蓝框窗口，退出清空），可按需开启「保留网站登录」（全站 / 单站白名单隔离 / 白名单共用 OAuth），也支持实验性 [Firefox WebDriver BiDi](docs/browser-bidi.md) 与 Chrome++ 等自定义路径（见[浏览器排错](docs/browser-setup.md)）。
 
 ### 8. 常见问题与隐私
@@ -275,7 +279,7 @@ wcu-settings check-update
 
 - **安装或升级后未生效？** 右键托盘选 **退出** 后重开 DSH Desktop；独立客户端运行 `npm install -g dsh-computer-use-win@latest` 后重启对应客户端。
 - **DSH `0.3.0-rc.3+` 下和官方内置电脑操控如何选择？聊天模式（Chat）为什么看不到操控工具？** 单次对话中 **CUWin 插件** 与 **DSH 官方** 需**二选一**，不可同时启用；点击输入框旁的对话操控开关即可一键切换（自动隐藏未选引擎的工具与提示词，不修改官方配置）。另请注意，DSH `0.3.0-rc.3` 内置的「聊天（Chat）」预设仅开放联网搜索工具，使用电脑操控请切换到标准 / 创造等 Agent 模式。
-- **扩展无法连接？** 运行 **连接体检（Doctor）**、`/wincu doctor` 或 `wcu-install doctor`：`ERROR_ACCESS_DENIED` 通常为一方以管理员运行导致权限不一致；`canceledLock` 可在扩展弹窗解除锁定；断连可点击「立即重连」；便携版浏览器需在设置页注册自定义路径。
+- **扩展无法连接？** 运行 **连接体检（Doctor）**、`/wincu doctor` 或 `wcu-install doctor`：`v0.7.1` 已修复管理员权限主服务与普通权限浏览器扩展宿主的同用户命名管道 `EACCES` 拒连（`#187`），若仍报 `PIPE_ACCESS_DENIED` 可按 Doctor 第 2 层提示核对权限级别；`canceledLock` 在扩展弹窗解除锁定；断连点「立即重连」；便携版浏览器需在设置页注册自定义路径。
 - **提示数据目录不是「私有 NTFS 目录」（`[WCU-ACL]`，[#180](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/180)）或 WSL2 配置？** 展开查看命令：
 
   <details>
@@ -308,7 +312,7 @@ wcu-settings check-update
 ### 9. 文档与开发
 
 - **官网**：[computeruse.win](https://computeruse.win) · [快速开始](https://computeruse.win/zh/start/) · [多端接入向导](https://computeruse.win/zh/integrations/) · [在线文档](https://computeruse.win/zh/docs/) · [安全模型](https://computeruse.win/zh/security/) · [更新日志](https://computeruse.win/zh/changelog/)
-- **仓库文档**：[多端配置文档](https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.0/docs/multi-harness.md#%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87) · [Wiki](https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki) · [设置与停止](docs/computer-use-settings.md) · [扩展隐私](docs/browser-extension-privacy.md) · [工具参数](docs/wiki/mcp-tools.md) · [架构说明](docs/wiki/architecture.md) · [安全说明](docs/wiki/safety.md) · [CHANGELOG](CHANGELOG.md)
+- **仓库文档**：[多端配置文档](docs/multi-harness.md#%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87) · [Wiki](https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki) · [设置与停止](docs/computer-use-settings.md) · [扩展隐私](docs/browser-extension-privacy.md) · [工具参数](docs/wiki/mcp-tools.md) · [架构说明](docs/wiki/architecture.md) · [安全说明](docs/wiki/safety.md) · [CHANGELOG](CHANGELOG.md)
 - **本地开发与测试**：独立 MCP 服务无第三方运行时依赖；运行 `npm ci && npm test` 可执行 **280+ 套隔离回归测试**（不发送真实键鼠输入，不修改本机配置）。
 
 MIT 许可，基于 [cgissing/windows-computer-use](https://github.com/cgissing/windows-computer-use) 衍生；开源项目、社区插件与学术研究致谢见 [THIRD_PARTY.md](THIRD_PARTY.md)。
@@ -327,18 +331,20 @@ If you like this project, please give it a [**Star ⭐ ↗**](https://github.com
 
 🌐 **Official Website: [computeruse.win](https://computeruse.win/)** — [Quick Start](https://computeruse.win/start/) · [Integrations](https://computeruse.win/integrations/) · [Online Docs](https://computeruse.win/docs/)
 
-🧩 **Browser Connector `0.2.0` (Recommended):** Control your signed-in Edge or Chrome tabs directly
+🧩 **Computer Use Win Browser Connector `0.2.0` (Recommended):** Control signed-in Edge, Chrome, and Firefox 142+ tabs directly (Firefox supports offline install; store in review)
 
 <p>
-  <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-en-light.png"><img alt="Microsoft Edge Add-ons — dsh-computer-use-win Browser Connector" src="assets/diagrams/store-edge-en-light.png" width="210" height="54"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-en-light.png"><img alt="Chrome Web Store — dsh-computer-use-win Browser Connector" src="assets/diagrams/store-chrome-en-light.png" width="245" height="54"></picture></a>
+  <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-en-light.png"><img alt="Microsoft Edge Add-ons — Computer Use Win Browser Connector" src="assets/diagrams/store-edge-en-light.png" width="210" height="54"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-en-light.png"><img alt="Chrome Web Store — Computer Use Win Browser Connector" src="assets/diagrams/store-chrome-en-light.png" width="245" height="54"></picture></a>&nbsp;&nbsp;<a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-firefox-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-firefox-en-light.png"><img alt="Firefox Offline (Store in review) — Computer Use Win Browser Connector" src="assets/diagrams/store-firefox-en-light.png" width="313" height="54"></picture></a>
 </p>
 
-**What’s new in `v0.7.0`** ([Changelog](CHANGELOG.md)):
-- **22+ AI Harnesses:** Beyond DSH, supports Antigravity, Cursor, OpenClaw, WorkBuddy, TRAE, and more with opt-in `wcu-install` and a local Web Settings UI ([Integrations](https://computeruse.win/integrations/) · [Guide](https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.0/docs/multi-harness.md#english))
-- **DSH `0.3.0-rc.3` engine switch:** Per-chat switch enabled by default to choose **CUWin Plugin** or **DSH Official** (mutually exclusive)
-- **Web, desktop & efficiency:** Extension `0.2.0`, multi-step web reading and multi-chat tab concurrency, Desktop ↔ Browser synergy, workflow replay, and ~30%+ smaller tool context
+**Also supports 22+ Windows AI clients** (Antigravity, OpenClaw, Cursor, WorkBuddy, TRAE, etc.) and any MCP client, with built-in `wcu-install` and local Web Settings ([Integrations](https://computeruse.win/integrations/) · [Setup Guide](docs/multi-harness.md#english))
 
-An open-source Windows desktop and browser MCP server for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) and **22+ Windows AI Harnesses** (website: [computeruse.win](https://computeruse.win/)). **Web tasks run in your signed-in Edge or Chrome first, desktop tasks default to Low disruption in the background, and `v0.7.0` supports cross-lane Desktop ↔ Browser workflows, human handoffs, and workflow replay.**
+**What’s new in `v0.7.1`** ([Changelog](CHANGELOG.md)):
+- **Firefox 142+ Connector `0.2.0`** ([#186](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/186)): Adds the MV3 Firefox add-on and native host registration with three-tier permissions, 30-min same-origin grants, and sidebar controls (offline install via [GitHub Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) or `about:debugging` temporary load while Mozilla AMO review is in progress)
+- **Settings & composer controls** ([#190](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/190), [#191](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/191)): Hideable neutral composer button; **New chat** defaults to **Last used** with one-time migration; persistent top **Connection check** bar and compact title-bar **Update** menu (**Enable Auto-update** / **Update now**)
+- **Elevated pipe access fix** ([#187](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/187), [#188](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/188)): Grants minimal current-user read/write access on elevated primary named pipes so standard-privilege browser hosts connect cleanly, with redacted privilege-mismatch diagnostics in Doctor Layer 2
+
+An open-source Windows desktop and browser MCP server for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) and **22+ Windows AI Harnesses** (website: [computeruse.win](https://computeruse.win/)). **Web tasks run in your signed-in Edge, Chrome, or Firefox first, desktop tasks default to Low disruption in the background, and Computer Use Win supports cross-lane Desktop ↔ Browser workflows, human handoffs, and workflow replay.**
 
 **22+ AI Harnesses · Browser Connector `0.2.0` · Desktop ↔ Browser synergy · Human handoffs · Tiered safety approvals**
 
@@ -364,21 +370,21 @@ Requires a Windows PC with DSH Desktop installed (uses built-in Windows PowerShe
    ```
 
 2. Right-click the tray icon → **Quit**, then reopen DSH Desktop (closing the window alone does not load the plugin).
-3. **Install Browser Connector `0.2.0` (recommended):** Add **dsh-computer-use-win Browser Connector** from [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en) or the [Chrome Web Store](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en). When no local browser is connected, it falls back automatically to the **DSH browser**.
-4. **Verify & choose a preset:** Open **Settings → Computer Use**, confirm **Connection Doctor** passes (or run `/wincu doctor` in chat), and optionally pick a **scene preset** (Everyday office / Privacy isolated / Fast foreground).
+3. **Install Browser Connector `0.2.0` (recommended):** Add **Computer Use Win Browser Connector** from [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en) or the [Chrome Web Store](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en); on Firefox 142+, install offline via [GitHub Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) or load temporarily in `about:debugging` (Mozilla AMO store in review). When no local browser is connected, it falls back automatically to the **DSH browser**.
+4. **Verify & choose a preset:** Open **Settings → Computer Use**, confirm **Connection check** and **Connection Doctor** pass (or run `/wincu doctor` in chat), and optionally pick a **scene preset** (Daily collaboration / Fast foreground / Privacy isolated).
 
-> **DSH `0.3.0-rc.3+` engine choice (choose one per chat):** DSH `0.3.0-rc.3` enables its built-in Computer Use by default. In each chat, **CUWin Plugin** and **DSH Official** are **mutually exclusive (choose one)** and do not run simultaneously. The composer switch beside the message box is enabled by default so you can switch between **CUWin Plugin** (with separate Desktop / Browser toggles) and **DSH Official** at any time; the inactive engine's tools and prompts are hidden automatically without changing official settings.
+> **DSH `0.3.0-rc.3+` engine choice (choose one per chat):** DSH `0.3.0-rc.3` enables its built-in Computer Use by default. In each chat, **CUWin Plugin** and **DSH Official** are **mutually exclusive (choose one)** and do not run simultaneously. The composer button beside the message box switches between **CUWin Plugin** (with separate Desktop / Browser toggles) and **DSH Official**, can be hidden via **Hide composer button…** (restorable under **Settings → Computer Use → Main switches → Show in chat**), and **New chat** defaults to **Last used**. The inactive engine's tools and prompts are hidden automatically without modifying official settings.
 
 #### 1.2 Upgrade
 
-- **Update in Settings:** Click **Check for updates / Update** in **Settings → Computer Use** (falls back to mirrors when the default registry is unreachable) and restart; or enable **Auto-update** in the **Updates** card.
+- **Update in Settings:** When a release is available, click the soft-blue **Update** button in the title bar under **Settings → Computer Use** and choose **Update now** (falls back to mirrors when the default registry is unreachable) and restart, or choose **Enable Auto-update** directly from the menu / **Updates** card.
 - **Terminal upgrade:** Rerun the `add` command from 1.1 and restart DSH from the tray. See [Plugin data folder](docs/computer-use-settings.md#plugin-data-folder) to relocate data.
 
 #### 1.3 Using with Other AI Harnesses (22+ Clients)
 
-Outside DSH, this package runs as a standard local `stdio` MCP server for other Windows AI clients (Node.js 22+). Use the web config picker at [**computeruse.win/integrations ↗**](https://computeruse.win/integrations/), or run the bundled opt-in `wcu-install` CLI (shipped inside the same package but **never loaded, run, or probing other clients by default**; commands and a copyable DSH setup prompt are also shown under DSH **Settings → Computer Use → Advanced → Use in other AI clients**):
+Outside DSH, this package runs as a standard local `stdio` MCP server (`wcu-mcp`) for any MCP-compatible Windows AI client (Node.js 22+). Use the web config picker at [**computeruse.win/integrations ↗**](https://computeruse.win/integrations/), or run the bundled opt-in `wcu-install` CLI (shipped inside the same package but **never loaded, run, or probing other clients by default**; a copyable DSH setup prompt and manual commands are also available under DSH **Settings → Computer Use → Configure other AI clients**):
 
-- **Standalone features:** Automatically connects to local Chrome / Edge Browser Connector `0.2.0` and displays the connected client name in the extension UI; includes a local Web Settings UI (`wcu-settings web`), overlays labeled with the active client name, and per-instance stopping (`#179`).
+- **Standalone features:** Automatically connects to local Edge / Chrome / Firefox Browser Connector `0.2.0` and displays the connected client name in the extension UI; includes a local Web Settings UI (`wcu-settings web`), overlays labeled with the active client name, and per-instance stopping (`#179`).
 - **Antigravity plugin:** Run `wcu-install plugin antigravity --prefer-external-browser on` to install the native plugin and prioritize your signed-in external browser.
 
 ```powershell
@@ -400,7 +406,7 @@ npm install -g dsh-computer-use-win@latest
 <details>
 <summary>Expand: 22+ client support modes, DSH Web / GitHub install & DSH 0.3.0 mutual exclusion</summary>
 
-Full guide & setup prompts in [docs/multi-harness.md](https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.0/docs/multi-harness.md#english).
+Full guide & setup prompts in [docs/multi-harness.md](docs/multi-harness.md#english).
 
 | Mode | Supported clients | Notes |
 |---|---|---|
@@ -420,17 +426,17 @@ wcu-settings check-update
 ```
 
 - **Standalone stop & resume ([#179](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/179)):** The overlay displays only allowlisted action names and active call counts. **Stop this instance** / `Pause` stops only that instance (physical `Esc` remains global). Resume via `wcu-settings resume --harness <id> --pid <PID>` or restart the instance.
-- **Mutually exclusive with DSH `0.3.0-rc.3` built-in Computer Use ([#168](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/168)):** Each chat uses **one engine only**—either **CUWin Plugin** or **DSH Official** (never both active together). The composer switch is enabled by default with a master toggle and segmented **CUWin Plugin** (separate Desktop / Browser toggles) vs. **DSH Official** selector. Selecting **CUWin Plugin** hides official `cua_run_code`/`cua` tools and the ~16.5 KB official prompt; switching to **DSH Official** pauses and hides all CUWin tools, prompts, and recall while remembering your CUWin lane combination across reloads (never escalating disabled lanes or silently falling back to CUWin when Official is off). `tools.guard` and an in-flight engine lock (`WCU_ENGINE_BUSY`) prevent cross-engine races without modifying official config.
+- **Mutually exclusive with DSH `0.3.0-rc.3` built-in Computer Use ([#168](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/168), [#190](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/190)):** Each chat uses **one engine only**—either **CUWin Plugin** or **DSH Official** (never both active together). The neutral composer menu button can be hidden across chats (**Hide composer button…**, restorable under **Settings → Computer Use → Main switches → Show in chat**), and **New chat** defaults to **Last used**. Selecting **CUWin Plugin** hides official `cua_run_code`/`cua` tools and the ~16.5 KB official prompt; switching to **DSH Official** pauses and hides all CUWin tools, prompts, and recall while remembering your CUWin lane combination across reloads (never escalating disabled lanes or silently falling back to CUWin when Official is off). `tools.guard` and an in-flight engine lock (`WCU_ENGINE_BUSY`) prevent cross-engine races without modifying official config.
 
 </details>
 
 ### 2. Interface tour
 
-Click any image for full size (base captures from `0.6.8`; `v0.7.0` adds **scene presets** and **Connection Doctor** at the top of Settings, enables the per-chat **CUWin Plugin / DSH Official** mutually exclusive switch by default, compacts the takeover capsule and edge glow, adds **Save as Workflow** and **Export Replay Report** in the turn summary, and adds the standalone Web Settings UI `wcu-settings web`).
+Click any image for full size (base captures from `0.6.8`; `v0.7.0`–`v0.7.1` add **scene presets**, the persistent **Connection check** bar, **Connection Doctor**, and the compact title-bar **Update** menu in Settings, provide the hideable per-chat **CUWin Plugin / DSH Official** mutually exclusive composer button, compact the takeover capsule and edge glow, add **Save as Workflow** and **Export Replay Report** in the turn summary, and include the standalone Web Settings UI `wcu-settings web`).
 
 #### 2.1 Web and browser
 
-With [Edge](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en) / [Chrome](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en) Browser Connector `0.2.0` connected, web tasks use your signed-in browser first and fall back to the blue-framed **DSH browser** when disconnected:
+With [Edge](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en) / [Chrome](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en) or Firefox 142+ Browser Connector `0.2.0` connected, web tasks use your signed-in browser first and fall back to the blue-framed **DSH browser** when disconnected:
 
 ![Web and browser settings with Your browser recommended on top and DSH browser below](assets/desktop-settings-browser-hd-en.png)
 
@@ -467,11 +473,11 @@ Open **Computer Use** on the left for **scene presets**, view density, **Connect
 
 ### 3. Capabilities at a Glance
 
-| Area | How `v0.7.0` handles it |
+| Area | How `v0.7.1` handles it |
 |---|---|
-| Multi-harness & DSH `0.3.0` | Native DSH plugin (**mutually exclusive CUWin Plugin vs. DSH Official choice per chat** on DSH `0.3.0-rc.3`, `#168`) + bundled opt-in `wcu-install` (22+ clients, idle by default), local `wcu-settings web`, and extension auto-connect |
+| Multi-harness & DSH `0.3.0` | Native DSH plugin (**mutually exclusive CUWin Plugin vs. DSH Official choice per chat**, hideable composer button, **Last used** default, `#168`/`#190`) + bundled opt-in `wcu-install` (`22 presets · Any MCP`, idle by default), local `wcu-settings web`, and extension auto-connect |
 | Cross-lane synergy | `$artifact:` verified file bridge (SHA-256 / TOCTOU, blocking 45 executable/macro extensions), bidirectional `$snippet:` data handoffs, `print_to_pdf`, OS dialog focus mutex, and ping-pong breaker |
-| Browser & Connector `0.2.0` | 3-tier access + same-origin session grants, 4-tab side panel, rich-text/SaaS interactions, `batch.collectObservations` multi-step collection, multi-conversation tab concurrency, up to 20 borrowed tabs; automatic fallback to **DSH browser** (incl. experimental Firefox WebDriver BiDi) |
+| Browser & Connector `0.2.0` | Edge / Chrome / Firefox 142+ Browser Connector `0.2.0`: 3-tier access + same-origin session grants, sidebar controls, rich-text/SaaS interactions, `batch.collectObservations` multi-step collection, multi-conversation tab concurrency, up to 20 borrowed tabs; automatic fallback to **DSH browser** (incl. experimental Firefox WebDriver BiDi) |
 | Desktop, vision & efficiency | Compact UIA outlines + static-chrome/`@repeat(N)` folding, Raw BGRA WinRT OCR, Set-of-Mark `[1]..[60]`, **pixel coordinate grid `grid: "coords"` (`#165`)**, WPS / Office / Explorer excerpts, and optional local OmniParser |
 | Background & VMs | Background UIA and hidden desktop by default, UIPI and cloaked-window filtering, multi-format clipboard restore, and 6 Chinese IME guards; supports Hyper-V, WSB, VirtualBox 7.2+, and Remote WinRM |
 | Handoffs, safety & workflows | Timeout-free login/CAPTCHA handoffs, Privacy Curtain, and Full-Access-active safety approvals; workflow capture & replay, 7 built-in JSON site recipes, Connection Doctor, and offline HTML turn reports |
@@ -480,7 +486,7 @@ Open **Computer Use** on the left for **scene presets**, view density, **Connect
 
 #### 4.1 Look → Locate → Act → Confirm
 
-Each step loops through **Look → Locate → Act → Confirm**. `v0.7.0` reports consistent action outcomes (`confirmed`, `unconfirmed`, `pending`, `rejected`) across web and desktop, supports `observeAfter` inline delta checks on interactive tools, and verifies real changes via **13-kind** `expectEffect` or `wait_for` (`url` / `network_idle` / `network_status`).
+Each step loops through **Look → Locate → Act → Confirm**. Web and desktop return consistent action outcomes (`confirmed`, `unconfirmed`, `pending`, `rejected`), support `observeAfter` inline delta checks on interactive tools, and verify real changes via **13-kind** `expectEffect` or `wait_for` (`url` / `network_idle` / `network_status`).
 
 #### 4.2 Architecture
 
@@ -504,12 +510,12 @@ Changes in **Settings → Computer Use** (or `wcu-settings web --harness <id>`) 
 
 | Area / Card | Key options (default) | What it does |
 |---|---|---|
-| **Top bar** | Scene presets (Everyday office / Privacy isolated / Fast foreground) · View density · Connection Doctor · `Ctrl+Shift+K` | Preview diffs before applying presets (never changes extension tiers); 4-check health + WSL2 diagnostics + redacted summary |
-| **Main switches** | Desktop (On) · Browser Use (On) · Chat switch (Default on) · Default engine (CUWin Plugin) · Prefer web controls (On) | Toggle lanes independently and choose **CUWin Plugin** vs. **DSH Official** (mutually exclusive) per chat; local `/wincu` commands (`status`, `doctor`, `pause`, `resume`, `workflows`, `save-workflow`) |
+| **Top bar** | Scene presets (Daily collaboration / Fast foreground / Privacy isolated) · View density · Connection check · Connection Doctor · `Ctrl+Shift+K` | Preview diffs before applying presets (never changes extension tiers); persistent connection status dots + 4-check health + WSL2 diagnostics + redacted summary |
+| **Main switches** | Desktop (On) · Browser Use (On) · Show in chat (On) · New chat (Last used) · Prefer web controls (On) | 2×2 illustrated layout; hideable composer button with mutually exclusive **CUWin Plugin** vs. **DSH Official** per chat (**Default engine** shown when coexisting); local `/wincu` commands |
 | **Work mode** | Desktop (Low disruption) · Tool loading (All 26) | Low disruption / Foreground / Virtual machine (Hyper-V, WSB, VirtualBox 7.2+, WinRM); All 26 / Lite 12 / Lazy 1 / Custom |
-| **Web and browser** | Browser Connector `0.2.0` (On, recommended) · Remote debugging (Off) · Show window (On) · Keep sign-ins (Off) | Local Edge / Chrome extension first; **DSH browser** supports Chrome / Edge / Firefox (experimental) / Chrome++ custom paths and allowlist sign-ins |
+| **Web and browser** | Browser Connector `0.2.0` (On, recommended) · Remote debugging (Off) · Show window (On) · Keep sign-ins (Off) | Separate setup guides for Edge / Chrome / Firefox extensions; **DSH browser** supports Chrome / Edge / Firefox (experimental) / Chrome++ custom paths and allowlist sign-ins |
 | **Takeover & stopping** | Edges & banner / Highlight pointer / Shrink DSH / Progress overlay (All on) · Prevent sleep (Off) | Preview, Adjust overlay, extra stop keys, Source vs. AI summary, and display-friendly Prevent sleep (`ES_SYSTEM_REQUIRED`) |
-| **Updates & Advanced** | Auto-check (On) · Auto-update (Off) · Local icon detection (Off) · Learned / Other AI clients | Direct npm update checks; optional local OmniParser, workflow/recipe/note management, and on-demand multi-harness kit download |
+| **Updates & Advanced** | Auto-check (On) · Auto-update (Off) · Local icon detection (Off) · Learned · Configure other AI clients | Direct npm update checks and compact title-bar Update menu (**Enable Auto-update** / **Update now**); optional local OmniParser, workflow/recipe/note management, and opt-in multi-client MCP guidance |
 
 #### 5.2 Stopping, handoffs, and safety restrictions
 
@@ -555,7 +561,7 @@ Supports **All 26 / Lite 12 / Lazy 1 / Custom**. Full schemas in [Tool parameter
 
 Pass `browserTab` to use the same tools on web pages. **Routing order:** your connected local browser (extension before remote debugging) → automatic fallback to the **DSH browser**.
 
-- **Browser Connector `0.2.0` (recommended):** Install from [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en) or the [Chrome Web Store](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en). Supports 3-tier access + `#178` same-origin session grants, rich-text and modern UI widget interactions, 4-tab side panel & `Ctrl+K` palette, up to 20 borrowed tabs without closing user tabs, and multi-session/multi-client auto-connect; unpacked files and remote debugging are available as fallbacks in Settings.
+- **Browser Connector `0.2.0` (recommended):** Install from [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en) or the [Chrome Web Store](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en); on Firefox 142+, install via the GitHub Release offline package or `about:debugging` temporary load (signed Mozilla AMO submission forthcoming). Supports 3-tier access + `#178` same-origin session grants, rich-text and modern UI widget interactions, sidebar controls (Recording on Chrome/Edge; Live Tasks / Library / Access & Diagnostics on Firefox), up to 20 borrowed tabs without closing user tabs, and multi-session/multi-client auto-connect; unpacked files and remote debugging are available as fallbacks in Settings.
 - **DSH browser:** Starts with a temporary isolated Chromium profile by default (blue frame, cleared on exit), with optional **Keep sign-ins** (All sites / per-site allowlist / shared OAuth allowlist), plus experimental [Firefox WebDriver BiDi](docs/browser-bidi.md) and custom portable paths such as Chrome++ (see [browser setup (zh)](docs/browser-setup.md)).
 
 ### 8. FAQ and privacy
@@ -564,7 +570,7 @@ Pass `browserTab` to use the same tools on web pages. **Routing order:** your co
 
 - **Plugin or update not taking effect?** Right-click the tray icon → **Quit**, then reopen DSH Desktop. For standalone clients, run `npm install -g dsh-computer-use-win@latest` and restart your client(s).
 - **How does this work with DSH `0.3.0-rc.3+` built-in Computer Use? Why are tools missing in Chat mode?** Each chat uses **either** **CUWin Plugin** or **DSH Official** (mutually exclusive—choose one). Click the composer switch beside the message box to switch at any time; the inactive engine's tools and prompts are hidden automatically without editing official settings. Also note that DSH `0.3.0-rc.3`'s built-in **Chat** preset allows web search only—switch to a standard/agent mode to use Computer Use.
-- **Extension not connecting?** Run **Connection Doctor**, `/wincu doctor`, or `wcu-install doctor`: `ERROR_ACCESS_DENIED` usually means mismatched Administrator privileges; `canceledLock` unlocks from the extension popup; click **Reconnect now** if disconnected; register custom/portable browser paths in Settings.
+- **Extension not connecting?** Run **Connection Doctor**, `/wincu doctor`, or `wcu-install doctor`: `v0.7.1` fixes same-user `EACCES` pipe denials when an elevated primary server meets a standard-privilege browser extension host (`#187`); if `PIPE_ACCESS_DENIED` persists, follow Doctor Layer 2's privilege-mismatch guidance. `canceledLock` unlocks from the extension popup; click **Reconnect now** if disconnected; register custom/portable browser paths in Settings.
 - **Data folder not a "private NTFS folder" (`[WCU-ACL]`, [#180](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/180)) or WSL2 setup?** Expand for commands:
 
   <details>
@@ -597,7 +603,7 @@ Pass `browserTab` to use the same tools on web pages. **Routing order:** your co
 ### 9. Docs and development
 
 - **Website:** [computeruse.win](https://computeruse.win/) · [Quick Start](https://computeruse.win/start/) · [Integrations](https://computeruse.win/integrations/) · [Online Docs](https://computeruse.win/docs/) · [Security](https://computeruse.win/security/) · [Changelog](https://computeruse.win/changelog/)
-- **Repository docs:** [Multi-Harness Guide](https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.0/docs/multi-harness.md#english) · [Wiki](https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki#english) · [Settings & stopping](docs/computer-use-settings.md) · [Extension privacy](docs/browser-extension-privacy.md) · [Tool parameters](docs/wiki/mcp-tools.md) · [Architecture](docs/wiki/architecture.md) · [Safety](docs/wiki/safety.md) · [CHANGELOG](CHANGELOG.md)
+- **Repository docs:** [Multi-Harness Guide](docs/multi-harness.md#english) · [Wiki](https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki#english) · [Settings & stopping](docs/computer-use-settings.md) · [Extension privacy](docs/browser-extension-privacy.md) · [Tool parameters](docs/wiki/mcp-tools.md) · [Architecture](docs/wiki/architecture.md) · [Safety](docs/wiki/safety.md) · [CHANGELOG](CHANGELOG.md)
 - **Local development & tests:** No third-party runtime dependencies for standalone MCP; run `npm ci && npm test` for **280+ isolated regression suites** (no real input, never touches your profile).
 
 MIT License. Derived from [cgissing/windows-computer-use](https://github.com/cgissing/windows-computer-use). Acknowledgments for open-source projects, community plugins, and academic research live in [THIRD_PARTY.md](THIRD_PARTY.md).

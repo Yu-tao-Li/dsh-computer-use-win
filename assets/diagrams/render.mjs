@@ -31,8 +31,9 @@ function run(args) {
 let failed = false;
 try {
   for (const figure of figures) {
-    if (figure === 'store-buttons') {
-      for (const store of ['edge', 'chrome']) for (const lang of ['zh', 'en']) for (const theme of ['light', 'dark']) {
+    if (figure === 'store-buttons' || figure === 'store-firefox') {
+      const stores = figure === 'store-firefox' ? ['firefox'] : ['edge', 'chrome', 'firefox'];
+      for (const store of stores) for (const lang of ['zh', 'en']) for (const theme of ['light', 'dark']) {
         const name = `store-${store}-${lang}-${theme}`;
         const url = `${pathToFileURL(path.join(here, 'store-button.html')).href}?store=${store}&lang=${lang}&theme=${theme}`;
         const dom = run(['--window-size=600,200', '--dump-dom', url]);

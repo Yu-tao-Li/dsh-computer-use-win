@@ -1,4 +1,4 @@
-// Cross-browser compatibility shim for CUWin Browser Connector on Firefox MV3.
+// Cross-browser compatibility shim for Computer Use Win Browser Connector on Firefox MV3.
 // Loaded ahead of shared 0.2.0 extension modules so zero Chromium-only APIs break
 // and no executable code is ever evaluated dynamically (100% AMO policy compliant).
 (() => {
@@ -324,8 +324,8 @@
           const isZh = String(api.i18n?.getUILanguage?.() || '').toLowerCase().startsWith('zh');
           setTimeout(() => {
             companionLink.textContent = isZh
-              ? 'dsh-computer-use-win 0.7.1 及以上版本'
-              : 'dsh-computer-use-win 0.7.1 or later';
+              ? 'Computer Use Win 0.7.1 及以上版本'
+              : 'Computer Use Win 0.7.1 or later';
           }, 0);
         }
       }, { once: true });

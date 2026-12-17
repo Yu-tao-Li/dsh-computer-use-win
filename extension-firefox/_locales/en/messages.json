@@ -1,0 +1,763 @@
+{
+  "name": {
+    "message": "Computer Use Win Browser Connector"
+  },
+  "description": {
+    "message": "Connect DeepSeek Harness, Antigravity, WorkBuddy, TRAE and opencode to Firefox and work across tabs and Windows apps."
+  },
+  "state_off": {
+    "message": "Not connected"
+  },
+  "state_waiting": {
+    "message": "Waiting for a client"
+  },
+  "state_connected": {
+    "message": "Connected"
+  },
+  "state_working": {
+    "message": "Working"
+  },
+  "state_paused": {
+    "message": "Paused"
+  },
+  "popup_working": {
+    "message": "Tabs in use: $COUNT$",
+    "placeholders": { "count": { "content": "$1" } }
+  },
+  "popup_stop": {
+    "message": "Stop"
+  },
+  "popup_allow": {
+    "message": "Let connected AI clients control this browser"
+  },
+  "popup_waiting_hint": {
+    "message": "Turn on “Browser extension” in Computer Use Win settings, then start your AI client."
+  },
+  "popup_off_missing": {
+    "message": "Turn on “Browser extension” in Computer Use Win settings, then start your AI client."
+  },
+  "popup_off_hint": {
+    "message": "Turn on “Browser extension” in Computer Use Win settings, then start your AI client."
+  },
+  "popup_paused_hint": {
+    "message": "Turn on the switch below to let connected clients use Firefox."
+  },
+  "library_open": { "message": "Find pages and downloads" },
+  "library_pending": { "message": "Review the search request" },
+  "library_options": { "message": "Browser shortcuts" },
+  "library_panel": { "message": "Open search in the side panel" },
+  "library_menu": { "message": "Show search in the right-click menu" },
+  "library_context": { "message": "Find pages and downloads" },
+  "library_unavailable": { "message": "Open this menu in a regular browser window." },
+  "popup_companion": {
+    "message": "Requires the Windows app"
+  },
+  "popup_companion_link": {
+    "message": "Computer Use Win 0.7.1 or later"
+  },
+  "popup_companion_link_edge_store": {
+    "message": "Computer Use Win 0.7.1 or later"
+  },
+  "popup_allow_tab": {
+    "message": "Allow this tab"
+  },
+  "popup_allow_site": {
+    "message": "Allow this site (session)"
+  },
+  "popup_allow_site_note": {
+    "message": "Covers open and new tabs on this exact origin (up to 30 min, memory only). Off-origin detaches that tab; passwords/payments still require takeover; Stop or disconnect clears this grant."
+  },
+  "popup_site_granted": {
+    "message": "Site allowed for this session: $ORIGIN$ (up to 30 min)",
+    "placeholders": { "origin": { "content": "$1" } }
+  },
+  "popup_site_granted_multi": {
+    "message": "Site allowed for $COUNT$ sessions: $ORIGIN$ (revoke clears all)",
+    "placeholders": {
+      "origin": { "content": "$1" },
+      "count": { "content": "$2" }
+    }
+  },
+  "popup_revoke_site": {
+    "message": "Revoke site"
+  },
+  "popup_revoke_site_error": {
+    "message": "Could not revoke: the active tab changed or this site grant already expired. Reopen the extension menu."
+  },
+  "tab_approval_hint": {
+    "message": "Open $NAME$ in this tab and choose “$ACTION$”.",
+    "placeholders": { "name": { "content": "$1" }, "action": { "content": "$2" } }
+  },
+  "popup_tab_error": {
+    "message": "Open the extension menu again on the tab you want to allow."
+  },
+  "state_recording": {
+    "message": "Learning demo"
+  },
+  "popup_recording": {
+    "message": "Learning demo (REC)"
+  },
+  "popup_stop_record": {
+    "message": "Stop recording"
+  },
+  "popup_recording_hint": {
+    "message": "Recording steps on $ORIGIN$ only; typed values are never saved.",
+    "placeholders": { "origin": { "content": "$1" } }
+  },
+  "popup_recording_blocked": {
+    "message": "Automated actions were blocked while recording; keep demonstrating or stop recording."
+  },
+  "popup_allow_record": {
+    "message": "Allow demo recording on this tab"
+  },
+  "popup_record_note": {
+    "message": "Records steps only; does not allow auto control and stops off-origin."
+  },
+  "record_approval_hint": {
+    "message": "Open $NAME$ in this tab and choose “$ACTION$”.",
+    "placeholders": { "name": { "content": "$1" }, "action": { "content": "$2" } }
+  },
+  "context_send_to_dsh": {
+    "message": "Send page or selection to the client"
+  },
+  "popup_open_companion": {
+    "message": "Open side panel"
+  },
+  "popup_policy_strict": {
+    "message": "Strict single-tab"
+  },
+  "popup_policy_balanced": {
+    "message": "Balanced borrow"
+  },
+  "popup_policy_trusted_sites": {
+    "message": "Trusted sites"
+  },
+  "popup_cancel_lock_title": {
+    "message": "Connection locked"
+  },
+  "popup_cancel_lock_body": {
+    "message": "You clicked Cancel on the browser debugging bar. The extension will not reconnect silently."
+  },
+  "popup_resume_cancel": {
+    "message": "Unlock & reconnect"
+  },
+  "popup_handoff_title": {
+    "message": "Human takeover needed"
+  },
+  "popup_handoff_confirm_title": {
+    "message": "High-risk action needs approval"
+  },
+  "popup_handoff_curtain": {
+    "message": "🔒 Privacy curtain active; page reading paused"
+  },
+  "popup_handoff_open": {
+    "message": "Handle in panel"
+  },
+  "popup_handoff_focus": {
+    "message": "Take me there"
+  },
+  "popup_borrow_title": {
+    "message": "Task requested tab access"
+  },
+  "popup_borrow_count": {
+    "message": "$COUNT$ tab(s) awaiting checkbox approval. Returning never closes tabs.",
+    "placeholders": { "count": { "content": "$1" } }
+  },
+  "popup_borrow_review": {
+    "message": "Review in panel"
+  },
+  "popup_diag_access_denied": {
+    "message": "Browser and client privilege levels do not match. Run both with the same user privileges."
+  },
+  "popup_diag_pipe_busy": {
+    "message": "Another session is using this connection. Try again shortly."
+  },
+  "popup_diag_auth_failed": {
+    "message": "Local handshake check failed. Restart Computer Use Win to refresh credentials."
+  },
+  "popup_diag_config_error": {
+    "message": "Host config or secret is unreadable. Re-enable Browser extension in Computer Use settings."
+  },
+  "popup_diag_failover": {
+    "message": "Multi-session primary broker is failing over. Reconnecting automatically."
+  },
+  "companion_title": {
+    "message": "Browser Connector"
+  },
+  "tab_live": {
+    "message": "Live Tasks"
+  },
+  "tab_workflows": {
+    "message": "Recording"
+  },
+  "tab_library": {
+    "message": "Library"
+  },
+  "tab_settings": {
+    "message": "Access & Diagnostics"
+  },
+  "live_curtain_banner": {
+    "message": "🔒 Privacy curtain active: page reads, screenshots, and diagnostics capture are paused until you continue."
+  },
+  "live_cancel_lock_body": {
+    "message": "You clicked Cancel on the browser debugging bar. All task grants were revoked and the extension stays locked until you resume."
+  },
+  "live_handoff_heading": {
+    "message": "Trusted Human Handoff"
+  },
+  "live_handoff_idle": {
+    "message": "No manual step or confirmation is waiting right now."
+  },
+  "live_handoff_where": {
+    "message": "Where it paused"
+  },
+  "live_handoff_action": {
+    "message": "What you need to do"
+  },
+  "live_handoff_result": {
+    "message": "Status"
+  },
+  "live_btn_focus": {
+    "message": "Take me there"
+  },
+  "live_btn_complete": {
+    "message": "I finished, continue"
+  },
+  "live_btn_confirm_once": {
+    "message": "Confirm & run once"
+  },
+  "live_btn_takeover": {
+    "message": "I will do it myself"
+  },
+  "live_btn_stop": {
+    "message": "Stop task"
+  },
+  "live_borrow_pending_heading": {
+    "message": "Pending Task Tab Borrow"
+  },
+  "live_borrow_approve": {
+    "message": "Approve selected tabs"
+  },
+  "live_borrow_deny": {
+    "message": "Deny request"
+  },
+  "live_borrowed_heading": {
+    "message": "Borrowed Tabs"
+  },
+  "live_borrowed_empty": {
+    "message": "No tabs are currently borrowed by a task."
+  },
+  "live_borrowed_note": {
+    "message": "Taking tabs back ends access and leaves the tabs open."
+  },
+  "live_borrowed_return_one": {
+    "message": "Revoke"
+  },
+  "live_borrowed_return_all": {
+    "message": "Return all"
+  },
+  "live_access_read_only": {
+    "message": "Read-only"
+  },
+  "live_access_read_write": {
+    "message": "Read & write"
+  },
+  "live_context_heading": {
+    "message": "Context Preview Before Sending"
+  },
+  "live_context_empty": {
+    "message": "Right-click a page or text selection and pick “Send page or selection to the client” to preview it safely here."
+  },
+  "live_context_untrusted_note": {
+    "message": "Sent strictly as untrusted page data (untrustedPageText), never as instructions."
+  },
+  "live_context_send": {
+    "message": "Confirm send to the client"
+  },
+  "live_context_discard": {
+    "message": "Cancel"
+  },
+  "workflow_heading": {
+    "message": "Demonstration Recording & Workflows"
+  },
+  "workflow_start_btn": {
+    "message": "Start demo recording on active tab"
+  },
+  "workflow_stop_btn": {
+    "message": "Stop recording"
+  },
+  "workflow_privacy_note": {
+    "message": "Separate consent: records step structure only, never saves passwords or typed values, and stops automatically off-origin."
+  },
+  "workflow_workbench_note": {
+    "message": "Manage saved workflows, parameters, and replay in the Computer Use Win workflow editor."
+  },
+  "settings_policy_heading": {
+    "message": "Access Policy Tier"
+  },
+  "settings_policy_guard_note": {
+    "message": "Passwords, CAPTCHAs, payments, uploads, dialogs, submits, and deletes remain protected in every tier."
+  },
+  "settings_circuit_reset": {
+    "message": "Restore access settings"
+  },
+  "settings_trusted_heading": {
+    "message": "Trusted Exact HTTPS Sites"
+  },
+  "settings_trusted_note": {
+    "message": "Reduces low-risk read prompts only. Passwords, submits, deletes, and off-origin jumps still require confirmation. Exact https://host[:port] only, no wildcards."
+  },
+  "settings_trusted_add": {
+    "message": "Add site"
+  },
+  "settings_trusted_revoke": {
+    "message": "Revoke"
+  },
+  "settings_trusted_revoke_all": {
+    "message": "Revoke all"
+  },
+  "settings_perms_heading": {
+    "message": "Optional Permissions"
+  },
+  "settings_perm_downloads": {
+    "message": "Download tracking & search (downloads)"
+  },
+  "settings_perm_contextMenus": {
+    "message": "Right-click send & search menu (contextMenus)"
+  },
+  "settings_perm_notifications": {
+    "message": "Handoff, confirmation and debugging lock alerts (notifications)"
+  },
+  "settings_diag_heading": {
+    "message": "Connection and available features"
+  },
+  "settings_diag_copy": {
+    "message": "Copy sanitized diagnostics"
+  },
+  "settings_webmcp_heading": {
+    "message": "WebMCP Read-Only Probe"
+  },
+  "settings_webmcp_note": {
+    "message": "Metadata probe is strictly read-only; automatic execution of page-declared tools is disabled."
+  },
+  "cmd_trigger_label": {
+    "message": "Commands"
+  },
+  "cmd_trigger_title": {
+    "message": "Open quick command palette (Ctrl+K or /)"
+  },
+  "cmd_palette_title": {
+    "message": "Quick Command Palette"
+  },
+  "cmd_input_hint": {
+    "message": "Type a command, or prefix > commands · # tabs · @ workflows…"
+  },
+  "cmd_mode_commands": {
+    "message": "> Commands"
+  },
+  "cmd_mode_tabs": {
+    "message": "# Tabs"
+  },
+  "cmd_mode_workflows": {
+    "message": "@ Workflows"
+  },
+  "cmd_section_commands": {
+    "message": "Operations & Navigation"
+  },
+  "cmd_section_tabs": {
+    "message": "Borrowed & Open Tabs"
+  },
+  "cmd_section_workflows": {
+    "message": "Workflows & Site Recipes"
+  },
+  "cmd_empty_commands": {
+    "message": "No matching commands."
+  },
+  "cmd_empty_tabs": {
+    "message": "No matching browser tabs."
+  },
+  "cmd_empty_workflows": {
+    "message": "No matching workflows or recipes."
+  },
+  "cmd_footer_nav": {
+    "message": "Navigate"
+  },
+  "cmd_footer_run": {
+    "message": "Run"
+  },
+  "cmd_footer_close": {
+    "message": "Close"
+  },
+  "cmd_close_label": {
+    "message": "Close command palette"
+  },
+  "cmd_kbd_enter": {
+    "message": "Enter"
+  },
+  "cmd_kbd_esc": {
+    "message": "Esc"
+  },
+  "cmd_badge_current": {
+    "message": "Active"
+  },
+  "cmd_badge_copy": {
+    "message": "Copy"
+  },
+  "cmd_badge_open": {
+    "message": "Open"
+  },
+  "cmd_badge_switch": {
+    "message": "Focus"
+  },
+  "cmd_badge_attached": {
+    "message": "Attached"
+  },
+  "cmd_badge_borrowed": {
+    "message": "Borrowed"
+  },
+  "cmd_badge_recording": {
+    "message": "REC"
+  },
+  "cmd_op_stop_title": {
+    "message": "Stop active task"
+  },
+  "cmd_op_stop_desc": {
+    "message": "Abort active automation and detach all tabs"
+  },
+  "cmd_op_pause_title": {
+    "message": "Pause browser control"
+  },
+  "cmd_op_pause_desc": {
+    "message": "Turn off browser control switch and disconnect"
+  },
+  "cmd_op_resume_title": {
+    "message": "Resume browser control"
+  },
+  "cmd_op_resume_desc": {
+    "message": "Turn browser control back on and reconnect"
+  },
+  "cmd_op_unlock_title": {
+    "message": "Unlock cancel lock"
+  },
+  "cmd_op_unlock_desc": {
+    "message": "Clear persistent lock and reconnect to the client"
+  },
+  "cmd_op_rec_start_title": {
+    "message": "Start demo recording"
+  },
+  "cmd_op_rec_start_desc": {
+    "message": "Check active tab or approve one-time demo recording"
+  },
+  "cmd_op_rec_stop_title": {
+    "message": "Stop demo recording"
+  },
+  "cmd_op_rec_stop_desc": {
+    "message": "Stop active demonstration recording immediately"
+  },
+  "cmd_op_policy_strict_title": {
+    "message": "Access policy: Strict single-tab"
+  },
+  "cmd_op_policy_strict_desc": {
+    "message": "Authorize one tab at a time; block multi-tab borrows"
+  },
+  "cmd_op_policy_balanced_title": {
+    "message": "Access policy: Balanced task borrow"
+  },
+  "cmd_op_policy_balanced_desc": {
+    "message": "Allow explicit checkbox multi-tab borrows; never closes tabs"
+  },
+  "cmd_op_policy_trusted_title": {
+    "message": "Access policy: Trusted sites"
+  },
+  "cmd_op_policy_trusted_desc": {
+    "message": "Reduce low-risk read prompts on listed exact HTTPS sites"
+  },
+  "cmd_op_diag_refresh_title": {
+    "message": "Refresh diagnostics"
+  },
+  "cmd_op_diag_refresh_desc": {
+    "message": "Reload connection state, optional permissions, and diagnostics"
+  },
+  "cmd_op_diag_copy_title": {
+    "message": "Copy sanitized diagnostics"
+  },
+  "cmd_op_diag_copy_desc": {
+    "message": "Copy JSON diagnostics without URLs, paths, or secrets"
+  },
+  "cmd_op_return_all_title": {
+    "message": "Return all borrowed tabs"
+  },
+  "cmd_op_return_all_desc": {
+    "message": "Revoke all task leases without closing any user tabs"
+  },
+  "cmd_op_tab_live_title": {
+    "message": "Switch tab: Live Tasks"
+  },
+  "cmd_op_tab_live_desc": {
+    "message": "View active tasks, handoff, borrowed tabs, and context inbox"
+  },
+  "cmd_op_tab_workflows_title": {
+    "message": "Switch tab: Recording"
+  },
+  "cmd_op_tab_workflows_desc": {
+    "message": "Manage demo recording consent and workflow workbench guide"
+  },
+  "cmd_op_tab_library_title": {
+    "message": "Switch tab: Library"
+  },
+  "cmd_op_tab_library_desc": {
+    "message": "Search bookmarks, history, and downloads locally"
+  },
+  "cmd_op_tab_settings_title": {
+    "message": "Switch tab: Access & Diagnostics"
+  },
+  "cmd_op_tab_settings_desc": {
+    "message": "Manage policy tiers, trusted sites, permissions, and diagnostics"
+  },
+  "cmd_wf_workbench_title": {
+    "message": "Open Workflow & Recipe Workbench guide"
+  },
+  "cmd_wf_workbench_desc": {
+    "message": "Jump to Recording tab to view demo, parameterization, and replay steps"
+  },
+  "cmd_wf_rec_active_title": {
+    "message": "Inspect active demo recording"
+  },
+  "cmd_wf_recipe_demo_title": {
+    "message": "Recipe · Record current-site workflow"
+  },
+  "cmd_wf_recipe_demo_desc": {
+    "message": "Copy trigger: start same-origin demo recording without typed values"
+  },
+  "cmd_wf_recipe_demo_prompt": {
+    "message": "Start a demonstration recording on this page, then summarize my clicks into a parameterized site workflow recipe."
+  },
+  "cmd_wf_recipe_extract_title": {
+    "message": "Recipe · Extract structured table or list"
+  },
+  "cmd_wf_recipe_extract_desc": {
+    "message": "Copy trigger: read-only extraction of page tables and lists into structured output"
+  },
+  "cmd_wf_recipe_extract_prompt": {
+    "message": "Read the main table or list on the current page in read-only mode and summarize its key columns for me."
+  },
+  "cmd_wf_recipe_form_title": {
+    "message": "Recipe · Prefill form with submit guard"
+  },
+  "cmd_wf_recipe_form_desc": {
+    "message": "Copy trigger: fill non-sensitive fields and pause for manual confirmation before submit"
+  },
+  "cmd_wf_recipe_form_prompt": {
+    "message": "Fill the non-sensitive form fields on this page, and pause for my confirmation before any credential, CAPTCHA, or final submit."
+  },
+  "cmd_wf_recipe_compare_title": {
+    "message": "Recipe · Multi-tab borrow & compare"
+  },
+  "cmd_wf_recipe_compare_desc": {
+    "message": "Copy trigger: borrow selected tabs read-only to compare items and return all tabs"
+  },
+  "cmd_wf_recipe_compare_prompt": {
+    "message": "Request read-only task tab borrow for my selected tabs, compare their key details, and return all tabs without closing them."
+  },
+  "cmd_wf_trusted_site_desc": {
+    "message": "Copy trigger: run a read-only check or saved workflow on this trusted HTTPS site"
+  },
+  "cmd_toast_tab_switched": {
+    "message": "Switched to tab: $TITLE$",
+    "placeholders": { "title": { "content": "$1" } }
+  },
+  "cmd_toast_recipe_copied": {
+    "message": "Copied trigger prompt: $TITLE$",
+    "placeholders": { "title": { "content": "$1" } }
+  },
+  "cmd_toast_diag_refreshed": {
+    "message": "Layered diagnostics refreshed."
+  },
+  "cmd_toast_stopped": {
+    "message": "Stop task signal sent."
+  },
+  "cmd_toast_paused": {
+    "message": "Browser control paused."
+  },
+  "cmd_toast_resumed": {
+    "message": "Browser control resumed."
+  },
+  "cmd_toast_unlocked": {
+    "message": "Cancel lock cleared; reconnecting."
+  },
+  "live_diverged_banner_text": {
+    "message": "The client is running in the background on “$TITLE$” and will not touch your current tab.",
+    "placeholders": { "title": { "content": "$1" } }
+  },
+  "live_diverged_btn_focus": {
+    "message": "Switch back"
+  },
+  "live_diverged_btn_pause": {
+    "message": "Pause"
+  },
+  "live_diverged_focused_toast": {
+    "message": "Switched back to the tab the client is operating."
+  },
+  "live_diverged_paused_toast": {
+    "message": "Paused browser control."
+  },
+  "handoff_checked_warning_label": {
+    "message": "Pre-checked options in this form:"
+  },
+  "handoff_checked_warning_summary": {
+    "message": "Pre-checked in this form: $ITEMS$",
+    "placeholders": { "items": { "content": "$1" } }
+  },
+  "handoff_risk_tag_auto_renew": {
+    "message": "Auto-renew"
+  },
+  "handoff_risk_tag_subscription": {
+    "message": "Subscription"
+  },
+  "handoff_risk_tag_marketing": {
+    "message": "Marketing"
+  },
+  "handoff_risk_tag_agreement": {
+    "message": "Agreement"
+  },
+  "state_locked": {
+    "message": "Locked"
+  },
+  "popup_reconnect_now": {
+    "message": "Reconnect now"
+  },
+  "popup_reconnecting": {
+    "message": "Reconnecting…"
+  },
+  "popup_non_normal_window": {
+    "message": "Open the side panel in a regular browser window."
+  },
+  "notify_handoff_curtain_title": {
+    "message": "Client paused for human takeover"
+  },
+  "notify_handoff_confirm_title": {
+    "message": "Client waiting for high-risk confirmation"
+  },
+  "notify_handoff_body": {
+    "message": "Open the side panel to review and confirm."
+  },
+  "notify_cancel_lock_title": {
+    "message": "Client locked and stopped"
+  },
+  "notify_cancel_lock_body": {
+    "message": "You canceled the browser debugging banner; open the extension popup to re-enable."
+  },
+  "diag_reconnect_now": {
+    "message": "Reconnect now"
+  },
+  "workflow_disconnected_hint": {
+    "message": "Computer Use Win is not connected. Reconnect before starting demonstration recording so no steps are lost."
+  },
+  "trusted_origin_label": {
+    "message": "Trusted exact HTTPS site URL"
+  },
+  "trusted_origin_ttl_label": {
+    "message": "Trust expiration duration"
+  },
+  "cmd_modes_label": {
+    "message": "Command palette filter modes"
+  },
+  "context_perm_needed": {
+    "message": "Right-click sending requires the optional contextMenus permission. Enable it to stage page or selection previews here."
+  },
+  "context_perm_enable_btn": {
+    "message": "Enable right-click menu"
+  },
+  "handoff_action_pending": {
+    "message": "Sending confirmation to the client…"
+  },
+  "workflow_draft_saved": {
+    "message": "Draft saved ($COUNT$ steps) — review in the client",
+    "placeholders": { "count": { "content": "$1" } }
+  },
+  "live_enable_btn": {
+    "message": "Enable & connect"
+  },
+  "cmd_op_reconnect_title": {
+    "message": "Reconnect now"
+  },
+  "cmd_op_reconnect_desc": {
+    "message": "Reconnect to the client and show the result"
+  },
+  "cmd_toast_reconnected": {
+    "message": "Reconnected."
+  },
+  "cmd_toast_reconnect_waiting": {
+    "message": "Reconnecting. Waiting for the client to respond."
+  },
+  "cmd_toast_reconnect_failed": {
+    "message": "Reconnect failed: $REASON$",
+    "placeholders": { "reason": { "content": "$1" } }
+  },
+  "diag_host_forbidden_title": {
+    "message": "Native messaging host manifest mismatch or forbidden"
+  },
+  "diag_host_forbidden_advice": {
+    "message": "Turn “Browser extension” off and back on in Computer Use Win settings to register the native host again."
+  },
+  "state_connected_host": {
+    "message": "Connected to $HOSTS$",
+    "placeholders": { "hosts": { "content": "$1" } }
+  },
+  "popup_working_host": {
+    "message": "$HOST$ is using $COUNT$ tab(s)",
+    "placeholders": { "host": { "content": "$1" }, "count": { "content": "$2" } }
+  },
+  "popup_working_client": {
+    "message": "Connected client is using $COUNT$ tab(s)",
+    "placeholders": { "count": { "content": "$1" } }
+  },
+  "popup_connected_hosts_label": {
+    "message": "Connected clients"
+  },
+  "popup_host_role_primary": {
+    "message": "Primary"
+  },
+  "popup_host_role_secondary": {
+    "message": "Shared"
+  },
+  "popup_host_custom_tag": {
+    "message": "Custom"
+  },
+  "live_connected_hosts_prefix": {
+    "message": "Connected clients: "
+  },
+  "state_working_host": {
+    "message": "$HOST$ is working",
+    "placeholders": { "host": { "content": "$1" } }
+  },
+  "state_working_client": {
+    "message": "Connected client is working"
+  },
+  "popup_allow_host": {
+    "message": "Let $HOST$ control this browser",
+    "placeholders": { "host": { "content": "$1" } }
+  },
+  "popup_allow_multi": {
+    "message": "Let connected AI clients control this browser"
+  },
+  "popup_allow_tab_host": {
+    "message": "Allow $HOST$ on this tab",
+    "placeholders": { "host": { "content": "$1" } }
+  },
+  "popup_allow_site_host": {
+    "message": "Allow $HOST$ on this site for this session",
+    "placeholders": { "host": { "content": "$1" } }
+  },
+  "live_diverged_banner_text_host": {
+    "message": "$HOST$ is running in the background on “$TITLE$” and will not touch your current tab.",
+    "placeholders": {
+      "host": { "content": "$1" },
+      "title": { "content": "$2" }
+    }
+  },
+  "notify_cancel_lock_title_host": {
+    "message": "$HOST$ locked and stopped",
+    "placeholders": { "host": { "content": "$1" } }
+  }
+}

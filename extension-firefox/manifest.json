@@ -7,7 +7,7 @@
   "incognito": "not_allowed",
   "browser_specific_settings": {
     "gecko": {
-      "id": "cuwin-connector@computeruse.win",
+      "id": "computer-use-win@computeruse.win",
       "strict_min_version": "142.0",
       "data_collection_permissions": {
         "required": ["browsingActivity", "websiteContent"],
