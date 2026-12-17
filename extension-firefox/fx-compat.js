@@ -87,9 +87,54 @@
       const wantedTypes = Array.isArray(filter?.contextTypes) ? new Set(filter.contextTypes) : null;
       const wantedUrls = Array.isArray(filter?.documentUrls) ? new Set(filter.documentUrls) : null;
       const wantedDocIds = Array.isArray(filter?.documentIds) ? new Set(filter.documentIds) : null;
+      const wantedTabIds = Array.isArray(filter?.tabIds) ? new Set(filter.tabIds) : null;
+      const wantedWindowIds = Array.isArray(filter?.windowIds) ? new Set(filter.windowIds) : null;
       const seen = new Set();
+      const usedTabIds = new Set();
       const out = [];
-      const collect = (fxType, contextType) => {
+      let cachedTabs = null;
+      const listAllTabs = async () => {
+        if (cachedTabs !== null) return cachedTabs;
+        try {
+          cachedTabs = (await api.tabs?.query?.({})) || [];
+        } catch {
+          cachedTabs = [];
+        }
+        return cachedTabs;
+      };
+      const resolveTabMeta = async (win, href) => {
+        try {
+          const cur = await win.browser?.tabs?.getCurrent?.();
+          if (cur && Number.isInteger(cur.id)) {
+            usedTabIds.add(cur.id);
+            return {
+              tabId: cur.id,
+              windowId: Number.isInteger(cur.windowId) ? cur.windowId : -1,
+            };
+          }
+        } catch {}
+        try {
+          const cur = await win.chrome?.tabs?.getCurrent?.();
+          if (cur && Number.isInteger(cur.id)) {
+            usedTabIds.add(cur.id);
+            return {
+              tabId: cur.id,
+              windowId: Number.isInteger(cur.windowId) ? cur.windowId : -1,
+            };
+          }
+        } catch {}
+        const tabs = await listAllTabs();
+        const match = tabs.find(t => t && Number.isInteger(t.id) && t.url === href && !usedTabIds.has(t.id));
+        if (match) {
+          usedTabIds.add(match.id);
+          return {
+            tabId: match.id,
+            windowId: Number.isInteger(match.windowId) ? match.windowId : -1,
+          };
+        }
+        return { tabId: -1, windowId: -1 };
+      };
+      const collect = async (fxType, contextType) => {
         if (wantedTypes && !wantedTypes.has(contextType)) return;
         let views = [];
         try { views = api.extension.getViews({ type: fxType }) || []; } catch { views = []; }
@@ -103,19 +148,24 @@
           if (wantedDocIds && !wantedDocIds.has(documentId)) continue;
           const incognito = Boolean(win.browser?.extension?.inIncognitoContext);
           if (typeof filter?.incognito === 'boolean' && filter.incognito !== incognito) continue;
+          const { tabId, windowId } = fxType === 'tab'
+            ? await resolveTabMeta(win, href)
+            : { tabId: -1, windowId: -1 };
+          if (wantedTabIds && !wantedTabIds.has(tabId)) continue;
+          if (wantedWindowIds && !wantedWindowIds.has(windowId)) continue;
           out.push({
             contextType,
             documentUrl: href,
             documentId,
             incognito,
-            tabId: -1,
-            windowId: -1,
+            tabId,
+            windowId,
           });
         }
       };
-      collect('popup', 'POPUP');
-      collect('sidebar', 'SIDE_PANEL');
-      collect('tab', 'TAB');
+      await collect('popup', 'POPUP');
+      await collect('sidebar', 'SIDE_PANEL');
+      await collect('tab', 'TAB');
       return out;
     };
     try {

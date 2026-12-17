@@ -9,7 +9,12 @@
   const USER_STOP_MS = 10000;
   const MAX_CONNECTED_HOSTS = 8;
   const MAX_SHARED_CONTEXT_CHARS = 4000;
-  const DANGEROUS_DOWNLOAD_EXT_RE = /\.(?:exe|msi|msp|bat|cmd|com|scr|pif|vbs|vbe|js|jse|wsf|wsh|ps1|psm1|psd1|hta|lnk|reg|dll|sys|cpl|jar|appx|msix)$/i;
+  const DANGEROUS_DOWNLOAD_EXT_RE = /\.(?:exe|msi|msp|bat|cmd|com|scr|pif|vbs|vbe|js|jse|wsf|wsh|ps1|psm1|psd1|hta|lnk|reg|dll|sys|cpl|jar|appx|msix|docm|xlsm|pptm)$/i;
+  const isDangerousDownloadPath = (raw) => {
+    let text = String(raw ?? '');
+    try { text = decodeURIComponent(text); } catch {}
+    return DANGEROUS_DOWNLOAD_EXT_RE.test(text.trim().replace(/[\s.]+$/, ''));
+  };
   const BATCH_ALLOWED_OPS = new Set([
     'state', 'outline', 'content', 'find',
     'click', 'doubleClick', 'move', 'drag',
@@ -55,6 +60,96 @@
   const contextInboxPending = new Map();
   const contextInboxConfirmed = [];
   const reconnectWaiters = new Set();
+  const reconciledSessions = new Set();
+  const reconcilingSessions = new Map();
+  let downloadsBound = false;
+
+  async function reconcilePersistedState(hostSessionId) {
+    if (typeof hostSessionId !== 'string' || !hostSessionId.trim()) return null;
+    const sid = normalizeSid(hostSessionId);
+    const store = getSessionStore();
+    if (!store || typeof store.reconcileWithBrowser !== 'function') return null;
+    try {
+      const recon = await store.reconcileWithBrowser(api, sid, {
+        getDocEpoch: (tabId) => getDocVersion(tabId),
+        coldRestart: true,
+      });
+      for (const lease of recon?.kept ?? []) {
+        if (Number.isInteger(lease?.tabId) && Number.isInteger(lease?.docEpoch) && lease.docEpoch > 0) {
+          const prev = docVersions.get(lease.tabId) ?? 0;
+          if (lease.docEpoch > prev) docVersions.set(lease.tabId, lease.docEpoch);
+          dshTabAccess.syncDocEpoch?.(lease.tabId, lease.docEpoch);
+        }
+      }
+      const hydrated = dshTabAccess.hydrateReconciled?.(recon, { afterRestart: true });
+      if (hydrated?.demotedWrites?.length && typeof store.revokeAndBumpEpoch === 'function') {
+        for (const item of hydrated.demotedWrites) {
+          await store.revokeAndBumpEpoch({
+            hostSessionId: sid,
+            taskId: item.taskId,
+            tabId: item.tabId,
+          }).catch(() => {});
+        }
+      }
+      return recon;
+    } catch {
+      return null;
+    }
+  }
+
+  async function ensureSessionReconciled(hostSessionId) {
+    if (typeof hostSessionId !== 'string' || !hostSessionId.trim()) return null;
+    const sid = normalizeSid(hostSessionId);
+    if (reconciledSessions.has(sid)) return null;
+    if (reconcilingSessions.has(sid)) return reconcilingSessions.get(sid);
+    const job = (async () => {
+      const res = await reconcilePersistedState(sid);
+      reconciledSessions.add(sid);
+      while (reconciledSessions.size > 256) {
+        const first = reconciledSessions.values().next().value;
+        if (first === undefined) break;
+        reconciledSessions.delete(first);
+      }
+      return res;
+    })().finally(() => {
+      reconcilingSessions.delete(sid);
+    });
+    reconcilingSessions.set(sid, job);
+    return job;
+  }
+
+  function emitDownloadUpdate(record, fallbackSid = '') {
+    if (!record) return;
+    const dlSid = typeof record.hostSessionId === 'string' && record.hostSessionId.trim()
+      ? record.hostSessionId.trim().slice(0, 128)
+      : (fallbackSid || undefined);
+    const scoped = dlSid ? { ...record, hostSessionId: dlSid } : record;
+    emit('DSH.downloadUpdated', {
+      record: scoped,
+      executableRisk: Boolean(scoped.executableRisk),
+      ...(dlSid ? { hostSessionId: dlSid } : {}),
+    });
+    api.runtime.sendMessage({ type: 'downloads-changed', record: scoped }).catch(() => {});
+  }
+
+  function bindDownloadsListeners() {
+    if (downloadsBound) return true;
+    if (!api?.downloads) return false;
+    if (typeof api.downloads.onCreated?.addListener === 'function') {
+      api.downloads.onCreated.addListener((item) => {
+        const res = globalThis.dshDownloadTracker?.onGlobalDownloadCreated?.(item);
+        if (res?.matched && res.record) emitDownloadUpdate(res.record);
+      });
+    }
+    if (typeof api.downloads.onChanged?.addListener === 'function') {
+      api.downloads.onChanged.addListener((delta) => {
+        const updated = globalThis.dshDownloadTracker?.updateChromeDownload?.(delta);
+        if (updated) emitDownloadUpdate(updated);
+      });
+    }
+    downloadsBound = true;
+    return true;
+  }
 
   const normalizeSid = (raw) => (typeof raw === 'string' && raw.trim() ? raw.trim().slice(0, 128) : 'default');
   const getDocVersion = (tabId) => docVersions.get(tabId) ?? 1;
@@ -329,6 +424,7 @@
       const errMsg = api.runtime.lastError?.message || '';
       port = null;
       clearConnectedHosts();
+      reconciledSessions.clear();
       dshTabAccess.reset?.({ volatileOnly: true });
       clearAllWorking();
       hostDiag = { state: 'off', stage: 'connect', reason: errMsg ? 'native_host_missing' : 'disconnected' };
@@ -495,11 +591,14 @@
   async function handleRpc(msg) {
     await initReady;
     const { id, method, params = {} } = msg;
+    const hasExplicitSid = typeof msg.hostSessionId === 'string' && msg.hostSessionId.trim().length > 0;
     const sid = normalizeSid(msg.hostSessionId);
     const reply = (payload) => post({ id, ...payload });
+    if (hasExplicitSid) await ensureSessionReconciled(sid);
 
     if (method === 'DSH.hostIdentity') {
       updateConnectedHosts(params, sid);
+      if (primaryHostSessionId) await ensureSessionReconciled(primaryHostSessionId);
       return id !== undefined ? reply({ result: { ok: true } }) : undefined;
     }
     if (method === 'DSH.handoffState') {
@@ -594,6 +693,7 @@
           break;
         }
         case 'Target.closeTarget': {
+          assertNotBlockedGlobal();
           const tabId = tabIdFromTargetId(params.targetId ?? params.tabId);
           if (!Number.isInteger(tabId)) throw new Error('INVALID_ARGUMENTS: targetId required');
           const isOwned = dshTabAccess.isClosableOwnedTab?.(tabId, sid) || dshTabAccess.isOwnedTab?.(tabId, sid);
@@ -634,10 +734,36 @@
         }
         case 'DSH.returnTaskTabs': {
           if (typeof dshTabAccess.returnTaskTabs === 'function') {
-            result = await dshTabAccess.returnTaskTabs({ ...params, hostSessionId: sid });
-            emit('DSH.tabBorrowChanged', { hostSessionId: sid, taskId: params?.taskId ?? null, action: 'returned', returned: result?.returned ?? [] });
+            let resolvedTabIds = undefined;
+            const rawHandles = [
+              ...(Array.isArray(params?.tabIds) ? params.tabIds : []),
+              ...(Array.isArray(params?.targetIds) ? params.targetIds : []),
+            ];
+            if (rawHandles.length) {
+              resolvedTabIds = [];
+              for (const h of rawHandles) {
+                const parsed = tabIdFromTargetId(h);
+                if (Number.isInteger(parsed) && parsed > 0) resolvedTabIds.push(parsed);
+              }
+            }
+            result = await dshTabAccess.returnTaskTabs({
+              hostSessionId: sid,
+              taskId: typeof params?.taskId === 'string' ? params.taskId : undefined,
+              tabIds: resolvedTabIds,
+            });
+            const returnedTabIds = Array.isArray(result?.returnedTabIds) ? result.returnedTabIds : [];
+            for (const returnedId of returnedTabIds) clearTabWorking(returnedId);
+            if (returnedTabIds.length) {
+              emit('DSH.tabBorrowChanged', {
+                action: 'returned',
+                tabIds: returnedTabIds,
+                hostSessionId: sid,
+                ...(typeof params?.taskId === 'string' && params.taskId ? { taskId: params.taskId } : {}),
+              });
+            }
+            broadcastUiChange();
           } else {
-            result = { ok: true, returned: [] };
+            result = { ok: true, returnedTabIds: [] };
           }
           break;
         }
@@ -692,36 +818,44 @@
             if (cleaned.startsWith('/') || /^[a-z]:/i.test(cleaned) || cleaned.includes('..') || /[\x00-\x1f<>:"|?*]/.test(cleaned)) {
               throw Object.assign(new Error('INVALID_ARGUMENTS: unsafe download filename.'), { code: 'INVALID_ARGUMENTS' });
             }
-            if (DANGEROUS_DOWNLOAD_EXT_RE.test(cleaned)) {
+            if (isDangerousDownloadPath(cleaned)) {
               throw Object.assign(new Error('HIGH_RISK_DOWNLOAD_BLOCKED: executable or script download blocked.'), { code: 'HIGH_RISK_DOWNLOAD_BLOCKED' });
             }
             safeFilename = cleaned;
           } else {
             try {
               const pathname = new URL(dlUrl).pathname;
-              if (DANGEROUS_DOWNLOAD_EXT_RE.test(pathname)) {
+              if (isDangerousDownloadPath(pathname)) {
                 throw Object.assign(new Error('HIGH_RISK_DOWNLOAD_BLOCKED: executable or script download blocked.'), { code: 'HIGH_RISK_DOWNLOAD_BLOCKED' });
               }
             } catch (err) {
               if (err?.code === 'HIGH_RISK_DOWNLOAD_BLOCKED') throw err;
             }
           }
+          bindDownloadsListeners();
           const dlId = await api.downloads.download({
             url: dlUrl,
             ...(safeFilename ? { filename: safeFilename } : {}),
             saveAs: false,
           });
+          const derivedName = safeFilename || (() => {
+            try {
+              const seg = new URL(dlUrl).pathname.split('/').filter(Boolean).pop() || '';
+              return decodeURIComponent(seg).slice(0, 200);
+            } catch { return ''; }
+          })();
+          let record = null;
           try {
-            globalThis.dshDownloadTracker?.recordAuthorizedDownload?.({
-              downloadId: dlId,
+            record = globalThis.dshDownloadTracker?.registerAuthorizedDownload?.({
+              taskId: typeof params.taskId === 'string' && params.taskId.trim() ? params.taskId.trim() : 'default',
               tabId,
+              chromeDownloadId: dlId,
+              suggestedFilename: derivedName || undefined,
               hostSessionId: sid,
-              url: dlUrl,
-              filename: safeFilename || '',
-              startedAt: Date.now(),
-            });
+            }) ?? null;
           } catch {}
-          result = { ok: true, downloadId: dlId };
+          if (record) emitDownloadUpdate(record, sid);
+          result = { ok: true, downloadId: dlId, ...(record ? { record } : {}) };
           break;
         }
         case 'FX.navigate': {
@@ -889,6 +1023,7 @@
       hostDiag = msg.diag || topDiag || hostDiag;
       if (typeof msg.hostSessionId === 'string' && msg.hostSessionId.trim()) {
         primaryHostSessionId = msg.hostSessionId.trim().slice(0, 128);
+        await ensureSessionReconciled(primaryHostSessionId);
       }
       if (msg.state === 'connected') {
         retryMs = 1000;
@@ -1088,25 +1223,56 @@
           pendingBorrows: dshTabAccess.listPendingBorrows?.() ?? [],
         };
       case 'tab-borrow-approve': {
+        if (typeof message.requestId !== 'string' || (message.tabIds !== undefined && !Array.isArray(message.tabIds))) {
+          return { ok: false, error: 'INVALID_SCHEMA' };
+        }
         const res = (await dshTabAccess.approveTabBorrow?.({ requestId: message.requestId, tabIds: message.tabIds }, sender)) ?? { ok: false };
-        if (res?.ok) emit('DSH.tabBorrowChanged', { action: 'approved', requestId: message.requestId, tabIds: res.approvedTabIds ?? message.tabIds ?? [] });
+        if (res?.ok && Array.isArray(res.approvedTabIds) && res.approvedTabIds.length) {
+          emit('DSH.tabBorrowChanged', {
+            action: 'borrowed',
+            tabIds: res.approvedTabIds,
+            hostSessionId: normalizeSid(res.hostSessionId),
+            ...(typeof res.taskId === 'string' && res.taskId ? { taskId: res.taskId } : {}),
+          });
+        }
+        broadcastUiChange();
         return res;
       }
       case 'tab-borrow-deny': {
+        if (typeof message.requestId !== 'string') return { ok: false, error: 'INVALID_SCHEMA' };
         const res = (await dshTabAccess.denyTabBorrow?.({ requestId: message.requestId }, sender)) ?? { ok: false };
-        if (res?.ok) emit('DSH.tabBorrowChanged', { action: 'denied', requestId: message.requestId });
+        broadcastUiChange();
         return res;
       }
       case 'tab-borrow-return': {
-        const targetSid = typeof message.hostSessionId === 'string' && message.hostSessionId.trim()
-          ? message.hostSessionId.trim()
+        const ownerByTabId = new Map(
+          (dshTabAccess.listBorrowedTabs?.() ?? []).map(item => [item.tabId, normalizeSid(item.hostSessionId)]),
+        );
+        const explicitSid = typeof message.hostSessionId === 'string' && message.hostSessionId.trim()
+          ? normalizeSid(message.hostSessionId)
           : undefined;
         const res = (await dshTabAccess.returnTaskTabs?.({
-          ...(targetSid ? { hostSessionId: targetSid } : {}),
-          ...(message.taskId ? { taskId: message.taskId } : {}),
-          ...(Array.isArray(message.tabIds) ? { tabIds: message.tabIds } : {}),
-        })) ?? { ok: true };
-        emit('DSH.tabBorrowChanged', { action: 'returned', hostSessionId: targetSid ?? null, taskId: message.taskId ?? null, returned: res?.returned ?? [] });
+          ...(explicitSid ? { hostSessionId: message.hostSessionId } : {}),
+          taskId: typeof message.taskId === 'string' ? message.taskId : undefined,
+          tabIds: Array.isArray(message.tabIds) ? message.tabIds : undefined,
+        })) ?? { ok: true, returnedTabIds: [] };
+        const returnedBySid = new Map();
+        for (const tabId of res?.returnedTabIds ?? []) {
+          const ownerSid = ownerByTabId.get(tabId) ?? explicitSid ?? '';
+          let list = returnedBySid.get(ownerSid);
+          if (!list) { list = []; returnedBySid.set(ownerSid, list); }
+          list.push(tabId);
+          clearTabWorking(tabId);
+        }
+        for (const [ownerSid, tabIds] of returnedBySid.entries()) {
+          if (!tabIds.length) continue;
+          emit('DSH.tabBorrowChanged', {
+            action: 'returned',
+            tabIds,
+            ...(ownerSid ? { hostSessionId: ownerSid } : {}),
+          });
+        }
+        broadcastUiChange();
         return res;
       }
       case 'handoff-get':
@@ -1233,6 +1399,13 @@
     } catch {}
     try { await getSessionStore()?.init?.(); } catch {}
     try { await getAccessPolicy()?.load?.(); } catch {}
+    bindDownloadsListeners();
+    if (typeof api.permissions?.onAdded?.addListener === 'function') {
+      api.permissions.onAdded.addListener((grant) => {
+        if (grant?.permissions?.includes('downloads')) bindDownloadsListeners();
+        if (port) void sendHello();
+      });
+    }
     dshTabAccess.onRevoke?.((tabId) => clearTabWorking(tabId));
     dshBrowserTools.installReconnect(() => {
       if (allowed && !userCanceledLock && !port) connect();

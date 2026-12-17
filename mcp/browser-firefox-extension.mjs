@@ -519,6 +519,10 @@ export class FirefoxExtensionBrowser {
         title: created.title || '',
         active: args.activate === true,
       });
+      if (request?.sessionId) {
+        tab.ownerSessionId ??= request.sessionId;
+        tab.lastSessionId = request.sessionId;
+      }
       const baseMeta = {
         ok: true,
         channel: 'browser',
@@ -935,6 +939,12 @@ export class FirefoxExtensionBrowser {
   async _runBatch(args, request) {
     const steps = Array.isArray(args.steps) ? args.steps : [];
     if (!steps.length || steps.length > 30) fail('INVALID_ARGUMENTS', 'batch requires 1..30 steps.');
+    const touchSession = (t) => {
+      if (t && request?.sessionId) {
+        t.ownerSessionId ??= request.sessionId;
+        t.lastSessionId = request.sessionId;
+      }
+    };
     let activeTab = null;
     if (args.browserTab) {
       activeTab = await this._requireTab(args.browserTab);
@@ -946,6 +956,7 @@ export class FirefoxExtensionBrowser {
       }).find(Boolean);
       if (firstKey) activeTab = await this._requireTab(firstKey);
     }
+    touchSession(activeTab);
     const stepResults = [];
     const observations = [];
     const collect = args.collectObservations === 'outline' || args.collectObservations === 'content' ? args.collectObservations : null;
@@ -956,8 +967,11 @@ export class FirefoxExtensionBrowser {
       const rawStepArgs = step?.arguments && typeof step.arguments === 'object' ? { ...step.arguments } : {};
       const stepArgs = { ...(activeTab ? { browserTab: activeTab.key } : {}), ...rawStepArgs };
       if (step?.target && !stepArgs.target) stepArgs.target = step.target;
-      if (typeof stepArgs.elementId === 'string' && GENERIC_TAB_ADDRESS_RE.test(stepArgs.elementId.trim()) && activeTab) {
-        stepArgs.elementId = `${activeTab.key}:address`;
+      if (typeof stepArgs.elementId === 'string' && GENERIC_TAB_ADDRESS_RE.test(stepArgs.elementId.trim())) {
+        const addrTabKey = (typeof rawStepArgs.browserTab === 'string' && rawStepArgs.browserTab.trim())
+          ? rawStepArgs.browserTab.trim()
+          : activeTab?.key;
+        if (addrTabKey) stepArgs.elementId = `${addrTabKey}:address`;
       }
       if (stepAction === 'wait') {
         const ms = Math.max(0, Math.min(Number(stepArgs.ms ?? stepArgs.durationMs ?? 200), 10000));
@@ -968,6 +982,7 @@ export class FirefoxExtensionBrowser {
       if (stepAction === 'expect') {
         const expTabKey = ELEMENT_ID.exec(stepArgs.elementId ?? '')?.[1] ?? stepArgs.browserTab ?? activeTab?.key;
         const expTab = await this._requireTab(expTabKey);
+        touchSession(expTab);
         const expectParams = {
           targetId: expTab.targetId,
           ...(stepArgs.text !== undefined ? { text: stepArgs.text } : (stepArgs.name !== undefined ? { text: stepArgs.name } : {})),
@@ -998,6 +1013,7 @@ export class FirefoxExtensionBrowser {
       } else if (r?.meta?.browserTab && (!activeTab || activeTab.key !== r.meta.browserTab)) {
         activeTab = this.getTab(r.meta.browserTab) ?? activeTab;
       }
+      touchSession(activeTab);
       stepResults.push({ step: i + 1, action: stepAction, ok: true, meta: r.meta });
       if (collect && activeTab && (stepAction === 'click' || stepAction === 'set_value' || stepAction === 'keypress')) {
         const obs = collect === 'content' ? await this._observeContent(activeTab) : await this._observeOutline(activeTab);

@@ -11,6 +11,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import { BrowserLane, getLazyModuleLoadStatus } from '../mcp/browser.mjs';
 import { LineSocket, negotiateExtensionCapabilities } from '../mcp/browser-extension.mjs';
 import { cscPath } from '../mcp/browser-extension-install.mjs';
@@ -63,6 +64,58 @@ async function runOfflineTests() {
   assert.equal(audit.version, '0.2.0');
   assert.equal(audit.id, 'cuwin-connector@computeruse.win');
 
+  // 1b. Verify fx-compat.js chrome.runtime.getContexts() resolves real tabId/windowId and filters tabIds
+  {
+    const libUrl = 'moz-extension://test-ext/library.html';
+    const popupUrl = 'moz-extension://test-ext/popup.html';
+    const tabViewA = {
+      location: { href: libUrl },
+      browser: { extension: { inIncognitoContext: false }, tabs: { getCurrent: async () => ({ id: 42, windowId: 7 }) } },
+    };
+    const tabViewB = {
+      location: { href: libUrl },
+      browser: { extension: { inIncognitoContext: false } },
+    };
+    const sidebarView = {
+      location: { href: libUrl },
+      browser: { extension: { inIncognitoContext: false } },
+    };
+    const popupView = {
+      location: { href: popupUrl },
+      browser: { extension: { inIncognitoContext: false } },
+    };
+    const mockApi = {
+      runtime: { id: 'cuwin-connector@computeruse.win', getURL: (p) => `moz-extension://test-ext/${p}` },
+      extension: {
+        getViews: ({ type }) => (type === 'tab' ? [tabViewA, tabViewB] : type === 'sidebar' ? [sidebarView] : type === 'popup' ? [popupView] : []),
+      },
+      tabs: {
+        query: async () => [
+          { id: 42, windowId: 7, url: libUrl },
+          { id: 77, windowId: 8, url: libUrl },
+        ],
+      },
+    };
+    const sandbox = { browser: mockApi, chrome: mockApi, URL, Set, WeakMap, Math, Object, Promise, Array, Number, String, Boolean };
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(readFileSync(path.join(ROOT, 'extension-firefox', 'fx-compat.js'), 'utf8'), sandbox);
+    const hitA = await sandbox.chrome.runtime.getContexts({ documentUrls: [libUrl], contextTypes: ['TAB', 'SIDE_PANEL'], tabIds: [42] });
+    assert.equal(hitA.length, 1);
+    assert.equal(hitA[0].contextType, 'TAB');
+    assert.equal(hitA[0].tabId, 42);
+    assert.equal(hitA[0].windowId, 7);
+    const hitB = await sandbox.chrome.runtime.getContexts({ documentUrls: [libUrl], contextTypes: ['TAB', 'SIDE_PANEL'], tabIds: [77] });
+    assert.equal(hitB.length, 1);
+    assert.equal(hitB[0].tabId, 77);
+    assert.equal(hitB[0].windowId, 8);
+    const sideOnly = await sandbox.chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] });
+    assert.equal(sideOnly.length, 1);
+    assert.equal(sideOnly[0].tabId, -1);
+    const popOnly = await sandbox.chrome.runtime.getContexts({ contextTypes: ['POPUP'] });
+    assert.equal(popOnly.length, 1);
+    assert.equal(popOnly[0].tabId, -1);
+  }
+
   // 2. Negotiated capabilities report transport: 'webext'
   const caps = negotiateExtensionCapabilities({
     version: '0.2.0',
@@ -84,6 +137,7 @@ async function runOfflineTests() {
   const hostSocket = new LineSocket(hostStream);
   const extSocket = new LineSocket(extStream);
   const rpcLog = [];
+  const navigatedTargets = [];
   let createdCount = 0;
 
   extSocket.onmessage = (line) => {
@@ -141,6 +195,9 @@ async function runOfflineTests() {
         return ok({ ok: true, before: { x: 0, y: 0 }, after: { x: 0, y: 400 }, moved: true, atTop: false, atBottom: false });
       case 'FX.expect':
         return ok({ passed: true, visible: true });
+      case 'FX.navigate':
+        navigatedTargets.push({ targetId: msg.params.targetId, url: msg.params.url });
+        return ok({ ok: true, url: msg.params.url, title: 'Navigated Page' });
       case 'DSH.focusTab':
         return ok({ ok: true, focused: true });
       case 'Target.closeTarget':
@@ -208,8 +265,21 @@ async function runOfflineTests() {
   assert.equal(batch.meta.stepsCompleted, 3);
   assert.equal(batch.meta.observations.length, 2);
 
-  const opened = await fx.run('set_value', { elementId: 'new-tab', value: 'https://example.com/opened' });
-  assert.match(opened.meta.opened.id, /^t[0-9a-f]{12}$/);
+  const opened = await fx.run('set_value', { elementId: 'new-tab', value: 'https://example.com/opened' }, { sessionId: 'sess-alpha' });
+  const openedId = opened.meta.opened.id;
+  assert.match(openedId, /^t[0-9a-f]{12}$/);
+  assert.equal(fx.getTab(openedId).ownerSessionId, 'sess-alpha', 'new-tab must immediately record ownerSessionId');
+  assert.equal(fx.getTab(openedId).lastSessionId, 'sess-alpha');
+
+  // Verify batch step with explicit browserTab + generic tab:address targets the explicit tab, not activeTab.
+  const crossTabBatch = await fx.run('batch', {
+    browserTab: tabKey,
+    steps: [
+      { action: 'set_value', arguments: { browserTab: openedId, elementId: 'tab:address', value: 'https://example.com/cross-nav' } },
+    ],
+  }, { sessionId: 'sess-alpha' });
+  assert.equal(crossTabBatch.meta.stepsCompleted, 1);
+  assert.equal(navigatedTargets.at(-1)?.targetId, fx.getTab(openedId).targetId, 'Explicit per-step browserTab must take precedence for tab:address');
 
   const focused = await fx.focusTab(tabKey);
   assert.equal(focused.focused, true);
@@ -304,6 +374,16 @@ async function runLiveFirefoxTest(firefoxExe) {
         observedTrusted = req.url.endsWith('/true');
         res.writeHead(204);
         res.end();
+        return;
+      }
+      if (req.url?.startsWith('/otp-only')) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(`<!doctype html>
+<html><head><meta charset="utf-8"><title>OTP Page</title></head>
+<body><main>
+  <div id="otp-input" contenteditable="true">OTP-ONLY-776655</div>
+  <p>安全输入 <span id="sms-code" contenteditable="true">SMS-332211</span></p>
+</main></body></html>`);
         return;
       }
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -415,11 +495,23 @@ async function runLiveFirefoxTest(firefoxExe) {
       'Trailing-dot addons.mozilla.org. bypass must be blocked',
     );
 
-    // Open an owned tab via BrowserLane set_value -> new-tab!
-    const opened = await lane.run('set_value', { elementId: `${fxBrowser.key}:new-tab`, value: `${origin}/?token=liveSecret42` });
+    // Open an owned tab via BrowserLane set_value -> new-tab with explicit sessionId!
+    const opened = await lane.run(
+      'set_value',
+      { elementId: `${fxBrowser.key}:new-tab`, value: `${origin}/?token=liveSecret42` },
+      { sessionId: 'live-sess-1' },
+    );
     const tabKey = opened.meta.opened.id;
     assert.match(tabKey, /^t[0-9a-f]{12}$/);
     assert.ok(!opened.meta.opened.url.includes('liveSecret42'), 'Opened URL must redact sensitive query params');
+
+    // Immediately verify focusTabByKey(requireSessionOwner: true) succeeds for the owning session and rejects others.
+    const focusOwned = await lane.focusTabByKey(tabKey, { sessionId: 'live-sess-1', requireSessionOwner: true });
+    assert.equal(focusOwned.ok, true);
+    assert.equal(focusOwned.focused, true);
+    const focusWrongSess = await lane.focusTabByKey(tabKey, { sessionId: 'other-sess', requireSessionOwner: true });
+    assert.equal(focusWrongSess.ok, false);
+    assert.equal(focusWrongSess.reason, 'session_mismatch');
 
     // Snapshot outline: verify password & contenteditable OTP redacted + <output> mapped to text + valid rect dimensions!
     const outline = await lane.run('snapshot', { browserTab: tabKey });
@@ -449,7 +541,7 @@ async function runLiveFirefoxTest(firefoxExe) {
       'FX.batch must reject internal statusBanner op',
     );
 
-    // Verify privacy curtain blocks Firefox reads & actions end-to-end via pushHandoffState!
+    // Verify privacy curtain blocks Firefox reads & owned tab close end-to-end via pushHandoffState!
     const pushed = await lane.pushHandoffState({ active: true, privacyCurtain: true, reason: 'otp_entry' });
     assert.ok(pushed.sent >= 1, 'pushHandoffState must reach connected Firefox extension');
     await assert.rejects(
@@ -457,11 +549,29 @@ async function runLiveFirefoxTest(firefoxExe) {
       /PRIVACY_CURTAIN_ACTIVE/,
       'Active privacy curtain must block Firefox snapshot',
     );
+    await assert.rejects(
+      lane.run('close_window', { browserTab: tabKey }),
+      /PRIVACY_CURTAIN_ACTIVE/,
+      'Active privacy curtain must block closing even an owned Firefox tab',
+    );
     await lane.pushHandoffState({ active: false, privacyCurtain: false });
 
-    // Snapshot content (Markdown)
+    // Snapshot content (Markdown): verify sensitive fields do NOT leak into content extraction!
     const content = await lane.run('snapshot', { browserTab: tabKey, format: 'content' });
     assert.ok(content.text.includes('订单工作台'));
+    assert.ok(!content.text.includes('super-secret-value'), 'Password value must not leak into content');
+    assert.ok(!content.text.includes('OTP-998877'), 'Sensitive contenteditable OTP must not leak into content');
+
+    // Open an OTP-only page where fallback extraction might otherwise run, and confirm zero leakage!
+    const otpOpened = await lane.run('set_value', { elementId: `${fxBrowser.key}:new-tab`, value: `${origin}/otp-only` }, { sessionId: 'live-sess-1' });
+    const otpTabKey = otpOpened.meta.opened.id;
+    const otpContent = await lane.run('snapshot', { browserTab: otpTabKey, format: 'content' });
+    assert.ok(!otpContent.text.includes('OTP-ONLY-776655'), 'OTP-only page content fallback must NOT leak contenteditable OTP');
+    assert.ok(!otpContent.text.includes('SMS-332211'), 'Sensitive descendant inside <p> must NOT leak into content');
+    const otpOutline = await lane.run('snapshot', { browserTab: otpTabKey });
+    assert.ok(!otpOutline.text.includes('OTP-ONLY-776655'), 'OTP-only outline must NOT leak contenteditable OTP');
+    assert.ok(!otpOutline.text.includes('SMS-332211'), 'Sensitive descendant inside <p> must NOT leak into outline');
+    await lane.run('close_window', { browserTab: otpTabKey });
 
     // Find with rowText disambiguation!
     const rowB = await lane.run('find', { browserTab: tabKey, text: '详情', rowText: '订单 B-202' });

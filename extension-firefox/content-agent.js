@@ -175,6 +175,54 @@
     return false;
   }
 
+  function isInsideSensitiveField(el) {
+    let cur = el && el.nodeType === 1 ? el : flatParent(el);
+    for (let d = 0; cur && cur.nodeType === 1 && d < 12; d += 1, cur = flatParent(cur)) {
+      if (isSensitiveField(cur)) return true;
+    }
+    return false;
+  }
+
+  function safeVisibleText(root, maxLen = 800) {
+    if (!root || root.nodeType !== 1) return '';
+    if (isInsideSensitiveField(root)) return '';
+    const parts = [];
+    let len = 0;
+    const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'TEMPLATE']);
+    const visit = (node) => {
+      if (!node || len >= maxLen + 80) return;
+      if (node.nodeType === 3) {
+        const s = String(node.nodeValue || '');
+        if (s.trim()) {
+          parts.push(s);
+          len += s.length + 1;
+        }
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      if (node !== root) {
+        if (isStatusOverlay(node) || !isVisible(node)) return;
+        const t = String(node.tagName || '').toUpperCase();
+        if (SKIP_TAGS.has(t)) return;
+        if (isSensitiveField(node)) return;
+        if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT') {
+          const val = readSafeValue(node);
+          if (val) {
+            parts.push(val);
+            len += val.length + 1;
+          }
+          return;
+        }
+      }
+      for (let child = node.firstChild; child; child = child.nextSibling) {
+        visit(child);
+        if (len >= maxLen + 80) break;
+      }
+    };
+    visit(root);
+    return cleanText(parts.join(' '), maxLen);
+  }
+
   function readSafeValue(el) {
     if (!el) return '';
     if (isSensitiveField(el)) return '[redacted]';
@@ -277,8 +325,9 @@
       const safeAttr = cleanText(el.getAttribute?.('placeholder') || el.getAttribute?.('title') || el.getAttribute?.('name'), 160);
       return safeAttr || '';
     }
+    if (isInsideSensitiveField(el)) return '';
     const imgAlt = el.querySelector?.('img[alt]')?.getAttribute?.('alt');
-    const txt = cleanText(el.innerText || el.textContent || '', 160);
+    const txt = safeVisibleText(el, 160);
     if (txt) return txt;
     if (imgAlt && cleanText(imgAlt)) return cleanText(imgAlt, 160);
     const title = cleanText(el.getAttribute?.('title'), 160);
@@ -453,7 +502,7 @@
       if (!interactive && !semanticLeaf) return true;
       // Avoid duplicating container text when a semantic block mostly wraps child interactive elements.
       if (!interactive && ['P', 'LI', 'TD', 'TH', 'LABEL'].includes(tag)) {
-        const directText = cleanText(el.innerText || el.textContent || '', 200);
+        const directText = safeVisibleText(el, 200);
         if (!directText) return true;
         if (el.querySelector('button, a[href], input, select, textarea') && directText.length > 160) return true;
       }
@@ -496,10 +545,14 @@
     const heading = cleanText(document.title, 200);
     if (heading) pushLine(`# ${heading}`);
 
+    let sawSensitive = false;
     walkElements(root, (el) => {
       if (truncated) return false;
       if (!isVisible(el)) return true;
-      if (isSensitiveField(el)) return true;
+      if (isSensitiveField(el) || isInsideSensitiveField(el)) {
+        sawSensitive = true;
+        return true;
+      }
       const tag = String(el.tagName || '').toUpperCase();
       if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'TEMPLATE'].includes(tag)) return true;
       if (el.isContentEditable) {
@@ -510,19 +563,19 @@
       }
       if (/^H[1-6]$/.test(tag)) {
         const level = Number(tag[1]);
-        const t = cleanText(el.innerText || el.textContent, 300);
+        const t = safeVisibleText(el, 300);
         if (t) return pushLine(`${'#'.repeat(Math.min(level + 1, 6))} ${t}`);
       } else if (tag === 'TR') {
         const cells = [...el.querySelectorAll(':scope > th, :scope > td')]
           .filter(isVisible)
-          .map(c => cleanText(c.innerText || c.textContent, 160));
+          .map(c => safeVisibleText(c, 160));
         if (cells.some(Boolean)) return pushLine(`| ${cells.join(' | ')} |`);
       } else if (tag === 'LI') {
         if (el.querySelector('ul, ol')) return true;
-        const t = cleanText(el.innerText || el.textContent, 400);
+        const t = safeVisibleText(el, 400);
         if (t) return pushLine(`- ${t}`);
       } else if (tag === 'P' || tag === 'PRE' || tag === 'BLOCKQUOTE' || tag === 'OUTPUT' || tag === 'FIGCAPTION') {
-        const t = cleanText(el.innerText || el.textContent, 800);
+        const t = safeVisibleText(el, 800);
         if (t) return pushLine(t);
       } else if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
         const nm = nameOf(el);
@@ -532,8 +585,8 @@
       return true;
     });
 
-    if (lines.length <= 1 && root) {
-      const fallback = cleanText(root.innerText || root.textContent || '', maxChars).replace(SECRET_RE, '[redacted]');
+    if (lines.length <= 1 && root && !sawSensitive) {
+      const fallback = safeVisibleText(root, maxChars).replace(SECRET_RE, '[redacted]');
       if (fallback && !root.querySelector?.('input[type="password"], [autocomplete*="password"], [autocomplete="one-time-code"]')) {
         pushLine(fallback);
       }
@@ -742,7 +795,7 @@
     }
     try { el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' }); } catch {}
     el.focus?.({ preventScroll: true });
-    return { ok: true, focused: document.activeElement === el, element: describeElement(el) };
+    return { ok: true, focused: deepActiveElement() === el, element: describeElement(el) };
   }
 
   function setNativeValue(el, nextVal) {
