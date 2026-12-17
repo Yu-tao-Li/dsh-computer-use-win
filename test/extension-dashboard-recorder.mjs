@@ -55,7 +55,12 @@ let privacySnapshot = { w: 640, h: 400, sx: 0, sy: 0, rects: [] };
 let privacyScanFails = false;
 const canvasOps = { fillRects: [], fillStyles: [] };
 
+const i18nState = { lang: 'zh-CN', messages: null };
 const chrome = {
+  i18n: {
+    getUILanguage: () => i18nState.lang,
+    getMessage: key => i18nState.messages?.[key]?.message || '',
+  },
   storage: { local, onChanged: { addListener: fn => storageChangeListeners.push(fn) } },
   tabs: {
     get: async id => {
@@ -495,6 +500,47 @@ assert.equal((await Promise.all(index.map(item => store.getTask(item.id)))).ever
   await sleep(80);
 }
 
+// ---- i18n: locale packs cover dashboard/recorder and labels follow UI language ----
+{
+  const zhMsgs = JSON.parse(await readExt('_locales/zh_CN/messages.json'));
+  const enMsgs = JSON.parse(await readExt('_locales/en/messages.json'));
+  const requiredKeys = [
+    'task_step_start', 'task_step_open', 'task_step_reload', 'task_step_input', 'task_step_key',
+    'task_step_key_enter', 'task_step_key_named', 'task_step_click', 'task_step_read', 'task_unknown_page',
+    'dash_doc_title', 'dash_h1', 'dash_sub', 'dash_view_history', 'dash_clear_all', 'dash_refresh',
+    'dash_live_heading', 'dash_recent', 'dash_empty', 'dash_history_back', 'dash_history_heading',
+    'dash_search_placeholder', 'dash_delete', 'dash_stop_page', 'dash_stop_page_title', 'dash_frame_empty',
+    'dash_recording_on', 'dash_recording_off', 'dash_stop_recording', 'dash_start_recording',
+    'dash_confirm_delete', 'dash_deleted', 'dash_confirm_clear', 'dash_cleared',
+  ];
+  for (const key of requiredKeys) {
+    assert.ok(zhMsgs[key] && zhMsgs[key].message, 'zh_CN locale must define ' + key);
+    assert.ok(enMsgs[key] && enMsgs[key].message, 'en locale must define ' + key);
+  }
+
+  i18nState.lang = 'en-US';
+  i18nState.messages = enMsgs;
+  tabs.set(310, { id: 310, title: 'English Test', url: 'https://example.test/i18n' });
+  await rec.start(310, { hostSessionId: 'i18n', taskId: 'en' });
+  rec.note(310, 'Page.navigate', { url: 'https://example.test/next' }, false);
+  rec.note(310, 'Input.insertText', { text: 'secret' }, false);
+  rec.note(310, 'Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'a' }, false);
+  rec.note(310, 'Page.reload', {}, false);
+  rec.note(310, 'Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left' }, false);
+  rec.note(310, 'Accessibility.getFullAXTree', {}, false);
+  await sleep(600);
+  const enIdx = await store.listIndex();
+  const enTask = await store.getTask(enIdx.find(item => item.tabId === 310).id);
+  const enLabels = enTask.steps.map(s => s.label);
+  for (const expected of ['Start', 'Open example.test', 'Type text', 'Key press', 'Reload page', 'Click page', 'Read page']) {
+    assert.ok(enLabels.includes(expected), 'English UI label missing: ' + expected);
+  }
+  await rec.finalize(310);
+  i18nState.lang = 'zh-CN';
+  i18nState.messages = null;
+  await sleep(80);
+}
+
 // ---- static wiring checks -------------------------------------------------
 const sw = await readExt('sw.js');
 assert.match(sw, /'library-requests\.js',\s*'record-store\.js',\s*'task-recorder\.js'/, 'sw.js must import record-store.js before task-recorder.js');
@@ -519,6 +565,8 @@ assert.match(dashboardJs, /type: 'dashboard-stop-tab'/, 'dashboard must send the
 assert.match(dashboardJs, /type: 'dashboard-delete-record'/, 'dashboard must send the delete-record message');
 assert.match(dashboardJs, /type: 'dashboard-clear-records'/, 'dashboard must send the clear-records message');
 assert.match(dashboardJs, /dshRecordStore\.listIndex\(\)/, 'dashboard index must come from IndexedDB');
+assert.match(dashboardJs, /chrome\.i18n\?\.getUILanguage/, 'dashboard must select its language from chrome.i18n');
+assert.match(dashboardJs, /T\('dash_stop_page'/, 'dashboard buttons must go through the locale helper');
 assert.match(dashboardJs, /停止此页/, 'dashboard card stop must be labelled as a single-page stop');
 assert.match(dashboardJs, /RECENT_LIMIT = 9/, 'home must show the latest 9 records');
 assert.match(dashboardJs, /index\.slice\(0, RECENT_LIMIT\)/, 'home list must be limited to RECENT_LIMIT');
@@ -561,6 +609,8 @@ assert.match(taskRecorderSrc, /async function deleteRecord\(/, 'recorder must ex
 assert.match(taskRecorderSrc, /async function clearAllRecords\(/, 'recorder must expose clear-all');
 assert.match(taskRecorderSrc, /const siteOf = url =>/, 'recorder must reduce URLs to the site origin');
 assert.match(taskRecorderSrc, /'按键操作'/, 'recorder must summarize key events');
+assert.match(taskRecorderSrc, /chrome\.i18n\?\.getMessage/, 'recorder action labels must come from the locale pack');
+assert.match(taskRecorderSrc, /task_step_start/, 'recorder must use localized step keys');
 assert.match(taskRecorderSrc, /let metadataRedaction = true;/, 'behavior redaction must default to on');
 assert.match(taskRecorderSrc, /metadataRedaction \? hostOf\(url\) : hostPathOf\(url\)/, 'redaction switch must choose safe vs full URL labels');
 assert.match(taskRecorderSrc, /let contentRedaction = true;/, 'content redaction must default to on');

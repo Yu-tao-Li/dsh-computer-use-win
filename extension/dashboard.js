@@ -7,6 +7,14 @@
   const $ = id => document.getElementById(id);
   const RECENT_LIMIT = 9;
   const RECORDING_KEY = 'wcuRecordingEnabled';
+  const uiLang = /^zh\b/i.test(String(chrome.i18n?.getUILanguage?.() || '')) ? 'zh' : 'en';
+  const T = (key, fallback, args) => {
+    let text = '';
+    try { text = chrome.i18n?.getMessage?.(key) || ''; } catch { }
+    if (!text) text = fallback;
+    if (args) text = text.replace(/\$(\d+)|\{(\d+)\}/g, (_, a, b) => String(args[Number(a || b) - 1] ?? ''));
+    return text;
+  };
   let toastTimer = null;
   function showToast(text) {
     const el = $('action-toast');
@@ -47,9 +55,9 @@
   };
   const ago = ts => {
     const d = Date.now() - ts;
-    if (d < 60000) return '刚刚';
-    if (d < 3600000) return Math.floor(d / 60000) + ' 分钟前';
-    if (d < 86400000) return Math.floor(d / 3600000) + ' 小时前';
+    if (d < 60000) return T('dash_just_now', '刚刚');
+    if (d < 3600000) return T('dash_minutes_ago', '$1 分钟前', [Math.floor(d / 60000)]);
+    if (d < 86400000) return T('dash_hours_ago', '$1 小时前', [Math.floor(d / 3600000)]);
     const t = new Date(ts);
     return (t.getMonth() + 1) + '-' + t.getDate() + ' ' + String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0');
   };
@@ -119,10 +127,13 @@
     const now = Date.now();
     for (const n of document.querySelectorAll('.elapsed[data-start]')) {
       const start = Number(n.dataset.start) || now;
-      n.textContent = (n.dataset.prefix || '已进行 ') + clock(Math.max(0, now - start)) + (n.dataset.suffix || '');
+      n.textContent = T(n.dataset.tkey || 'dash_elapsed_elapsed', n.dataset.tfallback || '已进行 $1', [clock(Math.max(0, now - start))]);
     }
     if (task && task.running && $('d-duration')) {
-      $('d-duration').textContent = (task.active ? '进行中 · 已用 ' : '空闲 · 已用 ') + clock(now - task.startedAt);
+      const elapsed = clock(now - task.startedAt);
+      $('d-duration').textContent = task.active
+        ? T('dash_running_duration', '进行中 · 已用 $1', [elapsed])
+        : T('dash_idle_duration', '空闲 · 已用 $1', [elapsed]);
     }
   }
   setInterval(tickElapsed, 500);
@@ -137,15 +148,16 @@
     else if (currentView === 'home') renderList();
   }
 
-  function elapsedSpan(item, prefixForActive, suffixForIdle) {
+  function elapsedSpan(item, mode) {
     const sp = el('span', 'elapsed');
     if (item.active) {
       sp.dataset.start = String(item.startedAt || Date.now());
-      sp.dataset.prefix = prefixForActive || '已进行 ';
+      sp.dataset.tkey = mode === 'used' ? 'dash_used' : 'dash_elapsed_elapsed';
+      sp.dataset.tfallback = mode === 'used' ? '已用 $1' : '已进行 $1';
     } else {
       sp.dataset.start = String(item.lastActiveAt || item.startedAt || Date.now());
-      sp.dataset.prefix = '上次操作 ';
-      sp.dataset.suffix = suffixForIdle || ' 前';
+      sp.dataset.tkey = 'dash_last_active';
+      sp.dataset.tfallback = '上次操作 $1 前';
     }
     return sp;
   }
@@ -159,8 +171,8 @@
       ? { type: 'dashboard-stop-tab', tabId }
       : { type: 'dashboard-stop' };
     chrome.runtime.sendMessage(message).then(res => {
-      if (res && res.ok === false) showToast('停止此页失败：' + (res.error || '未知错误'));
-    }).catch(err => showToast('停止此页失败：' + (err?.message || '扩展后台无响应')));
+      if (res && res.ok === false) showToast(T('dash_stop_failed', '停止此页失败：$1', [res.error || T('dash_unknown_error', '未知错误')]));
+    }).catch(err => showToast(T('dash_stop_failed', '停止此页失败：$1', [err?.message || T('dash_bg_no_response', '扩展后台无响应')])));
   }
 
   async function renderLive() {
@@ -170,7 +182,9 @@
     if (!recordingEnabled || currentView !== 'home' || running.length === 0) { $('live-view').hidden = true; return; }
     $('live-view').hidden = false;
     const actives = running.filter(i => i.active).length;
-    $('live-count').textContent = running.length > 1 ? running.length + ' 个任务' : (actives ? '' : '（空闲）');
+    $('live-count').textContent = running.length > 1
+      ? T('dash_tasks_count', '$1 个任务', [running.length])
+      : (actives ? '' : T('dash_idle_paren', '（空闲）'));
     const taskMap = new Map();
     await Promise.all(running.map(async item => {
       try { taskMap.set(item.id, await globalThis.dshRecordStore.getTask(item.id)); } catch { }
@@ -190,25 +204,27 @@
         img.alt = '';
         thumb.append(img);
       } else {
-        thumb.append(el('span', 'none', '无截图'));
+        thumb.append(el('span', 'none', T('dash_no_screenshot', '无截图')));
       }
       const info = el('div', 'live-info');
       const head = el('div', 'live-status');
-      if (active) head.append(el('i', 'pulse'), document.createTextNode('正在操作'));
-      else head.append(el('i', 'idle-dot'), document.createTextNode('空闲'));
+      if (active) head.append(el('i', 'pulse'), document.createTextNode(T('dash_operating', '正在操作')));
+      else head.append(el('i', 'idle-dot'), document.createTextNode(T('dash_idle', '空闲')));
       info.append(head);
-      info.append(el('div', 'title', item.title || hostOf(item.url) || '(未命名)'));
+      info.append(el('div', 'title', item.title || hostOf(item.url) || T('dash_unnamed', '(未命名)')));
       info.append(el('div', 'step', (lastStep
-        ? (active ? '第 ' + steps.length + ' 步 · ' : '停留在「') + (lastStep.label || '') + (active ? '' : '」')
-        : '准备中…')));
+        ? (active
+          ? T('dash_step_progress', '第 $1 步 · $2', [steps.length, lastStep.label || ''])
+          : T('dash_stopped_at', '停留在「$1」', [lastStep.label || '']))
+        : T('dash_preparing', '准备中…'))));
       const foot = el('div', 'live-foot');
       foot.append(elapsedSpan(item));
-      const watch = el('button', '', 'Watch');
-      watch.title = '切到这个网页看实时操作';
+      const watch = el('button', '', T('dash_watch', 'Watch'));
+      watch.title = T('dash_watch_title', '切到这个网页看实时操作');
       watch.addEventListener('click', e => { e.stopPropagation(); watchTab(item.tabId); });
       foot.append(watch);
-      const stopBtn = el('button', '', '停止此页');
-      stopBtn.title = '停止 DSH 对此页面的控制（本轮停止；其他页权限保留，下一轮自动恢复）';
+      const stopBtn = el('button', '', T('dash_stop_page', '停止此页'));
+      stopBtn.title = T('dash_stop_page_title', '停止 DSH 对此页面的控制（本轮停止；其他页权限保留，下一轮自动恢复）');
       stopBtn.addEventListener('click', e => { e.stopPropagation(); doStop(item.tabId); });
       foot.append(stopBtn);
       info.append(foot);
@@ -233,21 +249,21 @@
       img.alt = '';
       thumb.append(img);
     } else {
-      thumb.append(el('span', 'none', '无截图'));
+      thumb.append(el('span', 'none', T('dash_no_screenshot', '无截图')));
     }
     const info = el('div', 'info');
-    info.append(el('div', 'title', item.title || hostOf(item.url) || '(未命名)'));
+    info.append(el('div', 'title', item.title || hostOf(item.url) || T('dash_unnamed', '(未命名)')));
     info.append(el('div', 'host', hostOf(item.url) || ''));
     const foot = el('div', 'foot');
     if (item.running) {
       const run = el('span', 'run');
-      if (item.active) run.append(el('i', 'pulse'), document.createTextNode('进行中'));
-      else { run.classList.add('idle'); run.append(el('i', 'idle-dot'), document.createTextNode('空闲')); }
+      if (item.active) run.append(el('i', 'pulse'), document.createTextNode(T('dash_running', '进行中')));
+      else { run.classList.add('idle'); run.append(el('i', 'idle-dot'), document.createTextNode(T('dash_idle', '空闲'))); }
       foot.append(run);
-      foot.append(elapsedSpan(item, '已用 '));
+      foot.append(elapsedSpan(item, 'used'));
     } else {
       foot.append(el('span', '', ago(item.startedAt)));
-      foot.append(el('span', '', item.count + ' 步'));
+      foot.append(el('span', '', T('dash_steps', '$1 步', [item.count])));
     }
     info.append(foot);
     card.append(thumb, info);
@@ -321,7 +337,9 @@
     const list = q
       ? all.filter(item => `${item.title || ''} ${item.url || ''}`.toLowerCase().includes(q))
       : all;
-    $('history-count').textContent = q ? `${list.length} / ${all.length} 条` : `${all.length} 条`;
+    $('history-count').textContent = q
+      ? T('dash_history_count_q', '$1 / $2 条', [list.length, all.length])
+      : T('dash_history_count', '$1 条', [all.length]);
     $('history-empty').hidden = list.length > 0;
     for (const item of list) cards.append(buildCard(item));
     hydrateCovers(cards, { lazy: true });
@@ -344,10 +362,12 @@
     banner.hidden = false;
     banner.classList.toggle('on', recordingEnabled);
     $('recording-banner-text').textContent = recordingEnabled
-      ? '● 正在记录操作记录（仅保存在本机）'
-      : '操作记录未开启：不会记录或截图。开启后会保存步骤与截图到本机（最多保留 1024 条、30 天、约 512MB，任一超限自动清理最旧）；输入框与嵌入内容会先在本机涂黑，隐私遮挡或无法确认时跳过该帧。';
+      ? T('dash_recording_on', '● 正在记录操作记录（仅保存在本机）')
+      : T('dash_recording_off', '操作记录未开启：不会记录或截图。开启后会保存步骤与截图到本机（最多保留 1024 条、30 天、约 512MB，任一超限自动清理最旧）；输入框与嵌入内容会先在本机涂黑，隐私遮挡或无法确认时跳过该帧。');
     const btn = $('recording-toggle');
-    if (btn) btn.textContent = recordingEnabled ? '停止录制' : '开启录制';
+    if (btn) btn.textContent = recordingEnabled
+      ? T('dash_stop_recording', '停止录制')
+      : T('dash_start_recording', '开启录制');
   }
   async function loadRecordingState() {
     try {
@@ -369,14 +389,19 @@
 
   function fillDetail(steps) {
     const t = task;
-    $('d-title').textContent = t.title || hostOf(t.url) || '(未命名)';
+    $('d-title').textContent = t.title || hostOf(t.url) || T('dash_unnamed', '(未命名)');
     $('d-url').textContent = t.url || '';
     const t0 = new Date(t.startedAt);
     $('d-time').textContent = (t0.getMonth() + 1) + '-' + t0.getDate() + ' ' + String(t0.getHours()).padStart(2, '0') + ':' + String(t0.getMinutes()).padStart(2, '0');
-    $('d-duration').textContent = t.running
-      ? ((t.active ? '进行中 · 已用 ' : '空闲 · 已用 ') + clock(Date.now() - t.startedAt))
-      : '用时 ' + clock(t.duration);
-    $('d-count').textContent = steps.length + ' 步';
+    if (t.running) {
+      const elapsed = clock(Date.now() - t.startedAt);
+      $('d-duration').textContent = t.active
+        ? T('dash_running_duration', '进行中 · 已用 $1', [elapsed])
+        : T('dash_idle_duration', '空闲 · 已用 $1', [elapsed]);
+    } else {
+      $('d-duration').textContent = T('dash_duration_used', '用时 $1', [clock(t.duration)]);
+    }
+    $('d-count').textContent = T('dash_steps', '$1 步', [steps.length]);
     total = Math.max(1, steps.length ? steps[steps.length - 1].t : 1);
     const slider = $('progress');
     slider.max = String(total);
@@ -455,7 +480,9 @@
       if (!img) img = task.cover || null;
       if (img) { frame.src = img; frame.style.visibility = 'visible'; $('frame-empty').hidden = true; }
       else { frame.removeAttribute('src'); frame.style.visibility = 'hidden'; $('frame-empty').hidden = false; }
-      $('clock').textContent = task.active && liveWanted ? '● LIVE' : (task.active ? '历史记录 · 无实时通道' : '空闲 · 等待操作继续');
+      $('clock').textContent = task.active && liveWanted
+        ? '● LIVE'
+        : (task.active ? T('dash_history_no_live', '历史记录 · 无实时通道') : T('dash_idle_wait', '空闲 · 等待操作继续'));
       const lastIdx = String(Math.max(0, steps.length - 1));
       for (const li of $('steps').children) li.classList.toggle('active', li.dataset.idx === lastIdx);
       return;
@@ -529,7 +556,7 @@
     if (task && currentView === 'detail') void refreshCurrent();
   });
   $('delete-btn')?.addEventListener('click', async () => {
-    if (!task || !window.confirm('删除这条操作记录？删除后不可恢复。')) return;
+    if (!task || !window.confirm(T('dash_confirm_delete', '删除这条操作记录？删除后不可恢复。'))) return;
     try {
       const res = await chrome.runtime.sendMessage({ type: 'dashboard-delete-record', id: task.id });
       if (!res || !res.ok) throw new Error(res?.error || 'DELETE_FAILED');
@@ -537,13 +564,13 @@
       stop();
       setView(detailOrigin);
       void loadIndex();
-      showToast('已删除记录');
+      showToast(T('dash_deleted', '已删除记录'));
     } catch (error) {
-      showToast('删除失败：' + (error?.message || '未知错误'));
+      showToast(T('dash_delete_failed', '删除失败：$1', [error?.message || T('dash_unknown_error', '未知错误')]));
     }
   });
   $('clear-all')?.addEventListener('click', async () => {
-    if (!window.confirm('清空全部操作记录？删除后不可恢复。')) return;
+    if (!window.confirm(T('dash_confirm_clear', '清空全部操作记录？删除后不可恢复。'))) return;
     try {
       const res = await chrome.runtime.sendMessage({ type: 'dashboard-clear-records' });
       if (!res || !res.ok) throw new Error(res?.error || 'CLEAR_FAILED');
@@ -552,9 +579,9 @@
       stop();
       setView(target);
       void loadIndex();
-      showToast('已清空全部操作记录');
+      showToast(T('dash_cleared', '已清空全部操作记录'));
     } catch (error) {
-      showToast('清空失败：' + (error?.message || '未知错误'));
+      showToast(T('dash_clear_failed', '清空失败：$1', [error?.message || T('dash_unknown_error', '未知错误')]));
     }
   });
   $('recording-toggle')?.addEventListener('click', async () => {
@@ -572,6 +599,64 @@
       renderLive();
     }
   });
+  function applyStaticI18n() {
+    document.documentElement.lang = uiLang === 'zh' ? 'zh-CN' : 'en';
+    document.title = T('dash_doc_title', 'DSH 操作记录');
+    const h1 = document.querySelector('header.top h1');
+    if (h1) h1.textContent = T('dash_h1', '操作记录');
+    const sub = document.querySelector('header.top .sub');
+    if (sub) sub.textContent = T('dash_sub', 'DSH 在浏览器里的操作 · 只在本地保存');
+    const openHistory = $('open-history');
+    if (openHistory) {
+      openHistory.textContent = T('dash_view_history', '查看全部历史 →');
+      openHistory.title = T('dash_view_history_title', '查看全部操作历史');
+    }
+    const clearAll = $('clear-all');
+    if (clearAll) {
+      clearAll.textContent = T('dash_clear_all', '清空全部');
+      clearAll.title = T('dash_clear_all_title', '清空全部操作记录');
+    }
+    const refresh = $('refresh');
+    if (refresh) refresh.title = T('dash_refresh', '刷新');
+    const liveHeading = $('live-heading');
+    if (liveHeading) liveHeading.textContent = T('dash_live_heading', '正在进行');
+    const recent = $('recent-title');
+    if (recent) recent.textContent = T('dash_recent', '最近操作');
+    const empty = $('empty');
+    if (empty) empty.textContent = T('dash_empty', '还没有操作记录。让 DSH 操作一下网页，再回来看看。');
+    const historyEmpty = $('history-empty');
+    if (historyEmpty) historyEmpty.textContent = T('dash_empty', '还没有操作记录。让 DSH 操作一下网页，再回来看看。');
+    const historyBack = $('history-back');
+    if (historyBack) historyBack.textContent = T('dash_history_back', '← 返回');
+    const historyHeading = $('history-heading');
+    if (historyHeading) historyHeading.textContent = T('dash_history_heading', '全部操作历史');
+    const search = $('history-search');
+    if (search) {
+      search.placeholder = T('dash_search_placeholder', '搜索标题或网址');
+      search.setAttribute('aria-label', T('dash_search_aria', '搜索操作历史'));
+    }
+    const del = $('delete-btn');
+    if (del) {
+      del.textContent = T('dash_delete', '删除记录');
+      del.title = T('dash_delete_title', '删除这条操作记录');
+    }
+    const watchBtn = $('watch-btn');
+    if (watchBtn) watchBtn.textContent = T('dash_watch', 'Watch');
+    const stopBtn = $('stop-btn');
+    if (stopBtn) {
+      stopBtn.textContent = T('dash_stop_page', '停止此页');
+      stopBtn.title = T('dash_stop_page_title', '停止 DSH 对此页面的控制（本轮停止；其他页权限保留，下一轮自动恢复）');
+    }
+    const back = $('back');
+    if (back) back.textContent = T('dash_history_back', '← 返回');
+    const frameEmpty = $('frame-empty');
+    if (frameEmpty) frameEmpty.textContent = T('dash_frame_empty', '（这一步没有截图）');
+    const play = $('play');
+    if (play) play.title = T('dash_play_title', '播放/暂停');
+    const progress = $('progress');
+    if (progress) progress.setAttribute('aria-label', T('dash_progress_aria', '进度'));
+  }
+  applyStaticI18n();
   setView(currentView);
   document.addEventListener('visibilitychange', () => sendLiveWatch());
   void loadRecordingState();

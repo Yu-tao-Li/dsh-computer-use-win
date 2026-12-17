@@ -7,6 +7,13 @@ globalThis.dshTaskRecorder = (() => {
   const RECORDING_KEY = 'wcuRecordingEnabled';
   const METADATA_REDACTION_KEY = 'wcuMetadataRedaction';
   const CONTENT_REDACTION_KEY = 'wcuContentRedaction';
+  const tMsg = (key, fallback, args) => {
+    let text = '';
+    try { text = chrome.i18n?.getMessage?.(key) || ''; } catch { }
+    if (!text) text = fallback;
+    if (args) text = text.replace(/\$(\d+)|\{(\d+)\}/g, (_, a, b) => String(args[Number(a || b) - 1] ?? ''));
+    return text;
+  };
   const getStore = () => globalThis.dshRecordStore || null;
   let storeEpoch = 0;
   function notifyRecordsChanged() {
@@ -148,7 +155,7 @@ globalThis.dshTaskRecorder = (() => {
       saveTimer: null, lastReadAt: 0, cover: null, title: '', url: '',
     };
     sessions.set(tabId, rec);
-    addStep(rec, '开始操作', 500);
+    addStep(rec, tMsg('task_step_start', '开始操作'), 500);
   }
 
   function b64ToBlob(b64, type) {
@@ -393,31 +400,34 @@ globalThis.dshTaskRecorder = (() => {
       const url = typeof p.url === 'string' ? p.url : '';
       if (url && url !== 'about:blank') {
         const label = metadataRedaction ? hostOf(url) : hostPathOf(url);
-        if (label) addStep(rec, '打开 ' + label, 900, metadataRedaction ? (siteOf(url) || undefined) : url);
+        if (label) addStep(rec, tMsg('task_step_open', '打开 $1', [label]), 900, metadataRedaction ? (siteOf(url) || undefined) : url);
       }
     } else if (method === 'Page.reload') {
-      addStep(rec, '刷新页面', 700);
+      addStep(rec, tMsg('task_step_reload', '刷新页面'), 700);
     } else if (method === 'Input.insertText') {
-      addStep(rec, '输入文字');
+      addStep(rec, tMsg('task_step_input', '输入文字'));
     } else if (method === 'Input.dispatchKeyEvent') {
       if (p.type === 'keyDown' || p.type === 'rawKeyDown') {
         if (metadataRedaction) {
-          addStep(rec, '按键操作');
+          addStep(rec, tMsg('task_step_key', '按键操作'));
         } else {
           const key = String(p.key || '');
           if (key && !['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Escape', 'Dead'].includes(key)) {
-            addStep(rec, key === 'Enter' ? '按回车' : '按键 ' + key);
+            addStep(rec, key === 'Enter'
+              ? tMsg('task_step_key_enter', '按回车')
+              : tMsg('task_step_key_named', '按键 $1', [key]));
           }
         }
       }
     } else if (method === 'Input.dispatchMouseEvent') {
-      if (p.type === 'mousePressed' && p.button === 'left') addStep(rec, '点击页面');
+      if (p.type === 'mousePressed' && p.button === 'left') addStep(rec, tMsg('task_step_click', '点击页面'));
     } else if (method === 'Accessibility.getFullAXTree') {
       const last = rec.steps[rec.steps.length - 1];
       const now = Date.now();
-      if (!last || (last.label !== '读取页面' && now - rec.lastReadAt > 1200)) {
+      const readLabel = tMsg('task_step_read', '读取页面');
+      if (!last || (last.label !== readLabel && now - rec.lastReadAt > 1200)) {
         rec.lastReadAt = now;
-        addStep(rec, '读取页面');
+        addStep(rec, readLabel);
       } else rec.lastReadAt = now;
     }
   }
@@ -456,9 +466,9 @@ globalThis.dshTaskRecorder = (() => {
     } catch { }
     if (!url) url = rec.steps.find(s => s.url)?.url || '';
     if (metadataRedaction) {
-      title = url ? (hostOf(url) || '（未知页面）') : '（未知页面）';
+      title = url ? (hostOf(url) || tMsg('task_unknown_page', '（未知页面）')) : tMsg('task_unknown_page', '（未知页面）');
     } else if (!title) {
-      title = url ? hostPathOf(url) : '（未知页面）';
+      title = url ? hostPathOf(url) : tMsg('task_unknown_page', '（未知页面）');
     }
     rec.title = title; rec.url = url;
     const now = Date.now();
