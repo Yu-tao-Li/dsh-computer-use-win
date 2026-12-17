@@ -4,9 +4,15 @@
 // plus a small screenshot after each step go to chrome.storage.local;
 // dashboard.html shows a live card for the record and replays it as a slideshow.
 globalThis.dshTaskRecorder = (() => {
-  const INDEX_KEY = 'wcuTaskIndex';
-  const TASK_PREFIX = 'wcuTask:';
   const RECORDING_KEY = 'wcuRecordingEnabled';
+  const getStore = () => globalThis.dshRecordStore || null;
+  let storeEpoch = 0;
+  function notifyRecordsChanged() {
+    try {
+      const pending = chrome.runtime?.sendMessage?.({ type: 'dashboard-records-changed' });
+      if (pending && typeof pending.catch === 'function') pending.catch(() => { });
+    } catch { }
+  }
   let recordingEnabled = false;
   let privacyBlocked = false;
   function setPrivacyCurtain(active) {
@@ -49,9 +55,6 @@ globalThis.dshTaskRecorder = (() => {
       setRecordingEnabled(changes[RECORDING_KEY].newValue === true);
     });
   } catch { }
-  // Keep a longer history (dashboard home still shows only the latest 9).
-  // The index stays small: covers are loaded from each task record on demand.
-  const MAX_TASKS = 200;
   const MAX_STEPS = 30;
   // 1280 px wide so the text in the detail/replay viewer stays sharp (640 was blurry).
   const THUMB_WIDTH = 1280;
@@ -112,7 +115,7 @@ globalThis.dshTaskRecorder = (() => {
     }
     const rec = {
       id: 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-      tabId, ownerKey, hostSessionId: ownerSession, taskId: ownerTask,
+      tabId, ownerKey, hostSessionId: ownerSession, taskId: ownerTask, storeEpoch,
       startedAt: Date.now(), active: true, lastActiveAt: Date.now(),
       steps: [], finished: false, cancelled: false, capturing: false, timer: null,
       saveTimer: null, lastReadAt: 0, cover: null, title: '', url: '',
@@ -386,13 +389,14 @@ globalThis.dshTaskRecorder = (() => {
   }
 
   async function persist(rec) {
+    if (rec.storeEpoch !== storeEpoch) return;
+    const store = getStore();
+    if (!store) return;
     if (!rec.steps.length) return;
     if (rec.finished && rec.steps.length <= 1) {
       try {
-        await chrome.storage.local.remove(TASK_PREFIX + rec.id);
-        const got = await chrome.storage.local.get(INDEX_KEY);
-        const index = (Array.isArray(got[INDEX_KEY]) ? got[INDEX_KEY] : []).filter(i => i && i.id !== rec.id);
-        await chrome.storage.local.set({ [INDEX_KEY]: index });
+        await store.deleteTask(rec.id);
+        notifyRecordsChanged();
       } catch { }
       return;
     }
@@ -417,34 +421,10 @@ globalThis.dshTaskRecorder = (() => {
       cover: rec.cover || rec.steps.slice().reverse().find(s => s.img)?.img || null,
       steps: rec.steps.map(s => ({ t: s.t, label: s.label, ...(s.url ? { url: s.url } : {}), ...(s.img ? { img: s.img } : {}) })),
     };
-    await chrome.storage.local.set({ [TASK_PREFIX + task.id]: task });
-    const got = await chrome.storage.local.get(INDEX_KEY);
-    const oldIndex = Array.isArray(got[INDEX_KEY]) ? got[INDEX_KEY] : [];
-    // Migrate older index entries that still carry a full data-URL cover:
-    // keep only a hasCover flag so the index stays small.
-    const normalizedOld = oldIndex.map(item => {
-      if (!item || typeof item !== 'object' || !('cover' in item)) return item;
-      const { cover, ...rest } = item;
-      return { ...rest, hasCover: Boolean(rest.hasCover || cover) };
-    });
-    let index = normalizedOld.filter(item => item && item.id !== task.id);
-    index.unshift({
-      id: task.id, tabId: task.tabId, title: task.title, url: task.url, startedAt: task.startedAt, endedAt: task.endedAt,
-      duration: task.duration, running: task.running, active: task.active, lastActiveAt: task.lastActiveAt,
-      count: task.steps.length, hasCover: Boolean(task.cover),
-    });
-    index = index.filter(item => !(item.count <= 1 && !item.hasCover && !item.cover));
-    index.sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
-    index = index.slice(0, MAX_TASKS);
-    await chrome.storage.local.set({ [INDEX_KEY]: index });
-    // Remove records that fell out of the index (cap or single-step drop)
-    // without reading all of chrome.storage on every step.
-    const keep = new Set(index.map(i => TASK_PREFIX + i.id));
-    const stale = new Set(normalizedOld
-      .filter(item => item && item.id && !keep.has(TASK_PREFIX + item.id))
-      .map(item => TASK_PREFIX + item.id));
-    if (!keep.has(TASK_PREFIX + task.id)) stale.add(TASK_PREFIX + task.id);
-    if (stale.size) await chrome.storage.local.remove([...stale]);
+    try {
+      await store.putTask(task);
+      notifyRecordsChanged();
+    } catch { }
   }
 
   // DSH detached (turn over): the task record ends here. The next attach
@@ -500,21 +480,19 @@ globalThis.dshTaskRecorder = (() => {
   // restart): same shape as persist() writes for a finished record.
   async function closeStored(id) {
     try {
-      const key = TASK_PREFIX + id;
-      const got = await chrome.storage.local.get([key, INDEX_KEY]);
-      const task = got[key];
-      if (task) {
-        task.running = false;
-        task.active = false;
-        task.endedAt = task.endedAt || Date.now();
-        task.duration = Math.max(0, task.endedAt - (task.startedAt || task.endedAt));
-        await chrome.storage.local.set({ [key]: task });
+      const store = getStore();
+      if (!store) return;
+      const task = await store.getTask(id);
+      if (!task) {
+        await store.deleteTask(id);
+        return;
       }
-      let index = Array.isArray(got[INDEX_KEY]) ? got[INDEX_KEY] : [];
-      index = index.map(item => item && item.id === id
-        ? { ...item, running: false, active: false, endedAt: task?.endedAt || Date.now(), duration: task?.duration ?? item.duration }
-        : item);
-      await chrome.storage.local.set({ [INDEX_KEY]: index });
+      task.running = false;
+      task.active = false;
+      task.endedAt = task.endedAt || Date.now();
+      task.duration = Math.max(0, task.endedAt - (task.startedAt || task.endedAt));
+      await store.putTask(task);
+      notifyRecordsChanged();
     } catch { }
   }
 
@@ -524,8 +502,9 @@ globalThis.dshTaskRecorder = (() => {
   // parked service worker.
   async function sweepIdle() {
     try {
-      const got = await chrome.storage.local.get(INDEX_KEY);
-      const index = Array.isArray(got[INDEX_KEY]) ? got[INDEX_KEY] : [];
+      const store = getStore();
+      if (!store) return;
+      const index = await store.listIndex();
       const now = Date.now();
       for (const item of index) {
         if (!item || !item.running) continue;
@@ -549,6 +528,7 @@ globalThis.dshTaskRecorder = (() => {
           try { await chain; } catch { }
         }
       }
+      await store.sweep();
     } catch { }
   }
 
@@ -565,12 +545,15 @@ globalThis.dshTaskRecorder = (() => {
   // previously running record instead of resuming it by tabId.
   async function recover() {
     try {
-      const got = await chrome.storage.local.get(INDEX_KEY);
-      const index = Array.isArray(got[INDEX_KEY]) ? got[INDEX_KEY] : [];
+      const store = getStore();
+      if (!store) return;
+      await store.ready();
+      const index = await store.listIndex();
       for (const item of index) {
         if (!item || !item.running) continue;
         await closeStored(item.id);
       }
+      await store.sweep();
     } catch { }
     try { await sweepIdle(); } catch { }
   }
@@ -623,14 +606,67 @@ globalThis.dshTaskRecorder = (() => {
       try { await finalize(tabId); } catch { }
     }
     try {
-      const got = await chrome.storage.local.get(INDEX_KEY);
-      const index = Array.isArray(got[INDEX_KEY]) ? got[INDEX_KEY] : [];
+      const store = getStore();
+      if (!store) return;
+      const index = await store.listIndex();
       for (const item of index) {
         if (item && item.running) await closeStored(item.id);
       }
     } catch { }
   }
 
+  async function deleteRecord(id) {
+    if (typeof id !== 'string' || !id) return { ok: false, error: 'INVALID_ID' };
+    let removedLive = false;
+    for (const [tabId, rec] of [...sessions.entries()]) {
+      if (rec.id !== id) continue;
+      clearTimeout(rec.timer);
+      rec.cancelled = true;
+      rec.active = false;
+      rec.finished = true;
+      rec.lastActiveAt = Date.now();
+      sessions.delete(tabId);
+      removedLive = true;
+    }
+    try { await chain; } catch { }
+    try {
+      const store = getStore();
+      if (!store) return { ok: false, error: 'STORE_UNAVAILABLE' };
+      await store.deleteTask(id);
+      notifyRecordsChanged();
+      return { ok: true, removedLive };
+    } catch (error) {
+      return { ok: false, error: error?.code || error?.message || 'DELETE_FAILED' };
+    }
+  }
+
+  async function clearAllRecords() {
+    storeEpoch++;
+    let removedLive = 0;
+    for (const [tabId, rec] of [...sessions.entries()]) {
+      clearTimeout(rec.timer);
+      rec.cancelled = true;
+      rec.active = false;
+      rec.finished = true;
+      rec.lastActiveAt = Date.now();
+      sessions.delete(tabId);
+      removedLive++;
+    }
+    try { await chain; } catch { }
+    try {
+      const store = getStore();
+      if (!store) return { ok: false, error: 'STORE_UNAVAILABLE' };
+      await store.clearAll();
+      notifyRecordsChanged();
+      return { ok: true, removedLive };
+    } catch (error) {
+      return { ok: false, error: error?.code || error?.message || 'CLEAR_FAILED' };
+    }
+  }
+
   void loadRecordingSetting();
-  return Object.freeze({ start, note, pause, finalize, cancel, setPrivacyCurtain, recover, sweepIdle, addLivePort, finalizeAll });
+  return Object.freeze({
+    start, note, pause, finalize, cancel, setPrivacyCurtain, recover, sweepIdle, addLivePort, finalizeAll,
+    deleteRecord, clearAllRecords,
+  });
 })();

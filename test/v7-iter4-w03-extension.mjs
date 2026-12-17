@@ -334,10 +334,10 @@ async function bootSwHarness({ initialTabs } = {}) {
 {
   assert.deepEqual(
     [...manifest.permissions].sort(),
-    ['alarms', 'debugger', 'nativeMessaging', 'sidePanel', 'storage', 'tabGroups', 'tabs', 'unlimitedStorage'],
-    'manifest.json must preserve the required permissions plus unlimitedStorage',
+    ['alarms', 'debugger', 'nativeMessaging', 'sidePanel', 'storage', 'tabGroups', 'tabs'],
+    'manifest.json must preserve the required permissions',
   );
-  assert.equal(manifest.permissions.length, 8);
+  assert.equal(manifest.permissions.length, 7);
   assert.equal(manifest.host_permissions, undefined);
   assert.equal(manifest.optional_host_permissions, undefined);
   assert.equal(manifest.externally_connectable, undefined);

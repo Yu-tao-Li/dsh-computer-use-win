@@ -128,8 +128,10 @@
   setInterval(tickElapsed, 500);
 
   async function loadIndex() {
-    const got = await chrome.storage.local.get('wcuTaskIndex');
-    index = Array.isArray(got.wcuTaskIndex) ? got.wcuTaskIndex : [];
+    try {
+      index = globalThis.dshRecordStore ? await globalThis.dshRecordStore.listIndex() : [];
+    } catch { index = []; }
+    $('clear-all').hidden = index.length === 0;
     renderLive();
     if (currentView === 'history') renderHistory();
     else if (currentView === 'home') renderList();
@@ -169,10 +171,12 @@
     $('live-view').hidden = false;
     const actives = running.filter(i => i.active).length;
     $('live-count').textContent = running.length > 1 ? running.length + ' 个任务' : (actives ? '' : '（空闲）');
-    const keys = running.map(item => 'wcuTask:' + item.id);
-    const got = await chrome.storage.local.get(keys);
+    const taskMap = new Map();
+    await Promise.all(running.map(async item => {
+      try { taskMap.set(item.id, await globalThis.dshRecordStore.getTask(item.id)); } catch { }
+    }));
     for (const item of running) {
-      const t = got['wcuTask:' + item.id];
+      const t = taskMap.get(item.id);
       const steps = Array.isArray(t?.steps) ? t.steps : [];
       const lastStep = steps[steps.length - 1];
       const active = Boolean(item.active);
@@ -264,10 +268,9 @@
 
   async function loadCardCover(card, item) {
     if (!card || !item || item.cover) return;
-    const key = 'wcuTask:' + item.id;
     try {
-      const got = await chrome.storage.local.get(key);
-      const img = taskCover(got[key]);
+      const t = await globalThis.dshRecordStore.getTask(item.id);
+      const img = taskCover(t);
       if (img) applyCardCover(card, img);
     } catch { }
   }
@@ -342,7 +345,7 @@
     banner.classList.toggle('on', recordingEnabled);
     $('recording-banner-text').textContent = recordingEnabled
       ? '● 正在记录操作记录（仅保存在本机）'
-      : '操作记录未开启：不会记录或截图。开启后会保存步骤与截图到本机（最多保留 200 条，超出自动清理最旧）；输入框与嵌入内容会先在本机涂黑，隐私遮挡或无法确认时跳过该帧。';
+      : '操作记录未开启：不会记录或截图。开启后会保存步骤与截图到本机（最多保留 1024 条、30 天、约 512MB，任一超限自动清理最旧）；输入框与嵌入内容会先在本机涂黑，隐私遮挡或无法确认时跳过该帧。';
     const btn = $('recording-toggle');
     if (btn) btn.textContent = recordingEnabled ? '停止录制' : '开启录制';
   }
@@ -358,6 +361,7 @@
 
   function updateDetailButtons() {
     if (!task) return;
+    $('delete-btn').hidden = false;
     $('watch-btn').hidden = !(typeof task.tabId === 'number');
     $('stop-btn').hidden = !task.running;
     for (const id of ['play', 'progress', 'speeds']) $(id).hidden = Boolean(task.running);
@@ -397,9 +401,8 @@
   }
 
   async function openTask(id) {
-    const key = 'wcuTask:' + id;
-    const got = await chrome.storage.local.get(key);
-    const t = got[key];
+    let t = null;
+    try { t = await globalThis.dshRecordStore.getTask(id); } catch { }
     if (!t) return;
     detailOrigin = currentView === 'history' ? 'history' : 'home';
     task = t;
@@ -414,10 +417,15 @@
 
   async function refreshCurrent() {
     if (!task) return;
-    const key = 'wcuTask:' + task.id;
-    const got = await chrome.storage.local.get(key);
-    const t = got[key];
-    if (!t) return;
+    let t = null;
+    try { t = await globalThis.dshRecordStore.getTask(task.id); } catch { }
+    if (!t) {
+      task = null;
+      stop();
+      setView(detailOrigin);
+      void loadIndex();
+      return;
+    }
     const wasRunning = Boolean(task.running);
     task = t;
     const steps = task.steps || [];
@@ -508,14 +516,46 @@
   });
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
-    if (changes.wcuTaskIndex) void loadIndex();
     if (changes[RECORDING_KEY]) {
       recordingEnabled = changes[RECORDING_KEY].newValue === true;
       updateRecordingUI();
       syncLive();
       renderLive();
     }
-    if (task && changes['wcuTask:' + task.id]) void refreshCurrent();
+  });
+  chrome.runtime.onMessage.addListener(message => {
+    if (!message || message.type !== 'dashboard-records-changed') return;
+    void loadIndex();
+    if (task && currentView === 'detail') void refreshCurrent();
+  });
+  $('delete-btn')?.addEventListener('click', async () => {
+    if (!task || !window.confirm('删除这条操作记录？删除后不可恢复。')) return;
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'dashboard-delete-record', id: task.id });
+      if (!res || !res.ok) throw new Error(res?.error || 'DELETE_FAILED');
+      task = null;
+      stop();
+      setView(detailOrigin);
+      void loadIndex();
+      showToast('已删除记录');
+    } catch (error) {
+      showToast('删除失败：' + (error?.message || '未知错误'));
+    }
+  });
+  $('clear-all')?.addEventListener('click', async () => {
+    if (!window.confirm('清空全部操作记录？删除后不可恢复。')) return;
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'dashboard-clear-records' });
+      if (!res || !res.ok) throw new Error(res?.error || 'CLEAR_FAILED');
+      const target = currentView === 'history' ? 'history' : 'home';
+      task = null;
+      stop();
+      setView(target);
+      void loadIndex();
+      showToast('已清空全部操作记录');
+    } catch (error) {
+      showToast('清空失败：' + (error?.message || '未知错误'));
+    }
   });
   $('recording-toggle')?.addEventListener('click', async () => {
     const want = !recordingEnabled;

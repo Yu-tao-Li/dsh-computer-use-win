@@ -48,8 +48,8 @@ const {
 {
   assert.deepEqual(
     manifest.permissions,
-    ['debugger', 'nativeMessaging', 'tabs', 'storage', 'tabGroups', 'sidePanel', 'alarms', 'unlimitedStorage'],
-    'manifest.json MUST preserve the required permissions plus unlimitedStorage',
+    ['debugger', 'nativeMessaging', 'tabs', 'storage', 'tabGroups', 'sidePanel', 'alarms'],
+    'manifest.json MUST preserve the required permissions',
   );
 
   // Zero eval / new Function / innerHTML / placeholder tokens across owned files

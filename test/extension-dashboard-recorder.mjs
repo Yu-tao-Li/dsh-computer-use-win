@@ -110,11 +110,16 @@ const context = vm.createContext({
   btoa,
   Blob,
   Uint8Array,
+  structuredClone,
   createImageBitmap: async () => ({ width: 640, height: 400, close() {} }),
   OffscreenCanvas: FakeOffscreenCanvas,
 });
 context.globalThis = context;
 const recorderSource = await readExt('task-recorder.js');
+const recordStoreSource = await readExt('record-store.js');
+vm.runInContext(recordStoreSource, context, { filename: 'extension/record-store.js' });
+const store = context.dshRecordStore;
+assert.ok(store && typeof store.putTask === 'function' && typeof store.listIndex === 'function', 'record-store must expose its IndexedDB API');
 vm.runInContext(recorderSource, context, { filename: 'extension/task-recorder.js' });
 const rec = context.dshTaskRecorder;
 assert.ok(rec && typeof rec.start === 'function' && typeof rec.note === 'function', 'task-recorder must expose its API');
@@ -123,7 +128,7 @@ assert.ok(rec && typeof rec.start === 'function' && typeof rec.note === 'functio
 await rec.start(150);
 rec.note(150, 'Input.insertText', { text: 'ignored while off' }, false);
 await sleep(400);
-assert.equal((await local.get('wcuTaskIndex')).wcuTaskIndex, undefined, 'default-off must not create records');
+assert.equal((await store.listIndex()).length, 0, 'default-off must not create records');
 assert.equal(debuggerCalls.length, 0, 'default-off must not capture screenshots');
 await local.set({ wcuRecordingEnabled: true });
 await sleep(0);
@@ -132,11 +137,11 @@ await sleep(0);
 await rec.start(101);
 assert.equal(alarmListeners.length, 1, 'idle sweep alarm listener must be registered');
 await sleep(700);
-let index = (await local.get('wcuTaskIndex')).wcuTaskIndex;
+let index = await store.listIndex();
 assert.equal(Array.isArray(index) && index.length, 1, 'start() must create one index entry');
 assert.equal(index[0].running, true);
 assert.equal(index[0].active, true);
-let task = (await local.get('wcuTask:' + index[0].id))['wcuTask:' + index[0].id];
+let task = await store.getTask(index[0].id);
 assert.ok(task.steps.length >= 1, 'start() must record an initial step');
 assert.match(task.cover || '', /^data:image\/webp;base64,/, 'initial screenshot must be stored as a data URL');
 assert.ok(debuggerCalls.some(c => c.method === 'Page.captureScreenshot' && c.target.tabId === 101));
@@ -146,8 +151,8 @@ rec.note(101, 'Page.navigate', { url: 'https://example.com/next' }, false);
 rec.note(101, 'Input.insertText', { text: 'do not store typed text' }, false);
 rec.note(101, 'Page.navigate', { url: 'https://example.com/child' }, true);
 await sleep(600);
-index = (await local.get('wcuTaskIndex')).wcuTaskIndex;
-task = (await local.get('wcuTask:' + index[0].id))['wcuTask:' + index[0].id];
+index = await store.listIndex();
+task = await store.getTask(index[0].id);
 const labels = task.steps.map(s => s.label);
 assert.ok(labels.includes('打开 example.com/next'), 'navigation must add a step');
 assert.ok(labels.includes('输入文字'), 'text input must add a step');
@@ -178,8 +183,8 @@ disconnectCb?.();
 // ---- DSH detach ends the task record (no idle/resume by tab) ----------------
 await rec.pause(101);
 await sleep(80);
-index = (await local.get('wcuTaskIndex')).wcuTaskIndex;
-task = (await local.get('wcuTask:' + index[0].id))['wcuTask:' + index[0].id];
+index = await store.listIndex();
+task = await store.getTask(index[0].id);
 assert.equal(task.running, false, 'DSH detach must finish the task record');
 assert.equal(task.active, false, 'finished record must be idle');
 assert.equal(index[0].active, false);
@@ -188,8 +193,8 @@ assert.ok(task.endedAt > 0, 'finished record must carry endedAt');
 // ---- tab close finalizes ------------------------------------------------
 tabRemoved[0](101);
 await sleep(300);
-index = (await local.get('wcuTaskIndex')).wcuTaskIndex;
-task = (await local.get('wcuTask:' + index[0].id))['wcuTask:' + index[0].id];
+index = await store.listIndex();
+task = await store.getTask(index[0].id);
 assert.equal(index[0].running, false, 'closing the tab must finish the record');
 assert.equal(task.running, false);
 assert.ok(task.endedAt > 0);
@@ -205,10 +210,10 @@ for (let i = 0; i < 12; i++) {
   await rec.finalize(id);
   await sleep(30);
 }
-index = (await local.get('wcuTaskIndex')).wcuTaskIndex;
+index = await store.listIndex();
 assert.equal(index.length, 13, 'history must retain more than the old 8-record cap');
 assert.equal(index.every(item => !('cover' in item) && typeof item.hasCover === 'boolean'), true, 'every index entry must stay metadata-only');
-assert.equal(index.every(item => local.data.has('wcuTask:' + item.id)), true, 'every indexed record must keep its task data');
+assert.equal((await Promise.all(index.map(item => store.getTask(item.id)))).every(Boolean), true, 'every indexed record must keep its task data');
 
 // ---- turning recording off stops capture and finalizes active sessions -----
 {
@@ -220,7 +225,7 @@ assert.equal(index.every(item => local.data.has('wcuTask:' + item.id)), true, 'e
   await local.set({ wcuRecordingEnabled: false });
   await sleep(900);
   assert.equal(debuggerCalls.length, beforeOff, 'no screenshots may be captured after recording is turned off');
-  const afterOff = (await local.get('wcuTaskIndex')).wcuTaskIndex || [];
+  const afterOff = await store.listIndex();
   const last = afterOff.find(item => item.tabId === 301);
   assert.ok(!last || last.running === false, 'turning recording off must finalize active records');
 }
@@ -236,7 +241,7 @@ assert.equal(index.every(item => local.data.has('wcuTask:' + item.id)), true, 'e
   assert.equal(rec.cancel(302), true, 'cancel() must report the active record');
   await sleep(500);
   assert.equal(debuggerCalls.length, beforeCancel, 'cancel() must not capture a final screenshot');
-  const afterCancel = (await local.get('wcuTaskIndex')).wcuTaskIndex || [];
+  const afterCancel = await store.listIndex();
   const cancelled = afterCancel.find(item => item.tabId === 302);
   assert.ok(cancelled && cancelled.running === false, 'cancelled record must be finalized');
 }
@@ -255,19 +260,19 @@ assert.equal(index.every(item => local.data.has('wcuTask:' + item.id)), true, 'e
   assert.equal(debuggerCalls.filter(c => c.method === 'Page.captureScreenshot').length, beforeSwap, 'owner swap must not capture for the old record');
   rec.note(401, 'Input.insertText', {}, false);
   await sleep(520);
-  let idx = (await local.get('wcuTaskIndex')).wcuTaskIndex;
+  let idx = await store.listIndex();
   const ownerRecords = idx.filter(item => item.tabId === 401);
   assert.equal(ownerRecords.length, 2, 'two owners using the same tab must create two separate records');
   const ownerTasks = [];
   for (const item of ownerRecords) {
-    const t = (await local.get('wcuTask:' + item.id))['wcuTask:' + item.id];
+    const t = await store.getTask(item.id);
     ownerTasks.push(t);
   }
   assert.ok(ownerTasks.some(t => t.hostSessionId === 'client-a' && t.taskId === 'task-1' && t.running === false), 'old owner record must be finished and attributed to client A');
   assert.ok(ownerTasks.some(t => t.hostSessionId === 'client-b' && t.taskId === 'task-2' && t.running === true), 'new owner record must be active and attributed to client B');
   await rec.pause(401);
   await sleep(80);
-  idx = (await local.get('wcuTaskIndex')).wcuTaskIndex;
+  idx = await store.listIndex();
   assert.equal(idx.filter(item => item.tabId === 401).length, 2, 'pause must keep both history records separate');
 
   // Same session/client, new attach (new turn/task) must not append to old record.
@@ -275,14 +280,14 @@ assert.equal(index.every(item => local.data.has('wcuTask:' + item.id)), true, 'e
   await rec.start(402, { hostSessionId: 'client-a', taskId: 'task-1' });
   rec.note(402, 'Input.insertText', {}, false);
   await sleep(450);
-  const firstId = (await local.get('wcuTaskIndex')).wcuTaskIndex.find(item => item.tabId === 402).id;
+  const firstId = (await store.listIndex()).find(item => item.tabId === 402).id;
   const beforePause = debuggerCalls.filter(c => c.method === 'Page.captureScreenshot').length;
   await rec.pause(402);
   assert.equal(debuggerCalls.filter(c => c.method === 'Page.captureScreenshot').length, beforePause, 'detach must not capture a final screenshot');
   await rec.start(402, { hostSessionId: 'client-a', taskId: 'task-1' });
   rec.note(402, 'Input.insertText', {}, false);
   await sleep(450);
-  idx = (await local.get('wcuTaskIndex')).wcuTaskIndex;
+  idx = await store.listIndex();
   const newRecord = idx.find(item => item.tabId === 402);
   assert.notEqual(newRecord.id, firstId, 'a new attach after detach must start a new record even for the same owner/tab');
   await rec.pause(402);
@@ -290,16 +295,17 @@ assert.equal(index.every(item => local.data.has('wcuTask:' + item.id)), true, 'e
 
 // ---- recover(): restart cannot confirm ownership, so finish old running records --
 {
-  await local.set({
-    wcuTaskIndex: [{ id: 'recover1', tabId: 999, title: 'Recover', url: 'https://example.test/recover', startedAt: Date.now() - 5000, endedAt: 0, duration: 0, running: true, active: true, lastActiveAt: Date.now() - 1000, count: 2, hasCover: false }],
-    'wcuTask:recover1': { id: 'recover1', tabId: 999, title: 'Recover', url: 'https://example.test/recover', startedAt: Date.now() - 5000, endedAt: 0, duration: 0, running: true, active: true, steps: [{ t: 0, label: 'a' }, { t: 1, label: 'b' }] },
+  await store.putTask({
+    id: 'recover1', tabId: 999, title: 'Recover', url: 'https://example.test/recover',
+    startedAt: Date.now() - 5000, endedAt: 0, duration: 0, running: true, active: true,
+    lastActiveAt: Date.now() - 1000, steps: [{ t: 0, label: 'a' }, { t: 1, label: 'b' }],
   });
   await rec.recover();
-  const idx = (await local.get('wcuTaskIndex')).wcuTaskIndex;
+  const idx = await store.listIndex();
   const r = idx.find(item => item.id === 'recover1');
   assert.equal(r.running, false, 'recover must finish previously running records');
   assert.ok(r.endedAt > 0);
-  const stored = (await local.get('wcuTask:recover1'))['wcuTask:recover1'];
+  const stored = await store.getTask('recover1');
   assert.equal(stored.running, false);
   assert.equal(stored.active, false);
 }
@@ -320,9 +326,9 @@ assert.equal(index.every(item => local.data.has('wcuTask:' + item.id)), true, 'e
   const fr = canvasOps.fillRects[canvasOps.fillRects.length - 1];
   assert.ok(Math.abs(fr.x - 160) <= 1 && Math.abs(fr.y - 100) <= 1, 'mask x/y must follow the normalized field position');
   assert.ok(Math.abs(fr.w - 321) <= 2 && Math.abs(fr.h - 101) <= 2, 'mask size must cover the normalized field');
-  const maskedIdx = (await local.get('wcuTaskIndex')).wcuTaskIndex;
+  const maskedIdx = await store.listIndex();
   const maskedRec = maskedIdx.find(item => item.tabId === 303);
-  const maskedTask = (await local.get('wcuTask:' + maskedRec.id))['wcuTask:' + maskedRec.id];
+  const maskedTask = await store.getTask(maskedRec.id);
   assert.match(maskedTask.cover || '', /^data:image\/webp;base64,/, 'masked capture must still be saved');
   await rec.finalize(303);
   privacySnapshot = { w: 640, h: 400, sx: 0, sy: 0, rects: [] };
@@ -351,9 +357,75 @@ assert.equal(index.every(item => local.data.has('wcuTask:' + item.id)), true, 'e
   await sleep(30);
 }
 
+// ---- IndexedDB store limits, delete and clear ------------------------------
+{
+  const savedLimits = { ...store.limits };
+  try {
+    await store.clearAll();
+    store.limits.maxRecords = 3;
+    const now = Date.now();
+    for (let i = 0; i < 4; i++) {
+      const id = 'evict' + i;
+      await store.putTask({
+        id, tabId: 600 + i, title: id, url: 'https://example.test/' + i,
+        startedAt: now + i * 1000, endedAt: now + i * 1000 + 10, duration: 10,
+        running: false, active: false, steps: [{ t: 0, label: 'a' }, { t: 1, label: 'b' }],
+      });
+    }
+    let list = await store.listIndex();
+    assert.equal(list.length, 3, 'count limit must evict the oldest record');
+    assert.equal(list.some(item => item.id === 'evict0'), false);
+    assert.equal(list.some(item => item.id === 'evict3'), true);
+
+    await store.clearAll();
+    store.limits.maxRecords = 1024;
+    store.limits.maxBytes = 4096;
+    await store.putTask({
+      id: 'big', tabId: 700, title: 'Big', url: 'https://example.test/big',
+      startedAt: now + 10000, endedAt: now + 10010, duration: 10, running: false, active: false,
+      cover: 'data:image/webp;base64,' + 'x'.repeat(20000),
+      steps: [{ t: 0, label: 'a', img: 'data:image/webp;base64,' + 'y'.repeat(20000) }],
+    });
+    const big = await store.getTask('big');
+    assert.equal(big.cover, null, 'oversized screenshots must be dropped to respect the byte budget');
+    assert.equal((await store.listIndex()).find(item => item.id === 'big').hasCover, false);
+
+    await store.clearAll();
+    store.limits.maxBytes = 512 * 1024 * 1024;
+    await store.putTask({
+      id: 'old', tabId: 701, title: 'Old', url: 'https://example.test/old',
+      startedAt: now - store.limits.maxAgeMs - 5000, endedAt: now - 1000, duration: 10,
+      running: false, active: false, steps: [{ t: 0, label: 'a' }, { t: 1, label: 'b' }],
+    });
+    assert.equal((await store.listIndex()).some(item => item.id === 'old'), false, 'records older than 30 days must not be kept');
+
+    await store.putTask({
+      id: 'keep', tabId: 702, title: 'Keep', url: 'https://example.test/keep',
+      startedAt: now, endedAt: now + 10, duration: 10, running: false, active: false,
+      steps: [{ t: 0, label: 'a' }, { t: 1, label: 'b' }],
+    });
+    await store.deleteTask('keep');
+    assert.equal(await store.getTask('keep'), null, 'single delete must remove the task');
+    assert.equal((await store.listIndex()).length, 0, 'single delete must remove the index entry');
+
+    tabs.set(703, { id: 703, title: 'Clear Test', url: 'https://example.test/clear' });
+    await rec.start(703, { hostSessionId: 'clear', taskId: 'clear' });
+    rec.note(703, 'Input.insertText', {}, false);
+    await sleep(50);
+    const clearRes = await rec.clearAllRecords();
+    assert.equal(clearRes.ok, true);
+    await sleep(180);
+    assert.equal((await store.listIndex()).length, 0, 'clear all must remove every record');
+    assert.equal(await store.getTask('recover1'), null);
+  } finally {
+    Object.assign(store.limits, savedLimits);
+    await store.clearAll();
+  }
+}
+
 // ---- static wiring checks -------------------------------------------------
 const sw = await readExt('sw.js');
-assert.match(sw, /'library-requests\.js',\s*'task-recorder\.js'/, 'sw.js must import task-recorder.js');
+assert.match(sw, /'library-requests\.js',\s*'record-store\.js',\s*'task-recorder\.js'/, 'sw.js must import record-store.js before task-recorder.js');
 assert.match(sw, /dshTaskRecorder\.start\(tabId, \{/);
 assert.match(sw, /isAlive: \(\) => tabs\.has\(tabId\)/);
 assert.match(sw, /dshTaskRecorder\.note\(session\.tabId, method, params \?\? \{\}, Boolean\(session\.child\)\)/);
@@ -362,6 +434,8 @@ assert.match(sw, /dshTaskRecorder\.recover\(\)/);
 assert.match(sw, /port\.name !== 'dsh-dashboard'/);
 assert.match(sw, /message\.type === 'dashboard-stop'/, 'dashboard stop route must exist');
 assert.match(sw, /message\.type === 'dashboard-stop-tab'/, 'single-page stop route must exist');
+assert.match(sw, /message\.type === 'dashboard-delete-record'/, 'single-record delete route must exist');
+assert.match(sw, /message\.type === 'dashboard-clear-records'/, 'clear-all records route must exist');
 assert.match(sw, /async function stopTabByUser\(/, 'single-page stop handler must exist');
 assert.match(sw, /function refuseAfterPageStop\(/, 'per-tab stop guard must exist');
 assert.match(sw, /dshTaskRecorder\.setPrivacyCurtain/, 'sw.js must sync handoff/privacy state into the recorder');
@@ -370,6 +444,9 @@ assert.match(sw, /base \+ '\?view=history'/, 'dashboard sender check must allow 
 const dashboardJs = await readExt('dashboard.js');
 assert.match(dashboardJs, /type: 'dashboard-stop'/, 'dashboard must use the narrow stop message type');
 assert.match(dashboardJs, /type: 'dashboard-stop-tab'/, 'dashboard must send the tab-scoped stop message');
+assert.match(dashboardJs, /type: 'dashboard-delete-record'/, 'dashboard must send the delete-record message');
+assert.match(dashboardJs, /type: 'dashboard-clear-records'/, 'dashboard must send the clear-records message');
+assert.match(dashboardJs, /dshRecordStore\.listIndex\(\)/, 'dashboard index must come from IndexedDB');
 assert.match(dashboardJs, /停止此页/, 'dashboard card stop must be labelled as a single-page stop');
 assert.match(dashboardJs, /RECENT_LIMIT = 9/, 'home must show the latest 9 records');
 assert.match(dashboardJs, /index\.slice\(0, RECENT_LIMIT\)/, 'home list must be limited to RECENT_LIMIT');
@@ -386,12 +463,18 @@ assert.match(dashboardHtml, /dashboard\.html\?view=history/, 'home must link to 
 assert.match(dashboardHtml, /id="recording-banner"/, 'dashboard must show the recording opt-in banner');
 assert.match(dashboardHtml, /id="recording-toggle"/, 'dashboard must offer the recording toggle');
 assert.match(dashboardHtml, /id="stop-btn"[^>]*>停止此页</, 'detail stop must be labelled as a single-page stop');
+assert.match(dashboardHtml, /id="delete-btn"/, 'detail view must offer single-record delete');
+assert.match(dashboardHtml, /id="clear-all"/, 'dashboard must offer clear-all');
+assert.match(dashboardHtml, /src="record-store\.js"/, 'dashboard must load the IndexedDB store');
 const libraryHtml = await readExt('library.html');
 assert.match(libraryHtml, /id="live-recording-card"/, 'side panel must carry the recording card');
 assert.match(libraryHtml, /id="live-recording-toggle"/, 'side panel must carry the recording switch');
 assert.match(libraryHtml, /id="live-recording-privacy"/, 'side panel must explain privacy masking/skipping');
 const taskRecorderSrc = await readExt('task-recorder.js');
-assert.match(taskRecorderSrc, /const MAX_TASKS = 200;/, 'history cap must be raised well beyond 8');
+assert.match(recordStoreSource, /maxRecords:\s*1024/, 'record limit must be 1024');
+assert.match(recordStoreSource, /maxBytes:\s*512 \* 1024 \* 1024/, 'byte limit must be 512MB');
+assert.match(recordStoreSource, /maxAgeMs:\s*30 \* 24 \* 60 \* 60 \* 1000/, 'retention must be 30 days');
+assert.match(recordStoreSource, /indexedDB\.open\(/, 'record-store must use IndexedDB');
 assert.match(taskRecorderSrc, /const THUMB_WIDTH = 1280;/, 'captures must use a sharper 1280px width');
 assert.match(taskRecorderSrc, /quality: 85 \}/, 'step screenshots must be captured at high JPEG quality before shrinking');
 assert.match(taskRecorderSrc, /RECORDING_KEY = 'wcuRecordingEnabled'/);
@@ -399,6 +482,9 @@ assert.match(taskRecorderSrc, /function cancel\(tabId\)/, 'recorder must expose 
 assert.match(taskRecorderSrc, /Runtime\.evaluate/, 'recorder must run a local privacy scan');
 assert.match(taskRecorderSrc, /function setPrivacyCurtain/, 'recorder must accept privacy curtain state');
 assert.match(taskRecorderSrc, /ctx\.fillRect/, 'recorder must black out sensitive rectangles before encoding');
+assert.match(taskRecorderSrc, /async function deleteRecord\(/, 'recorder must expose record deletion');
+assert.match(taskRecorderSrc, /async function clearAllRecords\(/, 'recorder must expose clear-all');
+assert.doesNotMatch(taskRecorderSrc, /wcuTaskIndex/, 'task metadata must not be stored in chrome.storage.local');
 const libraryJs = await readExt('library.js');
 assert.match(libraryJs, /liveStopTask: '停止全部操作'/, 'the author stop button must be labelled as a global stop');
 assert.match(libraryJs, /recordingPrivacyNote:/, 'privacy masking explanation must be localized');
@@ -407,7 +493,8 @@ assert.match(popupHtml, /id="open-dashboard"/, 'popup must offer the dashboard e
 const popupJs = await readExt('popup.js');
 assert.match(popupJs, /chrome\.runtime\.getURL\('dashboard\.html'\)/, 'popup must open the dashboard page');
 const manifest = JSON.parse(await readExt('manifest.json'));
-assert.ok(manifest.permissions.includes('unlimitedStorage'), 'manifest must grant unlimitedStorage for local thumbnails');
+assert.equal(manifest.permissions.includes('unlimitedStorage'), false, 'manifest must not request unlimitedStorage');
+assert.equal([...manifest.permissions].sort().join(','), 'alarms,debugger,nativeMessaging,sidePanel,storage,tabGroups,tabs');
 const zh = JSON.parse(await readExt('_locales/zh_CN/messages.json'));
 const en = JSON.parse(await readExt('_locales/en/messages.json'));
 assert.ok(zh.popup_dashboard?.message && en.popup_dashboard?.message, 'dashboard entry must be localized in both locales');

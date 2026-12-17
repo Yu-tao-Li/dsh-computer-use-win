@@ -61,8 +61,8 @@ function createMemoryStorageArea(initial = {}) {
   assert.equal(manifest.version, '0.2.0');
   assert.deepEqual(
     [...manifest.permissions].sort(),
-    ['alarms', 'debugger', 'nativeMessaging', 'sidePanel', 'storage', 'tabGroups', 'tabs', 'unlimitedStorage'],
-    'Extension 0.2.0 must add only unlimitedStorage (local activity dashboard thumbnails)',
+    ['alarms', 'debugger', 'nativeMessaging', 'sidePanel', 'storage', 'tabGroups', 'tabs'],
+    'Extension 0.2.0 must keep its original seven required permissions',
   );
   assert.deepEqual(
     [...manifest.optional_permissions].sort(),

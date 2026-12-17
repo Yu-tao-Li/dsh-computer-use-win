@@ -33,7 +33,6 @@
     "storage",
     "tabGroups",
     "sidePanel",
-    "alarms",
-    "unlimitedStorage"
+    "alarms"
   ]
 }

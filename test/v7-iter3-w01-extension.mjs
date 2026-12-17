@@ -362,8 +362,8 @@ async function bootSwHarness({ initialTabs } = {}) {
 {
   assert.deepEqual(
     [...manifest.permissions].sort(),
-    ['alarms', 'debugger', 'sidePanel', 'storage', 'tabGroups', 'tabs', 'nativeMessaging', 'unlimitedStorage'].sort(),
-    'manifest.json must preserve the required permissions plus unlimitedStorage',
+    ['alarms', 'debugger', 'sidePanel', 'storage', 'tabGroups', 'tabs', 'nativeMessaging'].sort(),
+    'manifest.json must preserve the required permissions',
   );
   for (const name of ['sw.js', 'debug-policy.js', 'page-operations.js', 'task-downloads.js', 'tab-access.js']) {
     const src = extSources[name];

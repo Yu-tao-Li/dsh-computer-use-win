@@ -100,6 +100,7 @@
   <h1>操作记录</h1>
   <span class="sub">DSH 在浏览器里的操作 · 只在本地保存</span>
   <a id="open-history" class="ghost" href="dashboard.html?view=history" title="查看全部操作历史">查看全部历史 →</a>
+  <button id="clear-all" class="ghost danger" title="清空全部操作记录" hidden>清空全部</button>
   <button id="refresh" class="ghost" title="刷新">刷新</button>
 </header>
 <div id="recording-banner" class="recording-banner" hidden>
@@ -134,6 +135,7 @@
         <div class="meta"><span id="d-time"></span><span id="d-duration"></span><span id="d-count"></span></div>
       </div>
       <div class="detail-actions">
+        <button id="delete-btn" class="ghost danger" hidden title="删除这条操作记录">删除记录</button>
         <button id="watch-btn" class="ghost" hidden>Watch</button>
         <button id="stop-btn" class="ghost danger" hidden title="停止 DSH 对此页面的控制（本轮停止；其他页权限保留，下一轮自动恢复）">停止此页</button>
       </div>
@@ -160,6 +162,7 @@
   </section>
 </main>
 <div id="action-toast" class="action-toast" role="status" aria-live="polite" hidden></div>
+<script src="record-store.js"></script>
 <script src="dashboard.js"></script>
 </body>
 </html>

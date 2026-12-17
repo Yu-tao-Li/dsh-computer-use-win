@@ -21,6 +21,7 @@ importScripts(
   'browser-tools.js',
   'task-downloads.js',
   'library-requests.js',
+  'record-store.js',
   'task-recorder.js'
 );
 const HOST = 'com.dsh.computer_use';
@@ -4543,6 +4544,25 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         error => reply({ ok: false, error: error?.code || error?.message || 'STOP_TAB_FAILED' }),
       );
       return true;
+  }
+  if (message.type === 'dashboard-delete-record' && isTrustedDashboardSender(sender)) {
+    const id = typeof message.id === 'string' ? message.id.trim() : '';
+    if (!id || id.length > 128) {
+      reply({ ok: false, error: 'INVALID_ID' });
+      return true;
+    }
+    dshTaskRecorder.deleteRecord(id).then(
+      result => reply(result),
+      error => reply({ ok: false, error: error?.code || error?.message || 'DELETE_FAILED' }),
+    );
+    return true;
+  }
+  if (message.type === 'dashboard-clear-records' && isTrustedDashboardSender(sender)) {
+    dshTaskRecorder.clearAllRecords().then(
+      result => reply(result),
+      error => reply({ ok: false, error: error?.code || error?.message || 'CLEAR_FAILED' }),
+    );
+    return true;
   }
   if (!TRUSTED_UI_TYPES.has(message.type)) return;
   handleTrustedUiMessage(message, sender).then(
