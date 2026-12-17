@@ -338,6 +338,7 @@ function sanitizeHostDiagEntry(raw) {
   if (typeof raw.errorCode === 'string' && EXT_ERROR_CODES.has(raw.errorCode)) entry.errorCode = raw.errorCode;
   if (Number.isSafeInteger(raw.win32Error) && raw.win32Error > 0 && raw.win32Error <= 0xFFFF) entry.win32Error = raw.win32Error;
   if (Number.isSafeInteger(raw.repeats) && raw.repeats > 0) entry.repeats = raw.repeats;
+  if (typeof raw.elevated === 'boolean') entry.elevated = raw.elevated;
   return entry;
 }
 

@@ -3163,6 +3163,176 @@ public static class WindowsComputerUseNative {
       CloseClipboard();
     }
   }
+
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(
+    string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes,
+    uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafeFileHandle pipe, out uint serverProcessId);
+
+  [DllImport("advapi32.dll", SetLastError = true)]
+  private static extern uint GetSecurityInfo(
+    Microsoft.Win32.SafeHandles.SafeFileHandle handle, int objectType, uint securityInfo,
+    out IntPtr ppsidOwner, out IntPtr ppsidGroup, out IntPtr ppDacl, out IntPtr ppSacl, out IntPtr ppSecurityDescriptor);
+
+  [DllImport("advapi32.dll", SetLastError = true)]
+  private static extern uint SetSecurityInfo(
+    Microsoft.Win32.SafeHandles.SafeFileHandle handle, int objectType, uint securityInfo,
+    IntPtr psidOwner, IntPtr psidGroup, IntPtr pDacl, IntPtr pSacl);
+
+  [DllImport("advapi32.dll", SetLastError = true)]
+  private static extern uint GetSecurityDescriptorLength(IntPtr pSecurityDescriptor);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern IntPtr LocalFree(IntPtr hMem);
+
+  private static bool IsValidLocalNamedPipePath(string pipePath) {
+    const string prefix = @"\\.\pipe\";
+    if (String.IsNullOrEmpty(pipePath) || !pipePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+    string name = pipePath.Substring(prefix.Length);
+    if (name.Length < 1 || name.Length > 128 || name == "." || name == ".." || name.IndexOf("..", StringComparison.Ordinal) >= 0) return false;
+    for (int i = 0; i < name.Length; i++) {
+      char ch = name[i];
+      bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-';
+      if (!ok) return false;
+    }
+    return true;
+  }
+
+  private static System.Security.AccessControl.CommonSecurityDescriptor ReadPipeDaclFromHandle(
+    Microsoft.Win32.SafeHandles.SafeFileHandle handle, out uint win32Error) {
+    win32Error = 0u;
+    IntPtr o, g, d, s, sd;
+    uint rc = GetSecurityInfo(handle, 6, 0x00000004u, out o, out g, out d, out s, out sd);
+    if (rc != 0u) {
+      win32Error = rc;
+      return null;
+    }
+    if (sd == IntPtr.Zero) {
+      win32Error = 87u;
+      return null;
+    }
+    try {
+      int len = (int)GetSecurityDescriptorLength(sd);
+      if (len <= 0) {
+        win32Error = 87u;
+        return null;
+      }
+      byte[] raw = new byte[len];
+      Marshal.Copy(sd, raw, 0, len);
+      return new System.Security.AccessControl.CommonSecurityDescriptor(false, false, raw, 0);
+    } finally {
+      LocalFree(sd);
+    }
+  }
+
+  // Ensures the current Windows user SID has minimal client read/write access (0x0012019B)
+  // on a named pipe owned by expectedPid, without granting FILE_CREATE_PIPE_INSTANCE (0x4),
+  // DELETE/WRITE_DAC/WRITE_OWNER, lowering MIC/SACL, removing Deny ACEs, or loosening WD/AN.
+  public static string EnsureCurrentUserNamedPipeAccess(string pipePath, uint expectedPid) {
+    // FILE_READ_DATA|FILE_WRITE_DATA|FILE_READ_EA|FILE_WRITE_EA|FILE_READ_ATTRIBUTES|FILE_WRITE_ATTRIBUTES|READ_CONTROL|SYNCHRONIZE
+    const int ClientAccessMask = 0x0012019B;
+    // FILE_WRITE_DATA|FILE_CREATE_PIPE_INSTANCE|FILE_WRITE_EA|FILE_WRITE_ATTRIBUTES|DELETE|WRITE_DAC|WRITE_OWNER
+    const int BroadWriteBits = 0x000D0116;
+    const uint DesiredAccess = 0x00040000u | 0x00020000u | 0x00000080u; // WRITE_DAC | READ_CONTROL | FILE_READ_ATTRIBUTES
+    const uint ShareMode = 1u | 2u; // FILE_SHARE_READ | FILE_SHARE_WRITE
+    const uint OpenExisting = 3u;
+    const uint Flags = 0x00100000u; // SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS
+
+    if (!IsValidLocalNamedPipePath(pipePath)) return "invalid_pipe";
+    if (expectedPid == 0u) return "invalid_pid";
+
+    using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent()) {
+      var userSid = identity.User;
+      if (userSid == null) return "no_user_sid";
+      var everyoneSid = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.WorldSid, null);
+      var anonSid = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.AnonymousSid, null);
+
+      using (var handle = CreateFileW(pipePath, DesiredAccess, ShareMode, IntPtr.Zero, OpenExisting, Flags, IntPtr.Zero)) {
+        if (handle.IsInvalid) {
+          return "open_failed:" + Marshal.GetLastWin32Error().ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        uint serverPid;
+        if (!GetNamedPipeServerProcessId(handle, out serverPid)) {
+          return "pid_query_failed:" + Marshal.GetLastWin32Error().ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        if (serverPid != expectedPid) {
+          return "pid_mismatch";
+        }
+
+        uint readErr;
+        var csd = ReadPipeDaclFromHandle(handle, out readErr);
+        if (csd == null) {
+          return "read_dacl_failed:" + readErr.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        if (csd.DiscretionaryAcl == null) {
+          return "null_dacl_refused";
+        }
+
+        int userAllowedMask = 0;
+        for (int i = 0; i < csd.DiscretionaryAcl.Count; i++) {
+          var ace = csd.DiscretionaryAcl[i] as System.Security.AccessControl.CommonAce;
+          if (ace == null) continue;
+          if ((ace.AceFlags & System.Security.AccessControl.AceFlags.InheritOnly) != 0) continue;
+          if (!ace.SecurityIdentifier.Equals(userSid)) continue;
+          if (ace.AceType == System.Security.AccessControl.AceType.AccessDenied && (ace.AccessMask & ClientAccessMask) != 0) {
+            return "explicit_deny_preserved";
+          }
+          if (ace.AceType == System.Security.AccessControl.AceType.AccessAllowed) {
+            userAllowedMask |= ace.AccessMask;
+          }
+        }
+        if ((userAllowedMask & ClientAccessMask) == ClientAccessMask) {
+          return "already_allowed";
+        }
+
+        csd.DiscretionaryAcl.AddAccess(
+          System.Security.AccessControl.AccessControlType.Allow,
+          userSid,
+          ClientAccessMask,
+          System.Security.AccessControl.InheritanceFlags.None,
+          System.Security.AccessControl.PropagationFlags.None);
+        byte[] daclBytes = new byte[csd.DiscretionaryAcl.BinaryLength];
+        csd.DiscretionaryAcl.GetBinaryForm(daclBytes, 0);
+
+        GCHandle pin = GCHandle.Alloc(daclBytes, GCHandleType.Pinned);
+        try {
+          uint setRc = SetSecurityInfo(handle, 6, 0x00000004u, IntPtr.Zero, IntPtr.Zero, pin.AddrOfPinnedObject(), IntPtr.Zero);
+          if (setRc != 0u) {
+            return "set_dacl_failed:" + setRc.ToString(System.Globalization.CultureInfo.InvariantCulture);
+          }
+        } finally {
+          pin.Free();
+        }
+
+        uint verifyErr;
+        var verified = ReadPipeDaclFromHandle(handle, out verifyErr);
+        if (verified == null || verified.DiscretionaryAcl == null) {
+          return "verify_read_failed:" + verifyErr.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        int verifiedMask = 0;
+        for (int i = 0; i < verified.DiscretionaryAcl.Count; i++) {
+          var ace = verified.DiscretionaryAcl[i] as System.Security.AccessControl.CommonAce;
+          if (ace == null) continue;
+          if ((ace.AceFlags & System.Security.AccessControl.AceFlags.InheritOnly) != 0) continue;
+          if (ace.AceType == System.Security.AccessControl.AceType.AccessAllowed) {
+            if ((ace.SecurityIdentifier.Equals(everyoneSid) || ace.SecurityIdentifier.Equals(anonSid)) && (ace.AccessMask & BroadWriteBits) != 0) {
+              return "verify_broad_write_refused";
+            }
+            if (ace.SecurityIdentifier.Equals(userSid)) {
+              verifiedMask |= ace.AccessMask;
+            }
+          }
+        }
+        if ((verifiedMask & ClientAccessMask) != ClientAccessMask) {
+          return "verify_missing_access";
+        }
+        return "updated";
+      }
+    }
+  }
 }
 
 // Low disruption (the default work mode) borrows the pointer and keyboard for

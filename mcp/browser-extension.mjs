@@ -7,8 +7,11 @@
 // DevTools protocol message, the same as on a browser's own WebSocket.
 // In v0.7.0 / Extension 0.2.0, the Node-side server also accepts authenticated
 // Secondary sessions (role: 'secondary') with Per-Tab mutex & borrow isolation.
+import { execFile } from 'node:child_process';
 import net from 'node:net';
+import path from 'node:path';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import '../extension/page-operations.js';
 import {
   BROKER_ERROR_CODES,
@@ -566,6 +569,113 @@ const sameMac = (given, expected) => {
 // stopping, or a second DSH runs), it retries until that one lets go — or when
 // enableBrokerMux is true, attaches as an authenticated Secondary over the pipe.
 const STATUS_DEDUPE_MS = 60000;
+const PIPE_ACL_TIMEOUT_MS = 10000;
+const LOCAL_NAMED_PIPE_RE = /^\\\\\.\\pipe\\([A-Za-z0-9._-]{1,128})$/;
+const PIPE_ACL_HELPER_SCRIPT = fileURLToPath(new URL('../scripts/harden-named-pipe.ps1', import.meta.url));
+const PIPE_ACL_OK_STATUSES = new Set(['updated', 'already_allowed', 'already_standard']);
+const PIPE_ACL_SAFE_CODE_RE = /^[a-z_]+(?::\d{1,5})?$/;
+
+function isLocalNamedPipePath(pipePath) {
+  if (typeof pipePath !== 'string') return false;
+  const match = LOCAL_NAMED_PIPE_RE.exec(pipePath);
+  if (!match) return false;
+  const name = match[1];
+  return name !== '.' && name !== '..' && !name.includes('..');
+}
+
+function buildPs51PipeAclEnv(baseEnv = process.env) {
+  const merged = {};
+  let rawModulePath = '';
+  for (const [key, value] of Object.entries(baseEnv || {})) {
+    if (value === undefined) continue;
+    if (/^psmodulepath$/i.test(key)) {
+      rawModulePath = rawModulePath ? `${rawModulePath};${value}` : String(value);
+      continue;
+    }
+    merged[key] = value;
+  }
+  const systemRoot = merged.SystemRoot || merged.WINDIR || process.env.SystemRoot || 'C:\\Windows';
+  const winPs51Modules = path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules');
+  const seen = new Set();
+  const cleaned = [];
+  for (const part of rawModulePath.split(';')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const norm = trimmed.replace(/\//g, '\\').replace(/\\+$/, '');
+    if (/\\powershell\\7(?:[-.][^\\]*)?(?:\\|$)/i.test(norm)
+      || /\\(?:documents|program files(?: \(x86\))?|programdata)\\powershell\\modules(?:\\|$)/i.test(norm)
+      || /(?:^|\\)powershell\\modules(?:\\|$)/i.test(norm)) {
+      continue;
+    }
+    const key = norm.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(trimmed);
+  }
+  const winKey = winPs51Modules.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+  if (!seen.has(winKey)) cleaned.push(winPs51Modules);
+  merged.PSModulePath = cleaned.join(';');
+  return merged;
+}
+
+// Ensures same-user non-elevated extension hosts can connect when the primary
+// server runs elevated, without loosening WD/AN or blocking primary listening.
+function ensureCurrentUserPipeAccess(pipePath, { expectedPid = process.pid, signal, helperScript = PIPE_ACL_HELPER_SCRIPT, timeoutMs = PIPE_ACL_TIMEOUT_MS } = {}) {
+  if (process.platform !== 'win32' || !isLocalNamedPipePath(pipePath)) {
+    return Promise.resolve({ ok: true, status: 'not_applicable' });
+  }
+  if (!Number.isSafeInteger(expectedPid) || expectedPid <= 0) {
+    return Promise.resolve({ ok: false, status: 'degraded', code: 'invalid_pid' });
+  }
+  if (signal?.aborted) {
+    return Promise.resolve({ ok: false, status: 'aborted' });
+  }
+  const systemRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+  const powershell = path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  return new Promise(resolve => {
+    const child = execFile(
+      powershell,
+      ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', helperScript, '-PipePath', pipePath, '-ExpectedPid', String(expectedPid)],
+      {
+        windowsHide: true,
+        encoding: 'utf8',
+        timeout: timeoutMs,
+        env: buildPs51PipeAclEnv(process.env),
+        ...(signal ? { signal } : {}),
+      },
+      (error, stdout) => {
+        if (signal?.aborted || error?.name === 'AbortError' || error?.code === 'ABORT_ERR') {
+          resolve({ ok: false, status: 'aborted' });
+          return;
+        }
+        const lines = String(stdout ?? '').trim().split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+        const lastLine = lines.length ? lines[lines.length - 1] : '';
+        if (lastLine) {
+          try {
+            const parsed = JSON.parse(lastLine);
+            if (parsed && typeof parsed === 'object') {
+              if (parsed.ok === true && PIPE_ACL_OK_STATUSES.has(parsed.status)) {
+                resolve({ ok: true, status: parsed.status });
+                return;
+              }
+              const code = typeof parsed.code === 'string' && PIPE_ACL_SAFE_CODE_RE.test(parsed.code)
+                ? parsed.code
+                : 'helper_failed';
+              resolve({ ok: false, status: 'degraded', code });
+              return;
+            }
+          } catch { }
+        }
+        if (error?.killed && error?.signal) {
+          resolve({ ok: false, status: 'degraded', code: 'helper_timeout' });
+          return;
+        }
+        resolve({ ok: false, status: 'degraded', code: 'helper_failed' });
+      },
+    );
+    child.unref?.();
+  });
+}
 
 export function serveExtension({
   pipe,
@@ -588,6 +698,19 @@ export function serveExtension({
   let lastHandshakeKey = null, lastHandshakeAt = -STATUS_DEDUPE_MS;
   let role = 'idle';
   let secondaryBroker = null;
+  let listenGen = 0;
+  let pipeAclAbort = null;
+  let pipeAclState = null;
+  let pipeAclPromise = Promise.resolve(null);
+
+  const cancelPipeAcl = () => {
+    listenGen++;
+    if (pipeAclAbort) {
+      const ac = pipeAclAbort;
+      pipeAclAbort = null;
+      try { ac.abort(); } catch { }
+    }
+  };
 
   const ownSessionId = String(hostSessionId || '').trim() || `primary-${randomBytes(6).toString('hex')}`;
   let ownIdentity = sanitizeBrokerHostIdentity(hostIdentity) ?? DEFAULT_PRIMARY_IDENTITY;
@@ -1486,6 +1609,7 @@ export function serveExtension({
       },
       onStatus: st => {
         if (st?.role === 'secondary' && st?.state === 'connected') {
+          cancelPipeAcl();
           role = 'secondary';
           emitStatus({
             state: 'connected',
@@ -1521,15 +1645,29 @@ export function serveExtension({
       const reason = err?.code === BROKER_ERROR_CODES.EXTENSION_PIPE_HELD_BY_OTHER_SESSION
         ? BROKER_ERROR_CODES.EXTENSION_PIPE_HELD_BY_OTHER_SESSION
         : undefined;
-      emitStatus({ state: 'retrying', errorCode: 'EADDRINUSE', ...(reason ? { reason } : {}) });
+      const retryErrorCode = err?.causeCode === 'EACCES' || err?.causeCode === 'EPERM' ? 'EACCES' : 'EADDRINUSE';
+      emitStatus({ state: 'retrying', errorCode: retryErrorCode, ...(reason ? { reason } : {}) });
       scheduleRetry(retryMs);
     }
   };
 
   server.on('listening', () => {
     if (closed) return;
+    cancelPipeAcl();
+    const gen = listenGen;
     role = 'primary';
     emitStatus({ state: 'listening', role: 'primary' });
+    const ac = new AbortController();
+    pipeAclAbort = ac;
+    pipeAclPromise = ensureCurrentUserPipeAccess(pipe, {
+      expectedPid: process.pid,
+      signal: ac.signal,
+    }).then(result => {
+      if (pipeAclAbort === ac) pipeAclAbort = null;
+      if (closed || gen !== listenGen || role !== 'primary') return result;
+      pipeAclState = result;
+      return result;
+    });
   });
   server.on('error', error => {
     if (closed) return;
@@ -1550,6 +1688,7 @@ export function serveExtension({
   server.close = (...args) => {
     closed = true;
     role = 'closed';
+    cancelPipeAcl();
     clearTimeout(retry);
     closeAllProxiedBrowsers();
     if (secondaryBroker) {
@@ -1568,5 +1707,7 @@ export function serveExtension({
   };
   server.broker = brokerApi;
   server.setHostIdentity = setHostIdentity;
+  Object.defineProperty(server, 'pipeAclReady', { get: () => pipeAclPromise, enumerable: false });
+  Object.defineProperty(server, 'pipeAclState', { get: () => pipeAclState, enumerable: false });
   return server;
 }
