@@ -122,6 +122,10 @@ export class FirefoxExtensionBrowser {
     this.status = 'connected';
     this.product = extension.product || 'Firefox';
     this.extensionVersion = extension.version || '0.2.0';
+    this.extension = { ...extension };
+    this.grantedOptionalPermissions = Array.isArray(extension.grantedOptionalPermissions)
+      ? [...extension.grantedOptionalPermissions]
+      : [];
     this.negotiatedCaps = negotiatedCaps;
     this.extCaps = {
       taskBorrow: negotiatedCaps?.taskBorrow ? 1 : (extension.taskBorrow === 1 ? 1 : 0),
@@ -212,6 +216,21 @@ export class FirefoxExtensionBrowser {
       }
     } else if (method === 'Target.targetInfoChanged' && params?.targetInfo?.targetId) {
       this._upsertTarget(params.targetInfo);
+    } else if (method === 'DSH.capabilitiesUpdated' && params && typeof params === 'object') {
+      if (Array.isArray(params.grantedOptionalPermissions)) {
+        this.grantedOptionalPermissions = params.grantedOptionalPermissions.filter(p => typeof p === 'string');
+        this.extension.grantedOptionalPermissions = [...this.grantedOptionalPermissions];
+        if (this.negotiatedCaps && typeof this.negotiatedCaps === 'object') {
+          const optSet = new Set(this.grantedOptionalPermissions);
+          this.negotiatedCaps = Object.freeze({
+            ...this.negotiatedCaps,
+            downloadTracking: optSet.has('downloads') && (params.downloadTracking === 1 || this.extension.downloadTracking === 1),
+            contextInbox: optSet.has('contextMenus') && (params.contextInbox === 1 || this.extension.contextInbox === 1),
+          });
+        }
+      }
+      if (params.downloadTracking === 0 || params.downloadTracking === 1) this.extension.downloadTracking = params.downloadTracking;
+      if (params.contextInbox === 0 || params.contextInbox === 1) this.extension.contextInbox = params.contextInbox;
     }
     this._onEvent?.(method, params, this);
   }
@@ -437,6 +456,7 @@ export class FirefoxExtensionBrowser {
         transport: 'webext',
         browser: this.key,
         browserTab: tab.key,
+        tab: { id: tab.key, title: tab.title, url: safeUrl, browser: this.key },
         url: safeUrl,
         title: tab.title,
         viewport: res.viewport || null,
@@ -453,6 +473,7 @@ export class FirefoxExtensionBrowser {
     const res = await this._invokeRpc('FX.content', { targetId: tab.targetId, maxChars });
     if (res.url) tab.url = res.url;
     if (res.title !== undefined) tab.title = res.title;
+    const safeUrl = redactUrl(tab.url);
     return {
       meta: {
         ok: true,
@@ -461,7 +482,8 @@ export class FirefoxExtensionBrowser {
         transport: 'webext',
         browser: this.key,
         browserTab: tab.key,
-        url: redactUrl(tab.url),
+        tab: { id: tab.key, title: tab.title, url: safeUrl, browser: this.key },
+        url: safeUrl,
         title: tab.title,
         truncated: Boolean(res.truncated),
       },
@@ -645,12 +667,18 @@ export class FirefoxExtensionBrowser {
 
     switch (action) {
       case 'snapshot':
-      case 'accessibility_tree': {
-        if (action === 'snapshot' && (args.format === 'content' || args.content === true)) {
-          return this._observeContent(tab, { maxChars: args.maxChars });
+      case 'accessibility_tree':
+      case 'tree': {
+        const wantContent = args.viewMode === 'content' || args.format === 'content' || args.content === true;
+        if (wantContent) {
+          const obs = await this._observeContent(tab, { maxChars: args.maxChars });
+          obs.meta.action = action;
+          obs.meta.viewMode = 'content';
+          return obs;
         }
         const obs = await this._observeOutline(tab, { maxNodes: args.maxNodes });
         obs.meta.action = action;
+        if (args.viewMode) obs.meta.viewMode = args.viewMode;
         if (args.screenshot === true) {
           const shot = await this._invokeRpc('FX.screenshot', { targetId: tab.targetId, format: 'png' });
           return {
@@ -1006,8 +1034,8 @@ export class FirefoxExtensionBrowser {
           targetId: tab.targetId,
           direction: args.direction,
           amount: args.amount,
-          dx: args.dx,
-          dy: args.dy,
+          dx: args.dx ?? args.deltaX,
+          dy: args.dy ?? args.deltaY,
           intoView: args.intoView === true,
         };
         if (elemMatch && elemMatch[2] !== 'address') {
@@ -1090,6 +1118,9 @@ export class FirefoxExtensionBrowser {
           if (!textNeedle) fail('INVALID_ARGUMENTS', 'wait_for condition "text" requires query or text.');
           expectParams.text = textNeedle;
           if (args.rowText) expectParams.rowText = args.rowText;
+          else if (!(elemMatch && elemMatch[2] !== 'address') && !args.role && !args.controlType) {
+            expectParams.textScan = true;
+          }
         } else if (cond === 'element') {
           const q = args.query ?? args.text ?? args.name;
           const r = args.controlType ?? args.role;
@@ -1111,12 +1142,57 @@ export class FirefoxExtensionBrowser {
           this._applyRef(expectParams, entry);
         }
         const effectiveCond = cond || (expectParams.urlContains ? 'url' : (expectParams.role ? 'element' : 'text'));
+        const singleProbe = timeoutMs === 0;
+        const makeTimeoutResult = (res = null) => ({
+          meta: {
+            ok: false,
+            action: 'wait_for',
+            channel: 'browser',
+            backend: 'firefox_webext',
+            transport: 'webext',
+            browserTab: tab.key,
+            tab: { id: tab.key, title: tab.title, url: redactUrl(tab.url), browser: this.key },
+            condition: effectiveCond,
+            appear,
+            matched: false,
+            verification: 'timeout',
+            ...(res?.inconclusive ? { inconclusive: true } : {}),
+            elapsedMs: Date.now() - started,
+            ...(effectiveCond === 'url' ? { url: redactUrl(res?.actualUrl || tab.url) } : {}),
+          },
+          text: `Condition not observed within ${timeoutMs}ms on Firefox tab ${tab.key}.`,
+        });
+        let probeCount = 0;
         for (;;) {
           if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled');
           if (tab.closed) fail('BROWSER_TAB_CLOSED', 'The page closed while waiting.');
-          const res = await this._invokeRpc('FX.expect', expectParams);
+          const remainingBefore = deadline - Date.now();
+          if (!singleProbe && probeCount > 0 && remainingBefore <= 0) {
+            return makeTimeoutResult();
+          }
+          const rpcBudgetMs = singleProbe
+            ? Math.max(50, Math.min(DEFAULT_RPC_TIMEOUT_MS, Number.isFinite(requestDeadline) ? Math.max(50, requestDeadline - Date.now()) : DEFAULT_RPC_TIMEOUT_MS))
+            : Math.max(25, Math.min(DEFAULT_RPC_TIMEOUT_MS, remainingBefore));
+          probeCount += 1;
+          let res;
+          try {
+            res = await this._invokeRpc('FX.expect', expectParams, rpcBudgetMs);
+          } catch (err) {
+            if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled');
+            if (tab.closed) fail('BROWSER_TAB_CLOSED', 'The page closed while waiting.');
+            if (!singleProbe && extractErrorCode(err, '') === 'BROWSER_TIMEOUT' && Date.now() >= deadline) {
+              return makeTimeoutResult();
+            }
+            throw err;
+          }
+          // Re-check cancellation, tab closure, and deadline BEFORE trusting a slow RPC response.
+          if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled');
+          if (tab.closed) fail('BROWSER_TAB_CLOSED', 'The page closed while waiting.');
           if (res.url) tab.url = res.url;
           if (res.title !== undefined) tab.title = res.title;
+          if (!singleProbe && Date.now() > deadline) {
+            return makeTimeoutResult(res);
+          }
           if (res.passed) {
             return {
               meta: {
@@ -1137,26 +1213,12 @@ export class FirefoxExtensionBrowser {
               text: 'Condition observed.',
             };
           }
+          if (singleProbe) {
+            return makeTimeoutResult(res);
+          }
           const remaining = deadline - Date.now();
           if (remaining <= 0) {
-            return {
-              meta: {
-                ok: false,
-                action: 'wait_for',
-                channel: 'browser',
-                backend: 'firefox_webext',
-                transport: 'webext',
-                browserTab: tab.key,
-                tab: { id: tab.key, title: tab.title, url: redactUrl(tab.url), browser: this.key },
-                condition: effectiveCond,
-                appear,
-                matched: false,
-                verification: 'timeout',
-                elapsedMs: Date.now() - started,
-                ...(effectiveCond === 'url' ? { url: redactUrl(res.actualUrl || tab.url) } : {}),
-              },
-              text: `Condition not observed within ${timeoutMs}ms on Firefox tab ${tab.key}.`,
-            };
+            return makeTimeoutResult(res);
           }
           await delay(Math.min(intervalMs, remaining));
         }

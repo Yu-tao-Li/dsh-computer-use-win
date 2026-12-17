@@ -203,6 +203,8 @@ async function runOfflineTests() {
   const rpcLog = [];
   const navigatedTargets = [];
   let createdCount = 0;
+  let expectDelayMs = 0;
+  let onExpectInvoke = null;
 
   extSocket.onmessage = (line) => {
     const msg = JSON.parse(line);
@@ -258,6 +260,11 @@ async function runOfflineTests() {
       case 'FX.scroll':
         return ok({ ok: true, before: { x: 0, y: 0 }, after: { x: 0, y: 400 }, moved: true, atTop: false, atBottom: false });
       case 'FX.expect':
+        if (onExpectInvoke) onExpectInvoke();
+        if (expectDelayMs > 0) {
+          setTimeout(() => ok({ passed: true, visible: true }), expectDelayMs);
+          return;
+        }
         return ok({ passed: true, visible: true });
       case 'FX.navigate':
         navigatedTargets.push({ targetId: msg.params.targetId, url: msg.params.url });
@@ -274,7 +281,8 @@ async function runOfflineTests() {
   const fx = new FirefoxExtensionBrowser({
     socket: hostSocket,
     key: 'bfxmock0000000001',
-    extension: { version: '0.2.0', product: 'Firefox', transport: 'webext', librarySearch: 1 },
+    extension: { version: '0.2.0', product: 'Firefox', transport: 'webext', librarySearch: 1, downloadTracking: 1, grantedOptionalPermissions: ['downloads'] },
+    negotiatedCaps: negotiateExtensionCapabilities({ version: '0.2.0', product: 'Firefox', transport: 'webext', tabPolicy: 1, downloadTracking: 1 }, ['downloads']),
   });
 
   const desc = await fx.describeForListWindows();
@@ -347,6 +355,30 @@ async function runOfflineTests() {
 
   const focused = await fx.focusTab(tabKey);
   assert.equal(focused.focused, true);
+
+  // Verify P2-1: wait_for honors remaining budget on slow RPC, honors mid-flight cancellation, and preserves timeoutMs:0 single-probe semantics!
+  expectDelayMs = 260;
+  const slowTimeout = await fx.run('wait_for', { browserTab: tabKey, condition: 'text', query: 'Mock', timeoutMs: 90 });
+  assert.equal(slowTimeout.meta.ok, false);
+  assert.equal(slowTimeout.meta.verification, 'timeout');
+  const cancelReq = { cancelled: false };
+  onExpectInvoke = () => { setTimeout(() => { cancelReq.cancelled = true; }, 40); };
+  await assert.rejects(
+    fx.run('wait_for', { browserTab: tabKey, condition: 'text', query: 'Mock', timeoutMs: 2000 }, cancelReq),
+    /COMPUTER_USE_CANCELLED/,
+  );
+  onExpectInvoke = null;
+  expectDelayMs = 0;
+  const singleProbeRes = await fx.run('wait_for', { browserTab: tabKey, condition: 'text', query: 'Mock', timeoutMs: 0 });
+  assert.equal(singleProbeRes.meta.ok, true);
+  assert.equal(singleProbeRes.meta.verification, 'observed');
+
+  // Verify P2-2: live DSH.capabilitiesUpdated event hot-updates negotiatedCaps & grantedOptionalPermissions!
+  assert.equal(fx.negotiatedCaps.downloadTracking, true);
+  extSocket.sendObject({ method: 'DSH.capabilitiesUpdated', params: { grantedOptionalPermissions: [], downloadTracking: 0, contextInbox: 0 } });
+  await delay(20);
+  assert.equal(fx.negotiatedCaps.downloadTracking, false);
+  assert.deepEqual(fx.grantedOptionalPermissions, []);
 
   const closed = await fx.run('close_window', { browserTab: tabKey });
   assert.equal(closed.meta.closed, true);
@@ -522,6 +554,8 @@ async function runLiveFirefoxTest(firefoxExe) {
     <button id="tap-b" type="button">TapTest</button>
     <button id="tap-c" type="button">TapTest</button>
   </div>
+  <p id="long-para">TextStart ${'Reading '.repeat(32)}TextEndD7</p>
+  <button id="hide-long-para" type="button">HideLongPara</button>
   <input id="file-up" type="file" aria-label="附件上传">
   <label><input id="chk" type="checkbox"> 仅看有效订单</label>
   <select id="sel" aria-label="排序"><option value="asc">时间升序</option><option value="desc">时间降序</option></select>
@@ -566,6 +600,9 @@ async function runLiveFirefoxTest(firefoxExe) {
         fetch('/tap/' + tag).catch(() => {});
       });
     }
+    document.getElementById('hide-long-para').addEventListener('click', () => {
+      document.getElementById('long-para')?.remove();
+    });
   </script>
 </body></html>`);
     });
@@ -986,6 +1023,40 @@ async function runLiveFirefoxTest(firefoxExe) {
     assertWaitOk(await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'url', query: '127.0.0.1', timeoutMs: 2000 }), 'url');
     const netIdleWait = await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'network_idle', timeoutMs: 500 });
     assert.equal(netIdleWait.isError, true, 'network_idle must fail explicitly on Firefox WebExtension tabs');
+
+    // Verify Codex P1-2 (d7d9110): public MCP accessibility_tree (action:'tree') + snapshot(viewMode:'content') with secret redaction!
+    const treeDefault = await mcp.call('windows_computer_use_accessibility_tree', { browserTab: mcpTabKey });
+    assert.notEqual(treeDefault.isError, true, `MCP accessibility_tree default failed: ${JSON.stringify(treeDefault)}`);
+    const treeDefaultText = treeDefault?.content?.map(c => c.text || '').join('\n') || '';
+    assert.ok(treeDefaultText.includes('关键词') && !treeDefaultText.includes('NESTED-OTP-554433') && !treeDefaultText.includes('super-secret-value'));
+
+    const treeContent = await mcp.call('windows_computer_use_accessibility_tree', { browserTab: mcpTabKey, viewMode: 'content' });
+    assert.notEqual(treeContent.isError, true, `MCP accessibility_tree viewMode:content failed: ${JSON.stringify(treeContent)}`);
+    const treeContentText = treeContent?.content?.map(c => c.text || '').join('\n') || '';
+    assert.ok(treeContentText.includes('TextEndD7'), 'accessibility_tree(viewMode:content) must include full paragraph tail TextEndD7');
+    assert.ok(!treeContentText.includes('NESTED-OTP-554433') && !treeContentText.includes('super-secret-value') && !treeContentText.includes('OTP-998877'));
+
+    const snapContent = await mcp.call('windows_computer_use_snapshot', { browserTab: mcpTabKey, viewMode: 'content' });
+    assert.notEqual(snapContent.isError, true, `MCP snapshot viewMode:content failed: ${JSON.stringify(snapContent)}`);
+    const snapContentText = snapContent?.content?.map(c => c.text || '').join('\n') || '';
+    assert.ok(snapContentText.includes('TextEndD7'), 'snapshot(viewMode:content) must return content mode including TextEndD7');
+    assert.ok(!snapContentText.includes('NESTED-OTP-554433') && !snapContentText.includes('super-secret-value') && !snapContentText.includes('OTP-998877'));
+
+    // Verify Codex P1-1 (d7d9110): wait_for(text) matches both head and tail of long paragraph, does NOT falsely observe disappear while present, respects sensitive redaction, and observes disappear after real removal!
+    assertWaitOk(await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: 'TextStart', timeoutMs: 2000 }), 'long-para-start');
+    assertWaitOk(await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: 'TextEndD7', timeoutMs: 2000 }), 'long-para-tail');
+    const tailStillThere = await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: 'TextEndD7', appear: false, timeoutMs: 350 });
+    const tailStillTxt = tailStillThere?.content?.map(c => c.text || '').join('\n') || '';
+    assert.ok(tailStillThere?.structuredContent?.verification === 'timeout' || /"verification"\s*:\s*"timeout"/.test(tailStillTxt), `Visible TextEndD7 must NOT report disappeared: ${tailStillTxt.slice(0, 300)}`);
+    const sensWait = await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: 'NESTED-OTP-554433', timeoutMs: 250 });
+    const sensWaitTxt = sensWait?.content?.map(c => c.text || '').join('\n') || '';
+    assert.ok(sensWait?.structuredContent?.verification === 'timeout' || /"verification"\s*:\s*"timeout"/.test(sensWaitTxt), 'wait_for(text) must never match sensitive OTP text');
+    const hideParaRes = await mcp.call('windows_computer_use_batch', {
+      browserTab: mcpTabKey,
+      steps: [{ action: 'click', arguments: { target: { text: 'HideLongPara', controlType: 'button' } } }],
+    });
+    assert.notEqual(hideParaRes.isError, true, `HideLongPara failed: ${JSON.stringify(hideParaRes)}`);
+    assertWaitOk(await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: 'TextEndD7', appear: false, timeoutMs: 2000 }), 'long-para-tail-disappeared');
 
     // Verify Codex P1-2 & P2-1: real MCP batch nth:1/2/3/out-of-range + match:'all' rejection (0 writes) + nth:52 on 55-button page!
     tapLog.length = 0;

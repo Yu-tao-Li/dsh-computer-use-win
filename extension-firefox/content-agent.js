@@ -1157,18 +1157,86 @@
     return { ok: true, trustedClick: false, from: { x: fx, y: fy }, to: { x: tx, y: ty } };
   }
 
+  function scanVisiblePageText(rawQuery, { maxChars = 120000 } = {}) {
+    const needle = normMatch(rawQuery);
+    if (!needle) return { found: false, truncated: false };
+    const limit = Math.max(4000, Math.min(Number(maxChars) || 120000, 300000));
+    const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'TEMPLATE']);
+    const root = document.body || document.documentElement;
+    if (!root) return { found: false, truncated: false };
+    const parts = [];
+    let total = 0;
+    let found = false;
+    let truncated = false;
+    const overlapLen = Math.min(2000, Math.max(needle.length * 2, 128));
+    let tail = '';
+
+    const pushChunk = (raw) => {
+      const cleaned = String(raw ?? '').replace(INVISIBLE_RE, '').replace(/\s+/g, ' ').trim();
+      if (!cleaned) return;
+      const room = limit - total;
+      if (room <= 0) {
+        truncated = true;
+        return;
+      }
+      const slice = cleaned.length > room ? (truncated = true, cleaned.slice(0, room)) : cleaned;
+      total += slice.length + 1;
+      parts.push(slice);
+      const combined = (tail ? `${tail} ${slice}` : slice).toLowerCase();
+      if (combined.includes(needle)) {
+        found = true;
+        return;
+      }
+      tail = combined.length > overlapLen ? combined.slice(combined.length - overlapLen) : combined;
+    };
+
+    const visit = (node, depth) => {
+      if (!node || found || truncated || depth > MAX_SHADOW_DEPTH) return;
+      if (node.nodeType === 3) {
+        pushChunk(node.nodeValue);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      if (isStatusOverlay(node)) return;
+      const tag = String(node.tagName || '').toUpperCase();
+      if (SKIP_TAGS.has(tag)) return;
+      if (node !== root && !isVisible(node)) return;
+      if (isSensitiveField(node) || isInsideSensitiveField(node)) return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+        const val = readSafeValue(node);
+        if (val && val !== '[redacted]') pushChunk(val);
+        return;
+      }
+      if (node.shadowRoot) {
+        for (let child = node.shadowRoot.firstChild; child && !found && !truncated; child = child.nextSibling) {
+          visit(child, depth + 1);
+        }
+      }
+      for (let child = node.firstChild; child && !found && !truncated; child = child.nextSibling) {
+        visit(child, depth);
+      }
+    };
+
+    visit(root, 0);
+    if (!found && parts.length) {
+      found = normMatch(parts.join(' ')).includes(needle);
+    }
+    return { found, truncated };
+  }
+
   function handleExpect(params = {}) {
     const hasUrl = typeof params.urlContains === 'string' && params.urlContains.length > 0;
     const hasTitle = typeof params.titleContains === 'string' && params.titleContains.length > 0;
-    const hasQuery = Boolean(params.text || params.role || params.rowText);
+    const isTextScan = params.textScan === true && typeof params.text === 'string' && params.text.trim().length > 0;
+    const hasQuery = !isTextScan && Boolean(params.text || params.role || params.rowText);
     const hasRef = Boolean(params.ref);
-    if (!hasUrl && !hasTitle && !hasQuery && !hasRef) {
+    if (!hasUrl && !hasTitle && !isTextScan && !hasQuery && !hasRef) {
       throw Object.assign(
         new Error('INVALID_ARGUMENTS: expect requires at least one condition (text, role, rowText, ref, urlContains, or titleContains).'),
         { code: 'INVALID_ARGUMENTS' },
       );
     }
-    const urlOnlyAbsent = params.absent === true && !hasQuery && !hasRef;
+    const urlOnlyAbsent = params.absent === true && !isTextScan && !hasQuery && !hasRef;
     if (hasUrl) {
       const urlMatched = location.href.toLowerCase().includes(params.urlContains.toLowerCase());
       if (urlOnlyAbsent ? urlMatched : !urlMatched) {
@@ -1182,6 +1250,17 @@
       }
     }
     const result = { passed: true, url: redactUrl(location.href), title: cleanText(document.title, 200) };
+    if (isTextScan) {
+      const scan = scanVisiblePageText(params.text, { maxChars: params.maxChars });
+      result.found = scan.found;
+      if (scan.truncated) result.truncated = true;
+      if (params.absent === true) {
+        if (scan.found) return { ...result, passed: false, reason: 'text_still_present' };
+        if (scan.truncated) return { ...result, passed: false, inconclusive: true, reason: 'text_scan_truncated' };
+      } else if (!scan.found) {
+        return { ...result, passed: false, reason: scan.truncated ? 'text_scan_truncated' : 'text_not_found' };
+      }
+    }
     if (hasQuery) {
       const found = handleFind({
         text: params.text,

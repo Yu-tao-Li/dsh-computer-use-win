@@ -311,10 +311,10 @@
     return out;
   }
 
-  async function sendHello() {
+  async function buildHelloPayload() {
     const manifest = api.runtime.getManifest();
     const grantedOptionalPermissions = await grantedOptionalList();
-    post({
+    return {
       type: 'extension-hello',
       id: api.runtime.id,
       version: manifest.version || '0.2.0',
@@ -338,6 +338,21 @@
       workflowReplay: 0,
       optionIntent: 1,
       grantedOptionalPermissions,
+    };
+  }
+
+  async function sendHello() {
+    post(await buildHelloPayload());
+  }
+
+  async function syncCapabilitiesToHost() {
+    const hello = await buildHelloPayload();
+    // Update the native host's cached hello for future handshakes AND notify live MCP sessions immediately.
+    post(hello);
+    emit('DSH.capabilitiesUpdated', {
+      grantedOptionalPermissions: hello.grantedOptionalPermissions,
+      downloadTracking: hello.downloadTracking,
+      contextInbox: hello.contextInbox,
     });
   }
 
@@ -1558,12 +1573,12 @@
     if (typeof permsEvents?.onAdded?.addListener === 'function') {
       permsEvents.onAdded.addListener((grant) => {
         if (grant?.permissions?.includes('downloads')) bindDownloadsListeners();
-        if (port) void sendHello();
+        if (port) void syncCapabilitiesToHost();
       });
     }
     if (typeof permsEvents?.onRemoved?.addListener === 'function') {
       permsEvents.onRemoved.addListener(() => {
-        if (port) void sendHello();
+        if (port) void syncCapabilitiesToHost();
       });
     }
     dshTabAccess.onRevoke?.((tabId) => clearTabWorking(tabId));
