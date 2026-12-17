@@ -17,8 +17,7 @@ window.__ModuleLoader__.load({
     const settingRules = __WCU_BUILD_settingRules__;
     const equal=(left,right)=>JSON.stringify(left)===JSON.stringify(right);
     const dictionaries = __WCU_BUILD_dictionaries__;
-    const harnessKitManifest = __WCU_BUILD_harnessKitManifest__;
-    const HARNESS_KIT_ROUTE='/dsh-computer-use-win/api/harness-kit';
+    const harnessCatalog = __WCU_BUILD_harnessCatalog__;
     const defaultIndicatorTexts = __WCU_BUILD_defaultIndicatorTexts__;
     const isDefaultIndicatorText=text=>!String(text??'').trim()||defaultIndicatorTexts.includes(String(text).trim());
     const HANDOFF_ROUTE='/dsh-computer-use-win/api/handoff';
@@ -1346,91 +1345,23 @@ window.__ModuleLoader__.load({
           command('$env:HF_ENDPOINT = "https://hf-mirror.com"\n& $visionPython "'+script+'" --prepare "$env:LOCALAPPDATA\\dsh-vision\\models"'),
           h('a',{href:'https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/main/docs/wiki/mcp-tools.md#local-visual-controls',target:'_blank',rel:'noopener noreferrer'},t('visionOffline'))));
     }
-    // Optional multi-harness setup guide (Route A): default-collapsed, zero network
-    // on mount/hover, read-only cache status check on open, click-only verified download,
-    // safe PowerShell commands, offline Release fallback, and copyable DSH prompt.
+    // Multi-client setup guide (single npm package, strictly opt-in): default-collapsed,
+    // zero network or disk probing on mount/hover/expand, safe PowerShell commands,
+    // and a copyable DSH setup prompt.
     function OtherHarnessesSetup({t}){
-      const list=Array.isArray(harnessKitManifest?.harnesses)&&harnessKitManifest.harnesses.length?harnessKitManifest.harnesses:[];
+      const list=Array.isArray(harnessCatalog?.harnesses)&&harnessCatalog.harnesses.length?harnessCatalog.harnesses:[];
       const defaultId=list[0]?.id||'antigravity';
       const [selectedId,setSelectedId]=React.useState(defaultId);
-      const [kit,setKit]=React.useState(()=>({
-        phase:'idle',
-        localCapable:true,
-        verified:false,
-        cached:false,
-        code:'',
-        cacheRelativePath:`$env:LOCALAPPDATA\\win-computer-use\\harness-kit\\${harnessKitManifest?.version||PLUGIN_VERSION}\\${harnessKitManifest?.tarballName||''}`,
-      }));
       const [copiedKind,setCopiedKind]=React.useState('');
       const [copyFallbackText,setCopyFallbackText]=React.useState('');
       const mountedRef=React.useRef(true);
-      const seqRef=React.useRef(0);
-      const busyRef=React.useRef(false);
       React.useEffect(()=>{mountedRef.current=true;return ()=>{mountedRef.current=false;};},[]);
       React.useEffect(()=>{if(!copiedKind)return;const timer=setTimeout(()=>{if(mountedRef.current)setCopiedKind('');},1800);return ()=>clearTimeout(timer);},[copiedKind]);
 
       const selected=list.find(item=>item.id===selectedId)||list[0]||{id:'antigravity',name:'Antigravity',mode:'snippet_only',verified:false};
-      const kitVersion=harnessKitManifest?.version||PLUGIN_VERSION;
-      const kitPkg=harnessKitManifest?.packageName||'dsh-computer-use-win-harnesses';
-      const kitSha=harnessKitManifest?.sha256||'';
-      const releaseUrl=harnessKitManifest?.releaseUrl||`https://github.com/Yu-tao-Li/dsh-computer-use-win/releases/tag/v${kitVersion}`;
-      const docsUrl=harnessKitManifest?.docsUrl||`https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v${kitVersion}/docs/multi-harness.md`;
-
-      const opened=event=>{
-        if(!event.currentTarget.open||kit.phase!=='idle')return;
-        const seq=++seqRef.current;
-        setKit(prev=>prev.phase==='idle'?{...prev,phase:'checking',code:''}:prev);
-        requestJson(HARNESS_KIT_ROUTE,{headers:{'x-wcu-request':'1'},timeoutMs:10000}).then(({ok,data})=>{
-          if(!mountedRef.current||seq!==seqRef.current)return;
-          if(!ok||!data||data.localCapable===false){
-            setKit(prev=>({...prev,phase:'manual_only',localCapable:false,verified:false,code:data?.code||''}));
-            return;
-          }
-          setKit(prev=>({
-            ...prev,
-            phase:data.status==='downloaded'&&data.verified?'downloaded':'not_downloaded',
-            localCapable:true,
-            verified:Boolean(data.verified),
-            cached:Boolean(data.status==='downloaded'&&data.verified),
-            code:'',
-            cacheRelativePath:typeof data.cacheRelativePath==='string'&&data.cacheRelativePath?data.cacheRelativePath:prev.cacheRelativePath,
-          }));
-        }).catch(()=>{
-          if(!mountedRef.current||seq!==seqRef.current)return;
-          setKit(prev=>({...prev,phase:'manual_only',localCapable:false,verified:false,code:''}));
-        });
-      };
-
-      const startDownload=async()=>{
-        if(busyRef.current||!kit.localCapable)return;
-        busyRef.current=true;
-        const seq=++seqRef.current;
-        setKit(prev=>({...prev,phase:'downloading',code:''}));
-        try{
-          const {ok,data}=await requestJson(HARNESS_KIT_ROUTE,{method:'POST',headers:{'x-wcu-request':'1'},timeoutMs:35000});
-          if(!mountedRef.current||seq!==seqRef.current)return;
-          if(ok&&data?.ok&&data?.verified){
-            setKit(prev=>({
-              ...prev,
-              phase:'downloaded',
-              localCapable:true,
-              verified:true,
-              cached:Boolean(data.cached),
-              code:'',
-              cacheRelativePath:typeof data.cacheRelativePath==='string'&&data.cacheRelativePath?data.cacheRelativePath:prev.cacheRelativePath,
-            }));
-          }else if(data?.localCapable===false||data?.code==='LOCAL_WINDOWS_ONLY'){
-            setKit(prev=>({...prev,phase:'manual_only',localCapable:false,verified:false,code:data?.code||'LOCAL_WINDOWS_ONLY'}));
-          }else{
-            setKit(prev=>({...prev,phase:'failed',verified:false,code:data?.code||'DOWNLOAD_FAILED'}));
-          }
-        }catch{
-          if(!mountedRef.current||seq!==seqRef.current)return;
-          setKit(prev=>({...prev,phase:'failed',verified:false,code:'DOWNLOAD_FAILED'}));
-        }finally{
-          busyRef.current=false;
-        }
-      };
+      const pkgVersion=harnessCatalog?.version||PLUGIN_VERSION;
+      const releaseUrl=harnessCatalog?.releaseUrl||`https://github.com/Yu-tao-Li/dsh-computer-use-win/releases/tag/v${pkgVersion}`;
+      const docsUrl=harnessCatalog?.docsUrl||`https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v${pkgVersion}/docs/multi-harness.md`;
 
       const copyWithFallback=async(text,kind)=>{
         const ok=await copyPlainText(text);
@@ -1439,34 +1370,17 @@ window.__ModuleLoader__.load({
         else{setCopiedKind('');setCopyFallbackText(text);}
       };
 
-      const errorReason=code=>{
-        if(code==='REDIRECT_REFUSED')return t('otherClientsErrRedirect');
-        if(code==='INTEGRITY_MISMATCH'||code==='KIT_TOO_LARGE')return t('otherClientsErrIntegrity');
-        if(code==='DOWNLOAD_TIMEOUT')return t('otherClientsErrTimeout');
-        if(code==='LOCAL_WINDOWS_ONLY')return t('otherClientsErrLocalOnly');
-        return t('otherClientsErrGeneric');
-      };
-
       const promptText=fill(t('otherClientsPromptTemplate'),{name:selected.name,id:selected.id});
-      const installRuntimeCmd='npm install -g dsh-computer-use-win';
-      const installKitCmd=`npm install -g --ignore-scripts "${kit.cacheRelativePath}"`;
+      const installCmd='npm install -g dsh-computer-use-win';
       const dryRunCmd=`wcu-install install ${selected.id} --dry-run --json`;
-      const manualInstallCmd=`npm install -g dsh-computer-use-win ${kitPkg}`;
-      const busy=kit.phase==='downloading'||kit.phase==='checking';
-      const canDownload=kit.localCapable&&kit.phase!=='manual_only'&&!busy;
+      const settingsCmd=`wcu-settings web --harness ${selected.id}`;
+      const doctorCmd='wcu-install doctor';
 
-      let statusText=fill(t('otherClientsStatusNotDownloaded'),{version:kitVersion});
-      if(kit.phase==='checking')statusText=t('otherClientsStatusChecking');
-      else if(kit.phase==='downloading')statusText=t('otherClientsDownloading');
-      else if(kit.phase==='downloaded')statusText=fill(t(kit.cached?'otherClientsStatusCached':'otherClientsStatusDownloaded'),{pkg:kitPkg,version:kitVersion});
-      else if(kit.phase==='manual_only')statusText=t('otherClientsStatusManualOnly');
-      else if(kit.phase==='failed')statusText=fill(t('otherClientsStatusFailed'),{reason:errorReason(kit.code)});
-
-      const cmdBlock=(text,kind)=>h('div',{className:'wcu-address'},
+      const cmdBlock=(text,kind)=>h('div',{className:'wcu-address','data-wincu-harness-kit-cmd':kind},
         h('code',{style:{whiteSpace:'pre-wrap',wordBreak:'break-all'}},text),
         h('button',{type:'button',className:'wcu-small',onClick:()=>{void copyWithFallback(text,kind);}},t(copiedKind===kind?'copied':'copy')));
 
-      return h('details',{className:'wcu-detail','data-wincu-harness-kit-guide':true,onToggle:opened},
+      return h('details',{className:'wcu-detail','data-wincu-harness-kit-guide':true},
         h('summary',null,t('otherClientsTitle')),
         h('div',{className:'wcu-notice'},
           h('p',{'data-wincu-harness-kit-notice':true,style:{marginTop:0}},t('otherClientsNotice')),
@@ -1483,40 +1397,29 @@ window.__ModuleLoader__.load({
             h('button',{
               type:'button',
               className:'wcu-small',
-              'data-wincu-harness-kit-download':true,
-              disabled:!canDownload,
-              onClick:()=>{void startDownload();},
-            },kit.phase==='downloading'?t('otherClientsDownloading'):t(kit.verified?'otherClientsRedownload':'otherClientsDownload')),
-            h('button',{
-              type:'button',
-              className:'wcu-small',
               'data-wincu-harness-kit-copy-prompt':true,
               onClick:()=>{void copyWithFallback(promptText,'prompt');},
             },t(copiedKind==='prompt'?'copied':'otherClientsCopyPrompt'))),
-          h('p',{role:'status','aria-live':'polite','data-wincu-harness-kit-status':kit.phase,style:{margin:'6px 0'}},statusText),
           h('p',{style:{margin:'4px 0 8px',fontSize:'12px',opacity:.88}},t('otherClientsStageNote')),
           copyFallbackText&&h('div',{'data-wincu-harness-kit-copy-fallback':true,style:{margin:'6px 0'}},
             h('label',{htmlFor:'wcu-other-client-copy-fallback',style:{display:'block',marginBottom:'4px'}},t('otherClientsCopyFallbackLabel')),
             h('textarea',{id:'wcu-other-client-copy-fallback',className:'wcu-control',readOnly:true,rows:3,value:copyFallbackText,style:{width:'100%',boxSizing:'border-box'},onFocus:e=>e.currentTarget.select()})),
-          kit.verified&&h('div',{'data-wincu-harness-kit-verified':true,style:{marginTop:'8px'}},
-            h('strong',null,t('otherClientsVerifiedTitle')),
-            h('p',{style:{margin:'4px 0'}},t('otherClientsStepRuntime')),
-            cmdBlock(installRuntimeCmd,'runtime'),
-            h('p',{style:{margin:'4px 0'}},t('otherClientsStepKit')),
-            cmdBlock(installKitCmd,'kit'),
+          h('div',{'data-wincu-harness-kit-manual':true,style:{marginTop:'8px'}},
+            h('strong',null,t('otherClientsGuideTitle')),
+            h('p',{style:{margin:'4px 0'}},t('otherClientsStepInstall')),
+            cmdBlock(installCmd,'install'),
             h('p',{style:{margin:'4px 0'}},t('otherClientsStepDryRun')),
-            cmdBlock(dryRunCmd,'dryrun')),
+            cmdBlock(dryRunCmd,'dryrun'),
+            h('p',{style:{margin:'4px 0'}},t('otherClientsStepSettings')),
+            cmdBlock(settingsCmd,'settings'),
+            h('p',{style:{margin:'4px 0'}},t('otherClientsStepDoctor')),
+            cmdBlock(doctorCmd,'doctor')),
           h('div',{'data-wincu-harness-kit-prompt-preview':true,style:{marginTop:'8px'}},
             h('strong',null,t('otherClientsPromptTitle')),
             h('div',{className:'wcu-address'},h('code',{style:{whiteSpace:'pre-wrap'}},promptText))),
-          h('div',{'data-wincu-harness-kit-manual':true,style:{marginTop:'8px'}},
-            h('strong',null,t('otherClientsManualTitle')),
-            h('p',{style:{margin:'4px 0'}},t('otherClientsManualCmdLabel')),
-            cmdBlock(manualInstallCmd,'manual'),
-            kitSha&&h('p',{style:{margin:'4px 0',wordBreak:'break-all',fontSize:'12px'}},t('otherClientsShaLabel'),' ',h('code',null,kitSha)),
-            h('p',{style:{margin:'6px 0 0',display:'flex',flexWrap:'wrap',gap:'12px'}},
-              h('a',{href:releaseUrl,target:'_blank',rel:'noopener noreferrer'},t('otherClientsReleaseLink')),
-              h('a',{href:docsUrl,target:'_blank',rel:'noopener noreferrer'},t('otherClientsDocsLink'))))));
+          h('p',{style:{margin:'8px 0 0',display:'flex',flexWrap:'wrap',gap:'12px'}},
+            h('a',{href:releaseUrl,target:'_blank',rel:'noopener noreferrer'},t('otherClientsReleaseLink')),
+            h('a',{href:docsUrl,target:'_blank',rel:'noopener noreferrer'},t('otherClientsDocsLink')))));
     }
     // Global human-in-the-loop handoff store shared across TaskCard, HandoffDock,
     // ComposerToggle, WincuCommandRow, and optional BetterSidebar adapter.

@@ -1,13 +1,14 @@
 // Curated 22-harness MCP installer, detector, and doctor library for
-// `dsh-computer-use-win-harnesses` (bin: wcu-install).
+// `dsh-computer-use-win` (bin: wcu-install).
 //
 // Architecture & security invariants:
-//   - Sole source of truth for the 22-harness capability table, snippet generators,
-//     and safe JSON merger; the core `dsh-computer-use-win` package contains none of this.
-//   - Lazy-loads the sibling `dsh-computer-use-win` runtime (`./harness-runtime`) strictly
-//     from the same global npm prefix (or monorepo checkout during development).
+//   - Strictly lazy / opt-in: NEVER imported during DSH plugin startup, MCP startup,
+//     or Settings UI rendering; runs ONLY when the user explicitly invokes `wcu-install`
+//     or opens standalone `wcu-settings web --harness <id>` outside DSH.
+//   - Resolves the bundled `dsh-computer-use-win` runtime (`./mcp/harness-runtime.mjs`)
+//     from the global npm prefix (or source checkout during development).
 //     Refuses project-local node_modules, DSH pnpm profiles, NODE_PATH lookup, ancestor walks,
-//     embedded copies, or API version mismatches with concrete remediation commands.
+//     symlink escapes, or API version mismatches with concrete remediation commands.
 //   - Only 7 stable single-schema pure-JSON configs enable safeAutoWrite; TOML, YAML, JSONC,
 //     and multi-product/evolving configs honestly output `snippet_only` (15 harnesses).
 //   - Safe JSON writer: strict UTF-8 validation, rejects duplicate keys, comments, non-lossless
@@ -19,7 +20,7 @@
 //   - Corrupt manifest fails closed (INSTALLER_MANIFEST_CORRUPT) rather than resetting to empty.
 //   - NEVER writes autoApprove, hooks, permissions, or project SKILL.md files.
 //   - NEVER touches shared per-user Chrome/Edge HKCU Native Messaging Host registrations.
-//   - Always writes stable absolute node.exe + sibling global `dsh-computer-use-win/mcp/server.mjs`
+//   - Always writes stable absolute node.exe + global `dsh-computer-use-win/mcp/server.mjs`
 //     (never temporary _npx/dlx cache paths or DSH Electron/pnpm profile paths).
 
 import { createHash, randomBytes } from 'node:crypto';
@@ -43,12 +44,18 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const KIT_ROOT = path.resolve(__dirname, '..');
+export const PACKAGE_ROOT = path.resolve(__dirname, '..');
+export const KIT_ROOT = PACKAGE_ROOT;
 export const RUNTIME_PACKAGE_NAME = 'dsh-computer-use-win';
-export const KIT_PACKAGE_NAME = 'dsh-computer-use-win-harnesses';
+export const KIT_PACKAGE_NAME = RUNTIME_PACKAGE_NAME;
+const LEGACY_KIT_PACKAGE_NAME = 'dsh-computer-use-win-harnesses';
 export const EXPECTED_RUNTIME_API_VERSION = 1;
 export const MIN_RUNTIME_VERSION = '0.7.0';
 export const DEFAULT_SERVER_NAME = 'windows-computer-use';
+
+function isManagedByPackage(raw) {
+  return raw === KIT_PACKAGE_NAME || raw === LEGACY_KIT_PACKAGE_NAME;
+}
 
 const SERVER_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const HARNESS_ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
@@ -62,8 +69,8 @@ const MAX_BACKUPS_PER_HARNESS = 5;
 const LOCK_TIMEOUT_MS = 10_000;
 const VALID_TOOL_MODES = new Set(['full', 'lite', 'lazy']);
 const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
-const GLOBAL_INSTALL_CMD = `npm install -g ${RUNTIME_PACKAGE_NAME} ${KIT_PACKAGE_NAME}`;
-const GLOBAL_UPGRADE_CMD = `npm install -g ${RUNTIME_PACKAGE_NAME}@latest ${KIT_PACKAGE_NAME}@latest`;
+const GLOBAL_INSTALL_CMD = `npm install -g ${RUNTIME_PACKAGE_NAME}`;
+const GLOBAL_UPGRADE_CMD = `npm install -g ${RUNTIME_PACKAGE_NAME}@latest`;
 
 const EPHEMERAL_CACHE_PATTERNS = Object.freeze([
   { id: 'npx_cache', re: /[/\\]_npx[/\\]/i, label: 'temporary npx cache (_npx)' },
@@ -141,37 +148,35 @@ function hasDshProfileMarker(dirPath) {
   }
 }
 
-// Resolve sibling `dsh-computer-use-win` strictly from `kitRoot`:
-//   1. Global npm prefix: `<prefix>/node_modules/dsh-computer-use-win-harnesses`
-//      -> sibling `<prefix>/node_modules/dsh-computer-use-win` (refusing project-local
-//      dirs with package.json, DSH pnpm profiles, symlink escapes, and embedded copies).
-//   2. Monorepo source checkout: `<repo>/packages/harness-kit` (outside node_modules)
-//      -> `<repo>` (verified round-trip back to `<repo>/packages/harness-kit`).
+// Resolve the bundled `dsh-computer-use-win` runtime strictly from `kitRoot` (package root):
+//   1. Global npm prefix: `<prefix>/node_modules/dsh-computer-use-win`
+//      (refusing project-local dirs with package.json, DSH pnpm profiles, and symlink escapes).
+//   2. Local source checkout: `<repo>` outside `node_modules`.
 // Never walks ancestor directories, never reads NODE_PATH, never inspects process.cwd().
 export async function resolveRuntime({ kitRoot = KIT_ROOT, useCache = true } = {}) {
-  const absKitRoot = path.resolve(kitRoot);
-  let realKitRoot;
+  const absRoot = path.resolve(kitRoot);
+  let realRoot;
   try {
-    realKitRoot = realpathSync.native(absKitRoot);
+    realRoot = realpathSync.native(absRoot);
   } catch {
-    throw makeError('RUNTIME_NOT_FOUND', `Cannot resolve harness kit directory "${absKitRoot}". Install with: ${GLOBAL_INSTALL_CMD}`, { fixCommand: GLOBAL_INSTALL_CMD });
+    throw makeError('RUNTIME_NOT_FOUND', `Cannot resolve package directory "${absRoot}". Install with: ${GLOBAL_INSTALL_CMD}`, { fixCommand: GLOBAL_INSTALL_CMD });
   }
-  if (useCache && runtimeCache.has(realKitRoot)) {
-    return runtimeCache.get(realKitRoot);
+  if (useCache && runtimeCache.has(realRoot)) {
+    return runtimeCache.get(realRoot);
   }
 
-  const kitVersion = getKitVersion(realKitRoot);
-  const parentDir = path.dirname(absKitRoot);
+  const kitVersion = getKitVersion(realRoot);
+  const parentDir = path.dirname(absRoot);
   const parentName = path.basename(parentDir).toLowerCase();
   let candidateRoot = null;
   let installLayout = null;
 
   if (parentName === 'node_modules') {
     installLayout = 'global_prefix';
-    if (isPnpmPath(absKitRoot) || isPnpmPath(realKitRoot)) {
+    if (isPnpmPath(absRoot) || isPnpmPath(realRoot)) {
       throw makeError(
         'RUNTIME_DSH_PROFILE_FORBIDDEN',
-        `Refusing to run against a pnpm/DSH internal store. Install both packages globally in the same npm prefix: ${GLOBAL_INSTALL_CMD}`,
+        `Refusing to run against a pnpm/DSH internal store. Install globally first: ${GLOBAL_INSTALL_CMD}`,
         { fixCommand: GLOBAL_INSTALL_CMD, kitVersion },
       );
     }
@@ -180,64 +185,38 @@ export async function resolveRuntime({ kitRoot = KIT_ROOT, useCache = true } = {
     if (marker.isDshProfile) {
       throw makeError(
         'RUNTIME_DSH_PROFILE_FORBIDDEN',
-        `Refusing to use a DSH Desktop profile as the standalone MCP runtime. Install both packages globally in the same npm prefix: ${GLOBAL_INSTALL_CMD}`,
+        `Refusing to use a DSH Desktop profile as the standalone MCP runtime. Install globally first: ${GLOBAL_INSTALL_CMD}`,
         { fixCommand: GLOBAL_INSTALL_CMD, kitVersion },
       );
     }
     if (marker.exists) {
       throw makeError(
         'RUNTIME_PROJECT_LOCAL_FORBIDDEN',
-        `Refusing project-local node_modules. Install both packages globally in the same npm prefix: ${GLOBAL_INSTALL_CMD}`,
+        `Refusing project-local node_modules. Install globally first: ${GLOBAL_INSTALL_CMD}`,
         { fixCommand: GLOBAL_INSTALL_CMD, kitVersion },
       );
     }
-    candidateRoot = path.join(parentDir, RUNTIME_PACKAGE_NAME);
-  } else if (
-    path.basename(absKitRoot) === 'harness-kit'
-    && path.basename(parentDir) === 'packages'
-    && !/[/\\]node_modules[/\\]/i.test(realKitRoot)
-  ) {
-    installLayout = 'monorepo_dev';
-    const repoCandidate = path.resolve(absKitRoot, '..', '..');
-    const backLink = path.join(repoCandidate, 'packages', 'harness-kit');
-    if (existsSync(backLink) && realpathSync.native(backLink).toLowerCase() === realKitRoot.toLowerCase()) {
-      candidateRoot = repoCandidate;
-    }
+    candidateRoot = absRoot;
+  } else if (!/[/\\]node_modules[/\\]/i.test(realRoot)) {
+    installLayout = 'source_checkout';
+    candidateRoot = absRoot;
   }
 
   if (!candidateRoot || !existsSync(candidateRoot)) {
     throw makeError(
       'RUNTIME_NOT_FOUND',
-      `Global runtime "${RUNTIME_PACKAGE_NAME}" was not found alongside "${KIT_PACKAGE_NAME}" in the same npm prefix. Install both in the same global prefix: ${GLOBAL_INSTALL_CMD}`,
+      `Global package "${RUNTIME_PACKAGE_NAME}" was not found. Install globally first: ${GLOBAL_INSTALL_CMD}`,
       { fixCommand: GLOBAL_INSTALL_CMD, kitVersion },
     );
   }
 
   const realRuntimeRoot = realpathSync.native(candidateRoot);
-  if (isSameOrInsideDir(realKitRoot, realRuntimeRoot)) {
-    throw makeError(
-      'RUNTIME_EMBEDDED_FORBIDDEN',
-      `Refusing embedded runtime inside "${KIT_PACKAGE_NAME}". Install both packages at top level in the same global prefix: ${GLOBAL_INSTALL_CMD}`,
-      { fixCommand: GLOBAL_INSTALL_CMD, kitVersion },
-    );
-  }
   if (isPnpmPath(realRuntimeRoot)) {
     throw makeError(
       'RUNTIME_DSH_PROFILE_FORBIDDEN',
-      `Refusing pnpm/DSH internal store runtime. Install both packages globally in the same npm prefix: ${GLOBAL_INSTALL_CMD}`,
+      `Refusing pnpm/DSH internal store runtime. Install globally first: ${GLOBAL_INSTALL_CMD}`,
       { fixCommand: GLOBAL_INSTALL_CMD, kitVersion },
     );
-  }
-  if (installLayout === 'global_prefix') {
-    const realKitParent = path.dirname(realKitRoot).toLowerCase();
-    const realRuntimeParent = path.dirname(realRuntimeRoot).toLowerCase();
-    if (realRuntimeParent !== realKitParent) {
-      throw makeError(
-        'RUNTIME_PREFIX_MISMATCH',
-        `Runtime "${RUNTIME_PACKAGE_NAME}" resolves outside the global npm prefix of "${KIT_PACKAGE_NAME}". Reinstall both in the same global prefix: ${GLOBAL_INSTALL_CMD}`,
-        { fixCommand: GLOBAL_INSTALL_CMD, kitVersion },
-      );
-    }
   }
 
   const pkgJsonPath = path.join(realRuntimeRoot, 'package.json');
@@ -247,14 +226,14 @@ export async function resolveRuntime({ kitRoot = KIT_ROOT, useCache = true } = {
   } catch {
     throw makeError(
       'RUNTIME_INVALID',
-      `Sibling "${RUNTIME_PACKAGE_NAME}" has an unreadable package.json. Reinstall with: ${GLOBAL_INSTALL_CMD}`,
+      `Package "${RUNTIME_PACKAGE_NAME}" has an unreadable package.json. Reinstall with: ${GLOBAL_INSTALL_CMD}`,
       { fixCommand: GLOBAL_INSTALL_CMD, kitVersion },
     );
   }
   if (runtimePkg?.name !== RUNTIME_PACKAGE_NAME) {
     throw makeError(
       'RUNTIME_PACKAGE_MISMATCH',
-      `Expected sibling package "${RUNTIME_PACKAGE_NAME}", found "${runtimePkg?.name || 'unknown'}". Reinstall with: ${GLOBAL_INSTALL_CMD}`,
+      `Expected package "${RUNTIME_PACKAGE_NAME}", found "${runtimePkg?.name || 'unknown'}". Reinstall with: ${GLOBAL_INSTALL_CMD}`,
       { fixCommand: GLOBAL_INSTALL_CMD, kitVersion },
     );
   }
@@ -264,7 +243,7 @@ export async function resolveRuntime({ kitRoot = KIT_ROOT, useCache = true } = {
   if (!existsSync(runtimeEntry)) {
     throw makeError(
       'RUNTIME_INCOMPATIBLE',
-      `Found "${RUNTIME_PACKAGE_NAME}@${runtimeVersion}" without harness-runtime API v${EXPECTED_RUNTIME_API_VERSION}. Upgrade the runtime in the same global prefix: ${GLOBAL_UPGRADE_CMD}`,
+      `Found "${RUNTIME_PACKAGE_NAME}@${runtimeVersion}" without harness-runtime API v${EXPECTED_RUNTIME_API_VERSION}. Upgrade globally: ${GLOBAL_UPGRADE_CMD}`,
       { fixCommand: GLOBAL_UPGRADE_CMD, kitVersion, runtimeVersion },
     );
   }
@@ -291,7 +270,7 @@ export async function resolveRuntime({ kitRoot = KIT_ROOT, useCache = true } = {
   if (api?.RUNTIME_API_VERSION !== EXPECTED_RUNTIME_API_VERSION) {
     throw makeError(
       'RUNTIME_API_MISMATCH',
-      `"${RUNTIME_PACKAGE_NAME}@${runtimeVersion}" exposes harness-runtime API v${api?.RUNTIME_API_VERSION ?? 'unknown'}, but "${KIT_PACKAGE_NAME}@${kitVersion}" requires API v${EXPECTED_RUNTIME_API_VERSION}. Upgrade both in the same prefix: ${GLOBAL_UPGRADE_CMD}`,
+      `"${RUNTIME_PACKAGE_NAME}@${runtimeVersion}" exposes harness-runtime API v${api?.RUNTIME_API_VERSION ?? 'unknown'}, but wcu-install requires API v${EXPECTED_RUNTIME_API_VERSION}. Upgrade with: ${GLOBAL_UPGRADE_CMD}`,
       { fixCommand: GLOBAL_UPGRADE_CMD, kitVersion, runtimeVersion, runtimeApiVersion: api?.RUNTIME_API_VERSION ?? null },
     );
   }
@@ -336,7 +315,7 @@ export async function resolveRuntime({ kitRoot = KIT_ROOT, useCache = true } = {
   }
 
   const resolved = Object.freeze({
-    kitRoot: realKitRoot,
+    kitRoot: realRoot,
     kitVersion,
     runtimeRoot: realRuntimeRoot,
     runtimeVersion,
@@ -345,7 +324,7 @@ export async function resolveRuntime({ kitRoot = KIT_ROOT, useCache = true } = {
     installLayout,
     api,
   });
-  if (useCache) runtimeCache.set(realKitRoot, resolved);
+  if (useCache) runtimeCache.set(realRoot, resolved);
   return resolved;
 }
 
@@ -725,11 +704,17 @@ export function buildServerEnv(harnessId, { toolMode, dataDir, validateExplicitD
 
 function readKitTemplate(relPath, kitRoot = KIT_ROOT) {
   const absKitRoot = realpathSync.native(path.resolve(kitRoot));
-  const templateFile = path.resolve(absKitRoot, relPath);
-  if (!isSameOrInsideDir(absKitRoot, templateFile) || !existsSync(templateFile)) {
-    throw makeError('SKILL_TEMPLATE_MISSING', `Template "${relPath}" was not found inside the harness kit.`);
+  const candidates = [
+    path.resolve(absKitRoot, 'harness', relPath),
+    path.resolve(absKitRoot, relPath),
+  ];
+  for (const candidate of candidates) {
+    if (!isSameOrInsideDir(absKitRoot, candidate) || !existsSync(candidate)) continue;
+    const realFile = realpathSync.native(candidate);
+    if (!isSameOrInsideDir(absKitRoot, realFile)) continue;
+    return readFileSync(realFile, 'utf8');
   }
-  return readFileSync(templateFile, 'utf8');
+  throw makeError('SKILL_TEMPLATE_MISSING', `Template "${relPath}" was not found inside "${RUNTIME_PACKAGE_NAME}".`);
 }
 
 export function readHarnessSkillTemplate(harnessId, { env = process.env, kitRoot = KIT_ROOT } = {}) {
@@ -847,8 +832,8 @@ export function readAntigravityPluginState({ env = process.env } = {}) {
       const mObj = JSON.parse(STRICT_UTF8_DECODER.decode(existing.get('plugin.json')));
       const sObj = JSON.parse(STRICT_UTF8_DECODER.decode(existing.get(ANTIGRAVITY_PLUGIN_STATE_FILE)));
       const rulesText = STRICT_UTF8_DECODER.decode(existing.get('rules/AGENTS.md'));
-      const manifestManaged = mObj?.managedBy === KIT_PACKAGE_NAME;
-      const stateManaged = sObj?.managedBy === KIT_PACKAGE_NAME;
+      const manifestManaged = isManagedByPackage(mObj?.managedBy);
+      const stateManaged = isManagedByPackage(sObj?.managedBy);
       const rev = Number.isSafeInteger(sObj?.revision) && sObj.revision >= 0 ? sObj.revision : null;
       const rulesFlag = detectRulesExternalPriority(rulesText);
       const stateFlag = typeof sObj?.preferExternalBrowser === 'boolean' ? sObj.preferExternalBrowser : null;
@@ -936,8 +921,8 @@ function precheckAntigravityPluginTargets(pluginDir, { assertNoReparsePointsOnPr
     if (stateSnap?.buf) {
       try { stateObj = JSON.parse(STRICT_UTF8_DECODER.decode(stateSnap.buf)); } catch { }
     }
-    const manifestOwned = manifestObj?.managedBy === KIT_PACKAGE_NAME;
-    const stateOwned = stateObj?.managedBy === KIT_PACKAGE_NAME;
+    const manifestOwned = isManagedByPackage(manifestObj?.managedBy);
+    const stateOwned = isManagedByPackage(stateObj?.managedBy);
     const parsedRev = Number.isSafeInteger(stateObj?.revision) && stateObj.revision >= 0 ? stateObj.revision : null;
 
     if (!force) {
@@ -2204,9 +2189,9 @@ function parseOnOffFlag(raw, defaultValue = true) {
 
 function printUsage() {
   process.stdout.write([
-    `wcu-install (kit v${getKitVersion()}) — Optional multi-client MCP setup kit for ${RUNTIME_PACKAGE_NAME} (${HARNESS_REGISTRY.length} harnesses)`,
+    `wcu-install (v${getKitVersion()}) — Opt-in multi-client MCP setup CLI bundled with ${RUNTIME_PACKAGE_NAME} (${HARNESS_REGISTRY.length} harnesses)`,
     '',
-    'Install both packages in the same global npm prefix (Node 22+):',
+    'Install globally once (Node 22+) for wcu-mcp, wcu-settings, and wcu-install:',
     `  ${GLOBAL_INSTALL_CMD}`,
     '',
     'Usage:',
@@ -2324,7 +2309,7 @@ export async function runCli(argv = process.argv.slice(2)) {
     const harnessId = flags.harness || args[1] || process.env.WCU_HARNESS_ID || 'wincu';
     const runtime = await resolveRuntime();
     if (typeof runtime.api?.runSettingsWebCli !== 'function') {
-      throw makeError('RUNTIME_UPGRADE_REQUIRED', `Sibling "${RUNTIME_PACKAGE_NAME}" does not expose runSettingsWebCli. Upgrade with: ${GLOBAL_UPGRADE_CMD}`);
+      throw makeError('RUNTIME_UPGRADE_REQUIRED', `Package "${RUNTIME_PACKAGE_NAME}" does not expose runSettingsWebCli. Upgrade with: ${GLOBAL_UPGRADE_CMD}`);
     }
     const hostPreferences = await createHarnessSettingsExtension({ harnessId });
     return runtime.api.runSettingsWebCli({
@@ -2351,7 +2336,7 @@ export async function runCli(argv = process.argv.slice(2)) {
     const report = await runInstallerDoctor();
     if (flags.json) process.stdout.write(JSON.stringify(report, null, 2) + '\n');
     else {
-      process.stdout.write(`Windows Computer Use Doctor (kit v${report.kitVersion}, runtime ${report.runtimeVersion ? 'v' + report.runtimeVersion : 'missing'}, ok=${report.ok})\n`);
+      process.stdout.write(`Windows Computer Use Doctor (v${report.runtimeVersion || report.kitVersion}, ok=${report.ok})\n`);
       for (const c of report.checks) {
         process.stdout.write(`  [${c.ok ? 'OK' : 'WARN'}] ${c.id}${c.fixCommand ? ` -> ${c.fixCommand}` : ''}\n`);
       }
@@ -2371,9 +2356,9 @@ export async function runCli(argv = process.argv.slice(2)) {
     };
     if (flags.json) process.stdout.write(JSON.stringify(out, null, 2) + '\n');
     else if (out.updateAvailable) {
-      process.stdout.write(`Runtime update available (${RUNTIME_PACKAGE_NAME}): v${out.runtimeVersion} -> v${out.latestVersion} (kit v${out.kitVersion}, via ${out.registry})\nRun: ${out.upgradeCommand}\nThen restart your MCP client(s).\n`);
+      process.stdout.write(`Update available (${RUNTIME_PACKAGE_NAME}): v${out.runtimeVersion} -> v${out.latestVersion} (via ${out.registry})\nRun: ${out.upgradeCommand}\nThen restart your MCP client(s).\n`);
     } else {
-      process.stdout.write(`Runtime up to date (${RUNTIME_PACKAGE_NAME} v${out.runtimeVersion}, latest v${out.latestVersion}, kit v${out.kitVersion}, via ${out.registry}).\n`);
+      process.stdout.write(`Up to date (${RUNTIME_PACKAGE_NAME} v${out.runtimeVersion}, latest v${out.latestVersion}, via ${out.registry}).\n`);
     }
     return 0;
   }

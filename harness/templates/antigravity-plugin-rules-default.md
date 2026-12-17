@@ -1,6 +1,6 @@
 # Windows Computer Use (`wincu`) — Standard Mode
 
-Managed by `dsh-computer-use-win-harnesses` (`wcu-settings web --harness antigravity` / `wcu-install settings antigravity`).
+Managed by `dsh-computer-use-win` (`wcu-settings web --harness antigravity` / `wcu-install settings antigravity`).
 
 ## 1. Browser & Desktop Routing
 

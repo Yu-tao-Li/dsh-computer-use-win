@@ -19,7 +19,7 @@ import { TOOL_CATALOG, TOOL_NAMES, LITE_TOOL_NAMES } from '../mcp/catalog.mjs';
 import { SETTINGS_SCHEMA, CLIENT_DEFAULT_SETTINGS } from '../mcp/settings-schema.mjs';
 import { DEFAULT_INDICATOR_TEXT_LIST } from '../mcp/overlay-strings.mjs';
 import { PUBLIC_SUFFIX_DATA } from '../mcp/public-suffix-list.mjs';
-import { HARNESS_KIT_MANIFEST } from '../mcp/harness-kit-manifest.mjs';
+import { HARNESS_CATALOG } from '../mcp/harness-catalog.mjs';
 
 const ROOT = new URL('../', import.meta.url);
 const readText = (rel) => fs.readFileSync(new URL(rel, ROOT), 'utf8');
@@ -55,7 +55,7 @@ function compileClientInMemory() {
     dictionaries: { zh, en },
     defaultIndicatorTexts: [...DEFAULT_INDICATOR_TEXT_LIST],
     pslData: PUBLIC_SUFFIX_DATA,
-    harnessKitManifest: HARNESS_KIT_MANIFEST,
+    harnessCatalog: HARNESS_CATALOG,
   };
   const presetsInline = `(() => {\n${presetsSource.replace(/\r\n?/g, '\n').trim().replace(/^export\s+/gm, '')}\nreturn { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff, detectActivePreset };\n})()`;
   let source = mainSource.replace(/\r\n?/g, '\n').replace(/__WCU_BUILD_([A-Za-z_]+)__/g, (_, key) => {
