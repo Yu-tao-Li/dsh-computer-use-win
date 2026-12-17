@@ -552,7 +552,7 @@ function contrastRatio(hex1, hex2) {
 
   // ComposerDialogShell aria-label & ComposerToggle Esc stopPropagation + focus return
   assert.ok(mainSource.includes("'aria-label':closeLabel,title:closeLabel,'data-wincu-dialog-close':true"));
-  assert.ok(mainSource.includes("if(e.key==='Escape'){\n              e.preventDefault();\n              e.stopPropagation();\n              setMenuOpen(false);\n              try{chevronRef.current?.focus({preventScroll:true});}catch{}"));
+  assert.ok(mainSource.includes("if(e.key==='Escape'){\n              e.preventDefault();\n              e.stopPropagation();\n              setMenuOpen(false);\n              try{triggerRef.current?.focus({preventScroll:true});}catch{}"));
 
   // DOM contracts preserved: 6 top-level <section> cards in SettingsCard + 3 presets
   const { hooks } = loadClientHooks();

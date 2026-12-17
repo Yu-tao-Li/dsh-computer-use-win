@@ -617,7 +617,7 @@ export const SHELL_JS = `(() => {
         },
       },
       presets: {
-        daily_office: { name: '日常办公（推荐）', desc: '少打扰 · 优先网页控件 · 显示浮窗' },
+        daily_office: { name: '日常协作（推荐）', desc: '少打扰 · 优先网页控件 · 显示浮窗' },
         privacy_isolated: { name: '隐私隔离', desc: '少打扰 · 关备用调试 · 关闭自学习' },
         fast_foreground: { name: '极速前台', desc: '前台直控 · 常用精简工具加速' },
       },
@@ -739,7 +739,7 @@ export const SHELL_JS = `(() => {
         },
       },
       presets: {
-        daily_office: { name: 'Daily office (recommended)', desc: 'Quiet · Browser-first · Overlay' },
+        daily_office: { name: 'Daily collaboration (recommended)', desc: 'Quiet · Browser-first · Overlay' },
         privacy_isolated: { name: 'Privacy isolated', desc: 'Quiet · No remote attach · Learning off' },
         fast_foreground: { name: 'Fast foreground', desc: 'Foreground · Lite toolset' },
       },
@@ -783,7 +783,7 @@ export const SHELL_JS = `(() => {
       toolPreset: 'lite',
     },
   };
-  const PRESET_ORDER = ['daily_office', 'privacy_isolated', 'fast_foreground'];
+  const PRESET_ORDER = ['daily_office', 'fast_foreground', 'privacy_isolated'];
 
   const ICON_PATHS = {
     computerUseEnabled: ['M3 5h18v12H3z', 'M8 21h8', 'M12 17v4'],

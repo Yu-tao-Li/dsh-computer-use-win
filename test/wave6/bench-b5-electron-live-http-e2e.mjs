@@ -1109,7 +1109,7 @@ async function main() {
       }
 
       // ComposerToggle quick menu open -> Escape close -> quick workflows dialog -> session-tools POST toggle
-      await evaluate(\`document.querySelector('[data-wincu-composer-chevron]').click(); void 0;\`);
+      await evaluate(\`document.querySelector('[data-wincu-composer-toggle]').click(); void 0;\`);
       await until(\`Boolean(document.querySelector('.wcu-composer-menu'))\`, 'composer-menu-opened');
       await evaluate(\`
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
@@ -1117,7 +1117,7 @@ async function main() {
       \`);
       await until(\`!document.querySelector('.wcu-composer-menu')\`, 'composer-menu-esc-closed');
 
-      await evaluate(\`document.querySelector('[data-wincu-composer-chevron]').click(); void 0;\`);
+      await evaluate(\`document.querySelector('[data-wincu-composer-toggle]').click(); void 0;\`);
       await until(\`Boolean(document.querySelector('[data-wincu-composer-action="workflows"]'))\`, 'composer-menu-reopened');
       await evaluate(\`document.querySelector('[data-wincu-composer-action="workflows"]').click(); void 0;\`);
       await until(
@@ -1129,12 +1129,15 @@ async function main() {
       await until(\`!document.querySelector('dialog[data-wincu-composer-workflows-dialog]')\`, 'composer-quick-workflows-closed');
 
       // Exercise real POST /api/session-tools toggle off -> on
-      await evaluate(\`document.querySelector('[data-wincu-composer-toggle]').click(); void 0;\`);
+      await evaluate("document.querySelector('[data-wincu-composer-toggle]').click()");
+      await until("!!document.querySelector('[data-wincu-composer-master]')", "composer-menu-ready");
+      await evaluate(\`document.querySelector('[data-wincu-composer-master]').click(); void 0;\`);
       await until(\`document.querySelector('[data-wincu-composer-toggle]')?.getAttribute('data-wincu-composer-toggle') === 'off' && !document.querySelector('[data-wincu-composer-toggle]').disabled\`, 'session-tools-off');
-      await evaluate(\`document.querySelector('[data-wincu-composer-toggle]').click(); void 0;\`);
+      await evaluate(\`document.querySelector('[data-wincu-composer-master]').click(); void 0;\`);
       await until(\`document.querySelector('[data-wincu-composer-toggle]')?.getAttribute('data-wincu-composer-toggle') === 'on' && !document.querySelector('[data-wincu-composer-toggle]').disabled\`, 'session-tools-on');
 
       opsCount += 1;
+      await evaluate("document.querySelector('[data-wincu-composer-toggle]').click()");
       const paletteMs = performance.now() - tPalette;
       await recordTelemetry('flow4_palette_and_composer', paletteMs, opsCount, { round, palettePresent });
 

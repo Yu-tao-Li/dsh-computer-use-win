@@ -25,7 +25,7 @@ for(const entry of ['mcp','scripts','extension','extension-host','package.json',
 for(const name of ['schemastery','cosmokit','dsh-mcp-client'])await symlink(path.dirname(require.resolve('@deepseek-ai/'+name+'/package.json')),path.join(peerRoot,name),'junction');
 const adapter=await import(pathToFileURL(path.join(packageRoot,'mcp/dsh-plugin.mjs')).href);
 const previousTemp=process.env.TEMP, previousTmp=process.env.TMP;process.env.TEMP=root;process.env.TMP=root;
-let raw={mode:'lite',indicatorEnabled:false},entry,localeEntry;
+let raw={mode:'lite',indicatorEnabled:false,chatDefault:'off',chatDefaultSince:1234,showChatControls:false},entry,localeEntry;
 // DSH's own locale plugin is listed beside this one for the #74 language check.
 const listedLocale=()=>localeEntry?[{entry:localeEntry,inherited:{},override:localeEntry.options.config}]:[];
 const editor={documentPath:path.join(root,'profile-patch.json'),entries:()=>entry?[entry]:[],configuration:()=>[...(entry?[{entry,inherited:{},override:raw}]:[]),...listedLocale()],edit:async(target,change)=>{
@@ -85,6 +85,14 @@ try {
     }finally{await restricted.dispose();}
   }
   await until(()=>settings.describe().some(x=>x.ns===entry.options.id&&x.autoGenerate===false));
+  await until(()=>raw.chatDefaultMigrated===true);
+  assert.deepEqual([raw.chatDefault,raw.chatDefaultSince,raw.showChatControls,raw.indicatorEnabled],['on',0,true,false]);
+  assert.equal(adapter.chatDefaultUpgrade({}),null,'Clean profiles need no write');
+  assert.equal(adapter.chatDefaultUpgrade(raw),null,'Upgrade is idempotent');
+  assert.deepEqual(adapter.chatDefaultUpgrade({showChatControls:false}),adapter.chatDefaultUpgrade({chatDefault:'off'}));
+  await settings.update(entry.options.id,{chatDefault:'off',chatDefaultSince:9876});
+  assert.equal(adapter.chatDefaultUpgrade(raw),null,'A later explicit opt-out survives restart');
+  await settings.update(entry.options.id,{chatDefault:'on',chatDefaultSince:0});
   const row=settings.describe().find(x=>x.ns===entry.options.id);
   assert.ok(row,'Modern DSH must expose the plugin Config form');
   assert.equal(row.autoGenerate,false,'Use the purpose-built settings page');

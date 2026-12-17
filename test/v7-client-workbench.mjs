@@ -584,9 +584,9 @@ function electronRunner() {
     await waitFor("document.querySelector('[data-wincu-doctor]').getAttribute('data-wincu-doctor') === 'ok' && document.querySelectorAll('[data-wincu-doctor-layer]').length === 0");
     const fixCall = await evalJs("window.__apiCalls.find(c => c.url === '/dsh-computer-use-win/api/doctor' && c.method === 'POST')");
     assert.deepEqual(fixCall.body, { op: 'fix', action: 'fix_native_host', layer: 2 });
-    // Dismiss button hides the all-healthy confirmation bar completely
+    // Collapse keeps the connection check reachable
     await evalJs("document.querySelector('[data-wincu-doctor-close]').click()");
-    await waitFor("!document.querySelector('[data-wincu-doctor]')");
+    await waitFor("!document.querySelector('[data-wincu-doctor]') && !!document.querySelector('[data-wincu-check-bar] [data-wincu-doctor-recheck]')");
 
     // =========================================================================
     // Suite 6: Learned dual-tab GUI workbench (steps/stability/drift/valuesRef/import/recipes/notes)
@@ -835,7 +835,7 @@ function electronRunner() {
     assert.equal(cmdCheck.legacyRendered, true, 'Legacy plain /wincu status text still renders cleanly');
 
     // =========================================================================
-    // Suite 5: ComposerToggle breathing dot & 4 quick-action menu items
+    // Suite 5: ComposerToggle breathing dot, local visibility and workflows
     // =========================================================================
     await evalJs(`
       (() => {
@@ -849,12 +849,22 @@ function electronRunner() {
       labelText: document.querySelector('.wcu-composer-label')?.textContent,
     })`);
     assert.equal(composerPre.firstBtnIsToggle, true, 'ComposerToggle keeps toggle button first');
-    assert.equal(composerPre.labelText, 'CUWin · 桌面与浏览器', 'ComposerToggle label reflects CUWin active lanes');
+    assert.equal(composerPre.labelText, 'CUWin', 'Use a short label for the default pair');
+    assert.equal(await evalJs("document.querySelector('[data-wincu-composer-toggle]').getAttribute('aria-label')"), 'CUWin · 桌面与浏览器');
 
-    await evalJs("document.querySelector('[data-wincu-composer-chevron]').click()");
-    await waitFor("document.querySelectorAll('[data-wincu-composer-action]').length === 1");
+    await evalJs("document.querySelector('[data-wincu-composer-toggle]').click()");
+    await waitFor("document.querySelectorAll('[data-wincu-composer-action]').length === 2");
     const menuActions = await evalJs("Array.from(document.querySelectorAll('[data-wincu-composer-action]')).map(b => [b.getAttribute('data-wincu-composer-action'), b.textContent])");
-    assert.deepEqual(menuActions.map((x) => x[0]), ['workflows']);
+    assert.deepEqual(menuActions.map((x) => x[0]), ['workflows','hide']);
+    await evalJs("document.querySelector('[data-wincu-composer-action=hide]').click()");
+    await waitFor("document.querySelector('[data-wincu-hide-composer-dialog]')?.open");
+    await evalJs("document.querySelector('[data-wincu-hide-composer-dialog] [data-wincu-dialog-confirm]').click()");
+    await waitFor("!document.querySelector('[data-wincu-composer-toggle]')");
+    assert.equal(await evalJs("localStorage.getItem('wcu.hideComposerButton.v1')"), '1');
+    await evalJs("localStorage.removeItem('wcu.hideComposerButton.v1');window.dispatchEvent(new StorageEvent('storage',{key:'wcu.hideComposerButton.v1'}))");
+    await waitFor("document.querySelector('[data-wincu-composer-toggle]')");
+    await evalJs("document.querySelector('[data-wincu-composer-toggle]').click()");
+    await waitFor("document.querySelector('[data-wincu-composer-action=workflows]')");
 
     // Clear handoff state and verify workflows quick-pick dialog
     await evalJs("window.__wcuTestHooks.handoffClientStore.resetForTest({});");
@@ -898,7 +908,7 @@ function electronRunner() {
       })();
     `);
     await waitFor("document.querySelector('.wcu-composer-label')?.textContent === '操控已关闭'");
-    await evalJs("document.querySelector('[data-wincu-composer-chevron]').click()");
+    await evalJs("document.querySelector('[data-wincu-composer-toggle]').click()");
     await waitFor("document.querySelector('.wcu-composer-off-note')?.textContent?.includes('CUWin · 仅浏览器')");
     await evalJs(`
       (() => {
