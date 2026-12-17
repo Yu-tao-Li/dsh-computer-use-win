@@ -39,6 +39,7 @@ window.__ModuleLoader__.load({
       return CONTEXT_INBOX_ACK_ROUTE_RE.test(candidate)?candidate:CONTEXT_INBOX_ROUTE;
     }
     const DENSITY_STORAGE_KEY='wcu.settingsViewDensity.v1';
+    const HIDE_COMPOSER_KEY='wcu.hideComposerButton.v1';
     let hostComposerBridge=null;
     let hostComposerFillBridge=null;
     function isImeKeyEvent(event){
@@ -198,6 +199,30 @@ window.__ModuleLoader__.load({
       };
     }
     function readDensityPref(){try{return globalThis.localStorage?.getItem(DENSITY_STORAGE_KEY)==='full'?'full':'compact';}catch{return 'compact';}}
+    // Presentation only. Turning off showChatControls would also suspend per-chat choices.
+    let hideComposerFallback=null;
+    function readComposerHidden(){
+      if(hideComposerFallback!==null)return hideComposerFallback;
+      try{return globalThis.localStorage?.getItem(HIDE_COMPOSER_KEY)==='1';}catch{return false;}
+    }
+    function setComposerHidden(hidden){
+      hideComposerFallback=hidden;
+      try{
+        if(hidden)globalThis.localStorage.setItem(HIDE_COMPOSER_KEY,'1');
+        else globalThis.localStorage.removeItem(HIDE_COMPOSER_KEY);
+        hideComposerFallback=null;
+      }catch{} // Sandboxed clients retain the choice for this window.
+      globalThis.dispatchEvent(new Event(HIDE_COMPOSER_KEY));
+    }
+    function subscribeComposerHidden(notify){
+      globalThis.addEventListener?.(HIDE_COMPOSER_KEY,notify);
+      globalThis.addEventListener?.('storage',notify);
+      return ()=>{
+        globalThis.removeEventListener?.(HIDE_COMPOSER_KEY,notify);
+        globalThis.removeEventListener?.('storage',notify);
+      };
+    }
+    const useComposerHidden=()=>React.useSyncExternalStore(subscribeComposerHidden,readComposerHidden,readComposerHidden);
     function writeDensityPref(next){try{globalThis.localStorage?.setItem(DENSITY_STORAGE_KEY,next==='full'?'full':'compact');}catch{}}
     async function copyPlainText(text){
       try{if(navigator?.clipboard?.writeText){await navigator.clipboard.writeText(text);return true;}}catch{}
@@ -4851,6 +4876,7 @@ window.__ModuleLoader__.load({
       React.useEffect(()=>()=>{clearTimeout(statusTimer.current);if(Object.keys(queue.current.patch).length)flush();},[]);
       const [recording,setRecording] = React.useState(false), [recordMessage,setRecordMessage] = React.useState('');
       const [density,setDensity]=React.useState(()=>readDensityPref());
+      const composerHidden=useComposerHidden();
       const [previewPresetId,setPreviewPresetId]=React.useState(null);
       const [paletteRunWf,setPaletteRunWf]=React.useState(null);
       const globalPaletteHostCount=React.useSyncExternalStore(subscribeGlobalPaletteHostMounts,getGlobalPaletteHostMounts,getGlobalPaletteHostMounts);
@@ -5494,7 +5520,8 @@ window.__ModuleLoader__.load({
             item(h('label',{className:'wcu-art',htmlFor:idPrefix+'-chatControls','aria-hidden':true},arts.chatSwitch(view.showChatControls,view.chatDefault==='off')),
               h('div',{className:'wcu-item-head'},title(t('showChatControls'),'showChatControlsHelp',{htmlFor:idPrefix+'-chatControls'}),
                 h('select',{className:'wcu-control',id:idPrefix+'-chatControls','data-wincu-chat-default':chatChoice,value:chatChoice,disabled:disabled||!supportsSetting('showChatControls'),onChange:e=>changeChat(e.target.value)},
-                  ...CHAT_CHOICES.map(([value,label])=>h('option',{key:value,value,disabled:value==='off'&&!supportsSetting('chatDefault')},t(label)))))),
+                  ...CHAT_CHOICES.map(([value,label])=>h('option',{key:value,value,disabled:value==='off'&&!supportsSetting('chatDefault')},t(label))))),
+              composerHidden&&view.showChatControls&&h('button',{type:'button',className:'wcu-small','data-wincu-restore-composer':true,onClick:()=>setComposerHidden(false)},t('composerRestoreButton'))),
             switchItem('browserFirst','browserFirst','browserFirstHint',arts.browserFirst(view.browserFirst),browserDisabled)),
           h('div',{className:'wcu-field wcu-work-extra','data-wincu-desktop-engine-row':true},
             title(t('desktopEngine'),'desktopEngineHint',{htmlFor:idPrefix+'-desktopEngine'}),
@@ -6883,7 +6910,16 @@ window.__ModuleLoader__.load({
     const circleInfoIcon=()=>h('svg',{className:'wcu-composer-ctx-icon',viewBox:'0 0 24 24','aria-hidden':true,focusable:false},
       h('circle',{cx:12,cy:12,r:9}),
       h('path',{d:'M12 11v5M12 8h.01'}));
-    const composerCss=`.wcu-composer{position:relative;display:inline-flex;align-items:center;font-family:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei UI','Microsoft YaHei',sans-serif)}.wcu-composer-pill{display:inline-flex;align-items:center;height:30px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.24));background:var(--dsw-alias-bg-layer-1,Canvas);color:var(--dsw-alias-label-secondary,#646d7d);overflow:hidden;box-shadow:0 1px 3px rgba(30,49,85,.04);transition:background .15s,border-color .15s,color .15s}.wcu-composer-pill[data-active=true]{background:var(--dsw-alias-state-business-tertiary,rgba(50,104,237,.12));border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#3268ed) 32%,transparent);color:var(--dsw-alias-state-business-primary,#3268ed)}.wcu-composer-toggle,.wcu-composer-chevron{display:inline-flex;align-items:center;gap:5px;height:100%;border:0;background:transparent;color:inherit;font:500 13px/20px inherit;cursor:pointer;white-space:nowrap}.wcu-composer-toggle{padding:0 8px 0 11px}.wcu-composer-chevron{padding:0 8px 0 5px;border-left:1px solid color-mix(in srgb,currentColor 16%,transparent)}.wcu-composer-toggle:hover:enabled,.wcu-composer-chevron:hover:enabled{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.09))}.wcu-composer-toggle:focus-visible,.wcu-composer-chevron:focus-visible,.wcu-composer-menu-item:focus-visible,.wcu-composer-switch-btn:focus-visible,.wcu-composer-engine-tab:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#3268ed);outline-offset:-2px}.wcu-composer-toggle:disabled,.wcu-composer-chevron:disabled{opacity:.5;cursor:not-allowed}.wcu-composer-toggle svg{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}.wcu-composer-chevron svg{width:12px;height:12px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;transition:transform .16s ease}.wcu-composer-chevron[aria-expanded=false] svg{transform:rotate(180deg)}.wcu-composer-dot{width:7px;height:7px;border-radius:50%;flex:none;background:#e08600;animation:wcu-dot-pulse 1.4s ease-in-out infinite}.wcu-composer-dot[data-state=recording]{background:#d93025}@keyframes wcu-dot-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.82)}}@media (prefers-reduced-motion:reduce){.wcu-composer-dot{animation:none}}.wcu-composer-menu{position:absolute;left:0;bottom:calc(100% + 8px);width:min(296px,calc(100vw - 24px));padding:10px 13px 8px;border:1px solid var(--dsw-alias-border-l3,rgba(128,128,128,.28));border-radius:14px;background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1,#ffffff));color:var(--dsw-alias-label-primary,CanvasText);box-shadow:0 10px 28px rgba(0,0,0,.26),0 2px 6px rgba(0,0,0,.12);z-index:200;isolation:isolate;box-sizing:border-box}.wcu-composer-menu::after{content:"";position:absolute;bottom:-5px;left:22px;width:9px;height:9px;transform:rotate(45deg);background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1,#ffffff));border-right:1px solid var(--dsw-alias-border-l3,rgba(128,128,128,.28));border-bottom:1px solid var(--dsw-alias-border-l3,rgba(128,128,128,.28))}.wcu-composer-head{display:flex;align-items:center;justify-content:space-between;gap:8px}.wcu-composer-master-title{display:inline-flex;align-items:center;gap:7px;font:600 14.5px/20px inherit;color:var(--dsw-alias-label-primary,CanvasText);white-space:nowrap}.wcu-composer-section-icon{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}.wcu-composer-row-icon{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;color:var(--dsw-alias-label-secondary,#646d7d)}.wcu-composer-ctx-icon{width:15px;height:15px;margin-top:2px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;color:var(--dsw-alias-label-secondary,#646d7d)}.wcu-composer-check-icon{width:13px;height:13px;flex:none;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}.wcu-composer-switch-btn{display:inline-flex;align-items:center;gap:6px;min-height:24px;padding:0;border:0;border-radius:8px;background:transparent;color:inherit;font:500 12px/16px inherit;cursor:pointer;white-space:nowrap}.wcu-composer-switch-btn:disabled{opacity:.48;cursor:not-allowed}.wcu-composer-switch-text{font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary,#646d7d);transition:color .15s}.wcu-composer-switch-btn[aria-checked=true] .wcu-composer-switch-text{color:var(--dsw-alias-state-business-primary,#3268ed)}.wcu-composer-switch-btn[data-manual-off=true] .wcu-composer-switch-text{color:var(--dsw-alias-label-secondary,#646d7d)}.wcu-composer-switch-btn[data-inactive=true] .wcu-composer-switch-text{color:var(--dsw-alias-state-error-primary,#c93b3b)}.wcu-composer-switch-track{position:relative;display:inline-flex;align-items:center;width:34px;height:18px;padding:2px;border-radius:18px;background:var(--dsw-alias-border-l3,#a8b0bd);box-sizing:border-box;transition:background .16s ease}.wcu-composer-switch-btn[aria-checked=true] .wcu-composer-switch-track{background:var(--dsw-alias-state-business-primary,#386ff5)}.wcu-composer-switch-btn[data-inactive=true] .wcu-composer-switch-track,.wcu-composer-switch-btn[data-manual-off=true] .wcu-composer-switch-track{background:var(--dsw-alias-border-l3,#a8b0bd)}.wcu-composer-switch-thumb{width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.18);transform:translateX(0);transition:transform .16s ease}.wcu-composer-switch-btn[aria-checked=true] .wcu-composer-switch-thumb{transform:translateX(16px)}.wcu-composer-engines{display:grid;grid-template-columns:1fr 1fr;gap:2px;background:var(--dsw-alias-bg-base,#eef1f6);border-radius:9px;padding:2px;margin:8px 0 0}.wcu-composer-engine-tab{display:flex;align-items:center;justify-content:center;gap:4px;height:28px;padding:0 6px;border:0;border-radius:7px;background:transparent;color:var(--dsw-alias-label-secondary,#646d7d);font:500 12.5px/16px inherit;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s,box-shadow .15s}.wcu-composer-engine-tab[aria-checked=true]{background:var(--dsw-alias-bg-layer-3,var(--dsw-alias-bg-layer-1,#ffffff));box-shadow:0 1px 3px rgba(0,0,0,.14);color:var(--dsw-alias-state-business-primary,#3268ed);font-weight:600}.wcu-composer-engine-tab:hover:enabled:not([aria-checked=true]){color:var(--dsw-alias-label-primary,CanvasText)}.wcu-composer-engine-tab:disabled{opacity:.48;cursor:not-allowed}.wcu-composer-context,.wcu-composer-note{display:flex;align-items:flex-start;gap:7px;font-size:12px;line-height:1.45;color:var(--dsw-alias-label-secondary,#646d7d);padding:7px 1px}.wcu-composer-context{border-bottom:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.2));margin-bottom:0}.wcu-composer-context strong,.wcu-composer-note strong{display:block;margin-bottom:1px;font-weight:600;color:var(--dsw-alias-label-primary,CanvasText)}.wcu-composer-context span{display:block}.wcu-composer-note{padding:8px 2px 3px}.wcu-composer-note p{margin:2px 0 0}.wcu-composer-note[data-unavailable=true] .wcu-composer-ctx-icon,.wcu-composer-note[data-unavailable=true] strong{color:var(--dsw-alias-state-error-primary,#c93b3b)}.wcu-composer-row{display:flex;align-items:center;justify-content:space-between;gap:8px;height:34px}.wcu-composer-row+.wcu-composer-row{border-top:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.2))}.wcu-composer-row-label{display:inline-flex;align-items:center;gap:8px;font:400 13.5px/18px inherit;color:var(--dsw-alias-label-primary,CanvasText);white-space:nowrap}.wcu-composer-row-controls{display:inline-flex;align-items:center;gap:6px}.wcu-composer-off-note{font-size:12.5px;line-height:1.45;color:var(--dsw-alias-label-secondary,#646d7d);margin:8px 0 2px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.2))}.wcu-composer-off-action{margin-top:6px;display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-business-primary,#3268ed) 38%,transparent);border-radius:7px;background:var(--dsw-alias-state-business-tertiary,rgba(50,104,237,.12));color:var(--dsw-alias-state-business-primary,#3268ed);font:500 12px/16px inherit;cursor:pointer}.wcu-composer-off-action:hover:enabled{background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#3268ed) 18%,transparent)}.wcu-composer-off-action:disabled{opacity:.5;cursor:not-allowed}.wcu-composer-sep{height:1px;margin:4px 0;background:var(--dsw-alias-border-l2,rgba(128,128,128,.2))}.wcu-composer-menu-item{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:5px 6px;border:0;border-radius:7px;background:transparent;color:inherit;font:12.5px/18px inherit;text-align:left;cursor:pointer}.wcu-composer-menu-item:hover:enabled{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.1))}.wcu-composer-menu-item:disabled{opacity:.5;cursor:not-allowed}.wcu-composer-badge{font-size:11px;color:var(--dsw-alias-label-tertiary,#81858c);white-space:nowrap}.wcu-composer-error{position:absolute;left:0;bottom:calc(100% + 6px);max-width:min(320px,calc(100vw - 32px));padding:4px 8px;border-radius:6px;background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1,#ffffff));border:1px solid var(--dsw-alias-state-error-primary,#c93b3b);color:var(--dsw-alias-state-error-primary,#c93b3b);font-size:12px;white-space:normal;overflow-wrap:anywhere;z-index:202}.wcu-composer-error[data-menu-open=true]{display:none}.wcu-composer-status{position:absolute;left:0;bottom:calc(100% + 6px);padding:4px 8px;border-radius:6px;background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1,#ffffff));border:1px solid var(--dsw-alias-border-l3,rgba(128,128,128,.34));color:var(--dsw-alias-label-secondary,#61666b);font-size:12px;white-space:nowrap;z-index:201}@container (width <= 460px){.wcu-composer-label{display:none}.wcu-composer-toggle{padding:0 8px}}`;
+    const composerCss=`.wcu-composer{position:relative;display:inline-flex;align-items:center;font-family:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei UI','Microsoft YaHei',sans-serif)}
+      .wcu-composer-pill{display:inline-flex;align-items:center;height:30px;background:transparent;color:#61666b}
+      body[data-ds-dark-theme] .wcu-composer-pill{color:#b7b7bb}
+      body[data-ds-dark-theme] .wcu-composer-menu{--wcu-track-on:#bababe;--wcu-track-off:#626267;--wcu-thumb:#303033;--wcu-selected:rgba(255,255,255,.08)}
+      [data-wincu-hide-composer-dialog] [data-wincu-dialog-confirm]{font-weight:600}
+      .wcu-composer-toggle,.wcu-composer-chevron{display:inline-flex;align-items:center;gap:5px;height:100%;border:0;background:transparent;color:inherit;font:inherit;font-size:13px;line-height:20px;border-radius:6px;cursor:pointer;white-space:nowrap}
+      .wcu-composer-toggle{padding:0 3px 0 8px}
+      .wcu-composer-chevron{padding:0 7px 0 4px}
+      .wcu-composer-chevron svg{opacity:.72}
+      .wcu-composer-toggle:hover:enabled,.wcu-composer-chevron:hover:enabled{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.09))}.wcu-composer-toggle:focus-visible,.wcu-composer-chevron:focus-visible,.wcu-composer-menu-item:focus-visible,.wcu-composer-switch-btn:focus-visible,.wcu-composer-engine-tab:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#3268ed);outline-offset:-2px}.wcu-composer-toggle:disabled,.wcu-composer-chevron:disabled{opacity:.5;cursor:not-allowed}.wcu-composer-toggle svg{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}.wcu-composer-chevron svg{width:12px;height:12px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;transition:transform .16s ease}.wcu-composer-chevron[aria-expanded=false] svg{transform:rotate(180deg)}.wcu-composer-dot{width:7px;height:7px;border-radius:50%;flex:none;background:#e08600;animation:wcu-dot-pulse 1.4s ease-in-out infinite}.wcu-composer-dot[data-state=recording]{background:#d93025}@keyframes wcu-dot-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.82)}}@media (prefers-reduced-motion:reduce){.wcu-composer-dot{animation:none}}.wcu-composer-menu{position:absolute;left:0;bottom:calc(100% + 8px);width:min(296px,calc(100vw - 24px));padding:10px 13px 8px;border:1px solid var(--dsw-alias-border-l3,rgba(128,128,128,.28));border-radius:14px;background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1,#ffffff));color:var(--dsw-alias-label-primary,CanvasText);box-shadow:0 5px 18px rgba(0,0,0,.13),0 1px 3px rgba(0,0,0,.07);z-index:200;isolation:isolate;box-sizing:border-box}.wcu-composer-menu::after{content:"";position:absolute;bottom:-5px;left:22px;width:9px;height:9px;transform:rotate(45deg);background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1,#ffffff));border-right:1px solid var(--dsw-alias-border-l3,rgba(128,128,128,.28));border-bottom:1px solid var(--dsw-alias-border-l3,rgba(128,128,128,.28))}.wcu-composer-head{display:flex;align-items:center;justify-content:space-between;gap:8px}.wcu-composer-master-title{display:inline-flex;align-items:center;gap:7px;font-size:14px;font-weight:600;line-height:20px;color:var(--dsw-alias-label-primary,CanvasText);white-space:nowrap}.wcu-composer-section-icon{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}.wcu-composer-row-icon{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;color:var(--dsw-alias-label-secondary,#646d7d)}.wcu-composer-ctx-icon{width:15px;height:15px;margin-top:2px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;color:var(--dsw-alias-label-secondary,#646d7d)}.wcu-composer-check-icon{width:13px;height:13px;flex:none;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}.wcu-composer-switch-btn{display:inline-flex;align-items:center;gap:6px;min-height:24px;padding:0;border:0;border-radius:8px;background:transparent;color:inherit;font:500 12px/16px inherit;cursor:pointer;white-space:nowrap}.wcu-composer-switch-btn:disabled{opacity:.48;cursor:not-allowed}.wcu-composer-switch-text{font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary,#646d7d);transition:color .15s}.wcu-composer-switch-btn[data-manual-off=true] .wcu-composer-switch-text{color:var(--dsw-alias-label-secondary,#646d7d)}.wcu-composer-switch-btn[data-inactive=true] .wcu-composer-switch-text{color:var(--dsw-alias-state-error-primary,#c93b3b)}.wcu-composer-switch-track{position:relative;display:inline-flex;align-items:center;width:34px;height:18px;padding:2px;border-radius:18px;background:var(--wcu-track-off,#bbbdc1);box-sizing:border-box;transition:background .16s ease}.wcu-composer-switch-btn[aria-checked=true] .wcu-composer-switch-track{background:var(--wcu-track-on,#53565b)}.wcu-composer-switch-btn[data-inactive=true] .wcu-composer-switch-track,.wcu-composer-switch-btn[data-manual-off=true] .wcu-composer-switch-track{background:var(--wcu-track-off,#bbbdc1)}.wcu-composer-switch-thumb{width:14px;height:14px;border-radius:50%;background:var(--wcu-thumb,#fff);box-shadow:0 1px 2px rgba(0,0,0,.18);transform:translateX(0);transition:transform .16s ease}.wcu-composer-switch-btn[aria-checked=true] .wcu-composer-switch-thumb{transform:translateX(16px)}.wcu-composer-engines{display:grid;grid-template-columns:1fr 1fr;gap:2px;background:rgba(128,128,128,.10);border-radius:9px;padding:2px;margin:8px 0 0}.wcu-composer-engine-tab{display:flex;align-items:center;justify-content:center;gap:4px;height:28px;padding:0 6px;border:0;border-radius:7px;background:transparent;color:var(--dsw-alias-label-secondary,#646d7d);font:500 12.5px/16px inherit;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s,box-shadow .15s}.wcu-composer-engine-tab[aria-checked=true]{background:var(--wcu-selected,#fff);box-shadow:0 1px 2px rgba(0,0,0,.08);color:inherit;font-weight:500}.wcu-composer-engine-tab:hover:enabled:not([aria-checked=true]){color:var(--dsw-alias-label-primary,CanvasText)}.wcu-composer-engine-tab:disabled{opacity:.75;cursor:not-allowed}.wcu-composer-context,.wcu-composer-note{display:flex;align-items:flex-start;gap:7px;font-size:12px;line-height:1.45;color:var(--dsw-alias-label-secondary,#646d7d);padding:7px 1px}.wcu-composer-context{border-bottom:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.2));margin-bottom:0}.wcu-composer-context strong,.wcu-composer-note strong{display:block;margin-bottom:1px;font-weight:600;color:var(--dsw-alias-label-primary,CanvasText)}.wcu-composer-context span{display:block}.wcu-composer-note{padding:8px 2px 3px}.wcu-composer-note p{margin:2px 0 0}.wcu-composer-note[data-unavailable=true] .wcu-composer-ctx-icon,.wcu-composer-note[data-unavailable=true] strong{color:var(--dsw-alias-state-error-primary,#c93b3b)}.wcu-composer-row{display:flex;align-items:center;justify-content:space-between;gap:8px;height:34px}.wcu-composer-row+.wcu-composer-row{border-top:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.2))}.wcu-composer-row-label{display:inline-flex;align-items:center;gap:8px;font:400 13.5px/18px inherit;color:var(--dsw-alias-label-primary,CanvasText);white-space:nowrap}.wcu-composer-row-controls{display:inline-flex;align-items:center;gap:6px}.wcu-composer-off-note{font-size:12.5px;line-height:1.45;color:var(--dsw-alias-label-secondary,#646d7d);margin:8px 0 2px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.2))}.wcu-composer-off-action{margin-top:6px;display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-business-primary,#3268ed) 38%,transparent);border-radius:7px;background:var(--dsw-alias-state-business-tertiary,rgba(50,104,237,.12));color:var(--dsw-alias-state-business-primary,#3268ed);font:500 12px/16px inherit;cursor:pointer}.wcu-composer-off-action:hover:enabled{background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#3268ed) 18%,transparent)}.wcu-composer-off-action:disabled{opacity:.5;cursor:not-allowed}.wcu-composer-sep{height:1px;margin:4px 0;background:var(--dsw-alias-border-l2,rgba(128,128,128,.2))}.wcu-composer-menu-item[data-wincu-composer-action=hide]{color:var(--dsw-alias-label-secondary,#61666b)}.wcu-composer-menu-item{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:5px 6px;border:0;border-radius:7px;background:transparent;color:inherit;font:12.5px/18px inherit;text-align:left;cursor:pointer}.wcu-composer-menu-item:hover:enabled{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.1))}.wcu-composer-menu-item:disabled{opacity:.5;cursor:not-allowed}.wcu-composer-badge{font-size:11px;color:var(--dsw-alias-label-tertiary,#81858c);white-space:nowrap}.wcu-composer-error{position:absolute;left:0;bottom:calc(100% + 6px);max-width:min(320px,calc(100vw - 32px));padding:4px 8px;border-radius:6px;background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1,#ffffff));border:1px solid var(--dsw-alias-state-error-primary,#c93b3b);color:var(--dsw-alias-state-error-primary,#c93b3b);font-size:12px;white-space:normal;overflow-wrap:anywhere;z-index:202}.wcu-composer-error[data-menu-open=true]{display:none}.wcu-composer-status{position:absolute;left:0;bottom:calc(100% + 6px);padding:4px 8px;border-radius:6px;background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1,#ffffff));border:1px solid var(--dsw-alias-border-l3,rgba(128,128,128,.34));color:var(--dsw-alias-label-secondary,#61666b);font-size:12px;white-space:nowrap;z-index:201}@container (width <= 460px){.wcu-composer-label{display:none}.wcu-composer-toggle{padding:0 8px}}`;
     // A /wincu row in the conversation (the switch beside the message box runs
     // /wincu). The plugin writes its status in DSH's language, and earlier
     // builds wrote English; the row reads either back and shows one short line
@@ -6974,7 +7010,7 @@ window.__ModuleLoader__.load({
         h('style',null,commandCss),mouseIcon(),h('span',{className:'wcu-command-title'},t('commandTitle')),h('span',{className:'wcu-command-sep','aria-hidden':true},'·'),
         h('span',{className:'wcu-command-text','data-error':outcome?.kind==='error'||undefined},text));
     }
-    function ComposerDialogShell({title,closeLabel='Close',onClose,dataAttr,children}){
+    function ComposerDialogShell({title,closeLabel='Close',onClose,dataAttr,children,confirmLabel,onConfirm}){
       const ref=React.useRef(null),closeRef=React.useRef(onClose),prevFocusRef=React.useRef(null);closeRef.current=onClose;
       React.useEffect(()=>{
         if(typeof document!=='undefined')prevFocusRef.current=document.activeElement||null;
@@ -6996,7 +7032,9 @@ window.__ModuleLoader__.load({
         h('style',null,inlineWidgetCss),
         h('p',{id:titleId,className:'wcu-dialog-title'},title),
         children,
-        h('div',{className:'wcu-dialog-actions'},h('button',{type:'button',className:'wcu-small','aria-label':closeLabel,title:closeLabel,'data-wincu-dialog-close':true,onClick:dismiss},'×')));
+        h('div',{className:'wcu-dialog-actions'},
+          h('button',{type:'button',className:'wcu-small','aria-label':closeLabel,title:closeLabel,'data-wincu-dialog-close':true,onClick:dismiss},onConfirm?closeLabel:'×'),
+          onConfirm&&h('button',{type:'button',className:'wcu-small','data-wincu-dialog-confirm':true,onClick:onConfirm},confirmLabel)));
     }
     function SidebarMonitorPane({t,store=handoffClientStore}){
       const snap=React.useSyncExternalStore(store.subscribe,store.getSnapshot,store.getSnapshot);
@@ -7140,17 +7178,18 @@ window.__ModuleLoader__.load({
           [props.contextInbox,props.sharedContext,extractContextInboxRaw(proj),handoffSnap?.contextInbox,inboxSnap.items],
           inboxSnap.dismissedIds
         );
-        if(globalSnap.showChatControls){
+        const composerHidden=useComposerHidden();
+        if(globalSnap.showChatControls&&!composerHidden){
           return h(ComposerToggle,{...props,globalSnap,pendingContextItems});
         }
-        if(pendingContextItems.length>0){
-          const tr=typeof props.t==='function'?props.t:t;
-          const inputSnap=typeof props.useInput==='function'?props.useInput(s=>s):props.input;
-          return h('div',{className:'wcu-composer','data-wincu-composer-inbox-only':true},
-            h('style',null,composerCss),
-            h(ContextInboxBanner,{t:tr,items:pendingContextItems,onFillPrompt:resolveComposerFillPrompt(props,inputSnap),onDismissContext:props.onDismissContext}));
-        }
-        return null;
+        return pendingContextItems.length?h(ComposerInboxOnly,{...props,pendingContextItems}):null;
+      }
+      function ComposerInboxOnly(props){
+        const tr=typeof props.t==='function'?props.t:t;
+        const inputSnap=typeof props.useInput==='function'?props.useInput(s=>s):props.input;
+        return h('div',{className:'wcu-composer','data-wincu-composer-inbox-only':true},
+          h('style',null,composerCss),
+          h(ContextInboxBanner,{t:tr,items:props.pendingContextItems,onFillPrompt:resolveComposerFillPrompt(props,inputSnap),onDismissContext:props.onDismissContext}));
       }
       function ComposerToggle(props){
         const tr=typeof props.t==='function'?props.t:t;
@@ -7177,13 +7216,14 @@ window.__ModuleLoader__.load({
         const busyRef=React.useRef(false);
         const activeSessionRef=React.useRef(sessionId);
         const requestIdRef=React.useRef(0);
-        activeSessionRef.current=sessionId;
-        React.useEffect(()=>{
+        // Reset before the new chat can be clicked. A passive effect can clear its first in-flight request.
+        React.useLayoutEffect(()=>{
           activeSessionRef.current=sessionId;
           requestIdRef.current+=1;
           busyRef.current=false;
           setBusy(false);
           setMenuOpen(false);
+          setQuickPanel(null);
           setErrorText('');
           return ()=>{requestIdRef.current+=1;};
         },[sessionId]);
@@ -7368,7 +7408,7 @@ window.__ModuleLoader__.load({
             ?(officialCuaAvailable?'composerOfficialDesktopOnly':'composerOfficialUnavailable')
             :cuwinLabelKey(wincuDesktop,browser));
         const masterStatusKey=!masterOn?'composerSwitchOff':(anyOn?'composerSwitchOn':(manualBothOff?'composerSwitchNoneSelected':'composerSwitchInactive'));
-        const toggleTitle=globallyDisabled?tr('composerGlobalOffTitle'):tr('composerToggleTitle');
+        const toggleTitle=globallyDisabled?tr('composerGlobalOffTitle'):tr(labelKey)+' · '+tr('composerToggleTitle');
         const reEnableMaster=({keepMenuOpen=false}={})=>{
           if(selectedEngine==='official'){
             const payload={controlEnabled:true,desktopEngine:'official'};
@@ -7453,11 +7493,12 @@ window.__ModuleLoader__.load({
               type:'button',
               className:'wcu-composer-toggle',
               'data-wincu-composer-toggle':anyOn?'on':'off',
+              'aria-label':tr(labelKey),
               'aria-pressed':anyOn,
               disabled,
               title:toggleTitle,
               onClick:togglePrimary
-            },(hasActiveHandoff||isRecording)&&h('span',{className:'wcu-composer-dot','data-state':isRecording?'recording':'handoff','data-wincu-composer-dot':isRecording?'recording':'handoff',title:tr(isRecording?'composerStatusRecording':'composerStatusHandoff'),'aria-hidden':true}),mouseIcon(),h('span',{className:'wcu-composer-label'},tr(labelKey))),
+            },(hasActiveHandoff||isRecording)&&h('span',{className:'wcu-composer-dot','data-state':isRecording?'recording':'handoff','data-wincu-composer-dot':isRecording?'recording':'handoff',title:tr(isRecording?'composerStatusRecording':'composerStatusHandoff'),'aria-hidden':true}),mouseIcon(),h('span',{className:'wcu-composer-label'},labelKey==='composerOn'?'CUWin':tr(labelKey))),
             h('button',{
               ref:chevronRef,
               type:'button',
@@ -7557,9 +7598,17 @@ window.__ModuleLoader__.load({
                   :(restoreLabelKey
                     ?fill(tr('composerOffRestoreNote'),{label:tr(restoreLabelKey)})
                     :tr('composerOffBlockedNote'))),
-            wincuActive&&h(React.Fragment,null,
-              h('div',{className:'wcu-composer-sep',role:'separator'}),
-              h('button',{type:'button',role:'menuitem',className:'wcu-composer-menu-item','data-wincu-composer-action':'workflows',disabled:busy,onClick:()=>{void openQuickWorkflows();}},tr('composerRunWorkflow')))),
+            h('div',{className:'wcu-composer-sep',role:'separator'}),
+            wincuActive&&h('button',{type:'button',role:'menuitem',className:'wcu-composer-menu-item','data-wincu-composer-action':'workflows',disabled:busy,onClick:()=>{void openQuickWorkflows();}},tr('composerRunWorkflow')),
+            h('button',{type:'button',role:'menuitem',className:'wcu-composer-menu-item','data-wincu-composer-action':'hide',disabled:busy,onClick:()=>{
+              chevronRef.current?.focus();
+              setMenuOpen(false);
+              setQuickPanel('hide');
+            }},tr('composerHideButton'))),
+          quickPanel==='hide'&&h(ComposerDialogShell,{
+            title:tr('composerHideTitle'),closeLabel:tr('resetCancel'),confirmLabel:tr('composerHideConfirm'),
+            dataAttr:'data-wincu-hide-composer-dialog',onClose:()=>setQuickPanel(null),onConfirm:()=>setComposerHidden(true)
+          },h('p',{className:'wcu-dialog-body'},tr('composerHideNote')),h('p',{className:'wcu-wf-target-summary'},tr('composerRestorePath'))),
           errorText&&h('div',{className:'wcu-composer-error',role:'status','data-menu-open':menuOpen?'true':undefined},errorText),
           quickPanel==='workflows'&&h(ComposerDialogShell,{title:tr('composerQuickPickTitle'),closeLabel:tr('wfRunClose'),dataAttr:'data-wincu-composer-workflows-dialog',onClose:()=>setQuickPanel(null)},
             quickWorkflowsLoading?h('p',{className:'wcu-dialog-body',role:'status'},tr('wfRunLoading'))

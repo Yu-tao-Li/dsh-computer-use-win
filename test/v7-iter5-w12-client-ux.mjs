@@ -1314,7 +1314,7 @@ async function loadClientRuntime({
   });
   findAll(composerInst.tree, (n) => n.props?.['data-wincu-composer-chevron'] === true)[0].props.onClick();
   const composerActions = findAll(composerInst.tree, (n) => typeof n.props?.['data-wincu-composer-action'] === 'string').map((n) => n.props['data-wincu-composer-action']);
-  assert.deepEqual(composerActions, ['workflows'], 'ComposerToggle menu keeps only workflows action');
+  assert.deepEqual(composerActions, ['workflows','hide'], 'Composer menu keeps workflow and visibility actions');
   composerInst.unmount();
 
   const sidebarInst2 = rt.mountComponent(rt.hooks.SidebarMonitorPane, { t: tEn });

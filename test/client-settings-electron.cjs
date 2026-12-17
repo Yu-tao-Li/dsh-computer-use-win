@@ -2034,6 +2034,41 @@ app.whenReady().then(async()=>{
   assert.notEqual(await evaluate("window.snapshot.value.chatDefault"),'off','Default on leaves new chats as they were');
   assert.equal(await evaluate("document.querySelector('#composer button[data-wincu-composer-toggle]').dataset.wincuComposerToggle"),'on');
   assert.equal(await evaluate("window.snapshot.value.showChatControls"),true,'The chat switch appears as soon as it is turned on');
+  const beforeHide=await evaluate("JSON.stringify(window.snapshot.value)");
+  for(const dark of [false,true]){
+    await evaluate("document.body.toggleAttribute('data-ds-dark-theme',"+dark+")");
+    const colors=await evaluate("['.wcu-composer-pill','.wcu-composer-toggle','.wcu-composer-chevron'].map(s=>{const css=getComputedStyle(document.querySelector('#composer '+s));return [css.backgroundColor,css.color]})");
+    assert.ok(colors.every(([bg])=>bg==='rgba(0, 0, 0, 0)'),'Resting controls blend into the message box');
+    assert.ok(colors.every(([,ink])=>ink===(dark?'rgb(183, 183, 187)':'rgb(97, 102, 107)')));
+    await evaluate("document.querySelector('[data-wincu-composer-chevron]').click()");
+    await until("!!document.querySelector('.wcu-composer-engines')");
+    const menuColors=await evaluate("['.wcu-composer-engines','.wcu-composer-engine-tab[aria-checked=true]','.wcu-composer-switch-track'].map(s=>getComputedStyle(document.querySelector('#composer '+s)).backgroundColor)");
+    for(const bg of menuColors){
+      const rgb=bg.match(/\d+/g).slice(0,3).map(Number);
+      assert.ok(Math.max(...rgb)-Math.min(...rgb)<12,'Neutral engine and switch colors');
+    }
+    assert.equal(menuColors[0],'rgba(128, 128, 128, 0.1)');
+    await evaluate("document.querySelector('[data-wincu-composer-chevron]').click()");
+    await until("!document.querySelector('.wcu-composer-menu')");
+  }
+  await evaluate("document.body.removeAttribute('data-ds-dark-theme')");
+  const openHideDialog=async()=>{
+    await evaluate("document.querySelector('#composer [data-wincu-composer-chevron]').click()");
+    await until("!!document.querySelector('[data-wincu-composer-action=hide]')");
+    await evaluate("document.querySelector('[data-wincu-composer-action=hide]').click()");
+    await until("document.querySelector('[data-wincu-hide-composer-dialog]')?.open");
+  };
+  await openHideDialog();
+  assert.match(await evaluate("document.querySelector('[data-wincu-hide-composer-dialog]').textContent"),/设置 → 电脑操控 → 总开关 → 对话开关.*重新显示按钮/);
+  await evaluate("document.querySelector('[data-wincu-hide-composer-dialog] [data-wincu-dialog-close]').click()");
+  await until("!document.querySelector('[data-wincu-hide-composer-dialog]')");
+  await openHideDialog();
+  await evaluate("document.querySelector('[data-wincu-hide-composer-dialog] [data-wincu-dialog-confirm]').click()");
+  await until("!document.querySelector('[data-wincu-composer]')&&!!document.querySelector('[data-wincu-restore-composer]')");
+  await evaluate("document.querySelector('[data-wincu-restore-composer]').click()");
+  await until("!!document.querySelector('[data-wincu-composer-toggle]')&&!document.querySelector('[data-wincu-restore-composer]')");
+  assert.equal(await evaluate("JSON.stringify(window.snapshot.value)"),beforeHide);
+  assert.equal(await evaluate("window.cmdCalls.length"),0);
   assert.equal(await evaluate("document.querySelector('#composer button').dataset.wincuComposerToggle"),'on');
   await evaluate("document.querySelector('#composer button').click()");
   await until("window.cmdCalls.length===1");
