@@ -187,8 +187,28 @@
     return parts.join(' ');
   }
 
+  const CHALLENGE = /captcha|turnstile|arkose|geetest|human[-_\s]*verification|i\s*am\s*not\s*a\s*robot|人机验证|滑动验证|图形验证码|安全验证|点击验证/i;
+  function isCaptchaElement(el) {
+    if (el.hasAttribute?.('data-sitekey')) return true;
+    return ['class', 'id', 'name', 'aria-label', 'title', 'data-testid', 'src'].some(
+      attr => CHALLENGE.test(el.getAttribute?.(attr) || ''));
+  }
+
+  function hasAncestorOrSelf(el, matches) {
+    for (let node = el?.nodeType === 1 ? el : flatParent(el); node?.nodeType === 1; node = flatParent(node)) {
+      if (matches(node)) return true;
+    }
+    return false;
+  }
+
+  function isReadOnly(el) {
+    return Boolean(el.readOnly || el.closest?.('[aria-readonly="true" i]') ||
+      hasAncestorOrSelf(el, node => node.getAttribute?.('aria-readonly')?.toLowerCase() === 'true'));
+  }
+
   function isSensitiveField(el) {
     if (!el || el.nodeType !== 1) return false;
+    if (isCaptchaElement(el)) return true;
     const tag = String(el.tagName || '').toUpperCase();
     const type = String(el.type ?? el.getAttribute?.('type') ?? '').toLowerCase();
     const autocomplete = String(el.getAttribute?.('autocomplete') ?? el.autocomplete ?? '')
@@ -223,51 +243,64 @@
   }
 
   function isInsideSensitiveField(el) {
-    let cur = el && el.nodeType === 1 ? el : flatParent(el);
-    for (let d = 0; cur && cur.nodeType === 1 && d < 12; d += 1, cur = flatParent(cur)) {
-      if (isSensitiveField(cur)) return true;
-    }
-    return false;
+    return hasAncestorOrSelf(el, isSensitiveField);
   }
 
-  function safeVisibleText(root, maxLen = 800) {
+  function safeVisibleText(root, maxLen = 800, includeControls = true) {
     if (!root || root.nodeType !== 1) return '';
     if (isInsideSensitiveField(root)) return '';
     const parts = [];
     let len = 0;
+    const append = raw => {
+      let text = raw.replace(INVISIBLE_RE, '').replace(/\s+/g, ' ');
+      if (!len || parts.at(-1).endsWith(' ')) text = text.trimStart();
+      if (!text) return;
+      parts.push(text);
+      len += text.length;
+    };
     const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'TEMPLATE']);
     const visit = (node) => {
       if (!node || len >= maxLen + 80) return;
       if (node.nodeType === 3) {
-        const s = String(node.nodeValue || '');
-        if (s.trim()) {
-          parts.push(s);
-          len += s.length + 1;
-        }
+        append(String(node.nodeValue || ''));
         return;
       }
       if (node.nodeType !== 1) return;
+      let block = false;
       if (node !== root) {
-        if (isStatusOverlay(node) || !isVisible(node)) return;
+        if (isStatusOverlay(node)) return;
+        let style;
+        try { style = getComputedStyle(node); } catch { return; }
+        if (style.display === 'contents') {
+          if (node.closest?.('[inert], [aria-hidden="true"]') || style.visibility === 'hidden' ||
+              style.visibility === 'collapse' || Number(style.opacity) === 0) return;
+        } else if (!isVisible(node)) return;
         const t = String(node.tagName || '').toUpperCase();
         if (SKIP_TAGS.has(t)) return;
         if (isSensitiveField(node)) return;
-        if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT') {
-          const val = readSafeValue(node);
-          if (val) {
-            parts.push(val);
-            len += val.length + 1;
-          }
+        if (t === 'BR' || t === 'HR') {
+          append(' ');
           return;
         }
+        if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT') {
+          if (!includeControls) return;
+          const val = readSafeValue(node);
+          if (val) append(' ' + val + ' ');
+          return;
+        }
+        // Inline formatting often splits a single SKU, decimal or Chinese word.
+        // Follow the same block boundaries as the text wait condition.
+        block = BLOCK_DISPLAY_RE.test(style.display);
+        if (block) append(' ');
       }
       for (let child = node.firstChild; child; child = child.nextSibling) {
         visit(child);
         if (len >= maxLen + 80) break;
       }
+      if (block) append(' ');
     };
     visit(root);
-    return cleanText(parts.join(' '), maxLen);
+    return cleanText(parts.join(''), maxLen);
   }
 
   function readSafeValue(el) {
@@ -298,10 +331,9 @@
       return [...(el.files || [])].map(f => f.name).join(', ');
     }
     if ('value' in el && typeof el.value === 'string') return el.value.slice(0, 300);
-    if (el.isContentEditable) {
-      return cleanText(el.innerText ?? el.textContent ?? '', 300);
-    }
-    return cleanText(el.innerText ?? el.textContent ?? '', 300);
+    // innerText of an ordinary editor can include a nested one-time-code
+    // widget. Use the same descendant filtering as content extraction.
+    return safeVisibleText(el, 300, false);
   }
 
   const TAG_ROLES = Object.freeze({
@@ -344,12 +376,12 @@
       const parts = [];
       for (const id of labelledBy.split(/\s+/).slice(0, 4)) {
         const ref = root?.getElementById?.(id) || document.getElementById(id);
-        if (ref) parts.push(cleanText(ref.textContent, 80));
+        if (ref) parts.push(safeVisibleText(ref, 80, false));
       }
       if (parts.filter(Boolean).length) return cleanText(parts.join(' '), 160);
     }
     if (el.labels && el.labels.length) {
-      const lbl = cleanText(Array.from(el.labels).map(l => l.innerText || l.textContent || '').join(' '), 160);
+      const lbl = cleanText(Array.from(el.labels).map(l => safeVisibleText(l, 160, false)).join(' '), 160);
       if (lbl) return lbl;
     }
     const tag = String(el.tagName || '').toUpperCase();
@@ -454,7 +486,7 @@
     else if (el.hasAttribute?.('aria-checked')) out.checked = el.getAttribute('aria-checked') === 'true';
     if (el.hasAttribute?.('aria-expanded')) out.expanded = el.getAttribute('aria-expanded') === 'true';
     if (el.hasAttribute?.('aria-selected')) out.selected = el.getAttribute('aria-selected') === 'true';
-    if (el.readOnly || el.getAttribute?.('aria-readonly') === 'true') out.readonly = true;
+    if (isReadOnly(el)) out.readonly = true;
     if (el.draggable === true) out.draggable = true;
     if (isScrollable(el)) out.scrollable = true;
     if (tag === 'a' && el.href) out.href = redactUrl(el.href).slice(0, 240);
@@ -595,6 +627,7 @@
     if (heading) pushLine(`# ${heading}`);
 
     let sawSensitive = false;
+    const renderedCells = new WeakSet();
     walkElements(root, (el) => {
       if (truncated) return false;
       if (!isVisible(el)) return true;
@@ -604,7 +637,11 @@
       }
       const tag = String(el.tagName || '').toUpperCase();
       if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'TEMPLATE'].includes(tag)) return true;
+      // A paragraph within a table cell was already emitted with its row.
+      if (['P', 'LI', 'BLOCKQUOTE', 'PRE', 'FIGCAPTION', 'OUTPUT', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6'].includes(tag) &&
+          renderedCells.has(el.closest('th,td')) && !el.isContentEditable) return true;
       if (el.isContentEditable) {
+        if (el.parentElement?.isContentEditable) return true;
         const nm = nameOf(el);
         const val = readSafeValue(el);
         if (nm || val) return pushLine(`[textbox${nm ? ' ' + nm : ''}]: ${val}`);
@@ -615,10 +652,15 @@
         const t = safeVisibleText(el, 300);
         if (t) return pushLine(`${'#'.repeat(Math.min(level + 1, 6))} ${t}`);
       } else if (tag === 'TR') {
-        const cells = [...el.querySelectorAll(':scope > th, :scope > td')]
-          .filter(isVisible)
-          .map(c => safeVisibleText(c, 160));
-        if (cells.some(Boolean)) return pushLine(`| ${cells.join(' | ')} |`);
+        const cells = [...el.querySelectorAll(':scope > th, :scope > td')].filter(isVisible);
+        const values = cells.map(cell => {
+          const value = safeVisibleText(cell, 161);
+          if (value.length <= 160) renderedCells.add(cell);
+          return value.slice(0, 160).replace(/(\\*)\|/g, (_, slashes) => slashes + slashes + '\\|');
+        });
+        if (values.some(Boolean)) {
+          return pushLine(`| ${values.join(' | ')} |`);
+        }
       } else if (tag === 'LI') {
         if (el.querySelector('ul, ol')) return true;
         const t = safeVisibleText(el, 400);
@@ -899,9 +941,17 @@
 
   // Let Firefox normalize dates and numbers on a detached input first. Invalid
   // values would otherwise silently clear the user's current value.
+  function selectionOf(el) {
+    return [el.selectionStart, el.selectionEnd, el.selectionDirection];
+  }
+
+  function sameSelection(el, [start, end, direction]) {
+    return el.selectionStart === start && el.selectionEnd === end && el.selectionDirection === direction;
+  }
+
   function writeInput(el, text, inputType, data, caret) {
     const type = el.type;
-    if (!el.isConnected || isDisabledDeep(el) || el.readOnly || el.getAttribute('aria-readonly') === 'true' ||
+    if (!el.isConnected || isDisabledDeep(el) || isReadOnly(el) ||
         isInsideSensitiveField(el)) valueRejected();
     if (['checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'hidden', 'file'].includes(type)) {
       throw Object.assign(new Error('NOT_EDITABLE: this control does not accept text.'), { code: 'NOT_EDITABLE' });
@@ -924,6 +974,15 @@
     const verify = () => {
       if (!el.isConnected || el.type !== type || el.value !== expected) valueRejected();
     };
+    const original = el.value;
+    const initialSelection = selectionOf(el);
+    const limited = () => el.maxLength >= 0 && expected.length > el.maxLength &&
+      (el.tagName === 'TEXTAREA' || ['text', 'search', 'url', 'tel', 'email'].includes(type));
+    if (limited()) valueRejected();
+    const before = new InputEvent('beforeinput', { bubbles: true, composed: true, cancelable: true, inputType, data });
+    if (!el.dispatchEvent(before) || !el.isConnected || el.type !== type || el.value !== original ||
+        !sameSelection(el, initialSelection) || isReadOnly(el) || isDisabledDeep(el) ||
+        isInsideSensitiveField(el) || limited()) valueRejected();
     setNativeValue(el, text);
     verify();
     if (caret !== undefined) {
@@ -983,12 +1042,92 @@
     verify();
   }
 
+  // Edit only an in-editor selection. Focusing a fresh editor commonly puts
+  // the caret at its start, but the unselected type_text default is append.
+  function writeEditor(el, text, replace, inputType) {
+    const doc = el.ownerDocument;
+    const selection = doc.getSelection();
+    const inside = range => el.contains(range.startContainer) && el.contains(range.endContainer);
+    const current = () => selection?.rangeCount === 1 ? selection.getRangeAt(0) : null;
+    const active = deepActiveElement();
+    const hadFocus = active === el || el.contains(active);
+    el.focus?.({ preventScroll: true });
+    const selected = current();
+    const range = doc.createRange();
+    if (!replace && selected && inside(selected) && (hadFocus || !selected.collapsed)) {
+      range.setStart(selected.startContainer, selected.startOffset);
+      range.setEnd(selected.endContainer, selected.endOffset);
+    } else {
+      range.selectNodeContents(el);
+      if (!replace) range.collapse(false);
+    }
+    // Editing is inherited. A plain span can carry an OTP, a challenge or a
+    // disabled island. Check boundaries too, including a collapsed caret.
+    const guard = node => {
+      if (!node.isContentEditable || node.matches('input, textarea, select, button, iframe, [inert]') ||
+          isReadOnly(node) || isDisabledDeep(node) || isSensitiveField(node)) valueRejected();
+    };
+    const validate = () => {
+      if (!el.isConnected || !inside(range) || isInsideSensitiveField(el) ||
+          hasAncestorOrSelf(el, node => node.hasAttribute?.('inert'))) valueRejected();
+      guard(el);
+      for (const bound of [range.startContainer, range.endContainer]) {
+        for (let node = bound.nodeType === 1 ? bound : bound.parentElement; node && node !== el; node = node.parentElement) {
+          guard(node);
+        }
+      }
+      if (!range.collapsed) {
+        for (const node of el.querySelectorAll('*')) {
+          if (range.intersectsNode(node)) guard(node);
+        }
+      }
+    };
+    validate();
+    const options = { bubbles: true, composed: true, inputType, data: text };
+    const initialRange = selected?.cloneRange();
+    const observer = new MutationObserver(() => {});
+    observer.observe(el, { childList: true, characterData: true, subtree: true });
+    try {
+      if (!el.dispatchEvent(new InputEvent('beforeinput', { ...options, cancelable: true })) ||
+          observer.takeRecords().length) valueRejected();
+    } finally {
+      observer.disconnect();
+    }
+    // A page editor can update or replace the document during beforeinput.
+    // Do not follow a live Range into a different node or double-insert text.
+    const after = current();
+    if (Boolean(initialRange) !== Boolean(after) || (after && (
+      initialRange.startContainer !== after.startContainer || initialRange.startOffset !== after.startOffset ||
+      initialRange.endContainer !== after.endContainer || initialRange.endOffset !== after.endOffset))) valueRejected();
+    validate();
+    const fragment = doc.createDocumentFragment();
+    const lines = text.split(/\r\n?|\n/);
+    for (let i = 0; i < lines.length; i++) {
+      if (i) fragment.append(doc.createElement('br'));
+      if (lines[i]) fragment.append(doc.createTextNode(lines[i]));
+    }
+    range.deleteContents();
+    if (fragment.firstChild) range.insertNode(fragment);
+    range.collapse(false);
+    if (selection) {
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+    const expected = el.textContent;
+    el.dispatchEvent(new InputEvent('input', options));
+    if (!el.isConnected || el.textContent !== expected) valueRejected();
+    if (inputType === 'insertReplacementText') {
+      el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+      if (!el.isConnected || el.textContent !== expected) valueRejected();
+    }
+  }
+
   function handleSetValue(params = {}) {
     const el = resolveTargetElement(params);
     if (isDisabledDeep(el)) {
       throw Object.assign(new Error('DISABLED: target element is disabled.'), { code: 'DISABLED' });
     }
-    if (el.readOnly || el.getAttribute?.('aria-readonly') === 'true') {
+    if (isReadOnly(el)) {
       throw Object.assign(new Error('READONLY: target field is read-only.'), { code: 'READONLY' });
     }
     if (isInsideSensitiveField(el)) {
@@ -1023,15 +1162,13 @@
       return { ok: true, trustedClick: false, value: readSafeValue(el), element: describeElement(el) };
     }
 
-    el.focus?.({ preventScroll: true });
     if (el.isContentEditable) {
-      el.textContent = text;
-      el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertReplacementText', data: text }));
-      el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+      writeEditor(el, text, true, 'insertReplacementText');
       return { ok: true, trustedClick: false, value: readSafeValue(el), element: describeElement(el) };
     }
 
     if (tag === 'INPUT' || tag === 'TEXTAREA') {
+      el.focus?.({ preventScroll: true });
       writeInput(el, text, 'insertReplacementText', text);
       return { ok: true, trustedClick: false, value: readSafeValue(el), element: describeElement(el) };
     }
@@ -1047,7 +1184,7 @@
     if (isDisabledDeep(el)) {
       throw Object.assign(new Error('DISABLED: target element is disabled.'), { code: 'DISABLED' });
     }
-    if (el.readOnly || el.getAttribute?.('aria-readonly') === 'true') {
+    if (isReadOnly(el)) {
       throw Object.assign(new Error('READONLY: target field is read-only.'), { code: 'READONLY' });
     }
     if (isInsideSensitiveField(el)) {
@@ -1059,8 +1196,8 @@
     const text = String(params.text ?? '');
     const append = params.replace !== true;
     const tag = String(el.tagName || '').toUpperCase();
-    el.focus?.({ preventScroll: true });
     if (tag === 'INPUT' || tag === 'TEXTAREA') {
+      el.focus?.({ preventScroll: true });
       const current = String(el.value ?? '');
       const start = Number.isInteger(el.selectionStart) ? el.selectionStart : current.length;
       const end = Number.isInteger(el.selectionEnd) ? el.selectionEnd : current.length;
@@ -1069,8 +1206,7 @@
       return { ok: true, trustedClick: false, value: readSafeValue(el), element: describeElement(el) };
     }
     if (el.isContentEditable) {
-      el.textContent = append ? (String(el.textContent || '') + text) : text;
-      el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: text }));
+      writeEditor(el, text, !append, 'insertText');
       return { ok: true, trustedClick: false, value: readSafeValue(el), element: describeElement(el) };
     }
     throw Object.assign(new Error(`NOT_EDITABLE: focused <${tag.toLowerCase()}> does not accept typed text.`), { code: 'NOT_EDITABLE' });
@@ -1088,6 +1224,90 @@
     return punctuation[key] || key;
   }
 
+  function graphemeAt(value, index) {
+    return new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value).containing(index);
+  }
+
+  // Follow logical text order and hard line breaks. Preserve the anchor when
+  // Shift extends or reverses a selection, including multi-codepoint glyphs.
+  function moveCaret(el, key, init) {
+    const { value, selectionStart: start, selectionEnd: end, selectionDirection } = el;
+    const backward = selectionDirection === 'backward';
+    const anchor = backward ? end : start;
+    const caret = backward ? start : end;
+    let next = caret;
+    if (key === 'Home') {
+      next = init.ctrlKey || caret === 0 ? 0 : value.lastIndexOf('\n', caret - 1) + 1;
+    } else if (key === 'End') {
+      const stop = init.ctrlKey ? -1 : value.indexOf('\n', caret);
+      next = stop < 0 ? value.length : stop;
+    } else {
+      if (init.ctrlKey) return;
+      const left = key === 'ArrowLeft';
+      if (!init.shiftKey && start !== end) {
+        next = left ? start : end;
+      } else {
+        const part = graphemeAt(value, left ? caret - 1 : caret);
+        if (!part) return;
+        next = left ? part.index : part.index + part.segment.length;
+      }
+    }
+    if (!init.shiftKey) el.setSelectionRange(next, next);
+    else el.setSelectionRange(Math.min(anchor, next), Math.max(anchor, next), next < anchor ? 'backward' : 'forward');
+  }
+
+  // Untrusted KeyboardEvents don't perform Firefox's text editing defaults.
+  // Emulate only unambiguous operations on controls with selection support.
+  function editKey(el, key, init, original) {
+    const { value, selectionStart: start, selectionEnd: end, type } = el;
+    if (!Number.isInteger(start) || !Number.isInteger(end) || value !== original ||
+        !el.isConnected || isDisabledDeep(el) ||
+        isInsideSensitiveField(el)) return;
+    if (init.altKey) return;
+    if (!init.metaKey && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) {
+      return moveCaret(el, key, init);
+    }
+    if (init.shiftKey) return;
+    if (init.ctrlKey || init.metaKey) {
+      if (key.toLowerCase() === 'a') el.setSelectionRange(0, value.length);
+      return;
+    }
+    if (isReadOnly(el)) return;
+    const line = key === 'Enter' && el.tagName === 'TEXTAREA';
+    const back = key === 'Backspace';
+    if (!line && !back && key !== 'Delete') return;
+    let from = start, to = end;
+    if (!line && start === end) {
+      // Don't split surrogate pairs, combining sequences or joined emoji.
+      const part = graphemeAt(value, back ? start - 1 : start);
+      if (!part) return;
+      from = part.index;
+      to = from + part.segment.length;
+    }
+    const next = value.slice(0, from) + (line ? '\n' : '') + value.slice(to);
+    if (line && el.maxLength >= 0 && next.length > el.maxLength) return;
+    const inputType = line ? 'insertLineBreak' : back ? 'deleteContentBackward' : 'deleteContentForward';
+    const options = { bubbles: true, composed: true, inputType };
+    const initialSelection = selectionOf(el);
+    if (!el.dispatchEvent(new InputEvent('beforeinput', { ...options, cancelable: true }))) return;
+    if (!el.isConnected || el.type !== type || el.value !== value || !sameSelection(el, initialSelection) ||
+        isDisabledDeep(el) || isReadOnly(el) ||
+        isInsideSensitiveField(el)) valueRejected();
+    setNativeValue(el, next);
+    const caret = from + (line ? 1 : 0);
+    el.setSelectionRange(caret, caret);
+    el.dispatchEvent(new InputEvent('input', options));
+    if (!el.isConnected || el.type !== type || el.value !== next) valueRejected();
+  }
+
+  function enterSubmits(el) {
+    if (!el.form) return false;
+    const tag = String(el.tagName).toUpperCase();
+    if (tag === 'BUTTON') return el.type === 'submit';
+    return tag === 'INPUT' && ['text', 'search', 'tel', 'url', 'email', 'password', 'date',
+      'month', 'week', 'time', 'datetime-local', 'number', 'submit', 'image'].includes(el.type);
+  }
+
   function handleKeypress(params = {}) {
     const key = String(params.key || '');
     if (!key) throw Object.assign(new Error('INVALID_ARGUMENTS: key is required.'), { code: 'INVALID_ARGUMENTS' });
@@ -1101,11 +1321,11 @@
         { code: 'HIGH_RISK_CREDENTIAL_FIELD' },
       );
     }
-    const isReadonlyTarget = Boolean(el && (el.readOnly || el.getAttribute?.('aria-readonly') === 'true'));
-    if (isReadonlyTarget && (key === 'Backspace' || key === 'Delete' || key.length === 1)) {
+    const mods = Array.isArray(params.modifiers) ? params.modifiers.map(m => String(m).toLowerCase()) : [];
+    const selectAll = key.toLowerCase() === 'a' && mods.length === 1 && ['ctrl','control','meta','win'].includes(mods[0]);
+    if (el && isReadOnly(el) && !selectAll && (key === 'Backspace' || key === 'Delete' || key.length === 1)) {
       throw Object.assign(new Error('READONLY: target field is read-only.'), { code: 'READONLY' });
     }
-    const mods = Array.isArray(params.modifiers) ? params.modifiers.map(m => String(m).toLowerCase()) : [];
     const init = {
       key,
       code: params.code || standardKeyCode(key),
@@ -1119,25 +1339,31 @@
       view: window,
     };
     const target = el || document.body;
-    const kdOk = target.dispatchEvent(new KeyboardEvent('keydown', init));
-    if (key.length === 1 || key === 'Enter') {
-      target.dispatchEvent(new KeyboardEvent('keypress', init));
-    }
-    if (kdOk && key === 'Enter' && target.form && typeof target.form.requestSubmit === 'function') {
-      try { target.form.requestSubmit(); } catch {}
-    } else if (kdOk && key === 'Backspace' && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') && !target.readOnly) {
-      const cur = String(target.value ?? '');
-      const s = Number.isInteger(target.selectionStart) ? target.selectionStart : cur.length;
-      const e = Number.isInteger(target.selectionEnd) ? target.selectionEnd : cur.length;
-      if (e > s) {
-        setNativeValue(target, cur.slice(0, s) + cur.slice(e));
-        target.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'deleteContentBackward' }));
-      } else if (s > 0) {
-        setNativeValue(target, cur.slice(0, s - 1) + cur.slice(s));
-        target.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'deleteContentBackward' }));
+    const control = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA';
+    const original = control ? target.value : undefined;
+    const initialFocus = deepActiveElement();
+    const initialType = target.type;
+    const initialSelection = control && selectionOf(target);
+    const submitForm = key === 'Enter' && !mods.length && enterSubmits(target) ? target.form : null;
+    try {
+      let allowed = target.dispatchEvent(new KeyboardEvent('keydown', init));
+      if (allowed && (key.length === 1 || key === 'Enter')) {
+        allowed = target.dispatchEvent(new KeyboardEvent('keypress', init));
       }
+      if (allowed && target.isConnected && !isDisabledDeep(target) && !isInsideSensitiveField(target)) {
+        if (submitForm && target.form === submitForm && target.type === initialType && enterSubmits(target) &&
+            initialFocus === deepActiveElement() && typeof submitForm.requestSubmit === 'function') {
+          const explicit = initialType === 'submit' || initialType === 'image';
+          submitForm.requestSubmit(explicit ? target : undefined);
+        } else if (control && initialFocus === deepActiveElement() && target.type === initialType &&
+            sameSelection(target, initialSelection)) {
+          // A page-owned key handler may have moved the caret or focus itself.
+          editKey(target, key, init, original);
+        }
+      }
+    } finally {
+      target.dispatchEvent(new KeyboardEvent('keyup', init));
     }
-    target.dispatchEvent(new KeyboardEvent('keyup', init));
     return { ok: true, trustedClick: false, key, target: target && target !== document.body ? describeElement(target) : null };
   }
 
@@ -1607,14 +1833,15 @@
     }
     const tag = String(el.tagName || '').toUpperCase();
     const inputType = tag === 'INPUT' ? String(el.type || 'text').toLowerCase() : '';
+    // An omitted type reports "submit" even when there is no form owner.
     const buttonType = tag === 'BUTTON'
-      ? String(el.getAttribute?.('type') || (el.form ? 'submit' : 'button')).toLowerCase()
+      ? String(el.form ? el.type || 'submit' : el.getAttribute('type') || 'button').toLowerCase()
       : (tag === 'INPUT' && ['button', 'submit', 'reset'].includes(inputType) ? inputType : '');
     const autocomplete = String(el.getAttribute?.('autocomplete') || '').toLowerCase();
     const hints = collectLabelHints(el);
     const sensitive = isInsideSensitiveField(el);
     const formEl = el.form || el.closest?.('form') || null;
-    const isCaptcha = Boolean(el.closest?.('[class*="captcha" i], [id*="captcha" i], [data-sitekey]'));
+    const isCaptcha = hasAncestorOrSelf(el, isCaptchaElement);
     return {
       found: true,
       origin: location.origin,
@@ -1636,6 +1863,7 @@
       isOtpField: sensitive && /(?:otp|one[-_ ]?time|verification[-_ ]?code|sms|2fa|mfa|验证码|动态码)/i.test(`${hints} ${autocomplete}`),
       isPaymentField: sensitive && /(?:cvv|cvc|cc-|card|credit|卡号|安全码)/i.test(`${hints} ${autocomplete}`),
       inForm: Boolean(formEl),
+      implicitSubmit: enterSubmits(el),
       form: formEl ? {
         method: String(formEl.getAttribute?.('method') || formEl.method || 'get').toLowerCase(),
         action: String(formEl.getAttribute?.('action') || ''),

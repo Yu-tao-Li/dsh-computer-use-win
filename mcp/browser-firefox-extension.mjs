@@ -643,8 +643,12 @@ export class FirefoxExtensionBrowser {
         browser: this.key,
         browserTab: tab.key,
         opened: { id: tab.key, url: redactUrl(tab.url), title: tab.title },
+        ...(created.timedOut ? { timedOut: true } : {}),
         trustedClick: false,
       };
+      if (created.timedOut) {
+        return { meta: baseMeta, text: `Opened Firefox tab ${tab.key}. Loading timed out. Reuse this tab to check progress or close it.` };
+      }
       if (args.observeAfter === 'outline' || args.observeAfter === 'content') {
         return this._maybeObserveAfter(tab, args.observeAfter, baseMeta);
       }
@@ -1328,11 +1332,17 @@ export class FirefoxExtensionBrowser {
       }
       touchSession(activeTab);
       stepResults.push({ step: i + 1, action: stepAction, ok: true, meta: r.meta });
-      if (collect && activeTab && (stepAction === 'click' || stepAction === 'set_value' || stepAction === 'keypress')) {
+      if (collect && activeTab && !r?.meta?.timedOut &&
+          (stepAction === 'click' || stepAction === 'set_value' || stepAction === 'keypress')) {
         const obs = collect === 'content' ? await this._observeContent(activeTab) : await this._observeOutline(activeTab);
         observations.push({ step: i + 1, url: obs.meta.url, title: obs.meta.title, text: obs.text });
       }
     }
+    const loadTimeouts = stepResults.filter(s => s.meta?.timedOut && s.meta.opened?.id)
+      .map(s => ({ step: s.step, browserTab: s.meta.opened.id }));
+    const summary = observations.length
+      ? observations.map(o => `--- Step ${o.step} (${o.title}) ---\n${o.text}`).join('\n\n')
+      : `Completed ${stepResults.length} Firefox batch steps.`;
     return {
       meta: {
         ok: true,
@@ -1342,12 +1352,11 @@ export class FirefoxExtensionBrowser {
         action: 'batch',
         ...(activeTab ? { browserTab: activeTab.key } : {}),
         stepsCompleted: stepResults.length,
+        ...(loadTimeouts.length ? { timedOut: true, loadTimeouts } : {}),
         trustedClick: false,
         ...(observations.length ? { observations } : {}),
       },
-      text: observations.length
-        ? observations.map(o => `--- Step ${o.step} (${o.title}) ---\n${o.text}`).join('\n\n')
-        : `Completed ${stepResults.length} Firefox batch steps.`,
+      text: [summary, ...loadTimeouts.map(t => `Step ${t.step} opened tab ${t.browserTab}. Loading timed out.`)].join('\n'),
     };
   }
 }

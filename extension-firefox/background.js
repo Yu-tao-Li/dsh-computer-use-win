@@ -552,7 +552,7 @@
     return verdict;
   }
 
-  function sanitizeFormMetaForAction(meta, actionKind, key = '') {
+  function sanitizeFormMetaForAction(meta, actionKind, key = '', modifiers = []) {
     if (!meta || typeof meta !== 'object') return meta;
     const isSubmitClick = (actionKind === 'click') && (
       meta.buttonType === 'submit' ||
@@ -561,11 +561,11 @@
       Boolean(meta.formaction || meta.formmethod)
     );
     const isSubmitKey = (actionKind === 'keypress') && (
-      key === 'Enter' ||
+      (key === 'Enter' && meta.implicitSubmit !== false && !modifiers?.length) ||
       ((key === ' ' || key === 'Spacebar') && (meta.buttonType === 'submit' || meta.inputType === 'submit'))
     );
     if (isSubmitClick || isSubmitKey) return meta;
-    return { ...meta, form: null, formaction: '', formmethod: '' };
+    return { ...meta, implicitSubmit: false, inForm: false, form: null, formaction: '', formmethod: '' };
   }
 
   async function enforceFxActionRisk(tabId, method, params = {}, frameId = 0) {
@@ -592,7 +592,7 @@
     };
     const rawMeta = await runContentOp(tabId, 'inspectActionTarget', inspectParams, frameId);
     const key = method === 'FX.keypress' ? String(params?.key || '') : '';
-    const meta = sanitizeFormMetaForAction(rawMeta, actionKind, key);
+    const meta = sanitizeFormMetaForAction(rawMeta, actionKind, key, Array.isArray(params.modifiers) ? params.modifiers : []);
     evaluateFxActionMeta(tabId, frameId, policy, { ...meta, actionKind, method, ...(key ? { key } : {}) }, params);
   }
 
@@ -687,34 +687,45 @@
     return targetInfos;
   }
 
-  async function waitTabLoad(tabId, timeoutMs = 15000, expectedUrl = '') {
-    const expectRealPage = Boolean(expectedUrl && expectedUrl !== 'about:blank');
-    const isReady = (t) => Boolean(t && t.status === 'complete' && (!expectRealPage || (t.url && t.url !== 'about:blank')));
-    const initial = await api.tabs.get(tabId).catch(() => null);
-    if (isReady(initial)) return initial;
-    return new Promise((resolve) => {
-      let done = false;
-      const finish = (t) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        clearInterval(poller);
-        api.tabs.onUpdated.removeListener(onUpd);
-        resolve(t);
-      };
-      const onUpd = (id, info, updatedTab) => {
-        if (id !== tabId) return;
-        if (isReady(updatedTab) || (info.status === 'complete' && (!expectRealPage || (updatedTab?.url && updatedTab.url !== 'about:blank')))) {
-          finish(updatedTab);
+  async function waitTabLoad(tabId, timeoutMs, previousUrl, start, historyStep = false) {
+    // tabs.update can resolve while tabs.get still describes the old, complete
+    // document. Observe the transition before issuing navigation, including
+    // reloads, redirects and same-document history changes.
+    let completed = false;
+    let loading = false;
+    let wake;
+    const onUpdate = (id, info) => {
+      if (id !== tabId) return;
+      if (info.status === 'loading') { loading = true; completed = false; }
+      if (info.status === 'complete' && loading) completed = true;
+      if (info.status || info.url) wake?.();
+    };
+    api.tabs.onUpdated.addListener(onUpdate);
+    try {
+      const deadline = Date.now() + Math.max(50, Math.min(Number(timeoutMs) || 15000, 15000));
+      if (start) await start();
+      for (;;) {
+        const tab = await api.tabs.get(tabId).catch(() => null);
+        if (!tab || tab.incognito) {
+          throw Object.assign(new Error('BROWSER_TAB_NOT_FOUND: Tab closed while navigating.'), { code: 'BROWSER_TAB_NOT_FOUND' });
         }
-      };
-      const poller = setInterval(async () => {
-        const cur = await api.tabs.get(tabId).catch(() => null);
-        if (!cur || isReady(cur)) finish(cur);
-      }, 150);
-      const timer = setTimeout(async () => finish(await api.tabs.get(tabId).catch(() => null)), timeoutMs);
-      api.tabs.onUpdated.addListener(onUpd);
-    });
+        if (tab.status === 'loading') loading = true;
+        const changed = !start || tab.url !== previousUrl || completed;
+        if (changed && tab.status === 'complete' && tab.url && tab.url !== 'about:blank') return tab;
+        const left = deadline - Date.now();
+        if (left <= 0) {
+          if (historyStep && !loading && !changed && tab.status === 'complete') return null;
+          throw Object.assign(new Error('BROWSER_TIMEOUT: Navigation did not finish.'), { code: 'BROWSER_TIMEOUT' });
+        }
+        await new Promise(resolve => {
+          const timer = setTimeout(resolve, Math.min(left, 100));
+          wake = () => { clearTimeout(timer); resolve(); };
+        });
+        wake = undefined;
+      }
+    } finally {
+      api.tabs.onUpdated.removeListener(onUpdate);
+    }
   }
 
   async function handleRpc(msg) {
@@ -801,14 +812,24 @@
           }
           dshTabAccess.created?.(created.id, sid);
           bumpDocVersion(created.id);
+          let latest = created;
+          let timedOut = false;
           if (targetUrl !== 'about:blank') {
-            await waitTabLoad(created.id, 15000, targetUrl);
+            try {
+              latest = await waitTabLoad(created.id, params.timeoutMs);
+            } catch (error) {
+              if (error.code !== 'BROWSER_TIMEOUT') throw error;
+              // Ownership has already been registered. Keep the handle usable
+              // for inspection or close instead of inviting a duplicate open.
+              timedOut = true;
+              latest = await api.tabs.get(created.id).catch(() => created);
+            }
           }
-          const latest = await api.tabs.get(created.id).catch(() => created);
           result = {
             targetId: targetIdFor(created.id),
+            ...(timedOut ? { timedOut: true } : {}),
             tabId: created.id,
-            url: latest?.url || targetUrl,
+            url: timedOut && latest?.url === 'about:blank' ? targetUrl : latest?.url || targetUrl,
             title: latest?.title || '',
             documentVersion: getDocVersion(created.id),
           };
@@ -1022,35 +1043,39 @@
           if (!Number.isInteger(tabId) || !isPermittedUrl(url)) {
             throw Object.assign(new Error('INVALID_ARGUMENTS: valid tabId and http/https url required'), { code: 'INVALID_ARGUMENTS' });
           }
-          await authorizeTabAccess(tabId, sid, method);
-          await api.tabs.update(tabId, { url });
-          await waitTabLoad(tabId, Number(params.timeoutMs) || 15000, url);
+          const previous = await authorizeTabAccess(tabId, sid, method);
+          if (previous.status === 'complete' && url === previous.url && url.includes('#')) {
+            result = { ok: true, unchanged: true, tabId, url, title: previous.title || '', documentVersion: getDocVersion(tabId) };
+            break;
+          }
+          const updated = await waitTabLoad(tabId, params.timeoutMs, previous.url,
+            () => api.tabs.update(tabId, { url }));
           bumpDocVersion(tabId);
-          const updated = await api.tabs.get(tabId).catch(() => null);
           result = { ok: true, tabId, url: updated?.url || url, title: updated?.title || '', documentVersion: getDocVersion(tabId) };
           break;
         }
         case 'FX.reload': {
           const tabId = tabIdFromTargetId(params.targetId ?? params.tabId);
           if (!Number.isInteger(tabId)) throw new Error('INVALID_ARGUMENTS: tabId required');
-          await authorizeTabAccess(tabId, sid, method);
-          await api.tabs.reload(tabId, { bypassCache: params.ignoreCache === true });
-          await waitTabLoad(tabId, 15000);
+          const previous = await authorizeTabAccess(tabId, sid, method);
+          const updated = await waitTabLoad(tabId, 15000, previous.url,
+            () => api.tabs.reload(tabId, { bypassCache: params.ignoreCache === true }));
           bumpDocVersion(tabId);
-          const updated = await api.tabs.get(tabId).catch(() => null);
           result = { ok: true, tabId, url: updated?.url || '', title: updated?.title || '', documentVersion: getDocVersion(tabId) };
           break;
         }
         case 'FX.history': {
           const tabId = tabIdFromTargetId(params.targetId ?? params.tabId);
           if (!Number.isInteger(tabId)) throw new Error('INVALID_ARGUMENTS: tabId required');
-          await authorizeTabAccess(tabId, sid, method);
+          const previous = await authorizeTabAccess(tabId, sid, method);
           const delta = Number(params.delta) || -1;
-          if (delta < 0) await api.tabs.goBack(tabId);
-          else await api.tabs.goForward(tabId);
-          await waitTabLoad(tabId, 10000);
+          const updated = await waitTabLoad(tabId, params.timeoutMs ?? 10000, previous.url,
+            () => delta < 0 ? api.tabs.goBack(tabId) : api.tabs.goForward(tabId), true);
+          if (!updated) {
+            result = { ok: true, unchanged: true, tabId, url: previous.url, title: previous.title || '', documentVersion: getDocVersion(tabId) };
+            break;
+          }
           bumpDocVersion(tabId);
-          const updated = await api.tabs.get(tabId).catch(() => null);
           result = { ok: true, tabId, url: updated?.url || '', title: updated?.title || '', documentVersion: getDocVersion(tabId) };
           break;
         }
