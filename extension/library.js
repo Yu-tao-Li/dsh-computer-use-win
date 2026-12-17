@@ -51,12 +51,13 @@ const messages = {
     liveTaskHeading: 'Connection & Active Task',
     recordingHeading: 'Activity Recording',
     recordingLabel: 'Record activity (steps, screenshots & live view)',
+    contentRedactionLabel: 'Redact screenshot content (mask fields/embeds, skip uncertain frames)',
+    contentRedactionNote: 'On by default. When off, screenshots are saved raw: no black boxes and no skipped frames, including during the privacy curtain.',
     metadataRedactionLabel: 'Redact behavior details (URL path/query, page title, key names)',
     metadataRedactionNote: 'On by default. When off, full URLs, page titles and key names are saved. Screenshot masking is not affected.',
     recordingStatusOn: '● Recording',
     recordingStatusOff: 'Off',
     recordingNote: 'When on, records steps and screenshots on this device only (at most 1024 records, 30 days and about 512MB; the oldest is evicted first); live view appears only while this dashboard is open.',
-    recordingPrivacyNote: 'Text fields and embedded content are blacked out locally. Frames are skipped during the privacy curtain or when safety cannot be confirmed.',
     recordingOpenDashboard: 'Open activity dashboard',
     liveTaskIdle: 'Connected and idle. DSH is not currently controlling any tab.',
     liveTaskIdleHosts: names => `Connected to ${names} and idle. No tab is currently controlled.`,
@@ -400,12 +401,13 @@ const messages = {
     liveTaskHeading: '连接状态与当前任务',
     recordingHeading: '操作记录',
     recordingLabel: '开启操作记录（含步骤、截图与实时直播）',
+    contentRedactionLabel: '内容脱敏（输入框/嵌入内容涂黑，无法确认时跳帧）',
+    contentRedactionNote: '默认开启；关闭后不涂黑、不跳帧，直接保存原始截图（包括隐私遮挡期间）。',
     metadataRedactionLabel: '行为脱敏（隐藏 URL 路径/参数、页面标题、按键名）',
     metadataRedactionNote: '默认开启；关闭后会保存完整 URL、标题和按键名。截图涂黑不受此开关影响。',
     recordingStatusOn: '● 正在记录',
     recordingStatusOff: '未开启',
     recordingNote: '开启后记录操作步骤与截图，仅保存在本机（最多保留 1024 条、30 天、约 512MB，任一超限自动清理最旧）；打开仪表盘时显示实时直播。',
-    recordingPrivacyNote: '输入框与嵌入内容会在本机尝试涂黑；隐私遮挡或无法确认安全时跳过该帧。',
     recordingOpenDashboard: '打开操作记录仪表盘',
     liveTaskIdle: '已连接到 DSH，当前没有运行中的浏览器操作任务。',
     liveTaskIdleHosts: names => `已连接到 ${names}，当前没有运行中的浏览器操作任务。`,
@@ -1501,9 +1503,10 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
     byId('live-task-heading').textContent = copy.liveTaskHeading;
     byId('live-recording-heading').textContent = copy.recordingHeading;
     byId('live-recording-label').textContent = copy.recordingLabel;
+    byId('live-content-label').textContent = copy.contentRedactionLabel;
     byId('live-metadata-label').textContent = copy.metadataRedactionLabel;
     byId('live-recording-note').textContent = copy.recordingNote;
-    byId('live-recording-privacy').textContent = copy.recordingPrivacyNote;
+    byId('live-content-note').textContent = copy.contentRedactionNote;
     byId('live-metadata-note').textContent = copy.metadataRedactionNote;
     byId('live-recording-open-dashboard').textContent = copy.recordingOpenDashboard;
     if (byId('live-reconnect-btn')) byId('live-reconnect-btn').textContent = tMsg('diag_reconnect_now', copy.diagReconnectBtn);
@@ -4278,8 +4281,10 @@ async function start() {
   // Activity recording opt-in (default off). Shared with task-recorder and dashboard.
   {
     const RECORDING_KEY = 'wcuRecordingEnabled';
+    const CONTENT_KEY = 'wcuContentRedaction';
     const METADATA_KEY = 'wcuMetadataRedaction';
     const toggle = byId('live-recording-toggle');
+    const contentToggle = byId('live-content-toggle');
     const metaToggle = byId('live-metadata-toggle');
     const statusEl = byId('live-recording-status');
     const dashboardBtn = byId('live-recording-open-dashboard');
@@ -4293,6 +4298,9 @@ async function start() {
     };
     const renderMetadata = enabled => {
       if (metaToggle) metaToggle.checked = enabled !== false;
+    };
+    const renderContent = enabled => {
+      if (contentToggle) contentToggle.checked = enabled !== false;
     };
     if (dashboardBtn) {
       dashboardBtn.title = chrome.runtime.getURL('dashboard.html');
@@ -4327,13 +4335,28 @@ async function start() {
         metaToggle.disabled = false;
       }
     });
-    chrome.storage.local.get([RECORDING_KEY, METADATA_KEY]).then(got => {
+    if (contentToggle) contentToggle.addEventListener('change', async () => {
+      const want = contentToggle.checked;
+      contentToggle.disabled = true;
+      try {
+        await chrome.storage.local.set({ [CONTENT_KEY]: want });
+        renderContent(want);
+      } catch {
+        contentToggle.checked = !want;
+        renderContent(!want);
+      } finally {
+        contentToggle.disabled = false;
+      }
+    });
+    chrome.storage.local.get([RECORDING_KEY, CONTENT_KEY, METADATA_KEY]).then(got => {
       render(got?.[RECORDING_KEY] === true);
+      renderContent(got?.[CONTENT_KEY] !== false);
       renderMetadata(got?.[METADATA_KEY] !== false);
-    }).catch(() => { render(false); renderMetadata(true); });
+    }).catch(() => { render(false); renderContent(true); renderMetadata(true); });
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local' || !changes) return;
       if (Object.prototype.hasOwnProperty.call(changes, RECORDING_KEY)) render(changes[RECORDING_KEY].newValue === true);
+      if (Object.prototype.hasOwnProperty.call(changes, CONTENT_KEY)) renderContent(changes[CONTENT_KEY].newValue !== false);
       if (Object.prototype.hasOwnProperty.call(changes, METADATA_KEY)) renderMetadata(changes[METADATA_KEY].newValue !== false);
     });
   }

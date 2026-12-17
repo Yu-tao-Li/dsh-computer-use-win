@@ -456,6 +456,45 @@ assert.equal((await Promise.all(index.map(item => store.getTask(item.id)))).ever
   }
 }
 
+// ---- content redaction switch: default on, opt-out saves raw screenshots ----
+{
+  await local.set({ wcuRecordingEnabled: true, wcuContentRedaction: false, wcuMetadataRedaction: true });
+  privacySnapshot = { w: 640, h: 400, sx: 0, sy: 0, rects: [{ x: 0.2, y: 0.2, w: 0.3, h: 0.3 }] };
+  canvasOps.fillRects.length = 0;
+  const scansBefore = debuggerCalls.filter(c => c.method === 'Runtime.evaluate').length;
+  tabs.set(307, { id: 307, title: 'Raw Shot', url: 'https://example.test/raw' });
+  await rec.start(307, { hostSessionId: 'raw-content', taskId: 'raw' });
+  await sleep(600);
+  assert.equal(debuggerCalls.filter(c => c.method === 'Runtime.evaluate').length, scansBefore, 'content redaction off must skip privacy scans');
+  assert.equal(canvasOps.fillRects.length, 0, 'content redaction off must not black out screenshots');
+  let rawIdx = await store.listIndex();
+  const rawTask = await store.getTask(rawIdx.find(item => item.tabId === 307).id);
+  assert.match(rawTask.cover || '', /^data:image\/webp;base64,/, 'raw capture must still be saved');
+
+  // Privacy curtain is part of the skip-frame logic, so it is bypassed when content redaction is off.
+  rec.setPrivacyCurtain(true);
+  tabs.set(308, { id: 308, title: 'Raw Curtain', url: 'https://example.test/raw2' });
+  const shotsBefore = debuggerCalls.filter(c => c.method === 'Page.captureScreenshot').length;
+  await rec.start(308, { hostSessionId: 'raw-content', taskId: 'raw2' });
+  await sleep(600);
+  assert.ok(debuggerCalls.filter(c => c.method === 'Page.captureScreenshot').length > shotsBefore, 'content redaction off must capture during the privacy curtain');
+  rec.setPrivacyCurtain(false);
+  await rec.finalize(307);
+  await rec.finalize(308);
+  await local.set({ wcuContentRedaction: true });
+  await sleep(80);
+
+  // With content redaction back on, masking and privacy-curtain skipping apply again.
+  const scansOn = debuggerCalls.filter(c => c.method === 'Runtime.evaluate').length;
+  tabs.set(309, { id: 309, title: 'Mask Again', url: 'https://example.test/mask-again' });
+  await rec.start(309, { hostSessionId: 'mask-again', taskId: 'mask' });
+  await sleep(600);
+  assert.ok(debuggerCalls.filter(c => c.method === 'Runtime.evaluate').length > scansOn, 'content redaction on must run privacy scans again');
+  await rec.finalize(309);
+  privacySnapshot = { w: 640, h: 400, sx: 0, sy: 0, rects: [] };
+  await sleep(80);
+}
+
 // ---- static wiring checks -------------------------------------------------
 const sw = await readExt('sw.js');
 assert.match(sw, /'library-requests\.js',\s*'record-store\.js',\s*'task-recorder\.js'/, 'sw.js must import record-store.js before task-recorder.js');
@@ -502,7 +541,8 @@ assert.match(dashboardHtml, /src="record-store\.js"/, 'dashboard must load the I
 const libraryHtml = await readExt('library.html');
 assert.match(libraryHtml, /id="live-recording-card"/, 'side panel must carry the recording card');
 assert.match(libraryHtml, /id="live-recording-toggle"/, 'side panel must carry the recording switch');
-assert.match(libraryHtml, /id="live-recording-privacy"/, 'side panel must explain privacy masking/skipping');
+assert.match(libraryHtml, /id="live-content-toggle"/, 'side panel must offer the content-redaction switch');
+assert.match(libraryHtml, /id="live-content-note"/, 'side panel must explain content-redaction masking/skipping');
 assert.match(libraryHtml, /id="live-metadata-toggle"/, 'side panel must offer the behavior-redaction switch');
 assert.match(libraryHtml, /id="live-metadata-note"/, 'side panel must explain the behavior-redaction switch');
 const taskRecorderSrc = await readExt('task-recorder.js');
@@ -523,10 +563,13 @@ assert.match(taskRecorderSrc, /const siteOf = url =>/, 'recorder must reduce URL
 assert.match(taskRecorderSrc, /'按键操作'/, 'recorder must summarize key events');
 assert.match(taskRecorderSrc, /let metadataRedaction = true;/, 'behavior redaction must default to on');
 assert.match(taskRecorderSrc, /metadataRedaction \? hostOf\(url\) : hostPathOf\(url\)/, 'redaction switch must choose safe vs full URL labels');
+assert.match(taskRecorderSrc, /let contentRedaction = true;/, 'content redaction must default to on');
+assert.match(taskRecorderSrc, /isPrivacyBlocked = \(\) => contentRedaction && privacyBlocked/, 'content redaction must gate privacy skipping');
 assert.doesNotMatch(taskRecorderSrc, /wcuTaskIndex/, 'task metadata must not be stored in chrome.storage.local');
 const libraryJs = await readExt('library.js');
 assert.match(libraryJs, /liveStopTask: '停止全部操作'/, 'the author stop button must be labelled as a global stop');
-assert.match(libraryJs, /recordingPrivacyNote:/, 'privacy masking explanation must be localized');
+assert.match(libraryJs, /contentRedactionLabel:/, 'content redaction switch must be localized');
+assert.match(libraryJs, /contentRedactionNote:/, 'content redaction note must be localized');
 assert.match(libraryJs, /metadataRedactionLabel:/, 'behavior redaction switch must be localized');
 assert.match(libraryJs, /metadataRedactionNote:/, 'behavior redaction note must be localized');
 const popupHtml = await readExt('popup.html');

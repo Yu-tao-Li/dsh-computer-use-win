@@ -6,6 +6,7 @@
 globalThis.dshTaskRecorder = (() => {
   const RECORDING_KEY = 'wcuRecordingEnabled';
   const METADATA_REDACTION_KEY = 'wcuMetadataRedaction';
+  const CONTENT_REDACTION_KEY = 'wcuContentRedaction';
   const getStore = () => globalThis.dshRecordStore || null;
   let storeEpoch = 0;
   function notifyRecordsChanged() {
@@ -16,7 +17,9 @@ globalThis.dshTaskRecorder = (() => {
   }
   let recordingEnabled = false;
   let metadataRedaction = true;
+  let contentRedaction = true;
   let privacyBlocked = false;
+  const isPrivacyBlocked = () => contentRedaction && privacyBlocked;
   function setPrivacyCurtain(active) {
     privacyBlocked = active === true;
   }
@@ -26,10 +29,11 @@ globalThis.dshTaskRecorder = (() => {
     if (!settingsPromise) {
       settingsPromise = (async () => {
         try {
-          const got = await chrome.storage.local.get([RECORDING_KEY, METADATA_REDACTION_KEY]);
+          const got = await chrome.storage.local.get([RECORDING_KEY, METADATA_REDACTION_KEY, CONTENT_REDACTION_KEY]);
           recordingEnabled = got[RECORDING_KEY] === true;
           metadataRedaction = got[METADATA_REDACTION_KEY] !== false;
-        } catch { recordingEnabled = false; metadataRedaction = true; }
+          contentRedaction = got[CONTENT_REDACTION_KEY] !== false;
+        } catch { recordingEnabled = false; metadataRedaction = true; contentRedaction = true; }
         settingsLoaded = true;
       })();
     }
@@ -61,6 +65,9 @@ globalThis.dshTaskRecorder = (() => {
       if (Object.prototype.hasOwnProperty.call(changes, METADATA_REDACTION_KEY)) {
         metadataRedaction = changes[METADATA_REDACTION_KEY].newValue !== false;
       }
+      if (Object.prototype.hasOwnProperty.call(changes, CONTENT_REDACTION_KEY)) {
+        contentRedaction = changes[CONTENT_REDACTION_KEY].newValue !== false;
+      }
     });
   } catch { }
   const MAX_STEPS = 30;
@@ -89,7 +96,7 @@ globalThis.dshTaskRecorder = (() => {
   };
 
   function addStep(rec, label, delay = 350, url = undefined) {
-    if (!recordingEnabled || privacyBlocked || rec.cancelled) return;
+    if (!recordingEnabled || isPrivacyBlocked() || rec.cancelled) return;
     if (rec.steps.length >= MAX_STEPS) return;
     const prev = rec.steps.length ? rec.steps[rec.steps.length - 1].t : -1;
     const t = Math.max(Date.now() - rec.startedAt, prev + 1);
@@ -103,7 +110,7 @@ globalThis.dshTaskRecorder = (() => {
   // session/task that attached it; a different owner starts a new record.
   async function start(tabId, owner = {}) {
     try { await loadRecordingSetting(); } catch { }
-    if (!recordingEnabled || privacyBlocked) return;
+    if (!recordingEnabled || isPrivacyBlocked()) return;
     if (typeof owner?.isAlive === 'function') {
       try { if (!owner.isAlive()) return; } catch { return; }
     }
@@ -283,9 +290,18 @@ globalThis.dshTaskRecorder = (() => {
     }
   }
   async function captureMasked(tabId, shotOpts) {
-    if (!recordingEnabled || privacyBlocked) return null;
+    if (!recordingEnabled || isPrivacyBlocked()) return null;
+    if (!contentRedaction) {
+      // Content redaction (masking + skip-frame) is explicitly off: capture raw.
+      let res;
+      try {
+        res = await chrome.debugger.sendCommand({ tabId }, 'Page.captureScreenshot', shotOpts);
+      } catch { return null; }
+      if (!res || !res.data || !recordingEnabled) return null;
+      return { data: res.data, masks: [] };
+    }
     const before = await scanPrivacy(tabId);
-    if (!before || !recordingEnabled || privacyBlocked) return null;
+    if (!before || !recordingEnabled || isPrivacyBlocked()) return null;
     let res;
     try {
       res = await chrome.debugger.sendCommand({ tabId }, 'Page.captureScreenshot', shotOpts);
@@ -294,7 +310,7 @@ globalThis.dshTaskRecorder = (() => {
     const after = await scanPrivacy(tabId);
     if (!after) return null;
     if (before.w !== after.w || before.h !== after.h || before.sx !== after.sx || before.sy !== after.sy) return null;
-    if (!recordingEnabled || privacyBlocked) return null;
+    if (!recordingEnabled || isPrivacyBlocked()) return null;
     return { data: res.data, masks: before.rects.concat(after.rects) };
   }
 
@@ -332,15 +348,15 @@ globalThis.dshTaskRecorder = (() => {
   }
 
   async function captureInto(rec, idx) {
-    if (!rec || rec.finished || rec.cancelled || !recordingEnabled || privacyBlocked) return;
+    if (!rec || rec.finished || rec.cancelled || !recordingEnabled || isPrivacyBlocked()) return;
     let cap;
     try {
       cap = await captureMasked(rec.tabId, { format: 'jpeg', quality: 85 });
     } catch { return; }
-    if (!cap || rec.finished || rec.cancelled || !recordingEnabled || privacyBlocked) return;
+    if (!cap || rec.finished || rec.cancelled || !recordingEnabled || isPrivacyBlocked()) return;
     try {
       const img = await shrink(cap.data, THUMB_WIDTH, 0.86, cap.masks);
-      if (rec.finished || rec.cancelled || !recordingEnabled || privacyBlocked) return;
+      if (rec.finished || rec.cancelled || !recordingEnabled || isPrivacyBlocked()) return;
       rec.cover = img;
       if (rec.steps[idx]) rec.steps[idx].img = img;
       queuePersist(rec);
@@ -348,7 +364,7 @@ globalThis.dshTaskRecorder = (() => {
   }
 
   async function captureLatest(rec) {
-    if (!rec || rec.finished || rec.cancelled || !recordingEnabled || privacyBlocked) return;
+    if (!rec || rec.finished || rec.cancelled || !recordingEnabled || isPrivacyBlocked()) return;
     if (rec.capturing) {
       rec.timer = setTimeout(() => { void captureLatest(rec); }, 150);
       return;
@@ -367,7 +383,7 @@ globalThis.dshTaskRecorder = (() => {
 
   function note(tabId, method, params, child) {
     if (child) return;
-    if (!recordingEnabled || privacyBlocked) return;
+    if (!recordingEnabled || isPrivacyBlocked()) return;
     const rec = sessions.get(tabId);
     if (!rec || rec.finished) return;
     rec.active = true;
@@ -601,7 +617,7 @@ globalThis.dshTaskRecorder = (() => {
   let liveBusy = false;
   async function pushLiveFrames() {
     if (liveBusy) return;
-    if (!recordingEnabled || privacyBlocked || !livePorts.size) return;
+    if (!recordingEnabled || isPrivacyBlocked() || !livePorts.size) return;
     const visiblePorts = [...livePorts.entries()].filter(([, state]) => state.visible).map(([port]) => port);
     if (!visiblePorts.length) return;
     liveBusy = true;
@@ -610,10 +626,10 @@ globalThis.dshTaskRecorder = (() => {
       for (const rec of active) {
         let cap;
         try { cap = await captureMasked(rec.tabId, { format: 'jpeg', quality: 70 }); } catch { continue; }
-        if (!cap || !recordingEnabled || privacyBlocked || rec.finished || rec.cancelled) continue;
+        if (!cap || !recordingEnabled || isPrivacyBlocked() || rec.finished || rec.cancelled) continue;
         let img;
         try { img = await shrink(cap.data, THUMB_WIDTH, 0.80, cap.masks); } catch { continue; }
-        if (!recordingEnabled || privacyBlocked || rec.finished || rec.cancelled) continue;
+        if (!recordingEnabled || isPrivacyBlocked() || rec.finished || rec.cancelled) continue;
         for (const port of visiblePorts) {
           try { port.postMessage({ type: 'live-frame', taskId: rec.id, tabId: rec.tabId, img, at: Date.now() }); } catch { }
         }
