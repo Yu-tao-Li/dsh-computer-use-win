@@ -1,26 +1,36 @@
-<p align="center">
-  <img src="assets/market/icon-180.png" alt="CUWin — dsh-computer-use-win logo" width="84" height="84">
-</p>
+<div align="center">
+  <img src="assets/market/icon-180.png" alt="Computer Use Win (CUWin) logo" width="84" height="84">
 
-<h1 align="center">dsh-computer-use-win</h1>
+  <h1>Computer Use Win</h1>
 
-<p align="center">
-  <b>Your AI acts. You don't have to stop.</b><br>
-  Beyond DSH — Smooth Windows desktop &amp; browser control for your AI clients, working alongside you.<br>
-  <sub>AI 在动手，你不必停手。不止 DSH —— 让你的 AI 客户端优雅地接管 Windows 桌面与浏览器，与你协同工作。</sub>
-</p>
+  <h3>AI gets to work. You keep going.</h3>
 
-<p align="center">
-  <a href="https://computeruse.win/"><img alt="Website computeruse.win" src="https://img.shields.io/badge/website-computeruse.win-0EA5E9"></a>
-  <a href="https://www.npmjs.com/package/dsh-computer-use-win"><img alt="npm" src="https://img.shields.io/npm/v/dsh-computer-use-win?label=npm&color=blue"></a>
-  <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Yu-tao-Li/dsh-computer-use-win/actions/workflows/ci.yml/badge.svg?branch=main"></a>
-  <img alt="Windows" src="https://img.shields.io/badge/platform-Windows-0078D6">
-  <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-green"></a>
-</p>
+  <p>
+    Beyond DSH — Let AI agents control your Windows apps and browser with finesse, right alongside you.<br>
+    <sub>AI 在动手，你不必停手。—— 优雅地接管 Windows 桌面与浏览器，与你协同工作</sub>
+  </p>
 
-If you like this project, please give it a [**Star ⭐ ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win)! It means a lot to me and motivates me to keep the updates coming. Found a bug or have a feature in mind? [**Open an issue ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new). **You make the wish. I’ll make it happen!**
+  <p>
+    <a href="https://www.npmjs.com/package/dsh-computer-use-win"><img alt="npm" src="https://img.shields.io/npm/v/dsh-computer-use-win?label=npm&color=blue"></a>
+    <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Yu-tao-Li/dsh-computer-use-win/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+    <img alt="Windows" src="https://img.shields.io/badge/platform-Windows-0078D6">
+    <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-green"></a><br>
+    <sub>npm / DSH package: <code>dsh-computer-use-win</code></sub>
+  </p>
 
-🌐 **Official Website: [computeruse.win](https://computeruse.win/)** — [Quick Start](https://computeruse.win/start/) · [Integrations](https://computeruse.win/integrations/) · [Online Docs](https://computeruse.win/docs/)
+  <p>
+    <a href="#1-quick-start"><b>Quick Start</b></a> ·
+    <a href="https://computeruse.win/integrations/">Integrations</a> ·
+    🌐 <a href="https://computeruse.win/"><b>Website computeruse.win</b></a> ·
+    <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki#english">Wiki</a> ·
+    <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/releases">Releases</a> ·
+    <a href="#简体中文">简体中文</a>
+  </p>
+</div>
+
+---
+
+> If you like this project, please give it a [**Star ⭐ ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win)! It means a lot to me and motivates me to keep the updates coming. Found a bug or have a feature in mind? [**Open an issue ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new). **You make the wish. I’ll make it happen!**
 
 🧩 **Browser Connector `0.2.0` (Recommended):** Control your signed-in Edge or Chrome tabs directly
 
@@ -32,8 +42,6 @@ If you like this project, please give it a [**Star ⭐ ↗**](https://github.com
 - **22+ AI Harnesses:** Beyond DSH, supports Antigravity, Cursor, OpenClaw, WorkBuddy, TRAE, and more with opt-in `wcu-install` and a local Web Settings UI ([Integrations](https://computeruse.win/integrations/) · [Guide](https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.0/docs/multi-harness.md#english))
 - **DSH `0.3.0-rc.3` engine switch:** Per-chat switch enabled by default to choose **CUWin Plugin** or **DSH Official** (mutually exclusive)
 - **Web, desktop & efficiency:** Extension `0.2.0`, multi-step web reading and multi-chat tab concurrency, Desktop ↔ Browser synergy, workflow replay, and ~30%+ smaller tool context
-
-**Language / 语言:** [English](#english) · [简体中文](#简体中文) · [Website](https://computeruse.win/) · [Wiki](https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki#english) · [Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) · [npm](https://www.npmjs.com/package/dsh-computer-use-win) · [Issues](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues)
 
 ---
 
@@ -309,7 +317,11 @@ MIT License. Derived from [cgissing/windows-computer-use](https://github.com/cgi
 
 ## 简体中文
 
-您的 [**Star ⭐ ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win) 就是我更新的动力，球球了，这对我很重要！如有问题，欢迎去 [**提 Issue ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new)，**您来许愿，我来实现！**
+### AI 在动手，你不必停手。
+
+不止 DSH —— 优雅地接管 Windows 桌面与浏览器，与你协同工作
+
+> 您的 [**Star ⭐ ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win) 就是我更新的动力，球球了，这对我很重要！如有问题，欢迎去 [**提 Issue ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new)，**您来许愿，我来实现！**
 
 🌐 **官方网站：[computeruse.win](https://computeruse.win)** — [快速开始](https://computeruse.win/zh/start/) · [多端接入向导](https://computeruse.win/zh/integrations/) · [在线文档](https://computeruse.win/zh/docs/)
 
