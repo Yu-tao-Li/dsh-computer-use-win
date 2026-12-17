@@ -25,7 +25,7 @@
     "placeholders": { "count": { "content": "$1" } }
   },
   "popup_stop": {
-    "message": "停止"
+    "message": "停止全部操作"
   },
   "popup_allow": {
     "message": "允许 DSH 控制这个浏览器"

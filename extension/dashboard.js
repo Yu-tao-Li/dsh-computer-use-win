@@ -7,6 +7,15 @@
   const $ = id => document.getElementById(id);
   const RECENT_LIMIT = 9;
   const RECORDING_KEY = 'wcuRecordingEnabled';
+  let toastTimer = null;
+  function showToast(text) {
+    const el = $('action-toast');
+    if (!el) return;
+    el.textContent = text;
+    el.hidden = false;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; toastTimer = null; }, 3200);
+  }
   const params = new URLSearchParams(location.search);
   const historyMode = params.get('view') === 'history';
   let recordingEnabled = false;
@@ -139,8 +148,13 @@
     if (typeof tabId !== 'number') return;
     chrome.tabs.update(tabId, { active: true }).then(() => chrome.tabs.get(tabId)).then(tab => chrome.windows.update(tab.windowId, { focused: true })).catch(() => { });
   }
-  function doStop() {
-    chrome.runtime.sendMessage({ type: 'dashboard-stop' }).catch(() => { });
+  function doStop(tabId) {
+    const message = (Number.isInteger(tabId) && tabId > 0)
+      ? { type: 'dashboard-stop-tab', tabId }
+      : { type: 'dashboard-stop' };
+    chrome.runtime.sendMessage(message).then(res => {
+      if (res && res.ok === false) showToast('停止此页失败：' + (res.error || '未知错误'));
+    }).catch(err => showToast('停止此页失败：' + (err?.message || '扩展后台无响应')));
   }
 
   async function renderLive() {
@@ -185,9 +199,9 @@
       watch.title = '切到这个网页看实时操作';
       watch.addEventListener('click', e => { e.stopPropagation(); watchTab(item.tabId); });
       foot.append(watch);
-      const stopBtn = el('button', '', '停止');
-      stopBtn.title = '停止 DSH 当前操作';
-      stopBtn.addEventListener('click', e => { e.stopPropagation(); doStop(); });
+      const stopBtn = el('button', '', '停止此页');
+      stopBtn.title = '停止 DSH 对此页面的控制（收回本页权限，本轮停止）';
+      stopBtn.addEventListener('click', e => { e.stopPropagation(); doStop(item.tabId); });
       foot.append(stopBtn);
       info.append(foot);
       card.append(thumb, info);
@@ -472,7 +486,7 @@
   $('play').addEventListener('click', () => { if (playing) stop(); else play(); });
   $('progress').addEventListener('input', e => { if (task && task.running) return; cursor = Number(e.target.value); renderFrame(); });
   $('watch-btn').addEventListener('click', () => { watchTab(task && task.tabId); });
-  $('stop-btn').addEventListener('click', () => { doStop(); });
+  $('stop-btn').addEventListener('click', () => { doStop(task && task.tabId); });
   $('back').addEventListener('click', () => {
     stop();
     task = null;

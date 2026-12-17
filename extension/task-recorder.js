@@ -291,6 +291,21 @@ globalThis.dshTaskRecorder = (() => {
     try { await chain; } catch { }
   }
 
+  // Stop a tab's recording immediately without a final screenshot or waiting
+  // for persistence. Used by the single-page user stop path.
+  function cancel(tabId) {
+    const rec = sessions.get(tabId);
+    if (!rec) return false;
+    clearTimeout(rec.timer);
+    rec.cancelled = true;
+    rec.active = false;
+    rec.finished = true;
+    rec.lastActiveAt = Date.now();
+    sessions.delete(tabId);
+    if (rec.steps.length) queuePersist(rec);
+    return true;
+  }
+
   chrome.tabs.onRemoved?.addListener?.(tabId => { void finalize(tabId); });
 
   const IDLE_MS = 5 * 60 * 1000;
@@ -443,5 +458,5 @@ globalThis.dshTaskRecorder = (() => {
   }
 
   void loadRecordingSetting();
-  return Object.freeze({ start, note, pause, finalize, recover, sweepIdle, addLivePort, finalizeAll });
+  return Object.freeze({ start, note, pause, finalize, cancel, recover, sweepIdle, addLivePort, finalizeAll });
 })();

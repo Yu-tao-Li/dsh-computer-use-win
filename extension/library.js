@@ -66,7 +66,7 @@ const messages = {
     liveTaskOff: 'Not connected to the local Computer Use service.',
     liveAttachedCount: n => `Attached tabs: ${n}`,
     liveBorrowedCount: n => `Borrowed tabs: ${n}`,
-    liveStopTask: 'Stop task',
+    liveStopTask: 'Stop all tasks',
     liveRefresh: 'Refresh',
     liveEnableBtn: 'Enable & connect',
 
@@ -412,7 +412,7 @@ const messages = {
     liveTaskOff: '尚未连接到本机的电脑操控服务。',
     liveAttachedCount: n => `活跃附着：${n} 页`,
     liveBorrowedCount: n => `已借用：${n} 页`,
-    liveStopTask: '停止任务',
+    liveStopTask: '停止全部任务',
     liveRefresh: '刷新状态',
     liveEnableBtn: '开启控制并连接',
 

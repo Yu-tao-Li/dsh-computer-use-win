@@ -25,7 +25,7 @@
     "placeholders": { "count": { "content": "$1" } }
   },
   "popup_stop": {
-    "message": "Stop"
+    "message": "Stop all actions"
   },
   "popup_allow": {
     "message": "Let DSH control this browser"

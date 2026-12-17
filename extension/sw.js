@@ -87,6 +87,8 @@ function capSet(set, max) {
 
 let port = null, retryMs = 1000, retryTimer = null, discover = false, nextSession = 0, accessEpoch = 0;
 let state = 'off', allowed = true, hostError = '', stoppedAt = 0, offeredVersion = null, profile = '';
+const pageStoppedAt = new Map();
+let lastUserStoppedEmitAt = 0;
 let userCanceledLock = false;
 let hostDiag = null;
 let hostBrowserPid = null;
@@ -1855,8 +1857,23 @@ function refuseAfterStop() {
   if (Date.now() - stoppedAt < USER_STOP_MS) throw new Error('USER_STOPPED: the user stopped DSH in this browser; do not retry until they ask again');
 }
 
+// Single-page user stop: refuse only that page for the same short guard window
+// as the global user stop, then allow it to attach again (next user turn).
+function refuseAfterPageStop(tabId) {
+  if (!Number.isInteger(tabId)) return;
+  const at = pageStoppedAt.get(tabId);
+  if (!at) return;
+  if (Date.now() - at < USER_STOP_MS) {
+    const err = new Error('USER_STOPPED: the user stopped DSH on this tab; do not retry until they ask again');
+    err.code = 'USER_STOPPED';
+    throw err;
+  }
+  pageStoppedAt.delete(tabId);
+}
+
 async function requireTab(tabId, epoch = accessKey(tabId), opts = {}) {
   refuseAfterStop();
+  refuseAfterPageStop(tabId);
   const requireOpts = isLegacy012Fixture() ? { ...opts, legacyDocGrantCompat: true } : opts;
   const grantInfo = await dshTabAccess.requireTab(tabId, requireOpts);
   let url = grantInfo?.tabUrl;
@@ -1867,6 +1884,7 @@ async function requireTab(tabId, epoch = accessKey(tabId), opts = {}) {
   if (!dshDebugPolicy.urls(url, true)) throw new Error('DSH can only operate normal web pages.');
   if (epoch !== accessKey(tabId)) throw new Error('Browser access changed during this request.');
   refuseAfterStop();
+  refuseAfterPageStop(tabId);
   return grantInfo;
 }
 
@@ -3053,6 +3071,32 @@ async function userStop(reason) {
   for (const tab of [...tabs.values()]) await detach(tab.session, reason);
 }
 
+// Stop only one user-selected page: cancel its recording, detach that tab,
+// and tell the host the user stopped this turn. Keep the other pages and their
+// permissions untouched. The page itself is refused only briefly (USER_STOP_MS)
+// so the next user instruction can operate it again without re-approval.
+async function stopTabByUser(tabId, reason = 'dashboard_page_stop') {
+  const tab = tabs.get(tabId);
+  try { dshTaskRecorder.cancel?.(tabId); } catch { }
+  if (!tab) return { ok: true, tabId, detached: false };
+  pageStoppedAt.set(tabId, Date.now());
+  if ((handoffState.active || handoffState.privacyCurtain) && handoffState.tabId === tabId) {
+    clearHandoffState(reason);
+  }
+  if (Date.now() - lastUserStoppedEmitAt > 1000) {
+    lastUserStoppedEmitAt = Date.now();
+    emit('DSH.userStopped', { reason, persistentLock: false });
+  }
+  const sessionId = tab.session;
+  if (sessionId && sessions.has(sessionId)) {
+    await detach(sessionId, reason).catch(() => { });
+  } else {
+    forget(tabId, reason);
+    await chrome.debugger.detach({ tabId }).catch(() => { });
+  }
+  return { ok: true, tabId, detached: true };
+}
+
 // A plugin update brings a new copy of the extension folder; an unpacked
 // extension then reloads itself from it, once per version, between tasks.
 const newer = (a, b) => {
@@ -3686,6 +3730,7 @@ if (chrome?.windows?.onFocusChanged?.addListener) {
   });
 }
 chrome.tabs.onRemoved.addListener(tabId => {
+  pageStoppedAt.delete(tabId);
   if (recordingByTab.has(tabId)) void stopRecording(tabId, 'tab_closed');
   if ((handoffState.active || handoffState.privacyCurtain) && handoffState.tabId === tabId) {
     clearHandoffState('tab_closed');
@@ -4466,6 +4511,25 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       error => reply({ ok: false, error: error?.code || error?.message || 'STOP_FAILED' }),
     );
     return true;
+  }
+  // Single-page stop from the dashboard: stop only the task's tab, never the
+  // global browser control. The sender must be the same extension dashboard.
+  if (message.type === 'dashboard-stop-tab'
+      && sender?.id === chrome.runtime.id
+      && sender.tab && (sender.frameId ?? 0) === 0) {
+    const senderPath = String(sender.url || '').split(/[?#]/)[0];
+    if (senderPath === chrome.runtime.getURL('dashboard.html')) {
+      const tabId = Number(message.tabId);
+      if (!Number.isInteger(tabId) || tabId <= 0) {
+        reply({ ok: false, error: 'INVALID_TAB' });
+        return true;
+      }
+      stopTabByUser(tabId, 'dashboard_page_stop').then(
+        result => reply(result),
+        error => reply({ ok: false, error: error?.code || error?.message || 'STOP_TAB_FAILED' }),
+      );
+      return true;
+    }
   }
   if (!TRUSTED_UI_TYPES.has(message.type)) return;
   handleTrustedUiMessage(message, sender).then(

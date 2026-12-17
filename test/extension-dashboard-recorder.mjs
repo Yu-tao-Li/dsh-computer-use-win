@@ -210,6 +210,22 @@ assert.equal(index.every(item => local.data.has('wcuTask:' + item.id)), true, 'e
   assert.ok(!last || last.running === false, 'turning recording off must finalize active records');
 }
 
+// ---- cancel() stops a page's recording immediately without a capture ------
+{
+  await local.set({ wcuRecordingEnabled: true });
+  tabs.set(302, { id: 302, title: 'Cancel Test', url: 'https://example.test/cancel' });
+  await rec.start(302);
+  rec.note(302, 'Input.insertText', {}, false);
+  await sleep(60);
+  const beforeCancel = debuggerCalls.length;
+  assert.equal(rec.cancel(302), true, 'cancel() must report the active record');
+  await sleep(500);
+  assert.equal(debuggerCalls.length, beforeCancel, 'cancel() must not capture a final screenshot');
+  const afterCancel = (await local.get('wcuTaskIndex')).wcuTaskIndex || [];
+  const cancelled = afterCancel.find(item => item.tabId === 302);
+  assert.ok(cancelled && cancelled.running === false, 'cancelled record must be finalized');
+}
+
 // ---- static wiring checks -------------------------------------------------
 const sw = await readExt('sw.js');
 assert.match(sw, /'library-requests\.js',\s*'task-recorder\.js'/, 'sw.js must import task-recorder.js');
@@ -219,9 +235,14 @@ assert.match(sw, /await dshTaskRecorder\.pause\(tabId\)/);
 assert.match(sw, /dshTaskRecorder\.recover\(\)/);
 assert.match(sw, /port\.name !== 'dsh-dashboard'/);
 assert.match(sw, /message\.type === 'dashboard-stop'/, 'dashboard stop route must exist');
+assert.match(sw, /message\.type === 'dashboard-stop-tab'/, 'single-page stop route must exist');
+assert.match(sw, /async function stopTabByUser\(/, 'single-page stop handler must exist');
+assert.match(sw, /function refuseAfterPageStop\(/, 'per-tab stop guard must exist');
 assert.match(sw, /sender\.url === chrome\.runtime\.getURL\('dashboard\.html'\)/, 'dashboard routes must verify the sender URL');
 const dashboardJs = await readExt('dashboard.js');
 assert.match(dashboardJs, /type: 'dashboard-stop'/, 'dashboard must use the narrow stop message type');
+assert.match(dashboardJs, /type: 'dashboard-stop-tab'/, 'dashboard must send the tab-scoped stop message');
+assert.match(dashboardJs, /停止此页/, 'dashboard card stop must be labelled as a single-page stop');
 assert.match(dashboardJs, /RECENT_LIMIT = 9/, 'home must show the latest 9 records');
 assert.match(dashboardJs, /index\.slice\(0, RECENT_LIMIT\)/, 'home list must be limited to RECENT_LIMIT');
 assert.match(dashboardJs, /function renderHistory\(\)/);
@@ -235,6 +256,7 @@ assert.match(dashboardHtml, /id="history-search"/, 'history view must offer sear
 assert.match(dashboardHtml, /dashboard\.html\?view=history/, 'home must link to the full-history view');
 assert.match(dashboardHtml, /id="recording-banner"/, 'dashboard must show the recording opt-in banner');
 assert.match(dashboardHtml, /id="recording-toggle"/, 'dashboard must offer the recording toggle');
+assert.match(dashboardHtml, /id="stop-btn"[^>]*>停止此页</, 'detail stop must be labelled as a single-page stop');
 const libraryHtml = await readExt('library.html');
 assert.match(libraryHtml, /id="live-recording-card"/, 'side panel must carry the recording card');
 assert.match(libraryHtml, /id="live-recording-toggle"/, 'side panel must carry the recording switch');
@@ -243,6 +265,9 @@ assert.match(taskRecorderSrc, /const MAX_TASKS = 200;/, 'history cap must be rai
 assert.match(taskRecorderSrc, /const THUMB_WIDTH = 1280;/, 'captures must use a sharper 1280px width');
 assert.match(taskRecorderSrc, /quality: 85 \}/, 'step screenshots must be captured at high JPEG quality before shrinking');
 assert.match(taskRecorderSrc, /RECORDING_KEY = 'wcuRecordingEnabled'/);
+assert.match(taskRecorderSrc, /function cancel\(tabId\)/, 'recorder must expose immediate per-tab cancel');
+const libraryJs = await readExt('library.js');
+assert.match(libraryJs, /liveStopTask: '停止全部任务'/, 'the author stop button must be labelled as a global stop');
 const popupHtml = await readExt('popup.html');
 assert.match(popupHtml, /id="open-dashboard"/, 'popup must offer the dashboard entry');
 const popupJs = await readExt('popup.js');
