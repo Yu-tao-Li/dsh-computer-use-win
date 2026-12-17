@@ -5687,6 +5687,9 @@ export async function apply(ctx, config) {
     SESSION_TOOLS_ROUTE,
     isOfficialCuaTool,
     normalizeDesktopEngine,
+    readLastChatChoice,
+    writeLastChatChoice,
+    clearLastChatChoice,
     parseWincuCommandArgs,
     parseWincuOpsSubcommand,
     formatWincuCommandBlock,
@@ -6073,8 +6076,114 @@ export async function apply(ctx, config) {
     }
     return undefined;
   };
+  const SESSION_BASELINES_MAX_ENTRIES = 256;
+  const sessionBirthBaselines = new Map();
+  const lastChoiceOptions = () => {
+    if (process.env.WCU_DATA_DIR) return { env: process.env };
+    if (typeof profileHome === 'string' && path.isAbsolute(profileHome)) {
+      const normalizedHome = path.resolve(profileHome);
+      const defaultDshHome = path.resolve(process.env.DSH_HOME && path.isAbsolute(process.env.DSH_HOME)
+        ? process.env.DSH_HOME
+        : path.join(process.env.USERPROFILE || os.homedir(), '.dsh'));
+      if (normalizedHome.toLowerCase() !== defaultDshHome.toLowerCase()) {
+        return { dataRoot: path.join(normalizedHome, 'dsh-computer-use-win'), env: process.env };
+      }
+    }
+    return { env: process.env };
+  };
+  let lastChatChoice = readLastChatChoice(lastChoiceOptions());
+  const computeTopLevelFallback = header => {
+    const globalEngine = normalizeDesktopEngine(desired.desktopEngine) ?? 'wincu';
+    if (!chatStartsOn(desired)) {
+      const since = desired.chatDefaultSince, createdAt = header?.createdAt;
+      const on = since > 0 && Number.isFinite(createdAt) && createdAt < since;
+      return { computerUse: on, browser: on, desktopEngine: globalEngine, controlEnabled: on, fromRemembered: false };
+    }
+    const createdAt = header?.createdAt;
+    if (lastChatChoice && (!Number.isFinite(createdAt) || createdAt >= lastChatChoice.updatedAt)) {
+      return {
+        computerUse: lastChatChoice.computerUse,
+        browser: lastChatChoice.browser,
+        desktopEngine: lastChatChoice.desktopEngine,
+        controlEnabled: lastChatChoice.controlEnabled,
+        fromRemembered: true,
+      };
+    }
+    return { computerUse: true, browser: true, desktopEngine: globalEngine, controlEnabled: true, fromRemembered: false };
+  };
+  const ensureSessionBaseline = session => {
+    if (!session || typeof session !== 'object') return undefined;
+    const header = session.header;
+    if (typeof header?.parentSession === 'string' && header.parentSession) return undefined;
+    if (!chatStartsOn(desired)) return undefined;
+    const id = typeof session.id === 'string' && session.id ? session.id : '';
+    if (!id) return undefined;
+    if (sessionBirthBaselines.has(id)) {
+      const existing = sessionBirthBaselines.get(id);
+      sessionBirthBaselines.delete(id);
+      sessionBirthBaselines.set(id, existing);
+      return existing;
+    }
+    const baseline = computeTopLevelFallback(header);
+    sessionBirthBaselines.set(id, baseline);
+    while (sessionBirthBaselines.size > SESSION_BASELINES_MAX_ENTRIES) {
+      const oldest = sessionBirthBaselines.keys().next().value;
+      if (oldest !== undefined) sessionBirthBaselines.delete(oldest);
+      else break;
+    }
+    return baseline;
+  };
+  const rememberChatChoice = ({ session, view }) => {
+    if (!sessionChoicesActive(desired) || !chatStartsOn(desired)) return;
+    if (typeof session?.header?.parentSession === 'string' && session.header.parentSession) return;
+    for (const ref of trackedSessions.values()) {
+      const existing = ref.deref?.();
+      if (existing) ensureSessionBaseline(existing);
+    }
+    try {
+      const listed = ctx.get?.('sessions')?.list?.();
+      if (Array.isArray(listed)) {
+        for (const existing of listed) ensureSessionBaseline(existing);
+      }
+    } catch {}
+    const now = Date.now();
+    const nextChoice = {
+      computerUse: Boolean(view.savedWincuDesktop),
+      browser: Boolean(view.savedWincuBrowser),
+      desktopEngine: normalizeDesktopEngine(view.desktopEngine) ?? (normalizeDesktopEngine(desired.desktopEngine) ?? 'wincu'),
+      controlEnabled: Boolean(view.enabled),
+    };
+    const written = writeLastChatChoice(nextChoice, { ...lastChoiceOptions(), at: now });
+    lastChatChoice = written ?? { schemaVersion: 1, ...nextChoice, updatedAt: now };
+  };
+  const materializeRememberedOverride = (override, fallback) => {
+    if (!override || !fallback?.fromRemembered) return { override, materialized: false };
+    const globalEngine = normalizeDesktopEngine(desired.desktopEngine) ?? 'wincu';
+    let materialized = false;
+    let computerUse = override.computerUse ?? null;
+    let browser = override.browser ?? null;
+    let desktopEngine = normalizeDesktopEngine(override.desktopEngine);
+    if (computerUse === null && fallback.computerUse !== true) {
+      computerUse = fallback.computerUse;
+      materialized = true;
+    }
+    if (browser === null && fallback.browser !== true) {
+      browser = fallback.browser;
+      materialized = true;
+    }
+    if (desktopEngine === null && fallback.desktopEngine && fallback.desktopEngine !== globalEngine) {
+      desktopEngine = fallback.desktopEngine;
+      materialized = true;
+    }
+    if (!materialized) return { override, materialized: false };
+    const next = { computerUse, browser };
+    if (desktopEngine) next.desktopEngine = desktopEngine;
+    if (typeof override.controlEnabled === 'boolean') next.controlEnabled = override.controlEnabled;
+    return { override: next, materialized: true };
+  };
   const trackSession = session => {
     sessionStore.trackSession(session);
+    ensureSessionBaseline(session);
   };
   const findSession = sessionId => {
     if (!sessionId) return undefined;
@@ -6086,6 +6195,7 @@ export async function apply(ctx, config) {
   };
   const trackAgent = agent => {
     sessionStore.trackAgent(agent);
+    if (agent?.session) ensureSessionBaseline(agent.session);
   };
   // Detect verifiable prior CUWin usage once at startup; record first real tool use for future sessions.
   const priorCuwinUsageAtBoot = detectPriorCuwinUsage({ env: process.env }).hasEvidence;
@@ -6138,11 +6248,12 @@ export async function apply(ctx, config) {
     }
     return override;
   };
-  // What a chat without its own choice gets (#116). A subagent or a fork, whose
+  // What a chat without its own choice gets. A subagent or a fork, whose
   // header names the session it came from, follows that chat as it is now, so
   // switching control off in a chat also covers the subagents it starts.
-  // Any other chat starts on, or off when settings say new chats start off
-  // and it was created after that choice: older chats keep what they had.
+  // Any other chat remembers the user's last top-level choice by default
+  // (starting on before any choice is recorded), or starts off when settings
+  // explicitly choose Always off (#116) for chats created from chatDefaultSince on.
   const chatFallback = (session, depth = 0) => {
     const header = session?.header;
     const parentId = typeof header?.parentSession === 'string' && header.parentSession ? header.parentSession : undefined;
@@ -6158,12 +6269,18 @@ export async function apply(ctx, config) {
         browser: own?.browser ?? parentFallback.browser,
         desktopEngine: normalizeDesktopEngine(own?.desktopEngine) ?? parentFallback.desktopEngine,
         controlEnabled: parentView.enabled,
+        fromRemembered: false,
       };
     }
-    const since = desired.chatDefaultSince, createdAt = header?.createdAt;
-    const on = chatStartsOn(desired) || (since > 0 && Number.isFinite(createdAt) && createdAt < since);
-    return { computerUse: on, browser: on, desktopEngine: normalizeDesktopEngine(desired.desktopEngine) ?? 'wincu', controlEnabled: on };
+    const pinned = ensureSessionBaseline(session);
+    if (pinned) return pinned;
+    return computeTopLevelFallback(header);
   };
+  const withHttpControlFields = (view, override, fallback) => ({
+    ...view,
+    defaultControlEnabled: typeof fallback?.controlEnabled === 'boolean' ? fallback.controlEnabled : chatStartsOn(desired),
+    overrideControlEnabled: typeof override?.controlEnabled === 'boolean' ? override.controlEnabled : null,
+  });
   const resolveSessionState = ({ sessionId, session, agent, excludeCommandId, excludeOpenSlashCommands } = {}) => {
     const resolvedSession = session ?? agent?.session ?? (sessionId ? findSession(sessionId) : undefined);
     const resolvedId = sessionId ?? resolvedSession?.id ?? agent?.id;
@@ -6175,7 +6292,8 @@ export async function apply(ctx, config) {
   };
   const resolveSessionToolsView = sessionId => {
     const { fallback } = resolveSessionState({ sessionId });
-    return viewForOverride(sessionId ? sessionStore.getOverride(sessionId) : undefined, fallback);
+    const override = sessionId ? sessionStore.getOverride(sessionId) : undefined;
+    return withHttpControlFields(viewForOverride(override, fallback), override, fallback);
   };
   const syncAgentRestriction = agent => {
     const unchanged = () => ({ changed: false, ready: agent ? agentRestrictions.get(agent)?.ready : undefined });
@@ -6265,31 +6383,36 @@ export async function apply(ctx, config) {
     const nextControlEnabled = typeof patch.controlEnabled === 'boolean'
       ? patch.controlEnabled
       : (typeof prevOverride?.controlEnabled === 'boolean' ? prevOverride.controlEnabled : null);
-    const nextOverride = {
+    const rawNextOverride = {
       computerUse: typeof patch.computerUse === 'boolean' ? patch.computerUse : (prevOverride?.computerUse ?? null),
       browser: typeof patch.browser === 'boolean' ? patch.browser : (prevOverride?.browser ?? null),
       ...(nextEngine ? { desktopEngine: nextEngine } : {}),
       ...(typeof nextControlEnabled === 'boolean' ? { controlEnabled: nextControlEnabled } : {}),
     };
+    const { override: nextOverride } = materializeRememberedOverride(rawNextOverride, fallback);
+    const effectiveEngine = normalizeDesktopEngine(nextOverride.desktopEngine) ?? null;
+    const effectiveControlEnabled = typeof nextOverride.controlEnabled === 'boolean' ? nextOverride.controlEnabled : null;
     sessionStore.setOverride(sessionId, nextOverride);
     const session = findSession(sessionId);
+    const nextView = viewForOverride(nextOverride, fallback);
     if (session && typeof session.append === 'function') {
       const folded = foldWincuSessionEvents(sessionEvents(session), desired, { excludeOpenSlashCommands: true, fallback });
       const foldedControlEnabled = typeof folded.controlEnabled === 'boolean' ? folded.controlEnabled : null;
       if (folded.computerUse !== nextOverride.computerUse
         || folded.browser !== nextOverride.browser
-        || (normalizeDesktopEngine(folded.desktopEngine) ?? null) !== (nextEngine ?? null)
-        || foldedControlEnabled !== nextControlEnabled) {
+        || (normalizeDesktopEngine(folded.desktopEngine) ?? null) !== effectiveEngine
+        || foldedControlEnabled !== effectiveControlEnabled) {
         try {
-          await appendSessionChoice(session, nextOverride, statusFor(viewForOverride(nextOverride, fallback)));
+          await appendSessionChoice(session, nextOverride, statusFor(nextView));
         } catch (error) {
           ctx.logger?.warn?.('dsh-computer-use-win: failed to append session toggle event: %s', error?.message ?? error);
         }
       }
     }
+    rememberChatChoice({ session, view: nextView });
     // Every agent: the subagents of this chat follow it (#116).
     syncAllAgents();
-    return viewForOverride(nextOverride, fallback);
+    return withHttpControlFields(nextView, nextOverride, fallback);
   });
   const disposedAgents = new WeakSet();
   runtime.sessionToolsFor = agent => {
@@ -6694,6 +6817,7 @@ export async function apply(ctx, config) {
           handler: createSessionToolsHandler({
             getSessionTools: sessionId => resolveSessionToolsView(sessionId),
             setSessionTools: (sessionId, patch) => setSessionTools(sessionId, patch),
+            getDefaultFallback: () => computeTopLevelFallback(undefined),
             getGlobalDefaults: () => desired,
             isOfficialCuaAvailable,
             getPriorCuwinUsage,
@@ -7039,14 +7163,17 @@ export async function apply(ctx, config) {
                 ...(typeof current.fallback?.controlEnabled === 'boolean' ? { defaultControlEnabled: current.fallback.controlEnabled } : {}),
                 officialCuaAvailable: isOfficialCuaAvailable(),
               };
-              const next = parseWincuCommandArgs(rawInput, { ...base, defaultComputerUse: current.fallback.computerUse, defaultBrowser: current.fallback.browser, defaultDesktopEngine: current.fallback.desktopEngine }, desired);
-              if (!next) {
+              const rawNext = parseWincuCommandArgs(rawInput, { ...base, defaultComputerUse: current.fallback.computerUse, defaultBrowser: current.fallback.browser, defaultDesktopEngine: current.fallback.desktopEngine }, desired);
+              if (!rawNext) {
                 return { kind: 'error', text: wincuUsageText(statusLocale()) };
               }
+              const { override: next, materialized } = materializeRememberedOverride(rawNext, current.fallback);
               if (sessionId) sessionStore.setOverride(sessionId, next);
+              const nextView = viewForOverride(next, current.fallback);
+              rememberChatChoice({ session, view: nextView });
               // Every agent: the subagents of this chat follow it (#116).
               syncAllAgents();
-              const statusText = statusFor(viewForOverride(next, current.fallback));
+              const statusText = statusFor(nextView);
               const events = sessionEvents(session);
               let hasHttpAfterActive = false;
               if (activeCommandId && Array.isArray(events)) {
@@ -7060,10 +7187,14 @@ export async function apply(ctx, config) {
               // DSH records the word "toggle" before calling the handler. A
               // replay has neither the old preference nor the parent's state.
               const relative = /(?:^|\s)toggle$/i.test(trimmed);
+              const fallbackDiffersFromDefault = current.fallback.computerUse !== true
+                || current.fallback.browser !== true
+                || current.fallback.controlEnabled !== true
+                || current.fallback.desktopEngine !== (normalizeDesktopEngine(desired.desktopEngine) ?? 'wincu');
               const usesChatDefault = relative && (base.computerUse === null || base.browser === null)
-                && (!chatStartsOn(desired) || !!session?.header?.parentSession);
+                && (!chatStartsOn(desired) || !!session?.header?.parentSession || fallbackDiffersFromDefault);
               const folded = hasHttpAfterActive && foldWincuSessionEvents(events, desired, { fallback: current.fallback });
-              if (typeof session?.append === 'function' && (usesChatDefault ||
+              if (typeof session?.append === 'function' && (usesChatDefault || materialized ||
                   (folded && (folded.computerUse !== next.computerUse
                     || folded.browser !== next.browser
                     || (normalizeDesktopEngine(folded.desktopEngine) ?? null) !== (normalizeDesktopEngine(next.desktopEngine) ?? null)
@@ -7440,10 +7571,26 @@ export async function apply(ctx, config) {
     // Windows readers can briefly deny replacement. Keep desired unchanged
     // on a failed write so the next poll retries the pending settings.
     if (nextSettings !== desired) {
+      const prevDesired = desired;
       desired = nextSettings;
       desiredJson = json;
       desiredKey = toolSelectionKey(desired);
       settingsChangedAt = Date.now();
+      const chatModeChanged = prevDesired.chatDefault !== desired.chatDefault
+        || prevDesired.chatDefaultSince !== desired.chatDefaultSince
+        || prevDesired.desktopEngine !== desired.desktopEngine;
+      if (chatModeChanged) {
+        sessionBirthBaselines.clear();
+        if (prevDesired.chatDefault === 'off' && desired.chatDefault !== 'off') {
+          lastChatChoice = null;
+          clearLastChatChoice(lastChoiceOptions());
+        } else if (prevDesired.desktopEngine !== desired.desktopEngine && lastChatChoice) {
+          const nextEngine = normalizeDesktopEngine(desired.desktopEngine) ?? 'wincu';
+          const now = Date.now();
+          const updated = writeLastChatChoice({ ...lastChatChoice, desktopEngine: nextEngine }, { ...lastChoiceOptions(), at: now });
+          lastChatChoice = updated ?? { ...lastChatChoice, desktopEngine: nextEngine, updatedAt: now };
+        }
+      }
       ensureExtensionHost(desired);
       syncAllAgents();
       syncWincuCommand();

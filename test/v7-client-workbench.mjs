@@ -354,7 +354,11 @@ function electronRunner() {
         }
 
         if (u.startsWith('/dsh-computer-use-win/api/session-tools')) {
-          return jsonRes(200, { ok: true, sessionId: 'sess-1', computerUse: true, browser: true, globalComputerUse: true, globalBrowser: true });
+          const parsedUrl = new URL(u, 'http://127.0.0.1');
+          const sid = parsedUrl.searchParams.get('sessionId') || 'sess-1';
+          const custom = window.__sessionToolsMock?.[sid];
+          if (custom) return jsonRes(200, { ok: true, sessionId: sid, ...custom });
+          return jsonRes(200, { ok: true, sessionId: sid, computerUse: true, browser: true, globalComputerUse: true, globalBrowser: true });
         }
 
         return jsonRes(404, {});
@@ -856,6 +860,72 @@ function electronRunner() {
     await evalJs("window.__wcuTestHooks.handoffClientStore.resetForTest({});");
     await evalJs("document.querySelector('[data-wincu-composer-action=\"workflows\"]').click()");
     await waitFor("document.querySelector('[data-wincu-composer-workflows-dialog]')");
+
+    // Verify ComposerToggle honors backend remembered last choice even when DSH projection has no own override
+    await evalJs(`
+      (() => {
+        window.__sessionToolsMock = {
+          'sess-rem-off': {
+            computerUse: false, browser: false, globalComputerUse: true, globalBrowser: true,
+            overrideComputerUse: null, overrideBrowser: null, overrideDesktopEngine: null, overrideControlEnabled: null,
+            defaultComputerUse: false, defaultBrowser: true, defaultDesktopEngine: 'wincu', defaultControlEnabled: false,
+            enabled: false, savedWincuDesktop: false, savedWincuBrowser: true, desktopEngine: 'wincu', effectiveDesktopEngine: 'none',
+            officialCuaAvailable: true, wincuDesktop: false, officialDesktop: false,
+          },
+          'sess-rem-browser': {
+            computerUse: false, browser: true, globalComputerUse: true, globalBrowser: true,
+            overrideComputerUse: null, overrideBrowser: null, overrideDesktopEngine: null, overrideControlEnabled: null,
+            defaultComputerUse: false, defaultBrowser: true, defaultDesktopEngine: 'wincu', defaultControlEnabled: true,
+            enabled: true, savedWincuDesktop: false, savedWincuBrowser: true, desktopEngine: 'wincu', effectiveDesktopEngine: 'none',
+            officialCuaAvailable: true, wincuDesktop: false, officialDesktop: false,
+          },
+          'sess-rem-official': {
+            computerUse: true, browser: false, globalComputerUse: true, globalBrowser: true,
+            overrideComputerUse: null, overrideBrowser: null, overrideDesktopEngine: null, overrideControlEnabled: null,
+            defaultComputerUse: true, defaultBrowser: true, defaultDesktopEngine: 'official', defaultControlEnabled: true,
+            enabled: true, savedWincuDesktop: true, savedWincuBrowser: true, desktopEngine: 'official', effectiveDesktopEngine: 'official',
+            officialCuaAvailable: true, wincuDesktop: false, officialDesktop: true,
+          },
+        };
+        const emptyProj = () => ({
+          computerUse: true, browser: true, globalComputerUse: true, globalBrowser: true,
+          overrideComputerUse: null, overrideBrowser: null, overrideDesktopEngine: null,
+          enabled: true, savedWincuDesktop: true, savedWincuBrowser: true,
+          desktopEngine: 'wincu', effectiveDesktopEngine: 'wincu', officialCuaAvailable: true, wincuDesktop: true, officialDesktop: false,
+        });
+        const ChatControls = window.__components.ChatControls;
+        window.extraRoot.render(window.__React.createElement(ChatControls, { sessionId: 'sess-rem-off', useProjection: emptyProj, t: window.tZh }));
+      })();
+    `);
+    await waitFor("document.querySelector('.wcu-composer-label')?.textContent === '操控已关闭'");
+    await evalJs("document.querySelector('[data-wincu-composer-chevron]').click()");
+    await waitFor("document.querySelector('.wcu-composer-off-note')?.textContent?.includes('CUWin · 仅浏览器')");
+    await evalJs(`
+      (() => {
+        const emptyProj = () => ({
+          computerUse: true, browser: true, globalComputerUse: true, globalBrowser: true,
+          overrideComputerUse: null, overrideBrowser: null, overrideDesktopEngine: null,
+          enabled: true, savedWincuDesktop: true, savedWincuBrowser: true,
+          desktopEngine: 'wincu', effectiveDesktopEngine: 'wincu', officialCuaAvailable: true, wincuDesktop: true, officialDesktop: false,
+        });
+        const ChatControls = window.__components.ChatControls;
+        window.extraRoot.render(window.__React.createElement(ChatControls, { sessionId: 'sess-rem-browser', useProjection: emptyProj, t: window.tZh }));
+      })();
+    `);
+    await waitFor("document.querySelector('.wcu-composer-label')?.textContent === 'CUWin · 仅浏览器'");
+    await evalJs(`
+      (() => {
+        const emptyProj = () => ({
+          computerUse: true, browser: true, globalComputerUse: true, globalBrowser: true,
+          overrideComputerUse: null, overrideBrowser: null, overrideDesktopEngine: null,
+          enabled: true, savedWincuDesktop: true, savedWincuBrowser: true,
+          desktopEngine: 'wincu', effectiveDesktopEngine: 'wincu', officialCuaAvailable: true, wincuDesktop: true, officialDesktop: false,
+        });
+        const ChatControls = window.__components.ChatControls;
+        window.extraRoot.render(window.__React.createElement(ChatControls, { sessionId: 'sess-rem-official', useProjection: emptyProj, t: window.tZh }));
+      })();
+    `);
+    await waitFor("document.querySelector('.wcu-composer-label')?.textContent === 'DSH 官方'");
 
     // =========================================================================
     // Suite 7: SeriesRow offline HTML turn-report export button

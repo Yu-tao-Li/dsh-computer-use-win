@@ -1,8 +1,16 @@
 // Unit and HTTP contract tests for Issue #104 Part 2 (per-conversation session-tools toggle).
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   SESSION_TOOLS_ROUTE,
+  LAST_CHAT_CHOICE_FILENAME,
+  normalizeLastChatChoice,
+  readLastChatChoice,
+  writeLastChatChoice,
+  clearLastChatChoice,
   parseWincuCommandArgs,
   foldWincuSessionEvents,
   createSessionToolsProjectionUnit,
@@ -623,6 +631,84 @@ try {
   const legacyOffThenReenable = replay(['off', '{"controlEnabled":true,"desktopEngine":"wincu","computerUse":true,"browser":true}'], chatOnGlobal, 200);
   assert.equal(legacyOffThenReenable.view.wincuDesktop, true);
   assert.equal(legacyOffThenReenable.view.browser, true);
+}
+
+// 7. Remembered last-chat-choice persistence, defaultControlEnabled toggle, and sessionless GET fallback
+{
+  // /wincu toggle on a chat that inherited remembered master=off with saved Browser-only restores controlEnabled=true
+  assert.deepEqual(
+    parseWincuCommandArgs('toggle', {
+      computerUse: null,
+      browser: null,
+      defaultControlEnabled: false,
+      defaultComputerUse: false,
+      defaultBrowser: true,
+      defaultDesktopEngine: 'wincu',
+    }, { computerUseEnabled: true, browserEnabled: true, showChatControls: true, chatDefault: 'on' }),
+    { computerUse: null, browser: null, controlEnabled: true },
+    'toggle on remembered master=off with saved lanes must re-enable master rather than disabling again',
+  );
+  // /wincu toggle on remembered master=off with saved both-off flips to on
+  assert.deepEqual(
+    parseWincuCommandArgs('toggle', {
+      computerUse: null,
+      browser: null,
+      defaultControlEnabled: false,
+      defaultComputerUse: false,
+      defaultBrowser: false,
+      defaultDesktopEngine: 'wincu',
+    }, { computerUseEnabled: true, browserEnabled: true, showChatControls: true, chatDefault: 'on' }),
+    { computerUse: true, browser: true },
+  );
+
+  // Normalization & persistence round-trip
+  assert.equal(normalizeLastChatChoice(null), null);
+  assert.equal(normalizeLastChatChoice({ computerUse: 'yes', browser: true, controlEnabled: true }), null);
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'wcu-last-choice-'));
+  try {
+    assert.equal(readLastChatChoice({ dataRoot: tmpDir }), null);
+    const saved = writeLastChatChoice(
+      { computerUse: false, browser: true, desktopEngine: 'official', controlEnabled: false },
+      { dataRoot: tmpDir, at: 1797500000123 },
+    );
+    assert.deepEqual(saved, {
+      schemaVersion: 1,
+      computerUse: false,
+      browser: true,
+      desktopEngine: 'official',
+      controlEnabled: false,
+      updatedAt: 1797500000123,
+    });
+    assert.deepEqual(readLastChatChoice({ dataRoot: tmpDir }), saved);
+    // Corrupt JSON fails closed to null
+    writeFileSync(path.join(tmpDir, LAST_CHAT_CHOICE_FILENAME), '{corrupt', 'utf8');
+    assert.equal(readLastChatChoice({ dataRoot: tmpDir }), null);
+    assert.equal(clearLastChatChoice({ dataRoot: tmpDir }), true);
+    assert.equal(readLastChatChoice({ dataRoot: tmpDir }), null);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Sessionless GET /api/session-tools uses getDefaultFallback when provided
+  const fallbackHandler = createSessionToolsHandler({
+    getDefaultFallback: () => ({ computerUse: false, browser: true, desktopEngine: 'wincu', controlEnabled: false }),
+    getGlobalDefaults: () => ({ computerUseEnabled: true, browserEnabled: true, showChatControls: true, chatDefault: 'on', desktopEngine: 'wincu' }),
+  });
+  const srv = http.createServer((req, res) => void fallbackHandler(req, res));
+  await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+  try {
+    const res = await fetch(`http://127.0.0.1:${srv.address().port}${SESSION_TOOLS_ROUTE}`, { headers: { 'x-wcu-request': '1' } });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.enabled, false);
+    assert.equal(body.defaultControlEnabled, false);
+    assert.equal(body.defaultComputerUse, false);
+    assert.equal(body.defaultBrowser, true);
+    assert.equal(body.savedWincuDesktop, false);
+    assert.equal(body.savedWincuBrowser, true);
+  } finally {
+    srv.close();
+  }
 }
 
 console.log(JSON.stringify({ passed: true, unitAndHttpContracts: true }));

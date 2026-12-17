@@ -1,13 +1,19 @@
+import { randomUUID } from 'node:crypto';
+import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { DESKTOP_ONLY_TOOLS, pruneToolSchemaForComponents } from './catalog.mjs';
+import { pluginDataRoot } from './data-paths.mjs';
 import { trustedRequest } from './diagnostics.mjs';
 import { isWincuTool } from './policy.mjs';
 import { buildServerInstructions, enabledToolsForSettings, normalizeSettings } from './settings.mjs';
 
 export const SESSION_TOOLS_ROUTE = '/dsh-computer-use-win/api/session-tools';
+export const LAST_CHAT_CHOICE_FILENAME = 'last-chat-choice.json';
 export const WINCU_OPS_SUBCOMMANDS = Object.freeze(['doctor', 'pause', 'resume', 'workflows', 'wf']);
 export const DESKTOP_ENGINES = Object.freeze(['wincu', 'official']);
 export const OFFICIAL_CUA_PROMPT_SECTION = 'computer-use:dsh-cua';
 const MAX_BODY_BYTES = 64 * 1024;
+const MAX_LAST_CHOICE_BYTES = 64 * 1024;
 
 export const isOfficialCuaTool = name => {
   const s = String(name ?? '');
@@ -24,6 +30,95 @@ export const normalizeDesktopEngine = value => {
   if (s === 'wincu' || s === 'plugin' || s === 'enhanced') return 'wincu';
   return null;
 };
+
+export function normalizeLastChatChoice(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (typeof raw.computerUse !== 'boolean' || typeof raw.browser !== 'boolean' || typeof raw.controlEnabled !== 'boolean') {
+    return null;
+  }
+  const desktopEngine = normalizeDesktopEngine(raw.desktopEngine) ?? 'wincu';
+  const updatedAt = Number.isSafeInteger(raw.updatedAt) && raw.updatedAt > 0 ? raw.updatedAt : 0;
+  return {
+    schemaVersion: 1,
+    computerUse: raw.computerUse,
+    browser: raw.browser,
+    desktopEngine,
+    controlEnabled: raw.controlEnabled,
+    updatedAt,
+  };
+}
+
+function resolveLastChoicePath({ dataRoot, env = process.env } = {}) {
+  let root = dataRoot;
+  if (!root) {
+    try { root = pluginDataRoot(env); } catch { return null; }
+  }
+  if (typeof root !== 'string' || !root.trim()) return null;
+  return { root, filePath: path.join(root, LAST_CHAT_CHOICE_FILENAME) };
+}
+
+function isPlainDirectory(dir) {
+  try {
+    const st = lstatSync(dir, { throwIfNoEntry: false });
+    return !!st && st.isDirectory() && !st.isSymbolicLink();
+  } catch { return false; }
+}
+
+export function readLastChatChoice(options = {}) {
+  const loc = resolveLastChoicePath(options);
+  if (!loc || !isPlainDirectory(loc.root)) return null;
+  try {
+    const st = lstatSync(loc.filePath, { throwIfNoEntry: false });
+    if (!st || !st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > MAX_LAST_CHOICE_BYTES) return null;
+    return normalizeLastChatChoice(JSON.parse(readFileSync(loc.filePath, 'utf8')));
+  } catch {
+    return null;
+  }
+}
+
+export function writeLastChatChoice(choice, options = {}) {
+  const at = Number.isSafeInteger(options.at) && options.at > 0 ? options.at : Date.now();
+  const normalized = normalizeLastChatChoice({ ...choice, updatedAt: at });
+  if (!normalized) return null;
+  const loc = resolveLastChoicePath(options);
+  if (!loc) return null;
+  try {
+    const rootSt = lstatSync(loc.root, { throwIfNoEntry: false });
+    if (rootSt) {
+      if (!rootSt.isDirectory() || rootSt.isSymbolicLink()) return null;
+    } else {
+      mkdirSync(loc.root, { recursive: true });
+      if (!isPlainDirectory(loc.root)) return null;
+    }
+    const targetSt = lstatSync(loc.filePath, { throwIfNoEntry: false });
+    if (targetSt && (!targetSt.isFile() || targetSt.isSymbolicLink())) return null;
+    const tmp = `${loc.filePath}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(tmp, JSON.stringify(normalized, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
+      renameSync(tmp, loc.filePath);
+    } catch (error) {
+      try { unlinkSync(tmp); } catch {}
+      throw error;
+    }
+    return normalized;
+  } catch {
+    return null;
+  }
+}
+
+export function clearLastChatChoice(options = {}) {
+  const loc = resolveLastChoicePath(options);
+  if (!loc || !isPlainDirectory(loc.root)) return false;
+  try {
+    const st = lstatSync(loc.filePath, { throwIfNoEntry: false });
+    if (!st) return true;
+    if (!st.isFile() || st.isSymbolicLink()) return false;
+    unlinkSync(loc.filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function makeRawOverride(computerUse, browser, desktopEngine = null, controlEnabled) {
   const out = { computerUse, browser };
@@ -152,6 +247,7 @@ export function parseWincuCommandArgs(rawArgs, currentState = {}, globalSettings
   const baseBR = currentState?.browser === null || typeof currentState?.browser === 'boolean' ? currentState.browser : null;
   const baseEngine = normalizeDesktopEngine(currentState?.desktopEngine);
   const master = currentState?.controlEnabled;
+  const effectiveMaster = typeof master === 'boolean' ? master : currentState?.defaultControlEnabled;
   const hasGlobal = Boolean(globalSettings && typeof globalSettings === 'object');
   const globalCU = hasGlobal ? Boolean(globalSettings.computerUseEnabled ?? true) : true;
   const globalBR = hasGlobal ? Boolean(globalSettings.browserEnabled ?? true) : true;
@@ -159,8 +255,8 @@ export function parseWincuCommandArgs(rawArgs, currentState = {}, globalSettings
   // "toggle" starts from what the chat has now, its default included (#116).
   const startsOn = hasGlobal ? chatStartsOn(globalSettings) : true;
   const official = (baseEngine ?? normalizeDesktopEngine(currentState?.defaultDesktopEngine) ?? normalizeDesktopEngine(globalSettings?.desktopEngine)) === 'official';
-  const currentCU = official && typeof master === 'boolean' ? master : master !== false && (globalCU || officialAvail) && (baseCU ?? (typeof currentState?.defaultComputerUse === 'boolean' ? currentState.defaultComputerUse : startsOn));
-  const currentBR = master !== false && !official && globalBR && (baseBR ?? (typeof currentState?.defaultBrowser === 'boolean' ? currentState.defaultBrowser : startsOn));
+  const currentCU = official && typeof effectiveMaster === 'boolean' ? effectiveMaster : effectiveMaster !== false && (globalCU || officialAvail) && (baseCU ?? (typeof currentState?.defaultComputerUse === 'boolean' ? currentState.defaultComputerUse : startsOn));
+  const currentBR = effectiveMaster !== false && !official && globalBR && (baseBR ?? (typeof currentState?.defaultBrowser === 'boolean' ? currentState.defaultBrowser : startsOn));
 
   if (trimmed.startsWith('{')) {
     let parsed;
@@ -200,6 +296,9 @@ export function parseWincuCommandArgs(rawArgs, currentState = {}, globalSettings
   }
   if (lower === 'toggle') {
     if (hasMaster) return makeRawOverride(baseCU, baseBR, baseEngine, !master);
+    if (currentState?.defaultControlEnabled === false && (currentState?.defaultComputerUse || currentState?.defaultBrowser || official)) {
+      return makeRawOverride(baseCU, baseBR, baseEngine, true);
+    }
     const next = !(currentCU || currentBR);
     return makeRawOverride(next, next, baseEngine);
   }
@@ -749,6 +848,7 @@ async function readJsonBody(request, maxBytes = MAX_BODY_BYTES) {
 export function createSessionToolsHandler({
   getSessionTools,
   setSessionTools,
+  getDefaultFallback,
   getGlobalDefaults = () => ({ computerUseEnabled: true, browserEnabled: true, desktopEngine: 'wincu' }),
   isOfficialCuaAvailable = () => false,
   getPriorCuwinUsage = () => false,
@@ -786,9 +886,13 @@ export function createSessionToolsHandler({
       if (sessionId !== null && !sessionId.trim()) {
         return send(400, { ok: false, error: 'INVALID_SESSION_ID' });
       }
+      const defaultFallback = !sessionId && typeof getDefaultFallback === 'function' ? getDefaultFallback() : undefined;
       const state = sessionId && typeof getSessionTools === 'function'
         ? await getSessionTools(sessionId)
-        : effectiveSessionView(undefined, defaults, undefined, { officialCuaAvailable });
+        : {
+            ...effectiveSessionView(undefined, defaults, defaultFallback, { officialCuaAvailable }),
+            ...(defaultFallback ? { defaultControlEnabled: typeof defaultFallback.controlEnabled === 'boolean' ? defaultFallback.controlEnabled : chatStartsOn(defaults), overrideControlEnabled: null } : {}),
+          };
       return send(200, {
         ok: true,
         sessionId: sessionId || null,
@@ -852,10 +956,10 @@ export function createSessionToolsHandler({
 // the choices; omitted when the caller does not know.
 function overrideFields(state) {
   const fields = {};
-  for (const key of ['overrideComputerUse', 'overrideBrowser']) {
+  for (const key of ['overrideComputerUse', 'overrideBrowser', 'overrideControlEnabled']) {
     if (state?.[key] === null || typeof state?.[key] === 'boolean') fields[key] = state[key];
   }
-  for (const key of ['defaultComputerUse', 'defaultBrowser', 'enabled', 'savedWincuDesktop', 'savedWincuBrowser']) {
+  for (const key of ['defaultComputerUse', 'defaultBrowser', 'defaultControlEnabled', 'enabled', 'savedWincuDesktop', 'savedWincuBrowser']) {
     if (typeof state?.[key] === 'boolean') fields[key] = state[key];
   }
   if (state?.overrideDesktopEngine === null || normalizeDesktopEngine(state?.overrideDesktopEngine)) {

@@ -78,6 +78,7 @@ const psSpawnLog = path.join(root, 'ps-spawns.log');
 const psReqLog = path.join(root, 'ps-reqs.jsonl');
 const persistRoot = path.join(root, 'sessions-persist');
 const testDataDir = path.join(root, 'wcu-data');
+const clearRememberedChoice = () => rm(path.join(testDataDir, 'last-chat-choice.json'), { force: true }).catch(() => {});
 await mkdir(persistRoot, { recursive: true });
 await mkdir(testDataDir, { recursive: true });
 
@@ -685,11 +686,13 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
   }
 
   // === Scenario 5: Lazy global preset + tools.enable with AgentRegistry ===
+  await clearRememberedChoice();
   const lazyHost = await createFullHost({ toolPreset: 'lazy' });
   try {
     assert.equal(hostTools(lazyHost.tools).filter(t => t.name.startsWith('mcp__wincu__')).length, 1);
     const { agent: lazyA } = await lazyHost.makeAgent('lazy-a');
     const { agent: lazyB } = await lazyHost.makeAgent('lazy-b');
+    const { agent: lazyFT } = await lazyHost.makeAgent('lazy-ft');
     await executeCommand(lazyHost.commandRuntime, lazyA, '/wincu off');
     assert.equal(hostTools(lazyHost.tools, lazyA).filter(t => t.name.startsWith('mcp__wincu__')).length, 0);
 
@@ -700,7 +703,6 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     assert.equal(hostTools(lazyHost.tools, lazyB).filter(t => t.name.startsWith('mcp__wincu__')).length, 3);
 
     // Bug #3 regression: (F, T) lazy mode allows tools.enable(['*']) while denying desktop-only explicit names and (F, F) ['*']
-    const { agent: lazyFT } = await lazyHost.makeAgent('lazy-ft');
     await executeCommand(lazyHost.commandRuntime, lazyFT, '/wincu desktop off');
     const deniedLazyFF = await lazyHost.executeTool(lazyA, 'tools', { operation: 'enable', names: ['*'] });
     assert.equal(deniedLazyFF.isError, true);
@@ -721,6 +723,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
 
   // === Scenario 9: Legacy 0.1.x compatibility (omits sessionProjections, commands, agents, webServer, systemPrompt.assemble) ===
   async function testLegacySettingsProvider() {
+    await clearRememberedChoice();
     const legacyCtx = new Context();
     const legacyWarnings = [];
     legacyCtx.logger.warn = (...a) => legacyWarnings.push(a.join(' '));
@@ -845,6 +848,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
 
   // The legacy code runtime and the modern PTC executor both publish a per-session SDK.
   if (WorkerThreadCodeRuntime || ptc) {
+    await clearRememberedChoice();
     const codeHost = await createFullHost({ toolPreset: 'full' }, { toolMode: 'code' });
     try {
       const postUnregFT = await fetch(`${codeHost.baseUrl}/dsh-computer-use-win/api/session-tools`, {
@@ -894,11 +898,15 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
   }
 
   // === Scenario 12: Bug #1 (/wincu toggle, desktop toggle, browser toggle on fresh & reloaded sessions) ===
+  await clearRememberedChoice();
   const { foldWincuSessionEvents } = await import(pathToFileURL(path.join(pluginRoot, 'mcp/session-tools.mjs')));
   const toggleSeedHost = await createFullHost({ toolPreset: 'full' });
   try {
     // Fresh session /wincu toggle flips ONCE (T,T) -> (F,F) -> (T,T)
     const { agent: freshTogAgent, session: freshTogSess } = await toggleSeedHost.makeAgent('sess-fresh-toggle');
+    const { agent: partialTogAgent, session: partialTogSess } = await toggleSeedHost.makeAgent('sess-partial-toggle');
+    const { agent: seedReloadOff } = await toggleSeedHost.makeAgent('sess-reload-toggle');
+    const { agent: seedReloadFT } = await toggleSeedHost.makeAgent('sess-reload-dtoggle');
     const tog1 = await executeCommand(toggleSeedHost.commandRuntime, freshTogAgent, '/wincu toggle');
     assert.equal(tog1.result.kind, 'success');
     assert.match(tog1.result.text, statusRe(false, false));
@@ -917,7 +925,6 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     assert.equal(hostTools(toggleSeedHost.tools, freshTogAgent).filter(t => t.name.startsWith('mcp__wincu__')).length, 26);
 
     // Fresh session /wincu desktop toggle & /wincu browser toggle
-    const { agent: partialTogAgent, session: partialTogSess } = await toggleSeedHost.makeAgent('sess-partial-toggle');
     const dt1 = await executeCommand(toggleSeedHost.commandRuntime, partialTogAgent, '/wincu desktop toggle');
     assert.match(dt1.result.text, statusRe(false, true));
     assert.equal(hostTools(toggleSeedHost.tools, partialTogAgent).filter(t => t.name.startsWith('mcp__wincu__')).length, 23);
@@ -926,9 +933,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     assert.equal(hostTools(toggleSeedHost.tools, partialTogAgent).filter(t => t.name.startsWith('mcp__wincu__')).length, 0);
 
     // Seed two sessions for reload-before-first-cache toggle test
-    const { agent: seedReloadOff } = await toggleSeedHost.makeAgent('sess-reload-toggle');
     await executeCommand(toggleSeedHost.commandRuntime, seedReloadOff, '/wincu off');
-    const { agent: seedReloadFT } = await toggleSeedHost.makeAgent('sess-reload-dtoggle');
     await executeCommand(toggleSeedHost.commandRuntime, seedReloadFT, '/wincu desktop off');
     await toggleSeedHost.saveSession(seedReloadOff.session);
     await toggleSeedHost.saveSession(seedReloadFT.session);
@@ -980,10 +985,19 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
   }
 
   // === Scenario 13 & 14: Bug #2 (agent/created & agent/disposed lifecycle) & Bug #4 (concurrent POST race) ===
+  await clearRememberedChoice();
   const advHost = await createFullHost({ toolPreset: 'full' });
   try {
-    // Bug #2: agent replacement on restricted (F,F) and (F,T) sessions restricts BEFORE system-prompt/assemble and disposes on agent/disposed
+    // Pre-create independent sessions before per-session mutations so each sub-scenario starts from (T,T).
     const sessRepFF = await advHost.createSession('sess-replace-ff');
+    const sessRepFT = await advHost.createSession('sess-replace-ft');
+    const { agent: raceAgent, session: raceSession } = await advHost.makeAgent('sess-post-race');
+    const { session: partialRaceSess } = await advHost.makeAgent('sess-post-partial-race');
+    const { agent: fastAgent, session: fastSess } = await advHost.makeAgent('sess-fast-sync');
+    const { agent: mix2Agent, session: mix2Sess } = await advHost.makeAgent('sess-mixed-2way');
+    const { agent: mix3Agent, session: mix3Sess } = await advHost.makeAgent('sess-mixed-3way');
+    const { agent: mix3bAgent, session: mix3bSess } = await advHost.makeAgent('sess-mixed-3way-interleaved');
+    // Bug #2: agent replacement on restricted (F,F) and (F,T) sessions restricts BEFORE system-prompt/assemble and disposes on agent/disposed
     const agentFF1 = { id: 'sess-replace-ff', session: sessRepFF };
     const scopeFF1 = createScope(advHost.ctx, agentFF1);
     agentFF1.ctx = scopeFF1.ctx;
@@ -1006,7 +1020,6 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     await until(() => hostTools(advHost.tools, agentFF2).filter(t => t.name.startsWith('mcp__wincu__')).length === 26, 5000, 'agent/disposed lifts (F,F) restriction');
     scopeFF2.dispose();
 
-    const sessRepFT = await advHost.createSession('sess-replace-ft');
     const agentFT1 = { id: 'sess-replace-ft', session: sessRepFT };
     const scopeFT1 = createScope(advHost.ctx, agentFT1);
     agentFT1.ctx = scopeFT1.ctx;
@@ -1031,7 +1044,6 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     scopeFT2.dispose();
 
     // Bug #4: concurrent POST /api/session-tools with delayed async session.append()
-    const { agent: raceAgent, session: raceSession } = await advHost.makeAgent('sess-post-race');
     const origAppend = raceSession.append.bind(raceSession);
     let appendCallIdx = 0;
     raceSession.append = async (type, data) => {
@@ -1073,7 +1085,6 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     assert.equal(hostTools(advHost.tools, raceAgent).filter(t => t.name.startsWith('mcp__wincu__')).length, 26);
 
     // Concurrent partial patches merge in serialized order
-    const { session: partialRaceSess } = await advHost.makeAgent('sess-post-partial-race');
     const origPartialAppend = partialRaceSess.append.bind(partialRaceSess);
     let pCall = 0;
     partialRaceSess.append = async (type, data) => {
@@ -1093,14 +1104,12 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     assert.deepEqual(foldWincuSessionEvents(eventsOf(partialRaceSess)), { computerUse: false, browser: false });
 
     // Scenario 15: Mixed POST /api/session-tools + concurrent /wincu toggle (2-way & 3-way) + fast-path check
-    const { agent: fastAgent, session: fastSess } = await advHost.makeAgent('sess-fast-sync');
     const fastRes = await executeCommand(advHost.commandRuntime, fastAgent, '/wincu toggle');
     assert.equal(fastRes.result.kind, 'success');
     assert.equal(eventsOf(fastSess).filter(e => e.type === 'command/run' && e.data?.name === 'wincu').length, 1, 'Fast /wincu toggle appends only 1 command/run');
     assert.equal(eventsOf(fastSess).some(e => String(e.data?.commandId || '').startsWith('wcu-http-')), false, 'Fast /wincu toggle must not append reconciliation wcu-http-* event');
 
     // 15a: 2-way race: slow POST #1 (F, F) + concurrent /wincu toggle -> (T, T)
-    const { agent: mix2Agent, session: mix2Sess } = await advHost.makeAgent('sess-mixed-2way');
     const origMix2Append = mix2Sess.append.bind(mix2Sess);
     mix2Sess.append = async (type, data) => {
       if (type === 'command/run' && String(data?.commandId || '').startsWith('wcu-http-')) {
@@ -1130,7 +1139,6 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     assert.equal(hostTools(advHost.tools, mix2Agent).filter(t => t.name.startsWith('mcp__wincu__')).length, 26);
 
     // 15b: 3-way race: slow POST #1 (F) + POST #2 (browser: false -> F,F matching open /wincu toggle!) + /wincu toggle
-    const { agent: mix3Agent, session: mix3Sess } = await advHost.makeAgent('sess-mixed-3way');
     const origMix3Append = mix3Sess.append.bind(mix3Sess);
     let mix3HttpAppends = 0;
     mix3Sess.append = async (type, data) => {
@@ -1170,7 +1178,6 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     assert.equal(hostTools(advHost.tools, mix3Agent).filter(t => t.name.startsWith('mcp__wincu__')).length, 26);
 
     // 15c: 3-way partial race: POST #1 (cu:false) + /wincu desktop toggle + POST #2 (browser:false)
-    const { agent: mix3bAgent, session: mix3bSess } = await advHost.makeAgent('sess-mixed-3way-interleaved');
     const origMix3bAppend = mix3bSess.append.bind(mix3bSess);
     let mix3bHttpAppends = 0;
     mix3bSess.append = async (type, data) => {
@@ -1318,6 +1325,100 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     }
   }
 
+  // === Scenario 18: Default remember last top-level choice across new chats & restarts (no extra switch) ===
+  {
+    await clearRememberedChoice();
+    const remHost = await createFullHost({ toolPreset: 'full' });
+    try {
+      const wincuCount = agent => hostTools(remHost.tools, agent).filter(t => t.name.startsWith('mcp__wincu__')).length;
+      const view = async id => (await fetch(`${remHost.baseUrl}/dsh-computer-use-win/api/session-tools?sessionId=${encodeURIComponent(id)}`, { headers: { 'x-wcu-request': '1' } })).json();
+      const post = async (id, body) => (await fetch(`${remHost.baseUrl}/dsh-computer-use-win/api/session-tools`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-wcu-request': '1' }, body: JSON.stringify({ sessionId: id, ...body }),
+      })).json();
+
+      // 18a. Fresh install starts ON; turning chat1 OFF leaves already-open chatOld ON, while new chat2 starts OFF.
+      const { agent: chat1 } = await remHost.makeAgent('rem-chat-1');
+      const { agent: chatOld } = await remHost.makeAgent('rem-chat-old');
+      assert.equal(wincuCount(chat1), 26);
+      assert.equal(wincuCount(chatOld), 26);
+      await post('rem-chat-1', { controlEnabled: false });
+      assert.equal(wincuCount(chat1), 0);
+      assert.equal(wincuCount(chatOld), 26, 'Already-open chat must stay isolated after another chat toggles OFF');
+
+      const { agent: chat2 } = await remHost.makeAgent('rem-chat-2');
+      assert.equal(wincuCount(chat2), 0, 'New chat must inherit remembered OFF choice');
+      const v2 = await view('rem-chat-2');
+      assert.deepEqual([v2.enabled, v2.defaultControlEnabled, v2.savedWincuDesktop, v2.savedWincuBrowser], [false, false, true, true]);
+
+      // 18b. Re-enabling in chat2 via /wincu updates remembered choice to ON for chat3.
+      await executeCommand(remHost.commandRuntime, chat2, '/wincu {"controlEnabled":true}');
+      assert.equal(wincuCount(chat2), 26);
+      const { agent: chat3 } = await remHost.makeAgent('rem-chat-3');
+      assert.equal(wincuCount(chat3), 26, 'New chat must inherit remembered ON choice');
+
+      // 18c. Browser-only -> remembered for chat4; turning master OFF in chat4 remembers OFF + Browser-only for chat5;
+      //      re-enabling chat5 via /wincu toggle restores Browser-only (23 tools), NOT Desktop+Browser (26).
+      await post('rem-chat-3', { computerUse: false, browser: true, controlEnabled: true });
+      const { agent: chat4 } = await remHost.makeAgent('rem-chat-4');
+      assert.equal(wincuCount(chat4), 23, 'New chat inherits remembered Browser-only');
+      const v4 = await view('rem-chat-4');
+      assert.deepEqual([v4.enabled, v4.wincuDesktop, v4.browser, v4.defaultComputerUse, v4.defaultBrowser], [true, false, true, false, true]);
+      await post('rem-chat-4', { controlEnabled: false });
+
+      const { agent: chat5 } = await remHost.makeAgent('rem-chat-5');
+      assert.equal(wincuCount(chat5), 0, 'New chat inherits remembered master OFF');
+      const v5Off = await view('rem-chat-5');
+      assert.deepEqual([v5Off.enabled, v5Off.defaultControlEnabled, v5Off.savedWincuDesktop, v5Off.savedWincuBrowser], [false, false, false, true]);
+      const tog5 = await executeCommand(remHost.commandRuntime, chat5, '/wincu toggle');
+      assert.equal(tog5.result.kind, 'success');
+      assert.equal(wincuCount(chat5), 23, '/wincu toggle on remembered OFF+Browser-only restores Browser-only (23 tools)');
+      await remHost.saveSession(chat5.session);
+
+      // 18d. Subagent toggling OFF must NEVER overwrite remembered top-level choice.
+      const { agent: sub5 } = await remHost.makeAgent('rem-sub-5', { meta: { parentSession: 'rem-chat-5', origin: 'subagent', delegationDepth: 1 } });
+      assert.equal(wincuCount(sub5), 23);
+      await post('rem-sub-5', { controlEnabled: false });
+      assert.equal(wincuCount(sub5), 0);
+      const { agent: chat6 } = await remHost.makeAgent('rem-chat-6');
+      assert.equal(wincuCount(chat6), 23, 'Subagent toggle must not overwrite remembered top-level choice');
+
+      // 18e. Official engine choice is remembered across new chats & restarts.
+      remHost.ctx.provide('cuaEnabled', true);
+      await executeCommand(remHost.commandRuntime, chat6, '/wincu {"desktopEngine":"official","controlEnabled":true}');
+      const { agent: chat7 } = await remHost.makeAgent('rem-chat-7');
+      const v7 = await view('rem-chat-7');
+      assert.deepEqual([v7.enabled, v7.desktopEngine, v7.defaultDesktopEngine, v7.officialDesktop, v7.wincuDesktop, v7.browser], [true, 'official', 'official', true, false, false]);
+      assert.equal(wincuCount(chat7), 0, 'New chat inheriting DSH Official exposes 0 CUWin tools');
+    } finally {
+      await remHost.dispose();
+    }
+
+    // 18f. Restart host: new chats remember DSH Official from disk, ancient chats keep ON, saved chat5 replays Browser-only!
+    const remRestarted = await createFullHost({ toolPreset: 'full' });
+    try {
+      remRestarted.ctx.provide('cuaEnabled', true);
+      const wincuCount = agent => hostTools(remRestarted.tools, agent).filter(t => t.name.startsWith('mcp__wincu__')).length;
+      const view = async id => (await fetch(`${remRestarted.baseUrl}/dsh-computer-use-win/api/session-tools?sessionId=${encodeURIComponent(id)}`, { headers: { 'x-wcu-request': '1' } })).json();
+      const { agent: chat8 } = await remRestarted.makeAgent('rem-chat-8');
+      const v8 = await view('rem-chat-8');
+      assert.deepEqual([v8.enabled, v8.desktopEngine, v8.defaultDesktopEngine, v8.officialDesktop], [true, 'official', 'official', true]);
+      assert.equal(wincuCount(chat8), 0);
+
+      const { agent: ancient } = await remRestarted.makeAgent('rem-chat-ancient', { meta: { createdAt: 1 } });
+      assert.equal(wincuCount(ancient), 26, 'Older chat created before remembered choice keeps its original default');
+
+      const restored5 = await remRestarted.reloadSession('rem-chat-5');
+      try {
+        const snap5 = remRestarted.sessionProjections.snapshot(restored5.session).values.wincu;
+        assert.deepEqual([snap5.wincuDesktop, snap5.browser], [false, true], 'Materialized Browser-only choice on chat5 survives restart even after lastChoice changed to Official');
+      } finally {
+        await restored5.dispose?.();
+      }
+    } finally {
+      await remRestarted.dispose();
+    }
+  }
+
   console.log(JSON.stringify({
     passed: true,
     defaultInheritance: true,
@@ -1336,6 +1437,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     concurrentPostSerialized: true,
     mixedPostAndSlashCommandSerialized: true,
     newChatsOff: true,
+    rememberLastChoice: true,
   }));
 } finally {
   await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});

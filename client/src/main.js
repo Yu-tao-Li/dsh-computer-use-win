@@ -7253,17 +7253,42 @@ window.__ModuleLoader__.load({
           setErrorText('');
           return ()=>{requestIdRef.current+=1;};
         },[sessionId]);
-        // With new chats starting off (#116), only the plugin knows what this
-        // chat gets without a choice of its own (an older chat keeps control,
-        // a subagent follows its parent), so the switch asks it even where
-        // DSH sends the recorded choice itself.
+        // The switch is shown only while per-chat choices apply, so it reads the
+        // recorded choice (true, false, or null for "follow the settings") when
+        // the plugin reports it, even before the plugin has read the newest settings.
+        const recorded=(source,key)=>source&&(source['override'+key]===null||typeof source['override'+key]==='boolean')?{value:source['override'+key]}:source&&typeof source[key[0].toLowerCase()+key.slice(1)]==='boolean'?{value:source[key[0].toLowerCase()+key.slice(1)]}:undefined;
+        const recordedEngine=source=>{
+          if(!source)return undefined;
+          if(source.overrideDesktopEngine===null||source.overrideDesktopEngine==='wincu'||source.overrideDesktopEngine==='official')return {value:source.overrideDesktopEngine};
+          if(source.desktopEngine==='wincu'||source.desktopEngine==='official')return {value:source.desktopEngine};
+          return undefined;
+        };
+        // Only the plugin knows what a chat without its own recorded choice gets
+        // (remembered last top-level choice, an older chat's preserved state,
+        // a subagent following its parent, or Always off #116), so ask the
+        // plugin whenever this chat has no recorded override in projection yet.
         const needDefault=globalSnap.chatDefault==='off';
+        const projRecordedCU=recorded(proj,'ComputerUse');
+        const projRecordedBR=recorded(proj,'Browser');
+        const projRecordedEngine=recordedEngine(proj);
+        const projControlToggled=proj!==undefined&&typeof proj.enabled==='boolean'&&(
+          typeof proj.overrideControlEnabled==='boolean'
+            ?true
+            :(projRecordedCU?.value===null&&projRecordedBR?.value===null&&projRecordedEngine?.value===null&&proj.enabled!==!needDefault)
+        );
+        const projHasOwnChoice=proj!==undefined&&(
+          (projRecordedCU!==undefined&&projRecordedCU.value!==null)
+          ||(projRecordedBR!==undefined&&projRecordedBR.value!==null)
+          ||(projRecordedEngine!==undefined&&projRecordedEngine.value!==null)
+          ||projControlToggled
+        );
+        const needSessionDefault=!projHasOwnChoice;
         const needMetaProbe=menuOpen
           &&(typeof proj?.officialCuaAvailable!=='boolean'||typeof proj?.priorCuwinUsage!=='boolean')
           &&(typeof fetched?.officialCuaAvailable!=='boolean'||typeof fetched?.priorCuwinUsage!=='boolean');
         React.useEffect(()=>{
-          if((proj!==undefined&&!needDefault&&!needMetaProbe)||!sessionId||typeof fetch!=='function'){
-            if(proj!==undefined&&!needDefault&&!needMetaProbe)return;
+          if((proj!==undefined&&!needSessionDefault&&!needMetaProbe)||!sessionId||typeof fetch!=='function'){
+            if(proj!==undefined&&!needSessionDefault&&!needMetaProbe)return;
             setFetched(null);return;
           }
           let cancelled=false;
@@ -7274,11 +7299,11 @@ window.__ModuleLoader__.load({
               if(cancelled||activeSessionRef.current!==sessionId||typeof data?.computerUse!=='boolean')return;
               const fetchedInbox=extractContextInboxRaw(data);
               setFetched(current=>current?.sessionId===sessionId&&requestIdRef.current!==readRevision
-                ?current:{sessionId,computerUse:data.computerUse,browser:data.browser,globalComputerUse:data.globalComputerUse,globalBrowser:data.globalBrowser,overrideComputerUse:data.overrideComputerUse,overrideBrowser:data.overrideBrowser,defaultComputerUse:data.defaultComputerUse,defaultBrowser:data.defaultBrowser,enabled:data.enabled,savedWincuDesktop:data.savedWincuDesktop,savedWincuBrowser:data.savedWincuBrowser,priorCuwinUsage:data.priorCuwinUsage,desktopEngine:data.desktopEngine,effectiveDesktopEngine:data.effectiveDesktopEngine,overrideDesktopEngine:data.overrideDesktopEngine,defaultDesktopEngine:data.defaultDesktopEngine,officialCuaAvailable:data.officialCuaAvailable,wincuDesktop:data.wincuDesktop,officialDesktop:data.officialDesktop,...(fetchedInbox!==undefined?{contextInbox:fetchedInbox}:{})});
+                ?current:{sessionId,computerUse:data.computerUse,browser:data.browser,globalComputerUse:data.globalComputerUse,globalBrowser:data.globalBrowser,overrideComputerUse:data.overrideComputerUse,overrideBrowser:data.overrideBrowser,overrideControlEnabled:data.overrideControlEnabled,defaultComputerUse:data.defaultComputerUse,defaultBrowser:data.defaultBrowser,defaultControlEnabled:data.defaultControlEnabled,enabled:data.enabled,savedWincuDesktop:data.savedWincuDesktop,savedWincuBrowser:data.savedWincuBrowser,priorCuwinUsage:data.priorCuwinUsage,desktopEngine:data.desktopEngine,effectiveDesktopEngine:data.effectiveDesktopEngine,overrideDesktopEngine:data.overrideDesktopEngine,defaultDesktopEngine:data.defaultDesktopEngine,officialCuaAvailable:data.officialCuaAvailable,wincuDesktop:data.wincuDesktop,officialDesktop:data.officialDesktop,...(fetchedInbox!==undefined?{contextInbox:fetchedInbox}:{})});
             })
             .catch(()=>{});
           return ()=>{cancelled=true;};
-        },[sessionId,proj===undefined,needDefault,needMetaProbe,globalSnap.chatDefaultSince]);
+        },[sessionId,proj===undefined,needSessionDefault,needMetaProbe,globalSnap.chatDefault,globalSnap.chatDefaultSince,globalSnap.desktopEngine]);
         React.useEffect(()=>{
           if(!menuOpen||typeof document==='undefined')return;
           const focusFirst=setTimeout(()=>{
@@ -7317,16 +7342,12 @@ window.__ModuleLoader__.load({
           return ()=>{clearTimeout(focusFirst);document.removeEventListener('pointerdown',onPointer,true);document.removeEventListener('keydown',onKey,true);};
         },[menuOpen]);
         const sameFetched=fetched&&fetched.sessionId===sessionId?fetched:null;
-        // The switch is shown only while per-chat choices apply, so it reads the
-        // recorded choice (true, false, or null for "follow the settings") when
-        // the plugin reports it, even before the plugin has read the newest settings.
-        const recorded=(source,key)=>source&&(source['override'+key]===null||typeof source['override'+key]==='boolean')?{value:source['override'+key]}:source&&typeof source[key[0].toLowerCase()+key.slice(1)]==='boolean'?{value:source[key[0].toLowerCase()+key.slice(1)]}:undefined;
-        const recordedEngine=source=>{
-          if(!source)return undefined;
-          if(source.overrideDesktopEngine===null||source.overrideDesktopEngine==='wincu'||source.overrideDesktopEngine==='official')return {value:source.overrideDesktopEngine};
-          if(source.desktopEngine==='wincu'||source.desktopEngine==='official')return {value:source.desktopEngine};
-          return undefined;
-        };
+        const sameFetchedHasOwnChoice=sameFetched!==null&&(
+          (recorded(sameFetched,'ComputerUse')!==undefined&&recorded(sameFetched,'ComputerUse').value!==null)
+          ||(recorded(sameFetched,'Browser')!==undefined&&recorded(sameFetched,'Browser').value!==null)
+          ||(recordedEngine(sameFetched)!==undefined&&recordedEngine(sameFetched).value!==null)
+          ||typeof sameFetched.overrideControlEnabled==='boolean'
+        );
         const globalCU=globalSnap.initialized?globalSnap.computerUseEnabled:(typeof proj?.globalComputerUse==='boolean'?proj.globalComputerUse:(typeof sameFetched?.globalComputerUse==='boolean'?sameFetched.globalComputerUse:globalSnap.computerUseEnabled));
         const globalBR=globalSnap.initialized?globalSnap.browserEnabled:(typeof proj?.globalBrowser==='boolean'?proj.globalBrowser:(typeof sameFetched?.globalBrowser==='boolean'?sameFetched.globalBrowser:globalSnap.browserEnabled));
         const officialCuaAvailable=typeof proj?.officialCuaAvailable==='boolean'?proj.officialCuaAvailable:(typeof sameFetched?.officialCuaAvailable==='boolean'?sameFetched.officialCuaAvailable:false);
@@ -7334,18 +7355,30 @@ window.__ModuleLoader__.load({
         const cuwinAvailable=globalCU||globalBR;
         const desktopAvailable=globalCU||officialCuaAvailable;
         const globallyDisabled=!desktopAvailable&&!globalBR;
-        // No choice recorded in this chat: what the plugin said it gets, or
-        // until it has answered, what settings say a new chat starts with.
+        // No choice recorded in this chat: what the plugin said it gets (including
+        // remembered last choice), or until it answers, the settings default.
         const fallbackCU=typeof sameFetched?.defaultComputerUse==='boolean'?sameFetched.defaultComputerUse:!needDefault;
         const fallbackBR=typeof sameFetched?.defaultBrowser==='boolean'?sameFetched.defaultBrowser:!needDefault;
-        const fallbackEngine=(sameFetched?.defaultDesktopEngine==='official'||globalSnap.desktopEngine==='official')?'official':'wincu';
-        const rawCU=(recorded(proj,'ComputerUse')??recorded(sameFetched,'ComputerUse'))?.value??null;
-        const rawBR=(recorded(proj,'Browser')??recorded(sameFetched,'Browser'))?.value??null;
-        const rawEngine=(recordedEngine(proj)??recordedEngine(sameFetched))?.value??null;
+        const fallbackEngine=(sameFetched?.defaultDesktopEngine==='official'||sameFetched?.defaultDesktopEngine==='wincu')
+          ?sameFetched.defaultDesktopEngine
+          :(globalSnap.desktopEngine==='official'?'official':'wincu');
+        const fallbackControlEnabled=typeof sameFetched?.defaultControlEnabled==='boolean'
+          ?sameFetched.defaultControlEnabled
+          :(sameFetched&&!sameFetchedHasOwnChoice&&typeof sameFetched.enabled==='boolean'?sameFetched.enabled:!needDefault);
+        const rawCU=(projRecordedCU??recorded(sameFetched,'ComputerUse'))?.value??null;
+        const rawBR=(projRecordedBR??recorded(sameFetched,'Browser'))?.value??null;
+        const rawEngine=(projRecordedEngine??recordedEngine(sameFetched))?.value??null;
         const selectedEngine=rawEngine??fallbackEngine;
-        const savedWincuDesktop=typeof proj?.savedWincuDesktop==='boolean'?proj.savedWincuDesktop:(proj===undefined&&typeof sameFetched?.savedWincuDesktop==='boolean'?sameFetched.savedWincuDesktop:(rawCU??fallbackCU));
-        const savedWincuBrowser=typeof proj?.savedWincuBrowser==='boolean'?proj.savedWincuBrowser:(proj===undefined&&typeof sameFetched?.savedWincuBrowser==='boolean'?sameFetched.savedWincuBrowser:(rawBR??fallbackBR));
-        const rawEnabled=typeof proj?.enabled==='boolean'?proj.enabled:(proj===undefined&&typeof sameFetched?.enabled==='boolean'?sameFetched.enabled:null);
+        const useFetchedForDefault=!projHasOwnChoice&&sameFetched!==null;
+        const savedWincuDesktop=useFetchedForDefault
+          ?(typeof sameFetched.savedWincuDesktop==='boolean'?sameFetched.savedWincuDesktop:(rawCU??fallbackCU))
+          :(typeof proj?.savedWincuDesktop==='boolean'?(rawCU===null&&sameFetched!==null?fallbackCU:proj.savedWincuDesktop):(proj===undefined&&typeof sameFetched?.savedWincuDesktop==='boolean'?sameFetched.savedWincuDesktop:(rawCU??fallbackCU)));
+        const savedWincuBrowser=useFetchedForDefault
+          ?(typeof sameFetched.savedWincuBrowser==='boolean'?sameFetched.savedWincuBrowser:(rawBR??fallbackBR))
+          :(typeof proj?.savedWincuBrowser==='boolean'?(rawBR===null&&sameFetched!==null?fallbackBR:proj.savedWincuBrowser):(proj===undefined&&typeof sameFetched?.savedWincuBrowser==='boolean'?sameFetched.savedWincuBrowser:(rawBR??fallbackBR)));
+        const rawEnabled=useFetchedForDefault
+          ?(typeof sameFetched.enabled==='boolean'?sameFetched.enabled:fallbackControlEnabled)
+          :(typeof proj?.enabled==='boolean'?proj.enabled:(proj===undefined&&typeof sameFetched?.enabled==='boolean'?sameFetched.enabled:null));
         // When both global CUWin toggles are off and official is unavailable, global disable wins immediately.
         const enabled=!globallyDisabled&&(rawEnabled!==null
           ?rawEnabled
@@ -7399,9 +7432,9 @@ window.__ModuleLoader__.load({
                 return;
               }
               if(isCurrent()){
-                setFetched({sessionId:targetSessionId,computerUse:data.computerUse,browser:data.browser,globalComputerUse:data.globalComputerUse,globalBrowser:data.globalBrowser,overrideComputerUse:data.overrideComputerUse,overrideBrowser:data.overrideBrowser,defaultComputerUse:data.defaultComputerUse,defaultBrowser:data.defaultBrowser,enabled:data.enabled,savedWincuDesktop:data.savedWincuDesktop,savedWincuBrowser:data.savedWincuBrowser,priorCuwinUsage:typeof data.priorCuwinUsage==='boolean'?data.priorCuwinUsage:priorCuwinUsage,desktopEngine:data.desktopEngine,effectiveDesktopEngine:data.effectiveDesktopEngine,overrideDesktopEngine:data.overrideDesktopEngine,defaultDesktopEngine:data.defaultDesktopEngine,officialCuaAvailable:typeof data.officialCuaAvailable==='boolean'?data.officialCuaAvailable:officialCuaAvailable,wincuDesktop:data.wincuDesktop,officialDesktop:data.officialDesktop});
+                setFetched({sessionId:targetSessionId,computerUse:data.computerUse,browser:data.browser,globalComputerUse:data.globalComputerUse,globalBrowser:data.globalBrowser,overrideComputerUse:data.overrideComputerUse,overrideBrowser:data.overrideBrowser,overrideControlEnabled:data.overrideControlEnabled,defaultComputerUse:data.defaultComputerUse,defaultBrowser:data.defaultBrowser,defaultControlEnabled:data.defaultControlEnabled,enabled:data.enabled,savedWincuDesktop:data.savedWincuDesktop,savedWincuBrowser:data.savedWincuBrowser,priorCuwinUsage:typeof data.priorCuwinUsage==='boolean'?data.priorCuwinUsage:priorCuwinUsage,desktopEngine:data.desktopEngine,effectiveDesktopEngine:data.effectiveDesktopEngine,overrideDesktopEngine:data.overrideDesktopEngine,defaultDesktopEngine:data.defaultDesktopEngine,officialCuaAvailable:typeof data.officialCuaAvailable==='boolean'?data.officialCuaAvailable:officialCuaAvailable,wincuDesktop:data.wincuDesktop,officialDesktop:data.officialDesktop});
               }
-            }else if((proj===undefined||needDefault)&&isCurrent()){
+            }else if((proj===undefined||needSessionDefault||needDefault)&&isCurrent()){
               const nextEngineVal=nextState.desktopEngine??rawEngine??fallbackEngine;
               const nextSavedCU=nextState.computerUse??savedWincuDesktop;
               const nextSavedBR=nextState.browser??savedWincuBrowser;
@@ -7412,7 +7445,7 @@ window.__ModuleLoader__.load({
               const nextWincuDesk=nextEnabled&&nextEngineVal==='wincu'&&globalCU&&nextSavedCU;
               const nextBrowser=nextEnabled&&nextEngineVal==='wincu'&&globalBR&&nextSavedBR;
               const nextEff=nextOfficialDesk?'official':(nextWincuDesk?'wincu':'none');
-              setFetched({sessionId:targetSessionId,computerUse:nextOfficialDesk||nextWincuDesk,browser:nextBrowser,globalComputerUse:globalCU,globalBrowser:globalBR,overrideComputerUse:nextState.computerUse??rawCU,overrideBrowser:nextState.browser??rawBR,defaultComputerUse:fallbackCU,defaultBrowser:fallbackBR,enabled:nextEnabled,savedWincuDesktop:nextSavedCU,savedWincuBrowser:nextSavedBR,priorCuwinUsage,desktopEngine:nextEngineVal,effectiveDesktopEngine:nextEff,overrideDesktopEngine:nextState.desktopEngine??rawEngine,defaultDesktopEngine:fallbackEngine,officialCuaAvailable,wincuDesktop:nextWincuDesk,officialDesktop:nextOfficialDesk});
+              setFetched({sessionId:targetSessionId,computerUse:nextOfficialDesk||nextWincuDesk,browser:nextBrowser,globalComputerUse:globalCU,globalBrowser:globalBR,overrideComputerUse:nextState.computerUse??rawCU,overrideBrowser:nextState.browser??rawBR,overrideControlEnabled:typeof nextState.controlEnabled==='boolean'?nextState.controlEnabled:(sameFetched?.overrideControlEnabled??null),defaultComputerUse:fallbackCU,defaultBrowser:fallbackBR,defaultControlEnabled:fallbackControlEnabled,enabled:nextEnabled,savedWincuDesktop:nextSavedCU,savedWincuBrowser:nextSavedBR,priorCuwinUsage,desktopEngine:nextEngineVal,effectiveDesktopEngine:nextEff,overrideDesktopEngine:nextState.desktopEngine??rawEngine,defaultDesktopEngine:fallbackEngine,officialCuaAvailable,wincuDesktop:nextWincuDesk,officialDesktop:nextOfficialDesk});
             }
             if(focusMasterAfter&&isCurrent()&&typeof requestAnimationFrame==='function'){
               requestAnimationFrame(()=>{try{masterSwitchRef.current?.focus({preventScroll:true});}catch{}});
