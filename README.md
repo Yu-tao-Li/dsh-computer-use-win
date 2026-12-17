@@ -32,9 +32,11 @@
 
 您的 [**Star ⭐ ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win) 就是我更新的动力，球球了，这对我很重要！如有问题，欢迎去 [**提 Issue ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new)，**您来许愿，我来实现！**
 
-🧩 **浏览器连接扩展 `0.2.0`（推荐）**：直接操作已登录的 Edge / Chrome
+<p align="center">
+  🧩 <b>浏览器连接扩展 <code>0.2.0</code>（推荐）</b>：直接操作已登录的 Edge / Chrome
+</p>
 
-<p>
+<p align="center">
   <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-zh-light.png"><img alt="Edge 加载项商店 — 安装 dsh-computer-use-win 浏览器连接扩展" src="assets/diagrams/store-edge-zh-light.png" width="229" height="54"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-zh-light.png"><img alt="Chrome 应用商店 — 安装 dsh-computer-use-win 浏览器连接扩展" src="assets/diagrams/store-chrome-zh-light.png" width="234" height="54"></picture></a>
 </p>
 

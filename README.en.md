@@ -32,9 +32,11 @@
 
 If you like this project, please give it a [**Star ⭐ ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win)! It means a lot to me and motivates me to keep the updates coming. Found a bug or have a feature in mind? [**Open an issue ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new). **You make the wish. I’ll make it happen!**
 
-🧩 **Browser Connector `0.2.0` (Recommended):** Control your signed-in Edge or Chrome tabs directly
+<p align="center">
+  🧩 <b>Browser Connector <code>0.2.0</code> (Recommended):</b> Control your signed-in Edge or Chrome tabs directly
+</p>
 
-<p>
+<p align="center">
   <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-en-light.png"><img alt="Microsoft Edge Add-ons — dsh-computer-use-win Browser Connector" src="assets/diagrams/store-edge-en-light.png" width="210" height="54"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-en-light.png"><img alt="Chrome Web Store — dsh-computer-use-win Browser Connector" src="assets/diagrams/store-chrome-en-light.png" width="245" height="54"></picture></a>
 </p>
 
