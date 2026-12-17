@@ -5,8 +5,9 @@
 <h1 align="center">dsh-computer-use-win</h1>
 
 <p align="center">
-  <b>Beyond DSH — Smooth Windows desktop &amp; browser control for your AI clients, working alongside you.</b><br>
-  不止 DSH —— 让你的 AI 客户端优雅地接管 Windows 桌面与浏览器，与你协同工作
+  <b>Your AI acts. You don't have to stop.</b><br>
+  Beyond DSH — Smooth Windows desktop &amp; browser control for your AI clients, working alongside you.<br>
+  <sub>AI 在动手，你不必停手。不止 DSH —— 让你的 AI 客户端优雅地接管 Windows 桌面与浏览器，与你协同工作。</sub>
 </p>
 
 <p align="center">
