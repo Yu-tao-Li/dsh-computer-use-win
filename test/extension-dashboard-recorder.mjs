@@ -175,13 +175,14 @@ await sleep(900);
 assert.equal(posted.length, postedBeforeHidden, 'hidden dashboard must not receive live frames');
 disconnectCb?.();
 
-// ---- pause() keeps the record live but idle --------------------------------
+// ---- DSH detach ends the task record (no idle/resume by tab) ----------------
 await rec.pause(101);
 index = (await local.get('wcuTaskIndex')).wcuTaskIndex;
 task = (await local.get('wcuTask:' + index[0].id))['wcuTask:' + index[0].id];
-assert.equal(task.running, true, 'paused record stays live until tab close / idle sweep');
-assert.equal(task.active, false, 'paused record must be idle');
+assert.equal(task.running, false, 'DSH detach must finish the task record');
+assert.equal(task.active, false, 'finished record must be idle');
 assert.equal(index[0].active, false);
+assert.ok(task.endedAt > 0, 'finished record must carry endedAt');
 
 // ---- tab close finalizes ------------------------------------------------
 tabRemoved[0](101);
@@ -239,6 +240,68 @@ assert.equal(index.every(item => local.data.has('wcuTask:' + item.id)), true, 'e
   assert.ok(cancelled && cancelled.running === false, 'cancelled record must be finalized');
 }
 
+// ---- task/session ownership: different owner or new attach = new record ----
+{
+  await local.set({ wcuRecordingEnabled: true });
+  tabs.set(401, { id: 401, title: 'Owner A', url: 'https://example.test/owner-a' });
+  tabs.set(402, { id: 402, title: 'Owner B', url: 'https://example.test/owner-b' });
+  await rec.start(401, { hostSessionId: 'client-a', taskId: 'task-1' });
+  rec.note(401, 'Input.insertText', {}, false);
+  await sleep(420);
+  const beforeSwap = debuggerCalls.filter(c => c.method === 'Page.captureScreenshot').length;
+  await rec.start(401, { hostSessionId: 'client-b', taskId: 'task-2' });
+  await sleep(60);
+  assert.equal(debuggerCalls.filter(c => c.method === 'Page.captureScreenshot').length, beforeSwap, 'owner swap must not capture for the old record');
+  rec.note(401, 'Input.insertText', {}, false);
+  await sleep(520);
+  let idx = (await local.get('wcuTaskIndex')).wcuTaskIndex;
+  const ownerRecords = idx.filter(item => item.tabId === 401);
+  assert.equal(ownerRecords.length, 2, 'two owners using the same tab must create two separate records');
+  const ownerTasks = [];
+  for (const item of ownerRecords) {
+    const t = (await local.get('wcuTask:' + item.id))['wcuTask:' + item.id];
+    ownerTasks.push(t);
+  }
+  assert.ok(ownerTasks.some(t => t.hostSessionId === 'client-a' && t.taskId === 'task-1' && t.running === false), 'old owner record must be finished and attributed to client A');
+  assert.ok(ownerTasks.some(t => t.hostSessionId === 'client-b' && t.taskId === 'task-2' && t.running === true), 'new owner record must be active and attributed to client B');
+  await rec.pause(401);
+  idx = (await local.get('wcuTaskIndex')).wcuTaskIndex;
+  assert.equal(idx.filter(item => item.tabId === 401).length, 2, 'pause must keep both history records separate');
+
+  // Same session/client, new attach (new turn/task) must not append to old record.
+  tabs.set(402, { id: 402, title: 'Owner B', url: 'https://example.test/owner-b' });
+  await rec.start(402, { hostSessionId: 'client-a', taskId: 'task-1' });
+  rec.note(402, 'Input.insertText', {}, false);
+  await sleep(450);
+  const firstId = (await local.get('wcuTaskIndex')).wcuTaskIndex.find(item => item.tabId === 402).id;
+  const beforePause = debuggerCalls.filter(c => c.method === 'Page.captureScreenshot').length;
+  await rec.pause(402);
+  assert.equal(debuggerCalls.filter(c => c.method === 'Page.captureScreenshot').length, beforePause, 'detach must not capture a final screenshot');
+  await rec.start(402, { hostSessionId: 'client-a', taskId: 'task-1' });
+  rec.note(402, 'Input.insertText', {}, false);
+  await sleep(450);
+  idx = (await local.get('wcuTaskIndex')).wcuTaskIndex;
+  const newRecord = idx.find(item => item.tabId === 402);
+  assert.notEqual(newRecord.id, firstId, 'a new attach after detach must start a new record even for the same owner/tab');
+  await rec.pause(402);
+}
+
+// ---- recover(): restart cannot confirm ownership, so finish old running records --
+{
+  await local.set({
+    wcuTaskIndex: [{ id: 'recover1', tabId: 999, title: 'Recover', url: 'https://example.test/recover', startedAt: Date.now() - 5000, endedAt: 0, duration: 0, running: true, active: true, lastActiveAt: Date.now() - 1000, count: 2, hasCover: false }],
+    'wcuTask:recover1': { id: 'recover1', tabId: 999, title: 'Recover', url: 'https://example.test/recover', startedAt: Date.now() - 5000, endedAt: 0, duration: 0, running: true, active: true, steps: [{ t: 0, label: 'a' }, { t: 1, label: 'b' }] },
+  });
+  await rec.recover();
+  const idx = (await local.get('wcuTaskIndex')).wcuTaskIndex;
+  const r = idx.find(item => item.id === 'recover1');
+  assert.equal(r.running, false, 'recover must finish previously running records');
+  assert.ok(r.endedAt > 0);
+  const stored = (await local.get('wcuTask:recover1'))['wcuTask:recover1'];
+  assert.equal(stored.running, false);
+  assert.equal(stored.active, false);
+}
+
 // ---- privacy scan masks sensitive fields locally before saving/live ------
 {
   await local.set({ wcuRecordingEnabled: true });
@@ -289,7 +352,7 @@ assert.equal(index.every(item => local.data.has('wcuTask:' + item.id)), true, 'e
 // ---- static wiring checks -------------------------------------------------
 const sw = await readExt('sw.js');
 assert.match(sw, /'library-requests\.js',\s*'task-recorder\.js'/, 'sw.js must import task-recorder.js');
-assert.match(sw, /dshTaskRecorder\.start\(tabId\)/);
+assert.match(sw, /dshTaskRecorder\.start\(tabId, \{ hostSessionId: sid, taskId: /);
 assert.match(sw, /dshTaskRecorder\.note\(session\.tabId, method, params \?\? \{\}, Boolean\(session\.child\)\)/);
 assert.match(sw, /await dshTaskRecorder\.pause\(tabId\)/);
 assert.match(sw, /dshTaskRecorder\.recover\(\)/);

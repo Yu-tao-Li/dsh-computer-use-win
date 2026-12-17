@@ -1925,7 +1925,8 @@ async function attach(tabId, hostSessionId = 'default') {
       await Promise.allSettled([recordLifecycleByTab.get(tabId), teardownByTab.get(tabId), detaching.get(tabId)]);
     }
     assertNotRecording(tabId);
-    if (waited) await requireTab(tabId, epoch, { hostSessionId: sid, isWrite: false, checkOriginAttachCap: true });
+    let attachedGrant = null;
+    if (waited) attachedGrant = await requireTab(tabId, epoch, { hostSessionId: sid, isWrite: false, checkOriginAttachCap: true });
     try {
       await chrome.debugger.attach({ tabId }, '1.3');
     } catch (error) {
@@ -1939,7 +1940,7 @@ async function attach(tabId, hostSessionId = 'default') {
     }
     try {
       assertNotRecording(tabId);
-      await requireTab(tabId, epoch, { hostSessionId: sid, isWrite: false, trackOriginAttachment: true });
+      attachedGrant = await requireTab(tabId, epoch, { hostSessionId: sid, isWrite: false, trackOriginAttachment: true });
     } catch (error) {
       dshTabAccess.detached?.(tabId);
       await chrome.debugger.detach({ tabId }).catch(() => {});
@@ -1967,7 +1968,7 @@ async function attach(tabId, hostSessionId = 'default') {
       pendingNetDiag: new Map(),
     });
     sessions.set(session, { tabId, hostSessionId: sid });
-    try { dshTaskRecorder.start(tabId); } catch { }
+    try { dshTaskRecorder.start(tabId, { hostSessionId: sid, taskId: attachedGrant?.taskId || 'default' }); } catch { }
     ensureTabDiagnostics(tabId);
     ensureMaintenanceTimer();
     void ensureTabTitle(tabId);

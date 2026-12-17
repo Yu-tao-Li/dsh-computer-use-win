@@ -76,23 +76,41 @@ globalThis.dshTaskRecorder = (() => {
     queuePersist(rec);
   }
 
-  // Called when DSH attaches to a tab: start a new record, or resume the one
-  // that belongs to this still-open tab (it was idle since the last attach).
-  async function start(tabId) {
+  // Called when DSH attaches to a tab. A record is owned by the DSH
+  // session/task that attached it; a different owner starts a new record.
+  async function start(tabId, owner = {}) {
     try { await loadRecordingSetting(); } catch { }
     if (!recordingEnabled) return;
+    const ownerSession = typeof owner?.hostSessionId === 'string' && owner.hostSessionId.trim()
+      ? owner.hostSessionId.trim().slice(0, 128) : 'default';
+    const ownerTask = typeof owner?.taskId === 'string' && owner.taskId.trim()
+      ? owner.taskId.trim().slice(0, 128) : 'default';
+    const ownerKey = ownerSession + '\u0000' + ownerTask;
     const existing = sessions.get(tabId);
     if (existing && !existing.finished) {
+      if (existing.ownerKey !== ownerKey) {
+        // Another DSH session/task took this tab: end the old record first.
+        clearTimeout(existing.timer);
+        existing.cancelled = true;
+        existing.finished = true;
+        existing.active = false;
+        existing.lastActiveAt = Date.now();
+        existing.dirty = true;
+        sessions.delete(tabId);
+        if (existing.steps.length) queuePersist(existing);
+      } else {
       existing.active = true;
       existing.lastActiveAt = Date.now();
       clearTimeout(existing.timer);
       existing.timer = setTimeout(() => { void captureLatest(existing); }, 250);
       queuePersist(existing);
       return;
+      }
     }
     const rec = {
       id: 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-      tabId, startedAt: Date.now(), active: true, lastActiveAt: Date.now(),
+      tabId, ownerKey, hostSessionId: ownerSession, taskId: ownerTask,
+      startedAt: Date.now(), active: true, lastActiveAt: Date.now(),
       steps: [], finished: false, cancelled: false, capturing: false, timer: null,
       saveTimer: null, lastReadAt: 0, cover: null, title: '', url: '',
     };
@@ -380,6 +398,7 @@ globalThis.dshTaskRecorder = (() => {
     const now = Date.now();
     const task = {
       id: rec.id, tabId: rec.tabId, title, url, startedAt: rec.startedAt,
+      hostSessionId: rec.hostSessionId || 'default', taskId: rec.taskId || 'default',
       endedAt: rec.finished ? now : 0,
       duration: Math.max(0, now - rec.startedAt),
       running: !rec.finished,
@@ -418,20 +437,18 @@ globalThis.dshTaskRecorder = (() => {
     if (stale.size) await chrome.storage.local.remove([...stale]);
   }
 
-  // DSH detached (turn over / idle): the record stays live but idle while the
-  // tab is still open, so the dashboard keeps showing it like neo's task card.
+  // DSH detached (turn over): the task record ends here. The next attach
+  // starts a fresh record even for the same tab/session; no final capture.
   async function pause(tabId) {
     const rec = sessions.get(tabId);
     if (!rec || rec.finished) return;
     rec.active = false;
+    rec.finished = true;
     rec.lastActiveAt = Date.now();
     clearTimeout(rec.timer);
-    if (rec.capturing) await new Promise(resolve => setTimeout(resolve, 250));
-    try {
-      if (recordingEnabled && !rec.cancelled && rec.steps.length && !rec.steps[rec.steps.length - 1].img) await captureInto(rec, rec.steps.length - 1);
-    } catch { }
+    sessions.delete(tabId);
     rec.dirty = true;
-    queuePersist(rec);
+    if (rec.steps.length) queuePersist(rec);
     try { await chain; } catch { }
   }
 
@@ -530,39 +547,16 @@ globalThis.dshTaskRecorder = (() => {
     }
   } catch { }
 
-  // A record left running by a previous service-worker life: if its tab is
-  // still open it stays on the dashboard as idle; otherwise it is closed.
+  // After a service-worker restart ownership cannot be confirmed: close every
+  // previously running record instead of resuming it by tabId.
   async function recover() {
     try {
       const got = await chrome.storage.local.get(INDEX_KEY);
       const index = Array.isArray(got[INDEX_KEY]) ? got[INDEX_KEY] : [];
-      let changed = false;
       for (const item of index) {
         if (!item || !item.running) continue;
-        const key = TASK_PREFIX + item.id;
-        const one = (await chrome.storage.local.get(key))[key];
-        const tabId = item.tabId ?? one?.tabId;
-        let alive = false;
-        if (typeof tabId === 'number') {
-          try { const tab = await chrome.tabs.get(tabId); alive = Boolean(tab && tab.id === tabId); } catch { }
-        }
-        if (alive && one) {
-          one.active = false; one.running = true;
-          one.lastActiveAt = one.lastActiveAt || one.startedAt || Date.now();
-          await chrome.storage.local.set({ [key]: one });
-          item.active = false; item.running = true; item.lastActiveAt = one.lastActiveAt;
-        } else {
-          item.running = false; item.active = false; item.endedAt = item.endedAt || Date.now();
-          if (one) {
-            one.running = false; one.active = false;
-            one.endedAt = one.endedAt || Date.now();
-            one.duration = Math.max(0, one.endedAt - (one.startedAt || one.endedAt));
-            await chrome.storage.local.set({ [key]: one });
-          }
-        }
-        changed = true;
+        await closeStored(item.id);
       }
-      if (changed) await chrome.storage.local.set({ [INDEX_KEY]: index });
     } catch { }
     try { await sweepIdle(); } catch { }
   }
