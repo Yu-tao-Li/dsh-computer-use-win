@@ -30,7 +30,7 @@
 
 ---
 
-> If you like this project, please give it a [**Star ⭐ ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win)! It means a lot to me and motivates me to keep the updates coming. Found a bug or have a feature in mind? [**Open an issue ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new). **You make the wish. I’ll make it happen!**
+If you like this project, please give it a [**Star ⭐ ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win)! It means a lot to me and motivates me to keep the updates coming. Found a bug or have a feature in mind? [**Open an issue ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new). **You make the wish. I’ll make it happen!**
 
 🧩 **Browser Connector `0.2.0` (Recommended):** Control your signed-in Edge or Chrome tabs directly
 
@@ -321,7 +321,7 @@ MIT License. Derived from [cgissing/windows-computer-use](https://github.com/cgi
 
 不止 DSH —— 优雅地接管 Windows 桌面与浏览器，与你协同工作
 
-> 您的 [**Star ⭐ ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win) 就是我更新的动力，球球了，这对我很重要！如有问题，欢迎去 [**提 Issue ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new)，**您来许愿，我来实现！**
+您的 [**Star ⭐ ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win) 就是我更新的动力，球球了，这对我很重要！如有问题，欢迎去 [**提 Issue ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new)，**您来许愿，我来实现！**
 
 🌐 **官方网站：[computeruse.win](https://computeruse.win)** — [快速开始](https://computeruse.win/zh/start/) · [多端接入向导](https://computeruse.win/zh/integrations/) · [在线文档](https://computeruse.win/zh/docs/)
 
