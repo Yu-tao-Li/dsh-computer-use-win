@@ -1,33 +1,45 @@
-# dsh-computer-use-win
+<p align="center">
+  <img src="assets/market/icon-180.png" alt="CUWin — dsh-computer-use-win logo" width="84" height="84">
+</p>
 
-**让 DSH 及其他 Windows AI 客户端读取并操作你的桌面应用与网页（`v0.7.0`）。**
+<h1 align="center">dsh-computer-use-win</h1>
 
-[![官网 computeruse.win](https://img.shields.io/badge/%E5%AE%98%E7%BD%91-computeruse.win-0EA5E9)](https://computeruse.win) [![npm](https://img.shields.io/npm/v/dsh-computer-use-win?label=npm&color=blue)](https://www.npmjs.com/package/dsh-computer-use-win) [![CI](https://github.com/Yu-tao-Li/dsh-computer-use-win/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Yu-tao-Li/dsh-computer-use-win/actions/workflows/ci.yml) ![Windows](https://img.shields.io/badge/platform-Windows-0078D6) [![MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+<p align="center">
+  <b>让 DSH 与 22+ 款 Windows AI 客户端读取并操作你的桌面应用与网页（<code>v0.7.0</code>）</b>
+</p>
+
+<p align="center">
+  <a href="https://computeruse.win"><img alt="官网 computeruse.win" src="https://img.shields.io/badge/%E5%AE%98%E7%BD%91-computeruse.win-0EA5E9"></a>
+  <a href="https://www.npmjs.com/package/dsh-computer-use-win"><img alt="npm" src="https://img.shields.io/npm/v/dsh-computer-use-win?label=npm&color=blue"></a>
+  <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Yu-tao-Li/dsh-computer-use-win/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <img alt="Windows" src="https://img.shields.io/badge/platform-Windows-0078D6">
+  <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-green"></a>
+</p>
 
 您的 [**Star ⭐ ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win) 就是我更新的动力，球球了，这对我很重要！如有问题，欢迎去 [**提 Issue ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new)，**您来许愿，我来实现！**
 
-🌐 **官方网站：[computeruse.win](https://computeruse.win)**
+🌐 **官方网站：[computeruse.win](https://computeruse.win)** — [快速开始](https://computeruse.win/zh/start/) · [多端接入向导](https://computeruse.win/zh/integrations/) · [在线文档](https://computeruse.win/zh/docs/)
 
-**浏览器连接扩展 `0.2.0`（推荐）**：直接操作已登录的 Edge / Chrome
+🧩 **浏览器连接扩展 `0.2.0`（推荐）**：直接操作已登录的 Edge / Chrome
 
 <p>
   <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-zh-light.png"><img alt="Edge 加载项商店 — 安装 dsh-computer-use-win 浏览器连接扩展" src="assets/diagrams/store-edge-zh-light.png" width="229" height="54"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-zh-light.png"><img alt="Chrome 应用商店 — 安装 dsh-computer-use-win 浏览器连接扩展" src="assets/diagrams/store-chrome-zh-light.png" width="234" height="54"></picture></a>
 </p>
 
-**`v0.7.0` 更新**（[完整更新日志](CHANGELOG.md)）：
-- **22+ 款 AI 客户端**：除 DSH 外支持 Antigravity、Cursor、OpenClaw、WorkBuddy、TRAE 等，提供独立 Web 设置页（[接入向导](https://computeruse.win/zh/integrations/) · [配置文档](https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.0/docs/multi-harness.md#%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87)）
-- **DSH `0.3.0-rc.3` 二选一**：输入框旁默认开启开关，按对话在 **CUWin 插件** 与 **DSH 官方** 间互斥切换
-- **网页、桌面与效率**：扩展 `0.2.0`、网页多步读取与多对话并发、桌面与浏览器协同、工作流回放，工具上下文减少约 30%+
+✨ **`v0.7.0` 更新**（[完整更新日志](CHANGELOG.md)）：
+- 🔌 **22+ 款 AI 客户端**：除 DSH 外支持 Antigravity、Cursor、OpenClaw、WorkBuddy、TRAE 等，单包内置按需 `wcu-install` 与本机 Web 设置页（[接入向导](https://computeruse.win/zh/integrations/) · [配置文档](https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.0/docs/multi-harness.md#%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87)）
+- 🔀 **DSH `0.3.0-rc.3` 二选一**：输入框旁默认开启开关，按对话在 **CUWin 插件** 与 **DSH 官方** 间互斥切换
+- ⚡ **网页、桌面与效率**：扩展 `0.2.0`、多步网页读取与多对话并发、桌面与浏览器协同、工作流回放，工具上下文缩减约 30%+
 
-**语言 / Language:** [简体中文](#简体中文) · [English](#english) · [官网](https://computeruse.win) · [Wiki](https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki) · [Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) · [npm](https://www.npmjs.com/package/dsh-computer-use-win) · [Issues](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues)
+🧭 **语言 / Language:** [简体中文](#简体中文) · [English](#english) · 🌐 [官网](https://computeruse.win) · 📖 [Wiki](https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki) · 🏷️ [Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) · 📦 [npm](https://www.npmjs.com/package/dsh-computer-use-win) · 🐛 [Issues](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues)
 
 ---
 
 ## 简体中文
 
-面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）与 **22+ 款 Windows AI 客户端**的开源桌面与浏览器 MCP 服务（官网：[computeruse.win](https://computeruse.win)）。**网页任务优先在已登录的本地 Edge / Chrome 中执行，桌面任务默认在后台少打扰运行；支持桌面与浏览器协同、人工交接和工作流录制回放。**
+面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）与 **22+ 款 Windows AI 客户端**的开源桌面与浏览器 MCP 服务（🌐 官网：[computeruse.win](https://computeruse.win)）。**网页任务优先在已登录的本地 Edge / Chrome 中执行，桌面任务默认在后台少打扰运行；支持桌面与浏览器协同、人工交接和工作流录制回放。**
 
-**22+ 款客户端支持 · 浏览器连接扩展 `0.2.0` · 桌面与浏览器协同 · 人工交接 · 分级安全审批**
+**🔌 22+ 款客户端支持 · 🧩 浏览器连接扩展 `0.2.0` · 🔁 桌面与浏览器协同 · 🤝 人工交接 · 🛡️ 分级安全审批**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/how-it-works-zh-dark.png">
@@ -297,22 +309,22 @@ MIT 许可，基于 [cgissing/windows-computer-use](https://github.com/cgissing/
 
 If you like this project, please give it a [**Star ⭐ ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win)! It means a lot to me and motivates me to keep the updates coming. Found a bug or have a feature in mind? [**Open an issue ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new). **You make the wish. I’ll make it happen!**
 
-🌐 **Official Website: [computeruse.win](https://computeruse.win/)**
+🌐 **Official Website: [computeruse.win](https://computeruse.win/)** — [Quick Start](https://computeruse.win/start/) · [Integrations](https://computeruse.win/integrations/) · [Online Docs](https://computeruse.win/docs/)
 
-**Browser Connector `0.2.0` (Recommended):** Control your signed-in Edge or Chrome tabs directly
+🧩 **Browser Connector `0.2.0` (Recommended):** Control your signed-in Edge or Chrome tabs directly
 
 <p>
   <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-en-light.png"><img alt="Microsoft Edge Add-ons — dsh-computer-use-win Browser Connector" src="assets/diagrams/store-edge-en-light.png" width="210" height="54"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-en-light.png"><img alt="Chrome Web Store — dsh-computer-use-win Browser Connector" src="assets/diagrams/store-chrome-en-light.png" width="245" height="54"></picture></a>
 </p>
 
-**What’s new in `v0.7.0`** ([Changelog](CHANGELOG.md)):
-- **22+ AI Harnesses:** Beyond DSH, supports Antigravity, Cursor, OpenClaw, WorkBuddy, TRAE, and more with a local Web Settings UI ([Integrations](https://computeruse.win/integrations/) · [Guide](https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.0/docs/multi-harness.md#english))
-- **DSH `0.3.0-rc.3` engine switch:** Per-chat switch enabled by default to choose **CUWin Plugin** or **DSH Official** (mutually exclusive)
-- **Web, desktop & efficiency:** Extension `0.2.0`, multi-step web reading and multi-chat tab concurrency, Desktop ↔ Browser synergy, workflow replay, and ~30%+ smaller tool context
+✨ **What’s new in `v0.7.0`** ([Changelog](CHANGELOG.md)):
+- 🔌 **22+ AI Harnesses:** Beyond DSH, supports Antigravity, Cursor, OpenClaw, WorkBuddy, TRAE, and more with opt-in `wcu-install` and a local Web Settings UI ([Integrations](https://computeruse.win/integrations/) · [Guide](https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.0/docs/multi-harness.md#english))
+- 🔀 **DSH `0.3.0-rc.3` engine switch:** Per-chat switch enabled by default to choose **CUWin Plugin** or **DSH Official** (mutually exclusive)
+- ⚡ **Web, desktop & efficiency:** Extension `0.2.0`, multi-step web reading and multi-chat tab concurrency, Desktop ↔ Browser synergy, workflow replay, and ~30%+ smaller tool context
 
-An open-source Windows desktop and browser MCP server for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) and **22+ Windows AI Harnesses** (website: [computeruse.win](https://computeruse.win/)). **Web tasks run in your signed-in Edge or Chrome first, desktop tasks default to Low disruption in the background, and `v0.7.0` supports cross-lane Desktop ↔ Browser workflows, human handoffs, and workflow replay.**
+An open-source Windows desktop and browser MCP server for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) and **22+ Windows AI Harnesses** (🌐 website: [computeruse.win](https://computeruse.win/)). **Web tasks run in your signed-in Edge or Chrome first, desktop tasks default to Low disruption in the background, and `v0.7.0` supports cross-lane Desktop ↔ Browser workflows, human handoffs, and workflow replay.**
 
-**22+ AI Harnesses · Browser Connector `0.2.0` · Desktop ↔ Browser synergy · Human handoffs · Tiered safety approvals**
+**🔌 22+ AI Harnesses · 🧩 Browser Connector `0.2.0` · 🔁 Desktop ↔ Browser Synergy · 🤝 Human Handoffs · 🛡️ Tiered Safety Approvals**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/how-it-works-en-dark.png">
