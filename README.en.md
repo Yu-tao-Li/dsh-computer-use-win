@@ -5,9 +5,8 @@
 <h1 align="center">dsh-computer-use-win</h1>
 
 <p align="center">
-  <b>Beyond DSH — Real Windows desktop &amp; browser control for 22+ AI clients</b><br>
-  <sub>Control-aware, background-first, always one <code>Esc</code> away</sub><br>
-  精彩，不止 DSH — 让你的 Windows AI 真正用上桌面与浏览器
+  <b>Beyond DSH — Real Windows desktop &amp; browser control for your AI clients.</b><br>
+  不止 DSH —— 让你的 AI 客户端真正接管 Windows 桌面与浏览器
 </p>
 
 <p align="center">
