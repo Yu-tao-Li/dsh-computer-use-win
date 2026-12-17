@@ -58,12 +58,18 @@ async function runOfflineTests() {
   let audit;
   try {
     audit = assembleFirefoxExtension(auditDir);
+    for (const [locale, expected] of [['zh_CN', 'Computer Use Win 浏览器连接扩展'], ['en', 'Computer Use Win Browser Connector']]) {
+      const messages = JSON.parse(readFileSync(path.join(auditDir, '_locales', locale, 'messages.json'), 'utf8'));
+      assert.equal(messages.name.message, expected);
+      assert.match(messages.description.message, /DeepSeek Harness/);
+      assert.doesNotMatch(JSON.stringify(messages), /\bDSH\b|\bCUWin\b|\bWinCU\b/i);
+    }
   } finally {
     rmSync(auditDir, { recursive: true, force: true });
   }
   assert.equal(audit.ok, true, `Firefox AMO audit failed: ${audit.errors.join('; ')}`);
   assert.equal(audit.version, '0.2.0');
-  assert.equal(audit.id, 'cuwin-connector@computeruse.win');
+  assert.equal(audit.id, 'computer-use-win@computeruse.win');
   const fxManifest = JSON.parse(readFileSync(path.join(ROOT, 'extension-firefox', 'manifest.json'), 'utf8'));
   const reqDataPerms = fxManifest.browser_specific_settings?.gecko?.data_collection_permissions?.required || [];
   assert.ok(!reqDataPerms.includes('none'), 'AMO policy §6 covers nativeMessaging: required must not be "none"');
@@ -248,7 +254,7 @@ async function runOfflineTests() {
       browser: { extension: { inIncognitoContext: false } },
     };
     const mockApi = {
-      runtime: { id: 'cuwin-connector@computeruse.win', getURL: (p) => `moz-extension://test-ext/${p}` },
+      runtime: { id: 'computer-use-win@computeruse.win', getURL: (p) => `moz-extension://test-ext/${p}` },
       extension: {
         getViews: ({ type }) => (type === 'tab' ? [tabViewA, tabViewB] : type === 'sidebar' ? [sidebarView] : type === 'popup' ? [popupView] : []),
       },
@@ -287,7 +293,7 @@ async function runOfflineTests() {
     const seenRequests = [];
     let nextRequestGrant = false;
     const mockApi = {
-      runtime: { id: 'cuwin-connector@computeruse.win', getURL: (p) => `moz-extension://test-ext/${p}` },
+      runtime: { id: 'computer-use-win@computeruse.win', getURL: (p) => `moz-extension://test-ext/${p}` },
       permissions: {
         contains: async (opts) => {
           const ps = opts?.permissions || [];
@@ -628,7 +634,7 @@ async function runOfflineTests() {
               nonce: hostNonce,
               mac: handshakeMac(brokerSecret, 'host', m.nonce, hostNonce),
               extension: {
-                id: 'cuwin-connector@computeruse.win',
+                id: 'computer-use-win@computeruse.win',
                 version: '0.2.0',
                 product: 'Firefox',
                 transport: 'webext',
@@ -723,7 +729,7 @@ async function runOfflineTests() {
               nonce: hostNonce,
               mac: handshakeMac(brokerSecret, 'host', m.nonce, hostNonce),
               extension: {
-                id: 'cuwin-connector@computeruse.win',
+                id: 'computer-use-win@computeruse.win',
                 version: '0.2.0',
                 product: 'Firefox',
                 transport: 'webext',
@@ -852,7 +858,7 @@ async function runLiveFirefoxTest(firefoxExe) {
       description: 'CUWin Firefox 0.2.0 live E2E test host',
       path: programPath,
       type: 'stdio',
-      allowed_extensions: ['cuwin-connector@computeruse.win'],
+      allowed_extensions: ['computer-use-win@computeruse.win'],
     }, null, 2));
 
     runReg('add', regKey, '/ve', '/t', 'REG_SZ', '/d', nativeManifest, '/f');
@@ -1322,7 +1328,7 @@ async function runLiveFirefoxTest(firefoxExe) {
 
     const installed = await bidi.send('webExtension.install', { extensionData: { type: 'path', path: addonDir } }, 10000);
     installedExtId = installed.extension;
-    assert.equal(installedExtId, 'cuwin-connector@computeruse.win');
+    assert.equal(installedExtId, 'computer-use-win@computeruse.win');
 
     // Wait for real native handshake -> BrowserLane.firefoxExtBrowsers populated!
     const fxBrowser = await poll(() => lane.liveFirefoxExtBrowsers()[0] || null, 'Firefox 0.2.0 extension handshake', 150, 100);

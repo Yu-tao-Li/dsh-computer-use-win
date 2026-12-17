@@ -420,8 +420,8 @@ const testEnv = { ...process.env, USERPROFILE: home, HOME: home, APPDATA: appDat
 {
   const doc = await runInstallerDoctor({ env: testEnv });
   assert.equal(doc.ok, true);
-  assert.equal(doc.kitVersion, '0.7.0');
-  assert.equal(doc.runtimeVersion, '0.7.0');
+  assert.equal(doc.kitVersion, HARNESS_CATALOG.version);
+  assert.equal(doc.runtimeVersion, HARNESS_CATALOG.version);
   assert.equal(doc.runtimeApiVersion, 1);
   assert.equal(doc.harnesses.length, 22);
   assert.equal(JSON.stringify(doc).includes('sk-supersecretvalue'), false);
@@ -593,7 +593,7 @@ const testEnv = { ...process.env, USERPROFILE: home, HOME: home, APPDATA: appDat
   assert.equal(docOut.status, 0, `wcu-install doctor failed: ${docOut.stderr}`);
   const docJson = JSON.parse(docOut.stdout);
   assert.equal(docJson.ok, true);
-  assert.equal(docJson.runtimeVersion, '0.7.0');
+  assert.equal(docJson.runtimeVersion, HARNESS_CATALOG.version);
   assert.equal(docJson.runtimeApiVersion, 1);
 
   // Human-readable dry-run MUST show both target file path and changed keys

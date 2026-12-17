@@ -442,7 +442,8 @@ function electronRunner() {
     await waitFor("document.querySelector('[data-wincu-doctor-copy-summary]').getAttribute('data-copied') === 'true'");
     const doctorSummary = await evalJs("window.__copiedTexts.at(-1)");
     assert.ok(doctorSummary.split('\n').length <= 10, 'Doctor troubleshoot summary is concise (<= 10 lines)');
-    assert.match(doctorSummary, /DSH Computer Use v0\.7\.0/, 'Summary includes version');
+    const pkgVersion = JSON.parse(fs.readFileSync(path.join(process.env.WCU_REPO_ROOT, 'package.json'), 'utf8')).version;
+    assert.ok(doctorSummary.includes(`DSH Computer Use v${pkgVersion}`), 'Summary includes version');
     assert.match(doctorSummary, /EXT_NOT_CONNECTED/, 'Summary includes layer diagnostic code');
     assert.match(doctorSummary, /WSL2:.*net=nat.*wslg=off/, 'Summary includes WSL2 state');
 

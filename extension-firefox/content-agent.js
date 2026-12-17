@@ -1,4 +1,4 @@
-// Static local content-script engine for CUWin Browser Connector (Firefox 0.2.0).
+// Static local content-script engine for Computer Use Win Browser Connector (Firefox 0.2.0).
 // Injected on demand into isolated content-script world via browser.scripting.executeScript.
 // Strictly AMO-compliant: zero eval, zero new Function, zero innerHTML, zero remote code.
 (() => {
@@ -1791,7 +1791,7 @@
       if (existing) existing.remove();
       return { ok: true, shown: false };
     }
-    const label = cleanText(params.text || 'CUWin is working on this page', 120);
+    const label = cleanText(params.text || 'Computer Use Win is working on this page', 120);
     let box = existing;
     if (!box) {
       box = document.createElement('div');

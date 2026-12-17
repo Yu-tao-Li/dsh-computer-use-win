@@ -18,20 +18,12 @@ export const FIREFOX_SHARED_FILES = Object.freeze([
   'diagnostics-buffer.js',
   'download-tracker.js',
   'library-requests.js',
-  'library.css',
-  'library.js',
-  'popup-update.js',
   'popup.css',
-  'popup.js',
   'session-store.js',
-  'tab-access.js',
-  'task-tab-groups.js',
   'icons/icon-16.png',
   'icons/icon-32.png',
   'icons/icon-48.png',
   'icons/icon-128.png',
-  '_locales/en/messages.json',
-  '_locales/zh_CN/messages.json',
 ]);
 
 export const FIREFOX_SPECIFIC_FILES = Object.freeze([
@@ -41,6 +33,15 @@ export const FIREFOX_SPECIFIC_FILES = Object.freeze([
   'content-agent.js',
   'popup.html',
   'library.html',
+  // Firefox-specific UI takes precedence over shared Chromium assets, as in firefoxSourceEntries().
+  '_locales/en/messages.json',
+  '_locales/zh_CN/messages.json',
+  'library.css',
+  'library.js',
+  'popup-update.js',
+  'popup.js',
+  'tab-access.js',
+  'task-tab-groups.js',
 ]);
 
 export function validateFirefoxManifest(manifest) {

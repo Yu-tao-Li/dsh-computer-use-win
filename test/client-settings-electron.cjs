@@ -50,8 +50,8 @@ app.whenReady().then(async()=>{
       "if(u==='/dsh-computer-use-win/api/restart')return call.method==='GET'?{status:200,body:{supported:!!o.pluginRestart}}:o.pluginRestart?{status:200,body:{ok:true}}:{status:409,body:{ok:false,error:'WCU_RESTART_UNSUPPORTED'}};"+
       "if(u==='https://registry.npmjs.org/dsh-computer-use-win/latest'&&o.npmDown)throw new TypeError('npm unreachable');"+
       "if(u==='https://registry.npmjs.org/dsh-computer-use-win/latest'&&o.npmStatus)return {status:o.npmStatus,body:{}};"+
-      "if(u==='https://mirrors.cloud.tencent.com/npm/dsh-computer-use-win/latest'&&o.mirror)return {status:200,body:{name:'dsh-computer-use-win',version:o.mirror}};"+
-      "if(u==='https://registry.npmjs.org/dsh-computer-use-win/latest'){const npm=o.npm===undefined?o.latest:o.npm;return npm?{status:200,body:{name:'dsh-computer-use-win',version:npm}}:{status:404,body:{error:'Not found'}};}"+
+      "if(u==='https://mirrors.cloud.tencent.com/npm/dsh-computer-use-win/latest'&&o.mirror)return {status:200,body:{name:'dsh-computer-use-win',version:o.mirror,wcuNotice:o.notice}};"+
+      "if(u==='https://registry.npmjs.org/dsh-computer-use-win/latest'){const npm=o.npm===undefined?o.latest:o.npm;return npm?{status:200,body:{name:'dsh-computer-use-win',version:npm,wcuNotice:o.notice}}:{status:404,body:{error:'Not found'}};}"+
       "return {status:404,body:null};};fake.o=o;return fake;};"+
     // #112: the plugin's browser extension route; nothing installed yet.
     "window.storeOpenStatus=200;window.extensionFolder='C:\\\\Users\\\\me\\\\AppData\\\\Local\\\\dsh-computer-use-win\\\\browser-extension';"+
@@ -1205,7 +1205,26 @@ app.whenReady().then(async()=>{
   assert.ok(await evaluate("(()=>{const b=document.querySelector('[data-wincu-update-check]').getBoundingClientRect(),g=document.querySelector('.wcu-header-actions').getBoundingClientRect();return b.right<=g.left&&b.width<=96&&Math.abs((b.top+b.bottom)/2-(g.top+g.bottom)/2)<3&&getComputedStyle(document.querySelector('[data-wincu-update-check]')).backgroundColor==='rgba(0, 0, 0, 0)'})()"),'A transparent Check for updates sits left of GitHub, centred on its line');
   await savePicture('settings-compact-check.png');
   await evaluate("window.__wcuUpdateTest.reset();window.fakeFetch=window.fakeUpdate({installed:window.V,latest:window.bump(window.V),operations:[]});window.__wcuUpdateTest.check();void 0");
-  await until("!!document.querySelector('[data-wincu-update-now]')&&!!document.querySelector('[data-wincu-update-note=available]')");
+  const openUpdateMenu=async()=>{
+    await until("!!document.querySelector('[data-wincu-update-now]:not(:disabled)')");
+    await evaluate("document.querySelector('[data-wincu-update-now]').click()");
+    await until("!!document.querySelector('[data-wincu-update-menu] [data-wincu-update-confirm]')");
+  };
+  const confirmUpdate=async()=>{
+    await openUpdateMenu();
+    await evaluate("document.querySelector('[data-wincu-update-confirm]').click()");
+  };
+  await until("!!document.querySelector('[data-wincu-update-now]')");
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-update-menu],[data-wincu-update-note=available]')"),false);
+  await openUpdateMenu();
+  assert.equal(await evaluate("document.querySelector('[data-wincu-update-menu] strong').textContent"),'发现新版本 v'+await evaluate('window.bump(window.V)'));
+  await evaluate("document.querySelector('[data-wincu-update-confirm]').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))");
+  await until("!document.querySelector('[data-wincu-update-menu]')&&document.activeElement.matches('[data-wincu-update-now]')");
+  await openUpdateMenu();
+  await evaluate("document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))");
+  await until("!document.querySelector('[data-wincu-update-menu]')");
+  await openUpdateMenu();
+  assert.equal(await evaluate("window.fetchCalls.filter(c=>c.method==='POST'&&c.url.includes('/npm-update')).length"),0,'Inspecting the menu must not start an update');
   const updateVisual=await evaluate(`(()=>{
     const pixels=document.createElement('canvas');pixels.width=pixels.height=1;const paint=pixels.getContext('2d',{willReadFrequently:true});
     const ratio=(a,b)=>{const lum=s=>{paint.clearRect(0,0,1,1);paint.fillStyle=s;paint.fillRect(0,0,1,1);const c=[...paint.getImageData(0,0,1,1).data].slice(0,3).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4});return .2126*c[0]+.7152*c[1]+.0722*c[2]};const x=lum(a),y=lum(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05)};
@@ -1214,20 +1233,26 @@ app.whenReady().then(async()=>{
       const g=document.querySelector('.wcu-header-actions').getBoundingClientRect();
       const b=btn.getBoundingClientRect();
       const bs=getComputedStyle(btn);
-      const banner=document.querySelector('[data-wincu-update-note=available]');
-      const ns=getComputedStyle(banner);
-      const title=banner.querySelector('.wcu-update-banner-title');
-      const autoBtn=banner.querySelector('[data-wincu-enable-auto-update]');
+      const menu=document.querySelector('[data-wincu-update-menu]');
+      const ns=getComputedStyle(menu);
+      const buttons=[...menu.querySelectorAll('button')];
+      const confirmStyle=getComputedStyle(menu.querySelector('[data-wincu-update-confirm]'));
+      const title=menu.querySelector('strong');
+      const autoBtn=menu.querySelector('[data-wincu-enable-auto-update]');
       return {
         aligned:b.right<=g.left&&b.width<=92&&Math.abs((b.top+b.bottom)/2-(g.top+g.bottom)/2)<3,
         btnBg:bs.backgroundColor,
         btnContrast:ratio(bs.color,bs.backgroundColor),
-        bannerBg:ns.backgroundColor,
+        menuBg:ns.backgroundColor,
         titleContrast:ratio(getComputedStyle(title).color,ns.backgroundColor),
         bodyContrast:ratio(ns.color,ns.backgroundColor),
         hasAutoBtn:Boolean(autoBtn),
+        autoMatchesTrigger:autoBtn&&['backgroundColor','color','borderColor'].every(k=>getComputedStyle(autoBtn)[k]===bs[k]),
+        neutralInstall:confirmStyle.backgroundColor!==bs.backgroundColor&&confirmStyle.color!==bs.color,
+        equalButtons:buttons.length===2&&buttons.every(el=>el.offsetWidth===buttons[0].offsetWidth&&el.offsetHeight===30&&getComputedStyle(el).borderStyle==='solid'&&parseFloat(getComputedStyle(el).borderRadius)>0&&el.scrollWidth<=el.clientWidth+1),
+        confirmContrast:ratio(confirmStyle.color,confirmStyle.backgroundColor),
         autoBtnContrast:autoBtn?ratio(getComputedStyle(autoBtn).color,getComputedStyle(autoBtn).backgroundColor):0,
-        text:banner.textContent,
+        text:menu.textContent,
       };
     };
     const light=measure();
@@ -1238,23 +1263,28 @@ app.whenReady().then(async()=>{
     return {light,dark};
   })()`);
   assert.ok(updateVisual.light.aligned,'Highlighted Update button sits left of GitHub, centred on its line');
-  assert.notEqual(updateVisual.light.btnBg,'rgba(0, 0, 0, 0)','Available update button must use a prominent non-transparent accent in light mode');
-  assert.notEqual(updateVisual.dark.btnBg,'rgba(0, 0, 0, 0)','Available update button must use a prominent non-transparent accent in dark mode');
-  assert.notEqual(updateVisual.light.btnBg,updateVisual.dark.btnBg,'Light and dark modes must use distinct high-contrast update accent colors');
-  assert.notEqual(updateVisual.light.bannerBg,updateVisual.dark.bannerBg,'Light and dark modes must use distinct update banner surfaces');
+  assert.equal(updateVisual.light.btnBg,'rgb(237, 244, 255)','Pale blue in light mode');
+  assert.equal(updateVisual.dark.btnBg,'rgb(48, 60, 80)','Muted blue in dark mode');
+  assert.notEqual(updateVisual.light.menuBg,updateVisual.dark.menuBg,'Light and dark modes must use distinct update menu surfaces');
   assert.ok(updateVisual.light.btnContrast>=4.5&&updateVisual.dark.btnContrast>=4.5,'Update button contrast >= 4.5 in both themes: '+JSON.stringify(updateVisual));
-  assert.ok(updateVisual.light.titleContrast>=4.5&&updateVisual.dark.titleContrast>=4.5,'Update banner title contrast >= 4.5 in both themes');
-  assert.ok(updateVisual.light.bodyContrast>=4.5&&updateVisual.dark.bodyContrast>=4.5,'Update banner body contrast >= 4.5 in both themes');
+  assert.ok(updateVisual.light.titleContrast>=4.5&&updateVisual.dark.titleContrast>=4.5,'Update menu title contrast >= 4.5 in both themes');
+  assert.ok(updateVisual.light.bodyContrast>=4.5&&updateVisual.dark.bodyContrast>=4.5,'Update menu body contrast >= 4.5 in both themes');
   assert.ok(updateVisual.light.hasAutoBtn&&updateVisual.dark.hasAutoBtn&&updateVisual.light.autoBtnContrast>=4.5&&updateVisual.dark.autoBtnContrast>=4.5,'Auto-update guidance CTA must be readable in both themes');
+  for(const metric of Object.values(updateVisual)){
+    assert.ok(metric.autoMatchesTrigger&&metric.neutralInstall,JSON.stringify(metric));
+    assert.ok(metric.equalButtons&&metric.confirmContrast>=4.5,JSON.stringify(metric));
+  }
   await savePicture('settings-compact-update-dark.png');
   await evaluate("document.body.removeAttribute('data-ds-dark-theme');document.body.style.background='white';document.body.style.color='#203040';void 0");
   await savePicture('settings-compact-update.png');
   // Clicking the auto-update guidance CTA enables both updateCheck and autoUpdate immediately.
   await evaluate("document.querySelector('[data-wincu-enable-auto-update]').click()");
   await until("window.snapshot.value.updateCheck===true&&window.snapshot.value.autoUpdate===true&&!!document.querySelector('[data-wincu-auto-update-enabled]')");
+  await evaluate("document.querySelector('[data-wincu-update-now]').click()");
+  await until("!document.querySelector('[data-wincu-update-menu]')");
   // Restore autoUpdate off so subsequent update-flow assertions keep their initial baseline.
   await evaluate("document.getElementById('wincu-page-autoUpdate').click()");
-  await until("window.snapshot.value.autoUpdate===false&&!!document.querySelector('[data-wincu-enable-auto-update]')");
+  await until("window.snapshot.value.autoUpdate===false");
   await evaluate("window.__wcuUpdateTest.reset();window.fakeFetch=window.fakeUpdate({installed:window.V,latest:window.V});void 0");
   await evaluate("document.querySelector('[data-wincu-note-toggle]').click()");
   await until("window.snapshot.value.communityNote==='full'&&document.querySelector('[data-wincu-community]').textContent.includes('您来许愿，我来实现')");
@@ -1425,11 +1455,35 @@ app.whenReady().then(async()=>{
   await until("!document.querySelector('dialog[data-wincu-report-dialog]')");
   await evaluate("window.fakeFetch=window.baseFetch;void 0");
   const recheck=async fake=>{await evaluate("window.__wcuUpdateTest.reset();window.fetchCalls=[];window.fakeFetch="+fake+";window.__wcuUpdateTest.check();void 0");};
-  // npm has published a new release: one click installs that exact version
+  // A release note is plain text from the official latest package only. Reading
+  // or deferring it must never initiate installation or change auto-update.
+  const checkNotice=async extra=>{
+    await recheck("window.fakeUpdate({installed:window.V,latest:window.bump(window.V),notice:{below:window.bump(window.V),zh:'请更新以保持兼容',en:'Please update'},...("+extra+")})");
+    await until("window.__wcuUpdateTest.state().phase==='available'&&!window.__wcuUpdateTest.state().checking");
+  };
+  const reminder='dialog[data-wincu-update-reminder-dialog][open]';
+  for(const opts of ['{npmDown:true,mirror:window.bump(window.V)}','{notice:{below:window.V}}','{notice:{below:window.bump(window.bump(window.V))}}','{notice:{below:"oops"}}']){
+    await checkNotice(opts);
+    assert.equal(await evaluate("!!document.querySelector('"+reminder+"')"),false);
+  }
+  await checkNotice('{}');
+  await until("document.querySelector('"+reminder+"')?.innerText.includes('请更新以保持兼容')");
+  assert.equal(await evaluate("window.fetchCalls.filter(c=>c.url.endsWith('/latest')).length"),1);
+  await evaluate("document.querySelector('[data-wincu-notice-later]').click()");
+  await until("!document.querySelector('"+reminder+"')");
+  await checkNotice('{}');
+  assert.equal(await evaluate("!!document.querySelector('"+reminder+"')"),false,'Snoozed threshold');
+  await checkNotice("{latest:window.bump(window.bump(window.V)),notice:{below:window.bump(window.bump(window.V)),zh:'<a href=bad>bad</a>'}}");
+  await until("!!document.querySelector('"+reminder+"')");
+  assert.equal(await evaluate("document.querySelector('"+reminder+"').innerText.includes('bad')"),false);
+  await evaluate("document.querySelector('[data-wincu-notice-view]').click()");
+  await until("!!document.querySelector('[data-wincu-update-confirm]')&&!document.querySelector('"+reminder+"')");
+  assert.equal(await evaluate("window.fetchCalls.some(c=>c.method==='POST'&&c.url.includes('/npm-update'))||window.snapshot.value.autoUpdate"),false);
+  // npm has published a new release: confirming installs that exact version
   // through the plugin itself, on the day it is released.
   await recheck("window.fakeUpdate({installed:window.V,latest:window.bump(window.V),ready:'free',operations:[{state:'running',progress:{phase:'linking'}},{state:'succeeded',installedVersion:window.bump(window.V)}]})");
   await until("window.__wcuUpdateTest.state().source==='npm'&&!!document.querySelector('[data-wincu-update-now]')");
-  await evaluate("document.querySelector('[data-wincu-update-now]').click()");
+  await confirmUpdate();
   await until("window.__wcuUpdateTest.state().phase==='updated'&&window.__wcuUpdateTest.state().dialog");
   assert.deepEqual(await evaluate(posts+".map(c=>c.url)"),['/dsh-computer-use-win/api/npm-update?version='+await evaluate('window.bump(window.V)')],'One request for the exact npm version');
   // npm decides: without a newer release there is nothing to install.
@@ -1480,7 +1534,8 @@ app.whenReady().then(async()=>{
   await until("!!document.querySelector('[data-wincu-update-now]')");
   assert.equal(await evaluate("(b=>b.textContent+'|'+b.title)(document.querySelector('[data-wincu-update-now]'))"),'更新|有新版本 v'+await evaluate('window.bump(window.V)'),'One word on the button, the version in its tooltip');
   await savePicture('update-available.png');
-  await evaluate("window.__wcuUpdateWaitMs=200;document.querySelector('[data-wincu-update-now]').click()");
+  await evaluate("window.__wcuUpdateWaitMs=200;void 0");
+  await confirmUpdate();
   await until("document.querySelector('[data-wincu-update-note=busy]')?.textContent.includes('另一次更新还在进行')&&"+updateText+".includes('更新中')");
   await savePicture('update-busy-waiting.png');
   await evaluate("window.fakeFetch=window.fakeUpdate({installed:window.V,latest:window.bump(window.V),operations:[{state:'succeeded',installedVersion:window.bump(window.V)}]});void 0");
@@ -1496,7 +1551,7 @@ app.whenReady().then(async()=>{
   // the title say to restart dsh web.
   await recheck("window.fakeUpdate({profile:'web',installed:window.V,latest:window.bump(window.V),operations:[{state:'succeeded',installedVersion:window.bump(window.V)}]})");
   await until("!!document.querySelector('[data-wincu-update-now]')");
-  await evaluate("document.querySelector('[data-wincu-update-now]').click()");
+  await confirmUpdate();
   await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='manual'");
   assert.ok(await evaluate("document.querySelector('[data-wincu-update-dialog]').textContent.includes('重启 dsh web 后生效')"));
   await evaluate("document.querySelector('[data-wincu-update-dialog] button').click()");
@@ -1506,7 +1561,7 @@ app.whenReady().then(async()=>{
   await evaluate("window.__wcuUpdateWaitMs=40;void 0");
   await recheck("window.fakeUpdate({installed:window.V,latest:window.bump(window.V),busy:true,operations:[]})");
   await until("!!document.querySelector('[data-wincu-update-now]')");
-  await evaluate("document.querySelector('[data-wincu-update-now]').click()");
+  await confirmUpdate();
   await until("document.querySelector('[data-wincu-update]')?.dataset.wincuUpdate==='failed'&&!!document.querySelector('[data-wincu-update-retry]')");
   assert.ok(await evaluate(updateText+".includes('另一次更新未完成')"));
   assert.ok(await evaluate(posts+'.length>10'),'The plugin was asked again before the page gave up');
@@ -1514,7 +1569,7 @@ app.whenReady().then(async()=>{
   // says to retry after it.
   await recheck("window.fakeUpdate({installed:window.V,latest:window.bump(window.V),operations:[{state:'failed',failure:{code:'AGENTS_RUNNING',message:'A DSH task is running.',retryable:true}}]})");
   await until("!!document.querySelector('[data-wincu-update-now]')");
-  await evaluate("document.querySelector('[data-wincu-update-now]').click()");
+  await confirmUpdate();
   await until("document.querySelector('[data-wincu-update]')?.dataset.wincuUpdate==='failed'&&!!document.querySelector('[data-wincu-update-retry]')");
   assert.ok(await evaluate(noteText+".startsWith('DSH 正在执行任务')"));
   assert.equal(await evaluate("document.querySelector('[data-wincu-update-note=failed]').title"),'A DSH task is running.','The plugin’s own words are in the tooltip');
@@ -1524,7 +1579,7 @@ app.whenReady().then(async()=>{
   await until("!!document.querySelector('[data-wincu-update-now]')");
   await evaluate("document.querySelector('[data-wincu-note-toggle]').click()");
   await until("window.snapshot.value.communityNote==='link'&&!document.querySelector('[data-wincu-community]')");
-  await evaluate("document.querySelector('[data-wincu-update-now]').click()");
+  await confirmUpdate();
   await until(updateText+".includes('40%')");
   await savePicture('update-running.png');
   await until("document.querySelector('[data-wincu-update]')?.dataset.wincuUpdate==='updated'&&document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='manual'");
@@ -1543,13 +1598,13 @@ app.whenReady().then(async()=>{
   // A success that installed an older build is not reported as an update.
   await recheck("window.fakeUpdate({installed:window.V,latest:window.bump(window.V),operations:[{state:'succeeded',installedVersion:window.V}]})");
   await until("!!document.querySelector('[data-wincu-update-now]')");
-  await evaluate("document.querySelector('[data-wincu-update-now]').click()");
+  await confirmUpdate();
   await until("document.querySelector('[data-wincu-update]')?.dataset.wincuUpdate==='failed'");
   assert.ok(await evaluate(noteText+".includes('装上的不是新版本')"));
   // A lost operation is checked against the versions before any second POST.
   await recheck("window.fakeUpdate({installed:window.V,latest:window.bump(window.V),lost:true})");
   await until("!!document.querySelector('[data-wincu-update-now]')");
-  await evaluate("document.querySelector('[data-wincu-update-now]').click()");
+  await confirmUpdate();
   await until("!!document.querySelector('[data-wincu-update-recheck]')");
   await evaluate("window.fakeFetch=window.fakeUpdate({installed:window.bump(window.V),latest:window.bump(window.V)});document.querySelector('[data-wincu-update-recheck]').click()");
   await until("document.querySelector('[data-wincu-update]')?.dataset.wincuUpdate==='updated'");
@@ -1558,7 +1613,7 @@ app.whenReady().then(async()=>{
   // in progress stops and offers Restart now; no note under the title.
   await recheck("window.fakeUpdate({pluginRestart:true,installed:window.V,latest:window.bump(window.V),operations:[{state:'succeeded',installedVersion:window.bump(window.V)}]})");
   await until("!!document.querySelector('[data-wincu-update-now]')");
-  await evaluate("document.querySelector('[data-wincu-update-now]').click()");
+  await confirmUpdate();
   await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='restart'");
   assert.ok(await evaluate("document.querySelector('[data-wincu-update-dialog]').textContent.includes('重启会中断正在进行的任务')"));
   assert.equal(await evaluate("document.activeElement.textContent"),'稍后','A stray Enter must not restart DSH');
@@ -1610,7 +1665,7 @@ app.whenReady().then(async()=>{
   // says DSH opens again.
   await recheck("window.fakeUpdate({pluginRestart:true,installed:window.V,latest:window.bump(window.V),operations:[{state:'succeeded',installedVersion:window.bump(window.V)}]})");
   await until("!!document.querySelector('[data-wincu-update-now]')");
-  await evaluate("document.querySelector('[data-wincu-update-now]').click()");
+  await confirmUpdate();
   await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='restart'");
   await evaluate("window.__wcuRestartWaitMs=60000;document.querySelector('[data-wincu-update-restart-now]').click()");
   await until("window.fetchCalls.some(c=>c.method==='POST'&&c.url==='/dsh-computer-use-win/api/restart'&&c.headers['x-wcu-request']==='1')");
@@ -1622,7 +1677,7 @@ app.whenReady().then(async()=>{
   // An operation that only needs the page reloaded offers that, and no restart note.
   await recheck("window.fakeUpdate({installed:window.V,latest:window.bump(window.V),operations:[{state:'succeeded',installedVersion:window.bump(window.V),outcome:{refreshRequired:true,restartRequired:false}}]})");
   await until("!!document.querySelector('[data-wincu-update-now]')");
-  await evaluate("document.querySelector('[data-wincu-update-now]').click()");
+  await confirmUpdate();
   await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='refresh'");
   await evaluate("document.querySelector('[data-wincu-update-dialog] button').click()");
   await until("!document.querySelector('[data-wincu-update-dialog]')");
@@ -1632,7 +1687,7 @@ app.whenReady().then(async()=>{
   // One that applied it live says so and nothing more.
   await recheck("window.fakeUpdate({installed:window.V,latest:window.bump(window.V),operations:[{state:'succeeded',installedVersion:window.bump(window.V),outcome:{refreshRequired:false,restartRequired:false}}]})");
   await until("!!document.querySelector('[data-wincu-update-now]')");
-  await evaluate("document.querySelector('[data-wincu-update-now]').click()");
+  await confirmUpdate();
   await until("document.querySelector('[data-wincu-update]')?.dataset.wincuUpdate==='updated'&&document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='done'");
   await evaluate("document.querySelector('[data-wincu-update-dialog] button').click()");
   await until("!document.querySelector('[data-wincu-update-dialog]')");
@@ -1647,7 +1702,8 @@ app.whenReady().then(async()=>{
   // plugin is asked first whether its folder can be replaced.
   await recheck("window.updater=window.fakeUpdate({ready:'free',installed:window.V,latest:window.bump(window.V),operations:[{state:'running',progress:{phase:null}},{state:'running',progress:{phase:'resolving'}},{state:'running',progress:{phase:'downloading',downloaded:131072,size:524288}},{state:'running',progress:{phase:'downloading',downloaded:393216,size:524288}},{state:'running',progress:{phase:'linking'}},{state:'running',progress:{phase:'linking'}},{state:'succeeded',installedVersion:window.bump(window.V)}]})");
   await until("!!document.querySelector('[data-wincu-update-now]')");
-  await evaluate("window.seenStages=[];window.stageWatch=setInterval(()=>{const s=document.querySelector('[data-wincu-update-stage]')?.dataset.wincuUpdateStage;if(s&&window.seenStages.at(-1)!==s)window.seenStages.push(s);},20);document.querySelector('[data-wincu-update-now]').click()");
+  await evaluate("window.seenStages=[];window.stageWatch=setInterval(()=>{const s=document.querySelector('[data-wincu-update-stage]')?.dataset.wincuUpdateStage;if(s&&window.seenStages.at(-1)!==s)window.seenStages.push(s);},20);void 0");
+  await confirmUpdate();
   await until("document.querySelector('[data-wincu-update-stage=download] [data-wincu-update-bytes]')?.textContent.trim()==='384 KB / 512 KB'");
   assert.ok(await evaluate("(b=>!!b&&!b.disabled&&b.textContent==='停止更新')(document.querySelector('[data-wincu-update-stop]'))"),'Stop update is offered while the package downloads');
   assert.equal(await evaluate("document.querySelector('[data-wincu-update-stage] [role=progressbar]').getAttribute('aria-valuenow')"),'75','The bar shows the bytes');
@@ -1664,7 +1720,7 @@ app.whenReady().then(async()=>{
   // yet is sent again, pnpm stops, and the plugin is the version it was.
   await recheck("window.updater=window.fakeUpdate({ready:'free',cancelStatus:[409,200],installed:window.V,latest:window.bump(window.V),operations:[{state:'running',progress:{phase:'downloading',downloaded:65536,size:524288}},...Array(40).fill({state:'running',progress:{phase:'downloading',downloaded:65536,size:524288}})]})");
   await until("!!document.querySelector('[data-wincu-update-now]')");
-  await evaluate("document.querySelector('[data-wincu-update-now]').click()");
+  await confirmUpdate();
   await until("!!document.querySelector('[data-wincu-update-stage=download] [data-wincu-update-stop]:not(:disabled)')");
   await evaluate("document.querySelector('[data-wincu-update-stop]').click()");
   await until("document.querySelector('[data-wincu-update-note=stopped]')?.textContent==='已停止更新，插件还是 v'+window.V+'。'&&!!document.querySelector('[data-wincu-update-now]')");
@@ -1675,7 +1731,7 @@ app.whenReady().then(async()=>{
   // update finishes, and the page says why it went on.
   await recheck("window.updater=window.fakeUpdate({ready:'free',installed:window.V,latest:window.bump(window.V),operations:[{state:'running',progress:{phase:'downloading',downloaded:65536,size:524288}},{state:'running',progress:{phase:'linking'}},{state:'running',progress:{phase:'linking'}},{state:'running',progress:{phase:'linking'}},{state:'succeeded',installedVersion:window.bump(window.V)}]})");
   await until("!!document.querySelector('[data-wincu-update-now]')");
-  await evaluate("document.querySelector('[data-wincu-update-now]').click()");
+  await confirmUpdate();
   await until("!!document.querySelector('[data-wincu-update-stage=download] [data-wincu-update-stop]:not(:disabled)')");
   await evaluate("document.querySelector('[data-wincu-update-stop]').click()");
   await until("document.querySelector('[data-wincu-update-stop-late]')?.textContent.startsWith('已经开始安装')");
@@ -1686,7 +1742,8 @@ app.whenReady().then(async()=>{
   // plugin is the version it was.
   await recheck("window.updater=window.fakeUpdate({ready:'free',busy:true,installed:window.V,latest:window.bump(window.V),operations:[]})");
   await until("!!document.querySelector('[data-wincu-update-now]')");
-  await evaluate("window.__wcuUpdateWaitMs=200;document.querySelector('[data-wincu-update-now]').click()");
+  await evaluate("window.__wcuUpdateWaitMs=200;void 0");
+  await confirmUpdate();
   await until("!!document.querySelector('[data-wincu-update-note=busy] [data-wincu-update-stop]:not(:disabled)')");
   await evaluate("document.querySelector('[data-wincu-update-stop]').click()");
   await until("!!document.querySelector('[data-wincu-update-note=stopped]')&&!!document.querySelector('[data-wincu-update-now]')");
@@ -1696,7 +1753,8 @@ app.whenReady().then(async()=>{
   // plugin cannot be left half replaced.
   await recheck("window.updater=window.fakeUpdate({ready:'locked',installed:window.V,latest:window.bump(window.V),operations:[]})");
   await until("!!document.querySelector('[data-wincu-update-now]')");
-  await evaluate("window.fetchCalls=[];document.querySelector('[data-wincu-update-now]').click()");
+  await evaluate("window.fetchCalls=[];void 0");
+  await confirmUpdate();
   await until("document.querySelector('[data-wincu-update-failure=UPDATE_LOCKED]')?.textContent.startsWith('插件的文件夹正被别的程序占用')&&!!document.querySelector('[data-wincu-update-retry]')");
   assert.equal(await evaluate(posts+".length"),0,'A held plugin folder starts no update');
   await savePicture('update-locked.png');
@@ -1704,7 +1762,7 @@ app.whenReady().then(async()=>{
   // own words in the tooltip, and a retry.
   await recheck("window.updater=window.fakeUpdate({ready:'free',installed:window.V,latest:window.bump(window.V),operations:[{state:'failed',failure:{code:'NPM_INSTALL_FAILED',message:'ERR_PNPM_FETCH_404',retryable:true}}]})");
   await until("!!document.querySelector('[data-wincu-update-now]')");
-  await evaluate("document.querySelector('[data-wincu-update-now]').click()");
+  await confirmUpdate();
   await until("document.querySelector('[data-wincu-update-failure=NPM_INSTALL_FAILED]')?.title==='ERR_PNPM_FETCH_404'&&!!document.querySelector('[data-wincu-update-retry]')");
   assert.ok(await evaluate(noteText+".startsWith('可以稍后重试')&&!!document.querySelector('[data-wincu-update-note=failed] a[href*=\"#12-\"]')"),'The note links the upgrade steps');
   await savePicture('update-failed.png');
@@ -1712,7 +1770,7 @@ app.whenReady().then(async()=>{
   // get it back, and offers no retry that cannot help.
   await recheck("window.updater=window.fakeUpdate({ready:'free',removeOnFailure:true,installed:window.V,latest:window.bump(window.V),operations:[{state:'failed',failure:{code:'NPM_INSTALL_FAILED',message:'EPERM',retryable:true}}]})");
   await until("!!document.querySelector('[data-wincu-update-now]')");
-  await evaluate("document.querySelector('[data-wincu-update-now]').click()");
+  await confirmUpdate();
   await until("document.querySelector('[data-wincu-update-failure=PLUGIN_REMOVED]')?.textContent.startsWith('这次没有更新成功，插件也不在 DSH 里了')");
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-update-retry]')"),false);
   assert.equal(await evaluate("window.marketAsked===true"),false,'No update step asked the plugin market');

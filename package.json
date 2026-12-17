@@ -1,6 +1,6 @@
 {
   "name": "dsh-computer-use-win",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Windows desktop & browser Computer Use MCP server for DeepSeek Harness (DSH) and 22+ Windows AI clients (Antigravity, Cursor, OpenClaw, WorkBuddy, TRAE, etc.): UIA tree, screenshots, OCR, browser extension 0.2.0, local Web settings, and opt-in wcu-install CLI.",
   "type": "module",
   "bin": {
@@ -139,6 +139,14 @@
     "extension-firefox/content-agent.js",
     "extension-firefox/popup.html",
     "extension-firefox/library.html",
+    "extension-firefox/_locales/en/messages.json",
+    "extension-firefox/_locales/zh_CN/messages.json",
+    "extension-firefox/library.css",
+    "extension-firefox/library.js",
+    "extension-firefox/popup-update.js",
+    "extension-firefox/popup.js",
+    "extension-firefox/tab-access.js",
+    "extension-firefox/task-tab-groups.js",
     "recipes/builtin/arxiv-paper-meta/manifest.json",
     "recipes/builtin/github-repo-meta/manifest.json",
     "extension-host/host.mjs",

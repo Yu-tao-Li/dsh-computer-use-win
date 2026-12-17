@@ -18,7 +18,7 @@ export const HOST_NAME = 'com.dsh.computer_use';
 // The unpacked development id (manifest key). Store listings add their ids.
 export const EXTENSION_IDS = ['pjibdllmlcihclpkkdagglpoghdnhdoi'];
 // AMO signed / temporary WebExtension ID for Firefox 0.2.0+.
-export const FIREFOX_EXTENSION_ID = 'cuwin-connector@computeruse.win';
+export const FIREFOX_EXTENSION_ID = 'computer-use-win@computeruse.win';
 // A draft ID enables native messaging. Set listed only once the public page is live.
 export const EXTENSION_STORES = Object.freeze({
   chrome: { id: 'gkkafiaamdmjfffnegnineckhabkbmgp', listed: true },
@@ -73,20 +73,12 @@ const FIREFOX_SHARED_FILES = Object.freeze([
   'diagnostics-buffer.js',
   'download-tracker.js',
   'library-requests.js',
-  'library.css',
-  'library.js',
-  'popup-update.js',
   'popup.css',
-  'popup.js',
   'session-store.js',
-  'tab-access.js',
-  'task-tab-groups.js',
   'icons/icon-16.png',
   'icons/icon-32.png',
   'icons/icon-48.png',
   'icons/icon-128.png',
-  '_locales/en/messages.json',
-  '_locales/zh_CN/messages.json',
 ]);
 
 const defaultLocalAppData = () => process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');

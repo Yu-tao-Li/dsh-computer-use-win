@@ -204,11 +204,16 @@ try {
   const manifest = JSON.parse(readFileSync(first.manifest, 'utf8'));
   const firefoxNativeManifest = JSON.parse(readFileSync(first.firefoxManifest, 'utf8'));
   assert.deepEqual(firefoxNativeManifest.allowed_extensions, [FIREFOX_EXTENSION_ID]);
+  assert.equal(JSON.parse(readFileSync(path.join(first.firefoxExtension, 'manifest.json'), 'utf8')).browser_specific_settings.gecko.id, FIREFOX_EXTENSION_ID);
+  for (const [locale, expected] of [['zh_CN', 'Computer Use Win 浏览器连接扩展'], ['en', 'Computer Use Win Browser Connector']]) {
+    const file = path.join(first.firefoxExtension, '_locales', locale, 'messages.json');
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).name.message, expected);
+  }
   assert.equal(firefoxNativeManifest.allowed_origins, undefined, 'Firefox native host manifest must use allowed_extensions, never allowed_origins');
   assert.equal(firefoxNativeManifest.path, manifest.path, 'Firefox and Chromium share the same native host binary');
   assert.ok(first.firefoxExtension && existsSync(path.join(first.firefoxExtension, 'manifest.json')) && existsSync(path.join(first.firefoxExtension, 'content-agent.js')));
   assert.equal(storeFor('firefox'), null, 'Unlisted Firefox AMO store never falls back to Chrome Web Store');
-  assert.equal(storeFor('firefox', { firefox: { id: FIREFOX_EXTENSION_ID, listed: true, url: 'https://addons.mozilla.org/firefox/addon/cuwin-connector/' } })?.url, 'https://addons.mozilla.org/firefox/addon/cuwin-connector/');
+  assert.equal(storeFor('firefox', { firefox: { id: FIREFOX_EXTENSION_ID, listed: true, url: 'https://addons.mozilla.org/firefox/addon/computer-use-win/' } })?.url, 'https://addons.mozilla.org/firefox/addon/computer-use-win/');
   const customFirefoxDir = path.join(customRoot, 'CustomFirefox');
   const customFirefox = path.join(customFirefoxDir, 'firefox.exe');
   mkdirSync(customFirefoxDir, { recursive: true });

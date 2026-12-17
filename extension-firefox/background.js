@@ -1,4 +1,4 @@
-// CUWin Browser Connector 0.2.0 — Firefox MV3 Event Page.
+// Computer Use Win Browser Connector 0.2.0 — Firefox MV3 Event Page.
 // Reuses the shared 0.2.0 access-policy, tab-access, session-store, diagnostics,
 // downloads, tab-groups, library, popup, and sidebar modules, while driving tabs
 // strictly through Mozilla WebExtensions APIs + static local content-agent.js
@@ -219,7 +219,9 @@
       const dedupeKey = hostSessionId || `${id}:${role}:${cleanName.toLowerCase()}`;
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
-      out.push({ id, name: cleanName, shortName: cleanShort, custom: raw.custom === true, role, ...(hostSessionId ? { hostSessionId } : {}) });
+      // Expand the built-in client's legacy label only after host identity validation.
+      const label = id === 'dsh' ? 'DeepSeek Harness' : cleanName;
+      out.push({ id, name: label, shortName: id === 'dsh' ? label : cleanShort, custom: raw.custom === true, role, ...(hostSessionId ? { hostSessionId } : {}) });
     }
     const overflowCount = Number.isInteger(params.overflowCount) && params.overflowCount > 0
       ? Math.min(params.overflowCount, 64) : Math.max(0, rawList.length - MAX_CONNECTED_HOSTS);
@@ -661,7 +663,7 @@
     }
     const label = connectedHosts.find(h => h.hostSessionId === sid)?.name
       || connectedHosts[0]?.name
-      || 'CUWin';
+      || 'Computer Use Win';
     void runContentOp(tabId, 'statusBanner', { show: true, text: `${label} 正在操作当前页面` }).catch(() => {});
     return tab;
   }
@@ -856,7 +858,7 @@
             : dshTabAccess.isOwnedTab?.(tabId, sid);
           if (!isOwnedClosable) {
             throw Object.assign(
-              new Error('USER_TAB_CLOSE_FORBIDDEN: CUWin must never close a user-opened tab.'),
+              new Error('USER_TAB_CLOSE_FORBIDDEN: Computer Use Win must never close a user-opened tab.'),
               { code: 'USER_TAB_CLOSE_FORBIDDEN' },
             );
           }
@@ -869,7 +871,7 @@
           }
           if (liveTab.incognito) {
             throw Object.assign(
-              new Error('USER_TAB_CLOSE_FORBIDDEN: CUWin must never close a private tab.'),
+              new Error('USER_TAB_CLOSE_FORBIDDEN: Computer Use Win must never close a private tab.'),
               { code: 'USER_TAB_CLOSE_FORBIDDEN' },
             );
           }
@@ -1097,7 +1099,7 @@
             const rawMsg = String(capErr?.message || capErr || '');
             if (/activeTab|host permission|<all_urls>/i.test(rawMsg)) {
               throw Object.assign(
-                new Error('PERMISSION_REQUIRED: Firefox requires site access permission (or clicking the CUWin extension toolbar button on this tab) to capture tab screenshots.'),
+                new Error('PERMISSION_REQUIRED: Firefox requires site access permission (or clicking the Computer Use Win extension toolbar button on this tab) to capture tab screenshots.'),
                 { code: 'PERMISSION_REQUIRED' },
               );
             }

@@ -1,6 +1,6 @@
-# Privacy notice for dsh-computer-use-win Browser Connector
+# Privacy notice for Computer Use Win Browser Connector
 
-This notice covers **dsh-computer-use-win Browser Connector** 0.2.0 (**dsh-computer-use-win 浏览器连接扩展**). Updated December 17, 2026.
+This notice covers **Computer Use Win Browser Connector** 0.2.0 (**Computer Use Win 浏览器连接扩展**, package `dsh-computer-use-win`). Updated December 17, 2026.
 
 ## Firefox · 简体中文
 
@@ -28,13 +28,13 @@ The Firefox add-on connects approved tabs to Computer Use Win through native mes
 
 ### What the extension does
 
-dsh-computer-use-win Browser Connector connects Chrome or Edge to local Windows Computer Use services powered by `dsh-computer-use-win`, including **DeepSeek Harness (DSH)** Desktop and standalone MCP AI clients (such as Antigravity, WorkBuddy, TRAE, opencode, Cursor, and Codex), and supports connecting multiple local AI clients to the same browser concurrently with per-client session and tab isolation. Chrome Web Store and developer-mode installations remain compatible with DSH plugin `0.6.6+` (and Microsoft Edge Add-ons with `0.6.7+`) for core DSH connectivity; the full `0.2.0` feature set (concurrent multi-client brokering, 3-tier access modes, same-origin session grants, task-scoped tab borrowing, 4-tab side panel, Class A/B risk gating, Privacy Curtain, and trusted-UI workflow recording) requires **`dsh-computer-use-win` `0.7.0` or later**. Install the plugin in DSH Desktop or configure your standalone MCP client, turn on **Browser extension** in Computer Use settings, and open the extension toolbar menu to verify the active local connection(s). [Windows desktop download](https://github.com/anywhere-labs/dsh-desktop/releases) · [Plugin installation and versions](https://github.com/Yu-tao-Li/dsh-computer-use-win)
+Computer Use Win Browser Connector connects Chrome or Edge to local Windows Computer Use services powered by Computer Use Win (`dsh-computer-use-win`), including **DeepSeek Harness** Desktop and standalone MCP AI clients (such as Antigravity, OpenClaw, Cursor, WorkBuddy, TRAE, and Qoder), and supports connecting multiple local AI clients to the same browser concurrently with per-client session and tab isolation. Chrome Web Store and developer-mode installations remain compatible with plugin `0.6.6+` (and Microsoft Edge Add-ons with `0.6.7+`) for core connectivity; the full `0.2.0` feature set (concurrent multi-client brokering, 3-tier access modes, same-origin session grants, task-scoped tab borrowing, 4-tab side panel, Class A/B risk gating, Privacy Curtain, and trusted-UI workflow recording) requires **`dsh-computer-use-win` `0.7.0` or later**. Install the plugin in DeepSeek Harness Desktop or configure your standalone MCP client, turn on **Browser extension** in Computer Use settings, and open the extension toolbar menu to verify the active local connection(s). [Windows desktop download](https://github.com/anywhere-labs/dsh-desktop/releases) · [Plugin installation and versions](https://github.com/Yu-tao-Li/dsh-computer-use-win)
 
 Browser extension `0.2.0` connects exclusively to the local Windows native messaging companion (`extension-host`) over a current-user authenticated Windows named pipe (HMAC challenge-response). It runs no remote code, performs zero dynamic JavaScript execution (`eval` / `new Function`), and keeps `incognito: "not_allowed"` (private/incognito windows are never accessed). For a store installation, the store-assigned extension ID must be listed in the companion's allowed origins.
 
 ### Permissions disclosure (Extension `0.2.0`)
 
-- **Required permissions (7 — unchanged from `0.1.2`, zero new required permissions):**
+- **Required permissions (7):**
   - `debugger`: attaches to explicitly authorized or DSH-opened tabs to inspect page structure, capture visible viewports, and execute packaged actions while DSH works on a task; detaches when idle or stopped.
   - `nativeMessaging`: communicates locally with the Windows `dsh-computer-use-win` companion host on the same computer (which brokers local DSH Desktop and standalone MCP clients over a current-user named pipe).
   - `tabs`: discovers eligible non-incognito tabs (stripping query strings, fragments, and embedded credentials) and coordinates tab focus, navigation checks, and task-scoped borrowing.
@@ -91,19 +91,19 @@ For questions about this notice, use the project's public issue tracker. Share n
 
 ### 扩展用途
 
-「dsh-computer-use-win 浏览器连接扩展」（`0.2.0`）将 Chrome 或 Edge 连接到本机 Windows 上的 `dsh-computer-use-win` 电脑操控服务，既支持 **DeepSeek Harness（DSH）Desktop**，也支持 **Antigravity、WorkBuddy、TRAE、opencode、Cursor、Codex** 等独立 MCP AI 客户端，并允许多个本机客户端同时连接同一个浏览器（按客户端与会话严格隔离标签页）。基础 DSH 连接继续兼容桌面插件 `0.6.6+`（Chrome 网上应用店 / 开发者模式）与 `0.6.7+`（Edge 加载项商店）；完整的 `0.2.0` 能力（多客户端同时连接与管道复用、三档权限模式、同源会话授权、任务级多标签借还、4 页签侧栏、A/B 类高危分级与隐私幕布、受信 UI 示教录制）需要搭配 **`dsh-computer-use-win` `0.7.0` 及以上版本**。在 DSH Desktop 安装插件或配置你的独立 MCP 客户端后，开启「浏览器扩展」并在浏览器工具栏点击扩展图标即可查看已连接的客户端状态。[Windows 桌面版下载](https://github.com/anywhere-labs/dsh-desktop/releases) · [插件安装和版本说明](https://github.com/Yu-tao-Li/dsh-computer-use-win)
+「Computer Use Win 浏览器连接扩展」（`0.2.0`）将 Chrome 或 Edge 连接到本机 Windows 上的 Computer Use Win（`dsh-computer-use-win`）电脑操控服务，既支持 **DeepSeek Harness** Desktop，也支持 **Antigravity、OpenClaw、Cursor、WorkBuddy、TRAE、Qoder** 等独立 MCP AI 客户端，并允许多个本机客户端同时连接同一个浏览器（按客户端与会话隔离标签页）。基础连接继续兼容桌面插件 `0.6.6+`（Chrome 应用商店 / 开发者模式）与 `0.6.7+`（Edge 加载项商店）；完整的 `0.2.0` 能力（多客户端同时连接与管道复用、三档权限模式、同源会话授权、任务级多标签借还、4 页签侧栏、A/B 类高危分级与隐私幕布、受信 UI 示教录制）需要搭配 **`dsh-computer-use-win` `0.7.0` 及以上版本**。在 DeepSeek Harness Desktop 安装插件或配置你的独立 MCP 客户端后，开启「浏览器扩展」并在浏览器工具栏点击扩展图标即可查看已连接的客户端状态。[Windows 桌面版下载](https://github.com/anywhere-labs/dsh-desktop/releases) · [插件安装和版本说明](https://github.com/Yu-tao-Li/dsh-computer-use-win)
 
 浏览器扩展 `0.2.0` 仅通过当前 Windows 用户的原生消息宿主（`extension-host`）与本机命名管道建立双向 HMAC 鉴权连接。扩展不含任何远程代码，**零动态 JS 执行**（不使用 `eval` 或 `new Function`），且保持 `incognito: "not_allowed"`（绝不访问无痕 / InPrivate 窗口）。商店版本安装时，对应商店分配的扩展 ID 须列在本机通信组件的允许来源白名单中。
 
 ### 权限清单披露（扩展 `0.2.0`）
 
-- **7 项必填权限（与 `0.1.2` 完全一致，零新增必填权限）：**
+- **7 项必填权限：**
   - `debugger`：仅在 DSH 执行任务时附着到你已授权或 DSH 新开的标签页，用于读取页面结构、可见区域截图与执行包内预置动作；空闲或停止后自动释放。
   - `nativeMessaging`：与同一台 Windows 电脑上的本地 `dsh-computer-use-win` 通信宿主交换消息（由其通过当前用户命名管道向本机 DSH Desktop 及独立 MCP 客户端提供多路复用桥接）。
   - `tabs`：发现符合条件的普通非无痕标签页（发往本机前自动去除查询参数、片段与内嵌凭据），并配合导航核验与任务级标签借还。
   - `storage`：在浏览器本地保存控制开关、随机配置标识、三档权限设置、受信 HTTPS 站点列表及短周期会话租约。
   - `tabGroups`：将任务新开的标签页按客户端归入可视化标签组（如蓝色「DSH」标签组或其他客户端的专属彩色标签组），方便与个人标签页区分。
-  - `sidePanel`：呈现 4 页签伴侣侧边栏（**实时任务 / 示教录制 / 资料库 / 权限与诊断**）。
+  - `sidePanel`：呈现 4 页签侧栏（**实时任务 / 示教录制 / 资料库 / 权限与诊断**）。
   - `alarms`：用于 MV3 Service Worker 唤醒后的轻量租约过期清理、巡检与重连定时。
 - **7 项可选权限（默认未授予，仅在你主动开启对应功能并经浏览器弹窗确认后生效）：**
   - `bookmarks`、`history`、`sessions`、`topSites`、`downloads`：用于「资料库」页签内的本地按需查找；结果仅在浏览器内展示，除非你本地预览并手动点击「分享所选结果」。
@@ -122,8 +122,8 @@ For questions about this notice, use the project's public issue tracker. Share n
 
 - **连接与标签页列表**：扩展向本机通信组件提供浏览器类型、扩展版本及随机生成的配置标识。执行标签发现时，仅上报普通非无痕标签页的标题、来源与路径，并提前剔除查询参数、URL 片段和内嵌用户名/密码。
 - **网页任务执行**：获准操作某标签页后，本机组件发送动作名与参数，扩展通过 `chrome.debugger` 仅执行包内预置的静态动作并返回结果（可能含网址、页面结构文字、可见区域截图与交互回执）。转发的网络事件仅含请求 ID 与资源类型，不含 Cookie、认证头或请求/响应正文。需要上传文件时须由你在浏览器文件选择器中亲选，商店版扩展拒绝按本地路径直接上传。
-- **伴侣侧栏、右键预览与示教录制（`0.2.0`）**：
-  - 4 页签伴侣侧栏（**实时任务 / 示教录制 / 资料库 / 权限与诊断**）全部在本地浏览器与本地 DSH 间运行；「权限与诊断」页签中的只读 `webMcpTools` 发现卡片仅展示站点声明的工具元数据，不执行页面任意脚本。
+- **侧栏、右键预览与示教录制（`0.2.0`）**：
+  - 4 页签侧栏（**实时任务 / 示教录制 / 资料库 / 权限与诊断**）全部在本地浏览器与本地服务间运行；「权限与诊断」页签中的只读 `webMcpTools` 发现卡片仅展示站点声明的工具元数据，不执行页面任意脚本。
   - 右键选区预览先在本地暂存，经你核对点击发送后才以 `untrustedPageText` 标记进入 DSH。
   - **示教录制**（仅可在受信的「示教录制」页签内对单个已授权标签页受控启停）仅采集结构化控件定位与步骤类型，**严禁读取、记录或保存输入明文、密码、验证码或支付信息**；页面发生跨源跳转时自动停止录制，录制期间拦截所有 AI 自动输入。
 - **本地存储（`chrome.storage.local` 与 `chrome.storage.session`）**：
@@ -138,7 +138,7 @@ For questions about this notice, use the project's public issue tracker. Share n
 
 ### 如何控制
 
-- 打开扩展工具栏弹窗或 4 页签伴侣侧栏（支持 `Ctrl+K` / `/` 快捷面板）即可随时查看连接状态、切换权限档位、查看/收回已借用标签页或点击「立即重连」。
+- 打开扩展工具栏弹窗或 4 页签侧栏（支持 `Ctrl+K` / `/` 快捷面板）即可随时查看连接状态、切换权限档位、查看/收回已借用标签页或点击「立即重连」。
 - DSH 接入标签页期间，浏览器地址栏下方会显示原生调试提示条，页面内以不可点击、鼠标穿透的蓝色指示器标出当前操作位置。
 - 在弹窗或侧栏点「停止」会立即中止本轮操作；点浏览器原生调试提示栏里的「取消」不仅会立即释放标签页并中止任务，还会触发**持久安全锁定**，阻止后续自动重新附着，直到你在扩展菜单里主动点击「解除锁定并恢复连接」。
 - 关闭「允许 DSH 控制这个浏览器」可断开连接并在重启后保持暂停；你也可以在 DSH 插件设置中关闭「浏览器扩展」，或在浏览器扩展管理页中直接移除扩展（移除时清除所有扩展本地存储）。

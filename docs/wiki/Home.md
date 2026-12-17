@@ -1,8 +1,8 @@
-# Windows Computer Use (`dsh-computer-use-win` `v0.7.0`)
+# Windows Computer Use (`dsh-computer-use-win` `v0.7.1`)
 
 This wiki documents `dsh-computer-use-win`, an open-source Windows desktop and browser MCP server for DeepSeek Harness (DSH) and 22+ Windows AI Harnesses (official website: [computeruse.win](https://computeruse.win/)). The runtime uses built-in Windows PowerShell 5.1 with no npm runtime dependencies.
 
-- [Architecture](architecture.md): desktop UIA/MSAA, Raw BGRA OCR, Chrome/Edge Browser Connector (`0.1.2` live in stores; `0.2.0` submitted with this release), cross-lane synergy, multi-harness isolation, and DSH `0.3.0-rc.3` engine mutual exclusion.
+- [Architecture](architecture.md): desktop UIA/MSAA, Raw BGRA OCR, Edge/Chrome/Firefox Browser Connector `0.2.0`, cross-lane synergy, multi-harness isolation, and DSH `0.3.0-rc.3` engine mutual exclusion.
 - [MCP tools](mcp-tools.md): published tool contracts, parameters, `expectEffect`, `batch` (`collectObservations`, `parallel`, `precondition`, `scopeEnvelope`), workflows, and site recipes (`tools/list` is authoritative).
 - [App technology matrix](app-technology-matrix.md): UIA/MSAA/COM/Qt provider differences across Win11 apps, Office/WPS, Electron, and pure-bitmap VM/RDP windows (`grid: "coords"`).
 - [Safety](safety.md): non-bypassable `hardGate`, password/OTP takeover, CaMeL taint, memory firewall, artifact/path fences, and standalone / DSH `0.3.0` boundaries.

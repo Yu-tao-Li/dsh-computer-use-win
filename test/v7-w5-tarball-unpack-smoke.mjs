@@ -299,7 +299,7 @@ try {
 
   const unpackedPkgJson = JSON.parse(readFileSync(path.join(unpackedPkg, 'package.json'), 'utf8'));
   assert.equal(unpackedPkgJson.name, 'dsh-computer-use-win');
-  assert.equal(unpackedPkgJson.version, '0.7.0');
+  assert.equal(unpackedPkgJson.version, repoPkg.version);
   console.log(`PASS step 1: packed & unpacked ${expectedTarballName} (${tarballBuf.length} bytes)`);
 
   // ==========================================================================
@@ -348,7 +348,7 @@ try {
   ];
   assert.ok(unpackedSet.has('scripts/native/manifest.json'), 'scripts/native/manifest.json missing');
   const nativeManifest = JSON.parse(readFileSync(path.join(unpackedPkg, 'scripts/native/manifest.json'), 'utf8'));
-  assert.equal(nativeManifest.version, '0.7.0', 'Native manifest version must be 0.7.0');
+  assert.equal(nativeManifest.version, repoPkg.version, `Native manifest version must be ${repoPkg.version}`);
   const manifestByFile = new Map(
     Object.values(nativeManifest.helpers || {}).map((info) => [`scripts/native/${info.file}`, info]),
   );
@@ -480,7 +480,7 @@ try {
   // ==========================================================================
   // 4. Live MCP stdio boot from unpacked directory: initialize + tools/list + wait
   // ==========================================================================
-  const live = await runMcpStdioSmoke(unpackedPkg, serverTempDir, '0.7.0', unpackedCatalog.TOOL_NAMES);
+  const live = await runMcpStdioSmoke(unpackedPkg, serverTempDir, repoPkg.version, unpackedCatalog.TOOL_NAMES);
   console.log(
     `PASS step 4: live unpacked MCP server booted cleanly (serverInfo.version=${live.serverVersion}, tools=${live.toolCount}, wait call OK)`,
   );
