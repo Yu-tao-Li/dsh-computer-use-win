@@ -53,6 +53,8 @@ const EXT_HOST_REASONS = new Set([
 ]);
 const EXT_LISTENER_STATES = new Set(['starting', 'listening', 'connected', 'retrying', 'error']);
 const EXT_LISTENER_ROLES = new Set(['primary', 'secondary']);
+const EXT_PIPE_ACL_STATUSES = new Set(['updated', 'already_allowed', 'already_standard', 'degraded']);
+const EXT_PIPE_ACL_CODE_RE = /^[a-z_]+(?::\d{1,5})?$/;
 const EXT_HANDSHAKE_REASONS = new Set(['hello_timeout', 'hello_invalid', 'secret_unreadable', 'auth_denied', 'policy_unsupported']);
 const EXT_NATIVE_HOST_ISSUES = new Set(['policy-blocked', 'launch-failed']);
 export const DESKTOP_VERSION_PATTERN = /^\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -350,6 +352,9 @@ export function sanitizeBrowserExtensionDiagnostics(raw) {
     const listener = { state: raw.listener.state };
     if (EXT_LISTENER_ROLES.has(raw.listener.role)) listener.role = raw.listener.role;
     if (typeof raw.listener.errorCode === 'string' && EXT_ERROR_CODES.has(raw.listener.errorCode)) listener.errorCode = raw.listener.errorCode;
+    if (EXT_PIPE_ACL_STATUSES.has(raw.listener.pipeAclStatus)) listener.pipeAclStatus = raw.listener.pipeAclStatus;
+    if (typeof raw.listener.pipeAclCode === 'string' && EXT_PIPE_ACL_CODE_RE.test(raw.listener.pipeAclCode)) listener.pipeAclCode = raw.listener.pipeAclCode;
+    if (typeof raw.listener.serverElevated === 'boolean') listener.serverElevated = raw.listener.serverElevated;
     if (typeof raw.listener.at === 'string' && EXT_ISO_TIME.test(raw.listener.at)) listener.at = raw.listener.at;
     out.listener = listener;
   }

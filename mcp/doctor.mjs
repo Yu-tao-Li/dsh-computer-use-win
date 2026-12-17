@@ -1360,7 +1360,9 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
   const hostElevated = typeof hostStatus.elevated === 'boolean' ? hostStatus.elevated : null;
   const serverElevated = typeof raw.serverElevated === 'boolean'
     ? raw.serverElevated
-    : (typeof context.serverElevated === 'boolean' ? context.serverElevated : null);
+    : (typeof listener.serverElevated === 'boolean' ? listener.serverElevated : null);
+  const pipeAclStatus = typeof listener.pipeAclStatus === 'string' && listener.pipeAclStatus ? listener.pipeAclStatus : null;
+  const pipeAclCode = typeof listener.pipeAclCode === 'string' && listener.pipeAclCode ? listener.pipeAclCode : null;
   const nativeHostIssue = typeof raw.nativeHostIssue === 'string'
     ? raw.nativeHostIssue
     : (typeof extHost.nativeHostIssue === 'string' ? extHost.nativeHostIssue : null);
@@ -1494,6 +1496,8 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
     ...(win32Error !== null ? { win32Error } : {}),
     ...(hostElevated !== null ? { hostElevated } : {}),
     ...(serverElevated !== null ? { serverElevated } : {}),
+    ...(pipeAclStatus ? { pipeAclStatus } : {}),
+    ...(pipeAclCode ? { pipeAclCode } : {}),
     ...(nativeHostIssue ? { nativeHostIssue } : {}),
     ...(fallbackToNodeHost ? { fallbackToNodeHost: true } : {}),
     ...(fallbackModeRaw ? { fallbackMode: fallbackModeRaw } : {}),
@@ -2609,7 +2613,6 @@ export async function runFourLayerDoctor(
     desktopTarget: typeof layer1?.facts?.desktopTarget === 'string' ? layer1.facts.desktopTarget : 'quiet',
     inWsl: Boolean(wsl2?.applicable) || raw1?.data?.inWsl === true,
     locale: effectiveLocale,
-    ...(typeof layer1?.facts?.elevated === 'boolean' ? { serverElevated: layer1.facts.elevated } : {}),
     ...(Number.isFinite(doctorNowMs) ? { now: doctorNowMs } : {}),
     ...(storageAcl ? { storageAcl } : {}),
     ...(extensionHostTop ? { extensionHost: extensionHostTop } : {}),

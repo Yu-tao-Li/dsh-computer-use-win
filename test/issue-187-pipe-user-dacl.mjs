@@ -11,10 +11,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { BrowserLane } from '../mcp/browser.mjs';
 import { serveExtension } from '../mcp/browser-extension.mjs';
 import { compileWithCsc, cscPath } from '../mcp/browser-extension-install.mjs';
 import { browserExtensionDiagnostics, sanitizeBrowserExtensionDiagnostics } from '../mcp/diagnostics.mjs';
 import { runFourLayerDoctor } from '../mcp/doctor.mjs';
+import { createHostDoctorProbes } from '../mcp/dsh-plugin.mjs';
+import { normalizeSettings } from '../mcp/settings.mjs';
+import { TakeoverControl } from '../mcp/takeover.mjs';
 import { makePrivateTemp } from './private-temp.mjs';
 
 assert.equal(process.platform, 'win32', 'Issue #187 Windows named-pipe DACL suite requires Windows');
@@ -36,44 +40,15 @@ const BROAD_WRITE_BITS = 0x000D0116; // FILE_WRITE_DATA | FILE_CREATE_PIPE_INSTA
 
 function buildPs51Env(baseEnv = process.env, overrides = {}) {
   const merged = {};
-  let rawModulePath = '';
   for (const [key, value] of Object.entries(baseEnv || {})) {
-    if (value === undefined) continue;
-    if (/^psmodulepath$/i.test(key)) {
-      rawModulePath = rawModulePath ? `${rawModulePath};${value}` : String(value);
-      continue;
-    }
-    merged[key] = value;
+    if (value !== undefined && !/^psmodulepath$/i.test(key)) merged[key] = value;
   }
   for (const [key, value] of Object.entries(overrides || {})) {
-    if (/^psmodulepath$/i.test(key)) {
-      rawModulePath = value == null ? '' : String(value);
-      continue;
-    }
     if (value === undefined) delete merged[key];
     else merged[key] = value;
   }
   const systemRoot = merged.SystemRoot || process.env.SystemRoot || 'C:\\Windows';
-  const winPs51Modules = path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules');
-  const seen = new Set();
-  const cleaned = [];
-  for (const part of rawModulePath.split(';')) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    const norm = trimmed.replace(/\//g, '\\').replace(/\\+$/, '');
-    if (/\\powershell\\7(?:[-.][^\\]*)?(?:\\|$)/i.test(norm)
-      || /\\(?:documents|program files(?: \(x86\))?|programdata)\\powershell\\modules(?:\\|$)/i.test(norm)
-      || /(?:^|\\)powershell\\modules(?:\\|$)/i.test(norm)) {
-      continue;
-    }
-    const key = norm.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    cleaned.push(trimmed);
-  }
-  const winKey = winPs51Modules.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
-  if (!seen.has(winKey)) cleaned.push(winPs51Modules);
-  merged.PSModulePath = cleaned.join(';');
+  merged.PSModulePath = path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules');
   return merged;
 }
 
@@ -603,8 +578,9 @@ try {
 
     await until(() => server.broker.role === 'primary');
     const aclRes = await server.pipeAclReady;
-    assert.deepEqual(aclRes, { ok: true, status: 'updated' }, `Expected elevated primary pipe DACL updated, got ${JSON.stringify(aclRes)}`);
-    assert.deepEqual(server.pipeAclState, { ok: true, status: 'updated' });
+    assert.deepEqual(aclRes, { ok: true, status: 'updated', serverElevated: true }, `Expected elevated primary pipe DACL updated, got ${JSON.stringify(aclRes)}`);
+    assert.deepEqual(server.pipeAclState, { ok: true, status: 'updated', serverElevated: true });
+    assert.ok(statuses.some(s => s.state === 'pipe_acl' && s.pipeAclStatus === 'updated' && s.serverElevated === true), 'Primary must report pipe_acl fact update');
 
     // Inspect exact DACL & SACL/MIC
     const info = await inspectPipe(pipe);
@@ -623,7 +599,7 @@ try {
 
     // Idempotency: re-running harden script on already-hardened pipe must return already_allowed without rewriting
     const secondHarden = await execHardenScript(pipe, process.pid);
-    assert.deepEqual(secondHarden, { ok: true, status: 'already_allowed' });
+    assert.deepEqual(secondHarden, { ok: true, status: 'already_allowed', elevated: true });
 
     // Foreign restricted principal (Everyone + Restricted, no user SID match) MUST still get Win32 Error 5
     const foreignRc = Number((await runHarnessPs(`Write-Output ([PipeAclTestHarness]::TryOpenAsForeignPrincipal(${psQ(pipe)}))`)).split(/\r?\n/).filter(Boolean).pop());
@@ -737,7 +713,7 @@ try {
     const stdExit = await runMediumProcess(nodeExe, `"${stdScript}"`, 20000);
     const stdRes = JSON.parse(await readFile(stdOut, 'utf8'));
     assert.equal(stdExit, 0, `Standard->Standard Medium IL server test failed: ${JSON.stringify(stdRes)}`);
-    assert.deepEqual(stdRes.acl, { ok: true, status: 'already_standard' }, 'Non-elevated server must short-circuit to already_standard without rewriting DACL');
+    assert.deepEqual(stdRes.acl, { ok: true, status: 'already_standard', serverElevated: false }, 'Non-elevated server must short-circuit to already_standard without rewriting DACL');
     assert.equal(stdRes.connected, true);
     summary.standardToStandard = stdRes;
   }
@@ -753,7 +729,7 @@ try {
     const before = await inspectPipe(pipe);
     if (runningElevated) {
       const res = await execHardenScript(pipe, process.pid + 77777);
-      assert.deepEqual(res, { ok: false, status: 'degraded', code: 'pid_mismatch' });
+      assert.deepEqual(res, { ok: false, status: 'degraded', code: 'pid_mismatch', elevated: true });
     } else {
       const res = await execHardenScript(pipe, process.pid + 77777);
       assert.equal(res.status, 'already_standard');
@@ -778,7 +754,7 @@ try {
 
     if (runningElevated) {
       const res = await execHardenScript(pipe, process.pid);
-      assert.deepEqual(res, { ok: false, status: 'degraded', code: 'explicit_deny_preserved' });
+      assert.deepEqual(res, { ok: false, status: 'degraded', code: 'explicit_deny_preserved', elevated: true });
     }
     const after = await inspectPipe(pipe);
     assert.equal(after.sddl, before.sddl, 'Explicit Deny ACE must remain completely intact');
@@ -797,135 +773,328 @@ try {
     await new Promise((resolve, reject) => srv.once('error', reject).listen(pipe, resolve));
     const res = await execHardenScript(pipe, process.pid, { WCU_DISABLE_PRECOMPILED: '1' });
     if (runningElevated) {
-      assert.deepEqual(res, { ok: false, status: 'degraded', code: 'precompiled_native_unavailable' });
+      assert.deepEqual(res, { ok: false, status: 'degraded', code: 'precompiled_native_unavailable', elevated: true });
     } else {
-      assert.deepEqual(res, { ok: true, status: 'already_standard' });
+      assert.deepEqual(res, { ok: true, status: 'already_standard', elevated: false });
     }
     srv.close();
     summary.dllUnavailableDegraded = res;
   }
 
   // =========================================================================
-  // 5. Fast close/reopen cancellation & zero late status overwrite
+  // 5. Fast close/reopen (both synchronous inside onStatus('listening') AND
+  //    mid-flight async abort) MUST never open or modify a same-PID successor pipe
   // =========================================================================
   {
-    const pipe = `\\\\.\\pipe\\wcu-i187-churn-${randomBytes(5).toString('hex')}`;
     const secretFile = path.join(root, 'churn-secret');
     await writeFile(secretFile, randomBytes(32));
 
+    // 5A. Synchronous close inside onStatus('listening') -> immediate same-PID net.Server reuse
+    const syncPipe = `\\\\.\\pipe\\wcu-i187-sync-reopen-${randomBytes(5).toString('hex')}`;
+    let syncSuccessorOpens = 0;
+    const syncSuccessor = net.createServer(s => { syncSuccessorOpens++; s.on('error', () => {}); s.end(); });
+    openServers.push(syncSuccessor);
+    let syncAclAtNotify = null;
+    let syncOldSrv;
+    const syncReopened = new Promise((resolve, reject) => {
+      syncOldSrv = serveExtension({
+        pipe: syncPipe,
+        secretFile,
+        onBrowser: () => {},
+        onStatus: st => {
+          if (st.state === 'listening') {
+            syncAclAtNotify = syncOldSrv.pipeAclReady;
+            syncOldSrv.close(() => {
+              syncSuccessor.once('error', reject).listen(syncPipe, resolve);
+            });
+          }
+        },
+      });
+      openServers.push(syncOldSrv);
+    });
+    await syncReopened;
+    const syncOldAcl = await syncAclAtNotify;
+    assert.deepEqual(syncOldAcl, { ok: false, status: 'aborted' }, 'Synchronous close in onStatus(listening) must return aborted on captured ready promise');
+    assert.equal(await syncOldSrv.pipeAclReady, syncOldAcl);
+    assert.equal(syncOldSrv.pipeAclState, null);
+    await sleep(300);
+    assert.equal(syncSuccessorOpens, 0, 'Same-PID successor pipe must receive 0 connections from synchronously closed generation');
+    const syncSuccessorInfo = await inspectPipe(syncPipe);
+    if (runningElevated) {
+      const userAces = syncSuccessorInfo.aces.filter(a => a.sid === syncSuccessorInfo.currentUserSid && a.type === 'AccessAllowed' && !a.inheritOnly);
+      assert.equal(userAces.length, 0, 'Same-PID successor raw elevated pipe DACL must remain untouched');
+    }
+    syncSuccessor.close();
+
+    // 5B. Mid-flight async close (after microtask spawned helper) -> helper must exit BEFORE pipe release
+    const midPipe = `\\\\.\\pipe\\wcu-i187-mid-reopen-${randomBytes(5).toString('hex')}`;
+    let midSuccessorOpens = 0;
+    const midSuccessor = net.createServer(s => { midSuccessorOpens++; s.on('error', () => {}); s.end(); });
+    openServers.push(midSuccessor);
     const statuses1 = [];
-    const srv1 = serveExtension({ pipe, secretFile, onBrowser: () => {}, onStatus: s => statuses1.push(s) });
+    const srv1 = serveExtension({ pipe: midPipe, secretFile, onBrowser: () => {}, onStatus: s => statuses1.push(s) });
     openServers.push(srv1);
     await until(() => srv1.broker.role === 'primary');
+    await sleep(25); // allow microtask to spawn the helper child process
     const pending1 = srv1.pipeAclReady;
-    srv1.close();
+    await new Promise((resolve, reject) => {
+      srv1.close(() => {
+        midSuccessor.once('error', reject).listen(midPipe, resolve);
+      });
+    });
     const res1 = await pending1;
-    assert.ok(res1 && typeof res1.status === 'string', 'Closing during pipe ACL helper must settle cleanly without rejection');
+    assert.ok(res1 && (res1.status === 'aborted' || res1.ok === true), `Mid-flight close must settle cleanly, got ${JSON.stringify(res1)}`);
     const statuses1Snapshot = statuses1.length;
+    await sleep(300);
+    assert.equal(midSuccessorOpens, 0, 'Mid-flight aborted helper must exit before pipe release so same-PID successor sees 0 opens');
+    if (runningElevated) {
+      const midInfo = await inspectPipe(midPipe);
+      const userAces = midInfo.aces.filter(a => a.sid === midInfo.currentUserSid && a.type === 'AccessAllowed' && !a.inheritOnly);
+      assert.equal(userAces.length, 0, 'Mid-flight aborted helper must NEVER modify same-PID successor pipe DACL');
+    }
+    midSuccessor.close();
+    assert.equal(statuses1.length, statuses1Snapshot, 'Closed generation must NEVER emit late status updates');
 
-    // Reopen on same pipe immediately
+    // 5C. Reopen serveExtension cleanly on a fresh pipe after churn
+    const reopenPipe = `\\\\.\\pipe\\wcu-i187-reopen-${randomBytes(5).toString('hex')}`;
     const statuses2 = [];
-    const srv2 = serveExtension({ pipe, secretFile, onBrowser: () => {}, onStatus: s => statuses2.push(s) });
+    const srv2 = serveExtension({ pipe: reopenPipe, secretFile, onBrowser: () => {}, onStatus: s => statuses2.push(s) });
     openServers.push(srv2);
     await until(() => srv2.broker.role === 'primary');
     const res2 = await srv2.pipeAclReady;
     assert.equal(res2.ok, true, `Reopened primary must harden cleanly, got ${JSON.stringify(res2)}`);
-    assert.equal(statuses1.length, statuses1Snapshot, 'Closed generation must NEVER emit late status updates');
     assert.equal(statuses2.filter(s => s.state === 'listening').length, 1);
     srv2.close();
-    summary.fastCloseReopen = { firstStatus: res1.status, secondStatus: res2.status };
+    summary.fastCloseReopen = { syncOldStatus: syncOldAcl.status, midOldStatus: res1.status, secondStatus: res2.status };
   }
 
   // =========================================================================
-  // 6. Doctor end-to-end regression: raw host-status-*.json -> diagnostics.mjs -> L2
+  // 6. Doctor end-to-end regression: REAL TakeoverControl.persist + REAL
+  //    browser-extension.json + REAL host-status-*.json -> createHostDoctorProbes -> L2
   // =========================================================================
   {
-    // 6A. sanitizeBrowserExtensionDiagnostics preserves strict boolean elevated and rejects non-booleans
+    // 6A. sanitizeBrowserExtensionDiagnostics preserves strict boolean elevated + listener pipeAcl metadata
     const sanBool = sanitizeBrowserExtensionDiagnostics({
+      listener: { state: 'listening', role: 'primary', pipeAclStatus: 'degraded', pipeAclCode: 'precompiled_native_unavailable', serverElevated: true, at: '2026-12-17T12:00:00.000Z' },
       hostStatus: { state: 'waiting', stage: 'connect', reason: 'access_denied', errorCode: 'EACCES', win32Error: 5, browser: 'edge', elevated: false, at: '2026-12-17T12:00:00.000Z' },
     });
     assert.equal(sanBool.hostStatus.elevated, false);
+    assert.equal(sanBool.listener.serverElevated, true);
+    assert.equal(sanBool.listener.pipeAclStatus, 'degraded');
+    assert.equal(sanBool.listener.pipeAclCode, 'precompiled_native_unavailable');
     const sanNonBool = sanitizeBrowserExtensionDiagnostics({
+      listener: { state: 'listening', role: 'primary', pipeAclStatus: 'bogus', pipeAclCode: 'bad code!', serverElevated: 'true' },
       hostStatus: { state: 'waiting', stage: 'connect', reason: 'access_denied', browser: 'edge', elevated: 'false', at: '2026-12-17T12:00:00.000Z' },
     });
-    assert.equal('elevated' in sanNonBool.hostStatus, false, 'Non-boolean elevated values must be dropped');
+    assert.equal('elevated' in sanNonBool.hostStatus, false, 'Non-boolean host elevated must be dropped');
+    assert.equal('serverElevated' in sanNonBool.listener, false, 'Non-boolean listener serverElevated must be dropped');
+    assert.equal('pipeAclStatus' in sanNonBool.listener, false);
+    assert.equal('pipeAclCode' in sanNonBool.listener, false);
 
-    // 6B. Full pipeline from real host-status-edge.json on disk through browserExtensionDiagnostics -> runFourLayerDoctor
-    const diagDir = realDeniedHostDir ?? path.join(root, 'diag-synth');
+    // 6B. REAL production data path via TakeoverControl.persist + createHostDoctorProbes + disk JSONs
+    const probeDir = path.join(root, 'real-doctor-probes');
+    await mkdir(probeDir, { recursive: true });
+    const runtime = {
+      configFile: path.join(probeDir, 'settings.json'),
+      stateFile: path.join(probeDir, 'state.json'),
+      browserExtension: {
+        secretFile: path.join(probeDir, 'secret'),
+        stateFile: path.join(probeDir, 'browser-extension.json'),
+      },
+    };
+    await writeFile(runtime.configFile, '{}', 'utf8');
+    await writeFile(path.join(probeDir, 'host-config.json'), '{}', 'utf8');
+    await writeFile(runtime.browserExtension.secretFile, randomBytes(32));
+    const tc = new TakeoverControl({ controlDir: probeDir, stateFile: runtime.stateFile, configFile: runtime.configFile, testMode: true });
+    tc.persist('issue187-probe');
+    const desired = normalizeSettings({ computerUseEnabled: true, browserEnabled: true, browserExtension: true });
     const fixedNow = Date.now();
-    if (!realDeniedHostDir) {
-      await mkdir(diagDir, { recursive: true });
-      await writeFile(path.join(diagDir, 'host-status-edge.json'), JSON.stringify({
-        at: new Date(fixedNow - 5000).toISOString(),
-        host: 'exe',
-        pid: 4242,
-        browser: 'edge',
-        state: 'waiting',
-        stage: 'connect',
-        reason: 'access_denied',
-        errorCode: 'EACCES',
-        win32Error: 5,
-        elevated: false,
-      }), 'utf8');
-    }
-    const extDiag = browserExtensionDiagnostics({ hostDir: diagDir, now: fixedNow });
-    assert.equal(extDiag.hostStatus?.elevated, false, 'browserExtensionDiagnostics must preserve boolean elevated from disk');
-    assert.equal(extDiag.hostStatus?.stage, 'connect');
+    const nowIso = new Date(fixedNow - 2000).toISOString();
 
-    const runDoctorWith = async ({ locale = 'zh-CN', serverElevated = true, listener = { state: 'listening', role: 'primary' }, connectedBrowsers = [], hostStatusOverride = null, now = fixedNow } = {}) => {
-      const hostStatus = hostStatusOverride ?? extDiag.hostStatus;
+    const runRealProbeDoctor = async ({ listenerObj, hostStatusObj, locale = 'zh-CN', now = fixedNow }) => {
+      await writeFile(runtime.browserExtension.stateFile, JSON.stringify({ browsers: [], listener: listenerObj }), 'utf8');
+      await writeFile(path.join(probeDir, 'host-status-edge.json'), JSON.stringify(hostStatusObj), 'utf8');
+      const probes = createHostDoctorProbes({
+        root: probeDir,
+        runtime,
+        getDesired: () => desired,
+        getBridgeDiag: () => ({ registeredToolCount: 26 }),
+        getConnection: () => ({}),
+        getSelectionPending: () => 0,
+        getExtensionHostResult: () => null,
+      });
+      const desktopBackend = await probes.desktopBackend();
+      const extensionPipe = await probes.extensionPipe();
       return runFourLayerDoctor(
         {
-          desktopBackend: { bridgeState: 'connected', registeredTools: 26, elevated: serverElevated },
-          extensionPipe: { enabled: true, connected: connectedBrowsers.length > 0, connectedBrowsers, listener, hostStatus, secretReadable: true, configReadable: true },
-          extensionConnection: { enabled: true, connected: connectedBrowsers.length > 0, connectedBrowsers },
+          desktopBackend,
+          extensionPipe,
+          extensionConnection: { enabled: true, connected: false, connectedBrowsers: [] },
           targetProbe: { ok: true, activeTabs: 0 },
         },
         { locale, now: () => now, deps: { skipDefaultNativeCheck: true } },
       );
     };
 
-    // Positive match (zh + en): elevated primary + fresh non-elevated connect access_denied
-    const docZh = await runDoctorWith({ locale: 'zh-CN', serverElevated: true });
-    assert.equal(docZh.layers[1].code, 'PIPE_ACCESS_DENIED');
-    assert.equal(docZh.layers[1].facts.privilegeMismatchSuspected, true);
-    assert.equal(docZh.layers[1].facts.serverElevated, true);
-    assert.equal(docZh.layers[1].facts.hostElevated, false);
-    assert.match(docZh.layers[1].detail, /权限不一致/);
-    assert.match(docZh.layers[1].detail, /退出.*管理员/);
-    assert.doesNotMatch(docZh.layers[1].detail, /S-1-5-|deny-only/i);
+    const baseDeniedHost = realDeniedHostDir
+      ? JSON.parse(await readFile(path.join(realDeniedHostDir, 'host-status-edge.json'), 'utf8'))
+      : { at: nowIso, host: 'exe', pid: 4242, browser: 'edge', state: 'waiting', stage: 'connect', reason: 'access_denied', errorCode: 'EACCES', win32Error: 5, elevated: false };
 
-    const docEn = await runDoctorWith({ locale: 'en', serverElevated: true });
-    assert.equal(docEn.layers[1].code, 'PIPE_ACCESS_DENIED');
-    assert.equal(docEn.layers[1].facts.privilegeMismatchSuspected, true);
-    assert.match(docEn.layers[1].detail, /privilege mismatch/i);
-    assert.match(docEn.layers[1].detail, /never loosen pipe ACLs to Everyone or elevate the browser/i);
+    // Real 6B-0: Live BrowserLane (auto-starts serveExtension) -> browser-extension.json -> createHostDoctorProbes -> Doctor L2
+    {
+      const livePipe = `\\\\.\\pipe\\wcu-i187-lane-${randomBytes(5).toString('hex')}`;
+      const prevDisablePrecompiled = process.env.WCU_DISABLE_PRECOMPILED;
+      process.env.WCU_DISABLE_PRECOMPILED = '1';
+      let lane = null;
+      try {
+        lane = new BrowserLane({
+          enableBrokerMux: false,
+          env: {
+            ...process.env,
+            WCU_BROWSER_PROFILE: path.join(probeDir, 'agent-browser'),
+            WCU_BROWSER_EXTENSION_PIPE: livePipe,
+            WCU_BROWSER_EXTENSION_SECRET_FILE: runtime.browserExtension.secretFile,
+            WCU_BROWSER_EXTENSION_STATE_FILE: runtime.browserExtension.stateFile,
+          },
+        });
+        await until(() => lane.extensionServer?.broker?.role === 'primary');
+        openServers.push(lane.extensionServer);
+        await lane.extensionServer.pipeAclReady;
+        const persisted = JSON.parse(await readFile(runtime.browserExtension.stateFile, 'utf8'));
+        assert.equal(persisted.listener?.state, 'listening');
+        assert.equal(persisted.listener?.role, 'primary');
+        assert.equal(persisted.listener?.serverElevated, runningElevated);
+        if (runningElevated) {
+          assert.equal(persisted.listener?.pipeAclStatus, 'degraded');
+          assert.equal(persisted.listener?.pipeAclCode, 'precompiled_native_unavailable');
+          await writeFile(path.join(probeDir, 'host-status-edge.json'), JSON.stringify({ ...baseDeniedHost, elevated: false, at: nowIso }), 'utf8');
+          const liveProbes = createHostDoctorProbes({
+            root: probeDir,
+            runtime,
+            getDesired: () => desired,
+            getBridgeDiag: () => ({ registeredToolCount: 26 }),
+            getConnection: () => ({}),
+            getSelectionPending: () => 0,
+            getExtensionHostResult: () => null,
+          });
+          const liveDoc = await runFourLayerDoctor(
+            {
+              desktopBackend: await liveProbes.desktopBackend(),
+              extensionPipe: await liveProbes.extensionPipe(),
+              extensionConnection: { enabled: true, connected: false, connectedBrowsers: [] },
+              targetProbe: { ok: true, activeTabs: 0 },
+            },
+            { locale: 'zh-CN', now: () => fixedNow, deps: { skipDefaultNativeCheck: true } },
+          );
+          assert.equal(liveDoc.layers[1].code, 'PIPE_ACCESS_DENIED');
+          assert.equal(liveDoc.layers[1].facts.privilegeMismatchSuspected, true);
+          assert.equal(liveDoc.layers[1].facts.serverElevated, true);
+          assert.equal(liveDoc.layers[1].facts.pipeAclStatus, 'degraded');
+          assert.equal(liveDoc.layers[1].facts.pipeAclCode, 'precompiled_native_unavailable');
+        }
+      } finally {
+        if (prevDisablePrecompiled === undefined) delete process.env.WCU_DISABLE_PRECOMPILED;
+        else process.env.WCU_DISABLE_PRECOMPILED = prevDisablePrecompiled;
+        if (lane) {
+          lane._closing = true;
+          lane.extensionServer?.close();
+        }
+      }
+    }
 
-    // Guard 1: stale timestamp (>5 min) must NOT claim privilege mismatch
-    const docStale = await runDoctorWith({
-      hostStatusOverride: { ...extDiag.hostStatus, at: new Date(fixedNow - 10 * 60 * 1000).toISOString() },
+    // Real Guard A: state.json omits elevated & listener omits serverElevated -> unknown serverElevated (null) MUST NOT falsely match
+    const docUnknownHostFalse = await runRealProbeDoctor({
+      listenerObj: { state: 'listening', role: 'primary', at: nowIso },
+      hostStatusObj: { ...baseDeniedHost, elevated: false, at: nowIso },
+    });
+    assert.equal(docUnknownHostFalse.layers[1].code, 'PIPE_ACCESS_DENIED');
+    assert.equal(docUnknownHostFalse.layers[1].facts.serverElevated, undefined);
+    assert.equal(docUnknownHostFalse.layers[1].facts.privilegeMismatchSuspected, undefined);
+
+    // Real Guard B: unknown serverElevated + elevated host (true) MUST NOT falsely claim mismatch using L1 default false!
+    const docUnknownHostTrue = await runRealProbeDoctor({
+      listenerObj: { state: 'listening', role: 'primary', at: nowIso },
+      hostStatusObj: { ...baseDeniedHost, elevated: true, at: nowIso },
+    });
+    assert.equal(docUnknownHostTrue.layers[1].code, 'PIPE_ACCESS_DENIED');
+    assert.equal(docUnknownHostTrue.layers[1].facts.privilegeMismatchSuspected, undefined);
+
+    // Real Positive (zh + en): confirmed primary serverElevated:true + degraded pipeAcl written to browser-extension.json
+    const docRealPosZh = await runRealProbeDoctor({
+      locale: 'zh-CN',
+      listenerObj: { state: 'listening', role: 'primary', pipeAclStatus: 'degraded', pipeAclCode: 'precompiled_native_unavailable', serverElevated: true, at: nowIso },
+      hostStatusObj: { ...baseDeniedHost, elevated: false, at: nowIso },
+    });
+    assert.equal(docRealPosZh.layers[1].code, 'PIPE_ACCESS_DENIED');
+    assert.equal(docRealPosZh.layers[1].facts.privilegeMismatchSuspected, true);
+    assert.equal(docRealPosZh.layers[1].facts.serverElevated, true);
+    assert.equal(docRealPosZh.layers[1].facts.hostElevated, false);
+    assert.equal(docRealPosZh.layers[1].facts.pipeAclStatus, 'degraded');
+    assert.equal(docRealPosZh.layers[1].facts.pipeAclCode, 'precompiled_native_unavailable');
+    assert.match(docRealPosZh.layers[1].detail, /权限不一致/);
+    assert.match(docRealPosZh.layers[1].detail, /退出.*管理员/);
+    assert.doesNotMatch(docRealPosZh.layers[1].detail, /S-1-5-|deny-only/i);
+
+    const docRealPosEn = await runRealProbeDoctor({
+      locale: 'en',
+      listenerObj: { state: 'listening', role: 'primary', pipeAclStatus: 'degraded', pipeAclCode: 'precompiled_native_unavailable', serverElevated: true, at: nowIso },
+      hostStatusObj: { ...baseDeniedHost, elevated: false, at: nowIso },
+    });
+    assert.equal(docRealPosEn.layers[1].code, 'PIPE_ACCESS_DENIED');
+    assert.equal(docRealPosEn.layers[1].facts.privilegeMismatchSuspected, true);
+    assert.match(docRealPosEn.layers[1].detail, /privilege mismatch/i);
+    assert.match(docRealPosEn.layers[1].detail, /never loosen pipe ACLs to Everyone or elevate the browser/i);
+
+    // Real Guard C: stale timestamp (>5 min) must NOT claim privilege mismatch
+    const docStale = await runRealProbeDoctor({
+      listenerObj: { state: 'listening', role: 'primary', serverElevated: true, at: nowIso },
+      hostStatusObj: { ...baseDeniedHost, elevated: false, at: new Date(fixedNow - 10 * 60 * 1000).toISOString() },
     });
     assert.equal(docStale.layers[1].code, 'PIPE_ACCESS_DENIED');
     assert.equal(docStale.layers[1].facts.privilegeMismatchSuspected, undefined);
 
-    // Guard 2: secondary broker role must NOT claim L1 is the pipe primary
-    const docSecondary = await runDoctorWith({ listener: { state: 'connected', role: 'secondary' } });
+    // Real Guard D: secondary broker role must NOT claim L1/local listener is the pipe primary
+    const docSecondary = await runRealProbeDoctor({
+      listenerObj: { state: 'connected', role: 'secondary', serverElevated: true, at: nowIso },
+      hostStatusObj: { ...baseDeniedHost, elevated: false, at: nowIso },
+    });
     assert.equal(docSecondary.layers[1].code, 'PIPE_ACCESS_DENIED');
     assert.equal(docSecondary.layers[1].facts.privilegeMismatchSuspected, undefined);
 
-    // Guard 3: stage !== 'connect' (e.g. secret/config) must NOT claim privilege mismatch
-    const docSecretStage = await runDoctorWith({
-      hostStatusOverride: { ...extDiag.hostStatus, stage: 'secret' },
+    // Real Guard E: stage !== 'connect' (e.g. secret) must NOT claim privilege mismatch
+    const docSecretStage = await runRealProbeDoctor({
+      listenerObj: { state: 'listening', role: 'primary', serverElevated: true, at: nowIso },
+      hostStatusObj: { ...baseDeniedHost, stage: 'secret', elevated: false, at: nowIso },
     });
     assert.equal(docSecretStage.layers[1].facts.privilegeMismatchSuspected, undefined);
 
-    // Guard 4: same privilege level (both false) must NOT claim privilege mismatch
-    const docSamePriv = await runDoctorWith({ serverElevated: false });
+    // Real Guard F: same confirmed privilege level (both false) must NOT claim privilege mismatch
+    const docSamePriv = await runRealProbeDoctor({
+      listenerObj: { state: 'listening', role: 'primary', serverElevated: false, at: nowIso },
+      hostStatusObj: { ...baseDeniedHost, elevated: false, at: nowIso },
+    });
     assert.equal(docSamePriv.layers[1].code, 'PIPE_ACCESS_DENIED');
     assert.equal(docSamePriv.layers[1].facts.privilegeMismatchSuspected, undefined);
 
-    // Guard 5: same browser already connected must NOT claim privilege mismatch
-    const docAlreadyConn = await runDoctorWith({ connectedBrowsers: [{ app: 'edge', extensionVersion: '0.2.0' }] });
+    // Real Guard G: same browser already connected must NOT claim privilege mismatch
+    const extDiagAlready = browserExtensionDiagnostics({ hostDir: probeDir, stateFile: runtime.browserExtension.stateFile, now: fixedNow });
+    const docAlreadyConn = await runFourLayerDoctor(
+      {
+        desktopBackend: { bridgeState: 'connected', registeredTools: 26 },
+        extensionPipe: {
+          enabled: true,
+          connected: true,
+          connectedBrowsers: [{ app: 'edge', extensionVersion: '0.2.0' }],
+          listener: { state: 'listening', role: 'primary', serverElevated: true, at: nowIso },
+          hostStatus: { ...extDiagAlready.hostStatus, elevated: false, at: nowIso },
+          secretReadable: true,
+          configReadable: true,
+        },
+        extensionConnection: { enabled: true, connected: true, connectedBrowsers: [{ app: 'edge', extensionVersion: '0.2.0' }] },
+        targetProbe: { ok: true, activeTabs: 0 },
+      },
+      { locale: 'zh-CN', now: () => fixedNow, deps: { skipDefaultNativeCheck: true } },
+    );
     assert.equal(docAlreadyConn.layers[1].facts.privilegeMismatchSuspected, undefined);
 
     summary.doctorMismatchGuards = true;

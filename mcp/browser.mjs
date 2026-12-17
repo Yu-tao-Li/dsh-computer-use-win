@@ -10696,6 +10696,16 @@ export class BrowserLane {
             ...(status.errorCode ? { errorCode: status.errorCode } : {}),
             at: status.at,
           };
+        } else if (status?.state === 'pipe_acl') {
+          if (this.extensionListener?.state !== 'listening' || this.extensionListener?.role !== 'primary') {
+            return;
+          }
+          this.extensionListener = {
+            ...this.extensionListener,
+            ...(status.pipeAclStatus ? { pipeAclStatus: status.pipeAclStatus } : {}),
+            ...(status.pipeAclCode ? { pipeAclCode: status.pipeAclCode } : {}),
+            ...(typeof status.serverElevated === 'boolean' ? { serverElevated: status.serverElevated } : {}),
+          };
         } else if (
           status?.state === 'listening'
           || status?.state === 'retrying'
