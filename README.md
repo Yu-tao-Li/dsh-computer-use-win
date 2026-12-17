@@ -63,14 +63,14 @@
 
 #### 1.3 在其他 AI 客户端（多 Harness）中使用
 
-除 DSH 外，本包也可作为标准本地 `stdio` MCP 服务接入其他 Windows AI 客户端（需 Node.js 22+）。可在官网 [**多端接入向导 ↗**](https://computeruse.win/zh/integrations/) 选择客户端获取配置，或安装可选配置工具包 `dsh-computer-use-win-harnesses`（默认不随 DSH 安装，配置后可随时卸载，也可在 DSH **设置 → 电脑操控 → 高级 → 在其他 AI 客户端中使用** 按需下载校验）：
+除 DSH 外，本包也可作为标准本地 `stdio` MCP 服务接入其他 Windows AI 客户端（需 Node.js 22+）。可在官网 [**多端接入向导 ↗**](https://computeruse.win/zh/integrations/) 选择客户端获取配置，或使用单包内置的按需配置命令 `wcu-install`（随本包一同分发但**默认完全不加载、不探测也不修改其他客户端**，仅在你显式运行命令时生效；也可在 DSH **设置 → 电脑操控 → 高级 → 在其他 AI 客户端中使用** 查看命令并复制提示词）：
 
 - **独立模式功能**：启动后自动连接本地 Chrome / Edge 浏览器连接扩展 `0.2.0` 并在扩展界面显示当前客户端名称；支持本机 Web 设置页（`wcu-settings web`）、按客户端显示名称的思考与操作浮窗以及按实例停止（`#179`）。
 - **Antigravity 插件**：可通过 `wcu-install plugin antigravity --prefer-external-browser on` 安装原生插件，并设置优先操作外部已登录浏览器。
 
 ```powershell
-# 1. 在同一全局 npm prefix 下安装主运行时与可选多端配置工具
-npm install -g dsh-computer-use-win dsh-computer-use-win-harnesses
+# 1. 全局安装单一 npm 包（同时提供 wcu-mcp、wcu-settings、wcu-install）
+npm install -g dsh-computer-use-win
 
 # 2. 探测本机客户端、预览变更并写入配置（按 WCU_HARNESS_ID 隔离数据目录）
 wcu-install detect
@@ -156,7 +156,7 @@ wcu-settings check-update
 
 | 类别 | 说明（`v0.7.0`） |
 |---|---|
-| 多客户端与 DSH `0.3.0` | 原生 DSH 插件（支持与 DSH `0.3.0-rc.3` 官方内置操控按对话**二选一互斥切换**，`#168`）+ 可选 `dsh-computer-use-win-harnesses`（22+ 款客户端）、本机 Web 设置页与扩展自动连接 |
+| 多客户端与 DSH `0.3.0` | 原生 DSH 插件（支持与 DSH `0.3.0-rc.3` 官方内置操控按对话**二选一互斥切换**，`#168`）+ 单包内置按需 `wcu-install`（22+ 款客户端，默认不运行）、本机 Web 设置页与扩展自动连接 |
 | 桌面与浏览器协同 | `$artifact:` 文件桥（SHA-256 / TOCTOU 校验，拒绝 45 类可执行/宏后缀）、双向 `$snippet:` 数据传递、`print_to_pdf`、原生系统弹窗焦点互斥锁与跨端乒乓熔断 |
 | 浏览器与扩展 `0.2.0` | 三档权限与同源会话授权、4 页签侧栏、富文本与现代组件操作、`batch.collectObservations` 只读多步采集、多对话标签页并发与任务级借用最多 20 个标签；未连扩展时回退 **DSH 专用浏览器**（含实验性 Firefox WebDriver BiDi） |
 | 桌面、视觉与压缩 | UIA 紧凑大纲 + 静态外框/`@repeat(N)` 折叠、Raw BGRA WinRT OCR、Set-of-Mark `[1]..[60]`、**像素坐标标尺网格 `grid: "coords"`（`#165`）**、WPS / Office / 资源管理器结构化摘录与可选本机 OmniParser |
@@ -196,7 +196,7 @@ wcu-settings check-update
 | **工作方式** | 桌面操控（少打扰）· 工具加载（全部 26） | 少打扰 / 前台操作 / 虚拟机（Hyper-V、WSB、VirtualBox 7.2+、WinRM）；工具加载支持全部 26 / 精简 12 / 懒启动 1 / 自定义 |
 | **网页与浏览器** | 浏览器连接扩展 `0.2.0`（开，推荐）· 远程调试（关）· 专用窗口（开）· 保留登录（关） | 优先连接本地 Edge / Chrome 扩展；**DSH 专用浏览器**支持 Chrome / Edge / Firefox（实验）/ Chrome++ 等自定义路径及白名单登录隔离 |
 | **接管提示与停止** | 边缘与提示条 / 鼠标高亮 / 缩小窗口 / 思考浮窗（均开）· 防休眠（关） | 支持预览、调整浮窗、自定义停止键、原文 / AI 总结与长任务防休眠（仅阻止系统睡眠，不强迫亮屏） |
-| **更新与高级** | 自动检查（开）· 自动更新（关）· 本机识别图标（关）· 已学到的内容 / 其他 AI 客户端 | 直连 npm 检查更新；按需配置 OmniParser、管理工作流/配方/经验，以及按需下载多端配置工具包 |
+| **更新与高级** | 自动检查（开）· 自动更新（关）· 本机识别图标（关）· 已学到的内容 / 其他 AI 客户端 | 直连 npm 检查更新；按需配置 OmniParser、管理工作流/配方/经验，以及查看多端按需接入引导与提示词 |
 
 #### 5.2 急停、人工交接与安全限制
 
@@ -348,14 +348,14 @@ Requires a Windows PC with DSH Desktop installed (uses built-in Windows PowerShe
 
 #### 1.3 Using with Other AI Harnesses (22+ Clients)
 
-Outside DSH, this package runs as a standard local `stdio` MCP server for other Windows AI clients (Node.js 22+). Use the web config picker at [**computeruse.win/integrations ↗**](https://computeruse.win/integrations/), or install the optional setup CLI `dsh-computer-use-win-harnesses` (not bundled with DSH; removable after setup; also downloadable on demand in DSH **Settings → Computer Use → Advanced → Use in other AI clients**):
+Outside DSH, this package runs as a standard local `stdio` MCP server for other Windows AI clients (Node.js 22+). Use the web config picker at [**computeruse.win/integrations ↗**](https://computeruse.win/integrations/), or run the bundled opt-in `wcu-install` CLI (shipped inside the same package but **never loaded, run, or probing other clients by default**; commands and a copyable DSH setup prompt are also shown under DSH **Settings → Computer Use → Advanced → Use in other AI clients**):
 
 - **Standalone features:** Automatically connects to local Chrome / Edge Browser Connector `0.2.0` and displays the connected client name in the extension UI; includes a local Web Settings UI (`wcu-settings web`), overlays labeled with the active client name, and per-instance stopping (`#179`).
 - **Antigravity plugin:** Run `wcu-install plugin antigravity --prefer-external-browser on` to install the native plugin and prioritize your signed-in external browser.
 
 ```powershell
-# 1. Install the runtime and optional setup CLI in the same global npm prefix
-npm install -g dsh-computer-use-win dsh-computer-use-win-harnesses
+# 1. Install the single npm package globally (provides wcu-mcp, wcu-settings, and wcu-install)
+npm install -g dsh-computer-use-win
 
 # 2. Detect local clients, preview changes, and configure (isolated per WCU_HARNESS_ID)
 wcu-install detect
@@ -441,7 +441,7 @@ Open **Computer Use** on the left for **scene presets**, view density, **Connect
 
 | Area | How `v0.7.0` handles it |
 |---|---|
-| Multi-harness & DSH `0.3.0` | Native DSH plugin (**mutually exclusive CUWin Plugin vs. DSH Official choice per chat** on DSH `0.3.0-rc.3`, `#168`) + optional `dsh-computer-use-win-harnesses` (22+ clients), local `wcu-settings web`, and extension auto-connect |
+| Multi-harness & DSH `0.3.0` | Native DSH plugin (**mutually exclusive CUWin Plugin vs. DSH Official choice per chat** on DSH `0.3.0-rc.3`, `#168`) + bundled opt-in `wcu-install` (22+ clients, idle by default), local `wcu-settings web`, and extension auto-connect |
 | Cross-lane synergy | `$artifact:` verified file bridge (SHA-256 / TOCTOU, blocking 45 executable/macro extensions), bidirectional `$snippet:` data handoffs, `print_to_pdf`, OS dialog focus mutex, and ping-pong breaker |
 | Browser & Connector `0.2.0` | 3-tier access + same-origin session grants, 4-tab side panel, rich-text/SaaS interactions, `batch.collectObservations` multi-step collection, multi-conversation tab concurrency, up to 20 borrowed tabs; automatic fallback to **DSH browser** (incl. experimental Firefox WebDriver BiDi) |
 | Desktop, vision & efficiency | Compact UIA outlines + static-chrome/`@repeat(N)` folding, Raw BGRA WinRT OCR, Set-of-Mark `[1]..[60]`, **pixel coordinate grid `grid: "coords"` (`#165`)**, WPS / Office / Explorer excerpts, and optional local OmniParser |

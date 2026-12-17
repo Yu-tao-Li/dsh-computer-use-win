@@ -931,7 +931,7 @@ try {
         detectActivePreset: () => null,
       },
       __WCU_BUILD_PLUGIN_VERSION__: '0.7.0',
-      __WCU_BUILD_harnessKitManifest__: (await import('../mcp/harness-kit-manifest.mjs')).HARNESS_KIT_MANIFEST,
+      __WCU_BUILD_harnessCatalog__: (await import('../mcp/harness-catalog.mjs')).HARNESS_CATALOG,
       __WCU_BUILD_allToolNames__: ['wait', 'wait_for', 'click', 'type_text', 'accessibility_tree', 'screenshot'],
       __WCU_BUILD_toolGroups__: {},
       __WCU_BUILD_liteToolNames__: [],

@@ -1,6 +1,5 @@
 // Narrow versioned read-only runtime contract exported by `dsh-computer-use-win`
-// (`dsh-computer-use-win/harness-runtime`) for the optional `dsh-computer-use-win-harnesses`
-// setup kit (`wcu-install`).
+// (`dsh-computer-use-win/harness-runtime`) for the opt-in bundled `wcu-install` CLI.
 // Intentionally imports ZERO DSH host or Electron modules so it loads cleanly in plain Node 22+.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';

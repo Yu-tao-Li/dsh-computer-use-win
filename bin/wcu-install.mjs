@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { runCli } from '../lib/install-harness.mjs';
+import { runCli } from '../harness/install-harness.mjs';
 
 try {
   process.exitCode = await runCli(process.argv.slice(2));

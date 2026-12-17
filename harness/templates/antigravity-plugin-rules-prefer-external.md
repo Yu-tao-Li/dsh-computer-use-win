@@ -1,6 +1,6 @@
 # Windows Computer Use (`wincu`) — External Browser Priority (Active)
 
-Managed by `dsh-computer-use-win-harnesses` (`wcu-settings web --harness antigravity` / `wcu-install settings antigravity`).
+Managed by `dsh-computer-use-win` (`wcu-settings web --harness antigravity` / `wcu-install settings antigravity`).
 
 ## 1. Prefer User's External Local Browser (Edge / Chrome) via `wincu`
 

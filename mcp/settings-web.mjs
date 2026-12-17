@@ -229,74 +229,50 @@ function isInsideOrSameDir(baseDir, candidatePath) {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
-function verifySiblingKitEntryBeforeImport(kitDir, { expectedParentDir = null, expectedRepoRoot = null } = {}) {
-  const kitSt = lstatSync(kitDir, { throwIfNoEntry: false });
-  if (!kitSt || kitSt.isSymbolicLink() || !kitSt.isDirectory()) return null;
-  const realKitDir = realpathSync.native(kitDir);
-  if (/[/\\]\.pnpm[/\\]/i.test(realKitDir)) return null;
-  if (expectedParentDir) {
-    if (path.dirname(realKitDir).toLowerCase() !== expectedParentDir.toLowerCase()) return null;
-    if (path.basename(realKitDir).toLowerCase() !== 'dsh-computer-use-win-harnesses') return null;
-  }
-  if (expectedRepoRoot) {
-    if (!isInsideOrSameDir(expectedRepoRoot, realKitDir)) return null;
-  }
-  const pkgPath = path.join(realKitDir, 'package.json');
+function verifyBundledHarnessEntryBeforeImport(realRoot) {
+  const pkgPath = path.join(realRoot, 'package.json');
   const pkgSt = lstatSync(pkgPath, { throwIfNoEntry: false });
   if (!pkgSt || pkgSt.isSymbolicLink() || !pkgSt.isFile()) return null;
-  const kitPkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
-  if (kitPkg?.name !== 'dsh-computer-use-win-harnesses') return null;
-  if (typeof kitPkg?.version !== 'string' || !kitPkg.version.trim()) return null;
-  if (kitPkg?.exports?.['.'] !== './lib/install-harness.mjs') return null;
-  const entryPath = path.join(realKitDir, 'lib', 'install-harness.mjs');
-  const libSt = lstatSync(path.join(realKitDir, 'lib'), { throwIfNoEntry: false });
+  const rootPkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+  if (rootPkg?.name !== 'dsh-computer-use-win') return null;
+  if (typeof rootPkg?.version !== 'string' || !rootPkg.version.trim()) return null;
+  const harnessDir = path.join(realRoot, 'harness');
+  const harnessDirSt = lstatSync(harnessDir, { throwIfNoEntry: false });
+  if (!harnessDirSt || harnessDirSt.isSymbolicLink() || !harnessDirSt.isDirectory()) return null;
+  const entryPath = path.join(harnessDir, 'install-harness.mjs');
   const entrySt = lstatSync(entryPath, { throwIfNoEntry: false });
-  if (!libSt || libSt.isSymbolicLink() || !libSt.isDirectory()) return null;
   if (!entrySt || entrySt.isSymbolicLink() || !entrySt.isFile()) return null;
   const realEntry = realpathSync.native(entryPath);
-  if (!isInsideOrSameDir(realKitDir, realEntry)) return null;
+  if (!isInsideOrSameDir(realRoot, realEntry)) return null;
   return realEntry;
 }
 
-export async function loadOptionalSiblingHostPreferences(effEnv, { rawEnv = effEnv, packageRoot = PACKAGE_ROOT } = {}) {
+export async function loadOptionalSiblingHostPreferences(effEnv, { rawEnv = effEnv, packageRoot = PACKAGE_ROOT, explicitHarnessId } = {}) {
   if (isDshHostEnvFlag(rawEnv) || isDshHostEnvFlag(effEnv)) return null;
-  const harnessId = String(effEnv.WCU_HARNESS_ID || '').trim();
-  if (!harnessId) return null;
+  const harnessId = explicitHarnessId !== undefined
+    ? String(explicitHarnessId || '').trim()
+    : String(effEnv.WCU_HARNESS_ID || '').trim();
+  if (!harnessId || harnessId.toLowerCase() !== 'antigravity') return null;
   try {
     const absRoot = path.resolve(packageRoot);
     if (/[/\\]\.pnpm[/\\]/i.test(absRoot)) return null;
     const realRoot = realpathSync.native(absRoot);
     if (/[/\\]\.pnpm[/\\]/i.test(realRoot)) return null;
     const parentDir = path.dirname(realRoot);
-    let candidate = null;
 
     if (path.basename(parentDir).toLowerCase() === 'node_modules') {
       const prefixDir = path.dirname(parentDir);
       // Refuse DSH Desktop profiles AND project-local node_modules BEFORE any dynamic import.
       if (existsSync(path.join(prefixDir, 'package.json'))) return null;
-      const siblingDir = path.join(parentDir, 'dsh-computer-use-win-harnesses');
-      candidate = verifySiblingKitEntryBeforeImport(siblingDir, { expectedParentDir: parentDir });
-    } else {
-      // Strict monorepo dev layout check BEFORE any dynamic import.
-      const rootPkgPath = path.join(realRoot, 'package.json');
-      const buildMarkerPath = path.join(realRoot, 'scripts', 'build-harness-kit.mjs');
-      const rootPkgSt = lstatSync(rootPkgPath, { throwIfNoEntry: false });
-      const markerSt = lstatSync(buildMarkerPath, { throwIfNoEntry: false });
-      if (!rootPkgSt?.isFile() || rootPkgSt.isSymbolicLink() || !markerSt?.isFile() || markerSt.isSymbolicLink()) return null;
-      const rootPkg = JSON.parse(readFileSync(rootPkgPath, 'utf8'));
-      if (rootPkg?.name !== 'dsh-computer-use-win') return null;
-      const pkgsDirSt = lstatSync(path.join(realRoot, 'packages'), { throwIfNoEntry: false });
-      if (!pkgsDirSt?.isDirectory() || pkgsDirSt.isSymbolicLink()) return null;
-      const devKitDir = path.join(realRoot, 'packages', 'harness-kit');
-      candidate = verifySiblingKitEntryBeforeImport(devKitDir, { expectedRepoRoot: realRoot });
     }
 
+    const candidate = verifyBundledHarnessEntryBeforeImport(realRoot);
     if (!candidate) return null;
     const kit = await import(pathToFileURL(candidate).href);
-    if (kit?.KIT_PACKAGE_NAME !== 'dsh-computer-use-win-harnesses') return null;
+    if (kit?.KIT_PACKAGE_NAME !== 'dsh-computer-use-win') return null;
     if (kit?.EXPECTED_RUNTIME_API_VERSION !== 1) return null;
     if (typeof kit?.createHarnessSettingsExtension !== 'function') return null;
-    return await kit.createHarnessSettingsExtension({ harnessId, env: effEnv });
+    return await kit.createHarnessSettingsExtension({ harnessId, env: effEnv, kitRoot: realRoot });
   } catch {
     return null;
   }
@@ -737,7 +713,10 @@ export async function runSettingsWebCli({
 } = {}) {
   const effEnv = scopedEnv(env, harnessId);
   const idleSec = Number.isFinite(Number(idleSeconds)) ? Number(idleSeconds) : DEFAULT_IDLE_SECONDS;
-  const resolvedHostPrefs = hostPreferences ?? await loadOptionalSiblingHostPreferences(effEnv, { rawEnv: env });
+  const explicitHarness = typeof harnessId === 'string' && harnessId.trim().toLowerCase() === 'antigravity';
+  const resolvedHostPrefs = hostPreferences ?? (explicitHarness
+    ? await loadOptionalSiblingHostPreferences(effEnv, { rawEnv: env, explicitHarnessId: harnessId })
+    : null);
   const srv = await startSettingsWebServer({
     env: effEnv,
     idleSeconds: idleSec,

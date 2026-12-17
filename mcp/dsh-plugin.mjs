@@ -62,7 +62,6 @@ const HYPERV_ROUTE = '/dsh-computer-use-win/api/hyperv';
 const RESTART_ROUTE = '/dsh-computer-use-win/api/restart';
 const UPDATE_READY_ROUTE = '/dsh-computer-use-win/api/update-ready';
 const NPM_UPDATE_ROUTE = '/dsh-computer-use-win/api/npm-update';
-const HARNESS_KIT_ROUTE = '/dsh-computer-use-win/api/harness-kit';
 const VISION_CHECK_ROUTE = '/dsh-computer-use-win/api/vision-check';
 const BROWSER_CHECK_ROUTE = '/dsh-computer-use-win/api/browser-check';
 const BROWSER_SIGNIN_ROUTE = '/dsh-computer-use-win/api/browser-signin';
@@ -6672,23 +6671,6 @@ export async function apply(ctx, config) {
         });
       }));
       registerRoute(NPM_UPDATE_ROUTE, npmUpdateHandler);
-      let harnessKitInstance = null;
-      let harnessKitDisposed = false;
-      const isLocalWindowsHost = () => {
-        if (process.platform !== 'win32' || IN_WSL) return false;
-        let profile = null;
-        let desktopCurrent = null;
-        try { profile = owner.get?.('profileContext'); } catch { }
-        try { desktopCurrent = owner.get?.('desktopProfiles')?.current; } catch { }
-        return Boolean(desktopCurrent || profile?.name === 'desktop' || process.versions.electron);
-      };
-      registerRoute(HARNESS_KIT_ROUTE, createLazyRouteHandler(async () => {
-        const { createHarnessKitHandler } = await import('./harness-kit-download.mjs');
-        harnessKitInstance = createHarnessKitHandler({ isLocalWindowsHost });
-        if (harnessKitDisposed) harnessKitInstance.dispose();
-        return harnessKitInstance;
-      }));
-      owner.effect(() => () => { harnessKitDisposed = true; try { harnessKitInstance?.dispose?.(); } catch { } });
     }
     if (typeof owner.webServer.register === 'function') owner.effect(() => {
       try {

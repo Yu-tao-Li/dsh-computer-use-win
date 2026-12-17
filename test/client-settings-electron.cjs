@@ -198,7 +198,7 @@ app.whenReady().then(async()=>{
   await layoutAt(0);
   assert.equal(await evaluate("window.fetchCalls[0].url"),'/dsh-computer-use-win/api/npm-update','The plugin itself says what is installed');
   assert.equal(await evaluate("window.fetchCalls.some(c=>c.url.startsWith('/dsh-market/'))"),false,'The plugin market is never asked');
-  assert.equal(await evaluate("window.fetchCalls.some(c=>c.url==='/dsh-computer-use-win/api/harness-kit')"),false,'Harness kit route must never be fetched before opening the collapsed guide');
+  assert.equal(await evaluate("window.fetchCalls.some(c=>c.url==='/dsh-computer-use-win/api/harness-kit')"),false,'Deprecated harness-kit route must never be fetched');
   assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-guide]').open"),false,'Other AI clients guide starts collapsed');
   assert.equal(await evaluate("document.querySelector('#fake-nav button').hasAttribute('data-wincu-nav')&&!document.querySelector('#fake-nav button').hasAttribute('data-wincu-update')"),true,'No dot without an update');
   assert.equal(await evaluate("document.getElementById('wincu-page-progressOverlayEnabled').checked"),true,'Overlay is on by default');
@@ -945,37 +945,34 @@ app.whenReady().then(async()=>{
     await until("document.getElementById('wincu-page-browserFirst').checked===(window.snapshot.value.browserFirst!==false)");
   }
   // Route A optional multi-harness setup guide: read-only GET on open (0 POST),
-  // 22-client selector updates prompt, click-only POST download with busy lock
-  // (double-click ignored), verified PowerShell commands, clipboard fallback, 0 host writes.
+  // Single-package read-only multi-harness guide: expanding fires ZERO network requests,
+  // lists 22 curated clients (Antigravity first), shows single-package install & dry-run commands,
+  // updates prompt on selection, keeps clipboard fallback, and performs 0 host writes.
   {
     await evaluate(`(()=>{
-      window.kitCalls=[];window.writes=[];window.beforeKitFetch=window.fakeFetch;window.kitPostGate=null;
+      window.kitCalls=[];window.writes=[];window.beforeKitFetch=window.fakeFetch;
       window.fakeFetch=call=>{
-        if(call.url!=='/dsh-computer-use-win/api/harness-kit')return window.beforeKitFetch(call);
-        window.kitCalls.push({method:call.method,xWcu:call.headers?.['x-wcu-request']});
-        if(call.method==='GET')return {status:200,body:{ok:true,localCapable:true,status:'not_downloaded',verified:false,version:window.V,packageName:'dsh-computer-use-win-harnesses',cacheRelativePath:'$env:LOCALAPPDATA\\\\win-computer-use\\\\harness-kit\\\\'+window.V+'\\\\dsh-computer-use-win-harnesses-'+window.V+'.tgz'}};
-        return new Promise(resolve=>{window.kitPostGate=()=>resolve({status:200,body:{ok:true,localCapable:true,status:'downloaded',cached:false,verified:true,version:window.V,packageName:'dsh-computer-use-win-harnesses',cacheRelativePath:'$env:LOCALAPPDATA\\\\win-computer-use\\\\harness-kit\\\\'+window.V+'\\\\dsh-computer-use-win-harnesses-'+window.V+'.tgz'}});});
+        window.kitCalls.push({url:call.url,method:call.method});
+        return window.beforeKitFetch(call);
       };
       document.querySelector('[data-wincu-harness-kit-guide]>summary').click();
     })()`);
-    await until("document.querySelector('[data-wincu-harness-kit-guide]').open&&document.querySelector('[data-wincu-harness-kit-status]')?.getAttribute('data-wincu-harness-kit-status')==='not_downloaded'");
-    assert.deepEqual(JSON.parse(await evaluate("JSON.stringify(window.kitCalls)")),[{method:'GET',xWcu:'1'}],'Opening guide runs only one read-only GET');
+    await until("document.querySelector('[data-wincu-harness-kit-guide]').open");
+    assert.deepEqual(JSON.parse(await evaluate("JSON.stringify(window.kitCalls)")),[],'Opening Other AI clients guide must fire ZERO network requests');
+    assert.equal(await evaluate("!!document.querySelector('[data-wincu-harness-kit-download]')"),false,'No second-package download button exists in single-package mode');
     assert.equal(await evaluate("document.querySelectorAll('[data-wincu-harness-kit-select] option').length"),22,'Selector lists all 22 curated harnesses');
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-select]').value"),'antigravity','Antigravity is selected first by default');
-    assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('Antigravity')&&document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('wcu-install install antigravity --dry-run --json')"),true,'Default prompt targets Antigravity with --dry-run --json');
+    assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-manual]').textContent.includes('npm install -g dsh-computer-use-win')&&!document.querySelector('[data-wincu-harness-kit-manual]').textContent.includes('dsh-computer-use-win-harnesses')"),true,'Manual guide shows single-package install command only');
+    assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('Antigravity')&&document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('wcu-install install antigravity --dry-run --json')&&!document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('dsh-computer-use-win-harnesses')"),true,'Default prompt targets Antigravity with --dry-run --json and single package');
     await evaluate("(()=>{const sel=document.querySelector('[data-wincu-harness-kit-select]');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(sel,'cursor');sel.dispatchEvent(new Event('change',{bubbles:true}));})()");
     await until("document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('Cursor')&&document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('wcu-install install cursor --dry-run --json')");
-    await evaluate("(()=>{const btn=document.querySelector('[data-wincu-harness-kit-download]');btn.click();btn.click();})()");
-    await until("document.querySelector('[data-wincu-harness-kit-download]').disabled&&document.querySelector('[data-wincu-harness-kit-status]')?.getAttribute('data-wincu-harness-kit-status')==='downloading'");
-    assert.equal(await evaluate("window.kitCalls.filter(c=>c.method==='POST').length"),1,'Double-click while downloading fires strictly one POST');
-    await evaluate("window.kitPostGate&&window.kitPostGate();void 0");
-    await until("!!document.querySelector('[data-wincu-harness-kit-verified]')&&document.querySelector('[data-wincu-harness-kit-verified]').textContent.includes('wcu-install install cursor --dry-run --json')");
-    assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-verified]').textContent.includes('$env:LOCALAPPDATA\\\\win-computer-use\\\\harness-kit\\\\')"),true,'Verified install command uses env-based local path');
+    assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-manual]').textContent.includes('wcu-install install cursor --dry-run --json')"),true,'Manual dry-run command updates with selected client');
     // Clipboard unavailable -> fallback selectable textarea appears with exact prompt
     await evaluate("window.kitRealClip=navigator.clipboard;Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw new Error('denied');}}});window.kitRealExec=document.execCommand;document.execCommand=()=>false;document.querySelector('[data-wincu-harness-kit-copy-prompt]').click();void 0");
     await until("!!document.querySelector('[data-wincu-harness-kit-copy-fallback] textarea')");
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-copy-fallback] textarea').value.includes('Cursor')"),true,'Clipboard fallback shows selectable prompt');
     assert.equal(await evaluate("window.writes.length"),0,'Multi-harness guide never mutates host settings');
+    assert.deepEqual(JSON.parse(await evaluate("JSON.stringify(window.kitCalls)")),[],'Interacting with guide fires ZERO network requests');
     await evaluate("if(window.kitRealClip!==undefined)Object.defineProperty(navigator,'clipboard',{configurable:true,value:window.kitRealClip});else delete navigator.clipboard;document.execCommand=window.kitRealExec;window.fakeFetch=window.beforeKitFetch;document.querySelector('[data-wincu-harness-kit-guide]').open=false;void 0");
   }
   assert.equal(await evaluate('window.namespace'),process.env.WCU_SETTINGS_TEST_API==='legacy'?'windows-computer-use':'mcp-dsh-computer-use-win');

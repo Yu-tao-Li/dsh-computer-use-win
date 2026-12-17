@@ -6,35 +6,35 @@
 
 ## 简体中文
 
-除原生支持 **DeepSeek Harness（DSH）** 外，`dsh-computer-use-win`（`v0.7.0+`）主包提供标准本地 `stdio` MCP 服务端（`wcu-mcp`）与独立设置恢复工具（`wcu-settings`），并将 22 端精选配置工具（`wcu-install`）物理拆分为**独立可选包 `dsh-computer-use-win-harnesses`**（默认不随 DSH 插件安装）。你可以在 **Antigravity、OpenClaw、Cursor、WorkBuddy、OpenCode、Hermes Agent、Gemini CLI、VS Code、TRAE、Qoder、ZCode、Kimi Code、AutoClaw、LobsterAI** 等任意支持本地 `stdio` MCP 的桌面/CLI 客户端中获得完整的 Windows 桌面 + 浏览器操控能力。
+除原生支持 **DeepSeek Harness（DSH）** 外，单一 npm 包 `dsh-computer-use-win`（`v0.7.0+`）同时提供标准本地 `stdio` MCP 服务端（`wcu-mcp`）、独立设置恢复工具（`wcu-settings`）以及按需执行的 22 端精选配置命令（`wcu-install`）。你可以在 **Antigravity、OpenClaw、Cursor、WorkBuddy、OpenCode、Hermes Agent、Gemini CLI、VS Code、TRAE、Qoder、ZCode、Kimi Code、AutoClaw、LobsterAI** 等任意支持本地 `stdio` MCP 的桌面/CLI 客户端中获得完整的 Windows 桌面 + 浏览器操控能力。
 
-> **设计原则（默认零耦合、不越权、不串数据、原地可升级）**
-> - **默认安装零附带、零改动其他软件**：在 DSH 中安装 `dsh-computer-use-win` 时**不包含** `wcu-install` 及任何其他客户端适配脚本，也**绝不**自动读写或探测任何外部客户端。如需配置其他客户端，可在 DSH **设置 → 电脑操控 → 高级 → 在其他 AI 客户端中使用**（默认折叠）按需下载 SHA-256 校验后的离线 `.tgz` 工具包或复制提示词，也可以在独立 Node 22+ 终端手动安装可选包 `dsh-computer-use-win-harnesses`。
-> - **同 prefix 双包清晰分工**：`dsh-computer-use-win`（主运行时，`wcu-mcp` + `wcu-settings`）与可选 `dsh-computer-use-win-harnesses`（配置工具，`wcu-install`）安装在同一全局 npm prefix 下；配好后即使卸载 `dsh-computer-use-win-harnesses`，已有客户端配置、`wcu-mcp` 与 `wcu-settings` 仍完全正常工作。
+> **设计原则（单包随行、默认完全不运行、不串数据、原地可升级）**
+> - **默认完全不加载、零改动其他软件**：`wcu-install` 与 Antigravity 模板随 `dsh-computer-use-win` 一并分发，但在安装、启动 DSH、启动 `wcu-mcp`、打开设置页或展开多端引导卡时**绝不自动加载、绝不联网、绝不扫描或修改任何外部客户端配置**；仅当你显式执行 `wcu-install`（或独立模式下显式 `wcu-settings web --harness antigravity`）时才按需运行。
+> - **单一 npm 包一步到位**：在独立 Node 22+ 终端执行一次 `npm install -g dsh-computer-use-win` 即可同时获得 `wcu-mcp`、`wcu-settings` 与 `wcu-install`，无跨包版本错配。
 > - **按客户端严格隔离数据**：每个客户端通过 `WCU_HARNESS_ID=<id>` 拥有独立目录 `%LOCALAPPDATA%\win-computer-use\harnesses\<id>`，经验、工作流、独立设置与 DSH（`~/.dsh/dsh-computer-use-win`）零串扰；同时共享每用户浏览器扩展注册根，配对不互相覆盖。
-> - **全局安装、原地升级**：推荐在同一全局 prefix 执行 `npm install -g dsh-computer-use-win dsh-computer-use-win-harnesses`，`wcu-install` 默认拦截临时 `_npx` 缓存路径与 DSH 内部 pnpm profile；未来只需 `npm install -g dsh-computer-use-win@latest` 并重启客户端，所有已接入客户端**无需重新改配置**。
+> - **全局安装、原地升级**：推荐全局执行 `npm install -g dsh-computer-use-win`，`wcu-install` 默认拦截临时 `_npx` 缓存路径与 DSH 内部 pnpm profile；未来只需 `npm install -g dsh-computer-use-win@latest` 并重启客户端，所有已接入客户端**无需重新改配置**。
 
 ---
 
-### 一、DSH 设置页按需下载与一键复制提示词
+### 一、DSH 设置页按需引导与一键复制提示词
 
-在 DSH Desktop 打开 **设置 → 电脑操控 → 高级 → 在其他 AI 客户端中使用**（默认折叠，展开前零联网、零落盘）：
-1. 选择目标客户端（22 项精选列表），点击 **「下载适配工具包」** 会按固定版本下载并校验 `dsh-computer-use-win-harnesses` 的 `.tgz` 到 `%LOCALAPPDATA%\win-computer-use\harness-kit\<version>\`（仅缓存与 SHA-256 校验，绝不自动解压、执行或修改外部客户端；无网络/非本机环境自动降级为 GitHub Release 同摘要 `.tgz` 手动指引）。
-2. 复制页面给出的 PowerShell 命令在独立 Node 22+ 终端完成全局安装与 `--dry-run` 预览，或者直接点击 **「复制给 DSH 的配置提示词」** 发给 DSH 对话协助完成。
+在 DSH Desktop 打开 **设置 → 电脑操控 → 高级 → 在其他 AI 客户端中使用**（默认折叠，加载与展开均零联网、零探测、零写盘）：
+1. 选择目标客户端（22 项精选列表），查看单包安装命令与 `--dry-run` 预览命令。
+2. 复制命令在独立 Node 22+ 终端按需执行，或者直接点击 **「复制给 DSH 的配置提示词」** 发给 DSH 对话协助完成。
 
 #### 1.1 发给 DeepSeek Harness（DSH）的引导提示词（让 DSH 帮你给其他客户端配好）
 
 ```text
-请先确认我要配置的客户端是 <填写客户端名称，如 Antigravity / Cursor / OpenClaw / WorkBuddy / OpenCode / Hermes Agent / Gemini CLI>，核对本机 Node 22+、全局运行时（dsh-computer-use-win）和适配工具（dsh-computer-use-win-harnesses）版本。缺少时先列出来源和安装命令，等我确认。只为 <客户端ID> 做 dry-run（wcu-install install <客户端ID> --dry-run --json），仅展示脱敏后的目标文件路径和将改动的键，不展示密钥。仅片段模式请给导入步骤，其他模式等我确认后再写。最后运行 wcu-install doctor，并分别说明配置和真实连接的验证结果。不要自动批准权限、恢复已停止实例或改动其他客户端。
+请先确认我要配置的客户端是 <填写客户端名称，如 Antigravity / Cursor / OpenClaw / WorkBuddy / OpenCode / Hermes Agent / Gemini CLI>，核对本机 Node 22+ 与全局安装的 dsh-computer-use-win 版本（单包已自带 wcu-mcp、wcu-settings、wcu-install）。如尚未全局安装，先列出安装命令（npm install -g dsh-computer-use-win）等我确认。只为 <客户端ID> 做 dry-run（wcu-install install <客户端ID> --dry-run --json），仅展示脱敏后的目标文件路径和将改动的键，不展示密钥。仅片段模式请给导入步骤，安全合并模式等我确认后再写入。如需全面体检，须先说明 wcu-install doctor 会只读检查本机全部 22 款客户端目录是否存在，经我确认后再运行，并分别说明配置与真实连接的验证结果。不要自动批准权限、恢复已停止实例或改动其他客户端。
 ```
 
 #### 1.2 直接发给目标客户端本身（如 Antigravity / Cursor / OpenClaw / OpenCode / Gemini CLI / Hermes Agent）的引导提示词
 
 ```text
 请帮我在当前 Windows 电脑上为本客户端接入 `dsh-computer-use-win`（Windows 桌面与浏览器自动化 MCP）：
-1. 检查 `node -v`（需 >= 22），确认同一全局 npm prefix 下已安装 `dsh-computer-use-win` 和可选配置工具 `dsh-computer-use-win-harnesses`（缺少时先列出 `npm install -g dsh-computer-use-win dsh-computer-use-win-harnesses` 等我确认，避免写入临时 `_npx` 路径）。
+1. 检查 `node -v`（需 >= 22），确认已全局安装 `dsh-computer-use-win`（单一 npm 包已自带 `wcu-mcp`、`wcu-settings`、`wcu-install`；缺少时先列出 `npm install -g dsh-computer-use-win` 等我确认，避免写入临时 `_npx` 路径）。
 2. 运行 `wcu-install install <本客户端ID> --dry-run --json` 预览脱敏后的目标文件路径和将改动的键（不展示密钥）；若为 `safe_auto_write` 请等我确认后再执行 `wcu-install install <本客户端ID>`；若为 `snippet_only`，请输出精确配置片段并指导我粘贴/导入。
-3. 运行 `wcu-install doctor` 核对节点、主运行时版本与 4 个原生 helper DLL，并分别说明配置状态与重启后的真实连接验证结果。不要自动批准权限、恢复已停止实例或改动其他客户端。
+3. 可选：如我确认需要全面体检，再运行 `wcu-install doctor`（会只读检查本机全部 22 款客户端目录是否存在）核对节点、包版本与 4 个原生 helper DLL，并分别说明配置状态与重启后的真实连接验证结果。不要自动批准权限、恢复已停止实例或改动其他客户端。
 ```
 
 ---
@@ -44,10 +44,8 @@
 环境要求：Windows 10/11 + Node.js 22+。
 
 ```powershell
-# 1. 在同一全局 npm prefix 下安装主运行时与可选配置工具（或从 DSH 设置页已校验缓存离线安装 kit.tgz）
-npm install -g dsh-computer-use-win dsh-computer-use-win-harnesses
-# 若已在 DSH 设置页点过「下载适配工具包」，也可用已校验的本地缓存离线安装 kit：
-# npm install -g --ignore-scripts "$env:LOCALAPPDATA\win-computer-use\harness-kit\0.7.0\dsh-computer-use-win-harnesses-0.7.0.tgz"
+# 1. 全局安装单一 npm 包（同时提供 wcu-mcp、wcu-settings、wcu-install）
+npm install -g dsh-computer-use-win
 
 # 2. 查看 22 个精选客户端配置项与本机已装探测结果
 wcu-install list
@@ -59,7 +57,7 @@ wcu-install install cursor --dry-run --json      # 7 端安全 JSON 合并预览
 wcu-install install cursor
 wcu-install install workbuddy
 
-# 4. 体检核验（脱敏输出，分别报告 runtimeVersion / kitVersion，不泄露任何 API Key）
+# 4. 体检核验（脱敏输出，不泄露任何 API Key）
 wcu-install doctor
 ```
 
@@ -130,18 +128,15 @@ wcu-settings web --harness cursor
 ### 五、检查更新、原地升级与安全卸载
 
 ```powershell
-# 按需只读检查主运行时 npm 最新版本（分别显示 runtimeVersion 与 kitVersion，官方源不可达时自动切换国内镜像，绝不后台静默联网）
+# 按需只读检查 npm 最新版本（官方源不可达时自动切换国内镜像，绝不后台静默联网）
 wcu-install check-update
 wcu-settings check-update
 
-# 全局原地升级主运行时：重启各 MCP 客户端即可用新版，22 端已配配置全部零重配
+# 全局原地升级单一 npm 包：重启各 MCP 客户端即可用新版，22 端已配配置全部零重配
 npm install -g dsh-computer-use-win@latest
 
 # 若用国内镜像升级（check-update 会自动给出对应镜像命令）：
 # npm install -g dsh-computer-use-win@latest --registry=https://mirrors.cloud.tencent.com/npm
-
-# 配好后可随时卸载可选配置工具包（不会影响已配置好的客户端、wcu-mcp 或 wcu-settings）：
-# npm uninstall -g dsh-computer-use-win-harnesses
 
 # 安全卸载某个客户端条目（仅移除清单登记且未被手改的条目，自动备份，不影响其他 MCP 服务）
 wcu-install uninstall cursor --dry-run
@@ -152,35 +147,34 @@ wcu-install uninstall cursor
 
 ## English
 
-In addition to first-class **DeepSeek Harness (DSH)** integration, the core `dsh-computer-use-win` (`v0.7.0+`) package ships the local `stdio` MCP runtime (`wcu-mcp`) and standalone settings/resume utility (`wcu-settings`), while the 22-client setup CLI (`wcu-install`) is split into a separate opt-in package **`dsh-computer-use-win-harnesses`** (never installed with DSH by default). Together they bring full Windows desktop + browser automation to **Antigravity, OpenClaw, Cursor, WorkBuddy, OpenCode, Hermes Agent, Gemini CLI, VS Code, TRAE, Qoder, ZCode, Kimi Code, AutoClaw, LobsterAI**, and any local `stdio` MCP client.
+In addition to first-class **DeepSeek Harness (DSH)** integration, the single `dsh-computer-use-win` (`v0.7.0+`) npm package provides the local `stdio` MCP server (`wcu-mcp`), standalone settings/resume utility (`wcu-settings`), and the opt-in 22-client setup CLI (`wcu-install`). Together they bring full Windows desktop + browser automation to **Antigravity, OpenClaw, Cursor, WorkBuddy, OpenCode, Hermes Agent, Gemini CLI, VS Code, TRAE, Qoder, ZCode, Kimi Code, AutoClaw, LobsterAI**, and any local `stdio` MCP client.
 
-> **Core Guarantees (Opt-in Split, Zero Side Effects, Isolated State, In-Place Upgrades)**
-> - **Not installed with DSH by default**: Installing `dsh-computer-use-win` in DSH ships zero multi-harness installers and never touches or probes external clients. Open DSH **Settings → Computer Use → Advanced → Use in other AI clients** (collapsed by default) to download & SHA-256-verify the kit tarball on demand or copy a vetted DSH setup prompt, or install `dsh-computer-use-win-harnesses` directly in a standalone Node 22+ terminal.
-> - **Clean dual-package layout in the same global prefix**: Install `dsh-computer-use-win` and optional `dsh-computer-use-win-harnesses` in the same global npm prefix. Uninstalling `dsh-computer-use-win-harnesses` afterwards never breaks configured MCP entries, `wcu-mcp`, or `wcu-settings`.
+> **Core Guarantees (Single Package, Strictly Dormant by Default, Isolated State, In-Place Upgrades)**
+> - **Never runs automatically**: `wcu-install` and its Antigravity templates ship in `dsh-computer-use-win`, but installing the package, starting DSH, starting `wcu-mcp`, opening Settings, or expanding the multi-client guide card **never imports `harness/install-harness.mjs`, never makes network calls, never probes other apps, and never modifies external client configs**. It runs only when you explicitly invoke `wcu-install` (or standalone `wcu-settings web --harness antigravity`).
+> - **Single npm package**: Run `npm install -g dsh-computer-use-win` once in a Node 22+ terminal to get `wcu-mcp`, `wcu-settings`, and `wcu-install` together with zero cross-package version drift.
 > - **Strict per-harness isolation**: Each client stores experience, recipes, and standalone settings under `%LOCALAPPDATA%\win-computer-use\harnesses\<WCU_HARNESS_ID>`, completely isolated from DSH (`~/.dsh/dsh-computer-use-win`), while keeping browser extension Native Messaging registration cleanly shared per user.
-> - **Upgrade once, apply everywhere**: Install globally (`npm install -g dsh-computer-use-win dsh-computer-use-win-harnesses`)—volatile `_npx` cache paths and DSH internal pnpm profiles are refused by default. Future `npm install -g dsh-computer-use-win@latest` upgrades all configured clients in place after restart.
+> - **Upgrade once, apply everywhere**: Install globally (`npm install -g dsh-computer-use-win`)—volatile `_npx` cache paths and DSH internal pnpm profiles are refused by default. Future `npm install -g dsh-computer-use-win@latest` upgrades all configured clients in place after restart.
 
 ---
 
-### 1. On-Demand Download in DSH Settings & Copy-Paste Setup Prompts
+### 1. Read-Only Guide in DSH Settings & Copy-Paste Setup Prompts
 
-In DSH Desktop, open **Settings → Computer Use → Advanced → Use in other AI clients** (collapsed by default, zero network/disk activity until opened/clicked):
-- Click **Download setup kit** to cache & SHA-256-verify `dsh-computer-use-win-harnesses-<ver>.tgz` under `%LOCALAPPDATA%\win-computer-use\harness-kit\<ver>\` (never extracts, executes, runs `npm`, or touches other clients; falls back cleanly to the same-SHA-256 GitHub Release `.tgz` when offline or remote).
-- Copy the safe PowerShell install & `--dry-run` commands, or click **Copy setup prompt for DSH** to let DSH walk you through setup step by step.
+In DSH Desktop, open **Settings → Computer Use → Advanced → Use in other AI clients** (collapsed by default, zero network or disk activity on mount or expand):
+- Pick any of the 22 curated clients to copy the single-package global install and `--dry-run` preview commands, or click **Copy setup prompt for DSH** to let DSH walk you through setup step by step.
 
 #### 1.1 Ask DSH to Configure Another Harness for You
 
 ```text
-First confirm the client I want to configure is <Client Name, e.g. Antigravity / Cursor / OpenClaw / WorkBuddy / OpenCode / Hermes Agent / Gemini CLI>, and check local Node 22+, the global runtime (dsh-computer-use-win), and the setup kit (dsh-computer-use-win-harnesses) versions. If anything is missing, list the source and install commands and wait for my confirmation. Run a dry-run for <client-id> only (wcu-install install <client-id> --dry-run --json), showing only the redacted target file path and changed keys without printing secrets. For snippet-only clients give import steps; for safe-merge clients wait for my confirmation before writing. Finally run wcu-install doctor and report configuration status separately from live connection verification. Do not auto-approve permissions, resume stopped instances, or modify any other client.
+First confirm the client I want to configure is <Client Name, e.g. Antigravity / Cursor / OpenClaw / WorkBuddy / OpenCode / Hermes Agent / Gemini CLI>, and check local Node 22+ and the globally installed dsh-computer-use-win version (single package providing wcu-mcp, wcu-settings, and wcu-install). If not installed globally yet, list the command (npm install -g dsh-computer-use-win) and wait for my confirmation. Run a dry-run for <client-id> only (wcu-install install <client-id> --dry-run --json), showing only the redacted target file path and changed keys without printing secrets. For snippet-only clients give import steps; for safe-merge clients wait for my confirmation before writing. Running wcu-install doctor is optional—note first that it checks directory existence across all 22 supported clients, run it only if I confirm, and report configuration status separately from live connection verification. Do not auto-approve permissions, resume stopped instances, or modify any other client.
 ```
 
 #### 1.2 Ask Your Target Harness Directly (Antigravity / Cursor / OpenClaw / OpenCode / Gemini CLI / Hermes Agent)
 
 ```text
 Please connect `dsh-computer-use-win` (Windows desktop & browser automation MCP) to this client on Windows:
-1. Verify Node.js >= 22 and check whether `dsh-computer-use-win` and optional `dsh-computer-use-win-harnesses` are installed in the same global npm prefix (if missing, show `npm install -g dsh-computer-use-win dsh-computer-use-win-harnesses` and wait for my confirmation; avoid volatile `_npx` cache paths).
+1. Verify Node.js >= 22 and check whether `dsh-computer-use-win` is installed globally (single package providing `wcu-mcp`, `wcu-settings`, and `wcu-install`; if missing, show `npm install -g dsh-computer-use-win` and wait for my confirmation; avoid volatile `_npx` cache paths).
 2. Preview with `wcu-install install <this-client-id> --dry-run --json` (showing only the redacted target file path and changed keys, no secrets). If `safe_auto_write`, wait for my confirmation before writing; if `snippet_only`, print the exact snippet and guide me to paste/import it.
-3. Run `wcu-install doctor` and report configuration status separately from live connection verification after restarting. Do not auto-approve permissions, resume stopped instances, or modify any other client.
+3. Optional: only after explaining that `wcu-install doctor` checks directory existence across all 22 supported clients and getting my confirmation, run `wcu-install doctor`, and report configuration status separately from live connection verification after restarting. Do not auto-approve permissions, resume stopped instances, or modify any other client.
 ```
 
 ---
@@ -190,10 +184,8 @@ Please connect `dsh-computer-use-win` (Windows desktop & browser automation MCP)
 Requires Windows 10/11 + Node.js 22+:
 
 ```powershell
-# 1. Install runtime + optional setup kit in the same global npm prefix
-npm install -g dsh-computer-use-win dsh-computer-use-win-harnesses
-# Or install the setup kit offline from the SHA-256-verified DSH Settings cache:
-# npm install -g --ignore-scripts "$env:LOCALAPPDATA\win-computer-use\harness-kit\0.7.0\dsh-computer-use-win-harnesses-0.7.0.tgz"
+# 1. Install the single npm package globally (provides wcu-mcp, wcu-settings, and wcu-install)
+npm install -g dsh-computer-use-win
 
 # 2. List all 22 curated config targets and detect installed clients
 wcu-install list
@@ -205,7 +197,7 @@ wcu-install install cursor --dry-run --json      # One of 7 safe JSON merge targ
 wcu-install install cursor
 wcu-install install hermes                       # YAML snippet_only target
 
-# 4. Redacted health check (reports runtimeVersion and kitVersion separately)
+# 4. Redacted health check
 wcu-install doctor
 ```
 
@@ -236,16 +228,13 @@ wcu-settings reset --harness cursor
 wcu-settings resume --harness cursor --pid <PID>
 wcu-settings resume --harness cursor --all
 
-# Check for updates (reports runtimeVersion and kitVersion separately; official npm with mirror failover; strictly opt-in)
+# Check for updates (official npm with mirror failover; strictly opt-in)
 wcu-install check-update
 wcu-settings check-update
 
 # Optional short-lived hardened localhost Web UI (127.0.0.1 one-time pairing, diff-only saves, idle exit)
 wcu-settings web --harness cursor
 
-# Upgrade the global runtime in place (all configured clients pick up the new version after restart)
+# Upgrade the global package in place (all configured clients pick up the new version after restart)
 npm install -g dsh-computer-use-win@latest
-
-# Optional: remove the setup kit after setup (configured clients, wcu-mcp, and wcu-settings keep working)
-# npm uninstall -g dsh-computer-use-win-harnesses
 ```

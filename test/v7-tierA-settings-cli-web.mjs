@@ -717,28 +717,38 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
     await srvHp.close();
   }
 
-  // P1-4: Pre-import sibling layout & WCU_DSH_HOST guard!
+  // P1-4: Pre-import bundled harness layout, explicitHarnessId & WCU_DSH_HOST guard!
   assert.equal(
     await loadOptionalSiblingHostPreferences(
       { ...hpEnv, WCU_HARNESS_ID: 'antigravity' },
-      { rawEnv: { ...hpEnv, WCU_DSH_HOST: '1' } },
+      { rawEnv: { ...hpEnv, WCU_DSH_HOST: '1' }, explicitHarnessId: 'antigravity' },
     ),
     null,
-    'WCU_DSH_HOST=1 in rawEnv must block sibling kit loading BEFORE import',
+    'WCU_DSH_HOST=1 in rawEnv must block harness extension loading BEFORE import',
+  );
+  assert.equal(
+    await loadOptionalSiblingHostPreferences(
+      { ...hpEnv, WCU_HARNESS_ID: 'antigravity' },
+      { rawEnv: { ...hpEnv, WCU_HARNESS_ID: 'antigravity' }, explicitHarnessId: '' },
+    ),
+    null,
+    'Inherited WCU_HARNESS_ID without explicit --harness must NOT load harness extension',
   );
   const dshPrefix = path.join(scratch, 'dsh-profile-prefix');
   const dshMain = path.join(dshPrefix, 'node_modules', 'dsh-computer-use-win');
-  const dshKit = path.join(dshPrefix, 'node_modules', 'dsh-computer-use-win-harnesses', 'lib');
-  mkdirSync(dshMain, { recursive: true });
-  mkdirSync(dshKit, { recursive: true });
+  const dshHarnessDir = path.join(dshMain, 'harness');
+  mkdirSync(dshHarnessDir, { recursive: true });
   const { writeFileSync } = await import('node:fs');
   writeFileSync(path.join(dshPrefix, 'package.json'), JSON.stringify({ name: 'dsh-desktop', dsh: { profile: true } }), 'utf8');
-  writeFileSync(path.join(dshPrefix, 'node_modules', 'dsh-computer-use-win-harnesses', 'package.json'), JSON.stringify({ name: 'dsh-computer-use-win-harnesses', version: '0.7.0', exports: { '.': './lib/install-harness.mjs' } }), 'utf8');
-  writeFileSync(path.join(dshKit, 'install-harness.mjs'), 'throw new Error("MUST_NEVER_BE_IMPORTED_FROM_DSH_PROFILE");\n', 'utf8');
+  writeFileSync(path.join(dshMain, 'package.json'), JSON.stringify({ name: 'dsh-computer-use-win', version: '0.7.0' }), 'utf8');
+  writeFileSync(path.join(dshHarnessDir, 'install-harness.mjs'), 'throw new Error("MUST_NEVER_BE_IMPORTED_FROM_DSH_PROFILE");\n', 'utf8');
   assert.equal(
-    await loadOptionalSiblingHostPreferences({ ...hpEnv, WCU_HARNESS_ID: 'antigravity' }, { rawEnv: hpEnv, packageRoot: dshMain }),
+    await loadOptionalSiblingHostPreferences(
+      { ...hpEnv, WCU_HARNESS_ID: 'antigravity' },
+      { rawEnv: hpEnv, packageRoot: dshMain, explicitHarnessId: 'antigravity' },
+    ),
     null,
-    'DSH profile / project-local prefix must refuse BEFORE importing sibling kit',
+    'DSH profile / project-local prefix must refuse BEFORE importing bundled harness adapter',
   );
 }
 

@@ -16,7 +16,7 @@ import { BrowserLane } from '../mcp/browser.mjs';
 import { TakeoverControl } from '../mcp/takeover.mjs';
 import { CURATED_HARNESS_BRANDS, resolveStartupIdentity } from '../mcp/harness-brand.mjs';
 import { runStandaloneDoctor } from '../mcp/settings-web.mjs';
-import { runInstallerDoctor } from '../packages/harness-kit/lib/install-harness.mjs';
+import { runInstallerDoctor } from '../harness/install-harness.mjs';
 import { createCompanionController } from '../extension/library.js';
 import { makePrivateTemp } from './private-temp.mjs';
 

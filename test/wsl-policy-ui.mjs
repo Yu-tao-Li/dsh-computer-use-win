@@ -707,7 +707,7 @@ try {
       dictionaries: { zh, en },
       defaultIndicatorTexts: [...DEFAULT_INDICATOR_TEXT_LIST],
       pslData: PUBLIC_SUFFIX_DATA,
-      harnessKitManifest: (await import('../mcp/harness-kit-manifest.mjs')).HARNESS_KIT_MANIFEST,
+      harnessCatalog: (await import('../mcp/harness-catalog.mjs')).HARNESS_CATALOG,
     };
     const presetsSource = (await readFile(path.join(repoRoot, 'client/src/presets.js'), 'utf8')).replace(/\r\n?/g, '\n').trim();
     const presetsInline = `(() => {\n${presetsSource.replace(/^export\s+/gm, '')}\nreturn { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff, detectActivePreset };\n})()`;

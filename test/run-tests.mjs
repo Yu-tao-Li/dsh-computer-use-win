@@ -312,7 +312,7 @@ const suites = [
   ['v7-tierA-brand-and-paths', process.execPath, ['test/v7-tierA-brand-and-paths.mjs']],
   ['v7-tierA-standalone-takeover', process.execPath, ['test/v7-tierA-standalone-takeover.mjs']],
   ['v7-tierA-installer', process.execPath, ['test/v7-tierA-installer.mjs']],
-  ['v7-tierA-harness-kit-download', process.execPath, ['test/v7-tierA-harness-kit-download.mjs']],
+  ['v7-tierA-single-pkg-isolation', process.execPath, ['test/v7-tierA-single-pkg-isolation.mjs']],
   ['v7-tierA-settings-cli-web', process.execPath, ['test/v7-tierA-settings-cli-web.mjs']],
   ['v7-tierA-multi-harness-extension', process.execPath, ['test/v7-tierA-multi-harness-extension.mjs']],
   ['usage-history', process.execPath, ['test/usage-history.mjs']]

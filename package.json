@@ -5,10 +5,16 @@
   "type": "module",
   "bin": {
     "wcu-mcp": "mcp/server.mjs",
-    "wcu-settings": "mcp/settings-web.mjs"
+    "wcu-settings": "mcp/settings-web.mjs",
+    "wcu-install": "bin/wcu-install.mjs"
   },
   "main": "mcp/dsh-plugin.mjs",
   "files": [
+    "bin/wcu-install.mjs",
+    "harness/install-harness.mjs",
+    "harness/templates/antigravity-plugin-rules-default.md",
+    "harness/templates/antigravity-plugin-rules-prefer-external.md",
+    "harness/templates/antigravity-wincu-skill.md",
     "mcp/activity.mjs",
     "mcp/artifact-bridge.mjs",
     "mcp/background-desktop.mjs",
@@ -47,8 +53,7 @@
     "mcp/extension-broker.mjs",
     "mcp/handoff-store.mjs",
     "mcp/harness-brand.mjs",
-    "mcp/harness-kit-download.mjs",
-    "mcp/harness-kit-manifest.mjs",
+    "mcp/harness-catalog.mjs",
     "mcp/harness-runtime.mjs",
     "mcp/invisible-text-guard.mjs",
     "mcp/learned-index.mjs",
@@ -177,8 +182,6 @@
     "e2e": "node test/notepad-e2e.mjs",
     "build:client": "node scripts/build-client.mjs",
     "check:client": "node scripts/build-client.mjs --check",
-    "build:harness-kit": "node scripts/build-harness-kit.mjs",
-    "check:harness-kit": "node scripts/build-harness-kit.mjs --check",
     "prepack": "node scripts/check-build.mjs",
     "check:build": "node scripts/check-build.mjs",
     "check:pack": "node scripts/check-build.mjs --pack",

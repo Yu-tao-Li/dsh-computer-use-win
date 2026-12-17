@@ -22,8 +22,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CURATED_HARNESS_BRANDS } from '../mcp/harness-brand.mjs';
-import { HARNESS_KIT_MANIFEST } from '../mcp/harness-kit-manifest.mjs';
-import { buildHarnessKit } from '../scripts/build-harness-kit.mjs';
+import { HARNESS_CATALOG } from '../mcp/harness-catalog.mjs';
 import {
   HARNESS_REGISTRY,
   antigravityPluginDir,
@@ -42,7 +41,7 @@ import {
   resolveSafeCliInvocation,
   runInstallerDoctor,
   uninstallHarness,
-} from '../packages/harness-kit/lib/install-harness.mjs';
+} from '../harness/install-harness.mjs';
 import { makePrivateTemp } from './private-temp.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -61,13 +60,13 @@ const testEnv = { ...process.env, USERPROFILE: home, HOME: home, APPDATA: appDat
 // ============================================================================
 {
   assert.equal(HARNESS_REGISTRY.length, 22);
-  assert.equal(HARNESS_KIT_MANIFEST.harnesses.length, 22);
+  assert.equal(HARNESS_CATALOG.harnesses.length, 22);
   assert.equal(HARNESS_REGISTRY[0].id, 'antigravity', 'Antigravity must be listed first');
-  assert.equal(HARNESS_KIT_MANIFEST.harnesses[0].id, 'antigravity', 'Manifest display list must put Antigravity first');
+  assert.equal(HARNESS_CATALOG.harnesses[0].id, 'antigravity', 'Catalog display list must put Antigravity first');
   for (const h of HARNESS_REGISTRY) {
     assert.ok(CURATED_HARNESS_BRANDS[h.id], `Missing brand entry for ${h.id}`);
     assert.equal(CURATED_HARNESS_BRANDS[h.id].name, h.name, `Display name drift for ${h.id}`);
-    const mEntry = HARNESS_KIT_MANIFEST.harnesses.find(x => x.id === h.id);
+    const mEntry = HARNESS_CATALOG.harnesses.find(x => x.id === h.id);
     assert.ok(mEntry, `Missing manifest display entry for ${h.id}`);
     assert.equal(mEntry.name, h.name);
     assert.equal(mEntry.mode, h.capabilities.safeAutoWrite ? 'safe_auto_write' : 'snippet_only');
@@ -444,7 +443,7 @@ const testEnv = { ...process.env, USERPROFILE: home, HOME: home, APPDATA: appDat
 
   const spawnInstall = serverName => new Promise(resolve => {
     const child = spawn(process.execPath, [
-      path.join(ROOT, 'packages', 'harness-kit', 'bin', 'wcu-install.mjs'),
+      path.join(ROOT, 'bin', 'wcu-install.mjs'),
       'install', 'cursor', '--server-name', serverName, '--json',
     ], {
       cwd: ROOT,
@@ -505,12 +504,11 @@ const testEnv = { ...process.env, USERPROFILE: home, HOME: home, APPDATA: appDat
 }
 
 // ============================================================================
-// 5. Real dual-package offline global npm prefix verification:
-//    - Main .tgz exposes ONLY 2 bins (wcu-mcp, wcu-settings), ZERO wcu-install / install-harness / 22-harness writers
-//    - Kit .tgz exposes ONLY 1 bin (wcu-install), exact SHA-256 matches HARNESS_KIT_MANIFEST
-//    - Missing runtime / different prefix / project-local / DSH profile / API mismatch fail closed with fix commands
-//    - Same global prefix installs cleanly, migrates pre-split installer-manifest.json, allows higher compatible runtime,
-//      and uninstalling kit leaves wcu-mcp + wcu-settings + existing MCP config working!
+// 5. Real single-package offline global npm prefix verification:
+//    - Single .tgz exposes all 3 bins (wcu-mcp, wcu-settings, wcu-install)
+//    - Project-local / DSH profile / API mismatch fail closed with fix commands
+//    - Global prefix install works end-to-end, migrates legacy manifest, and resolves
+//      global server.mjs inside the installed single package.
 // ============================================================================
 {
   const packDir = path.join(scratch, 'pack-out');
@@ -525,7 +523,7 @@ const testEnv = { ...process.env, USERPROFILE: home, HOME: home, APPDATA: appDat
     timeout: 90000,
   });
 
-  // 5a. Pack real main tarball and verify file list + 2 bins only
+  // 5a. Pack real single tarball and verify required bundled files
   const packRes = runNpm(['pack', '--pack-destination', packDir, '--ignore-scripts', '--json'], ROOT);
   assert.equal(packRes.status, 0, `main npm pack failed: ${packRes.stderr}`);
   const packInfo = JSON.parse(packRes.stdout);
@@ -533,16 +531,11 @@ const testEnv = { ...process.env, USERPROFILE: home, HOME: home, APPDATA: appDat
   const mainTgz = path.join(packDir, mainEntry.filename);
   assert.equal(existsSync(mainTgz), true);
   const mainFiles = (mainEntry.files || []).map(f => f.path);
-  assert.equal(mainFiles.some(p => /install-harness\.mjs|packages\/harness-kit/i.test(p)), false, 'Main tarball must not contain installer or kit');
-  assert.equal(mainFiles.includes('mcp/harness-runtime.mjs'), true, 'Main tarball must export mcp/harness-runtime.mjs');
-  assert.equal(mainFiles.includes('mcp/harness-kit-manifest.mjs'), true, 'Main tarball must include pinned manifest');
-
-  // 5b. Build deterministic kit tarball and verify exact SHA-256 & bytes match manifest
-  const kitBuild = await buildHarnessKit({ check: true, writeTarball: true });
-  const kitTgz = kitBuild.tarballPath;
-  assert.equal(existsSync(kitTgz), true);
-  assert.equal(kitBuild.sha256, HARNESS_KIT_MANIFEST.sha256);
-  assert.equal(kitBuild.bytes, HARNESS_KIT_MANIFEST.bytes);
+  assert.equal(mainFiles.includes('bin/wcu-install.mjs'), true, 'Single tarball must include bin/wcu-install.mjs');
+  assert.equal(mainFiles.includes('harness/install-harness.mjs'), true, 'Single tarball must include harness/install-harness.mjs');
+  assert.equal(mainFiles.includes('mcp/harness-runtime.mjs'), true, 'Single tarball must export mcp/harness-runtime.mjs');
+  assert.equal(mainFiles.includes('mcp/harness-catalog.mjs'), true, 'Single tarball must include read-only harness catalog');
+  assert.equal(mainFiles.some(p => /packages\/harness-kit|harness-kit-download\.mjs|harness-kit-manifest\.mjs/i.test(p)), false, 'Deprecated dual-package files must not be packed');
 
   const runPrefixBin = (prefixDir, binName, args, extraEnv = {}) => {
     const exe = path.join(prefixDir, process.platform === 'win32' ? `${binName}.cmd` : path.join('bin', binName));
@@ -552,148 +545,92 @@ const testEnv = { ...process.env, USERPROFILE: home, HOME: home, APPDATA: appDat
     return spawnSync(cmd, cmdArgs, { cwd: scratch, env: { ...testEnv, ...extraEnv }, encoding: 'utf8', windowsHide: true, timeout: 30000 });
   };
 
-  // 5c. Main-only global prefix: strictly 2 bins (wcu-mcp, wcu-settings), NO wcu-install!
-  const mainOnlyPrefix = path.join(scratch, 'prefix-main-only');
-  mkdirSync(mainOnlyPrefix, { recursive: true });
-  const instMainOnly = runNpm(['install', '-g', '--prefix', mainOnlyPrefix, '--offline', '--ignore-scripts', '--no-audit', '--no-fund', '--omit=peer', mainTgz]);
-  assert.equal(instMainOnly.status, 0, `main-only global install failed: ${instMainOnly.stderr}`);
-  assert.equal(existsSync(path.join(mainOnlyPrefix, process.platform === 'win32' ? 'wcu-install.cmd' : 'bin/wcu-install')), false, 'Main package must NOT install wcu-install');
-  const mainMcpOut = runPrefixBin(mainOnlyPrefix, 'wcu-mcp', ['--self-test']);
-  assert.equal(mainMcpOut.status, 0, `wcu-mcp --self-test failed: ${mainMcpOut.stderr}`);
-  assert.equal(JSON.parse(mainMcpOut.stdout).ok, true);
-  const mainSetOut = runPrefixBin(mainOnlyPrefix, 'wcu-settings', ['doctor', '--json']);
-  assert.equal(mainSetOut.status, 0, `wcu-settings doctor failed: ${mainSetOut.stderr}`);
-  assert.equal(JSON.parse(mainSetOut.stdout).ok, true);
-
-  // 5d. Kit-only global prefix (separate from mainOnlyPrefix, even with NODE_PATH pointing to mainOnlyPrefix!):
-  //     list succeeds; doctor returns ok:false with concrete fixCommand; install fails with RUNTIME_NOT_FOUND!
-  const kitOnlyPrefix = path.join(scratch, 'prefix-kit-only');
-  mkdirSync(kitOnlyPrefix, { recursive: true });
-  const instKitOnly = runNpm(['install', '-g', '--prefix', kitOnlyPrefix, '--offline', '--ignore-scripts', '--no-audit', '--no-fund', kitTgz]);
-  assert.equal(instKitOnly.status, 0, `kit-only global install failed: ${instKitOnly.stderr}`);
-  const crossPrefixEnv = { NODE_PATH: path.join(mainOnlyPrefix, 'node_modules') };
-  const kitOnlyList = runPrefixBin(kitOnlyPrefix, 'wcu-install', ['list', '--json'], crossPrefixEnv);
-  assert.equal(kitOnlyList.status, 0, `kit-only list must work without runtime: ${kitOnlyList.stderr}`);
-  assert.equal(JSON.parse(kitOnlyList.stdout).length, 22);
-  const kitOnlyDoc = runPrefixBin(kitOnlyPrefix, 'wcu-install', ['doctor', '--json'], crossPrefixEnv);
-  assert.equal(kitOnlyDoc.status, 1, 'kit-only doctor must exit non-zero when sibling runtime is missing');
-  const kitOnlyDocJson = JSON.parse(kitOnlyDoc.stdout);
-  assert.equal(kitOnlyDocJson.ok, false);
-  assert.equal(kitOnlyDocJson.runtimeVersion, null);
-  assert.equal(kitOnlyDocJson.kitVersion, '0.7.0');
-  const rtCheck = kitOnlyDocJson.checks.find(c => c.id === 'runtime_package');
-  assert.equal(rtCheck?.code, 'RUNTIME_NOT_FOUND');
-  assert.match(String(rtCheck?.fixCommand || ''), /npm install -g dsh-computer-use-win/);
-  const kitOnlyInst = runPrefixBin(kitOnlyPrefix, 'wcu-install', ['install', 'cursor', '--dry-run'], crossPrefixEnv);
-  assert.notEqual(kitOnlyInst.status, 0);
-  assert.match(kitOnlyInst.stderr, /RUNTIME_NOT_FOUND/);
-
-  // 5e. Project-local & DSH-profile refusal + API mismatch refusal
+  // 5b. Project-local & DSH-profile refusal + API mismatch refusal
   const projectDir = path.join(scratch, 'project-local');
-  const projKit = path.join(projectDir, 'node_modules', 'dsh-computer-use-win-harnesses');
-  const projRt = path.join(projectDir, 'node_modules', 'dsh-computer-use-win');
-  mkdirSync(projKit, { recursive: true });
-  mkdirSync(projRt, { recursive: true });
+  const projPkg = path.join(projectDir, 'node_modules', 'dsh-computer-use-win');
+  mkdirSync(projPkg, { recursive: true });
   writeFileSync(path.join(projectDir, 'package.json'), JSON.stringify({ name: 'some-project', private: true }));
-  writeFileSync(path.join(projKit, 'package.json'), JSON.stringify({ name: 'dsh-computer-use-win-harnesses', version: '0.7.0' }));
-  await assert.rejects(() => resolveRuntime({ kitRoot: projKit, useCache: false }), /RUNTIME_PROJECT_LOCAL_FORBIDDEN/);
+  writeFileSync(path.join(projPkg, 'package.json'), JSON.stringify({ name: 'dsh-computer-use-win', version: '0.7.0' }));
+  await assert.rejects(() => resolveRuntime({ kitRoot: projPkg, useCache: false }), /RUNTIME_PROJECT_LOCAL_FORBIDDEN/);
 
   writeFileSync(path.join(projectDir, 'package.json'), JSON.stringify({ name: 'dsh-profile', private: true, dsh: { profile: { bundles: ['dsh-computer-use-win'] } } }));
-  await assert.rejects(() => resolveRuntime({ kitRoot: projKit, useCache: false }), /RUNTIME_DSH_PROFILE_FORBIDDEN/);
+  await assert.rejects(() => resolveRuntime({ kitRoot: projPkg, useCache: false }), /RUNTIME_DSH_PROFILE_FORBIDDEN/);
 
   const badApiPrefix = path.join(scratch, 'prefix-bad-api');
-  const badApiKit = path.join(badApiPrefix, 'node_modules', 'dsh-computer-use-win-harnesses');
   const badApiRt = path.join(badApiPrefix, 'node_modules', 'dsh-computer-use-win');
   mkdirSync(path.join(badApiRt, 'mcp'), { recursive: true });
-  mkdirSync(badApiKit, { recursive: true });
-  writeFileSync(path.join(badApiKit, 'package.json'), JSON.stringify({ name: 'dsh-computer-use-win-harnesses', version: '0.7.0' }));
   writeFileSync(path.join(badApiRt, 'package.json'), JSON.stringify({ name: 'dsh-computer-use-win', version: '0.7.0' }));
   writeFileSync(path.join(badApiRt, 'mcp', 'harness-runtime.mjs'), 'export const RUNTIME_API_VERSION = 99;\n');
   writeFileSync(path.join(badApiRt, 'mcp', 'server.mjs'), '// stub\n');
-  await assert.rejects(() => resolveRuntime({ kitRoot: badApiKit, useCache: false }), /RUNTIME_API_MISMATCH/);
+  await assert.rejects(() => resolveRuntime({ kitRoot: badApiRt, useCache: false }), /RUNTIME_API_MISMATCH/);
 
-  // 5f. Dual-package install into SAME clean global npm prefix:
-  //     all 3 CLIs work, old pre-split manifest migrates cleanly, higher compatible runtime works,
-  //     and uninstalling kit keeps wcu-mcp + wcu-settings + configured MCP entry working!
-  const dualPrefix = path.join(scratch, 'prefix-dual');
-  mkdirSync(dualPrefix, { recursive: true });
-  const instDual = runNpm(['install', '-g', '--prefix', dualPrefix, '--offline', '--ignore-scripts', '--no-audit', '--no-fund', '--omit=peer', mainTgz, kitTgz]);
-  assert.equal(instDual.status, 0, `dual global install failed: ${instDual.stderr}`);
+  // 5c. Single-package install into clean global npm prefix: all 3 CLIs work!
+  const singlePrefix = path.join(scratch, 'prefix-single');
+  mkdirSync(singlePrefix, { recursive: true });
+  const instSingle = runNpm(['install', '-g', '--prefix', singlePrefix, '--offline', '--ignore-scripts', '--no-audit', '--no-fund', '--omit=peer', mainTgz]);
+  assert.equal(instSingle.status, 0, `single global install failed: ${instSingle.stderr}`);
 
-  const dualHome = path.join(scratch, 'dual-home');
-  const dualApp = path.join(dualHome, 'AppData', 'Roaming');
-  const dualLocal = path.join(dualHome, 'AppData', 'Local');
-  mkdirSync(dualApp, { recursive: true });
-  mkdirSync(dualLocal, { recursive: true });
-  const dualEnv = { USERPROFILE: dualHome, HOME: dualHome, APPDATA: dualApp, LOCALAPPDATA: dualLocal };
+  const singleHome = path.join(scratch, 'single-home');
+  const singleApp = path.join(singleHome, 'AppData', 'Roaming');
+  const singleLocal = path.join(singleHome, 'AppData', 'Local');
+  mkdirSync(singleApp, { recursive: true });
+  mkdirSync(singleLocal, { recursive: true });
+  const singleEnv = { USERPROFILE: singleHome, HOME: singleHome, APPDATA: singleApp, LOCALAPPDATA: singleLocal };
 
-  const dualDoc = runPrefixBin(dualPrefix, 'wcu-install', ['doctor', '--json'], dualEnv);
-  assert.equal(dualDoc.status, 0, `dual wcu-install doctor failed: ${dualDoc.stderr}`);
-  const dualDocJson = JSON.parse(dualDoc.stdout);
-  assert.equal(dualDocJson.ok, true);
-  assert.equal(dualDocJson.kitVersion, '0.7.0');
-  assert.equal(dualDocJson.runtimeVersion, '0.7.0');
-  assert.equal(dualDocJson.runtimeApiVersion, 1);
+  const mcpOut = runPrefixBin(singlePrefix, 'wcu-mcp', ['--self-test'], singleEnv);
+  assert.equal(mcpOut.status, 0, `wcu-mcp --self-test failed: ${mcpOut.stderr}`);
+  assert.equal(JSON.parse(mcpOut.stdout).ok, true);
 
-  // Human-readable dry-run MUST show both target file path and changed keys (Codex P2-2)
-  const dualDryHuman = runPrefixBin(dualPrefix, 'wcu-install', ['install', 'cursor', '--dry-run'], dualEnv);
-  assert.equal(dualDryHuman.status, 0, `dual dry-run failed: ${dualDryHuman.stderr}`);
-  assert.match(dualDryHuman.stdout, /target: .*\.cursor[\\/]mcp\.json/i, 'Human dry-run must display target path');
-  assert.match(dualDryHuman.stdout, /mcpServers\.windows-computer-use/, 'Human dry-run must display changed keys');
+  const setOut = runPrefixBin(singlePrefix, 'wcu-settings', ['doctor', '--json'], singleEnv);
+  assert.equal(setOut.status, 0, `wcu-settings doctor failed: ${setOut.stderr}`);
+  assert.equal(JSON.parse(setOut.stdout).ok, true);
 
-  // Install cursor via global kit bin -> verify server.mjs points into dualPrefix global main package!
-  const dualInstCursor = runPrefixBin(dualPrefix, 'wcu-install', ['install', 'cursor', '--json'], dualEnv);
-  assert.equal(dualInstCursor.status, 0, `dual wcu-install cursor failed: ${dualInstCursor.stderr}`);
-  const dualCursorCfgPath = path.join(dualHome, '.cursor', 'mcp.json');
-  const dualCursorCfg = JSON.parse(readFileSync(dualCursorCfgPath, 'utf8'));
-  const configuredServer = dualCursorCfg.mcpServers['windows-computer-use'].args[0];
+  const listOut = runPrefixBin(singlePrefix, 'wcu-install', ['list', '--json'], singleEnv);
+  assert.equal(listOut.status, 0, `wcu-install list failed: ${listOut.stderr}`);
+  assert.equal(JSON.parse(listOut.stdout).length, 22);
+
+  const docOut = runPrefixBin(singlePrefix, 'wcu-install', ['doctor', '--json'], singleEnv);
+  assert.equal(docOut.status, 0, `wcu-install doctor failed: ${docOut.stderr}`);
+  const docJson = JSON.parse(docOut.stdout);
+  assert.equal(docJson.ok, true);
+  assert.equal(docJson.runtimeVersion, '0.7.0');
+  assert.equal(docJson.runtimeApiVersion, 1);
+
+  // Human-readable dry-run MUST show both target file path and changed keys
+  const dryHuman = runPrefixBin(singlePrefix, 'wcu-install', ['install', 'cursor', '--dry-run'], singleEnv);
+  assert.equal(dryHuman.status, 0, `dry-run failed: ${dryHuman.stderr}`);
+  assert.match(dryHuman.stdout, /target: .*\.cursor[\\/]mcp\.json/i, 'Human dry-run must display target path');
+  assert.match(dryHuman.stdout, /mcpServers\.windows-computer-use/, 'Human dry-run must display changed keys');
+
+  // Install cursor via global bin -> verify server.mjs points into singlePrefix global package
+  const instCursor = runPrefixBin(singlePrefix, 'wcu-install', ['install', 'cursor', '--json'], singleEnv);
+  assert.equal(instCursor.status, 0, `wcu-install cursor failed: ${instCursor.stderr}`);
+  const cursorCfgPath = path.join(singleHome, '.cursor', 'mcp.json');
+  const cursorCfg = JSON.parse(readFileSync(cursorCfgPath, 'utf8'));
+  const configuredServer = cursorCfg.mcpServers['windows-computer-use'].args[0];
   assert.equal(
     configuredServer.toLowerCase(),
-    path.join(realpathSync.native(dualPrefix), 'node_modules', 'dsh-computer-use-win', 'mcp', 'server.mjs').toLowerCase(),
-    'Configured server entry must point to global main package in the same prefix',
+    path.join(realpathSync.native(singlePrefix), 'node_modules', 'dsh-computer-use-win', 'mcp', 'server.mjs').toLowerCase(),
+    'Configured server entry must point to global single package',
   );
 
-  // Legacy pre-split manifest migration: strip kitVersion/runtimeApiVersion from manifest entry -> uninstall still works!
-  const dualManifestFile = installerManifestPath(dualEnv);
-  const legacyManifest = JSON.parse(readFileSync(dualManifestFile, 'utf8'));
+  // Legacy manifest migration: strip kitVersion/runtimeApiVersion from manifest entry -> uninstall still works!
+  const manifestFile = installerManifestPath(singleEnv);
+  const legacyManifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
   for (const rec of Object.values(legacyManifest.entries)) {
     delete rec.kitVersion;
     delete rec.runtimeApiVersion;
     rec.packageVersion = '0.7.0';
   }
-  writeFileSync(dualManifestFile, JSON.stringify(legacyManifest, null, 2) + '\n', 'utf8');
-  const migrateUninst = runPrefixBin(dualPrefix, 'wcu-install', ['uninstall', 'cursor', '--json'], dualEnv);
+  writeFileSync(manifestFile, JSON.stringify(legacyManifest, null, 2) + '\n', 'utf8');
+  const migrateUninst = runPrefixBin(singlePrefix, 'wcu-install', ['uninstall', 'cursor', '--json'], singleEnv);
   assert.equal(migrateUninst.status, 0, `Legacy manifest uninstall migration failed: ${migrateUninst.stderr}`);
   assert.equal(JSON.parse(migrateUninst.stdout).removed, true);
-
-  // Re-install cursor, simulate upgrading runtime to compatible 0.7.1 -> kit works without downgrading!
-  assert.equal(runPrefixBin(dualPrefix, 'wcu-install', ['install', 'cursor', '--json'], dualEnv).status, 0);
-  const dualMainPkgPath = path.join(dualPrefix, 'node_modules', 'dsh-computer-use-win', 'package.json');
-  const upgradedPkg = JSON.parse(readFileSync(dualMainPkgPath, 'utf8'));
-  upgradedPkg.version = '0.7.1';
-  writeFileSync(dualMainPkgPath, JSON.stringify(upgradedPkg, null, 2) + '\n', 'utf8');
-  const afterUpgradeDoc = runPrefixBin(dualPrefix, 'wcu-install', ['doctor', '--json'], dualEnv);
-  assert.equal(afterUpgradeDoc.status, 0, `Doctor after 0.7.1 runtime upgrade failed: ${afterUpgradeDoc.stderr}`);
-  const afterUpgradeJson = JSON.parse(afterUpgradeDoc.stdout);
-  assert.equal(afterUpgradeJson.runtimeVersion, '0.7.1');
-  assert.equal(afterUpgradeJson.kitVersion, '0.7.0');
-
-  // Uninstall optional kit -> wcu-install removed, configured server.mjs + wcu-mcp + wcu-settings still work!
-  const uninstKit = runNpm(['uninstall', '-g', '--prefix', dualPrefix, 'dsh-computer-use-win-harnesses']);
-  assert.equal(uninstKit.status, 0, `kit uninstall failed: ${uninstKit.stderr}`);
-  assert.equal(existsSync(path.join(dualPrefix, process.platform === 'win32' ? 'wcu-install.cmd' : 'bin/wcu-install')), false, 'wcu-install shim must be removed after kit uninstall');
-  assert.equal(existsSync(configuredServer), true, 'Configured global server.mjs must still exist after kit uninstall');
-  const postMcp = runPrefixBin(dualPrefix, 'wcu-mcp', ['--self-test'], dualEnv);
-  assert.equal(postMcp.status, 0, `wcu-mcp broken after kit uninstall: ${postMcp.stderr}`);
-  assert.equal(JSON.parse(postMcp.stdout).ok, true);
-  const postSettings = runPrefixBin(dualPrefix, 'wcu-settings', ['doctor', '--json'], dualEnv);
-  assert.equal(postSettings.status, 0, `wcu-settings broken after kit uninstall: ${postSettings.stderr}`);
-  assert.equal(JSON.parse(postSettings.stdout).ok, true);
 
   rmSync(mainTgz, { force: true });
 }
 
-// Antigravity-specific harness-kit enhancements (kept strictly outside main DSH plugin):
+// Antigravity-specific opt-in enhancements (bundled in harness/, strictly dormant unless invoked):
 //   1. Recommended WCU_STANDALONE_LINGER_MS=30000 in Antigravity snippet;
 //   2. Opt-in read-only `skill antigravity` template without auto-writing files.
 {
@@ -713,7 +650,7 @@ const testEnv = { ...process.env, USERPROFILE: home, HOME: home, APPDATA: appDat
   assert.equal(existsSync(agSkill.targetPath), false, 'Reading skill template must never auto-write to disk');
   assert.throws(() => readHarnessSkillTemplate('cursor', { env: agEnv }), /SKILL_TEMPLATE_UNAVAILABLE/);
 
-  // Native Antigravity plugin management + integrated Web Settings toggle (strictly in harness-kit)
+  // Native Antigravity plugin management + integrated Web Settings toggle (strictly opt-in)
   const agHome = path.join(scratch, 'ag-plugin-home');
   const agLocal = path.join(agHome, 'AppData', 'Local');
   mkdirSync(agLocal, { recursive: true });
