@@ -626,18 +626,26 @@ function ensureCurrentUserPipeAccess(pipePath, { expectedPid = process.pid, sign
       signal?.removeEventListener?.('abort', onAbort);
       resolve(outcome);
     };
-    const child = execFile(
-      powershell,
-      ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', PIPE_ACL_HELPER_SCRIPT, '-PipePath', pipePath, '-ExpectedPid', String(expectedPid)],
-      {
-        windowsHide: true,
-        encoding: 'utf8',
-        env: childEnv,
-      },
-      (_error, out) => {
-        stdout = String(out ?? '');
-      },
-    );
+    let child;
+    try {
+      child = execFile(
+        powershell,
+        ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', PIPE_ACL_HELPER_SCRIPT, '-PipePath', pipePath, '-ExpectedPid', String(expectedPid)],
+        {
+          windowsHide: true,
+          encoding: 'utf8',
+          env: childEnv,
+        },
+        (_error, out) => {
+          stdout = String(out ?? '');
+        },
+      );
+    } catch {
+      markExited();
+      settled = true;
+      resolve({ ok: false, status: 'degraded', code: 'helper_failed' });
+      return;
+    }
     const hasSpawnedPid = () => typeof child.pid === 'number' && child.pid > 0;
     let spawned = hasSpawnedPid();
     child.once('spawn', () => { spawned = true; });

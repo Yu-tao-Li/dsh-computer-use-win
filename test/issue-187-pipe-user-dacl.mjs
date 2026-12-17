@@ -779,6 +779,42 @@ try {
     }
     srv.close();
     summary.dllUnavailableDegraded = res;
+
+    // 4B. Synchronous execFile throw (e.g. Node --permission without child-process) MUST degrade cleanly
+    //     with zero unhandled rejection and allow server.close(cb) to complete promptly.
+    const permScript = path.join(root, 'perm-nospawn.mjs');
+    const permFlag = Number(process.versions.node.split('.')[0]) >= 24 ? '--permission' : '--experimental-permission';
+    await writeFile(permScript, `
+      import { once } from 'node:events';
+      import { randomBytes } from 'node:crypto';
+      import { serveExtension } from ${JSON.stringify('file:///' + path.join(repoRoot, 'mcp', 'browser-extension.mjs').replace(/\\/g, '/'))};
+      const pipe = '\\\\\\\\.\\\\pipe\\\\wcu-i187-perm-' + randomBytes(6).toString('hex');
+      const srv = serveExtension({ pipe, secretFile: 'unused', onBrowser: () => {} });
+      await once(srv, 'listening');
+      const acl = await srv.pipeAclReady;
+      const closeDone = await new Promise(resolve => {
+        const t = setTimeout(() => resolve(false), 3000);
+        srv.close(() => { clearTimeout(t); resolve(true); });
+      });
+      console.log(JSON.stringify({ acl, closeDone, listening: srv.listening, role: srv.broker.role }));
+    `, 'utf8');
+    const permRes = await new Promise((resolve, reject) => {
+      execFile(
+        nodeExe,
+        [permFlag, `--allow-fs-read=${repoRoot}`, `--allow-fs-read=${root}`, permScript],
+        { windowsHide: true, encoding: 'utf8', timeout: 15000 },
+        (err, stdout, stderr) => {
+          if (err) return reject(new Error(`--permission child failed: ${err.message}\n${stderr}\n${stdout}`));
+          const lines = String(stdout ?? '').trim().split(/\r?\n/).filter(Boolean);
+          resolve(JSON.parse(lines[lines.length - 1]));
+        },
+      );
+    });
+    assert.deepEqual(permRes.acl, { ok: false, status: 'degraded', code: 'helper_failed' });
+    assert.equal(permRes.closeDone, true, 'server.close(cb) must complete after synchronous execFile error');
+    assert.equal(permRes.listening, false);
+    assert.equal(permRes.role, 'closed');
+    summary.syncExecFileThrowDegraded = permRes;
   }
 
   // =========================================================================
