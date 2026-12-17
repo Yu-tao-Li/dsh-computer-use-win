@@ -10850,6 +10850,25 @@ export class BrowserLane {
     return [...this.firefoxExtBrowsers.values()].filter(b => b && !b.closed && b.status === 'connected');
   }
 
+  getFirefoxExtTab(tabKey) {
+    if (!tabKey || !this.firefoxExtBrowsers.size) return null;
+    for (const fx of this.liveFirefoxExtBrowsers()) {
+      const tab = fx.getTab(tabKey);
+      if (tab) return tab;
+    }
+    return null;
+  }
+
+  listFirefoxExtTabIds() {
+    const out = [];
+    for (const fx of this.liveFirefoxExtBrowsers()) {
+      for (const [k, t] of fx.tabs) {
+        if (t && !t.closed) out.push(k);
+      }
+    }
+    return out;
+  }
+
   async findFirefoxExtBrowserForTab(tabKey, { refresh = false } = {}) {
     if (!tabKey || !this.firefoxExtBrowsers.size) return null;
     for (const fx of this.liveFirefoxExtBrowsers()) {
@@ -14277,6 +14296,11 @@ export class BrowserLane {
       } finally { clearTimeout(timer); }
     };
     if (args?.browserTab && !this.tabs.has(args.browserTab)) {
+      const fxHit = await timed(() => this.findFirefoxExtBrowserForTab(args.browserTab, { refresh: true }));
+      if (fxHit) {
+        if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled');
+        return await timed(() => fxHit.batchState(args, request));
+      }
       const bidiHit = await timed(() => this.resolveBidiTab(args.browserTab));
       if (bidiHit) {
         const { bidi, tab: bidiTab } = bidiHit;

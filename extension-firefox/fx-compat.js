@@ -8,6 +8,118 @@
     globalThis.chrome = api;
   }
 
+  // Bind optional Firefox built-in data collection consent (AMO §6) to the matching
+  // optional API permission so shared library.js / library-requests.js automatically
+  // request, verify, and react to revocation of data_collection: ['bookmarksInfo'].
+  const DATA_COLLECTION_BY_PERMISSION = Object.freeze({
+    bookmarks: 'bookmarksInfo',
+  });
+  const PERMISSION_BY_DATA_COLLECTION = Object.freeze({
+    bookmarksInfo: 'bookmarks',
+  });
+
+  function augmentPermissionRequest(opts) {
+    if (!opts || typeof opts !== 'object') return opts;
+    const perms = Array.isArray(opts.permissions) ? opts.permissions : [];
+    const needed = new Set(Array.isArray(opts.data_collection) ? opts.data_collection : []);
+    for (const p of perms) {
+      const dc = DATA_COLLECTION_BY_PERMISSION[p];
+      if (dc) needed.add(dc);
+    }
+    if (needed.size === 0) return opts;
+    return { ...opts, data_collection: [...needed] };
+  }
+
+  if (api.permissions && typeof api.permissions.contains === 'function') {
+    const rawPerms = api.permissions;
+    const removedListenerMap = new WeakMap();
+    const addedListenerMap = new WeakMap();
+
+    const augmentPermissionChange = (change) => {
+      if (!change || typeof change !== 'object') return change;
+      const dcs = Array.isArray(change.data_collection) ? change.data_collection : [];
+      if (!dcs.length) return change;
+      const perms = new Set(Array.isArray(change.permissions) ? change.permissions : []);
+      let added = false;
+      for (const dc of dcs) {
+        const mapped = PERMISSION_BY_DATA_COLLECTION[dc];
+        if (mapped && !perms.has(mapped)) {
+          perms.add(mapped);
+          added = true;
+        }
+      }
+      return added ? { ...change, permissions: [...perms] } : change;
+    };
+
+    const wrapEvent = (ev, map) => {
+      if (!ev || typeof ev.addListener !== 'function') return ev;
+      return Object.freeze({
+        addListener(fn) {
+          if (typeof fn !== 'function') return;
+          const wrapped = (change) => fn(augmentPermissionChange(change));
+          map.set(fn, wrapped);
+          return ev.addListener(wrapped);
+        },
+        removeListener(fn) {
+          const wrapped = map.get(fn) || fn;
+          map.delete(fn);
+          return ev.removeListener?.(wrapped);
+        },
+        hasListener(fn) {
+          return Boolean(ev.hasListener?.(map.get(fn) || fn));
+        },
+      });
+    };
+
+    const wrappedPerms = Object.freeze({
+      async contains(opts) {
+        const aug = augmentPermissionRequest(opts);
+        try {
+          return Boolean(await rawPerms.contains(aug));
+        } catch {
+          return false;
+        }
+      },
+      async request(opts) {
+        const aug = augmentPermissionRequest(opts);
+        return Boolean(await rawPerms.request(aug));
+      },
+      async remove(opts) {
+        const aug = augmentPermissionRequest(opts);
+        return Boolean(await rawPerms.remove(aug));
+      },
+      async getAll() {
+        return rawPerms.getAll ? rawPerms.getAll() : { permissions: [], origins: [], data_collection: [] };
+      },
+      onRemoved: wrapEvent(rawPerms.onRemoved, removedListenerMap),
+      onAdded: wrapEvent(rawPerms.onAdded, addedListenerMap),
+    });
+
+    globalThis.cuwinFirefoxPermissions = wrappedPerms;
+    let attached = false;
+    try {
+      if (globalThis.chrome !== api) {
+        Object.defineProperty(globalThis.chrome, 'permissions', {
+          value: wrappedPerms,
+          configurable: true,
+          writable: true,
+        });
+        attached = globalThis.chrome.permissions === wrappedPerms;
+      }
+    } catch {}
+    if (!attached) {
+      try {
+        const chromeBase = globalThis.chrome;
+        globalThis.chrome = new Proxy(chromeBase, {
+          get(target, prop, receiver) {
+            if (prop === 'permissions') return wrappedPerms;
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+      } catch {}
+    }
+  }
+
   // Provide a safe restricted-URL policy helper for shared modules (browser-tools.js)
   // that also blocks Mozilla Add-ons & Firefox Accounts origins.
   const isPermittedUrl = (address, allowBlank = false) => {

@@ -57,6 +57,8 @@ export function validateFirefoxManifest(manifest) {
   const reqData = gecko?.data_collection_permissions?.required;
   if (!Array.isArray(reqData) || reqData.length === 0) {
     errors.push('browser_specific_settings.gecko.data_collection_permissions.required is mandatory for AMO');
+  } else if (Array.isArray(manifest.permissions) && manifest.permissions.includes('nativeMessaging') && reqData.includes('none')) {
+    errors.push('AMO policy §6 covers nativeMessaging: data_collection_permissions.required must declare transmitted data categories instead of "none"');
   }
   if (!Array.isArray(manifest.background?.scripts) || !manifest.background.scripts.includes('background.js')) {
     errors.push('background.scripts must include background.js');

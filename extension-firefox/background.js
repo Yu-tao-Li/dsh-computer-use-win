@@ -300,11 +300,12 @@
   }
 
   async function grantedOptionalList() {
+    const permsApi = globalThis.cuwinFirefoxPermissions || api.permissions;
     const names = ['bookmarks', 'history', 'sessions', 'topSites', 'downloads', 'notifications'];
     const out = [];
     for (const perm of names) {
       try {
-        if (await api.permissions.contains({ permissions: [perm] })) out.push(perm);
+        if (await permsApi.contains({ permissions: [perm] })) out.push(perm);
       } catch {}
     }
     return out;
@@ -462,9 +463,86 @@
   function isWriteFxMethod(method) {
     return [
       'FX.click', 'FX.doubleClick', 'FX.drag', 'FX.setValue', 'FX.typeText',
-      'FX.keypress', 'FX.navigate', 'FX.reload', 'FX.history', 'FX.batch',
-      'Target.createTarget', 'Target.closeTarget', 'DSH.startAuthorizedDownload',
+      'FX.keypress', 'FX.focus', 'FX.move', 'FX.scroll',
+      'FX.navigate', 'FX.reload', 'FX.history', 'FX.batch',
+      'Target.createTarget', 'Target.closeTarget', 'Target.activateTarget',
+      'DSH.focusTab', 'DSH.startAuthorizedDownload',
     ].includes(method);
+  }
+
+  function fxActionKindFor(method) {
+    switch (method) {
+      case 'FX.click':
+      case 'FX.doubleClick':
+      case 'FX.drag':
+        return 'click';
+      case 'FX.keypress':
+        return 'keypress';
+      case 'FX.setValue':
+        return 'set_value';
+      case 'FX.typeText':
+        return 'type';
+      default:
+        return '';
+    }
+  }
+
+  function evaluateFxActionMeta(policy, actionMeta, params) {
+    if (!policy || typeof policy.classifyActionRisk !== 'function') {
+      throw Object.assign(new Error('POLICY_UNAVAILABLE: Access policy is unavailable; blocking action fail-closed.'), { code: 'POLICY_UNAVAILABLE' });
+    }
+    const verdict = policy.classifyActionRisk(actionMeta);
+    if (verdict.riskClass === 'A') {
+      throw Object.assign(
+        new Error(`HIGH_RISK_CLASS_A: ${verdict.reason}`),
+        { code: 'HIGH_RISK_CLASS_A', riskClass: 'A', reason: verdict.reason, category: verdict.category, forceHumanTakeover: true },
+      );
+    }
+    if (verdict.riskClass === 'B') {
+      const ticketId = typeof params?.confirmationTicket === 'string' ? params.confirmationTicket : '';
+      const factors = params?.ticketFactors;
+      if (!ticketId || !factors || typeof policy.consumeConfirmationTicket !== 'function') {
+        throw Object.assign(
+          new Error(`HIGH_RISK_CLASS_B_TICKET_REQUIRED: ${verdict.reason}`),
+          { code: 'HIGH_RISK_CLASS_B_TICKET_REQUIRED', riskClass: 'B', reason: verdict.reason, category: verdict.category, requiresTicket: true },
+        );
+      }
+      const consumed = policy.consumeConfirmationTicket(ticketId, factors);
+      if (!consumed?.ok) {
+        throw Object.assign(
+          new Error(`HIGH_RISK_CLASS_B_TICKET_REQUIRED: ${verdict.reason} (${consumed?.reason || 'invalid_ticket'})`),
+          { code: 'HIGH_RISK_CLASS_B_TICKET_REQUIRED', riskClass: 'B', reason: verdict.reason, category: verdict.category, requiresTicket: true },
+        );
+      }
+    }
+    return verdict;
+  }
+
+  async function enforceFxActionRisk(tabId, method, params = {}, frameId = 0) {
+    const actionKind = fxActionKindFor(method);
+    if (!actionKind) return;
+    if (method === 'FX.keypress' && String(params?.key || '') === 'Escape') return;
+    const policy = getAccessPolicy();
+    if (method === 'FX.drag') {
+      const targets = [
+        params.from || { ref: params.fromRef, x: params.fromX, y: params.fromY },
+        params.to || { ref: params.toRef, x: params.toX, y: params.toY },
+      ];
+      for (const t of targets) {
+        const meta = await runContentOp(tabId, 'inspectActionTarget', t, frameId);
+        evaluateFxActionMeta(policy, { ...meta, actionKind: 'click', method }, params);
+      }
+      return;
+    }
+    const inspectParams = {
+      ...(params.ref ? { ref: params.ref } : {}),
+      ...(params.target ? { target: params.target } : {}),
+      ...(Number.isFinite(params.x) && Number.isFinite(params.y) ? { x: params.x, y: params.y } : {}),
+      ...(method === 'FX.typeText' || method === 'FX.keypress' ? { useFocused: true, requireFocused: method === 'FX.typeText' } : {}),
+    };
+    const meta = await runContentOp(tabId, 'inspectActionTarget', inspectParams, frameId);
+    const key = method === 'FX.keypress' ? String(params?.key || '') : '';
+    evaluateFxActionMeta(policy, { ...meta, actionKind, method, ...(key ? { key } : {}) }, params);
   }
 
   function assertNotBlockedGlobal() {
@@ -603,6 +681,9 @@
     }
     if (method === 'DSH.handoffState') {
       handoffState = params && typeof params === 'object' ? { ...params } : { active: false, privacyCurtain: false };
+      const curtainOn = handoffState?.privacyCurtain === true;
+      for (const buf of diagnosticsByTab.values()) buf.setPrivacyCurtain?.(curtainOn);
+      getDiagnosticsLib()?.setPrivacyCurtain?.(curtainOn);
       broadcastUiChange();
       api.runtime.sendMessage({ type: 'handoff-state-changed', state: handoffState }).catch(() => {});
       return id !== undefined ? reply({ result: { ok: true } }) : undefined;
@@ -632,6 +713,7 @@
           break;
         }
         case 'Target.getTargets': {
+          assertNotBlockedGlobal();
           result = { targetInfos: await listAccessibleTargets(sid) };
           break;
         }
@@ -677,6 +759,7 @@
             tabId: created.id,
             url: latest?.url || targetUrl,
             title: latest?.title || '',
+            documentVersion: getDocVersion(created.id),
           };
           break;
         }
@@ -696,11 +779,31 @@
           assertNotBlockedGlobal();
           const tabId = tabIdFromTargetId(params.targetId ?? params.tabId);
           if (!Number.isInteger(tabId)) throw new Error('INVALID_ARGUMENTS: targetId required');
-          const isOwned = dshTabAccess.isClosableOwnedTab?.(tabId, sid) || dshTabAccess.isOwnedTab?.(tabId, sid);
-          if (!isOwned) await authorizeTabAccess(tabId, sid, method);
+          const isOwnedClosable = typeof dshTabAccess.isClosableOwnedTab === 'function'
+            ? dshTabAccess.isClosableOwnedTab(tabId, sid)
+            : dshTabAccess.isOwnedTab?.(tabId, sid);
+          if (!isOwnedClosable) {
+            throw Object.assign(
+              new Error('USER_TAB_CLOSE_FORBIDDEN: CUWin must never close a user-opened tab.'),
+              { code: 'USER_TAB_CLOSE_FORBIDDEN' },
+            );
+          }
+          const liveTab = await api.tabs.get(tabId).catch(() => null);
+          if (!liveTab) {
+            clearTabWorking(tabId);
+            dshTabAccess.closed?.(tabId);
+            result = { success: true };
+            break;
+          }
+          if (liveTab.incognito) {
+            throw Object.assign(
+              new Error('USER_TAB_CLOSE_FORBIDDEN: CUWin must never close a private tab.'),
+              { code: 'USER_TAB_CLOSE_FORBIDDEN' },
+            );
+          }
+          await api.tabs.remove(tabId);
           clearTabWorking(tabId);
           dshTabAccess.closed?.(tabId);
-          await api.tabs.remove(tabId);
           result = { success: true };
           break;
         }
@@ -770,6 +873,7 @@
         case 'DSH.diagnosticsSummary': {
           const tabId = tabIdFromTargetId(params.targetId ?? params.tabId);
           const buf = Number.isInteger(tabId) ? getDiagBuffer(tabId) : null;
+          const curtainOn = handoffState?.privacyCurtain === true;
           result = {
             ok: true,
             transport: 'webext',
@@ -778,18 +882,21 @@
             state: effectiveState(),
             connectedHosts,
             workingTabs: workingTabs.size,
-            summary: buf?.getSummary?.() ?? null,
+            privacyCurtain: curtainOn,
+            summary: curtainOn ? null : (buf?.getSummary?.() ?? null),
           };
           break;
         }
         case 'DSH.userSharedContext': {
+          assertNotBlockedGlobal();
           const items = contextInboxConfirmed.splice(0, contextInboxConfirmed.length);
           result = { ok: true, items };
           break;
         }
         case 'DSH.findInLibrary': {
+          assertNotBlockedGlobal();
           if (globalThis.dshLibraryRequests?.handle) {
-            result = await globalThis.dshLibraryRequests.handle(params, () => Boolean(allowed && port));
+            result = await globalThis.dshLibraryRequests.handle(params, () => Boolean(allowed && port && handoffState?.privacyCurtain !== true));
           } else {
             result = { status: 'unavailable' };
           }
@@ -869,7 +976,7 @@
           await waitTabLoad(tabId, Number(params.timeoutMs) || 15000, url);
           bumpDocVersion(tabId);
           const updated = await api.tabs.get(tabId).catch(() => null);
-          result = { ok: true, tabId, url: updated?.url || url, title: updated?.title || '' };
+          result = { ok: true, tabId, url: updated?.url || url, title: updated?.title || '', documentVersion: getDocVersion(tabId) };
           break;
         }
         case 'FX.reload': {
@@ -880,7 +987,7 @@
           await waitTabLoad(tabId, 15000);
           bumpDocVersion(tabId);
           const updated = await api.tabs.get(tabId).catch(() => null);
-          result = { ok: true, tabId, url: updated?.url || '', title: updated?.title || '' };
+          result = { ok: true, tabId, url: updated?.url || '', title: updated?.title || '', documentVersion: getDocVersion(tabId) };
           break;
         }
         case 'FX.history': {
@@ -893,7 +1000,7 @@
           await waitTabLoad(tabId, 10000);
           bumpDocVersion(tabId);
           const updated = await api.tabs.get(tabId).catch(() => null);
-          result = { ok: true, tabId, url: updated?.url || '', title: updated?.title || '' };
+          result = { ok: true, tabId, url: updated?.url || '', title: updated?.title || '', documentVersion: getDocVersion(tabId) };
           break;
         }
         case 'FX.screenshot': {
@@ -964,8 +1071,15 @@
           if (!Number.isInteger(tabId)) throw new Error('INVALID_ARGUMENTS: targetId/tabId required');
           const frameId = Number.isInteger(params.frameId) ? params.frameId : 0;
           await authorizeTabAccess(tabId, sid, method, { frameId });
+          if (Number.isInteger(params.expectedDocVersion) && params.expectedDocVersion > 0 && params.expectedDocVersion !== getDocVersion(tabId)) {
+            throw Object.assign(new Error('STALE_REF: Document navigated since element reference was captured; run snapshot or find again.'), { code: 'STALE_REF' });
+          }
+          await enforceFxActionRisk(tabId, method, params, frameId);
           const op = method.slice(3);
-          result = await runContentOp(tabId, op, params, frameId);
+          const contentRes = await runContentOp(tabId, op, params, frameId);
+          result = (contentRes && typeof contentRes === 'object' && !Array.isArray(contentRes))
+            ? { ...contentRes, documentVersion: getDocVersion(tabId) }
+            : contentRes;
           break;
         }
         case 'FX.batch': {
@@ -983,6 +1097,10 @@
             const stepFrameId = Number.isInteger(st.frameId) ? st.frameId : baseFrameId;
             // Re-verify pause/stop/privacyCurtain/tab/subframe authorization before every step.
             await authorizeTabAccess(tabId, sid, `FX.${st.op}`, { frameId: stepFrameId });
+            if (Number.isInteger(st.params?.expectedDocVersion) && st.params.expectedDocVersion > 0 && st.params.expectedDocVersion !== getDocVersion(tabId)) {
+              throw Object.assign(new Error('STALE_REF: Document navigated since element reference was captured; run snapshot or find again.'), { code: 'STALE_REF' });
+            }
+            await enforceFxActionRisk(tabId, `FX.${st.op}`, st.params || {}, stepFrameId);
             const stepRes = await runContentOp(tabId, st.op, st.params || {}, stepFrameId);
             out.push({ step: i + 1, op: st.op, result: stepRes });
             if (st.op === 'expect' && stepRes?.passed === false) {
@@ -1360,7 +1478,7 @@
         clearTabWorking(tabId);
       }
     }
-    if (tab && !tab.incognito && (changeInfo.title || changeInfo.url) && isPermittedUrl(tab.url, false)) {
+    if (tab && !tab.incognito && allowed && !userCanceledLock && handoffState?.privacyCurtain !== true && (changeInfo.title || changeInfo.url) && isPermittedUrl(tab.url, false)) {
       emit('Target.targetInfoChanged', {
         targetInfo: {
           targetId: targetIdFor(tabId),

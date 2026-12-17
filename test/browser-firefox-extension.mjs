@@ -12,11 +12,12 @@ import { PassThrough } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { BrowserLane, getLazyModuleLoadStatus } from '../mcp/browser.mjs';
+import { BrowserLane, getLazyModuleLoadStatus, runBatchExpect } from '../mcp/browser.mjs';
 import { LineSocket, negotiateExtensionCapabilities } from '../mcp/browser-extension.mjs';
 import { cscPath } from '../mcp/browser-extension-install.mjs';
 import { FirefoxExtensionBrowser } from '../mcp/browser-firefox-extension.mjs';
 import { assembleFirefoxExtension, auditFirefoxSources } from '../scripts/build-firefox-extension.mjs';
+import { McpTestClient } from './mcp-test-client.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -63,6 +64,10 @@ async function runOfflineTests() {
   assert.equal(audit.ok, true, `Firefox AMO audit failed: ${audit.errors.join('; ')}`);
   assert.equal(audit.version, '0.2.0');
   assert.equal(audit.id, 'cuwin-connector@computeruse.win');
+  const fxManifest = JSON.parse(readFileSync(path.join(ROOT, 'extension-firefox', 'manifest.json'), 'utf8'));
+  const reqDataPerms = fxManifest.browser_specific_settings?.gecko?.data_collection_permissions?.required || [];
+  assert.ok(!reqDataPerms.includes('none'), 'AMO policy §6 covers nativeMessaging: required must not be "none"');
+  assert.ok(reqDataPerms.includes('browsingActivity') && reqDataPerms.includes('websiteContent'));
 
   // 1b. Verify fx-compat.js chrome.runtime.getContexts() resolves real tabId/windowId and filters tabIds
   {
@@ -114,6 +119,65 @@ async function runOfflineTests() {
     const popOnly = await sandbox.chrome.runtime.getContexts({ contextTypes: ['POPUP'] });
     assert.equal(popOnly.length, 1);
     assert.equal(popOnly[0].tabId, -1);
+  }
+
+  // 1c. Verify fx-compat.js binds Firefox built-in data_collection consent (bookmarks <-> bookmarksInfo)
+  {
+    const grantedPerms = new Set();
+    const grantedData = new Set();
+    const removedListeners = [];
+    const seenRequests = [];
+    let nextRequestGrant = false;
+    const mockApi = {
+      runtime: { id: 'cuwin-connector@computeruse.win', getURL: (p) => `moz-extension://test-ext/${p}` },
+      permissions: {
+        contains: async (opts) => {
+          const ps = opts?.permissions || [];
+          const dcs = opts?.data_collection || [];
+          return ps.every(p => grantedPerms.has(p)) && dcs.every(d => grantedData.has(d));
+        },
+        request: async (opts) => {
+          seenRequests.push(opts);
+          if (!nextRequestGrant) return false;
+          for (const p of opts?.permissions || []) grantedPerms.add(p);
+          for (const d of opts?.data_collection || []) grantedData.add(d);
+          return true;
+        },
+        remove: async (opts) => {
+          for (const p of opts?.permissions || []) grantedPerms.delete(p);
+          for (const d of opts?.data_collection || []) grantedData.delete(d);
+          return true;
+        },
+        onRemoved: { addListener: (fn) => removedListeners.push(fn) },
+        onAdded: { addListener: () => {} },
+      },
+    };
+    const sandbox = { browser: mockApi, chrome: mockApi, URL, Set, WeakMap, Math, Object, Promise, Array, Number, String, Boolean, Proxy, Reflect };
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(readFileSync(path.join(ROOT, 'extension-firefox', 'fx-compat.js'), 'utf8'), sandbox);
+
+    // Denied first request must return false and include data_collection: ['bookmarksInfo']
+    nextRequestGrant = false;
+    const denied = await sandbox.chrome.permissions.request({ permissions: ['bookmarks'] });
+    assert.equal(denied, false);
+    assert.deepEqual(Array.from(seenRequests[0].data_collection || []), ['bookmarksInfo']);
+
+    // Having only bookmarks without bookmarksInfo data consent must fail contains()!
+    grantedPerms.add('bookmarks');
+    assert.equal(await sandbox.chrome.permissions.contains({ permissions: ['bookmarks'] }), false);
+
+    // Approved request grants both bookmarks + bookmarksInfo
+    nextRequestGrant = true;
+    assert.equal(await sandbox.chrome.permissions.request({ permissions: ['bookmarks'] }), true);
+    assert.equal(await sandbox.chrome.permissions.contains({ permissions: ['bookmarks'] }), true);
+
+    // Revoking data_collection: ['bookmarksInfo'] must synthesize 'bookmarks' in onRemoved so library-requests revokes preview
+    let notifiedRemoved = null;
+    sandbox.chrome.permissions.onRemoved.addListener((ch) => { notifiedRemoved = ch; });
+    grantedData.delete('bookmarksInfo');
+    for (const fn of removedListeners) fn({ data_collection: ['bookmarksInfo'] });
+    assert.ok(notifiedRemoved?.permissions?.includes('bookmarks'), 'Revoking bookmarksInfo must notify bookmarks removal');
+    assert.equal(await sandbox.chrome.permissions.contains({ permissions: ['bookmarks'] }), false);
   }
 
   // 2. Negotiated capabilities report transport: 'webext'
@@ -324,11 +388,15 @@ async function runLiveFirefoxTest(firefoxExe) {
 
   let web = null;
   let lane = null;
+  let mcp = null;
   let proc = null;
   let bidi = null;
   let installedExtId = null;
   let registered = false;
   let observedTrusted = null;
+  let nextItemClicked = 0;
+  let smsClicked = 0;
+  let deleteClicked = 0;
 
   try {
     // 1. Assemble the real 25-file 0.2.0 Firefox extension and point ONLY the test copy at the isolated host name.
@@ -376,6 +444,24 @@ async function runLiveFirefoxTest(firefoxExe) {
         res.end();
         return;
       }
+      if (req.url === '/next-item-clicked') {
+        nextItemClicked += 1;
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (req.url === '/sms-clicked') {
+        smsClicked += 1;
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (req.url === '/delete-clicked') {
+        deleteClicked += 1;
+        res.writeHead(204);
+        res.end();
+        return;
+      }
       if (req.url?.startsWith('/otp-only')) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(`<!doctype html>
@@ -394,6 +480,17 @@ async function runLiveFirefoxTest(firefoxExe) {
   <label>关键词 <input id="kw" type="text" aria-label="关键词" placeholder="输入关键词"></label>
   <label>密码 <input id="pwd" type="password" aria-label="登录密码" value="super-secret-value"></label>
   <div id="otp-input" contenteditable="true">OTP-998877</div>
+  <div id="nested-otp" contenteditable="true"><span role="textbox">NESTED-OTP-554433</span></div>
+  <a id="tok-link" href="/secret-dest?token=linkSecretToken888&amp;tab=1">令牌链接</a>
+  <div id="dynamic-list">
+    <button id="first-item" type="button">FirstItem</button>
+    <button id="next-item" type="button">NextItem</button>
+    <button id="hide-first" type="button">HideFirst</button>
+  </div>
+  <div id="risk-controls">
+    <button id="send-sms-code" type="button">发送验证码</button>
+    <button id="delete-record" type="button">永久删除</button>
+  </div>
   <input id="file-up" type="file" aria-label="附件上传">
   <label><input id="chk" type="checkbox"> 仅看有效订单</label>
   <select id="sel" aria-label="排序"><option value="asc">时间升序</option><option value="desc">时间降序</option></select>
@@ -417,6 +514,18 @@ async function runLiveFirefoxTest(firefoxExe) {
       document.getElementById('out').textContent = summary;
       document.getElementById('toast').textContent = '查询完成 #' + clicks;
       fetch('/trusted/' + Boolean(ev.isTrusted)).catch(() => {});
+    });
+    document.getElementById('hide-first').addEventListener('click', () => {
+      document.getElementById('first-item')?.remove();
+    });
+    document.getElementById('next-item').addEventListener('click', () => {
+      fetch('/next-item-clicked').catch(() => {});
+    });
+    document.getElementById('send-sms-code').addEventListener('click', () => {
+      fetch('/sms-clicked').catch(() => {});
+    });
+    document.getElementById('delete-record').addEventListener('click', () => {
+      fetch('/delete-clicked').catch(() => {});
     });
   </script>
 </body></html>`);
@@ -482,6 +591,11 @@ async function runLiveFirefoxTest(firefoxExe) {
       /TAB_APPROVAL_REQUIRED/,
       'Unapproved pre-existing user tab must be blocked by tab-access policy',
     );
+    await assert.rejects(
+      lane.run('close_window', { browserTab: userTab.id }),
+      /USER_TAB_CLOSE_FORBIDDEN/,
+      'Pre-existing user tab must NEVER be closed via Target.closeTarget',
+    );
 
     // Restricted Mozilla page (including trailing-dot host & uppercase path) must be refused!
     await assert.rejects(
@@ -522,8 +636,45 @@ async function runLiveFirefoxTest(firefoxExe) {
     assert.ok(!outline.text.includes('undefinedxundefined'), 'Live outline must render numeric width x height');
     assert.ok(!outline.text.includes('super-secret-value'), 'Password value must NEVER leak into outline');
     assert.ok(!outline.text.includes('OTP-998877'), 'Sensitive contenteditable OTP text must NEVER leak via nameOf');
+    assert.ok(!outline.text.includes('NESTED-OTP-554433'), 'Nested contenteditable OTP child span must NEVER leak into outline');
+    assert.ok(!outline.text.includes('linkSecretToken888'), 'Tokenized link href must be redacted in outline.text');
     assert.ok(!outline.text.includes('liveSecret42'), 'URL token must NEVER leak into outline');
     assert.ok(outline.text.includes('[sensitive]'), 'Password field must be flagged sensitive');
+
+    // Verify find.meta.matches also redacts tokenized link href!
+    const tokLinkFind = await lane.run('find', { browserTab: tabKey, text: '令牌链接' });
+    assert.ok(tokLinkFind.meta.matches.length >= 1);
+    assert.ok(!JSON.stringify(tokLinkFind.meta.matches).includes('linkSecretToken888'), 'find.meta must redact tokenized link href');
+    assert.ok(tokLinkFind.meta.matches[0].href?.includes('token=[redacted]'), 'find.meta href must keep redacted placeholder');
+
+    // Verify monotonic elementIds: removing FirstItem and re-snapshotting must NEVER reuse FirstItem ID for NextItem!
+    const firstItemId = (await lane.run('find', { browserTab: tabKey, text: 'FirstItem', role: 'button' })).meta.matches[0].elementId;
+    const hideBtnId = (await lane.run('find', { browserTab: tabKey, text: 'HideFirst', role: 'button' })).meta.matches[0].elementId;
+    await lane.run('click', { elementId: hideBtnId });
+    const afterRemoveOutline = await lane.run('snapshot', { browserTab: tabKey });
+    assert.ok(!afterRemoveOutline.text.includes(firstItemId), 'Removed FirstItem elementId must NEVER be reused after re-snapshot');
+    await assert.rejects(
+      lane.run('click', { elementId: firstItemId }),
+      /BROWSER_ELEMENT_STALE/,
+      'Clicking stale removed FirstItem elementId must fail with BROWSER_ELEMENT_STALE instead of hitting NextItem',
+    );
+    assert.equal(nextItemClicked, 0, 'Stale FirstItem click must NEVER land on NextItem');
+
+    // Verify P0-1 High-Risk Action Guard (Class A SMS code + Class B destructive delete) across click, double_click, keypress, and batch!
+    const smsEl = (await lane.run('find', { browserTab: tabKey, text: '发送验证码', role: 'button' })).meta.matches[0].elementId;
+    const delEl = (await lane.run('find', { browserTab: tabKey, text: '永久删除', role: 'button' })).meta.matches[0].elementId;
+    await assert.rejects(lane.run('click', { elementId: smsEl }), /HIGH_RISK_CLASS_A.*HIGH_RISK_SMS_VERIFICATION_CODE/);
+    await assert.rejects(lane.run('double_click', { elementId: smsEl }), /HIGH_RISK_CLASS_A.*HIGH_RISK_SMS_VERIFICATION_CODE/);
+    await lane.run('focus', { elementId: smsEl });
+    await assert.rejects(lane.run('keypress', { browserTab: tabKey, key: 'Enter' }), /HIGH_RISK_CLASS_A.*HIGH_RISK_SMS_VERIFICATION_CODE/);
+    await assert.rejects(
+      lane.run('batch', { browserTab: tabKey, steps: [{ action: 'click', arguments: { elementId: smsEl } }] }),
+      /HIGH_RISK_CLASS_A.*HIGH_RISK_SMS_VERIFICATION_CODE/,
+    );
+    await assert.rejects(lane.run('click', { elementId: delEl }), /HIGH_RISK_CLASS_B_TICKET_REQUIRED.*HIGH_RISK_DESTRUCTIVE_ACTION/);
+    await delay(100);
+    assert.equal(smsClicked, 0, 'High-risk Class A SMS button callback count must remain strictly 0');
+    assert.equal(deleteClicked, 0, 'High-risk Class B destructive button callback count must remain strictly 0');
 
     // Verify file input write is blocked with HIGH_RISK_FILE_UPLOAD.
     const fileEl = (await lane.run('find', { browserTab: tabKey, text: '附件上传' })).meta.matches[0].elementId;
@@ -554,13 +705,36 @@ async function runLiveFirefoxTest(firefoxExe) {
       /PRIVACY_CURTAIN_ACTIVE/,
       'Active privacy curtain must block closing even an owned Firefox tab',
     );
+    await assert.rejects(
+      fxBrowser.send('Target.getTargets', {}),
+      /PRIVACY_CURTAIN_ACTIVE/,
+      'Active privacy curtain must block Target.getTargets from leaking raw tab URLs',
+    );
+    await assert.rejects(
+      fxBrowser.send('DSH.findInLibrary', { source: 'history', query: 'test' }),
+      /PRIVACY_CURTAIN_ACTIVE/,
+      'Active privacy curtain must block DSH.findInLibrary',
+    );
+    await assert.rejects(
+      fxBrowser.send('DSH.userSharedContext', {}),
+      /PRIVACY_CURTAIN_ACTIVE/,
+      'Active privacy curtain must block DSH.userSharedContext',
+    );
+    const diagDuringCurtain = await fxBrowser.send('DSH.diagnosticsSummary', { targetId: fxTabObj.targetId });
+    assert.equal(diagDuringCurtain.summary, null, 'Active privacy curtain must suppress diagnostics summary');
+    const listedDuringCurtain = await lane.annotateWindows({ windows: [] });
+    const fxCurtainEntry = listedDuringCurtain.browserLane.browsers.find(b => b.id === fxBrowser.key);
+    assert.equal(fxCurtainEntry?.tabs?.length ?? 0, 0, 'list_windows must return zero tabs while privacy curtain is active');
     await lane.pushHandoffState({ active: false, privacyCurtain: false });
+    const listedAfterCurtain = await lane.annotateWindows({ windows: [] });
+    assert.ok(listedAfterCurtain.browserLane.browsers.find(b => b.id === fxBrowser.key)?.tabs?.length >= 1, 'Tabs must recover after privacy curtain clears');
 
     // Snapshot content (Markdown): verify sensitive fields do NOT leak into content extraction!
     const content = await lane.run('snapshot', { browserTab: tabKey, format: 'content' });
     assert.ok(content.text.includes('订单工作台'));
     assert.ok(!content.text.includes('super-secret-value'), 'Password value must not leak into content');
     assert.ok(!content.text.includes('OTP-998877'), 'Sensitive contenteditable OTP must not leak into content');
+    assert.ok(!content.text.includes('NESTED-OTP-554433'), 'Nested contenteditable OTP must not leak into content');
 
     // Open an OTP-only page where fallback extraction might otherwise run, and confirm zero leakage!
     const otpOpened = await lane.run('set_value', { elementId: `${fxBrowser.key}:new-tab`, value: `${origin}/otp-only` }, { sessionId: 'live-sess-1' });
@@ -598,7 +772,7 @@ async function runLiveFirefoxTest(firefoxExe) {
     await assert.rejects(lane.run('click', { elementId: disEl }), /DISABLED/);
     await assert.rejects(lane.run('click', { elementId: covEl }), /COVERED/);
 
-    // Perform full Chinese form fill + checkbox + select + click via batch!
+    // Perform full Chinese form fill + checkbox + select + click + urlContains/titleContains expect via batch!
     const batchRes = await lane.run('batch', {
       browserTab: tabKey,
       steps: [
@@ -607,10 +781,48 @@ async function runLiveFirefoxTest(firefoxExe) {
         { action: 'set_value', arguments: { elementId: selEl, value: '时间降序' } },
         { action: 'click', arguments: { elementId: goEl } },
         { action: 'expect', arguments: { text: '火狐中文测试 | true | desc | #1' } },
+        { action: 'expect', arguments: { urlContains: '127.0.0.1' } },
+        { action: 'expect', arguments: { titleContains: 'CUWin Firefox 0.2.0' } },
       ],
     });
-    assert.equal(batchRes.meta.stepsCompleted, 5);
+    assert.equal(batchRes.meta.stepsCompleted, 7);
     assert.equal(batchRes.meta.trustedClick, false);
+
+    // Combined expect (matching urlContains + non-matching text) MUST fail instead of short-circuiting!
+    await assert.rejects(
+      lane.run('batch', {
+        browserTab: tabKey,
+        steps: [{ action: 'expect', arguments: { urlContains: '127.0.0.1', text: 'NONEXISTENT_COMBINED_TEXT_999' } }],
+      }),
+      /EXPECT_FAILED/,
+    );
+
+    // Verify real MCP server.mjs batch pipeline contract: lane.batchState + lane.run('locate') + runBatchExpect!
+    const bState = await lane.batchState({ browserTab: tabKey });
+    assert.equal(bState.backend, 'firefox_webext');
+    assert.equal(bState.domReady, true);
+    const locatedBtn = await lane.run('locate', { browserTab: tabKey, locator: { text: '查询', role: 'button', match: 'one' } });
+    assert.equal(locatedBtn.meta.count, 1);
+    assert.equal(locatedBtn.meta.matches[0].id, goEl);
+    await assert.rejects(
+      lane.run('locate', { browserTab: tabKey, locator: { rowId: 'unsupported-row-id' } }),
+      /BROWSER_LOCATOR_UNSUPPORTED/,
+      'Unsupported locator fields must fail explicitly instead of silently degrading',
+    );
+    const expectOutcome = await runBatchExpect({
+      locator: { text: '火狐中文测试 | true | desc | #1' },
+      min: 1,
+      max: 10,
+      timeoutMs: 3000,
+      deadline: Date.now() + 5000,
+      batchDeadline: Date.now() + 5000,
+      locate: async (loc, ms) => (await lane.run('locate', { browserTab: tabKey, locator: loc, timeoutMs: ms })).meta,
+      state: async (ms) => lane.batchState({ browserTab: tabKey, timeoutMs: ms }),
+      isCancelled: () => false,
+      wait: async (ms) => { await delay(ms); return true; },
+      classifyError: () => 'error',
+    });
+    assert.equal(expectOutcome.ok, true, 'MCP runBatchExpect must pass on Firefox WebExtension tabs');
 
     await poll(() => observedTrusted !== null, 'page observed click event', 40, 50);
     assert.equal(observedTrusted, false, 'WebExtension click must honestly report event.isTrusted === false');
@@ -621,17 +833,94 @@ async function runLiveFirefoxTest(firefoxExe) {
     const pngBytes = Buffer.from(shot.image.data, 'base64');
     assert.ok(pngBytes.length > 500 && pngBytes.subarray(0, 8).equals(PNG_MAGIC), 'Firefox screenshot must be a valid PNG');
 
+    // Reload document must invalidate pre-reload elementIds!
+    await fxBrowser.send('FX.reload', { targetId: fxTabObj.targetId });
+    await assert.rejects(
+      lane.run('click', { elementId: goEl }),
+      /BROWSER_ELEMENT_STALE/,
+      'Pre-reload elementId must fail with BROWSER_ELEMENT_STALE after reload',
+    );
+
+    // Cross-document navigation must invalidate pre-navigation elementIds!
+    const postReloadGo = (await lane.run('find', { browserTab: tabKey, text: '查询', role: 'button' })).meta.matches[0].elementId;
+    await lane.run('set_value', { elementId: `${tabKey}:address`, value: `${origin}/otp-only` });
+    await assert.rejects(
+      lane.run('click', { elementId: postReloadGo }),
+      /BROWSER_ELEMENT_STALE/,
+      'Pre-navigation elementId must fail with BROWSER_ELEMENT_STALE after navigation',
+    );
+
     // Close owned tab cleanly
     const closed = await lane.run('close_window', { browserTab: tabKey });
     assert.equal(closed.meta.closed, true);
+
+    // 6. Real mcp/server.mjs end-to-end batch verification (target + expect via locate & batchState) on real Firefox 162!
+    lane.close();
+    lane = null;
+    mcp = new McpTestClient(process.execPath, [path.join(ROOT, 'mcp', 'server.mjs')], {
+      env: {
+        ...process.env,
+        WCU_INDICATOR: '0',
+        WCU_BROWSER_EXTENSION_PIPE: pipe,
+        WCU_BROWSER_EXTENSION_SECRET_FILE: secretFile,
+        WCU_BROWSER_EXTENSION_STATE_FILE: stateFile,
+        WCU_BROWSER_EXTENSION_SEEN_FILE: seenFile,
+        WCU_BROWSER_PROFILE: path.join(root, 'agent-profile'),
+        WCU_BROWSER_DOWNLOADS: path.join(root, 'downloads'),
+        WCU_DATA_DIR: path.join(root, 'mcp-data'),
+      },
+    });
+    await mcp.init(20000);
+    const parseMcpMeta = (res) => {
+      const txt = res?.content?.find(c => c.type === 'text')?.text || '';
+      const firstLine = txt.split('\n')[0] || '';
+      try { return JSON.parse(firstLine); } catch {
+        const lastJson = txt.match(/\{[\s\S]*\}$/)?.[0];
+        return lastJson ? JSON.parse(lastJson) : { rawText: txt };
+      }
+    };
+    const mcpFxId = await poll(async () => {
+      const res = await mcp.call('windows_computer_use_list_windows', {});
+      const text = res?.content?.map(c => c.text || '').join('\n') || '';
+      const m = /"(b[0-9a-f]{16})"\s*[^}]*"transport"\s*:\s*"webext"|"transport"\s*:\s*"webext"[^}]*"id"\s*:\s*"(b[0-9a-f]{16})"/.exec(text);
+      if (m) return m[1] || m[2];
+      const sc = res?.structuredContent;
+      const hit = sc?.browserLane?.browsers?.find(b => b.app === 'firefox' && b.transport === 'webext');
+      return hit?.id || null;
+    }, 'MCP server sees connected Firefox 0.2.0 extension', 80, 200);
+
+    const mcpOpen = await mcp.call('windows_computer_use_set_value', {
+      elementId: `${mcpFxId}:new-tab`,
+      value: `${origin}/`,
+    });
+    assert.notEqual(mcpOpen.isError, true, `MCP new-tab failed: ${JSON.stringify(mcpOpen)}`);
+    const mcpTabKey = mcpOpen?.structuredContent?.opened?.id || parseMcpMeta(mcpOpen)?.opened?.id;
+    assert.match(String(mcpTabKey || ''), /^t[0-9a-f]{12}$/);
+
+    const mcpBatch = await mcp.call('windows_computer_use_batch', {
+      browserTab: mcpTabKey,
+      steps: [
+        { action: 'set_value', arguments: { target: { text: '关键词', controlType: 'textbox' }, value: 'MCP批处理通过' } },
+        { action: 'click', arguments: { target: { text: '查询', controlType: 'button' } } },
+        { action: 'expect', arguments: { target: { text: 'MCP批处理通过' }, count: 1, timeoutMs: 5000 } },
+      ],
+    });
+    assert.notEqual(mcpBatch.isError, true, `MCP server batch with target/expect failed: ${JSON.stringify(mcpBatch)}`);
+    const mcpBatchText = mcpBatch?.content?.map(c => c.text || '').join('\n') || '';
+    const mcpBatchOk = mcpBatch?.structuredContent?.ok === true || /"ok"\s*:\s*true/.test(mcpBatchText);
+    assert.equal(mcpBatchOk, true, `Expected MCP server batch ok=true, got: ${mcpBatchText.slice(0, 400)}`);
+
+    await mcp.call('windows_computer_use_close_window', { browserTab: mcpTabKey });
 
     return {
       ok: true,
       firefoxVersion,
       pngBytes: pngBytes.length,
       trustedClickObserved: observedTrusted,
+      mcpServerBatchPassed: true,
     };
   } finally {
+    if (mcp) { try { mcp.close(); } catch {} }
     if (installedExtId && bidi) await bidi.send('webExtension.uninstall', { extension: installedExtId }, 3000).catch(() => {});
     if (bidi) {
       await bidi.send('browser.close', {}, 2000).catch(() => {});

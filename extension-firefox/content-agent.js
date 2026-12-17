@@ -15,6 +15,42 @@
   const INVISIBLE_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\uE000-\uF8FF]/g;
   const SENSITIVE_NAME_RE = /(?:^|[^a-z0-9])(?:password|passwd|pwd|passcode|otp|one[-_ ]?time|totp|2fa|mfa|verification[-_ ]?code|security[-_ ]?code|auth[-_ ]?code|sms[-_ ]?code|pin|cvv|cvc|cc[-_ ]?number|cc[-_ ]?csc|credit[-_ ]?card|card[-_ ]?number|secret|token|api[-_ ]?key|access[-_ ]?key|private[-_ ]?key|seed[-_ ]?phrase|recovery[-_ ]?phrase)(?=$|[^a-z0-9])|密码|验证码|动态码|安全码|卡号|密钥|私钥|助记词|校验码|(?:登录|登陆|支付|交易|取款|提现|动态|一次性|安全|临时|解锁|管理|主|根|邮箱|账户|账号|银行|手机|短信|双因素|二次验证|掩码|私密|秘密|访问|授权)口令/i;
   const SENSITIVE_AUTOCOMPLETE_RE = /^(?:current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year|cc-name|webauthn)$/;
+  const SENSITIVE_URL_KEY_RE = /(?:^|[-_.])(?:token|access[-_]?token|id[-_]?token|refresh[-_]?token|key|apikey|api[-_]?key|sig|sign|signature|auth|authorization|oauth|session|sessid|jsessionid|phpsessid|sid|code|otp|ticket|pass|passwd|password|pwd|secret|client[-_]?secret|cookie|cookies|jwt|bearer|credential|credentials)(?:$|[-_.])|(?:token|apikey|passwd|password|secret|cookie|jwt|session|oauth|bearer)/i;
+  const SENSITIVE_URL_VAL_RE = /^(?:eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)*|Bearer\s+\S+|(?:sk|pk|ghp|gho|ghu|glpat|xox[baprs])[-_][A-Za-z0-9_-]{8,})$/i;
+
+  function redactParamList(raw) {
+    if (!raw) return '';
+    return raw.split('&').map((part) => {
+      if (!part) return part;
+      const eq = part.indexOf('=');
+      if (eq < 0) return SENSITIVE_URL_VAL_RE.test(part) ? '[redacted]' : part;
+      const k = part.slice(0, eq);
+      const v = part.slice(eq + 1);
+      let dk = k;
+      let dv = v;
+      try { dk = decodeURIComponent(k); } catch {}
+      try { dv = decodeURIComponent(v); } catch {}
+      if (SENSITIVE_URL_KEY_RE.test(dk) || SENSITIVE_URL_VAL_RE.test(dv)) return `${k}=[redacted]`;
+      return part;
+    }).join('&');
+  }
+
+  function redactUrl(rawUrl) {
+    const s = String(rawUrl ?? '');
+    if (!s) return '';
+    try {
+      const u = new URL(s);
+      if (u.username || u.password) {
+        u.username = '';
+        u.password = '';
+      }
+      const q = u.search ? '?' + redactParamList(u.search.slice(1)) : '';
+      const h = u.hash && u.hash.includes('=') ? '#' + redactParamList(u.hash.slice(1)) : u.hash;
+      return `${u.origin}${u.pathname}${q}${h}`;
+    } catch {
+      return s.replace(SECRET_RE, '[redacted]');
+    }
+  }
 
   let refGen = 0;
   let refCounter = 0;
@@ -44,6 +80,17 @@
     refToEl.set(id, el);
     elToRef.set(el, id);
     return id;
+  }
+
+  function pruneDisconnectedRefs() {
+    const pruned = [];
+    for (const [id, el] of [...refToEl.entries()]) {
+      if (!el || !el.isConnected) {
+        refToEl.delete(id);
+        pruned.push(id);
+      }
+    }
+    return pruned;
   }
 
   function resetRefs() {
@@ -225,7 +272,7 @@
 
   function readSafeValue(el) {
     if (!el) return '';
-    if (isSensitiveField(el)) return '[redacted]';
+    if (isInsideSensitiveField(el)) return '[redacted]';
     const tag = String(el.tagName || '').toUpperCase();
     const type = String(el.type ?? el.getAttribute?.('type') ?? '').toLowerCase();
     const role = String(el.getAttribute?.('role') ?? '').trim().toLowerCase();
@@ -400,7 +447,7 @@
       ['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton'].includes(role);
     if (isField) {
       out.value = readSafeValue(el);
-      if (isSensitiveField(el)) out.sensitive = true;
+      if (isInsideSensitiveField(el)) out.sensitive = true;
     }
     if (isDisabledDeep(el)) out.disabled = true;
     if (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio')) out.checked = Boolean(el.checked);
@@ -410,7 +457,7 @@
     if (el.readOnly || el.getAttribute?.('aria-readonly') === 'true') out.readonly = true;
     if (el.draggable === true) out.draggable = true;
     if (isScrollable(el)) out.scrollable = true;
-    if (tag === 'a' && el.href) out.href = String(el.href).slice(0, 240);
+    if (tag === 'a' && el.href) out.href = redactUrl(el.href).slice(0, 240);
     if (tag === 'input' && el.type) out.inputType = String(el.type).toLowerCase();
     return out;
   }
@@ -477,7 +524,7 @@
 
   function handleOutline(params = {}) {
     const maxNodes = Math.max(10, Math.min(Number(params.maxNodes) || 400, 1200));
-    if (params.resetRefs !== false) resetRefs();
+    const prunedRefs = params.resetRefs === true ? (resetRefs(), []) : pruneDisconnectedRefs();
     const entries = [];
     let truncated = false;
     let iframes = 0;
@@ -493,6 +540,7 @@
         return true;
       }
       if (!isVisible(el)) return true;
+      if (isInsideSensitiveField(el) && !isSensitiveField(el)) return true;
 
       const interactive = isInteractive(el);
       const semanticLeaf =
@@ -519,6 +567,7 @@
       count: entries.length,
       truncated,
       iframes,
+      ...(prunedRefs.length ? { prunedRefs } : {}),
     };
   }
 
@@ -603,7 +652,7 @@
   function rowContainerText(el) {
     const row = el.closest?.('tr, [role="row"], li, [role="listitem"], [role="option"], [role="treeitem"], article');
     if (!row) return '';
-    return cleanText(row.innerText || row.textContent || '', 400);
+    return safeVisibleText(row, 400).replace(SECRET_RE, '[redacted]');
   }
 
   function isCovered(el) {
@@ -622,26 +671,60 @@
     const query = normMatch(params.text ?? params.query ?? '');
     const roleFilter = String(params.role || '').trim().toLowerCase();
     const rowFilter = normMatch(params.rowText ?? '');
+    const valueFilter = params.value !== undefined && params.value !== null ? normMatch(params.value) : '';
+    const exactOnly = params.exact === true;
     const matchMode = params.match === 'last' ? 'last' : (params.match === 'all' ? 'all' : 'first');
     const nth = Number.isInteger(params.nth) && params.nth >= 1 ? params.nth : null;
     const limit = Math.max(1, Math.min(Number(params.limit) || 50, 200));
     const skipCoveredDuplicates = params.skipCoveredDuplicates !== false;
+    const wantChecked = typeof params.checked === 'boolean' ? params.checked : null;
+    const wantDisabled = typeof params.disabled === 'boolean' ? params.disabled : null;
+    const wantExpanded = typeof params.expanded === 'boolean' ? params.expanded : null;
+    const wantSelected = typeof params.selected === 'boolean' ? params.selected : null;
 
     const candidates = [];
     walkElements(document.body || document.documentElement, (el) => {
       if (!isVisible(el)) return true;
+      if (isInsideSensitiveField(el) && !isSensitiveField(el)) return true;
       const role = roleOf(el);
       if (roleFilter && role !== roleFilter) return true;
       const name = nameOf(el);
-      const val = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') ? readSafeValue(el) : '';
+      const val = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable) ? readSafeValue(el) : '';
+      const normName = normMatch(name);
+      const normVal = normMatch(val);
       const haystack = normMatch(`${name} ${val}`);
-      if (query && !haystack.includes(query)) return true;
+      if (query) {
+        if (exactOnly) {
+          if (normName !== query && normVal !== query) return true;
+        } else if (!haystack.includes(query)) {
+          return true;
+        }
+      }
+      if (valueFilter) {
+        if (exactOnly ? normVal !== valueFilter : !normVal.includes(valueFilter)) return true;
+      }
       if (rowFilter) {
         const rt = normMatch(rowContainerText(el));
         if (!rt || !rt.includes(rowFilter)) return true;
       }
-      if (!query && !roleFilter && !rowFilter && !isInteractive(el)) return true;
-      const exact = Boolean(query && (normMatch(name) === query || normMatch(val) === query));
+      if (wantDisabled !== null && isDisabledDeep(el) !== wantDisabled) return true;
+      if (wantChecked !== null) {
+        const tag = String(el.tagName || '').toUpperCase();
+        const isChk = (tag === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio'))
+          ? Boolean(el.checked)
+          : (el.hasAttribute?.('aria-checked') ? el.getAttribute('aria-checked') === 'true' : null);
+        if (isChk !== wantChecked) return true;
+      }
+      if (wantExpanded !== null) {
+        const isExp = el.hasAttribute?.('aria-expanded') ? el.getAttribute('aria-expanded') === 'true' : null;
+        if (isExp !== wantExpanded) return true;
+      }
+      if (wantSelected !== null) {
+        const isSel = el.hasAttribute?.('aria-selected') ? el.getAttribute('aria-selected') === 'true' : null;
+        if (isSel !== wantSelected) return true;
+      }
+      if (!query && !roleFilter && !rowFilter && !valueFilter && wantChecked === null && wantDisabled === null && wantExpanded === null && wantSelected === null && !isInteractive(el)) return true;
+      const exact = Boolean(query && (normName === query || normVal === query));
       candidates.push({ el, exact, covered: isCovered(el), interactive: isInteractive(el) });
       return true;
     });
@@ -818,7 +901,7 @@
     if (el.readOnly || el.getAttribute?.('aria-readonly') === 'true') {
       throw Object.assign(new Error('READONLY: target field is read-only.'), { code: 'READONLY' });
     }
-    if (isSensitiveField(el)) {
+    if (isInsideSensitiveField(el)) {
       throw Object.assign(
         new Error('HIGH_RISK_CREDENTIAL_FIELD: password, OTP, or payment fields require manual user entry.'),
         { code: 'HIGH_RISK_CREDENTIAL_FIELD' },
@@ -897,7 +980,7 @@
     if (el.readOnly || el.getAttribute?.('aria-readonly') === 'true') {
       throw Object.assign(new Error('READONLY: target field is read-only.'), { code: 'READONLY' });
     }
-    if (isSensitiveField(el)) {
+    if (isInsideSensitiveField(el)) {
       throw Object.assign(
         new Error('HIGH_RISK_CREDENTIAL_FIELD: password, OTP, or payment fields require manual user entry.'),
         { code: 'HIGH_RISK_CREDENTIAL_FIELD' },
@@ -948,7 +1031,7 @@
     if (el && el !== document.body && isDisabledDeep(el)) {
       throw Object.assign(new Error('DISABLED: target element is disabled.'), { code: 'DISABLED' });
     }
-    if (el && isSensitiveField(el) && key !== 'Escape') {
+    if (el && isInsideSensitiveField(el) && key !== 'Escape') {
       throw Object.assign(
         new Error('HIGH_RISK_CREDENTIAL_FIELD: keypress into password, OTP, or payment fields requires manual user entry.'),
         { code: 'HIGH_RISK_CREDENTIAL_FIELD' },
@@ -1075,13 +1158,23 @@
   }
 
   function handleExpect(params = {}) {
-    if (params.urlContains && !location.href.includes(String(params.urlContains))) {
-      return { passed: false, reason: 'url_mismatch', actualUrl: location.href };
+    const hasUrl = typeof params.urlContains === 'string' && params.urlContains.length > 0;
+    const hasTitle = typeof params.titleContains === 'string' && params.titleContains.length > 0;
+    const hasQuery = Boolean(params.text || params.role || params.rowText);
+    const hasRef = Boolean(params.ref);
+    if (!hasUrl && !hasTitle && !hasQuery && !hasRef) {
+      throw Object.assign(
+        new Error('INVALID_ARGUMENTS: expect requires at least one condition (text, role, rowText, ref, urlContains, or titleContains).'),
+        { code: 'INVALID_ARGUMENTS' },
+      );
     }
-    if (params.titleContains && !document.title.includes(String(params.titleContains))) {
-      return { passed: false, reason: 'title_mismatch', actualTitle: document.title };
+    if (hasUrl && !location.href.includes(params.urlContains)) {
+      return { passed: false, reason: 'url_mismatch', actualUrl: redactUrl(location.href) };
     }
-    if (params.text || params.role || params.rowText) {
+    if (hasTitle && !document.title.includes(params.titleContains)) {
+      return { passed: false, reason: 'title_mismatch', actualTitle: cleanText(document.title, 200) };
+    }
+    if (hasQuery) {
       const found = handleFind({
         text: params.text,
         role: params.role,
@@ -1094,7 +1187,7 @@
         : (Number.isInteger(params.count) ? found.totalMatches === minCount : found.totalMatches >= 1);
       return { passed: ok, totalMatches: found.totalMatches, matches: found.matches.slice(0, 3) };
     }
-    if (params.ref) {
+    if (hasRef) {
       const el = lookupRef(params.ref);
       if (!el || !isVisible(el)) return { passed: params.absent === true, visible: false };
       if (params.value !== undefined) {
@@ -1103,10 +1196,7 @@
       }
       return { passed: params.absent !== true, visible: true, element: describeElement(el) };
     }
-    throw Object.assign(
-      new Error('INVALID_ARGUMENTS: expect requires at least one condition (text, role, rowText, ref, urlContains, or titleContains).'),
-      { code: 'INVALID_ARGUMENTS' },
-    );
+    return { passed: true, url: redactUrl(location.href), title: cleanText(document.title, 200) };
   }
 
   function handleSettle(params = {}) {
@@ -1219,12 +1309,78 @@
     return { ok: true, shown: true };
   }
 
+  function inspectElementRiskMeta(el) {
+    if (!el || el === document.body || el === document.documentElement) {
+      return {
+        found: false,
+        origin: location.origin,
+        url: redactUrl(location.href),
+        role: 'document',
+        tag: 'body',
+      };
+    }
+    const tag = String(el.tagName || '').toUpperCase();
+    const inputType = tag === 'INPUT' ? String(el.type || 'text').toLowerCase() : '';
+    const buttonType = tag === 'BUTTON'
+      ? String(el.getAttribute?.('type') || (el.form ? 'submit' : 'button')).toLowerCase()
+      : (tag === 'INPUT' && ['button', 'submit', 'reset'].includes(inputType) ? inputType : '');
+    const autocomplete = String(el.getAttribute?.('autocomplete') || '').toLowerCase();
+    const hints = collectLabelHints(el);
+    const sensitive = isInsideSensitiveField(el);
+    const formEl = el.form || el.closest?.('form') || null;
+    const isCaptcha = Boolean(el.closest?.('[class*="captcha" i], [id*="captcha" i], [data-sitekey]'));
+    return {
+      found: true,
+      origin: location.origin,
+      url: redactUrl(location.href),
+      role: roleOf(el),
+      tag: tag.toLowerCase(),
+      inputType,
+      buttonType,
+      autocomplete,
+      name: nameOf(el),
+      label: hints,
+      ariaLabel: String(el.getAttribute?.('aria-label') || ''),
+      placeholder: String(el.getAttribute?.('placeholder') || ''),
+      text: sensitive ? '' : safeVisibleText(el, 200),
+      title: String(el.getAttribute?.('title') || ''),
+      id: String(el.getAttribute?.('id') || ''),
+      className: typeof el.className === 'string' ? el.className.slice(0, 160) : '',
+      isPasswordField: inputType === 'password',
+      isOtpField: sensitive && /(?:otp|one[-_ ]?time|verification[-_ ]?code|sms|2fa|mfa|验证码|动态码)/i.test(`${hints} ${autocomplete}`),
+      isPaymentField: sensitive && /(?:cvv|cvc|cc-|card|credit|卡号|安全码)/i.test(`${hints} ${autocomplete}`),
+      inForm: Boolean(formEl),
+      form: formEl ? {
+        method: String(formEl.getAttribute?.('method') || formEl.method || 'get').toLowerCase(),
+        action: String(formEl.getAttribute?.('action') || ''),
+      } : null,
+      formaction: String(el.getAttribute?.('formaction') || ''),
+      formmethod: String(el.getAttribute?.('formmethod') || ''),
+      destination: tag === 'A' ? String(el.href || '') : '',
+      isCaptcha,
+      iframeSrc: '',
+    };
+  }
+
+  function handleInspectActionTarget(params = {}) {
+    if (params.useFocused === true && !params.ref && !params.target && !Number.isFinite(params.x)) {
+      const active = deepActiveElement();
+      if (!active && params.requireFocused === true) {
+        throw Object.assign(new Error('NO_FOCUSED_ELEMENT: focus an input or pass elementId before typing.'), { code: 'NO_FOCUSED_ELEMENT' });
+      }
+      return inspectElementRiskMeta(active);
+    }
+    const el = resolveTargetElement(params);
+    return inspectElementRiskMeta(el);
+  }
+
   const HANDLERS = Object.freeze({
     ping: () => ({ ok: true, installed: true, url: location.href }),
     state: handleState,
     outline: handleOutline,
     content: handleContent,
     find: handleFind,
+    inspectActionTarget: handleInspectActionTarget,
     click: (p) => handleClick(p, false),
     doubleClick: (p) => handleClick(p, true),
     move: handleMove,

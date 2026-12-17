@@ -3677,8 +3677,9 @@ function resolveBrowserTargetOriginForArgs(args = {}) {
   if (!tabKey || tabKey === 'desktop') return { targetOrigin: '', url: '' };
   const liveCdpUrl = browserLane?.tabs instanceof Map ? (browserLane.tabs.get(tabKey)?.url ?? '') : '';
   const liveBidiUrl = browserLane?.bidi?.tabs instanceof Map ? (browserLane.bidi.tabs.get(tabKey)?.url ?? '') : '';
+  const liveFxUrl = browserLane?.getFirefoxExtTab?.(tabKey)?.url ?? '';
   const cachedUrl = lastBrowserBusinessState.get(tabKey)?.url ?? '';
-  const url = String(liveCdpUrl || liveBidiUrl || cachedUrl || '').trim();
+  const url = String(liveCdpUrl || liveBidiUrl || liveFxUrl || cachedUrl || '').trim();
   return { targetOrigin: normalizeHttpOriginForTaint(url), url };
 }
 
@@ -3728,6 +3729,10 @@ function inspectLiveBrowserTabForArgs(args = {}) {
   const bidiTab = browserLane?.bidi?.tabs instanceof Map ? browserLane.bidi.tabs.get(tabKey) : null;
   if (bidiTab && !bidiTab.closed) {
     return { tabKey, liveTab: bidiTab, missing: false };
+  }
+  const fxTab = browserLane?.getFirefoxExtTab?.(tabKey) ?? null;
+  if (fxTab && !fxTab.closed) {
+    return { tabKey, liveTab: fxTab, missing: false };
   }
   return { tabKey, liveTab: null, missing: true };
 }
@@ -9439,9 +9444,10 @@ async function runBrowser(action, args, request) {
   const turnId = resolveTaintTurnId(request);
   const liveTabObj = tabKey && browserLane?.tabs instanceof Map ? browserLane.tabs.get(tabKey) : null;
   const liveBidiTabObj = !liveTabObj && tabKey && browserLane?.bidi?.tabs instanceof Map ? browserLane.bidi.tabs.get(tabKey) : null;
+  const liveFxTabObj = !liveTabObj && !liveBidiTabObj && tabKey ? (browserLane?.getFirefoxExtTab?.(tabKey) ?? null) : null;
   const activeLiveCdpTab = liveTabObj && !liveTabObj.closed && !liveTabObj.browser?.cdp?.closed && !liveTabObj.browser?.evicted ? liveTabObj : null;
   const activeLiveBidiTab = liveBidiTabObj && !liveBidiTabObj.closed ? liveBidiTabObj : null;
-  const activeTabBefore = activeLiveCdpTab ?? activeLiveBidiTab ?? null;
+  const activeTabBefore = activeLiveCdpTab ?? activeLiveBidiTab ?? liveFxTabObj ?? null;
   const browserPid = activeLiveCdpTab?.browser?.pid ?? null;
 
   // 0. CaMeL cross-origin taint escalation gate BEFORE any browser write or exfiltration navigation.
@@ -9659,6 +9665,9 @@ async function runBrowser(action, args, request) {
     }
     if (laneObj?.bidi?.tabs instanceof Map) {
       for (const [k, t] of laneObj.bidi.tabs) if (t && !t.closed) ids.add(k);
+    }
+    if (typeof laneObj?.listFirefoxExtTabIds === 'function') {
+      for (const k of laneObj.listFirefoxExtTabIds()) ids.add(k);
     }
     return ids;
   };
@@ -17843,6 +17852,9 @@ async function runBatch(args, request, deferredBatchTaint = null) {
     if (browserLane?.bidi?.tabs instanceof Map) {
       for (const [k, t] of browserLane.bidi.tabs) if (t && !t.closed) activeTabIds.push(k);
     }
+    if (typeof browserLane?.listFirefoxExtTabIds === 'function') {
+      activeTabIds.push(...browserLane.listFirefoxExtTabIds());
+    }
     const tabHint = activeTabIds.length ? ` Active browserTab IDs: ${activeTabIds.slice(0, 8).join(', ')}.` : '';
     throw new Error(`INVALID_ARGUMENTS: batch needs one explicit window target or browserTab.${tabHint}`);
   }
@@ -20124,6 +20136,7 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         const stepTabUrl = tabStates.get(stepTabKey)?.url
           ?? browserLane?.tabs?.get?.(stepTabKey)?.url
           ?? browserLane?.bidi?.tabs?.get?.(stepTabKey)?.url
+          ?? browserLane?.getFirefoxExtTab?.(stepTabKey)?.url
           ?? before?.url
           ?? '';
         const locCacheKeyInput = (stepTabUrl && locator.nth === undefined && (locator.match === 'one' || locator.match === 'first'))

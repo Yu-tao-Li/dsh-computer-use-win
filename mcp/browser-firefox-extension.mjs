@@ -92,7 +92,7 @@ function formatOutlineLine(elementId, item) {
   if (item.checked === true) parts.push('[checked]');
   if (item.disabled === true) parts.push('[disabled]');
   if (item.sensitive === true) parts.push('[sensitive]');
-  if (item.href) parts.push(`href=${clip(item.href, 120)}`);
+  if (item.href) parts.push(`href=${clip(redactUrl(item.href), 120)}`);
   if (item.rect) {
     const rw = item.rect.width ?? item.rect.w ?? 0;
     const rh = item.rect.height ?? item.rect.h ?? 0;
@@ -270,6 +270,7 @@ export class FirefoxExtensionBrowser {
         closed: false,
         browser: this,
         idSeq: 0,
+        docVersion: Number.isInteger(info.documentVersion) ? info.documentVersion : 0,
         numToRef: new Map(),
         refToNum: new Map(),
         ownerSessionId: null,
@@ -281,6 +282,12 @@ export class FirefoxExtensionBrowser {
       if (typeof info.url === 'string') tab.url = info.url;
       if (typeof info.title === 'string') tab.title = info.title;
       if (typeof info.active === 'boolean') tab.active = info.active;
+      if (Number.isInteger(info.documentVersion) && info.documentVersion > 0) {
+        if (tab.docVersion > 0 && info.documentVersion !== tab.docVersion) {
+          this._resetTabRefs(tab);
+        }
+        tab.docVersion = info.documentVersion;
+      }
       tab.closed = false;
     }
     if (tab.active) this.activeTargetId = tab.targetId;
@@ -318,7 +325,8 @@ export class FirefoxExtensionBrowser {
   }
 
   _resetTabRefs(tab) {
-    tab.idSeq = 0;
+    // Keep tab.idSeq strictly monotonic for the entire tab lifetime so stale elementIds
+    // can NEVER silently resolve to a newly allocated element after DOM removal or navigation.
     tab.numToRef.clear();
     tab.refToNum.clear();
   }
@@ -332,8 +340,17 @@ export class FirefoxExtensionBrowser {
       num = ++tab.idSeq;
       tab.refToNum.set(key, num);
     }
-    tab.numToRef.set(num, { ref, frameId, item });
+    const cleanItem = item?.href ? { ...item, href: redactUrl(item.href) } : item;
+    tab.numToRef.set(num, { ref, frameId, docVersion: tab.docVersion || 0, item: cleanItem });
     return `${tab.key}:${num}`;
+  }
+
+  _applyRef(params, entry) {
+    params.ref = entry.ref;
+    params.frameId = entry.frameId;
+    if (Number.isInteger(entry.docVersion) && entry.docVersion > 0) {
+      params.expectedDocVersion = entry.docVersion;
+    }
   }
 
   _resolveRef(tab, elementId) {
@@ -379,10 +396,25 @@ export class FirefoxExtensionBrowser {
   }
 
   async _observeOutline(tab, { maxNodes = 400 } = {}) {
-    const res = await this._invokeRpc('FX.outline', { targetId: tab.targetId, maxNodes, resetRefs: true });
+    const res = await this._invokeRpc('FX.outline', { targetId: tab.targetId, maxNodes, resetRefs: false });
     if (res.url) tab.url = res.url;
     if (res.title !== undefined) tab.title = res.title;
-    this._resetTabRefs(tab);
+    if (Number.isInteger(res.documentVersion) && res.documentVersion > 0) {
+      if (tab.docVersion > 0 && res.documentVersion !== tab.docVersion) {
+        this._resetTabRefs(tab);
+      }
+      tab.docVersion = res.documentVersion;
+    }
+    if (Array.isArray(res.prunedRefs)) {
+      for (const ref of res.prunedRefs) {
+        const key = `0:${ref}`;
+        const num = tab.refToNum.get(key);
+        if (num !== undefined) {
+          tab.refToNum.delete(key);
+          tab.numToRef.delete(num);
+        }
+      }
+    }
     const entries = Array.isArray(res.entries) ? res.entries : [];
     const safeUrl = redactUrl(tab.url);
     const lines = [
@@ -458,7 +490,32 @@ export class FirefoxExtensionBrowser {
   }
 
   async describeForListWindows({ tabQuery = '' } = {}) {
-    const pageTabs = await this.refreshTargets(4000);
+    let pageTabs = [];
+    let blockedCode = '';
+    try {
+      pageTabs = await this.refreshTargets(4000);
+    } catch (err) {
+      const code = extractErrorCode(err, '');
+      if (code === 'PRIVACY_CURTAIN_ACTIVE' || code === 'BROWSER_CONTROL_PAUSED' || code === 'USER_CANCELED_LOCKED' || code === 'USER_STOPPED') {
+        blockedCode = code;
+      } else {
+        throw err;
+      }
+    }
+    if (blockedCode) {
+      return {
+        id: this.key,
+        name: this.name,
+        source: 'extension',
+        app: 'firefox',
+        transport: 'webext',
+        status: blockedCode === 'PRIVACY_CURTAIN_ACTIVE' ? 'privacy_curtain' : 'paused',
+        ...(blockedCode === 'PRIVACY_CURTAIN_ACTIVE' ? { privacyCurtain: true } : {}),
+        trustedClick: false,
+        note: FIREFOX_TRUSTED_NOTE,
+        tabs: [],
+      };
+    }
     const q = String(tabQuery || '').trim().toLowerCase();
     const filtered = q
       ? pageTabs.filter(t => `${t.title || ''}\n${t.url || ''}`.toLowerCase().includes(q))
@@ -499,6 +556,37 @@ export class FirefoxExtensionBrowser {
     return { ok: true, focused: Boolean(res?.focused ?? true), suppressed: false, tabKey: tab.key, browserId: this.key };
   }
 
+  async batchState(args = {}, request = {}) {
+    if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled');
+    const tab = await this._requireTab(args.browserTab);
+    if (request?.sessionId) {
+      tab.ownerSessionId ??= request.sessionId;
+      tab.lastSessionId = request.sessionId;
+    }
+    const timeoutMs = Number.isFinite(args?.timeoutMs) ? Math.max(500, Math.min(15000, Math.floor(args.timeoutMs))) : 5000;
+    const st = await this._invokeRpc('FX.state', { targetId: tab.targetId }, timeoutMs);
+    if (typeof st.url === 'string' && st.url) tab.url = st.url;
+    if (typeof st.title === 'string') tab.title = st.title;
+    if (Number.isInteger(st.documentVersion) && st.documentVersion > 0) {
+      if (tab.docVersion > 0 && st.documentVersion !== tab.docVersion) this._resetTabRefs(tab);
+      tab.docVersion = st.documentVersion;
+    }
+    const docVer = tab.docVersion || 1;
+    const ready = String(st.readyState || 'complete').toLowerCase();
+    return {
+      url: redactUrl(st.url || tab.url || ''),
+      document: String(docVer),
+      load: docVer,
+      navSeq: docVer,
+      loading: ready === 'loading',
+      domReady: ready === 'interactive' || ready === 'complete',
+      dialog: false,
+      closed: Boolean(tab.closed),
+      windows: [...this.tabs.keys()].sort(),
+      backend: 'firefox_webext',
+    };
+  }
+
   async run(action, args = {}, request = {}) {
     this.usedAt = Date.now();
     if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled');
@@ -518,6 +606,7 @@ export class FirefoxExtensionBrowser {
         url: created.url || url,
         title: created.title || '',
         active: args.activate === true,
+        documentVersion: created.documentVersion,
       });
       if (request?.sessionId) {
         tab.ownerSessionId ??= request.sessionId;
@@ -603,9 +692,14 @@ export class FirefoxExtensionBrowser {
           limit: args.maxMatches ?? args.limit ?? 30,
           skipCoveredDuplicates: args.skipCoveredDuplicates !== false,
         });
+        if (Number.isInteger(res.documentVersion) && res.documentVersion > 0) {
+          if (tab.docVersion > 0 && res.documentVersion !== tab.docVersion) this._resetTabRefs(tab);
+          tab.docVersion = res.documentVersion;
+        }
         const matches = (res.matches || []).map(item => {
-          const id = this._allocElementId(tab, item, 0);
-          return { ...item, elementId: id };
+          const cleanItem = item?.href ? { ...item, href: redactUrl(item.href) } : item;
+          const id = this._allocElementId(tab, cleanItem, 0);
+          return { ...cleanItem, elementId: id };
         });
         const lines = matches.map(m => formatOutlineLine(m.elementId, m));
         return {
@@ -625,10 +719,89 @@ export class FirefoxExtensionBrowser {
         };
       }
 
+      case 'locate': {
+        const loc = args.locator && typeof args.locator === 'object' ? args.locator : {};
+        const unsupportedKeys = Object.keys(loc).filter((k) => {
+          const v = loc[k];
+          if (v === undefined || v === null || v === false || v === '') return false;
+          return !new Set([
+            'text', 'name', 'query', 'role', 'controlType', 'rowText', 'row',
+            'value', 'exact', 'checked', 'disabled', 'expanded', 'selected',
+            'nth', 'match', 'preferVisibleHit', 'skipCoveredDuplicates', 'limit',
+          ]).has(k);
+        });
+        if (unsupportedKeys.length > 0) {
+          fail(
+            'BROWSER_LOCATOR_UNSUPPORTED',
+            `Locator field(s) [${unsupportedKeys.join(', ')}] are not supported on Firefox WebExtension tabs; use find and explicit elementIds.`,
+          );
+        }
+        const limit = Number.isInteger(args.limit) && args.limit > 0 ? args.limit : (Number.isInteger(loc.limit) ? loc.limit : 50);
+        const res = await this._invokeRpc('FX.find', {
+          targetId: tab.targetId,
+          text: loc.text ?? loc.name ?? loc.query ?? '',
+          role: loc.role ?? loc.controlType ?? '',
+          rowText: loc.rowText ?? loc.row ?? '',
+          ...(loc.value !== undefined ? { value: loc.value } : {}),
+          ...(loc.exact === true ? { exact: true } : {}),
+          ...(typeof loc.checked === 'boolean' ? { checked: loc.checked } : {}),
+          ...(typeof loc.disabled === 'boolean' ? { disabled: loc.disabled } : {}),
+          ...(typeof loc.expanded === 'boolean' ? { expanded: loc.expanded } : {}),
+          ...(typeof loc.selected === 'boolean' ? { selected: loc.selected } : {}),
+          ...(Number.isInteger(loc.nth) && loc.nth >= 1 ? { nth: loc.nth } : {}),
+          match: loc.match === 'last' ? 'last' : (loc.match === 'all' ? 'all' : 'first'),
+          limit,
+          skipCoveredDuplicates: loc.skipCoveredDuplicates !== false,
+        }, Number.isFinite(args.timeoutMs) ? Math.max(500, Math.min(15000, Math.floor(args.timeoutMs))) : DEFAULT_RPC_TIMEOUT_MS);
+        if (Number.isInteger(res.documentVersion) && res.documentVersion > 0) {
+          if (tab.docVersion > 0 && res.documentVersion !== tab.docVersion) this._resetTabRefs(tab);
+          tab.docVersion = res.documentVersion;
+        }
+        const docVer = tab.docVersion || 1;
+        const matches = (res.matches || []).map((item) => {
+          const cleanItem = item?.href ? { ...item, href: redactUrl(item.href) } : item;
+          const id = this._allocElementId(tab, cleanItem, 0);
+          return {
+            id,
+            role: cleanItem.role || 'generic',
+            name: clip(cleanItem.name || '', 160),
+            ...(cleanItem.value !== undefined && cleanItem.value !== '' && cleanItem.value !== cleanItem.name ? { value: clip(cleanItem.value, 120) } : {}),
+            ...(cleanItem.rowText ? { row: clip(cleanItem.rowText, 160) } : {}),
+            ...(cleanItem.href ? { href: cleanItem.href } : {}),
+            ...(typeof cleanItem.disabled === 'boolean' ? { disabled: cleanItem.disabled } : {}),
+            ...(typeof cleanItem.checked === 'boolean' ? { checked: cleanItem.checked } : {}),
+            ...(typeof cleanItem.expanded === 'boolean' ? { expanded: cleanItem.expanded } : {}),
+            ...(typeof cleanItem.selected === 'boolean' ? { selected: cleanItem.selected } : {}),
+            ...(cleanItem.sensitive === true ? { sensitive: true } : {}),
+            ...(cleanItem.inputType === 'password' ? { isPassword: true } : {}),
+            refId: `fx:${docVer}:${cleanItem.ref}`,
+          };
+        });
+        return {
+          meta: {
+            ok: true,
+            action: 'locate',
+            channel: 'browser',
+            backend: 'firefox_webext',
+            transport: 'webext',
+            tab: { id: tab.key, title: tab.title, url: redactUrl(tab.url), browser: this.key },
+            document: String(docVer),
+            load: docVer,
+            windows: [...this.tabs.keys()].sort(),
+            count: Number.isInteger(res.totalMatches) ? res.totalMatches : matches.length,
+            matches,
+          },
+          text: matches.length ? matches.map(m => `${m.id} ${m.role} ${JSON.stringify(m.name)}`).join('\n') : 'No matching elements found.',
+        };
+      }
+
       case 'element_info': {
         const entry = this._resolveRef(tab, args.elementId);
-        const check = await this._invokeRpc('FX.expect', { targetId: tab.targetId, frameId: entry.frameId, ref: entry.ref });
-        const item = check.element || entry.item;
+        const infoParams = { targetId: tab.targetId };
+        this._applyRef(infoParams, entry);
+        const check = await this._invokeRpc('FX.expect', infoParams);
+        const rawItem = check.element || entry.item;
+        const item = rawItem?.href ? { ...rawItem, href: redactUrl(rawItem.href) } : rawItem;
         return {
           meta: {
             ok: true,
@@ -652,8 +825,7 @@ export class FirefoxExtensionBrowser {
         const params = { targetId: tab.targetId, button: args.button || 'left' };
         if (elemMatch && elemMatch[2] !== 'address') {
           const entry = this._resolveRef(tab, args.elementId);
-          params.ref = entry.ref;
-          params.frameId = entry.frameId;
+          this._applyRef(params, entry);
         } else if (args.target && typeof args.target === 'object') {
           params.target = args.target;
         } else if (Number.isFinite(args.x) && Number.isFinite(args.y)) {
@@ -684,8 +856,7 @@ export class FirefoxExtensionBrowser {
         const params = { targetId: tab.targetId };
         if (elemMatch && elemMatch[2] !== 'address') {
           const entry = this._resolveRef(tab, args.elementId);
-          params.ref = entry.ref;
-          params.frameId = entry.frameId;
+          this._applyRef(params, entry);
         } else if (args.target && typeof args.target === 'object') {
           params.target = args.target;
         } else if (Number.isFinite(args.x) && Number.isFinite(args.y)) {
@@ -705,8 +876,7 @@ export class FirefoxExtensionBrowser {
         const params = { targetId: tab.targetId };
         if (elemMatch && elemMatch[2] !== 'address') {
           const entry = this._resolveRef(tab, args.elementId);
-          params.ref = entry.ref;
-          params.frameId = entry.frameId;
+          this._applyRef(params, entry);
         } else if (args.target && typeof args.target === 'object') {
           params.target = args.target;
         } else {
@@ -726,6 +896,7 @@ export class FirefoxExtensionBrowser {
           const nav = await this._invokeRpc('FX.navigate', { targetId: tab.targetId, url }, 20000);
           tab.url = nav.url || url;
           tab.title = nav.title || tab.title;
+          if (Number.isInteger(nav.documentVersion) && nav.documentVersion > 0) tab.docVersion = nav.documentVersion;
           this._resetTabRefs(tab);
           const baseMeta = {
             ok: true,
@@ -746,8 +917,7 @@ export class FirefoxExtensionBrowser {
         };
         if (elemMatch && elemMatch[2] !== 'address') {
           const entry = this._resolveRef(tab, args.elementId);
-          params.ref = entry.ref;
-          params.frameId = entry.frameId;
+          this._applyRef(params, entry);
         } else if (args.target && typeof args.target === 'object') {
           params.target = args.target;
         } else {
@@ -773,8 +943,7 @@ export class FirefoxExtensionBrowser {
         const params = { targetId: tab.targetId, text: String(args.text ?? ''), replace: args.replace === true };
         if (elemMatch && elemMatch[2] !== 'address') {
           const entry = this._resolveRef(tab, args.elementId);
-          params.ref = entry.ref;
-          params.frameId = entry.frameId;
+          this._applyRef(params, entry);
         } else if (args.target && typeof args.target === 'object') {
           params.target = args.target;
         }
@@ -799,8 +968,7 @@ export class FirefoxExtensionBrowser {
         const baseParams = { targetId: tab.targetId };
         if (elemMatch && elemMatch[2] !== 'address') {
           const entry = this._resolveRef(tab, args.elementId);
-          baseParams.ref = entry.ref;
-          baseParams.frameId = entry.frameId;
+          this._applyRef(baseParams, entry);
         } else if (args.target && typeof args.target === 'object') {
           baseParams.target = args.target;
         }
@@ -833,8 +1001,7 @@ export class FirefoxExtensionBrowser {
         };
         if (elemMatch && elemMatch[2] !== 'address') {
           const entry = this._resolveRef(tab, args.elementId);
-          params.ref = entry.ref;
-          params.frameId = entry.frameId;
+          this._applyRef(params, entry);
         } else if (args.target && typeof args.target === 'object') {
           params.target = args.target;
         }
@@ -861,6 +1028,7 @@ export class FirefoxExtensionBrowser {
           const fromEntry = this._resolveRef(tab, args.fromElementId);
           params.fromRef = fromEntry.ref;
           params.frameId = fromEntry.frameId;
+          if (Number.isInteger(fromEntry.docVersion) && fromEntry.docVersion > 0) params.expectedDocVersion = fromEntry.docVersion;
         } else if (Number.isFinite(args.fromX) && Number.isFinite(args.fromY)) {
           params.fromX = args.fromX;
           params.fromY = args.fromY;
@@ -869,6 +1037,7 @@ export class FirefoxExtensionBrowser {
           const toEntry = this._resolveRef(tab, args.toElementId);
           params.toRef = toEntry.ref;
           if (params.frameId === undefined) params.frameId = toEntry.frameId;
+          if (params.expectedDocVersion === undefined && Number.isInteger(toEntry.docVersion) && toEntry.docVersion > 0) params.expectedDocVersion = toEntry.docVersion;
         } else if (Number.isFinite(args.toX) && Number.isFinite(args.toY)) {
           params.toX = args.toX;
           params.toY = args.toY;
@@ -895,8 +1064,7 @@ export class FirefoxExtensionBrowser {
         };
         if (elemMatch && elemMatch[2] !== 'address') {
           const entry = this._resolveRef(tab, args.elementId);
-          expectParams.ref = entry.ref;
-          expectParams.frameId = entry.frameId;
+          this._applyRef(expectParams, entry);
         }
         while (Date.now() <= deadline) {
           if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled');
@@ -997,8 +1165,7 @@ export class FirefoxExtensionBrowser {
         const expElemMatch = ELEMENT_ID.exec(stepArgs.elementId ?? '');
         if (expElemMatch && expElemMatch[2] !== 'address') {
           const entry = this._resolveRef(expTab, stepArgs.elementId);
-          expectParams.ref = entry.ref;
-          expectParams.frameId = entry.frameId;
+          this._applyRef(expectParams, entry);
         }
         const exp = await this._invokeRpc('FX.expect', expectParams);
         if (!exp.passed) {
