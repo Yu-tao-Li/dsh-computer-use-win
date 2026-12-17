@@ -144,6 +144,7 @@ const EXTENSION_BROWSER_EXES_LOCAL = Object.freeze({
   edge: 'Microsoft/Edge/Application/msedge.exe',
   brave: 'BraveSoftware/Brave-Browser/Application/brave.exe',
   chromium: 'Chromium/Application/chrome.exe',
+  firefox: 'Mozilla Firefox/firefox.exe',
 });
 const EXTENSION_CUSTOM_EXES_LOCAL = Object.freeze({
   'chrome.exe': 'chrome',
@@ -151,6 +152,7 @@ const EXTENSION_CUSTOM_EXES_LOCAL = Object.freeze({
   'brave.exe': 'brave',
   'vivaldi.exe': 'chrome',
   'chromium.exe': 'chromium',
+  'firefox.exe': 'firefox',
 });
 
 function extensionIdsLocal() {
@@ -165,6 +167,7 @@ function extensionPathsLocal(localAppData) {
     base,
     installFolder,
     extension: path.join(base, 'browser-extension'),
+    firefoxExtension: path.join(base, 'browser-extension-firefox'),
     host,
     secretFile: path.join(host, 'secret'),
     config: path.join(host, 'host-config.json'),
@@ -191,6 +194,7 @@ function extensionBrowserForPathLocal(executable) {
   let browser = EXTENSION_CUSTOM_EXES_LOCAL[baseName];
   if (!browser) return null;
   try { if (!statSync(trimmed).isFile()) return null; } catch { return null; }
+  if (browser === 'firefox') return isGeckoExecutable(trimmed) ? 'firefox' : null;
   if (isGeckoExecutable(trimmed) || !chromiumApplication(trimmed)) return null;
   if (baseName === 'chrome.exe') {
     const parentDir = path.win32.dirname(trimmed);
@@ -389,18 +393,18 @@ function createLazyRouteHandler(loadHandler) {
   };
 }
 
-const SUPPORTED_CUSTOM_EXTENSION_BROWSERS = new Set(['chrome', 'edge', 'brave', 'chromium']);
+const SUPPORTED_CUSTOM_EXTENSION_BROWSERS = new Set(['chrome', 'edge', 'brave', 'chromium', 'firefox']);
 const FALLBACK_CUSTOM_CHROMIUM_EXES = Object.freeze({
   'chrome.exe': 'chrome',
   'msedge.exe': 'edge',
   'brave.exe': 'brave',
   'chromium.exe': 'chromium',
   'vivaldi.exe': 'chrome',
+  'firefox.exe': 'firefox',
 });
 
-// Resolves a custom Chromium-family browser executable to its HKCU native-host
-// registry family ('chrome' | 'edge' | 'brave' | 'chromium'), never rejecting
-// 'chromium' and handling Chromium / Vivaldi executables consistently.
+// Resolves a custom Chromium-family or Firefox browser executable to its HKCU native-host
+// registry family ('chrome' | 'edge' | 'brave' | 'chromium' | 'firefox').
 export function resolveCustomExtensionBrowser(executable, { lookup = extensionBrowserForPathLocal } = {}) {
   if (typeof executable !== 'string') return null;
   const trimmed = executable.trim();
@@ -417,6 +421,7 @@ export function resolveCustomExtensionBrowser(executable, { lookup = extensionBr
   const fallback = FALLBACK_CUSTOM_CHROMIUM_EXES[path.win32.basename(trimmed).toLowerCase()];
   if (!fallback || !SUPPORTED_CUSTOM_EXTENSION_BROWSERS.has(fallback)) return null;
   try { if (!statSync(trimmed).isFile()) return null; } catch { return null; }
+  if (fallback === 'firefox') return isGeckoExecutable(trimmed) ? 'firefox' : null;
   if (isGeckoExecutable(trimmed) || !chromiumApplication(trimmed)) return null;
   return fallback;
 }
@@ -4464,6 +4469,9 @@ export function computeExtensionHostFingerprint({
   const extDir = path.join(pluginRoot, 'extension');
   const extFiles = collectDirFileStamps(extDir).sort();
   if (extFiles.length === 0) return null;
+  const fxExtDir = path.join(pluginRoot, 'extension-firefox');
+  const hasFirefoxSource = existsSync(path.join(fxExtDir, 'manifest.json'));
+  const fxExtFiles = hasFirefoxSource ? collectDirFileStamps(fxExtDir).sort() : [];
   const pkgStamp = statStampToken(path.join(pluginRoot, 'package.json'));
   const csStamp = statStampToken(path.join(pluginRoot, 'extension-host', 'browser-host.cs'));
   const hostMjsSrcStamp = statStampToken(path.join(pluginRoot, 'extension-host', 'host.mjs'));
@@ -4483,6 +4491,8 @@ export function computeExtensionHostFingerprint({
   const targetHostCmd = statStampToken(path.join(paths.host, 'host.cmd'));
   const targetManifest = statStampToken(path.join(paths.host, `${hostName}.json`));
   const targetExtManifest = statStampToken(path.join(paths.extension, 'manifest.json'));
+  const targetFxManifest = hasFirefoxSource ? statStampToken(path.join(paths.host, `${hostName}.firefox.json`)) : 'none';
+  const targetFxExtManifest = hasFirefoxSource ? statStampToken(path.join(paths.firefoxExtension, 'manifest.json')) : 'none';
   const targetProgram = typeof program === 'string' && program ? statStampToken(path.join(paths.host, program)) : null;
 
   const sourceDigest = hashStrings([
@@ -4497,6 +4507,7 @@ export function computeExtensionHostFingerprint({
     csStamp,
     hostMjsSrcStamp,
     ...extFiles,
+    ...(hasFirefoxSource ? ['__fx__', ...fxExtFiles] : []),
   ]);
 
   const targetReady = Boolean(
@@ -4506,6 +4517,8 @@ export function computeExtensionHostFingerprint({
     targetHostCmd &&
     targetManifest &&
     targetExtManifest &&
+    targetFxManifest &&
+    targetFxExtManifest &&
     targetProgram,
   );
   const targetDigest = targetReady
@@ -4516,6 +4529,7 @@ export function computeExtensionHostFingerprint({
         targetHostCmd,
         targetManifest,
         targetExtManifest,
+        ...(hasFirefoxSource ? [targetFxManifest, targetFxExtManifest] : []),
         program,
         targetProgram,
       ])

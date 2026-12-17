@@ -545,19 +545,13 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-title-end button.wcu-small{height:30px}
       [data-wincu-settings] .wcu-update a.wcu-update-link{display:inline-flex;align-items:center;gap:4px;height:30px;padding:0 10px;border:1px solid var(--wcu-upd-btn-border);border-radius:var(--dsw-radius-sm,8px);background:var(--wcu-upd-btn-bg);color:var(--wcu-upd-btn-fg);font-size:12px;font-weight:600;text-decoration:none}
       [data-wincu-settings] .wcu-update a.wcu-update-link:hover{background:var(--wcu-upd-btn-hover);text-decoration:none}
-      [data-wincu-settings] .wcu-update button.wcu-update-highlight{display:inline-flex;align-items:center;gap:4px;background:var(--wcu-upd-btn-bg);border:1px solid var(--wcu-upd-btn-border);color:var(--wcu-upd-btn-fg);font-weight:600}
-      [data-wincu-settings] .wcu-update button.wcu-update-highlight:hover:enabled{background:var(--wcu-upd-btn-hover)}
       [data-wincu-settings] .wcu-update button.wcu-update-highlight svg,[data-wincu-settings] .wcu-update a.wcu-update-link svg{width:13px;height:13px;flex:none;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
       [data-wincu-settings] .wcu-update-banner{margin:10px 0 4px;padding:10px 12px;border-radius:var(--dsw-radius-md,10px);border:1px solid var(--wcu-upd-banner-border);border-left:3.5px solid var(--wcu-upd-banner-stripe);background:var(--wcu-upd-banner-bg);color:var(--wcu-upd-banner-fg)}
       [data-wincu-settings] .wcu-update-banner-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
       [data-wincu-settings] .wcu-update-banner-dot{width:8px;height:8px;border-radius:999px;background:var(--wcu-upd-banner-stripe);flex:none}
       [data-wincu-settings] .wcu-update-banner-title{font-size:13px;font-weight:700;color:var(--wcu-upd-banner-title)}
       [data-wincu-settings] .wcu-update-banner-ver{font-size:12px;color:var(--wcu-upd-banner-fg);opacity:.92}
-      [data-wincu-settings] .wcu-update-banner-cta{margin-left:auto;display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 11px;border-radius:var(--dsw-radius-sm,8px);border:1px solid var(--wcu-upd-btn-border);background:var(--wcu-upd-btn-bg);color:var(--wcu-upd-btn-fg);font-size:12px;font-weight:600;text-decoration:none;cursor:pointer}
-      [data-wincu-settings] .wcu-update-banner-cta:hover:enabled,[data-wincu-settings] a.wcu-update-banner-cta:hover{background:var(--wcu-upd-btn-hover);text-decoration:none}
       [data-wincu-settings] .wcu-update-banner-auto{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:8px;padding-top:8px;border-top:1px dashed color-mix(in srgb,var(--wcu-upd-banner-border) 45%,transparent);font-size:12px;line-height:1.5;color:var(--wcu-upd-banner-fg)}
-      [data-wincu-settings] .wcu-update-banner-auto-btn{flex:none;height:26px;padding:0 10px;border-radius:var(--dsw-radius-sm,8px);border:1px solid var(--wcu-upd-auto-border);background:var(--wcu-upd-auto-bg);color:var(--wcu-upd-auto-fg);font-size:12px;font-weight:600;cursor:pointer}
-      [data-wincu-settings] .wcu-update-banner-auto-btn:hover:enabled{background:var(--wcu-upd-auto-hover)}
       [data-wincu-settings] .wcu-update a:not(.wcu-update-link){color:var(--wcu-link);text-decoration:none;white-space:nowrap}
       [data-wincu-settings] .wcu-update a:not(.wcu-update-link):hover{text-decoration:underline}
       [data-wincu-settings] dialog.wcu-dialog{box-sizing:border-box;width:min(380px,calc(100vw - 32px));margin:auto;padding:20px 20px 16px;border:.5px solid var(--wcu-card-stroke);border-radius:var(--dsw-radius-xl,16px);background:var(--wcu-control);color:var(--wcu-fg);box-shadow:0 16px 48px rgba(0,0,0,.22)}
@@ -4776,10 +4770,18 @@ window.__ModuleLoader__.load({
     }
 
     const summaryCss=`[data-wincu-summary-update]{display:inline-flex;align-items:center;margin-right:6px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:600;line-height:18px;background:#c2410c;color:#ffffff}body[data-ds-dark-theme] [data-wincu-summary-update]{background:#f59e0b;color:#1c1917}`;
+    function ensureSummaryStyle(){
+      if(typeof document==='undefined'||!document.head)return;
+      if(document.getElementById('wcu-summary-style'))return;
+      const el=document.createElement('style');
+      el.id='wcu-summary-style';
+      el.textContent=summaryCss;
+      document.head.appendChild(el);
+    }
     function SummaryView({t}){
       const state=React.useSyncExternalStore(listener=>updateStore.subscribe(listener),()=>updateStore.state);
+      React.useEffect(()=>{if(state.phase==='available'&&state.latest)ensureSummaryStyle();},[state.phase,state.latest]);
       return h('span',{'data-wincu-summary':true},
-        state.phase==='available'&&state.latest?h('style',null,summaryCss):null,
         t('pluginDescription'),' ',
         state.phase==='available'&&state.latest?h('span',{'data-wincu-summary-update':'available'},fill(t('updateSummaryBadge'),{version:state.latest})):null,
         h('span',{style:{color:'var(--dsw-alias-label-link,#2563eb)'}},t('openSettings')));
@@ -5677,15 +5679,16 @@ window.__ModuleLoader__.load({
               const ids=extension.browsers.filter(entry=>entry.installed).map(entry=>entry.id);
               const id=ids.includes(guideBrowser)?guideBrowser:pickGuideBrowser(extension.browsers);
               if(!id)return null;
-              const chromeLike=id!=='edge',entry=extension.browsers.find(item=>item.id===id);
+              const isFirefox=id==='firefox',chromeLike=!isFirefox&&id!=='edge',entry=extension.browsers.find(item=>item.id===id);
               const enable=Boolean(entry?.inProfile?.installed&&!entry.inProfile.enabled);
               const installed=Boolean(entry?.inProfile?.enabled);
               const store=!enable&&!installed&&typeof entry?.store==='string'?localizeStoreUrl(entry.store):null;
               const canOpenStore=Boolean(store&&entry?.canOpenStore!==false);
               const otherStore=Boolean(store&&entry?.otherStore);
               const altStore=!enable&&!installed&&id==='edge'&&!otherStore&&typeof entry?.altStore==='string'?localizeStoreUrl(entry.altStore):null;
-              const values={browser:extensionName(id),page:entry?.page??(chromeLike?'chrome://extensions':'edge://extensions'),
-                devmode:t(chromeLike?'extDevModeChrome':'extDevModeEdge'),load:t(chromeLike?'extLoadChrome':'extLoadEdge'),folder:extension.folder,
+              const folderForBrowser=isFirefox?(entry?.folder??extension.firefoxFolder??extension.folder):extension.folder;
+              const values={browser:extensionName(id),page:entry?.page??(isFirefox?'about:addons':chromeLike?'chrome://extensions':'edge://extensions'),
+                devmode:t(chromeLike?'extDevModeChrome':'extDevModeEdge'),load:t(chromeLike?'extLoadChrome':'extLoadEdge'),folder:folderForBrowser,
                 store:store??'',add:t(chromeLike||otherStore?'extStoreAddChrome':'extStoreAddEdge'),
                 otherStoreStep:otherStore?t('extensionAllowOtherStores')+' ':''};
               const address=text=>h('span',{className:'wcu-address'},h('code',null,text),h(CopyButton,{text,t}));
@@ -5699,7 +5702,12 @@ window.__ModuleLoader__.load({
                     otherStore&&h('p',{className:'wcu-hint'},t('extensionAllowOtherStores')))
                   :h('li',{key:1,'data-wincu-store-manual':true},fill(t('extensionStep1'),values),address(store),
                     otherStore&&h('p',{className:'wcu-hint'},t('extensionAllowOtherStores'))),
-                  h('li',{key:2},fill(t('extensionStoreStep2'),values)),checkPopup,allowTab]:null;
+                  h('li',{key:2},fill(t('extensionStoreStep2'),values)),checkPopup,allowTab]
+                :isFirefox?[
+                  h('li',{key:1},t('extensionFirefoxStep1'),address('about:debugging#/runtime/this-firefox')),
+                  h('li',{key:2},t('extensionFirefoxStep2')),
+                  h('li',{key:3},t('extensionFirefoxStep3'),address(values.folder)),
+                  checkPopup,allowTab]:null;
               return h('div',{className:'wcu-notice','data-wincu-extension-guide':id,'data-wincu-extension-way':enable?'enable':installed?'connect':store?'store':'unpacked'},
                 h('div',{className:'wcu-guide-head'},h('strong',null,t(enable?'extensionRepair':installed?'extensionReinstall':'extensionSetup')),
                   ids.length>1&&h('div',{className:'wcu-segment',role:'radiogroup','aria-label':t('browserApp')},...ids.map(value=>h('label',{key:value},
@@ -5740,10 +5748,21 @@ window.__ModuleLoader__.load({
                   const chosen=view.browserAttachApp;
                   const selection=chosen&&chosen!=='default'?choices.find(entry=>entry.id===chosen):choices.find(entry=>entry.id===guideBrowser)??choices[0];
                   if(!selection)return h('p',{className:'wcu-hint'},t('extensionLocalUnavailable'));
+                  const isFirefox=selection.id==='firefox';
                   const edge=selection.id==='edge';
-                  const values={browser:extensionName(selection.id),page:selection.page??(edge?'edge://extensions':'chrome://extensions'),
-                    devmode:t(edge?'extDevModeEdge':'extDevModeChrome'),load:t(edge?'extLoadEdge':'extLoadChrome'),folder:extension.folder};
+                  const folderForSel=isFirefox?(selection.folder??extension.firefoxFolder??extension.folder):extension.folder;
+                  const values={browser:extensionName(selection.id),page:selection.page??(isFirefox?'about:debugging#/runtime/this-firefox':edge?'edge://extensions':'chrome://extensions'),
+                    devmode:t(edge?'extDevModeEdge':'extDevModeChrome'),load:t(edge?'extLoadEdge':'extLoadChrome'),folder:folderForSel};
                   const address=text=>h('span',{className:'wcu-address'},h('code',null,text),h(CopyButton,{text,t}));
+                  if(isFirefox){
+                    return h('div',{'data-wincu-extension-local':'firefox'},h('strong',null,t('extensionLocalTitle')),
+                      h('ol',null,
+                        h('li',null,t('extensionFirefoxStep1'),address('about:debugging#/runtime/this-firefox')),
+                        h('li',null,t('extensionFirefoxStep2')),
+                        h('li',null,t('extensionFirefoxStep3'),address(values.folder)),
+                        h('li',null,t('extensionCheckPopup')),h('li',null,t('extensionRisk1'))),
+                      h('p',{className:'wcu-hint'},t('extensionFirefoxNote')));
+                  }
                   return h('div',{'data-wincu-extension-local':true},h('strong',null,t('extensionLocalTitle')),
                     h(AskDsh,{t,kind:'extension-local',showTitle:false,prompt:fill(t('askDshExtensionLocal'),values)}),
                     h('ol',null,

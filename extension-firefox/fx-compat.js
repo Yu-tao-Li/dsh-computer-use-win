@@ -16,11 +16,12 @@
       const u = new URL(address);
       if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
       if (u.username || u.password) return false;
-      const host = u.hostname.toLowerCase();
+      const host = u.hostname.toLowerCase().replace(/\.+$/, '');
+      const pathname = u.pathname.toLowerCase();
       if (
         host === 'chromewebstore.google.com' ||
-        (host === 'chrome.google.com' && u.pathname.startsWith('/webstore')) ||
-        (host === 'microsoftedge.microsoft.com' && u.pathname.startsWith('/addons')) ||
+        (host === 'chrome.google.com' && pathname.startsWith('/webstore')) ||
+        (host === 'microsoftedge.microsoft.com' && pathname.startsWith('/addons')) ||
         host === 'addons.mozilla.org' ||
         host === 'addons.allizom.org' ||
         host === 'accounts.firefox.com' ||
@@ -67,28 +68,54 @@
     }
   }
 
-  // Polyfill chrome.runtime.getContexts() using Firefox's browser.extension.getViews()
-  // so tab-access.js and library-requests.js verify popup/sidebar sender origins identically.
+  // Polyfill chrome.runtime.getContexts() using Firefox's typed browser.extension.getViews()
+  // so tab-access.js and library-requests.js verify popup/sidebar senders with documentId & incognito.
   if (globalThis.chrome.runtime && typeof globalThis.chrome.runtime.getContexts !== 'function') {
-    const getContextsShim = async (filter = {}) => {
-      const views = typeof api.extension?.getViews === 'function' ? api.extension.getViews() : [];
-      const wantedTypes = Array.isArray(filter?.contextTypes) ? new Set(filter.contextTypes) : null;
-      const popupUrl = api.runtime.getURL('popup.html');
-      const panelUrl = api.runtime.getURL('library.html');
-      const out = [];
-      for (const win of views) {
-        let href = '';
-        try { href = String(win?.location?.href || ''); } catch { continue; }
-        let contextType = 'TAB';
-        if (href === popupUrl || href.startsWith(popupUrl + '?') || href.startsWith(popupUrl + '#')) {
-          contextType = 'POPUP';
-        } else if (href === panelUrl || href.startsWith(panelUrl + '?') || href.startsWith(panelUrl + '#')) {
-          contextType = 'SIDE_PANEL';
-        }
-        if (wantedTypes && !wantedTypes.has(contextType)) continue;
-        if (filter?.documentUrls && Array.isArray(filter.documentUrls) && !filter.documentUrls.includes(href)) continue;
-        out.push({ contextType, documentUrl: href });
+    const viewDocIds = new WeakMap();
+    let docIdSeq = 0;
+    const docIdFor = (win) => {
+      if (!win || typeof win !== 'object') return `fx-doc-${++docIdSeq}`;
+      let id = viewDocIds.get(win);
+      if (!id) {
+        id = `fx-doc-${(++docIdSeq).toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+        viewDocIds.set(win, id);
       }
+      return id;
+    };
+    const getContextsShim = async (filter = {}) => {
+      if (typeof api.extension?.getViews !== 'function') return [];
+      const wantedTypes = Array.isArray(filter?.contextTypes) ? new Set(filter.contextTypes) : null;
+      const wantedUrls = Array.isArray(filter?.documentUrls) ? new Set(filter.documentUrls) : null;
+      const wantedDocIds = Array.isArray(filter?.documentIds) ? new Set(filter.documentIds) : null;
+      const seen = new Set();
+      const out = [];
+      const collect = (fxType, contextType) => {
+        if (wantedTypes && !wantedTypes.has(contextType)) return;
+        let views = [];
+        try { views = api.extension.getViews({ type: fxType }) || []; } catch { views = []; }
+        for (const win of views) {
+          if (!win || seen.has(win)) continue;
+          seen.add(win);
+          let href = '';
+          try { href = String(win.location?.href || ''); } catch { continue; }
+          const documentId = docIdFor(win);
+          if (wantedUrls && !wantedUrls.has(href)) continue;
+          if (wantedDocIds && !wantedDocIds.has(documentId)) continue;
+          const incognito = Boolean(win.browser?.extension?.inIncognitoContext);
+          if (typeof filter?.incognito === 'boolean' && filter.incognito !== incognito) continue;
+          out.push({
+            contextType,
+            documentUrl: href,
+            documentId,
+            incognito,
+            tabId: -1,
+            windowId: -1,
+          });
+        }
+      };
+      collect('popup', 'POPUP');
+      collect('sidebar', 'SIDE_PANEL');
+      collect('tab', 'TAB');
       return out;
     };
     try {
@@ -116,14 +143,17 @@
         if (allowSiteBtn && originNode && typeof api.permissions?.request === 'function') {
           allowSiteBtn.addEventListener('click', (event) => {
             if (event && event.isTrusted === false) return;
-            const rawOrigin = String(originNode.textContent || '').trim();
+            const rawText = String(originNode.textContent || '').trim();
+            // Multi-host popup formats label as "<HostName> · https://origin".
+            const parts = rawText.split('·').map(p => p.trim()).filter(Boolean);
+            const rawOrigin = parts.length ? parts[parts.length - 1] : rawText;
             if (!isPermittedUrl(rawOrigin)) return;
             const originPattern = `${new URL(rawOrigin).origin}/*`;
-            // Fire synchronously within the user click gesture (non-blocking if already granted).
-            void api.permissions.contains({ origins: [originPattern] }).then((has) => {
-              if (!has) return api.permissions.request({ origins: [originPattern] });
-              return true;
-            }).catch(() => {});
+            // Call permissions.request directly inside the synchronous user input handler
+            // so Firefox preserves the click gesture; already-granted origins resolve immediately.
+            try {
+              void Promise.resolve(api.permissions.request({ origins: [originPattern] })).catch(() => {});
+            } catch {}
           }, true);
         }
         // Update footer companion link copy to reflect Firefox 0.7.1+ support cleanly.

@@ -696,7 +696,10 @@ async function firefoxSourceEntries(pluginRoot) {
   const map = new Map();
   for (const rel of FIREFOX_SHARED_FILES) {
     const abs = path.join(sharedSource, rel);
-    if (existsSync(abs)) map.set(rel.replaceAll('\\', '/'), abs);
+    if (!existsSync(abs)) {
+      throw new Error(`Missing required shared file for Firefox extension: ${rel}`);
+    }
+    map.set(rel.replaceAll('\\', '/'), abs);
   }
   for (const rel of fxFiles) {
     const norm = rel.replaceAll('\\', '/');
@@ -961,8 +964,10 @@ export async function installExtensionHost({ pluginRoot, executable = process.ex
   await write(manifest, JSON.stringify({ name: hostName, description: 'DSH Computer Use browser host', path: program, type: 'stdio',
     allowed_origins: ids.map(id => `chrome-extension://${id}/`) }, null, 1) + '\n');
   const validFirefoxIds = [...new Set((Array.isArray(firefoxIds) ? firefoxIds : [FIREFOX_EXTENSION_ID]).filter(id => typeof id === 'string' && id.trim()))];
-  await write(firefoxManifest, JSON.stringify({ name: hostName, description: 'CUWin Computer Use browser host (Firefox)', path: program, type: 'stdio',
-    allowed_extensions: validFirefoxIds.length ? validFirefoxIds : [FIREFOX_EXTENSION_ID] }, null, 1) + '\n');
+  if (fxEntries || browsers.includes('firefox')) {
+    await write(firefoxManifest, JSON.stringify({ name: hostName, description: 'CUWin Computer Use browser host (Firefox)', path: program, type: 'stdio',
+      allowed_extensions: validFirefoxIds.length ? validFirefoxIds : [FIREFOX_EXTENSION_ID] }, null, 1) + '\n');
+  }
   const registrations = Object.fromEntries(await Promise.all(browsers.map(async browser => {
     const key = `${REGISTRY_ROOTS[browser]}\\${hostName}`;
     const targetManifest = browser === 'firefox' ? firefoxManifest : manifest;
@@ -1318,10 +1323,10 @@ export const EXTENSION_PAGES = { edge: 'edge://extensions', chrome: 'chrome://ex
 // The page asks every few seconds while it waits for the extension; the
 // registrations change only through setup, so extensionHostState shares a 60s
 // TTL + in-flight coalesced registry cache across callers and bypasses it on POST.
-export function createBrowserExtensionHandler({ allowed = () => false, stateFile, setup = async () => { }, localAppData, hostName = HOST_NAME, reg = runReg, browsers = () => installedBrowsers(),
+export function createBrowserExtensionHandler({ allowed = () => false, stateFile, setup = async () => { }, localAppData, appData, hostName = HOST_NAME, reg = runReg, browsers = () => installedBrowsers(),
   launchableBrowsers = browsers,
   extraUserDataDirs = () => [],
-  stores = EXTENSION_STORES, openStore = openBrowserStore, profiles = browser => extensionInProfiles(browser, { localAppData, ids: extensionIds(stores), extraUserDataDirs: extraUserDataDirs(browser) }),
+  stores = EXTENSION_STORES, openStore = openBrowserStore, profiles = browser => extensionInProfiles(browser, { localAppData, ...(appData !== undefined ? { appData } : {}), ids: extensionIds(stores), extraUserDataDirs: extraUserDataDirs(browser) }),
   getSetupResult = () => null, inWsl = IN_WSL } = {}) {
   return async (request, response) => {
     const send = (status, body) => {

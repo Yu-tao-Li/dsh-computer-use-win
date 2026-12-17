@@ -13,6 +13,41 @@ import { assertBrowserUrl, canonicalizeBrowserUrl } from './policy.mjs';
 const DEFAULT_RPC_TIMEOUT_MS = 15000;
 const MAX_TABS_LISTED = 200;
 const FIREFOX_TRUSTED_NOTE = 'Firefox WebExtension actions dispatch synthetic DOM events (trustedClick: false). If a site rejects untrusted clicks, use the dedicated Firefox BiDi browser.';
+const SENSITIVE_URL_KEY_RE = /(?:^|[-_.])(?:token|access[-_]?token|id[-_]?token|refresh[-_]?token|key|apikey|api[-_]?key|sig|sign|signature|auth|authorization|oauth|session|sessid|jsessionid|phpsessid|sid|code|otp|ticket|pass|passwd|password|pwd|secret|client[-_]?secret|cookie|cookies|jwt|bearer|credential|credentials)(?:$|[-_.])|(?:token|apikey|passwd|password|secret|cookie|jwt|session|oauth|bearer)/i;
+const SENSITIVE_URL_VAL_RE = /^(?:eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)*|Bearer\s+\S+|(?:sk|pk|ghp|gho|ghu|glpat|xox[baprs])[-_][A-Za-z0-9_-]{8,})$/i;
+const GENERIC_TAB_ADDRESS_RE = /^(?:tab:)?address$/i;
+
+function redactParamList(raw) {
+  if (!raw) return '';
+  return raw.split('&').map(part => {
+    if (!part) return part;
+    const eq = part.indexOf('=');
+    if (eq < 0) return SENSITIVE_URL_VAL_RE.test(part) ? '[redacted]' : part;
+    const k = part.slice(0, eq), v = part.slice(eq + 1);
+    let dk = k, dv = v;
+    try { dk = decodeURIComponent(k); } catch {}
+    try { dv = decodeURIComponent(v); } catch {}
+    if (SENSITIVE_URL_KEY_RE.test(dk) || SENSITIVE_URL_VAL_RE.test(dv)) return `${k}=[redacted]`;
+    return part;
+  }).join('&');
+}
+
+function redactUrl(rawUrl) {
+  const s = String(rawUrl ?? '');
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    if (u.username || u.password) {
+      u.username = '';
+      u.password = '';
+    }
+    const q = u.search ? '?' + redactParamList(u.search.slice(1)) : '';
+    const h = u.hash && u.hash.includes('=') ? '#' + redactParamList(u.hash.slice(1)) : u.hash;
+    return `${u.origin}${u.pathname}${q}${h}`;
+  } catch {
+    return s;
+  }
+}
 
 function clip(text, max = 160) {
   const s = String(text ?? '');
@@ -58,7 +93,11 @@ function formatOutlineLine(elementId, item) {
   if (item.disabled === true) parts.push('[disabled]');
   if (item.sensitive === true) parts.push('[sensitive]');
   if (item.href) parts.push(`href=${clip(item.href, 120)}`);
-  if (item.rect) parts.push(`@(${item.rect.x},${item.rect.y},${item.rect.w}x${item.rect.h})`);
+  if (item.rect) {
+    const rw = item.rect.width ?? item.rect.w ?? 0;
+    const rh = item.rect.height ?? item.rect.h ?? 0;
+    parts.push(`@(${item.rect.x},${item.rect.y},${rw}x${rh})`);
+  }
   return parts.join(' ');
 }
 
@@ -84,6 +123,13 @@ export class FirefoxExtensionBrowser {
     this.product = extension.product || 'Firefox';
     this.extensionVersion = extension.version || '0.2.0';
     this.negotiatedCaps = negotiatedCaps;
+    this.extCaps = {
+      taskBorrow: negotiatedCaps?.taskBorrow ? 1 : (extension.taskBorrow === 1 ? 1 : 0),
+      handoffSync: negotiatedCaps?.handoffSync ? 1 : (extension.handoffSync === 1 ? 1 : 0),
+      diagnosticsSummary: negotiatedCaps?.diagnosticsSummary ? 1 : (extension.diagnosticsSummary === 1 ? 1 : 0),
+      pageOpsLevel: negotiatedCaps?.pageOpsLevel ?? (Number.isInteger(extension.pageOpsLevel) ? extension.pageOpsLevel : 2),
+      trustedRedaction: negotiatedCaps?.trustedRedaction ? 1 : (extension.trustedRedaction === 1 ? 1 : 0),
+    };
     this.isSecondaryProxy = Boolean(isSecondaryProxy);
     this.connectionId = String(connectionId || '');
     this.librarySearch = !this.isSecondaryProxy && extension.librarySearch === 1;
@@ -338,9 +384,10 @@ export class FirefoxExtensionBrowser {
     if (res.title !== undefined) tab.title = res.title;
     this._resetTabRefs(tab);
     const entries = Array.isArray(res.entries) ? res.entries : [];
+    const safeUrl = redactUrl(tab.url);
     const lines = [
       `Page: ${clip(tab.title || '(untitled)', 140)}`,
-      `URL: ${tab.url}`,
+      `URL: ${safeUrl}`,
       `Tab: ${tab.key} (Firefox WebExtension; synthetic DOM events, trustedClick: false)`,
       ...(res.isPdf ? ['[Native PDF viewer detected]'] : []),
       '',
@@ -358,7 +405,7 @@ export class FirefoxExtensionBrowser {
         transport: 'webext',
         browser: this.key,
         browserTab: tab.key,
-        url: tab.url,
+        url: safeUrl,
         title: tab.title,
         viewport: res.viewport || null,
         count: entries.length,
@@ -382,7 +429,7 @@ export class FirefoxExtensionBrowser {
         transport: 'webext',
         browser: this.key,
         browserTab: tab.key,
-        url: tab.url,
+        url: redactUrl(tab.url),
         title: tab.title,
         truncated: Boolean(res.truncated),
       },
@@ -422,7 +469,7 @@ export class FirefoxExtensionBrowser {
     const selected = filtered.slice(0, MAX_TABS_LISTED).map(t => ({
       id: t.key,
       title: clip(t.title || '', 120),
-      url: clip(t.url || '', 200),
+      url: clip(redactUrl(t.url || ''), 200),
     }));
     return {
       id: this.key,
@@ -480,13 +527,17 @@ export class FirefoxExtensionBrowser {
         action: 'set_value',
         browser: this.key,
         browserTab: tab.key,
-        opened: { id: tab.key, url: tab.url, title: tab.title },
+        opened: { id: tab.key, url: redactUrl(tab.url), title: tab.title },
         trustedClick: false,
       };
       if (args.observeAfter === 'outline' || args.observeAfter === 'content') {
         return this._maybeObserveAfter(tab, args.observeAfter, baseMeta);
       }
-      return { meta: baseMeta, text: `Opened Firefox tab ${tab.key} at ${tab.url}` };
+      return { meta: baseMeta, text: `Opened Firefox tab ${tab.key} at ${redactUrl(tab.url)}` };
+    }
+
+    if (action === 'batch') {
+      return this._runBatch(args, request);
     }
 
     const elemMatch = ELEMENT_ID.exec(args.elementId ?? '');
@@ -494,6 +545,10 @@ export class FirefoxExtensionBrowser {
     const toMatch = action === 'drag' && typeof args.toElementId === 'string' ? ELEMENT_ID.exec(args.toElementId) : null;
     const tabKey = elemMatch?.[1] ?? fromMatch?.[1] ?? toMatch?.[1] ?? args.browserTab;
     const tab = await this._requireTab(tabKey);
+    if (request?.sessionId) {
+      tab.ownerSessionId ??= request.sessionId;
+      tab.lastSessionId = request.sessionId;
+    }
 
     switch (action) {
       case 'snapshot':
@@ -525,7 +580,7 @@ export class FirefoxExtensionBrowser {
             action: 'screenshot',
             browser: this.key,
             browserTab: tab.key,
-            url: shot.url || tab.url,
+            url: redactUrl(shot.url || tab.url),
             title: shot.title || tab.title,
             viewport: shot.viewport || null,
           },
@@ -627,11 +682,13 @@ export class FirefoxExtensionBrowser {
           const entry = this._resolveRef(tab, args.elementId);
           params.ref = entry.ref;
           params.frameId = entry.frameId;
+        } else if (args.target && typeof args.target === 'object') {
+          params.target = args.target;
         } else if (Number.isFinite(args.x) && Number.isFinite(args.y)) {
           params.x = args.x;
           params.y = args.y;
         } else {
-          fail('INVALID_ARGUMENTS', 'move requires elementId or (x, y).');
+          fail('INVALID_ARGUMENTS', 'move requires elementId, target, or (x, y).');
         }
         const res = await this._invokeRpc('FX.move', params);
         return {
@@ -641,16 +698,25 @@ export class FirefoxExtensionBrowser {
       }
 
       case 'focus': {
-        const entry = this._resolveRef(tab, args.elementId);
-        const res = await this._invokeRpc('FX.focus', { targetId: tab.targetId, frameId: entry.frameId, ref: entry.ref });
+        const params = { targetId: tab.targetId };
+        if (elemMatch && elemMatch[2] !== 'address') {
+          const entry = this._resolveRef(tab, args.elementId);
+          params.ref = entry.ref;
+          params.frameId = entry.frameId;
+        } else if (args.target && typeof args.target === 'object') {
+          params.target = args.target;
+        } else {
+          fail('INVALID_ARGUMENTS', 'focus requires elementId or target.');
+        }
+        const res = await this._invokeRpc('FX.focus', params);
         return {
           meta: { ok: true, channel: 'browser', backend: 'firefox_webext', transport: 'webext', action: 'focus', browserTab: tab.key, focused: Boolean(res.focused) },
-          text: `Focused ${args.elementId}`,
+          text: `Focused ${args.elementId || 'target'}`,
         };
       }
 
       case 'set_value': {
-        if (elemMatch && elemMatch[2] === 'address') {
+        if ((elemMatch && elemMatch[2] === 'address') || (typeof args.elementId === 'string' && GENERIC_TAB_ADDRESS_RE.test(args.elementId.trim()))) {
           const url = canonicalizeBrowserUrl(String(args.value ?? '').trim()).url.href;
           assertBrowserUrl(url);
           const nav = await this._invokeRpc('FX.navigate', { targetId: tab.targetId, url }, 20000);
@@ -664,18 +730,26 @@ export class FirefoxExtensionBrowser {
             transport: 'webext',
             action: 'set_value',
             browserTab: tab.key,
-            url: tab.url,
+            url: redactUrl(tab.url),
             title: tab.title,
           };
           return this._maybeObserveAfter(tab, args.observeAfter, baseMeta);
         }
-        const entry = this._resolveRef(tab, args.elementId);
-        const res = await this._invokeRpc('FX.setValue', {
+        const params = {
           targetId: tab.targetId,
-          frameId: entry.frameId,
-          ref: entry.ref,
           value: String(args.value ?? ''),
-        });
+          ...(args.matchBy ? { matchBy: args.matchBy } : {}),
+        };
+        if (elemMatch && elemMatch[2] !== 'address') {
+          const entry = this._resolveRef(tab, args.elementId);
+          params.ref = entry.ref;
+          params.frameId = entry.frameId;
+        } else if (args.target && typeof args.target === 'object') {
+          params.target = args.target;
+        } else {
+          fail('INVALID_ARGUMENTS', 'set_value requires elementId or target.');
+        }
+        const res = await this._invokeRpc('FX.setValue', params);
         const settled = await this._settleLight(tab);
         const baseMeta = {
           ok: true,
@@ -697,6 +771,8 @@ export class FirefoxExtensionBrowser {
           const entry = this._resolveRef(tab, args.elementId);
           params.ref = entry.ref;
           params.frameId = entry.frameId;
+        } else if (args.target && typeof args.target === 'object') {
+          params.target = args.target;
         }
         const res = await this._invokeRpc('FX.typeText', params);
         const baseMeta = {
@@ -721,6 +797,8 @@ export class FirefoxExtensionBrowser {
           const entry = this._resolveRef(tab, args.elementId);
           baseParams.ref = entry.ref;
           baseParams.frameId = entry.frameId;
+        } else if (args.target && typeof args.target === 'object') {
+          baseParams.target = args.target;
         }
         for (const spec of specs) {
           await this._invokeRpc('FX.keypress', { ...baseParams, key: spec.key, modifiers: spec.modifiers });
@@ -753,6 +831,8 @@ export class FirefoxExtensionBrowser {
           const entry = this._resolveRef(tab, args.elementId);
           params.ref = entry.ref;
           params.frameId = entry.frameId;
+        } else if (args.target && typeof args.target === 'object') {
+          params.target = args.target;
         }
         const res = await this._invokeRpc('FX.scroll', params);
         const baseMeta = {
@@ -774,13 +854,17 @@ export class FirefoxExtensionBrowser {
       case 'drag': {
         const params = { targetId: tab.targetId };
         if (fromMatch && fromMatch[2] !== 'address') {
-          params.fromRef = this._resolveRef(tab, args.fromElementId).ref;
+          const fromEntry = this._resolveRef(tab, args.fromElementId);
+          params.fromRef = fromEntry.ref;
+          params.frameId = fromEntry.frameId;
         } else if (Number.isFinite(args.fromX) && Number.isFinite(args.fromY)) {
           params.fromX = args.fromX;
           params.fromY = args.fromY;
         }
         if (toMatch && toMatch[2] !== 'address') {
-          params.toRef = this._resolveRef(tab, args.toElementId).ref;
+          const toEntry = this._resolveRef(tab, args.toElementId);
+          params.toRef = toEntry.ref;
+          if (params.frameId === undefined) params.frameId = toEntry.frameId;
         } else if (Number.isFinite(args.toX) && Number.isFinite(args.toY)) {
           params.toX = args.toX;
           params.toY = args.toY;
@@ -843,59 +927,98 @@ export class FirefoxExtensionBrowser {
         };
       }
 
-      case 'batch': {
-        const steps = Array.isArray(args.steps) ? args.steps : [];
-        if (!steps.length || steps.length > 30) fail('INVALID_ARGUMENTS', 'batch requires 1..30 steps.');
-        const stepResults = [];
-        const observations = [];
-        const collect = args.collectObservations === 'outline' || args.collectObservations === 'content' ? args.collectObservations : null;
-        for (let i = 0; i < steps.length; i += 1) {
-          if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled');
-          const step = steps[i];
-          const stepAction = String(step?.action || '').trim();
-          const stepArgs = { browserTab: tab.key, ...(step?.arguments || {}) };
-          if (step?.target && !stepArgs.target) stepArgs.target = step.target;
-          if (stepAction === 'wait') {
-            const ms = Math.max(0, Math.min(Number(stepArgs.ms ?? stepArgs.durationMs ?? 200), 10000));
-            await delay(ms);
-            stepResults.push({ step: i + 1, action: 'wait', ok: true, ms });
-            continue;
-          }
-          if (stepAction === 'expect') {
-            const exp = await this._invokeRpc('FX.expect', { targetId: tab.targetId, ...stepArgs });
-            if (!exp.passed) {
-              fail('EXPECT_FAILED', `batch step ${i + 1} expect failed (${exp.reason || 'mismatch'}).`, { step: i + 1 });
-            }
-            stepResults.push({ step: i + 1, action: 'expect', ok: true });
-            continue;
-          }
-          const r = await this.run(stepAction, stepArgs, request);
-          stepResults.push({ step: i + 1, action: stepAction, ok: true, meta: r.meta });
-          if (collect && (stepAction === 'click' || stepAction === 'set_value' || stepAction === 'keypress')) {
-            const obs = collect === 'content' ? await this._observeContent(tab) : await this._observeOutline(tab);
-            observations.push({ step: i + 1, url: obs.meta.url, title: obs.meta.title, text: obs.text });
-          }
-        }
-        return {
-          meta: {
-            ok: true,
-            channel: 'browser',
-            backend: 'firefox_webext',
-            transport: 'webext',
-            action: 'batch',
-            browserTab: tab.key,
-            stepsCompleted: stepResults.length,
-            trustedClick: false,
-            ...(observations.length ? { observations } : {}),
-          },
-          text: observations.length
-            ? observations.map(o => `--- Step ${o.step} (${o.title}) ---\n${o.text}`).join('\n\n')
-            : `Completed ${stepResults.length} Firefox batch steps.`,
-        };
-      }
-
       default:
         fail('UNSUPPORTED_OPERATION', `Action "${action}" is not supported on Firefox WebExtension tabs.`);
     }
+  }
+
+  async _runBatch(args, request) {
+    const steps = Array.isArray(args.steps) ? args.steps : [];
+    if (!steps.length || steps.length > 30) fail('INVALID_ARGUMENTS', 'batch requires 1..30 steps.');
+    let activeTab = null;
+    if (args.browserTab) {
+      activeTab = await this._requireTab(args.browserTab);
+    } else {
+      const firstKey = steps.map(s => {
+        const eid = typeof s?.arguments?.elementId === 'string' ? s.arguments.elementId.trim() : '';
+        if (GENERIC_TAB_ADDRESS_RE.test(eid)) return s?.arguments?.browserTab || null;
+        return ELEMENT_ID.exec(eid)?.[1] ?? s?.arguments?.browserTab ?? null;
+      }).find(Boolean);
+      if (firstKey) activeTab = await this._requireTab(firstKey);
+    }
+    const stepResults = [];
+    const observations = [];
+    const collect = args.collectObservations === 'outline' || args.collectObservations === 'content' ? args.collectObservations : null;
+    for (let i = 0; i < steps.length; i += 1) {
+      if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled');
+      const step = steps[i];
+      const stepAction = String(step?.action || '').trim();
+      const rawStepArgs = step?.arguments && typeof step.arguments === 'object' ? { ...step.arguments } : {};
+      const stepArgs = { ...(activeTab ? { browserTab: activeTab.key } : {}), ...rawStepArgs };
+      if (step?.target && !stepArgs.target) stepArgs.target = step.target;
+      if (typeof stepArgs.elementId === 'string' && GENERIC_TAB_ADDRESS_RE.test(stepArgs.elementId.trim()) && activeTab) {
+        stepArgs.elementId = `${activeTab.key}:address`;
+      }
+      if (stepAction === 'wait') {
+        const ms = Math.max(0, Math.min(Number(stepArgs.ms ?? stepArgs.durationMs ?? 200), 10000));
+        await delay(ms);
+        stepResults.push({ step: i + 1, action: 'wait', ok: true, ms });
+        continue;
+      }
+      if (stepAction === 'expect') {
+        const expTabKey = ELEMENT_ID.exec(stepArgs.elementId ?? '')?.[1] ?? stepArgs.browserTab ?? activeTab?.key;
+        const expTab = await this._requireTab(expTabKey);
+        const expectParams = {
+          targetId: expTab.targetId,
+          ...(stepArgs.text !== undefined ? { text: stepArgs.text } : (stepArgs.name !== undefined ? { text: stepArgs.name } : {})),
+          ...(stepArgs.role !== undefined ? { role: stepArgs.role } : {}),
+          ...(stepArgs.rowText !== undefined ? { rowText: stepArgs.rowText } : {}),
+          ...(stepArgs.urlContains !== undefined ? { urlContains: stepArgs.urlContains } : {}),
+          ...(stepArgs.titleContains !== undefined ? { titleContains: stepArgs.titleContains } : {}),
+          ...(stepArgs.absent === true || stepArgs.state === 'gone' ? { absent: true } : {}),
+          ...(stepArgs.count !== undefined ? { count: stepArgs.count } : {}),
+          ...(stepArgs.value !== undefined ? { value: stepArgs.value } : {}),
+        };
+        const expElemMatch = ELEMENT_ID.exec(stepArgs.elementId ?? '');
+        if (expElemMatch && expElemMatch[2] !== 'address') {
+          const entry = this._resolveRef(expTab, stepArgs.elementId);
+          expectParams.ref = entry.ref;
+          expectParams.frameId = entry.frameId;
+        }
+        const exp = await this._invokeRpc('FX.expect', expectParams);
+        if (!exp.passed) {
+          fail('EXPECT_FAILED', `batch step ${i + 1} expect failed (${exp.reason || 'mismatch'}).`, { step: i + 1 });
+        }
+        stepResults.push({ step: i + 1, action: 'expect', ok: true });
+        continue;
+      }
+      const r = await this.run(stepAction, stepArgs, request);
+      if (r?.meta?.opened?.id) {
+        activeTab = this.getTab(r.meta.opened.id) ?? activeTab;
+      } else if (r?.meta?.browserTab && (!activeTab || activeTab.key !== r.meta.browserTab)) {
+        activeTab = this.getTab(r.meta.browserTab) ?? activeTab;
+      }
+      stepResults.push({ step: i + 1, action: stepAction, ok: true, meta: r.meta });
+      if (collect && activeTab && (stepAction === 'click' || stepAction === 'set_value' || stepAction === 'keypress')) {
+        const obs = collect === 'content' ? await this._observeContent(activeTab) : await this._observeOutline(activeTab);
+        observations.push({ step: i + 1, url: obs.meta.url, title: obs.meta.title, text: obs.text });
+      }
+    }
+    return {
+      meta: {
+        ok: true,
+        channel: 'browser',
+        backend: 'firefox_webext',
+        transport: 'webext',
+        action: 'batch',
+        ...(activeTab ? { browserTab: activeTab.key } : {}),
+        stepsCompleted: stepResults.length,
+        trustedClick: false,
+        ...(observations.length ? { observations } : {}),
+      },
+      text: observations.length
+        ? observations.map(o => `--- Step ${o.step} (${o.title}) ---\n${o.text}`).join('\n\n')
+        : `Completed ${stepResults.length} Firefox batch steps.`,
+    };
   }
 }

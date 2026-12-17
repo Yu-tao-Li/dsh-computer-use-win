@@ -97,6 +97,7 @@ function browserLabel() {
   if (/^Brave/.test(product)) return 'brave';
   if (/^Chromium/.test(product)) return 'chromium';
   if (/^Chrome/.test(product)) return 'chrome';
+  if (/^Firefox/i.test(product)) return 'firefox';
   return undefined;
 }
 

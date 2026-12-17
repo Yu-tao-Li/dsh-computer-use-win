@@ -97,7 +97,7 @@ async function runOfflineTests() {
       case 'Target.getTargets':
         return ok({
           targetInfos: [
-            { targetId: 'fx-tab-10', tabId: 10, title: 'Mock Dashboard', url: 'https://example.com/dash', active: true },
+            { targetId: 'fx-tab-10', tabId: 10, title: 'Mock Dashboard', url: 'https://example.com/dash?token=topsecret999&page=2', active: true },
           ],
         });
       case 'Target.createTarget':
@@ -105,25 +105,25 @@ async function runOfflineTests() {
         return ok({ targetId: `fx-tab-${100 + createdCount}`, tabId: 100 + createdCount, url: msg.params.url, title: 'Created Page' });
       case 'FX.outline':
         return ok({
-          url: 'https://example.com/dash',
+          url: 'https://example.com/dash?token=topsecret999&page=2',
           title: 'Mock Dashboard',
           viewport: { width: 1280, height: 720, devicePixelRatio: 1 },
           entries: [
-            { ref: 'fx_1_1', role: 'textbox', name: 'Search', value: '', rect: { x: 10, y: 20, w: 200, h: 32 } },
-            { ref: 'fx_1_2', role: 'button', name: 'Submit', rect: { x: 220, y: 20, w: 80, h: 32 } },
-            { ref: 'fx_1_3', role: 'textbox', name: 'Password', value: '[redacted]', sensitive: true, rect: { x: 10, y: 60, w: 200, h: 32 } },
+            { ref: 'fx_1_1', role: 'textbox', name: 'Search', value: '', rect: { x: 10, y: 20, width: 200, height: 32 } },
+            { ref: 'fx_1_2', role: 'button', name: 'Submit', rect: { x: 220, y: 20, width: 80, height: 32 } },
+            { ref: 'fx_1_3', role: 'textbox', name: 'Password', value: '[redacted]', sensitive: true, rect: { x: 10, y: 60, width: 200, height: 32 } },
           ],
           count: 3,
           truncated: false,
           iframes: 0,
         });
       case 'FX.content':
-        return ok({ url: 'https://example.com/dash', title: 'Mock Dashboard', markdown: '# Mock Dashboard\nOrder #42 ready.', truncated: false });
+        return ok({ url: 'https://example.com/dash?token=topsecret999&page=2', title: 'Mock Dashboard', markdown: '# Mock Dashboard\nOrder #42 ready.', truncated: false });
       case 'FX.find':
         return ok({
           totalMatches: 2,
           matches: [
-            { ref: 'fx_1_2', role: 'button', name: 'Submit', rect: { x: 220, y: 20, w: 80, h: 32 }, rowText: 'Row B' },
+            { ref: 'fx_1_2', role: 'button', name: 'Submit', rect: { x: 220, y: 20, width: 80, height: 32 }, rowText: 'Row B' },
           ],
         });
       case 'FX.setValue':
@@ -167,7 +167,10 @@ async function runOfflineTests() {
   const outline = await fx.run('snapshot', { browserTab: tabKey });
   assert.equal(outline.meta.transport, 'webext');
   assert.equal(outline.meta.trustedClick, false);
-  assert.ok(outline.text.includes(`${tabKey}:1 textbox "Search"`));
+  assert.ok(outline.text.includes(`${tabKey}:1 textbox "Search" @(10,20,200x32)`), 'Outline must render width x height from rect');
+  assert.ok(!outline.text.includes('undefinedxundefined'), 'Outline must never emit undefinedxundefined');
+  assert.ok(!outline.text.includes('topsecret999') && outline.meta.url.includes('token=[redacted]'), 'Sensitive URL query params must be redacted');
+  assert.ok(!desc.tabs[0].url.includes('topsecret999'), 'list_windows tab URL must redact sensitive query params');
   assert.ok(outline.text.includes(`${tabKey}:2 button "Submit"`));
   assert.ok(outline.text.includes('[sensitive]'));
 
@@ -310,6 +313,8 @@ async function runLiveFirefoxTest(firefoxExe) {
   <h1>订单工作台</h1>
   <label>关键词 <input id="kw" type="text" aria-label="关键词" placeholder="输入关键词"></label>
   <label>密码 <input id="pwd" type="password" aria-label="登录密码" value="super-secret-value"></label>
+  <div id="otp-input" contenteditable="true">OTP-998877</div>
+  <input id="file-up" type="file" aria-label="附件上传">
   <label><input id="chk" type="checkbox"> 仅看有效订单</label>
   <select id="sel" aria-label="排序"><option value="asc">时间升序</option><option value="desc">时间降序</option></select>
   <button id="go" type="button">查询</button>
@@ -398,26 +403,61 @@ async function runLiveFirefoxTest(firefoxExe) {
       'Unapproved pre-existing user tab must be blocked by tab-access policy',
     );
 
-    // Restricted Mozilla page must be refused!
+    // Restricted Mozilla page (including trailing-dot host & uppercase path) must be refused!
     await assert.rejects(
       lane.run('set_value', { elementId: `${fxBrowser.key}:new-tab`, value: 'https://addons.mozilla.org/' }),
       /RESTRICTED_PAGE/,
       'addons.mozilla.org must be blocked',
     );
+    await assert.rejects(
+      lane.run('set_value', { elementId: `${fxBrowser.key}:new-tab`, value: 'https://addons.mozilla.org./en-US/firefox/' }),
+      /RESTRICTED_PAGE/,
+      'Trailing-dot addons.mozilla.org. bypass must be blocked',
+    );
 
     // Open an owned tab via BrowserLane set_value -> new-tab!
-    const opened = await lane.run('set_value', { elementId: `${fxBrowser.key}:new-tab`, value: `${origin}/` });
+    const opened = await lane.run('set_value', { elementId: `${fxBrowser.key}:new-tab`, value: `${origin}/?token=liveSecret42` });
     const tabKey = opened.meta.opened.id;
     assert.match(tabKey, /^t[0-9a-f]{12}$/);
+    assert.ok(!opened.meta.opened.url.includes('liveSecret42'), 'Opened URL must redact sensitive query params');
 
-    // Snapshot outline: verify password redacted + <output> mapped to text!
+    // Snapshot outline: verify password & contenteditable OTP redacted + <output> mapped to text + valid rect dimensions!
     const outline = await lane.run('snapshot', { browserTab: tabKey });
     assert.equal(outline.meta.transport, 'webext');
     assert.equal(outline.meta.trustedClick, false);
     assert.ok(outline.text.includes('关键词'), 'Outline must include Chinese input label');
     assert.ok(outline.text.includes('等待查询'), 'Outline must include <output> text');
+    assert.ok(!outline.text.includes('undefinedxundefined'), 'Live outline must render numeric width x height');
     assert.ok(!outline.text.includes('super-secret-value'), 'Password value must NEVER leak into outline');
+    assert.ok(!outline.text.includes('OTP-998877'), 'Sensitive contenteditable OTP text must NEVER leak via nameOf');
+    assert.ok(!outline.text.includes('liveSecret42'), 'URL token must NEVER leak into outline');
     assert.ok(outline.text.includes('[sensitive]'), 'Password field must be flagged sensitive');
+
+    // Verify file input write is blocked with HIGH_RISK_FILE_UPLOAD.
+    const fileEl = (await lane.run('find', { browserTab: tabKey, text: '附件上传' })).meta.matches[0].elementId;
+    await assert.rejects(
+      lane.run('set_value', { elementId: fileEl, value: 'C:\\fake.txt' }),
+      /HIGH_RISK_FILE_UPLOAD/,
+      'File input must reject set_value',
+    );
+
+    // Verify FX.batch rejects internal statusBanner spoofing!
+    const fxTabObj = fxBrowser.getTab(tabKey);
+    await assert.rejects(
+      fxBrowser.send('FX.batch', { targetId: fxTabObj.targetId, steps: [{ op: 'statusBanner', params: { show: false } }] }),
+      /UNSUPPORTED_OPERATION/,
+      'FX.batch must reject internal statusBanner op',
+    );
+
+    // Verify privacy curtain blocks Firefox reads & actions end-to-end via pushHandoffState!
+    const pushed = await lane.pushHandoffState({ active: true, privacyCurtain: true, reason: 'otp_entry' });
+    assert.ok(pushed.sent >= 1, 'pushHandoffState must reach connected Firefox extension');
+    await assert.rejects(
+      lane.run('snapshot', { browserTab: tabKey }),
+      /PRIVACY_CURTAIN_ACTIVE/,
+      'Active privacy curtain must block Firefox snapshot',
+    );
+    await lane.pushHandoffState({ active: false, privacyCurtain: false });
 
     // Snapshot content (Markdown)
     const content = await lane.run('snapshot', { browserTab: tabKey, format: 'content' });

@@ -272,12 +272,27 @@
       const ph = cleanText(el.getAttribute?.('placeholder') || el.getAttribute?.('title') || el.getAttribute?.('name'), 160);
       if (ph) return ph;
     }
+    // Never fall back to innerText/textContent for sensitive fields (e.g. contenteditable OTP or textarea API keys).
+    if (isSensitiveField(el)) {
+      const safeAttr = cleanText(el.getAttribute?.('placeholder') || el.getAttribute?.('title') || el.getAttribute?.('name'), 160);
+      return safeAttr || '';
+    }
     const imgAlt = el.querySelector?.('img[alt]')?.getAttribute?.('alt');
     const txt = cleanText(el.innerText || el.textContent || '', 160);
     if (txt) return txt;
     if (imgAlt && cleanText(imgAlt)) return cleanText(imgAlt, 160);
     const title = cleanText(el.getAttribute?.('title'), 160);
     return title || '';
+  }
+
+  function deepActiveElement() {
+    let cur = document.activeElement;
+    let depth = 0;
+    while (cur && cur.shadowRoot && cur.shadowRoot.activeElement && depth < MAX_SHADOW_DEPTH) {
+      cur = cur.shadowRoot.activeElement;
+      depth += 1;
+    }
+    return cur && cur !== document.body && cur !== document.documentElement ? cur : null;
   }
 
   function isInteractive(el) {
@@ -383,7 +398,7 @@
   }
 
   function handleState() {
-    const active = document.activeElement && document.activeElement !== document.body ? document.activeElement : null;
+    const active = deepActiveElement();
     const pdf = detectPdf();
     return {
       url: location.href,
@@ -465,7 +480,7 @@
     let total = 0;
     let truncated = false;
     const pushLine = (line) => {
-      const s = cleanText(line, 1200);
+      const s = cleanText(line, 1200).replace(SECRET_RE, '[redacted]');
       if (!s) return true;
       if (total + s.length + 1 > maxChars) {
         const rem = Math.max(0, maxChars - total);
@@ -484,8 +499,15 @@
     walkElements(root, (el) => {
       if (truncated) return false;
       if (!isVisible(el)) return true;
+      if (isSensitiveField(el)) return true;
       const tag = String(el.tagName || '').toUpperCase();
       if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'TEMPLATE'].includes(tag)) return true;
+      if (el.isContentEditable) {
+        const nm = nameOf(el);
+        const val = readSafeValue(el);
+        if (nm || val) return pushLine(`[textbox${nm ? ' ' + nm : ''}]: ${val}`);
+        return true;
+      }
       if (/^H[1-6]$/.test(tag)) {
         const level = Number(tag[1]);
         const t = cleanText(el.innerText || el.textContent, 300);
@@ -511,8 +533,10 @@
     });
 
     if (lines.length <= 1 && root) {
-      const fallback = cleanText(root.innerText || root.textContent || '', maxChars);
-      if (fallback) pushLine(fallback);
+      const fallback = cleanText(root.innerText || root.textContent || '', maxChars).replace(SECRET_RE, '[redacted]');
+      if (fallback && !root.querySelector?.('input[type="password"], [autocomplete*="password"], [autocomplete="one-time-code"]')) {
+        pushLine(fallback);
+      }
     }
 
     const state = handleState();
@@ -749,14 +773,29 @@
     }
     try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch {}
     const tag = String(el.tagName || '').toUpperCase();
+    if (tag === 'INPUT' && String(el.type || '').toLowerCase() === 'file') {
+      throw Object.assign(
+        new Error('HIGH_RISK_FILE_UPLOAD: file inputs cannot be modified via set_value in Firefox WebExtension.'),
+        { code: 'HIGH_RISK_FILE_UPLOAD' },
+      );
+    }
     const text = String(params.value ?? '');
 
     if (tag === 'SELECT') {
       const options = Array.from(el.options || []);
       const wanted = normMatch(text);
-      const match = options.find(o => o.value === text) ||
-        options.find(o => normMatch(o.label || o.text) === wanted) ||
-        options.find(o => normMatch(o.label || o.text).includes(wanted));
+      const matchBy = params.matchBy === 'label' || params.matchBy === 'value' ? params.matchBy : 'auto';
+      let match = null;
+      if (matchBy === 'value') {
+        match = options.find(o => o.value === text) || null;
+      } else if (matchBy === 'label') {
+        match = options.find(o => normMatch(o.label || o.text) === wanted)
+          || options.find(o => normMatch(o.label || o.text).includes(wanted)) || null;
+      } else {
+        match = options.find(o => o.value === text)
+          || options.find(o => normMatch(o.label || o.text) === wanted)
+          || options.find(o => normMatch(o.label || o.text).includes(wanted)) || null;
+      }
       if (!match) {
         throw Object.assign(new Error(`OPTION_NOT_FOUND: no option matching "${text.slice(0, 60)}".`), { code: 'OPTION_NOT_FOUND' });
       }
@@ -795,12 +834,15 @@
   }
 
   function handleTypeText(params = {}) {
-    const el = params.ref || params.target ? resolveTargetElement(params) : document.activeElement;
+    const el = params.ref || params.target ? resolveTargetElement(params) : deepActiveElement();
     if (!el || el === document.body || el === document.documentElement) {
       throw Object.assign(new Error('NO_FOCUSED_ELEMENT: focus an input or pass elementId before typing.'), { code: 'NO_FOCUSED_ELEMENT' });
     }
     if (isDisabledDeep(el)) {
       throw Object.assign(new Error('DISABLED: target element is disabled.'), { code: 'DISABLED' });
+    }
+    if (el.readOnly || el.getAttribute?.('aria-readonly') === 'true') {
+      throw Object.assign(new Error('READONLY: target field is read-only.'), { code: 'READONLY' });
     }
     if (isSensitiveField(el)) {
       throw Object.assign(
@@ -834,20 +876,39 @@
     throw Object.assign(new Error(`NOT_EDITABLE: focused <${tag.toLowerCase()}> does not accept typed text.`), { code: 'NOT_EDITABLE' });
   }
 
+  function standardKeyCode(key) {
+    if (key === ' ') return 'Space';
+    if (/^[a-z]$/i.test(key)) return `Key${key.toUpperCase()}`;
+    if (/^[0-9]$/.test(key)) return `Digit${key}`;
+    const punctuation = {
+      '-': 'Minus', '=': 'Equal', '[': 'BracketLeft', ']': 'BracketRight',
+      '\\': 'Backslash', ';': 'Semicolon', "'": 'Quote', ',': 'Comma',
+      '.': 'Period', '/': 'Slash', '`': 'Backquote',
+    };
+    return punctuation[key] || key;
+  }
+
   function handleKeypress(params = {}) {
     const key = String(params.key || '');
     if (!key) throw Object.assign(new Error('INVALID_ARGUMENTS: key is required.'), { code: 'INVALID_ARGUMENTS' });
-    const el = params.ref || params.target ? resolveTargetElement(params) : (document.activeElement || document.body);
-    if (el && isSensitiveField(el)) {
+    const el = params.ref || params.target ? resolveTargetElement(params) : (deepActiveElement() || document.body);
+    if (el && el !== document.body && isDisabledDeep(el)) {
+      throw Object.assign(new Error('DISABLED: target element is disabled.'), { code: 'DISABLED' });
+    }
+    if (el && isSensitiveField(el) && key !== 'Escape') {
       throw Object.assign(
         new Error('HIGH_RISK_CREDENTIAL_FIELD: keypress into password, OTP, or payment fields requires manual user entry.'),
         { code: 'HIGH_RISK_CREDENTIAL_FIELD' },
       );
     }
+    const isReadonlyTarget = Boolean(el && (el.readOnly || el.getAttribute?.('aria-readonly') === 'true'));
+    if (isReadonlyTarget && (key === 'Backspace' || key === 'Delete' || key.length === 1)) {
+      throw Object.assign(new Error('READONLY: target field is read-only.'), { code: 'READONLY' });
+    }
     const mods = Array.isArray(params.modifiers) ? params.modifiers.map(m => String(m).toLowerCase()) : [];
     const init = {
       key,
-      code: params.code || (key.length === 1 ? `Key${key.toUpperCase()}` : key),
+      code: params.code || standardKeyCode(key),
       bubbles: true,
       cancelable: true,
       composed: true,
@@ -930,8 +991,15 @@
   function handleDrag(params = {}) {
     const fromEl = resolveTargetElement(params.from || { ref: params.fromRef, x: params.fromX, y: params.fromY });
     const toEl = resolveTargetElement(params.to || { ref: params.toRef, x: params.toX, y: params.toY });
+    if (isDisabledDeep(fromEl) || isDisabledDeep(toEl)) {
+      throw Object.assign(new Error('DISABLED: drag source or destination is disabled.'), { code: 'DISABLED' });
+    }
+    try { fromEl.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch {}
     const fr = fromEl.getBoundingClientRect();
     const tr = toEl.getBoundingClientRect();
+    if ((fr.width <= 0 && fr.height <= 0) || (tr.width <= 0 && tr.height <= 0)) {
+      throw Object.assign(new Error('NOT_VISIBLE: drag source or destination has zero bounding rect.'), { code: 'NOT_VISIBLE' });
+    }
     const fx = Number.isFinite(params.fromX) ? params.fromX : Math.round(fr.left + fr.width / 2);
     const fy = Number.isFinite(params.fromY) ? params.fromY : Math.round(fr.top + fr.height / 2);
     const tx = Number.isFinite(params.toX) ? params.toX : Math.round(tr.left + tr.width / 2);
@@ -982,7 +1050,10 @@
       }
       return { passed: params.absent !== true, visible: true, element: describeElement(el) };
     }
-    return { passed: true };
+    throw Object.assign(
+      new Error('INVALID_ARGUMENTS: expect requires at least one condition (text, role, rowText, ref, urlContains, or titleContains).'),
+      { code: 'INVALID_ARGUMENTS' },
+    );
   }
 
   function handleSettle(params = {}) {

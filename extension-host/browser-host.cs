@@ -792,6 +792,7 @@ static class BrowserHost {
     if (product.StartsWith("Brave", StringComparison.Ordinal)) return "brave";
     if (product.StartsWith("Chromium", StringComparison.Ordinal)) return "chromium";
     if (product.StartsWith("Chrome", StringComparison.Ordinal)) return "chrome";
+    if (product.StartsWith("Firefox", StringComparison.OrdinalIgnoreCase)) return "firefox";
     return null;
   }
 

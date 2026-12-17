@@ -113,6 +113,7 @@ const BROKER_BROADCAST_EVENTS = new Set([
 // Global single-slot extension UI state, recording, library, inbox & catalogs remain
 // Primary-exclusive so Secondary clients cannot overwrite privacy curtains or shared state.
 const PRIMARY_ONLY_EXTENSION_METHODS = new Set([
+  'DSH.hostIdentity',
   'DSH.handoffState',
   'DSH.handoffAction',
   'DSH.workflowsSync',
@@ -124,6 +125,17 @@ const PRIMARY_ONLY_EXTENSION_METHODS = new Set([
   'DSH.findInLibrary',
   'DSH.userSharedContext',
 ]);
+
+function extractBrokerTabId(params) {
+  if (!params || typeof params !== 'object') return null;
+  if (Number.isInteger(params.tabId) && params.tabId > 0) return params.tabId;
+  const raw = typeof params.targetId === 'string' ? params.targetId.trim() : '';
+  if (!raw) return null;
+  const m = /^(?:fx-tab-|ext-tab-|tab-)?(\d+)$/i.exec(raw);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
 function isShareableExtensionHello(hello) {
   const ext = hello && typeof hello === 'object' ? hello.extension : null;
   return Boolean(ext && supportsExtensionPolicy(ext) && ext.brokerMux === 1);
@@ -514,11 +526,13 @@ class SecondaryProxySocket {
     }
     const { id, method, params = {}, sessionId } = payload;
     if (typeof method !== 'string' || !method) return;
+    const inferredTabId = extractBrokerTabId(params);
     const req = this.broker.sendCommand({
       browserId: this.browserId,
       method,
       params,
       ...(typeof sessionId === 'string' && sessionId ? { sessionId } : {}),
+      ...(inferredTabId !== null ? { tabId: inferredTabId } : {}),
       ...(Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs: Math.trunc(timeoutMs) } : {}),
       isWrite: isBrokerWriteMethod(method, params),
     });
@@ -925,10 +939,11 @@ export function serveExtension({
         throw err;
       }
     }
-    if (Number.isInteger(cmd?.tabId)) {
-      const lock = acquireTabLock(sid, cmd.tabId, tabLockTtlMs, expectedConnId);
+    const effectiveTabId = Number.isInteger(cmd?.tabId) ? cmd.tabId : extractBrokerTabId(cleanParams);
+    if (Number.isInteger(effectiveTabId)) {
+      const lock = acquireTabLock(sid, effectiveTabId, tabLockTtlMs, expectedConnId);
       if (!lock.ok) {
-        const err = new Error(`${BROKER_ERROR_CODES.TAB_LEASED_BY_OTHER_SESSION}: Tab ${cmd.tabId} is held by ${lock.owner}`);
+        const err = new Error(`${BROKER_ERROR_CODES.TAB_LEASED_BY_OTHER_SESSION}: Tab ${effectiveTabId} is held by ${lock.owner}`);
         err.code = BROKER_ERROR_CODES.TAB_LEASED_BY_OTHER_SESSION;
         err.owner = lock.owner;
         throw err;

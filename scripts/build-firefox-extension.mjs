@@ -89,6 +89,17 @@ export function auditFirefoxSources(assembledDir) {
     }
   }
 
+  // Verify valid JS syntax across ALL assembled JS files (shared + Firefox-specific).
+  for (const rel of allFiles.filter(f => f.endsWith('.js'))) {
+    const full = path.join(assembledDir, rel);
+    if (!existsSync(full)) continue;
+    try {
+      execFileSync(process.execPath, ['--check', full], { stdio: 'pipe' });
+    } catch (err) {
+      errors.push(`Syntax error in ${rel}: ${String(err?.stderr || err?.message || err).slice(0, 200)}`);
+    }
+  }
+
   // Strict AMO static audit on Firefox-specific scripts: zero eval, zero new Function, zero innerHTML.
   for (const rel of ['fx-compat.js', 'background.js', 'content-agent.js']) {
     const full = path.join(assembledDir, rel);
@@ -100,8 +111,6 @@ export function auditFirefoxSources(assembledDir) {
     }
     if (/\bdocument\.write\s*\(/.test(src)) errors.push(`AMO forbidden document.write() in ${rel}`);
     if (/__(?:NATIVE|FIXTURE)__/.test(src)) errors.push(`Unreplaced prototype placeholder in ${rel}`);
-    // Verify valid JS syntax using node --check.
-    execFileSync(process.execPath, ['--check', full], { stdio: 'pipe' });
   }
 
   // Verify every script referenced by manifest.json exists in assembledDir.
