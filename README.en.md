@@ -15,7 +15,7 @@ If you like this project, please give it a [**Star ⭐ ↗**](https://github.com
 </p>
 
 **What’s new in `v0.7.0`** ([Changelog](CHANGELOG.md)):
-- **22+ AI Harnesses:** Beyond DSH, supports Antigravity, Cursor, OpenClaw, Claude Code, Codex, and more with a local Web Settings UI ([Integrations](https://computeruse.win/integrations/) · [Guide](https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.0/docs/multi-harness.md#english))
+- **22+ AI Harnesses:** Beyond DSH, supports Antigravity, Cursor, OpenClaw, WorkBuddy, TRAE, and more with a local Web Settings UI ([Integrations](https://computeruse.win/integrations/) · [Guide](https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.0/docs/multi-harness.md#english))
 - **DSH `0.3.0-rc.3` engine switch:** Per-chat switch enabled by default to choose **CUWin Plugin** or **DSH Official** (mutually exclusive)
 - **Web, desktop & efficiency:** Extension `0.2.0`, multi-step web reading and multi-chat tab concurrency, Desktop ↔ Browser synergy, workflow replay, and ~30%+ smaller tool context
 
@@ -306,7 +306,7 @@ MIT License. Derived from [cgissing/windows-computer-use](https://github.com/cgi
 </p>
 
 **`v0.7.0` 更新**（[完整更新日志](CHANGELOG.md)）：
-- **22+ 款 AI 客户端**：除 DSH 外支持 Antigravity、Cursor、OpenClaw、Claude Code、Codex 等，提供独立 Web 设置页（[接入向导](https://computeruse.win/zh/integrations/) · [配置文档](https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.0/docs/multi-harness.md#%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87)）
+- **22+ 款 AI 客户端**：除 DSH 外支持 Antigravity、Cursor、OpenClaw、WorkBuddy、TRAE 等，提供独立 Web 设置页（[接入向导](https://computeruse.win/zh/integrations/) · [配置文档](https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.0/docs/multi-harness.md#%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87)）
 - **DSH `0.3.0-rc.3` 二选一**：输入框旁默认开启开关，按对话在 **CUWin 插件** 与 **DSH 官方** 间互斥切换
 - **网页、桌面与效率**：扩展 `0.2.0`、网页多步读取与多对话并发、桌面与浏览器协同、工作流回放，工具上下文减少约 30%+
 
