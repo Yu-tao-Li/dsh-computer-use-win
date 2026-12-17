@@ -13,7 +13,7 @@
 //    hiding (0)-count filter pills by default.
 // 4. [B14 P1 + B15] client/src/main.js & scripts/build-client.mjs:
 //    presetBase.virtualboxVm fix, openProgress disabled when desktop/overlay off,
-//    DoctorPanel auto-hide on idle healthy reports, and compact JSON build-client
+//    DoctorPanel detail collapse on idle healthy reports, and compact JSON build-client
 //    saving ~71 KB without mutating mcp/client.js on disk.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -1054,7 +1054,7 @@ try {
     assert.equal(Boolean(diffNoVm.optionalVmHint), false);
     assert.equal(diffWithVbox.optionalVmHint, true, 'Detected virtualboxVm must enable optionalVmHint');
 
-    // 4c. Test DoctorPanel auto-hide on healthy idle report & visible warning on real disconnected extension
+    // 4c. Test DoctorPanel detail collapse on healthy idle report & visible warning on real disconnected extension
     const idleDoctorReport = await runFourLayerDoctor(
       {
         desktopBackend: async () => ({ bridgeConnected: true, registeredToolsCount: 25, controlDirWritable: true, uiaHealthy: true, screenshotHealthy: true }),
@@ -1077,7 +1077,7 @@ try {
       'All 4 idle healthy layers must render calm data-status="ok" badges',
     );
 
-    // Settings view (compact=false, initialReport=null, manualOpen=false) with loaded idle report must return null (auto-hide!)
+    // Settings view (compact=false, initialReport=null, manualOpen=false) must keep a manual recheck entry without the detailed cards.
     // Drive DoctorPanel with a minimal synchronous React hook harness where state #0 (report) is pre-seeded.
     const loadDoctorWithPreseededReport = (seededReport) => {
       let hookIdx = 0;
@@ -1109,8 +1109,10 @@ try {
       });
       return sb2.__wcuTestHooks.DoctorPanel({ t: tFn, compact: false, initialReport: null });
     };
-    const hiddenEl = loadDoctorWithPreseededReport(idleDoctorReport);
-    assert.equal(hiddenEl, null, 'Settings DoctorPanel must auto-hide (return null) on healthy idle report');
+    const idleHtml = renderToStaticMarkup(loadDoctorWithPreseededReport(idleDoctorReport));
+    assert.match(idleHtml, /data-wincu-check-bar/);
+    assert.match(idleHtml, /data-wincu-doctor-recheck/);
+    assert.doesNotMatch(idleHtml, /data-wincu-doctor-layer/);
 
     // Enabled personal browser extension disconnected with 0 tabs MUST stay visible (never auto-hide real EXT_NOT_CONNECTED!)
     const disconnectedExtDoctorReport = await runFourLayerDoctor(

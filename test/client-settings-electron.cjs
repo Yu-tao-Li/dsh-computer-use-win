@@ -74,6 +74,12 @@ app.whenReady().then(async()=>{
     "window.clickButton=text=>Array.from(document.querySelectorAll('button')).find(b=>b.textContent===text).click();void 0;"
   );
   await until("!!document.getElementById('wincu-page-tool-screenshot')");
+  const navIcon=await evaluate(`(()=>{
+    const slot=window.entries.find(x=>x.entry.name==='settings.section.icon'&&x.entry.id==='computer-use');
+    const icon=slot.card({size:16,active:true});
+    return [icon.type,icon.props.width,icon.props.height,icon.props.stroke,icon.props.fill,icon.props.children.length];
+  })()`);
+  assert.deepEqual(navIcon,['svg',16,16,'currentColor','none',2]);
   // The check ran at start and found this version current: the button offers
   // a check by hand.
   await until("window.fetchCalls.some(c=>c.url==='/dsh-computer-use-win/api/npm-update')&&window.__wcuUpdateTest.state().phase==='latest'");
@@ -101,17 +107,24 @@ app.whenReady().then(async()=>{
   assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-settings]>section')].map(s=>s.getAttribute('aria-labelledby'))"),['wincu-page-caps-title','wincu-page-desktop-title','wincu-page-browser-title','wincu-page-takeover-title','wincu-page-updates-title','wincu-page-advanced-title'],'Capabilities come first, then Updates, and Advanced last');
   assert.equal(await evaluate("!document.querySelector('[data-wincu-advanced-section] details:has(#wincu-page-advanced-title)')&&document.getElementById('wincu-page-advanced-title').tagName==='H3'&&document.getElementById('wincu-page-visualControlsEnabled').offsetParent!==null"),true,'Advanced is open like the other cards');
   assert.equal(await evaluate("[...document.querySelectorAll('button')].some(b=>/保存更改|放弃更改/.test(b.textContent))||!!document.querySelector('.wcu-footer')"),false,'No save bar');
-  assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-capabilities] input[role=switch]')].map(s=>s.id+':'+s.checked)"),['wincu-page-computerUseEnabled:true','wincu-page-browserEnabled:true','wincu-page-browserFirst:true'],'Both capabilities on, web pages through the browser first');
-  // #116 + remember-last: the per-chat switch and how a new chat starts are
-  // one choice on the switch's line: hidden, Remember last (default) or Always off.
-  assert.deepEqual(await evaluate("(s=>[s.value,[...s.options].map(o=>o.value+':'+o.textContent)])(document.querySelector('[data-wincu-capabilities] select#wincu-page-chatControls'))"),['on',['hidden:不显示','on:记住上次','off:每次默认关']],'The per-chat switch is enabled by default');
-  assert.equal(await evaluate("document.querySelector('[data-wincu-capabilities] select#wincu-page-desktopEngine')?.value"),'wincu','Default control engine starts on CUWin Plugin');
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-capabilities] input[role=switch]')].map(s=>s.id+':'+s.checked)"),['wincu-page-computerUseEnabled:true','wincu-page-browserEnabled:true','wincu-page-showComposerButton:true'],'Both capabilities and the independent chat button start enabled');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-browser-policy] #wincu-page-browserFirst').checked"),true);
+  assert.equal(await evaluate("document.querySelector('[data-wincu-show-composer]').getAttribute('aria-label')"),'对话时开关');
+  assert.deepEqual(await evaluate("(s=>[s.value,[...s.options].map(o=>o.value+':'+o.textContent)])(document.querySelector('[data-wincu-capabilities] select#wincu-page-chatControls'))"),['on',['on:记住上次','off:每次默认关']],'The per-chat switch is enabled by default');
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-capabilities] select#wincu-page-desktopEngine')"),false,'Default control engine row stays hidden until DSH Official CUA is available or selected');
+  // When desktopEngine is already 'official' (coexistence), the default control engine row appears cleanly aligned below the 2x2 grid.
+  await evaluate("window.snapshot={...window.snapshot,revision:window.snapshot.revision+1,value:{...window.snapshot.value,desktopEngine:'official'}};for(const fn of window.listeners)fn();void 0");
+  await until("!!document.querySelector('[data-wincu-capabilities] select#wincu-page-desktopEngine')");
+  assert.ok(await evaluate("Math.abs(document.querySelector('[data-wincu-capabilities] select#wincu-page-desktopEngine').getBoundingClientRect().right-document.getElementById('wincu-page-browserEnabled').getBoundingClientRect().right)<=1"),'Coexistence default engine dropdown aligns with the right column of the 2x2 grid');
+  await evaluate("window.snapshot={...window.snapshot,revision:window.snapshot.revision+1,value:{...window.snapshot.value,desktopEngine:'wincu'}};for(const fn of window.listeners)fn();void 0");
+  await until("!document.querySelector('[data-wincu-capabilities] select#wincu-page-desktopEngine')");
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-preset]')].map(b=>b.dataset.wincuPreset+':'+b.querySelector('.wcu-preset-name').textContent)"),['daily_office:日常协作（默认）','fast_foreground:极速前台','privacy_isolated:隐私隔离'],'Presets follow Daily collaboration -> Fast foreground -> Privacy isolated');
   // Every card holds two settings to a row with no half-empty row, each
   // switch shares its line with its name, and no name or caption wraps.
   const rows=await evaluate("JSON.stringify([...document.querySelectorAll('[data-wincu-settings] .wcu-grid')].filter(g=>g.offsetParent!==null).map(g=>g.children.length))");
   assert.equal(await evaluate("document.querySelector('[data-wincu-shortcut]').parentElement.lastElementChild.querySelector('select').id"),'wincu-page-taskListMode','The task list shares the last row with Esc');
   assert.equal(await evaluate("document.querySelector('[data-wincu-takeover-details] [data-wincu-stop-hint] input:checked').id"),'wincu-page-indicatorStopHint','The banner switch is on inside More options');
-  assert.deepEqual(JSON.parse(rows),[4,2,2,2,6,2,4],'The DSH browser and the local browser each hold one full row; remote debugging stays folded');
+  assert.deepEqual(JSON.parse(rows),[4,2,2,2,6,2,4],'Main switches hold a symmetric 2x2 grid; DSH browser and local browser each hold one full row');
   // 网页与浏览器: two boxes, each titled with what it brings. The program is
   // chosen on the first box's title line, at the right switch line; the
   // extension and remote debugging sit in the local browser's box.
@@ -600,14 +613,20 @@ app.whenReady().then(async()=>{
   await until("!document.querySelector('[data-wincu-extension-guide]')&&!!document.querySelector('[data-wincu-extension-state] [data-wincu-extension-install]')");
   assert.deepEqual(await evaluate("(e=>[(t=>{const c=t.cloneNode(true);c.querySelectorAll('.wcu-tip').forEach(x=>x.remove());return c.textContent})(e.querySelector('.wcu-item-title')),!!e.querySelector('[data-wincu-extension-install]'),!!document.querySelector('[data-wincu-extension-guide]')])(document.querySelector('[data-wincu-extension-state]'))"),['已连接 Edge',true,false]);
   assert.equal(await evaluate("document.querySelector('[data-wincu-extension-authorization]').textContent"),zh.extensionRisk1,'Existing-tab approval stays visible after connecting');
-  assert.equal(await evaluate("document.querySelector('[data-wincu-extension-install]').textContent"),'连接其他浏览器');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-extension-install]').textContent"),'添加');
   await evaluate("document.querySelector('[data-wincu-extension-install]').click()");
+  await until("!!document.querySelector('[data-wincu-extension-guide=chrome]')");
+  await evaluate("document.querySelector('[data-wincu-extension-fold]').click()");
+  // A connected Edge must not obscure the direct setup action for another browser.
+  await until("document.querySelector('button[data-wincu-browser-link=chrome]')?.disabled===false");
+  await evaluate("document.querySelector('button[data-wincu-browser-link=chrome]').click()");
   await until("!!document.querySelector('[data-wincu-extension-guide=chrome]')");
   await evaluate("document.querySelector('[data-wincu-extension-fold]').click()");
   await evaluate("window.extensionState.browsers[0].updatePending=true;void 0");
   await until("document.querySelector('[data-wincu-extension-update=edge]')?.textContent.includes('Edge 扩展有更新待应用')");
   await evaluate("Object.assign(window.extensionState.browsers[1],{connected:true,updatePending:true});void 0");
   await until("document.querySelectorAll('[data-wincu-extension-update]').length===2");
+  assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('[data-wincu-browser-link][data-state=connected]'),e=>e.dataset.wincuBrowserLink)"),['edge','chrome']);
   await evaluate("delete window.extensionState.browsers[0].updatePending;void 0");
   await until("!document.querySelector('[data-wincu-extension-update=edge]')&&document.querySelector('[data-wincu-extension-update=chrome]')?.textContent.includes('应用扩展更新')");
   await evaluate("window.extensionState.browsers[1].connected=false;delete window.extensionState.browsers[1].updatePending;void 0");
@@ -960,10 +979,15 @@ app.whenReady().then(async()=>{
     await until("document.querySelector('[data-wincu-harness-kit-guide]').open");
     assert.deepEqual(JSON.parse(await evaluate("JSON.stringify(window.kitCalls)")),[],'Opening Other AI clients guide must fire ZERO network requests');
     assert.equal(await evaluate("!!document.querySelector('[data-wincu-harness-kit-download]')"),false,'No second-package download button exists in single-package mode');
+    assert.equal(await evaluate("!!document.querySelector('[data-wincu-other-clients]')"),true,'Other AI clients sits in its own bottom card');
+    assert.equal(await evaluate("document.querySelector('[data-wincu-other-principle]')?.textContent?.includes('MCP')"),true,'Other AI clients card explains standard MCP universality beyond 22 presets');
+    assert.deepEqual(JSON.parse(await evaluate("JSON.stringify([...document.querySelectorAll('[data-wincu-client-chip]')].map(b=>b.dataset.wincuClientChip+':'+b.getAttribute('aria-pressed')))")),['antigravity:true','openclaw:false','cursor:false','workbuddy:false','trae:false','qoder:false'],'Quick client chips lead with Antigravity selected by default');
     assert.equal(await evaluate("document.querySelectorAll('[data-wincu-harness-kit-select] option').length"),22,'Selector lists all 22 curated harnesses');
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-select]').value"),'antigravity','Antigravity is selected first by default');
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-manual]').textContent.includes('npm install -g dsh-computer-use-win')&&!document.querySelector('[data-wincu-harness-kit-manual]').textContent.includes('dsh-computer-use-win-harnesses')"),true,'Manual guide shows single-package install command only');
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('Antigravity')&&document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('wcu-install install antigravity --dry-run --json')&&!document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('dsh-computer-use-win-harnesses')"),true,'Default prompt targets Antigravity with --dry-run --json and single package');
+    await evaluate("document.querySelector('[data-wincu-client-chip=\"workbuddy\"]').click()");
+    await until("document.querySelector('[data-wincu-harness-kit-select]').value==='workbuddy'&&document.querySelector('[data-wincu-client-chip=\"workbuddy\"]').getAttribute('aria-pressed')==='true'");
     await evaluate("(()=>{const sel=document.querySelector('[data-wincu-harness-kit-select]');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(sel,'cursor');sel.dispatchEvent(new Event('change',{bubbles:true}));})()");
     await until("document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('Cursor')&&document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('wcu-install install cursor --dry-run --json')");
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-manual]').textContent.includes('wcu-install install cursor --dry-run --json')"),true,'Manual dry-run command updates with selected client');
@@ -1013,25 +1037,25 @@ app.whenReady().then(async()=>{
   // Hints open above their icon: a pointer of any size hangs below and to the
   // right of its tip. The pointer can rest on an open hint, a click keeps it
   // open after the pointer leaves, and Escape closes it.
-  const hint=()=>evaluate("(()=>{const icon=document.getElementById('wincu-page-browserFirst').closest('.wcu-item').querySelector('.wcu-info'),tip=icon.querySelector('.wcu-tip'),a=icon.getBoundingClientRect(),b=tip.getBoundingClientRect();return {x:Math.round(a.x+a.width/2),y:Math.round(a.y+a.height/2),open:tip.matches(':popover-open'),above:b.bottom<=a.top,tipX:Math.round(b.x+b.width/2),tipY:Math.round(b.y+b.height/2),switchOn:document.getElementById('wincu-page-browserFirst').checked}})()");
+  const hint=()=>evaluate("(()=>{const icon=document.getElementById('wincu-page-browserFirst').closest('[data-wincu-browser-first-row]').querySelector('.wcu-info'),tip=icon.querySelector('.wcu-tip'),a=icon.getBoundingClientRect(),b=tip.getBoundingClientRect();return {x:Math.round(a.x+a.width/2),y:Math.round(a.y+a.height/2),open:tip.matches(':popover-open'),above:b.bottom<=a.top,tipX:Math.round(b.x+b.width/2),tipY:Math.round(b.y+b.height/2),switchOn:document.getElementById('wincu-page-browserFirst').checked}})()");
   const pointer=(type,{x,y})=>win.webContents.sendInputEvent({type,x,y,button:'left',clickCount:1});
-  await evaluate("document.getElementById('wincu-page-browserFirst').closest('.wcu-item').scrollIntoView({block:'center'})");
+  await evaluate("document.getElementById('wincu-page-browserFirst').closest('[data-wincu-browser-first-row]').scrollIntoView({block:'center'})");
   const icon=await hint();
   pointer('mouseMove',icon);
-  await until("document.getElementById('wincu-page-browserFirst').closest('.wcu-item').querySelector('.wcu-tip').matches(':popover-open')");
+  await until("document.getElementById('wincu-page-browserFirst').closest('[data-wincu-browser-first-row]').querySelector('.wcu-tip').matches(':popover-open')");
   const opened=await hint();
   assert.ok(opened.above,'A hint must open above its icon, where the pointer does not cover it');
   pointer('mouseMove',{x:opened.tipX,y:opened.tipY});
   await new Promise(r=>setTimeout(r,500));
   assert.equal((await hint()).open,true,'The pointer can rest on an open hint');
   pointer('mouseMove',{x:2,y:2});
-  await until("!document.getElementById('wincu-page-browserFirst').closest('.wcu-item').querySelector('.wcu-tip').matches(':popover-open')");
+  await until("!document.getElementById('wincu-page-browserFirst').closest('[data-wincu-browser-first-row]').querySelector('.wcu-tip').matches(':popover-open')");
   pointer('mouseDown',icon);pointer('mouseUp',icon);pointer('mouseMove',{x:2,y:2});
   await new Promise(r=>setTimeout(r,500));
   const pinned=await hint();
   assert.ok(pinned.open&&pinned.switchOn,'A clicked hint stays open and leaves its switch alone');
   win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
-  await until("!document.getElementById('wincu-page-browserFirst').closest('.wcu-item').querySelector('.wcu-tip').matches(':popover-open')");
+  await until("!document.getElementById('wincu-page-browserFirst').closest('[data-wincu-browser-first-row]').querySelector('.wcu-tip').matches(':popover-open')");
   assert.equal(await evaluate('window.page.entry.label()'),'电脑操控');
   assert.equal(await evaluate('window.dictionary.en.nav'),'Computer Use','The English tab keeps its name');
   // DSH draws a gear for plugin sections. Only this section's nav button swaps it for the mouse.
@@ -2038,7 +2062,7 @@ app.whenReady().then(async()=>{
   await until("document.querySelector('[data-wincu-shortcut] .wcu-item-title')?.textContent.startsWith('Esc to stop')");
   await evaluate("window.snapshot={...window.snapshot,writable:false};for(const fn of window.listeners)fn()");
   await until("document.getElementById('wincu-page-tool-click').disabled");
-  // M3 Composer slot (conversation.input.left): one-click toggle, popover menu, command bridge, HTTP fallback, locked/global-off states.
+  // M3 Composer slot (conversation.input.left): single menu trigger, explicit master switch, command bridge, HTTP fallback, locked/global-off states.
   const composerSlot=await evaluate(`(()=>{
     const entry=window.entries.find(x=>x.entry.name==='conversation.input.left');
     if(!entry)return null;
@@ -2076,16 +2100,63 @@ app.whenReady().then(async()=>{
   await evaluate("window.snapshot={...window.snapshot,writable:true};for(const fn of window.listeners)fn();window.renderPage('zh')");
   await until("document.getElementById('wincu-page-chatControls')?.disabled===false");
   const chooseChat=value=>evaluate("(element=>{Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(element,"+JSON.stringify(value)+");element.dispatchEvent(new Event('change',{bubbles:true}))})(document.getElementById('wincu-page-chatControls'))");
+  assert.equal(await evaluate("document.querySelector('[data-wincu-show-composer]').disabled && document.querySelector('[data-wincu-chat-default]').value==='hidden'"),true,'Legacy global mode keeps overrides paused until explicitly changed');
   await chooseChat('on');
   await until("!!document.querySelector('#composer button[data-wincu-composer-toggle]')");
   assert.notEqual(await evaluate("window.snapshot.value.chatDefault"),'off','Default on leaves new chats as they were');
   assert.equal(await evaluate("document.querySelector('#composer button[data-wincu-composer-toggle]').dataset.wincuComposerToggle"),'on');
   assert.equal(await evaluate("window.snapshot.value.showChatControls"),true,'The chat switch appears as soon as it is turned on');
+  const beforeHide=await evaluate("JSON.stringify(window.snapshot.value)");
+  for(const dark of [false,true]){
+    await evaluate("document.body.toggleAttribute('data-ds-dark-theme',"+dark+")");
+    const colors=await evaluate("['.wcu-composer-pill','.wcu-composer-toggle','.wcu-composer-chevron'].map(s=>{const css=getComputedStyle(document.querySelector('#composer '+s));return [css.backgroundColor,css.color]})");
+    assert.ok(colors.every(([bg])=>bg==='rgba(0, 0, 0, 0)'),'Resting controls blend into the message box');
+    assert.ok(colors.every(([,ink])=>ink===(dark?'rgb(183, 183, 187)':'rgb(97, 102, 107)')));
+    assert.equal(await evaluate("document.querySelectorAll('#composer .wcu-composer-pill button').length"),1);
+    await evaluate("document.querySelector('.wcu-composer-label').click()");
+    await until("!!document.querySelector('.wcu-composer-engines')");
+    const menuColors=await evaluate("['.wcu-composer-engines','.wcu-composer-engine-tab[aria-checked=true]','.wcu-composer-switch-track'].map(s=>getComputedStyle(document.querySelector('#composer '+s)).backgroundColor)");
+    assert.notEqual(menuColors[2],menuColors[0],'Enabled switch is distinct from the neutral track');
+    for(const bg of menuColors.slice(0,2)){
+      const rgb=bg.match(/\d+/g).slice(0,3).map(Number);
+      assert.ok(Math.max(...rgb)-Math.min(...rgb)<12,'Neutral engine backgrounds');
+    }
+    assert.equal(menuColors[0],'rgba(128, 128, 128, 0.1)');
+    await evaluate("document.querySelector('.wcu-composer-chevron').dispatchEvent(new MouseEvent('click',{bubbles:true}))");
+    await until("!document.querySelector('.wcu-composer-menu')");
+  }
+  await evaluate("document.body.removeAttribute('data-ds-dark-theme')");
+  const clickMaster=async(double=false)=>{
+    await evaluate("if(!document.querySelector('[data-wincu-composer-master]'))document.querySelector('[data-wincu-composer-toggle]').click()");
+    await until("document.querySelector('[data-wincu-composer-master]')?.disabled===false");
+    await evaluate("(()=>{const b=document.querySelector('[data-wincu-composer-master]');b.click();"+(double?'b.click();':'')+"})()");
+  };
+  await evaluate("document.querySelector('[data-wincu-composer-toggle]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))");
+  await until("document.activeElement?.hasAttribute('data-wincu-composer-master')");
+  await evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+  await until("document.activeElement?.getAttribute('aria-expanded')==='false'");
+  assert.equal(await evaluate("window.cmdCalls.length+window.fetchCalls.filter(c=>c.url.endsWith('/api/session-tools')&&c.method==='POST').length"),0);
+  const openHideDialog=async()=>{
+    await evaluate("document.querySelector('#composer [data-wincu-composer-toggle]').click()");
+    await until("!!document.querySelector('[data-wincu-composer-action=hide]')");
+    await evaluate("document.querySelector('[data-wincu-composer-action=hide]').click()");
+    await until("document.querySelector('[data-wincu-hide-composer-dialog]')?.open");
+  };
+  await openHideDialog();
+  assert.match(await evaluate("document.querySelector('[data-wincu-hide-composer-dialog]').textContent"),/设置 → 电脑操控 → 总开关 → 对话时开关/);
+  await evaluate("document.querySelector('[data-wincu-hide-composer-dialog] [data-wincu-dialog-close]').click()");
+  await until("!document.querySelector('[data-wincu-hide-composer-dialog]')");
+  await openHideDialog();
+  await evaluate("document.querySelector('[data-wincu-hide-composer-dialog] [data-wincu-dialog-confirm]').click()");
+  await until("!document.querySelector('[data-wincu-composer]')&&document.querySelector('[data-wincu-show-composer]')?.checked===false");
+  await evaluate("document.querySelector('[data-wincu-show-composer]').click()");
+  await until("!!document.querySelector('[data-wincu-composer-toggle]')&&document.querySelector('[data-wincu-show-composer]').checked");
+  assert.equal(await evaluate("JSON.stringify(window.snapshot.value)"),beforeHide);
+  assert.equal(await evaluate("window.cmdCalls.length"),0);
   assert.equal(await evaluate("document.querySelector('#composer button').dataset.wincuComposerToggle"),'on');
-  await evaluate("document.querySelector('#composer button').click()");
+  await clickMaster();
   await until("window.cmdCalls.length===1");
-  assert.deepEqual(await evaluate("window.cmdCalls[0]"),{sid:'sess-ui-1',cmd:'/wincu off',attachments:[]});
-  await evaluate("document.querySelector('[data-wincu-composer-chevron]').click()");
+  assert.deepEqual(await evaluate("window.cmdCalls[0]"),{sid:'sess-ui-1',cmd:'/wincu {"controlEnabled":false}',attachments:[]});
   await until("!!document.querySelector('[data-wincu-composer-item=desktop]')");
   assert.equal(await evaluate("document.querySelector('[data-wincu-composer-master]').getAttribute('aria-checked')"),'true');
   assert.equal(await evaluate("document.querySelector('[data-wincu-composer-master]').dataset.wincuComposerMaster"),'on');
@@ -2177,24 +2248,23 @@ app.whenReady().then(async()=>{
     }));
   })()`);
   await until("window.fetchCalls.some(c=>c.url.includes('session-tools')&&c.method==='GET')");
-  await evaluate("document.querySelector('#composer button').click()");
+  await clickMaster();
   await until("window.fetchCalls.some(c=>c.url==='/dsh-computer-use-win/api/session-tools'&&c.method==='POST')");
   assert.equal(await evaluate("window.fetchCalls.find(c=>c.url==='/dsh-computer-use-win/api/session-tools'&&c.method==='POST').headers['x-wcu-request']"),'1');
   await until("document.querySelector('#composer button').dataset.wincuComposerToggle==='off'");
   // Locked, openState !== 'open', & global both-disabled states disable composer buttons and close open popover
-  await evaluate("document.querySelector('[data-wincu-composer-chevron]').click()");
   await until("!!document.querySelector('.wcu-composer-menu')");
   await evaluate("window.renderComposer({locked:true})");
   await until("document.querySelector('#composer button').disabled===true&&!document.querySelector('.wcu-composer-menu')");
   await evaluate("window.renderComposer({locked:false,useSession:sel=>sel({locked:false,openState:'error'})})");
-  await until("document.querySelector('#composer button').disabled===true&&document.querySelector('[data-wincu-composer-chevron]').disabled===true");
+  await until("document.querySelector('#composer button').disabled===true");
   await evaluate("window.renderComposer({locked:false,useSession:sel=>sel({locked:false,openState:'loading'})})");
-  await until("document.querySelector('#composer button').disabled===true&&document.querySelector('[data-wincu-composer-chevron]').disabled===true");
+  await until("document.querySelector('#composer button').disabled===true");
   await evaluate("window.renderComposer({locked:false,useSession:sel=>sel({locked:false,openState:'open'})})");
   await until("!document.querySelector('#composer button').disabled");
   // Live globalCapsStore update overrides stale proj.globalComputerUse/globalBrowser (true,true) immediately
   await evaluate("window.composerState={computerUse:true,browser:true,globalComputerUse:true,globalBrowser:true};window.snapshot={...window.snapshot,value:{...window.snapshot.value,computerUseEnabled:false,browserEnabled:false}};for(const fn of window.listeners)fn()");
-  await until("document.querySelector('#composer button').disabled===true&&document.querySelector('[data-wincu-composer-chevron]').disabled===true&&document.querySelector('#composer .wcu-composer-pill').dataset.active==='false'");
+  await until("document.querySelector('#composer button').disabled===true&&document.querySelector('#composer .wcu-composer-pill').dataset.active==='false'");
   await evaluate("window.snapshot={...window.snapshot,value:{...window.snapshot.value,computerUseEnabled:true,browserEnabled:true}};for(const fn of window.listeners)fn()");
   await until("!document.querySelector('#composer button').disabled&&document.querySelector('#composer .wcu-composer-pill').dataset.active==='true'");
   // Synchronous double-click fires only once, session switch prevents stale error leak, and command result.kind:'error' falls back to POST
@@ -2251,13 +2321,13 @@ app.whenReady().then(async()=>{
     window.raceDblKey=window.renderRace('sess-dbl');
   })()`);
   await until("window.raceSettledKey===window.raceDblKey&&!!document.querySelector('#composer button[data-wincu-composer-toggle]')&&!document.querySelector('#composer button').disabled");
-  await evaluate("const b=document.querySelector('#composer button');b.click();b.click()");
+  await clickMaster(true);
   await until("window.cmdCalls.length===1");
   await new Promise(r=>setTimeout(r,30));
   assert.equal(await evaluate("window.cmdCalls.length"),1,'Synchronous rapid double-click dispatches only 1 toggle');
   const oldKey=await evaluate("window.renderRace('sess-old')");
   await until(`window.raceSettledKey===${JSON.stringify(oldKey)}&&!document.querySelector('#composer button').disabled`);
-  await evaluate("document.querySelector('#composer button').click()");
+  await clickMaster();
   await until("window.cmdCalls.some(c=>c.sid==='sess-old')");
   const newKey=await evaluate("window.renderRace('sess-new')");
   await until(`window.raceSettledKey===${JSON.stringify(newKey)}`);
@@ -2267,13 +2337,13 @@ app.whenReady().then(async()=>{
   // Multi-switch same-session bounce race: sess-bounce (req1) -> sess-other -> sess-bounce (req2), reject req1 while req2 is in flight
   const bounce1Key=await evaluate("window.renderRace('sess-bounce')");
   await until(`window.raceSettledKey===${JSON.stringify(bounce1Key)}&&!document.querySelector('#composer button').disabled`);
-  await evaluate("document.querySelector('#composer button').click()");
+  await clickMaster();
   await until("!!window.bounceControls.req1");
   const otherKey=await evaluate("window.renderRace('sess-other')");
   await until(`window.raceSettledKey===${JSON.stringify(otherKey)}&&!document.querySelector('#composer button').disabled`);
   const bounce2Key=await evaluate("window.renderRace('sess-bounce')");
   await until(`window.raceSettledKey===${JSON.stringify(bounce2Key)}&&!document.querySelector('#composer button').disabled`);
-  await evaluate("document.querySelector('#composer button').click()");
+  await clickMaster();
   await until("!!window.bounceControls.req2&&document.querySelector('#composer button').disabled");
   await evaluate("window.bounceControls.req1.rej(new Error('stale req1'))");
   await new Promise(r=>setTimeout(r,60));
@@ -2284,8 +2354,8 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("!!document.querySelector('.wcu-composer-error')"),false);
   // Command result with { result: { kind:'error' } } falls back to HTTP POST; turning off the last active sub-switch keeps panel expanded (controlEnabled:true)
   const cmdErrKey=await evaluate("window.snapshot={...window.snapshot,value:{...window.snapshot.value,computerUseEnabled:false,browserEnabled:true}};for(const fn of window.listeners)fn();window.composerState={computerUse:false,browser:true,enabled:true,savedWincuDesktop:false,savedWincuBrowser:true,globalComputerUse:false,globalBrowser:true};window.renderRace('sess-cmd-err')");
-  await until(`window.raceSettledKey===${JSON.stringify(cmdErrKey)}&&!document.querySelector('[data-wincu-composer-chevron]').disabled`);
-  await evaluate("document.querySelector('[data-wincu-composer-chevron]').click()");
+  await until(`window.raceSettledKey===${JSON.stringify(cmdErrKey)}&&!document.querySelector('[data-wincu-composer-toggle]').disabled`);
+  await evaluate("document.querySelector('[data-wincu-composer-toggle]').click()");
   await until("!!document.querySelector('[data-wincu-composer-item=browser]')");
   assert.equal(await evaluate("document.querySelector('[data-wincu-composer-item=desktop]').disabled"),true);
   await evaluate("document.querySelector('[data-wincu-composer-item=browser]').click()");
@@ -2300,16 +2370,16 @@ app.whenReady().then(async()=>{
     window.composerRoot.render(React.createElement(window.composerRaceComp,{sessionId:'sess-late-read',useProjection:()=>undefined}));
   })()`);
   await until("typeof window.finishInitialRead==='function'&&!document.querySelector('[data-wincu-composer-toggle]').disabled");
-  await evaluate("document.querySelector('[data-wincu-composer-toggle]').click()");
+  await clickMaster();
   await until("!!document.querySelector('[data-wincu-composer-toggle=off]')");
   await evaluate("window.finishInitialRead();new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-composer-toggle=off]')"),true,'Late initial state must not undo a successful session edit');
   const oldBackendKey=await evaluate(`window.fakeFetch=async()=>({status:404,body:null});
     window.renderRace('sess-old-backend',window.composerState,window.composerFallbackComp)`);
   await until(`window.raceSettledKey===${JSON.stringify(oldBackendKey)}&&!document.querySelector('[data-wincu-composer-toggle]').disabled`);
-  await evaluate("document.querySelector('[data-wincu-composer-toggle]').click()");
+  await clickMaster();
   await until("document.querySelector('.wcu-composer-error')?.textContent.includes('system tray')");
-  assert.equal(await evaluate("document.querySelector('[data-wincu-composer-toggle]').getAttribute('aria-pressed')"),'true');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-composer-master]').getAttribute('aria-checked')"),'true');
   // #116: new chats can start with control off. Default off records when it
   // was chosen; the switch asks the plugin what this chat gets without a
   // choice of its own (an older chat keeps control), also where DSH sends the
@@ -2319,11 +2389,13 @@ app.whenReady().then(async()=>{
     window.beforeChatDefault=window.fakeFetch;window.fakeFetch=call=>call.url.startsWith('/dsh-computer-use-win/api/session-tools')?{status:200,body:{ok:true,sessionId:'sess-ui-1',...window.chatDefaultReply}}:window.beforeChatDefault?.(call);
     window.composerState={computerUse:true,browser:true,globalComputerUse:true,globalBrowser:true,overrideComputerUse:null,overrideBrowser:null};
     window.renderComposer();void 0`);
+  await evaluate("window.snapshot.value.chatDefaultMigrated=false;void 0");
   await chooseChat('off');
   await until("window.snapshot.value.chatDefault==='off'&&window.snapshot.value.showChatControls===true");
+  assert.equal(await evaluate("window.snapshot.value.chatDefaultMigrated"),true,'An explicit new default must survive restart');
   const offSince=await evaluate("window.snapshot.value.chatDefaultSince");
   assert.ok(offSince>=offChosenFrom&&offSince<=Date.now(),'Default off counts from the moment it is chosen');
-  assert.equal(await evaluate("!!document.querySelector('[data-wincu-capabilities] .a-caret-off')&&document.getElementById('wincu-page-chatControls').value==='off'"),true,'The picture shows the switch off');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-show-composer]').checked&&document.getElementById('wincu-page-chatControls').value==='off'"),true,'A new chat can start off while the entry stays visible');
   await until("window.fetchCalls.some(c=>c.url.includes('/api/session-tools?sessionId=sess-ui-1'))&&document.querySelector('#composer [data-wincu-composer-toggle]')?.dataset.wincuComposerToggle==='off'");
   // A chat from before the choice keeps control.
   await evaluate("window.chatDefaultReply={...window.chatDefaultReply,computerUse:true,browser:true,defaultComputerUse:true,defaultBrowser:true};window.renderComposer({sessionId:'sess-older'});void 0");
@@ -2335,7 +2407,7 @@ app.whenReady().then(async()=>{
   await chooseChat('on');
   await until("window.snapshot.value.chatDefault==='on'&&window.snapshot.value.chatDefaultSince===0&&window.snapshot.value.showChatControls===true");
   await evaluate("window.fakeFetch=window.beforeChatDefault;window.composerState={computerUse:true,browser:true,globalComputerUse:true,globalBrowser:true};window.renderComposer();void 0");
-  await chooseChat('hidden');
+  await evaluate("window.snapshot={...window.snapshot,value:{...window.snapshot.value,showChatControls:false}};for(const fn of window.listeners)fn()");
   await until("window.snapshot.value.showChatControls===false&&!document.querySelector('[data-wincu-composer]')");
   // The /wincu row: one short line in the page's language, whichever language wrote it.
   const commandRow=await evaluate(`(()=>{

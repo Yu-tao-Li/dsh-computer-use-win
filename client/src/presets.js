@@ -11,8 +11,8 @@
 
 export const PRESET_ORDER = Object.freeze([
   'daily_office',
-  'privacy_isolated',
   'fast_foreground',
+  'privacy_isolated',
 ]);
 
 // Maps design §6.4.2 concise field names to SETTINGS_SCHEMA keys in mcp/settings-schema.mjs.

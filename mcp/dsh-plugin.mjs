@@ -529,6 +529,12 @@ export const Config = z.object({ ...Object.fromEntries(Object.entries(fields).ma
 // (see repairStaleSettings): DSH would otherwise refuse the entry and every
 // tool would vanish. What was reset rides along on the value for apply().
 export const REPAIRED_SETTINGS=Symbol.for('dsh-computer-use-win.repairedSettings');
+// Only convert profiles carrying an old override. Keep clean installs write-free.
+export function chatDefaultUpgrade(settings) {
+  if (!settings || settings.chatDefaultMigrated === true) return null;
+  if (settings.showChatControls !== false && settings.chatDefault !== 'off' && !settings.chatDefaultSince) return null;
+  return { showChatControls: true, chatDefault: 'on', chatDefaultSince: 0, chatDefaultMigrated: true };
+}
 const validation=Config['~standard'];
 Object.defineProperty(Config,'~standard',{value:{...validation,validate(input){
   let result=validation.validate(input),repaired=[];
@@ -7660,7 +7666,8 @@ export async function apply(ctx, config) {
       desiredKey = toolSelectionKey(desired);
       settingsChangedAt = Date.now();
       if (chatModeChanged) {
-        if (prevDesired.chatDefault === 'off' && desired.chatDefault !== 'off') {
+        const upgradingChatDefault = !prevDesired.chatDefaultMigrated && desired.chatDefaultMigrated;
+        if (prevDesired.chatDefault === 'off' && desired.chatDefault !== 'off' && !upgradingChatDefault) {
           lastChatChoice = null;
           persistChatChoiceState();
         } else if (prevDesired.desktopEngine !== desired.desktopEngine && lastChatChoice) {
@@ -7846,13 +7853,26 @@ export async function apply(ctx, config) {
         // entry either way (#72).
         configDocumentPath = typeof owner.configEditor?.documentPath === 'string' ? owner.configEditor.documentPath : '';
         settingsPollGuard.markDirty();
+        // SettingsForms exposes only active fibers. Wait outside the activation
+        // itself, then re-read the revision so a concurrent user edit wins.
+        let disposed=false;
+        if(chatDefaultUpgrade(desired))void Promise.resolve().then(async()=>{
+          await ctx.fiber?.inertia;
+          if(stopped||disposed)return;
+          const entry=findOwnEntry(owner.configEditor.entries(),ctx.fiber);
+          if(!entry)return;
+          const row=owner.settings.describe?.().find(item=>item.ns===entry.options.id);
+          if(!row||row.writable===false)return;
+          const patch=chatDefaultUpgrade(row.value);
+          if(patch)await owner.settings.update(row.ns,patch,row.revision);
+        }).catch(logError);
         saveOverlayPatch=patch=>{
           const entries=owner.configEditor.entries();
           const entry=findOwnEntry(entries,ctx.fiber);
           if(!entry)throw Error('DSH has no editable profile entry for this plugin (check if it is duplicated or nested inside another entry), so overlay position and size changes cannot be saved.');
           return owner.settings.update(entry.options.id,patch);
         };
-        return ()=>{saveOverlayPatch=undefined;configDocumentPath='';settingsPollGuard.markDirty();};
+        return ()=>{disposed=true;saveOverlayPatch=undefined;configDocumentPath='';settingsPollGuard.markDirty();};
       });
       // DSH 0.2 uses volatile Config fields keyed by the profile entry id.
       if (settingsContext.settings.configure) settingsContext.effect(()=>settingsContext.settings.configure({auto:false},ctx.fiber));
@@ -7872,6 +7892,11 @@ export async function apply(ctx, config) {
       try { return applySettings(next).catch(logError); }
       catch (error) { logError(error); }
     }));
+    if(chatDefaultUpgrade(desired))void Promise.resolve().then(()=>{
+      if(stopped||namespaceScope!==scope)return;
+      const patch=chatDefaultUpgrade(scope.get());
+      if(patch)return scope.update(patch);
+    }).catch(logError);
     if (connection) {
       try { void applySettings(desired, desiredJson).catch(logError); }
       catch (error) { logError(error); }
