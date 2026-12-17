@@ -794,6 +794,11 @@ function setAllPrivacyCurtains(enabled) {
     for (const tab of tabs.values()) tab.pendingNetDiag?.clear?.();
   }
 }
+function syncRecorderPrivacy() {
+  try {
+    dshTaskRecorder.setPrivacyCurtain?.(Boolean(handoffState.active || handoffState.privacyCurtain));
+  } catch { }
+}
 
 function clearHandoffState(reason = 'reset') {
   const had = Boolean(
@@ -817,6 +822,7 @@ function clearHandoffState(reason = 'reset') {
     updatedAt: Date.now(),
   };
   setAllPrivacyCurtains(false);
+  syncRecorderPrivacy();
   if (had) {
     void persistSessionMeta();
     chrome.runtime.sendMessage({
@@ -842,6 +848,7 @@ function broadcastAndSyncHandoff(resynced = false) {
   const copy = cloneHandoffSnapshot(handoffState);
   const pendingConfirmation = buildPendingConfirmation(copy);
   setAllPrivacyCurtains(Boolean(copy.privacyCurtain));
+  syncRecorderPrivacy();
   void persistSessionMeta();
   chrome.runtime.sendMessage({
     type: 'handoff-state-changed',
@@ -1215,6 +1222,7 @@ const ready = (async () => {
             updatedAt: savedAt,
           };
           if (handoffState.privacyCurtain) setAllPrivacyCurtains(true);
+          syncRecorderPrivacy();
         }
       }
       const savedDiag = sessBag?.[HOST_DIAG_KEY];
@@ -2502,6 +2510,7 @@ async function browserCommand(method, params = {}, hostSessionId = 'default') {
       };
       const pendingConfirmation = buildPendingConfirmation(handoffState);
       setAllPrivacyCurtains(nextCurtain);
+      syncRecorderPrivacy();
       void persistSessionMeta();
       if (!wasActive && (handoffState.active || handoffState.privacyCurtain)) {
         const notifyTitle = nextCurtain

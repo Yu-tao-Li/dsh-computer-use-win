@@ -51,6 +51,9 @@ const tabRemoved = [];
 const alarmListeners = [];
 const alarmsCreated = [];
 const debuggerCalls = [];
+let privacySnapshot = { w: 640, h: 400, sx: 0, sy: 0, rects: [] };
+let privacyScanFails = false;
+const canvasOps = { fillRects: [], fillStyles: [] };
 
 const chrome = {
   storage: { local, onChanged: { addListener: fn => storageChangeListeners.push(fn) } },
@@ -71,6 +74,10 @@ const chrome = {
     sendCommand: async (target, method) => {
       debuggerCalls.push({ target, method });
       if (method === 'Page.captureScreenshot') return { data: tinyJpeg };
+      if (method === 'Runtime.evaluate') {
+        if (privacyScanFails) return { exceptionDetails: { text: 'scan failed' } };
+        return { result: { value: structuredClone(privacySnapshot) } };
+      }
       throw new Error('unexpected ' + method);
     },
   },
@@ -78,7 +85,13 @@ const chrome = {
 
 class FakeOffscreenCanvas {
   constructor(w, h) { this.width = w; this.height = h; }
-  getContext() { return { drawImage() {} }; }
+  getContext() {
+    return {
+      drawImage() { },
+      set fillStyle(v) { canvasOps.fillStyles.push(v); },
+      fillRect(x, y, w, h) { canvasOps.fillRects.push({ x, y, w, h }); },
+    };
+  }
   async convertToBlob() {
     const bytes = new Uint8Array([1, 2, 3, 4]);
     return { type: 'image/webp', arrayBuffer: async () => bytes.buffer };
@@ -226,6 +239,53 @@ assert.equal(index.every(item => local.data.has('wcuTask:' + item.id)), true, 'e
   assert.ok(cancelled && cancelled.running === false, 'cancelled record must be finalized');
 }
 
+// ---- privacy scan masks sensitive fields locally before saving/live ------
+{
+  await local.set({ wcuRecordingEnabled: true });
+  const shotsBefore = debuggerCalls.filter(c => c.method === 'Page.captureScreenshot').length;
+  privacySnapshot = { w: 640, h: 400, sx: 0, sy: 0, rects: [{ x: 0.25, y: 0.25, w: 0.5, h: 0.25 }] };
+  canvasOps.fillRects.length = 0;
+  canvasOps.fillStyles.length = 0;
+  tabs.set(303, { id: 303, title: 'Mask Test', url: 'https://example.test/mask' });
+  await rec.start(303);
+  await sleep(750);
+  assert.ok(debuggerCalls.filter(c => c.method === 'Runtime.evaluate').length >= 2, 'capture must run local privacy scans');
+  assert.ok(canvasOps.fillRects.length >= 1, 'sensitive field rectangles must be blacked out');
+  assert.equal(canvasOps.fillStyles.includes('#000'), true, 'mask fill must be black');
+  const fr = canvasOps.fillRects[canvasOps.fillRects.length - 1];
+  assert.ok(Math.abs(fr.x - 160) <= 1 && Math.abs(fr.y - 100) <= 1, 'mask x/y must follow the normalized field position');
+  assert.ok(Math.abs(fr.w - 321) <= 2 && Math.abs(fr.h - 101) <= 2, 'mask size must cover the normalized field');
+  const maskedIdx = (await local.get('wcuTaskIndex')).wcuTaskIndex;
+  const maskedRec = maskedIdx.find(item => item.tabId === 303);
+  const maskedTask = (await local.get('wcuTask:' + maskedRec.id))['wcuTask:' + maskedRec.id];
+  assert.match(maskedTask.cover || '', /^data:image\/webp;base64,/, 'masked capture must still be saved');
+  await rec.finalize(303);
+  privacySnapshot = { w: 640, h: 400, sx: 0, sy: 0, rects: [] };
+  await sleep(30);
+
+  // A failed scan means safety cannot be confirmed: skip the frame entirely.
+  privacyScanFails = true;
+  const beforeFail = debuggerCalls.filter(c => c.method === 'Page.captureScreenshot').length;
+  tabs.set(304, { id: 304, title: 'Skip Test', url: 'https://example.test/skip' });
+  await rec.start(304);
+  await sleep(650);
+  assert.equal(debuggerCalls.filter(c => c.method === 'Page.captureScreenshot').length, beforeFail, 'failed privacy scan must skip the screenshot');
+  await rec.finalize(304);
+  privacyScanFails = false;
+  await sleep(30);
+
+  // Privacy curtain / handoff blocks every capture path.
+  rec.setPrivacyCurtain(true);
+  const beforeCurtain = debuggerCalls.filter(c => c.method === 'Page.captureScreenshot').length;
+  tabs.set(305, { id: 305, title: 'Curtain Test', url: 'https://example.test/curtain' });
+  await rec.start(305);
+  await sleep(650);
+  assert.equal(debuggerCalls.filter(c => c.method === 'Page.captureScreenshot').length, beforeCurtain, 'privacy curtain must skip the frame');
+  rec.setPrivacyCurtain(false);
+  await rec.finalize(305);
+  await sleep(30);
+}
+
 // ---- static wiring checks -------------------------------------------------
 const sw = await readExt('sw.js');
 assert.match(sw, /'library-requests\.js',\s*'task-recorder\.js'/, 'sw.js must import task-recorder.js');
@@ -238,6 +298,7 @@ assert.match(sw, /message\.type === 'dashboard-stop'/, 'dashboard stop route mus
 assert.match(sw, /message\.type === 'dashboard-stop-tab'/, 'single-page stop route must exist');
 assert.match(sw, /async function stopTabByUser\(/, 'single-page stop handler must exist');
 assert.match(sw, /function refuseAfterPageStop\(/, 'per-tab stop guard must exist');
+assert.match(sw, /dshTaskRecorder\.setPrivacyCurtain/, 'sw.js must sync handoff/privacy state into the recorder');
 assert.match(sw, /sender\.url === chrome\.runtime\.getURL\('dashboard\.html'\)/, 'dashboard routes must verify the sender URL');
 const dashboardJs = await readExt('dashboard.js');
 assert.match(dashboardJs, /type: 'dashboard-stop'/, 'dashboard must use the narrow stop message type');
@@ -249,6 +310,7 @@ assert.match(dashboardJs, /function renderHistory\(\)/);
 assert.match(dashboardJs, /const taskCover = /);
 assert.match(dashboardJs, /RECORDING_KEY = 'wcuRecordingEnabled'/);
 assert.match(dashboardJs, /type: 'live-watch'/);
+assert.match(dashboardJs, /涂黑/, 'dashboard copy must explain local masking');
 const dashboardHtml = await readExt('dashboard.html');
 assert.match(dashboardHtml, /Content-Security-Policy/, 'dashboard page must carry a CSP');
 assert.match(dashboardHtml, /id="history-view"/, 'dashboard must have a full-history view');
@@ -260,14 +322,19 @@ assert.match(dashboardHtml, /id="stop-btn"[^>]*>停止此页</, 'detail stop mus
 const libraryHtml = await readExt('library.html');
 assert.match(libraryHtml, /id="live-recording-card"/, 'side panel must carry the recording card');
 assert.match(libraryHtml, /id="live-recording-toggle"/, 'side panel must carry the recording switch');
+assert.match(libraryHtml, /id="live-recording-privacy"/, 'side panel must explain privacy masking/skipping');
 const taskRecorderSrc = await readExt('task-recorder.js');
 assert.match(taskRecorderSrc, /const MAX_TASKS = 200;/, 'history cap must be raised well beyond 8');
 assert.match(taskRecorderSrc, /const THUMB_WIDTH = 1280;/, 'captures must use a sharper 1280px width');
 assert.match(taskRecorderSrc, /quality: 85 \}/, 'step screenshots must be captured at high JPEG quality before shrinking');
 assert.match(taskRecorderSrc, /RECORDING_KEY = 'wcuRecordingEnabled'/);
 assert.match(taskRecorderSrc, /function cancel\(tabId\)/, 'recorder must expose immediate per-tab cancel');
+assert.match(taskRecorderSrc, /Runtime\.evaluate/, 'recorder must run a local privacy scan');
+assert.match(taskRecorderSrc, /function setPrivacyCurtain/, 'recorder must accept privacy curtain state');
+assert.match(taskRecorderSrc, /ctx\.fillRect/, 'recorder must black out sensitive rectangles before encoding');
 const libraryJs = await readExt('library.js');
 assert.match(libraryJs, /liveStopTask: '停止全部任务'/, 'the author stop button must be labelled as a global stop');
+assert.match(libraryJs, /recordingPrivacyNote:/, 'privacy masking explanation must be localized');
 const popupHtml = await readExt('popup.html');
 assert.match(popupHtml, /id="open-dashboard"/, 'popup must offer the dashboard entry');
 const popupJs = await readExt('popup.js');

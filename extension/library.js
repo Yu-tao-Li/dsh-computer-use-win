@@ -54,6 +54,7 @@ const messages = {
     recordingStatusOn: '● Recording',
     recordingStatusOff: 'Off',
     recordingNote: 'When on, records steps and screenshots on this device only; live view appears only while this dashboard is open.',
+    recordingPrivacyNote: 'Text fields and embedded content are blacked out locally. Frames are skipped during the privacy curtain or when safety cannot be confirmed.',
     recordingOpenDashboard: 'Open activity dashboard',
     liveTaskIdle: 'Connected and idle. DSH is not currently controlling any tab.',
     liveTaskIdleHosts: names => `Connected to ${names} and idle. No tab is currently controlled.`,
@@ -400,6 +401,7 @@ const messages = {
     recordingStatusOn: '● 正在记录',
     recordingStatusOff: '未开启',
     recordingNote: '开启后记录操作步骤与截图，仅保存在本机；打开仪表盘时显示实时直播。',
+    recordingPrivacyNote: '输入框与嵌入内容会在本机尝试涂黑；隐私遮挡或无法确认安全时跳过该帧。',
     recordingOpenDashboard: '打开操作记录仪表盘',
     liveTaskIdle: '已连接到 DSH，当前没有运行中的浏览器操作任务。',
     liveTaskIdleHosts: names => `已连接到 ${names}，当前没有运行中的浏览器操作任务。`,
@@ -1496,6 +1498,7 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
     byId('live-recording-heading').textContent = copy.recordingHeading;
     byId('live-recording-label').textContent = copy.recordingLabel;
     byId('live-recording-note').textContent = copy.recordingNote;
+    byId('live-recording-privacy').textContent = copy.recordingPrivacyNote;
     byId('live-recording-open-dashboard').textContent = copy.recordingOpenDashboard;
     if (byId('live-reconnect-btn')) byId('live-reconnect-btn').textContent = tMsg('diag_reconnect_now', copy.diagReconnectBtn);
     byId('live-stop-task').textContent = copy.liveStopTask;

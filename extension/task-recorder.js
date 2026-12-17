@@ -8,6 +8,10 @@ globalThis.dshTaskRecorder = (() => {
   const TASK_PREFIX = 'wcuTask:';
   const RECORDING_KEY = 'wcuRecordingEnabled';
   let recordingEnabled = false;
+  let privacyBlocked = false;
+  function setPrivacyCurtain(active) {
+    privacyBlocked = active === true;
+  }
   let settingsLoaded = false;
   let settingsPromise = null;
   function loadRecordingSetting() {
@@ -103,14 +107,169 @@ globalThis.dshTaskRecorder = (() => {
     return new Blob([arr], { type });
   }
 
-  async function shrink(b64, width, quality = 0.86) {
+  // Runs locally inside the page through the extension's debugger. Collects
+  // normalized viewport rectangles for every editable field and every embedded
+  // area whose content we cannot inspect, so the screenshot can be blacked out
+  // before it is stored or displayed. No network/AI involvement.
+  function scanPagePrivacy() {
+    const vw = Math.max(1, Number(window.innerWidth) || 1);
+    const vh = Math.max(1, Number(window.innerHeight) || 1);
+    const rects = [];
+    const SENSITIVE_RE = /(?:password|passwd|passcode|pwd|otp|totp|one[-_\s]?time|two[-_\s]?factor|2fa|mfa|verification[-_\s]?code|security[-_\s]?code|cvv|cvc|csc|card[-_\s]?(?:number|no|num|name)|credit[-_\s]?card|cc[-_\s]?(?:number|num|name|exp|csc|cvv)|iban|routing|ssn|social[-_\s]?security|bank[-_\s]?(?:account|card)|密码|口令|验证码|动态码|安全码|支付密码|银行卡|卡号|身份证|证件号)/i;
+    const SENSITIVE_AC_RE = /^(?:current-password|new-password|one-time-code|webauthn|cc-.+)$/i;
+    const SKIP_INPUT_TYPES = new Set(['button', 'submit', 'reset', 'checkbox', 'radio', 'range', 'color', 'file', 'image', 'hidden']);
+    const EMBED_TAGS = new Set(['iframe', 'frame', 'canvas', 'video', 'embed', 'object']);
+    const attr = (el, name) => {
+      try { return String(el.getAttribute?.(name) ?? '').trim(); } catch { return ''; }
+    };
+    const metaOf = el => [
+      attr(el, 'name'), attr(el, 'id'), attr(el, 'placeholder'), attr(el, 'aria-label'),
+      attr(el, 'title'), attr(el, 'data-placeholder'), attr(el, 'class'),
+    ].join(' ');
+    const isSensitive = el => {
+      if (SENSITIVE_RE.test(metaOf(el))) return true;
+      if (!el || el.nodeType !== 1) return false;
+      const tag = (el.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+        const ac = attr(el, 'autocomplete').toLowerCase();
+        if (ac && ac.split(/\s+/).some(tok => SENSITIVE_AC_RE.test(tok))) return true;
+        try {
+          const cs = getComputedStyle(el);
+          if (cs && cs.webkitTextSecurity && cs.webkitTextSecurity !== 'none') return true;
+        } catch { }
+        if (tag === 'input') {
+          const type = String(el.type || 'text').toLowerCase();
+          if (type === 'password') return true;
+          // Mask every visible text-like control: typed values may be private
+          // even when the field has no obvious sensitive name.
+          if (!SKIP_INPUT_TYPES.has(type)) return true;
+        } else return true;
+      }
+      if (el.isContentEditable) return true;
+      return false;
+    };
+    const visible = el => {
+      try {
+        if (typeof el.checkVisibility === 'function' &&
+            !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+        const r = el.getBoundingClientRect();
+        return Boolean(r && r.width > 0 && r.height > 0);
+      } catch { return false; }
+    };
+    const push = (rect, pad) => {
+      const left = Math.max(0, Math.min(vw, rect.left - pad));
+      const top = Math.max(0, Math.min(vh, rect.top - pad));
+      const right = Math.max(0, Math.min(vw, rect.right + pad));
+      const bottom = Math.max(0, Math.min(vh, rect.bottom + pad));
+      const w = right - left, h = bottom - top;
+      if (w <= 0 || h <= 0) return true;
+      if (rects.length >= 300) return false;
+      rects.push({ x: left / vw, y: top / vh, w: w / vw, h: h / vh });
+      return true;
+    };
+    const roots = [document];
+    const seenRoots = new Set();
+    let seenEls = 0;
+    while (roots.length) {
+      const root = roots.shift();
+      if (!root || seenRoots.has(root)) continue;
+      seenRoots.add(root);
+      let els;
+      try { els = root.querySelectorAll('*'); } catch { return null; }
+      for (const el of els) {
+        if (!el || el.nodeType !== 1) continue;
+        if (++seenEls > 12000) return null;
+        try { if (el.shadowRoot) roots.push(el.shadowRoot); } catch { }
+        const tag = (el.tagName || '').toLowerCase();
+        const embed = EMBED_TAGS.has(tag);
+        let target = embed;
+        if (!target) {
+          try { target = isSensitive(el); } catch { target = false; }
+        }
+        if (!target) continue;
+        if (!visible(el)) continue;
+        let rect;
+        try { rect = el.getBoundingClientRect(); } catch { continue; }
+        if (!push(rect, embed ? 0 : 6)) return null;
+      }
+    }
+    return { w: vw, h: vh, sx: Number(window.scrollX) || 0, sy: Number(window.scrollY) || 0, rects };
+  }
+  const PRIVACY_SCAN = '(' + scanPagePrivacy.toString() + ')()';
+  function normalizeScan(v) {
+    if (!v || typeof v !== 'object' || !Array.isArray(v.rects)) return null;
+    const w = Number(v.w), h = Number(v.h), sx = Number(v.sx), sy = Number(v.sy);
+    if (![w, h, sx, sy].every(Number.isFinite) || w <= 0 || h <= 0) return null;
+    const rects = [];
+    for (const r of v.rects) {
+      if (rects.length >= 400) return null;
+      if (!r || typeof r !== 'object') return null;
+      const x = Number(r.x), y = Number(r.y), rw = Number(r.w), rh = Number(r.h);
+      if (![x, y, rw, rh].every(Number.isFinite)) return null;
+      if (rw <= 0 || rh <= 0 || x >= 1 || y >= 1 || x + rw <= 0 || y + rh <= 0) continue;
+      const nx = Math.max(0, Math.min(1, x));
+      const ny = Math.max(0, Math.min(1, y));
+      const nw = Math.max(0, Math.min(1 - nx, rw));
+      const nh = Math.max(0, Math.min(1 - ny, rh));
+      if (nw > 0 && nh > 0) rects.push({ x: nx, y: ny, w: nw, h: nh });
+    }
+    return { w, h, sx, sy, rects };
+  }
+  async function scanPrivacy(tabId) {
+    let timer = null;
+    try {
+      const res = await Promise.race([
+        chrome.debugger.sendCommand({ tabId }, 'Runtime.evaluate', {
+          expression: PRIVACY_SCAN, returnByValue: true, awaitPromise: false,
+        }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('PRIVACY_SCAN_TIMEOUT')), 1500);
+        }),
+      ]);
+      if (!res || res.exceptionDetails) return null;
+      return normalizeScan(res.result && res.result.value);
+    } catch {
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  async function captureMasked(tabId, shotOpts) {
+    if (!recordingEnabled || privacyBlocked) return null;
+    const before = await scanPrivacy(tabId);
+    if (!before || !recordingEnabled || privacyBlocked) return null;
+    let res;
+    try {
+      res = await chrome.debugger.sendCommand({ tabId }, 'Page.captureScreenshot', shotOpts);
+    } catch { return null; }
+    if (!res || !res.data) return null;
+    const after = await scanPrivacy(tabId);
+    if (!after) return null;
+    if (before.w !== after.w || before.h !== after.h || before.sx !== after.sx || before.sy !== after.sy) return null;
+    if (!recordingEnabled || privacyBlocked) return null;
+    return { data: res.data, masks: before.rects.concat(after.rects) };
+  }
+
+  async function shrink(b64, width, quality = 0.86, masks = []) {
     const blob = b64ToBlob(b64, 'image/jpeg');
     const bmp = await createImageBitmap(blob);
     const scale = Math.min(1, width / bmp.width);
     const w = Math.max(1, Math.round(bmp.width * scale));
     const h = Math.max(1, Math.round(bmp.height * scale));
     const canvas = new OffscreenCanvas(w, h);
-    canvas.getContext('2d').drawImage(bmp, 0, 0, w, h);
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(bmp, 0, 0, w, h);
+    if (Array.isArray(masks) && masks.length) {
+      ctx.fillStyle = '#000';
+      for (const m of masks) {
+        if (!m || !(m.w > 0) || !(m.h > 0)) continue;
+        const x = Math.max(0, Math.floor(m.x * w));
+        const y = Math.max(0, Math.floor(m.y * h));
+        const rw = Math.min(w - x, Math.ceil(m.w * w) + 1);
+        const rh = Math.min(h - y, Math.ceil(m.h * h) + 1);
+        if (rw > 0 && rh > 0) ctx.fillRect(x, y, rw, rh);
+      }
+    }
     bmp.close?.();
     let out;
     try { out = await canvas.convertToBlob({ type: 'image/webp', quality }); } catch { out = null; }
@@ -125,15 +284,15 @@ globalThis.dshTaskRecorder = (() => {
   }
 
   async function captureInto(rec, idx) {
-    if (!rec || rec.finished || rec.cancelled || !recordingEnabled) return;
-    let res;
+    if (!rec || rec.finished || rec.cancelled || !recordingEnabled || privacyBlocked) return;
+    let cap;
     try {
-      res = await chrome.debugger.sendCommand({ tabId: rec.tabId }, 'Page.captureScreenshot', { format: 'jpeg', quality: 85 });
+      cap = await captureMasked(rec.tabId, { format: 'jpeg', quality: 85 });
     } catch { return; }
-    if (!res || !res.data || rec.finished || rec.cancelled || !recordingEnabled) return;
+    if (!cap || rec.finished || rec.cancelled || !recordingEnabled || privacyBlocked) return;
     try {
-      const img = await shrink(res.data, THUMB_WIDTH);
-      if (rec.finished || rec.cancelled || !recordingEnabled) return;
+      const img = await shrink(cap.data, THUMB_WIDTH, 0.86, cap.masks);
+      if (rec.finished || rec.cancelled || !recordingEnabled || privacyBlocked) return;
       rec.cover = img;
       if (rec.steps[idx]) rec.steps[idx].img = img;
       queuePersist(rec);
@@ -141,7 +300,7 @@ globalThis.dshTaskRecorder = (() => {
   }
 
   async function captureLatest(rec) {
-    if (!rec || rec.finished || rec.cancelled || !recordingEnabled) return;
+    if (!rec || rec.finished || rec.cancelled || !recordingEnabled || privacyBlocked) return;
     if (rec.capturing) {
       rec.timer = setTimeout(() => { void captureLatest(rec); }, 150);
       return;
@@ -413,17 +572,17 @@ globalThis.dshTaskRecorder = (() => {
   const livePorts = new Map();
   let liveTimer = null;
   async function pushLiveFrames() {
-    if (!recordingEnabled || !livePorts.size) return;
+    if (!recordingEnabled || privacyBlocked || !livePorts.size) return;
     const visiblePorts = [...livePorts.entries()].filter(([, state]) => state.visible).map(([port]) => port);
     if (!visiblePorts.length) return;
     const active = [...sessions.values()].filter(r => !r.finished && !r.cancelled && r.active);
     for (const rec of active) {
-      let res;
-      try { res = await chrome.debugger.sendCommand({ tabId: rec.tabId }, 'Page.captureScreenshot', { format: 'jpeg', quality: 70 }); } catch { continue; }
-      if (!res || !res.data || !recordingEnabled || rec.finished || rec.cancelled) continue;
+      let cap;
+      try { cap = await captureMasked(rec.tabId, { format: 'jpeg', quality: 70 }); } catch { continue; }
+      if (!cap || !recordingEnabled || privacyBlocked || rec.finished || rec.cancelled) continue;
       let img;
-      try { img = await shrink(res.data, THUMB_WIDTH, 0.80); } catch { continue; }
-      if (!recordingEnabled || rec.finished || rec.cancelled) continue;
+      try { img = await shrink(cap.data, THUMB_WIDTH, 0.80, cap.masks); } catch { continue; }
+      if (!recordingEnabled || privacyBlocked || rec.finished || rec.cancelled) continue;
       for (const port of visiblePorts) {
         try { port.postMessage({ type: 'live-frame', taskId: rec.id, tabId: rec.tabId, img, at: Date.now() }); } catch { }
       }
@@ -458,5 +617,5 @@ globalThis.dshTaskRecorder = (() => {
   }
 
   void loadRecordingSetting();
-  return Object.freeze({ start, note, pause, finalize, cancel, recover, sweepIdle, addLivePort, finalizeAll });
+  return Object.freeze({ start, note, pause, finalize, cancel, setPrivacyCurtain, recover, sweepIdle, addLivePort, finalizeAll });
 })();

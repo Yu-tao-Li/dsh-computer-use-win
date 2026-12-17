@@ -338,7 +338,7 @@
     banner.classList.toggle('on', recordingEnabled);
     $('recording-banner-text').textContent = recordingEnabled
       ? '● 正在记录操作记录（仅保存在本机）'
-      : '操作记录未开启：不会记录或截图。开启后会保存操作步骤与截图到本机；打开仪表盘时显示实时直播。';
+      : '操作记录未开启：不会记录或截图。开启后会保存步骤与截图到本机；输入框与嵌入内容会先在本机涂黑，隐私遮挡或无法确认时跳过该帧。';
     const btn = $('recording-toggle');
     if (btn) btn.textContent = recordingEnabled ? '停止录制' : '开启录制';
   }

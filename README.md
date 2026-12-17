@@ -185,6 +185,8 @@ wcu-settings check-update
 
 首页“最近操作”显示最新 9 条；完整历史页支持按标题/网址搜索、查看回放与直播，最多保留 200 条记录。记录只保存在本机浏览器（`chrome.storage.local`），不记录输入的文字。扩展 `manifest.json` 固定了 `key`，因此各安装中的扩展 ID 一致，上述地址可直接使用。
 
+操作记录默认关闭，需在扩展侧栏「实时任务」的「操作记录」卡片或仪表盘顶部明确开启；关闭时不记录、不截图、不直播。开启后，截图编码前会由扩展在本机把文字输入框、嵌入内容（iframe/canvas/video 等）涂黑；隐私遮挡、人工接管或无法确认安全时跳过该帧，原始截图不会上传。仪表盘卡片上的「停止此页」只收回该页控制并停止 DSH 当前一轮；侧栏与弹窗的停止是全局急停。
+
 ### 3. 核心能力一览
 
 | 类别 | 说明（`v0.7.0`） |
@@ -482,6 +484,8 @@ Browser Connector includes an activity dashboard: open it from the bottom of the
 - Full history: `chrome-extension://pjibdllmlcihclpkkdagglpoghdnhdoi/dashboard.html?view=history`
 
 The home page shows the latest 9 records; the full history page supports search by title/URL, live view and replay, and keeps up to 200 records. Records stay in the local browser (`chrome.storage.local`); typed text is never recorded. The extension `key` in `manifest.json` fixes the extension ID across installs, so the addresses above work everywhere.
+
+Activity recording is off by default and must be enabled explicitly from the side panel's Activity Recording card or the dashboard banner; when off it records nothing, captures no screenshots and streams no live frames. When enabled, the extension locally blacks out text controls and embedded content (iframe/canvas/video, etc.) before encoding, and skips frames during the privacy curtain, human handoff, or whenever safety cannot be confirmed; raw screenshots are never uploaded. The dashboard card's Stop page only revokes that page and stops the current DSH turn; the side panel and popup Stop buttons are global emergency stops.
 
 ### 3. Capabilities at a Glance
 
