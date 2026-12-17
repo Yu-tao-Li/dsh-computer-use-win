@@ -5,8 +5,9 @@
 <h1 align="center">dsh-computer-use-win</h1>
 
 <p align="center">
-  <b>Let DSH and 22+ Windows AI Harnesses read and operate your desktop apps and web pages (<code>v0.7.0</code>)</b><br>
-  让 DSH 与 22+ 款 Windows AI 客户端读取并操作你的桌面应用与网页（<code>v0.7.0</code>）
+  <b>Beyond DSH — Real Windows desktop &amp; browser control for DSH and 22+ AI harnesses</b><br>
+  <sub>Control-aware, background-first, always one <code>Esc</code> away</sub><br>
+  精彩，不止 DSH —— 让 DSH 与 22+ 款 Windows AI 真正看懂并操作你的桌面与网页
 </p>
 
 <p align="center">
