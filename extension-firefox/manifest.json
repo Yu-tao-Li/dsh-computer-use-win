@@ -1,0 +1,74 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_name__",
+  "description": "__MSG_description__",
+  "default_locale": "zh_CN",
+  "version": "0.2.0",
+  "incognito": "not_allowed",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "cuwin-connector@computeruse.win",
+      "strict_min_version": "142.0",
+      "data_collection_permissions": {
+        "required": ["none"]
+      }
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "background": {
+    "scripts": [
+      "fx-compat.js",
+      "session-store.js",
+      "access-policy.js",
+      "diagnostics-buffer.js",
+      "download-tracker.js",
+      "tab-access.js",
+      "task-tab-groups.js",
+      "browser-tools.js",
+      "library-requests.js",
+      "background.js"
+    ]
+  },
+  "action": {
+    "default_title": "__MSG_name__",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png"
+    }
+  },
+  "sidebar_action": {
+    "default_title": "__MSG_name__",
+    "default_panel": "library.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png"
+    }
+  },
+  "permissions": [
+    "nativeMessaging",
+    "tabs",
+    "activeTab",
+    "scripting",
+    "storage",
+    "alarms",
+    "webNavigation"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "optional_permissions": [
+    "bookmarks",
+    "history",
+    "sessions",
+    "topSites",
+    "downloads",
+    "notifications",
+    "tabGroups"
+  ]
+}

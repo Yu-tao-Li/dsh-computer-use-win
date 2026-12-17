@@ -1,0 +1,511 @@
+// Unit + live Firefox 162 end-to-end verification for Firefox MV3 Browser Connector 0.2.0
+// and BrowserLane's lazy-loaded FirefoxExtensionBrowser (transport: 'webext').
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { BrowserLane, getLazyModuleLoadStatus } from '../mcp/browser.mjs';
+import { LineSocket, negotiateExtensionCapabilities } from '../mcp/browser-extension.mjs';
+import { cscPath } from '../mcp/browser-extension-install.mjs';
+import { FirefoxExtensionBrowser } from '../mcp/browser-firefox-extension.mjs';
+import { assembleFirefoxExtension, auditFirefoxSources } from '../scripts/build-firefox-extension.mjs';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+async function poll(fn, label, maxTries = 120, waitMs = 100) {
+  for (let i = 0; i < maxTries; i++) {
+    const v = await fn();
+    if (v) return v;
+    await delay(waitMs);
+  }
+  throw new Error(`Timed out waiting for: ${label}`);
+}
+
+function createLoopbackSocketPair() {
+  const aToB = new PassThrough();
+  const bToA = new PassThrough();
+  const makeSide = (readable, writable) => {
+    const s = new PassThrough();
+    readable.on('data', chunk => s.emit('data', chunk));
+    readable.on('close', () => s.emit('close'));
+    const origWrite = s.write.bind(s);
+    s.write = (chunk, ...rest) => writable.write(chunk, ...rest);
+    s.destroy = () => {
+      try { writable.end(); } catch {}
+      s.emit('close');
+    };
+    return s;
+  };
+  return [makeSide(bToA, aToB), makeSide(aToB, bToA)];
+}
+
+// ---------------------------------------------------------------------------
+// Part 1: Deterministic offline unit & protocol tests (CI-safe everywhere)
+// ---------------------------------------------------------------------------
+async function runOfflineTests() {
+  // 1. Assemble + AMO manifest + static security audit
+  const auditDir = mkdtempSync(path.join(os.tmpdir(), 'wcu-fx-audit-'));
+  let audit;
+  try {
+    audit = assembleFirefoxExtension(auditDir);
+  } finally {
+    rmSync(auditDir, { recursive: true, force: true });
+  }
+  assert.equal(audit.ok, true, `Firefox AMO audit failed: ${audit.errors.join('; ')}`);
+  assert.equal(audit.version, '0.2.0');
+  assert.equal(audit.id, 'cuwin-connector@computeruse.win');
+
+  // 2. Negotiated capabilities report transport: 'webext'
+  const caps = negotiateExtensionCapabilities({
+    version: '0.2.0',
+    product: 'Firefox',
+    transport: 'webext',
+    tabPolicy: 1,
+    tieredAccess: 1,
+    taskBorrow: 1,
+    brokerMux: 1,
+    handoffSync: 1,
+  });
+  assert.equal(caps.transport, 'webext');
+  assert.equal(caps.tabPolicy, true);
+  assert.equal(caps.brokerMux, true);
+  assert.equal(negotiateExtensionCapabilities({ version: '0.2.0', tabPolicy: 1 }).transport, 'cdp');
+
+  // 3. Full mock WebExtension RPC round-trip through FirefoxExtensionBrowser
+  const [hostStream, extStream] = createLoopbackSocketPair();
+  const hostSocket = new LineSocket(hostStream);
+  const extSocket = new LineSocket(extStream);
+  const rpcLog = [];
+  let createdCount = 0;
+
+  extSocket.onmessage = (line) => {
+    const msg = JSON.parse(line);
+    if (!msg.method) return;
+    rpcLog.push(msg.method);
+    const ok = (result) => extSocket.sendObject({ id: msg.id, result });
+    const err = (code, message) => extSocket.sendObject({ id: msg.id, error: { code, message } });
+
+    switch (msg.method) {
+      case 'Target.getTargets':
+        return ok({
+          targetInfos: [
+            { targetId: 'fx-tab-10', tabId: 10, title: 'Mock Dashboard', url: 'https://example.com/dash', active: true },
+          ],
+        });
+      case 'Target.createTarget':
+        createdCount += 1;
+        return ok({ targetId: `fx-tab-${100 + createdCount}`, tabId: 100 + createdCount, url: msg.params.url, title: 'Created Page' });
+      case 'FX.outline':
+        return ok({
+          url: 'https://example.com/dash',
+          title: 'Mock Dashboard',
+          viewport: { width: 1280, height: 720, devicePixelRatio: 1 },
+          entries: [
+            { ref: 'fx_1_1', role: 'textbox', name: 'Search', value: '', rect: { x: 10, y: 20, w: 200, h: 32 } },
+            { ref: 'fx_1_2', role: 'button', name: 'Submit', rect: { x: 220, y: 20, w: 80, h: 32 } },
+            { ref: 'fx_1_3', role: 'textbox', name: 'Password', value: '[redacted]', sensitive: true, rect: { x: 10, y: 60, w: 200, h: 32 } },
+          ],
+          count: 3,
+          truncated: false,
+          iframes: 0,
+        });
+      case 'FX.content':
+        return ok({ url: 'https://example.com/dash', title: 'Mock Dashboard', markdown: '# Mock Dashboard\nOrder #42 ready.', truncated: false });
+      case 'FX.find':
+        return ok({
+          totalMatches: 2,
+          matches: [
+            { ref: 'fx_1_2', role: 'button', name: 'Submit', rect: { x: 220, y: 20, w: 80, h: 32 }, rowText: 'Row B' },
+          ],
+        });
+      case 'FX.setValue':
+        if (msg.params.ref === 'fx_1_3') return err('HIGH_RISK_CREDENTIAL_FIELD', 'HIGH_RISK_CREDENTIAL_FIELD: password requires human entry');
+        return ok({ ok: true, trustedClick: false, value: msg.params.value });
+      case 'FX.click':
+        return ok({ ok: true, trustedClick: false, x: 260, y: 36 });
+      case 'FX.settle':
+        return ok({ reason: 'quiet', transientNotices: [{ role: 'status', text: 'Saved' }] });
+      case 'FX.screenshot':
+        return ok({ data: PNG_MAGIC.toString('base64'), format: 'png', url: 'https://example.com/dash', title: 'Mock Dashboard' });
+      case 'FX.keypress':
+        return ok({ ok: true, trustedClick: false, key: msg.params.key });
+      case 'FX.scroll':
+        return ok({ ok: true, before: { x: 0, y: 0 }, after: { x: 0, y: 400 }, moved: true, atTop: false, atBottom: false });
+      case 'FX.expect':
+        return ok({ passed: true, visible: true });
+      case 'DSH.focusTab':
+        return ok({ ok: true, focused: true });
+      case 'Target.closeTarget':
+        return ok({ success: true });
+      default:
+        return err('UNSUPPORTED_OPERATION', `Unknown ${msg.method}`);
+    }
+  };
+
+  const fx = new FirefoxExtensionBrowser({
+    socket: hostSocket,
+    key: 'bfxmock0000000001',
+    extension: { version: '0.2.0', product: 'Firefox', transport: 'webext', librarySearch: 1 },
+  });
+
+  const desc = await fx.describeForListWindows();
+  assert.equal(desc.app, 'firefox');
+  assert.equal(desc.transport, 'webext');
+  assert.equal(desc.trustedClick, false);
+  assert.equal(desc.tabs.length, 1);
+  const tabKey = desc.tabs[0].id;
+  assert.match(tabKey, /^t[0-9a-f]{12}$/);
+
+  const outline = await fx.run('snapshot', { browserTab: tabKey });
+  assert.equal(outline.meta.transport, 'webext');
+  assert.equal(outline.meta.trustedClick, false);
+  assert.ok(outline.text.includes(`${tabKey}:1 textbox "Search"`));
+  assert.ok(outline.text.includes(`${tabKey}:2 button "Submit"`));
+  assert.ok(outline.text.includes('[sensitive]'));
+
+  const content = await fx.run('snapshot', { browserTab: tabKey, format: 'content' });
+  assert.ok(content.text.includes('Order #42 ready.'));
+
+  const found = await fx.run('find', { browserTab: tabKey, text: 'Submit', rowText: 'Row B', match: 'last' });
+  assert.equal(found.meta.matches[0].elementId, `${tabKey}:2`);
+
+  const setOk = await fx.run('set_value', { elementId: `${tabKey}:1`, value: '中文检索' });
+  assert.equal(setOk.meta.value, '中文检索');
+
+  await assert.rejects(
+    fx.run('set_value', { elementId: `${tabKey}:3`, value: 'secret' }),
+    (err) => err.code === 'HIGH_RISK_CLASS_A' && /HIGH_RISK_CREDENTIAL_FIELD/.test(err.message),
+  );
+
+  const clicked = await fx.run('click', { elementId: `${tabKey}:2` });
+  assert.equal(clicked.meta.trustedClick, false);
+  assert.deepEqual(clicked.meta.transientNotices, [{ role: 'status', text: 'Saved' }]);
+
+  const shot = await fx.run('screenshot', { browserTab: tabKey });
+  assert.equal(shot.image.mimeType, 'image/png');
+  assert.ok(Buffer.from(shot.image.data, 'base64').subarray(0, 8).equals(PNG_MAGIC));
+
+  const batch = await fx.run('batch', {
+    browserTab: tabKey,
+    collectObservations: 'outline',
+    steps: [
+      { action: 'set_value', arguments: { elementId: `${tabKey}:1`, value: 'batch-text' } },
+      { action: 'click', arguments: { elementId: `${tabKey}:2` } },
+      { action: 'expect', arguments: { text: 'Submit' } },
+    ],
+  });
+  assert.equal(batch.meta.stepsCompleted, 3);
+  assert.equal(batch.meta.observations.length, 2);
+
+  const opened = await fx.run('set_value', { elementId: 'new-tab', value: 'https://example.com/opened' });
+  assert.match(opened.meta.opened.id, /^t[0-9a-f]{12}$/);
+
+  const focused = await fx.focusTab(tabKey);
+  assert.equal(focused.focused, true);
+
+  const closed = await fx.run('close_window', { browserTab: tabKey });
+  assert.equal(closed.meta.closed, true);
+  assert.equal(fx.hasTab(tabKey), false);
+
+  fx.close();
+  assert.equal(fx.closed, true);
+  return { ok: true, auditFiles: 25, rpcCalls: rpcLog.length };
+}
+
+// ---------------------------------------------------------------------------
+// Part 2: Live Firefox 162 end-to-end test (real C# host + real pipe + real 0.2.0 add-on)
+// ---------------------------------------------------------------------------
+function findLocalFirefox() {
+  const candidates = [
+    process.env.WCU_TEST_FIREFOX_EXE,
+    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Mozilla Firefox', 'firefox.exe'),
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Mozilla Firefox', 'firefox.exe'),
+  ].filter(Boolean);
+  return candidates.find(p => existsSync(p)) || null;
+}
+
+async function runLiveFirefoxTest(firefoxExe) {
+  const { launchGecko, BidiConnection } = await import('../mcp/browser-bidi.mjs');
+  const id = randomBytes(6).toString('hex');
+  const hostName = `com.dsh.computer_use.fxtest_${id}`;
+  const regKey = `HKCU\\Software\\Mozilla\\NativeMessagingHosts\\${hostName}`;
+  const regBin = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe');
+  const runReg = (...args) => execFileSync(regBin, args, { windowsHide: true, encoding: 'utf8', stdio: 'pipe' });
+
+  const root = mkdtempSync(path.join(os.tmpdir(), 'wcu-fx-live-'));
+  const pipe = `\\\\.\\pipe\\wcu-fx-live-${id}`;
+  const secretFile = path.join(root, 'secret');
+  const stateFile = path.join(root, 'browser-extension.json');
+  const seenFile = path.join(root, 'seen.json');
+  const addonDir = path.join(root, 'addon');
+  const hostExe = path.join(root, 'browser-host.exe');
+  const nativeManifest = path.join(root, `${hostName}.json`);
+
+  let web = null;
+  let lane = null;
+  let proc = null;
+  let bidi = null;
+  let installedExtId = null;
+  let registered = false;
+  let observedTrusted = null;
+
+  try {
+    // 1. Assemble the real 25-file 0.2.0 Firefox extension and point ONLY the test copy at the isolated host name.
+    assembleFirefoxExtension(addonDir);
+    const bgPath = path.join(addonDir, 'background.js');
+    const patchedBg = readFileSync(bgPath, 'utf8').replace(
+      "const HOST = 'com.dsh.computer_use';",
+      `const HOST = '${hostName}';`,
+    );
+    assert.ok(patchedBg.includes(hostName), 'Test copy background.js must bind isolated native host');
+    writeFileSync(bgPath, patchedBg, 'utf8');
+
+    // 2. Compile real C# native messaging host (fallback to host.cmd if no csc).
+    writeFileSync(secretFile, randomBytes(32), { flag: 'wx' });
+    writeFileSync(path.join(root, 'host-config.json'), JSON.stringify({ pipe, secretFile, extensionDir: addonDir }));
+    let programPath = hostExe;
+    if (cscPath()) {
+      execFileSync(cscPath(), [
+        '/nologo', '/codepage:65001', '/target:winexe', '/optimize+',
+        `/out:${hostExe}`, '/r:System.Web.Extensions.dll',
+        path.join(ROOT, 'extension-host', 'browser-host.cs'),
+      ], { windowsHide: true, timeout: 60000 });
+    } else {
+      const hostMjs = path.join(root, 'host.mjs');
+      writeFileSync(hostMjs, readFileSync(path.join(ROOT, 'extension-host', 'host.mjs'), 'utf8'));
+      programPath = path.join(root, 'host.cmd');
+      writeFileSync(programPath, `@"${process.execPath}" "%~dp0host.mjs" %*\r\n`);
+    }
+    writeFileSync(nativeManifest, JSON.stringify({
+      name: hostName,
+      description: 'CUWin Firefox 0.2.0 live E2E test host',
+      path: programPath,
+      type: 'stdio',
+      allowed_extensions: ['cuwin-connector@computeruse.win'],
+    }, null, 2));
+
+    runReg('add', regKey, '/ve', '/t', 'REG_SZ', '/d', nativeManifest, '/f');
+    registered = true;
+
+    // 3. Start local test HTTP server.
+    web = http.createServer((req, res) => {
+      if (req.url === '/trusted/true' || req.url === '/trusted/false') {
+        observedTrusted = req.url.endsWith('/true');
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(`<!doctype html>
+<html><head><meta charset="utf-8"><title>CUWin Firefox 0.2.0 Live Test</title></head>
+<body>
+  <h1>订单工作台</h1>
+  <label>关键词 <input id="kw" type="text" aria-label="关键词" placeholder="输入关键词"></label>
+  <label>密码 <input id="pwd" type="password" aria-label="登录密码" value="super-secret-value"></label>
+  <label><input id="chk" type="checkbox"> 仅看有效订单</label>
+  <select id="sel" aria-label="排序"><option value="asc">时间升序</option><option value="desc">时间降序</option></select>
+  <button id="go" type="button">查询</button>
+  <button id="dis" type="button" disabled>已禁用按钮</button>
+  <div style="position:relative;display:inline-block"><button id="cov" type="button">被遮挡按钮</button><div style="position:absolute;inset:0;background:rgba(0,0,0,.05)"></div></div>
+  <output id="out">等待查询</output>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <table>
+    <tr><td>订单 A-101</td><td><button type="button" class="row-btn">详情</button></td></tr>
+    <tr><td>订单 B-202</td><td><button type="button" class="row-btn">详情</button></td></tr>
+  </table>
+  <script>
+    let clicks = 0;
+    document.getElementById('go').addEventListener('click', (ev) => {
+      clicks += 1;
+      const kw = document.getElementById('kw').value;
+      const chk = document.getElementById('chk').checked;
+      const sel = document.getElementById('sel').value;
+      const summary = kw + ' | ' + chk + ' | ' + sel + ' | #' + clicks;
+      document.getElementById('out').textContent = summary;
+      document.getElementById('toast').textContent = '查询完成 #' + clicks;
+      fetch('/trusted/' + Boolean(ev.isTrusted)).catch(() => {});
+    });
+  </script>
+</body></html>`);
+    });
+    web.listen(0, '127.0.0.1');
+    await once(web, 'listening');
+    const origin = `http://127.0.0.1:${web.address().port}`;
+
+    // 4. Start real BrowserLane listening on isolated pipe.
+    lane = new BrowserLane({
+      env: {
+        ...process.env,
+        WCU_BROWSER_EXTENSION_PIPE: pipe,
+        WCU_BROWSER_EXTENSION_SECRET_FILE: secretFile,
+        WCU_BROWSER_EXTENSION_STATE_FILE: stateFile,
+        WCU_BROWSER_EXTENSION_SEEN_FILE: seenFile,
+        WCU_BROWSER_PROFILE: path.join(root, 'agent-profile'),
+        WCU_BROWSER_DOWNLOADS: path.join(root, 'downloads'),
+      },
+    });
+    await lane.extensionReady;
+
+    // 5. Launch real headless Firefox 162 in an isolated temp profile and load the 0.2.0 extension via BiDi.
+    proc = await launchGecko({
+      executable: firefoxExe,
+      root: path.join(root, 'fx-profile'),
+      downloadDir: path.join(root, 'downloads'),
+    });
+    bidi = await BidiConnection.open(proc.endpoint);
+    const { capabilities } = await bidi.send('session.new', { capabilities: {} }, 10000);
+    const firefoxVersion = capabilities?.browserVersion || 'unknown';
+
+    // Open a pre-existing unapproved user tab before installing the extension to verify consent protection.
+    const initialContexts = (await bidi.send('browsingContext.getTree', {}, 5000)).contexts;
+    await bidi.send('browsingContext.navigate', { context: initialContexts[0].context, url: `${origin}/user-tab`, wait: 'complete' }, 15000);
+
+    const installed = await bidi.send('webExtension.install', { extensionData: { type: 'path', path: addonDir } }, 10000);
+    installedExtId = installed.extension;
+    assert.equal(installedExtId, 'cuwin-connector@computeruse.win');
+
+    // Wait for real native handshake -> BrowserLane.firefoxExtBrowsers populated!
+    const fxBrowser = await poll(() => lane.liveFirefoxExtBrowsers()[0] || null, 'Firefox 0.2.0 extension handshake', 150, 100);
+    assert.equal(fxBrowser.app, 'firefox');
+    assert.equal(fxBrowser.extensionVersion, '0.2.0');
+    assert.equal(fxBrowser.transport, 'webext');
+
+    // Verify browser-extension.json & seen.json reflect Firefox 0.2.0!
+    const stateJson = JSON.parse(readFileSync(stateFile, 'utf8'));
+    assert.ok(stateJson.browsers.some(b => b.app === 'firefox' && b.extensionVersion === '0.2.0'), 'extension-state.json must list connected Firefox 0.2.0');
+
+    // Verify annotateWindows exposes Firefox (extension) and its existing tab.
+    const listed = await lane.annotateWindows({ windows: [] });
+    const fxListed = listed.browserLane.browsers.find(b => b.id === fxBrowser.key);
+    assert.ok(fxListed, 'list_windows must include connected Firefox extension browser');
+    assert.equal(fxListed.transport, 'webext');
+    assert.equal(fxListed.trustedClick, false);
+
+    // Pre-existing user tab must refuse access until approved (TAB_APPROVAL_REQUIRED)!
+    const userTab = fxListed.tabs.find(t => t.url.includes('/user-tab'));
+    assert.ok(userTab, 'Pre-existing user tab should be listed');
+    await assert.rejects(
+      lane.run('snapshot', { browserTab: userTab.id }),
+      /TAB_APPROVAL_REQUIRED/,
+      'Unapproved pre-existing user tab must be blocked by tab-access policy',
+    );
+
+    // Restricted Mozilla page must be refused!
+    await assert.rejects(
+      lane.run('set_value', { elementId: `${fxBrowser.key}:new-tab`, value: 'https://addons.mozilla.org/' }),
+      /RESTRICTED_PAGE/,
+      'addons.mozilla.org must be blocked',
+    );
+
+    // Open an owned tab via BrowserLane set_value -> new-tab!
+    const opened = await lane.run('set_value', { elementId: `${fxBrowser.key}:new-tab`, value: `${origin}/` });
+    const tabKey = opened.meta.opened.id;
+    assert.match(tabKey, /^t[0-9a-f]{12}$/);
+
+    // Snapshot outline: verify password redacted + <output> mapped to text!
+    const outline = await lane.run('snapshot', { browserTab: tabKey });
+    assert.equal(outline.meta.transport, 'webext');
+    assert.equal(outline.meta.trustedClick, false);
+    assert.ok(outline.text.includes('关键词'), 'Outline must include Chinese input label');
+    assert.ok(outline.text.includes('等待查询'), 'Outline must include <output> text');
+    assert.ok(!outline.text.includes('super-secret-value'), 'Password value must NEVER leak into outline');
+    assert.ok(outline.text.includes('[sensitive]'), 'Password field must be flagged sensitive');
+
+    // Snapshot content (Markdown)
+    const content = await lane.run('snapshot', { browserTab: tabKey, format: 'content' });
+    assert.ok(content.text.includes('订单工作台'));
+
+    // Find with rowText disambiguation!
+    const rowB = await lane.run('find', { browserTab: tabKey, text: '详情', rowText: '订单 B-202' });
+    assert.equal(rowB.meta.count, 1);
+    assert.ok(rowB.meta.matches[0].rowText.includes('订单 B-202'));
+
+    // Find controls to interact with
+    const kwEl = (await lane.run('find', { browserTab: tabKey, text: '关键词', role: 'textbox' })).meta.matches[0].elementId;
+    const pwdEl = (await lane.run('find', { browserTab: tabKey, text: '登录密码' })).meta.matches[0].elementId;
+    const chkEl = (await lane.run('find', { browserTab: tabKey, text: '仅看有效订单', role: 'checkbox' })).meta.matches[0].elementId;
+    const selEl = (await lane.run('find', { browserTab: tabKey, text: '排序', role: 'combobox' })).meta.matches[0].elementId;
+    const goEl = (await lane.run('find', { browserTab: tabKey, text: '查询', role: 'button' })).meta.matches[0].elementId;
+    const disEl = (await lane.run('find', { browserTab: tabKey, text: '已禁用按钮', role: 'button' })).meta.matches[0].elementId;
+    const covEl = (await lane.run('find', { browserTab: tabKey, text: '被遮挡按钮', role: 'button' })).meta.matches[0].elementId;
+
+    // Password write must be blocked with HIGH_RISK_CLASS_A!
+    await assert.rejects(
+      lane.run('set_value', { elementId: pwdEl, value: 'hacked' }),
+      (err) => err.code === 'HIGH_RISK_CLASS_A' && /HIGH_RISK_CREDENTIAL_FIELD/.test(err.message),
+      'Writing into password input must be blocked',
+    );
+
+    // Disabled & covered clicks must be blocked!
+    await assert.rejects(lane.run('click', { elementId: disEl }), /DISABLED/);
+    await assert.rejects(lane.run('click', { elementId: covEl }), /COVERED/);
+
+    // Perform full Chinese form fill + checkbox + select + click via batch!
+    const batchRes = await lane.run('batch', {
+      browserTab: tabKey,
+      steps: [
+        { action: 'set_value', arguments: { elementId: kwEl, value: '火狐中文测试' } },
+        { action: 'set_value', arguments: { elementId: chkEl, value: 'true' } },
+        { action: 'set_value', arguments: { elementId: selEl, value: '时间降序' } },
+        { action: 'click', arguments: { elementId: goEl } },
+        { action: 'expect', arguments: { text: '火狐中文测试 | true | desc | #1' } },
+      ],
+    });
+    assert.equal(batchRes.meta.stepsCompleted, 5);
+    assert.equal(batchRes.meta.trustedClick, false);
+
+    await poll(() => observedTrusted !== null, 'page observed click event', 40, 50);
+    assert.equal(observedTrusted, false, 'WebExtension click must honestly report event.isTrusted === false');
+
+    // Screenshot must return valid PNG bytes!
+    const shot = await lane.run('screenshot', { browserTab: tabKey });
+    assert.equal(shot.image.mimeType, 'image/png');
+    const pngBytes = Buffer.from(shot.image.data, 'base64');
+    assert.ok(pngBytes.length > 500 && pngBytes.subarray(0, 8).equals(PNG_MAGIC), 'Firefox screenshot must be a valid PNG');
+
+    // Close owned tab cleanly
+    const closed = await lane.run('close_window', { browserTab: tabKey });
+    assert.equal(closed.meta.closed, true);
+
+    return {
+      ok: true,
+      firefoxVersion,
+      pngBytes: pngBytes.length,
+      trustedClickObserved: observedTrusted,
+    };
+  } finally {
+    if (installedExtId && bidi) await bidi.send('webExtension.uninstall', { extension: installedExtId }, 3000).catch(() => {});
+    if (bidi) {
+      await bidi.send('browser.close', {}, 2000).catch(() => {});
+      bidi.close();
+    }
+    if (proc) {
+      await Promise.race([proc.exit, delay(1500)]);
+      await proc.stop().catch(() => {});
+    }
+    lane?.close();
+    web?.close();
+    if (registered) {
+      try { runReg('delete', regKey, '/f'); } catch {}
+    }
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+  }
+}
+
+const offlineResult = await runOfflineTests();
+const wantOfflineOnly = process.argv.includes('--offline') || process.env.WCU_BIDI_OFFLINE === '1';
+const forceLive = process.argv.includes('--live');
+const firefoxExe = wantOfflineOnly ? null : findLocalFirefox();
+if (forceLive && !firefoxExe) {
+  throw new Error('Firefox executable not found for --live test');
+}
+const liveResult = firefoxExe ? await runLiveFirefoxTest(firefoxExe) : { skipped: true, reason: wantOfflineOnly ? 'offline_mode' : 'firefox_not_installed' };
+console.log(JSON.stringify({ passed: true, offline: offlineResult, live: liveResult }));

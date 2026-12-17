@@ -531,8 +531,8 @@ window.__ModuleLoader__.load({
       return parts.every(p=>SHORTCUT_MODS.includes(p))&&new Set(parts).size===parts.length&&SHORTCUT_KEY_RE.test(key);
     }
     const css=`
-      [data-wincu-settings]{--wcu-card:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-2,Canvas));--wcu-card-stroke:var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l4,rgba(128,128,128,.34)));--wcu-sunken:var(--dsw-alias-bg-module-platform,color-mix(in srgb,var(--wcu-fg) 4%,var(--wcu-card)));--wcu-control:var(--dsw-alias-bg-layer-1,Canvas);--wcu-fg:var(--dsw-alias-label-primary,CanvasText);--wcu-muted:var(--dsw-alias-label-secondary,#61666b);--wcu-subtle:var(--dsw-alias-label-tertiary,#81858c);--wcu-line:var(--dsw-alias-border-l2,rgba(128,128,128,.2));--wcu-line-strong:var(--dsw-alias-border-l3,rgba(128,128,128,.3));--wcu-hover:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.1));--wcu-accent:var(--dsw-alias-state-business-primary,#4176e6);--wcu-link:var(--dsw-alias-label-link,#2563eb);--wcu-ok:var(--dsw-alias-state-success-primary,#156f40);--wcu-warn:var(--dsw-alias-state-warning-primary,#8a4b00);--wcu-err:var(--dsw-alias-state-error-primary,#b92b2b);--wcu-primary:var(--dsw-alias-button-primary-fill,#0f1115);--wcu-primary-fg:var(--dsw-alias-label-primary-foreground,#fff);--wcu-selected:var(--dsw-static-neutral-bluish-400,#adb2b8);--wcu-tip-bg:var(--dsw-alias-tooltip-bg,#2b2f36);--wcu-tip-fg:#fff;color:var(--wcu-fg);font:14px/1.55 var(--dsw-font-family,-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif);max-width:560px;list-style:none;box-sizing:border-box;margin:0;padding:0 0 8px}
-      body[data-ds-dark-theme] [data-wincu-settings]{--wcu-link:var(--dsw-alias-label-link,#71a7ff);--wcu-ok:var(--dsw-alias-state-success-primary,#4ade80);--wcu-warn:var(--dsw-alias-state-warning-primary,#fbbf24);--wcu-err:var(--dsw-alias-state-error-primary,#f87171)}
+      [data-wincu-settings]{--wcu-card:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-2,Canvas));--wcu-card-stroke:var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l4,rgba(128,128,128,.34)));--wcu-sunken:var(--dsw-alias-bg-module-platform,color-mix(in srgb,var(--wcu-fg) 4%,var(--wcu-card)));--wcu-control:var(--dsw-alias-bg-layer-1,Canvas);--wcu-fg:var(--dsw-alias-label-primary,CanvasText);--wcu-muted:var(--dsw-alias-label-secondary,#61666b);--wcu-subtle:var(--dsw-alias-label-tertiary,#81858c);--wcu-line:var(--dsw-alias-border-l2,rgba(128,128,128,.2));--wcu-line-strong:var(--dsw-alias-border-l3,rgba(128,128,128,.3));--wcu-hover:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.1));--wcu-accent:var(--dsw-alias-state-business-primary,#4176e6);--wcu-link:var(--dsw-alias-label-link,#2563eb);--wcu-ok:var(--dsw-alias-state-success-primary,#156f40);--wcu-warn:var(--dsw-alias-state-warning-primary,#8a4b00);--wcu-err:var(--dsw-alias-state-error-primary,#b92b2b);--wcu-primary:var(--dsw-alias-button-primary-fill,#0f1115);--wcu-primary-fg:var(--dsw-alias-label-primary-foreground,#fff);--wcu-selected:var(--dsw-static-neutral-bluish-400,#adb2b8);--wcu-tip-bg:var(--dsw-alias-tooltip-bg,#2b2f36);--wcu-tip-fg:#fff;--wcu-upd-btn-bg:#c2410c;--wcu-upd-btn-hover:#9a3412;--wcu-upd-btn-fg:#ffffff;--wcu-upd-btn-border:#9a3412;--wcu-upd-banner-bg:#fff7ed;--wcu-upd-banner-border:#ea580c;--wcu-upd-banner-stripe:#c2410c;--wcu-upd-banner-title:#9a3412;--wcu-upd-banner-fg:#7c2d12;--wcu-upd-auto-bg:#ffffff;--wcu-upd-auto-hover:#ffedd5;--wcu-upd-auto-fg:#9a3412;--wcu-upd-auto-border:#c2410c;color:var(--wcu-fg);font:14px/1.55 var(--dsw-font-family,-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif);max-width:560px;list-style:none;box-sizing:border-box;margin:0;padding:0 0 8px}
+      body[data-ds-dark-theme] [data-wincu-settings]{--wcu-link:var(--dsw-alias-label-link,#71a7ff);--wcu-ok:var(--dsw-alias-state-success-primary,#4ade80);--wcu-warn:var(--dsw-alias-state-warning-primary,#fbbf24);--wcu-err:var(--dsw-alias-state-error-primary,#f87171);--wcu-upd-btn-bg:#f59e0b;--wcu-upd-btn-hover:#fbbf24;--wcu-upd-btn-fg:#1c1917;--wcu-upd-btn-border:#fbbf24;--wcu-upd-banner-bg:#2f2108;--wcu-upd-banner-border:#f59e0b;--wcu-upd-banner-stripe:#fbbf24;--wcu-upd-banner-title:#fde68a;--wcu-upd-banner-fg:#fef3c7;--wcu-upd-auto-bg:#3b290b;--wcu-upd-auto-hover:#4b3410;--wcu-upd-auto-fg:#fde68a;--wcu-upd-auto-border:#f59e0b}
       [data-wincu-settings] *{box-sizing:border-box}
       [data-wincu-settings] h2{font-size:18px;line-height:1.4;font-weight:600;margin:0}
       [data-wincu-settings] h3{font-size:15px;line-height:22px;font-weight:600;margin:0}
@@ -543,10 +543,23 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-title-end{display:flex;align-items:center;gap:6px;margin-left:auto}
       [data-wincu-settings] .wcu-update{display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:18px;color:var(--wcu-muted);white-space:nowrap}
       [data-wincu-settings] .wcu-title-end button.wcu-small{height:30px}
-      [data-wincu-settings] .wcu-update a.wcu-update-link{display:inline-flex;align-items:center;height:30px;padding:0 10px;border:.5px solid var(--wcu-line-strong);border-radius:var(--dsw-radius-sm,8px);color:var(--wcu-fg);font-size:12px;text-decoration:none}
-      [data-wincu-settings] .wcu-update a.wcu-update-link:hover{background:var(--wcu-hover);text-decoration:none}
-      [data-wincu-settings] .wcu-update a{color:var(--wcu-link);text-decoration:none;white-space:nowrap}
-      [data-wincu-settings] .wcu-update a:hover{text-decoration:underline}
+      [data-wincu-settings] .wcu-update a.wcu-update-link{display:inline-flex;align-items:center;gap:4px;height:30px;padding:0 10px;border:1px solid var(--wcu-upd-btn-border);border-radius:var(--dsw-radius-sm,8px);background:var(--wcu-upd-btn-bg);color:var(--wcu-upd-btn-fg);font-size:12px;font-weight:600;text-decoration:none}
+      [data-wincu-settings] .wcu-update a.wcu-update-link:hover{background:var(--wcu-upd-btn-hover);text-decoration:none}
+      [data-wincu-settings] .wcu-update button.wcu-update-highlight{display:inline-flex;align-items:center;gap:4px;background:var(--wcu-upd-btn-bg);border:1px solid var(--wcu-upd-btn-border);color:var(--wcu-upd-btn-fg);font-weight:600}
+      [data-wincu-settings] .wcu-update button.wcu-update-highlight:hover:enabled{background:var(--wcu-upd-btn-hover)}
+      [data-wincu-settings] .wcu-update button.wcu-update-highlight svg,[data-wincu-settings] .wcu-update a.wcu-update-link svg{width:13px;height:13px;flex:none;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+      [data-wincu-settings] .wcu-update-banner{margin:10px 0 4px;padding:10px 12px;border-radius:var(--dsw-radius-md,10px);border:1px solid var(--wcu-upd-banner-border);border-left:3.5px solid var(--wcu-upd-banner-stripe);background:var(--wcu-upd-banner-bg);color:var(--wcu-upd-banner-fg)}
+      [data-wincu-settings] .wcu-update-banner-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+      [data-wincu-settings] .wcu-update-banner-dot{width:8px;height:8px;border-radius:999px;background:var(--wcu-upd-banner-stripe);flex:none}
+      [data-wincu-settings] .wcu-update-banner-title{font-size:13px;font-weight:700;color:var(--wcu-upd-banner-title)}
+      [data-wincu-settings] .wcu-update-banner-ver{font-size:12px;color:var(--wcu-upd-banner-fg);opacity:.92}
+      [data-wincu-settings] .wcu-update-banner-cta{margin-left:auto;display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 11px;border-radius:var(--dsw-radius-sm,8px);border:1px solid var(--wcu-upd-btn-border);background:var(--wcu-upd-btn-bg);color:var(--wcu-upd-btn-fg);font-size:12px;font-weight:600;text-decoration:none;cursor:pointer}
+      [data-wincu-settings] .wcu-update-banner-cta:hover:enabled,[data-wincu-settings] a.wcu-update-banner-cta:hover{background:var(--wcu-upd-btn-hover);text-decoration:none}
+      [data-wincu-settings] .wcu-update-banner-auto{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:8px;padding-top:8px;border-top:1px dashed color-mix(in srgb,var(--wcu-upd-banner-border) 45%,transparent);font-size:12px;line-height:1.5;color:var(--wcu-upd-banner-fg)}
+      [data-wincu-settings] .wcu-update-banner-auto-btn{flex:none;height:26px;padding:0 10px;border-radius:var(--dsw-radius-sm,8px);border:1px solid var(--wcu-upd-auto-border);background:var(--wcu-upd-auto-bg);color:var(--wcu-upd-auto-fg);font-size:12px;font-weight:600;cursor:pointer}
+      [data-wincu-settings] .wcu-update-banner-auto-btn:hover:enabled{background:var(--wcu-upd-auto-hover)}
+      [data-wincu-settings] .wcu-update a:not(.wcu-update-link){color:var(--wcu-link);text-decoration:none;white-space:nowrap}
+      [data-wincu-settings] .wcu-update a:not(.wcu-update-link):hover{text-decoration:underline}
       [data-wincu-settings] dialog.wcu-dialog{box-sizing:border-box;width:min(380px,calc(100vw - 32px));margin:auto;padding:20px 20px 16px;border:.5px solid var(--wcu-card-stroke);border-radius:var(--dsw-radius-xl,16px);background:var(--wcu-control);color:var(--wcu-fg);box-shadow:0 16px 48px rgba(0,0,0,.22)}
       [data-wincu-settings] dialog.wcu-dialog::backdrop{background:rgba(0,0,0,.32)}
       [data-wincu-settings] dialog.wcu-dialog p{margin:0;color:var(--wcu-fg);font-size:14px;line-height:1.6}
@@ -627,6 +640,12 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] button.wcu-primary{background:var(--wcu-primary);border-color:transparent;color:var(--wcu-primary-fg)}
       [data-wincu-settings] button.wcu-primary:hover:enabled{background:var(--wcu-primary);opacity:.86}
       [data-wincu-settings] button.wcu-small{height:28px;padding:0 10px;font-size:12px;border-radius:var(--dsw-radius-sm,8px)}
+      [data-wincu-settings] .wcu-update button.wcu-update-highlight{display:inline-flex;align-items:center;gap:4px;background:var(--wcu-upd-btn-bg);border:1px solid var(--wcu-upd-btn-border);color:var(--wcu-upd-btn-fg);font-weight:600;transition:none}
+      [data-wincu-settings] .wcu-update button.wcu-update-highlight:hover:enabled{background:var(--wcu-upd-btn-hover)}
+      [data-wincu-settings] .wcu-update-banner button.wcu-update-banner-cta,[data-wincu-settings] .wcu-update-banner a.wcu-update-banner-cta{margin-left:auto;display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 11px;border-radius:var(--dsw-radius-sm,8px);border:1px solid var(--wcu-upd-btn-border);background:var(--wcu-upd-btn-bg);color:var(--wcu-upd-btn-fg);font-size:12px;font-weight:600;text-decoration:none;cursor:pointer;transition:none}
+      [data-wincu-settings] .wcu-update-banner button.wcu-update-banner-cta:hover:enabled,[data-wincu-settings] .wcu-update-banner a.wcu-update-banner-cta:hover{background:var(--wcu-upd-btn-hover);text-decoration:none}
+      [data-wincu-settings] .wcu-update-banner button.wcu-update-banner-auto-btn{flex:none;height:26px;padding:0 10px;border-radius:var(--dsw-radius-sm,8px);border:1px solid var(--wcu-upd-auto-border);background:var(--wcu-upd-auto-bg);color:var(--wcu-upd-auto-fg);font-size:12px;font-weight:600;cursor:pointer;transition:none}
+      [data-wincu-settings] .wcu-update-banner button.wcu-update-banner-auto-btn:hover:enabled{background:var(--wcu-upd-auto-hover)}
       [data-wincu-settings] button:disabled,[data-wincu-settings] input:disabled,[data-wincu-settings] fieldset:disabled{opacity:.4;cursor:not-allowed}
       [data-wincu-settings] .wcu-control:focus-visible,[data-wincu-settings] button:focus-visible,[data-wincu-settings] input:focus-visible,[data-wincu-settings] summary:focus-visible{outline:2px solid var(--wcu-accent);outline-offset:2px}
       [data-wincu-settings] .wcu-reset-row{display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:6px;margin:10px 0 0;font-size:12px;color:var(--wcu-muted)}
@@ -1137,7 +1156,7 @@ window.__ModuleLoader__.load({
     // line that opens their extensions page, so the guide shows the address.
     const BROWSER_EXTENSION_ROUTE='/dsh-computer-use-win/api/browser-extension';
     const BROWSER_SIGNIN_ROUTE='/dsh-computer-use-win/api/browser-signin';
-    const EXTENSION_BROWSERS={edge:'Edge',chrome:'Chrome',brave:'Brave',chromium:'Chromium'};
+    const EXTENSION_BROWSERS={edge:'Edge',chrome:'Chrome',brave:'Brave',chromium:'Chromium',firefox:'Firefox'};
     // Decoupled foreground vs background poll controller (R3-06):
     // - Foreground requests and background polls have separate monotonic sequence counters.
     // - Polls never overlap and pause whenever any foreground GET/POST is active.
@@ -4577,9 +4596,10 @@ window.__ModuleLoader__.load({
         if(asked)return wrap('',h('span',{role:'status','data-wincu-update-result':asked},t(asked==='latest'?'updateLatest':'updateCheckFailed')));
         return wrap('',small(t('updateCheck'),{'data-wincu-update-check':true,title:fill(t('updateCurrent'),{version:PLUGIN_VERSION}),onClick:()=>{void checkNow();}}));
       }
-      if(state.phase==='available')return wrap('',state.source!=='help'
-        ?small(t('updateNow'),{'data-wincu-update-now':true,disabled:state.checking,title:fill(t('updateAvailable'),{version:state.latest}),onClick:()=>{void startUpdate();}})
-        :h('a',{className:'wcu-update-link',href:t('updateHelpUrl'),target:'_blank',rel:'noopener noreferrer',title:fill(t('updateAvailable'),{version:state.latest})+' · '+t('updateHow'),'data-wincu-update-help':true},t('updateNow')));
+      const updateArrow=()=>h('svg',{viewBox:'0 0 16 16','aria-hidden':true},h('path',{d:'M8 2.5v8m0 0l-3-3m3 3l3-3M3 13h10'}));
+      if(state.phase==='available')return wrap('available',state.source!=='help'
+        ?h('button',{key:'update-now',type:'button',className:'wcu-small wcu-update-highlight','data-wincu-update-now':true,disabled:state.checking,title:fill(t('updateAvailable'),{version:state.latest}),onClick:()=>{void startUpdate();}},updateArrow(),t('updateNow'))
+        :h('a',{key:'update-help',className:'wcu-update-link',href:t('updateHelpUrl'),target:'_blank',rel:'noopener noreferrer',title:fill(t('updateAvailable'),{version:state.latest})+' · '+t('updateHow'),'data-wincu-update-help':true},updateArrow(),t('updateNow')));
       if(state.phase==='updating')return wrap('',h('span',{className:'wcu-spinner','aria-hidden':true}),h('span',null,t('updateRunning')+(state.percent!=null?' '+state.percent+'%':'')));
       // What finishes it comes from the operation: a restart, a page reload, or
       // nothing. The dialog opens when an update the user started succeeds;
@@ -4719,12 +4739,30 @@ window.__ModuleLoader__.load({
         state.stopLate?h('p',{className:'wcu-update-progress-note','data-wincu-update-stop-late':true},t('updateStopLate')):null,
         state.stopUnsupported?h('p',{className:'wcu-update-progress-note','data-wincu-update-stop-unsupported':true},t('updateStopUnsupported')):null);
     }
-    // The one line below the title: the progress of an update, a step it needs
-    // from the user (a restart the plugin cannot run), or why it did not finish.
-    function UpdateNote({t}){
+    // Below the title: prominent dual-theme new-version banner (with auto-update
+    // guidance), active update progress, restart note, or failure hint.
+    function UpdateNote({t,autoUpdateOn=false,installable=true,canEditAutoUpdate=false,onEnableAutoUpdate}){
       const state=React.useSyncExternalStore(listener=>updateStore.subscribe(listener),()=>updateStore.state);
       if(state.phase==='updating')return h(UpdateProgress,{t,state});
       if(state.phase==='available'&&state.notice?.kind==='stopped')return h('p',{className:'wcu-update-note','data-wincu-update-note':'stopped',role:'status'},fill(t('updateStopped'),{version:state.notice.version??PLUGIN_VERSION}));
+      if(state.phase==='available'&&state.latest){
+        const canInstallInPlace=state.source!=='help';
+        const showAutoGuide=installable&&canInstallInPlace;
+        return h('div',{className:'wcu-update-note wcu-update-banner','data-wincu-update-note':'available',role:'status'},
+          h('div',{className:'wcu-update-banner-head'},
+            h('span',{className:'wcu-update-banner-dot','aria-hidden':true}),
+            h('span',{className:'wcu-update-banner-title'},fill(t('updateBannerTitle'),{version:state.latest})),
+            h('span',{className:'wcu-update-banner-ver'},fill(t('updateBannerVersions'),{current:PLUGIN_VERSION,latest:state.latest})),
+            canInstallInPlace
+              ?h('button',{type:'button',className:'wcu-update-banner-cta','data-wincu-update-banner-now':true,disabled:state.checking,onClick:()=>{void startUpdate();}},t('updateBannerNow'))
+              :h('a',{className:'wcu-update-banner-cta',href:t('updateHelpUrl'),target:'_blank',rel:'noopener noreferrer','data-wincu-update-banner-help':true},t('updateHow'))),
+          showAutoGuide&&h('div',{className:'wcu-update-banner-auto'},
+            autoUpdateOn
+              ?h('span',{'data-wincu-auto-update-enabled':true},t('updateAutoEnabled'))
+              :h(React.Fragment,null,
+                h('span',null,t('updateAutoGuide')),
+                canEditAutoUpdate&&typeof onEnableAutoUpdate==='function'&&h('button',{type:'button',className:'wcu-update-banner-auto-btn','data-wincu-enable-auto-update':true,onClick:()=>{onEnableAutoUpdate();}},t('updateAutoEnable')))));
+      }
       if(state.phase==='updated'&&state.restartRequired&&state.restartVia===null)return h('p',{className:'wcu-update-note','data-wincu-update-note':'restart'},t(state.runtime==='web'?'updateRestartWeb':'updateRestartDesktop'));
       // One plain sentence and the upgrade steps; pnpm's own message is in the tooltip.
       if(state.phase==='failed'&&!['OPERATION_BUSY','UPDATE_STATUS_UNKNOWN'].includes(state.failure?.code)){
@@ -4737,8 +4775,17 @@ window.__ModuleLoader__.load({
       return null;
     }
 
+    const summaryCss=`[data-wincu-summary-update]{display:inline-flex;align-items:center;margin-right:6px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:600;line-height:18px;background:#c2410c;color:#ffffff}body[data-ds-dark-theme] [data-wincu-summary-update]{background:#f59e0b;color:#1c1917}`;
+    function SummaryView({t}){
+      const state=React.useSyncExternalStore(listener=>updateStore.subscribe(listener),()=>updateStore.state);
+      return h('span',{'data-wincu-summary':true},
+        state.phase==='available'&&state.latest?h('style',null,summaryCss):null,
+        t('pluginDescription'),' ',
+        state.phase==='available'&&state.latest?h('span',{'data-wincu-summary-update':'available'},fill(t('updateSummaryBadge'),{version:state.latest})):null,
+        h('span',{style:{color:'var(--dsw-alias-label-link,#2563eb)'}},t('openSettings')));
+    }
     function Card({scope,t,savePatch,supportsSetting,resetSettings,userKeys,as='li',idPrefix='wincu',view,wide}) {
-      if(view==='summary')return h('span',{'data-wincu-summary':true},t('pluginDescription'),' ',h('span',{style:{color:'var(--dsw-alias-label-link,#2563eb)'}},t('openSettings')));
+      if(view==='summary')return h(SummaryView,{t});
       return h(SettingsGate,{scope,t,savePatch,supportsSetting,resetSettings,userKeys,as,idPrefix,wide});
     }
     function SettingsGate(props){
@@ -5438,7 +5485,7 @@ window.__ModuleLoader__.load({
           // right above this card, so the card shows only its version there.
           h('div',{className:'wcu-title-row'},!onPluginPage&&h('h2',null,t('title')),h('span',{className:'wcu-version','data-wincu-version':true},onPluginPage?fill(t('updateCurrent'),{version:PLUGIN_VERSION}):'v'+PLUGIN_VERSION),
             h('div',{className:'wcu-title-end'},h('button',{type:'button',className:'wcu-small','data-wincu-open-palette':true,title:t('cmdPaletteTitle')+' (Ctrl+Shift+K)',onClick:()=>{if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function'&&typeof CustomEvent==='function'){try{window.dispatchEvent(new CustomEvent(OPEN_PALETTE_EVENT));}catch{}}}},t('cmdPaletteTriggerBtn')),h(UpdateInline,{t,autoCheck:view.updateCheck!==false}),h(ReportButton,{t}),noteCompact&&h('div',{className:'wcu-header-actions','data-compact':true},h('a',{href:'https://github.com/Yu-tao-Li/dsh-computer-use-win',target:'_blank',rel:'noopener noreferrer',className:'wcu-project-icon',title:t('projectTitle'),'aria-label':t('projectTitle')},linkIcon('github'),h('span',null,'GitHub')),noteToggle))),
-          h(UpdateNote,{t}),
+          h(UpdateNote,{t,autoUpdateOn:Boolean(view.updateCheck&&view.autoUpdate),installable,canEditAutoUpdate:!disabled&&supportsSetting('updateCheck')&&supportsSetting('autoUpdate'),onEnableAutoUpdate:()=>{commit({updateCheck:true,autoUpdate:true});}}),
           !onPluginPage&&h('p',null,t('intro')),
           !writable&&h('p',{className:'wcu-notice',role:'status','data-tone':'error','data-wincu-readonly':true},t(available?'unavailable':'notLoaded')),
           Object.keys(defaults).some(key=>!supportsSetting(key))&&h('p',{className:'wcu-notice',role:'status','data-wincu-settings-restart':true},t('settingsRestartHint'))),

@@ -1,0 +1,1096 @@
+// CUWin Browser Connector 0.2.0 — Firefox MV3 Event Page.
+// Reuses the shared 0.2.0 access-policy, tab-access, session-store, diagnostics,
+// downloads, tab-groups, library, popup, and sidebar modules, while driving tabs
+// strictly through Mozilla WebExtensions APIs + static local content-agent.js
+// (zero chrome.debugger, zero eval, zero remote code execution).
+(() => {
+  const api = typeof globalThis.browser !== 'undefined' ? globalThis.browser : globalThis.chrome;
+  const HOST = 'com.dsh.computer_use';
+  const USER_STOP_MS = 10000;
+  const MAX_CONNECTED_HOSTS = 8;
+  const MAX_SHARED_CONTEXT_CHARS = 4000;
+  const CONTEXT_SEND_MENU_ID = 'dsh-send-context';
+  const HOST_IDENTITY_IMPERSONATION_RE = /(?:\b(?:windows\s+security|user\s+account\s+control|uac|microsoft\s+defender|system\s+administrator|administrator|nt\s+authority|trustedinstaller|chrome\s+security|edge\s+security|firefox\s+security)\b|windows\s*安全(?:中心)?|用户账户控制|微软安全(?:中心)?|系统管理员|超级管理员|(?:chrome|edge|firefox|浏览器)\s*安全)/i;
+  const HOST_IDENTITY_DSH_RESERVED_RE = /^(?:deepseek\s*harness|dsh)$/i;
+  const HOST_IDENTITY_UNSAFE_RE = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]|\uDB40[\uDC00-\uDC7F]/g;
+
+  const isPermittedUrl = globalThis.cuwinFirefoxPermittedUrl || ((address, blank = false) => {
+    if (blank && address === 'about:blank') return true;
+    try {
+      const u = new URL(address);
+      return (u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password;
+    } catch { return false; }
+  });
+
+  const getSessionStore = () => globalThis.dshSessionStore ?? null;
+  const getAccessPolicy = () => globalThis.dshAccessPolicy ?? null;
+  const getDiagnosticsLib = () => globalThis.dshDiagnosticsBuffer ?? null;
+
+  let port = null;
+  let retryMs = 1000;
+  let retryTimer = null;
+  let state = 'off';
+  let allowed = true;
+  let hostError = '';
+  let stoppedAt = 0;
+  let profile = '';
+  let userCanceledLock = false;
+  let hostDiag = null;
+  let primaryHostSessionId = '';
+  let connectedHosts = [];
+  let connectedHostsOverflow = 0;
+  let handoffState = { active: false, privacyCurtain: false };
+  let activeTabId = null;
+  let hostWorkflows = [];
+  const workingTabs = new Map(); // tabId -> { hostSessionId, lastAt, docVersion, origin, url, title }
+  const docVersions = new Map(); // tabId -> monotonic generation
+  const targetIds = new Map();   // tabId -> stable fx target id
+  const diagnosticsByTab = new Map();
+  const contextInboxPending = new Map();
+  const contextInboxConfirmed = [];
+  const reconnectWaiters = new Set();
+
+  const normalizeSid = (raw) => (typeof raw === 'string' && raw.trim() ? raw.trim().slice(0, 128) : 'default');
+  const getDocVersion = (tabId) => docVersions.get(tabId) ?? 1;
+  const bumpDocVersion = (tabId) => {
+    const next = (docVersions.get(tabId) ?? 0) + 1;
+    docVersions.set(tabId, next);
+    dshTabAccess.syncDocEpoch?.(tabId, next);
+    return next;
+  };
+  const targetIdFor = (tabId) => {
+    let tid = targetIds.get(tabId);
+    if (!tid) {
+      tid = `fx-tab-${tabId}`;
+      targetIds.set(tabId, tid);
+    }
+    return tid;
+  };
+  const tabIdFromTargetId = (targetId) => {
+    if (Number.isInteger(targetId)) return targetId;
+    if (typeof targetId === 'string') {
+      const m = /^fx-tab-(\d+)$/.exec(targetId);
+      if (m) return Number(m[1]);
+      if (/^\d+$/.test(targetId)) return Number(targetId);
+    }
+    return null;
+  };
+
+  function getDiagBuffer(tabId) {
+    const lib = getDiagnosticsLib();
+    if (!lib || !Number.isInteger(tabId)) return null;
+    let buf = diagnosticsByTab.get(tabId);
+    if (!buf) {
+      buf = lib.createDiagnosticsBuffer();
+      diagnosticsByTab.set(tabId, buf);
+      while (diagnosticsByTab.size > 64) {
+        const first = diagnosticsByTab.keys().next().value;
+        if (first === undefined) break;
+        diagnosticsByTab.delete(first);
+      }
+    }
+    return buf;
+  }
+
+  function sanitizeHostLabel(raw, maxLen) {
+    if (typeof raw !== 'string') return '';
+    const cleaned = raw.replace(HOST_IDENTITY_UNSAFE_RE, '').replace(/\s+/g, ' ').trim().slice(0, maxLen).trim();
+    if (!cleaned || HOST_IDENTITY_IMPERSONATION_RE.test(cleaned)) return '';
+    return cleaned;
+  }
+
+  function sanitizeConnectedHostsPayload(params) {
+    if (!params || typeof params !== 'object' || Array.isArray(params)) return { hosts: [], overflowCount: 0 };
+    const rawList = Array.isArray(params.hosts) ? params.hosts : (params.primary ? [params.primary] : []);
+    const out = [];
+    const seen = new Set();
+    for (const raw of rawList) {
+      if (out.length >= MAX_CONNECTED_HOSTS) break;
+      if (!raw || typeof raw !== 'object') continue;
+      const rawId = typeof raw.id === 'string' ? raw.id.trim().toLowerCase() : '';
+      const id = /^[a-z][a-z0-9-]{0,31}$/.test(rawId) ? rawId : 'wincu';
+      const cleanName = sanitizeHostLabel(raw.name, 32) || id;
+      const cleanShort = sanitizeHostLabel(raw.shortName, 16) || cleanName.slice(0, 16);
+      if (id !== 'dsh' && (HOST_IDENTITY_DSH_RESERVED_RE.test(cleanName) || HOST_IDENTITY_DSH_RESERVED_RE.test(cleanShort))) continue;
+      const role = raw.role === 'secondary' ? 'secondary' : (out.length === 0 ? 'primary' : 'secondary');
+      const hostSessionId = typeof raw.hostSessionId === 'string' && raw.hostSessionId.trim()
+        ? raw.hostSessionId.trim().slice(0, 128) : '';
+      const dedupeKey = hostSessionId || `${id}:${role}:${cleanName.toLowerCase()}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      out.push({ id, name: cleanName, shortName: cleanShort, custom: raw.custom === true, role, ...(hostSessionId ? { hostSessionId } : {}) });
+    }
+    const overflowCount = Number.isInteger(params.overflowCount) && params.overflowCount > 0
+      ? Math.min(params.overflowCount, 64) : Math.max(0, rawList.length - MAX_CONNECTED_HOSTS);
+    return { hosts: out, overflowCount };
+  }
+
+  function updateConnectedHosts(params) {
+    const { hosts, overflowCount } = sanitizeConnectedHostsPayload(params);
+    const nextPrimary = typeof params?.primary?.hostSessionId === 'string' && params.primary.hostSessionId.trim()
+      ? params.primary.hostSessionId.trim().slice(0, 128)
+      : (hosts.find(h => h.role === 'primary')?.hostSessionId || '');
+    if (nextPrimary) primaryHostSessionId = nextPrimary;
+    connectedHosts = hosts;
+    connectedHostsOverflow = overflowCount;
+    broadcastUiChange();
+  }
+
+  function clearConnectedHosts() {
+    primaryHostSessionId = '';
+    connectedHosts = [];
+    connectedHostsOverflow = 0;
+  }
+
+  function notifyReconnectWaiters(reason) {
+    for (const fn of [...reconnectWaiters]) {
+      try { fn(reason); } catch {}
+    }
+  }
+
+  function broadcastUiChange() {
+    api.runtime.sendMessage({ type: 'changed' }).catch(() => {});
+  }
+
+  function effectiveState() {
+    if (!allowed) return 'paused';
+    if (workingTabs.size > 0 && state === 'connected') return 'working';
+    return state;
+  }
+
+  function refreshBadge() {
+    const s = effectiveState();
+    const text = s === 'working' ? String(workingTabs.size)
+      : s === 'connected' ? ''
+      : s === 'paused' ? '||'
+      : s === 'waiting' ? '…'
+      : '!';
+    const color = s === 'working' ? '#2563eb'
+      : s === 'connected' ? '#16a34a'
+      : s === 'paused' ? '#ca8a04'
+      : s === 'waiting' ? '#64748b'
+      : '#b91c1c';
+    try {
+      api.action.setBadgeText({ text });
+      api.action.setBadgeBackgroundColor({ color });
+    } catch {}
+  }
+
+  function setState(next, errorMsg = '') {
+    state = next;
+    hostError = errorMsg || '';
+    refreshBadge();
+    broadcastUiChange();
+  }
+
+  function post(msg) {
+    if (!port) return false;
+    try {
+      port.postMessage(msg);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function emit(method, params) {
+    return post({ method, params });
+  }
+
+  async function grantedOptionalList() {
+    const names = ['bookmarks', 'history', 'sessions', 'topSites', 'downloads', 'notifications', 'tabGroups'];
+    const out = [];
+    for (const perm of names) {
+      try {
+        if (await api.permissions.contains({ permissions: [perm] })) out.push(perm);
+      } catch {}
+    }
+    return out;
+  }
+
+  async function sendHello() {
+    const manifest = api.runtime.getManifest();
+    const grantedOptionalPermissions = await grantedOptionalList();
+    post({
+      type: 'extension-hello',
+      id: api.runtime.id,
+      version: manifest.version || '0.2.0',
+      product: 'Firefox',
+      transport: 'webext',
+      profile,
+      tabPolicy: 1,
+      tieredAccess: 1,
+      taskBorrow: 1,
+      sessionPersistence: 1,
+      downloadTracking: grantedOptionalPermissions.includes('downloads') ? 1 : 0,
+      companionPanel: 1,
+      diagnosticsSummary: 1,
+      brokerMux: 1,
+      handoffSync: 1,
+      librarySearch: 1,
+      contextInbox: grantedOptionalPermissions.includes('contextMenus') ? 1 : 0,
+      trustedRedaction: 1,
+      pageOpsLevel: 2,
+      workflowRecording: 0,
+      workflowReplay: 0,
+      optionIntent: 1,
+      grantedOptionalPermissions,
+    });
+  }
+
+  function clearTabWorking(tabId) {
+    if (!workingTabs.has(tabId)) return;
+    workingTabs.delete(tabId);
+    void api.tabs.sendMessage(tabId, { __cuwinFx: 1, op: 'statusBanner', params: { show: false } }).catch(() => {});
+    refreshBadge();
+    broadcastUiChange();
+  }
+
+  function clearAllWorking() {
+    for (const tabId of [...workingTabs.keys()]) {
+      clearTabWorking(tabId);
+    }
+  }
+
+  async function userStop(source = 'popup') {
+    stoppedAt = Date.now();
+    userCanceledLock = true;
+    dshTabAccess.setCanceledByUserLock?.(true);
+    dshTabAccess.reset?.({ all: true });
+    clearAllWorking();
+    handoffState = { active: false, privacyCurtain: false };
+    emit('DSH.userStopped', { reason: source, at: stoppedAt });
+    refreshBadge();
+    broadcastUiChange();
+  }
+
+  async function setAllowed(next) {
+    allowed = Boolean(next);
+    await api.storage.local.set({ allowed }).catch(() => {});
+    if (!allowed) {
+      dshTabAccess.reset?.({ all: true });
+      clearAllWorking();
+      if (port) {
+        const old = port;
+        port = null;
+        try { old.disconnect(); } catch {}
+      }
+      dshBrowserTools.reconnectWhen(false);
+      setState('off');
+    } else {
+      userCanceledLock = false;
+      dshTabAccess.setCanceledByUserLock?.(false);
+      connect();
+    }
+  }
+
+  function scheduleReconnect() {
+    clearTimeout(retryTimer);
+    if (!allowed) return;
+    dshBrowserTools.reconnectWhen(true);
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      connect();
+    }, retryMs);
+    retryMs = Math.min(retryMs * 2, 15000);
+  }
+
+  function connect() {
+    if (!allowed || port) return;
+    clearTimeout(retryTimer);
+    retryTimer = null;
+    try {
+      port = api.runtime.connectNative(HOST);
+    } catch (err) {
+      port = null;
+      setState('off', String(err?.message || err || 'Native messaging host not found'));
+      scheduleReconnect();
+      return;
+    }
+    setState('waiting');
+    void sendHello();
+
+    port.onMessage.addListener((msg) => {
+      void handleNativeMessage(msg);
+    });
+    port.onDisconnect.addListener(() => {
+      const errMsg = api.runtime.lastError?.message || '';
+      port = null;
+      clearConnectedHosts();
+      dshTabAccess.reset?.({ volatileOnly: true });
+      clearAllWorking();
+      hostDiag = { state: 'off', stage: 'connect', reason: errMsg ? 'native_host_missing' : 'disconnected' };
+      setState('off', errMsg);
+      notifyReconnectWaiters('disconnected');
+      scheduleReconnect();
+    });
+  }
+
+  async function ensureContentAgent(tabId, frameId = 0) {
+    try {
+      const ping = await api.tabs.sendMessage(tabId, { __cuwinFx: 1, op: 'ping', params: {} }, { frameId });
+      if (ping?.ok) return true;
+    } catch {}
+    await api.scripting.executeScript({
+      target: { tabId, frameIds: [frameId] },
+      files: ['content-agent.js'],
+    });
+    return true;
+  }
+
+  async function runContentOp(tabId, op, params = {}, frameId = 0) {
+    await ensureContentAgent(tabId, frameId);
+    const resp = await api.tabs.sendMessage(tabId, { __cuwinFx: 1, op, params }, { frameId });
+    if (!resp || resp.ok !== true) {
+      const code = resp?.error?.code || 'CONTENT_ERROR';
+      const msg = resp?.error?.message || `Firefox content op ${op} failed`;
+      const err = new Error(msg.startsWith(code) ? msg : `${code}: ${msg}`);
+      err.code = code;
+      throw err;
+    }
+    return resp.result;
+  }
+
+  function isWriteFxMethod(method) {
+    return [
+      'FX.click', 'FX.doubleClick', 'FX.drag', 'FX.setValue', 'FX.typeText',
+      'FX.keypress', 'FX.navigate', 'FX.reload', 'FX.history', 'FX.batch',
+      'Target.createTarget', 'Target.closeTarget', 'DSH.startAuthorizedDownload',
+    ].includes(method);
+  }
+
+  async function authorizeTabAccess(tabId, sid, method) {
+    if (!allowed) throw Object.assign(new Error('BROWSER_CONTROL_PAUSED: Browser control is paused in the Firefox extension.'), { code: 'BROWSER_CONTROL_PAUSED' });
+    if (userCanceledLock) throw Object.assign(new Error('USER_CANCELED_LOCKED: Stopped by user; resume from the Firefox extension popup.'), { code: 'USER_CANCELED_LOCKED' });
+    if (Date.now() - stoppedAt < USER_STOP_MS) throw Object.assign(new Error('USER_STOPPED: Recently stopped by user.'), { code: 'USER_STOPPED' });
+
+    const tab = await api.tabs.get(tabId).catch(() => null);
+    if (!tab || tab.incognito) {
+      throw Object.assign(new Error('BROWSER_TAB_NOT_FOUND: Tab does not exist or is in a private window.'), { code: 'BROWSER_TAB_NOT_FOUND' });
+    }
+    if (!isPermittedUrl(tab.url, method === 'FX.navigate' || method === 'FX.state')) {
+      throw Object.assign(new Error(`RESTRICTED_PAGE: "${tab.url || ''}" cannot be controlled by the Firefox extension.`), { code: 'RESTRICTED_PAGE' });
+    }
+
+    const isWrite = isWriteFxMethod(method);
+    const isDownload = method === 'DSH.startAuthorizedDownload';
+    await dshTabAccess.requireTab(tabId, {
+      hostSessionId: sid,
+      isWrite,
+      isDownload,
+      tab,
+      checkOriginAttachCap: true,
+    });
+
+    const prev = workingTabs.get(tabId);
+    const nextInfo = {
+      hostSessionId: sid,
+      lastAt: Date.now(),
+      docVersion: getDocVersion(tabId),
+      origin: (() => { try { return new URL(tab.url).origin; } catch { return ''; } })(),
+      url: tab.url || '',
+      title: tab.title || '',
+    };
+    workingTabs.set(tabId, nextInfo);
+    if (!prev) {
+      refreshBadge();
+      broadcastUiChange();
+    }
+    const label = connectedHosts.find(h => h.hostSessionId === sid)?.name
+      || connectedHosts[0]?.name
+      || 'CUWin';
+    void runContentOp(tabId, 'statusBanner', { show: true, text: `${label} 正在操作当前页面` }).catch(() => {});
+    return tab;
+  }
+
+  async function listAccessibleTargets(_sid) {
+    const allTabs = await api.tabs.query({}).catch(() => []);
+    const targetInfos = [];
+    for (const tab of allTabs) {
+      if (!tab || tab.incognito || !Number.isInteger(tab.id)) continue;
+      if (!isPermittedUrl(tab.url, false)) continue;
+      targetInfos.push({
+        targetId: targetIdFor(tab.id),
+        tabId: tab.id,
+        windowId: tab.windowId,
+        type: 'page',
+        title: String(tab.title || '').slice(0, 200),
+        url: String(tab.url || ''),
+        active: Boolean(tab.active),
+        attached: workingTabs.has(tab.id),
+        documentVersion: getDocVersion(tab.id),
+      });
+    }
+    return targetInfos;
+  }
+
+  async function waitTabLoad(tabId, timeoutMs = 15000, expectedUrl = '') {
+    const expectRealPage = Boolean(expectedUrl && expectedUrl !== 'about:blank');
+    const isReady = (t) => Boolean(t && t.status === 'complete' && (!expectRealPage || (t.url && t.url !== 'about:blank')));
+    const initial = await api.tabs.get(tabId).catch(() => null);
+    if (isReady(initial)) return initial;
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (t) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        clearInterval(poller);
+        api.tabs.onUpdated.removeListener(onUpd);
+        resolve(t);
+      };
+      const onUpd = (id, info, updatedTab) => {
+        if (id !== tabId) return;
+        if (isReady(updatedTab) || (info.status === 'complete' && (!expectRealPage || (updatedTab?.url && updatedTab.url !== 'about:blank')))) {
+          finish(updatedTab);
+        }
+      };
+      const poller = setInterval(async () => {
+        const cur = await api.tabs.get(tabId).catch(() => null);
+        if (!cur || isReady(cur)) finish(cur);
+      }, 150);
+      const timer = setTimeout(async () => finish(await api.tabs.get(tabId).catch(() => null)), timeoutMs);
+      api.tabs.onUpdated.addListener(onUpd);
+    });
+  }
+
+  async function handleRpc(msg) {
+    const { id, method, params = {} } = msg;
+    const sid = normalizeSid(msg.hostSessionId);
+    const reply = (payload) => post({ id, ...payload });
+
+    if (method === 'DSH.hostIdentity') {
+      updateConnectedHosts(params);
+      return id !== undefined ? reply({ result: { ok: true } }) : undefined;
+    }
+    if (method === 'DSH.handoffState') {
+      handoffState = params && typeof params === 'object' ? { ...params } : { active: false, privacyCurtain: false };
+      broadcastUiChange();
+      api.runtime.sendMessage({ type: 'handoff-state-changed', state: handoffState }).catch(() => {});
+      return id !== undefined ? reply({ result: { ok: true } }) : undefined;
+    }
+    if (method === 'DSH.workflowsCatalog' || method === 'DSH.workflowsUpdated' || method === 'DSH.workflowsSync') {
+      if (Array.isArray(params?.workflows)) hostWorkflows = params.workflows.slice(0, 64);
+      broadcastUiChange();
+      return id !== undefined ? reply({ result: { ok: true } }) : undefined;
+    }
+
+    try {
+      let result;
+      switch (method) {
+        case 'Browser.getVersion': {
+          result = {
+            protocolVersion: 'webext-0.2.0',
+            product: 'Firefox',
+            revision: '',
+            userAgent: navigator.userAgent,
+            jsVersion: '',
+            transport: 'webext',
+          };
+          break;
+        }
+        case 'Target.setDiscoverTargets': {
+          result = {};
+          break;
+        }
+        case 'Target.getTargets': {
+          result = { targetInfos: await listAccessibleTargets(sid) };
+          break;
+        }
+        case 'Target.getTargetInfo': {
+          const tabId = tabIdFromTargetId(params.targetId);
+          const tab = Number.isInteger(tabId) ? await api.tabs.get(tabId).catch(() => null) : null;
+          if (!tab) throw Object.assign(new Error('BROWSER_TAB_NOT_FOUND: Target tab not found.'), { code: 'BROWSER_TAB_NOT_FOUND' });
+          result = {
+            targetInfo: {
+              targetId: targetIdFor(tab.id),
+              tabId: tab.id,
+              type: 'page',
+              title: String(tab.title || '').slice(0, 200),
+              url: String(tab.url || ''),
+              attached: workingTabs.has(tab.id),
+              documentVersion: getDocVersion(tab.id),
+            },
+          };
+          break;
+        }
+        case 'Target.createTarget': {
+          if (!allowed) throw Object.assign(new Error('BROWSER_CONTROL_PAUSED: Browser control is paused.'), { code: 'BROWSER_CONTROL_PAUSED' });
+          if (userCanceledLock) throw Object.assign(new Error('USER_CANCELED_LOCKED: Stopped by user.'), { code: 'USER_CANCELED_LOCKED' });
+          const targetUrl = typeof params.url === 'string' && params.url.trim() ? params.url.trim() : 'about:blank';
+          if (!isPermittedUrl(targetUrl, true)) {
+            throw Object.assign(new Error(`RESTRICTED_PAGE: Refused to open "${targetUrl}".`), { code: 'RESTRICTED_PAGE' });
+          }
+          const created = await api.tabs.create({ url: targetUrl, active: params.background !== true });
+          if (!created || !Number.isInteger(created.id)) {
+            throw new Error('Failed to create Firefox tab');
+          }
+          dshTabAccess.created?.(created.id, sid);
+          bumpDocVersion(created.id);
+          if (targetUrl !== 'about:blank') {
+            await waitTabLoad(created.id, 15000, targetUrl);
+          }
+          const latest = await api.tabs.get(created.id).catch(() => created);
+          result = {
+            targetId: targetIdFor(created.id),
+            tabId: created.id,
+            url: latest?.url || targetUrl,
+            title: latest?.title || '',
+          };
+          break;
+        }
+        case 'Target.activateTarget':
+        case 'DSH.focusTab': {
+          const tabId = tabIdFromTargetId(params.targetId ?? params.tabId);
+          if (!Number.isInteger(tabId)) throw new Error('INVALID_ARGUMENTS: targetId/tabId required');
+          const tab = await authorizeTabAccess(tabId, sid, method);
+          await api.tabs.update(tabId, { active: true });
+          if (Number.isInteger(tab.windowId)) {
+            await api.windows.update(tab.windowId, { focused: true }).catch(() => {});
+          }
+          result = { ok: true, focused: true, tabId };
+          break;
+        }
+        case 'Target.closeTarget': {
+          const tabId = tabIdFromTargetId(params.targetId ?? params.tabId);
+          if (!Number.isInteger(tabId)) throw new Error('INVALID_ARGUMENTS: targetId required');
+          const isOwned = dshTabAccess.isClosableOwnedTab?.(tabId, sid) || dshTabAccess.isOwnedTab?.(tabId, sid);
+          if (!isOwned) await authorizeTabAccess(tabId, sid, method);
+          clearTabWorking(tabId);
+          dshTabAccess.closed?.(tabId);
+          await api.tabs.remove(tabId);
+          result = { success: true };
+          break;
+        }
+        case 'Target.detachFromTarget': {
+          const tabId = tabIdFromTargetId(params.targetId ?? params.tabId);
+          if (Number.isInteger(tabId)) {
+            clearTabWorking(tabId);
+            dshTabAccess.detached?.(tabId);
+          }
+          result = {};
+          break;
+        }
+        case 'DSH.requestTabBorrow': {
+          if (typeof dshTabAccess.requestTabBorrow === 'function') {
+            result = await dshTabAccess.requestTabBorrow({ ...params, hostSessionId: sid });
+          } else {
+            result = { ok: false, error: 'UNSUPPORTED' };
+          }
+          break;
+        }
+        case 'DSH.returnTaskTabs': {
+          if (typeof dshTabAccess.returnTaskTabs === 'function') {
+            result = await dshTabAccess.returnTaskTabs({ ...params, hostSessionId: sid });
+          } else {
+            result = { ok: true, returned: [] };
+          }
+          break;
+        }
+        case 'DSH.diagnosticsSummary': {
+          const tabId = tabIdFromTargetId(params.targetId ?? params.tabId);
+          const buf = Number.isInteger(tabId) ? getDiagBuffer(tabId) : null;
+          result = {
+            ok: true,
+            transport: 'webext',
+            product: 'Firefox',
+            version: api.runtime.getManifest().version || '0.2.0',
+            state: effectiveState(),
+            connectedHosts,
+            workingTabs: workingTabs.size,
+            summary: buf?.snapshot?.() ?? null,
+          };
+          break;
+        }
+        case 'DSH.userSharedContext': {
+          const items = contextInboxConfirmed.splice(0, contextInboxConfirmed.length);
+          result = { ok: true, items };
+          break;
+        }
+        case 'DSH.findInLibrary': {
+          if (globalThis.dshLibraryRequests?.handle) {
+            result = await globalThis.dshLibraryRequests.handle(params, () => Boolean(allowed && port));
+          } else {
+            result = { status: 'unavailable' };
+          }
+          break;
+        }
+        case 'DSH.startAuthorizedDownload': {
+          if (!(await api.permissions.contains({ permissions: ['downloads'] }))) {
+            throw Object.assign(new Error('PERMISSION_REQUIRED: downloads permission is not granted in Firefox extension.'), { code: 'PERMISSION_REQUIRED' });
+          }
+          const dlUrl = String(params.url || '');
+          if (!isPermittedUrl(dlUrl)) throw Object.assign(new Error('INVALID_ARGUMENTS: permitted http/https url required'), { code: 'INVALID_ARGUMENTS' });
+          const dlId = await api.downloads.download({
+            url: dlUrl,
+            ...(typeof params.filename === 'string' && params.filename ? { filename: params.filename } : {}),
+            saveAs: false,
+          });
+          result = { ok: true, downloadId: dlId };
+          break;
+        }
+        case 'FX.navigate': {
+          const tabId = tabIdFromTargetId(params.targetId ?? params.tabId);
+          const url = String(params.url || '').trim();
+          if (!Number.isInteger(tabId) || !isPermittedUrl(url)) {
+            throw Object.assign(new Error('INVALID_ARGUMENTS: valid tabId and http/https url required'), { code: 'INVALID_ARGUMENTS' });
+          }
+          await authorizeTabAccess(tabId, sid, method);
+          await api.tabs.update(tabId, { url });
+          await waitTabLoad(tabId, Number(params.timeoutMs) || 15000, url);
+          bumpDocVersion(tabId);
+          const updated = await api.tabs.get(tabId).catch(() => null);
+          result = { ok: true, tabId, url: updated?.url || url, title: updated?.title || '' };
+          break;
+        }
+        case 'FX.reload': {
+          const tabId = tabIdFromTargetId(params.targetId ?? params.tabId);
+          if (!Number.isInteger(tabId)) throw new Error('INVALID_ARGUMENTS: tabId required');
+          await authorizeTabAccess(tabId, sid, method);
+          await api.tabs.reload(tabId, { bypassCache: params.ignoreCache === true });
+          await waitTabLoad(tabId, 15000);
+          bumpDocVersion(tabId);
+          const updated = await api.tabs.get(tabId).catch(() => null);
+          result = { ok: true, tabId, url: updated?.url || '', title: updated?.title || '' };
+          break;
+        }
+        case 'FX.history': {
+          const tabId = tabIdFromTargetId(params.targetId ?? params.tabId);
+          if (!Number.isInteger(tabId)) throw new Error('INVALID_ARGUMENTS: tabId required');
+          await authorizeTabAccess(tabId, sid, method);
+          const delta = Number(params.delta) || -1;
+          if (delta < 0) await api.tabs.goBack(tabId);
+          else await api.tabs.goForward(tabId);
+          await waitTabLoad(tabId, 10000);
+          bumpDocVersion(tabId);
+          const updated = await api.tabs.get(tabId).catch(() => null);
+          result = { ok: true, tabId, url: updated?.url || '', title: updated?.title || '' };
+          break;
+        }
+        case 'FX.screenshot': {
+          const tabId = tabIdFromTargetId(params.targetId ?? params.tabId);
+          if (!Number.isInteger(tabId)) throw new Error('INVALID_ARGUMENTS: tabId required');
+          const tab = await authorizeTabAccess(tabId, sid, method);
+          const format = params.format === 'jpeg' ? 'jpeg' : 'png';
+          const quality = format === 'jpeg' ? (Number(params.quality) || 85) : undefined;
+          let dataUrl = '';
+          try {
+            if (typeof api.tabs.captureTab === 'function') {
+              dataUrl = await api.tabs.captureTab(tabId, { format, ...(quality ? { quality } : {}) });
+            } else {
+              if (!tab.active) await api.tabs.update(tabId, { active: true });
+              dataUrl = await api.tabs.captureVisibleTab(tab.windowId, { format, ...(quality ? { quality } : {}) });
+            }
+          } catch (capErr) {
+            const rawMsg = String(capErr?.message || capErr || '');
+            if (/activeTab|host permission|<all_urls>/i.test(rawMsg)) {
+              throw Object.assign(
+                new Error('PERMISSION_REQUIRED: Firefox requires site access permission (or clicking the CUWin extension toolbar button on this tab) to capture tab screenshots.'),
+                { code: 'PERMISSION_REQUIRED' },
+              );
+            }
+            throw capErr;
+          }
+          const base64 = String(dataUrl || '').replace(/^data:image\/[a-z]+;base64,/, '');
+          const st = await runContentOp(tabId, 'state', {}).catch(() => null);
+          result = {
+            data: base64,
+            format,
+            viewport: st?.viewport || null,
+            url: tab.url || '',
+            title: tab.title || '',
+          };
+          break;
+        }
+        case 'FX.frames': {
+          const tabId = tabIdFromTargetId(params.targetId ?? params.tabId);
+          if (!Number.isInteger(tabId)) throw new Error('INVALID_ARGUMENTS: tabId required');
+          await authorizeTabAccess(tabId, sid, method);
+          const allFrames = typeof api.webNavigation?.getAllFrames === 'function'
+            ? (await api.webNavigation.getAllFrames({ tabId }).catch(() => [])) || []
+            : [{ frameId: 0, parentFrameId: -1, url: (await api.tabs.get(tabId)).url }];
+          result = {
+            frames: allFrames
+              .filter(f => isPermittedUrl(f.url, true))
+              .map(f => ({ frameId: f.frameId, parentFrameId: f.parentFrameId, url: f.url })),
+          };
+          break;
+        }
+        case 'FX.state':
+        case 'FX.outline':
+        case 'FX.content':
+        case 'FX.find':
+        case 'FX.click':
+        case 'FX.doubleClick':
+        case 'FX.move':
+        case 'FX.drag':
+        case 'FX.setValue':
+        case 'FX.typeText':
+        case 'FX.keypress':
+        case 'FX.scroll':
+        case 'FX.focus':
+        case 'FX.expect':
+        case 'FX.settle': {
+          const tabId = tabIdFromTargetId(params.targetId ?? params.tabId);
+          if (!Number.isInteger(tabId)) throw new Error('INVALID_ARGUMENTS: targetId/tabId required');
+          await authorizeTabAccess(tabId, sid, method);
+          const op = method.slice(3);
+          const frameId = Number.isInteger(params.frameId) ? params.frameId : 0;
+          result = await runContentOp(tabId, op, params, frameId);
+          break;
+        }
+        case 'FX.batch': {
+          const tabId = tabIdFromTargetId(params.targetId ?? params.tabId);
+          if (!Number.isInteger(tabId)) throw new Error('INVALID_ARGUMENTS: targetId/tabId required');
+          const steps = Array.isArray(params.steps) ? params.steps : [];
+          if (!steps.length || steps.length > 30) throw new Error('INVALID_ARGUMENTS: steps must contain 1..30 items');
+          await authorizeTabAccess(tabId, sid, method);
+          const frameId = Number.isInteger(params.frameId) ? params.frameId : 0;
+          const out = [];
+          for (let i = 0; i < steps.length; i += 1) {
+            const st = steps[i];
+            if (!st || typeof st.op !== 'string') throw new Error(`INVALID_ARGUMENTS: step ${i + 1} missing op`);
+            const stepRes = await runContentOp(tabId, st.op, st.params || {}, Number.isInteger(st.frameId) ? st.frameId : frameId);
+            out.push({ step: i + 1, op: st.op, result: stepRes });
+            if (st.op === 'expect' && stepRes?.passed === false) {
+              throw Object.assign(new Error(`EXPECT_FAILED: stopped at step ${i + 1}`), { code: 'EXPECT_FAILED' });
+            }
+          }
+          result = { ok: true, results: out };
+          break;
+        }
+        default:
+          throw Object.assign(new Error(`UNSUPPORTED_OPERATION: "${method}" is not supported by Firefox WebExtension connector.`), { code: 'UNSUPPORTED_OPERATION' });
+      }
+      if (id !== undefined) reply({ result });
+    } catch (err) {
+      const code = err?.code || 'FX_ERROR';
+      const message = String(err?.message || err || 'Unknown Firefox extension error');
+      if (id !== undefined) {
+        reply({ error: { code, message } });
+      }
+    }
+  }
+
+  async function handleNativeMessage(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'state') {
+      hostDiag = msg.diag || hostDiag;
+      if (msg.state === 'connected') {
+        retryMs = 1000;
+        dshBrowserTools.reconnectWhen(false);
+        setState('connected');
+        notifyReconnectWaiters('connected');
+      } else if (msg.state === 'waiting') {
+        clearConnectedHosts();
+        setState('waiting', msg.error || '');
+      } else {
+        clearConnectedHosts();
+        clearAllWorking();
+        setState('off', msg.error || '');
+      }
+      return;
+    }
+    if (typeof msg.method === 'string') {
+      await handleRpc(msg);
+    }
+  }
+
+  function buildStatusPayload() {
+    const manifest = api.runtime.getManifest();
+    const policy = getAccessPolicy();
+    const policySnap = policy?.getPolicy?.() ?? { mode: 'balanced', trustedOrigins: [] };
+    const s = effectiveState();
+    return {
+      state: s,
+      allowed,
+      version: manifest.version || '0.2.0',
+      product: 'Firefox',
+      transport: 'webext',
+      tabs: [...workingTabs.keys()],
+      error: hostError,
+      hostDiag,
+      userCanceledLock,
+      policyMode: policySnap.mode || 'balanced',
+      effectiveMode: policy?.getEffectiveMode?.(primaryHostSessionId || 'default') || policySnap.mode || 'balanced',
+      circuit: policy?.getCircuitState?.(primaryHostSessionId || 'default') || null,
+      connectedHosts,
+      connectedHostsOverflow,
+      handoff: handoffState,
+      recording: null,
+    };
+  }
+
+  async function buildCompanionStatus() {
+    const base = buildStatusPayload();
+    const policy = getAccessPolicy();
+    const borrowed = dshTabAccess.listBorrowedTabs?.() ?? [];
+    const pendingBorrows = dshTabAccess.listPendingBorrows?.() ?? [];
+    return {
+      ...base,
+      ok: true,
+      policy: policy?.getPolicy?.() ?? { mode: base.policyMode, trustedOrigins: [] },
+      borrowedTabs: borrowed,
+      pendingBorrows,
+      borrowPending: pendingBorrows,
+      workflows: hostWorkflows,
+      contextInboxCount: contextInboxPending.size,
+      activeTabId,
+    };
+  }
+
+  const TRUSTED_UI_TYPES = new Set([
+    'status', 'reconnect-now', 'companion-status', 'focusWorkingTab',
+    'allow', 'resume-after-cancel', 'stop',
+    'policy-get', 'policy-set-mode', 'policy-add-trusted-origin',
+    'policy-revoke-trusted-origin', 'policy-revoke-all-trusted-origins',
+    'policy-reset-circuit-breaker',
+    'tab-borrow-list', 'tab-borrow-approve', 'tab-borrow-deny', 'tab-borrow-return',
+    'handoff-get', 'handoff-action',
+    'context-inbox-list', 'context-inbox-send', 'context-inbox-discard',
+    'downloads-list', 'diagnostics-get',
+  ]);
+
+  async function handleUiMessage(message, sender) {
+    const popupUrl = api.runtime.getURL('popup.html');
+    const panelUrl = api.runtime.getURL('library.html');
+    const senderUrl = String(sender?.url || '');
+    if (sender?.id !== api.runtime.id || (!senderUrl.startsWith(popupUrl) && !senderUrl.startsWith(panelUrl))) {
+      return { ok: false, error: 'UNTRUSTED_SENDER' };
+    }
+    const policy = getAccessPolicy();
+    switch (message.type) {
+      case 'status':
+        return buildStatusPayload();
+      case 'companion-status':
+        return await buildCompanionStatus();
+      case 'allow':
+        await setAllowed(Boolean(message.value));
+        return buildStatusPayload();
+      case 'stop':
+        await userStop(senderUrl.startsWith(popupUrl) ? 'popup' : 'side_panel');
+        return buildStatusPayload();
+      case 'resume-after-cancel':
+        userCanceledLock = false;
+        dshTabAccess.setCanceledByUserLock?.(false);
+        refreshBadge();
+        if (allowed && !port) connect();
+        return buildStatusPayload();
+      case 'reconnect-now': {
+        if (!allowed) return { ...buildStatusPayload(), ok: false, connected: false, error: 'BROWSER_CONTROL_PAUSED' };
+        if (userCanceledLock) return { ...buildStatusPayload(), ok: false, connected: false, error: 'USER_CANCELED_LOCKED' };
+        retryMs = 1000;
+        if (port && (state === 'connected' || state === 'working')) {
+          return { ...buildStatusPayload(), ok: true, connected: true };
+        }
+        const waiter = new Promise((resolve) => {
+          const timer = setTimeout(() => { reconnectWaiters.delete(done); resolve('timeout'); }, 800);
+          const done = (r) => { clearTimeout(timer); reconnectWaiters.delete(done); resolve(r); };
+          reconnectWaiters.add(done);
+        });
+        if (port) {
+          if (!post({ type: 'reconnect-now' })) {
+            const old = port; port = null;
+            try { old.disconnect(); } catch {}
+            connect();
+          }
+        } else {
+          connect();
+        }
+        await waiter;
+        const payload = buildStatusPayload();
+        const connected = Boolean(port && (payload.state === 'connected' || payload.state === 'working'));
+        return { ...payload, ok: connected, connected };
+      }
+      case 'focusWorkingTab': {
+        const targetId = Number.isInteger(message.tabId) ? message.tabId : [...workingTabs.keys()][0];
+        if (!Number.isInteger(targetId)) return { ok: false, error: 'NO_WORKING_TAB' };
+        const tab = await api.tabs.update(targetId, { active: true }).catch(() => null);
+        if (!tab) return { ok: false, error: 'TAB_FOCUS_FAILED' };
+        if (Number.isInteger(tab.windowId)) await api.windows.update(tab.windowId, { focused: true }).catch(() => {});
+        return { ok: true, focused: true, tabId: targetId };
+      }
+      case 'policy-get':
+        return {
+          ok: true,
+          policy: policy?.getPolicy?.() ?? { mode: 'balanced', trustedOrigins: [] },
+          effectiveMode: policy?.getEffectiveMode?.(primaryHostSessionId || 'default') || 'balanced',
+          circuit: policy?.getCircuitState?.(primaryHostSessionId || 'default') || null,
+        };
+      case 'policy-set-mode':
+        if (policy?.setMode) await policy.setMode(message.mode);
+        if (message.mode === 'strict') dshTabAccess.revokeOriginGrant?.({});
+        broadcastUiChange();
+        return { ok: true, policy: policy?.getPolicy?.() };
+      case 'policy-add-trusted-origin':
+        if (policy?.addTrustedOrigin) await policy.addTrustedOrigin(message.origin, message.ttlMs);
+        broadcastUiChange();
+        return { ok: true, policy: policy?.getPolicy?.() };
+      case 'policy-revoke-trusted-origin':
+        if (policy?.revokeTrustedOrigin) await policy.revokeTrustedOrigin(message.origin);
+        broadcastUiChange();
+        return { ok: true, policy: policy?.getPolicy?.() };
+      case 'policy-revoke-all-trusted-origins':
+        if (policy?.revokeAllTrustedOrigins) await policy.revokeAllTrustedOrigins();
+        broadcastUiChange();
+        return { ok: true, policy: policy?.getPolicy?.() };
+      case 'policy-reset-circuit-breaker':
+        if (policy?.resetCircuitBreaker) await policy.resetCircuitBreaker(primaryHostSessionId || 'default');
+        broadcastUiChange();
+        return { ok: true, policy: policy?.getPolicy?.() };
+      case 'tab-borrow-list':
+        return {
+          ok: true,
+          borrowedTabs: dshTabAccess.listBorrowedTabs?.() ?? [],
+          pendingBorrows: dshTabAccess.listPendingBorrows?.() ?? [],
+        };
+      case 'tab-borrow-approve':
+        return (await dshTabAccess.approveTabBorrow?.({ requestId: message.requestId, tabIds: message.tabIds }, sender)) ?? { ok: false };
+      case 'tab-borrow-deny':
+        return (await dshTabAccess.denyTabBorrow?.({ requestId: message.requestId }, sender)) ?? { ok: false };
+      case 'tab-borrow-return':
+        return (await dshTabAccess.returnTaskTabs?.({ tabIds: message.tabIds, all: message.all })) ?? { ok: true };
+      case 'handoff-get':
+        return { ok: true, handoff: handoffState };
+      case 'handoff-action': {
+        const op = String(message.op || '');
+        const delivered = emit('DSH.handoffAction', {
+          handoffId: message.handoffId,
+          revision: message.revision,
+          op,
+          source: senderUrl.startsWith(popupUrl) ? 'popup' : 'sidepanel',
+          at: Date.now(),
+        });
+        return { ok: delivered || op === 'stop', delivered };
+      }
+      case 'context-inbox-list':
+        return { ok: true, items: [...contextInboxPending.values()] };
+      case 'context-inbox-send': {
+        const item = contextInboxPending.get(message.id);
+        if (!item) return { ok: false, error: 'CONTEXT_ITEM_NOT_FOUND' };
+        const shared = { ...item, text: String(item.text || '').slice(0, MAX_SHARED_CONTEXT_CHARS), untrustedPageText: true, sharedAt: Date.now() };
+        if (!emit('DSH.userSharedContext', shared)) return { ok: false, error: 'DSH_DISCONNECTED' };
+        contextInboxPending.delete(message.id);
+        contextInboxConfirmed.push(shared);
+        api.runtime.sendMessage({ type: 'context-inbox-changed' }).catch(() => {});
+        return { ok: true, shared };
+      }
+      case 'context-inbox-discard':
+        contextInboxPending.delete(message.id);
+        api.runtime.sendMessage({ type: 'context-inbox-changed' }).catch(() => {});
+        return { ok: true };
+      case 'downloads-list':
+        return { ok: true, records: globalThis.dshDownloadTracker?.list?.() ?? [] };
+      case 'diagnostics-get': {
+        const tabId = Number.isInteger(message.tabId) ? message.tabId : [...workingTabs.keys()][0];
+        return {
+          ok: true,
+          summary: {
+            category: state === 'connected' || state === 'working' ? 'healthy' : (state === 'waiting' ? 'waiting_for_host' : 'native_host_disconnected'),
+            state: effectiveState(),
+            transport: 'webext',
+            product: 'Firefox',
+            version: api.runtime.getManifest().version || '0.2.0',
+            hostDiag,
+            connectedHosts,
+            buffer: Number.isInteger(tabId) ? getDiagBuffer(tabId)?.snapshot?.() ?? null : null,
+          },
+        };
+      }
+      default:
+        return { ok: false, error: 'INVALID_SCHEMA' };
+    }
+  }
+
+  api.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (!message || typeof message !== 'object' || !TRUSTED_UI_TYPES.has(message.type)) return false;
+    handleUiMessage(message, sender).then(
+      (res) => sendResponse(res),
+      (err) => sendResponse({ ok: false, error: err?.code || err?.message || 'UI_ERROR' }),
+    );
+    return true;
+  });
+
+  api.tabs.onRemoved.addListener((tabId) => {
+    clearTabWorking(tabId);
+    docVersions.delete(tabId);
+    targetIds.delete(tabId);
+    diagnosticsByTab.delete(tabId);
+    if (activeTabId === tabId) activeTabId = null;
+    emit('Target.targetDestroyed', { targetId: `fx-tab-${tabId}` });
+  });
+
+  api.tabs.onActivated.addListener((info) => {
+    activeTabId = info.tabId;
+  });
+
+  api.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (changeInfo.url || changeInfo.status === 'loading') {
+      bumpDocVersion(tabId);
+    }
+    if (workingTabs.has(tabId) && changeInfo.url) {
+      const prev = workingTabs.get(tabId);
+      const nextOrigin = (() => { try { return new URL(changeInfo.url).origin; } catch { return ''; } })();
+      if (!isPermittedUrl(changeInfo.url) || (prev?.origin && nextOrigin && prev.origin !== nextOrigin && !dshTabAccess.isOwnedTab?.(tabId, prev.hostSessionId))) {
+        clearTabWorking(tabId);
+      }
+    }
+    if (tab && !tab.incognito && (changeInfo.title || changeInfo.url) && isPermittedUrl(tab.url, false)) {
+      emit('Target.targetInfoChanged', {
+        targetInfo: {
+          targetId: targetIdFor(tabId),
+          tabId,
+          type: 'page',
+          title: String(tab.title || '').slice(0, 200),
+          url: String(tab.url || ''),
+          attached: workingTabs.has(tabId),
+          documentVersion: getDocVersion(tabId),
+        },
+      });
+    }
+  });
+
+  // Initialize persisted state, shared managers, and native connection.
+  (async () => {
+    try {
+      const stored = await api.storage.local.get(['allowed', 'profileId']);
+      allowed = stored.allowed !== false;
+      if (typeof stored.profileId === 'string' && stored.profileId) {
+        profile = stored.profileId;
+      } else {
+        profile = `fx-${crypto.randomUUID ? crypto.randomUUID().slice(0, 12) : Math.random().toString(36).slice(2, 14)}`;
+        await api.storage.local.set({ profileId: profile }).catch(() => {});
+      }
+    } catch {
+      allowed = true;
+      profile = `fx-${Math.random().toString(36).slice(2, 14)}`;
+    }
+    try { await getSessionStore()?.load?.(); } catch {}
+    try { await getAccessPolicy()?.load?.(); } catch {}
+    dshTabAccess.onRevoke?.((tabId) => clearTabWorking(tabId));
+    dshBrowserTools.installReconnect(() => {
+      if (allowed && !port) connect();
+    });
+    if (api.contextMenus) {
+      api.contextMenus.onClicked.addListener((info, tab) => {
+        if (info.menuItemId !== CONTEXT_SEND_MENU_ID || !tab || tab.incognito || !isPermittedUrl(tab.url)) return;
+        const snippet = String(info.selectionText || tab.title || '').slice(0, MAX_SHARED_CONTEXT_CHARS);
+        const id = `ctx-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        contextInboxPending.set(id, {
+          id,
+          origin: new URL(tab.url).origin,
+          title: String(tab.title || '').slice(0, 160),
+          url: String(tab.url || '').slice(0, 512),
+          text: snippet,
+          hasSelection: Boolean(info.selectionText),
+          truncated: String(info.selectionText || '').length > MAX_SHARED_CONTEXT_CHARS,
+          source: 'context_menu',
+        });
+        api.runtime.sendMessage({ type: 'context-inbox-changed' }).catch(() => {});
+        try { void api.sidebarAction?.open?.(); } catch {}
+      });
+    }
+    refreshBadge();
+    if (allowed) connect();
+  })();
+})();

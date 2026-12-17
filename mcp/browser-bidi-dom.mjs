@@ -2063,7 +2063,7 @@ export function domOutline(limit = 10000) {
     A: 'link', BUTTON: 'button', TEXTAREA: 'textbox', SELECT: 'combobox',
     H1: 'heading', H2: 'heading', H3: 'heading', H4: 'heading', H5: 'heading', H6: 'heading',
     UL: 'list', OL: 'list', LI: 'listitem', TABLE: 'table', TR: 'row', TH: 'columnheader', TD: 'cell',
-    MAIN: 'main', NAV: 'navigation', P: 'text', SUMMARY: 'button',
+    MAIN: 'main', NAV: 'navigation', P: 'text', OUTPUT: 'text', SUMMARY: 'button',
   };
   // Roles named by their content, as in ARIA, plus paragraphs. A container
   // (list, row, table, main…) is named only by the text that no listed element
@@ -3700,7 +3700,7 @@ export function domScrollFindVisible(findSpec = {}) {
     A: 'link', BUTTON: 'button', TEXTAREA: 'textbox', SELECT: 'combobox',
     H1: 'heading', H2: 'heading', H3: 'heading', H4: 'heading', H5: 'heading', H6: 'heading',
     UL: 'list', OL: 'list', LI: 'listitem', TABLE: 'table', TR: 'row', TH: 'columnheader', TD: 'cell',
-    MAIN: 'main', NAV: 'navigation', P: 'text', SUMMARY: 'button', ARTICLE: 'article',
+    MAIN: 'main', NAV: 'navigation', P: 'text', OUTPUT: 'text', SUMMARY: 'button', ARTICLE: 'article',
   };
   const wantRole = spec.controlType ? (aliases[String(spec.controlType).toLowerCase()] ?? String(spec.controlType).toLowerCase()) : null;
   const wantText = spec.text !== undefined && spec.text !== null ? String(spec.text).trim() : '';

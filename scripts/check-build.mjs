@@ -88,14 +88,23 @@ if (process.argv.includes('--pack')) {
     throw new Error(`docs/tool-context-sizes.json version (${toolContextSizes?.version}) does not match package.json (${pkgVersion}); run "node test/measure-tool-context.mjs --write" before publishing.`);
   }
 
-  // 3. Assert package.json "files" covers all runtime mcp/*.mjs, extension/**/*, bin/**/*, and harness/**/* files.
+  // 3. Assert package.json "files" covers all runtime mcp/*.mjs, extension/**/*, extension-firefox/**/*, bin/**/*, and harness/**/* files.
   const listedFiles = new Set(Array.isArray(pkg.files) ? pkg.files : []);
   const extensionFiles = await collectFiles(path.join(root, 'extension'), 'extension');
+  const firefoxExtensionFiles = await collectFiles(path.join(root, 'extension-firefox'), 'extension-firefox');
   const binFiles = await collectFiles(path.join(root, 'bin'), 'bin');
   const harnessFiles = await collectFiles(path.join(root, 'harness'), 'harness');
-  const unlistedRuntime = [...mcpModulesAll, ...extensionFiles, ...binFiles, ...harnessFiles].filter(rel => !listedFiles.has(rel));
+  const unlistedRuntime = [...mcpModulesAll, ...extensionFiles, ...firefoxExtensionFiles, ...binFiles, ...harnessFiles].filter(rel => !listedFiles.has(rel));
   if (unlistedRuntime.length) {
     throw new Error(`Runtime/CLI files missing from package.json "files": ${unlistedRuntime.join(', ')}`);
+  }
+  const fxAudit = spawnSync(process.execPath, [path.join(import.meta.dirname, 'build-firefox-extension.mjs'), '--check'], {
+    cwd: root,
+    windowsHide: true,
+    encoding: 'utf8',
+  });
+  if (fxAudit.error || fxAudit.status !== 0) {
+    throw new Error(fxAudit.error?.message || fxAudit.stderr || fxAudit.stdout || 'Firefox extension AMO check failed');
   }
 
   const cmd = process.platform === 'win32' ? 'cmd.exe' : 'npm';

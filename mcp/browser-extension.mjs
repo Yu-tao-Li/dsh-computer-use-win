@@ -155,6 +155,16 @@ const BROKER_WRITE_METHODS = new Set([
   'DSH.workflowKeypress',
   'DSH.workflowNavigate',
   'DSH.startAuthorizedDownload',
+  'FX.click',
+  'FX.doubleClick',
+  'FX.drag',
+  'FX.setValue',
+  'FX.typeText',
+  'FX.keypress',
+  'FX.navigate',
+  'FX.reload',
+  'FX.history',
+  'FX.batch',
 ]);
 function isBrokerWriteMethod(method, params) {
   if (BROKER_WRITE_METHODS.has(method)) return true;
@@ -189,6 +199,7 @@ export function negotiateExtensionCapabilities(hello, grantedOptionalPermissions
   const pageOpsLevel = Number.isInteger(ext.pageOpsLevel) && ext.pageOpsLevel >= 1 ? ext.pageOpsLevel : 1;
   return Object.freeze({
     version: typeof ext.version === 'string' ? ext.version : '',
+    transport: ext.transport === 'webext' ? 'webext' : 'cdp',
     tabPolicy: supportsExtensionPolicy(ext),
     librarySearch: ext.librarySearch === 1,
     workflowRecording: ext.workflowRecording === 1,
