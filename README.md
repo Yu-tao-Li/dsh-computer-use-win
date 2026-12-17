@@ -26,20 +26,20 @@
   <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-zh-light.png"><img alt="Edge 加载项商店 — 安装 dsh-computer-use-win 浏览器连接扩展" src="assets/diagrams/store-edge-zh-light.png" width="229" height="54"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-zh-light.png"><img alt="Chrome 应用商店 — 安装 dsh-computer-use-win 浏览器连接扩展" src="assets/diagrams/store-chrome-zh-light.png" width="234" height="54"></picture></a>
 </p>
 
-✨ **`v0.7.0` 更新**（[完整更新日志](CHANGELOG.md)）：
-- 🔌 **22+ 款 AI 客户端**：除 DSH 外支持 Antigravity、Cursor、OpenClaw、WorkBuddy、TRAE 等，单包内置按需 `wcu-install` 与本机 Web 设置页（[接入向导](https://computeruse.win/zh/integrations/) · [配置文档](https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.0/docs/multi-harness.md#%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87)）
-- 🔀 **DSH `0.3.0-rc.3` 二选一**：输入框旁默认开启开关，按对话在 **CUWin 插件** 与 **DSH 官方** 间互斥切换
-- ⚡ **网页、桌面与效率**：扩展 `0.2.0`、多步网页读取与多对话并发、桌面与浏览器协同、工作流回放，工具上下文缩减约 30%+
+**`v0.7.0` 更新**（[完整更新日志](CHANGELOG.md)）：
+- **22+ 款 AI 客户端**：除 DSH 外支持 Antigravity、Cursor、OpenClaw、WorkBuddy、TRAE 等，单包内置按需 `wcu-install` 与本机 Web 设置页（[接入向导](https://computeruse.win/zh/integrations/) · [配置文档](https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.0/docs/multi-harness.md#%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87)）
+- **DSH `0.3.0-rc.3` 二选一**：输入框旁默认开启开关，按对话在 **CUWin 插件** 与 **DSH 官方** 间互斥切换
+- **网页、桌面与效率**：扩展 `0.2.0`、多步网页读取与多对话并发、桌面与浏览器协同、工作流回放，工具上下文缩减约 30%+
 
-🧭 **语言 / Language:** [简体中文](#简体中文) · [English](#english) · 🌐 [官网](https://computeruse.win) · 📖 [Wiki](https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki) · 🏷️ [Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) · 📦 [npm](https://www.npmjs.com/package/dsh-computer-use-win) · 🐛 [Issues](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues)
+**语言 / Language:** [简体中文](#简体中文) · [English](#english) · [官网](https://computeruse.win) · [Wiki](https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki) · [Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) · [npm](https://www.npmjs.com/package/dsh-computer-use-win) · [Issues](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues)
 
 ---
 
 ## 简体中文
 
-面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）与 **22+ 款 Windows AI 客户端**的开源桌面与浏览器 MCP 服务（🌐 官网：[computeruse.win](https://computeruse.win)）。**网页任务优先在已登录的本地 Edge / Chrome 中执行，桌面任务默认在后台少打扰运行；支持桌面与浏览器协同、人工交接和工作流录制回放。**
+面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）与 **22+ 款 Windows AI 客户端**的开源桌面与浏览器 MCP 服务（官网：[computeruse.win](https://computeruse.win)）。**网页任务优先在已登录的本地 Edge / Chrome 中执行，桌面任务默认在后台少打扰运行；支持桌面与浏览器协同、人工交接和工作流录制回放。**
 
-**🔌 22+ 款客户端支持 · 🧩 浏览器连接扩展 `0.2.0` · 🔁 桌面与浏览器协同 · 🤝 人工交接 · 🛡️ 分级安全审批**
+**22+ 款客户端支持 · 浏览器连接扩展 `0.2.0` · 桌面与浏览器协同 · 人工交接 · 分级安全审批**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/how-it-works-zh-dark.png">
@@ -317,14 +317,14 @@ If you like this project, please give it a [**Star ⭐ ↗**](https://github.com
   <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-en-light.png"><img alt="Microsoft Edge Add-ons — dsh-computer-use-win Browser Connector" src="assets/diagrams/store-edge-en-light.png" width="210" height="54"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-en-light.png"><img alt="Chrome Web Store — dsh-computer-use-win Browser Connector" src="assets/diagrams/store-chrome-en-light.png" width="245" height="54"></picture></a>
 </p>
 
-✨ **What’s new in `v0.7.0`** ([Changelog](CHANGELOG.md)):
-- 🔌 **22+ AI Harnesses:** Beyond DSH, supports Antigravity, Cursor, OpenClaw, WorkBuddy, TRAE, and more with opt-in `wcu-install` and a local Web Settings UI ([Integrations](https://computeruse.win/integrations/) · [Guide](https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.0/docs/multi-harness.md#english))
-- 🔀 **DSH `0.3.0-rc.3` engine switch:** Per-chat switch enabled by default to choose **CUWin Plugin** or **DSH Official** (mutually exclusive)
-- ⚡ **Web, desktop & efficiency:** Extension `0.2.0`, multi-step web reading and multi-chat tab concurrency, Desktop ↔ Browser synergy, workflow replay, and ~30%+ smaller tool context
+**What’s new in `v0.7.0`** ([Changelog](CHANGELOG.md)):
+- **22+ AI Harnesses:** Beyond DSH, supports Antigravity, Cursor, OpenClaw, WorkBuddy, TRAE, and more with opt-in `wcu-install` and a local Web Settings UI ([Integrations](https://computeruse.win/integrations/) · [Guide](https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.0/docs/multi-harness.md#english))
+- **DSH `0.3.0-rc.3` engine switch:** Per-chat switch enabled by default to choose **CUWin Plugin** or **DSH Official** (mutually exclusive)
+- **Web, desktop & efficiency:** Extension `0.2.0`, multi-step web reading and multi-chat tab concurrency, Desktop ↔ Browser synergy, workflow replay, and ~30%+ smaller tool context
 
-An open-source Windows desktop and browser MCP server for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) and **22+ Windows AI Harnesses** (🌐 website: [computeruse.win](https://computeruse.win/)). **Web tasks run in your signed-in Edge or Chrome first, desktop tasks default to Low disruption in the background, and `v0.7.0` supports cross-lane Desktop ↔ Browser workflows, human handoffs, and workflow replay.**
+An open-source Windows desktop and browser MCP server for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) and **22+ Windows AI Harnesses** (website: [computeruse.win](https://computeruse.win/)). **Web tasks run in your signed-in Edge or Chrome first, desktop tasks default to Low disruption in the background, and `v0.7.0` supports cross-lane Desktop ↔ Browser workflows, human handoffs, and workflow replay.**
 
-**🔌 22+ AI Harnesses · 🧩 Browser Connector `0.2.0` · 🔁 Desktop ↔ Browser Synergy · 🤝 Human Handoffs · 🛡️ Tiered Safety Approvals**
+**22+ AI Harnesses · Browser Connector `0.2.0` · Desktop ↔ Browser synergy · Human handoffs · Tiered safety approvals**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/how-it-works-en-dark.png">
