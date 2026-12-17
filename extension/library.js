@@ -51,6 +51,8 @@ const messages = {
     liveTaskHeading: 'Connection & Active Task',
     recordingHeading: 'Activity Recording',
     recordingLabel: 'Record activity (steps, screenshots & live view)',
+    metadataRedactionLabel: 'Redact behavior details (URL path/query, page title, key names)',
+    metadataRedactionNote: 'On by default. When off, full URLs, page titles and key names are saved. Screenshot masking is not affected.',
     recordingStatusOn: '● Recording',
     recordingStatusOff: 'Off',
     recordingNote: 'When on, records steps and screenshots on this device only (at most 1024 records, 30 days and about 512MB; the oldest is evicted first); live view appears only while this dashboard is open.',
@@ -398,6 +400,8 @@ const messages = {
     liveTaskHeading: '连接状态与当前任务',
     recordingHeading: '操作记录',
     recordingLabel: '开启操作记录（含步骤、截图与实时直播）',
+    metadataRedactionLabel: '行为脱敏（隐藏 URL 路径/参数、页面标题、按键名）',
+    metadataRedactionNote: '默认开启；关闭后会保存完整 URL、标题和按键名。截图涂黑不受此开关影响。',
     recordingStatusOn: '● 正在记录',
     recordingStatusOff: '未开启',
     recordingNote: '开启后记录操作步骤与截图，仅保存在本机（最多保留 1024 条、30 天、约 512MB，任一超限自动清理最旧）；打开仪表盘时显示实时直播。',
@@ -1497,8 +1501,10 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
     byId('live-task-heading').textContent = copy.liveTaskHeading;
     byId('live-recording-heading').textContent = copy.recordingHeading;
     byId('live-recording-label').textContent = copy.recordingLabel;
+    byId('live-metadata-label').textContent = copy.metadataRedactionLabel;
     byId('live-recording-note').textContent = copy.recordingNote;
     byId('live-recording-privacy').textContent = copy.recordingPrivacyNote;
+    byId('live-metadata-note').textContent = copy.metadataRedactionNote;
     byId('live-recording-open-dashboard').textContent = copy.recordingOpenDashboard;
     if (byId('live-reconnect-btn')) byId('live-reconnect-btn').textContent = tMsg('diag_reconnect_now', copy.diagReconnectBtn);
     byId('live-stop-task').textContent = copy.liveStopTask;
@@ -4272,7 +4278,9 @@ async function start() {
   // Activity recording opt-in (default off). Shared with task-recorder and dashboard.
   {
     const RECORDING_KEY = 'wcuRecordingEnabled';
+    const METADATA_KEY = 'wcuMetadataRedaction';
     const toggle = byId('live-recording-toggle');
+    const metaToggle = byId('live-metadata-toggle');
     const statusEl = byId('live-recording-status');
     const dashboardBtn = byId('live-recording-open-dashboard');
     const render = enabled => {
@@ -4282,6 +4290,9 @@ async function start() {
         statusEl.textContent = on ? copy.recordingStatusOn : copy.recordingStatusOff;
         statusEl.className = on ? 'pill pill-accent' : 'pill';
       }
+    };
+    const renderMetadata = enabled => {
+      if (metaToggle) metaToggle.checked = enabled !== false;
     };
     if (dashboardBtn) {
       dashboardBtn.title = chrome.runtime.getURL('dashboard.html');
@@ -4303,9 +4314,27 @@ async function start() {
         toggle.disabled = false;
       }
     });
-    chrome.storage.local.get(RECORDING_KEY).then(got => render(got?.[RECORDING_KEY] === true)).catch(() => render(false));
+    if (metaToggle) metaToggle.addEventListener('change', async () => {
+      const want = metaToggle.checked;
+      metaToggle.disabled = true;
+      try {
+        await chrome.storage.local.set({ [METADATA_KEY]: want });
+        renderMetadata(want);
+      } catch {
+        metaToggle.checked = !want;
+        renderMetadata(!want);
+      } finally {
+        metaToggle.disabled = false;
+      }
+    });
+    chrome.storage.local.get([RECORDING_KEY, METADATA_KEY]).then(got => {
+      render(got?.[RECORDING_KEY] === true);
+      renderMetadata(got?.[METADATA_KEY] !== false);
+    }).catch(() => { render(false); renderMetadata(true); });
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === 'local' && changes && Object.prototype.hasOwnProperty.call(changes, RECORDING_KEY)) render(changes[RECORDING_KEY].newValue === true);
+      if (area !== 'local' || !changes) return;
+      if (Object.prototype.hasOwnProperty.call(changes, RECORDING_KEY)) render(changes[RECORDING_KEY].newValue === true);
+      if (Object.prototype.hasOwnProperty.call(changes, METADATA_KEY)) renderMetadata(changes[METADATA_KEY].newValue !== false);
     });
   }
 

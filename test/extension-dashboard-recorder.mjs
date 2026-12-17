@@ -46,7 +46,7 @@ function createStorageArea() {
 }
 
 const local = createStorageArea();
-const tabs = new Map([[101, { id: 101, title: 'Example Domain', url: 'https://example.com/a' }]]);
+const tabs = new Map([[101, { id: 101, title: 'Inbox - SECRET-TITLE-123', url: 'https://example.com/private/SECRET-PATH?token=SECRET-URL-TOKEN#SECRET-FRAGMENT' }]]);
 const tabRemoved = [];
 const alarmListeners = [];
 const alarmsCreated = [];
@@ -146,18 +146,51 @@ assert.ok(task.steps.length >= 1, 'start() must record an initial step');
 assert.match(task.cover || '', /^data:image\/webp;base64,/, 'initial screenshot must be stored as a data URL');
 assert.ok(debuggerCalls.some(c => c.method === 'Page.captureScreenshot' && c.target.tabId === 101));
 
-// ---- note() records steps and ignores child frames -------------------------
-rec.note(101, 'Page.navigate', { url: 'https://example.com/next' }, false);
+// ---- note() records sanitized steps and ignores child frames ---------------
+rec.note(101, 'Page.navigate', { url: 'https://example.com/next?token=SECRET-NAV-TOKEN#SECRET-HASH' }, false);
 rec.note(101, 'Input.insertText', { text: 'do not store typed text' }, false);
+rec.note(101, 'Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 's' }, false);
+rec.note(101, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter' }, false);
 rec.note(101, 'Page.navigate', { url: 'https://example.com/child' }, true);
 await sleep(600);
 index = await store.listIndex();
 task = await store.getTask(index[0].id);
 const labels = task.steps.map(s => s.label);
-assert.ok(labels.includes('打开 example.com/next'), 'navigation must add a step');
+assert.ok(labels.includes('打开 example.com'), 'navigation must add a host-only step');
 assert.ok(labels.includes('输入文字'), 'text input must add a step');
-assert.equal(labels.includes('打开 example.com/child'), false, 'child frame commands must not add steps');
+assert.ok(labels.includes('按键操作'), 'key events must be stored as a generic action');
+assert.equal(labels.some(l => l.includes('child')), false, 'child frame commands must not add steps');
+assert.equal(labels.some(l => l === '按回车' || l.includes('按键 s')), false, 'key names must not be stored');
+assert.equal(task.title, 'example.com', 'task title must be reduced to the site host');
+assert.equal(task.url, 'https://example.com', 'task URL must be reduced to the origin');
+assert.ok(task.steps.every(s => !s.url || s.url === 'https://example.com'), 'step URLs must be origin-only');
 assert.equal(JSON.stringify(task).includes('do not store typed text'), false, 'typed text must never be persisted');
+const persisted = JSON.stringify({ index, task });
+for (const secret of ['SECRET-TITLE-123', 'SECRET-PATH', 'SECRET-URL-TOKEN', 'SECRET-FRAGMENT', 'SECRET-NAV-TOKEN', 'SECRET-HASH']) {
+  assert.equal(persisted.includes(secret), false, 'sensitive URL/title value must not be persisted: ' + secret);
+}
+
+// ---- behavior redaction switch: default on, opt-out stores full details ----
+{
+  await local.set({ wcuRecordingEnabled: true, wcuMetadataRedaction: false });
+  tabs.set(306, { id: 306, title: 'Inbox SECRET FULL TITLE', url: 'https://example.test/private?token=SECRET-FULL#frag' });
+  await rec.start(306, { hostSessionId: 'raw', taskId: 'raw' });
+  rec.note(306, 'Page.navigate', { url: 'https://example.test/next?token=SECRET-NAV#SECRET-FRAG' }, false);
+  rec.note(306, 'Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'z' }, false);
+  await sleep(600);
+  const rawIdx = await store.listIndex();
+  const rawItem = rawIdx.find(item => item.tabId === 306);
+  const rawTask = await store.getTask(rawItem.id);
+  assert.equal(rawTask.title, 'Inbox SECRET FULL TITLE', 'redaction off stores the full page title');
+  assert.equal(rawTask.url, 'https://example.test/private?token=SECRET-FULL#frag', 'redaction off stores the full URL');
+  const rawLabels = rawTask.steps.map(s => s.label);
+  assert.ok(rawLabels.includes('打开 example.test/next'), 'redaction off keeps the URL path in step labels');
+  assert.ok(rawLabels.includes('按键 z'), 'redaction off keeps key names');
+  assert.ok(rawTask.steps.some(s => s.url === 'https://example.test/next?token=SECRET-NAV#SECRET-FRAG'), 'redaction off keeps full step URLs');
+  await rec.finalize(306);
+  await local.set({ wcuMetadataRedaction: true });
+  await sleep(80);
+}
 
 // ---- dashboard live port receives frames -----------------------------------
 const posted = [];
@@ -211,7 +244,7 @@ for (let i = 0; i < 12; i++) {
   await sleep(30);
 }
 index = await store.listIndex();
-assert.equal(index.length, 13, 'history must retain more than the old 8-record cap');
+assert.equal(index.length, 14, 'history must retain more than the old 8-record cap');
 assert.equal(index.every(item => !('cover' in item) && typeof item.hasCover === 'boolean'), true, 'every index entry must stay metadata-only');
 assert.equal((await Promise.all(index.map(item => store.getTask(item.id)))).every(Boolean), true, 'every indexed record must keep its task data');
 
@@ -470,6 +503,8 @@ const libraryHtml = await readExt('library.html');
 assert.match(libraryHtml, /id="live-recording-card"/, 'side panel must carry the recording card');
 assert.match(libraryHtml, /id="live-recording-toggle"/, 'side panel must carry the recording switch');
 assert.match(libraryHtml, /id="live-recording-privacy"/, 'side panel must explain privacy masking/skipping');
+assert.match(libraryHtml, /id="live-metadata-toggle"/, 'side panel must offer the behavior-redaction switch');
+assert.match(libraryHtml, /id="live-metadata-note"/, 'side panel must explain the behavior-redaction switch');
 const taskRecorderSrc = await readExt('task-recorder.js');
 assert.match(recordStoreSource, /maxRecords:\s*1024/, 'record limit must be 1024');
 assert.match(recordStoreSource, /maxBytes:\s*512 \* 1024 \* 1024/, 'byte limit must be 512MB');
@@ -484,10 +519,16 @@ assert.match(taskRecorderSrc, /function setPrivacyCurtain/, 'recorder must accep
 assert.match(taskRecorderSrc, /ctx\.fillRect/, 'recorder must black out sensitive rectangles before encoding');
 assert.match(taskRecorderSrc, /async function deleteRecord\(/, 'recorder must expose record deletion');
 assert.match(taskRecorderSrc, /async function clearAllRecords\(/, 'recorder must expose clear-all');
+assert.match(taskRecorderSrc, /const siteOf = url =>/, 'recorder must reduce URLs to the site origin');
+assert.match(taskRecorderSrc, /'按键操作'/, 'recorder must summarize key events');
+assert.match(taskRecorderSrc, /let metadataRedaction = true;/, 'behavior redaction must default to on');
+assert.match(taskRecorderSrc, /metadataRedaction \? hostOf\(url\) : hostPathOf\(url\)/, 'redaction switch must choose safe vs full URL labels');
 assert.doesNotMatch(taskRecorderSrc, /wcuTaskIndex/, 'task metadata must not be stored in chrome.storage.local');
 const libraryJs = await readExt('library.js');
 assert.match(libraryJs, /liveStopTask: '停止全部操作'/, 'the author stop button must be labelled as a global stop');
 assert.match(libraryJs, /recordingPrivacyNote:/, 'privacy masking explanation must be localized');
+assert.match(libraryJs, /metadataRedactionLabel:/, 'behavior redaction switch must be localized');
+assert.match(libraryJs, /metadataRedactionNote:/, 'behavior redaction note must be localized');
 const popupHtml = await readExt('popup.html');
 assert.match(popupHtml, /id="open-dashboard"/, 'popup must offer the dashboard entry');
 const popupJs = await readExt('popup.js');

@@ -5,6 +5,7 @@
 // dashboard.html shows a live card for the record and replays it as a slideshow.
 globalThis.dshTaskRecorder = (() => {
   const RECORDING_KEY = 'wcuRecordingEnabled';
+  const METADATA_REDACTION_KEY = 'wcuMetadataRedaction';
   const getStore = () => globalThis.dshRecordStore || null;
   let storeEpoch = 0;
   function notifyRecordsChanged() {
@@ -14,6 +15,7 @@ globalThis.dshTaskRecorder = (() => {
     } catch { }
   }
   let recordingEnabled = false;
+  let metadataRedaction = true;
   let privacyBlocked = false;
   function setPrivacyCurtain(active) {
     privacyBlocked = active === true;
@@ -24,9 +26,10 @@ globalThis.dshTaskRecorder = (() => {
     if (!settingsPromise) {
       settingsPromise = (async () => {
         try {
-          const got = await chrome.storage.local.get(RECORDING_KEY);
+          const got = await chrome.storage.local.get([RECORDING_KEY, METADATA_REDACTION_KEY]);
           recordingEnabled = got[RECORDING_KEY] === true;
-        } catch { recordingEnabled = false; }
+          metadataRedaction = got[METADATA_REDACTION_KEY] !== false;
+        } catch { recordingEnabled = false; metadataRedaction = true; }
         settingsLoaded = true;
       })();
     }
@@ -51,8 +54,13 @@ globalThis.dshTaskRecorder = (() => {
   }
   try {
     chrome.storage.onChanged?.addListener?.((changes, area) => {
-      if (area !== 'local' || !changes || !Object.prototype.hasOwnProperty.call(changes, RECORDING_KEY)) return;
-      setRecordingEnabled(changes[RECORDING_KEY].newValue === true);
+      if (area !== 'local' || !changes) return;
+      if (Object.prototype.hasOwnProperty.call(changes, RECORDING_KEY)) {
+        setRecordingEnabled(changes[RECORDING_KEY].newValue === true);
+      }
+      if (Object.prototype.hasOwnProperty.call(changes, METADATA_REDACTION_KEY)) {
+        metadataRedaction = changes[METADATA_REDACTION_KEY].newValue !== false;
+      }
     });
   } catch { }
   const MAX_STEPS = 30;
@@ -64,8 +72,20 @@ globalThis.dshTaskRecorder = (() => {
   const hostOf = url => {
     try {
       const u = new URL(url);
+      return u.host || '';
+    } catch { return String(url || ''); }
+  };
+  const hostPathOf = url => {
+    try {
+      const u = new URL(url);
       return u.host + (u.pathname && u.pathname !== '/' ? u.pathname : '');
     } catch { return String(url || ''); }
+  };
+  const siteOf = url => {
+    try {
+      const u = new URL(url);
+      return (u.protocol === 'http:' || u.protocol === 'https:') ? u.origin : '';
+    } catch { return ''; }
   };
 
   function addStep(rec, label, delay = 350, url = undefined) {
@@ -355,16 +375,23 @@ globalThis.dshTaskRecorder = (() => {
     const p = params || {};
     if (method === 'Page.navigate') {
       const url = typeof p.url === 'string' ? p.url : '';
-      if (url && url !== 'about:blank') addStep(rec, '打开 ' + hostOf(url), 900, url);
+      if (url && url !== 'about:blank') {
+        const label = metadataRedaction ? hostOf(url) : hostPathOf(url);
+        if (label) addStep(rec, '打开 ' + label, 900, metadataRedaction ? (siteOf(url) || undefined) : url);
+      }
     } else if (method === 'Page.reload') {
       addStep(rec, '刷新页面', 700);
     } else if (method === 'Input.insertText') {
       addStep(rec, '输入文字');
     } else if (method === 'Input.dispatchKeyEvent') {
       if (p.type === 'keyDown' || p.type === 'rawKeyDown') {
-        const key = String(p.key || '');
-        if (key && !['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Escape', 'Dead'].includes(key)) {
-          addStep(rec, key === 'Enter' ? '按回车' : '按键 ' + key);
+        if (metadataRedaction) {
+          addStep(rec, '按键操作');
+        } else {
+          const key = String(p.key || '');
+          if (key && !['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Escape', 'Dead'].includes(key)) {
+            addStep(rec, key === 'Enter' ? '按回车' : '按键 ' + key);
+          }
         }
       }
     } else if (method === 'Input.dispatchMouseEvent') {
@@ -400,15 +427,24 @@ globalThis.dshTaskRecorder = (() => {
       } catch { }
       return;
     }
-    let title = rec.title, url = rec.url;
+    let url = rec.url, title = rec.title;
     try {
       const tab = await chrome.tabs.get(rec.tabId);
-      title = tab.title || title;
-      url = tab.url || url;
+      if (metadataRedaction) {
+        const site = siteOf(tab.url);
+        if (site) url = site;
+      } else {
+        if (tab.url) url = tab.url;
+        if (tab.title) title = tab.title;
+      }
     } catch { }
-    rec.title = title; rec.url = url;
     if (!url) url = rec.steps.find(s => s.url)?.url || '';
-    if (!title) title = url ? hostOf(url) : '（未知页面）';
+    if (metadataRedaction) {
+      title = url ? (hostOf(url) || '（未知页面）') : '（未知页面）';
+    } else if (!title) {
+      title = url ? hostPathOf(url) : '（未知页面）';
+    }
+    rec.title = title; rec.url = url;
     const now = Date.now();
     const task = {
       id: rec.id, tabId: rec.tabId, title, url, startedAt: rec.startedAt,
