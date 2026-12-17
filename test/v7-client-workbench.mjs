@@ -584,9 +584,9 @@ function electronRunner() {
     await waitFor("document.querySelector('[data-wincu-doctor]').getAttribute('data-wincu-doctor') === 'ok' && document.querySelectorAll('[data-wincu-doctor-layer]').length === 0");
     const fixCall = await evalJs("window.__apiCalls.find(c => c.url === '/dsh-computer-use-win/api/doctor' && c.method === 'POST')");
     assert.deepEqual(fixCall.body, { op: 'fix', action: 'fix_native_host', layer: 2 });
-    // Dismiss button hides the all-healthy confirmation bar completely
+    // Collapse keeps the connection check reachable
     await evalJs("document.querySelector('[data-wincu-doctor-close]').click()");
-    await waitFor("!document.querySelector('[data-wincu-doctor]')");
+    await waitFor("!document.querySelector('[data-wincu-doctor]') && !!document.querySelector('[data-wincu-check-bar] [data-wincu-doctor-recheck]')");
 
     // =========================================================================
     // Suite 6: Learned dual-tab GUI workbench (steps/stability/drift/valuesRef/import/recipes/notes)

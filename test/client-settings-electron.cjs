@@ -604,10 +604,16 @@ app.whenReady().then(async()=>{
   await evaluate("document.querySelector('[data-wincu-extension-install]').click()");
   await until("!!document.querySelector('[data-wincu-extension-guide=chrome]')");
   await evaluate("document.querySelector('[data-wincu-extension-fold]').click()");
+  // A connected Edge must not obscure the direct setup action for another browser.
+  await until("document.querySelector('button[data-wincu-browser-link=chrome]')?.disabled===false");
+  await evaluate("document.querySelector('button[data-wincu-browser-link=chrome]').click()");
+  await until("!!document.querySelector('[data-wincu-extension-guide=chrome]')");
+  await evaluate("document.querySelector('[data-wincu-extension-fold]').click()");
   await evaluate("window.extensionState.browsers[0].updatePending=true;void 0");
   await until("document.querySelector('[data-wincu-extension-update=edge]')?.textContent.includes('Edge 扩展有更新待应用')");
   await evaluate("Object.assign(window.extensionState.browsers[1],{connected:true,updatePending:true});void 0");
   await until("document.querySelectorAll('[data-wincu-extension-update]').length===2");
+  assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('[data-wincu-browser-link][data-state=connected]'),e=>e.dataset.wincuBrowserLink)"),['edge','chrome']);
   await evaluate("delete window.extensionState.browsers[0].updatePending;void 0");
   await until("!document.querySelector('[data-wincu-extension-update=edge]')&&document.querySelector('[data-wincu-extension-update=chrome]')?.textContent.includes('应用扩展更新')");
   await evaluate("window.extensionState.browsers[1].connected=false;delete window.extensionState.browsers[1].updatePending;void 0");

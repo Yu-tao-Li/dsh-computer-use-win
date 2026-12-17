@@ -135,12 +135,12 @@ function electronRunner() {
 
         if (u.startsWith('/dsh-computer-use-win/api/npm-update')) return jsonRes(404, {});
         if (u.startsWith('/dsh-computer-use-win/api/browser-signin')) return jsonRes(404, {});
-        if (u.startsWith('/dsh-computer-use-win/api/browser-extension')) return jsonRes(200, window.__extensionState);
+        if (u.startsWith('/dsh-computer-use-win/api/browser-extension')) return jsonRes(window.__extensionStatus ?? 200, window.__extensionState);
         if (u.startsWith('/dsh-computer-use-win/api/handoff/stream')) return { status: 404, ok: false, body: null, json: async () => ({}) };
 
         if (u.startsWith('/dsh-computer-use-win/api/doctor')) {
           if (headers['x-wcu-request'] !== '1') return jsonRes(403, { ok: false, error: 'FORBIDDEN' });
-          return jsonRes(200, window.__doctorState);
+          return jsonRes(window.__doctorStatus ?? 200, window.__doctorState);
         }
 
         if (u.startsWith('/dsh-computer-use-win/api/handoff')) {
@@ -288,7 +288,7 @@ function electronRunner() {
     `);
 
     // =========================================================================
-    // Suite 3 & 1a: Pure Windows + healthy Doctor -> hidden in both compact & full density; real CSS active; no WSL2 card
+    // Suite 3 & 1a: Pure Windows + healthy Doctor -> collapsed in both compact & full density; real CSS active; no WSL2 card
     // =========================================================================
     await waitFor("window.__apiCalls.some(c => c.url === '/dsh-computer-use-win/api/doctor') && document.querySelector('[data-wincu-settings]').getAttribute('data-density') === 'compact'");
     const compactState = await evalJs(`(() => {
@@ -310,14 +310,14 @@ function electronRunner() {
       };
     })()`);
     assert.equal(compactState.sections, 6, '6-section settings contract preserved');
-    assert.equal(compactState.hasDoctorCard, false, 'Healthy DoctorPanel stays hidden in compact mode');
+    assert.equal(compactState.hasDoctorCard, false, 'Healthy DoctorPanel details stay hidden in compact mode');
     assert.equal(compactState.hasWsl2Card, false, 'Pure Windows hides WSL2 diagnostics card');
     assert.equal(compactState.presetDescDisplay, 'none', 'Compact density hides secondary preset descriptions');
     assert.equal(compactState.laneNoteDisplay, 'none', 'Compact density hides secondary lane notes');
     assert.equal(compactState.introDisplay, 'none', 'Compact density hides header intro line');
     assert.equal(compactState.sectionMarginBottom, '8px', 'Compact density tightens section spacing');
 
-    // Toggle to Full density -> reveals secondary descriptions + increases height, healthy DoctorPanel still stays hidden
+    // Toggle to Full density -> reveals secondary descriptions + increases height, healthy DoctorPanel stays collapsed
     await evalJs("document.querySelector('[data-wincu-density=\"full\"]').click()");
     await waitFor("document.querySelector('[data-wincu-settings]').getAttribute('data-density') === 'full'");
     const fullState = await evalJs(`(() => {
@@ -341,8 +341,29 @@ function electronRunner() {
     assert.equal(fullState.introDisplay, 'block', 'Full density reveals header intro');
     assert.equal(fullState.sectionMarginBottom, '14px', 'Full density expands section spacing');
     assert.ok(fullState.height > compactState.height, `Full density height (${fullState.height}) must exceed compact (${compactState.height})`);
-    assert.equal(fullState.hasDoctorCard, false, 'Healthy DoctorPanel stays hidden even in full density');
+    assert.equal(fullState.hasDoctorCard, false, 'Healthy DoctorPanel details stay hidden even in full density');
     assert.equal(fullState.hasWsl2Card, false, 'Pure Windows still renders no WSL2 card in full density');
+
+    // A successful probe collapses detail, not the manual entry. Both requests must be read-only.
+    await waitFor("document.querySelector('[data-wincu-check-bar] [data-wincu-check-details]')");
+    // A failed probe must replace stale success. Never imply that an extension is connected from a healthy desktop alone.
+    const refreshWith = (doctor, extension) => evalJs(`window.__doctorStatus=${doctor};window.__extensionStatus=${extension};document.querySelector('[data-wincu-doctor-recheck]').click()`);
+    await waitFor("document.querySelector('[data-wincu-check-bar]').textContent.includes(window.tZh('checkNoneConnected'))");
+    await refreshWith(503, 200);
+    await waitFor("document.querySelector('[data-wincu-check-bar]').textContent.includes(window.tZh('doctorLoadFailed'))");
+    await refreshWith(404, 200);
+    await waitFor("document.querySelector('[data-wincu-check-bar]').textContent.includes(window.tZh('checkUnsupported'))");
+    await refreshWith(200, 503);
+    await waitFor("document.querySelector('[data-wincu-check-bar]').textContent.includes(window.tZh('checkBrowserUnknown'))");
+    assert.equal(await evalJs("document.querySelectorAll('[data-wincu-browser-link]').length"),0);
+    await evalJs("window.__extensionStatus=200;window.__apiCalls=[];document.querySelector('[data-wincu-doctor-recheck]').click()");
+    await waitFor("window.__apiCalls.some(c=>c.url.endsWith('/doctor?fresh=1')) && !!document.querySelector('[data-wincu-check-details]')");
+    assert.ok(await evalJs("window.__apiCalls.some(c=>c.url.endsWith('/browser-extension')&&c.method==='GET')"));
+    assert.ok(await evalJs("window.__apiCalls.every(c=>!c.url.match(/(doctor|browser-extension)/)||c.method==='GET')"));
+    await evalJs("document.querySelector('[data-wincu-check-details]').click()");
+    await waitFor("document.querySelectorAll('[data-wincu-doctor-layer]').length===4");
+    await evalJs("document.querySelector('[data-wincu-doctor-close]').click()");
+    await waitFor("!!document.querySelector('[data-wincu-check-bar]')");
 
     // On-demand Quick Command event opens DoctorPanel when healthy, and Collapse hides it back
     await evalJs("window.dispatchEvent(new CustomEvent(window.__wcuTestHooks.DOCTOR_RUN_EVENT))");
