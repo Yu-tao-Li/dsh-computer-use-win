@@ -1159,7 +1159,8 @@
 
   const MAX_TEXT_SCAN_QUERY_LEN = 4000;
   const MAX_TEXT_SHADOW_DEPTH = 16;
-  const BLOCK_DISPLAY_RE = /^(?:block|flex|grid|table|table-row|table-cell|table-caption|list-item|flow-root|inline-block|inline-flex|inline-grid|inline-table)$/;
+  // Only block-level / table-cell displays introduce word separation; inline-block/inline-flex/inline-grid/inline-table stay inline.
+  const BLOCK_DISPLAY_RE = /^(?:block|flex|grid|table|table-row|table-cell|table-caption|list-item|flow-root)$/;
 
   function normalizeTextQuery(raw) {
     return String(raw ?? '')
@@ -1311,7 +1312,20 @@
       }
 
       if (isBlock) appendFragment('', true);
-      if (node.shadowRoot) {
+      if (tag === 'SLOT' && typeof node.assignedNodes === 'function') {
+        const assigned = node.assignedNodes({ flatten: false });
+        if (assigned && assigned.length > 0) {
+          for (let i = 0; i < assigned.length && !found && !truncated; i += 1) {
+            visit(assigned[i], depth, nextVisMode);
+          }
+        } else {
+          for (let child = node.firstChild; child && !found && !truncated; child = child.nextSibling) {
+            visit(child, depth, nextVisMode);
+          }
+        }
+      } else if (node.shadowRoot) {
+        // An element with an open shadow root renders its shadow tree (with light DOM
+        // projected strictly at <slot> positions); unslotted light children are not rendered.
         if (depth >= MAX_TEXT_SHADOW_DEPTH) {
           truncated = true;
           return;
@@ -1319,9 +1333,10 @@
         for (let child = node.shadowRoot.firstChild; child && !found && !truncated; child = child.nextSibling) {
           visit(child, depth + 1, nextVisMode);
         }
-      }
-      for (let child = node.firstChild; child && !found && !truncated; child = child.nextSibling) {
-        visit(child, depth, nextVisMode);
+      } else {
+        for (let child = node.firstChild; child && !found && !truncated; child = child.nextSibling) {
+          visit(child, depth, nextVisMode);
+        }
       }
       if (isBlock) appendFragment('', true);
     };

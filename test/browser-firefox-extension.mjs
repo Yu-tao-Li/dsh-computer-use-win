@@ -495,6 +495,99 @@ async function runOfflineTests() {
     }
   }
 
+  // Verify Codex P2 (a901f0d) / R7: revoking while ZERO Secondaries are connected still updates cache for the FIRST late Secondary!
+  {
+    const brokerRoot = mkdtempSync(path.join(os.tmpdir(), 'wcu-fx-broker-zero-'));
+    const brokerPipe = `\\\\.\\pipe\\wcu-fx-broker-zero-${randomBytes(5).toString('hex')}`;
+    const brokerSecretPath = path.join(brokerRoot, 'secret');
+    const brokerSecret = randomBytes(32);
+    writeFileSync(brokerSecretPath, brokerSecret, { flag: 'wx' });
+    const primaryEvents = [];
+    let firstLateHello = null;
+    let primarySrv = null;
+    let lateSecSrv = null;
+    let extClient = null;
+    try {
+      const { connect } = await import('node:net');
+      let primaryReady = false;
+      primarySrv = serveExtension({
+        pipe: brokerPipe,
+        secretFile: brokerSecretPath,
+        hostSessionId: 'fx-zero-primary',
+        enableBrokerMux: true,
+        onBrowser: ({ socket }) => {
+          primaryReady = true;
+          socket.onmessage = (line) => {
+            try {
+              const m = JSON.parse(line);
+              if (m.method === 'DSH.capabilitiesUpdated') primaryEvents.push(m.params);
+            } catch {}
+          };
+        },
+      });
+      await poll(() => primarySrv.broker.role === 'primary', 'zero-sec primary ready', 50, 20);
+      extClient = connect(brokerPipe);
+      extClient.setEncoding('utf8');
+      let extWelcomed = false;
+      let extBuf = '';
+      const hostNonce = randomBytes(32).toString('hex');
+      extClient.on('data', (chunk) => {
+        extBuf += chunk;
+        for (let idx = extBuf.indexOf('\n'); idx >= 0; idx = extBuf.indexOf('\n')) {
+          const line = extBuf.slice(0, idx);
+          extBuf = extBuf.slice(idx + 1);
+          if (!line.trim()) continue;
+          const m = JSON.parse(line);
+          if (m.type === 'challenge') {
+            extClient.write(JSON.stringify({
+              type: 'hello',
+              nonce: hostNonce,
+              mac: handshakeMac(brokerSecret, 'host', m.nonce, hostNonce),
+              extension: {
+                id: 'cuwin-connector@computeruse.win',
+                version: '0.2.0',
+                product: 'Firefox',
+                transport: 'webext',
+                tabPolicy: 1,
+                brokerMux: 1,
+                downloadTracking: 1,
+                contextInbox: 1,
+                grantedOptionalPermissions: ['downloads', 'contextMenus'],
+              },
+            }) + '\n');
+          } else if (m.type === 'welcome') {
+            extWelcomed = true;
+          }
+        }
+      });
+      await poll(() => extWelcomed && primaryReady, 'zero-sec extension connected', 60, 25);
+      // Revoke BEFORE any Secondary ever attaches!
+      extClient.write(JSON.stringify({
+        method: 'DSH.capabilitiesUpdated',
+        params: { grantedOptionalPermissions: [], downloadTracking: 0, contextInbox: 1 },
+      }) + '\n');
+      await poll(() => primaryEvents.length >= 1, 'primary receives revoke with zero secondaries', 40, 50);
+      assert.equal(primaryEvents[0].downloadTracking, 0);
+
+      lateSecSrv = serveExtension({
+        pipe: brokerPipe,
+        secretFile: brokerSecretPath,
+        hostSessionId: 'fx-zero-first-sec',
+        enableBrokerMux: true,
+        onBrowser: ({ hello }) => { firstLateHello = hello; },
+      });
+      await poll(() => firstLateHello !== null, 'first late Secondary receives updated hello', 60, 25);
+      assert.equal(firstLateHello.extension.downloadTracking, 0, 'First late Secondary must see downloadTracking=0 even when revoked with 0 Secondaries online');
+      assert.deepEqual(firstLateHello.extension.grantedOptionalPermissions, []);
+      assert.equal(firstLateHello.extension.contextInbox, 0);
+    } finally {
+      try { extClient?.destroy(); } catch {}
+      try { lateSecSrv?.close(); } catch {}
+      try { primarySrv?.close(); } catch {}
+      rmSync(brokerRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  }
+
   const closed = await fx.run('close_window', { browserTab: tabKey });
   assert.equal(closed.meta.closed, true);
   assert.equal(fx.hasTab(tabKey), false);
@@ -635,11 +728,18 @@ async function runLiveFirefoxTest(firefoxExe) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(`<!doctype html><html><head><meta charset="utf-8"><title>Text Edge Cases</title></head><body>
           <div id="inline-adj"><span>订单</span><b>已完成</b></div>
+          <div id="inline-block-adj"><span style="display:inline-block">完成</span><strong>付款</strong></div>
           <div id="inline-space"><span>Packed</span> <b>Today</b></div>
           <div style="display:contents"><span id="contents-child">ContentsVisibleText</span></div>
+          <div id="unslotted-host">NotDisplayedLightDom</div>
+          <div id="slot-host"><span>配送中</span></div>
           <div id="deep-shadow-host"></div>
           <p id="long-query-p">${'abcD'.repeat(100)}RealSuffix</p>
           <script>
+            const unslottedSr = document.getElementById('unslotted-host').attachShadow({ mode: 'open' });
+            unslottedSr.innerHTML = '<span>ActualShadowStatus</span>';
+            const slotSr = document.getElementById('slot-host').attachShadow({ mode: 'open' });
+            slotSr.innerHTML = '<span>状态</span><slot>暂无订单</slot><b>结束</b>';
             let cur = document.getElementById('deep-shadow-host');
             for (let i = 0; i < 7; i += 1) {
               const sr = cur.attachShadow({ mode: 'open' });
@@ -1240,7 +1340,16 @@ async function runLiveFirefoxTest(firefoxExe) {
     const fakeSpaceTxt = fakeSpaceRes?.content?.map(c => c.text || '').join('\n') || '';
     assert.ok(fakeSpaceRes?.structuredContent?.verification === 'timeout' || /"verification"\s*:\s*"timeout"/.test(fakeSpaceTxt), 'Inline <span>订单</span><b>已完成</b> must NOT match invented space');
     assertWaitOk(await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: 'Packed Today', timeoutMs: 2000 }), 'inline-real-space');
+    assertWaitOk(await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: '完成付款', timeoutMs: 2000 }), 'inline-block-adj');
     assertWaitOk(await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: 'ContentsVisibleText', timeoutMs: 2000 }), 'display-contents');
+    assertWaitOk(await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: 'ActualShadowStatus', timeoutMs: 2000 }), 'shadow-without-slot');
+    const unslottedRes = await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: 'NotDisplayedLightDom', timeoutMs: 250 });
+    const unslottedTxt = unslottedRes?.content?.map(c => c.text || '').join('\n') || '';
+    assert.ok(unslottedRes?.structuredContent?.verification === 'timeout' || /"verification"\s*:\s*"timeout"/.test(unslottedTxt), 'Unslotted light DOM must NOT be reported as visible');
+    assertWaitOk(await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: '状态配送中结束', timeoutMs: 2000 }), 'slotted-flat-tree-order');
+    const slotFallbackRes = await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: '暂无订单', timeoutMs: 250 });
+    const slotFallbackTxt = slotFallbackRes?.content?.map(c => c.text || '').join('\n') || '';
+    assert.ok(slotFallbackRes?.structuredContent?.verification === 'timeout' || /"verification"\s*:\s*"timeout"/.test(slotFallbackTxt), 'Slot fallback text must NOT match when nodes are assigned');
     assertWaitOk(await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: 'DeepShadow7Visible', timeoutMs: 2000 }), 'deep-shadow-7');
     const longReal = `${'abcD'.repeat(100)}RealSuffix`;
     const longWrong = `${'abcD'.repeat(100)}WrongSuffix`;
