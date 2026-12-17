@@ -6224,7 +6224,7 @@ export async function apply(ctx, config) {
       if (preservesMaster && fallback.controlEnabled === false) {
         controlEnabled = false;
         materialized = true;
-      } else if (fallback.controlEnabled === true && (desktopEngine ?? fallback.desktopEngine) === 'official' && computerUse === false) {
+      } else if (preservesMaster && fallback.controlEnabled === true && (desktopEngine ?? fallback.desktopEngine) === 'official' && (override.computerUse ?? null) === null && fallback.computerUse === false) {
         controlEnabled = true;
         materialized = true;
       }
@@ -6452,8 +6452,12 @@ export async function apply(ctx, config) {
       ...(nextEngine ? { desktopEngine: nextEngine } : {}),
       ...(typeof nextControlEnabled === 'boolean' ? { controlEnabled: nextControlEnabled } : {}),
     };
+    const prevInheritsMaster = (prevOverride?.computerUse ?? null) === null
+      && (prevOverride?.browser ?? null) === null
+      && !normalizeDesktopEngine(prevOverride?.desktopEngine)
+      && typeof prevOverride?.controlEnabled !== 'boolean';
     const patchEnablesLane = patch.controlEnabled === true || patch.computerUse === true || patch.browser === true;
-    const preservesMaster = typeof patch.controlEnabled !== 'boolean' && typeof prevOverride?.controlEnabled !== 'boolean' && !patchEnablesLane;
+    const preservesMaster = prevInheritsMaster && typeof patch.controlEnabled !== 'boolean' && !patchEnablesLane;
     const { override: nextOverride } = materializeRememberedOverride(rawNextOverride, fallback, { preservesMaster });
     const effectiveEngine = normalizeDesktopEngine(nextOverride.desktopEngine) ?? null;
     const effectiveControlEnabled = typeof nextOverride.controlEnabled === 'boolean' ? nextOverride.controlEnabled : null;
@@ -7232,11 +7236,15 @@ export async function apply(ctx, config) {
               if (!rawNext) {
                 return { kind: 'error', text: wincuUsageText(statusLocale()) };
               }
+              const baseInheritsMaster = base.computerUse === null
+                && base.browser === null
+                && !base.desktopEngine
+                && typeof base.controlEnabled !== 'boolean';
               const cmdEnablesLane = rawNext.controlEnabled === true
                 || (rawNext.computerUse === true && base.computerUse !== true)
                 || (rawNext.browser === true && base.browser !== true);
-              const cmdPreservesMaster = typeof rawNext.controlEnabled !== 'boolean'
-                && typeof base.controlEnabled !== 'boolean'
+              const cmdPreservesMaster = baseInheritsMaster
+                && typeof rawNext.controlEnabled !== 'boolean'
                 && !cmdEnablesLane;
               const { override: next, materialized } = materializeRememberedOverride(rawNext, current.fallback, { preservesMaster: cmdPreservesMaster });
               if (sessionId) sessionStore.setOverride(sessionId, next);
@@ -7661,6 +7669,8 @@ export async function apply(ctx, config) {
           lastChatChoice = { ...lastChatChoice, desktopEngine: nextEngine, updatedAt: now };
           const written = persistChatChoiceState({ at: now });
           if (written?.lastChoice) lastChatChoice = written.lastChoice;
+        } else if (prevDesired.chatDefault !== desired.chatDefault) {
+          persistChatChoiceState();
         }
       }
       ensureExtensionHost(desired);

@@ -1362,10 +1362,12 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       assert.equal(wincuCount(chatOffPartial), 0, 'R9 P0-3: engine-only POST on remembered OFF must stay OFF');
       await remHost.saveSession(chat2.session);
 
-      // R9 P0-1: /wincu on -> /wincu toggle on a chat that started remembered OFF (wincu) must turn back OFF!
+      // R9 P0-1 & R10-2: /wincu on -> /wincu desktop off (23 tools) -> /wincu toggle (0 tools) on remembered OFF chat!
       assert.equal(wincuCount(chatToggleCycle), 0);
       await executeCommand(remHost.commandRuntime, chatToggleCycle, '/wincu on');
       assert.equal(wincuCount(chatToggleCycle), 26);
+      await executeCommand(remHost.commandRuntime, chatToggleCycle, '/wincu desktop off');
+      assert.equal(wincuCount(chatToggleCycle), 23, 'R10-2: /wincu desktop off after /wincu on on remembered OFF must keep Browser-only (23 tools), not kill all');
       await executeCommand(remHost.commandRuntime, chatToggleCycle, '/wincu toggle');
       assert.equal(wincuCount(chatToggleCycle), 0, 'R9 P0-1: /wincu toggle after /wincu on must disable tools');
 
@@ -1414,10 +1416,18 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       const v7 = await view('rem-chat-7');
       assert.deepEqual([v7.enabled, v7.desktopEngine, v7.defaultDesktopEngine, v7.officialDesktop, v7.wincuDesktop, v7.browser], [true, 'official', 'official', true, false, false]);
       assert.equal(wincuCount(chat7), 0, 'New chat inheriting DSH Official exposes 0 CUWin tools');
-      // R9 P0-3: engine-only command on remembered Official + savedWincuDesktop=false must stay ON!
+      // R9 P0-3 & R10-1: engine-only command on remembered Official + savedWincuDesktop=false stays ON,
+      // while explicit /wincu off on another Official+desktop=false chat MUST disable Official cleanly!
+      const { agent: chat7Off } = await remHost.makeAgent('rem-chat-7-off');
       await executeCommand(remHost.commandRuntime, chat7, '/wincu engine official');
       const v7After = await view('rem-chat-7');
       assert.equal(v7After.officialDesktop, true, 'R9 P0-3: /wincu engine official on remembered Official+desktop=false stays ON');
+      await executeCommand(remHost.commandRuntime, chat7Off, '/wincu off');
+      const v7OffAfter = await view('rem-chat-7-off');
+      assert.equal(v7OffAfter.officialDesktop, false, 'R10-1: /wincu off on remembered Official+desktop=false must disable Official');
+      assert.equal(v7OffAfter.enabled, false);
+      // Restore Official ON in chat7 so Scenario 18f tests Official persistence across restart
+      await executeCommand(remHost.commandRuntime, chat7, '/wincu {"desktopEngine":"official","controlEnabled":true}');
     } finally {
       await remHost.dispose();
     }
