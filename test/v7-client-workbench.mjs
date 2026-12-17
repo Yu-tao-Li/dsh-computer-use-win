@@ -510,7 +510,7 @@ function electronRunner() {
       presetButtons: document.querySelectorAll('[data-wincu-preset]').length,
     })`);
     assert.equal(layoutCheck.sections, 6, 'Settings page keeps exact 6 original <section> cards');
-    assert.deepEqual(layoutCheck.grids, [2, 2, 2, 2, 6, 2, 4], 'Settings .wcu-grid child counts stay strictly invariant');
+    assert.deepEqual(layoutCheck.grids, [4, 2, 2, 2, 6, 2, 4], 'Settings .wcu-grid child counts stay strictly invariant');
     assert.equal(layoutCheck.takeoverFields, 10, 'Takeover .wcu-fields keeps exact 10 fields');
     assert.equal(layoutCheck.presetButtons, 3, 'Three scene preset buttons render');
 

@@ -104,14 +104,21 @@ app.whenReady().then(async()=>{
   assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-capabilities] input[role=switch]')].map(s=>s.id+':'+s.checked)"),['wincu-page-computerUseEnabled:true','wincu-page-browserEnabled:true','wincu-page-showComposerButton:true'],'Both capabilities and the independent chat button start enabled');
   assert.equal(await evaluate("document.querySelector('[data-wincu-browser-policy] #wincu-page-browserFirst').checked"),true);
   assert.equal(await evaluate("document.querySelector('[data-wincu-show-composer]').getAttribute('aria-label')"),'对话时开关');
-  assert.deepEqual(await evaluate("(s=>[s.value,[...s.options].map(o=>o.value+':'+o.textContent)])(document.querySelector('[data-wincu-capabilities] select#wincu-page-chatControls'))"),['on',['on:记住上次选择','off:每次默认关闭']],'The per-chat switch is enabled by default');
-  assert.equal(await evaluate("document.querySelector('[data-wincu-capabilities] select#wincu-page-desktopEngine')?.value"),'wincu','Default control engine starts on CUWin Plugin');
+  assert.deepEqual(await evaluate("(s=>[s.value,[...s.options].map(o=>o.value+':'+o.textContent)])(document.querySelector('[data-wincu-capabilities] select#wincu-page-chatControls'))"),['on',['on:记住上次','off:每次默认关']],'The per-chat switch is enabled by default');
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-capabilities] select#wincu-page-desktopEngine')"),false,'Default control engine row stays hidden until DSH Official CUA is available or selected');
+  // When desktopEngine is already 'official' (coexistence), the default control engine row appears cleanly aligned below the 2x2 grid.
+  await evaluate("window.snapshot={...window.snapshot,revision:window.snapshot.revision+1,value:{...window.snapshot.value,desktopEngine:'official'}};for(const fn of window.listeners)fn();void 0");
+  await until("!!document.querySelector('[data-wincu-capabilities] select#wincu-page-desktopEngine')");
+  assert.ok(await evaluate("Math.abs(document.querySelector('[data-wincu-capabilities] select#wincu-page-desktopEngine').getBoundingClientRect().right-document.getElementById('wincu-page-browserEnabled').getBoundingClientRect().right)<=1"),'Coexistence default engine dropdown aligns with the right column of the 2x2 grid');
+  await evaluate("window.snapshot={...window.snapshot,revision:window.snapshot.revision+1,value:{...window.snapshot.value,desktopEngine:'wincu'}};for(const fn of window.listeners)fn();void 0");
+  await until("!document.querySelector('[data-wincu-capabilities] select#wincu-page-desktopEngine')");
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-preset]')].map(b=>b.dataset.wincuPreset+':'+b.querySelector('.wcu-preset-name').textContent)"),['daily_office:日常协作（默认）','fast_foreground:极速前台','privacy_isolated:隐私隔离'],'Presets follow Daily collaboration -> Fast foreground -> Privacy isolated');
   // Every card holds two settings to a row with no half-empty row, each
   // switch shares its line with its name, and no name or caption wraps.
   const rows=await evaluate("JSON.stringify([...document.querySelectorAll('[data-wincu-settings] .wcu-grid')].filter(g=>g.offsetParent!==null).map(g=>g.children.length))");
   assert.equal(await evaluate("document.querySelector('[data-wincu-shortcut]').parentElement.lastElementChild.querySelector('select').id"),'wincu-page-taskListMode','The task list shares the last row with Esc');
   assert.equal(await evaluate("document.querySelector('[data-wincu-takeover-details] [data-wincu-stop-hint] input:checked').id"),'wincu-page-indicatorStopHint','The banner switch is on inside More options');
-  assert.deepEqual(JSON.parse(rows),[2,2,2,2,6,2,4],'The DSH browser and the local browser each hold one full row; remote debugging stays folded');
+  assert.deepEqual(JSON.parse(rows),[4,2,2,2,6,2,4],'Main switches hold a symmetric 2x2 grid; DSH browser and local browser each hold one full row');
   // 网页与浏览器: two boxes, each titled with what it brings. The program is
   // chosen on the first box's title line, at the right switch line; the
   // extension and remote debugging sit in the local browser's box.
@@ -600,7 +607,7 @@ app.whenReady().then(async()=>{
   await until("!document.querySelector('[data-wincu-extension-guide]')&&!!document.querySelector('[data-wincu-extension-state] [data-wincu-extension-install]')");
   assert.deepEqual(await evaluate("(e=>[(t=>{const c=t.cloneNode(true);c.querySelectorAll('.wcu-tip').forEach(x=>x.remove());return c.textContent})(e.querySelector('.wcu-item-title')),!!e.querySelector('[data-wincu-extension-install]'),!!document.querySelector('[data-wincu-extension-guide]')])(document.querySelector('[data-wincu-extension-state]'))"),['已连接 Edge',true,false]);
   assert.equal(await evaluate("document.querySelector('[data-wincu-extension-authorization]').textContent"),zh.extensionRisk1,'Existing-tab approval stays visible after connecting');
-  assert.equal(await evaluate("document.querySelector('[data-wincu-extension-install]').textContent"),'连接其他浏览器');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-extension-install]').textContent"),'添加');
   await evaluate("document.querySelector('[data-wincu-extension-install]').click()");
   await until("!!document.querySelector('[data-wincu-extension-guide=chrome]')");
   await evaluate("document.querySelector('[data-wincu-extension-fold]').click()");
@@ -966,10 +973,15 @@ app.whenReady().then(async()=>{
     await until("document.querySelector('[data-wincu-harness-kit-guide]').open");
     assert.deepEqual(JSON.parse(await evaluate("JSON.stringify(window.kitCalls)")),[],'Opening Other AI clients guide must fire ZERO network requests');
     assert.equal(await evaluate("!!document.querySelector('[data-wincu-harness-kit-download]')"),false,'No second-package download button exists in single-package mode');
+    assert.equal(await evaluate("!!document.querySelector('[data-wincu-other-clients]')"),true,'Other AI clients sits in its own bottom card');
+    assert.equal(await evaluate("document.querySelector('[data-wincu-other-principle]')?.textContent?.includes('MCP')"),true,'Other AI clients card explains standard MCP universality beyond 22 presets');
+    assert.deepEqual(JSON.parse(await evaluate("JSON.stringify([...document.querySelectorAll('[data-wincu-client-chip]')].map(b=>b.dataset.wincuClientChip+':'+b.getAttribute('aria-pressed')))")),['antigravity:true','openclaw:false','cursor:false','workbuddy:false','trae:false','qoder:false'],'Quick client chips lead with Antigravity selected by default');
     assert.equal(await evaluate("document.querySelectorAll('[data-wincu-harness-kit-select] option').length"),22,'Selector lists all 22 curated harnesses');
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-select]').value"),'antigravity','Antigravity is selected first by default');
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-manual]').textContent.includes('npm install -g dsh-computer-use-win')&&!document.querySelector('[data-wincu-harness-kit-manual]').textContent.includes('dsh-computer-use-win-harnesses')"),true,'Manual guide shows single-package install command only');
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('Antigravity')&&document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('wcu-install install antigravity --dry-run --json')&&!document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('dsh-computer-use-win-harnesses')"),true,'Default prompt targets Antigravity with --dry-run --json and single package');
+    await evaluate("document.querySelector('[data-wincu-client-chip=\"workbuddy\"]').click()");
+    await until("document.querySelector('[data-wincu-harness-kit-select]').value==='workbuddy'&&document.querySelector('[data-wincu-client-chip=\"workbuddy\"]').getAttribute('aria-pressed')==='true'");
     await evaluate("(()=>{const sel=document.querySelector('[data-wincu-harness-kit-select]');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(sel,'cursor');sel.dispatchEvent(new Event('change',{bubbles:true}));})()");
     await until("document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('Cursor')&&document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('wcu-install install cursor --dry-run --json')");
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-manual]').textContent.includes('wcu-install install cursor --dry-run --json')"),true,'Manual dry-run command updates with selected client');
