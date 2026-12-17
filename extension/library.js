@@ -53,7 +53,7 @@ const messages = {
     recordingLabel: 'Record activity (steps, screenshots & live view)',
     recordingStatusOn: '● Recording',
     recordingStatusOff: 'Off',
-    recordingNote: 'When on, records steps and screenshots on this device only; live view appears only while this dashboard is open.',
+    recordingNote: 'When on, records steps and screenshots on this device only (keeps at most 200 records, evicting the oldest); live view appears only while this dashboard is open.',
     recordingPrivacyNote: 'Text fields and embedded content are blacked out locally. Frames are skipped during the privacy curtain or when safety cannot be confirmed.',
     recordingOpenDashboard: 'Open activity dashboard',
     liveTaskIdle: 'Connected and idle. DSH is not currently controlling any tab.',
@@ -67,7 +67,7 @@ const messages = {
     liveTaskOff: 'Not connected to the local Computer Use service.',
     liveAttachedCount: n => `Attached tabs: ${n}`,
     liveBorrowedCount: n => `Borrowed tabs: ${n}`,
-    liveStopTask: 'Stop all tasks',
+    liveStopTask: 'Stop all actions',
     liveRefresh: 'Refresh',
     liveEnableBtn: 'Enable & connect',
 
@@ -85,7 +85,7 @@ const messages = {
     handoffBtnComplete: 'I finished, continue',
     handoffBtnConfirm: 'Confirm & run once',
     handoffBtnTakeover: 'I will do it myself',
-    handoffBtnStop: 'Stop task',
+    handoffBtnStop: 'Stop all actions',
     handoffSent: op => ({
       focus: 'Switched to the target tab.',
       complete: 'Sent completion signal to DSH.',
@@ -284,8 +284,8 @@ const messages = {
     cmdBadgeAttached: 'Attached',
     cmdBadgeBorrowed: 'Borrowed',
     cmdBadgeRecording: 'REC',
-    cmdOpStopTitle: 'Stop active task',
-    cmdOpStopDesc: 'Abort active automation and detach all tabs',
+    cmdOpStopTitle: 'Stop all actions',
+    cmdOpStopDesc: 'Immediately abort all automation and detach every tab',
     cmdOpPauseTitle: 'Pause browser control',
     cmdOpPauseDesc: 'Turn off browser control switch and disconnect',
     cmdOpResumeTitle: 'Resume browser control',
@@ -400,7 +400,7 @@ const messages = {
     recordingLabel: '开启操作记录（含步骤、截图与实时直播）',
     recordingStatusOn: '● 正在记录',
     recordingStatusOff: '未开启',
-    recordingNote: '开启后记录操作步骤与截图，仅保存在本机；打开仪表盘时显示实时直播。',
+    recordingNote: '开启后记录操作步骤与截图，仅保存在本机（最多保留 200 条，超出自动清理最旧）；打开仪表盘时显示实时直播。',
     recordingPrivacyNote: '输入框与嵌入内容会在本机尝试涂黑；隐私遮挡或无法确认安全时跳过该帧。',
     recordingOpenDashboard: '打开操作记录仪表盘',
     liveTaskIdle: '已连接到 DSH，当前没有运行中的浏览器操作任务。',
@@ -414,7 +414,7 @@ const messages = {
     liveTaskOff: '尚未连接到本机的电脑操控服务。',
     liveAttachedCount: n => `活跃附着：${n} 页`,
     liveBorrowedCount: n => `已借用：${n} 页`,
-    liveStopTask: '停止全部任务',
+    liveStopTask: '停止全部操作',
     liveRefresh: '刷新状态',
     liveEnableBtn: '开启控制并连接',
 
@@ -432,7 +432,7 @@ const messages = {
     handoffBtnComplete: '我已完成，继续',
     handoffBtnConfirm: '确认并执行这一次',
     handoffBtnTakeover: '我自己来',
-    handoffBtnStop: '停止任务',
+    handoffBtnStop: '停止全部操作',
     handoffSent: op => ({
       focus: '已为你切换到目标标签页。',
       complete: '已通知 DSH 你已完成，可以继续。',
@@ -631,8 +631,8 @@ const messages = {
     cmdBadgeAttached: '已附着',
     cmdBadgeBorrowed: '已借用',
     cmdBadgeRecording: '录制中',
-    cmdOpStopTitle: '停止当前任务',
-    cmdOpStopDesc: '立即中止当前任务并释放所有附着标签页',
+    cmdOpStopTitle: '停止全部操作',
+    cmdOpStopDesc: '立即中止全部操作并释放所有附着标签页',
     cmdOpPauseTitle: '暂停浏览器控制',
     cmdOpPauseDesc: '关闭控制总开关并断开与 DSH 的连接',
     cmdOpResumeTitle: '恢复浏览器控制',
@@ -4293,9 +4293,15 @@ async function start() {
     if (toggle) toggle.addEventListener('change', async () => {
       const want = toggle.checked;
       toggle.disabled = true;
-      try { await chrome.storage.local.set({ [RECORDING_KEY]: want }); } catch { }
-      render(toggle.checked);
-      toggle.disabled = false;
+      try {
+        await chrome.storage.local.set({ [RECORDING_KEY]: want });
+        render(want);
+      } catch {
+        toggle.checked = !want;
+        render(!want);
+      } finally {
+        toggle.disabled = false;
+      }
     });
     chrome.storage.local.get(RECORDING_KEY).then(got => render(got?.[RECORDING_KEY] === true)).catch(() => render(false));
     chrome.storage.onChanged.addListener((changes, area) => {

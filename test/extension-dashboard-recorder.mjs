@@ -177,6 +177,7 @@ disconnectCb?.();
 
 // ---- DSH detach ends the task record (no idle/resume by tab) ----------------
 await rec.pause(101);
+await sleep(80);
 index = (await local.get('wcuTaskIndex')).wcuTaskIndex;
 task = (await local.get('wcuTask:' + index[0].id))['wcuTask:' + index[0].id];
 assert.equal(task.running, false, 'DSH detach must finish the task record');
@@ -265,6 +266,7 @@ assert.equal(index.every(item => local.data.has('wcuTask:' + item.id)), true, 'e
   assert.ok(ownerTasks.some(t => t.hostSessionId === 'client-a' && t.taskId === 'task-1' && t.running === false), 'old owner record must be finished and attributed to client A');
   assert.ok(ownerTasks.some(t => t.hostSessionId === 'client-b' && t.taskId === 'task-2' && t.running === true), 'new owner record must be active and attributed to client B');
   await rec.pause(401);
+  await sleep(80);
   idx = (await local.get('wcuTaskIndex')).wcuTaskIndex;
   assert.equal(idx.filter(item => item.tabId === 401).length, 2, 'pause must keep both history records separate');
 
@@ -352,7 +354,8 @@ assert.equal(index.every(item => local.data.has('wcuTask:' + item.id)), true, 'e
 // ---- static wiring checks -------------------------------------------------
 const sw = await readExt('sw.js');
 assert.match(sw, /'library-requests\.js',\s*'task-recorder\.js'/, 'sw.js must import task-recorder.js');
-assert.match(sw, /dshTaskRecorder\.start\(tabId, \{ hostSessionId: sid, taskId: /);
+assert.match(sw, /dshTaskRecorder\.start\(tabId, \{/);
+assert.match(sw, /isAlive: \(\) => tabs\.has\(tabId\)/);
 assert.match(sw, /dshTaskRecorder\.note\(session\.tabId, method, params \?\? \{\}, Boolean\(session\.child\)\)/);
 assert.match(sw, /await dshTaskRecorder\.pause\(tabId\)/);
 assert.match(sw, /dshTaskRecorder\.recover\(\)/);
@@ -362,7 +365,8 @@ assert.match(sw, /message\.type === 'dashboard-stop-tab'/, 'single-page stop rou
 assert.match(sw, /async function stopTabByUser\(/, 'single-page stop handler must exist');
 assert.match(sw, /function refuseAfterPageStop\(/, 'per-tab stop guard must exist');
 assert.match(sw, /dshTaskRecorder\.setPrivacyCurtain/, 'sw.js must sync handoff/privacy state into the recorder');
-assert.match(sw, /sender\.url === chrome\.runtime\.getURL\('dashboard\.html'\)/, 'dashboard routes must verify the sender URL');
+assert.match(sw, /function isTrustedDashboardSender\(/, 'dashboard routes must share one strict sender check');
+assert.match(sw, /base \+ '\?view=history'/, 'dashboard sender check must allow only the history query');
 const dashboardJs = await readExt('dashboard.js');
 assert.match(dashboardJs, /type: 'dashboard-stop'/, 'dashboard must use the narrow stop message type');
 assert.match(dashboardJs, /type: 'dashboard-stop-tab'/, 'dashboard must send the tab-scoped stop message');
@@ -396,7 +400,7 @@ assert.match(taskRecorderSrc, /Runtime\.evaluate/, 'recorder must run a local pr
 assert.match(taskRecorderSrc, /function setPrivacyCurtain/, 'recorder must accept privacy curtain state');
 assert.match(taskRecorderSrc, /ctx\.fillRect/, 'recorder must black out sensitive rectangles before encoding');
 const libraryJs = await readExt('library.js');
-assert.match(libraryJs, /liveStopTask: '停止全部任务'/, 'the author stop button must be labelled as a global stop');
+assert.match(libraryJs, /liveStopTask: '停止全部操作'/, 'the author stop button must be labelled as a global stop');
 assert.match(libraryJs, /recordingPrivacyNote:/, 'privacy masking explanation must be localized');
 const popupHtml = await readExt('popup.html');
 assert.match(popupHtml, /id="open-dashboard"/, 'popup must offer the dashboard entry');

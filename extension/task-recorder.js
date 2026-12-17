@@ -66,7 +66,7 @@ globalThis.dshTaskRecorder = (() => {
   };
 
   function addStep(rec, label, delay = 350, url = undefined) {
-    if (!recordingEnabled || rec.cancelled) return;
+    if (!recordingEnabled || privacyBlocked || rec.cancelled) return;
     if (rec.steps.length >= MAX_STEPS) return;
     const prev = rec.steps.length ? rec.steps[rec.steps.length - 1].t : -1;
     const t = Math.max(Date.now() - rec.startedAt, prev + 1);
@@ -80,7 +80,10 @@ globalThis.dshTaskRecorder = (() => {
   // session/task that attached it; a different owner starts a new record.
   async function start(tabId, owner = {}) {
     try { await loadRecordingSetting(); } catch { }
-    if (!recordingEnabled) return;
+    if (!recordingEnabled || privacyBlocked) return;
+    if (typeof owner?.isAlive === 'function') {
+      try { if (!owner.isAlive()) return; } catch { return; }
+    }
     const ownerSession = typeof owner?.hostSessionId === 'string' && owner.hostSessionId.trim()
       ? owner.hostSessionId.trim().slice(0, 128) : 'default';
     const ownerTask = typeof owner?.taskId === 'string' && owner.taskId.trim()
@@ -130,8 +133,11 @@ globalThis.dshTaskRecorder = (() => {
   // area whose content we cannot inspect, so the screenshot can be blacked out
   // before it is stored or displayed. No network/AI involvement.
   function scanPagePrivacy() {
-    const vw = Math.max(1, Number(window.innerWidth) || 1);
-    const vh = Math.max(1, Number(window.innerHeight) || 1);
+    const vv = window.visualViewport;
+    const offX = vv && Number.isFinite(vv.offsetLeft) ? Number(vv.offsetLeft) : 0;
+    const offY = vv && Number.isFinite(vv.offsetTop) ? Number(vv.offsetTop) : 0;
+    const vw = Math.max(1, Number(vv && vv.width > 0 ? vv.width : window.innerWidth) || 1);
+    const vh = Math.max(1, Number(vv && vv.height > 0 ? vv.height : window.innerHeight) || 1);
     const rects = [];
     const SENSITIVE_RE = /(?:password|passwd|passcode|pwd|otp|totp|one[-_\s]?time|two[-_\s]?factor|2fa|mfa|verification[-_\s]?code|security[-_\s]?code|cvv|cvc|csc|card[-_\s]?(?:number|no|num|name)|credit[-_\s]?card|cc[-_\s]?(?:number|num|name|exp|csc|cvv)|iban|routing|ssn|social[-_\s]?security|bank[-_\s]?(?:account|card)|密码|口令|验证码|动态码|安全码|支付密码|银行卡|卡号|身份证|证件号)/i;
     const SENSITIVE_AC_RE = /^(?:current-password|new-password|one-time-code|webauthn|cc-.+)$/i;
@@ -142,13 +148,15 @@ globalThis.dshTaskRecorder = (() => {
     };
     const metaOf = el => [
       attr(el, 'name'), attr(el, 'id'), attr(el, 'placeholder'), attr(el, 'aria-label'),
-      attr(el, 'title'), attr(el, 'data-placeholder'), attr(el, 'class'),
+      attr(el, 'title'), attr(el, 'data-placeholder'),
     ].join(' ');
     const isSensitive = el => {
-      if (SENSITIVE_RE.test(metaOf(el))) return true;
       if (!el || el.nodeType !== 1) return false;
       const tag = (el.tagName || '').toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+      const formControl = tag === 'input' || tag === 'textarea' || tag === 'select';
+      if (!formControl && !el.isContentEditable) return false;
+      if (SENSITIVE_RE.test(metaOf(el))) return true;
+      if (formControl) {
         const ac = attr(el, 'autocomplete').toLowerCase();
         if (ac && ac.split(/\s+/).some(tok => SENSITIVE_AC_RE.test(tok))) return true;
         try {
@@ -163,8 +171,7 @@ globalThis.dshTaskRecorder = (() => {
           if (!SKIP_INPUT_TYPES.has(type)) return true;
         } else return true;
       }
-      if (el.isContentEditable) return true;
-      return false;
+      return Boolean(el.isContentEditable);
     };
     const visible = el => {
       try {
@@ -175,10 +182,10 @@ globalThis.dshTaskRecorder = (() => {
       } catch { return false; }
     };
     const push = (rect, pad) => {
-      const left = Math.max(0, Math.min(vw, rect.left - pad));
-      const top = Math.max(0, Math.min(vh, rect.top - pad));
-      const right = Math.max(0, Math.min(vw, rect.right + pad));
-      const bottom = Math.max(0, Math.min(vh, rect.bottom + pad));
+      const left = Math.max(0, Math.min(vw, rect.left - offX - pad));
+      const top = Math.max(0, Math.min(vh, rect.top - offY - pad));
+      const right = Math.max(0, Math.min(vw, rect.right - offX + pad));
+      const bottom = Math.max(0, Math.min(vh, rect.bottom - offY + pad));
       const w = right - left, h = bottom - top;
       if (w <= 0 || h <= 0) return true;
       if (rects.length >= 300) return false;
@@ -211,7 +218,7 @@ globalThis.dshTaskRecorder = (() => {
         if (!push(rect, embed ? 0 : 6)) return null;
       }
     }
-    return { w: vw, h: vh, sx: Number(window.scrollX) || 0, sy: Number(window.scrollY) || 0, rects };
+    return { w: vw, h: vh, sx: (Number(window.scrollX) || 0) + offX, sy: (Number(window.scrollY) || 0) + offY, rects };
   }
   const PRIVACY_SCAN = '(' + scanPagePrivacy.toString() + ')()';
   function normalizeScan(v) {
@@ -324,17 +331,20 @@ globalThis.dshTaskRecorder = (() => {
       return;
     }
     rec.capturing = true;
-    const idx = rec.steps.length - 1;
-    await captureInto(rec, idx);
-    rec.capturing = false;
-    if (!rec.finished && rec.steps.length - 1 > idx) {
-      rec.timer = setTimeout(() => { void captureLatest(rec); }, 100);
+    try {
+      const idx = rec.steps.length - 1;
+      await captureInto(rec, idx);
+      if (!rec.finished && rec.steps.length - 1 > idx) {
+        rec.timer = setTimeout(() => { void captureLatest(rec); }, 100);
+      }
+    } finally {
+      rec.capturing = false;
     }
   }
 
   function note(tabId, method, params, child) {
     if (child) return;
-    if (!recordingEnabled) return;
+    if (!recordingEnabled || privacyBlocked) return;
     const rec = sessions.get(tabId);
     if (!rec || rec.finished) return;
     rec.active = true;
@@ -449,7 +459,6 @@ globalThis.dshTaskRecorder = (() => {
     sessions.delete(tabId);
     rec.dirty = true;
     if (rec.steps.length) queuePersist(rec);
-    try { await chain; } catch { }
   }
 
   // The tab closed (or was never alive): finish the record for good.
@@ -519,11 +528,18 @@ globalThis.dshTaskRecorder = (() => {
       const index = Array.isArray(got[INDEX_KEY]) ? got[INDEX_KEY] : [];
       const now = Date.now();
       for (const item of index) {
-        if (!item || !item.running || item.active) continue;
+        if (!item || !item.running) continue;
+        const rec = typeof item.tabId === 'number' ? sessions.get(item.tabId) : undefined;
+        const live = Boolean(rec && rec.id === item.id && !rec.finished);
+        if (!live) {
+          // Orphan running record (no live recorder session): close it.
+          await closeStored(item.id);
+          continue;
+        }
+        if (item.active) continue;
         const last = item.lastActiveAt || item.startedAt || 0;
         if (now - last < IDLE_MS) continue;
-        const rec = typeof item.tabId === 'number' ? sessions.get(item.tabId) : undefined;
-        if (rec && rec.id === item.id && !rec.finished) {
+        {
           rec.finished = true;
           rec.active = false;
           rec.lastActiveAt = rec.lastActiveAt || last;
@@ -531,8 +547,6 @@ globalThis.dshTaskRecorder = (() => {
           rec.dirty = true;
           queuePersist(rec);
           try { await chain; } catch { }
-        } else {
-          await closeStored(item.id);
         }
       }
     } catch { }
@@ -565,21 +579,28 @@ globalThis.dshTaskRecorder = (() => {
   // screenshot about every 0.8 s over the dashboard's runtime port (not saved).
   const livePorts = new Map();
   let liveTimer = null;
+  let liveBusy = false;
   async function pushLiveFrames() {
+    if (liveBusy) return;
     if (!recordingEnabled || privacyBlocked || !livePorts.size) return;
     const visiblePorts = [...livePorts.entries()].filter(([, state]) => state.visible).map(([port]) => port);
     if (!visiblePorts.length) return;
-    const active = [...sessions.values()].filter(r => !r.finished && !r.cancelled && r.active);
-    for (const rec of active) {
-      let cap;
-      try { cap = await captureMasked(rec.tabId, { format: 'jpeg', quality: 70 }); } catch { continue; }
-      if (!cap || !recordingEnabled || privacyBlocked || rec.finished || rec.cancelled) continue;
-      let img;
-      try { img = await shrink(cap.data, THUMB_WIDTH, 0.80, cap.masks); } catch { continue; }
-      if (!recordingEnabled || privacyBlocked || rec.finished || rec.cancelled) continue;
-      for (const port of visiblePorts) {
-        try { port.postMessage({ type: 'live-frame', taskId: rec.id, tabId: rec.tabId, img, at: Date.now() }); } catch { }
+    liveBusy = true;
+    try {
+      const active = [...sessions.values()].filter(r => !r.finished && !r.cancelled && r.active && !r.capturing);
+      for (const rec of active) {
+        let cap;
+        try { cap = await captureMasked(rec.tabId, { format: 'jpeg', quality: 70 }); } catch { continue; }
+        if (!cap || !recordingEnabled || privacyBlocked || rec.finished || rec.cancelled) continue;
+        let img;
+        try { img = await shrink(cap.data, THUMB_WIDTH, 0.80, cap.masks); } catch { continue; }
+        if (!recordingEnabled || privacyBlocked || rec.finished || rec.cancelled) continue;
+        for (const port of visiblePorts) {
+          try { port.postMessage({ type: 'live-frame', taskId: rec.id, tabId: rec.tabId, img, at: Date.now() }); } catch { }
+        }
       }
+    } finally {
+      liveBusy = false;
     }
   }
   function stopLiveTimerIfIdle() {

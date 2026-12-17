@@ -74,9 +74,11 @@
   function connectLive() {
     if (!liveWanted || livePort) return;
     try {
-      livePort = chrome.runtime.connect({ name: 'dsh-dashboard' });
-      livePort.onMessage.addListener(onPortMessage);
-      livePort.onDisconnect.addListener(() => {
+      const port = chrome.runtime.connect({ name: 'dsh-dashboard' });
+      livePort = port;
+      port.onMessage.addListener(onPortMessage);
+      port.onDisconnect.addListener(() => {
+        if (livePort !== port) return;
         livePort = null; liveImg = null; liveTaskId = null;
         if (liveWanted) setTimeout(connectLive, 1200);
       });
@@ -89,7 +91,9 @@
     liveImg = null; liveTaskId = null;
   }
   function syncLive() {
-    liveWanted = recordingEnabled && !historyMode;
+    // Only the plain home URL is accepted by the service-worker live port;
+    // any other query (e.g. ?view=home) must not start a reconnect loop.
+    liveWanted = recordingEnabled && !historyMode && params.toString() === '';
     if (liveWanted) connectLive(); else disconnectLive();
   }
   function onPortMessage(message) {
@@ -187,7 +191,7 @@
       const info = el('div', 'live-info');
       const head = el('div', 'live-status');
       if (active) head.append(el('i', 'pulse'), document.createTextNode('正在操作'));
-      else head.append(el('i', 'idle-dot'), document.createTextNode('空闲 · 5 分钟无操作自动收尾'));
+      else head.append(el('i', 'idle-dot'), document.createTextNode('空闲'));
       info.append(head);
       info.append(el('div', 'title', item.title || hostOf(item.url) || '(未命名)'));
       info.append(el('div', 'step', (lastStep
@@ -200,7 +204,7 @@
       watch.addEventListener('click', e => { e.stopPropagation(); watchTab(item.tabId); });
       foot.append(watch);
       const stopBtn = el('button', '', '停止此页');
-      stopBtn.title = '停止 DSH 对此页面的控制（收回本页权限，本轮停止）';
+      stopBtn.title = '停止 DSH 对此页面的控制（本轮停止；其他页权限保留，下一轮自动恢复）';
       stopBtn.addEventListener('click', e => { e.stopPropagation(); doStop(item.tabId); });
       foot.append(stopBtn);
       info.append(foot);
@@ -338,7 +342,7 @@
     banner.classList.toggle('on', recordingEnabled);
     $('recording-banner-text').textContent = recordingEnabled
       ? '● 正在记录操作记录（仅保存在本机）'
-      : '操作记录未开启：不会记录或截图。开启后会保存步骤与截图到本机；输入框与嵌入内容会先在本机涂黑，隐私遮挡或无法确认时跳过该帧。';
+      : '操作记录未开启：不会记录或截图。开启后会保存步骤与截图到本机（最多保留 200 条，超出自动清理最旧）；输入框与嵌入内容会先在本机涂黑，隐私遮挡或无法确认时跳过该帧。';
     const btn = $('recording-toggle');
     if (btn) btn.textContent = recordingEnabled ? '停止录制' : '开启录制';
   }
@@ -443,7 +447,7 @@
       if (!img) img = task.cover || null;
       if (img) { frame.src = img; frame.style.visibility = 'visible'; $('frame-empty').hidden = true; }
       else { frame.removeAttribute('src'); frame.style.visibility = 'hidden'; $('frame-empty').hidden = false; }
-      $('clock').textContent = task.active ? '● LIVE' : '空闲 · 等待操作继续';
+      $('clock').textContent = task.active && liveWanted ? '● LIVE' : (task.active ? '历史记录 · 无实时通道' : '空闲 · 等待操作继续');
       const lastIdx = String(Math.max(0, steps.length - 1));
       for (const li of $('steps').children) li.classList.toggle('active', li.dataset.idx === lastIdx);
       return;

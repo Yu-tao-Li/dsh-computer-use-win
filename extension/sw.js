@@ -1968,7 +1968,13 @@ async function attach(tabId, hostSessionId = 'default') {
       pendingNetDiag: new Map(),
     });
     sessions.set(session, { tabId, hostSessionId: sid });
-    try { dshTaskRecorder.start(tabId, { hostSessionId: sid, taskId: attachedGrant?.taskId || 'default' }); } catch { }
+    try {
+      await dshTaskRecorder.start(tabId, {
+        hostSessionId: sid,
+        taskId: attachedGrant?.taskId || 'default',
+        isAlive: () => tabs.has(tabId) && tabs.get(tabId)?.session === session && !pageStoppedAt.has(tabId),
+      });
+    } catch { }
     ensureTabDiagnostics(tabId);
     ensureMaintenanceTimer();
     void ensureTabTitle(tabId);
@@ -4508,14 +4514,16 @@ async function handleTrustedUiMessage(message, sender) {
 
 // Strict popup / side-panel message gate: extension ID + exact URL +
 // chrome.runtime.getContexts (POPUP or SIDE_PANEL) + strict schema validation.
+function isTrustedDashboardSender(sender) {
+  if (sender?.id !== chrome.runtime.id || !sender.tab || (sender.frameId ?? 0) !== 0) return false;
+  const base = chrome.runtime.getURL('dashboard.html');
+  return sender.url === base || sender.url === base + '?view=history';
+}
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (!message || typeof message !== 'object' || Array.isArray(message)) return;
   // Local mod: the activity dashboard is an extension page in a normal tab
   // (not a POPUP / SIDE_PANEL context), so it gets its own narrow Stop route.
-  if (message.type === 'dashboard-stop'
-      && sender?.id === chrome.runtime.id
-      && sender.url === chrome.runtime.getURL('dashboard.html')
-      && sender.tab && (sender.frameId ?? 0) === 0) {
+  if (message.type === 'dashboard-stop' && isTrustedDashboardSender(sender)) {
     userStop('dashboard').then(
       () => reply({ ok: true }),
       error => reply({ ok: false, error: error?.code || error?.message || 'STOP_FAILED' }),
@@ -4524,11 +4532,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   }
   // Single-page stop from the dashboard: stop only the task's tab, never the
   // global browser control. The sender must be the same extension dashboard.
-  if (message.type === 'dashboard-stop-tab'
-      && sender?.id === chrome.runtime.id
-      && sender.tab && (sender.frameId ?? 0) === 0) {
-    const senderPath = String(sender.url || '').split(/[?#]/)[0];
-    if (senderPath === chrome.runtime.getURL('dashboard.html')) {
+  if (message.type === 'dashboard-stop-tab' && isTrustedDashboardSender(sender)) {
       const tabId = Number(message.tabId);
       if (!Number.isInteger(tabId) || tabId <= 0) {
         reply({ ok: false, error: 'INVALID_TAB' });
@@ -4539,7 +4543,6 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         error => reply({ ok: false, error: error?.code || error?.message || 'STOP_TAB_FAILED' }),
       );
       return true;
-    }
   }
   if (!TRUSTED_UI_TYPES.has(message.type)) return;
   handleTrustedUiMessage(message, sender).then(
@@ -4609,5 +4612,7 @@ dshTabAccess.onRecordRevoke((tabId, reason) => {
 dshBrowserTools.installReconnect(start);
 chrome.runtime.onStartup.addListener(start);
 chrome.runtime.onInstalled.addListener(start);
-try { void dshTaskRecorder.recover(); } catch { }
-void start();
+void (async () => {
+  try { await dshTaskRecorder.recover(); } catch { }
+  try { await start(); } catch { }
+})();
