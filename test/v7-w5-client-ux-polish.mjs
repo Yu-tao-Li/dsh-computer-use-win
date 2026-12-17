@@ -355,9 +355,12 @@ function electronRunner() {
     await waitFor("document.querySelector('[data-wincu-check-bar]').textContent.includes(window.tZh('checkUnsupported'))");
     await refreshWith(200, 503);
     await waitFor("document.querySelector('[data-wincu-check-bar]').textContent.includes(window.tZh('checkBrowserUnknown'))");
+    assert.equal(await evalJs("document.querySelector('[data-wincu-check-bar]').dataset.state"),'error','Desktop success must not turn a failed browser read green');
     assert.equal(await evalJs("document.querySelectorAll('[data-wincu-browser-link]').length"),0);
     await evalJs("window.__extensionStatus=200;window.__apiCalls=[];document.querySelector('[data-wincu-doctor-recheck]').click()");
     await waitFor("window.__apiCalls.some(c=>c.url.endsWith('/doctor?fresh=1')) && !!document.querySelector('[data-wincu-check-details]')");
+    await waitFor("document.querySelector('[data-wincu-check-bar]').textContent.includes(window.tZh('checkNoneConnected'))");
+    assert.equal(await evalJs("document.querySelector('[data-wincu-check-bar]').dataset.state"),'idle','No active extension is a neutral state');
     assert.ok(await evalJs("window.__apiCalls.some(c=>c.url.endsWith('/browser-extension')&&c.method==='GET')"));
     assert.ok(await evalJs("window.__apiCalls.every(c=>!c.url.match(/(doctor|browser-extension)/)||c.method==='GET')"));
     await evalJs("document.querySelector('[data-wincu-check-details]').click()");

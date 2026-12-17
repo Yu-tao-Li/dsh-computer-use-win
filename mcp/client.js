@@ -1199,7 +1199,7 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
       [data-wincu-settings] .wcu-check-bar{padding:8px 16px;border-radius:14px}
       [data-wincu-settings] .wcu-check-bar .wcu-doctor-summary{display:inline-flex;align-items:center;gap:6px}
       [data-wincu-settings] .wcu-check-bar .wcu-doctor-summary::before{content:'';flex:none;width:7px;height:7px;border-radius:50%;background:var(--wcu-ok);box-shadow:0 0 0 2px color-mix(in srgb,var(--wcu-ok) 18%,transparent)}
-      [data-wincu-settings] .wcu-check-bar[data-state=checking] .wcu-doctor-summary::before{background:var(--wcu-subtle);box-shadow:none}
+      [data-wincu-settings] .wcu-check-bar:is([data-state=checking],[data-state=idle]) .wcu-doctor-summary::before{background:var(--wcu-subtle);box-shadow:none}
       [data-wincu-settings] .wcu-check-bar[data-state=error] .wcu-doctor-summary::before{background:var(--wcu-err);box-shadow:0 0 0 2px color-mix(in srgb,var(--wcu-err) 18%,transparent)}
       [data-wincu-settings] .wcu-check-bar button.wcu-small{height:26px;padding:0 9px;border-color:var(--wcu-soft-line);color:var(--wcu-muted)}
       [data-wincu-settings] .wcu-check-bar button.wcu-small:hover:enabled{border-color:var(--wcu-line-strong);color:var(--wcu-fg)}
@@ -2673,7 +2673,7 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
     // Shared 4-layer Doctor diagnostic dashboard (Settings page & /wincu doctor).
     const DOCTOR_LAYER_LABEL_KEYS={desktop_backend:'doctorLayer1',extension_pipe:'doctorLayer2',extension_connection:'doctorLayer3',target_probe:'doctorLayer4'};
     const DOCTOR_STATUS_META={ok:{icon:'✓',key:'doctorStatusOk'},warn:{icon:'!',key:'doctorStatusWarn'},error:{icon:'×',key:'doctorStatusError'}};
-    function DoctorPanel({t,density='compact',configKey,desktopEnabled,connectionText,onRecheck,onOpenExtensionGuide,onOpenStore,initialReport=null,compact=false,liveExtensionActions=false}){
+    function DoctorPanel({t,density='compact',configKey,desktopEnabled,connectionText,connectionState,onRecheck,onOpenExtensionGuide,onOpenStore,initialReport=null,compact=false,liveExtensionActions=false}){
       const [report,setReport]=React.useState(initialReport);
       const [loading,setLoading]=React.useState(false);
       const [loadError,setLoadError]=React.useState(false);
@@ -2781,7 +2781,7 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
       // Only collapse details. A connected extension does not imply an authorized target tab.
       if(settings&&(loadError||!valid||(!hasDoctorIssues(report)&&!manualOpen))){
         const error=loadError==='unsupported'?'checkUnsupported':loadError?'doctorLoadFailed':'';
-        const barState=error?'error':(loading||!valid)?'checking':'ok';
+        const barState=loading?'checking':error?'error':!valid?'checking':connectionState??(desktopReady?'ok':'idle');
         const summary=loading?t('doctorChecking'):error?t(error):!valid?t('doctorChecking'):checkedSummary;
         return h('div',{className:'wcu-region wcu-doctor-head wcu-check-bar','data-wincu-check-bar':true,'data-state':barState,
           'data-wincu-doctor-load-error':error?'true':undefined,role:'region','aria-label':t('doctorTitle')},
@@ -5726,12 +5726,13 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
       const browserReadFailed=extensionLoadFailedKey===extensionBrowserKey;
       const extensionStatus=!extensionOn&&!extensionBlocked?'extensionPaused':browserReadFailed?'checkBrowserUnknown':extension===null?'extensionChecking':!extension.available?'extensionUnavailable':connectedBrowser?'extensionConnected':hostIssue?'extensionHostUnavailable':offBrowser?'extensionDisabled':seenBrowser?'extensionSeen':'extensionMissing';
       const connectionStale=browserReadFailed||extensionConfigStale;
-      const connectionText=extensionBlocked?t(extensionBlocked):!supportsSetting('browserExtension')?''
-        :!view.browserEnabled?t('checkBrowserOff'):!extensionOn?t('extensionPaused')
-        :browserReadFailed?t('checkBrowserUnknown')
-        :connectionStale||extensionLoadingKey===extensionBrowserKey?t('extensionChecking'):!extension?.available?t('extensionUnavailable')
-        :connectedBrowser?fill(t('extensionConnected'),{browser:connectedBrowsers.map(e=>extensionName(e.id)).join(' / ')})
-        :t('checkNoneConnected');
+      const [connectionState,connectionText]=extensionBlocked?['idle',t(extensionBlocked)]:!supportsSetting('browserExtension')?[]
+        :!view.browserEnabled?['idle',t('checkBrowserOff')]:!extensionOn?['idle',t('extensionPaused')]
+        :browserReadFailed?['error',t('checkBrowserUnknown')]
+        :connectionStale||extensionLoadingKey===extensionBrowserKey?['checking',t('extensionChecking')]
+        :!extension?.available?['idle',t('extensionUnavailable')]
+        :connectedBrowser?['ok',fill(t('extensionConnected'),{browser:connectedBrowsers.map(e=>extensionName(e.id)).join(' / ')})]
+        :['idle',t('checkNoneConnected')];
       const recheckBrowsers=()=>{
         if(extensionOn&&!extensionBlocked&&!extensionPendingConfig&&!extensionForegroundInFlightRef.current)
           void loadExtension('GET',{key:extensionBrowserKeyRef.current});
@@ -5838,7 +5839,7 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
           !onPluginPage&&h('p',null,t('intro')),
           !writable&&h('p',{className:'wcu-notice',role:'status','data-tone':'error','data-wincu-readonly':true},t(available?'unavailable':'notLoaded')),
           Object.keys(defaults).some(key=>!supportsSetting(key))&&h('p',{className:'wcu-notice',role:'status','data-wincu-settings-restart':true},t('settingsRestartHint'))),
-        h(DoctorPanel,{t,density,desktopEnabled:view.computerUseEnabled,connectionText,onRecheck:recheckBrowsers,configKey:JSON.stringify([extensionBrowserKey,extensionOn,view.desktopTarget,view.computerUseEnabled]),onOpenExtensionGuide:()=>openExtensionGuide(undefined,{scroll:true}),onOpenStore:()=>openExtensionGuide(undefined,{scroll:true})}),
+        h(DoctorPanel,{t,density,desktopEnabled:view.computerUseEnabled,connectionText,connectionState,onRecheck:recheckBrowsers,configKey:JSON.stringify([extensionBrowserKey,extensionOn,view.desktopTarget,view.computerUseEnabled]),onOpenExtensionGuide:()=>openExtensionGuide(undefined,{scroll:true}),onOpenStore:()=>openExtensionGuide(undefined,{scroll:true})}),
         // Scene preset bar (role="region", never <section>, preserving the 6-section contract).
         h('div',{role:'region',className:'wcu-region wcu-presets-bar','data-wincu-presets':true,'aria-labelledby':idPrefix+'-presets-title'},
           h('div',{className:'wcu-region-head'},
