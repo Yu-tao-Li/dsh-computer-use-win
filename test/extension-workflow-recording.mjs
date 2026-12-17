@@ -42,8 +42,8 @@ const report = {};
   assert.equal(manifest.version, '0.2.0');
   assert.deepEqual(
     [...manifest.permissions].sort(),
-    ['alarms', 'debugger', 'nativeMessaging', 'sidePanel', 'storage', 'tabGroups', 'tabs'],
-    'Extension 0.1.2 must NOT request any new required permissions'
+    ['alarms', 'debugger', 'nativeMessaging', 'sidePanel', 'storage', 'tabGroups', 'tabs', 'unlimitedStorage'],
+    'Extension 0.2.0 adds only unlimitedStorage (local activity dashboard thumbnails)'
   );
   assert.deepEqual(manifest.host_permissions ?? [], [], 'Zero host_permissions');
   assert.deepEqual(manifest.optional_host_permissions ?? [], [], 'Zero optional_host_permissions');

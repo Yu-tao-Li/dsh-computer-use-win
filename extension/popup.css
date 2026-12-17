@@ -350,6 +350,10 @@ button:disabled {
   margin-top: 10px;
 }
 
+#open-dashboard {
+  flex: 1;
+}
+
 #library-error {
   margin: 6px 0 8px;
   padding: 6px 9px;

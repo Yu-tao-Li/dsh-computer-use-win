@@ -833,4 +833,11 @@ $('allow-record').addEventListener('click', async event => {
   await refreshRecordAccess();
   button.disabled = false;
 });
+const openDashboard = $('open-dashboard');
+if (openDashboard) {
+  openDashboard.addEventListener('click', () => {
+    chrome.tabs.create({ url: chrome.runtime.getURL('dashboard.html') }).catch(() => { });
+    window.close();
+  });
+}
 void refreshStatus();

@@ -176,6 +176,15 @@ Open **Computer Use** on the left for **scene presets**, view density, **Connect
 
 </details>
 
+#### 2.5 Activity dashboard
+
+Browser Connector includes an activity dashboard: open it from the bottom of the extension popup (**Activity dashboard**), or directly from the address bar:
+
+- Home: `chrome-extension://pjibdllmlcihclpkkdagglpoghdnhdoi/dashboard.html`
+- Full history: `chrome-extension://pjibdllmlcihclpkkdagglpoghdnhdoi/dashboard.html?view=history`
+
+The home page shows the latest 9 records; the full history page supports search by title/URL, live view and replay, and keeps up to 200 records. Records stay in the local browser (`chrome.storage.local`); typed text is never recorded. The extension `key` in `manifest.json` fixes the extension ID across installs, so the addresses above work everywhere.
+
 ### 3. Capabilities at a Glance
 
 | Area | How `v0.7.0` handles it |
@@ -464,6 +473,15 @@ wcu-settings check-update
 ![中文接管提示与停止设置](assets/desktop-settings-controls-hd.png)
 
 </details>
+
+#### 2.5 操作记录仪表盘
+
+浏览器连接扩展内置操作记录页：点扩展弹窗底部的 **操作记录（缩略图）** 即可打开，也可以直接在地址栏打开：
+
+- 首页：`chrome-extension://pjibdllmlcihclpkkdagglpoghdnhdoi/dashboard.html`
+- 全部历史：`chrome-extension://pjibdllmlcihclpkkdagglpoghdnhdoi/dashboard.html?view=history`
+
+首页“最近操作”显示最新 9 条；完整历史页支持按标题/网址搜索、查看回放与直播，最多保留 200 条记录。记录只保存在本机浏览器（`chrome.storage.local`），不记录输入的文字。扩展 `manifest.json` 固定了 `key`，因此各安装中的扩展 ID 一致，上述地址可直接使用。
 
 ### 3. 核心能力一览
 

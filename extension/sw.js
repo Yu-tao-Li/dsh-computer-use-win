@@ -20,7 +20,8 @@ importScripts(
   'task-tab-groups.js',
   'browser-tools.js',
   'task-downloads.js',
-  'library-requests.js'
+  'library-requests.js',
+  'task-recorder.js'
 );
 const HOST = 'com.dsh.computer_use';
 const IDLE_DETACH_MS = 60000;
@@ -1940,6 +1941,7 @@ async function attach(tabId, hostSessionId = 'default') {
       pendingNetDiag: new Map(),
     });
     sessions.set(session, { tabId, hostSessionId: sid });
+    try { dshTaskRecorder.start(tabId); } catch { }
     ensureTabDiagnostics(tabId);
     ensureMaintenanceTimer();
     void ensureTabTitle(tabId);
@@ -1961,6 +1963,7 @@ async function attach(tabId, hostSessionId = 'default') {
 // Forgets a tab's sessions (its own and its frames') and tells the plugin.
 function forget(tabId, reason) {
   if (!tabs.has(tabId)) return;
+  try { void dshTaskRecorder.pause(tabId); } catch { }
   tabs.delete(tabId);
   dshTabAccess.detached?.(tabId);
   webMcpByTab.delete(tabId);
@@ -1988,6 +1991,7 @@ async function detach(sessionId, reason) {
   }
   const tabId = session.tabId;
   const contextId = tabs.get(tabId)?.indicatorContext;
+  try { await dshTaskRecorder.pause(tabId); } catch { }
   forget(tabId, reason);
   const done = (async () => {
     if (contextId) {
@@ -2981,6 +2985,7 @@ async function tabCommand(sessionId, method, params, hostSessionId = 'default') 
       }
     }
     if (accessKey(session.tabId) !== epoch || sessions.get(sessionId) !== session) throw new Error('The tab connection ended.');
+    try { dshTaskRecorder.note(session.tabId, method, params ?? {}, Boolean(session.child)); } catch { }
     return result;
   })();
   let bucket = inFlightByTab.get(session.tabId);
@@ -4449,12 +4454,37 @@ async function handleTrustedUiMessage(message, sender) {
 // Strict popup / side-panel message gate: extension ID + exact URL +
 // chrome.runtime.getContexts (POPUP or SIDE_PANEL) + strict schema validation.
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
-  if (!message || typeof message !== 'object' || Array.isArray(message) || !TRUSTED_UI_TYPES.has(message.type)) return;
+  if (!message || typeof message !== 'object' || Array.isArray(message)) return;
+  // Local mod: the activity dashboard is an extension page in a normal tab
+  // (not a POPUP / SIDE_PANEL context), so it gets its own narrow Stop route.
+  if (message.type === 'dashboard-stop'
+      && sender?.id === chrome.runtime.id
+      && sender.url === chrome.runtime.getURL('dashboard.html')
+      && sender.tab && (sender.frameId ?? 0) === 0) {
+    userStop('dashboard').then(
+      () => reply({ ok: true }),
+      error => reply({ ok: false, error: error?.code || error?.message || 'STOP_FAILED' }),
+    );
+    return true;
+  }
+  if (!TRUSTED_UI_TYPES.has(message.type)) return;
   handleTrustedUiMessage(message, sender).then(
     result => reply(result),
     error => reply({ ok: false, error: error?.code || error?.message || 'UI_MESSAGE_FAILED' }),
   );
   return true;
+});
+
+// Local mod: the activity dashboard opens a runtime port for live frames.
+chrome.runtime.onConnect?.addListener?.(port => {
+  if (!port || port.name !== 'dsh-dashboard') return;
+  const sender = port.sender || {};
+  if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('dashboard.html')
+      || !sender.tab || (sender.frameId ?? 0) !== 0) {
+    try { port.disconnect(); } catch { }
+    return;
+  }
+  try { dshTaskRecorder.addLivePort(port); } catch { }
 });
 
 dshTaskDownloads.onUpdate?.(record => {
@@ -4505,4 +4535,5 @@ dshTabAccess.onRecordRevoke((tabId, reason) => {
 dshBrowserTools.installReconnect(start);
 chrome.runtime.onStartup.addListener(start);
 chrome.runtime.onInstalled.addListener(start);
+try { void dshTaskRecorder.recover(); } catch { }
 void start();

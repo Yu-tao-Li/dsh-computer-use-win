@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<title>DSH 操作记录</title>
+<style>
+  :root {
+    --bg: #f5f7fa; --card: #fff; --fg: #1f2328; --muted: #5f6368; --line: #e3e6ea;
+    --accent: #1a73e8; --accent-soft: #e8f0fe;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, "Microsoft YaHei UI", "Segoe UI", sans-serif; }
+  body { padding: 28px 20px 48px; }
+  main, header.top { max-width: 980px; margin: 0 auto; }
+  header.top { display: flex; align-items: baseline; gap: 12px; margin-bottom: 20px; }
+  header.top h1 { margin: 0; font-size: 24px; letter-spacing: .5px; }
+  header.top .sub { color: var(--muted); font-size: 13px; flex: 1; }
+  button { font: inherit; cursor: pointer; }
+  .ghost { border: 1px solid var(--line); background: var(--card); color: var(--fg); border-radius: 18px; padding: 4px 14px; }
+  .ghost:hover { border-color: #c4c9d0; }
+  .ghost.danger { color: #d93025; border-color: #f2b8b5; }
+  a.ghost { text-decoration: none; display: inline-flex; align-items: center; }
+  .history-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+  .history-head .sec { margin: 0; flex-wrap: wrap; }
+  .history-search { margin-bottom: 16px; }
+  #history-search { width: 100%; max-width: 440px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; font: inherit; background: var(--card); color: var(--fg); }
+  #history-search:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+  .detail-actions { display: flex; gap: 8px; flex: none; align-items: center; }
+  .live-badge { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); font-weight: 600; font-size: 12px; }
+  .sec { font-size: 15px; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
+  .sec small { font-weight: 400; color: var(--muted); font-size: 12px; }
+  #live-view { margin-bottom: 26px; }
+  .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; display: inline-block; animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.75); } }
+  .live-cards { display: flex; flex-wrap: wrap; gap: 14px; }
+  .live-card { display: flex; gap: 14px; background: var(--card); border: 1px solid #cfe0fb; box-shadow: 0 2px 10px rgba(26, 115, 232, .10); border-radius: 14px; padding: 12px; align-items: center; min-width: 340px; max-width: 560px; }
+  .live-thumb { width: 170px; aspect-ratio: 16 / 10; border-radius: 10px; overflow: hidden; background: #eef1f4; flex: none; display: flex; align-items: center; justify-content: center; }
+  .live-thumb img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+  .live-thumb .none { color: #9aa0a6; font-size: 12px; }
+  .live-info { flex: 1; min-width: 0; }
+  .live-info .title { font-weight: 600; margin-bottom: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .live-info .step { color: var(--muted); font-size: 12.5px; margin-bottom: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .live-foot { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--muted); }
+  .live-status { font-size: 12px; color: var(--accent); display: flex; align-items: center; gap: 6px; margin-bottom: 2px; font-weight: 600; }
+  .live-status.idle { color: #80868b; }
+  .idle-dot { width: 8px; height: 8px; border-radius: 50%; background: #9aa0a6; flex: none; display: inline-block; }
+  .run.idle { color: #80868b !important; font-weight: 500; }
+  .live-foot .elapsed { flex: 1; }
+  .live-foot button { border: 1px solid var(--line); background: #fff; border-radius: 16px; padding: 3px 12px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; cursor: pointer; transition: box-shadow .15s, transform .15s; }
+  .card:hover { box-shadow: 0 4px 14px rgba(20, 30, 50, .12); transform: translateY(-1px); }
+  .card .thumb { aspect-ratio: 16 / 10; background: #eef1f4; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .card .thumb img { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
+  .card .thumb .none { color: #9aa0a6; font-size: 12px; }
+  .card .info { padding: 10px 12px 12px; }
+  .card .title { font-weight: 600; font-size: 14px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .card .host { color: var(--muted); font-size: 12px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card .foot { color: #80868b; font-size: 12px; margin-top: 6px; display: flex; justify-content: space-between; gap: 8px; }
+  .card .foot .run { color: var(--accent); font-weight: 600; display: inline-flex; align-items: center; gap: 5px; }
+  .empty { color: var(--muted); padding: 48px 0; text-align: center; }
+  .detail-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 16px; }
+  .detail-head h2 { margin: 0 0 4px; font-size: 20px; overflow-wrap: anywhere; }
+  .detail-head .url { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  .detail-head .meta { color: var(--muted); font-size: 12.5px; margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+  .detail-head .run { color: var(--accent); font-weight: 600; display: inline-flex; align-items: center; gap: 5px; }
+  .detail-body { display: flex; gap: 18px; align-items: flex-start; }
+  .viewer { flex: 1; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; }
+  .frame-box { position: relative; background: #eef1f4; border-radius: 10px; overflow: hidden; aspect-ratio: 16 / 10; display: flex; align-items: center; justify-content: center; }
+  .frame-box img { width: 100%; height: 100%; object-fit: contain; display: block; background: #f2f4f6; }
+  .frame-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #9aa0a6; font-size: 13px; }
+  .controls { display: flex; align-items: center; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+  .play { width: 34px; height: 34px; border-radius: 50%; border: none; background: var(--accent); color: #fff; font-size: 14px; flex: none; }
+  #progress { flex: 1; min-width: 120px; accent-color: var(--accent); }
+  #clock { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+  .speeds { display: flex; gap: 4px; }
+  .speeds button { border: 1px solid var(--line); background: var(--card); border-radius: 6px; padding: 2px 7px; font-size: 12px; }
+  .speeds button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .steps { list-style: none; margin: 0; padding: 0; width: 250px; flex: none; background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; max-height: 520px; overflow-y: auto; }
+  .steps li { display: flex; align-items: baseline; gap: 8px; padding: 9px 12px; border-bottom: 1px solid #f0f2f4; cursor: pointer; font-size: 13px; }
+  .steps li:last-child { border-bottom: none; }
+  .steps li:hover { background: #f6f8fa; }
+  .steps li.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .steps .st { color: #9aa0a6; font-size: 11.5px; font-variant-numeric: tabular-nums; flex: none; width: 34px; }
+  .steps li.active .st { color: var(--accent); }
+  @media (max-width: 760px) {
+    .detail-body { flex-direction: column; }
+    .steps { width: 100%; max-height: 260px; }
+  }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>操作记录</h1>
+  <span class="sub">DSH 在浏览器里的操作 · 只在本地保存</span>
+  <a id="open-history" class="ghost" href="dashboard.html?view=history" title="查看全部操作历史">查看全部历史 →</a>
+  <button id="refresh" class="ghost" title="刷新">刷新</button>
+</header>
+<main>
+  <section id="live-view" hidden>
+    <h2 class="sec"><span class="pulse"></span>正在进行 <small id="live-count"></small></h2>
+    <div id="live-cards" class="live-cards"></div>
+  </section>
+  <section id="list-view">
+    <h2 class="sec" id="recent-title" hidden>最近操作</h2>
+    <div id="empty" class="empty" hidden>还没有操作记录。让 DSH 操作一下网页，再回来看看。</div>
+    <div id="cards" class="cards"></div>
+  </section>
+  <section id="history-view" hidden>
+    <div class="history-head">
+      <a id="history-back" class="ghost" href="dashboard.html">← 返回</a>
+      <h2 class="sec" id="history-title">全部操作历史 <small id="history-count"></small></h2>
+    </div>
+    <div class="history-search"><input id="history-search" type="search" placeholder="搜索标题或网址" autocomplete="off" aria-label="搜索操作历史"></div>
+    <div id="history-empty" class="empty" hidden>还没有操作记录。让 DSH 操作一下网页，再回来看看。</div>
+    <div id="history-cards" class="cards"></div>
+  </section>
+  <section id="detail-view" hidden>
+    <div class="detail-head">
+      <button id="back" class="ghost">← 返回</button>
+      <div style="flex:1;min-width:0">
+        <h2 id="d-title"></h2>
+        <div class="url" id="d-url"></div>
+        <div class="meta"><span id="d-time"></span><span id="d-duration"></span><span id="d-count"></span></div>
+      </div>
+      <div class="detail-actions">
+        <button id="watch-btn" class="ghost" hidden>Watch</button>
+        <button id="stop-btn" class="ghost danger" hidden>停止</button>
+      </div>
+    </div>
+    <div class="detail-body">
+      <div class="viewer">
+        <div class="frame-box">
+          <img id="frame" alt="">
+          <div id="frame-empty" class="frame-empty" hidden>（这一步没有截图）</div>
+        </div>
+        <div class="controls">
+          <button id="play" class="play" title="播放/暂停">▶</button>
+          <input id="progress" type="range" min="0" max="1000" value="0" step="1" aria-label="进度">
+          <span id="clock">0:00 / 0:00</span>
+          <div class="speeds" id="speeds">
+            <button data-speed="1" class="on">1×</button>
+            <button data-speed="2">2×</button>
+            <button data-speed="4">4×</button>
+          </div>
+        </div>
+      </div>
+      <ol id="steps" class="steps"></ol>
+    </div>
+  </section>
+</main>
+<script src="dashboard.js"></script>
+</body>
+</html>

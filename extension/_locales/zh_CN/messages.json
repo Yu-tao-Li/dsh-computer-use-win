@@ -759,5 +759,8 @@
   "notify_cancel_lock_title_host": {
     "message": "$HOST$ 已锁定并停止操作",
     "placeholders": { "host": { "content": "$1" } }
+  },
+  "popup_dashboard": {
+    "message": "操作记录（缩略图）"
   }
 }

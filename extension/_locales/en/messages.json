@@ -759,5 +759,8 @@
   "notify_cancel_lock_title_host": {
     "message": "$HOST$ locked and stopped",
     "placeholders": { "host": { "content": "$1" } }
+  },
+  "popup_dashboard": {
+    "message": "Activity dashboard"
   }
 }
