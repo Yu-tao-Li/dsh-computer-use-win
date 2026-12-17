@@ -1357,6 +1357,12 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
   const win32Error = Number.isSafeInteger(hostStatus.win32Error) ? hostStatus.win32Error : null;
   const hostReason = typeof hostStatus.reason === 'string' ? hostStatus.reason : null;
   const hostErrorCode = typeof hostStatus.errorCode === 'string' ? hostStatus.errorCode : null;
+  const hostElevated = typeof hostStatus.elevated === 'boolean' ? hostStatus.elevated : null;
+  const serverElevated = typeof raw.serverElevated === 'boolean'
+    ? raw.serverElevated
+    : (typeof listener.serverElevated === 'boolean' ? listener.serverElevated : null);
+  const pipeAclStatus = typeof listener.pipeAclStatus === 'string' && listener.pipeAclStatus ? listener.pipeAclStatus : null;
+  const pipeAclCode = typeof listener.pipeAclCode === 'string' && listener.pipeAclCode ? listener.pipeAclCode : null;
   const nativeHostIssue = typeof raw.nativeHostIssue === 'string'
     ? raw.nativeHostIssue
     : (typeof extHost.nativeHostIssue === 'string' ? extHost.nativeHostIssue : null);
@@ -1488,6 +1494,10 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
     ...(hostReason ? { hostReason } : {}),
     ...(hostErrorCode ? { hostErrorCode } : {}),
     ...(win32Error !== null ? { win32Error } : {}),
+    ...(hostElevated !== null ? { hostElevated } : {}),
+    ...(serverElevated !== null ? { serverElevated } : {}),
+    ...(pipeAclStatus ? { pipeAclStatus } : {}),
+    ...(pipeAclCode ? { pipeAclCode } : {}),
     ...(nativeHostIssue ? { nativeHostIssue } : {}),
     ...(fallbackToNodeHost ? { fallbackToNodeHost: true } : {}),
     ...(fallbackModeRaw ? { fallbackMode: fallbackModeRaw } : {}),
@@ -1612,6 +1622,28 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
     };
   }
   if (win32Error === 5 || hostReason === 'access_denied' || hostErrorCode === 'EACCES' || listenerErrorCode === 'EACCES') {
+    const HOST_DIAG_FRESH_MS = 5 * 60 * 1000;
+    const nowMs = Number.isFinite(context.now) ? context.now : Date.now();
+    const hostAtMs = typeof hostStatus.at === 'string' ? Date.parse(hostStatus.at) : NaN;
+    const hostStatusFresh = Number.isFinite(hostAtMs)
+      && (nowMs - hostAtMs) >= -60000
+      && (nowMs - hostAtMs) <= HOST_DIAG_FRESH_MS;
+    const hostBrowser = typeof hostStatus.browser === 'string' && hostStatus.browser ? hostStatus.browser : null;
+    const hostBrowserConnected = Boolean(hostBrowser && connectedBrowsers.some(item => item.app === hostBrowser));
+    const privilegeMismatchSuspected = Boolean(
+      listenerRole !== 'secondary' &&
+      hostStatus.stage === 'connect' &&
+      hostStatus.state !== 'connected' &&
+      hostStatusFresh &&
+      !hostBrowserConnected &&
+      secretReadable &&
+      configReadable &&
+      hostReason !== 'secret_unreadable' &&
+      hostReason !== 'config_unreadable' &&
+      serverElevated !== null &&
+      hostElevated !== null &&
+      serverElevated !== hostElevated,
+    );
     return {
       id: 'extension_pipe',
       label,
@@ -1619,10 +1651,14 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       status: 'error',
       code: 'PIPE_ACCESS_DENIED',
       summary: isEn ? 'Extension named pipe access denied (Win32 error 5)' : '扩展管道权限被拒绝（Win32 错误 5）',
-      detail: isEn
-        ? 'Native host connection to the local named pipe was denied by privilege/ACL policy. Run both DSH and the browser as the same standard user and repair registration (pipe ACL is never loosened to Everyone).'
-        : '浏览器扩展宿主连接本地命名管道被权限策略拦截，请确认 DSH 与浏览器以相同普通用户权限运行并修复配置（绝不放宽管道权限给 Everyone）',
-      facts,
+      detail: privilegeMismatchSuspected
+        ? (isEn
+          ? 'Detected a likely privilege mismatch between the client and browser extension host (elevated vs standard user), causing named pipe connection denial. Fully exit any elevated client processes, then restart both the browser and client as the same standard user (never loosen pipe ACLs to Everyone or elevate the browser).'
+          : '检测到客户端与浏览器扩展宿主可能存在权限不一致（管理员提权与标准用户混用），导致命名管道连接被拒绝。请先完全退出所有以管理员运行的客户端进程，再以同一普通用户权限重启浏览器与客户端（绝不向 Everyone 放宽管道权限，也不要提权运行浏览器）')
+        : (isEn
+          ? 'Native host connection to the local named pipe was denied by privilege/ACL policy. Run both DSH and the browser as the same standard user and repair registration (pipe ACL is never loosened to Everyone).'
+          : '浏览器扩展宿主连接本地命名管道被权限策略拦截，请确认 DSH 与浏览器以相同普通用户权限运行并修复配置（绝不放宽管道权限给 Everyone）'),
+      facts: privilegeMismatchSuspected ? { ...facts, privilegeMismatchSuspected: true } : facts,
       fix: { action: 'repair_native_host', labelKey: 'doctorFixNativeHost' },
       askDshPromptKey: 'doctorAskDshPipe',
     };
@@ -2571,11 +2607,13 @@ export async function runFourLayerDoctor(
     nativeManifest,
     glyphFonts,
   });
+  const doctorNowMs = typeof now === 'function' ? Number(now()) : Number(now);
   const sharedContext = {
     vmMode: layer1?.facts?.vmMode === true || layer1?.facts?.desktopTarget === 'hyperv',
     desktopTarget: typeof layer1?.facts?.desktopTarget === 'string' ? layer1.facts.desktopTarget : 'quiet',
     inWsl: Boolean(wsl2?.applicable) || raw1?.data?.inWsl === true,
     locale: effectiveLocale,
+    ...(Number.isFinite(doctorNowMs) ? { now: doctorNowMs } : {}),
     ...(storageAcl ? { storageAcl } : {}),
     ...(extensionHostTop ? { extensionHost: extensionHostTop } : {}),
   };

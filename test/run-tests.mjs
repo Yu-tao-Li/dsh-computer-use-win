@@ -110,6 +110,7 @@ const suites = [
   ['browser-extension', process.execPath, ['test/browser-extension.mjs']],
   ['browser-extension-install', process.execPath, ['test/browser-extension-install.mjs']],
   ['browser-extension-pipe', process.execPath, ['test/browser-extension-pipe.mjs']],
+  ['issue-187-pipe-user-dacl', process.execPath, ['test/issue-187-pipe-user-dacl.mjs']],
   ['browser-extension-tab-access', process.execPath, ['test/browser-extension-tab-access.mjs']],
   ['browser-extension-downloads', process.execPath, ['test/browser-extension-downloads.mjs']],
   ['browser-extension-groups', process.execPath, ['test/browser-extension-groups.mjs']],

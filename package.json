@@ -141,6 +141,7 @@
     "scripts/windows-clipboard.cs",
     "scripts/native-loader.ps1",
     "scripts/check-extension-storage.ps1",
+    "scripts/harden-named-pipe.ps1",
     "scripts/native/wcu-clipboard-netfx.dll",
     "scripts/native/wcu-native-netfx.dll",
     "scripts/native/wcu-ocr-netfx.dll",
