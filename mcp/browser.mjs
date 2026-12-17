@@ -69,6 +69,7 @@ const lazySigninPolicy = createLazyModule('./browser-signin-policy.mjs');
 const lazyBrowserWsl = createLazyModule('./browser-wsl.mjs');
 const lazyArtifactBridge = createLazyModule('./artifact-bridge.mjs');
 const lazyBrowserExtension = createLazyModule('./browser-extension.mjs');
+const lazyBrowserFirefoxExt = createLazyModule('./browser-firefox-extension.mjs');
 const lazyBrowserDiagnostics = createLazyModule('./browser-diagnostics.mjs');
 const lazyPublicSuffixList = createLazyModule('./public-suffix-list.mjs');
 
@@ -83,6 +84,7 @@ export function getLazyModuleLoadStatus() {
     browserWsl: lazyBrowserWsl.isLoaded(),
     artifactBridge: lazyArtifactBridge.isLoaded(),
     browserExtension: lazyBrowserExtension.isLoaded(),
+    browserFirefoxExtension: lazyBrowserFirefoxExt.isLoaded(),
     browserDiagnostics: lazyBrowserDiagnostics.isLoaded(),
     publicSuffixList: lazyPublicSuffixList.isLoaded(),
   };
@@ -9633,6 +9635,7 @@ export class BrowserLane {
       ? fastResolveWslAgentDir(env, { ...this.wslOpts, pluginDataRoot: env.WCU_BROWSER_PROFILE ? undefined : pluginDataRoot(env) })
       : (env.WCU_BROWSER_PROFILE || path.join(pluginDataRoot(env), 'agent-browser'));
     this.browsers = new Map(); // ws url -> browser record
+    this.firefoxExtBrowsers = new Map(); // browser key -> FirefoxExtensionBrowser (transport: 'webext')
     this._heldProfileLocks = new Set();
     this.tabs = new Map(); // tab key -> tab record
     this.byTarget = new Map(); this.bySession = new Map();
@@ -10022,6 +10025,22 @@ export class BrowserLane {
     const reqSid = typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : null;
     const tab = this.tabs.get(stripped);
     if (!tab || tab.closed) {
+      const fxHit = await this.findFirefoxExtBrowserForTab(stripped, { refresh: true });
+      if (fxHit) {
+        if (hasBrowserFilter && (!reqBrowserId || fxHit.key !== reqBrowserId)) {
+          return { ok: false, focused: false, suppressed: false, reason: 'browser_mismatch', tabKey: stripped };
+        }
+        const fxTab = fxHit.getTab(stripped);
+        const fxOwner = fxTab?.ownerSessionId || fxTab?.lastSessionId || null;
+        if ((hasSessionArg && !reqSid) || (reqSid && fxOwner && fxOwner !== reqSid) || (requireSessionOwner && (!reqSid || !fxOwner))) {
+          return { ok: false, focused: false, suppressed: false, reason: 'session_mismatch', tabKey: stripped };
+        }
+        try {
+          return await fxHit.focusTab(stripped);
+        } catch (err) {
+          return { ok: false, focused: false, suppressed: false, reason: String(err?.code || 'focus_failed').toLowerCase(), tabKey: stripped, browserId: fxHit.key };
+        }
+      }
       const bidiTab = typeof this.bidi?.getTab === 'function' ? this.bidi.getTab(stripped) : this.bidi?.tabs?.get(stripped);
       if (bidiTab && !bidiTab.closed) {
         if (hasBrowserFilter && (!reqBrowserId || this.bidi.key !== reqBrowserId)) {
@@ -10738,6 +10757,55 @@ export class BrowserLane {
           return;
         }
         const key = 'b' + createHash('sha1').update(`extension:${extension.id ?? ''}:${extension.profile ?? extension.product ?? ''}`).digest('hex').slice(0, 16);
+        const isFirefoxWebExt = extension.transport === 'webext' || /^Firefox/i.test(extension.product ?? '');
+        if (isFirefoxWebExt) {
+          const connSeq = ++this.extensionConnections;
+          const negotiatedCaps = negotiateExtensionCapabilities(extension, extension.grantedOptionalPermissions ?? hello.grantedOptionalPermissions ?? null);
+          const twin = [...this.firefoxExtBrowsers.values()].some(b => !b.closed && b.key !== key);
+          lazyBrowserFirefoxExt.load().then(async ({ FirefoxExtensionBrowser }) => {
+            if (this._closing || socket.stream?.destroyed) {
+              socket.close();
+              return;
+            }
+            const old = this.firefoxExtBrowsers.get(key);
+            const fxBrowser = new FirefoxExtensionBrowser({
+              socket,
+              key,
+              name: `Firefox (extension${twin ? ' ' + key.slice(1, 5) : ''})`,
+              extension,
+              negotiatedCaps,
+              isSecondaryProxy,
+              connectionId: String(connSeq),
+              onClose: (closedBrowser) => {
+                if (this.firefoxExtBrowsers.get(key) === closedBrowser) {
+                  this.firefoxExtBrowsers.delete(key);
+                  this.extensionStateChanged();
+                }
+              },
+              onEvent: (method, params, browserRef) => {
+                if (method === 'DSH.userStopped') {
+                  try { this.onUserStop?.(params?.reason); } catch { }
+                } else if (method === 'DSH.handoffAction') {
+                  try { this.onHandoffAction?.({ ...(params && typeof params === 'object' ? params : {}), browserId: browserRef?.key || key, source: params?.source || 'extension' }); } catch { }
+                } else if (method === 'DSH.userSharedContext' && params) {
+                  for (const fn of this._userSharedContextListeners) { try { fn(params); } catch { } }
+                  try { this.onUserSharedContext?.(params); } catch { }
+                } else if (method === 'DSH.tabBorrowChanged' && params) {
+                  try { this.onTabBorrowChanged?.({ ...params, browserId: browserRef?.key || key }); } catch { }
+                }
+              },
+            });
+            this.firefoxExtBrowsers.set(key, fxBrowser);
+            if (old && old !== fxBrowser) old.close();
+            this.extensionLastHandshakeError = null;
+            this.extensionStateChanged(fxBrowser);
+            if (!fxBrowser.isSecondaryProxy && this._handoffState && negotiatedCaps.handoffSync) {
+              void fxBrowser.send('DSH.handoffState', this._handoffState, 1500).catch(() => {});
+            }
+            await fxBrowser.refreshTargets(4000).catch(() => {});
+          }).catch(() => { try { socket.close(); } catch { } });
+          return;
+        }
         const app = /^Edge/.test(extension.product ?? '') ? 'edge' : /^Brave/.test(extension.product ?? '') ? 'brave' : /^Chromium/.test(extension.product ?? '') ? 'chromium' : 'chrome';
         const twin = [...this.browsers.values()].some(browser => browser.source === 'extension' && browser.app === app && browser.key !== key && browser.status === 'connected');
         const connSeq = ++this.extensionConnections;
@@ -10788,11 +10856,51 @@ export class BrowserLane {
     return formatExtensionHint(label, 'the browser extension');
   }
 
+  liveFirefoxExtBrowsers() {
+    return [...this.firefoxExtBrowsers.values()].filter(b => b && !b.closed && b.status === 'connected');
+  }
+
+  getFirefoxExtTab(tabKey) {
+    if (!tabKey || !this.firefoxExtBrowsers.size) return null;
+    for (const fx of this.liveFirefoxExtBrowsers()) {
+      const tab = fx.getTab(tabKey);
+      if (tab) return tab;
+    }
+    return null;
+  }
+
+  listFirefoxExtTabIds() {
+    const out = [];
+    for (const fx of this.liveFirefoxExtBrowsers()) {
+      for (const [k, t] of fx.tabs) {
+        if (t && !t.closed) out.push(k);
+      }
+    }
+    return out;
+  }
+
+  async findFirefoxExtBrowserForTab(tabKey, { refresh = false } = {}) {
+    if (!tabKey || !this.firefoxExtBrowsers.size) return null;
+    for (const fx of this.liveFirefoxExtBrowsers()) {
+      if (fx.hasTab(tabKey)) return fx;
+    }
+    if (refresh) {
+      for (const fx of this.liveFirefoxExtBrowsers()) {
+        await fx.refreshTargets(3000).catch(() => {});
+        if (fx.hasTab(tabKey)) return fx;
+      }
+    }
+    return null;
+  }
+
   // For the settings page: the browsers the extension connects now (a file in
   // this DSH run's control folder) and every browser it has connected from
   // (kept beside the host), so the page tells "not installed" from "closed".
   extensionStateChanged(connected) {
-    const live = [...this.browsers.values()].filter(browser => browser.source === 'extension' && browser.status === 'connected' && !browser.cdp?.closed);
+    const live = [
+      ...[...this.browsers.values()].filter(browser => browser.source === 'extension' && browser.status === 'connected' && !browser.cdp?.closed),
+      ...this.liveFirefoxExtBrowsers(),
+    ];
     try {
       if (this.env.WCU_BROWSER_EXTENSION_STATE_FILE) {
         writeJsonAtomic(this.env.WCU_BROWSER_EXTENSION_STATE_FILE, {
@@ -10915,7 +11023,11 @@ export class BrowserLane {
   // them: the extension's before remote debugging's, the Windows default
   // browser first, then the one DSH used last.
   connectedPersonal(defaultApp = this.defaultApp) {
-    return [...this.browsers.values()].filter(browser => personal(browser) && browser.status === 'connected' && !browser.cdp?.closed)
+    const combined = [
+      ...[...this.browsers.values()].filter(browser => personal(browser) && browser.status === 'connected' && !browser.cdp?.closed),
+      ...this.liveFirefoxExtBrowsers(),
+    ];
+    return combined
       .sort((a, b) => (b.source === 'extension') - (a.source === 'extension') || (b.app === defaultApp) - (a.app === defaultApp) || (b.usedAt ?? 0) - (a.usedAt ?? 0));
   }
 
@@ -10936,7 +11048,7 @@ export class BrowserLane {
       }
       return browser;
     }
-    return this.connectedPersonal(await this.userDefaultApp())[0] ?? this.ensureAgent(request, targetUrl);
+    return this.connectedPersonal(await this.userDefaultApp()).find(b => b.transport !== 'webext' && b.cdp && !b.cdp.closed) ?? this.ensureAgent(request, targetUrl);
   }
 
   // A plain new-tab fell back to the separate browser. Check the connection
@@ -10958,6 +11070,7 @@ export class BrowserLane {
   // A browser the DSH extension already connects needs no remote-debugging
   // connection (and its Allow prompt) as well.
   extensionServes(app) {
+    if (app === 'firefox' && this.liveFirefoxExtBrowsers().length > 0) return true;
     return [...this.browsers.values()].some(browser => browser.source === 'extension' && browser.app === app && browser.status === 'connected' && !browser.cdp?.closed);
   }
 
@@ -11894,6 +12007,8 @@ export class BrowserLane {
     for (const tabKey of [...this.recordingCleanups.keys()]) void this.runRecordingCleanups(tabKey);
     for (const request of this.attachRequests) request.cancelled = true;
     this.extensionServer?.close();
+    for (const fx of [...this.firefoxExtBrowsers.values()]) fx.close();
+    this.firefoxExtBrowsers.clear();
     this.bidi?.close();
     clearInterval(this.idleTimer);
     for (const tab of [...this.tabs.values()]) this.cleanupClosedTab(tab);
@@ -13033,13 +13148,18 @@ export class BrowserLane {
   async pushHandoffState(state) {
     this._handoffState = state && typeof state === 'object' ? { ...state } : null;
     if (typeof state?.privacyCurtain === 'boolean') this.setPrivacyCurtain(state.privacyCurtain);
+    const payload = this._handoffState ?? { state: 'idle', privacyCurtain: false };
     const extBrowsers = [...this.browsers.values()].filter(
       b => b.source === 'extension' && !b.isSecondaryProxy && b.status === 'connected' && !b.cdp?.closed && (b.extCaps?.handoffSync ?? 0) >= 1
     );
-    if (!extBrowsers.length) return { sent: 0 };
-    const results = await Promise.allSettled(
-      extBrowsers.map(b => b.cdp.send('DSH.handoffState', this._handoffState ?? { state: 'idle', privacyCurtain: false }, undefined, 1500))
+    const fxBrowsers = this.liveFirefoxExtBrowsers().filter(
+      fx => !fx.isSecondaryProxy && (fx.extCaps?.handoffSync ?? 0) >= 1
     );
+    if (!extBrowsers.length && !fxBrowsers.length) return { sent: 0 };
+    const results = await Promise.allSettled([
+      ...extBrowsers.map(b => b.cdp.send('DSH.handoffState', payload, undefined, 1500)),
+      ...fxBrowsers.map(fx => fx.send('DSH.handoffState', payload, 1500)),
+    ]);
     return { sent: results.filter(r => r.status === 'fulfilled').length };
   }
 
@@ -13557,7 +13677,10 @@ export class BrowserLane {
   }
 
   pickExtensionBrowser(browserId, tabHandles = []) {
-    const connected = [...this.browsers.values()].filter(b => b.source === 'extension' && b.status === 'connected' && !b.cdp?.closed);
+    const connected = [
+      ...[...this.browsers.values()].filter(b => b.source === 'extension' && b.status === 'connected' && !b.cdp?.closed),
+      ...this.liveFirefoxExtBrowsers(),
+    ];
     if (browserId) return connected.find(b => b.key === browserId) ?? null;
     if (connected.length <= 1) return connected[0] ?? null;
     // Multiple extension browsers connected: only disambiguate if every supplied public tab handle resolves to the exact same connected extension browser.
@@ -13565,12 +13688,19 @@ export class BrowserLane {
       const matchedBrowsers = new Set();
       let allResolved = true;
       for (const handle of tabHandles) {
-        const tab = this.tabs.get(String(handle ?? ''));
-        if (!tab || tab.browser?.source !== 'extension' || tab.browser.status !== 'connected' || tab.browser.cdp?.closed) {
-          allResolved = false;
-          break;
+        const keyStr = String(handle ?? '');
+        const cdpTab = this.tabs.get(keyStr);
+        if (cdpTab && cdpTab.browser?.source === 'extension' && cdpTab.browser.status === 'connected' && !cdpTab.browser.cdp?.closed) {
+          matchedBrowsers.add(cdpTab.browser);
+          continue;
         }
-        matchedBrowsers.add(tab.browser);
+        const fxMatch = this.liveFirefoxExtBrowsers().find(fx => fx.hasTab(keyStr));
+        if (fxMatch) {
+          matchedBrowsers.add(fxMatch);
+          continue;
+        }
+        allResolved = false;
+        break;
       }
       if (allResolved && matchedBrowsers.size === 1) {
         return [...matchedBrowsers][0];
@@ -13591,12 +13721,13 @@ export class BrowserLane {
 
   resolveExtensionTabId(tab) {
     if (Number.isInteger(tab?.extensionTabId) && tab.extensionTabId > 0) return tab.extensionTabId;
+    if (Number.isInteger(tab?.tabId) && tab.tabId > 0) return tab.tabId;
     const rawTarget = String(tab?.targetId ?? '').trim();
     if (/^\d+$/.test(rawTarget)) {
       const n = Number(rawTarget);
       if (Number.isInteger(n) && n > 0) return n;
     }
-    const extMatch = /^(?:ext-tab-|tab-)(\d+)$/i.exec(rawTarget);
+    const extMatch = /^(?:fx-tab-|ext-tab-|tab-)(\d+)$/i.exec(rawTarget);
     if (extMatch) {
       const n = Number(extMatch[1]);
       if (Number.isInteger(n) && n > 0) return n;
@@ -13646,16 +13777,23 @@ export class BrowserLane {
       });
     }
 
-    // Refresh browser targets if any public handle is not yet indexed in this.tabs.
-    if (normalizedHandles.some(h => !this.tabs.has(h.handle))) {
-      await this.pages(browser).catch(() => {});
+    const isWebExt = browser.transport === 'webext';
+    const lookupBrowserTab = handle => (isWebExt ? browser.getTab(handle) : this.tabs.get(handle));
+    const sendExtRpc = (method, params, timeoutMs) => (
+      isWebExt ? browser.send(method, params, timeoutMs) : browser.cdp.send(method, params, undefined, timeoutMs)
+    );
+    const totalConnectedExt = [...this.browsers.values()].filter(b => b.source === 'extension' && b.status === 'connected').length + this.liveFirefoxExtBrowsers().length;
+
+    // Refresh browser targets if any public handle is not yet indexed.
+    if (normalizedHandles.some(h => !lookupBrowserTab(h.handle))) {
+      await (isWebExt ? browser.refreshTargets(4000) : this.pages(browser)).catch(() => {});
     }
 
     const mappedTabs = [];
     const byLocalTabId = new Map();
     const byTargetId = new Map();
     for (const { handle, access } of normalizedHandles) {
-      const tab = this.tabs.get(handle);
+      const tab = lookupBrowserTab(handle);
       if (!tab || tab.closed || tab.browser !== browser) {
         throw new BrowserActionError(
           'BROWSER_TAB_NOT_FOUND',
@@ -13674,7 +13812,7 @@ export class BrowserLane {
       });
     }
 
-    const result = await browser.cdp.send('DSH.requestTabBorrow', { taskId, tabs: mappedTabs }, undefined, 10000);
+    const result = await sendExtRpc('DSH.requestTabBorrow', { taskId, tabs: mappedTabs }, 10000);
     const resObj = result && typeof result === 'object' ? result : {};
     const attachPublicHandle = list => (Array.isArray(list) ? list : []).map(item => {
       if (!item || typeof item !== 'object') return item;
@@ -13687,7 +13825,7 @@ export class BrowserLane {
     const pendingTabs = attachPublicHandle(resObj.pendingTabs);
     const deniedTabs = attachPublicHandle(resObj.deniedTabs);
     const status = typeof resObj.status === 'string' ? resObj.status : (grantedTabs.length ? 'granted' : pendingTabs.length ? 'pending' : 'denied');
-    const backend = this.backendOf({ browser });
+    const backend = isWebExt ? 'firefox_webext' : this.backendOf({ browser });
 
     if (resObj.ok === false || status === 'denied' || (grantedTabs.length === 0 && pendingTabs.length === 0)) {
       const reason = resObj.reason || (status === 'denied' ? 'borrow_denied' : 'no_eligible_tabs');
@@ -13711,13 +13849,13 @@ export class BrowserLane {
       for (const item of grantedTabs) {
         let localId = Number.isInteger(item?.tabId) && item.tabId > 0 ? item.tabId : null;
         if (localId === null && typeof item?.browserTab === 'string') {
-          const tabObj = this.tabs.get(item.browserTab);
+          const tabObj = lookupBrowserTab(item.browserTab);
           if (tabObj) localId = this.resolveExtensionTabId(tabObj);
         }
         if (Number.isInteger(localId) && localId > 0) {
           grantedTabIds.push(localId);
           const broker = this.extensionServer?.broker;
-          const singleExt = [...this.browsers.values()].filter(b => b.source === 'extension' && b.status === 'connected').length <= 1;
+          const singleExt = totalConnectedExt <= 1;
           if (!browser.isSecondaryProxy && singleExt && typeof broker?.registerBorrowedTab === 'function') {
             try { broker.registerBorrowedTab(broker.hostSessionId, localId); } catch { }
           }
@@ -13763,13 +13901,16 @@ export class BrowserLane {
         backend: 'extension_012', dispatch: 'not_sent', outcome: 'rejected', suggestedAction: 'upgrade_browser_extension',
       });
     }
-    const result = await browser.cdp.send('DSH.returnTaskTabs', { taskId }, undefined, 10000);
+    const isWebExt = browser.transport === 'webext';
+    const result = isWebExt
+      ? await browser.send('DSH.returnTaskTabs', { taskId }, 10000)
+      : await browser.cdp.send('DSH.returnTaskTabs', { taskId }, undefined, 10000);
     const resObj = result && typeof result === 'object' ? result : { result };
-    const backend = this.backendOf({ browser });
+    const backend = isWebExt ? 'firefox_webext' : this.backendOf({ browser });
     const ok = resObj.ok !== false;
     if (ok && Array.isArray(resObj.returnedTabIds)) {
       const broker = this.extensionServer?.broker;
-      const singleExt = [...this.browsers.values()].filter(b => b.source === 'extension' && b.status === 'connected').length <= 1;
+      const singleExt = ([...this.browsers.values()].filter(b => b.source === 'extension' && b.status === 'connected').length + this.liveFirefoxExtBrowsers().length) <= 1;
       for (const id of resObj.returnedTabIds) {
         if (!browser.isSecondaryProxy && singleExt && Number.isInteger(id) && id > 0 && typeof broker?.unregisterBorrowedTab === 'function') {
           try { broker.unregisterBorrowedTab(broker.hostSessionId, id); } catch { }
@@ -14026,6 +14167,11 @@ export class BrowserLane {
           use: 'For a user-requested lookup, set_value with elementId "' + browser.key + ':library-<source>" and value = search words. Ask the user to review the request in the extension, then set_value "' + browser.key + ':library-result" with the requestId to collect their selection.' } } : {}) });
       for (const window of result.windows ?? []) if (browser.pid && (!browser.pidNs || browser.pidNs === 'win32') && window.processId === browser.pid) window.browser = browser.key;
     }
+    for (const fx of this.liveFirefoxExtBrowsers()) {
+      try {
+        listed.push(await fx.describeForListWindows({ tabQuery }));
+      } catch { }
+    }
     const candidate = await this.userCandidate();
     // One connection serves every conversation while this server runs, so a
     // connected browser must not send the agent back to ask for Allow.
@@ -14160,6 +14306,11 @@ export class BrowserLane {
       } finally { clearTimeout(timer); }
     };
     if (args?.browserTab && !this.tabs.has(args.browserTab)) {
+      const fxHit = await timed(() => this.findFirefoxExtBrowserForTab(args.browserTab, { refresh: true }));
+      if (fxHit) {
+        if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled');
+        return await timed(() => fxHit.batchState(args, request));
+      }
       const bidiHit = await timed(() => this.resolveBidiTab(args.browserTab));
       if (bidiHit) {
         const { bidi, tab: bidiTab } = bidiHit;
@@ -18046,13 +18197,16 @@ export class BrowserLane {
     if (library) {
       if (this.disabled || action !== 'set_value' || args.browserTab || ['windowTitle','processId','nativeWindowHandle','x','y'].some(key => args[key] !== undefined))
         fail('INVALID_ARGUMENTS', 'Use the library elementId from list_windows with set_value and only a value.');
-      const browser = [...this.browsers.values()].find(item => item.key === library[1] && item.source === 'extension' && item.librarySearch && !item.cdp?.closed && item.status === 'connected');
+      const browser = [...this.browsers.values()].find(item => item.key === library[1] && item.source === 'extension' && item.librarySearch && !item.cdp?.closed && item.status === 'connected')
+        ?? this.liveFirefoxExtBrowsers().find(item => item.key === library[1] && item.librarySearch);
       if (!browser) fail('BROWSER_ATTACH_UNAVAILABLE', 'This browser connector does not offer library search. Check list_windows.');
       const value = typeof args.value === 'string' ? args.value.trim() : '';
       const collect = library[2] === 'result';
       if (collect ? !/^[a-f0-9-]{36}$/i.test(value) : value.length < 2 || value.length > 160)
         fail('INVALID_ARGUMENTS', collect ? 'Use the requestId returned by the browser.' : 'Use 2 to 160 characters of search text.');
-      const response = await browser.cdp.send('DSH.findInLibrary', collect ? { requestId: value } : { source: library[2], query: value });
+      const response = browser.transport === 'webext'
+        ? await browser.send('DSH.findInLibrary', collect ? { requestId: value } : { source: library[2], query: value })
+        : await browser.cdp.send('DSH.findInLibrary', collect ? { requestId: value } : { source: library[2], query: value });
       const { status, requestId } = response;
       const meta = { ok: true, channel: 'browser', action, status };
       if (requestId) meta.requestId = requestId;
@@ -18065,11 +18219,39 @@ export class BrowserLane {
       if (action !== 'set_value' || args.value !== 'connect' || args.browserTab || ['windowTitle','processId','nativeWindowHandle','x','y'].some(key => args[key] !== undefined)) fail('INVALID_ARGUMENTS', 'Connect using set_value elementId "<browser id>:connect" value "connect", without other targets.');
       return this.connectUser(connect[1], request);
     }
-    const bidi = await this.bidiBackend();
     const fromDragMatch = action === 'drag' && typeof args.fromElementId === 'string' ? ELEMENT_ID.exec(args.fromElementId) : null;
     const toDragMatch = action === 'drag' && typeof args.toElementId === 'string' ? ELEMENT_ID.exec(args.toElementId) : null;
-    const tabKey = ELEMENT_ID.exec(args.elementId ?? '')?.[1] ?? fromDragMatch?.[1] ?? toDragMatch?.[1] ?? args.browserTab;
-    const opener = NEW_TAB.exec(args.elementId ?? ''), browserKey = opener?.[1] === 'agent' ? DSH_BROWSER : opener?.[1];
+    const batchStepTabKey = action === 'batch' && Array.isArray(args.steps)
+      ? args.steps.map(s => {
+          const eid = typeof s?.arguments?.elementId === 'string' ? s.arguments.elementId.trim() : '';
+          if (GENERIC_TAB_ADDRESS_RE.test(eid)) return s?.arguments?.browserTab ?? null;
+          return ELEMENT_ID.exec(eid)?.[1] ?? s?.arguments?.browserTab ?? null;
+        }).find(Boolean)
+      : null;
+    const batchOpener = action === 'batch' && Array.isArray(args.steps)
+      ? args.steps.map(s => NEW_TAB.exec(s?.arguments?.elementId ?? '')).find(Boolean)
+      : null;
+    const tabKey = ELEMENT_ID.exec(args.elementId ?? '')?.[1] ?? fromDragMatch?.[1] ?? toDragMatch?.[1] ?? args.browserTab ?? batchStepTabKey;
+    const opener = NEW_TAB.exec(args.elementId ?? '') ?? batchOpener;
+    const browserKey = opener?.[1] === 'agent' ? DSH_BROWSER : opener?.[1];
+    // Route Firefox WebExtension connector tabs and explicit/preferred new-tab opens first.
+    if (this.firefoxExtBrowsers.size > 0) {
+      if (opener && browserKey && this.firefoxExtBrowsers.has(browserKey)) {
+        const fx = this.firefoxExtBrowsers.get(browserKey);
+        if (fx && !fx.closed) return fx.run(action, args, request);
+      }
+      if (opener && !browserKey && (!tabKey || !this.tabs.has(tabKey))) {
+        const preferred = this.connectedPersonal(await this.userDefaultApp())[0];
+        if (preferred?.transport === 'webext' && !preferred.closed) {
+          return preferred.run(action, args, request);
+        }
+      }
+      if (tabKey && !this.tabs.has(tabKey)) {
+        const fx = await this.findFirefoxExtBrowserForTab(tabKey, { refresh: true });
+        if (fx) return fx.run(action, args, request);
+      }
+    }
+    const bidi = await this.bidiBackend();
     // Keep explicitly configured CDP tabs reachable when the new-tab engine is
     // Gecko, and a plain new-tab goes to the user's connected browser first.
     if (bidi && !this.tabs.has(tabKey) && !(opener && !browserKey && this.connectedPersonal().length)
@@ -26087,13 +26269,23 @@ export class BrowserLane {
         : networkingUnknown
           ? { enabled: true, available: false, status: 'networkingUnknown', error: NETWORKING_UNKNOWN_MESSAGE }
           : { enabled: true, available: !!attachCandidate, ...(attachCandidate ? { connect: attachCandidate.key + ':connect', status: attachAttempt?.status ?? 'available', ...(attachAttempt?.error ? { error: attachAttempt.error } : {}) } : {}) } } : {}),
-      connected: [...this.browsers.values()].filter(browser => browser.status === 'connected' && !browser.cdp?.closed && !browser.evicted).map(browser => ({
-        id: browser.key,
-        name: browser.name,
-        source: browser.source,
-        ...(Number.isInteger(browser.pid) && browser.pid > 0 ? { processId: browser.pid } : {}),
-        ...(browser.cdp?.lastOkAt ? { lastCdpOkAt: new Date(browser.cdp.lastOkAt).toISOString(), lastCdpOkAgeMs: Math.max(0, now - browser.cdp.lastOkAt) } : {}),
-      })) };
+      connected: [
+        ...[...this.browsers.values()].filter(browser => browser.status === 'connected' && !browser.cdp?.closed && !browser.evicted).map(browser => ({
+          id: browser.key,
+          name: browser.name,
+          source: browser.source,
+          ...(Number.isInteger(browser.pid) && browser.pid > 0 ? { processId: browser.pid } : {}),
+          ...(browser.cdp?.lastOkAt ? { lastCdpOkAt: new Date(browser.cdp.lastOkAt).toISOString(), lastCdpOkAgeMs: Math.max(0, now - browser.cdp.lastOkAt) } : {}),
+        })),
+        ...this.liveFirefoxExtBrowsers().map(fx => ({
+          id: fx.key,
+          name: fx.name,
+          source: 'extension',
+          app: 'firefox',
+          transport: 'webext',
+          ...(fx.lastOkAt ? { lastOkAt: new Date(fx.lastOkAt).toISOString(), lastOkAgeMs: Math.max(0, now - fx.lastOkAt) } : {}),
+        })),
+      ] };
   }
 }
 

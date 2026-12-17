@@ -489,6 +489,8 @@ await test('DOM outline heuristics label fields, omit hidden nodes, walk open sh
       ['main', '开头的说明'], ['list', ''], ['listitem', ''], ['link', '链接一'], ['listitem', '纯文字'], ['textbox', '城市'], ['table', ''], ['row', ''], ['cell', '单元格']]);
     assert.ok(outline.entries.every(e => !('own' in e)));
     assert.equal(outline.entries[1].value, '内容'); assert.equal(outline.iframes, 1); assert.equal(domOutline(1).truncated, true);
+    globalThis.document.childNodes = [el('OUTPUT', '查询完成'), el('OUTPUT', '隐藏结果', { 'aria-hidden': 'true' })];
+    assert.deepEqual(domOutline().entries.map(e => [e.role, e.name]), [['text', '查询完成']]);
   } finally { Object.assign(globalThis, saved); }
 });
 await test('tab ids are short and the started Firefox is reported headless', async () => {

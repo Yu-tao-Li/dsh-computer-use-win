@@ -1,8 +1,18 @@
 // Unit and HTTP contract tests for Issue #104 Part 2 (per-conversation session-tools toggle).
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   SESSION_TOOLS_ROUTE,
+  LAST_CHAT_CHOICE_FILENAME,
+  normalizeLastChatChoice,
+  readChatChoiceState,
+  writeChatChoiceState,
+  readLastChatChoice,
+  writeLastChatChoice,
+  clearLastChatChoice,
   parseWincuCommandArgs,
   foldWincuSessionEvents,
   createSessionToolsProjectionUnit,
@@ -70,7 +80,7 @@ assert.deepEqual(s1, { computerUse: false, browser: false });
 assert.equal(Object.is(unit.apply(s1, { type: 'command/run', data: { name: 'wincu', args: ' off' } }), s1), true, 'Idempotent transition preserves Object.is');
 assert.deepEqual(unit.schema.parse(unit.view(s1)), {
   enabled: false, savedWincuDesktop: false, savedWincuBrowser: false, priorCuwinUsage: false,
-  computerUse: false, browser: false, globalComputerUse: true, globalBrowser: true, overrideComputerUse: false, overrideBrowser: false,
+  computerUse: false, browser: false, globalComputerUse: true, globalBrowser: true, overrideComputerUse: false, overrideBrowser: false, overrideControlEnabled: null,
   desktopEngine: 'wincu', effectiveDesktopEngine: 'none', overrideDesktopEngine: null, officialCuaAvailable: false, wincuDesktop: false, officialDesktop: false,
 });
 
@@ -106,6 +116,7 @@ assert.deepEqual(unitCUOff.view({ computerUse: true, browser: true }), {
   enabled: true, savedWincuDesktop: true, savedWincuBrowser: true, priorCuwinUsage: false,
   overrideComputerUse: true,
   overrideBrowser: true,
+  overrideControlEnabled: null,
   desktopEngine: 'wincu',
   effectiveDesktopEngine: 'none',
   overrideDesktopEngine: null,
@@ -139,6 +150,7 @@ assert.deepEqual(unitPartialInherit.view(partialState), {
   enabled: true, savedWincuDesktop: true, savedWincuBrowser: false, priorCuwinUsage: false,
   overrideComputerUse: null,
   overrideBrowser: false,
+  overrideControlEnabled: null,
   desktopEngine: 'wincu',
   effectiveDesktopEngine: 'none',
   overrideDesktopEngine: null,
@@ -155,6 +167,7 @@ assert.deepEqual(unitPartialInherit.view(partialState), {
   enabled: true, savedWincuDesktop: true, savedWincuBrowser: false, priorCuwinUsage: false,
   overrideComputerUse: null,
   overrideBrowser: false,
+  overrideControlEnabled: null,
   desktopEngine: 'wincu',
   effectiveDesktopEngine: 'wincu',
   overrideDesktopEngine: null,
@@ -172,7 +185,7 @@ const chatOn = normalizeSettings({ computerUseEnabled: true, browserEnabled: tru
 assert.deepEqual(effectiveSessionView({ computerUse: false, browser: false }, chatOff), {
   computerUse: true, browser: true, globalComputerUse: true, globalBrowser: true,
   enabled: true, savedWincuDesktop: false, savedWincuBrowser: false,
-  overrideComputerUse: false, overrideBrowser: false, defaultComputerUse: true, defaultBrowser: true,
+  overrideComputerUse: false, overrideBrowser: false, overrideControlEnabled: null, defaultComputerUse: true, defaultBrowser: true,
   desktopEngine: 'wincu', effectiveDesktopEngine: 'wincu', globalDesktopEngine: 'wincu',
   overrideDesktopEngine: null, defaultDesktopEngine: 'wincu', wincuDesktop: true, officialDesktop: false, officialCuaAvailable: false,
   paused: true,
@@ -180,7 +193,7 @@ assert.deepEqual(effectiveSessionView({ computerUse: false, browser: false }, ch
 assert.deepEqual(effectiveSessionView({ computerUse: false, browser: null }, chatOn), {
   computerUse: false, browser: true, globalComputerUse: true, globalBrowser: true,
   enabled: true, savedWincuDesktop: false, savedWincuBrowser: true,
-  overrideComputerUse: false, overrideBrowser: null, defaultComputerUse: true, defaultBrowser: true,
+  overrideComputerUse: false, overrideBrowser: null, overrideControlEnabled: null, defaultComputerUse: true, defaultBrowser: true,
   desktopEngine: 'wincu', effectiveDesktopEngine: 'none', globalDesktopEngine: 'wincu',
   overrideDesktopEngine: null, defaultDesktopEngine: 'wincu', wincuDesktop: false, officialDesktop: false, officialCuaAvailable: false,
   paused: false,
@@ -193,7 +206,7 @@ assert.deepEqual(DEFAULTS_CHAT, { chatDefault: 'on', chatDefaultSince: 0 });
 assert.deepEqual(effectiveSessionView(null, startsOff), {
   computerUse: false, browser: false, globalComputerUse: true, globalBrowser: true,
   enabled: false, savedWincuDesktop: false, savedWincuBrowser: false,
-  overrideComputerUse: null, overrideBrowser: null, defaultComputerUse: false, defaultBrowser: false,
+  overrideComputerUse: null, overrideBrowser: null, overrideControlEnabled: null, defaultComputerUse: false, defaultBrowser: false,
   desktopEngine: 'wincu', effectiveDesktopEngine: 'none', globalDesktopEngine: 'wincu',
   overrideDesktopEngine: null, defaultDesktopEngine: 'wincu', wincuDesktop: false, officialDesktop: false, officialCuaAvailable: false,
   paused: false,
@@ -623,6 +636,163 @@ try {
   const legacyOffThenReenable = replay(['off', '{"controlEnabled":true,"desktopEngine":"wincu","computerUse":true,"browser":true}'], chatOnGlobal, 200);
   assert.equal(legacyOffThenReenable.view.wincuDesktop, true);
   assert.equal(legacyOffThenReenable.view.browser, true);
+}
+
+// 7. Remembered last-chat-choice persistence, defaultControlEnabled toggle, and sessionless GET fallback
+{
+  // /wincu toggle on a chat that inherited remembered master=off with saved Browser-only restores controlEnabled=true
+  assert.deepEqual(
+    parseWincuCommandArgs('toggle', {
+      computerUse: null,
+      browser: null,
+      defaultControlEnabled: false,
+      defaultComputerUse: false,
+      defaultBrowser: true,
+      defaultDesktopEngine: 'wincu',
+    }, { computerUseEnabled: true, browserEnabled: true, showChatControls: true, chatDefault: 'on' }),
+    { computerUse: null, browser: null, controlEnabled: true },
+    'toggle on remembered master=off with saved lanes must re-enable master rather than disabling again',
+  );
+  // /wincu toggle on remembered master=off with saved both-off flips to on
+  assert.deepEqual(
+    parseWincuCommandArgs('toggle', {
+      computerUse: null,
+      browser: null,
+      defaultControlEnabled: false,
+      defaultComputerUse: false,
+      defaultBrowser: false,
+      defaultDesktopEngine: 'wincu',
+    }, { computerUseEnabled: true, browserEnabled: true, showChatControls: true, chatDefault: 'on' }),
+    { computerUse: true, browser: true },
+  );
+  // R9 P0-1: Once an explicit override exists (e.g. /wincu on), defaultControlEnabled=false must NEVER block toggle/lane toggle!
+  assert.deepEqual(
+    parseWincuCommandArgs('toggle', {
+      computerUse: true,
+      browser: true,
+      defaultControlEnabled: false,
+      defaultComputerUse: true,
+      defaultBrowser: true,
+      defaultDesktopEngine: 'wincu',
+    }, { computerUseEnabled: true, browserEnabled: true, showChatControls: true, chatDefault: 'on' }),
+    { computerUse: false, browser: false },
+    'toggle after /wincu on under remembered OFF must turn OFF',
+  );
+  assert.deepEqual(
+    parseWincuCommandArgs('desktop toggle', {
+      computerUse: true,
+      browser: true,
+      defaultControlEnabled: false,
+      defaultComputerUse: false,
+      defaultBrowser: false,
+    }, startsOff),
+    { computerUse: false, browser: true },
+    'desktop toggle after /wincu on under chatDefault=off must disable desktop',
+  );
+  assert.deepEqual(
+    parseWincuCommandArgs('toggle', {
+      computerUse: false,
+      browser: false,
+      defaultControlEnabled: false,
+      defaultComputerUse: false,
+      defaultBrowser: true,
+    }, { computerUseEnabled: true, browserEnabled: true, showChatControls: true, chatDefault: 'on' }),
+    { computerUse: true, browser: true },
+    'toggle after /wincu off on remembered OFF+Browser-only must re-enable',
+  );
+  // R9 P2-7: foldWincuSessionEvents forwards defaultControlEnabled + defaultDesktopEngine in replayCommand
+  assert.deepEqual(
+    foldWincuSessionEvents(
+      [{ type: 'command/run', data: { name: 'wincu', args: ' toggle' } }],
+      { computerUseEnabled: true, browserEnabled: true, showChatControls: true, chatDefault: 'on' },
+      { fallback: { computerUse: false, browser: true, desktopEngine: 'wincu', controlEnabled: false } },
+    ),
+    { computerUse: null, browser: null, controlEnabled: true },
+    'replayCommand must forward fallback.controlEnabled when folding /wincu toggle',
+  );
+  // R9 P1-5: viewSchema exposes overrideControlEnabled (and parses older checkpoints without it as null)
+  const masterUnit = createSessionToolsProjectionUnit(() => chatOn);
+  const mOff = masterUnit.apply(masterUnit.init(), { type: 'command/run', data: { name: 'wincu', args: ' {"controlEnabled":false}' } });
+  assert.equal(masterUnit.view(mOff).overrideControlEnabled, false);
+  const mOn = masterUnit.apply(mOff, { type: 'command/run', data: { name: 'wincu', args: ' {"controlEnabled":true}' } });
+  assert.equal(masterUnit.view(mOn).overrideControlEnabled, true);
+
+  // Normalization & persistence round-trip (including schemaVersion 2 sessionBaselines + R9 P1-6 path/symlink guards)
+  assert.equal(normalizeLastChatChoice(null), null);
+  assert.equal(normalizeLastChatChoice({ computerUse: 'yes', browser: true, controlEnabled: true }), null);
+  assert.equal(writeLastChatChoice({ computerUse: true, browser: true, desktopEngine: 'wincu', controlEnabled: true }, { dataRoot: 'relative/path' }), null, 'Relative dataRoot rejected');
+  assert.equal(writeLastChatChoice({ computerUse: true, browser: true, desktopEngine: 'wincu', controlEnabled: true }, { dataRoot: '\\\\server\\share\\dir' }), null, 'UNC dataRoot rejected');
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'wcu-last-choice-'));
+  try {
+    assert.equal(readLastChatChoice({ dataRoot: tmpDir }), null);
+    const saved = writeLastChatChoice(
+      { computerUse: false, browser: true, desktopEngine: 'official', controlEnabled: false },
+      { dataRoot: tmpDir, at: 1797500000123 },
+    );
+    assert.deepEqual(saved, {
+      schemaVersion: 1,
+      computerUse: false,
+      browser: true,
+      desktopEngine: 'official',
+      controlEnabled: false,
+      updatedAt: 1797500000123,
+    });
+    assert.deepEqual(readLastChatChoice({ dataRoot: tmpDir }), saved);
+    // Schema v2 state with sessionBaselines round-trip & cleared lastChoice preserving baselines
+    const v2 = writeChatChoiceState({
+      lastChoice: null,
+      sessionBaselines: {
+        'sess-pinned-off': { computerUse: true, browser: true, desktopEngine: 'wincu', controlEnabled: false, pinnedAt: 1797500000456 },
+      },
+    }, { dataRoot: tmpDir });
+    assert.equal(v2?.lastChoice, null);
+    assert.equal(v2?.sessionBaselines['sess-pinned-off']?.controlEnabled, false);
+    const v2Read = readChatChoiceState({ dataRoot: tmpDir });
+    assert.equal(v2Read.lastChoice, null);
+    assert.equal(v2Read.sessionBaselines['sess-pinned-off']?.controlEnabled, false);
+    // Ancestor junction/symlink rejection (R9 P1-6)
+    const linkParent = path.join(tmpDir, 'link-parent');
+    const realTarget = path.join(tmpDir, 'real-target');
+    const nestedViaLink = path.join(linkParent, 'nested');
+    let symlinkCreated = false;
+    try {
+      writeChatChoiceState({ lastChoice: saved, sessionBaselines: {} }, { dataRoot: realTarget });
+      symlinkSync(realTarget, linkParent, process.platform === 'win32' ? 'junction' : 'dir');
+      symlinkCreated = true;
+    } catch {}
+    if (symlinkCreated) {
+      assert.equal(writeLastChatChoice(saved, { dataRoot: nestedViaLink }), null, 'Ancestor symlink/junction dataRoot must be refused');
+      assert.equal(readLastChatChoice({ dataRoot: linkParent }), null, 'Symlink/junction dataRoot must be refused on read');
+    }
+    // Corrupt JSON fails closed to null
+    writeFileSync(path.join(tmpDir, LAST_CHAT_CHOICE_FILENAME), '{corrupt', 'utf8');
+    assert.equal(readLastChatChoice({ dataRoot: tmpDir }), null);
+    assert.equal(clearLastChatChoice({ dataRoot: tmpDir }), true);
+    assert.equal(readLastChatChoice({ dataRoot: tmpDir }), null);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Sessionless GET /api/session-tools uses getDefaultFallback when provided
+  const fallbackHandler = createSessionToolsHandler({
+    getDefaultFallback: () => ({ computerUse: false, browser: true, desktopEngine: 'wincu', controlEnabled: false }),
+    getGlobalDefaults: () => ({ computerUseEnabled: true, browserEnabled: true, showChatControls: true, chatDefault: 'on', desktopEngine: 'wincu' }),
+  });
+  const srv = http.createServer((req, res) => void fallbackHandler(req, res));
+  await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+  try {
+    const res = await fetch(`http://127.0.0.1:${srv.address().port}${SESSION_TOOLS_ROUTE}`, { headers: { 'x-wcu-request': '1' } });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.enabled, false);
+    assert.equal(body.defaultControlEnabled, false);
+    assert.equal(body.defaultComputerUse, false);
+    assert.equal(body.defaultBrowser, true);
+    assert.equal(body.savedWincuDesktop, false);
+    assert.equal(body.savedWincuBrowser, true);
+  } finally {
+    srv.close();
+  }
 }
 
 console.log(JSON.stringify({ passed: true, unitAndHttpContracts: true }));

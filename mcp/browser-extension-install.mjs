@@ -17,10 +17,13 @@ import { IN_WSL } from './takeover.mjs';
 export const HOST_NAME = 'com.dsh.computer_use';
 // The unpacked development id (manifest key). Store listings add their ids.
 export const EXTENSION_IDS = ['pjibdllmlcihclpkkdagglpoghdnhdoi'];
+// AMO signed / temporary WebExtension ID for Firefox 0.2.0+.
+export const FIREFOX_EXTENSION_ID = 'cuwin-connector@computeruse.win';
 // A draft ID enables native messaging. Set listed only once the public page is live.
 export const EXTENSION_STORES = Object.freeze({
   chrome: { id: 'gkkafiaamdmjfffnegnineckhabkbmgp', listed: true },
   edge: { id: 'jjoeekfcdjepbhjbkfaepdjoaihdnkga', listed: true },
+  firefox: { id: FIREFOX_EXTENSION_ID, listed: false, url: null },
 });
 const STORE_LOCALES = new Set(['zh-CN', 'en']);
 export function withStoreLocale(url, hl) {
@@ -31,6 +34,13 @@ export function withStoreLocale(url, hl) {
 }
 const validStoreId = id => typeof id === 'string' && /^[a-p]{32}$/.test(id);
 export function storeFor(browser, stores = EXTENSION_STORES, hl) {
+  if (browser === 'firefox') {
+    const fx = stores?.firefox;
+    if (fx?.listed === true && typeof fx.url === 'string' && fx.url.startsWith('https://addons.mozilla.org/')) {
+      return { name: 'firefox', url: fx.url };
+    }
+    return null;
+  }
   const visible = name => stores[name]?.listed === true && validStoreId(stores[name].id);
   if (browser === 'edge' && visible('edge')) {
     return { name: 'edge', url: withStoreLocale('https://microsoftedge.microsoft.com/addons/detail/' + stores.edge.id, hl) };
@@ -45,6 +55,7 @@ export const REGISTRY_ROOTS = {
   edge: 'HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts',
   brave: 'HKCU\\Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts',
   chromium: 'HKCU\\Software\\Chromium\\NativeMessagingHosts',
+  firefox: 'HKCU\\Software\\Mozilla\\NativeMessagingHosts',
 };
 // Where each browser's installer puts it, under Program Files, Program Files
 // (x86) or (per-user installs) LOCALAPPDATA.
@@ -53,17 +64,53 @@ const BROWSER_EXES = {
   edge: 'Microsoft/Edge/Application/msedge.exe',
   brave: 'BraveSoftware/Brave-Browser/Application/brave.exe',
   chromium: 'Chromium/Application/chrome.exe',
+  firefox: 'Mozilla Firefox/firefox.exe',
 };
 
+const FIREFOX_SHARED_FILES = Object.freeze([
+  'access-policy.js',
+  'browser-tools.js',
+  'diagnostics-buffer.js',
+  'download-tracker.js',
+  'library-requests.js',
+  'library.css',
+  'library.js',
+  'popup-update.js',
+  'popup.css',
+  'popup.js',
+  'session-store.js',
+  'tab-access.js',
+  'task-tab-groups.js',
+  'icons/icon-16.png',
+  'icons/icon-32.png',
+  'icons/icon-48.png',
+  'icons/icon-128.png',
+  '_locales/en/messages.json',
+  '_locales/zh_CN/messages.json',
+]);
+
 const defaultLocalAppData = () => process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+const defaultAppData = () => process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
 
 export function extensionPaths(localAppData) {
   const base = localAppData ? path.join(localAppData, 'dsh-computer-use-win') : sharedExtensionDataRoot();
-  const installFolder = path.join(localAppData ? base : sharedExtensionDataPath(), 'browser-extension');
+  const installRoot = localAppData ? base : sharedExtensionDataPath();
+  const installFolder = path.join(installRoot, 'browser-extension');
+  const firefoxInstallFolder = path.join(installRoot, 'browser-extension-firefox');
   const host = path.join(base, 'browser-host');
   // seen.json: which browsers the extension has connected from, kept by the
   // server, so the settings page knows it is installed while the browser is closed.
-  return { base, installFolder, extension: path.join(base, 'browser-extension'), host, secretFile: path.join(host, 'secret'), config: path.join(host, 'host-config.json'), seenFile: path.join(host, 'seen.json') };
+  return {
+    base,
+    installFolder,
+    firefoxInstallFolder,
+    extension: path.join(base, 'browser-extension'),
+    firefoxExtension: path.join(base, 'browser-extension-firefox'),
+    host,
+    secretFile: path.join(host, 'secret'),
+    config: path.join(host, 'host-config.json'),
+    seenFile: path.join(host, 'seen.json'),
+  };
 }
 
 // One pipe per Windows user, so two users' DSH never meet.
@@ -108,6 +155,7 @@ const CUSTOM_BROWSER_EXES = Object.freeze({
   'brave.exe': 'brave',
   'vivaldi.exe': 'chrome',
   'chromium.exe': 'chromium',
+  'firefox.exe': 'firefox',
 });
 
 const CHANNEL_BROWSER_EXES = Object.freeze({
@@ -147,6 +195,9 @@ export function extensionBrowserForPath(executable) {
   let browser = CUSTOM_BROWSER_EXES[baseName];
   if (!browser) return null;
   try { if (!statSync(trimmed).isFile()) return null; } catch { return null; }
+  if (browser === 'firefox') {
+    return isGeckoExecutable(trimmed) ? 'firefox' : null;
+  }
   if (isGeckoExecutable(trimmed) || !chromiumApplication(trimmed)) return null;
   if (baseName === 'chrome.exe') {
     const parentDir = path.win32.dirname(trimmed);
@@ -637,10 +688,73 @@ export async function registeredValue(reg, key, { expected } = {}) {
 }
 const registered = async (reg, key, expected) => registeredValue(reg, key, { expected });
 
+async function firefoxSourceEntries(pluginRoot) {
+  const fxSource = path.join(pluginRoot, 'extension-firefox');
+  const sharedSource = path.join(pluginRoot, 'extension');
+  if (!existsSync(path.join(fxSource, 'manifest.json'))) return null;
+  const fxFiles = await filesIn(fxSource);
+  const map = new Map();
+  for (const rel of FIREFOX_SHARED_FILES) {
+    const abs = path.join(sharedSource, rel);
+    if (!existsSync(abs)) {
+      throw new Error(`Missing required shared file for Firefox extension: ${rel}`);
+    }
+    map.set(rel.replaceAll('\\', '/'), abs);
+  }
+  for (const rel of fxFiles) {
+    const norm = rel.replaceAll('\\', '/');
+    map.set(norm, path.join(fxSource, rel));
+  }
+  return map;
+}
+
+async function firefoxSourceHash(entries) {
+  const hash = createHash('sha256');
+  for (const rel of [...entries.keys()].sort()) {
+    hash.update(rel + '\0').update(await readFile(entries.get(rel))).update('\0');
+  }
+  return hash.digest('hex');
+}
+
+async function refreshMappedFolder(entries, target, { renameFn = rename, retryDelaysMs = DEFENDER_RENAME_DELAYS_MS } = {}) {
+  assertNoAncestorReparsePoints(target, 'firefox browser extension directory');
+  assertNoSymlinksInTree(target, 'firefox browser extension directory');
+  const wanted = [...entries.keys()];
+  const copyEntry = async (relFile) => {
+    const src = entries.get(relFile);
+    const dest = path.join(target, relFile);
+    const destDir = path.dirname(dest);
+    assertNoAncestorReparsePoints(destDir, 'firefox browser extension subdirectory');
+    await mkdir(destDir, { recursive: true });
+    assertNotSymlinkFile(dest, `firefox browser extension file ${relFile}`);
+    const tmp = `${dest}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+    try {
+      await copyFile(src, tmp, fsConstants.COPYFILE_EXCL);
+      assertNotSymlinkFile(dest, `firefox browser extension file ${relFile}`);
+      await renameWithDefenderRetry(tmp, dest, { renameFn, delaysMs: retryDelaysMs });
+    } finally {
+      await rm(tmp, { force: true }).catch(() => { });
+    }
+  };
+  for (const file of wanted.filter(file => file !== 'manifest.json')) {
+    await copyEntry(file);
+  }
+  const keep = new Set(wanted.map(file => file.replaceAll('/', path.sep).toLowerCase()));
+  for (const file of await filesIn(target)) {
+    if (!keep.has(file.toLowerCase())) {
+      const stale = path.join(target, file);
+      assertNotSymlinkFile(stale, `stale firefox browser extension file ${file}`);
+      await rm(stale, { force: true });
+    }
+  }
+  if (entries.has('manifest.json')) await copyEntry('manifest.json');
+}
+
 // Idempotent: unchanged files and registrations are left alone, so running it
 // at every DSH start costs a few file reads and one registry query per
 // browser, all off DSH's main thread.
 export async function installExtensionHost({ pluginRoot, executable = process.execPath, localAppData, hostName = HOST_NAME, ids = extensionIds(),
+  firefoxIds = [FIREFOX_EXTENSION_ID],
   browsers = installedBrowsers(), pipe = extensionPipe(), reg = runReg, native = true, allowNodeFallback, compile = compileWithCsc, probe = probeNativeHost,
   renameFn = rename, retryDelaysMs = DEFENDER_RENAME_DELAYS_MS, forceUtf8HostCmd = false } = {}) {
   const paths = extensionPaths(localAppData);
@@ -667,6 +781,7 @@ export async function installExtensionHost({ pluginRoot, executable = process.ex
   await mkdir(paths.host, { recursive: true });
   assertNoSymlinksInTree(paths.host, 'browser host directory');
   assertNoSymlinksInTree(paths.extension, 'browser extension directory');
+  assertNoSymlinksInTree(paths.firefoxExtension, 'firefox browser extension directory');
   const write = async (file, text, label = path.basename(file)) => {
     assertNoAncestorReparsePoints(path.dirname(file), `${label} directory`);
     assertNotSymlinkFile(file, label);
@@ -717,9 +832,35 @@ export async function installExtensionHost({ pluginRoot, executable = process.ex
     await write(stampFile, buildStampPayload(preservedFallback), 'extension copy stamp file');
     extensionUpdated = true;
   }
+  let firefoxExtensionVersion = null;
+  let firefoxExtensionUpdated = false;
+  const fxEntries = await firefoxSourceEntries(pluginRoot);
+  if (fxEntries) {
+    firefoxExtensionVersion = await manifestVersion(path.join(pluginRoot, 'extension-firefox'));
+    const fxHash = await firefoxSourceHash(fxEntries);
+    const fxStampFile = path.join(paths.host, 'firefox-extension-copy.json');
+    assertNotSymlinkFile(fxStampFile, 'firefox extension copy stamp file');
+    let fxStamp = null; try { fxStamp = JSON.parse(await readFile(fxStampFile, 'utf8')); } catch { }
+    if (firefoxExtensionVersion && (await manifestVersion(paths.firefoxExtension) !== firefoxExtensionVersion || fxStamp?.hash !== fxHash)) {
+      await refreshMappedFolder(fxEntries, paths.firefoxExtension, { renameFn, retryDelaysMs });
+      await write(fxStampFile, JSON.stringify({ version: firefoxExtensionVersion, hash: fxHash }) + '\n', 'firefox extension copy stamp file');
+      firefoxExtensionUpdated = true;
+    }
+  }
   const manifest = path.join(paths.host, hostName + '.json');
+  const firefoxManifest = path.join(paths.host, hostName + '.firefox.json');
   assertNotSymlinkFile(manifest, 'native host manifest');
-  const setup = { pipe, secretFile: paths.secretFile, manifest, extension: paths.installFolder, extensionVersion: shippedVersion, extensionUpdated };
+  assertNotSymlinkFile(firefoxManifest, 'firefox native host manifest');
+  const setup = {
+    pipe,
+    secretFile: paths.secretFile,
+    manifest,
+    firefoxManifest,
+    extension: paths.installFolder,
+    extensionVersion: shippedVersion,
+    extensionUpdated,
+    ...(fxEntries ? { firefoxExtension: paths.firefoxInstallFolder, firefoxExtensionVersion, firefoxExtensionUpdated } : {}),
+  };
   let existingWorkingManifest = false;
   let existingWorkingCompiledExe = false;
   try {
@@ -822,10 +963,16 @@ export async function installExtensionHost({ pluginRoot, executable = process.ex
   const program = compiled ?? 'host.cmd';
   await write(manifest, JSON.stringify({ name: hostName, description: 'DSH Computer Use browser host', path: program, type: 'stdio',
     allowed_origins: ids.map(id => `chrome-extension://${id}/`) }, null, 1) + '\n');
+  const validFirefoxIds = [...new Set((Array.isArray(firefoxIds) ? firefoxIds : [FIREFOX_EXTENSION_ID]).filter(id => typeof id === 'string' && id.trim()))];
+  if (fxEntries || browsers.includes('firefox')) {
+    await write(firefoxManifest, JSON.stringify({ name: hostName, description: 'CUWin Computer Use browser host (Firefox)', path: program, type: 'stdio',
+      allowed_extensions: validFirefoxIds.length ? validFirefoxIds : [FIREFOX_EXTENSION_ID] }, null, 1) + '\n');
+  }
   const registrations = Object.fromEntries(await Promise.all(browsers.map(async browser => {
     const key = `${REGISTRY_ROOTS[browser]}\\${hostName}`;
-    if (await registered(reg, key, manifest) === manifest) return [browser, 'kept'];
-    return [browser, (await reg('add', key, '/ve', '/t', 'REG_SZ', '/d', manifest, '/f')).status === 0 ? 'added' : 'failed'];
+    const targetManifest = browser === 'firefox' ? firefoxManifest : manifest;
+    if (await registered(reg, key, targetManifest) === targetManifest) return [browser, 'kept'];
+    return [browser, (await reg('add', key, '/ve', '/t', 'REG_SZ', '/d', targetManifest, '/f')).status === 0 ? 'added' : 'failed'];
   })));
   if (usedNodePolicyFallback) {
     await write(
@@ -981,7 +1128,7 @@ export function invalidateExtensionHostCache({ localAppData, hostName = HOST_NAM
   }
 }
 
-async function queryRegistrationsCached({ reg, paths, hostName, manifest, fresh = false }) {
+async function queryRegistrationsCached({ reg, paths, hostName, manifest, firefoxManifest, fresh = false }) {
   const map = getRegCacheMap(reg);
   const key = registrationsCacheKey(paths, hostName);
   let entry = map.get(key);
@@ -998,11 +1145,15 @@ async function queryRegistrationsCached({ reg, paths, hostName, manifest, fresh 
     return { ...(await entry.inFlight) };
   }
   const gen = entry.generation;
+  const fxManifest = firefoxManifest ?? path.join(paths.host, `${hostName}.firefox.json`);
   const pending = Promise.all(
-    Object.keys(REGISTRY_ROOTS).map(async browser => [
-      browser,
-      await registered(reg, `${REGISTRY_ROOTS[browser]}\\${hostName}`, manifest) === manifest,
-    ]),
+    Object.keys(REGISTRY_ROOTS).map(async browser => {
+      const targetManifest = browser === 'firefox' ? fxManifest : manifest;
+      return [
+        browser,
+        await registered(reg, `${REGISTRY_ROOTS[browser]}\\${hostName}`, targetManifest) === targetManifest,
+      ];
+    }),
   ).then(entries => Object.fromEntries(entries));
   entry.inFlight = pending;
   try {
@@ -1023,9 +1174,17 @@ async function queryRegistrationsCached({ reg, paths, hostName, manifest, fresh 
 export async function extensionHostState({ localAppData, hostName = HOST_NAME, reg = runReg, registrations, fresh = false } = {}) {
   const paths = extensionPaths(localAppData);
   const manifest = path.join(paths.host, `${hostName}.json`);
-  registrations ??= await queryRegistrationsCached({ reg, paths, hostName, manifest, fresh });
+  const firefoxManifest = path.join(paths.host, `${hostName}.firefox.json`);
+  registrations ??= await queryRegistrationsCached({ reg, paths, hostName, manifest, firefoxManifest, fresh });
   let seen = {}; try { seen = JSON.parse(await readFile(paths.seenFile, 'utf8')); } catch { }
-  return { extension: paths.installFolder, extensionVersion: await manifestVersion(paths.extension), registrations, seen };
+  const firefoxExtensionVersion = await manifestVersion(paths.firefoxExtension);
+  return {
+    extension: paths.installFolder,
+    extensionVersion: await manifestVersion(paths.extension),
+    ...(firefoxExtensionVersion ? { firefoxExtension: paths.firefoxInstallFolder, firefoxExtensionVersion } : {}),
+    registrations,
+    seen,
+  };
 }
 
 // Where each browser keeps its profiles, under LOCALAPPDATA.
@@ -1059,8 +1218,62 @@ async function extensionRecords(file, ids) {
   if (profileRecords.size > 64) profileRecords.delete(profileRecords.keys().next().value);
   return records;
 }
-export async function extensionInProfiles(browser, { localAppData = defaultLocalAppData(), ids = extensionIds(), extraUserDataDirs = [], includeDefault = true } = {}) {
+async function firefoxExtensionRecords(file, ids) {
+  let info;
+  try { info = await stat(file); } catch { return []; }
+  const key = 'fx:' + ids.join(), cached = profileRecords.get(file);
+  if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size && cached.key === key) return cached.records;
+  const wanted = new Set(ids);
+  const matches = [];
+  try {
+    const addons = JSON.parse(await readFile(file, 'utf8'))?.addons;
+    if (Array.isArray(addons)) {
+      for (const addon of addons) {
+        if (!addon || typeof addon !== 'object' || !wanted.has(addon.id)) continue;
+        const enabled = addon.active === true && !addon.userDisabled && !addon.appDisabled;
+        matches.push({ id: addon.id, enabled });
+      }
+    }
+  } catch { /* Firefox may be updating extensions.json. */ }
+  profileRecords.set(file, { mtimeMs: info.mtimeMs, size: info.size, key, records: matches });
+  if (profileRecords.size > 64) profileRecords.delete(profileRecords.keys().next().value);
+  return matches;
+}
+
+export async function extensionInProfiles(browser, { localAppData = defaultLocalAppData(), appData = defaultAppData(), ids = extensionIds(), firefoxIds = [FIREFOX_EXTENSION_ID], extraUserDataDirs = [], includeDefault = true } = {}) {
   const none = { profiles: 0, installed: false, enabled: false };
+  if (browser === 'firefox') {
+    const roots = [];
+    const seenRoots = new Set();
+    const addRoot = (dir) => {
+      if (typeof dir !== 'string' || !dir.trim()) return;
+      const norm = path.resolve(dir).toLowerCase();
+      if (seenRoots.has(norm)) return;
+      seenRoots.add(norm);
+      roots.push(dir);
+    };
+    if (includeDefault && appData) addRoot(path.join(appData, 'Mozilla', 'Firefox', 'Profiles'));
+    if (Array.isArray(extraUserDataDirs)) {
+      for (const extra of extraUserDataDirs) addRoot(extra);
+    }
+    const result = { ...none };
+    for (const root of roots) {
+      let entries;
+      try { entries = (await readdir(root, { withFileTypes: true })).filter(entry => entry.isDirectory()); }
+      catch { continue; }
+      for (const entry of entries) {
+        const extFile = path.join(root, entry.name, 'extensions.json');
+        if (!existsSync(extFile)) continue;
+        result.profiles++;
+        const matches = await firefoxExtensionRecords(extFile, firefoxIds);
+        for (const match of matches) {
+          result.installed = true;
+          if (match.enabled) result.enabled = true;
+        }
+      }
+    }
+    return result;
+  }
   if (!USER_DATA_DIRS[browser]) return none;
   const roots = [];
   const seenRoots = new Set();
@@ -1105,15 +1318,15 @@ export async function extensionInProfiles(browser, { localAppData = defaultLocal
 export const BROWSER_EXTENSION_ROUTE = '/dsh-computer-use-win/api/browser-extension';
 // Browsers open their extensions page only from the address bar, never from
 // a command line or a link, so the page shows this address to paste.
-export const EXTENSION_PAGES = { edge: 'edge://extensions', chrome: 'chrome://extensions', brave: 'brave://extensions', chromium: 'chrome://extensions' };
+export const EXTENSION_PAGES = { edge: 'edge://extensions', chrome: 'chrome://extensions', brave: 'brave://extensions', chromium: 'chrome://extensions', firefox: 'about:addons' };
 
 // The page asks every few seconds while it waits for the extension; the
 // registrations change only through setup, so extensionHostState shares a 60s
 // TTL + in-flight coalesced registry cache across callers and bypasses it on POST.
-export function createBrowserExtensionHandler({ allowed = () => false, stateFile, setup = async () => { }, localAppData, hostName = HOST_NAME, reg = runReg, browsers = () => installedBrowsers(),
+export function createBrowserExtensionHandler({ allowed = () => false, stateFile, setup = async () => { }, localAppData, appData, hostName = HOST_NAME, reg = runReg, browsers = () => installedBrowsers(),
   launchableBrowsers = browsers,
   extraUserDataDirs = () => [],
-  stores = EXTENSION_STORES, openStore = openBrowserStore, profiles = browser => extensionInProfiles(browser, { localAppData, ids: extensionIds(stores), extraUserDataDirs: extraUserDataDirs(browser) }),
+  stores = EXTENSION_STORES, openStore = openBrowserStore, profiles = browser => extensionInProfiles(browser, { localAppData, ...(appData !== undefined ? { appData } : {}), ids: extensionIds(stores), extraUserDataDirs: extraUserDataDirs(browser) }),
   getSetupResult = () => null, inWsl = IN_WSL } = {}) {
   return async (request, response) => {
     const send = (status, body) => {
@@ -1161,6 +1374,7 @@ export function createBrowserExtensionHandler({ allowed = () => false, stateFile
     // on), so a closed browser and a switched-off extension read differently.
     const inProfiles = Object.fromEntries(await Promise.all(ids.map(async id => [id, await profiles(id).catch(() => null)])));
     return send(200, { ok: true, available: true, profileFolder, folder: state.extension, extensionVersion: state.extensionVersion,
+      ...(state.firefoxExtension ? { firefoxFolder: state.firefoxExtension, firefoxExtensionVersion: state.firefoxExtensionVersion } : {}),
       ...(setupError ? { setupError } : {}), ...(nativeHostIssue ? { nativeHostIssue } : {}),
       browsers: ids.map(id => {
         const connected = live.find(item => item.app === id), seen = state.seen?.[id];
@@ -1172,6 +1386,7 @@ export function createBrowserExtensionHandler({ allowed = () => false, stateFile
         return { id, installed: isInstalled, registered: Boolean(state.registrations[id]), connected: Boolean(connected),
           ...(live.some(item => item.app === id && item.updatePending === true) ? { updatePending: true } : {}),
           product: connected?.product ?? seen?.product ?? null, seenAt: seen?.at ?? null, page: EXTENSION_PAGES[id],
+          ...(id === 'firefox' && state.firefoxExtension ? { folder: state.firefoxExtension } : {}),
           inProfile: inProfiles[id] ? { installed: inProfiles[id].installed, enabled: inProfiles[id].enabled } : null,
           store: store?.url ?? null, canOpenStore, ...(customPath ? { customPath: true } : {}),
           ...(altStore ? { altStore: altStore.url } : {}), ...(id === 'edge' && store?.name === 'chrome' ? { otherStore: true } : {}) };
@@ -1182,10 +1397,12 @@ export function createBrowserExtensionHandler({ allowed = () => false, stateFile
 export async function uninstallExtensionHost({ localAppData, hostName = HOST_NAME, browsers = Object.keys(REGISTRY_ROOTS), reg = runReg } = {}) {
   const paths = extensionPaths(localAppData);
   const manifest = path.join(paths.host, `${hostName}.json`);
+  const firefoxManifest = path.join(paths.host, `${hostName}.firefox.json`);
   // Only a registration that points at our manifest is ours to remove.
   const removed = Object.fromEntries(await Promise.all(browsers.map(async browser => {
     const key = `${REGISTRY_ROOTS[browser]}\\${hostName}`;
-    return [browser, await registered(reg, key, manifest) === manifest ? (await reg('delete', key, '/f')).status === 0 : false];
+    const targetManifest = browser === 'firefox' ? firefoxManifest : manifest;
+    return [browser, await registered(reg, key, targetManifest) === targetManifest ? (await reg('delete', key, '/f')).status === 0 : false];
   })));
   // A host a browser still runs keeps its program until that browser lets go.
   await rm(paths.host, { recursive: true, force: true, maxRetries: 2 }).catch(() => { });

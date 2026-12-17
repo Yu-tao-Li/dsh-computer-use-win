@@ -7,7 +7,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statS
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { EXTENSION_IDS, REGISTRY_ROOTS, createBrowserExtensionHandler, createExtensionHostSetup, cscPath, extensionBrowserForPath, extensionBrowsersFor, extensionHostState, extensionIds, extensionInProfiles, extensionPipe, extensionSetupAllowed, installExtensionHost, installedBrowsers, storeFor, uninstallExtensionHost } from '../mcp/browser-extension-install.mjs';
+import { EXTENSION_IDS, FIREFOX_EXTENSION_ID, REGISTRY_ROOTS, createBrowserExtensionHandler, createExtensionHostSetup, cscPath, extensionBrowserForPath, extensionBrowsersFor, extensionHostState, extensionIds, extensionInProfiles, extensionPipe, extensionSetupAllowed, installExtensionHost, installedBrowsers, storeFor, uninstallExtensionHost } from '../mcp/browser-extension-install.mjs';
 
 const pluginRoot = fileURLToPath(new URL('..', import.meta.url));
 const localAppData = mkdtempSync(path.join(os.tmpdir(), 'wcu-extension-install-'));
@@ -127,7 +127,7 @@ try {
     });
     assert.deepEqual(customInstalled.registrations, { chrome: 'added' });
     const customState = await extensionHostState({ localAppData: customLocalAppData, hostName: customOnlyHostName });
-    assert.deepEqual(customState.registrations, { chrome: true, edge: false, brave: false, chromium: false });
+    assert.deepEqual(customState.registrations, { chrome: true, edge: false, brave: false, chromium: false, firefox: false });
   } finally {
     await uninstallExtensionHost({ localAppData: customLocalAppData, hostName: customOnlyHostName });
   }
@@ -199,9 +199,31 @@ try {
   }
 
   const first = await installExtensionHost({ pluginRoot, localAppData, hostName, executable: 'C:\\DSH\\DSH Desktop.exe', browsers: all });
-  assert.deepEqual(first.registrations, { chrome: 'added', edge: 'added', brave: 'added', chromium: 'added' });
-  for (const browser of all) assert.equal(value(browser), first.manifest);
+  assert.deepEqual(first.registrations, { chrome: 'added', edge: 'added', brave: 'added', chromium: 'added', firefox: 'added' });
+  for (const browser of all) assert.equal(value(browser), browser === 'firefox' ? first.firefoxManifest : first.manifest);
   const manifest = JSON.parse(readFileSync(first.manifest, 'utf8'));
+  const firefoxNativeManifest = JSON.parse(readFileSync(first.firefoxManifest, 'utf8'));
+  assert.deepEqual(firefoxNativeManifest.allowed_extensions, [FIREFOX_EXTENSION_ID]);
+  assert.equal(firefoxNativeManifest.allowed_origins, undefined, 'Firefox native host manifest must use allowed_extensions, never allowed_origins');
+  assert.equal(firefoxNativeManifest.path, manifest.path, 'Firefox and Chromium share the same native host binary');
+  assert.ok(first.firefoxExtension && existsSync(path.join(first.firefoxExtension, 'manifest.json')) && existsSync(path.join(first.firefoxExtension, 'content-agent.js')));
+  assert.equal(storeFor('firefox'), null, 'Unlisted Firefox AMO store never falls back to Chrome Web Store');
+  assert.equal(storeFor('firefox', { firefox: { id: FIREFOX_EXTENSION_ID, listed: true, url: 'https://addons.mozilla.org/firefox/addon/cuwin-connector/' } })?.url, 'https://addons.mozilla.org/firefox/addon/cuwin-connector/');
+  const customFirefoxDir = path.join(customRoot, 'CustomFirefox');
+  const customFirefox = path.join(customFirefoxDir, 'firefox.exe');
+  mkdirSync(customFirefoxDir, { recursive: true });
+  writeFileSync(customFirefox, '');
+  writeFileSync(path.join(customFirefoxDir, 'application.ini'), '[App]\nID={ec8030f7-c20a-464f-9b0e-13a3a9e97384}\n');
+  assert.equal(extensionBrowserForPath(customFirefox), 'firefox');
+  const fxAppData = mkdtempSync(path.join(os.tmpdir(), 'wcu-fx-appdata-'));
+  const fxProf = path.join(fxAppData, 'Mozilla', 'Firefox', 'Profiles', 'abc.default-release');
+  mkdirSync(fxProf, { recursive: true });
+  writeFileSync(path.join(fxProf, 'extensions.json'), JSON.stringify({ addons: [{ id: FIREFOX_EXTENSION_ID, active: true, userDisabled: false, appDisabled: false }] }));
+  assert.deepEqual(await extensionInProfiles('firefox', { appData: fxAppData }), { profiles: 1, installed: true, enabled: true });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  writeFileSync(path.join(fxProf, 'extensions.json'), JSON.stringify({ addons: [{ id: FIREFOX_EXTENSION_ID, active: false, userDisabled: true, appDisabled: false }] }));
+  assert.deepEqual(await extensionInProfiles('firefox', { appData: fxAppData }), { profiles: 1, installed: true, enabled: false });
+  rmSync(fxAppData, { recursive: true, force: true });
   assert.deepEqual(manifest.allowed_origins, extensionIds().map(id => 'chrome-extension://' + id + '/'));
   for (const storeId of ['gkkafiaamdmjfffnegnineckhabkbmgp', 'jjoeekfcdjepbhjbkfaepdjoaihdnkga']) {
     assert.ok(manifest.allowed_origins.includes(`chrome-extension://${storeId}/`), 'The native host must accept both store identities');
@@ -218,7 +240,7 @@ try {
   const secret = readFileSync(config.secretFile);
   // A second start changes nothing: same secret, registrations kept, no copy.
   const second = await installExtensionHost({ pluginRoot, localAppData, hostName, executable: 'C:\\DSH\\DSH Desktop.exe', browsers: all });
-  assert.deepEqual(second.registrations, { chrome: 'kept', edge: 'kept', brave: 'kept', chromium: 'kept' });
+  assert.deepEqual(second.registrations, { chrome: 'kept', edge: 'kept', brave: 'kept', chromium: 'kept', firefox: 'kept' });
   assert.equal(second.extensionUpdated, false);
   assert.ok(readFileSync(config.secretFile).equals(secret), 'The pipe secret survives restarts');
 
@@ -294,7 +316,7 @@ try {
   assert.equal((await installExtensionHost({ pluginRoot, localAppData, hostName, executable: 'C:\\DSH\\DSH Desktop.exe', browsers: all })).extensionUpdated, false, 'Unchanged files are not copied again');
 
   const state = await extensionHostState({ localAppData, hostName });
-  assert.deepEqual(state.registrations, { chrome: true, edge: true, brave: true, chromium: true });
+  assert.deepEqual(state.registrations, { chrome: true, edge: true, brave: true, chromium: true, firefox: true });
   assert.equal(state.extension, first.extension); assert.equal(state.extensionVersion, first.extensionVersion);
   assert.deepEqual(state.seen, {}, 'No browser has connected yet');
   writeFileSync(path.join(path.dirname(first.manifest), 'seen.json'), JSON.stringify({ edge: { product: 'Edge/158.0.0.0', extensionVersion: shipped.version, at: '2026-11-30T00:00:00.000Z' } }));
@@ -522,9 +544,9 @@ try {
   const closed = {}; await off({ method: 'GET', headers: { 'x-wcu-request': '1' } }, { writeHead: status => { closed.status = status; }, end: text => { closed.body = JSON.parse(text); } });
   assert.deepEqual(closed.body, { ok: true, available: false, profileFolder: process.env.WCU_BROWSER_PROFILE || path.join(localAppData, 'dsh-computer-use-win', 'agent-browser'), browsers: [] });
   const removed = await uninstallExtensionHost({ localAppData, hostName });
-  assert.deepEqual(removed, { chrome: true, edge: true, brave: true, chromium: true });
+  assert.deepEqual(removed, { chrome: true, edge: true, brave: true, chromium: true, firefox: true });
   for (const browser of all) assert.equal(value(browser), undefined);
-  assert.deepEqual((await extensionHostState({ localAppData, hostName })).registrations, { chrome: false, edge: false, brave: false, chromium: false });
+  assert.deepEqual((await extensionHostState({ localAppData, hostName })).registrations, { chrome: false, edge: false, brave: false, chromium: false, firefox: false });
   console.log(JSON.stringify({ passed: true, testsNeverRegister: true, installedBrowsersOnly: true, customBrowserPathRegistration: true, registersFourBrowsers: true, idempotent: true, secretKept: true, compiledHost: Boolean(cscPath()), updatesInPlace: true, settingsRoute: true, profileRecords: true, storeListing: true, uninstallRemovesOnlyOurs: true }));
 } finally {
   for (const root of Object.values(REGISTRY_ROOTS)) {

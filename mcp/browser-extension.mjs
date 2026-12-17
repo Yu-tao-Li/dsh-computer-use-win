@@ -116,6 +116,7 @@ const BROKER_BROADCAST_EVENTS = new Set([
 // Global single-slot extension UI state, recording, library, inbox & catalogs remain
 // Primary-exclusive so Secondary clients cannot overwrite privacy curtains or shared state.
 const PRIMARY_ONLY_EXTENSION_METHODS = new Set([
+  'DSH.hostIdentity',
   'DSH.handoffState',
   'DSH.handoffAction',
   'DSH.workflowsSync',
@@ -127,6 +128,17 @@ const PRIMARY_ONLY_EXTENSION_METHODS = new Set([
   'DSH.findInLibrary',
   'DSH.userSharedContext',
 ]);
+
+function extractBrokerTabId(params) {
+  if (!params || typeof params !== 'object') return null;
+  if (Number.isInteger(params.tabId) && params.tabId > 0) return params.tabId;
+  const raw = typeof params.targetId === 'string' ? params.targetId.trim() : '';
+  if (!raw) return null;
+  const m = /^(?:fx-tab-|ext-tab-|tab-)?(\d+)$/i.exec(raw);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
 function isShareableExtensionHello(hello) {
   const ext = hello && typeof hello === 'object' ? hello.extension : null;
   return Boolean(ext && supportsExtensionPolicy(ext) && ext.brokerMux === 1);
@@ -139,6 +151,9 @@ function sanitizeAnnouncedExtensionHello(hello) {
   ext.workflowReplay = 0;
   ext.librarySearch = 0;
   ext.contextInbox = 0;
+  if (Array.isArray(ext.grantedOptionalPermissions)) {
+    ext.grantedOptionalPermissions = ext.grantedOptionalPermissions.filter(p => p !== 'contextMenus');
+  }
   return { extension: ext };
 }
 const BROKER_WRITE_METHODS = new Set([
@@ -152,12 +167,27 @@ const BROKER_WRITE_METHODS = new Set([
   'Page.handleJavaScriptDialog',
   'Target.createTarget',
   'Target.closeTarget',
+  'Target.activateTarget',
   'DOM.setFileInputFiles',
+  'DSH.focusTab',
   'DSH.workflowClick',
   'DSH.workflowSetValue',
   'DSH.workflowKeypress',
   'DSH.workflowNavigate',
   'DSH.startAuthorizedDownload',
+  'FX.click',
+  'FX.doubleClick',
+  'FX.drag',
+  'FX.setValue',
+  'FX.typeText',
+  'FX.keypress',
+  'FX.focus',
+  'FX.move',
+  'FX.scroll',
+  'FX.navigate',
+  'FX.reload',
+  'FX.history',
+  'FX.batch',
 ]);
 function isBrokerWriteMethod(method, params) {
   if (BROKER_WRITE_METHODS.has(method)) return true;
@@ -192,6 +222,7 @@ export function negotiateExtensionCapabilities(hello, grantedOptionalPermissions
   const pageOpsLevel = Number.isInteger(ext.pageOpsLevel) && ext.pageOpsLevel >= 1 ? ext.pageOpsLevel : 1;
   return Object.freeze({
     version: typeof ext.version === 'string' ? ext.version : '',
+    transport: ext.transport === 'webext' ? 'webext' : 'cdp',
     tabPolicy: supportsExtensionPolicy(ext),
     librarySearch: ext.librarySearch === 1,
     workflowRecording: ext.workflowRecording === 1,
@@ -327,7 +358,11 @@ export class LineSocket {
       const line = this.buffer.slice(0, at);
       this.buffer = this.buffer.slice(at + 1);
       if (!line.trim()) continue;
-      const hasScopedEvent = Boolean(this._onEvent) && (line.includes('DSH.tabBorrowChanged') || line.includes('DSH.downloadUpdated'));
+      const hasScopedEvent = Boolean(this._onEvent) && (
+        line.includes('DSH.tabBorrowChanged')
+        || line.includes('DSH.downloadUpdated')
+        || line.includes('DSH.capabilitiesUpdated')
+      );
       const inspectEvents = Boolean(this._onEvent && (!this._shouldInspectEvents || this._shouldInspectEvents() || hasScopedEvent));
       if (
         this._brokerPending.size > 0
@@ -506,11 +541,13 @@ class SecondaryProxySocket {
     }
     const { id, method, params = {}, sessionId } = payload;
     if (typeof method !== 'string' || !method) return;
+    const inferredTabId = extractBrokerTabId(params);
     const req = this.broker.sendCommand({
       browserId: this.browserId,
       method,
       params,
       ...(typeof sessionId === 'string' && sessionId ? { sessionId } : {}),
+      ...(inferredTabId !== null ? { tabId: inferredTabId } : {}),
       ...(Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs: Math.trunc(timeoutMs) } : {}),
       isWrite: isBrokerWriteMethod(method, params),
     });
@@ -1083,10 +1120,11 @@ export function serveExtension({
         throw err;
       }
     }
-    if (Number.isInteger(cmd?.tabId)) {
-      const lock = acquireTabLock(sid, cmd.tabId, tabLockTtlMs, expectedConnId);
+    const effectiveTabId = Number.isInteger(cmd?.tabId) ? cmd.tabId : extractBrokerTabId(cleanParams);
+    if (Number.isInteger(effectiveTabId)) {
+      const lock = acquireTabLock(sid, effectiveTabId, tabLockTtlMs, expectedConnId);
       if (!lock.ok) {
-        const err = new Error(`${BROKER_ERROR_CODES.TAB_LEASED_BY_OTHER_SESSION}: Tab ${cmd.tabId} is held by ${lock.owner}`);
+        const err = new Error(`${BROKER_ERROR_CODES.TAB_LEASED_BY_OTHER_SESSION}: Tab ${effectiveTabId} is held by ${lock.owner}`);
         err.code = BROKER_ERROR_CODES.TAB_LEASED_BY_OTHER_SESSION;
         err.owner = lock.owner;
         throw err;
@@ -1532,6 +1570,36 @@ export function serveExtension({
             }
             // Offline or unshareable foreign owner is consumed/dropped rather than leaking into Primary.
             return true;
+          }
+          if (parsed.method === 'DSH.capabilitiesUpdated' && parsed.params && typeof parsed.params === 'object') {
+            const entry = connectedBrowsers.get(connId);
+            if (entry?.hello?.extension && typeof entry.hello.extension === 'object') {
+              if (Array.isArray(parsed.params.grantedOptionalPermissions)) {
+                entry.hello.extension.grantedOptionalPermissions = parsed.params.grantedOptionalPermissions.filter(p => typeof p === 'string');
+              }
+              if (parsed.params.downloadTracking === 0 || parsed.params.downloadTracking === 1) {
+                entry.hello.extension.downloadTracking = parsed.params.downloadTracking;
+              }
+              if (parsed.params.contextInbox === 0 || parsed.params.contextInbox === 1) {
+                entry.hello.extension.contextInbox = parsed.params.contextInbox;
+              }
+            }
+            if (entry?.shareable === true && secondaryClients.size > 0) {
+              const safePerms = Array.isArray(parsed.params.grantedOptionalPermissions)
+                ? parsed.params.grantedOptionalPermissions.filter(p => typeof p === 'string' && p !== 'contextMenus')
+                : undefined;
+              const safeParams = {
+                ...(safePerms !== undefined ? { grantedOptionalPermissions: safePerms } : {}),
+                ...(parsed.params.downloadTracking === 0 || parsed.params.downloadTracking === 1 ? { downloadTracking: parsed.params.downloadTracking } : {}),
+                contextInbox: 0,
+              };
+              broadcastToSecondaries({
+                type: 'broker-browser-event',
+                browserId,
+                event: { method: 'DSH.capabilitiesUpdated', params: safeParams },
+              });
+            }
+            return false;
           }
           if (!shareable || !secondaryClients.size) return false;
           if (parsed.method === 'Target.detachedFromTarget' && typeof parsed.params?.sessionId === 'string') {

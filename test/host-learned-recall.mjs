@@ -350,6 +350,14 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     assert.equal(systemTextOf(reqAllOff).includes(STATIC_RECALL_GUIDANCE), false, 'All capabilities off must omit static recall guidance');
     assert.equal(reqAllOff.messages.some((m) => m.source?.form === 'recall'), false, 'All capabilities off must inject zero recall messages');
 
+    // New chats remember the last top-level choice by default; restore both lanes before Step 6 creates a fresh session.
+    const restoreAllOn = await fetch(`${baseUrl}/dsh-computer-use-win/api/session-tools`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+      body: JSON.stringify({ sessionId: 'sess-cap-all-off', computerUse: true, browser: true })
+    });
+    assert.equal(restoreAllOn.status, 200);
+
     // 6. Real host-signed learning-intent binding inside REAL running turns via AgentLoop tool-calls:
     //    - Turn 1 (normal): run testCase.list + experience.recent -> recent denied (LEARNING_INTENT_REQUIRED)
     //    - Turn 2 (explicit Chinese negation "请不要记住这次流程"): experience.recent -> DENIED

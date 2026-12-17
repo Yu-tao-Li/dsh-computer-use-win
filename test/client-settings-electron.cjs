@@ -102,9 +102,9 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("!document.querySelector('[data-wincu-advanced-section] details:has(#wincu-page-advanced-title)')&&document.getElementById('wincu-page-advanced-title').tagName==='H3'&&document.getElementById('wincu-page-visualControlsEnabled').offsetParent!==null"),true,'Advanced is open like the other cards');
   assert.equal(await evaluate("[...document.querySelectorAll('button')].some(b=>/保存更改|放弃更改/.test(b.textContent))||!!document.querySelector('.wcu-footer')"),false,'No save bar');
   assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-capabilities] input[role=switch]')].map(s=>s.id+':'+s.checked)"),['wincu-page-computerUseEnabled:true','wincu-page-browserEnabled:true','wincu-page-browserFirst:true'],'Both capabilities on, web pages through the browser first');
-  // #116: the per-chat switch and how a new chat starts are one choice on
-  // the switch's line: hidden, Default on or Default off.
-  assert.deepEqual(await evaluate("(s=>[s.value,[...s.options].map(o=>o.value+':'+o.textContent)])(document.querySelector('[data-wincu-capabilities] select#wincu-page-chatControls'))"),['on',['hidden:不显示','on:默认开','off:默认关']],'The per-chat switch is enabled by default');
+  // #116 + remember-last: the per-chat switch and how a new chat starts are
+  // one choice on the switch's line: hidden, Remember last (default) or Always off.
+  assert.deepEqual(await evaluate("(s=>[s.value,[...s.options].map(o=>o.value+':'+o.textContent)])(document.querySelector('[data-wincu-capabilities] select#wincu-page-chatControls'))"),['on',['hidden:不显示','on:记住上次','off:每次默认关']],'The per-chat switch is enabled by default');
   assert.equal(await evaluate("document.querySelector('[data-wincu-capabilities] select#wincu-page-desktopEngine')?.value"),'wincu','Default control engine starts on CUWin Plugin');
   // Every card holds two settings to a row with no half-empty row, each
   // switch shares its line with its name, and no name or caption wraps.
@@ -1181,9 +1181,56 @@ app.whenReady().then(async()=>{
   assert.ok(await evaluate("(()=>{const b=document.querySelector('[data-wincu-update-check]').getBoundingClientRect(),g=document.querySelector('.wcu-header-actions').getBoundingClientRect();return b.right<=g.left&&b.width<=96&&Math.abs((b.top+b.bottom)/2-(g.top+g.bottom)/2)<3&&getComputedStyle(document.querySelector('[data-wincu-update-check]')).backgroundColor==='rgba(0, 0, 0, 0)'})()"),'A transparent Check for updates sits left of GitHub, centred on its line');
   await savePicture('settings-compact-check.png');
   await evaluate("window.__wcuUpdateTest.reset();window.fakeFetch=window.fakeUpdate({installed:window.V,latest:window.bump(window.V),operations:[]});window.__wcuUpdateTest.check();void 0");
-  await until("!!document.querySelector('[data-wincu-update-now]')");
-  assert.ok(await evaluate("(()=>{const b=document.querySelector('[data-wincu-update-now]').getBoundingClientRect(),g=document.querySelector('.wcu-header-actions').getBoundingClientRect();return b.right<=g.left&&b.width<=72&&Math.abs((b.top+b.bottom)/2-(g.top+g.bottom)/2)<3&&getComputedStyle(document.querySelector('[data-wincu-update-now]')).backgroundColor==='rgba(0, 0, 0, 0)'})()"),'A transparent Update sits left of GitHub, centred on its line');
+  await until("!!document.querySelector('[data-wincu-update-now]')&&!!document.querySelector('[data-wincu-update-note=available]')");
+  const updateVisual=await evaluate(`(()=>{
+    const pixels=document.createElement('canvas');pixels.width=pixels.height=1;const paint=pixels.getContext('2d',{willReadFrequently:true});
+    const ratio=(a,b)=>{const lum=s=>{paint.clearRect(0,0,1,1);paint.fillStyle=s;paint.fillRect(0,0,1,1);const c=[...paint.getImageData(0,0,1,1).data].slice(0,3).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4});return .2126*c[0]+.7152*c[1]+.0722*c[2]};const x=lum(a),y=lum(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05)};
+    const measure=()=>{
+      const btn=document.querySelector('[data-wincu-update-now]');
+      const g=document.querySelector('.wcu-header-actions').getBoundingClientRect();
+      const b=btn.getBoundingClientRect();
+      const bs=getComputedStyle(btn);
+      const banner=document.querySelector('[data-wincu-update-note=available]');
+      const ns=getComputedStyle(banner);
+      const title=banner.querySelector('.wcu-update-banner-title');
+      const autoBtn=banner.querySelector('[data-wincu-enable-auto-update]');
+      return {
+        aligned:b.right<=g.left&&b.width<=92&&Math.abs((b.top+b.bottom)/2-(g.top+g.bottom)/2)<3,
+        btnBg:bs.backgroundColor,
+        btnContrast:ratio(bs.color,bs.backgroundColor),
+        bannerBg:ns.backgroundColor,
+        titleContrast:ratio(getComputedStyle(title).color,ns.backgroundColor),
+        bodyContrast:ratio(ns.color,ns.backgroundColor),
+        hasAutoBtn:Boolean(autoBtn),
+        autoBtnContrast:autoBtn?ratio(getComputedStyle(autoBtn).color,getComputedStyle(autoBtn).backgroundColor):0,
+        text:banner.textContent,
+      };
+    };
+    const light=measure();
+    document.body.setAttribute('data-ds-dark-theme','');
+    document.body.style.background='#1c1d20';
+    document.body.style.color='#f9fafb';
+    const dark=measure();
+    return {light,dark};
+  })()`);
+  assert.ok(updateVisual.light.aligned,'Highlighted Update button sits left of GitHub, centred on its line');
+  assert.notEqual(updateVisual.light.btnBg,'rgba(0, 0, 0, 0)','Available update button must use a prominent non-transparent accent in light mode');
+  assert.notEqual(updateVisual.dark.btnBg,'rgba(0, 0, 0, 0)','Available update button must use a prominent non-transparent accent in dark mode');
+  assert.notEqual(updateVisual.light.btnBg,updateVisual.dark.btnBg,'Light and dark modes must use distinct high-contrast update accent colors');
+  assert.notEqual(updateVisual.light.bannerBg,updateVisual.dark.bannerBg,'Light and dark modes must use distinct update banner surfaces');
+  assert.ok(updateVisual.light.btnContrast>=4.5&&updateVisual.dark.btnContrast>=4.5,'Update button contrast >= 4.5 in both themes: '+JSON.stringify(updateVisual));
+  assert.ok(updateVisual.light.titleContrast>=4.5&&updateVisual.dark.titleContrast>=4.5,'Update banner title contrast >= 4.5 in both themes');
+  assert.ok(updateVisual.light.bodyContrast>=4.5&&updateVisual.dark.bodyContrast>=4.5,'Update banner body contrast >= 4.5 in both themes');
+  assert.ok(updateVisual.light.hasAutoBtn&&updateVisual.dark.hasAutoBtn&&updateVisual.light.autoBtnContrast>=4.5&&updateVisual.dark.autoBtnContrast>=4.5,'Auto-update guidance CTA must be readable in both themes');
+  await savePicture('settings-compact-update-dark.png');
+  await evaluate("document.body.removeAttribute('data-ds-dark-theme');document.body.style.background='white';document.body.style.color='#203040';void 0");
   await savePicture('settings-compact-update.png');
+  // Clicking the auto-update guidance CTA enables both updateCheck and autoUpdate immediately.
+  await evaluate("document.querySelector('[data-wincu-enable-auto-update]').click()");
+  await until("window.snapshot.value.updateCheck===true&&window.snapshot.value.autoUpdate===true&&!!document.querySelector('[data-wincu-auto-update-enabled]')");
+  // Restore autoUpdate off so subsequent update-flow assertions keep their initial baseline.
+  await evaluate("document.getElementById('wincu-page-autoUpdate').click()");
+  await until("window.snapshot.value.autoUpdate===false&&!!document.querySelector('[data-wincu-enable-auto-update]')");
   await evaluate("window.__wcuUpdateTest.reset();window.fakeFetch=window.fakeUpdate({installed:window.V,latest:window.V});void 0");
   await evaluate("document.querySelector('[data-wincu-note-toggle]').click()");
   await until("window.snapshot.value.communityNote==='full'&&document.querySelector('[data-wincu-community]').textContent.includes('您来许愿，我来实现')");

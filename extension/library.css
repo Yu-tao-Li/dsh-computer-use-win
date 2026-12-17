@@ -199,6 +199,9 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
   border: 1px solid var(--border);
   margin-bottom: 12px;
 }
+.tab-bar:has(#tab-btn-workflows[hidden]) {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
 .tab-bar [role="tab"] {
   display: flex;
   align-items: center;

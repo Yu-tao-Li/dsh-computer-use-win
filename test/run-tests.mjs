@@ -115,6 +115,7 @@ const suites = [
   ['browser-extension-downloads', process.execPath, ['test/browser-extension-downloads.mjs']],
   ['browser-extension-groups', process.execPath, ['test/browser-extension-groups.mjs']],
   ['browser-extension-library', process.execPath, ['test/browser-extension-library.mjs']],
+  ['browser-firefox-extension', process.execPath, ['test/browser-firefox-extension.mjs', '--offline']],
   ['progress-overlay', process.execPath, ['test/progress-overlay.mjs']],
   ['progress-summary', process.execPath, ['test/progress-summary.mjs']],
   ['progress-reading', process.execPath, ['test/progress-reading.mjs']],
