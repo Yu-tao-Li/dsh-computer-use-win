@@ -729,10 +729,18 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
   assert.equal(
     await loadOptionalSiblingHostPreferences(
       { ...hpEnv, WCU_HARNESS_ID: 'antigravity' },
+      { rawEnv: { ...hpEnv, WCU_HARNESS_ID: 'antigravity' } },
+    ),
+    null,
+    'Omitting explicitHarnessId must NOT fall back to inherited WCU_HARNESS_ID',
+  );
+  assert.equal(
+    await loadOptionalSiblingHostPreferences(
+      { ...hpEnv, WCU_HARNESS_ID: 'antigravity' },
       { rawEnv: { ...hpEnv, WCU_HARNESS_ID: 'antigravity' }, explicitHarnessId: '' },
     ),
     null,
-    'Inherited WCU_HARNESS_ID without explicit --harness must NOT load harness extension',
+    'Empty explicitHarnessId must NOT load harness extension',
   );
   const dshPrefix = path.join(scratch, 'dsh-profile-prefix');
   const dshMain = path.join(dshPrefix, 'node_modules', 'dsh-computer-use-win');

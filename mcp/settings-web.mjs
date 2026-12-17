@@ -249,9 +249,7 @@ function verifyBundledHarnessEntryBeforeImport(realRoot) {
 
 export async function loadOptionalSiblingHostPreferences(effEnv, { rawEnv = effEnv, packageRoot = PACKAGE_ROOT, explicitHarnessId } = {}) {
   if (isDshHostEnvFlag(rawEnv) || isDshHostEnvFlag(effEnv)) return null;
-  const harnessId = explicitHarnessId !== undefined
-    ? String(explicitHarnessId || '').trim()
-    : String(effEnv.WCU_HARNESS_ID || '').trim();
+  const harnessId = typeof explicitHarnessId === 'string' ? explicitHarnessId.trim() : '';
   if (!harnessId || harnessId.toLowerCase() !== 'antigravity') return null;
   try {
     const absRoot = path.resolve(packageRoot);

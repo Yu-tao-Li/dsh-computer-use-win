@@ -1373,9 +1373,10 @@ window.__ModuleLoader__.load({
       const promptText=fill(t('otherClientsPromptTemplate'),{name:selected.name,id:selected.id});
       const installCmd='npm install -g dsh-computer-use-win';
       const dryRunCmd=`wcu-install install ${selected.id} --dry-run --json`;
-      const doctorCmd=`wcu-install doctor\nwcu-settings web --harness ${selected.id}`;
+      const settingsCmd=`wcu-settings web --harness ${selected.id}`;
+      const doctorCmd='wcu-install doctor';
 
-      const cmdBlock=(text,kind)=>h('div',{className:'wcu-address'},
+      const cmdBlock=(text,kind)=>h('div',{className:'wcu-address','data-wincu-harness-kit-cmd':kind},
         h('code',{style:{whiteSpace:'pre-wrap',wordBreak:'break-all'}},text),
         h('button',{type:'button',className:'wcu-small',onClick:()=>{void copyWithFallback(text,kind);}},t(copiedKind===kind?'copied':'copy')));
 
@@ -1409,6 +1410,8 @@ window.__ModuleLoader__.load({
             cmdBlock(installCmd,'install'),
             h('p',{style:{margin:'4px 0'}},t('otherClientsStepDryRun')),
             cmdBlock(dryRunCmd,'dryrun'),
+            h('p',{style:{margin:'4px 0'}},t('otherClientsStepSettings')),
+            cmdBlock(settingsCmd,'settings'),
             h('p',{style:{margin:'4px 0'}},t('otherClientsStepDoctor')),
             cmdBlock(doctorCmd,'doctor')),
           h('div',{'data-wincu-harness-kit-prompt-preview':true,style:{marginTop:'8px'}},

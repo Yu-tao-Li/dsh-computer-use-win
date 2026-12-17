@@ -967,6 +967,8 @@ app.whenReady().then(async()=>{
     await evaluate("(()=>{const sel=document.querySelector('[data-wincu-harness-kit-select]');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(sel,'cursor');sel.dispatchEvent(new Event('change',{bubbles:true}));})()");
     await until("document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('Cursor')&&document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('wcu-install install cursor --dry-run --json')");
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-manual]').textContent.includes('wcu-install install cursor --dry-run --json')"),true,'Manual dry-run command updates with selected client');
+    assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-cmd=\"settings\"] code').textContent"),'wcu-settings web --harness cursor','Settings command block copies only wcu-settings web without doctor');
+    assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-cmd=\"doctor\"] code').textContent"),'wcu-install doctor','Doctor command block is isolated in its own copy block');
     // Clipboard unavailable -> fallback selectable textarea appears with exact prompt
     await evaluate("window.kitRealClip=navigator.clipboard;Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw new Error('denied');}}});window.kitRealExec=document.execCommand;document.execCommand=()=>false;document.querySelector('[data-wincu-harness-kit-copy-prompt]').click();void 0");
     await until("!!document.querySelector('[data-wincu-harness-kit-copy-fallback] textarea')");
