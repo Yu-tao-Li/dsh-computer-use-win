@@ -27,6 +27,9 @@
   .history-search { margin-bottom: 16px; }
   #history-search { width: 100%; max-width: 440px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; font: inherit; background: var(--card); color: var(--fg); }
   #history-search:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+  .recording-banner { max-width: 980px; margin: 0 auto 16px; display: flex; align-items: center; gap: 12px; padding: 10px 14px; border: 1px solid #f5d58a; background: #fff8e1; border-radius: 12px; font-size: 13px; }
+  .recording-banner.on { border-color: #cfe0fb; background: var(--accent-soft); }
+  .recording-banner .rec-text { flex: 1; min-width: 0; }
   .detail-actions { display: flex; gap: 8px; flex: none; align-items: center; }
   .live-badge { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); font-weight: 600; font-size: 12px; }
   .sec { font-size: 15px; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
@@ -98,6 +101,10 @@
   <a id="open-history" class="ghost" href="dashboard.html?view=history" title="查看全部操作历史">查看全部历史 →</a>
   <button id="refresh" class="ghost" title="刷新">刷新</button>
 </header>
+<div id="recording-banner" class="recording-banner" hidden>
+  <span id="recording-banner-text" class="rec-text"></span>
+  <button id="recording-toggle" class="ghost" type="button"></button>
+</div>
 <main>
   <section id="live-view" hidden>
     <h2 class="sec"><span class="pulse"></span>正在进行 <small id="live-count"></small></h2>

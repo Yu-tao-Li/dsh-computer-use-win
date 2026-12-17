@@ -6,6 +6,45 @@
 globalThis.dshTaskRecorder = (() => {
   const INDEX_KEY = 'wcuTaskIndex';
   const TASK_PREFIX = 'wcuTask:';
+  const RECORDING_KEY = 'wcuRecordingEnabled';
+  let recordingEnabled = false;
+  let settingsLoaded = false;
+  let settingsPromise = null;
+  function loadRecordingSetting() {
+    if (!settingsPromise) {
+      settingsPromise = (async () => {
+        try {
+          const got = await chrome.storage.local.get(RECORDING_KEY);
+          recordingEnabled = got[RECORDING_KEY] === true;
+        } catch { recordingEnabled = false; }
+        settingsLoaded = true;
+      })();
+    }
+    return settingsPromise;
+  }
+  function stopActiveRecording() {
+    for (const [tabId, rec] of [...sessions.entries()]) {
+      clearTimeout(rec.timer);
+      rec.cancelled = true;
+      rec.active = false;
+      rec.finished = true;
+      rec.lastActiveAt = Date.now();
+      sessions.delete(tabId);
+      if (rec.steps.length) queuePersist(rec);
+    }
+  }
+  function setRecordingEnabled(enabled) {
+    const was = recordingEnabled;
+    recordingEnabled = enabled === true;
+    settingsLoaded = true;
+    if (was && !recordingEnabled) stopActiveRecording();
+  }
+  try {
+    chrome.storage.onChanged?.addListener?.((changes, area) => {
+      if (area !== 'local' || !changes || !Object.prototype.hasOwnProperty.call(changes, RECORDING_KEY)) return;
+      setRecordingEnabled(changes[RECORDING_KEY].newValue === true);
+    });
+  } catch { }
   // Keep a longer history (dashboard home still shows only the latest 9).
   // The index stays small: covers are loaded from each task record on demand.
   const MAX_TASKS = 200;
@@ -23,6 +62,7 @@ globalThis.dshTaskRecorder = (() => {
   };
 
   function addStep(rec, label, delay = 350, url = undefined) {
+    if (!recordingEnabled || rec.cancelled) return;
     if (rec.steps.length >= MAX_STEPS) return;
     const prev = rec.steps.length ? rec.steps[rec.steps.length - 1].t : -1;
     const t = Math.max(Date.now() - rec.startedAt, prev + 1);
@@ -34,7 +74,9 @@ globalThis.dshTaskRecorder = (() => {
 
   // Called when DSH attaches to a tab: start a new record, or resume the one
   // that belongs to this still-open tab (it was idle since the last attach).
-  function start(tabId) {
+  async function start(tabId) {
+    try { await loadRecordingSetting(); } catch { }
+    if (!recordingEnabled) return;
     const existing = sessions.get(tabId);
     if (existing && !existing.finished) {
       existing.active = true;
@@ -47,7 +89,7 @@ globalThis.dshTaskRecorder = (() => {
     const rec = {
       id: 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
       tabId, startedAt: Date.now(), active: true, lastActiveAt: Date.now(),
-      steps: [], finished: false, capturing: false, timer: null,
+      steps: [], finished: false, cancelled: false, capturing: false, timer: null,
       saveTimer: null, lastReadAt: 0, cover: null, title: '', url: '',
     };
     sessions.set(tabId, rec);
@@ -83,13 +125,15 @@ globalThis.dshTaskRecorder = (() => {
   }
 
   async function captureInto(rec, idx) {
+    if (!rec || rec.finished || rec.cancelled || !recordingEnabled) return;
     let res;
     try {
       res = await chrome.debugger.sendCommand({ tabId: rec.tabId }, 'Page.captureScreenshot', { format: 'jpeg', quality: 85 });
     } catch { return; }
-    if (!res || !res.data) return;
+    if (!res || !res.data || rec.finished || rec.cancelled || !recordingEnabled) return;
     try {
       const img = await shrink(res.data, THUMB_WIDTH);
+      if (rec.finished || rec.cancelled || !recordingEnabled) return;
       rec.cover = img;
       if (rec.steps[idx]) rec.steps[idx].img = img;
       queuePersist(rec);
@@ -97,7 +141,7 @@ globalThis.dshTaskRecorder = (() => {
   }
 
   async function captureLatest(rec) {
-    if (rec.finished) return;
+    if (!rec || rec.finished || rec.cancelled || !recordingEnabled) return;
     if (rec.capturing) {
       rec.timer = setTimeout(() => { void captureLatest(rec); }, 150);
       return;
@@ -113,6 +157,7 @@ globalThis.dshTaskRecorder = (() => {
 
   function note(tabId, method, params, child) {
     if (child) return;
+    if (!recordingEnabled) return;
     const rec = sessions.get(tabId);
     if (!rec || rec.finished) return;
     rec.active = true;
@@ -224,7 +269,7 @@ globalThis.dshTaskRecorder = (() => {
     clearTimeout(rec.timer);
     if (rec.capturing) await new Promise(resolve => setTimeout(resolve, 250));
     try {
-      if (rec.steps.length && !rec.steps[rec.steps.length - 1].img) await captureInto(rec, rec.steps.length - 1);
+      if (recordingEnabled && !rec.cancelled && rec.steps.length && !rec.steps[rec.steps.length - 1].img) await captureInto(rec, rec.steps.length - 1);
     } catch { }
     rec.dirty = true;
     queuePersist(rec);
@@ -350,18 +395,21 @@ globalThis.dshTaskRecorder = (() => {
 
   // Live feed for the dashboard: while an operation is attached, push a
   // screenshot about every 0.8 s over the dashboard's runtime port (not saved).
-  const livePorts = new Set();
+  const livePorts = new Map();
   let liveTimer = null;
   async function pushLiveFrames() {
-    if (!livePorts.size) return;
-    const active = [...sessions.values()].filter(r => !r.finished && r.active);
+    if (!recordingEnabled || !livePorts.size) return;
+    const visiblePorts = [...livePorts.entries()].filter(([, state]) => state.visible).map(([port]) => port);
+    if (!visiblePorts.length) return;
+    const active = [...sessions.values()].filter(r => !r.finished && !r.cancelled && r.active);
     for (const rec of active) {
       let res;
       try { res = await chrome.debugger.sendCommand({ tabId: rec.tabId }, 'Page.captureScreenshot', { format: 'jpeg', quality: 70 }); } catch { continue; }
-      if (!res || !res.data) continue;
+      if (!res || !res.data || !recordingEnabled || rec.finished || rec.cancelled) continue;
       let img;
       try { img = await shrink(res.data, THUMB_WIDTH, 0.80); } catch { continue; }
-      for (const port of livePorts) {
+      if (!recordingEnabled || rec.finished || rec.cancelled) continue;
+      for (const port of visiblePorts) {
         try { port.postMessage({ type: 'live-frame', taskId: rec.id, tabId: rec.tabId, img, at: Date.now() }); } catch { }
       }
     }
@@ -370,10 +418,13 @@ globalThis.dshTaskRecorder = (() => {
     if (!livePorts.size && liveTimer) { clearInterval(liveTimer); liveTimer = null; }
   }
   function addLivePort(port) {
-    livePorts.add(port);
+    const state = { visible: false };
+    livePorts.set(port, state);
     try {
       port.onDisconnect.addListener(() => { livePorts.delete(port); stopLiveTimerIfIdle(); });
-      port.onMessage.addListener(() => { });
+      port.onMessage.addListener(message => {
+        if (message && message.type === 'live-watch') state.visible = message.visible === true;
+      });
     } catch { }
     if (!liveTimer) liveTimer = setInterval(() => { void pushLiveFrames(); }, 800);
     void pushLiveFrames();
@@ -391,5 +442,6 @@ globalThis.dshTaskRecorder = (() => {
     } catch { }
   }
 
+  void loadRecordingSetting();
   return Object.freeze({ start, note, pause, finalize, recover, sweepIdle, addLivePort, finalizeAll });
 })();

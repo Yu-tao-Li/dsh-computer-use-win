@@ -6,9 +6,13 @@
 (() => {
   const $ = id => document.getElementById(id);
   const RECENT_LIMIT = 9;
+  const RECORDING_KEY = 'wcuRecordingEnabled';
   const params = new URLSearchParams(location.search);
+  const historyMode = params.get('view') === 'history';
+  let recordingEnabled = false;
+  let liveWanted = false;
   let index = [];
-  let currentView = params.get('view') === 'history' ? 'history' : 'home';
+  let currentView = historyMode ? 'history' : 'home';
   let detailOrigin = 'home';
   let task = null;
   let cursor = 0;
@@ -55,18 +59,33 @@
   };
 
   // ---- live frame port from the service worker ----
+  function sendLiveWatch() {
+    try { livePort?.postMessage({ type: 'live-watch', visible: document.visibilityState === 'visible' }); } catch { }
+  }
   function connectLive() {
+    if (!liveWanted || livePort) return;
     try {
       livePort = chrome.runtime.connect({ name: 'dsh-dashboard' });
       livePort.onMessage.addListener(onPortMessage);
       livePort.onDisconnect.addListener(() => {
-        livePort = null; liveImg = null;
-        setTimeout(connectLive, 1200);
+        livePort = null; liveImg = null; liveTaskId = null;
+        if (liveWanted) setTimeout(connectLive, 1200);
       });
-    } catch { setTimeout(connectLive, 2000); }
+      sendLiveWatch();
+    } catch { if (liveWanted) setTimeout(connectLive, 2000); }
+  }
+  function disconnectLive() {
+    liveWanted = false;
+    if (livePort) { try { livePort.disconnect(); } catch { } livePort = null; }
+    liveImg = null; liveTaskId = null;
+  }
+  function syncLive() {
+    liveWanted = recordingEnabled && !historyMode;
+    if (liveWanted) connectLive(); else disconnectLive();
   }
   function onPortMessage(message) {
     if (!message || message.type !== 'live-frame') return;
+    if (!recordingEnabled) return;
     liveImg = message.img;
     liveTaskId = message.taskId;
     if (task && task.id === message.taskId && !$('detail-view').hidden) renderFrame();
@@ -126,10 +145,10 @@
 
   async function renderLive() {
     const running = index.filter(item => item.running);
-    $('live-view').hidden = currentView !== 'home' || running.length === 0;
     const box = $('live-cards');
     box.replaceChildren();
-    if (!running.length) return;
+    if (!recordingEnabled || currentView !== 'home' || running.length === 0) { $('live-view').hidden = true; return; }
+    $('live-view').hidden = false;
     const actives = running.filter(i => i.active).length;
     $('live-count').textContent = running.length > 1 ? running.length + ' 个任务' : (actives ? '' : '（空闲）');
     const keys = running.map(item => 'wcuTask:' + item.id);
@@ -298,6 +317,27 @@
     if (mode !== 'home') $('live-view').hidden = true;
   }
 
+  function updateRecordingUI() {
+    const banner = $('recording-banner');
+    if (!banner) return;
+    banner.hidden = false;
+    banner.classList.toggle('on', recordingEnabled);
+    $('recording-banner-text').textContent = recordingEnabled
+      ? '● 正在记录操作记录（仅保存在本机）'
+      : '操作记录未开启：不会记录或截图。开启后会保存操作步骤与截图到本机；打开仪表盘时显示实时直播。';
+    const btn = $('recording-toggle');
+    if (btn) btn.textContent = recordingEnabled ? '停止录制' : '开启录制';
+  }
+  async function loadRecordingState() {
+    try {
+      const got = await chrome.storage.local.get(RECORDING_KEY);
+      recordingEnabled = got[RECORDING_KEY] === true;
+    } catch { recordingEnabled = false; }
+    updateRecordingUI();
+    syncLive();
+    renderLive();
+  }
+
   function updateDetailButtons() {
     if (!task) return;
     $('watch-btn').hidden = !(typeof task.tabId === 'number');
@@ -451,9 +491,31 @@
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
     if (changes.wcuTaskIndex) void loadIndex();
+    if (changes[RECORDING_KEY]) {
+      recordingEnabled = changes[RECORDING_KEY].newValue === true;
+      updateRecordingUI();
+      syncLive();
+      renderLive();
+    }
     if (task && changes['wcuTask:' + task.id]) void refreshCurrent();
   });
+  $('recording-toggle')?.addEventListener('click', async () => {
+    const want = !recordingEnabled;
+    recordingEnabled = want;
+    updateRecordingUI();
+    syncLive();
+    renderLive();
+    try {
+      await chrome.storage.local.set({ [RECORDING_KEY]: want });
+    } catch {
+      recordingEnabled = !want;
+      updateRecordingUI();
+      syncLive();
+      renderLive();
+    }
+  });
   setView(currentView);
-  connectLive();
+  document.addEventListener('visibilitychange', () => sendLiveWatch());
+  void loadRecordingState();
   void loadIndex();
 })();

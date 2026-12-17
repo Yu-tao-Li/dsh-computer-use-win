@@ -9,6 +9,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const tinyJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]).toString('base64');
 
+const storageChangeListeners = [];
 function createStorageArea() {
   const data = new Map();
   return {
@@ -26,10 +27,20 @@ function createStorageArea() {
       return out;
     },
     async set(obj) {
-      for (const [k, v] of Object.entries(obj || {})) data.set(k, structuredClone(v));
+      const changes = {};
+      for (const [k, v] of Object.entries(obj || {})) {
+        changes[k] = { oldValue: data.has(k) ? structuredClone(data.get(k)) : undefined, newValue: structuredClone(v) };
+        data.set(k, structuredClone(v));
+      }
+      for (const fn of storageChangeListeners) { try { fn(changes, 'local'); } catch { } }
     },
     async remove(keys) {
-      for (const k of (Array.isArray(keys) ? keys : [keys])) data.delete(k);
+      const changes = {};
+      for (const k of (Array.isArray(keys) ? keys : [keys])) {
+        changes[k] = { oldValue: data.has(k) ? structuredClone(data.get(k)) : undefined };
+        data.delete(k);
+      }
+      for (const fn of storageChangeListeners) { try { fn(changes, 'local'); } catch { } }
     },
   };
 }
@@ -42,7 +53,7 @@ const alarmsCreated = [];
 const debuggerCalls = [];
 
 const chrome = {
-  storage: { local },
+  storage: { local, onChanged: { addListener: fn => storageChangeListeners.push(fn) } },
   tabs: {
     get: async id => {
       const tab = tabs.get(id);
@@ -95,8 +106,17 @@ vm.runInContext(recorderSource, context, { filename: 'extension/task-recorder.js
 const rec = context.dshTaskRecorder;
 assert.ok(rec && typeof rec.start === 'function' && typeof rec.note === 'function', 'task-recorder must expose its API');
 
+// ---- recording is off by default and must be opted into --------------------
+await rec.start(150);
+rec.note(150, 'Input.insertText', { text: 'ignored while off' }, false);
+await sleep(400);
+assert.equal((await local.get('wcuTaskIndex')).wcuTaskIndex, undefined, 'default-off must not create records');
+assert.equal(debuggerCalls.length, 0, 'default-off must not capture screenshots');
+await local.set({ wcuRecordingEnabled: true });
+await sleep(0);
+
 // ---- start + initial step + screenshot ------------------------------------
-rec.start(101);
+await rec.start(101);
 assert.equal(alarmListeners.length, 1, 'idle sweep alarm listener must be registered');
 await sleep(700);
 let index = (await local.get('wcuTaskIndex')).wcuTaskIndex;
@@ -124,16 +144,22 @@ assert.equal(JSON.stringify(task).includes('do not store typed text'), false, 't
 // ---- dashboard live port receives frames -----------------------------------
 const posted = [];
 let disconnectCb = null;
+let portMessage = null;
 const port = {
   name: 'dsh-dashboard',
-  onMessage: { addListener() {} },
+  onMessage: { addListener(fn) { portMessage = fn; } },
   onDisconnect: { addListener(fn) { disconnectCb = fn; } },
   postMessage(msg) { posted.push(msg); },
 };
 rec.addLivePort(port);
+portMessage?.({ type: 'live-watch', visible: true });
 await sleep(1000);
 assert.ok(posted.some(m => m.type === 'live-frame' && m.taskId === index[0].id && /^data:image\/webp/.test(m.img || '')), 'live port must receive frames');
 assert.ok(debuggerCalls.filter(c => c.method === 'Page.captureScreenshot').length >= 3, 'live loop must capture frames');
+const postedBeforeHidden = posted.length;
+portMessage?.({ type: 'live-watch', visible: false });
+await sleep(900);
+assert.equal(posted.length, postedBeforeHidden, 'hidden dashboard must not receive live frames');
 disconnectCb?.();
 
 // ---- pause() keeps the record live but idle --------------------------------
@@ -159,7 +185,7 @@ assert.equal(typeof index[0].hasCover, 'boolean');
 for (let i = 0; i < 12; i++) {
   const id = 200 + i;
   tabs.set(id, { id, title: 'Tab ' + i, url: 'https://example.test/' + i });
-  rec.start(id);
+  await rec.start(id);
   rec.note(id, 'Input.insertText', {}, false);
   await rec.finalize(id);
   await sleep(30);
@@ -168,6 +194,21 @@ index = (await local.get('wcuTaskIndex')).wcuTaskIndex;
 assert.equal(index.length, 13, 'history must retain more than the old 8-record cap');
 assert.equal(index.every(item => !('cover' in item) && typeof item.hasCover === 'boolean'), true, 'every index entry must stay metadata-only');
 assert.equal(index.every(item => local.data.has('wcuTask:' + item.id)), true, 'every indexed record must keep its task data');
+
+// ---- turning recording off stops capture and finalizes active sessions -----
+{
+  tabs.set(301, { id: 301, title: 'Off Test', url: 'https://example.test/off' });
+  await rec.start(301);
+  rec.note(301, 'Input.insertText', {}, false);
+  await sleep(80);
+  const beforeOff = debuggerCalls.length;
+  await local.set({ wcuRecordingEnabled: false });
+  await sleep(900);
+  assert.equal(debuggerCalls.length, beforeOff, 'no screenshots may be captured after recording is turned off');
+  const afterOff = (await local.get('wcuTaskIndex')).wcuTaskIndex || [];
+  const last = afterOff.find(item => item.tabId === 301);
+  assert.ok(!last || last.running === false, 'turning recording off must finalize active records');
+}
 
 // ---- static wiring checks -------------------------------------------------
 const sw = await readExt('sw.js');
@@ -185,15 +226,23 @@ assert.match(dashboardJs, /RECENT_LIMIT = 9/, 'home must show the latest 9 recor
 assert.match(dashboardJs, /index\.slice\(0, RECENT_LIMIT\)/, 'home list must be limited to RECENT_LIMIT');
 assert.match(dashboardJs, /function renderHistory\(\)/);
 assert.match(dashboardJs, /const taskCover = /);
+assert.match(dashboardJs, /RECORDING_KEY = 'wcuRecordingEnabled'/);
+assert.match(dashboardJs, /type: 'live-watch'/);
 const dashboardHtml = await readExt('dashboard.html');
 assert.match(dashboardHtml, /Content-Security-Policy/, 'dashboard page must carry a CSP');
 assert.match(dashboardHtml, /id="history-view"/, 'dashboard must have a full-history view');
 assert.match(dashboardHtml, /id="history-search"/, 'history view must offer search');
 assert.match(dashboardHtml, /dashboard\.html\?view=history/, 'home must link to the full-history view');
+assert.match(dashboardHtml, /id="recording-banner"/, 'dashboard must show the recording opt-in banner');
+assert.match(dashboardHtml, /id="recording-toggle"/, 'dashboard must offer the recording toggle');
+const libraryHtml = await readExt('library.html');
+assert.match(libraryHtml, /id="live-recording-card"/, 'side panel must carry the recording card');
+assert.match(libraryHtml, /id="live-recording-toggle"/, 'side panel must carry the recording switch');
 const taskRecorderSrc = await readExt('task-recorder.js');
 assert.match(taskRecorderSrc, /const MAX_TASKS = 200;/, 'history cap must be raised well beyond 8');
 assert.match(taskRecorderSrc, /const THUMB_WIDTH = 1280;/, 'captures must use a sharper 1280px width');
 assert.match(taskRecorderSrc, /quality: 85 \}/, 'step screenshots must be captured at high JPEG quality before shrinking');
+assert.match(taskRecorderSrc, /RECORDING_KEY = 'wcuRecordingEnabled'/);
 const popupHtml = await readExt('popup.html');
 assert.match(popupHtml, /id="open-dashboard"/, 'popup must offer the dashboard entry');
 const popupJs = await readExt('popup.js');

@@ -49,6 +49,12 @@ const messages = {
       agreement: 'Agreement',
     },
     liveTaskHeading: 'Connection & Active Task',
+    recordingHeading: 'Activity Recording',
+    recordingLabel: 'Record activity (steps, screenshots & live view)',
+    recordingStatusOn: '● Recording',
+    recordingStatusOff: 'Off',
+    recordingNote: 'When on, records steps and screenshots on this device only; live view appears only while this dashboard is open.',
+    recordingOpenDashboard: 'Open activity dashboard',
     liveTaskIdle: 'Connected and idle. DSH is not currently controlling any tab.',
     liveTaskIdleHosts: names => `Connected to ${names} and idle. No tab is currently controlled.`,
     liveTaskWorking: n => `DSH is actively operating ${n} tab(s).`,
@@ -389,6 +395,12 @@ const messages = {
       agreement: '协议授权',
     },
     liveTaskHeading: '连接状态与当前任务',
+    recordingHeading: '操作记录',
+    recordingLabel: '开启操作记录（含步骤、截图与实时直播）',
+    recordingStatusOn: '● 正在记录',
+    recordingStatusOff: '未开启',
+    recordingNote: '开启后记录操作步骤与截图，仅保存在本机；打开仪表盘时显示实时直播。',
+    recordingOpenDashboard: '打开操作记录仪表盘',
     liveTaskIdle: '已连接到 DSH，当前没有运行中的浏览器操作任务。',
     liveTaskIdleHosts: names => `已连接到 ${names}，当前没有运行中的浏览器操作任务。`,
     liveTaskWorking: n => `DSH 正在操作 ${n} 个标签页。`,
@@ -1481,6 +1493,10 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
     if (byId('diverged-btn-focus')) byId('diverged-btn-focus').textContent = tMsg('live_diverged_btn_focus', copy.divergedBtnFocus);
     if (byId('diverged-btn-pause')) byId('diverged-btn-pause').textContent = tMsg('live_diverged_btn_pause', copy.divergedBtnPause);
     byId('live-task-heading').textContent = copy.liveTaskHeading;
+    byId('live-recording-heading').textContent = copy.recordingHeading;
+    byId('live-recording-label').textContent = copy.recordingLabel;
+    byId('live-recording-note').textContent = copy.recordingNote;
+    byId('live-recording-open-dashboard').textContent = copy.recordingOpenDashboard;
     if (byId('live-reconnect-btn')) byId('live-reconnect-btn').textContent = tMsg('diag_reconnect_now', copy.diagReconnectBtn);
     byId('live-stop-task').textContent = copy.liveStopTask;
     byId('live-refresh-btn').textContent = copy.liveRefresh;
@@ -4249,6 +4265,40 @@ async function start() {
   const companion = createCompanionController({ api: chrome, doc: document, win: window, lang, windowId });
   void companion.refresh();
   installReview(copy, windowId, hasPending => companion.setLibraryBadge(hasPending));
+
+  // Activity recording opt-in (default off). Shared with task-recorder and dashboard.
+  {
+    const RECORDING_KEY = 'wcuRecordingEnabled';
+    const toggle = byId('live-recording-toggle');
+    const statusEl = byId('live-recording-status');
+    const dashboardBtn = byId('live-recording-open-dashboard');
+    const render = enabled => {
+      const on = enabled === true;
+      if (toggle) toggle.checked = on;
+      if (statusEl) {
+        statusEl.textContent = on ? copy.recordingStatusOn : copy.recordingStatusOff;
+        statusEl.className = on ? 'pill pill-accent' : 'pill';
+      }
+    };
+    if (dashboardBtn) {
+      dashboardBtn.title = chrome.runtime.getURL('dashboard.html');
+      dashboardBtn.addEventListener('click', event => {
+        if (!event.isTrusted) return;
+        chrome.tabs.create({ url: chrome.runtime.getURL('dashboard.html') }).catch(() => { });
+      });
+    }
+    if (toggle) toggle.addEventListener('change', async () => {
+      const want = toggle.checked;
+      toggle.disabled = true;
+      try { await chrome.storage.local.set({ [RECORDING_KEY]: want }); } catch { }
+      render(toggle.checked);
+      toggle.disabled = false;
+    });
+    chrome.storage.local.get(RECORDING_KEY).then(got => render(got?.[RECORDING_KEY] === true)).catch(() => render(false));
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local' && changes && Object.prototype.hasOwnProperty.call(changes, RECORDING_KEY)) render(changes[RECORDING_KEY].newValue === true);
+    });
+  }
 
   let source = 'bookmarks', sequence = 0, downloadListener, grantCheck = 0;
   const revoke = byId('revoke');
