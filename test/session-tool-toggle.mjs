@@ -729,7 +729,9 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     const legacyWarnings = [];
     legacyCtx.logger.warn = (...a) => legacyWarnings.push(a.join(' '));
     const legacySettingsFile = path.join(root, 'legacy-settings.json');
-    await writeFile(legacySettingsFile, JSON.stringify({ 'windows-computer-use': { toolPreset: 'custom', enabledTools: ['wait'] } }));
+    await writeFile(legacySettingsFile, JSON.stringify({ 'windows-computer-use': {
+      toolPreset: 'custom', enabledTools: ['wait'], showChatControls: false, chatDefault: 'off', chatDefaultSince: 1234,
+    } }));
     legacyCtx.provide('systemPrompt', { tools() { return () => {}; }, section() { return () => {}; }, getSectionOrder() { return 0; } });
     legacyCtx.provide('profileContext', { home: root, dir: root, name: 'legacy-m3' });
     const legacyTools = new ToolRuntime(legacyCtx);
@@ -738,6 +740,11 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     await legacyCtx.plugin(adapter, {});
     try {
       await until(() => hostTools(legacyTools).filter(t => t.name.startsWith('mcp__wincu__')).length === 1, 30000, 'legacy 1 tool registered');
+      const readLegacy = async () => JSON.parse(await readFile(legacySettingsFile, 'utf8'))['windows-computer-use'];
+      await until(async () => (await readLegacy()).chatDefaultMigrated === true, 5000, 'legacy new-chat migration');
+      const saved = await readLegacy();
+      assert.deepEqual([saved.showChatControls, saved.chatDefault, saved.chatDefaultSince], [true, 'on', 0]);
+      assert.deepEqual(saved.enabledTools, ['wait']);
       assert.match(hostTools(legacyTools)[0].name, /windows_computer_use_wait$/);
       assert.equal(legacyWarnings.some(w => w.includes('failed to restrict session tools')), false);
     } finally {

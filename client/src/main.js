@@ -4933,6 +4933,8 @@ window.__ModuleLoader__.load({
         showStatus({tone:'saving',text:t('saving')});
         q.chain=q.chain.then(async()=>{
           const sent={...patch},stored=scope.getSnapshot().value??{};
+          // A new explicit opt-out must survive the next startup, even on a fresh profile.
+          if(sent.chatDefault==='off'&&stored.chatDefaultMigrated===false&&supportsSetting('chatDefaultMigrated'))sent.chatDefaultMigrated=true;
           // A host that knows only one of the two switches stores both together.
           if('computerUseEnabled' in sent&&stored.browserEnabled===undefined&&supportsSetting('browserEnabled'))sent.browserEnabled=viewRef.current.browserEnabled;
           if('browserEnabled' in sent&&stored.computerUseEnabled===undefined&&supportsSetting('computerUseEnabled'))sent.computerUseEnabled=viewRef.current.computerUseEnabled;
@@ -5423,8 +5425,7 @@ window.__ModuleLoader__.load({
       const switchItem=(field,label,hint,art,locked,checked)=>item(h('label',{className:'wcu-art',htmlFor:idPrefix+'-'+field,'aria-hidden':true},art),
         h('div',{className:'wcu-item-head'},title(t(label),hint,{htmlFor:idPrefix+'-'+field}),toggle(field,label,locked,checked)));
       // #116 / #190: new chat default is separated from composer button visibility.
-      // Legacy showChatControls=false (follow global) stays preserved until the user
-      // explicitly chooses a per-chat default here, never silently re-enabling old overrides.
+      // Keep legacy settings readable on older hosts and until the host saves the migration.
       const legacyFollowGlobal=!view.showChatControls;
       const chatChoice=legacyFollowGlobal?'hidden':view.chatDefault==='off'?'off':'on';
       const chatDefaultOptions=[...(legacyFollowGlobal?[['hidden','chatDefaultLegacyGlobal']]:[]),['on','chatDefaultRemember'],['off','chatDefaultAlwaysOff']];
@@ -7914,7 +7915,13 @@ window.__ModuleLoader__.load({
         }
         globalCapsStore.update(scope.getSnapshot().value??{});
       };
-ctx.slots.inject('settings.section',()=>ctx.slots.register({name:'settings.section',id:'computer-use',order:16,label:()=>t('nav'),locale:NS,inject:()=>({scope,savePatch,supportsSetting,resetSettings,userKeys,as:'section',idPrefix:'wincu-page'})},Card));
+      ctx.slots.inject('settings.section',()=>ctx.slots.register({name:'settings.section',id:'computer-use',order:16,label:()=>t('nav'),locale:NS,inject:()=>({scope,savePatch,supportsSetting,resetSettings,userKeys,as:'section',idPrefix:'wincu-page'})},Card));
+      // Monochrome outline of assets/market/icon-180.png, sized by the settings sidebar.
+      ctx.slots.inject('settings.section.icon',()=>ctx.slots.register({name:'settings.section.icon',id:'computer-use',order:16},
+        ({size=16})=>h('svg',{width:size,height:size,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',
+          strokeWidth:1.8,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true,focusable:false},
+          h('path',{d:'M7.5 17H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v8a3 3 0 0 1-.5 1.66M2 7h20'}),
+          h('path',{d:'M10.5 10v10l2.9-2.5 2.2 4.6 2.2-1-2.2-4.6H20Z'}))));
       ctx.slots.inject('plugins.item',()=>ctx.slots.register({name:'plugins.item',id:'windows-computer-use',order:30,label:()=>t('nav'),locale:NS,inject:()=>({scope,savePatch,supportsSetting,resetSettings,userKeys,as:'section',idPrefix:'wincu-plugin',wide:true})},Card));
       // A keyed slot on DSH 0.1.x: the Plugins tab shows the card registered
       // under the settings namespace it edits (#76). Later hosts never declare it.

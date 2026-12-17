@@ -74,6 +74,12 @@ app.whenReady().then(async()=>{
     "window.clickButton=text=>Array.from(document.querySelectorAll('button')).find(b=>b.textContent===text).click();void 0;"
   );
   await until("!!document.getElementById('wincu-page-tool-screenshot')");
+  const navIcon=await evaluate(`(()=>{
+    const slot=window.entries.find(x=>x.entry.name==='settings.section.icon'&&x.entry.id==='computer-use');
+    const icon=slot.card({size:16,active:true});
+    return [icon.type,icon.props.width,icon.props.height,icon.props.stroke,icon.props.fill,icon.props.children.length];
+  })()`);
+  assert.deepEqual(navIcon,['svg',16,16,'currentColor','none',2]);
   // The check ran at start and found this version current: the button offers
   // a check by hand.
   await until("window.fetchCalls.some(c=>c.url==='/dsh-computer-use-win/api/npm-update')&&window.__wcuUpdateTest.state().phase==='latest'");
@@ -2336,8 +2342,10 @@ app.whenReady().then(async()=>{
     window.beforeChatDefault=window.fakeFetch;window.fakeFetch=call=>call.url.startsWith('/dsh-computer-use-win/api/session-tools')?{status:200,body:{ok:true,sessionId:'sess-ui-1',...window.chatDefaultReply}}:window.beforeChatDefault?.(call);
     window.composerState={computerUse:true,browser:true,globalComputerUse:true,globalBrowser:true,overrideComputerUse:null,overrideBrowser:null};
     window.renderComposer();void 0`);
+  await evaluate("window.snapshot.value.chatDefaultMigrated=false;void 0");
   await chooseChat('off');
   await until("window.snapshot.value.chatDefault==='off'&&window.snapshot.value.showChatControls===true");
+  assert.equal(await evaluate("window.snapshot.value.chatDefaultMigrated"),true,'An explicit new default must survive restart');
   const offSince=await evaluate("window.snapshot.value.chatDefaultSince");
   assert.ok(offSince>=offChosenFrom&&offSince<=Date.now(),'Default off counts from the moment it is chosen');
   assert.equal(await evaluate("document.querySelector('[data-wincu-show-composer]').checked&&document.getElementById('wincu-page-chatControls').value==='off'"),true,'A new chat can start off while the entry stays visible');
