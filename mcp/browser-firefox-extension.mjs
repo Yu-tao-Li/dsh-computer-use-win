@@ -721,6 +721,12 @@ export class FirefoxExtensionBrowser {
 
       case 'locate': {
         const loc = args.locator && typeof args.locator === 'object' ? args.locator : {};
+        if (loc.match === 'all') {
+          fail(
+            'BROWSER_LOCATOR_UNSUPPORTED',
+            'match="all" is not supported on Firefox WebExtension tabs; locate items individually with nth (1..N) or use find + explicit elementIds.',
+          );
+        }
         const unsupportedKeys = Object.keys(loc).filter((k) => {
           const v = loc[k];
           if (v === undefined || v === null || v === false || v === '') return false;
@@ -736,7 +742,13 @@ export class FirefoxExtensionBrowser {
             `Locator field(s) [${unsupportedKeys.join(', ')}] are not supported on Firefox WebExtension tabs; use find and explicit elementIds.`,
           );
         }
-        const limit = Number.isInteger(args.limit) && args.limit > 0 ? args.limit : (Number.isInteger(loc.limit) ? loc.limit : 50);
+        const requestedLimit = Number.isInteger(args.limit) && args.limit > 0
+          ? args.limit
+          : (Number.isInteger(loc.limit) && loc.limit > 0 ? loc.limit : 50);
+        const nth = Number.isInteger(loc.nth) && loc.nth >= 1 ? loc.nth : null;
+        // Never slice by nth inside FX.find here: BrowserLane/server.mjs selectLocatedTargets()
+        // performs the single authoritative nth selection on the ordered candidate prefix.
+        const locateLimit = nth !== null ? Math.min(500, Math.max(requestedLimit, nth)) : Math.min(500, requestedLimit);
         const res = await this._invokeRpc('FX.find', {
           targetId: tab.targetId,
           text: loc.text ?? loc.name ?? loc.query ?? '',
@@ -748,9 +760,8 @@ export class FirefoxExtensionBrowser {
           ...(typeof loc.disabled === 'boolean' ? { disabled: loc.disabled } : {}),
           ...(typeof loc.expanded === 'boolean' ? { expanded: loc.expanded } : {}),
           ...(typeof loc.selected === 'boolean' ? { selected: loc.selected } : {}),
-          ...(Number.isInteger(loc.nth) && loc.nth >= 1 ? { nth: loc.nth } : {}),
-          match: loc.match === 'last' ? 'last' : (loc.match === 'all' ? 'all' : 'first'),
-          limit,
+          match: loc.match === 'last' && nth === null ? 'last' : 'first',
+          limit: locateLimit,
           skipCoveredDuplicates: loc.skipCoveredDuplicates !== false,
         }, Number.isFinite(args.timeoutMs) ? Math.max(500, Math.min(15000, Math.floor(args.timeoutMs))) : DEFAULT_RPC_TIMEOUT_MS);
         if (Number.isInteger(res.documentVersion) && res.documentVersion > 0) {
@@ -1050,34 +1061,105 @@ export class FirefoxExtensionBrowser {
       }
 
       case 'wait_for': {
-        const timeoutMs = Math.max(200, Math.min(Number(args.timeoutMs) || 10000, 30000));
-        const deadline = Date.now() + timeoutMs;
+        const cond = typeof args.condition === 'string' && args.condition.trim()
+          ? args.condition.trim().toLowerCase()
+          : '';
+        if (cond === 'window') {
+          fail('INVALID_ARGUMENTS', 'condition window does not apply to a browser tab; wait for element, text, or url');
+        }
+        if (cond === 'network_idle' || cond === 'network_status') {
+          fail('UNSUPPORTED_OPERATION', `wait_for condition "${cond}" is not supported on Firefox WebExtension tabs; use condition "text", "element", or "url".`);
+        }
+        const started = Date.now();
+        const timeoutMs = Math.max(0, Math.min(Number(args.timeoutMs ?? 5000) || 0, 60000));
+        const requestDeadline = Number.isFinite(request?.deadlineMs) ? request.deadlineMs : Infinity;
+        const deadline = Math.min(started + timeoutMs, requestDeadline);
+        const intervalMs = Math.max(50, Math.min(Number(args.intervalMs ?? 200) || 200, 5000));
+        const appear = args.appear !== false && args.absent !== true && args.state !== 'gone';
         const expectParams = {
           targetId: tab.targetId,
-          text: args.text ?? args.name,
-          role: args.role,
-          rowText: args.rowText,
-          urlContains: args.urlContains,
-          titleContains: args.titleContains,
-          absent: args.absent === true || args.state === 'gone',
-          count: args.count,
+          absent: !appear,
+          ...(args.count !== undefined ? { count: args.count } : {}),
         };
+        if (cond === 'url') {
+          const urlNeedle = String(args.query ?? args.url ?? args.urlContains ?? '').trim();
+          if (!urlNeedle) fail('INVALID_ARGUMENTS', 'wait_for condition "url" requires query or urlContains.');
+          expectParams.urlContains = urlNeedle;
+        } else if (cond === 'text') {
+          const textNeedle = String(args.query ?? args.text ?? args.name ?? '').trim();
+          if (!textNeedle) fail('INVALID_ARGUMENTS', 'wait_for condition "text" requires query or text.');
+          expectParams.text = textNeedle;
+          if (args.rowText) expectParams.rowText = args.rowText;
+        } else if (cond === 'element') {
+          const q = args.query ?? args.text ?? args.name;
+          const r = args.controlType ?? args.role;
+          if (!q && !r && !args.rowText && !(elemMatch && elemMatch[2] !== 'address')) {
+            fail('INVALID_ARGUMENTS', 'wait_for condition "element" requires query, controlType/role, rowText, or elementId.');
+          }
+          if (q) expectParams.text = q;
+          if (r) expectParams.role = r;
+          if (args.rowText) expectParams.rowText = args.rowText;
+        } else {
+          if (args.query ?? args.text ?? args.name) expectParams.text = args.query ?? args.text ?? args.name;
+          if (args.controlType ?? args.role) expectParams.role = args.controlType ?? args.role;
+          if (args.rowText) expectParams.rowText = args.rowText;
+          if (args.urlContains) expectParams.urlContains = args.urlContains;
+          if (args.titleContains) expectParams.titleContains = args.titleContains;
+        }
         if (elemMatch && elemMatch[2] !== 'address') {
           const entry = this._resolveRef(tab, args.elementId);
           this._applyRef(expectParams, entry);
         }
-        while (Date.now() <= deadline) {
+        const effectiveCond = cond || (expectParams.urlContains ? 'url' : (expectParams.role ? 'element' : 'text'));
+        for (;;) {
           if (request?.cancelled) fail('COMPUTER_USE_CANCELLED', 'cancelled');
+          if (tab.closed) fail('BROWSER_TAB_CLOSED', 'The page closed while waiting.');
           const res = await this._invokeRpc('FX.expect', expectParams);
+          if (res.url) tab.url = res.url;
+          if (res.title !== undefined) tab.title = res.title;
           if (res.passed) {
             return {
-              meta: { ok: true, channel: 'browser', backend: 'firefox_webext', transport: 'webext', action: 'wait_for', browserTab: tab.key, matched: true },
-              text: 'Condition met.',
+              meta: {
+                ok: true,
+                action: 'wait_for',
+                channel: 'browser',
+                backend: 'firefox_webext',
+                transport: 'webext',
+                browserTab: tab.key,
+                tab: { id: tab.key, title: tab.title, url: redactUrl(tab.url), browser: this.key },
+                condition: effectiveCond,
+                appear,
+                matched: true,
+                verification: 'observed',
+                elapsedMs: Date.now() - started,
+                ...(effectiveCond === 'url' ? { url: redactUrl(res.url || tab.url) } : {}),
+              },
+              text: 'Condition observed.',
             };
           }
-          await delay(200);
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) {
+            return {
+              meta: {
+                ok: false,
+                action: 'wait_for',
+                channel: 'browser',
+                backend: 'firefox_webext',
+                transport: 'webext',
+                browserTab: tab.key,
+                tab: { id: tab.key, title: tab.title, url: redactUrl(tab.url), browser: this.key },
+                condition: effectiveCond,
+                appear,
+                matched: false,
+                verification: 'timeout',
+                elapsedMs: Date.now() - started,
+                ...(effectiveCond === 'url' ? { url: redactUrl(res.actualUrl || tab.url) } : {}),
+              },
+              text: `Condition not observed within ${timeoutMs}ms on Firefox tab ${tab.key}.`,
+            };
+          }
+          await delay(Math.min(intervalMs, remaining));
         }
-        fail('WAIT_TIMEOUT', `Condition not met within ${timeoutMs}ms on Firefox tab ${tab.key}.`);
       }
 
       case 'activate_window': {

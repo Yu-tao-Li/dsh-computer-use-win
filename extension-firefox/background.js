@@ -487,7 +487,7 @@
     }
   }
 
-  function evaluateFxActionMeta(policy, actionMeta, params) {
+  function evaluateFxActionMeta(tabId, frameId, policy, actionMeta, params) {
     if (!policy || typeof policy.classifyActionRisk !== 'function') {
       throw Object.assign(new Error('POLICY_UNAVAILABLE: Access policy is unavailable; blocking action fail-closed.'), { code: 'POLICY_UNAVAILABLE' });
     }
@@ -500,14 +500,33 @@
     }
     if (verdict.riskClass === 'B') {
       const ticketId = typeof params?.confirmationTicket === 'string' ? params.confirmationTicket : '';
-      const factors = params?.ticketFactors;
-      if (!ticketId || !factors || typeof policy.consumeConfirmationTicket !== 'function') {
+      const rawFactors = params?.ticketFactors && typeof params.ticketFactors === 'object' ? params.ticketFactors : null;
+      if (!ticketId || !rawFactors || typeof policy.consumeConfirmationTicket !== 'function') {
         throw Object.assign(
           new Error(`HIGH_RISK_CLASS_B_TICKET_REQUIRED: ${verdict.reason}`),
           { code: 'HIGH_RISK_CLASS_B_TICKET_REQUIRED', riskClass: 'B', reason: verdict.reason, category: verdict.category, requiresTicket: true },
         );
       }
-      const consumed = policy.consumeConfirmationTicket(ticketId, factors);
+      // Always compute authoritative docEpoch, actionKind, destination, and targetRecord
+      // inside the extension from live tab/element state so caller-supplied factors cannot replay across docs or targets.
+      const resolvedDestination = (() => {
+        const candidate = actionMeta.destination || actionMeta.formaction || actionMeta.form?.action || actionMeta.origin || '';
+        try {
+          return new URL(candidate, actionMeta.origin || undefined).href;
+        } catch {
+          return String(candidate || actionMeta.origin || '');
+        }
+      })();
+      const targetAnchor = String(actionMeta.id || actionMeta.name || actionMeta.role || actionMeta.tag || 'target').slice(0, 96);
+      const authoritativeFactors = {
+        taskId: typeof rawFactors.taskId === 'string' ? rawFactors.taskId : '',
+        summaryHash: typeof rawFactors.summaryHash === 'string' ? rawFactors.summaryHash : '',
+        docEpoch: getDocVersion(tabId),
+        actionKind: String(actionMeta.actionKind || ''),
+        destination: resolvedDestination,
+        targetRecord: `fx:${tabId}:${frameId}:${actionMeta.role || 'generic'}:${targetAnchor}`,
+      };
+      const consumed = policy.consumeConfirmationTicket(ticketId, authoritativeFactors);
       if (!consumed?.ok) {
         throw Object.assign(
           new Error(`HIGH_RISK_CLASS_B_TICKET_REQUIRED: ${verdict.reason} (${consumed?.reason || 'invalid_ticket'})`),
@@ -516,6 +535,22 @@
       }
     }
     return verdict;
+  }
+
+  function sanitizeFormMetaForAction(meta, actionKind, key = '') {
+    if (!meta || typeof meta !== 'object') return meta;
+    const isSubmitClick = (actionKind === 'click') && (
+      meta.buttonType === 'submit' ||
+      meta.inputType === 'submit' ||
+      meta.inputType === 'image' ||
+      Boolean(meta.formaction || meta.formmethod)
+    );
+    const isSubmitKey = (actionKind === 'keypress') && (
+      key === 'Enter' ||
+      ((key === ' ' || key === 'Spacebar') && (meta.buttonType === 'submit' || meta.inputType === 'submit'))
+    );
+    if (isSubmitClick || isSubmitKey) return meta;
+    return { ...meta, form: null, formaction: '', formmethod: '' };
   }
 
   async function enforceFxActionRisk(tabId, method, params = {}, frameId = 0) {
@@ -529,8 +564,8 @@
         params.to || { ref: params.toRef, x: params.toX, y: params.toY },
       ];
       for (const t of targets) {
-        const meta = await runContentOp(tabId, 'inspectActionTarget', t, frameId);
-        evaluateFxActionMeta(policy, { ...meta, actionKind: 'click', method }, params);
+        const meta = sanitizeFormMetaForAction(await runContentOp(tabId, 'inspectActionTarget', t, frameId), 'click');
+        evaluateFxActionMeta(tabId, frameId, policy, { ...meta, actionKind: 'click', method }, params);
       }
       return;
     }
@@ -540,9 +575,10 @@
       ...(Number.isFinite(params.x) && Number.isFinite(params.y) ? { x: params.x, y: params.y } : {}),
       ...(method === 'FX.typeText' || method === 'FX.keypress' ? { useFocused: true, requireFocused: method === 'FX.typeText' } : {}),
     };
-    const meta = await runContentOp(tabId, 'inspectActionTarget', inspectParams, frameId);
+    const rawMeta = await runContentOp(tabId, 'inspectActionTarget', inspectParams, frameId);
     const key = method === 'FX.keypress' ? String(params?.key || '') : '';
-    evaluateFxActionMeta(policy, { ...meta, actionKind, method, ...(key ? { key } : {}) }, params);
+    const meta = sanitizeFormMetaForAction(rawMeta, actionKind, key);
+    evaluateFxActionMeta(tabId, frameId, policy, { ...meta, actionKind, method, ...(key ? { key } : {}) }, params);
   }
 
   function assertNotBlockedGlobal() {
@@ -1518,9 +1554,15 @@
     try { await getSessionStore()?.init?.(); } catch {}
     try { await getAccessPolicy()?.load?.(); } catch {}
     bindDownloadsListeners();
-    if (typeof api.permissions?.onAdded?.addListener === 'function') {
-      api.permissions.onAdded.addListener((grant) => {
+    const permsEvents = globalThis.cuwinFirefoxPermissions || api.permissions;
+    if (typeof permsEvents?.onAdded?.addListener === 'function') {
+      permsEvents.onAdded.addListener((grant) => {
         if (grant?.permissions?.includes('downloads')) bindDownloadsListeners();
+        if (port) void sendHello();
+      });
+    }
+    if (typeof permsEvents?.onRemoved?.addListener === 'function') {
+      permsEvents.onRemoved.addListener(() => {
         if (port) void sendHello();
       });
     }

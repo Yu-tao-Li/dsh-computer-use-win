@@ -675,7 +675,7 @@
     const exactOnly = params.exact === true;
     const matchMode = params.match === 'last' ? 'last' : (params.match === 'all' ? 'all' : 'first');
     const nth = Number.isInteger(params.nth) && params.nth >= 1 ? params.nth : null;
-    const limit = Math.max(1, Math.min(Number(params.limit) || 50, 200));
+    const limit = Math.max(1, Math.min(Number(params.limit) || 50, 500));
     const skipCoveredDuplicates = params.skipCoveredDuplicates !== false;
     const wantChecked = typeof params.checked === 'boolean' ? params.checked : null;
     const wantDisabled = typeof params.disabled === 'boolean' ? params.disabled : null;
@@ -1168,12 +1168,20 @@
         { code: 'INVALID_ARGUMENTS' },
       );
     }
-    if (hasUrl && !location.href.includes(params.urlContains)) {
-      return { passed: false, reason: 'url_mismatch', actualUrl: redactUrl(location.href) };
+    const urlOnlyAbsent = params.absent === true && !hasQuery && !hasRef;
+    if (hasUrl) {
+      const urlMatched = location.href.toLowerCase().includes(params.urlContains.toLowerCase());
+      if (urlOnlyAbsent ? urlMatched : !urlMatched) {
+        return { passed: false, reason: 'url_mismatch', actualUrl: redactUrl(location.href) };
+      }
     }
-    if (hasTitle && !document.title.includes(params.titleContains)) {
-      return { passed: false, reason: 'title_mismatch', actualTitle: cleanText(document.title, 200) };
+    if (hasTitle) {
+      const titleMatched = document.title.includes(params.titleContains);
+      if (urlOnlyAbsent ? titleMatched : !titleMatched) {
+        return { passed: false, reason: 'title_mismatch', actualTitle: cleanText(document.title, 200) };
+      }
     }
+    const result = { passed: true, url: redactUrl(location.href), title: cleanText(document.title, 200) };
     if (hasQuery) {
       const found = handleFind({
         text: params.text,
@@ -1185,18 +1193,32 @@
       const ok = params.absent === true
         ? found.totalMatches === 0
         : (Number.isInteger(params.count) ? found.totalMatches === minCount : found.totalMatches >= 1);
-      return { passed: ok, totalMatches: found.totalMatches, matches: found.matches.slice(0, 3) };
+      result.totalMatches = found.totalMatches;
+      result.matches = found.matches.slice(0, 3);
+      if (!ok) {
+        return { ...result, passed: false, reason: 'query_mismatch' };
+      }
     }
     if (hasRef) {
       const el = lookupRef(params.ref);
-      if (!el || !isVisible(el)) return { passed: params.absent === true, visible: false };
+      if (!el || !isVisible(el)) {
+        const ok = params.absent === true;
+        return { ...result, passed: ok, visible: false, ...(ok ? {} : { reason: 'ref_not_visible' }) };
+      }
+      if (params.absent === true) {
+        return { ...result, passed: false, visible: true, reason: 'ref_still_visible' };
+      }
+      result.visible = true;
+      result.element = describeElement(el);
       if (params.value !== undefined) {
         const actual = readSafeValue(el);
-        return { passed: actual === String(params.value), actualValue: actual };
+        result.actualValue = actual;
+        if (actual !== String(params.value)) {
+          return { ...result, passed: false, reason: 'value_mismatch' };
+        }
       }
-      return { passed: params.absent !== true, visible: true, element: describeElement(el) };
     }
-    return { passed: true, url: redactUrl(location.href), title: cleanText(document.title, 200) };
+    return result;
   }
 
   function handleSettle(params = {}) {

@@ -397,6 +397,8 @@ async function runLiveFirefoxTest(firefoxExe) {
   let nextItemClicked = 0;
   let smsClicked = 0;
   let deleteClicked = 0;
+  let postHelperClicked = 0;
+  const tapLog = [];
 
   try {
     // 1. Assemble the real 25-file 0.2.0 Firefox extension and point ONLY the test copy at the isolated host name.
@@ -462,6 +464,26 @@ async function runLiveFirefoxTest(firefoxExe) {
         res.end();
         return;
       }
+      if (req.url === '/post-helper-clicked') {
+        postHelperClicked += 1;
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (req.url?.startsWith('/tap/')) {
+        tapLog.push(decodeURIComponent(req.url.slice(5)));
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (req.url?.startsWith('/many-nth')) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        const buttons = Array.from({ length: 55 }, (_, i) =>
+          `<button type="button" onclick="fetch('/tap/many-${i + 1}').catch(()=>{})">ManyTap</button>`,
+        ).join('');
+        res.end(`<!doctype html><html><head><meta charset="utf-8"><title>Many Nth</title></head><body>${buttons}</body></html>`);
+        return;
+      }
       if (req.url?.startsWith('/otp-only')) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(`<!doctype html>
@@ -490,6 +512,15 @@ async function runLiveFirefoxTest(firefoxExe) {
   <div id="risk-controls">
     <button id="send-sms-code" type="button">发送验证码</button>
     <button id="delete-record" type="button">永久删除</button>
+  </div>
+  <form id="order-form" method="post" action="/order-submit">
+    <label>订单备注 <input id="order-note" type="text" aria-label="订单备注"></label>
+    <button id="form-helper" type="button">辅助按钮</button>
+  </form>
+  <div id="nth-group">
+    <button id="tap-a" type="button">TapTest</button>
+    <button id="tap-b" type="button">TapTest</button>
+    <button id="tap-c" type="button">TapTest</button>
   </div>
   <input id="file-up" type="file" aria-label="附件上传">
   <label><input id="chk" type="checkbox"> 仅看有效订单</label>
@@ -527,6 +558,14 @@ async function runLiveFirefoxTest(firefoxExe) {
     document.getElementById('delete-record').addEventListener('click', () => {
       fetch('/delete-clicked').catch(() => {});
     });
+    document.getElementById('form-helper').addEventListener('click', () => {
+      fetch('/post-helper-clicked').catch(() => {});
+    });
+    for (const [id, tag] of [['tap-a', 'A'], ['tap-b', 'B'], ['tap-c', 'C']]) {
+      document.getElementById(id).addEventListener('click', () => {
+        fetch('/tap/' + tag).catch(() => {});
+      });
+    }
   </script>
 </body></html>`);
     });
@@ -676,6 +715,16 @@ async function runLiveFirefoxTest(firefoxExe) {
     assert.equal(smsClicked, 0, 'High-risk Class A SMS button callback count must remain strictly 0');
     assert.equal(deleteClicked, 0, 'High-risk Class B destructive button callback count must remain strictly 0');
 
+    // Verify R4-1: non-submit controls inside <form method="post"> MUST NOT be falsely blocked as HIGH_RISK_FORM_SUBMIT!
+    const postNoteEl = (await lane.run('find', { browserTab: tabKey, text: '订单备注', role: 'textbox' })).meta.matches[0].elementId;
+    const postHelperEl = (await lane.run('find', { browserTab: tabKey, text: '辅助按钮', role: 'button' })).meta.matches[0].elementId;
+    await lane.run('click', { elementId: postNoteEl });
+    await lane.run('set_value', { elementId: postNoteEl, value: '表单内普通输入' });
+    await lane.run('keypress', { browserTab: tabKey, key: 'Tab' });
+    await lane.run('click', { elementId: postHelperEl });
+    await poll(() => postHelperClicked >= 1, 'non-submit button inside POST form clicked', 40, 50);
+    assert.equal(postHelperClicked, 1);
+
     // Verify file input write is blocked with HIGH_RISK_FILE_UPLOAD.
     const fileEl = (await lane.run('find', { browserTab: tabKey, text: '附件上传' })).meta.matches[0].elementId;
     await assert.rejects(
@@ -788,7 +837,7 @@ async function runLiveFirefoxTest(firefoxExe) {
     assert.equal(batchRes.meta.stepsCompleted, 7);
     assert.equal(batchRes.meta.trustedClick, false);
 
-    // Combined expect (matching urlContains + non-matching text) MUST fail instead of short-circuiting!
+    // Combined expect (matching urlContains + non-matching text, OR matching text + mismatched ref value) MUST fail!
     await assert.rejects(
       lane.run('batch', {
         browserTab: tabKey,
@@ -796,6 +845,19 @@ async function runLiveFirefoxTest(firefoxExe) {
       }),
       /EXPECT_FAILED/,
     );
+    await assert.rejects(
+      lane.run('batch', {
+        browserTab: tabKey,
+        steps: [{ action: 'expect', arguments: { elementId: kwEl, text: '关键词', titleContains: 'CUWin Firefox', value: 'mismatched_test_42' } }],
+      }),
+      /EXPECT_FAILED/,
+      'Combined expect with matching text/title MUST still enforce ref value mismatch',
+    );
+    const combinedMatch = await lane.run('batch', {
+      browserTab: tabKey,
+      steps: [{ action: 'expect', arguments: { elementId: kwEl, text: '关键词', titleContains: 'CUWin Firefox', value: '火狐中文测试' } }],
+    });
+    assert.equal(combinedMatch.meta.stepsCompleted, 1);
 
     // Verify real MCP server.mjs batch pipeline contract: lane.batchState + lane.run('locate') + runBatchExpect!
     const bState = await lane.batchState({ browserTab: tabKey });
@@ -909,6 +971,55 @@ async function runLiveFirefoxTest(firefoxExe) {
     const mcpBatchText = mcpBatch?.content?.map(c => c.text || '').join('\n') || '';
     const mcpBatchOk = mcpBatch?.structuredContent?.ok === true || /"ok"\s*:\s*true/.test(mcpBatchText);
     assert.equal(mcpBatchOk, true, `Expected MCP server batch ok=true, got: ${mcpBatchText.slice(0, 400)}`);
+
+    // Verify Codex P1-1: all 4 standard public MCP windows_computer_use_wait_for calls + unsupported network_idle rejection!
+    const assertWaitOk = (res, label) => {
+      assert.notEqual(res.isError, true, `MCP wait_for (${label}) failed: ${JSON.stringify(res)}`);
+      const txt = res?.content?.map(c => c.text || '').join('\n') || '';
+      const ok = res?.structuredContent?.ok === true || /"ok"\s*:\s*true/.test(txt);
+      const obs = res?.structuredContent?.verification === 'observed' || /"verification"\s*:\s*"observed"/.test(txt);
+      assert.equal(ok && obs, true, `Expected ok+observed for wait_for(${label}), got: ${txt.slice(0, 300)}`);
+    };
+    assertWaitOk(await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: '订单工作台', timeoutMs: 2000 }), 'text');
+    assertWaitOk(await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'element', query: '查询', controlType: 'button', timeoutMs: 2000 }), 'element');
+    assertWaitOk(await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'text', query: 'NoSuchText123', appear: false, timeoutMs: 2000 }), 'text-disappear');
+    assertWaitOk(await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'url', query: '127.0.0.1', timeoutMs: 2000 }), 'url');
+    const netIdleWait = await mcp.call('windows_computer_use_wait_for', { browserTab: mcpTabKey, condition: 'network_idle', timeoutMs: 500 });
+    assert.equal(netIdleWait.isError, true, 'network_idle must fail explicitly on Firefox WebExtension tabs');
+
+    // Verify Codex P1-2 & P2-1: real MCP batch nth:1/2/3/out-of-range + match:'all' rejection (0 writes) + nth:52 on 55-button page!
+    tapLog.length = 0;
+    for (const [n, expectedTag] of [[1, 'A'], [2, 'B'], [3, 'C']]) {
+      const nthRes = await mcp.call('windows_computer_use_batch', {
+        browserTab: mcpTabKey,
+        steps: [{ action: 'click', arguments: { target: { text: 'TapTest', controlType: 'button', nth: n } } }],
+      });
+      assert.notEqual(nthRes.isError, true, `MCP batch nth=${n} failed: ${JSON.stringify(nthRes)}`);
+      await poll(() => tapLog.includes(expectedTag), `TapTest nth=${n} (${expectedTag}) clicked`, 40, 50);
+    }
+    assert.deepEqual(tapLog, ['A', 'B', 'C']);
+    const nthOob = await mcp.call('windows_computer_use_batch', {
+      browserTab: mcpTabKey,
+      steps: [{ action: 'click', arguments: { target: { text: 'TapTest', controlType: 'button', nth: 4 } } }],
+    });
+    assert.equal(nthOob.isError, true, 'Out-of-range nth=4 must fail');
+    const matchAllRes = await mcp.call('windows_computer_use_batch', {
+      browserTab: mcpTabKey,
+      steps: [{ action: 'click', arguments: { target: { text: 'TapTest', controlType: 'button', match: 'all' } } }],
+    });
+    assert.equal(matchAllRes.isError, true, 'match="all" must fail explicitly on Firefox WebExtension tabs');
+    assert.match(matchAllRes?.content?.map(c => c.text || '').join('\n') || '', /BROWSER_LOCATOR_UNSUPPORTED.*match=\\?"all\\?"/);
+    await delay(100);
+    assert.deepEqual(tapLog, ['A', 'B', 'C'], 'Rejected nth=4 and match="all" must produce 0 clicks');
+
+    // Verify nth=50 (max schema nth) on a 55-button page!
+    await mcp.call('windows_computer_use_set_value', { elementId: `${mcpTabKey}:address`, value: `${origin}/many-nth` });
+    const nth50 = await mcp.call('windows_computer_use_batch', {
+      browserTab: mcpTabKey,
+      steps: [{ action: 'click', arguments: { target: { text: 'ManyTap', controlType: 'button', nth: 50 } } }],
+    });
+    assert.notEqual(nth50.isError, true, `MCP batch nth=50 failed: ${JSON.stringify(nth50)}`);
+    await poll(() => tapLog.includes('many-50'), 'ManyTap nth=50 clicked', 40, 50);
 
     await mcp.call('windows_computer_use_close_window', { browserTab: mcpTabKey });
 
