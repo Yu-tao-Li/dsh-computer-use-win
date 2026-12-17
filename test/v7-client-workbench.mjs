@@ -510,7 +510,7 @@ function electronRunner() {
       presetButtons: document.querySelectorAll('[data-wincu-preset]').length,
     })`);
     assert.equal(layoutCheck.sections, 6, 'Settings page keeps exact 6 original <section> cards');
-    assert.deepEqual(layoutCheck.grids, [4, 2, 2, 2, 6, 2, 4], 'Settings .wcu-grid child counts stay strictly invariant');
+    assert.deepEqual(layoutCheck.grids, [2, 2, 2, 2, 6, 2, 4], 'Settings .wcu-grid child counts stay strictly invariant');
     assert.equal(layoutCheck.takeoverFields, 10, 'Takeover .wcu-fields keeps exact 10 fields');
     assert.equal(layoutCheck.presetButtons, 3, 'Three scene preset buttons render');
 
@@ -852,7 +852,7 @@ function electronRunner() {
     assert.equal(composerPre.labelText, 'CUWin', 'Use a short label for the default pair');
     assert.equal(await evalJs("document.querySelector('[data-wincu-composer-toggle]').getAttribute('aria-label')"), 'CUWin · 桌面与浏览器');
 
-    await evalJs("document.querySelector('[data-wincu-composer-chevron]').click()");
+    await evalJs("document.querySelector('[data-wincu-composer-toggle]').click()");
     await waitFor("document.querySelectorAll('[data-wincu-composer-action]').length === 2");
     const menuActions = await evalJs("Array.from(document.querySelectorAll('[data-wincu-composer-action]')).map(b => [b.getAttribute('data-wincu-composer-action'), b.textContent])");
     assert.deepEqual(menuActions.map((x) => x[0]), ['workflows','hide']);
@@ -862,8 +862,8 @@ function electronRunner() {
     await waitFor("!document.querySelector('[data-wincu-composer-toggle]')");
     assert.equal(await evalJs("localStorage.getItem('wcu.hideComposerButton.v1')"), '1');
     await evalJs("localStorage.removeItem('wcu.hideComposerButton.v1');window.dispatchEvent(new StorageEvent('storage',{key:'wcu.hideComposerButton.v1'}))");
-    await waitFor("document.querySelector('[data-wincu-composer-chevron]')");
-    await evalJs("document.querySelector('[data-wincu-composer-chevron]').click()");
+    await waitFor("document.querySelector('[data-wincu-composer-toggle]')");
+    await evalJs("document.querySelector('[data-wincu-composer-toggle]').click()");
     await waitFor("document.querySelector('[data-wincu-composer-action=workflows]')");
 
     // Clear handoff state and verify workflows quick-pick dialog
@@ -908,7 +908,7 @@ function electronRunner() {
       })();
     `);
     await waitFor("document.querySelector('.wcu-composer-label')?.textContent === '操控已关闭'");
-    await evalJs("document.querySelector('[data-wincu-composer-chevron]').click()");
+    await evalJs("document.querySelector('[data-wincu-composer-toggle]').click()");
     await waitFor("document.querySelector('.wcu-composer-off-note')?.textContent?.includes('CUWin · 仅浏览器')");
     await evalJs(`
       (() => {

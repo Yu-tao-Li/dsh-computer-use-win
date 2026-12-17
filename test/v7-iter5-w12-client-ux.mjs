@@ -1312,7 +1312,7 @@ async function loadClientRuntime({
     useInput: (sel) => sel({ locked: false }),
     t: tEn,
   });
-  findAll(composerInst.tree, (n) => n.props?.['data-wincu-composer-chevron'] === true)[0].props.onClick();
+  findAll(composerInst.tree, (n) => n.props?.['data-wincu-composer-toggle'])[0].props.onClick();
   const composerActions = findAll(composerInst.tree, (n) => typeof n.props?.['data-wincu-composer-action'] === 'string').map((n) => n.props['data-wincu-composer-action']);
   assert.deepEqual(composerActions, ['workflows','hide'], 'Composer menu keeps workflow and visibility actions');
   composerInst.unmount();

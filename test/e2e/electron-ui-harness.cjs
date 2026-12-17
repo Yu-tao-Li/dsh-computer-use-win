@@ -342,7 +342,9 @@ async function main() {
     await until(`document.querySelector('#composer button')`);
     const disabledWhenLocked = await evaluate(`Boolean(document.querySelector('#composer button').disabled)`);
     if (!payload.locked) {
-      await evaluate(`document.querySelector('#composer button').click()`);
+      await evaluate(`if(!document.querySelector('[data-wincu-composer-master]'))document.querySelector('#composer button').click()`);
+      await until("document.querySelector('[data-wincu-composer-master]')?.disabled===false");
+      await evaluate("document.querySelector('[data-wincu-composer-master]').click()");
       await until(`window.commandCalls.length > 0 || window.fetchCalls.some(c => c.url.includes('/api/session-tools') && c.done)`);
     }
     result = {
@@ -473,10 +475,14 @@ async function main() {
     // 2. remoteCommands.execute returning { value: { commandId, result: { kind: 'error' } } } falls back to HTTP POST & surfaces error on HTTP failure (Bug #3)
     await evaluate(`window.fetchCalls = []; window.commandCalls = []; window.renderAdv({ sid: 'sess-adv-proj', useProj: true, cmdBehavior: 'error-shape', postStatus: 200 });`);
     await until(`document.querySelector('#composer .wcu-composer-pill')?.dataset.active === 'true' && !document.querySelector('#composer button').disabled`);
-    await evaluate(`document.querySelector('#composer button').click()`);
+    await evaluate(`if(!document.querySelector('[data-wincu-composer-master]'))document.querySelector('#composer button').click()`);
+    await until("document.querySelector('[data-wincu-composer-master]')?.disabled===false");
+    await evaluate("document.querySelector('[data-wincu-composer-master]').click()");
     await until(`window.fetchCalls.some(c => c.method === 'POST' && c.body?.sessionId === 'sess-adv-proj' && c.done) && document.querySelector('#composer button')?.disabled === false`);
     await evaluate(`window.__wcuFlushAdvCommit()`);
-    await evaluate(`window.fetchCalls = []; window.advMode.postStatus = 500; document.querySelector('#composer button').click()`);
+    await evaluate(`window.fetchCalls = []; window.advMode.postStatus = 500; if(!document.querySelector('[data-wincu-composer-master]'))document.querySelector('#composer button').click()`);
+    await until("document.querySelector('[data-wincu-composer-master]')?.disabled===false");
+    await evaluate("document.querySelector('[data-wincu-composer-master]').click()");
     await until(`window.fetchCalls.some(c => c.method === 'POST' && c.body?.sessionId === 'sess-adv-proj' && c.done) && Boolean(document.querySelector('.wcu-composer-error'))`);
     const errorBannerText = await evaluate(`document.querySelector('.wcu-composer-error').textContent`);
     assert.ok(errorBannerText.length > 0);
@@ -484,7 +490,9 @@ async function main() {
     // 3. Rapid session-switch stale-POST race (Bug #4 coverage)
     await evaluate(`window.fetchCalls = []; window.renderAdv({ sid: 'sess-adv-a', useProj: true, cmdBehavior: 'error-shape', postStatus: 200, slowPost: true });`);
     await until(`document.querySelector('#composer .wcu-composer-pill')?.dataset.active === 'true' && !document.querySelector('#composer button').disabled`);
-    await evaluate(`document.querySelector('#composer button').click()`);
+    await evaluate(`if(!document.querySelector('[data-wincu-composer-master]'))document.querySelector('#composer button').click()`);
+    await until("document.querySelector('[data-wincu-composer-master]')?.disabled===false");
+    await evaluate("document.querySelector('[data-wincu-composer-master]').click()");
     await until(`window.slowPostResolvers.length === 1 && document.querySelector('#composer button').disabled === true`);
     await evaluate(`window.renderAdv({ sid: 'sess-adv-b' })`);
     await until(`document.querySelector('#composer button').disabled === false`);
@@ -498,9 +506,9 @@ async function main() {
 
     // 4. sessionSnap.openState !== 'open' ('error', 'loading') disables ComposerToggle (Bug #4)
     await evaluate(`window.renderAdv({ sid: 'sess-adv-a', openState: 'error' })`);
-    await until(`document.querySelector('#composer button').disabled === true && document.querySelector('[data-wincu-composer-chevron]').disabled === true`);
+    await until(`document.querySelector('#composer button').disabled === true`);
     await evaluate(`window.renderAdv({ sid: 'sess-adv-a', openState: 'loading' })`);
-    await until(`document.querySelector('#composer button').disabled === true && document.querySelector('[data-wincu-composer-chevron]').disabled === true`);
+    await until(`document.querySelector('#composer button').disabled === true`);
     await evaluate(`window.renderAdv({ sid: 'sess-adv-a', openState: 'open' })`);
     await until(`document.querySelector('#composer button').disabled === false`);
 
