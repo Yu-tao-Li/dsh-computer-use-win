@@ -4863,8 +4863,27 @@ const CUSTOM_PICKER_FIND_OPTION_FN = `function (wanted, matchBy) {
     return { ok: false, reason: 'ambiguous', options: enabledHits.slice(0, 20).map(i => i.label || i.value) };
   }
   if (enabledHits.length === 1) {
-    try { enabledHits[0].el.scrollIntoView?.({ block: 'nearest', behavior: 'instant' }); } catch {}
-    return { ok: true, label: enabledHits[0].label || enabledHits[0].value, optIndex: enabledHits[0].idx };
+    const targetEl = enabledHits[0].el;
+    const scrollers = [];
+    try {
+      let cur = targetEl.parentElement;
+      while (cur) {
+        if (cur.scrollHeight > cur.clientHeight + 1 || cur.scrollWidth > cur.clientWidth + 1) {
+          scrollers.push([cur, cur.scrollTop, cur.scrollLeft]);
+        }
+        cur = cur.parentElement;
+      }
+    } catch {}
+    const winX = typeof window !== 'undefined' ? window.scrollX : 0;
+    const winY = typeof window !== 'undefined' ? window.scrollY : 0;
+    try { targetEl.scrollIntoView?.({ block: 'nearest', behavior: 'instant' }); } catch {}
+    let scrolled = false;
+    try {
+      scrolled =
+        (typeof window !== 'undefined' && (Math.abs(window.scrollX - winX) > 0.5 || Math.abs(window.scrollY - winY) > 0.5)) ||
+        scrollers.some(([node, st, sl]) => Math.abs(node.scrollTop - st) > 0.5 || Math.abs(node.scrollLeft - sl) > 0.5);
+    } catch {}
+    return { ok: true, label: enabledHits[0].label || enabledHits[0].value, optIndex: enabledHits[0].idx, scrolled };
   }
   // Check whether a live filter input or scrollable virtual list exists for bounded rescue.
   const searchSel = 'input:not([readonly]):not([disabled]):not([type="hidden"]):not([type="checkbox"]):not([type="radio"])';
@@ -20589,18 +20608,33 @@ export class BrowserLane {
                     }
                   } catch { }
                 }
+                const waitPickerScrollFrame = async () => {
+                  const settled = await this.send(tab, 'Runtime.evaluate', {
+                    expression: 'new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))',
+                    awaitPromise: true,
+                    returnByValue: true,
+                  }).then(() => true).catch(() => false);
+                  if (!settled) await sleep(45);
+                };
                 if (foundOpt?.reason === 'not_found' && foundOpt.canScrollList) {
                   // Bounded (<= 8 steps) virtual-list scroll search inside .rc-virtual-list-holder / .el-select-dropdown__wrap / Arco/Semi/TDesign/Naive.
                   await this.call(tab, objectId, CUSTOM_PICKER_STEP_SCROLL_FN, [true]).catch(() => null);
-                  await sleep(45);
+                  await waitPickerScrollFrame();
                   foundOpt = await this.call(tab, objectId, CUSTOM_PICKER_FIND_OPTION_FN, [args.value, args.matchBy ?? 'auto']).catch(() => foundOpt);
                   for (let step = 0; step < 8 && foundOpt?.reason === 'not_found'; step++) {
                     const stepRes = await this.call(tab, objectId, CUSTOM_PICKER_STEP_SCROLL_FN, [false]).catch(() => null);
                     if (!stepRes?.moved) break;
-                    await sleep(45);
+                    await waitPickerScrollFrame();
                     foundOpt = await this.call(tab, objectId, CUSTOM_PICKER_FIND_OPTION_FN, [args.value, args.matchBy ?? 'auto']).catch(() => foundOpt);
                     if (stepRes.atEnd && foundOpt?.reason === 'not_found') break;
                   }
+                }
+                // If scrollIntoView moved a scrollable container (e.g., virtualized listbox), wait for
+                // Chromium's async native `scroll` event + re-render to settle, then re-bind optIndex.
+                if (foundOpt?.ok && foundOpt.scrolled) {
+                  await waitPickerScrollFrame();
+                  const reFound = await this.call(tab, objectId, CUSTOM_PICKER_FIND_OPTION_FN, [args.value, args.matchBy ?? 'auto']).catch(() => null);
+                  if (reFound?.ok) foundOpt = reFound;
                 }
                 if (!foundOpt || foundOpt.reason === 'no_listbox') {
                   throw new BrowserActionError(BROWSER_ERROR_CODES.NOT_EDITABLE, `${target} is a custom combobox picker whose options list did not open; click it and select an option directly`, {
@@ -20624,26 +20658,53 @@ export class BrowserLane {
                     dispatch: 'not_sent', outcome: 'rejected', backend: this.backendOf(tab), checks: { ...actionChecks, option: 'fail' },
                   });
                 }
-                const optRes = await this.send(tab, 'Runtime.callFunctionOn', {
-                  objectId,
-                  functionDeclaration: CUSTOM_PICKER_PICK_OPTION_NODE_FN,
-                  arguments: [{ value: foundOpt.optIndex }],
-                  returnByValue: false,
-                }).catch(() => null);
-                const optObjId = optRes?.result?.objectId;
-                if (!optObjId) {
-                  throw new BrowserActionError(BROWSER_ERROR_CODES.OPTION_NOT_FOUND, `option '${clip(foundOpt.label || args.value, 60)}' vanished before click`, {
-                    dispatch: 'not_sent', outcome: 'rejected', backend: this.backendOf(tab), checks: { ...actionChecks, option: 'fail' },
-                  });
+                let optPt = null;
+                for (let pickAttempt = 0; pickAttempt < 2; pickAttempt++) {
+                  const optRes = await this.send(tab, 'Runtime.callFunctionOn', {
+                    objectId,
+                    functionDeclaration: CUSTOM_PICKER_PICK_OPTION_NODE_FN,
+                    arguments: [{ value: foundOpt.optIndex }],
+                    returnByValue: false,
+                  }).catch(() => null);
+                  const optObjId = optRes?.result?.objectId;
+                  if (!optObjId) {
+                    throw new BrowserActionError(BROWSER_ERROR_CODES.OPTION_NOT_FOUND, `option '${clip(foundOpt.label || args.value, 60)}' vanished before click`, {
+                      dispatch: 'not_sent', outcome: 'rejected', backend: this.backendOf(tab), checks: { ...actionChecks, option: 'fail' },
+                    });
+                  }
+                  const optDesc = await this.send(tab, 'DOM.describeNode', { objectId: optObjId, depth: 0 }).catch(() => null);
+                  const optNode = optDesc?.node?.backendNodeId;
+                  if (!optNode) {
+                    throw new BrowserActionError(BROWSER_ERROR_CODES.OPTION_NOT_FOUND, `option '${clip(foundOpt.label || args.value, 60)}' could not be resolved for click`, {
+                      dispatch: 'not_sent', outcome: 'rejected', backend: this.backendOf(tab), checks: { ...actionChecks, option: 'fail' },
+                    });
+                  }
+                  try {
+                    optPt = await this.pointFor(tab, optNode, optObjId);
+                    break;
+                  } catch (err) {
+                    const retryableDetachedErr =
+                      err?.code === BROWSER_ERROR_CODES.ELEMENT_COVERED ||
+                      err?.code === BROWSER_ERROR_CODES.ELEMENT_NOT_VISIBLE ||
+                      err?.code === BROWSER_ERROR_CODES.STALE_ELEMENT ||
+                      err?.code === BROWSER_ERROR_CODES.HIT_TEST_FAILED;
+                    if (pickAttempt === 0 && retryableDetachedErr) {
+                      // Only re-bind once when the option node itself was detached/re-rendered mid-scroll
+                      // by a virtualized list; never mask a genuine covering overlay over a connected option.
+                      const stillConnected = await this.call(tab, optObjId, 'function(){ return Boolean(this && this.isConnected); }').catch(() => true);
+                      if (!stillConnected) {
+                        await waitPickerScrollFrame();
+                        const reFound = await this.call(tab, objectId, CUSTOM_PICKER_FIND_OPTION_FN, [args.value, args.matchBy ?? 'auto']).catch(() => null);
+                        if (reFound?.ok) {
+                          if (reFound.scrolled) await waitPickerScrollFrame();
+                          foundOpt = reFound;
+                          continue;
+                        }
+                      }
+                    }
+                    throw err;
+                  }
                 }
-                const optDesc = await this.send(tab, 'DOM.describeNode', { objectId: optObjId, depth: 0 }).catch(() => null);
-                const optNode = optDesc?.node?.backendNodeId;
-                if (!optNode) {
-                  throw new BrowserActionError(BROWSER_ERROR_CODES.OPTION_NOT_FOUND, `option '${clip(foundOpt.label || args.value, 60)}' could not be resolved for click`, {
-                    dispatch: 'not_sent', outcome: 'rejected', backend: this.backendOf(tab), checks: { ...actionChecks, option: 'fail' },
-                  });
-                }
-                const optPt = await this.pointFor(tab, optNode, optObjId);
                 await this.pointAt(tab, optPt, true);
                 await this.mouse(tab, optPt.x, optPt.y, 'left', 1, 0, optPt._hoverCtx ?? null);
                 actionChecks.hit = 'pass';

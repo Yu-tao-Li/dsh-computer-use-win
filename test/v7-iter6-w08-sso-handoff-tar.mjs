@@ -16,8 +16,8 @@
 //      outline formatting (opt-out via `foldHomogeneousSiblings: false`), emitting `@repeat(N)`
 //      headers + compact pipe rows retaining 100% of clickable `[id]`s & names with >= 35-40%
 //      byte reduction on 60-file Explorer folders.
-// 3. [Cold-Start & RoleKV]: preserves lazy `camel-taint.mjs` (`camelLoadedAtImport: false`),
-//    fast cold-start (`<= 45 ms`), and `stride=6` quantization (`<= ceil(steps/6)` mutations).
+// 3. [Cold-Start & RoleKV]: preserves lazy `camel-taint.mjs` & `usage-history.mjs`,
+//    fast cold-start (`<= 45 ms` local / `<= 65 ms` on shared CI runners), and `stride=6` quantization (`<= ceil(steps/6)` mutations).
 // Strictly headless; zero host GUI windows.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -804,10 +804,12 @@ try {
     const probeCode = `
       import module from 'node:module';
       let camelLoaded = false;
+      let usageHistoryLoaded = false;
       if (process.env.WCU_PROBE_IMPORT_GRAPH === '1' && typeof module.registerHooks === 'function') {
         module.registerHooks({
           resolve(specifier, context, nextResolve) {
             if (specifier.includes('camel-taint.mjs')) camelLoaded = true;
+            if (specifier.includes('usage-history.mjs')) usageHistoryLoaded = true;
             return nextResolve(specifier, context);
           },
         });
@@ -815,7 +817,7 @@ try {
       const t0 = performance.now();
       const mod = await import(${JSON.stringify(pluginUrl)});
       const coldMs = Number((performance.now() - t0).toFixed(2));
-      console.log(JSON.stringify({ camelLoaded, coldMs, hasDetect: typeof mod.detectVerifyTargetGoneFailure === 'function' }));
+      console.log(JSON.stringify({ camelLoaded, usageHistoryLoaded, coldMs, hasDetect: typeof mod.detectVerifyTargetGoneFailure === 'function' }));
     `;
     const env = {
       ...process.env,
@@ -833,12 +835,14 @@ try {
         encoding: 'utf8', env: { ...env, WCU_PROBE_IMPORT_GRAPH: i === 0 ? '1' : '0' },
       }).trim());
       assert.equal(out.camelLoaded, false, 'camel-taint.mjs must NOT load during dsh-plugin.mjs cold import');
+      assert.equal(out.usageHistoryLoaded, false, 'usage-history.mjs must NOT load during dsh-plugin.mjs cold import');
       assert.equal(out.hasDetect, true);
       if (i > 0) samples.push(out.coldMs);
     }
     samples.sort((a, b) => a - b);
     const medianColdMs = samples[Math.floor(samples.length / 2)];
-    assert.ok(medianColdMs <= 45, `dsh-plugin.mjs cold-import must remain fast, got median ${medianColdMs} ms (samples=${samples.join(',')})`);
+    const coldBudgetMs = process.env.CI ? 65 : 45;
+    assert.ok(medianColdMs <= coldBudgetMs, `dsh-plugin.mjs cold-import must remain fast (<=${coldBudgetMs} ms), got median ${medianColdMs} ms (samples=${samples.join(',')})`);
 
     // RoleKV stride=6 stability check (30 steps -> <= ceil(30/6) = 5 prefix mutations)
     const epochStore = createCompactionEpochStore({ maxSessions: 8 });

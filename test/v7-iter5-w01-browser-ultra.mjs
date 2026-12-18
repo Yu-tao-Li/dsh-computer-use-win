@@ -1443,9 +1443,62 @@ try {
     assert.equal(await readVal('casc-in'), 'Zhejiang / Hangzhou / West Lake');
     assert.deepEqual(cascRes.meta.cascaderPath, ['Zhejiang', 'Hangzhou', 'West Lake']);
 
-    // Virtual scroll list (Option-12 requires scrolling .rc-virtual-list-holder)
+    // Virtual scroll list (Option-12 requires scrolling .rc-virtual-list-holder; repeat + test async re-render race & real overlay guard)
     await lane.run('set_value', { elementId: await findId('Virtual List Select'), value: 'Option-12', observeAfter: 'none' }, {});
     assert.equal(await readVal('vscroll-in'), 'Option-12');
+    // Force an extra async next-frame DOM rebuild on every scroll event (reproducing the exact CI Option-12 re-mount race)
+    await lane.send(tab, 'Runtime.evaluate', {
+      expression: `(() => {
+        const vh = document.getElementById('vholder');
+        const vc = document.getElementById('vcontent');
+        let rebuilds = 0;
+        const origScroll = () => {
+          rebuilds++;
+          requestAnimationFrame(() => {
+            const kids = [...vc.children];
+            if (!kids.length) return;
+            for (const oldEl of kids) {
+              const clone = oldEl.cloneNode(true);
+              clone.addEventListener('click', () => {
+                document.getElementById('vscroll-in').value = clone.textContent.trim();
+                document.getElementById('vscroll-pop').classList.add('ant-select-dropdown-hidden');
+              });
+              oldEl.replaceWith(clone);
+            }
+          });
+        };
+        vh.addEventListener('scroll', origScroll);
+        window.__vscrollAsyncRebuilds = () => rebuilds;
+      })()`,
+      returnByValue: true,
+    });
+    for (const targetOpt of ['Option-14', 'Option-12', 'Option-11']) {
+      await lane.run('set_value', { elementId: await findId('Virtual List Select'), value: targetOpt, observeAfter: 'none' }, {});
+      assert.equal(await readVal('vscroll-in'), targetOpt);
+    }
+    const rebuildCount = (await lane.send(tab, 'Runtime.evaluate', { expression: 'window.__vscrollAsyncRebuilds()', returnByValue: true })).result.value;
+    assert.ok(rebuildCount >= 3, `Expected async scroll rebuilds during virtual list selection, got ${rebuildCount}`);
+    // Negative check: a genuinely covered connected option must still reject with BROWSER_ELEMENT_COVERED.
+    await lane.send(tab, 'Runtime.evaluate', {
+      expression: `(() => {
+        const shield = document.createElement('div');
+        shield.id = 'test-option-shield';
+        shield.textContent = 'Blocking Shield';
+        shield.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,0.2);';
+        document.body.appendChild(shield);
+      })()`,
+      returnByValue: true,
+    });
+    try {
+      const arcoId = await findId('Arco City');
+      await assert.rejects(
+        () => lane.run('set_value', { elementId: arcoId, value: 'Shanghai', observeAfter: 'none' }, {}),
+        err => err?.code === 'BROWSER_ELEMENT_COVERED',
+        'Connected option covered by a real overlay must still fail with BROWSER_ELEMENT_COVERED',
+      );
+    } finally {
+      await lane.send(tab, 'Runtime.evaluate', { expression: `document.getElementById('test-option-shield')?.remove()`, returnByValue: true });
+    }
 
     // Stepped Date Picker: 2026-01 -> 2027-03-14 (1 super-next year + 2 next month = 3 clicks <= 18)
     const stepRes = await lane.run('set_value', { elementId: await findId('Stepped Date'), value: '2027-03-14', observeAfter: 'none' }, {});

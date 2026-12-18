@@ -17,7 +17,6 @@ import { PLAN_NUDGE_TEXT, buildDirtyEditReminder, buildWorkingAnchor, installAct
 import { systemLocale } from './overlay-strings.mjs';
 import { DESKTOP_ONLY_TOOLS, TOOL_NAMES } from './catalog.mjs';
 import { defaultExtensionPipeName, pluginDataPath, pluginDataRoot } from './data-paths.mjs';
-import { detectPriorCuwinUsage, recordCuwinToolUse } from './usage-history.mjs';
 import { settingsMode,findOwnEntry,bridgeSupport,bridgeDiagnostics } from './host-compat.mjs';
 import { effectiveSignInPolicyKey, isSignInPolicyTightening } from './browser-signin-policy.mjs';
 import {
@@ -113,6 +112,7 @@ const loadBackgroundDesktopModule = createCachedModuleLoader(() => import('./bac
 const loadHandoffStoreModule = createCachedModuleLoader(() => import('./handoff-store.mjs'));
 const loadPolicyModule = createCachedModuleLoader(() => import('./policy.mjs'));
 const loadSessionToolsModule = createCachedModuleLoader(() => import('./session-tools.mjs'));
+const loadUsageHistoryModule = createCachedModuleLoader(() => import('./usage-history.mjs'));
 let cachedCamelTaintModule = null;
 const loadCamelTaintModule = createCachedModuleLoader(async () => {
   const mod = await import('./camel-taint.mjs');
@@ -5668,7 +5668,7 @@ export async function apply(ctx, config) {
   let runningSelection, connection;
   let runningDesktop, runningSignIn, runningSignInSettings;
   let selectionPending = 0, selectionRetry = { at: 0, delay: 0 };
-  const [camelTaintMod, crossLaneGuardMod, handoffStoreMod, diagnosticsMod, extInstallMod, policyMod, sessionToolsMod] = await Promise.all([
+  const [camelTaintMod, crossLaneGuardMod, handoffStoreMod, diagnosticsMod, extInstallMod, policyMod, sessionToolsMod, usageHistoryMod] = await Promise.all([
     loadCamelTaintModule(),
     loadCrossLaneGuardModule(),
     loadHandoffStoreModule(),
@@ -5676,7 +5676,9 @@ export async function apply(ctx, config) {
     loadBrowserExtensionInstallModule(),
     loadPolicyModule(),
     loadSessionToolsModule(),
+    loadUsageHistoryModule(),
   ]);
+  const { detectPriorCuwinUsage, recordCuwinToolUse } = usageHistoryMod;
   const taintBridge = createHostTaintBridge({
     taintLedger: camelTaintMod.createTaintLedger(),
     taintScopeFile: runtime.taintScopeFile,
