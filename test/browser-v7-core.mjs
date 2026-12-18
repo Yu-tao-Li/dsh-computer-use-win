@@ -38,6 +38,10 @@ import {
   verifyViewportFingerprint,
 } from '../mcp/browser-diagnostics.mjs';
 
+import { sanitizePublicDownloadUrl } from '../mcp/policy.mjs';
+import { sanitizeDownloadDetail, reportDownloads } from '../mcp/browser.mjs';
+import { BidiBrowserLane } from '../mcp/browser-bidi.mjs';
+
 const tests = [];
 function test(name, fn) {
   tests.push({ name, fn });
@@ -765,6 +769,78 @@ test('createViewportFingerprint and verifyViewportFingerprint invalidate on ANY 
     assert.equal(check.code, 'BROWSER_VIEWPORT_CHANGED');
     assert.ok(check.changedFields.includes(field), `changedFields should mention ${field}, got ${JSON.stringify(check.changedFields)}`);
   }
+});
+
+test('sanitizePublicDownloadUrl, sanitizeDownloadDetail, and BiDi download reporting strip query/fragment/credentials while keeping non-enumerable _provenance', () => {
+  assert.equal(
+    sanitizePublicDownloadUrl('https://alice:pw@example.com:8443/export/report.csv?period=current&token=secret#frag'),
+    'https://example.com:8443/export/report.csv',
+  );
+  assert.equal(
+    sanitizePublicDownloadUrl('http://127.0.0.1:4321/r11-form-slow.txt?period=current'),
+    'http://127.0.0.1:4321/r11-form-slow.txt',
+  );
+  assert.equal(
+    sanitizePublicDownloadUrl('blob:https://user:pw@example.com/1234-5678?k=v#h'),
+    'blob:https://example.com/1234-5678',
+  );
+  assert.equal(sanitizePublicDownloadUrl('blob:null/opaque-id?secret=1'), 'blob:[redacted]');
+  assert.equal(sanitizePublicDownloadUrl('data:text/csv;base64,c2VjcmV0'), 'data:[redacted]');
+  assert.equal(sanitizePublicDownloadUrl('file:///C:/Users/Alice/secret.csv?x=1'), 'file:[redacted]');
+  assert.equal(sanitizePublicDownloadUrl('/downloads/file.csv?period=current#top'), '/downloads/file.csv');
+  assert.equal(sanitizePublicDownloadUrl('//user:pw@evil.example/file.csv?a=1'), '');
+  assert.equal(sanitizePublicDownloadUrl('not a url ?secret=1'), '');
+
+  const rawUrl = 'http://127.0.0.1:4321/r11-form-slow.txt?period=current&api_key=xyz#done';
+  const cdpTab = {
+    downloads: [{
+      guid: 'g-1',
+      state: 'inProgress',
+      name: 'r11-form-slow.txt',
+      suggestedFilename: 'r11-form-slow.txt',
+      url: rawUrl,
+      candidatePath: 'C:\\tmp\\r11-form-slow.txt',
+      _provenance: { guid: 'g-1', url: rawUrl, initialMethod: 'GET' },
+    }],
+  };
+  const firstReport = reportDownloads(cdpTab);
+  assert.equal(firstReport.length, 1);
+  assert.equal(firstReport[0].url, 'http://127.0.0.1:4321/r11-form-slow.txt');
+  assert.equal(firstReport[0]._provenance.url, rawUrl, 'non-enumerable _provenance.url stays intact for causal attribution');
+  assert.equal(JSON.stringify(firstReport).includes('period=current'), false);
+  assert.equal(JSON.stringify(firstReport).includes('api_key'), false);
+  assert.equal(cdpTab.downloads.length, 1, 'inProgress download remains queued for next observation');
+  const secondReport = reportDownloads(cdpTab);
+  assert.equal(JSON.stringify(secondReport).includes('period=current'), false, 'second observation (e.g. batch Final observation) must also redact query params');
+
+  const strippedUnparseable = sanitizeDownloadDetail({ state: 'completed', url: 'bad-url?secret=1' });
+  assert.equal(Object.hasOwn(strippedUnparseable, 'url'), false);
+
+  const bidiLane = new BidiBrowserLane({});
+  const bidiTab = {
+    downloads: [{
+      guid: 'b-1',
+      navigation: 'n-1',
+      contextId: 'ctx-1',
+      state: 'inProgress',
+      name: 'r11-form-slow.txt',
+      suggestedFilename: 'r11-form-slow.txt',
+      url: rawUrl,
+      _provenance: { guid: 'b-1', url: rawUrl, initialMethod: 'GET' },
+    }],
+  };
+  const bidiReport = bidiLane.reportDownloads(bidiTab);
+  assert.equal(bidiReport.length, 1);
+  assert.equal(bidiReport[0].url, 'http://127.0.0.1:4321/r11-form-slow.txt');
+  assert.equal(bidiReport[0]._provenance.url, rawUrl);
+  assert.equal(JSON.stringify(bidiReport).includes('period=current'), false);
+  assert.equal(JSON.stringify(bidiReport).includes('api_key'), false);
+
+  const unattrTab = { key: 'b1', context: 'ctx-1', downloads: [] };
+  bidiLane.handleBidiDownloadEnd(unattrTab, { download: 'unknown-guid', status: 'complete', url: rawUrl });
+  const unattr = unattrTab.unattributedDownloads?.[0];
+  assert.equal(unattr?.url, 'http://127.0.0.1:4321/r11-form-slow.txt');
+  assert.equal(JSON.stringify(unattr).includes('period=current'), false);
 });
 
 // ============================================================================

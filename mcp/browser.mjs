@@ -18,7 +18,7 @@ export {isGeckoExecutable} from './browser-detection.mjs';
 import {profileLock} from './browser-profile-lock.mjs';
 import {pluginDataRoot} from './data-paths.mjs';
 import { linuxPath } from './takeover.mjs';
-import { assertBrowserUrl, assertUpload, canonicalizeBrowserUrl, canonicalFileUrl, isBlockedRuntimeRequestUrl, browserChildEnv as browserEnv } from './policy.mjs';
+import { assertBrowserUrl, assertUpload, canonicalizeBrowserUrl, canonicalFileUrl, isBlockedRuntimeRequestUrl, sanitizePublicDownloadUrl, browserChildEnv as browserEnv } from './policy.mjs';
 // Browser lane: Chromium pages over the Chrome DevTools Protocol (CDP).
 // A page is read as an accessibility outline whose element ids act inside the
 // page itself, so a tab can be read and operated in the background: no desktop
@@ -2107,8 +2107,13 @@ function computeFullPngDiff(beforePng, afterPng, { diffThreshold = 14 } = {}) {
   }
 }
 
-function sanitizeDownloadDetail(item) {
+export function sanitizeDownloadDetail(item) {
   const { guid: _guid, candidatePath: _candidatePath, _provenance, ...detail } = item;
+  if (detail.url !== undefined) {
+    const safeUrl = sanitizePublicDownloadUrl(detail.url, 200);
+    if (safeUrl) detail.url = safeUrl;
+    else delete detail.url;
+  }
   if (typeof detail.sha256 === 'string' && detail.sha256.trim()) {
     detail.sha256 = detail.sha256.trim().toLowerCase();
   } else {
@@ -2120,7 +2125,7 @@ function sanitizeDownloadDetail(item) {
   return detail;
 }
 
-function reportDownloads(tab) {
+export function reportDownloads(tab) {
   const items = tab.downloads.map(sanitizeDownloadDetail);
   tab.downloads = tab.downloads.filter(item => item.state === 'inProgress');
   return items;
@@ -12367,7 +12372,10 @@ export class BrowserLane {
           item.name = params.suggestedFilename;
           item.suggestedFilename = params.suggestedFilename;
         }
-        if (params.url) item.url = clip(params.url, 200);
+        if (params.url) {
+          const safeUrl = sanitizePublicDownloadUrl(params.url, 200);
+          if (safeUrl) item.url = safeUrl;
+        }
         if (browser.downloadDir && typeof params.suggestedFilename === 'string' && params.suggestedFilename) {
           item.candidatePath = (this.inWsl && browser.fs === 'win32' && path.win32.isAbsolute(browser.downloadDir))
             ? linuxPath(path.win32.join(browser.downloadDir, params.suggestedFilename), this.wslOpts)
@@ -17995,7 +18003,7 @@ export class BrowserLane {
               if (d._provenance?.initiatedByNav === true && d._provenance?.navActionId === navActionId) return true;
               if (d._provenance && d._provenance.initiatedByNav !== true) return false;
               if (d.guid && !priorTabGuids.has(d.guid)) {
-                return navCtx.redirects.some(u => navUrlMatchesDownloadUrl(d.url || d._provenance?.url || '', u));
+                return navCtx.redirects.some(u => navUrlMatchesDownloadUrl(d._provenance?.url || d.url || '', u));
               }
               return false;
             });
@@ -18044,12 +18052,12 @@ export class BrowserLane {
               }
               downloads = siblingHits.length
                 ? siblingHits
-                : finalHits.browserBegins.map(b => ({
+                : finalHits.browserBegins.map(b => sanitizeDownloadDetail({
                     state: 'inProgress',
                     transfer: 'started',
                     tracking: 'active',
                     ...(b.suggestedFilename ? { name: b.suggestedFilename, suggestedFilename: b.suggestedFilename } : {}),
-                    ...(b.url ? { url: clip(b.url, 200) } : {}),
+                    ...(b.url ? { url: b.url } : {}),
                     ...(b.initiatedByNav === true ? { initiatedByNav: true, navActionId: b.navActionId ?? navActionId, initiatedAt: b.initiatedAt ?? Math.max(navStartedAt, b.startedAt ?? navStartedAt) } : {}),
                   }));
             }

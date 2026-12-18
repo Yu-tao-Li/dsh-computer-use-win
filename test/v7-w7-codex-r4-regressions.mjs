@@ -2958,9 +2958,9 @@ if (runPart('chrome') || runPart('firefox')) {
         dlEvents.length = 0;
         const tabSpoof = await openTab(mcp, `${origin}/form`);
         const dBtn = await findBrowserId(mcp, tabSpoof, priorLabel);
-        await mcp.call('windows_computer_use_click', { browserTab: tabSpoof, elementId: dBtn });
         const sLink = await findBrowserId(mcp, tabSpoof, spoofLabel);
         const oBtn = await findBrowserId(mcp, tabSpoof, 'Other');
+        await mcp.call('windows_computer_use_click', { browserTab: tabSpoof, elementId: dBtn });
         const spoofBatch = parsePrimary(
           await mcp.call('windows_computer_use_batch', {
             browserTab: tabSpoof,
