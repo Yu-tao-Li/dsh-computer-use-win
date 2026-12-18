@@ -1583,6 +1583,75 @@ try {
         lane.waitCanvasFrames = origWait;
         await lane.send(tab, 'Runtime.evaluate', { expression: `document.getElementById('vscroll-pop').classList.add('ant-select-dropdown-hidden');`, returnByValue: true });
       }
+      // Codex R2 P1-1: mouseover reusing the same option node (replaced / disabled / ambiguous) must reject before mousePressed.
+      for (const [hoverKind, expectedCode] of [
+        ['replace', 'BROWSER_OPTION_NOT_FOUND'],
+        ['disabled', 'BROWSER_OPTION_DISABLED'],
+        ['ambiguous', 'BROWSER_OPTION_AMBIGUOUS'],
+      ]) {
+        await lane.send(tab, 'Runtime.evaluate', {
+          expression: `(() => {
+            const vc = document.getElementById('vcontent');
+            window.__hoverMutClicks = [];
+            const onOver = e => {
+              const node = e.target;
+              if (!node || !node.classList?.contains('ant-select-item-option') || node.textContent.trim() !== 'Option-12') return;
+              vc.removeEventListener('mouseover', onOver);
+              if (${JSON.stringify(hoverKind)} === 'replace') node.textContent = 'Hover-Replaced';
+              if (${JSON.stringify(hoverKind)} === 'disabled') node.setAttribute('aria-disabled', 'true');
+              if (${JSON.stringify(hoverKind)} === 'ambiguous') {
+                const sib = [...vc.querySelectorAll('.ant-select-item-option')].find(x => x !== node);
+                if (sib) sib.textContent = 'Option-12';
+              }
+              for (const o of vc.querySelectorAll('.ant-select-item-option')) {
+                o.addEventListener('click', () => window.__hoverMutClicks.push(o.textContent.trim()));
+              }
+            };
+            window.__cleanupHoverMut = () => vc.removeEventListener('mouseover', onOver);
+            vc.addEventListener('mouseover', onOver);
+          })()`,
+          returnByValue: true,
+        });
+        try {
+          await assert.rejects(
+            async () => lane.run('set_value', { elementId: await findId('Virtual List Select'), value: 'Option-12', observeAfter: 'none' }, {}),
+            err => err?.code === expectedCode,
+            `Hover-time ${hoverKind} mutation on reused node must reject with ${expectedCode}`,
+          );
+          const clicks = (await lane.send(tab, 'Runtime.evaluate', { expression: 'window.__hoverMutClicks', returnByValue: true })).result.value;
+          assert.deepEqual(clicks, [], `Hover-time ${hoverKind} must never dispatch mousePressed`);
+        } finally {
+          await lane.send(tab, 'Runtime.evaluate', {
+            expression: `window.__cleanupHoverMut?.(); document.getElementById('vscroll-pop').classList.add('ant-select-dropdown-hidden');`,
+            returnByValue: true,
+          });
+        }
+      }
+      // Codex R2 P1-2: cancellation arriving right after option mouseMoved must abort before mousePressed.
+      await lane.send(tab, 'Runtime.evaluate', { expression: `document.getElementById('vscroll-in').value = '';`, returnByValue: true });
+      const hoverCancelReq = { cancelled: false };
+      const origSendHover = lane.send.bind(lane);
+      let sawVirtualScroll = false;
+      lane.send = async (t, m, p, ms) => {
+        if (m === 'Runtime.evaluate' && String(p?.expression || '').includes('requestAnimationFrame')) sawVirtualScroll = true;
+        if (m === 'Input.dispatchMouseEvent' && p?.type === 'mouseMoved' && sawVirtualScroll) {
+          const ret = await origSendHover(t, m, p, ms);
+          hoverCancelReq.cancelled = true;
+          return ret;
+        }
+        return origSendHover(t, m, p, ms);
+      };
+      try {
+        await assert.rejects(
+          async () => lane.run('set_value', { elementId: await findId('Virtual List Select'), value: 'Option-12', observeAfter: 'none' }, hoverCancelReq),
+          err => /COMPUTER_USE_CANCELLED/.test(String(err?.code || err?.message || '')),
+          'Cancel right after option mouseMoved must abort before mousePressed',
+        );
+        assert.equal(await readVal('vscroll-in'), '', 'Post-hover cancelled option click must not write value');
+      } finally {
+        lane.send = origSendHover;
+        await lane.send(tab, 'Runtime.evaluate', { expression: `document.getElementById('vscroll-pop').classList.add('ant-select-dropdown-hidden');`, returnByValue: true });
+      }
     } finally {
       await lane.send(tab, 'Runtime.evaluate', { expression: `if (window.__origRaf) window.requestAnimationFrame = window.__origRaf;`, returnByValue: true });
     }

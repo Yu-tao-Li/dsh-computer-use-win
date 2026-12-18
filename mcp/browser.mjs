@@ -4821,20 +4821,21 @@ const CASCADER_POPUP_SEL = '.ant-cascader-menus,.ant-cascader-dropdown:not(.ant-
 const CASCADER_COLUMN_SEL = '.ant-cascader-menu,.el-cascader-menu,.arco-cascader-list,.semi-cascader-option-list,.t-cascader__menu,[role="menu"]';
 const CASCADER_ITEM_SEL = '.ant-cascader-menu-item,.el-cascader-node,.arco-cascader-list-item,.semi-cascader-option,.t-cascader__item,[role="menuitemcheckbox"],[role="menuitem"],[role="option"]';
 
-const CUSTOM_PICKER_FIND_OPTION_FN = `function (wanted, matchBy, returnNode) {
+const CUSTOM_PICKER_FIND_OPTION_FN = `function (wanted, matchBy, returnNode, expectedEl) {
   const trigger = this && this.nodeType === 1 ? this : null;
   if (!trigger || !trigger.isConnected) return returnNode ? null : { ok: false, reason: 'detached' };
   const norm = s => String(s ?? '').replace(/\\s+/g, ' ').trim();
   const foldStr = s => norm(s).toLowerCase();
   const wantNorm = norm(wanted);
   const mode = matchBy || 'auto';
+  const verifyOnly = arguments.length >= 4 && expectedEl !== undefined;
   ${SHADOW_PICKER_LOCATE_HELPERS}
   const cascaderPopup = findVisiblePopup(trigger, ${JSON.stringify(CASCADER_POPUP_SEL)});
   if (cascaderPopup) return returnNode ? null : { ok: false, reason: 'is_cascader', isCascader: true };
   const popup = findVisiblePopup(trigger, ${JSON.stringify(CUSTOM_PICKER_POPUP_SEL)});
   if (!popup) return returnNode ? null : { ok: false, reason: 'no_listbox', options: [] };
   const optNodes = collectDeepNodes(popup, ${JSON.stringify(CUSTOM_PICKER_OPTION_SEL)});
-  const items = optNodes.map((el, idx) => {
+  const items = optNodes.map(el => {
     const label = norm(el.getAttribute?.('aria-label') || el.getAttribute?.('title') || el.innerText || el.textContent || '');
     const value = norm(el.getAttribute?.('data-value') ?? el.getAttribute?.('value') ?? '');
     const disabled = el.getAttribute?.('aria-disabled') === 'true'
@@ -4845,7 +4846,7 @@ const CUSTOM_PICKER_FIND_OPTION_FN = `function (wanted, matchBy, returnNode) {
       || el.classList?.contains('t-is-disabled')
       || el.classList?.contains('n-base-select-option--disabled')
       || el.disabled === true;
-    return { el, idx, label, value, disabled };
+    return { el, label, value, disabled };
   }).filter(it => it.label || it.value);
   const match = (it, strict) => {
     const eq = (a, b) => (strict ? a === b : foldStr(a) === foldStr(b));
@@ -4865,6 +4866,11 @@ const CUSTOM_PICKER_FIND_OPTION_FN = `function (wanted, matchBy, returnNode) {
   if (enabledHits.length === 1) {
     const targetEl = enabledHits[0].el;
     if (returnNode) return targetEl;
+    if (verifyOnly) {
+      return targetEl === expectedEl
+        ? { ok: true, sameNode: true, label: enabledHits[0].label || enabledHits[0].value }
+        : { ok: false, reason: 'node_changed', options: items.slice(0, 30).map(i => i.label || i.value) };
+    }
     const scrollers = [];
     try {
       let cur = targetEl.parentElement;
@@ -4884,7 +4890,7 @@ const CUSTOM_PICKER_FIND_OPTION_FN = `function (wanted, matchBy, returnNode) {
         (typeof window !== 'undefined' && (Math.abs(window.scrollX - winX) > 0.5 || Math.abs(window.scrollY - winY) > 0.5)) ||
         scrollers.some(([node, st, sl]) => Math.abs(node.scrollTop - st) > 0.5 || Math.abs(node.scrollLeft - sl) > 0.5);
     } catch {}
-    return { ok: true, label: enabledHits[0].label || enabledHits[0].value, optIndex: enabledHits[0].idx, scrolled };
+    return { ok: true, label: enabledHits[0].label || enabledHits[0].value, scrolled };
   }
   if (returnNode) return null;
   // Check whether a live filter input or scrollable virtual list exists for bounded rescue.
@@ -17413,6 +17419,9 @@ export class BrowserLane {
         await this.assertExpectedRow(tab, backendNodeId, targetObj, hoverVerify.expectRow, hoverVerify.elementId, hoverVerify.request, 'post_hover');
       }
     }
+    if (typeof hoverVerify?.beforePress === 'function') {
+      await hoverVerify.beforePress();
+    }
     for (let count = 1; count <= clickCount; count++) {
       if (!await this.input(tab, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: clickX, y: clickY, button, buttons, clickCount: count, ...mod })) return;
       if (!await this.input(tab, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: clickX, y: clickY, button, buttons: 0, clickCount: count, ...mod })) return;
@@ -20656,6 +20665,7 @@ export class BrowserLane {
                 };
                 assertFoundOpt(foundOpt);
                 let optPt = null;
+                let selectedOptObjId = null;
                 for (let pickAttempt = 0; pickAttempt < 2; pickAttempt++) {
                   checkPickerCancelled();
                   const optRes = await this.send(tab, 'Runtime.callFunctionOn', {
@@ -20681,6 +20691,7 @@ export class BrowserLane {
                   }
                   try {
                     optPt = await this.pointFor(tab, optNode, optObjId);
+                    selectedOptObjId = optObjId;
                     break;
                   } catch (err) {
                     const retryableDetachedErr =
@@ -20712,7 +20723,36 @@ export class BrowserLane {
                 checkPickerCancelled();
                 await this.pointAt(tab, optPt, true);
                 checkPickerCancelled();
-                await this.mouse(tab, optPt.x, optPt.y, 'left', 1, 0, optPt._hoverCtx ?? null);
+                const beforePress = async () => {
+                  checkPickerCancelled();
+                  const verifyRes = await this.send(tab, 'Runtime.callFunctionOn', {
+                    objectId,
+                    functionDeclaration: CUSTOM_PICKER_FIND_OPTION_FN,
+                    arguments: [
+                      { value: args.value },
+                      { value: matchMode },
+                      { value: false },
+                      { objectId: selectedOptObjId },
+                    ],
+                    returnByValue: true,
+                  }).catch(() => null);
+                  checkPickerCancelled();
+                  const postHoverOpt = verifyRes?.result?.value;
+                  if (!postHoverOpt || typeof postHoverOpt !== 'object') {
+                    throw new BrowserActionError(BROWSER_ERROR_CODES.OPTION_NOT_FOUND, `option '${clip(args.value, 80)}' could not be re-verified before click`, {
+                      dispatch: 'not_sent', outcome: 'rejected', backend: this.backendOf(tab), checks: { ...actionChecks, option: 'fail' },
+                    });
+                  }
+                  assertFoundOpt(postHoverOpt);
+                  if (postHoverOpt.sameNode !== true) {
+                    throw new BrowserActionError(BROWSER_ERROR_CODES.OPTION_NOT_FOUND, `option '${clip(args.value, 80)}' changed on hover before click`, {
+                      dispatch: 'not_sent', outcome: 'rejected', backend: this.backendOf(tab), checks: { ...actionChecks, option: 'fail' },
+                    });
+                  }
+                  checkPickerCancelled();
+                };
+                const optHoverCtx = optPt._hoverCtx ? { ...optPt._hoverCtx, beforePress } : { beforePress };
+                await this.mouse(tab, optPt.x, optPt.y, 'left', 1, 0, optHoverCtx);
                 actionChecks.hit = 'pass';
                 actionChecks.option = 'pass';
                 detail.selectedOption = foundOpt.label || args.value;
