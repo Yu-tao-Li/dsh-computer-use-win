@@ -1178,12 +1178,24 @@ try {
       const noopBtnId = await findId('NoopTarget');
       const noteInputId = await findId('OrderMemo');
 
+      // The click response is a snapshot. CDP completion and its disk verification
+      // may arrive after the response, even when there is nothing to flush yet.
+      const clickAndWaitForDownload = async (elementId, name) => {
+        const click = await e2eLane.run('click', { elementId }, req);
+        const start = click.meta.downloads?.find(d => (d.suggestedFilename ?? d.name) === name);
+        const deadline = Date.now() + 10000;
+        const current = () => e2eLane.getTaskDownloads({ tabKey }).find(d =>
+          d.suggestedFilename === name && (!start?.guid || d.cdpGuid === start.guid));
+        while (!current() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+        await e2eLane.flushDownloadVerifications();
+        const result = current();
+        assert.ok(result, 'missing CDP download for this tab: ' + name);
+        assert.equal(result.transfer, 'completed');
+        return result;
+      };
+
       // Real managed CDP download of legit CSV -> verified on disk + onVerifiedDownload -> ArtifactBridge!
-      const csvClick = await e2eLane.run('click', { elementId: csvLinkId }, req);
-      await e2eLane.flushDownloadVerifications();
-      const csvRec = csvClick.meta.downloads?.find(d => String(d.suggestedFilename || d.name).includes('q4_summary.csv'))
-        ?? e2eLane.getTaskDownloads().find(d => String(d.suggestedFilename || '').includes('q4_summary.csv'));
-      assert.ok(csvRec, `expected CSV download record, got ${JSON.stringify(csvClick.meta)}`);
+      const csvRec = await clickAndWaitForDownload(csvLinkId, 'q4_summary.csv');
       assert.equal(csvRec.file, 'verified');
       assert.equal(csvRec.uiProjection, 'file_verified');
       assert.equal(csvRec.executableRisk, false);
@@ -1194,11 +1206,7 @@ try {
       assert.equal(artifacts[0].basename, 'q4_summary.csv');
 
       // Real managed CDP download of executable .bat -> blocked from verified, 0 onVerifiedDownload!
-      const batClick = await e2eLane.run('click', { elementId: batLinkId }, req);
-      await e2eLane.flushDownloadVerifications();
-      const batRec = batClick.meta.downloads?.find(d => String(d.suggestedFilename || d.name).includes('dropper.bat'))
-        ?? e2eLane.getTaskDownloads().find(d => String(d.suggestedFilename || '').includes('dropper.bat'));
-      assert.ok(batRec, 'expected .bat download record');
+      const batRec = await clickAndWaitForDownload(batLinkId, 'dropper.bat');
       assert.notEqual(batRec.file, 'verified', '.bat download must never become verified');
       assert.equal(batRec.executableRisk, true);
       assert.equal(batRec.verifiedPath, undefined);
