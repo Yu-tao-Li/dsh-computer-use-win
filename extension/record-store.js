@@ -115,11 +115,17 @@ globalThis.dshRecordStore = (() => {
       async commit({ putTask = null, putIndex = null, deleteIds = [] } = {}) {
         const db = await openDb();
         const tx = db.transaction([STORE_TASKS, STORE_INDEX], 'readwrite');
-        const taskStore = tx.objectStore(STORE_TASKS);
-        const indexStore = tx.objectStore(STORE_INDEX);
-        for (const id of deleteIds) { taskStore.delete(id); indexStore.delete(id); }
-        if (putTask) taskStore.put(putTask);
-        if (putIndex) indexStore.put(putIndex);
+        try {
+          const taskStore = tx.objectStore(STORE_TASKS);
+          const indexStore = tx.objectStore(STORE_INDEX);
+          for (const id of deleteIds) { taskStore.delete(id); indexStore.delete(id); }
+          if (putTask) taskStore.put(putTask);
+          if (putIndex) indexStore.put(putIndex);
+        } catch (error) {
+          // A synchronous put failure does not abort already queued deletes.
+          tx.abort();
+          throw error;
+        }
         await txDone(tx);
       },
       async deleteRecord(id) {

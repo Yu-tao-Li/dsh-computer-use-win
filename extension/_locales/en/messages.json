@@ -820,7 +820,7 @@
   "dash_history_count": { "message": "{1} records" },
   "dash_history_count_q": { "message": "{1} / {2} records" },
   "dash_recording_on": { "message": "● Recording activity (saved locally only)" },
-  "dash_recording_off": { "message": "Recording is off. Enabling it saves steps and screenshots locally (up to 1,024 records, 30 days or about 512 MB). Check redaction settings in the side panel before recording. Handoff and the privacy curtain pause recording." },
+  "dash_recording_off": { "message": "Recording is off. Enabling it saves steps and screenshots locally (up to 1,024 records, 30 days or about 512 MB). Check redaction settings in the side panel before recording. Recording pauses during handoff, privacy mode or a workflow demonstration." },
   "dash_stop_recording": { "message": "Stop recording" },
   "dash_start_recording": { "message": "Start recording" },
   "dash_history_no_live": { "message": "History · no live feed" },

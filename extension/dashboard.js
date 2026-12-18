@@ -363,7 +363,7 @@
     banner.classList.toggle('on', recordingEnabled);
     $('recording-banner-text').textContent = recordingEnabled
       ? T('dash_recording_on', '● 正在记录操作记录（仅保存在本机）')
-      : T('dash_recording_off', '操作记录未开启：不会记录或截图。开启后会保存步骤与截图到本机（最多保留 1024 条、30 天、约 512MB，任一超限自动清理最旧）；输入框与嵌入内容会先在本机涂黑，隐私遮挡或无法确认时跳过该帧。');
+      : T('dash_recording_off', '操作记录已关闭。开启后会在本机保存步骤和截图，最多 1024 条、30 天或约 512 MB。请先在侧栏确认脱敏设置。人工接管、隐私幕布或示教期间暂停记录。');
     const btn = $('recording-toggle');
     if (btn) btn.textContent = recordingEnabled
       ? T('dash_stop_recording', '停止录制')

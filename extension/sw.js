@@ -796,7 +796,7 @@ function setAllPrivacyCurtains(enabled) {
 }
 function syncRecorderPrivacy() {
   try {
-    dshTaskRecorder.setPrivacyCurtain?.(Boolean(handoffState.active || handoffState.privacyCurtain));
+    dshTaskRecorder.setPrivacyCurtain?.(Boolean(handoffState.active || handoffState.privacyCurtain || recordingByTab.size));
   } catch { }
 }
 
@@ -1526,7 +1526,10 @@ function stopRecordingInstance(rec, reason = 'requested') {
   rec.stopped = true;
   rec.active = false;
   rec.starting = false;
-  if (recordingByTab.get(tabId) === rec) recordingByTab.delete(tabId);
+  if (recordingByTab.get(tabId) === rec) {
+    recordingByTab.delete(tabId);
+    syncRecorderPrivacy();
+  }
   dshTabAccess.revokeRecord(tabId);
   if (!recordingByTab.size) {
     chrome.alarms?.clear?.(RECORD_KEEPALIVE_ALARM)?.catch?.(() => { });
@@ -1697,6 +1700,9 @@ async function startRecording(params = {}, opts = {}) {
     };
     // Establish write fence BEFORE waiting for in-flight actions or attaching.
     recordingByTab.set(tabId, rec);
+    syncRecorderPrivacy();
+    // A demonstration can reuse the debugger. End its old dashboard record now.
+    try { void dshTaskRecorder.pause(tabId); } catch { }
     try {
       let currentUrl = '';
       try {
@@ -1972,6 +1978,8 @@ async function attach(tabId, hostSessionId = 'default') {
       await dshTaskRecorder.start(tabId, {
         hostSessionId: sid,
         taskId: attachedGrant?.taskId || 'default',
+        url: attachedGrant?.tabUrl,
+        title: attachedGrant?.tab?.pendingUrl ? '' : attachedGrant?.tab?.title,
         isAlive: () => tabs.has(tabId) && tabs.get(tabId)?.session === session && !pageStoppedAt.has(tabId),
       });
     } catch { }
@@ -4515,15 +4523,6 @@ function isTrustedDashboardSender(sender) {
 }
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (!message || typeof message !== 'object' || Array.isArray(message)) return;
-  // Local mod: the activity dashboard is an extension page in a normal tab
-  // (not a POPUP / SIDE_PANEL context), so it gets its own narrow Stop route.
-  if (message.type === 'dashboard-stop' && isTrustedDashboardSender(sender)) {
-    userStop('dashboard').then(
-      () => reply({ ok: true }),
-      error => reply({ ok: false, error: error?.code || error?.message || 'STOP_FAILED' }),
-    );
-    return true;
-  }
   // Single-page stop from the dashboard: stop only the task's tab, never the
   // global browser control. The sender must be the same extension dashboard.
   if (message.type === 'dashboard-stop-tab' && isTrustedDashboardSender(sender)) {

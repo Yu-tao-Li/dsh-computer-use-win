@@ -19,11 +19,13 @@ export function bindRecordingSettings(api, byId, copy) {
 
   const status = byId('live-recording-status');
   const switches = [
-    ['wcuRecordingEnabled', byId('live-recording-toggle'), false],
-    ['wcuContentRedaction', byId('live-content-toggle'), true],
-    ['wcuMetadataRedaction', byId('live-metadata-toggle'), true],
+    ['wcuRecordingEnabled', byId('live-recording-toggle')],
+    ['wcuContentRedaction', byId('live-content-toggle')],
+    ['wcuMetadataRedaction', byId('live-metadata-toggle')],
   ];
-  function render(key, input, value) {
+  function render(key, input, raw) {
+    const value = key === 'wcuRecordingEnabled' ? raw === true : raw !== false;
+    input.indeterminate = false;
     input.checked = value;
     if (key === 'wcuRecordingEnabled') {
       status.textContent = value ? copy.recordingStatusOn : copy.recordingStatusOff;
@@ -47,16 +49,23 @@ export function bindRecordingSettings(api, byId, copy) {
   }
   api.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
-    for (const [key, input, fallback] of switches) {
+    for (const [key, input] of switches) {
       if (!Object.hasOwn(changes, key)) continue;
       changed.add(key);
-      render(key, input, changes[key].newValue ?? fallback);
+      render(key, input, changes[key].newValue);
     }
   });
-  return api.storage.local.get(switches.map(([key]) => key)).then(values => {
-    for (const [key, input, fallback] of switches) {
-      if (!changed.has(key)) render(key, input, values[key] ?? fallback);
-      input.disabled = false;
+  const read = () => api.storage.local.get(switches.map(([key]) => key));
+  return read().catch(read).then(values => {
+    for (const [key, input] of switches) {
+      if (!changed.has(key)) render(key, input, values[key]);
     }
-  }).catch(() => { status.textContent = copy.failed; });
+  }).catch(() => {
+    for (const [key, input] of switches) {
+      if (!changed.has(key)) input.indeterminate = true;
+    }
+    status.textContent = copy.failed;
+  }).finally(() => {
+    for (const [, input] of switches) input.disabled = false;
+  });
 }

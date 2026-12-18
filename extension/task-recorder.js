@@ -30,18 +30,17 @@ globalThis.dshTaskRecorder = (() => {
     }
     privacyBlocked = active === true;
   }
-  let settingsLoaded = false;
+  const changedDuringLoad = new Set();
   let settingsPromise = null;
   function loadRecordingSetting() {
     if (!settingsPromise) {
       settingsPromise = (async () => {
         try {
           const got = await chrome.storage.local.get([RECORDING_KEY, METADATA_REDACTION_KEY, CONTENT_REDACTION_KEY]);
-          recordingEnabled = got[RECORDING_KEY] === true;
-          metadataRedaction = got[METADATA_REDACTION_KEY] !== false;
-          contentRedaction = got[CONTENT_REDACTION_KEY] !== false;
-        } catch { recordingEnabled = false; metadataRedaction = true; contentRedaction = true; }
-        settingsLoaded = true;
+          if (!changedDuringLoad.has(RECORDING_KEY)) recordingEnabled = got[RECORDING_KEY] === true;
+          if (!changedDuringLoad.has(METADATA_REDACTION_KEY)) metadataRedaction = got[METADATA_REDACTION_KEY] !== false;
+          if (!changedDuringLoad.has(CONTENT_REDACTION_KEY)) contentRedaction = got[CONTENT_REDACTION_KEY] !== false;
+        } catch { /* Keep safe defaults and any newer storage events. */ }
       })();
     }
     return settingsPromise;
@@ -60,12 +59,14 @@ globalThis.dshTaskRecorder = (() => {
   function setRecordingEnabled(enabled) {
     const was = recordingEnabled;
     recordingEnabled = enabled === true;
-    settingsLoaded = true;
     if (was && !recordingEnabled) stopActiveRecording();
   }
   try {
     chrome.storage.onChanged?.addListener?.((changes, area) => {
       if (area !== 'local' || !changes) return;
+      for (const key of [RECORDING_KEY, METADATA_REDACTION_KEY, CONTENT_REDACTION_KEY]) {
+        if (Object.hasOwn(changes, key)) changedDuringLoad.add(key);
+      }
       if (Object.prototype.hasOwnProperty.call(changes, RECORDING_KEY)) {
         setRecordingEnabled(changes[RECORDING_KEY].newValue === true);
       }
@@ -153,7 +154,10 @@ globalThis.dshTaskRecorder = (() => {
       tabId, ownerKey, hostSessionId: ownerSession, taskId: ownerTask, storeEpoch,
       startedAt: Date.now(), active: true, lastActiveAt: Date.now(),
       steps: [], finished: false, cancelled: false, capturing: false, timer: null,
-      saveTimer: null, lastReadAt: 0, cover: null, title: '', url: '',
+      lastReadAt: 0, cover: null,
+      // Use the approved attachment, never read a different page after detach.
+      title: !metadataRedaction && typeof owner.title === 'string' ? owner.title : '',
+      url: metadataRedaction ? siteOf(owner.url) : (owner.url || ''),
     };
     sessions.set(tabId, rec);
     addStep(rec, tMsg('task_step_start', '开始操作'), 500);
@@ -399,10 +403,16 @@ globalThis.dshTaskRecorder = (() => {
   function queuePersist(rec) {
     if (rec.saving) { rec.dirty = true; return; }
     rec.saving = true;
-    chain = chain.then(() => persist(rec)).catch(() => { }).then(() => {
-      rec.saving = false;
-      if (rec.dirty) { rec.dirty = false; queuePersist(rec); }
-    });
+    // Drain coalesced writes in this queue slot. A delete waiting on chain
+    // must also wait for the last dirty write, even after a fast detach.
+    chain = chain.then(async () => {
+      try {
+        do {
+          rec.dirty = false;
+          await persist(rec);
+        } while (rec.dirty && rec.storeEpoch === storeEpoch);
+      } finally { rec.saving = false; }
+    }).catch(() => {});
   }
 
   async function persist(rec) {
@@ -433,6 +443,7 @@ globalThis.dshTaskRecorder = (() => {
     } catch { }
     if (!url) url = rec.steps.find(s => s.url)?.url || '';
     if (metadataRedaction) {
+      url = siteOf(url);
       title = url ? (hostOf(url) || tMsg('task_unknown_page', '（未知页面）')) : tMsg('task_unknown_page', '（未知页面）');
     } else if (!title) {
       title = url ? hostPathOf(url) : tMsg('task_unknown_page', '（未知页面）');
@@ -475,7 +486,6 @@ globalThis.dshTaskRecorder = (() => {
     const rec = sessions.get(tabId);
     if (!rec || rec.finished) return;
     clearTimeout(rec.timer);
-    if (rec.capturing) await new Promise(resolve => setTimeout(resolve, 250));
     rec.finished = true;
     rec.active = false;
     rec.lastActiveAt = rec.lastActiveAt || Date.now();
@@ -657,6 +667,7 @@ globalThis.dshTaskRecorder = (() => {
       rec.finished = true;
       rec.lastActiveAt = Date.now();
       sessions.delete(tabId);
+      rec.dirty = false;
       removedLive = true;
     }
     try { await chain; } catch { }

@@ -83,6 +83,26 @@ function createStorageArea() {
   toggle.checked = true;
   await toggle.change({ isTrusted: true });
   assert.deepEqual(writes, [{ wcuRecordingEnabled: true }]);
+  changed({ wcuRecordingEnabled: { newValue: 'false' }, wcuMetadataRedaction: { newValue: 0 } }, 'local');
+  assert.equal(toggle.checked, false);
+  assert.equal(byId('live-metadata-toggle').checked, true);
+  let attempts = 0;
+  api.storage.local.get = async () => {
+    if (++attempts === 1) throw new Error('temporary storage error');
+    return { wcuRecordingEnabled: false };
+  };
+  await bindRecordingSettings(api, byId, {});
+  assert.equal(attempts, 2);
+  assert.equal(toggle.disabled, false);
+  assert.equal(toggle.checked, false);
+  api.storage.local.get = async () => { throw new Error('unavailable'); };
+  await bindRecordingSettings(api, byId, { failed: 'failed' });
+  assert.equal(byId('live-recording-status').textContent, 'failed');
+  for (const key of ['recording', 'content', 'metadata']) {
+    const control = byId('live-' + key + '-toggle');
+    assert.equal(control.disabled, false);
+    assert.equal(control.indeterminate, true);
+  }
 }
 
 const local = createStorageArea();
@@ -163,9 +183,44 @@ context.globalThis = context;
 const recorderSource = await readExt('task-recorder.js');
 const recordStoreSource = await readExt('record-store.js');
 vm.runInContext(recordStoreSource, context, { filename: 'extension/record-store.js' });
+// Exercise the IndexedDB transaction itself, after both evictions are queued.
+{
+  const ops = [];
+  const tx = {
+    objectStore: name => ({
+      delete(id) { ops.push('delete ' + name + ':' + id); },
+      put() { throw new DOMException('full', 'QuotaExceededError'); },
+    }),
+    abort() { ops.push('abort'); },
+  };
+  const indexedDB = { open() {
+    const req = { result: { transaction: () => tx } };
+    queueMicrotask(() => req.onsuccess());
+    return req;
+  } };
+  const fixture = { indexedDB };
+  vm.runInNewContext(recordStoreSource.replace('  let backend = null;', '  globalThis.idb = createIdbBackend(); let backend = null;'), fixture);
+  await assert.rejects(fixture.idb.commit({ deleteIds: ['old'], putTask: { id: 'new' } }), { name: 'QuotaExceededError' });
+  assert.deepEqual(ops, ['delete tasks:old', 'delete index:old', 'abort']);
+}
+
 const store = context.dshRecordStore;
 assert.ok(store && typeof store.putTask === 'function' && typeof store.listIndex === 'function', 'record-store must expose its IndexedDB API');
 vm.runInContext(recorderSource, context, { filename: 'extension/task-recorder.js' });
+// A late initial read must never undo a stop received during worker startup.
+{
+  let change, finishLoad;
+  const cold = { chrome: { tabs: {}, storage: {
+    local: { get: () => new Promise(resolve => { finishLoad = resolve; }) },
+    onChanged: { addListener(fn) { change = fn; } },
+  } }, URL, setTimeout, clearTimeout };
+  vm.runInNewContext(recorderSource, cold);
+  change({ wcuRecordingEnabled: { newValue: false } }, 'local');
+  finishLoad({ wcuRecordingEnabled: true });
+  let attempted = false;
+  await cold.dshTaskRecorder.start(81, { isAlive: () => { attempted = true; return false; } });
+  assert.equal(attempted, false);
+}
 const rec = context.dshTaskRecorder;
 assert.ok(rec && typeof rec.start === 'function' && typeof rec.note === 'function', 'task-recorder must expose its API');
 
@@ -283,10 +338,15 @@ assert.equal(typeof index[0].hasCover, 'boolean');
 for (let i = 0; i < 12; i++) {
   const id = 200 + i;
   tabs.set(id, { id, title: 'Tab ' + i, url: 'https://example.test/' + i });
-  await rec.start(id);
+  await rec.start(id, { url: tabs.get(id).url, title: tabs.get(id).title });
   rec.note(id, 'Input.insertText', {}, false);
-  await rec.finalize(id);
+  if (i % 2) await rec.finalize(id);
+  else await rec.pause(id);
+  tabs.set(id, { id, title: 'New document', url: 'https://other.test/private' });
   await sleep(30);
+  const quick = (await store.listIndex()).find(item => item.tabId === id);
+  assert.equal(quick?.url, 'https://example.test', 'immediate detach must keep only the approved origin');
+  assert.equal(quick.title, 'example.test');
 }
 index = await store.listIndex();
 assert.equal(index.length, 14, 'history must retain more than the old 8-record cap');
@@ -491,6 +551,29 @@ assert.equal((await Promise.all(index.map(item => store.getTask(item.id)))).ever
     await store.deleteTask('keep');
     assert.equal(await store.getTask('keep'), null, 'single delete must remove the task');
     assert.equal((await store.listIndex()).length, 0, 'single delete must remove the index entry');
+
+    // A pending save plus a second dirty write may not resurrect a deleted card.
+    const { promise: pending, resolve: started } = Promise.withResolvers();
+    const { promise: delay, resolve: resume } = Promise.withResolvers();
+    context.dshRecordStore = {
+      ...store,
+      async putTask(task) { started(task.id); await delay; await store.putTask(task); },
+    };
+    try {
+      tabs.set(702, { id: 702, title: 'Delete Test', url: 'https://example.test/delete' });
+      await rec.start(702);
+      const id = await pending;
+      rec.note(702, 'Input.insertText', {}, false);
+      await rec.pause(702);
+      const deletion = rec.deleteRecord(id);
+      resume();
+      assert.equal((await deletion).ok, true);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(await store.getTask(id), null, 'queued save resurrected a deleted task');
+    } finally {
+      resume();
+      context.dshRecordStore = store;
+    }
 
     tabs.set(703, { id: 703, title: 'Clear Test', url: 'https://example.test/clear' });
     await rec.start(703, { hostSessionId: 'clear', taskId: 'clear' });
@@ -703,9 +786,8 @@ assert.equal((await Promise.all(index.map(item => store.getTask(item.id)))).ever
   assert.equal(calls.length, 0, 'untrusted messages must not reach stop/delete/clear handlers');
 
   const stopRes = await fire('dashboard-stop', {}, goodSender);
-  assert.equal(stopRes.ret, true);
-  assert.equal(stopRes.replies[0]?.ok, true);
-  assert.ok(calls.some(c => c[0] === 'userStop' && c[1] === 'dashboard'));
+  assert.equal(stopRes.ret, undefined);
+  assert.equal(calls.length, 0, 'dashboard must not support global stop');
   const stopTabRes = await fire('dashboard-stop-tab', { tabId: 7, recordId: 'current' }, goodSender);
   assert.equal(stopTabRes.replies[0]?.ok, true);
   assert.equal(stopTabRes.replies[0]?.tabId, 7);
@@ -729,7 +811,7 @@ assert.match(sw, /dshTaskRecorder\.note\(session\.tabId, method, params \?\? \{\
 assert.match(sw, /await dshTaskRecorder\.pause\(tabId\)/);
 assert.match(sw, /dshTaskRecorder\.recover\(\)/);
 assert.match(sw, /port\.name !== 'dsh-dashboard'/);
-assert.match(sw, /message\.type === 'dashboard-stop'/, 'dashboard stop route must exist');
+assert.doesNotMatch(sw, /message\.type === 'dashboard-stop'/, 'dashboard must never trigger global stop');
 assert.match(sw, /message\.type === 'dashboard-stop-tab'/, 'single-page stop route must exist');
 assert.match(sw, /message\.type === 'dashboard-delete-record'/, 'single-record delete route must exist');
 assert.match(sw, /message\.type === 'dashboard-clear-records'/, 'clear-all records route must exist');
@@ -772,7 +854,7 @@ assert.match(dashboardJs, /function renderHistory\(\)/);
 assert.match(dashboardJs, /const taskCover = /);
 assert.match(dashboardJs, /RECORDING_KEY = 'wcuRecordingEnabled'/);
 assert.match(dashboardJs, /type: 'live-watch'/);
-assert.match(dashboardJs, /涂黑/, 'dashboard copy must explain local masking');
+assert.ok(dashboardJs.includes(JSON.parse(await readExt('_locales/zh_CN/messages.json')).dash_recording_off.message), 'dashboard fallback must match the localized recording disclosure');
 const dashboardHtml = await readExt('dashboard.html');
 assert.match(dashboardHtml, /Content-Security-Policy/, 'dashboard page must carry a CSP');
 assert.match(dashboardHtml, /id="history-view"/, 'dashboard must have a full-history view');

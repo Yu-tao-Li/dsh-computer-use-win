@@ -44,7 +44,7 @@ Browser extension `0.2.0` connects exclusively to the local Windows native messa
 - **Local storage (`chrome.storage.local` and `chrome.storage.session`):**
   - `chrome.storage.local` stores your control switch, random profile ID, access-tier choice, exact-HTTPS trusted sites, optional-feature toggles, and software reload bookkeeping.
   - `chrome.storage.session` (browser memory only, cleared when the browser closes) holds short-lived tab/task leases, revocation epochs, tab-group anchors, and active handoff/Privacy Curtain state so MV3 service worker restarts reconcile permissions safely (downgrading unverified `read_write` leases).
-- **Activity recording (Chrome and Edge, off by default)** saves steps and screenshots locally in IndexedDB. Masking and action redaction default to on. Disabling them may store unmasked screenshots, full URLs, titles and key names. Even masked screenshots may show private page text. Recording pauses during handoff or the privacy curtain. The dashboard lets you delete individual records or clear history. The oldest records expire first at 1,024 entries, 30 days or about 512 MB.
+- **Activity recording (Chrome and Edge, off by default)** saves steps and screenshots locally in IndexedDB. Masking and action redaction default to on. Disabling them may store unmasked screenshots, full URLs, titles and key names. Even masked screenshots may show private page text. Recording and live previews pause during handoff, privacy mode or a workflow demonstration. The dashboard lets you delete individual records or clear history. The oldest records expire first at 1,024 entries, 30 days or about 512 MB.
 
 ### Where the data goes
 
@@ -106,7 +106,7 @@ For questions about this notice, use the project's public issue tracker. Share n
 - **本地存储（`chrome.storage.local` 与 `chrome.storage.session`）**：
   - `chrome.storage.local` 仅保存控制总开关、随机配置标识、三档权限设置、受信 HTTPS 站点、可选功能开关及软件更新重载记录。
   - `chrome.storage.session`（仅存浏览器内存，关闭浏览器即清空）仅保存短周期标签/任务租约、撤销代次、标签组锚点以及当前交接/隐私幕布状态，用于在 MV3 Service Worker 休眠重启后安全对账（无法证实文档未变的写租约自动降级待确认）。
-- **操作记录（Chrome 和 Edge，默认关闭）** 将步骤和截图保存在本机 IndexedDB。内容和行为脱敏默认开启，关闭后可能保存未遮挡截图、完整网址、页面标题和按键名。脱敏后的截图仍可能包含私人网页正文。人工接管或开启隐私幕布时暂停记录。可在仪表盘单条删除或清空历史。达 1024 条、30 天或约 512 MB 时优先清理最早的记录。
+- **操作记录（Chrome 和 Edge，默认关闭）** 将步骤和截图保存在本机 IndexedDB。内容和行为脱敏默认开启，关闭后可能保存未遮挡截图、完整网址、页面标题和按键名。脱敏后的截图仍可能包含私人网页正文。人工接管、隐私幕布或示教期间，操作记录和实时预览均暂停。可在仪表盘单条删除或清空历史。达 1024 条、30 天或约 512 MB 时优先清理最早的记录。
 
 ### 数据去向
 
