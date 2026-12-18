@@ -4573,16 +4573,44 @@ export function mergeCollectedDownloads(existing = [], collected = []) {
     if (authId) return `id:${authId}`;
     return `${d?.suggestedFilename ?? d?.name ?? ''}|${d?.verifiedPath ?? ''}|${d?._provenance?.url ?? d?.url ?? ''}`;
   };
-  const base = Array.isArray(existing) ? existing : [];
-  const seenKeys = new Set(base.map(keyOf));
-  const merged = [...base];
-  for (const d of (Array.isArray(collected) ? collected : [])) {
+  const rankOf = d => {
+    let score = 0;
+    if (d?.file === 'verified' || d?.verifiedPath) score += 8;
+    else if (d?.file === 'unavailable' || d?.failureReason) score += 2;
+    if (d?.state && d.state !== 'inProgress') score += 4;
+    if (d?.sha256) score += 2;
+    if (d?.artifactId) score += 1;
+    return score;
+  };
+  const merged = [];
+  const indexByKey = new Map();
+  const upsert = d => {
+    if (!d || typeof d !== 'object') return;
     const k = keyOf(d);
-    if (!seenKeys.has(k)) {
-      seenKeys.add(k);
+    if (!indexByKey.has(k)) {
+      indexByKey.set(k, merged.length);
       merged.push(d);
+      return;
     }
-  }
+    const idx = indexByKey.get(k);
+    const prev = merged[idx];
+    if (rankOf(d) > rankOf(prev)) {
+      const next = { ...d };
+      if (prev.initiatedByNav === true && next.initiatedByNav === undefined) next.initiatedByNav = true;
+      if (prev.navActionId !== undefined && next.navActionId === undefined) next.navActionId = prev.navActionId;
+      if (prev.initiatedAt !== undefined && next.initiatedAt === undefined) next.initiatedAt = prev.initiatedAt;
+      const prov = d._provenance || prev._provenance;
+      if (prov) {
+        Object.defineProperty(next, '_provenance', {
+          value: { ...(prev._provenance || {}), ...(d._provenance || {}) },
+          enumerable: false,
+        });
+      }
+      merged[idx] = next;
+    }
+  };
+  for (const d of (Array.isArray(existing) ? existing : [])) upsert(d);
+  for (const d of (Array.isArray(collected) ? collected : [])) upsert(d);
   return merged;
 }
 

@@ -794,6 +794,9 @@ test('sanitizePublicDownloadUrl, sanitizeDownloadDetail, and BiDi download repor
   assert.equal(sanitizePublicDownloadUrl('/\t/user:pw@evil.example/file.csv?a=1'), '');
   assert.equal(sanitizePublicDownloadUrl('/a\u0000b?secret=1'), '');
   assert.equal(sanitizePublicDownloadUrl('/a\nb#frag'), '');
+  assert.equal(sanitizePublicDownloadUrl('/a/..//evil.example/file.csv?a=1'), '');
+  assert.equal(sanitizePublicDownloadUrl('\u0000/downloads/file.csv'), '');
+  assert.equal(sanitizePublicDownloadUrl('/downloads/file.csv\r\n'), '');
   assert.equal(sanitizePublicDownloadUrl('not a url ?secret=1'), '');
 
   const rawUrl = 'http://127.0.0.1:4321/r11-form-slow.txt?period=current&api_key=xyz#done';
@@ -908,6 +911,34 @@ test('sanitizePublicDownloadUrl, sanitizeDownloadDetail, and BiDi download repor
   assert.equal(mergedDistinct.length, 2, 'distinct GUID downloads with same redacted URL/filename must not collapse');
   const mergedDup = mergeCollectedDownloads([navDlCurrent], [navDlCurrent]);
   assert.equal(mergedDup.length, 1, 'identical GUID download must still deduplicate');
+
+  // P1-04 regression: same GUID upgrading from inProgress/unverified -> completed/verified must replace stale entry and never downgrade
+  const navDlCurrentVerified = sanitizeDownloadDetail({
+    guid: 'nav-guid-a',
+    state: 'completed',
+    file: 'verified',
+    verifiedPath: 'C:\\tmp\\f.csv',
+    sha256: '0123456789abcdef',
+    artifactId: 'download_1',
+    name: 'f.csv',
+    suggestedFilename: 'f.csv',
+    url: 'https://example.test/f?period=current',
+    _provenance: { guid: 'nav-guid-a', url: 'https://example.test/f?period=current' },
+  });
+  const upgraded = mergeCollectedDownloads([navDlCurrent], [navDlCurrentVerified]);
+  assert.equal(upgraded.length, 1);
+  assert.equal(upgraded[0].state, 'completed');
+  assert.equal(upgraded[0].file, 'verified');
+  assert.equal(upgraded[0].verifiedPath, 'C:\\tmp\\f.csv');
+  assert.equal(upgraded[0].sha256, '0123456789abcdef');
+  assert.equal(upgraded[0].initiatedByNav, true, 'nav provenance fields from earlier record must be preserved');
+  assert.equal(upgraded[0]._provenance?.url, 'https://example.test/f?period=current');
+  assert.equal(JSON.stringify(upgraded).includes('period=current'), false);
+  const noDowngrade = mergeCollectedDownloads([navDlCurrentVerified], [navDlCurrent]);
+  assert.equal(noDowngrade.length, 1);
+  assert.equal(noDowngrade[0].state, 'completed');
+  assert.equal(noDowngrade[0].file, 'verified');
+  assert.equal(noDowngrade[0].verifiedPath, 'C:\\tmp\\f.csv');
 });
 
 // ============================================================================
