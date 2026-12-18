@@ -127,9 +127,53 @@ try {
     });
     assert.deepEqual(customInstalled.registrations, { chrome: 'added' });
     const customState = await extensionHostState({ localAppData: customLocalAppData, hostName: customOnlyHostName });
-    assert.deepEqual(customState.registrations, { chrome: true, edge: false, brave: false, chromium: false, firefox: false });
+    // Brave reads Google Chrome's HKCU NativeMessagingHosts key on Windows (Issue #197).
+    assert.deepEqual(customState.registrations, { chrome: true, edge: false, brave: true, chromium: false, firefox: false });
   } finally {
     await uninstallExtensionHost({ localAppData: customLocalAppData, hostName: customOnlyHostName });
+  }
+
+  // Issue #197: Brave registers under Google\Chrome\NativeMessagingHosts (never BraveSoftware)
+  // and coalesces concurrent add/query/delete calls when Chrome & Brave share that key.
+  {
+    assert.equal(REGISTRY_ROOTS.brave, 'HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts');
+    const braveData = mkdtempSync(path.join(os.tmpdir(), 'wcu-extension-brave-'));
+    const store = new Map(), counts = { add: 0, delete: 0 };
+    const mockReg = async (cmd, key, ...args) => {
+      const k = key.toLowerCase();
+      if (cmd === 'query') return store.has(k) ? { status: 0, stdout: `\r\n${key}\r\n    (Default)    REG_SZ    ${store.get(k)}\r\n` } : { status: 1, stdout: '' };
+      if (cmd === 'add') { counts.add++; store.set(k, args[args.indexOf('/d') + 1]); return { status: 0, stdout: '' }; }
+      if (cmd === 'delete') { counts.delete++; return { status: store.delete(k) ? 0 : 1, stdout: '' }; }
+      return { status: 1, stdout: '' };
+    };
+    const braveHost = `${hostName}.brave`, chromeKey = `hkcu\\software\\google\\chrome\\nativemessaginghosts\\${braveHost}`.toLowerCase();
+    try {
+      const braveOnly = await installExtensionHost({ pluginRoot, localAppData: braveData, hostName: braveHost, executable: 'C:\\DSH\\DSH Desktop.exe', browsers: ['brave'], native: false, reg: mockReg });
+      assert.deepEqual(braveOnly.registrations, { brave: 'added' });
+      assert.equal(store.get(chromeKey), braveOnly.manifest);
+      assert.equal([...store.keys()].some(k => k.includes('bravesoftware')), false);
+      assert.deepEqual((await extensionHostState({ localAppData: braveData, hostName: braveHost, reg: mockReg })).registrations, { chrome: true, edge: false, brave: true, chromium: false, firefox: false });
+      const partialRemoved = await uninstallExtensionHost({ localAppData: braveData, hostName: braveHost, browsers: ['brave'], reg: mockReg });
+      assert.deepEqual(partialRemoved, { brave: true });
+      assert.equal(existsSync(braveOnly.manifest), true, 'Partial uninstall keeps host dir intact');
+      counts.add = 0; counts.delete = 0;
+      const sharedAdd = await installExtensionHost({ pluginRoot, localAppData: braveData, hostName: braveHost, executable: 'C:\\DSH\\DSH Desktop.exe', browsers: ['chrome', 'brave'], native: false, reg: mockReg });
+      assert.deepEqual(sharedAdd.registrations, { chrome: 'added', brave: 'added' });
+      assert.equal(counts.add, 1, 'Shared Chrome/Brave key is added once without race');
+      const sharedKept = await installExtensionHost({ pluginRoot, localAppData: braveData, hostName: braveHost, executable: 'C:\\DSH\\DSH Desktop.exe', browsers: ['chrome', 'brave'], native: false, reg: mockReg });
+      assert.deepEqual(sharedKept.registrations, { chrome: 'kept', brave: 'kept' });
+      assert.equal(counts.add, 1);
+      const sharedRemoved = await uninstallExtensionHost({ localAppData: braveData, hostName: braveHost, browsers: ['chrome', 'brave'], reg: mockReg });
+      assert.deepEqual(sharedRemoved, { chrome: true, brave: true });
+      assert.equal(counts.delete, 1, 'Shared Chrome/Brave key is deleted once without race');
+      // External manifest value must never be deleted by shared uninstall.
+      store.set(chromeKey, 'C:\\OtherApp\\host.json');
+      assert.deepEqual(await uninstallExtensionHost({ localAppData: braveData, hostName: braveHost, browsers: ['chrome', 'brave'], reg: mockReg }), { chrome: false, brave: false });
+      assert.equal(store.get(chromeKey), 'C:\\OtherApp\\host.json');
+      assert.equal(counts.delete, 1);
+    } finally {
+      rmSync(braveData, { recursive: true, force: true });
+    }
   }
 
   // Coordinator: serializes overlapping setups and re-runs once when custom path adds a browser.
@@ -364,10 +408,11 @@ try {
   let regCalls = 0;
   const polled = createBrowserExtensionHandler({ allowed: () => true, stateFile, localAppData, hostName, browsers: () => ['edge'], reg: (...args) => { regCalls++; return reg(...args); } });
   const poll = method => polled({ method, headers: { host: '127.0.0.1:7000', 'x-wcu-request': '1' } }, { writeHead: () => { }, end: () => { } });
+  const uniqueRegistryRoots = new Set(Object.values(REGISTRY_ROOTS)).size;
   await poll('GET'); await poll('GET'); await poll('GET');
-  assert.equal(regCalls, Object.keys(REGISTRY_ROOTS).length, 'Three reads ask the registry once');
+  assert.equal(regCalls, uniqueRegistryRoots, 'Three reads ask each unique registry root once');
   await poll('POST');
-  assert.equal(regCalls, 2 * Object.keys(REGISTRY_ROOTS).length, 'A setup asks again');
+  assert.equal(regCalls, 2 * uniqueRegistryRoots, 'A setup asks each unique registry root again');
   // The browser's own records, read as Codex's checker reads them: Secure
   // Preferences, then Preferences; state 0 or a disable reason is off; an
   // unpacked copy counts by its folder, a store copy by a version folder under
@@ -554,7 +599,7 @@ try {
   assert.deepEqual((await extensionHostState({ localAppData, hostName })).registrations, { chrome: false, edge: false, brave: false, chromium: false, firefox: false });
   console.log(JSON.stringify({ passed: true, testsNeverRegister: true, installedBrowsersOnly: true, customBrowserPathRegistration: true, registersFourBrowsers: true, idempotent: true, secretKept: true, compiledHost: Boolean(cscPath()), updatesInPlace: true, settingsRoute: true, profileRecords: true, storeListing: true, uninstallRemovesOnlyOurs: true }));
 } finally {
-  for (const root of Object.values(REGISTRY_ROOTS)) {
+  for (const root of new Set(Object.values(REGISTRY_ROOTS))) {
     reg('delete', `${root}\\${hostName}`, '/f');
     reg('delete', `${root}\\${hostName}.custom`, '/f');
   }
