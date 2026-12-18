@@ -46,10 +46,11 @@ export function chromiumApplication(executable) {
 }
 
 // Chrome++ (Bush2021/chrome_plus) injects a sibling version.dll (or setdll'd
-// chrome++.dll) that exports portable() and re-spawns chrome.exe with
-// bInheritHandles=FALSE + ExitProcess(0) unless --portable is already present.
-// Inspect PE export tables read-only so third-party DLLs are never executed.
-const CHROME_PLUS_DLLS = ['version.dll', 'chrome++.dll'];
+// chrome++.dll / version-<arch>.dll) that exports portable() and re-spawns
+// chrome.exe with bInheritHandles=FALSE + ExitProcess(0) unless --portable is
+// already present. Inspect PE export tables read-only so third-party DLLs are
+// never executed.
+const CHROME_PLUS_DLLS = ['version.dll', 'chrome++.dll', 'version-x64.dll', 'version-x86.dll', 'version-arm64.dll'];
 const CHROME_PLUS_EXPORT_RE = /^(?:\?portable@@|portable$)/i;
 const CHROME_PLUS_SANDBOX_FEATURE = 'WinSboxNoFakeGdiInit';
 const MAX_PE_BYTES = 4 * 1024 * 1024;

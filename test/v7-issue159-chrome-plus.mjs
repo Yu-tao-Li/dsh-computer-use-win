@@ -167,6 +167,50 @@ try {
   assert.equal(setdllRes.reason, 'pe-export');
   assert.equal(setdllRes.iniPath, path.join(cpSetdllDir, 'chrome++.ini'));
 
+  // Issue #195: newer Chrome++ setdll packages version-<arch>.dll (x64, x86, arm64), including mixed case and PE-only (no ini)
+  for (const { label, dllName, is64, exportName, withIni } of [
+    { label: 'VersionX64PeOnly', dllName: 'version-x64.dll', is64: true, exportName: '?portable@@YAXXZ', withIni: false },
+    { label: 'VersionX86', dllName: 'version-x86.dll', is64: false, exportName: 'portable', withIni: true },
+    { label: 'VersionArm64', dllName: 'version-arm64.dll', is64: true, exportName: 'portable', withIni: true },
+    { label: 'VersionX64MixedCase', dllName: 'Version-X64.DLL', is64: true, exportName: '?portable@@YAXXZ', withIni: true },
+  ]) {
+    const dir = path.join(root, label, 'App');
+    const exe = makeChromeFixture(dir);
+    writeFileSync(path.join(dir, dllName), buildSyntheticPeDll([exportName], { is64 }));
+    if (withIni) writeFileSync(path.join(dir, 'chrome++.ini'), '[general]\ndata_dir=%app%\\..\\PortableData\n');
+    const res = detectChromePlus(exe);
+    assert.equal(res.detected, true, `${dllName} must be detected as Chrome++`);
+    assert.equal(res.reason, 'pe-export', `${dllName} must match via pe-export`);
+    assert.equal(path.basename(res.dllPath).toLowerCase(), dllName.toLowerCase());
+    assert.equal(res.iniPath, withIni ? path.join(dir, 'chrome++.ini') : null);
+    assert.equal(
+      chromePlusUserDataDir(exe),
+      path.resolve(dir, '..', withIni ? 'PortableData' : 'Data'),
+      `${dllName} must resolve Chrome++ portable user data dir`,
+    );
+    const launchArgs = chromePlusLaunchArgs(exe, ['--headless=new', '--remote-debugging-pipe', 'about:blank'], { cacheDir: 'C:\\tmp\\p\\Cache' });
+    assert.ok(launchArgs.includes('--portable'), `${dllName} must add --portable`);
+    assert.ok(launchArgs.includes('--disk-cache-dir=C:\\tmp\\p\\Cache'), `${dllName} must add --disk-cache-dir`);
+    assert.ok(launchArgs.includes('--disable-features=WinSboxNoFakeGdiInit'), `${dllName} must disable WinSboxNoFakeGdiInit`);
+  }
+
+  // Issue #195 fallback: unreadable/packed version-x64.dll alongside chrome++.ini
+  const cpX64FallbackDir = path.join(root, 'ChromePlusVersionX64Fallback', 'App');
+  const cpX64FallbackExe = makeChromeFixture(cpX64FallbackDir);
+  writeFileSync(path.join(cpX64FallbackDir, 'version-x64.dll'), 'non-pe-placeholder');
+  writeFileSync(path.join(cpX64FallbackDir, 'chrome++.ini'), '[general]\ndata_dir=%app%\\..\\Data\n');
+  const x64FallbackRes = detectChromePlus(cpX64FallbackExe);
+  assert.equal(x64FallbackRes.detected, true);
+  assert.equal(x64FallbackRes.reason, 'ini+dll');
+  assert.equal(x64FallbackRes.dllPath, path.join(cpX64FallbackDir, 'version-x64.dll'));
+
+  // Negative (#195 Bloat Veto boundary): unrelated version-helper.dll beside stale chrome++.ini must NOT trigger Chrome++
+  const unrelatedVersionDllDir = path.join(root, 'UnrelatedVersionHelper', 'App');
+  const unrelatedVersionDllExe = makeChromeFixture(unrelatedVersionDllDir);
+  writeFileSync(path.join(unrelatedVersionDllDir, 'version-helper.dll'), 'non-pe-placeholder');
+  writeFileSync(path.join(unrelatedVersionDllDir, 'chrome++.ini'), '[general]\ndata_dir=%app%\\..\\Data\n');
+  assert.equal(detectChromePlus(unrelatedVersionDllExe).detected, false, 'Unrelated version-helper.dll beside chrome++.ini must not trigger Chrome++');
+
   // Fallback ini+dll (non-PE dummy dll alongside chrome++.ini)
   const cpIniFallbackDir = path.join(root, 'ChromePlusIniFallback', 'App');
   const cpIniFallbackExe = makeChromeFixture(cpIniFallbackDir);
