@@ -1,5 +1,5 @@
 import { readSafeValue } from './page-values.mjs';
-import { assertBrowserUrl, assertUpload, isBlockedRuntimeRequestUrl, canonicalFileUrl, browserChildEnv } from './policy.mjs';
+import { assertBrowserUrl, assertUpload, isBlockedRuntimeRequestUrl, canonicalFileUrl, sanitizePublicDownloadUrl, browserChildEnv } from './policy.mjs';
 // Experimental Gecko lane. Own a fresh browser, or connect only to an endpoint
 // explicitly configured by the user. DOM semantics approximate, not replace, AX.
 import { execFile, spawn } from 'node:child_process';
@@ -2067,6 +2067,7 @@ export class BidiBrowserLane {
       : '';
     const hasContentDispositionFilename = Boolean(originalFilename || reqRec?.hasContentDispositionFilenameParam === true);
     const origin = dlUrl && URL.canParse(dlUrl) ? new URL(dlUrl).origin : (tab.url && URL.canParse(tab.url) ? new URL(tab.url).origin : null);
+    const safeDlUrl = dlUrl ? sanitizePublicDownloadUrl(dlUrl, 300) : '';
     const item = {
       guid,
       contextId: tab.context,
@@ -2077,7 +2078,7 @@ export class BidiBrowserLane {
       uiProjection: 'started',
       name: suggestedFilename,
       suggestedFilename,
-      ...(dlUrl ? { url: dlUrl.slice(0, 300) } : {}),
+      ...(safeDlUrl ? { url: safeDlUrl } : {}),
       ...(origin ? { origin } : {}),
       _provenance: {
         guid,
@@ -2221,6 +2222,7 @@ export class BidiBrowserLane {
       ? tab.downloads.find(d => d && d.guid === guid && (!d.contextId || d.contextId === tab.context))
       : null;
     if (!item) {
+      const safeObsUrl = p.url ? sanitizePublicDownloadUrl(p.url, 300) : '';
       const obs = {
         unattributed: true,
         state: p.status === 'complete' ? 'completed' : 'canceled',
@@ -2228,7 +2230,7 @@ export class BidiBrowserLane {
         tracking: 'ended',
         file: 'unverified',
         uiProjection: p.status === 'complete' ? 'completed' : 'tracking_interrupted',
-        ...(p.url ? { url: String(p.url).slice(0, 300) } : {}),
+        ...(safeObsUrl ? { url: safeObsUrl } : {}),
         ...(p.filepath || p.filePath ? { observedFilename: path.basename(String(p.filepath || p.filePath)) } : {}),
         at: Date.now(),
       };
@@ -2253,6 +2255,11 @@ export class BidiBrowserLane {
   }
   sanitizeBidiDownloadItem(item) {
     const { guid: _g, navigation: _n, contextId: _c, _provenance, ...detail } = item;
+    if (detail.url !== undefined) {
+      const safeUrl = sanitizePublicDownloadUrl(detail.url, 300);
+      if (safeUrl) detail.url = safeUrl;
+      else delete detail.url;
+    }
     if (_provenance) Object.defineProperty(detail, '_provenance', { value: { ..._provenance }, enumerable: false });
     return detail;
   }
@@ -2770,7 +2777,8 @@ export class BidiBrowserLane {
     }
   }
   slowNavigation(tab) {
-    return { stillLoading: true, navigatingTo: tab.navigatingTo, verification: 'sent', verificationNote: `${tab.navigatingTo} has not answered within 15 s; the tab keeps loading it. Read the tab again later or wait_for an element.` };
+    const safeNav = redactSensitiveUrlSecrets(tab.navigatingTo);
+    return { stillLoading: true, navigatingTo: safeNav, verification: 'sent', verificationNote: `${safeNav} has not answered within 15 s; the tab keeps loading it. Read the tab again later or wait_for an element.` };
   }
   recordChildContexts(parentContext, children) {
     if (!parentContext || !Array.isArray(children) || !children.length) return;

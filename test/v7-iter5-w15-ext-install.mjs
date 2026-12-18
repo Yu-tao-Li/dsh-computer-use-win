@@ -155,21 +155,21 @@ try {
     assert.deepEqual(ensured.registrations, { edge: 'kept', chrome: 'kept' });
 
     // Adding a newly installed browser while fallback stamp is active registers it with 0 compile/probe.
-    const addedBrave = await installExtensionHost({
+    const addedChromium = await installExtensionHost({
       pluginRoot,
       localAppData,
       hostName,
       executable: 'C:\\DSH\\DSH Desktop.exe',
-      browsers: ['edge', 'chrome', 'brave'],
+      browsers: ['edge', 'chrome', 'chromium'],
       reg,
       compile: async () => { compileCalls++; },
       probe: async () => { probeCalls++; return 'policy-blocked'; },
     });
     assert.equal(compileCalls, 1);
     assert.equal(probeCalls, 1);
-    assert.deepEqual(addedBrave.registrations, { edge: 'kept', chrome: 'kept', brave: 'added' });
-    assert.equal(addedBrave.fallbackMode, 'node-policy-blocked');
-    assert.equal(addedBrave.fallbackToNodeHost, true);
+    assert.deepEqual(addedChromium.registrations, { edge: 'kept', chrome: 'kept', chromium: 'added' });
+    assert.equal(addedChromium.fallbackMode, 'node-policy-blocked');
+    assert.equal(addedChromium.fallbackToNodeHost, true);
 
     // Explicit `native: true, allowNodeFallback: false` MUST bypass fallback stamp and fail with `policy-blocked`!
     const strictBlocked = await installExtensionHost({

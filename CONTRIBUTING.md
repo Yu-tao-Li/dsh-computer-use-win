@@ -77,14 +77,16 @@ npm run e2e
 node test/run-tests.mjs --list
 
 # 按逗号分隔只运行指定套件（最快）
-$env:WCU_TEST_SUITES = 'data-paths,observation-budget,ui-copy'; npm test
+$env:WCU_TEST_SUITES = 'data-paths,observation-budget,ui-copy'
+try { npm test } finally { Remove-Item Env:WCU_TEST_SUITES -ErrorAction SilentlyContinue }
 ```
 
 #### 按分片或全量运行
 
 ```powershell
 # 与 CI 一致的 8 分片运行方式（1/8 到 8/8）
-$env:WCU_TEST_SHARD = '1/8'; npm test
+$env:WCU_TEST_SHARD = '1/8'
+try { npm test } finally { Remove-Item Env:WCU_TEST_SHARD -ErrorAction SilentlyContinue }
 
 # 运行全部隔离回归测试（不发送真实键鼠输入，不修改个人配置）
 npm test
@@ -121,7 +123,7 @@ npm test
    - 改动 `scripts/*.cs` 后已运行 `npm run build:native` 并验证 `scripts/native/manifest.json`；
    - 运行受影响测试套件与 `npm run check:pack` 确认通过；
    - 确认未带入本机绝对路径、个人账号/配置或本地工作区日志（`FILE_LOG.md`、`FILE_INDEX.json`、`FILE_HISTORY.jsonl`）。
-5. **填写清晰的 PR 说明**：写明改动原因、核心修改点、关联 Issue（`Refs #编号` 或 `Fixes #编号`），以及你本地实际运行过的测试命令与结果；涉及界面或文档视觉变化时可附对比截图。
+5. **填写清晰的 PR 说明**：写明改动原因、核心修改点、关联 Issue（用 `Refs #编号`，由维护者核实后关闭），以及你本地实际运行过的测试命令与结果；涉及界面或文档视觉变化时可附对比截图。
 
 ### 4. 如何报告 Bug
 
@@ -259,14 +261,16 @@ npm run e2e
 node test/run-tests.mjs --list
 
 # Run specific suites (comma-separated, fastest feedback)
-$env:WCU_TEST_SUITES = 'data-paths,observation-budget,ui-copy'; npm test
+$env:WCU_TEST_SUITES = 'data-paths,observation-budget,ui-copy'
+try { npm test } finally { Remove-Item Env:WCU_TEST_SUITES -ErrorAction SilentlyContinue }
 ```
 
 #### Sharded or full regression run
 
 ```powershell
 # Run one CI shard (1/8 through 8/8)
-$env:WCU_TEST_SHARD = '1/8'; npm test
+$env:WCU_TEST_SHARD = '1/8'
+try { npm test } finally { Remove-Item Env:WCU_TEST_SHARD -ErrorAction SilentlyContinue }
 
 # Run all isolated regression suites (no real input, never touches your profile)
 npm test
@@ -303,7 +307,7 @@ Every push to `main` and every pull request runs **25 jobs** on `windows-latest`
    - If you edited `scripts/*.cs`, run `npm run build:native` and verify `scripts/native/manifest.json`;
    - Run the affected test suites and `npm run check:pack`;
    - Confirm no local absolute paths, personal profiles, credentials, or workspace log files (`FILE_LOG.md`, `FILE_INDEX.json`, `FILE_HISTORY.jsonl`) are staged.
-5. **Write a clear PR description:** State what changed, why, related issue numbers (`Refs #123` or `Fixes #123`), and the exact commands and outcomes you verified locally. Include before/after screenshots for UI or visual doc changes.
+5. **Write a clear PR description:** State what changed, why, related issue numbers (use `Refs #123` so maintainers can verify the fix before closing), and the exact commands and outcomes you verified locally. Include before/after screenshots for UI or visual doc changes.
 
 ### 4. Reporting bugs
 

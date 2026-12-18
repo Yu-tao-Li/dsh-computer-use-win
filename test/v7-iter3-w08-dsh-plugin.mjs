@@ -35,7 +35,7 @@ import {
   resolveCustomExtensionBrowser,
   resolveExtensionBrowsersFor,
 } from '../mcp/dsh-plugin.mjs';
-import { extensionPaths } from '../mcp/browser-extension-install.mjs';
+import { extensionPaths, uninstallExtensionHost } from '../mcp/browser-extension-install.mjs';
 import * as learning from '../mcp/experience.mjs';
 import {
   applyLearnedRecallPreStep,
@@ -449,6 +449,56 @@ try {
     const afterBlocked = await callInstall({ browsers: ['chrome', 'edge'] });
     assert.equal(afterBlocked.fromStampCache, true, 'failed policy-blocked run must not overwrite valid stamp');
     assert.equal(installCalls, 8);
+
+    // Issue #197 (P1-01): legacy v1 stamp claiming Brave was registered must NOT hit v2 cache.
+    const savedV2 = JSON.parse(readFileSync(fp1.stampFile, 'utf8'));
+    assert.equal(savedV2.version, 2);
+    writeFileSync(fp1.stampFile, JSON.stringify({ ...savedV2, version: 1, registrations: { brave: 'kept' } }));
+    const afterLegacyStamp = await callInstall({ browsers: ['brave'] });
+    assert.equal(afterLegacyStamp.fromStampCache, undefined, 'legacy v1 Brave stamp must invalidate cache');
+    assert.equal(installCalls, 9);
+    assert.equal(JSON.parse(readFileSync(fp1.stampFile, 'utf8')).version, 2);
+
+    // Issue #197 (P2-01): partial uninstall removes persisted install stamp so next startup re-registers.
+    const manifestPath = path.join(paths.host, `${hostName}.json`);
+    const regStore = new Map([[`hkcu\\software\\google\\chrome\\nativemessaginghosts\\${hostName}`, manifestPath]]);
+    const mockReg = async (cmd, key) => {
+      const k = key.toLowerCase();
+      if (cmd === 'query') return regStore.has(k) ? { status: 0, stdout: `\r\n${key}\r\n    (Default)    REG_SZ    ${regStore.get(k)}\r\n` } : { status: 1, stdout: '' };
+      if (cmd === 'delete') return { status: regStore.delete(k) ? 0 : 1, stdout: '' };
+      return { status: 1, stdout: '' };
+    };
+    const partialUninstalled = await uninstallExtensionHost({ localAppData: fakeLocalAppData, hostName, browsers: ['brave'], reg: mockReg });
+    assert.deepEqual(partialUninstalled, { brave: true });
+    assert.equal(existsSync(manifestPath), true, 'partial uninstall keeps host manifest intact');
+    assert.equal(existsSync(fp1.stampFile), false, 'partial uninstall invalidates persisted host-install-stamp.json');
+    const afterPartialUninstall = await callInstall({ browsers: ['brave'] });
+    assert.equal(afterPartialUninstall.fromStampCache, undefined, 're-install after partial uninstall must not return fake kept');
+    assert.equal(installCalls, 10);
+
+    // Issue #197 (R2-P2-01): partial uninstall invalidates stamp even when the key is already missing,
+    // and surfaces stamp-removal errors before mutating registry keys.
+    assert.equal(existsSync(fp1.stampFile), true);
+    const missingRemoved = await uninstallExtensionHost({ localAppData: fakeLocalAppData, hostName, browsers: ['brave'], reg: mockReg });
+    assert.deepEqual(missingRemoved, { brave: false });
+    assert.equal(existsSync(fp1.stampFile), false, 'missing-key partial uninstall must still clear persisted stamp');
+    const afterMissingUninstall = await callInstall({ browsers: ['brave'] });
+    assert.equal(afterMissingUninstall.fromStampCache, undefined);
+    assert.equal(installCalls, 11);
+
+    let deleteCallsOnStampErr = 0;
+    const blockingReg = async (cmd) => {
+      if (cmd === 'delete') deleteCallsOnStampErr++;
+      return { status: 0, stdout: `\r\nkey\r\n    (Default)    REG_SZ    ${manifestPath}\r\n` };
+    };
+    rmSync(fp1.stampFile, { force: true });
+    mkdirSync(fp1.stampFile);
+    try {
+      await assert.rejects(() => uninstallExtensionHost({ localAppData: fakeLocalAppData, hostName, browsers: ['brave'], reg: blockingReg }));
+      assert.equal(deleteCallsOnStampErr, 0, 'stamp removal failure must abort before deleting registry keys');
+    } finally {
+      rmSync(fp1.stampFile, { recursive: true, force: true });
+    }
 
     results.b06StampCache = { passed: true, totalRealInstallCalls: installCalls };
   }

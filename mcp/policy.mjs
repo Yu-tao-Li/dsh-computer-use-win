@@ -416,6 +416,43 @@ export function canonicalizeBrowserUrl(value) {
   return {url, scheme, host, local, metadata, effectivePort};
 }
 
+// Strip credentials, query strings (e.g. GET form fields/tokens), and fragments
+// before exposing download URLs in public MCP JSON responses.
+export function sanitizePublicDownloadUrl(rawUrl, maxLen = 200) {
+  const input = String(rawUrl ?? '');
+  const raw = input.trim();
+  if (!raw) return '';
+  const limit = Number.isInteger(maxLen) && maxLen > 0 ? maxLen : 200;
+  try {
+    const u = new URL(raw);
+    const proto = u.protocol.toLowerCase();
+    if (proto === 'http:' || proto === 'https:') {
+      return `${u.origin}${u.pathname}`.slice(0, limit);
+    }
+    if (proto === 'blob:') {
+      const inner = String(u.pathname || '').trim();
+      if (/^https?:\/\//i.test(inner)) {
+        try {
+          const iu = new URL(inner);
+          return `blob:${iu.origin}${iu.pathname}`.slice(0, limit);
+        } catch {}
+      }
+      return 'blob:[redacted]'.slice(0, limit);
+    }
+    return `${proto}[redacted]`.slice(0, limit);
+  } catch {
+    if (raw.startsWith('/') && !raw.startsWith('//') && !raw.includes('\\') && !/[\x00-\x1f\x7f]/.test(input)) {
+      try {
+        const rel = new URL(raw, 'https://relative.invalid');
+        if (rel.origin === 'https://relative.invalid' && !rel.pathname.startsWith('//')) {
+          return rel.pathname.slice(0, limit);
+        }
+      } catch {}
+    }
+    return '';
+  }
+}
+
 export function isBlockedRuntimeRequestUrl(value, env = process.env, options) {
   if (options === undefined && ['env','hostPortFile','isNavigation','allowLocalFile','approvedFileUrl','checkFileRoots'].some(key=>Object.hasOwn(env,key))) {
     options=env;
