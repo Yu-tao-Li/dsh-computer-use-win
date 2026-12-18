@@ -38,6 +38,11 @@ import {
   verifyViewportFingerprint,
 } from '../mcp/browser-diagnostics.mjs';
 
+import { sanitizePublicDownloadUrl } from '../mcp/policy.mjs';
+import { sanitizeDownloadDetail, reportDownloads } from '../mcp/browser.mjs';
+import { BidiBrowserLane } from '../mcp/browser-bidi.mjs';
+import { evaluateBrowserDownloadAttribution, mergeCollectedDownloads, verifyExpectEffect } from '../mcp/server.mjs';
+
 const tests = [];
 function test(name, fn) {
   tests.push({ name, fn });
@@ -765,6 +770,175 @@ test('createViewportFingerprint and verifyViewportFingerprint invalidate on ANY 
     assert.equal(check.code, 'BROWSER_VIEWPORT_CHANGED');
     assert.ok(check.changedFields.includes(field), `changedFields should mention ${field}, got ${JSON.stringify(check.changedFields)}`);
   }
+});
+
+test('sanitizePublicDownloadUrl, sanitizeDownloadDetail, and BiDi download reporting strip query/fragment/credentials while keeping non-enumerable _provenance', () => {
+  assert.equal(
+    sanitizePublicDownloadUrl('https://alice:pw@example.com:8443/export/report.csv?period=current&token=secret#frag'),
+    'https://example.com:8443/export/report.csv',
+  );
+  assert.equal(
+    sanitizePublicDownloadUrl('http://127.0.0.1:4321/r11-form-slow.txt?period=current'),
+    'http://127.0.0.1:4321/r11-form-slow.txt',
+  );
+  assert.equal(
+    sanitizePublicDownloadUrl('blob:https://user:pw@example.com/1234-5678?k=v#h'),
+    'blob:https://example.com/1234-5678',
+  );
+  assert.equal(sanitizePublicDownloadUrl('blob:null/opaque-id?secret=1'), 'blob:[redacted]');
+  assert.equal(sanitizePublicDownloadUrl('data:text/csv;base64,c2VjcmV0'), 'data:[redacted]');
+  assert.equal(sanitizePublicDownloadUrl('file:///C:/Users/Alice/secret.csv?x=1'), 'file:[redacted]');
+  assert.equal(sanitizePublicDownloadUrl('/downloads/file.csv?period=current#top'), '/downloads/file.csv');
+  assert.equal(sanitizePublicDownloadUrl('//user:pw@evil.example/file.csv?a=1'), '');
+  assert.equal(sanitizePublicDownloadUrl('/\\user:pw@evil.example/file.csv?a=1'), '');
+  assert.equal(sanitizePublicDownloadUrl('/\t/user:pw@evil.example/file.csv?a=1'), '');
+  assert.equal(sanitizePublicDownloadUrl('/a\u0000b?secret=1'), '');
+  assert.equal(sanitizePublicDownloadUrl('/a\nb#frag'), '');
+  assert.equal(sanitizePublicDownloadUrl('/a/..//evil.example/file.csv?a=1'), '');
+  assert.equal(sanitizePublicDownloadUrl('\u0000/downloads/file.csv'), '');
+  assert.equal(sanitizePublicDownloadUrl('/downloads/file.csv\r\n'), '');
+  assert.equal(sanitizePublicDownloadUrl('not a url ?secret=1'), '');
+
+  const rawUrl = 'http://127.0.0.1:4321/r11-form-slow.txt?period=current&api_key=xyz#done';
+  const cdpTab = {
+    downloads: [{
+      guid: 'g-1',
+      state: 'inProgress',
+      name: 'r11-form-slow.txt',
+      suggestedFilename: 'r11-form-slow.txt',
+      url: rawUrl,
+      candidatePath: 'C:\\tmp\\r11-form-slow.txt',
+      _provenance: { guid: 'g-1', url: rawUrl, initialMethod: 'GET' },
+    }],
+  };
+  const firstReport = reportDownloads(cdpTab);
+  assert.equal(firstReport.length, 1);
+  assert.equal(firstReport[0].url, 'http://127.0.0.1:4321/r11-form-slow.txt');
+  assert.equal(firstReport[0]._provenance.url, rawUrl, 'non-enumerable _provenance.url stays intact for causal attribution');
+  assert.equal(JSON.stringify(firstReport).includes('period=current'), false);
+  assert.equal(JSON.stringify(firstReport).includes('api_key'), false);
+  assert.equal(cdpTab.downloads.length, 1, 'inProgress download remains queued for next observation');
+  const secondReport = reportDownloads(cdpTab);
+  assert.equal(JSON.stringify(secondReport).includes('period=current'), false, 'second observation (e.g. batch Final observation) must also redact query params');
+
+  const strippedUnparseable = sanitizeDownloadDetail({ state: 'completed', url: 'bad-url?secret=1' });
+  assert.equal(Object.hasOwn(strippedUnparseable, 'url'), false);
+
+  const bidiLane = new BidiBrowserLane({});
+  const bidiTab = {
+    downloads: [{
+      guid: 'b-1',
+      navigation: 'n-1',
+      contextId: 'ctx-1',
+      state: 'inProgress',
+      name: 'r11-form-slow.txt',
+      suggestedFilename: 'r11-form-slow.txt',
+      url: rawUrl,
+      _provenance: { guid: 'b-1', url: rawUrl, initialMethod: 'GET' },
+    }],
+  };
+  const bidiReport = bidiLane.reportDownloads(bidiTab);
+  assert.equal(bidiReport.length, 1);
+  assert.equal(bidiReport[0].url, 'http://127.0.0.1:4321/r11-form-slow.txt');
+  assert.equal(bidiReport[0]._provenance.url, rawUrl);
+  assert.equal(JSON.stringify(bidiReport).includes('period=current'), false);
+  assert.equal(JSON.stringify(bidiReport).includes('api_key'), false);
+
+  const unattrTab = { key: 'b1', context: 'ctx-1', downloads: [] };
+  bidiLane.handleBidiDownloadEnd(unattrTab, { download: 'unknown-guid', status: 'complete', url: rawUrl });
+  const unattr = unattrTab.unattributedDownloads?.[0];
+  assert.equal(unattr?.url, 'http://127.0.0.1:4321/r11-form-slow.txt');
+  assert.equal(JSON.stringify(unattr).includes('period=current'), false);
+
+  const slowNav = bidiLane.slowNavigation({ navigatingTo: 'https://alice:pw@example.test/export?access_token=topsecret123#s' });
+  assert.equal(JSON.stringify(slowNav).includes('alice:pw'), false);
+  assert.equal(JSON.stringify(slowNav).includes('topsecret123'), false);
+
+  // P1-01 regression: nav-bound download matching query via non-enumerable _provenance.url with no watcher
+  const navStartTs = 1_700_000_000_000;
+  const navDlCurrent = sanitizeDownloadDetail({
+    guid: 'nav-guid-a',
+    state: 'inProgress',
+    name: 'f.csv',
+    suggestedFilename: 'f.csv',
+    url: 'https://example.test/f?period=current',
+    initiatedByNav: true,
+    navActionId: 'nav-1',
+    initiatedAt: navStartTs + 5,
+    _provenance: {
+      guid: 'nav-guid-a',
+      url: 'https://example.test/f?period=current',
+      initiatedByNav: true,
+      navActionId: 'nav-1',
+      startedAt: navStartTs + 5,
+    },
+  });
+  assert.equal(JSON.stringify(navDlCurrent).includes('period=current'), false);
+  const attrCurrent = evaluateBrowserDownloadAttribution({
+    isNavAction: true,
+    navActionId: 'nav-1',
+    sameDownloadTab: false,
+    metaDownloads: [navDlCurrent],
+    actionStartedAt: navStartTs,
+    match: 'period=current',
+  });
+  assert.equal(attrCurrent.downloadAttributionAmbiguous, false);
+  const verdictCurrent = verifyExpectEffect(
+    { kind: 'download_start', match: 'period=current' },
+    {},
+    { currentDownloadStarts: attrCurrent.scopedDownloadStarts, downloadAttributionAmbiguous: attrCurrent.downloadAttributionAmbiguous },
+    { downloads: [navDlCurrent] },
+  );
+  assert.equal(verdictCurrent.verified, true, 'nav download query match must succeed via _provenance.url');
+  const verdictWrong = verifyExpectEffect(
+    { kind: 'download_start', match: 'period=previous' },
+    {},
+    { currentDownloadStarts: attrCurrent.scopedDownloadStarts, downloadAttributionAmbiguous: attrCurrent.downloadAttributionAmbiguous },
+    { downloads: [navDlCurrent] },
+  );
+  assert.equal(verdictWrong.verified, false, 'mismatched query must still fail');
+
+  // P1-02 regression: merging distinct-GUID inProgress downloads sharing filename and redacted URL
+  const navDlPrevious = sanitizeDownloadDetail({
+    guid: 'nav-guid-b',
+    state: 'inProgress',
+    name: 'f.csv',
+    suggestedFilename: 'f.csv',
+    url: 'https://example.test/f?period=previous',
+    _provenance: { guid: 'nav-guid-b', url: 'https://example.test/f?period=previous' },
+  });
+  const mergedDistinct = mergeCollectedDownloads([navDlCurrent], [navDlPrevious]);
+  assert.equal(mergedDistinct.length, 2, 'distinct GUID downloads with same redacted URL/filename must not collapse');
+  const mergedDup = mergeCollectedDownloads([navDlCurrent], [navDlCurrent]);
+  assert.equal(mergedDup.length, 1, 'identical GUID download must still deduplicate');
+
+  // P1-04 regression: same GUID upgrading from inProgress/unverified -> completed/verified must replace stale entry and never downgrade
+  const navDlCurrentVerified = sanitizeDownloadDetail({
+    guid: 'nav-guid-a',
+    state: 'completed',
+    file: 'verified',
+    verifiedPath: 'C:\\tmp\\f.csv',
+    sha256: '0123456789abcdef',
+    artifactId: 'download_1',
+    name: 'f.csv',
+    suggestedFilename: 'f.csv',
+    url: 'https://example.test/f?period=current',
+    _provenance: { guid: 'nav-guid-a', url: 'https://example.test/f?period=current' },
+  });
+  const upgraded = mergeCollectedDownloads([navDlCurrent], [navDlCurrentVerified]);
+  assert.equal(upgraded.length, 1);
+  assert.equal(upgraded[0].state, 'completed');
+  assert.equal(upgraded[0].file, 'verified');
+  assert.equal(upgraded[0].verifiedPath, 'C:\\tmp\\f.csv');
+  assert.equal(upgraded[0].sha256, '0123456789abcdef');
+  assert.equal(upgraded[0].initiatedByNav, true, 'nav provenance fields from earlier record must be preserved');
+  assert.equal(upgraded[0]._provenance?.url, 'https://example.test/f?period=current');
+  assert.equal(JSON.stringify(upgraded).includes('period=current'), false);
+  const noDowngrade = mergeCollectedDownloads([navDlCurrentVerified], [navDlCurrent]);
+  assert.equal(noDowngrade.length, 1);
+  assert.equal(noDowngrade[0].state, 'completed');
+  assert.equal(noDowngrade[0].file, 'verified');
+  assert.equal(noDowngrade[0].verifiedPath, 'C:\\tmp\\f.csv');
 });
 
 // ============================================================================
