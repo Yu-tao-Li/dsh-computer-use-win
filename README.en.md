@@ -1,3 +1,5 @@
+[简体中文](./README.md) · **English**
+
 <div align="center">
   <img src="assets/market/icon-180.png" alt="Computer Use Win logo" width="84" height="84">
 
@@ -23,8 +25,7 @@
     <a href="https://computeruse.win/integrations/">Integrations</a> ·
     🌐 <a href="https://computeruse.win/"><b>Website computeruse.win</b></a> ·
     <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki#english">Wiki</a> ·
-    <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/releases">Releases</a> ·
-    <a href="#简体中文">简体中文</a>
+    <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/releases">Releases</a>
   </p>
 </div>
 
