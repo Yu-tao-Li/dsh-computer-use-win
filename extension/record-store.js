@@ -276,20 +276,8 @@ globalThis.dshRecordStore = (() => {
     if (!task || typeof task !== 'object' || typeof task.id !== 'string' || !task.id) {
       throw new Error('INVALID_TASK');
     }
-    try {
-      return await putTaskInternal(task, indexItem);
-    } catch (error) {
-      // Quota pressure must never break browser control: drop the oldest half
-      // and retry once.
-      try {
-        const all = (await backend.getAllIndex()).sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
-        const drop = all.slice(0, Math.max(1, Math.ceil(all.length / 2))).map(item => item.id).filter(id => id !== task.id);
-        if (drop.length) await backend.commit({ deleteIds: drop });
-        return await putTaskInternal(task, indexItem);
-      } catch {
-        throw error;
-      }
-    }
+    // Retention and the new record must commit together. Never delete on a failed write.
+    return putTaskInternal(task, indexItem);
   }
   async function deleteTask(id) {
     await ready();

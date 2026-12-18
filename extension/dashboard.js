@@ -168,11 +168,9 @@
     if (typeof tabId !== 'number') return;
     chrome.tabs.update(tabId, { active: true }).then(() => chrome.tabs.get(tabId)).then(tab => chrome.windows.update(tab.windowId, { focused: true })).catch(() => { });
   }
-  function doStop(tabId) {
-    const message = (Number.isInteger(tabId) && tabId > 0)
-      ? { type: 'dashboard-stop-tab', tabId }
-      : { type: 'dashboard-stop' };
-    chrome.runtime.sendMessage(message).then(res => {
+  function doStop(item) {
+    if (!item?.id || !Number.isInteger(item.tabId) || item.tabId <= 0) return;
+    chrome.runtime.sendMessage({ type: 'dashboard-stop-tab', tabId: item.tabId, recordId: item.id }).then(res => {
       if (res && res.ok === false) showToast(T('dash_stop_failed', '停止此页失败：$1', [res.error || T('dash_unknown_error', '未知错误')]));
     }).catch(err => showToast(T('dash_stop_failed', '停止此页失败：$1', [err?.message || T('dash_bg_no_response', '扩展后台无响应')])));
   }
@@ -226,8 +224,8 @@
       watch.addEventListener('click', e => { e.stopPropagation(); watchTab(item.tabId); });
       foot.append(watch);
       const stopBtn = el('button', '', T('dash_stop_page', '停止此页'));
-      stopBtn.title = T('dash_stop_page_title', '停止 DSH 对此页面的控制（本轮停止；其他页权限保留，下一轮自动恢复）');
-      stopBtn.addEventListener('click', e => { e.stopPropagation(); doStop(item.tabId); });
+      stopBtn.title = T('dash_stop_page_title', '断开此页并暂停连接 10 秒，其他页面不受影响');
+      stopBtn.addEventListener('click', e => { e.stopPropagation(); doStop(item); });
       foot.append(stopBtn);
       info.append(foot);
       card.append(thumb, info);
@@ -527,7 +525,7 @@
   $('play').addEventListener('click', () => { if (playing) stop(); else play(); });
   $('progress').addEventListener('input', e => { if (task && task.running) return; cursor = Number(e.target.value); renderFrame(); });
   $('watch-btn').addEventListener('click', () => { watchTab(task && task.tabId); });
-  $('stop-btn').addEventListener('click', () => { doStop(task && task.tabId); });
+  $('stop-btn').addEventListener('click', () => { doStop(task); });
   $('back').addEventListener('click', () => {
     stop();
     task = null;
@@ -647,7 +645,7 @@
     const stopBtn = $('stop-btn');
     if (stopBtn) {
       stopBtn.textContent = T('dash_stop_page', '停止此页');
-      stopBtn.title = T('dash_stop_page_title', '停止 DSH 对此页面的控制（本轮停止；其他页权限保留，下一轮自动恢复）');
+      stopBtn.title = T('dash_stop_page_title', '断开此页并暂停连接 10 秒，其他页面不受影响');
     }
     const back = $('back');
     if (back) back.textContent = T('dash_history_back', '← 返回');

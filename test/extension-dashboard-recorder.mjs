@@ -276,7 +276,10 @@ assert.equal((await Promise.all(index.map(item => store.getTask(item.id)))).ever
   rec.note(302, 'Input.insertText', {}, false);
   await sleep(60);
   const beforeCancel = debuggerCalls.length;
-  assert.equal(rec.cancel(302), true, 'cancel() must report the active record');
+  const stopId = (await store.listIndex()).find(entry => entry.tabId === 302)?.id;
+  assert.ok(stopId);
+  assert.equal(rec.cancel(302, 'stale-task'), false);
+  assert.equal(rec.cancel(302, stopId), true, 'cancel() must report the active record');
   await sleep(500);
   assert.equal(debuggerCalls.length, beforeCancel, 'cancel() must not capture a final screenshot');
   const afterCancel = await store.listIndex();
@@ -442,6 +445,9 @@ assert.equal((await Promise.all(index.map(item => store.getTask(item.id)))).ever
       startedAt: now, endedAt: now + 10, duration: 10, running: false, active: false,
       steps: [{ t: 0, label: 'a' }, { t: 1, label: 'b' }],
     });
+    // A failed write must never evict unrelated records.
+    await assert.rejects(store.putTask({ id: 'bad', startedAt: now, value: () => {} }), { name: 'DataCloneError' });
+    assert.ok(await store.getTask('keep'), 'unrelated task lost on failed write');
     await store.deleteTask('keep');
     assert.equal(await store.getTask('keep'), null, 'single delete must remove the task');
     assert.equal((await store.listIndex()).length, 0, 'single delete must remove the index entry');
@@ -476,16 +482,41 @@ assert.equal((await Promise.all(index.map(item => store.getTask(item.id)))).ever
   const rawTask = await store.getTask(rawIdx.find(item => item.tabId === 307).id);
   assert.match(rawTask.cover || '', /^data:image\/webp;base64,/, 'raw capture must still be saved');
 
-  // Privacy curtain is part of the skip-frame logic, so it is bypassed when content redaction is off.
+  // Handoff and the privacy curtain override both redaction preferences.
   rec.setPrivacyCurtain(true);
   tabs.set(308, { id: 308, title: 'Raw Curtain', url: 'https://example.test/raw2' });
   const shotsBefore = debuggerCalls.filter(c => c.method === 'Page.captureScreenshot').length;
   await rec.start(308, { hostSessionId: 'raw-content', taskId: 'raw2' });
   await sleep(600);
-  assert.ok(debuggerCalls.filter(c => c.method === 'Page.captureScreenshot').length > shotsBefore, 'content redaction off must capture during the privacy curtain');
+  assert.equal(debuggerCalls.filter(c => c.method === 'Page.captureScreenshot').length, shotsBefore, 'privacy curtain must also block unmasked screenshots');
+  assert.ok(!(await store.listIndex()).some(item => item.tabId === 308));
   rec.setPrivacyCurtain(false);
   await rec.finalize(307);
   await rec.finalize(308);
+
+  // A screenshot requested before handoff must be discarded even if handoff ends before the reply.
+  const send = chrome.debugger.sendCommand;
+  let release, started;
+  const pending = new Promise(resolve => { started = resolve; });
+  chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method !== 'Page.captureScreenshot' || target.tabId !== 310) return send(target, method, params);
+    return new Promise(resolve => { release = resolve; started(); });
+  };
+  try {
+    tabs.set(310, { id: 310, title: 'Before', url: 'https://before.test' });
+    await rec.start(310);
+    await Promise.race([pending, sleep(1500)]);
+    assert.equal(typeof release, 'function');
+    rec.setPrivacyCurtain(true);
+    rec.setPrivacyCurtain(false);
+    release({ data: tinyJpeg });
+    await sleep(100);
+    const item = (await store.listIndex()).find(entry => entry.tabId === 310);
+    assert.equal((await store.getTask(item.id)).cover, null, 'discard frames crossing handoff');
+  } finally {
+    chrome.debugger.sendCommand = send;
+    await rec.finalize(310);
+  }
   await local.set({ wcuContentRedaction: true });
   await sleep(80);
 
@@ -635,10 +666,10 @@ assert.equal((await Promise.all(index.map(item => store.getTask(item.id)))).ever
   assert.equal(stopRes.ret, true);
   assert.equal(stopRes.replies[0]?.ok, true);
   assert.ok(calls.some(c => c[0] === 'userStop' && c[1] === 'dashboard'));
-  const stopTabRes = await fire('dashboard-stop-tab', { tabId: 7 }, goodSender);
+  const stopTabRes = await fire('dashboard-stop-tab', { tabId: 7, recordId: 'current' }, goodSender);
   assert.equal(stopTabRes.replies[0]?.ok, true);
   assert.equal(stopTabRes.replies[0]?.tabId, 7);
-  assert.ok(calls.some(c => c[0] === 'stopTabByUser' && c[1] === 7));
+  assert.ok(calls.some(c => c[0] === 'stopTabByUser' && c[1] === 7 && c[2] === 'current'));
   const deleteRes = await fire('dashboard-delete-record', { id: 'task-1' }, { ...goodSender, url: base + '?view=history' });
   assert.equal(deleteRes.replies[0]?.ok, true);
   assert.ok(calls.some(c => c[0] === 'deleteRecord' && c[1] === 'task-1'));
@@ -668,7 +699,25 @@ assert.match(sw, /dshTaskRecorder\.setPrivacyCurtain/, 'sw.js must sync handoff/
 assert.match(sw, /function isTrustedDashboardSender\(/, 'dashboard routes must share one strict sender check');
 assert.match(sw, /base \+ '\?view=history'/, 'dashboard sender check must allow only the history query');
 const dashboardJs = await readExt('dashboard.js');
-assert.match(dashboardJs, /type: 'dashboard-stop'/, 'dashboard must use the narrow stop message type');
+assert.doesNotMatch(dashboardJs, /type: 'dashboard-stop'/, 'a missing tab must not trigger a global stop');
+assert.match(dashboardJs, /recordId: item\.id/);
+const stopSource = sw.match(/async function stopTabByUser\([\s\S]*?\n\}/)[0];
+assert.doesNotMatch(stopSource, /DSH\.userStopped/);
+{
+  const stopped = [];
+  const ctx = vm.createContext({
+    tabs: new Map([[7, { session: 'this' }], [8, { session: 'other' }]]),
+    sessions: new Map([['this', {}], ['other', {}]]), pageStoppedAt: new Map(), handoffState: {},
+    dshTaskRecorder: { cancel: (id, key) => id === 7 && key === 'current' },
+    detach: async sid => stopped.push(sid),
+  });
+  vm.runInContext(stopSource, ctx);
+  assert.equal((await ctx.stopTabByUser(7, 'previous')).ok, false);
+  assert.deepEqual(stopped, []);
+  assert.equal((await ctx.stopTabByUser(7, 'current')).ok, true);
+  assert.deepEqual(stopped, ['this']);
+  assert.equal(ctx.pageStoppedAt.has(8), false);
+}
 assert.match(dashboardJs, /type: 'dashboard-stop-tab'/, 'dashboard must send the tab-scoped stop message');
 assert.match(dashboardJs, /type: 'dashboard-delete-record'/, 'dashboard must send the delete-record message');
 assert.match(dashboardJs, /type: 'dashboard-clear-records'/, 'dashboard must send the clear-records message');
@@ -711,7 +760,7 @@ assert.match(recordStoreSource, /indexedDB\.open\(/, 'record-store must use Inde
 assert.match(taskRecorderSrc, /const THUMB_WIDTH = 1280;/, 'captures must use a sharper 1280px width');
 assert.match(taskRecorderSrc, /quality: 85 \}/, 'step screenshots must be captured at high JPEG quality before shrinking');
 assert.match(taskRecorderSrc, /RECORDING_KEY = 'wcuRecordingEnabled'/);
-assert.match(taskRecorderSrc, /function cancel\(tabId\)/, 'recorder must expose immediate per-tab cancel');
+assert.match(taskRecorderSrc, /function cancel\(tabId, recordId\)/, 'recorder must expose immediate per-tab cancel');
 assert.match(taskRecorderSrc, /Runtime\.evaluate/, 'recorder must run a local privacy scan');
 assert.match(taskRecorderSrc, /function setPrivacyCurtain/, 'recorder must accept privacy curtain state');
 assert.match(taskRecorderSrc, /ctx\.fillRect/, 'recorder must black out sensitive rectangles before encoding');
@@ -724,7 +773,7 @@ assert.match(taskRecorderSrc, /task_step_start/, 'recorder must use localized st
 assert.match(taskRecorderSrc, /let metadataRedaction = true;/, 'behavior redaction must default to on');
 assert.match(taskRecorderSrc, /metadataRedaction \? hostOf\(url\) : hostPathOf\(url\)/, 'redaction switch must choose safe vs full URL labels');
 assert.match(taskRecorderSrc, /let contentRedaction = true;/, 'content redaction must default to on');
-assert.match(taskRecorderSrc, /isPrivacyBlocked = \(\) => contentRedaction && privacyBlocked/, 'content redaction must gate privacy skipping');
+
 assert.doesNotMatch(taskRecorderSrc, /wcuTaskIndex/, 'task metadata must not be stored in chrome.storage.local');
 const libraryJs = await readExt('library.js');
 assert.match(libraryJs, /liveStopTask: '停止全部操作'/, 'the author stop button must be labelled as a global stop');

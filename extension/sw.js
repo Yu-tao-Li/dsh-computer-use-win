@@ -89,7 +89,6 @@ function capSet(set, max) {
 let port = null, retryMs = 1000, retryTimer = null, discover = false, nextSession = 0, accessEpoch = 0;
 let state = 'off', allowed = true, hostError = '', stoppedAt = 0, offeredVersion = null, profile = '';
 const pageStoppedAt = new Map();
-let lastUserStoppedEmitAt = 0;
 let userCanceledLock = false;
 let hostDiag = null;
 let hostBrowserPid = null;
@@ -3088,21 +3087,15 @@ async function userStop(reason) {
   for (const tab of [...tabs.values()]) await detach(tab.session, reason);
 }
 
-// Stop only one user-selected page: cancel its recording, detach that tab,
-// and tell the host the user stopped this turn. Keep the other pages and their
-// permissions untouched. The page itself is refused only briefly (USER_STOP_MS)
-// so the next user instruction can operate it again without re-approval.
-async function stopTabByUser(tabId, reason = 'dashboard_page_stop') {
+// A stale dashboard card must never stop a subsequent task on the same tab.
+// DSH.userStopped is a browser-wide emergency stop. Detach only the selected session.
+async function stopTabByUser(tabId, recordId) {
   const tab = tabs.get(tabId);
-  try { dshTaskRecorder.cancel?.(tabId); } catch { }
-  if (!tab) return { ok: true, tabId, detached: false };
+  if (!tab || !recordId || !dshTaskRecorder.cancel(tabId, recordId)) return { ok: false, error: 'STALE_TASK' };
+  const reason = 'dashboard_page_stop';
   pageStoppedAt.set(tabId, Date.now());
   if ((handoffState.active || handoffState.privacyCurtain) && handoffState.tabId === tabId) {
     clearHandoffState(reason);
-  }
-  if (Date.now() - lastUserStoppedEmitAt > 1000) {
-    lastUserStoppedEmitAt = Date.now();
-    emit('DSH.userStopped', { reason, persistentLock: false });
   }
   const sessionId = tab.session;
   if (sessionId && sessions.has(sessionId)) {
@@ -4539,7 +4532,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         reply({ ok: false, error: 'INVALID_TAB' });
         return true;
       }
-      stopTabByUser(tabId, 'dashboard_page_stop').then(
+      stopTabByUser(tabId, message.recordId).then(
         result => reply(result),
         error => reply({ ok: false, error: error?.code || error?.message || 'STOP_TAB_FAILED' }),
       );
