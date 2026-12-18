@@ -42,6 +42,20 @@
   let liveImg = null;
   let liveTaskId = null;
   let coverObserver = null;
+  let indexSeq = 0;
+  let liveRenderSeq = 0;
+  let detailSeq = 0;
+
+  function captureFocusIn(container, readKey) {
+    const active = document.activeElement;
+    if (!container || !active || !container.contains(active)) return null;
+    return readKey(active);
+  }
+  function restoreFocus(target) {
+    if (target && !target.disabled && typeof target.focus === 'function') {
+      try { target.focus({ preventScroll: true }); } catch { target.focus(); }
+    }
+  }
 
   const clock = ms => {
     const s = Math.max(0, Math.floor(ms / 1000));
@@ -141,11 +155,15 @@
   setInterval(tickElapsed, 500);
 
   async function loadIndex() {
+    const seq = ++indexSeq;
+    let next = [];
     try {
-      index = globalThis.dshRecordStore ? await globalThis.dshRecordStore.listIndex() : [];
-    } catch { index = []; }
+      next = globalThis.dshRecordStore ? await globalThis.dshRecordStore.listIndex() : [];
+    } catch { next = []; }
+    if (seq !== indexSeq) return;
+    index = next;
     $('clear-all').hidden = index.length === 0;
-    renderLive();
+    void renderLive();
     if (currentView === 'history') renderHistory();
     else if (currentView === 'home') renderList();
   }
@@ -189,19 +207,30 @@
   }
 
   async function renderLive() {
+    const seq = ++liveRenderSeq;
     const running = index.filter(item => item.running);
     const box = $('live-cards');
-    box.replaceChildren();
-    if (!recordingEnabled || currentView !== 'home' || running.length === 0) { $('live-view').hidden = true; return; }
+    if (!recordingEnabled || currentView !== 'home' || running.length === 0) {
+      $('live-view').hidden = true;
+      box.replaceChildren();
+      return;
+    }
+    const taskMap = new Map();
+    await Promise.all(running.map(async item => {
+      try { taskMap.set(item.id, await globalThis.dshRecordStore.getTask(item.id)); } catch { }
+    }));
+    if (seq !== liveRenderSeq || !recordingEnabled || currentView !== 'home') return;
+    const focusKey = captureFocusIn(box, active => {
+      const card = active.closest?.('.live-card');
+      const action = active.dataset?.action;
+      return card?.dataset?.id && action ? { id: card.dataset.id, action } : null;
+    });
     $('live-view').hidden = false;
     const actives = running.filter(i => i.active).length;
     $('live-count').textContent = running.length > 1
       ? T('dash_tasks_count', '$1 个任务', [running.length])
       : (actives ? '' : T('dash_idle_paren', '（空闲）'));
-    const taskMap = new Map();
-    await Promise.all(running.map(async item => {
-      try { taskMap.set(item.id, await globalThis.dshRecordStore.getTask(item.id)); } catch { }
-    }));
+    const frag = document.createDocumentFragment();
     for (const item of running) {
       const t = taskMap.get(item.id);
       const steps = Array.isArray(t?.steps) ? t.steps : [];
@@ -211,6 +240,7 @@
       card.dataset.id = item.id;
       const openBtn = el('button', 'live-open');
       openBtn.type = 'button';
+      openBtn.dataset.action = 'open';
       const thumb = el('div', 'live-thumb');
       const cover = (active && liveTaskId === item.id && liveImg) ? liveImg : (taskCover(t) || item.cover || null);
       if (cover) {
@@ -239,17 +269,28 @@
       const footActions = el('div', 'live-foot-actions');
       const watch = el('button', '', T('dash_watch', '查看标签页'));
       watch.type = 'button';
+      watch.dataset.action = 'watch';
       watch.title = T('dash_watch_title', '切到这个网页看实时操作');
       watch.addEventListener('click', () => { watchTab(item); });
       footActions.append(watch);
       const stopBtn = el('button', 'danger', T('dash_stop_page', '停止此页'));
       stopBtn.type = 'button';
+      stopBtn.dataset.action = 'stop';
       stopBtn.title = T('dash_stop_page_title', '断开此页并暂停连接 10 秒，其他页面不受影响');
       stopBtn.addEventListener('click', () => { doStop(item); });
       footActions.append(stopBtn);
       foot.append(footActions);
       card.append(openBtn, foot);
-      box.append(card);
+      frag.append(card);
+    }
+    box.replaceChildren(frag);
+    if (focusKey) {
+      for (const card of box.querySelectorAll('.live-card')) {
+        if (card.dataset.id === focusKey.id) {
+          restoreFocus(card.querySelector(`button[data-action="${focusKey.action}"]`));
+          break;
+        }
+      }
     }
     tickElapsed();
   }
@@ -340,11 +381,17 @@
 
   function renderList() {
     const cards = $('cards');
+    const focusedTaskId = captureFocusIn(cards, active => active.closest?.('.card')?.dataset?.taskId || null);
     cards.replaceChildren();
     const recent = index.slice(0, RECENT_LIMIT);
     $('empty').hidden = recent.length > 0;
     $('recent-title').hidden = recent.length === 0;
     for (const item of recent) cards.append(buildCard(item));
+    if (focusedTaskId) {
+      for (const card of cards.querySelectorAll('.card')) {
+        if (card.dataset.taskId === focusedTaskId) { restoreFocus(card.querySelector('.card-btn')); break; }
+      }
+    }
     hydrateCovers(cards);
     tickElapsed();
   }
@@ -352,6 +399,7 @@
   function renderHistory() {
     const cards = $('history-cards');
     if (!cards) return;
+    const focusedTaskId = captureFocusIn(cards, active => active.closest?.('.card')?.dataset?.taskId || null);
     cards.replaceChildren();
     if (coverObserver) { coverObserver.disconnect(); coverObserver = null; }
     const q = String($('history-search')?.value || '').trim().toLowerCase();
@@ -364,12 +412,19 @@
       : T('dash_history_count', '$1 条', [all.length]);
     $('history-empty').hidden = list.length > 0;
     for (const item of list) cards.append(buildCard(item));
+    if (focusedTaskId) {
+      for (const card of cards.querySelectorAll('.card')) {
+        if (card.dataset.taskId === focusedTaskId) { restoreFocus(card.querySelector('.card-btn')); break; }
+      }
+    }
     hydrateCovers(cards, { lazy: true });
     tickElapsed();
   }
 
   function setView(mode) {
     // mode: 'home' | 'history' | 'detail'
+    if (mode !== 'detail') detailSeq++;
+    if (mode !== 'home') liveRenderSeq++;
     currentView = mode;
     $('detail-view').hidden = mode !== 'detail';
     $('history-view').hidden = mode !== 'history';
@@ -431,6 +486,7 @@
     const slider = $('progress');
     slider.max = String(total);
     const list = $('steps');
+    const focusedStepIdx = captureFocusIn(list, active => active.closest?.('li')?.dataset?.idx ?? null);
     const scrollTop = list.scrollTop;
     list.replaceChildren();
     steps.forEach((step, i) => {
@@ -451,14 +507,21 @@
       list.append(li);
     });
     list.scrollTop = scrollTop;
+    if (focusedStepIdx !== null && !t.running) {
+      for (const li of list.children) {
+        if (li.dataset.idx === focusedStepIdx) { restoreFocus(li.querySelector('.step-btn')); break; }
+      }
+    }
     updateDetailButtons();
   }
 
   async function openTask(id) {
+    const origin = currentView === 'history' ? 'history' : (currentView === 'detail' ? detailOrigin : 'home');
+    const seq = ++detailSeq;
     let t = null;
     try { t = await globalThis.dshRecordStore.getTask(id); } catch { }
-    if (!t) return;
-    detailOrigin = currentView === 'history' ? 'history' : 'home';
+    if (seq !== detailSeq || !t) return;
+    detailOrigin = origin;
     task = t;
     stop();
     setView('detail');
@@ -470,10 +533,14 @@
   }
 
   async function refreshCurrent() {
-    if (!task) return;
+    if (!task || currentView !== 'detail') return;
+    const expectedId = task.id;
+    const seq = ++detailSeq;
     let t = null;
-    try { t = await globalThis.dshRecordStore.getTask(task.id); } catch { }
+    try { t = await globalThis.dshRecordStore.getTask(expectedId); } catch { }
+    if (seq !== detailSeq || currentView !== 'detail' || !task || task.id !== expectedId) return;
     if (!t) {
+      detailSeq++;
       task = null;
       stop();
       setView(detailOrigin);
@@ -585,13 +652,17 @@
     if (task && currentView === 'detail') void refreshCurrent();
   });
   $('delete-btn')?.addEventListener('click', async () => {
-    if (!task || !window.confirm(T('dash_confirm_delete', '删除这条操作记录？删除后不可恢复。'))) return;
+    const targetId = task?.id;
+    if (!targetId || !window.confirm(T('dash_confirm_delete', '删除这条操作记录？删除后不可恢复。'))) return;
+    detailSeq++;
     try {
-      const res = await chrome.runtime.sendMessage({ type: 'dashboard-delete-record', id: task.id });
+      const res = await chrome.runtime.sendMessage({ type: 'dashboard-delete-record', id: targetId });
       if (!res || !res.ok) throw new Error(res?.error || 'DELETE_FAILED');
-      task = null;
-      stop();
-      setView(detailOrigin);
+      if (task?.id === targetId) {
+        task = null;
+        stop();
+        setView(detailOrigin);
+      }
       void loadIndex();
       showToast(T('dash_deleted', '已删除记录'));
     } catch (error) {
@@ -600,6 +671,7 @@
   });
   $('clear-all')?.addEventListener('click', async () => {
     if (!window.confirm(T('dash_confirm_clear', '清空全部操作记录？删除后不可恢复。'))) return;
+    detailSeq++;
     try {
       const res = await chrome.runtime.sendMessage({ type: 'dashboard-clear-records' });
       if (!res || !res.ok) throw new Error(res?.error || 'CLEAR_FAILED');

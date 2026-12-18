@@ -881,6 +881,10 @@ assert.match(dashboardJs, /refresh\.textContent = T\('dash_refresh'/, 'dashboard
 assert.match(dashboardJs, /el\('button', 'card-btn'\)/, 'history/recent cards must use native buttons for keyboard reachability');
 assert.match(dashboardJs, /el\('button', 'live-open'\)/, 'live cards must use native buttons without nested buttons');
 assert.match(dashboardJs, /el\('button', 'step-btn'\)/, 'replay steps must use native buttons for keyboard navigation');
+assert.match(dashboardJs, /let detailSeq = 0;/, 'dashboard detail navigation must guard against stale async getTask races');
+assert.match(dashboardJs, /if \(seq !== detailSeq \|\| currentView !== 'detail' \|\| !task \|\| task\.id !== expectedId\) return;/, 'refreshCurrent must verify generation, view and task identity after await');
+assert.match(dashboardJs, /if \(seq !== liveRenderSeq \|\| !recordingEnabled \|\| currentView !== 'home'\) return;/, 'renderLive must drop stale async passes before replacing cards');
+assert.match(dashboardJs, /function captureFocusIn\(container, readKey\)/, 'dashboard refresh must preserve keyboard focus within replaced regions without stealing focus');
 assert.match(dashboardJs, /type: 'dashboard-stop-tab'/, 'dashboard must send the tab-scoped stop message');
 assert.match(dashboardJs, /type: 'dashboard-delete-record'/, 'dashboard must send the delete-record message');
 assert.match(dashboardJs, /type: 'dashboard-clear-records'/, 'dashboard must send the clear-records message');
