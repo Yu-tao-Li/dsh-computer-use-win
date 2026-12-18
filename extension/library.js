@@ -1,3 +1,5 @@
+import { bindRecordingSettings } from './recording-settings.js';
+
 const messages = {
   en: {
     companionTitle: 'Browser Connector',
@@ -1501,14 +1503,6 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
     if (byId('diverged-btn-focus')) byId('diverged-btn-focus').textContent = tMsg('live_diverged_btn_focus', copy.divergedBtnFocus);
     if (byId('diverged-btn-pause')) byId('diverged-btn-pause').textContent = tMsg('live_diverged_btn_pause', copy.divergedBtnPause);
     byId('live-task-heading').textContent = copy.liveTaskHeading;
-    byId('live-recording-heading').textContent = copy.recordingHeading;
-    byId('live-recording-label').textContent = copy.recordingLabel;
-    byId('live-content-label').textContent = copy.contentRedactionLabel;
-    byId('live-metadata-label').textContent = copy.metadataRedactionLabel;
-    byId('live-recording-note').textContent = copy.recordingNote;
-    byId('live-content-note').textContent = copy.contentRedactionNote;
-    byId('live-metadata-note').textContent = copy.metadataRedactionNote;
-    byId('live-recording-open-dashboard').textContent = copy.recordingOpenDashboard;
     if (byId('live-reconnect-btn')) byId('live-reconnect-btn').textContent = tMsg('diag_reconnect_now', copy.diagReconnectBtn);
     byId('live-stop-task').textContent = copy.liveStopTask;
     byId('live-refresh-btn').textContent = copy.liveRefresh;
@@ -4278,88 +4272,7 @@ async function start() {
   void companion.refresh();
   installReview(copy, windowId, hasPending => companion.setLibraryBadge(hasPending));
 
-  // Activity recording opt-in (default off). Shared with task-recorder and dashboard.
-  {
-    const RECORDING_KEY = 'wcuRecordingEnabled';
-    const CONTENT_KEY = 'wcuContentRedaction';
-    const METADATA_KEY = 'wcuMetadataRedaction';
-    const toggle = byId('live-recording-toggle');
-    const contentToggle = byId('live-content-toggle');
-    const metaToggle = byId('live-metadata-toggle');
-    const statusEl = byId('live-recording-status');
-    const dashboardBtn = byId('live-recording-open-dashboard');
-    const render = enabled => {
-      const on = enabled === true;
-      if (toggle) toggle.checked = on;
-      if (statusEl) {
-        statusEl.textContent = on ? copy.recordingStatusOn : copy.recordingStatusOff;
-        statusEl.className = on ? 'pill pill-accent' : 'pill';
-      }
-    };
-    const renderMetadata = enabled => {
-      if (metaToggle) metaToggle.checked = enabled !== false;
-    };
-    const renderContent = enabled => {
-      if (contentToggle) contentToggle.checked = enabled !== false;
-    };
-    if (dashboardBtn) {
-      dashboardBtn.title = chrome.runtime.getURL('dashboard.html');
-      dashboardBtn.addEventListener('click', event => {
-        if (!event.isTrusted) return;
-        chrome.tabs.create({ url: chrome.runtime.getURL('dashboard.html') }).catch(() => { });
-      });
-    }
-    if (toggle) toggle.addEventListener('change', async () => {
-      const want = toggle.checked;
-      toggle.disabled = true;
-      try {
-        await chrome.storage.local.set({ [RECORDING_KEY]: want });
-        render(want);
-      } catch {
-        toggle.checked = !want;
-        render(!want);
-      } finally {
-        toggle.disabled = false;
-      }
-    });
-    if (metaToggle) metaToggle.addEventListener('change', async () => {
-      const want = metaToggle.checked;
-      metaToggle.disabled = true;
-      try {
-        await chrome.storage.local.set({ [METADATA_KEY]: want });
-        renderMetadata(want);
-      } catch {
-        metaToggle.checked = !want;
-        renderMetadata(!want);
-      } finally {
-        metaToggle.disabled = false;
-      }
-    });
-    if (contentToggle) contentToggle.addEventListener('change', async () => {
-      const want = contentToggle.checked;
-      contentToggle.disabled = true;
-      try {
-        await chrome.storage.local.set({ [CONTENT_KEY]: want });
-        renderContent(want);
-      } catch {
-        contentToggle.checked = !want;
-        renderContent(!want);
-      } finally {
-        contentToggle.disabled = false;
-      }
-    });
-    chrome.storage.local.get([RECORDING_KEY, CONTENT_KEY, METADATA_KEY]).then(got => {
-      render(got?.[RECORDING_KEY] === true);
-      renderContent(got?.[CONTENT_KEY] !== false);
-      renderMetadata(got?.[METADATA_KEY] !== false);
-    }).catch(() => { render(false); renderContent(true); renderMetadata(true); });
-    chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== 'local' || !changes) return;
-      if (Object.prototype.hasOwnProperty.call(changes, RECORDING_KEY)) render(changes[RECORDING_KEY].newValue === true);
-      if (Object.prototype.hasOwnProperty.call(changes, CONTENT_KEY)) renderContent(changes[CONTENT_KEY].newValue !== false);
-      if (Object.prototype.hasOwnProperty.call(changes, METADATA_KEY)) renderMetadata(changes[METADATA_KEY].newValue !== false);
-    });
-  }
+  void bindRecordingSettings(chrome, byId, copy);
 
   let source = 'bookmarks', sequence = 0, downloadListener, grantCheck = 0;
   const revoke = byId('revoke');

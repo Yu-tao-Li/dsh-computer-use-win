@@ -278,7 +278,7 @@ async function clickToolbarControl(tools, id = 'stop') {
         return r.width && {x:r.x+r.width/2,y:r.y+r.height/2,label:b.textContent};
       })()`, returnByValue:true,
     }, sessionId)).result.value);
-    if (id === 'stop') assert.match(position.label, /^(Stop|停止)$/);
+    if (id === 'stop') assert.match(position.label, /^(Stop all actions|停止全部操作)$/);
     const point = { x:position.x, y:position.y, button:'left', clickCount:1 };
     await tools.send('Input.dispatchMouseEvent', { ...point, type:'mousePressed', buttons:1 }, sessionId);
     await tools.send('Input.dispatchMouseEvent', { ...point, type:'mouseReleased', buttons:0 }, sessionId);

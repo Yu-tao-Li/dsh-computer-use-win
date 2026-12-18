@@ -111,6 +111,7 @@
     "extension/dashboard.js",
     "extension/dashboard-gates.js",
     "extension/record-store.js",
+    "extension/recording-settings.js",
     "extension/task-recorder.js",
     "extension/access-policy.js",
     "extension/diagnostics-buffer.js",

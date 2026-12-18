@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { bindRecordingSettings } from '../extension/recording-settings.js';
 
 const readExt = name => readFile(new URL('../extension/' + name, import.meta.url), 'utf8');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -43,6 +44,45 @@ function createStorageArea() {
       for (const fn of storageChangeListeners) { try { fn(changes, 'local'); } catch { } }
     },
   };
+}
+
+// The Chromium recorder has no authority over the library or Firefox.
+{
+  assert.equal(bindRecordingSettings({}, () => null, {}), undefined);
+  const nodes = new Map();
+  const byId = id => {
+    if (!nodes.has(id)) nodes.set(id, { addEventListener(type, fn) { this[type] = fn; } });
+    return nodes.get(id);
+  };
+  const writes = [];
+  let changed;
+  const api = {
+    storage: {
+      local: {
+        get: async keys => {
+          assert.deepEqual(keys, ['wcuRecordingEnabled', 'wcuContentRedaction', 'wcuMetadataRedaction']);
+          return { wcuRecordingEnabled: true };
+        },
+        set: async patch => { writes.push(patch); },
+      },
+      onChanged: { addListener(fn) { changed = fn; } },
+    },
+    runtime: { getURL: name => name },
+  };
+  const loading = bindRecordingSettings(api, byId, {});
+  changed({ wcuRecordingEnabled: { newValue: false } }, 'local');
+  await loading;
+  const toggle = byId('live-recording-toggle');
+  assert.equal(toggle.checked, false, 'a stale load must not override a recording stop');
+  assert.equal(byId('live-metadata-toggle').checked, true);
+  assert.equal(byId('live-content-toggle').checked, true);
+  toggle.checked = true;
+  await toggle.change({ isTrusted: false });
+  assert.deepEqual(writes, []);
+  assert.equal(toggle.checked, false);
+  toggle.checked = true;
+  await toggle.change({ isTrusted: true });
+  assert.deepEqual(writes, [{ wcuRecordingEnabled: true }]);
 }
 
 const local = createStorageArea();
