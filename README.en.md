@@ -229,6 +229,7 @@ Changes in **Settings → Computer Use** (or `wcu-settings web --harness <id>`) 
 #### 5.2 Stopping, handoffs, and safety restrictions
 
 - **Stop anytime:** Press `Esc` during takeover to halt immediately; **physical corner failsafe** is also enabled by default (parking the cursor in the top-left corner for 500 ms blocks foreground physical input until moved away).
+- **Physical Esc only** (`physicalEscOnly`, off by default): Ignore Esc events marked as injected by Windows. Some remote keyboards may lose Esc. Set another stop shortcut for remote use.
 - **Human handoff & Privacy Curtain:** Login, QR, and CAPTCHA waits detach from 90 s timeouts and pause reads/captures; resume via **Done, continue** or `/wincu resume` with read-only re-verification before writing again.
 - **Restrictions active even under Full Access** (see [computeruse.win/security](https://computeruse.win/security/) and [Safety](docs/wiki/safety.md)):
   - **Password/OTP human takeover** across both browser and desktop;

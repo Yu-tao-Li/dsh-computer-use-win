@@ -953,7 +953,7 @@ export class TakeoverControl {
         catch (error) { this.presentationError(error); }
       }
     }
-    const presentation=JSON.stringify([this.config.compactWindowEnabled,this.config.indicatorEnabled,this.config.cursorIndicatorEnabled,this.config.remoteIndicatorVisible,this.config.indicatorText,this.config.indicatorStopHint,this.config.desktopTarget==='fast',this.config.indicatorPosition,this.config.indicatorIdleMs,this.config.stopShortcut,this.locale]);
+    const presentation=JSON.stringify([this.config.compactWindowEnabled,this.config.indicatorEnabled,this.config.cursorIndicatorEnabled,this.config.remoteIndicatorVisible,this.config.indicatorText,this.config.indicatorStopHint,this.config.desktopTarget==='fast',this.config.indicatorPosition,this.config.indicatorIdleMs,this.config.stopShortcut,this.config.physicalEscOnly,this.locale]);
     if (this.child && this.sentPresentation!==presentation) {
       await this.command((this.seriesNeedsHelper||this.shown>0)&&!this.paused&&!this.blockedSeries.has(this.seriesKey)?'begin':'configure', this.config);
       this.sentPresentation=presentation;

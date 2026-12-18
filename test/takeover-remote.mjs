@@ -8,12 +8,23 @@ try {
   assert.equal(status.uiWindowCount,0,'Arming with decorative indicators disabled must not create an extra screen control');
   assert.equal(status.foreground,initial.foreground,'Arming must never activate a window');
   assert.equal((await control.command('test_key',{vk:0x1b,injected:true})).paused,false,'Marked agent Esc must pass');
+  await control.command('configure',{physicalEscOnly:true});
+  for(const flags of [0x10,0x12]) for(const down of [true,false]){
+    const event=await control.command('test_key',{vk:0x1b,flags,extra:0,down});
+    assert.equal(event.consumed,false);
+    assert.equal(event.cancelled,false);
+    assert.equal(event.paused,false);
+  }
+  assert.equal((await control.command('test_key',{vk:0x1b,flags:0})).paused,true);
+  await control.command('test_key',{vk:0x1b,flags:0,down:false});
+  await control.end();await control.resumeOperation();await control.begin();
+  await control.command('configure',{physicalEscOnly:false});
   const remote=await control.command('test_key',{vk:0x1b,injected:true,extra:0});
   assert.equal(remote.paused,true,'Unmarked remote Esc must stop');assert.equal(remote.cancelled,true);
   assert.equal(remote.uiWindowCount,0);
   await control.command('test_key',{vk:0x1b,injected:true,extra:0,down:false});
   await control.end();await control.resumeOperation();await control.begin();
-  await control.command('configure',{stopShortcut:'Ctrl+Alt+K'});
+  await control.command('configure',{physicalEscOnly:true,stopShortcut:'Ctrl+Alt+K'});
   await control.command('test_key',{vk:0x11,injected:true,extra:0});
   await control.command('test_key',{vk:0x12,injected:true,extra:0});
   const shortcut=await control.command('test_key',{vk:0x4b,injected:true,extra:0});

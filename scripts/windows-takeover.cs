@@ -834,6 +834,13 @@ namespace DshTakeover {
       }
       return 0x44534857u;
     }
+    internal volatile bool PhysicalEscOnly;
+    internal bool PassThrough(int vk, uint flags, UIntPtr extra) {
+      // Ignore both edges before changing physicalDown or swallowed. Some
+      // remote keyboards also set LLKHF_INJECTED, so this is opt-in.
+      const uint injected = 0x10u | 0x02u;
+      return (PhysicalEscOnly && vk == 0x1B && (flags & injected) != 0) || OwnInput(flags, extra);
+    }
     internal static bool OwnInput(uint flags, UIntPtr extra){return (flags&0x10u)!=0&&(flags&0x02u)==0&&extra.ToUInt64()==(ulong)InputMarker;}
     readonly Native.Hook callback;
     readonly EventWaitHandle available;
@@ -867,7 +874,7 @@ namespace DshTakeover {
     IntPtr OnKey(int code,IntPtr message,IntPtr data){
       if(code>=0){int kind=message.ToInt32();if(kind==0x100||kind==0x104||kind==0x101||kind==0x105){
         var key=(Native.Key)Marshal.PtrToStructure(data,typeof(Native.Key));
-        if(handle((int)key.vk,OwnInput(key.flags,key.extra),kind==0x100||kind==0x104))return new IntPtr(1);
+        if(handle((int)key.vk,PassThrough((int)key.vk,key.flags,key.extra),kind==0x100||kind==0x104))return new IntPtr(1);
       }}
       return Native.CallNextHookEx(hook,code,message,data);
     }
@@ -1561,6 +1568,7 @@ namespace DshTakeover {
         } else if (action == "begin" || action == "preview") {
           if (paused) throw new InvalidOperationException("COMPUTER_USE_STOPPED_BY_USER");
           string prevShortcut = stopShortcut;
+          keyboard.PhysicalEscOnly = Get(command, "physicalEscOnly", keyboard.PhysicalEscOnly);
           ConfigureShortcut(Get(command, "stopShortcut", stopShortcut));
           bool nextIndicator = Get(command, "indicatorEnabled", true);
           ConfigureVisibility(Get(command,"remoteIndicatorVisible",true));
@@ -1749,6 +1757,7 @@ namespace DshTakeover {
           Thread.Sleep(Get(command,"milliseconds",500));
         } else if (action == "configure") {
           string prevShortcut = stopShortcut;
+          keyboard.PhysicalEscOnly = Get(command, "physicalEscOnly", keyboard.PhysicalEscOnly);
           ConfigureShortcut(Get(command, "stopShortcut", ""));
           stopHintOn = Get(command, "indicatorStopHint", stopHintOn);
           ConfigureVisibility(Get(command,"remoteIndicatorVisible",remoteVisible));
@@ -1784,7 +1793,7 @@ namespace DshTakeover {
           uint flags=(uint)Get<long>(command,"flags",injected?0x10L:0L);
           ulong extra=(ulong)Get<long>(command,"extra",injected?(long)(ulong)KeyboardWatch.InputMarker:0L);
           object systemDown; testSystemDown = command.TryGetValue("systemDown", out systemDown) && systemDown != null ? (bool?)Convert.ToBoolean(systemDown) : null;
-          consumed = HandleKey(Get(command, "vk", 0), KeyboardWatch.OwnInput(flags,new UIntPtr(extra)), Get(command, "down", true));
+          consumed = HandleKey(Get(command, "vk", 0), keyboard.PassThrough(Get(command, "vk", 0),flags,new UIntPtr(extra)), Get(command, "down", true));
         } else if (action == "test_ime" && testMode) {
           object native; testIme = command.TryGetValue("native", out native) && native != null ? (bool?)Convert.ToBoolean(native) : null;
           object cand; if (command.TryGetValue("candidateVisible", out cand)) testImeCandidate = cand != null ? (bool?)Convert.ToBoolean(cand) : null;
