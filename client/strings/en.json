@@ -451,8 +451,6 @@
   "updateNoticeBody": "We suggest updating to v{version} or later.",
   "updateNoticeLater": "Remind me in 7 days",
   "updateNoticeView": "View update",
-  "updateMenuTitle": "New version v{version} available",
-  "updateInstallNow": "Update now",
   "updateAutoGuide": "Install new versions when DSH starts.",
   "updateAutoEnable": "Auto-update",
   "updateAutoEnabled": "Auto-update on",

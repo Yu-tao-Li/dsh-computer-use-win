@@ -556,8 +556,8 @@ window.__ModuleLoader__.load({
       return parts.every(p=>SHORTCUT_MODS.includes(p))&&new Set(parts).size===parts.length&&SHORTCUT_KEY_RE.test(key);
     }
     const css=`
-      [data-wincu-settings]{--wcu-card:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-2,Canvas));--wcu-card-stroke:var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l4,rgba(128,128,128,.34)));--wcu-card-edge:color-mix(in srgb,var(--wcu-card-stroke) 64%,transparent);--wcu-card-shadow:0 1px 2px rgba(15,23,42,.04);--wcu-sunken:var(--dsw-alias-bg-module-platform,color-mix(in srgb,var(--wcu-fg) 4%,var(--wcu-card)));--wcu-control:var(--dsw-alias-bg-layer-1,Canvas);--wcu-fg:var(--dsw-alias-label-primary,CanvasText);--wcu-muted:var(--dsw-alias-label-secondary,#61666b);--wcu-subtle:var(--dsw-alias-label-tertiary,#81858c);--wcu-line:var(--dsw-alias-border-l2,rgba(128,128,128,.2));--wcu-soft-line:color-mix(in srgb,var(--wcu-line) 74%,transparent);--wcu-line-strong:var(--dsw-alias-border-l3,rgba(128,128,128,.3));--wcu-art-edge:color-mix(in srgb,var(--wcu-line) 72%,transparent);--wcu-art-hi:rgba(255,255,255,.72);--wcu-hover:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.1));--wcu-accent:var(--dsw-alias-state-business-primary,#4176e6);--wcu-link:var(--dsw-alias-label-link,#2563eb);--wcu-ok:var(--dsw-alias-state-success-primary,#156f40);--wcu-warn:var(--dsw-alias-state-warning-primary,#8a4b00);--wcu-err:var(--dsw-alias-state-error-primary,#b92b2b);--wcu-primary:var(--dsw-alias-button-primary-fill,#0f1115);--wcu-primary-fg:var(--dsw-alias-label-primary-foreground,#fff);--wcu-selected:var(--dsw-static-neutral-bluish-400,#adb2b8);--wcu-tip-bg:var(--dsw-alias-tooltip-bg,#2b2f36);--wcu-tip-fg:#fff;--wcu-upd-btn-bg:#edf4ff;--wcu-upd-btn-hover:#e0ecff;--wcu-upd-btn-fg:#315e9e;--wcu-upd-btn-border:#ccdcf4;--wcu-upd-panel:#fff;--wcu-upd-text:#202124;--wcu-upd-neutral-bg:#fafbfc;--wcu-upd-neutral-fg:#4c5564;--wcu-upd-neutral-border:#d8dbe1;color:var(--wcu-fg);font:14px/1.55 var(--dsw-font-family,-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif);max-width:560px;list-style:none;box-sizing:border-box;margin:0;padding:0 0 12px}
-      body[data-ds-dark-theme] [data-wincu-settings]{--wcu-muted:var(--dsw-alias-label-secondary,#c0c1c6);--wcu-subtle:var(--dsw-alias-label-tertiary,#b2b3b9);--wcu-card-edge:rgba(255,255,255,.09);--wcu-card-shadow:0 1px 3px rgba(0,0,0,.26),inset 0 .5px 0 rgba(255,255,255,.045);--wcu-soft-line:rgba(255,255,255,.075);--wcu-art-edge:rgba(255,255,255,.095);--wcu-art-hi:rgba(255,255,255,.05);--wcu-link:var(--dsw-alias-label-link,#71a7ff);--wcu-ok:var(--dsw-alias-state-success-primary,#4ade80);--wcu-warn:var(--dsw-alias-state-warning-primary,#fbbf24);--wcu-err:var(--dsw-alias-state-error-primary,#f87171);--wcu-upd-btn-bg:#303c50;--wcu-upd-btn-hover:#394b66;--wcu-upd-btn-fg:#b2cef7;--wcu-upd-btn-border:#485e7c;--wcu-upd-panel:#303033;--wcu-upd-text:#f4f4f5;--wcu-upd-neutral-bg:#363639;--wcu-upd-neutral-fg:#e2e3e7;--wcu-upd-neutral-border:#55565c;}
+      [data-wincu-settings]{--wcu-card:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-2,Canvas));--wcu-card-stroke:var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l4,rgba(128,128,128,.34)));--wcu-card-edge:color-mix(in srgb,var(--wcu-card-stroke) 64%,transparent);--wcu-card-shadow:0 1px 2px rgba(15,23,42,.04);--wcu-sunken:var(--dsw-alias-bg-module-platform,color-mix(in srgb,var(--wcu-fg) 4%,var(--wcu-card)));--wcu-control:var(--dsw-alias-bg-layer-1,Canvas);--wcu-fg:var(--dsw-alias-label-primary,CanvasText);--wcu-muted:var(--dsw-alias-label-secondary,#61666b);--wcu-subtle:var(--dsw-alias-label-tertiary,#81858c);--wcu-line:var(--dsw-alias-border-l2,rgba(128,128,128,.2));--wcu-soft-line:color-mix(in srgb,var(--wcu-line) 74%,transparent);--wcu-line-strong:var(--dsw-alias-border-l3,rgba(128,128,128,.3));--wcu-art-edge:color-mix(in srgb,var(--wcu-line) 72%,transparent);--wcu-art-hi:rgba(255,255,255,.72);--wcu-hover:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.1));--wcu-accent:var(--dsw-alias-state-business-primary,#4176e6);--wcu-link:var(--dsw-alias-label-link,#2563eb);--wcu-ok:var(--dsw-alias-state-success-primary,#156f40);--wcu-warn:var(--dsw-alias-state-warning-primary,#8a4b00);--wcu-err:var(--dsw-alias-state-error-primary,#b92b2b);--wcu-primary:var(--dsw-alias-button-primary-fill,#0f1115);--wcu-primary-fg:var(--dsw-alias-label-primary-foreground,#fff);--wcu-selected:var(--dsw-static-neutral-bluish-400,#adb2b8);--wcu-tip-bg:var(--dsw-alias-tooltip-bg,#2b2f36);--wcu-tip-fg:#fff;--wcu-upd-btn-bg:#edf4ff;--wcu-upd-btn-hover:#e0ecff;--wcu-upd-btn-fg:#315e9e;--wcu-upd-btn-border:#ccdcf4;color:var(--wcu-fg);font:14px/1.55 var(--dsw-font-family,-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif);max-width:560px;list-style:none;box-sizing:border-box;margin:0;padding:0 0 12px}
+      body[data-ds-dark-theme] [data-wincu-settings]{--wcu-muted:var(--dsw-alias-label-secondary,#c0c1c6);--wcu-subtle:var(--dsw-alias-label-tertiary,#b2b3b9);--wcu-card-edge:rgba(255,255,255,.09);--wcu-card-shadow:0 1px 3px rgba(0,0,0,.26),inset 0 .5px 0 rgba(255,255,255,.045);--wcu-soft-line:rgba(255,255,255,.075);--wcu-art-edge:rgba(255,255,255,.095);--wcu-art-hi:rgba(255,255,255,.05);--wcu-link:var(--dsw-alias-label-link,#71a7ff);--wcu-ok:var(--dsw-alias-state-success-primary,#4ade80);--wcu-warn:var(--dsw-alias-state-warning-primary,#fbbf24);--wcu-err:var(--dsw-alias-state-error-primary,#f87171);--wcu-upd-btn-bg:#303c50;--wcu-upd-btn-hover:#394b66;--wcu-upd-btn-fg:#b2cef7;--wcu-upd-btn-border:#485e7c;}
       [data-wincu-settings] *{box-sizing:border-box}
       [data-wincu-settings] h2{font-size:17px;line-height:1.4;font-weight:600;letter-spacing:-.015em;margin:0}
       [data-wincu-settings] h3{font-size:14.5px;line-height:22px;font-weight:600;letter-spacing:-.01em;margin:0}
@@ -572,9 +572,10 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-update a.wcu-update-link{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 10px;border:1px solid var(--wcu-upd-btn-border);border-radius:var(--dsw-radius-sm,8px);background:var(--wcu-upd-btn-bg);color:var(--wcu-upd-btn-fg);font-size:12px;font-weight:400;text-decoration:none}
       [data-wincu-settings] .wcu-update a.wcu-update-link:hover{background:var(--wcu-upd-btn-hover);text-decoration:none}
       [data-wincu-settings] .wcu-update button.wcu-update-highlight svg,[data-wincu-settings] .wcu-update a.wcu-update-link svg{width:13px;height:13px;flex:none;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
-      [data-wincu-settings] .wcu-update-menu{position:fixed;inset:auto;z-index:1000;box-sizing:border-box;width:max-content;min-width:min(246px,calc(100vw - 24px));max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);overflow:auto;margin:0;padding:14px;background:var(--wcu-upd-panel);color:var(--wcu-upd-text);border:1px solid var(--wcu-soft-line);border-radius:13px;box-shadow:0 6px 24px #0002,0 1px 4px #0001;text-align:left;white-space:normal;overflow-wrap:anywhere;font-size:14px;line-height:20px}
-      [data-wincu-settings] .wcu-update-actions{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:8px;margin-top:12px}
-      @media(max-width:320px){[data-wincu-settings] .wcu-update-actions{grid-auto-flow:row}}
+      [data-wincu-settings] .wcu-update-auto-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;padding-top:10px;border-top:.5px solid var(--wcu-line);font-size:12px;line-height:1.5;color:var(--wcu-muted)}
+      [data-wincu-settings] .wcu-update-auto-row>span{min-width:0}
+      [data-wincu-settings] .wcu-update-auto-row [data-tone=error]{color:var(--wcu-err)}
+      [data-wincu-settings] dialog.wcu-dialog .wcu-update-auto-row{margin-top:14px;padding-top:12px}
       [data-wincu-settings] .wcu-update a:not(.wcu-update-link){color:var(--wcu-link);text-decoration:none;white-space:nowrap}
       [data-wincu-settings] .wcu-update a:not(.wcu-update-link):hover{text-decoration:underline}
       [data-wincu-settings] dialog.wcu-dialog{box-sizing:border-box;width:min(380px,calc(100vw - 32px));margin:auto;padding:20px 20px 16px;border:.5px solid var(--wcu-card-stroke);border-radius:var(--dsw-radius-xl,16px);background:var(--wcu-control);color:var(--wcu-fg);box-shadow:0 16px 48px rgba(0,0,0,.22)}
@@ -660,13 +661,11 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] button.wcu-primary{background:var(--wcu-primary);border-color:transparent;color:var(--wcu-primary-fg)}
       [data-wincu-settings] button.wcu-primary:hover:enabled{background:var(--wcu-primary);opacity:.86}
       [data-wincu-settings] button.wcu-small{height:28px;padding:0 10px;font-size:12px;border-radius:var(--dsw-radius-sm,8px)}
-      [data-wincu-settings] .wcu-update button.wcu-update-highlight,[data-wincu-settings] .wcu-update-actions button{gap:4px;background:var(--wcu-upd-btn-bg);border:1px solid var(--wcu-upd-btn-border);color:var(--wcu-upd-btn-fg);font-weight:400;transition:none}
-      [data-wincu-settings] .wcu-update-actions button{height:30px;padding:0 5px;font-size:12px;border-radius:var(--dsw-radius-sm,8px)}
-      [data-wincu-settings] .wcu-update-actions [data-wincu-update-confirm]{background:var(--wcu-upd-neutral-bg);border-color:var(--wcu-upd-neutral-border);color:var(--wcu-upd-neutral-fg)}
-      [data-wincu-settings] .wcu-update button.wcu-update-highlight:hover:enabled,[data-wincu-settings] .wcu-update-actions [data-wincu-enable-auto-update]:hover:enabled{background:var(--wcu-upd-btn-hover);color:var(--wcu-upd-btn-fg)}
-      [data-wincu-settings] .wcu-update-actions [data-wincu-update-confirm]:hover:enabled{background:color-mix(in srgb,var(--wcu-upd-neutral-fg) 8%,var(--wcu-upd-neutral-bg))}
-      [data-wincu-settings] .wcu-update-actions [data-wincu-auto-update-enabled]{opacity:1;cursor:default}
-      [data-wincu-settings] .wcu-update-actions button:focus-visible{outline:2px solid var(--wcu-upd-btn-fg);outline-offset:1px}
+      [data-wincu-settings] .wcu-update button.wcu-update-highlight,[data-wincu-settings] .wcu-update-auto-row button.wcu-update-auto-btn{gap:4px;background:var(--wcu-upd-btn-bg);border:1px solid var(--wcu-upd-btn-border);color:var(--wcu-upd-btn-fg);font-weight:400;transition:none}
+      [data-wincu-settings] .wcu-update-auto-row button.wcu-update-auto-btn{flex:none}
+      [data-wincu-settings] .wcu-update button.wcu-update-highlight:hover:enabled,[data-wincu-settings] .wcu-update-auto-row button.wcu-update-auto-btn:hover:enabled{background:var(--wcu-upd-btn-hover);color:var(--wcu-upd-btn-fg);border-color:var(--wcu-upd-btn-border)}
+      [data-wincu-settings] .wcu-update-auto-row button.wcu-update-auto-btn[data-wincu-auto-update-enabled]{opacity:1;cursor:default}
+      [data-wincu-settings] .wcu-update button.wcu-update-highlight:focus-visible,[data-wincu-settings] .wcu-update-auto-row button.wcu-update-auto-btn:focus-visible{outline:2px solid var(--wcu-upd-btn-fg);outline-offset:1px}
       [data-wincu-settings] button:disabled,[data-wincu-settings] input:disabled,[data-wincu-settings] fieldset:disabled{opacity:.4;cursor:not-allowed}
       [data-wincu-settings] .wcu-control:focus-visible,[data-wincu-settings] button:focus-visible,[data-wincu-settings] input:focus-visible,[data-wincu-settings] summary:focus-visible{outline:2px solid var(--wcu-accent);outline-offset:2px}
       [data-wincu-settings] .wcu-reset-row{display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:6px;margin:10px 0 0;font-size:12px;color:var(--wcu-muted)}
@@ -4321,9 +4320,17 @@ window.__ModuleLoader__.load({
       }catch{}
       return null;
     }
-    const updateStore={state:{phase:'idle'},listeners:new Set(),
+    const updateStore={state:{phase:'idle',autoUpdateSaving:false,autoUpdateGuide:'idle',autoUpdateError:null},listeners:new Set(),
       set(patch){this.state={...this.state,...patch};for(const listener of [...this.listeners])listener();},
       subscribe(listener){this.listeners.add(listener);return ()=>this.listeners.delete(listener);}};
+    // Tracks queued or in-flight saves touching updateCheck/autoUpdate across
+    // SettingsCard remounts so Restart/Refresh never races an unfinished save.
+    let autoUpdateTxCount=0,autoUpdateGuideSeq=0;
+    const touchesAutoUpdate=obj=>Boolean(obj&&('updateCheck' in obj||'autoUpdate' in obj));
+    function bumpAutoUpdateTx(delta){
+      autoUpdateTxCount=Math.max(0,autoUpdateTxCount+delta);
+      updateStore.set({autoUpdateSaving:autoUpdateTxCount>0});
+    }
     async function requestJson(url,{method='GET',body,timeoutMs=10000,headers={}}={}){
       const controller=typeof AbortController==='function'?new AbortController():undefined;
       const timer=controller&&setTimeout(()=>controller.abort(),timeoutMs);
@@ -4639,7 +4646,8 @@ window.__ModuleLoader__.load({
       const restartRequired=operation.outcome?.restartRequired===true;
       // The dialog answers a click on Update; an update at startup leaves
       // the word Updated and the restart button beside the title.
-      updateStore.set({phase:'updated',installed:operation.installedVersion,percent:null,stage:null,bytes:null,stoppable:false,stopping:false,restartRequired,refreshRequired:operation.outcome?.refreshRequired===true,dialog:!auto,restartFailed:false});
+      const keepGuide=updateStore.state.autoUpdateGuide==='saving';
+      updateStore.set({phase:'updated',installed:operation.installedVersion,percent:null,stage:null,bytes:null,stoppable:false,stopping:false,restartRequired,refreshRequired:operation.outcome?.refreshRequired===true,dialog:!auto,restartFailed:false,...(keepGuide?{}:{autoUpdateGuide:'idle',autoUpdateError:null})});
       if(restartRequired)await probeRestart();
     }
     // auto: started at DSH start by Auto-update (startupUpdate).
@@ -4648,7 +4656,8 @@ window.__ModuleLoader__.load({
       if(state.source!=='npm'||state.checking||!['available','failed'].includes(state.phase))return;
       const before=state.installed,run={stop:false,wake:null,before,auto};
       updateRun=run;
-      updateStore.set({phase:'updating',percent:null,failure:null,waiting:null,stage:'prepare',bytes:null,stoppable:true,stopping:false,stopLate:false,stopUnsupported:false,notice:null,restartVia:undefined});
+      const keepGuide=state.autoUpdateGuide==='saving';
+      updateStore.set({phase:'updating',percent:null,failure:null,waiting:null,stage:'prepare',bytes:null,stoppable:true,stopping:false,stopLate:false,stopUnsupported:false,notice:null,restartVia:undefined,...(keepGuide?{}:{autoUpdateGuide:'idle',autoUpdateError:null})});
       try{
         const [found,target]=await Promise.all([installedPackage({fresh:true}),latestNpmVersion()]);
         if(run.stop)return showStoppedUpdate(before);
@@ -4704,38 +4713,29 @@ window.__ModuleLoader__.load({
     const quoteActivity=(t,value)=>{const tpl=typeof t==='function'?t('activityQuotedValue'):'';return typeof tpl==='string'&&tpl.includes('{value}')?fill(tpl,{value}):'\u300c'+value+'\u300d';};
     const UPDATE_STALE_MS=6*60*60*1000;
     const updateResultMs=()=>Number.isFinite(globalThis.__wcuUpdateResultMs)?globalThis.__wcuUpdateResultMs:4000;
-    // Only explicit confirmation starts installation. Browsing the menu never writes.
-    function UpdateMenu({t,state,arrow,autoUpdateOn,onEnableAutoUpdate}){
-      const anchor=React.useRef(null),menu=React.useRef(null);
-      const [open,setOpen]=React.useState(false);
-      React.useLayoutEffect(()=>{
-        if(!open)return;
-        const el=menu.current,button=anchor.current;
-        // The settings page may itself be inside a dialog with a scrolling body.
-        el.showPopover?.();
-        const rect=button.getBoundingClientRect(),view=document.documentElement;
-        const x=Math.min(rect.right-el.offsetWidth,view.clientWidth-el.offsetWidth-12);
-        const y=rect.bottom+7+el.offsetHeight<=view.clientHeight-12?rect.bottom+7:rect.top-el.offsetHeight-7;
-        Object.assign(el.style,{left:Math.max(12,x)+'px',top:Math.max(12,y)+'px'});
-        const close=()=>setOpen(false);
-        const outside=e=>{const path=e.composedPath();if(!path.includes(el)&&!path.includes(button))close();};
-        const escape=e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();button.focus({preventScroll:true});}};
-        const events={pointerdown:outside,focusin:outside,keydown:escape,scroll:outside,resize:close};
-        for(const [name,fn] of Object.entries(events))window.addEventListener(name,fn,true);
-        return ()=>{
-          for(const [name,fn] of Object.entries(events))window.removeEventListener(name,fn,true);
-          el.hidePopover?.();
-        };
-      },[open]);
-      return h(React.Fragment,null,
-        h('button',{ref:anchor,type:'button',className:'wcu-small wcu-update-highlight','data-wincu-update-now':true,disabled:state.checking,title:fill(t('updateAvailable'),{version:state.latest}),'aria-expanded':open,onClick:()=>setOpen(v=>!v)},arrow,t('updateNow')),
-        open&&h('div',{ref:menu,popover:'manual',className:'wcu-update-menu','data-wincu-update-menu':true,role:'group','aria-label':t('updateNow')},
-          h('strong',null,fill(t('updateMenuTitle'),{version:state.latest})),
-          h('div',{className:'wcu-update-actions'},
-            (autoUpdateOn||onEnableAutoUpdate)&&h('button',{type:'button',title:t('updateAutoGuide'),disabled:autoUpdateOn,'data-wincu-auto-update-enabled':autoUpdateOn||undefined,'data-wincu-enable-auto-update':!autoUpdateOn||undefined,onClick:onEnableAutoUpdate},t(autoUpdateOn?'updateAutoEnabled':'updateAutoEnable')),
-            h('button',{type:'button','data-wincu-update-confirm':true,disabled:state.checking,onClick:()=>{setOpen(false);void startUpdate();}},t('updateInstallNow')))));
+    // Shown inside the update progress card and completion dialog when auto-update
+    // is off (or being saved / confirmed by this CTA), so Update stays 1 click.
+    function AutoUpdateGuideRow({t,state,guide,busy=false}){
+      const canEdit=Boolean(guide?.canEdit&&guide?.onEnable);
+      const savedOn=Boolean(guide?.saved);
+      const guideState=state.autoUpdateGuide||'idle';
+      const saving=guideState==='saving'||Boolean(state.autoUpdateSaving&&!savedOn);
+      const showConfirmed=guideState==='confirmed'&&savedOn;
+      const error=state.autoUpdateError||null;
+      if(!canEdit)return null;
+      if(!saving&&!showConfirmed&&savedOn)return null;
+      const label=saving?t('saving'):showConfirmed?t('updateAutoEnabled'):t('updateAutoEnable');
+      return h('div',{className:'wcu-update-auto-row','data-wincu-auto-update-guide':true},
+        error&&!saving&&!showConfirmed
+          ?h('span',{role:'alert','data-tone':'error','data-wincu-auto-update-error':true},error)
+          :h('span',null,t('updateAutoGuide')),
+        h('button',{type:'button',className:'wcu-small wcu-update-auto-btn',disabled:saving||showConfirmed||busy,
+          'data-wincu-auto-update-saving':saving||undefined,
+          'data-wincu-auto-update-enabled':showConfirmed||undefined,
+          'data-wincu-enable-auto-update':(!saving&&!showConfirmed)||undefined,
+          onClick:()=>{if(!saving&&!showConfirmed&&!busy)void guide.onEnable();}},label));
     }
-    function UpdateInline({t,autoCheck=true,autoUpdateOn,onEnableAutoUpdate}){
+    function UpdateInline({t,autoCheck=true,autoUpdateGuide}){
       const state=React.useSyncExternalStore(listener=>updateStore.subscribe(listener),()=>updateStore.state);
       // What a check the user asked for found, shown for a moment before the
       // button returns; null when nothing was asked.
@@ -4761,7 +4761,7 @@ window.__ModuleLoader__.load({
       }
       const updateArrow=()=>h('svg',{viewBox:'0 0 16 16','aria-hidden':true},h('path',{d:'M8 2.5v8m0 0l-3-3m3 3l3-3M3 13h10'}));
       if(state.phase==='available')return wrap('available',state.source!=='help'
-        ?h(UpdateMenu,{key:state.latest,t,state,arrow:updateArrow(),autoUpdateOn,onEnableAutoUpdate})
+        ?h('button',{key:state.latest,type:'button',className:'wcu-small wcu-update-highlight','data-wincu-update-now':true,disabled:state.checking,title:fill(t('updateAvailable'),{version:state.latest}),onKeyDown:e=>{if(e.repeat&&(e.key==='Enter'||e.key===' '))e.preventDefault();},onClick:()=>{void startUpdate();}},updateArrow(),t('updateNow'))
         :h('a',{key:'update-help',className:'wcu-update-link',href:t('updateHelpUrl'),target:'_blank',rel:'noopener noreferrer',title:fill(t('updateAvailable'),{version:state.latest})+' · '+t('updateHow'),'data-wincu-update-help':true},updateArrow(),t('updateNow')));
       if(state.phase==='updating')return wrap('',h('span',{className:'wcu-spinner','aria-hidden':true}),h('span',null,t('updateRunning')+(state.percent!=null?' '+state.percent+'%':'')));
       // What finishes it comes from the operation: a restart, a page reload, or
@@ -4771,8 +4771,8 @@ window.__ModuleLoader__.load({
       if(state.phase==='updated')return h(React.Fragment,null,
         wrap('success',h('span',{title:fill(t('updateDoneTitle'),{version:state.installed})},t('updateDone')),
           state.restartRequired&&small(t(state.restarting?'updateRestartingShort':'updateRestartPending'),{'data-wincu-update-reminder':true,'data-wincu-update-restart':state.restartVia?true:undefined,disabled:state.restarting,onClick:()=>updateStore.set({dialog:true})}),
-          !state.restartRequired&&state.refreshRequired&&small(t('updateRefresh'),{'data-wincu-update-refresh':true,onClick:refreshAfterUpdate})),
-        state.dialog?h(UpdateDialog,{t,state}):null);
+          !state.restartRequired&&state.refreshRequired&&small(t('updateRefresh'),{'data-wincu-update-refresh':true,disabled:Boolean(state.autoUpdateSaving),onClick:()=>{if(!state.autoUpdateSaving)refreshAfterUpdate();}})),
+        state.dialog?h(UpdateDialog,{t,state,autoUpdateGuide}):null);
       if(state.phase==='failed'){
         const code=state.failure?.code;
         return wrap('error',h('span',null,t(code==='OPERATION_BUSY'?'updateBusy':code==='UPDATE_STATUS_UNKNOWN'?'updateUnconfirmed':'updateFailed')),
@@ -4823,13 +4823,13 @@ window.__ModuleLoader__.load({
     function dismissUpdateConfirmation(){
       const receipt=updateReceipt();
       if(receipt)updateReceipt({...receipt,dismissed:true});
-      updateStore.set({dialog:false});
+      updateStore.set({dialog:false,...(updateStore.state.autoUpdateGuide==='saving'?{}:{autoUpdateGuide:'idle',autoUpdateError:null})});
     }
     function refreshAfterUpdate(){
       dismissUpdateConfirmation();
       try{window.location.reload();}catch{}
     }
-    function UpdateDialog({t,state}){
+    function UpdateDialog({t,state,autoUpdateGuide}){
       const ref=React.useRef(null),safeButton=React.useRef(null);
       React.useEffect(()=>{
         const node=ref.current;if(!node)return;
@@ -4843,19 +4843,25 @@ window.__ModuleLoader__.load({
       const probing=state.restartRequired&&state.restartVia===undefined;
       const oneClick=state.restartRequired&&state.restartVia&&!state.restartFailed;
       const kind=probing?'checking':oneClick?(state.restarting?'restarting':'restart'):state.restartRequired?(state.restartFailed?'failed':'manual'):state.refreshRequired?'refresh':'done';
+      React.useEffect(()=>{
+        const node=ref.current;
+        if(node&&node.open&&!node.contains(document.activeElement))safeButton.current?.focus({preventScroll:true});
+      },[kind]);
+      const savingAuto=Boolean(state.autoUpdateSaving);
       const body=oneClick?t(state.restarting?'updateRestarting':'updateDialogRestart')
         :state.restartRequired?(state.restartFailed?t('updateRestartFailed')+' ':'')+t(state.runtime==='web'?'updateRestartWeb':'updateRestartDesktop')
         :t(state.refreshRequired?'updateDialogRefresh':'updateDialogReady');
       const later=()=>button(t('updateLater'),{key:'later',ref:safeButton,disabled:state.restarting,onClick:dismiss});
       const actions=probing?[later()]:oneClick?[later(),
-          button(t(state.restarting?'updateRestartingShort':'updateRestartNow'),{key:'now',className:'wcu-small wcu-primary','data-wincu-update-restart-now':true,disabled:state.restarting,onClick:()=>{void restartNow();}})]
-        :kind==='refresh'?[later(),button(t('updateRefresh'),{key:'refresh',className:'wcu-small wcu-primary',onClick:refreshAfterUpdate})]
+          button(t(state.restarting?'updateRestartingShort':'updateRestartNow'),{key:'now',className:'wcu-small wcu-primary','data-wincu-update-restart-now':true,disabled:state.restarting||savingAuto,onClick:()=>{if(!savingAuto)void restartNow();}})]
+        :kind==='refresh'?[later(),button(t('updateRefresh'),{key:'refresh',className:'wcu-small wcu-primary','data-wincu-update-dialog-refresh':true,disabled:savingAuto,onClick:()=>{if(!savingAuto)refreshAfterUpdate();}})]
         :[button(t('reportOk'),{key:'ok',ref:safeButton,className:'wcu-small wcu-primary',onClick:dismiss})];
       return h('dialog',{ref,className:'wcu-dialog',role:'dialog','aria-modal':true,'data-wincu-update-dialog':kind,'aria-labelledby':'wcu-update-dialog-title','aria-describedby':'wcu-update-dialog-body',
         onKeyDown:event=>{if(event.key==='Tab')event.stopPropagation();if(event.key==='Escape'){event.preventDefault();event.stopPropagation();if(!state.restarting)dismiss();}}},
         h('p',{id:'wcu-update-dialog-title',className:'wcu-dialog-title'},fill(t('updateDoneTitle'),{version:state.installed})),
         h('p',{id:'wcu-update-dialog-body',className:'wcu-dialog-body',role:kind==='restarting'||kind==='failed'?'status':undefined},body),
-        h('div',{className:'wcu-dialog-actions'},...actions));
+        h('div',{className:'wcu-dialog-actions'},...actions),
+        h(AutoUpdateGuideRow,{t,state,guide:autoUpdateGuide,busy:state.restarting}));
     }
     function ReportButton({t}){
       const [state,setState]=React.useState({phase:'idle',dialog:null});
@@ -4889,7 +4895,7 @@ window.__ModuleLoader__.load({
     // While an update runs: the step it is on, a bar (bytes while the package
     // downloads, moving otherwise), and Stop update until pnpm starts
     // replacing the plugin's files.
-    function UpdateProgress({t,state}){
+    function UpdateProgress({t,state,autoUpdateGuide}){
       const stage=state.waiting==='busy'?'busy':state.stage||'prepare';
       const text=t({busy:'updateBusyWaiting',check:'updateStageCheck',prepare:'updateStagePrepare',resolve:'updateStageResolve',download:'updateStageDownload',install:'updateStageInstall'}[stage]||'updateRunning');
       const bytes=stage==='download'?state.bytes:null;
@@ -4900,7 +4906,8 @@ window.__ModuleLoader__.load({
         h('div',{className:'wcu-progress',role:'progressbar','aria-label':text,...(bytes?{'aria-valuemin':0,'aria-valuemax':100,'aria-valuenow':state.percent??0,'data-determinate':true}:{})},
           h('span',{style:bytes?{width:(state.percent??0)+'%'}:undefined})),
         state.stopLate?h('p',{className:'wcu-update-progress-note','data-wincu-update-stop-late':true},t('updateStopLate')):null,
-        state.stopUnsupported?h('p',{className:'wcu-update-progress-note','data-wincu-update-stop-unsupported':true},t('updateStopUnsupported')):null);
+        state.stopUnsupported?h('p',{className:'wcu-update-progress-note','data-wincu-update-stop-unsupported':true},t('updateStopUnsupported')):null,
+        h(AutoUpdateGuideRow,{t,state,guide:autoUpdateGuide}));
     }
     const REMINDER_KEY='dsh-computer-use-win.update-reminder.v1';
     let snoozed=null;
@@ -4930,12 +4937,12 @@ window.__ModuleLoader__.load({
           h('button',{type:'button',className:'wcu-small','data-wincu-notice-later':true,onClick:later},t('updateNoticeLater')),
           state.source==='npm'&&h('button',{type:'button',className:'wcu-small','data-wincu-notice-view':true,onClick:()=>{
             const trigger=dialog.current.closest('[data-wincu-settings]')?.querySelector('[data-wincu-update-now]');
-            dialog.current.close();later();trigger?.focus({preventScroll:true});trigger?.click();
+            dialog.current.close();later();trigger?.focus({preventScroll:true});
           }},t('updateNoticeView'))));
     }
-    function UpdateNote({t,allowReminder}){
+    function UpdateNote({t,allowReminder,autoUpdateGuide}){
       const state=React.useSyncExternalStore(listener=>updateStore.subscribe(listener),()=>updateStore.state);
-      if(state.phase==='updating')return h(UpdateProgress,{t,state});
+      if(state.phase==='updating')return h(UpdateProgress,{t,state,autoUpdateGuide});
       if(state.phase==='available'&&state.notice?.kind==='stopped')return h('p',{className:'wcu-update-note','data-wincu-update-note':'stopped',role:'status'},fill(t('updateStopped'),{version:state.notice.version??PLUGIN_VERSION}));
       if(allowReminder&&state.phase==='available'&&!state.checking&&!state.notice&&state.advisory&&compareVersions(state.installed,state.advisory.below)<0)
         return h(UpdateReminder,{t,state});
@@ -5019,7 +5026,7 @@ window.__ModuleLoader__.load({
       const view={...saved,...pending,...held};
       const viewRef=React.useRef(view);viewRef.current=view;
       const hostSave=React.useRef(savePatch);hostSave.current=savePatch;
-      const queue=React.useRef({patch:{},note:undefined,timer:0,chain:Promise.resolve(),running:0});
+      const queue=React.useRef({patch:{},note:undefined,timer:0,chain:Promise.resolve(),running:0,autoQueued:false});
       const statusTimer=React.useRef(0);
       const showStatus=(next,ms)=>{clearTimeout(statusTimer.current);setStatus(next);if(ms)statusTimer.current=setTimeout(()=>setStatus(null),ms);};
       const fail=text=>showStatus({tone:'error',text},10000);
@@ -5028,35 +5035,49 @@ window.__ModuleLoader__.load({
       // save is tried once more against the host's current revision.
       const flush=()=>{
         const q=queue.current;clearTimeout(q.timer);q.timer=0;
-        const patch=q.patch,note=q.note;q.patch={};q.note=undefined;
-        if(!Object.keys(patch).length)return q.chain;
+        const patch=q.patch,note=q.note,hadQueuedAuto=q.autoQueued;q.patch={};q.note=undefined;q.autoQueued=false;
+        if(!Object.keys(patch).length){if(hadQueuedAuto)bumpAutoUpdateTx(-1);return q.chain;}
+        const trackAuto=hadQueuedAuto||touchesAutoUpdate(patch);
+        if(trackAuto&&!hadQueuedAuto)bumpAutoUpdateTx(1);
         q.running++;
         showStatus({tone:'saving',text:t('saving')});
         q.chain=q.chain.then(async()=>{
-          const sent={...patch},stored=scope.getSnapshot().value??{};
-          // A new explicit opt-out must survive the next startup, even on a fresh profile.
-          if(sent.chatDefault==='off'&&stored.chatDefaultMigrated===false&&supportsSetting('chatDefaultMigrated'))sent.chatDefaultMigrated=true;
-          // A host that knows only one of the two switches stores both together.
-          if('computerUseEnabled' in sent&&stored.browserEnabled===undefined&&supportsSetting('browserEnabled'))sent.browserEnabled=viewRef.current.browserEnabled;
-          if('browserEnabled' in sent&&stored.computerUseEnabled===undefined&&supportsSetting('computerUseEnabled'))sent.computerUseEnabled=viewRef.current.computerUseEnabled;
-          let failure;
-          try{await hostSave.current(sent);}
-          catch(first){
-            if(String(first?.message||first)===t('settingsRestartHint'))failure=first;
-            else{await new Promise(resolve=>setTimeout(resolve,300));try{await hostSave.current(sent);}catch(error){failure=error;}}
+          try{
+            const sent={...patch},stored=scope.getSnapshot().value??{};
+            // A new explicit opt-out must survive the next startup, even on a fresh profile.
+            if(sent.chatDefault==='off'&&stored.chatDefaultMigrated===false&&supportsSetting('chatDefaultMigrated'))sent.chatDefaultMigrated=true;
+            // A host that knows only one of the two switches stores both together.
+            if('computerUseEnabled' in sent&&stored.browserEnabled===undefined&&supportsSetting('browserEnabled'))sent.browserEnabled=viewRef.current.browserEnabled;
+            if('browserEnabled' in sent&&stored.computerUseEnabled===undefined&&supportsSetting('computerUseEnabled'))sent.computerUseEnabled=viewRef.current.computerUseEnabled;
+            let failure;
+            try{await hostSave.current(sent);}
+            catch(first){
+              if(String(first?.message||first)===t('settingsRestartHint'))failure=first;
+              else{await new Promise(resolve=>setTimeout(resolve,300));try{await hostSave.current(sent);}catch(error){failure=error;}}
+            }
+            q.running--;
+            setPending(current=>{const next={...current};for(const [key,value] of Object.entries(patch))if(equal(next[key],value))delete next[key];return next;});
+            if(failure){const errText=t('failed')+': '+String(failure.message||failure);fail(errText);return {ok:false,error:errText};}
+            if(!q.running&&!Object.keys(q.patch).length){
+              const keys=Object.keys(patch),later=keys.some(key=>BROWSER_KEYS.includes(key)||RESTART_KEYS.includes(key));
+              showStatus({tone:'success',text:t(note??(keys.some(key=>BROWSER_KEYS.includes(key))?'savedBrowser':later?'savedLater':'saved'))},note||!later?2000:5000);
+            }
+            return {ok:true,error:null};
+          }finally{
+            if(trackAuto)bumpAutoUpdateTx(-1);
           }
-          q.running--;
-          setPending(current=>{const next={...current};for(const [key,value] of Object.entries(patch))if(equal(next[key],value))delete next[key];return next;});
-          if(failure)return fail(t('failed')+': '+String(failure.message||failure));
-          if(q.running||Object.keys(q.patch).length)return;
-          const keys=Object.keys(patch),later=keys.some(key=>BROWSER_KEYS.includes(key)||RESTART_KEYS.includes(key));
-          showStatus({tone:'success',text:t(note??(keys.some(key=>BROWSER_KEYS.includes(key))?'savedBrowser':later?'savedLater':'saved'))},note||!later?2000:5000);
         });
         return q.chain;
       };
-      const commit=(patch,{delay=0,note}={})=>{
+      const commit=(patch,{delay=0,note,fromGuide=false}={})=>{
         if(!writable||!Object.keys(patch).length)return;
         const q=queue.current;
+        const touchesAuto=touchesAutoUpdate(patch);
+        if(touchesAuto&&!q.autoQueued){q.autoQueued=true;bumpAutoUpdateTx(1);}
+        if(touchesAuto&&!fromGuide){
+          autoUpdateGuideSeq++;
+          if(updateStore.state.autoUpdateGuide!=='idle'||updateStore.state.autoUpdateError)updateStore.set({autoUpdateGuide:'idle',autoUpdateError:null});
+        }
         Object.assign(q.patch,patch);if(note)q.note=note;
         setPending(current=>({...current,...patch}));
         clearTimeout(q.timer);q.timer=setTimeout(flush,delay);
@@ -5073,15 +5094,24 @@ window.__ModuleLoader__.load({
         setConfirmReset(false);
         const keys=changedKeys.slice(),q=queue.current;
         if(!keys.length||!hostReset.current)return;
+        const resetAuto=keys.includes('updateCheck')||keys.includes('autoUpdate');
+        if(resetAuto){bumpAutoUpdateTx(1);autoUpdateGuideSeq++;updateStore.set({autoUpdateGuide:'idle',autoUpdateError:null});}
         clearTimeout(q.timer);q.timer=0;q.patch={};q.note=undefined;
-        await q.chain.catch(()=>{});
-        setPending({});setTyped({});setHeld({});setRecording(false);
-        showStatus({tone:'saving',text:t('saving')});
-        try{await hostReset.current(keys);showStatus({tone:'success',text:t('resetDone')},3000);}
-        catch(error){fail(t('failed')+': '+String(error?.message||error));}
+        if(q.autoQueued){q.autoQueued=false;bumpAutoUpdateTx(-1);}
+        try{
+          await q.chain.catch(()=>{});
+          setPending({});setTyped({});setHeld({});setRecording(false);
+          showStatus({tone:'saving',text:t('saving')});
+          await hostReset.current(keys);
+          showStatus({tone:'success',text:t('resetDone')},3000);
+        }catch(error){
+          fail(t('failed')+': '+String(error?.message||error));
+        }finally{
+          if(resetAuto)bumpAutoUpdateTx(-1);
+        }
       };
       // Leaving the page sends what is still waiting (the tool checklist waits briefly).
-      React.useEffect(()=>()=>{clearTimeout(statusTimer.current);if(Object.keys(queue.current.patch).length)flush();},[]);
+      React.useEffect(()=>()=>{clearTimeout(statusTimer.current);if(Object.keys(queue.current.patch).length)flush();else if(queue.current.autoQueued){queue.current.autoQueued=false;bumpAutoUpdateTx(-1);}},[]);
       const [recording,setRecording] = React.useState(false), [recordMessage,setRecordMessage] = React.useState('');
       const [density,setDensity]=React.useState(()=>readDensityPref());
       const composerHidden=useComposerHidden();
@@ -5678,6 +5708,25 @@ window.__ModuleLoader__.load({
         setPreviewPresetId(null);
         if(Object.keys(filtered).length)commit(filtered,{note:'presetApplied'});
       };
+      const canEnableAutoUpdate=Boolean(installable&&!disabled&&supportsSetting('updateCheck')&&supportsSetting('autoUpdate'));
+      const autoUpdateSaved=Boolean(installable&&saved.updateCheck&&saved.autoUpdate);
+      const autoUpdateGuide={
+        canEdit:canEnableAutoUpdate,
+        saved:autoUpdateSaved,
+        onEnable:canEnableAutoUpdate?async()=>{
+          const seq=++autoUpdateGuideSeq;
+          updateStore.set({autoUpdateGuide:'saving',autoUpdateError:null});
+          commit({updateCheck:true,autoUpdate:true},{fromGuide:true});
+          const outcome=await flush();
+          if(seq!==autoUpdateGuideSeq)return;
+          if(outcome?.ok){
+            const now=scope.getSnapshot().value??{};
+            updateStore.set({autoUpdateGuide:now.updateCheck!==false&&now.autoUpdate===true?'confirmed':'idle',autoUpdateError:null});
+          }else{
+            updateStore.set({autoUpdateGuide:'idle',autoUpdateError:outcome?.error||t('failed')});
+          }
+        }:undefined,
+      };
       return h(as,{'data-wincu-settings':'true',ref:rootRef,'data-narrow':narrow||undefined,'data-wide':wide||undefined,'data-density':density},h('style',null,css),
         h('header',{className:'wcu-header'},
           // One line where it fits (Chinese in the 559 px dialog); a narrower
@@ -5691,10 +5740,8 @@ window.__ModuleLoader__.load({
           // On the Plugins page DSH already shows the name and a description
           // right above this card, so the card shows only its version there.
           h('div',{className:'wcu-title-row'},!onPluginPage&&h('h2',null,t('title')),h('span',{className:'wcu-version','data-wincu-version':true},onPluginPage?fill(t('updateCurrent'),{version:PLUGIN_VERSION}):'v'+PLUGIN_VERSION),
-            h('div',{className:'wcu-title-end'},h('button',{type:'button',className:'wcu-small','data-wincu-open-palette':true,title:t('cmdPaletteTitle')+' (Ctrl+Shift+K)',onClick:()=>{if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function'&&typeof CustomEvent==='function'){try{window.dispatchEvent(new CustomEvent(OPEN_PALETTE_EVENT));}catch{}}}},t('cmdPaletteTriggerBtn')),h(UpdateInline,{t,autoCheck:view.updateCheck!==false,
-              autoUpdateOn:installable&&view.updateCheck&&view.autoUpdate,
-              onEnableAutoUpdate:installable&&!disabled&&supportsSetting('updateCheck')&&supportsSetting('autoUpdate')?()=>commit({updateCheck:true,autoUpdate:true}):undefined}),h(ReportButton,{t}),noteCompact&&h('div',{className:'wcu-header-actions','data-compact':true},h('a',{href:'https://github.com/Yu-tao-Li/dsh-computer-use-win',target:'_blank',rel:'noopener noreferrer',className:'wcu-project-icon',title:t('projectTitle'),'aria-label':t('projectTitle')},linkIcon('github'),h('span',null,'GitHub')),noteToggle))),
-          h(UpdateNote,{t,allowReminder:available&&!recording&&view.updateCheck&&!view.autoUpdate}),
+            h('div',{className:'wcu-title-end'},h('button',{type:'button',className:'wcu-small','data-wincu-open-palette':true,title:t('cmdPaletteTitle')+' (Ctrl+Shift+K)',onClick:()=>{if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function'&&typeof CustomEvent==='function'){try{window.dispatchEvent(new CustomEvent(OPEN_PALETTE_EVENT));}catch{}}}},t('cmdPaletteTriggerBtn')),h(UpdateInline,{t,autoCheck:view.updateCheck!==false,autoUpdateGuide}),h(ReportButton,{t}),noteCompact&&h('div',{className:'wcu-header-actions','data-compact':true},h('a',{href:'https://github.com/Yu-tao-Li/dsh-computer-use-win',target:'_blank',rel:'noopener noreferrer',className:'wcu-project-icon',title:t('projectTitle'),'aria-label':t('projectTitle')},linkIcon('github'),h('span',null,'GitHub')),noteToggle))),
+          h(UpdateNote,{t,allowReminder:available&&!recording&&view.updateCheck&&!view.autoUpdate,autoUpdateGuide}),
           !onPluginPage&&h('p',null,t('intro')),
           !writable&&h('p',{className:'wcu-notice',role:'status','data-tone':'error','data-wincu-readonly':true},t(available?'unavailable':'notLoaded')),
           Object.keys(defaults).some(key=>!supportsSetting(key))&&h('p',{className:'wcu-notice',role:'status','data-wincu-settings-restart':true},t('settingsRestartHint'))),
@@ -7397,7 +7444,7 @@ window.__ModuleLoader__.load({
         const delay=Number.isFinite(globalThis.__wcuUpdateDelayMs)?globalThis.__wcuUpdateDelayMs:8000;
         // Tests set the delay; they also get a way back to a fresh, unchecked
         // state, and can run the start's steps again.
-        if(Number.isFinite(globalThis.__wcuUpdateDelayMs))globalThis.__wcuUpdateTest={check:()=>checkUpdate({fresh:true}),startup:()=>startupUpdate(),state:()=>updateStore.state,reset:({keepReceipt=false}={})=>{if(!keepReceipt)updateReceipt(null);updateChecking=undefined;npmUpdateProbeInFlight=null;updateStore.set({phase:'idle',checking:false,waiting:null,checkedAt:undefined,failure:null,percent:null,installed:undefined,latest:undefined,source:undefined,runtime:null,restartVia:undefined,restarting:false,restartFailed:false,dialog:false,restartRequired:false,refreshRequired:false,stage:null,bytes:null,stoppable:false,stopping:false,stopLate:false,stopUnsupported:false,notice:null});}};
+        if(Number.isFinite(globalThis.__wcuUpdateDelayMs))globalThis.__wcuUpdateTest={check:()=>checkUpdate({fresh:true}),startup:()=>startupUpdate(),state:()=>updateStore.state,reset:({keepReceipt=false}={})=>{if(!keepReceipt)updateReceipt(null);updateChecking=undefined;npmUpdateProbeInFlight=null;const keepGuide=updateStore.state.autoUpdateGuide==='saving';updateStore.set({phase:'idle',checking:false,waiting:null,checkedAt:undefined,failure:null,percent:null,installed:undefined,latest:undefined,source:undefined,runtime:null,restartVia:undefined,restarting:false,restartFailed:false,dialog:false,restartRequired:false,refreshRequired:false,stage:null,bytes:null,stoppable:false,stopping:false,stopLate:false,stopUnsupported:false,notice:null,...(keepGuide?{}:{autoUpdateGuide:'idle',autoUpdateError:null})});}};
         if(updateStarted||delay<0||typeof setTimeout!=='function'||typeof fetch!=='function')return ()=>{};
         updateStarted=true;
         const timer=setTimeout(()=>{void startupUpdate().catch(()=>{});},delay);
