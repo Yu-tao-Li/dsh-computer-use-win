@@ -312,7 +312,7 @@ Pass `browserTab` to use the same tools on web pages. **Routing order:** your co
 ### 9. Docs and development
 
 - **Website:** [computeruse.win](https://computeruse.win/) · [Quick Start](https://computeruse.win/start/) · [Integrations](https://computeruse.win/integrations/) · [Online Docs](https://computeruse.win/docs/) · [Security](https://computeruse.win/security/) · [Changelog](https://computeruse.win/changelog/)
-- **Repository docs:** [Multi-Harness Guide](docs/multi-harness.md#english) · [Wiki](https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki#english) · [Settings & stopping](docs/computer-use-settings.md) · [Extension privacy](docs/browser-extension-privacy.md) · [Tool parameters](docs/wiki/mcp-tools.md) · [Architecture](docs/wiki/architecture.md) · [Safety](docs/wiki/safety.md) · [CHANGELOG](CHANGELOG.md)
+- **Repository docs:** [Multi-Harness Guide](docs/multi-harness.md#english) · [Wiki](https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki#english) · [Settings & stopping](docs/computer-use-settings.md) · [Extension privacy](docs/browser-extension-privacy.md) · [Tool parameters](docs/wiki/mcp-tools.md) · [Architecture](docs/wiki/architecture.md) · [Safety](docs/wiki/safety.md) · [CHANGELOG](CHANGELOG.md) · [Contributing](CONTRIBUTING.md#english)
 - **Local development & tests:** No third-party runtime dependencies for standalone MCP; run `npm ci && npm test` for **280+ isolated regression suites** (no real input, never touches your profile).
 
 MIT License. Derived from [cgissing/windows-computer-use](https://github.com/cgissing/windows-computer-use). Acknowledgments for open-source projects, community plugins, and academic research live in [THIRD_PARTY.md](THIRD_PARTY.md).
@@ -603,7 +603,7 @@ wcu-settings check-update
 ### 9. 文档与开发
 
 - **官网**：[computeruse.win](https://computeruse.win) · [快速开始](https://computeruse.win/zh/start/) · [多端接入向导](https://computeruse.win/zh/integrations/) · [在线文档](https://computeruse.win/zh/docs/) · [安全模型](https://computeruse.win/zh/security/) · [更新日志](https://computeruse.win/zh/changelog/)
-- **仓库文档**：[多端配置文档](docs/multi-harness.md#%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87) · [Wiki](https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki) · [设置与停止](docs/computer-use-settings.md) · [扩展隐私](docs/browser-extension-privacy.md) · [工具参数](docs/wiki/mcp-tools.md) · [架构说明](docs/wiki/architecture.md) · [安全说明](docs/wiki/safety.md) · [CHANGELOG](CHANGELOG.md)
+- **仓库文档**：[多端配置文档](docs/multi-harness.md#%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87) · [Wiki](https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki) · [设置与停止](docs/computer-use-settings.md) · [扩展隐私](docs/browser-extension-privacy.md) · [工具参数](docs/wiki/mcp-tools.md) · [架构说明](docs/wiki/architecture.md) · [安全说明](docs/wiki/safety.md) · [CHANGELOG](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md)
 - **本地开发与测试**：独立 MCP 服务无第三方运行时依赖；运行 `npm ci && npm test` 可执行 **280+ 套隔离回归测试**（不发送真实键鼠输入，不修改本机配置）。
 
 MIT 许可，基于 [cgissing/windows-computer-use](https://github.com/cgissing/windows-computer-use) 衍生；开源项目、社区插件与学术研究致谢见 [THIRD_PARTY.md](THIRD_PARTY.md)。
