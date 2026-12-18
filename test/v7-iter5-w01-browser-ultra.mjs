@@ -1478,14 +1478,19 @@ try {
     }
     const rebuildCount = (await lane.send(tab, 'Runtime.evaluate', { expression: 'window.__vscrollAsyncRebuilds()', returnByValue: true })).result.value;
     assert.ok(rebuildCount >= 3, `Expected async scroll rebuilds during virtual list selection, got ${rebuildCount}`);
-    // Negative check: a genuinely covered connected option must still reject with BROWSER_ELEMENT_COVERED.
+    // Negative check (Codex P2): trigger opens normally and ONLY the visible popup option is covered by an overlay.
     await lane.send(tab, 'Runtime.evaluate', {
       expression: `(() => {
+        const pop = document.getElementById('arco-pop');
+        window.__arcoOptClicks = 0;
+        for (const o of pop.querySelectorAll('.arco-select-option')) {
+          o.addEventListener('click', () => { window.__arcoOptClicks++; });
+        }
         const shield = document.createElement('div');
         shield.id = 'test-option-shield';
         shield.textContent = 'Blocking Shield';
-        shield.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,0.2);';
-        document.body.appendChild(shield);
+        shield.style.cssText = 'position:absolute;inset:0;z-index:9999;background:rgba(0,0,0,0.2);';
+        pop.appendChild(shield);
       })()`,
       returnByValue: true,
     });
@@ -1494,10 +1499,92 @@ try {
       await assert.rejects(
         () => lane.run('set_value', { elementId: arcoId, value: 'Shanghai', observeAfter: 'none' }, {}),
         err => err?.code === 'BROWSER_ELEMENT_COVERED',
-        'Connected option covered by a real overlay must still fail with BROWSER_ELEMENT_COVERED',
+        'Connected option covered by a real popup overlay must still fail with BROWSER_ELEMENT_COVERED',
       );
+      const popState = (await lane.send(tab, 'Runtime.evaluate', {
+        expression: `({ open: !document.getElementById('arco-pop').classList.contains('hidden'), clicks: window.__arcoOptClicks })`,
+        returnByValue: true,
+      })).result.value;
+      assert.deepEqual(popState, { open: true, clicks: 0 }, 'Popup must open and dispatch zero clicks to covered option');
     } finally {
-      await lane.send(tab, 'Runtime.evaluate', { expression: `document.getElementById('test-option-shield')?.remove()`, returnByValue: true });
+      await lane.send(tab, 'Runtime.evaluate', {
+        expression: `document.getElementById('test-option-shield')?.remove(); document.getElementById('arco-pop')?.classList.add('hidden');`,
+        returnByValue: true,
+      });
+    }
+    // Post-scroll mutation safety (Codex P1-1): if scrollIntoView triggers virtual-list mutation
+    // (removed / ambiguous / disabled), must reject cleanly with zero stale clicks.
+    for (const [mutKind, expectedCode] of [
+      ['removed', 'BROWSER_OPTION_NOT_FOUND'],
+      ['ambiguous', 'BROWSER_OPTION_AMBIGUOUS'],
+      ['disabled', 'BROWSER_OPTION_DISABLED'],
+    ]) {
+      await lane.send(tab, 'Runtime.evaluate', {
+        expression: `(() => {
+          const vh = document.getElementById('vholder');
+          const vc = document.getElementById('vcontent');
+          window.__mutClicked = [];
+          let armed = false;
+          const onMutScroll = () => {
+            const opts = [...vc.querySelectorAll('.ant-select-item-option')];
+            const hit = opts.find(el => el.textContent.trim() === 'Option-12');
+            if (!hit) return;
+            if (!armed) {
+              // First time Option-12 mounts during step-scroll; arm mutation for the next scroll (scrollIntoView).
+              armed = true;
+              return;
+            }
+            vh.removeEventListener('scroll', onMutScroll);
+            if (${JSON.stringify(mutKind)} === 'removed') hit.textContent = 'Replaced-12';
+            if (${JSON.stringify(mutKind)} === 'ambiguous' && opts[0] && opts[0] !== hit) opts[0].textContent = 'Option-12';
+            if (${JSON.stringify(mutKind)} === 'disabled') hit.setAttribute('aria-disabled', 'true');
+            for (const o of opts) o.addEventListener('click', () => window.__mutClicked.push(o.textContent.trim()));
+          };
+          window.__cleanupMutScroll = () => vh.removeEventListener('scroll', onMutScroll);
+          vh.addEventListener('scroll', onMutScroll);
+        })()`,
+        returnByValue: true,
+      });
+      try {
+        await assert.rejects(
+          async () => lane.run('set_value', { elementId: await findId('Virtual List Select'), value: 'Option-12', observeAfter: 'none' }, {}),
+          err => err?.code === expectedCode,
+          `Post-scroll ${mutKind} mutation must fail with ${expectedCode}`,
+        );
+        const clicked = (await lane.send(tab, 'Runtime.evaluate', { expression: 'window.__mutClicked', returnByValue: true })).result.value;
+        assert.deepEqual(clicked, [], `Post-scroll ${mutKind} must never dispatch a stale-index click`);
+      } finally {
+        await lane.send(tab, 'Runtime.evaluate', {
+          expression: `window.__cleanupMutScroll?.(); document.getElementById('vscroll-pop').classList.add('ant-select-dropdown-hidden');`,
+          returnByValue: true,
+        });
+      }
+    }
+    // Throttled/paused rAF (Codex P1-2) must stay bounded via waitCanvasFrames, and cancellation must abort with zero click.
+    await lane.send(tab, 'Runtime.evaluate', { expression: `window.__origRaf = window.requestAnimationFrame; window.requestAnimationFrame = () => 0;`, returnByValue: true });
+    try {
+      const tRaf0 = Date.now();
+      await lane.run('set_value', { elementId: await findId('Virtual List Select'), value: 'Option-12', observeAfter: 'none' }, {});
+      assert.equal(await readVal('vscroll-in'), 'Option-12');
+      assert.ok(Date.now() - tRaf0 < 4000, `Throttled rAF virtual scroll took too long: ${Date.now() - tRaf0}ms`);
+      // Cancellation while awaiting frames must abort without clicking any option.
+      await lane.send(tab, 'Runtime.evaluate', { expression: `document.getElementById('vscroll-in').value = '';`, returnByValue: true });
+      const req = { cancelled: false };
+      const origWait = lane.waitCanvasFrames.bind(lane);
+      lane.waitCanvasFrames = async t => { req.cancelled = true; return origWait(t); };
+      try {
+        await assert.rejects(
+          async () => lane.run('set_value', { elementId: await findId('Virtual List Select'), value: 'Option-12', observeAfter: 'none' }, req),
+          err => /COMPUTER_USE_CANCELLED/.test(String(err?.code || err?.message || '')),
+          'Cancelled custom picker selection must abort with COMPUTER_USE_CANCELLED',
+        );
+        assert.equal(await readVal('vscroll-in'), '', 'Cancelled custom picker selection must not write value');
+      } finally {
+        lane.waitCanvasFrames = origWait;
+        await lane.send(tab, 'Runtime.evaluate', { expression: `document.getElementById('vscroll-pop').classList.add('ant-select-dropdown-hidden');`, returnByValue: true });
+      }
+    } finally {
+      await lane.send(tab, 'Runtime.evaluate', { expression: `if (window.__origRaf) window.requestAnimationFrame = window.__origRaf;`, returnByValue: true });
     }
 
     // Stepped Date Picker: 2026-01 -> 2027-03-14 (1 super-next year + 2 next month = 3 clicks <= 18)

@@ -841,7 +841,7 @@ try {
     }
     samples.sort((a, b) => a - b);
     const medianColdMs = samples[Math.floor(samples.length / 2)];
-    const coldBudgetMs = process.env.CI ? 65 : 45;
+    const coldBudgetMs = process.env.GITHUB_ACTIONS === 'true' ? 65 : 45;
     assert.ok(medianColdMs <= coldBudgetMs, `dsh-plugin.mjs cold-import must remain fast (<=${coldBudgetMs} ms), got median ${medianColdMs} ms (samples=${samples.join(',')})`);
 
     // RoleKV stride=6 stability check (30 steps -> <= ceil(30/6) = 5 prefix mutations)
