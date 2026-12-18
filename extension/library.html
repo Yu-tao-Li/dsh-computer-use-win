@@ -92,29 +92,31 @@
           <h2 id="live-recording-heading"></h2>
           <span id="live-recording-status" class="pill" role="status"></span>
         </div>
-        <div class="perm-rows">
-          <label class="perm-row" for="live-recording-toggle">
-            <span id="live-recording-label"></span>
-            <input id="live-recording-toggle" type="checkbox" role="switch">
-          </label>
+        <div class="rec-group">
+          <div class="rec-item">
+            <label class="rec-row" for="live-recording-toggle">
+              <span id="live-recording-label" class="rec-title"></span>
+              <input id="live-recording-toggle" type="checkbox" role="switch">
+            </label>
+            <p id="live-recording-note" class="muted rec-note"></p>
+          </div>
+          <div class="rec-item">
+            <label class="rec-row" for="live-content-toggle">
+              <span id="live-content-label" class="rec-title"></span>
+              <input id="live-content-toggle" type="checkbox" role="switch">
+            </label>
+            <p id="live-content-note" class="muted rec-note"></p>
+          </div>
+          <div class="rec-item">
+            <label class="rec-row" for="live-metadata-toggle">
+              <span id="live-metadata-label" class="rec-title"></span>
+              <input id="live-metadata-toggle" type="checkbox" role="switch">
+            </label>
+            <p id="live-metadata-note" class="muted rec-note"></p>
+          </div>
         </div>
-        <p id="live-recording-note" class="muted small-note"></p>
-        <div class="perm-rows">
-          <label class="perm-row" for="live-content-toggle">
-            <span id="live-content-label"></span>
-            <input id="live-content-toggle" type="checkbox" role="switch">
-          </label>
-        </div>
-        <p id="live-content-note" class="muted small-note"></p>
-        <div class="perm-rows">
-          <label class="perm-row" for="live-metadata-toggle">
-            <span id="live-metadata-label"></span>
-            <input id="live-metadata-toggle" type="checkbox" role="switch">
-          </label>
-        </div>
-        <p id="live-metadata-note" class="muted small-note"></p>
-        <div class="btn-row">
-          <button id="live-recording-open-dashboard" type="button" class="btn-subtle"></button>
+        <div class="btn-row rec-actions">
+          <button id="live-recording-open-dashboard" type="button" class="btn-outline-accent"></button>
         </div>
       </section>
 

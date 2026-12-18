@@ -495,6 +495,11 @@ globalThis.dshTaskRecorder = (() => {
     try { await chain; } catch { }
   }
 
+  function hasLiveRecord(tabId, recordId) {
+    const rec = sessions.get(tabId);
+    return Boolean(rec && !rec.finished && !rec.cancelled && rec.id === recordId);
+  }
+
   // Stop a tab's recording immediately without a final screenshot or waiting
   // for persistence. Used by the single-page user stop path.
   function cancel(tabId, recordId) {
@@ -708,7 +713,7 @@ globalThis.dshTaskRecorder = (() => {
 
   void loadRecordingSetting();
   return Object.freeze({
-    start, note, pause, finalize, cancel, setPrivacyCurtain, recover, sweepIdle, addLivePort, finalizeAll,
+    start, note, pause, finalize, cancel, hasLiveRecord, setPrivacyCurtain, recover, sweepIdle, addLivePort, finalizeAll,
     deleteRecord, clearAllRecords,
   });
 })();

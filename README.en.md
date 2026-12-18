@@ -178,14 +178,11 @@ Open **Computer Use** on the left for **scene presets**, view density, **Connect
 
 #### 2.5 Activity dashboard
 
-Browser Connector includes an activity dashboard: open it from the bottom of the extension popup (**Activity dashboard**), or directly from the address bar:
+Chromium Browser Connector builds that include this feature (Chrome / Edge) provide a local activity dashboard: open it from **Activity dashboard** at the bottom of the extension popup or from the **Activity Recording** card under **Live Tasks** in the side panel (note: plugin package upgrades and Chrome / Edge store extension updates roll out separately; unpacked installs from this repository use the fixed development `key` in `manifest.json` with ID `pjibdllmlcihclpkkdagglpoghdnhdoi`—so `chrome-extension://pjibdllmlcihclpkkdagglpoghdnhdoi/dashboard.html` and `...?view=history` work for unpacked builds—while store-installed builds use their respective store IDs).
 
-- Home: `chrome-extension://pjibdllmlcihclpkkdagglpoghdnhdoi/dashboard.html`
-- Full history: `chrome-extension://pjibdllmlcihclpkkdagglpoghdnhdoi/dashboard.html?view=history`
+The home page shows the latest 9 records and the live view; the full history page supports search by domain and replay without a live channel. Up to 1,024 records, kept for at most 30 days and about 512 MB total; whichever limit comes first evicts the oldest records. Records and screenshots stay in this browser's local IndexedDB (readable only by this extension; settings remain in `chrome.storage.local`), and the dashboard supports deleting one record or clearing everything. **Content redaction is on by default**: text fields and embedded content are blacked out locally, and frames are skipped during the privacy curtain or when safety cannot be confirmed; the switch can be turned off in the side panel to save raw screenshots. Handoff, the privacy curtain, and workflow demonstrations always pause recording. **Behavior redaction is on by default**: typed text, key names and full page titles are never stored and URLs keep only the site origin (no path, query or fragment). The switch can be turned off in the side panel's Activity Recording card, which then saves full URLs, titles and key names (the content redaction switch controls screenshots separately).
 
-The home page shows the latest 9 records and the live view; the full history page supports search by domain and replay without a live channel. Up to 1024 records, kept for at most 30 days and about 512MB total; whichever limit comes first evicts the oldest records. Records and screenshots stay in this browser's local IndexedDB (readable only by this extension; settings remain in `chrome.storage.local`), and the dashboard supports deleting one record or clearing everything. **Content redaction is on by default**: text fields and embedded content are blacked out locally, and frames are skipped during the privacy curtain or when safety cannot be confirmed; the switch can be turned off in the side panel to save raw screenshots. Handoff and the privacy curtain always pause recording. **Behavior redaction is on by default**: typed text, key names and full page titles are never stored and URLs keep only the site origin (no path, query or fragment). The switch can be turned off in the side panel's Activity Recording card, which then saves full URLs, titles and key names (the content redaction switch controls screenshots separately). The extension `key` in `manifest.json` fixes the extension ID across installs, so the addresses above work everywhere.
-
-Activity recording is off by default and must be enabled explicitly from the side panel's Activity Recording card or the dashboard banner; when off it records nothing, captures no screenshots and streams no live frames. By default the extension masks text controls and embedded content locally and skips frames if scanning fails. Screenshots stay on this device. The dashboard card's Stop page disconnects that page for 10 seconds without stopping other pages; the side panel and popup Stop all actions buttons are global emergency stops.
+Activity recording is off by default and must be enabled explicitly from the side panel's Activity Recording card or the dashboard banner; when off it records nothing, captures no screenshots and streams no live frames. The dashboard card's Stop this page button disconnects that page for 10 seconds without stopping other pages; the side panel and popup Stop all actions buttons are global emergency stops.
 
 ### 3. Capabilities at a Glance
 
@@ -478,14 +475,11 @@ wcu-settings check-update
 
 #### 2.5 操作记录仪表盘
 
-浏览器连接扩展内置操作记录页：点扩展弹窗底部的 **操作记录（缩略图）** 即可打开，也可以直接在地址栏打开：
+包含此功能的 Chromium 浏览器连接扩展（Chrome / Edge）内置本地操作记录页：推荐直接点击扩展弹窗底部的 **操作记录** 或侧栏「实时任务 → 操作记录」中的按钮打开（注：插件包升级与 Chrome / Edge 商店扩展版本更新各自独立随审核同步；从仓库离线加载解包版时因 `manifest.json` 固定了开发 `key`，扩展 ID 为 `pjibdllmlcihclpkkdagglpoghdnhdoi`，可直接访问 `chrome-extension://pjibdllmlcihclpkkdagglpoghdnhdoi/dashboard.html` 与 `...?view=history`，商店安装版 ID 以各商店分发为准）。
 
-- 首页：`chrome-extension://pjibdllmlcihclpkkdagglpoghdnhdoi/dashboard.html`
-- 全部历史：`chrome-extension://pjibdllmlcihclpkkdagglpoghdnhdoi/dashboard.html?view=history`
+首页“最近操作”显示最新 9 条；首页“正在进行”支持直播；完整历史页支持按域名搜索与回放（不连接实时通道）。最多保留 1024 条记录且最长 30 天，总大小约 512 MB，任一超限自动清理最旧记录。记录与截图保存在本机 IndexedDB（仅本扩展可读，设置仍在 `chrome.storage.local`）；仪表盘可单条删除或全部清空。**内容脱敏默认开启**：截图前在本机把输入框与嵌入内容涂黑，隐私遮挡或无法确认安全时跳过该帧；可在侧栏关闭该开关，关闭后直接保存原始截图，人工接管、隐私幕布或示教录制期间仍暂停记录。**行为脱敏默认开启**：不保存输入的文字、按键名或完整标题，URL 只保留站点来源（不保存路径、查询参数与片段）；可在侧栏「操作记录」卡片关闭该开关，关闭后会保存完整 URL、标题和按键名（截图由内容脱敏开关单独控制）。
 
-首页“最近操作”显示最新 9 条；首页“正在进行”支持直播；完整历史页支持按域名搜索与回放（不连接实时通道）。最多保留 1024 条记录且最长 30 天，总大小约 512MB，任一超限自动清理最旧记录。记录与截图保存在本机 IndexedDB（仅本扩展可读，设置仍在 `chrome.storage.local`）；仪表盘可单条删除或全部清空。**内容脱敏默认开启**：截图前在本机把输入框与嵌入内容涂黑，隐私遮挡或无法确认安全时跳过该帧；可在侧栏关闭该开关，关闭后直接保存原始截图，人工接管或开启隐私幕布时仍暂停记录。**行为脱敏默认开启**：不保存输入的文字、按键名或完整标题，URL 只保留站点来源（不保存路径、查询参数与片段）；可在侧栏「操作记录」卡片关闭该开关，关闭后会保存完整 URL、标题和按键名（截图由内容脱敏开关单独控制）。扩展 `manifest.json` 固定了 `key`，因此各安装中的扩展 ID 一致，上述地址可直接使用。
-
-操作记录默认关闭，需在扩展侧栏「实时任务」的「操作记录」卡片或仪表盘顶部明确开启；关闭时不记录、不截图、不直播。默认在本机遮挡文字输入框与嵌入内容，扫描失败时跳过这一帧。截图仅保存在本机。仪表盘卡片上的「停止此页」断开该页并暂停连接 10 秒，不影响其他页面；侧栏与弹窗的「停止全部操作」是全局急停。
+操作记录默认关闭，需在扩展侧栏「实时任务」的「操作记录」卡片或仪表盘顶部明确开启；关闭时不记录、不截图、不直播。仪表盘卡片上的「停止此页」断开该页并暂停连接 10 秒，不影响其他页面；侧栏与弹窗的「停止全部操作」是全局急停。
 
 ### 3. 核心能力一览
 

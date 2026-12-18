@@ -666,6 +666,7 @@ assert.equal((await Promise.all(index.map(item => store.getTask(item.id)))).ever
     'dash_search_placeholder', 'dash_delete', 'dash_stop_page', 'dash_stop_page_title', 'dash_frame_empty',
     'dash_recording_on', 'dash_recording_off', 'dash_stop_recording', 'dash_start_recording',
     'dash_confirm_delete', 'dash_deleted', 'dash_confirm_clear', 'dash_cleared',
+    'dash_watch', 'dash_watch_stale', 'dash_watch_failed',
   ];
   for (const key of requiredKeys) {
     assert.ok(zhMsgs[key] && zhMsgs[key].message, 'zh_CN locale must define ' + key);
@@ -840,6 +841,46 @@ assert.doesNotMatch(stopSource, /DSH\.userStopped/);
   assert.deepEqual(stopped, ['this']);
   assert.equal(ctx.pageStoppedAt.has(8), false);
 }
+// Read-only watchTabByUser must verify live recordId + tabId without cancelling
+// or focusing a stale/reused history tabId.
+{
+  const watchMatch = sw.match(/async function watchTabByUser\(tabId, recordId\) \{[\s\S]*?\n\}/);
+  assert.ok(watchMatch, 'sw.js must define watchTabByUser');
+  const activated = [], focused = [];
+  let cancelCalled = 0;
+  const ctx = vm.createContext({
+    tabs: new Map([[7, { session: 'this' }]]),
+    dshTaskRecorder: {
+      hasLiveRecord: (tabId, recordId) => tabId === 7 && recordId === 'current',
+      cancel: () => { cancelCalled++; return true; },
+    },
+    chrome: {
+      tabs: {
+        update: async (tabId, opts) => { activated.push({ tabId, opts }); },
+        get: async tabId => ({ id: tabId, windowId: 42 }),
+      },
+      windows: {
+        update: async (windowId, opts) => { focused.push({ windowId, opts }); },
+      },
+    },
+  });
+  vm.runInContext(watchMatch[0], ctx);
+  assert.deepEqual({ ...(await ctx.watchTabByUser(7, 'previous')) }, { ok: false, error: 'STALE_TASK' });
+  assert.deepEqual({ ...(await ctx.watchTabByUser(8, 'current')) }, { ok: false, error: 'STALE_TASK' });
+  assert.deepEqual(activated, [], 'stale history watch must never activate a reused tab');
+  assert.deepEqual(focused, [], 'stale history watch must never steal window focus');
+  assert.deepEqual({ ...(await ctx.watchTabByUser(7, 'current')) }, { ok: true, tabId: 7 });
+  assert.deepEqual(JSON.parse(JSON.stringify(activated)), [{ tabId: 7, opts: { active: true } }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(focused)), [{ windowId: 42, opts: { focused: true } }]);
+  assert.equal(cancelCalled, 0, 'watchTabByUser must stay strictly read-only');
+}
+assert.match(sw, /message\.type === 'dashboard-watch-tab' && isTrustedDashboardSender\(sender\)/, 'sw.js must gate dashboard-watch-tab to trusted dashboard senders');
+assert.match(dashboardJs, /type: 'dashboard-watch-tab'/, 'dashboard watch must validate tabId and recordId through sw.js');
+assert.match(dashboardJs, /function canWatchRecord\(item\)/, 'dashboard must guard watch visibility to running records');
+assert.match(dashboardJs, /refresh\.textContent = T\('dash_refresh'/, 'dashboard refresh button text must be localized');
+assert.match(dashboardJs, /el\('button', 'card-btn'\)/, 'history/recent cards must use native buttons for keyboard reachability');
+assert.match(dashboardJs, /el\('button', 'live-open'\)/, 'live cards must use native buttons without nested buttons');
+assert.match(dashboardJs, /el\('button', 'step-btn'\)/, 'replay steps must use native buttons for keyboard navigation');
 assert.match(dashboardJs, /type: 'dashboard-stop-tab'/, 'dashboard must send the tab-scoped stop message');
 assert.match(dashboardJs, /type: 'dashboard-delete-record'/, 'dashboard must send the delete-record message');
 assert.match(dashboardJs, /type: 'dashboard-clear-records'/, 'dashboard must send the clear-records message');
@@ -857,6 +898,9 @@ assert.match(dashboardJs, /type: 'live-watch'/);
 assert.ok(dashboardJs.includes(JSON.parse(await readExt('_locales/zh_CN/messages.json')).dash_recording_off.message), 'dashboard fallback must match the localized recording disclosure');
 const dashboardHtml = await readExt('dashboard.html');
 assert.match(dashboardHtml, /Content-Security-Policy/, 'dashboard page must carry a CSP');
+assert.match(dashboardHtml, /@media \(prefers-color-scheme: dark\)/, 'dashboard must support dark mode');
+assert.match(dashboardHtml, /@media \(forced-colors: active\)/, 'dashboard must support Windows forced colors');
+assert.match(dashboardHtml, /@media \(prefers-reduced-motion: reduce\)/, 'dashboard must honor reduced motion');
 assert.match(dashboardHtml, /id="history-view"/, 'dashboard must have a full-history view');
 assert.match(dashboardHtml, /id="history-search"/, 'history view must offer search');
 assert.match(dashboardHtml, /dashboard\.html\?view=history/, 'home must link to the full-history view');

@@ -3115,6 +3115,26 @@ async function stopTabByUser(tabId, recordId) {
   return { ok: true, tabId, detached: true };
 }
 
+// Read-only tab activation for a live dashboard record. Never activates a
+// reused tabId from a finished history entry or an unrelated task, and never
+// cancels or mutates the active session.
+async function watchTabByUser(tabId, recordId) {
+  const tab = tabs.get(tabId);
+  if (!tab || !recordId || !dshTaskRecorder.hasLiveRecord?.(tabId, recordId)) {
+    return { ok: false, error: 'STALE_TASK' };
+  }
+  try {
+    await chrome.tabs.update(tabId, { active: true });
+    const liveTab = await chrome.tabs.get(tabId);
+    if (liveTab && Number.isInteger(liveTab.windowId)) {
+      await chrome.windows.update(liveTab.windowId, { focused: true });
+    }
+    return { ok: true, tabId };
+  } catch {
+    return { ok: false, error: 'TAB_UNAVAILABLE' };
+  }
+}
+
 // A plugin update brings a new copy of the extension folder; an unpacked
 // extension then reloads itself from it, once per version, between tasks.
 const newer = (a, b) => {
@@ -4536,6 +4556,19 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         error => reply({ ok: false, error: error?.code || error?.message || 'STOP_TAB_FAILED' }),
       );
       return true;
+  }
+  if (message.type === 'dashboard-watch-tab' && isTrustedDashboardSender(sender)) {
+    const tabId = Number(message.tabId);
+    const recordId = typeof message.recordId === 'string' ? message.recordId.trim() : '';
+    if (!Number.isInteger(tabId) || tabId <= 0 || !recordId || recordId.length > 128) {
+      reply({ ok: false, error: 'INVALID_TAB' });
+      return true;
+    }
+    watchTabByUser(tabId, recordId).then(
+      result => reply(result),
+      error => reply({ ok: false, error: error?.code || error?.message || 'WATCH_TAB_FAILED' }),
+    );
+    return true;
   }
   if (message.type === 'dashboard-delete-record' && isTrustedDashboardSender(sender)) {
     const id = typeof message.id === 'string' ? message.id.trim() : '';

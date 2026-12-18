@@ -420,7 +420,8 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
 }
 @media (prefers-color-scheme: dark) {
   .btn-primary, .btn-danger { color: #0b1220 !important; }
-  .perm-row input[type=checkbox]:checked::after { background: #0b1220; }
+  .perm-row input[type=checkbox]:checked::after,
+  .rec-row input[type=checkbox]:checked::after { background: #0b1220; }
 }
 
 /* Handoff & Diagnostics definition grid */
@@ -558,6 +559,92 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
 }
 .perm-row input[type=checkbox]:checked { background: var(--accent); }
 .perm-row input[type=checkbox]:checked::after { left: 17px; }
+
+/* Activity Recording grouped switch list */
+.rec-group {
+  margin-top: 8px;
+  border-radius: 9px;
+  background: var(--sub);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.rec-item {
+  padding: 9px 11px;
+}
+.rec-item + .rec-item {
+  border-top: 1px solid var(--border);
+}
+.rec-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+}
+.rec-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  min-width: 0;
+}
+.rec-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.rec-row input[type=checkbox] {
+  appearance: none;
+  width: 34px;
+  height: 19px;
+  border-radius: 10px;
+  background: var(--track);
+  position: relative;
+  cursor: pointer;
+  margin: 0;
+  flex: none;
+  transition: background .15s;
+}
+.rec-row input[type=checkbox]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #fff;
+  transition: left .15s;
+}
+.rec-row input[type=checkbox]:checked { background: var(--accent); }
+.rec-row input[type=checkbox]:checked::after { left: 17px; }
+.rec-actions { margin-top: 9px; }
+.card button.btn-outline-accent {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--accent);
+  font-weight: 500;
+  text-align: start;
+  transition: border-color .15s, background .15s;
+}
+.card button.btn-outline-accent::after {
+  content: "↗";
+  font-size: 12px;
+  line-height: 1;
+  flex: none;
+  opacity: .8;
+}
+.card button.btn-outline-accent:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
 
 /* Tab 3: Preserved Library layout */
 #privacy, #status { color: var(--muted); }
@@ -921,20 +1008,27 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
     background: Highlight !important;
     color: HighlightText !important;
   }
-  .perm-row input[type=checkbox] {
+  .perm-row input[type=checkbox],
+  .rec-row input[type=checkbox] {
     border: 1px solid ButtonText;
     background: Canvas;
     forced-color-adjust: none;
   }
-  .perm-row input[type=checkbox]::after {
+  .perm-row input[type=checkbox]::after,
+  .rec-row input[type=checkbox]::after {
     background: ButtonText;
   }
-  .perm-row input[type=checkbox]:checked {
+  .perm-row input[type=checkbox]:checked,
+  .rec-row input[type=checkbox]:checked {
     background: Highlight;
     border-color: Highlight;
   }
-  .perm-row input[type=checkbox]:checked::after {
+  .perm-row input[type=checkbox]:checked::after,
+  .rec-row input[type=checkbox]:checked::after {
     background: HighlightText;
+  }
+  .rec-group {
+    border: 1px solid ButtonText;
   }
   .cmd-item.is-active,
   .cmd-item[aria-selected="true"] {

@@ -164,9 +164,22 @@
     return sp;
   }
 
-  function watchTab(tabId) {
-    if (typeof tabId !== 'number') return;
-    chrome.tabs.update(tabId, { active: true }).then(() => chrome.tabs.get(tabId)).then(tab => chrome.windows.update(tab.windowId, { focused: true })).catch(() => { });
+  function canWatchRecord(item) {
+    return Boolean(item?.running && item?.id && Number.isInteger(item.tabId) && item.tabId > 0);
+  }
+  function watchTab(item) {
+    if (!canWatchRecord(item)) {
+      showToast(T('dash_watch_stale', '该任务已结束或标签页已关闭'));
+      return;
+    }
+    chrome.runtime.sendMessage({ type: 'dashboard-watch-tab', tabId: item.tabId, recordId: item.id }).then(res => {
+      if (res && res.ok) return;
+      if (res?.error === 'STALE_TASK' || res?.error === 'TAB_UNAVAILABLE') {
+        showToast(T('dash_watch_stale', '该任务已结束或标签页已关闭'));
+        return;
+      }
+      showToast(T('dash_watch_failed', '无法切换到标签页：$1', [res?.error || T('dash_unknown_error', '未知错误')]));
+    }).catch(err => showToast(T('dash_watch_failed', '无法切换到标签页：$1', [err?.message || T('dash_bg_no_response', '扩展后台无响应')])));
   }
   function doStop(item) {
     if (!item?.id || !Number.isInteger(item.tabId) || item.tabId <= 0) return;
@@ -194,8 +207,10 @@
       const steps = Array.isArray(t?.steps) ? t.steps : [];
       const lastStep = steps[steps.length - 1];
       const active = Boolean(item.active);
-      const card = el('div', 'live-card');
+      const card = el('article', 'live-card');
       card.dataset.id = item.id;
+      const openBtn = el('button', 'live-open');
+      openBtn.type = 'button';
       const thumb = el('div', 'live-thumb');
       const cover = (active && liveTaskId === item.id && liveImg) ? liveImg : (taskCover(t) || item.cover || null);
       if (cover) {
@@ -207,7 +222,7 @@
         thumb.append(el('span', 'none', T('dash_no_screenshot', '无截图')));
       }
       const info = el('div', 'live-info');
-      const head = el('div', 'live-status');
+      const head = el('div', active ? 'live-status' : 'live-status idle');
       if (active) head.append(el('i', 'pulse'), document.createTextNode(T('dash_operating', '正在操作')));
       else head.append(el('i', 'idle-dot'), document.createTextNode(T('dash_idle', '空闲')));
       info.append(head);
@@ -217,19 +232,23 @@
           ? T('dash_step_progress', '第 $1 步 · $2', [steps.length, lastStep.label || ''])
           : T('dash_stopped_at', '停留在「$1」', [lastStep.label || '']))
         : T('dash_preparing', '准备中…'))));
+      openBtn.append(thumb, info);
+      openBtn.addEventListener('click', () => { void openTask(item.id); });
       const foot = el('div', 'live-foot');
       foot.append(elapsedSpan(item));
-      const watch = el('button', '', T('dash_watch', 'Watch'));
+      const footActions = el('div', 'live-foot-actions');
+      const watch = el('button', '', T('dash_watch', '查看标签页'));
+      watch.type = 'button';
       watch.title = T('dash_watch_title', '切到这个网页看实时操作');
-      watch.addEventListener('click', e => { e.stopPropagation(); watchTab(item.tabId); });
-      foot.append(watch);
-      const stopBtn = el('button', '', T('dash_stop_page', '停止此页'));
+      watch.addEventListener('click', () => { watchTab(item); });
+      footActions.append(watch);
+      const stopBtn = el('button', 'danger', T('dash_stop_page', '停止此页'));
+      stopBtn.type = 'button';
       stopBtn.title = T('dash_stop_page_title', '断开此页并暂停连接 10 秒，其他页面不受影响');
-      stopBtn.addEventListener('click', e => { e.stopPropagation(); doStop(item); });
-      foot.append(stopBtn);
-      info.append(foot);
-      card.append(thumb, info);
-      card.addEventListener('click', () => { void openTask(item.id); });
+      stopBtn.addEventListener('click', () => { doStop(item); });
+      footActions.append(stopBtn);
+      foot.append(footActions);
+      card.append(openBtn, foot);
       box.append(card);
     }
     tickElapsed();
@@ -239,9 +258,11 @@
   // screenshot lives in its own wcuTask:<id> entry (the index only carries a
   // hasCover flag); legacy entries may still have item.cover inline.
   function buildCard(item) {
-    const card = el('div', 'card');
+    const card = el('article', 'card');
     card.dataset.taskId = item.id;
     card._item = item;
+    const cardBtn = el('button', 'card-btn');
+    cardBtn.type = 'button';
     const thumb = el('div', 'thumb');
     if (item.cover) {
       const img = document.createElement('img');
@@ -266,8 +287,9 @@
       foot.append(el('span', '', T('dash_steps', '$1 步', [item.count])));
     }
     info.append(foot);
-    card.append(thumb, info);
-    card.addEventListener('click', () => { void openTask(item.id); });
+    cardBtn.append(thumb, info);
+    cardBtn.addEventListener('click', () => { void openTask(item.id); });
+    card.append(cardBtn);
     return card;
   }
 
@@ -362,12 +384,15 @@
     banner.hidden = false;
     banner.classList.toggle('on', recordingEnabled);
     $('recording-banner-text').textContent = recordingEnabled
-      ? T('dash_recording_on', '● 正在记录操作记录（仅保存在本机）')
+      ? T('dash_recording_on', '操作记录已开启 · 仅保存在本机')
       : T('dash_recording_off', '操作记录已关闭。开启后会在本机保存步骤和截图，最多 1024 条、30 天或约 512 MB。请先在侧栏确认脱敏设置。人工接管、隐私幕布或示教期间暂停记录。');
     const btn = $('recording-toggle');
-    if (btn) btn.textContent = recordingEnabled
-      ? T('dash_stop_recording', '停止录制')
-      : T('dash_start_recording', '开启录制');
+    if (btn) {
+      btn.textContent = recordingEnabled
+        ? T('dash_stop_recording', '停止录制')
+        : T('dash_start_recording', '开启录制');
+      btn.classList.toggle('primary', !recordingEnabled);
+    }
   }
   async function loadRecordingState() {
     try {
@@ -382,7 +407,7 @@
   function updateDetailButtons() {
     if (!task) return;
     $('delete-btn').hidden = false;
-    $('watch-btn').hidden = !(typeof task.tabId === 'number');
+    $('watch-btn').hidden = !canWatchRecord(task);
     $('stop-btn').hidden = !task.running;
     for (const id of ['play', 'progress', 'speeds']) $(id).hidden = Boolean(task.running);
   }
@@ -411,14 +436,18 @@
     steps.forEach((step, i) => {
       const li = el('li');
       li.dataset.idx = String(i);
-      li.append(el('span', 'st', clock(step.t)));
-      li.append(el('span', 'lb', step.label || ''));
-      li.addEventListener('click', () => {
+      const stepBtn = el('button', 'step-btn');
+      stepBtn.type = 'button';
+      stepBtn.disabled = Boolean(t.running);
+      stepBtn.append(el('span', 'st', clock(step.t)));
+      stepBtn.append(el('span', 'lb', step.label || ''));
+      stepBtn.addEventListener('click', () => {
         if (task && task.running) return;
         stop();
         cursor = step.t;
         renderFrame();
       });
+      li.append(stepBtn);
       list.append(li);
     });
     list.scrollTop = scrollTop;
@@ -524,7 +553,7 @@
 
   $('play').addEventListener('click', () => { if (playing) stop(); else play(); });
   $('progress').addEventListener('input', e => { if (task && task.running) return; cursor = Number(e.target.value); renderFrame(); });
-  $('watch-btn').addEventListener('click', () => { watchTab(task && task.tabId); });
+  $('watch-btn').addEventListener('click', () => { watchTab(task); });
   $('stop-btn').addEventListener('click', () => { doStop(task); });
   $('back').addEventListener('click', () => {
     stop();
@@ -617,7 +646,10 @@
       clearAll.title = T('dash_clear_all_title', '清空全部操作记录');
     }
     const refresh = $('refresh');
-    if (refresh) refresh.title = T('dash_refresh', '刷新');
+    if (refresh) {
+      refresh.textContent = T('dash_refresh', '刷新');
+      refresh.title = T('dash_refresh', '刷新');
+    }
     const liveHeading = $('live-heading');
     if (liveHeading) liveHeading.textContent = T('dash_live_heading', '正在进行');
     const recent = $('recent-title');
@@ -641,7 +673,10 @@
       del.title = T('dash_delete_title', '删除这条操作记录');
     }
     const watchBtn = $('watch-btn');
-    if (watchBtn) watchBtn.textContent = T('dash_watch', 'Watch');
+    if (watchBtn) {
+      watchBtn.textContent = T('dash_watch', '查看标签页');
+      watchBtn.title = T('dash_watch_title', '切到这个网页看实时操作');
+    }
     const stopBtn = $('stop-btn');
     if (stopBtn) {
       stopBtn.textContent = T('dash_stop_page', '停止此页');
