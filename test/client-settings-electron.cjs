@@ -65,7 +65,7 @@ app.whenReady().then(async()=>{
     "window.writes=[];window.listeners=new Set();window.snapshot={value:{mode:'lite',indicatorEnabled:true,indicatorText:'DSH 正在控制电脑',indicatorPosition:'top',indicatorIdleMs:800,stopShortcut:''},revision:1,writable:true};window.failSave=0;window.entries=[];"+
     "window.scope={getSnapshot:()=>window.snapshot,subscribe:fn=>{window.listeners.add(fn);return ()=>window.listeners.delete(fn)},load:async()=>{},set:async(field,value)=>{window.writes.push({field,value});window.snapshot={...window.snapshot,value:{...window.snapshot.value,[field]:value}};for(const fn of window.listeners)fn()}};"+
     "window.definitions=[];window.ctx={effect:fn=>fn(),uiConversation:{events:{register:def=>window.definitions.push(def)}},locale:{register:(_ns,dict)=>{window.dictionary=dict;return ()=>{}},bind:()=>key=>window.dictionary.zh[key]},settingsScope:{bind:options=>{window.namespace=options.namespace;return window.scope}},slots:{inject:(_name,fn)=>{const result=fn();if(result&&typeof result.next==='function')for(const item of result){};return result},register:(entry,card)=>{window.entries.push({entry,card});return ()=>{}}},"+
-    "connection:{api:{settings:{mutate:async request=>{if(window.failSave>0){window.failSave--;return {result:{ok:false,message:'fixture rejected save'}}}if(request.expectedRevision!==window.snapshot.revision)throw Error('revision conflict');window.writes.push(request.ops);const value={...window.snapshot.value};for(const op of request.ops){if(op.op==='unset')delete value[op.path[0]];else value[op.path[0]]=JSON.parse(JSON.stringify(op.value));}window.snapshot={...window.snapshot,value,revision:window.snapshot.revision+1};for(const fn of window.listeners)fn();return {result:{ok:true}}}}}}};"+
+    "connection:{api:{settings:{mutate:async request=>{if(window.saveGates?.length)await window.saveGates.shift();if(window.saveGate)await window.saveGate;if(window.failSave>0){window.failSave--;return {result:{ok:false,message:'fixture rejected save'}}}if(request.expectedRevision!==window.snapshot.revision)throw Error('revision conflict');window.writes.push(request.ops);const value={...window.snapshot.value};for(const op of request.ops){if(op.op==='unset')delete value[op.path[0]];else value[op.path[0]]=JSON.parse(JSON.stringify(op.value));}window.snapshot={...window.snapshot,value,revision:window.snapshot.revision+1};for(const fn of window.listeners)fn();return {result:{ok:true}}}}}}};"+
     "window.apiMode="+JSON.stringify(process.env.WCU_SETTINGS_TEST_API||'modern')+";window.remoteMutations=0;window.acceptedViews=0;window.ctx.configForms={get:ns=>{window.namespace=ns;return window.scope},describe:()=>({acceptView:view=>{window.acceptedViews++;if(view.ns!==window.namespace)throw Error('wrong namespace');window.snapshot=view.snapshot;for(const fn of window.listeners)fn()},load:async()=>{}})};window.ctx.remote={settings:{mutate:async(ns,ops,revision)=>{window.remoteMutations++;if(ns!==window.namespace)throw Error('wrong remote namespace');const r=await window.ctx.connection.api.settings.mutate({ops,expectedRevision:revision});return r.result.ok?{ok:true,value:{ns,snapshot:window.snapshot}}:{ok:false,error:{message:r.result.message}}}}};if(window.apiMode==='modern')window.scope.mutate=async(ops,revision)=>{const r=await window.ctx.connection.api.settings.mutate({ops,expectedRevision:revision});return r.result.ok};window.ctx.inject=(names,fn)=>{if(names.includes('uiConversation')||(window.apiMode==='modern'&&names.includes('remote.settings'))||(window.apiMode==='modern'&&names.includes('configForms'))||(window.apiMode==='legacy'&&names.includes('settingsScope')))fn(window.ctx)};window.clientModule.apply(window.ctx);window.page=window.entries.find(x=>x.entry.name==='settings.section');"+
     "window.root=ReactDOM.createRoot(document.getElementById('app'));"+
     "window.renderPage=lang=>window.root.render(React.createElement(window.page.card,{...window.page.entry.inject(),t:key=>window.dictionary[lang][key]}));"+
@@ -1205,54 +1205,26 @@ app.whenReady().then(async()=>{
   assert.ok(await evaluate("(()=>{const b=document.querySelector('[data-wincu-update-check]').getBoundingClientRect(),g=document.querySelector('.wcu-header-actions').getBoundingClientRect();return b.right<=g.left&&b.width<=96&&Math.abs((b.top+b.bottom)/2-(g.top+g.bottom)/2)<3&&getComputedStyle(document.querySelector('[data-wincu-update-check]')).backgroundColor==='rgba(0, 0, 0, 0)'})()"),'A transparent Check for updates sits left of GitHub, centred on its line');
   await savePicture('settings-compact-check.png');
   await evaluate("window.__wcuUpdateTest.reset();window.fakeFetch=window.fakeUpdate({installed:window.V,latest:window.bump(window.V),operations:[]});window.__wcuUpdateTest.check();void 0");
-  const openUpdateMenu=async()=>{
+  const confirmUpdate=async()=>{
     await until("!!document.querySelector('[data-wincu-update-now]:not(:disabled)')");
     await evaluate("document.querySelector('[data-wincu-update-now]').click()");
-    await until("!!document.querySelector('[data-wincu-update-menu] [data-wincu-update-confirm]')");
-  };
-  const confirmUpdate=async()=>{
-    await openUpdateMenu();
-    await evaluate("document.querySelector('[data-wincu-update-confirm]').click()");
   };
   await until("!!document.querySelector('[data-wincu-update-now]')");
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-update-menu],[data-wincu-update-note=available]')"),false);
-  await openUpdateMenu();
-  assert.equal(await evaluate("document.querySelector('[data-wincu-update-menu] strong').textContent"),'发现新版本 v'+await evaluate('window.bump(window.V)'));
-  await evaluate("document.querySelector('[data-wincu-update-confirm]').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))");
-  await until("!document.querySelector('[data-wincu-update-menu]')&&document.activeElement.matches('[data-wincu-update-now]')");
-  await openUpdateMenu();
-  await evaluate("document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))");
-  await until("!document.querySelector('[data-wincu-update-menu]')");
-  await openUpdateMenu();
-  assert.equal(await evaluate("window.fetchCalls.filter(c=>c.method==='POST'&&c.url.includes('/npm-update')).length"),0,'Inspecting the menu must not start an update');
   const updateVisual=await evaluate(`(()=>{
     const pixels=document.createElement('canvas');pixels.width=pixels.height=1;const paint=pixels.getContext('2d',{willReadFrequently:true});
-    const ratio=(a,b)=>{const lum=s=>{paint.clearRect(0,0,1,1);paint.fillStyle=s;paint.fillRect(0,0,1,1);const c=[...paint.getImageData(0,0,1,1).data].slice(0,3).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4});return .2126*c[0]+.7152*c[1]+.0722*c[2]};const x=lum(a),y=lum(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05)};
+    window.__wcuRatio=(a,b)=>{const lum=s=>{paint.clearRect(0,0,1,1);paint.fillStyle=s;paint.fillRect(0,0,1,1);const c=[...paint.getImageData(0,0,1,1).data].slice(0,3).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4});return .2126*c[0]+.7152*c[1]+.0722*c[2]};const x=lum(a),y=lum(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05)};
     const measure=()=>{
       const btn=document.querySelector('[data-wincu-update-now]');
       const g=document.querySelector('.wcu-header-actions').getBoundingClientRect();
       const b=btn.getBoundingClientRect();
       const bs=getComputedStyle(btn);
-      const menu=document.querySelector('[data-wincu-update-menu]');
-      const ns=getComputedStyle(menu);
-      const buttons=[...menu.querySelectorAll('button')];
-      const confirmStyle=getComputedStyle(menu.querySelector('[data-wincu-update-confirm]'));
-      const title=menu.querySelector('strong');
-      const autoBtn=menu.querySelector('[data-wincu-enable-auto-update]');
       return {
         aligned:b.right<=g.left&&b.width<=92&&Math.abs((b.top+b.bottom)/2-(g.top+g.bottom)/2)<3,
         btnBg:bs.backgroundColor,
-        btnContrast:ratio(bs.color,bs.backgroundColor),
-        menuBg:ns.backgroundColor,
-        titleContrast:ratio(getComputedStyle(title).color,ns.backgroundColor),
-        bodyContrast:ratio(ns.color,ns.backgroundColor),
-        hasAutoBtn:Boolean(autoBtn),
-        autoMatchesTrigger:autoBtn&&['backgroundColor','color','borderColor'].every(k=>getComputedStyle(autoBtn)[k]===bs[k]),
-        neutralInstall:confirmStyle.backgroundColor!==bs.backgroundColor&&confirmStyle.color!==bs.color,
-        equalButtons:buttons.length===2&&buttons.every(el=>el.offsetWidth===buttons[0].offsetWidth&&el.offsetHeight===30&&getComputedStyle(el).borderStyle==='solid'&&parseFloat(getComputedStyle(el).borderRadius)>0&&el.scrollWidth<=el.clientWidth+1),
-        confirmContrast:ratio(confirmStyle.color,confirmStyle.backgroundColor),
-        autoBtnContrast:autoBtn?ratio(getComputedStyle(autoBtn).color,getComputedStyle(autoBtn).backgroundColor):0,
-        text:menu.textContent,
+        btnColor:bs.color,
+        btnBorder:bs.borderColor,
+        btnContrast:window.__wcuRatio(bs.color,bs.backgroundColor),
       };
     };
     const light=measure();
@@ -1265,24 +1237,181 @@ app.whenReady().then(async()=>{
   assert.ok(updateVisual.light.aligned,'Highlighted Update button sits left of GitHub, centred on its line');
   assert.equal(updateVisual.light.btnBg,'rgb(237, 244, 255)','Pale blue in light mode');
   assert.equal(updateVisual.dark.btnBg,'rgb(48, 60, 80)','Muted blue in dark mode');
-  assert.notEqual(updateVisual.light.menuBg,updateVisual.dark.menuBg,'Light and dark modes must use distinct update menu surfaces');
   assert.ok(updateVisual.light.btnContrast>=4.5&&updateVisual.dark.btnContrast>=4.5,'Update button contrast >= 4.5 in both themes: '+JSON.stringify(updateVisual));
-  assert.ok(updateVisual.light.titleContrast>=4.5&&updateVisual.dark.titleContrast>=4.5,'Update menu title contrast >= 4.5 in both themes');
-  assert.ok(updateVisual.light.bodyContrast>=4.5&&updateVisual.dark.bodyContrast>=4.5,'Update menu body contrast >= 4.5 in both themes');
-  assert.ok(updateVisual.light.hasAutoBtn&&updateVisual.dark.hasAutoBtn&&updateVisual.light.autoBtnContrast>=4.5&&updateVisual.dark.autoBtnContrast>=4.5,'Auto-update guidance CTA must be readable in both themes');
-  for(const metric of Object.values(updateVisual)){
-    assert.ok(metric.autoMatchesTrigger&&metric.neutralInstall,JSON.stringify(metric));
-    assert.ok(metric.equalButtons&&metric.confirmContrast>=4.5,JSON.stringify(metric));
-  }
   await savePicture('settings-compact-update-dark.png');
   await evaluate("document.body.removeAttribute('data-ds-dark-theme');document.body.style.background='white';document.body.style.color='#203040';void 0");
   await savePicture('settings-compact-update.png');
-  // Clicking the auto-update guidance CTA enables both updateCheck and autoUpdate immediately.
-  await evaluate("document.querySelector('[data-wincu-enable-auto-update]').click()");
-  await until("window.snapshot.value.updateCheck===true&&window.snapshot.value.autoUpdate===true&&!!document.querySelector('[data-wincu-auto-update-enabled]')");
-  await evaluate("document.querySelector('[data-wincu-update-now]').click()");
-  await until("!document.querySelector('[data-wincu-update-menu]')");
-  // Restore autoUpdate off so subsequent update-flow assertions keep their initial baseline.
+  // Scheme B (1-click update): clicking Update once starts immediately without a
+  // second confirmation menu, and surfaces the blue Auto-update CTA inside the
+  // progress card and completion dialog whenever auto-update is off.
+  const measureGuide=async scopeSelector=>evaluate(`(()=>{
+    const probe=()=>{
+      const scope=document.querySelector(${JSON.stringify(scopeSelector)});
+      const row=scope?.querySelector('[data-wincu-auto-update-guide]');
+      const btn=row?.querySelector('[data-wincu-enable-auto-update]');
+      const bs=btn?getComputedStyle(btn):null;
+      return {
+        present:Boolean(row&&btn),
+        btnBg:bs?.backgroundColor??'',
+        btnColor:bs?.color??'',
+        btnBorder:bs?.borderColor??'',
+        btnContrast:bs?window.__wcuRatio(bs.color,bs.backgroundColor):0,
+        noOverflow:Boolean(btn&&btn.scrollWidth<=btn.clientWidth+1&&row.scrollWidth<=row.clientWidth+1&&scope.scrollWidth<=scope.clientWidth+1),
+      };
+    };
+    const light=probe();
+    document.body.setAttribute('data-ds-dark-theme','');
+    document.body.style.background='#1c1d20';
+    document.body.style.color='#f9fafb';
+    const dark=probe();
+    document.body.removeAttribute('data-ds-dark-theme');
+    document.body.style.background='white';
+    document.body.style.color='#203040';
+    return {light,dark};
+  })()`);
+  // 1) Progress-card guidance + double-click re-entrancy guard: 2 rapid clicks send 1 POST.
+  await evaluate("window.__wcuUpdateTest.reset();window.fetchCalls=[];window.fakeFetch=window.fakeUpdate({installed:window.V,latest:window.bump(window.V),operations:Array(20).fill({state:'running',progress:{phase:'downloading',downloaded:209715,size:524288}})});window.__wcuUpdateTest.check();void 0");
+  await until("!!document.querySelector('[data-wincu-update-now]:not(:disabled)')");
+  await evaluate("const b=document.querySelector('[data-wincu-update-now]');b.click();b.click();void 0");
+  await until("!!document.querySelector('[data-wincu-update-stage=download] [data-wincu-enable-auto-update]')");
+  assert.equal(await evaluate("window.fetchCalls.filter(c=>c.method==='POST'&&c.url.includes('/npm-update')).length"),1,'Double-clicking 1-click Update issues only one install POST');
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-update-menu]')"),false,'1-click Update never opens an intermediate menu');
+  const progressGuide=await measureGuide('[data-wincu-update-stage=download]');
+  for(const theme of ['light','dark']){
+    assert.ok(progressGuide[theme].present&&progressGuide[theme].noOverflow&&progressGuide[theme].btnContrast>=4.5,JSON.stringify(progressGuide));
+    assert.equal(progressGuide[theme].btnBg,updateVisual[theme].btnBg,'Progress Auto-update CTA uses the same blue surface as Update');
+    assert.equal(progressGuide[theme].btnColor,updateVisual[theme].btnColor);
+    assert.equal(progressGuide[theme].btnBorder,updateVisual[theme].btnBorder);
+  }
+  await savePicture('update-progress-auto-guide.png');
+  // 2) Delayed save crossing from progress card into completion dialog: shows Saving,
+  // blocks Restart now until persisted, then confirms Auto-update on and unlocks Restart now.
+  await evaluate("window.saveGate=new Promise(r=>{window.releaseSave=r;});document.querySelector('[data-wincu-update-stage=download] [data-wincu-enable-auto-update]').click();void 0");
+  await until("!!document.querySelector('[data-wincu-update-stage=download] [data-wincu-auto-update-saving]')");
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-auto-update-enabled]')"),false,'Must not show enabled before host save finishes');
+  await evaluate("window.fakeFetch=window.fakeUpdate({pluginRestart:true,installed:window.V,latest:window.bump(window.V),operations:[{state:'succeeded',installedVersion:window.bump(window.V)}]});void 0");
+  await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='restart'&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-saving]')");
+  assert.equal(await evaluate("document.querySelector('[data-wincu-update-restart-now]')?.disabled"),true,'Restart now stays disabled while auto-update save is in flight');
+  await evaluate("document.querySelector('[data-wincu-update-restart-now]').click();void 0");
+  assert.equal(await evaluate("window.fetchCalls.some(c=>c.method==='POST'&&c.url==='/dsh-computer-use-win/api/restart')"),false,'Blocked Restart now does not send restart POST');
+  await evaluate("window.saveGate=null;window.releaseSave();void 0");
+  await until("window.snapshot.value.updateCheck===true&&window.snapshot.value.autoUpdate===true&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-enabled]')&&!document.querySelector('[data-wincu-update-restart-now]').disabled");
+  await evaluate("document.querySelector('[data-wincu-update-dialog] button').click()");
+  await until("!document.querySelector('[data-wincu-update-dialog]')");
+  // Already-persisted auto-update does not repeat prompt on subsequent completion dialog.
+  await evaluate("window.__wcuUpdateTest.reset();window.fakeFetch=window.fakeUpdate({installed:window.V,latest:window.bump(window.V),operations:[{state:'succeeded',installedVersion:window.bump(window.V)}]});window.__wcuUpdateTest.check();void 0");
+  await confirmUpdate();
+  await until("document.querySelector('[data-wincu-update-dialog]')?.open===true");
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-guide]')"),false,'Already-enabled auto-update does not repeat prompt in completion dialog');
+  await evaluate("document.querySelector('[data-wincu-update-dialog] button').click()");
+  await until("!document.querySelector('[data-wincu-update-dialog]')");
+  // 3) Completion-dialog guidance: light & dark contrast, safe focus, failSave=2 rollback,
+  // focus preservation during checking->manual probe, and read-only hiding.
+  await evaluate("document.getElementById('wincu-page-autoUpdate').click()");
+  await until("window.snapshot.value.autoUpdate===false");
+  await evaluate("window.__wcuUpdateTest.reset();window.fakeFetch=window.fakeUpdate({installed:window.V,latest:window.bump(window.V),operations:[{state:'succeeded',installedVersion:window.bump(window.V)}]});window.__wcuUpdateTest.check();void 0");
+  await confirmUpdate();
+  await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='manual'&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]')");
+  assert.equal(await evaluate("document.activeElement===document.querySelector('[data-wincu-update-dialog] .wcu-dialog-actions button')"),true,'Safe dismiss button keeps initial focus');
+  const dialogGuide=await measureGuide('[data-wincu-update-dialog]');
+  for(const theme of ['light','dark']){
+    assert.ok(dialogGuide[theme].present&&dialogGuide[theme].noOverflow&&dialogGuide[theme].btnContrast>=4.5,JSON.stringify(dialogGuide));
+    assert.equal(dialogGuide[theme].btnBg,updateVisual[theme].btnBg,'Completion-dialog Auto-update CTA uses the same blue surface as Update');
+    assert.equal(dialogGuide[theme].btnColor,updateVisual[theme].btnColor);
+    assert.equal(dialogGuide[theme].btnBorder,updateVisual[theme].btnBorder);
+  }
+  await savePicture('update-dialog-auto-guide.png');
+  await evaluate("document.body.setAttribute('data-ds-dark-theme','');document.body.style.background='#1c1d20';document.body.style.color='#f9fafb';void 0");
+  await savePicture('update-dialog-auto-guide-dark.png');
+  await evaluate("document.body.removeAttribute('data-ds-dark-theme');document.body.style.background='white';document.body.style.color='#203040';void 0");
+  // failSave=2: shows Saving while pending, then surfaces inline error and restores button cleanly.
+  await evaluate("window.failSave=2;window.saveGate=new Promise(r=>{window.releaseSave=r;});document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]').click();void 0");
+  await until("!!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-saving]')");
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-enabled]')"),false,'Rejected save must never pre-confirm enabled');
+  await evaluate("window.saveGate=null;window.releaseSave();void 0");
+  await until("!!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-error]')&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]')");
+  assert.equal(await evaluate("window.snapshot.value.autoUpdate"),false,'Failed save rolls back cleanly');
+  // External toggle after a failed click must hide the row (failed click did not leave stale tracked state).
+  await evaluate("window.snapshot={...window.snapshot,value:{...window.snapshot.value,updateCheck:true,autoUpdate:true},revision:window.snapshot.revision+1};for(const fn of window.listeners)fn();void 0");
+  await until("!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-guide]')");
+  await evaluate("window.snapshot={...window.snapshot,value:{...window.snapshot.value,autoUpdate:false},revision:window.snapshot.revision+1};for(const fn of window.listeners)fn();void 0");
+  await until("!!document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]')");
+  // Read-only mode hides the guidance row completely.
+  await evaluate("window.snapshot={...window.snapshot,writable:false};for(const fn of window.listeners)fn();void 0");
+  await until("!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-guide]')");
+  await evaluate("window.snapshot={...window.snapshot,writable:true};for(const fn of window.listeners)fn();void 0");
+  await until("!!document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]')");
+  // Normal save inside completion dialog confirms Auto-update on and keeps dialog open.
+  await evaluate("document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]').click()");
+  await until("window.snapshot.value.updateCheck===true&&window.snapshot.value.autoUpdate===true&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-enabled]')");
+  assert.equal(await evaluate("document.querySelector('[data-wincu-update-dialog]')?.open===true"),true,'Enabling auto-update leaves the completion dialog open');
+  await evaluate("document.querySelector('[data-wincu-update-dialog] button').click()");
+  await until("!document.querySelector('[data-wincu-update-dialog]')");
+  // Restore autoUpdate off and verify user focus on guide button is preserved across checking -> manual.
+  await evaluate("document.getElementById('wincu-page-autoUpdate').click()");
+  await until("window.snapshot.value.autoUpdate===false");
+  await evaluate("window.__wcuUpdateTest.reset();const inner=window.fakeUpdate({installed:window.V,latest:window.bump(window.V),operations:[{state:'succeeded',installedVersion:window.bump(window.V)}]});window.restartProbeGate=new Promise(r=>{window.releaseRestartProbe=r;});window.fakeFetch=async call=>{if(call.url==='/dsh-computer-use-win/api/restart')await window.restartProbeGate;return inner(call);};window.__wcuUpdateTest.check();void 0");
+  await confirmUpdate();
+  await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='checking'&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]')");
+  await evaluate("document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]').focus();window.releaseRestartProbe();void 0");
+  await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='manual'");
+  assert.equal(await evaluate("document.activeElement.matches('[data-wincu-enable-auto-update]')"),true,'Transitioning checking->manual must not steal focus from the guide button');
+  await evaluate("document.querySelector('[data-wincu-update-dialog] button').click()");
+  await until("!document.querySelector('[data-wincu-update-dialog]')");
+  // 4) R2 concurrency regressions:
+  // 4a) Revoking auto-update via toggle while CTA save is in flight keeps Restart locked until BOTH writes settle.
+  await evaluate("window.__wcuUpdateTest.reset();window.fakeFetch=window.fakeUpdate({installed:window.V,latest:window.bump(window.V),operations:Array(20).fill({state:'running',progress:{phase:'downloading',downloaded:209715,size:524288}})});window.__wcuUpdateTest.check();void 0");
+  await confirmUpdate();
+  await until("!!document.querySelector('[data-wincu-update-stage=download] [data-wincu-enable-auto-update]')");
+  await evaluate("window.saveResolvers=[];window.saveGates=[new Promise(r=>window.saveResolvers.push(r)),new Promise(r=>window.saveResolvers.push(r))];document.querySelector('[data-wincu-update-stage=download] [data-wincu-enable-auto-update]').click();void 0");
+  await until("!!document.querySelector('[data-wincu-update-stage=download] [data-wincu-auto-update-saving]')");
+  await evaluate("document.getElementById('wincu-page-autoUpdate').click();window.fakeFetch=window.fakeUpdate({pluginRestart:true,installed:window.V,latest:window.bump(window.V),operations:[{state:'succeeded',installedVersion:window.bump(window.V)}]});void 0");
+  await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='restart'");
+  assert.equal(await evaluate("document.querySelector('[data-wincu-update-restart-now]')?.disabled"),true,'Restart stays disabled when revoke is queued behind enable');
+  await evaluate("window.saveResolvers[0]();void 0");
+  await until("window.snapshot.value.autoUpdate===true");
+  assert.equal(await evaluate("document.querySelector('[data-wincu-update-restart-now]')?.disabled"),true,'Restart stays disabled while the queued revoke write is still in flight');
+  await evaluate("window.saveResolvers[1]();window.saveGates=null;void 0");
+  await until("window.snapshot.value.autoUpdate===false&&!document.querySelector('[data-wincu-update-restart-now]').disabled");
+  // 4b) Remounting SettingsCard during an in-flight auto-update save preserves the Restart lock.
+  await evaluate("window.saveGate=new Promise(r=>{window.releaseSave=r;});document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]').click();void 0");
+  await until("!!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-saving]')&&document.querySelector('[data-wincu-update-restart-now]').disabled");
+  await evaluate("window.root.render(React.createElement('span',{id:'wcu-remount-placeholder'},'remounting'));void 0");
+  await until("!!document.getElementById('wcu-remount-placeholder')&&!document.querySelector('[data-wincu-settings]')");
+  await evaluate("window.renderPage('zh');void 0");
+  await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='restart'");
+  assert.equal(await evaluate("Boolean(document.querySelector('[data-wincu-update-restart-now]')?.disabled&&document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-saving]'))"),true,'Remounted SettingsCard inherits in-flight auto-update save lock');
+  await evaluate("window.saveGate=null;window.releaseSave();void 0");
+  await until("window.snapshot.value.autoUpdate===true&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-enabled]')&&!document.querySelector('[data-wincu-update-restart-now]').disabled");
+  // 4d) Restore defaults involving autoUpdate locks Restart immediately while queued behind an unrelated save and throughout reset execution.
+  await evaluate("window.beforeReset4d=window.snapshot;window.saveResolvers=[];window.saveGates=[new Promise(r=>window.saveResolvers.push(r)),new Promise(r=>window.saveResolvers.push(r))];document.getElementById('wincu-page-browserFirst').click();void 0");
+  await until("document.querySelector('[data-wincu-status=saving]')!==null");
+  assert.equal(await evaluate("document.querySelector('[data-wincu-update-restart-now]')?.disabled"),false,'Unrelated save alone must not block Restart');
+  await evaluate("document.querySelector('[data-wincu-reset]').click();void 0");
+  await until("!!document.querySelector('[data-wincu-reset-confirm]')");
+  await evaluate("document.querySelector('[data-wincu-reset-confirm]').click();void 0");
+  await until("document.querySelector('[data-wincu-update-restart-now]')?.disabled===true");
+  assert.equal(await evaluate("window.snapshot.value.autoUpdate"),true,'Restart is locked before the unrelated save finishes and before reset runs');
+  await evaluate("window.saveResolvers[0]();void 0");
+  await until("window.snapshot.value.browserFirst===false");
+  assert.equal(await evaluate("document.querySelector('[data-wincu-update-restart-now]')?.disabled"),true,'Restart remains locked while reset executes');
+  await evaluate("window.saveResolvers[1]();window.saveGates=null;void 0");
+  await until("!('autoUpdate' in window.snapshot.value)&&!document.querySelector('[data-wincu-update-restart-now]').disabled");
+  await evaluate("window.snapshot={...window.beforeReset4d,value:{...window.beforeReset4d.value,autoUpdate:false},revision:window.snapshot.revision+1};for(const fn of window.listeners)fn();void 0");
+  await evaluate("document.querySelector('[data-wincu-update-dialog] button').click()");
+  await until("!document.querySelector('[data-wincu-update-dialog]')");
+  // 4c) External enable during an in-flight failing CTA save never misattributes success to this CTA.
+  await evaluate("window.__wcuUpdateTest.reset();window.fakeFetch=window.fakeUpdate({installed:window.V,latest:window.bump(window.V),operations:[{state:'succeeded',installedVersion:window.bump(window.V)}]});window.__wcuUpdateTest.check();void 0");
+  await confirmUpdate();
+  await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='manual'&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]')");
+  await evaluate("window.failSave=2;window.saveGate=new Promise(r=>{window.releaseSave=r;});document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]').click();void 0");
+  await until("!!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-saving]')");
+  await evaluate("window.snapshot={...window.snapshot,value:{...window.snapshot.value,updateCheck:true,autoUpdate:true},revision:window.snapshot.revision+1};for(const fn of window.listeners)fn();void 0");
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-saving]')&&!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-enabled]')"),true,'External snapshot change must not prematurely mark an in-flight CTA save as confirmed');
+  await evaluate("window.saveGate=null;window.releaseSave();void 0");
+  await until("!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-guide]')");
+  await evaluate("document.querySelector('[data-wincu-update-dialog] button').click()");
+  await until("!document.querySelector('[data-wincu-update-dialog]')");
   await evaluate("document.getElementById('wincu-page-autoUpdate').click()");
   await until("window.snapshot.value.autoUpdate===false");
   await evaluate("window.__wcuUpdateTest.reset();window.fakeFetch=window.fakeUpdate({installed:window.V,latest:window.V});void 0");
@@ -1477,7 +1606,9 @@ app.whenReady().then(async()=>{
   await until("!!document.querySelector('"+reminder+"')");
   assert.equal(await evaluate("document.querySelector('"+reminder+"').innerText.includes('bad')"),false);
   await evaluate("document.querySelector('[data-wincu-notice-view]').click()");
-  await until("!!document.querySelector('[data-wincu-update-confirm]')&&!document.querySelector('"+reminder+"')");
+  await until("!document.querySelector('"+reminder+"')&&document.activeElement.matches('[data-wincu-update-now]')");
+  // Holding Enter across reminder dismissal must not auto-trigger 1-click Update via key repeat.
+  assert.equal(await evaluate("(()=>{const e=new KeyboardEvent('keydown',{key:'Enter',repeat:true,bubbles:true,cancelable:true});document.activeElement.dispatchEvent(e);return e.defaultPrevented;})()"),true,'Repeated Enter keydown is suppressed on Update button');
   assert.equal(await evaluate("window.fetchCalls.some(c=>c.method==='POST'&&c.url.includes('/npm-update'))||window.snapshot.value.autoUpdate"),false);
   // npm has published a new release: confirming installs that exact version
   // through the plugin itself, on the day it is released.
@@ -1671,16 +1802,25 @@ app.whenReady().then(async()=>{
   await until("window.fetchCalls.some(c=>c.method==='POST'&&c.url==='/dsh-computer-use-win/api/restart'&&c.headers['x-wcu-request']==='1')");
   await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='restarting'");
   assert.ok(await evaluate("document.querySelector('[data-wincu-update-dialog]').textContent.includes('稍后会自动重新打开')"));
+  // While restarting, the guide CTA is disabled and clicking it issues no settings writes.
+  assert.equal(await evaluate("(()=>{const before=window.writes.length,b=document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]');b?.click();return Boolean(b?.disabled)&&window.writes.length===before;})()"),true,'Restarting disables the auto-update CTA');
   await savePicture('update-dialog-restarting.png');
   await evaluate("document.querySelector('[data-wincu-update-dialog]').close()");
   await until("!document.querySelector('[data-wincu-update-dialog]')");
-  // An operation that only needs the page reloaded offers that, and no restart note.
+  // An operation that only needs the page reloaded offers that, and blocks refresh while auto-update save is in flight.
   await recheck("window.fakeUpdate({installed:window.V,latest:window.bump(window.V),operations:[{state:'succeeded',installedVersion:window.bump(window.V),outcome:{refreshRequired:true,restartRequired:false}}]})");
   await until("!!document.querySelector('[data-wincu-update-now]')");
   await confirmUpdate();
   await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='refresh'");
+  await evaluate("window.saveGate=new Promise(r=>{window.releaseSave=r;});document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]').click();void 0");
+  await until("!!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-saving]')");
+  assert.equal(await evaluate("Boolean(document.querySelector('[data-wincu-update-dialog-refresh]')?.disabled&&document.querySelector('[data-wincu-update-refresh]')?.disabled)"),true,'Refresh buttons stay disabled while auto-update save is in flight');
+  await evaluate("window.saveGate=null;window.releaseSave();void 0");
+  await until("!!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-enabled]')&&!document.querySelector('[data-wincu-update-dialog-refresh]').disabled&&!document.querySelector('[data-wincu-update-refresh]').disabled");
   await evaluate("document.querySelector('[data-wincu-update-dialog] button').click()");
   await until("!document.querySelector('[data-wincu-update-dialog]')");
+  await evaluate("document.getElementById('wincu-page-autoUpdate').click()");
+  await until("window.snapshot.value.autoUpdate===false");
   await until("!!document.querySelector('[data-wincu-update-refresh]')");
   assert.ok(await evaluate(updateText+".startsWith('已更新')"));
   assert.equal(await evaluate(noteText),'');

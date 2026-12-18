@@ -451,8 +451,6 @@
   "updateNoticeBody": "建议升级到 v{version} 或更高版本。",
   "updateNoticeLater": "7 天后提醒",
   "updateNoticeView": "查看更新",
-  "updateMenuTitle": "发现新版本 v{version}",
-  "updateInstallNow": "立即更新",
   "updateAutoGuide": "DSH 启动时自动安装新版本。",
   "updateAutoEnable": "开启自动更新",
   "updateAutoEnabled": "已开启自动更新",
