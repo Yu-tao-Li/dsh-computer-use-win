@@ -4395,7 +4395,8 @@ export function recordDirtyLedgerToolResult(
   return typeof dirtyLedger.getPendingCommit === 'function' ? dirtyLedger.getPendingCommit(sid) : null;
 }
 
-const EXTENSION_HOST_STAMP_VERSION = 1;
+// v2: Brave switched from unused BraveSoftware key to Chrome NativeMessagingHosts (Issue #197).
+const EXTENSION_HOST_STAMP_VERSION = 2;
 const EXTENSION_HOST_STAMP_FILE = 'host-install-stamp.json';
 
 function statStampToken(filePath) {

@@ -53,7 +53,9 @@ export const extensionIds = (stores = EXTENSION_STORES) =>
 export const REGISTRY_ROOTS = {
   chrome: 'HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts',
   edge: 'HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts',
-  brave: 'HKCU\\Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts',
+  // Brave does not override NativeMessagingHosts on Windows; it reads
+  // Chromium's Chrome/Chromium keys instead of BraveSoftware (Issue #197).
+  brave: 'HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts',
   chromium: 'HKCU\\Software\\Chromium\\NativeMessagingHosts',
   firefox: 'HKCU\\Software\\Mozilla\\NativeMessagingHosts',
 };
@@ -680,6 +682,20 @@ export async function registeredValue(reg, key, { expected } = {}) {
 }
 const registered = async (reg, key, expected) => registeredValue(reg, key, { expected });
 
+// Coalesces operations within a single call for browsers that share a physical
+// Windows registry key (e.g. Chrome and Brave) so installs/queries/uninstalls
+// touch each key once while preserving per-browser result entries.
+async function mapRegistryKeys(browsers, hostName, manifestFor, action) {
+  const pending = new Map();
+  return Object.fromEntries(await Promise.all(browsers.map(async browser => {
+    const key = `${REGISTRY_ROOTS[browser]}\\${hostName}`;
+    const targetManifest = manifestFor(browser);
+    const dedupKey = `${key.toLowerCase()}\0${targetManifest}`;
+    if (!pending.has(dedupKey)) pending.set(dedupKey, Promise.resolve().then(() => action(key, targetManifest)));
+    return [browser, await pending.get(dedupKey)];
+  })));
+}
+
 async function firefoxSourceEntries(pluginRoot) {
   const fxSource = path.join(pluginRoot, 'extension-firefox');
   const sharedSource = path.join(pluginRoot, 'extension');
@@ -960,12 +976,15 @@ export async function installExtensionHost({ pluginRoot, executable = process.ex
     await write(firefoxManifest, JSON.stringify({ name: hostName, description: 'CUWin Computer Use browser host (Firefox)', path: program, type: 'stdio',
       allowed_extensions: validFirefoxIds.length ? validFirefoxIds : [FIREFOX_EXTENSION_ID] }, null, 1) + '\n');
   }
-  const registrations = Object.fromEntries(await Promise.all(browsers.map(async browser => {
-    const key = `${REGISTRY_ROOTS[browser]}\\${hostName}`;
-    const targetManifest = browser === 'firefox' ? firefoxManifest : manifest;
-    if (await registered(reg, key, targetManifest) === targetManifest) return [browser, 'kept'];
-    return [browser, (await reg('add', key, '/ve', '/t', 'REG_SZ', '/d', targetManifest, '/f')).status === 0 ? 'added' : 'failed'];
-  })));
+  const registrations = await mapRegistryKeys(
+    browsers,
+    hostName,
+    browser => (browser === 'firefox' ? firefoxManifest : manifest),
+    async (key, targetManifest) => {
+      if (await registered(reg, key, targetManifest) === targetManifest) return 'kept';
+      return (await reg('add', key, '/ve', '/t', 'REG_SZ', '/d', targetManifest, '/f')).status === 0 ? 'added' : 'failed';
+    },
+  );
   if (usedNodePolicyFallback) {
     await write(
       stampFile,
@@ -1138,15 +1157,12 @@ async function queryRegistrationsCached({ reg, paths, hostName, manifest, firefo
   }
   const gen = entry.generation;
   const fxManifest = firefoxManifest ?? path.join(paths.host, `${hostName}.firefox.json`);
-  const pending = Promise.all(
-    Object.keys(REGISTRY_ROOTS).map(async browser => {
-      const targetManifest = browser === 'firefox' ? fxManifest : manifest;
-      return [
-        browser,
-        await registered(reg, `${REGISTRY_ROOTS[browser]}\\${hostName}`, targetManifest) === targetManifest,
-      ];
-    }),
-  ).then(entries => Object.fromEntries(entries));
+  const pending = mapRegistryKeys(
+    Object.keys(REGISTRY_ROOTS),
+    hostName,
+    browser => (browser === 'firefox' ? fxManifest : manifest),
+    async (key, targetManifest) => await registered(reg, key, targetManifest) === targetManifest,
+  );
   entry.inFlight = pending;
   try {
     const resolved = await pending;
@@ -1390,14 +1406,27 @@ export async function uninstallExtensionHost({ localAppData, hostName = HOST_NAM
   const paths = extensionPaths(localAppData);
   const manifest = path.join(paths.host, `${hostName}.json`);
   const firefoxManifest = path.join(paths.host, `${hostName}.firefox.json`);
+  if (browsers.length > 0) {
+    // Clear dsh-plugin's persisted install stamp before mutating registry keys
+    // so partial uninstalls (or missing/external keys) never leave a stale cache.
+    await rm(path.join(paths.host, 'host-install-stamp.json'), { force: true });
+  }
   // Only a registration that points at our manifest is ours to remove.
-  const removed = Object.fromEntries(await Promise.all(browsers.map(async browser => {
-    const key = `${REGISTRY_ROOTS[browser]}\\${hostName}`;
-    const targetManifest = browser === 'firefox' ? firefoxManifest : manifest;
-    return [browser, await registered(reg, key, targetManifest) === targetManifest ? (await reg('delete', key, '/f')).status === 0 : false];
-  })));
+  const removed = await mapRegistryKeys(
+    browsers,
+    hostName,
+    browser => (browser === 'firefox' ? firefoxManifest : manifest),
+    async (key, targetManifest) => (
+      await registered(reg, key, targetManifest) === targetManifest
+        ? (await reg('delete', key, '/f')).status === 0
+        : false
+    ),
+  );
   // A host a browser still runs keeps its program until that browser lets go.
-  await rm(paths.host, { recursive: true, force: true, maxRetries: 2 }).catch(() => { });
+  const removingAll = Object.values(REGISTRY_ROOTS).every(root => browsers.some(b => REGISTRY_ROOTS[b] === root));
+  if (removingAll) {
+    await rm(paths.host, { recursive: true, force: true, maxRetries: 2 }).catch(() => { });
+  }
   invalidateExtensionHostCache({ localAppData, hostName, reg });
   invalidateInstalledBrowsersCache();
   return removed;
