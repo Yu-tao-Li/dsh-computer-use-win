@@ -2777,7 +2777,8 @@ export class BidiBrowserLane {
     }
   }
   slowNavigation(tab) {
-    return { stillLoading: true, navigatingTo: tab.navigatingTo, verification: 'sent', verificationNote: `${tab.navigatingTo} has not answered within 15 s; the tab keeps loading it. Read the tab again later or wait_for an element.` };
+    const safeNav = redactSensitiveUrlSecrets(tab.navigatingTo);
+    return { stillLoading: true, navigatingTo: safeNav, verification: 'sent', verificationNote: `${safeNav} has not answered within 15 s; the tab keeps loading it. Read the tab again later or wait_for an element.` };
   }
   recordChildContexts(parentContext, children) {
     if (!parentContext || !Array.isArray(children) || !children.length) return;

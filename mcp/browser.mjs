@@ -18059,6 +18059,13 @@ export class BrowserLane {
                     ...(b.suggestedFilename ? { name: b.suggestedFilename, suggestedFilename: b.suggestedFilename } : {}),
                     ...(b.url ? { url: b.url } : {}),
                     ...(b.initiatedByNav === true ? { initiatedByNav: true, navActionId: b.navActionId ?? navActionId, initiatedAt: b.initiatedAt ?? Math.max(navStartedAt, b.startedAt ?? navStartedAt) } : {}),
+                    _provenance: {
+                      guid: b.guid ?? null,
+                      startedAt: b.startedAt ?? navStartedAt,
+                      initiatedAt: b.initiatedAt ?? Math.max(navStartedAt, b.startedAt ?? navStartedAt),
+                      url: typeof b.url === 'string' && b.url.length <= 4096 ? b.url : '',
+                      ...(b.initiatedByNav === true ? { initiatedByNav: true, navActionId: b.navActionId ?? navActionId } : {}),
+                    },
                   }));
             }
             const downloadDir = this.expectedDownloadDirFor(tab.browser);
@@ -18078,7 +18085,7 @@ export class BrowserLane {
         if (result.errorText === 'net::ERR_BLOCKED_BY_CLIENT' && tab.lastBlockedReason) {
           throw new Error(tab.lastBlockedReason);
         }
-        fail('BROWSER_NAVIGATION_FAILED', `${url}: ${result.errorText}`);
+        fail('BROWSER_NAVIGATION_FAILED', `${redactSensitiveUrlSecrets(url)}: ${result.errorText}`);
       }
       // A same-document navigation (a #fragment) has no loader and never stops loading.
       if (!result.loaderId) tab.loading = false;

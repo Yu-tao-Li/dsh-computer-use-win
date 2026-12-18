@@ -440,8 +440,13 @@ export function sanitizePublicDownloadUrl(rawUrl, maxLen = 200) {
     }
     return `${proto}[redacted]`.slice(0, limit);
   } catch {
-    if (raw.startsWith('/') && !raw.startsWith('//')) {
-      return raw.split(/[?#]/, 1)[0].slice(0, limit);
+    if (raw.startsWith('/') && !raw.startsWith('//') && !raw.includes('\\') && !/[\x00-\x1f\x7f]/.test(raw)) {
+      try {
+        const rel = new URL(raw, 'https://relative.invalid');
+        if (rel.origin === 'https://relative.invalid') {
+          return rel.pathname.slice(0, limit);
+        }
+      } catch {}
     }
     return '';
   }

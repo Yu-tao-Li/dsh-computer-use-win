@@ -41,6 +41,7 @@ import {
 import { sanitizePublicDownloadUrl } from '../mcp/policy.mjs';
 import { sanitizeDownloadDetail, reportDownloads } from '../mcp/browser.mjs';
 import { BidiBrowserLane } from '../mcp/browser-bidi.mjs';
+import { evaluateBrowserDownloadAttribution, mergeCollectedDownloads, verifyExpectEffect } from '../mcp/server.mjs';
 
 const tests = [];
 function test(name, fn) {
@@ -789,6 +790,10 @@ test('sanitizePublicDownloadUrl, sanitizeDownloadDetail, and BiDi download repor
   assert.equal(sanitizePublicDownloadUrl('file:///C:/Users/Alice/secret.csv?x=1'), 'file:[redacted]');
   assert.equal(sanitizePublicDownloadUrl('/downloads/file.csv?period=current#top'), '/downloads/file.csv');
   assert.equal(sanitizePublicDownloadUrl('//user:pw@evil.example/file.csv?a=1'), '');
+  assert.equal(sanitizePublicDownloadUrl('/\\user:pw@evil.example/file.csv?a=1'), '');
+  assert.equal(sanitizePublicDownloadUrl('/\t/user:pw@evil.example/file.csv?a=1'), '');
+  assert.equal(sanitizePublicDownloadUrl('/a\u0000b?secret=1'), '');
+  assert.equal(sanitizePublicDownloadUrl('/a\nb#frag'), '');
   assert.equal(sanitizePublicDownloadUrl('not a url ?secret=1'), '');
 
   const rawUrl = 'http://127.0.0.1:4321/r11-form-slow.txt?period=current&api_key=xyz#done';
@@ -841,6 +846,68 @@ test('sanitizePublicDownloadUrl, sanitizeDownloadDetail, and BiDi download repor
   const unattr = unattrTab.unattributedDownloads?.[0];
   assert.equal(unattr?.url, 'http://127.0.0.1:4321/r11-form-slow.txt');
   assert.equal(JSON.stringify(unattr).includes('period=current'), false);
+
+  const slowNav = bidiLane.slowNavigation({ navigatingTo: 'https://alice:pw@example.test/export?access_token=topsecret123#s' });
+  assert.equal(JSON.stringify(slowNav).includes('alice:pw'), false);
+  assert.equal(JSON.stringify(slowNav).includes('topsecret123'), false);
+
+  // P1-01 regression: nav-bound download matching query via non-enumerable _provenance.url with no watcher
+  const navStartTs = 1_700_000_000_000;
+  const navDlCurrent = sanitizeDownloadDetail({
+    guid: 'nav-guid-a',
+    state: 'inProgress',
+    name: 'f.csv',
+    suggestedFilename: 'f.csv',
+    url: 'https://example.test/f?period=current',
+    initiatedByNav: true,
+    navActionId: 'nav-1',
+    initiatedAt: navStartTs + 5,
+    _provenance: {
+      guid: 'nav-guid-a',
+      url: 'https://example.test/f?period=current',
+      initiatedByNav: true,
+      navActionId: 'nav-1',
+      startedAt: navStartTs + 5,
+    },
+  });
+  assert.equal(JSON.stringify(navDlCurrent).includes('period=current'), false);
+  const attrCurrent = evaluateBrowserDownloadAttribution({
+    isNavAction: true,
+    navActionId: 'nav-1',
+    sameDownloadTab: false,
+    metaDownloads: [navDlCurrent],
+    actionStartedAt: navStartTs,
+    match: 'period=current',
+  });
+  assert.equal(attrCurrent.downloadAttributionAmbiguous, false);
+  const verdictCurrent = verifyExpectEffect(
+    { kind: 'download_start', match: 'period=current' },
+    {},
+    { currentDownloadStarts: attrCurrent.scopedDownloadStarts, downloadAttributionAmbiguous: attrCurrent.downloadAttributionAmbiguous },
+    { downloads: [navDlCurrent] },
+  );
+  assert.equal(verdictCurrent.verified, true, 'nav download query match must succeed via _provenance.url');
+  const verdictWrong = verifyExpectEffect(
+    { kind: 'download_start', match: 'period=previous' },
+    {},
+    { currentDownloadStarts: attrCurrent.scopedDownloadStarts, downloadAttributionAmbiguous: attrCurrent.downloadAttributionAmbiguous },
+    { downloads: [navDlCurrent] },
+  );
+  assert.equal(verdictWrong.verified, false, 'mismatched query must still fail');
+
+  // P1-02 regression: merging distinct-GUID inProgress downloads sharing filename and redacted URL
+  const navDlPrevious = sanitizeDownloadDetail({
+    guid: 'nav-guid-b',
+    state: 'inProgress',
+    name: 'f.csv',
+    suggestedFilename: 'f.csv',
+    url: 'https://example.test/f?period=previous',
+    _provenance: { guid: 'nav-guid-b', url: 'https://example.test/f?period=previous' },
+  });
+  const mergedDistinct = mergeCollectedDownloads([navDlCurrent], [navDlPrevious]);
+  assert.equal(mergedDistinct.length, 2, 'distinct GUID downloads with same redacted URL/filename must not collapse');
+  const mergedDup = mergeCollectedDownloads([navDlCurrent], [navDlCurrent]);
+  assert.equal(mergedDup.length, 1, 'identical GUID download must still deduplicate');
 });
 
 // ============================================================================

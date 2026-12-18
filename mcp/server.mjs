@@ -14,7 +14,7 @@ import { TakeoverControl, STOPPED, buildStandaloneStoppedMessage, IN_WSL, linuxP
 import { loadStandaloneStartupSettings } from './standalone-settings.mjs';
 import { TOOL_NAMES,LITE_TOOL_NAMES,normalizeEnabledTools,buildServerInstructions } from './settings.mjs';
 import { DESKTOP_ONLY_TOOLS,UIA_TREE_SCOPES,BATCH_ACTIONS,BATCH_PARALLEL_PROP,BATCH_SCOPE_ENVELOPE_PROP,ACTION_OBSERVE_AFTER_PROP,SCREENSHOT_ELEMENT_ID_PROP,SCREENSHOT_PADDING_PROP,WAIT_FOR_CONDITION_PROP,TREE_DELTA_BASE_PROP,BROWSER_ONLY_WAIT_FOR_CONDITIONS,TAB_ALIAS_NAME_PATTERN,TAB_ALIAS_NAME_RE,TAB_ALIAS_REF_RE,TAB_ALIAS_ELEMENT_RE,MOVE_WINDOW_SIZE_PROPS,MOVE_WINDOW_LAYOUT_PROPS,SCREENSHOT_CROP_ZOOM_PROPS,SCREENSHOT_FULL_PAGE_PROP,SCREENSHOT_MONITOR_PROP,OBSERVATION_FOCUS_QUERY_PROP,OBSERVATION_INCLUDE_DIAGNOSTICS_PROP,OBSERVATION_ANNOTATE_PROP,OBSERVATION_GRID_PROP,OBSERVATION_GRID_CELL_PROP,OBSERVATION_GRID_STEP_PROP,OBSERVATION_GRID_MAJOR_STEP_PROP,OBSERVATION_GRID_LABELS_PROP,SCREENSHOT_SKIP_IF_UNCHANGED_PROP,INCLUDE_STRUCTURED_EXCERPT_PROP,EXPECT_EFFECT_KINDS,EXPECT_EFFECT_PROP,EXPECT_DIALOG_PROP,DRAG_SEMANTIC_PROPS,TOOLS_SCHEMA_PROPS,BATCH_ON_MISMATCH_PROP,BATCH_BACKTRACK_PROP,GRID_CELL_RE,SET_VALUE_COMMIT_VALUES,SET_VALUE_FORMAT_PROP,PRECONDITION_PROP,WINDOW_REGION_SCHEMA,TEST_CASE_SCHEMA,EXPERIENCE_SCHEMA,ACTION_DIFF_CROP_PROP,TREE_DETAIL_LEVEL_CONCISE_DESC,pruneToolSchemaForComponents,isBrowserElementId,isBrowserCall,isQuietCall,isToolAvailableForComponents,NEW_TAB,USER_CONNECT,LIBRARY_TARGET,ELEMENT_ID,BACKGROUND_FIRST,INTERRUPTIBLE_ACTIONS,INPUT_ACTIONS,toolAnnotations } from './catalog.mjs';
-import { assertBrowserUrl, assertOperation, classifyDesktopDangerousAction, collectApprovalRequirements, consumeGrant, consumeGrantSnapshot, desktopActionKey, isBlockedRuntimeRequestUrl, normalizeUploadPath, PURE_OBSERVATION_TOLERATED_KEY_SET, verifyTraceScope, WAIT_IGNORED_TARGET_KEY_SET, applyArtifactLifecycleTaint, recordAxLabelDivergence } from './policy.mjs';
+import { assertBrowserUrl, assertOperation, classifyDesktopDangerousAction, collectApprovalRequirements, consumeGrant, consumeGrantSnapshot, desktopActionKey, isBlockedRuntimeRequestUrl, normalizeUploadPath, PURE_OBSERVATION_TOLERATED_KEY_SET, sanitizePublicDownloadUrl, verifyTraceScope, WAIT_IGNORED_TARGET_KEY_SET, applyArtifactLifecycleTaint, recordAxLabelDivergence } from './policy.mjs';
 import { createTaintLedger, TAINT_ESCALATION_CODE, SECRET_EGRESS_CODE, LOCAL_CONFIDENTIAL_EGRESS_CODE, CLIPBOARD_PASTEJACKING_CODE, STEPJACK_MULTI_HOP_CODE, CONFIDENTIAL_PUBLIC_SINK_CODE, AX_LABEL_DIVERGENCE_KIND, DESTINATION_SPOOF_KIND, LOCAL_CONFIDENTIAL_SOURCE_KIND, checkUnconditionalSecretEgress, markLocalConfidentialSource, recordDestinationSpoof, isLocalConfidentialSource, recordTaintedHop, classifyPageConfidentiality, recordConfidentialObservation, classifyExternalDesktopProcess, recordDesktopObservation, recordClipboardTaint, checkClipboardPastejacking } from './camel-taint.mjs';
 import { createStateGraph, STATE_CYCLE_DETECTED, DEAD_END_ACTION_BLOCKED, isDestructiveBurstLabel, auditCompletionHazards } from './state-graph.mjs';
 import { ARTIFACT_ERROR_CODES, ARTIFACT_REF_PREFIX, ARTIFACT_REF_RE, CLOUD_PLACEHOLDER_ERROR_CODE, createArtifactBridge, resolveDefaultArtifactAllowedRoots, resolveWindowsKnownFolders, SNIPPET_REF_PREFIX, SNIPPET_REF_RE, SNIPPET_ERROR_CODES, detectSpreadsheetFormulaInjection } from './artifact-bridge.mjs';
@@ -4561,10 +4561,29 @@ function downloadEntryMatchesNeedle(d, needle) {
   if (!needle) return true;
   if (!d || typeof d !== 'object') return false;
   const lc = String(needle).toLowerCase();
-  for (const field of [d.filename, d.name, d.basename, d.suggestedFilename, d.originalFilename, d._provenance?.originalFilename, d.url]) {
+  for (const field of [d.filename, d.name, d.basename, d.suggestedFilename, d.originalFilename, d._provenance?.originalFilename, d._provenance?.url || d.url]) {
     if (typeof field === 'string' && field && field.toLowerCase().includes(lc)) return true;
   }
   return false;
+}
+
+export function mergeCollectedDownloads(existing = [], collected = []) {
+  const keyOf = d => {
+    const authId = d?._provenance?.guid || d?.guid || d?.recordId;
+    if (authId) return `id:${authId}`;
+    return `${d?.suggestedFilename ?? d?.name ?? ''}|${d?.verifiedPath ?? ''}|${d?._provenance?.url ?? d?.url ?? ''}`;
+  };
+  const base = Array.isArray(existing) ? existing : [];
+  const seenKeys = new Set(base.map(keyOf));
+  const merged = [...base];
+  for (const d of (Array.isArray(collected) ? collected : [])) {
+    const k = keyOf(d);
+    if (!seenKeys.has(k)) {
+      seenKeys.add(k);
+      merged.push(d);
+    }
+  }
+  return merged;
 }
 
 export function evaluateBrowserDownloadAttribution({
@@ -4591,7 +4610,7 @@ export function evaluateBrowserDownloadAttribution({
     const seenKeys = new Set();
     const pushUnique = dl => {
       if (!dl || typeof dl !== 'object') return;
-      const key = String(dl.guid || dl._provenance?.guid || `${dl.url ?? ''}|${dl.suggestedFilename ?? dl.name ?? ''}|${dl.initiatedAt ?? ''}`);
+      const key = String(dl.guid || dl._provenance?.guid || `${dl._provenance?.url ?? dl.url ?? ''}|${dl.suggestedFilename ?? dl.name ?? ''}|${dl.initiatedAt ?? ''}`);
       if (seenKeys.has(key)) return;
       seenKeys.add(key);
       rawPool.push(dl);
@@ -10821,7 +10840,10 @@ async function runBrowser(action, args, request) {
           }
           if (dlSignal?.aborted) {
             abortedSeenAt ??= nowTs;
-            if (dlSignal.url && !abortedUrl) abortedUrl = dlSignal.url;
+            if (dlSignal.url && !abortedUrl) {
+              const safeAborted = sanitizePublicDownloadUrl(dlSignal.url, 200);
+              if (safeAborted) abortedUrl = safeAborted;
+            }
           }
           if (abortedSeenAt !== null && !afterSnap._loading && !afterSnap._hasBlockingRequests && (nowTs - abortedSeenAt >= 1500)) {
             const reason = 'document_err_aborted_no_download';
@@ -10849,17 +10871,7 @@ async function runBrowser(action, args, request) {
       if (downloadStarts && downloadStarts.length > 0 && effectiveAfterTab && effectiveAfterTab === downloadWatchTab && typeof lane.collectActionDownloads === 'function') {
         const collected = await lane.collectActionDownloads(effectiveAfterTab, downloadStarts, { maxWaitMs: 400 }).catch(() => []);
         if (collected.length > 0) {
-          const existing = Array.isArray(result.meta.downloads) ? result.meta.downloads : [];
-          const seenKeys = new Set(existing.map(d => `${d?.suggestedFilename ?? d?.name ?? ''}|${d?.verifiedPath ?? ''}|${d?.url ?? ''}`));
-          const merged = [...existing];
-          for (const d of collected) {
-            const k = `${d?.suggestedFilename ?? d?.name ?? ''}|${d?.verifiedPath ?? ''}|${d?.url ?? ''}`;
-            if (!seenKeys.has(k)) {
-              seenKeys.add(k);
-              merged.push(d);
-            }
-          }
-          result.meta.downloads = merged;
+          result.meta.downloads = mergeCollectedDownloads(result.meta.downloads, collected);
           registerVerifiedBrowserDownloads(result.meta, request);
         }
         if (verdict.observed?.attributionAmbiguous === true && Array.isArray(priorDownloadCandidates) && priorDownloadCandidates.length > 0) {
