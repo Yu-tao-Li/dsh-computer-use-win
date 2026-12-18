@@ -1015,7 +1015,7 @@ const [libraryHtml, libraryJs, libraryCss, popupHtml, popupJs, zhRaw, enRaw] = a
 
   // Also verify stop-task operation via '>'
   await doc.dispatch('keydown', { key: 'k', ctrlKey: true });
-  input.value = '> 停止当前任务';
+  input.value = '> 停止全部操作';
   await input.dispatch('input');
   assert.equal(list.children[0].dataset.cmdId, 'cmd-stop-task');
   await input.dispatch('keydown', { key: 'Enter' });

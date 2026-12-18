@@ -62,7 +62,7 @@ function createMemoryStorageArea(initial = {}) {
   assert.deepEqual(
     [...manifest.permissions].sort(),
     ['alarms', 'debugger', 'nativeMessaging', 'sidePanel', 'storage', 'tabGroups', 'tabs'],
-    'Extension 0.2.0 must add ZERO required permissions',
+    'Extension 0.2.0 must keep its original seven required permissions',
   );
   assert.deepEqual(
     [...manifest.optional_permissions].sort(),

@@ -65,7 +65,8 @@ Browser extension `0.2.0` connects exclusively to the local Windows native messa
   - **Demonstration recording** (started only from the trusted **Recording** tab for a single authorized tab) captures structural locators and step types only. It **never reads, records, or saves typed plaintext, passwords, OTPs, or payment values**, stops automatically on cross-origin navigation, and blocks all AI-automated input while recording is active.
 - **Local storage (`chrome.storage.local` and `chrome.storage.session`):**
   - `chrome.storage.local` stores your control switch, random profile ID, access-tier choice, exact-HTTPS trusted sites, optional-feature toggles, and software reload bookkeeping.
-  - `chrome.storage.session` (browser memory only, cleared when the browser closes) holds short-lived tab/task leases, revocation epochs, tab-group anchors, and active handoff/Privacy Curtain state so MV3 service worker restarts reconcile permissions safely (downgrading unverified `read_write` leases). Page body text, passwords, and credentials are never written to extension storage. The extension maintains no archive of page text or screenshots.
+  - `chrome.storage.session` (browser memory only, cleared when the browser closes) holds short-lived tab/task leases, revocation epochs, tab-group anchors, and active handoff/Privacy Curtain state so MV3 service worker restarts reconcile permissions safely (downgrading unverified `read_write` leases).
+- **Activity recording (Chrome and Edge, off by default)** saves steps and screenshots locally in IndexedDB. Masking and action redaction default to on. Disabling them may store unmasked screenshots, full URLs, titles and key names. Even masked screenshots may show private page text. Recording and live previews pause during handoff, privacy mode or a workflow demonstration. The dashboard lets you delete individual records or clear history. The oldest records expire first at 1,024 entries, 30 days or about 512 MB.
 
 ### Where the data goes
 
@@ -128,7 +129,8 @@ For questions about this notice, use the project's public issue tracker. Share n
   - **示教录制**（仅可在受信的「示教录制」页签内对单个已授权标签页受控启停）仅采集结构化控件定位与步骤类型，**严禁读取、记录或保存输入明文、密码、验证码或支付信息**；页面发生跨源跳转时自动停止录制，录制期间拦截所有 AI 自动输入。
 - **本地存储（`chrome.storage.local` 与 `chrome.storage.session`）**：
   - `chrome.storage.local` 仅保存控制总开关、随机配置标识、三档权限设置、受信 HTTPS 站点、可选功能开关及软件更新重载记录。
-  - `chrome.storage.session`（仅存浏览器内存，关闭浏览器即清空）仅保存短周期标签/任务租约、撤销代次、标签组锚点以及当前交接/隐私幕布状态，用于在 MV3 Service Worker 休眠重启后安全对账（无法证实文档未变的写租约自动降级待确认）。扩展存储严禁写入网页正文、密码或凭据，扩展自身不归档任何网页文字或截图。
+  - `chrome.storage.session`（仅存浏览器内存，关闭浏览器即清空）仅保存短周期标签/任务租约、撤销代次、标签组锚点以及当前交接/隐私幕布状态，用于在 MV3 Service Worker 休眠重启后安全对账（无法证实文档未变的写租约自动降级待确认）。
+- **操作记录（Chrome 和 Edge，默认关闭）** 将步骤和截图保存在本机 IndexedDB。内容和行为脱敏默认开启，关闭后可能保存未遮挡截图、完整网址、页面标题和按键名。脱敏后的截图仍可能包含私人网页正文。人工接管、隐私幕布或示教期间，操作记录和实时预览均暂停。可在仪表盘单条删除或清空历史。达 1024 条、30 天或约 512 MB 时优先清理最早的记录。
 
 ### 数据去向
 

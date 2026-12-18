@@ -43,7 +43,7 @@ const report = {};
   assert.deepEqual(
     [...manifest.permissions].sort(),
     ['alarms', 'debugger', 'nativeMessaging', 'sidePanel', 'storage', 'tabGroups', 'tabs'],
-    'Extension 0.1.2 must NOT request any new required permissions'
+    'Extension 0.2.0 keeps its original seven required permissions'
   );
   assert.deepEqual(manifest.host_permissions ?? [], [], 'Zero host_permissions');
   assert.deepEqual(manifest.optional_host_permissions ?? [], [], 'Zero optional_host_permissions');
@@ -798,6 +798,13 @@ async function createExtensionHarness() {
 
     // C2: Slow in-flight tab write exceeding drainTimeoutMs -> startRecording FAILS CLOSED (RECORDING_START_BUSY)!
     const h3 = await createExtensionHarness();
+    const privacy = [];
+    let initial;
+    h3.ctx.dshTaskRecorder = {
+      start: (_, owner) => { initial = owner; },
+      setPrivacyCurtain: value => privacy.push(value),
+      pause: tabId => privacy.push('pause-' + tabId),
+    };
     await assert.rejects(h3.rpc('Target.attachToTarget', { targetId: 'target-101' }), /TAB_APPROVAL_REQUIRED/);
     const tSt = await h3.popupSend({ type: 'tab-access-status' });
     await h3.popupSend({ type: 'tab-access-allow', requestId: tSt.requestId });
@@ -821,6 +828,17 @@ async function createExtensionHarness() {
     );
     releaseSlowCmd();
     await slowWrite;
+    assert.deepEqual(privacy, [true, 'pause-101', false], 'a reused debugger must block dashboard capture even while draining a write');
+    assert.equal(initial.url, h3.tabStore.get(101).url);
+    privacy.length = 0;
+    const demo = { targetId: 'target-101', recordingId: 'rec-demo' };
+    await assert.rejects(h3.rpc('DSH.recordStart', demo), /RECORD_APPROVAL_REQUIRED/);
+    const consent = await h3.popupSend({ type: 'record-access-status' });
+    await h3.popupSend({ type: 'record-access-allow', requestId: consent.requestId });
+    await h3.rpc('DSH.recordStart', demo);
+    assert.deepEqual(privacy, [true, 'pause-101']);
+    await h3.rpc('DSH.recordStop', demo);
+    assert.deepEqual(privacy, [true, 'pause-101', false]);
 
     report.c1RetryAndC2RollbackAndC3Redaction = true;
   } finally {

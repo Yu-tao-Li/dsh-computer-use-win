@@ -87,6 +87,39 @@
         </div>
       </section>
 
+      <section id="live-recording-card" class="card">
+        <div class="card-head">
+          <h2 id="live-recording-heading"></h2>
+          <span id="live-recording-status" class="pill" role="status"></span>
+        </div>
+        <div class="rec-group">
+          <div class="rec-item">
+            <label class="rec-row" for="live-recording-toggle">
+              <span id="live-recording-label" class="rec-title"></span>
+              <input id="live-recording-toggle" type="checkbox" role="switch">
+            </label>
+            <p id="live-recording-note" class="muted rec-note"></p>
+          </div>
+          <div class="rec-item">
+            <label class="rec-row" for="live-content-toggle">
+              <span id="live-content-label" class="rec-title"></span>
+              <input id="live-content-toggle" type="checkbox" role="switch">
+            </label>
+            <p id="live-content-note" class="muted rec-note"></p>
+          </div>
+          <div class="rec-item">
+            <label class="rec-row" for="live-metadata-toggle">
+              <span id="live-metadata-label" class="rec-title"></span>
+              <input id="live-metadata-toggle" type="checkbox" role="switch">
+            </label>
+            <p id="live-metadata-note" class="muted rec-note"></p>
+          </div>
+        </div>
+        <div class="btn-row rec-actions">
+          <button id="live-recording-open-dashboard" type="button" class="btn-outline-accent"></button>
+        </div>
+      </section>
+
       <section id="live-handoff-card" class="card">
         <div class="card-head">
           <h2 id="live-handoff-heading"></h2>

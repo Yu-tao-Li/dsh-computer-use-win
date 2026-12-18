@@ -49,7 +49,7 @@ const {
   assert.deepEqual(
     manifest.permissions,
     ['debugger', 'nativeMessaging', 'tabs', 'storage', 'tabGroups', 'sidePanel', 'alarms'],
-    'manifest.json MUST preserve exact 7 required permissions',
+    'manifest.json MUST preserve the required permissions',
   );
 
   // Zero eval / new Function / innerHTML / placeholder tokens across owned files

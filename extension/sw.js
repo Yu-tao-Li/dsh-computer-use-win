@@ -20,7 +20,9 @@ importScripts(
   'task-tab-groups.js',
   'browser-tools.js',
   'task-downloads.js',
-  'library-requests.js'
+  'library-requests.js',
+  'record-store.js',
+  'task-recorder.js'
 );
 const HOST = 'com.dsh.computer_use';
 const IDLE_DETACH_MS = 60000;
@@ -86,6 +88,7 @@ function capSet(set, max) {
 
 let port = null, retryMs = 1000, retryTimer = null, discover = false, nextSession = 0, accessEpoch = 0;
 let state = 'off', allowed = true, hostError = '', stoppedAt = 0, offeredVersion = null, profile = '';
+const pageStoppedAt = new Map();
 let userCanceledLock = false;
 let hostDiag = null;
 let hostBrowserPid = null;
@@ -791,6 +794,11 @@ function setAllPrivacyCurtains(enabled) {
     for (const tab of tabs.values()) tab.pendingNetDiag?.clear?.();
   }
 }
+function syncRecorderPrivacy() {
+  try {
+    dshTaskRecorder.setPrivacyCurtain?.(Boolean(handoffState.active || handoffState.privacyCurtain || recordingByTab.size));
+  } catch { }
+}
 
 function clearHandoffState(reason = 'reset') {
   const had = Boolean(
@@ -814,6 +822,7 @@ function clearHandoffState(reason = 'reset') {
     updatedAt: Date.now(),
   };
   setAllPrivacyCurtains(false);
+  syncRecorderPrivacy();
   if (had) {
     void persistSessionMeta();
     chrome.runtime.sendMessage({
@@ -839,6 +848,7 @@ function broadcastAndSyncHandoff(resynced = false) {
   const copy = cloneHandoffSnapshot(handoffState);
   const pendingConfirmation = buildPendingConfirmation(copy);
   setAllPrivacyCurtains(Boolean(copy.privacyCurtain));
+  syncRecorderPrivacy();
   void persistSessionMeta();
   chrome.runtime.sendMessage({
     type: 'handoff-state-changed',
@@ -1212,6 +1222,7 @@ const ready = (async () => {
             updatedAt: savedAt,
           };
           if (handoffState.privacyCurtain) setAllPrivacyCurtains(true);
+          syncRecorderPrivacy();
         }
       }
       const savedDiag = sessBag?.[HOST_DIAG_KEY];
@@ -1515,7 +1526,10 @@ function stopRecordingInstance(rec, reason = 'requested') {
   rec.stopped = true;
   rec.active = false;
   rec.starting = false;
-  if (recordingByTab.get(tabId) === rec) recordingByTab.delete(tabId);
+  if (recordingByTab.get(tabId) === rec) {
+    recordingByTab.delete(tabId);
+    syncRecorderPrivacy();
+  }
   dshTabAccess.revokeRecord(tabId);
   if (!recordingByTab.size) {
     chrome.alarms?.clear?.(RECORD_KEEPALIVE_ALARM)?.catch?.(() => { });
@@ -1686,6 +1700,9 @@ async function startRecording(params = {}, opts = {}) {
     };
     // Establish write fence BEFORE waiting for in-flight actions or attaching.
     recordingByTab.set(tabId, rec);
+    syncRecorderPrivacy();
+    // A demonstration can reuse the debugger. End its old dashboard record now.
+    try { void dshTaskRecorder.pause(tabId); } catch { }
     try {
       let currentUrl = '';
       try {
@@ -1854,8 +1871,23 @@ function refuseAfterStop() {
   if (Date.now() - stoppedAt < USER_STOP_MS) throw new Error('USER_STOPPED: the user stopped DSH in this browser; do not retry until they ask again');
 }
 
+// Single-page user stop: refuse only that page for the same short guard window
+// as the global user stop, then allow it to attach again (next user turn).
+function refuseAfterPageStop(tabId) {
+  if (!Number.isInteger(tabId)) return;
+  const at = pageStoppedAt.get(tabId);
+  if (!at) return;
+  if (Date.now() - at < USER_STOP_MS) {
+    const err = new Error('USER_STOPPED: the user stopped DSH on this tab; do not retry until they ask again');
+    err.code = 'USER_STOPPED';
+    throw err;
+  }
+  pageStoppedAt.delete(tabId);
+}
+
 async function requireTab(tabId, epoch = accessKey(tabId), opts = {}) {
   refuseAfterStop();
+  refuseAfterPageStop(tabId);
   const requireOpts = isLegacy012Fixture() ? { ...opts, legacyDocGrantCompat: true } : opts;
   const grantInfo = await dshTabAccess.requireTab(tabId, requireOpts);
   let url = grantInfo?.tabUrl;
@@ -1866,6 +1898,7 @@ async function requireTab(tabId, epoch = accessKey(tabId), opts = {}) {
   if (!dshDebugPolicy.urls(url, true)) throw new Error('DSH can only operate normal web pages.');
   if (epoch !== accessKey(tabId)) throw new Error('Browser access changed during this request.');
   refuseAfterStop();
+  refuseAfterPageStop(tabId);
   return grantInfo;
 }
 
@@ -1898,7 +1931,8 @@ async function attach(tabId, hostSessionId = 'default') {
       await Promise.allSettled([recordLifecycleByTab.get(tabId), teardownByTab.get(tabId), detaching.get(tabId)]);
     }
     assertNotRecording(tabId);
-    if (waited) await requireTab(tabId, epoch, { hostSessionId: sid, isWrite: false, checkOriginAttachCap: true });
+    let attachedGrant = null;
+    if (waited) attachedGrant = await requireTab(tabId, epoch, { hostSessionId: sid, isWrite: false, checkOriginAttachCap: true });
     try {
       await chrome.debugger.attach({ tabId }, '1.3');
     } catch (error) {
@@ -1912,7 +1946,7 @@ async function attach(tabId, hostSessionId = 'default') {
     }
     try {
       assertNotRecording(tabId);
-      await requireTab(tabId, epoch, { hostSessionId: sid, isWrite: false, trackOriginAttachment: true });
+      attachedGrant = await requireTab(tabId, epoch, { hostSessionId: sid, isWrite: false, trackOriginAttachment: true });
     } catch (error) {
       dshTabAccess.detached?.(tabId);
       await chrome.debugger.detach({ tabId }).catch(() => {});
@@ -1940,6 +1974,15 @@ async function attach(tabId, hostSessionId = 'default') {
       pendingNetDiag: new Map(),
     });
     sessions.set(session, { tabId, hostSessionId: sid });
+    try {
+      await dshTaskRecorder.start(tabId, {
+        hostSessionId: sid,
+        taskId: attachedGrant?.taskId || 'default',
+        url: attachedGrant?.tabUrl,
+        title: attachedGrant?.tab?.pendingUrl ? '' : attachedGrant?.tab?.title,
+        isAlive: () => tabs.has(tabId) && tabs.get(tabId)?.session === session && !pageStoppedAt.has(tabId),
+      });
+    } catch { }
     ensureTabDiagnostics(tabId);
     ensureMaintenanceTimer();
     void ensureTabTitle(tabId);
@@ -1961,6 +2004,7 @@ async function attach(tabId, hostSessionId = 'default') {
 // Forgets a tab's sessions (its own and its frames') and tells the plugin.
 function forget(tabId, reason) {
   if (!tabs.has(tabId)) return;
+  try { void dshTaskRecorder.pause(tabId); } catch { }
   tabs.delete(tabId);
   dshTabAccess.detached?.(tabId);
   webMcpByTab.delete(tabId);
@@ -1988,6 +2032,7 @@ async function detach(sessionId, reason) {
   }
   const tabId = session.tabId;
   const contextId = tabs.get(tabId)?.indicatorContext;
+  try { await dshTaskRecorder.pause(tabId); } catch { }
   forget(tabId, reason);
   const done = (async () => {
     if (contextId) {
@@ -2480,6 +2525,7 @@ async function browserCommand(method, params = {}, hostSessionId = 'default') {
       };
       const pendingConfirmation = buildPendingConfirmation(handoffState);
       setAllPrivacyCurtains(nextCurtain);
+      syncRecorderPrivacy();
       void persistSessionMeta();
       if (!wasActive && (handoffState.active || handoffState.privacyCurtain)) {
         const notifyTitle = nextCurtain
@@ -2981,6 +3027,7 @@ async function tabCommand(sessionId, method, params, hostSessionId = 'default') 
       }
     }
     if (accessKey(session.tabId) !== epoch || sessions.get(sessionId) !== session) throw new Error('The tab connection ended.');
+    try { dshTaskRecorder.note(session.tabId, method, params ?? {}, Boolean(session.child)); } catch { }
     return result;
   })();
   let bucket = inFlightByTab.get(session.tabId);
@@ -3046,6 +3093,46 @@ async function userStop(reason) {
   await revokePromise;
   // Step 3: detach every tab cleanly.
   for (const tab of [...tabs.values()]) await detach(tab.session, reason);
+}
+
+// A stale dashboard card must never stop a subsequent task on the same tab.
+// DSH.userStopped is a browser-wide emergency stop. Detach only the selected session.
+async function stopTabByUser(tabId, recordId) {
+  const tab = tabs.get(tabId);
+  if (!tab || !recordId || !dshTaskRecorder.cancel(tabId, recordId)) return { ok: false, error: 'STALE_TASK' };
+  const reason = 'dashboard_page_stop';
+  pageStoppedAt.set(tabId, Date.now());
+  if ((handoffState.active || handoffState.privacyCurtain) && handoffState.tabId === tabId) {
+    clearHandoffState(reason);
+  }
+  const sessionId = tab.session;
+  if (sessionId && sessions.has(sessionId)) {
+    await detach(sessionId, reason).catch(() => { });
+  } else {
+    forget(tabId, reason);
+    await chrome.debugger.detach({ tabId }).catch(() => { });
+  }
+  return { ok: true, tabId, detached: true };
+}
+
+// Read-only tab activation for a live dashboard record. Never activates a
+// reused tabId from a finished history entry or an unrelated task, and never
+// cancels or mutates the active session.
+async function watchTabByUser(tabId, recordId) {
+  const tab = tabs.get(tabId);
+  if (!tab || !recordId || !dshTaskRecorder.hasLiveRecord?.(tabId, recordId)) {
+    return { ok: false, error: 'STALE_TASK' };
+  }
+  try {
+    await chrome.tabs.update(tabId, { active: true });
+    const liveTab = await chrome.tabs.get(tabId);
+    if (liveTab && Number.isInteger(liveTab.windowId)) {
+      await chrome.windows.update(liveTab.windowId, { focused: true });
+    }
+    return { ok: true, tabId };
+  } catch {
+    return { ok: false, error: 'TAB_UNAVAILABLE' };
+  }
 }
 
 // A plugin update brings a new copy of the extension folder; an unpacked
@@ -3681,6 +3768,7 @@ if (chrome?.windows?.onFocusChanged?.addListener) {
   });
 }
 chrome.tabs.onRemoved.addListener(tabId => {
+  pageStoppedAt.delete(tabId);
   if (recordingByTab.has(tabId)) void stopRecording(tabId, 'tab_closed');
   if ((handoffState.active || handoffState.privacyCurtain) && handoffState.tabId === tabId) {
     clearHandoffState('tab_closed');
@@ -4448,13 +4536,77 @@ async function handleTrustedUiMessage(message, sender) {
 
 // Strict popup / side-panel message gate: extension ID + exact URL +
 // chrome.runtime.getContexts (POPUP or SIDE_PANEL) + strict schema validation.
+function isTrustedDashboardSender(sender) {
+  if (sender?.id !== chrome.runtime.id || !sender.tab || (sender.frameId ?? 0) !== 0) return false;
+  const base = chrome.runtime.getURL('dashboard.html');
+  return sender.url === base || sender.url === base + '?view=history';
+}
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
-  if (!message || typeof message !== 'object' || Array.isArray(message) || !TRUSTED_UI_TYPES.has(message.type)) return;
+  if (!message || typeof message !== 'object' || Array.isArray(message)) return;
+  // Single-page stop from the dashboard: stop only the task's tab, never the
+  // global browser control. The sender must be the same extension dashboard.
+  if (message.type === 'dashboard-stop-tab' && isTrustedDashboardSender(sender)) {
+      const tabId = Number(message.tabId);
+      if (!Number.isInteger(tabId) || tabId <= 0) {
+        reply({ ok: false, error: 'INVALID_TAB' });
+        return true;
+      }
+      stopTabByUser(tabId, message.recordId).then(
+        result => reply(result),
+        error => reply({ ok: false, error: error?.code || error?.message || 'STOP_TAB_FAILED' }),
+      );
+      return true;
+  }
+  if (message.type === 'dashboard-watch-tab' && isTrustedDashboardSender(sender)) {
+    const tabId = Number(message.tabId);
+    const recordId = typeof message.recordId === 'string' ? message.recordId.trim() : '';
+    if (!Number.isInteger(tabId) || tabId <= 0 || !recordId || recordId.length > 128) {
+      reply({ ok: false, error: 'INVALID_TAB' });
+      return true;
+    }
+    watchTabByUser(tabId, recordId).then(
+      result => reply(result),
+      error => reply({ ok: false, error: error?.code || error?.message || 'WATCH_TAB_FAILED' }),
+    );
+    return true;
+  }
+  if (message.type === 'dashboard-delete-record' && isTrustedDashboardSender(sender)) {
+    const id = typeof message.id === 'string' ? message.id.trim() : '';
+    if (!id || id.length > 128) {
+      reply({ ok: false, error: 'INVALID_ID' });
+      return true;
+    }
+    dshTaskRecorder.deleteRecord(id).then(
+      result => reply(result),
+      error => reply({ ok: false, error: error?.code || error?.message || 'DELETE_FAILED' }),
+    );
+    return true;
+  }
+  if (message.type === 'dashboard-clear-records' && isTrustedDashboardSender(sender)) {
+    dshTaskRecorder.clearAllRecords().then(
+      result => reply(result),
+      error => reply({ ok: false, error: error?.code || error?.message || 'CLEAR_FAILED' }),
+    );
+    return true;
+  }
+  if (!TRUSTED_UI_TYPES.has(message.type)) return;
   handleTrustedUiMessage(message, sender).then(
     result => reply(result),
     error => reply({ ok: false, error: error?.code || error?.message || 'UI_MESSAGE_FAILED' }),
   );
   return true;
+});
+
+// Local mod: the activity dashboard opens a runtime port for live frames.
+chrome.runtime.onConnect?.addListener?.(port => {
+  if (!port || port.name !== 'dsh-dashboard') return;
+  const sender = port.sender || {};
+  if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('dashboard.html')
+      || !sender.tab || (sender.frameId ?? 0) !== 0) {
+    try { port.disconnect(); } catch { }
+    return;
+  }
+  try { dshTaskRecorder.addLivePort(port); } catch { }
 });
 
 dshTaskDownloads.onUpdate?.(record => {
@@ -4505,4 +4657,7 @@ dshTabAccess.onRecordRevoke((tabId, reason) => {
 dshBrowserTools.installReconnect(start);
 chrome.runtime.onStartup.addListener(start);
 chrome.runtime.onInstalled.addListener(start);
-void start();
+void (async () => {
+  try { await dshTaskRecorder.recover(); } catch { }
+  try { await start(); } catch { }
+})();

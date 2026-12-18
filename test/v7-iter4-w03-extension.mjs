@@ -335,7 +335,7 @@ async function bootSwHarness({ initialTabs } = {}) {
   assert.deepEqual(
     [...manifest.permissions].sort(),
     ['alarms', 'debugger', 'nativeMessaging', 'sidePanel', 'storage', 'tabGroups', 'tabs'],
-    'manifest.json must preserve exact 7 required permissions',
+    'manifest.json must preserve the required permissions',
   );
   assert.equal(manifest.permissions.length, 7);
   assert.equal(manifest.host_permissions, undefined);

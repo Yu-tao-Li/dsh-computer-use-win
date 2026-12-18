@@ -367,7 +367,7 @@ function createSwHarness({ localStorageArea, sessionStorageArea, initialTabs, ma
   assert.deepEqual(
     [...manifest.permissions].sort(),
     ['alarms', 'debugger', 'nativeMessaging', 'sidePanel', 'storage', 'tabGroups', 'tabs'],
-    'manifest.json must keep exact 7 required permissions (0 new required permissions)',
+    'manifest.json must keep the required permissions',
   );
   const codeFiles = [
     ['extension/sw.js', swSrc],

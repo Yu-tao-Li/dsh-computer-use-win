@@ -1,3 +1,5 @@
+import { bindRecordingSettings } from './recording-settings.js';
+
 const messages = {
   en: {
     companionTitle: 'Browser Connector',
@@ -49,6 +51,16 @@ const messages = {
       agreement: 'Agreement',
     },
     liveTaskHeading: 'Connection & Active Task',
+    recordingHeading: 'Activity Recording',
+    recordingLabel: 'Activity Recording',
+    contentRedactionLabel: 'Content Redaction',
+    contentRedactionNote: 'On by default. Turning it off saves unmasked screenshots. Handoff and the privacy curtain always pause recording.',
+    metadataRedactionLabel: 'Behavior Redaction',
+    metadataRedactionNote: 'On by default. When on, URL path/query, page titles and key names are hidden; when off, full URLs, titles and key names are saved.',
+    recordingStatusOn: 'On',
+    recordingStatusOff: 'Off',
+    recordingNote: 'Off by default. When on, live view is shown and steps/screenshots are saved on this device only (at most 1024 records, 30 days and about 512MB; the oldest is evicted first).',
+    recordingOpenDashboard: 'Open activity dashboard',
     liveTaskIdle: 'Connected and idle. DSH is not currently controlling any tab.',
     liveTaskIdleHosts: names => `Connected to ${names} and idle. No tab is currently controlled.`,
     liveTaskWorking: n => `DSH is actively operating ${n} tab(s).`,
@@ -60,7 +72,7 @@ const messages = {
     liveTaskOff: 'Not connected to the local Computer Use service.',
     liveAttachedCount: n => `Attached tabs: ${n}`,
     liveBorrowedCount: n => `Borrowed tabs: ${n}`,
-    liveStopTask: 'Stop task',
+    liveStopTask: 'Stop all actions',
     liveRefresh: 'Refresh',
     liveEnableBtn: 'Enable & connect',
 
@@ -78,7 +90,7 @@ const messages = {
     handoffBtnComplete: 'I finished, continue',
     handoffBtnConfirm: 'Confirm & run once',
     handoffBtnTakeover: 'I will do it myself',
-    handoffBtnStop: 'Stop task',
+    handoffBtnStop: 'Stop all actions',
     handoffSent: op => ({
       focus: 'Switched to the target tab.',
       complete: 'Sent completion signal to DSH.',
@@ -277,8 +289,8 @@ const messages = {
     cmdBadgeAttached: 'Attached',
     cmdBadgeBorrowed: 'Borrowed',
     cmdBadgeRecording: 'REC',
-    cmdOpStopTitle: 'Stop active task',
-    cmdOpStopDesc: 'Abort active automation and detach all tabs',
+    cmdOpStopTitle: 'Stop all actions',
+    cmdOpStopDesc: 'Immediately abort all automation and detach every tab',
     cmdOpPauseTitle: 'Pause browser control',
     cmdOpPauseDesc: 'Turn off browser control switch and disconnect',
     cmdOpResumeTitle: 'Resume browser control',
@@ -389,6 +401,16 @@ const messages = {
       agreement: '协议授权',
     },
     liveTaskHeading: '连接状态与当前任务',
+    recordingHeading: '操作记录',
+    recordingLabel: '操作记录',
+    contentRedactionLabel: '内容脱敏',
+    contentRedactionNote: '默认开启。关闭后将保存未遮挡的截图。人工接管或开启隐私幕布时始终暂停记录。',
+    metadataRedactionLabel: '行为脱敏',
+    metadataRedactionNote: '默认开启；开启时隐藏 URL 路径/参数、页面标题和按键名；关闭后会保存完整 URL、标题和按键名。',
+    recordingStatusOn: '已开启',
+    recordingStatusOff: '未开启',
+    recordingNote: '默认关闭；开启后显示实时直播并记录历史操作步骤与截图，仅保存在本机（最多保留 1024 条、30 天、约 512MB，任一超限自动清理最旧）。',
+    recordingOpenDashboard: '打开操作记录仪表盘',
     liveTaskIdle: '已连接到 DSH，当前没有运行中的浏览器操作任务。',
     liveTaskIdleHosts: names => `已连接到 ${names}，当前没有运行中的浏览器操作任务。`,
     liveTaskWorking: n => `DSH 正在操作 ${n} 个标签页。`,
@@ -400,7 +422,7 @@ const messages = {
     liveTaskOff: '尚未连接到本机的电脑操控服务。',
     liveAttachedCount: n => `活跃附着：${n} 页`,
     liveBorrowedCount: n => `已借用：${n} 页`,
-    liveStopTask: '停止任务',
+    liveStopTask: '停止全部操作',
     liveRefresh: '刷新状态',
     liveEnableBtn: '开启控制并连接',
 
@@ -418,7 +440,7 @@ const messages = {
     handoffBtnComplete: '我已完成，继续',
     handoffBtnConfirm: '确认并执行这一次',
     handoffBtnTakeover: '我自己来',
-    handoffBtnStop: '停止任务',
+    handoffBtnStop: '停止全部操作',
     handoffSent: op => ({
       focus: '已为你切换到目标标签页。',
       complete: '已通知 DSH 你已完成，可以继续。',
@@ -617,8 +639,8 @@ const messages = {
     cmdBadgeAttached: '已附着',
     cmdBadgeBorrowed: '已借用',
     cmdBadgeRecording: '录制中',
-    cmdOpStopTitle: '停止当前任务',
-    cmdOpStopDesc: '立即中止当前任务并释放所有附着标签页',
+    cmdOpStopTitle: '停止全部操作',
+    cmdOpStopDesc: '立即中止全部操作并释放所有附着标签页',
     cmdOpPauseTitle: '暂停浏览器控制',
     cmdOpPauseDesc: '关闭控制总开关并断开与 DSH 的连接',
     cmdOpResumeTitle: '恢复浏览器控制',
@@ -4263,6 +4285,8 @@ async function start() {
   const companion = createCompanionController({ api: chrome, doc: document, win: window, lang, windowId });
   void companion.refresh();
   installReview(copy, windowId, hasPending => companion.setLibraryBadge(hasPending));
+
+  void bindRecordingSettings(chrome, byId, copy);
 
   let source = 'bookmarks', sequence = 0, downloadListener, grantCheck = 0;
   const revoke = byId('revoke');

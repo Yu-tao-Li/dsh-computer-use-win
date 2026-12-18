@@ -164,6 +164,7 @@ const suites = [
   ['extension-v020-wiring', process.execPath, ['test/extension-v020-wiring.mjs']],
   ['v7-host-and-learning-wiring', process.execPath, ['test/v7-host-and-learning-wiring.mjs']],
   ['extension-v020-ui', process.execPath, ['test/extension-v020-ui.mjs']],
+  ['extension-dashboard-recorder', process.execPath, ['test/extension-dashboard-recorder.mjs']],
   ['v7-client-workbench', process.execPath, ['test/v7-client-workbench.mjs']],
   ['v7-native-handoff-awake', process.execPath, ['test/v7-native-handoff-awake.mjs']],
   ['v7-loop-and-injection-guard', process.execPath, ['test/v7-loop-and-injection-guard.mjs']],

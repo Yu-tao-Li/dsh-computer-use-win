@@ -90,7 +90,7 @@ const PLACEHOLDER_RE = /\b(?:TODO|TBD|TBA|FIXME|XXX|placeholder|dummy|mock)\b|\?
   assert.deepEqual(
     [...(manifest.permissions || [])].sort(),
     ['alarms', 'debugger', 'nativeMessaging', 'sidePanel', 'storage', 'tabGroups', 'tabs'],
-    'extension/manifest.json required permissions must remain unchanged (0 new required permissions)',
+    'extension/manifest.json required permissions must remain the same',
   );
 }
 

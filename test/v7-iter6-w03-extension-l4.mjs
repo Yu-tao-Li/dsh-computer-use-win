@@ -57,7 +57,7 @@ const checks = [];
   assert.deepEqual(
     [...manifest.permissions].sort(),
     ['alarms', 'debugger', 'nativeMessaging', 'sidePanel', 'storage', 'tabGroups', 'tabs'],
-    'extension/manifest.json must retain exact 7 required permissions',
+    'extension/manifest.json must retain the required permissions',
   );
   const ownedSources = [
     ['extension/page-operations.js', pageOpsSrc],
