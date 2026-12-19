@@ -56,7 +56,7 @@
   "starPrefix": "您的 ",
   "starLink": "Star",
   "starAfter": " 就是我更新的动力！",
-  "shortcutHint": "点按钮后按下想用的键，立即生效；Esc 始终有效。",
+  "shortcutHint": "点按钮后按下想用的键，立即生效。",
   "record": "添加按键",
   "rerecord": "重录",
   "cancelRecord": "取消",

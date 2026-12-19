@@ -1191,13 +1191,13 @@ namespace DshTakeover {
           });
         } catch (InvalidOperationException) { }
       } else if (args.Mode == Microsoft.Win32.PowerModes.Resume) {
-        lock (keyState) { physicalDown.Clear(); swallowed.Clear(); injectedEscConsumed = null; }
+        lock (keyState) { physicalDown.Clear(); swallowed.Clear(); injectedEscSwallowed = false; }
         ScheduleDesktopRecovery(true);
       }
     }
     void SessionChanged(object sender, Microsoft.Win32.SessionSwitchEventArgs args) {
       if (shuttingDown) return;
-      lock (keyState) { physicalDown.Clear(); swallowed.Clear(); injectedEscConsumed = null; }
+      lock (keyState) { physicalDown.Clear(); swallowed.Clear(); injectedEscSwallowed = false; }
       var reason = args != null ? args.Reason : Microsoft.Win32.SessionSwitchReason.SessionUnlock;
       if (reason == Microsoft.Win32.SessionSwitchReason.SessionLock
         || reason == Microsoft.Win32.SessionSwitchReason.RemoteDisconnect
@@ -1565,9 +1565,13 @@ namespace DshTakeover {
           if (depth == 1 && compact.Release()) RaiseOverlaysSoon();
         } else if (action == "begin" || action == "preview") {
           if (paused) throw new InvalidOperationException("COMPUTER_USE_STOPPED_BY_USER");
-          string prevShortcut = stopShortcut;
-          lock (keyState) physicalEscOnly = Get(command, "physicalEscOnly", physicalEscOnly);
-          ConfigureShortcut(Get(command, "stopShortcut", stopShortcut));
+          string prevShortcut;
+          lock (keyState) {
+            prevShortcut = stopShortcut;
+            bool nextPhysicalEscOnly = Get(command, "physicalEscOnly", physicalEscOnly);
+            ConfigureShortcut(Get(command, "stopShortcut", stopShortcut));
+            physicalEscOnly = nextPhysicalEscOnly;
+          }
           bool nextIndicator = Get(command, "indicatorEnabled", true);
           ConfigureVisibility(Get(command,"remoteIndicatorVisible",true));
           cursorIndicator = Get(command, "cursorIndicatorEnabled", true);
@@ -1754,9 +1758,13 @@ namespace DshTakeover {
           new Thread(()=>{Thread.Sleep(80);keyboard.TestStop();}){IsBackground=true}.Start();
           Thread.Sleep(Get(command,"milliseconds",500));
         } else if (action == "configure") {
-          string prevShortcut = stopShortcut;
-          lock (keyState) physicalEscOnly = Get(command, "physicalEscOnly", physicalEscOnly);
-          ConfigureShortcut(Get(command, "stopShortcut", ""));
+          string prevShortcut;
+          lock (keyState) {
+            prevShortcut = stopShortcut;
+            bool nextPhysicalEscOnly = Get(command, "physicalEscOnly", physicalEscOnly);
+            ConfigureShortcut(Get(command, "stopShortcut", stopShortcut));
+            physicalEscOnly = nextPhysicalEscOnly;
+          }
           stopHintOn = Get(command, "indicatorStopHint", stopHintOn);
           ConfigureVisibility(Get(command,"remoteIndicatorVisible",remoteVisible));
           cursorIndicator = Get(command, "cursorIndicatorEnabled", cursorIndicator); replaceCursor = Get(command, "replaceCursor", replaceCursor); if (cursorIndicator) pointerActiveAt = DateTime.UtcNow; UpdatePointer(255);
@@ -1909,24 +1917,29 @@ namespace DshTakeover {
       lock(keyState){stopShortcut = shortcut; stopKey = nextKey; stopModifiers = nextModifiers;}
     }
     bool physicalEscOnly;
-    // null = up. Latch the first down decision across repeats and hot settings
-    // changes. Remote Esc must never release a physical Esc (or vice versa).
-    bool? injectedEscConsumed;
+    // Track only swallowed injected Esc presses so repeats and releases stay
+    // paired across hot settings changes without mixing with physical Esc.
+    bool injectedEscSwallowed;
     bool HandleKey(int vk, KeyboardWatch.Source source, bool down) { lock(keyState) {
       if (source == KeyboardWatch.Source.Own) return false;
       if (vk == 0x1B && source == KeyboardWatch.Source.Injected) {
         if (!down) {
-          bool consumed = injectedEscConsumed == true;
-          injectedEscConsumed = null;
+          bool consumed = injectedEscSwallowed;
+          injectedEscSwallowed = false;
           return consumed && !SystemKeyDown(vk); // #99
         }
-        if (injectedEscConsumed.HasValue) return injectedEscConsumed.Value;
-        injectedEscConsumed = false;
+        if (injectedEscSwallowed) {
+          if (armed && !paused && !physicalEscOnly) {
+            TrackComposition(vk);
+            Stop("escape");
+          }
+          return true;
+        }
         if (physicalEscOnly) return false;
         TrackComposition(vk);
         if (!armed || paused) return false;
-        injectedEscConsumed = true;
-        cancel.Set(); Stop("escape"); return true;
+        injectedEscSwallowed = true;
+        Stop("escape"); return true;
       }
       // Swallow a release only when its press was swallowed and Windows has the
       // key up as well. A press can reach Windows anyway: a hook call that runs

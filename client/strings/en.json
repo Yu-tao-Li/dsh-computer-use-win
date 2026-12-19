@@ -56,7 +56,7 @@
   "starPrefix": "A ",
   "starLink": "Star",
   "starAfter": " keeps us going. ",
-  "shortcutHint": "Click the button, then press the key to use; it applies at once. Esc always works.",
+  "shortcutHint": "Click the button, then press the key to use; it applies at once.",
   "record": "Add key",
   "rerecord": "Re-record",
   "cancelRecord": "Cancel",

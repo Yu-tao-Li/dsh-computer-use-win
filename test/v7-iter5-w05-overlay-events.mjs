@@ -888,6 +888,9 @@ public static class Iter5W05Harness {
       controllerType.GetField("paused", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(ctrl, false);
 
       MethodInfo mHandleKey = controllerType.GetMethod("HandleKey", BindingFlags.Instance | BindingFlags.NonPublic);
+      Type keySourceType = controllerType.Assembly.GetType("DshTakeover.KeyboardWatch+Source", true);
+      object srcPhysical = Enum.Parse(keySourceType, "Physical");
+      object srcOwn = Enum.Parse(keySourceType, "Own");
       MethodInfo mConfigShortcut = controllerType.GetMethod("ConfigureShortcut", BindingFlags.Instance | BindingFlags.NonPublic);
       MethodInfo mSyncActiveRun = controllerType.GetMethod("SyncActiveRun", BindingFlags.Instance | BindingFlags.NonPublic);
       PropertyInfo pActiveRun = controllerType.GetProperty("ActiveRun", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -902,8 +905,8 @@ public static class Iter5W05Harness {
       // C1. When soft-pause inbox is NOT configured, VK_PAUSE must NOT be swallowed
       ClearControlEnv();
       AssertTrue(!DshTakeover.Host.IsSoftPauseInboxConfigured(), "Inbox must report unconfigured when env vars cleared");
-      bool unconfDown = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, false, true });
-      mHandleKey.Invoke(ctrl, new object[] { 0x13, false, false });
+      bool unconfDown = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, srcPhysical, true });
+      mHandleKey.Invoke(ctrl, new object[] { 0x13, srcPhysical, false });
       AssertTrue(!unconfDown, "VK_PAUSE must not be swallowed when soft-pause inbox is unconfigured");
 
       // C2. When WCU_CONTROL_DIR is configured, VK_PAUSE writes soft-pause cleanly without aborting turn!
@@ -913,21 +916,21 @@ public static class Iter5W05Harness {
       AssertTrue(DshTakeover.Host.IsSoftPauseInboxConfigured(), "Inbox must report configured when WCU_CONTROL_DIR is set");
 
       // Own injected VK_PAUSE must be ignored
-      bool ownPause = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, true, true });
+      bool ownPause = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, srcOwn, true });
       AssertTrue(!ownPause, "Own injected VK_PAUSE must be ignored");
 
       // Ctrl+Pause (modifiers != 0) must be ignored
-      mHandleKey.Invoke(ctrl, new object[] { 0x11, false, true });
-      bool ctrlPause = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, false, true });
-      mHandleKey.Invoke(ctrl, new object[] { 0x13, false, false });
-      mHandleKey.Invoke(ctrl, new object[] { 0x11, false, false });
+      mHandleKey.Invoke(ctrl, new object[] { 0x11, srcPhysical, true });
+      bool ctrlPause = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, srcPhysical, true });
+      mHandleKey.Invoke(ctrl, new object[] { 0x13, srcPhysical, false });
+      mHandleKey.Invoke(ctrl, new object[] { 0x11, srcPhysical, false });
       AssertTrue(!ctrlPause, "Ctrl+Pause must not trigger bare VK_PAUSE soft-pause");
 
       // Bare VK_PAUSE on locked/quiet overlay during in-flight turn (armed=false, headerFinished=false)
-      bool pauseConsumed = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, false, true });
+      bool pauseConsumed = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, srcPhysical, true });
       // Repeat while held must be swallowed without creating a second file
-      bool repeatConsumed = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, false, true });
-      bool upReleased = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, false, false });
+      bool repeatConsumed = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, srcPhysical, true });
+      bool upReleased = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, srcPhysical, false });
       AssertTrue(pauseConsumed && repeatConsumed && upReleased, "VK_PAUSE down/repeat/up handling failed");
       AssertTrue(!cancelEvt.WaitOne(0), "VK_PAUSE soft-pause must NEVER signal hard cancel event!");
       AssertTrue((bool)fPaused.GetValue(ctrl) == false, "VK_PAUSE soft-pause must NEVER set hard-stopped paused=true!");
@@ -956,8 +959,8 @@ public static class Iter5W05Harness {
       AssertTrue((bool)pActiveRun.GetValue(ctrl, null) == false, "Finished turn with !armed must set Controller.ActiveRun=false");
       AssertTrue((bool)pCtrlCanLockedPause.GetValue(ctrlProgress, null) == false, "Finished turn must disable locked pause on ctrlProgress");
 
-      bool finPauseDown = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, false, true });
-      bool finPauseUp = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, false, false });
+      bool finPauseDown = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, srcPhysical, true });
+      bool finPauseUp = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, srcPhysical, false });
       AssertTrue(!finPauseDown && !finPauseUp, "VK_PAUSE must NOT be swallowed after turn finishes (headerFinished=true, !armed)");
       AssertTrue(Directory.GetFiles(inboxDir, "pause-*.json").Length == 1,
         "VK_PAUSE after turn finishes must NOT write stale pause-*.json into handoff-inbox");
@@ -969,8 +972,8 @@ public static class Iter5W05Harness {
       fProgressContentActive.SetValue(ctrl, false);
       mSyncActiveRun.Invoke(ctrl, null);
       AssertTrue((bool)pActiveRun.GetValue(ctrl, null) == false, "Preview progress window must keep ActiveRun=false");
-      bool previewPauseDown = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, false, true });
-      mHandleKey.Invoke(ctrl, new object[] { 0x13, false, false });
+      bool previewPauseDown = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, srcPhysical, true });
+      mHandleKey.Invoke(ctrl, new object[] { 0x13, srcPhysical, false });
       AssertTrue(!previewPauseDown, "VK_PAUSE must NOT be swallowed during overlay preview");
       AssertTrue(Directory.GetFiles(inboxDir, "pause-*.json").Length == 1, "Preview VK_PAUSE must not write pause-*.json");
 
@@ -981,8 +984,8 @@ public static class Iter5W05Harness {
       fPreviewOnly.SetValue(ctrl, true);
       mSyncActiveRun.Invoke(ctrl, null);
       AssertTrue((bool)pActiveRun.GetValue(ctrl, null) == false, "Indicator previewOnly must keep ActiveRun=false");
-      bool indPreviewPause = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, false, true });
-      mHandleKey.Invoke(ctrl, new object[] { 0x13, false, false });
+      bool indPreviewPause = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, srcPhysical, true });
+      mHandleKey.Invoke(ctrl, new object[] { 0x13, srcPhysical, false });
       AssertTrue(!indPreviewPause && Directory.GetFiles(inboxDir, "pause-*.json").Length == 1,
         "Indicator previewOnly must not swallow VK_PAUSE or write pause-*.json");
       fPreviewOnly.SetValue(ctrl, false);
@@ -992,8 +995,8 @@ public static class Iter5W05Harness {
       mCtrlUpdateProgress.Invoke(ctrlProgress, new object[] { ctrlInFlight });
       mSyncActiveRun.Invoke(ctrl, null);
       AssertTrue((bool)pActiveRun.GetValue(ctrl, null) == true, "Next in-flight turn must restore Controller.ActiveRun=true");
-      bool nextTurnPause = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, false, true });
-      mHandleKey.Invoke(ctrl, new object[] { 0x13, false, false });
+      bool nextTurnPause = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, srcPhysical, true });
+      mHandleKey.Invoke(ctrl, new object[] { 0x13, srcPhysical, false });
       AssertTrue(nextTurnPause && Directory.GetFiles(inboxDir, "pause-*.json").Length == 2,
         "VK_PAUSE must trigger soft-pause again once a new turn is in-flight");
 
@@ -1004,8 +1007,8 @@ public static class Iter5W05Harness {
       mSyncActiveRun.Invoke(ctrl, null);
       AssertTrue((bool)pActiveRun.GetValue(ctrl, null) == true, "armed=true must keep ActiveRun=true");
       mConfigShortcut.Invoke(ctrl, new object[] { "" });
-      bool armedSoftPause = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, false, true });
-      mHandleKey.Invoke(ctrl, new object[] { 0x13, false, false });
+      bool armedSoftPause = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, srcPhysical, true });
+      mHandleKey.Invoke(ctrl, new object[] { 0x13, srcPhysical, false });
       AssertTrue(armedSoftPause, "VK_PAUSE while armed (default stopShortcut) must trigger soft-pause");
       AssertTrue(!cancelEvt.WaitOne(0) && (bool)fPaused.GetValue(ctrl) == false,
         "VK_PAUSE while armed must remain non-destructive (no cancel/hard-stop)");
@@ -1016,8 +1019,8 @@ public static class Iter5W05Harness {
       fArmed.SetValue(ctrl, false);
       mSyncActiveRun.Invoke(ctrl, null);
       AssertTrue((bool)pActiveRun.GetValue(ctrl, null) == false, "Disarming with headerFinished=true must clear ActiveRun");
-      bool postDisarmPause = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, false, true });
-      mHandleKey.Invoke(ctrl, new object[] { 0x13, false, false });
+      bool postDisarmPause = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, srcPhysical, true });
+      mHandleKey.Invoke(ctrl, new object[] { 0x13, srcPhysical, false });
       AssertTrue(!postDisarmPause && Directory.GetFiles(inboxDir, "pause-*.json").Length == 3,
         "After disarming with headerFinished=true, VK_PAUSE must not swallow or write stale pause-*.json");
 
@@ -1025,8 +1028,8 @@ public static class Iter5W05Harness {
       fArmed.SetValue(ctrl, true);
       mSyncActiveRun.Invoke(ctrl, null);
       mConfigShortcut.Invoke(ctrl, new object[] { "Pause" });
-      bool hardStopPause = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, false, true });
-      mHandleKey.Invoke(ctrl, new object[] { 0x13, false, false });
+      bool hardStopPause = (bool)mHandleKey.Invoke(ctrl, new object[] { 0x13, srcPhysical, true });
+      mHandleKey.Invoke(ctrl, new object[] { 0x13, srcPhysical, false });
       AssertTrue(hardStopPause, "Explicit stopShortcut=Pause must be consumed");
       AssertTrue(cancelEvt.WaitOne(0) && (bool)fPaused.GetValue(ctrl) == true,
         "Explicit stopShortcut=Pause must take precedence as hard stop");
