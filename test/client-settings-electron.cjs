@@ -1248,6 +1248,28 @@ app.whenReady().then(async()=>{
   await savePicture('settings-compact-update-dark.png');
   await evaluate("document.body.removeAttribute('data-ds-dark-theme');document.body.style.background='white';document.body.style.color='#203040';void 0");
   await savePicture('settings-compact-update.png');
+  // Check the primary action itself, not the separate Auto-update prompt.
+  // Toolbar styles used to override the foreground of dialogs in the header.
+  const checkDialogAction=async()=>{
+    const ratios=await evaluate(`(()=>{
+      const button=document.querySelector('dialog[open] .wcu-dialog-actions button:last-child');
+      const root=button.closest('[data-wincu-settings]');
+      const measure=(fill,ink)=>{
+        root.style.setProperty('--dsw-alias-button-primary-fill',fill);
+        root.style.setProperty('--dsw-alias-label-primary-foreground',ink);
+        const style=getComputedStyle(button);
+        return window.__wcuRatio(style.color,style.backgroundColor);
+      };
+      button.style.transition='none';
+      try{return [measure('#0f1115','#fff'),measure('#f9fafb','#0f1115')];}
+      finally{
+        root.style.removeProperty('--dsw-alias-button-primary-fill');
+        root.style.removeProperty('--dsw-alias-label-primary-foreground');
+        button.style.removeProperty('transition');
+      }
+    })()`);
+    assert.ok(ratios.every(r=>r>=4.5),'Dialog action contrast in both themes '+JSON.stringify(ratios));
+  };
   // Scheme B (1-click update): clicking Update once starts immediately without a
   // second confirmation menu, and surfaces the blue Auto-update CTA inside the
   // progress card and completion dialog whenever auto-update is off.
@@ -1320,6 +1342,7 @@ app.whenReady().then(async()=>{
   await confirmUpdate();
   await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='manual'&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]')");
   assert.equal(await evaluate("document.activeElement===document.querySelector('[data-wincu-update-dialog] .wcu-dialog-actions button')"),true,'Safe dismiss button keeps initial focus');
+  await checkDialogAction();
   const dialogGuide=await measureGuide('[data-wincu-update-dialog]');
   for(const theme of ['light','dark']){
     assert.ok(dialogGuide[theme].present&&dialogGuide[theme].noOverflow&&dialogGuide[theme].btnContrast>=4.5,JSON.stringify(dialogGuide));
@@ -1562,6 +1585,7 @@ app.whenReady().then(async()=>{
   assert.ok(await evaluate("(()=>{const b=document.querySelector('[data-wincu-report=idle]');return !!b&&b.textContent==='反馈问题'&&getComputedStyle(b).backgroundColor==='rgba(0, 0, 0, 0)'})()"),'A transparent Report a problem button');
   await evaluate("document.querySelector('[data-wincu-report=idle]').click()");
   await until("document.querySelector('dialog[data-wincu-report-dialog=saved]')?.open");
+  await checkDialogAction();
   const reportCall=await evaluate("window.fetchCalls.filter(c=>c.url==='/dsh-computer-use-win/api/diagnostics').map(c=>({method:c.method,header:c.headers['x-wcu-request'],type:c.headers['content-type']}))");
   assert.deepEqual(reportCall,[{method:'POST',header:'1',type:'application/json'}],'One POST with the plugin header');
   const savedDialog=await evaluate("(()=>{const d=document.querySelector('dialog[data-wincu-report-dialog=saved]'),ok=d.querySelector('button'),box=d.getBoundingClientRect();return {open:d.open,modal:d.matches(':modal'),texts:[...d.querySelectorAll('p')].map(p=>p.textContent),path:d.querySelector('[data-wincu-report-path]')?.textContent,button:ok.textContent,focused:document.activeElement===ok,centered:Math.abs(box.left+box.width/2-document.documentElement.clientWidth/2)<2,idle:!!document.querySelector('[data-wincu-report=idle]')};})()");
@@ -1836,6 +1860,7 @@ app.whenReady().then(async()=>{
   await until("!!document.querySelector('[data-wincu-update-now]')");
   await confirmUpdate();
   await until("document.querySelector('[data-wincu-update]')?.dataset.wincuUpdate==='updated'&&document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='done'");
+  await checkDialogAction();
   await evaluate("document.querySelector('[data-wincu-update-dialog] button').click()");
   await until("!document.querySelector('[data-wincu-update-dialog]')");
   assert.equal(await evaluate(updateText),'已更新');
