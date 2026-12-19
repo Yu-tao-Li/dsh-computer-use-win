@@ -238,6 +238,7 @@ Changes in **Settings → Computer Use** (or `wcu-settings web --harness <id>`) 
 #### 5.2 Stopping, handoffs, and safety restrictions
 
 - **Stop anytime:** Press `Esc` during takeover to halt immediately; **physical corner failsafe** is also enabled by default (parking the cursor in the top-left corner for 500 ms blocks foreground physical input until moved away).
+- **Ignore injected Esc** (`physicalEscOnly`, off by default): When enabled under **More options** in the takeover settings, Esc events marked as injected by Windows no longer trigger a stop. Some remote keyboards send these events, so set and test another stop shortcut before remote use.
 - **Human handoff & Privacy Curtain:** Login, QR, and CAPTCHA waits detach from 90 s timeouts and pause reads/captures; resume via **Done, continue** or `/wincu resume` with read-only re-verification before writing again.
 - **Restrictions active even under Full Access** (see [computeruse.win/security](https://computeruse.win/security/) and [Safety](docs/wiki/safety.md)):
   - **Password/OTP human takeover** across both browser and desktop;
@@ -537,6 +538,7 @@ wcu-settings check-update
 #### 5.2 急停、人工交接与安全限制
 
 - **随时急停**：键鼠接管期间按 `Esc` 立即中止；默认启用**物理角落急停**（光标停靠屏幕左上角 500 ms 阻断前台物理键鼠输入，移出自动恢复）。
+- **忽略模拟 Esc**（`physicalEscOnly`，默认关闭）：在接管设置的“更多选项”中开启后，Windows 标记为模拟输入的 Esc 不再触发急停。部分远程桌面也会使用这类输入，请先设置并测试其他停止快捷键。
 - **人工交接与隐私幕布**：登录、扫码或验证码等待不触发 90 秒工具超时，期间暂停截屏与页面读取；手动完成后点击 **我已完成，继续** 或运行 `/wincu resume`，经只读核对后恢复写入。
 - **完全权限（Full Access）下仍生效的安全限制**（详见官网[安全模型](https://computeruse.win/zh/security/)与[安全说明](docs/wiki/safety.md)）：
   - **密码/OTP 人工盲接管**：网页与桌面密码框、验证码框在派发前直接拦截并转交人工；

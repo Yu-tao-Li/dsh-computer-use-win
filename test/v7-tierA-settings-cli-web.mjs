@@ -399,6 +399,12 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
     assert.equal(disk.effective.desktopTarget, null, 'Unmodified desktopTarget must stay unset');
     const loaded = loadStandaloneStartupSettings(formEnv);
     assert.equal(loaded.hasExplicitDesktopTarget, false, 'Saving overlay must NOT flip standalone default direct mode');
+    const escOnly = elements.get('f-physicalEscOnly');
+    assert.equal(escOnly.checked, false);
+    escOnly.checked = true;
+    await elements.get('btn-save').listeners.get('click')();
+    assert.deepEqual(lastSettingsPatch, { physicalEscOnly: true });
+    assert.equal(readStandaloneSettingsRecord(formEnv).settings.physicalEscOnly, true);
   } finally {
     await srv3.close();
   }

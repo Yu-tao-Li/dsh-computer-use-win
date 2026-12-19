@@ -834,16 +834,21 @@ namespace DshTakeover {
       }
       return 0x44534857u;
     }
+    internal enum Source { Physical, Injected, Own }
+    internal static Source Classify(uint flags, UIntPtr extra) {
+      if (OwnInput(flags, extra)) return Source.Own;
+      return (flags & (0x10u | 0x02u)) != 0 ? Source.Injected : Source.Physical;
+    }
     internal static bool OwnInput(uint flags, UIntPtr extra){return (flags&0x10u)!=0&&(flags&0x02u)==0&&extra.ToUInt64()==(ulong)InputMarker;}
     readonly Native.Hook callback;
     readonly EventWaitHandle available;
     readonly ManualResetEvent started = new ManualResetEvent(false);
-    readonly Func<int,bool,bool,bool> handle;
+    readonly Func<int,Source,bool,bool> handle;
     readonly Thread thread;
     IntPtr hook; uint threadId; volatile bool disposed;
     volatile int installs;
     internal int Installs {get{return installs;}}
-    internal KeyboardWatch(string eventName, Func<int,bool,bool,bool> onKey) {
+    internal KeyboardWatch(string eventName, Func<int,Source,bool,bool> onKey) {
       handle=onKey;callback=OnKey;
       available=new EventWaitHandle(false,EventResetMode.ManualReset,eventName+"-ready");
       thread=new Thread(Run){IsBackground=true,Name="DSH stop keyboard"};
@@ -861,13 +866,13 @@ namespace DshTakeover {
       Native.Msg message;Native.PeekMessage(out message,IntPtr.Zero,0,0,0);threadId=Native.GetCurrentThreadId();
       try{
         ReplaceHook();try{started.Set();}catch(ObjectDisposedException){}
-        while(!disposed&&Native.GetMessage(out message,IntPtr.Zero,0,0)>0){if(message.message==0x8001)ReplaceHook();else if(message.message==0x8002)handle(0x1B,false,true);}
+        while(!disposed&&Native.GetMessage(out message,IntPtr.Zero,0,0)>0){if(message.message==0x8001)ReplaceHook();else if(message.message==0x8002)handle(0x1B,Source.Physical,true);}
       }finally{try{available.Reset();}catch(ObjectDisposedException){}if(hook!=IntPtr.Zero)Native.UnhookWindowsHookEx(hook);hook=IntPtr.Zero;}
     }
     IntPtr OnKey(int code,IntPtr message,IntPtr data){
       if(code>=0){int kind=message.ToInt32();if(kind==0x100||kind==0x104||kind==0x101||kind==0x105){
         var key=(Native.Key)Marshal.PtrToStructure(data,typeof(Native.Key));
-        if(handle((int)key.vk,OwnInput(key.flags,key.extra),kind==0x100||kind==0x104))return new IntPtr(1);
+        if(handle((int)key.vk,Classify(key.flags,key.extra),kind==0x100||kind==0x104))return new IntPtr(1);
       }}
       return Native.CallNextHookEx(hook,code,message,data);
     }
@@ -1186,13 +1191,13 @@ namespace DshTakeover {
           });
         } catch (InvalidOperationException) { }
       } else if (args.Mode == Microsoft.Win32.PowerModes.Resume) {
-        lock (keyState) { physicalDown.Clear(); swallowed.Clear(); }
+        lock (keyState) { physicalDown.Clear(); swallowed.Clear(); injectedEscSwallowed = false; }
         ScheduleDesktopRecovery(true);
       }
     }
     void SessionChanged(object sender, Microsoft.Win32.SessionSwitchEventArgs args) {
       if (shuttingDown) return;
-      lock (keyState) { physicalDown.Clear(); swallowed.Clear(); }
+      lock (keyState) { physicalDown.Clear(); swallowed.Clear(); injectedEscSwallowed = false; }
       var reason = args != null ? args.Reason : Microsoft.Win32.SessionSwitchReason.SessionUnlock;
       if (reason == Microsoft.Win32.SessionSwitchReason.SessionLock
         || reason == Microsoft.Win32.SessionSwitchReason.RemoteDisconnect
@@ -1560,8 +1565,13 @@ namespace DshTakeover {
           if (depth == 1 && compact.Release()) RaiseOverlaysSoon();
         } else if (action == "begin" || action == "preview") {
           if (paused) throw new InvalidOperationException("COMPUTER_USE_STOPPED_BY_USER");
-          string prevShortcut = stopShortcut;
-          ConfigureShortcut(Get(command, "stopShortcut", stopShortcut));
+          string prevShortcut;
+          lock (keyState) {
+            prevShortcut = stopShortcut;
+            bool nextPhysicalEscOnly = Get(command, "physicalEscOnly", physicalEscOnly);
+            ConfigureShortcut(Get(command, "stopShortcut", stopShortcut));
+            physicalEscOnly = nextPhysicalEscOnly;
+          }
           bool nextIndicator = Get(command, "indicatorEnabled", true);
           ConfigureVisibility(Get(command,"remoteIndicatorVisible",true));
           cursorIndicator = Get(command, "cursorIndicatorEnabled", true);
@@ -1748,8 +1758,13 @@ namespace DshTakeover {
           new Thread(()=>{Thread.Sleep(80);keyboard.TestStop();}){IsBackground=true}.Start();
           Thread.Sleep(Get(command,"milliseconds",500));
         } else if (action == "configure") {
-          string prevShortcut = stopShortcut;
-          ConfigureShortcut(Get(command, "stopShortcut", ""));
+          string prevShortcut;
+          lock (keyState) {
+            prevShortcut = stopShortcut;
+            bool nextPhysicalEscOnly = Get(command, "physicalEscOnly", physicalEscOnly);
+            ConfigureShortcut(Get(command, "stopShortcut", stopShortcut));
+            physicalEscOnly = nextPhysicalEscOnly;
+          }
           stopHintOn = Get(command, "indicatorStopHint", stopHintOn);
           ConfigureVisibility(Get(command,"remoteIndicatorVisible",remoteVisible));
           cursorIndicator = Get(command, "cursorIndicatorEnabled", cursorIndicator); replaceCursor = Get(command, "replaceCursor", replaceCursor); if (cursorIndicator) pointerActiveAt = DateTime.UtcNow; UpdatePointer(255);
@@ -1784,7 +1799,7 @@ namespace DshTakeover {
           uint flags=(uint)Get<long>(command,"flags",injected?0x10L:0L);
           ulong extra=(ulong)Get<long>(command,"extra",injected?(long)(ulong)KeyboardWatch.InputMarker:0L);
           object systemDown; testSystemDown = command.TryGetValue("systemDown", out systemDown) && systemDown != null ? (bool?)Convert.ToBoolean(systemDown) : null;
-          consumed = HandleKey(Get(command, "vk", 0), KeyboardWatch.OwnInput(flags,new UIntPtr(extra)), Get(command, "down", true));
+          consumed = HandleKey(Get(command, "vk", 0), KeyboardWatch.Classify(flags,new UIntPtr(extra)), Get(command, "down", true));
         } else if (action == "test_ime" && testMode) {
           object native; testIme = command.TryGetValue("native", out native) && native != null ? (bool?)Convert.ToBoolean(native) : null;
           object cand; if (command.TryGetValue("candidateVisible", out cand)) testImeCandidate = cand != null ? (bool?)Convert.ToBoolean(cand) : null;
@@ -1901,8 +1916,31 @@ namespace DshTakeover {
       }
       lock(keyState){stopShortcut = shortcut; stopKey = nextKey; stopModifiers = nextModifiers;}
     }
-    bool HandleKey(int vk, bool ownInput, bool down) { lock(keyState) {
-      if (ownInput) return false;
+    bool physicalEscOnly;
+    // Track only swallowed injected Esc presses so repeats and releases stay
+    // paired across hot settings changes without mixing with physical Esc.
+    bool injectedEscSwallowed;
+    bool HandleKey(int vk, KeyboardWatch.Source source, bool down) { lock(keyState) {
+      if (source == KeyboardWatch.Source.Own) return false;
+      if (vk == 0x1B && source == KeyboardWatch.Source.Injected) {
+        if (!down) {
+          bool consumed = injectedEscSwallowed;
+          injectedEscSwallowed = false;
+          return consumed && !SystemKeyDown(vk); // #99
+        }
+        if (injectedEscSwallowed) {
+          if (armed && !paused && !physicalEscOnly) {
+            TrackComposition(vk);
+            Stop("escape");
+          }
+          return true;
+        }
+        if (physicalEscOnly) return false;
+        TrackComposition(vk);
+        if (!armed || paused) return false;
+        injectedEscSwallowed = true;
+        Stop("escape"); return true;
+      }
       // Swallow a release only when its press was swallowed and Windows has the
       // key up as well. A press can reach Windows anyway: a hook call that runs
       // past LowLevelHooksTimeout is passed on. Swallowing its release would then

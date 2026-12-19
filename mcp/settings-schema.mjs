@@ -74,6 +74,7 @@ export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   indicatorText: {type:'text',default:OVERLAY_STRINGS.zh.indicatorDefault,maxLength:120,description:'提示文字 / Banner text'},
   indicatorPosition: choice(['top','bottom'],'top','提示位置 / Banner position'),
   indicatorIdleMs: integer(200,3000,800,'结束后隐藏延时（毫秒） / Hide delay (ms)'),
+  physicalEscOnly: toggle(false,'忽略模拟 Esc / Ignore injected Esc'),
   stopShortcut: shortcut('自定义停止快捷键 / Custom stop shortcut'),
   // Read by the page (client/src/main.js) when DSH starts: the check for a
   // newer npm release, and with autoUpdate its install through mcp/npm-update.mjs.

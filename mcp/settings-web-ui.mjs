@@ -594,7 +594,8 @@ export const SHELL_JS = `(() => {
         indicatorEnabled: { label: '边缘与提示条', desc: '操控鼠标键盘时屏幕边缘发光并显示状态提示条。' },
         cursorIndicatorEnabled: { label: '突出显示鼠标', desc: '在鼠标位置显示蓝色光晕光标，移动轨迹一目了然。' },
         progressOverlayEnabled: { label: '思考与操作浮窗', desc: '在屏幕一角实时显示正在执行的步骤，不挡鼠标点击。' },
-        stopShortcut: { label: '停止快捷键', desc: 'Esc 始终可一键急停；可额外录制一组快捷键。' },
+        physicalEscOnly: { label: '忽略模拟 Esc', desc: '忽略 Windows 标记的模拟 Esc。远程使用前，请先设置并测试其他停止快捷键。' },
+        stopShortcut: { label: '停止快捷键', desc: '可在 Esc 之外额外录制一组停止快捷键。' },
         indicatorText: { label: '提示条文字', desc: '留空则按当前客户端名称自动显示默认提示文字。' },
         indicatorStopHint: { label: '提示条显示停止键', desc: '在提示条文字尾部附上“按 Esc 停止”提示。' },
         indicatorPosition: { label: '提示条位置', desc: '提示条停靠在屏幕顶部还是底部。' },
@@ -716,7 +717,8 @@ export const SHELL_JS = `(() => {
         indicatorEnabled: { label: 'Edge glow & banner', desc: 'Highlight screen edge and show status banner while active.' },
         cursorIndicatorEnabled: { label: 'Highlight pointer', desc: 'Show a subtle glowing indicator around the automated cursor.' },
         progressOverlayEnabled: { label: 'Progress overlay', desc: 'Show live task progress in a corner without blocking clicks.' },
-        stopShortcut: { label: 'Stop shortcut', desc: 'Esc always stops; optionally bind an extra shortcut.' },
+        physicalEscOnly: { label: 'Ignore injected Esc', desc: 'Ignore Esc events marked as injected by Windows. Before remote use, set and test another stop shortcut.' },
+        stopShortcut: { label: 'Stop shortcut', desc: 'Optionally bind an extra stop shortcut alongside Esc.' },
         indicatorText: { label: 'Banner text', desc: 'Leave blank to use the default client label.' },
         indicatorStopHint: { label: 'Show stop key on banner', desc: 'Append the stop key hint to the status banner.' },
         indicatorPosition: { label: 'Banner position', desc: 'Dock the banner at top or bottom of screen.' },
@@ -1238,7 +1240,7 @@ export const SHELL_JS = `(() => {
     const capsKeys = ['computerUseEnabled', 'browserEnabled', 'browserFirst', 'browserVisible'];
     const workKeys = ['desktopTarget', 'toolPreset', 'learningMode', 'preventSleepDuringTasks'];
     const takeoverMainKeys = ['indicatorEnabled', 'cursorIndicatorEnabled', 'progressOverlayEnabled', 'stopShortcut'];
-    const takeoverMoreKeys = ['indicatorText', 'indicatorStopHint', 'indicatorPosition', 'progressOverlayOpacity', 'progressOverlayPosition', 'progressOverlayLocked', 'progressLockShortcut'];
+    const takeoverMoreKeys = ['indicatorText', 'physicalEscOnly', 'indicatorStopHint', 'indicatorPosition', 'progressOverlayOpacity', 'progressOverlayPosition', 'progressOverlayLocked', 'progressLockShortcut'];
     const placed = new Set([...capsKeys, 'browserAttachUser', ...workKeys, ...takeoverMainKeys, ...takeoverMoreKeys]);
 
     for (const k of capsKeys) {
