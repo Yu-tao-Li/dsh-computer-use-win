@@ -219,6 +219,13 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("document.querySelector('[data-wincu-takeover-details]').open"),false,'More options start collapsed');
   await evaluate("document.querySelector('[data-wincu-takeover-details]>summary').click()");
   await until("document.querySelector('[data-wincu-takeover-details]').open");
+  const escToggle = "document.querySelector('[data-wincu-takeover-details] #wincu-page-physicalEscOnly')";
+  assert.ok(await evaluate(escToggle+".getClientRects().length>0"));
+  assert.equal(await evaluate(escToggle+'.checked'),false);
+  await evaluate(escToggle+'.click()');
+  await until("window.snapshot.value.physicalEscOnly===true");
+  await evaluate(escToggle+'.click()');
+  await until("window.snapshot.value.physicalEscOnly===false");
   // A switch applies as it is clicked, and a short note confirms it.
   await evaluate("document.getElementById('wincu-page-progressOverlayEnabled').click()");
   await until("window.snapshot.value.progressOverlayEnabled===false");
@@ -2755,7 +2762,7 @@ app.whenReady().then(async()=>{
       return {fit,prompts,count:fields.length,rows:new Set(fields.map(field=>box(field).top)).size,
         rightEdges:fields.every((field,i)=>close(box(field.lastElementChild).right,colRight[narrow?1:i%2])),textFits};
     },narrow);
-    assert.deepEqual(openStates,{fit:true,prompts:true,count:10,rows:narrow?10:5,rightEdges:true,textFits:true},JSON.stringify({width,lang,theme,openStates}));
+    assert.deepEqual(openStates,{fit:true,prompts:true,count:11,rows:narrow?11:6,rightEdges:true,textFits:true},JSON.stringify({width,lang,theme,openStates}));
     const expectedHl=lang==='zh'?'zh-CN':'en';
     const altCheck=await runInPage(expectedHl=>{
       const alt=document.querySelector('[data-wincu-alt-store]');

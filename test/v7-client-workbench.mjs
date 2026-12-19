@@ -511,7 +511,7 @@ function electronRunner() {
     })`);
     assert.equal(layoutCheck.sections, 6, 'Settings page keeps exact 6 original <section> cards');
     assert.deepEqual(layoutCheck.grids, [4, 2, 2, 2, 6, 2, 4], 'Settings .wcu-grid child counts stay strictly invariant');
-    assert.equal(layoutCheck.takeoverFields, 10, 'Takeover .wcu-fields keeps exact 10 fields');
+    assert.equal(layoutCheck.takeoverFields, 11, 'Takeover .wcu-fields keeps exact 11 fields');
     assert.equal(layoutCheck.presetButtons, 3, 'Three scene preset buttons render');
 
     // Preview privacy_isolated preset: must NOT write to backend before clicking Apply
