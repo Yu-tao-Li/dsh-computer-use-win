@@ -1,4 +1,4 @@
-**简体中文** · [English](./README.en.md)
+### 简体中文 · [English](./README.en.md)
 
 <div align="center">
   <img src="assets/market/icon-180.png" alt="Computer Use Win logo" width="84" height="84">
@@ -8,47 +8,47 @@
   <h3>AI 在动手，你不必停手。</h3>
 
   <p>
-    不止 DeepSeek Harness —— 优雅地接管 Windows 桌面与浏览器，与你协同工作<br>
-    <sub>AI gets to work. You keep going. — Let AI agents control your Windows apps and browser with finesse, right alongside you.</sub>
+    优雅地接管 Windows 桌面与浏览器 —— 支持 <b>DeepSeek Harness</b> 及 Antigravity、OpenClaw 等多个 AI 客户端
   </p>
 
   <p>
     <a href="https://www.npmjs.com/package/dsh-computer-use-win"><img alt="npm" src="https://img.shields.io/npm/v/dsh-computer-use-win?label=npm&color=blue"></a>
     <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Yu-tao-Li/dsh-computer-use-win/actions/workflows/ci.yml/badge.svg?branch=main"></a>
     <img alt="Windows" src="https://img.shields.io/badge/platform-Windows-0078D6">
-    <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-green"></a><br>
-    <sub>npm 包名：<code>dsh-computer-use-win</code></sub>
+    <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-green"></a>
   </p>
 
   <p>
     <a href="#1-快速开始"><b>快速开始</b></a> ·
-    <a href="https://computeruse.win/zh/integrations/">多端接入</a> ·
     🌐 <a href="https://computeruse.win"><b>官网 computeruse.win</b></a> ·
+    <a href="https://computeruse.win/zh/integrations/">多端接入</a> ·
     <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki">Wiki</a> ·
     <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/releases">Releases</a>
   </p>
+
+  <p>
+    🧩 <b>配套浏览器扩展 <code>0.2.0</code>（推荐）</b>：直接操作已登录网页
+  </p>
+
+  <p>
+    <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-zh-light.png"><img alt="Edge 加载项商店 — 安装 Computer Use Win 浏览器连接扩展" src="assets/diagrams/store-edge-zh-light.png" width="229" height="54"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-zh-light.png"><img alt="Chrome 应用商店 — 安装 Computer Use Win 浏览器连接扩展" src="assets/diagrams/store-chrome-zh-light.png" width="234" height="54"></picture></a>&nbsp;&nbsp;<a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-firefox-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-firefox-zh-light.png"><img alt="Firefox 离线安装（商店审核中）— 下载 Computer Use Win 浏览器连接扩展" src="assets/diagrams/store-firefox-zh-light.png" width="308" height="54"></picture></a>
+  </p>
+
+  <table>
+    <tr>
+      <td align="center">您的 <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win"><b>Star ⭐</b></a> 就是我更新的动力，球球了，这对我很重要！欢迎 <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new"><b>提 Issue</b></a>，<b>您来许愿，我来实现！</b></td>
+    </tr>
+  </table>
 </div>
 
----
+<details>
+<summary><b><code>v0.7.1</code> 更新</b>：新增 Firefox 142+ 扩展 <code>0.2.0</code> · 输入框按钮可隐藏 &amp; 新对话记住上次 · 修复提权管道连接（<a href="CHANGELOG.md">完整更新日志</a>）</summary>
 
-您的 [**Star ⭐ ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win) 就是我更新的动力，球球了，这对我很重要！如有问题，欢迎去 [**提 Issue ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new)，**您来许愿，我来实现！**
-
-<p align="center">
-  🧩 <b>Computer Use Win 浏览器连接扩展 <code>0.2.0</code>（推荐）</b>：直接操作已登录的 Edge、Chrome 与 Firefox 142+（Firefox 支持离线安装，商店审核中）
-</p>
-
-<p align="center">
-  <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-zh-light.png"><img alt="Edge 加载项商店 — 安装 Computer Use Win 浏览器连接扩展" src="assets/diagrams/store-edge-zh-light.png" width="229" height="54"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-zh-light.png"><img alt="Chrome 应用商店 — 安装 Computer Use Win 浏览器连接扩展" src="assets/diagrams/store-chrome-zh-light.png" width="234" height="54"></picture></a>&nbsp;&nbsp;<a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-firefox-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-firefox-zh-light.png"><img alt="Firefox 离线安装（商店审核中）— 下载 Computer Use Win 浏览器连接扩展" src="assets/diagrams/store-firefox-zh-light.png" width="308" height="54"></picture></a>
-</p>
-
-<p align="center">
-  <b>同时支持 Antigravity、OpenClaw、Cursor、WorkBuddy、TRAE 等 22+ 款 AI 客户端及任意 MCP 客户端</b>，自带 <code>wcu-install</code> 与本机 Web 设置页（<a href="https://computeruse.win/zh/integrations/">接入向导</a> · <a href="docs/multi-harness.md#%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87">配置文档</a>）
-</p>
-
-**`v0.7.1` 更新**（[完整更新日志](CHANGELOG.md)）：
 - **Firefox 142+ 扩展 `0.2.0`**（[#186](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/186)）：新增 MV3 Firefox 扩展与原生消息宿主注册，支持三档权限、30 分钟同源授权与侧栏控制（支持通过 [GitHub Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) 离线安装或 `about:debugging` 临时载入，Mozilla AMO 商店审核中）
 - **设置页与输入框入口**（[#190](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/190)、[#191](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/191)）：输入框旁操控按钮可一键隐藏与恢复；「新对话默认」默认改为「记住上次」并一次性迁移旧配置；顶部常驻 **自动检测** 状态条，标题栏提供紧凑 **更新** 菜单（开启自动更新 / 立即更新）
 - **提权管道连接修复**（[#187](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/187)、[#188](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/188)）：管理员权限启动主服务时仅为当前用户追加最小管道读写权限，修复非提权浏览器扩展宿主 `EACCES` 拒连，连接体检第 2 层支持权限不一致排查提示
+
+</details>
 
 ---
 
@@ -335,24 +335,30 @@ MIT 许可，基于 [cgissing/windows-computer-use](https://github.com/cgissing/
 
 ### AI gets to work. You keep going.
 
-Let AI agents control your Windows apps and browser with finesse, right alongside you.
-
-If you like this project, please give it a [**Star ⭐ ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win)! It means a lot to me and motivates me to keep the updates coming. Found a bug or have a feature in mind? [**Open an issue ↗**](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new). **You make the wish. I’ll make it happen!**
+Smooth Windows desktop & browser control — for **DeepSeek Harness**, Antigravity, OpenClaw, and more AI clients.
 
 🌐 **Official Website: [computeruse.win](https://computeruse.win/)** — [Quick Start](https://computeruse.win/start/) · [Integrations](https://computeruse.win/integrations/) · [Online Docs](https://computeruse.win/docs/)
 
-🧩 **Computer Use Win Browser Connector `0.2.0` (Recommended):** Control signed-in Edge, Chrome, and Firefox 142+ tabs directly (Firefox supports offline install; store in review)
+🧩 **Browser Connector `0.2.0` (Recommended):** Control signed-in web pages directly
 
 <p>
   <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-en-light.png"><img alt="Microsoft Edge Add-ons — Computer Use Win Browser Connector" src="assets/diagrams/store-edge-en-light.png" width="210" height="54"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-en-light.png"><img alt="Chrome Web Store — Computer Use Win Browser Connector" src="assets/diagrams/store-chrome-en-light.png" width="245" height="54"></picture></a>&nbsp;&nbsp;<a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-firefox-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-firefox-en-light.png"><img alt="Firefox Offline (Store in review) — Computer Use Win Browser Connector" src="assets/diagrams/store-firefox-en-light.png" width="313" height="54"></picture></a>
 </p>
 
-**Also supports 22+ Windows AI clients** (Antigravity, OpenClaw, Cursor, WorkBuddy, TRAE, etc.) and any MCP client, with built-in `wcu-install` and local Web Settings ([Integrations](https://computeruse.win/integrations/) · [Setup Guide](docs/multi-harness.md#english))
+<table>
+  <tr>
+    <td align="center">A <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win"><b>Star ⭐</b></a> keeps the updates coming — it means a lot! <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new"><b>Open an issue</b></a>: <b>you make the wish, I’ll make it happen!</b></td>
+  </tr>
+</table>
 
-**What’s new in `v0.7.1`** ([Changelog](CHANGELOG.md)):
+<details>
+<summary><b>What’s new in <code>v0.7.1</code></b>: Firefox 142+ Connector <code>0.2.0</code> · Hideable composer button &amp; Last used default · Elevated pipe fix (<a href="CHANGELOG.md">Changelog</a>)</summary>
+
 - **Firefox 142+ Connector `0.2.0`** ([#186](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/186)): Adds the MV3 Firefox add-on and native host registration with three-tier permissions, 30-min same-origin grants, and sidebar controls (offline install via [GitHub Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) or `about:debugging` temporary load while Mozilla AMO review is in progress)
 - **Settings & composer controls** ([#190](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/190), [#191](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/191)): Hideable neutral composer button; **New chat** defaults to **Last used** with one-time migration; persistent top **Connection check** bar and compact title-bar **Update** menu (**Enable Auto-update** / **Update now**)
 - **Elevated pipe access fix** ([#187](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/187), [#188](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/188)): Grants minimal current-user read/write access on elevated primary named pipes so standard-privilege browser hosts connect cleanly, with redacted privilege-mismatch diagnostics in Doctor Layer 2
+
+</details>
 
 An open-source Windows desktop and browser MCP server for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) and **22+ Windows AI Harnesses** (website: [computeruse.win](https://computeruse.win/)). **Web tasks run in your signed-in Edge, Chrome, or Firefox first, desktop tasks default to Low disruption in the background, and Computer Use Win supports cross-lane Desktop ↔ Browser workflows, human handoffs, and workflow replay.**
 
