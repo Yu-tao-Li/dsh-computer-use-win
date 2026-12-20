@@ -2284,16 +2284,6 @@ export function createHostDoctorProbes({
         const userTabCount = countUserTabsSafe(runtime?.userTabsFile);
         if (Number.isSafeInteger(userTabCount) && userTabCount > 0) {
           activeTabs = userTabCount;
-        } else if (desired.browserEnabled && desired.browserExtension && runtime?.browserExtension) {
-          try {
-            const extDiag = await readExtDiag();
-            const { connected, connectedBrowsers } = extractExtConnection(extDiag);
-            if (connected && connectedBrowsers.length > 0) {
-              activeTabs = connectedBrowsers.length;
-            }
-          } catch {
-            // Best-effort extension fallback: never reject targetProbe on diagnostics failure.
-          }
         }
       }
       return {

@@ -2053,9 +2053,8 @@ function evaluateLayer4TargetProbe(raw, _redact, context = {}) {
     : (context.desktopTarget ?? 'quiet');
   const vmMode = raw.vmMode === true || desktopTarget === 'hyperv' || context.vmMode === true;
   const activeTabs = Number.isSafeInteger(raw.activeTabs) && raw.activeTabs >= 0 ? raw.activeTabs : 0;
-  const authorizedTabCount = Number.isSafeInteger(raw.authorizedTabCount) && raw.authorizedTabCount >= 0
-    ? raw.authorizedTabCount
-    : activeTabs;
+  const hasAuthorizedTabCount = Number.isSafeInteger(raw.authorizedTabCount) && raw.authorizedTabCount >= 0;
+  const authorizedTabCount = hasAuthorizedTabCount ? raw.authorizedTabCount : null;
   const managedBrowserAlive = raw.managedBrowserAlive !== false;
   const managedBrowserStale = raw.managedBrowserStale === true;
   const probeTimedOut = raw.probeTimedOut === true;
@@ -2176,18 +2175,58 @@ function evaluateLayer4TargetProbe(raw, _redact, context = {}) {
       id: 'target_probe',
       label,
       index: 4,
-      status: 'warn',
+      status: isIdleNoTab ? 'ok' : 'warn',
       healthy: isIdleNoTab,
       idle: isIdleNoTab,
       code: 'NO_ACTIVE_TAB',
-      summary: isIdleNoTab
-        ? (isEn ? 'No web tab open yet (opens automatically on demand)' : '当前暂无打开的网页标签（有任务时自动打开）')
-        : (isEn ? 'No ready web tab open' : '暂无就绪的可操作网页标签'),
-      detail: isEn
-        ? 'Open a web page in the browser or let the next task open a new tab automatically.'
-        : '可在浏览器中打开网页，或通过任务自动打开新标签页',
+      summary: isEn ? 'No active task tabs' : '暂无任务标签页',
+      detail: isIdleNoTab
+        ? (isEn
+          ? 'No browser task is active right now; tabs will be opened or requested when a task starts.'
+          : '当前无进行中的浏览器任务，有任务时会自动打开或请求授权标签页')
+        : (isEn
+          ? 'Open a regular web page tab in the browser or let the task open a new tab, then click "Recheck".'
+          : '请在浏览器中打开普通网页标签页或由任务新建标签页后重新检查'),
       facts: { ...facts, idle: isIdleNoTab },
-      fix: { action: 'probe_target_page', labelKey: 'doctorProbeTarget' },
+      fix: isIdleNoTab ? null : { action: 'probe_target_page', labelKey: 'doctorProbeTarget' },
+    };
+  }
+
+  if (hasAuthorizedTabCount && authorizedTabCount > 0) {
+    return {
+      id: 'target_probe',
+      label,
+      index: 4,
+      status: 'ok',
+      code: 'OK',
+      summary: isEn
+        ? `${authorizedTabCount} authorized tab${authorizedTabCount === 1 ? '' : 's'}`
+        : `已授权 ${authorizedTabCount} 个标签页`,
+      detail: activeTabs > authorizedTabCount
+        ? (isEn
+          ? `${activeTabs} tab${activeTabs === 1 ? '' : 's'} detected in total`
+          : `共检测到 ${activeTabs} 个标签页`)
+        : '',
+      facts,
+      fix: null,
+    };
+  }
+
+  if (hasAuthorizedTabCount && authorizedTabCount === 0) {
+    return {
+      id: 'target_probe',
+      label,
+      index: 4,
+      status: 'ok',
+      code: 'OK',
+      summary: isEn
+        ? `${activeTabs} tab${activeTabs === 1 ? '' : 's'} detected (not yet authorized)`
+        : `检测到 ${activeTabs} 个标签页（尚未授权）`,
+      detail: isEn
+        ? 'Tab authorization will be requested when a browser task needs access.'
+        : '将在浏览器任务需要访问时请求授权',
+      facts,
+      fix: null,
     };
   }
 
@@ -2197,10 +2236,10 @@ function evaluateLayer4TargetProbe(raw, _redact, context = {}) {
     index: 4,
     status: 'ok',
     code: 'OK',
-    summary: isEn ? 'Target page probe healthy' : '目标页探针正常',
-    detail: isEn
-      ? `${activeTabs} ready web tab${activeTabs === 1 ? '' : 's'} available`
-      : `已就绪 ${activeTabs} 个可操作网页标签页`,
+    summary: isEn
+      ? `${activeTabs} tab${activeTabs === 1 ? '' : 's'} detected`
+      : `检测到 ${activeTabs} 个标签页`,
+    detail: '',
     facts,
     fix: null,
   };
@@ -2726,7 +2765,7 @@ const ENGLISH_CODE_SUMMARIES = Object.freeze({
   PRIVACY_CURTAIN_ACTIVE: 'Privacy curtain active (awaiting manual takeover)',
   TARGET_PROTECTED_PAGE: 'Active tab is a browser-protected internal page',
   SIGNIN_POLICY_PENDING: 'Sign-in isolation policy applying',
-  NO_ACTIVE_TAB: 'No ready web tab open',
+  NO_ACTIVE_TAB: 'No active task tabs',
   PROBE_FAILED: 'Diagnostic probe threw an error',
 });
 

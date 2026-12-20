@@ -532,7 +532,8 @@ export const SHELL_JS = `(() => {
       presetApply: '应用并保存',
       doctorTitle: '环境检查',
       doctorChecking: '正在检查…',
-      doctorOkAll: '检查通过',
+      doctorOkAll: '检查通过（{total}/{total}）',
+      doctorEmpty: '暂无检查项',
       doctorSummary: '{ok} 正常 · {warn} 需注意 · {err} 异常',
       doctorCopy: '复制诊断信息',
       doctorCopied: '已复制诊断信息到剪贴板。',
@@ -701,7 +702,8 @@ export const SHELL_JS = `(() => {
       presetApply: 'Apply & save',
       doctorTitle: 'Environment check',
       doctorChecking: 'Checking…',
-      doctorOkAll: 'Checks passed',
+      doctorOkAll: 'Checks passed ({total}/{total})',
+      doctorEmpty: 'No checks available',
       doctorSummary: '{ok} healthy · {warn} attention · {err} issue(s)',
       doctorCopy: 'Copy diagnostics',
       doctorCopied: 'Diagnostics copied to clipboard.',
@@ -1622,23 +1624,52 @@ export const SHELL_JS = `(() => {
 
   function describeDoctorCheck(c) {
     if (c.id === 'node_runtime') {
+      const ver = c.version ? ('v' + String(c.version).replace(/^v/i, '')) : '';
+      const req = c.required || '>=22';
+      const errSuffix = c.error ? (lang === 'en' ? (' (' + c.error + ')') : ('（' + c.error + '）')) : '';
+      if (c.ok && !c.error) {
+        return lang === 'en'
+          ? ('Node.js ' + (ver || 'version unknown') + ' · meets requirement (' + req + ')')
+          : ('Node.js ' + (ver || '版本未知') + ' · 满足要求（' + req + '）');
+      }
       return lang === 'en'
-        ? ('Node.js v' + c.version + ' · requires ' + c.required)
-        : ('Node.js v' + c.version + ' · 要求 ' + c.required);
+        ? ('Node.js ' + (ver || 'version unknown') + ' · below required version (' + req + '); please upgrade Node.js' + errSuffix)
+        : ('Node.js ' + (ver || '版本未知') + ' · 低于要求（需要 ' + req + '），请升级 Node.js' + errSuffix);
     }
     if (c.id === 'native_helpers') {
+      const present = Number.isFinite(Number(c.presentCount)) ? Number(c.presentCount) : 0;
+      const expected = Number.isFinite(Number(c.expectedCount)) ? Number(c.expectedCount) : 0;
+      const missing = Math.max(0, expected - present);
+      if (c.ok && !c.error) {
+        return lang === 'en'
+          ? ('Found ' + present + '/' + expected + ' desktop helper files, all present (UIA, OCR, Clipboard, Takeover)')
+          : ('找到 ' + present + '/' + expected + ' 个桌面组件文件，全部齐全（UIA / OCR / 剪贴板 / 接管提示）');
+      }
+      if (missing > 0) {
+        return lang === 'en'
+          ? ('Found ' + present + '/' + expected + ' desktop helper files, missing ' + missing + ' (UIA, OCR, Clipboard, Takeover)' + (c.error ? (': ' + c.error) : '. Reinstall to restore missing files.'))
+          : ('找到 ' + present + '/' + expected + ' 个桌面组件文件，缺少 ' + missing + ' 个（UIA / OCR / 剪贴板 / 接管提示）' + (c.error ? ('：' + c.error) : '，请重新安装以补齐组件。'));
+      }
       return lang === 'en'
-        ? ('Found ' + c.presentCount + '/' + c.expectedCount + ' desktop helper files (UIA, OCR, Clipboard, Takeover)')
-        : ('找到 ' + c.presentCount + '/' + c.expectedCount + ' 个桌面组件文件（UIA / OCR / 剪贴板 / 接管提示）');
+        ? ('Found ' + present + '/' + expected + ' desktop helper files; helper check failed' + (c.error ? (': ' + c.error) : ''))
+        : ('找到 ' + present + '/' + expected + ' 个桌面组件文件，桌面组件检查未通过' + (c.error ? ('：' + c.error) : ''));
     }
     if (c.id === 'standalone_settings') {
-      if (c.error) return c.error;
+      if (!c.ok || c.error) {
+        return lang === 'en'
+          ? (displayHarnessLabel() + ' · failed to read settings file' + (c.error ? (': ' + c.error) : ''))
+          : (displayHarnessLabel() + ' · 读取配置文件失败' + (c.error ? ('：' + c.error) : ''));
+      }
       return lang === 'en'
         ? (displayHarnessLabel() + ' · ' + (c.exists ? 'using saved settings' : 'using default settings'))
         : (displayHarnessLabel() + ' · ' + (c.exists ? '使用已保存设置' : '使用默认设置'));
     }
     if (c.id === 'shared_extension_host') {
-      if (c.error) return c.error;
+      if (c.error) {
+        return lang === 'en'
+          ? ('Failed to check extension connection files (optional): ' + c.error)
+          : ('检查扩展连接文件时出错（可选）：' + c.error);
+      }
       if (c.ok) {
         return lang === 'en'
           ? 'Extension connection files found (optional)'
@@ -1646,7 +1677,9 @@ export const SHELL_JS = `(() => {
       }
       return tr().extMissingHint;
     }
-    return c.error || c.status || '';
+    return c.error || c.status || (c.ok
+      ? (lang === 'en' ? 'Check passed' : '检查正常')
+      : (lang === 'en' ? 'Check failed' : '检查未通过'));
   }
 
   function renderDoctor(doc) {
@@ -1662,7 +1695,7 @@ export const SHELL_JS = `(() => {
     list.textContent = '';
     for (const c of doc.checks) {
       const isOptionalExt = c.id === 'shared_extension_host';
-      const status = c.ok ? 'ok' : (isOptionalExt ? 'warn' : 'error');
+      const status = (c.ok && !c.error) ? 'ok' : ((isOptionalExt && !c.error) ? 'warn' : 'error');
       if (status === 'ok') okCount += 1;
       else if (status === 'warn') warnCount += 1;
       else errCount += 1;
@@ -1690,9 +1723,14 @@ export const SHELL_JS = `(() => {
     }
 
     if (summaryEl) {
-      summaryEl.textContent = (warnCount === 0 && errCount === 0)
-        ? tr().doctorOkAll
-        : fmt(tr().doctorSummary, { ok: okCount, warn: warnCount, err: errCount });
+      const total = doc.checks.length;
+      if (total === 0) {
+        summaryEl.textContent = tr().doctorEmpty;
+      } else if (warnCount === 0 && errCount === 0) {
+        summaryEl.textContent = fmt(tr().doctorOkAll, { total });
+      } else {
+        summaryEl.textContent = fmt(tr().doctorSummary, { ok: okCount, warn: warnCount, err: errCount, total });
+      }
     }
     if (doctorExpanded) list.classList.remove('hidden');
     else list.classList.add('hidden');
@@ -1881,7 +1919,12 @@ export const SHELL_JS = `(() => {
       currentVersion = res.version;
       previewPresetId = null;
       await loadAll();
-      showStatus(fmt(tr().resetDone, { v: res.version }), 'ok');
+      const needsRestart = Boolean(
+        res.restartRequired
+        || (Array.isArray(res.restartChanged) && res.restartChanged.length > 0)
+        || (Array.isArray(res.restartKeys) && res.restartKeys.length > 0)
+      );
+      showStatus(fmt(needsRestart ? tr().resetDoneRestart : tr().resetDone, { v: res.version }), 'ok');
     } catch (err) { showStatus(err.message, true); }
   });
   $('btn-resume-pid')?.addEventListener('click', async () => {
