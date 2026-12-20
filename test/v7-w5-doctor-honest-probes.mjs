@@ -725,6 +725,233 @@ try {
     }
   }
 
+  // =========================================================================
+  // 7. Issue #208: setup-time acl-failed / reparse-point propagation through
+  //    createHostDoctorProbes + real createRepairNativeHostHandler + Doctor HTTP,
+  //    including in-flight ensure/forceSetup rejection without poisoning 15s cache.
+  // =========================================================================
+  {
+    const {
+      createHostDoctorProbes,
+      createRepairNativeHostHandler,
+      createSerializedExtensionHostController,
+    } = await import('../mcp/dsh-plugin.mjs');
+    const probeRoot = path.join(root, 'issue-208-probes');
+    const hostDir = path.join(probeRoot, 'browser-host');
+    const stateFile = path.join(probeRoot, 'ext-state.json');
+    await mkdir(probeRoot, { recursive: true });
+    // Mirror #208: browser-host/ and ext-state.json do NOT exist yet when ACL blocks install.
+    let installMode = 'acl';
+    const ctrl = createSerializedExtensionHostController({
+      browsersFor: () => ['chrome'],
+      install: async () => {
+        if (installMode === 'acl') {
+          throw new Error('Use a private NTFS folder for DSH data. Check inherited Allow rule on root for S-1-5-11 (Authenticated Users) (Modify, Synchronize). See README [WCU-ACL].');
+        }
+        if (installMode === 'reparse') {
+          const err = new Error('Refusing symlink or junction at extension storage root: E:\\AI\\DeepSeekHarness\\home\\dsh-computer-use-win');
+          err.code = 'ELOOP';
+          throw err;
+        }
+        if (installMode === 'policy-blocked-throw') {
+          const err = new Error('Smart App Control blocked native host');
+          err.nativeHostIssue = 'policy-blocked';
+          throw err;
+        }
+        await mkdir(hostDir, { recursive: true });
+        await writeFile(path.join(hostDir, 'secret'), '0'.repeat(64));
+        await writeFile(path.join(hostDir, 'host-config.json'), JSON.stringify({ pipe: '\\\\.\\pipe\\test' }));
+        await writeFile(stateFile, JSON.stringify({ listener: { state: 'listening' }, browsers: [] }));
+        return { registrations: { chrome: 'added' } };
+      },
+    });
+    const probes = createHostDoctorProbes({
+      getDesired: () => ({ computerUseEnabled: true, browserEnabled: true, browserExtension: true, desktopTarget: 'quiet' }),
+      getBridgeDiag: () => ({ registeredToolCount: 26 }),
+      getConnection: () => ({}),
+      getSelectionPending: () => 0,
+      root: probeRoot,
+      runtime: { browserExtension: { secretFile: path.join(hostDir, 'secret'), stateFile } },
+      getExtensionHostResult: () => ctrl.getResult(),
+    });
+
+    // Fail with [WCU-ACL] -> Doctor Layer 2 diagnoses STORAGE_ACL_DENIED without leaking raw SID/path
+    await ctrl.ensure({});
+    const pipeAcl = await probes.extensionPipe();
+    assert.equal(pipeAcl.nativeHostIssue, 'acl-failed');
+    const repAcl = await runFourLayerDoctor({
+      desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },
+      extensionPipe: pipeAcl,
+      browserExtension: { enabled: true, connected: false },
+      targetProbe: { enabled: true, probed: false },
+    }, { locale: 'zh' });
+    const layer2Acl = repAcl.layers.find((l) => l.id === 'extension_pipe');
+    assert.equal(layer2Acl.status, 'error');
+    assert.equal(layer2Acl.code, 'STORAGE_ACL_DENIED');
+    assert.equal(JSON.stringify(layer2Acl).includes('S-1-5-11'), false);
+    assert.equal(JSON.stringify(layer2Acl).includes('DeepSeekHarness'), false);
+
+    // Transition to reparse-point -> micro-cache auto-refreshes & Layer 2 reports STORAGE_REPARSE_POINT_DENIED
+    installMode = 'reparse';
+    await ctrl.ensure({});
+    const pipeReparse = await probes.extensionPipe();
+    assert.equal(pipeReparse.nativeHostIssue, 'reparse-point');
+    const repReparse = await runFourLayerDoctor({
+      desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },
+      extensionPipe: pipeReparse,
+      browserExtension: { enabled: true, connected: false },
+      targetProbe: { enabled: true, probed: false },
+    }, { locale: 'en' });
+    const layer2Reparse = repReparse.layers.find((l) => l.id === 'extension_pipe');
+    assert.equal(layer2Reparse.status, 'error');
+    assert.equal(layer2Reparse.code, 'STORAGE_REPARSE_POINT_DENIED');
+    assert.equal(JSON.stringify(layer2Reparse).includes('DeepSeekHarness'), false);
+
+    // Production createRepairNativeHostHandler wired into real Doctor HTTP handler
+    let cacheInvalidations = 0;
+    const origInvalidate = probes.invalidateCache;
+    probes.invalidateCache = (...args) => {
+      cacheInvalidations++;
+      return origInvalidate(...args);
+    };
+    const prodRepairHandler = createRepairNativeHostHandler({
+      getLatestSettings: () => ({ computerUseEnabled: true, browserEnabled: true, browserExtension: true }),
+      isExtensionSetupEnabled: () => true,
+      setupExtensionHost: (latest, opts) => ctrl.forceSetup(latest, opts),
+      invalidateDoctorCache: (opts) => probes.invalidateCache(opts),
+    });
+    const fixHandler = createDoctorHttpHandler({
+      probes: {
+        desktopBackend: async () => ({ bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true }),
+        extensionPipe: () => probes.extensionPipe(),
+        extensionConnection: async () => ({ enabled: true, connected: false }),
+        targetProbe: async () => ({ enabled: true, probed: false }),
+      },
+      fixHandlers: { repair_native_host: prodRepairHandler },
+      getLocale: () => 'zh',
+    });
+    const fixSrv = http.createServer((req, res) => fixHandler(req, res));
+    await new Promise((resolve) => fixSrv.listen(0, '127.0.0.1', resolve));
+    const fixUrl = `http://127.0.0.1:${fixSrv.address().port}${DOCTOR_ROUTE}`;
+    try {
+      // 1) ACL rejection -> STORAGE_ACL_DENIED + cache invalidated, zero raw SID/path
+      installMode = 'acl';
+      const fixFailHttp = await fetch(fixUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+        body: JSON.stringify({ op: 'fix', action: 'repair_native_host', layer: 2 }),
+      });
+      assert.equal(fixFailHttp.status, 200);
+      const fixFailJson = await fixFailHttp.json();
+      assert.equal(fixFailJson.ok, false);
+      assert.equal(fixFailJson.fixed, false);
+      assert.equal(fixFailJson.error, 'STORAGE_ACL_DENIED');
+      assert.equal(fixFailJson.fixResult?.nativeHostIssue, 'acl-failed');
+      assert.equal(cacheInvalidations, 1, 'Failed repair_native_host must invalidate Doctor probe cache');
+      assert.equal(fixFailJson.layers.find((l) => l.id === 'extension_pipe')?.code, 'STORAGE_ACL_DENIED');
+      assert.equal(JSON.stringify(fixFailJson).includes('S-1-5-11'), false);
+      assert.equal(JSON.stringify(fixFailJson).includes('DeepSeekHarness'), false);
+
+      // 2) Explicit policy-blocked rejection must report NATIVE_HOST_REPAIR_FAILED (NEVER STORAGE_ACL_DENIED)
+      installMode = 'policy-blocked-throw';
+      const policyFailHttp = await fetch(fixUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+        body: JSON.stringify({ op: 'fix', action: 'repair_native_host', layer: 2 }),
+      });
+      assert.equal(policyFailHttp.status, 200);
+      const policyFailJson = await policyFailHttp.json();
+      assert.equal(policyFailJson.ok, false);
+      assert.equal(policyFailJson.error, 'NATIVE_HOST_REPAIR_FAILED');
+      assert.equal(policyFailJson.fixResult?.nativeHostIssue, 'policy-blocked');
+      assert.equal(cacheInvalidations, 2);
+
+      // 3) Recovery -> fixed:true + cache invalidated + Layer 2 leaves STORAGE_ACL_DENIED
+      installMode = 'ok';
+      const fixOkHttp = await fetch(fixUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+        body: JSON.stringify({ op: 'fix', action: 'repair_native_host', layer: 2 }),
+      });
+      assert.equal(fixOkHttp.status, 200);
+      const fixOkJson = await fixOkHttp.json();
+      assert.equal(fixOkJson.fixed, true);
+      assert.equal(cacheInvalidations, 3, 'Successful repair_native_host must invalidate Doctor probe cache');
+      assert.notEqual(fixOkJson.layers.find((l) => l.id === 'extension_pipe')?.code, 'STORAGE_ACL_DENIED');
+    } finally {
+      await new Promise((resolve) => fixSrv.close(resolve));
+    }
+
+    // Deterministic in-flight test (R1 P1): both ensure() and forceSetup() hanging while
+    // GET /api/doctor captures the in-flight tracked Promise, then rejecting with [WCU-ACL].
+    // The VERY FIRST GET must diagnose STORAGE_ACL_DENIED (never PIPE_STARTING cached for 15s!).
+    for (const modeName of ['ensure', 'forceSetup']) {
+      let releaseInstall;
+      let capturedInFlight;
+      const installGate = new Promise((resolve) => { releaseInstall = resolve; });
+      const capturedPromise = new Promise((resolve) => { capturedInFlight = resolve; });
+      const inFlightCtrl = createSerializedExtensionHostController({
+        browsersFor: () => ['chrome'],
+        install: async () => {
+          await installGate;
+          throw new Error('Use a private NTFS folder for DSH data. Check inherited Allow rule on root for S-1-5-11 (Authenticated Users) (Modify, Synchronize). See README [WCU-ACL].');
+        },
+      });
+      const inFlightDir = path.join(probeRoot, `inflight-${modeName}`);
+      await mkdir(inFlightDir, { recursive: true });
+      const inFlightProbes = createHostDoctorProbes({
+        getDesired: () => ({ computerUseEnabled: true, browserEnabled: true, browserExtension: true, desktopTarget: 'quiet' }),
+        getBridgeDiag: () => ({ registeredToolCount: 26 }),
+        getConnection: () => ({}),
+        getSelectionPending: () => 0,
+        root: inFlightDir,
+        runtime: { browserExtension: { secretFile: path.join(inFlightDir, 'browser-host', 'secret'), stateFile: path.join(inFlightDir, 'ext-state.json') } },
+        getExtensionHostResult: () => {
+          const r = inFlightCtrl.getResult();
+          if (r && typeof r.then === 'function') capturedInFlight();
+          return r;
+        },
+      });
+      const inFlightHandler = createDoctorHttpHandler({
+        probes: {
+          desktopBackend: async () => ({ bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true }),
+          extensionPipe: () => inFlightProbes.extensionPipe(),
+          extensionConnection: async () => ({ enabled: true, connected: false }),
+          targetProbe: async () => ({ enabled: true, probed: false }),
+        },
+        getLocale: () => 'zh',
+      });
+      const srv = http.createServer((req, res) => inFlightHandler(req, res));
+      await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+      const url = `http://127.0.0.1:${srv.address().port}${DOCTOR_ROUTE}`;
+      try {
+        let setupCall;
+        if (modeName === 'ensure') {
+          setupCall = inFlightCtrl.ensure({});
+        } else {
+          setupCall = inFlightCtrl.forceSetup({}).catch((err) => ({ rejected: err.message }));
+        }
+        const firstGetPromise = fetch(url, { headers: { 'x-wcu-request': '1' } }).then((r) => r.json());
+        // Wait deterministically until Doctor's getExtensionHostResult actually captured the in-flight tracked Promise
+        await capturedPromise;
+        releaseInstall();
+        const firstGet = await firstGetPromise;
+        await setupCall;
+        assert.equal(
+          firstGet.layers.find((l) => l.id === 'extension_pipe')?.code,
+          'STORAGE_ACL_DENIED',
+          `In-flight ${modeName}() rejection must yield STORAGE_ACL_DENIED on first GET (not PIPE_STARTING)`,
+        );
+        // Immediate follow-up GET (within 15s cache window) must also return STORAGE_ACL_DENIED
+        const cachedGet = await (await fetch(url, { headers: { 'x-wcu-request': '1' } })).json();
+        assert.equal(cachedGet.cached, true);
+        assert.equal(cachedGet.layers.find((l) => l.id === 'extension_pipe')?.code, 'STORAGE_ACL_DENIED');
+      } finally {
+        await new Promise((resolve) => srv.close(resolve));
+      }
+    }
+  }
+
   console.log(JSON.stringify({
     passed: true,
     suite: 'v7-w5-doctor-honest-probes',
@@ -734,6 +961,7 @@ try {
     fixActionsContractAndDegraded: true,
     quickTroubleshootSummary: true,
     issue180AclReadOnlyDiagnostic: true,
+    issue208SetupAclPropagation: true,
   }));
 } finally {
   await rm(root, { recursive: true, force: true });

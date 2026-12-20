@@ -290,18 +290,18 @@ Pass `browserTab` to use the same tools on web pages. **Routing order:** your co
 - **Plugin or update not taking effect?** Right-click the tray icon → **Quit**, then reopen DSH Desktop. For standalone clients, run `npm install -g dsh-computer-use-win@latest` and restart your client(s).
 - **How does this work with DSH `0.3.0-rc.3+` built-in Computer Use? Why are tools missing in Chat mode?** Each chat uses **either** **CUWin Plugin** or **DSH Official** (mutually exclusive—choose one). Click the composer switch beside the message box to switch at any time; the inactive engine's tools and prompts are hidden automatically without editing official settings. Also note that DSH `0.3.0-rc.3`'s built-in **Chat** preset allows web search only—switch to a standard/agent mode to use Computer Use.
 - **Extension not connecting?** Run **Connection Doctor**, `/wincu doctor`, or `wcu-install doctor`: `v0.7.1` fixes same-user `EACCES` pipe denials when an elevated primary server meets a standard-privilege browser extension host (`#187`); if `PIPE_ACCESS_DENIED` persists, follow Doctor Layer 2's privilege-mismatch guidance. `canceledLock` unlocks from the extension popup; click **Reconnect now** if disconnected; register custom/portable browser paths in Settings.
-- **Data folder not a "private NTFS folder" (`[WCU-ACL]`, [#180](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/180)) or WSL2 setup?** Expand for commands:
+- **Data folder not a "private NTFS folder" (`[WCU-ACL]`, [#180](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/180) / [#208](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/208)) or WSL2 setup?** Expand for commands:
 
   <details>
-  <summary>Expand: [WCU-ACL] private folder ACL audit (#180) & WSL2 config</summary>
+  <summary>Expand: [WCU-ACL] private folder ACL audit (#180 / #208) & WSL2 config</summary>
 
-  **`[WCU-ACL]` private NTFS check:** Host logs report the offending rule source (`inherited` / `explicit`), rights, and SID marker (such as `S-1-1-0 (Everyone)`, `S-1-5-32-545 (BUILTIN\Users)`, or `[unresolved SID]`). Inspect the target folder and its inheritance source read-only in **PowerShell or cmd** (avoid Git Bash / MSYS, which can rewrite paths and `/` flags):
+  **`[WCU-ACL]` private NTFS check:** Host logs report the offending rule source (`inherited` / `explicit`), rights, and SID marker (such as `S-1-5-11 (Authenticated Users)`, `S-1-1-0 (Everyone)`, `S-1-5-32-545 (BUILTIN\Users)`, or `[unresolved SID]`). Custom `DSH_HOME` locations (especially on newly formatted non-system NTFS drives, though drive letters never guarantee ACLs) often inherit `Authenticated Users` / `Users` from the volume root; when registration is blocked, the browser extension itself cannot read DSH host errors and reports `native_host_missing`—check **Connection Doctor Layer 2** or DSH host logs for the `[WCU-ACL]` diagnosis. The plugin never auto-modifies NTFS ACLs; inspect the real path, owner, and inheritance source read-only in **PowerShell or cmd** (avoid Git Bash / MSYS, which can rewrite paths and `/` flags):
 
   ```powershell
   icacls "<your-plugin-data-folder>"
   ```
 
-  Confirm the principal and blast radius before any manual change (an `[unresolved SID]` can be an unreachable domain account rather than a deleted account; changing a parent folder affects sibling folders; `icacls /remove:g` removes every grant for that SID, and avoid blind `/inheritance:r`, `/T`, or `/reset`). If you manually remove a confirmed deleted-account explicit `Allow` ACE, back up the ACL first, use `.NET` `AccessControlSections::Access` + `FileSystemSecurity.RemoveAccessRuleSpecific` only when a single explicit `Allow` rule matches the exact SID, rights mask, and inheritance/propagation flags (stop on ambiguity), verify all other `Allow`/`Deny` rules remain unchanged, and restart.
+  **Prefer moving `DSH_HOME` or plugin data to a user-private NTFS folder** (for example under `%USERPROFILE%`). Before any manual change, back up the ACL and confirm the principal and blast radius (an `[unresolved SID]` can be an unreachable domain account rather than a deleted account; do not modify parent folders or volume roots; `icacls /inheritance:d` copies inherited entries into explicit ACEs and `icacls /remove:g` removes every grant for that SID; avoid blind `/inheritance:r`, `/T`, or `/reset`). If you manually remove a confirmed deleted-account explicit `Allow` ACE, use `.NET` `AccessControlSections::Access` + `FileSystemSecurity.RemoveAccessRuleSpecific` only when a single explicit `Allow` rule matches the exact SID, rights mask, and inheritance/propagation flags (stop on ambiguity), verify all other `Allow`/`Deny` rules remain unchanged, and restart.
 
   **WSL2 browser setup:** Windows Named Pipes cannot cross the WSL2 boundary. Install Linux Chrome/Edge inside WSL2, or add to `%USERPROFILE%\.wslconfig`, run `wsl --shutdown`, and enable Remote debugging (check **Doctor → WSL2 Diagnostics**):
 
@@ -596,18 +596,18 @@ wcu-settings check-update
 - **安装或升级后未生效？** 右键托盘选 **退出** 后重开 DSH Desktop；独立客户端运行 `npm install -g dsh-computer-use-win@latest` 后重启对应客户端。
 - **DSH `0.3.0-rc.3+` 下和官方内置电脑操控如何选择？聊天模式（Chat）为什么看不到操控工具？** 单次对话中 **CUWin 插件** 与 **DSH 官方** 需**二选一**，不可同时启用；点击输入框旁的对话操控开关即可一键切换（自动隐藏未选引擎的工具与提示词，不修改官方配置）。另请注意，DSH `0.3.0-rc.3` 内置的「聊天（Chat）」预设仅开放联网搜索工具，使用电脑操控请切换到标准 / 创造等 Agent 模式。
 - **扩展无法连接？** 运行 **连接体检（Doctor）**、`/wincu doctor` 或 `wcu-install doctor`：`v0.7.1` 已修复管理员权限主服务与普通权限浏览器扩展宿主的同用户命名管道 `EACCES` 拒连（`#187`），若仍报 `PIPE_ACCESS_DENIED` 可按 Doctor 第 2 层提示核对权限级别；`canceledLock` 在扩展弹窗解除锁定；断连点「立即重连」；便携版浏览器需在设置页注册自定义路径。
-- **提示数据目录不是「私有 NTFS 目录」（`[WCU-ACL]`，[#180](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/180)）或 WSL2 配置？** 展开查看命令：
+- **提示数据目录不是「私有 NTFS 目录」（`[WCU-ACL]`，[#180](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/180) / [#208](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/208)）或 WSL2 配置？** 展开查看命令：
 
   <details>
-  <summary>展开：[WCU-ACL] 私有目录权限排查（#180）与 WSL2 配置</summary>
+  <summary>展开：[WCU-ACL] 私有目录权限排查（#180 / #208）与 WSL2 配置</summary>
 
-  **`[WCU-ACL]` 私有 NTFS 目录检查**：日志会标出违规规则来源（`inherited` / `explicit`）、权限及 SID 标记（如 `S-1-1-0 (Everyone)`、`S-1-5-32-545 (BUILTIN\Users)` 或 `[unresolved SID]`）。先在 **PowerShell 或 cmd**（勿用 Git Bash / MSYS，以免路径与参数被自动改写）做只读核对，确认实际报错目录及其继承源：
+  **`[WCU-ACL]` 私有 NTFS 目录检查**：日志会标出违规规则来源（`inherited` / `explicit`）、权限及 SID 标记（如 `S-1-5-11 (Authenticated Users)`、`S-1-1-0 (Everyone)`、`S-1-5-32-545 (BUILTIN\Users)` 或 `[unresolved SID]`）。自定义 `DSH_HOME`（尤其是新建的非系统盘 NTFS 卷）常会从卷根默认继承 `Authenticated Users` / `Users` 权限；若宿主因此未能注册，浏览器扩展本身无法读取 DSH 进程内报错而仅显示 `native_host_missing`，请在 DSH **连接体检（Doctor）第 2 层** 或宿主日志核对具体 `[WCU-ACL]` 原因。插件不会自动修改目录 ACL；先在 **PowerShell 或 cmd**（勿用 Git Bash / MSYS，以免路径与参数被自动改写）做只读核对，确认真实路径、所有者及继承源（切勿单凭盘符推断 ACL）：
 
   ```powershell
   icacls "<你的插件数据目录>"
   ```
 
-  确认主体身份与影响范围（注意：`[unresolved SID]` 也可能是离线域账户，而非已删除账户；修改父目录会影响同级子目录；`icacls /remove:g` 会移除该 SID 的全部授权，勿盲用 `/inheritance:r`、`/T`、`/reset`）。若确需手工清理已确认删除账户的某条显式 `Allow` 规则，先备份 ACL，再按精确显式 `Allow`、SID、权限掩码与继承/传播标志唯一匹配后经 `.NET` `FileSystemSecurity.RemoveAccessRuleSpecific`（配合 `AccessControlSections::Access`）移除，遇歧义立即停步，改后复核其他 `Allow`/`Deny` 规则未变并重启客户端。
+  **优先将 `DSH_HOME` 或插件数据迁回用户私有 NTFS 目录**（如 `%USERPROFILE%` 下私有目录）。若确需留在原目录手工调整，请先备份 ACL 并确认主体身份与影响范围（注意：`[unresolved SID]` 也可能是离线域账户而非已删除账户；切勿修改父目录/卷根以免影响同级目录；`icacls /inheritance:d` 会将继承项复制为显式项，`icacls /remove:g` 会移除该 SID 的全部授权，勿盲用 `/inheritance:r`、`/T`、`/reset`）。若仅清理已确认删除账户的某条显式 `Allow` 规则，按精确显式 `Allow`、SID、权限掩码与继承/传播标志唯一匹配后经 `.NET` `FileSystemSecurity.RemoveAccessRuleSpecific`（配合 `AccessControlSections::Access`）移除，遇歧义立即停步，改后复核其他 `Allow`/`Deny` 规则未变并重启客户端。
 
   **WSL2 浏览器配置**：Windows 命名管道无法跨 WSL2 边界。建议在 WSL2 内安装 Linux 版 Chrome / Edge，或在 Windows `%USERPROFILE%\.wslconfig` 写入后运行 `wsl --shutdown` 并启用远程调试（可在 Doctor 的 **WSL2 专项诊断** 中检查）：
 

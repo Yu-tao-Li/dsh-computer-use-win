@@ -766,6 +766,8 @@
   "extensionHostUnavailable": "Can't connect",
   "extensionRetry": "Retry",
   "extensionHostBlockedHint": "Windows App Control blocked the connector. Use the dedicated DSH browser or ask your administrator about access.",
+  "extensionHostAclHint": "Data folder failed the NTFS ACL check. See Connection Doctor Layer 2 or [WCU-ACL].",
+  "extensionHostReparseHint": "Data folder path has a symlink or junction. See Connection Doctor Layer 2 or [WCU-ACL].",
   "extensionHostFailedHint": "The browser connector could not start. Retry, or use the dedicated DSH browser below.",
   "extensionMissing": "Not installed",
   "extensionConnected": "{browser} connected",

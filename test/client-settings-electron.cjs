@@ -919,6 +919,10 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-extension-install]')"),false,'A blocked host is not an extension installation problem');
   await evaluate("window.fetchCalls=[];window.extensionState.nativeHostIssue='launch-failed';document.querySelector('[data-wincu-extension-retry]').click()");
   await until("window.fetchCalls.some(c=>c.url.endsWith('/api/browser-extension')&&c.method==='POST')&&!!document.querySelector('[data-wincu-extension-host-issue=launch-failed]')");
+  await evaluate("window.extensionState.nativeHostIssue='acl-failed';document.querySelector('[data-wincu-extension-retry]').click()");
+  await until("document.querySelector('[data-wincu-extension-host-issue=acl-failed]')?.textContent===window.dictionary.zh.extensionHostAclHint");
+  await evaluate("window.extensionState.nativeHostIssue='reparse-point';document.querySelector('[data-wincu-extension-retry]').click()");
+  await until("document.querySelector('[data-wincu-extension-host-issue=reparse-point]')?.textContent===window.dictionary.zh.extensionHostReparseHint");
   await evaluate("delete window.extensionState.nativeHostIssue;document.querySelector('[data-wincu-extension-retry]').click()");
   await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionSeen'");
   // Off: saved like the other browser settings, and nothing to install.

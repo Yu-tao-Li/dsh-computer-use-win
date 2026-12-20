@@ -46,6 +46,7 @@ const {
   createHostTaintBridge,
   createHostWorkflowRoute,
   createLazyTaintLedgerProxy,
+  createRepairNativeHostHandler,
   createSerializedExtensionHostController,
   extractActiveAppHint,
   formatEvidenceCompactedDigest,
@@ -716,11 +717,18 @@ try {
     await repairCtrl.ensure({ browsers: ['edge'] });
     assert.equal(repairCalls.length, 2, 'policy-blocked must NOT permanently abandon browsers in attemptedBrowsers');
 
-    // Step 2: repair_native_host calls forceSetup(..., { allowNodeFallback: true }) + invalidates cache
-    const repaired = await repairCtrl.forceSetup({ browsers: ['edge'] }, { allowNodeFallback: true });
-    repairDoctorProbes.invalidateCache({ preserveWritable: true });
-    assert.equal(repaired.fallbackToNodeHost, true);
-    assert.equal(repaired.nativeHostIssue, undefined);
+    // Step 2: real production createRepairNativeHostHandler calls forceSetup(..., { allowNodeFallback: true })
+    // and invalidates Doctor cache in finally on both success and failure (#208).
+    const repairHandler = createRepairNativeHostHandler({
+      getLatestSettings: () => ({ browsers: ['edge'] }),
+      isExtensionSetupEnabled: () => true,
+      setupExtensionHost: (latest, opts) => repairCtrl.forceSetup(latest, opts),
+      invalidateDoctorCache: (opts) => repairDoctorProbes.invalidateCache(opts),
+    });
+    const repairAction = await repairHandler();
+    assert.equal(repairAction.ok, true);
+    assert.equal(repairAction.fallbackToNodeHost, true);
+    assert.equal(repairAction.result?.nativeHostIssue, undefined);
     // Settings (getResult()) AND Doctor (extensionPipe()) BOTH turn green immediately!
     const settingsRes = await repairCtrl.getResult();
     assert.equal(settingsRes.nativeHostIssue, undefined, 'extensionHost.getResult() cache must update immediately');
@@ -729,18 +737,23 @@ try {
     assert.equal(doctorAfter.nativeHostIssue, null, 'Doctor must immediately turn green after repair_native_host');
     assert.equal(doctorAfter.connected, true);
 
-    // Source audit: repair_native_host must go through forceExtensionHostSetup(latest, { allowNodeFallback: true })
+    // Compact wiring check: apply() must wire repair_native_host through createRepairNativeHostHandler
+    // delegating to forceExtensionHostSetup and doctorProbes.invalidateCache (#208).
     const pluginSrc = readFileSync(path.join(REPO_ROOT, 'mcp', 'dsh-plugin.mjs'), 'utf8');
-    const repairIdx = pluginSrc.indexOf('repair_native_host: async () =>');
-    const repairSlice = pluginSrc.slice(repairIdx, repairIdx + 700);
+    const wiringMatch = pluginSrc.match(/repair_native_host:\s*createRepairNativeHostHandler\(\{[\s\S]{0,400}?\}\)/);
+    assert.ok(wiringMatch, 'apply() must wire repair_native_host via createRepairNativeHostHandler');
     assert.ok(
-      repairSlice.includes('forceExtensionHostSetup(latest, { allowNodeFallback: true })'),
-      'repair_native_host must delegate through forceExtensionHostSetup(latest, { allowNodeFallback: true })',
+      wiringMatch[0].includes('forceExtensionHostSetup(latest, opts)'),
+      'repair_native_host wiring must delegate through forceExtensionHostSetup',
+    );
+    assert.ok(
+      wiringMatch[0].includes('doctorProbes.invalidateCache?.(opts)'),
+      'repair_native_host wiring must forward invalidateDoctorCache to doctorProbes.invalidateCache',
     );
     assert.equal(
-      repairSlice.includes('installExtensionHostWithStampCache'),
+      wiringMatch[0].includes('installExtensionHostWithStampCache'),
       false,
-      'repair_native_host must NOT bypass extensionHost cache with a standalone installExtensionHostWithStampCache call',
+      'repair_native_host wiring must NOT bypass extensionHost cache with a standalone installExtensionHostWithStampCache call',
     );
 
     results.p14SmartAppControlAndAwait = {
