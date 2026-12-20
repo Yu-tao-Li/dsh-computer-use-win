@@ -104,7 +104,7 @@ export const EXTENSION_V020_PROTOCOL = Object.freeze({
 });
 
 const DEFAULT_PRIMARY_IDENTITY = Object.freeze({ id: 'dsh', name: 'DeepSeek Harness', shortName: 'DSH', custom: false });
-const DEFAULT_SECONDARY_IDENTITY = Object.freeze({ id: 'wincu', name: 'Windows Computer Use', shortName: 'CUWin', custom: false });
+const DEFAULT_SECONDARY_IDENTITY = Object.freeze({ id: 'wincu', name: 'Computer Use Win', shortName: 'CUWin', custom: false });
 const MAX_SECONDARY_CLIENTS = 16;
 const MAX_REPORTED_HOSTS = 8;
 const BROKER_BROADCAST_EVENTS = new Set([

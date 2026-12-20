@@ -438,7 +438,7 @@ function resolveSessionIdentity(rawSessionId) {
         ? !hasNonDshOnly
         : (isPrimarySid && (!primaryEntry || primaryEntry.id === 'dsh') && !hasNonDshOnly)));
   const hostId = matchedHost?.id || (isDsh ? 'dsh' : 'wincu');
-  const hostName = matchedHost?.name || (isDsh ? 'DeepSeek Harness' : 'Windows Computer Use');
+  const hostName = matchedHost?.name || (isDsh ? 'DeepSeek Harness' : 'Computer Use Win');
   const brandTag = matchedHost
     ? (matchedHost.id !== 'dsh' && matchedHost.shortName ? matchedHost.shortName : DEFAULT_SESSION_TAG)
     : (isDsh ? DEFAULT_SESSION_TAG : 'CUWin');

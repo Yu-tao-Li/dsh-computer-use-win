@@ -7098,7 +7098,7 @@ export async function apply(ctx, config) {
   };
   const wincuCommand = {
           name: 'wincu',
-          description: 'Manage Windows Computer Use (doctor, pause, resume, workflows, save-workflow, and session toggles)',
+          description: 'Manage Computer Use Win (doctor, pause, resume, workflows, save-workflow, and session toggles)',
           input: { hint: '[doctor|pause|resume|workflows|save-workflow|on|off|toggle|desktop on|off|wincu|official|browser on|off|engine wincu|official]' },
           handler: ({ commandId, agent, rawInput, sessionId: ctxSessionId }) => {
             const session = agent?.session;

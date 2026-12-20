@@ -39,10 +39,10 @@ export const EXPECTED_NATIVE_DLL_HELPERS = Object.freeze(['native', 'ocr', 'clip
 export const DEFAULT_NATIVE_MANIFEST_DIR = fileURLToPath(new URL('../scripts/native', import.meta.url));
 
 export const DOCTOR_LAYER_LABELS = Object.freeze({
-  desktop_backend: Object.freeze({ zh: '桌面后端与 UIPI', en: 'Desktop backend & UIPI' }),
-  extension_pipe: Object.freeze({ zh: '扩展本地命名管道', en: 'Extension named pipe' }),
+  desktop_backend: Object.freeze({ zh: '桌面服务与权限', en: 'Desktop service & permissions' }),
+  extension_pipe: Object.freeze({ zh: '扩展本地连接', en: 'Local extension connection' }),
   extension_connection: Object.freeze({ zh: '浏览器扩展连接', en: 'Browser extension connection' }),
-  target_probe: Object.freeze({ zh: '目标页只读探针', en: 'Target page read-only probe' }),
+  target_probe: Object.freeze({ zh: '标签页状态', en: 'Tab status' }),
 });
 
 function normalizeDoctorLocale(locale) {
@@ -93,12 +93,12 @@ export const DOCTOR_FIX_ACTION_META = Object.freeze({
     fallbackHint: '当前宿主未注册自动重启桥接处理器，请在插件设置中关闭再重新开启电脑操控开关，或重启 DSH Desktop',
     fallbackHintEn: 'Automatic bridge restart is unavailable in this host. Toggle Computer Use off and on in settings, or restart DSH Desktop.',
     manualSteps: Object.freeze([
-      '在插件设置中关闭「启用电脑操控」后再重新打开',
-      '若仍断开，请重启 DSH Desktop 后点击「重新体检」',
+      '在插件设置中关闭「桌面操控」后再重新打开',
+      '若仍断开，请重启 DSH Desktop 后点击「重新检查」',
     ]),
     manualStepsEn: Object.freeze([
-      'Toggle Computer Use off and back on in plugin settings',
-      'If still disconnected, restart DSH Desktop and re-run Doctor',
+      'Toggle Desktop control off and back on in plugin settings',
+      'If still disconnected, restart DSH Desktop and click "Recheck"',
     ]),
   }),
   restore_control_dir: Object.freeze({
@@ -117,11 +117,11 @@ export const DOCTOR_FIX_ACTION_META = Object.freeze({
     fallbackHintEn: 'Control directory recovery handler is unavailable. Save plugin settings once or restart DSH Desktop to recreate control files.',
     manualSteps: Object.freeze([
       '确认系统临时目录当前用户具备写入权限且未被清理工具锁定',
-      '在设置页保存一次配置或重启 DSH Desktop 后重新体检',
+      '在设置页保存一次配置或重启 DSH Desktop 后重新检查',
     ]),
     manualStepsEn: Object.freeze([
       'Ensure the user temp directory is writable and not locked by cleanup software',
-      'Save settings once or restart DSH Desktop and re-run Doctor',
+      'Save settings once or restart DSH Desktop and click "Recheck"',
     ]),
   }),
   repair_native_host: Object.freeze({
@@ -140,11 +140,11 @@ export const DOCTOR_FIX_ACTION_META = Object.freeze({
     fallbackHintEn: 'Native Host repair handler is unavailable. Ensure DSH and the browser share the same standard privilege level and re-enable the extension toggle.',
     manualSteps: Object.freeze([
       '确认 DSH Desktop 与浏览器均以普通用户权限启动（避免一方管理员导致 Win32 错误 5）',
-      '在插件设置中关闭再重新打开「个人浏览器扩展」开关以重写清单',
+      '在插件设置中关闭再重新打开「浏览器扩展」开关以重写清单',
     ]),
     manualStepsEn: Object.freeze([
       'Run both DSH Desktop and the browser as a standard user (avoids Win32 error 5)',
-      'Toggle Browser Extension off and on in settings to rewrite the manifest',
+      'Toggle Browser extension off and on in settings to rewrite the manifest',
     ]),
   }),
   register_custom_browser: Object.freeze({
@@ -162,12 +162,12 @@ export const DOCTOR_FIX_ACTION_META = Object.freeze({
     fallbackHint: '当前宿主未注册自定义浏览器一键注册处理器；请在「网页与浏览器」设置中重新保存自定义浏览器路径并执行扩展管道修复',
     fallbackHintEn: 'Custom browser registration handler is unavailable. Re-save the custom browser path in Browser settings and run Native Host repair.',
     manualSteps: Object.freeze([
-      '在「网页与浏览器」设置中确认自定义浏览器可执行文件路径有效并重新保存',
-      '执行第 2 层「修复扩展管道」后重启自定义浏览器并重新体检',
+      '在「浏览器操控」设置中确认自定义浏览器可执行文件路径有效并重新保存',
+      '执行第 2 层「修复本地连接配置」后重启自定义浏览器并重新检查',
     ]),
     manualStepsEn: Object.freeze([
-      'Verify and re-save the custom browser executable path in Browser settings',
-      'Run Layer 2 Native Host repair, restart the custom browser, and recheck',
+      'Verify and re-save the custom browser executable path in Browser control settings',
+      'Run Layer 2 local connection repair, restart the custom browser, and recheck',
     ]),
   }),
   open_extension_guide: Object.freeze({
@@ -180,17 +180,17 @@ export const DOCTOR_FIX_ACTION_META = Object.freeze({
     readOnly: true,
     idempotent: true,
     requiresBrowserId: false,
-    summary: '展开并滚动定位到设置页的浏览器扩展安装与连接引导',
-    summaryEn: 'Open and scroll to the browser extension install and connection guide',
-    fallbackHint: '请在插件设置页「网页与浏览器」区域展开浏览器扩展安装引导，并确认浏览器工具栏已启用扩展',
-    fallbackHintEn: 'Open the Browser Extension guide under Web & Browser settings and verify the extension is enabled in your browser.',
+    summary: '展开并滚动定位到设置页的浏览器扩展安装与更新方法',
+    summaryEn: 'Open and scroll to the browser extension install and update instructions',
+    fallbackHint: '请在插件设置页查看浏览器扩展安装方法，并确认浏览器中已启用扩展',
+    fallbackHintEn: 'Open the browser extension install instructions in plugin settings and verify the extension is enabled in your browser.',
     manualSteps: Object.freeze([
-      '在插件设置页展开「浏览器扩展安装引导」',
-      '在浏览器扩展管理页启用 DSH Computer Use 并打开一个普通网页标签',
+      '在插件设置页打开「查看安装方法」',
+      '在浏览器扩展管理页启用「Computer Use Win 浏览器连接扩展」并打开一个普通网页标签页',
     ]),
     manualStepsEn: Object.freeze([
-      'Expand the Browser Extension guide in plugin settings',
-      'Enable DSH Computer Use in browser extensions and open a regular web tab',
+      'Open the browser extension install instructions in plugin settings',
+      'Enable Computer Use Win Browser Connector in your browser extensions and open a regular web tab',
     ]),
   }),
   open_store: Object.freeze({
@@ -203,17 +203,17 @@ export const DOCTOR_FIX_ACTION_META = Object.freeze({
     readOnly: true,
     idempotent: true,
     requiresBrowserId: false,
-    summary: '打开官方扩展商店或本地离线加载指引',
-    summaryEn: 'Open the official extension store or unpacked installation guide',
-    fallbackHint: '请在浏览器扩展引导中通过商店链接或本地解压目录安装 DSH Computer Use 官方扩展',
-    fallbackHintEn: 'Install the DSH Computer Use extension via the store link or unpacked folder instructions in settings.',
+    summary: '打开官方扩展商店或本地加载说明',
+    summaryEn: 'Open the official extension store or unpacked installation instructions',
+    fallbackHint: '请在插件设置页通过商店链接或本地加载说明安装 Computer Use Win 浏览器连接扩展',
+    fallbackHintEn: 'Install Computer Use Win Browser Connector via the store link or unpacked folder instructions in settings.',
     manualSteps: Object.freeze([
-      '从插件设置页扩展引导获取 Chrome / Edge 扩展安装入口',
-      '安装完成后固定工具栏图标并重新体检',
+      '从插件设置页获取 Chrome / Edge / Firefox 扩展商店安装入口',
+      '安装完成后固定工具栏图标并重新检查',
     ]),
     manualStepsEn: Object.freeze([
-      'Open the Chrome / Edge extension install entry from settings',
-      'Pin the extension icon after install and re-run Doctor',
+      'Open the Chrome / Edge / Firefox extension store link from settings',
+      'Pin the extension icon after install and click "Recheck"',
     ]),
   }),
   probe_target_page: Object.freeze({
@@ -226,17 +226,17 @@ export const DOCTOR_FIX_ACTION_META = Object.freeze({
     readOnly: true,
     idempotent: true,
     requiresBrowserId: false,
-    summary: '对当前活动网页标签页执行只读探针复检（不点击、不修改页面）',
-    summaryEn: 'Run a read-only probe refresh on the active web tab without mutating the page',
-    fallbackHint: '已降级为刷新四层只读体检状态；若目标页仍无响应，请切换到普通网页标签页（非浏览器内部页）后重试',
-    fallbackHintEn: 'Fell back to refreshing read-only 4-layer diagnostics. Switch to a regular web tab (non internal browser page) and retry.',
+    summary: '重新检查当前活动网页标签页状态（只读，不点击、不修改页面）',
+    summaryEn: 'Recheck the active web tab status (read-only; does not click or modify the page)',
+    fallbackHint: '已降级为刷新四层连接诊断状态；若目标页仍无响应，请切换到普通网页标签页（非浏览器内部页）后重试',
+    fallbackHintEn: 'Fell back to refreshing 4-layer connection diagnostics. Switch to a regular web tab (not an internal browser page) and retry.',
     manualSteps: Object.freeze([
       '切换到可访问的普通网页标签页（避开 chrome:// 或 edge:// 内部页）',
-      '若页面被弹窗阻塞，先关闭弹窗后点击「重新体检」',
+      '若页面被弹窗阻塞，先关闭弹窗后点击「重新检查」',
     ]),
     manualStepsEn: Object.freeze([
       'Switch to a regular web page tab (avoid chrome:// or edge:// internal pages)',
-      'Dismiss any blocking modal dialog and re-run Doctor',
+      'Dismiss any blocking modal dialog and click "Recheck"',
     ]),
   }),
   evict_dead_browser: Object.freeze({
@@ -249,17 +249,17 @@ export const DOCTOR_FIX_ACTION_META = Object.freeze({
     readOnly: false,
     idempotent: true,
     requiresBrowserId: false,
-    summary: '清理已退出托管浏览器的陈旧进程句柄与连接缓存',
-    summaryEn: 'Evict stale process handle and cached state of an exited managed browser',
-    fallbackHint: '当前宿主未注册托管浏览器句柄清理处理器；可重启 MCP 桥接或关闭残留托管浏览器窗口后重新体检',
-    fallbackHintEn: 'Stale browser eviction handler is unavailable. Restart the MCP bridge or close lingering managed browser windows and recheck.',
+    summary: '清理失效的浏览器连接与已退出专用浏览器的连接缓存',
+    summaryEn: 'Clear stale browser connections and cached state of an exited dedicated browser',
+    fallbackHint: '当前宿主未注册失效浏览器连接清理处理器；可重连桥接服务或关闭残留的 DSH 专用浏览器窗口后重新检查',
+    fallbackHintEn: 'Stale browser connection cleanup handler is unavailable. Reconnect the bridge or close lingering dedicated DSH browser windows and recheck.',
     manualSteps: Object.freeze([
-      '关闭残留的 DSH 托管浏览器窗口（如有）',
-      '执行第 1 层「重启 MCP 桥接」或重新运行任务以刷新浏览器句柄',
+      '关闭残留的 DSH 专用浏览器窗口（如有）',
+      '执行第 1 层「重连桥接服务」或重新运行任务以刷新浏览器连接',
     ]),
     manualStepsEn: Object.freeze([
-      'Close any lingering DSH managed browser window',
-      'Restart the MCP bridge or start a new browser task to refresh handles',
+      'Close any lingering dedicated DSH browser window',
+      'Reconnect the bridge in Layer 1 or start a new browser task to refresh connections',
     ]),
   }),
 });
@@ -1140,7 +1140,7 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
       code: 'NATIVE_MANIFEST_INTEGRITY_ERROR',
       summary: isEn
         ? `Native 4-DLL manifest integrity check failed (${nativeManifest.verifiedCount}/${nativeManifest.expectedCount} verified)`
-        : `原生 4-DLL 清单完整性校验失败（已验真 ${nativeManifest.verifiedCount}/${nativeManifest.expectedCount}）`,
+        : `原生 4-DLL 清单完整性校验失败（已核验 ${nativeManifest.verifiedCount}/${nativeManifest.expectedCount}）`,
       detail: isEn
         ? `scripts/native/manifest.json verification failed${problemList ? ` (${problemList})` : ''}. Reinstall or rebuild precompiled native helpers.`
         : `scripts/native/manifest.json 校验异常${problemList ? `（${problemList}）` : ''}；请重新安装或重建原生辅助 DLL`,
@@ -1228,10 +1228,10 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
         : '虚拟机客机桌面已锁屏，无法截屏或发送输入',
       detail: isEn
         ? `Backend ${vmBackend}${vmTarget ? ` (${vmTarget})` : ''} detected a locked/secure guest desktop (WCU_HYPERV_DESKTOP_LOCKED). Unlock and sign into the VM desktop, then recheck.`
-        : `后端 ${vmBackend}${vmTarget ? `（${vmTarget}）` : ''} 检测到客机处于锁屏/安全桌面（WCU_HYPERV_DESKTOP_LOCKED）；请先在虚拟机窗口中解锁并登录桌面后重新体检`,
+        : `后端 ${vmBackend}${vmTarget ? `（${vmTarget}）` : ''} 检测到客机处于锁屏/安全桌面（WCU_HYPERV_DESKTOP_LOCKED）；请先在虚拟机窗口中解锁并登录桌面后重新检查`,
       remediation: isEn
-        ? 'Unlock and sign into the guest VM window, then re-run Doctor (consider disabling idle screen lock inside the guest).'
-        : '在虚拟机窗口中解锁登录桌面后重新体检，建议同时关闭客机空闲自动锁屏',
+        ? 'Unlock and sign into the guest VM window, then click "Recheck" (consider disabling idle screen lock inside the guest).'
+        : '在虚拟机窗口中解锁登录桌面后重新检查，建议同时关闭客机空闲自动锁屏',
       facts,
       fix: null,
     };
@@ -1240,16 +1240,16 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
     let vmReasonDetail;
     if (vmMissingTarget) {
       vmReasonDetail = isEn
-        ? `VM backend ${vmBackend} is selected without a target VM name or remote host address. Fill in the target and configure credentials under Mode settings, or switch back to quiet mode.`
-        : `已选择 ${vmBackend} 虚拟机后端，但缺少目标虚拟机名称或远程主机地址；请在设置「工作方式」中填写目标并完成配置连接，或切回静默模式`;
+        ? `VM backend ${vmBackend} is selected without a target VM name or remote host address. Fill in the target and configure credentials under Desktop mode settings, or switch back to low-disruption mode.`
+        : `已选择 ${vmBackend} 虚拟机后端，但缺少目标虚拟机名称或远程主机地址；请在设置「桌面模式」中填写目标并完成配置连接，或切回少打扰模式`;
     } else if (vmBackend === 'wsb') {
       vmReasonDetail = isEn
-        ? 'Windows Sandbox isolation availability has not been verified yet. Check Sandbox status in settings and ensure Windows Sandbox is enabled, or switch back to quiet mode.'
-        : 'Windows Sandbox 隔离环境尚未完成可用性验证；请在设置中检测沙盒状态并确认系统已启用 Windows 沙盒功能，或切回静默模式';
+        ? 'Windows Sandbox availability has not been verified yet. Check Sandbox status in settings and ensure Windows Sandbox is enabled, or switch back to low-disruption mode.'
+        : 'Windows Sandbox 隔离环境尚未完成可用性验证；请在设置中检查环境并确认系统已启用 Windows 沙盒功能，或切回少打扰模式';
     } else {
       vmReasonDetail = isEn
-        ? `VM backend ${vmBackend}${vmTarget ? ` (${vmTarget})` : ''} has not completed credential and connection setup. Click Configure connection in settings, or switch back to quiet mode.`
-        : `虚拟机后端 ${vmBackend}${vmTarget ? `（${vmTarget}）` : ''} 尚未完成凭据与连接配置；请在设置中点击「配置连接」写入凭据，或切回静默模式`;
+        ? `VM backend ${vmBackend}${vmTarget ? ` (${vmTarget})` : ''} has not completed credential and connection setup. Click "Configure connection" in settings, or switch back to low-disruption mode.`
+        : `虚拟机后端 ${vmBackend}${vmTarget ? `（${vmTarget}）` : ''} 尚未完成凭据与连接配置；请在设置中点击「配置连接」写入凭据，或切回少打扰模式`;
     }
     return {
       id: 'desktop_backend',
@@ -1262,8 +1262,8 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
         : (isEn ? `VM mode is not configured yet (${vmBackend})` : `虚拟机模式尚未完成配置（${vmBackend}）`),
       detail: vmReasonDetail,
       remediation: isEn
-        ? 'Complete the VM target and click Configure connection in settings, or switch back to quiet mode.'
-        : '在设置「工作方式」中补全虚拟机目标并点击「配置连接」，或切换回静默模式',
+        ? 'Complete the VM target and click "Configure connection" in settings, or switch back to low-disruption mode.'
+        : '在设置「桌面模式」中补全虚拟机目标并点击「配置连接」，或切换回少打扰模式',
       facts,
       fix: null,
     };
@@ -1305,7 +1305,7 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
       status: 'warn',
       code: 'BRIDGE_RECONNECTING',
       summary: isEn ? 'MCP bridge reconnecting' : 'MCP 桥接正在重连',
-      detail: isEn ? 'Wait a moment and re-run Doctor.' : '稍等片刻后重新体检即可',
+      detail: isEn ? 'Wait a moment and click "Recheck".' : '稍等片刻后重新检查即可',
       facts,
       fix: null,
     };
@@ -1613,10 +1613,10 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       healthy: true,
       idle: true,
       code: 'EXTENSION_DISABLED',
-      summary: isEn ? 'Personal browser extension disabled by settings' : '浏览器扩展通道已按配置关闭',
+      summary: isEn ? 'Browser extension disabled by settings' : '浏览器扩展已按配置关闭',
       detail: isEn
-        ? 'Personal browser extension connection is disabled in current settings; web pages will use the isolated DSH browser.'
-        : '当前配置已主动关闭个人浏览器扩展连接，网页将使用独立 DSH 浏览器',
+        ? 'Local browser extension connection is disabled in current settings; web pages will use the dedicated DSH browser.'
+        : '当前配置已关闭浏览器扩展连接，网页将使用 DSH 专用浏览器',
       facts: { ...facts, idle: true },
       fix: null,
     };
@@ -1813,7 +1813,7 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
     index: 2,
     status: 'ok',
     code: 'OK',
-    summary: isEn ? 'Extension local named pipe healthy' : '扩展本地命名管道正常',
+    summary: isEn ? 'Local extension connection healthy' : '扩展本地连接正常',
     detail: isEn
       ? `ACL verified · ${brokerLabel}${connected ? ' · extension connected' : ''}`
       : `权限校验正常 · ${brokerLabel}${connected ? ' · 扩展已连通' : ''}`,
@@ -1872,8 +1872,8 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
         ? 'VM isolated desktop active; browser runs inside the VM'
         : '当前使用 VM 隔离桌面，浏览器运行在虚拟机内',
       detail: isEn
-        ? 'VM isolation mode does not depend on the host personal browser extension.'
-        : '虚拟机隔离模式不依赖宿主机个人浏览器扩展，无需连接宿主机扩展',
+        ? 'VM mode does not depend on the host local browser extension.'
+        : '虚拟机模式不依赖宿主机浏览器扩展，无需连接本地扩展',
       facts: { ...facts, desktopTarget: 'hyperv' },
       fix: null,
     };
@@ -1890,7 +1890,7 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
         : 'WSL2 环境下无需连接 Windows 浏览器扩展',
       detail: isEn
         ? 'Windows browser extensions cannot cross the WSL2 Named Pipe boundary. Run DSH Desktop natively on Windows or enable mirrored-mode remote debugging.'
-        : 'Windows 浏览器扩展无法跨 WSL2 命名管道边界；如需操作个人浏览器，请在 Windows 端运行 DSH Desktop 或启用镜像网络远程调试',
+        : 'Windows 浏览器扩展无法跨 WSL2 命名管道边界；如需操作本地浏览器，请在 Windows 端运行 DSH Desktop 或启用镜像网络远程调试',
       facts,
       fix: null,
     };
@@ -1904,8 +1904,8 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
       healthy: true,
       idle: true,
       code: 'EXTENSION_DISABLED',
-      summary: isEn ? 'Personal browser extension disabled' : '个人浏览器扩展已按配置关闭',
-      detail: isEn ? 'Web pages will open in the isolated DSH browser.' : '将在独立 DSH 浏览器中打开网页',
+      summary: isEn ? 'Browser extension disabled' : '浏览器扩展已按配置关闭',
+      detail: isEn ? 'Web pages will open in the dedicated DSH browser.' : '将在 DSH 专用浏览器中打开网页',
       facts: { ...facts, idle: true },
       fix: null,
     };
@@ -1934,8 +1934,8 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
       code: 'EXT_DISABLED',
       summary: isEn ? 'Browser extension is disabled' : '浏览器扩展已被停用',
       detail: isEn
-        ? 'Enable the DSH Computer Use extension on the browser extensions page.'
-        : '请在浏览器扩展页启用 DSH Computer Use 扩展',
+        ? 'Enable Computer Use Win Browser Connector on the browser extensions page.'
+        : '请在浏览器扩展页启用 Computer Use Win 浏览器连接扩展',
       facts,
       fix: { action: 'open_extension_guide', labelKey: 'doctorOpenExtGuide' },
     };
@@ -1949,8 +1949,8 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
       code: 'EXT_NOT_INSTALLED',
       summary: isEn ? 'Browser extension not installed' : '尚未安装浏览器扩展',
       detail: isEn
-        ? 'Follow the install guide to add the official Chrome / Edge extension.'
-        : '请按照引导安装 Chrome / Edge 官方扩展',
+        ? 'Follow the install instructions to add the Chrome / Edge / Firefox extension.'
+        : '请按照安装方法添加 Chrome / Edge / Firefox 浏览器连接扩展',
       facts,
       fix: { action: 'open_extension_guide', labelKey: 'doctorOpenExtGuide' },
     };
@@ -1966,11 +1966,11 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
         status: 'warn',
         code: 'EXT_VERSION_LEGACY',
         summary: isEn
-          ? `${sample.app} extension connected (v${sample.version}; recommend upgrading to ${minVersion})`
-          : `${sample.app} 扩展已连接（v${sample.version}，建议升至 ${minVersion}）`,
+          ? `${sample.app} extension connected (v${sample.version}; recommend updating to ${minVersion})`
+          : `${sample.app} 扩展已连接（v${sample.version}，建议更新至 ${minVersion}）`,
         detail: isEn
-          ? `Basic control is active; upgrade to ${minVersion} for persistent authorization and companion sidebar sync.`
-          : `当前支持基础控制；升级 ${minVersion} 可获得持久化授权与伴侣侧栏同步`,
+          ? `Basic control is active; update to ${minVersion} for full authorization and sidebar sync. View update instructions below.`
+          : `当前支持基础控制；更新至 ${minVersion} 可获得完整授权与侧栏同步，可查看更新方法`,
         facts,
         fix: { action: 'open_extension_guide', labelKey: 'doctorUpgradeExt' },
       };
@@ -1984,8 +1984,8 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
         code: 'CUSTOM_PROFILE_EXT_MISSING',
         summary: isEn ? 'Extension not enabled in custom profile' : '自定义 Profile 中尚未启用扩展',
         detail: isEn
-          ? 'Enable the DSH Computer Use extension on the custom browser extensions page.'
-          : '请在自定义浏览器的扩展管理页面中启用 DSH Computer Use 扩展',
+          ? 'Enable Computer Use Win Browser Connector on the custom browser extensions page.'
+          : '请在自定义浏览器的扩展管理页面中启用 Computer Use Win 浏览器连接扩展',
         facts,
         fix: { action: 'open_extension_guide', labelKey: 'doctorOpenExtGuide' },
       };
@@ -2038,8 +2038,8 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
         ? 'No browser task is active right now; open a browser window with the extension when needed.'
         : '当前未开启浏览器任务，打开安装了扩展的浏览器窗口后将自动连接')
       : (isEn
-        ? 'Open a browser window with the extension installed and re-run Doctor.'
-        : '请打开安装了扩展的浏览器窗口后重新体检'),
+        ? 'Open a browser window with the extension installed and click "Recheck".'
+        : '请打开安装了扩展的浏览器窗口后重新检查'),
     facts: { ...facts, idle: isIdleStandby },
     fix: { action: 'open_extension_guide', labelKey: 'doctorOpenExtGuide' },
   };
@@ -2084,10 +2084,10 @@ function evaluateLayer4TargetProbe(raw, _redact, context = {}) {
       index: 4,
       status: 'error',
       code: 'MANAGED_BROWSER_STALE',
-      summary: isEn ? 'Managed browser handle stale (process exited)' : '托管浏览器句柄已失效（进程已退出）',
+      summary: isEn ? 'Dedicated browser connection is stale (browser exited)' : '专用浏览器连接已失效（进程已退出）',
       detail: isEn
-        ? 'A stale handle from an exited managed browser remains cached. Evict the stale handle to restore clean launches.'
-        : '检测到已退出托管浏览器的陈旧进程句柄残留，清理无效句柄后即可恢复正常启动',
+        ? 'A stale connection from an exited dedicated browser remains cached. Clear stale browser connections to restore normal launches.'
+        : '检测到已退出专用浏览器的失效连接残留，清理失效的浏览器连接后即可恢复正常启动',
       facts,
       fix: { action: 'evict_dead_browser', labelKey: 'doctorEvictDeadBrowser' },
     };
@@ -2099,10 +2099,10 @@ function evaluateLayer4TargetProbe(raw, _redact, context = {}) {
       index: 4,
       status: 'error',
       code: 'TARGET_PROBE_TIMEOUT',
-      summary: isEn ? 'Target page read-only probe timed out' : '目标页只读探针超时',
+      summary: isEn ? 'Tab status check timed out' : '标签页状态检查超时',
       detail: isEn
-        ? 'The active tab may be blocked by a modal dialog or unresponsive. Retry the read-only probe.'
-        : '目标标签页可能被弹窗阻塞或失去响应，请重试只读探针',
+        ? 'The active tab may be blocked by a dialog or unresponsive. Click "Recheck" after dismissing any popup.'
+        : '当前标签页可能被弹窗阻塞或失去响应，请关闭弹窗后重新检查',
       facts,
       fix: { action: 'probe_target_page', labelKey: 'doctorProbeTarget' },
     };
@@ -2116,8 +2116,8 @@ function evaluateLayer4TargetProbe(raw, _redact, context = {}) {
       code: 'PRIVACY_CURTAIN_ACTIVE',
       summary: isEn ? 'Privacy curtain active (awaiting manual takeover)' : '隐私幕布已开启（等待人工接管）',
       detail: isEn
-        ? 'Page reading and screenshots are paused during manual takeover. Click Resume when done.'
-        : '人工接管期间已暂停页面读取与截屏，完成后点击「我已完成，继续」恢复',
+        ? 'Page reading and screenshots are paused during manual takeover. Click "I\'m done, continue" when done.'
+        : '人工接管期间已暂停网页读取和截图，完成后点击「我已完成，继续」恢复',
       facts,
       fix: null,
     };
@@ -2436,7 +2436,7 @@ export async function runFourLayerDoctor(
         status: 'error',
         healthy: false,
         code: 'PROBE_FAILED',
-        summary: isEn ? `Layer ${index} diagnostic probe failed` : `第 ${index} 层体检探针执行失败`,
+        summary: isEn ? `Layer ${index} connection diagnostic probe failed` : `第 ${index} 层连接诊断探针执行失败`,
         detail: redactOneLine(resolved.error?.message ?? resolved.error, safeRedact, 200),
         facts: {},
         fix: null,
@@ -2452,7 +2452,7 @@ export async function runFourLayerDoctor(
         status: 'error',
         healthy: false,
         code: 'PROBE_FAILED',
-        summary: isEn ? `Layer ${index} diagnostic probe failed` : `第 ${index} 层体检探针执行失败`,
+        summary: isEn ? `Layer ${index} connection diagnostic probe failed` : `第 ${index} 层连接诊断探针执行失败`,
         detail: redactOneLine(error?.message ?? error, safeRedact, 200),
         facts: {},
         fix: null,
@@ -2705,7 +2705,7 @@ const ENGLISH_CODE_SUMMARIES = Object.freeze({
   BRIDGE_RECONNECTING: 'MCP bridge reconnecting',
   VM_NOT_CONFIGURED: 'VM isolation mode not configured (missing target or credentials)',
   WCU_HYPERV_DESKTOP_LOCKED: 'VM guest desktop is locked (cannot capture or send input)',
-  EXTENSION_DISABLED: 'Personal browser extension disabled',
+  EXTENSION_DISABLED: 'Browser extension disabled',
   PIPE_ACCESS_DENIED: 'Extension named pipe access denied (Win32 error 5)',
   NATIVE_HOST_POLICY_BLOCKED: 'Native Host blocked by OS security policy',
   NODE_HOST_FALLBACK_ACTIVE: 'Node extension host fallback active and ready (Smart App Control handled)',
@@ -2721,8 +2721,8 @@ const ENGLISH_CODE_SUMMARIES = Object.freeze({
   EXT_VERSION_LEGACY: 'Browser extension connected on legacy version',
   CUSTOM_PROFILE_EXT_MISSING: 'Extension not enabled in custom browser profile',
   EXT_NOT_CONNECTED: 'Extension installed but not connected',
-  MANAGED_BROWSER_STALE: 'Managed browser handle stale (process exited)',
-  TARGET_PROBE_TIMEOUT: 'Target page read-only probe timed out',
+  MANAGED_BROWSER_STALE: 'Dedicated browser connection stale (browser exited)',
+  TARGET_PROBE_TIMEOUT: 'Tab status check timed out',
   PRIVACY_CURTAIN_ACTIVE: 'Privacy curtain active (awaiting manual takeover)',
   TARGET_PROTECTED_PAGE: 'Active tab is a browser-protected internal page',
   SIGNIN_POLICY_PENDING: 'Sign-in isolation policy applying',
@@ -2732,20 +2732,20 @@ const ENGLISH_CODE_SUMMARIES = Object.freeze({
 
 const CODE_REMEDIATION_HINTS = Object.freeze({
   WCU_HYPERV_DESKTOP_LOCKED: Object.freeze({
-    zh: '在虚拟机窗口中解锁登录桌面后重新体检',
+    zh: '在虚拟机窗口中解锁登录桌面后重新检查',
     en: 'Unlock the guest Windows desktop in the VM window and recheck',
   }),
   VM_NOT_CONFIGURED: Object.freeze({
-    zh: '补全虚拟机目标并点击「配置连接」写入凭据，或切回静默模式',
-    en: 'Configure VM target/credentials in settings or switch to quiet mode',
+    zh: '补全虚拟机目标并点击「配置连接」写入凭据，或切回少打扰模式',
+    en: 'Configure VM target/credentials in settings or switch to low-disruption mode',
   }),
   UIPI_ELEVATED_WINDOWS: Object.freeze({
     zh: '管理员窗口受 UIPI 隔离，请手动接管或用普通权限重开目标程序',
     en: 'Admin window blocked by UIPI; take over manually or relaunch target non-elevated',
   }),
   PRIVACY_CURTAIN_ACTIVE: Object.freeze({
-    zh: '人工接管完成后点击「继续」解除隐私幕布',
-    en: 'Complete manual takeover and click Resume to lift the privacy curtain',
+    zh: '人工接管完成后点击「我已完成，继续」解除隐私幕布',
+    en: 'Complete manual takeover and click "I\'m done, continue" to lift the privacy curtain',
   }),
   TARGET_PROTECTED_PAGE: Object.freeze({
     zh: '切换到普通网页标签页（避开浏览器内部页）',
@@ -2951,24 +2951,24 @@ export function buildQuickTroubleshootSummary(
 
   const lines = isEn
     ? [
-      `### DSH Computer Use Troubleshoot Summary (v${verClean} · Overall: ${overallTag})`,
+      `### Computer Use Win Troubleshoot Summary (v${verClean} · Overall: ${overallTag})`,
       `- Env: ${osLabel} · WSL2=${wslLabel} · Mode=${modeLabel} · Privilege=${privLabel}`,
       `- Checked: ${checkedTime} · OK ${counts.ok} / Warn ${counts.warn} / Error ${counts.error}`,
-      `- L1 Desktop/VM: [${statusTag(l1)}] ${safeCode(l1.code)} — ${layerSummaryText(l1)}`,
-      `- L2 Extension Pipe: [${statusTag(l2)}] ${safeCode(l2.code)} — ${layerSummaryText(l2)}`,
-      `- L3 Extension Conn: [${statusTag(l3)}] ${safeCode(l3.code)} — ${layerSummaryText(l3)}`,
-      `- L4 Target Probe: [${statusTag(l4)}] ${safeCode(l4.code)} — ${layerSummaryText(l4)}`,
+      `- L1 Desktop service & permissions: [${statusTag(l1)}] ${safeCode(l1.code)} — ${layerSummaryText(l1)}`,
+      `- L2 Local extension connection: [${statusTag(l2)}] ${safeCode(l2.code)} — ${layerSummaryText(l2)}`,
+      `- L3 Browser extension connection: [${statusTag(l3)}] ${safeCode(l3.code)} — ${layerSummaryText(l3)}`,
+      `- L4 Tab status: [${statusTag(l4)}] ${safeCode(l4.code)} — ${layerSummaryText(l4)}`,
       `- Key Codes: ${keyCodes.length ? keyCodes.join(', ') : 'NONE'}${interceptNote}`,
       `- Suggested Actions: ${actionsText}`,
     ]
     : [
-      `### DSH Computer Use 排障摘要（v${verClean} · 总体：${overallTag}）`,
+      `### Computer Use Win 排障摘要（v${verClean} · 总体：${overallTag}）`,
       `- 环境：${osLabel} · WSL2=${wslLabel} · 模式=${modeLabel} · 权限=${privLabel}`,
-      `- 体检：${checkedTime} · 正常 ${counts.ok} / 警告 ${counts.warn} / 异常 ${counts.error}`,
-      `- L1 桌面/VM后端：[${statusTag(l1)}] ${safeCode(l1.code)} — ${layerSummaryText(l1)}`,
-      `- L2 扩展管道：[${statusTag(l2)}] ${safeCode(l2.code)} — ${layerSummaryText(l2)}`,
-      `- L3 扩展连接：[${statusTag(l3)}] ${safeCode(l3.code)} — ${layerSummaryText(l3)}`,
-      `- L4 目标探针：[${statusTag(l4)}] ${safeCode(l4.code)} — ${layerSummaryText(l4)}`,
+      `- 诊断：${checkedTime} · 正常 ${counts.ok} / 警告 ${counts.warn} / 异常 ${counts.error}`,
+      `- L1 桌面服务与权限：[${statusTag(l1)}] ${safeCode(l1.code)} — ${layerSummaryText(l1)}`,
+      `- L2 扩展本地连接：[${statusTag(l2)}] ${safeCode(l2.code)} — ${layerSummaryText(l2)}`,
+      `- L3 浏览器扩展连接：[${statusTag(l3)}] ${safeCode(l3.code)} — ${layerSummaryText(l3)}`,
+      `- L4 标签页状态：[${statusTag(l4)}] ${safeCode(l4.code)} — ${layerSummaryText(l4)}`,
       `- 关键错误码：${keyCodes.length ? keyCodes.join(', ') : '无'}${interceptNote}`,
       `- 建议动作：${actionsText}`,
     ];

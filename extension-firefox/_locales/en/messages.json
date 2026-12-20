@@ -9,7 +9,7 @@
     "message": "Not connected"
   },
   "state_waiting": {
-    "message": "Waiting for a client"
+    "message": "Waiting for connection"
   },
   "state_connected": {
     "message": "Connected"
@@ -28,19 +28,19 @@
     "message": "Stop"
   },
   "popup_allow": {
-    "message": "Let connected AI clients control this browser"
+    "message": "Let AI clients control this browser"
   },
   "popup_waiting_hint": {
-    "message": "Turn on “Browser extension” in Computer Use Win settings, then start your AI client."
+    "message": "Start your AI client to connect (in DSH Desktop, make sure “Browser extension” is turned on in Computer Use settings)."
   },
   "popup_off_missing": {
-    "message": "Turn on “Browser extension” in Computer Use Win settings, then start your AI client."
+    "message": "Local connection setup not found. Start your AI client, or turn on “Browser extension” in DSH Desktop Computer Use settings."
   },
   "popup_off_hint": {
-    "message": "Turn on “Browser extension” in Computer Use Win settings, then start your AI client."
+    "message": "Start your AI client (in DSH Desktop, turn on “Browser extension” in Computer Use settings)."
   },
   "popup_paused_hint": {
-    "message": "Turn on the switch below to let connected clients use Firefox."
+    "message": "Turn on the switch below to let AI clients use Firefox."
   },
   "library_open": { "message": "Find pages and downloads" },
   "library_pending": { "message": "Review the search request" },
@@ -92,10 +92,10 @@
     "message": "Open the extension menu again on the tab you want to allow."
   },
   "state_recording": {
-    "message": "Learning demo"
+    "message": "Demo recording"
   },
   "popup_recording": {
-    "message": "Learning demo (REC)"
+    "message": "Demo recording (REC)"
   },
   "popup_stop_record": {
     "message": "Stop recording"
@@ -148,7 +148,7 @@
     "message": "High-risk action needs approval"
   },
   "popup_handoff_curtain": {
-    "message": "🔒 Privacy curtain active; page reading paused"
+    "message": "Privacy curtain is on; page reading and screenshots are paused"
   },
   "popup_handoff_open": {
     "message": "Handle in panel"
@@ -160,26 +160,26 @@
     "message": "Task requested tab access"
   },
   "popup_borrow_count": {
-    "message": "$COUNT$ tab(s) awaiting checkbox approval. Returning never closes tabs.",
+    "message": "$COUNT$ tab(s) awaiting checkbox approval. Revoking access never closes tabs.",
     "placeholders": { "count": { "content": "$1" } }
   },
   "popup_borrow_review": {
     "message": "Review in panel"
   },
   "popup_diag_access_denied": {
-    "message": "Browser and client privilege levels do not match. Run both with the same user privileges."
+    "message": "Local connection denied. Restart the browser and client under the same standard user account."
   },
   "popup_diag_pipe_busy": {
     "message": "Another session is using this connection. Try again shortly."
   },
   "popup_diag_auth_failed": {
-    "message": "Local handshake check failed. Restart Computer Use Win to refresh credentials."
+    "message": "Local verification failed. Restart your AI client to refresh credentials."
   },
   "popup_diag_config_error": {
-    "message": "Host config or secret is unreadable. Re-enable Browser extension in Computer Use settings."
+    "message": "Local connection config or secret is unreadable. Restart your AI client, or re-enable “Browser extension” in DSH Desktop Computer Use settings."
   },
   "popup_diag_failover": {
-    "message": "Multi-session primary broker is failing over. Reconnecting automatically."
+    "message": "Main connection is switching between sessions. Reconnecting automatically."
   },
   "companion_title": {
     "message": "Browser Connector"
@@ -188,7 +188,7 @@
     "message": "Live Tasks"
   },
   "tab_workflows": {
-    "message": "Recording"
+    "message": "Demo recording"
   },
   "tab_library": {
     "message": "Library"
@@ -197,7 +197,7 @@
     "message": "Access & Diagnostics"
   },
   "live_curtain_banner": {
-    "message": "🔒 Privacy curtain active: page reads, screenshots, and diagnostics capture are paused until you continue."
+    "message": "Privacy curtain is on. Page reading and screenshots are paused."
   },
   "live_cancel_lock_body": {
     "message": "You clicked Cancel on the browser debugging bar. All task grants were revoked and the extension stays locked until you resume."
@@ -221,10 +221,10 @@
     "message": "Take me there"
   },
   "live_btn_complete": {
-    "message": "I finished, continue"
+    "message": "I'm done, continue"
   },
   "live_btn_confirm_once": {
-    "message": "Confirm & run once"
+    "message": "Confirm and run once"
   },
   "live_btn_takeover": {
     "message": "I will do it myself"
@@ -248,28 +248,28 @@
     "message": "No tabs are currently borrowed by a task."
   },
   "live_borrowed_note": {
-    "message": "Taking tabs back ends access and leaves the tabs open."
+    "message": "Revoking access ends task control and leaves your tabs open."
   },
   "live_borrowed_return_one": {
-    "message": "Revoke"
+    "message": "Revoke access"
   },
   "live_borrowed_return_all": {
-    "message": "Return all"
+    "message": "Revoke all access"
   },
   "live_access_read_only": {
     "message": "Read-only"
   },
   "live_access_read_write": {
-    "message": "Read & write"
+    "message": "Read and write"
   },
   "live_context_heading": {
     "message": "Context Preview Before Sending"
   },
   "live_context_empty": {
-    "message": "Right-click a page or text selection and pick “Send page or selection to the client” to preview it safely here."
+    "message": "Right-click a page or text selection and pick “Send page or selection to the client” to preview it here first."
   },
   "live_context_untrusted_note": {
-    "message": "Sent strictly as untrusted page data (untrustedPageText), never as instructions."
+    "message": "Sent strictly as page data (not instructions), never as commands."
   },
   "live_context_send": {
     "message": "Confirm send to the client"
@@ -278,7 +278,7 @@
     "message": "Cancel"
   },
   "workflow_heading": {
-    "message": "Demonstration Recording & Workflows"
+    "message": "Demo Recording & Workflows"
   },
   "workflow_start_btn": {
     "message": "Start demo recording on active tab"
@@ -290,7 +290,7 @@
     "message": "Separate consent: records step structure only, never saves passwords or typed values, and stops automatically off-origin."
   },
   "workflow_workbench_note": {
-    "message": "Manage saved workflows, parameters, and replay in the Computer Use Win workflow editor."
+    "message": "Manage saved workflows, parameters, and replay in DSH Desktop → Settings → Computer Use → Advanced → View notes and workflows."
   },
   "settings_policy_heading": {
     "message": "Access Policy Tier"
@@ -314,31 +314,34 @@
     "message": "Revoke"
   },
   "settings_trusted_revoke_all": {
-    "message": "Revoke all"
+    "message": "Clear list"
   },
   "settings_perms_heading": {
     "message": "Optional Permissions"
   },
   "settings_perm_downloads": {
-    "message": "Download tracking & search (downloads)"
+    "message": "Task downloads and history search"
+  },
+  "settings_perm_downloads_note": {
+    "message": "Allow tasks to download files, check progress, and search download history."
   },
   "settings_perm_contextMenus": {
-    "message": "Right-click send & search menu (contextMenus)"
+    "message": "Right-click send and search menu"
   },
   "settings_perm_notifications": {
-    "message": "Handoff, confirmation and debugging lock alerts (notifications)"
+    "message": "Handoff, confirmation, and connection lock alerts"
   },
   "settings_diag_heading": {
-    "message": "Connection and available features"
+    "message": "Connection diagnostics and features"
   },
   "settings_diag_copy": {
     "message": "Copy sanitized diagnostics"
   },
   "settings_webmcp_heading": {
-    "message": "WebMCP Read-Only Probe"
+    "message": "Page tool info (read-only)"
   },
   "settings_webmcp_note": {
-    "message": "Metadata probe is strictly read-only; automatic execution of page-declared tools is disabled."
+    "message": "Views tool info offered by web pages only; never invokes tools automatically."
   },
   "cmd_trigger_label": {
     "message": "Commands"
@@ -362,7 +365,7 @@
     "message": "@ Workflows"
   },
   "cmd_section_commands": {
-    "message": "Operations & Navigation"
+    "message": "Commands & Navigation"
   },
   "cmd_section_tabs": {
     "message": "Borrowed & Open Tabs"
@@ -410,7 +413,7 @@
     "message": "Focus"
   },
   "cmd_badge_attached": {
-    "message": "Attached"
+    "message": "In use"
   },
   "cmd_badge_borrowed": {
     "message": "Borrowed"
@@ -437,10 +440,10 @@
     "message": "Turn browser control back on and reconnect"
   },
   "cmd_op_unlock_title": {
-    "message": "Unlock cancel lock"
+    "message": "Unlock connection"
   },
   "cmd_op_unlock_desc": {
-    "message": "Clear persistent lock and reconnect to the client"
+    "message": "Unlock the connection and allow reconnecting to the client"
   },
   "cmd_op_rec_start_title": {
     "message": "Start demo recording"
@@ -452,25 +455,25 @@
     "message": "Stop demo recording"
   },
   "cmd_op_rec_stop_desc": {
-    "message": "Stop active demonstration recording immediately"
+    "message": "Stop active demo recording immediately"
   },
   "cmd_op_policy_strict_title": {
     "message": "Access policy: Strict single-tab"
   },
   "cmd_op_policy_strict_desc": {
-    "message": "Authorize one tab at a time; block multi-tab borrows"
+    "message": "Allow one active tab at a time; block multi-tab borrows"
   },
   "cmd_op_policy_balanced_title": {
-    "message": "Access policy: Balanced task borrow"
+    "message": "Access policy: Balanced borrow"
   },
   "cmd_op_policy_balanced_desc": {
-    "message": "Allow explicit checkbox multi-tab borrows; never closes tabs"
+    "message": "Allow selected multi-tab borrows per task; revoking access never closes tabs"
   },
   "cmd_op_policy_trusted_title": {
     "message": "Access policy: Trusted sites"
   },
   "cmd_op_policy_trusted_desc": {
-    "message": "Reduce low-risk read prompts on listed exact HTTPS sites"
+    "message": "Fewer low-risk read prompts on listed exact HTTPS sites"
   },
   "cmd_op_diag_refresh_title": {
     "message": "Refresh diagnostics"
@@ -485,10 +488,10 @@
     "message": "Copy JSON diagnostics without URLs, paths, or secrets"
   },
   "cmd_op_return_all_title": {
-    "message": "Return all borrowed tabs"
+    "message": "Revoke access to all borrowed tabs"
   },
   "cmd_op_return_all_desc": {
-    "message": "Revoke all task leases without closing any user tabs"
+    "message": "Revoke access to borrowed tabs without closing them or clearing site grants"
   },
   "cmd_op_tab_live_title": {
     "message": "Switch tab: Live Tasks"
@@ -497,10 +500,10 @@
     "message": "View active tasks, handoff, borrowed tabs, and context inbox"
   },
   "cmd_op_tab_workflows_title": {
-    "message": "Switch tab: Recording"
+    "message": "Switch tab: Demo recording"
   },
   "cmd_op_tab_workflows_desc": {
-    "message": "Manage demo recording consent and workflow workbench guide"
+    "message": "Manage demo recording consent and workflow steps"
   },
   "cmd_op_tab_library_title": {
     "message": "Switch tab: Library"
@@ -515,10 +518,10 @@
     "message": "Manage policy tiers, trusted sites, permissions, and diagnostics"
   },
   "cmd_wf_workbench_title": {
-    "message": "Open Workflow & Recipe Workbench guide"
+    "message": "Open workflows & recipes guide"
   },
   "cmd_wf_workbench_desc": {
-    "message": "Jump to Recording tab to view demo, parameterization, and replay steps"
+    "message": "Jump to Demo recording tab to view recording, parameter, and replay steps"
   },
   "cmd_wf_rec_active_title": {
     "message": "Inspect active demo recording"
@@ -527,16 +530,16 @@
     "message": "Recipe · Record current-site workflow"
   },
   "cmd_wf_recipe_demo_desc": {
-    "message": "Copy trigger: start same-origin demo recording without typed values"
+    "message": "Copy prompt: start same-origin demo recording without typed values"
   },
   "cmd_wf_recipe_demo_prompt": {
-    "message": "Start a demonstration recording on this page, then summarize my clicks into a parameterized site workflow recipe."
+    "message": "Start a demo recording on this page, then summarize my clicks into a parameterized site workflow recipe."
   },
   "cmd_wf_recipe_extract_title": {
     "message": "Recipe · Extract structured table or list"
   },
   "cmd_wf_recipe_extract_desc": {
-    "message": "Copy trigger: read-only extraction of page tables and lists into structured output"
+    "message": "Copy prompt: read-only extraction of page tables and lists into structured output"
   },
   "cmd_wf_recipe_extract_prompt": {
     "message": "Read the main table or list on the current page in read-only mode and summarize its key columns for me."
@@ -545,7 +548,7 @@
     "message": "Recipe · Prefill form with submit guard"
   },
   "cmd_wf_recipe_form_desc": {
-    "message": "Copy trigger: fill non-sensitive fields and pause for manual confirmation before submit"
+    "message": "Copy prompt: fill non-sensitive fields and pause for manual confirmation before submit"
   },
   "cmd_wf_recipe_form_prompt": {
     "message": "Fill the non-sensitive form fields on this page, and pause for my confirmation before any credential, CAPTCHA, or final submit."
@@ -554,24 +557,24 @@
     "message": "Recipe · Multi-tab borrow & compare"
   },
   "cmd_wf_recipe_compare_desc": {
-    "message": "Copy trigger: borrow selected tabs read-only to compare items and return all tabs"
+    "message": "Copy prompt: borrow selected tabs read-only to compare items, then revoke access"
   },
   "cmd_wf_recipe_compare_prompt": {
-    "message": "Request read-only task tab borrow for my selected tabs, compare their key details, and return all tabs without closing them."
+    "message": "Request read-only tab borrow for my selected tabs, compare their key details, and revoke tab access when done without closing them."
   },
   "cmd_wf_trusted_site_desc": {
-    "message": "Copy trigger: run a read-only check or saved workflow on this trusted HTTPS site"
+    "message": "Copy prompt: run a read-only check or saved workflow on this trusted HTTPS site"
   },
   "cmd_toast_tab_switched": {
     "message": "Switched to tab: $TITLE$",
     "placeholders": { "title": { "content": "$1" } }
   },
   "cmd_toast_recipe_copied": {
-    "message": "Copied trigger prompt: $TITLE$",
+    "message": "Copied prompt: $TITLE$",
     "placeholders": { "title": { "content": "$1" } }
   },
   "cmd_toast_diag_refreshed": {
-    "message": "Layered diagnostics refreshed."
+    "message": "Connection diagnostics refreshed."
   },
   "cmd_toast_stopped": {
     "message": "Stop task signal sent."
@@ -583,7 +586,7 @@
     "message": "Browser control resumed."
   },
   "cmd_toast_unlocked": {
-    "message": "Cancel lock cleared; reconnecting."
+    "message": "Connection unlocked; reconnecting."
   },
   "live_diverged_banner_text": {
     "message": "The client is running in the background on “$TITLE$” and will not touch your current tab.",
@@ -651,7 +654,7 @@
     "message": "Reconnect now"
   },
   "workflow_disconnected_hint": {
-    "message": "Computer Use Win is not connected. Reconnect before starting demonstration recording so no steps are lost."
+    "message": "Client is not connected. Reconnect before starting demo recording so no steps are lost."
   },
   "trusted_origin_label": {
     "message": "Trusted exact HTTPS site URL"
@@ -663,7 +666,7 @@
     "message": "Command palette filter modes"
   },
   "context_perm_needed": {
-    "message": "Right-click sending requires the optional contextMenus permission. Enable it to stage page or selection previews here."
+    "message": "Right-click sending requires the right-click menu permission. Enable it to preview and send page text here."
   },
   "context_perm_enable_btn": {
     "message": "Enable right-click menu"
@@ -695,10 +698,10 @@
     "placeholders": { "reason": { "content": "$1" } }
   },
   "diag_host_forbidden_title": {
-    "message": "Native messaging host manifest mismatch or forbidden"
+    "message": "Local extension connection config mismatch or blocked"
   },
   "diag_host_forbidden_advice": {
-    "message": "Turn “Browser extension” off and back on in Computer Use Win settings to register the native host again."
+    "message": "Restart your AI client to refresh the local connection config, or in DSH Desktop re-enable “Browser extension” in Computer Use settings or run /wincu doctor."
   },
   "state_connected_host": {
     "message": "Connected to $HOSTS$",

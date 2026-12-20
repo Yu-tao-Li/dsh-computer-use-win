@@ -139,13 +139,13 @@ const REPORT_STRINGS = Object.freeze({
       blocked: '已阻断',
       privacy: '隐私保护',
     }),
-    artifactStripTitle: '跨端文件交接带',
-    artifactVerified: '已磁盘验真',
+    artifactStripTitle: '传递的文件',
+    artifactVerified: '文件已核验',
     artifactExecRisk: '可执行风险',
     artifactStepRef: (n) => `步骤 #${n}`,
-    dirtyStripTitle: '未保存更改提醒（脏编辑账本）',
-    dirtyStripNote: '以下窗口存在未保存的编辑或脏状态标记，请先确认保存或撤销后再关闭。',
-    dirtyEditsCount: (n) => `${n} 处未提交编辑`,
+    dirtyStripTitle: '未保存的更改',
+    dirtyStripNote: '以下窗口存在未保存的更改，请先确认保存或放弃后再关闭。',
+    dirtyEditsCount: (n) => `${n} 处未保存更改`,
     dirtyUnsavedTag: '未保存',
     timelineTitle: '步骤时间线',
     emptyTree: '暂无步骤记录',
@@ -158,8 +158,8 @@ const REPORT_STRINGS = Object.freeze({
     kvProcess: '应用进程',
     kvElement: '目标控件',
     kvOsDialog: '系统弹窗',
-    kvArtifacts: '验真产物',
-    kvDirtyEdits: '未保存编辑',
+    kvArtifacts: '已核验文件',
+    kvDirtyEdits: '未保存的更改',
     kvSecurity: '安全净化',
     kvSecurityText: (n) => `已净化 ${n} 处不可见字符`,
     kvChanges: '变化摘要',
@@ -172,7 +172,7 @@ const REPORT_STRINGS = Object.freeze({
     kvStatusNote: '状态说明',
     causalStripTitle: '因果行为摘要',
     telemetryAria: '回合遥测摘要',
-    workingAnchorLabel: 'Working Anchor',
+    workingAnchorLabel: '工作上下文',
     readImageCompacted: (n) => `read_image 已压缩截图 ${n} 张`,
     readImageCompactedStepBadge: (n) => n > 1 ? `read_image 已压缩 (${n})` : 'read_image 已压缩',
     pendingSafetyChecksBadge: (n) => n > 1 ? `待安全确认 (${n})` : '待安全确认',
@@ -181,9 +181,9 @@ const REPORT_STRINGS = Object.freeze({
     batchContinuationBadge: (rem) => rem > 0 ? `批处理续跑（余 ${rem} 步）` : '批处理续跑',
     batchContinuationStripLabel: '批处理续跑',
     preconditionSkipBadge: (skipped) => skipped
-      ? '已满足跳过 · precondition: skip_if_satisfied'
-      : 'precondition: skip_if_satisfied',
-    benignSentNote: '操作已命中目标并派发，未配置显式业务断言，按“已发送待验”记录（非报错）。',
+      ? '条件已满足，已跳过'
+      : '条件满足时跳过',
+    benignSentNote: '操作已发送，结果待确认（非报错）。',
     kvError: '错误/拦截',
     argsSummary: '脱敏参数摘要',
     shotSkippedReasons: Object.freeze({
@@ -248,13 +248,13 @@ const REPORT_STRINGS = Object.freeze({
       blocked: 'Blocked',
       privacy: 'Privacy Curtain',
     }),
-    artifactStripTitle: 'Cross-Lane Artifact Handoff',
-    artifactVerified: 'File Verified',
+    artifactStripTitle: 'Transferred files',
+    artifactVerified: 'File verified',
     artifactExecRisk: 'Executable Risk',
     artifactStepRef: (n) => `Step #${n}`,
-    dirtyStripTitle: 'Unsaved Edits Notice (Dirty Edit Ledger)',
-    dirtyStripNote: 'The following windows had uncommitted edits or unsaved markers during this turn.',
-    dirtyEditsCount: (n) => `${n} uncommitted edit(s)`,
+    dirtyStripTitle: 'Unsaved changes',
+    dirtyStripNote: 'The following windows had unsaved changes during this turn. Save or discard them before closing.',
+    dirtyEditsCount: (n) => `${n} unsaved change(s)`,
     dirtyUnsavedTag: 'Unsaved',
     timelineTitle: 'Step Timeline',
     emptyTree: 'No steps recorded',
@@ -267,8 +267,8 @@ const REPORT_STRINGS = Object.freeze({
     kvProcess: 'Application',
     kvElement: 'Target Control',
     kvOsDialog: 'OS Dialog',
-    kvArtifacts: 'Verified Files',
-    kvDirtyEdits: 'Unsaved Edits',
+    kvArtifacts: 'Verified files',
+    kvDirtyEdits: 'Unsaved changes',
     kvSecurity: 'Sanitization',
     kvSecurityText: (n) => `Sanitized ${n} invisible characters`,
     kvChanges: 'Changes',
@@ -281,7 +281,7 @@ const REPORT_STRINGS = Object.freeze({
     kvStatusNote: 'Status Note',
     causalStripTitle: 'Causal Behavior Summary',
     telemetryAria: 'Turn Telemetry Summary',
-    workingAnchorLabel: 'Working Anchor',
+    workingAnchorLabel: 'Working context',
     readImageCompacted: (n) => `read_image compacted screenshots: ${n}`,
     readImageCompactedStepBadge: (n) => n > 1 ? `read_image compacted (${n})` : 'read_image compacted',
     pendingSafetyChecksBadge: (n) => n > 1 ? `Safety Check (${n})` : 'Safety Check',
@@ -290,9 +290,9 @@ const REPORT_STRINGS = Object.freeze({
     batchContinuationBadge: (rem) => rem > 0 ? `Batch Continuation (${rem} left)` : 'Batch Continuation',
     batchContinuationStripLabel: 'Batch Continuation',
     preconditionSkipBadge: (skipped) => skipped
-      ? 'precondition: skip_if_satisfied (skipped)'
-      : 'precondition: skip_if_satisfied',
-    benignSentNote: 'Action hit target and was dispatched without an explicit business assertion (recorded as Sent, not an error).',
+      ? 'Condition met, step skipped'
+      : 'Skip if condition met',
+    benignSentNote: 'Action sent, result unconfirmed (not an error).',
     kvError: 'Error / Blocked',
     argsSummary: 'Redacted Arguments',
     shotSkippedReasons: Object.freeze({
@@ -331,12 +331,12 @@ const REPORT_ERROR_HINTS = Object.freeze({
   },
   WCU_TAINT_ESCALATION_APPROVAL: {
     tag: 'approval_required',
-    zh: '检测到跨源不可信数据流入敏感写操作，已强制拦截等待人工确认。',
-    en: 'Untrusted cross-origin data reached a sensitive write sink; explicit user approval is required.',
+    zh: '检测到跨源网页数据流入敏感写入操作，已拦截并等待人工确认。',
+    en: 'Cross-origin page data reached a sensitive write action; explicit user approval is required.',
   },
   BACKTRACK_IRREVERSIBLE_BARRIER: {
     tag: 'safety_barrier',
-    zh: '前方存在不可逆操作屏障，无法自动回退。请人工核对当前结果后再决定下一步。',
+    zh: '遇到不可逆操作，无法自动回退。请人工核对当前结果后再决定下一步。',
     en: 'Cannot auto-backtrack across an irreversible action; inspect state before proceeding.',
   },
   BACKTRACK_LIMIT_EXCEEDED: {
@@ -352,12 +352,12 @@ const REPORT_ERROR_HINTS = Object.freeze({
   WCU_ELEVATED_WINDOW_UIPI: {
     tag: 'permission_boundary',
     zh: '目标窗口以管理员权限运行，Windows 安全隔离阻止普通权限操控。',
-    en: 'Target window is elevated; Windows UIPI blocked unprivileged input.',
+    en: 'Windows blocked input because the target app is running as administrator.',
   },
   ELEVATED_TARGET_DENIED: {
     tag: 'permission_boundary',
     zh: '目标窗口以管理员权限运行，Windows 安全隔离阻止普通权限操控。',
-    en: 'Target window is elevated; Windows UIPI blocked unprivileged input.',
+    en: 'Windows blocked input because the target app is running as administrator.',
   },
   HIGH_RISK_CLASS_A: {
     tag: 'approval_required',
@@ -401,13 +401,13 @@ const REPORT_ERROR_HINTS = Object.freeze({
   },
   WCU_ARTIFACT_TOCTOU_CHANGED: {
     tag: 'artifact_integrity',
-    zh: '跨端交接文件在校验后发生了变更，已拦截使用以防误传错误文件。',
-    en: 'Cross-lane artifact changed on disk after verification; blocked for integrity.',
+    zh: '传递文件在核验后发生了变更，已拦截使用以防误传错误文件。',
+    en: 'Transferred file changed on disk after verification; blocked for integrity.',
   },
   WCU_ARTIFACT_AMBIGUOUS: {
     tag: 'artifact_integrity',
-    zh: '检测到多个候选跨端文件，无法唯一确定目标文件。',
-    en: 'Multiple candidate artifacts matched ambiguously.',
+    zh: '检测到多个候选传递文件，无法唯一确定目标文件。',
+    en: 'Multiple candidate transferred files matched ambiguously.',
   },
   WCU_TARGET_DRIFTED_BEFORE_COMMIT: {
     tag: 'stale_state',
@@ -636,8 +636,8 @@ const REPORT_ERROR_HINTS = Object.freeze({
   },
   BROWSER_LANE_UNAVAILABLE: {
     tag: 'connection_lost',
-    zh: '浏览器控制通道暂不可用，请确认浏览器窗口已打开或扩展连接正常。',
-    en: 'Browser automation lane is unavailable; check browser window or extension connection.',
+    zh: '浏览器操控暂不可用，请确认浏览器窗口已打开或扩展连接正常。',
+    en: 'Browser control is unavailable; check the browser window or extension connection.',
   },
   BROWSER_SCRIPT_FAILED: {
     tag: 'script_error',
@@ -696,8 +696,8 @@ const REPORT_ERROR_HINTS = Object.freeze({
   },
   WCU_BROWSER_DISABLED: {
     tag: 'policy_limit',
-    zh: '浏览器自动化开关已在插件设置中关闭。',
-    en: 'Browser automation is disabled in plugin settings.',
+    zh: '浏览器操控开关已在插件设置中关闭。',
+    en: 'Browser control is disabled in plugin settings.',
   },
   WCU_PRIVACY_CURTAIN_ACTIVE: {
     tag: 'privacy_curtain',
@@ -711,7 +711,7 @@ const REPORT_ERROR_HINTS = Object.freeze({
   },
   WCU_USER_FULLSCREEN: {
     tag: 'user_busy',
-    zh: '检测到全屏应用正在运行，低打扰模式下已主动避让，未打断当前画面。',
+    zh: '检测到全屏应用正在运行，少打扰模式下已主动避让，未打断当前画面。',
     en: 'A fullscreen app is active; low-disruption mode deferred input to avoid interrupting you.',
   },
   WCU_USER_INPUT_HELD: {
@@ -721,13 +721,13 @@ const REPORT_ERROR_HINTS = Object.freeze({
   },
   WCU_ARTIFACT_EXECUTABLE_FORBIDDEN: {
     tag: 'artifact_integrity',
-    zh: '安全策略禁止跨端传递或自动执行可执行程序文件。',
-    en: 'Executable files are forbidden in cross-lane artifact handoff.',
+    zh: '安全策略禁止传递或自动执行可执行程序文件。',
+    en: 'Executable files are forbidden in file transfers.',
   },
   WCU_ARTIFACT_NOT_FOUND: {
     tag: 'artifact_integrity',
-    zh: '引用的跨端文件已不存在或已被移动，无法继续使用。',
-    en: 'Referenced cross-lane artifact file was not found on disk.',
+    zh: '引用的传递文件已不存在或已被移动，无法继续使用。',
+    en: 'Referenced transferred file was not found on disk.',
   },
   WCU_ARTIFACT_CLOUD_PLACEHOLDER: {
     tag: 'artifact_integrity',
@@ -736,13 +736,13 @@ const REPORT_ERROR_HINTS = Object.freeze({
   },
   WCU_ARTIFACT_HARDLINK_FORBIDDEN: {
     tag: 'artifact_integrity',
-    zh: '目标跨端文件存在多个 NTFS 硬链接别名，存在跨目录伪造风险，已按安全策略拦截。',
-    en: 'Target cross-lane artifact has multiple NTFS hard links (alias risk); blocked by file integrity policy.',
+    zh: '目标传递文件存在多个 NTFS 硬链接别名，存在跨目录伪造风险，已按安全策略拦截。',
+    en: 'Target transferred file has multiple NTFS hard links (alias risk); blocked by file integrity policy.',
   },
   WCU_ARTIFACT_FILE_TOO_LARGE: {
     tag: 'artifact_integrity',
-    zh: '目标跨端交接文件体积超过安全上限，已拦截以避免内存占用过高或误传超大文件。',
-    en: 'Cross-lane artifact file exceeds the maximum allowed size limit and was blocked safely.',
+    zh: '目标传递文件体积超过安全上限，已拦截以避免内存占用过高或误传超大文件。',
+    en: 'Transferred file exceeds the maximum allowed size limit and was blocked safely.',
   },
   WCU_PRECONDITION_FAILED: {
     tag: 'precondition_failed',
@@ -841,8 +841,8 @@ const REPORT_ERROR_HINTS = Object.freeze({
   },
   BRIDGE_DIALOG_STILL_OPEN: {
     tag: 'os_dialog',
-    zh: '跨端文件或系统对话框仍处于打开状态，尚未关闭完成；请先确认保存、取消或人工关闭弹窗后再继续。',
-    en: 'The bridged OS file or system dialog is still open; confirm, cancel, or dismiss the dialog before resuming.',
+    zh: '文件或系统对话框仍处于打开状态，尚未关闭完成；请先确认保存、取消或人工关闭弹窗后再继续。',
+    en: 'An OS file or system dialog is still open; confirm, cancel, or dismiss the dialog before resuming.',
   },
   WCU_MEMORY_WRITE_APPROVAL: {
     tag: 'approval_required',
