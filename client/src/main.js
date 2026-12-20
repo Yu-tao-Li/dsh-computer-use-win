@@ -696,8 +696,8 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-vision-tools .wcu-path-field .wcu-path{min-height:30px;height:30px;padding:4px 10px;font-size:12.5px}
       [data-wincu-settings] .wcu-vision-tools .wcu-path-field button.wcu-small{height:30px;padding:0 11px}
       [data-wincu-settings] .wcu-vision-tools .wcu-field+.wcu-field{margin-top:8px}
-      [data-wincu-settings] select[id$="-learningFrequency"]:disabled{opacity:.4;cursor:not-allowed}
-      [data-wincu-settings] .wcu-item:has(select[id$="-learningFrequency"]:disabled) .wcu-art{opacity:.55}
+      [data-wincu-settings] [id$="-learningFrequency"]:disabled{opacity:.4;cursor:not-allowed}
+      [data-wincu-settings] .wcu-item:has([id$="-learningFrequency"]:disabled) .wcu-art{opacity:.55}
       [data-wincu-settings] .wcu-learned{margin:6px 0 0 76px;font-size:12px;line-height:18px;color:var(--wcu-subtle)}
       [data-wincu-settings] .wcu-learned-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 14px}
       [data-wincu-settings] :is(.wcu-learned-line,.wcu-notes li,.wcu-wf-actions,.wcu-wf-alias-edit) button:where(:not(.wcu-primary,.wcu-native)){height:18px;padding:0;border:0;border-radius:0;background:none;color:var(--wcu-link);font-size:12px;line-height:18px;white-space:nowrap}
@@ -752,7 +752,7 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-item-main{flex:1;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:2px}
       [data-wincu-settings] .wcu-item-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;min-width:0;align-self:stretch}
       [data-wincu-settings] .wcu-item-head>.wcu-item-title{min-width:0}
-      [data-wincu-settings] .wcu-item-head>:is(input[role=switch],.wcu-switch){margin-top:1px}
+      [data-wincu-settings] .wcu-item-head>input[role=switch]{margin-top:1px}
       [data-wincu-settings] .wcu-grid>.wcu-item:has(>.wcu-item-main>:nth-child(2)),[data-wincu-settings] .wcu-grid>.wcu-item:nth-child(odd):has(+.wcu-item>.wcu-item-main>:nth-child(2)),[data-wincu-settings] .wcu-grid>.wcu-item:nth-child(odd):has(>.wcu-item-main>:nth-child(2))+.wcu-item{align-items:flex-start}
       [data-wincu-settings] .wcu-item-head:has(select,.wcu-choice){align-items:center;flex-wrap:wrap;row-gap:4px}
       [data-wincu-settings] .wcu-grid{--wcu-tile-height:40px}
@@ -762,7 +762,7 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-vision-head{min-height:var(--wcu-tile-height);align-items:flex-start;gap:4px}
       [data-wincu-settings] .wcu-item:has(.wcu-vision-head),[data-wincu-settings] [data-wincu-test-cases]{align-self:start}
       [data-wincu-settings] .wcu-item:has(.wcu-vision-head){align-items:flex-start}
-      [data-wincu-settings] .wcu-vision-head>:is(input[role=switch],.wcu-switch){margin-top:calc((var(--wcu-tile-height) - 20px)/2)}
+      [data-wincu-settings] .wcu-vision-head>input[role=switch]{margin-top:calc((var(--wcu-tile-height) - 20px)/2)}
       [data-wincu-settings] .wcu-vision-name{display:flex;flex-wrap:wrap;align-items:center;gap:1px 3px;padding-top:calc((var(--wcu-tile-height) - 22px)/2)}
       [data-wincu-settings] .wcu-vision-name :is(.wcu-item-title,.wcu-tag){white-space:nowrap}
       [data-wincu-settings] .wcu-vision-name .wcu-tag{margin-right:0;padding:0 4px;font-size:10px;line-height:15px}
@@ -963,10 +963,8 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-preset-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:8px}
       [data-wincu-settings] .wcu-work-extra{margin-top:10px;padding-top:9px;border-top:.5px solid var(--wcu-soft-line);display:flex;align-items:center;justify-content:space-between;gap:10px}
       [data-wincu-settings] .wcu-work-extra>.wcu-item-title{font-size:13.5px;color:var(--wcu-fg)}
-      [data-wincu-settings] .wcu-work-extra>select.wcu-control{width:auto;min-width:112px;min-height:28px;height:28px;padding:2px 8px;font-size:12.5px}
-      [data-wincu-settings] .wcu-work-extra:has(:is(input,select):disabled)>.wcu-item-title,[data-wincu-settings] .wcu-browser-policy-row:has(input:disabled)>.wcu-item-title{opacity:.6}
-      [data-wincu-settings] .wcu-browser-policy-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 12px;min-height:32px;padding:2px 0 9px;margin-bottom:4px;border-bottom:.5px solid var(--wcu-soft-line)}
-      [data-wincu-settings] .wcu-browser-policy-row>.wcu-item-title{font-size:13.5px;line-height:22px;color:var(--wcu-fg)}
+      [data-wincu-settings] .wcu-work-extra>:is(select.wcu-control,.wcu-choice){width:auto;min-width:112px;min-height:28px;height:28px;padding:2px 8px;font-size:12.5px}
+      [data-wincu-settings] .wcu-work-extra:has(:is(input,select,.wcu-choice):disabled)>.wcu-item-title{opacity:.6}
       [data-wincu-settings] .wcu-check-bar{padding:8px 16px;border-radius:14px}
       [data-wincu-settings] .wcu-doctor-head .wcu-doctor-summary{display:inline-flex;align-items:center;gap:6px}
       [data-wincu-settings] .wcu-state-dot{display:inline-grid;flex:none;place-items:center;width:10px;height:10px;color:var(--dsw-alias-state-idle-primary,var(--wcu-subtle))}
@@ -990,14 +988,22 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-other-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-bottom:6px}
       [data-wincu-settings] .wcu-other-head h3{margin:0}
       [data-wincu-settings] .wcu-other-head .wcu-tag{border-radius:999px;padding:0 7px;border-color:var(--wcu-soft-line);background:var(--wcu-control);margin-right:0}
-      [data-wincu-settings] .wcu-other-select{margin-left:auto;width:auto;min-width:140px;max-width:196px;min-height:28px;height:28px;padding:2px 8px;font-size:12px}
       [data-wincu-settings] .wcu-other-desc{margin:0 0 10px;font-size:12px;line-height:1.5;color:var(--wcu-subtle)}
       [data-wincu-settings] .wcu-client-chips{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:10px}
-      [data-wincu-settings] button.wcu-client-chip{display:inline-flex;align-items:center;justify-content:center;height:28px;min-height:28px;padding:0 11.5px;border:.5px solid var(--wcu-soft-line);border-radius:8px;background:var(--wcu-control);box-shadow:0 1px 1.5px rgba(15,23,42,.03);color:var(--wcu-fg);font-size:12px;font-weight:500;line-height:1;cursor:pointer;transition:border-color .15s,background .15s,color .15s,box-shadow .15s}
+      [data-wincu-settings] .wcu-client-chips button.wcu-client-chip,[data-wincu-settings] .wcu-client-more{line-height:1;background:transparent;color:var(--wcu-fg);border:1px solid var(--wcu-line);box-shadow:none;height:29px;padding:0 11px;font-size:12px;font-weight:500;border-radius:8px}
+      [data-wincu-settings] .wcu-client-chips button.wcu-client-chip[aria-pressed=true]{color:var(--wcu-fg);background:color-mix(in srgb,var(--wcu-fg) 6%,transparent);border-color:color-mix(in srgb,var(--wcu-fg) 26%,transparent)}
+      [data-wincu-settings] .wcu-client-chips button[aria-pressed=true]::before{display:inline-block;content:'';width:8px;height:4px;border-left:1.6px solid currentColor;border-bottom:1.6px solid currentColor;transform:translateY(-1px) rotate(-45deg);margin-right:6px}
+      [data-wincu-settings] .wcu-client-more{display:inline-flex;position:relative;align-items:center;gap:8px;line-height:1}
+      [data-wincu-settings] .wcu-client-more:after{content:'';width:5px;height:5px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:translateY(-1px) rotate(45deg)}
+      [data-wincu-settings] .wcu-client-more select{opacity:0;position:absolute;inset:0;min-width:0;width:100%;height:100%;margin:0;cursor:pointer}
+      [data-wincu-settings] .wcu-client-more:focus-within{outline:2px solid var(--wcu-accent)}
+      [data-wincu-settings] .wcu-client-more:hover{background:var(--wcu-hover)}
       [data-wincu-settings] button.wcu-client-chip:hover:enabled{border-color:var(--wcu-line-strong);background:var(--wcu-hover)}
-      [data-wincu-settings] button.wcu-client-chip[aria-pressed=true]{border-color:color-mix(in srgb,var(--wcu-accent) 72%,transparent);background:color-mix(in srgb,var(--wcu-accent) 10%,var(--wcu-control));box-shadow:0 1px 2px color-mix(in srgb,var(--wcu-accent) 12%,transparent);color:var(--wcu-fg);font-weight:600}
+      [data-wincu-settings][data-narrow] .wcu-client-chips{gap:5px}
+      [data-wincu-settings][data-narrow] .wcu-client-chips :is(.wcu-client-chip,.wcu-client-more){padding-inline:7px}
+      [data-wincu-settings] .wcu-other-actions button.wcu-small svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.6}
       [data-wincu-settings] .wcu-other-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
-      [data-wincu-settings] .wcu-other-actions button.wcu-small{height:28px;padding:0 12px;border-color:color-mix(in srgb,var(--wcu-accent) 46%,var(--wcu-line-strong));background:color-mix(in srgb,var(--wcu-accent) 8%,var(--wcu-control));color:var(--wcu-fg);font-weight:500}
+      [data-wincu-settings] .wcu-other-actions button.wcu-small{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 12px;border-color:color-mix(in srgb,var(--wcu-link) 42%,var(--wcu-line));background:color-mix(in srgb,var(--wcu-link) 5%,var(--wcu-card));color:var(--wcu-link);font-weight:500}
       [data-wincu-settings] .wcu-other-actions button.wcu-small:hover:enabled{border-color:color-mix(in srgb,var(--wcu-accent) 70%,transparent);background:color-mix(in srgb,var(--wcu-accent) 14%,var(--wcu-control))}
       [data-wincu-settings] .wcu-other-actions a.wcu-other-link{font-size:12px;color:var(--wcu-link);text-decoration:none;white-space:nowrap}
       [data-wincu-settings] .wcu-other-actions a.wcu-other-link:hover{text-decoration:underline}
@@ -1076,7 +1082,6 @@ window.__ModuleLoader__.load({
       [data-wincu-settings][data-density="compact"] .wcu-check-bar{padding:7px 15px}
       [data-wincu-settings][data-density="compact"] .wcu-section-head{min-height:26px;margin-bottom:8px}
       [data-wincu-settings][data-density="compact"] .wcu-grid{gap:10px 20px}
-      [data-wincu-settings][data-density="compact"] .wcu-browser-policy-row{min-height:30px;padding:1px 0 7px}
       [data-wincu-settings][data-density="compact"] .wcu-header>p,
       [data-wincu-settings][data-density="compact"] .wcu-preset-desc,
       [data-wincu-settings][data-density="compact"] .wcu-lane-note{display:none}
@@ -1098,37 +1103,148 @@ window.__ModuleLoader__.load({
 
       /* Match DSH's general settings. Compact mode is a list of controls;
          Full keeps the illustrated tiles. No host CSS module names are needed. */
-      [data-wincu-native]{max-width:none;padding:8px 0;--wcu-card-edge:var(--wcu-card-stroke);--wcu-card-shadow:none;--wcu-soft-line:var(--wcu-line)}
-      [data-wincu-native] .wcu-header{display:flex;flex-direction:column;gap:10px;padding-bottom:16px}
+      body[data-ds-dark-theme] [data-wincu-settings] dialog.wcu-update-dialog{color-scheme:dark}
+      [data-wincu-settings] dialog.wcu-update-dialog[data-wincu-update-dialog=restart] .wcu-dialog-actions button{color:var(--wcu-fg);background:var(--wcu-card)}
+      [data-wincu-settings] dialog.wcu-update-dialog[data-wincu-update-dialog=restart] .wcu-dialog-actions button:enabled:hover{background:var(--wcu-hover)}
+      [data-wincu-settings] dialog.wcu-update-dialog{width:min(420px,calc(100vw - 32px));padding:19px 20px 16px;background:var(--wcu-card);border:1px solid var(--wcu-line)}
+      [data-wincu-settings] dialog.wcu-update-dialog .wcu-update-dialog-head{display:flex;align-items:center;gap:8px}
+      [data-wincu-settings] dialog.wcu-update-dialog .wcu-update-dialog-badge{flex:none;width:20px;height:20px;border-radius:999px;display:inline-flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--wcu-ok) 15%,transparent);color:var(--wcu-ok)}
+      [data-wincu-settings] dialog.wcu-update-dialog .wcu-update-dialog-badge svg{width:12px;height:12px;display:block;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+      [data-wincu-settings] dialog.wcu-update-dialog p.wcu-dialog-title{margin:0;font-size:15px;font-weight:600;line-height:1.4;color:var(--wcu-fg)}
+      [data-wincu-settings] dialog.wcu-update-dialog p.wcu-dialog-body{margin-top:8px;font-size:13px;line-height:1.6;color:var(--wcu-muted)}
+      [data-wincu-settings] dialog.wcu-update-dialog .wcu-update-dialog-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:16px;padding-top:12px;border-top:1px solid var(--wcu-soft-line)}
+      [data-wincu-settings] dialog.wcu-update-dialog .wcu-update-auto-check{display:inline-flex;align-items:center;gap:8px;min-height:32px;padding:0 2px;font-size:13px;line-height:1.2;color:var(--wcu-fg);cursor:pointer;user-select:none}
+      [data-wincu-settings] dialog.wcu-update-dialog .wcu-update-auto-check input{width:16px;height:16px;margin:0;accent-color:var(--wcu-accent);cursor:inherit}
+      [data-wincu-settings] dialog.wcu-update-dialog .wcu-update-auto-check:hover{color:var(--wcu-fg)}
+      [data-wincu-settings] dialog.wcu-update-dialog .wcu-update-auto-check[data-checked=true]{color:var(--wcu-fg)}
+      [data-wincu-settings] dialog.wcu-update-dialog .wcu-update-auto-check[data-disabled=true]{cursor:not-allowed;opacity:.65}
+      [data-wincu-settings] dialog.wcu-update-dialog .wcu-dialog-actions{margin-top:0;margin-left:auto;align-items:center}
+      [data-wincu-settings] dialog.wcu-update-dialog .wcu-dialog-actions button{height:32px;min-width:80px;padding:0 13px;font-size:13px;line-height:1;font-weight:500;border-radius:var(--dsw-radius-sm,8px);border:1px solid var(--wcu-line-strong)}
+      [data-wincu-settings] dialog.wcu-update-dialog p.wcu-update-dialog-error{margin-top:8px;font-size:12px;line-height:1.45;color:var(--wcu-err)}
+      [data-wincu-native]{max-width:760px;margin-inline:auto;padding:0;--wcu-card-edge:var(--wcu-card-stroke);--wcu-card-shadow:none;--wcu-soft-line:var(--wcu-line)}
+      [data-wincu-native] button.wcu-native{font-family:var(--dsw-font-family,inherit)}
+      [data-wincu-native] .wcu-header{display:flex;flex-direction:column;gap:10px;padding-bottom:12px}
       [data-wincu-native] .wcu-title-row{order:-1}
-      [data-wincu-native] h2{font-size:18px;line-height:28px;font-weight:500;letter-spacing:normal}
-      [data-wincu-native] h3,[data-wincu-native] .wcu-region-title,[data-wincu-native] .wcu-lane-head>h4{font-size:13px;line-height:22px;font-weight:500;letter-spacing:normal}
+      [data-wincu-native] h2{font-size:18px;line-height:28px;font-weight:600;letter-spacing:normal}
+      [data-wincu-native] h3,[data-wincu-native] .wcu-region-title,[data-wincu-native] .wcu-lane-head>h4{font-size:14px;line-height:22px;font-weight:600;letter-spacing:normal}
       [data-wincu-native] .wcu-version{padding:0;background:none}
       [data-wincu-native] .wcu-community{margin:0;padding:0;background:none;border:none}
-      [data-wincu-native] .wcu-switch{display:inline-flex;flex:none}
       [data-wincu-native] .wcu-choice{max-width:100%;background:var(--wcu-sunken);white-space:nowrap}
       [data-wincu-native] .wcu-choice>span{overflow:hidden;text-overflow:ellipsis}
       [data-wincu-native] .wcu-choice:hover:enabled{background:var(--wcu-hover)}
       [data-wincu-native] .wcu-lane-head{flex-wrap:wrap}
       [data-wincu-native] .wcu-lane-head .wcu-choice{margin-left:6px}
-      [data-wincu-native][data-density] .wcu-section{padding:0;margin:28px 0 0;background:none;border:0;box-shadow:none}
-      [data-wincu-native][data-density] .wcu-section-head{min-height:22px;margin-bottom:10px}
+      [data-wincu-native][data-density] .wcu-section{padding:0;margin:17px 0 0;background:none;border:0;box-shadow:none}
+      [data-wincu-native][data-density] .wcu-section-head{min-height:22px;margin:0 0 7px}
       [data-wincu-native] .wcu-group-card,[data-wincu-native][data-density] .wcu-region{padding:14px 16px;border:.5px solid var(--wcu-card-stroke);border-radius:var(--dsw-radius-xl,16px);background:var(--wcu-card);box-shadow:none}
-      [data-wincu-native][data-density] .wcu-check-bar{padding-block:12px;margin-bottom:12px}
+      [data-wincu-native][data-density] .wcu-check-bar{padding-block:10px;margin-bottom:10px}
       [data-wincu-native] .wcu-preset-btn{box-shadow:none;border-radius:var(--dsw-radius-sm,8px);background:var(--wcu-sunken);border-color:transparent}
       [data-wincu-native] .wcu-preset-name{font-size:13px;font-weight:500}
       [data-wincu-native] .wcu-preset-desc{font-size:12px;line-height:18px;text-wrap:balance}
-      [data-wincu-native][data-density=full] .wcu-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,max(230px,calc(50% - 11px))),1fr))}
-      [data-wincu-native][data-density=compact] .wcu-grid{grid-template-columns:minmax(0,1fr);gap:0;--wcu-tile-height:22px}
-      [data-wincu-native][data-density=compact] .wcu-item>.wcu-art{display:none}
-      [data-wincu-native][data-density=compact] .wcu-grid>.wcu-item{min-height:24px;align-items:center}
-      [data-wincu-native][data-density=compact] .wcu-grid>.wcu-item+.wcu-item,
-      [data-wincu-native][data-density=compact] .wcu-work-extra{margin-top:14px;padding-top:14px;border-top:.5px solid var(--wcu-line)}
-      [data-wincu-native][data-density=compact] .wcu-item-head{align-items:center}
-      [data-wincu-native][data-density=compact] .wcu-item-head>.wcu-switch{margin-top:0}
-      [data-wincu-native][data-density=compact] .wcu-choice{height:36px;padding:0 14px;border-radius:var(--dsw-radius-md,12px);font-size:14px}
-      [data-wincu-native][data-density=compact] :is(.wcu-vision-tools,.wcu-learned){margin-inline-start:0}
-      [data-wincu-native] .wcu-info{opacity:1}
+      [data-wincu-native][data-density] .wcu-grid{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:38px;row-gap:14px;--wcu-tile-height:40px}
+      [data-wincu-native][data-density=compact] .wcu-grid{row-gap:10px;--wcu-tile-height:34px}
+      [data-wincu-native][data-density=compact] .wcu-item>.wcu-art{display:flex;width:52px;height:34px;flex:none;align-items:center;justify-content:center}
+      [data-wincu-native][data-density] .wcu-work-extra{margin-top:10px;padding-top:10px}
+      [data-wincu-native][data-density] .wcu-choice{height:30px;padding:0 10px;gap:7px;min-width:92px;background:var(--wcu-sunken);border:1px solid var(--wcu-line);border-radius:8px;font:13px var(--dsw-font-family);color:var(--wcu-fg);display:inline-flex;align-items:center;justify-content:space-between}
+      [data-wincu-native] .wcu-info{opacity:.78}
+      [data-wincu-native] .wcu-region.wcu-other-clients{margin-top:17px}
+      [data-wincu-native] .wcu-community p{display:flex;align-items:center;flex-wrap:wrap;gap:3px 6px;line-height:20px;font-size:12px}
+      [data-wincu-native] .wcu-community .wcu-sentence{display:inline-flex;align-items:center;line-height:20px}
+      [data-wincu-native] .wcu-community a{height:21px;line-height:20px;margin-inline:5px;gap:4px;padding:0 7px;font-size:inherit;font-weight:500;flex:none}
+      [data-wincu-native] .wcu-community .wcu-sentence:last-of-type a{margin-right:1px}
+      [data-wincu-native] .wcu-community .wcu-fold{font-size:12px;line-height:20px;padding:0 0 0 4px}
+      [data-wincu-native][data-density] .wcu-item-head{align-items:center}
+      [data-wincu-native] .wcu-lane-head>h4{font-size:13.5px;font-weight:600}
+      [data-wincu-native] .wcu-lane-head .wcu-tag[data-wincu-recommended]{border:0;border-radius:5px;margin:0;padding:0 5px;line-height:18px;color:var(--wcu-muted);background:color-mix(in srgb,var(--wcu-fg) 6%,var(--wcu-card))}
+      [data-wincu-native] [data-wincu-personal-browser]:has(.wcu-browser-links)>.wcu-lane-head{margin:0;min-height:30px;gap:7px}
+      [data-wincu-native] [data-wincu-personal-browser]:has(.wcu-browser-links)>.wcu-grid{display:flex;align-items:center;min-height:30px;justify-content:flex-end}
+      [data-wincu-native] [data-wincu-personal-browser]:has(.wcu-browser-links)>.wcu-grid :is(.wcu-art,[data-wincu-extension-state]){display:none}
+      [data-wincu-native] [data-wincu-personal-browser]:has(.wcu-browser-links)>.wcu-grid .wcu-item-head{gap:10px}
+      [data-wincu-native] [data-wincu-personal-browser]:has(.wcu-browser-links)>.wcu-grid .wcu-item-title{font-size:13px;color:var(--wcu-muted)}
+      [data-wincu-native] .wcu-browser-links .wcu-browser-link{min-height:28px;height:auto;display:flex;align-items:center;gap:5px;border:0;border-radius:0;background:transparent;color:var(--wcu-muted);padding:0 9px;font-size:13px;line-height:normal;white-space:normal}
+      [data-wincu-native] .wcu-browser-links .wcu-browser-link+.wcu-browser-link{border-left:1px solid var(--wcu-line)}
+      [data-wincu-native] .wcu-browser-link[data-state=connected]::before{content:none}
+      [data-wincu-native] .wcu-browser-link>span{margin-left:auto;font-size:12px;line-height:23px;display:inline-flex;gap:5px;align-items:center;white-space:nowrap}
+      [data-wincu-native] .wcu-browser-link[data-state=connected]>span{color:var(--wcu-ok)}
+      [data-wincu-native] .wcu-browser-link[data-state=connected]>span::before{content:'';display:block;border-radius:50%;width:6px;height:6px;background:currentColor}
+      [data-wincu-native] button.wcu-browser-link>span{border:1px solid var(--wcu-line);color:var(--wcu-fg);border-radius:7px;padding-inline:10px}
+      [data-wincu-native][data-narrow][data-density] .wcu-grid{column-gap:16px}
+      [data-wincu-native][data-narrow][data-density] .wcu-choice{min-width:72px;padding-inline:7px;gap:4px}
+      [data-wincu-native][data-narrow][data-density] .wcu-item>.wcu-art{width:42px}
+      [data-wincu-native][data-narrow] .wcu-item-head{gap:4px}
+      [data-wincu-native][data-narrow] .wcu-item-head .wcu-item-title{font-size:13px}
+      [data-wincu-native][data-slim][data-density] .wcu-grid{grid-template-columns:1fr}
+      [data-wincu-native][data-narrow] .wcu-community p{font-size:11.5px;gap:3px}
+      [data-wincu-native][data-narrow] .wcu-community a{margin-inline:3px;padding-inline:5px}
+      [data-wincu-native][data-slim] .wcu-community .wcu-sentence{display:inline}
+      [data-wincu-native][data-slim] .wcu-community a{vertical-align:middle}
+      [data-wincu-native] [data-wincu-personal-browser]:has(.wcu-browser-links){display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+      [data-wincu-native] [data-wincu-personal-browser]:has(.wcu-browser-links)>:not(.wcu-lane-head,.wcu-grid){grid-column:1/-1}
+      [data-wincu-native] .wcu-browser-links{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,142px),1fr));gap:0;margin:14px 0}
+      [data-wincu-native] button.wcu-browser-link:enabled:hover>span{background:var(--wcu-hover);border-color:var(--wcu-line-strong)}
+      [data-wincu-native][data-density] .wcu-choice svg{display:none}
+      [data-wincu-native][data-density] .wcu-choice::after{content:"";width:6px;height:6px;border:solid var(--wcu-muted);border-width:0 1.4px 1.4px 0;transform:rotate(45deg) translateY(-2px);margin:0 3px 0 2px}
+      [data-wincu-native] dialog.wcu-update-dialog::backdrop{background:rgba(17,21,31,.33);backdrop-filter:blur(1.6px)}
+      body[data-ds-dark-theme] [data-wincu-native] dialog.wcu-update-dialog::backdrop{background:rgba(5,6,10,.54)}
+      [data-wincu-native] dialog.wcu-update-dialog .wcu-dialog-actions button:focus-visible{outline:2px solid var(--wcu-accent);outline-offset:2px}
+      [data-wincu-native] .wcu-item-title{align-items:center}
+      [data-wincu-native] .wcu-vision-tools{margin-left:0}
+      [data-wincu-native] .wcu-update-dialog-badge{color:#178458}
+      body[data-ds-dark-theme] [data-wincu-native] .wcu-update-dialog-badge{color:#62db9a}
+      [data-wincu-native] dialog.wcu-update-dialog p.wcu-dialog-body{letter-spacing:0}
+      [data-wincu-native] .wcu-choice:disabled{opacity:.55}
+      [data-wincu-native] .wcu-vision-name{padding-top:0}
+      [data-wincu-native][data-density] .wcu-item-head>input[role=switch]{margin:0}
+      [data-wincu-native] .wcu-browser-links .wcu-browser-link img{display:block;width:19px;height:19px}
+      [data-wincu-native] .wcu-lane-hint{color:var(--wcu-muted);margin-top:8px}
+      [data-wincu-native] .wcu-browser-fallback{margin-top:6px}
+      [data-wincu-native] .wcu-other-principle{margin-top:11px;line-height:19px}
+      [data-wincu-native] .wcu-other-actions{gap:14px;align-items:center}
+      [data-wincu-native] .wcu-other-actions button.wcu-small svg{width:15px;height:15px;display:block;fill:none;stroke:currentColor;stroke-width:1.6}
+      [data-wincu-native] .wcu-other-actions a.wcu-other-link{color:var(--wcu-muted);font-size:12px}
+      [data-wincu-native] .wcu-other-link:after{content:' ↗';font-family:'Segoe UI Symbol';font-size:13px}
+      [data-wincu-native] .wcu-other-clients .wcu-detail{margin-top:10px}
+      [data-wincu-native] [data-wincu-personal-browser]:has(.wcu-browser-links) .wcu-lane-note{font-size:12px}
+      [data-wincu-native] .wcu-lane-head .wcu-tag{vertical-align:middle}
+      [data-wincu-native][data-density] [data-wincu-browser-policy] .wcu-section-head{margin-right:15px}
+      [data-wincu-native][data-density=full] [data-wincu-browser-policy] .wcu-section-head{margin-right:18px}
+      [data-wincu-native][data-narrow][data-density] [data-wincu-browser-policy] .wcu-section-head{margin-right:12px}
+      [data-wincu-native] :is(.wcu-title-end,.wcu-title-end>.wcu-update,.wcu-check-bar .wcu-doctor-tools,.wcu-doctor-card)>button.wcu-native,[data-wincu-native] .wcu-title-end>button.wcu-small,[data-wincu-native] .wcu-section-head .wcu-end button.wcu-small{border:1px solid var(--wcu-line);background:var(--wcu-card);height:28px;border-radius:8px;padding:0 10px;display:inline-flex;align-items:center;color:var(--wcu-fg);font-size:12px}
+      [data-wincu-native] .wcu-title-end button:not(:focus-visible),[data-wincu-native] .wcu-check-bar button:not(:focus-visible){box-shadow:none}
+      [data-wincu-native] .wcu-browser-links .wcu-browser-link[data-state="connected"]>span{color:#117446}
+      body[data-ds-dark-theme] [data-wincu-native] .wcu-browser-links .wcu-browser-link[data-state="connected"]>span{color:#51d398}
+      [data-wincu-native] .wcu-section-head .wcu-end button{box-shadow:none}
+      [data-wincu-native] .wcu-browser-links .wcu-browser-link:first-child{padding-left:0}
+      [data-wincu-native] .wcu-browser-links .wcu-browser-link:last-child{padding-right:0}
+      [data-wincu-native] .wcu-other-clients .wcu-other-actions button.wcu-small{color:#265da8;background:#f6f9ff;border:1px solid #abc5e8;box-shadow:none;font-weight:500;height:32px;min-width:0;padding:0 12px}
+      body[data-ds-dark-theme] [data-wincu-native] .wcu-other-clients .wcu-other-actions button.wcu-small{color:#accbfa;background:#293442;border-color:#485f7e}
+      [data-wincu-native] .wcu-other-clients .wcu-other-actions button.wcu-small:enabled:hover{background:color-mix(in srgb,currentColor 12%,var(--wcu-card))}
+      [data-wincu-native] .wcu-other-clients .wcu-other-head{margin-bottom:14px}
+      [data-wincu-native] .wcu-other-clients .wcu-client-chips{margin-bottom:10px}
+      [data-wincu-native] .wcu-other-desc{margin:0 0 12px}
+      [data-wincu-native] :is(h3,.wcu-region-title){font-size:14px;font-weight:600;color:var(--wcu-fg)}
+      [data-wincu-native] [data-wincu-personal-browser]:first-child{padding-top:0}
+      [data-wincu-native] .wcu-item-title{align-items:center}
+      [data-wincu-native] .wcu-choice:disabled{opacity:.55}
+      [data-wincu-native] .wcu-other-desc{color:var(--wcu-muted)}
+      [data-wincu-native] .wcu-client-chips{gap:7px}
+      [data-wincu-native] .wcu-other-actions button.wcu-small{border-radius:8px;font-size:13px;line-height:18px}
+      [data-wincu-native] .wcu-browser-links .wcu-browser-link{padding:0 14px;gap:8px}
+      [data-wincu-native] button.wcu-browser-link>span{padding-inline:10px}
+      [data-wincu-native][data-narrow] .wcu-browser-links .wcu-browser-link{padding-inline:9px;gap:5px}
+      [data-wincu-native][data-narrow] .wcu-browser-links .wcu-browser-link>span{padding-inline:6px}
+      [data-wincu-native][data-narrow] .wcu-browser-links .wcu-browser-link img{width:16px;height:16px}
+      [data-wincu-native][data-narrow] .wcu-lane-head .wcu-lane-note{display:none}
+      [data-wincu-native][data-narrow][data-density] .wcu-item>.wcu-art{height:32px}
+      [data-wincu-native][data-narrow][data-density] :is(.wcu-group-card,.wcu-region){padding-inline:12px}
+      [data-wincu-native][data-narrow] .wcu-vision-name{gap:2px}
+      [data-wincu-native][data-narrow] .wcu-community .wcu-sentence{font-size:11.5px}
+      [data-wincu-native][data-narrow] .wcu-browser-links .wcu-browser-link:first-child{padding-left:0}
+      [data-wincu-native][data-narrow] .wcu-browser-links .wcu-browser-link:last-child{padding-right:0}
+      [data-wincu-native][data-slim] .wcu-browser-links{grid-template-columns:1fr}
+      [data-wincu-native][data-slim] .wcu-browser-links .wcu-browser-link{padding:0;border:0}
+      [data-wincu-settings] .wcu-recommended,[data-wincu-native] [data-wincu-updates] .wcu-item:has(input[id$="-autoUpdate"]:not(:disabled)) .wcu-item-title::after{display:inline-flex;align-items:center;color:var(--wcu-muted);background:color-mix(in srgb,var(--wcu-fg) 6%,var(--wcu-card));border-radius:5px;padding:0 5px;font-size:11px;line-height:18px;font-weight:400;white-space:nowrap}
+      [data-wincu-native] [data-wincu-updates] .wcu-item:has(input[id$="-autoUpdate"]:not(:disabled)) .wcu-item-title::after{content:attr(data-recommended);margin-left:-2px}
       [data-wincu-native] .wcu-preset-btn[data-active]{border-color:var(--wcu-muted);background:var(--dsw-alias-interactive-bg-active,var(--wcu-hover))}
       [data-wincu-native] .wcu-preset-btn[data-previewing]{border-color:var(--wcu-accent);box-shadow:inset 0 0 0 1px var(--wcu-accent)}
     `;
@@ -1270,6 +1386,12 @@ window.__ModuleLoader__.load({
     // line that opens their extensions page, so the guide shows the address.
     const BROWSER_EXTENSION_ROUTE='/dsh-computer-use-win/api/browser-extension';
     const BROWSER_SIGNIN_ROUTE='/dsh-computer-use-win/api/browser-signin';
+    // Local 32 px application icons for browser identification. Never fetch remote favicons.
+    const browserIcons={
+      edge:'data:image/png;base64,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',
+      firefox:'data:image/png;base64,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',
+      chrome:'data:image/png;base64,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',
+    };
     const EXTENSION_BROWSERS={edge:'Edge',chrome:'Chrome',firefox:'Firefox',brave:'Brave',chromium:'Chromium'};
     // Decoupled foreground vs background poll controller (R3-06):
     // - Foreground requests and background polls have separate monotonic sequence counters.
@@ -1482,7 +1604,7 @@ window.__ModuleLoader__.load({
     // top clients (Antigravity first), full 22-client selector, one-click DSH prompt copy,
     // and default-collapsed manual commands/details; zero network or disk probing.
     const FEATURED_OTHER_CLIENT_IDS=['antigravity','openclaw','cursor','workbuddy','trae','qoder'];
-    function OtherHarnessesSetup({t,idPrefix='wincu-page'}){
+    function OtherHarnessesSetup({t,narrow,idPrefix='wincu-page'}){
       const list=Array.isArray(harnessCatalog?.harnesses)&&harnessCatalog.harnesses.length?harnessCatalog.harnesses:[];
       const defaultId=list[0]?.id||'antigravity';
       const [selectedId,setSelectedId]=React.useState(defaultId);
@@ -1493,7 +1615,8 @@ window.__ModuleLoader__.load({
       React.useEffect(()=>{if(!copiedKind)return;const timer=setTimeout(()=>{if(mountedRef.current)setCopiedKind('');},1800);return ()=>clearTimeout(timer);},[copiedKind]);
 
       const selected=list.find(item=>item.id===selectedId)||list[0]||{id:'antigravity',name:'Antigravity',mode:'snippet_only',verified:false};
-      const featured=FEATURED_OTHER_CLIENT_IDS.map(id=>list.find(item=>item.id===id)).filter(Boolean);
+      const featured=FEATURED_OTHER_CLIENT_IDS.slice(0,narrow?4:6).map(id=>list.find(item=>item.id===id)).filter(Boolean);
+      if(featured.length&&!featured.includes(selected))featured[featured.length-1]=selected;
       const pkgVersion=harnessCatalog?.version||PLUGIN_VERSION;
       const releaseUrl=harnessCatalog?.releaseUrl||`https://github.com/Yu-tao-Li/dsh-computer-use-win/releases/tag/v${pkgVersion}`;
       const docsUrl=harnessCatalog?.docsUrl||`https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v${pkgVersion}/docs/multi-harness.md`;
@@ -1505,7 +1628,7 @@ window.__ModuleLoader__.load({
         else{setCopiedKind('');setCopyFallbackText(text);}
       };
 
-      const selectClient=id=>{setSelectedId(id);setCopyFallbackText('');};
+      const selectClient=id=>{setSelectedId(id);setCopiedKind('');setCopyFallbackText('');};
       const promptText=fill(t('otherClientsPromptTemplate'),{name:selected.name,id:selected.id});
       const installCmd='npm install -g dsh-computer-use-win';
       const dryRunCmd=`wcu-install install ${selected.id} --dry-run --json`;
@@ -1519,16 +1642,7 @@ window.__ModuleLoader__.load({
       return h('div',{role:'region',className:'wcu-region wcu-other-clients','data-wincu-other-clients':'true','aria-labelledby':idPrefix+'-other-clients-title'},
         h('div',{className:'wcu-other-head'},
           h('h3',{id:idPrefix+'-other-clients-title'},t('otherClientsTitle')),
-          h('span',{className:'wcu-tag'},fill(t('otherClientsBadge'),{count:list.length||22})),
-          h('select',{
-            id:'wcu-other-client-select',
-            className:'wcu-control wcu-other-select',
-            'aria-label':t('otherClientsSelect'),
-            'data-wincu-harness-kit-select':true,
-            value:selected.id,
-            onChange:e=>selectClient(e.target.value),
-          },...list.map(item=>h('option',{key:item.id,value:item.id},`${item.name} (${t(item.mode==='safe_auto_write'?'otherClientsModeAuto':'otherClientsModeSnippet')})`)))),
-        h('p',{className:'wcu-other-desc'},t('otherClientsDesc')),
+          h('span',{className:'wcu-tag'},fill(t('otherClientsBadge'),{count:list.length||22}))),
         featured.length>0&&h('div',{className:'wcu-client-chips',role:'group','aria-label':t('otherClientsSelect')},
           ...featured.map(item=>h('button',{
             key:item.id,
@@ -1537,14 +1651,19 @@ window.__ModuleLoader__.load({
             'data-wincu-client-chip':item.id,
             'aria-pressed':selected.id===item.id,
             onClick:()=>selectClient(item.id),
-          },item.name))),
+          },item.name)),
+          h('label',{className:'wcu-client-more'},t('otherClientsMore'),
+            h('select',{id:'wcu-other-client-select','aria-label':t('otherClientsSelect'),'data-wincu-harness-kit-select':true,
+              value:selected.id,onChange:e=>selectClient(e.target.value)},
+              ...list.map(item=>h('option',{key:item.id,value:item.id},item.name+' ('+t(item.mode==='safe_auto_write'?'otherClientsModeAuto':'otherClientsModeSnippet')+')'))))),
+        h('p',{className:'wcu-other-desc'},fill(t(selected.mode==='safe_auto_write'?'otherClientsAutoDesc':'otherClientsDesc'),{name:selected.name})),
         h('div',{className:'wcu-other-actions'},
           h('button',{
             type:'button',
             className:'wcu-small',
             'data-wincu-harness-kit-copy-prompt':true,
             onClick:()=>{void copyWithFallback(promptText,'prompt');},
-          },t(copiedKind==='prompt'?'copied':'otherClientsCopyPrompt')),
+          },h('svg',{viewBox:'0 0 18 18','aria-hidden':true},h('rect',{x:6,y:6,width:10,height:10,rx:2}),h('path',{d:'M12 4V3.5A1.5 1.5 0 0 0 10.5 2h-7A1.5 1.5 0 0 0 2 3.5v7A1.5 1.5 0 0 0 3.5 12H4'})),t(copiedKind==='prompt'?'copied':'otherClientsCopyPrompt')),
           h('a',{className:'wcu-other-link',href:docsUrl,target:'_blank',rel:'noopener noreferrer'},t('otherClientsDocsLink'))),
         copyFallbackText&&h('div',{'data-wincu-harness-kit-copy-fallback':true,style:{margin:'8px 0 0'}},
           h('label',{htmlFor:'wcu-other-client-copy-fallback',style:{display:'block',marginBottom:'4px',fontSize:'12px'}},t('otherClientsCopyFallbackLabel')),
@@ -2486,19 +2605,17 @@ window.__ModuleLoader__.load({
       return h('button',{type:'button',...props,className:primary?'wcu-small wcu-primary':'wcu-small'},...children);
     }
     function settingSwitch({id,label,checked,disabled,onChange,...attrs}){
-      if(!ui.Switch)return h('input',{...attrs,id,type:'checkbox',role:'switch','aria-label':label,checked,disabled,onChange:e=>onChange(e.target.checked)});
-      // Switch doesn't forward id. Keep both the title and the illustration
-      // associated with the button, including after a settings page remount.
-      return h('span',{...attrs,className:'wcu-switch',ref:node=>{if(node?.firstElementChild)node.firstElementChild.id=id;}},
-        h(ui.Switch,{className:'wcu-native',checked,disabled,label,onChange}));
+      return h('input',{...attrs,id,type:'checkbox',role:'switch','aria-label':label,checked,disabled,onChange:e=>onChange(e.target.checked)});
     }
     function SettingMenu({items,value,onSelect,...props}){
       const [open,setOpen]=React.useState(false);
+      const visible=open&&!props.disabled;
+      React.useEffect(()=>{if(props.disabled)setOpen(false);},[props.disabled]);
       const current=items.find(item=>item.id===value);
-      const anchor=h(ui.Button,{...props,className:'wcu-native wcu-choice',size:'sm','aria-haspopup':'menu','aria-expanded':open,
-        onClick:()=>setOpen(v=>!v)},h('span',null,current?.label??value),h(ui.IconChevronDownOutlineRegular,{size:14}));
-      return h(ui.Menu,{anchor,items,open:open&&!props.disabled,selectedId:value,portal:true,align:'end',minWidthFromAnchor:true,
-        onClose:()=>setOpen(false),onSelect:next=>{setOpen(false);if(next!==value)onSelect(next);}});
+      const anchor=h(ui.Button,{...props,className:'wcu-native wcu-choice',size:'sm','aria-haspopup':'menu','aria-expanded':visible,
+        onClick:()=>{if(!props.disabled)setOpen(v=>!v);}},h('span',null,current?.label??value),h(ui.IconChevronDownOutlineRegular,{size:14}));
+      return h(ui.Menu,{anchor,items,open:visible,selectedId:value,portal:true,align:'end',minWidthFromAnchor:true,
+        onClose:()=>setOpen(false),onSelect:next=>{setOpen(false);if(!props.disabled&&next!==value&&items.some(i=>i.id===next&&!i.disabled))onSelect(next);}});
     }
     function settingChoice({value,onSelect,...props},options){
       if(ui.Menu&&ui.Button&&ui.IconChevronDownOutlineRegular){
@@ -4260,13 +4377,6 @@ window.__ModuleLoader__.load({
     const monitor=()=>[box('a-desk',9,5,94,52,4),h('path',{className:'a-bar',d:'M9.4 50h93.2v3.6a3.4 3.4 0 0 1-3.4 3.4H12.8a3.4 3.4 0 0 1-3.4-3.4z'}),box('a-ink2',49,52,3,3,.8),box('a-ink',54.5,52,3,3,.8),box('a-ink',60,52,3,3,.8),h('path',{className:'a-ink',d:'M50 57h12l1.5 6h-15z'}),box('a-ink',41,63,30,2,1)];
     const banner=y=>[box('a-pill',33,y,46,9,4.5),h('circle',{className:'a-dot',cx:38.5,cy:y+4.5,r:1.8}),box('a-text',42.5,y+3.55,23,1.9,.95),box('a-key',68,y+2,8,5,1.2)];
     const arts={
-      // On: the page is read and filled directly; the tab icon turns into DSH's
-      // badge and a small DSH pointer marks the spot. Off: your pointer does it.
-      browserFirst:on=>drawing(box('a-win',8,7,96,56,5),h('path',{className:'a-bar',d:'M8 12a5 5 0 0 1 5-5h86a5 5 0 0 1 5 5v6H8z'}),h('path',{className:'a-sep',d:'M8 18h96'}),
-        ...(on?[box('a-acc',12,9.2,6.6,6.6,1.8)]:[h('circle',{className:'a-ink2',cx:14,cy:12.5,r:1.4}),h('circle',{className:'a-ink2',cx:18.5,cy:12.5,r:1.4}),h('circle',{className:'a-ink2',cx:23,cy:12.5,r:1.4})]),box('a-win',29,10,52,5,2.5),
-        box(on?'a-win a-edge':'a-win a-frame',18,25,52,10,3),box('a-ink2',22,29,22,2,1),box(on?'a-acc':'a-ink2',73,25,21,10,3),
-        box('a-ink',18,41,64,2.6,1.3),box('a-ink',18,47,50,2.6,1.3),box('a-ink',18,53,38,2.6,1.3),box('a-frame',8,7,96,56,5),
-        ...(on?[h('path',{className:'a-caret',d:'M46.5 27.5v5'}),dshArrow(83,29)]:[arrow(80,29)])),
       // On: the DSH browser window, its frame in DSH blue. Off: no window; the browser runs unseen.
       browserVisible:on=>drawing(...monitor(),...(on?[box('a-win',24,12,64,34,3),h('path',{className:'a-acc',d:'M24 15a3 3 0 0 1 3-3h58a3 3 0 0 1 3 3v3H24z'}),box('a-ink',29,23,36,2.4,1.2),box('a-ink',29,28,46,2.4,1.2),box('a-ink',29,33,28,2.4,1.2),box('a-frame',24,12,64,34,3)]
         :[box('a-ghost',24,12,64,34,3),h('path',{className:'a-eye',d:'M48 29c2.4-3.2 5-4.8 8-4.8s5.6 1.6 8 4.8c-2.4 3.2-5 4.8-8 4.8s-5.6-1.6-8-4.8zM49 35.5l14-13'})])),
@@ -4931,20 +5041,46 @@ window.__ModuleLoader__.load({
         if(node&&node.open&&!node.contains(document.activeElement))safeButton.current?.focus({preventScroll:true});
       },[kind]);
       const savingAuto=Boolean(state.autoUpdateSaving);
+      const canEditAuto=Boolean(autoUpdateGuide?.canEdit&&(autoUpdateGuide?.onToggle||autoUpdateGuide?.onEnable));
+      const autoSavedOn=Boolean(autoUpdateGuide?.saved);
+      const guideState=state.autoUpdateGuide||'idle';
+      const autoSaving=guideState==='saving'||Boolean(savingAuto&&!autoSavedOn);
+      const autoConfirmed=guideState==='confirmed'&&autoSavedOn;
+      const showAutoCheckbox=canEditAuto&&(autoSaving||autoConfirmed||!autoSavedOn);
+      const autoChecked=autoConfirmed||autoSaving&&autoSavedOn;
+      const autoError=state.autoUpdateError||null;
+      const autoDisabled=autoSaving||savingAuto||Boolean(state.restarting);
+      const toggleAuto=next=>{
+        if(autoDisabled)return;
+        if(typeof autoUpdateGuide?.onToggle==='function')void autoUpdateGuide.onToggle(next);
+        else if(next&&typeof autoUpdateGuide?.onEnable==='function')void autoUpdateGuide.onEnable();
+      };
       const body=oneClick?t(state.restarting?'updateRestarting':'updateDialogRestart')
         :state.restartRequired?(state.restartFailed?t('updateRestartFailed')+' ':'')+t(state.runtime==='web'?'updateRestartWeb':'updateRestartDesktop')
         :t(state.refreshRequired?'updateDialogRefresh':'updateDialogReady');
       const later=()=>button(t('updateLater'),{key:'later',ref:safeButton,disabled:state.restarting,onClick:dismiss});
       const actions=probing?[later()]:oneClick?[later(),
-          button(t(state.restarting?'updateRestartingShort':'updateRestartNow'),{key:'now',primary:true,'data-wincu-update-restart-now':true,disabled:state.restarting||savingAuto,onClick:()=>{if(!savingAuto)void restartNow();}})]
-        :kind==='refresh'?[later(),button(t('updateRefresh'),{key:'refresh',primary:true,'data-wincu-update-dialog-refresh':true,disabled:savingAuto,onClick:()=>{if(!savingAuto)refreshAfterUpdate();}})]
+          button(t(state.restarting?'updateRestartingShort':'updateRestartNow'),{key:'now','data-wincu-update-restart-now':true,disabled:autoDisabled,onClick:()=>{if(!autoDisabled)void restartNow();}})]
+        :kind==='refresh'?[later(),button(t('updateRefresh'),{key:'refresh',primary:true,'data-wincu-update-dialog-refresh':true,disabled:autoDisabled,onClick:()=>{if(!autoDisabled)refreshAfterUpdate();}})]
         :[button(t('reportOk'),{key:'ok',ref:safeButton,primary:true,onClick:dismiss})];
-      return h('dialog',{ref,className:'wcu-dialog',role:'dialog','aria-modal':true,'data-wincu-update-dialog':kind,'aria-labelledby':'wcu-update-dialog-title','aria-describedby':'wcu-update-dialog-body',
+      const checkBadge=h('span',{className:'wcu-update-dialog-badge','aria-hidden':true},
+        h('svg',{viewBox:'0 0 16 16'},h('path',{d:'M3.5 8.5L6.5 11.5L12.5 5'})));
+      return h('dialog',{ref,className:'wcu-dialog wcu-update-dialog',role:'dialog','aria-modal':true,'data-wincu-update-dialog':kind,'aria-labelledby':'wcu-update-dialog-title','aria-describedby':'wcu-update-dialog-body',
         onKeyDown:event=>{if(event.key==='Tab')event.stopPropagation();if(event.key==='Escape'){event.preventDefault();event.stopPropagation();if(!state.restarting)dismiss();}}},
-        h('p',{id:'wcu-update-dialog-title',className:'wcu-dialog-title'},fill(t('updateDoneTitle'),{version:state.installed})),
+        h('div',{className:'wcu-update-dialog-head'},checkBadge,
+          h('p',{id:'wcu-update-dialog-title',className:'wcu-dialog-title'},fill(t('updateDoneTitle'),{version:state.installed}))),
         h('p',{id:'wcu-update-dialog-body',className:'wcu-dialog-body',role:kind==='restarting'||kind==='failed'?'status':undefined},body),
-        h('div',{className:'wcu-dialog-actions'},...actions),
-        h(AutoUpdateGuideRow,{t,state,guide:autoUpdateGuide,busy:state.restarting}));
+        h('div',{className:'wcu-update-dialog-footer'},
+          showAutoCheckbox?h('label',{className:'wcu-update-auto-check','data-wincu-auto-update-guide':true,'data-checked':autoChecked?'true':undefined,'data-disabled':autoDisabled?'true':undefined,title:t('updateAutoGuide')},
+            h('input',{type:'checkbox',checked:autoChecked,disabled:autoDisabled,
+              'data-wincu-auto-update-toggle':true,
+              'data-wincu-auto-update-saving':autoSaving||undefined,
+              'data-wincu-auto-update-enabled':autoConfirmed||undefined,
+              'data-wincu-enable-auto-update':(!autoSaving&&!autoChecked)||undefined,
+              onChange:e=>toggleAuto(Boolean(e.target.checked))}),
+            h('span',null,autoSaving?t('saving'):t('autoUpdate')),!autoSaving&&h('span',{className:'wcu-recommended'},t('extensionRecommended'))):null,
+          h('div',{className:'wcu-dialog-actions'},...actions)),
+        showAutoCheckbox&&autoError&&!autoSaving?h('p',{role:'alert','data-tone':'error',className:'wcu-update-dialog-error','data-wincu-auto-update-error':true},autoError):null);
     }
     function ReportButton({t}){
       const [state,setState]=React.useState({phase:'idle',dialog:null});
@@ -4972,7 +5108,7 @@ window.__ModuleLoader__.load({
       };
       const button=state.phase==='running'
         ?h('span',{className:'wcu-update','data-wincu-report':'running',role:'status'},h('span',{className:'wcu-spinner','aria-hidden':true}),h('span',null,t('reportRunning')))
-        :actionButton({compact:true,'data-wincu-report':'idle',title:t('reportTitle'),onClick:run},t('report'));
+        :h('button',{type:'button',className:'wcu-small','data-wincu-report':'idle',title:t('reportTitle'),onClick:run},t('report'));
       return h(React.Fragment,null,button,state.dialog?h(ReportDialog,{t,dialog:state.dialog,onClose:()=>setState(current=>({...current,dialog:null}))}):null);
     }
     // While an update runs: the step it is on, a bar (bytes while the package
@@ -5070,7 +5206,7 @@ window.__ModuleLoader__.load({
     // Settings that restart the plugin's tools when they change
     // (toolSelectionKey in mcp/settings.mjs); the browser ones also close the
     // DSH browser. The page says so when it saves one of them.
-    const BROWSER_KEYS=['browserEnabled','browserFirst','browserVisible','browserApp','browserPath','browserSignIn','browserSignInMode','browserSignInMatch','browserSignInSites','browserAttachUser','browserAttachApp','browserExtension'];
+    const BROWSER_KEYS=['browserEnabled','browserVisible','browserApp','browserPath','browserSignIn','browserSignInMode','browserSignInMatch','browserSignInSites','browserAttachUser','browserAttachApp','browserExtension'];
     const RESET_SKIP=['resumeToken','previewToken','progressPreviewToken'];
     const RESTART_KEYS=['computerUseEnabled','toolPreset','enabledTools','mode','desktopTarget','vmBackend','hypervVm','virtualboxVm','remoteHost','visualControlsEnabled','visualFallbackMode','visualPython'];
     // A virtual machine needs its name (Hyper-V) or address (Remote Windows)
@@ -5082,11 +5218,11 @@ window.__ModuleLoader__.load({
       // The host sets the width: about 560 px in the settings dialog, up to
       // 960 px on the Plugins page. Below 680 px the
       // fields under More options take one column, so no control is squeezed.
-      const rootRef=React.useRef(null),[narrow,setNarrow]=React.useState(false);
+      const rootRef=React.useRef(null),[narrow,setNarrow]=React.useState(false),[slim,setSlim]=React.useState(false);
       React.useLayoutEffect(()=>{
         const element=rootRef.current;
         if(!element||typeof ResizeObserver!=='function')return;
-        const check=()=>setNarrow(element.clientWidth<680);
+        const check=()=>{setNarrow(element.clientWidth<680);setSlim(element.clientWidth<480);};
         check();
         const observer=new ResizeObserver(check);
         observer.observe(element);
@@ -5639,7 +5775,7 @@ window.__ModuleLoader__.load({
       const toggle=(field,label,locked,checked=view[field])=>settingSwitch({id:idPrefix+'-'+field,label:t(label),checked,disabled:disabled||locked||!supportsSetting(field),
         onChange:next=>field==='computerUseEnabled'?setComputerUse(next):commit({[field]:next})});
       const switchItem=(field,label,hint,art,locked,checked)=>item(h('label',{className:'wcu-art',htmlFor:idPrefix+'-'+field,'aria-hidden':true},art),
-        h('div',{className:'wcu-item-head'},title(t(label),hint,{htmlFor:idPrefix+'-'+field}),toggle(field,label,locked,checked)));
+        h('div',{className:'wcu-item-head'},title(t(label),hint,{htmlFor:idPrefix+'-'+field,'data-recommended':field==='autoUpdate'?t('extensionRecommended'):undefined}),toggle(field,label,locked,checked)));
       // #116 / #190: new chat default is separated from composer button visibility.
       // Keep legacy settings readable on older hosts and until the host saves the migration.
       const legacyFollowGlobal=!view.showChatControls;
@@ -5774,7 +5910,7 @@ window.__ModuleLoader__.load({
       const activePresetId=detectActivePreset(presetBase);
       const presetDiff=previewPresetId?computePresetDiff(presetBase,previewPresetId,{includeResiduals:true,vmDetected}):null;
       const presetFieldLabel=key=>{
-        const map={computerUseEnabled:'computerUseEnabled',browserEnabled:'browserEnabled',browserFirst:'browserFirst',desktopTarget:'workModeDesktop',browserExtension:'browserExtension',browserAttachUser:'browserAttachUser',browserVisible:'browserVisible',browserSignIn:'browserSignIn',learningMode:'learningMode',remoteIndicatorVisible:'remoteVisible',progressOverlayEnabled:'progressOverlay',compactWindowEnabled:'compactWindow',toolPreset:'toolsTitle',preventSleepDuringTasks:'preventSleepDuringTasks'};
+        const map={computerUseEnabled:'computerUseEnabled',browserEnabled:'browserEnabled',desktopTarget:'workModeDesktop',browserExtension:'browserExtension',browserAttachUser:'browserAttachUser',browserVisible:'browserVisible',browserSignIn:'browserSignIn',learningMode:'learningMode',remoteIndicatorVisible:'remoteVisible',progressOverlayEnabled:'progressOverlay',compactWindowEnabled:'compactWindow',toolPreset:'toolsTitle',preventSleepDuringTasks:'preventSleepDuringTasks'};
         return map[key]?t(map[key]):key;
       };
       const presetValueLabel=(key,val)=>{
@@ -5796,24 +5932,28 @@ window.__ModuleLoader__.load({
       };
       const canEnableAutoUpdate=Boolean(installable&&!disabled&&supportsSetting('updateCheck')&&supportsSetting('autoUpdate'));
       const autoUpdateSaved=Boolean(installable&&saved.updateCheck&&saved.autoUpdate);
+      const toggleAutoUpdate=canEnableAutoUpdate?async(nextEnabled=true)=>{
+        const want=Boolean(nextEnabled);
+        const seq=++autoUpdateGuideSeq;
+        updateStore.set({autoUpdateGuide:'saving',autoUpdateError:null});
+        commit(want?{updateCheck:true,autoUpdate:true}:{autoUpdate:false},{fromGuide:true});
+        const outcome=await flush();
+        if(seq!==autoUpdateGuideSeq)return;
+        const now=scope.getSnapshot().value??{};
+        const isNowOn=now.updateCheck!==false&&now.autoUpdate===true;
+        if(outcome?.ok){
+          updateStore.set({autoUpdateGuide:isNowOn?'confirmed':'idle',autoUpdateError:null});
+        }else{
+          updateStore.set({autoUpdateGuide:!want&&isNowOn?'confirmed':'idle',autoUpdateError:outcome?.error||t('failed')});
+        }
+      }:undefined;
       const autoUpdateGuide={
         canEdit:canEnableAutoUpdate,
         saved:autoUpdateSaved,
-        onEnable:canEnableAutoUpdate?async()=>{
-          const seq=++autoUpdateGuideSeq;
-          updateStore.set({autoUpdateGuide:'saving',autoUpdateError:null});
-          commit({updateCheck:true,autoUpdate:true},{fromGuide:true});
-          const outcome=await flush();
-          if(seq!==autoUpdateGuideSeq)return;
-          if(outcome?.ok){
-            const now=scope.getSnapshot().value??{};
-            updateStore.set({autoUpdateGuide:now.updateCheck!==false&&now.autoUpdate===true?'confirmed':'idle',autoUpdateError:null});
-          }else{
-            updateStore.set({autoUpdateGuide:'idle',autoUpdateError:outcome?.error||t('failed')});
-          }
-        }:undefined,
+        onEnable:toggleAutoUpdate?()=>toggleAutoUpdate(true):undefined,
+        onToggle:toggleAutoUpdate,
       };
-      return h(as,{'data-wincu-settings':'true','data-wincu-native':ui.Switch?true:undefined,ref:rootRef,'data-narrow':narrow||undefined,'data-wide':wide||undefined,'data-density':density},h('style',null,css),
+      return h(as,{'data-wincu-settings':'true','data-wincu-native':ui.Switch?true:undefined,ref:rootRef,'data-slim':slim||undefined,'data-narrow':narrow||undefined,'data-wide':wide||undefined,'data-density':density},h('style',null,css),
         h('header',{className:'wcu-header'},
           // One line where it fits (Chinese in the 559 px dialog); a narrower
           // page breaks it between the two sentences, never inside one. The
@@ -5874,7 +6014,7 @@ window.__ModuleLoader__.load({
           head(idPrefix+'-caps-title','capabilitiesTitle'),
           groupCard(h('div',{className:'wcu-grid'},
             switchItem('computerUseEnabled','computerUseEnabled','computerUseEnabledHint',arts.computer(view.computerUseEnabled),false),
-            switchItem('browserEnabled','browserEnabled','browserEnabledHint',arts.browserCap(view.browserEnabled),false),
+            switchItem('browserEnabled','browserEnabled',view.computerUseEnabled?'browserEnabledHint':'browserOnlyHint',arts.browserCap(view.browserEnabled),false),
             item(h('label',{className:'wcu-art',htmlFor:idPrefix+'-showComposerButton','aria-hidden':true},arts.composerButton(!legacyFollowGlobal&&!composerHidden)),
               h('div',{className:'wcu-item-head'},
                 title(t('showComposerButton'),legacyFollowGlobal?'showComposerButtonLegacyHint':'showComposerButtonHint',{htmlFor:idPrefix+'-showComposerButton'}),
@@ -5989,9 +6129,6 @@ window.__ModuleLoader__.load({
         h('section',{className:'wcu-section','data-wincu-browser-policy':true,'aria-labelledby':idPrefix+'-browser-title'},
           head(idPrefix+'-browser-title','browserTitle'),
           groupCard(!view.browserEnabled&&h('p',{className:'wcu-hint','data-wincu-browser-disabled':true},t('browserDisabledNote')),
-          h('div',{className:'wcu-browser-policy-row','data-wincu-browser-first-row':true},
-            title(t('browserFirst'),'browserFirstHint',{htmlFor:idPrefix+'-browserFirst'}),
-            toggle('browserFirst','browserFirst',browserDisabled)),
           (supportsSetting('browserExtension')||supportsSetting('browserAttachUser'))&&h('div',{className:'wcu-lane','data-wincu-personal-browser':true,role:'group','aria-labelledby':idPrefix+'-personal-title'},
             h('div',{className:'wcu-lane-head'},h('h4',{id:idPrefix+'-personal-title'},t('localBrowser')),h('span',{className:'wcu-tag','data-tone':'accent','data-wincu-recommended':true},t('extensionRecommended')),h('span',{className:'wcu-lane-note'},t('localBrowserNote'))),
             // The extension switch sits beside its connection state and action.
@@ -6022,7 +6159,8 @@ window.__ModuleLoader__.load({
                 return h(entry.connected?'span':'button',{key:entry.id,className:'wcu-browser-link','data-wincu-browser-link':entry.id,'data-state':state,
                   ...(!entry.connected?{type:'button',disabled:disabled||active||extensionRetrying||extensionLoadingKey===extensionBrowserKey,
                     'aria-label':name+' · '+label,onClick:()=>openExtensionGuide(entry.id,{scroll:true})}:{})},
-                  h('strong',null,name),label);
+                  Object.hasOwn(browserIcons,entry.id)&&h('img',{src:browserIcons[entry.id],width:19,height:19,alt:''}),
+                  h('strong',null,name),h('span',null,label));
               })),
             // One line each under the tiles, not squeezed into the state tile.
             !extensionBlocked&&extension?.reason==='wsl'&&(extensionStatus==='extensionUnavailable'||extensionStatus==='extensionPaused')&&h('p',{role:'status',className:'wcu-lane-hint','data-wincu-extension-wsl':true},t('extensionWslNote')),
@@ -6536,7 +6674,7 @@ window.__ModuleLoader__.load({
               visionResult&&!visionInVm&&h('ul',{className:'wcu-check','data-wincu-vision-lines':true},...visionResult.map((line,i)=>h('li',{key:i,'data-check':line.tone,title:line.title||undefined},line.text)))),
             h(VisionSetup,{t})))),
         // Standalone opt-in card at the bottom for configuring other AI clients.
-        h(OtherHarnessesSetup,{t,idPrefix}),
+        h(OtherHarnessesSetup,{t,narrow,idPrefix}),
         // 7. Restore defaults, at the bottom right; it asks once before it clears.
         h('div',{className:'wcu-reset-row','data-wincu-reset-row':true,...(confirmReset?inlineConfirmContainerProps(()=>setConfirmReset(false)):{})},
           confirmReset?[

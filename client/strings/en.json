@@ -376,8 +376,6 @@
   "signInRisk3": "Sign-ins live in a local profile folder that other programs under your Windows account can also read.",
   "copy": "Copy",
   "copied": "Copied",
-  "browserFirst": "Prefer web controls",
-  "browserFirstHint": "When a page can be clicked and filled directly, DSH does that and moves the mouse less.",
   "browserVisible": "Show window",
   "browserVisibleHint": "When off, the browser runs in the background with no window.",
   "toolsInfo": "Fewer tools use less context.",
@@ -629,7 +627,7 @@
   "computerUseEnabled": "Desktop control",
   "computerUseEnabledHint": "Lets DSH use desktop apps, the mouse and the keyboard.",
   "browserEnabled": "Browser Use",
-  "browserEnabledHint": "Lets DSH work on web pages in the background, without your mouse.",
+  "browserEnabledHint": "Use browser controls first on web pages. When off, desktop control can still operate browser windows if enabled.",
   "computerUseDisabledNote": "Desktop control is off: the work mode has no effect and no desktop helper starts.",
   "browserDisabledNote": "Browser Use is off: the settings below have no effect and no browser starts.",
   "bothDisabledNote": "Both Desktop control and Browser Use are off; no action tools are exposed.",
@@ -1277,7 +1275,7 @@
   "errNext_scopeEnvelopeViolation": "Confirm whether this extra target is expected; if so, adjust your instructions or handle the step yourself.",
   "otherClientsTitle": "Configure other AI clients",
   "otherClientsBadge": "{count} presets · Any MCP",
-  "otherClientsDesc": "Nothing scans or edits other apps automatically. Pick a client to copy a DSH setup prompt or view manual commands.",
+  "otherClientsDesc": "Send the prompt to DSH to generate a configuration snippet for {name}. This page does not scan or modify other apps.",
   "otherClientsExpand": "View manual commands & prompt preview",
   "otherClientsPrinciple": "How it works: powered by a standard MCP (Model Context Protocol) server (wcu-mcp) — beyond the {count} built-in presets, any MCP-compatible AI client can connect on demand.",
   "otherClientsNotice": "The multi-client setup CLI (wcu-install) is bundled with this package but never loads, probes local apps, or modifies other AI clients by default. It runs only when you explicitly invoke it.",
@@ -1295,5 +1293,8 @@
   "otherClientsReleaseLink": "GitHub Release offline tarball",
   "otherClientsDocsLink": "Multi-client setup guide",
   "otherClientsPromptTitle": "Prompt to paste into DSH chat (never sent automatically)",
-  "otherClientsPromptTemplate": "First confirm the client I want to configure is {name}, and check local Node 22+ and the globally installed dsh-computer-use-win version (single package providing wcu-mcp, wcu-settings, and wcu-install). If not installed globally yet, list the command (npm install -g dsh-computer-use-win) and wait for my confirmation. Run a dry-run for {id} only (wcu-install install {id} --dry-run --json), showing only the redacted target file path and changed keys without printing secrets. For snippet-only clients give import steps; for safe-merge clients wait for my confirmation before writing. Running wcu-install doctor is optional—note first that it checks directory existence across all 22 supported clients, run it only if I confirm, and report configuration status separately from live connection verification. Do not auto-approve permissions, resume stopped instances, or modify any other client."
+  "otherClientsPromptTemplate": "First confirm the client I want to configure is {name}, and check local Node 22+ and the globally installed dsh-computer-use-win version (single package providing wcu-mcp, wcu-settings, and wcu-install). If not installed globally yet, list the command (npm install -g dsh-computer-use-win) and wait for my confirmation. Run a dry-run for {id} only (wcu-install install {id} --dry-run --json), showing only the redacted target file path and changed keys without printing secrets. For snippet-only clients give import steps; for safe-merge clients wait for my confirmation before writing. Running wcu-install doctor is optional—note first that it checks directory existence across all 22 supported clients, run it only if I confirm, and report configuration status separately from live connection verification. Do not auto-approve permissions, resume stopped instances, or modify any other client.",
+  "otherClientsMore": "More",
+  "browserOnlyHint": "Desktop control is off. Only browser actions are available when enabled.",
+  "otherClientsAutoDesc": "Send the prompt to DSH and follow the steps to configure {name}. This page does not scan or modify other apps."
 }

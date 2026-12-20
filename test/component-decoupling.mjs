@@ -76,6 +76,11 @@ assert.equal(
   'desktopTarget/vmBackend changes must not alter key when computerUseEnabled=false',
 );
 assert.equal(
+  toolSelectionKey({ computerUseEnabled: true, browserEnabled: true, browserFirst: true }),
+  toolSelectionKey({ computerUseEnabled: true, browserEnabled: true, browserFirst: false }),
+  'legacy browserFirst=false must not alter toolSelectionKey when browserEnabled=true',
+);
+assert.equal(
   toolSelectionKey({ computerUseEnabled: true, browserEnabled: false, browserFirst: true, browserApp: 'edge' }),
   toolSelectionKey({ computerUseEnabled: true, browserEnabled: false, browserFirst: false, browserApp: 'firefox' }),
   'browser sub-settings must not alter key when browserEnabled=false',
@@ -90,6 +95,11 @@ assert.notEqual(
 );
 
 assert.equal(browserRoutingInstructions({ computerUseEnabled: true, browserEnabled: false }), '');
+assert.equal(
+  browserRoutingInstructions({ computerUseEnabled: true, browserEnabled: true, browserFirst: false }),
+  browserRoutingInstructions({ computerUseEnabled: true, browserEnabled: true }),
+  'legacy browserFirst=false must keep unified browser-first routing',
+);
 const browserOnlyInst = browserRoutingInstructions({ computerUseEnabled: false, browserEnabled: true });
 assert.doesNotMatch(browserOnlyInst, /Computer Use is the fallback|Fall back to desktop UIA|For desktop fallback/i);
 assert.match(browserOnlyInst, /Desktop Computer Use is disabled/i);

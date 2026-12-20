@@ -11,10 +11,10 @@ import {normalizeSettings,toolSelectionKey,browserRoutingInstructions} from '../
 import {bridgeConfig} from '../mcp/dsh-plugin.mjs';
 assert.equal(normalizeSettings({}).browserFirst,true);
 assert.equal(normalizeSettings({}).browserVisible,true);
-for(const key of ['browserFirst','browserVisible']) {
- assert.throws(()=>normalizeSettings({[key]:'false'}));
- assert.notEqual(toolSelectionKey({}),toolSelectionKey({[key]:false}));
-}
+assert.throws(()=>normalizeSettings({browserFirst:'false'}));
+assert.throws(()=>normalizeSettings({browserVisible:'false'}));
+assert.equal(toolSelectionKey({}),toolSelectionKey({browserFirst:false}),'Legacy browserFirst=false must not alter tool selection or reconnect');
+assert.notEqual(toolSelectionKey({}),toolSelectionKey({browserVisible:false}));
 assert.equal(bridgeConfig({}).env.WCU_BROWSER_HEADLESS,'0');
 assert.equal(bridgeConfig({browserVisible:false}).env.WCU_BROWSER_HEADLESS,'1');
 // The browser follows the Windows default, and sign-ins are off until the user turns them on.
@@ -36,7 +36,8 @@ assert.equal(browserRoutingInstructions({browserSignIn:true}).includes(browserWi
 assert.match(browserRoutingInstructions({browserSignIn:true,browserVisible:false}),/window is hidden now/);
 assert(browserRoutingInstructions({browserSignIn:true,browserVisible:false}).includes(browserWindowLabel));
 assert.match(browserRoutingInstructions({toolPreset:'lite'}),/new browser tab is unavailable/);
-assert.doesNotMatch(browserRoutingInstructions({browserFirst:false}),/Browser-first policy/);
+assert.equal(browserRoutingInstructions({browserFirst:false}),browserRoutingInstructions({}),'Legacy browserFirst=false must keep unified browser-first policy');
+assert.match(browserRoutingInstructions({browserFirst:false}),/Browser-first policy/);
 // The page records every mutation whose target is DSH's status element: the
 // pointer must move without any the page can observe.
 const page=url=>'<!doctype html><title>DSH 可见浏览器回归</title>'+(url.startsWith('/icon')?'<link rel="icon" href="/own.svg">':'')+

@@ -21,6 +21,7 @@ import {
   readStandaloneSettingsRecord,
   standaloneResumePath,
 } from '../mcp/standalone-settings.mjs';
+import { standaloneSettingsPath } from '../mcp/data-paths.mjs';
 import { loadOptionalSiblingHostPreferences, runCli, runStandaloneDoctor, startSettingsWebServer } from '../mcp/settings-web.mjs';
 import { makePrivateTemp } from './private-temp.mjs';
 
@@ -84,8 +85,9 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
   assert.equal(s2Json.version, 2);
   assert.equal(s2Json.restartRequired, true);
 
-  // Disallowed / sensitive keys MUST fail
+  // Disallowed / retired / sensitive keys MUST fail
   await assert.rejects(() => runCli(['set', 'browserPath', 'C:\\evil.exe'], testEnv), /STANDALONE_SETTINGS_UNKNOWN_KEY/);
+  await assert.rejects(() => runCli(['set', 'browserFirst', 'false'], testEnv), /STANDALONE_SETTINGS_UNKNOWN_KEY/);
   await assert.rejects(() => runCli(['set', 'progressOverlayOpacity', '85', '--expected-version', '0'], testEnv), /STANDALONE_SETTINGS_VERSION_CONFLICT/);
 
   // Explicit human resume via CLI: invalid PID & missing target rejected without writing file; valid --pid & --all work
@@ -239,6 +241,9 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
     const st = await rawHttpRequest({ port: srv.port, reqPath: '/api/state', headers: { Host: srv.host, 'X-WCU-Token': token } });
     assert.equal(st.status, 200);
     assert.equal(st.json.version, 2);
+    assert.equal(st.json.restartFields.includes('browserFirst'), false, '/api/state must not expose retired browserFirst');
+    assert.equal(Object.hasOwn(st.json.meta, 'browserFirst'), false, '/api/state meta must omit retired browserFirst');
+    assert.equal(Object.hasOwn(st.json.effective, 'browserFirst'), false, '/api/state effective must omit retired browserFirst');
 
     const updRes = await rawHttpRequest({ port: srv.port, reqPath: '/api/update-check', headers: { Host: srv.host, 'X-WCU-Token': token } });
     assert.equal(updRes.status, 200);
@@ -386,6 +391,8 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
     // Only uncheck progressOverlayEnabled and click Save!
     const overlayEl = elements.get('f-progressOverlayEnabled');
     assert.ok(overlayEl, 'Expected f-progressOverlayEnabled checkbox');
+    assert.equal(elements.get('f-browserFirst'), undefined, 'Standalone Web UI must not render retired browserFirst control');
+    assert.equal(appJsRes.text.includes('browserFirst'), false, 'Standalone Web UI bundle must not expose browserFirst');
     assert.equal(overlayEl.checked, true);
     assert.equal(elements.get('f-learningMode')?.value, 'explicit');
     assert.equal(elements.get('f-desktopTarget')?.value, '');
@@ -764,6 +771,130 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
     null,
     'DSH profile / project-local prefix must refuse BEFORE importing bundled harness adapter',
   );
+}
+
+// 6. Legacy standalone settings.json with browserFirst:false loads cleanly over HTTP & presets match without browserFirst
+{
+  const { writeFileSync } = await import('node:fs');
+  const legacyWebEnv = { ...process.env, LOCALAPPDATA: localApp, USERPROFILE: scratch, WCU_HARNESS_ID: 'legacy-web-bf' };
+  const legacyFile = standaloneSettingsPath(legacyWebEnv);
+  mkdirSync(path.dirname(legacyFile), { recursive: true });
+  writeFileSync(legacyFile, JSON.stringify({
+    schemaVersion: 1,
+    version: 4,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    settings: {
+      browserFirst: false,
+      desktopTarget: 'quiet',
+      computerUseEnabled: true,
+      browserEnabled: true,
+      browserVisible: true,
+      browserAttachUser: false,
+      progressOverlayEnabled: true,
+      learningMode: 'explicit',
+      toolPreset: 'full',
+    },
+  }, null, 2), 'utf8');
+  const srvLegacy = await startSettingsWebServer({ env: legacyWebEnv, idleSeconds: 30, checkAcl: false });
+  try {
+    const pair = await rawHttpRequest({
+      port: srvLegacy.port, method: 'POST', reqPath: '/api/pair',
+      headers: { Host: srvLegacy.host, Origin: srvLegacy.origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json' },
+      body: { pairCode: srvLegacy.pairCode },
+    });
+    assert.equal(pair.status, 200);
+    const tok = pair.json.token;
+    const st = await rawHttpRequest({ port: srvLegacy.port, reqPath: '/api/state', headers: { Host: srvLegacy.host, 'X-WCU-Token': tok } });
+    assert.equal(st.status, 200, 'Legacy standalone settings with browserFirst:false must return 200, not 422');
+    assert.equal(st.json.version, 4);
+    assert.equal(Object.hasOwn(st.json.settings, 'browserFirst'), false);
+    assert.equal(Object.hasOwn(st.json.effective, 'browserFirst'), false);
+    assert.equal(st.json.effective.computerUseEnabled, true);
+    assert.equal(st.json.effective.browserEnabled, true);
+    const badPatch = await rawHttpRequest({
+      port: srvLegacy.port, method: 'POST', reqPath: '/api/settings',
+      headers: { Host: srvLegacy.host, Origin: srvLegacy.origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', 'X-WCU-Token': tok },
+      body: { expectedVersion: 4, patch: { browserFirst: false } },
+    });
+    assert.equal(badPatch.status, 400);
+    assert.equal(badPatch.json?.code, 'STANDALONE_SETTINGS_UNKNOWN_KEY');
+
+    // Rich layout VM check: daily_office preset matches cleanly without browserFirst, capsGrid renders 3 tiles (browserVisible wide), zero browserFirst control
+    const srvRich = await startSettingsWebServer({ env: legacyWebEnv, idleSeconds: 30, checkAcl: false });
+    try {
+      const appJs = await rawHttpRequest({ port: srvRich.port, reqPath: '/app.js', headers: { Host: srvRich.host } });
+      const richEls = new Map();
+      const mkEl = (tag = 'div', id = '') => {
+        const el = {
+          tagName: tag.toUpperCase(),
+          id,
+          className: '',
+          value: '',
+          checked: false,
+          dataset: {},
+          children: [],
+          listeners: new Map(),
+          classList: { add() {}, remove() {} },
+          setAttribute() {},
+          appendChild(child) {
+            this.children.push(child);
+            if (child.id) richEls.set(child.id, child);
+            if (this.tagName === 'SELECT' && child.tagName === 'OPTION') {
+              if (child.selected || this.children.length === 1) this.value = child.value;
+            }
+            return child;
+          },
+          addEventListener(ev, fn) { this.listeners.set(ev, fn); },
+        };
+        Object.defineProperty(el, 'textContent', {
+          get() { return this._tc || ''; },
+          set(v) { this._tc = String(v); if (v === '') this.children = []; },
+        });
+        if (id) richEls.set(id, el);
+        return el;
+      };
+      for (const id of [
+        'status-bar', 'settings-root', 'pair-box', 'pair-input', 'doctor-out', 'doctor-list', 'doctor-summary',
+        'sec-caps-grid', 'sec-browser-fallback', 'sec-work-grid', 'sec-takeover-main', 'sec-takeover-more',
+        'preset-grid', 'preset-active-tag', 'preset-preview', 'dirty-summary', 'dirty-restart-pill',
+        'host-pref-browser', 'host-pref-work', 'host-pref-extra', 'sec-host-extra',
+        'btn-pair', 'btn-save', 'btn-reset', 'btn-resume-pid', 'btn-resume-all', 'resume-pid',
+        'btn-doctor', 'btn-check-update', 'btn-shutdown',
+      ]) mkEl('div', id);
+      const richSandbox = {
+        location: { hash: `#pair=${srvRich.pairCode}` },
+        history: { replaceState() {} },
+        document: {
+          documentElement: { setAttribute() {}, removeAttribute() {} },
+          getElementById: id => richEls.get(id) || null,
+          createElement: tag => mkEl(tag),
+          createElementNS: (_ns, tag) => mkEl(tag),
+        },
+        fetch: async (url, opts = {}) => {
+          const res = await rawHttpRequest({
+            port: srvRich.port,
+            method: opts.method || 'GET',
+            reqPath: url,
+            headers: { Host: srvRich.host, Origin: srvRich.origin, 'Sec-Fetch-Site': 'same-origin', ...(opts.headers || {}) },
+            body: opts.body,
+          });
+          return { ok: res.status >= 200 && res.status < 300, status: res.status, json: async () => res.json };
+        },
+        console,
+      };
+      vm.runInNewContext(appJs.text, richSandbox);
+      await new Promise(r => setTimeout(r, 150));
+      assert.equal(richEls.get('sec-caps-grid').children.length, 3, 'Master switches grid should render 3 tiles (desktop, browser, show window)');
+      assert.equal(richEls.get('sec-caps-grid').children[2].className, 'wcu-tile wcu-tile-wide', 'Show window tile should span full width under the 2 master switches');
+      assert.equal(richEls.get('f-browserFirst'), undefined, 'Rich Web UI must not render f-browserFirst');
+      assert.ok(richEls.get('f-computerUseEnabled')?.checked === true && richEls.get('f-browserEnabled')?.checked === true);
+      assert.match(richEls.get('preset-active-tag').textContent, /日常协作/, 'daily_office preset must still match cleanly without browserFirst');
+    } finally {
+      await srvRich.close();
+    }
+  } finally {
+    await srvLegacy.close();
+  }
 }
 
 console.log('PASS v7-tierA-settings-cli-web');

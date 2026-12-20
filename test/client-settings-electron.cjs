@@ -91,7 +91,7 @@ app.whenReady().then(async()=>{
   // stub, never to the real clipboard.
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-advanced-section] .wcu-grid>[data-wincu-test-cases]')&&!document.querySelector('[data-wincu-test-cases] details')"),true,'Saved workflows are a tile in Advanced, not a fold');
   assert.equal(await evaluate("(b=>b.textContent+'|'+b.title)(document.querySelector('[data-wincu-case-copy]'))"),'复制示例|把刚才完成的流程存成固定工作流“保存设置”，最后应出现“已保存”。');
-  assert.equal(await evaluate("document.getElementById('wincu-page-tip-caseInstructions').textContent"),'跑通一个流程后，在同一对话里发送示例，DSH 会存下步骤。以后说出名称就能再跑一遍。');
+  assert.equal(await evaluate("document.getElementById('wincu-page-tip-caseInstructions').textContent"),'完成操作后，在同一对话中发送示例提示词保存步骤。下次可按名称运行。');
   // A data: page has no navigator.clipboard, so both it and the execCommand
   // fallback are replaced before the click.
   assert.equal(await evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.copiedText=text}}});window.realExecCommand=document.execCommand;document.execCommand=()=>{window.execCopies=(window.execCopies||0)+1;return true};navigator.clipboard.writeText.toString().includes('copiedText')"),true,'The clipboard is stubbed before the link is clicked');
@@ -108,7 +108,7 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("!document.querySelector('[data-wincu-advanced-section] details:has(#wincu-page-advanced-title)')&&document.getElementById('wincu-page-advanced-title').tagName==='H3'&&document.getElementById('wincu-page-visualControlsEnabled').offsetParent!==null"),true,'Advanced is open like the other cards');
   assert.equal(await evaluate("[...document.querySelectorAll('button')].some(b=>/保存更改|放弃更改/.test(b.textContent))||!!document.querySelector('.wcu-footer')"),false,'No save bar');
   assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-capabilities] input[role=switch]')].map(s=>s.id+':'+s.checked)"),['wincu-page-computerUseEnabled:true','wincu-page-browserEnabled:true','wincu-page-showComposerButton:true'],'Both capabilities and the independent chat button start enabled');
-  assert.equal(await evaluate("document.querySelector('[data-wincu-browser-policy] #wincu-page-browserFirst').checked"),true);
+  assert.equal(await evaluate("!!document.getElementById('wincu-page-browserFirst')"),false,'Browser priority has no independent switch');
   assert.equal(await evaluate("document.querySelector('[data-wincu-show-composer]').getAttribute('aria-label')"),'对话时开关');
   assert.deepEqual(await evaluate("(s=>[s.value,[...s.options].map(o=>o.value+':'+o.textContent)])(document.querySelector('[data-wincu-capabilities] select#wincu-page-chatControls'))"),['on',['on:记住上次','off:每次默认关']],'The per-chat switch is enabled by default');
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-capabilities] select#wincu-page-desktopEngine')"),false,'Default control engine row stays hidden until DSH Official CUA is available or selected');
@@ -128,7 +128,7 @@ app.whenReady().then(async()=>{
   // 网页与浏览器: two boxes, each titled with what it brings. The program is
   // chosen on the first box's title line, at the right switch line; the
   // extension and remote debugging sit in the local browser's box.
-  assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-browser-policy] .wcu-lane-head')].map(h=>[...h.querySelectorAll('h4,.wcu-lane-note')].map(e=>e.textContent).join('|'))"),['本地浏览器|连接后优先使用，沿用你的登录状态','DSH 专用浏览器|使用独立配置，适合需要分开登录的任务']);
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-browser-policy] .wcu-lane-head')].map(h=>[...h.querySelectorAll('h4,.wcu-lane-note')].map(e=>e.textContent).join('|'))"),['本地浏览器|连接后优先使用，沿用现有登录状态','DSH 专用浏览器|使用独立配置，与本地浏览器分开登录']);
   assert.ok(await evaluate("!!document.querySelector('[data-wincu-dedicated-browser] .wcu-lane-head select#wincu-page-browserApp')&&!!document.querySelector('[data-wincu-dedicated-browser] #wincu-page-browserSignIn')&&!!document.querySelector('[data-wincu-personal-browser] #wincu-page-browserExtension')&&!!document.querySelector('[data-wincu-personal-browser] [data-wincu-browser-fallback] #wincu-page-browserAttachUser')"),'Each setting sits in its own browser\'s box');
   assert.ok(await evaluate("Math.abs(document.getElementById('wincu-page-browserApp').getBoundingClientRect().right-document.getElementById('wincu-page-browserSignIn').getBoundingClientRect().right)<=1"),'The program choice ends on the right switch line');
   // Self-learning: two dropdown tiles in Advanced (说了才学 by default; the
@@ -252,7 +252,7 @@ app.whenReady().then(async()=>{
   await until("window.snapshot.value.browserAttachUser===true&&window.snapshot.value.progressOverlayLocked===false");
   assert.equal(await evaluate('window.writes.length'),1,'Changes made together are saved in one host transaction');
   assert.ok(await evaluate("document.querySelector('[data-wincu-attach-notice]').textContent.includes('允许远程调试')"));
-  await until("(document.querySelector('[data-wincu-status]')?.textContent||'').includes('关闭 DSH 浏览器')");
+  await until("(document.querySelector('[data-wincu-status]')?.textContent||'').includes('DSH 专用浏览器将关闭')");
   await evaluate("document.getElementById('wincu-page-browserAttachUser').click()");
   await until("window.snapshot.value.browserAttachUser===false");
   await evaluate("document.querySelector('[data-wincu-browser-fallback] summary').click()");
@@ -261,7 +261,7 @@ app.whenReady().then(async()=>{
   await until("window.snapshot.value.progressOverlayLocked===true");
   // More options: a choice applies at once; a typed value on Enter or when its field is left.
   assert.equal(await evaluate("document.getElementById('wincu-page-progressOverlayMode').value"),'source');
-  assert.ok(await evaluate("document.getElementById('wincu-page-progressOverlayMode').textContent.includes('多耗 token')"));
+  assert.ok(await evaluate("document.getElementById('wincu-page-progressOverlayMode').textContent.includes('额外调用模型')"));
   await evaluate("window.setSelect=(key,value)=>{const element=document.getElementById('wincu-page-'+key);Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(element,value);element.dispatchEvent(new Event('change',{bubbles:true}))};window.setSelect('progressOverlayMode','summary')");
   await until("window.snapshot.value.progressOverlayMode==='summary'");
   await evaluate("window.setSelect('progressOverlayMode','source')");
@@ -290,7 +290,7 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("document.getElementById('wincu-page-toolPreset').value==='full'"),true);
   assert.equal(await evaluate("document.querySelector('[data-wincu-tools]').hidden"),true,'Custom list belongs inside the Custom preset');
   assert.deepEqual(await evaluate("[...document.getElementById('wincu-page-toolPreset').options].map(x=>x.value)"),['full','lazy','lite','custom'],'All, the default, comes first');
-  assert.equal(await evaluate("document.getElementById('wincu-page-tip-toolPreset').textContent"),'全部：一次加载全部 26 个工具（默认）。工具越少，越省上下文。','The hint names the choice, its count and its cost');
+  assert.equal(await evaluate("document.getElementById('wincu-page-tip-toolPreset').textContent"),'全部：加载全部 26 个工具（默认）。工具说明会占用对话上下文。','The hint names the choice, its count and its cost');
   assert.equal(await evaluate("document.querySelector('.wcu-vision-name .wcu-tag')?.textContent"),'实验','Local icon detection still identifies its experimental status');
   assert.equal(await evaluate("document.querySelectorAll('[data-wincu-settings] .wcu-section-head .wcu-info').length"),0,'Card titles carry no hint');
   assert.equal(await evaluate("document.getElementById('wincu-page-caps-title').textContent"),'总开关','The first card is the main switches');
@@ -299,7 +299,7 @@ app.whenReady().then(async()=>{
   await until("document.getElementById('wincu-page-tip-toolPreset').textContent.includes('12 个')&&window.snapshot.value.toolPreset==='lite'");
   await evaluate("window.setSelect('toolPreset','full')");
   await until("window.snapshot.value.toolPreset==='full'");
-  assert.equal(await evaluate("document.getElementById('wincu-page-browserFirst').checked"),true);
+  assert.equal(await evaluate("document.getElementById('wincu-page-browserEnabled').checked"),true);
   assert.equal(await evaluate("document.getElementById('wincu-page-browserVisible').checked"),true);
   // Browser choice follows the Windows default and sign-ins are not kept.
   // Turning sign-ins on shows how to sign in, where the sign-ins stay and the
@@ -315,13 +315,13 @@ app.whenReady().then(async()=>{
   // Opening Keep sign-ins expands Keep scope once; How-to & risks stays folded by default with a visible risk brief.
   assert.equal(await evaluate("document.querySelector('[data-wincu-signin-panel]').open"),true,'Keep scope auto-expands once when turning Keep sign-ins on');
   assert.equal(await evaluate("document.querySelector('[data-wincu-signin-notice]').open"),false,'How-to & risks starts folded');
-  assert.ok(await evaluate("(document.querySelector('[data-wincu-signin-risk-brief]')?.textContent||'').includes('以你的身份')"),'Collapsed usage row keeps a visible risk reminder');
+  assert.ok(await evaluate("(document.querySelector('[data-wincu-signin-risk-brief]')?.textContent||'').includes('当前账号')"),'Collapsed usage row keeps a visible risk reminder');
   await evaluate("document.querySelector('[data-wincu-signin-notice]>summary').click()");
   await until("document.querySelector('[data-wincu-signin-notice]').open");
   let notice=await readNotice();
   assert.deepEqual(notice.codes,[await evaluate('window.extensionState.profileFolder')],'The notice shows the effective profile folder supplied by the host');
   assert.equal(notice.copies,1);
-  assert.ok(notice.text.includes('登录一次')&&notice.text.includes('不代填')&&notice.text.includes('以你的身份')&&notice.text.includes('本机其他程序')&&notice.text.includes('清除数据'),'The notice says how to sign in, points to built-in clear, and names the risks');
+  assert.ok(notice.text.includes('登录一次')&&notice.text.includes('不会代填')&&notice.text.includes('当前账号')&&notice.text.includes('其他程序也可能读取')&&notice.text.includes('清除数据'),'The notice says how to sign in, points to built-in clear, and names the risks');
   assert.ok(!/inspect|remote-debugging|允许提示/.test(notice.text.replace('也不会弹出允许提示','')),'Nothing to set up in the user\'s own browser');
   assert.ok(notice.edge&&!notice.hidden,'The default browser may be Edge, so its Microsoft account sign-in is named');
   assert.ok(notice.inside&&notice.fits,'The notice fits the page');
@@ -539,7 +539,7 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("document.getElementById('wincu-page-browserPath').value"),iceweasel,'A path copied with its quotes is saved without them');
   await evaluate("window.browserCheckReply={status:200,body:{ok:true,path:"+JSON.stringify(iceweasel)+",engine:'gecko',name:'Firefox',version:'161.0',started:true,seconds:0.4,failure:null}};window.beforeBrowserCheck=window.fakeFetch;window.fakeFetch=call=>call.url==='/dsh-computer-use-win/api/browser-check'?window.browserCheckReply:window.beforeBrowserCheck(call);window.fetchCalls=[];document.querySelector('[data-wincu-browser-check]').click()");
   await until("document.querySelectorAll('[data-wincu-browser-lines] li').length===2");
-  assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-browser-lines] li')].map(li=>li.dataset.check+'|'+li.textContent)"),['success|Firefox 系浏览器：Firefox 161.0，在后台运行，没有窗口。','success|0.4 秒后就绪，DSH 可以用它。']);
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-browser-lines] li')].map(li=>li.dataset.check+'|'+li.textContent)"),['success|已识别 Firefox 161.0（Firefox 系列），仅在后台运行。','success|已就绪，启动用时 0.4 秒。']);
   assert.deepEqual(await evaluate("window.fetchCalls.filter(c=>c.url==='/dsh-computer-use-win/api/browser-check').map(c=>c.method+'|'+c.headers['x-wcu-request'])"),['POST|1'],'One check, with the plugin header');
   const customLayout=await evaluate("(()=>{document.getElementById('app').style.width='559px';const b=document.querySelector('[data-wincu-browser-custom]'),input=document.getElementById('wincu-page-browserPath'),label=b.querySelector('.wcu-item-title,label'),s=document.querySelector('[data-wincu-settings]').getBoundingClientRect(),r=b.getBoundingClientRect();return {inside:r.left>=s.left-1&&r.right<=s.right+1,fits:b.scrollWidth<=b.clientWidth+1,labelLines:label.getClientRects().length,inputWidth:Math.round(input.getBoundingClientRect().width)}})()");
   await evaluate("document.getElementById('app').style.width='';void 0");
@@ -547,18 +547,18 @@ app.whenReady().then(async()=>{
   await savePicture('settings-browser-custom.png');
   // The reasons from mcp/browser-check.mjs, in plain words; the plugin's own words in the tooltip.
   await evaluate("window.browserCheckReply={status:200,body:{ok:true,path:"+JSON.stringify(iceweasel)+",engine:'gecko',name:'Firefox',version:'161.0',started:false,failure:{reason:'policy',source:'HKLM\\\\SOFTWARE\\\\Policies\\\\Mozilla\\\\Firefox',message:'BROWSER_POLICY_BLOCKED: an enterprise policy'}}};document.querySelector('[data-wincu-browser-check]').click()");
-  await until("document.querySelector('[data-wincu-browser-lines] li[data-check=error]')?.textContent==='企业策略关掉了开发者工具，插件控制不了这个浏览器。'");
+  await until("document.querySelector('[data-wincu-browser-lines] li[data-check=error]')?.textContent==='企业策略已禁用开发者工具，DSH 无法操控此浏览器。'");
   assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-browser-lines] li')].slice(1).map(li=>li.dataset.check+'|'+(li.title||'')+'|'+li.textContent)"),
-    ['error|BROWSER_POLICY_BLOCKED: an enterprise policy|企业策略关掉了开发者工具，插件控制不了这个浏览器。','hint||策略 DisableDeveloperTools 在 HKLM\\SOFTWARE\\Policies\\Mozilla\\Firefox，在这个浏览器里打开 about:policies 可以看到。'],'The cause, then where the policy is and how to see it, each on its own line');
+    ['error|BROWSER_POLICY_BLOCKED: an enterprise policy|企业策略已禁用开发者工具，DSH 无法操控此浏览器。','hint||可在 about:policies 查看 DisableDeveloperTools 策略。来源为 HKLM\\SOFTWARE\\Policies\\Mozilla\\Firefox。'],'The cause, then where the policy is and how to see it, each on its own line');
   await evaluate("window.browserCheckReply={status:200,body:{ok:true,path:"+JSON.stringify(iceweasel)+",engine:'gecko',name:'Firefox',version:'161.0',started:false,failure:{reason:'timeout',headlessOnly:true,message:'BROWSER_TIMEOUT'}}};document.querySelector('[data-wincu-browser-check]').click()");
-  await until("document.querySelector('[data-wincu-browser-lines] li[data-check=error]')?.textContent==='20 秒内没有就绪。'");
-  assert.ok(await evaluate("document.querySelector('[data-wincu-browser-lines] li[data-check=hint]').textContent.startsWith('输出里只有 headless 那一行')"),'A timeout with only the headless line points to the policy');
-  for(const [failure,start] of [[{reason:'dll',exitCode:3221225781},'缺少 VC++ 运行库'],[{reason:'blocked'},'Windows 拒绝启动这个程序'],[{reason:'unknownEngine'},'这不是 Firefox 系或 Chromium 系浏览器']]){
+  await until("document.querySelector('[data-wincu-browser-lines] li[data-check=error]')?.textContent==='浏览器未在 20 秒内就绪。'");
+  assert.ok(await evaluate("document.querySelector('[data-wincu-browser-lines] li[data-check=hint]').textContent.startsWith('仅收到 headless 启动信息')"),'A timeout with only the headless line points to the policy');
+  for(const [failure,start] of [[{reason:'dll',exitCode:3221225781},'缺少 Visual C++ 运行库'],[{reason:'blocked'},'Windows 已阻止此程序启动'],[{reason:'unknownEngine'},'请选择基于 Chromium 或 Firefox 的浏览器']]){
     await evaluate("window.browserCheckReply={status:200,body:{ok:true,path:"+JSON.stringify(iceweasel)+",engine:null,started:false,failure:"+JSON.stringify(failure)+"}};document.querySelector('[data-wincu-browser-check]').click()");
     await until("(document.querySelector('[data-wincu-browser-lines] li[data-check=error]')?.textContent||'').startsWith("+JSON.stringify(start)+")");
   }
   await evaluate("window.browserCheckReply={status:500,body:{ok:false}};document.querySelector('[data-wincu-browser-check]').click()");
-  await until("document.querySelector('[data-wincu-browser-result=failed]')?.textContent==='检查没有完成，请重试。'");
+  await until("document.querySelector('[data-wincu-browser-result=failed]')?.textContent==='检测未完成，请重试。'");
   // An older check finishes after the new path. Its result cannot replace the current one.
   await evaluate("window.browserCheckReply=new Promise(resolve=>window.finishOldBrowserCheck=resolve);window.fetchCalls=[];document.querySelector('[data-wincu-browser-check]').click()");
   await until("window.fetchCalls.some(c=>c.url.endsWith('/browser-check'))");
@@ -597,12 +597,12 @@ app.whenReady().then(async()=>{
   const guide=await evaluate("(g=>({codes:[...document.querySelectorAll('[data-wincu-extension-local]>ol code')].map(c=>c.textContent),prompt:document.querySelector('[data-wincu-ask-dsh=extension-local] code').textContent,localOpen:document.querySelector('[data-wincu-browser-fallback]').open,text:document.querySelector('[data-wincu-browser-fallback]').innerText,fold:g.querySelector('[data-wincu-extension-fold]').textContent,choices:[...g.querySelectorAll('.wcu-segment label')].map(l=>l.textContent),install:!!document.querySelector('[data-wincu-extension-install]')}))(document.querySelector('[data-wincu-extension-guide]'))");
   assert.deepEqual(guide.codes,['edge://extensions',folder],'The address to paste, then the folder to choose');
   assert.ok(guide.localOpen&&guide.prompt.includes(folder)&&guide.prompt.includes('“加载解压缩的扩展”'),'The sentence for DSH names the folder and Edge\'s button');
-  assert.ok(guide.text.includes('打开“开发人员模式”，再点“加载解压缩的扩展”。')&&guide.text.includes(zh.extensionRisk3),'Edge\'s words, and its startup prompt');
+  assert.ok(guide.text.includes('开启“开发人员模式”，点击“加载解压缩的扩展”。')&&guide.text.includes(zh.extensionRisk3),'Edge\'s words, and its startup prompt');
   assert.deepEqual(guide.choices,['Edge','Chrome'],'Both installed browsers can be chosen');
   assert.equal(guide.fold,'折叠'); assert.equal(guide.install,false,'Install hides while its steps are open');
   await evaluate("document.querySelector('[data-wincu-extension-guide] input[value=chrome]').click()");
   await until("!!document.querySelector('[data-wincu-extension-guide=chrome]')");
-  assert.ok(await evaluate("(g=>g.textContent.includes('chrome://extensions')&&g.textContent.includes('打开“开发者模式”，再点“加载未打包的扩展程序”。')&&!g.textContent.includes('Edge 启动时'))(document.querySelector('[data-wincu-browser-fallback]'))"),'Chrome\'s address and words');
+  assert.ok(await evaluate("(g=>g.textContent.includes('chrome://extensions')&&g.textContent.includes('开启“开发者模式”，点击“加载未打包的扩展程序”。')&&!g.textContent.includes('Edge 启动时'))(document.querySelector('[data-wincu-browser-fallback]'))"),'Chrome\'s address and words');
   const guideLayout=await evaluate("(()=>{document.getElementById('app').style.width='559px';const g=document.querySelector('[data-wincu-extension-guide]'),head=g.querySelector('.wcu-guide-head'),s=document.querySelector('[data-wincu-settings]').getBoundingClientRect(),r=g.getBoundingClientRect(),tops=[...head.children].map(c=>Math.round(c.getBoundingClientRect().top+c.getBoundingClientRect().height/2));return {inside:r.left>=s.left-1&&r.right<=s.right+1,fits:g.scrollWidth<=g.clientWidth+1,headLine:Math.max(...tops)-Math.min(...tops)<=2,titleLines:head.querySelector('strong').getClientRects().length}})()");
   await evaluate("document.getElementById('app').style.width='';void 0");
   assert.ok(guideLayout.inside&&guideLayout.fits&&guideLayout.headLine&&guideLayout.titleLines===1,'At 559 px the steps fit and their title, browser choice and Collapse share one line: '+JSON.stringify(guideLayout));
@@ -658,7 +658,7 @@ app.whenReady().then(async()=>{
   await until("!document.querySelector('[data-wincu-extension-guide]')");
   await evaluate("window.extensionState.browsers[0].inProfile={installed:true,enabled:true};void 0");
   await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionSeen'");
-  assert.equal(await evaluate("document.getElementById('wincu-page-tip-extension-closed').textContent"),'扩展已装好。打开安装扩展的 Edge 配置，扩展会尝试自动连接。');
+  assert.equal(await evaluate("document.getElementById('wincu-page-tip-extension-closed').textContent"),'请打开已安装扩展的 Edge 用户配置，扩展会自动尝试连接。');
   await evaluate("document.querySelector('[data-wincu-extension-install]').click()");
   await until("document.querySelector('[data-wincu-extension-guide=edge]')?.dataset.wincuExtensionWay==='connect'");
   assert.ok(await evaluate("document.querySelector('[data-wincu-extension-guide]').textContent.includes('允许 DSH 控制这个浏览器')"),'Installed copies get reconnection steps');
@@ -680,7 +680,7 @@ app.whenReady().then(async()=>{
   await evaluate("window.storeOpenStatus=503;document.querySelector('[data-wincu-open-extension-store]').click()");
   await until("document.querySelector('[data-wincu-store-error]')&&document.querySelector('[data-wincu-store-address]').open");
   await evaluate("window.storeOpenStatus=200;void 0");
-  assert.ok(storeGuide.text.includes('点“添加至 Chrome”，再在弹出的提示里点“添加扩展”。')&&storeGuide.text.includes(zh.extensionAllowOtherStores)&&storeGuide.text.includes(zh.extensionRisk1)&&!storeGuide.text.includes('开发人员模式')&&!storeGuide.text.includes(folder),'Store installation asks for Edge and tab permissions and hides local steps');
+  assert.ok(storeGuide.text.includes('点击“添加至 Chrome”，在弹窗中选择“添加扩展”。')&&storeGuide.text.includes(zh.extensionAllowOtherStores)&&storeGuide.text.includes(zh.extensionRisk1)&&!storeGuide.text.includes('开发人员模式')&&!storeGuide.text.includes(folder),'Store installation asks for Edge and tab permissions and hides local steps');
   assert.equal(await evaluate("document.querySelector('[data-wincu-browser-fallback]').open"),false,'Opening the store failing does not switch the user to the local path');
   assert.equal(await evaluate("document.querySelector('[data-wincu-extension-local] ol').offsetParent"),null,'Local instructions are hidden until explicitly chosen');
   await evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.copiedText=text}}});void 0");
@@ -947,7 +947,7 @@ app.whenReady().then(async()=>{
   // modern host lists changed fields in its user layer; the legacy one compares.
   {
     const modern=(process.env.WCU_SETTINGS_TEST_API||'modern')==='modern';
-    await evaluate("window.beforeReset=window.snapshot;window.writes=[];window.snapshot={...window.snapshot,value:{...window.snapshot.value,browserFirst:false,previewToken:7},revision:window.snapshot.revision+1};"+
+    await evaluate("window.beforeReset=window.snapshot;window.writes=[];window.snapshot={...window.snapshot,value:{...window.snapshot.value,browserVisible:false,previewToken:7},revision:window.snapshot.revision+1};"+
       (modern?"window.describeBeforeReset=window.ctx.configForms.describe;window.ctx.configForms.describe=()=>({...window.describeBeforeReset(),namespace:()=>({user:{...window.snapshot.value}})});":"")+
       "for(const fn of window.listeners)fn()");
     await until("!!document.querySelector('[data-wincu-reset]')&&!document.querySelector('[data-wincu-reset]').disabled");
@@ -955,20 +955,20 @@ app.whenReady().then(async()=>{
     assert.equal(await evaluate("document.querySelector('[data-wincu-reset]').textContent"),'恢复默认设置');
     await evaluate("document.querySelector('[data-wincu-reset]').click()");
     await until("!!document.querySelector('[data-wincu-reset-confirm]')");
-    assert.equal(await evaluate("document.querySelector('[data-wincu-reset-row]').textContent"),'把改过的设置都恢复成默认值？恢复取消');
+    assert.equal(await evaluate("document.querySelector('[data-wincu-reset-row]').textContent"),'将已修改的选项恢复为默认值？恢复取消');
     await evaluate("document.querySelector('[data-wincu-reset-cancel]').click()");
     await until("!!document.querySelector('[data-wincu-reset]')");
     assert.equal(await evaluate("window.writes.length"),0,'Cancel clears nothing');
     await evaluate("document.querySelector('[data-wincu-reset]').click()");
     await until("!!document.querySelector('[data-wincu-reset-confirm]')");
     await evaluate("document.querySelector('[data-wincu-reset-confirm]').click()");
-    await until("!('browserFirst' in window.snapshot.value)&&window.snapshot.value.previewToken===7&&document.querySelector('[data-wincu-status]')?.textContent==='已恢复默认设置'");
+    await until("!('browserVisible' in window.snapshot.value)&&window.snapshot.value.previewToken===7&&document.querySelector('[data-wincu-status]')?.textContent==='已恢复默认设置'");
     const resetOps=await evaluate("window.writes.flat()");
-    assert.ok(resetOps.length>0&&resetOps.every(op=>op.op==='unset')&&resetOps.some(op=>op.path[0]==='browserFirst')&&!resetOps.some(op=>op.path[0]==='previewToken'),'Restore defaults clears the changed fields instead of writing defaults back, and leaves the preview token alone');
+    assert.ok(resetOps.length>0&&resetOps.every(op=>op.op==='unset')&&resetOps.some(op=>op.path[0]==='browserVisible')&&!resetOps.some(op=>op.path[0]==='previewToken'),'Restore defaults clears the changed fields instead of writing defaults back, and leaves the preview token alone');
     if(modern)assert.ok(await evaluate("Object.keys(window.snapshot.value).every(key=>['resumeToken','previewToken','progressPreviewToken'].includes(key))"),'With a layered host every changed field is cleared; only the action tokens stay');
-    assert.ok(await evaluate("document.querySelector('[data-wincu-reset]').disabled&&document.querySelector('[data-wincu-reset]').title==='现在都是默认设置'&&document.getElementById('wincu-page-browserFirst').checked"),'After restoring, the page shows the defaults and the button rests');
+    assert.ok(await evaluate("document.querySelector('[data-wincu-reset]').disabled&&document.querySelector('[data-wincu-reset]').title==='现在都是默认设置'&&document.getElementById('wincu-page-browserVisible').checked"),'After restoring, the page shows the defaults and the button rests');
     await evaluate((modern?"window.ctx.configForms.describe=window.describeBeforeReset;":"")+"window.snapshot={...window.beforeReset,revision:window.snapshot.revision+1};window.writes=[];for(const fn of window.listeners)fn()");
-    await until("document.getElementById('wincu-page-browserFirst').checked===(window.snapshot.value.browserFirst!==false)");
+    await until("document.getElementById('wincu-page-browserVisible').checked===(window.snapshot.value.browserVisible!==false)");
   }
   // Route A optional multi-harness setup guide: read-only GET on open (0 POST),
   // Single-package read-only multi-harness guide: expanding fires ZERO network requests,
@@ -988,13 +988,16 @@ app.whenReady().then(async()=>{
     assert.equal(await evaluate("!!document.querySelector('[data-wincu-harness-kit-download]')"),false,'No second-package download button exists in single-package mode');
     assert.equal(await evaluate("!!document.querySelector('[data-wincu-other-clients]')"),true,'Other AI clients sits in its own bottom card');
     assert.equal(await evaluate("document.querySelector('[data-wincu-other-principle]')?.textContent?.includes('MCP')"),true,'Other AI clients card explains standard MCP universality beyond 22 presets');
-    assert.deepEqual(JSON.parse(await evaluate("JSON.stringify([...document.querySelectorAll('[data-wincu-client-chip]')].map(b=>b.dataset.wincuClientChip+':'+b.getAttribute('aria-pressed')))")),['antigravity:true','openclaw:false','cursor:false','workbuddy:false','trae:false','qoder:false'],'Quick client chips lead with Antigravity selected by default');
+    assert.deepEqual(JSON.parse(await evaluate("JSON.stringify([...document.querySelectorAll('[data-wincu-client-chip]')].map(b=>b.dataset.wincuClientChip+':'+b.getAttribute('aria-pressed')))")),['antigravity:true','openclaw:false','cursor:false','workbuddy:false'],'Quick client chips lead with Antigravity selected by default');
+    assert.ok(await evaluate("!!document.querySelector('.wcu-client-chips .wcu-client-more select')"),'More is part of the same chooser');
     assert.equal(await evaluate("document.querySelectorAll('[data-wincu-harness-kit-select] option').length"),22,'Selector lists all 22 curated harnesses');
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-select]').value"),'antigravity','Antigravity is selected first by default');
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-manual]').textContent.includes('npm install -g dsh-computer-use-win')&&!document.querySelector('[data-wincu-harness-kit-manual]').textContent.includes('dsh-computer-use-win-harnesses')"),true,'Manual guide shows single-package install command only');
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('Antigravity')&&document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('wcu-install install antigravity --dry-run --json')&&!document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('dsh-computer-use-win-harnesses')"),true,'Default prompt targets Antigravity with --dry-run --json and single package');
     await evaluate("document.querySelector('[data-wincu-client-chip=\"workbuddy\"]').click()");
     await until("document.querySelector('[data-wincu-harness-kit-select]').value==='workbuddy'&&document.querySelector('[data-wincu-client-chip=\"workbuddy\"]').getAttribute('aria-pressed')==='true'");
+    await evaluate("(()=>{const sel=document.querySelector('[data-wincu-harness-kit-select]');sel.value='qoder';sel.dispatchEvent(new Event('change',{bubbles:true}));})()");
+    await until("document.querySelector('.wcu-client-chip[aria-pressed=true]')?.dataset.wincuClientChip==='qoder'&&document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('Qoder')");
     await evaluate("(()=>{const sel=document.querySelector('[data-wincu-harness-kit-select]');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(sel,'cursor');sel.dispatchEvent(new Event('change',{bubbles:true}));})()");
     await until("document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('Cursor')&&document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('wcu-install install cursor --dry-run --json')");
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-manual]').textContent.includes('wcu-install install cursor --dry-run --json')"),true,'Manual dry-run command updates with selected client');
@@ -1044,25 +1047,25 @@ app.whenReady().then(async()=>{
   // Hints open above their icon: a pointer of any size hangs below and to the
   // right of its tip. The pointer can rest on an open hint, a click keeps it
   // open after the pointer leaves, and Escape closes it.
-  const hint=()=>evaluate("(()=>{const icon=document.getElementById('wincu-page-browserFirst').closest('[data-wincu-browser-first-row]').querySelector('.wcu-info'),tip=icon.querySelector('.wcu-tip'),a=icon.getBoundingClientRect(),b=tip.getBoundingClientRect();return {x:Math.round(a.x+a.width/2),y:Math.round(a.y+a.height/2),open:tip.matches(':popover-open'),above:b.bottom<=a.top,tipX:Math.round(b.x+b.width/2),tipY:Math.round(b.y+b.height/2),switchOn:document.getElementById('wincu-page-browserFirst').checked}})()");
+  const hint=()=>evaluate("(()=>{const icon=document.getElementById('wincu-page-browserVisible').closest('.wcu-item').querySelector('.wcu-info'),tip=icon.querySelector('.wcu-tip'),a=icon.getBoundingClientRect(),b=tip.getBoundingClientRect();return {x:Math.round(a.x+a.width/2),y:Math.round(a.y+a.height/2),open:tip.matches(':popover-open'),above:b.bottom<=a.top,tipX:Math.round(b.x+b.width/2),tipY:Math.round(b.y+b.height/2),switchOn:document.getElementById('wincu-page-browserVisible').checked}})()");
   const pointer=(type,{x,y})=>win.webContents.sendInputEvent({type,x,y,button:'left',clickCount:1});
-  await evaluate("document.getElementById('wincu-page-browserFirst').closest('[data-wincu-browser-first-row]').scrollIntoView({block:'center'})");
+  await evaluate("document.getElementById('wincu-page-browserVisible').closest('.wcu-item').scrollIntoView({block:'center'})");
   const icon=await hint();
   pointer('mouseMove',icon);
-  await until("document.getElementById('wincu-page-browserFirst').closest('[data-wincu-browser-first-row]').querySelector('.wcu-tip').matches(':popover-open')");
+  await until("document.getElementById('wincu-page-browserVisible').closest('.wcu-item').querySelector('.wcu-tip').matches(':popover-open')");
   const opened=await hint();
   assert.ok(opened.above,'A hint must open above its icon, where the pointer does not cover it');
   pointer('mouseMove',{x:opened.tipX,y:opened.tipY});
   await new Promise(r=>setTimeout(r,500));
   assert.equal((await hint()).open,true,'The pointer can rest on an open hint');
   pointer('mouseMove',{x:2,y:2});
-  await until("!document.getElementById('wincu-page-browserFirst').closest('[data-wincu-browser-first-row]').querySelector('.wcu-tip').matches(':popover-open')");
+  await until("!document.getElementById('wincu-page-browserVisible').closest('.wcu-item').querySelector('.wcu-tip').matches(':popover-open')");
   pointer('mouseDown',icon);pointer('mouseUp',icon);pointer('mouseMove',{x:2,y:2});
   await new Promise(r=>setTimeout(r,500));
   const pinned=await hint();
   assert.ok(pinned.open&&pinned.switchOn,'A clicked hint stays open and leaves its switch alone');
   win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
-  await until("!document.getElementById('wincu-page-browserFirst').closest('[data-wincu-browser-first-row]').querySelector('.wcu-tip').matches(':popover-open')");
+  await until("!document.getElementById('wincu-page-browserVisible').closest('.wcu-item').querySelector('.wcu-tip').matches(':popover-open')");
   assert.equal(await evaluate('window.page.entry.label()'),'电脑操控');
   assert.equal(await evaluate('window.dictionary.en.nav'),'Computer Use','The English tab keeps its name');
   // DSH draws a gear for plugin sections. Only this section's nav button swaps it for the mouse.
@@ -1271,8 +1274,7 @@ app.whenReady().then(async()=>{
     assert.ok(ratios.every(r=>r>=4.5),'Dialog action contrast in both themes '+JSON.stringify(ratios));
   };
   // Scheme B (1-click update): clicking Update once starts immediately without a
-  // second confirmation menu, and surfaces the blue Auto-update CTA inside the
-  // progress card and completion dialog whenever auto-update is off.
+  // second confirmation menu. Progress offers a button and completion a checkbox.
   const measureGuide=async scopeSelector=>evaluate(`(()=>{
     const probe=()=>{
       const scope=document.querySelector(${JSON.stringify(scopeSelector)});
@@ -1343,13 +1345,17 @@ app.whenReady().then(async()=>{
   await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='manual'&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]')");
   assert.equal(await evaluate("document.activeElement===document.querySelector('[data-wincu-update-dialog] .wcu-dialog-actions button')"),true,'Safe dismiss button keeps initial focus');
   await checkDialogAction();
-  const dialogGuide=await measureGuide('[data-wincu-update-dialog]');
-  for(const theme of ['light','dark']){
-    assert.ok(dialogGuide[theme].present&&dialogGuide[theme].noOverflow&&dialogGuide[theme].btnContrast>=4.5,JSON.stringify(dialogGuide));
-    assert.equal(dialogGuide[theme].btnBg,updateVisual[theme].btnBg,'Completion-dialog Auto-update CTA uses the same blue surface as Update');
-    assert.equal(dialogGuide[theme].btnColor,updateVisual[theme].btnColor);
-    assert.equal(dialogGuide[theme].btnBorder,updateVisual[theme].btnBorder);
-  }
+  const dialogCheck=await evaluate(`(()=>{
+    const box=document.querySelector('[data-wincu-update-dialog] input[data-wincu-auto-update-toggle]');
+    const footer=box.closest('.wcu-update-dialog-footer');
+    const probe=()=>window.__wcuRatio(getComputedStyle(box.parentElement).color,getComputedStyle(box.closest('dialog')).backgroundColor);
+    const light=probe();
+    document.body.setAttribute('data-ds-dark-theme','');
+    const dark=probe();
+    document.body.removeAttribute('data-ds-dark-theme');
+    return {light,dark,unchecked:!box.checked, fits:footer.scrollWidth<=footer.clientWidth+1};
+  })()`);
+  assert.ok(dialogCheck.unchecked&&dialogCheck.fits&&dialogCheck.light>=4.5&&dialogCheck.dark>=4.5,JSON.stringify(dialogCheck));
   await savePicture('update-dialog-auto-guide.png');
   await evaluate("document.body.setAttribute('data-ds-dark-theme','');document.body.style.background='#1c1d20';document.body.style.color='#f9fafb';void 0");
   await savePicture('update-dialog-auto-guide-dark.png');
@@ -1375,17 +1381,17 @@ app.whenReady().then(async()=>{
   await evaluate("document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]').click()");
   await until("window.snapshot.value.updateCheck===true&&window.snapshot.value.autoUpdate===true&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-enabled]')");
   assert.equal(await evaluate("document.querySelector('[data-wincu-update-dialog]')?.open===true"),true,'Enabling auto-update leaves the completion dialog open');
+  await evaluate("document.querySelector('[data-wincu-update-dialog] input[data-wincu-auto-update-toggle]:checked').click()");
+  await until("window.snapshot.value.autoUpdate===false&&window.snapshot.value.updateCheck===true&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]')");
   await evaluate("document.querySelector('[data-wincu-update-dialog] button').click()");
   await until("!document.querySelector('[data-wincu-update-dialog]')");
-  // Restore autoUpdate off and verify user focus on guide button is preserved across checking -> manual.
-  await evaluate("document.getElementById('wincu-page-autoUpdate').click()");
-  await until("window.snapshot.value.autoUpdate===false");
+  // Preserve checkbox focus across checking -> manual.
   await evaluate("window.__wcuUpdateTest.reset();const inner=window.fakeUpdate({installed:window.V,latest:window.bump(window.V),operations:[{state:'succeeded',installedVersion:window.bump(window.V)}]});window.restartProbeGate=new Promise(r=>{window.releaseRestartProbe=r;});window.fakeFetch=async call=>{if(call.url==='/dsh-computer-use-win/api/restart')await window.restartProbeGate;return inner(call);};window.__wcuUpdateTest.check();void 0");
   await confirmUpdate();
   await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='checking'&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]')");
   await evaluate("document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]').focus();window.releaseRestartProbe();void 0");
   await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='manual'");
-  assert.equal(await evaluate("document.activeElement.matches('[data-wincu-enable-auto-update]')"),true,'Transitioning checking->manual must not steal focus from the guide button');
+  assert.equal(await evaluate("document.activeElement.matches('[data-wincu-enable-auto-update]')"),true,'Transitioning checking->manual must not steal focus from the checkbox');
   await evaluate("document.querySelector('[data-wincu-update-dialog] button').click()");
   await until("!document.querySelector('[data-wincu-update-dialog]')");
   // 4) R2 concurrency regressions:
@@ -1414,16 +1420,26 @@ app.whenReady().then(async()=>{
   await evaluate("window.saveGate=null;window.releaseSave();void 0");
   await until("window.snapshot.value.autoUpdate===true&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-enabled]')&&!document.querySelector('[data-wincu-update-restart-now]').disabled");
   // 4d) Restore defaults involving autoUpdate locks Restart immediately while queued behind an unrelated save and throughout reset execution.
-  await evaluate("window.beforeReset4d=window.snapshot;window.saveResolvers=[];window.saveGates=[new Promise(r=>window.saveResolvers.push(r)),new Promise(r=>window.saveResolvers.push(r))];document.getElementById('wincu-page-browserFirst').click();void 0");
+  await evaluate("window.beforeReset4d=window.snapshot;window.saveResolvers=[];window.saveGates=[new Promise(r=>window.saveResolvers.push(r)),new Promise(r=>window.saveResolvers.push(r))];document.getElementById('wincu-page-browserVisible').click();void 0");
   await until("document.querySelector('[data-wincu-status=saving]')!==null");
   assert.equal(await evaluate("document.querySelector('[data-wincu-update-restart-now]')?.disabled"),false,'Unrelated save alone must not block Restart');
+  assert.ok(await evaluate(`(()=>{
+    const now=document.querySelector('[data-wincu-update-restart-now]');
+    const later=now.previousElementSibling;
+    const box=document.querySelector('[data-wincu-update-dialog] input[data-wincu-auto-update-toggle]');
+    const style=getComputedStyle(now),other=getComputedStyle(later);
+    return later.textContent==='稍后再说'&&now.textContent==='立即重启'&&box.checked&&
+      style.backgroundColor===other.backgroundColor&&style.color===other.color&&
+      Math.abs(now.getBoundingClientRect().top-later.getBoundingClientRect().top)<1&&
+      Math.abs(box.getBoundingClientRect().top+box.offsetHeight/2-now.getBoundingClientRect().top-now.offsetHeight/2)<2;
+  })()`),'Recommended auto-update and the two neutral restart actions share one row');
   await evaluate("document.querySelector('[data-wincu-reset]').click();void 0");
   await until("!!document.querySelector('[data-wincu-reset-confirm]')");
   await evaluate("document.querySelector('[data-wincu-reset-confirm]').click();void 0");
   await until("document.querySelector('[data-wincu-update-restart-now]')?.disabled===true");
   assert.equal(await evaluate("window.snapshot.value.autoUpdate"),true,'Restart is locked before the unrelated save finishes and before reset runs');
   await evaluate("window.saveResolvers[0]();void 0");
-  await until("window.snapshot.value.browserFirst===false");
+  await until("window.snapshot.value.browserVisible===false");
   assert.equal(await evaluate("document.querySelector('[data-wincu-update-restart-now]')?.disabled"),true,'Restart remains locked while reset executes');
   await evaluate("window.saveResolvers[1]();window.saveGates=null;void 0");
   await until("!('autoUpdate' in window.snapshot.value)&&!document.querySelector('[data-wincu-update-restart-now]').disabled");
@@ -1448,8 +1464,6 @@ app.whenReady().then(async()=>{
   await evaluate("document.querySelector('[data-wincu-note-toggle]').click()");
   await until("window.snapshot.value.communityNote==='full'&&document.querySelector('[data-wincu-community]').textContent.includes('您来许愿，我来实现')");
   assert.equal(await evaluate("document.querySelector('[data-wincu-community] [data-wincu-note-toggle]')?.textContent"),'折叠');
-  await evaluate("document.getElementById('wincu-page-browserFirst').click()");
-  await until("window.snapshot.value.browserFirst===false");
   await evaluate("document.getElementById('wincu-page-browserVisible').click()");
   await until("window.snapshot.value.browserVisible===false");
   await evaluate("window.renderPage('en')");
@@ -1698,7 +1712,7 @@ app.whenReady().then(async()=>{
   await savePicture('update-available.png');
   await evaluate("window.__wcuUpdateWaitMs=200;void 0");
   await confirmUpdate();
-  await until("document.querySelector('[data-wincu-update-note=busy]')?.textContent.includes('另一次更新还在进行')&&"+updateText+".includes('更新中')");
+  await until("document.querySelector('[data-wincu-update-note=busy]')?.textContent.includes('已有更新正在进行')&&"+updateText+".includes('更新中')");
   await savePicture('update-busy-waiting.png');
   await evaluate("window.fakeFetch=window.fakeUpdate({installed:window.V,latest:window.bump(window.V),operations:[{state:'succeeded',installedVersion:window.bump(window.V)}]});void 0");
   await until("document.querySelector('[data-wincu-update]')?.dataset.wincuUpdate==='updated'");
@@ -1762,7 +1776,7 @@ app.whenReady().then(async()=>{
   await until("!!document.querySelector('[data-wincu-update-now]')");
   await confirmUpdate();
   await until("document.querySelector('[data-wincu-update]')?.dataset.wincuUpdate==='failed'");
-  assert.ok(await evaluate(noteText+".includes('装上的不是新版本')"));
+  assert.ok(await evaluate(noteText+".includes('安装的版本与目标版本不符')"));
   // A lost operation is checked against the versions before any second POST.
   await recheck("window.fakeUpdate({installed:window.V,latest:window.bump(window.V),lost:true})");
   await until("!!document.querySelector('[data-wincu-update-now]')");
@@ -1777,8 +1791,8 @@ app.whenReady().then(async()=>{
   await until("!!document.querySelector('[data-wincu-update-now]')");
   await confirmUpdate();
   await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='restart'");
-  assert.ok(await evaluate("document.querySelector('[data-wincu-update-dialog]').textContent.includes('重启会中断正在进行的任务')"));
-  assert.equal(await evaluate("document.activeElement.textContent"),'稍后','A stray Enter must not restart DSH');
+  assert.ok(await evaluate("document.querySelector('[data-wincu-update-dialog]').textContent.includes('重启会中断正在运行的任务')"));
+  assert.equal(await evaluate("document.activeElement.textContent"),'稍后再说','A stray Enter must not restart DSH');
   assert.equal(await evaluate(noteText),'');
   await savePicture('update-dialog-restart.png');
   // A scheduled version check must not overwrite the verified install with a
@@ -1820,7 +1834,7 @@ app.whenReady().then(async()=>{
   await until("window.fetchCalls.some(c=>c.method==='POST'&&c.url==='/dsh-computer-use-win/api/restart')");
   // Still open after the wait: DSH did not restart, and the dialog says how to by hand.
   await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='failed'");
-  assert.ok(await evaluate("document.querySelector('[data-wincu-update-dialog]').textContent.includes('DSH 没有重启')&&document.querySelector('[data-wincu-update-dialog]').textContent.includes('托盘')"));
+  assert.ok(await evaluate("document.querySelector('[data-wincu-update-dialog]').textContent.includes('DSH 未能自动重启')&&document.querySelector('[data-wincu-update-dialog]').textContent.includes('托盘')"));
   await evaluate("document.querySelector('[data-wincu-update-dialog] button').click()");
   await until("!document.querySelector('[data-wincu-update-dialog]')");
   // Restart now: the plugin's own route restarts DSH Desktop, and the dialog
@@ -1832,7 +1846,7 @@ app.whenReady().then(async()=>{
   await evaluate("window.__wcuRestartWaitMs=60000;document.querySelector('[data-wincu-update-restart-now]').click()");
   await until("window.fetchCalls.some(c=>c.method==='POST'&&c.url==='/dsh-computer-use-win/api/restart'&&c.headers['x-wcu-request']==='1')");
   await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='restarting'");
-  assert.ok(await evaluate("document.querySelector('[data-wincu-update-dialog]').textContent.includes('稍后会自动重新打开')"));
+  assert.ok(await evaluate("document.querySelector('[data-wincu-update-dialog]').textContent.includes('随后将自动重启')"));
   // While restarting, the guide CTA is disabled and clicking it issues no settings writes.
   assert.equal(await evaluate("(()=>{const before=window.writes.length,b=document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]');b?.click();return Boolean(b?.disabled)&&window.writes.length===before;})()"),true,'Restarting disables the auto-update CTA');
   await savePicture('update-dialog-restarting.png');
@@ -1881,7 +1895,7 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("document.querySelector('[data-wincu-update-stage] [role=progressbar]').getAttribute('aria-valuenow')"),'75','The bar shows the bytes');
   await savePicture('update-progress-download.png');
   await until("!!document.querySelector('[data-wincu-update-stage=install]')");
-  assert.ok(await evaluate("(b=>b.disabled&&b.title.includes('不能停止'))(document.querySelector('[data-wincu-update-stop]'))"),'Stop is unavailable while pnpm replaces the files, and says why');
+  assert.ok(await evaluate("(b=>b.disabled&&b.title.includes('暂时无法停止更新'))(document.querySelector('[data-wincu-update-stop]'))"),'Stop is unavailable while pnpm replaces the files, and says why');
   assert.ok(await evaluate("document.querySelector('[data-wincu-update-stage=install]').textContent.startsWith('正在安装')"));
   await savePicture('update-progress-install.png');
   await until("document.querySelector('[data-wincu-update]')?.dataset.wincuUpdate==='updated'");
@@ -1895,7 +1909,7 @@ app.whenReady().then(async()=>{
   await confirmUpdate();
   await until("!!document.querySelector('[data-wincu-update-stage=download] [data-wincu-update-stop]:not(:disabled)')");
   await evaluate("document.querySelector('[data-wincu-update-stop]').click()");
-  await until("document.querySelector('[data-wincu-update-note=stopped]')?.textContent==='已停止更新，插件还是 v'+window.V+'。'&&!!document.querySelector('[data-wincu-update-now]')");
+  await until("document.querySelector('[data-wincu-update-note=stopped]')?.textContent==='已停止更新，当前版本为 v'+window.V+'。'&&!!document.querySelector('[data-wincu-update-now]')");
   assert.equal(await evaluate("window.updater.o.cancels"),2,'The cancel is sent again once the plugin can take it');
   assert.equal(await evaluate("window.__wcuUpdateTest.state().failure"),null,'A stop is not a failure');
   await savePicture('update-stopped.png');
@@ -1906,7 +1920,7 @@ app.whenReady().then(async()=>{
   await confirmUpdate();
   await until("!!document.querySelector('[data-wincu-update-stage=download] [data-wincu-update-stop]:not(:disabled)')");
   await evaluate("document.querySelector('[data-wincu-update-stop]').click()");
-  await until("document.querySelector('[data-wincu-update-stop-late]')?.textContent.startsWith('已经开始安装')");
+  await until("document.querySelector('[data-wincu-update-stop-late]')?.textContent.startsWith('安装已开始')");
   await until("document.querySelector('[data-wincu-update]')?.dataset.wincuUpdate==='updated'");
   await evaluate("document.querySelector('[data-wincu-update-dialog] button')?.click()");
   assert.equal(await evaluate("window.updater.o.cancels??0"),0,'No cancel is sent once the swap began');
@@ -1927,7 +1941,7 @@ app.whenReady().then(async()=>{
   await until("!!document.querySelector('[data-wincu-update-now]')");
   await evaluate("window.fetchCalls=[];void 0");
   await confirmUpdate();
-  await until("document.querySelector('[data-wincu-update-failure=UPDATE_LOCKED]')?.textContent.startsWith('插件的文件夹正被别的程序占用')&&!!document.querySelector('[data-wincu-update-retry]')");
+  await until("document.querySelector('[data-wincu-update-failure=UPDATE_LOCKED]')?.textContent.startsWith('插件目录被占用')&&!!document.querySelector('[data-wincu-update-retry]')");
   assert.equal(await evaluate(posts+".length"),0,'A held plugin folder starts no update');
   await savePicture('update-locked.png');
   // An update that fails: one plain sentence with the upgrade steps, pnpm's
@@ -1936,14 +1950,14 @@ app.whenReady().then(async()=>{
   await until("!!document.querySelector('[data-wincu-update-now]')");
   await confirmUpdate();
   await until("document.querySelector('[data-wincu-update-failure=NPM_INSTALL_FAILED]')?.title==='ERR_PNPM_FETCH_404'&&!!document.querySelector('[data-wincu-update-retry]')");
-  assert.ok(await evaluate(noteText+".startsWith('可以稍后重试')&&!!document.querySelector('[data-wincu-update-note=failed] a[href*=\"#12-\"]')"),'The note links the upgrade steps');
+  assert.ok(await evaluate(noteText+".startsWith('请稍后重试')&&!!document.querySelector('[data-wincu-update-note=failed] a[href*=\"#12-\"]')"),'The note links the upgrade steps');
   await savePicture('update-failed.png');
   // A failure that left the profile without the plugin: the page says how to
   // get it back, and offers no retry that cannot help.
   await recheck("window.updater=window.fakeUpdate({ready:'free',removeOnFailure:true,installed:window.V,latest:window.bump(window.V),operations:[{state:'failed',failure:{code:'NPM_INSTALL_FAILED',message:'EPERM',retryable:true}}]})");
   await until("!!document.querySelector('[data-wincu-update-now]')");
   await confirmUpdate();
-  await until("document.querySelector('[data-wincu-update-failure=PLUGIN_REMOVED]')?.textContent.startsWith('这次没有更新成功，插件也不在 DSH 里了')");
+  await until("document.querySelector('[data-wincu-update-failure=PLUGIN_REMOVED]')?.textContent.startsWith('更新失败，DSH 中已找不到此插件')");
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-update-retry]')"),false);
   assert.equal(await evaluate("window.marketAsked===true"),false,'No update step asked the plugin market');
   // Updates, the last card: Auto-check on and Auto-update off unless the user
@@ -2012,7 +2026,7 @@ app.whenReady().then(async()=>{
   // its folder alone, this page waits, and that update finishes this one.
   await evaluate("window.__wcuUpdateWaitMs=200;void 0");
   await startup("window.fakeUpdate({installed:window.V,latest:window.bump(window.V),ready:'busy',busy:true,operations:[]})");
-  await until("document.querySelector('[data-wincu-update-note=busy]')?.textContent.includes('另一次更新还在进行')");
+  await until("document.querySelector('[data-wincu-update-note=busy]')?.textContent.includes('已有更新正在进行')");
   assert.equal(await evaluate("window.fakeFetch.o.readyCalls"),1);
   await evaluate("window.fakeFetch=window.fakeUpdate({installed:window.bump(window.V),latest:window.bump(window.V),operations:[]});void 0");
   await until("window.startupDone&&window.__wcuUpdateTest.state().phase==='updated'");
@@ -2105,7 +2119,7 @@ app.whenReady().then(async()=>{
   await evaluate("window.selectDesktop=value=>window.setSelect('desktopTarget',value);window.selectDesktop('hyperv')");
   await until("!!document.getElementById('wincu-page-hypervVm')");
   // Without its name the machine waits: the page shows its setup while DSH keeps working where it did.
-  await until("(document.querySelector('[data-wincu-vm-held]')?.textContent||'').includes('现在仍是“少打扰”')");
+  await until("(document.querySelector('[data-wincu-vm-held]')?.textContent||'').includes('当前仍使用“少打扰”')");
   assert.notEqual(await evaluate("window.snapshot.value.desktopTarget"),'hyperv','A machine without a name is not saved');
   assert.equal(await evaluate("document.getElementById('wincu-page-browserAttachUser').disabled"),true,'An isolated task cannot attach to the host browser');
   assert.ok(await evaluate("document.querySelector('[data-wincu-attach-isolated]')?.textContent.includes('隔离桌面')"),'Isolated browser attach note explains why it is disabled');
@@ -2117,7 +2131,7 @@ app.whenReady().then(async()=>{
   // The Hyper-V choice explains itself and lists its setup steps; a result
   // names the step that fixes it, in its tone, with Windows' words in the tooltip.
   assert.equal(await evaluate("(s=>s.value+'|'+(Math.abs(s.getBoundingClientRect().top-s.closest('.wcu-item-head').querySelector('.wcu-item-title').getBoundingClientRect().top)<8))(document.getElementById('wincu-page-desktopTarget'))"),'hyperv|true','The choice sits on its name line');
-  assert.equal(await evaluate("document.getElementById('wincu-page-tip-desktopTarget').textContent.startsWith('在 Hyper-V、Windows 沙盒或远程 Windows 里操作')"),true,'Its hint explains the current choice');
+  assert.equal(await evaluate("document.getElementById('wincu-page-tip-desktopTarget').textContent.startsWith('在虚拟机、Windows 沙盒或远程 Windows 中操作')"),true,'Its hint explains the current choice');
   assert.ok(await evaluate("(ask=>!!ask&&(ask.compareDocumentPosition(document.querySelector('[data-wincu-hyperv-steps] ol'))&4)!==0&&ask.querySelector('code').textContent.includes('Hyper-V Administrators'))(document.querySelector('[data-wincu-hyperv-steps] [data-wincu-ask-dsh]'))"),'The virtual machine steps start with the sentence to send to DSH');
   assert.equal(await evaluate("document.querySelectorAll('[data-wincu-hyperv-steps] li').length"),6);
   assert.equal(await evaluate("document.querySelector('[data-wincu-hyperv-steps] li:nth-child(2) code').textContent"),'Add-LocalGroupMember -SID S-1-5-32-578 -Member (whoami)');
@@ -2149,7 +2163,7 @@ app.whenReady().then(async()=>{
   await until("window.snapshot.value.vmBackend==='hyperv'");
   // Remote Windows (WinRM) backend selector, setup steps, host command, IPv6, trimming, and step highlight.
   await evaluate("document.getElementById('wincu-page-vmBackend-winrm').click()");
-  await until("!!document.getElementById('wincu-page-remoteHost')&&(document.querySelector('[data-wincu-vm-held]')?.textContent||'').includes('现在仍是“Hyper-V”')");
+  await until("!!document.getElementById('wincu-page-remoteHost')&&(document.querySelector('[data-wincu-vm-held]')?.textContent||'').includes('当前仍使用“Hyper-V”')");
   assert.notEqual(await evaluate("window.snapshot.value.vmBackend"),'winrm','Remote Windows waits for its address');
   for(const badHost of ['[:::]','[1:2:3:4:5:6:7:8:9]','*','host-a,host-b']){
     await evaluate(`window.writes=[];document.querySelector('[data-wincu-status]')?.click();window.setOverlayInput('remoteHost',${JSON.stringify(badHost)});window.enterInput('remoteHost')`);
@@ -2230,7 +2244,7 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("document.getElementById('wincu-page-computerUseEnabled').checked&&document.getElementById('wincu-page-browserEnabled').checked"),true,'Component switches default on');
   await evaluate("document.getElementById('wincu-page-computerUseEnabled').click()");
   await until("document.getElementById('wincu-page-desktopTarget').disabled&&document.querySelector('[data-wincu-cu-disabled]')&&window.snapshot.value.computerUseEnabled===false");
-  assert.equal(await evaluate("document.getElementById('wincu-page-browserFirst').disabled"),false,'Disabling Computer Use keeps Browser Use controls active');
+  assert.equal(await evaluate("document.getElementById('wincu-page-browserVisible').disabled"),false,'Disabling Computer Use keeps Browser Use controls active');
   await evaluate("window.setSelect('toolPreset','custom')");
   await until("document.getElementById('wincu-page-tool-launch_app').disabled&&!document.getElementById('wincu-page-tool-set_value').disabled");
   assert.equal(await evaluate("document.getElementById('wincu-page-tool-launch_app').checked"),false,'Disabled desktop-only tool checkbox renders unchecked in (F, T)');
@@ -2267,13 +2281,13 @@ app.whenReady().then(async()=>{
   await until("document.getElementById('wincu-page-tool-ocr').disabled");
   // Bug 2 regression in (F, F): all action groups show 0 / 0 and disabled; other group shows only tools (1 / 1).
   await evaluate("document.getElementById('wincu-page-browserEnabled').click()");
-  await until("document.getElementById('wincu-page-browserFirst').disabled&&document.getElementById('wincu-page-browserApp').disabled&&document.getElementById('wincu-page-browserAttachUser').disabled&&!!document.querySelector('[data-wincu-browser-disabled]')&&!!document.querySelector('[data-wincu-both-disabled]')");
+  await until("document.getElementById('wincu-page-browserVisible').disabled&&document.getElementById('wincu-page-browserApp').disabled&&document.getElementById('wincu-page-browserAttachUser').disabled&&!!document.querySelector('[data-wincu-browser-disabled]')&&!!document.querySelector('[data-wincu-both-disabled]')");
   assert.deepEqual(await readGroupState('observe'),{checked:false,indeterminate:false,disabled:true,ariaChecked:'false',count:'0 / 0'},'observe group in (F,F) is disabled 0 / 0');
   assert.deepEqual(await readGroupState('windows'),{checked:false,indeterminate:false,disabled:true,ariaChecked:'false',count:'0 / 0'},'windows group in (F,F) is disabled 0 / 0');
   assert.deepEqual(await readGroupState('input'),{checked:false,indeterminate:false,disabled:true,ariaChecked:'false',count:'0 / 0'},'input group in (F,F) is disabled 0 / 0');
   assert.deepEqual(await readGroupState('other'),{checked:true,indeterminate:false,disabled:false,ariaChecked:'true',count:'1 / 1'},'other group in (F,F) keeps only management tool 1 / 1');
   await evaluate("document.getElementById('wincu-page-computerUseEnabled').click();document.getElementById('wincu-page-browserEnabled').click()");
-  await until("document.getElementById('wincu-page-computerUseEnabled').checked&&document.getElementById('wincu-page-browserEnabled').checked&&!document.getElementById('wincu-page-browserFirst').disabled&&window.snapshot.value.computerUseEnabled===true&&window.snapshot.value.browserEnabled===true");
+  await until("document.getElementById('wincu-page-computerUseEnabled').checked&&document.getElementById('wincu-page-browserEnabled').checked&&!document.getElementById('wincu-page-browserVisible').disabled&&window.snapshot.value.computerUseEnabled===true&&window.snapshot.value.browserEnabled===true");
   // Bug 1 regression: Desktop Computer Use turns off even with an unfinished
   // virtual machine. Turned back on, DSH works in Low disruption until the
   // machine has its name or address, and the page keeps the machine waiting.

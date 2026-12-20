@@ -520,7 +520,7 @@ function electronRunner() {
     const previewCheck = await evalJs(`({
       writesBeforeApply: window.writes.length,
       diffText: document.querySelector('[data-wincu-preset-preview]').textContent,
-      hasNoExtTierNote: document.querySelector('[data-wincu-preset-preview]').textContent.includes('不会改动扩展侧授权档位'),
+      hasNoExtTierNote: document.querySelector('[data-wincu-preset-preview]').textContent.includes('浏览器扩展的授权级别保持不变'),
     })`);
     assert.equal(previewCheck.writesBeforeApply, 0, 'Previewing a scene preset must never write to disk');
     assert.equal(previewCheck.hasNoExtTierNote, true, 'Preset diff preview reminds user extension tiers are untouched');
