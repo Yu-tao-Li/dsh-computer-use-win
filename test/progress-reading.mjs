@@ -94,7 +94,7 @@ try{
  assert.equal((await control.command('test_progress_hittest',{x:25,y:100})).hit,-1);
  settings={...settings,progressOverlayLocked:false};status=await show();assert.equal(status.progressClickThrough,false);
  data={step:2,status:'acting',tool:'',displayMode:'summary',summaries:[{step:2,text:'正在核对页面上的设置，确认保存后的结果。',final:false}]};
- status=await show();assert.equal(status.progressReading.text,'AI 总结 · 第 2 步\n正在核对页面上的设置，确认保存后的结果。');
+ status=await show();assert.equal(status.progressReading.text,'AI 摘要 · 第 2 步\n正在核对页面上的设置，确认保存后的结果。');
  // Step history: one heading per step, older steps shortened, then the reply;
  // the finished state names the outcome, step count and time taken.
  const history={step:3,status:'done',startedAt:1000,endedAt:39000,steps:[
@@ -115,9 +115,9 @@ try{
  assert.ok(status.progressContent.startsWith('DSH · 第 11 步 · 点击页面元素 · 执行中\n\n'),status.progressContent.slice(0,80));
  data={...history,displayMode:'summary',summaries:[],summaryStatus:'working'};status=await show();
  assert.ok(status.progressReading.text.startsWith('第 1 步 · 打开新标签页\n第 2 步'),'Before the first summary the step names stand in');
- assert.ok(status.progressReading.text.endsWith('正在总结结果…'));
+ assert.ok(status.progressReading.text.endsWith('正在生成结果摘要…'));
  data={...history,displayMode:'summary',summaries:[{step:2,text:'已打开搜索页并向下滚动。',final:false},{step:3,text:'已滚动到页面底部。',final:true}]};status=await show();
- assert.equal(status.progressReading.text,'AI 总结 · 第 2 步\n已打开搜索页并向下滚动。\nAI 总结 · 结果\n已滚动到页面底部。');
+ assert.equal(status.progressReading.text,'AI 摘要 · 第 2 步\n已打开搜索页并向下滚动。\nAI 摘要 · 结果\n已滚动到页面底部。');
  await capture('history-finished.png');
  await capture('compact-summary.png');
  data={step:3,status:'waiting',tool:'',reasoning:'',reply:''};status=await show();

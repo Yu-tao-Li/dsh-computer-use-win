@@ -744,7 +744,7 @@ function parseSimpleHtmlDocument(html) {
   await doc.getElementById('handoff-btn-complete').dispatch('click');
   assert.equal(doc.getElementById('handoff-btn-complete').disabled, false);
   assert.equal(doc.getElementById('live-handoff-body').getAttribute('data-handoff-pending'), null);
-  assert.match(doc.getElementById('handoff-result').textContent, /Disconnected from DSH Desktop/i);
+  assert.match(doc.getElementById('handoff-result').textContent, /Disconnected from the client/i);
 
   // [I5-Z04 Fix 1] Optimistic pending -> STALE_REVISION idle transition clears pending/curtain & transitions silently to idle
   swState.handoff = { active: true, handoffId: 'hoff-opt-3', revision: 1, state: 'awaiting_human', privacyCurtain: true, reason: 'HIGH_RISK_CAPTCHA', tabId: 101 };
@@ -910,15 +910,15 @@ function parseSimpleHtmlDocument(html) {
   const ctrl = createCompanionController({ api: mockApi, doc, win: { navigator: {} }, lang: 'en', windowId: 1 });
   await ctrl.refresh();
 
-  // Trigger recording-draft-saved push -> localized "Draft saved (7 steps) — review in DSH"
+  // Trigger recording-draft-saved push -> localized "Draft saved (7 steps) — review in the client"
   panelState.lastRecordingDraft = { draftId: 'draft-7', stepCount: 7, savedAt: Date.now() };
   pushCb({ type: 'recording-draft-saved', draft: panelState.lastRecordingDraft });
   await sleep(15);
   const banner = doc.getElementById('workflow-draft-banner');
   assert.equal(banner.hidden, false);
-  assert.equal(banner.textContent, 'Draft saved (7 steps) — review in DSH');
+  assert.equal(banner.textContent, 'Draft saved (7 steps) — review in the client');
   assert.equal(banner.getAttribute('data-draft-id'), 'draft-7');
-  assert.equal(doc.getElementById('cmd-action-toast').textContent, 'Draft saved (7 steps) — review in DSH');
+  assert.equal(doc.getElementById('cmd-action-toast').textContent, 'Draft saved (7 steps) — review in the client');
 
   // Context Inbox click while host disconnected -> honest failure, NOT fake green toast, item preserved!
   const sendBtn = doc.getElementById('live-context-list').querySelector('.btn-primary');
@@ -1070,7 +1070,7 @@ function parseSimpleHtmlDocument(html) {
   assert.equal(liveReconBtn.hidden, false);
   await liveReconBtn.dispatch('click');
   const failToast = doc.getElementById('cmd-action-toast').textContent;
-  assert.match(failToast, /Reconnect failed:.*manifest mismatch or forbidden/i);
+  assert.match(failToast, /Reconnect failed:.*connection config mismatch or blocked/i);
   assert.doesNotMatch(failToast, /Layered diagnostics refreshed/i);
 
   // Tab 1 button shows "Enable & connect" when paused

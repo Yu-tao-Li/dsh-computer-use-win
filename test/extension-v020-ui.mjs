@@ -402,14 +402,22 @@ const [libraryHtml, libraryJs, libraryCss, popupHtml, popupJs, zhRaw, enRaw] = a
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
 
-  // Verify banners, policy badge & readable DACL hint rendered
+  // Verify banners, policy badge, stop tooltip & plain access-denied hint rendered (no DACL/elevation/codes)
+  const en = JSON.parse(enRaw);
   assert.equal(popupDoc.getElementById('policy-badge').hidden, false);
   assert.equal(popupDoc.getElementById('policy-badge').textContent, zh.popup_policy_trusted_sites.message);
+  assert.equal(popupDoc.getElementById('stop').getAttribute('title'), zh.cmd_op_stop_title.message);
+  assert.equal(zh.cmd_op_stop_title.message, '停止此浏览器的全部操作');
+  assert.equal(en.cmd_op_stop_title.message, 'Stop all actions in this browser');
   assert.equal(popupDoc.getElementById('cancel-lock-banner').hidden, false);
   assert.equal(popupDoc.getElementById('handoff-banner').hidden, false);
   assert.equal(popupDoc.getElementById('handoff-curtain').hidden, false);
   assert.equal(popupDoc.getElementById('borrow-banner').hidden, false);
-  assert.match(popupDoc.getElementById('hint').textContent, /权限级别不一致/);
+  const accessDeniedHint = popupDoc.getElementById('hint').textContent;
+  assert.equal(accessDeniedHint, '本地连接被拒绝。请用同一普通用户账号重新打开浏览器和客户端。');
+  assert.doesNotMatch(accessDeniedHint, /DACL|管理员|Win32|EACCES|错误码|\(\d+\)/i);
+  assert.equal(en.popup_diag_access_denied.message, 'Local connection denied. Restart the browser and client under the same standard user account.');
+  assert.doesNotMatch(en.popup_diag_access_denied.message, /DACL|Administrator|elevation|Win32|EACCES|\(\d+\)/i);
 
   // CRITICAL: click #open-companion and assert chrome.sidePanel.open ran SYNCHRONOUSLY before any microtask!
   assert.equal(popupDoc.getElementById('open-companion').disabled, false);
@@ -425,6 +433,93 @@ const [libraryHtml, libraryJs, libraryCss, popupHtml, popupJs, zhRaw, enRaw] = a
   assert.equal(sidePanelOpens.length, 3);
   await new Promise(r => setImmediate(r));
   assert.ok(closedCount >= 1);
+
+  // Site-session authorization copy: popup_allow_site_note, requester + exact origin with port, and multi-session revoke
+  assert.equal(
+    zh.popup_allow_site_note.message,
+    '允许当前客户端读写该地址下已打开和新开的标签页，可下载文件，最长 30 分钟。停止或断开后需重新授权。',
+  );
+  assert.equal(
+    en.popup_allow_site_note.message,
+    'Allows the current client to read and write open and new tabs at this origin, including downloads, for up to 30 minutes. Re-authorization is required after stopping or disconnecting.',
+  );
+  for (const [uiLang, dict, expectedRevokeMulti] of [
+    ['zh-CN', zh, '撤销此网站的全部会话授权'],
+    ['en-US', en, 'Revoke all session access for this site'],
+  ]) {
+    const siteDoc = parseSimpleHtmlDocument(popupHtml);
+    const siteChrome = {
+      ...popupChrome,
+      i18n: {
+        getUILanguage: () => uiLang,
+        getMessage: (key, args = []) => {
+          const entry = dict[key];
+          if (!entry) return '';
+          let out = entry.message;
+          const arr = Array.isArray(args) ? args : [args];
+          if (entry.placeholders) {
+            for (const [pKey, pDef] of Object.entries(entry.placeholders)) {
+              const idx = Number(String(pDef.content).replace('$', '')) - 1;
+              out = out.replace(new RegExp(`\\$${pKey}\\$`, 'gi'), arr[idx] ?? '');
+            }
+          }
+          return out;
+        },
+      },
+      runtime: {
+        ...popupChrome.runtime,
+        sendMessage: async msg => {
+          if (msg.type === 'companion-status') {
+            return {
+              state: 'connected',
+              allowed: true,
+              version: '0.2.0',
+              tabs: [],
+              connectedHosts: [
+                { id: 'antigravity', name: 'Antigravity', shortName: 'Antigravity', role: 'primary', hostSessionId: 'ag-1' },
+                { id: 'dsh', name: 'DeepSeek Harness', shortName: 'DSH', role: 'secondary', hostSessionId: 'dsh-1' },
+              ],
+            };
+          }
+          if (msg.type === 'tab-access-status') {
+            return {
+              pending: true,
+              allowed: false,
+              requestId: 'req-port-1',
+              hostSessionId: 'ag-1',
+              origin: 'https://portal.example.com:8443',
+              allowSiteScope: true,
+              originGranted: true,
+              originGrantSessions: 2,
+            };
+          }
+          if (msg.type === 'record-access-status') return { pending: false, allowed: false };
+          if (msg.type === 'library-pending') return { pending: false };
+          return { ok: true };
+        },
+      },
+    };
+    const siteCtx = vm.createContext({
+      chrome: siteChrome,
+      document: siteDoc,
+      window: { close: () => {} },
+      dshPopupUpdate: { oldManifest: () => false, install: () => {} },
+      dshBrowserTools: { openLibrary: async () => true },
+    });
+    siteCtx.globalThis = siteCtx;
+    vm.runInContext(popupJs, siteCtx);
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    assert.equal(siteDoc.getElementById('tab-access').hidden, false);
+    assert.equal(siteDoc.getElementById('tab-origin').textContent, 'Antigravity · https://portal.example.com:8443');
+    assert.equal(siteDoc.getElementById('tab-site-note').textContent, dict.popup_allow_site_note.message);
+    assert.equal(siteDoc.getElementById('site-grant').hidden, false);
+    assert.ok(siteDoc.getElementById('site-grant-label').textContent.includes('https://portal.example.com:8443'));
+    assert.ok(siteDoc.getElementById('site-grant-label').textContent.includes('2'));
+    assert.equal(siteDoc.getElementById('revoke-site').textContent, expectedRevokeMulti);
+    assert.equal(siteDoc.getElementById('revoke-site').getAttribute('title'), expectedRevokeMulti);
+  }
 }
 
 // ============================================================================
@@ -650,7 +745,7 @@ const [libraryHtml, libraryJs, libraryCss, popupHtml, popupJs, zhRaw, enRaw] = a
 
   // Privacy curtain + Class A handoff rendered without confirm_once button
   assert.equal(doc.getElementById('live-curtain-banner').hidden, false);
-  assert.match(doc.getElementById('live-curtain-banner').textContent, /🔒/);
+  assert.equal(doc.getElementById('live-curtain-banner').textContent, '隐私幕布已开启。网页读取和截图已暂停。');
   assert.equal(doc.getElementById('handoff-where').textContent, 'https://docs.example.com');
   assert.equal(doc.getElementById('handoff-btn-complete').hidden, false);
   assert.equal(doc.getElementById('handoff-btn-confirm').hidden, true);
@@ -1015,9 +1110,10 @@ const [libraryHtml, libraryJs, libraryCss, popupHtml, popupJs, zhRaw, enRaw] = a
 
   // Also verify stop-task operation via '>'
   await doc.dispatch('keydown', { key: 'k', ctrlKey: true });
-  input.value = '> 停止全部操作';
+  input.value = '> 停止此浏览器的全部操作';
   await input.dispatch('input');
   assert.equal(list.children[0].dataset.cmdId, 'cmd-stop-task');
+  assert.equal(list.children[0].querySelector('.cmd-item-title').textContent, '停止此浏览器的全部操作');
   await input.dispatch('keydown', { key: 'Enter' });
   assert.ok(sentMessages.some(m => m.type === 'stop'));
 
@@ -1041,7 +1137,7 @@ const [libraryHtml, libraryJs, libraryCss, popupHtml, popupJs, zhRaw, enRaw] = a
   assert.match(clipboardCopies[1], /https:\/\/wiki\.example\.com/);
 
   await doc.dispatch('keydown', { key: 'k', ctrlKey: true });
-  input.value = '@工作台';
+  input.value = '@工作流';
   await input.dispatch('input');
   assert.equal(list.children[0].dataset.cmdId, 'cmd-wf-workbench');
   await input.dispatch('keydown', { key: 'Enter' });

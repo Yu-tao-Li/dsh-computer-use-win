@@ -1,7 +1,7 @@
 // Unit and HTTP contract tests for Issue #104 Part 2 (per-conversation session-tools toggle).
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -21,6 +21,7 @@ import {
   effectiveSessionView,
   formatSessionToolsStatus,
   wincuUsageText,
+  chatControlsDisabledText,
 } from '../mcp/session-tools.mjs';
 import { checkSessionToolAccess } from '../mcp/policy.mjs';
 import { DESKTOP_ONLY_TOOLS, pruneToolSchemaForComponents } from '../mcp/catalog.mjs';
@@ -240,13 +241,68 @@ unitGlobal = chatOn;
 assert.deepEqual([unitPaused.view(offState).computerUse, unitPaused.view(offState).browser], [false, false], 'Back on: the recorded choice applies again');
 
 // The command row reads in DSH's language; English stays the fallback.
-assert.equal(formatSessionToolsStatus({ computerUse: false, browser: true }, chatOn), 'Session capabilities — Desktop Computer Use: OFF, Browser Use: ON.');
+assert.equal(formatSessionToolsStatus({ computerUse: false, browser: true }, chatOn), 'Session capabilities — Desktop control: OFF, Browser control: ON.');
+assert.equal(formatSessionToolsStatus({ computerUse: false, browser: true }, globalCUOff, 'en-US'), 'Session capabilities — Desktop control: OFF (disabled globally), Browser control: ON.');
 assert.equal(formatSessionToolsStatus({ computerUse: false, browser: true }, chatOn, 'zh-CN'), '本对话：桌面操控 关 · 浏览器操控 开');
 assert.equal(formatSessionToolsStatus({ computerUse: false, browser: true }, globalCUOff, 'zh'), '本对话：桌面操控 关（设置中已关闭） · 浏览器操控 开');
-assert.match(formatSessionToolsStatus({ computerUse: true, browser: true }, chatOff, 'zh'), /本对话按设置执行$/);
-assert.match(formatSessionToolsStatus({ computerUse: true, browser: true }, chatOff, 'en-US'), /follows the settings\.$/);
+assert.equal(formatSessionToolsStatus({ computerUse: true, browser: true }, chatOff, 'zh'), '本对话：桌面操控 开 · 浏览器操控 开。本对话沿用全局设置');
+assert.equal(formatSessionToolsStatus({ computerUse: true, browser: true }, chatOff, 'en-US'), 'Session capabilities — Desktop control: ON, Browser control: ON. This chat uses the global settings.');
+assert.match(formatSessionToolsStatus({ computerUse: true, browser: true }, chatOff, 'zh'), /本对话沿用全局设置$/);
+assert.match(formatSessionToolsStatus({ computerUse: true, browser: true }, chatOff, 'en-US'), /This chat uses the global settings\.$/);
+assert.match(chatControlsDisabledText('en-US'), /^This chat uses the global settings\./);
+assert.match(chatControlsDisabledText('en-US'), /"New chat"/);
+assert.match(chatControlsDisabledText('zh-CN'), /^本对话沿用全局设置/);
+assert.match(chatControlsDisabledText('zh-CN'), /新对话默认/);
 assert.equal(wincuUsageText('ru'), 'Usage: /wincu [on|off|toggle|desktop on|off|wincu|official|browser on|off|engine wincu|official]');
 assert.match(wincuUsageText('zh-Hans'), /^用法：\/wincu/);
+
+// Dual-read regression guarantee: client parseWincuStatus must read BOTH legacy protocol rows and new canonical rows cleanly.
+{
+  const clientSrc = readFileSync(new URL('../client/src/main.js', import.meta.url), 'utf8');
+  const fnMatch = /function parseWincuStatus\(text\)\{[\s\S]*?\n    \}/.exec(clientSrc);
+  assert.ok(fnMatch, 'client/src/main.js must define parseWincuStatus');
+  const parseWincuStatus = new Function(`${fnMatch[0]}\nreturn parseWincuStatus;`)();
+
+  const legacyCases = [
+    ['Session capabilities — Desktop Computer Use: OFF, Browser Use: ON.', { desktop: 'commandOff', browser: 'commandOn', paused: false }],
+    ['Session capabilities — Desktop Computer Use: OFF (disabled globally), Browser Use: ON.', { desktop: 'commandOffGlobal', browser: 'commandOn', paused: false }],
+    ['Session capabilities — Desktop Computer Use: ON (CUWin Plugin), Browser Use: ON.', { desktop: 'commandOnWincu', browser: 'commandOn', paused: false }],
+    ['Session capabilities — Desktop Computer Use: ON (DSH Official), Browser Use: OFF.', { desktop: 'commandOnOfficial', browser: 'commandOff', paused: false }],
+    ['Session capabilities — Desktop Computer Use: ON, Browser Use: ON. Per-chat switches are off in settings, so this chat follows the settings.', { desktop: 'commandOn', browser: 'commandOn', paused: true }],
+    ['本对话：桌面操控 关 · 浏览器操控 开。设置里没打开“对话开关”，本对话按设置执行', { desktop: 'commandOff', browser: 'commandOn', paused: true }],
+    ['本对话：桌面操控 开 · 浏览器操控 关。设置中未开启在对话里单独开关，本对话按设置执行', { desktop: 'commandOn', browser: 'commandOff', paused: true }],
+  ];
+  for (const [input, expected] of legacyCases) {
+    assert.deepEqual(parseWincuStatus(input), expected, `Legacy protocol row must still parse: ${input}`);
+  }
+
+  const canonicalCases = [
+    [formatSessionToolsStatus({ computerUse: false, browser: true }, chatOn, 'en-US'), { desktop: 'commandOff', browser: 'commandOn', paused: false }],
+    [formatSessionToolsStatus({ computerUse: false, browser: true }, globalCUOff, 'en-US'), { desktop: 'commandOffGlobal', browser: 'commandOn', paused: false }],
+    [formatSessionToolsStatus({ computerUse: true, browser: true, officialCuaAvailable: true, effectiveDesktopEngine: 'wincu' }, chatOn, 'en-US'), { desktop: 'commandOnWincu', browser: 'commandOn', paused: false }],
+    [formatSessionToolsStatus({ computerUse: true, browser: false, officialCuaAvailable: true, effectiveDesktopEngine: 'official' }, chatOn, 'en-US'), { desktop: 'commandOnOfficial', browser: 'commandOff', paused: false }],
+    [formatSessionToolsStatus({ computerUse: true, browser: true }, chatOff, 'en-US'), { desktop: 'commandOn', browser: 'commandOn', paused: true }],
+    [formatSessionToolsStatus({ computerUse: false, browser: true }, chatOn, 'zh-CN'), { desktop: 'commandOff', browser: 'commandOn', paused: false }],
+    [formatSessionToolsStatus({ computerUse: false, browser: true }, globalCUOff, 'zh-CN'), { desktop: 'commandOffGlobal', browser: 'commandOn', paused: false }],
+    [formatSessionToolsStatus({ computerUse: true, browser: true, officialCuaAvailable: true, effectiveDesktopEngine: 'wincu' }, chatOn, 'zh-CN'), { desktop: 'commandOnWincu', browser: 'commandOn', paused: false }],
+    [formatSessionToolsStatus({ computerUse: true, browser: false, officialCuaAvailable: true, effectiveDesktopEngine: 'official' }, chatOn, 'zh-CN'), { desktop: 'commandOnOfficial', browser: 'commandOff', paused: false }],
+    [formatSessionToolsStatus({ computerUse: true, browser: true }, chatOff, 'zh-CN'), { desktop: 'commandOn', browser: 'commandOn', paused: true }],
+  ];
+  for (const [input, expected] of canonicalCases) {
+    assert.deepEqual(parseWincuStatus(input), expected, `Canonical status row must round-trip through parseWincuStatus: ${input}`);
+  }
+
+  // Session folding ignores legacy vs canonical command/done text and replays identically
+  assert.deepEqual(
+    foldWincuSessionEvents([
+      { type: 'command/run', data: { commandId: 'old-1', name: 'wincu', args: ' off' } },
+      { type: 'command/done', data: { commandId: 'old-1', kind: 'success', text: legacyCases[4][0] } },
+      { type: 'command/run', data: { commandId: 'new-2', name: 'wincu', args: ' browser on' } },
+      { type: 'command/done', data: { commandId: 'new-2', kind: 'success', text: canonicalCases[0][0] } },
+    ], chatOn),
+    { computerUse: false, browser: true },
+  );
+}
 
 // 2b. Desktop engine coexistence & built-in CUA stripping (DSH 0.3.0-rc.3)
 assert.deepEqual(parseWincuCommandArgs('desktop official', { computerUse: null, browser: null }), { computerUse: true, browser: null, desktopEngine: 'official' });
@@ -297,6 +353,10 @@ assert.equal(officialViewOn.wincuDesktop, false);
 assert.equal(officialViewOn.browser, false);
 assert.equal(officialViewOn.overrideBrowser, true, 'Official keeps the saved preference but blocks WinCU web');
 assert.equal(formatSessionToolsStatus(officialViewOn, chatOn, 'zh-CN'), '本对话：桌面操控 开（DSH 官方） · 浏览器操控 关');
+assert.equal(formatSessionToolsStatus(officialViewOn, chatOn, 'en-US'), 'Session capabilities — Desktop control: ON (DSH Official), Browser control: OFF.');
+const wincuDualViewOn = effectiveSessionView({ computerUse: true, browser: true, desktopEngine: 'wincu' }, chatOn, undefined, { officialCuaAvailable: true });
+assert.equal(formatSessionToolsStatus(wincuDualViewOn, chatOn, 'zh-CN'), '本对话：桌面操控 开（CUWin 插件） · 浏览器操控 开');
+assert.equal(formatSessionToolsStatus(wincuDualViewOn, chatOn, 'en-US'), 'Session capabilities — Desktop control: ON (CUWin Plugin), Browser control: ON.');
 const officialViewFallback = effectiveSessionView({ computerUse: true, browser: true, desktopEngine: 'official' }, chatOn, undefined, { officialCuaAvailable: false });
 assert.equal(officialViewFallback.effectiveDesktopEngine, 'none', 'Losing CUA must never activate WinCU');
 assert.equal(officialViewFallback.browser, false);

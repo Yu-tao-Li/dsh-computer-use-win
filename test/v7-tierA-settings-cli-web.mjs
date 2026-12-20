@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import http from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,7 +35,7 @@ const testEnv = { ...process.env, LOCALAPPDATA: localApp, USERPROFILE: scratch, 
 
 function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, body }) {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port, method, path: reqPath, headers }, res => {
+    const req = http.request({ host: '127.0.0.1', port, method, path: reqPath, headers, agent: false }, res => {
       const chunks = [];
       res.on('data', c => chunks.push(c));
       res.on('end', () => {
@@ -290,10 +290,12 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
     assert.equal(docRes.status, 200);
     assert.equal(docRes.json.ok, true);
 
+    const closedPromise = new Promise(resolve => srv.server.once('close', resolve));
     const shut = await rawHttpRequest({ port: srv.port, method: 'POST', reqPath: '/api/shutdown', headers: authHeaders, body: {} });
     assert.equal(shut.status, 200);
-    await new Promise(resolve => srv.server.once('close', resolve));
+    await closedPromise;
   } finally {
+    srv.server.closeAllConnections?.();
     await srv.close();
   }
 }
@@ -311,6 +313,7 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
     assert.equal(locked.status, 401);
     assert.equal(locked.json?.error, 'PAIR_CODE_EXPIRED_OR_USED');
   } finally {
+    srv2.server.closeAllConnections?.();
     await srv2.close();
   }
 }
@@ -413,6 +416,7 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
     assert.deepEqual(lastSettingsPatch, { physicalEscOnly: true });
     assert.equal(readStandaloneSettingsRecord(formEnv).settings.physicalEscOnly, true);
   } finally {
+    srv3.server.closeAllConnections?.();
     await srv3.close();
   }
 }
@@ -496,19 +500,23 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
       computerUseDisabled: true,
       testMode: true,
     });
-    const request = () => writeStandaloneResumeSignal({ filePath, checkAcl: false, ...target });
-    let pending;
-    await withLock(filePath, async () => {
-      pending = request();
-      await new Promise(resolve => setTimeout(resolve, 15));
-      control.stopLocal();
-      await new Promise(resolve => setTimeout(resolve, 35));
-    });
-    await pending;
-    assert.equal(control.isStandaloneStopped(), true, 'Later stop must take precedence over an earlier queued resume');
-    await new Promise(resolve => setTimeout(resolve, 10));
-    await request();
-    assert.equal(control.isStandaloneStopped(), false, 'A fresh resume issued after stop still resumes cleanly');
+    try {
+      const request = () => writeStandaloneResumeSignal({ filePath, checkAcl: false, ...target });
+      let pending;
+      await withLock(filePath, async () => {
+        pending = request();
+        await new Promise(resolve => setTimeout(resolve, 15));
+        control.stopLocal();
+        await new Promise(resolve => setTimeout(resolve, 35));
+      });
+      await pending;
+      assert.equal(control.isStandaloneStopped(), true, 'Later stop must take precedence over an earlier queued resume');
+      await new Promise(resolve => setTimeout(resolve, 10));
+      await request();
+      assert.equal(control.isStandaloneStopped(), false, 'A fresh resume issued after stop still resumes cleanly');
+    } finally {
+      await control.close();
+    }
   }
 
   // R3 P2: POST /api/resume returns HTTP 503 + STANDALONE_SETTINGS_LOCK_TIMEOUT when resume lock is held
@@ -554,6 +562,7 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
   } finally {
     rHolder.kill('SIGKILL');
     await new Promise(r => rHolder.once('exit', r));
+    srvLock.server.closeAllConnections?.();
     await srvLock.close();
   }
 }
@@ -727,6 +736,7 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
     assert.equal(partialRes.json?.version, beforeVer + 1);
     assert.equal(partialRes.json?.effective?.indicatorEnabled, !beforeInd);
   } finally {
+    srvHp.server.closeAllConnections?.();
     await srvHp.close();
   }
 
@@ -890,11 +900,308 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
       assert.ok(richEls.get('f-computerUseEnabled')?.checked === true && richEls.get('f-browserEnabled')?.checked === true);
       assert.match(richEls.get('preset-active-tag').textContent, /日常协作/, 'daily_office preset must still match cleanly without browserFirst');
     } finally {
+      srvRich.server.closeAllConnections?.();
       await srvRich.close();
     }
   } finally {
+    srvLegacy.server.closeAllConnections?.();
     await srvLegacy.close();
   }
 }
 
+// 7. Standalone Web UI (mcp/settings-web-ui.mjs) conditional environment check rendering,
+//    full EN language switching, API error code localization, and btn-reset restartRequired branching.
+{
+  const uiLocalApp = path.join(scratch, 'LocalAppData-ui');
+  mkdirSync(uiLocalApp, { recursive: true });
+  const uiEnv = { ...process.env, LOCALAPPDATA: uiLocalApp, USERPROFILE: scratch, WCU_HARNESS_ID: 'antigravity' };
+  const srvUi = await startSettingsWebServer({ env: uiEnv, idleSeconds: 30, checkAcl: false });
+  try {
+    const shellRes = await rawHttpRequest({ port: srvUi.port, reqPath: '/', headers: { Host: srvUi.host } });
+    assert.equal(shellRes.status, 200);
+    assert.match(shellRes.text, /<html lang="zh-CN">/);
+    assert.match(shellRes.text, /<title>Computer Use Win — 设置<\/title>/);
+    assert.match(shellRes.text, /环境检查/);
+    assert.match(shellRes.text, /重新检查/);
+    assert.doesNotMatch(shellRes.text, /可复用已登录|可与 DSH 共同复用|白名单运行参数|4 项全部正常/);
+
+    const appJs = await rawHttpRequest({ port: srvUi.port, reqPath: '/app.js', headers: { Host: srvUi.host } });
+    assert.equal(appJs.status, 200);
+
+    const els = new Map();
+    const mkEl = (tag = 'div', id = '') => {
+      const el = {
+        tagName: tag.toUpperCase(),
+        id,
+        className: '',
+        value: '',
+        placeholder: '',
+        checked: false,
+        dataset: {},
+        attrs: new Map(),
+        children: [],
+        listeners: new Map(),
+        classList: {
+          add(cls) { this._set = this._set || new Set(); this._set.add(cls); },
+          remove(cls) { this._set = this._set || new Set(); this._set.delete(cls); },
+          contains(cls) { return Boolean(this._set?.has(cls)); },
+        },
+        setAttribute(k, v) { this.attrs.set(k, String(v)); },
+        getAttribute(k) { return this.attrs.get(k) ?? null; },
+        appendChild(child) {
+          this.children.push(child);
+          if (child.id) els.set(child.id, child);
+          if (this.tagName === 'SELECT' && child.tagName === 'OPTION') {
+            if (child.selected || this.children.length === 1) this.value = child.value;
+          }
+          return child;
+        },
+        addEventListener(ev, fn) { this.listeners.set(ev, fn); },
+        click() { return this.listeners.get('click')?.(); },
+      };
+      Object.defineProperty(el, 'textContent', {
+        get() { return this._tc || ''; },
+        set(v) { this._tc = String(v); if (v === '') this.children = []; },
+      });
+      if (id) els.set(id, el);
+      return el;
+    };
+
+    for (const id of [
+      'page-title', 'page-subtitle', 'harness-badge', 'version-badge',
+      'btn-check-update', 'btn-theme', 'btn-lang', 'btn-shutdown',
+      'pair-box', 'pair-heading', 'pair-hint', 'pair-input', 'btn-pair',
+      'status-bar', 'settings-root',
+      'presets-title', 'preset-active-tag', 'preset-grid', 'preset-preview',
+      'doctor-title', 'doctor-summary', 'btn-copy-doctor', 'btn-doctor', 'btn-toggle-doctor',
+      'doctor-list', 'doctor-raw-summary', 'doctor-out',
+      'sec-caps-title', 'sec-caps-tag', 'sec-caps-grid',
+      'browser-lane-title', 'browser-lane-rec', 'browser-lane-note', 'browser-fallback-summary', 'sec-browser-fallback',
+      'sec-work-title', 'sec-work-grid',
+      'sec-takeover-title', 'sec-takeover-tag', 'sec-takeover-main', 'takeover-more-summary', 'sec-takeover-more',
+      'sec-host-extra', 'sec-host-extra-title', 'host-pref-browser', 'host-pref-work', 'host-pref-extra',
+      'sec-recovery-title', 'recovery-hint', 'resume-pid', 'btn-resume-pid', 'btn-resume-all',
+      'save-bar', 'dirty-summary', 'dirty-restart-pill', 'btn-reset', 'btn-save',
+    ]) mkEl('div', id);
+
+    let doctorOverride = {
+      ok: false,
+      packageVersion: '0.7.0',
+      platform: 'win32',
+      harnessNamespace: 'antigravity',
+      checks: [
+        { id: 'node_runtime', ok: false, version: '20.11.0', required: '>=22' },
+        { id: 'native_helpers', ok: false, presentCount: 2, expectedCount: 4 },
+        { id: 'standalone_settings', ok: true, exists: false, version: 0 },
+        { id: 'shared_extension_host', ok: false, status: 'not_installed_yet' },
+      ],
+    };
+    let mockNextError = null;
+
+    const docObj = {
+      title: 'Computer Use Win — 设置',
+      documentElement: {
+        lang: 'zh-CN',
+        attrs: new Map(),
+        setAttribute(k, v) { this.attrs.set(k, String(v)); },
+        removeAttribute(k) { this.attrs.delete(k); },
+      },
+      getElementById: id => els.get(id) || null,
+      createElement: tag => mkEl(tag),
+      createElementNS: (_ns, tag) => mkEl(tag),
+    };
+
+    const uiSandbox = {
+      location: { hash: `#pair=${srvUi.pairCode}` },
+      history: { replaceState() {} },
+      document: docObj,
+      fetch: async (url, opts = {}) => {
+        if (mockNextError && mockNextError.url === url) {
+          const mock = mockNextError;
+          mockNextError = null;
+          return { ok: false, status: mock.status, json: async () => mock.body };
+        }
+        if (url === '/api/doctor' && doctorOverride) {
+          return { ok: true, status: 200, json: async () => doctorOverride };
+        }
+        const res = await rawHttpRequest({
+          port: srvUi.port,
+          method: opts.method || 'GET',
+          reqPath: url,
+          headers: { Host: srvUi.host, Origin: srvUi.origin, 'Sec-Fetch-Site': 'same-origin', ...(opts.headers || {}) },
+          body: opts.body,
+        });
+        return { ok: res.status >= 200 && res.status < 300, status: res.status, json: async () => res.json };
+      },
+      console,
+    };
+
+    const cardAt = idx => {
+      const card = els.get('doctor-list').children[idx];
+      assert.ok(card, `Expected doctor card at index ${idx}`);
+      const badge = card.children[0].children[0];
+      const name = card.children[0].children[1];
+      const detail = card.children[1];
+      return { badge, name, detail };
+    };
+
+    vm.runInNewContext(appJs.text, uiSandbox);
+    await new Promise(r => setTimeout(r, 150));
+
+    // 7A. ZH conditional rendering for old Node, missing helpers, missing optional extension host
+    assert.equal(docObj.title, 'Computer Use Win — 设置');
+    assert.equal(docObj.documentElement.lang, 'zh-CN');
+    assert.equal(els.get('doctor-summary').textContent, '1 正常 · 1 需注意 · 2 异常');
+
+    const zhNode = cardAt(0);
+    assert.equal(zhNode.badge.dataset.status, 'error');
+    assert.match(zhNode.detail.textContent, /Node\.js v20\.11\.0.*低于要求.*>=22.*请升级 Node\.js/);
+    assert.doesNotMatch(zhNode.detail.textContent, /满足要求/);
+
+    const zhHelpers = cardAt(1);
+    assert.equal(zhHelpers.badge.dataset.status, 'error');
+    assert.match(zhHelpers.detail.textContent, /找到 2\/4 个桌面组件文件.*缺少 2 个/);
+    assert.doesNotMatch(zhHelpers.detail.textContent, /全部齐全/);
+
+    const zhExtMissing = cardAt(3);
+    assert.equal(zhExtMissing.badge.dataset.status, 'warn');
+    assert.match(zhExtMissing.detail.textContent, /未找到扩展连接文件（可选）/);
+    assert.doesNotMatch(zhExtMissing.detail.textContent, /复用|Edge|Chrome|DSH|DeepSeek/i, 'Missing extension hint must not overclaim reusing Edge/Chrome or DSH');
+
+    // Also verify ZH placeholders & aria-labels before switching language
+    assert.equal(els.get('pair-input').placeholder, '粘贴一次性配对码');
+    assert.equal(els.get('resume-pid').placeholder, '输入实例 PID');
+    assert.equal(els.get('f-stopShortcut').placeholder, 'Esc（默认）');
+    assert.equal(els.get('btn-theme').getAttribute('aria-label'), '切换浅色或深色主题');
+    assert.equal(els.get('btn-lang').getAttribute('aria-label'), '切换为英文');
+    assert.equal(els.get('save-bar').getAttribute('aria-label'), '保存操作栏');
+
+    // 7B. Full EN language switch updates <title>, html lang, placeholders, aria-labels, doctor checks, and API error copy
+    els.get('btn-lang').click();
+    assert.equal(docObj.title, 'Computer Use Win — Settings');
+    assert.equal(docObj.documentElement.lang, 'en');
+    assert.equal(els.get('page-title').textContent, 'Computer Use');
+    assert.equal(els.get('doctor-title').textContent, 'Environment check');
+    assert.equal(els.get('btn-doctor').textContent, 'Recheck');
+    assert.equal(els.get('btn-shutdown').textContent, 'Stop settings service');
+    assert.equal(els.get('btn-reset').textContent, 'Reset control settings');
+    assert.equal(els.get('dirty-summary').textContent, 'Local settings saved');
+    assert.equal(els.get('sec-takeover-tag').textContent, 'Applies on save');
+    assert.equal(els.get('pair-input').placeholder, 'Paste one-time pairing code');
+    assert.equal(els.get('resume-pid').placeholder, 'Enter instance PID');
+    assert.equal(els.get('f-stopShortcut').placeholder, 'Esc (default)');
+    assert.equal(els.get('btn-theme').getAttribute('aria-label'), 'Toggle light or dark theme');
+    assert.equal(els.get('btn-lang').getAttribute('aria-label'), 'Switch to Chinese');
+    assert.equal(els.get('save-bar').getAttribute('aria-label'), 'Save actions');
+    assert.equal(els.get('doctor-summary').textContent, '1 healthy · 1 attention · 2 issue(s)');
+
+    const enNode = cardAt(0);
+    assert.equal(enNode.badge.dataset.status, 'error');
+    assert.match(enNode.detail.textContent, /Node\.js v20\.11\.0.*below required version \(>=22\); please upgrade Node\.js/);
+    assert.doesNotMatch(enNode.detail.textContent, /meets requirement/i);
+
+    const enHelpers = cardAt(1);
+    assert.equal(enHelpers.badge.dataset.status, 'error');
+    assert.match(enHelpers.detail.textContent, /Found 2\/4 desktop helper files, missing 2/);
+    assert.doesNotMatch(enHelpers.detail.textContent, /all present/i);
+
+    const enExtMissing = cardAt(3);
+    assert.equal(enExtMissing.badge.dataset.status, 'warn');
+    assert.match(enExtMissing.detail.textContent, /Extension connection files not found \(optional\)/);
+    assert.doesNotMatch(enExtMissing.detail.textContent, /reuse|reusing|Edge|Chrome|DSH|DeepSeek/i, 'EN missing extension hint must not overclaim reusing Edge/Chrome or DSH');
+
+    // Present extension host (ok:true) ALSO has zero overclaim about reusing Edge/Chrome or DSH,
+    // and healthy summary uses checks.length dynamically (not hardcoded 4).
+    doctorOverride = {
+      ok: true,
+      packageVersion: '0.7.0',
+      platform: 'win32',
+      harnessNamespace: 'antigravity',
+      checks: [
+        { id: 'node_runtime', ok: true, version: '24.15.0', required: '>=22' },
+        { id: 'native_helpers', ok: true, presentCount: 4, expectedCount: 4 },
+        { id: 'shared_extension_host', ok: true, status: 'present' },
+      ],
+    };
+    await els.get('btn-doctor').listeners.get('click')();
+    assert.equal(els.get('doctor-summary').textContent, 'Checks passed (3/3)');
+    const enExtPresent = cardAt(2);
+    assert.equal(enExtPresent.badge.dataset.status, 'ok');
+    assert.equal(enExtPresent.detail.textContent, 'Extension connection files found (optional)');
+    assert.doesNotMatch(enExtPresent.detail.textContent, /reuse|Edge|Chrome|DSH|DeepSeek/i);
+
+    // Common API error codes localize cleanly in EN and ZH
+    els.get('f-progressOverlayOpacity').value = '80';
+    mockNextError = {
+      url: '/api/settings',
+      status: 409,
+      body: { code: 'STANDALONE_SETTINGS_VERSION_CONFLICT', error: 'Expected version 0, found 1.' },
+    };
+    await els.get('btn-save').listeners.get('click')();
+    assert.equal(els.get('status-bar').textContent, 'Settings were modified elsewhere. Refresh the page and try again.');
+
+    mockNextError = {
+      url: '/api/update-check',
+      status: 502,
+      body: { code: 'NPM_CHECK_FAILED', error: 'ENOTFOUND registry.npmjs.org' },
+    };
+    await els.get('btn-check-update').listeners.get('click')();
+    assert.equal(els.get('status-bar').textContent, 'Update check failed. Check your network connection and try again.');
+
+    mockNextError = {
+      url: '/api/settings',
+      status: 503,
+      body: { code: 'STANDALONE_SETTINGS_LOCK_TIMEOUT', error: 'Lock busy' },
+    };
+    await els.get('btn-save').listeners.get('click')();
+    assert.equal(els.get('status-bar').textContent, 'Settings file is busy in another process. Try again shortly.');
+
+    // Switch back to ZH and verify error code localization in ZH too
+    els.get('btn-lang').click();
+    assert.equal(docObj.documentElement.lang, 'zh-CN');
+    assert.equal(els.get('doctor-summary').textContent, '检查通过（3/3）');
+    assert.equal(cardAt(2).detail.textContent, '已找到扩展连接文件（可选）');
+    assert.doesNotMatch(cardAt(2).detail.textContent, /复用|Edge|Chrome|DSH|DeepSeek/i);
+
+    mockNextError = {
+      url: '/api/settings',
+      status: 409,
+      body: { code: 'STANDALONE_SETTINGS_VERSION_CONFLICT', error: 'Expected version 0, found 1.' },
+    };
+    await els.get('btn-save').listeners.get('click')();
+    assert.equal(els.get('status-bar').textContent, '设置已在其他窗口被修改，请刷新页面后重试。');
+
+    // 7C. btn-reset branches on restartRequired: false (resetDone) vs true (resetDoneRestart) in ZH & EN!
+    // (1) Hot-only change -> reset returns restartRequired: false -> resetDone (no restart mention)
+    els.get('f-progressOverlayOpacity').value = '75';
+    await els.get('btn-save').listeners.get('click')();
+    await els.get('btn-reset').listeners.get('click')();
+    assert.equal(els.get('status-bar').textContent, '已恢复操控默认设置。');
+    assert.doesNotMatch(els.get('status-bar').textContent, /重启/);
+
+    // (2) Restart-required change -> reset returns restartRequired: true -> resetDoneRestart
+    els.get('f-toolPreset').value = 'lazy';
+    await els.get('btn-save').listeners.get('click')();
+    await els.get('btn-reset').listeners.get('click')();
+    assert.equal(els.get('status-bar').textContent, '已恢复操控默认设置，请重启对应 MCP 客户端以使全部更改生效。');
+
+    // (3) Same two reset branches verified in EN
+    els.get('btn-lang').click();
+    els.get('f-progressOverlayOpacity').value = '70';
+    await els.get('btn-save').listeners.get('click')();
+    await els.get('btn-reset').listeners.get('click')();
+    assert.equal(els.get('status-bar').textContent, 'Control settings reset to defaults.');
+    assert.doesNotMatch(els.get('status-bar').textContent, /restart/i);
+
+    els.get('f-toolPreset').value = 'lite';
+    await els.get('btn-save').listeners.get('click')();
+    await els.get('btn-reset').listeners.get('click')();
+    assert.equal(els.get('status-bar').textContent, 'Control settings reset to defaults. Restart your MCP client for all changes to take effect.');
+  } finally {
+    srvUi.server.closeAllConnections?.();
+    await srvUi.close();
+  }
+}
+
+try { rmSync(scratch, { recursive: true, force: true }); } catch {}
 console.log('PASS v7-tierA-settings-cli-web');

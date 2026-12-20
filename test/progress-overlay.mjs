@@ -53,7 +53,7 @@ try {
   await control.command('test_render_progress', { path: artifact, content: status.progressContent });
   contentSettings={...DEFAULT_SETTINGS,progressOverlayEnabled:true,progressOverlayMode:'summary'};
   status=await wait(value=>value.progressContent.includes('Fixture summary: reading the page.'));
-  assert.ok(status.progressContent.includes('AI 总结'));
+  assert.ok(status.progressContent.includes('AI 摘要'));
   const summaryArtifact=path.join(root,'progress-summary-preview.png');
   await control.command('test_render_progress',{path:summaryArtifact,content:status.progressContent});
   // #74: switching DSH to English redraws the overlay in English on the next update.
@@ -63,9 +63,9 @@ try {
   assert.ok(status.progressContent.startsWith('DSH · Step 3 · ')&&!/[一-鿿]/.test(status.progressContent),status.progressContent.slice(0,120));
   await control.command('test_render_progress',{path:path.join(root,'progress-summary-preview-en.png'),content:status.progressContent});
   uiLocale='zh-CN';
-  status=await wait(value=>value.progressContent.includes('AI 总结'));
+  status=await wait(value=>value.progressContent.includes('AI 摘要'));
   contentSettings={...DEFAULT_SETTINGS,progressOverlayEnabled:true};
-  await wait(value=>value.progressContent.includes('Fixture reply.')&&!value.progressContent.includes('AI 总结'));
+  await wait(value=>value.progressContent.includes('Fixture reply.')&&!value.progressContent.includes('AI 摘要'));
   // DSH streams text as agent/assistant-stream frames: an abandoned attempt is
   // replaced by its retry, and another conversation's frames are ignored.
   const stream=(frame,who=session)=>handlers['agent/assistant-stream']({agent:{session:who},frame});

@@ -19,6 +19,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import { BrowserLane } from '../mcp/browser.mjs';
 import { compileWithCsc, cscPath } from '../mcp/browser-extension-install.mjs';
 import '../extension/debug-policy.js';
@@ -60,6 +61,38 @@ const protectedTree=await policy.command('Accessibility.getFullAXTree',{},async 
 assert.ok(!JSON.stringify(protectedTree).includes('fixture'),'Sensitive input values and provenance are removed before native messaging');
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
+{
+  const popupSrc = readFileSync(path.join(repo, 'extension', 'popup.js'), 'utf8');
+  const startIdx = popupSrc.indexOf("const BRAND_PREFIX = 'Computer Use Win';");
+  const callSnippet = "renderExtensionName($('extension-name'), text('name'));";
+  const endIdx = popupSrc.indexOf(callSnippet, startIdx);
+  assert.ok(startIdx >= 0 && endIdx > startIdx, 'extension/popup.js must define and invoke renderExtensionName');
+  const splitBox = {
+    document: {
+      createElement: tag => ({ tagName: tag.toUpperCase(), textContent: '' }),
+    },
+  };
+  vm.runInNewContext(popupSrc.slice(startIdx, endIdx), splitBox, { filename: 'extension/popup.js' });
+  const runSplit = input => {
+    let nodes = [];
+    const el = { replaceChildren(...args) { nodes = args; } };
+    splitBox.renderExtensionName(el, input);
+    return nodes;
+  };
+  for (const [fullName, expectedSuffix] of [
+    ['Computer Use Win 浏览器连接扩展', '浏览器连接扩展'],
+    ['Computer Use Win Browser Connector', 'Browser Connector'],
+  ]) {
+    const nodes = runSplit(fullName);
+    assert.equal(nodes.length, 3, `Expected 2 spans + space for "${fullName}"`);
+    assert.deepEqual(nodes[0], { tagName: 'SPAN', textContent: 'Computer Use Win' });
+    assert.equal(nodes[1], ' ');
+    assert.deepEqual(nodes[2], { tagName: 'SPAN', textContent: expectedSuffix });
+  }
+  for (const unsplit of ['Computer Use Win', 'Custom Brand', 'Computer Use Windows']) {
+    assert.deepEqual(runSplit(unsplit), [unsplit], `Must keep "${unsplit}" unsplit as single text node`);
+  }
+}
 const edge = [process.env['ProgramFiles(x86)'], process.env.ProgramFiles].filter(Boolean)
   .map(dir => path.join(dir, 'Microsoft', 'Edge', 'Application', 'msedge.exe')).find(file => existsSync(file));
 if (!edge) { console.log(JSON.stringify({ skipped: 'Microsoft Edge is not installed' })); process.exit(0); }

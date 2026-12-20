@@ -946,7 +946,7 @@ assert.match(taskRecorderSrc, /let contentRedaction = true;/, 'content redaction
 
 assert.doesNotMatch(taskRecorderSrc, /wcuTaskIndex/, 'task metadata must not be stored in chrome.storage.local');
 const libraryJs = await readExt('library.js');
-assert.match(libraryJs, /liveStopTask: '停止全部操作'/, 'the author stop button must be labelled as a global stop');
+assert.match(libraryJs, /liveStopTask: '停止此浏览器的全部操作'/, 'the author stop button must be labelled as a global stop');
 assert.match(libraryJs, /contentRedactionLabel:/, 'content redaction switch must be localized');
 assert.match(libraryJs, /contentRedactionNote:/, 'content redaction note must be localized');
 assert.match(libraryJs, /metadataRedactionLabel:/, 'behavior redaction switch must be localized');

@@ -91,14 +91,14 @@ app.whenReady().then(async()=>{
   // link copies the example sentence, which shows on hover. The copy goes to a
   // stub, never to the real clipboard.
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-advanced-section] .wcu-grid>[data-wincu-test-cases]')&&!document.querySelector('[data-wincu-test-cases] details')"),true,'Saved workflows are a tile in Advanced, not a fold');
-  assert.equal(await evaluate("(b=>b.textContent+'|'+b.title)(document.querySelector('[data-wincu-case-copy]'))"),'复制示例|把刚才完成的流程存成固定工作流“保存设置”，最后应出现“已保存”。');
+  assert.equal(await evaluate("(b=>b.textContent+'|'+b.title)(document.querySelector('[data-wincu-case-copy]'))"),'复制示例|把刚才完成的步骤存成工作流“保存设置”，最后应出现“已保存”。');
   assert.equal(await evaluate("document.getElementById('wincu-page-tip-caseInstructions').textContent"),'完成操作后，在同一对话中发送示例提示词保存步骤。下次可按名称运行。');
   // A data: page has no navigator.clipboard, so both it and the execCommand
   // fallback are replaced before the click.
   assert.equal(await evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.copiedText=text}}});window.realExecCommand=document.execCommand;document.execCommand=()=>{window.execCopies=(window.execCopies||0)+1;return true};navigator.clipboard.writeText.toString().includes('copiedText')"),true,'The clipboard is stubbed before the link is clicked');
   await evaluate("document.querySelector('[data-wincu-case-copy]').click()");
   await until("document.querySelector('[data-wincu-case-copy]').textContent==='已复制'");
-  assert.equal(await evaluate('window.copiedText'),'把刚才完成的流程存成固定工作流“保存设置”，最后应出现“已保存”。','The link copies the example');
+  assert.equal(await evaluate('window.copiedText'),'把刚才完成的步骤存成工作流“保存设置”，最后应出现“已保存”。','The link copies the example');
   assert.equal(await evaluate('window.execCopies||0'),0,'The fallback is not used when the clipboard answers');
   await evaluate("delete navigator.clipboard;document.execCommand=window.realExecCommand;void 0");
 
@@ -110,7 +110,7 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("[...document.querySelectorAll('button')].some(b=>/保存更改|放弃更改/.test(b.textContent))||!!document.querySelector('.wcu-footer')"),false,'No save bar');
   assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-capabilities] input[role=switch]')].map(s=>s.id+':'+s.checked)"),['wincu-page-computerUseEnabled:true','wincu-page-browserEnabled:true','wincu-page-showComposerButton:true'],'Both capabilities and the independent chat button start enabled');
   assert.equal(await evaluate("!!document.getElementById('wincu-page-browserFirst')"),false,'Browser priority has no independent switch');
-  assert.equal(await evaluate("document.querySelector('[data-wincu-show-composer]').getAttribute('aria-label')"),'对话时开关');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-show-composer]').getAttribute('aria-label')"),'在对话中显示操控按钮');
   assert.deepEqual(await evaluate("(s=>[s.value,[...s.options].map(o=>o.value+':'+o.textContent)])(document.querySelector('[data-wincu-capabilities] select#wincu-page-chatControls'))"),['on',['on:记住上次','off:每次默认关']],'The per-chat switch is enabled by default');
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-capabilities] select#wincu-page-desktopEngine')"),false,'Default control engine row stays hidden until DSH Official CUA is available or selected');
   // When desktopEngine is already 'official' (coexistence), the default control engine row appears cleanly aligned below the 2x2 grid.
@@ -135,7 +135,7 @@ app.whenReady().then(async()=>{
   // Self-learning: two dropdown tiles in Advanced (说了才学 by default; the
   // review frequency locked unless automatic), and under them the notes line
   // from the self-learning route: the list, a note back on, a delete, a review.
-  assert.equal(await evaluate("(s=>s.value+'|'+[...s.options].map(o=>o.textContent).join('/'))(document.getElementById('wincu-page-learningMode'))"),'explicit|关闭/说了才学/自动学习');
+  assert.equal(await evaluate("(s=>s.value+'|'+[...s.options].map(o=>o.textContent).join('/'))(document.getElementById('wincu-page-learningMode'))"),'explicit|关闭/按需记录/自动记录');
   assert.equal(await evaluate("document.getElementById('wincu-page-learningFrequency').disabled"),true,'The review frequency is locked unless learning is automatic');
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-learned]')"),false,'Without the route the notes line stays away');
   assert.deepEqual(JSON.parse(await evaluate("JSON.stringify(['learningMode','learningFrequency'].map(k=>{const s=document.getElementById('wincu-page-'+k),n=s.closest('.wcu-item-head').querySelector('.wcu-item-title');const a=s.getBoundingClientRect(),b=n.getBoundingClientRect();return Math.abs((a.top+a.bottom)/2-(b.top+b.bottom)/2)<=4}))")),[true,true],'Each dropdown sits on the line of its name');
@@ -143,10 +143,10 @@ app.whenReady().then(async()=>{
     "window.fakeFetch=call=>{if(call.url!=='/dsh-computer-use-win/api/experience')return window.beforeLearn(call);const store=window.learnStore;if(call.method==='POST'){window.learnPosts.push(call.body);if(call.body.op==='delete')store.apps[0].notes=store.apps[0].notes.filter(n=>n.id!==call.body.id);if(call.body.op==='switch')store.apps[0].notes.find(n=>n.id===call.body.id).off=call.body.off;return {status:200,body:call.body.op==='review'?{ok:true,started:false,reason:'nextTurn'}:{ok:true}};}"+
     "const apps=store.apps.filter(a=>a.notes.length);return {status:200,body:{ok:true,mode:store.mode,frequency:'weekly',notes:apps.reduce((n,a)=>n+a.notes.length,0),apps,pending:store.pending,lastResult:null,reviewing:false,queued:false}};};window.setSelect('learningMode','auto')");
   await until("window.snapshot.value.learningMode==='auto'&&!document.getElementById('wincu-page-learningFrequency').disabled&&document.querySelector('[data-wincu-learned-count]')");
-  assert.equal(await evaluate("document.querySelector('[data-wincu-learned-count]').textContent"),'已学到 2 条经验（1 个应用）');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-learned-count]').textContent"),'已记录 2 条操作经验（1 个应用）');
   await evaluate("document.querySelector('[data-wincu-learned-view]').click()");
   await until("document.querySelectorAll('[data-wincu-notes] li').length===2");
-  assert.equal(await evaluate("document.querySelector('[data-wincu-note=\"2b3c4d5e\"]').hasAttribute('data-off')&&document.querySelector('[data-wincu-note=\"2b3c4d5e\"] small').textContent"),'自动整理 · 用过 3 次，0 次顺利 · 已停用','A note that kept failing shows as off');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-note=\"2b3c4d5e\"]').hasAttribute('data-off')&&document.querySelector('[data-wincu-note=\"2b3c4d5e\"] small').textContent"),'自动整理 · 提供参考 3 次，其中 0 次操作完成 · 已停用','A note that kept failing shows as off');
   await evaluate("document.querySelector('[data-wincu-note-on=\"2b3c4d5e\"]').click()");
   await until("(n=>n && !n.hasAttribute('data-off') && !document.querySelector('[data-wincu-note-delete=\"1a2b3c4d\"]').disabled)(document.querySelector('[data-wincu-note=\"2b3c4d5e\"]'))");
   await evaluate("document.querySelector('[data-wincu-note-delete=\"1a2b3c4d\"]').click()");
@@ -164,7 +164,7 @@ app.whenReady().then(async()=>{
   await evaluate("window.wfStore={workflows:[{name:'月度报销',version:2,digest:'d1',revision:'r1',appKey:'web:erp.test',appLabel:'erp.test',origin:'https://erp.test',stepCount:5,aliases:['报销'],disabled:false,needsRecheck:true,lastFailureReason:'WORKFLOW_PAGE_DRIFT',hasRiskySteps:true}]};window.wfPosts=[];window.wfConflictNext=false;"+
     "window.fakeFetch=call=>{if(call.url!=='/dsh-computer-use-win/api/experience')return window.beforeLearn(call);if(call.method==='POST'){window.wfPosts.push(call.body);const wf=window.wfStore.workflows.find(w=>w.name===call.body.name);if(wf&&call.body.op==='workflow-alias'){wf.aliases=call.body.aliases;wf.revision='r2';}if(wf&&call.body.op==='workflow-recheck'){wf.needsRecheck=false;wf.revision='r3';}if(wf&&call.body.op==='workflow-switch'){wf.disabled=call.body.disabled;wf.revision='r4';}if(call.body.op==='workflow-delete'){if(window.wfConflictNext){window.wfConflictNext=false;if(wf)wf.revision='r5';return {status:409,body:{ok:false,error:'WORKFLOW_CONFLICT'}};}window.wfStore.workflows=window.wfStore.workflows.filter(w=>w.name!==call.body.name);}return {status:200,body:{ok:true}};}"+
     "const apps=window.learnStore.apps.filter(a=>a.notes.length);return {status:200,body:{ok:true,mode:window.snapshot.value.learningMode,frequency:'weekly',notes:apps.reduce((n,a)=>n+a.notes.length,0),apps,workflows:window.wfStore.workflows,workflowCount:window.wfStore.workflows.length,pending:0,lastResult:null,reviewing:false,queued:false}};};window.setSelect('learningMode','explicit')");
-  await until("document.querySelector('[data-wincu-learned-count]')?.textContent==='已学到 1 条经验、1 个流程（2 个应用/网站）'");
+  await until("document.querySelector('[data-wincu-learned-count]')?.textContent==='已记录 1 条操作经验、1 个工作流（2 个应用/网站）'");
   await evaluate("document.querySelector('[data-wincu-learned-view]').click()");
   await until("document.querySelector('[data-wincu-workflow=\"月度报销\"]')&&document.querySelectorAll('[data-wincu-notes] li').length===1");
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-workflow-recheck-badge=\"月度报销\"]')"),true,'Needs-recheck badge shown');
@@ -553,13 +553,13 @@ app.whenReady().then(async()=>{
     ['error|BROWSER_POLICY_BLOCKED: an enterprise policy|企业策略已禁用开发者工具，DSH 无法操控此浏览器。','hint||可在 about:policies 查看 DisableDeveloperTools 策略。来源为 HKLM\\SOFTWARE\\Policies\\Mozilla\\Firefox。'],'The cause, then where the policy is and how to see it, each on its own line');
   await evaluate("window.browserCheckReply={status:200,body:{ok:true,path:"+JSON.stringify(iceweasel)+",engine:'gecko',name:'Firefox',version:'161.0',started:false,failure:{reason:'timeout',headlessOnly:true,message:'BROWSER_TIMEOUT'}}};document.querySelector('[data-wincu-browser-check]').click()");
   await until("document.querySelector('[data-wincu-browser-lines] li[data-check=error]')?.textContent==='浏览器未在 20 秒内就绪。'");
-  assert.ok(await evaluate("document.querySelector('[data-wincu-browser-lines] li[data-check=hint]').textContent.startsWith('仅收到 headless 启动信息')"),'A timeout with only the headless line points to the policy');
+  assert.ok(await evaluate("document.querySelector('[data-wincu-browser-lines] li[data-check=hint]').textContent.startsWith('仅收到后台启动信息')"),'A timeout with only the background startup line points to the policy');
   for(const [failure,start] of [[{reason:'dll',exitCode:3221225781},'缺少 Visual C++ 运行库'],[{reason:'blocked'},'Windows 已阻止此程序启动'],[{reason:'unknownEngine'},'请选择基于 Chromium 或 Firefox 的浏览器']]){
     await evaluate("window.browserCheckReply={status:200,body:{ok:true,path:"+JSON.stringify(iceweasel)+",engine:null,started:false,failure:"+JSON.stringify(failure)+"}};document.querySelector('[data-wincu-browser-check]').click()");
     await until("(document.querySelector('[data-wincu-browser-lines] li[data-check=error]')?.textContent||'').startsWith("+JSON.stringify(start)+")");
   }
   await evaluate("window.browserCheckReply={status:500,body:{ok:false}};document.querySelector('[data-wincu-browser-check]').click()");
-  await until("document.querySelector('[data-wincu-browser-result=failed]')?.textContent==='检测未完成，请重试。'");
+  await until("document.querySelector('[data-wincu-browser-result=failed]')?.textContent==='检查未完成，请重试。'");
   // An older check finishes after the new path. Its result cannot replace the current one.
   await evaluate("window.browserCheckReply=new Promise(resolve=>window.finishOldBrowserCheck=resolve);window.fetchCalls=[];document.querySelector('[data-wincu-browser-check]').click()");
   await until("window.fetchCalls.some(c=>c.url.endsWith('/browser-check'))");
@@ -588,7 +588,7 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("document.getElementById('wincu-page-browserExtension').checked"),true,'On by default');
   assert.equal(await evaluate("document.querySelector('[data-wincu-personal-browser] [data-wincu-recommended]').textContent"),'推荐');
   assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-browser-policy] .wcu-tag')].map(t=>t.textContent)"),['推荐'],'Browser connections are no longer marked experimental; only the extension is tagged, as recommended');
-  assert.deepEqual(await evaluate("(e=>[(t=>{const c=t.cloneNode(true);c.querySelectorAll('.wcu-tip').forEach(x=>x.remove());return c.textContent})(e.querySelector('.wcu-item-title')),e.querySelector('[data-wincu-extension-install]').textContent])(document.querySelector('[data-wincu-extension-state]'))"),['还没装扩展','安装扩展']);
+  assert.deepEqual(await evaluate("(e=>[(t=>{const c=t.cloneNode(true);c.querySelectorAll('.wcu-tip').forEach(x=>x.remove());return c.textContent})(e.querySelector('.wcu-item-title')),e.querySelector('[data-wincu-extension-install]').textContent])(document.querySelector('[data-wincu-extension-state]'))"),['未检测到扩展','查看安装方法']);
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-extension-guide]')"),false,'The steps stay folded until Install');
   await evaluate("window.fetchCalls=[];document.querySelector('[data-wincu-extension-install]').click()");
   await until("!!document.querySelector('[data-wincu-extension-guide=edge]')");
@@ -639,16 +639,17 @@ app.whenReady().then(async()=>{
   await until("!document.querySelector('[data-wincu-extension-update=edge]')&&document.querySelector('[data-wincu-extension-update=chrome]')?.textContent.includes('应用扩展更新')");
   await evaluate("window.extensionState.browsers[1].connected=false;delete window.extensionState.browsers[1].updatePending;void 0");
   await until("!document.querySelector('[data-wincu-extension-update]')");
-  // Edge closed (or its extension off): installed, not connected, and Reinstall.
+  // Edge closed (or its extension off): previously connected (seenAt without inProfile), not connected, and Connection help.
   await evaluate("window.extensionState.browsers[0].connected=false;void 0");
   await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionSeen'");
-  assert.deepEqual(await evaluate("(e=>[(t=>{const c=t.cloneNode(true);c.querySelectorAll('.wcu-tip').forEach(x=>x.remove());return c.textContent})(e.querySelector('.wcu-item-title')),e.querySelector('[data-wincu-extension-install]').textContent])(document.querySelector('[data-wincu-extension-state]'))"),['已装到 Edge','连接帮助']);
+  assert.deepEqual(await evaluate("(e=>[(t=>{const c=t.cloneNode(true);c.querySelectorAll('.wcu-tip').forEach(x=>x.remove());return c.textContent})(e.querySelector('.wcu-item-title')),e.querySelector('[data-wincu-extension-install]').textContent])(document.querySelector('[data-wincu-extension-state]'))"),['曾连接 Edge','连接帮助']);
+  assert.equal(await evaluate("document.getElementById('wincu-page-tip-extension-seen').textContent"),'未检测到连接。请检查 Edge 是否正在运行、扩展是否已启用。');
   // The browser's own records (read as Codex does): switched off in Edge, the
   // card says so and its steps turn it back on; switched on with Edge closed,
-  // it reads as installed and connects by itself.
+  // it reads as installed (extensionInstalled) and connects by itself.
   await evaluate("Object.assign(window.extensionState.browsers[0],{seenAt:null,inProfile:{installed:true,enabled:false}});void 0");
   await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionDisabled'");
-  assert.deepEqual(await evaluate("(e=>[(t=>{const c=t.cloneNode(true);c.querySelectorAll('.wcu-tip').forEach(x=>x.remove());return c.textContent})(e.querySelector('.wcu-item-title')),e.querySelector('[data-wincu-extension-install]').textContent])(document.querySelector('[data-wincu-extension-state]'))"),['Edge 已停用','去启用']);
+  assert.deepEqual(await evaluate("(e=>[(t=>{const c=t.cloneNode(true);c.querySelectorAll('.wcu-tip').forEach(x=>x.remove());return c.textContent})(e.querySelector('.wcu-item-title')),e.querySelector('[data-wincu-extension-install]').textContent])(document.querySelector('[data-wincu-extension-state]'))"),['Edge 扩展已停用','去启用']);
   await evaluate("document.querySelector('[data-wincu-extension-install]').click()");
   await until("document.querySelector('[data-wincu-extension-guide=edge]')?.dataset.wincuExtensionWay==='enable'");
   const enableGuide=await evaluate("(g=>({codes:[...g.querySelectorAll('ol code')].map(c=>c.textContent),text:g.textContent}))(document.querySelector('[data-wincu-extension-guide]'))");
@@ -658,11 +659,12 @@ app.whenReady().then(async()=>{
   await evaluate("document.querySelector('[data-wincu-extension-fold]').click()");
   await until("!document.querySelector('[data-wincu-extension-guide]')");
   await evaluate("window.extensionState.browsers[0].inProfile={installed:true,enabled:true};void 0");
-  await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionSeen'");
+  await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionInstalled'");
+  assert.deepEqual(await evaluate("(e=>[(t=>{const c=t.cloneNode(true);c.querySelectorAll('.wcu-tip').forEach(x=>x.remove());return c.textContent})(e.querySelector('.wcu-item-title')),e.querySelector('[data-wincu-extension-install]').textContent])(document.querySelector('[data-wincu-extension-state]'))"),['扩展已安装，尚未连接','连接帮助']);
   assert.equal(await evaluate("document.getElementById('wincu-page-tip-extension-closed').textContent"),'请打开已安装扩展的 Edge 用户配置，扩展会自动尝试连接。');
   await evaluate("document.querySelector('[data-wincu-extension-install]').click()");
   await until("document.querySelector('[data-wincu-extension-guide=edge]')?.dataset.wincuExtensionWay==='connect'");
-  assert.ok(await evaluate("document.querySelector('[data-wincu-extension-guide]').textContent.includes('允许 DSH 控制这个浏览器')"),'Installed copies get reconnection steps');
+  assert.ok(await evaluate("document.querySelector('[data-wincu-extension-guide]').textContent.includes('允许 AI 客户端操控此浏览器')"),'Installed copies get reconnection steps');
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-open-extension-store]')"),false,'A reconnect does not offer a reinstall');
   await evaluate("document.querySelector('[data-wincu-extension-fold]').click()");
   // Edge can use Chrome's public listing. Keep the local copy in reserve.
@@ -1147,7 +1149,7 @@ app.whenReady().then(async()=>{
   await evaluate("window.renderPage('en')");
   await until("document.getElementById('wincu-page-toolPreset').value==='lazy'&&document.body.textContent.includes('1 management tool')");
   await evaluate("window.renderPage('zh')");
-  await until("document.getElementById('wincu-page-toolPreset').value==='lazy'&&document.body.textContent.includes('懒启动')");
+  await until("document.getElementById('wincu-page-toolPreset').value==='lazy'&&document.body.textContent.includes('按需加载')&&!document.body.textContent.includes('懒启动')");
   await new Promise(resolve=>setTimeout(resolve,100));
   await savePicture('settings-lazy.png');
   await evaluate("window.setSelect('toolPreset','custom')");
@@ -2216,7 +2218,7 @@ app.whenReady().then(async()=>{
   await evaluate("window.trustFetch=window.fakeFetch;window.fakeFetch=call=>call.url.startsWith('/dsh-computer-use-win/api/hyperv')?(call.method==='GET'?{status:200,body:{ok:true,backend:'hyperv',available:false,reason:'home-edition',edition:'CoreCountrySpecific'}}:{status:500,body:{ok:false,error:'WCU_HYPERV_READINESS_FAILED: could not check the Windows guest.'}}):window.previousFetch(call);window.selectDesktop('quiet')");
   await until("!document.querySelector('[data-wincu-hyperv-steps]')");
   await evaluate("window.selectDesktop('hyperv')");
-  await until("(p=>!!p&&p.textContent.startsWith('这台电脑是 Windows 家庭版，没有 Hyper-V。可以改用“远程 Windows”'))(document.querySelector('[data-wincu-hyperv-unavailable=home-edition]'))");
+  await until("(p=>!!p&&p.textContent.startsWith('这台电脑是 Windows 家庭版，没有 Hyper-V。可在上方选择“VirtualBox（本机）”'))(document.querySelector('[data-wincu-hyperv-unavailable=home-edition]'))");
   assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-hyperv-unavailable] button')].map(b=>b.textContent)"),['改用远程 Windows','改用少打扰']);
   await evaluate("document.querySelector('[data-wincu-hyperv-steps]').scrollIntoView({block:'start'})");
   await savePicture('work-mode-vm-home.png');
@@ -2393,7 +2395,7 @@ app.whenReady().then(async()=>{
     await until("document.querySelector('[data-wincu-hide-composer-dialog]')?.open");
   };
   await openHideDialog();
-  assert.match(await evaluate("document.querySelector('[data-wincu-hide-composer-dialog]').textContent"),/设置 → 电脑操控 → 总开关 → 对话时开关/);
+  assert.match(await evaluate("document.querySelector('[data-wincu-hide-composer-dialog]').textContent"),/设置 → 电脑操控 → 总开关 → 在对话中显示操控按钮/);
   await evaluate("document.querySelector('[data-wincu-hide-composer-dialog] [data-wincu-dialog-close]').click()");
   await until("!document.querySelector('[data-wincu-hide-composer-dialog]')");
   await openHideDialog();
@@ -2659,6 +2661,26 @@ app.whenReady().then(async()=>{
   await evaluate("window.fakeFetch=window.beforeChatDefault;window.composerState={computerUse:true,browser:true,globalComputerUse:true,globalBrowser:true};window.renderComposer();void 0");
   await evaluate("window.snapshot={...window.snapshot,value:{...window.snapshot.value,showChatControls:false}};for(const fn of window.listeners)fn()");
   await until("window.snapshot.value.showChatControls===false&&!document.querySelector('[data-wincu-composer]')");
+  // Legacy global-follow (showChatControls:false) vs hidden chat control button (composerHidden) in both ZH and EN.
+  assert.equal(await evaluate("document.querySelector('[data-wincu-show-composer]').checked===false&&document.querySelector('[data-wincu-show-composer]').disabled===true&&document.querySelector('[data-wincu-chat-default]').value==='hidden'&&document.querySelector('[data-wincu-chat-default]').selectedOptions[0].textContent==='全局跟随'&&document.querySelector('[data-wincu-show-composer]').getAttribute('aria-label')==='在对话中显示操控按钮'"),true,'Legacy global-follow disables button switch and shows 全局跟随 in ZH');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-legacy-chat-controls-note]')?.textContent"),zh.chatDefaultLegacyNote,'Legacy global-follow renders ZH note pointing to 新对话默认');
+  await evaluate("window.renderPage('en')");
+  await until("document.querySelector('[data-wincu-show-composer]')?.getAttribute('aria-label')==='Show control button in chat'");
+  assert.equal(await evaluate("document.querySelector('[data-wincu-show-composer]').checked===false&&document.querySelector('[data-wincu-show-composer]').disabled===true&&document.querySelector('[data-wincu-chat-default]').selectedOptions[0].textContent==='Global'&&!document.querySelector('[data-wincu-composer]')"),true,'Legacy global-follow disables button switch and shows Global in EN');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-legacy-chat-controls-note]')?.textContent"),await evaluate("window.dictionary.en.chatDefaultLegacyNote"),'Legacy global-follow renders EN note');
+  // Re-enable per-chat mode and hide only the composer button (presentation toggle without disabling per-chat choices)
+  await evaluate("window.snapshot={...window.snapshot,value:{...window.snapshot.value,showChatControls:true}};for(const fn of window.listeners)fn();void 0");
+  await until("document.querySelector('[data-wincu-show-composer]')?.disabled===false&&!!document.querySelector('[data-wincu-composer]')");
+  await evaluate("document.querySelector('[data-wincu-show-composer]').click()");
+  await until("document.querySelector('[data-wincu-show-composer]')?.checked===false&&!document.querySelector('[data-wincu-composer]')");
+  assert.equal(await evaluate("document.querySelector('[data-wincu-show-composer]').disabled===false&&document.querySelector('[data-wincu-chat-default]').value==='on'"),true,'Hiding button keeps per-chat mode enabled in EN');
+  await evaluate("window.renderPage('zh')");
+  await until("document.querySelector('[data-wincu-show-composer]')?.getAttribute('aria-label')==='在对话中显示操控按钮'");
+  assert.equal(await evaluate("document.querySelector('[data-wincu-show-composer]').checked===false&&document.querySelector('[data-wincu-show-composer]').disabled===false&&!document.querySelector('[data-wincu-composer]')"),true,'Hidden button stays unchecked and enabled in ZH');
+  await evaluate("document.querySelector('[data-wincu-show-composer]').click()");
+  await until("document.querySelector('[data-wincu-show-composer]')?.checked===true&&!!document.querySelector('[data-wincu-composer]')");
+  await evaluate("window.snapshot={...window.snapshot,value:{...window.snapshot.value,showChatControls:false}};for(const fn of window.listeners)fn();void 0");
+  await until("window.snapshot.value.showChatControls===false&&!document.querySelector('[data-wincu-composer]')");
   // The /wincu row: one short line in the page's language, whichever language wrote it.
   const commandRow=await evaluate(`(()=>{
     const entry=window.entries.find(x=>x.entry.name==='conversation.chat.commandview'&&x.entry.key==='wincu');
@@ -2671,9 +2693,325 @@ app.whenReady().then(async()=>{
   assert.deepEqual(commandRow,{locale:'windowsComputerUse.settings'});
   const commandText=async(outcome,lang='zh')=>{await evaluate('window.renderCommand('+JSON.stringify(outcome)+','+JSON.stringify(lang)+')');await evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");return evaluate("(r=>r&&r.dataset.wincuCommand+'|'+r.querySelector('.wcu-command-title').textContent+'|'+r.querySelector('.wcu-command-text').textContent)(document.querySelector('#command-row [data-wincu-command]'))");};
   assert.equal(await commandText({kind:'success',text:'Session capabilities — Desktop Computer Use: OFF, Browser Use: ON.'}),'done|对话操控|桌面操控 关 · 浏览器操控 开','An English row from an earlier build reads in Chinese');
-  assert.equal(await commandText({kind:'success',text:'本对话：桌面操控 开 · 浏览器操控 关（设置中已关闭）'},'en'),'done|Chat control|Desktop Computer Use on · Browser Use off (off in settings)','A Chinese row reads in English');
+  assert.equal(await commandText({kind:'success',text:'Session capabilities — Desktop control: OFF, Browser control: ON.'}),'done|对话操控|桌面操控 关 · 浏览器操控 开','New English wording reads in Chinese');
+  assert.equal(await commandText({kind:'success',text:'Session capabilities — Desktop control: OFF, Browser control: ON.'},'en'),'done|Chat control|Desktop control off · Browser control on','New English wording reads in English');
+  assert.equal(await commandText({kind:'success',text:'本对话：桌面操控 开 · 浏览器操控 关（设置中已关闭）'},'en'),'done|Chat control|Desktop control on · Browser control off (off in settings)','A Chinese row reads in English');
+  // parseWincuStatus legacy & new global-follow dual-read
+  assert.equal(await commandText({kind:'success',text:'Session capabilities — Desktop Computer Use: ON, Browser Use: ON. Per-chat switches are off.'}),'done|对话操控|桌面操控 开 · 浏览器操控 开 · 本对话沿用全局设置','Legacy English global-follow row reads in Chinese');
+  assert.equal(await commandText({kind:'success',text:'Session capabilities — Desktop Computer Use: ON, Browser Use: ON. Per-chat switches are off.'},'en'),'done|Chat control|Desktop control on · Browser control on · This chat uses the global settings','Legacy English global-follow row reads in English');
+  assert.equal(await commandText({kind:'success',text:'本对话：桌面操控 开 · 浏览器操控 开。本对话按设置执行'},'en'),'done|Chat control|Desktop control on · Browser control on · This chat uses the global settings','Legacy Chinese global-follow row reads in English');
+  assert.equal(await commandText({kind:'success',text:'Session capabilities — Desktop control: ON, Browser control: ON. This chat uses the global settings.'}),'done|对话操控|桌面操控 开 · 浏览器操控 开 · 本对话沿用全局设置','New English global-follow row reads in Chinese');
+  assert.equal(await commandText({kind:'success',text:'本对话：桌面操控 开 · 浏览器操控 开。本对话沿用全局设置'},'en'),'done|Chat control|Desktop control on · Browser control on · This chat uses the global settings','New Chinese global-follow row reads in English');
   assert.equal(await commandText(null),'running|对话操控|正在切换…');
   assert.equal(await commandText({kind:'error',text:'用法：/wincu on|off|toggle'}),'error|对话操控|用法：/wincu on|off|toggle');
+
+  // A4-1 regressions:
+  // 1) ZH/EN toggle copy + DoctorPanel aria-label split (settings = Service status vs outside settings = Connection diagnostics)
+  // 2) All 4 non-connected extension states (extensionInstalled, extensionSeen, extensionDisabled, extensionMissing)
+  // 3) Firefox AMO store guide (path-localized URL without ?hl=, Add to Firefox, about:addons re-enable without Dev Mode,
+  //    about:debugging#/runtime/this-firefox temp-load fallback, and DoctorPanel targeting Firefox AMO over Edge/Chrome).
+  {
+    const prevFetch=await evaluate("window._a4OrigFetch=window.fakeFetch;window._a4OrigExt=JSON.parse(JSON.stringify(window.extensionState));window._a4OrigSnap=JSON.parse(JSON.stringify(window.snapshot));true");
+    assert.equal(prevFetch,true);
+    const fxFolder='C:\\\\Users\\\\me\\\\AppData\\\\Local\\\\dsh-computer-use-win\\\\browser-extension-firefox';
+    const amoZh='https://addons.mozilla.org/zh-CN/firefox/addon/computer-use-win/';
+    const amoEn='https://addons.mozilla.org/en-US/firefox/addon/computer-use-win/';
+    const healthyDoctorReport={
+      ok:true,overall:'ok',
+      layers:[
+        {index:1,id:'desktop_backend',status:'ok',healthy:true,summary:'Desktop ready',detail:''},
+        {index:2,id:'extension_pipe',status:'ok',healthy:true,summary:'Local pipe ok',detail:''},
+        {index:3,id:'extension_connection',status:'ok',healthy:true,summary:'Edge connected',detail:''},
+        {index:4,id:'target_probe',status:'ok',healthy:true,summary:'No task tabs yet',detail:''}
+      ]
+    };
+    await evaluate(`(()=>{
+      window._a4DoctorReport=${JSON.stringify(healthyDoctorReport)};
+      window._a4StoreStatus=200;
+      window.fakeFetch=async call=>{
+        if(call.url.startsWith('/dsh-computer-use-win/api/doctor'))return {status:200,body:JSON.parse(JSON.stringify(window._a4DoctorReport))};
+        if(call.url.startsWith('/dsh-computer-use-win/api/browser-extension?openStore='))return {status:window._a4StoreStatus,body:{ok:window._a4StoreStatus===200}};
+        if(call.url.startsWith('/dsh-computer-use-win/api/browser-extension'))return call.headers['x-wcu-request']==='1'?{status:200,body:JSON.parse(JSON.stringify(window.extensionState))}:{status:403,body:{}};
+        return window._a4OrigFetch?window._a4OrigFetch(call):{status:404,body:null};
+      };
+      window.snapshot={status:'ready',writable:true,revision:window.snapshot.revision+1,value:{...window.snapshot.value,computerUseEnabled:true,browserEnabled:true,browserExtension:true,desktopTarget:'quiet',browserApp:'default',toolPreset:'lazy',learningMode:'explicit'}};
+      for(const fn of window.listeners)fn();
+      window.renderPage('zh');
+      document.querySelector('[data-wincu-doctor-recheck]')?.click();
+    })()`);
+    await until("document.querySelector('[data-wincu-check-bar]')?.getAttribute('aria-label')==='服务状态'&&!!document.querySelector('[data-wincu-check-details]')");
+    // Language toggle ZH -> EN on Settings + DoctorPanel inside Settings (collapsed bar & expanded card)
+    const zhSettings=await evaluate(`({
+      barAria:document.querySelector('[data-wincu-check-bar]').getAttribute('aria-label'),
+      barTitle:document.querySelector('[data-wincu-check-bar] .wcu-region-title').textContent,
+      barExpand:document.querySelector('[data-wincu-check-details]').textContent,
+      barRefresh:document.querySelector('[data-wincu-doctor-recheck]').textContent,
+      workTitle:document.getElementById('wincu-page-desktop-title').textContent,
+      toolOpt:document.getElementById('wincu-page-toolPreset').selectedOptions[0].textContent,
+      notesOpt:document.getElementById('wincu-page-learningMode').selectedOptions[0].textContent,
+      localHead:document.querySelector('[data-wincu-personal-browser] h4').textContent,
+      dedicatedHead:document.querySelector('[data-wincu-dedicated-browser] h4').textContent
+    })`);
+    assert.deepEqual(zhSettings,{barAria:'服务状态',barTitle:'服务状态',barExpand:'展开详情',barRefresh:'刷新',workTitle:'工作方式与工具',toolOpt:'按需加载',notesOpt:'按需记录',localHead:'本地浏览器',dedicatedHead:'DSH 专用浏览器'});
+    await evaluate("document.querySelector('[data-wincu-check-details]').click()");
+    await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor]')?.getAttribute('aria-label')==='服务状态'");
+    assert.deepEqual(await evaluate(`({
+      aria:document.querySelector('[data-wincu-settings] [data-wincu-doctor]').getAttribute('aria-label'),
+      title:document.querySelector('[data-wincu-settings] [data-wincu-doctor] .wcu-region-title').textContent,
+      recheck:document.querySelector('[data-wincu-settings] [data-wincu-doctor-recheck]').textContent,
+      collapse:document.querySelector('[data-wincu-settings] [data-wincu-doctor-close]').textContent,
+      layers:[...document.querySelectorAll('[data-wincu-settings] [data-wincu-doctor-layer] .wcu-doctor-name')].map(n=>n.textContent)
+    })`),{aria:'服务状态',title:'服务状态',recheck:'刷新',collapse:'收起详情',layers:['1. 桌面服务与权限','2. 扩展本地连接','3. 浏览器扩展连接','4. 标签页状态']},'Expanded DoctorPanel inside Settings uses Service status in ZH');
+    await evaluate("window.renderPage('en')");
+    await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor]')?.getAttribute('aria-label')==='Service status'");
+    assert.deepEqual(await evaluate(`({
+      aria:document.querySelector('[data-wincu-settings] [data-wincu-doctor]').getAttribute('aria-label'),
+      title:document.querySelector('[data-wincu-settings] [data-wincu-doctor] .wcu-region-title').textContent,
+      recheck:document.querySelector('[data-wincu-settings] [data-wincu-doctor-recheck]').textContent,
+      collapse:document.querySelector('[data-wincu-settings] [data-wincu-doctor-close]').textContent,
+      layers:[...document.querySelectorAll('[data-wincu-settings] [data-wincu-doctor-layer] .wcu-doctor-name')].map(n=>n.textContent),
+      workTitle:document.getElementById('wincu-page-desktop-title').textContent,
+      toolOpt:document.getElementById('wincu-page-toolPreset').selectedOptions[0].textContent,
+      notesOpt:document.getElementById('wincu-page-learningMode').selectedOptions[0].textContent,
+      localHead:document.querySelector('[data-wincu-personal-browser] h4').textContent,
+      dedicatedHead:document.querySelector('[data-wincu-dedicated-browser] h4').textContent
+    })`),{aria:'Service status',title:'Service status',recheck:'Refresh',collapse:'Hide details',layers:['1. Desktop service & permissions','2. Local extension connection','3. Browser extension connection','4. Tab status'],workTitle:'Work mode and tools',toolOpt:'On demand',notesOpt:'On request',localHead:'Local browser',dedicatedHead:'Dedicated DSH browser'},'Settings and expanded DoctorPanel toggle cleanly to EN');
+    await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-close]').click()");
+    await until("document.querySelector('[data-wincu-check-bar]')?.getAttribute('aria-label')==='Service status'");
+    assert.deepEqual(await evaluate("[document.querySelector('[data-wincu-check-details]').textContent,document.querySelector('[data-wincu-doctor-recheck]').textContent]"),['Show details','Refresh']);
+
+    // DoctorPanel OUTSIDE settings (/wincu doctor command view): aria-label splits to Connection diagnostics / 连接诊断
+    const doctorCmdOutcome={kind:'success',text:'Doctor check\n<!--wcu-cmd:v1:'+JSON.stringify({cmd:'doctor',overall:'ok',layers:healthyDoctorReport.layers})+'-->'};
+    await evaluate('window.renderCommand('+JSON.stringify(doctorCmdOutcome)+',"zh")');
+    await until("document.querySelector('#command-row [data-wincu-doctor]')?.getAttribute('aria-label')==='连接诊断'");
+    assert.deepEqual(await evaluate(`({
+      aria:document.querySelector('#command-row [data-wincu-doctor]').getAttribute('aria-label'),
+      title:document.querySelector('#command-row [data-wincu-doctor] .wcu-region-title').textContent,
+      recheck:document.querySelector('#command-row [data-wincu-doctor-recheck]').textContent,
+      layers:[...document.querySelectorAll('#command-row [data-wincu-doctor-layer] .wcu-doctor-name')].map(n=>n.textContent)
+    })`),{aria:'连接诊断',title:'连接诊断',recheck:'重新检查',layers:['1. 桌面服务与权限','2. 扩展本地连接','3. 浏览器扩展连接','4. 标签页状态']},'DoctorPanel outside Settings uses 连接诊断 in ZH');
+    await evaluate('window.renderCommand('+JSON.stringify(doctorCmdOutcome)+',"en")');
+    await until("document.querySelector('#command-row [data-wincu-doctor]')?.getAttribute('aria-label')==='Connection diagnostics'");
+    assert.deepEqual(await evaluate(`({
+      aria:document.querySelector('#command-row [data-wincu-doctor]').getAttribute('aria-label'),
+      title:document.querySelector('#command-row [data-wincu-doctor] .wcu-region-title').textContent,
+      recheck:document.querySelector('#command-row [data-wincu-doctor-recheck]').textContent,
+      layers:[...document.querySelectorAll('#command-row [data-wincu-doctor-layer] .wcu-doctor-name')].map(n=>n.textContent)
+    })`),{aria:'Connection diagnostics',title:'Connection diagnostics',recheck:'Recheck',layers:['1. Desktop service & permissions','2. Local extension connection','3. Browser extension connection','4. Tab status']},'DoctorPanel outside Settings uses Connection diagnostics in EN');
+
+    // All 4 non-connected extension states in both ZH and EN
+    const readExtCard=()=>evaluate(`(()=>{
+      const e=document.querySelector('[data-wincu-extension-state]');
+      const titleEl=e.querySelector('.wcu-item-title');
+      const clone=titleEl.cloneNode(true);clone.querySelectorAll('.wcu-tip').forEach(x=>x.remove());
+      return {
+        state:e.dataset.wincuExtensionState,
+        title:clone.textContent.trim(),
+        btn:e.querySelector('[data-wincu-extension-install]')?.textContent??null,
+        tip:e.querySelector('.wcu-tip')?.textContent??null
+      };
+    })()`);
+    const extCases=[
+      {name:'extensionInstalled',browser:{id:'edge',installed:true,registered:true,connected:false,seenAt:null,inProfile:{installed:true,enabled:true},page:'edge://extensions'},zhTitle:'扩展已安装，尚未连接',enTitle:'Extension installed, not connected',zhBtn:'连接帮助',enBtn:'Connection help',tipId:'wincu-page-tip-extension-closed'},
+      {name:'extensionSeen',browser:{id:'edge',installed:true,registered:true,connected:false,seenAt:'2026-11-30T05:00:00.000Z',inProfile:null,page:'edge://extensions'},zhTitle:'曾连接 Edge',enTitle:'Previously connected to Edge',zhBtn:'连接帮助',enBtn:'Connection help',tipId:'wincu-page-tip-extension-seen'},
+      {name:'extensionDisabled',browser:{id:'edge',installed:true,registered:true,connected:false,seenAt:null,inProfile:{installed:true,enabled:false},page:'edge://extensions'},zhTitle:'Edge 扩展已停用',enTitle:'Extension off in Edge',zhBtn:'去启用',enBtn:'Turn on'},
+      {name:'extensionMissing',browser:{id:'edge',installed:true,registered:true,connected:false,seenAt:null,inProfile:null,page:'edge://extensions'},zhTitle:'未检测到扩展',enTitle:'Extension not detected',zhBtn:'查看安装方法',enBtn:'Install guide'}
+    ];
+    for(const c of extCases){
+      await evaluate(`window.extensionState.browsers=[${JSON.stringify(c.browser)}];delete window.extensionState.nativeHostIssue;window.renderPage('zh');document.querySelector('[data-wincu-doctor-recheck]').click();void 0`);
+      await until(`document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState===${JSON.stringify(c.name)}`);
+      const zhCard=await readExtCard();
+      assert.equal(zhCard.title,c.zhTitle,'ZH title for '+c.name);
+      assert.equal(zhCard.btn,c.zhBtn,'ZH button for '+c.name);
+      if(c.tipId)assert.ok(await evaluate(`!!document.getElementById(${JSON.stringify(c.tipId)})`),'Expected tip element '+c.tipId);
+      await evaluate("window.renderPage('en')");
+      await until(`document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState===${JSON.stringify(c.name)}&&document.querySelector('[data-wincu-extension-install]')?.textContent===${JSON.stringify(c.enBtn)}`);
+      const enCard=await readExtCard();
+      assert.equal(enCard.title,c.enTitle,'EN title for '+c.name);
+      assert.equal(enCard.btn,c.enBtn,'EN button for '+c.name);
+    }
+
+    // Firefox AMO store guide rendering (ZH & EN, narrow 559px fit, path-localized AMO URL without ?hl=,
+    // about:addons re-enable without Dev Mode, about:debugging#/runtime/this-firefox temp-load fallback,
+    // and DoctorPanel targeting Firefox AMO instead of Edge/Chrome).
+    await evaluate(`(()=>{
+      window.extensionState={
+        ...window.extensionState,
+        available:true,
+        firefoxFolder:${JSON.stringify(fxFolder)},
+        browsers:[
+          {id:'edge',installed:true,registered:true,connected:false,seenAt:null,inProfile:null,page:'edge://extensions',store:'https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga',canOpenStore:true},
+          {id:'firefox',installed:true,registered:true,connected:false,seenAt:null,inProfile:null,page:'about:addons',store:${JSON.stringify(amoZh)},canOpenStore:true,folder:${JSON.stringify(fxFolder)}}
+        ]
+      };
+      window.snapshot={...window.snapshot,revision:window.snapshot.revision+1,value:{...window.snapshot.value,browserApp:'firefox'}};
+      for(const fn of window.listeners)fn();
+      window.renderPage('zh');
+    })()`);
+    await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionMissing'&&!document.querySelector('[data-wincu-extension-install]')?.disabled");
+    await evaluate("window.fetchCalls=[];document.querySelector('[data-wincu-extension-install]').click()");
+    await until("document.querySelector('[data-wincu-extension-guide=firefox]')?.dataset.wincuExtensionWay==='store'");
+    const fxZh=await evaluate(`(()=>{
+      const g=document.querySelector('[data-wincu-extension-guide=firefox]');
+      return {
+        openBtn:g.querySelector('[data-wincu-open-extension-store]')?.textContent,
+        stepsText:g.querySelector('[data-wincu-extension-steps]')?.innerText,
+        storeLinkText:g.querySelector('[data-wincu-extension-store-link]')?.textContent,
+        storeHref:g.querySelector('[data-wincu-extension-store-link]')?.href,
+        prompt:g.querySelector('[data-wincu-ask-dsh=extension-store] code')?.textContent,
+        guideText:g.innerText
+      };
+    })()`);
+    assert.equal(fxZh.openBtn,'打开 Firefox 附加组件商店');
+    assert.ok(fxZh.stepsText.includes('添加到 Firefox')&&!fxZh.stepsText.includes('获取'),'Firefox ZH step uses 添加到 Firefox');
+    assert.equal(fxZh.storeLinkText,'Firefox 附加组件商店');
+    assert.equal(fxZh.storeHref,amoZh,'Firefox ZH AMO URL uses /zh-CN/ path without ?hl=');
+    assert.equal(fxZh.storeHref.includes('hl='),false,'Firefox AMO URL must not append ?hl=');
+    assert.ok(fxZh.prompt.includes(amoZh)&&fxZh.prompt.includes('添加到 Firefox')&&!fxZh.prompt.includes('hl='),'Firefox ZH online prompt uses AMO URL and Add to Firefox wording');
+    assert.ok(fxZh.guideText.includes('停止全部操作'),'Firefox ZH guide uses Firefox toolbar stop button wording');
+    // Clicking open store targets firefox with POST and handles 503 failure cleanly
+    await evaluate("window.fetchCalls=[];document.querySelector('[data-wincu-open-extension-store]').click()");
+    await until("window.fetchCalls.some(c=>c.url==='/dsh-computer-use-win/api/browser-extension?openStore=firefox&hl=zh-CN'&&c.method==='POST'&&c.headers['x-wcu-request']==='1')");
+    await until("!document.querySelector('[data-wincu-open-extension-store]').disabled");
+    await evaluate("window._a4StoreStatus=503;document.querySelector('[data-wincu-open-extension-store]').click()");
+    await until("document.querySelector('[data-wincu-store-error]')?.textContent.includes('Firefox 附加组件商店')&&document.querySelector('[data-wincu-store-address]').open");
+    await evaluate("window._a4StoreStatus=200;void 0");
+    // Switch to EN: AMO URL localizes by path (/en-US/) without ?hl=, copy switches to Add to Firefox / Firefox Add-ons
+    await evaluate("window.renderPage('en')");
+    await until("document.querySelector('[data-wincu-open-extension-store]')?.textContent==='Open Firefox Add-ons'");
+    const fxEn=await evaluate(`(()=>{
+      const g=document.querySelector('[data-wincu-extension-guide=firefox]');
+      return {
+        openBtn:g.querySelector('[data-wincu-open-extension-store]')?.textContent,
+        stepsText:g.querySelector('[data-wincu-extension-steps]')?.innerText,
+        storeLinkText:g.querySelector('[data-wincu-extension-store-link]')?.textContent,
+        storeHref:g.querySelector('[data-wincu-extension-store-link]')?.href,
+        prompt:g.querySelector('[data-wincu-ask-dsh=extension-store] code')?.textContent,
+        guideText:g.innerText
+      };
+    })()`);
+    assert.equal(fxEn.openBtn,'Open Firefox Add-ons');
+    assert.ok(fxEn.stepsText.includes('Add to Firefox')&&!fxEn.stepsText.includes('“Get”'),'Firefox EN step uses Add to Firefox');
+    assert.equal(fxEn.storeLinkText,'Firefox Add-ons');
+    assert.equal(fxEn.storeHref,amoEn,'Firefox EN AMO URL localizes by path (/en-US/) without ?hl=');
+    assert.equal(fxEn.storeHref.includes('hl='),false,'Firefox EN AMO URL must not append ?hl=');
+    assert.ok(fxEn.prompt.includes(amoEn)&&fxEn.prompt.includes('Add to Firefox')&&!fxEn.prompt.includes('hl='),'Firefox EN prompt uses /en-US/ AMO URL');
+    assert.ok(fxEn.guideText.includes('Stop all actions'),'Firefox EN guide uses Firefox toolbar stop button wording');
+    // Narrow 559px fit for Firefox AMO guide in EN
+    await evaluate("document.getElementById('app').style.width='559px';void 0");
+    await new Promise(r=>setTimeout(r,120));
+    const fxNarrow=await evaluate(`(()=>{
+      const g=document.querySelector('[data-wincu-extension-guide=firefox]'),s=document.querySelector('[data-wincu-settings]').getBoundingClientRect(),r=g.getBoundingClientRect();
+      return {inside:r.left>=s.left-1&&r.right<=s.right+1,fits:g.scrollWidth<=g.clientWidth+1};
+    })()`);
+    assert.deepEqual(fxNarrow,{inside:true,fits:true},'Firefox AMO guide fits narrow 559px viewport');
+    await evaluate("document.getElementById('app').style.width='';void 0");
+
+    // Temp-load fallback in browser-fallback disclosure uses about:debugging#/runtime/this-firefox + manifest.json
+    await evaluate("if(!document.querySelector('[data-wincu-browser-fallback]').open)document.querySelector('[data-wincu-browser-fallback]>summary').click();void 0");
+    await until("!!document.querySelector('[data-wincu-extension-local=firefox]')");
+    const fxFallbackEn=await evaluate(`(()=>{
+      const box=document.querySelector('[data-wincu-extension-local=firefox]');
+      return {
+        codes:[...box.querySelectorAll('ol code')].map(c=>c.textContent),
+        text:box.innerText,
+        prompt:box.querySelector('[data-wincu-ask-dsh=extension-local] code')?.textContent
+      };
+    })()`);
+    assert.deepEqual(fxFallbackEn.codes,['about:debugging#/runtime/this-firefox',fxFolder],'Firefox fallback names about:debugging#/runtime/this-firefox and firefoxFolder');
+    assert.ok(fxFallbackEn.text.includes('Load Temporary Add-on…')&&fxFallbackEn.text.includes('manifest.json')&&fxFallbackEn.text.includes('Firefox Add-ons')&&!fxFallbackEn.text.includes('Developer mode'),'Firefox temp-load fallback shows Load Temporary Add-on without Developer mode');
+    assert.ok(fxFallbackEn.prompt.includes('about:debugging#/runtime/this-firefox')&&fxFallbackEn.prompt.includes('manifest.json'),'Firefox local DSH prompt uses about:debugging#/runtime/this-firefox');
+    await evaluate("document.querySelector('[data-wincu-browser-fallback]>summary').click();void 0");
+
+    // Unlisted/null-store fallback renders temp-load directly in the guide with [data-wincu-firefox-temp-note]
+    await evaluate("window.extensionState.browsers[1].store=null;document.querySelector('[data-wincu-doctor-recheck]').click();void 0");
+    await until("document.querySelector('[data-wincu-extension-guide=firefox]')?.dataset.wincuExtensionWay==='unpacked'&&!!document.querySelector('[data-wincu-firefox-temp-note]')");
+    assert.ok(await evaluate("document.querySelector('[data-wincu-extension-guide=firefox]').innerText.includes('about:debugging#/runtime/this-firefox')&&document.querySelector('[data-wincu-firefox-temp-note]').textContent.includes('Firefox Add-ons')"));
+
+    // Firefox about:addons re-enable guide without Developer Mode (both ZH and EN)
+    await evaluate("document.querySelector('[data-wincu-extension-fold]').click();window.extensionState.browsers=[{id:'firefox',installed:true,registered:true,connected:false,seenAt:null,inProfile:{installed:true,enabled:false},page:'about:addons',store:"+JSON.stringify(amoZh)+",canOpenStore:true,folder:"+JSON.stringify(fxFolder)+"}];window.renderPage('zh');document.querySelector('[data-wincu-doctor-recheck]').click();void 0");
+    await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionDisabled'&&document.querySelector('[data-wincu-extension-install]')?.textContent==='去启用'");
+    assert.ok(await evaluate("document.querySelector('[data-wincu-extension-state] .wcu-tip').textContent.includes('about:addons')"),'Firefox disabled hint points to about:addons');
+    await evaluate("document.querySelector('[data-wincu-extension-install]').click()");
+    await until("document.querySelector('[data-wincu-extension-guide=firefox]')?.dataset.wincuExtensionWay==='enable'");
+    const fxEnableZh=await evaluate(`(()=>{
+      const g=document.querySelector('[data-wincu-extension-guide=firefox]');
+      return {codes:[...g.querySelectorAll('ol code')].map(c=>c.textContent),text:g.innerText};
+    })()`);
+    assert.deepEqual(fxEnableZh.codes,['about:addons'],'Firefox re-enable guide points to about:addons');
+    assert.ok(fxEnableZh.text.includes('Computer Use Win 浏览器连接扩展')&&!fxEnableZh.text.includes('开发人员模式')&&!fxEnableZh.text.includes('开发者模式'),'Firefox ZH re-enable guide omits Developer Mode');
+    await evaluate("window.renderPage('en')");
+    await until("document.querySelector('[data-wincu-extension-guide=firefox]')?.innerText.includes('Computer Use Win Browser Connector')");
+    assert.equal(await evaluate("/Developer mode/i.test(document.querySelector('[data-wincu-extension-guide=firefox]').innerText)"),false,'Firefox EN re-enable guide omits Developer mode');
+    await evaluate("document.querySelector('[data-wincu-extension-fold]').click()");
+    await until("!document.querySelector('[data-wincu-extension-guide]')");
+
+    // DoctorPanel targeting Firefox AMO instead of Edge/Chrome:
+    // (a) Inside Settings: clicking open_store on a Firefox layer opens Firefox AMO guide (not Edge)
+    await evaluate(`(()=>{
+      window.extensionState.browsers=[
+        {id:'edge',installed:true,registered:true,connected:false,seenAt:null,inProfile:null,page:'edge://extensions',store:'https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga',canOpenStore:true},
+        {id:'firefox',installed:true,registered:true,connected:false,seenAt:null,inProfile:null,page:'about:addons',store:${JSON.stringify(amoZh)},canOpenStore:true,folder:${JSON.stringify(fxFolder)}}
+      ];
+      window._a4DoctorReport={
+        ok:true,overall:'warn',
+        layers:[
+          {index:1,id:'desktop_backend',status:'ok',healthy:true,summary:'ok',detail:''},
+          {index:2,id:'extension_pipe',status:'ok',healthy:true,summary:'ok',detail:''},
+          {index:3,id:'extension_connection',status:'warn',summary:'Firefox extension missing',detail:'',facts:{browser:'firefox'},fix:{action:'open_store',labelKey:'doctorOpenStore',browser:'firefox'}},
+          {index:4,id:'target_probe',status:'ok',healthy:true,summary:'ok',detail:''}
+        ]
+      };
+      window.snapshot={...window.snapshot,revision:window.snapshot.revision+1,value:{...window.snapshot.value,browserApp:'default'}};
+      for(const fn of window.listeners)fn();
+      window.renderPage('zh');
+      document.querySelector('[data-wincu-doctor-recheck]').click();
+    })()`);
+    await until("!!document.querySelector('[data-wincu-settings] [data-wincu-doctor-fix=open_store]')");
+    await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-fix=open_store]').click()");
+    await until("document.querySelector('[data-wincu-extension-guide=firefox]')?.dataset.wincuExtensionWay==='store'");
+    assert.equal(await evaluate("document.querySelector('[data-wincu-extension-store-link]').href"),amoZh,'Settings DoctorPanel opens Firefox AMO guide when target is Firefox');
+    await evaluate("document.querySelector('[data-wincu-extension-fold]').click()");
+    await until("!document.querySelector('[data-wincu-extension-guide]')");
+
+    // (b) Outside Settings (/wincu doctor liveExtensionActions): sends POST openStore=firefox (NOT edge),
+    //     and falls back to path-localized Firefox AMO URL (without ?hl=) when store open fails.
+    const fxDoctorCmd={kind:'success',text:'Doctor check\n<!--wcu-cmd:v1:'+JSON.stringify({
+      cmd:'doctor',overall:'warn',
+      layers:[
+        {index:1,id:'desktop_backend',status:'ok',healthy:true,summary:'ok',detail:''},
+        {index:2,id:'extension_pipe',status:'ok',healthy:true,summary:'ok',detail:''},
+        {index:3,id:'extension_connection',status:'warn',summary:'Firefox extension not installed',detail:'',facts:{browser:'firefox'},fix:{action:'open_store',labelKey:'doctorOpenStore',browser:'firefox'}},
+        {index:4,id:'target_probe',status:'ok',healthy:true,summary:'ok',detail:''}
+      ]
+    })+'-->'};
+    await evaluate("window.renderCommand(null,'zh');void 0");
+    await until("!document.querySelector('#command-row [data-wincu-doctor]')");
+    await evaluate("window.fetchCalls=[];window._a4StoreStatus=200;window.renderCommand("+JSON.stringify(fxDoctorCmd)+",'zh');void 0");
+    await until("!!document.querySelector('#command-row [data-wincu-doctor-fix=open_store]')");
+    await evaluate("document.querySelector('#command-row [data-wincu-doctor-fix=open_store]').click()");
+    await until("document.querySelector('#command-row [data-wincu-doctor-ext-action]')?.dataset.wincuDoctorExtAction==='store-opened'");
+    assert.ok(await evaluate("window.fetchCalls.some(c=>c.method==='POST'&&c.url==='/dsh-computer-use-win/api/browser-extension?openStore=firefox&hl=zh-CN')"),'Outside-settings DoctorPanel opens Firefox AMO store');
+    assert.equal(await evaluate("window.fetchCalls.some(c=>c.url.includes('openStore=edge')||c.url.includes('openStore=chrome'))"),false,'DoctorPanel must NOT fall back to Edge or Chrome when target is Firefox');
+    assert.ok(await evaluate("document.querySelector('#command-row [data-wincu-doctor-guidance]').textContent.includes('Firefox')"));
+    // When store open fails in EN, fallback copies/displays /en-US/ AMO URL without ?hl=
+    await evaluate("window.fetchCalls=[];window._a4StoreStatus=503;window.renderCommand("+JSON.stringify(fxDoctorCmd)+",'en');void 0");
+    await until("document.querySelector('#command-row [data-wincu-doctor]')?.getAttribute('aria-label')==='Connection diagnostics'");
+    await evaluate("document.querySelector('#command-row [data-wincu-doctor-fix=open_store]').click()");
+    await until("!!document.querySelector('#command-row [data-wincu-doctor-guidance]')&&document.querySelector('#command-row [data-wincu-doctor-guidance]').textContent.includes('addons.mozilla.org/en-US/firefox/addon/computer-use-win/')");
+    assert.equal(await evaluate("document.querySelector('#command-row [data-wincu-doctor-guidance]').textContent.includes('hl=')"),false,'DoctorPanel Firefox AMO fallback URL must not append ?hl=');
+
+    // Restore state cleanly before subsequent checks
+    await evaluate(`(()=>{
+      window.fakeFetch=window._a4OrigFetch;
+      window.extensionState=window._a4OrigExt;
+      window.snapshot=window._a4OrigSnap;
+      delete window._a4OrigFetch;delete window._a4OrigExt;delete window._a4OrigSnap;delete window._a4DoctorReport;delete window._a4StoreStatus;
+      for(const fn of window.listeners)fn();
+      window.renderPage('zh');
+    })()`);
+    await until("!!document.querySelector('[data-wincu-settings]')");
+  }
   if((process.env.WCU_SETTINGS_TEST_API||'modern')==='modern'){assert((await evaluate('window.remoteMutations'))>10);assert((await evaluate('window.acceptedViews'))>10);}
   // On the Plugins page DSH shows the name and a description right above the
   // card, so the card there shows its version and buttons only.
@@ -2833,7 +3171,7 @@ app.whenReady().then(async()=>{
     polishLayouts.push({width,lang,theme});
   }
   console.log(JSON.stringify({polishLayouts}));
-  const report={passed:true,hintAbovePointer:true,api:process.env.WCU_SETTINGS_TEST_API||'modern',navigation:'settings.section/computer-use',compatibilityCard:true,sixCards:true,instantApply:true,batchedSave:true,checklistWaits:true,failedSaveRestores:true,singleRefusalRetried:true,typedValuesOnEnterOrBlur:true,vmWaitsForItsField:true,visionCheck:true,commandRow:true,readOnly:true,preview:true,noSettingsResumeButton:true,allToolsDefault:true,outerPresets:['lazy','full','lite','custom'],lazySaveAndRemount:true,customSelectionPreserved:true,toolsCollapsedByDefault:true,quietNotesCollapsedByDefault:true,updateProgressSteps:true,updateStop:true,updateStopNotDuringSwap:true,updateFolderCheck:true,updateWithoutMarket:true,updatePluginRemoved:true,updatesAboveAdvanced:true,advancedOpen:true,testCaseTile:true,selfLearning:true,autoUpdateAtStartup:true,autoUpdateNoDialog:true,autoUpdateLockedWithoutInstaller:true,autoCheckOff:true,otherWindowUpdateCounts:true,individualAndGroupSelection:true,emptySelection:true,restoreAllTools:true,shortcutRecording:true,shortcutCombination:true,shortcutCancelAndBlurCleanup:true,restoreDefaultEsc:true,externalLinkButtons:true,cursorIndicatorIndependent:true,cursorIndicatorSaved:true,remoteVisibilityDefault:true,remoteVisibilitySaveAndRestore:true,themes:['light','dark'],nativeControlContrast:contrasts,languages:['zh','en'],physicalInputSent:false,screenshot:path.join(process.env.WCU_SETTINGS_TEST_ROOT,'settings-page.png')};
+  const report={passed:true,hintAbovePointer:true,api:process.env.WCU_SETTINGS_TEST_API||'modern',navigation:'settings.section/computer-use',compatibilityCard:true,sixCards:true,instantApply:true,batchedSave:true,checklistWaits:true,failedSaveRestores:true,singleRefusalRetried:true,typedValuesOnEnterOrBlur:true,vmWaitsForItsField:true,visionCheck:true,commandRow:true,wincuStatusDualRead:true,doctorAriaSplit:true,extensionFourStates:true,firefoxAmoGuide:true,readOnly:true,preview:true,noSettingsResumeButton:true,allToolsDefault:true,outerPresets:['lazy','full','lite','custom'],lazySaveAndRemount:true,customSelectionPreserved:true,toolsCollapsedByDefault:true,quietNotesCollapsedByDefault:true,updateProgressSteps:true,updateStop:true,updateStopNotDuringSwap:true,updateFolderCheck:true,updateWithoutMarket:true,updatePluginRemoved:true,updatesAboveAdvanced:true,advancedOpen:true,testCaseTile:true,selfLearning:true,autoUpdateAtStartup:true,autoUpdateNoDialog:true,autoUpdateLockedWithoutInstaller:true,autoCheckOff:true,otherWindowUpdateCounts:true,individualAndGroupSelection:true,emptySelection:true,restoreAllTools:true,shortcutRecording:true,shortcutCombination:true,shortcutCancelAndBlurCleanup:true,restoreDefaultEsc:true,externalLinkButtons:true,cursorIndicatorIndependent:true,cursorIndicatorSaved:true,remoteVisibilityDefault:true,remoteVisibilitySaveAndRestore:true,themes:['light','dark'],nativeControlContrast:contrasts,languages:['zh','en'],physicalInputSent:false,screenshot:path.join(process.env.WCU_SETTINGS_TEST_ROOT,'settings-page.png')};
   fs.writeFileSync(path.join(process.env.WCU_SETTINGS_TEST_ROOT,'results.json'),JSON.stringify(report,null,2));
   console.log(JSON.stringify(report));win.destroy();app.quit();
 }).catch(error=>{console.error(error.stack);app.exit(1)});

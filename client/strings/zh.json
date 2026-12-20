@@ -813,7 +813,7 @@
   "extStoreAddFirefox": "添加到 Firefox",
   "extensionRisk1": "操作已有标签页前，请按提示打开该页的扩展菜单，点击“允许操作此标签页”。",
   "extensionRisk2": "点击扩展菜单中的“停止全部操作”可结束操作。如浏览器显示调试提示，也可点击“取消”。",
-  "extensionFirefoxRisk2": "点击 Firefox 工具栏扩展菜单中的“停止此浏览器的全部操作”可随时停止网页操作。",
+  "extensionFirefoxRisk2": "点击 Firefox 工具栏扩展菜单中的“停止全部操作”可随时停止网页操作。",
   "extensionRisk3": "若 Edge 提示停用开发人员模式扩展，请保留此扩展，否则连接会断开。",
   "extensionInVm": "虚拟机模式下无法连接本机浏览器扩展",
   "extDevModeEdge": "开发人员模式",

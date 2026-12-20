@@ -10,6 +10,8 @@ const permissions = ['bookmarks', 'history', 'sessions', 'topSites', 'downloads'
 assert.deepEqual([...html.matchAll(/data-source="([^"]+)"/g)].map(hit => hit[1]), permissions);
 assert.doesNotMatch(source, /sendNativeMessage|connectNative|sessions\.restore|downloads\.open|\bfetch\(|localStorage|chrome\.storage/);
 assert.doesNotMatch(findPages.toString(), /sendMessage|sendNativeMessage|connectNative/);
+assert.match(source, /downloads:\s*'任务下载与记录查询'/);
+assert.match(source, /downloads:\s*'Task downloads and history search'/);
 
 const urls = ['http://example.test/', 'https://example.test/a?q=1#two'];
 for (const address of urls) assert.equal(ordinaryAddress(address), address);

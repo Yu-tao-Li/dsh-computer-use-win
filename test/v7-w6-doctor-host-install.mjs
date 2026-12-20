@@ -443,7 +443,7 @@ try {
     await writeFile(cfgFile, '{}', 'utf8');
     await writeFile(extStateFile, JSON.stringify({ browsers: [], listener: { state: 'listening' } }), 'utf8');
 
-    const makeHostProbes = ({ desired = {}, hostState, profilesByBrowser = {}, installed = ['chrome', 'edge'], browserForPath, extDiagOverride, inWsl = false } = {}) => {
+    const makeHostProbes = ({ desired = {}, hostState, profilesByBrowser = {}, installed = ['chrome', 'edge'], browserForPath, extDiagOverride, userTabsFile, inWsl = false } = {}) => {
       const norm = normalizeSettings({ computerUseEnabled: true, browserEnabled: true, browserExtension: true, ...desired });
       return createHostDoctorProbes({
         getDesired: () => norm,
@@ -454,6 +454,7 @@ try {
         runtime: {
           configFile: cfgFile,
           stateFile,
+          ...(userTabsFile ? { userTabsFile } : {}),
           browserExtension: inWsl ? undefined : {
             secretFile: path.join(extHostDir, 'secret'),
             stateFile: extStateFile,
@@ -480,6 +481,72 @@ try {
     assert.equal(noTabReport.layers[3].status, 'warn', 'L4 must NOT fake green when browserEnabled and no active tabs');
     assert.equal(noTabReport.layers[3].code, 'NO_ACTIVE_TAB');
     assert.equal(noTabReport.layers[3].facts.activeTabs, 0);
+
+    // 3b-ii. Connected extension + 0 tab records MUST NOT fabricate activeTabs = connectedBrowsers.length;
+    // idle connected browser stays healthy (NO_ACTIVE_TAB, status:'ok', healthy:true, overall:'ok').
+    const connectedIdleProbes = makeHostProbes({
+      profilesByBrowser: { edge: { profiles: 1, installed: true, enabled: true } },
+      extDiagOverride: {
+        listener: { state: 'listening' },
+        connectedBrowsers: [
+          { app: 'edge', extensionVersion: '0.2.0', capabilities: { tabPolicy: 1, handoffSync: 1, sessionPersistence: 1 } },
+        ],
+        connected: true,
+      },
+    });
+    const connectedIdleZh = await runFourLayerDoctor(connectedIdleProbes, { deps: { platform: 'win32' }, locale: 'zh' });
+    assert.equal(connectedIdleZh.layers[3].facts.activeTabs, 0, 'Connected extension with 0 tab records must never fake activeTabs = connectedBrowsers.length');
+    assert.equal(connectedIdleZh.layers[3].facts.authorizedTabCount, null);
+    assert.equal(connectedIdleZh.layers[3].code, 'NO_ACTIVE_TAB');
+    assert.equal(connectedIdleZh.layers[3].status, 'ok');
+    assert.equal(connectedIdleZh.layers[3].healthy, true);
+    assert.equal(connectedIdleZh.overall, 'ok');
+    assert.equal(connectedIdleZh.layers[3].summary, '暂无任务标签页');
+
+    const connectedIdleEn = await runFourLayerDoctor(connectedIdleProbes, { deps: { platform: 'win32' }, locale: 'en' });
+    assert.equal(connectedIdleEn.layers[3].facts.activeTabs, 0);
+    assert.equal(connectedIdleEn.layers[3].facts.authorizedTabCount, null);
+    assert.equal(connectedIdleEn.layers[3].code, 'NO_ACTIVE_TAB');
+    assert.equal(connectedIdleEn.layers[3].status, 'ok');
+    assert.equal(connectedIdleEn.layers[3].healthy, true);
+    assert.equal(connectedIdleEn.overall, 'ok');
+    assert.equal(connectedIdleEn.layers[3].summary, 'No active task tabs');
+
+    // 3b-iii. user-tabs.json containing { approved: false } tabs MUST keep authorizedTabCount === null
+    // and MUST NOT claim tabs are 已授权 / 已就绪 / 可操作.
+    const unapprovedUserTabsFile = path.join(probeCtrl, 'user-tabs.json');
+    await writeFile(unapprovedUserTabsFile, JSON.stringify({
+      tabs: [
+        { id: 101, url: 'https://example.test/a', approved: false },
+        { id: 102, url: 'https://example.test/b', approved: false },
+      ],
+    }), 'utf8');
+    const unapprovedTabsProbes = makeHostProbes({
+      userTabsFile: unapprovedUserTabsFile,
+      profilesByBrowser: { edge: { profiles: 1, installed: true, enabled: true } },
+      extDiagOverride: {
+        listener: { state: 'listening' },
+        connectedBrowsers: [
+          { app: 'edge', extensionVersion: '0.2.0', capabilities: { tabPolicy: 1, handoffSync: 1, sessionPersistence: 1 } },
+        ],
+        connected: true,
+      },
+    });
+    const unapprovedZh = await runFourLayerDoctor(unapprovedTabsProbes, { deps: { platform: 'win32' }, locale: 'zh' });
+    assert.equal(unapprovedZh.layers[3].status, 'ok');
+    assert.equal(unapprovedZh.layers[3].code, 'OK');
+    assert.equal(unapprovedZh.layers[3].facts.activeTabs, 2);
+    assert.equal(unapprovedZh.layers[3].facts.authorizedTabCount, null, 'user-tabs.json with approved:false must never set authorizedTabCount');
+    assert.equal(unapprovedZh.layers[3].summary, '检测到 2 个标签页');
+    assert.doesNotMatch(unapprovedZh.layers[3].summary + unapprovedZh.layers[3].detail, /已授权|已就绪|可操作/);
+
+    const unapprovedEn = await runFourLayerDoctor(unapprovedTabsProbes, { deps: { platform: 'win32' }, locale: 'en' });
+    assert.equal(unapprovedEn.layers[3].status, 'ok');
+    assert.equal(unapprovedEn.layers[3].code, 'OK');
+    assert.equal(unapprovedEn.layers[3].facts.activeTabs, 2);
+    assert.equal(unapprovedEn.layers[3].facts.authorizedTabCount, null);
+    assert.equal(unapprovedEn.layers[3].summary, '2 tabs detected');
+    assert.doesNotMatch(unapprovedEn.layers[3].summary + unapprovedEn.layers[3].detail, /authorized|ready/i);
 
     // 3c. L3 real calls to extensionHostState() & extensionInProfiles() activate all 4 branches!
     // (1) CUSTOM_PROFILE_UNREGISTERED
