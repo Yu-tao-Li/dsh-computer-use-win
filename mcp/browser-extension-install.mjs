@@ -19,28 +19,59 @@ export const HOST_NAME = 'com.dsh.computer_use';
 export const EXTENSION_IDS = ['pjibdllmlcihclpkkdagglpoghdnhdoi'];
 // AMO signed / temporary WebExtension ID for Firefox 0.2.0+.
 export const FIREFOX_EXTENSION_ID = 'computer-use-win@computeruse.win';
+export const FIREFOX_AMO_URLS = Object.freeze({
+  'zh-CN': 'https://addons.mozilla.org/zh-CN/firefox/addon/computer-use-win/',
+  en: 'https://addons.mozilla.org/en-US/firefox/addon/computer-use-win/',
+});
 // A draft ID enables native messaging. Set listed only once the public page is live.
 export const EXTENSION_STORES = Object.freeze({
   chrome: { id: 'gkkafiaamdmjfffnegnineckhabkbmgp', listed: true },
   edge: { id: 'jjoeekfcdjepbhjbkfaepdjoaihdnkga', listed: true },
-  firefox: { id: FIREFOX_EXTENSION_ID, listed: false, url: null },
+  firefox: { id: FIREFOX_EXTENSION_ID, listed: true, url: FIREFOX_AMO_URLS.en, urls: FIREFOX_AMO_URLS },
 });
 const STORE_LOCALES = new Set(['zh-CN', 'en']);
+const AMO_LOCALES = Object.freeze({ 'zh-CN': 'zh-CN', en: 'en-US' });
+const CHROMIUM_STORE_BROWSERS = new Set(['chrome', 'edge', 'brave', 'chromium']);
+const validAmoUrl = url => {
+  if (typeof url !== 'string') return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && parsed.hostname === 'addons.mozilla.org';
+  } catch {
+    return false;
+  }
+};
 export function withStoreLocale(url, hl) {
   if (!url || !STORE_LOCALES.has(hl)) return url;
   const parsed = new URL(url);
+  if (parsed.protocol === 'https:' && parsed.hostname === 'addons.mozilla.org') {
+    const amoLocale = AMO_LOCALES[hl];
+    if (!amoLocale) return url;
+    parsed.searchParams.delete('hl');
+    if (/^\/[a-z]{2}(?:-[A-Za-z]{2,4})?\/firefox\//.test(parsed.pathname)) {
+      parsed.pathname = parsed.pathname.replace(/^\/[a-z]{2}(?:-[A-Za-z]{2,4})?\//, `/${amoLocale}/`);
+    } else if (parsed.pathname.startsWith('/firefox/')) {
+      parsed.pathname = `/${amoLocale}${parsed.pathname}`;
+    }
+    return parsed.toString();
+  }
   parsed.searchParams.set('hl', hl);
   return parsed.toString();
 }
 const validStoreId = id => typeof id === 'string' && /^[a-p]{32}$/.test(id);
 export function storeFor(browser, stores = EXTENSION_STORES, hl) {
+  if (typeof browser !== 'string' || !stores || typeof stores !== 'object') return null;
   if (browser === 'firefox') {
-    const fx = stores?.firefox;
-    if (fx?.listed === true && typeof fx.url === 'string' && fx.url.startsWith('https://addons.mozilla.org/')) {
-      return { name: 'firefox', url: fx.url };
+    const fx = stores.firefox;
+    if (fx?.listed !== true) return null;
+    const localized = STORE_LOCALES.has(hl) && fx.urls && validAmoUrl(fx.urls[hl]) ? fx.urls[hl] : null;
+    if (localized) return { name: 'firefox', url: localized };
+    if (validAmoUrl(fx.url)) {
+      return { name: 'firefox', url: withStoreLocale(fx.url, hl) };
     }
     return null;
   }
+  if (!CHROMIUM_STORE_BROWSERS.has(browser)) return null;
   const visible = name => stores[name]?.listed === true && validStoreId(stores[name].id);
   if (browser === 'edge' && visible('edge')) {
     return { name: 'edge', url: withStoreLocale('https://microsoftedge.microsoft.com/addons/detail/' + stores.edge.id, hl) };
@@ -49,7 +80,7 @@ export function storeFor(browser, stores = EXTENSION_STORES, hl) {
   return { name: 'chrome', url: withStoreLocale('https://chromewebstore.google.com/detail/' + stores.chrome.id, hl) };
 }
 export const extensionIds = (stores = EXTENSION_STORES) =>
-  [...new Set([...EXTENSION_IDS, ...Object.values(stores).map(store => store?.id).filter(validStoreId)])];
+  [...new Set([...EXTENSION_IDS, ...Object.values(stores ?? {}).map(store => store?.id).filter(validStoreId)])];
 export const REGISTRY_ROOTS = {
   chrome: 'HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts',
   edge: 'HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts',

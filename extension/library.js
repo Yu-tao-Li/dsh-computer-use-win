@@ -72,7 +72,7 @@ const messages = {
     liveTaskOff: 'Not connected to the local Computer Use service.',
     liveAttachedCount: n => `Tabs in use: ${n}`,
     liveBorrowedCount: n => `Borrowed tabs: ${n}`,
-    liveStopTask: 'Stop all actions',
+    liveStopTask: 'Stop all actions in this browser',
     liveRefresh: 'Refresh',
     liveEnableBtn: 'Enable & connect',
 
@@ -96,7 +96,7 @@ const messages = {
       complete: 'Sent completion signal to the client.',
       confirm_once: 'Sent single-use confirmation to the client.',
       takeover: 'Notified the client that you are taking over.',
-      stop: 'Task stopped.',
+      stop: 'Stopped all actions in this browser.',
     }[op] || 'Action sent.'),
     handoffFailed: 'Could not send handoff action. Check connection and try again.',
     handoffReasonMap: {
@@ -310,8 +310,8 @@ const messages = {
     cmdBadgeAttached: 'In use',
     cmdBadgeBorrowed: 'Borrowed',
     cmdBadgeRecording: 'REC',
-    cmdOpStopTitle: 'Stop all actions',
-    cmdOpStopDesc: 'Immediately abort all automation and detach every tab',
+    cmdOpStopTitle: 'Stop all actions in this browser',
+    cmdOpStopDesc: 'Stop all active actions in this browser and revoke tab access',
     cmdOpPauseTitle: 'Pause browser control',
     cmdOpPauseDesc: 'Turn off browser control switch and disconnect',
     cmdOpResumeTitle: 'Resume browser control',
@@ -367,7 +367,7 @@ const messages = {
     cmdToastReconnected: 'Reconnected.',
     cmdToastReconnectWaiting: 'Reconnecting. Waiting for the client to respond.',
     cmdToastReconnectFailed: reason => `Reconnect failed: ${reason}`,
-    cmdToastStopped: 'Stop task signal sent.',
+    cmdToastStopped: 'Stopped all actions in this browser.',
     cmdToastPaused: 'Browser control paused.',
     cmdToastResumed: 'Browser control resumed.',
     cmdToastUnlocked: 'Connection unlocked; reconnecting.',
@@ -443,7 +443,7 @@ const messages = {
     liveTaskOff: '尚未连接到本机的电脑操控服务。',
     liveAttachedCount: n => `当前使用：${n} 页`,
     liveBorrowedCount: n => `已借用：${n} 页`,
-    liveStopTask: '停止全部操作',
+    liveStopTask: '停止此浏览器的全部操作',
     liveRefresh: '刷新状态',
     liveEnableBtn: '开启操控并连接',
 
@@ -467,7 +467,7 @@ const messages = {
       complete: '已通知客户端你已完成，可以继续。',
       confirm_once: '已发送单次操作确认。',
       takeover: '已通知客户端改由你手动操作。',
-      stop: '已停止当前任务并释放标签页。',
+      stop: '已停止此浏览器的全部操作。',
     }[op] || '操作指令已发送。'),
     handoffFailed: '发送交接指令失败，请检查连接后重试。',
     handoffReasonMap: {
@@ -681,8 +681,8 @@ const messages = {
     cmdBadgeAttached: '使用中',
     cmdBadgeBorrowed: '已借用',
     cmdBadgeRecording: '录制中',
-    cmdOpStopTitle: '停止全部操作',
-    cmdOpStopDesc: '立即中止全部操作并释放所有附着标签页',
+    cmdOpStopTitle: '停止此浏览器的全部操作',
+    cmdOpStopDesc: '立即停止此浏览器中正在进行的全部操作并收回标签页权限',
     cmdOpPauseTitle: '暂停浏览器操控',
     cmdOpPauseDesc: '关闭浏览器操控开关并断开与客户端的连接',
     cmdOpResumeTitle: '恢复浏览器操控',
@@ -738,7 +738,7 @@ const messages = {
     cmdToastReconnected: '已恢复连接。',
     cmdToastReconnectWaiting: '正在重连，等待客户端响应。',
     cmdToastReconnectFailed: reason => `重连未成功：${reason}`,
-    cmdToastStopped: '已发送停止任务指令。',
+    cmdToastStopped: '已停止此浏览器的全部操作。',
     cmdToastPaused: '已暂停浏览器操控。',
     cmdToastResumed: '已恢复浏览器操控。',
     cmdToastUnlocked: '已解除连接锁定，正在尝试重新连接。',
@@ -2727,7 +2727,15 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
 
     const singlePending = latestSingleTab?.pending === true && latestSingleTab?.allowed !== true && latestSingleTab?.requestId && latestSingleTab?.origin;
     byId('live-single-tab-card').hidden = !singlePending;
-    if (singlePending) byId('live-single-tab-origin').textContent = latestSingleTab.origin;
+    if (singlePending) {
+      const reqSid = typeof latestSingleTab.hostSessionId === 'string' ? latestSingleTab.hostSessionId.trim() : '';
+      const connectedHosts = Array.isArray(status?.connectedHosts) ? status.connectedHosts : [];
+      const reqHost = reqSid ? connectedHosts.find(h => h?.hostSessionId === reqSid && typeof h.name === 'string') : null;
+      const reqName = reqHost?.name?.trim() || (connectedHosts.length === 1 ? connectedHosts[0]?.name?.trim() || '' : '');
+      byId('live-single-tab-origin').textContent = reqName
+        ? `${reqName} · ${latestSingleTab.origin}`
+        : latestSingleTab.origin;
+    }
 
     const liveAttention =
       (status?.userCanceledLock ? 1 : 0) +
@@ -3051,7 +3059,7 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
         meta: status.state === 'working' ? copy.stateWorking : '',
         metaTone: 'danger',
         kbd: enterKbd,
-        keywords: 'stop task abort halt cancel detach 停止 当前 任务 中止 断开 取消',
+        keywords: 'stop all actions browser task abort halt cancel 停止 停止全部操作 此浏览器 全部 操作 浏览器 当前 任务 中止 取消',
         run: async () => {
           await send({ type: 'stop' });
           await refresh();

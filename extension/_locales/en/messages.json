@@ -65,21 +65,24 @@
     "message": "Allow this site (session)"
   },
   "popup_allow_site_note": {
-    "message": "Covers open and new tabs on this exact origin (up to 30 min, memory only). Off-origin detaches that tab; passwords/payments still require takeover; Stop or disconnect clears this grant."
+    "message": "Allows the current client to read and write open and new tabs at this origin, including downloads, for up to 30 minutes. Re-authorization is required after stopping or disconnecting."
   },
   "popup_site_granted": {
     "message": "Site allowed for this session: $ORIGIN$ (up to 30 min)",
     "placeholders": { "origin": { "content": "$1" } }
   },
   "popup_site_granted_multi": {
-    "message": "Site allowed for $COUNT$ sessions: $ORIGIN$ (revoke clears all)",
+    "message": "Site authorized for $COUNT$ sessions: $ORIGIN$ (revoking clears all sessions for this site)",
     "placeholders": {
       "origin": { "content": "$1" },
       "count": { "content": "$2" }
     }
   },
   "popup_revoke_site": {
-    "message": "Revoke site"
+    "message": "Revoke site access"
+  },
+  "popup_revoke_site_multi": {
+    "message": "Revoke all session access for this site"
   },
   "popup_revoke_site_error": {
     "message": "Could not revoke: the active tab changed or this site grant already expired. Reopen the extension menu."
@@ -230,7 +233,7 @@
     "message": "I will do it myself"
   },
   "live_btn_stop": {
-    "message": "Stop task"
+    "message": "Stop all actions"
   },
   "live_borrow_pending_heading": {
     "message": "Pending Task Tab Borrow"
@@ -422,10 +425,10 @@
     "message": "REC"
   },
   "cmd_op_stop_title": {
-    "message": "Stop active task"
+    "message": "Stop all actions in this browser"
   },
   "cmd_op_stop_desc": {
-    "message": "Abort active automation and detach all tabs"
+    "message": "Stop all active actions in this browser and revoke tab access"
   },
   "cmd_op_pause_title": {
     "message": "Pause browser control"
@@ -577,7 +580,7 @@
     "message": "Connection diagnostics refreshed."
   },
   "cmd_toast_stopped": {
-    "message": "Stop task signal sent."
+    "message": "Stopped all actions in this browser."
   },
   "cmd_toast_paused": {
     "message": "Browser control paused."

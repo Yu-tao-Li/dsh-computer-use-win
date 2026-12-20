@@ -42,10 +42,28 @@ if (chrome.runtime.id === 'jjoeekfcdjepbhjbkfaepdjoaihdnkga') {
 }
 for (const node of document.querySelectorAll('[data-text]')) node.textContent = text(node.dataset.text);
 document.documentElement.lang = chrome.i18n.getUILanguage();
-const [projectName, ...featureWords] = text('name').split(' ');
-const feature = document.createElement('span');
-feature.textContent = featureWords.join(' ');
-$('extension-name').replaceChildren(projectName + ' ', feature);
+const BRAND_PREFIX = 'Computer Use Win';
+function renderExtensionName(el, fullName) {
+  if (!el) return;
+  const raw = String(fullName || '').trim();
+  const hasBrandPrefix = raw.startsWith(BRAND_PREFIX)
+    && raw.length > BRAND_PREFIX.length
+    && /\s/.test(raw[BRAND_PREFIX.length]);
+  const suffix = hasBrandPrefix ? raw.slice(BRAND_PREFIX.length).trim() : '';
+  if (suffix) {
+    const brandSpan = document.createElement('span');
+    brandSpan.textContent = BRAND_PREFIX;
+    const suffixSpan = document.createElement('span');
+    suffixSpan.textContent = suffix;
+    el.replaceChildren(brandSpan, ' ', suffixSpan);
+  } else {
+    el.replaceChildren(raw);
+  }
+}
+renderExtensionName($('extension-name'), text('name'));
+const stopBtnInit = $('stop');
+const stopTitleInit = chrome.i18n.getMessage?.('cmd_op_stop_title');
+if (stopBtnInit && stopTitleInit) stopBtnInit.setAttribute?.('title', stopTitleInit);
 
 const DOTS = { recording: '--rec', working: '--work', connected: '--ok', waiting: '--wait', off: '--warn', paused: '--wait' };
 const POLICY_KEYS = { strict: 'popup_policy_strict', balanced: 'popup_policy_balanced', trusted_sites: 'popup_policy_trusted_sites' };
@@ -354,9 +372,11 @@ async function refreshTabAccess({ preserveSiteError = false } = {}) {
   const requesterHost = pending && typeof access.hostSessionId === 'string' && access.hostSessionId.trim()
     ? latestConnectedHosts.find(h => h.hostSessionId === access.hostSessionId.trim()) ?? null
     : null;
-  const requesterName = requesterHost && requesterHost.id !== 'dsh' && requesterHost.name
+  const requesterName = requesterHost && requesterHost.name
     ? requesterHost.name.trim()
-    : '';
+    : (pending && latestConnectedHosts.length === 1 && latestConnectedHosts[0]?.name
+      ? latestConnectedHosts[0].name.trim()
+      : '');
   $('tab-origin').textContent = pending
     ? (requesterName ? `${requesterName} · ${access.origin}` : access.origin)
     : '';
@@ -380,23 +400,32 @@ async function refreshTabAccess({ preserveSiteError = false } = {}) {
   const siteGrantEl = $('site-grant');
   const siteGrantLabel = $('site-grant-label');
   const siteGrantError = $('site-grant-error');
+  const revokeSiteBtn = $('revoke-site');
   if (siteGrantEl) {
     const activeSiteGrant = access?.originGranted === true && typeof access.origin === 'string' && access.origin;
     if (!preserveSiteError && (!activeSiteGrant || displayedSiteGrantOrigin !== access.origin)) {
       if (siteGrantError) siteGrantError.hidden = true;
     }
     displayedSiteGrantOrigin = activeSiteGrant ? access.origin : null;
+    const count = activeSiteGrant && Number.isInteger(access.originGrantSessions) && access.originGrantSessions > 1
+      ? access.originGrantSessions
+      : 1;
     if (siteGrantLabel) {
       if (activeSiteGrant) {
-        const count = Number.isInteger(access.originGrantSessions) && access.originGrantSessions > 1
-          ? access.originGrantSessions
-          : 1;
         siteGrantLabel.textContent = count > 1
           ? text('popup_site_granted_multi', access.origin, String(count))
           : text('popup_site_granted', access.origin);
       } else {
         siteGrantLabel.textContent = '';
       }
+    }
+    if (revokeSiteBtn) {
+      const revokeLabel = activeSiteGrant && count > 1
+        ? text('popup_revoke_site_multi')
+        : text('popup_revoke_site');
+      revokeSiteBtn.textContent = revokeLabel;
+      if (activeSiteGrant) revokeSiteBtn.setAttribute?.('title', revokeLabel);
+      else revokeSiteBtn.removeAttribute?.('title');
     }
     siteGrantEl.hidden = !activeSiteGrant;
   }

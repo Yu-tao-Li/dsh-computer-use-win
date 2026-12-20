@@ -25,19 +25,19 @@
     "placeholders": { "count": { "content": "$1" } }
   },
   "popup_stop": {
-    "message": "Stop"
+    "message": "Stop all actions"
   },
   "popup_allow": {
     "message": "Let AI clients control this browser"
   },
   "popup_waiting_hint": {
-    "message": "Start your AI client to connect (in DSH Desktop, make sure “Browser extension” is turned on in Computer Use settings)."
+    "message": "Start your AI client to connect (in DeepSeek Harness, make sure “Browser extension” is turned on in Computer Use settings)."
   },
   "popup_off_missing": {
-    "message": "Local connection setup not found. Start your AI client, or turn on “Browser extension” in DSH Desktop Computer Use settings."
+    "message": "Local connection setup not found. Start your AI client, or turn on “Browser extension” in DeepSeek Harness Computer Use settings."
   },
   "popup_off_hint": {
-    "message": "Start your AI client (in DSH Desktop, turn on “Browser extension” in Computer Use settings)."
+    "message": "Start your AI client (in DeepSeek Harness, turn on “Browser extension” in Computer Use settings)."
   },
   "popup_paused_hint": {
     "message": "Turn on the switch below to let AI clients use Firefox."
@@ -65,21 +65,24 @@
     "message": "Allow this site (session)"
   },
   "popup_allow_site_note": {
-    "message": "Covers open and new tabs on this exact origin (up to 30 min, memory only). Off-origin detaches that tab; passwords/payments still require takeover; Stop or disconnect clears this grant."
+    "message": "Allows the current client to read and write open and new tabs at this origin, including downloads, for up to 30 minutes. Re-authorization is required after stopping or disconnecting."
   },
   "popup_site_granted": {
     "message": "Site allowed for this session: $ORIGIN$ (up to 30 min)",
     "placeholders": { "origin": { "content": "$1" } }
   },
   "popup_site_granted_multi": {
-    "message": "Site allowed for $COUNT$ sessions: $ORIGIN$ (revoke clears all)",
+    "message": "Site authorized for $COUNT$ sessions: $ORIGIN$ (revoking clears all sessions for this site)",
     "placeholders": {
       "origin": { "content": "$1" },
       "count": { "content": "$2" }
     }
   },
   "popup_revoke_site": {
-    "message": "Revoke site"
+    "message": "Revoke site access"
+  },
+  "popup_revoke_site_multi": {
+    "message": "Revoke all session access for this site"
   },
   "popup_revoke_site_error": {
     "message": "Could not revoke: the active tab changed or this site grant already expired. Reopen the extension menu."
@@ -136,10 +139,10 @@
     "message": "Connection locked"
   },
   "popup_cancel_lock_body": {
-    "message": "You clicked Cancel on the browser debugging bar. The extension will not reconnect silently."
+    "message": "Browser control stopped. Unlock to continue."
   },
   "popup_resume_cancel": {
-    "message": "Unlock & reconnect"
+    "message": "Unlock connection"
   },
   "popup_handoff_title": {
     "message": "Human takeover needed"
@@ -176,7 +179,7 @@
     "message": "Local verification failed. Restart your AI client to refresh credentials."
   },
   "popup_diag_config_error": {
-    "message": "Local connection config or secret is unreadable. Restart your AI client, or re-enable “Browser extension” in DSH Desktop Computer Use settings."
+    "message": "Local connection config or secret is unreadable. Restart your AI client, or re-enable “Browser extension” in DeepSeek Harness Computer Use settings."
   },
   "popup_diag_failover": {
     "message": "Main connection is switching between sessions. Reconnecting automatically."
@@ -200,7 +203,7 @@
     "message": "Privacy curtain is on. Page reading and screenshots are paused."
   },
   "live_cancel_lock_body": {
-    "message": "You clicked Cancel on the browser debugging bar. All task grants were revoked and the extension stays locked until you resume."
+    "message": "Browser control stopped. Unlock to continue."
   },
   "live_handoff_heading": {
     "message": "Trusted Human Handoff"
@@ -230,7 +233,7 @@
     "message": "I will do it myself"
   },
   "live_btn_stop": {
-    "message": "Stop task"
+    "message": "Stop all actions"
   },
   "live_borrow_pending_heading": {
     "message": "Pending Task Tab Borrow"
@@ -290,7 +293,7 @@
     "message": "Separate consent: records step structure only, never saves passwords or typed values, and stops automatically off-origin."
   },
   "workflow_workbench_note": {
-    "message": "Manage saved workflows, parameters, and replay in DSH Desktop → Settings → Computer Use → Advanced → View notes and workflows."
+    "message": "Manage saved workflows, parameters, and replay in DeepSeek Harness → Settings → Computer Use → Advanced → View notes and workflows."
   },
   "settings_policy_heading": {
     "message": "Access Policy Tier"
@@ -422,10 +425,10 @@
     "message": "REC"
   },
   "cmd_op_stop_title": {
-    "message": "Stop active task"
+    "message": "Stop all actions in this browser"
   },
   "cmd_op_stop_desc": {
-    "message": "Abort active automation and detach all tabs"
+    "message": "Stop all active actions in this browser and revoke tab access"
   },
   "cmd_op_pause_title": {
     "message": "Pause browser control"
@@ -577,7 +580,7 @@
     "message": "Connection diagnostics refreshed."
   },
   "cmd_toast_stopped": {
-    "message": "Stop task signal sent."
+    "message": "Stopped all actions in this browser."
   },
   "cmd_toast_paused": {
     "message": "Browser control paused."
@@ -645,10 +648,10 @@
     "message": "Open the side panel to review and confirm."
   },
   "notify_cancel_lock_title": {
-    "message": "Client locked and stopped"
+    "message": "Connection locked and stopped"
   },
   "notify_cancel_lock_body": {
-    "message": "You canceled the browser debugging banner; open the extension popup to re-enable."
+    "message": "Browser control stopped. Unlock to continue."
   },
   "diag_reconnect_now": {
     "message": "Reconnect now"
@@ -701,7 +704,7 @@
     "message": "Local extension connection config mismatch or blocked"
   },
   "diag_host_forbidden_advice": {
-    "message": "Restart your AI client to refresh the local connection config, or in DSH Desktop re-enable “Browser extension” in Computer Use settings or run /wincu doctor."
+    "message": "Restart your AI client to refresh the local connection config, or in DeepSeek Harness re-enable “Browser extension” in Computer Use settings and run Connection diagnostics."
   },
   "state_connected_host": {
     "message": "Connected to $HOSTS$",

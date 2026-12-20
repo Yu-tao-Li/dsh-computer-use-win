@@ -31,9 +31,9 @@ const messages = {
     sidePanelOnlyNotice: 'Opened in a regular tab. Live task controls and policy settings require the browser Side Panel; Library search works here.',
 
     // Tab 1: Live tasks, handoff, borrow & context inbox
-    cancelLockTitle: 'Debugging canceled — persistent lock active',
-    cancelLockBody: 'You clicked Cancel on the browser debugging bar. All task permissions were revoked and the client will not reconnect silently.',
-    resumeCancelBtn: 'Unlock & reconnect',
+    cancelLockTitle: 'Connection locked',
+    cancelLockBody: 'Browser control stopped. Unlock to continue.',
+    resumeCancelBtn: 'Unlock connection',
     curtainBanner: 'Privacy curtain is on. Page reading and screenshots are paused.',
     divergedBannerText: title => `The client is running in the background on “${title}” and will not touch your current tab.`,
     divergedBannerTextHost: (host, title) => `${host} is running in the background on “${title}” and will not touch your current tab.`,
@@ -60,7 +60,7 @@ const messages = {
     liveTaskOff: 'Not connected to the local Computer Use service.',
     liveAttachedCount: n => `Tabs in use: ${n}`,
     liveBorrowedCount: n => `Borrowed tabs: ${n}`,
-    liveStopTask: 'Stop task',
+    liveStopTask: 'Stop all actions in this browser',
     liveRefresh: 'Refresh',
     liveEnableBtn: 'Enable & connect',
 
@@ -78,13 +78,13 @@ const messages = {
     handoffBtnComplete: 'I\'m done, continue',
     handoffBtnConfirm: 'Confirm and run once',
     handoffBtnTakeover: 'I will do it myself',
-    handoffBtnStop: 'Stop task',
+    handoffBtnStop: 'Stop all actions',
     handoffSent: op => ({
       focus: 'Switched to the target tab.',
       complete: 'Sent completion signal to the client.',
       confirm_once: 'Sent single-use confirmation to the client.',
       takeover: 'Notified the client that you are taking over.',
-      stop: 'Task stopped.',
+      stop: 'Stopped all actions in this browser.',
     }[op] || 'Action sent.'),
     handoffFailed: 'Could not send handoff action. Check connection and try again.',
     handoffReasonMap: {
@@ -298,8 +298,8 @@ const messages = {
     cmdBadgeAttached: 'In use',
     cmdBadgeBorrowed: 'Borrowed',
     cmdBadgeRecording: 'REC',
-    cmdOpStopTitle: 'Stop active task',
-    cmdOpStopDesc: 'Abort active automation and detach all tabs',
+    cmdOpStopTitle: 'Stop all actions in this browser',
+    cmdOpStopDesc: 'Stop all active actions in this browser and revoke tab access',
     cmdOpPauseTitle: 'Pause browser control',
     cmdOpPauseDesc: 'Turn off browser control switch and disconnect',
     cmdOpResumeTitle: 'Resume browser control',
@@ -355,7 +355,7 @@ const messages = {
     cmdToastReconnected: 'Reconnected.',
     cmdToastReconnectWaiting: 'Reconnecting. Waiting for the client to respond.',
     cmdToastReconnectFailed: reason => `Reconnect failed: ${reason}`,
-    cmdToastStopped: 'Stop task signal sent.',
+    cmdToastStopped: 'Stopped all actions in this browser.',
     cmdToastPaused: 'Browser control paused.',
     cmdToastResumed: 'Browser control resumed.',
     cmdToastUnlocked: 'Connection unlocked; reconnecting.',
@@ -392,9 +392,9 @@ const messages = {
     sidePanelOnlyNotice: '当前以普通标签页打开。实时任务控制与策略设置需在浏览器侧边栏使用；资料库查找可在此直接使用。',
 
     // Tab 1: Live tasks, handoff, borrow & context inbox
-    cancelLockTitle: '已取消调试 — 持久锁定生效',
-    cancelLockBody: '你点击了浏览器顶部调试栏的“取消”。扩展已撤回全部任务权限，绝不会在后台静默恢复连接。',
-    resumeCancelBtn: '解除锁定并恢复连接',
+    cancelLockTitle: '连接已锁定',
+    cancelLockBody: '浏览器操控已停止。解除锁定后可继续。',
+    resumeCancelBtn: '解除连接锁定',
     curtainBanner: '隐私幕布已开启。网页读取和截图已暂停。',
     divergedBannerText: title => `客户端正在原标签页「${title}」后台运行，不会操作你当前页面`,
     divergedBannerTextHost: (host, title) => `${host} 正在原标签页「${title}」后台运行，不会操作你当前页面`,
@@ -421,7 +421,7 @@ const messages = {
     liveTaskOff: '尚未连接到本机的电脑操控服务。',
     liveAttachedCount: n => `当前使用：${n} 页`,
     liveBorrowedCount: n => `已借用：${n} 页`,
-    liveStopTask: '停止任务',
+    liveStopTask: '停止此浏览器的全部操作',
     liveRefresh: '刷新状态',
     liveEnableBtn: '开启操控并连接',
 
@@ -439,13 +439,13 @@ const messages = {
     handoffBtnComplete: '我已完成，继续',
     handoffBtnConfirm: '确认并执行这一次',
     handoffBtnTakeover: '我自己来',
-    handoffBtnStop: '停止任务',
+    handoffBtnStop: '停止全部操作',
     handoffSent: op => ({
       focus: '已为你切换到目标标签页。',
       complete: '已通知客户端你已完成，可以继续。',
       confirm_once: '已发送单次操作确认。',
       takeover: '已通知客户端改由你手动操作。',
-      stop: '已停止当前任务并释放标签页。',
+      stop: '已停止此浏览器的全部操作。',
     }[op] || '操作指令已发送。'),
     handoffFailed: '发送交接指令失败，请检查连接后重试。',
     handoffReasonMap: {
@@ -659,8 +659,8 @@ const messages = {
     cmdBadgeAttached: '使用中',
     cmdBadgeBorrowed: '已借用',
     cmdBadgeRecording: '录制中',
-    cmdOpStopTitle: '停止当前任务',
-    cmdOpStopDesc: '立即中止当前任务并释放所有附着标签页',
+    cmdOpStopTitle: '停止此浏览器的全部操作',
+    cmdOpStopDesc: '立即停止此浏览器中正在进行的全部操作并收回标签页权限',
     cmdOpPauseTitle: '暂停浏览器操控',
     cmdOpPauseDesc: '关闭浏览器操控开关并断开与客户端的连接',
     cmdOpResumeTitle: '恢复浏览器操控',
@@ -716,7 +716,7 @@ const messages = {
     cmdToastReconnected: '已恢复连接。',
     cmdToastReconnectWaiting: '正在重连，等待客户端响应。',
     cmdToastReconnectFailed: reason => `重连未成功：${reason}`,
-    cmdToastStopped: '已发送停止任务指令。',
+    cmdToastStopped: '已停止此浏览器的全部操作。',
     cmdToastPaused: '已暂停浏览器操控。',
     cmdToastResumed: '已恢复浏览器操控。',
     cmdToastUnlocked: '已解除连接锁定，正在尝试重新连接。',
@@ -959,7 +959,7 @@ const DIAG_CATALOG = {
       severity: 'danger', badge: '连接已锁定',
       title: '浏览器连接已锁定',
       detail: '浏览器操控已停止，扩展已撤销全部任务权限，不会自动重连。',
-      advice: '确认需要继续时，请回到「实时任务」页签或扩展弹窗解除锁定。',
+      advice: '确认需要继续时，请回到「实时任务」页签或扩展弹窗点击“解除连接锁定”。',
     },
     paused_by_user: {
       severity: 'warn', badge: '已暂停',
@@ -1027,7 +1027,7 @@ const DIAG_CATALOG = {
       severity: 'danger', badge: 'Connection locked',
       title: 'Browser connection locked',
       detail: 'Browser control stopped and task permissions were revoked. Reconnect stays paused until unlocked.',
-      advice: 'Unlock the connection in Live Tasks or the toolbar popup when ready.',
+      advice: 'Click “Unlock connection” in Live Tasks or the toolbar popup when ready.',
     },
     paused_by_user: {
       severity: 'warn', badge: 'Paused',
@@ -2705,7 +2705,15 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
 
     const singlePending = latestSingleTab?.pending === true && latestSingleTab?.allowed !== true && latestSingleTab?.requestId && latestSingleTab?.origin;
     byId('live-single-tab-card').hidden = !singlePending;
-    if (singlePending) byId('live-single-tab-origin').textContent = latestSingleTab.origin;
+    if (singlePending) {
+      const reqSid = typeof latestSingleTab.hostSessionId === 'string' ? latestSingleTab.hostSessionId.trim() : '';
+      const connectedHosts = Array.isArray(status?.connectedHosts) ? status.connectedHosts : [];
+      const reqHost = reqSid ? connectedHosts.find(h => h?.hostSessionId === reqSid && typeof h.name === 'string') : null;
+      const reqName = reqHost?.name?.trim() || (connectedHosts.length === 1 ? connectedHosts[0]?.name?.trim() || '' : '');
+      byId('live-single-tab-origin').textContent = reqName
+        ? `${reqName} · ${latestSingleTab.origin}`
+        : latestSingleTab.origin;
+    }
 
     const liveAttention =
       (status?.userCanceledLock ? 1 : 0) +
@@ -3010,7 +3018,7 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
         meta: '',
         metaTone: 'danger',
         kbd: enterKbd,
-        keywords: 'unlock cancel lock resume reconnect 解除 锁定 取消 调试 恢复 连接',
+        keywords: 'unlock cancel lock resume reconnect 解除 连接 锁定 取消 恢复',
         run: async () => {
           await send({ type: 'resume-after-cancel' });
           await refresh();
@@ -3029,7 +3037,7 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
         meta: status.state === 'working' ? copy.stateWorking : '',
         metaTone: 'danger',
         kbd: enterKbd,
-        keywords: 'stop task abort halt cancel detach 停止 当前 任务 中止 断开 取消',
+        keywords: 'stop all actions browser task abort halt cancel 停止 停止全部操作 此浏览器 全部 操作 浏览器 当前 任务 中止 取消',
         run: async () => {
           await send({ type: 'stop' });
           await refresh();

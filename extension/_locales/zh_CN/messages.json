@@ -65,21 +65,24 @@
     "message": "本次会话允许此网站"
   },
   "popup_allow_site_note": {
-    "message": "覆盖此精确来源下已开及新开标签页（含同源跳转，最长 30 分钟，仅存内存）；跨站仅断开当前标签，密码/支付仍强制人工接管，停止或断连后需重新授权。"
+    "message": "允许当前客户端读写该地址下已打开和新开的标签页，可下载文件，最长 30 分钟。停止或断开后需重新授权。"
   },
   "popup_site_granted": {
     "message": "本次会话已允许网站 $ORIGIN$（最长 30 分钟）",
     "placeholders": { "origin": { "content": "$1" } }
   },
   "popup_site_granted_multi": {
-    "message": "已允许网站 $ORIGIN$（$COUNT$ 个会话，撤销将全部停止）",
+    "message": "已为 $COUNT$ 个会话授权此网站：$ORIGIN$（撤销将清除此网站的全部会话授权）",
     "placeholders": {
       "origin": { "content": "$1" },
       "count": { "content": "$2" }
     }
   },
   "popup_revoke_site": {
-    "message": "撤销此网站"
+    "message": "撤销此网站授权"
+  },
+  "popup_revoke_site_multi": {
+    "message": "撤销此网站的全部会话授权"
   },
   "popup_revoke_site_error": {
     "message": "未撤销：当前标签页已切换或该网站授权已失效，请重新打开扩展菜单。"
@@ -230,7 +233,7 @@
     "message": "我自己来"
   },
   "live_btn_stop": {
-    "message": "停止任务"
+    "message": "停止全部操作"
   },
   "live_borrow_pending_heading": {
     "message": "待审批任务借用"
@@ -422,10 +425,10 @@
     "message": "录制中"
   },
   "cmd_op_stop_title": {
-    "message": "停止当前任务"
+    "message": "停止此浏览器的全部操作"
   },
   "cmd_op_stop_desc": {
-    "message": "立即中止当前任务并释放所有附着标签页"
+    "message": "立即停止此浏览器中正在进行的全部操作并收回标签页权限"
   },
   "cmd_op_pause_title": {
     "message": "暂停浏览器操控"
@@ -577,7 +580,7 @@
     "message": "已刷新连接诊断。"
   },
   "cmd_toast_stopped": {
-    "message": "已发送停止任务指令。"
+    "message": "已停止此浏览器的全部操作。"
   },
   "cmd_toast_paused": {
     "message": "已暂停浏览器操控。"

@@ -25,19 +25,19 @@
     "placeholders": { "count": { "content": "$1" } }
   },
   "popup_stop": {
-    "message": "停止"
+    "message": "停止全部操作"
   },
   "popup_allow": {
     "message": "允许 AI 客户端操控此浏览器"
   },
   "popup_waiting_hint": {
-    "message": "请先启动已配置的 AI 客户端（如使用 DSH Desktop，请确认“电脑操控”设置中已开启“浏览器扩展”）。"
+    "message": "请先启动已配置的 AI 客户端（如使用 DeepSeek Harness，请确认“电脑操控”设置中已开启“浏览器扩展”）。"
   },
   "popup_off_missing": {
-    "message": "未检测到本地连接配置。请先启动已配置的 AI 客户端，或在 DSH Desktop“电脑操控”设置中开启“浏览器扩展”。"
+    "message": "未检测到本地连接配置。请先启动已配置的 AI 客户端，或在 DeepSeek Harness“电脑操控”设置中开启“浏览器扩展”。"
   },
   "popup_off_hint": {
-    "message": "请先启动已配置的 AI 客户端（DSH Desktop 用户请在“电脑操控”设置中开启“浏览器扩展”）。"
+    "message": "请先启动已配置的 AI 客户端（DeepSeek Harness 用户请在“电脑操控”设置中开启“浏览器扩展”）。"
   },
   "popup_paused_hint": {
     "message": "打开下方开关，允许 AI 客户端使用 Firefox。"
@@ -65,21 +65,24 @@
     "message": "本次会话允许此网站"
   },
   "popup_allow_site_note": {
-    "message": "覆盖此精确来源下已开及新开标签页（含同源跳转，最长 30 分钟，仅存内存）；跨站仅断开当前标签，密码/支付仍强制人工接管，停止或断连后需重新授权。"
+    "message": "允许当前客户端读写该地址下已打开和新开的标签页，可下载文件，最长 30 分钟。停止或断开后需重新授权。"
   },
   "popup_site_granted": {
     "message": "本次会话已允许网站 $ORIGIN$（最长 30 分钟）",
     "placeholders": { "origin": { "content": "$1" } }
   },
   "popup_site_granted_multi": {
-    "message": "已允许网站 $ORIGIN$（$COUNT$ 个会话，撤销将全部停止）",
+    "message": "已为 $COUNT$ 个会话授权此网站：$ORIGIN$（撤销将清除此网站的全部会话授权）",
     "placeholders": {
       "origin": { "content": "$1" },
       "count": { "content": "$2" }
     }
   },
   "popup_revoke_site": {
-    "message": "撤销此网站"
+    "message": "撤销此网站授权"
+  },
+  "popup_revoke_site_multi": {
+    "message": "撤销此网站的全部会话授权"
   },
   "popup_revoke_site_error": {
     "message": "未撤销：当前标签页已切换或该网站授权已失效，请重新打开扩展菜单。"
@@ -133,13 +136,13 @@
     "message": "受信常用站点"
   },
   "popup_cancel_lock_title": {
-    "message": "已进入持久锁定"
+    "message": "连接已锁定"
   },
   "popup_cancel_lock_body": {
-    "message": "你在浏览器调试栏点击了“取消”，扩展不会静默重连。"
+    "message": "浏览器操控已停止。解除锁定后可继续。"
   },
   "popup_resume_cancel": {
-    "message": "解除锁定并恢复连接"
+    "message": "解除连接锁定"
   },
   "popup_handoff_title": {
     "message": "需要你人工接管"
@@ -176,7 +179,7 @@
     "message": "本地校验未通过，请重启 AI 客户端后重试。"
   },
   "popup_diag_config_error": {
-    "message": "本地连接配置或密钥不可读。请重启 AI 客户端，或在 DSH Desktop“电脑操控”设置中重新开启“浏览器扩展”。"
+    "message": "本地连接配置或密钥不可读。请重启 AI 客户端，或在 DeepSeek Harness“电脑操控”设置中重新开启“浏览器扩展”。"
   },
   "popup_diag_failover": {
     "message": "多会话主连接正在切换，请稍候自动恢复。"
@@ -200,7 +203,7 @@
     "message": "隐私幕布已开启。网页读取和截图已暂停。"
   },
   "live_cancel_lock_body": {
-    "message": "你点击了浏览器顶部调试栏的“取消”。扩展已锁定并断开任务权限，绝不会在后台静默恢复。"
+    "message": "浏览器操控已停止。解除锁定后可继续。"
   },
   "live_handoff_heading": {
     "message": "可信人机交接"
@@ -230,7 +233,7 @@
     "message": "我自己来"
   },
   "live_btn_stop": {
-    "message": "停止任务"
+    "message": "停止全部操作"
   },
   "live_borrow_pending_heading": {
     "message": "待审批任务借用"
@@ -290,7 +293,7 @@
     "message": "独立录制授权：仅记录点击与元素结构，绝不记录密码、验证码与表单输入值，跨站自动停止。"
   },
   "workflow_workbench_note": {
-    "message": "录制完成后，请在 DSH Desktop 设置 → 电脑操控 → 高级 → 查看经验与工作流 → 工作流与配方中查看、编辑参数或运行。"
+    "message": "录制完成后，请在 DeepSeek Harness 设置 → 电脑操控 → 高级 → 查看经验与工作流 → 工作流与配方中查看、编辑参数或运行。"
   },
   "settings_policy_heading": {
     "message": "授权策略档位"
@@ -422,10 +425,10 @@
     "message": "录制中"
   },
   "cmd_op_stop_title": {
-    "message": "停止当前任务"
+    "message": "停止此浏览器的全部操作"
   },
   "cmd_op_stop_desc": {
-    "message": "立即中止当前任务并释放所有附着标签页"
+    "message": "立即停止此浏览器中正在进行的全部操作并收回标签页权限"
   },
   "cmd_op_pause_title": {
     "message": "暂停浏览器操控"
@@ -577,7 +580,7 @@
     "message": "已刷新连接诊断。"
   },
   "cmd_toast_stopped": {
-    "message": "已发送停止任务指令。"
+    "message": "已停止此浏览器的全部操作。"
   },
   "cmd_toast_paused": {
     "message": "已暂停浏览器操控。"
@@ -645,10 +648,10 @@
     "message": "请打开扩展侧边栏查看并确认操作。"
   },
   "notify_cancel_lock_title": {
-    "message": "客户端已锁定并停止操作"
+    "message": "连接已锁定并停止操作"
   },
   "notify_cancel_lock_body": {
-    "message": "你取消了浏览器调试横幅；如需恢复请打开扩展弹窗重新启用。"
+    "message": "浏览器操控已停止。解除锁定后可继续。"
   },
   "diag_reconnect_now": {
     "message": "立即重连"
@@ -701,7 +704,7 @@
     "message": "扩展本地连接配置不匹配或被浏览器拒绝"
   },
   "diag_host_forbidden_advice": {
-    "message": "请重启 AI 客户端以刷新本地连接配置；DSH Desktop 用户可在“电脑操控”设置中重新开启“浏览器扩展”或运行 /wincu doctor。"
+    "message": "请重启 AI 客户端以刷新本地连接配置；DeepSeek Harness 用户可在“电脑操控”设置中重新开启“浏览器扩展”并运行连接诊断。"
   },
   "state_connected_host": {
     "message": "已连接 $HOSTS$",

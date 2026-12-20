@@ -444,8 +444,8 @@
     const btn = $('recording-toggle');
     if (btn) {
       btn.textContent = recordingEnabled
-        ? T('dash_stop_recording', '停止录制')
-        : T('dash_start_recording', '开启录制');
+        ? T('dash_stop_recording', '关闭操作记录')
+        : T('dash_start_recording', '开启操作记录');
       btn.classList.toggle('primary', !recordingEnabled);
     }
   }
