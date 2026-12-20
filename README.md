@@ -31,7 +31,7 @@
   </p>
 
   <p>
-    <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-zh-light.png"><img alt="Edge 加载项商店 — 安装 Computer Use Win 浏览器连接扩展" src="assets/diagrams/store-edge-zh-light.png" width="229" height="54"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-zh-light.png"><img alt="Chrome 应用商店 — 安装 Computer Use Win 浏览器连接扩展" src="assets/diagrams/store-chrome-zh-light.png" width="234" height="54"></picture></a>&nbsp;&nbsp;<a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-firefox-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-firefox-zh-light.png"><img alt="Firefox 离线安装（商店审核中）— 下载 Computer Use Win 浏览器连接扩展" src="assets/diagrams/store-firefox-zh-light.png" width="308" height="54"></picture></a>
+    <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-zh-light.png"><img alt="Edge 加载项商店 — 安装 Computer Use Win 浏览器连接扩展" src="assets/diagrams/store-edge-zh-light.png" width="229" height="54"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-zh-light.png"><img alt="Chrome 应用商店 — 安装 Computer Use Win 浏览器连接扩展" src="assets/diagrams/store-chrome-zh-light.png" width="234" height="54"></picture></a>&nbsp;&nbsp;<a href="https://addons.mozilla.org/zh-CN/firefox/addon/computer-use-win/"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-firefox-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-firefox-zh-light.png"><img alt="Firefox 附加组件商店 — 安装 Computer Use Win 浏览器连接扩展" src="assets/diagrams/store-firefox-zh-light.png" width="226" height="54"></picture></a>
   </p>
 
   <table>
@@ -44,7 +44,7 @@
 <details>
 <summary><b><code>v0.7.1</code> 更新</b>：新增 Firefox 142+ 扩展 <code>0.2.0</code> · 输入框按钮可隐藏 &amp; 新对话记住上次 · 修复提权管道连接（<a href="CHANGELOG.md">完整更新日志</a>）</summary>
 
-- **Firefox 142+ 扩展 `0.2.0`**（[#186](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/186)）：新增 MV3 Firefox 扩展与原生消息宿主注册，支持三档权限、30 分钟同源授权与侧栏控制（支持通过 [GitHub Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) 离线安装或 `about:debugging` 临时载入，Mozilla AMO 商店审核中）
+- **Firefox 142+ 扩展 `0.2.0`**（[#186](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/186)）：新增 MV3 Firefox 扩展与原生消息宿主注册，支持三档权限、30 分钟同源授权与侧栏控制（已上架 [Firefox 附加组件商店](https://addons.mozilla.org/zh-CN/firefox/addon/computer-use-win/)，离线包见 [GitHub Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases)）
 - **设置页与输入框入口**（[#190](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/190)、[#191](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/191)）：输入框旁操控按钮可一键隐藏与恢复；「新对话默认」默认改为「记住上次」并一次性迁移旧配置；顶部常驻 **自动检测** 状态条，标题栏提供紧凑 **更新** 菜单（开启自动更新 / 立即更新）
 - **提权管道连接修复**（[#187](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/187)、[#188](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/188)）：管理员权限启动主服务时仅为当前用户追加最小管道读写权限，修复非提权浏览器扩展宿主 `EACCES` 拒连，连接体检第 2 层支持权限不一致排查提示
 
@@ -80,7 +80,7 @@
    ```
 
 2. 右键托盘选 **退出** 并重开 DSH Desktop（仅关闭窗口不会加载新插件）。
-3. **安装浏览器连接扩展 `0.2.0`（推荐）**：从 [Edge 加载项商店](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN) 或 [Chrome 应用商店](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN) 安装 **Computer Use Win 浏览器连接扩展**；Firefox 142+ 支持从 [GitHub Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) 离线安装或按设置页引导临时载入（Mozilla AMO 商店审核中）。未连接本地浏览器时自动使用 **DSH 专用浏览器**。
+3. **安装浏览器连接扩展 `0.2.0`（推荐）**：从 [Edge 加载项商店](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN)、[Chrome 应用商店](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN) 或 [Firefox 附加组件商店](https://addons.mozilla.org/zh-CN/firefox/addon/computer-use-win/)（Firefox 142+）安装 **Computer Use Win 浏览器连接扩展**。未连接本地浏览器时自动使用 **DSH 专用浏览器**。
 4. **连接体检与预设**：打开 **设置 → 电脑操控**，确认顶部 **自动检测** 与 **连接体检（Doctor）** 通过（或在对话输入 `/wincu doctor`），按需选择顶部 **场景预设**（日常协作 / 极速前台 / 隐私隔离）。
 
 > **DSH `0.3.0-rc.3+` 引擎二选一说明**：DSH `0.3.0-rc.3` 起默认启用官方内置电脑操控。单次对话中 **CUWin 插件** 与 **DSH 官方** **二选一互斥**，不同时运行。输入框旁按钮支持一键切换 **CUWin 插件**（含桌面/浏览器独立开关）与 **DSH 官方**，并支持隐藏按钮（**隐藏输入框按钮…**，可在 **设置 → 电脑操控 → 总开关 → 对话时开关** 恢复）；**新对话默认** 为 **记住上次**（自动延续上次的操控状态和引擎），切至任一引擎时自动隐藏另一引擎的工具与提示词，不修改官方配置。
@@ -146,7 +146,7 @@ wcu-settings check-update
 
 #### 2.1 网页与浏览器
 
-连接 [Edge](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN) / [Chrome](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN) 或 Firefox 142+ 浏览器连接扩展 `0.2.0` 后，网页任务优先使用你的本地浏览器并沿用登录；未连接时自动切换至下方的蓝框 **DSH 专用浏览器**。
+连接 [Edge](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN) / [Chrome](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN) / [Firefox 142+](https://addons.mozilla.org/zh-CN/firefox/addon/computer-use-win/) 浏览器连接扩展 `0.2.0` 后，网页任务优先使用你的本地浏览器并沿用登录；未连接时自动切换至下方的蓝框 **DSH 专用浏览器**。
 
 ![网页与浏览器设置，本地浏览器推荐位在上，DSH 专用浏览器在下](assets/desktop-settings-browser-hd.png)
 
@@ -280,7 +280,7 @@ wcu-settings check-update
 
 传入 `browserTab` 即可用同一套工具操作网页。**路由顺序**：已连接的本地浏览器（扩展优先于远程调试）→ 未连接时自动切换至 **DSH 专用浏览器**。
 
-- **浏览器连接扩展 `0.2.0`（推荐）**：从 [Edge 加载项商店](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN) 或 [Chrome 应用商店](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN) 安装；Firefox 142+ 可通过 GitHub Release 离线包或在 `about:debugging` 临时载入（Mozilla AMO 商店签名版即将提交审核）。支持三档权限与 `#178` 同源会话授权、富文本与现代前端组件操作、侧栏管控（Chrome / Edge 含示教录制，Firefox 含实时任务 / 资料库 / 权限与诊断）、借用最多 20 个标签且不关闭用户自有标签，以及多会话/多客户端自动连接；无法访问商店时可在设置页加载本地扩展或启用远程调试。
+- **浏览器连接扩展 `0.2.0`（推荐）**：从 [Edge 加载项商店](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN)、[Chrome 应用商店](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN) 或 [Firefox 附加组件商店](https://addons.mozilla.org/zh-CN/firefox/addon/computer-use-win/)（Firefox 142+）安装；无法访问商店时可在设置页加载本地扩展、使用 [GitHub Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) 离线包或启用远程调试。支持三档权限与 `#178` 同源会话授权、富文本与现代前端组件操作、侧栏管控（Chrome / Edge 含示教录制，Firefox 含实时任务 / 资料库 / 权限与诊断）、借用最多 20 个标签且不关闭用户自有标签，以及多会话/多客户端自动连接。
 - **DSH 专用浏览器**：默认使用临时空白配置（蓝框窗口，退出清空），可按需开启「保留网站登录」（全站 / 单站白名单隔离 / 白名单共用 OAuth），也支持实验性 [Firefox WebDriver BiDi](docs/browser-bidi.md) 与 Chrome++ 等自定义路径（见[浏览器排错](docs/browser-setup.md)）。
 
 ### 8. 常见问题与隐私
@@ -342,7 +342,7 @@ Smooth Windows desktop & browser control — for **DeepSeek Harness**, Antigravi
 🧩 **Browser Connector `0.2.0` (Recommended):** Control signed-in web pages directly
 
 <p>
-  <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-en-light.png"><img alt="Microsoft Edge Add-ons — Computer Use Win Browser Connector" src="assets/diagrams/store-edge-en-light.png" width="210" height="54"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-en-light.png"><img alt="Chrome Web Store — Computer Use Win Browser Connector" src="assets/diagrams/store-chrome-en-light.png" width="245" height="54"></picture></a>&nbsp;&nbsp;<a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-firefox-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-firefox-en-light.png"><img alt="Firefox Offline (Store in review) — Computer Use Win Browser Connector" src="assets/diagrams/store-firefox-en-light.png" width="313" height="54"></picture></a>
+  <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-en-light.png"><img alt="Microsoft Edge Add-ons — Computer Use Win Browser Connector" src="assets/diagrams/store-edge-en-light.png" width="210" height="54"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-en-light.png"><img alt="Chrome Web Store — Computer Use Win Browser Connector" src="assets/diagrams/store-chrome-en-light.png" width="245" height="54"></picture></a>&nbsp;&nbsp;<a href="https://addons.mozilla.org/en-US/firefox/addon/computer-use-win/"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-firefox-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-firefox-en-light.png"><img alt="Firefox Add-ons — Computer Use Win Browser Connector" src="assets/diagrams/store-firefox-en-light.png" width="224" height="54"></picture></a>
 </p>
 
 <table>
@@ -354,7 +354,7 @@ Smooth Windows desktop & browser control — for **DeepSeek Harness**, Antigravi
 <details>
 <summary><b>What’s new in <code>v0.7.1</code></b>: Firefox 142+ Connector <code>0.2.0</code> · Hideable composer button &amp; Last used default · Elevated pipe fix (<a href="CHANGELOG.md">Changelog</a>)</summary>
 
-- **Firefox 142+ Connector `0.2.0`** ([#186](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/186)): Adds the MV3 Firefox add-on and native host registration with three-tier permissions, 30-min same-origin grants, and sidebar controls (offline install via [GitHub Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) or `about:debugging` temporary load while Mozilla AMO review is in progress)
+- **Firefox 142+ Connector `0.2.0`** ([#186](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/186)): Adds the MV3 Firefox add-on and native host registration with three-tier permissions, 30-min same-origin grants, and sidebar controls (now live on [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/computer-use-win/); offline package on [GitHub Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases))
 - **Settings & composer controls** ([#190](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/190), [#191](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/191)): Hideable neutral composer button; **New chat** defaults to **Last used** with one-time migration; persistent top **Connection check** bar and compact title-bar **Update** menu (**Enable Auto-update** / **Update now**)
 - **Elevated pipe access fix** ([#187](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/187), [#188](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/188)): Grants minimal current-user read/write access on elevated primary named pipes so standard-privilege browser hosts connect cleanly, with redacted privilege-mismatch diagnostics in Doctor Layer 2
 
@@ -386,7 +386,7 @@ Requires a Windows PC with DSH Desktop installed (uses built-in Windows PowerShe
    ```
 
 2. Right-click the tray icon → **Quit**, then reopen DSH Desktop (closing the window alone does not load the plugin).
-3. **Install Browser Connector `0.2.0` (recommended):** Add **Computer Use Win Browser Connector** from [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en) or the [Chrome Web Store](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en); on Firefox 142+, install offline via [GitHub Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) or load temporarily in `about:debugging` (Mozilla AMO store in review). When no local browser is connected, it falls back automatically to the **DSH browser**.
+3. **Install Browser Connector `0.2.0` (recommended):** Add **Computer Use Win Browser Connector** from [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en), the [Chrome Web Store](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en), or [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/computer-use-win/) (Firefox 142+). When no local browser is connected, it falls back automatically to the **DSH browser**.
 4. **Verify & choose a preset:** Open **Settings → Computer Use**, confirm **Connection check** and **Connection Doctor** pass (or run `/wincu doctor` in chat), and optionally pick a **scene preset** (Daily collaboration / Fast foreground / Privacy isolated).
 
 > **DSH `0.3.0-rc.3+` engine choice (choose one per chat):** DSH `0.3.0-rc.3` enables its built-in Computer Use by default. In each chat, **CUWin Plugin** and **DSH Official** are **mutually exclusive (choose one)** and do not run simultaneously. The composer button beside the message box switches between **CUWin Plugin** (with separate Desktop / Browser toggles) and **DSH Official**, can be hidden via **Hide composer button…** (restorable under **Settings → Computer Use → Main switches → Show in chat**), and **New chat** defaults to **Last used**. The inactive engine's tools and prompts are hidden automatically without modifying official settings.
@@ -452,7 +452,7 @@ Click any image for full size (base captures from `0.6.8`; `v0.7.0`–`v0.7.1` a
 
 #### 2.1 Web and browser
 
-With [Edge](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en) / [Chrome](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en) or Firefox 142+ Browser Connector `0.2.0` connected, web tasks use your signed-in browser first and fall back to the blue-framed **DSH browser** when disconnected:
+With [Edge](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en) / [Chrome](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en) / [Firefox 142+](https://addons.mozilla.org/en-US/firefox/addon/computer-use-win/) Browser Connector `0.2.0` connected, web tasks use your signed-in browser first and fall back to the blue-framed **DSH browser** when disconnected:
 
 ![Web and browser settings with Your browser recommended on top and DSH browser below](assets/desktop-settings-browser-hd-en.png)
 
@@ -586,7 +586,7 @@ Supports **All 26 / Lite 12 / Lazy 1 / Custom**. Full schemas in [Tool parameter
 
 Pass `browserTab` to use the same tools on web pages. **Routing order:** your connected local browser (extension before remote debugging) → automatic fallback to the **DSH browser**.
 
-- **Browser Connector `0.2.0` (recommended):** Install from [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en) or the [Chrome Web Store](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en); on Firefox 142+, install via the GitHub Release offline package or `about:debugging` temporary load (signed Mozilla AMO submission forthcoming). Supports 3-tier access + `#178` same-origin session grants, rich-text and modern UI widget interactions, sidebar controls (Recording on Chrome/Edge; Live Tasks / Library / Access & Diagnostics on Firefox), up to 20 borrowed tabs without closing user tabs, and multi-session/multi-client auto-connect; unpacked files and remote debugging are available as fallbacks in Settings.
+- **Browser Connector `0.2.0` (recommended):** Install from [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en), the [Chrome Web Store](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en), or [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/computer-use-win/) (Firefox 142+); unpacked local files, [GitHub Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) offline packages, and remote debugging are available as fallbacks in Settings. Supports 3-tier access + `#178` same-origin session grants, rich-text and modern UI widget interactions, sidebar controls (Recording on Chrome/Edge; Live Tasks / Library / Access & Diagnostics on Firefox), up to 20 borrowed tabs without closing user tabs, and multi-session/multi-client auto-connect.
 - **DSH browser:** Starts with a temporary isolated Chromium profile by default (blue frame, cleared on exit), with optional **Keep sign-ins** (All sites / per-site allowlist / shared OAuth allowlist), plus experimental [Firefox WebDriver BiDi](docs/browser-bidi.md) and custom portable paths such as Chrome++ (see [browser setup (zh)](docs/browser-setup.md)).
 
 ### 8. FAQ and privacy
