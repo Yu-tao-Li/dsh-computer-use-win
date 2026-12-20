@@ -1063,7 +1063,7 @@ async function bootSwHarness() {
   assert.equal(banner.hidden, false, 'S2 diverged banner must show when user switched away from working tab');
   assert.equal(
     docZh.getElementById('diverged-banner-text').textContent,
-    'DSH 正在原标签页「项目结算单」后台运行，不会操作你当前页面',
+    '客户端正在原标签页「项目结算单」后台运行，不会操作你当前页面',
   );
   assert.equal(docZh.getElementById('diverged-btn-focus').textContent, '切回查看');
   assert.equal(docZh.getElementById('diverged-btn-pause').textContent, '暂停');
@@ -1147,7 +1147,7 @@ async function bootSwHarness() {
   assert.equal(docEn.getElementById('diverged-banner').hidden, false);
   assert.equal(
     docEn.getElementById('diverged-banner-text').textContent,
-    'DSH is running in the background on “Checkout Invoice” and will not touch your current tab.',
+    'The client is running in the background on “Checkout Invoice” and will not touch your current tab.',
   );
   assert.equal(docEn.getElementById('diverged-btn-focus').textContent, 'Switch back');
   assert.equal(docEn.getElementById('diverged-btn-pause').textContent, 'Pause');

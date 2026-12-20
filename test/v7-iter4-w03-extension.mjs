@@ -1230,7 +1230,8 @@ async function bootSwHarness({ initialTabs } = {}) {
     });
     await doc.getElementById('reconnect-now').dispatch('click');
     const hint = doc.getElementById('hint');
-    assert.match(hint.textContent, /权限级别不一致/);
+    assert.equal(hint.textContent, zhMessages.popup_diag_access_denied.message);
+    assert.match(hint.textContent, /本地连接被拒绝.*同一普通用户账号/);
     assert.doesNotMatch(hint.textContent, /已触发立即重连/, 'Must NOT clobber access_denied with generic triggered text');
     assert.equal(hint.getAttribute('data-diag-reason'), 'access_denied');
   }
