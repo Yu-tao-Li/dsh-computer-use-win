@@ -20,7 +20,6 @@
   "visualPython": "Python 路径",
   "nav": "电脑操控",
   "title": "电脑操控",
-  "intro": "让 DSH 操作 Windows 桌面程序和网页。",
   "lite": "常用",
   "full": "全部",
   "indicator": "边缘与提示条",

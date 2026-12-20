@@ -989,6 +989,7 @@ app.whenReady().then(async()=>{
     assert.equal(await evaluate("!!document.querySelector('[data-wincu-other-clients]')"),true,'Other AI clients sits in its own bottom card');
     assert.equal(await evaluate("document.querySelector('[data-wincu-other-principle]')?.textContent?.includes('MCP')"),true,'Other AI clients card explains standard MCP universality beyond 22 presets');
     assert.deepEqual(JSON.parse(await evaluate("JSON.stringify([...document.querySelectorAll('[data-wincu-client-chip]')].map(b=>b.dataset.wincuClientChip+':'+b.getAttribute('aria-pressed')))")),['antigravity:true','openclaw:false','cursor:false','workbuddy:false'],'Quick client chips lead with Antigravity selected by default');
+    await until("[...document.querySelectorAll('[data-wincu-client-chip]')].every(b=>{const logo=b.querySelector('img');return logo?.alt===''&&logo.src.startsWith('data:image/png;base64,')&&logo.naturalWidth>0&&logo.width===14})");
     assert.ok(await evaluate("!!document.querySelector('.wcu-client-chips .wcu-client-more select')"),'More is part of the same chooser');
     assert.equal(await evaluate("document.querySelectorAll('[data-wincu-harness-kit-select] option').length"),22,'Selector lists all 22 curated harnesses');
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-select]').value"),'antigravity','Antigravity is selected first by default');
@@ -2675,7 +2676,7 @@ app.whenReady().then(async()=>{
     const box=document.createElement('div');document.body.append(box);
     const entry=window.entries.find(x=>x.entry.name==='plugins.item'),root=ReactDOM.createRoot(box);
     root.render(React.createElement(entry.card,{...entry.entry.inject(),view:'page',t:k=>window.dictionary.zh[k]}));
-    setTimeout(()=>{const card=box.querySelector('[data-wincu-settings]');resolve({title:!!card.querySelector('.wcu-title-row h2'),intro:card.textContent.includes(window.dictionary.zh.intro),version:card.querySelector('[data-wincu-version]').textContent,update:!!card.querySelector('[data-wincu-update-check],[data-wincu-update-now]')});root.unmount();box.remove();},400);
+    setTimeout(()=>{const card=box.querySelector('[data-wincu-settings]');resolve({title:!!card.querySelector('.wcu-title-row h2'),intro:!!card.querySelector('.wcu-header > p:not(.wcu-notice)'),version:card.querySelector('[data-wincu-version]').textContent,update:!!card.querySelector('[data-wincu-update-check],[data-wincu-update-now]')});root.unmount();box.remove();},400);
   })`);
   assert.deepEqual(pluginPage,{title:false,intro:false,version:'当前版本 v'+await evaluate('window.V'),update:true},'The Plugins page card does not repeat the name DSH shows above it');
   // Exercise the actual dialog and Plugins entries with renderer geometry.
