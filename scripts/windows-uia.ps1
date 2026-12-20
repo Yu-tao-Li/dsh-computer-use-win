@@ -3500,7 +3500,9 @@ public static class WcuInputHold {
         savedLatencyMode = System.Runtime.GCSettings.LatencyMode;
         if (savedLatencyMode != System.Runtime.GCLatencyMode.SustainedLowLatency) {
           System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency;
-          lowLatencyActive = true;
+          if (System.Runtime.GCSettings.LatencyMode == System.Runtime.GCLatencyMode.SustainedLowLatency) {
+            lowLatencyActive = true;
+          }
         }
       } catch { }
     }
@@ -3780,17 +3782,21 @@ public static class WcuInputHold {
       if (processes != null) foreach (long process in processes) if (process > 0) dshProcesses.Add((uint)process);
       Decisions.Reset(0, 0); Decisions.State = Guarding; guardUntil = DateTime.UtcNow.AddSeconds(60); watchdogGeneration++;
     }
+    PrimeWatchdog();
     if (Request(InstallMessage, false)) {
       lock (gate) { if (Decisions.State == Guarding) EnsureWatchdogLocked(); }
       return true;
     }
+    bool resetToIdle = false;
     lock (gate) {
       if (Decisions.State == Guarding) {
         Decisions.State = Idle;
         watchdogGeneration++;
         StopWatchdogLocked();
+        resetToIdle = true;
       }
     }
+    if (resetToIdle) Request(UninstallMessage, false);
     return false;
   }
 
@@ -3813,6 +3819,15 @@ public static class WcuInputHold {
     lock (pump) { pumpAlive = (thread != null && thread.IsAlive); }
     if (pumpAlive) {
       Request(UninstallMessage, true);
+    } else {
+      IntPtr staleKb, staleMs;
+      lock (gate) {
+        staleKb = keyboardHook; keyboardHook = IntPtr.Zero;
+        staleMs = mouseHook; mouseHook = IntPtr.Zero;
+      }
+      if (staleKb != IntPtr.Zero) UnhookWindowsHookEx(staleKb);
+      if (staleMs != IntPtr.Zero) UnhookWindowsHookEx(staleMs);
+      ExitLowLatency();
     }
     lock (gate) { return keyboardHook == IntPtr.Zero && mouseHook == IntPtr.Zero; }
   }
@@ -3921,7 +3936,7 @@ public static class WcuInputHold {
   static readonly int MouseExtraOffset = Marshal.OffsetOf(typeof(MouseData), "extra").ToInt32();
   static ulong ReadExtra(IntPtr lParam, int offset) {
     IntPtr ptr = Marshal.ReadIntPtr(lParam, offset);
-    return IntPtr.Size == 4 ? (ulong)(uint)ptr.ToInt32() : unchecked((ulong)ptr.ToInt64());
+    return IntPtr.Size == 4 ? (ulong)unchecked((uint)ptr.ToInt32()) : unchecked((ulong)ptr.ToInt64());
   }
   const uint InstallMessage = 0x8001, UninstallMessage = 0x8002;
   static readonly HookProc keyboardProc = OnKey, mouseProc = OnMouse;
@@ -3981,8 +3996,16 @@ public static class WcuInputHold {
         lock (pump) { done = Math.Max(done, message.wParam.ToInt32()); System.Threading.Monitor.PulseAll(pump); }
       }
     } finally {
-      lock (gate) { hookThreadId = 0; }
-      lock (pump) { threadId = 0; }
+      IntPtr kbExit, msExit;
+      lock (gate) {
+        hookThreadId = 0;
+        kbExit = keyboardHook; keyboardHook = IntPtr.Zero;
+        msExit = mouseHook; mouseHook = IntPtr.Zero;
+      }
+      if (kbExit != IntPtr.Zero) UnhookWindowsHookEx(kbExit);
+      if (msExit != IntPtr.Zero) UnhookWindowsHookEx(msExit);
+      ExitLowLatency();
+      lock (pump) { threadId = 0; System.Threading.Monitor.PulseAll(pump); }
     }
   }
   static bool Request(uint message, bool force) {
