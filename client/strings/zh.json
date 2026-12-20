@@ -766,6 +766,8 @@
   "extensionHostUnavailable": "无法连接",
   "extensionRetry": "重试",
   "extensionHostBlockedHint": "Windows 应用控制已阻止连接。请联系管理员，或改用 DSH 专用浏览器。",
+  "extensionHostAclHint": "数据目录权限未通过校验。请查自动检测第 2 层或 [WCU-ACL]。",
+  "extensionHostReparseHint": "数据目录含符号链接或目录联接。请查自动检测第 2 层或 [WCU-ACL]。",
   "extensionHostFailedHint": "连接程序启动失败。请重试，或改用 DSH 专用浏览器。",
   "extensionMissing": "还没装扩展",
   "extensionConnected": "已连接 {browser}",

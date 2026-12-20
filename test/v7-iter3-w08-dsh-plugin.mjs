@@ -1599,7 +1599,20 @@ try {
       assert.equal(liveAfterOk?.nativeHostIssue, undefined);
       assert.equal(liveAfterOk?.registrations?.chrome, 'added');
 
-      // Generation guard: queued forceSetup() success must not be overwritten by older ensure() ACL rejection
+      // P2-2 negative test: ordinary EACCES with "Junction" in directory path must NOT misclassify as reparse-point
+      const pathFragCtrl = createSerializedExtensionHostController({
+        browsersFor: (s) => s.browsers,
+        install: async () => {
+          const err = new Error("EACCES: permission denied, mkdir 'E:\\JunctionLab\\dsh-computer-use-win'");
+          err.code = 'EACCES';
+          throw err;
+        },
+      });
+      await pathFragCtrl.ensure({ browsers: ['chrome'] });
+      assert.equal(await Promise.resolve(pathFragCtrl.getResult()), null, 'Path containing "Junction" must not misclassify as reparse-point');
+
+      // Generation guard: queued forceSetup() success must not be overwritten by older ensure() ACL rejection,
+      // and an in-flight diagnostic holding the older tracked promise gets null (never another generation's summary).
       const gate1 = deferred();
       const gate2 = deferred();
       let seq = 0;
@@ -1616,11 +1629,12 @@ try {
         },
       });
       const pSlowFail = raceCtrl.ensure({ browsers: ['chrome'] });
+      const capturedStaleTracked = raceCtrl.getResult();
       await new Promise((r) => setTimeout(r, 5));
       const pNewOk = raceCtrl.forceSetup({ browsers: ['chrome'] });
       gate1.resolve();
       await pSlowFail;
-      // Older gen 1 rejection must not poison state while gen 2 is active
+      assert.equal(await capturedStaleTracked, null, 'Stale in-flight promise must resolve to null, never leaking another generation summary');
       gate2.resolve();
       const raceWinner = await pNewOk;
       assert.equal(raceWinner.registrations.chrome, 'added');
