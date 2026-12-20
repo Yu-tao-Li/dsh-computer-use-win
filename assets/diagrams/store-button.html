@@ -109,11 +109,11 @@ const ICONS = { edge: EDGE_SVG, chrome: CHROME_SVG, firefox: FIREFOX_SVG };
 const LABELS = {
   edge: { zh: 'Edge 加载项商店', en: 'Edge Add-ons' },
   chrome: { zh: 'Chrome 应用商店', en: 'Chrome Web Store' },
-  firefox: { zh: 'Firefox 离线安装', en: 'Firefox Offline' }
+  firefox: { zh: 'Firefox 附加组件', en: 'Firefox Add-ons' }
 };
 
 const params = new URLSearchParams(location.search);
-const BADGES = { firefox: { zh: '商店审核中', en: 'Store in review' } };
+const BADGES = {};
 const rawStore = params.get('store');
 const store = rawStore === 'chrome' || rawStore === 'firefox' ? rawStore : 'edge';
 const lang = params.get('lang') === 'en' ? 'en' : 'zh';
