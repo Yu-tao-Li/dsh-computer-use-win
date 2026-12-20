@@ -1,4 +1,4 @@
-### [简体中文](./README.md) · English
+### [简体中文](#简体中文) · English
 
 <div align="center">
   <img src="assets/market/icon-180.png" alt="Computer Use Win logo" width="84" height="84">
