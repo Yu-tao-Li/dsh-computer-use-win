@@ -12,7 +12,7 @@
 //    directory leak), dark/light theme toggle under both color schemes, and
 //    hiding (0)-count filter pills by default.
 // 4. [B14 P1 + B15] client/src/main.js & scripts/build-client.mjs:
-//    presetBase.virtualboxVm fix, openProgress disabled when desktop/overlay off,
+//    presets/density/title-logo removal, openProgress disabled when desktop/overlay off,
 //    DoctorPanel detail collapse on idle healthy reports, and compact JSON build-client
 //    saving ~71 KB without mutating mcp/client.js on disk.
 import assert from 'node:assert/strict';
@@ -898,8 +898,11 @@ try {
   // =========================================================================
   {
     const mainSrc = await readRepo('client/src/main.js');
-    assert.equal(mainSrc.includes('presetBase.vboxVm'), false, 'Typo presetBase.vboxVm must be removed');
-    assert.equal(mainSrc.includes('presetBase.virtualboxVm'), true, 'presetBase.virtualboxVm must be used');
+    assert.equal(mainSrc.includes('__WCU_BUILD_PRESETS_MODULE__'), false, '__WCU_BUILD_PRESETS_MODULE__ must be removed');
+    assert.equal(mainSrc.includes('data-wincu-presets'), false, 'data-wincu-presets must be removed');
+    assert.equal(mainSrc.includes('data-wincu-density'), false, 'data-wincu-density must be removed');
+    assert.equal(mainSrc.includes('cuwinLogo'), false, 'cuwinLogo must be removed');
+    assert.equal(mainSrc.includes('[data-wincu-native] .wcu-title-row{order:-1}'), false, '[data-wincu-native] .wcu-title-row{order:-1} must be removed');
 
     // Verify dryRun builds compact client without touching mcp/client.js on disk
     const existingClientBefore = await readRepo('mcp/client.js');
@@ -1040,19 +1043,15 @@ try {
     );
     assert.equal(/\bdisabled\b/.test(btnDesktopOff), true, 'openProgress must be disabled when computerUseEnabled is OFF');
 
-    // 4b. Test virtualboxVm detection parity in computePresetDiff
-    const diffNoVm = hooks.computePresetDiff(
-      { ...DEFAULT_SETTINGS },
-      'privacy_isolated',
-      { includeResiduals: true, vmDetected: false },
-    );
-    const diffWithVbox = hooks.computePresetDiff(
-      { ...DEFAULT_SETTINGS, virtualboxVm: '11111111-2222-3333-4444-555555555555' },
-      'privacy_isolated',
-      { includeResiduals: true, vmDetected: true },
-    );
-    assert.equal(Boolean(diffNoVm.optionalVmHint), false);
-    assert.equal(diffWithVbox.optionalVmHint, true, 'Detected virtualboxVm must enable optionalVmHint');
+    // 4b. Verify rendered SettingsCard omits removed presets, density toggle, and title logo
+    const defaultCardHtml = renderCardWithSettings({});
+    assert.equal(defaultCardHtml.includes('data-wincu-presets'), false, 'Rendered SettingsCard must not include data-wincu-presets');
+    assert.equal(defaultCardHtml.includes('data-wincu-density'), false, 'Rendered SettingsCard must not include data-wincu-density');
+    assert.equal(defaultCardHtml.includes('data-density='), false, 'Rendered SettingsCard must not emit data-density attribute');
+    const titlePrefixMatch = defaultCardHtml.match(/<div class="wcu-title-row">([\s\S]*?)<span class="wcu-version"/);
+    assert.ok(titlePrefixMatch, 'Rendered SettingsCard must include .wcu-title-row with .wcu-version');
+    assert.equal(titlePrefixMatch[1].includes('<svg'), false, 'Rendered .wcu-title-row heading must not include a title logo SVG');
+    assert.equal(titlePrefixMatch[1].includes('<img'), false, 'Rendered .wcu-title-row heading must not include a title logo image');
 
     // 4c. Test DoctorPanel detail collapse on healthy idle report & visible warning on real disconnected extension
     const idleDoctorReport = await runFourLayerDoctor(
@@ -1159,7 +1158,7 @@ try {
 
     results.clientAndBuild = {
       passed: true,
-      virtualboxVmFixed: true,
+      presetsAndLogoRemoved: true,
       openProgressDisabledStates: true,
       doctorAutoHideVerified: true,
       doctorRealDisconnectVisibleVerified: true,

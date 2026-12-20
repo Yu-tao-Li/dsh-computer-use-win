@@ -81,7 +81,7 @@ Requires a Windows PC with DSH Desktop installed (uses built-in Windows PowerShe
 
 2. Right-click the tray icon → **Quit**, then reopen DSH Desktop (closing the window alone does not load the plugin).
 3. **Install Browser Connector `0.2.0` (recommended):** Add **Computer Use Win Browser Connector** from [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en), the [Chrome Web Store](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en), or [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/computer-use-win/) (Firefox 142+). When no local browser is connected, it falls back automatically to the **DSH browser**.
-4. **Verify & choose a preset:** Open **Settings → Computer Use**, confirm **Connection check** and **Connection Doctor** pass (or run `/wincu doctor` in chat), and optionally pick a **scene preset** (Daily collaboration / Fast foreground / Privacy isolated).
+4. **Verify connection:** Open **Settings → Computer Use** and confirm **Connection check** and **Connection Doctor** pass (or run `/wincu doctor` in chat).
 
 > **DSH `0.3.0-rc.3+` engine choice (choose one per chat):** DSH `0.3.0-rc.3` enables its built-in Computer Use by default. In each chat, **CUWin Plugin** and **DSH Official** are **mutually exclusive (choose one)** and do not run simultaneously. The composer button beside the message box switches between **CUWin Plugin** (with separate Desktop / Browser toggles) and **DSH Official**, can be hidden via **Hide composer button…** (restorable under **Settings → Computer Use → Main switches → Show in chat**), and **New chat** defaults to **Last used**. The inactive engine's tools and prompts are hidden automatically without modifying official settings.
 
@@ -142,7 +142,7 @@ wcu-settings check-update
 
 ### 2. Interface tour
 
-Click any image for full size (base captures from `0.6.8`; `v0.7.0`–`v0.7.1` add **scene presets**, the persistent **Connection check** bar, **Connection Doctor**, and the compact title-bar **Update** menu in Settings, provide the hideable per-chat **CUWin Plugin / DSH Official** mutually exclusive composer button, compact the takeover capsule and edge glow, add **Save as Workflow** and **Export Replay Report** in the turn summary, and include the standalone Web Settings UI `wcu-settings web`).
+Click any image for full size (base captures from `0.6.8`; `v0.7.0`–`v0.7.1` streamline the top of Settings with a borderless collapsible Star / Issue promo line, clean title row with compact **Update** menu, persistent **Connection check** bar, and **Connection Doctor**, provide the hideable per-chat **CUWin Plugin / DSH Official** mutually exclusive composer button, compact the takeover capsule and edge glow, add **Save as Workflow** and **Export Replay Report** in the turn summary, and include the standalone Web Settings UI `wcu-settings web`).
 
 #### 2.1 Web and browser
 
@@ -168,7 +168,7 @@ Streams live steps with a concise header summary (`DSH · Step N · <brief> · T
 
 #### 2.4 Settings overview
 
-Open **Computer Use** on the left for **scene presets**, view density, **Connection Doctor**, six settings cards, and the **`Ctrl+Shift+K`** command palette:
+Open **Computer Use** on the left for the borderless collapsible Star / Issue promo line, clean title row, persistent **Connection check** and **Connection Doctor**, six settings cards, and the **`Ctrl+Shift+K`** command palette:
 
 ![Computer Use settings overview in English](assets/desktop-settings-overview-hd-en.png)
 
@@ -214,7 +214,7 @@ Each step loops through **Look → Locate → Act → Confirm**. Web and desktop
 </picture>
 
 - **Plugin adapter** (`mcp/dsh-plugin.mjs`): settings sync, Connection Doctor, `HandoffStore`, KV-friendly observation compaction, taint ledger, `/wincu` commands, and idle soft-hibernation.
-- **Settings & UI** (`mcp/client.js` / standalone `wcu-settings web`): scene presets, settings cards, `Ctrl+Shift+K` palette, live task list, handoff cards, and workflow workbench.
+- **Settings & UI** (`mcp/client.js` / standalone `wcu-settings web`): Connection check & Doctor, settings cards, `Ctrl+Shift+K` palette, live task list, handoff cards, and workflow workbench.
 - **MCP server** (`mcp/server.mjs`): 26 / 12 / 1 / Custom tool loading presets coordinating policy, taint, artifact/snippet bridges, OS dialog lock, and workflows.
 - **Browser & desktop backends** (`mcp/browser*.mjs`, `scripts/windows-uia.ps1`, `scripts/windows-takeover.cs`): multi-session/multi-client Extension Broker / CDP / WebDriver BiDi + UIA / WinRT OCR / clipboard backend + independent high-DPI overlay and `Esc` monitor.
 
@@ -228,7 +228,7 @@ Changes in **Settings → Computer Use** (or `wcu-settings web --harness <id>`) 
 
 | Area / Card | Key options (default) | What it does |
 |---|---|---|
-| **Top bar** | Scene presets (Daily collaboration / Fast foreground / Privacy isolated) · View density · Connection check · Connection Doctor · `Ctrl+Shift+K` | Preview diffs before applying presets (never changes extension tiers); persistent connection status dots + 4-check health + WSL2 diagnostics + redacted summary |
+| **Top bar** | Collapsible borderless Star / Issue promo line · Clean title row · Connection check · Connection Doctor · `Ctrl+Shift+K` | Persistent connection status dots + 4-check health + WSL2 diagnostics + redacted summary + quick command palette |
 | **Main switches** | Desktop (On) · Browser Use (On) · Show in chat (On) · New chat (Last used) | 2×2 illustrated layout; Browser Use prefers the browser lane by default (falling back to desktop when needed) and off uses enabled Desktop only; hideable composer button with mutually exclusive **CUWin Plugin** vs. **DSH Official** per chat (**Default engine** shown when coexisting); local `/wincu` commands |
 | **Work mode** | Desktop (Low disruption) · Tool loading (All 26) | Low disruption / Foreground / Virtual machine (Hyper-V, WSB, VirtualBox 7.2+, WinRM); All 26 / Lite 12 / Lazy 1 / Custom |
 | **Web and browser** | Browser Connector `0.2.0` (On, recommended) · Remote debugging (Off) · Show window (On) · Keep sign-ins (Off) | Separate setup guides for Edge / Chrome / Firefox extensions; **DSH browser** supports Chrome / Edge / Firefox (experimental) / Chrome++ custom paths and allowlist sign-ins |
@@ -387,7 +387,7 @@ MIT License. Derived from [cgissing/windows-computer-use](https://github.com/cgi
 
 2. 右键托盘选 **退出** 并重开 DSH Desktop（仅关闭窗口不会加载新插件）。
 3. **安装浏览器连接扩展 `0.2.0`（推荐）**：从 [Edge 加载项商店](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN)、[Chrome 应用商店](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN) 或 [Firefox 附加组件商店](https://addons.mozilla.org/zh-CN/firefox/addon/computer-use-win/)（Firefox 142+）安装 **Computer Use Win 浏览器连接扩展**。未连接本地浏览器时自动使用 **DSH 专用浏览器**。
-4. **连接体检与预设**：打开 **设置 → 电脑操控**，确认顶部 **自动检测** 与 **连接体检（Doctor）** 通过（或在对话输入 `/wincu doctor`），按需选择顶部 **场景预设**（日常协作 / 极速前台 / 隐私隔离）。
+4. **连接体检**：打开 **设置 → 电脑操控**，确认顶部 **自动检测** 与 **连接体检（Doctor）** 通过（或在对话输入 `/wincu doctor`）。
 
 > **DSH `0.3.0-rc.3+` 引擎二选一说明**：DSH `0.3.0-rc.3` 起默认启用官方内置电脑操控。单次对话中 **CUWin 插件** 与 **DSH 官方** **二选一互斥**，不同时运行。输入框旁按钮支持一键切换 **CUWin 插件**（含桌面/浏览器独立开关）与 **DSH 官方**，并支持隐藏按钮（**隐藏输入框按钮…**，可在 **设置 → 电脑操控 → 总开关 → 对话时开关** 恢复）；**新对话默认** 为 **记住上次**（自动延续上次的操控状态和引擎），切至任一引擎时自动隐藏另一引擎的工具与提示词，不修改官方配置。
 
@@ -448,7 +448,7 @@ wcu-settings check-update
 
 ### 2. 界面预览
 
-点击任意图片可看原图（基础界面截屏沿自 `0.6.8`；`v0.7.0`–`v0.7.1` 调整了设置页顶部 **场景预设**、**自动检测** 状态条、**连接体检（Doctor）** 与标题栏紧凑 **更新** 菜单，在输入框旁提供可隐藏的 **CUWin 插件 / DSH 官方** 二选一操控按钮，收紧接管胶囊与边缘光晕，在回合汇总行增加 **存为工作流** 与 **导出回合报告**，并为独立模式提供本机 Web 设置页 `wcu-settings web`）。
+点击任意图片可看原图（基础界面截屏沿自 `0.6.8`；`v0.7.0`–`v0.7.1` 调整了设置页顶部无边框可折叠 Star / Issue 引导行、简洁标题栏紧凑 **更新** 菜单、常驻 **自动检测** 状态条与 **连接体检（Doctor）**，在输入框旁提供可隐藏的 **CUWin 插件 / DSH 官方** 二选一操控按钮，收紧接管胶囊与边缘光晕，在回合汇总行增加 **存为工作流** 与 **导出回合报告**，并为独立模式提供本机 Web 设置页 `wcu-settings web`）。
 
 #### 2.1 网页与浏览器
 
@@ -474,7 +474,7 @@ wcu-settings check-update
 
 #### 2.4 设置页总览
 
-左侧打开 **电脑操控**，顶部包含 **场景预设 / 视图密度 / 连接体检（Doctor）**，设置页内支持 `Ctrl+Shift+K` 快捷命令面板：
+左侧打开 **电脑操控**，顶部包含无边框可折叠 Star / Issue 引导行、简洁标题行、常驻 **自动检测** 与 **连接体检（Doctor）**，设置页内支持 `Ctrl+Shift+K` 快捷命令面板：
 
 ![中文电脑操控设置总览](assets/desktop-settings-overview-hd.png)
 
@@ -520,7 +520,7 @@ wcu-settings check-update
 </picture>
 
 - **插件适配器**（`mcp/dsh-plugin.mjs`）：同步设置，承载连接体检（Doctor）、`HandoffStore`、KV 缓存友好观测压缩、污点账本、`/wincu` 命令与空闲软休眠。
-- **设置页与界面**（`mcp/client.js` / 独立 `wcu-settings web`）：场景预设、设置卡片、`Ctrl+Shift+K` 面板、任务清单、人工交接卡与工作流工作台。
+- **设置页与界面**（`mcp/client.js` / 独立 `wcu-settings web`）：自动检测与连接体检（Doctor）、设置卡片、`Ctrl+Shift+K` 面板、任务清单、人工交接卡与工作流工作台。
 - **MCP 服务**（`mcp/server.mjs`）：提供 26 / 12 / 1 / 自定义工具加载方案，协调安全策略、文件/数据桥、原生弹窗锁与工作流引擎。
 - **浏览器与桌面执行层**（`mcp/browser*.mjs`、`scripts/windows-uia.ps1`、`scripts/windows-takeover.cs`）：扩展多会话 Broker / CDP / WebDriver BiDi 网页通道 + UIA / WinRT OCR / 剪贴板桌面后端 + 独立进程高 DPI 浮窗与 `Esc` 监听。
 
@@ -534,7 +534,7 @@ wcu-settings check-update
 
 | 区域 / 卡片 | 核心选项（默认值） | 作用 |
 |---|---|---|
-| **顶部栏** | 场景预设（日常协作 / 极速前台 / 隐私隔离）· 视图密度 · 自动检测 · 连接体检（Doctor）· `Ctrl+Shift+K` | 预览差异后切换预设（不改动扩展权限）；常驻自动检测语义圆点 + 4 项连接体检 + WSL2 诊断 + 脱敏排障摘要 |
+| **顶部栏** | 无边框可折叠 Star / Issue 引导行 · 简洁标题行 · 自动检测 · 连接体检（Doctor）· `Ctrl+Shift+K` | 常驻自动检测语义圆点 + 4 项连接体检 + WSL2 诊断 + 脱敏排障摘要 + 快捷命令面板 |
 | **总开关** | 桌面操控（开）· 浏览器操控（开）· 对话时开关（开）· 新对话默认（记住上次） | 2×2 对称排布；开启浏览器操控默认优先走浏览器通道（必要时回退桌面），关闭后仅用已开启的桌面操控；支持隐藏输入框按钮与按对话 **CUWin 插件 / DSH 官方** 二选一互斥切换（共存时显示默认操控引擎）；常驻 `/wincu` 本地命令 |
 | **工作方式** | 桌面操控（少打扰）· 工具加载（全部 26） | 少打扰 / 前台操作 / 虚拟机（Hyper-V、WSB、VirtualBox 7.2+、WinRM）；工具加载支持全部 26 / 精简 12 / 懒启动 1 / 自定义 |
 | **网页与浏览器** | 浏览器连接扩展 `0.2.0`（开，推荐）· 远程调试（关）· 专用窗口（开）· 保留登录（关） | 分别为 Edge / Chrome / Firefox 提供扩展连接引导；**DSH 专用浏览器**支持 Chrome / Edge / Firefox（实验）/ Chrome++ 等自定义路径及白名单登录隔离 |
