@@ -4697,6 +4697,24 @@ export async function installExtensionHostWithStampCache({
 // Eliminates shared mutable `force` flags: every `forceSetup()` waits for any
 // in-flight job to settle and then invokes `install(browsers, { force: true })`
 // explicitly, never coalescing with or being downgraded by concurrent `ensure()`.
+const CLASSIFIED_NATIVE_HOST_ISSUES = new Set(['policy-blocked', 'launch-failed', 'acl-failed', 'reparse-point']);
+
+function classifyExtensionSetupError(error) {
+  const explicit = typeof error?.nativeHostIssue === 'string' && CLASSIFIED_NATIVE_HOST_ISSUES.has(error.nativeHostIssue)
+    ? error.nativeHostIssue
+    : null;
+  if (explicit) return { nativeHostIssue: explicit };
+  const code = typeof error?.code === 'string' ? error.code : '';
+  const msg = String(error?.message ?? error ?? '');
+  if (code === 'ELOOP' || /reparse\s*point|symlink|junction/i.test(msg)) {
+    return { nativeHostIssue: 'reparse-point' };
+  }
+  if (/\[WCU-ACL\]|private\s+NTFS\s+folder|owned\s+by\s+your\s+account/i.test(msg)) {
+    return { nativeHostIssue: 'acl-failed' };
+  }
+  return null;
+}
+
 // Unified Win11 Smart App Control auto-fallback (I5-R5 P1-4): when the native
 // C# host executable hits `policy-blocked`, seamlessly retries inside the same
 // serialized job with `native: false` (Node host `host.cmd`) and updates `latest`
@@ -4708,6 +4726,8 @@ export function createSerializedExtensionHostController({
   allowNodeFallback = true,
 } = {}) {
   let latest = null;
+  let lastFailure = null;
+  let generation = 0;
   let activeJob = null;
   let activeBrowsers = new Set();
   let lastIssueTransient = false;
@@ -4720,6 +4740,7 @@ export function createSerializedExtensionHostController({
       return activeJob;
     }
     const previous = activeJob;
+    const gen = ++generation;
     const merged = force ? [...new Set(browsers)] : [...new Set([...activeBrowsers, ...browsers])];
     const runBrowsers = new Set(merged);
     const job = (previous ? previous.catch(() => {}) : Promise.resolve())
@@ -4749,13 +4770,13 @@ export function createSerializedExtensionHostController({
         return result;
       })
       .then((result) => {
+        if (gen === generation) {
+          lastFailure = null;
+          lastIssueTransient = Boolean(result?.nativeHostIssue);
+        }
         if (result?.nativeHostIssue) {
           logger?.warn?.('dsh-computer-use-win: browser extension host %s', result.nativeHostIssue);
-          // Never permanently abandon browsers in attemptedBrowsers on policy-blocked
-          // or transient failures so subsequent ensure()/repair_native_host can recover.
-          lastIssueTransient = true;
         } else {
-          lastIssueTransient = false;
           logger?.info?.('dsh-computer-use-win: browser extension host %o', result?.registrations);
           for (const browser of merged) {
             const status = result?.registrations?.[browser];
@@ -4763,6 +4784,15 @@ export function createSerializedExtensionHostController({
           }
         }
         return result;
+      }, (error) => {
+        // Keep only the allowlisted redacted failure code for the current generation
+        // (never raw paths, account names, SIDs, or PowerShell stacks) while leaving
+        // `latest` retryable for subsequent ensure()/forceSetup() calls (#208).
+        if (gen === generation) {
+          lastIssueTransient = true;
+          lastFailure = classifyExtensionSetupError(error);
+        }
+        throw error;
       })
       .finally(() => {
         if (activeJob === job) {
@@ -4776,7 +4806,7 @@ export function createSerializedExtensionHostController({
   };
 
   return {
-    getResult: () => latest,
+    getResult: () => latest ?? lastFailure,
     ensure(settings, opts = {}) {
       const browsers = browsersFor(settings);
       if (latest && !lastIssueTransient && browsers.every((browser) => attemptedBrowsers.has(browser) || activeBrowsers.has(browser))) {
@@ -6636,8 +6666,31 @@ export async function apply(ctx, config) {
       if (!runtime.browserExtension) {
         return { ok: true, action: 'repair_native_host', skipped: true, reason: 'extension_setup_disabled' };
       }
-      const res = await forceExtensionHostSetup(latest, { allowNodeFallback: true });
-      doctorProbes.invalidateCache?.({ preserveWritable: true });
+      let res = null;
+      try {
+        res = await forceExtensionHostSetup(latest, { allowNodeFallback: true });
+      } catch (error) {
+        const classified = classifyExtensionSetupError(error);
+        if (classified) {
+          const isReparse = classified.nativeHostIssue === 'reparse-point';
+          return {
+            ok: false,
+            action: 'repair_native_host',
+            error: isReparse ? 'STORAGE_REPARSE_POINT_DENIED' : 'STORAGE_ACL_DENIED',
+            nativeHostIssue: classified.nativeHostIssue,
+            message: isReparse
+              ? '扩展存储路径包含符号链接或目录联接，已拒绝安装；请按 README [WCU-ACL] 使用非重解析点的私有 NTFS 目录。'
+              : '扩展存储目录未通过私有 NTFS ACL 校验，已拒绝安装；请按 README [WCU-ACL] 核对权限或迁至用户私有 NTFS 目录（插件不会自动修改目录权限）。',
+            messageEn: isReparse
+              ? 'Extension storage path contains a symlink or junction; move DSH data to a private non-reparse NTFS folder per README [WCU-ACL].'
+              : 'Extension storage failed private NTFS ACL verification; inspect permissions or move DSH data to a user-private NTFS folder per README [WCU-ACL] (ACLs are never auto-modified).',
+            result: null,
+          };
+        }
+        throw error;
+      } finally {
+        doctorProbes.invalidateCache?.({ preserveWritable: true });
+      }
       const fallbackToNodeHost = Boolean(res?.fallbackToNodeHost);
       return {
         ok: !res?.nativeHostIssue,

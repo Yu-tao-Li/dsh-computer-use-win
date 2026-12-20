@@ -730,12 +730,17 @@ try {
     assert.equal(doctorAfter.connected, true);
 
     // Source audit: repair_native_host must go through forceExtensionHostSetup(latest, { allowNodeFallback: true })
+    // and invalidate Doctor cache in finally on both success and failure (#208).
     const pluginSrc = readFileSync(path.join(REPO_ROOT, 'mcp', 'dsh-plugin.mjs'), 'utf8');
     const repairIdx = pluginSrc.indexOf('repair_native_host: async () =>');
-    const repairSlice = pluginSrc.slice(repairIdx, repairIdx + 700);
+    const repairSlice = pluginSrc.slice(repairIdx, repairIdx + 1700);
     assert.ok(
       repairSlice.includes('forceExtensionHostSetup(latest, { allowNodeFallback: true })'),
       'repair_native_host must delegate through forceExtensionHostSetup(latest, { allowNodeFallback: true })',
+    );
+    assert.ok(
+      /finally\s*\{\s*doctorProbes\.invalidateCache\?\.\(\{\s*preserveWritable:\s*true\s*\}\);/.test(repairSlice),
+      'repair_native_host must invalidate Doctor probe cache in finally on both success and failure',
     );
     assert.equal(
       repairSlice.includes('installExtensionHostWithStampCache'),

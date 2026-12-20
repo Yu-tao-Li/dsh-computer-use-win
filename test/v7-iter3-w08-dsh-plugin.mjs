@@ -1546,6 +1546,89 @@ try {
       assert.equal(calls[calls.length - 1].force, false);
     }
 
+    // 9d. Issue #208: ACL / reparse-point install rejections preserve redacted nativeHostIssue
+    //     without leaking raw paths/SIDs/accounts/PS stacks, stay retryable, clear on recovery,
+    //     and never let a stale generation overwrite a newer generation.
+    {
+      let mode = 'acl';
+      let calls = 0;
+      const warnings = [];
+      const ctrl = createSerializedExtensionHostController({
+        browsersFor: (s) => s.browsers,
+        logger: { warn: (...args) => warnings.push(args.join(' ')), info() {} },
+        install: async (browsers) => {
+          calls++;
+          if (mode === 'acl') {
+            throw new Error(
+              'Use a private NTFS folder for DSH data. Check inherited Allow rule on root for S-1-5-11 (Authenticated Users) (Modify, Synchronize). See README [WCU-ACL].\nAt E:\\AI\\DeepSeekHarness\\home\\dsh-computer-use-win\\check.ps1:78 char:5',
+            );
+          }
+          if (mode === 'reparse') {
+            const err = new Error('Refusing symlink or junction at extension storage root: E:\\AI\\DeepSeekHarness\\home\\dsh-computer-use-win');
+            err.code = 'ELOOP';
+            throw err;
+          }
+          return { registrations: Object.fromEntries(browsers.map((b) => [b, 'added'])) };
+        },
+      });
+
+      // ensure() failure keeps redacted acl-failed issue and stays retryable
+      await ctrl.ensure({ browsers: ['chrome'] });
+      const aclRes = await Promise.resolve(ctrl.getResult());
+      assert.deepEqual(aclRes, { nativeHostIssue: 'acl-failed' });
+      assert.equal(JSON.stringify(aclRes).includes('S-1-5-11'), false, 'Controller summary must never leak SIDs');
+      assert.equal(JSON.stringify(aclRes).includes('DeepSeekHarness'), false, 'Controller summary must never leak raw paths');
+      assert.ok(warnings.some((w) => w.includes('setup failed')), 'ensure() still logs warning');
+
+      // Second ensure() retries (not locked out) and transitions cleanly to reparse-point
+      mode = 'reparse';
+      await ctrl.ensure({ browsers: ['chrome'] });
+      assert.equal(calls, 2, 'ensure() must remain retryable after ACL failure');
+      assert.deepEqual(await Promise.resolve(ctrl.getResult()), { nativeHostIssue: 'reparse-point' });
+
+      // forceSetup() still rejects to caller while keeping redacted issue on getResult()
+      mode = 'acl';
+      await assert.rejects(ctrl.forceSetup({ browsers: ['chrome'] }), /\[WCU-ACL\]/);
+      assert.deepEqual(await Promise.resolve(ctrl.getResult()), { nativeHostIssue: 'acl-failed' });
+
+      // Recovery via ensure() clears stale failure immediately
+      mode = 'ok';
+      const okRes = await ctrl.ensure({ browsers: ['chrome'] });
+      assert.equal(okRes.registrations.chrome, 'added');
+      const liveAfterOk = await Promise.resolve(ctrl.getResult());
+      assert.equal(liveAfterOk?.nativeHostIssue, undefined);
+      assert.equal(liveAfterOk?.registrations?.chrome, 'added');
+
+      // Generation guard: queued forceSetup() success must not be overwritten by older ensure() ACL rejection
+      const gate1 = deferred();
+      const gate2 = deferred();
+      let seq = 0;
+      const raceCtrl = createSerializedExtensionHostController({
+        browsersFor: (s) => s.browsers,
+        install: async (browsers) => {
+          const id = ++seq;
+          if (id === 1) {
+            await gate1.promise;
+            throw new Error('Use a private NTFS folder for DSH data. See README [WCU-ACL].');
+          }
+          await gate2.promise;
+          return { registrations: Object.fromEntries(browsers.map((b) => [b, 'added'])) };
+        },
+      });
+      const pSlowFail = raceCtrl.ensure({ browsers: ['chrome'] });
+      await new Promise((r) => setTimeout(r, 5));
+      const pNewOk = raceCtrl.forceSetup({ browsers: ['chrome'] });
+      gate1.resolve();
+      await pSlowFail;
+      // Older gen 1 rejection must not poison state while gen 2 is active
+      gate2.resolve();
+      const raceWinner = await pNewOk;
+      assert.equal(raceWinner.registrations.chrome, 'added');
+      const raceFinal = await Promise.resolve(raceCtrl.getResult());
+      assert.equal(raceFinal?.nativeHostIssue, undefined);
+      assert.equal(raceFinal?.registrations?.chrome, 'added');
+    }
+
     results.r2SerializedForceExtensionHost = { passed: true };
   }
 

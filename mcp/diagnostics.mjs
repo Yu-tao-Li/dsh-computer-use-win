@@ -56,7 +56,7 @@ const EXT_LISTENER_ROLES = new Set(['primary', 'secondary']);
 const EXT_PIPE_ACL_STATUSES = new Set(['updated', 'already_allowed', 'already_standard', 'degraded']);
 const EXT_PIPE_ACL_CODE_RE = /^[a-z_]+(?::\d{1,5})?$/;
 const EXT_HANDSHAKE_REASONS = new Set(['hello_timeout', 'hello_invalid', 'secret_unreadable', 'auth_denied', 'policy_unsupported']);
-const EXT_NATIVE_HOST_ISSUES = new Set(['policy-blocked', 'launch-failed']);
+const EXT_NATIVE_HOST_ISSUES = new Set(['policy-blocked', 'launch-failed', 'acl-failed', 'reparse-point']);
 export const DESKTOP_VERSION_PATTERN = /^\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const stripControl = text => String(text ?? '').replace(/\x1b(?:\[[0-9;?]*[ -/]*[@-~])?/g, '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
 

@@ -272,6 +272,10 @@ try {
     lastHandshakeError: { reason: 'auth_denied', errorCode: 'BOGUS_CODE', at: '2026-12-12T07:29:30.000Z', mac: 'deadbeef' },
   }));
   const extDiag = browserExtensionDiagnostics({ hostDir: extHostDir, stateFile: extStateFile, nativeHostIssue: 'policy-blocked', now: Date.parse('2026-12-12T07:32:00.000Z') });
+  // Issue #208: allowlisted storage security issues pass sanitization while arbitrary strings stay stripped.
+  assert.equal(browserExtensionDiagnostics({ hostDir: extHostDir, stateFile: extStateFile, nativeHostIssue: 'acl-failed' }).nativeHostIssue, 'acl-failed');
+  assert.equal(browserExtensionDiagnostics({ hostDir: extHostDir, stateFile: extStateFile, nativeHostIssue: 'reparse-point' }).nativeHostIssue, 'reparse-point');
+  assert.equal(browserExtensionDiagnostics({ hostDir: extHostDir, stateFile: extStateFile, nativeHostIssue: 'E:\\secret\\S-1-5-11' }).nativeHostIssue, undefined);
   const expectedChrome = { state: 'waiting', at: '2026-12-12T07:30:00.000Z', host: 'exe', pid: 4242, browser: 'chrome', stage: 'connect', reason: 'access_denied', errorCode: 'EACCES', win32Error: 5 };
   const expectedEdge = { state: 'connected', at: '2026-12-12T07:31:00.000Z', host: 'exe', pid: 4343, browser: 'edge', stage: 'connected' };
   assert.deepEqual(extDiag, {
