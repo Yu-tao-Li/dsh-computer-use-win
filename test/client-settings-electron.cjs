@@ -21,7 +21,8 @@ app.whenReady().then(async()=>{
     'const React=nativeRequire('+JSON.stringify(process.env.WCU_REACT_ENTRY)+');'+
     'const ReactDOM=nativeRequire('+JSON.stringify(process.env.WCU_REACT_DOM_ENTRY)+');'+
     "window.require=undefined;"+
-    "window.__ModuleLoader__={load:entry=>{window.clientModule=entry.factory(name=>name==='react'?React:nativeRequire(name))}};void 0;"
+    "window.hostPrimitives={};"+
+    "window.__ModuleLoader__={load:entry=>{window.clientModule=entry.factory(name=>name==='react'?React:name==='@deepseek-ai/dsh-client-ui-primitives/client'?window.hostPrimitives:nativeRequire(name))}};void 0;"
   );
   await evaluate(fs.readFileSync(path.join(__dirname,'../mcp/client.js'),'utf8'));
   // Plugin updates: a fake fetch stands for the plugin's own npm update route
@@ -2833,6 +2834,35 @@ app.whenReady().then(async()=>{
     polishLayouts.push({width,lang,theme});
   }
   console.log(JSON.stringify({polishLayouts}));
+  // DSH's Switch exposes aria-checked and does not forward id or data-*.
+  // Exercise the same title and illustration with the standalone input and host button.
+  for(const native of [false,true]){
+    await runInPage(native=>{
+      if(native)window.hostPrimitives.Switch=({className,label,checked,disabled,onChange})=>React.createElement('button',{
+        type:'button',role:'switch',className,'aria-label':label,'aria-checked':checked,disabled,onClick:()=>onChange(!checked),
+      });
+      window.snapshot={status:'ready',writable:true,revision:1,value:{computerUseEnabled:true,updateCheck:true}};
+      window.root.render(React.createElement(window.page.card,{...window.page.entry.inject(),key:'switch-'+native,t:k=>window.dictionary.zh[k]}));
+    },native);
+    const id='wincu-page-computerUseEnabled';
+    const on=native?'button[aria-checked=true]':'input:checked';
+    const off=native?'button[aria-checked=false]':'input:not(:checked)';
+    await until(`document.querySelector('#${id}:is(${on}):enabled')`);
+    const readArt=()=>runInPage(id=>{
+      const art=document.querySelector('label.wcu-art[for="'+id+'"]');
+      art.style.transition='none';
+      return [getComputedStyle(art).borderColor,getComputedStyle(art).backgroundColor];
+    },id);
+    const lit=await readArt();
+    await evaluate(`document.querySelector('label.wcu-art[for="${id}"]').click()`);
+    await until(`document.querySelector('#${id}:is(${off}):enabled')`);
+    const dim=await readArt();
+    assert.notEqual(dim[0],lit[0],'Turning off removes the illustration border highlight');
+    assert.notEqual(dim[1],lit[1],'Turning off removes the illustration fill highlight');
+    await evaluate(`document.querySelector('label.wcu-item-title[for="${id}"]').click()`);
+    await until(`document.querySelector('#${id}:is(${on}):enabled')`);
+    assert.deepEqual(await readArt(),lit,'The title toggles the same switch and restores the highlight');
+  }
   const report={passed:true,hintAbovePointer:true,api:process.env.WCU_SETTINGS_TEST_API||'modern',navigation:'settings.section/computer-use',compatibilityCard:true,sixCards:true,instantApply:true,batchedSave:true,checklistWaits:true,failedSaveRestores:true,singleRefusalRetried:true,typedValuesOnEnterOrBlur:true,vmWaitsForItsField:true,visionCheck:true,commandRow:true,readOnly:true,preview:true,noSettingsResumeButton:true,allToolsDefault:true,outerPresets:['lazy','full','lite','custom'],lazySaveAndRemount:true,customSelectionPreserved:true,toolsCollapsedByDefault:true,quietNotesCollapsedByDefault:true,updateProgressSteps:true,updateStop:true,updateStopNotDuringSwap:true,updateFolderCheck:true,updateWithoutMarket:true,updatePluginRemoved:true,updatesAboveAdvanced:true,advancedOpen:true,testCaseTile:true,selfLearning:true,autoUpdateAtStartup:true,autoUpdateNoDialog:true,autoUpdateLockedWithoutInstaller:true,autoCheckOff:true,otherWindowUpdateCounts:true,individualAndGroupSelection:true,emptySelection:true,restoreAllTools:true,shortcutRecording:true,shortcutCombination:true,shortcutCancelAndBlurCleanup:true,restoreDefaultEsc:true,externalLinkButtons:true,cursorIndicatorIndependent:true,cursorIndicatorSaved:true,remoteVisibilityDefault:true,remoteVisibilitySaveAndRestore:true,themes:['light','dark'],nativeControlContrast:contrasts,languages:['zh','en'],physicalInputSent:false,screenshot:path.join(process.env.WCU_SETTINGS_TEST_ROOT,'settings-page.png')};
   fs.writeFileSync(path.join(process.env.WCU_SETTINGS_TEST_ROOT,'results.json'),JSON.stringify(report,null,2));
   console.log(JSON.stringify(report));win.destroy();app.quit();

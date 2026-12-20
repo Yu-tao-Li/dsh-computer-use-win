@@ -1028,7 +1028,7 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
       [data-wincu-settings] .wcu-art{flex:none;display:flex;align-items:center;justify-content:center;width:64px;height:40px;border-radius:var(--dsw-radius-sm,8px);background:color-mix(in srgb,var(--wcu-sunken) 88%,var(--wcu-control));border:.5px solid var(--wcu-art-edge);box-shadow:inset 0 1px 0 var(--wcu-art-hi);overflow:hidden;transition:border-color .18s,background .18s,opacity .15s;--wcu-desk:color-mix(in srgb,var(--wcu-accent) 13%,var(--wcu-control));--wcu-bar:color-mix(in srgb,var(--wcu-fg) 7%,var(--wcu-control));--wcu-ink:color-mix(in srgb,var(--wcu-fg) 16%,transparent);--wcu-ink-strong:color-mix(in srgb,var(--wcu-fg) 34%,transparent)}
       [data-wincu-settings] .wcu-art>svg{display:block;width:100%;height:100%}
       [data-wincu-settings] label.wcu-art{cursor:pointer}
-      [data-wincu-settings] .wcu-item:has(input[role=switch]:checked:not(:disabled)) .wcu-art{border-color:color-mix(in srgb,var(--wcu-accent) 28%,var(--wcu-art-edge));background:color-mix(in srgb,var(--wcu-accent) 5%,var(--wcu-sunken))}
+      [data-wincu-settings] .wcu-item:has([role=switch]:enabled:is(:checked,[aria-checked=true])) .wcu-art{border-color:color-mix(in srgb,var(--wcu-accent) 28%,var(--wcu-art-edge));background:color-mix(in srgb,var(--wcu-accent) 5%,var(--wcu-sunken))}
       [data-wincu-settings] .wcu-item:hover label.wcu-art,[data-wincu-settings] label.wcu-art:hover{border-color:var(--wcu-line-strong)}
       [data-wincu-settings] .wcu-item:has(:is(input,[role=switch]):disabled) .wcu-art{cursor:not-allowed;opacity:.55}
       [data-wincu-settings] .wcu-art .a-win{fill:var(--wcu-control)}
@@ -1209,7 +1209,7 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
       [data-wincu-settings] .wcu-work-extra{margin-top:10px;padding-top:9px;border-top:.5px solid var(--wcu-soft-line);display:flex;align-items:center;justify-content:space-between;gap:10px}
       [data-wincu-settings] .wcu-work-extra>.wcu-item-title{font-size:13.5px;color:var(--wcu-fg)}
       [data-wincu-settings] .wcu-work-extra>:is(select.wcu-control,.wcu-choice){width:auto;min-width:112px;min-height:28px;height:28px;padding:2px 8px;font-size:12.5px}
-      [data-wincu-settings] .wcu-work-extra:has(:is(input,select,.wcu-choice):disabled)>.wcu-item-title{opacity:.6}
+      [data-wincu-settings] .wcu-work-extra:has(:is(input,[role=switch],select,.wcu-choice):disabled)>.wcu-item-title{opacity:.6}
       [data-wincu-settings] .wcu-check-bar{padding:8px 16px;border-radius:14px}
       [data-wincu-settings] .wcu-doctor-head .wcu-doctor-summary{display:inline-flex;align-items:center;gap:6px}
       [data-wincu-settings] .wcu-state-dot{display:inline-grid;flex:none;place-items:center;width:10px;height:10px;color:var(--dsw-alias-state-idle-primary,var(--wcu-subtle))}
@@ -1439,7 +1439,7 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
       [data-wincu-native] dialog.wcu-update-dialog p.wcu-dialog-body{letter-spacing:0}
       [data-wincu-native] .wcu-choice:disabled{opacity:.55}
       [data-wincu-native] .wcu-vision-name{padding-top:0}
-      [data-wincu-native][data-density] .wcu-item-head>input[role=switch]{margin:0}
+      [data-wincu-native] .wcu-switch{display:contents}
       [data-wincu-native] .wcu-browser-links .wcu-browser-link img{display:block;width:19px;height:19px}
       [data-wincu-native] .wcu-lane-hint{color:var(--wcu-muted);margin-top:8px}
       [data-wincu-native] .wcu-browser-fallback{margin-top:6px}
@@ -1488,8 +1488,8 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
       [data-wincu-native][data-narrow] .wcu-browser-links .wcu-browser-link:last-child{padding-right:0}
       [data-wincu-native][data-slim] .wcu-browser-links{grid-template-columns:1fr}
       [data-wincu-native][data-slim] .wcu-browser-links .wcu-browser-link{padding:0;border:0}
-      [data-wincu-settings] .wcu-recommended,[data-wincu-native] [data-wincu-updates] .wcu-item:has(input[id$="-autoUpdate"]:not(:disabled)) .wcu-item-title::after{display:inline-flex;align-items:center;color:var(--wcu-muted);background:color-mix(in srgb,var(--wcu-fg) 6%,var(--wcu-card));border-radius:5px;padding:0 5px;font-size:11px;line-height:18px;font-weight:400;white-space:nowrap}
-      [data-wincu-native] [data-wincu-updates] .wcu-item:has(input[id$="-autoUpdate"]:not(:disabled)) .wcu-item-title::after{content:attr(data-recommended);margin-left:-2px}
+      [data-wincu-settings] .wcu-recommended,[data-wincu-native] [data-wincu-updates] .wcu-item:has([role=switch][id$="-autoUpdate"]:enabled) .wcu-item-title::after{display:inline-flex;align-items:center;color:var(--wcu-muted);background:color-mix(in srgb,var(--wcu-fg) 6%,var(--wcu-card));border-radius:5px;padding:0 5px;font-size:11px;line-height:18px;font-weight:400;white-space:nowrap}
+      [data-wincu-native] [data-wincu-updates] .wcu-item:has([role=switch][id$="-autoUpdate"]:enabled) .wcu-item-title::after{content:attr(data-recommended);margin-left:-2px}
       [data-wincu-native] .wcu-preset-btn[data-active]{border-color:var(--wcu-muted);background:var(--dsw-alias-interactive-bg-active,var(--wcu-hover))}
       [data-wincu-native] .wcu-preset-btn[data-previewing]{border-color:var(--wcu-accent);box-shadow:inset 0 0 0 1px var(--wcu-accent)}
     `;
@@ -2866,7 +2866,15 @@ return { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff,
       return h('button',{type:'button',...props,className:primary?'wcu-small wcu-primary':'wcu-small'},...children);
     }
     function settingSwitch({id,label,checked,disabled,onChange,...attrs}){
-      return h('input',{...attrs,id,type:'checkbox',role:'switch','aria-label':label,checked,disabled,onChange:e=>onChange(e.target.checked)});
+      if(!ui.Switch)return h('input',{...attrs,id,type:'checkbox',role:'switch','aria-label':label,checked,disabled,onChange:e=>onChange(e.target.checked)});
+      // DSH 0.3 Switch does not forward id or data attributes. Attach them to
+      // the control itself so both the title and the illustration remain labels.
+      return h('span',{className:'wcu-switch',ref:node=>{
+        const control=node?.querySelector('[role=switch]');
+        if(!control)return;
+        control.id=id;
+        for(const [key,value] of Object.entries(attrs))if(key.startsWith('data-'))control.setAttribute(key,value);
+      }},h(ui.Switch,{className:'wcu-native',label,checked,disabled,onChange}));
     }
     function SettingMenu({items,value,onSelect,...props}){
       const [open,setOpen]=React.useState(false);
