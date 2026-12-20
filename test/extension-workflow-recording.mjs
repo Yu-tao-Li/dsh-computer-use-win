@@ -1630,11 +1630,14 @@ async function createExtensionHarness() {
   assert.equal(attachCalls, 1, 'Start B must wait until old attach+rollback finishes');
 
   // Release old attach A -> A unwinds and detaches ONLY its own debugger, then B wakes up and asks consent!
+  // Attach rejection assertions before releasing A so a fast rejection of B cannot race ahead as unhandled.
+  const startARejection = assert.rejects(startA, /canceled|revoked|failed/i);
+  const startBRejection = assert.rejects(startBFirst, /RECORD_APPROVAL_REQUIRED/);
   releaseAttachA();
-  await assert.rejects(startA, /canceled|revoked|failed/i);
+  await startARejection;
   await stopA;
   assert.equal(detachCalls, 1, 'Old canceled attach A must cleanly detach');
-  await assert.rejects(startBFirst, /RECORD_APPROVAL_REQUIRED/);
+  await startBRejection;
 
   // Approve and run B cleanly -> stays attached and active, never torn down by old A!
   const pB = await h.popupSend({ type: 'record-access-status' });
@@ -1670,8 +1673,9 @@ async function createExtensionHarness() {
   const normalAttach = h.rpc('Target.attachToTarget', { targetId: 'target-101' });
   await new Promise((r) => setTimeout(r, 25));
   assert.equal(attachCalls, 1, 'Normal attach must wait for old recording attach+rollback to complete');
+  const startCRejection = assert.rejects(startC, /canceled|revoked|failed/i);
   releaseAttachC();
-  await assert.rejects(startC, /canceled|revoked|failed/i);
+  await startCRejection;
   await stopC;
   const attachedNormal = await normalAttach;
   assert.ok(attachedNormal.sessionId);
