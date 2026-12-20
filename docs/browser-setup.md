@@ -1,6 +1,6 @@
 # 浏览器怎么找、起不来怎么办
 
-这份说明对应设置页 **网页与浏览器 → 浏览器**：插件用哪个浏览器、便携版怎么用，以及浏览器起不来时各是什么原因、怎么处理。如需连接已登录的个人 Firefox 142+，请从 `0.7.1` 起优先在设置页「本地浏览器」安装 **Computer Use Win 浏览器连接扩展 `0.2.0`**（支持通过 [GitHub Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) 离线安装或在 `about:debugging` 临时载入，Mozilla AMO 商店审核中）；下方「Firefox 系」专用浏览器（WebDriver BiDi 后台实验通道）的能力范围见 [Firefox 系浏览器](browser-bidi.md)。
+这份说明对应设置页 **网页与浏览器 → 浏览器**：插件用哪个浏览器、便携版怎么用，以及浏览器起不来时各是什么原因、怎么处理。如需连接已登录的个人 Firefox 142+，请从 `0.7.1` 起优先在设置页「本地浏览器」安装 **Computer Use Win 浏览器连接扩展 `0.2.0`**（已在 [Firefox 附加组件商店（Mozilla AMO）](https://addons.mozilla.org/firefox/addon/computer-use-win/) 上线，亦支持下载 Mozilla 签名 [`.xpi`](https://addons.mozilla.org/firefox/downloads/file/5422706/computer_use_win-0.2.0.xpi) 离线持久安装；未签名 ZIP 与 `about:debugging` 仅限临时调试，重启后失效）；下方「Firefox 系」专用浏览器（WebDriver BiDi 后台实验通道）的能力范围见 [Firefox 系浏览器](browser-bidi.md)。
 
 ## 1. 插件用哪个浏览器
 
