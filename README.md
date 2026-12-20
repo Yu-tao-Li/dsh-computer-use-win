@@ -229,7 +229,7 @@ wcu-settings check-update
 | 区域 / 卡片 | 核心选项（默认值） | 作用 |
 |---|---|---|
 | **顶部栏** | 场景预设（日常协作 / 极速前台 / 隐私隔离）· 视图密度 · 自动检测 · 连接体检（Doctor）· `Ctrl+Shift+K` | 预览差异后切换预设（不改动扩展权限）；常驻自动检测语义圆点 + 4 项连接体检 + WSL2 诊断 + 脱敏排障摘要 |
-| **总开关** | 桌面操控（开）· 浏览器操控（开）· 对话时开关（开）· 新对话默认（记住上次）· 优先网页控件（开） | 2×2 对称排布，支持隐藏输入框按钮与按对话 **CUWin 插件 / DSH 官方** 二选一互斥切换（共存时显示默认操控引擎）；常驻 `/wincu` 本地命令 |
+| **总开关** | 桌面操控（开）· 浏览器操控（开）· 对话时开关（开）· 新对话默认（记住上次） | 2×2 对称排布；开启浏览器操控默认优先走浏览器通道（必要时回退桌面），关闭后仅用已开启的桌面操控；支持隐藏输入框按钮与按对话 **CUWin 插件 / DSH 官方** 二选一互斥切换（共存时显示默认操控引擎）；常驻 `/wincu` 本地命令 |
 | **工作方式** | 桌面操控（少打扰）· 工具加载（全部 26） | 少打扰 / 前台操作 / 虚拟机（Hyper-V、WSB、VirtualBox 7.2+、WinRM）；工具加载支持全部 26 / 精简 12 / 懒启动 1 / 自定义 |
 | **网页与浏览器** | 浏览器连接扩展 `0.2.0`（开，推荐）· 远程调试（关）· 专用窗口（开）· 保留登录（关） | 分别为 Edge / Chrome / Firefox 提供扩展连接引导；**DSH 专用浏览器**支持 Chrome / Edge / Firefox（实验）/ Chrome++ 等自定义路径及白名单登录隔离 |
 | **接管提示与停止** | 边缘与提示条 / 鼠标高亮 / 缩小窗口 / 思考浮窗（均开）· 防休眠（关） | 支持预览、调整浮窗、自定义停止键、原文 / AI 总结与长任务防休眠（仅阻止系统睡眠，不强迫亮屏） |
@@ -535,7 +535,7 @@ Changes in **Settings → Computer Use** (or `wcu-settings web --harness <id>`) 
 | Area / Card | Key options (default) | What it does |
 |---|---|---|
 | **Top bar** | Scene presets (Daily collaboration / Fast foreground / Privacy isolated) · View density · Connection check · Connection Doctor · `Ctrl+Shift+K` | Preview diffs before applying presets (never changes extension tiers); persistent connection status dots + 4-check health + WSL2 diagnostics + redacted summary |
-| **Main switches** | Desktop (On) · Browser Use (On) · Show in chat (On) · New chat (Last used) · Prefer web controls (On) | 2×2 illustrated layout; hideable composer button with mutually exclusive **CUWin Plugin** vs. **DSH Official** per chat (**Default engine** shown when coexisting); local `/wincu` commands |
+| **Main switches** | Desktop (On) · Browser Use (On) · Show in chat (On) · New chat (Last used) | 2×2 illustrated layout; Browser Use prefers the browser lane by default (falling back to desktop when needed) and off uses enabled Desktop only; hideable composer button with mutually exclusive **CUWin Plugin** vs. **DSH Official** per chat (**Default engine** shown when coexisting); local `/wincu` commands |
 | **Work mode** | Desktop (Low disruption) · Tool loading (All 26) | Low disruption / Foreground / Virtual machine (Hyper-V, WSB, VirtualBox 7.2+, WinRM); All 26 / Lite 12 / Lazy 1 / Custom |
 | **Web and browser** | Browser Connector `0.2.0` (On, recommended) · Remote debugging (Off) · Show window (On) · Keep sign-ins (Off) | Separate setup guides for Edge / Chrome / Firefox extensions; **DSH browser** supports Chrome / Edge / Firefox (experimental) / Chrome++ custom paths and allowlist sign-ins |
 | **Takeover & stopping** | Edges & banner / Highlight pointer / Shrink DSH / Progress overlay (All on) · Prevent sleep (Off) | Preview, Adjust overlay, extra stop keys, Source vs. AI summary, and display-friendly Prevent sleep (`ES_SYSTEM_REQUIRED`) |

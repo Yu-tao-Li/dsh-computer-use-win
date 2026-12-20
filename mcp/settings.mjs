@@ -107,7 +107,7 @@ export function toolSelectionKey(input = {}) {
     visualFallbackMode:settings.computerUseEnabled && settings.visualControlsEnabled ? settings.visualFallbackMode : null,
     visualPython:settings.computerUseEnabled && settings.visualControlsEnabled ? settings.visualPython : '',
     browserEnabled:settings.browserEnabled,
-    browserFirst:settings.browserEnabled?settings.browserFirst:null,
+    // Legacy browserFirst is ignored by policy; toggling it never reconnects.
     browserVisible:settings.browserEnabled?settings.browserVisible:null,
     browserApp:settings.browserEnabled?settings.browserApp:null,
     browserPath:settings.browserEnabled&&settings.browserApp==='custom'?settings.browserPath:null,
@@ -122,7 +122,7 @@ export function toolSelectionKey(input = {}) {
 }
 
 export function browserRoutingInstructions(settings = {}, allowed = enabledToolsForSettings(settings)) {
-  const { computerUseEnabled, browserEnabled, browserFirst, browserVisible, browserSignIn, browserSignInMode, browserSignInMatch, browserSignInIsolation, browserSignInSites, browserApp, browserAttachUser, browserExtension, desktopTarget } = normalizeSettings(settings);
+  const { computerUseEnabled, browserEnabled, browserVisible, browserSignIn, browserSignInMode, browserSignInMatch, browserSignInIsolation, browserSignInSites, browserApp, browserAttachUser, browserExtension, desktopTarget } = normalizeSettings(settings);
   if (!browserEnabled) return '';
   // The user's own browser comes first when one can be connected (the
   // extension, or remote debugging); a VM work mode has none.
@@ -136,9 +136,7 @@ export function browserRoutingInstructions(settings = {}, allowed = enabledTools
   }
   const policyIntro = !computerUseEnabled
     ? 'Browser-only policy: Desktop Computer Use is disabled; browser lane only. '
-    : browserFirst
-      ? 'Browser-first policy: web uses browser lane; Computer Use is fallback. '
-      : 'Pick browser lane or desktop per request. ';
+    : 'Browser-first policy: web uses browser lane; Computer Use is fallback. ';
   const windowDiscovery = allowed.includes('list_windows')
     ? (computerUseEnabled
       ? 'list_windows lists targets/tabs (empty start ok). '
@@ -196,7 +194,9 @@ export function buildServerInstructions(settings = {}, allowed = enabledToolsFor
       : 'Operates Windows apps (UIA, screenshots, OCR, input) & Chromium browserTab pages. Tools start unloaded: call windows_computer_use_tools enable (names or ["*"]) or describe. Prefer UIA over coords.';
   const routingInstructions = browserEnabled
     ? browserRoutingInstructions(normalized, allowedList)
-    : '';
+    : computerUseEnabled
+      ? 'Desktop only. Use desktop controls for browser windows when needed. Respect refusals and stops.'
+      : '';
   const sharedCoordHint = computerUseEnabled && browserEnabled
     ? 'Coords: desktop=physical SCREEN px (unscaled); browserTab=CSS viewport px. Prefer detailLevel:"outline" (+focusQuery); skip health.'
     : computerUseEnabled

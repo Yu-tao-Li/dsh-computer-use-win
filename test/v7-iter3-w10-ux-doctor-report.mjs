@@ -1079,7 +1079,7 @@ try {
 
     // Settings view (compact=false, initialReport=null, manualOpen=false) must keep a manual recheck entry without the detailed cards.
     // Drive DoctorPanel with a minimal synchronous React hook harness where state #0 (report) is pre-seeded.
-    const loadDoctorWithPreseededReport = (seededReport) => {
+    const loadDoctorWithPreseededReport = (seededReport, connectionState) => {
       let hookIdx = 0;
       const customReact = {
         createElement: React.createElement,
@@ -1100,17 +1100,29 @@ try {
       };
       sb2.globalThis = sb2;
       vm.runInNewContext(built.source, sb2, { filename: 'mcp/client.js (doctor-harness)' });
-      const p2 = def2.factory(mockRequire(customReact));
+      const requireStub = mockRequire(customReact);
+      const p2 = def2.factory(id => {
+        if (connectionState && id === '@deepseek-ai/dsh-client-ui-primitives/client') {
+          return { StateDot: ({ state }) => React.createElement('i', { 'data-host-dot': state }) };
+        }
+        return requireStub(id);
+      });
       p2.apply({
         locale: ctx.locale,
         slots: { inject: () => {}, register: () => () => {} },
         effect: () => () => {},
         inject: () => {},
       });
-      return sb2.__wcuTestHooks.DoctorPanel({ t: tFn, compact: false, initialReport: null });
+      return sb2.__wcuTestHooks.DoctorPanel({ t: tFn, compact: false, initialReport: null, connectionState });
     };
     const idleHtml = renderToStaticMarkup(loadDoctorWithPreseededReport(idleDoctorReport));
     assert.match(idleHtml, /data-wincu-check-bar/);
+    assert.match(idleHtml, /class="wcu-state-dot" data-state="idle"/);
+    for (const [connection, state] of Object.entries({ ok: 'done', checking: 'ongoing', idle: 'idle', error: 'error' })) {
+      const bar = renderToStaticMarkup(loadDoctorWithPreseededReport(idleDoctorReport, connection));
+      assert.ok(bar.includes(`data-host-dot="${state}"`), `DSH state dot for ${connection}`);
+      assert.doesNotMatch(bar, /wcu-state-dot/);
+    }
     assert.match(idleHtml, /data-wincu-doctor-recheck/);
     assert.doesNotMatch(idleHtml, /data-wincu-doctor-layer/);
 

@@ -21,7 +21,7 @@ node test/measure-tool-context.mjs --write
 | `lazy`（懒启动） | 1 | 1,785 | 2,166 | 仅注册管理入口，首次操作前需调用 `tools` 加载 |
 | `browserOnly` | 23 | 31,944 | 1,339 | 关闭桌面操控时隐藏 `launch_app`/`ocr`/`move_window` 并裁剪桌面参数 |
 | `browserOnlyLazy` | 1 | 1,493 | 1,533 | 仅浏览器 + 懒启动 |
-| `desktopOnly` | 26 | 38,585 | 1,038 | 关闭浏览器操控时裁剪 `browserTab` 与网页参数 |
+| `desktopOnly` | 26 | 38,585 | 1,135 | 关闭浏览器操控时裁剪 `browserTab` 与网页参数 |
 | `disabled` | 1 | 666 | 0 | 两项均关闭时仅留管理入口，无初始化说明 |
 
 Exact serialized character and UTF-8 byte counts for `tools/list` and `initialize.instructions` are recorded in [tool-context-sizes.json](tool-context-sizes.json) via `node test/measure-tool-context.mjs --write`. Release gating (`node scripts/check-build.mjs --pack`) verifies that `docs/tool-context-sizes.json` matches `package.json` `version`.

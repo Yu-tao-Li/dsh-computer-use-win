@@ -61,11 +61,14 @@ export const STANDALONE_RESTART_FIELDS = Object.freeze([
   'toolPreset',
   'computerUseEnabled',
   'browserEnabled',
-  'browserFirst',
   'browserVisible',
   'browserAttachUser',
   'learningMode',
 ]);
+
+// Retired standalone switches tolerated (type-checked & ignored) when reading
+// existing user files on upgrade so old configs never fail-closed.
+const LEGACY_IGNORED_BOOLEAN_FIELDS = new Set(['browserFirst']);
 
 export const STANDALONE_ALLOWED_FIELDS = Object.freeze([
   ...STANDALONE_HOT_FIELDS,
@@ -94,7 +97,6 @@ export const STANDALONE_FIELD_META = Object.freeze({
   toolPreset: Object.freeze({ type: 'enum', values: ['full', 'lite', 'lazy'], apply: 'restart', default: 'full' }),
   computerUseEnabled: Object.freeze({ type: 'boolean', apply: 'restart', default: DEFAULT_SETTINGS.computerUseEnabled }),
   browserEnabled: Object.freeze({ type: 'boolean', apply: 'restart', default: DEFAULT_SETTINGS.browserEnabled }),
-  browserFirst: Object.freeze({ type: 'boolean', apply: 'restart', default: DEFAULT_SETTINGS.browserFirst }),
   browserVisible: Object.freeze({ type: 'boolean', apply: 'restart', default: DEFAULT_SETTINGS.browserVisible }),
   browserAttachUser: Object.freeze({ type: 'boolean', apply: 'restart', default: DEFAULT_SETTINGS.browserAttachUser }),
   learningMode: Object.freeze({ type: 'enum', values: ['explicit', 'auto', 'off'], apply: 'restart', default: DEFAULT_SETTINGS.learningMode }),
@@ -347,6 +349,12 @@ export function readStandaloneSettingsRecord(envOrFile = process.env, { env } = 
   const rawSettings = parsed.settings;
   const clean = {};
   for (const [key, val] of Object.entries(rawSettings)) {
+    if (LEGACY_IGNORED_BOOLEAN_FIELDS.has(key)) {
+      if (typeof val !== 'boolean') {
+        throw makeError('STANDALONE_SETTINGS_CORRUPT', `Invalid value for legacy "${key}" in standalone settings file: Setting "${key}" must be a boolean.`);
+      }
+      continue;
+    }
     if (FORBIDDEN_KEYS.has(key) || !ALLOWED_FIELD_SET.has(key)) {
       throw makeError('STANDALONE_SETTINGS_CORRUPT', `Disallowed or unknown key "${key}" found in standalone settings file.`);
     }

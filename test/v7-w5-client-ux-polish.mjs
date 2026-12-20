@@ -296,7 +296,7 @@ function electronRunner() {
       const doc = document.querySelector('[data-wincu-doctor]');
       const desc = document.querySelector('.wcu-preset-desc');
       const laneNote = document.querySelector('.wcu-lane-note');
-      const intro = document.querySelector('.wcu-header > p');
+      const intro = document.querySelector('.wcu-header > p:not(.wcu-notice)');
       const sec = document.querySelector('[data-wincu-settings] > section');
       return {
         sections: document.querySelectorAll('[data-wincu-settings] > section').length,
@@ -304,7 +304,7 @@ function electronRunner() {
         hasWsl2Card: Boolean(document.querySelector('[data-wincu-doctor-wsl2]')),
         presetDescDisplay: getComputedStyle(desc).display,
         laneNoteDisplay: getComputedStyle(laneNote).display,
-        introDisplay: getComputedStyle(intro).display,
+        hasIntro: Boolean(intro),
         sectionMarginBottom: getComputedStyle(sec).marginBottom,
         height: root.getBoundingClientRect().height,
       };
@@ -314,7 +314,7 @@ function electronRunner() {
     assert.equal(compactState.hasWsl2Card, false, 'Pure Windows hides WSL2 diagnostics card');
     assert.equal(compactState.presetDescDisplay, 'none', 'Compact density hides secondary preset descriptions');
     assert.equal(compactState.laneNoteDisplay, 'none', 'Compact density hides secondary lane notes');
-    assert.equal(compactState.introDisplay, 'none', 'Compact density hides header intro line');
+    assert.equal(compactState.hasIntro, false, 'Header omits redundant intro text');
     assert.equal(compactState.sectionMarginBottom, '8px', 'Compact density tightens section spacing');
 
     // Toggle to Full density -> reveals secondary descriptions + increases height, healthy DoctorPanel stays collapsed
@@ -324,12 +324,12 @@ function electronRunner() {
       const root = document.querySelector('[data-wincu-settings]');
       const desc = document.querySelector('.wcu-preset-desc');
       const laneNote = document.querySelector('.wcu-lane-note');
-      const intro = document.querySelector('.wcu-header > p');
+      const intro = document.querySelector('.wcu-header > p:not(.wcu-notice)');
       const sec = document.querySelector('[data-wincu-settings] > section');
       return {
         presetDescDisplay: getComputedStyle(desc).display,
         laneNoteDisplay: getComputedStyle(laneNote).display,
-        introDisplay: getComputedStyle(intro).display,
+        hasIntro: Boolean(intro),
         sectionMarginBottom: getComputedStyle(sec).marginBottom,
         height: root.getBoundingClientRect().height,
         hasDoctorCard: Boolean(document.querySelector('[data-wincu-doctor]')),
@@ -338,7 +338,7 @@ function electronRunner() {
     })()`);
     assert.equal(fullState.presetDescDisplay, 'block', 'Full density reveals preset descriptions');
     assert.notEqual(fullState.laneNoteDisplay, 'none', 'Full density reveals lane notes');
-    assert.equal(fullState.introDisplay, 'block', 'Full density reveals header intro');
+    assert.equal(fullState.hasIntro, false, 'Header omits redundant intro text');
     assert.equal(fullState.sectionMarginBottom, '14px', 'Full density expands section spacing');
     assert.ok(fullState.height > compactState.height, `Full density height (${fullState.height}) must exceed compact (${compactState.height})`);
     assert.equal(fullState.hasDoctorCard, false, 'Healthy DoctorPanel details stay hidden even in full density');

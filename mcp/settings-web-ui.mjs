@@ -583,8 +583,7 @@ export const SHELL_JS = `(() => {
       extMissingHint: '尚未检测到浏览器扩展宿主。若需操作已登录的 Edge / Chrome，请安装配套浏览器扩展。',
       fields: {
         computerUseEnabled: { label: '桌面操控', desc: '允许操控 Windows 桌面程序、鼠标和键盘。' },
-        browserEnabled: { label: '浏览器操控', desc: '通过浏览器专用通道读取与操作网页，少打扰桌面。' },
-        browserFirst: { label: '优先用网页控件', desc: '网页能直接定位点击和填写时优先用 DOM，少动物理鼠标。' },
+        browserEnabled: { label: '浏览器操控', desc: '优先通过浏览器操作网页。关闭后，若已开启桌面操控，仍可操作浏览器窗口。' },
         browserVisible: { label: '显示浏览器窗口', desc: '关闭后独立浏览器在后台运行，不弹出可见窗口。' },
         browserAttachUser: { label: '远程调试连接', desc: '备用方案：通过远程调试端口连接本地浏览器。' },
         desktopTarget: { label: '桌面模式', desc: '决定操控桌面应用时是否优先走后台不打扰。' },
@@ -618,7 +617,7 @@ export const SHELL_JS = `(() => {
         },
       },
       presets: {
-        daily_office: { name: '日常协作（推荐）', desc: '少打扰 · 优先网页控件 · 显示浮窗' },
+        daily_office: { name: '日常协作（推荐）', desc: '少打扰 · 浏览器操控 · 显示浮窗' },
         privacy_isolated: { name: '隐私隔离', desc: '少打扰 · 关备用调试 · 关闭自学习' },
         fast_foreground: { name: '极速前台', desc: '前台直控 · 常用精简工具加速' },
       },
@@ -706,8 +705,7 @@ export const SHELL_JS = `(() => {
       extMissingHint: 'Shared browser extension host not detected yet. Install the companion extension to reuse Edge/Chrome.',
       fields: {
         computerUseEnabled: { label: 'Desktop control', desc: 'Allow operating Windows apps, mouse, and keyboard.' },
-        browserEnabled: { label: 'Browser control', desc: 'Control web pages via the dedicated browser channel.' },
-        browserFirst: { label: 'Prefer web DOM controls', desc: 'Interact with web elements directly before desktop clicks.' },
+        browserEnabled: { label: 'Browser control', desc: 'Use browser controls first on web pages. When off, desktop control can still operate browser windows if enabled.' },
         browserVisible: { label: 'Show browser window', desc: 'Turn off to run dedicated browser in headless background.' },
         browserAttachUser: { label: 'Remote debugging fallback', desc: 'Connect to a local browser via remote debugging port.' },
         desktopTarget: { label: 'Desktop mode', desc: 'Choose background low-disruption vs foreground control.' },
@@ -741,7 +739,7 @@ export const SHELL_JS = `(() => {
         },
       },
       presets: {
-        daily_office: { name: 'Daily collaboration (recommended)', desc: 'Quiet · Browser-first · Overlay' },
+        daily_office: { name: 'Daily collaboration (recommended)', desc: 'Quiet · Browser control · Overlay' },
         privacy_isolated: { name: 'Privacy isolated', desc: 'Quiet · No remote attach · Learning off' },
         fast_foreground: { name: 'Fast foreground', desc: 'Foreground · Lite toolset' },
       },
@@ -759,7 +757,6 @@ export const SHELL_JS = `(() => {
       desktopTarget: 'quiet',
       computerUseEnabled: true,
       browserEnabled: true,
-      browserFirst: true,
       browserVisible: true,
       browserAttachUser: false,
       progressOverlayEnabled: true,
@@ -779,7 +776,6 @@ export const SHELL_JS = `(() => {
       desktopTarget: 'fast',
       computerUseEnabled: true,
       browserEnabled: true,
-      browserFirst: true,
       browserVisible: true,
       progressOverlayEnabled: true,
       toolPreset: 'lite',
@@ -790,7 +786,6 @@ export const SHELL_JS = `(() => {
   const ICON_PATHS = {
     computerUseEnabled: ['M3 5h18v12H3z', 'M8 21h8', 'M12 17v4'],
     browserEnabled: ['M3 5h18v14H3z', 'M3 9h18', 'M7 7h.01', 'M10 7h.01'],
-    browserFirst: ['M4 6h16v12H4z', 'M9 12l2 2 4-4'],
     browserVisible: ['M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6z', 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z'],
     browserAttachUser: ['M10 13a5 5 0 0 0 7.07 0l2.12-2.12a5 5 0 0 0-7.07-7.07L10 5.93', 'M14 11a5 5 0 0 0-7.07 0l-2.12 2.12a5 5 0 0 0 7.07 7.07L14 18.07'],
     desktopTarget: ['M4 5h16v11H4z', 'M9 19h6', 'M8 10h8'],
@@ -1237,7 +1232,7 @@ export const SHELL_JS = `(() => {
       if (box) box.textContent = '';
     }
 
-    const capsKeys = ['computerUseEnabled', 'browserEnabled', 'browserFirst', 'browserVisible'];
+    const capsKeys = ['computerUseEnabled', 'browserEnabled', 'browserVisible'];
     const workKeys = ['desktopTarget', 'toolPreset', 'learningMode', 'preventSleepDuringTasks'];
     const takeoverMainKeys = ['indicatorEnabled', 'cursorIndicatorEnabled', 'progressOverlayEnabled', 'stopShortcut'];
     const takeoverMoreKeys = ['indicatorText', 'physicalEscOnly', 'indicatorStopHint', 'indicatorPosition', 'progressOverlayOpacity', 'progressOverlayPosition', 'progressOverlayLocked', 'progressLockShortcut'];
@@ -1245,7 +1240,10 @@ export const SHELL_JS = `(() => {
 
     for (const k of capsKeys) {
       const tile = buildTile(k, values, false);
-      if (tile) capsGrid.appendChild(tile);
+      if (tile) {
+        if (k === 'browserVisible') tile.className = 'wcu-tile wcu-tile-wide';
+        capsGrid.appendChild(tile);
+      }
     }
     if (fieldMeta.browserAttachUser) {
       const tile = buildTile('browserAttachUser', values, true);

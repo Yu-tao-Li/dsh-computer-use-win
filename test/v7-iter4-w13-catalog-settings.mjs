@@ -369,6 +369,7 @@ const results = {};
   assert.doesNotMatch(browserOnlyFull, /Excel:|Computer Use is the fallback|Fall back to desktop UIA|explorer\.exe ms-settings/i);
   const desktopOnlyFull = buildServerInstructions({ computerUseEnabled: true, browserEnabled: false });
   assert.doesNotMatch(desktopOnlyFull, /Browser-first policy|browserTab/i);
+  assert.match(desktopOnlyFull, /browser windows when needed/i);
   assert.match(desktopOnlyFull, /bridge_wait_dialog/);
   assert.match(desktopOnlyFull, /observeAfter:"delta"\|"outline"/);
 
@@ -388,7 +389,46 @@ const results = {};
   assert.match(browserRoutingInstructions({ browserSignIn: true, browserVisible: false }), /window is hidden now/);
   assert.equal(browserRoutingInstructions({ browserSignIn: true, browserVisible: false }).includes(browserWindowLabel), true);
   assert.match(browserRoutingInstructions({ toolPreset: 'lite' }), /new browser tab is unavailable/);
-  assert.doesNotMatch(browserRoutingInstructions({ browserFirst: false }), /Browser-first policy/);
+  // Unified browser-first policy: legacy browserFirst=false never alters routing,
+  // tool availability, permissions, browser-only isolation, disabled mode, desktop-only
+  // fallback to browser windows, or Firefox headless / approval / stop boundaries.
+  assert.equal(browserRoutingInstructions({ browserFirst: false }), browserRoutingInstructions({}));
+  assert.match(browserRoutingInstructions({ browserFirst: false }), /Browser-first policy/);
+  assert.equal(
+    buildServerInstructions({ computerUseEnabled: true, browserEnabled: true, browserFirst: false }),
+    buildServerInstructions({ computerUseEnabled: true, browserEnabled: true }),
+  );
+  assert.equal(
+    buildServerInstructions({ computerUseEnabled: false, browserEnabled: true, browserFirst: false }),
+    buildServerInstructions({ computerUseEnabled: false, browserEnabled: true }),
+  );
+  assert.match(
+    buildServerInstructions({ computerUseEnabled: false, browserEnabled: true, browserFirst: false }),
+    /Browser-only policy.*Desktop Computer Use is disabled/i,
+  );
+  assert.equal(
+    buildServerInstructions({ computerUseEnabled: true, browserEnabled: false, browserFirst: false }),
+    buildServerInstructions({ computerUseEnabled: true, browserEnabled: false }),
+  );
+  assert.equal(
+    buildServerInstructions({ computerUseEnabled: false, browserEnabled: false, browserFirst: false }),
+    undefined,
+  );
+  assert.deepEqual(
+    enabledToolsForSettings({ computerUseEnabled: false, browserEnabled: false, browserFirst: false }),
+    ['tools'],
+  );
+  assert.deepEqual(
+    enabledToolsForSettings({ computerUseEnabled: false, browserEnabled: true, browserFirst: false }),
+    enabledToolsForSettings({ computerUseEnabled: false, browserEnabled: true }),
+  );
+  const ffDualLegacy = browserRoutingInstructions({ computerUseEnabled: true, browserEnabled: true, browserApp: 'firefox', browserFirst: false });
+  assert.equal(ffDualLegacy, browserRoutingInstructions({ computerUseEnabled: true, browserEnabled: true, browserApp: 'firefox' }));
+  assert.match(ffDualLegacy, /starts headless.*Headless pages have no desktop window.*never act on unrelated windows/i);
+  assert.match(ffDualLegacy, /Never enter passwords\/codes; honor disabled tools\/stops.*Ask before sending/i);
+  const ffBrowserOnlyLegacy = browserRoutingInstructions({ computerUseEnabled: false, browserEnabled: true, browserApp: 'firefox', browserFirst: false });
+  assert.equal(ffBrowserOnlyLegacy, browserRoutingInstructions({ computerUseEnabled: false, browserEnabled: true, browserApp: 'firefox' }));
+  assert.match(ffBrowserOnlyLegacy, /Desktop Computer Use is disabled; browser page ops only/i);
   assert.match(browserRoutingInstructions({ browserAttachUser: true }), /Only operate tabs the user mentioned/);
   assert.match(browserRoutingInstructions({ browserAttachUser: true }), /without connecting or asking again/);
 

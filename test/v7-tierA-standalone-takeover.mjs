@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  STANDALONE_ALLOWED_FIELDS,
   STANDALONE_HOT_FIELDS,
   STANDALONE_RESTART_FIELDS,
   loadStandaloneStartupSettings,
@@ -22,6 +23,7 @@ import {
   writeStandaloneResumeSignal,
   writeStandaloneSettingsPatch,
 } from '../mcp/standalone-settings.mjs';
+import { standaloneSettingsPath } from '../mcp/data-paths.mjs';
 import { STOPPED, TakeoverControl, buildStandaloneStoppedMessage, standaloneActionLabel } from '../mcp/takeover.mjs';
 import { CURATED_HARNESS_BRANDS } from '../mcp/harness-brand.mjs';
 import { createNote } from '../mcp/experience.mjs';
@@ -75,6 +77,46 @@ const baseEnv = { LOCALAPPDATA: localApp, USERPROFILE: scratch, WCU_HARNESS_ID: 
   assert.deepEqual(v1.restartChanged, []);
   assert.equal(STANDALONE_HOT_FIELDS.includes('progressOverlayOpacity'), true);
   assert.equal(STANDALONE_RESTART_FIELDS.includes('toolPreset'), true);
+  assert.equal(STANDALONE_RESTART_FIELDS.includes('browserFirst'), false, 'browserFirst is retired from standalone restart fields');
+  assert.equal(STANDALONE_ALLOWED_FIELDS.includes('browserFirst'), false, 'browserFirst is retired from standalone allowlist');
+  await assert.rejects(() => writeStandaloneSettingsPatch({ browserFirst: false }, { env: baseEnv }), /STANDALONE_SETTINGS_UNKNOWN_KEY/);
+
+  // Legacy standalone settings.json carrying browserFirst:false must upgrade cleanly without
+  // failing closed or rewriting computerUseEnabled/browserEnabled permissions.
+  for (const [tag, cu, br] of [['both', true, true], ['br-only', false, true], ['dt-only', true, false], ['none', false, false]]) {
+    const legacyEnv = { ...baseEnv, WCU_HARNESS_ID: `legacy-bf-${tag}` };
+    const legacyFile = standaloneSettingsPath(legacyEnv);
+    mkdirSync(path.dirname(legacyFile), { recursive: true });
+    writeFileSync(legacyFile, JSON.stringify({
+      schemaVersion: 1,
+      version: 2,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      settings: { browserFirst: false, computerUseEnabled: cu, browserEnabled: br },
+    }, null, 2), 'utf8');
+    const rec = readStandaloneSettingsRecord(legacyEnv);
+    assert.equal(Object.hasOwn(rec.settings, 'browserFirst'), false);
+    assert.equal(Object.hasOwn(rec.effective, 'browserFirst'), false);
+    assert.equal(rec.effective.computerUseEnabled, cu);
+    assert.equal(rec.effective.browserEnabled, br);
+    const loadedLegacy = loadStandaloneStartupSettings(legacyEnv);
+    assert.equal(loadedLegacy.loadError, null);
+    assert.equal(loadedLegacy.settings.computerUseEnabled, cu);
+    assert.equal(loadedLegacy.settings.browserEnabled, br);
+    assert.equal(Object.hasOwn(loadedLegacy.settings, 'browserFirst'), false);
+  }
+  const corruptLegacyEnv = { ...baseEnv, WCU_HARNESS_ID: 'legacy-bf-corrupt' };
+  const corruptLegacyFile = standaloneSettingsPath(corruptLegacyEnv);
+  mkdirSync(path.dirname(corruptLegacyFile), { recursive: true });
+  writeFileSync(corruptLegacyFile, JSON.stringify({
+    schemaVersion: 1,
+    version: 1,
+    settings: { browserFirst: 'false' },
+  }), 'utf8');
+  assert.throws(() => readStandaloneSettingsRecord(corruptLegacyEnv), /STANDALONE_SETTINGS_CORRUPT/);
+  const failClosedLegacy = loadStandaloneStartupSettings(corruptLegacyEnv);
+  assert.equal(failClosedLegacy.loadError?.code, 'STANDALONE_SETTINGS_CORRUPT');
+  assert.equal(failClosedLegacy.settings.computerUseEnabled, false);
+  assert.equal(failClosedLegacy.settings.browserEnabled, false);
 
   // Optimistic concurrency conflict check
   await assert.rejects(
