@@ -156,30 +156,67 @@ try {
     await client.init();
     await client.call('windows_computer_use_health', {});
     // The backend is warm. The user starts typing; DSH works meanwhile.
+    const t0 = Date.now();
     const text = 'the quick brown fox jumps over the lazy dog 0123456789 '.repeat(2);
     typist = spawn(powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', typistScript, '-Text', text, '-Delay', '30'], { windowsHide: true });
+    let typistError = ''; typist.stderr.setEncoding('utf8'); typist.stderr.on('data', chunk => { typistError += chunk; });
     lines(typist, message => typistLines.push(message));
     await waitFor(typistLines, message => message.typing, 30000, 'the typist');
-    const notes = [], errors = [];
+    const typingAtMs = Date.now() - t0;
+    const notes = [], errors = [], stepLogs = [];
     const step = async (name, args) => {
+      const startMs = Date.now() - t0;
       const result = await client.call('windows_computer_use_' + name, args);
+      const durMs = Date.now() - t0 - startMs;
       const body = result.content?.find(item => item.type === 'text')?.text ?? '';
       if (result.isError) errors.push(name + ': ' + body);
-      try { const data = JSON.parse(body); if (data.userInput) notes.push(data.userInput); } catch { }
+      let data = null;
+      try { data = JSON.parse(body); if (data.userInput) notes.push(data.userInput); } catch { }
+      stepLogs.push({
+        step: stepLogs.length, name, startMs, durMs, isError: Boolean(result.isError),
+        ok: data?.ok, verified: data?.verified, verification: data?.verification,
+        foreground: data?.foreground, userInput: data?.userInput, userInputNotice: data?.userInputNotice,
+        waitedForUserMs: data?.waitedForUserMs, error: result.isError ? body.slice(0, 300) : undefined,
+      });
     };
     await step('click', { nativeWindowHandle: ready.targetForm, x: front.targetX, y: front.targetY });
     for (let i = 0; i < 4; i++) await step('type_text', { nativeWindowHandle: ready.targetForm, text: 'D', method: 'sendinput', focusMode: 'main' });
     const done = await waitFor(typistLines, message => message.done, 60000, 'the typist to finish');
+    const doneAtMs = Date.now() - t0;
     await new Promise(resolve => setTimeout(resolve, 1000));
     const read = await ask('read');
     if (!read.user && !read.target) {
       console.log(JSON.stringify({ skipped: 'this machine delivered no input to the fixture windows', typistSent: done.sent }));
     } else {
-      assert.deepEqual(errors, [], 'DSH steps failed');
-      assert.equal(read.user, text, 'every character the user typed reached the user\'s window, in order');
-      assert.equal(read.target, 'DDDD', 'only DSH\'s text reached DSH\'s window');
-      // Either note says the hold took the user's keys and delivered them to their window.
-      assert.ok(notes.some(note => /held and then replayed|their keys went there/.test(note)), 'a step held the user\'s input: ' + JSON.stringify(notes));
+      try {
+        assert.deepEqual(errors, [], 'DSH steps failed');
+        assert.equal(read.user, text, 'every character the user typed reached the user\'s window, in order');
+        assert.equal(read.target, 'DDDD', 'only DSH\'s text reached DSH\'s window');
+        // Either note says the hold took the user's keys and delivered them to their window.
+        assert.ok(notes.some(note => /held and then replayed|their keys went there/.test(note)), 'a step held the user\'s input: ' + JSON.stringify(notes));
+      } catch (err) {
+        let firstMismatch = -1;
+        for (let i = 0; i < Math.max(text.length, read.user.length); i++) {
+          if (text[i] !== read.user[i]) { firstMismatch = i; break; }
+        }
+        console.error(JSON.stringify({
+          inputHoldDiagnostic: {
+            expectedUserLen: text.length, actualUserLen: read.user.length,
+            expectedTarget: 'DDDD', actualTarget: read.target,
+            totalCharDelta: (read.user.length + read.target.length) - (text.length + 4),
+            firstMismatch,
+            targetNonD: read.target.replace(/D/g, ''),
+            userContainsD: read.user.includes('D'),
+            userForm: ready.userForm, targetForm: ready.targetForm, finalForeground: read.foreground,
+            typistSent: done.sent, typingAtMs, doneAtMs,
+            stepLogs,
+            fixtureError: fixtureError || undefined,
+            typistError: typistError || undefined,
+            clientStderrTail: (client.stderr || '').slice(-1500) || undefined,
+          },
+        }));
+        throw err;
+      }
       console.log(JSON.stringify({ passed: true, userCharacters: read.user.length, dshCharacters: read.target.length, heldSteps: notes.length, notes }));
     }
   }

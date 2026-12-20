@@ -3353,7 +3353,7 @@ public static class WcuInputHold {
   // The decisions, without Windows calls, so tests can drive them.
   public sealed class Core {
     public int State;
-    public readonly System.Collections.Generic.List<Held> Queue = new System.Collections.Generic.List<Held>();
+    public readonly System.Collections.Generic.List<Held> Queue = new System.Collections.Generic.List<Held>(256);
     public readonly System.Collections.Generic.HashSet<int> PreHeld = new System.Collections.Generic.HashSet<int>();
     public readonly System.Collections.Generic.HashSet<int> Keys = new System.Collections.Generic.HashSet<int>();
     public readonly System.Collections.Generic.HashSet<int> Buttons = new System.Collections.Generic.HashSet<int>();
@@ -3489,6 +3489,37 @@ public static class WcuInputHold {
         try { Disarm(); } catch { }
       };
     } catch { }
+  }
+  static readonly object latencyGate = new object();
+  static bool lowLatencyActive;
+  static System.Runtime.GCLatencyMode savedLatencyMode;
+  static void EnterLowLatency() {
+    lock (latencyGate) {
+      if (lowLatencyActive) return;
+      try {
+        savedLatencyMode = System.Runtime.GCSettings.LatencyMode;
+        if (savedLatencyMode != System.Runtime.GCLatencyMode.SustainedLowLatency) {
+          System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency;
+          if (System.Runtime.GCSettings.LatencyMode == System.Runtime.GCLatencyMode.SustainedLowLatency) {
+            lowLatencyActive = true;
+          }
+        }
+      } catch { }
+    }
+  }
+  static void ExitLowLatency() {
+    lock (latencyGate) {
+      if (!lowLatencyActive) return;
+      lowLatencyActive = false;
+      try { System.Runtime.GCSettings.LatencyMode = savedLatencyMode; } catch { }
+    }
+  }
+  static void PrimeWatchdog() {
+    lock (watchdogGate) {
+      if (watchdogTimer == null) {
+        watchdogTimer = new System.Threading.Timer(WatchdogTick, null, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+      }
+    }
   }
   static void EnsureWatchdogLocked() {
     lock (watchdogGate) {
@@ -3649,8 +3680,9 @@ public static class WcuInputHold {
       }
       System.Threading.Thread.Sleep(10);
     }
-    // A fresh pair: Windows may have dropped an older hook without a word.
-    Request(UninstallMessage, true);
+    PrimeWatchdog();
+    // Refresh an active hook pair: Windows may have dropped an older hook without a word.
+    if (IsHookActive()) Request(UninstallMessage, true);
     if (!Request(InstallMessage, false)) {
       lock (gate) {
         Decisions.State = Idle;
@@ -3750,17 +3782,21 @@ public static class WcuInputHold {
       if (processes != null) foreach (long process in processes) if (process > 0) dshProcesses.Add((uint)process);
       Decisions.Reset(0, 0); Decisions.State = Guarding; guardUntil = DateTime.UtcNow.AddSeconds(60); watchdogGeneration++;
     }
+    PrimeWatchdog();
     if (Request(InstallMessage, false)) {
       lock (gate) { if (Decisions.State == Guarding) EnsureWatchdogLocked(); }
       return true;
     }
+    bool resetToIdle = false;
     lock (gate) {
       if (Decisions.State == Guarding) {
         Decisions.State = Idle;
         watchdogGeneration++;
         StopWatchdogLocked();
+        resetToIdle = true;
       }
     }
+    if (resetToIdle) Request(UninstallMessage, false);
     return false;
   }
 
@@ -3783,6 +3819,15 @@ public static class WcuInputHold {
     lock (pump) { pumpAlive = (thread != null && thread.IsAlive); }
     if (pumpAlive) {
       Request(UninstallMessage, true);
+    } else {
+      IntPtr staleKb, staleMs;
+      lock (gate) {
+        staleKb = keyboardHook; keyboardHook = IntPtr.Zero;
+        staleMs = mouseHook; mouseHook = IntPtr.Zero;
+      }
+      if (staleKb != IntPtr.Zero) UnhookWindowsHookEx(staleKb);
+      if (staleMs != IntPtr.Zero) UnhookWindowsHookEx(staleMs);
+      ExitLowLatency();
     }
     lock (gate) { return keyboardHook == IntPtr.Zero && mouseHook == IntPtr.Zero; }
   }
@@ -3887,6 +3932,12 @@ public static class WcuInputHold {
   [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
   [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
   [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
+  static readonly int KeyExtraOffset = Marshal.OffsetOf(typeof(KeyData), "extra").ToInt32();
+  static readonly int MouseExtraOffset = Marshal.OffsetOf(typeof(MouseData), "extra").ToInt32();
+  static ulong ReadExtra(IntPtr lParam, int offset) {
+    IntPtr ptr = Marshal.ReadIntPtr(lParam, offset);
+    return IntPtr.Size == 4 ? (ulong)unchecked((uint)ptr.ToInt32()) : unchecked((ulong)ptr.ToInt64());
+  }
   const uint InstallMessage = 0x8001, UninstallMessage = 0x8002;
   static readonly HookProc keyboardProc = OnKey, mouseProc = OnMouse;
   static readonly object pump = new object();
@@ -3907,6 +3958,7 @@ public static class WcuInputHold {
         if (message.message == InstallMessage) {
           IntPtr curKb, curMs;
           lock (gate) { curKb = keyboardHook; curMs = mouseHook; }
+          if (curKb == IntPtr.Zero || curMs == IntPtr.Zero) EnterLowLatency();
           if (curKb == IntPtr.Zero) {
             IntPtr hKb = SetWindowsHookEx(13, keyboardProc, GetModuleHandle(null), 0);
             lock (gate) { keyboardHook = hKb; }
@@ -3915,6 +3967,9 @@ public static class WcuInputHold {
             IntPtr hMs = SetWindowsHookEx(14, mouseProc, GetModuleHandle(null), 0);
             lock (gate) { mouseHook = hMs; }
           }
+          bool anyHook;
+          lock (gate) { anyHook = keyboardHook != IntPtr.Zero || mouseHook != IntPtr.Zero; }
+          if (!anyHook) ExitLowLatency();
         } else if (message.message == UninstallMessage) {
           bool shouldUnhook;
           long genAtCheck;
@@ -3929,19 +3984,28 @@ public static class WcuInputHold {
           }
           if (kbToUnhook != IntPtr.Zero) UnhookWindowsHookEx(kbToUnhook);
           if (msToUnhook != IntPtr.Zero) UnhookWindowsHookEx(msToUnhook);
-          if (shouldUnhook) {
-            lock (gate) {
-              if (Decisions.State == Idle && keyboardHook == IntPtr.Zero && mouseHook == IntPtr.Zero && watchdogGeneration == genAtCheck) {
-                StopWatchdogLocked();
-              }
+          bool noHooks;
+          lock (gate) {
+            noHooks = keyboardHook == IntPtr.Zero && mouseHook == IntPtr.Zero;
+            if (shouldUnhook && Decisions.State == Idle && noHooks && watchdogGeneration == genAtCheck) {
+              StopWatchdogLocked();
             }
           }
+          if (noHooks) ExitLowLatency();
         } else continue;
         lock (pump) { done = Math.Max(done, message.wParam.ToInt32()); System.Threading.Monitor.PulseAll(pump); }
       }
     } finally {
-      lock (gate) { hookThreadId = 0; }
-      lock (pump) { threadId = 0; }
+      IntPtr kbExit, msExit;
+      lock (gate) {
+        hookThreadId = 0;
+        kbExit = keyboardHook; keyboardHook = IntPtr.Zero;
+        msExit = mouseHook; mouseHook = IntPtr.Zero;
+      }
+      if (kbExit != IntPtr.Zero) UnhookWindowsHookEx(kbExit);
+      if (msExit != IntPtr.Zero) UnhookWindowsHookEx(msExit);
+      ExitLowLatency();
+      lock (pump) { threadId = 0; System.Threading.Monitor.PulseAll(pump); }
     }
   }
   static bool Request(uint message, bool force) {
@@ -3950,7 +4014,9 @@ public static class WcuInputHold {
       if (thread == null || !thread.IsAlive) {
         threadId = 0;
         thread = new System.Threading.Thread(Pump);
-        thread.IsBackground = true; thread.Name = "DSH input hold"; thread.Start();
+        thread.IsBackground = true; thread.Name = "DSH input hold";
+        try { thread.Priority = System.Threading.ThreadPriority.Highest; } catch { }
+        thread.Start();
         DateTime start = DateTime.UtcNow;
         while (threadId == 0 && (DateTime.UtcNow - start).TotalMilliseconds < 2000) System.Threading.Monitor.Wait(pump, 100);
         if (threadId == 0) return false;
@@ -3978,26 +4044,34 @@ public static class WcuInputHold {
 
   static IntPtr OnKey(int code, IntPtr wParam, IntPtr lParam) {
     if (code >= 0) {
-      var data = (KeyData)Marshal.PtrToStructure(lParam, typeof(KeyData));
-      Seen((data.flags & 0x10) != 0, data.extra.ToUInt64());
+      int vk = Marshal.ReadInt32(lParam, 0);
+      int scan = Marshal.ReadInt32(lParam, 4);
+      int flags = Marshal.ReadInt32(lParam, 8);
+      ulong extra = ReadExtra(lParam, KeyExtraOffset);
+      bool injected = (flags & 0x10) != 0;
+      bool isReplay = injected && extra == (ulong)ReplayMarker;
+      if (injected && !isReplay && (flags & 0x02) == 0 && extra == (ulong)WindowsComputerUseNative.InputMarker) {
+        return CallNextHookEx(IntPtr.Zero, code, wParam, lParam);
+      }
+      Seen(injected, extra);
       int kind = wParam.ToInt32();
       bool up = kind == 0x101 || kind == 0x105, swallow, returning, ended;
-      bool down = !up && (GetAsyncKeyState((int)data.vk) & 0x8000) != 0;
+      bool down = !up && vk != 0xE7 && !isReplay && (GetAsyncKeyState(vk) & 0x8000) != 0;
       bool desktopReady = true;
-      if (!up && System.Threading.Volatile.Read(ref Decisions.State) == Guarding) {
+      if (!up && !isReplay && System.Threading.Volatile.Read(ref Decisions.State) == Guarding) {
         desktopReady = WindowsComputerUseNative.IsInputDesktopAvailable();
       }
       lock (gate) {
         int was = Decisions.State;
         bool dshInFront = false;
-        if (was == Guarding && !up) {
+        if (was == Guarding && !up && !isReplay) {
           if (DateTime.UtcNow > guardUntil || !desktopReady) Decisions.State = Idle;
           else {
             IntPtr front = WindowsComputerUseNative.GetForegroundWindow();
             dshInFront = front != user && Present(user) && IsDsh(front);
           }
         }
-        swallow = Decisions.Key((int)data.vk, (int)data.scan, (int)data.flags, data.extra.ToUInt64(), up, down, dshInFront, was == Holding && Overdue());
+        swallow = Decisions.Key(vk, scan, flags, extra, up, down, dshInFront, was == Holding && Overdue());
         returning = was == Guarding && Decisions.State == Returning;
         ended = was == Guarding && Decisions.State == Idle;
       }
@@ -4009,14 +4083,22 @@ public static class WcuInputHold {
   }
   static IntPtr OnMouse(int code, IntPtr wParam, IntPtr lParam) {
     if (code >= 0) {
-      var data = (MouseData)Marshal.PtrToStructure(lParam, typeof(MouseData));
-      Seen((data.flags & 0x01) != 0, data.extra.ToUInt64());
+      int x = Marshal.ReadInt32(lParam, 0);
+      int y = Marshal.ReadInt32(lParam, 4);
+      int mdata = Marshal.ReadInt32(lParam, 8);
+      int mflags = Marshal.ReadInt32(lParam, 12);
+      ulong extra = ReadExtra(lParam, MouseExtraOffset);
+      bool injected = (mflags & 0x01) != 0;
+      Seen(injected, extra);
+      if (injected && (extra == (ulong)ReplayMarker || ((mflags & 0x02) == 0 && extra == (ulong)WindowsComputerUseNative.InputMarker))) {
+        return CallNextHookEx(IntPtr.Zero, code, wParam, lParam);
+      }
       WindowsComputerUseNative.POINT cursor;
       WindowsComputerUseNative.GetCursorPos(out cursor);
       bool swallow, ended;
       lock (gate) {
         int was = Decisions.State;
-        swallow = Decisions.Mouse(wParam.ToInt32(), data.x, data.y, cursor.x, cursor.y, unchecked((int)data.data), (int)data.flags, data.extra.ToUInt64(), was == Holding && Overdue());
+        swallow = Decisions.Mouse(wParam.ToInt32(), x, y, cursor.x, cursor.y, mdata, mflags, extra, was == Holding && Overdue());
         ended = was == Guarding && Decisions.State == Idle;
       }
       if (ended) Release();

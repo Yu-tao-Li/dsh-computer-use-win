@@ -136,11 +136,32 @@ Check ($null -ne $state -and $state.Notification -ge 0) 'The user state reads'
 Check ($null -ne $state.HeldKeys -and $state.HeldKeys -is [string[]]) 'HeldKeys is a string array'
 Check ($null -ne [WindowsComputerUseNative].GetMethod('ReleaseOwnedInput')) 'The scoped release sweep exists'
 Check ($null -eq [WcuInputHold]::End($null)) 'Ending without a hold says nothing'
+$origLatency=[System.Runtime.GCSettings]::LatencyMode
+Check ($core.Queue.Capacity -ge 256) 'Held queue is pre-sized to avoid hook-path resizing'
+$nonPub=[Reflection.BindingFlags]'NonPublic,Static'
+$keyOff=[WcuInputHold].GetField('KeyExtraOffset',$nonPub).GetValue($null)
+$mouseOff=[WcuInputHold].GetField('MouseExtraOffset',$nonPub).GetValue($null)
+Check ($keyOff -eq 16) 'KeyData extra offset matches KBDLLHOOKSTRUCT ABI'
+Check ($mouseOff -eq $(if([IntPtr]::Size -eq 8){24}else{20})) 'MouseData extra offset matches MSLLHOOKSTRUCT ABI'
+$readExtra=[WcuInputHold].GetMethod('ReadExtra',$nonPub)
+$buf=[Runtime.InteropServices.Marshal]::AllocHGlobal(32)
+try {
+  $sampleExtra = if ([IntPtr]::Size -eq 8) { [IntPtr]::new(0xFF515700L) } else { [IntPtr]::new([int]-11446528) }
+  [Runtime.InteropServices.Marshal]::WriteIntPtr($buf, 16, $sampleExtra)
+  $gotExtra=[uint64]$readExtra.Invoke($null, @($buf, 16))
+  Check ($gotExtra -eq [uint64]0xFF515700L) 'ReadExtra zero-extends high-bit dwExtraInfo'
+} finally { [Runtime.InteropServices.Marshal]::FreeHGlobal($buf) }
 $begun=[WcuInputHold]::Begin(0)
 try {
   Check $begun 'Windows installs the hold hooks'
   Check ([WcuInputHold]::Decisions.State -eq [WcuInputHold]::Holding) 'The hold is on'
+  $hookThread=[WcuInputHold].GetField('thread',$nonPub).GetValue($null)
+  Check ($null -ne $hookThread -and $hookThread.Priority -eq [System.Threading.ThreadPriority]::Highest) 'The hook thread runs at Highest priority'
+  if ($origLatency -eq [System.Runtime.GCLatencyMode]::Interactive) {
+    Check ([System.Runtime.GCSettings]::LatencyMode -eq [System.Runtime.GCLatencyMode]::SustainedLowLatency) 'SustainedLowLatency active while hooks are installed'
+  }
 } finally { [void][WcuInputHold]::End($null) }
 Check ([WcuInputHold]::Decisions.State -eq [WcuInputHold]::Idle) 'Idle after the end'
+Check ([System.Runtime.GCSettings]::LatencyMode -eq $origLatency) 'GC latency mode is restored after unhooking'
 Check ($null -eq [WcuInputHold]::TakeNotice()) 'No guard notice'
 Write-Output 'PASS hold and replay decisions, tagged replay inputs, guard return and release, user state and hook lifecycle; no physical input'
