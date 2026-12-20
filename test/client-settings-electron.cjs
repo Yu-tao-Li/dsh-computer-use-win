@@ -86,6 +86,7 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("(b=>b&&b.textContent+'|'+b.title)(document.querySelector('[data-wincu-update-check]'))"),'检查更新|当前版本 v'+await evaluate('window.V'),'Without an update the one button checks for one; its tooltip names this version');
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-update-now]')"),false);
   assert.equal(await evaluate("document.querySelector('.wcu-title-row h2').textContent"),'电脑操控','The title is the name alone');
+  await until("(()=>{const mark=document.querySelector('.wcu-title-row h2 img');return mark?.alt===''&&mark.src.startsWith('data:image/png;base64,')&&mark.naturalWidth===48&&mark.width===20&&mark.height===20})()");
   // Saved workflows (#114): a tile beside local icon recognition in Advanced. Its
   // link copies the example sentence, which shows on hover. The copy goes to a
   // stub, never to the real clipboard.
