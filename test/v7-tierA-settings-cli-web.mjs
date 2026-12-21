@@ -773,7 +773,7 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
   );
 }
 
-// 6. Legacy standalone settings.json with browserFirst:false loads cleanly over HTTP & presets match without browserFirst
+// 6. Legacy standalone settings.json with browserFirst:false loads cleanly over HTTP & Web UI omits removed scene presets
 {
   const { writeFileSync } = await import('node:fs');
   const legacyWebEnv = { ...process.env, LOCALAPPDATA: localApp, USERPROFILE: scratch, WCU_HARNESS_ID: 'legacy-web-bf' };
@@ -819,9 +819,11 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
     assert.equal(badPatch.status, 400);
     assert.equal(badPatch.json?.code, 'STANDALONE_SETTINGS_UNKNOWN_KEY');
 
-    // Rich layout VM check: daily_office preset matches cleanly without browserFirst, capsGrid renders 3 tiles (browserVisible wide), zero browserFirst control
+    // Rich layout VM check: capsGrid renders 3 tiles (browserVisible wide), zero browserFirst control, and zero removed scene-preset markup/JS
     const srvRich = await startSettingsWebServer({ env: legacyWebEnv, idleSeconds: 30, checkAcl: false });
     try {
+      const shellHtml = await rawHttpRequest({ port: srvRich.port, reqPath: '/', headers: { Host: srvRich.host } });
+      assert.equal(shellHtml.status, 200);
       const appJs = await rawHttpRequest({ port: srvRich.port, reqPath: '/app.js', headers: { Host: srvRich.host } });
       const richEls = new Map();
       const mkEl = (tag = 'div', id = '') => {
@@ -856,7 +858,7 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
       for (const id of [
         'status-bar', 'settings-root', 'pair-box', 'pair-input', 'doctor-out', 'doctor-list', 'doctor-summary',
         'sec-caps-grid', 'sec-browser-fallback', 'sec-work-grid', 'sec-takeover-main', 'sec-takeover-more',
-        'preset-grid', 'preset-active-tag', 'preset-preview', 'dirty-summary', 'dirty-restart-pill',
+        'dirty-summary', 'dirty-restart-pill',
         'host-pref-browser', 'host-pref-work', 'host-pref-extra', 'sec-host-extra',
         'btn-pair', 'btn-save', 'btn-reset', 'btn-resume-pid', 'btn-resume-all', 'resume-pid',
         'btn-doctor', 'btn-check-update', 'btn-shutdown',
@@ -888,7 +890,10 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
       assert.equal(richEls.get('sec-caps-grid').children[2].className, 'wcu-tile wcu-tile-wide', 'Show window tile should span full width under the 2 master switches');
       assert.equal(richEls.get('f-browserFirst'), undefined, 'Rich Web UI must not render f-browserFirst');
       assert.ok(richEls.get('f-computerUseEnabled')?.checked === true && richEls.get('f-browserEnabled')?.checked === true);
-      assert.match(richEls.get('preset-active-tag').textContent, /日常协作/, 'daily_office preset must still match cleanly without browserFirst');
+      for (const removed of ['preset-grid', 'preset-active-tag', 'daily_office']) {
+        assert.equal(appJs.text.includes(removed), false, `/app.js must not contain removed scene preset token ${removed}`);
+        assert.equal(shellHtml.text.includes(removed), false, `shellHtml must not contain removed scene preset token ${removed}`);
+      }
     } finally {
       await srvRich.close();
     }
