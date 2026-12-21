@@ -12,7 +12,7 @@ app.whenReady().then(async()=>{
   };
   // The saved pictures are for people, not assertions: an offscreen capture can
   // fail with UnknownVizError now and then, which must not fail the suite.
-  const savePicture=async name=>{await new Promise(r=>setTimeout(r,200));const before=paintCount;win.webContents.invalidate();const deadline=Date.now()+3000;while(paintCount<=before&&Date.now()<deadline)await new Promise(r=>setTimeout(r,20));for(let attempt=1;;attempt++){try{fs.writeFileSync(path.join(process.env.WCU_SETTINGS_TEST_ROOT,name),(await win.webContents.capturePage()).toPNG());return;}catch(error){if(attempt===3){console.error('capturePage failed for '+name+': '+error.message);return;}await new Promise(r=>setTimeout(r,200));}}};
+  const savePicture=async name=>{await new Promise(r=>setTimeout(r,200));const before=paintCount;win.webContents.invalidate();const deadline=Date.now()+3000;while(paintCount<=before&&Date.now()<deadline)await new Promise(r=>setTimeout(r,20));for(let attempt=1;;attempt++){try{const png=(await win.webContents.capturePage()).toPNG();fs.writeFileSync(path.join(process.env.WCU_SETTINGS_TEST_ROOT,name),png);if(process.env.WCU_CAPTURE_DOCTOR_PREVIEW_DIR&&name.startsWith('doctor-')){fs.mkdirSync(process.env.WCU_CAPTURE_DOCTOR_PREVIEW_DIR,{recursive:true});fs.writeFileSync(path.join(process.env.WCU_CAPTURE_DOCTOR_PREVIEW_DIR,name),png);}return;}catch(error){if(attempt===3){console.error('capturePage failed for '+name+': '+error.message);return;}await new Promise(r=>setTimeout(r,200));}}};
   // A save waits for the host's reconnect; 7 s timed out once while other suites ran.
   const until=async code=>{const end=Date.now()+15000;const settled='!!(('+code+') && (!window.snapshot?.writable || document.querySelector("[data-recording=true]") || !document.getElementById("wincu-page-remoteIndicatorVisible")?.disabled))';while(!await evaluate(settled)){if(Date.now()>end)throw Error('Settings condition timed out: '+code);await new Promise(r=>setTimeout(r,20))}};
   await win.loadURL('data:text/html,<html><meta charset="utf-8"><body style="font-family:Arial;padding:24px;background:white;color:%23203040"><div id="app"></div></body></html>');
@@ -3042,9 +3042,10 @@ app.whenReady().then(async()=>{
         {index:1,id:'desktop_backend',status:'ok',healthy:true,code:'OK',summary:'桌面后端就绪（UIA 与截图正常）',detail:'bridge connected · 26 tools'},
         {index:2,id:'extension_pipe',status:'error',healthy:false,code:'STORAGE_ACL_DENIED',
           summary:'数据目录权限不满足私有要求，浏览器桥接注册（com.dsh.computer_use）被阻止',
-          detail:'检测到 root 存在继承 Allow 规则：本地组 CodexSandboxUsers（权限：ReadAndExecute, Synchronize），已拒绝注册 com.dsh.computer_use。请仅对 CUWin 数据目录移除该授权（勿修改 AppData 或用户目录等父目录权限），或改用私有 NTFS 目录，详见 README [WCU-ACL]（插件不会自动修改目录权限）。',
+          detail:'检测到 root 存在继承 Allow 规则：本地组 CodexSandboxUsers（权限：ReadAndExecute, Synchronize），已拒绝注册 com.dsh.computer_use。可点击「重设数据目录权限」按提示确认仅收紧 CUWin 自身数据目录权限（绝不修改 AppData 或用户目录等父目录），或按 README [WCU-ACL] 手动移除该授权/改用私有 NTFS 目录（插件未经确认不会自动修改已有目录权限）。',
           facts:{storageAcl:{code:'STORAGE_ACL_DENIED',ruleHint:{kind:'allow_rule',ruleSource:'inherited',target:'root',sid:'S-1-5-21-999-888-777-1009',principal:'local group: CodexSandboxUsers',rights:'ReadAndExecute, Synchronize',unresolvedSid:false}}},
           fix:{action:'repair_native_host',labelKey:'doctorFixNativeHost'},
+          secondaryFix:{action:'reset_storage_acl',labelKey:'doctorResetStorageAcl',requiresConfirm:true,confirmKey:'doctorResetStorageAclConfirm',confirmBtnKey:'doctorResetStorageAclConfirmBtn'},
           askDshPromptKey:'doctorAskDshAcl'},
         {index:3,id:'extension_connection',status:'warn',healthy:false,code:'EXT_NOT_CONNECTED',summary:'扩展已安装但尚未连接',detail:'请先解决第 2 项桥接注册权限问题'},
         {index:4,id:'target_probe',status:'warn',healthy:false,code:'NO_ACTIVE_TAB',summary:'暂无就绪的可操作网页标签页',detail:''}
@@ -3060,9 +3061,21 @@ app.whenReady().then(async()=>{
         {index:4,id:'target_probe',status:'warn',healthy:false,code:'NO_ACTIVE_TAB',summary:'暂无就绪的可操作网页标签页',detail:''}
       ]
     };
+    const resetOkReport={
+      ok:true,fixed:true,overall:'ok',
+      summaryCounts:{ok:4,warn:0,error:0},
+      layers:[
+        {index:1,id:'desktop_backend',status:'ok',healthy:true,code:'OK',summary:'桌面后端就绪（UIA 与截图正常）',detail:'bridge connected · 26 tools'},
+        {index:2,id:'extension_pipe',status:'ok',healthy:true,code:'OK',summary:'扩展本地命名管道正常',detail:''},
+        {index:3,id:'extension_connection',status:'ok',healthy:true,code:'OK',summary:'扩展已连接',detail:''},
+        {index:4,id:'target_probe',status:'ok',healthy:true,code:'OK',summary:'暂无任务标签页',detail:''}
+      ]
+    };
     await evaluate(`(()=>{
       window._i219OrigFetch=window.fakeFetch;
       window._i219DoctorReport=${JSON.stringify(warnReport)};
+      window._i219PostCalls=[];
+      window._i219ResetResp=${JSON.stringify(resetOkReport)};
       window._i219FixResp={
         ok:false,fixed:false,error:'STORAGE_ACL_DENIED',
         message:'检测到 root 存在继承 Allow 规则：本地组 CodexSandboxUsers（已拒绝注册 com.dsh.computer_use）。',
@@ -3075,7 +3088,14 @@ app.whenReady().then(async()=>{
       Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async t=>{window._i219Copied.push(String(t));}}});
       window.fakeFetch=call=>{
         if(call.url.startsWith('/dsh-computer-use-win/api/doctor')){
-          if(call.method==='POST')return {status:200,body:window._i219FixResp};
+          if(call.method==='POST'){
+            window._i219PostCalls.push(call.body);
+            if(call.body?.action==='reset_storage_acl'){
+              window._i219DoctorReport=window._i219ResetResp;
+              return {status:200,body:window._i219ResetResp};
+            }
+            return {status:200,body:window._i219FixResp};
+          }
           return {status:200,body:window._i219DoctorReport};
         }
         return window._i219OrigFetch(call);
@@ -3186,11 +3206,64 @@ app.whenReady().then(async()=>{
     await evaluate("window.fetchCalls=[];document.querySelector('[data-wincu-settings] [data-wincu-doctor-recheck]').click()");
     await until("window.fetchCalls.some(c=>c.url.includes('/api/doctor?fresh=1')&&c.done)&&!document.querySelector('[data-wincu-settings] [data-wincu-doctor-recheck]')?.disabled");
     assert.equal(await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-check-bar]')?.dataset.state==='error'&&!document.querySelector('[data-wincu-settings] [data-wincu-doctor]')"),true,'Refresh on collapsed error bar must stay collapsed when severity stays error');
+    // 3) secondaryFix (reset_storage_acl) two-step inline confirmation gate & confirmed POST flow
+    await evaluate(`(()=>{
+      window._i219DoctorReport=${JSON.stringify(aclReportZh)};
+      window._i219PostCalls=[];
+      window.renderPage('zh');
+      document.querySelector('[data-wincu-settings] [data-wincu-check-details]')?.click();
+    })()`);
+    await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor-fix=reset_storage_acl]')?.textContent==='重设数据目录权限'");
+    assert.equal(await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-fix=reset_storage_acl]').getAttribute('aria-expanded')"),'false');
+    assert.equal(await evaluate("!!document.querySelector('[data-wincu-settings] [data-wincu-doctor-confirm-box=reset_storage_acl]')"),false);
+    // First click opens inline confirmation with ZERO premature POST
+    await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-fix=reset_storage_acl]').click()");
+    await until("!!document.querySelector('[data-wincu-settings] [data-wincu-doctor-confirm-box=reset_storage_acl]')");
+    const confirmDom=await evaluate(`(()=>{
+      const btn=document.querySelector('[data-wincu-settings] [data-wincu-doctor-fix=reset_storage_acl]');
+      const box=document.querySelector('[data-wincu-settings] [data-wincu-doctor-confirm-box=reset_storage_acl]');
+      return {
+        expanded:btn?.getAttribute('aria-expanded'),
+        text:box?.querySelector('.wcu-doctor-confirm-text')?.textContent||'',
+        confirmBtn:box?.querySelector('[data-wincu-doctor-confirm-fix=reset_storage_acl]')?.textContent||'',
+        cancelBtn:box?.querySelector('[data-wincu-doctor-cancel-fix=reset_storage_acl]')?.textContent||'',
+        postCount:window._i219PostCalls.length
+      };
+    })()`);
+    assert.deepEqual(confirmDom,{
+      expanded:'true',
+      text:zh.doctorResetStorageAclConfirm,
+      confirmBtn:zh.doctorResetStorageAclConfirmBtn,
+      cancelBtn:zh.doctorResetStorageAclCancel,
+      postCount:0
+    },'First click on reset_storage_acl must open inline confirmation with zero premature POST');
+    if(process.env.WCU_CAPTURE_DOCTOR_PREVIEW){
+      await evaluate("document.body.style.colorScheme='dark';document.body.setAttribute('data-ds-dark-theme','');document.body.style.background='#1c1d20';document.documentElement.style.setProperty('--dsw-alias-bg-layer-1','#232324');document.documentElement.style.setProperty('--dsw-alias-bg-layer-2','#2c2c2e');document.documentElement.style.setProperty('--dsw-alias-label-primary','#f9fafb');document.querySelector('[data-wincu-settings] [data-wincu-doctor]')?.scrollIntoView({block:'start'});window.scrollBy(0,-16);void 0");
+      await savePicture('doctor-acl-reset-confirm-dark.png');
+      await evaluate("document.body.style.colorScheme='light';document.body.removeAttribute('data-ds-dark-theme');document.body.style.background='#fff';document.documentElement.style.setProperty('--dsw-alias-bg-layer-1','#fff');document.documentElement.style.setProperty('--dsw-alias-bg-layer-2','#f5f5f7');document.documentElement.style.setProperty('--dsw-alias-label-primary','#202132');document.querySelector('[data-wincu-settings] [data-wincu-doctor]')?.scrollIntoView({block:'start'});window.scrollBy(0,-16);void 0");
+      await savePicture('doctor-acl-reset-confirm-light.png');
+    }
+    // Click Cancel -> collapses confirmation box with ZERO POST
+    await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-cancel-fix=reset_storage_acl]').click()");
+    await until("!document.querySelector('[data-wincu-settings] [data-wincu-doctor-confirm-box=reset_storage_acl]')");
+    assert.equal(await evaluate("window._i219PostCalls.length"),0,'Clicking Cancel must not issue any POST');
+    // Re-open -> click Confirm -> sends POST with confirmed: true, refreshes report, displays completion note
+    await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-fix=reset_storage_acl]').click()");
+    await until("!!document.querySelector('[data-wincu-settings] [data-wincu-doctor-confirm-fix=reset_storage_acl]')");
+    assert.equal(await evaluate("window._i219PostCalls.length"),0,'Re-opening confirmation must still not issue any POST');
+    await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-confirm-fix=reset_storage_acl]').click()");
+    await until("window._i219PostCalls.length===1&&document.querySelector('[data-wincu-settings] [data-wincu-doctor]')?.dataset.wincuDoctor==='ok'&&document.querySelector('[data-wincu-settings] [data-wincu-doctor-guidance]')?.textContent===window.dictionary.zh.doctorResetStorageAclDone");
+    assert.deepEqual(
+      JSON.parse(await evaluate("JSON.stringify(window._i219PostCalls)")),
+      [{op:'fix',action:'reset_storage_acl',layer:2,confirmed:true}],
+      'Confirm button must send confirmed: true POST for reset_storage_acl'
+    );
+    assert.equal(await evaluate("!!document.querySelector('[data-wincu-settings] [data-wincu-doctor-confirm-box=reset_storage_acl]')"),false,'Confirm box must close after confirmed reset');
     // Restore cleanly
     await evaluate(`(()=>{
       window.fakeFetch=window._i219OrigFetch;
       Object.defineProperty(navigator,'clipboard',{configurable:true,value:window._i219OrigClipboard});
-      delete window._i219OrigFetch;delete window._i219DoctorReport;delete window._i219FixResp;delete window._i219Copied;delete window._i219OrigClipboard;
+      delete window._i219OrigFetch;delete window._i219DoctorReport;delete window._i219FixResp;delete window._i219ResetResp;delete window._i219PostCalls;delete window._i219Copied;delete window._i219OrigClipboard;
       window.renderPage('zh');
     })()`);
     await until("!!document.querySelector('[data-wincu-settings]')");

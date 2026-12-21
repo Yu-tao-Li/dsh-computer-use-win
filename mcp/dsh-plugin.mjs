@@ -4814,8 +4814,8 @@ export function createRepairNativeHostHandler({
           error: 'STORAGE_ACL_DENIED',
           nativeHostIssue: 'acl-failed',
           ...(classified.aclRuleHint ? { aclRuleHint: classified.aclRuleHint } : {}),
-          message: hintZh || '扩展存储目录未通过私有 NTFS ACL 校验，已拒绝安装；请按 README [WCU-ACL] 核对权限或迁至用户私有 NTFS 目录（插件不会自动修改目录权限）。',
-          messageEn: hintEn || 'Extension storage failed private NTFS ACL verification; inspect permissions or move DSH data to a user-private NTFS folder per README [WCU-ACL] (ACLs are never auto-modified).',
+          message: hintZh || '扩展存储目录未通过私有 NTFS ACL 校验，已拒绝安装；可点击「重设数据目录权限」按提示确认仅收紧 CUWin 自身数据目录权限，或按 README [WCU-ACL] 核对权限/迁至用户私有 NTFS 目录（插件未经确认不会自动修改已有目录权限）。',
+          messageEn: hintEn || 'Extension storage failed private NTFS ACL verification; click "Reset folder permissions" and confirm to tighten only the CUWin data folder, or inspect permissions / move DSH data per README [WCU-ACL] (existing folder ACLs are never auto-modified without confirmation).',
           result: null,
         };
       }
@@ -4842,6 +4842,169 @@ export function createRepairNativeHostHandler({
       ...(fallbackToNodeHost ? { fallbackToNodeHost: true } : {}),
       ...(res?.nativeHostIssue ? { error: 'NATIVE_HOST_REPAIR_FAILED', nativeHostIssue: res.nativeHostIssue } : {}),
       result: res ?? null,
+    };
+  };
+}
+
+function formatResetStorageAclFailure(error) {
+  const code = typeof error?.code === 'string' ? error.code : '';
+  const classified = classifyExtensionSetupError(error);
+  if (code === 'WCU_ACL_RESET_CONFIRMATION_REQUIRED' || code === 'CONFIRMATION_REQUIRED') {
+    return {
+      ok: false,
+      fixed: false,
+      action: 'reset_storage_acl',
+      error: 'CONFIRMATION_REQUIRED',
+      message: '请先明确确认后，再重设 CUWin 数据目录权限。',
+      messageEn: 'Explicit confirmation is required before resetting CUWin data folder permissions.',
+    };
+  }
+  if (code === 'WCU_ACL_RESET_OWNER_DENIED') {
+    return {
+      ok: false,
+      fixed: false,
+      action: 'reset_storage_acl',
+      error: 'WCU_ACL_RESET_OWNER_DENIED',
+      message: '数据目录所有者不是当前账户或本机管理员，出于安全限制已拒绝重设权限；请先核对目录归属或改用私有 NTFS 目录，详见 README [WCU-ACL]。',
+      messageEn: 'Refused to reset permissions because the data folder is not owned by your account or local Administrators; verify folder ownership or use a private NTFS folder per README [WCU-ACL].',
+    };
+  }
+  if (code === 'ELOOP' || classified?.nativeHostIssue === 'reparse-point') {
+    return {
+      ok: false,
+      fixed: false,
+      action: 'reset_storage_acl',
+      error: code === 'ELOOP' ? 'ELOOP' : 'STORAGE_REPARSE_POINT_DENIED',
+      message: '检测到数据目录或其子项为符号链接/目录联接（重解析点），出于安全限制已拒绝重设权限；请改用真实私有 NTFS 目录，详见 README [WCU-ACL]。',
+      messageEn: 'Refused to reset permissions because the data folder or a child entry is a symlink or junction (reparse point); use a real private NTFS folder per README [WCU-ACL].',
+    };
+  }
+  if (code === 'WCU_ACL_RESET_UNSAFE_PATH') {
+    return {
+      ok: false,
+      fixed: false,
+      action: 'reset_storage_acl',
+      error: 'WCU_ACL_RESET_UNSAFE_PATH',
+      message: '目标目录不符合 CUWin 自身私有数据目录安全边界，已拒绝重设权限（绝不修改父目录或系统目录）；请检查安装环境与 README [WCU-ACL]。',
+      messageEn: 'Refused to reset permissions because the resolved folder is outside the allowed CUWin private data directory boundary (parent and system folders are never modified); see README [WCU-ACL].',
+    };
+  }
+  if (code === 'STORAGE_ACL_DENIED' || classified?.nativeHostIssue === 'acl-failed') {
+    const aclRuleHint = classified?.aclRuleHint
+      ?? parseSanitizedAclRuleHint(String(error?.message ?? error ?? ''), { includeRawSid: false });
+    const hintZh = formatAclRuleHintText(aclRuleHint, { isEn: false });
+    const hintEn = formatAclRuleHintText(aclRuleHint, { isEn: true });
+    return {
+      ok: false,
+      fixed: false,
+      action: 'reset_storage_acl',
+      error: 'STORAGE_ACL_DENIED',
+      ...(aclRuleHint && aclRuleHint.kind !== 'reparse_point' ? { aclRuleHint } : {}),
+      message: hintZh || '重设数据目录权限后仍未通过私有 NTFS ACL 校验，请按 README [WCU-ACL] 使用 icacls 核对权限或改用私有 NTFS 目录。',
+      messageEn: hintEn || 'Data folder still failed private NTFS ACL verification after reset; inspect with icacls or use a private NTFS folder per README [WCU-ACL].',
+    };
+  }
+  return {
+    ok: false,
+    fixed: false,
+    action: 'reset_storage_acl',
+    error: 'ACL_RESET_FAILED',
+    message: '重设 CUWin 数据目录权限失败，未完成桥接注册；请确认当前账户具备权限后按 README [WCU-ACL] 手动核对目录权限。',
+    messageEn: 'Failed to reset CUWin data folder permissions and register the bridge host; verify account permissions and inspect folder ACLs per README [WCU-ACL].',
+  };
+}
+
+export function createResetStorageAclHandler({
+  getLatestSettings,
+  isExtensionSetupEnabled,
+  resetStorageAcl,
+  setupExtensionHost,
+  invalidateDoctorCache,
+  onRecovered,
+} = {}) {
+  return async ({ confirmed } = {}) => {
+    if (confirmed !== true) {
+      return {
+        ok: false,
+        fixed: false,
+        action: 'reset_storage_acl',
+        error: 'CONFIRMATION_REQUIRED',
+        message: '请先明确确认后，再重设 CUWin 数据目录权限。',
+        messageEn: 'Explicit confirmation is required before resetting CUWin data folder permissions.',
+      };
+    }
+    if (typeof isExtensionSetupEnabled === 'function' && !isExtensionSetupEnabled()) {
+      return {
+        ok: false,
+        fixed: false,
+        action: 'reset_storage_acl',
+        error: 'EXTENSION_SETUP_DISABLED',
+        message: '当前环境未启用扩展宿主目录配置，无法执行数据目录权限重设。',
+        messageEn: 'Extension host setup is disabled in this environment; storage folder ACL reset is unavailable.',
+      };
+    }
+    if (typeof resetStorageAcl !== 'function') {
+      return {
+        ok: false,
+        fixed: false,
+        action: 'reset_storage_acl',
+        error: 'ACL_RESET_UNAVAILABLE',
+        message: '当前宿主未注册数据目录权限重设处理函数，请按 README [WCU-ACL] 手动处理。',
+        messageEn: 'Storage ACL reset handler is unavailable in this host; see README [WCU-ACL].',
+      };
+    }
+    const latest = typeof getLatestSettings === 'function' ? getLatestSettings() : {};
+    let setupRes = null;
+    try {
+      await resetStorageAcl();
+      if (typeof setupExtensionHost === 'function') {
+        setupRes = await setupExtensionHost(latest, { force: true });
+      }
+    } catch (error) {
+      return formatResetStorageAclFailure(error);
+    } finally {
+      invalidateDoctorCache?.({ preserveWritable: true });
+    }
+    if (setupRes?.nativeHostIssue) {
+      if (setupRes.nativeHostIssue === 'reparse-point') {
+        return {
+          ok: false,
+          fixed: false,
+          action: 'reset_storage_acl',
+          error: 'STORAGE_REPARSE_POINT_DENIED',
+          message: '检测到数据目录或其子项为符号链接/目录联接（重解析点），出于安全限制已拒绝重设权限与注册；请改用真实私有 NTFS 目录，详见 README [WCU-ACL]。',
+          messageEn: 'Refused permission reset and registration because the data folder or a child entry is a symlink or junction (reparse point); use a real private NTFS folder per README [WCU-ACL].',
+        };
+      }
+      if (setupRes.nativeHostIssue === 'acl-failed') {
+        const hintZh = formatAclRuleHintText(setupRes.aclRuleHint, { isEn: false });
+        const hintEn = formatAclRuleHintText(setupRes.aclRuleHint, { isEn: true });
+        return {
+          ok: false,
+          fixed: false,
+          action: 'reset_storage_acl',
+          error: 'STORAGE_ACL_DENIED',
+          ...(setupRes.aclRuleHint ? { aclRuleHint: setupRes.aclRuleHint } : {}),
+          message: hintZh || '重设数据目录权限后仍未通过私有 NTFS ACL 校验，请按 README [WCU-ACL] 使用 icacls 核对权限或改用私有 NTFS 目录。',
+          messageEn: hintEn || 'Data folder still failed private NTFS ACL verification after reset; inspect with icacls or use a private NTFS folder per README [WCU-ACL].',
+        };
+      }
+      return {
+        ok: false,
+        fixed: false,
+        action: 'reset_storage_acl',
+        error: 'NATIVE_HOST_REPAIR_FAILED',
+        message: '数据目录权限已重设，但重新注册浏览器桥接宿主未成功，请重试修复或查看诊断详情。',
+        messageEn: 'Data folder permissions were reset, but re-registering the browser bridge host failed; retry repair or inspect diagnostics.',
+      };
+    }
+    if (typeof onRecovered === 'function') {
+      try { await onRecovered(setupRes); } catch {}
+    }
+    return {
+      ok: true,
+      fixed: true,
+      action: 'reset_storage_acl',
     };
   };
 }
@@ -6824,6 +6987,14 @@ export async function apply(ctx, config) {
     repair_native_host: createRepairNativeHostHandler({
       getLatestSettings,
       isExtensionSetupEnabled: () => Boolean(runtime.browserExtension),
+      setupExtensionHost: (latest, opts) => forceExtensionHostSetup(latest, opts),
+      invalidateDoctorCache: (opts) => (doctorProbes.invalidateCache?.(opts), doctorHttpInvalidate?.()),
+      onRecovered: restartBridgeIfStorageUntrusted,
+    }),
+    reset_storage_acl: createResetStorageAclHandler({
+      getLatestSettings,
+      isExtensionSetupEnabled: () => Boolean(runtime.browserExtension),
+      resetStorageAcl: () => extInstallMod.resetExtensionStorageAcl({ pluginRoot, confirmExplicit: true }),
       setupExtensionHost: (latest, opts) => forceExtensionHostSetup(latest, opts),
       invalidateDoctorCache: (opts) => (doctorProbes.invalidateCache?.(opts), doctorHttpInvalidate?.()),
       onRecovered: restartBridgeIfStorageUntrusted,

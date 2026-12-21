@@ -184,9 +184,11 @@ function Assert-SubtreeSecurity {
   }
 }
 
-# Recursively validate ALL existing files and subdirectories under browser-host
-# and browser-extension (never following reparse points).
+# Recursively validate ALL existing files and subdirectories under browser-host,
+# browser-extension, and browser-extension-firefox (never following reparse points).
 $hostDir = Join-Path $rootPath 'browser-host'
 $extDir = Join-Path $rootPath 'browser-extension'
+$fxExtDir = Join-Path $rootPath 'browser-extension-firefox'
 Assert-SubtreeSecurity -DirPath $hostDir -BaseLabel 'browser-host'
 Assert-SubtreeSecurity -DirPath $extDir -BaseLabel 'browser-extension'
+Assert-SubtreeSecurity -DirPath $fxExtDir -BaseLabel 'browser-extension-firefox'

@@ -327,6 +327,14 @@ body{
 .wcu-doctor-badge[data-status="error"]{color:var(--wcu-err);background:var(--wcu-err-soft)}
 .wcu-doctor-name{font-size:13px;font-weight:600;color:var(--wcu-fg)}
 .wcu-doctor-detail{margin:4px 0 0;font-size:12px;line-height:1.5;color:var(--wcu-muted);overflow-wrap:anywhere}
+.wcu-doctor-layer-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto}
+.wcu-doctor-confirm-box{
+  margin-top:8px;padding:9px 11px;border-radius:10px;
+  border:1px solid var(--wcu-line-strong);background:var(--wcu-control);
+  display:flex;flex-direction:column;gap:8px;
+}
+.wcu-doctor-confirm-text{margin:0;font-size:12px;line-height:1.55;color:var(--wcu-fg);overflow-wrap:anywhere}
+.wcu-doctor-confirm-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .wcu-doctor-raw{margin-top:8px}
 .wcu-pre{
   margin:6px 0 0;padding:10px 12px;border-radius:10px;background:var(--wcu-control);
@@ -467,6 +475,8 @@ export const SHELL_JS = `(() => {
   let packageVersion = '';
   let lastDoctor = null;
   let doctorExpanded = true;
+  let aclConfirmOpen = false;
+  let aclResetBusy = false;
   let lang = 'zh';
   let theme = 'auto';
 
@@ -553,6 +563,13 @@ export const SHELL_JS = `(() => {
       resumedAll: '已向当前客户端全部已停止实例发送恢复请求。',
       keyConflict: '浮窗锁定快捷键不能与停止快捷键相同。',
       extMissingHint: '未找到扩展连接文件（可选）。如需操控本地浏览器，请安装 Computer Use Win 浏览器连接扩展。',
+      aclResetBtn: '重设数据目录权限',
+      aclResetRunning: '正在重设…',
+      aclResetConfirm: '仅将 CUWin 数据目录自身权限收紧为当前用户私有（移除继承的其他用户组授权，绝不修改父目录 AppData 或用户目录权限），完成后将自动重新检查。',
+      aclResetConfirmUnresolved: '检测到未解析的账户 SID，请先确认它不是离线域账户。确认后仅会收紧 CUWin 数据目录自身权限（绝不修改父目录 AppData 或用户目录权限），并重新检查。',
+      aclResetConfirmBtn: '确认重设权限',
+      aclResetCancelBtn: '取消',
+      aclResetDone: '已收紧 CUWin 数据目录权限并重新检查。',
       httpError: '请求失败（HTTP {status}）。',
       errors: {
         PAIR_CODE_EXPIRED_OR_USED: '配对码已失效或已使用，请在终端重新启动设置服务获取新配对码。',
@@ -589,6 +606,14 @@ export const SHELL_JS = `(() => {
         RESET_ERROR: '恢复操控默认设置失败，请重试。',
         BODY_TOO_LARGE: '请求内容过大，已拒绝处理。',
         UNSUPPORTED_MEDIA_TYPE: '请求格式不受支持。',
+        CONFIRMATION_REQUIRED: '需要明确确认后才能重设数据目录权限。',
+        STORAGE_REPARSE_POINT_DENIED: '检测到符号链接或目录联接（Reparse Point），已拒绝修改权限。',
+        STORAGE_ACL_DENIED: '数据目录未通过私有 NTFS 权限校验，请检查目录所有者与权限。',
+        WCU_ACL_RESET_FAILED: '重设 CUWin 数据目录权限失败，请检查权限后重试。',
+        WCU_ACL_RESET_OWNER_DENIED: '数据目录所有者不是当前账户或本机管理员，已拒绝重设权限，请先核对目录归属。',
+        WCU_ACL_RESET_UNSAFE_PATH: '目标目录不符合 CUWin 自身私有数据目录安全边界，已拒绝重设权限。',
+        ELOOP: '检测到符号链接或目录联接（Reparse Point），已拒绝修改权限。',
+        UNSUPPORTED_FIELD: '请求包含不支持的字段，已拒绝处理。',
       },
       fields: {
         computerUseEnabled: { label: '桌面操控', desc: '允许操控 Windows 桌面程序、鼠标和键盘。' },
@@ -710,6 +735,13 @@ export const SHELL_JS = `(() => {
       resumedAll: 'Resume request sent to all stopped instances for this client.',
       keyConflict: 'Overlay lock shortcut must differ from the stop shortcut.',
       extMissingHint: 'Extension connection files not found (optional). Install Computer Use Win Browser Connector to control your local browser.',
+      aclResetBtn: 'Reset folder permissions',
+      aclResetRunning: 'Resetting…',
+      aclResetConfirm: 'Tighten permissions on the CUWin data folder only (removes inherited access for other groups without modifying parent AppData or profile folders), then recheck.',
+      aclResetConfirmUnresolved: 'An unresolved SID was detected—verify it is not an offline domain account first. Confirming will tighten permissions on the CUWin data folder only (never parent AppData or profile folders) and recheck.',
+      aclResetConfirmBtn: 'Confirm reset',
+      aclResetCancelBtn: 'Cancel',
+      aclResetDone: 'CUWin data folder permissions tightened and rechecked.',
       httpError: 'Request failed (HTTP {status}).',
       errors: {
         PAIR_CODE_EXPIRED_OR_USED: 'Pairing code expired or already used. Restart the settings service in your terminal to get a new code.',
@@ -746,6 +778,14 @@ export const SHELL_JS = `(() => {
         RESET_ERROR: 'Failed to reset control settings. Try again.',
         BODY_TOO_LARGE: 'Request body is too large.',
         UNSUPPORTED_MEDIA_TYPE: 'Unsupported request format.',
+        CONFIRMATION_REQUIRED: 'Explicit confirmation is required before resetting folder permissions.',
+        STORAGE_REPARSE_POINT_DENIED: 'Refused to modify permissions because a symlink or junction (reparse point) was detected.',
+        STORAGE_ACL_DENIED: 'Data folder failed the private NTFS permission check. Inspect ownership and permissions.',
+        WCU_ACL_RESET_FAILED: 'Failed to reset CUWin data folder permissions. Check permissions and try again.',
+        WCU_ACL_RESET_OWNER_DENIED: 'Refused to reset permissions because the data folder is not owned by your account or local Administrators.',
+        WCU_ACL_RESET_UNSAFE_PATH: 'Refused to reset permissions because the target path is outside the allowed CUWin private data folder boundary.',
+        ELOOP: 'Refused to modify permissions because a symlink or junction (reparse point) was detected.',
+        UNSUPPORTED_FIELD: 'Request contains an unsupported field and was rejected.',
       },
       fields: {
         computerUseEnabled: { label: 'Desktop control', desc: 'Allow operating Windows apps, mouse, and keyboard.' },
@@ -1431,8 +1471,8 @@ export const SHELL_JS = `(() => {
       if (c.code === 'STORAGE_REPARSE_POINT_DENIED') {
         const target = c.ruleHint && c.ruleHint.target ? c.ruleHint.target : 'root';
         return lang === 'en'
-          ? ('Browser bridge registration (com.dsh.computer_use) blocked: symlink or junction (reparse point) detected on ' + target + '. Use a real private NTFS folder (see README [WCU-ACL]; ACLs are never auto-modified).')
-          : ('浏览器桥接注册（com.dsh.computer_use）被阻止：检测到 ' + target + ' 为符号链接或目录联接（Reparse Point），请改用真实私有 NTFS 目录（详见 README [WCU-ACL]，插件不会自动修改目录权限）。');
+          ? ('Browser bridge registration (com.dsh.computer_use) blocked: symlink or junction (reparse point) detected on ' + target + '. Use a real private NTFS folder (see README [WCU-ACL]; existing folder permissions are never auto-modified without confirmation, and parent AppData or profile folders are never modified).')
+          : ('浏览器桥接注册（com.dsh.computer_use）被阻止：检测到 ' + target + ' 为符号链接或目录联接（Reparse Point），请改用真实私有 NTFS 目录（详见 README [WCU-ACL]；未经确认不会自动修改已有目录权限，绝不修改父目录 AppData 或用户目录权限）。');
       }
       if (c.code === 'STORAGE_ACL_CHECK_FAILED') {
         return lang === 'en'
@@ -1464,13 +1504,13 @@ export const SHELL_JS = `(() => {
             return 'Browser bridge registration (com.dsh.computer_use) blocked by private NTFS permission check: '
               + (hint.ruleSource || 'inherited') + ' Allow rule on ' + target + ' for ' + principalText + rightsPart
               + (isLocalGroup
-                ? '. Remove this grant only on the CUWin data folder (do not modify parent AppData/profile folders) per README [WCU-ACL] (never auto-modified).'
-                : '. Inspect with icacls in PowerShell/cmd and restrict per README [WCU-ACL] (never auto-modified).');
+                ? '. Confirm "Reset folder permissions" below, or manually remove this grant on the CUWin data folder only (existing folder permissions are never auto-modified without confirmation, and parent AppData or profile folders are never modified; see README [WCU-ACL]).'
+                : '. Inspect with icacls in PowerShell/cmd, or confirm "Reset folder permissions" below (existing folder permissions are never auto-modified without confirmation, and parent AppData or profile folders are never modified; see README [WCU-ACL]).');
           }
           return '浏览器桥接注册（com.dsh.computer_use）因私有 NTFS 目录权限检查被阻止：检测到 ' + target + ' 存在' + srcZh + ' Allow 规则（' + principalText + rightsPart + '）。'
             + (isLocalGroup
-              ? '请仅对 CUWin 数据目录移除该授权（勿修改 AppData 或用户目录等父目录权限），详见 README [WCU-ACL]（插件不会自动修改目录权限）。'
-              : '请在 PowerShell/cmd 中运行 icacls 核对并按 README [WCU-ACL] 处理（插件不会自动修改目录权限）。');
+              ? '可在确认后点击「重设数据目录权限」，或仅对 CUWin 数据目录手工移除该授权（未经确认不会自动修改已有目录权限，绝不修改父目录 AppData 或用户目录权限；详见 README [WCU-ACL]）。'
+              : '可在 PowerShell/cmd 中运行 icacls 核对，或在确认后点击「重设数据目录权限」（未经确认不会自动修改已有目录权限，绝不修改父目录 AppData 或用户目录权限；详见 README [WCU-ACL]）。');
         }
         if (hint && hint.kind === 'owner') {
           const target = hint.target || 'root';
@@ -1479,15 +1519,15 @@ export const SHELL_JS = `(() => {
             return 'Browser bridge registration (com.dsh.computer_use) blocked: untrusted owner'
               + (ownerText ? (' (' + ownerText + ')') : '')
               + ' on ' + target
-              + '. The CUWin data folder must be owned by your account or local Administrators (see README [WCU-ACL]; ACLs are never auto-modified).';
+              + '. The CUWin data folder must be owned by your account or local Administrators (existing folder permissions are never auto-modified without confirmation, and parent AppData or profile folders are never modified; see README [WCU-ACL]).';
           }
           return '浏览器桥接注册（com.dsh.computer_use）被阻止：' + target + ' 的所有者不受信任'
             + (ownerText ? ('（' + ownerText + '）') : '')
-            + '，CUWin 数据目录须归属当前账户或本机管理员（详见 README [WCU-ACL]，插件不会自动修改目录权限）。';
+            + '，CUWin 数据目录须归属当前账户或本机管理员（未经确认不会自动修改已有目录权限，绝不修改父目录 AppData 或用户目录权限；详见 README [WCU-ACL]）。';
         }
         return lang === 'en'
-          ? ('Browser bridge registration (com.dsh.computer_use) blocked by private NTFS ACL check: ' + (c.error || 'see README [WCU-ACL] (never auto-modified).'))
-          : ('浏览器桥接注册（com.dsh.computer_use）因私有 NTFS 目录权限检查被阻止，请在 PowerShell/cmd 中用 icacls 检查数据目录并参考 README [WCU-ACL]（插件不会自动修改目录权限）。');
+          ? ('Browser bridge registration (com.dsh.computer_use) blocked by private NTFS ACL check: ' + (c.error || 'see README [WCU-ACL]') + ' (existing folder permissions are never auto-modified without confirmation, and parent AppData or profile folders are never modified).')
+          : ('浏览器桥接注册（com.dsh.computer_use）因私有 NTFS 目录权限检查被阻止，可在 PowerShell/cmd 中用 icacls 检查，或在确认后点击「重设数据目录权限」（未经确认不会自动修改已有目录权限，绝不修改父目录 AppData 或用户目录权限；详见 README [WCU-ACL]）。');
       }
       if (c.error) {
         return lang === 'en'
@@ -1523,6 +1563,40 @@ export const SHELL_JS = `(() => {
     }
   }
 
+  async function resetStorageAcl() {
+    if (aclResetBusy) return;
+    aclResetBusy = true;
+    if (lastDoctor) renderDoctor(lastDoctor);
+    try {
+      const res = await api('POST', '/api/doctor/reset-storage-acl', { confirmed: true });
+      aclResetBusy = false;
+      aclConfirmOpen = false;
+      if (res?.doctor) renderDoctor(res.doctor);
+      else if (lastDoctor) renderDoctor(lastDoctor);
+      if (res && res.ok === false) {
+        const msg = lang === 'en'
+          ? (res.messageEn || res.message || localizeApiError(res, 200))
+          : (res.message || res.messageEn || localizeApiError(res, 200));
+        showStatus(msg, true);
+        return;
+      }
+      const okMsg = lang === 'en'
+        ? (res?.messageEn || res?.message || tr().aclResetDone)
+        : (res?.message || res?.messageEn || tr().aclResetDone);
+      showStatus(okMsg, 'ok');
+    } catch (err) {
+      aclResetBusy = false;
+      aclConfirmOpen = false;
+      const d = err?.data;
+      if (d?.doctor) renderDoctor(d.doctor);
+      else if (lastDoctor) renderDoctor(lastDoctor);
+      const msg = lang === 'en'
+        ? (d?.messageEn || d?.message || err.message)
+        : (d?.message || d?.messageEn || err.message);
+      showStatus(msg, true);
+    }
+  }
+
   function renderDoctor(doc) {
     lastDoctor = doc;
     const rawOut = $('doctor-out');
@@ -1530,6 +1604,9 @@ export const SHELL_JS = `(() => {
     const list = $('doctor-list');
     const summaryEl = $('doctor-summary');
     if (!list || !doc || !Array.isArray(doc.checks)) return;
+
+    const hasResettableAcl = doc.checks.some(c => c && c.id === 'shared_extension_host' && c.code === 'STORAGE_ACL_DENIED');
+    if (!hasResettableAcl) aclConfirmOpen = false;
 
     let okCount = 0, warnCount = 0, errCount = 0;
     list.textContent = '';
@@ -1541,6 +1618,8 @@ export const SHELL_JS = `(() => {
       if (status === 'ok') okCount += 1;
       else if (status === 'warn') warnCount += 1;
       else errCount += 1;
+
+      const canResetAcl = isOptionalExt && c.code === 'STORAGE_ACL_DENIED';
 
       const card = document.createElement('div');
       card.className = 'wcu-doctor-layer';
@@ -1555,12 +1634,77 @@ export const SHELL_JS = `(() => {
       name.textContent = tr().doctorNames[c.id] || c.id;
       row.appendChild(badge);
       row.appendChild(name);
+      if (canResetAcl) {
+        const actions = document.createElement('div');
+        actions.className = 'wcu-doctor-layer-actions';
+        const resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'wcu-btn wcu-btn-sm';
+        resetBtn.dataset.wcuAclReset = 'true';
+        resetBtn.setAttribute?.('data-wcu-acl-reset', 'true');
+        resetBtn.setAttribute?.('aria-expanded', aclConfirmOpen ? 'true' : 'false');
+        resetBtn.disabled = aclResetBusy;
+        resetBtn.textContent = aclResetBusy ? tr().aclResetRunning : tr().aclResetBtn;
+        resetBtn.addEventListener('click', () => {
+          if (aclResetBusy) return;
+          aclConfirmOpen = true;
+          renderDoctor(lastDoctor);
+        });
+        actions.appendChild(resetBtn);
+        row.appendChild(actions);
+      }
       card.appendChild(row);
 
       const detail = document.createElement('p');
       detail.className = 'wcu-doctor-detail';
       detail.textContent = describeDoctorCheck(c);
       card.appendChild(detail);
+
+      if (canResetAcl && aclConfirmOpen) {
+        const isUnresolved = Boolean(c.ruleHint?.unresolvedSid || c.ruleHint?.principal === 'unresolved SID');
+        const box = document.createElement('div');
+        box.className = 'wcu-doctor-confirm-box';
+        box.dataset.wcuAclConfirmBox = 'true';
+        box.setAttribute?.('data-wcu-acl-confirm-box', 'true');
+        box.setAttribute?.('role', 'group');
+
+        const prompt = document.createElement('p');
+        prompt.className = 'wcu-doctor-confirm-text';
+        prompt.textContent = isUnresolved ? tr().aclResetConfirmUnresolved : tr().aclResetConfirm;
+        box.appendChild(prompt);
+
+        const btnRow = document.createElement('div');
+        btnRow.className = 'wcu-doctor-confirm-actions';
+
+        const confirmBtn = document.createElement('button');
+        confirmBtn.type = 'button';
+        confirmBtn.className = 'wcu-btn wcu-btn-sm wcu-btn-primary';
+        confirmBtn.dataset.wcuAclConfirmBtn = 'true';
+        confirmBtn.setAttribute?.('data-wcu-acl-confirm-btn', 'true');
+        confirmBtn.disabled = aclResetBusy;
+        confirmBtn.textContent = aclResetBusy ? tr().aclResetRunning : tr().aclResetConfirmBtn;
+        confirmBtn.addEventListener('click', () => {
+          void resetStorageAcl();
+        });
+
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'wcu-btn wcu-btn-sm';
+        cancelBtn.dataset.wcuAclCancelBtn = 'true';
+        cancelBtn.setAttribute?.('data-wcu-acl-cancel-btn', 'true');
+        cancelBtn.disabled = aclResetBusy;
+        cancelBtn.textContent = tr().aclResetCancelBtn;
+        cancelBtn.addEventListener('click', () => {
+          if (aclResetBusy) return;
+          aclConfirmOpen = false;
+          renderDoctor(lastDoctor);
+        });
+
+        btnRow.appendChild(confirmBtn);
+        btnRow.appendChild(cancelBtn);
+        box.appendChild(btnRow);
+        card.appendChild(box);
+      }
       list.appendChild(card);
     }
 
@@ -1790,6 +1934,7 @@ export const SHELL_JS = `(() => {
   });
   $('btn-doctor')?.addEventListener('click', async () => {
     try {
+      aclConfirmOpen = false;
       const doc = await api('GET', '/api/doctor');
       renderDoctor(doc);
       showStatus(tr().doctorRefreshed, 'ok');
@@ -1797,6 +1942,7 @@ export const SHELL_JS = `(() => {
   });
   $('btn-toggle-doctor')?.addEventListener('click', () => {
     doctorExpanded = !doctorExpanded;
+    if (!doctorExpanded) aclConfirmOpen = false;
     syncDoctorToggleUi();
     if (lastDoctor) renderDoctor(lastDoctor);
   });

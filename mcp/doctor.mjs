@@ -60,6 +60,7 @@ export const DOCTOR_FIX_ACTIONS = Object.freeze([
   'restart_bridge',
   'restore_control_dir',
   'repair_native_host',
+  'reset_storage_acl',
   'register_custom_browser',
   'open_extension_guide',
   'open_store',
@@ -71,6 +72,7 @@ const FIX_ACTION_LAYERS = Object.freeze({
   restart_bridge: 1,
   restore_control_dir: 1,
   repair_native_host: 2,
+  reset_storage_acl: 2,
   register_custom_browser: 3,
   open_extension_guide: 3,
   open_store: 3,
@@ -146,6 +148,30 @@ export const DOCTOR_FIX_ACTION_META = Object.freeze({
     manualStepsEn: Object.freeze([
       'Run both DSH Desktop and the browser as a standard user (avoids Win32 error 5)',
       'Toggle Browser extension off and on in settings to rewrite the manifest',
+    ]),
+  }),
+  reset_storage_acl: Object.freeze({
+    action: 'reset_storage_acl',
+    layer: 2,
+    layerId: 'extension_pipe',
+    labelKey: 'doctorResetStorageAcl',
+    mode: 'host_handler',
+    degradedFallback: 'manual_guidance',
+    readOnly: false,
+    idempotent: true,
+    requiresBrowserId: false,
+    requiresConfirm: true,
+    summary: '经确认后仅将 CUWin 数据目录 NTFS 权限收紧为当前用户、SYSTEM 与 Administrators（绝不改动父目录）',
+    summaryEn: 'After confirmation, reset NTFS permissions only on the CUWin data folder to current user, SYSTEM, and Administrators (never modifies parent folders)',
+    fallbackHint: '当前宿主未注册数据目录权限重设处理器；请按 README [WCU-ACL] 使用 icacls 仅收紧 CUWin 自身数据目录权限（勿修改父目录 AppData/用户目录）',
+    fallbackHintEn: 'Storage ACL reset handler is unavailable in this host. Follow README [WCU-ACL] to tighten only the CUWin data folder with icacls (never modify parent AppData/profile folders).',
+    manualSteps: Object.freeze([
+      '确认 CUWin 数据目录归属当前用户或本机管理员，且不包含符号链接/目录联接',
+      '按 README [WCU-ACL] 仅对 CUWin 数据目录收紧 NTFS 权限（勿改 AppData/用户目录），再点击「重新检查」',
+    ]),
+    manualStepsEn: Object.freeze([
+      'Verify the CUWin data folder is owned by your account or local Administrators and contains no symlink/junction',
+      'Tighten NTFS permissions only on the CUWin data folder per README [WCU-ACL] (never parent AppData/profile folders), then click "Recheck"',
     ]),
   }),
   register_custom_browser: Object.freeze({
@@ -282,7 +308,7 @@ export function buildFixActionsContract(fixHandlers = null) {
   return out;
 }
 
-const ALLOWED_POST_KEYS = Object.freeze(['op', 'action', 'layer', 'browserId']);
+const ALLOWED_POST_KEYS = Object.freeze(['op', 'action', 'layer', 'browserId', 'confirmed']);
 const MAX_BODY_BYTES = 8 * 1024;
 const DEFAULT_CACHE_TTL_MS = 15 * 1000;
 const POLICY_BLOCKED_WIN32 = new Set([577, 1260, 4551]);
@@ -1537,6 +1563,13 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       detail: aclDetail,
       facts,
       fix: { action: 'repair_native_host', labelKey: 'doctorFixNativeHost' },
+      secondaryFix: {
+        action: 'reset_storage_acl',
+        labelKey: 'doctorResetStorageAcl',
+        requiresConfirm: true,
+        confirmKey: ruleHint?.unresolvedSid ? 'doctorResetStorageAclConfirmUnresolved' : 'doctorResetStorageAclConfirm',
+        confirmBtnKey: 'doctorResetStorageAclConfirmBtn',
+      },
       askDshPromptKey: 'doctorAskDshAcl',
     };
   }
@@ -3253,11 +3286,24 @@ export function createDoctorHttpHandler({
         });
       }
 
+      if (actionMeta?.requiresConfirm && body.confirmed !== true) {
+        return sendJson(400, {
+          ok: false,
+          fixed: false,
+          error: 'CONFIRMATION_REQUIRED',
+          action: body.action,
+          layer: expectedLayer,
+          message: '请先明确确认后，再执行该敏感修复操作。',
+          messageEn: 'Explicit confirmation is required before running this action.',
+        });
+      }
+
       try {
         const fixResult = await handler({
           action: body.action,
           layer: expectedLayer,
           ...(body.browserId ? { browserId: body.browserId } : {}),
+          confirmed: Boolean(body?.confirmed === true),
         });
         clearCache();
         const freshReport = await runFreshReport({ effectiveLocale, fresh: true });

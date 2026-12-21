@@ -26,7 +26,7 @@ import { mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { installExtensionHost } from '../mcp/browser-extension-install.mjs';
+import { createBrowserExtensionHandler, installExtensionHost, resetExtensionStorageAcl } from '../mcp/browser-extension-install.mjs';
 import { makeRedactor } from '../mcp/redact-core.mjs';
 import { makePrivateTemp } from './private-temp.mjs';
 
@@ -34,6 +34,7 @@ const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const takeoverCsPath = path.join(repoRoot, 'scripts', 'windows-takeover.cs');
 const clipboardCsPath = path.join(repoRoot, 'scripts', 'windows-clipboard.cs');
 const aclScriptPath = path.join(repoRoot, 'scripts', 'check-extension-storage.ps1');
+const initAclScriptPath = path.join(repoRoot, 'scripts', 'init-extension-storage.ps1');
 const extInstallPath = path.join(repoRoot, 'mcp', 'browser-extension-install.mjs');
 const nativeDir = path.join(repoRoot, 'scripts', 'native');
 const nativeManifestPath = path.join(nativeDir, 'manifest.json');
@@ -1110,6 +1111,357 @@ Write-Output 'ITER4_W05_CLIPBOARD_OK'
         'Failed atomic rename must clean up temp file in finally'
       );
       writeFileSync(expectedStampDest, prevStampContent);
+
+      // 4h. [Issue #219 Item 1] scripts/init-extension-storage.ps1 static checks, atomic private creation
+      //     under broad-ACL missing intermediate parents, fail-closed on pre-existing broad folders, and
+      //     explicit confirmed resetExtensionStorageAcl with controlled-subtree scoping.
+      const initAclRaw = await readFile(initAclScriptPath);
+      assert.deepEqual([...initAclRaw.subarray(0, 3)], [0xef, 0xbb, 0xbf], 'scripts/init-extension-storage.ps1 must keep UTF-8 BOM');
+      const initAclSrc = initAclRaw.toString('utf8');
+      assert.equal(/Add-Type\b[^\r\n]*-TypeDefinition/i.test(initAclSrc), false, 'scripts/init-extension-storage.ps1 must have zero Add-Type -TypeDefinition');
+      assert.ok(initAclSrc.includes('FileSystemAclExtensions'), 'scripts/init-extension-storage.ps1 must include PowerShell 7 FileSystemAclExtensions branch');
+      assert.ok(initAclSrc.includes('[System.IO.Directory]::CreateDirectory($TargetPath, $Security)'), 'scripts/init-extension-storage.ps1 must include PowerShell 5.1 CreateDirectory(path, security) branch');
+      assert.ok(initAclSrc.includes('$di.GetAccessControl($Sections)') && initAclSrc.includes('$di.SetAccessControl($dirSec)'), 'scripts/init-extension-storage.ps1 must include PowerShell 5.1 DirectoryInfo ACL branches');
+      assert.ok(aclSrc.includes('browser-extension-firefox'), 'scripts/check-extension-storage.ps1 must cover browser-extension-firefox');
+      const initParseCount = execFileSync(
+        powershell,
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          '$e=$null; [Management.Automation.Language.Parser]::ParseFile($env:WCU_PS_FILE,[ref]$null,[ref]$e)|Out-Null; Write-Output $e.Count',
+        ],
+        { windowsHide: true, encoding: 'utf8', env: { ...process.env, WCU_PS_FILE: initAclScriptPath } }
+      ).trim();
+      assert.equal(initParseCount, '0', 'scripts/init-extension-storage.ps1 must have 0 PS 5.1 syntax errors');
+
+      const inspectDirAcl = (dirPath) => JSON.parse(execFileSync(
+        powershell,
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          [
+            '$ErrorActionPreference = "Stop"',
+            '$di = [IO.DirectoryInfo]::new($env:WCU_INSPECT_DIR)',
+            '$sec = $di.GetAccessControl([Security.AccessControl.AccessControlSections]::Access)',
+            '$rules = @($sec.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { @{ sid = $_.IdentityReference.Value; inherited = [bool]$_.IsInherited; type = $_.AccessControlType.ToString(); rights = $_.FileSystemRights.ToString() } })',
+            '@{ protected = [bool]$sec.AreAccessRulesProtected; rules = $rules } | ConvertTo-Json -Depth 4 -Compress',
+          ].join('; '),
+        ],
+        { windowsHide: true, encoding: 'utf8', env: { ...process.env, WCU_INSPECT_DIR: dirPath } }
+      ).trim());
+
+      // (1) Broad-ACL parent (BUILTIN\Users inherited Read + CodexSandboxUsers if present) with missing intermediate parents:
+      //     installExtensionHost({ createPrivateAcl: true }) atomically creates private leaf & passes check-extension-storage.ps1,
+      //     while intermediate parents keep normal inheritance (AreAccessRulesProtected === false) without private DACL.
+      const broadRootParent = path.join(e2eBase, 'item1-broad-parent');
+      mkdirSync(broadRootParent, { recursive: true });
+      makePrivateTemp(broadRootParent);
+      execFileSync('icacls.exe', [broadRootParent, '/grant', '*S-1-5-32-545:(OI)(CI)(R)'], { windowsHide: true });
+      if (codexSid && /^S-1-5-21-[0-9-]+$/.test(codexSid)) {
+        execFileSync('icacls.exe', [broadRootParent, '/grant', `*${codexSid}:(OI)(CI)(RX)`], { windowsHide: true });
+      }
+      const missingMidDir = path.join(broadRootParent, 'missing-mid');
+      const missingDshHome = path.join(missingMidDir, 'dsh-home');
+      const createdPrivateLeaf = path.join(missingDshHome, 'dsh-computer-use-win');
+      assert.equal(existsSync(missingMidDir), false);
+      process.env.DSH_HOME = missingDshHome;
+      process.env.LOCALAPPDATA = e2eFakeLocal;
+      const privateInitInstall = await installExtensionHost({
+        pluginRoot: repoRoot,
+        native: false,
+        browsers: [],
+        createPrivateAcl: true,
+      });
+      assert.equal(existsSync(createdPrivateLeaf), true, 'Leaf private directory must be created');
+      assert.equal(existsSync(privateInitInstall.secretFile), true, 'Secret file must be created inside private leaf');
+      assert.equal(runAclCheck(createdPrivateLeaf).ok, true, 'Atomically created private leaf must pass check-extension-storage.ps1');
+      const leafAclState = inspectDirAcl(createdPrivateLeaf);
+      assert.equal(leafAclState.protected, true, 'Private leaf directory must have protected DACL');
+      assert.equal(leafAclState.rules.some(r => r.sid === 'S-1-5-32-545'), false, 'Private leaf must not inherit BUILTIN\\Users');
+      if (codexSid && /^S-1-5-21-[0-9-]+$/.test(codexSid)) {
+        assert.equal(leafAclState.rules.some(r => r.sid === codexSid), false, 'Private leaf must not inherit CodexSandboxUsers');
+      }
+      for (const interDir of [missingMidDir, missingDshHome]) {
+        const interAcl = inspectDirAcl(interDir);
+        assert.equal(interAcl.protected, false, `Intermediate parent ${path.basename(interDir)} must keep normal inheritance`);
+        assert.equal(
+          interAcl.rules.some(r => r.sid === 'S-1-5-32-545' && r.inherited && r.type === 'Allow'),
+          true,
+          `Intermediate parent ${path.basename(interDir)} must still inherit BUILTIN\\Users from parent`,
+        );
+      }
+
+      // (2) Pre-existing broad-permission directory MUST still fail closed even with createPrivateAcl: true (never silent ACL mutation)
+      const existingBroadHome = path.join(e2eBase, 'item1-existing-broad');
+      const existingBroadLeaf = path.join(existingBroadHome, 'dsh-computer-use-win');
+      mkdirSync(existingBroadLeaf, { recursive: true });
+      makePrivateTemp(existingBroadHome);
+      execFileSync('icacls.exe', [existingBroadHome, '/grant', '*S-1-5-32-545:(OI)(CI)(R)'], { windowsHide: true });
+      if (codexSid && /^S-1-5-21-[0-9-]+$/.test(codexSid)) {
+        execFileSync('icacls.exe', [existingBroadHome, '/grant', `*${codexSid}:(OI)(CI)(RX)`], { windowsHide: true });
+      }
+      assert.equal(runAclCheck(existingBroadLeaf).ok, false, 'Pre-existing broad leaf must fail ACL check beforehand');
+      process.env.DSH_HOME = existingBroadHome;
+      await assert.rejects(
+        installExtensionHost({ pluginRoot: repoRoot, native: false, browsers: [], createPrivateAcl: true }),
+        /private NTFS/i,
+        'Pre-existing broad directory must remain fail-closed even when createPrivateAcl: true',
+      );
+      const existingAfter = inspectDirAcl(existingBroadLeaf);
+      assert.equal(existingAfter.protected, false, 'installExtensionHost must never silently mutate pre-existing directory protection');
+      assert.equal(
+        existingAfter.rules.some(r => r.sid === 'S-1-5-32-545' && r.inherited && r.type === 'Allow'),
+        true,
+        'Pre-existing directory inherited BUILTIN\\Users ACE must stay untouched',
+      );
+      assert.equal(runAclCheck(existingBroadLeaf).ok, false, 'Pre-existing broad directory must still fail ACL check after rejected install');
+
+      // (3) resetExtensionStorageAcl: guardrails + scoped controlled-subtree reset + post-reset installExtensionHost pass
+      await assert.rejects(
+        resetExtensionStorageAcl({ pluginRoot: repoRoot, localAppData: existingBroadHome }),
+        err => err.code === 'WCU_ACL_RESET_CONFIRMATION_REQUIRED',
+        'Omitting confirmExplicit must throw WCU_ACL_RESET_CONFIRMATION_REQUIRED',
+      );
+      await assert.rejects(
+        resetExtensionStorageAcl({ pluginRoot: repoRoot, localAppData: existingBroadHome, confirmExplicit: false }),
+        err => err.code === 'WCU_ACL_RESET_CONFIRMATION_REQUIRED',
+        'confirmExplicit: false must throw WCU_ACL_RESET_CONFIRMATION_REQUIRED',
+      );
+
+      // Target root is a junction -> throws ELOOP
+      const resetJuncHome = path.join(e2eBase, 'item1-reset-junc-home');
+      const resetJuncTarget = path.join(e2eBase, 'item1-reset-junc-target');
+      mkdirSync(resetJuncHome, { recursive: true });
+      mkdirSync(resetJuncTarget, { recursive: true });
+      makePrivateTemp(resetJuncHome);
+      makePrivateTemp(resetJuncTarget);
+      symlinkSync(resetJuncTarget, path.join(resetJuncHome, 'dsh-computer-use-win'), 'junction');
+      await assert.rejects(
+        resetExtensionStorageAcl({
+          pluginRoot: repoRoot,
+          confirmExplicit: true,
+          env: { ...process.env, DSH_HOME: resetJuncHome, LOCALAPPDATA: e2eFakeLocal },
+        }),
+        err => err.code === 'ELOOP',
+        'resetExtensionStorageAcl must throw ELOOP when root is a junction (DSH_HOME)',
+      );
+      await assert.rejects(
+        resetExtensionStorageAcl({
+          pluginRoot: repoRoot,
+          localAppData: resetJuncHome,
+          confirmExplicit: true,
+        }),
+        err => err.code === 'ELOOP',
+        'resetExtensionStorageAcl must throw ELOOP when root is a junction (localAppData)',
+      );
+
+      // Sensitive directory (LOCALAPPDATA itself, isolated via synthetic env so real LOCALAPPDATA is untouched) -> WCU_ACL_RESET_UNSAFE_PATH
+      const syntheticProtectedParent = path.join(e2eBase, 'item1-synthetic-protected');
+      const syntheticLocalAppData = path.join(syntheticProtectedParent, 'dsh-computer-use-win');
+      mkdirSync(syntheticLocalAppData, { recursive: true });
+      makePrivateTemp(syntheticProtectedParent);
+      await assert.rejects(
+        resetExtensionStorageAcl({
+          pluginRoot: repoRoot,
+          confirmExplicit: true,
+          env: { ...process.env, DSH_HOME: syntheticProtectedParent, LOCALAPPDATA: syntheticLocalAppData },
+        }),
+        err => err.code === 'WCU_ACL_RESET_UNSAFE_PATH',
+        'resetExtensionStorageAcl must refuse LOCALAPPDATA itself with WCU_ACL_RESET_UNSAFE_PATH',
+      );
+      const psUnsafeRes = spawnSync(
+        powershell,
+        [
+          '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass',
+          '-File', initAclScriptPath, '-Mode', 'ResetExisting', '-ConfirmExplicit', '-Root', syntheticLocalAppData,
+        ],
+        { windowsHide: true, encoding: 'utf8', env: { ...process.env, LOCALAPPDATA: syntheticLocalAppData } },
+      );
+      assert.notEqual(psUnsafeRes.status, 0, 'init-extension-storage.ps1 must also reject LOCALAPPDATA itself');
+      assert.match(String(psUnsafeRes.stderr || ''), /\[WCU-ACL-UNSAFE-PATH\]/);
+
+      // Red-team P1-2: Temporary Desktop directory must be refused with [WCU-ACL-UNSAFE-PATH] without altering DACL
+      const tmpDesktopDir = path.join(e2eBase, 'Desktop');
+      mkdirSync(tmpDesktopDir, { recursive: true });
+      makePrivateTemp(tmpDesktopDir);
+      execFileSync('icacls.exe', [tmpDesktopDir, '/grant', '*S-1-5-32-545:(OI)(CI)(R)'], { windowsHide: true });
+      const desktopAclBefore = inspectDirAcl(tmpDesktopDir);
+      const psDesktopRes = spawnSync(
+        powershell,
+        [
+          '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass',
+          '-File', initAclScriptPath, '-Mode', 'ResetExisting', '-ConfirmExplicit', '-Root', tmpDesktopDir,
+        ],
+        { windowsHide: true, encoding: 'utf8', env: { ...process.env, USERPROFILE: e2eBase } },
+      );
+      assert.notEqual(psDesktopRes.status, 0, 'init-extension-storage.ps1 MUST refuse temporary Desktop directory');
+      assert.match(String(psDesktopRes.stderr || ''), /\[WCU-ACL-UNSAFE-PATH\]/);
+      assert.deepEqual(inspectDirAcl(tmpDesktopDir), desktopAclBefore, 'Refused Desktop directory DACL must remain completely unchanged');
+
+      // Red-team P1-3: Ancestor junction rejection stderr must NOT leak username or raw drive paths
+      const initAncTarget = path.join(e2eBase, 'item1-init-anc-target');
+      const initAncJunc = path.join(e2eBase, 'item1-init-anc-junc');
+      mkdirSync(initAncTarget, { recursive: true });
+      makePrivateTemp(initAncTarget);
+      symlinkSync(initAncTarget, initAncJunc, 'junction');
+      const psAncRes = spawnSync(
+        powershell,
+        [
+          '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass',
+          '-File', initAclScriptPath, '-Mode', 'CreatePrivate', '-Root', path.join(initAncJunc, 'dsh-computer-use-win'),
+        ],
+        { windowsHide: true, encoding: 'utf8' },
+      );
+      assert.notEqual(psAncRes.status, 0, 'init-extension-storage.ps1 MUST reject ancestor junction');
+      const psAncStderr = String(psAncRes.stderr || '');
+      assert.match(psAncStderr, /Reparse point is not allowed on ancestor \[WCU-ACL-REPARSE-DENIED\]\./);
+      assert.equal(/[A-Za-z]:\\/.test(psAncStderr), false, `Ancestor rejection stderr must not leak raw drive path: ${psAncStderr}`);
+      assert.equal(psAncStderr.includes('item1-init-anc-junc'), false, `Ancestor rejection stderr must not leak folder names: ${psAncStderr}`);
+      const curUsername = os.userInfo().username;
+      if (curUsername && curUsername.length >= 3) {
+        assert.equal(psAncStderr.toLowerCase().includes(curUsername.toLowerCase()), false, `Ancestor rejection stderr must not leak username: ${psAncStderr}`);
+      }
+
+      // Red-team P3: ResetExisting on missing directory must report [WCU-ACL-UNSAFE-PATH] (not [WCU-ACL-REPARSE-DENIED])
+      const missingResetRoot = path.join(e2eBase, 'item1-missing-reset-parent', 'dsh-computer-use-win');
+      const psMissingRes = spawnSync(
+        powershell,
+        [
+          '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass',
+          '-File', initAclScriptPath, '-Mode', 'ResetExisting', '-ConfirmExplicit', '-Root', missingResetRoot,
+        ],
+        { windowsHide: true, encoding: 'utf8' },
+      );
+      assert.notEqual(psMissingRes.status, 0, 'ResetExisting on missing directory must fail');
+      assert.match(String(psMissingRes.stderr || ''), /\[WCU-ACL-UNSAFE-PATH\]/);
+      assert.doesNotMatch(String(psMissingRes.stderr || ''), /\[WCU-ACL-REPARSE-DENIED\]/);
+
+      // Red-team P1-3: createBrowserExtensionHandler POST setupError must be redacted (zero raw path/username/SID)
+      {
+        const handler = createBrowserExtensionHandler({
+          allowed: () => true,
+          stateFile: path.join(e2eBase, 'no-such-state.json'),
+          localAppData: e2eFakeLocal,
+          browsers: () => [],
+          reg: async () => ({ stdout: '' }),
+          inWsl: false,
+          setup: async () => {
+            throw new Error('Blocked on C:\\Users\\SecretBob\\AppData\\Local\\dsh-computer-use-win owned by S-1-5-21-111222333-444555666-777888999-1009 [WCU-ACL].');
+          },
+        });
+        let capturedStatus = 0;
+        let capturedBody = '';
+        await handler(
+          { method: 'POST', url: '/dsh-computer-use-win/api/browser-extension', headers: { 'x-wcu-request': '1', host: '127.0.0.1:8080' }, socket: { remoteAddress: '127.0.0.1' } },
+          {
+            writeHead(status) { capturedStatus = status; },
+            end(chunk) { capturedBody += String(chunk || ''); },
+          },
+        );
+        assert.equal(capturedStatus, 200);
+        const parsedSetupResp = JSON.parse(capturedBody);
+        assert.ok(typeof parsedSetupResp.setupError === 'string' && parsedSetupResp.setupError.length > 0);
+        assert.equal(parsedSetupResp.setupError.includes('SecretBob'), false, `setupError must redact username/path: ${parsedSetupResp.setupError}`);
+        assert.equal(parsedSetupResp.setupError.includes('S-1-5-21-111222333'), false, `setupError must redact account SID: ${parsedSetupResp.setupError}`);
+      }
+
+      // Red-team P2-5: Child junction inside browser-host must fail BEFORE mutating root ACL (AreAccessRulesProtected unchanged)
+      const hostSubJuncParent = path.join(e2eBase, 'item1-host-subjunc-parent');
+      const hostSubJuncRoot = path.join(hostSubJuncParent, 'dsh-computer-use-win');
+      const hostSubDir = path.join(hostSubJuncRoot, 'browser-host');
+      mkdirSync(hostSubDir, { recursive: true });
+      makePrivateTemp(hostSubJuncParent);
+      execFileSync('icacls.exe', [hostSubJuncParent, '/grant', '*S-1-5-32-545:(OI)(CI)(R)'], { windowsHide: true });
+      symlinkSync(outsideTargetDir, path.join(hostSubDir, 'nested-host-link'), 'junction');
+      const hostSubRootAclBefore = inspectDirAcl(hostSubJuncRoot);
+      assert.equal(hostSubRootAclBefore.protected, false, 'Pre-condition: root must start with AreAccessRulesProtected === false');
+      const psHostSubJuncRes = spawnSync(
+        powershell,
+        [
+          '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass',
+          '-File', initAclScriptPath, '-Mode', 'ResetExisting', '-ConfirmExplicit', '-Root', hostSubJuncRoot,
+        ],
+        { windowsHide: true, encoding: 'utf8' },
+      );
+      assert.notEqual(psHostSubJuncRes.status, 0, 'ResetExisting must reject child junction inside browser-host');
+      assert.match(String(psHostSubJuncRes.stderr || ''), /\[WCU-ACL-REPARSE-DENIED\]/);
+      const hostSubRootAclAfter = inspectDirAcl(hostSubJuncRoot);
+      assert.equal(hostSubRootAclAfter.protected, false, 'Root AreAccessRulesProtected must NOT be mutated when browser-host preflight rejects a child junction');
+
+      // Child junction inside browser-extension-firefox -> throws ELOOP
+      const fxSubJuncHome = path.join(e2eBase, 'item1-fx-subjunc-home');
+      const fxSubJuncRoot = path.join(fxSubJuncHome, 'dsh-computer-use-win');
+      const fxSubDir = path.join(fxSubJuncRoot, 'browser-extension-firefox');
+      mkdirSync(fxSubDir, { recursive: true });
+      makePrivateTemp(fxSubJuncHome);
+      symlinkSync(outsideTargetDir, path.join(fxSubDir, 'nested-link'), 'junction');
+      await assert.rejects(
+        resetExtensionStorageAcl({
+          pluginRoot: repoRoot,
+          localAppData: fxSubJuncHome,
+          confirmExplicit: true,
+        }),
+        err => err.code === 'ELOOP',
+        'resetExtensionStorageAcl must throw ELOOP when browser-extension-firefox contains a child junction',
+      );
+
+      // Dirty root + dirty controlled subtrees (browser-host / browser-extension / browser-extension-firefox)
+      // + unknown sibling directory -> reset succeeds, controlled subtrees pass check-extension-storage.ps1,
+      // unknown sibling ACL & parent ACL stay untouched, and subsequent installExtensionHost succeeds.
+      const dirtyResetHome = path.join(e2eBase, 'item1-dirty-reset-home');
+      const dirtyResetRoot = path.join(dirtyResetHome, 'dsh-computer-use-win');
+      const dirtyHostDir = path.join(dirtyResetRoot, 'browser-host');
+      const dirtyExtDir = path.join(dirtyResetRoot, 'browser-extension');
+      const dirtyFxDir = path.join(dirtyResetRoot, 'browser-extension-firefox');
+      const unknownSiblingDir = path.join(dirtyResetRoot, 'custom-user-sibling');
+      for (const dir of [dirtyHostDir, dirtyExtDir, dirtyFxDir, unknownSiblingDir]) {
+        mkdirSync(dir, { recursive: true });
+      }
+      writeFileSync(path.join(dirtyHostDir, 'stale-host.txt'), 'host\n');
+      writeFileSync(path.join(dirtyExtDir, 'stale-ext.txt'), 'ext\n');
+      writeFileSync(path.join(dirtyFxDir, 'stale-fx.txt'), 'fx\n');
+      writeFileSync(path.join(unknownSiblingDir, 'keep.txt'), 'sibling\n');
+
+      makePrivateTemp(dirtyResetHome);
+      execFileSync('icacls.exe', [dirtyResetHome, '/grant', '*S-1-5-32-545:(OI)(CI)(R)'], { windowsHide: true });
+      if (codexSid && /^S-1-5-21-[0-9-]+$/.test(codexSid)) {
+        execFileSync('icacls.exe', [dirtyResetHome, '/grant', `*${codexSid}:(OI)(CI)(RX)`], { windowsHide: true });
+      }
+      for (const dirtyTarget of [
+        dirtyResetRoot,
+        dirtyHostDir,
+        path.join(dirtyHostDir, 'stale-host.txt'),
+        dirtyExtDir,
+        path.join(dirtyExtDir, 'stale-ext.txt'),
+        dirtyFxDir,
+        path.join(dirtyFxDir, 'stale-fx.txt'),
+      ]) {
+        execFileSync('icacls.exe', [dirtyTarget, '/grant', '*S-1-1-0:(RX)'], { windowsHide: true });
+      }
+      // Give unknown sibling directory a distinct protected + explicit Everyone Read ACL so we can prove it is never touched
+      execFileSync('icacls.exe', [unknownSiblingDir, '/inheritance:d'], { windowsHide: true });
+      execFileSync('icacls.exe', [unknownSiblingDir, '/grant', '*S-1-1-0:(OI)(CI)(R)'], { windowsHide: true });
+      const siblingAclBefore = inspectDirAcl(unknownSiblingDir);
+      const parentAclBefore = inspectDirAcl(dirtyResetHome);
+
+      assert.equal(runAclCheck(dirtyResetRoot).ok, false, 'Dirty root & controlled subtrees must fail ACL check before reset');
+      process.env.DSH_HOME = dirtyResetHome;
+      process.env.LOCALAPPDATA = e2eFakeLocal;
+      const resetRes = await resetExtensionStorageAcl({ pluginRoot: repoRoot, confirmExplicit: true });
+      assert.equal(resetRes.ok, true);
+      assert.equal(resetRes.reset, true);
+      assert.equal(runAclCheck(dirtyResetRoot).ok, true, 'All controlled subtrees must pass check-extension-storage.ps1 after confirmed reset');
+
+      const siblingAclAfter = inspectDirAcl(unknownSiblingDir);
+      assert.deepEqual(siblingAclAfter, siblingAclBefore, 'Unknown sibling subdirectory ACL must remain completely untouched');
+      const parentAclAfter = inspectDirAcl(dirtyResetHome);
+      assert.deepEqual(parentAclAfter, parentAclBefore, 'Parent directory ACL must remain completely untouched');
+
+      const postResetInstall = await installExtensionHost({ pluginRoot: repoRoot, native: false, browsers: [] });
+      assert.equal(existsSync(postResetInstall.secretFile), true, 'installExtensionHost must pass immediately after confirmed reset');
+      assert.equal(runAclCheck(dirtyResetRoot).ok, true, 'Post-install tree must remain clean under check-extension-storage.ps1');
     } finally {
       if (prevDshHome === undefined) delete process.env.DSH_HOME;
       else process.env.DSH_HOME = prevDshHome;
@@ -1119,6 +1471,7 @@ Write-Output 'ITER4_W05_CLIPBOARD_OK'
 
     summary.rootReparsePointAndAclVerified = true;
     summary.r1P01AncestorJunctionRecursiveAclAtomicStampVerified = true;
+    summary.issue219PrivateInitAndResetVerified = true;
   }
 
   console.log(JSON.stringify({ passed: true, suite: 'v7-iter4-w05-native-acl', ...summary }));

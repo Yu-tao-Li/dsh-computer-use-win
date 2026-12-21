@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import http from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1373,6 +1373,384 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
   } finally {
     srvUi.server.closeAllConnections?.();
     await srvUi.close();
+  }
+}
+
+// 8. Issue #219 Item 1: Real HTTP POST /api/doctor/reset-storage-acl contract & Standalone Web UI inline confirmation flow
+{
+  const aclLocalApp = path.join(scratch, 'LocalAppData-acl-reset');
+  mkdirSync(aclLocalApp, { recursive: true });
+  const aclWebEnv = { ...process.env, LOCALAPPDATA: aclLocalApp, USERPROFILE: scratch, WCU_HARNESS_ID: 'antigravity' };
+  const resetInvocations = [];
+  const srvAcl = await startSettingsWebServer({
+    env: aclWebEnv,
+    idleSeconds: 60,
+    checkAcl: false,
+    resetStorageAcl: async (opts) => {
+      resetInvocations.push(opts);
+      return { ok: true, reset: true };
+    },
+  });
+  try {
+    // 8A. Real HTTP contract on POST /api/doctor/reset-storage-acl
+    const noTokenRes = await rawHttpRequest({
+      port: srvAcl.port,
+      method: 'POST',
+      reqPath: '/api/doctor/reset-storage-acl',
+      headers: { Host: srvAcl.host, Origin: srvAcl.origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json' },
+      body: { confirmed: true },
+    });
+    assert.equal(noTokenRes.status, 401, 'POST /api/doctor/reset-storage-acl without token must return 401');
+
+    const pairRes = await rawHttpRequest({
+      port: srvAcl.port,
+      method: 'POST',
+      reqPath: '/api/pair',
+      headers: { Host: srvAcl.host, Origin: srvAcl.origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json' },
+      body: { pairCode: srvAcl.pairCode },
+    });
+    assert.equal(pairRes.status, 200);
+    const tok = pairRes.json?.token;
+    assert.ok(tok);
+    const authHdrs = {
+      Host: srvAcl.host,
+      Origin: srvAcl.origin,
+      'Sec-Fetch-Site': 'same-origin',
+      'Content-Type': 'application/json',
+      'X-WCU-Token': tok,
+    };
+
+    for (const badBody of [{}, { confirmed: false }, { confirmed: 'true' }]) {
+      const unconf = await rawHttpRequest({
+        port: srvAcl.port,
+        method: 'POST',
+        reqPath: '/api/doctor/reset-storage-acl',
+        headers: authHdrs,
+        body: badBody,
+      });
+      assert.equal(unconf.status, 400, `Missing/non-true confirmed (${JSON.stringify(badBody)}) must return 400`);
+      assert.equal(unconf.json?.code, 'CONFIRMATION_REQUIRED');
+    }
+
+    for (const extraField of ['root', 'path', 'dir', 'target', 'extra']) {
+      const badField = await rawHttpRequest({
+        port: srvAcl.port,
+        method: 'POST',
+        reqPath: '/api/doctor/reset-storage-acl',
+        headers: authHdrs,
+        body: { confirmed: true, [extraField]: 'C:\\Users\\Victim\\AppData\\Local' },
+      });
+      assert.equal(badField.status, 400, `Extra field "${extraField}" must return 400`);
+      assert.equal(badField.json?.code, 'UNSUPPORTED_FIELD');
+    }
+    assert.equal(resetInvocations.length, 0, 'Rejected HTTP requests must never invoke resetStorageAcl');
+
+    const okReset = await rawHttpRequest({
+      port: srvAcl.port,
+      method: 'POST',
+      reqPath: '/api/doctor/reset-storage-acl',
+      headers: authHdrs,
+      body: { confirmed: true },
+    });
+    assert.equal(okReset.status, 200);
+    assert.equal(okReset.json?.ok, true);
+    assert.equal(okReset.json?.reset, true);
+    assert.equal(okReset.json?.doctor?.ok, true, 'Successful reset must return refreshed doctor report');
+    assert.ok(Array.isArray(okReset.json?.doctor?.checks) && okReset.json.doctor.checks.length >= 3);
+    assert.equal(resetInvocations.length, 1);
+    assert.equal(resetInvocations[0]?.confirmExplicit, true);
+  } finally {
+    srvAcl.server.closeAllConnections?.();
+    await srvAcl.close();
+  }
+
+  // 8B. Standalone Web UI interactive ACL reset gating:
+  //     - Renders reset button ONLY for STORAGE_ACL_DENIED (NOT STORAGE_REPARSE_POINT_DENIED)
+  //     - First click opens inline confirmation without sending POST; Cancel closes without POST
+  //     - Confirm click sends POST /api/doctor/reset-storage-acl with X-WCU-Token & { confirmed: true },
+  //       refreshes doctor list, and updates status bar.
+  const uiResetCalls = [];
+  const srvAclUi = await startSettingsWebServer({
+    env: aclWebEnv,
+    idleSeconds: 60,
+    checkAcl: false,
+    resetStorageAcl: async (opts) => {
+      uiResetCalls.push(opts);
+      return { ok: true, reset: true };
+    },
+  });
+  try {
+    const appJs = await rawHttpRequest({ port: srvAclUi.port, reqPath: '/app.js', headers: { Host: srvAclUi.host } });
+    assert.equal(appJs.status, 200);
+
+    const els = new Map();
+    const mkEl = (tag = 'div', id = '') => {
+      const el = {
+        tagName: tag.toUpperCase(),
+        id,
+        className: '',
+        value: '',
+        placeholder: '',
+        checked: false,
+        disabled: false,
+        dataset: {},
+        attrs: new Map(),
+        children: [],
+        listeners: new Map(),
+        classList: {
+          add(cls) { this._set = this._set || new Set(); this._set.add(cls); },
+          remove(cls) { this._set = this._set || new Set(); this._set.delete(cls); },
+          contains(cls) { return Boolean(this._set?.has(cls)); },
+        },
+        setAttribute(k, v) { this.attrs.set(k, String(v)); },
+        getAttribute(k) { return this.attrs.get(k) ?? null; },
+        appendChild(child) {
+          this.children.push(child);
+          if (child.id) els.set(child.id, child);
+          if (this.tagName === 'SELECT' && child.tagName === 'OPTION') {
+            if (child.selected || this.children.length === 1) this.value = child.value;
+          }
+          return child;
+        },
+        addEventListener(ev, fn) { this.listeners.set(ev, fn); },
+        click() { return this.listeners.get('click')?.(); },
+      };
+      Object.defineProperty(el, 'textContent', {
+        get() { return this._tc || ''; },
+        set(v) { this._tc = String(v); if (v === '') this.children = []; },
+      });
+      if (id) els.set(id, el);
+      return el;
+    };
+
+    const findEl = (node, pred) => {
+      if (!node) return null;
+      if (pred(node)) return node;
+      for (const ch of node.children || []) {
+        const hit = findEl(ch, pred);
+        if (hit) return hit;
+      }
+      return null;
+    };
+
+    for (const id of [
+      'page-title', 'page-subtitle', 'harness-badge', 'version-badge',
+      'btn-check-update', 'btn-theme', 'btn-lang', 'btn-shutdown',
+      'pair-box', 'pair-heading', 'pair-hint', 'pair-input', 'btn-pair',
+      'status-bar', 'settings-root',
+      'doctor-title', 'doctor-summary', 'btn-copy-doctor', 'btn-doctor', 'btn-toggle-doctor',
+      'doctor-list', 'doctor-raw-wrap', 'doctor-raw-summary', 'doctor-out',
+      'sec-caps-title', 'sec-caps-tag', 'sec-caps-grid',
+      'browser-lane-title', 'browser-lane-rec', 'browser-lane-note', 'browser-fallback-summary', 'sec-browser-fallback',
+      'sec-work-title', 'sec-work-grid',
+      'sec-takeover-title', 'sec-takeover-tag', 'sec-takeover-main', 'takeover-more-summary', 'sec-takeover-more',
+      'sec-host-extra', 'sec-host-extra-title', 'host-pref-browser', 'host-pref-work', 'host-pref-extra',
+      'sec-recovery-title', 'recovery-hint', 'resume-pid', 'btn-resume-pid', 'btn-resume-all',
+      'save-bar', 'dirty-summary', 'dirty-restart-pill', 'btn-reset', 'btn-save',
+    ]) mkEl('div', id);
+
+    const baseChecks = [
+      { id: 'node_runtime', ok: true, version: '24.15.0', required: '>=22' },
+      { id: 'native_helpers', ok: true, presentCount: 4, expectedCount: 4 },
+      { id: 'standalone_settings', ok: true, exists: true, version: 1 },
+    ];
+    let doctorOverride = {
+      ok: false,
+      packageVersion: '0.7.1',
+      platform: 'win32',
+      harnessNamespace: 'antigravity',
+      checks: [
+        ...baseChecks,
+        {
+          id: 'shared_extension_host',
+          ok: false,
+          status: 'reparse_denied',
+          code: 'STORAGE_REPARSE_POINT_DENIED',
+          ruleHint: { kind: 'reparse_point', target: 'root' },
+          error: 'reparse point',
+        },
+      ],
+    };
+    const resetPostLog = [];
+    const sandbox = {
+      location: { hash: `#pair=${srvAclUi.pairCode}` },
+      history: { replaceState() {} },
+      document: {
+        title: 'Computer Use Win — 设置',
+        documentElement: {
+          lang: 'zh-CN',
+          setAttribute() {},
+          removeAttribute() {},
+        },
+        getElementById: id => els.get(id) || null,
+        createElement: tag => mkEl(tag),
+        createElementNS: (_ns, tag) => mkEl(tag),
+      },
+      fetch: async (url, opts = {}) => {
+        if (url === '/api/doctor/reset-storage-acl') {
+          resetPostLog.push({ method: opts.method || 'GET', headers: opts.headers || {}, body: opts.body });
+        }
+        if (url === '/api/doctor' && doctorOverride) {
+          return { ok: true, status: 200, json: async () => doctorOverride };
+        }
+        const res = await rawHttpRequest({
+          port: srvAclUi.port,
+          method: opts.method || 'GET',
+          reqPath: url,
+          headers: { Host: srvAclUi.host, Origin: srvAclUi.origin, 'Sec-Fetch-Site': 'same-origin', ...(opts.headers || {}) },
+          body: opts.body,
+        });
+        return { ok: res.status >= 200 && res.status < 300, status: res.status, json: async () => res.json };
+      },
+      console,
+    };
+
+    vm.runInNewContext(appJs.text, sandbox);
+    await new Promise(r => setTimeout(r, 150));
+
+    // STORAGE_REPARSE_POINT_DENIED must NOT render reset button
+    const doctorList = els.get('doctor-list');
+    assert.equal(findEl(doctorList, el => el.dataset.wcuAclReset === 'true'), null, 'STORAGE_REPARSE_POINT_DENIED must not render reset button');
+
+    // Switch to STORAGE_ACL_DENIED -> reset button renders
+    doctorOverride = {
+      ok: false,
+      packageVersion: '0.7.1',
+      platform: 'win32',
+      harnessNamespace: 'antigravity',
+      checks: [
+        ...baseChecks,
+        {
+          id: 'shared_extension_host',
+          ok: false,
+          status: 'acl_denied',
+          code: 'STORAGE_ACL_DENIED',
+          ruleHint: {
+            kind: 'allow_rule',
+            ruleSource: 'inherited',
+            target: 'root',
+            principal: 'local group: CodexSandboxUsers',
+            rights: 'ReadAndExecute, Synchronize',
+            unresolvedSid: false,
+          },
+          error: 'acl denied',
+        },
+      ],
+    };
+    await els.get('btn-doctor').listeners.get('click')();
+    const resetBtn = findEl(doctorList, el => el.dataset.wcuAclReset === 'true');
+    assert.ok(resetBtn, 'STORAGE_ACL_DENIED must render reset button');
+    assert.equal(resetBtn.getAttribute('aria-expanded'), 'false');
+    assert.equal(findEl(doctorList, el => el.dataset.wcuAclConfirmBox === 'true'), null, 'Confirm box must stay closed before first click');
+
+    // First click opens inline confirmation WITHOUT sending POST
+    resetBtn.click();
+    assert.equal(resetPostLog.length, 0, 'First click on reset button must NOT send POST');
+    assert.equal(uiResetCalls.length, 0);
+    const confirmBox = findEl(doctorList, el => el.dataset.wcuAclConfirmBox === 'true');
+    assert.ok(confirmBox, 'First click on reset button must expand inline confirmation box');
+    const cancelBtn = findEl(confirmBox, el => el.dataset.wcuAclCancelBtn === 'true');
+    assert.ok(cancelBtn, 'Inline confirmation box must render cancel button');
+
+    // Cancel closes confirmation WITHOUT sending POST
+    cancelBtn.click();
+    assert.equal(findEl(doctorList, el => el.dataset.wcuAclConfirmBox === 'true'), null, 'Cancel must close inline confirmation box');
+    assert.equal(resetPostLog.length, 0, 'Cancel must NOT send POST');
+
+    // Re-open and click Confirm -> sends authenticated POST with { confirmed: true }, refreshes doctor list & status bar
+    findEl(doctorList, el => el.dataset.wcuAclReset === 'true').click();
+    assert.equal(resetPostLog.length, 0);
+    const confirmBtn = findEl(doctorList, el => el.dataset.wcuAclConfirmBtn === 'true');
+    assert.ok(confirmBtn, 'Inline confirmation box must render confirm button');
+    confirmBtn.click();
+    await new Promise(r => setTimeout(r, 150));
+
+    assert.equal(resetPostLog.length, 1, 'Clicking confirm must send exactly one POST /api/doctor/reset-storage-acl');
+    assert.equal(resetPostLog[0].method, 'POST');
+    assert.ok(typeof resetPostLog[0].headers['X-WCU-Token'] === 'string' && resetPostLog[0].headers['X-WCU-Token'].length >= 64, 'POST must include X-WCU-Token');
+    assert.deepEqual(JSON.parse(resetPostLog[0].body), { confirmed: true });
+    assert.equal(uiResetCalls.length, 1, 'Server must invoke injected resetStorageAcl once');
+    assert.equal(findEl(doctorList, el => el.dataset.wcuAclReset === 'true'), null, 'Refreshed healthy doctor list must remove reset button');
+    assert.equal(findEl(doctorList, el => el.dataset.wcuAclConfirmBox === 'true'), null, 'Refreshed healthy doctor list must close confirm box');
+    assert.equal(els.get('status-bar').textContent, '已收紧 CUWin 数据目录权限并重新检查。');
+  } finally {
+    srvAclUi.server.closeAllConnections?.();
+    await srvAclUi.close();
+  }
+
+  // 8C. Issue #219 red-team P1-1:
+  //     - Legitimate migrated %USERPROFILE%\.dsh -> <migrated> junction must NOT false-positive
+  //       as STORAGE_REPARSE_POINT_DENIED in runStandaloneDoctorAsync / runStandaloneDoctor.
+  //     - Leaf .dsh\dsh-computer-use-win itself being a junction MUST be blocked as
+  //       STORAGE_REPARSE_POINT_DENIED with ruleHint { kind: 'reparse_point', target: 'root' }.
+  if (process.platform === 'win32') {
+    const { writeFileSync } = await import('node:fs');
+    const migratedBase = path.join(scratch, 'migrated-dsh-junction-case');
+    const migratedHome = path.join(migratedBase, 'user-profile');
+    const migratedTarget = path.join(migratedBase, 'd-drive-dsh-data');
+    const migratedExtRoot = path.join(migratedTarget, 'dsh-computer-use-win');
+    const migratedHostDir = path.join(migratedExtRoot, 'browser-host');
+    const migratedEmptyLocal = path.join(migratedBase, 'empty-local');
+    mkdirSync(migratedHome, { recursive: true });
+    mkdirSync(migratedHostDir, { recursive: true });
+    mkdirSync(migratedEmptyLocal, { recursive: true });
+    makePrivateTemp(migratedTarget);
+    writeFileSync(path.join(migratedHostDir, 'host-config.json'), '{}\n', 'utf8');
+    symlinkSync(migratedTarget, path.join(migratedHome, '.dsh'), 'junction');
+
+    const migratedEnv = {
+      ...process.env,
+      USERPROFILE: migratedHome,
+      LOCALAPPDATA: migratedEmptyLocal,
+      WCU_HARNESS_ID: 'antigravity',
+    };
+    delete migratedEnv.DSH_HOME;
+
+    const migratedAsyncDoc = await runStandaloneDoctorAsync({ env: migratedEnv });
+    const migratedAsyncExt = migratedAsyncDoc.checks.find(c => c.id === 'shared_extension_host');
+    assert.notEqual(
+      migratedAsyncExt?.code,
+      'STORAGE_REPARSE_POINT_DENIED',
+      'Legitimate %USERPROFILE%\\.dsh -> <migrated> junction must not false-positive as STORAGE_REPARSE_POINT_DENIED',
+    );
+    assert.equal(migratedAsyncExt?.ok, true, `Expected healthy migrated extension host, got: ${JSON.stringify(migratedAsyncExt)}`);
+    assert.equal(migratedAsyncExt?.status, 'present');
+
+    const migratedSyncDoc = runStandaloneDoctor({ env: migratedEnv });
+    const migratedSyncExt = migratedSyncDoc.checks.find(c => c.id === 'shared_extension_host');
+    assert.notEqual(migratedSyncExt?.code, 'STORAGE_REPARSE_POINT_DENIED');
+    assert.equal(migratedSyncExt?.ok, true);
+
+    const leafJuncBase = path.join(scratch, 'leaf-dsh-junction-case');
+    const leafJuncHome = path.join(leafJuncBase, 'user-profile');
+    const leafJuncDshDir = path.join(leafJuncHome, '.dsh');
+    const leafJuncTarget = path.join(leafJuncBase, 'leaf-target');
+    const leafJuncEmptyLocal = path.join(leafJuncBase, 'empty-local');
+    mkdirSync(leafJuncDshDir, { recursive: true });
+    mkdirSync(leafJuncTarget, { recursive: true });
+    mkdirSync(leafJuncEmptyLocal, { recursive: true });
+    makePrivateTemp(leafJuncDshDir);
+    makePrivateTemp(leafJuncTarget);
+    symlinkSync(leafJuncTarget, path.join(leafJuncDshDir, 'dsh-computer-use-win'), 'junction');
+
+    const leafJuncEnv = {
+      ...process.env,
+      USERPROFILE: leafJuncHome,
+      LOCALAPPDATA: leafJuncEmptyLocal,
+      WCU_HARNESS_ID: 'antigravity',
+    };
+    delete leafJuncEnv.DSH_HOME;
+
+    for (const leafDoc of [
+      await runStandaloneDoctorAsync({ env: leafJuncEnv }),
+      runStandaloneDoctor({ env: leafJuncEnv }),
+    ]) {
+      assert.equal(leafDoc.ok, false, 'Leaf .dsh\\dsh-computer-use-win junction must fail standalone doctor');
+      const leafExt = leafDoc.checks.find(c => c.id === 'shared_extension_host');
+      assert.equal(leafExt?.ok, false);
+      assert.equal(leafExt?.code, 'STORAGE_REPARSE_POINT_DENIED');
+      assert.deepEqual(leafExt?.ruleHint, { kind: 'reparse_point', target: 'root' });
+    }
   }
 }
 

@@ -507,7 +507,7 @@ window.__ModuleLoader__.load({
           let aclNote='';
           const hint=layer.facts?.storageAcl?.ruleHint;
           if(hint&&typeof hint==='object'){
-            const safeTarget=typeof hint.target==='string'&&/^(?:root|ancestor|browser-host|browser-extension)(?:\\[A-Za-z0-9._-]{1,64}){0,4}$/i.test(hint.target)?hint.target:'root';
+            const safeTarget=typeof hint.target==='string'&&/^(?:root|ancestor|browser-host|browser-extension|browser-extension-firefox)(?:\\[A-Za-z0-9._-]{1,64}){0,4}$/i.test(hint.target)?hint.target:'root';
             const safePrincipal=typeof hint.principal==='string'&&/^(?:Everyone|Network|Interactive|Service|Anonymous|Authenticated Users|BUILTIN\\Users|BUILTIN\\Guests|local group: CodexSandboxUsers|local group SID|account SID|unresolved SID|unverified SID)$/.test(hint.principal)
               ?hint.principal
               :(hint.unresolvedSid?'unresolved SID':'account SID');
@@ -577,7 +577,7 @@ window.__ModuleLoader__.load({
     }
     const css=`
       [data-wincu-settings]{--wcu-card:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-2,Canvas));--wcu-card-stroke:var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l4,rgba(128,128,128,.34)));--wcu-card-edge:color-mix(in srgb,var(--wcu-card-stroke) 64%,transparent);--wcu-card-shadow:0 1px 2px rgba(15,23,42,.04);--wcu-sunken:var(--dsw-alias-bg-module-platform,color-mix(in srgb,var(--wcu-fg) 4%,var(--wcu-card)));--wcu-control:var(--dsw-alias-bg-layer-1,Canvas);--wcu-fg:var(--dsw-alias-label-primary,CanvasText);--wcu-muted:var(--dsw-alias-label-secondary,#61666b);--wcu-subtle:var(--dsw-alias-label-tertiary,#81858c);--wcu-line:var(--dsw-alias-border-l2,rgba(128,128,128,.2));--wcu-soft-line:color-mix(in srgb,var(--wcu-line) 74%,transparent);--wcu-line-strong:var(--dsw-alias-border-l3,rgba(128,128,128,.3));--wcu-art-edge:color-mix(in srgb,var(--wcu-line) 72%,transparent);--wcu-art-hi:rgba(255,255,255,.72);--wcu-hover:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.1));--wcu-accent:var(--dsw-alias-state-business-primary,#4176e6);--wcu-link:var(--dsw-alias-label-link,#2563eb);--wcu-ok:var(--dsw-alias-state-success-primary,#156f40);--wcu-warn:var(--dsw-alias-state-warning-primary,#8a4b00);--wcu-err:var(--dsw-alias-state-error-primary,#b92b2b);--wcu-primary:var(--dsw-alias-button-primary-fill,#0f1115);--wcu-primary-fg:var(--dsw-alias-label-primary-foreground,#fff);--wcu-selected:var(--dsw-static-neutral-bluish-400,#adb2b8);--wcu-tip-bg:var(--dsw-alias-tooltip-bg,#2b2f36);--wcu-tip-fg:#fff;--wcu-upd-btn-bg:#edf4ff;--wcu-upd-btn-hover:#e0ecff;--wcu-upd-btn-fg:#315e9e;--wcu-upd-btn-border:#ccdcf4;color:var(--wcu-fg);font:14px/1.55 var(--dsw-font-family,-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif);max-width:560px;list-style:none;box-sizing:border-box;margin:0;padding:0 0 12px}
-      body[data-ds-dark-theme] [data-wincu-settings]{--wcu-muted:var(--dsw-alias-label-secondary,#c0c1c6);--wcu-subtle:var(--dsw-alias-label-tertiary,#b2b3b9);--wcu-card-edge:rgba(255,255,255,.09);--wcu-card-shadow:0 1px 3px rgba(0,0,0,.26),inset 0 .5px 0 rgba(255,255,255,.045);--wcu-soft-line:rgba(255,255,255,.075);--wcu-art-edge:rgba(255,255,255,.095);--wcu-art-hi:rgba(255,255,255,.05);--wcu-link:var(--dsw-alias-label-link,#71a7ff);--wcu-ok:var(--dsw-alias-state-success-primary,#4ade80);--wcu-warn:var(--dsw-alias-state-warning-primary,#fbbf24);--wcu-err:var(--dsw-alias-state-error-primary,#f87171);--wcu-upd-btn-bg:#303c50;--wcu-upd-btn-hover:#394b66;--wcu-upd-btn-fg:#b2cef7;--wcu-upd-btn-border:#485e7c;}
+      body[data-ds-dark-theme] [data-wincu-settings]{--wcu-muted:var(--dsw-alias-label-secondary,#c0c1c6);--wcu-subtle:var(--dsw-alias-label-tertiary,#b2b3b9);--wcu-card-edge:rgba(255,255,255,.09);--wcu-card-shadow:0 1px 3px rgba(0,0,0,.26),inset 0 .5px 0 rgba(255,255,255,.045);--wcu-soft-line:rgba(255,255,255,.075);--wcu-art-edge:rgba(255,255,255,.095);--wcu-art-hi:rgba(255,255,255,.05);--wcu-link:var(--dsw-alias-label-link,#71a7ff);--wcu-ok:var(--dsw-alias-state-success-primary,#4ade80);--wcu-warn:var(--dsw-alias-state-warning-primary,#fbbf24);--wcu-err:var(--dsw-alias-state-error-primary,#f87171);--wcu-primary:var(--dsw-alias-button-primary-fill,#eceff4);--wcu-primary-fg:var(--dsw-alias-button-primary-text,#111318);--wcu-upd-btn-bg:#303c50;--wcu-upd-btn-hover:#394b66;--wcu-upd-btn-fg:#b2cef7;--wcu-upd-btn-border:#485e7c;}
       [data-wincu-settings] *{box-sizing:border-box}
       [data-wincu-settings] h2{font-size:17px;line-height:1.4;font-weight:600;letter-spacing:-.015em;margin:0}
       [data-wincu-settings] h3{font-size:14.5px;line-height:22px;font-weight:600;letter-spacing:-.01em;margin:0}
@@ -1016,7 +1016,14 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-doctor-badge[data-status=error],[data-wincu-settings] .wcu-doctor-pill[data-status=error]{color:var(--wcu-err)}
       [data-wincu-settings] .wcu-doctor-name{font-size:12.5px;font-weight:600;color:var(--wcu-fg)}
       [data-wincu-settings] .wcu-doctor-detail{margin:3px 0 0;font-size:11.5px;color:var(--wcu-subtle);overflow-wrap:anywhere}
-      [data-wincu-settings] .wcu-doctor-layer-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-left:auto}
+      [data-wincu-settings] .wcu-doctor-layer-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-left:auto;max-width:100%}
+      [data-wincu-settings] .wcu-doctor-layer-actions button{white-space:nowrap;flex:none}
+      [data-wincu-settings] .wcu-doctor-confirm-box{margin-top:8px;padding:8px 10px;border-radius:var(--dsw-radius-sm,8px);border:1px solid var(--wcu-line-strong);background:var(--wcu-control);display:flex;flex-direction:column;gap:7px}
+      [data-wincu-settings] .wcu-doctor-confirm-text{margin:0;font-size:12px;line-height:1.5;color:var(--wcu-fg);overflow-wrap:anywhere}
+      [data-wincu-settings] .wcu-doctor-confirm-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+      [data-wincu-settings] .wcu-doctor-confirm-actions button{white-space:nowrap;flex:none}
+      [data-wincu-settings] .wcu-doctor-confirm-actions button.wcu-doctor-confirm-btn{background:var(--wcu-primary);border-color:transparent;color:var(--wcu-primary-fg);font-weight:500}
+      [data-wincu-settings] .wcu-doctor-confirm-actions button.wcu-doctor-confirm-btn:hover:enabled{opacity:.88}
       [data-wincu-settings] .wcu-tabs{display:flex;align-items:center;gap:4px;margin:6px 0;padding-bottom:6px;border-bottom:.5px solid var(--wcu-line)}
       [data-wincu-settings] .wcu-tab-btn{height:26px;padding:0 10px;border:.5px solid transparent;border-radius:7px;background:transparent;color:var(--wcu-muted);font-size:12px}
       [data-wincu-settings] .wcu-tab-btn[aria-selected=true]{border-color:var(--wcu-line-strong);background:var(--wcu-control);color:var(--wcu-fg);font-weight:600}
@@ -1817,7 +1824,14 @@ window.__ModuleLoader__.load({
       .wcu-doctor-inline .wcu-doctor-badge[data-status=ok],.wcu-sidebar-pane .wcu-doctor-badge[data-status=ok]{color:var(--wcu-ok);border-color:color-mix(in srgb,var(--wcu-ok) 45%,transparent)}
       .wcu-doctor-inline .wcu-doctor-badge[data-status=warn],.wcu-sidebar-pane .wcu-doctor-badge[data-status=warn]{color:var(--wcu-warn);border-color:color-mix(in srgb,var(--wcu-warn) 45%,transparent)}
       .wcu-doctor-inline .wcu-doctor-badge[data-status=error],.wcu-sidebar-pane .wcu-doctor-badge[data-status=error]{color:var(--wcu-err);border-color:color-mix(in srgb,var(--wcu-err) 45%,transparent)}
-      .wcu-doctor-inline .wcu-doctor-layer-actions,.wcu-sidebar-pane .wcu-doctor-layer-actions{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+      .wcu-doctor-inline .wcu-doctor-layer-actions,.wcu-sidebar-pane .wcu-doctor-layer-actions{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;max-width:100%}
+      .wcu-doctor-inline .wcu-doctor-layer-actions button,.wcu-sidebar-pane .wcu-doctor-layer-actions button{white-space:nowrap;flex:none}
+      .wcu-doctor-inline .wcu-doctor-confirm-box,.wcu-sidebar-pane .wcu-doctor-confirm-box{margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l3,rgba(128,128,128,.34));background:var(--dsw-alias-bg-layer-2,color-mix(in srgb,CanvasText 4%,Canvas));display:flex;flex-direction:column;gap:7px}
+      .wcu-doctor-inline .wcu-doctor-confirm-text,.wcu-sidebar-pane .wcu-doctor-confirm-text{margin:0;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-primary,CanvasText);overflow-wrap:anywhere}
+      .wcu-doctor-inline .wcu-doctor-confirm-actions,.wcu-sidebar-pane .wcu-doctor-confirm-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+      .wcu-doctor-inline .wcu-doctor-confirm-actions button,.wcu-sidebar-pane .wcu-doctor-confirm-actions button{white-space:nowrap;flex:none}
+      .wcu-doctor-inline button.wcu-doctor-confirm-btn,.wcu-sidebar-pane button.wcu-doctor-confirm-btn{background:var(--dsw-alias-button-primary-fill,#0f1115);border-color:transparent;color:var(--dsw-alias-label-primary-foreground,#fff);font-weight:500}
+      body[data-ds-dark-theme] .wcu-doctor-inline button.wcu-doctor-confirm-btn,body[data-ds-dark-theme] .wcu-sidebar-pane button.wcu-doctor-confirm-btn{background:var(--dsw-alias-button-primary-fill,#eceff4);color:var(--dsw-alias-label-primary-foreground,#111318)}
       .wcu-doctor-inline .wcu-doctor-detail,.wcu-sidebar-pane .wcu-doctor-detail{margin:4px 0 0;font-size:12px;color:var(--dsw-alias-label-secondary,#61666b)}
       .wcu-doctor-inline button:focus-visible,.wcu-sidebar-pane button:focus-visible,dialog.wcu-dialog.wcu-wf-dialog button:focus-visible,dialog.wcu-dialog.wcu-wf-dialog .wcu-control:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4176e6);outline-offset:2px}
       .wcu-doctor-inline .wcu-doctor-wsl2,.wcu-sidebar-pane .wcu-doctor-wsl2{margin-top:8px;padding:7px 9px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.28))}
@@ -2696,6 +2710,7 @@ window.__ModuleLoader__.load({
       const [fixing,setFixing]=React.useState('');
       const [fixError,setFixError]=React.useState('');
       const [guidanceNote,setGuidanceNote]=React.useState('');
+      const [pendingConfirmFix,setPendingConfirmFix]=React.useState(null);
       const [extActionKind,setExtActionKind]=React.useState('');
       const [summaryCopied,setSummaryCopied]=React.useState(false);
       const [wslSnippetCopied,setWslSnippetCopied]=React.useState(false);
@@ -2713,7 +2728,7 @@ window.__ModuleLoader__.load({
       const load=React.useCallback(async(fresh=false,keepClosed=false)=>{
         if(typeof fetch!=='function'){if(!initialReport)setLoadError('unsupported');return;}
         const seq=++doctorSeqRef.current;
-        setLoading(true);setFixError('');setGuidanceNote('');
+        setLoading(true);setFixError('');setGuidanceNote('');setPendingConfirmFix(null);
         try{
           const url=fresh?DOCTOR_ROUTE+'?fresh=1':DOCTOR_ROUTE;
           const {status,ok,data}=await requestJson(url,{headers:{'x-wcu-request':'1'},timeoutMs:15000});
@@ -2800,6 +2815,7 @@ window.__ModuleLoader__.load({
       const issueSummaryText=fill(t('doctorSummaryIssues'),{ok:counts.ok,warn:counts.warn+(wsl2&&wsl2HasIssue&&wsl2.status==='warn'?1:0),error:counts.error+(wsl2&&wsl2.status==='error'?1:0)});
       const recheck=()=>{
         if(loading||fixing)return;
+        setPendingConfirmFix(null);
         onRecheck?.();
         void load(true,panelOpenPref!=='open'&&!hasDoctorIssues(report));
       };
@@ -2984,9 +3000,15 @@ window.__ModuleLoader__.load({
           if(doctorSeqRef.current===seq)setFixing('');
         }
       };
-      const runFix=async layer=>{
-        const action=layer?.fix?.action;
+      const runFix=async(layer,fix=layer?.fix,{confirmed=false}={})=>{
+        const action=fix?.action;
         if(!action)return;
+        if(fix?.requiresConfirm&&!confirmed){
+          setFixError('');setGuidanceNote('');
+          setPendingConfirmFix({layerId:layer.id,layerIndex:layer.index,fix});
+          return;
+        }
+        if(!confirmed)setPendingConfirmFix(null);
         if(action==='open_extension_guide'){
           if(liveExtensionActions&&typeof fetch==='function'){
             await invokeLiveExtensionAction('open_extension_guide',layer);
@@ -3021,13 +3043,16 @@ window.__ModuleLoader__.load({
         const seq=++doctorSeqRef.current;
         setFixing(action);setFixError('');setGuidanceNote('');
         try{
-          const {ok,data}=await requestJson(DOCTOR_ROUTE,{method:'POST',body:{op:'fix',action,layer:layer.index},headers:{'x-wcu-request':'1'},timeoutMs:30000});
+          const body={op:'fix',action,layer:layer.index};
+          if(confirmed)body.confirmed=true;
+          const {ok,data}=await requestJson(DOCTOR_ROUTE,{method:'POST',body,headers:{'x-wcu-request':'1'},timeoutMs:30000});
           if(doctorSeqRef.current!==seq)return;
+          setPendingConfirmFix(null);
           const isEnUi=t('extensionStoreHl')==='en';
           const pickMsg=obj=>String((isEnUi?(obj?.messageEn||obj?.message):(obj?.message||obj?.messageEn))||obj?.guidance||'').trim();
-          if(ok&&Array.isArray(data?.layers)&&data.layers.length){
+          if(Array.isArray(data?.layers)&&data.layers.length){
             setReport(data);
-            if(data.ok&&!compact&&!initialReport&&!hasDoctorIssues(data)){panelOpenPrefRef.current='open';setPanelOpenPref('open');setShowAll(false);}
+            if(ok&&data.ok&&!compact&&!initialReport&&!hasDoctorIssues(data)){panelOpenPrefRef.current='open';setPanelOpenPref('open');setShowAll(false);}
           }
           if(ok&&data?.ok){
             if(data.clientActionRequired||data.degraded){
@@ -3035,16 +3060,27 @@ window.__ModuleLoader__.load({
             }else if(data.fixed===false){
               const detailMsg=pickMsg(data);
               setFixError(detailMsg||fill(t('doctorFixFailed'),{code:String(data.error||'ERROR')}));
+            }else if(action==='reset_storage_acl'){
+              setGuidanceNote(t('doctorResetStorageAclDone'));
             }
           }else{
             const detailMsg=pickMsg(data);
             setFixError(detailMsg||fill(t('doctorFixFailed'),{code:String(data?.error||'ERROR')}));
           }
         }catch{
-          if(doctorSeqRef.current===seq)setFixError(fill(t('doctorFixFailed'),{code:'NETWORK_ERROR'}));
+          if(doctorSeqRef.current===seq){setPendingConfirmFix(null);setFixError(fill(t('doctorFixFailed'),{code:'NETWORK_ERROR'}));}
         }finally{
           if(doctorSeqRef.current===seq)setFixing('');
         }
+      };
+      const requestFix=(layer,fix)=>{
+        if(!fix?.action)return;
+        if(fix.requiresConfirm){
+          setFixError('');setGuidanceNote('');
+          setPendingConfirmFix({layerId:layer.id,layerIndex:layer.index,fix});
+          return;
+        }
+        void runFix(layer,fix);
       };
       const copySummary=async()=>{
         const ok=await copyPlainText(buildTroubleshootSummary({doctorReport:report}));
@@ -3065,8 +3101,16 @@ window.__ModuleLoader__.load({
         return '';
       };
       const fixLabelFor=labelKey=>{
-        const known={doctorRestoreControlDir:1,doctorRestartBridge:1,doctorFixNativeHost:1,doctorRegisterCustom:1,doctorOpenExtGuide:1,doctorOpenStore:1,doctorUpgradeExt:1,doctorEvictDeadBrowser:1,doctorProbeTarget:1};
+        const known={doctorRestoreControlDir:1,doctorRestartBridge:1,doctorFixNativeHost:1,doctorResetStorageAcl:1,doctorRegisterCustom:1,doctorOpenExtGuide:1,doctorOpenStore:1,doctorUpgradeExt:1,doctorEvictDeadBrowser:1,doctorProbeTarget:1};
         return known[labelKey]?t(labelKey):t('doctorFixBtn');
+      };
+      const confirmTextFor=confirmKey=>{
+        const known={doctorResetStorageAclConfirm:1,doctorResetStorageAclConfirmUnresolved:1};
+        return known[confirmKey]?t(confirmKey):t('doctorResetStorageAclConfirm');
+      };
+      const confirmBtnFor=btnKey=>{
+        const known={doctorResetStorageAclConfirmBtn:1};
+        return known[btnKey]?t(btnKey):t('doctorResetStorageAclConfirmBtn');
       };
       const kvSep=t('kvSep');
       const wsl2Meta=wsl2?(DOCTOR_STATUS_META[wsl2.status]??DOCTOR_STATUS_META.ok):null;
@@ -3088,9 +3132,10 @@ window.__ModuleLoader__.load({
           h('div',{className:'wcu-doctor-tools'},
             actionButton({compact:true,'data-wincu-doctor-copy-summary':true,'data-copied':summaryCopied?'true':undefined,onClick:()=>{void copySummary();}},t(summaryCopied?'copied':'doctorCopySummary')),
             actionButton({compact:true,'data-wincu-doctor-recheck':true,disabled:loading||Boolean(fixing),onClick:recheck},t(loading?'doctorChecking':settings?'recheckConnection':'doctorRecheck')),
-            !compact&&!initialReport&&reportHasIssues&&hiddenHealthyCount>0&&actionButton({compact:true,'data-wincu-doctor-toggle':true,'aria-expanded':showAll,onClick:()=>setShowAll(v=>!v)},t(showAll?'doctorIssuesOnly':'doctorShowAll')),
-            !compact&&!initialReport&&!reportHasIssues&&!showAll&&actionButton({compact:true,'data-wincu-doctor-toggle':true,'aria-expanded':false,onClick:()=>setShowAll(true)},t('doctorShowAll')),
+            !compact&&!initialReport&&reportHasIssues&&hiddenHealthyCount>0&&actionButton({compact:true,'data-wincu-doctor-toggle':true,'aria-expanded':showAll,onClick:()=>{setPendingConfirmFix(null);setShowAll(v=>!v);}},t(showAll?'doctorIssuesOnly':'doctorShowAll')),
+            !compact&&!initialReport&&!reportHasIssues&&!showAll&&actionButton({compact:true,'data-wincu-doctor-toggle':true,'aria-expanded':false,onClick:()=>{setPendingConfirmFix(null);setShowAll(true);}},t('doctorShowAll')),
             !compact&&!initialReport&&actionButton({compact:true,'data-wincu-doctor-close':true,'aria-expanded':true,onClick:()=>{
+              setPendingConfirmFix(null);
               if(reportHasIssues){collapsedSeverityRef.current=doctorSeverity(report);panelOpenPrefRef.current='collapsed';setPanelOpenPref('collapsed');}
               else{collapsedSeverityRef.current=null;panelOpenPrefRef.current=null;setPanelOpenPref(null);setShowAll(false);}
             }},t('doctorCollapse')))),
@@ -3100,14 +3145,23 @@ window.__ModuleLoader__.load({
             const meta=DOCTOR_STATUS_META[displayStatus]??DOCTOR_STATUS_META.ok;
             const askPrompt=askPromptFor(layer.askDshPromptKey);
             const detailText=String(layer.summary||'')+(layer.detail?' · '+layer.detail:'');
+            const activeConfirmFix=pendingConfirmFix&&pendingConfirmFix.layerId===layer.id
+              &&[layer.fix,layer.secondaryFix].find(f=>f&&f.action===pendingConfirmFix.fix?.action&&f.requiresConfirm)
+              ?pendingConfirmFix.fix:null;
             return h('div',{key:layer.id,className:'wcu-doctor-layer','data-wincu-doctor-layer':layer.id,'data-status':displayStatus},
               h('div',{className:'wcu-doctor-layer-row'},
                 h('span',{className:'wcu-doctor-badge','data-status':displayStatus},h('span',{'aria-hidden':true},meta.icon),' ',t(meta.key)),
                 h('span',{className:'wcu-doctor-name'},t(DOCTOR_LAYER_LABEL_KEYS[layer.id]||'doctorLayer1')),
                 h('div',{className:'wcu-doctor-layer-actions'},
-                  layer.fix?.action&&h('button',{type:'button',className:'wcu-small','data-wincu-doctor-fix':layer.fix.action,disabled:Boolean(fixing)||loading,onClick:()=>{void runFix(layer);}},fixing===layer.fix.action?t('doctorFixing'):fixLabelFor(layer.fix.labelKey)),
+                  layer.fix?.action&&h('button',{type:'button',className:'wcu-small','data-wincu-doctor-fix':layer.fix.action,'aria-expanded':layer.fix.requiresConfirm?(activeConfirmFix?.action===layer.fix.action?'true':'false'):undefined,disabled:Boolean(fixing)||loading,onClick:()=>{requestFix(layer,layer.fix);}},fixing===layer.fix.action?t('doctorFixing'):fixLabelFor(layer.fix.labelKey)),
+                  layer.secondaryFix?.action&&h('button',{type:'button',className:'wcu-small','data-wincu-doctor-fix':layer.secondaryFix.action,'aria-expanded':layer.secondaryFix.requiresConfirm?(activeConfirmFix?.action===layer.secondaryFix.action?'true':'false'):undefined,disabled:Boolean(fixing)||loading,onClick:()=>{requestFix(layer,layer.secondaryFix);}},fixing===layer.secondaryFix.action?t('doctorFixing'):fixLabelFor(layer.secondaryFix.labelKey)),
                   askPrompt&&h(CopyLink,{text:askPrompt,label:'doctorAskDshBtn',t,className:'wcu-small','data-wincu-doctor-ask-dsh':layer.id}))),
-              h('p',{className:'wcu-doctor-detail',title:detailText||undefined},detailText));
+              h('p',{className:'wcu-doctor-detail',title:detailText||undefined},detailText),
+              activeConfirmFix&&h('div',{className:'wcu-doctor-confirm-box','data-wincu-doctor-confirm-box':activeConfirmFix.action,role:'group'},
+                h('p',{className:'wcu-doctor-confirm-text'},confirmTextFor(activeConfirmFix.confirmKey)),
+                h('div',{className:'wcu-doctor-confirm-actions'},
+                  h('button',{type:'button',className:'wcu-small wcu-doctor-confirm-btn','data-wincu-doctor-confirm-fix':activeConfirmFix.action,disabled:Boolean(fixing)||loading,onClick:()=>{void runFix(layer,activeConfirmFix,{confirmed:true});}},fixing===activeConfirmFix.action?t('doctorFixing'):confirmBtnFor(activeConfirmFix.confirmBtnKey)),
+                  h('button',{type:'button',className:'wcu-small','data-wincu-doctor-cancel-fix':activeConfirmFix.action,disabled:Boolean(fixing)||loading,onClick:()=>{setPendingConfirmFix(null);}},t('doctorResetStorageAclCancel')))));
           }),
           showWsl2Card&&h('div',{className:'wcu-doctor-wsl2','data-wincu-doctor-wsl2':wsl2.status||'ok','data-status':wsl2.status||'ok','data-networking':wsl2NetMode},
             h('div',{className:'wcu-doctor-layer-row'},

@@ -10,8 +10,10 @@ import { constants as fsConstants, existsSync, lstatSync, readdirSync, realpathS
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { chromiumApplication, chromePlusUserDataDir, isGeckoExecutable } from './browser-detection.mjs';
 import { defaultExtensionPipeName, sharedExtensionDataPath, sharedExtensionDataRoot } from './data-paths.mjs';
+import { makeRedactor } from './redact-core.mjs';
 import { IN_WSL } from './takeover.mjs';
 
 export const HOST_NAME = 'com.dsh.computer_use';
@@ -116,10 +118,11 @@ const FIREFOX_SHARED_FILES = Object.freeze([
 
 const defaultLocalAppData = () => process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
 const defaultAppData = () => process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+const DEFAULT_PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-export function extensionPaths(localAppData) {
-  const base = localAppData ? path.join(localAppData, 'dsh-computer-use-win') : sharedExtensionDataRoot();
-  const installRoot = localAppData ? base : sharedExtensionDataPath();
+export function extensionPaths(localAppData, env = process.env) {
+  const base = localAppData ? path.join(localAppData, 'dsh-computer-use-win') : sharedExtensionDataRoot(env);
+  const installRoot = localAppData ? base : sharedExtensionDataPath(env);
   const installFolder = path.join(installRoot, 'browser-extension');
   const firefoxInstallFolder = path.join(installRoot, 'browser-extension-firefox');
   const host = path.join(base, 'browser-host');
@@ -789,16 +792,149 @@ async function refreshMappedFolder(entries, target, { renameFn = rename, retryDe
   if (entries.has('manifest.json')) await copyEntry('manifest.json');
 }
 
+const PROTECTED_RESET_ENV_VARS = Object.freeze([
+  'USERPROFILE',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'ProgramData',
+  'SystemRoot',
+  'WINDIR',
+  'ProgramFiles',
+  'ProgramFiles(x86)',
+  'TEMP',
+  'TMP',
+]);
+
+function normalizeWinPathForCompare(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return '';
+  let resolved;
+  try {
+    resolved = realpathSync.native(rawPath);
+  } catch {
+    resolved = path.resolve(rawPath);
+  }
+  return /^[A-Za-z]:\\$/.test(resolved) ? resolved.toLowerCase() : resolved.replace(/[\\/]+$/, '').toLowerCase();
+}
+
+function assertSafeResetTargetPath(targetPath, env = process.env) {
+  const fail = (message) => {
+    const err = new Error(message);
+    err.code = 'WCU_ACL_RESET_UNSAFE_PATH';
+    throw err;
+  };
+  if (typeof targetPath !== 'string' || !targetPath.trim()) {
+    fail('Extension storage reset target path is required.');
+  }
+  if (targetPath.startsWith('\\\\') || targetPath.startsWith('//')) {
+    fail(`Refusing UNC or device path for extension storage ACL reset: ${targetPath}`);
+  }
+  if (process.platform === 'win32' && !/^[A-Za-z]:[\\/]/.test(targetPath)) {
+    fail(`Extension storage ACL reset target must be a local drive path: ${targetPath}`);
+  }
+  if (targetPath.includes('..')) {
+    fail(`Refusing relative traversal in extension storage ACL reset target: ${targetPath}`);
+  }
+  const resolved = path.resolve(targetPath);
+  const parsedRoot = path.parse(resolved).root;
+  const trimmed = resolved.replace(/[\\/]+$/, '');
+  if (!trimmed || trimmed.toLowerCase() === parsedRoot.replace(/[\\/]+$/, '').toLowerCase()) {
+    fail(`Refusing drive root for extension storage ACL reset: ${resolved}`);
+  }
+  const cmp = normalizeWinPathForCompare(resolved);
+  const checkProtected = (label, raw) => {
+    const norm = normalizeWinPathForCompare(raw);
+    if (!norm || /^[a-z]:\\$/.test(norm)) return;
+    if (cmp === norm) {
+      fail(`Refusing protected system or profile root (${label}) for extension storage ACL reset: ${resolved}`);
+    }
+  };
+  for (const sourceEnv of env === process.env ? [env] : [env, process.env]) {
+    if (!sourceEnv) continue;
+    for (const varName of PROTECTED_RESET_ENV_VARS) {
+      const envVal = sourceEnv[varName];
+      if (!envVal) continue;
+      checkProtected(varName, envVal);
+    }
+    if (sourceEnv.LOCALAPPDATA) {
+      checkProtected('AppData', path.dirname(path.resolve(sourceEnv.LOCALAPPDATA)));
+    }
+    if (sourceEnv.APPDATA) {
+      checkProtected('AppData', path.dirname(path.resolve(sourceEnv.APPDATA)));
+    }
+    if (sourceEnv.USERPROFILE) {
+      const userProfile = path.resolve(sourceEnv.USERPROFILE);
+      checkProtected('Users', path.dirname(userProfile));
+      checkProtected('AppData', path.join(userProfile, 'AppData'));
+      checkProtected('Desktop', path.join(userProfile, 'Desktop'));
+      checkProtected('Documents', path.join(userProfile, 'Documents'));
+    }
+  }
+  const leaf = path.basename(trimmed).toLowerCase();
+  const realLeaf = path.basename(cmp).toLowerCase();
+  if (leaf !== 'dsh-computer-use-win' || realLeaf !== 'dsh-computer-use-win') {
+    fail(`Refusing unexpected extension storage ACL reset leaf directory: ${resolved}`);
+  }
+  return resolved;
+}
+
+export async function resetExtensionStorageAcl({ pluginRoot, localAppData, confirmExplicit = false, env = process.env } = {}) {
+  if (confirmExplicit !== true) {
+    const err = new Error('Explicit user confirmation (confirmExplicit: true) is required before resetting extension storage ACL.');
+    err.code = 'WCU_ACL_RESET_CONFIRMATION_REQUIRED';
+    throw err;
+  }
+  if (localAppData !== undefined && (typeof localAppData !== 'string' || !localAppData.trim())) {
+    const err = new Error('Invalid localAppData path for extension storage ACL reset.');
+    err.code = 'WCU_ACL_RESET_UNSAFE_PATH';
+    throw err;
+  }
+  if (localAppData === undefined) {
+    const logicalBase = sharedExtensionDataPath(env);
+    if (lstatSync(logicalBase, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      const err = new Error(`Refusing symlink or junction at extension storage root: ${logicalBase}`);
+      err.code = 'ELOOP';
+      throw err;
+    }
+  }
+  const paths = extensionPaths(localAppData, env);
+  if (typeof paths.base !== 'string' || paths.base.startsWith('\\\\') || paths.base.startsWith('//') || (process.platform === 'win32' && !/^[A-Za-z]:[\\/]/.test(paths.base))) {
+    const err = new Error(`Refusing unsafe extension storage root for ACL reset: ${paths.base}`);
+    err.code = 'WCU_ACL_RESET_UNSAFE_PATH';
+    throw err;
+  }
+  assertNoAncestorReparsePoints(paths.base, 'extension storage root');
+  const resolvedRoot = assertSafeResetTargetPath(paths.base, env);
+  if (process.platform !== 'win32') {
+    return { ok: true, reset: false, root: resolvedRoot };
+  }
+  const powershell = powershellExe(env);
+  const initScript = path.join(pluginRoot || DEFAULT_PLUGIN_ROOT, 'scripts', 'init-extension-storage.ps1');
+  await new Promise((resolve, reject) => execFile(
+    powershell,
+    ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', initScript, '-Mode', 'ResetExisting', '-ConfirmExplicit', '-Root', resolvedRoot],
+    { windowsHide: true, timeout: 15000, env },
+    (error, _stdout, stderr) => {
+      if (!error) return resolve();
+      const detail = String(stderr || '').trim() || error.message;
+      const err = new Error(detail);
+      if (detail.includes('[WCU-ACL-OWNER-DENIED]')) err.code = 'WCU_ACL_RESET_OWNER_DENIED';
+      else if (detail.includes('[WCU-ACL-REPARSE-DENIED]')) err.code = 'ELOOP';
+      else if (detail.includes('[WCU-ACL-UNSAFE-PATH]')) err.code = 'WCU_ACL_RESET_UNSAFE_PATH';
+      else if (detail.includes('[WCU-ACL-CONFIRM-REQUIRED]')) err.code = 'WCU_ACL_RESET_CONFIRMATION_REQUIRED';
+      reject(err);
+    },
+  ));
+  return { ok: true, reset: true, root: resolvedRoot };
+}
+
 // Idempotent: unchanged files and registrations are left alone, so running it
 // at every DSH start costs a few file reads and one registry query per
 // browser, all off DSH's main thread.
 export async function installExtensionHost({ pluginRoot, executable = process.execPath, localAppData, hostName = HOST_NAME, ids = extensionIds(),
   firefoxIds = [FIREFOX_EXTENSION_ID],
   browsers = installedBrowsers(), pipe = extensionPipe(), reg = runReg, native = true, allowNodeFallback, compile = compileWithCsc, probe = probeNativeHost,
-  renameFn = rename, retryDelaysMs = DEFENDER_RENAME_DELAYS_MS, forceUtf8HostCmd = false } = {}) {
-  const paths = extensionPaths(localAppData);
-  // Fail closed BEFORE mkdir if any existing ancestor or target root is a symlink/junction.
-  assertNoAncestorReparsePoints(paths.base, 'extension storage root');
+  renameFn = rename, retryDelaysMs = DEFENDER_RENAME_DELAYS_MS, forceUtf8HostCmd = false,
+  createPrivateAcl = (process.platform === 'win32' && localAppData === undefined) } = {}) {
   if (localAppData === undefined) {
     const logicalBase = sharedExtensionDataPath();
     if (lstatSync(logicalBase, { throwIfNoEntry: false })?.isSymbolicLink()) {
@@ -807,7 +943,28 @@ export async function installExtensionHost({ pluginRoot, executable = process.ex
       throw err;
     }
   }
-  await mkdir(paths.base, { recursive: true });
+  const paths = extensionPaths(localAppData);
+  // Fail closed BEFORE mkdir if any existing ancestor or target root is a symlink/junction.
+  assertNoAncestorReparsePoints(paths.base, 'extension storage root');
+  if (createPrivateAcl && process.platform === 'win32' && !existsSync(paths.base)) {
+    const powershell = powershellExe();
+    const initScript = path.join(pluginRoot || DEFAULT_PLUGIN_ROOT, 'scripts', 'init-extension-storage.ps1');
+    await new Promise((resolve, reject) => execFile(
+      powershell,
+      ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', initScript, '-Mode', 'CreatePrivate', '-Root', path.resolve(paths.base)],
+      { windowsHide: true, timeout: 15000 },
+      (error, _stdout, stderr) => {
+        if (!error) return resolve();
+        const detail = String(stderr || '').trim() || error.message;
+        const err = new Error(detail);
+        if (detail.includes('[WCU-ACL-REPARSE-DENIED]')) err.code = 'ELOOP';
+        else if (detail.includes('[WCU-ACL-UNSAFE-PATH]')) err.code = 'WCU_ACL_UNSAFE_PATH';
+        reject(err);
+      },
+    ));
+  } else {
+    await mkdir(paths.base, { recursive: true });
+  }
   if (process.platform === 'win32' && localAppData === undefined) {
     const powershell = powershellExe();
     const check = path.join(pluginRoot, 'scripts', 'check-extension-storage.ps1');
@@ -1400,7 +1557,7 @@ export function createBrowserExtensionHandler({ allowed = () => false, stateFile
     let setupError = null, result;
     if (request.method === 'POST') {
       invalidateInstalledBrowsersCache();
-      try { result = await setup(); } catch (error) { setupError = String(error?.message ?? error).slice(0, 300); }
+      try { result = await setup(); } catch (error) { setupError = makeRedactor()(String(error?.message ?? error)).slice(0, 300); }
     }
     const nativeHostIssue = (result ?? await getSetupResult())?.nativeHostIssue;
     const state = await extensionHostState({ localAppData, hostName, reg, fresh: request.method === 'POST' });
