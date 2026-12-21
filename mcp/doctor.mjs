@@ -2261,8 +2261,8 @@ function evaluateLayer4TargetProbe(raw, _redact, context = {}) {
       detail: isIdleNoTab
         ? idleDetail
         : (isEn
-          ? 'No task tab detected. Open a regular web page in the connected browser, allow the tab when prompted, and refresh.'
-          : '未检测到任务标签页。请在已连接的浏览器中打开普通网页，按提示允许操作该标签页，再刷新。'),
+          ? 'Open a regular web page in the connected browser, allow the tab when prompted, and refresh.'
+          : '请在已连接的浏览器中打开普通网页，按提示允许操作该标签页，再刷新。'),
       facts: { ...facts, idle: isIdleNoTab },
       fix: isIdleNoTab ? null : { action: 'probe_target_page', labelKey: 'doctorProbeTarget' },
       ...(isIdleNoTab ? {} : { askDshPromptKey: 'doctorAskDshTab' }),
@@ -2556,20 +2556,20 @@ function applyCrossLayerGuidance(layers, { isEn = false } = {}) {
       let detail;
       if (layer2.code === 'STORAGE_ACL_DENIED') {
         detail = isEn
-          ? 'Blocked by the data folder permission issue in Step 2. Resolve Step 2 first, then refresh.'
-          : '受第 2 项的数据目录权限问题影响，扩展暂时无法连接。请先处理第 2 项，再刷新。';
+          ? 'Extension connection may be affected by the data folder permission issue in Step 2. Resolve Step 2 first, then refresh.'
+          : '可能受第 2 项的数据目录权限问题影响，扩展暂时无法连接。请先处理第 2 项，再刷新。';
       } else if (layer2.code === 'STORAGE_REPARSE_POINT_DENIED') {
         detail = isEn
-          ? 'Blocked by the folder reparse point (junction/symlink) restriction in Step 2. Resolve Step 2 first, then refresh.'
-          : '受第 2 项的目录重解析点（联接/符号链接）限制影响，扩展暂时无法连接。请先处理第 2 项，再刷新。';
+          ? 'Extension connection may be affected by the folder reparse point (junction/symlink) restriction in Step 2. Resolve Step 2 first, then refresh.'
+          : '可能受第 2 项的目录重解析点（联接/符号链接）限制影响，扩展暂时无法连接。请先处理第 2 项，再刷新。';
       } else if (layer2.code === 'PROBE_FAILED') {
         detail = isEn
-          ? 'Step 2 local connection check failed, which may prevent the extension from connecting. Check Step 2 first, then refresh.'
+          ? 'Step 2 local connection check failed, which may affect extension connection. Check Step 2 first, then refresh.'
           : '第 2 项本地连接检查失败，扩展连接可能受影响。请先排查第 2 项，再刷新。';
       } else {
         detail = isEn
-          ? 'Blocked by the local extension connection issue in Step 2. Resolve Step 2 first, then refresh.'
-          : '受第 2 项的扩展本地连接异常影响，扩展暂时无法连接。请先处理第 2 项，再刷新。';
+          ? 'Extension connection may be affected by the local extension connection issue in Step 2. Resolve Step 2 first, then refresh.'
+          : '可能受第 2 项的扩展本地连接异常影响，扩展暂时无法连接。请先处理第 2 项，再刷新。';
       }
       nextLayer3 = {
         ...layer3,
@@ -2651,20 +2651,20 @@ function applyCrossLayerGuidance(layers, { isEn = false } = {}) {
         let detail;
         if (layer2.code === 'STORAGE_ACL_DENIED') {
           detail = isEn
-            ? 'No task tab detected while the data folder permission check in Step 2 failed. Resolve Step 2 first, then refresh.'
-            : '未检测到任务标签页，且第 2 项的数据目录权限检查未通过。请先处理第 2 项，再刷新查看。';
+            ? 'Step 2 data folder permission check failed, so ready tabs cannot be confirmed yet. Resolve Step 2 first, then refresh.'
+            : '第 2 项的数据目录权限检查未通过，暂时无法确认可操作的标签页。请先处理第 2 项，再刷新查看。';
         } else if (layer2.code === 'STORAGE_REPARSE_POINT_DENIED') {
           detail = isEn
-            ? 'No task tab detected while Step 2 reported a forbidden folder reparse point (junction/symlink). Resolve Step 2 first, then refresh.'
-            : '未检测到任务标签页，且第 2 项检测到禁止的目录重解析点（联接/符号链接）。请先处理第 2 项，再刷新查看。';
+            ? 'Step 2 reported a forbidden folder reparse point (junction/symlink), so ready tabs cannot be confirmed yet. Resolve Step 2 first, then refresh.'
+            : '第 2 项检测到禁止的目录重解析点（联接/符号链接），暂时无法确认可操作的标签页。请先处理第 2 项，再刷新查看。';
         } else if (layer2.code === 'PROBE_FAILED') {
           detail = isEn
-            ? 'No task tab detected while the Step 2 local connection check failed. Check Step 2 first, then refresh.'
-            : '未检测到任务标签页，且第 2 项本地连接检查失败。请先排查第 2 项，再刷新查看。';
+            ? 'Step 2 local connection check failed, so ready tabs cannot be confirmed yet. Check Step 2 first, then refresh.'
+            : '第 2 项本地连接检查失败，暂时无法确认可操作的标签页。请先排查第 2 项，再刷新查看。';
         } else {
           detail = isEn
-            ? 'No task tab detected while the local extension connection in Step 2 has an error. Resolve Step 2 first, then refresh.'
-            : '未检测到任务标签页，且第 2 项扩展本地连接异常。请先处理第 2 项，再刷新查看。';
+            ? 'Step 2 local extension connection has an issue, so ready tabs cannot be confirmed yet. Resolve Step 2 first, then refresh.'
+            : '第 2 项扩展本地连接异常，暂时无法确认可操作的标签页。请先处理第 2 项，再刷新查看。';
         }
         nextLayer4 = {
           ...layer4,
@@ -2677,32 +2677,32 @@ function applyCrossLayerGuidance(layers, { isEn = false } = {}) {
         nextLayer4 = {
           ...restLayer4,
           detail: isEn
-            ? 'No task tab detected while Step 2 local extension connection is starting. Wait a moment and refresh.'
-            : '未检测到任务标签页，第 2 项扩展本地连接正在启动。请稍等片刻后刷新查看。',
+            ? 'Step 2 local extension connection is starting, so ready tabs cannot be confirmed yet. Wait a moment and refresh.'
+            : '第 2 项扩展本地连接正在启动，暂时无法确认可操作的标签页。请稍等片刻后刷新查看。',
           fix: null,
         };
       } else {
         let detail;
         if (nextLayer3?.code === 'EXT_NOT_INSTALLED') {
           detail = isEn
-            ? 'No task tab detected because the browser extension in Step 3 is not installed. Complete Step 3 first, then refresh.'
-            : '未检测到任务标签页，第 3 项尚未安装浏览器扩展。请先完成第 3 项，再刷新查看。';
+            ? 'Ready tabs cannot be confirmed yet while the browser extension in Step 3 is not installed. Complete Step 3 first, then refresh.'
+            : '第 3 项尚未安装浏览器扩展，暂时无法确认可操作的标签页。请先完成第 3 项，再刷新查看。';
         } else if (nextLayer3?.code === 'EXT_DISABLED') {
           detail = isEn
-            ? 'No task tab detected because the browser extension in Step 3 is disabled. Enable the extension in Step 3 first, then refresh.'
-            : '未检测到任务标签页，第 3 项的浏览器扩展已停用。请先在第 3 项启用扩展，再刷新查看。';
+            ? 'Ready tabs cannot be confirmed yet while the browser extension in Step 3 is disabled. Enable the extension in Step 3 first, then refresh.'
+            : '第 3 项的浏览器扩展已停用，暂时无法确认可操作的标签页。请先在第 3 项启用扩展，再刷新查看。';
         } else if (nextLayer3?.code === 'CUSTOM_PROFILE_UNREGISTERED') {
           detail = isEn
-            ? 'No task tab detected because the custom browser host in Step 3 is not registered. Complete Step 3 first, then refresh.'
-            : '未检测到任务标签页，第 3 项的自定义浏览器宿主尚未注册。请先完成第 3 项，再刷新查看。';
+            ? 'Ready tabs cannot be confirmed yet while the custom browser host in Step 3 is not registered. Complete Step 3 first, then refresh.'
+            : '第 3 项的自定义浏览器宿主尚未注册，暂时无法确认可操作的标签页。请先完成第 3 项，再刷新查看。';
         } else if (nextLayer3?.code === 'PROBE_FAILED') {
           detail = isEn
-            ? 'No task tab detected while the Step 3 extension check failed. Check Step 3 first, then refresh.'
-            : '未检测到任务标签页，且第 3 项扩展连接检查失败。请先排查第 3 项，再刷新查看。';
+            ? 'Ready tabs cannot be confirmed yet while the Step 3 extension check failed. Check Step 3 first, then refresh.'
+            : '第 3 项扩展连接检查失败，暂时无法确认可操作的标签页。请先排查第 3 项，再刷新查看。';
         } else {
           detail = isEn
-            ? 'No task tab detected because the browser extension in Step 3 is not connected yet. Resolve Step 3 first, then refresh.'
-            : '未检测到任务标签页，第 3 项浏览器扩展尚未连接。请先处理第 3 项，再刷新查看。';
+            ? 'Ready tabs cannot be confirmed yet while the browser extension in Step 3 is not connected. Resolve Step 3 first, then refresh.'
+            : '第 3 项浏览器扩展尚未连接，暂时无法确认可操作的标签页。请先处理第 3 项，再刷新查看。';
         }
         nextLayer4 = {
           ...layer4,
@@ -2714,8 +2714,8 @@ function applyCrossLayerGuidance(layers, { isEn = false } = {}) {
     } else {
       const dedicatedDetail = nextLayer3?.code === 'EXTENSION_DISABLED'
         ? (isEn
-          ? 'No task tab detected. Open a regular web page in the dedicated browser and refresh.'
-          : '未检测到任务标签页。请在专用浏览器中打开普通网页后刷新。')
+          ? 'Open a regular web page in the dedicated browser and refresh.'
+          : '请在专用浏览器中打开普通网页后刷新。')
         : layer4.detail;
       nextLayer4 = {
         ...layer4,

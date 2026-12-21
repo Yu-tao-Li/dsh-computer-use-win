@@ -443,7 +443,8 @@ try {
       assert.equal(connActiveEn.layers[3].idle, false);
       assert.equal(connActiveEn.layers[3].fix?.action, 'probe_target_page');
       assert.equal(connActiveEn.layers[3].askDshPromptKey, 'doctorAskDshTab');
-      assert.match(connActiveEn.layers[3].detail, /No task tab detected/);
+      assert.match(connActiveEn.layers[3].detail, /Open a regular web page in the connected browser/);
+      assert.doesNotMatch(connActiveEn.layers[3].detail, /No task tab detected/i);
       assert.deepEqual(connActiveEn.summaryCounts, { ok: 3, warn: 1, error: 0 });
       assert.equal(connActiveEn.overall, 'warn');
     }

@@ -1830,8 +1830,8 @@ try {
       assert.equal(s4.layers[3].status, 'warn');
       assert.equal(s4.layers[3].fix?.action, 'probe_target_page');
       assert.equal(s4.layers[3].askDshPromptKey, 'doctorAskDshTab');
-      assert.match(s4.layers[3].detail, locale === 'zh' ? /未检测到任务标签页/ : /No task tab detected/);
-      assert.doesNotMatch(s4.layers[3].detail, /你没有打开网页|you have no/i);
+      assert.match(s4.layers[3].detail, locale === 'zh' ? /请在已连接的浏览器中打开普通网页/ : /Open a regular web page in the connected browser/);
+      assert.doesNotMatch(s4.layers[3].detail, /未检测到任务标签页|No task tab detected|你没有打开网页|you have no/i);
       assertCleanCopy(s4, `SM4-${locale}`);
 
       // Step 5: Recovered with authorized tab
