@@ -251,6 +251,129 @@ try {
   assert.equal(thrownReport.layers[2].status, 'ok');
   assert.equal(thrownReport.layers[3].status, 'ok');
 
+  // 1f. Honest L4 authorizedTabCount states (ZH & EN) + L3 hasActiveBrowserTask linkage.
+  {
+    const baseHealthyProbes = {
+      desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },
+      extensionPipe: { enabled: true, listener: { state: 'listening' } },
+      extensionConnection: { enabled: true, connected: [{ app: 'edge', version: '0.2.0', capabilities: { handoffSync: 1 } }] },
+    };
+
+    // (i) authorizedTabCount === 0 (activeTabs > 0): never claims "可操作" / "ready"
+    for (const activeTabs of [1, 3]) {
+      const zhRep = await runFourLayerDoctor({ ...baseHealthyProbes, targetProbe: { activeTabs, authorizedTabCount: 0 } }, { locale: 'zh' });
+      assert.equal(zhRep.overall, 'ok');
+      assert.equal(zhRep.layers[3].status, 'ok');
+      assert.equal(zhRep.layers[3].code, 'OK');
+      assert.equal(zhRep.layers[3].facts.activeTabs, activeTabs);
+      assert.equal(zhRep.layers[3].facts.authorizedTabCount, 0);
+      assert.equal(zhRep.layers[3].summary, `检测到 ${activeTabs} 个标签页（尚未授权）`);
+      assert.equal(zhRep.layers[3].detail, '将在浏览器任务需要访问时请求授权');
+      assert.doesNotMatch(zhRep.layers[3].summary + zhRep.layers[3].detail, /可操作|已就绪|已授权/);
+
+      const enRep = await runFourLayerDoctor({ ...baseHealthyProbes, targetProbe: { activeTabs, authorizedTabCount: 0 } }, { locale: 'en' });
+      assert.equal(enRep.overall, 'ok');
+      assert.equal(enRep.layers[3].status, 'ok');
+      assert.equal(enRep.layers[3].code, 'OK');
+      assert.equal(enRep.layers[3].facts.activeTabs, activeTabs);
+      assert.equal(enRep.layers[3].facts.authorizedTabCount, 0);
+      assert.equal(enRep.layers[3].summary, `${activeTabs} tab${activeTabs === 1 ? '' : 's'} detected (not yet authorized)`);
+      assert.equal(enRep.layers[3].detail, 'Tab authorization will be requested when a browser task needs access.');
+      assert.doesNotMatch(enRep.layers[3].summary + enRep.layers[3].detail, /\bready\b|operable/i);
+    }
+
+    // (ii) authorizedTabCount === undefined / null: never defaults to activeTabs
+    for (const authVal of [undefined, null]) {
+      for (const activeTabs of [1, 2]) {
+        const targetProbe = authVal === undefined ? { activeTabs } : { activeTabs, authorizedTabCount: null };
+        const zhRep = await runFourLayerDoctor({ ...baseHealthyProbes, targetProbe }, { locale: 'zh' });
+        assert.equal(zhRep.layers[3].status, 'ok');
+        assert.equal(zhRep.layers[3].code, 'OK');
+        assert.equal(zhRep.layers[3].facts.activeTabs, activeTabs);
+        assert.equal(zhRep.layers[3].facts.authorizedTabCount, null, 'Missing/null authorizedTabCount must never default to activeTabs');
+        assert.equal(zhRep.layers[3].summary, `检测到 ${activeTabs} 个标签页`);
+        assert.equal(zhRep.layers[3].detail, '');
+        assert.doesNotMatch(zhRep.layers[3].summary, /已授权|已就绪|可操作/);
+
+        const enRep = await runFourLayerDoctor({ ...baseHealthyProbes, targetProbe }, { locale: 'en' });
+        assert.equal(enRep.layers[3].status, 'ok');
+        assert.equal(enRep.layers[3].code, 'OK');
+        assert.equal(enRep.layers[3].facts.activeTabs, activeTabs);
+        assert.equal(enRep.layers[3].facts.authorizedTabCount, null);
+        assert.equal(enRep.layers[3].summary, `${activeTabs} tab${activeTabs === 1 ? '' : 's'} detected`);
+        assert.equal(enRep.layers[3].detail, '');
+        assert.doesNotMatch(enRep.layers[3].summary, /authorized|ready/i);
+      }
+    }
+
+    // (iii) authorizedTabCount > 0 (singular/plural + authorizedTabCount < activeTabs detail note)
+    for (const { activeTabs, authorizedTabCount, zhSummary, zhDetail, enSummary, enDetail } of [
+      { activeTabs: 1, authorizedTabCount: 1, zhSummary: '已授权 1 个标签页', zhDetail: '', enSummary: '1 authorized tab', enDetail: '' },
+      { activeTabs: 2, authorizedTabCount: 2, zhSummary: '已授权 2 个标签页', zhDetail: '', enSummary: '2 authorized tabs', enDetail: '' },
+      { activeTabs: 3, authorizedTabCount: 1, zhSummary: '已授权 1 个标签页', zhDetail: '共检测到 3 个标签页', enSummary: '1 authorized tab', enDetail: '3 tabs detected in total' },
+      { activeTabs: 4, authorizedTabCount: 2, zhSummary: '已授权 2 个标签页', zhDetail: '共检测到 4 个标签页', enSummary: '2 authorized tabs', enDetail: '4 tabs detected in total' },
+    ]) {
+      const zhRep = await runFourLayerDoctor({ ...baseHealthyProbes, targetProbe: { activeTabs, authorizedTabCount } }, { locale: 'zh' });
+      assert.equal(zhRep.layers[3].status, 'ok');
+      assert.equal(zhRep.layers[3].facts.activeTabs, activeTabs);
+      assert.equal(zhRep.layers[3].facts.authorizedTabCount, authorizedTabCount);
+      assert.equal(zhRep.layers[3].summary, zhSummary);
+      assert.equal(zhRep.layers[3].detail, zhDetail);
+
+      const enRep = await runFourLayerDoctor({ ...baseHealthyProbes, targetProbe: { activeTabs, authorizedTabCount } }, { locale: 'en' });
+      assert.equal(enRep.layers[3].status, 'ok');
+      assert.equal(enRep.layers[3].facts.activeTabs, activeTabs);
+      assert.equal(enRep.layers[3].facts.authorizedTabCount, authorizedTabCount);
+      assert.equal(enRep.layers[3].summary, enSummary);
+      assert.equal(enRep.layers[3].detail, enDetail);
+    }
+
+    // (iv) L3 hasActiveBrowserTask linkage: false when activeTabs === 0 (idle standby stays healthy),
+    // true when real activeTabs > 0 (standby escalates to non-idle warn), and idle connected browser stays ok.
+    const standbyIdle = await runFourLayerDoctor({
+      desktopBackend: baseHealthyProbes.desktopBackend,
+      extensionPipe: baseHealthyProbes.extensionPipe,
+      extensionConnection: { enabled: true, connected: false, idleStandby: true },
+      targetProbe: { activeTabs: 0 },
+    }, { locale: 'zh' });
+    assert.equal(standbyIdle.layers[2].code, 'EXT_NOT_CONNECTED');
+    assert.equal(standbyIdle.layers[2].healthy, true, 'activeTabs === 0 must keep hasActiveBrowserTask false so standby L3 stays healthy');
+    assert.equal(standbyIdle.layers[2].idle, true);
+    assert.equal(standbyIdle.layers[2].facts.idle, true);
+    assert.equal(standbyIdle.layers[3].code, 'NO_ACTIVE_TAB');
+    assert.equal(standbyIdle.layers[3].status, 'ok');
+    assert.equal(standbyIdle.layers[3].healthy, true);
+    assert.equal(standbyIdle.overall, 'ok');
+
+    const standbyActive = await runFourLayerDoctor({
+      desktopBackend: baseHealthyProbes.desktopBackend,
+      extensionPipe: baseHealthyProbes.extensionPipe,
+      extensionConnection: { enabled: true, connected: false, idleStandby: true },
+      targetProbe: { activeTabs: 2 },
+    }, { locale: 'zh' });
+    assert.equal(standbyActive.layers[2].code, 'EXT_NOT_CONNECTED');
+    assert.equal(standbyActive.layers[2].healthy, false, 'Real activeTabs > 0 must flip hasActiveBrowserTask true and exit standby');
+    assert.equal(standbyActive.layers[2].idle, false);
+    assert.equal(standbyActive.layers[2].facts.idle, false);
+    assert.equal(standbyActive.overall, 'warn');
+
+    const connectedIdleZh = await runFourLayerDoctor({ ...baseHealthyProbes, targetProbe: { activeTabs: 0 } }, { locale: 'zh' });
+    assert.equal(connectedIdleZh.layers[2].status, 'ok');
+    assert.equal(connectedIdleZh.layers[3].code, 'NO_ACTIVE_TAB');
+    assert.equal(connectedIdleZh.layers[3].status, 'ok');
+    assert.equal(connectedIdleZh.layers[3].healthy, true);
+    assert.equal(connectedIdleZh.layers[3].idle, true);
+    assert.equal(connectedIdleZh.layers[3].summary, '暂无任务标签页');
+    assert.equal(connectedIdleZh.overall, 'ok');
+
+    const connectedIdleEn = await runFourLayerDoctor({ ...baseHealthyProbes, targetProbe: { activeTabs: 0 } }, { locale: 'en' });
+    assert.equal(connectedIdleEn.layers[3].code, 'NO_ACTIVE_TAB');
+    assert.equal(connectedIdleEn.layers[3].status, 'ok');
+    assert.equal(connectedIdleEn.layers[3].healthy, true);
+    assert.equal(connectedIdleEn.layers[3].summary, 'No active task tabs');
+    assert.equal(connectedIdleEn.overall, 'ok');
+  }
+
   // =========================================================================
   // PART 2: Single-File Offline HTML Turn Report (mcp/turn-report.mjs)
   // =========================================================================

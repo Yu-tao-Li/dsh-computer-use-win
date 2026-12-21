@@ -542,8 +542,8 @@ function loadClientRuntime({ fetchImpl, clipboardImpl, dshDesktop } = {}) {
   assert.equal(/trigger prompt/i.test(en.wfRunSendFallbackFailed), false);
   assert.equal(/->/.test(en.turnDraftLoadFailed), false);
   assert.equal(/->/.test(en.turnDraftSettingsHint), false);
-  assert.ok(en.wfWorkbenchEmpty.includes('Save as Workflow'));
-  assert.ok(zh.wfWorkbenchEmpty.includes('存为工作流'));
+  assert.ok(en.wfWorkbenchEmpty.includes('Create workflow draft'));
+  assert.ok(zh.wfWorkbenchEmpty.includes('生成工作流草稿'));
   assert.ok(en.notesTabEmpty.includes('New note'));
   assert.ok(zh.notesTabEmpty.includes('新建经验'));
 

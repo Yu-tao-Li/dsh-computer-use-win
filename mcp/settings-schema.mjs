@@ -13,9 +13,9 @@ const shortcut = description => ({type:'shortcut', default:'', description});
 const command = () => integer(0, Number.MAX_SAFE_INTEGER, 0, undefined, {draft:false, command:true});
 
 export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
-  computerUseEnabled: toggle(true, '启用桌面操控 / Enable Computer Use'),
+  computerUseEnabled: toggle(true, '桌面操控 / Desktop control'),
   desktopEngine: choice(['wincu', 'official'], 'wincu', '桌面操控引擎 / Desktop control engine'),
-  showChatControls: toggle(true, '对话操控按钮 / Chat control button'),
+  showChatControls: toggle(true, '在对话中显示操控按钮 / Show control button in chat'),
   // #116: with the chat switch shown, whether a new chat starts with control
   // on. 'off' applies to chats created from chatDefaultSince on, which the
   // settings page sets when Default off is chosen; earlier chats keep control.
@@ -27,14 +27,14 @@ export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   visualControlsEnabled: toggle(false, '本地视觉控件识别 / Local visual controls'),
   visualFallbackMode: choice(['auto','explicit'], 'auto', '视觉识别触发方式 / Visual recognition trigger'),
   visualPython: {type:'text',default:'',maxLength:1024,allowEmpty:true,description:'视觉模型 Python 路径 / Visual model Python executable'},
-  desktopTarget: choice(['quiet','fast','hyperv'], 'quiet', '工作方式 / Work mode'),
+  desktopTarget: choice(['quiet','fast','hyperv'], 'quiet', '桌面模式 / Desktop mode'),
   hypervVm: {type:'text',default:'',maxLength:120,allowEmpty:true,description:'Hyper-V 虚拟机名称 / Hyper-V virtual machine name'},
   virtualboxVm: {type:'text',default:'',maxLength:36,allowEmpty:true,description:'VirtualBox 虚拟机 ID / VirtualBox VM ID'},
   vmBackend: choice(['hyperv','wsb','virtualbox','winrm'],'hyperv','虚拟机连接方式 / VM connection'),
   remoteHost: {type:'text',default:'',maxLength:255,allowEmpty:true,description:'远程 Windows 地址 / Remote Windows address'},
-  browserEnabled: toggle(true, '启用浏览器操控 / Enable Browser Use'),
-  browserFirst: toggle(true, '网页优先使用浏览器通道 / Prefer browser use for web pages'),
-  browserVisible: toggle(true, '显示DSH浏览器窗口 / Show the DSH browser'),
+  browserEnabled: toggle(true, '浏览器操控 / Browser control'),
+  browserFirst: toggle(true, '网页优先使用浏览器操控 / Prefer browser control for web pages'),
+  browserVisible: toggle(true, '显示专用浏览器窗口 / Show dedicated browser window'),
   browserApp: choice(BROWSER_APPS, 'default', '使用的浏览器 / Browser'),
   browserPath: {type:'text',default:'',maxLength:1024,allowEmpty:true,description:'自定义浏览器路径 / Custom browser executable'},
   browserSignIn: toggle(false, '记住登录 / Keep sign-ins'),
@@ -48,24 +48,24 @@ export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   browserExtension: toggle(true, '浏览器扩展 / Browser extension'),
   // 0.6.8: DSH's own window, made small in a corner, shows the progress; the
   // separate overlay is off unless chosen.
-  compactWindowEnabled: toggle(true, '缩小 DSH 窗口（前台方式） / Shrink the DSH window (Foreground mode)'),
-  preventSleepDuringTasks: toggle(false, '任务期间防止系统休眠 / Prevent system sleep during tasks'),
+  compactWindowEnabled: toggle(true, '缩小 DSH 窗口（前台操作） / Shrink the DSH window (Foreground mode)'),
+  preventSleepDuringTasks: toggle(false, '任务期间防止睡眠 / Keep PC awake during tasks'),
   // The chat's task list: DeepSeek's own plan (the tools' plan and task
   // arguments, a few hundred bytes more per turn) or the plugin's grouping.
   taskListMode: choice(['plan','auto'], 'plan', '对话任务清单：DeepSeek 先列计划或插件自动分组 / Chat task list: DeepSeek plan or automatic grouping'),
-  progressOverlayEnabled: toggle(true, '思考与操作浮窗 / Progress overlay'),
-  progressOverlayMode: choice(['source','summary'], 'source', '浮窗内容：原文或 AI 总结 / Overlay content: source or AI summary'),
+  progressOverlayEnabled: toggle(true, '进度浮窗 / Progress overlay'),
+  progressOverlayMode: choice(['source','summary'], 'source', '浮窗内容：原文或 AI 摘要 / Overlay content: source or AI summary'),
   progressOverlayOpacity: integer(20,100,60,'浮窗不透明度（%） / Overlay opacity (%)'),
   progressOverlayWidth: integer(240,1600,360,'浮窗宽度 / Overlay width'),
   progressOverlayHeight: integer(160,1600,240,'浮窗高度 / Overlay height'),
   progressOverlayPosition: choice(['top-right','top-left','bottom-right','bottom-left','custom'],'top-right','浮窗位置 / Overlay position'),
   progressOverlayX: integer(-32768,32767,80,'浮窗 X / Overlay X'),
   progressOverlayY: integer(-32768,32767,80,'浮窗 Y / Overlay Y'),
-  progressOverlayLocked: toggle(true,'锁定浮窗并穿透鼠标 / Lock overlay and pass through input'),
+  progressOverlayLocked: toggle(true,'锁定浮窗 / Lock overlay'),
   progressLockShortcut: shortcut('浮窗锁定快捷键 / Overlay lock shortcut'),
   progressPreviewToken: command(),
   mode: choice(['lite','full','lazy'],'full','启动工具模式 / Startup tool mode',{draft:false}),
-  toolPreset: choice(['auto','full','lite','lazy','custom'],'auto','工具加载方案 / Tool preset',{clientDefault:'full'}),
+  toolPreset: choice(['auto','full','lite','lazy','custom'],'auto','工具加载 / Tool loading',{clientDefault:'full'}),
   enabledTools: {type:'tools',default:TOOL_NAMES,description:'启用的工具 / Enabled tools'},
   indicatorEnabled: toggle(true,'接管提示 / Takeover indicator'),
   cursorIndicatorEnabled: toggle(true,'鼠标指示 / Pointer indicator'),
@@ -75,14 +75,14 @@ export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   indicatorPosition: choice(['top','bottom'],'top','提示位置 / Banner position'),
   indicatorIdleMs: integer(200,3000,800,'结束后隐藏延时（毫秒） / Hide delay (ms)'),
   physicalEscOnly: toggle(false,'忽略模拟 Esc / Ignore injected Esc'),
-  stopShortcut: shortcut('自定义停止快捷键 / Custom stop shortcut'),
+  stopShortcut: shortcut('停止快捷键 / Stop shortcut'),
   // Read by the page (client/src/main.js) when DSH starts: the check for a
   // newer npm release, and with autoUpdate its install through mcp/npm-update.mjs.
   updateCheck: toggle(true, '自动检查更新 / Auto-check for updates'),
   autoUpdate: toggle(false, '启动时自动更新 / Auto-update at startup'),
   // Self-learning (mcp/experience.mjs): explicit learns only when the user
   // asks; auto also records each turn and reviews the records at the frequency.
-  learningMode: choice(['off','explicit','auto'], 'explicit', '自我学习 / Self-learning'),
+  learningMode: choice(['off','explicit','auto'], 'explicit', '操作经验 / Task notes'),
   learningFrequency: choice(['daily','weekly','tasks20'], 'weekly', '整理频率 / Review frequency'),
   communityNote: choice(['full','link'],'full','项目支持说明 / Project support note',{draft:false}),
   // Legacy command compatibility only; it cannot grant input permission.

@@ -11,7 +11,14 @@ try {
   delete env.ELECTRON_RUN_AS_NODE;
   const result=spawnSync(electron,[fileURLToPath(new URL('./client-settings-electron.cjs',import.meta.url))],{env,encoding:'utf8',windowsHide:true,timeout:150000,maxBuffer:1024*1024});
   assert.ifError(result.error);assert.equal(result.status,0,result.stderr);
-  console.log(result.stdout.trim());
+  const settingsOut=result.stdout.trim();
+  const settingsReport=JSON.parse(settingsOut.split(/\r?\n/).at(-1));
+  assert.equal(settingsReport.passed,true);
+  assert.equal(settingsReport.wincuStatusDualRead,true);
+  assert.equal(settingsReport.doctorAriaSplit,true);
+  assert.equal(settingsReport.extensionFourStates,true);
+  assert.equal(settingsReport.firefoxAmoGuide,true);
+  console.log(settingsOut);
 
   const advEnv={
     ...env,

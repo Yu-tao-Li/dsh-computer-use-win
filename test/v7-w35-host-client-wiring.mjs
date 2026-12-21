@@ -5,7 +5,7 @@
 //    or unregistering tools, immediate wake on activity, /api/doctor & /wincu status passthrough)
 // 3. S5 Deterministic working memory anchor (buildWorkingAnchor + agent/pre-step injection, zero plaintext)
 // 4. S6b WSL2 Doctor diagnostics (pure Windows zero-subprocess fast path, WSL2 NAT, WSL2 Mirrored, WSLg off)
-// 5. Client SeriesRow "存为工作流"/"Save as Workflow" button, zh/en i18n parity, and Learned drafts jump
+// 5. Client SeriesRow "生成工作流草稿"/"Create workflow draft" button, zh/en i18n parity, and Learned drafts jump
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import http from 'node:http';
@@ -1281,14 +1281,14 @@ try {
   }
 
   // =========================================================================
-  // 6. Client SeriesRow "存为工作流" / "Save as Workflow" + zh/en parity + Learned jump
+  // 6. Client SeriesRow "生成工作流草稿" / "Create workflow draft" + zh/en parity + Learned jump
   // =========================================================================
   {
     const zh = JSON.parse(await readFile(path.join(REPO_ROOT, 'client/strings/zh.json'), 'utf8'));
     const en = JSON.parse(await readFile(path.join(REPO_ROOT, 'client/strings/en.json'), 'utf8'));
     assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort(), 'zh.json and en.json keys must match 100%');
-    assert.equal(zh.turnSaveWorkflow, '存为工作流');
-    assert.equal(en.turnSaveWorkflow, 'Save as Workflow');
+    assert.equal(zh.turnSaveWorkflow, '生成工作流草稿');
+    assert.equal(en.turnSaveWorkflow, 'Create workflow draft');
     for (const k of ['turnSaveWorkflow', 'turnSaveWorkflowRunning', 'turnSaveWorkflowSaved', 'turnSaveWorkflowOpen', 'turnSaveWorkflowEmpty', 'turnSaveWorkflowFailed']) {
       assert.ok(typeof zh[k] === 'string' && zh[k].length > 0, `zh.${k} missing`);
       assert.ok(typeof en[k] === 'string' && en[k].length > 0, `en.${k} missing`);
@@ -1424,10 +1424,10 @@ try {
         `);
 
         await waitFor("document.querySelector('[data-wincu-save-workflow=\"idle\"]') && document.querySelector('[data-wincu-learned]')");
-        assert.equal(await evalJs("document.querySelector('[data-wincu-save-workflow]').textContent"), '存为工作流');
+        assert.equal(await evalJs("document.querySelector('[data-wincu-save-workflow]').textContent"), '生成工作流草稿');
         assert.equal(await evalJs("Boolean(document.querySelector('[data-wincu-turn-report]'))"), true);
 
-        // Click "存为工作流" -> calls POST /api/workflows { op: 'draft-from-turn' }, shows inline saved status, AND auto-opens Learned drafts panel!
+        // Click "生成工作流草稿" -> calls POST /api/workflows { op: 'draft-from-turn' }, shows inline saved status, AND auto-opens Learned drafts panel!
         await evalJs("document.querySelector('[data-wincu-save-workflow]').click()");
         await waitFor("document.querySelector('[data-wincu-save-workflow-status=\"saved\"]') && document.querySelector('[data-wincu-draft=\"draft-turn-001\"]')");
         const postCall = await evalJs("window.__calls.find(c => c.url === '/dsh-computer-use-win/api/workflows' && c.method === 'POST' && c.body?.op === 'draft-from-turn')");
@@ -1440,10 +1440,10 @@ try {
           window.__failNextSave = true;
           window.chatRoot.render(window.__React.createElement(window.SeriesRow, { node: { ...window.seriesNode, id: '8' }, t: window.tEn }));
         `);
-        await waitFor("document.querySelector('[data-wincu-save-workflow]').textContent === 'Save as Workflow'");
+        await waitFor("document.querySelector('[data-wincu-save-workflow]').textContent === 'Create workflow draft'");
         await evalJs("document.querySelector('[data-wincu-save-workflow]').click()");
         await waitFor("document.querySelector('[data-wincu-save-workflow-status=\"failed\"]')");
-        assert.match(await evalJs("document.querySelector('[data-wincu-save-workflow-status=\"failed\"]').textContent"), /No recordable browser steps/i);
+        assert.match(await evalJs("document.querySelector('[data-wincu-save-workflow-status=\"failed\"]').textContent"), /No browser steps in this turn can be saved as a draft/i);
 
         // WincuCommandRow renders /wincu save-workflow block cleanly with zero raw comment leak
         await evalJs(`

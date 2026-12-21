@@ -859,18 +859,18 @@ export function filterAssemblyForSession(assembly, { sessionState, globalSetting
 const STATUS_TEXT = {
   en: {
     line: parts => `Session capabilities — ${parts.join(', ')}.`,
-    desktop: 'Desktop Computer Use', browser: 'Browser Use', on: 'ON', off: 'OFF', offGlobal: 'OFF (disabled globally)',
+    desktop: 'Desktop control', browser: 'Browser control', on: 'ON', off: 'OFF', offGlobal: 'OFF (disabled globally)',
     engineWincu: 'CUWin Plugin', engineOfficial: 'DSH Official',
-    paused: ' Per-chat switches are off in settings, so this chat follows the settings.',
-    disabledToggle: 'Per-chat switches are disabled in settings; enable "Chat control button" to change capabilities per conversation. Operational commands (/wincu doctor|pause|resume|workflows) remain available.',
+    paused: ' This chat uses the global settings.',
+    disabledToggle: 'This chat uses the global settings. Choose an initial state under "New chat" in Computer Use settings to change capabilities per conversation. Operational commands (/wincu doctor|pause|resume|workflows) remain available.',
     usage: 'Usage: /wincu [on|off|toggle|desktop on|off|wincu|official|browser on|off|engine wincu|official]',
   },
   zh: {
     line: parts => `本对话：${parts.join(' · ')}`,
     desktop: '桌面操控', browser: '浏览器操控', on: '开', off: '关', offGlobal: '关（设置中已关闭）',
     engineWincu: 'CUWin 插件', engineOfficial: 'DSH 官方',
-    paused: '。设置里没打开“对话开关”，本对话按设置执行',
-    disabledToggle: '设置中未开启“对话操控按钮”，无法在对话内单独开关能力；可继续使用 /wincu doctor|pause|resume|workflows。',
+    paused: '。本对话沿用全局设置',
+    disabledToggle: '本对话沿用全局设置，暂不支持在对话内单独开关能力。请在电脑操控设置的“新对话默认”中选择初始状态；仍可使用 /wincu doctor|pause|resume|workflows。',
     usage: '用法：/wincu doctor|pause|resume|workflows，或 /wincu on|off|toggle、/wincu desktop on|off|wincu|official、/wincu browser on|off',
   },
 };

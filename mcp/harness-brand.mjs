@@ -26,7 +26,7 @@ const UNSAFE_DISPLAY_CHARS_RE = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-
 
 export const CURATED_HARNESS_BRANDS = Object.freeze({
   dsh: Object.freeze({ id: 'dsh', name: 'DeepSeek Harness', shortName: 'DSH', isDsh: true }),
-  wincu: Object.freeze({ id: 'wincu', name: 'Windows Computer Use', shortName: 'CUWin', isDsh: false }),
+  wincu: Object.freeze({ id: 'wincu', name: 'Computer Use Win', shortName: 'CUWin', isDsh: false }),
   'claude-code': Object.freeze({ id: 'claude-code', name: 'Claude Code', shortName: 'Claude Code', isDsh: false }),
   'claude-desktop': Object.freeze({ id: 'claude-desktop', name: 'Claude Desktop', shortName: 'Claude', isDsh: false }),
   codex: Object.freeze({ id: 'codex', name: 'OpenAI Codex', shortName: 'Codex', isDsh: false }),

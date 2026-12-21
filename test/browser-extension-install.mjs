@@ -256,8 +256,47 @@ try {
   assert.equal(firefoxNativeManifest.allowed_origins, undefined, 'Firefox native host manifest must use allowed_extensions, never allowed_origins');
   assert.equal(firefoxNativeManifest.path, manifest.path, 'Firefox and Chromium share the same native host binary');
   assert.ok(first.firefoxExtension && existsSync(path.join(first.firefoxExtension, 'manifest.json')) && existsSync(path.join(first.firefoxExtension, 'content-agent.js')));
-  assert.equal(storeFor('firefox'), null, 'Unlisted Firefox AMO store never falls back to Chrome Web Store');
-  assert.equal(storeFor('firefox', { firefox: { id: FIREFOX_EXTENSION_ID, listed: true, url: 'https://addons.mozilla.org/firefox/addon/computer-use-win/' } })?.url, 'https://addons.mozilla.org/firefox/addon/computer-use-win/');
+  const defaultFxStore = storeFor('firefox');
+  assert.deepEqual(defaultFxStore, {
+    name: 'firefox',
+    url: 'https://addons.mozilla.org/en-US/firefox/addon/computer-use-win/',
+  }, 'Default Firefox store resolves to the official en-US AMO listing');
+  assert.equal(
+    storeFor('firefox', undefined, 'zh-CN')?.url,
+    'https://addons.mozilla.org/zh-CN/firefox/addon/computer-use-win/',
+    'zh-CN locale resolves to the zh-CN AMO path without ?hl=',
+  );
+  const enFxUrl = storeFor('firefox', undefined, 'en')?.url;
+  assert.equal(enFxUrl, 'https://addons.mozilla.org/en-US/firefox/addon/computer-use-win/');
+  assert.ok(!enFxUrl.includes('hl='), 'AMO URL must localize via path segment, never ?hl=');
+  assert.equal(
+    storeFor('firefox', { firefox: { id: FIREFOX_EXTENSION_ID, listed: true, url: 'https://addons.mozilla.org/firefox/addon/computer-use-win/' } })?.url,
+    'https://addons.mozilla.org/firefox/addon/computer-use-win/',
+  );
+  const cwsOnly = { chrome: { id: 'gkkafiaamdmjfffnegnineckhabkbmgp', listed: true } };
+  assert.equal(
+    storeFor('firefox', { ...cwsOnly, firefox: { id: FIREFOX_EXTENSION_ID, listed: false, url: 'https://addons.mozilla.org/en-US/firefox/addon/computer-use-win/' } }),
+    null,
+    'Explicitly unlisted Firefox store never falls back to Chrome Web Store',
+  );
+  assert.equal(
+    storeFor('firefox', cwsOnly),
+    null,
+    'Missing firefox store entry returns null without falling back to Chrome Web Store',
+  );
+  assert.equal(
+    storeFor('firefox', { ...cwsOnly, firefox: { id: FIREFOX_EXTENSION_ID, listed: true, url: 'https://example.com/firefox/addon/computer-use-win/' } }),
+    null,
+    'Non-AMO Firefox URL must be rejected and return null',
+  );
+  assert.equal(
+    storeFor('firefox', { ...cwsOnly, firefox: { id: FIREFOX_EXTENSION_ID, listed: true, url: 'http://addons.mozilla.org/en-US/firefox/addon/computer-use-win/' } }),
+    null,
+    'Insecure http:// AMO URL must be rejected and return null',
+  );
+  for (const invalidBrowser of ['safari', 'opera', '', 'unknown']) {
+    assert.equal(storeFor(invalidBrowser), null, `Invalid browser name "${invalidBrowser}" must return null`);
+  }
   const customFirefoxDir = path.join(customRoot, 'CustomFirefox');
   const customFirefox = path.join(customFirefoxDir, 'firefox.exe');
   mkdirSync(customFirefoxDir, { recursive: true });

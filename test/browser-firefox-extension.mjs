@@ -63,6 +63,20 @@ async function runOfflineTests() {
       assert.equal(messages.name.message, expected);
       assert.match(messages.description.message, /DeepSeek Harness/);
       assert.doesNotMatch(JSON.stringify(messages), /\bDSH\b|\bCUWin\b|\bWinCU\b/i);
+      if (locale === 'zh_CN') {
+        assert.equal(messages.popup_cancel_lock_title.message, '连接已锁定');
+        assert.equal(messages.popup_cancel_lock_body.message, '浏览器操控已停止。解除锁定后可继续。');
+        assert.equal(messages.live_cancel_lock_body.message, '浏览器操控已停止。解除锁定后可继续。');
+        assert.equal(messages.notify_cancel_lock_body.message, '浏览器操控已停止。解除锁定后可继续。');
+        assert.equal(messages.popup_resume_cancel.message, '解除连接锁定');
+      } else {
+        assert.equal(messages.popup_cancel_lock_title.message, 'Connection locked');
+        assert.equal(messages.popup_cancel_lock_body.message, 'Browser control stopped. Unlock to continue.');
+        assert.equal(messages.live_cancel_lock_body.message, 'Browser control stopped. Unlock to continue.');
+        assert.equal(messages.notify_cancel_lock_body.message, 'Browser control stopped. Unlock to continue.');
+        assert.equal(messages.popup_resume_cancel.message, 'Unlock connection');
+      }
+      assert.doesNotMatch(JSON.stringify(messages), /调试栏|调试横幅|debugging bar|debugging banner|debugger bar/i);
     }
   } finally {
     rmSync(auditDir, { recursive: true, force: true });
@@ -70,6 +84,55 @@ async function runOfflineTests() {
   assert.equal(audit.ok, true, `Firefox AMO audit failed: ${audit.errors.join('; ')}`);
   assert.equal(audit.version, '0.2.0');
   assert.equal(audit.id, 'computer-use-win@computeruse.win');
+
+  // 1a. Verify Firefox generic stop-lock copy across UI sources (zero debugger-bar wording)
+  // and exercise extension-firefox/popup.js renderExtensionName brand span split.
+  {
+    const debuggerBarRe = /调试栏|调试横幅|debugging bar|debugging banner|debugger bar/i;
+    const fxPopupHtml = readFileSync(path.join(ROOT, 'extension-firefox', 'popup.html'), 'utf8');
+    const fxPopupJs = readFileSync(path.join(ROOT, 'extension-firefox', 'popup.js'), 'utf8');
+    const fxLibraryJs = readFileSync(path.join(ROOT, 'extension-firefox', 'library.js'), 'utf8');
+    assert.doesNotMatch(fxLibraryJs, /DSH Desktop|\/wincu doctor/i, 'extension-firefox/library.js must remain client-agnostic without DSH Desktop or /wincu doctor');
+    for (const [label, src] of [['popup.html', fxPopupHtml], ['popup.js', fxPopupJs], ['library.js', fxLibraryJs]]) {
+      assert.doesNotMatch(src, debuggerBarRe, `extension-firefox/${label} must not contain debugger-bar wording`);
+    }
+    assert.match(fxLibraryJs, /cancelLockTitle:\s*'连接已锁定'/);
+    assert.match(fxLibraryJs, /cancelLockBody:\s*'浏览器操控已停止。解除锁定后可继续。'/);
+    assert.match(fxLibraryJs, /resumeCancelBtn:\s*'解除连接锁定'/);
+    assert.match(fxLibraryJs, /cancelLockTitle:\s*'Connection locked'/);
+    assert.match(fxLibraryJs, /cancelLockBody:\s*'Browser control stopped\. Unlock to continue\.'/);
+    assert.match(fxLibraryJs, /resumeCancelBtn:\s*'Unlock connection'/);
+
+    const startIdx = fxPopupJs.indexOf("const BRAND_PREFIX = 'Computer Use Win';");
+    const callSnippet = "renderExtensionName($('extension-name'), text('name'));";
+    const endIdx = fxPopupJs.indexOf(callSnippet, startIdx);
+    assert.ok(startIdx >= 0 && endIdx > startIdx, 'extension-firefox/popup.js must define and call renderExtensionName');
+    const splitBox = {
+      document: {
+        createElement: tag => ({ tagName: tag.toUpperCase(), textContent: '' }),
+      },
+    };
+    vm.runInNewContext(fxPopupJs.slice(startIdx, endIdx), splitBox, { filename: 'extension-firefox/popup.js' });
+    const runSplit = input => {
+      let nodes = [];
+      const el = { replaceChildren(...args) { nodes = args; } };
+      splitBox.renderExtensionName(el, input);
+      return nodes;
+    };
+    for (const [fullName, expectedSuffix] of [
+      ['Computer Use Win 浏览器连接扩展', '浏览器连接扩展'],
+      ['Computer Use Win Browser Connector', 'Browser Connector'],
+    ]) {
+      const nodes = runSplit(fullName);
+      assert.equal(nodes.length, 3, `Expected 2 spans + space for "${fullName}"`);
+      assert.deepEqual(nodes[0], { tagName: 'SPAN', textContent: 'Computer Use Win' });
+      assert.equal(nodes[1], ' ');
+      assert.deepEqual(nodes[2], { tagName: 'SPAN', textContent: expectedSuffix });
+    }
+    for (const unsplit of ['Computer Use Win', 'Custom Brand', 'Computer Use Windows']) {
+      assert.deepEqual(runSplit(unsplit), [unsplit], `Must keep "${unsplit}" unsplit as single text node`);
+    }
+  }
   const fxManifest = JSON.parse(readFileSync(path.join(ROOT, 'extension-firefox', 'manifest.json'), 'utf8'));
   const reqDataPerms = fxManifest.browser_specific_settings?.gecko?.data_collection_permissions?.required || [];
   assert.ok(!reqDataPerms.includes('none'), 'AMO policy §6 covers nativeMessaging: required must not be "none"');

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import '../extension/debug-policy.js';
 import '../extension/task-downloads.js';
 
@@ -92,4 +93,10 @@ for (const reply of [{isDownload:false,frameId:'root'},{isDownload:true,frameId:
 intent=await d.arm(9,'Page.navigate',{url:target},commands(),()=>true);
 d.dispatched(intent,{frameId:'root',isDownload:true},true,emit);fire(9,begin('navigation'));
 advance(9,progress('navigation','completed'));assert.equal(events.at(-1).params.state,'completed');
+for (const dir of ['../extension', '../extension-firefox']) {
+  const zh = JSON.parse(readFileSync(new URL(`${dir}/_locales/zh_CN/messages.json`, import.meta.url), 'utf8'));
+  const en = JSON.parse(readFileSync(new URL(`${dir}/_locales/en/messages.json`, import.meta.url), 'utf8'));
+  assert.equal(zh.settings_perm_downloads?.message, '任务下载与记录查询');
+  assert.equal(en.settings_perm_downloads?.message, 'Task downloads and history search');
+}
 console.log('Task downloads: negotiated, scoped top-level clicks and navigations; progress, revocation and ambiguity checked.');

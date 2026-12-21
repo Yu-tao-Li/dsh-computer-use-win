@@ -1015,8 +1015,8 @@ async function waitUntil(pred, timeoutMs = 4000, stepMs = 20) {
   };
   popupOnMessage({ type: 'changed' });
   await sleep(30);
-  assert.equal(byId.get('state').textContent, '已连上 Antigravity');
-  assert.equal(allowLabelEl.textContent, '允许 Antigravity 控制这个浏览器');
+  assert.equal(byId.get('state').textContent, '已连接 Antigravity');
+  assert.equal(allowLabelEl.textContent, '允许 Antigravity 操控此浏览器');
   assert.equal(byId.get('connected-hosts').hidden, false);
   assert.equal(byId.get('connected-hosts').children.length, 1);
   assert.equal(byId.get('connected-hosts').children[0].textContent, 'Antigravity');
@@ -1035,14 +1035,14 @@ async function waitUntil(pred, timeoutMs = 4000, stepMs = 20) {
   };
   popupOnMessage({ type: 'changed' });
   await sleep(30);
-  assert.equal(allowLabelEl.textContent, '允许已连接的 AI 客户端控制这个浏览器');
+  assert.equal(allowLabelEl.textContent, '允许已连接的 AI 客户端操控此浏览器');
   assert.equal(byId.get('tab-origin').textContent, 'Antigravity · https://example.com');
   assert.equal(byId.get('allow-tab').textContent, '允许 Antigravity 操作此标签页');
   assert.equal(byId.get('allow-site').textContent, '本次会话允许 Antigravity 访问此网站');
   currentTabAccess = {};
   popupOnMessage({ type: 'changed' });
   await sleep(30);
-  assert.equal(byId.get('state').textContent, '已连上 DeepSeek Harness、Antigravity');
+  assert.equal(byId.get('state').textContent, '已连接 DeepSeek Harness、Antigravity');
   assert.equal(byId.get('connected-hosts').children.length, 2);
   assert.ok(byId.get('connected-hosts').children[0].textContent.includes('DeepSeek Harness'));
   assert.ok(byId.get('connected-hosts').children[0].children[0].textContent.includes('主连接'));
@@ -1079,7 +1079,7 @@ async function waitUntil(pred, timeoutMs = 4000, stepMs = 20) {
   };
   popupOnMessage({ type: 'changed' });
   await sleep(30);
-  assert.equal(byId.get('state').textContent, '已连上 Antigravity、MyBot (+2)');
+  assert.equal(byId.get('state').textContent, '已连接 Antigravity、MyBot (+2)');
   assert.equal(byId.get('connected-hosts').children.length, 3);
   assert.equal(byId.get('connected-hosts').children[2].textContent, '+2');
   assert.ok(byId.get('connected-hosts').children[1].children[0].textContent.includes('自定义'));
@@ -1100,12 +1100,12 @@ async function waitUntil(pred, timeoutMs = 4000, stepMs = 20) {
   await sleep(30);
   assert.equal(byId.get('state').textContent, '已连接客户端正在操作 1 个标签页');
 
-  // Case D: Legacy 0.6.x server without connectedHosts falls back gracefully to DSH copy
+  // Case D: Legacy 0.6.x server without connectedHosts falls back gracefully to generic connected/allow copy
   currentStatus = { state: 'connected', allowed: true, version: '0.2.0', tabs: [] };
   popupOnMessage({ type: 'changed' });
   await sleep(30);
-  assert.equal(byId.get('state').textContent, '已连上 DSH');
-  assert.equal(allowLabelEl.textContent, '允许 DSH 控制这个浏览器');
+  assert.equal(byId.get('state').textContent, '已连接');
+  assert.equal(allowLabelEl.textContent, '允许 AI 客户端操控此浏览器');
   assert.equal(byId.get('connected-hosts').hidden, true);
 
   // Verify Companion panel (library.js) renders connected hosts too
@@ -1170,7 +1170,7 @@ async function waitUntil(pred, timeoutMs = 4000, stepMs = 20) {
     lang: 'zh',
   });
   await libCtrl.refresh();
-  assert.equal(getOrMake('live-status-text').textContent, '已连上 · Antigravity');
+  assert.equal(getOrMake('live-status-text').textContent, '已连接 · Antigravity');
   assert.equal(getOrMake('live-connected-hosts').hidden, false);
   assert.equal(getOrMake('live-connected-hosts').textContent, '已连接客户端：Antigravity');
   assert.ok(getOrMake('live-task-summary').textContent.includes('Antigravity'));

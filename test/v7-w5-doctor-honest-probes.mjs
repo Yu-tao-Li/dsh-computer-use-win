@@ -952,6 +952,121 @@ try {
     }
   }
 
+  // =========================================================================
+  // 8. A2 Honest L4 authorizedTabCount states (ZH & EN) & L3 hasActiveBrowserTask linkage
+  // =========================================================================
+  {
+    const baseProbes = {
+      desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },
+      extensionPipe: { enabled: true, listener: { state: 'listening' } },
+      extensionConnection: { enabled: true, connectedBrowsers: [{ app: 'edge', extensionVersion: '0.2.0' }] },
+    };
+
+    // 8a. authorizedTabCount === 0 (activeTabs > 0): ZH & EN, never claims 可操作 / ready
+    for (const activeTabs of [1, 2]) {
+      const zhZero = await runFourLayerDoctor({ ...baseProbes, targetProbe: { activeTabs, authorizedTabCount: 0 } }, { locale: 'zh' });
+      assert.equal(zhZero.layers[3].status, 'ok');
+      assert.equal(zhZero.layers[3].code, 'OK');
+      assert.equal(zhZero.layers[3].facts.activeTabs, activeTabs);
+      assert.equal(zhZero.layers[3].facts.authorizedTabCount, 0);
+      assert.equal(zhZero.layers[3].summary, `检测到 ${activeTabs} 个标签页（尚未授权）`);
+      assert.equal(zhZero.layers[3].detail, '将在浏览器任务需要访问时请求授权');
+      assert.doesNotMatch(zhZero.layers[3].summary + zhZero.layers[3].detail, /可操作|已就绪|已授权/);
+
+      const enZero = await runFourLayerDoctor({ ...baseProbes, targetProbe: { activeTabs, authorizedTabCount: 0 } }, { locale: 'en' });
+      assert.equal(enZero.layers[3].status, 'ok');
+      assert.equal(enZero.layers[3].code, 'OK');
+      assert.equal(enZero.layers[3].facts.activeTabs, activeTabs);
+      assert.equal(enZero.layers[3].facts.authorizedTabCount, 0);
+      assert.equal(enZero.layers[3].summary, `${activeTabs} tab${activeTabs === 1 ? '' : 's'} detected (not yet authorized)`);
+      assert.equal(enZero.layers[3].detail, 'Tab authorization will be requested when a browser task needs access.');
+      assert.doesNotMatch(enZero.layers[3].summary + enZero.layers[3].detail, /\bready\b|operable/i);
+    }
+
+    // 8b. authorizedTabCount === undefined / null: never defaults to activeTabs
+    for (const authVal of [undefined, null]) {
+      for (const activeTabs of [1, 3]) {
+        const targetProbe = authVal === undefined ? { activeTabs } : { activeTabs, authorizedTabCount: null };
+        const zhUnknown = await runFourLayerDoctor({ ...baseProbes, targetProbe }, { locale: 'zh' });
+        assert.equal(zhUnknown.layers[3].facts.activeTabs, activeTabs);
+        assert.equal(zhUnknown.layers[3].facts.authorizedTabCount, null);
+        assert.equal(zhUnknown.layers[3].summary, `检测到 ${activeTabs} 个标签页`);
+        assert.equal(zhUnknown.layers[3].detail, '');
+        assert.doesNotMatch(zhUnknown.layers[3].summary, /已授权|已就绪|可操作/);
+
+        const enUnknown = await runFourLayerDoctor({ ...baseProbes, targetProbe }, { locale: 'en' });
+        assert.equal(enUnknown.layers[3].facts.activeTabs, activeTabs);
+        assert.equal(enUnknown.layers[3].facts.authorizedTabCount, null);
+        assert.equal(enUnknown.layers[3].summary, `${activeTabs} tab${activeTabs === 1 ? '' : 's'} detected`);
+        assert.equal(enUnknown.layers[3].detail, '');
+        assert.doesNotMatch(enUnknown.layers[3].summary, /authorized|ready/i);
+      }
+    }
+
+    // 8c. authorizedTabCount > 0 (singular, plural, and authorizedTabCount < activeTabs detail note)
+    for (const tc of [
+      { activeTabs: 1, authorizedTabCount: 1, zhSummary: '已授权 1 个标签页', zhDetail: '', enSummary: '1 authorized tab', enDetail: '' },
+      { activeTabs: 3, authorizedTabCount: 3, zhSummary: '已授权 3 个标签页', zhDetail: '', enSummary: '3 authorized tabs', enDetail: '' },
+      { activeTabs: 3, authorizedTabCount: 1, zhSummary: '已授权 1 个标签页', zhDetail: '共检测到 3 个标签页', enSummary: '1 authorized tab', enDetail: '3 tabs detected in total' },
+      { activeTabs: 5, authorizedTabCount: 2, zhSummary: '已授权 2 个标签页', zhDetail: '共检测到 5 个标签页', enSummary: '2 authorized tabs', enDetail: '5 tabs detected in total' },
+    ]) {
+      const zhAuth = await runFourLayerDoctor({ ...baseProbes, targetProbe: { activeTabs: tc.activeTabs, authorizedTabCount: tc.authorizedTabCount } }, { locale: 'zh' });
+      assert.equal(zhAuth.layers[3].status, 'ok');
+      assert.equal(zhAuth.layers[3].facts.activeTabs, tc.activeTabs);
+      assert.equal(zhAuth.layers[3].facts.authorizedTabCount, tc.authorizedTabCount);
+      assert.equal(zhAuth.layers[3].summary, tc.zhSummary);
+      assert.equal(zhAuth.layers[3].detail, tc.zhDetail);
+
+      const enAuth = await runFourLayerDoctor({ ...baseProbes, targetProbe: { activeTabs: tc.activeTabs, authorizedTabCount: tc.authorizedTabCount } }, { locale: 'en' });
+      assert.equal(enAuth.layers[3].status, 'ok');
+      assert.equal(enAuth.layers[3].facts.activeTabs, tc.activeTabs);
+      assert.equal(enAuth.layers[3].facts.authorizedTabCount, tc.authorizedTabCount);
+      assert.equal(enAuth.layers[3].summary, tc.enSummary);
+      assert.equal(enAuth.layers[3].detail, tc.enDetail);
+    }
+
+    // 8d. L3 hasActiveBrowserTask linkage: stays false on idle browser (activeTabs = 0) and true when real tabs are active
+    const idleStandbyRep = await runFourLayerDoctor({
+      desktopBackend: baseProbes.desktopBackend,
+      extensionPipe: baseProbes.extensionPipe,
+      extensionConnection: { enabled: true, connected: false, idleStandby: true },
+      targetProbe: { activeTabs: 0 },
+    }, { locale: 'en' });
+    assert.equal(idleStandbyRep.layers[2].code, 'EXT_NOT_CONNECTED');
+    assert.equal(idleStandbyRep.layers[2].healthy, true, 'Idle activeTabs=0 must keep hasActiveBrowserTask=false');
+    assert.equal(idleStandbyRep.layers[2].idle, true);
+    assert.equal(idleStandbyRep.layers[2].facts.idle, true);
+    assert.equal(idleStandbyRep.layers[3].code, 'NO_ACTIVE_TAB');
+    assert.equal(idleStandbyRep.layers[3].status, 'ok');
+    assert.equal(idleStandbyRep.layers[3].healthy, true);
+    assert.equal(idleStandbyRep.layers[3].summary, 'No active task tabs');
+    assert.equal(idleStandbyRep.overall, 'ok');
+
+    const activeStandbyRep = await runFourLayerDoctor({
+      desktopBackend: baseProbes.desktopBackend,
+      extensionPipe: baseProbes.extensionPipe,
+      extensionConnection: { enabled: true, connected: false, idleStandby: true },
+      targetProbe: { activeTabs: 2, authorizedTabCount: 1 },
+    }, { locale: 'en' });
+    assert.equal(activeStandbyRep.layers[2].code, 'EXT_NOT_CONNECTED');
+    assert.equal(activeStandbyRep.layers[2].healthy, false, 'Real activeTabs>0 must flip hasActiveBrowserTask=true');
+    assert.equal(activeStandbyRep.layers[2].idle, false);
+    assert.equal(activeStandbyRep.layers[2].facts.idle, false);
+    assert.equal(activeStandbyRep.overall, 'warn');
+
+    // Connected idle browser (activeTabs = 0) stays overall ok without fabricating active tabs
+    const connectedIdleRep = await runFourLayerDoctor({ ...baseProbes, targetProbe: { activeTabs: 0 } }, { locale: 'zh' });
+    assert.equal(connectedIdleRep.layers[2].status, 'ok');
+    assert.equal(connectedIdleRep.layers[3].code, 'NO_ACTIVE_TAB');
+    assert.equal(connectedIdleRep.layers[3].status, 'ok');
+    assert.equal(connectedIdleRep.layers[3].healthy, true);
+    assert.equal(connectedIdleRep.layers[3].idle, true);
+    assert.equal(connectedIdleRep.layers[3].facts.activeTabs, 0);
+    assert.equal(connectedIdleRep.layers[3].facts.authorizedTabCount, null);
+    assert.equal(connectedIdleRep.layers[3].summary, '暂无任务标签页');
+    assert.equal(connectedIdleRep.overall, 'ok');
+  }
+
   console.log(JSON.stringify({
     passed: true,
     suite: 'v7-w5-doctor-honest-probes',
@@ -962,6 +1077,7 @@ try {
     quickTroubleshootSummary: true,
     issue180AclReadOnlyDiagnostic: true,
     issue208SetupAclPropagation: true,
+    honestTabAuthAndL3Linkage: true,
   }));
 } finally {
   await rm(root, { recursive: true, force: true });

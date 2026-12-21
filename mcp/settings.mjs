@@ -148,7 +148,7 @@ export function browserRoutingInstructions(settings = {}, allowed = enabledTools
     : 'Opens ';
   const signInNotice =
     'When sign-in is needed, never type passwords or codes: ask the user to sign in once in the DSH browser window (blue frame), then re-read. ' +
-    (browserVisible ? '' : 'The DSH browser window is hidden now; ask the user to enable "Show window" (显示浏览器窗口) in DSH Settings → Computer Use. ') +
+    (browserVisible ? '' : 'The DSH browser window is hidden now; ask the user to enable "Show dedicated browser window" (显示专用浏览器窗口) in DSH Settings → Computer Use. ') +
     'Signed in, ask the user unless they asked for that exact send/post/buy/delete/account step. ';
   const browserOpsGuidance =
     'Use authorized browserTab+page IDs (no auth swap; screenshot only for visuals). ' +

@@ -53,8 +53,15 @@ function executeCommand(runtime, agent, line) {
 // so the plugin reads the system language: English on CI, Chinese on a Chinese
 // Windows. Both spellings of one state match.
 const statusRe = (desktop, browser) => new RegExp(
-  `Desktop Computer Use: ${desktop ? 'ON' : 'OFF'}, Browser Use: ${browser ? 'ON' : 'OFF'}`
+  `Desktop control: ${desktop ? 'ON' : 'OFF'}, Browser control: ${browser ? 'ON' : 'OFF'}`
   + `|桌面操控 ${desktop ? '开' : '关'} · 浏览器操控 ${browser ? '开' : '关'}`);
+const pausedStatusRe = /This chat uses the global settings\.|。本对话沿用全局设置$/;
+const disabledToggleRe = /This chat uses the global settings|本对话沿用全局设置/;
+// Dual-read patterns covering both legacy (0.7.x and earlier) and new canonical status lines.
+const dualReadStatusRe = (desktop, browser) => new RegExp(
+  `(?:Desktop Computer Use|Desktop control): ${desktop ? 'ON' : 'OFF'}(?: \\(disabled globally\\))?, (?:Browser Use|Browser control): ${browser ? 'ON' : 'OFF'}(?: \\(disabled globally\\))?`
+  + `|桌面操控 ${desktop ? '开' : '关'}(?:（设置中已关闭）)? · 浏览器操控 ${browser ? '开' : '关'}(?:（设置中已关闭）)?`);
+const dualReadPausedRe = /Per-chat switches are off|This chat uses the global settings|follows the settings|没打开“对话开关”|本对话按设置执行|本对话沿用全局设置/;
 
 let InvariantRegistry, WorkerThreadCodeRuntime, PersistedSessionDataService, ToolStep;
 try { ({ InvariantRegistry } = await load('@deepseek-ai/dsh-invariants')); } catch {}
@@ -907,7 +914,45 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
 
   // === Scenario 12: Bug #1 (/wincu toggle, desktop toggle, browser toggle on fresh & reloaded sessions) ===
   await clearRememberedChoice();
-  const { foldWincuSessionEvents } = await import(pathToFileURL(path.join(pluginRoot, 'mcp/session-tools.mjs')));
+  const {
+    foldWincuSessionEvents,
+    formatSessionToolsStatus,
+    chatControlsDisabledText,
+  } = await import(pathToFileURL(path.join(pluginRoot, 'mcp/session-tools.mjs')));
+  // Dual-read regression guarantee: verify canonical new status outputs alongside legacy protocol fixtures
+  {
+    const canonicalEn = formatSessionToolsStatus({ computerUse: false, browser: true }, { computerUseEnabled: true, browserEnabled: true, showChatControls: true }, 'en-US');
+    const canonicalEnPaused = formatSessionToolsStatus({ computerUse: true, browser: true }, { computerUseEnabled: true, browserEnabled: true, showChatControls: false }, 'en-US');
+    const canonicalZhPaused = formatSessionToolsStatus({ computerUse: false, browser: true }, { computerUseEnabled: true, browserEnabled: true, showChatControls: false }, 'zh-CN');
+    assert.equal(canonicalEn, 'Session capabilities — Desktop control: OFF, Browser control: ON.');
+    assert.equal(canonicalEnPaused, 'Session capabilities — Desktop control: ON, Browser control: ON. This chat uses the global settings.');
+    assert.equal(canonicalZhPaused, '本对话：桌面操控 关 · 浏览器操控 开。本对话沿用全局设置');
+    assert.match(canonicalEn, statusRe(false, true));
+    assert.match(canonicalEnPaused, pausedStatusRe);
+    assert.match(canonicalZhPaused, pausedStatusRe);
+    assert.match(chatControlsDisabledText('en-US'), disabledToggleRe);
+    assert.match(chatControlsDisabledText('zh-CN'), disabledToggleRe);
+
+    const legacyFixtures = [
+      { text: 'Session capabilities — Desktop Computer Use: OFF, Browser Use: ON.', desktop: false, browser: true, paused: false },
+      { text: 'Session capabilities — Desktop Computer Use: ON, Browser Use: ON. Per-chat switches are off in settings, so this chat follows the settings.', desktop: true, browser: true, paused: true },
+      { text: '本对话：桌面操控 关 · 浏览器操控 开。设置里没打开“对话开关”，本对话按设置执行', desktop: false, browser: true, paused: true },
+    ];
+    for (const fx of legacyFixtures) {
+      assert.match(fx.text, dualReadStatusRe(fx.desktop, fx.browser), `Legacy fixture must still match dual-read status pattern: ${fx.text}`);
+      assert.equal(dualReadPausedRe.test(fx.text), fx.paused, `Legacy paused fixture must still match dual-read paused pattern: ${fx.text}`);
+    }
+    assert.deepEqual(
+      foldWincuSessionEvents([
+        { type: 'command/run', data: { commandId: 'legacy-1', name: 'wincu', args: ' {"computerUse":false,"browser":true}' } },
+        { type: 'command/done', data: { commandId: 'legacy-1', kind: 'success', text: legacyFixtures[0].text } },
+        { type: 'command/run', data: { commandId: 'new-2', name: 'wincu', args: ' {"computerUse":true,"browser":true}' } },
+        { type: 'command/done', data: { commandId: 'new-2', kind: 'success', text: canonicalEnPaused } },
+      ], { computerUseEnabled: true, browserEnabled: true, showChatControls: true }),
+      { computerUse: true, browser: true },
+      'Mixed legacy and canonical command/done status rows replay cleanly',
+    );
+  }
   const toggleSeedHost = await createFullHost({ toolPreset: 'full' });
   try {
     // Fresh session /wincu toggle flips ONCE (T,T) -> (F,F) -> (T,T)
@@ -1228,14 +1273,23 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
   const pausedHost = await createFullHost({ toolPreset: 'full', showChatControls: false });
   try {
     const { agent: pausedAgent, session: pausedSess } = await pausedHost.makeAgent('sess-paused');
+    const pausedStatusCmd = await executeCommand(pausedHost.commandRuntime, pausedAgent, '/wincu');
+    assert.equal(pausedStatusCmd.result.kind, 'success', '/wincu status works while per-chat switches follow global settings');
+    assert.match(pausedStatusCmd.result.text, statusRe(true, true));
+    assert.match(pausedStatusCmd.result.text, pausedStatusRe);
     const refused = await Promise.resolve().then(() => executeCommand(pausedHost.commandRuntime, pausedAgent, '/wincu off')).then(r => r, error => ({ error }));
-    assert.notEqual(refused?.result?.kind, 'success', '/wincu is not registered while the chat switch is off');
+    assert.notEqual(refused?.result?.kind, 'success', '/wincu toggle is refused while the chat switch is off');
+    if (refused?.result?.text) assert.match(refused.result.text, disabledToggleRe);
     const pausedPost = await fetch(`${pausedHost.baseUrl}/dsh-computer-use-win/api/session-tools`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
       body: JSON.stringify({ sessionId: pausedSess.id, computerUse: false, browser: false }),
     });
     assert.equal(pausedPost.status, 200);
+    const pausedDoneEvent = eventsOf(pausedSess).findLast(e => e.type === 'command/done' && String(e.data?.commandId || '').startsWith('wcu-http-'));
+    assert.ok(pausedDoneEvent?.data?.text, 'Paused HTTP POST records canonical command/done status text');
+    assert.match(pausedDoneEvent.data.text, statusRe(true, true));
+    assert.match(pausedDoneEvent.data.text, pausedStatusRe);
     const pausedBody = await pausedPost.json();
     assert.deepEqual([pausedBody.computerUse, pausedBody.browser, pausedBody.overrideComputerUse, pausedBody.overrideBrowser, pausedBody.paused], [true, true, false, false, true],
       'A choice made while paused is recorded but the conversation follows the settings');

@@ -492,6 +492,7 @@ function electronRunner() {
       window.clientModule.apply(window.mainCtx);
 
       window.tZh = (key) => window.dictionary.zh[key] ?? key;
+      window.tEn = (key) => window.dictionary.en[key] ?? key;
       window.root = window.__ReactDOMClient.createRoot(document.getElementById('app'));
       window.extraRoot = window.__ReactDOMClient.createRoot(document.getElementById('extra'));
       const settingsSlot = window.slotsMap.get('settings.section:computer-use');
@@ -558,11 +559,19 @@ function electronRunner() {
     await waitFor("document.querySelectorAll('[data-wincu-doctor-layer]').length === 2");
     const doctorInit = await evalJs(`({
       overall: document.querySelector('[data-wincu-doctor]').getAttribute('data-wincu-doctor'),
+      ariaLabel: document.querySelector('[data-wincu-doctor]').getAttribute('aria-label'),
+      title: document.querySelector('[data-wincu-doctor] .wcu-region-title')?.textContent,
+      recheckLabel: document.querySelector('[data-wincu-doctor] [data-wincu-doctor-recheck]')?.textContent,
+      evictLabel: document.querySelector('[data-wincu-doctor-fix="evict_dead_browser"]')?.textContent,
       layerIds: [...document.querySelectorAll('[data-wincu-doctor-layer]')].map(n => n.getAttribute('data-wincu-doctor-layer')),
       postFixesBeforeClick: window.__apiCalls.filter(c => c.url.includes('/api/doctor') && c.method === 'POST').length,
       hasAskDshPipe: Boolean(document.querySelector('[data-wincu-doctor-ask-dsh=\"extension_pipe\"]')),
     })`);
     assert.equal(doctorInit.overall, 'error', 'Doctor shows error overall when Layer 2 fails');
+    assert.equal(doctorInit.ariaLabel, '服务状态', 'Settings top bar uses canonical 服务状态 aria-label');
+    assert.equal(doctorInit.title, '服务状态', 'Settings top bar title uses canonical 服务状态');
+    assert.equal(doctorInit.recheckLabel, '刷新', 'Settings top bar refresh button uses canonical 刷新');
+    assert.equal(doctorInit.evictLabel, '清理失效的浏览器连接', 'Evict stale browser fix uses canonical label');
     assert.deepEqual(doctorInit.layerIds, ['extension_pipe', 'extension_connection'], 'Doctor shows only problematic layers by default');
     assert.equal(doctorInit.postFixesBeforeClick, 0, 'Initial Doctor load is strictly read-only');
     assert.equal(doctorInit.hasAskDshPipe, true, 'Layer 2 exposes copyable Ask DSH prompt');
@@ -570,6 +579,11 @@ function electronRunner() {
     // Expanding all layers reveals healthy layers too; toggling again returns to issues only
     await evalJs("document.querySelector('[data-wincu-doctor-toggle]').click()");
     await waitFor("document.querySelectorAll('[data-wincu-doctor-layer]').length === 4");
+    assert.deepEqual(
+      await evalJs("[...document.querySelectorAll('[data-wincu-doctor-layer] .wcu-doctor-name')].map(n => n.textContent)"),
+      ['1. 桌面服务与权限', '2. 扩展本地连接', '3. 浏览器扩展连接', '4. 标签页状态'],
+      'All 4 settings service-status layers use canonical names',
+    );
     await evalJs("document.querySelector('[data-wincu-doctor-toggle]').click()");
     await waitFor("document.querySelectorAll('[data-wincu-doctor-layer]').length === 2");
 
@@ -587,13 +601,22 @@ function electronRunner() {
     await waitFor("document.querySelector('[data-wincu-doctor]').getAttribute('data-wincu-doctor') === 'ok' && document.querySelectorAll('[data-wincu-doctor-layer]').length === 0");
     const fixCall = await evalJs("window.__apiCalls.find(c => c.url === '/dsh-computer-use-win/api/doctor' && c.method === 'POST')");
     assert.deepEqual(fixCall.body, { op: 'fix', action: 'fix_native_host', layer: 2 });
+    assert.equal(await evalJs("document.querySelector('[data-wincu-doctor-close]')?.textContent"), '收起详情', 'Expanded healthy settings bar uses canonical 收起详情');
     // Collapse keeps the connection check reachable
     await evalJs("document.querySelector('[data-wincu-doctor-close]').click()");
     await waitFor("!document.querySelector('[data-wincu-doctor]') && !!document.querySelector('[data-wincu-check-bar] [data-wincu-doctor-recheck]')");
+    const collapsedBar = await evalJs(`({
+      ariaLabel: document.querySelector('[data-wincu-check-bar]')?.getAttribute('aria-label'),
+      title: document.querySelector('[data-wincu-check-bar] .wcu-region-title')?.textContent,
+      detailsBtn: document.querySelector('[data-wincu-check-bar] [data-wincu-check-details]')?.textContent,
+      refreshBtn: document.querySelector('[data-wincu-check-bar] [data-wincu-doctor-recheck]')?.textContent,
+    })`);
+    assert.deepEqual(collapsedBar, { ariaLabel: '服务状态', title: '服务状态', detailsBtn: '展开详情', refreshBtn: '刷新' });
 
     // =========================================================================
     // Suite 6: Learned dual-tab GUI workbench (steps/stability/drift/valuesRef/import/recipes/notes)
     // =========================================================================
+    assert.equal(await evalJs("document.querySelector('[data-wincu-learned-view]')?.textContent"), '查看经验与工作流', 'Learned entry button uses canonical 查看经验与工作流');
     await evalJs("document.querySelector('[data-wincu-learned-view]').click()");
     await waitFor("document.querySelector('[data-wincu-workflow=\"submit-expense\"]') && document.querySelector('[data-wincu-recipe=\"github-issues\"]')");
 
@@ -647,9 +670,11 @@ function electronRunner() {
     await evalJs("document.querySelector('[data-wincu-wf-import-commit]').click()");
     await waitFor("!document.querySelector('[data-wincu-wf-import-dialog]') && window.__apiCalls.some(c => c.body?.op === 'import-commit' && c.body?.previewToken === 'ptok_9988')");
 
-    // Site recipes: dry-run, eject -> reset
+    // Site recipes: check setup (dry-run), eject -> reset
+    assert.equal(await evalJs("document.querySelector('[data-wincu-recipe-dryrun=\"github-issues\"]')?.textContent"), '检查配置', 'Recipe check button uses canonical 检查配置');
     await evalJs("document.querySelector('[data-wincu-recipe-dryrun=\"github-issues\"]').click()");
     await waitFor("document.querySelector('[data-wincu-recipe-status=\"github-issues\"]')");
+    assert.equal(await evalJs("document.querySelector('[data-wincu-recipe-status=\"github-issues\"]')?.textContent"), '配置检查通过 · 2 步 · 1 个地址');
     await evalJs("document.querySelector('[data-wincu-recipe-eject=\"github-issues\"]').click()");
     await waitFor("document.querySelector('[data-wincu-recipe-reset=\"github-issues\"]')");
     await evalJs("document.querySelector('[data-wincu-recipe-reset=\"github-issues\"]').click()");
@@ -658,7 +683,7 @@ function electronRunner() {
     // Switch to Notes tab: verify attribution stats, edit-note, create-note
     await evalJs("document.querySelector('[data-wincu-learned-tab=\"notes\"]').click()");
     await waitFor("!document.querySelector('[data-wincu-learned-panel=\"notes\"]').hidden");
-    assert.match(await evalJs("document.querySelector('[data-wincu-app-stats=\"web:erp.example.com\"]').textContent"), /5.*4/, 'Notes tab displays app-level attribution stats');
+    assert.match(await evalJs("document.querySelector('[data-wincu-app-stats=\"web:erp.example.com\"]').textContent"), /提供参考 5 次，其中 4 次操作完成/, 'Notes tab displays canonical app-level attribution stats');
 
     await evalJs("document.querySelector('[data-wincu-note-edit=\"n-1\"]').click()");
     await waitFor("document.querySelector('[data-wincu-note-edit-text=\"n-1\"]')");
@@ -806,7 +831,7 @@ function electronRunner() {
     await waitFor("document.querySelectorAll('[data-wincu-handoff-dock]').length === 1 && !document.querySelector('#wcu-handoff-dock-root [data-wincu-handoff-dock]')");
 
     // =========================================================================
-    // Suite 4: WincuCommandRow multi-mode rendering & <!--wcu-cmd:v1:...--> stripping
+    // Suite 4: WincuCommandRow multi-mode rendering & <!--wcu-cmd:v1:...--> stripping + dual-read regression
     // =========================================================================
     await evalJs(`
       (() => {
@@ -815,27 +840,70 @@ function electronRunner() {
         const pauseBlock = '<!--wcu-cmd:v1:' + JSON.stringify({ cmd: 'pause', state: 'paused_by_user', handoffId: 'hf-dedup-3' }) + '-->';
         const wfs = Array.from({ length: 10 }, (_, i) => ({ name: 'wf-' + (i + 1), origin: 'https://s' + i + '.example.com', stepCount: 3 }));
         const wfBlock = '<!--wcu-cmd:v1:' + JSON.stringify({ cmd: 'workflows', count: 10, workflows: wfs }) + '-->';
+        const wrap = (id, text, t) => window.__React.createElement('div', { id },
+          window.__React.createElement(WincuCmd, { node: { outcome: { kind: 'success', text } }, t }),
+        );
         window.extraRoot.render(window.__React.createElement('div', { id: 'cmd-suite' },
-          window.__React.createElement(WincuCmd, { node: { outcome: { kind: 'success', text: '自检结果：WARN\\n' + doctorBlock } }, t: window.tZh }),
+          window.__React.createElement(WincuCmd, { node: { outcome: { kind: 'success', text: '连接诊断：WARN\\n' + doctorBlock } }, t: window.tZh }),
           window.__React.createElement(WincuCmd, { node: { outcome: { kind: 'success', text: '已暂停操控\\n' + pauseBlock } }, t: window.tZh }),
           window.__React.createElement(WincuCmd, { node: { outcome: { kind: 'success', text: '已保存工作流（10 个）\\n' + wfBlock } }, t: window.tZh }),
-          window.__React.createElement(WincuCmd, { node: { outcome: { kind: 'success', text: 'Desktop Computer Use: ON, Browser Use: ON' } }, t: window.tZh }),
+          // Legacy protocol fixtures (must remain readable)
+          wrap('cmd-legacy-en-plain-zh', 'Desktop Computer Use: ON, Browser Use: ON', window.tZh),
+          wrap('cmd-legacy-en-paused-zh', 'Session capabilities — Desktop Computer Use: OFF, Browser Use: ON. Per-chat switches are off in settings, so this chat follows the settings.', window.tZh),
+          wrap('cmd-legacy-en-paused-en', 'Session capabilities — Desktop Computer Use: OFF, Browser Use: ON. Per-chat switches are off in settings, so this chat follows the settings.', window.tEn),
+          wrap('cmd-legacy-zh-paused-zh', '本对话：桌面操控 关 · 浏览器操控 开。设置里没打开“对话开关”，本对话按设置执行', window.tZh),
+          wrap('cmd-legacy-zh-paused-en', '本对话：桌面操控 关 · 浏览器操控 开。设置里没打开“对话开关”，本对话按设置执行', window.tEn),
+          // New canonical status format fixtures
+          wrap('cmd-new-en-plain-zh', 'Session capabilities — Desktop control: OFF, Browser control: ON.', window.tZh),
+          wrap('cmd-new-en-plain-en', 'Session capabilities — Desktop control: OFF, Browser control: ON.', window.tEn),
+          wrap('cmd-new-en-paused-zh', 'Session capabilities — Desktop control: ON, Browser control: OFF (disabled globally). This chat uses the global settings.', window.tZh),
+          wrap('cmd-new-en-paused-en', 'Session capabilities — Desktop control: ON, Browser control: OFF (disabled globally). This chat uses the global settings.', window.tEn),
+          wrap('cmd-new-zh-paused-zh', '本对话：桌面操控 开（DSH 官方） · 浏览器操控 关。本对话沿用全局设置', window.tZh),
+          wrap('cmd-new-zh-paused-en', '本对话：桌面操控 开（DSH 官方） · 浏览器操控 关。本对话沿用全局设置', window.tEn),
         ));
       })();
     `);
     await waitFor("document.querySelector('[data-wincu-cmd-kind=\"doctor\"]') && document.querySelector('[data-wincu-cmd-kind=\"workflows\"]')");
     const cmdCheck = await evalJs(`({
       rawCommentLeaked: document.getElementById('cmd-suite').textContent.includes('<!--wcu-cmd'),
+      doctorAriaLabel: document.querySelector('[data-wincu-cmd-kind="doctor"] [data-wincu-doctor]')?.getAttribute('aria-label'),
+      doctorTitle: document.querySelector('[data-wincu-cmd-kind="doctor"] .wcu-region-title')?.textContent,
+      doctorRecheck: document.querySelector('[data-wincu-cmd-kind="doctor"] [data-wincu-doctor-recheck]')?.textContent,
       doctorLayers: document.querySelectorAll('[data-wincu-cmd-kind="doctor"] [data-wincu-doctor-layer]').length,
       wfCount: document.querySelectorAll('[data-wincu-cmd-workflow]').length,
       moreHint: document.querySelector('[data-wincu-cmd-kind="workflows"]').textContent.includes('2'),
-      legacyRendered: document.getElementById('cmd-suite').textContent.includes('桌面操控 开'),
+      legacyEnPlainZh: document.querySelector('#cmd-legacy-en-plain-zh .wcu-command-text')?.textContent,
+      legacyEnPausedZh: document.querySelector('#cmd-legacy-en-paused-zh .wcu-command-text')?.textContent,
+      legacyEnPausedEn: document.querySelector('#cmd-legacy-en-paused-en .wcu-command-text')?.textContent,
+      legacyZhPausedZh: document.querySelector('#cmd-legacy-zh-paused-zh .wcu-command-text')?.textContent,
+      legacyZhPausedEn: document.querySelector('#cmd-legacy-zh-paused-en .wcu-command-text')?.textContent,
+      newEnPlainZh: document.querySelector('#cmd-new-en-plain-zh .wcu-command-text')?.textContent,
+      newEnPlainEn: document.querySelector('#cmd-new-en-plain-en .wcu-command-text')?.textContent,
+      newEnPausedZh: document.querySelector('#cmd-new-en-paused-zh .wcu-command-text')?.textContent,
+      newEnPausedEn: document.querySelector('#cmd-new-en-paused-en .wcu-command-text')?.textContent,
+      newZhPausedZh: document.querySelector('#cmd-new-zh-paused-zh .wcu-command-text')?.textContent,
+      newZhPausedEn: document.querySelector('#cmd-new-zh-paused-en .wcu-command-text')?.textContent,
     })`);
     assert.equal(cmdCheck.rawCommentLeaked, false, 'HTML comment tail <!--wcu-cmd:v1:...--> is stripped from rendered text');
+    assert.equal(cmdCheck.doctorAriaLabel, '连接诊断', 'Non-settings inline DoctorPanel uses canonical 连接诊断 aria-label');
+    assert.equal(cmdCheck.doctorTitle, '连接诊断', 'Non-settings inline DoctorPanel uses canonical 连接诊断 title');
+    assert.equal(cmdCheck.doctorRecheck, '重新检查', 'Non-settings inline DoctorPanel uses canonical 重新检查 button');
     assert.equal(cmdCheck.doctorLayers, 4, 'WincuCommandRow renders 4-layer Doctor card');
     assert.equal(cmdCheck.wfCount, 8, 'WincuCommandRow caps inline workflows list to 8 items');
     assert.equal(cmdCheck.moreHint, true, 'WincuCommandRow notes remaining hidden workflows');
-    assert.equal(cmdCheck.legacyRendered, true, 'Legacy plain /wincu status text still renders cleanly');
+    // Dual-read verification: legacy fixtures render in both ZH and EN with canonical output
+    assert.equal(cmdCheck.legacyEnPlainZh, '桌面操控 开 · 浏览器操控 开', 'Legacy plain EN /wincu status row renders cleanly in ZH');
+    assert.equal(cmdCheck.legacyEnPausedZh, '桌面操控 关 · 浏览器操控 开 · 本对话沿用全局设置', 'Legacy paused EN row renders canonical paused label in ZH');
+    assert.equal(cmdCheck.legacyEnPausedEn, 'Desktop control off · Browser control on · This chat uses the global settings', 'Legacy paused EN row renders canonical paused label in EN');
+    assert.equal(cmdCheck.legacyZhPausedZh, '桌面操控 关 · 浏览器操控 开 · 本对话沿用全局设置', 'Legacy paused ZH row renders canonical paused label in ZH');
+    assert.equal(cmdCheck.legacyZhPausedEn, 'Desktop control off · Browser control on · This chat uses the global settings', 'Legacy paused ZH row renders canonical paused label in EN');
+    // Dual-read verification: new canonical fixtures render in both ZH and EN
+    assert.equal(cmdCheck.newEnPlainZh, '桌面操控 关 · 浏览器操控 开', 'New canonical EN row renders cleanly in ZH');
+    assert.equal(cmdCheck.newEnPlainEn, 'Desktop control off · Browser control on', 'New canonical EN row renders cleanly in EN');
+    assert.equal(cmdCheck.newEnPausedZh, '桌面操控 开 · 浏览器操控 关（设置中已关闭） · 本对话沿用全局设置', 'New canonical paused EN row renders cleanly in ZH');
+    assert.equal(cmdCheck.newEnPausedEn, 'Desktop control on · Browser control off (off in settings) · This chat uses the global settings', 'New canonical paused EN row renders cleanly in EN');
+    assert.equal(cmdCheck.newZhPausedZh, '桌面操控 开（DSH 官方） · 浏览器操控 关 · 本对话沿用全局设置', 'New canonical paused ZH row renders cleanly in ZH');
+    assert.equal(cmdCheck.newZhPausedEn, 'Desktop control on (DSH Official) · Browser control off · This chat uses the global settings', 'New canonical paused ZH row renders cleanly in EN');
 
     // =========================================================================
     // Suite 5: ComposerToggle breathing dot, local visibility and workflows

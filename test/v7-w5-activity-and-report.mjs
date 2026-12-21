@@ -678,10 +678,10 @@ try {
     for (const id of ['wcu-l-all', 'wcu-l-browser', 'wcu-l-desktop', 'wcu-l-bridge']) {
       assert.ok(zhHtml.includes(`id="${id}"`), `Missing lane filter radio ${id}`);
     }
-    assert.ok(zhHtml.includes('跨端文件交接带'));
+    assert.ok(zhHtml.includes('传递的文件'));
     assert.ok(zhHtml.includes('statement.pdf'));
     assert.ok(zhHtml.includes('updater.exe'));
-    assert.ok(zhHtml.includes('已磁盘验真'));
+    assert.ok(zhHtml.includes('文件已核验'));
     assert.ok(zhHtml.includes('可执行风险'));
     assert.equal(zhHtml.includes('C:\\Users\\Bob'), false, 'Artifact strip must never leak full local path');
     assert.ok(zhHtml.includes('直达首个异常步 (#3)'));
@@ -700,8 +700,8 @@ try {
     assert.ok(enHtml.includes('<label for="wcu-f-blocked">Blocked (1)</label>'), 'en blocked filter pill must display Blocked (1)');
     const enStep5 = /<article id="step-5"[\s\S]*?<\/article>/.exec(enHtml)?.[0] ?? '';
     assert.ok(enStep5.includes('>Observed<'), 'en legacy wait_for with explicit verification:"observed" must stay Observed');
-    assert.ok(enHtml.includes('Cross-Lane Artifact Handoff'));
-    assert.ok(enHtml.includes('File Verified'));
+    assert.ok(enHtml.includes('Transferred files'));
+    assert.ok(enHtml.includes('File verified'));
     assert.ok(enHtml.includes('Executable Risk'));
     assert.ok(enHtml.includes('Jump to first issue (#3)'));
     assert.ok(enHtml.includes('Privacy Curtain Active'));

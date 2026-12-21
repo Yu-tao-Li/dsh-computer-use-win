@@ -890,12 +890,13 @@ try {
       assert.ok(html.includes(REPORT_CSP), `${lang}: strict CSP header must be intact`);
       assert.ok(html.includes('data-wcu-telemetry-strip="true"'), `${lang}: telemetry strip missing`);
       assert.ok(html.includes('data-wcu-working-anchor="true"'), `${lang}: Working Anchor chip missing`);
-      assert.ok(html.includes('Working Anchor'), `${lang}: Working Anchor label missing`);
+      assert.ok(html.includes(lang === 'zh' ? '工作上下文' : 'Working context'), `${lang}: Working context label missing`);
+      assert.ok(html.includes('Working Anchor'), `${lang}: Working Anchor text missing`);
       assert.ok(html.includes('data-wcu-read-image-compacted="3"'), `${lang}: read_image compacted count missing`);
       assert.ok(html.includes('data-wcu-causal-strip="true"'), `${lang}: causal strip missing`);
       assert.ok(html.includes('child iframe timed out during locate → aborted fail-closed before click'), `${lang}: structured causal cause→effect line missing`);
       assert.ok(html.includes('data-wcu-precondition="skip_if_satisfied"'), `${lang}: skip_if_satisfied badge missing`);
-      assert.ok(html.includes('precondition: skip_if_satisfied'), `${lang}: skip_if_satisfied badge text missing`);
+      assert.ok(html.includes(lang === 'zh' ? '条件已满足，已跳过' : 'Condition met, step skipped'), `${lang}: skip_if_satisfied badge text missing`);
       assert.ok(html.includes('data-precondition-skipped="true"'), `${lang}: skipped flag missing`);
       assert.ok(html.includes('data-wcu-compacted-image="true"'), `${lang}: step compacted image badge missing`);
 

@@ -1,62 +1,62 @@
 {
   "name": {
-    "message": "dsh-computer-use-win 浏览器连接扩展"
+    "message": "Computer Use Win 浏览器连接扩展"
   },
   "description": {
     "message": "DeepSeek Harness（DSH）、Antigravity、WorkBuddy、TRAE、opencode 等客户端可同时连接同一个浏览器。让 AI 在网页上查资料，再把结果填进 Windows 应用。"
   },
   "state_off": {
-    "message": "没有连上 DSH"
+    "message": "未连接"
   },
   "state_waiting": {
-    "message": "等待 DSH"
+    "message": "等待连接"
   },
   "state_connected": {
-    "message": "已连上 DSH"
+    "message": "已连接"
   },
   "state_working": {
-    "message": "DSH 正在操作"
+    "message": "正在操作"
   },
   "state_paused": {
     "message": "已暂停"
   },
   "popup_working": {
-    "message": "DSH 正在操作 $COUNT$ 个标签页",
+    "message": "正在操作 $COUNT$ 个标签页",
     "placeholders": { "count": { "content": "$1" } }
   },
   "popup_stop": {
     "message": "停止全部操作"
   },
   "popup_allow": {
-    "message": "允许 DSH 控制这个浏览器"
+    "message": "允许 AI 客户端操控此浏览器"
   },
   "popup_waiting_hint": {
-    "message": "打开 DSH Desktop，并确认“电脑操控”的设置中已开启“浏览器扩展”。"
+    "message": "请先启动已配置的 AI 客户端（如使用 DSH Desktop，请确认“电脑操控”设置中已开启“浏览器扩展”）。"
   },
   "popup_off_missing": {
-    "message": "打开“电脑操控”设置，开启“浏览器扩展”。"
+    "message": "未检测到本地连接配置。请先启动已配置的 AI 客户端，或在 DSH Desktop“电脑操控”设置中开启“浏览器扩展”。"
   },
   "popup_off_hint": {
-    "message": "打开 DSH Desktop，在“电脑操控”设置中开启“浏览器扩展”。"
+    "message": "请先启动已配置的 AI 客户端（DSH Desktop 用户请在“电脑操控”设置中开启“浏览器扩展”）。"
   },
   "popup_paused_hint": {
-    "message": "打开下面的开关，DSH 才能使用这个浏览器。"
+    "message": "打开下方开关，AI 客户端才能使用此浏览器。"
   },
   "library_open": { "message": "查找网页和下载文件" },
-  "library_pending": { "message": "查看 DSH 的搜索请求" },
+  "library_pending": { "message": "查看客户端的搜索请求" },
   "library_options": { "message": "浏览器快捷入口" },
   "library_panel": { "message": "在侧栏打开查找" },
   "library_menu": { "message": "在右键菜单显示查找入口" },
-  "library_context": { "message": "用 DSH 查找网页和下载文件" },
+  "library_context": { "message": "查找网页和下载文件" },
   "library_unavailable": { "message": "请在普通浏览窗口里打开此菜单。" },
   "popup_companion": {
-    "message": "Windows 版 DSH Desktop 需要“电脑操控”插件"
+    "message": "需要安装 Windows 版"
   },
   "popup_companion_link": {
-    "message": "dsh-computer-use-win 0.6.6 及以上版本"
+    "message": "Computer Use Win 0.6.6 及以上版本"
   },
   "popup_companion_link_edge_store": {
-    "message": "dsh-computer-use-win 0.6.7 及以上版本"
+    "message": "Computer Use Win 0.6.7 及以上版本"
   },
   "popup_allow_tab": {
     "message": "允许操作此标签页"
@@ -65,21 +65,24 @@
     "message": "本次会话允许此网站"
   },
   "popup_allow_site_note": {
-    "message": "覆盖此精确来源下已开及新开标签页（含同源跳转，最长 30 分钟，仅存内存）；跨站仅断开当前标签，密码/支付仍强制人工接管，停止或断连后需重新授权。"
+    "message": "允许当前客户端读写该地址下已打开和新开的标签页，可下载文件，最长 30 分钟。停止或断开后需重新授权。"
   },
   "popup_site_granted": {
     "message": "本次会话已允许网站 $ORIGIN$（最长 30 分钟）",
     "placeholders": { "origin": { "content": "$1" } }
   },
   "popup_site_granted_multi": {
-    "message": "已允许网站 $ORIGIN$（$COUNT$ 个会话，撤销将全部停止）",
+    "message": "已为 $COUNT$ 个会话授权此网站：$ORIGIN$（撤销将清除此网站的全部会话授权）",
     "placeholders": {
       "origin": { "content": "$1" },
       "count": { "content": "$2" }
     }
   },
   "popup_revoke_site": {
-    "message": "撤销此网站"
+    "message": "撤销此网站授权"
+  },
+  "popup_revoke_site_multi": {
+    "message": "撤销此网站的全部会话授权"
   },
   "popup_revoke_site_error": {
     "message": "未撤销：当前标签页已切换或该网站授权已失效，请重新打开扩展菜单。"
@@ -92,10 +95,10 @@
     "message": "请回到要授权的网页，重新打开扩展菜单。"
   },
   "state_recording": {
-    "message": "正在示范学习"
+    "message": "示范录制中"
   },
   "popup_recording": {
-    "message": "正在示范学习（REC）"
+    "message": "示范录制中（REC）"
   },
   "popup_stop_record": {
     "message": "停止录制"
@@ -118,7 +121,7 @@
     "placeholders": { "name": { "content": "$1" }, "action": { "content": "$2" } }
   },
   "context_send_to_dsh": {
-    "message": "将当前页或选中内容发给 DSH"
+    "message": "将当前页或选中内容发给客户端"
   },
   "popup_open_companion": {
     "message": "打开侧栏"
@@ -133,13 +136,13 @@
     "message": "受信常用站点"
   },
   "popup_cancel_lock_title": {
-    "message": "已进入持久锁定"
+    "message": "连接已锁定"
   },
   "popup_cancel_lock_body": {
     "message": "你在浏览器调试栏点击了“取消”，扩展不会静默重连。"
   },
   "popup_resume_cancel": {
-    "message": "解除锁定并恢复连接"
+    "message": "解除连接锁定"
   },
   "popup_handoff_title": {
     "message": "需要你人工接管"
@@ -148,7 +151,7 @@
     "message": "高风险操作待你确认"
   },
   "popup_handoff_curtain": {
-    "message": "🔒 隐私幕布已开启，页面自动读取已暂停"
+    "message": "隐私幕布已开启，网页读取和截图已暂停"
   },
   "popup_handoff_open": {
     "message": "去侧栏处理"
@@ -160,23 +163,23 @@
     "message": "有任务申请借用标签页"
   },
   "popup_borrow_count": {
-    "message": "共 $COUNT$ 个标签页等待勾选审批，归还不会关闭网页。",
+    "message": "共 $COUNT$ 个标签页等待勾选审批，收回权限不会关闭网页。",
     "placeholders": { "count": { "content": "$1" } }
   },
   "popup_borrow_review": {
     "message": "在侧栏审批"
   },
   "popup_diag_access_denied": {
-    "message": "浏览器与 DSH 权限级别不一致（如一方以管理员运行），请统一以普通用户运行。"
+    "message": "本地连接被拒绝。请用同一普通用户账号重新打开浏览器和客户端。"
   },
   "popup_diag_pipe_busy": {
     "message": "另一个会话正在使用此连接，请稍后重试。"
   },
   "popup_diag_auth_failed": {
-    "message": "本地握手校验未通过，请重启 DSH Desktop 刷新密钥。"
+    "message": "本地校验未通过，请重启 AI 客户端后重试。"
   },
   "popup_diag_config_error": {
-    "message": "本地宿主配置或密钥不可读，请在“电脑操控”设置中重新开启浏览器扩展。"
+    "message": "本地连接配置或密钥不可读。请重启 AI 客户端，或在 DSH Desktop“电脑操控”设置中重新开启“浏览器扩展”。"
   },
   "popup_diag_failover": {
     "message": "多会话主连接正在切换，请稍候自动恢复。"
@@ -188,7 +191,7 @@
     "message": "实时任务"
   },
   "tab_workflows": {
-    "message": "示教录制"
+    "message": "示范录制"
   },
   "tab_library": {
     "message": "资料库"
@@ -197,7 +200,7 @@
     "message": "权限与诊断"
   },
   "live_curtain_banner": {
-    "message": "🔒 隐私幕布已开启：自动页面读取、截图与诊断采集均已暂停，完成后请手动点击继续。"
+    "message": "隐私幕布已开启。网页读取和截图已暂停。"
   },
   "live_cancel_lock_body": {
     "message": "你点击了浏览器顶部调试栏的“取消”。扩展已锁定并断开任务权限，绝不会在后台静默恢复。"
@@ -230,7 +233,7 @@
     "message": "我自己来"
   },
   "live_btn_stop": {
-    "message": "停止任务"
+    "message": "停止全部操作"
   },
   "live_borrow_pending_heading": {
     "message": "待审批任务借用"
@@ -248,37 +251,37 @@
     "message": "当前没有借用中的标签页。"
   },
   "live_borrowed_note": {
-    "message": "归还只收回 DSH 操控权，绝不会关闭你的网页。"
+    "message": "收回权限后，网页仍会保留，不影响站点授权。"
   },
   "live_borrowed_return_one": {
-    "message": "收回"
+    "message": "收回权限"
   },
   "live_borrowed_return_all": {
-    "message": "全部归还"
+    "message": "收回全部权限"
   },
   "live_access_read_only": {
     "message": "只读"
   },
   "live_access_read_write": {
-    "message": "可读写"
+    "message": "读写"
   },
   "live_context_heading": {
     "message": "待发送的右键选区预览"
   },
   "live_context_empty": {
-    "message": "右键网页或选中文本后点击“将当前页或选中内容发给 DSH”，会先在此预览再由你确认发送。"
+    "message": "右键网页或选中文本后点击“将当前页或选中内容发给客户端”，会先在此预览再由你确认发送。"
   },
   "live_context_untrusted_note": {
-    "message": "将按不可信页面数据（untrustedPageText）发给 DSH，绝不作为系统指令执行。"
+    "message": "将以“网页数据（非指令）”形式发给客户端，绝不作为指令执行。"
   },
   "live_context_send": {
-    "message": "确认发送给 DSH"
+    "message": "确认发送给客户端"
   },
   "live_context_discard": {
     "message": "取消"
   },
   "workflow_heading": {
-    "message": "示教录制与工作流"
+    "message": "示范录制与工作流"
   },
   "workflow_start_btn": {
     "message": "开始示范录制当前页"
@@ -290,7 +293,7 @@
     "message": "独立录制授权：仅记录点击与元素结构，绝不记录密码、验证码与表单输入值，跨站自动停止。"
   },
   "workflow_workbench_note": {
-    "message": "录制完成后，请在 DSH Desktop 设置页的“工作流与配方工作台”查看、编辑参数或运行回放。"
+    "message": "录制完成后，请在 DSH Desktop 设置 → 电脑操控 → 高级 → 查看经验与工作流 → 工作流与配方中查看、编辑参数或运行。"
   },
   "settings_policy_heading": {
     "message": "授权策略档位"
@@ -314,31 +317,34 @@
     "message": "撤销"
   },
   "settings_trusted_revoke_all": {
-    "message": "全部撤销"
+    "message": "清空名单"
   },
   "settings_perms_heading": {
     "message": "可选权限按需开关"
   },
   "settings_perm_downloads": {
-    "message": "下载追踪与检索（downloads）"
+    "message": "任务下载与记录查询"
+  },
+  "settings_perm_downloads_note": {
+    "message": "允许任务下载文件、查看进度和查找下载记录。"
   },
   "settings_perm_contextMenus": {
-    "message": "右键发送选区与查找入口（contextMenus）"
+    "message": "右键发送选区与查找入口"
   },
   "settings_perm_notifications": {
-    "message": "人工交接、操作确认和调试取消后的锁定提醒（notifications）"
+    "message": "人工交接、操作确认与锁定提醒"
   },
   "settings_diag_heading": {
-    "message": "连接分层诊断与能力状态"
+    "message": "连接诊断与可用功能"
   },
   "settings_diag_copy": {
     "message": "复制脱敏诊断"
   },
   "settings_webmcp_heading": {
-    "message": "WebMCP 只读探测"
+    "message": "网页工具信息（只读）"
   },
   "settings_webmcp_note": {
-    "message": "当前版本仅做只读元信息探测，禁止自动调用任何网页声明的工具。"
+    "message": "只查看网页提供的工具信息，不自动调用。"
   },
   "cmd_trigger_label": {
     "message": "命令"
@@ -353,7 +359,7 @@
     "message": "输入命令，或用 > 命令 · # 标签 · @ 工作流筛选…"
   },
   "cmd_mode_commands": {
-    "message": "> 运维命令"
+    "message": "> 命令"
   },
   "cmd_mode_tabs": {
     "message": "# 切标签"
@@ -362,7 +368,7 @@
     "message": "@ 工作流"
   },
   "cmd_section_commands": {
-    "message": "运维命令"
+    "message": "常用命令"
   },
   "cmd_section_tabs": {
     "message": "已借用与活跃标签页"
@@ -371,7 +377,7 @@
     "message": "工作流与站点配方"
   },
   "cmd_empty_commands": {
-    "message": "没有匹配的运维命令。"
+    "message": "没有匹配的命令。"
   },
   "cmd_empty_tabs": {
     "message": "没有匹配的普通网页标签页。"
@@ -410,7 +416,7 @@
     "message": "切换"
   },
   "cmd_badge_attached": {
-    "message": "已附着"
+    "message": "使用中"
   },
   "cmd_badge_borrowed": {
     "message": "已借用"
@@ -419,37 +425,37 @@
     "message": "录制中"
   },
   "cmd_op_stop_title": {
-    "message": "停止当前任务"
+    "message": "停止此浏览器的全部操作"
   },
   "cmd_op_stop_desc": {
-    "message": "立即中止当前任务并释放所有附着标签页"
+    "message": "立即停止此浏览器中正在进行的全部操作并收回标签页权限"
   },
   "cmd_op_pause_title": {
-    "message": "暂停浏览器控制"
+    "message": "暂停浏览器操控"
   },
   "cmd_op_pause_desc": {
-    "message": "关闭控制总开关并断开与 DSH 的连接"
+    "message": "关闭浏览器操控开关并断开与客户端的连接"
   },
   "cmd_op_resume_title": {
-    "message": "恢复浏览器控制"
+    "message": "恢复浏览器操控"
   },
   "cmd_op_resume_desc": {
-    "message": "重新开启控制总开关并连接 DSH"
+    "message": "重新开启浏览器操控开关并连接客户端"
   },
   "cmd_op_unlock_title": {
-    "message": "解除调试取消锁定"
+    "message": "解除连接锁定"
   },
   "cmd_op_unlock_desc": {
-    "message": "解除持久锁定并允许重新连接 DSH"
+    "message": "解除连接锁定并允许重新连接"
   },
   "cmd_op_rec_start_title": {
-    "message": "开始示教录制"
+    "message": "开始示范录制"
   },
   "cmd_op_rec_start_desc": {
     "message": "对当前标签页检查录制条件或批准单次录制授权"
   },
   "cmd_op_rec_stop_title": {
-    "message": "停止示教录制"
+    "message": "停止示范录制"
   },
   "cmd_op_rec_stop_desc": {
     "message": "立即结束当前示范录制并撤销录制授权"
@@ -458,22 +464,22 @@
     "message": "切换授权档位：严格单标签"
   },
   "cmd_op_policy_strict_desc": {
-    "message": "每次仅授权单个活跃标签页，禁止多标签借用"
+    "message": "每次只授权单个活跃标签页，不允许借用多个标签页"
   },
   "cmd_op_policy_balanced_title": {
     "message": "切换授权档位：平衡任务借用"
   },
   "cmd_op_policy_balanced_desc": {
-    "message": "允许任务申请多标签勾选借用，归还不关网页"
+    "message": "按任务勾选借用多个标签页，收回权限不关网页"
   },
   "cmd_op_policy_trusted_title": {
     "message": "切换授权档位：受信常用站点"
   },
   "cmd_op_policy_trusted_desc": {
-    "message": "仅对已登记精确 HTTPS 站点减免低风险只读提示"
+    "message": "仅对已列出的精确 HTTPS 站点减少低风险只读确认提示"
   },
   "cmd_op_diag_refresh_title": {
-    "message": "刷新分层连接诊断"
+    "message": "刷新连接诊断"
   },
   "cmd_op_diag_refresh_desc": {
     "message": "更新连接状态、可选权限和诊断结果"
@@ -485,10 +491,10 @@
     "message": "复制不含 URL、路径或密钥的 JSON 诊断快照"
   },
   "cmd_op_return_all_title": {
-    "message": "收回所有借出的标签页"
+    "message": "收回所有借用标签页的权限"
   },
   "cmd_op_return_all_desc": {
-    "message": "停止借用，保留你打开的标签页"
+    "message": "收回已借用标签页的权限，不关闭网页，也不撤销站点授权"
   },
   "cmd_op_tab_live_title": {
     "message": "切换页签：实时任务"
@@ -497,10 +503,10 @@
     "message": "查看运行状态、人机交接、标签借用与右键预览"
   },
   "cmd_op_tab_workflows_title": {
-    "message": "切换页签：示教录制"
+    "message": "切换页签：示范录制"
   },
   "cmd_op_tab_workflows_desc": {
-    "message": "管理示范录制授权与工作流工作台指南"
+    "message": "管理示范录制授权与工作流使用说明"
   },
   "cmd_op_tab_library_title": {
     "message": "切换页签：资料库"
@@ -515,10 +521,10 @@
     "message": "管理三档授权、受信 HTTPS 站点、可选权限与诊断"
   },
   "cmd_wf_workbench_title": {
-    "message": "打开工作流与配方工作台说明"
+    "message": "查看工作流与配方说明"
   },
   "cmd_wf_workbench_desc": {
-    "message": "跳转到示教录制页签查看 3 步录制、参数化与回放说明"
+    "message": "跳转到示范录制页签查看 3 步录制、参数化与回放说明"
   },
   "cmd_wf_rec_active_title": {
     "message": "查看正在录制的示范会话"
@@ -527,7 +533,7 @@
     "message": "配方 · 示范录制当前站点工作流"
   },
   "cmd_wf_recipe_demo_desc": {
-    "message": "复制触发语：发起单站同源示范录制（不记输入值与密码）"
+    "message": "复制提示词：发起单站同源示范录制（不记输入值与密码）"
   },
   "cmd_wf_recipe_demo_prompt": {
     "message": "请在当前网页启动示范录制，我演示完关键点击步骤后请帮我整理为可参数化的站点工作流配方。"
@@ -536,7 +542,7 @@
     "message": "配方 · 结构化表格与列表采集"
   },
   "cmd_wf_recipe_extract_desc": {
-    "message": "复制触发语：只读采集当前页核心列表字段并整理成结构化表格"
+    "message": "复制提示词：只读采集当前页核心列表字段并整理成结构化表格"
   },
   "cmd_wf_recipe_extract_prompt": {
     "message": "请只读读取当前网页中的主要表格或列表项，提取标题、关键字段和状态并整理为清晰表格汇总给我。"
@@ -545,7 +551,7 @@
     "message": "配方 · 表单预填与人工提交确认"
   },
   "cmd_wf_recipe_form_desc": {
-    "message": "复制触发语：填写非敏感字段并在提交前暂停等待你亲自确认"
+    "message": "复制提示词：填写非敏感字段并在提交前暂停等待你亲自确认"
   },
   "cmd_wf_recipe_form_prompt": {
     "message": "请帮我填写当前页面的非敏感表单项，遇到密码、验证码或最终提交按钮时请先暂停并交给我确认。"
@@ -554,39 +560,39 @@
     "message": "配方 · 多标签借用跨页比对"
   },
   "cmd_wf_recipe_compare_desc": {
-    "message": "复制触发语：申请只读借用多个标签页并对比差异，结束后归还不关页"
+    "message": "复制提示词：申请只读借用多个标签页并对比差异，结束后收回权限不关网页"
   },
   "cmd_wf_recipe_compare_prompt": {
-    "message": "请发起只读任务标签借用，读取我勾选的多个页面核心信息并列出差异对比，完成后归还标签页且不要关闭网页。"
+    "message": "请申请只读借用我勾选的多个标签页，对比页面核心信息并列出差异，完成后收回标签页权限且不要关闭网页。"
   },
   "cmd_wf_trusted_site_desc": {
-    "message": "复制触发语：针对该受信 HTTPS 站点执行只读巡检或已保存配方"
+    "message": "复制提示词：针对该受信 HTTPS 站点执行只读巡检或已保存配方"
   },
   "cmd_toast_tab_switched": {
     "message": "已切换到标签页：$TITLE$",
     "placeholders": { "title": { "content": "$1" } }
   },
   "cmd_toast_recipe_copied": {
-    "message": "已复制触发语到剪贴板：$TITLE$",
+    "message": "已复制提示词：$TITLE$",
     "placeholders": { "title": { "content": "$1" } }
   },
   "cmd_toast_diag_refreshed": {
-    "message": "已刷新分层连接诊断。"
+    "message": "已刷新连接诊断。"
   },
   "cmd_toast_stopped": {
-    "message": "已发送停止任务指令。"
+    "message": "已停止此浏览器的全部操作。"
   },
   "cmd_toast_paused": {
-    "message": "已暂停浏览器控制。"
+    "message": "已暂停浏览器操控。"
   },
   "cmd_toast_resumed": {
-    "message": "已恢复浏览器控制。"
+    "message": "已恢复浏览器操控。"
   },
   "cmd_toast_unlocked": {
-    "message": "已解除取消锁定并尝试恢复连接。"
+    "message": "已解除连接锁定，正在尝试重新连接。"
   },
   "live_diverged_banner_text": {
-    "message": "DSH 正在原标签页「$TITLE$」后台运行，不会操作你当前页面",
+    "message": "客户端正在原标签页「$TITLE$」后台运行，不会操作你当前页面",
     "placeholders": { "title": { "content": "$1" } }
   },
   "live_diverged_btn_focus": {
@@ -596,10 +602,10 @@
     "message": "暂停"
   },
   "live_diverged_focused_toast": {
-    "message": "已切回 DSH 正在操作的原标签页。"
+    "message": "已切回客户端正在操作的原标签页。"
   },
   "live_diverged_paused_toast": {
-    "message": "已暂停 DSH 浏览器控制。"
+    "message": "已暂停浏览器操控。"
   },
   "handoff_checked_warning_label": {
     "message": "表单内当前默认勾选："
@@ -633,16 +639,16 @@
     "message": "请在普通浏览器窗口中打开侧栏。"
   },
   "notify_handoff_curtain_title": {
-    "message": "DSH 已暂停等待人工接管"
+    "message": "客户端已暂停等待人工接管"
   },
   "notify_handoff_confirm_title": {
-    "message": "DSH 等待你确认高风险操作"
+    "message": "客户端等待你确认高风险操作"
   },
   "notify_handoff_body": {
     "message": "请打开扩展侧边栏查看并确认操作。"
   },
   "notify_cancel_lock_title": {
-    "message": "DSH 已锁定并停止操作"
+    "message": "连接已锁定并停止操作"
   },
   "notify_cancel_lock_body": {
     "message": "你取消了浏览器调试横幅；如需恢复请打开扩展弹窗重新启用。"
@@ -651,7 +657,7 @@
     "message": "立即重连"
   },
   "workflow_disconnected_hint": {
-    "message": "尚未连接到 DSH Desktop，请先重连后再启动示教录制，避免录制的步骤丢失。"
+    "message": "尚未连接到客户端，请先重连后再开始示范录制，避免录制的步骤丢失。"
   },
   "trusted_origin_label": {
     "message": "受信精确 HTTPS 站点地址"
@@ -663,20 +669,20 @@
     "message": "命令面板筛选模式"
   },
   "context_perm_needed": {
-    "message": "右键发送功能需先开启可选权限 contextMenus。点击开启后即可在网页右键预览并发送文本。"
+    "message": "右键发送功能需先开启右键菜单权限。开启后即可在网页右键预览并发送文本。"
   },
   "context_perm_enable_btn": {
     "message": "开启右键菜单"
   },
   "handoff_action_pending": {
-    "message": "正在向 DSH 发送指令…"
+    "message": "正在向客户端发送指令…"
   },
   "workflow_draft_saved": {
-    "message": "录制草稿已保存（共 $COUNT$ 步）— 请在 DSH 中审阅",
+    "message": "录制草稿已保存（共 $COUNT$ 步）— 请在客户端中审阅",
     "placeholders": { "count": { "content": "$1" } }
   },
   "live_enable_btn": {
-    "message": "开启控制并连接"
+    "message": "开启操控并连接"
   },
   "cmd_op_reconnect_title": {
     "message": "立即重连"
@@ -695,13 +701,13 @@
     "placeholders": { "reason": { "content": "$1" } }
   },
   "diag_host_forbidden_title": {
-    "message": "本地桥接宿主清单不匹配或被浏览器拒绝"
+    "message": "扩展本地连接配置不匹配或被浏览器拒绝"
   },
   "diag_host_forbidden_advice": {
-    "message": "请在 DSH 电脑操控设置中重新开启“浏览器扩展”，或运行 /wincu doctor 重新注册本地宿主清单。"
+    "message": "请重启 AI 客户端以刷新本地连接配置；DSH Desktop 用户可在“电脑操控”设置中重新开启“浏览器扩展”或运行 /wincu doctor。"
   },
   "state_connected_host": {
-    "message": "已连上 $HOSTS$",
+    "message": "已连接 $HOSTS$",
     "placeholders": { "hosts": { "content": "$1" } }
   },
   "popup_working_host": {
@@ -735,11 +741,11 @@
     "message": "已连接客户端正在操作"
   },
   "popup_allow_host": {
-    "message": "允许 $HOST$ 控制这个浏览器",
+    "message": "允许 $HOST$ 操控此浏览器",
     "placeholders": { "host": { "content": "$1" } }
   },
   "popup_allow_multi": {
-    "message": "允许已连接的 AI 客户端控制这个浏览器"
+    "message": "允许已连接的 AI 客户端操控此浏览器"
   },
   "popup_allow_tab_host": {
     "message": "允许 $HOST$ 操作此标签页",
@@ -773,9 +779,9 @@
   "task_step_click": { "message": "点击页面" },
   "task_step_read": { "message": "读取页面" },
   "task_unknown_page": { "message": "（未知页面）" },
-  "dash_doc_title": { "message": "DSH 操作记录" },
+  "dash_doc_title": { "message": "Computer Use Win 操作记录" },
   "dash_h1": { "message": "操作记录" },
-  "dash_sub": { "message": "DSH 在浏览器里的操作 · 只在本地保存" },
+  "dash_sub": { "message": "AI 客户端在浏览器里的操作 · 仅保存在本机" },
   "dash_view_history": { "message": "查看全部历史 →" },
   "dash_view_history_title": { "message": "查看全部操作历史" },
   "dash_clear_all": { "message": "清空全部" },
@@ -783,7 +789,7 @@
   "dash_refresh": { "message": "刷新" },
   "dash_live_heading": { "message": "正在进行" },
   "dash_recent": { "message": "最近操作" },
-  "dash_empty": { "message": "还没有操作记录。让 DSH 操作一下网页，再回来看看。" },
+  "dash_empty": { "message": "还没有操作记录。让 AI 客户端操作网页后再回来看看。" },
   "dash_history_back": { "message": "← 返回" },
   "dash_history_heading": { "message": "全部操作历史" },
   "dash_search_placeholder": { "message": "搜索标题或网址" },
@@ -821,8 +827,8 @@
   "dash_history_count_q": { "message": "{1} / {2} 条" },
   "dash_recording_on": { "message": "操作记录已开启 · 仅保存在本机" },
   "dash_recording_off": { "message": "操作记录已关闭。开启后会在本机保存步骤和截图，最多 1024 条、30 天或约 512 MB。请先在侧栏确认脱敏设置。人工接管、隐私幕布或示教期间暂停记录。" },
-  "dash_stop_recording": { "message": "停止录制" },
-  "dash_start_recording": { "message": "开启录制" },
+  "dash_stop_recording": { "message": "关闭操作记录" },
+  "dash_start_recording": { "message": "开启操作记录" },
   "dash_history_no_live": { "message": "历史记录 · 无实时通道" },
   "dash_idle_wait": { "message": "空闲 · 等待操作继续" },
   "dash_stop_failed": { "message": "停止此页失败：{1}" },

@@ -1286,10 +1286,10 @@ try {
         assert.ok(zhHtml.includes('#wcu-l-desktop:checked~.wcu-layout .wcu-step:not([data-lane="desktop"])'));
         assert.ok(zhHtml.includes('#wcu-l-bridge:checked~.wcu-layout .wcu-step:not([data-lane="bridge"]):not([data-bridge="true"])'));
         assert.ok(zhHtml.includes('data-wcu-artifact-strip="true"'));
-        assert.ok(zhHtml.includes('跨端文件交接带 (2)'));
+        assert.ok(zhHtml.includes('传递的文件 (2)'));
         assert.ok(zhHtml.includes('report.pdf'));
         assert.ok(zhHtml.includes('dropper.exe'));
-        assert.ok(zhHtml.includes('已磁盘验真'));
+        assert.ok(zhHtml.includes('文件已核验'));
         assert.ok(zhHtml.includes('可执行风险'));
         assert.ok(zhHtml.includes('data-wcu-first-anomaly="step-3"'));
         assert.ok(zhHtml.includes('直达首个异常步 (#3)'));
@@ -1328,8 +1328,8 @@ try {
         for (const enBadge of ['Confirmed', 'Pending', 'Unconfirmed', 'Rejected', 'Blocked']) {
           assert.ok(enHtml.includes(enBadge), `Missing en status badge: ${enBadge}`);
         }
-        assert.ok(enHtml.includes('Cross-Lane Artifact Handoff (2)'));
-        assert.ok(enHtml.includes('File Verified'));
+        assert.ok(enHtml.includes('Transferred files (2)'));
+        assert.ok(enHtml.includes('File verified'));
         assert.ok(enHtml.includes('Executable Risk'));
         assert.ok(enHtml.includes('Jump to first issue (#3)'));
         assert.ok(enHtml.includes('Privacy Curtain Active'));

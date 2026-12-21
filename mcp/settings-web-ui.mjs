@@ -16,7 +16,7 @@ export const SHELL_HTML = `<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>Windows Computer Use — 设置</title>
+  <title>Computer Use Win — 设置</title>
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
@@ -31,18 +31,18 @@ export const SHELL_HTML = `<!doctype html>
         <div class="wcu-title-actions">
           <button id="btn-check-update" type="button" class="wcu-btn wcu-btn-sm">检查更新</button>
           <button id="btn-theme" type="button" class="wcu-btn wcu-btn-sm" aria-label="切换浅色或深色主题">深色</button>
-          <button id="btn-lang" type="button" class="wcu-btn wcu-btn-sm" aria-label="Switch language">EN</button>
-          <button id="btn-shutdown" type="button" class="wcu-btn wcu-btn-sm wcu-btn-ghost">关闭面板</button>
+          <button id="btn-lang" type="button" class="wcu-btn wcu-btn-sm" aria-label="切换为英文">EN</button>
+          <button id="btn-shutdown" type="button" class="wcu-btn wcu-btn-sm wcu-btn-ghost">关闭设置服务</button>
         </div>
       </div>
-      <p id="page-subtitle" class="wcu-subtitle">独立 MCP 本地设置面板 · 白名单运行参数与连接体检</p>
+      <p id="page-subtitle" class="wcu-subtitle">独立 MCP 本地设置面板 · 可直接调整桌面、浏览器、浮窗与客户端偏好</p>
     </header>
 
     <section id="pair-box" class="wcu-section hidden" aria-labelledby="pair-heading">
       <div class="wcu-section-head">
         <h2 id="pair-heading">输入一次性配对码</h2>
       </div>
-      <p id="pair-hint" class="wcu-hint">请粘贴终端显示的一次性配对码以连接本地设置服务（仅内存令牌，不写 Cookie / 缓存）。</p>
+      <p id="pair-hint" class="wcu-hint">请粘贴终端显示的一次性配对码以连接本地设置服务。</p>
       <div class="wcu-inline-row">
         <input id="pair-input" type="password" autocomplete="off" class="wcu-input wcu-grow" placeholder="粘贴一次性配对码">
         <button id="btn-pair" type="button" class="wcu-btn wcu-btn-primary">连接</button>
@@ -52,14 +52,14 @@ export const SHELL_HTML = `<!doctype html>
     <div id="status-bar" class="wcu-status hidden" role="status" aria-live="polite"></div>
 
     <div id="settings-root" class="hidden">
-      <!-- 1. Visual Connection & Runtime Doctor -->
+      <!-- 1. Visual Environment Check -->
       <div id="doctor-region" class="wcu-region" role="region" aria-labelledby="doctor-title">
         <div class="wcu-doctor-head">
-          <span id="doctor-title" class="wcu-region-title">连接体检</span>
-          <span id="doctor-summary" class="wcu-doctor-summary">正在检测…</span>
+          <span id="doctor-title" class="wcu-region-title">环境检查</span>
+          <span id="doctor-summary" class="wcu-doctor-summary">正在检查…</span>
           <div class="wcu-doctor-tools">
-            <button id="btn-copy-doctor" type="button" class="wcu-btn wcu-btn-sm">复制排障摘要</button>
-            <button id="btn-doctor" type="button" class="wcu-btn wcu-btn-sm">重新体检</button>
+            <button id="btn-copy-doctor" type="button" class="wcu-btn wcu-btn-sm">复制诊断信息</button>
+            <button id="btn-doctor" type="button" class="wcu-btn wcu-btn-sm">重新检查</button>
             <button id="btn-toggle-doctor" type="button" class="wcu-btn wcu-btn-sm">收起</button>
           </div>
         </div>
@@ -73,7 +73,7 @@ export const SHELL_HTML = `<!doctype html>
       <!-- 2. Core Capabilities & Browser -->
       <section class="wcu-section" aria-labelledby="sec-caps-title">
         <div class="wcu-section-head">
-          <h2 id="sec-caps-title">总开关与网页浏览器</h2>
+          <h2 id="sec-caps-title">总开关与浏览器</h2>
           <span id="sec-caps-tag" class="wcu-tag">修改后需重启 MCP</span>
         </div>
         <div id="sec-caps-grid" class="wcu-grid"></div>
@@ -81,17 +81,17 @@ export const SHELL_HTML = `<!doctype html>
           <div class="wcu-lane-head">
             <h3 id="browser-lane-title">本地浏览器</h3>
             <span id="browser-lane-rec" class="wcu-tag wcu-tag-accent">推荐</span>
-            <span id="browser-lane-note" class="wcu-lane-note">复用已登录的 Edge / Chrome，少重复登录</span>
+            <span id="browser-lane-note" class="wcu-lane-note">连接本地浏览器，保留现有登录状态</span>
           </div>
           <div id="host-pref-browser" class="wcu-host-list hidden"></div>
           <details id="browser-fallback-wrap" class="wcu-detail">
-            <summary id="browser-fallback-summary">装不了扩展？查看备用远程调试连接</summary>
+            <summary id="browser-fallback-summary">装不了扩展？查看远程调试连接</summary>
             <div id="sec-browser-fallback" class="wcu-fallback-box"></div>
           </details>
         </div>
       </section>
 
-      <!-- 3. Work Mode, Tools & Self-Learning -->
+      <!-- 3. Work Mode, Tools & Task Notes -->
       <section class="wcu-section" aria-labelledby="sec-work-title">
         <div class="wcu-section-head">
           <h2 id="sec-work-title">工作方式与工具</h2>
@@ -103,8 +103,8 @@ export const SHELL_HTML = `<!doctype html>
       <!-- 4. Takeover Indicator & Progress Overlay -->
       <section class="wcu-section" aria-labelledby="sec-takeover-title">
         <div class="wcu-section-head">
-          <h2 id="sec-takeover-title">接管提示与思考浮窗</h2>
-          <span id="sec-takeover-tag" class="wcu-tag wcu-tag-ok">全部即时生效</span>
+          <h2 id="sec-takeover-title">接管提示与进度浮窗</h2>
+          <span id="sec-takeover-tag" class="wcu-tag wcu-tag-ok">保存后生效</span>
         </div>
         <div id="sec-takeover-main" class="wcu-grid"></div>
         <details id="takeover-more-wrap" class="wcu-detail">
@@ -124,12 +124,12 @@ export const SHELL_HTML = `<!doctype html>
       <!-- 5. Manual Resume & Recovery -->
       <section class="wcu-section wcu-section-subtle" aria-labelledby="sec-recovery-title">
         <details id="recovery-wrap" class="wcu-detail">
-          <summary id="sec-recovery-title">急停后人工恢复操控</summary>
-          <p id="recovery-hint" class="wcu-hint">按 Esc 或自定义停止键急停后，如需让后台运行中的实例继续响应，可在此向指定实例 PID 或当前客户端全部实例发送恢复信号。</p>
+          <summary id="sec-recovery-title">停止后允许继续操控</summary>
+          <p id="recovery-hint" class="wcu-hint">按 Esc 或自定义停止快捷键停止后，如需让运行中的实例继续操控，可向指定实例 PID 或当前客户端全部已停止实例发送恢复请求。</p>
           <div class="wcu-inline-row wcu-recovery-row">
             <input id="resume-pid" type="text" inputmode="numeric" autocomplete="off" placeholder="输入实例 PID" class="wcu-input wcu-pid-input">
-            <button id="btn-resume-pid" type="button" class="wcu-btn wcu-btn-sm">恢复指定 PID</button>
-            <button id="btn-resume-all" type="button" class="wcu-btn wcu-btn-sm">恢复当前客户端全部实例</button>
+            <button id="btn-resume-pid" type="button" class="wcu-btn wcu-btn-sm">允许指定 PID 继续操控</button>
+            <button id="btn-resume-all" type="button" class="wcu-btn wcu-btn-sm">允许当前客户端全部实例继续操控</button>
           </div>
         </details>
       </section>
@@ -142,11 +142,11 @@ export const SHELL_HTML = `<!doctype html>
       <footer id="save-bar" class="wcu-savebar" role="region" aria-label="保存操作栏">
         <div class="wcu-savebar-inner">
           <div class="wcu-savebar-meta">
-            <span id="dirty-summary" class="wcu-dirty-text">所有设置已同步</span>
+            <span id="dirty-summary" class="wcu-dirty-text">本机设置已保存</span>
             <span id="dirty-restart-pill" class="wcu-tag wcu-tag-warn hidden">含需重启项</span>
           </div>
           <div class="wcu-savebar-actions">
-            <button id="btn-reset" type="button" class="wcu-btn wcu-btn-ghost">恢复默认</button>
+            <button id="btn-reset" type="button" class="wcu-btn wcu-btn-ghost">恢复操控默认设置</button>
             <button id="btn-save" type="button" class="wcu-btn wcu-btn-primary">保存设置</button>
           </div>
         </div>
@@ -459,7 +459,7 @@ export const SHELL_JS = `(() => {
   let hostPrefs = null;
   let hostLoadedValues = {};
   let harnessNamespace = 'wincu';
-  let harnessDisplayName = 'Windows Computer Use';
+  let harnessDisplayName = 'Computer Use Win';
   let packageVersion = '';
   let lastDoctor = null;
   let doctorExpanded = true;
@@ -472,98 +472,146 @@ export const SHELL_JS = `(() => {
 
   const COPY = {
     zh: {
+      docTitle: 'Computer Use Win — 设置',
       pageTitle: '电脑操控',
       subtitle: '独立 MCP 本地设置面板 · 可直接调整桌面、浏览器、浮窗与客户端偏好',
       checkUpdate: '检查更新',
-      shutdown: '关闭面板',
+      shutdown: '关闭设置服务',
       themeDark: '深色',
       themeLight: '浅色',
+      themeAria: '切换浅色或深色主题',
       langToggle: 'EN',
+      langAria: '切换为英文',
+      saveBarAria: '保存操作栏',
       pairTitle: '输入一次性配对码',
-      pairHint: '请粘贴终端显示的一次性配对码以连接本地设置服务（仅内存令牌，不写 Cookie / 缓存）。',
+      pairHint: '请粘贴终端显示的一次性配对码以连接本地设置服务。',
+      pairPlaceholder: '粘贴一次性配对码',
       pairBtn: '连接',
-      doctorTitle: '连接体检',
-      doctorOkAll: '4 项全部正常',
+      doctorTitle: '环境检查',
+      doctorChecking: '正在检查…',
+      doctorOkAll: '检查通过（{total}/{total}）',
+      doctorEmpty: '暂无检查项',
       doctorSummary: '{ok} 正常 · {warn} 需注意 · {err} 异常',
-      doctorCopy: '复制排障摘要',
-      doctorCopied: '已复制脱敏排障摘要到剪贴板。',
+      doctorCopy: '复制诊断信息',
+      doctorCopied: '已复制诊断信息到剪贴板。',
       doctorCopyFail: '未能访问剪贴板，可展开下方 JSON 手动复制。',
-      doctorRefresh: '重新体检',
+      doctorRefresh: '重新检查',
       doctorExpand: '展开',
       doctorCollapse: '收起',
       doctorRawSummary: '查看脱敏 JSON 原文',
       statusOk: '✓ 正常',
       statusWarn: '⚠ 需注意',
       statusErr: '✕ 异常',
-      secCaps: '总开关与网页浏览器',
+      secCaps: '总开关与浏览器',
       secCapsTag: '修改后需重启 MCP',
       browserLaneTitle: '本地浏览器',
       browserLaneRec: '推荐',
-      browserLaneNote: '复用已登录的 Edge / Chrome，无需重复登录',
-      browserFallbackSummary: '装不了扩展？查看备用远程调试连接',
-      browserAttachRisk: '仅在浏览器扩展不可用时开启。开启后远程调试端口可被本机同账户程序访问，每次连接需在浏览器确认。',
+      browserLaneNote: '连接本地浏览器，保留现有登录状态',
+      browserFallbackSummary: '装不了扩展？查看远程调试连接',
+      browserAttachRisk: '仅在浏览器扩展不可用时开启。开启后远程调试端口可被本机同账户程序访问，每次连接需在浏览器中确认。',
       secWork: '工作方式与工具',
-      secTakeover: '接管提示与思考浮窗',
-      secTakeoverTag: '全部即时生效',
+      secTakeover: '接管提示与进度浮窗',
+      secTakeoverTag: '保存后生效',
       takeoverMoreSummary: '更多外观与浮窗选项',
       secHostExtra: '客户端专属偏好',
-      recoveryTitle: '急停后人工恢复操控',
-      recoveryHint: '按 Esc 或自定义停止键急停后，如需让后台运行中的实例继续响应，可在此向指定实例 PID 或当前客户端全部实例发送恢复信号。',
-      resumePidBtn: '恢复指定 PID',
-      resumeAllBtn: '恢复当前客户端全部实例',
+      recoveryTitle: '停止后允许继续操控',
+      recoveryHint: '按 Esc 或自定义停止快捷键停止后，如需让运行中的实例继续操控，可向指定实例 PID 或当前客户端全部已停止实例发送恢复请求。',
+      resumePidPlaceholder: '输入实例 PID',
+      resumePidBtn: '允许指定 PID 继续操控',
+      resumeAllBtn: '允许当前客户端全部实例继续操控',
       saveBtn: '保存设置',
-      resetBtn: '恢复默认',
-      tagHot: '即时生效',
+      resetBtn: '恢复操控默认设置',
+      tagHot: '保存后生效',
       tagRestart: '需重启',
-      syncedText: '所有设置已同步（版本 v{v}）',
+      syncedText: '本机设置已保存',
       dirtyText: '有 {n} 项未保存更改',
       dirtyRestartPill: '含 {n} 项需重启 MCP',
-      dirtyHotPill: '全部即时生效',
+      dirtyHotPill: '保存后生效',
       recordKey: '录制',
       recordingKey: '请按组合键…',
       clearKey: '清空',
-      connected: '已连接本地设置服务（内存令牌已就绪）。',
+      stopShortcutPlaceholder: 'Esc（默认）',
+      connected: '已连接本地设置服务。',
       noChanges: '未检测到修改项。',
-      savedHot: '已保存并即时生效（版本 v{v}）。',
-      savedRestart: '已保存（版本 v{v}）：含需重启项 [{keys}]，请重启对应 MCP 客户端生效。',
+      savedHot: '本机设置已保存，无需重启即可生效。',
+      savedRestart: '本机设置已保存：[{keys}] 需重启对应 MCP 客户端后生效。',
       savedHostOnly: '已保存客户端偏好设置。',
-      resetDone: '已恢复默认设置（版本 v{v}）。',
-      doctorRefreshed: '连接体检已刷新。',
-      checkingUpdate: '正在检查 npm 最新版本（支持国内镜像回退）…',
+      partialMainSavedPrefix: '本机操控设置已保存，但客户端偏好未保存：',
+      resetDone: '已恢复操控默认设置。',
+      resetDoneRestart: '已恢复操控默认设置，请重启对应 MCP 客户端以使全部更改生效。',
+      doctorRefreshed: '环境检查已更新。',
+      checkingUpdate: '正在检查更新…',
       updateAvail: '发现新版 v{latest}（当前 v{cur}），请运行：{cmd} 后重启 MCP 客户端。',
       updateLatest: '当前已是最新稳定版 v{cur}（远端 v{latest}）。',
       shuttingDown: '本地设置服务已关闭，可安全关闭此标签页。',
       invalidPid: '请输入有效的正整数实例 PID。',
-      resumedPid: '已向 PID {pid} 发送人工恢复信号。',
-      resumedAll: '已向当前客户端全部已停止实例发送人工恢复信号。',
+      resumedPid: '已向 PID {pid} 发送恢复请求。',
+      resumedAll: '已向当前客户端全部已停止实例发送恢复请求。',
       keyConflict: '浮窗锁定快捷键不能与停止快捷键相同。',
-      extMissingHint: '尚未检测到浏览器扩展宿主。若需操作已登录的 Edge / Chrome，请安装配套浏览器扩展。',
+      extMissingHint: '未找到扩展连接文件（可选）。如需操控本地浏览器，请安装 Computer Use Win 浏览器连接扩展。',
+      httpError: '请求失败（HTTP {status}）。',
+      errors: {
+        PAIR_CODE_EXPIRED_OR_USED: '配对码已失效或已使用，请在终端重新启动设置服务获取新配对码。',
+        INVALID_PAIR_CODE: '配对码不正确，请核对终端显示的内容后重试。',
+        UNAUTHORIZED: '会话未授权或已失效，请重新打开设置页面。',
+        FORBIDDEN_HOST: '访问地址不受支持，请通过终端给出的本机地址打开。',
+        FORBIDDEN_ORIGIN: '请求来源未通过校验，请直接在本机设置页面操作。',
+        FORBIDDEN_FETCH_SITE: '跨站请求已被拒绝，请直接在本机设置页面操作。',
+        QUERY_PARAMETERS_NOT_ALLOWED: '此服务不支持在网址中附加查询参数。',
+        STANDALONE_SETTINGS_VERSION_CONFLICT: '设置已在其他窗口被修改，请刷新页面后重试。',
+        HOST_PREFERENCE_VERSION_CONFLICT: '客户端偏好已在其他位置被修改，请刷新页面后重试。',
+        STANDALONE_SETTINGS_LOCK_TIMEOUT: '配置文件正被其他进程占用，请稍后重试。',
+        INSTALLER_LOCK_TIMEOUT: '客户端配置正被其他进程占用，请稍后重试。',
+        EXPERIENCE_BUSY: '配置文件正忙，请稍后重试。',
+        STANDALONE_SETTINGS_CORRUPT: '本机配置文件损坏或格式无效，可点击“恢复操控默认设置”重新生成。',
+        STANDALONE_SETTINGS_UNKNOWN_KEY: '包含不支持在此处修改的设置项。',
+        STANDALONE_SETTINGS_INVALID_VALUE: '部分设置项的值无效，请检查后重试。',
+        STANDALONE_SETTINGS_INVALID_PAYLOAD: '提交的设置数据格式无效。',
+        STANDALONE_SETTINGS_UNSAFE_PATH: '配置文件路径未通过安全检查，已拒绝读写。',
+        STANDALONE_SETTINGS_TOO_LARGE: '本机配置文件体积超出限制，无法读取。',
+        STANDALONE_SETTINGS_UNAVAILABLE: '当前模式下不可使用独立本机设置。',
+        INVALID_EXPECTED_VERSION: '设置版本校验参数无效，请刷新页面后重试。',
+        INVALID_HOST_PREFERENCE: '客户端偏好参数无效。',
+        HOST_PREFERENCES_UNAVAILABLE: '当前会话未提供可修改的客户端偏好。',
+        INVALID_PID: '请输入有效的正整数实例 PID。',
+        INVALID_RESUME_TARGET: '请指定要恢复的实例 PID，或选择当前客户端全部实例。',
+        STANDALONE_RESUME_UNAVAILABLE: '当前模式下不可发送恢复请求。',
+        NPM_CHECK_FAILED: '检查更新失败，请检查网络连接后稍后重试。',
+        MISSING_PATCH_OBJECT: '缺少要保存的设置内容。',
+        NOT_FOUND: '请求的接口不存在。',
+        METHOD_NOT_ALLOWED: '不支持此请求方式。',
+        INTERNAL_ERROR: '本地设置服务发生内部错误，请重试。',
+        SETTINGS_ERROR: '保存设置失败，请重试。',
+        RESET_ERROR: '恢复操控默认设置失败，请重试。',
+        BODY_TOO_LARGE: '请求内容过大，已拒绝处理。',
+        UNSUPPORTED_MEDIA_TYPE: '请求格式不受支持。',
+      },
       fields: {
         computerUseEnabled: { label: '桌面操控', desc: '允许操控 Windows 桌面程序、鼠标和键盘。' },
         browserEnabled: { label: '浏览器操控', desc: '优先通过浏览器操作网页。关闭后，若已开启桌面操控，仍可操作浏览器窗口。' },
-        browserVisible: { label: '显示浏览器窗口', desc: '关闭后独立浏览器在后台运行，不弹出可见窗口。' },
+        browserVisible: { label: '显示专用浏览器窗口', desc: '关闭后，专用浏览器在后台运行，不弹出可见窗口。' },
         browserAttachUser: { label: '远程调试连接', desc: '备用方案：通过远程调试端口连接本地浏览器。' },
-        desktopTarget: { label: '桌面模式', desc: '决定操控桌面应用时是否优先走后台不打扰。' },
-        toolPreset: { label: '工具加载', desc: '工具越少，越节省模型上下文占用。' },
-        learningMode: { label: '自我学习', desc: '按需记住常见应用与网页的稳定操作经验。' },
-        preventSleepDuringTasks: { label: '长任务防休眠', desc: '任务进行期间防止系统自动休眠，允许息屏，结束即还原。' },
+        desktopTarget: { label: '桌面模式', desc: '决定操控桌面应用时是否优先在后台减少打扰。' },
+        toolPreset: { label: '工具加载', desc: '加载的工具越少，越节省模型上下文占用。' },
+        learningMode: { label: '操作经验', desc: '按需（说“学一下”）或自动记录常用应用与网页的稳定操作经验。' },
+        preventSleepDuringTasks: { label: '任务期间防止睡眠', desc: '任务进行期间防止系统自动睡眠，允许息屏，任务结束后恢复。' },
         indicatorEnabled: { label: '边缘与提示条', desc: '操控鼠标键盘时屏幕边缘发光并显示状态提示条。' },
         cursorIndicatorEnabled: { label: '突出显示鼠标', desc: '在鼠标位置显示蓝色光晕光标，移动轨迹一目了然。' },
-        progressOverlayEnabled: { label: '思考与操作浮窗', desc: '在屏幕一角实时显示正在执行的步骤，不挡鼠标点击。' },
+        progressOverlayEnabled: { label: '进度浮窗', desc: '在屏幕一角实时显示任务进度和当前操作。锁定后可点击浮窗下方的内容。' },
         physicalEscOnly: { label: '忽略模拟 Esc', desc: '忽略 Windows 标记的模拟 Esc。远程使用前，请先设置并测试其他停止快捷键。' },
-        stopShortcut: { label: '停止快捷键', desc: '可在 Esc 之外额外录制一组停止快捷键。' },
+        stopShortcut: { label: '停止快捷键', desc: '可在 Esc 之外额外录制一组停止快捷键，用于停止前台桌面操作。' },
         indicatorText: { label: '提示条文字', desc: '留空则按当前客户端名称自动显示默认提示文字。' },
         indicatorStopHint: { label: '提示条显示停止键', desc: '在提示条文字尾部附上“按 Esc 停止”提示。' },
         indicatorPosition: { label: '提示条位置', desc: '提示条停靠在屏幕顶部还是底部。' },
-        progressOverlayOpacity: { label: '浮窗不透明度（%）', desc: '调节浮窗透明度（40%–100%）。' },
-        progressOverlayPosition: { label: '浮窗位置', desc: '选择思考与操作浮窗默认停靠的屏幕角落。' },
-        progressOverlayLocked: { label: '锁定浮窗穿透鼠标', desc: '锁定后鼠标点击直接穿透浮窗，不遮挡背后窗口。' },
-        progressLockShortcut: { label: '浮窗锁定快捷键', desc: '留空不启用；按组合键快速切换浮窗鼠标穿透。' },
+        progressOverlayOpacity: { label: '浮窗不透明度（%）', desc: '范围 40%–100%。数值越高，浮窗越不透明。' },
+        progressOverlayPosition: { label: '浮窗位置', desc: '选择进度浮窗默认停靠的屏幕角落。' },
+        progressOverlayLocked: { label: '锁定浮窗', desc: '锁定后可点击浮窗下方的内容。' },
+        progressLockShortcut: { label: '浮窗锁定快捷键', desc: '留空则不启用；按组合键快速锁定或解锁浮窗。' },
       },
       enums: {
-        desktopTarget: { '': '默认（独立直连）', quiet: '少打扰（推荐）', fast: '前台操控' },
-        toolPreset: { full: '全部工具 (26)', lite: '常用精简', lazy: '懒启动（省上下文）' },
-        learningMode: { explicit: '说了才学（推荐）', auto: '自动学习', off: '关闭' },
+        desktopTarget: { '': '默认', quiet: '少打扰（推荐）', fast: '前台操作', hyperv: '虚拟机' },
+        toolPreset: { full: '全部', lite: '常用', lazy: '按需加载', custom: '自定义' },
+        learningMode: { explicit: '按需记录（推荐）', auto: '自动记录', off: '关闭' },
         indicatorPosition: { top: '顶部', bottom: '底部' },
         progressOverlayPosition: {
           'top-right': '右上角',
@@ -574,104 +622,152 @@ export const SHELL_JS = `(() => {
         },
       },
       doctorNames: {
-        node_runtime: '1. Node.js 运行时',
-        native_helpers: '2. 原生桌面辅助模块',
-        standalone_settings: '3. 独立配置文件与隔离',
-        shared_extension_host: '4. 共享浏览器扩展宿主',
+        node_runtime: '1. Node.js 运行环境',
+        native_helpers: '2. 桌面组件文件',
+        standalone_settings: '3. 独立配置文件',
+        shared_extension_host: '4. 扩展连接文件（可选）',
       },
     },
     en: {
+      docTitle: 'Computer Use Win — Settings',
       pageTitle: 'Computer Use',
-      subtitle: 'Standalone MCP local settings · Desktop, browser, overlay, and client preferences',
-      checkUpdate: 'Check updates',
-      shutdown: 'Close panel',
+      subtitle: 'Standalone MCP local settings · Adjust desktop, browser, overlay, and client preferences',
+      checkUpdate: 'Check for updates',
+      shutdown: 'Stop settings service',
       themeDark: 'Dark',
       themeLight: 'Light',
+      themeAria: 'Toggle light or dark theme',
       langToggle: '中文',
+      langAria: 'Switch to Chinese',
+      saveBarAria: 'Save actions',
       pairTitle: 'Enter one-time pairing code',
-      pairHint: 'Paste the one-time pairing code shown in your terminal (in-memory token only, no cookies or storage).',
+      pairHint: 'Paste the one-time pairing code shown in your terminal to connect to the local settings service.',
+      pairPlaceholder: 'Paste one-time pairing code',
       pairBtn: 'Connect',
-      doctorTitle: 'Connection checkup',
-      doctorOkAll: 'All 4 checks healthy',
-      doctorSummary: '{ok} healthy · {warn} notice · {err} error',
-      doctorCopy: 'Copy summary',
-      doctorCopied: 'Copied redacted diagnostic summary.',
-      doctorCopyFail: 'Clipboard unavailable; expand raw JSON below.',
+      doctorTitle: 'Environment check',
+      doctorChecking: 'Checking…',
+      doctorOkAll: 'Checks passed ({total}/{total})',
+      doctorEmpty: 'No checks available',
+      doctorSummary: '{ok} healthy · {warn} attention · {err} issue(s)',
+      doctorCopy: 'Copy diagnostics',
+      doctorCopied: 'Diagnostics copied to clipboard.',
+      doctorCopyFail: 'Clipboard unavailable; expand raw JSON below to copy manually.',
       doctorRefresh: 'Recheck',
       doctorExpand: 'Expand',
       doctorCollapse: 'Collapse',
       doctorRawSummary: 'View raw redacted JSON',
       statusOk: '✓ Healthy',
-      statusWarn: '⚠ Notice',
-      statusErr: '✕ Error',
-      secCaps: 'Master switches & Browser',
+      statusWarn: '⚠ Attention',
+      statusErr: '✕ Issue',
+      secCaps: 'Master switches and browser',
       secCapsTag: 'Restart MCP to apply',
       browserLaneTitle: 'Local browser',
       browserLaneRec: 'Recommended',
-      browserLaneNote: 'Reuse your signed-in Edge / Chrome session',
-      browserFallbackSummary: 'Cannot install extension? Remote debugging fallback',
-      browserAttachRisk: 'Fallback only when the browser extension cannot be used. Remote debugging requires per-connection browser approval.',
-      secWork: 'Work mode & Tools',
-      secTakeover: 'Takeover indicator & Overlay',
-      secTakeoverTag: 'All live-reload',
-      takeoverMoreSummary: 'More appearance & overlay options',
+      browserLaneNote: 'Use your local browser with your existing sign-ins',
+      browserFallbackSummary: 'Cannot install the extension? Remote debugging',
+      browserAttachRisk: 'Use only when the browser extension cannot be used. Other programs under your account can access the remote debugging port, and each connection requires browser approval.',
+      secWork: 'Work mode and tools',
+      secTakeover: 'Takeover indicator and progress overlay',
+      secTakeoverTag: 'Applies on save',
+      takeoverMoreSummary: 'More appearance and overlay options',
       secHostExtra: 'Client preferences',
-      recoveryTitle: 'Manual resume after emergency stop',
-      recoveryHint: 'After stopping with Esc or your stop shortcut, send a manual resume signal to a specific PID or all stopped instances for this client.',
-      resumePidBtn: 'Resume PID',
-      resumeAllBtn: 'Resume all stopped',
+      recoveryTitle: 'Allow control to continue after stopping',
+      recoveryHint: 'After stopping with Esc or your stop shortcut, send a resume request to a specific instance PID or all stopped instances for this client.',
+      resumePidPlaceholder: 'Enter instance PID',
+      resumePidBtn: 'Allow PID to continue',
+      resumeAllBtn: 'Allow all instances to continue',
       saveBtn: 'Save settings',
-      resetBtn: 'Reset defaults',
-      tagHot: 'Live',
-      tagRestart: 'Restart',
-      syncedText: 'All changes saved (v{v})',
+      resetBtn: 'Reset control settings',
+      tagHot: 'Applies on save',
+      tagRestart: 'Restart required',
+      syncedText: 'Local settings saved',
       dirtyText: '{n} unsaved change(s)',
       dirtyRestartPill: '{n} require MCP restart',
-      dirtyHotPill: 'Applies live',
+      dirtyHotPill: 'Applies on save',
       recordKey: 'Record',
       recordingKey: 'Press shortcut…',
       clearKey: 'Clear',
-      connected: 'Connected to local settings service (in-memory token active).',
-      noChanges: 'No changes detected.',
-      savedHot: 'Saved and applied live (v{v}).',
-      savedRestart: 'Saved (v{v}): restart MCP client to apply [{keys}].',
-      savedHostOnly: 'Saved client preference(s).',
-      resetDone: 'Reset to default settings (v{v}).',
-      doctorRefreshed: 'Checkup refreshed.',
-      checkingUpdate: 'Checking npm for updates…',
-      updateAvail: 'Update available: v{latest} (current v{cur}). Run: {cmd} and restart your MCP client.',
+      stopShortcutPlaceholder: 'Esc (default)',
+      connected: 'Connected to the local settings service.',
+      noChanges: 'No changes to save.',
+      savedHot: 'Local settings saved. Changes apply without restarting.',
+      savedRestart: 'Local settings saved. Restart your MCP client to apply: {keys}.',
+      savedHostOnly: 'Client preferences saved.',
+      partialMainSavedPrefix: 'Local control settings saved, but client preferences failed to save: ',
+      resetDone: 'Control settings reset to defaults.',
+      resetDoneRestart: 'Control settings reset to defaults. Restart your MCP client for all changes to take effect.',
+      doctorRefreshed: 'Environment check updated.',
+      checkingUpdate: 'Checking for updates…',
+      updateAvail: 'Update available: v{latest} (current v{cur}). Run: {cmd}, then restart your MCP client.',
       updateLatest: 'Up to date: v{cur} (remote v{latest}).',
-      shuttingDown: 'Settings service closed. You may close this tab.',
+      shuttingDown: 'Settings service stopped. You can close this tab.',
       invalidPid: 'Enter a valid positive integer PID.',
-      resumedPid: 'Sent manual resume signal to PID {pid}.',
-      resumedAll: 'Sent manual resume signal to all stopped instances for this client.',
-      keyConflict: 'Overlay lock shortcut must differ from stop shortcut.',
-      extMissingHint: 'Shared browser extension host not detected yet. Install the companion extension to reuse Edge/Chrome.',
+      resumedPid: 'Resume request sent to PID {pid}.',
+      resumedAll: 'Resume request sent to all stopped instances for this client.',
+      keyConflict: 'Overlay lock shortcut must differ from the stop shortcut.',
+      extMissingHint: 'Extension connection files not found (optional). Install Computer Use Win Browser Connector to control your local browser.',
+      httpError: 'Request failed (HTTP {status}).',
+      errors: {
+        PAIR_CODE_EXPIRED_OR_USED: 'Pairing code expired or already used. Restart the settings service in your terminal to get a new code.',
+        INVALID_PAIR_CODE: 'Incorrect pairing code. Check the code in your terminal and try again.',
+        UNAUTHORIZED: 'Session unauthorized or expired. Reopen the settings page.',
+        FORBIDDEN_HOST: 'Unsupported host address. Open the local URL shown in your terminal.',
+        FORBIDDEN_ORIGIN: 'Request origin rejected. Use the local settings page directly.',
+        FORBIDDEN_FETCH_SITE: 'Cross-site request rejected. Use the local settings page directly.',
+        QUERY_PARAMETERS_NOT_ALLOWED: 'Query parameters are not allowed on this service.',
+        STANDALONE_SETTINGS_VERSION_CONFLICT: 'Settings were modified elsewhere. Refresh the page and try again.',
+        HOST_PREFERENCE_VERSION_CONFLICT: 'Client preferences were modified elsewhere. Refresh the page and try again.',
+        STANDALONE_SETTINGS_LOCK_TIMEOUT: 'Settings file is busy in another process. Try again shortly.',
+        INSTALLER_LOCK_TIMEOUT: 'Client configuration is busy in another process. Try again shortly.',
+        EXPERIENCE_BUSY: 'Configuration is busy. Try again shortly.',
+        STANDALONE_SETTINGS_CORRUPT: 'Local settings file is corrupt or invalid. Click "Reset control settings" to recreate it.',
+        STANDALONE_SETTINGS_UNKNOWN_KEY: 'Contains a setting that cannot be changed here.',
+        STANDALONE_SETTINGS_INVALID_VALUE: 'One or more setting values are invalid. Check your inputs and try again.',
+        STANDALONE_SETTINGS_INVALID_PAYLOAD: 'Submitted settings data is invalid.',
+        STANDALONE_SETTINGS_UNSAFE_PATH: 'Settings file path failed safety checks; access was blocked.',
+        STANDALONE_SETTINGS_TOO_LARGE: 'Local settings file exceeds the size limit.',
+        STANDALONE_SETTINGS_UNAVAILABLE: 'Standalone local settings are unavailable in this mode.',
+        INVALID_EXPECTED_VERSION: 'Invalid settings version parameter. Refresh the page and try again.',
+        INVALID_HOST_PREFERENCE: 'Invalid client preference parameter.',
+        HOST_PREFERENCES_UNAVAILABLE: 'Writable client preferences are unavailable in this session.',
+        INVALID_PID: 'Enter a valid positive integer PID.',
+        INVALID_RESUME_TARGET: 'Specify an instance PID or choose all stopped instances for this client.',
+        STANDALONE_RESUME_UNAVAILABLE: 'Resume requests are unavailable in this mode.',
+        NPM_CHECK_FAILED: 'Update check failed. Check your network connection and try again.',
+        MISSING_PATCH_OBJECT: 'Missing settings payload.',
+        NOT_FOUND: 'Requested endpoint not found.',
+        METHOD_NOT_ALLOWED: 'Request method not allowed.',
+        INTERNAL_ERROR: 'Internal error in the local settings service. Try again.',
+        SETTINGS_ERROR: 'Failed to save settings. Try again.',
+        RESET_ERROR: 'Failed to reset control settings. Try again.',
+        BODY_TOO_LARGE: 'Request body is too large.',
+        UNSUPPORTED_MEDIA_TYPE: 'Unsupported request format.',
+      },
       fields: {
         computerUseEnabled: { label: 'Desktop control', desc: 'Allow operating Windows apps, mouse, and keyboard.' },
         browserEnabled: { label: 'Browser control', desc: 'Use browser controls first on web pages. When off, desktop control can still operate browser windows if enabled.' },
-        browserVisible: { label: 'Show browser window', desc: 'Turn off to run dedicated browser in headless background.' },
-        browserAttachUser: { label: 'Remote debugging fallback', desc: 'Connect to a local browser via remote debugging port.' },
-        desktopTarget: { label: 'Desktop mode', desc: 'Choose background low-disruption vs foreground control.' },
-        toolPreset: { label: 'Tool loading', desc: 'Fewer tools save model context window.' },
-        learningMode: { label: 'Self-learning', desc: 'Remember working patterns for apps and websites.' },
-        preventSleepDuringTasks: { label: 'Prevent sleep on tasks', desc: 'Keep system awake during long tasks (display may still sleep).' },
-        indicatorEnabled: { label: 'Edge glow & banner', desc: 'Highlight screen edge and show status banner while active.' },
-        cursorIndicatorEnabled: { label: 'Highlight pointer', desc: 'Show a subtle glowing indicator around the automated cursor.' },
-        progressOverlayEnabled: { label: 'Progress overlay', desc: 'Show live task progress in a corner without blocking clicks.' },
+        browserVisible: { label: 'Show dedicated browser window', desc: 'Turn off to run the dedicated browser in the background without showing a window.' },
+        browserAttachUser: { label: 'Remote debugging', desc: 'Fallback option: connect to a local browser via its remote debugging port.' },
+        desktopTarget: { label: 'Desktop mode', desc: 'Choose whether desktop control runs with low disruption in the background or in the foreground.' },
+        toolPreset: { label: 'Tool loading', desc: 'Fewer loaded tools use less model context.' },
+        learningMode: { label: 'Task notes', desc: 'Record helpful patterns for apps and websites on request (say “learn this”) or automatically.' },
+        preventSleepDuringTasks: { label: 'Keep PC awake during tasks', desc: 'Prevent the PC from sleeping during tasks while still allowing the display to turn off.' },
+        indicatorEnabled: { label: 'Edges and banner', desc: 'Glow the screen edges and show a status banner while controlling the mouse and keyboard.' },
+        cursorIndicatorEnabled: { label: 'Highlight pointer', desc: 'Show a subtle glowing indicator around the automated pointer.' },
+        progressOverlayEnabled: { label: 'Progress overlay', desc: 'Show live task progress in a screen corner. Click through the overlay when locked.' },
         physicalEscOnly: { label: 'Ignore injected Esc', desc: 'Ignore Esc events marked as injected by Windows. Before remote use, set and test another stop shortcut.' },
-        stopShortcut: { label: 'Stop shortcut', desc: 'Optionally bind an extra stop shortcut alongside Esc.' },
-        indicatorText: { label: 'Banner text', desc: 'Leave blank to use the default client label.' },
+        stopShortcut: { label: 'Stop shortcut', desc: 'Optionally set an extra stop shortcut alongside Esc to stop foreground desktop control.' },
+        indicatorText: { label: 'Banner text', desc: 'Leave blank to use the default text for the current client.' },
         indicatorStopHint: { label: 'Show stop key on banner', desc: 'Append the stop key hint to the status banner.' },
-        indicatorPosition: { label: 'Banner position', desc: 'Dock the banner at top or bottom of screen.' },
-        progressOverlayOpacity: { label: 'Overlay opacity (%)', desc: 'Adjust overlay transparency (40%–100%).' },
-        progressOverlayPosition: { label: 'Overlay corner', desc: 'Default screen corner for the progress overlay.' },
-        progressOverlayLocked: { label: 'Lock click-through', desc: 'Pass mouse clicks through the progress overlay.' },
-        progressLockShortcut: { label: 'Lock toggle shortcut', desc: 'Optional shortcut to toggle click-through lock.' },
+        indicatorPosition: { label: 'Banner position', desc: 'Dock the banner at the top or bottom of the screen.' },
+        progressOverlayOpacity: { label: 'Overlay opacity (%)', desc: 'Range 40%–100%. Higher values make the overlay more opaque.' },
+        progressOverlayPosition: { label: 'Overlay position', desc: 'Default screen corner for the progress overlay.' },
+        progressOverlayLocked: { label: 'Lock overlay', desc: 'Click through the overlay when locked.' },
+        progressLockShortcut: { label: 'Overlay lock shortcut', desc: 'Optional shortcut to lock or unlock the progress overlay.' },
       },
       enums: {
-        desktopTarget: { '': 'Default (standalone direct)', quiet: 'Low disruption (recommended)', fast: 'Foreground' },
-        toolPreset: { full: 'Full (26 tools)', lite: 'Lite (essentials)', lazy: 'Lazy (1 discovery tool)' },
+        desktopTarget: { '': 'Default', quiet: 'Low disruption (recommended)', fast: 'Foreground', hyperv: 'Virtual machine' },
+        toolPreset: { full: 'All', lite: 'Essentials', lazy: 'On demand', custom: 'Custom' },
         learningMode: { explicit: 'On request (recommended)', auto: 'Automatic', off: 'Off' },
         indicatorPosition: { top: 'Top', bottom: 'Bottom' },
         progressOverlayPosition: {
@@ -679,14 +775,14 @@ export const SHELL_JS = `(() => {
           'top-left': 'Top left',
           'bottom-right': 'Bottom right',
           'bottom-left': 'Bottom left',
-          custom: 'Custom (dragged)',
+          custom: 'Custom (set by dragging)',
         },
       },
       doctorNames: {
         node_runtime: '1. Node.js runtime',
-        native_helpers: '2. Native desktop helpers',
-        standalone_settings: '3. Standalone config & isolation',
-        shared_extension_host: '4. Shared browser extension host',
+        native_helpers: '2. Desktop helper files',
+        standalone_settings: '3. Standalone settings file',
+        shared_extension_host: '4. Extension connection files (optional)',
       },
     },
   };
@@ -743,7 +839,26 @@ export const SHELL_JS = `(() => {
   }
   function enumLabel(key, val) {
     const raw = val === null || val === undefined ? '' : String(val);
-    return tr().enums[key]?.[raw] || (raw === '' ? (lang === 'en' ? 'Default' : '默认（独立直连）') : raw);
+    return tr().enums[key]?.[raw] || (raw === '' ? (lang === 'en' ? 'Default' : '默认') : raw);
+  }
+  function displayHarnessLabel() {
+    if (lang === 'en' && harnessDisplayName === '独立 MCP') return 'Standalone MCP';
+    return harnessDisplayName || harnessNamespace;
+  }
+  function localizeApiError(data, status) {
+    const rawCode = typeof data?.code === 'string'
+      ? data.code
+      : (typeof data?.error === 'string' && /^[A-Z][A-Z0-9_]+$/.test(data.error) ? data.error : '');
+    const map = tr().errors || {};
+    if (rawCode && map[rawCode]) {
+      if (rawCode === 'STANDALONE_SETTINGS_INVALID_VALUE' && String(data?.error || '').includes('progressLockShortcut must differ from stopShortcut')) {
+        return tr().keyConflict;
+      }
+      return map[rawCode];
+    }
+    if (status === 413 && map.BODY_TOO_LARGE) return map.BODY_TOO_LARGE;
+    if (status === 415 && map.UNSUPPORTED_MEDIA_TYPE) return map.UNSUPPORTED_MEDIA_TYPE;
+    return data?.error || fmt(tr().httpError || 'HTTP {status}', { status });
   }
 
   async function api(method, url, body) {
@@ -759,8 +874,9 @@ export const SHELL_JS = `(() => {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const err = new Error(data.error || ('HTTP ' + res.status));
+      const err = new Error(localizeApiError(data, res.status));
       err.status = res.status;
+      err.code = typeof data?.code === 'string' ? data.code : undefined;
       err.data = data;
       throw err;
     }
@@ -849,7 +965,7 @@ export const SHELL_JS = `(() => {
   function buildShortcutRow(key, ctrl) {
     const row = document.createElement('div');
     row.className = 'wcu-shortcut-row';
-    const defaultPh = key === 'stopShortcut' ? 'Esc（默认）' : 'Ctrl+Alt+P';
+    const defaultPh = key === 'stopShortcut' ? tr().stopShortcutPlaceholder : 'Ctrl+Alt+P';
     ctrl.placeholder = defaultPh;
     row.appendChild(ctrl);
     const recBtn = document.createElement('button');
@@ -1267,31 +1383,62 @@ export const SHELL_JS = `(() => {
 
   function describeDoctorCheck(c) {
     if (c.id === 'node_runtime') {
+      const ver = c.version ? ('v' + String(c.version).replace(/^v/i, '')) : '';
+      const req = c.required || '>=22';
+      const errSuffix = c.error ? (lang === 'en' ? (' (' + c.error + ')') : ('（' + c.error + '）')) : '';
+      if (c.ok && !c.error) {
+        return lang === 'en'
+          ? ('Node.js ' + (ver || 'version unknown') + ' · meets requirement (' + req + ')')
+          : ('Node.js ' + (ver || '版本未知') + ' · 满足要求（' + req + '）');
+      }
       return lang === 'en'
-        ? ('Node.js v' + c.version + ' · requires ' + c.required)
-        : ('Node.js v' + c.version + ' · 满足 ' + c.required + ' 运行要求');
+        ? ('Node.js ' + (ver || 'version unknown') + ' · below required version (' + req + '); please upgrade Node.js' + errSuffix)
+        : ('Node.js ' + (ver || '版本未知') + ' · 低于要求（需要 ' + req + '），请升级 Node.js' + errSuffix);
     }
     if (c.id === 'native_helpers') {
+      const present = Number.isFinite(Number(c.presentCount)) ? Number(c.presentCount) : 0;
+      const expected = Number.isFinite(Number(c.expectedCount)) ? Number(c.expectedCount) : 0;
+      const missing = Math.max(0, expected - present);
+      if (c.ok && !c.error) {
+        return lang === 'en'
+          ? ('Found ' + present + '/' + expected + ' desktop helper files, all present (UIA, OCR, Clipboard, Takeover)')
+          : ('找到 ' + present + '/' + expected + ' 个桌面组件文件，全部齐全（UIA / OCR / 剪贴板 / 接管提示）');
+      }
+      if (missing > 0) {
+        return lang === 'en'
+          ? ('Found ' + present + '/' + expected + ' desktop helper files, missing ' + missing + ' (UIA, OCR, Clipboard, Takeover)' + (c.error ? (': ' + c.error) : '. Reinstall to restore missing files.'))
+          : ('找到 ' + present + '/' + expected + ' 个桌面组件文件，缺少 ' + missing + ' 个（UIA / OCR / 剪贴板 / 接管提示）' + (c.error ? ('：' + c.error) : '，请重新安装以补齐组件。'));
+      }
       return lang === 'en'
-        ? (c.presentCount + '/' + c.expectedCount + ' native DLLs ready (UIA, OCR, Clipboard, Takeover)')
-        : ('原生辅助库就绪 ' + c.presentCount + '/' + c.expectedCount + '（UIA / OCR / 剪贴板 / 接管提示）');
+        ? ('Found ' + present + '/' + expected + ' desktop helper files; helper check failed' + (c.error ? (': ' + c.error) : ''))
+        : ('找到 ' + present + '/' + expected + ' 个桌面组件文件，桌面组件检查未通过' + (c.error ? ('：' + c.error) : ''));
     }
     if (c.id === 'standalone_settings') {
-      if (c.error) return c.error;
+      if (!c.ok || c.error) {
+        return lang === 'en'
+          ? (displayHarnessLabel() + ' · failed to read settings file' + (c.error ? (': ' + c.error) : ''))
+          : (displayHarnessLabel() + ' · 读取配置文件失败' + (c.error ? ('：' + c.error) : ''));
+      }
       return lang === 'en'
-        ? ('Namespace "' + harnessNamespace + '" · ' + (c.exists ? ('saved v' + c.version) : 'using defaults'))
-        : ('命名空间 ' + harnessDisplayName + ' · ' + (c.exists ? ('独立配置版本 v' + c.version) : '当前使用默认配置'));
+        ? (displayHarnessLabel() + ' · ' + (c.exists ? 'using saved settings' : 'using default settings'))
+        : (displayHarnessLabel() + ' · ' + (c.exists ? '使用已保存设置' : '使用默认设置'));
     }
     if (c.id === 'shared_extension_host') {
-      if (c.error) return c.error;
+      if (c.error) {
+        return lang === 'en'
+          ? ('Failed to check extension connection files (optional): ' + c.error)
+          : ('检查扩展连接文件时出错（可选）：' + c.error);
+      }
       if (c.ok) {
         return lang === 'en'
-          ? 'Shared browser extension host detected · signed-in Edge / Chrome can be reused across clients'
-          : '已检测到共享浏览器扩展宿主 · 可与 DSH 共同复用已登录 Edge / Chrome';
+          ? 'Extension connection files found (optional)'
+          : '已找到扩展连接文件（可选）';
       }
       return tr().extMissingHint;
     }
-    return c.error || c.status || '';
+    return c.error || c.status || (c.ok
+      ? (lang === 'en' ? 'Check passed' : '检查正常')
+      : (lang === 'en' ? 'Check failed' : '检查未通过'));
   }
 
   function renderDoctor(doc) {
@@ -1307,7 +1454,7 @@ export const SHELL_JS = `(() => {
     list.textContent = '';
     for (const c of doc.checks) {
       const isOptionalExt = c.id === 'shared_extension_host';
-      const status = c.ok ? 'ok' : (isOptionalExt ? 'warn' : 'error');
+      const status = (c.ok && !c.error) ? 'ok' : ((isOptionalExt && !c.error) ? 'warn' : 'error');
       if (status === 'ok') okCount += 1;
       else if (status === 'warn') warnCount += 1;
       else errCount += 1;
@@ -1335,9 +1482,14 @@ export const SHELL_JS = `(() => {
     }
 
     if (summaryEl) {
-      summaryEl.textContent = (warnCount === 0 && errCount === 0)
-        ? tr().doctorOkAll
-        : fmt(tr().doctorSummary, { ok: okCount, warn: warnCount, err: errCount });
+      const total = doc.checks.length;
+      if (total === 0) {
+        summaryEl.textContent = tr().doctorEmpty;
+      } else if (warnCount === 0 && errCount === 0) {
+        summaryEl.textContent = fmt(tr().doctorOkAll, { total });
+      } else {
+        summaryEl.textContent = fmt(tr().doctorSummary, { ok: okCount, warn: warnCount, err: errCount, total });
+      }
     }
     if (doctorExpanded) list.classList.remove('hidden');
     else list.classList.add('hidden');
@@ -1347,15 +1499,26 @@ export const SHELL_JS = `(() => {
   function applyStaticCopy() {
     const c = tr();
     const setText = (id, txt) => { const el = $(id); if (el) el.textContent = txt; };
+    if (typeof document !== 'undefined') {
+      if (document.documentElement) document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+      document.title = c.docTitle;
+    }
     setText('page-title', c.pageTitle);
     setText('page-subtitle', c.subtitle);
     setText('btn-check-update', c.checkUpdate);
     setText('btn-shutdown', c.shutdown);
     setText('btn-lang', c.langToggle);
+    $('btn-lang')?.setAttribute?.('aria-label', c.langAria);
     setText('pair-heading', c.pairTitle);
     setText('pair-hint', c.pairHint);
+    const pairInput = $('pair-input');
+    if (pairInput) pairInput.placeholder = c.pairPlaceholder;
     setText('btn-pair', c.pairBtn);
     setText('doctor-title', c.doctorTitle);
+    if (!lastDoctor) {
+      setText('doctor-summary', c.doctorChecking);
+      setText('btn-toggle-doctor', doctorExpanded ? c.doctorCollapse : c.doctorExpand);
+    }
     setText('btn-copy-doctor', c.doctorCopy);
     setText('btn-doctor', c.doctorRefresh);
     setText('doctor-raw-summary', c.doctorRawSummary);
@@ -1372,8 +1535,11 @@ export const SHELL_JS = `(() => {
     setText('sec-host-extra-title', c.secHostExtra);
     setText('sec-recovery-title', c.recoveryTitle);
     setText('recovery-hint', c.recoveryHint);
+    const resumePidInput = $('resume-pid');
+    if (resumePidInput) resumePidInput.placeholder = c.resumePidPlaceholder;
     setText('btn-resume-pid', c.resumePidBtn);
     setText('btn-resume-all', c.resumeAllBtn);
+    $('save-bar')?.setAttribute?.('aria-label', c.saveBarAria);
     setText('btn-save', c.saveBtn);
     setText('btn-reset', c.resetBtn);
     const themeBtn = $('btn-theme');
@@ -1382,13 +1548,14 @@ export const SHELL_JS = `(() => {
         && window.matchMedia('(prefers-color-scheme: dark)').matches;
       const effectiveDark = theme === 'dark' || (theme === 'auto' && prefersDark);
       themeBtn.textContent = effectiveDark ? c.themeLight : c.themeDark;
+      themeBtn.setAttribute?.('aria-label', c.themeAria);
     }
   }
 
   function syncHeaderMeta() {
     const badge = $('harness-badge');
     if (badge) {
-      badge.textContent = harnessDisplayName || harnessNamespace;
+      badge.textContent = displayHarnessLabel();
       badge.classList.remove('hidden');
     }
     const ver = $('version-badge');
@@ -1476,9 +1643,7 @@ export const SHELL_JS = `(() => {
           for (const item of hostPrefs.items || []) hostLoadedValues[item.id] = Boolean(item.value);
         }
         updateDirtyBar();
-        const prefix = lang === 'en'
-          ? ('Main settings saved (v' + d.version + '), but client preference failed: ')
-          : ('主设置已保存（版本 v' + d.version + '），但客户端偏好未保存：');
+        const prefix = tr().partialMainSavedPrefix;
         showStatus(prefix + err.message, true);
         return;
       }
@@ -1508,7 +1673,12 @@ export const SHELL_JS = `(() => {
       const res = await api('POST', '/api/reset', { expectedVersion: currentVersion });
       currentVersion = res.version;
       await loadAll();
-      showStatus(fmt(tr().resetDone, { v: res.version }), 'ok');
+      const needsRestart = Boolean(
+        res.restartRequired
+        || (Array.isArray(res.restartChanged) && res.restartChanged.length > 0)
+        || (Array.isArray(res.restartKeys) && res.restartKeys.length > 0)
+      );
+      showStatus(fmt(needsRestart ? tr().resetDoneRestart : tr().resetDone, { v: res.version }), 'ok');
     } catch (err) { showStatus(err.message, true); }
   });
   $('btn-resume-pid')?.addEventListener('click', async () => {
@@ -1588,6 +1758,7 @@ export const SHELL_JS = `(() => {
     }
     lang = lang === 'zh' ? 'en' : 'zh';
     applyStaticCopy();
+    if (sessionToken) syncHeaderMeta();
     renderAllFields(curVals);
     for (const [id, v] of Object.entries(curHost)) {
       const el = $('hp-' + id);

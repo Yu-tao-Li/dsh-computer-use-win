@@ -903,16 +903,21 @@ try {
   }
 
   // =========================================================================
-  // 7. Wave4D-5 R3 P1-2: `targetProbe()` awaits `readExtDiag()` cleanly
+  // 7. Wave4D-5 R3 P1-2 + Honest Probes: `targetProbe()` never fabricates
+  //    `activeTabs` from `connectedBrowsers`, resolves real tab records cleanly,
+  //    and `extensionPipe()` awaits `readExtDiag()` cleanly
   // =========================================================================
   {
     const extHostDir = path.join(root, 'r3-p1-2-ext');
     mkdirSync(extHostDir, { recursive: true });
     const secretFile = path.join(extHostDir, 'secret');
     const stateFile = path.join(extHostDir, 'state.json');
+    const userTabsFile = path.join(extHostDir, 'user-tabs.json');
+    const runtimeStateFile = path.join(extHostDir, 'runtime-state.json');
     writeFileSync(secretFile, 's'.repeat(32));
 
-    // 7a. Async diagnostics returning 2 connected browsers -> activeTabs resolves to 2
+    // 7a. Async diagnostics returning 2 connected browsers with 0 tab records ->
+    //     extensionPipe awaits readExtDiag() and reports connectedBrowsers, while targetProbe honestly reports activeTabs === 0
     const probesOk = createHostDoctorProbes({
       getDesired: () => ({ desktopTarget: 'quiet', browserEnabled: true, browserExtension: true }),
       runtime: {
@@ -926,10 +931,40 @@ try {
         ],
       }),
     });
+    const pipeResOk = await probesOk.extensionPipe();
+    assert.equal(pipeResOk.connected, true);
+    assert.equal(pipeResOk.connectedBrowsers.length, 2, 'extensionPipe must await readExtDiag() and report connectedBrowsers');
     const probeResOk = await probesOk.targetProbe();
-    assert.equal(probeResOk.activeTabs, 2, 'targetProbe must await readExtDiag() and resolve activeTabs from connectedBrowsers');
+    assert.equal(probeResOk.activeTabs, 0, 'targetProbe must NOT fabricate activeTabs from connectedBrowsers when 0 tab records exist');
+    assert.equal(Object.hasOwn(probeResOk, 'authorizedTabCount'), false, 'targetProbe must NOT fabricate authorizedTabCount when stateFile omits it');
 
-    // 7b. Rejecting diagnostics -> targetProbe catches cleanly (zero unhandled rejection) and falls back to 0
+    // 7b. Real tab records in userTabsFile -> targetProbe resolves activeTabs > 0
+    writeFileSync(userTabsFile, JSON.stringify({ tabs: [{ id: 't1' }, { id: 't2' }] }));
+    const probesUserTabs = createHostDoctorProbes({
+      getDesired: () => ({ desktopTarget: 'quiet', browserEnabled: true, browserExtension: true }),
+      runtime: {
+        browserExtension: { secretFile, stateFile },
+        userTabsFile,
+      },
+    });
+    const probeResUserTabs = await probesUserTabs.targetProbe();
+    assert.equal(probeResUserTabs.activeTabs, 2, 'targetProbe must resolve activeTabs from real userTabsFile records');
+
+    // 7c. Real activeTabs & authorizedTabCount in runtime stateFile -> targetProbe reports real counts
+    writeFileSync(runtimeStateFile, JSON.stringify({ activeTabs: 3, authorizedTabCount: 1 }));
+    const probesState = createHostDoctorProbes({
+      getDesired: () => ({ desktopTarget: 'quiet', browserEnabled: true, browserExtension: true }),
+      runtime: {
+        stateFile: runtimeStateFile,
+        browserExtension: { secretFile, stateFile },
+        userTabsFile,
+      },
+    });
+    const probeResState = await probesState.targetProbe();
+    assert.equal(probeResState.activeTabs, 3, 'targetProbe must resolve real activeTabs from stateFile');
+    assert.equal(probeResState.authorizedTabCount, 1, 'targetProbe must report real authorizedTabCount from stateFile');
+
+    // 7d. Rejecting diagnostics -> targetProbe stays clean (zero unhandled rejection) and returns 0
     const probesFail = createHostDoctorProbes({
       getDesired: () => ({ desktopTarget: 'quiet', browserEnabled: true, browserExtension: true }),
       runtime: {
@@ -941,9 +976,15 @@ try {
       },
     });
     const probeResFail = await probesFail.targetProbe();
-    assert.equal(probeResFail.activeTabs, 0, 'targetProbe must catch readExtDiag() rejections gracefully');
+    assert.equal(probeResFail.activeTabs, 0, 'targetProbe must return 0 cleanly when diagnostics reject');
 
-    results.r3P12TargetProbeAwaitExtDiag = { passed: true, resolvedActiveTabs: probeResOk.activeTabs };
+    results.r3P12TargetProbeAwaitExtDiag = {
+      passed: true,
+      idleActiveTabs: probeResOk.activeTabs,
+      userTabsActiveTabs: probeResUserTabs.activeTabs,
+      stateActiveTabs: probeResState.activeTabs,
+      stateAuthorizedTabCount: probeResState.authorizedTabCount,
+    };
   }
 
   // =========================================================================
