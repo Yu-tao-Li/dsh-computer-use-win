@@ -23,7 +23,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { sharedExtensionDataPath, standaloneSettingsPath } from './data-paths.mjs';
+import { sharedExtensionDataPath, sharedExtensionDataRoot, standaloneSettingsPath } from './data-paths.mjs';
 import { inspectStorageRootAcl } from './doctor.mjs';
 import { CURATED_HARNESS_BRANDS, resolveStartupIdentity, validateHarnessId } from './harness-brand.mjs';
 import { checkStandaloneNpmUpdate } from './npm-update.mjs';
@@ -320,10 +320,20 @@ export function runStandaloneDoctor({ env = process.env, harnessId, checkAcl = t
   let aclCheck = null;
   let extensionCaughtError = null;
   try {
-    const base = sharedExtensionDataPath(effEnv);
-    extensionPresent = detectExtensionPresence(base);
-    if (checkAcl !== false || typeof checkStorageAcl === 'function' || typeof inspectRootAcl === 'function') {
-      aclCheck = inspectStandaloneExtensionStorageAcl(base, { checkStorageAcl, inspectRootAcl, redact, aclScriptPath });
+    const logicalBase = sharedExtensionDataPath(effEnv);
+    if (lstatSync(logicalBase, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      aclCheck = {
+        ok: false,
+        code: 'STORAGE_REPARSE_POINT_DENIED',
+        reparsePoint: true,
+        ruleHint: { kind: 'reparse_point', target: 'root' },
+      };
+    } else {
+      const base = sharedExtensionDataRoot(effEnv);
+      extensionPresent = detectExtensionPresence(base);
+      if (checkAcl !== false || typeof checkStorageAcl === 'function' || typeof inspectRootAcl === 'function') {
+        aclCheck = inspectStandaloneExtensionStorageAcl(base, { checkStorageAcl, inspectRootAcl, redact, aclScriptPath });
+      }
     }
   } catch (err) {
     extensionCaughtError = redact(err.message);
@@ -340,10 +350,20 @@ export async function runStandaloneDoctorAsync({ env = process.env, harnessId, c
   let aclCheck = null;
   let extensionCaughtError = null;
   try {
-    const base = sharedExtensionDataPath(effEnv);
-    extensionPresent = detectExtensionPresence(base);
-    if (checkAcl !== false || typeof checkStorageAcl === 'function' || typeof inspectRootAcl === 'function') {
-      aclCheck = await inspectStandaloneExtensionStorageAclAsync(base, { checkStorageAcl, inspectRootAcl, redact, aclScriptPath });
+    const logicalBase = sharedExtensionDataPath(effEnv);
+    if (lstatSync(logicalBase, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      aclCheck = {
+        ok: false,
+        code: 'STORAGE_REPARSE_POINT_DENIED',
+        reparsePoint: true,
+        ruleHint: { kind: 'reparse_point', target: 'root' },
+      };
+    } else {
+      const base = sharedExtensionDataRoot(effEnv);
+      extensionPresent = detectExtensionPresence(base);
+      if (checkAcl !== false || typeof checkStorageAcl === 'function' || typeof inspectRootAcl === 'function') {
+        aclCheck = await inspectStandaloneExtensionStorageAclAsync(base, { checkStorageAcl, inspectRootAcl, redact, aclScriptPath });
+      }
     }
   } catch (err) {
     extensionCaughtError = redact(err.message);
@@ -551,6 +571,74 @@ function readLimitedJson(req) {
   });
 }
 
+function classifyStandaloneAclResetError(err) {
+  const code = typeof err?.code === 'string' ? err.code : '';
+  const errText = `${String(err?.stderr || '')}\n${String(err?.message || err || '')}`;
+  if (code === 'WCU_ACL_RESET_CONFIRMATION_REQUIRED' || code === 'CONFIRMATION_REQUIRED') {
+    return {
+      status: 400,
+      code: 'CONFIRMATION_REQUIRED',
+      message: '请先明确确认后，再重设 CUWin 数据目录权限。',
+      messageEn: 'Explicit confirmation is required before resetting CUWin data folder permissions.',
+    };
+  }
+  if (code === 'WCU_ACL_RESET_OWNER_DENIED') {
+    return {
+      status: 400,
+      code: 'WCU_ACL_RESET_OWNER_DENIED',
+      message: '数据目录所有者不是当前账户或本机管理员，出于安全限制已拒绝重设权限；请先核对目录归属或改用私有 NTFS 目录，详见 README [WCU-ACL]。',
+      messageEn: 'Refused to reset permissions because the data folder is not owned by your account or local Administrators; verify folder ownership or use a private NTFS folder per README [WCU-ACL].',
+    };
+  }
+  if (
+    code === 'ELOOP' ||
+    /reparse\s+point\s+is\s+not\s+allowed|hard\s+link\s+is\s+not\s+allowed|\[WCU-ACL-HARDLINK-DENIED\]|symlink\s+or\s+junction|reparse\s*point|\bELOOP\b/i.test(errText)
+  ) {
+    return {
+      status: 400,
+      code: code === 'ELOOP' ? 'ELOOP' : 'STORAGE_REPARSE_POINT_DENIED',
+      message: '检测到数据目录或其子项包含符号链接、目录联接或硬链接，出于安全限制已拒绝重设权限；请改用真实私有 NTFS 目录，详见 README [WCU-ACL]。',
+      messageEn: 'Refused to reset permissions because the data folder or a child entry is a symlink, junction, or hard link; use a real private NTFS folder per README [WCU-ACL].',
+    };
+  }
+  if (err?.killed || code === 'ETIMEDOUT' || err?.signal === 'SIGTERM') {
+    return {
+      status: 504,
+      code: 'WCU_ACL_RESET_TIMEOUT',
+      message: '重设 CUWin 数据目录权限超时（超过 45 秒）；该操作具有幂等性，不会修改父目录，可安全重试。',
+      messageEn: 'Resetting CUWin data folder permissions timed out (exceeded 45 s); this operation is idempotent and never modifies parent folders, so it is safe to retry.',
+    };
+  }
+  if (code === 'WCU_ACL_RESET_UNSAFE_PATH') {
+    return {
+      status: 400,
+      code: 'WCU_ACL_RESET_UNSAFE_PATH',
+      message: '目标目录不符合 CUWin 自身私有数据目录安全边界，已拒绝重设权限（绝不修改父目录或系统目录）；请检查安装环境与 README [WCU-ACL]。',
+      messageEn: 'Refused to reset permissions because the resolved folder is outside the allowed CUWin private data directory boundary (parent and system folders are never modified); see README [WCU-ACL].',
+    };
+  }
+  if (
+    code === 'STORAGE_ACL_DENIED' ||
+    /\[WCU-ACL\]|private\s+NTFS\s+folder|Check\s+(?:explicit|inherited)\s+Allow\s+rule|Check\s+owner\s+on/i.test(errText)
+  ) {
+    const ruleHint = parseSanitizedAclRuleHint(errText, { includeRawSid: false });
+    const hintZh = formatAclRuleHintText(ruleHint, { isEn: false });
+    const hintEn = formatAclRuleHintText(ruleHint, { isEn: true });
+    return {
+      status: 400,
+      code: 'STORAGE_ACL_DENIED',
+      message: hintZh || '重设数据目录权限后仍未通过私有 NTFS ACL 校验，请按 README [WCU-ACL] 使用 icacls 核对权限或改用私有 NTFS 目录。',
+      messageEn: hintEn || 'Data folder still failed private NTFS ACL verification after reset; inspect with icacls or use a private NTFS folder per README [WCU-ACL].',
+    };
+  }
+  return {
+    status: 500,
+    code: 'WCU_ACL_RESET_FAILED',
+    message: '重设 CUWin 数据目录权限失败；请确认当前账户具备权限后按 README [WCU-ACL] 手动核对目录权限。',
+    messageEn: 'Failed to reset CUWin data folder permissions; verify account permissions and inspect folder ACLs per README [WCU-ACL].',
+  };
+}
+
 export async function startSettingsWebServer({
   env = process.env,
   harnessId,
@@ -559,6 +647,7 @@ export async function startSettingsWebServer({
   checkAcl = true,
   checkUpdateFn = null,
   hostPreferences = null,
+  resetStorageAcl = null,
 } = {}) {
   const effEnv = scopedEnv(env, harnessId);
   const harnessNamespace = effEnv.WCU_HARNESS_ID || 'wincu';
@@ -692,6 +781,72 @@ export async function startSettingsWebServer({
 
       if (method === 'GET' && rawUrl === '/api/doctor') {
         sendJson(res, 200, await runStandaloneDoctorAsync({ env: effEnv, checkAcl }));
+        return;
+      }
+
+      if (method === 'POST' && rawUrl === '/api/doctor/reset-storage-acl') {
+        const body = await readLimitedJson(req);
+        const unsupportedKeys = Object.keys(body).filter(k => k !== 'confirmed');
+        if (
+          body.root !== undefined ||
+          body.path !== undefined ||
+          body.dir !== undefined ||
+          body.target !== undefined ||
+          unsupportedKeys.length > 0
+        ) {
+          sendJson(res, 400, {
+            ok: false,
+            reset: false,
+            error: 'UNSUPPORTED_FIELD',
+            code: 'UNSUPPORTED_FIELD',
+            message: '不允许传入自定义路径或其他未授权字段；权限重设仅针对 CUWin 默认数据目录。',
+            messageEn: 'Custom paths and unsupported fields are not allowed; permission reset only targets the default CUWin data folder.',
+          });
+          return;
+        }
+        if (body.confirmed !== true) {
+          sendJson(res, 400, {
+            ok: false,
+            reset: false,
+            error: 'CONFIRMATION_REQUIRED',
+            code: 'CONFIRMATION_REQUIRED',
+            message: '请先明确确认后，再重设 CUWin 数据目录权限。',
+            messageEn: 'Explicit confirmation is required before resetting CUWin data folder permissions.',
+          });
+          return;
+        }
+        try {
+          if (typeof resetStorageAcl === 'function') {
+            await resetStorageAcl({ pluginRoot: PACKAGE_ROOT, confirmExplicit: true, env: effEnv });
+          } else {
+            const extInstallMod = await import('./browser-extension-install.mjs');
+            if (typeof extInstallMod?.resetExtensionStorageAcl !== 'function') {
+              throw makeError('WCU_ACL_RESET_UNAVAILABLE', 'Storage ACL reset helper is unavailable.');
+            }
+            await extInstallMod.resetExtensionStorageAcl({
+              pluginRoot: PACKAGE_ROOT,
+              confirmExplicit: true,
+              env: effEnv,
+            });
+          }
+          const doctor = await runStandaloneDoctorAsync({ env: effEnv, checkAcl });
+          sendJson(res, 200, { ok: true, reset: true, doctor });
+        } catch (err) {
+          const failure = classifyStandaloneAclResetError(err);
+          let doctor = null;
+          try {
+            doctor = await runStandaloneDoctorAsync({ env: effEnv, checkAcl });
+          } catch {}
+          sendJson(res, failure.status, {
+            ok: false,
+            reset: false,
+            error: failure.code,
+            code: failure.code,
+            message: failure.message,
+            messageEn: failure.messageEn,
+            doctor,
+          });
+        }
         return;
       }
 

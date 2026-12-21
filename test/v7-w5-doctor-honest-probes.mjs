@@ -4,7 +4,7 @@
 //    - Layer 2 & 3 compatibility with connected===true & connectedBrowsers.length>0 + VM isolation
 //    - Layer 1 honest VM checks (vmConfigured, vmBackend, vmTarget, guestLocked -> VM_NOT_CONFIGURED / WCU_HYPERV_DESKTOP_LOCKED)
 //    - Layer 1 privilege (standard/admin) & redacted lastInterception overview
-//    - Complete fixActions contract metadata for all 8 actions + friendly degraded HTTP responses
+//    - Complete fixActions contract metadata for all 9 actions + friendly degraded HTTP responses
 // 3. buildQuickTroubleshootSummary(report, { locale }) 8-12 line strictly redacted summary (zh & en)
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -362,10 +362,12 @@ try {
   }
 
   // =========================================================================
-  // PART 3: fixActions Metadata Contract (All 8 Actions) & Degraded Responses
+  // PART 3: fixActions Metadata Contract (All 9 Actions) & Degraded Responses
   // =========================================================================
   {
-    assert.equal(DOCTOR_FIX_ACTIONS.length, 8);
+    assert.equal(DOCTOR_FIX_ACTIONS.length, 9);
+    assert.equal(DOCTOR_FIX_ACTIONS.includes('reset_storage_acl'), true, 'DOCTOR_FIX_ACTIONS must include reset_storage_acl');
+    assert.equal(DOCTOR_FIX_ACTION_META.reset_storage_acl.requiresConfirm, true, 'reset_storage_acl must require explicit confirmation');
     assert.deepEqual(Object.keys(DOCTOR_FIX_ACTION_META).sort(), [...DOCTOR_FIX_ACTIONS].sort());
 
     const contractNoHandlers = buildFixActionsContract(null);
@@ -1125,8 +1127,9 @@ try {
       assert.equal(l2.askDshPromptKey, 'doctorAskDshAcl');
       assert.equal(l2.facts.storageAcl?.ruleHint?.principal, 'local group: CodexSandboxUsers');
       assert.match(l2.summary, locale === 'zh' ? /桥接注册/ : /bridge registration/i);
+      assert.match(l2.summary, /com\.dsh\.computer_use/);
       assert.match(l2.detail, /CodexSandboxUsers/);
-      assert.match(l2.detail, /com\.dsh\.computer_use/);
+      assert.doesNotMatch(l2.detail, /com\.dsh\.computer_use/, 'Layer 2 detail must not repeat com.dsh.computer_use already shown in summary');
       assert.match(l2.detail, /AppData/);
       assert.match(l2.detail, /\[WCU-ACL\]/);
       assert.equal(JSON.stringify(l2).includes('S-1-5-21-101010'), false, 'Layer 2 output must never leak raw SID');
@@ -1242,6 +1245,278 @@ try {
     assert.notEqual(firstRunPipe.nativeHostRegistered, false, 'Uncreated storageRoot on first run must NOT false-red as NATIVE_HOST_NOT_REGISTERED');
   }
 
+  // =========================================================================
+  // 10. Issue #219 Item 1: Layer 2 secondaryFix (reset_storage_acl),
+  //     createDoctorHttpHandler body allowlist + confirmed passthrough, and
+  //     createResetStorageAclHandler confirmation gate, recovery, & redaction.
+  // =========================================================================
+  {
+    const { createResetStorageAclHandler } = await import('../mcp/dsh-plugin.mjs');
+
+    // 10a. Layer 2 STORAGE_ACL_DENIED includes both fix & secondaryFix (reset_storage_acl, requiresConfirm: true);
+    //      unresolvedSid: true switches confirmKey to doctorResetStorageAclConfirmUnresolved;
+    //      STORAGE_REPARSE_POINT_DENIED MUST NOT expose secondaryFix.
+    const normalAclRep = await runFourLayerDoctor({
+      desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },
+      extensionPipe: {
+        enabled: true,
+        nativeHostIssue: 'acl-failed',
+        aclRuleHint: {
+          kind: 'allow_rule',
+          ruleSource: 'inherited',
+          target: 'root',
+          principal: 'local group: CodexSandboxUsers',
+          rights: 'ReadAndExecute, Synchronize',
+          unresolvedSid: false,
+        },
+      },
+      extensionConnection: { enabled: true, connected: false },
+      targetProbe: { activeTabs: 0 },
+    }, { locale: 'zh' });
+    const l2NormalAcl = normalAclRep.layers.find((l) => l.id === 'extension_pipe');
+    assert.equal(l2NormalAcl.code, 'STORAGE_ACL_DENIED');
+    assert.equal(l2NormalAcl.fix?.action, 'repair_native_host');
+    assert.equal(l2NormalAcl.secondaryFix?.action, 'reset_storage_acl');
+    assert.equal(l2NormalAcl.secondaryFix?.requiresConfirm, true);
+    assert.equal(l2NormalAcl.secondaryFix?.confirmKey, 'doctorResetStorageAclConfirm');
+    assert.equal(l2NormalAcl.secondaryFix?.confirmBtnKey, 'doctorResetStorageAclConfirmBtn');
+
+    const unresolvedAclRep = await runFourLayerDoctor({
+      desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },
+      extensionPipe: {
+        enabled: true,
+        listener: {
+          state: 'error',
+          reason: 'storage_untrusted',
+          message: 'Use a private NTFS folder for DSH data. Check explicit Allow rule on root for S-1-5-21-601226627-751619230-1296381172-1002 [unresolved SID] (ReadAndExecute, Synchronize). See README [WCU-ACL].',
+        },
+      },
+      extensionConnection: { enabled: true, connected: false },
+      targetProbe: { activeTabs: 0 },
+    }, { locale: 'en' });
+    const l2UnresolvedAcl = unresolvedAclRep.layers.find((l) => l.id === 'extension_pipe');
+    assert.equal(l2UnresolvedAcl.code, 'STORAGE_ACL_DENIED');
+    assert.equal(l2UnresolvedAcl.fix?.action, 'repair_native_host');
+    assert.equal(l2UnresolvedAcl.secondaryFix?.action, 'reset_storage_acl');
+    assert.equal(l2UnresolvedAcl.secondaryFix?.requiresConfirm, true);
+    assert.equal(l2UnresolvedAcl.secondaryFix?.confirmKey, 'doctorResetStorageAclConfirmUnresolved');
+
+    const reparseRep = await runFourLayerDoctor({
+      desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },
+      extensionPipe: { enabled: true, nativeHostIssue: 'reparse-point' },
+      extensionConnection: { enabled: true, connected: false },
+      targetProbe: { activeTabs: 0 },
+    }, { locale: 'zh' });
+    const l2Reparse = reparseRep.layers.find((l) => l.id === 'extension_pipe');
+    assert.equal(l2Reparse.code, 'STORAGE_REPARSE_POINT_DENIED');
+    assert.equal(l2Reparse.fix?.action, 'repair_native_host');
+    assert.equal(l2Reparse.secondaryFix, undefined, 'STORAGE_REPARSE_POINT_DENIED must never offer reset_storage_acl secondaryFix');
+
+    // 10b. createDoctorHttpHandler rejects path-bearing fields (root/path/dir/target -> 400 INVALID_BODY)
+    //      and forwards confirmed boolean accurately to reset_storage_acl handler.
+    const receivedConfirmed = [];
+    const httpGateHandler = createDoctorHttpHandler({
+      probes: {
+        desktopBackend: () => ({ bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true }),
+        extensionPipe: () => ({ enabled: true, listener: { state: 'listening' } }),
+        extensionConnection: () => ({ enabled: true, connected: true }),
+        targetProbe: () => ({ activeTabs: 1 }),
+      },
+      fixHandlers: {
+        reset_storage_acl: async ({ confirmed }) => {
+          receivedConfirmed.push(confirmed);
+          return confirmed === true
+            ? { ok: true, fixed: true, action: 'reset_storage_acl' }
+            : { ok: false, fixed: false, action: 'reset_storage_acl', error: 'CONFIRMATION_REQUIRED' };
+        },
+      },
+    });
+    const gateSrv = http.createServer((req, res) => httpGateHandler(req, res));
+    await new Promise((resolve) => gateSrv.listen(0, '127.0.0.1', resolve));
+    const gateUrl = `http://127.0.0.1:${gateSrv.address().port}${DOCTOR_ROUTE}`;
+    try {
+      for (const badField of ['root', 'path', 'dir', 'target']) {
+        const res = await fetch(gateUrl, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+          body: JSON.stringify({ op: 'fix', action: 'reset_storage_acl', layer: 2, confirmed: true, [badField]: 'C:\\Users\\Victim\\AppData\\Local' }),
+        });
+        assert.equal(res.status, 400, `POST with forbidden field "${badField}" must return 400`);
+        const json = await res.json();
+        assert.equal(json.error, 'INVALID_BODY', `POST with forbidden field "${badField}" must return INVALID_BODY`);
+      }
+      assert.deepEqual(receivedConfirmed, [], 'Forbidden path-bearing fields must be rejected before calling reset_storage_acl');
+
+      // Prime Doctor GET cache so we can also prove unconfirmed rejection never clears cache
+      const primedGet = await (await fetch(gateUrl, { headers: { 'x-wcu-request': '1' } })).json();
+      assert.equal(primedGet.ok, true);
+
+      for (const badBody of [
+        { op: 'fix', action: 'reset_storage_acl', layer: 2 },
+        { op: 'fix', action: 'reset_storage_acl', layer: 2, confirmed: false },
+        { op: 'fix', action: 'reset_storage_acl', layer: 2, confirmed: 'true' },
+      ]) {
+        const unconfirmedRes = await fetch(gateUrl, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+          body: JSON.stringify(badBody),
+        });
+        assert.equal(unconfirmedRes.status, 400, `Unconfirmed ${JSON.stringify(badBody)} must return 400`);
+        const unconfirmedJson = await unconfirmedRes.json();
+        assert.equal(unconfirmedJson.ok, false);
+        assert.equal(unconfirmedJson.fixed, false);
+        assert.equal(unconfirmedJson.error, 'CONFIRMATION_REQUIRED');
+        assert.equal(unconfirmedJson.action, 'reset_storage_acl');
+        assert.equal(unconfirmedJson.layer, 2);
+      }
+      assert.deepEqual(receivedConfirmed, [], 'Framework confirmation gate must reject unconfirmed calls with ZERO handler invocations');
+      const stillCachedGet = await (await fetch(gateUrl, { headers: { 'x-wcu-request': '1' } })).json();
+      assert.equal(stillCachedGet.cached, true, 'Framework confirmation rejection must not clear Doctor GET cache');
+
+      const confirmedRes = await fetch(gateUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+        body: JSON.stringify({ op: 'fix', action: 'reset_storage_acl', layer: 2, confirmed: true }),
+      });
+      assert.equal(confirmedRes.status, 200);
+      const confirmedJson = await confirmedRes.json();
+      assert.equal(confirmedJson.ok, true);
+      assert.equal(confirmedJson.fixed, true);
+      assert.deepEqual(receivedConfirmed, [true], 'createDoctorHttpHandler must invoke handler only when confirmed === true');
+    } finally {
+      await new Promise((resolve) => gateSrv.close(resolve));
+    }
+
+    // 10c. createResetStorageAclHandler: confirmation gate, full recovery wiring, and redacted error codes
+    let resetCalls = 0;
+    let setupCalls = [];
+    let invalidateCalls = [];
+    let recoveredCalls = [];
+    let nextResetError = null;
+    const latestSettings = { computerUseEnabled: true, browserEnabled: true, browserExtension: true };
+    const resetHandler = createResetStorageAclHandler({
+      getLatestSettings: () => latestSettings,
+      isExtensionSetupEnabled: () => true,
+      resetStorageAcl: async () => {
+        resetCalls += 1;
+        if (nextResetError) {
+          const err = nextResetError;
+          nextResetError = null;
+          throw err;
+        }
+        return { ok: true, reset: true };
+      },
+      setupExtensionHost: async (latest, opts) => {
+        setupCalls.push({ latest, opts });
+        return { registrations: { edge: 'added' } };
+      },
+      invalidateDoctorCache: (opts) => {
+        invalidateCalls.push(opts);
+      },
+      onRecovered: async (res) => {
+        recoveredCalls.push(res);
+      },
+    });
+
+    // Unconfirmed calls MUST return CONFIRMATION_REQUIRED with zero side effects
+    for (const badConfirmed of [undefined, false, 'true', 1]) {
+      const r = await resetHandler(badConfirmed === undefined ? {} : { confirmed: badConfirmed });
+      assert.equal(r.ok, false);
+      assert.equal(r.fixed, false);
+      assert.equal(r.error, 'CONFIRMATION_REQUIRED');
+    }
+    assert.equal(resetCalls, 0, 'Unconfirmed reset_storage_acl must never invoke resetStorageAcl');
+    assert.equal(setupCalls.length, 0, 'Unconfirmed reset_storage_acl must never invoke setupExtensionHost');
+    assert.equal(invalidateCalls.length, 0, 'Unconfirmed reset_storage_acl must never invalidate cache');
+    assert.equal(recoveredCalls.length, 0, 'Unconfirmed reset_storage_acl must never invoke onRecovered');
+
+    // Confirmed call executes resetStorageAcl -> setupExtensionHost(latest, {force:true}) -> invalidateDoctorCache -> onRecovered
+    const okReset = await resetHandler({ confirmed: true });
+    assert.deepEqual(okReset, { ok: true, fixed: true, action: 'reset_storage_acl' });
+    assert.equal(resetCalls, 1);
+    assert.equal(setupCalls.length, 1);
+    assert.deepEqual(setupCalls[0], { latest: latestSettings, opts: { force: true } });
+    assert.equal(invalidateCalls.length, 1);
+    assert.deepEqual(invalidateCalls[0], { preserveWritable: true });
+    assert.equal(recoveredCalls.length, 1);
+    assert.deepEqual(recoveredCalls[0], { registrations: { edge: 'added' } });
+
+    // Error classification & strict zero-path / zero-SID redaction for OWNER_DENIED / ELOOP / UNSAFE_PATH / TIMEOUT
+    const errorCases = [
+      {
+        code: 'WCU_ACL_RESET_OWNER_DENIED',
+        rawMessage: 'Refusing ACL reset on C:\\Users\\SecretAlice\\AppData\\Local\\dsh-computer-use-win owned by S-1-5-21-777888999-111222333-444555666-1009 [WCU-ACL-OWNER-DENIED].',
+        expectedError: 'WCU_ACL_RESET_OWNER_DENIED',
+      },
+      {
+        code: 'ELOOP',
+        rawMessage: 'Hard link is not allowed inside managed subtree C:\\Users\\SecretAlice\\AppData\\Local\\dsh-computer-use-win\\browser-host [WCU-ACL-HARDLINK-DENIED].',
+        expectedError: 'ELOOP',
+        expectZh: /硬链接/,
+        expectEn: /hard link/i,
+      },
+      {
+        code: 'WCU_ACL_RESET_UNSAFE_PATH',
+        rawMessage: 'Refusing protected system or profile root C:\\Users\\SecretAlice\\AppData\\Local for S-1-5-21-777888999-111222333-444555666-1009 [WCU-ACL-UNSAFE-PATH].',
+        expectedError: 'WCU_ACL_RESET_UNSAFE_PATH',
+      },
+      {
+        code: 'ETIMEDOUT',
+        killed: true,
+        signal: 'SIGTERM',
+        rawMessage: 'Command timed out on C:\\Users\\SecretAlice\\AppData\\Local\\dsh-computer-use-win S-1-5-21-777888999-111222333-444555666-1009',
+        expectedError: 'WCU_ACL_RESET_TIMEOUT',
+        expectZh: /安全重试/,
+        expectEn: /safe to retry/i,
+      },
+    ];
+    const prodResetHttp = createDoctorHttpHandler({
+      probes: {
+        desktopBackend: () => ({ bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true }),
+        extensionPipe: () => ({ enabled: true, nativeHostIssue: 'acl-failed' }),
+        extensionConnection: () => ({ enabled: true, connected: false }),
+        targetProbe: () => ({ activeTabs: 0 }),
+      },
+      fixHandlers: { reset_storage_acl: resetHandler },
+    });
+    const prodResetSrv = http.createServer((req, res) => prodResetHttp(req, res));
+    await new Promise((resolve) => prodResetSrv.listen(0, '127.0.0.1', resolve));
+    const prodResetUrl = `http://127.0.0.1:${prodResetSrv.address().port}${DOCTOR_ROUTE}`;
+    try {
+      for (const tc of errorCases) {
+        const err = new Error(tc.rawMessage);
+        err.code = tc.code;
+        if (tc.killed) err.killed = true;
+        if (tc.signal) err.signal = tc.signal;
+        nextResetError = err;
+        const prevInvalidations = invalidateCalls.length;
+        const prevRecovered = recoveredCalls.length;
+        const httpRes = await fetch(prodResetUrl, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+          body: JSON.stringify({ op: 'fix', action: 'reset_storage_acl', layer: 2, confirmed: true }),
+        });
+        assert.equal(httpRes.status, 200);
+        const body = await httpRes.json();
+        assert.equal(body.ok, false);
+        assert.equal(body.fixed, false);
+        assert.equal(body.error, tc.expectedError, `Expected ${tc.expectedError}, got ${body.error}`);
+        assert.ok(typeof body.message === 'string' && body.message.length > 0);
+        assert.ok(typeof body.messageEn === 'string' && body.messageEn.length > 0);
+        if (tc.expectZh) assert.match(body.message, tc.expectZh);
+        if (tc.expectEn) assert.match(body.messageEn, tc.expectEn);
+        assert.equal(invalidateCalls.length, prevInvalidations + 1, `${tc.code} failure must still invalidate Doctor cache`);
+        assert.equal(recoveredCalls.length, prevRecovered, `${tc.code} failure must not invoke onRecovered`);
+        const serialized = JSON.stringify(body);
+        for (const leak of ['SecretAlice', 'AppData\\Local', 'S-1-5-21-777888999']) {
+          assert.equal(serialized.includes(leak), false, `${tc.code} response must never leak "${leak}"`);
+        }
+      }
+    } finally {
+      await new Promise((resolve) => prodResetSrv.close(resolve));
+    }
+  }
+
   console.log(JSON.stringify({
     passed: true,
     suite: 'v7-w5-doctor-honest-probes',
@@ -1253,6 +1528,7 @@ try {
     issue180AclReadOnlyDiagnostic: true,
     issue208SetupAclPropagation: true,
     issue219CodexSandboxAclAndUnreg: true,
+    issue219ResetStorageAclContract: true,
     honestTabAuthAndL3Linkage: true,
   }));
 } finally {

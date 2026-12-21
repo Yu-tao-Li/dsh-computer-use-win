@@ -149,7 +149,8 @@ test('owned modules import shared-utils.mjs with zero local duplicated definitio
   assert.equal(Object.hasOwn(artifactBridgeMod, 'ARTIFACT_MAX_HASH_BYTES'), false, 'dead export ARTIFACT_MAX_HASH_BYTES must be removed');
   assert.equal(ARTIFACT_FULL_HASH_MAX_BYTES, 256 * 1024 * 1024);
   assert.equal(Object.hasOwn(doctorMod, 'DOCTOR_LAYERS'), false, 'dead export DOCTOR_LAYERS must be removed');
-  assert.ok(DOCTOR_LAYER_LABELS.desktop_backend && DOCTOR_FIX_ACTIONS.length === 8);
+  assert.ok(DOCTOR_LAYER_LABELS.desktop_backend && DOCTOR_FIX_ACTIONS.length === 9);
+  assert.equal(DOCTOR_FIX_ACTIONS.includes('reset_storage_acl'), true, 'DOCTOR_FIX_ACTIONS must include reset_storage_acl');
 
   // Embedded builtin recipes stay bit-for-bit identical after builder deduplication
   assert.equal(EMBEDDED_BUILTIN_RECIPES_STAMP, '8ddbe0918d5b5b3e');
