@@ -1,4 +1,4 @@
-# Windows Computer Use (`dsh-computer-use-win` `v0.7.1`)
+# Computer Use Win (`dsh-computer-use-win` `v0.7.1`)
 
 This wiki documents `dsh-computer-use-win`, an open-source Windows desktop and browser MCP server for DeepSeek Harness (DSH) and 22+ Windows AI Harnesses (official website: [computeruse.win](https://computeruse.win/)). The runtime uses built-in Windows PowerShell 5.1 with no npm runtime dependencies.
 
@@ -10,9 +10,9 @@ This wiki documents `dsh-computer-use-win`, an open-source Windows desktop and b
 
 Related guides in `docs/`:
 
-- [Settings and stopping](../computer-use-settings.md): Connection Doctor, `Ctrl+Shift+K` command palette, DSH `0.3.0-rc.3` per-chat **CUWin Plugin / DSH Official** choice (mutually exclusive—choose one per chat), progress overlay, and VMs.
+- [Settings and stopping](../computer-use-settings.md): Service status, Connection diagnostics, `Ctrl+Shift+K` command palette, DSH `0.3.0-rc.3` per-chat **CUWin Plugin / DSH Official** choice (mutually exclusive—choose one per chat), progress overlay, and VMs.
 - [Multi-harness setup](../multi-harness.md): configuring Antigravity, Cursor, OpenClaw, WorkBuddy, TRAE, and other Windows AI Harnesses with `wcu-install` and `wcu-settings web`.
-- [Tool loading & context budget](../tool-context.md): All / Lite / Lazy / Custom presets and runtime observation compaction.
+- [Tool loading & context budget](../tool-context.md): All / Essentials / On demand / Custom tool-loading modes and runtime observation compaction.
 - [Browser Connector privacy](../browser-extension-privacy.md) and [Changelog](../../CHANGELOG.md).
 
 Prefer scoped `outline` / UIA queries or browser controls before taking screenshots. Confirm state changes with `observeAfter`, `expectEffect`, or `wait_for`. DSH MCP bridges that register resources can expose this wiki; check the active host profile rather than assuming every client reads resource content automatically.
