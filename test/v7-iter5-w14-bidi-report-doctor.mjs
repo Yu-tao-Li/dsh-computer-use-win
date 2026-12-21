@@ -1400,6 +1400,85 @@ await test('doctor.mjs reports NODE_HOST_FALLBACK_ACTIVE (healthy: true) when No
   assert.equal(repBadListener.layers[1].code, 'PIPE_LISTENER_ERROR');
   assert.equal(repBadListener.layers[1].status, 'error');
   assert.equal(repBadListener.layers[1].healthy, false);
+
+  // 6. Layer 4 idle no-tab stays ok (fix: null) even when L3 is disconnected, with channel-aware detail;
+  //    active browser task with 0 tabs still honestly warns.
+  const fallbackPipe = {
+    enabled: true,
+    nativeHostIssue: 'policy-blocked',
+    extensionHost: {
+      fallbackToNodeHost: true,
+      fallbackMode: 'node-policy-blocked',
+      registrations: { chrome: 'added' },
+    },
+    listener: { state: 'listening' },
+    secretReadable: true,
+    configReadable: true,
+  };
+  for (const [locale, waitDetail, idleDetail] of [
+    [
+      'zh',
+      '等待浏览器连接后，有任务时会自动打开或请求授权标签页',
+      '当前无进行中的浏览器任务，有任务时会自动打开或请求授权标签页',
+    ],
+    [
+      'en',
+      'Waiting for a browser connection; tabs open or request approval automatically when needed.',
+      'No active browser task right now; tabs open or request approval automatically when needed.',
+    ],
+  ]) {
+    const discIdle = await runFourLayerDoctor(
+      {
+        ...healthyBase,
+        extensionPipe: { ...fallbackPipe, connected: false },
+        extensionConnection: { enabled: true, connected: false, extensionInstalled: true },
+        targetProbe: { activeTabs: 0, browserTaskActive: false, managedBrowserAlive: true },
+      },
+      { locale, deps: { skipDefaultNativeCheck: true } },
+    );
+    assert.equal(discIdle.layers[1].code, 'NODE_HOST_FALLBACK_ACTIVE');
+    assert.equal(discIdle.layers[2].status, 'warn');
+    assert.equal(discIdle.layers[3].code, 'NO_ACTIVE_TAB');
+    assert.equal(discIdle.layers[3].status, 'ok');
+    assert.equal(discIdle.layers[3].healthy, true);
+    assert.equal(discIdle.layers[3].idle, true);
+    assert.equal(discIdle.layers[3].fix, null);
+    assert.equal(discIdle.layers[3].detail, waitDetail);
+    assert.deepEqual(discIdle.summaryCounts, { ok: 3, warn: 1, error: 0 });
+    assert.equal(discIdle.overall, 'warn');
+
+    const connIdle = await runFourLayerDoctor(
+      {
+        ...healthyBase,
+        extensionPipe: { ...fallbackPipe, connected: true },
+        targetProbe: { activeTabs: 0, browserTaskActive: false, managedBrowserAlive: true },
+      },
+      { locale, deps: { skipDefaultNativeCheck: true } },
+    );
+    assert.equal(connIdle.layers[3].code, 'NO_ACTIVE_TAB');
+    assert.equal(connIdle.layers[3].status, 'ok');
+    assert.equal(connIdle.layers[3].healthy, true);
+    assert.equal(connIdle.layers[3].idle, true);
+    assert.equal(connIdle.layers[3].fix, null);
+    assert.equal(connIdle.layers[3].detail, idleDetail);
+    assert.deepEqual(connIdle.summaryCounts, { ok: 4, warn: 0, error: 0 });
+    assert.equal(connIdle.overall, 'ok');
+
+    const activeMissing = await runFourLayerDoctor(
+      {
+        ...healthyBase,
+        extensionPipe: { ...fallbackPipe, connected: true },
+        targetProbe: { activeTabs: 0, browserTaskActive: true, managedBrowserAlive: true },
+      },
+      { locale, deps: { skipDefaultNativeCheck: true } },
+    );
+    assert.equal(activeMissing.layers[3].code, 'NO_ACTIVE_TAB');
+    assert.equal(activeMissing.layers[3].status, 'warn');
+    assert.equal(activeMissing.layers[3].healthy, false);
+    assert.equal(activeMissing.layers[3].fix?.action, 'probe_target_page');
+    assert.deepEqual(activeMissing.summaryCounts, { ok: 3, warn: 1, error: 0 });
+    assert.equal(activeMissing.overall, 'warn');
+  }
 });
 
 console.log(JSON.stringify({ passed: true, suite: 'v7-iter5-w14-bidi-report-doctor', tests: passed }));

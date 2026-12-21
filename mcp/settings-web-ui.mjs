@@ -192,10 +192,10 @@ export const SHELL_CSS = `:root{
     --wcu-sunken:#232731;
     --wcu-control:#171a20;
     --wcu-fg:#eceff4;
-    --wcu-muted:#a3aab8;
-    --wcu-subtle:#7d8594;
-    --wcu-line:rgba(255,255,255,.08);
-    --wcu-line-strong:rgba(255,255,255,.18);
+    --wcu-muted:#a8b0be;
+    --wcu-subtle:#949dad;
+    --wcu-line:rgba(255,255,255,.11);
+    --wcu-line-strong:rgba(255,255,255,.20);
     --wcu-hover:rgba(255,255,255,.07);
     --wcu-accent:#5a8df8;
     --wcu-accent-soft:rgba(90,141,248,.14);
@@ -219,10 +219,10 @@ export const SHELL_CSS = `:root{
   --wcu-sunken:#232731;
   --wcu-control:#171a20;
   --wcu-fg:#eceff4;
-  --wcu-muted:#a3aab8;
-  --wcu-subtle:#7d8594;
-  --wcu-line:rgba(255,255,255,.08);
-  --wcu-line-strong:rgba(255,255,255,.18);
+  --wcu-muted:#a8b0be;
+  --wcu-subtle:#949dad;
+  --wcu-line:rgba(255,255,255,.11);
+  --wcu-line-strong:rgba(255,255,255,.20);
   --wcu-hover:rgba(255,255,255,.07);
   --wcu-accent:#5a8df8;
   --wcu-accent-soft:rgba(90,141,248,.14);
@@ -255,8 +255,8 @@ body{
 .wcu-version{font-size:12.5px;color:var(--wcu-subtle);font-weight:500}
 .wcu-title-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .wcu-subtitle{margin:5px 0 0;font-size:12.5px;color:var(--wcu-muted)}
-.wcu-badge{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:999px;font-size:11.5px;font-weight:600}
-.wcu-badge-accent{background:var(--wcu-accent-soft);color:var(--wcu-accent);border:1px solid var(--wcu-accent-stroke)}
+.wcu-badge{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:5px;font-size:11px;font-weight:500;background:transparent;border:1px solid var(--wcu-line-strong);color:var(--wcu-muted)}
+.wcu-badge-accent{background:transparent;color:var(--wcu-accent);border:1px solid var(--wcu-accent-stroke)}
 
 .wcu-region,.wcu-section{
   background:var(--wcu-card);
@@ -271,12 +271,12 @@ body{
 }
 .wcu-section-head h2,.wcu-region-title{margin:0;font-size:15px;font-weight:600;line-height:1.4;color:var(--wcu-fg)}
 .wcu-tag{
-  display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;
-  border:1px solid var(--wcu-line-strong);font-size:11px;line-height:1;color:var(--wcu-muted);white-space:nowrap;
+  display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:5px;
+  border:1px solid var(--wcu-line-strong);background:transparent;font-size:11px;line-height:1;color:var(--wcu-muted);white-space:nowrap;
 }
-.wcu-tag-accent{color:var(--wcu-accent);border-color:var(--wcu-accent-stroke);background:var(--wcu-accent-soft);font-weight:600}
-.wcu-tag-ok{color:var(--wcu-ok);border-color:color-mix(in srgb,var(--wcu-ok) 45%,transparent);background:var(--wcu-ok-soft)}
-.wcu-tag-warn{color:var(--wcu-warn);border-color:color-mix(in srgb,var(--wcu-warn) 45%,transparent);background:var(--wcu-warn-soft)}
+.wcu-tag-accent{color:var(--wcu-muted);border-color:var(--wcu-line-strong);background:transparent;font-weight:500}
+.wcu-tag-ok{color:var(--wcu-ok);border-color:color-mix(in srgb,var(--wcu-ok) 45%,transparent);background:transparent}
+.wcu-tag-warn{color:var(--wcu-warn);border-color:color-mix(in srgb,var(--wcu-warn) 45%,transparent);background:transparent}
 .wcu-hint{margin:4px 0 0;font-size:12px;line-height:1.55;color:var(--wcu-subtle)}
 
 /* Status banner */
@@ -290,7 +290,7 @@ body{
 /* Buttons */
 .wcu-btn{
   display:inline-flex;align-items:center;justify-content:center;gap:6px;
-  height:34px;padding:0 14px;border-radius:10px;border:1px solid var(--wcu-line-strong);
+  height:34px;padding:0 14px;border-radius:8px;border:1px solid var(--wcu-line-strong);
   background:var(--wcu-control);color:var(--wcu-fg);font:500 13px/1 inherit;cursor:pointer;white-space:nowrap;
   transition:background .14s,border-color .14s,opacity .14s;
 }
@@ -395,7 +395,22 @@ input[type="checkbox"][role="switch"]::after{
 input[type="checkbox"][role="switch"]:checked{background:var(--wcu-accent)}
 input[type="checkbox"][role="switch"]:checked::after{transform:translateX(16px)}
 input[type="checkbox"][role="switch"]:focus-visible{outline:2px solid var(--wcu-accent);outline-offset:2px}
-input[type="checkbox"][role="switch"]:disabled{opacity:.45;cursor:not-allowed}
+input[type="checkbox"][role="switch"]:disabled{opacity:1;cursor:not-allowed;background:color-mix(in srgb,var(--wcu-fg) 14%,var(--wcu-card));box-shadow:inset 0 0 0 1px var(--wcu-line)}
+input[type="checkbox"][role="switch"]:disabled::after{opacity:.72}
+input[type="checkbox"][role="switch"]:checked:disabled{background:color-mix(in srgb,var(--wcu-accent) 52%,var(--wcu-card));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--wcu-accent) 68%,transparent)}
+input[type="checkbox"][role="switch"]:checked:disabled::after{opacity:.94}
+:root[data-theme="dark"] input[type="checkbox"][role="switch"]:disabled{background:rgba(255,255,255,.13);box-shadow:inset 0 0 0 1px rgba(255,255,255,.22)}
+:root[data-theme="dark"] input[type="checkbox"][role="switch"]:disabled::after{background:#b8bcc6;opacity:.85}
+:root[data-theme="dark"] input[type="checkbox"][role="switch"]:checked:disabled{background:#34569e;box-shadow:inset 0 0 0 1px #5f87e6}
+:root[data-theme="dark"] input[type="checkbox"][role="switch"]:checked:disabled::after{background:#e5ecff;opacity:1}
+:root[data-theme="dark"] .wcu-tile-art{background:#252a35;border-color:rgba(255,255,255,.14)}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]) input[type="checkbox"][role="switch"]:disabled{background:rgba(255,255,255,.13);box-shadow:inset 0 0 0 1px rgba(255,255,255,.22)}
+  :root:not([data-theme="light"]) input[type="checkbox"][role="switch"]:disabled::after{background:#b8bcc6;opacity:.85}
+  :root:not([data-theme="light"]) input[type="checkbox"][role="switch"]:checked:disabled{background:#34569e;box-shadow:inset 0 0 0 1px #5f87e6}
+  :root:not([data-theme="light"]) input[type="checkbox"][role="switch"]:checked:disabled::after{background:#e5ecff;opacity:1}
+  :root:not([data-theme="light"]) .wcu-tile-art{background:#252a35;border-color:rgba(255,255,255,.14)}
+}
 
 /* Controls */
 .wcu-input,.wcu-select{
@@ -641,7 +656,7 @@ export const SHELL_JS = `(() => {
       enums: {
         desktopTarget: { '': '默认', quiet: '少打扰（推荐）', fast: '前台操作', hyperv: '虚拟机' },
         toolPreset: { full: '全部', lite: '常用', lazy: '按需加载', custom: '自定义' },
-        learningMode: { explicit: '按需记录（推荐）', auto: '自动记录', off: '关闭' },
+        learningMode: { explicit: '说了才学（推荐）', auto: '自动记录', off: '关闭' },
         indicatorPosition: { top: '顶部', bottom: '底部' },
         progressOverlayPosition: {
           'top-right': '右上角',

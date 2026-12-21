@@ -103,8 +103,8 @@ export function windowsScript(file) {
   return windowsScripts.get(file);
 }
 // What "Open overlay to adjust" shows: the same layout as a real run.
-export function previewProgress(locale) {
-  const words = overlayStrings(locale), scroll = words.labels.scroll[0];
+export function previewProgress(locale, brand = null) {
+  const words = overlayStrings(locale, brand), scroll = words.labels.scroll[0];
   return { step: 2, status: 'acting', tool: 'scroll', action: scroll, brief: scroll, steps: [
     { step: 1, actions: [{ label: words.newTab, state: 'done' }], reasoning: words.previewFirst, reply: '' },
     { step: 2, actions: [{ label: scroll, state: 'running' }], reasoning: words.previewSecond, reply: '' }] };
@@ -969,7 +969,7 @@ export class TakeoverControl {
     if(this.config.progressPreviewToken!==this.progressPreviewToken){
       this.progressPreviewToken=this.config.progressPreviewToken;
       if(!this.helperDisabled&&this.progressPreviewToken>0)try {
-        await this.command('progress',{enabled:true,preview:true,settings:this.config,remoteIndicatorVisible:this.config.remoteIndicatorVisible,progress:previewProgress(this.locale)});
+        await this.command('progress',{enabled:true,preview:true,settings:this.config,remoteIndicatorVisible:this.config.remoteIndicatorVisible,progress:previewProgress(this.locale,this.displayBrand)});
         this.previewUntil = Date.now() + 60000;
       } catch(error) { this.presentationError(error); }
     }
@@ -1397,6 +1397,7 @@ export class TakeoverControl {
     if (!brand || typeof brand !== 'object') return;
     this.displayBrand = brand;
     this.sentPresentation = undefined;
+    this.sentProgress = undefined;
   }
   withWords(command, params) {
     if (command === 'handoff') {
