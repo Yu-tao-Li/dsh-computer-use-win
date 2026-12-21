@@ -2704,10 +2704,12 @@ window.__ModuleLoader__.load({
       const doctorSeqRef=React.useRef(0);
       const compactRef=React.useRef(compact);compactRef.current=compact;
       const panelOpenPrefRef=React.useRef(panelOpenPref);panelOpenPrefRef.current=panelOpenPref;
+      const collapsedSeverityRef=React.useRef(null);
       const reportRef=React.useRef(report);reportRef.current=report;
       const prevConfigKeyRef=React.useRef(configKey);
       const isDoctorLayerIssue=l=>Boolean(l&&(l.status==='error'||(l.status!=='ok'&&l.status!=='info'&&l.healthy!==true)));
       const hasDoctorIssues=data=>Boolean(data&&Array.isArray(data.layers)&&((data.overall&&data.overall!=='ok'&&data.overall!=='info')||data.layers.some(isDoctorLayerIssue)||(data.wsl2?.applicable===true&&isDoctorLayerIssue(data.wsl2))));
+      const doctorSeverity=data=>!hasDoctorIssues(data)?'ok':((data.overall==='error'||(Array.isArray(data.layers)&&data.layers.some(l=>l&&l.status==='error'))||data.wsl2?.status==='error')?'error':'warn');
       const load=React.useCallback(async(fresh=false,keepClosed=false)=>{
         if(typeof fetch!=='function'){if(!initialReport)setLoadError('unsupported');return;}
         const seq=++doctorSeqRef.current;
@@ -2720,10 +2722,18 @@ window.__ModuleLoader__.load({
           if(ok&&data?.ok&&Array.isArray(data.layers)&&data.layers.length){
             setReport(data);
             setLoadError(false);
-            if(!compactRef.current&&!initialReport&&!hasDoctorIssues(data)){
-              if(panelOpenPrefRef.current==='collapsed'){panelOpenPrefRef.current=null;setPanelOpenPref(null);setShowAll(false);}
-              else if(fresh&&!keepClosed){panelOpenPrefRef.current='open';setPanelOpenPref('open');}
-              else if(panelOpenPrefRef.current!=='open')setShowAll(false);
+            if(!compactRef.current&&!initialReport){
+              const nextSeverity=doctorSeverity(data);
+              if(nextSeverity==='ok'){
+                collapsedSeverityRef.current=null;
+                if(panelOpenPrefRef.current==='collapsed'){panelOpenPrefRef.current=null;setPanelOpenPref(null);setShowAll(false);}
+                else if(fresh&&!keepClosed){panelOpenPrefRef.current='open';setPanelOpenPref('open');}
+                else if(panelOpenPrefRef.current!=='open')setShowAll(false);
+              }else if(panelOpenPrefRef.current==='collapsed'&&collapsedSeverityRef.current==='warn'&&nextSeverity==='error'){
+                collapsedSeverityRef.current=null;
+                panelOpenPrefRef.current=null;
+                setPanelOpenPref(null);
+              }
             }
           }else if(!initialReport){
             setLoadError(true);
@@ -2806,7 +2816,7 @@ window.__ModuleLoader__.load({
           h('span',{className:'wcu-doctor-summary',role:'status','data-tone':error?'error':undefined},checkDot(barState),summary),
           h('div',{className:'wcu-doctor-tools'},
             valid&&!error&&actionButton({compact:true,'data-wincu-check-details':true,'aria-expanded':false,
-              onClick:()=>{panelOpenPrefRef.current='open';setPanelOpenPref('open');if(!reportHasIssues)setShowAll(true);}},t('doctorExpand')),
+              onClick:()=>{collapsedSeverityRef.current=null;panelOpenPrefRef.current='open';setPanelOpenPref('open');if(!reportHasIssues)setShowAll(true);}},t('doctorExpand')),
             actionButton({compact:true,'data-wincu-doctor-recheck':true,'data-wincu-doctor-retry':error?'true':undefined,disabled:loading,onClick:recheck},t('recheckConnection'))));
       }
       if(!valid){
@@ -3081,8 +3091,8 @@ window.__ModuleLoader__.load({
             !compact&&!initialReport&&reportHasIssues&&hiddenHealthyCount>0&&actionButton({compact:true,'data-wincu-doctor-toggle':true,'aria-expanded':showAll,onClick:()=>setShowAll(v=>!v)},t(showAll?'doctorIssuesOnly':'doctorShowAll')),
             !compact&&!initialReport&&!reportHasIssues&&!showAll&&actionButton({compact:true,'data-wincu-doctor-toggle':true,'aria-expanded':false,onClick:()=>setShowAll(true)},t('doctorShowAll')),
             !compact&&!initialReport&&actionButton({compact:true,'data-wincu-doctor-close':true,'aria-expanded':true,onClick:()=>{
-              if(reportHasIssues){panelOpenPrefRef.current='collapsed';setPanelOpenPref('collapsed');}
-              else{panelOpenPrefRef.current=null;setPanelOpenPref(null);setShowAll(false);}
+              if(reportHasIssues){collapsedSeverityRef.current=doctorSeverity(report);panelOpenPrefRef.current='collapsed';setPanelOpenPref('collapsed');}
+              else{collapsedSeverityRef.current=null;panelOpenPrefRef.current=null;setPanelOpenPref(null);setShowAll(false);}
             }},t('doctorCollapse')))),
         hasBody&&h('div',{className:'wcu-doctor-list'},
           ...visibleLayers.map(layer=>{

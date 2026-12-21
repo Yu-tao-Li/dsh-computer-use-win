@@ -2155,11 +2155,22 @@ export function createHostDoctorProbes({
           const installed = effInstalled();
           const hostState = await effHostState(localAppData !== undefined ? { localAppData } : {});
           const regs = hostState?.registrations && typeof hostState.registrations === 'object' ? hostState.registrations : null;
+          let anyReg = null;
           if (Array.isArray(installed) && installed.length > 0 && regs) {
-            const anyReg = installed.some((b) => regs[b] === true);
+            anyReg = installed.some((b) => regs[b] === true);
             if (!anyReg) nativeHostRegistered = false;
           }
-          if (nativeHostRegistered !== false && extDiag?.listener?.state === 'listening' && diskConfigOk === null && diskSecretOk === null) {
+          const hasStorageRootOnDisk = typeof runtime.browserExtension.storageRoot === 'string'
+            && Boolean(runtime.browserExtension.storageRoot)
+            && existsSync(runtime.browserExtension.storageRoot);
+          if (
+            nativeHostRegistered !== false &&
+            anyReg !== true &&
+            hasStorageRootOnDisk &&
+            extDiag?.listener?.state === 'listening' &&
+            diskConfigOk === null &&
+            diskSecretOk === null
+          ) {
             nativeHostRegistered = false;
           }
         } catch {}

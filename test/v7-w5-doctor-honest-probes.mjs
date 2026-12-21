@@ -1210,6 +1210,36 @@ try {
     assert.equal(unregL2.status, 'error');
     assert.equal(unregL2.code, 'NATIVE_HOST_NOT_REGISTERED');
     assert.equal(unregL2.fix?.action, 'repair_native_host');
+
+    // Matrix check: no false-red when (a) Firefox-only is registered, or (b) storageRoot is unconfigured/not created yet.
+    const fxOnlyProbes = createHostDoctorProbes({
+      getDesired: () => ({ computerUseEnabled: true, browserEnabled: true, browserExtension: true, desktopTarget: 'quiet' }),
+      getBridgeDiag: () => ({ registeredToolCount: 26 }),
+      getConnection: () => ({}),
+      getSelectionPending: () => 0,
+      root: unregRoot,
+      runtime: { browserExtension: { storageRoot: unregRoot, secretFile: path.join(unregRoot, 'missing-dir', 'secret'), stateFile: unregStateFile } },
+      getExtensionHostResult: () => null,
+      getExtensionHostState: () => ({ registrations: { firefox: true } }),
+      getInstalledBrowsers: () => ['firefox'],
+    });
+    const fxOnlyPipe = await fxOnlyProbes.extensionPipe();
+    assert.notEqual(fxOnlyPipe.nativeHostRegistered, false, 'Firefox-only registered host must NOT false-red as NATIVE_HOST_NOT_REGISTERED');
+
+    const firstRunMissingStorageRoot = path.join(root, 'not-created-yet-storage');
+    const firstRunProbes = createHostDoctorProbes({
+      getDesired: () => ({ computerUseEnabled: true, browserEnabled: true, browserExtension: true, desktopTarget: 'quiet' }),
+      getBridgeDiag: () => ({ registeredToolCount: 26 }),
+      getConnection: () => ({}),
+      getSelectionPending: () => 0,
+      root: unregRoot,
+      runtime: { browserExtension: { storageRoot: firstRunMissingStorageRoot, secretFile: path.join(firstRunMissingStorageRoot, 'browser-host', 'secret'), stateFile: unregStateFile } },
+      getExtensionHostResult: () => null,
+      getExtensionHostState: () => ({ registrations: {} }),
+      getInstalledBrowsers: () => [],
+    });
+    const firstRunPipe = await firstRunProbes.extensionPipe();
+    assert.notEqual(firstRunPipe.nativeHostRegistered, false, 'Uncreated storageRoot on first run must NOT false-red as NATIVE_HOST_NOT_REGISTERED');
   }
 
   console.log(JSON.stringify({

@@ -22,7 +22,7 @@ import {
   standaloneResumePath,
 } from '../mcp/standalone-settings.mjs';
 import { standaloneSettingsPath } from '../mcp/data-paths.mjs';
-import { loadOptionalSiblingHostPreferences, runCli, runStandaloneDoctor, startSettingsWebServer } from '../mcp/settings-web.mjs';
+import { loadOptionalSiblingHostPreferences, runCli, runStandaloneDoctor, runStandaloneDoctorAsync, startSettingsWebServer } from '../mcp/settings-web.mjs';
 import { makePrivateTemp } from './private-temp.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1340,6 +1340,36 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
     };
     await els.get('btn-doctor').listeners.get('click')();
     assert.match(cardAt(3).detail.textContent, /已删除或离线域账户/);
+
+    // 7F. Async standalone doctor (used by HTTP GET /api/doctor) & missing ACL script fail-closed
+    const asyncAclDoc = await runStandaloneDoctorAsync({
+      env: testEnv,
+      checkStorageAcl: async () => {
+        await new Promise((r) => setTimeout(r, 10));
+        const err = new Error('exit 1');
+        err.stderr = 'Use a private NTFS folder for DSH data. Check inherited Allow rule on root for S-1-5-21-1-2-3-1009 [local group: CodexSandboxUsers] (ReadAndExecute, Synchronize). See README [WCU-ACL].';
+        throw err;
+      },
+    });
+    assert.equal(asyncAclDoc.ok, false);
+    const asyncAclCheck = asyncAclDoc.checks.find(c => c.id === 'shared_extension_host');
+    assert.equal(asyncAclCheck.code, 'STORAGE_ACL_DENIED');
+    assert.equal(asyncAclCheck.ruleHint?.principal, 'local group: CodexSandboxUsers');
+
+    if (process.platform === 'win32') {
+      const missingScriptBase = path.join(testEnv.LOCALAPPDATA, 'dsh-computer-use-win');
+      mkdirSync(missingScriptBase, { recursive: true });
+      const missingScriptDoc = await runStandaloneDoctorAsync({
+        env: testEnv,
+        inspectRootAcl: () => ({ ok: true, reparsePoint: false }),
+        aclScriptPath: path.join(scratch, 'does-not-exist-check-extension-storage.ps1'),
+      });
+      assert.equal(missingScriptDoc.ok, false, 'Missing ACL check script must fail closed (never ok:true)');
+      const missingScriptCheck = missingScriptDoc.checks.find(c => c.id === 'shared_extension_host');
+      assert.equal(missingScriptCheck.ok, false);
+      assert.equal(missingScriptCheck.code, 'STORAGE_ACL_CHECK_FAILED');
+      assert.match(missingScriptCheck.error || '', /missing/i);
+    }
   } finally {
     srvUi.server.closeAllConnections?.();
     await srvUi.close();

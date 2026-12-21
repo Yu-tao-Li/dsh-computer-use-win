@@ -18,7 +18,7 @@
 //     * Idle auto-exit timer. Does NOT claim defense against same-user local malicious processes.
 
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -89,7 +89,7 @@ function scopedEnv(baseEnv = process.env, harnessId = undefined) {
   return env;
 }
 
-function inspectStandaloneExtensionStorageAcl(base, { checkStorageAcl, inspectRootAcl, redact } = {}) {
+function inspectStandaloneStoragePrecheck(base, { inspectRootAcl } = {}) {
   const lstatRes = typeof inspectRootAcl === 'function'
     ? inspectRootAcl({ root: base })
     : inspectStorageRootAcl({ root: base });
@@ -116,55 +116,118 @@ function inspectStandaloneExtensionStorageAcl(base, { checkStorageAcl, inspectRo
       detail: `${reason} on ${target}`,
     };
   }
-  const runCheck = () => {
-    if (typeof checkStorageAcl === 'function') {
+  return null;
+}
+
+function classifyStandaloneAclError(err, { redact } = {}) {
+  const errText = `${String(err?.stderr || '')}\n${String(err?.message || err || '')}`;
+  const isReparse = /reparse\s+point\s+is\s+not\s+allowed|symlink\s+or\s+junction|reparse\s*point|\bELOOP\b/i.test(errText);
+  const isAcl = /\[WCU-ACL\]|private\s+NTFS\s+folder|Check\s+(?:explicit|inherited)\s+Allow\s+rule|Check\s+owner\s+on/i.test(errText);
+  if (!isReparse && !isAcl) {
+    const timedOut = Boolean(err?.killed || err?.code === 'ETIMEDOUT' || err?.signal === 'SIGTERM');
+    const safeRedact = typeof redact === 'function' ? redact : makeRedactor();
+    const firstLine = errText.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ' ').trim().split(/\r?\n/)[0] || '';
+    const detail = safeRedact(timedOut ? 'ACL check timed out' : (firstLine || 'ACL check failed')).slice(0, 240);
+    return {
+      ok: false,
+      code: 'STORAGE_ACL_CHECK_FAILED',
+      issue: 'acl-check-failed',
+      reparsePoint: false,
+      detail,
+    };
+  }
+  const ruleHint = parseSanitizedAclRuleHint(errText, { includeRawSid: false });
+  return {
+    ok: false,
+    code: isReparse ? 'STORAGE_REPARSE_POINT_DENIED' : 'STORAGE_ACL_DENIED',
+    reparsePoint: isReparse,
+    ...(ruleHint ? { ruleHint } : {}),
+  };
+}
+
+function resolveStandaloneAclCheckTarget(base, { aclScriptPath } = {}) {
+  if (process.platform !== 'win32' || !existsSync(base)) return { skip: true };
+  const scriptPath = typeof aclScriptPath === 'string' && aclScriptPath
+    ? aclScriptPath
+    : path.join(PACKAGE_ROOT, 'scripts', 'check-extension-storage.ps1');
+  if (!existsSync(scriptPath)) {
+    return {
+      missing: {
+        ok: false,
+        code: 'STORAGE_ACL_CHECK_FAILED',
+        issue: 'acl-check-failed',
+        reparsePoint: false,
+        detail: 'ACL check script missing',
+      },
+    };
+  }
+  const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  return {
+    psExe,
+    args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, '-Root', base],
+  };
+}
+
+function inspectStandaloneExtensionStorageAcl(base, { checkStorageAcl, inspectRootAcl, redact, aclScriptPath } = {}) {
+  const precheck = inspectStandaloneStoragePrecheck(base, { inspectRootAcl });
+  if (precheck) return precheck;
+  if (typeof checkStorageAcl === 'function') {
+    try {
       checkStorageAcl(base);
-      return;
+      return { ok: true };
+    } catch (err) {
+      return classifyStandaloneAclError(err, { redact });
     }
-    if (process.platform !== 'win32' || !existsSync(base)) return;
-    const scriptPath = path.join(PACKAGE_ROOT, 'scripts', 'check-extension-storage.ps1');
-    if (!existsSync(scriptPath)) return;
-    const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    execFileSync(psExe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, '-Root', base], {
+  }
+  const target = resolveStandaloneAclCheckTarget(base, { aclScriptPath });
+  if (target.skip) return { ok: true };
+  if (target.missing) return target.missing;
+  try {
+    execFileSync(target.psExe, target.args, {
       encoding: 'utf8',
       timeout: 10000,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
-  };
-  try {
-    runCheck();
     return { ok: true };
   } catch (err) {
-    const errText = `${String(err?.stderr || '')}\n${String(err?.message || err || '')}`;
-    const isReparse = /reparse\s+point\s+is\s+not\s+allowed|symlink\s+or\s+junction|reparse\s*point|\bELOOP\b/i.test(errText);
-    const isAcl = /\[WCU-ACL\]|private\s+NTFS\s+folder|Check\s+(?:explicit|inherited)\s+Allow\s+rule|Check\s+owner\s+on/i.test(errText);
-    if (!isReparse && !isAcl) {
-      const timedOut = Boolean(err?.killed || err?.code === 'ETIMEDOUT' || err?.signal === 'SIGTERM');
-      const safeRedact = typeof redact === 'function' ? redact : makeRedactor();
-      const firstLine = errText.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ' ').trim().split(/\r?\n/)[0] || '';
-      const detail = safeRedact(timedOut ? 'ACL check timed out' : (firstLine || 'ACL check failed')).slice(0, 240);
-      return {
-        ok: false,
-        code: 'STORAGE_ACL_CHECK_FAILED',
-        issue: 'acl-check-failed',
-        reparsePoint: false,
-        detail,
-      };
-    }
-    const ruleHint = parseSanitizedAclRuleHint(errText, { includeRawSid: false });
-    return {
-      ok: false,
-      code: isReparse ? 'STORAGE_REPARSE_POINT_DENIED' : 'STORAGE_ACL_DENIED',
-      reparsePoint: isReparse,
-      ...(ruleHint ? { ruleHint } : {}),
-    };
+    return classifyStandaloneAclError(err, { redact });
   }
 }
 
-export function runStandaloneDoctor({ env = process.env, harnessId, checkAcl = true, checkStorageAcl, inspectRootAcl } = {}) {
-  const effEnv = scopedEnv(env, harnessId);
-  const redact = makeRedactor();
+async function inspectStandaloneExtensionStorageAclAsync(base, { checkStorageAcl, inspectRootAcl, redact, aclScriptPath } = {}) {
+  const precheck = inspectStandaloneStoragePrecheck(base, { inspectRootAcl });
+  if (precheck) return precheck;
+  if (typeof checkStorageAcl === 'function') {
+    try {
+      await checkStorageAcl(base);
+      return { ok: true };
+    } catch (err) {
+      return classifyStandaloneAclError(err, { redact });
+    }
+  }
+  const target = resolveStandaloneAclCheckTarget(base, { aclScriptPath });
+  if (target.skip) return { ok: true };
+  if (target.missing) return target.missing;
+  try {
+    await new Promise((resolve, reject) => {
+      execFile(target.psExe, target.args, {
+        encoding: 'utf8',
+        timeout: 10000,
+        windowsHide: true,
+      }, (error, _stdout, stderr) => {
+        if (!error) return resolve();
+        if (stderr && !error.stderr) error.stderr = stderr;
+        reject(error);
+      });
+    });
+    return { ok: true };
+  } catch (err) {
+    return classifyStandaloneAclError(err, { redact });
+  }
+}
+
+function collectStandaloneDoctorPrefix({ effEnv, redact }) {
   const pkgVersion = getPackageVersion();
   const nodeMajor = Number(process.versions.node.split('.')[0]) || 0;
   const nativeDir = path.join(PACKAGE_ROOT, 'scripts', 'native');
@@ -180,56 +243,45 @@ export function runStandaloneDoctor({ env = process.env, harnessId, checkAcl = t
   } catch (err) {
     settingsError = redact(err.message);
   }
+  return { pkgVersion, nodeMajor, presentDlls, settingsExists, settingsVersion, settingsError };
+}
 
-  let extensionPresent = false;
-  let extensionOk = false;
-  let extensionStatus = 'not_installed_yet';
+function finalizeStandaloneDoctorReport({ effEnv, prefix, extensionPresent, aclCheck, extensionCaughtError }) {
+  let extensionOk = extensionPresent;
+  let extensionStatus = extensionPresent ? 'present' : 'not_installed_yet';
   let extensionCode = null;
   let extensionIssue = null;
   let extensionRuleHint = null;
   let extensionError = null;
-  try {
-    const base = sharedExtensionDataPath(effEnv);
-    extensionPresent = existsSync(path.join(base, 'browser-host', 'com.dsh.computer_use.json'))
-      || existsSync(path.join(base, 'browser-host', 'host-config.json'))
-      || existsSync(path.join(base, 'browser-host', 'secret'))
-      || existsSync(path.join(base, 'browser-extension', 'manifest.json'))
-      || existsSync(path.join(base, 'browser-host', 'host-manifest.json'))
-      || existsSync(path.join(base, 'extension', 'manifest.json'));
-    extensionOk = extensionPresent;
-    extensionStatus = extensionPresent ? 'present' : 'not_installed_yet';
-    if (checkAcl !== false || typeof checkStorageAcl === 'function' || typeof inspectRootAcl === 'function') {
-      const aclCheck = inspectStandaloneExtensionStorageAcl(base, { checkStorageAcl, inspectRootAcl, redact });
-      if (!aclCheck.ok) {
-        extensionOk = false;
-        extensionCode = aclCheck.code;
-        extensionIssue = aclCheck.issue || null;
-        extensionRuleHint = aclCheck.ruleHint || null;
-        if (aclCheck.code === 'STORAGE_REPARSE_POINT_DENIED') {
-          extensionStatus = 'reparse_point_denied';
-          extensionError = formatAclRuleHintText(extensionRuleHint, { isEn: true })
-            || 'Blocked registering com.dsh.computer_use: symlink/junction (reparse point) is not allowed on the extension data folder. See README [WCU-ACL].';
-        } else if (aclCheck.code === 'STORAGE_ACL_CHECK_FAILED') {
-          extensionStatus = 'acl_check_failed';
-          extensionError = aclCheck.detail || 'Extension data folder permission check timed out or failed. See README [WCU-ACL].';
-        } else {
-          extensionStatus = 'acl_denied';
-          extensionError = formatAclRuleHintText(extensionRuleHint, { isEn: true })
-            || (aclCheck.detail
-              ? `Blocked registering com.dsh.computer_use: extension data folder failed private NTFS permission check (${aclCheck.detail}). See README [WCU-ACL].`
-              : 'Blocked registering com.dsh.computer_use: extension data folder failed private NTFS permission check. See README [WCU-ACL].');
-        }
-      }
-    }
-  } catch (err) {
+
+  if (extensionCaughtError) {
     extensionOk = false;
-    extensionError = redact(err.message);
+    extensionError = extensionCaughtError;
+  } else if (aclCheck && !aclCheck.ok) {
+    extensionOk = false;
+    extensionCode = aclCheck.code;
+    extensionIssue = aclCheck.issue || null;
+    extensionRuleHint = aclCheck.ruleHint || null;
+    if (aclCheck.code === 'STORAGE_REPARSE_POINT_DENIED') {
+      extensionStatus = 'reparse_point_denied';
+      extensionError = formatAclRuleHintText(extensionRuleHint, { isEn: true })
+        || 'Blocked registering com.dsh.computer_use: symlink/junction (reparse point) is not allowed on the extension data folder. See README [WCU-ACL].';
+    } else if (aclCheck.code === 'STORAGE_ACL_CHECK_FAILED') {
+      extensionStatus = 'acl_check_failed';
+      extensionError = aclCheck.detail || 'Extension data folder permission check timed out or failed. See README [WCU-ACL].';
+    } else {
+      extensionStatus = 'acl_denied';
+      extensionError = formatAclRuleHintText(extensionRuleHint, { isEn: true })
+        || (aclCheck.detail
+          ? `Blocked registering com.dsh.computer_use: extension data folder failed private NTFS permission check (${aclCheck.detail}). See README [WCU-ACL].`
+          : 'Blocked registering com.dsh.computer_use: extension data folder failed private NTFS permission check. See README [WCU-ACL].');
+    }
   }
 
   const checks = [
-    { id: 'node_runtime', ok: nodeMajor >= 22, version: process.versions.node, required: '>=22' },
-    { id: 'native_helpers', ok: presentDlls.length === EXPECTED_NATIVE_DLLS.length, presentCount: presentDlls.length, expectedCount: EXPECTED_NATIVE_DLLS.length },
-    { id: 'standalone_settings', ok: settingsError === null, exists: settingsExists, version: settingsVersion, ...(settingsError ? { error: settingsError } : {}) },
+    { id: 'node_runtime', ok: prefix.nodeMajor >= 22, version: process.versions.node, required: '>=22' },
+    { id: 'native_helpers', ok: prefix.presentDlls.length === EXPECTED_NATIVE_DLLS.length, presentCount: prefix.presentDlls.length, expectedCount: EXPECTED_NATIVE_DLLS.length },
+    { id: 'standalone_settings', ok: prefix.settingsError === null, exists: prefix.settingsExists, version: prefix.settingsVersion, ...(prefix.settingsError ? { error: prefix.settingsError } : {}) },
     {
       id: 'shared_extension_host',
       ok: extensionOk,
@@ -243,11 +295,60 @@ export function runStandaloneDoctor({ env = process.env, harnessId, checkAcl = t
 
   return {
     ok: checks.filter(c => c.id !== 'shared_extension_host' || Boolean(c.error)).every(c => c.ok),
-    packageVersion: pkgVersion,
+    packageVersion: prefix.pkgVersion,
     platform: process.platform,
     harnessNamespace: effEnv.WCU_HARNESS_ID || 'wincu',
     checks,
   };
+}
+
+function detectExtensionPresence(base) {
+  return existsSync(path.join(base, 'browser-host', 'com.dsh.computer_use.json'))
+    || existsSync(path.join(base, 'browser-host', 'host-config.json'))
+    || existsSync(path.join(base, 'browser-host', 'secret'))
+    || existsSync(path.join(base, 'browser-extension', 'manifest.json'))
+    || existsSync(path.join(base, 'browser-host', 'host-manifest.json'))
+    || existsSync(path.join(base, 'extension', 'manifest.json'));
+}
+
+export function runStandaloneDoctor({ env = process.env, harnessId, checkAcl = true, checkStorageAcl, inspectRootAcl, aclScriptPath } = {}) {
+  const effEnv = scopedEnv(env, harnessId);
+  const redact = makeRedactor();
+  const prefix = collectStandaloneDoctorPrefix({ effEnv, redact });
+
+  let extensionPresent = false;
+  let aclCheck = null;
+  let extensionCaughtError = null;
+  try {
+    const base = sharedExtensionDataPath(effEnv);
+    extensionPresent = detectExtensionPresence(base);
+    if (checkAcl !== false || typeof checkStorageAcl === 'function' || typeof inspectRootAcl === 'function') {
+      aclCheck = inspectStandaloneExtensionStorageAcl(base, { checkStorageAcl, inspectRootAcl, redact, aclScriptPath });
+    }
+  } catch (err) {
+    extensionCaughtError = redact(err.message);
+  }
+  return finalizeStandaloneDoctorReport({ effEnv, prefix, extensionPresent, aclCheck, extensionCaughtError });
+}
+
+export async function runStandaloneDoctorAsync({ env = process.env, harnessId, checkAcl = true, checkStorageAcl, inspectRootAcl, aclScriptPath } = {}) {
+  const effEnv = scopedEnv(env, harnessId);
+  const redact = makeRedactor();
+  const prefix = collectStandaloneDoctorPrefix({ effEnv, redact });
+
+  let extensionPresent = false;
+  let aclCheck = null;
+  let extensionCaughtError = null;
+  try {
+    const base = sharedExtensionDataPath(effEnv);
+    extensionPresent = detectExtensionPresence(base);
+    if (checkAcl !== false || typeof checkStorageAcl === 'function' || typeof inspectRootAcl === 'function') {
+      aclCheck = await inspectStandaloneExtensionStorageAclAsync(base, { checkStorageAcl, inspectRootAcl, redact, aclScriptPath });
+    }
+  } catch (err) {
+    extensionCaughtError = redact(err.message);
+  }
+  return finalizeStandaloneDoctorReport({ effEnv, prefix, extensionPresent, aclCheck, extensionCaughtError });
 }
 
 function parseScalarCliValue(key, raw) {
@@ -590,7 +691,7 @@ export async function startSettingsWebServer({
       }
 
       if (method === 'GET' && rawUrl === '/api/doctor') {
-        sendJson(res, 200, runStandaloneDoctor({ env: effEnv, checkAcl }));
+        sendJson(res, 200, await runStandaloneDoctorAsync({ env: effEnv, checkAcl }));
         return;
       }
 

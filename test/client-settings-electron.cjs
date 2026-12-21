@@ -3118,11 +3118,18 @@ app.whenReady().then(async()=>{
       await evaluate("document.body.removeAttribute('data-ds-dark-theme');document.body.style.background='#fff';document.documentElement.style.setProperty('--dsw-alias-bg-layer-1','#fff');document.documentElement.style.setProperty('--dsw-alias-bg-layer-2','#f5f5f7');document.documentElement.style.setProperty('--dsw-alias-label-primary','#202132');document.querySelector('[data-wincu-settings] [data-wincu-check-bar]')?.scrollIntoView({block:'start'});window.scrollBy(0,-16);void 0");
       await savePicture('doctor-warn-collapsed-light.png');
     }
-    // Refresh while collapsed keeps it collapsed when issues persist
+    // Refresh while collapsed keeps it collapsed when severity stays warn,
+    // and auto-reopens once when severity escalates warn -> error.
     await evaluate("window.fetchCalls=[];document.querySelector('[data-wincu-settings] [data-wincu-doctor-recheck]').click()");
     await until("window.fetchCalls.some(c=>c.url.includes('/api/doctor?fresh=1')&&c.done)&&!document.querySelector('[data-wincu-settings] [data-wincu-doctor-recheck]')?.disabled");
     assert.equal(await evaluate("!!document.querySelector('[data-wincu-settings] [data-wincu-check-bar]')&&!document.querySelector('[data-wincu-settings] [data-wincu-doctor]')"),true,'Refresh on collapsed warn bar must keep bar collapsed');
-    // Re-expand and verify narrow 559px fit
+    await evaluate(`(()=>{window._i219DoctorReport=${JSON.stringify(aclReportZh)};window.fetchCalls=[];document.querySelector('[data-wincu-settings] [data-wincu-doctor-recheck]').click();})()`);
+    await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor]')?.dataset.wincuDoctor==='error'");
+    // Switch back to warn report, collapse -> re-expand -> verify narrow 559px fit
+    await evaluate(`(()=>{window._i219DoctorReport=${JSON.stringify(warnReport)};document.querySelector('[data-wincu-settings] [data-wincu-doctor-recheck]').click();})()`);
+    await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor]')?.dataset.wincuDoctor==='warn'");
+    await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-close]').click()");
+    await until("document.querySelector('[data-wincu-settings] [data-wincu-check-bar]')?.dataset.state==='warning'");
     await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-check-details]').click()");
     await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor]')?.dataset.wincuDoctor==='warn'");
     await evaluate("document.getElementById('app').style.width='559px';void 0");
@@ -3172,9 +3179,12 @@ app.whenReady().then(async()=>{
     await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-fix=repair_native_host]').click()");
     await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor-error]')?.textContent.includes('Detected inherited Allow rule')");
     assert.ok(await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-layer=extension_pipe] .wcu-doctor-detail').textContent.includes('UPDATED_AFTER_FAILED_FIX')"),'Failed repair_native_host must still refresh rendered report layers');
-    // Collapse error card -> shows error bar state in EN
+    // Collapse error card -> shows error bar state in EN, and stays collapsed on error -> error refresh
     await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-close]').click()");
     await until("document.querySelector('[data-wincu-settings] [data-wincu-check-bar]')?.dataset.state==='error'");
+    await evaluate("window.fetchCalls=[];document.querySelector('[data-wincu-settings] [data-wincu-doctor-recheck]').click()");
+    await until("window.fetchCalls.some(c=>c.url.includes('/api/doctor?fresh=1')&&c.done)&&!document.querySelector('[data-wincu-settings] [data-wincu-doctor-recheck]')?.disabled");
+    assert.equal(await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-check-bar]')?.dataset.state==='error'&&!document.querySelector('[data-wincu-settings] [data-wincu-doctor]')"),true,'Refresh on collapsed error bar must stay collapsed when severity stays error');
     // Restore cleanly
     await evaluate(`(()=>{
       window.fakeFetch=window._i219OrigFetch;
