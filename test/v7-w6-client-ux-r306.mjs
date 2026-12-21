@@ -6,7 +6,7 @@
 //    pre-action poll resurrection, focus never locks stop, late focus never resurrects stopped handoff,
 //    SSE exponential backoff)
 // 3. WCU_HYPERV_DESKTOP_LOCKED mapping across Hyper-V / WinRM / VirtualBox + ERROR_HELP_MAP + zero false-green
-// 4. DoctorPanel (density decoupled from load, doctorSeqRef, open_store & 3 non-Settings fallback guides,
+// 4. DoctorPanel (doctorSeqRef, open_store & non-Settings fallback guides,
 //    compact tooltip + warn/error wrap), WorkflowRunDialog (detailLoading + valuesRef invalidation),
 //    Learned draft double-click guard, ComposerDialogShell aria-label, ComposerToggle Esc stopPropagation + focus return
 // 5. Dark/light WCAG AA (>=4.5:1) contrast math for inlineWidgetCss Doctor badges & link fallbacks,
@@ -27,7 +27,6 @@ const pkg = JSON.parse(readText('package.json'));
 const zh = JSON.parse(readText('client/strings/zh.json'));
 const en = JSON.parse(readText('client/strings/en.json'));
 const mainSource = readText('client/src/main.js');
-const presetsSource = readText('client/src/presets.js');
 
 // Assemble the real client module in memory exactly like scripts/build-client.mjs
 // without touching mcp/client.js on disk.
@@ -57,9 +56,7 @@ function compileClientInMemory() {
     pslData: PUBLIC_SUFFIX_DATA,
     harnessCatalog: HARNESS_CATALOG,
   };
-  const presetsInline = `(() => {\n${presetsSource.replace(/\r\n?/g, '\n').trim().replace(/^export\s+/gm, '')}\nreturn { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff, detectActivePreset };\n})()`;
   let source = mainSource.replace(/\r\n?/g, '\n').replace(/__WCU_BUILD_([A-Za-z_]+)__/g, (_, key) => {
-    if (key === 'PRESETS_MODULE') return presetsInline;
     if (!(key in data)) throw new Error('Unknown build placeholder: ' + key);
     return JSON.stringify(data[key], null, 2)
       .replaceAll('<', '\\u003c')
@@ -533,12 +530,12 @@ function contrastRatio(hex1, hex2) {
   // HandoffCard stop button never locked by focus
   assert.ok(mainSource.includes("disabled:snap.busyOp==='stop','data-danger':true,'data-wincu-handoff-action':'stop'"));
 
-  // DoctorPanel: density decoupled from load, doctorSeqRef lock, open_store handled, tooltip + warn/error wrap, 3 fallback mounts
+  // DoctorPanel: doctorSeqRef lock, open_store handled, tooltip + warn/error wrap, 2 non-Settings fallback mounts
   assert.ok(mainSource.includes('const doctorSeqRef=React.useRef(0);'));
-  assert.ok(mainSource.includes('},[initialReport]);'), 'DoctorPanel load must not depend on density');
+  assert.ok(mainSource.includes('},[initialReport]);'), 'DoctorPanel load depends only on initialReport');
   assert.ok(mainSource.includes("if(action==='open_store')"));
   assert.ok(mainSource.includes("h('p',{className:'wcu-doctor-detail',title:detailText||undefined},detailText)"));
-  assert.ok(mainSource.includes('[data-wincu-settings][data-density="compact"] .wcu-doctor-layer:not([data-status="ok"]) .wcu-doctor-detail{white-space:normal}'));
+  assert.ok(mainSource.includes('[data-wincu-settings] .wcu-doctor-layer:not([data-status="ok"]) .wcu-doctor-detail{white-space:normal}'));
   assert.equal(
     (mainSource.match(/onOpenExtensionGuide:\(\)=>(?:t|tr)\('doctorExtGuideFallback'\)/g) || []).length,
     2,
@@ -554,9 +551,15 @@ function contrastRatio(hex1, hex2) {
   assert.ok(mainSource.includes("'aria-label':closeLabel,title:closeLabel,'data-wincu-dialog-close':true"));
   assert.ok(mainSource.includes("if(e.key==='Escape'){\n              e.preventDefault();\n              e.stopPropagation();\n              setMenuOpen(false);\n              try{triggerRef.current?.focus({preventScroll:true});}catch{}"));
 
-  // DOM contracts preserved: 6 top-level <section> cards in SettingsCard + 3 presets
+  // DOM contracts preserved: 6 top-level <section> cards in SettingsCard + removed presets/density/logo negative contracts
   const { hooks } = loadClientHooks();
-  assert.equal(hooks.PRESET_ORDER.length, 3, 'PRESET_ORDER remains strictly 3 presets');
+  assert.equal(hooks.PRESET_ORDER, undefined, 'PRESET_ORDER must not be exposed');
+  assert.equal(hooks.SCENE_PRESETS, undefined, 'SCENE_PRESETS must not be exposed');
+  assert.equal(hooks.computePresetDiff, undefined, 'computePresetDiff must not be exposed');
+  assert.equal(mainSource.includes('data-wincu-presets'), false, 'data-wincu-presets must be removed');
+  assert.equal(mainSource.includes('data-wincu-density'), false, 'data-wincu-density must be removed');
+  assert.equal(mainSource.includes('cuwinLogo'), false, 'cuwinLogo must be removed');
+  assert.equal(mainSource.includes('[data-wincu-native] .wcu-title-row{order:-1}'), false, '.wcu-title-row{order:-1} must be removed');
   const settingsCardBody = mainSource.slice(mainSource.indexOf('function SettingsCard('), mainSource.indexOf('const actionKeys='));
   const sectionMatches = settingsCardBody.match(/h\('section',\{className:'wcu-section'/g) || [];
   assert.equal(sectionMatches.length, 6, 'SettingsCard keeps exact 6 <section> cards');
@@ -570,7 +573,7 @@ console.log(JSON.stringify({
     'r3-06-deterministic-extension-sync',
     'handoff-monotonic-revision-force-refresh-focus-stop-sse-backoff',
     'hyperv-winrm-vbox-desktop-locked-mapping',
-    'doctor-density-decoupled-seq-open-store-fallback-tooltip',
+    'doctor-seq-open-store-fallback-tooltip',
     'workflow-run-loading-valuesref-invalidation-draft-reentry',
     'contrast-aa-arts-compact-a11y-bilingual-purity',
   ],

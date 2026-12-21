@@ -1,6 +1,6 @@
 # 电脑操控设置 / Computer Use settings
 
-> 当前插件版本 `0.7.1`（浏览器连接扩展 `0.2.0`：Edge 加载项商店与 [Firefox 附加组件商店（Mozilla AMO）](https://addons.mozilla.org/firefox/addon/computer-use-win/) 均已上线、Chrome 应用商店审核中；官网 [computeruse.win](https://computeruse.win)）：顶部集成 3 档场景预设、精简 / 完整视图密度、常驻 **自动检测** 状态条与 **连接体检（Doctor）**，全局支持 `Ctrl+Shift+K` 快捷命令面板；支持独立开关「桌面操控」与「浏览器操控」，输入框旁操控按钮支持一键隐藏与恢复，「新对话默认」默认沿用「记住上次」（DSH `0.3.0-rc.3+` 下在 **CUWin 插件 / DSH 官方** 间二选一互斥切换），改动即时生效。独立 AI 客户端（Antigravity、OpenClaw、Cursor 等）请使用 `wcu-settings web --harness <id>` 打开同风格本机 Web 设置页。
+> 当前插件版本 `0.7.1`（浏览器连接扩展 `0.2.0`：Edge 加载项商店与 [Firefox 附加组件商店（Mozilla AMO）](https://addons.mozilla.org/firefox/addon/computer-use-win/) 均已上线、Chrome 应用商店审核中；官网 [computeruse.win](https://computeruse.win)）：顶部采用可折叠的无边框 Star / Issue 引导行与简洁标题行，下方常驻 **自动检测** 状态条与 **连接体检（Doctor）**，全局支持 `Ctrl+Shift+K` 快捷命令面板；支持独立开关「桌面操控」与「浏览器操控」，输入框旁操控按钮支持一键隐藏与恢复，「新对话默认」默认沿用「记住上次」（DSH `0.3.0-rc.3+` 下在 **CUWin 插件 / DSH 官方** 间二选一互斥切换），改动即时生效。独立 AI 客户端（Antigravity、OpenClaw、Cursor 等）请使用 `wcu-settings web --harness <id>` 打开同风格本机 Web 设置页。
 
 ## 简体中文
 
@@ -8,16 +8,15 @@
 
 若曾为 #29 手动添加独立的 `windows-computer-use` 或 `wincu` 覆盖条目，请先备份 profile 配置，再移除该临时重复条目，使用插件 bundle 提供的入口。避免同时启动两个桌面操作服务。
 
-插件列表显示功能简介和“点击进行具体设置”，点击打开完整设置页；Star 和 Issue 链接位于完整设置页顶部；说明框右端的 **折叠** 可将这段说明折叠，标题行只留一个带 GitHub 标志的链接和展开箭头，点箭头恢复；中文说明在设置对话框里放在一行。该选择立即保存，重启和升级后保持不变，也不会保存或放弃其他未保存的更改。无法读取宿主配置时会暂停编辑并明确提示，不再将内置默认值当作已经读取的设置。0.4.3 补齐混合版本验证器的实时字段与共享引用协议，使用宿主确认的值回读保存结果。
+插件列表显示功能简介和“点击进行具体设置”，点击打开完整设置页；顶部为可折叠的无边框 Star 和 Issue 引导行（下方紧接简洁标题行），右端的 **折叠** 可将其收起，标题行只留一个带 GitHub 标志的链接和展开箭头，点箭头恢复；中文说明在设置对话框里放在一行。该选择立即保存，重启和升级后保持不变，也不会保存或放弃其他未保存的更改。无法读取宿主配置时会暂停编辑并明确提示，不再将内置默认值当作已经读取的设置。0.4.3 补齐混合版本验证器的实时字段与共享引用协议，使用宿主确认的值回读保存结果。
 
 页面右下角的 **恢复默认设置** 把你改过的设置都恢复成默认值。点一下会先问一次；确认后清掉保存的值，而不是把默认值再写一遍，所以以后版本改了默认值也会跟着变。没有改过的设置时，按钮不可点。已保存的虚拟机凭据、网站登录和各对话里的单独选择不受影响。
 
-### 场景预设、视图密度、快捷命令面板与连接体检（`0.7.0`–`0.7.1`）
+### 顶部栏、快捷命令面板与连接体检（`0.7.0`–`0.7.1`）
 
-- **3 档场景预设**：设置页顶部按顺序提供 **日常协作（默认）**（少打扰 + 本地浏览器扩展 + 全部 26 工具）、**极速前台**（前台操作 + 自动缩小 DSH 窗口 + 精简 12 工具）与 **隐私隔离**（少打扰 + 关闭扩展与自我学习 + 关闭录屏可见，不强制切换未配置的虚拟机）三档预设。点击任一预设先弹出差异预览并标明是否触发桥接重连，确认后才应用；手动微调任意设置后顶部自动显示只读标签 **「自定义」**。场景预设**不会改动浏览器扩展侧的授权档位（严格 / 平衡 / 受信常用站点）**。
-- **精简 / 完整视图密度**：顶部提供「精简 / 完整」切换（仅保存在前端 `localStorage`，不写入宿主配置），日常用「精简」省屏，需要细调时切到「完整」。
-- **快捷命令面板（`Ctrl+Shift+K`）**：全局支持按 `Ctrl+Shift+K` 唤出快捷命令面板（自动避让中文输入法 IME 合成期），可快速执行连接体检、暂停/恢复操控、导出最近回合 HTML 报告、切换视图密度、跳转工作流工作台或启动已保存工作流。
+- **顶部结构**：完整设置页顶部为可折叠的无边框 Star / Issue 引导行，紧接简洁标题行（含更新入口与反馈问题），下方常驻 **自动检测** 状态条与 **连接体检（Doctor）**。
 - **常驻自动检测与连接体检（Doctor）**：顶部常驻 **自动检测** 状态条（语义圆点：已连接为绿、无连接为灰、读取失败为红，支持点击 **重新检测**），下方实时检测 4 项健康状态——**1. 桌面服务与权限隔离**、**2. 扩展本地连接**、**3. 浏览器扩展连接**、**4. 目标网页连通检查**，提供 8 类修复动作（重连桥接服务、重建控制目录、修复管道配置、注册自定义浏览器、查看扩展引导、打开扩展商店、清理残留浏览器、重新检测目标页）。`0.7.1` 修复管理员权限主服务与普通权限浏览器扩展宿主之间的同用户命名管道 `EACCES` 拒连（`#187`），并在 Doctor 第 2 层保留布尔型提权状态，权限不一致导致 `PIPE_ACCESS_DENIED` 时输出不泄露账号/SID 的排查说明。遇到私有目录 NTFS 权限异常（`storage_untrusted`，`#180`）时，只读展示脱敏后的 `[unresolved SID]` 规则与手工核验指引（不自动修改 ACL），并在导出摘要中将账号 SID 自动脱敏为 `<sid>`。点击 **复制排障摘要** 可直接复制脱敏诊断摘要。
+- **快捷命令面板（`Ctrl+Shift+K`）**：全局支持按 `Ctrl+Shift+K` 唤出快捷命令面板（自动避让中文输入法 IME 合成期），可快速执行连接体检、暂停/恢复操控、导出最近回合 HTML 报告、跳转工作流工作台或启动已保存工作流。
 - **配置其他 AI 客户端**：设置页底部提供独立的 **配置其他 AI 客户端** 卡片（标注 `内置 22 款 · MCP 通用`），快捷选项列出 `Antigravity`、`OpenClaw`、`Cursor`、`WorkBuddy`、`TRAE`、`Qoder`，完整 22 款可在下拉菜单中选择；底层基于标准 MCP 服务（`wcu-mcp`），除内置 22 款外任意支持 MCP 的客户端均可按需接入。默认不扫描、不修改其他软件，支持一键复制给 DSH 的配置提示词或展开查看手动命令。
 - **WSL2 专项诊断卡与配置指引**：在 WSL2 环境下，Doctor 自动展示 **WSL2 专项诊断卡**（实时显示 NAT / Mirrored 网络模式、WSLg 图形通道状态、扩展命名管道跨系统边界说明，并提供推荐配置复制按钮）：
   - **跨系统边界**：Windows 浏览器扩展依赖 Windows 命名管道，无法跨 WSL2 虚拟机边界连通；
@@ -217,16 +216,15 @@ Esc 只停止当前这一轮及其排队操作，同一轮不会自动重试。�
 
 Upgrade and fully restart DSH Desktop, then open **Settings → Computer Use** (monochrome outline of the repository icon; 电脑操控 in the Chinese interface). A plugin-page entry and the legacy configurable card are also available. Modern DSH uses the `mcp-dsh-computer-use-win` Config namespace; the older API uses `windows-computer-use`. Back up and remove any temporary duplicate adapter/MCP override added for #29 before using the bundled entry.
 
-The plugin list shows a short introduction that opens the complete settings page. Star and Issue links stay at the top of that page; **Collapse** at the right end of that note hides it, leaving a GitHub link and an expand arrow in the title row; the arrow restores it. The Chinese note fits one line in the settings dialog. The choice saves at once, persists across restarts and upgrades, and neither saves nor discards other pending changes. An unavailable host form shows an explicit state and cannot be edited. Version 0.4.3 supplies live-field metadata and the shared reference protocol for mixed-version validators, and confirms saved values against the host response.
+The plugin list shows a short introduction that opens the complete settings page. A borderless collapsible Star and Issue promo line sits at the top above a clean title row; **Collapse** at its right end hides it, leaving a GitHub link and an expand arrow in the title row, and the arrow restores it. The Chinese note fits one line in the settings dialog. The choice saves at once, persists across restarts and upgrades, and neither saves nor discards other pending changes. An unavailable host form shows an explicit state and cannot be edited. Version 0.4.3 supplies live-field metadata and the shared reference protocol for mixed-version validators, and confirms saved values against the host response.
 
 **Restore defaults** at the bottom right returns every setting you changed to its default. It asks once, then clears the saved values instead of writing the defaults back, so later default changes reach you too. With nothing changed the button is disabled. Saved VM credentials, website sign-ins and per-chat choices are kept.
 
-### Scene presets, view density, quick command palette & Connection Doctor (`0.7.0`–`0.7.1`)
+### Top bar, Connection Doctor & quick command palette (`0.7.0`–`0.7.1`)
 
-- **3 scene presets:** The top bar offers **Daily collaboration (Default)** (Low disruption + local browser extension + All 26 tools), **Fast foreground** (Foreground + Shrink DSH + Lite 12 tools), and **Privacy isolated** (Low disruption + extension/remote debugging/learning/recording visibility off; never forces an unconfigured VM switch). Selecting a preset shows a diff preview (and notes whether a bridge reconnect is needed) before applying; manual edits show a read-only **Custom** tag. Presets **never modify extension-side access tiers (Strict / Balanced / Trusted sites)**.
-- **Compact / Full view density:** Persisted in frontend `localStorage` so everyday settings stay concise and full details can be expanded when needed.
-- **Quick command palette (`Ctrl+Shift+K`):** Available globally in DSH (IME-composition safe) to run Connection Doctor checks, pause/resume control, export recent HTML turn reports, toggle view density, jump to the workflow workbench, or run saved workflows.
+- **Top layout:** The full settings page opens with a borderless collapsible Star / Issue promo line above a clean title row (with update and report entries), followed directly by the persistent **Connection check** strip and **Connection Doctor**.
 - **Persistent Connection check & Connection Doctor:** A persistent top **Connection check** strip displays semantic status dots (green connected, gray idle, red read error) with a **Recheck** button, paired with live 4-check diagnostics across **1. Desktop service & permissions**, **2. Local extension bridge**, **3. Browser extension**, and **4. Target page connectivity**, 8 fix actions (`restart_bridge`, `restore_control_dir`, `repair_native_host`, `register_custom_browser`, `open_extension_guide`, `open_store`, `evict_dead_browser`, `probe_target_page`), and **Copy summary**. `0.7.1` fixes same-user `EACCES` named-pipe denials between elevated primary servers and standard-privilege browser extension hosts (`#187`) and preserves boolean elevation status in Doctor Layer 2 to surface redacted privilege-mismatch guidance on `PIPE_ACCESS_DENIED`. On private-folder ACL failures (`storage_untrusted`, `#180`), Doctor surfaces read-only sanitized `[unresolved SID]` hints and manual verification guidance without modifying NTFS ACLs, and redacts account SIDs to `<sid>` in copied summaries.
+- **Quick command palette (`Ctrl+Shift+K`):** Available globally in DSH (IME-composition safe) to run Connection Doctor checks, pause/resume control, export recent HTML turn reports, jump to the workflow workbench, or run saved workflows.
 - **Configure other AI clients:** The standalone bottom card (`22 presets · Any MCP`) highlights `Antigravity`, `OpenClaw`, `Cursor`, `WorkBuddy`, `TRAE`, and `Qoder` as quick picks with all 22 presets in the dropdown, copies a DSH setup prompt or expands manual commands with zero background scanning or automatic writes, and notes that any MCP client can connect via `wcu-mcp`. For standalone settings, run `wcu-settings web --harness <id>`.
 - **WSL2 diagnostic card & setup guide:** Under WSL2, Doctor renders a dedicated **WSL2 Diagnostics** card showing NAT/Mirrored networking, WSLg status, the Windows Named Pipe boundary (Windows extensions cannot cross the WSL2 VM boundary), and a copyable `.wslconfig` snippet (`[wsl2]` / `networkingMode=mirrored`, followed by `wsl --shutdown` on Windows PowerShell) for Path B (host Windows browser via Remote debugging), alongside Path A (native Linux Chrome/Chromium/Edge over `--remote-debugging-pipe`).
 

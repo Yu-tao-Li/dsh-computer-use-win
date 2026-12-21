@@ -2,7 +2,7 @@
 // Verifies all 7 high-impact UX fixes against built mcp/client.js:
 // 1. DoctorPanel WSL2 dedicated diagnostics card (pure Windows hidden, NAT warn + .wslconfig copy + pipe boundary, Mirrored ok, /wincu doctor passthrough)
 // 2. Doctor jump to extension guide smooth scrollIntoView + highlight + 1-second redacted troubleshoot summary copy (DoctorPanel & failed SeriesRow)
-// 3. View density switch ([data-density="compact"] vs [data-density="full"]) real CSS rules, layout delta, and green DoctorPanel two-way auto-collapse
+// 3. Settings slim contract (removed presets/density/logo, promo above title in default & [data-wincu-native], lane notes hidden) and green DoctorPanel two-way auto-collapse
 // 4. TaskCard inline HandoffCard vs global HandoffDock mutual exclusion (zero double-display) + STALE_REVISION silent refresh + TaskCard soft pause button
 // 5. SeriesRow -> POST /api/turn-report preserves server rich timeline (omits calls on primary request, passes sessionId/turn/turnId, falls back only when server has 0 steps)
 // 6. Actionable bilingual (zh/en) friendly error mapping across SeriesRow, TaskCard, and HandoffCard for all required desktop/cross-lane error codes
@@ -288,61 +288,63 @@ function electronRunner() {
     `);
 
     // =========================================================================
-    // Suite 3 & 1a: Pure Windows + healthy Doctor -> collapsed in both compact & full density; real CSS active; no WSL2 card
+    // Suite 3 & 1a: Pure Windows + healthy Doctor -> auto-collapsed; slim CSS active; removed presets/density/logo + no WSL2 card
     // =========================================================================
-    await waitFor("window.__apiCalls.some(c => c.url === '/dsh-computer-use-win/api/doctor') && document.querySelector('[data-wincu-settings]').getAttribute('data-density') === 'compact'");
-    const compactState = await evalJs(`(() => {
+    await waitFor("window.__apiCalls.some(c => c.url === '/dsh-computer-use-win/api/doctor') && document.querySelectorAll('[data-wincu-settings] > section').length === 6");
+    const slimState = await evalJs(`(() => {
       const root = document.querySelector('[data-wincu-settings]');
       const doc = document.querySelector('[data-wincu-doctor]');
-      const desc = document.querySelector('.wcu-preset-desc');
       const laneNote = document.querySelector('.wcu-lane-note');
       const intro = document.querySelector('.wcu-header > p:not(.wcu-notice)');
       const sec = document.querySelector('[data-wincu-settings] > section');
+      const community = document.querySelector('[data-wincu-community]');
+      const titleRow = document.querySelector('.wcu-title-row');
+      const promoAboveTitleDefault = Boolean(community && titleRow && community.getBoundingClientRect().bottom <= titleRow.getBoundingClientRect().top);
+      const hadNative = root.hasAttribute('data-wincu-native');
+      root.setAttribute('data-wincu-native', 'true');
+      let nativeTitleOrder = null;
+      let promoAboveTitleNative = false;
+      let nativeCommunityBorder = null;
+      try {
+        nativeTitleOrder = getComputedStyle(titleRow).order;
+        promoAboveTitleNative = Boolean(community && titleRow && community.getBoundingClientRect().bottom <= titleRow.getBoundingClientRect().top);
+        nativeCommunityBorder = getComputedStyle(community).borderTopStyle;
+      } finally {
+        if (!hadNative) root.removeAttribute('data-wincu-native');
+      }
       return {
         sections: document.querySelectorAll('[data-wincu-settings] > section').length,
         hasDoctorCard: Boolean(doc),
         hasWsl2Card: Boolean(document.querySelector('[data-wincu-doctor-wsl2]')),
-        presetDescDisplay: getComputedStyle(desc).display,
         laneNoteDisplay: getComputedStyle(laneNote).display,
         hasIntro: Boolean(intro),
         sectionMarginBottom: getComputedStyle(sec).marginBottom,
-        height: root.getBoundingClientRect().height,
+        presetsBars: document.querySelectorAll('[data-wincu-presets]').length,
+        presetButtons: document.querySelectorAll('[data-wincu-preset]').length,
+        densityControls: document.querySelectorAll('[data-wincu-density]').length,
+        hasDensityAttr: root.hasAttribute('data-density'),
+        titleLogoImg: document.querySelectorAll('.wcu-title-row h2 img').length,
+        promoAboveTitleDefault,
+        nativeTitleOrder,
+        promoAboveTitleNative,
+        nativeCommunityBorder,
       };
     })()`);
-    assert.equal(compactState.sections, 6, '6-section settings contract preserved');
-    assert.equal(compactState.hasDoctorCard, false, 'Healthy DoctorPanel details stay hidden in compact mode');
-    assert.equal(compactState.hasWsl2Card, false, 'Pure Windows hides WSL2 diagnostics card');
-    assert.equal(compactState.presetDescDisplay, 'none', 'Compact density hides secondary preset descriptions');
-    assert.equal(compactState.laneNoteDisplay, 'none', 'Compact density hides secondary lane notes');
-    assert.equal(compactState.hasIntro, false, 'Header omits redundant intro text');
-    assert.equal(compactState.sectionMarginBottom, '8px', 'Compact density tightens section spacing');
-
-    // Toggle to Full density -> reveals secondary descriptions + increases height, healthy DoctorPanel stays collapsed
-    await evalJs("document.querySelector('[data-wincu-density=\"full\"]').click()");
-    await waitFor("document.querySelector('[data-wincu-settings]').getAttribute('data-density') === 'full'");
-    const fullState = await evalJs(`(() => {
-      const root = document.querySelector('[data-wincu-settings]');
-      const desc = document.querySelector('.wcu-preset-desc');
-      const laneNote = document.querySelector('.wcu-lane-note');
-      const intro = document.querySelector('.wcu-header > p:not(.wcu-notice)');
-      const sec = document.querySelector('[data-wincu-settings] > section');
-      return {
-        presetDescDisplay: getComputedStyle(desc).display,
-        laneNoteDisplay: getComputedStyle(laneNote).display,
-        hasIntro: Boolean(intro),
-        sectionMarginBottom: getComputedStyle(sec).marginBottom,
-        height: root.getBoundingClientRect().height,
-        hasDoctorCard: Boolean(document.querySelector('[data-wincu-doctor]')),
-        hasWsl2Card: Boolean(document.querySelector('[data-wincu-doctor-wsl2]')),
-      };
-    })()`);
-    assert.equal(fullState.presetDescDisplay, 'block', 'Full density reveals preset descriptions');
-    assert.notEqual(fullState.laneNoteDisplay, 'none', 'Full density reveals lane notes');
-    assert.equal(fullState.hasIntro, false, 'Header omits redundant intro text');
-    assert.equal(fullState.sectionMarginBottom, '14px', 'Full density expands section spacing');
-    assert.ok(fullState.height > compactState.height, `Full density height (${fullState.height}) must exceed compact (${compactState.height})`);
-    assert.equal(fullState.hasDoctorCard, false, 'Healthy DoctorPanel details stay hidden even in full density');
-    assert.equal(fullState.hasWsl2Card, false, 'Pure Windows still renders no WSL2 card in full density');
+    assert.equal(slimState.sections, 6, '6-section settings contract preserved');
+    assert.equal(slimState.hasDoctorCard, false, 'Healthy DoctorPanel details stay hidden by default');
+    assert.equal(slimState.hasWsl2Card, false, 'Pure Windows hides WSL2 diagnostics card');
+    assert.equal(slimState.laneNoteDisplay, 'none', 'Slim layout hides secondary lane notes');
+    assert.equal(slimState.hasIntro, false, 'Header omits redundant intro text');
+    assert.equal(slimState.sectionMarginBottom, '8px', 'Slim layout keeps tightened 8px section spacing');
+    assert.equal(slimState.presetsBars, 0, 'Removed scene presets container must not render');
+    assert.equal(slimState.presetButtons, 0, 'Removed scene preset buttons must not render');
+    assert.equal(slimState.densityControls, 0, 'Removed density controls must not render');
+    assert.equal(slimState.hasDensityAttr, false, 'Removed data-density attribute must not be present');
+    assert.equal(slimState.titleLogoImg, 0, 'Title must not render cuwinLogo img');
+    assert.equal(slimState.promoAboveTitleDefault, true, 'Star/Issue promo stays above title row by default');
+    assert.notEqual(slimState.nativeTitleOrder, '-1', 'Native host mode must not reorder .wcu-title-row above .wcu-community');
+    assert.equal(slimState.promoAboveTitleNative, true, 'Native host mode keeps Star/Issue promo above .wcu-title-row');
+    assert.equal(slimState.nativeCommunityBorder, 'none', 'Native host mode renders borderless .wcu-community');
 
     // A successful probe collapses detail, not the manual entry. Both requests must be read-only.
     await waitFor("document.querySelector('[data-wincu-check-bar] [data-wincu-check-details]')");
@@ -373,10 +375,6 @@ function electronRunner() {
     await waitFor("document.querySelector('[data-wincu-doctor=\"ok\"]') && document.querySelectorAll('[data-wincu-doctor-layer]').length === 4");
     await evalJs("document.querySelector('[data-wincu-doctor-close]').click()");
     await waitFor("!document.querySelector('[data-wincu-doctor]')");
-
-    // Toggle back to Compact
-    await evalJs("document.querySelector('[data-wincu-density=\"compact\"]').click()");
-    await waitFor("document.querySelector('[data-wincu-settings]').getAttribute('data-density') === 'compact'");
 
     // =========================================================================
     // Suite 1b & 2: WSL2 NAT diagnostics card + issues-only filtering + .wslconfig copy + Doctor scrollIntoView + Doctor summary copy
@@ -777,7 +775,7 @@ function electronRunner() {
       checks: [
         'wsl2-doctor-card-nat-mirrored-and-command',
         'doctor-scroll-into-view-and-redacted-summary-copy',
-        'density-compact-vs-full-css-and-doctor-auto-collapse',
+        'settings-slim-contract-and-doctor-auto-collapse',
         'handoff-inline-dock-mutex-stale-revision-and-task-soft-pause',
         'series-row-turn-report-preserves-server-timeline',
         'friendly-bilingual-error-mapping-all-7-groups',

@@ -1,7 +1,6 @@
 // TDD test suite for:
 // 1. mcp/doctor.mjs (4-layer diagnostic engine + strict read-only GET vs whitelisted POST op:'fix')
 // 2. mcp/turn-report.mjs (Midscene-style single-file offline HTML report, strict CSP, realpath image whitelist, full XSS escaping & redaction)
-// 3. client/src/presets.js (3 scene presets per design §6.4.2 + non-mutating Diff preview & restart detection)
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
@@ -18,10 +17,6 @@ import {
   generateOfflineTurnReportHtml,
   createTurnReportHttpHandler,
 } from '../mcp/turn-report.mjs';
-import {
-  SCENE_PRESETS,
-  computePresetDiff,
-} from '../client/src/presets.js';
 
 assert.equal(DOCTOR_ROUTE, '/dsh-computer-use-win/api/doctor');
 assert.equal(TURN_REPORT_ROUTE, '/dsh-computer-use-win/api/turn-report');
@@ -655,117 +650,6 @@ try {
   } finally {
     await new Promise((resolve) => openableServer.close(resolve));
   }
-
-  // =========================================================================
-  // PART 3: 3 Scene Presets & Diff Preview (client/src/presets.js)
-  // =========================================================================
-
-  assert.deepEqual(Object.keys(SCENE_PRESETS), ['daily_office', 'privacy_isolated', 'fast_foreground']);
-
-  // Exact §6.4.2 field contracts.
-  assert.deepEqual(SCENE_PRESETS.daily_office.values, {
-    workMode: 'quiet',
-    browserExtension: true,
-    browserVisible: true,
-    browserSignIn: false,
-    learningMode: 'explicit',
-    progressOverlay: true,
-    toolPreset: 'full',
-  });
-  assert.deepEqual(SCENE_PRESETS.privacy_isolated.values, {
-    workMode: 'quiet',
-    browserExtension: false,
-    browserAttachUser: false,
-    browserSignIn: false,
-    learningMode: 'off',
-    remoteVisible: false,
-    progressOverlay: true,
-  });
-  assert.deepEqual(SCENE_PRESETS.fast_foreground.values, {
-    workMode: 'fast',
-    browserExtension: true,
-    browserVisible: true,
-    compactWindow: true,
-    toolPreset: 'lite',
-    progressOverlay: true,
-  });
-
-  // Invariants: privacy_isolated keeps workMode:'quiet' (never hyperv), none touch extension access tiers.
-  assert.equal(SCENE_PRESETS.privacy_isolated.settings.desktopTarget, 'quiet');
-  for (const preset of Object.values(SCENE_PRESETS)) {
-    assert.notEqual(preset.values.workMode, 'hyperv');
-    assert.notEqual(preset.settings.desktopTarget, 'hyperv');
-    const allKeys = [...Object.keys(preset.values), ...Object.keys(preset.settings)];
-    assert.equal(
-      allKeys.some((k) => /accessPolicy|accessTier|trustedSites|extensionAccess/i.test(k)),
-      false,
-      `Preset ${preset.id} must never touch extension-side access tiers`,
-    );
-  }
-
-  // Non-mutating Diff preview with schema-keyed settings + restart hint judgment.
-  const currentSchema = {
-    desktopTarget: 'quiet',
-    browserExtension: true,
-    browserAttachUser: true,
-    browserVisible: true,
-    browserSignIn: true,
-    learningMode: 'auto',
-    remoteIndicatorVisible: true,
-    progressOverlayEnabled: true,
-    compactWindowEnabled: false,
-    toolPreset: 'full',
-  };
-  const snapshotBefore = structuredClone(currentSchema);
-  const diffPrivacy = computePresetDiff(currentSchema, 'privacy_isolated');
-  assert.deepEqual(currentSchema, snapshotBefore, 'computePresetDiff must never mutate currentSettings');
-  assert.equal(diffPrivacy.presetId, 'privacy_isolated');
-  assert.equal(diffPrivacy.hasChanges, true);
-  assert.equal(diffPrivacy.requiresRestart, true, 'Changing browserExtension/learningMode/browserSignIn requires bridge reconnect/restart');
-  assert.deepEqual(
-    diffPrivacy.changes.map((c) => c.key).sort(),
-    ['browserAttachUser', 'browserExtension', 'browserSignIn', 'learningMode', 'remoteIndicatorVisible'],
-  );
-  assert.equal(diffPrivacy.patch.desktopTarget, undefined, 'Unchanged field desktopTarget should not be in patch');
-  assert.equal(diffPrivacy.patch.browserExtension, false);
-  assert.equal(diffPrivacy.patch.learningMode, 'off');
-
-  // Switching ONLY live settings (quiet -> fast, compactWindowEnabled false -> true) must NOT require restart!
-  const nearFast = {
-    desktopTarget: 'quiet',
-    browserExtension: true,
-    browserVisible: true,
-    compactWindowEnabled: false,
-    toolPreset: 'lite',
-    progressOverlayEnabled: true,
-  };
-  const diffLiveOnly = computePresetDiff(nearFast, 'fast_foreground');
-  assert.equal(diffLiveOnly.hasChanges, true);
-  assert.deepEqual(diffLiveOnly.changes.map((c) => c.key).sort(), ['compactWindowEnabled', 'desktopTarget']);
-  assert.equal(diffLiveOnly.requiresRestart, false, 'quiet <-> fast and compactWindowEnabled are live settings');
-
-  // Also supports design-keyed input objects directly (workMode / progressOverlay / etc.).
-  const designKeyed = {
-    workMode: 'quiet',
-    browserExtension: true,
-    browserVisible: true,
-    browserSignIn: false,
-    learningMode: 'explicit',
-    progressOverlay: true,
-    toolPreset: 'full',
-  };
-  const diffAlreadyDaily = computePresetDiff(designKeyed, 'daily_office');
-  assert.equal(diffAlreadyDaily.hasChanges, false);
-  assert.equal(diffAlreadyDaily.changes.length, 0);
-  assert.equal(diffAlreadyDaily.requiresRestart, false);
-
-  assert.throws(() => computePresetDiff(currentSchema, 'nonexistent_preset'), /UNKNOWN_PRESET/);
-
-  // Switching out of hyperv must flag requiresRestart:true; privacy_isolated with vmDetected gives hint without changing workMode.
-  const fromHyperv = computePresetDiff({ ...currentSchema, desktopTarget: 'hyperv' }, 'privacy_isolated', { vmDetected: true });
-  assert.equal(fromHyperv.requiresRestart, true);
-  assert.equal(fromHyperv.optionalVmHint, true);
-  assert.equal(fromHyperv.patch.desktopTarget, 'quiet');
 
   // Regression: succeeded wait / experience / recipe steps report as observed (not unconfirmed),
   // and nested pre-described placeholders / safe schema enums must not be double-masked (<4 chars> -> <9 chars>).

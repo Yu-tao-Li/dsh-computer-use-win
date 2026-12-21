@@ -1,7 +1,7 @@
 // Wave 6B W6B-07 regression & interactive closure suite:
 // 1. zh.json / en.json 100% key parity (0 missing/extra, 0 empty, 0 placeholders) +
 //    every t()/tr() key exists + 0 hardcoded Chinese punctuation in client/src/main.js +
-//    exact 6-section / 3-preset DOM layout invariant.
+//    exact 6-section DOM layout invariant & removed presets/density/logo negative contracts.
 // 2. Client Quick Command Palette (Ctrl+Shift+K): renders null when closed, opens on Ctrl+Shift+K,
 //    IME isComposing / keyCode=229 / compositionstart guard, ArrowDown/ArrowUp + Enter execution,
 //    Escape close + focus restore, filtering commands & saved workflows, all required actions.
@@ -34,7 +34,6 @@ const pkg = JSON.parse(readText('package.json'));
 const zh = JSON.parse(readText('client/strings/zh.json'));
 const en = JSON.parse(readText('client/strings/en.json'));
 const mainSource = readText('client/src/main.js');
-const presetsSource = readText('client/src/presets.js');
 const swSource = readText('extension/sw.js');
 const librarySource = readText('extension/library.js');
 const libraryHtml = readText('extension/library.html');
@@ -76,6 +75,11 @@ const PLACEHOLDER_RE = /\b(?:TODO|TBD|TBA|FIXME|XXX|placeholder|dummy|mock)\b|\?
   const settingsCardBody = mainSource.slice(settingsCardStart, settingsCardEnd);
   const sectionCount = (settingsCardBody.match(/h\('section',\{className:'wcu-section'/g) || []).length;
   assert.equal(sectionCount, 6, 'SettingsCard must preserve exact 6 <section class="wcu-section"> cards');
+  assert.equal(mainSource.includes('__WCU_BUILD_PRESETS_MODULE__'), false, 'client/src/main.js must not reference __WCU_BUILD_PRESETS_MODULE__');
+  assert.equal(mainSource.includes('data-wincu-presets'), false, 'client/src/main.js must not render data-wincu-presets');
+  assert.equal(mainSource.includes('data-wincu-density'), false, 'client/src/main.js must not render data-wincu-density');
+  assert.equal(mainSource.includes('cuwinLogo'), false, 'client/src/main.js must not define cuwinLogo');
+  assert.equal(mainSource.includes('[data-wincu-native] .wcu-title-row{order:-1}'), false, 'client/src/main.js must not reorder .wcu-title-row');
 
   // Extension redlines: zero dynamic JS & zero new required manifest permissions
   for (const [name, src] of [
@@ -123,9 +127,7 @@ function compileClientInMemory() {
     pslData: PUBLIC_SUFFIX_DATA,
     harnessCatalog: HARNESS_CATALOG,
   };
-  const presetsInline = `(() => {\n${presetsSource.replace(/\r\n?/g, '\n').trim().replace(/^export\s+/gm, '')}\nreturn { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff, detectActivePreset };\n})()`;
   let source = mainSource.replace(/\r\n?/g, '\n').replace(/__WCU_BUILD_([A-Za-z_]+)__/g, (_, key) => {
-    if (key === 'PRESETS_MODULE') return presetsInline;
     if (!(key in data)) throw new Error('Unknown build placeholder: ' + key);
     return JSON.stringify(data[key], null, 2)
       .replaceAll('<', '\\u003c')
@@ -416,12 +418,9 @@ async function testClientWorkbenchUx() {
 
   // Mount QuickCommandPalette -> closed by default (renders null, zero DOM impact!)
   const toasts = [];
-  let densityState = 'compact';
   const launchedWorkflows = [];
   const paletteInst = mountComponent(hooks.QuickCommandPalette, {
     t: key => en[key] || key,
-    density: densityState,
-    onToggleDensity: next => { densityState = next; },
     onToast: toast => { toasts.push(toast); },
     onLaunchWorkflow: wf => { launchedWorkflows.push(wf); },
     recording: false,
@@ -439,11 +438,12 @@ async function testClientWorkbenchUx() {
   await new Promise(r => setTimeout(r, 20));
   assert.ok(paletteInst.tree && paletteInst.tree.props['data-wincu-cmd-palette'] === 'true', 'Palette dialog rendered on Ctrl+Shift+K');
 
-  // Verify all 5 core commands + enabled saved workflow (and disabled workflow excluded)
+  // Verify all 4 core commands + enabled saved workflow (and removed toggle-density & disabled workflow excluded)
   const itemIds = findAll(paletteInst.tree, n => Boolean(n.props?.['data-wincu-cmd-item'])).map(n => n.props['data-wincu-cmd-item']);
-  for (const required of ['run-doctor', 'pause-resume', 'export-turn-report', 'toggle-density', 'open-workflows', 'workflow:daily-invoice']) {
+  for (const required of ['run-doctor', 'pause-resume', 'export-turn-report', 'open-workflows', 'workflow:daily-invoice']) {
     assert.ok(itemIds.includes(required), `Palette must include command ${required}`);
   }
+  assert.equal(itemIds.includes('toggle-density'), false, 'Removed toggle-density command must not appear in palette');
   assert.equal(itemIds.includes('workflow:disabled-wf'), false, 'Disabled workflow must not appear in quick launch');
 
   // IME compositionstart -> Enter inside palette input must NOT execute!
@@ -468,7 +468,7 @@ async function testClientWorkbenchUx() {
   assert.equal(launchedWorkflows[0].name, 'daily-invoice');
   assert.equal(paletteInst.tree, null, 'Palette closes after executing item');
 
-  // Reopen palette -> ArrowDown to toggle-density -> Escape closes & restores focus
+  // Reopen palette -> Escape closes & restores focus
   prevFocus.focused = false;
   sandboxWindow.dispatchEvent({ type: 'keydown', ctrlKey: true, shiftKey: true, key: 'K', code: 'KeyK', preventDefault() {} });
   assert.ok(paletteInst.tree, 'Palette reopened');

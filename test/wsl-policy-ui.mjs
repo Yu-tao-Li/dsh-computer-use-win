@@ -709,10 +709,7 @@ try {
       pslData: PUBLIC_SUFFIX_DATA,
       harnessCatalog: (await import('../mcp/harness-catalog.mjs')).HARNESS_CATALOG,
     };
-    const presetsSource = (await readFile(path.join(repoRoot, 'client/src/presets.js'), 'utf8')).replace(/\r\n?/g, '\n').trim();
-    const presetsInline = `(() => {\n${presetsSource.replace(/^export\s+/gm, '')}\nreturn { PRESET_ORDER, PRESET_FIELD_TO_SCHEMA, SCENE_PRESETS, computePresetDiff, detectActivePreset };\n})()`;
     const builtBundle = mainSrc.replace(/__WCU_BUILD_([A-Za-z_]+)__/g, (_, key) => {
-      if (key === 'PRESETS_MODULE') return presetsInline;
       return JSON.stringify(data[key], null, 2).replaceAll('<', '\\u003c').replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
     });
 

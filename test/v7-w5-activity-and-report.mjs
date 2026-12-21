@@ -924,12 +924,6 @@ try {
         },
       },
       console,
-      __WCU_BUILD_PRESETS_MODULE__: {
-        PRESET_ORDER: [],
-        SCENE_PRESETS: {},
-        computePresetDiff: () => ({}),
-        detectActivePreset: () => null,
-      },
       __WCU_BUILD_PLUGIN_VERSION__: '0.7.0',
       __WCU_BUILD_harnessCatalog__: (await import('../mcp/harness-catalog.mjs')).HARNESS_CATALOG,
       __WCU_BUILD_allToolNames__: ['wait', 'wait_for', 'click', 'type_text', 'accessibility_tree', 'screenshot'],

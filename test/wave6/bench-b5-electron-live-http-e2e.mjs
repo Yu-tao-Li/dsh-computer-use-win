@@ -11,7 +11,7 @@
 //      http://127.0.0.1:<port>/ so Chromium's native window.fetch / ReadableStream SSE /
 //      EventSource / Origin / Sec-Fetch-Site talk directly to the live loopback HTTP server.
 //   3. Exercises 5 real end-to-end UI <-> HTTP flows across configurable rounds:
-//        Flow 1: Settings (zh + en), 6 sections, 3 presets, Compact/Full density,
+//        Flow 1: Settings (zh + en), 6 sections, slim contract (no presets/density/logo),
 //                R3-06 rapid custom browser path switching under real out-of-order HTTP latency
 //        Flow 2: Doctor 4-layer real HTTP probe + real fix POST (evict_dead_browser) -> convergence
 //        Flow 3: Handoff Dock live SSE stream push (pause + privacyCurtain) + 409 CAS + UI resume POST
@@ -633,7 +633,7 @@ async function main() {
     const roundReport = { round };
 
     // =========================================================================
-    // FLOW 1: Settings (zh + en), 6 sections, 3 presets, Compact/Full density,
+    // FLOW 1: Settings (zh + en), 6 sections, slim contract (no presets/density/logo),
     //         R3-06 rapid custom browser path switching under real HTTP latency
     // =========================================================================
     {
@@ -643,11 +643,19 @@ async function main() {
       const zhCheck = await evaluate(\`({
         title: document.querySelector('.wcu-title-row h2')?.textContent || '',
         sections: [...document.querySelectorAll('[data-wincu-settings] > section')].map((s) => s.getAttribute('aria-labelledby')),
+        presetsBars: document.querySelectorAll('[data-wincu-presets]').length,
         presetCount: document.querySelectorAll('[data-wincu-preset]').length,
+        densityCount: document.querySelectorAll('[data-wincu-density]').length,
+        titleLogoImg: document.querySelectorAll('.wcu-title-row h2 img').length,
+        hasDensityAttr: Boolean(document.querySelector('[data-wincu-settings]')?.hasAttribute('data-density')),
       })\`);
       assert.equal(zhCheck.title, '电脑操控', 'zh Settings title must render');
       assert.equal(zhCheck.sections.length, 6, 'Settings must keep exact 6 top-level <section> cards in zh');
-      assert.equal(zhCheck.presetCount, 3, 'Settings must keep exact 3 scene presets in zh');
+      assert.equal(zhCheck.presetsBars, 0, 'Removed scene presets container must not render in zh');
+      assert.equal(zhCheck.presetCount, 0, 'Removed scene preset buttons must not render in zh');
+      assert.equal(zhCheck.densityCount, 0, 'Removed density controls must not render in zh');
+      assert.equal(zhCheck.titleLogoImg, 0, 'Title must not render cuwinLogo img in zh');
+      assert.equal(zhCheck.hasDensityAttr, false, 'Removed data-density attribute must not be present in zh');
 
       await evaluate(\`window.renderSettings('en'); void 0;\`);
       await evaluate('window.__b5FlushCommit()');
@@ -656,11 +664,19 @@ async function main() {
         expectedTitle: window.dictionary?.en?.title || '',
         sections: [...document.querySelectorAll('[data-wincu-settings] > section')].map((s) => s.getAttribute('aria-labelledby')),
         sectionTitles: [...document.querySelectorAll('[data-wincu-settings] > section h3')].map((h) => h.textContent || ''),
+        presetsBars: document.querySelectorAll('[data-wincu-presets]').length,
         presetCount: document.querySelectorAll('[data-wincu-preset]').length,
+        densityCount: document.querySelectorAll('[data-wincu-density]').length,
+        titleLogoImg: document.querySelectorAll('.wcu-title-row h2 img').length,
+        hasDensityAttr: Boolean(document.querySelector('[data-wincu-settings]')?.hasAttribute('data-density')),
       })\`);
       assert.equal(enCheck.title, enCheck.expectedTitle, 'en Settings title must match en.json');
       assert.equal(enCheck.sections.length, 6, 'Settings must keep exact 6 top-level <section> cards in en');
-      assert.equal(enCheck.presetCount, 3, 'Settings must keep exact 3 scene presets in en');
+      assert.equal(enCheck.presetsBars, 0, 'Removed scene presets container must not render in en');
+      assert.equal(enCheck.presetCount, 0, 'Removed scene preset buttons must not render in en');
+      assert.equal(enCheck.densityCount, 0, 'Removed density controls must not render in en');
+      assert.equal(enCheck.titleLogoImg, 0, 'Title must not render cuwinLogo img in en');
+      assert.equal(enCheck.hasDensityAttr, false, 'Removed data-density attribute must not be present in en');
       assert.equal(
         enCheck.sectionTitles.some((txt) => /[\\u4e00-\\u9fff]/.test(txt)),
         false,
@@ -672,16 +688,6 @@ async function main() {
       opsCount += 1;
       const zhEnMs = performance.now() - tZhEn;
       await recordTelemetry('flow1_settings_zh_en', zhEnMs, opsCount, { round });
-
-      // Compact <-> Full density toggle
-      const tDensity = performance.now();
-      await evaluate(\`document.querySelector('[data-wincu-density="full"]').click(); void 0;\`);
-      await until(\`document.querySelector('[data-wincu-settings]')?.getAttribute('data-density') === 'full' && localStorage.getItem('wcu.settingsViewDensity.v1') === 'full'\`, 'density-full');
-      await evaluate(\`document.querySelector('[data-wincu-density="compact"]').click(); void 0;\`);
-      await until(\`document.querySelector('[data-wincu-settings]')?.getAttribute('data-density') === 'compact' && localStorage.getItem('wcu.settingsViewDensity.v1') === 'compact'\`, 'density-compact');
-      opsCount += 1;
-      const densityMs = performance.now() - tDensity;
-      await recordTelemetry('flow1_density_toggle', densityMs, opsCount, { round });
 
       // R3-06 Race Guard: rapid custom browser path switching under real out-of-order HTTP latency
       const tRace = performance.now();
@@ -798,13 +804,10 @@ async function main() {
       roundReport.flow1 = {
         passed: true,
         sectionsCount: 6,
-        presetsCount: 3,
         zhTitle: zhCheck.title,
         enTitle: enCheck.title,
-        densityToggled: true,
         outOfOrderObserved,
         zhEnMs: Number(zhEnMs.toFixed(2)),
-        densityMs: Number(densityMs.toFixed(2)),
         raceMs: Number(raceMs.toFixed(2)),
       };
     }

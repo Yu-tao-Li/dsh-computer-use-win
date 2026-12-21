@@ -10,7 +10,7 @@ This wiki documents `dsh-computer-use-win`, an open-source Windows desktop and b
 
 Related guides in `docs/`:
 
-- [Settings and stopping](../computer-use-settings.md): scene presets, Connection Doctor, DSH `0.3.0-rc.3` per-chat **CUWin Plugin / DSH Official** choice (mutually exclusive—choose one per chat), progress overlay, and VMs.
+- [Settings and stopping](../computer-use-settings.md): Connection Doctor, `Ctrl+Shift+K` command palette, DSH `0.3.0-rc.3` per-chat **CUWin Plugin / DSH Official** choice (mutually exclusive—choose one per chat), progress overlay, and VMs.
 - [Multi-harness setup](../multi-harness.md): configuring Antigravity, Cursor, OpenClaw, WorkBuddy, TRAE, and other Windows AI Harnesses with `wcu-install` and `wcu-settings web`.
 - [Tool loading & context budget](../tool-context.md): All / Lite / Lazy / Custom presets and runtime observation compaction.
 - [Browser Connector privacy](../browser-extension-privacy.md) and [Changelog](../../CHANGELOG.md).
