@@ -87,6 +87,7 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-update-now]')"),false);
   assert.equal(await evaluate("document.querySelector('.wcu-title-row h2').textContent"),'电脑操控','The title is the name alone');
   assert.equal(await evaluate("document.querySelector('.wcu-title-row h2 img')"),null,'Title must not render cuwinLogo');
+  assert.deepEqual(await evaluate("(()=>{const h2=document.querySelector('.wcu-title-row h2'),v=document.querySelector('.wcu-title-row [data-wincu-version]');return {h2:getComputedStyle(h2).alignSelf,ver:getComputedStyle(v).alignSelf}})()"),{h2:'baseline',ver:'baseline'},'Version label aligns to title baseline when h2 is present');
   // Saved workflows (#114): a tile beside local icon recognition in Advanced. Its
   // link copies the example sentence, which shows on hover. The copy goes to a
   // stub, never to the real clipboard.
@@ -3038,9 +3039,9 @@ app.whenReady().then(async()=>{
     const box=document.createElement('div');document.body.append(box);
     const entry=window.entries.find(x=>x.entry.name==='plugins.item'),root=ReactDOM.createRoot(box);
     root.render(React.createElement(entry.card,{...entry.entry.inject(),view:'page',t:k=>window.dictionary.zh[k]}));
-    setTimeout(()=>{const card=box.querySelector('[data-wincu-settings]');resolve({title:!!card.querySelector('.wcu-title-row h2'),intro:!!card.querySelector('.wcu-header > p:not(.wcu-notice)'),version:card.querySelector('[data-wincu-version]').textContent,update:!!card.querySelector('[data-wincu-update-check],[data-wincu-update-now]')});root.unmount();box.remove();},400);
+    setTimeout(()=>{const card=box.querySelector('[data-wincu-settings]'),ver=card.querySelector('[data-wincu-version]');resolve({title:!!card.querySelector('.wcu-title-row h2'),intro:!!card.querySelector('.wcu-header > p:not(.wcu-notice)'),version:ver.textContent,versionAlign:getComputedStyle(ver).alignSelf,update:!!card.querySelector('[data-wincu-update-check],[data-wincu-update-now]')});root.unmount();box.remove();},400);
   })`);
-  assert.deepEqual(pluginPage,{title:false,intro:false,version:'当前版本 v'+await evaluate('window.V'),update:true},'The Plugins page card does not repeat the name DSH shows above it');
+  assert.deepEqual(pluginPage,{title:false,intro:false,version:'当前版本 v'+await evaluate('window.V'),versionAlign:'auto',update:true},'The Plugins page card does not repeat the name DSH shows above it');
   // Exercise the actual dialog and Plugins entries with renderer geometry.
   // No desktop, registered extension or browser profile is needed.
   const runInPage=(fn,arg)=>evaluate('('+fn.toString()+')('+JSON.stringify(arg)+')');
