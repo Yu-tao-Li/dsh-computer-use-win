@@ -870,6 +870,7 @@
   "doctorAskDshBtn": "复制给 DSH 排查",
   "doctorAskDshUipi": "请帮我排查当前电脑操控的管理员权限窗口限制（UIPI）：检查哪些目标窗口以管理员权限运行，告诉我如何以普通权限重新打开目标应用或替代方案，不要自动提权。",
   "doctorAskDshPipe": "请帮我排查浏览器扩展命名管道连接问题（例如 DACL 错误 5 或 EADDRINUSE）：检查 Native Messaging Host 配置、注册表项与是否有其他 DSH 实例占用，给出安全修复步骤，不要放宽管道权限给 Everyone。",
+  "doctorAskDshAcl": "请帮我排查当前 CUWin 插件数据目录的私有 NTFS 权限问题（[WCU-ACL]）：先在 Windows PowerShell 或 cmd 中用 icacls 只读核对数据目录的所有者、继承来源和具体授权规则（例如从 AppData 继承的 CodexSandboxUsers 等本地组或 Authenticated Users），说明为什么会阻止注册 com.dsh.computer_use，并给出仅针对 CUWin 数据目录的安全手动修复或迁移到用户私有目录的步骤；不要自动修改 ACL，也不要修改 AppData 或盘符根目录等父目录权限。",
   "handoffTitle": "需要你接管当前操作",
   "handoffPausedTitle": "已暂停操控，等待你接管",
   "handoffPrivacyOn": "隐私幕布已开启：网页读取和截图已暂停",

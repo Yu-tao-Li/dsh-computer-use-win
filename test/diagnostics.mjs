@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   DESKTOP_VERSION_PATTERN, ISSUE_URL, browserExtensionDiagnostics, createDiagnosticsHandler, describeArgs, diagnosticsText, environmentSummary, exportDiagnostics,
-  dshCrashReports, dshLogDirs, installCallLog, makeRedactor, pluginLogLines, readInstallSpec, revealAndOpen, trustedRequest,
+  dshCrashReports, dshLogDirs, installCallLog, makeRedactor, pluginLogLines, readInstallSpec, revealAndOpen, sanitizeBrowserExtensionDiagnostics, trustedRequest,
 } from '../mcp/diagnostics.mjs';
 
 assert.doesNotMatch(JSON.stringify(describeArgs({testCase:{values:{city:'private test input'}}})),/private test input/);
@@ -272,10 +272,65 @@ try {
     lastHandshakeError: { reason: 'auth_denied', errorCode: 'BOGUS_CODE', at: '2026-12-12T07:29:30.000Z', mac: 'deadbeef' },
   }));
   const extDiag = browserExtensionDiagnostics({ hostDir: extHostDir, stateFile: extStateFile, nativeHostIssue: 'policy-blocked', now: Date.parse('2026-12-12T07:32:00.000Z') });
-  // Issue #208: allowlisted storage security issues pass sanitization while arbitrary strings stay stripped.
+  // Issue #208 / #219: allowlisted storage security issues & sanitized aclRuleHint pass while raw SIDs/paths/arbitrary strings stay stripped.
   assert.equal(browserExtensionDiagnostics({ hostDir: extHostDir, stateFile: extStateFile, nativeHostIssue: 'acl-failed' }).nativeHostIssue, 'acl-failed');
   assert.equal(browserExtensionDiagnostics({ hostDir: extHostDir, stateFile: extStateFile, nativeHostIssue: 'reparse-point' }).nativeHostIssue, 'reparse-point');
   assert.equal(browserExtensionDiagnostics({ hostDir: extHostDir, stateFile: extStateFile, nativeHostIssue: 'E:\\secret\\S-1-5-11' }).nativeHostIssue, undefined);
+  const aclHintDiag = browserExtensionDiagnostics({
+    hostDir: extHostDir,
+    stateFile: extStateFile,
+    nativeHostIssue: 'acl-failed',
+    aclRuleHint: {
+      kind: 'allow_rule',
+      ruleSource: 'inherited',
+      target: 'root',
+      sid: 'S-1-5-21-999-888-777-1005',
+      sidMarker: '[local group: CodexSandboxUsers]',
+      principal: 'local group: CodexSandboxUsers',
+      rights: 'ReadAndExecute, Synchronize',
+      unresolvedSid: false,
+    },
+  });
+  assert.deepEqual(aclHintDiag.aclRuleHint, {
+    kind: 'allow_rule',
+    ruleSource: 'inherited',
+    target: 'root',
+    sidMarker: '[local group: CodexSandboxUsers]',
+    principal: 'local group: CodexSandboxUsers',
+    rights: 'ReadAndExecute, Synchronize',
+    unresolvedSid: false,
+  });
+  assert.equal(JSON.stringify(aclHintDiag).includes('S-1-5-21-999'), false, 'Sanitized diagnostics must never leak raw SID');
+  const injectedDiag = sanitizeBrowserExtensionDiagnostics({
+    nativeHostIssue: 'acl-failed',
+    aclRuleHint: {
+      kind: 'allow_rule',
+      ruleSource: 'inherited',
+      target: 'C:\\Users\\Alice\\Secret',
+      sid: 'S-1-5-21-111-222-333-1001',
+      principal: 'CustomSecretGroupName',
+      rights: 'ReadAndExecute; rm -rf /',
+    },
+    listener: {
+      state: 'error',
+      reason: 'storage_untrusted',
+      message: 'Use a private NTFS folder for DSH data. Check inherited Allow rule on root for S-1-5-21-111-222-333-1001 [local group SID] (ReadAndExecute, Synchronize). See README [WCU-ACL].',
+    },
+  });
+  assert.equal(injectedDiag.aclRuleHint, undefined, 'Non-allowlisted principal/rights injection must be rejected');
+  assert.equal(injectedDiag.listener?.reason, 'storage_untrusted');
+  assert.deepEqual(injectedDiag.listener?.aclRuleHint, {
+    kind: 'allow_rule',
+    ruleSource: 'inherited',
+    target: 'root',
+    sidMarker: '[local group SID]',
+    principal: 'local group SID',
+    rights: 'ReadAndExecute, Synchronize',
+    unresolvedSid: false,
+  });
+  assert.equal(JSON.stringify(injectedDiag).includes('S-1-5-21-111'), false);
+  assert.equal(JSON.stringify(injectedDiag).includes('CustomSecretGroupName'), false);
+  assert.equal(JSON.stringify(injectedDiag).includes('Alice'), false);
   const expectedChrome = { state: 'waiting', at: '2026-12-12T07:30:00.000Z', host: 'exe', pid: 4242, browser: 'chrome', stage: 'connect', reason: 'access_denied', errorCode: 'EACCES', win32Error: 5 };
   const expectedEdge = { state: 'connected', at: '2026-12-12T07:31:00.000Z', host: 'exe', pid: 4343, browser: 'edge', stage: 'connected' };
   assert.deepEqual(extDiag, {

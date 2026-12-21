@@ -8,7 +8,7 @@
 // 3. buildQuickTroubleshootSummary(report, { locale }) 8-12 line strictly redacted summary (zh & en)
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -1067,6 +1067,151 @@ try {
     assert.equal(connectedIdleRep.overall, 'ok');
   }
 
+  // =========================================================================
+  // 9. Issue #219: Inherited local sandbox group (CodexSandboxUsers) ACL block,
+  //    lstat-ok storageAcl must NOT mask acl-failed/storage_untrusted,
+  //    unregistered native host must NOT show false-green, & localized repair failure.
+  // =========================================================================
+  {
+    const {
+      createHostDoctorProbes,
+      createRepairNativeHostHandler,
+      createSerializedExtensionHostController,
+    } = await import('../mcp/dsh-plugin.mjs');
+    const codexRoot = path.join(root, 'issue-219-codex-acl');
+    const codexHostDir = path.join(codexRoot, 'browser-host');
+    const codexStateFile = path.join(codexRoot, 'ext-state.json');
+    await mkdir(codexRoot, { recursive: true });
+    // Even if an older/stale listening state exists, setup ACL failure MUST NOT show Layer 2 green!
+    await writeFile(codexStateFile, JSON.stringify({ listener: { state: 'listening' }, browsers: [] }));
+
+    const codexAclErr = 'Use a private NTFS folder for DSH data. Check inherited Allow rule on root for S-1-5-21-101010-202020-303030-1009 [local group: CodexSandboxUsers] (ReadAndExecute, Synchronize). See README [WCU-ACL].';
+    const ctrl219 = createSerializedExtensionHostController({
+      browsersFor: () => ['chrome', 'edge'],
+      install: async () => { throw new Error(codexAclErr); },
+    });
+    await ctrl219.ensure({});
+
+    const probes219 = createHostDoctorProbes({
+      getDesired: () => ({ computerUseEnabled: true, browserEnabled: true, browserExtension: true, desktopTarget: 'quiet' }),
+      getBridgeDiag: () => ({ registeredToolCount: 26 }),
+      getConnection: () => ({}),
+      getSelectionPending: () => 0,
+      root: codexRoot,
+      runtime: { browserExtension: { storageRoot: codexRoot, secretFile: path.join(codexHostDir, 'secret'), stateFile: codexStateFile } },
+      getExtensionHostResult: () => ctrl219.getResult(),
+    });
+    const pipe219 = await probes219.extensionPipe();
+    assert.equal(pipe219.nativeHostIssue, 'acl-failed');
+    assert.equal(pipe219.aclRuleHint?.principal, 'local group: CodexSandboxUsers');
+    assert.equal(pipe219.aclRuleHint?.ruleSource, 'inherited');
+    assert.equal(pipe219.aclRuleHint?.rights, 'ReadAndExecute, Synchronize');
+    assert.equal(JSON.stringify(pipe219).includes('S-1-5-21-101010'), false, 'Probe output must never leak raw SID');
+
+    // Run Doctor WITH an lstat-only healthy storageAcl in probes (simulating non-reparse folder on Windows)
+    for (const locale of ['zh', 'en']) {
+      const rep219 = await runFourLayerDoctor({
+        desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },
+        extensionPipe: pipe219,
+        browserExtension: { enabled: true, connected: false },
+        targetProbe: { enabled: true, probed: false },
+        storageAcl: { checked: true, exists: true, ok: true, status: 'ok', healthy: true, code: 'OK', reparsePoint: false, issues: [] },
+      }, {
+        locale,
+      });
+      const l2 = rep219.layers.find((l) => l.id === 'extension_pipe');
+      assert.equal(l2.status, 'error', `lstat-ok storageAcl must NOT mask acl-failed (${locale})`);
+      assert.equal(l2.code, 'STORAGE_ACL_DENIED');
+      assert.equal(l2.askDshPromptKey, 'doctorAskDshAcl');
+      assert.equal(l2.facts.storageAcl?.ruleHint?.principal, 'local group: CodexSandboxUsers');
+      assert.match(l2.summary, locale === 'zh' ? /桥接注册/ : /bridge registration/i);
+      assert.match(l2.detail, /CodexSandboxUsers/);
+      assert.match(l2.detail, /com\.dsh\.computer_use/);
+      assert.match(l2.detail, /AppData/);
+      assert.match(l2.detail, /\[WCU-ACL\]/);
+      assert.equal(JSON.stringify(l2).includes('S-1-5-21-101010'), false, 'Layer 2 output must never leak raw SID');
+      assert.equal(JSON.stringify(l2).includes('issue-219-codex-acl'), false, 'Layer 2 output must never leak local paths');
+    }
+
+    // Production repair_native_host failure returns bilingual message/messageEn with CodexSandboxUsers & refreshes layers
+    // Also exercises doctorHttpInvalidate wiring (no ReferenceError on doctorHttpHandler)
+    let doctorHttpInvalidate = null;
+    let httpInvalidateCalls = 0;
+    const repair219 = createRepairNativeHostHandler({
+      getLatestSettings: () => ({ computerUseEnabled: true, browserEnabled: true, browserExtension: true }),
+      isExtensionSetupEnabled: () => true,
+      setupExtensionHost: (latest, opts) => ctrl219.forceSetup(latest, opts),
+      invalidateDoctorCache: (opts) => (probes219.invalidateCache?.(opts), doctorHttpInvalidate?.()),
+    });
+    const handler219 = createDoctorHttpHandler({
+      probes: {
+        desktopBackend: async () => ({ bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true }),
+        extensionPipe: () => probes219.extensionPipe(),
+        extensionConnection: async () => ({ enabled: true, connected: false }),
+        targetProbe: async () => ({ enabled: true, probed: false }),
+      },
+      fixHandlers: { repair_native_host: repair219 },
+      getLocale: () => 'en',
+    });
+    assert.equal(typeof handler219.invalidateCache, 'function', 'Doctor HTTP handler must expose invalidateCache()');
+    doctorHttpInvalidate = () => { httpInvalidateCalls += 1; handler219.invalidateCache?.(); };
+    const pluginSrc219 = await readFile(new URL('../mcp/dsh-plugin.mjs', import.meta.url), 'utf8');
+    assert.equal(pluginSrc219.includes('doctorHttpHandler'), false, 'mcp/dsh-plugin.mjs must never reference undeclared doctorHttpHandler');
+    assert.match(pluginSrc219, /repair_native_host:\s*createRepairNativeHostHandler\(\{[\s\S]{0,400}?doctorHttpInvalidate\?\.\(\)/, 'repair_native_host must wire doctorHttpInvalidate?.()');
+    const srv219 = http.createServer((req, res) => handler219(req, res));
+    await new Promise((resolve) => srv219.listen(0, '127.0.0.1', resolve));
+    const url219 = `http://127.0.0.1:${srv219.address().port}${DOCTOR_ROUTE}`;
+    try {
+      const fixRes = await fetch(url219, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+        body: JSON.stringify({ op: 'fix', action: 'repair_native_host', layer: 2 }),
+      });
+      const fixJson = await fixRes.json();
+      assert.equal(fixJson.ok, false);
+      assert.equal(fixJson.error, 'STORAGE_ACL_DENIED');
+      assert.ok(httpInvalidateCalls >= 1, 'repair_native_host must invalidate Doctor HTTP cache cleanly');
+      assert.match(String(fixJson.message || ''), /CodexSandboxUsers/);
+      assert.match(String(fixJson.messageEn || ''), /CodexSandboxUsers/);
+      assert.equal(JSON.stringify(fixJson).includes('S-1-5-21-101010'), false);
+      assert.equal(fixJson.layers.find((l) => l.id === 'extension_pipe')?.code, 'STORAGE_ACL_DENIED');
+    } finally {
+      await new Promise((resolve) => srv219.close(resolve));
+    }
+
+    // Unregistered native host (even with listening pipe & existing host files) must NOT report false-green OK!
+    const unregRoot = path.join(root, 'issue-219-unreg');
+    const unregHostDir = path.join(unregRoot, 'browser-host');
+    const unregStateFile = path.join(unregRoot, 'ext-state.json');
+    await mkdir(unregHostDir, { recursive: true });
+    await writeFile(path.join(unregHostDir, 'secret'), 's'.repeat(32));
+    await writeFile(path.join(unregHostDir, 'host-config.json'), '{}');
+    await writeFile(unregStateFile, JSON.stringify({ listener: { state: 'listening' }, browsers: [] }));
+    const unregProbes = createHostDoctorProbes({
+      getDesired: () => ({ computerUseEnabled: true, browserEnabled: true, browserExtension: true, desktopTarget: 'quiet' }),
+      getBridgeDiag: () => ({ registeredToolCount: 26 }),
+      getConnection: () => ({}),
+      getSelectionPending: () => 0,
+      root: unregRoot,
+      runtime: { browserExtension: { storageRoot: unregRoot, secretFile: path.join(unregHostDir, 'secret'), stateFile: unregStateFile } },
+      getExtensionHostResult: () => null,
+      getExtensionHostState: () => ({ registrations: { chrome: false, edge: false } }),
+      getInstalledBrowsers: () => ['chrome', 'edge'],
+    });
+    const unregPipe = await unregProbes.extensionPipe();
+    assert.equal(unregPipe.nativeHostRegistered, false, 'Missing HKCU registration in registrations map must mark nativeHostRegistered=false even when host files exist');
+    const unregRep = await runFourLayerDoctor({
+      desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },
+      extensionPipe: unregPipe,
+      browserExtension: { enabled: true, connected: false },
+      targetProbe: { enabled: true, probed: false },
+    }, { locale: 'zh' });
+    const unregL2 = unregRep.layers.find((l) => l.id === 'extension_pipe');
+    assert.equal(unregL2.status, 'error');
+    assert.equal(unregL2.code, 'NATIVE_HOST_NOT_REGISTERED');
+    assert.equal(unregL2.fix?.action, 'repair_native_host');
+  }
+
   console.log(JSON.stringify({
     passed: true,
     suite: 'v7-w5-doctor-honest-probes',
@@ -1077,6 +1222,7 @@ try {
     quickTroubleshootSummary: true,
     issue180AclReadOnlyDiagnostic: true,
     issue208SetupAclPropagation: true,
+    issue219CodexSandboxAclAndUnreg: true,
     honestTabAuthAndL3Linkage: true,
   }));
 } finally {

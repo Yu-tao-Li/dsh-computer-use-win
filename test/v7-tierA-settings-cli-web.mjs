@@ -979,7 +979,7 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
       'status-bar', 'settings-root',
       'presets-title', 'preset-active-tag', 'preset-grid', 'preset-preview',
       'doctor-title', 'doctor-summary', 'btn-copy-doctor', 'btn-doctor', 'btn-toggle-doctor',
-      'doctor-list', 'doctor-raw-summary', 'doctor-out',
+      'doctor-list', 'doctor-raw-wrap', 'doctor-raw-summary', 'doctor-out',
       'sec-caps-title', 'sec-caps-tag', 'sec-caps-grid',
       'browser-lane-title', 'browser-lane-rec', 'browser-lane-note', 'browser-fallback-summary', 'sec-browser-fallback',
       'sec-work-title', 'sec-work-grid',
@@ -1051,6 +1051,16 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
     };
 
     vm.runInNewContext(appJs.text, uiSandbox);
+    // Toggle before lastDoctor arrives must still immediately sync aria-expanded, button label, and visibility
+    const preToggleBtn = els.get('btn-toggle-doctor');
+    preToggleBtn.click();
+    assert.equal(preToggleBtn.getAttribute('aria-expanded'), 'false');
+    assert.equal(els.get('doctor-list').classList.contains('hidden'), true);
+    assert.equal(els.get('doctor-raw-wrap').classList.contains('hidden'), true);
+    preToggleBtn.click();
+    assert.equal(preToggleBtn.getAttribute('aria-expanded'), 'true');
+    assert.equal(els.get('doctor-list').classList.contains('hidden'), false);
+    assert.equal(els.get('doctor-raw-wrap').classList.contains('hidden'), false);
     await new Promise(r => setTimeout(r, 150));
 
     // 7A. ZH conditional rendering for old Node, missing helpers, missing optional extension host
@@ -1202,6 +1212,134 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
     await els.get('btn-save').listeners.get('click')();
     await els.get('btn-reset').listeners.get('click')();
     assert.equal(els.get('status-bar').textContent, 'Control settings reset to defaults. Restart your MCP client for all changes to take effect.');
+
+    // 7D. Issue #219: Standalone Doctor ACL parity (CodexSandboxUsers) + collapse hides raw JSON & syncs aria-expanded
+    const aclDoc = runStandaloneDoctor({
+      env: testEnv,
+      checkStorageAcl: () => {
+        const err = new Error('exit 1');
+        err.stderr = 'Use a private NTFS folder for DSH data. Check inherited Allow rule on root for S-1-5-21-444-555-666-1009 [local group: CodexSandboxUsers] (ReadAndExecute, Synchronize). See README [WCU-ACL].';
+        throw err;
+      },
+    });
+    assert.equal(aclDoc.ok, false, 'Standalone Doctor ok must be false when shared_extension_host fails ACL check');
+    const extAclCheck = aclDoc.checks.find(c => c.id === 'shared_extension_host');
+    assert.equal(extAclCheck.ok, false);
+    assert.equal(extAclCheck.code, 'STORAGE_ACL_DENIED');
+    assert.equal(extAclCheck.ruleHint?.principal, 'local group: CodexSandboxUsers');
+    assert.equal(extAclCheck.ruleHint?.ruleSource, 'inherited');
+    assert.equal(JSON.stringify(aclDoc).includes('S-1-5-21-444'), false, 'Standalone Doctor must never leak raw SID');
+    doctorOverride = aclDoc;
+    await els.get('btn-doctor').listeners.get('click')();
+    const enAclCard = cardAt(3);
+    assert.equal(enAclCard.badge.dataset.status, 'error');
+    assert.match(enAclCard.detail.textContent, /CodexSandboxUsers/);
+    assert.match(enAclCard.detail.textContent, /com\.dsh\.computer_use/);
+    assert.match(enAclCard.detail.textContent, /AppData/);
+    // Switch to ZH and verify localized diagnosis + collapse toggle hides doctor-raw-wrap & updates aria-expanded
+    els.get('btn-lang').click();
+    const zhAclCard = cardAt(3);
+    assert.match(zhAclCard.detail.textContent, /本地组 CodexSandboxUsers/);
+    assert.match(zhAclCard.detail.textContent, /com\.dsh\.computer_use/);
+    assert.match(zhAclCard.detail.textContent, /AppData/);
+    const rawWrap = els.get('doctor-raw-wrap');
+    const toggleBtn = els.get('btn-toggle-doctor');
+    if (toggleBtn) {
+      toggleBtn.click();
+      assert.equal(els.get('doctor-list').classList.contains('hidden'), true, 'Collapsing standalone doctor must hide doctor-list');
+      assert.equal(rawWrap.classList.contains('hidden'), true, 'Collapsing standalone doctor must hide doctor-raw-wrap');
+      assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false');
+      assert.equal(els.get('doctor-summary').dataset.status, 'error', 'Collapsed doctor-summary must preserve semantic error status');
+      toggleBtn.click();
+      assert.equal(els.get('doctor-list').classList.contains('hidden'), false, 'Expanding standalone doctor must show doctor-list');
+      assert.equal(rawWrap.classList.contains('hidden'), false, 'Expanding standalone doctor must show doctor-raw-wrap');
+      assert.equal(toggleBtn.getAttribute('aria-expanded'), 'true');
+    }
+
+    // 7E. Issue #219 red-team fixes:
+    //   - checkStorageAcl timeout/generic error -> STORAGE_ACL_CHECK_FAILED (never fake-green ok:true), rendered as warn
+    //   - non-reparse inspectRootAcl failure -> STORAGE_ACL_DENIED (never STORAGE_REPARSE_POINT_DENIED)
+    //   - owner principal & unresolvedSid note in describeDoctorCheck
+    const timeoutDoc = runStandaloneDoctor({
+      env: testEnv,
+      checkStorageAcl: () => {
+        const err = new Error('spawnSync powershell.exe ETIMEDOUT');
+        err.code = 'ETIMEDOUT';
+        err.killed = true;
+        throw err;
+      },
+    });
+    assert.equal(timeoutDoc.ok, false, 'ACL check timeout must NOT fake-green standalone doctor');
+    const timeoutCheck = timeoutDoc.checks.find(c => c.id === 'shared_extension_host');
+    assert.equal(timeoutCheck.ok, false);
+    assert.equal(timeoutCheck.code, 'STORAGE_ACL_CHECK_FAILED');
+    assert.equal(timeoutCheck.issue, 'acl-check-failed');
+
+    const nonReparseDoc = runStandaloneDoctor({
+      env: testEnv,
+      inspectRootAcl: () => ({
+        checked: true,
+        exists: true,
+        ok: false,
+        status: 'error',
+        healthy: false,
+        code: 'STORAGE_ACL_DENIED',
+        reparsePoint: false,
+        unresolvedRootReparsePoint: false,
+        reparseTargets: [],
+        issues: [{ target: 'root', reason: 'acl_unreadable', unresolvedRoot: true }],
+      }),
+    });
+    const nonReparseCheck = nonReparseDoc.checks.find(c => c.id === 'shared_extension_host');
+    assert.equal(nonReparseCheck.ok, false);
+    assert.equal(nonReparseCheck.code, 'STORAGE_ACL_DENIED', 'Non-reparse lstat error must NOT report STORAGE_REPARSE_POINT_DENIED');
+    assert.equal(nonReparseCheck.ruleHint, undefined, 'Non-reparse lstat error must NOT fabricate reparse_point ruleHint');
+
+    // Render timeout (warn), owner principal, and unresolvedSid hint in UI
+    doctorOverride = timeoutDoc;
+    await els.get('btn-doctor').listeners.get('click')();
+    const timeoutCard = cardAt(3);
+    assert.equal(timeoutCard.badge.dataset.status, 'warn', 'STORAGE_ACL_CHECK_FAILED should render as warn (never green ok)');
+    assert.match(timeoutCard.detail.textContent, /\[WCU-ACL\]/);
+    assert.equal(els.get('doctor-summary').dataset.status, 'warn');
+
+    doctorOverride = {
+      ok: false,
+      packageVersion: '0.7.1',
+      platform: 'win32',
+      checks: [
+        { id: 'node_runtime', ok: true, version: 'v24.0.0', required: '>=22' },
+        { id: 'native_helpers', ok: true, presentCount: 4, expectedCount: 4 },
+        { id: 'standalone_settings', ok: true, exists: true, version: 1 },
+        {
+          id: 'shared_extension_host',
+          ok: false,
+          status: 'acl_denied',
+          code: 'STORAGE_ACL_DENIED',
+          ruleHint: { kind: 'owner', target: 'root', principal: 'account SID', unresolvedSid: false },
+          error: 'untrusted owner',
+        },
+      ],
+    };
+    await els.get('btn-doctor').listeners.get('click')();
+    assert.match(cardAt(3).detail.textContent, /其他本机账户/);
+
+    doctorOverride = {
+      ...doctorOverride,
+      checks: [
+        ...doctorOverride.checks.slice(0, 3),
+        {
+          id: 'shared_extension_host',
+          ok: false,
+          status: 'acl_denied',
+          code: 'STORAGE_ACL_DENIED',
+          ruleHint: { kind: 'allow_rule', ruleSource: 'inherited', target: 'root', principal: 'unresolved SID', rights: 'ReadAndExecute', unresolvedSid: true },
+          error: 'unresolved sid',
+        },
+      ],
+    };
+    await els.get('btn-doctor').listeners.get('click')();
+    assert.match(cardAt(3).detail.textContent, /已删除或离线域账户/);
   } finally {
     srvUi.server.closeAllConnections?.();
     await srvUi.close();

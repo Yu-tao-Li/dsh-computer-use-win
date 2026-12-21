@@ -3031,6 +3031,159 @@ app.whenReady().then(async()=>{
     })()`);
     await until("!!document.querySelector('[data-wincu-settings]')");
   }
+  // Issue #219 + Doctor collapse button on warn/error reports, Step 2 ACL diagnosis,
+  // failed repair_native_host report refresh + EN/ZH message selection, and redacted copySummary.
+  {
+    const aclReportZh={
+      ok:true,overall:'error',
+      summaryCounts:{ok:1,warn:2,error:1},
+      layers:[
+        {index:1,id:'desktop_backend',status:'ok',healthy:true,code:'OK',summary:'桌面后端就绪（UIA 与截图正常）',detail:'bridge connected · 26 tools'},
+        {index:2,id:'extension_pipe',status:'error',healthy:false,code:'STORAGE_ACL_DENIED',
+          summary:'数据目录权限不满足私有要求，浏览器桥接注册（com.dsh.computer_use）被阻止',
+          detail:'检测到 root 存在继承 Allow 规则：本地组 CodexSandboxUsers（权限：ReadAndExecute, Synchronize），已拒绝注册 com.dsh.computer_use。请仅对 CUWin 数据目录移除该授权（勿修改 AppData 或用户目录等父目录权限），或改用私有 NTFS 目录，详见 README [WCU-ACL]（插件不会自动修改目录权限）。',
+          facts:{storageAcl:{code:'STORAGE_ACL_DENIED',ruleHint:{kind:'allow_rule',ruleSource:'inherited',target:'root',sid:'S-1-5-21-999-888-777-1009',principal:'local group: CodexSandboxUsers',rights:'ReadAndExecute, Synchronize',unresolvedSid:false}}},
+          fix:{action:'repair_native_host',labelKey:'doctorFixNativeHost'},
+          askDshPromptKey:'doctorAskDshAcl'},
+        {index:3,id:'extension_connection',status:'warn',healthy:false,code:'EXT_NOT_CONNECTED',summary:'扩展已安装但尚未连接',detail:'请先解决第 2 项桥接注册权限问题'},
+        {index:4,id:'target_probe',status:'warn',healthy:false,code:'NO_ACTIVE_TAB',summary:'暂无就绪的可操作网页标签页',detail:''}
+      ]
+    };
+    const warnReport={
+      ok:true,overall:'warn',
+      summaryCounts:{ok:2,warn:2,error:0},
+      layers:[
+        {index:1,id:'desktop_backend',status:'ok',healthy:true,code:'OK',summary:'桌面后端就绪',detail:''},
+        {index:2,id:'extension_pipe',status:'ok',healthy:true,code:'OK',summary:'扩展本地命名管道正常',detail:''},
+        {index:3,id:'extension_connection',status:'warn',healthy:false,code:'EXT_NOT_CONNECTED',summary:'扩展已安装但尚未连接',detail:'请打开安装了扩展的浏览器窗口后重新体检'},
+        {index:4,id:'target_probe',status:'warn',healthy:false,code:'NO_ACTIVE_TAB',summary:'暂无就绪的可操作网页标签页',detail:''}
+      ]
+    };
+    await evaluate(`(()=>{
+      window._i219OrigFetch=window.fakeFetch;
+      window._i219DoctorReport=${JSON.stringify(warnReport)};
+      window._i219FixResp={
+        ok:false,fixed:false,error:'STORAGE_ACL_DENIED',
+        message:'检测到 root 存在继承 Allow 规则：本地组 CodexSandboxUsers（已拒绝注册 com.dsh.computer_use）。',
+        messageEn:'Detected inherited Allow rule on root for local group CodexSandboxUsers (blocked registering com.dsh.computer_use).',
+        overall:'error',summaryCounts:{ok:1,warn:2,error:1},
+        layers:${JSON.stringify(aclReportZh.layers)}
+      };
+      window._i219Copied=[];
+      window._i219OrigClipboard=navigator.clipboard;
+      Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async t=>{window._i219Copied.push(String(t));}}});
+      window.fakeFetch=call=>{
+        if(call.url.startsWith('/dsh-computer-use-win/api/doctor')){
+          if(call.method==='POST')return {status:200,body:window._i219FixResp};
+          return {status:200,body:window._i219DoctorReport};
+        }
+        return window._i219OrigFetch(call);
+      };
+      window.renderPage('zh');
+      document.querySelector('[data-wincu-doctor-recheck]')?.click();
+    })()`);
+    await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor]')?.dataset.wincuDoctor==='warn'&&!!document.querySelector('[data-wincu-settings] [data-wincu-doctor-close]')");
+    // 1) Warn report shows collapse button, collapses to single-row warning bar, stays collapsed on refresh, and re-expands cleanly
+    const warnHeader=await evaluate(`(()=>{
+      const closeBtn=document.querySelector('[data-wincu-settings] [data-wincu-doctor-close]');
+      const tools=[...document.querySelectorAll('[data-wincu-settings] .wcu-doctor-card .wcu-doctor-tools button')];
+      return {
+        closeText:closeBtn?.textContent,
+        closeExpanded:closeBtn?.getAttribute('aria-expanded'),
+        nowrap:tools.every(b=>getComputedStyle(b).whiteSpace==='nowrap'),
+        count:tools.length
+      };
+    })()`);
+    assert.deepEqual(warnHeader,{closeText:'收起详情',closeExpanded:'true',nowrap:true,count:4},'Doctor card with warnings must show collapse button alongside tools');
+    await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-close]').click()");
+    await until("!!document.querySelector('[data-wincu-settings] [data-wincu-check-bar]')&&!document.querySelector('[data-wincu-settings] [data-wincu-doctor]')");
+    const collapsedWarn=await evaluate(`(()=>{
+      const bar=document.querySelector('[data-wincu-settings] [data-wincu-check-bar]');
+      return {
+        state:bar?.dataset.state,
+        summary:bar?.querySelector('.wcu-doctor-summary')?.textContent,
+        expandText:bar?.querySelector('[data-wincu-check-details]')?.textContent,
+        expandAria:bar?.querySelector('[data-wincu-check-details]')?.getAttribute('aria-expanded'),
+        hasDoctorAttr:bar?.hasAttribute('data-wincu-doctor')
+      };
+    })()`);
+    assert.equal(collapsedWarn.state,'warning');
+    assert.ok(collapsedWarn.summary.includes('2 正常 · 2 需注意 · 0 异常'),`Unexpected collapsed warning summary: ${collapsedWarn.summary}`);
+    assert.equal(collapsedWarn.expandText,'展开详情');
+    assert.equal(collapsedWarn.expandAria,'false');
+    assert.equal(collapsedWarn.hasDoctorAttr,false);
+    if(process.env.WCU_CAPTURE_DOCTOR_PREVIEW){
+      await evaluate("document.body.setAttribute('data-ds-dark-theme','');document.body.style.background='#1c1d20';document.documentElement.style.setProperty('--dsw-alias-bg-layer-1','#232324');document.documentElement.style.setProperty('--dsw-alias-bg-layer-2','#2c2c2e');document.documentElement.style.setProperty('--dsw-alias-label-primary','#f9fafb');document.querySelector('[data-wincu-settings] [data-wincu-check-bar]')?.scrollIntoView({block:'start'});window.scrollBy(0,-16);void 0");
+      await savePicture('doctor-warn-collapsed-dark.png');
+      await evaluate("document.body.removeAttribute('data-ds-dark-theme');document.body.style.background='#fff';document.documentElement.style.setProperty('--dsw-alias-bg-layer-1','#fff');document.documentElement.style.setProperty('--dsw-alias-bg-layer-2','#f5f5f7');document.documentElement.style.setProperty('--dsw-alias-label-primary','#202132');document.querySelector('[data-wincu-settings] [data-wincu-check-bar]')?.scrollIntoView({block:'start'});window.scrollBy(0,-16);void 0");
+      await savePicture('doctor-warn-collapsed-light.png');
+    }
+    // Refresh while collapsed keeps it collapsed when issues persist
+    await evaluate("window.fetchCalls=[];document.querySelector('[data-wincu-settings] [data-wincu-doctor-recheck]').click()");
+    await until("window.fetchCalls.some(c=>c.url.includes('/api/doctor?fresh=1')&&c.done)&&!document.querySelector('[data-wincu-settings] [data-wincu-doctor-recheck]')?.disabled");
+    assert.equal(await evaluate("!!document.querySelector('[data-wincu-settings] [data-wincu-check-bar]')&&!document.querySelector('[data-wincu-settings] [data-wincu-doctor]')"),true,'Refresh on collapsed warn bar must keep bar collapsed');
+    // Re-expand and verify narrow 559px fit
+    await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-check-details]').click()");
+    await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor]')?.dataset.wincuDoctor==='warn'");
+    await evaluate("document.getElementById('app').style.width='559px';void 0");
+    await new Promise(r=>setTimeout(r,80));
+    const narrowDoctor=await evaluate(`(()=>{
+      const c=document.querySelector('[data-wincu-settings] [data-wincu-doctor]');
+      return {fits:c.scrollWidth<=c.clientWidth+1,hasClose:!!c.querySelector('[data-wincu-doctor-close]')};
+    })()`);
+    assert.deepEqual(narrowDoctor,{fits:true,hasClose:true},'Expanded Doctor card with collapse button fits narrow 559px viewport');
+    await evaluate("document.getElementById('app').style.width='';void 0");
+
+    // 2) Step 2 STORAGE_ACL_DENIED: shows CodexSandboxUsers + doctorAskDshAcl + collapse to error bar + failed repair_native_host refreshes report & picks EN/ZH message + copySummary redacts raw SID
+    await evaluate(`(()=>{window._i219DoctorReport=${JSON.stringify(aclReportZh)};document.querySelector('[data-wincu-settings] [data-wincu-doctor-recheck]').click();})()`);
+    await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor]')?.dataset.wincuDoctor==='error'&&!!document.querySelector('[data-wincu-settings] [data-wincu-doctor-ask-dsh=extension_pipe]')");
+    const aclDom=await evaluate(`(()=>{
+      const l2=document.querySelector('[data-wincu-settings] [data-wincu-doctor-layer=extension_pipe]');
+      return {
+        status:l2?.dataset.status,
+        detail:l2?.querySelector('.wcu-doctor-detail')?.textContent||'',
+        hasFix:!!l2?.querySelector('[data-wincu-doctor-fix=repair_native_host]'),
+        hasAsk:!!l2?.querySelector('[data-wincu-doctor-ask-dsh=extension_pipe]'),
+        hasClose:!!document.querySelector('[data-wincu-settings] [data-wincu-doctor-close]')
+      };
+    })()`);
+    assert.equal(aclDom.status,'error');
+    assert.match(aclDom.detail,/CodexSandboxUsers/);
+    assert.match(aclDom.detail,/com\.dsh\.computer_use/);
+    assert.equal(aclDom.hasFix,true);
+    assert.equal(aclDom.hasAsk,true);
+    assert.equal(aclDom.hasClose,true);
+    if(process.env.WCU_CAPTURE_DOCTOR_PREVIEW){
+      await evaluate("document.body.setAttribute('data-ds-dark-theme','');document.body.style.background='#1c1d20';document.documentElement.style.setProperty('--dsw-alias-bg-layer-1','#232324');document.documentElement.style.setProperty('--dsw-alias-bg-layer-2','#2c2c2e');document.documentElement.style.setProperty('--dsw-alias-label-primary','#f9fafb');document.querySelector('[data-wincu-settings] [data-wincu-doctor]')?.scrollIntoView({block:'start'});window.scrollBy(0,-16);void 0");
+      await savePicture('doctor-acl-expanded-dark.png');
+      await evaluate("document.body.removeAttribute('data-ds-dark-theme');document.body.style.background='#fff';document.documentElement.style.setProperty('--dsw-alias-bg-layer-1','#fff');document.documentElement.style.setProperty('--dsw-alias-bg-layer-2','#f5f5f7');document.documentElement.style.setProperty('--dsw-alias-label-primary','#202132');document.querySelector('[data-wincu-settings] [data-wincu-doctor]')?.scrollIntoView({block:'start'});window.scrollBy(0,-16);void 0");
+      await savePicture('doctor-acl-expanded-light.png');
+    }
+    // Copy summary redacts raw SID while keeping allowlisted CodexSandboxUsers rule hint
+    await evaluate("window._i219Copied=[];document.querySelector('[data-wincu-settings] [data-wincu-doctor-copy-summary]').click()");
+    await until("window._i219Copied.length>0");
+    const copiedSummary=await evaluate("window._i219Copied[0]");
+    assert.match(copiedSummary,/STORAGE_ACL_DENIED/);
+    assert.match(copiedSummary,/local group: CodexSandboxUsers/);
+    assert.equal(copiedSummary.includes('S-1-5-21-999'),false,'copySummary must never leak raw SID');
+    // Failed repair_native_host (data.ok === false) refreshes layers AND selects messageEn in EN locale
+    await evaluate("window._i219FixResp={...window._i219FixResp,layers:window._i219FixResp.layers.map(l=>l.id==='extension_pipe'?{...l,detail:'UPDATED_AFTER_FAILED_FIX CodexSandboxUsers'}:l)};window.renderPage('en');void 0");
+    await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor-close]')?.textContent==='Hide details'");
+    await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-fix=repair_native_host]').click()");
+    await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor-error]')?.textContent.includes('Detected inherited Allow rule')");
+    assert.ok(await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-layer=extension_pipe] .wcu-doctor-detail').textContent.includes('UPDATED_AFTER_FAILED_FIX')"),'Failed repair_native_host must still refresh rendered report layers');
+    // Collapse error card -> shows error bar state in EN
+    await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-close]').click()");
+    await until("document.querySelector('[data-wincu-settings] [data-wincu-check-bar]')?.dataset.state==='error'");
+    // Restore cleanly
+    await evaluate(`(()=>{
+      window.fakeFetch=window._i219OrigFetch;
+      Object.defineProperty(navigator,'clipboard',{configurable:true,value:window._i219OrigClipboard});
+      delete window._i219OrigFetch;delete window._i219DoctorReport;delete window._i219FixResp;delete window._i219Copied;delete window._i219OrigClipboard;
+      window.renderPage('zh');
+    })()`);
+    await until("!!document.querySelector('[data-wincu-settings]')");
+  }
   if((process.env.WCU_SETTINGS_TEST_API||'modern')==='modern'){assert((await evaluate('window.remoteMutations'))>10);assert((await evaluate('window.acceptedViews'))>10);}
   // On the Plugins page DSH shows the name and a description right above the
   // card, so the card there shows its version and buttons only.

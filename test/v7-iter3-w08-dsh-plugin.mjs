@@ -1572,10 +1572,21 @@ try {
         },
       });
 
-      // ensure() failure keeps redacted acl-failed issue and stays retryable
+      // ensure() failure keeps redacted acl-failed issue + sanitized aclRuleHint and stays retryable
       await ctrl.ensure({ browsers: ['chrome'] });
       const aclRes = await Promise.resolve(ctrl.getResult());
-      assert.deepEqual(aclRes, { nativeHostIssue: 'acl-failed' });
+      assert.deepEqual(aclRes, {
+        nativeHostIssue: 'acl-failed',
+        aclRuleHint: {
+          kind: 'allow_rule',
+          ruleSource: 'inherited',
+          target: 'root',
+          sidMarker: '(Authenticated Users)',
+          principal: 'Authenticated Users',
+          rights: 'Modify, Synchronize',
+          unresolvedSid: false,
+        },
+      });
       assert.equal(JSON.stringify(aclRes).includes('S-1-5-11'), false, 'Controller summary must never leak SIDs');
       assert.equal(JSON.stringify(aclRes).includes('DeepSeekHarness'), false, 'Controller summary must never leak raw paths');
       assert.ok(warnings.some((w) => w.includes('setup failed')), 'ensure() still logs warning');
@@ -1586,10 +1597,70 @@ try {
       assert.equal(calls, 2, 'ensure() must remain retryable after ACL failure');
       assert.deepEqual(await Promise.resolve(ctrl.getResult()), { nativeHostIssue: 'reparse-point' });
 
-      // forceSetup() still rejects to caller while keeping redacted issue on getResult()
+      // forceSetup() still rejects to caller while keeping redacted issue + sanitized aclRuleHint on getResult()
       mode = 'acl';
       await assert.rejects(ctrl.forceSetup({ browsers: ['chrome'] }), /\[WCU-ACL\]/);
-      assert.deepEqual(await Promise.resolve(ctrl.getResult()), { nativeHostIssue: 'acl-failed' });
+      assert.deepEqual(await Promise.resolve(ctrl.getResult()), {
+        nativeHostIssue: 'acl-failed',
+        aclRuleHint: {
+          kind: 'allow_rule',
+          ruleSource: 'inherited',
+          target: 'root',
+          sidMarker: '(Authenticated Users)',
+          principal: 'Authenticated Users',
+          rights: 'Modify, Synchronize',
+          unresolvedSid: false,
+        },
+      });
+
+      // Issue #219: CodexSandboxUsers inherited local group preserves allowlisted principal without leaking raw S-1-5-21-* SID
+      const codexCtrl = createSerializedExtensionHostController({
+        browsersFor: (s) => s.browsers,
+        install: async () => {
+          throw new Error(
+            'Use a private NTFS folder for DSH data. Check inherited Allow rule on root for S-1-5-21-123456-789012-345678-1009 [local group: CodexSandboxUsers] (ReadAndExecute, Synchronize). See README [WCU-ACL].',
+          );
+        },
+      });
+      await codexCtrl.ensure({ browsers: ['chrome', 'edge'] });
+      const codexRes = await Promise.resolve(codexCtrl.getResult());
+      assert.deepEqual(codexRes, {
+        nativeHostIssue: 'acl-failed',
+        aclRuleHint: {
+          kind: 'allow_rule',
+          ruleSource: 'inherited',
+          target: 'root',
+          sidMarker: '[local group: CodexSandboxUsers]',
+          principal: 'local group: CodexSandboxUsers',
+          rights: 'ReadAndExecute, Synchronize',
+          unresolvedSid: false,
+        },
+      });
+      assert.equal(JSON.stringify(codexRes).includes('S-1-5-21-123456'), false, 'CodexSandboxUsers hint must never leak raw SID');
+
+      // Explicit nativeHostIssue errors must also preserve sanitized aclRuleHint (from error.aclRuleHint or error.message)
+      const explicitHintCtrl = createSerializedExtensionHostController({
+        browsersFor: (s) => s.browsers,
+        install: async () => {
+          const err = new Error('Explicit ACL error for S-1-5-21-999-888-777-1009');
+          err.nativeHostIssue = 'acl-failed';
+          err.aclRuleHint = {
+            kind: 'allow_rule',
+            ruleSource: 'inherited',
+            target: 'root',
+            sid: 'S-1-5-21-999-888-777-1009',
+            sidMarker: '[local group: CodexSandboxUsers]',
+            principal: 'local group: CodexSandboxUsers',
+            rights: 'ReadAndExecute, Synchronize',
+          };
+          throw err;
+        },
+      });
+      await explicitHintCtrl.ensure({ browsers: ['chrome'] });
+      const explicitHintRes = await Promise.resolve(explicitHintCtrl.getResult());
+      assert.equal(explicitHintRes?.nativeHostIssue, 'acl-failed');
+      assert.equal(explicitHintRes?.aclRuleHint?.principal, 'local group: CodexSandboxUsers');
+      assert.equal(JSON.stringify(explicitHintRes).includes('S-1-5-21-999'), false, 'Explicit aclRuleHint must stay stripped of raw SID');
 
       // Recovery via ensure() clears stale failure immediately
       mode = 'ok';
