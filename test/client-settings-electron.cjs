@@ -172,17 +172,17 @@ app.whenReady().then(async()=>{
   await evaluate("document.querySelector('[data-wincu-workflow-alias=\"月度报销\"]').click()");
   await until("!!document.querySelector('[data-wincu-workflow-alias-editor=\"月度报销\"] input')");
   await evaluate("const i=document.querySelector('[data-wincu-workflow-alias-editor=\"月度报销\"] input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,'报销, 差旅费');i.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-wincu-workflow-alias-save=\"月度报销\"]').click()");
-  await until("!document.querySelector('[data-wincu-workflow-alias-editor=\"月度报销\"]')&&document.querySelector('[data-wincu-workflow=\"月度报销\"]').textContent.includes('差旅费')");
+  await until("!document.querySelector('[data-wincu-workflow-alias-editor=\"月度报销\"]')&&document.querySelector('[data-wincu-workflow=\"月度报销\"]').textContent.includes('差旅费')&&!document.querySelector('[data-wincu-workflow-recheck=\"月度报销\"]')?.disabled");
   await evaluate("document.querySelector('[data-wincu-workflow-recheck=\"月度报销\"]').click()");
-  await until("!document.querySelector('[data-wincu-workflow-recheck-badge=\"月度报销\"]')");
+  await until("!document.querySelector('[data-wincu-workflow-recheck-badge=\"月度报销\"]')&&!document.querySelector('[data-wincu-workflow-toggle=\"月度报销\"]')?.disabled");
   await evaluate("document.querySelector('[data-wincu-workflow-toggle=\"月度报销\"]').click()");
-  await until("document.querySelector('[data-wincu-workflow=\"月度报销\"]').hasAttribute('data-off')");
+  await until("document.querySelector('[data-wincu-workflow=\"月度报销\"]').hasAttribute('data-off')&&!document.querySelector('[data-wincu-workflow-delete=\"月度报销\"]')?.disabled");
   await evaluate("window.wfConflictNext=true;document.querySelector('[data-wincu-workflow-delete=\"月度报销\"]').click()");
   await until("!!document.querySelector('[data-wincu-workflow-delete-yes=\"月度报销\"]')");
   assert.equal(await evaluate("window.wfPosts.some(p=>p.op==='workflow-delete')"),false,'First delete click only asks inline confirmation');
   // Trigger 409 conflict on frozen revision r4 -> error renders inside that specific row and forces re-confirm!
   await evaluate("document.querySelector('[data-wincu-workflow-delete-yes=\"月度报销\"]').click()");
-  await until("!!document.querySelector('[data-wincu-workflow-error=\"月度报销\"]')&&!document.querySelector('[data-wincu-workflow-delete-yes=\"月度报销\"]')");
+  await until("!!document.querySelector('[data-wincu-workflow-error=\"月度报销\"]')&&!document.querySelector('[data-wincu-workflow-delete-yes=\"月度报销\"]')&&!document.querySelector('[data-wincu-workflow-delete=\"月度报销\"]')?.disabled");
   assert.equal(await evaluate("window.wfPosts.at(-1).revision"),'r4','Delete confirm sent frozen revision r4');
   // Re-confirm with updated revision r5 -> deletes cleanly!
   await evaluate("document.querySelector('[data-wincu-workflow-delete=\"月度报销\"]').click()");
