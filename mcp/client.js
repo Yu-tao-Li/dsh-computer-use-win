@@ -2838,6 +2838,7 @@ window.__ModuleLoader__.load({
         setWslSnippetCopied(false);
         setRefreshSeq(n=>n+1);
       },[]);
+      const resetCopyFeedbackRef=React.useRef(resetCopyFeedback);resetCopyFeedbackRef.current=resetCopyFeedback;
       React.useEffect(()=>()=>{
         if(summaryCopyTimerRef.current)clearTimeout(summaryCopyTimerRef.current);
         if(wslCopyTimerRef.current)clearTimeout(wslCopyTimerRef.current);
@@ -2848,7 +2849,7 @@ window.__ModuleLoader__.load({
       const load=React.useCallback(async(fresh=false,keepClosed=false)=>{
         if(typeof fetch!=='function'){if(!initialReport)setLoadError('unsupported');return;}
         const seq=++doctorSeqRef.current;
-        setLoading(true);setFixError('');setGuidanceNote('');setPendingConfirmFix(null);resetCopyFeedback();
+        setLoading(true);setFixError('');setGuidanceNote('');setPendingConfirmFix(null);resetCopyFeedbackRef.current();
         try{
           const url=fresh?DOCTOR_ROUTE+'?fresh=1':DOCTOR_ROUTE;
           const {status,ok,data}=await requestJson(url,{headers:{'x-wcu-request':'1'},timeoutMs:15000});
@@ -2857,7 +2858,7 @@ window.__ModuleLoader__.load({
           if(ok&&data?.ok&&Array.isArray(data.layers)&&data.layers.length){
             setReport(data);
             setLoadError(false);
-            resetCopyFeedback();
+            resetCopyFeedbackRef.current();
             if(!compactRef.current&&!initialReport){
               const nextSeverity=doctorSeverity(data);
               if(nextSeverity==='ok'){
@@ -2879,7 +2880,7 @@ window.__ModuleLoader__.load({
         }finally{
           if(doctorSeqRef.current===seq)setLoading(false);
         }
-      },[initialReport,resetCopyFeedback]);
+      },[initialReport]);
       React.useEffect(()=>{
         if(initialReport)return;
         // Defer slightly so startup npm-update probe always runs first.
