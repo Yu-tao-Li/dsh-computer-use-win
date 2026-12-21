@@ -1281,6 +1281,7 @@ await test('doctor.mjs reports NODE_HOST_FALLBACK_ACTIVE (healthy: true) when No
     assert.equal(l2.status, 'ok');
     assert.equal(l2.healthy, true);
     assert.equal(l2.fix, null);
+    assert.equal(l2.askDshPromptKey, undefined);
     assert.equal(l2.facts.fallbackToNodeHost, true);
     assert.equal(l2.facts.fallbackMode, 'node-policy-blocked');
     assert.equal(l2.facts.nodeHostReady, true);
@@ -1378,6 +1379,7 @@ await test('doctor.mjs reports NODE_HOST_FALLBACK_ACTIVE (healthy: true) when No
   assert.equal(repBadSecret.layers[1].code, 'PIPE_SECRET_UNREADABLE');
   assert.equal(repBadSecret.layers[1].status, 'error');
   assert.equal(repBadSecret.layers[1].healthy, false);
+  assert.equal(repBadSecret.layers[1].askDshPromptKey, 'doctorAskDshPipeSecret');
 
   const repBadListener = await runFourLayerDoctor(
     {
@@ -1400,6 +1402,7 @@ await test('doctor.mjs reports NODE_HOST_FALLBACK_ACTIVE (healthy: true) when No
   assert.equal(repBadListener.layers[1].code, 'PIPE_LISTENER_ERROR');
   assert.equal(repBadListener.layers[1].status, 'error');
   assert.equal(repBadListener.layers[1].healthy, false);
+  assert.equal(repBadListener.layers[1].askDshPromptKey, 'doctorAskDshPipe');
 
   // 6. Layer 4 idle no-tab stays ok (fix: null) even when L3 is disconnected, with channel-aware detail;
   //    active browser task with 0 tabs still honestly warns.
@@ -1476,6 +1479,7 @@ await test('doctor.mjs reports NODE_HOST_FALLBACK_ACTIVE (healthy: true) when No
     assert.equal(activeMissing.layers[3].status, 'warn');
     assert.equal(activeMissing.layers[3].healthy, false);
     assert.equal(activeMissing.layers[3].fix?.action, 'probe_target_page');
+    assert.equal(activeMissing.layers[3].askDshPromptKey, 'doctorAskDshTab');
     assert.deepEqual(activeMissing.summaryCounts, { ok: 3, warn: 1, error: 0 });
     assert.equal(activeMissing.overall, 'warn');
   }

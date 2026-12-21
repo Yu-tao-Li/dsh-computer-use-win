@@ -1410,14 +1410,17 @@ window.__ModuleLoader__.load({
     // A link that copies a sentence to send to DSH (the test-case example);
     // hovering shows the sentence. Without clipboard access it copies through
     // a hidden text box.
-    function CopyLink({text,label,t,...props}){
+    function CopyLink({text,label,t,resetKey,...props}){
       const [done,setDone]=React.useState(false);
+      const copyGenRef=React.useRef(0);
+      React.useEffect(()=>{copyGenRef.current++;setDone(false);},[text,resetKey]);
       React.useEffect(()=>{if(!done)return;const timer=setTimeout(()=>setDone(false),1500);return ()=>clearTimeout(timer);},[done]);
       const copy=async()=>{
+        const gen=copyGenRef.current;
         let ok=true;
         try{await navigator.clipboard.writeText(text);}
         catch{const area=document.createElement('textarea');area.value=text;area.setAttribute('readonly','');area.style.position='fixed';area.style.opacity='0';document.body.appendChild(area);area.select();ok=document.execCommand('copy');area.remove();}
-        setDone(ok);
+        if(copyGenRef.current===gen)setDone(ok);
       };
       return h('button',{type:'button',title:text,onClick:copy,...props},t(done?'copied':label));
     }
@@ -2783,6 +2786,26 @@ window.__ModuleLoader__.load({
     // Shared 4-layer Doctor diagnostic dashboard (Settings page & /wincu doctor).
     const DOCTOR_LAYER_LABEL_KEYS={desktop_backend:'doctorLayer1',extension_pipe:'doctorLayer2',extension_connection:'doctorLayer3',target_probe:'doctorLayer4'};
     const DOCTOR_STATUS_META={ok:{icon:'✓',key:'doctorStatusOk'},warn:{icon:'!',key:'doctorStatusWarn'},error:{icon:'×',key:'doctorStatusError'}};
+    const DOCTOR_ASK_DSH_PROMPT_KEYS=Object.freeze({
+      doctorAskDshUipi:true,
+      doctorAskDshPipe:true,
+      doctorAskDshAcl:true,
+      doctorAskDshDesktopRuntime:true,
+      doctorAskDshDesktopBackend:true,
+      doctorAskDshVmSetup:true,
+      doctorAskDshReparse:true,
+      doctorAskDshPipeSecret:true,
+      doctorAskDshExt:true,
+      doctorAskDshExtBlockedAcl:true,
+      doctorAskDshExtBlockedReparse:true,
+      doctorAskDshExtBlockedPipe:true,
+      doctorAskDshTab:true,
+      doctorAskDshTabBlockedAcl:true,
+      doctorAskDshTabBlockedReparse:true,
+      doctorAskDshTabBlockedPipe:true,
+      doctorAskDshTabBlockedExt:true,
+      doctorAskDshProbeFailed:true
+    });
     function DoctorPanel({t,configKey,desktopEnabled,connectionText,connectionState,preferredBrowser,browserApp,onRecheck,onOpenExtensionGuide,onOpenStore,initialReport=null,compact=false,liveExtensionActions=false}){
       const [report,setReport]=React.useState(initialReport);
       const [loading,setLoading]=React.useState(false);
@@ -2794,21 +2817,37 @@ window.__ModuleLoader__.load({
       const [extActionKind,setExtActionKind]=React.useState('');
       const [summaryCopied,setSummaryCopied]=React.useState(false);
       const [wslSnippetCopied,setWslSnippetCopied]=React.useState(false);
+      const [refreshSeq,setRefreshSeq]=React.useState(0);
       const [panelOpenPref,setPanelOpenPref]=React.useState(compact||initialReport?'open':null);
       const [showAll,setShowAll]=React.useState(Boolean(compact||initialReport));
       const doctorSeqRef=React.useRef(0);
+      const copyFeedbackGenRef=React.useRef(0);
+      const summaryCopyTimerRef=React.useRef(null);
+      const wslCopyTimerRef=React.useRef(null);
       const compactRef=React.useRef(compact);compactRef.current=compact;
       const panelOpenPrefRef=React.useRef(panelOpenPref);panelOpenPrefRef.current=panelOpenPref;
       const collapsedSeverityRef=React.useRef(null);
       const reportRef=React.useRef(report);reportRef.current=report;
       const prevConfigKeyRef=React.useRef(configKey);
+      const resetCopyFeedback=React.useCallback(()=>{
+        copyFeedbackGenRef.current++;
+        if(summaryCopyTimerRef.current){clearTimeout(summaryCopyTimerRef.current);summaryCopyTimerRef.current=null;}
+        if(wslCopyTimerRef.current){clearTimeout(wslCopyTimerRef.current);wslCopyTimerRef.current=null;}
+        setSummaryCopied(false);
+        setWslSnippetCopied(false);
+        setRefreshSeq(n=>n+1);
+      },[]);
+      React.useEffect(()=>()=>{
+        if(summaryCopyTimerRef.current)clearTimeout(summaryCopyTimerRef.current);
+        if(wslCopyTimerRef.current)clearTimeout(wslCopyTimerRef.current);
+      },[]);
       const isDoctorLayerIssue=l=>Boolean(l&&(l.status==='error'||(l.status!=='ok'&&l.status!=='info'&&l.healthy!==true)));
       const hasDoctorIssues=data=>Boolean(data&&Array.isArray(data.layers)&&((data.overall&&data.overall!=='ok'&&data.overall!=='info')||data.layers.some(isDoctorLayerIssue)||(data.wsl2?.applicable===true&&isDoctorLayerIssue(data.wsl2))));
       const doctorSeverity=data=>!hasDoctorIssues(data)?'ok':((data.overall==='error'||(Array.isArray(data.layers)&&data.layers.some(l=>l&&l.status==='error'))||data.wsl2?.status==='error')?'error':'warn');
       const load=React.useCallback(async(fresh=false,keepClosed=false)=>{
         if(typeof fetch!=='function'){if(!initialReport)setLoadError('unsupported');return;}
         const seq=++doctorSeqRef.current;
-        setLoading(true);setFixError('');setGuidanceNote('');setPendingConfirmFix(null);
+        setLoading(true);setFixError('');setGuidanceNote('');setPendingConfirmFix(null);resetCopyFeedback();
         try{
           const url=fresh?DOCTOR_ROUTE+'?fresh=1':DOCTOR_ROUTE;
           const {status,ok,data}=await requestJson(url,{headers:{'x-wcu-request':'1'},timeoutMs:15000});
@@ -2817,6 +2856,7 @@ window.__ModuleLoader__.load({
           if(ok&&data?.ok&&Array.isArray(data.layers)&&data.layers.length){
             setReport(data);
             setLoadError(false);
+            resetCopyFeedback();
             if(!compactRef.current&&!initialReport){
               const nextSeverity=doctorSeverity(data);
               if(nextSeverity==='ok'){
@@ -2838,7 +2878,7 @@ window.__ModuleLoader__.load({
         }finally{
           if(doctorSeqRef.current===seq)setLoading(false);
         }
-      },[initialReport]);
+      },[initialReport,resetCopyFeedback]);
       React.useEffect(()=>{
         if(initialReport)return;
         // Defer slightly so startup npm-update probe always runs first.
@@ -2896,6 +2936,7 @@ window.__ModuleLoader__.load({
       const recheck=()=>{
         if(loading||fixing)return;
         setPendingConfirmFix(null);
+        resetCopyFeedback();
         onRecheck?.();
         void load(true,panelOpenPref!=='open'&&!hasDoctorIssues(report));
       };
@@ -3134,6 +3175,7 @@ window.__ModuleLoader__.load({
           const pickMsg=obj=>String((isEnUi?(obj?.messageEn||obj?.message):(obj?.message||obj?.messageEn))||obj?.guidance||'').trim();
           if(Array.isArray(data?.layers)&&data.layers.length){
             setReport(data);
+            resetCopyFeedback();
             if(ok&&data.ok&&!compact&&!initialReport&&!hasDoctorIssues(data)){panelOpenPrefRef.current='open';setPanelOpenPref('open');setShowAll(false);}
           }
           if(ok&&data?.ok){
@@ -3165,23 +3207,28 @@ window.__ModuleLoader__.load({
         void runFix(layer,fix);
       };
       const copySummary=async()=>{
+        const gen=copyFeedbackGenRef.current;
         const ok=await copyPlainText(buildTroubleshootSummary({doctorReport:report}));
-        if(ok){setSummaryCopied(true);setTimeout(()=>setSummaryCopied(false),1800);}
+        if(ok&&copyFeedbackGenRef.current===gen){
+          if(summaryCopyTimerRef.current)clearTimeout(summaryCopyTimerRef.current);
+          setSummaryCopied(true);
+          summaryCopyTimerRef.current=setTimeout(()=>{summaryCopyTimerRef.current=null;setSummaryCopied(false);},1800);
+        }
       };
       const copyWslConfig=async()=>{
         if(!wsl2Snippet)return;
+        const gen=copyFeedbackGenRef.current;
         const ok=await copyPlainText(wsl2Snippet);
-        if(ok){setWslSnippetCopied(true);setTimeout(()=>setWslSnippetCopied(false),1800);}
+        if(ok&&copyFeedbackGenRef.current===gen){
+          if(wslCopyTimerRef.current)clearTimeout(wslCopyTimerRef.current);
+          setWslSnippetCopied(true);
+          wslCopyTimerRef.current=setTimeout(()=>{wslCopyTimerRef.current=null;setWslSnippetCopied(false);},1800);
+        }
       };
       const summaryText=!reportHasIssues
         ?checkedSummary
         :issueSummaryText;
-      const askPromptFor=key=>{
-        if(key==='doctorAskDshUipi')return t('doctorAskDshUipi');
-        if(key==='doctorAskDshPipe')return t('doctorAskDshPipe');
-        if(key==='doctorAskDshAcl')return t('doctorAskDshAcl');
-        return '';
-      };
+      const askPromptFor=key=>(typeof key==='string'&&Object.prototype.hasOwnProperty.call(DOCTOR_ASK_DSH_PROMPT_KEYS,key)?(t(key)||''):'');
       const fixLabelFor=labelKey=>{
         const known={doctorRestoreControlDir:1,doctorRestartBridge:1,doctorFixNativeHost:1,doctorResetStorageAcl:1,doctorRegisterCustom:1,doctorOpenExtGuide:1,doctorOpenStore:1,doctorUpgradeExt:1,doctorEvictDeadBrowser:1,doctorProbeTarget:1};
         return known[labelKey]?t(labelKey):t('doctorFixBtn');
@@ -3239,7 +3286,7 @@ window.__ModuleLoader__.load({
                 h('span',{className:'wcu-doctor-name'},t(DOCTOR_LAYER_LABEL_KEYS[layer.id]||'doctorLayer1')),
                 h('div',{className:'wcu-doctor-layer-actions'},
                   ...orderedFixes.map(fixItem=>h('button',{key:fixItem.action,type:'button',className:'wcu-small','data-wincu-doctor-fix':fixItem.action,'aria-expanded':fixItem.requiresConfirm?(activeConfirmFix?.action===fixItem.action?'true':'false'):undefined,disabled:Boolean(fixing)||loading,onClick:()=>{requestFix(layer,fixItem);}},fixing===fixItem.action?t('doctorFixing'):fixLabelFor(fixItem.labelKey))),
-                  askPrompt&&h(CopyLink,{text:askPrompt,label:'doctorAskDshBtn',t,className:'wcu-small','data-wincu-doctor-ask-dsh':layer.id}))),
+                  askPrompt&&h(CopyLink,{text:askPrompt,label:'doctorAskDshBtn',t,resetKey:refreshSeq,className:'wcu-small','data-wincu-doctor-ask-dsh':layer.id}))),
               h('p',{className:'wcu-doctor-detail',title:detailText||undefined},detailText),
               activeConfirmFix&&h('div',{className:'wcu-doctor-confirm-box','data-wincu-doctor-confirm-box':activeConfirmFix.action,role:'group'},
                 h('p',{className:'wcu-doctor-confirm-text'},confirmTextFor(activeConfirmFix.confirmKey)),
