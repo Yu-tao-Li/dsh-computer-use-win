@@ -15,8 +15,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { SETTINGS_SCHEMA, STOP_SHORTCUT_PATTERN } from './settings-schema.mjs';
 import { SENSITIVE_FIELD, describeArgs, makeRedactor } from './redact-core.mjs';
+import { parseSanitizedAclRuleHint, sanitizeAclRuleHint } from './acl-hint.mjs';
 
-export { describeArgs, makeRedactor };
+export { describeArgs, makeRedactor, parseSanitizedAclRuleHint, sanitizeAclRuleHint };
 
 export const ISSUE_URL = 'https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new';
 export const DIAGNOSTICS_ROUTE = '/dsh-computer-use-win/api/diagnostics';
@@ -53,6 +54,7 @@ const EXT_HOST_REASONS = new Set([
 ]);
 const EXT_LISTENER_STATES = new Set(['starting', 'listening', 'connected', 'retrying', 'error']);
 const EXT_LISTENER_ROLES = new Set(['primary', 'secondary']);
+const EXT_LISTENER_REASONS = new Set(['storage_untrusted']);
 const EXT_PIPE_ACL_STATUSES = new Set(['updated', 'already_allowed', 'already_standard', 'degraded']);
 const EXT_PIPE_ACL_CODE_RE = /^[a-z_]+(?::\d{1,5})?$/;
 const EXT_HANDSHAKE_REASONS = new Set(['hello_timeout', 'hello_invalid', 'secret_unreadable', 'auth_denied', 'policy_unsupported']);
@@ -348,14 +350,22 @@ export function sanitizeBrowserExtensionDiagnostics(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const out = {};
   if (EXT_NATIVE_HOST_ISSUES.has(raw.nativeHostIssue)) out.nativeHostIssue = raw.nativeHostIssue;
+  const topAclRuleHint = sanitizeAclRuleHint(raw.aclRuleHint, { includeRawSid: false });
+  if (topAclRuleHint) out.aclRuleHint = topAclRuleHint;
   if (EXT_LISTENER_STATES.has(raw.listener?.state)) {
     const listener = { state: raw.listener.state };
     if (EXT_LISTENER_ROLES.has(raw.listener.role)) listener.role = raw.listener.role;
+    if (EXT_LISTENER_REASONS.has(raw.listener.reason)) listener.reason = raw.listener.reason;
     if (typeof raw.listener.errorCode === 'string' && EXT_ERROR_CODES.has(raw.listener.errorCode)) listener.errorCode = raw.listener.errorCode;
     if (EXT_PIPE_ACL_STATUSES.has(raw.listener.pipeAclStatus)) listener.pipeAclStatus = raw.listener.pipeAclStatus;
     if (typeof raw.listener.pipeAclCode === 'string' && EXT_PIPE_ACL_CODE_RE.test(raw.listener.pipeAclCode)) listener.pipeAclCode = raw.listener.pipeAclCode;
     if (typeof raw.listener.serverElevated === 'boolean') listener.serverElevated = raw.listener.serverElevated;
     if (typeof raw.listener.at === 'string' && EXT_ISO_TIME.test(raw.listener.at)) listener.at = raw.listener.at;
+    if (listener.reason === 'storage_untrusted') {
+      const listenerHint = sanitizeAclRuleHint(raw.listener.aclRuleHint, { includeRawSid: false })
+        ?? parseSanitizedAclRuleHint(raw.listener.message, { includeRawSid: false });
+      if (listenerHint) listener.aclRuleHint = listenerHint;
+    }
     out.listener = listener;
   }
   if (EXT_HANDSHAKE_REASONS.has(raw.lastHandshakeError?.reason)) {
@@ -407,9 +417,11 @@ export function sanitizeBrowserExtensionDiagnostics(raw) {
   return out;
 }
 
-export function browserExtensionDiagnostics({ hostDir, stateFile, nativeHostIssue, now = Date.now() } = {}) {
+export function browserExtensionDiagnostics({ hostDir, stateFile, nativeHostIssue, aclRuleHint, now = Date.now() } = {}) {
   const out = {};
   if (EXT_NATIVE_HOST_ISSUES.has(nativeHostIssue)) out.nativeHostIssue = nativeHostIssue;
+  const safeHint = sanitizeAclRuleHint(aclRuleHint, { includeRawSid: false });
+  if (safeHint) out.aclRuleHint = safeHint;
   if (typeof stateFile === 'string' && stateFile) {
     const rawState = readRegularText(stateFile);
     if (rawState !== null) {

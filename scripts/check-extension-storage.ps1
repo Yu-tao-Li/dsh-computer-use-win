@@ -43,6 +43,47 @@ $wellKnownSidNames = @{
   'S-1-5-32-546' = 'BUILTIN\Guests'
 }
 
+$knownPublicLocalGroups = @{
+  'CodexSandboxUsers' = 'CodexSandboxUsers'
+}
+
+function Resolve-LocalGroupTag {
+  param(
+    [Security.Principal.SecurityIdentifier]$SidObj,
+    [string]$NtAccountValue
+  )
+  # Only classify local machine groups (never domain groups/users) using ADSI + strict
+  # binary objectSid verification so no custom group name or username leaks and no csc.exe compiles.
+  if ([string]::IsNullOrEmpty($NtAccountValue) -or -not $NtAccountValue.Contains('\')) { return $null }
+  $parts = $NtAccountValue.Split('\', 2)
+  $domain = $parts[0]
+  $name = $parts[1]
+  if ([string]::IsNullOrEmpty($name) -or -not [string]::Equals($domain, $env:COMPUTERNAME, [StringComparison]::OrdinalIgnoreCase)) {
+    return $null
+  }
+  try {
+    $expectedBytes = New-Object byte[] $SidObj.BinaryLength
+    $SidObj.GetBinaryForm($expectedBytes, 0)
+    $adsi = [ADSI]("WinNT://$env:COMPUTERNAME/$name,group")
+    if ($null -eq $adsi -or $adsi.SchemaClassName -ne 'Group') { return $null }
+    $rawSidProp = $adsi.Properties['objectSid']
+    if ($null -eq $rawSidProp -or $null -eq $rawSidProp.Value) { return $null }
+    $actualBytes = [byte[]]$rawSidProp.Value
+    if ($actualBytes.Length -ne $expectedBytes.Length) { return $null }
+    for ($i = 0; $i -lt $expectedBytes.Length; $i++) {
+      if ($actualBytes[$i] -ne $expectedBytes[$i]) { return $null }
+    }
+    foreach ($knownKey in $knownPublicLocalGroups.Keys) {
+      if ([string]::Equals($name, $knownKey, [StringComparison]::OrdinalIgnoreCase)) {
+        return "[local group: $($knownPublicLocalGroups[$knownKey])]"
+      }
+    }
+    return '[local group SID]'
+  } catch {
+    return $null
+  }
+}
+
 function Format-UntrustedSid {
   param([string]$SidValue)
   if ($wellKnownSidNames.ContainsKey($SidValue)) {
@@ -50,7 +91,11 @@ function Format-UntrustedSid {
   }
   try {
     $sidObj = New-Object Security.Principal.SecurityIdentifier($SidValue)
-    [void]$sidObj.Translate([Security.Principal.NTAccount])
+    $ntAccount = $sidObj.Translate([Security.Principal.NTAccount])
+    $localGroupTag = Resolve-LocalGroupTag -SidObj $sidObj -NtAccountValue $ntAccount.Value
+    if ($localGroupTag) {
+      return "$SidValue $localGroupTag"
+    }
     # Omit third-party NTAccount names so error strings flowing to logs never leak another local/domain username.
     return "$SidValue [account SID]"
   } catch [Security.Principal.IdentityNotMappedException] {

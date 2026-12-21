@@ -808,6 +808,66 @@ Write-Output 'ITER4_W05_CLIPBOARD_OK'
     assert.equal(usersRes.ok, false, 'BUILTIN\\Users ACE must be rejected');
     assert.match(usersRes.stderr, /S-1-5-32-545 \(BUILTIN\\Users\)/);
 
+    // Issue #219: check-extension-storage.ps1 must stay zero-csc (no Add-Type -TypeDefinition),
+    // never leak third-party local usernames (RID 501 Guest -> [account SID]), and classify
+    // public local sandbox group CodexSandboxUsers when present on the host.
+    const aclPsText = aclPsRaw.toString('utf8');
+    assert.equal(/Add-Type\b[^\r\n]*-TypeDefinition/i.test(aclPsText), false, 'check-extension-storage.ps1 must not invoke Add-Type -TypeDefinition (csc.exe)');
+    const guestInfo = execFileSync(
+      powershell,
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        [
+          '$cur = [Security.Principal.WindowsIdentity]::GetCurrent()',
+          '$domSid = $cur.User.AccountDomainSid',
+          '$cur.Dispose()',
+          'if ($null -eq $domSid) { exit 0 }',
+          '$guestSid = "$($domSid.Value)-501"',
+          'try { $nt = ([Security.Principal.SecurityIdentifier]$guestSid).Translate([Security.Principal.NTAccount]).Value } catch { $nt = "" }',
+          '@{ sid = $guestSid; nt = $nt } | ConvertTo-Json -Compress',
+        ].join('; '),
+      ],
+      { windowsHide: true, encoding: 'utf8' }
+    ).trim();
+    if (guestInfo) {
+      const { sid: guestSid, nt: guestNt } = JSON.parse(guestInfo);
+      if (guestSid && guestNt && guestNt.includes('\\')) {
+        const guestName = guestNt.split('\\')[1];
+        const guestParent = path.join(root, 'guest-rx-parent');
+        const guestChild = path.join(guestParent, 'dsh-computer-use-win');
+        mkdirSync(guestChild, { recursive: true });
+        makePrivateTemp(guestParent);
+        execFileSync('icacls.exe', [guestParent, '/grant', `*${guestSid}:(OI)(CI)(RX)`], { windowsHide: true });
+        const guestRes = runAclCheck(guestChild);
+        assert.equal(guestRes.ok, false, 'Inherited RX for local account RID 501 must fail closed');
+        assert.match(guestRes.stderr, /Check inherited Allow rule on root for S-1-5-21-[0-9-]+-501 \[account SID\] \(ReadAndExecute, Synchronize\)/i);
+        assert.equal(guestRes.stderr.includes(guestName), false, 'Third-party local username must never leak into ACL stderr');
+      }
+    }
+    const codexSid = execFileSync(
+      powershell,
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'try { ([Security.Principal.NTAccount]"CodexSandboxUsers").Translate([Security.Principal.SecurityIdentifier]).Value } catch { "" }',
+      ],
+      { windowsHide: true, encoding: 'utf8' }
+    ).trim();
+    if (codexSid && /^S-1-5-21-[0-9-]+$/.test(codexSid)) {
+      const codexParent = path.join(root, 'codex-rx-parent');
+      const codexChild = path.join(codexParent, 'dsh-computer-use-win');
+      mkdirSync(codexChild, { recursive: true });
+      makePrivateTemp(codexParent);
+      execFileSync('icacls.exe', [codexParent, '/grant', `*${codexSid}:(OI)(CI)(RX)`], { windowsHide: true });
+      const codexRes = runAclCheck(codexChild);
+      assert.equal(codexRes.ok, false, 'Inherited CodexSandboxUsers RX must remain rejected');
+      assert.ok(codexRes.stderr.includes(`${codexSid} [local group: CodexSandboxUsers]`), `Expected CodexSandboxUsers local group tag, got: ${codexRes.stderr}`);
+      assert.match(codexRes.stderr, /Check inherited Allow rule on root/i);
+    }
+
     // 4d. End-to-end installExtensionHost (localAppData === undefined) exercises check-extension-storage.ps1 -Root path.resolve(paths.base)
     const prevDshHome = process.env.DSH_HOME;
     const prevLocalAppData = process.env.LOCALAPPDATA;

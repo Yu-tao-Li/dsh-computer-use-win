@@ -60,7 +60,7 @@ export const SHELL_HTML = `<!doctype html>
           <div class="wcu-doctor-tools">
             <button id="btn-copy-doctor" type="button" class="wcu-btn wcu-btn-sm">复制诊断信息</button>
             <button id="btn-doctor" type="button" class="wcu-btn wcu-btn-sm">重新检查</button>
-            <button id="btn-toggle-doctor" type="button" class="wcu-btn wcu-btn-sm">收起</button>
+            <button id="btn-toggle-doctor" type="button" class="wcu-btn wcu-btn-sm" aria-expanded="true">收起</button>
           </div>
         </div>
         <div id="doctor-list" class="wcu-doctor-list"></div>
@@ -307,7 +307,11 @@ body{
 
 /* Doctor Panel */
 .wcu-doctor-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.wcu-doctor-summary{font-size:12.5px;color:var(--wcu-muted)}
+.wcu-doctor-summary{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--wcu-muted)}
+.wcu-doctor-summary[data-status]::before{content:'';width:8px;height:8px;border-radius:999px;flex:none;background:currentColor}
+.wcu-doctor-summary[data-status="ok"]{color:var(--wcu-ok)}
+.wcu-doctor-summary[data-status="warn"]{color:var(--wcu-warn)}
+.wcu-doctor-summary[data-status="error"]{color:var(--wcu-err)}
 .wcu-doctor-tools{display:inline-flex;align-items:center;gap:6px;margin-left:auto;flex-wrap:wrap}
 .wcu-doctor-list{display:flex;flex-direction:column;gap:8px;margin-top:10px}
 .wcu-doctor-layer{
@@ -1424,6 +1428,67 @@ export const SHELL_JS = `(() => {
         : (displayHarnessLabel() + ' · ' + (c.exists ? '使用已保存设置' : '使用默认设置'));
     }
     if (c.id === 'shared_extension_host') {
+      if (c.code === 'STORAGE_REPARSE_POINT_DENIED') {
+        const target = c.ruleHint && c.ruleHint.target ? c.ruleHint.target : 'root';
+        return lang === 'en'
+          ? ('Browser bridge registration (com.dsh.computer_use) blocked: symlink or junction (reparse point) detected on ' + target + '. Use a real private NTFS folder (see README [WCU-ACL]; ACLs are never auto-modified).')
+          : ('浏览器桥接注册（com.dsh.computer_use）被阻止：检测到 ' + target + ' 为符号链接或目录联接（Reparse Point），请改用真实私有 NTFS 目录（详见 README [WCU-ACL]，插件不会自动修改目录权限）。');
+      }
+      if (c.code === 'STORAGE_ACL_CHECK_FAILED') {
+        return lang === 'en'
+          ? ('Private NTFS permission check for the extension data folder could not complete (' + (c.error || 'timed out or failed') + '). Inspect with icacls in PowerShell/cmd or retry; see README [WCU-ACL].')
+          : ('扩展数据目录的私有 NTFS 权限检查未能完成（' + (c.error || '执行超时或出错') + '），请在 PowerShell/cmd 中用 icacls 核对或重试，详见 README [WCU-ACL]。');
+      }
+      if (c.code === 'STORAGE_ACL_DENIED') {
+        const hint = c.ruleHint && typeof c.ruleHint === 'object' ? c.ruleHint : null;
+        const formatAclPrincipal = (h) => {
+          const p = (h && h.principal) || '';
+          if ((h && h.unresolvedSid) || p === 'unresolved SID') {
+            return lang === 'en'
+              ? 'an unresolved account SID (may be a deleted or offline domain account; inspect with icacls first)'
+              : '未解析的账户 SID（可能是已删除或离线域账户，请先用 icacls 核验）';
+          }
+          if (p === 'local group: CodexSandboxUsers') return lang === 'en' ? 'local group CodexSandboxUsers' : '本地组 CodexSandboxUsers';
+          if (p === 'local group SID') return lang === 'en' ? 'a local security group (check with icacls)' : '本机安全组（请用 icacls 核对）';
+          if (p === 'account SID') return lang === 'en' ? 'another Windows account or group (check with icacls)' : '其他本机账户或用户组（请用 icacls 核对）';
+          return p || (lang === 'en' ? 'untrusted principal' : '非受信任主体');
+        };
+        if (hint && hint.kind === 'allow_rule') {
+          const p = hint.principal || '';
+          const principalText = formatAclPrincipal(hint);
+          const target = hint.target || 'root';
+          const rightsPart = hint.rights ? (lang === 'en' ? (' (' + hint.rights + ')') : ('（权限：' + hint.rights + '）')) : '';
+          const srcZh = hint.ruleSource === 'inherited' ? '继承' : '显式';
+          const isLocalGroup = !hint.unresolvedSid && (p === 'local group: CodexSandboxUsers' || p === 'local group SID');
+          if (lang === 'en') {
+            return 'Browser bridge registration (com.dsh.computer_use) blocked by private NTFS permission check: '
+              + (hint.ruleSource || 'inherited') + ' Allow rule on ' + target + ' for ' + principalText + rightsPart
+              + (isLocalGroup
+                ? '. Remove this grant only on the CUWin data folder (do not modify parent AppData/profile folders) per README [WCU-ACL] (never auto-modified).'
+                : '. Inspect with icacls in PowerShell/cmd and restrict per README [WCU-ACL] (never auto-modified).');
+          }
+          return '浏览器桥接注册（com.dsh.computer_use）因私有 NTFS 目录权限检查被阻止：检测到 ' + target + ' 存在' + srcZh + ' Allow 规则（' + principalText + rightsPart + '）。'
+            + (isLocalGroup
+              ? '请仅对 CUWin 数据目录移除该授权（勿修改 AppData 或用户目录等父目录权限），详见 README [WCU-ACL]（插件不会自动修改目录权限）。'
+              : '请在 PowerShell/cmd 中运行 icacls 核对并按 README [WCU-ACL] 处理（插件不会自动修改目录权限）。');
+        }
+        if (hint && hint.kind === 'owner') {
+          const target = hint.target || 'root';
+          const ownerText = (hint.principal || hint.unresolvedSid) ? formatAclPrincipal(hint) : '';
+          if (lang === 'en') {
+            return 'Browser bridge registration (com.dsh.computer_use) blocked: untrusted owner'
+              + (ownerText ? (' (' + ownerText + ')') : '')
+              + ' on ' + target
+              + '. The CUWin data folder must be owned by your account or local Administrators (see README [WCU-ACL]; ACLs are never auto-modified).';
+          }
+          return '浏览器桥接注册（com.dsh.computer_use）被阻止：' + target + ' 的所有者不受信任'
+            + (ownerText ? ('（' + ownerText + '）') : '')
+            + '，CUWin 数据目录须归属当前账户或本机管理员（详见 README [WCU-ACL]，插件不会自动修改目录权限）。';
+        }
+        return lang === 'en'
+          ? ('Browser bridge registration (com.dsh.computer_use) blocked by private NTFS ACL check: ' + (c.error || 'see README [WCU-ACL] (never auto-modified).'))
+          : ('浏览器桥接注册（com.dsh.computer_use）因私有 NTFS 目录权限检查被阻止，请在 PowerShell/cmd 中用 icacls 检查数据目录并参考 README [WCU-ACL]（插件不会自动修改目录权限）。');
+      }
       if (c.error) {
         return lang === 'en'
           ? ('Failed to check extension connection files (optional): ' + c.error)
@@ -1441,20 +1506,38 @@ export const SHELL_JS = `(() => {
       : (lang === 'en' ? 'Check failed' : '检查未通过'));
   }
 
+  function syncDoctorToggleUi() {
+    const list = $('doctor-list');
+    const rawWrap = $('doctor-raw-wrap');
+    const toggleBtn = $('btn-toggle-doctor');
+    if (doctorExpanded) {
+      list?.classList?.remove('hidden');
+      rawWrap?.classList?.remove('hidden');
+    } else {
+      list?.classList?.add('hidden');
+      rawWrap?.classList?.add('hidden');
+    }
+    if (toggleBtn) {
+      toggleBtn.textContent = doctorExpanded ? tr().doctorCollapse : tr().doctorExpand;
+      toggleBtn.setAttribute?.('aria-expanded', doctorExpanded ? 'true' : 'false');
+    }
+  }
+
   function renderDoctor(doc) {
     lastDoctor = doc;
     const rawOut = $('doctor-out');
     if (rawOut) rawOut.textContent = JSON.stringify(doc, null, 2);
     const list = $('doctor-list');
     const summaryEl = $('doctor-summary');
-    const toggleBtn = $('btn-toggle-doctor');
     if (!list || !doc || !Array.isArray(doc.checks)) return;
 
     let okCount = 0, warnCount = 0, errCount = 0;
     list.textContent = '';
     for (const c of doc.checks) {
       const isOptionalExt = c.id === 'shared_extension_host';
-      const status = (c.ok && !c.error) ? 'ok' : ((isOptionalExt && !c.error) ? 'warn' : 'error');
+      const status = (c.ok && !c.error)
+        ? 'ok'
+        : ((c.code === 'STORAGE_ACL_CHECK_FAILED' || (isOptionalExt && !c.error)) ? 'warn' : 'error');
       if (status === 'ok') okCount += 1;
       else if (status === 'warn') warnCount += 1;
       else errCount += 1;
@@ -1483,6 +1566,15 @@ export const SHELL_JS = `(() => {
 
     if (summaryEl) {
       const total = doc.checks.length;
+      const summaryStatus = errCount > 0 ? 'error' : (warnCount > 0 ? 'warn' : (total > 0 ? 'ok' : ''));
+      if (summaryEl.dataset) {
+        if (summaryStatus) summaryEl.dataset.status = summaryStatus;
+        else delete summaryEl.dataset.status;
+      }
+      if (typeof summaryEl.setAttribute === 'function') {
+        if (summaryStatus) summaryEl.setAttribute('data-status', summaryStatus);
+        else summaryEl.removeAttribute?.('data-status');
+      }
       if (total === 0) {
         summaryEl.textContent = tr().doctorEmpty;
       } else if (warnCount === 0 && errCount === 0) {
@@ -1491,9 +1583,7 @@ export const SHELL_JS = `(() => {
         summaryEl.textContent = fmt(tr().doctorSummary, { ok: okCount, warn: warnCount, err: errCount, total });
       }
     }
-    if (doctorExpanded) list.classList.remove('hidden');
-    else list.classList.add('hidden');
-    if (toggleBtn) toggleBtn.textContent = doctorExpanded ? tr().doctorCollapse : tr().doctorExpand;
+    syncDoctorToggleUi();
   }
 
   function applyStaticCopy() {
@@ -1517,8 +1607,8 @@ export const SHELL_JS = `(() => {
     setText('doctor-title', c.doctorTitle);
     if (!lastDoctor) {
       setText('doctor-summary', c.doctorChecking);
-      setText('btn-toggle-doctor', doctorExpanded ? c.doctorCollapse : c.doctorExpand);
     }
+    syncDoctorToggleUi();
     setText('btn-copy-doctor', c.doctorCopy);
     setText('btn-doctor', c.doctorRefresh);
     setText('doctor-raw-summary', c.doctorRawSummary);
@@ -1707,6 +1797,7 @@ export const SHELL_JS = `(() => {
   });
   $('btn-toggle-doctor')?.addEventListener('click', () => {
     doctorExpanded = !doctorExpanded;
+    syncDoctorToggleUi();
     if (lastDoctor) renderDoctor(lastDoctor);
   });
   $('btn-copy-doctor')?.addEventListener('click', async () => {

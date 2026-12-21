@@ -253,6 +253,7 @@ window.__ModuleLoader__.load({
       text=text.replace(/\b(password|passwd|pwd|secret|token|api[_-]?key|cookie|authorization)\s*[:=]\s*[^\s,;]+/gi,'$1=<redacted>');
       text=text.replace(/[A-Za-z]:\\Users\\[^\\\s"'<>]+/gi,'<USER_DIR>');
       text=text.replace(/\/(?:Users|home)\/[^/\s"'<>]+/g,'<USER_DIR>');
+      text=text.replace(/\bS-1-(?:5-21|12-1)-[0-9-]+\b/gi,'<sid>');
       return text;
     }
     const ERROR_HELP_MAP={
@@ -503,7 +504,23 @@ window.__ModuleLoader__.load({
         lines.push(`Doctor overall: ${doctorReport.overall||'unknown'}`);
         for(const layer of doctorReport.layers.slice(0,4)){
           const code=layer.code?` (${redactSummaryText(layer.code)})`:'';
-          lines.push(`- L${layer.index??''} ${layer.id||'layer'}: ${layer.status||'ok'}${code}`);
+          let aclNote='';
+          const hint=layer.facts?.storageAcl?.ruleHint;
+          if(hint&&typeof hint==='object'){
+            const safeTarget=typeof hint.target==='string'&&/^(?:root|ancestor|browser-host|browser-extension)(?:\\[A-Za-z0-9._-]{1,64}){0,4}$/i.test(hint.target)?hint.target:'root';
+            const safePrincipal=typeof hint.principal==='string'&&/^(?:Everyone|Network|Interactive|Service|Anonymous|Authenticated Users|BUILTIN\\Users|BUILTIN\\Guests|local group: CodexSandboxUsers|local group SID|account SID|unresolved SID|unverified SID)$/.test(hint.principal)
+              ?hint.principal
+              :(hint.unresolvedSid?'unresolved SID':'account SID');
+            const safeRights=typeof hint.rights==='string'&&/^[A-Za-z0-9,\s]{1,96}$/.test(hint.rights)?` (${hint.rights})`:'';
+            if(hint.kind==='allow_rule'&&(hint.ruleSource==='inherited'||hint.ruleSource==='explicit')){
+              aclNote=` [${redactSummaryText(`${hint.ruleSource} ${safeTarget} ${safePrincipal}${safeRights}`)}]`;
+            }else if(hint.kind==='owner'){
+              aclNote=` [${redactSummaryText(`owner ${safeTarget} ${safePrincipal}`)}]`;
+            }else if(hint.kind==='reparse_point'){
+              aclNote=` [${redactSummaryText(`reparse ${safeTarget}`)}]`;
+            }
+          }
+          lines.push(`- L${layer.index??''} ${layer.id||'layer'}: ${layer.status||'ok'}${code}${aclNote}`);
         }
         if(doctorReport.wsl2?.applicable){
           const wf=doctorReport.wsl2.facts||{};
@@ -951,6 +968,7 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-doctor-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
       [data-wincu-settings] .wcu-doctor-summary{font-size:12px;color:var(--wcu-muted)}
       [data-wincu-settings] .wcu-doctor-tools{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;margin-left:auto}
+      [data-wincu-settings] .wcu-doctor-tools button{white-space:nowrap;flex:none}
       [data-wincu-settings] .wcu-doctor-head>.wcu-doctor-summary{flex:1 1 130px;min-width:0;overflow-wrap:anywhere}
       [data-wincu-settings] .wcu-check-bar .wcu-doctor-summary[data-tone=error]{color:var(--wcu-err)}
       [data-wincu-settings] .wcu-browser-links{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:8px}
@@ -1162,8 +1180,8 @@ window.__ModuleLoader__.load({
       [data-wincu-native] .wcu-lane-head .wcu-tag{vertical-align:middle}
       [data-wincu-native] [data-wincu-browser-policy] .wcu-section-head{margin-right:15px}
       [data-wincu-native][data-narrow] [data-wincu-browser-policy] .wcu-section-head{margin-right:12px}
-      [data-wincu-native] :is(.wcu-title-end,.wcu-title-end>.wcu-update,.wcu-check-bar .wcu-doctor-tools,.wcu-doctor-card)>button.wcu-native,[data-wincu-native] .wcu-title-end>button.wcu-small,[data-wincu-native] .wcu-section-head .wcu-end button.wcu-small{border:1px solid var(--wcu-line);background:var(--wcu-card);height:28px;border-radius:8px;padding:0 10px;display:inline-flex;align-items:center;color:var(--wcu-fg);font-size:12px}
-      [data-wincu-native] .wcu-title-end button:not(:focus-visible),[data-wincu-native] .wcu-check-bar button:not(:focus-visible){box-shadow:none}
+      [data-wincu-native] :is(.wcu-title-end,.wcu-title-end>.wcu-update,.wcu-check-bar .wcu-doctor-tools,.wcu-doctor-card .wcu-doctor-tools)>button.wcu-native,[data-wincu-native] .wcu-title-end>button.wcu-small,[data-wincu-native] .wcu-section-head .wcu-end button.wcu-small{border:1px solid var(--wcu-line);background:var(--wcu-card);height:28px;border-radius:8px;padding:0 10px;display:inline-flex;align-items:center;color:var(--wcu-fg);font-size:12px}
+      [data-wincu-native] .wcu-title-end button:not(:focus-visible),[data-wincu-native] .wcu-check-bar button:not(:focus-visible),[data-wincu-native] .wcu-doctor-card .wcu-doctor-tools button:not(:focus-visible){box-shadow:none}
       [data-wincu-native] .wcu-browser-links .wcu-browser-link[data-state="connected"]>span{color:#117446}
       body[data-ds-dark-theme] [data-wincu-native] .wcu-browser-links .wcu-browser-link[data-state="connected"]>span{color:#51d398}
       [data-wincu-native] .wcu-section-head .wcu-end button{box-shadow:none}
@@ -2681,15 +2699,17 @@ window.__ModuleLoader__.load({
       const [extActionKind,setExtActionKind]=React.useState('');
       const [summaryCopied,setSummaryCopied]=React.useState(false);
       const [wslSnippetCopied,setWslSnippetCopied]=React.useState(false);
-      const [manualOpen,setManualOpen]=React.useState(Boolean(compact||initialReport));
+      const [panelOpenPref,setPanelOpenPref]=React.useState(compact||initialReport?'open':null);
       const [showAll,setShowAll]=React.useState(Boolean(compact||initialReport));
       const doctorSeqRef=React.useRef(0);
       const compactRef=React.useRef(compact);compactRef.current=compact;
-      const manualOpenRef=React.useRef(manualOpen);manualOpenRef.current=manualOpen;
+      const panelOpenPrefRef=React.useRef(panelOpenPref);panelOpenPrefRef.current=panelOpenPref;
+      const collapsedSeverityRef=React.useRef(null);
       const reportRef=React.useRef(report);reportRef.current=report;
       const prevConfigKeyRef=React.useRef(configKey);
       const isDoctorLayerIssue=l=>Boolean(l&&(l.status==='error'||(l.status!=='ok'&&l.status!=='info'&&l.healthy!==true)));
       const hasDoctorIssues=data=>Boolean(data&&Array.isArray(data.layers)&&((data.overall&&data.overall!=='ok'&&data.overall!=='info')||data.layers.some(isDoctorLayerIssue)||(data.wsl2?.applicable===true&&isDoctorLayerIssue(data.wsl2))));
+      const doctorSeverity=data=>!hasDoctorIssues(data)?'ok':((data.overall==='error'||(Array.isArray(data.layers)&&data.layers.some(l=>l&&l.status==='error'))||data.wsl2?.status==='error')?'error':'warn');
       const load=React.useCallback(async(fresh=false,keepClosed=false)=>{
         if(typeof fetch!=='function'){if(!initialReport)setLoadError('unsupported');return;}
         const seq=++doctorSeqRef.current;
@@ -2702,9 +2722,18 @@ window.__ModuleLoader__.load({
           if(ok&&data?.ok&&Array.isArray(data.layers)&&data.layers.length){
             setReport(data);
             setLoadError(false);
-            if(!compactRef.current&&!initialReport&&!hasDoctorIssues(data)){
-              if(fresh&&!keepClosed)setManualOpen(true);
-              else if(!manualOpenRef.current)setShowAll(false);
+            if(!compactRef.current&&!initialReport){
+              const nextSeverity=doctorSeverity(data);
+              if(nextSeverity==='ok'){
+                collapsedSeverityRef.current=null;
+                if(panelOpenPrefRef.current==='collapsed'){panelOpenPrefRef.current=null;setPanelOpenPref(null);setShowAll(false);}
+                else if(fresh&&!keepClosed){panelOpenPrefRef.current='open';setPanelOpenPref('open');}
+                else if(panelOpenPrefRef.current!=='open')setShowAll(false);
+              }else if(panelOpenPrefRef.current==='collapsed'&&collapsedSeverityRef.current==='warn'&&nextSeverity==='error'){
+                collapsedSeverityRef.current=null;
+                panelOpenPrefRef.current=null;
+                setPanelOpenPref(null);
+              }
             }
           }else if(!initialReport){
             setLoadError(true);
@@ -2736,8 +2765,8 @@ window.__ModuleLoader__.load({
         if(compact||initialReport||typeof window==='undefined'||typeof window.addEventListener!=='function')return undefined;
         let scrollTimer=null;
         const onRunDoctor=()=>{
-          manualOpenRef.current=true;
-          setManualOpen(true);
+          panelOpenPrefRef.current='open';
+          setPanelOpenPref('open');
           setShowAll(true);
           void load(true);
           if(typeof document!=='undefined'){
@@ -2756,27 +2785,38 @@ window.__ModuleLoader__.load({
       },[compact,initialReport,load]);
       const settings=!compact&&!initialReport;
       const valid=Array.isArray(report?.layers)&&report.layers.length>0;
+      const problemLayers=valid?report.layers.filter(isDoctorLayerIssue):[];
+      const wsl2=valid&&report.wsl2&&report.wsl2.applicable===true?report.wsl2:null;
+      const wsl2HasIssue=Boolean(wsl2&&isDoctorLayerIssue(wsl2));
+      const reportHasIssues=valid&&hasDoctorIssues(report);
+      const counts=valid?(report.summaryCounts??{
+        ok:report.layers.filter(l=>!isDoctorLayerIssue(l)).length,
+        warn:report.layers.filter(l=>isDoctorLayerIssue(l)&&l.status==='warn').length,
+        error:report.layers.filter(l=>isDoctorLayerIssue(l)&&l.status==='error').length
+      }):{ok:0,warn:0,error:0};
       const desktopReady=settings&&desktopEnabled&&valid&&report.layers.some(layer=>
         layer.id==='desktop_backend'&&layer.status==='ok'&&layer.healthy!==false&&!layer.idle);
       const checkedSummary=[desktopReady?t('checkDesktopReady'):'',settings?connectionText:''].filter(Boolean).join(' · ')||t('doctorSummaryOk');
+      const issueSummaryText=fill(t('doctorSummaryIssues'),{ok:counts.ok,warn:counts.warn+(wsl2&&wsl2HasIssue&&wsl2.status==='warn'?1:0),error:counts.error+(wsl2&&wsl2.status==='error'?1:0)});
       const recheck=()=>{
         if(loading||fixing)return;
         onRecheck?.();
-        void load(true,!manualOpen&&!hasDoctorIssues(report));
+        void load(true,panelOpenPref!=='open'&&!hasDoctorIssues(report));
       };
       // Keep one stable entry even during the initial probe, a failed refresh, or on a legacy host.
       // Only collapse details. A connected extension does not imply an authorized target tab.
-      if(settings&&(loadError||!valid||(!hasDoctorIssues(report)&&!manualOpen))){
+      const isCollapsed=settings&&(loadError||!valid||(reportHasIssues?panelOpenPref==='collapsed':panelOpenPref!=='open'));
+      if(isCollapsed){
         const error=loadError==='unsupported'?'checkUnsupported':loadError?'doctorLoadFailed':'';
-        const barState=loading?'checking':error?'error':!valid?'checking':connectionState??(desktopReady?'ok':'idle');
-        const summary=loading?t('doctorChecking'):error?t(error):!valid?t('doctorChecking'):checkedSummary;
+        const barState=loading?'checking':error?'error':!valid?'checking':reportHasIssues?(counts.error>0||wsl2?.status==='error'?'error':'warning'):(connectionState??(desktopReady?'ok':'idle'));
+        const summary=loading?t('doctorChecking'):error?t(error):!valid?t('doctorChecking'):reportHasIssues?issueSummaryText:checkedSummary;
         return h('div',{className:'wcu-region wcu-doctor-head wcu-check-bar','data-wincu-check-bar':true,'data-state':barState,
           'data-wincu-doctor-load-error':error?'true':undefined,role:'region','aria-label':t('autoDetect')},
           h('span',{className:'wcu-region-title'},t('autoDetect')),
           h('span',{className:'wcu-doctor-summary',role:'status','data-tone':error?'error':undefined},checkDot(barState),summary),
           h('div',{className:'wcu-doctor-tools'},
             valid&&!error&&actionButton({compact:true,'data-wincu-check-details':true,'aria-expanded':false,
-              onClick:()=>{setManualOpen(true);setShowAll(true);}},t('doctorExpand')),
+              onClick:()=>{collapsedSeverityRef.current=null;panelOpenPrefRef.current='open';setPanelOpenPref('open');if(!reportHasIssues)setShowAll(true);}},t('doctorExpand')),
             actionButton({compact:true,'data-wincu-doctor-recheck':true,'data-wincu-doctor-retry':error?'true':undefined,disabled:loading,onClick:recheck},t('recheckConnection'))));
       }
       if(!valid){
@@ -2789,15 +2829,6 @@ window.__ModuleLoader__.load({
             h('div',{className:'wcu-doctor-tools'},
               h('button',{type:'button',className:'wcu-small','data-wincu-doctor-retry':true,disabled:loading,onClick:()=>{void load(true);}},t(loading?'doctorChecking':'doctorRetry')))));
       }
-      const problemLayers=report.layers.filter(isDoctorLayerIssue);
-      const wsl2=report.wsl2&&report.wsl2.applicable===true?report.wsl2:null;
-      const wsl2HasIssue=Boolean(wsl2&&isDoctorLayerIssue(wsl2));
-      const reportHasIssues=hasDoctorIssues(report);
-      const counts=report.summaryCounts??{
-        ok:report.layers.filter(l=>!isDoctorLayerIssue(l)).length,
-        warn:report.layers.filter(l=>isDoctorLayerIssue(l)&&l.status==='warn').length,
-        error:report.layers.filter(l=>isDoctorLayerIssue(l)&&l.status==='error').length
-      };
       const wsl2Facts=wsl2?.facts||{};
       const wsl2NetMode=wsl2Facts.networkingMode==='mirrored'?'mirrored':wsl2Facts.networkingMode==='nat'?'nat':'unknown';
       const wsl2WslgOk=Boolean(wsl2Facts.wslg?.ok);
@@ -2992,19 +3023,21 @@ window.__ModuleLoader__.load({
         try{
           const {ok,data}=await requestJson(DOCTOR_ROUTE,{method:'POST',body:{op:'fix',action,layer:layer.index},headers:{'x-wcu-request':'1'},timeoutMs:30000});
           if(doctorSeqRef.current!==seq)return;
+          const isEnUi=t('extensionStoreHl')==='en';
+          const pickMsg=obj=>String((isEnUi?(obj?.messageEn||obj?.message):(obj?.message||obj?.messageEn))||obj?.guidance||'').trim();
+          if(ok&&Array.isArray(data?.layers)&&data.layers.length){
+            setReport(data);
+            if(data.ok&&!compact&&!initialReport&&!hasDoctorIssues(data)){panelOpenPrefRef.current='open';setPanelOpenPref('open');setShowAll(false);}
+          }
           if(ok&&data?.ok){
-            if(Array.isArray(data.layers)){
-              setReport(data);
-              if(!compact&&!initialReport&&!hasDoctorIssues(data)){setManualOpen(true);setShowAll(false);}
-            }
             if(data.clientActionRequired||data.degraded){
-              setGuidanceNote(String(data.message||data.guidance||t('doctorExtGuideFallback')));
+              setGuidanceNote(pickMsg(data)||t('doctorExtGuideFallback'));
             }else if(data.fixed===false){
-              const detailMsg=String(data.message||data.guidance||'').trim();
+              const detailMsg=pickMsg(data);
               setFixError(detailMsg||fill(t('doctorFixFailed'),{code:String(data.error||'ERROR')}));
             }
           }else{
-            const detailMsg=String(data?.message||data?.guidance||'').trim();
+            const detailMsg=pickMsg(data);
             setFixError(detailMsg||fill(t('doctorFixFailed'),{code:String(data?.error||'ERROR')}));
           }
         }catch{
@@ -3024,10 +3057,11 @@ window.__ModuleLoader__.load({
       };
       const summaryText=!reportHasIssues
         ?checkedSummary
-        :fill(t('doctorSummaryIssues'),{ok:counts.ok,warn:counts.warn+(wsl2&&wsl2HasIssue&&wsl2.status==='warn'?1:0),error:counts.error+(wsl2&&wsl2.status==='error'?1:0)});
+        :issueSummaryText;
       const askPromptFor=key=>{
         if(key==='doctorAskDshUipi')return t('doctorAskDshUipi');
         if(key==='doctorAskDshPipe')return t('doctorAskDshPipe');
+        if(key==='doctorAskDshAcl')return t('doctorAskDshAcl');
         return '';
       };
       const fixLabelFor=labelKey=>{
@@ -3056,7 +3090,10 @@ window.__ModuleLoader__.load({
             actionButton({compact:true,'data-wincu-doctor-recheck':true,disabled:loading||Boolean(fixing),onClick:recheck},t(loading?'doctorChecking':settings?'recheckConnection':'doctorRecheck')),
             !compact&&!initialReport&&reportHasIssues&&hiddenHealthyCount>0&&actionButton({compact:true,'data-wincu-doctor-toggle':true,'aria-expanded':showAll,onClick:()=>setShowAll(v=>!v)},t(showAll?'doctorIssuesOnly':'doctorShowAll')),
             !compact&&!initialReport&&!reportHasIssues&&!showAll&&actionButton({compact:true,'data-wincu-doctor-toggle':true,'aria-expanded':false,onClick:()=>setShowAll(true)},t('doctorShowAll')),
-            !compact&&!initialReport&&!reportHasIssues&&actionButton({compact:true,'data-wincu-doctor-close':true,onClick:()=>{setManualOpen(false);setShowAll(false);}},t('doctorCollapse')))),
+            !compact&&!initialReport&&actionButton({compact:true,'data-wincu-doctor-close':true,'aria-expanded':true,onClick:()=>{
+              if(reportHasIssues){collapsedSeverityRef.current=doctorSeverity(report);panelOpenPrefRef.current='collapsed';setPanelOpenPref('collapsed');}
+              else{collapsedSeverityRef.current=null;panelOpenPrefRef.current=null;setPanelOpenPref(null);setShowAll(false);}
+            }},t('doctorCollapse')))),
         hasBody&&h('div',{className:'wcu-doctor-list'},
           ...visibleLayers.map(layer=>{
             const displayStatus=!isDoctorLayerIssue(layer)?'ok':layer.status;

@@ -12,6 +12,7 @@ import { Readable } from 'node:stream';
 import { DEFAULT_SETTINGS, normalizeSettings, enabledToolsForSettings, toolSelectionKey, repairStaleSettings, vmTargetOf } from './settings.mjs';
 import {createSettingsFields} from './settings-schema.mjs';
 import { chromiumApplication, chromePlusUserDataDir, isGeckoExecutable } from './browser-detection.mjs';
+import { formatAclRuleHintText, parseSanitizedAclRuleHint, sanitizeAclRuleHint } from './acl-hint.mjs';
 import { atomicJson, IN_WSL } from './platform-env.mjs';
 import { PLAN_NUDGE_TEXT, buildDirtyEditReminder, buildWorkingAnchor, installActivity } from './activity.mjs';
 import { systemLocale } from './overlay-strings.mjs';
@@ -1949,12 +1950,15 @@ export function createHostDoctorProbes({
       .then(() => getExtensionHostResult?.())
       .catch(() => null);
     const nativeHostIssue = setupRes?.nativeHostIssue ?? null;
+    const aclRuleHint = sanitizeAclRuleHint(setupRes?.aclRuleHint, { includeRawSid: false });
+    const aclRuleHintKey = aclRuleHint ? JSON.stringify(aclRuleHint) : '';
     const stateFile = runtime.browserExtension.stateFile;
     const stateStamp = fileStamp(stateFile);
     const now = Date.now();
     if (
       extDiagCache &&
       extDiagCache.nativeHostIssue === nativeHostIssue &&
+      extDiagCache.aclRuleHintKey === aclRuleHintKey &&
       extDiagCache.stateFile === stateFile &&
       extDiagCache.stateStamp === stateStamp &&
       (now - extDiagCache.at) < EXT_DIAG_MICRO_CACHE_MS
@@ -1968,8 +1972,9 @@ export function createHostDoctorProbes({
       hostDir: path.dirname(runtime.browserExtension.secretFile),
       stateFile,
       nativeHostIssue: nativeHostIssue ?? undefined,
+      aclRuleHint: aclRuleHint ?? undefined,
     });
-    extDiagCache = { at: now, nativeHostIssue, stateFile, stateStamp, value };
+    extDiagCache = { at: now, nativeHostIssue, aclRuleHintKey, stateFile, stateStamp, value };
     return value;
   };
   const readStateCached = () => {
@@ -2128,6 +2133,49 @@ export function createHostDoctorProbes({
       const configReadable = extDiag?.configReadable === false
         ? false
         : (diskConfigOk === false ? false : true);
+      const aclRuleHint = sanitizeAclRuleHint(
+        extDiag?.aclRuleHint ?? extDiag?.listener?.aclRuleHint,
+        { includeRawSid: false },
+      );
+      let nativeHostRegistered;
+      const shouldVerifyRegistration = Boolean(
+        !vmMode &&
+        !inWsl &&
+        !connected &&
+        !extDiag?.nativeHostIssue &&
+        extDiag?.listener?.reason !== 'storage_untrusted' &&
+        (runtime.browserExtension.storageRoot || (typeof getExtensionHostState === 'function' && typeof getInstalledBrowsers === 'function')),
+      );
+      if (shouldVerifyRegistration) {
+        try {
+          const extInstallMod = (typeof getExtensionHostState === 'function' && typeof getInstalledBrowsers === 'function')
+            ? null
+            : await loadBrowserExtensionInstallModule();
+          const effHostState = typeof getExtensionHostState === 'function' ? getExtensionHostState : extInstallMod.extensionHostState;
+          const effInstalled = typeof getInstalledBrowsers === 'function' ? getInstalledBrowsers : extInstallMod.installedBrowsers;
+          const installed = effInstalled();
+          const hostState = await effHostState(localAppData !== undefined ? { localAppData } : {});
+          const regs = hostState?.registrations && typeof hostState.registrations === 'object' ? hostState.registrations : null;
+          let anyReg = null;
+          if (Array.isArray(installed) && installed.length > 0 && regs) {
+            anyReg = installed.some((b) => regs[b] === true);
+            if (!anyReg) nativeHostRegistered = false;
+          }
+          const hasStorageRootOnDisk = typeof runtime.browserExtension.storageRoot === 'string'
+            && Boolean(runtime.browserExtension.storageRoot)
+            && existsSync(runtime.browserExtension.storageRoot);
+          if (
+            nativeHostRegistered !== false &&
+            anyReg !== true &&
+            hasStorageRootOnDisk &&
+            extDiag?.listener?.state === 'listening' &&
+            diskConfigOk === null &&
+            diskSecretOk === null
+          ) {
+            nativeHostRegistered = false;
+          }
+        } catch {}
+      }
       return {
         enabled: true,
         desktopTarget: desired.desktopTarget,
@@ -2139,6 +2187,8 @@ export function createHostDoctorProbes({
         hostStatus: extDiag?.hostStatus ?? {},
         lastHandshakeError: extDiag?.lastHandshakeError ?? {},
         nativeHostIssue: extDiag?.nativeHostIssue ?? null,
+        ...(aclRuleHint ? { aclRuleHint } : {}),
+        ...(nativeHostRegistered === false ? { nativeHostRegistered: false } : {}),
         secretReadable,
         configReadable,
       };
@@ -4690,20 +4740,38 @@ export async function installExtensionHostWithStampCache({
 const CLASSIFIED_NATIVE_HOST_ISSUES = new Set(['policy-blocked', 'launch-failed', 'acl-failed', 'reparse-point']);
 
 function classifyExtensionSetupError(error) {
+  const code = typeof error?.code === 'string' ? error.code : '';
+  const msg = String(error?.message ?? error ?? '');
+  const aclRuleHint = sanitizeAclRuleHint(error?.aclRuleHint, { includeRawSid: false })
+    ?? parseSanitizedAclRuleHint(msg, { includeRawSid: false });
   const explicit = typeof error?.nativeHostIssue === 'string' && CLASSIFIED_NATIVE_HOST_ISSUES.has(error.nativeHostIssue)
     ? error.nativeHostIssue
     : null;
-  if (explicit) return { nativeHostIssue: explicit };
-  const code = typeof error?.code === 'string' ? error.code : '';
-  const msg = String(error?.message ?? error ?? '');
+  if (explicit) {
+    const keepHint = explicit === 'reparse-point'
+      ? (aclRuleHint?.kind === 'reparse_point' ? aclRuleHint : null)
+      : (explicit === 'acl-failed'
+        ? (aclRuleHint && aclRuleHint.kind !== 'reparse_point' ? aclRuleHint : null)
+        : aclRuleHint);
+    return {
+      nativeHostIssue: explicit,
+      ...(keepHint ? { aclRuleHint: keepHint } : {}),
+    };
+  }
   if (
     code === 'ELOOP' ||
     /Refusing symlink or junction\b|Reparse point is not allowed\b|must not be a symlink or junction\b/i.test(msg)
   ) {
-    return { nativeHostIssue: 'reparse-point' };
+    return {
+      nativeHostIssue: 'reparse-point',
+      ...(aclRuleHint?.kind === 'reparse_point' ? { aclRuleHint } : {}),
+    };
   }
   if (/\[WCU-ACL\]|Use a private NTFS folder for DSH data\.|The plugin data folder must be owned by your account or local administrators\./i.test(msg)) {
-    return { nativeHostIssue: 'acl-failed' };
+    return {
+      nativeHostIssue: 'acl-failed',
+      ...(aclRuleHint && aclRuleHint.kind !== 'reparse_point' ? { aclRuleHint } : {}),
+    };
   }
   return null;
 }
@@ -4713,6 +4781,7 @@ export function createRepairNativeHostHandler({
   isExtensionSetupEnabled,
   setupExtensionHost,
   invalidateDoctorCache,
+  onRecovered,
 } = {}) {
   return async () => {
     const latest = typeof getLatestSettings === 'function' ? getLatestSettings() : {};
@@ -4730,19 +4799,23 @@ export function createRepairNativeHostHandler({
           action: 'repair_native_host',
           error: 'STORAGE_REPARSE_POINT_DENIED',
           nativeHostIssue: 'reparse-point',
+          ...(classified.aclRuleHint ? { aclRuleHint: classified.aclRuleHint } : {}),
           message: '扩展存储路径包含符号链接或目录联接，已拒绝安装；请按 README [WCU-ACL] 使用非重解析点的私有 NTFS 目录。',
           messageEn: 'Extension storage path contains a symlink or junction; move DSH data to a private non-reparse NTFS folder per README [WCU-ACL].',
           result: null,
         };
       }
       if (classified?.nativeHostIssue === 'acl-failed') {
+        const hintZh = formatAclRuleHintText(classified.aclRuleHint, { isEn: false });
+        const hintEn = formatAclRuleHintText(classified.aclRuleHint, { isEn: true });
         return {
           ok: false,
           action: 'repair_native_host',
           error: 'STORAGE_ACL_DENIED',
           nativeHostIssue: 'acl-failed',
-          message: '扩展存储目录未通过私有 NTFS ACL 校验，已拒绝安装；请按 README [WCU-ACL] 核对权限或迁至用户私有 NTFS 目录（插件不会自动修改目录权限）。',
-          messageEn: 'Extension storage failed private NTFS ACL verification; inspect permissions or move DSH data to a user-private NTFS folder per README [WCU-ACL] (ACLs are never auto-modified).',
+          ...(classified.aclRuleHint ? { aclRuleHint: classified.aclRuleHint } : {}),
+          message: hintZh || '扩展存储目录未通过私有 NTFS ACL 校验，已拒绝安装；请按 README [WCU-ACL] 核对权限或迁至用户私有 NTFS 目录（插件不会自动修改目录权限）。',
+          messageEn: hintEn || 'Extension storage failed private NTFS ACL verification; inspect permissions or move DSH data to a user-private NTFS folder per README [WCU-ACL] (ACLs are never auto-modified).',
           result: null,
         };
       }
@@ -4758,6 +4831,9 @@ export function createRepairNativeHostHandler({
       throw error;
     } finally {
       invalidateDoctorCache?.({ preserveWritable: true });
+    }
+    if (!res?.nativeHostIssue && typeof onRecovered === 'function') {
+      try { await onRecovered(res); } catch {}
     }
     const fallbackToNodeHost = Boolean(res?.fallbackToNodeHost);
     return {
@@ -5708,6 +5784,7 @@ export function bridgeConfig(config = {}, runtime = {}) {
       // browser is independent of which browser DSH starts (Firefox too).
       ...(runtime.browserExtension && settings.browserEnabled && settings.browserExtension && !isolated
         ? { WCU_BROWSER_EXTENSION_PIPE: runtime.browserExtension.pipe, WCU_BROWSER_EXTENSION_SECRET_FILE: runtime.browserExtension.secretFile,
+          ...(runtime.browserExtension.storageRoot ? { WCU_BROWSER_EXTENSION_STORAGE_ROOT: runtime.browserExtension.storageRoot } : {}),
           ...(runtime.browserExtension.stateFile ? { WCU_BROWSER_EXTENSION_STATE_FILE: runtime.browserExtension.stateFile } : {}),
           ...(runtime.browserExtension.seenFile ? { WCU_BROWSER_EXTENSION_SEEN_FILE: runtime.browserExtension.seenFile } : {}) } : {}) },
     toolCallTimeoutMs: config.toolCallTimeoutMs ?? 90000,
@@ -6076,7 +6153,7 @@ export async function apply(ctx, config) {
   let profileHome; try { profileHome = ctx.get?.('profileContext')?.home; } catch {}
   if (extInstallMod.extensionSetupAllowed({ pluginRoot, home: profileHome })) {
     const paths = extInstallMod.extensionPaths();
-    runtime.browserExtension = { pipe: extInstallMod.extensionPipe(), secretFile: paths.secretFile, seenFile: paths.seenFile, stateFile: path.join(root, 'browser-extension.json') };
+    runtime.browserExtension = { pipe: extInstallMod.extensionPipe(), storageRoot: paths.base, secretFile: paths.secretFile, seenFile: paths.seenFile, stateFile: path.join(root, 'browser-extension.json') };
   }
   const extensionHost = createSerializedExtensionHostController({
     install: (browsers, { force = false, native = true } = {}) => installExtensionHostWithStampCache({
@@ -6115,6 +6192,7 @@ export async function apply(ctx, config) {
       hostDir: path.dirname(runtime.browserExtension.secretFile),
       stateFile: runtime.browserExtension.stateFile,
       nativeHostIssue: setupResult?.nativeHostIssue,
+      aclRuleHint: setupResult?.aclRuleHint ?? undefined,
     }) : undefined;
     return diagnosticsMod.exportDiagnostics({ version, settings: desired, calls: callLog.list(), host: desktop ? 'DSH Desktop' : 'DSH',
       mcpClient: support.version, bridge: { ...bridgeDiagnostics(bridge, connection, ctx.tools, enabledToolsForSettings(desired).length, support.peerMismatches),
@@ -6713,6 +6791,23 @@ export async function apply(ctx, config) {
     getHandoffSnapshot: () => handoffStore.getSnapshot(),
     getHibernationState: () => idleController.checkNow(),
   });
+  let doctorHttpInvalidate = null;
+  const invalidateAllDoctorCaches = (opts) => {
+    doctorProbes.invalidateCache?.(opts);
+    doctorHttpInvalidate?.();
+  };
+  const restartBridgeIfStorageUntrusted = async () => {
+    const sf = runtime.browserExtension?.stateFile;
+    if (!sf) return;
+    try {
+      const parsed = JSON.parse(readFileSync(sf, 'utf8'));
+      if (parsed?.listener?.reason === 'storage_untrusted' || parsed?.listener?.state === 'error') {
+        await applySettings(desired, desiredJson, { forceRestart: true });
+        invalidateAllDoctorCaches({ preserveWritable: true });
+      }
+    } catch {}
+  };
+  const getLatestSettings = () => { try { return readSavedConfig() ?? desired; } catch { return desired; } };
   const doctorFixHandlers = {
     restart_bridge: async () => {
       await applySettings(desired, desiredJson, { forceRestart: true });
@@ -6720,20 +6815,21 @@ export async function apply(ctx, config) {
     },
     restore_control_dir: async () => {
       const restored = restoreControlFiles({ throwOnError: true });
-      doctorProbes.invalidateCache?.();
+      invalidateAllDoctorCaches();
       if (!probeDirWritable(root)) {
         throw new Error('WCU_CONTROL_DIR_UNWRITABLE: control directory is not writable');
       }
       return { ok: true, action: 'restore_control_dir', restored };
     },
     repair_native_host: createRepairNativeHostHandler({
-      getLatestSettings: () => { try { return readSavedConfig() ?? desired; } catch { return desired; } },
+      getLatestSettings,
       isExtensionSetupEnabled: () => Boolean(runtime.browserExtension),
       setupExtensionHost: (latest, opts) => forceExtensionHostSetup(latest, opts),
-      invalidateDoctorCache: (opts) => doctorProbes.invalidateCache?.(opts),
+      invalidateDoctorCache: (opts) => (doctorProbes.invalidateCache?.(opts), doctorHttpInvalidate?.()),
+      onRecovered: restartBridgeIfStorageUntrusted,
     }),
     register_custom_browser: createRegisterCustomBrowserHandler({
-      getLatestSettings: () => { try { return readSavedConfig() ?? desired; } catch { return desired; } },
+      getLatestSettings,
       isExtensionSetupEnabled: () => Boolean(runtime.browserExtension),
       setupExtensionHost: (latest) => forceExtensionHostSetup(latest),
       resolveBrowserId: (browserPath) => resolveCustomExtensionBrowser(browserPath),
@@ -6967,7 +7063,15 @@ export async function apply(ctx, config) {
           launchableBrowsers: () => mod.installedBrowsers(),
           extraUserDataDirs: browser => resolvePortableProfileDirs(browser, { settings: latestSettings(), portableDirsFor: mod.portableProfileDirsFor }),
           getSetupResult: () => extensionHost.getResult(),
-          setup: () => forceExtensionHostSetup(latestSettings()),
+          setup: async () => {
+            try {
+              const res = await forceExtensionHostSetup(latestSettings());
+              if (!res?.nativeHostIssue) await restartBridgeIfStorageUntrusted();
+              return res;
+            } finally {
+              invalidateAllDoctorCaches({ preserveWritable: true });
+            }
+          },
         });
       }));
       registerRoute(NPM_UPDATE_ROUTE, npmUpdateHandler);
@@ -7003,12 +7107,14 @@ export async function apply(ctx, config) {
       registerRoute(HANDOFF_STREAM_ROUTE, handoffHandler);
       registerRoute(DOCTOR_ROUTE, createLazyRouteHandler(async () => {
         const { createDoctorHttpHandler } = await import('./doctor.mjs');
-        return createDoctorHttpHandler({
+        const handler = createDoctorHttpHandler({
           probes: doctorProbes,
           fixHandlers: doctorFixHandlers,
           trustedRequest: trustReq,
           getLocale: statusLocale,
         });
+        doctorHttpInvalidate = () => handler.invalidateCache?.();
+        return handler;
       }));
       const reportsOutDir = path.join(pluginDataRoot(), 'reports');
       registerRoute(TURN_REPORT_ROUTE, createHostTurnReportRoute({

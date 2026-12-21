@@ -870,6 +870,7 @@
   "doctorAskDshBtn": "Copy prompt for DSH",
   "doctorAskDshUipi": "Help me troubleshoot a Windows elevation (UIPI) issue in Computer Use: check which target windows run as administrator and suggest reopening them as a standard user without auto-elevating.",
   "doctorAskDshPipe": "Help me troubleshoot the browser extension named pipe issue (such as Win32 error 5 or EADDRINUSE): inspect the Native Messaging Host setup and other DSH instances without loosening pipe DACL to Everyone.",
+  "doctorAskDshAcl": "Help me troubleshoot the private NTFS folder permission check ([WCU-ACL]) on my CUWin data folder: inspect the folder read-only with icacls in Windows PowerShell or cmd to check its owner, inheritance source, and offending Allow rule (such as a local sandbox group like CodexSandboxUsers inherited from AppData, or Authenticated Users), explain why it blocks registering com.dsh.computer_use, and give safe manual steps limited to the CUWin data folder or moving data to a private folder—do not auto-modify ACLs or change parent AppData/drive-root permissions.",
   "handoffTitle": "Your turn to take over",
   "handoffPausedTitle": "Paused — your turn to take over",
   "handoffPrivacyOn": "Privacy curtain on: page reading and screenshots paused",

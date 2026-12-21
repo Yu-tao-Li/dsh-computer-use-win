@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeRedactor } from './diagnostics.mjs';
+import { formatAclRuleHintText, parseSanitizedAclRuleHint, sanitizeAclRuleHint } from './acl-hint.mjs';
 import { isTrustedLocalExperienceRequest } from './experience-learner.mjs';
 import { exactKeys, readJsonBody } from './shared-utils.mjs';
 import {
@@ -855,42 +856,6 @@ function normalizeNativeManifestDiag(raw) {
   };
 }
 
-function parseSanitizedAclRuleHint(text) {
-  if (typeof text !== 'string' || !text.trim()) return null;
-  const line = text.trim();
-  const allowMatch = /Check\s+(explicit|inherited)\s+Allow\s+rule\s+on\s+([^\s]+)\s+for\s+(S-1-[0-9-]+)(?:\s+\(([^)]+)\)|\s+\[([^\]]+)\])?(?:\s*\(([^)]+)\))?/i.exec(line);
-  if (allowMatch) {
-    const [, rawSource, rawTarget, sid, wellKnownName, bracketTag, rawRights] = allowMatch;
-    const ruleSource = rawSource.toLowerCase();
-    const target = rawTarget.slice(0, 64);
-    const sidMarker = bracketTag ? `[${bracketTag.slice(0, 32)}]` : (wellKnownName ? `(${wellKnownName.slice(0, 40)})` : '');
-    const unresolvedSid = /unresolved\s+sid/i.test(bracketTag || '');
-    const rights = rawRights ? rawRights.trim().slice(0, 96) : '';
-    return {
-      kind: 'allow_rule',
-      ruleSource,
-      target,
-      sid,
-      ...(sidMarker ? { sidMarker } : {}),
-      ...(rights ? { rights } : {}),
-      unresolvedSid,
-    };
-  }
-  const ownerMatch = /Check\s+owner\s+on\s+([^\s]+)\s+\((S-1-[0-9-]+)(?:\s+\(([^)]+)\)|\s+\[([^\]]+)\])?\)/i.exec(line);
-  if (ownerMatch) {
-    const [, rawTarget, sid, wellKnownName, bracketTag] = ownerMatch;
-    const sidMarker = bracketTag ? `[${bracketTag.slice(0, 32)}]` : (wellKnownName ? `(${wellKnownName.slice(0, 40)})` : '');
-    return {
-      kind: 'owner',
-      target: rawTarget.slice(0, 64),
-      sid,
-      ...(sidMarker ? { sidMarker } : {}),
-      unresolvedSid: /unresolved\s+sid/i.test(bracketTag || ''),
-    };
-  }
-  return null;
-}
-
 function normalizeStorageAclDiag(raw, redact) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const reparseTargets = Array.isArray(raw.reparseTargets)
@@ -919,8 +884,8 @@ function normalizeStorageAclDiag(raw, redact) {
     issues.some((i) => i.reason === 'reparse_point' && (i.unresolvedRoot === true || i.target === 'root')),
   );
   const parsedRule = raw.ruleHint && typeof raw.ruleHint === 'object'
-    ? raw.ruleHint
-    : parseSanitizedAclRuleHint(typeof raw.aclError === 'string' ? raw.aclError : '');
+    ? sanitizeAclRuleHint(raw.ruleHint, { includeRawSid: true })
+    : parseSanitizedAclRuleHint(typeof raw.aclError === 'string' ? raw.aclError : '', { includeRawSid: true });
   const hasFault = Boolean(raw.ok === false || raw.status === 'error' || reparsePoint || issues.length > 0);
   const status = hasFault ? 'error' : (raw.status === 'warn' ? 'warn' : 'ok');
   return {
@@ -1388,8 +1353,10 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
   const listenerStorageUntrusted = listener.reason === 'storage_untrusted';
   const textIndicatesReparse = /reparse\s*point/i.test(aclErrorText);
   const textIndicatesAcl = /\[WCU-ACL\]|private\s+NTFS\s+folder|owned\s+by\s+your\s+account/i.test(aclErrorText);
-  const parsedAclRuleHint = parseSanitizedAclRuleHint(aclErrorText);
-  const storageAclInput = raw.storageAcl ?? raw.aclCheck ?? context.storageAcl ?? (
+  const structuredRuleHint = sanitizeAclRuleHint(raw.aclRuleHint ?? extHost.aclRuleHint ?? listener.aclRuleHint, { includeRawSid: true });
+  const parsedAclRuleHint = parseSanitizedAclRuleHint(aclErrorText, { includeRawSid: true }) ?? structuredRuleHint;
+  const reparseHintFromRule = parsedAclRuleHint?.kind === 'reparse_point';
+  const hasExplicitAclFaultSignal = Boolean(
     raw.reparsePoint === true ||
     raw.unresolvedRootReparsePoint === true ||
     hostReason === 'reparse_point' ||
@@ -1397,31 +1364,53 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
     nativeHostIssue === 'reparse-point' ||
     nativeHostIssue === 'acl-failed' ||
     textIndicatesReparse ||
-    textIndicatesAcl
-      ? {
-          ok: false,
-          status: 'error',
-          reparsePoint: Boolean(
-            raw.reparsePoint === true ||
-            raw.unresolvedRootReparsePoint === true ||
-            hostReason === 'reparse_point' ||
-            nativeHostIssue === 'reparse-point' ||
-            textIndicatesReparse,
-          ),
-          unresolvedRootReparsePoint: Boolean(
-            raw.unresolvedRootReparsePoint === true ||
-            (textIndicatesReparse && /\bon\s+root\b/i.test(aclErrorText)),
-          ),
-          reparseTargets: Array.isArray(raw.reparseTargets)
-            ? raw.reparseTargets
-            : ((raw.unresolvedRootReparsePoint === true || (textIndicatesReparse && /\bon\s+root\b/i.test(aclErrorText))) ? ['root'] : []),
-          issues: aclErrorText
-            ? [{ target: parsedAclRuleHint?.target || 'root', reason: textIndicatesReparse ? 'reparse_point' : 'acl_error' }]
-            : (listenerStorageUntrusted ? [{ target: 'root', reason: 'acl_error' }] : []),
-          ...(parsedAclRuleHint ? { ruleHint: parsedAclRuleHint } : {}),
-        }
-      : null
+    textIndicatesAcl ||
+    parsedAclRuleHint,
   );
+  const explicitStorageAcl = raw.storageAcl ?? raw.aclCheck ?? context.storageAcl ?? null;
+  const explicitStorageAclHasFault = Boolean(
+    explicitStorageAcl &&
+    typeof explicitStorageAcl === 'object' &&
+    (explicitStorageAcl.ok === false || explicitStorageAcl.status === 'error' || explicitStorageAcl.reparsePoint === true),
+  );
+  const synthesizedReparseTarget = reparseHintFromRule && parsedAclRuleHint?.target
+    ? parsedAclRuleHint.target
+    : ((raw.unresolvedRootReparsePoint === true || (textIndicatesReparse && /\bon\s+root\b/i.test(aclErrorText))) ? 'root' : null);
+  const synthesizedStorageAcl = hasExplicitAclFaultSignal
+    ? {
+        ok: false,
+        status: 'error',
+        reparsePoint: Boolean(
+          raw.reparsePoint === true ||
+          raw.unresolvedRootReparsePoint === true ||
+          hostReason === 'reparse_point' ||
+          nativeHostIssue === 'reparse-point' ||
+          textIndicatesReparse ||
+          reparseHintFromRule,
+        ),
+        unresolvedRootReparsePoint: Boolean(
+          raw.unresolvedRootReparsePoint === true ||
+          (textIndicatesReparse && /\bon\s+root\b/i.test(aclErrorText)) ||
+          (reparseHintFromRule && parsedAclRuleHint?.target === 'root'),
+        ),
+        reparseTargets: Array.isArray(raw.reparseTargets)
+          ? raw.reparseTargets
+          : (synthesizedReparseTarget ? [synthesizedReparseTarget] : []),
+        issues: aclErrorText
+          ? [{ target: parsedAclRuleHint?.target || 'root', reason: textIndicatesReparse || reparseHintFromRule ? 'reparse_point' : 'acl_error' }]
+          : (listenerStorageUntrusted || nativeHostIssue === 'acl-failed' || nativeHostIssue === 'reparse-point'
+            ? [{ target: parsedAclRuleHint?.target || 'root', reason: nativeHostIssue === 'reparse-point' || reparseHintFromRule ? 'reparse_point' : 'acl_error' }]
+            : []),
+        ...(parsedAclRuleHint && parsedAclRuleHint.kind !== 'reparse_point' ? { ruleHint: parsedAclRuleHint } : {}),
+      }
+    : null;
+  // Never let an lstat-only `status: 'ok'` storageAcl from context mask a real
+  // NTFS ACL / reparse-point rejection reported by setup or the listener (#219).
+  const storageAclInput = explicitStorageAclHasFault
+    ? (parsedAclRuleHint && !explicitStorageAcl.ruleHint && parsedAclRuleHint.kind !== 'reparse_point'
+      ? { ...explicitStorageAcl, ruleHint: parsedAclRuleHint }
+      : explicitStorageAcl)
+    : (synthesizedStorageAcl ?? explicitStorageAcl);
   const storageAcl = normalizeStorageAclDiag(storageAclInput, redact);
   const rawConnectedList = Array.isArray(raw.connectedBrowsers) && raw.connectedBrowsers.length > 0
     ? raw.connectedBrowsers
@@ -1518,43 +1507,23 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
         code: 'STORAGE_REPARSE_POINT_DENIED',
         summary: storageAcl.unresolvedRootReparsePoint
           ? (isEn
-            ? 'Unresolved data root is a Windows ReparsePoint (junction/symlink) — ACL check failed'
-            : '未解析的数据根目录本身是 Windows 重解析点（联接/符号链接），ACL 安全校验未通过')
+            ? 'Browser bridge registration blocked: unresolved data root is a Windows ReparsePoint (junction/symlink)'
+            : '浏览器桥接注册被拒：未解析的数据根目录是 Windows 重解析点（联接/符号链接）')
           : (isEn
-            ? `Extension storage contains a Windows ReparsePoint (${targetsLabel}) — ACL check failed`
-            : `扩展存储目录包含 Windows 重解析点（${targetsLabel}），ACL 安全校验未通过`),
+            ? `Browser bridge registration blocked: extension storage contains a Windows ReparsePoint (${targetsLabel})`
+            : `浏览器桥接注册被拒：扩展存储目录包含 Windows 重解析点（${targetsLabel}）`),
         detail: isEn
-          ? `Use a private NTFS folder for DSH data. Reparse point / junction is not allowed on ${targetsLabel} (R1 P2-4 / [WCU-ACL]).`
-          : `请将 DSH 数据目录置于私有 NTFS 目录中，禁止在 ${targetsLabel} 上使用目录联接或符号链接（R1 P2-4 / [WCU-ACL]）`,
+          ? `Blocked registering com.dsh.computer_use. Use a private NTFS folder for DSH data; reparse point / junction is not allowed on ${targetsLabel} (R1 P2-4 / [WCU-ACL]).`
+          : `已拒绝注册 com.dsh.computer_use。请将 DSH 数据目录置于私有 NTFS 目录中，禁止在 ${targetsLabel} 上使用目录联接或符号链接（R1 P2-4 / [WCU-ACL]）`,
         facts,
         fix: { action: 'repair_native_host', labelKey: 'doctorFixNativeHost' },
-        askDshPromptKey: 'doctorAskDshPipe',
+        askDshPromptKey: 'doctorAskDshAcl',
       };
     }
-    const ruleHint = storageAcl.ruleHint ?? parsedAclRuleHint;
-    let aclDetail;
-    if (ruleHint?.kind === 'allow_rule') {
-      const sidDesc = ruleHint.sidMarker ? `${ruleHint.sid} ${ruleHint.sidMarker}` : ruleHint.sid;
-      const rightsPart = ruleHint.rights ? (isEn ? ` (${ruleHint.rights})` : `（权限：${ruleHint.rights}）`) : '';
-      if (ruleHint.unresolvedSid) {
-        aclDetail = isEn
-          ? `Detected ${ruleHint.ruleSource} Allow rule on ${ruleHint.target} for ${sidDesc}${rightsPart}. An unresolved SID may belong to a deleted account or an offline domain account; verify the principal with icacls in PowerShell/cmd before making any manual change per README [WCU-ACL] (ACLs are never auto-modified).`
-          : `检测到 ${ruleHint.target} 存在 ${ruleHint.ruleSource} Allow 规则：${sidDesc}${rightsPart}。无法解析的 SID 可能是已删除账户或离线域账户，请先在 PowerShell/cmd 运行 icacls 核验主体身份后再按 README [WCU-ACL] 人工处理（插件不会自动修改目录权限）。`;
-      } else {
-        aclDetail = isEn
-          ? `Detected ${ruleHint.ruleSource} Allow rule on ${ruleHint.target} for ${sidDesc}${rightsPart}. Restrict this private folder or move DSH data per README [WCU-ACL].`
-          : `检测到 ${ruleHint.target} 存在 ${ruleHint.ruleSource} Allow 规则：${sidDesc}${rightsPart}。请按 README [WCU-ACL] 核对权限或使用私有 NTFS 目录。`;
-      }
-    } else if (ruleHint?.kind === 'owner') {
-      const sidDesc = ruleHint.sidMarker ? `${ruleHint.sid} ${ruleHint.sidMarker}` : ruleHint.sid;
-      aclDetail = isEn
-        ? `Untrusted owner on ${ruleHint.target} (${sidDesc}). The plugin data folder must be owned by your account or local Administrators. See README [WCU-ACL].`
-        : `${ruleHint.target} 的所有者不受信任（${sidDesc}），插件数据目录须归属当前账户或本机管理员，详见 README [WCU-ACL]。`;
-    } else {
-      aclDetail = isEn
-        ? 'DSH data folder grants access to an untrusted Windows account or is not owned by the current user/Administrators. See README [WCU-ACL].'
-        : 'DSH 数据目录对非受信任账户开放了读写权限，或所有者不是当前用户/管理员，详见 README [WCU-ACL]';
-    }
+    const ruleHint = storageAcl.ruleHint ?? (parsedAclRuleHint?.kind !== 'reparse_point' ? parsedAclRuleHint : null);
+    const aclDetail = formatAclRuleHintText(ruleHint, { isEn }) || (isEn
+      ? 'Blocked registering com.dsh.computer_use because the DSH data folder grants access to an untrusted Windows account/group or is not owned by the current user/Administrators. See README [WCU-ACL].'
+      : '已拒绝注册 com.dsh.computer_use：DSH 数据目录对非受信任账户或用户组开放了读写权限，或所有者不是当前用户/管理员，详见 README [WCU-ACL]');
     return {
       id: 'extension_pipe',
       label,
@@ -1562,11 +1531,13 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       status: 'error',
       healthy: false,
       code: 'STORAGE_ACL_DENIED',
-      summary: isEn ? 'Extension storage NTFS ACL check failed' : '扩展存储目录 NTFS ACL 安全校验未通过',
+      summary: isEn
+        ? 'Browser bridge registration blocked: extension storage NTFS ACL check failed'
+        : '浏览器桥接注册被拒：扩展存储目录 NTFS ACL 权限校验未通过',
       detail: aclDetail,
       facts,
       fix: { action: 'repair_native_host', labelKey: 'doctorFixNativeHost' },
-      askDshPromptKey: 'doctorAskDshPipe',
+      askDshPromptKey: 'doctorAskDshAcl',
     };
   }
 
@@ -1774,6 +1745,26 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       detail: isEn ? `Handshake reason: ${lastHandshake.reason}` : `握手原因：${lastHandshake.reason}`,
       facts,
       fix: { action: 'repair_native_host', labelKey: 'doctorFixNativeHost' },
+    };
+  }
+
+  if (raw.nativeHostRegistered === false && !connected) {
+    return {
+      id: 'extension_pipe',
+      label,
+      index: 2,
+      status: 'error',
+      healthy: false,
+      code: 'NATIVE_HOST_NOT_REGISTERED',
+      summary: isEn
+        ? 'Browser bridge host not registered (com.dsh.computer_use)'
+        : '浏览器桥接宿主未注册（com.dsh.computer_use）',
+      detail: isEn
+        ? 'The local pipe is ready, but com.dsh.computer_use is not registered in the browser Native Messaging Host registry (or its manifest is missing). Click repair to re-register and inspect any permission error.'
+        : '本地管道已监听，但浏览器 Native Messaging Host（com.dsh.computer_use）尚未完成注册或清单缺失；点击修复以重新注册并检查目录权限原因',
+      facts: { ...facts, nativeHostRegistered: false },
+      fix: { action: 'repair_native_host', labelKey: 'doctorFixNativeHost' },
+      askDshPromptKey: 'doctorAskDshPipe',
     };
   }
 
@@ -3109,7 +3100,7 @@ export function createDoctorHttpHandler({
     return report;
   };
 
-  return async (request, response) => {
+  const httpHandler = async (request, response) => {
     const sendJson = (status, body, extraHeaders = {}) => {
       response.writeHead(status, {
         'content-type': 'application/json; charset=utf-8',
@@ -3325,4 +3316,6 @@ export function createDoctorHttpHandler({
 
     return sendJson(405, { ok: false, error: 'METHOD_NOT_ALLOWED' }, { allow: 'GET, POST' });
   };
+  httpHandler.invalidateCache = clearCache;
+  return httpHandler;
 }
