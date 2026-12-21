@@ -87,6 +87,7 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-update-now]')"),false);
   assert.equal(await evaluate("document.querySelector('.wcu-title-row h2').textContent"),'电脑操控','The title is the name alone');
   assert.equal(await evaluate("document.querySelector('.wcu-title-row h2 img')"),null,'Title must not render cuwinLogo');
+  assert.deepEqual(await evaluate("(()=>{const h2=document.querySelector('.wcu-title-row h2'),v=document.querySelector('.wcu-title-row [data-wincu-version]');return {h2:getComputedStyle(h2).alignSelf,ver:getComputedStyle(v).alignSelf}})()"),{h2:'baseline',ver:'baseline'},'Version label aligns to title baseline when h2 is present');
   // Saved workflows (#114): a tile beside local icon recognition in Advanced. Its
   // link copies the example sentence, which shows on hover. The copy goes to a
   // stub, never to the real clipboard.
@@ -171,17 +172,17 @@ app.whenReady().then(async()=>{
   await evaluate("document.querySelector('[data-wincu-workflow-alias=\"月度报销\"]').click()");
   await until("!!document.querySelector('[data-wincu-workflow-alias-editor=\"月度报销\"] input')");
   await evaluate("const i=document.querySelector('[data-wincu-workflow-alias-editor=\"月度报销\"] input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,'报销, 差旅费');i.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-wincu-workflow-alias-save=\"月度报销\"]').click()");
-  await until("!document.querySelector('[data-wincu-workflow-alias-editor=\"月度报销\"]')&&document.querySelector('[data-wincu-workflow=\"月度报销\"]').textContent.includes('差旅费')");
+  await until("!document.querySelector('[data-wincu-workflow-alias-editor=\"月度报销\"]')&&document.querySelector('[data-wincu-workflow=\"月度报销\"]').textContent.includes('差旅费')&&!document.querySelector('[data-wincu-workflow-recheck=\"月度报销\"]')?.disabled");
   await evaluate("document.querySelector('[data-wincu-workflow-recheck=\"月度报销\"]').click()");
-  await until("!document.querySelector('[data-wincu-workflow-recheck-badge=\"月度报销\"]')");
+  await until("!document.querySelector('[data-wincu-workflow-recheck-badge=\"月度报销\"]')&&!document.querySelector('[data-wincu-workflow-toggle=\"月度报销\"]')?.disabled");
   await evaluate("document.querySelector('[data-wincu-workflow-toggle=\"月度报销\"]').click()");
-  await until("document.querySelector('[data-wincu-workflow=\"月度报销\"]').hasAttribute('data-off')");
+  await until("document.querySelector('[data-wincu-workflow=\"月度报销\"]').hasAttribute('data-off')&&!document.querySelector('[data-wincu-workflow-delete=\"月度报销\"]')?.disabled");
   await evaluate("window.wfConflictNext=true;document.querySelector('[data-wincu-workflow-delete=\"月度报销\"]').click()");
   await until("!!document.querySelector('[data-wincu-workflow-delete-yes=\"月度报销\"]')");
   assert.equal(await evaluate("window.wfPosts.some(p=>p.op==='workflow-delete')"),false,'First delete click only asks inline confirmation');
   // Trigger 409 conflict on frozen revision r4 -> error renders inside that specific row and forces re-confirm!
   await evaluate("document.querySelector('[data-wincu-workflow-delete-yes=\"月度报销\"]').click()");
-  await until("!!document.querySelector('[data-wincu-workflow-error=\"月度报销\"]')&&!document.querySelector('[data-wincu-workflow-delete-yes=\"月度报销\"]')");
+  await until("!!document.querySelector('[data-wincu-workflow-error=\"月度报销\"]')&&!document.querySelector('[data-wincu-workflow-delete-yes=\"月度报销\"]')&&!document.querySelector('[data-wincu-workflow-delete=\"月度报销\"]')?.disabled");
   assert.equal(await evaluate("window.wfPosts.at(-1).revision"),'r4','Delete confirm sent frozen revision r4');
   // Re-confirm with updated revision r5 -> deletes cleanly!
   await evaluate("document.querySelector('[data-wincu-workflow-delete=\"月度报销\"]').click()");
@@ -3038,9 +3039,9 @@ app.whenReady().then(async()=>{
     const box=document.createElement('div');document.body.append(box);
     const entry=window.entries.find(x=>x.entry.name==='plugins.item'),root=ReactDOM.createRoot(box);
     root.render(React.createElement(entry.card,{...entry.entry.inject(),view:'page',t:k=>window.dictionary.zh[k]}));
-    setTimeout(()=>{const card=box.querySelector('[data-wincu-settings]');resolve({title:!!card.querySelector('.wcu-title-row h2'),intro:!!card.querySelector('.wcu-header > p:not(.wcu-notice)'),version:card.querySelector('[data-wincu-version]').textContent,update:!!card.querySelector('[data-wincu-update-check],[data-wincu-update-now]')});root.unmount();box.remove();},400);
+    setTimeout(()=>{const card=box.querySelector('[data-wincu-settings]'),ver=card.querySelector('[data-wincu-version]');resolve({title:!!card.querySelector('.wcu-title-row h2'),intro:!!card.querySelector('.wcu-header > p:not(.wcu-notice)'),version:ver.textContent,versionAlign:getComputedStyle(ver).alignSelf,update:!!card.querySelector('[data-wincu-update-check],[data-wincu-update-now]')});root.unmount();box.remove();},400);
   })`);
-  assert.deepEqual(pluginPage,{title:false,intro:false,version:'当前版本 v'+await evaluate('window.V'),update:true},'The Plugins page card does not repeat the name DSH shows above it');
+  assert.deepEqual(pluginPage,{title:false,intro:false,version:'当前版本 v'+await evaluate('window.V'),versionAlign:'auto',update:true},'The Plugins page card does not repeat the name DSH shows above it');
   // Exercise the actual dialog and Plugins entries with renderer geometry.
   // No desktop, registered extension or browser profile is needed.
   const runInPage=(fn,arg)=>evaluate('('+fn.toString()+')('+JSON.stringify(arg)+')');

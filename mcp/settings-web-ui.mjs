@@ -250,7 +250,7 @@ body{
 .wcu-page{max-width:680px;margin:0 auto;padding:22px 18px 96px}
 .wcu-header{margin-bottom:14px}
 .wcu-title-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-.wcu-title-left{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.wcu-title-left{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;min-width:0}
 .wcu-title-left h1{margin:0;font-size:20px;line-height:1.3;font-weight:700;letter-spacing:-.01em}
 .wcu-version{font-size:12.5px;color:var(--wcu-subtle);font-weight:500}
 .wcu-title-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}

@@ -567,6 +567,7 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] p{margin:4px 0 0;color:var(--wcu-muted);font-size:13px;line-height:1.55}
       [data-wincu-settings] .wcu-header{padding:0 0 10px}
       [data-wincu-settings] .wcu-title-row h2{white-space:nowrap}
+      [data-wincu-settings] .wcu-title-row h2,[data-wincu-settings] .wcu-title-row h2+.wcu-version{align-self:baseline}
       [data-wincu-settings] .wcu-title-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
       [data-wincu-settings] .wcu-version{font-size:12px;font-weight:500;font-variant-numeric:tabular-nums;color:var(--wcu-muted);padding:1px 7px;border-radius:999px;background:var(--wcu-sunken);white-space:nowrap}
       [data-wincu-settings] .wcu-title-end{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-left:auto}
