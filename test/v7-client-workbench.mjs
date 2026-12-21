@@ -500,50 +500,53 @@ function electronRunner() {
     `);
 
     // =========================================================================
-    // Suite 1: 3-tier presets diff preview + 6 sections invariant + density + preventSleepDuringTasks
+    // Suite 1: Settings slim contract + 6 sections invariant + preventSleepDuringTasks
     // =========================================================================
-    await waitFor("document.querySelector('[data-wincu-presets]') && document.querySelectorAll('[data-wincu-settings]>section').length === 6");
-    const layoutCheck = await evalJs(`({
-      sections: document.querySelectorAll('[data-wincu-settings]>section').length,
-      grids: Array.from(document.querySelectorAll('[data-wincu-settings] .wcu-grid')).map(g => g.children.length),
-      takeoverFields: document.querySelectorAll('[data-wincu-takeover] .wcu-fields > *').length,
-      presetButtons: document.querySelectorAll('[data-wincu-preset]').length,
-    })`);
+    await waitFor("document.querySelectorAll('[data-wincu-settings]>section').length === 6");
+    const layoutCheck = await evalJs(`(() => {
+      const root = document.querySelector('[data-wincu-settings]');
+      const community = document.querySelector('[data-wincu-community]');
+      const titleRow = document.querySelector('.wcu-title-row');
+      const promoAboveTitleDefault = Boolean(community && titleRow && community.getBoundingClientRect().bottom <= titleRow.getBoundingClientRect().top);
+      const hadNative = root.hasAttribute('data-wincu-native');
+      root.setAttribute('data-wincu-native', 'true');
+      let nativeTitleOrder = null;
+      let promoAboveTitleNative = false;
+      let nativeCommunityBorder = null;
+      try {
+        nativeTitleOrder = getComputedStyle(titleRow).order;
+        promoAboveTitleNative = Boolean(community && titleRow && community.getBoundingClientRect().bottom <= titleRow.getBoundingClientRect().top);
+        nativeCommunityBorder = getComputedStyle(community).borderTopStyle;
+      } finally {
+        if (!hadNative) root.removeAttribute('data-wincu-native');
+      }
+      return {
+        sections: document.querySelectorAll('[data-wincu-settings]>section').length,
+        grids: Array.from(document.querySelectorAll('[data-wincu-settings] .wcu-grid')).map(g => g.children.length),
+        takeoverFields: document.querySelectorAll('[data-wincu-takeover] .wcu-fields > *').length,
+        presetsBars: document.querySelectorAll('[data-wincu-presets]').length,
+        presetButtons: document.querySelectorAll('[data-wincu-preset]').length,
+        densityControls: document.querySelectorAll('[data-wincu-density]').length,
+        titleLogoImg: document.querySelectorAll('.wcu-title-row h2 img').length,
+        hasDensityAttr: root.hasAttribute('data-density'),
+        promoAboveTitleDefault,
+        nativeTitleOrder,
+        promoAboveTitleNative,
+        nativeCommunityBorder,
+      };
+    })()`);
     assert.equal(layoutCheck.sections, 6, 'Settings page keeps exact 6 original <section> cards');
     assert.deepEqual(layoutCheck.grids, [4, 2, 2, 2, 6, 2, 4], 'Settings .wcu-grid child counts stay strictly invariant');
     assert.equal(layoutCheck.takeoverFields, 11, 'Takeover .wcu-fields keeps exact 11 fields');
-    assert.equal(layoutCheck.presetButtons, 3, 'Three scene preset buttons render');
-
-    // Preview privacy_isolated preset: must NOT write to backend before clicking Apply
-    await evalJs("document.querySelector('[data-wincu-preset=\"privacy_isolated\"]').click()");
-    await waitFor("document.querySelector('[data-wincu-preset-preview]')");
-    const previewCheck = await evalJs(`({
-      writesBeforeApply: window.writes.length,
-      diffText: document.querySelector('[data-wincu-preset-preview]').textContent,
-      hasNoExtTierNote: document.querySelector('[data-wincu-preset-preview]').textContent.includes('浏览器扩展的授权级别保持不变'),
-    })`);
-    assert.equal(previewCheck.writesBeforeApply, 0, 'Previewing a scene preset must never write to disk');
-    assert.equal(previewCheck.hasNoExtTierNote, true, 'Preset diff preview reminds user extension tiers are untouched');
-
-    // Apply privacy preset in a single commit
-    await evalJs("document.querySelector('[data-wincu-preset-apply]').click()");
-    await waitFor("window.writes.length === 1 && !document.querySelector('[data-wincu-preset-preview]')");
-    const appliedCheck = await evalJs(`({
-      writes: window.writes.length,
-      browserExtension: window.snapshot.value.browserExtension,
-      learningMode: window.snapshot.value.learningMode,
-      wroteAnyTier: window.writes[0].some(op => /tier/i.test(String(op.path[0]))),
-    })`);
-    assert.equal(appliedCheck.writes, 1, 'Applying preset writes in a single batched mutation');
-    assert.equal(appliedCheck.browserExtension, false, 'Privacy preset disables browserExtension');
-    assert.equal(appliedCheck.learningMode, 'off', 'Privacy preset turns off learningMode');
-    assert.equal(appliedCheck.wroteAnyTier, false, 'Preset never writes extension tier keys');
-
-    // Density switch stores preference in localStorage only (no backend write)
-    await evalJs("document.querySelector('[data-wincu-density=\"full\"]').click()");
-    await waitFor("document.querySelector('[data-wincu-settings]').getAttribute('data-density') === 'full'");
-    assert.equal(await evalJs("window.localStorage.getItem('wcu.settingsViewDensity.v1')"), 'full', 'Density persisted to localStorage');
-    assert.equal(await evalJs("window.writes.length"), 1, 'Density toggle never writes backend settings schema');
+    assert.equal(layoutCheck.presetsBars, 0, 'Removed scene presets container must not render');
+    assert.equal(layoutCheck.presetButtons, 0, 'Removed scene preset buttons must not render');
+    assert.equal(layoutCheck.densityControls, 0, 'Removed density controls must not render');
+    assert.equal(layoutCheck.titleLogoImg, 0, 'Title must not render cuwinLogo img');
+    assert.equal(layoutCheck.hasDensityAttr, false, 'Removed data-density attribute must not be present');
+    assert.equal(layoutCheck.promoAboveTitleDefault, true, '.wcu-community stays above .wcu-title-row in default mode');
+    assert.notEqual(layoutCheck.nativeTitleOrder, '-1', 'Native host mode must not reorder .wcu-title-row above .wcu-community');
+    assert.equal(layoutCheck.promoAboveTitleNative, true, '.wcu-community stays above .wcu-title-row in [data-wincu-native] mode');
+    assert.equal(layoutCheck.nativeCommunityBorder, 'none', 'Native host mode renders borderless .wcu-community');
 
     // preventSleepDuringTasks switch writes to backend schema
     await evalJs("document.getElementById('wincu-page-preventSleepDuringTasks').click()");
@@ -1054,7 +1057,7 @@ function electronRunner() {
     console.log(JSON.stringify({
       passed: true,
       suites: [
-        'presets-diff-and-6-sections',
+        'settings-slim-and-6-sections',
         'doctor-4-layers',
         'handoff-dock-portal-and-taskcard',
         'wincu-command-row',

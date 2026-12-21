@@ -142,7 +142,7 @@ wcu-settings check-update
 
 ### 2. Interface tour
 
-Click any image for full size (base captures from `0.6.8`; recent updates refine the persistent top **Service status** bar with 4-layer **Connection diagnostics** and the compact title-bar **Update** menu in Settings, provide the hideable per-chat **CUWin Plugin / DSH Official** mutually exclusive composer button, compact the takeover capsule and edge glow, add **Create workflow draft** and **Export Replay Report** in the turn summary, and include the standalone Web Settings UI `wcu-settings web`).
+Click any image for full size (base captures from `0.6.8`; recent updates streamline the top of Settings with a borderless collapsible Star / Issue promo line, clean title row with compact **Update** menu, and persistent **Service status** bar with 4-layer **Connection diagnostics**, provide the hideable per-chat **CUWin Plugin / DSH Official** mutually exclusive composer button, compact the takeover capsule and edge glow, add **Create workflow draft** and **Export Replay Report** in the turn summary, and include the standalone Web Settings UI `wcu-settings web`).
 
 #### 2.1 Web and browser
 
@@ -168,7 +168,7 @@ Streams live steps with a concise header summary (`DSH · Step N · <brief> · T
 
 #### 2.4 Settings overview
 
-Open **Computer Use** on the left for the persistent **Service status** bar (**Show details** for 4-layer **Connection diagnostics**), compact title-bar **Update** menu, six settings cards, and the **`Ctrl+Shift+K`** command palette:
+Open **Computer Use** on the left for the borderless collapsible Star / Issue promo line, clean title row with compact **Update** menu, persistent **Service status** bar (**Show details** for 4-layer **Connection diagnostics**), six settings cards, and the **`Ctrl+Shift+K`** command palette:
 
 ![Computer Use settings overview in English](assets/desktop-settings-overview-hd-en.png)
 
@@ -228,7 +228,7 @@ Changes in **Settings → Computer Use** (or `wcu-settings web --harness <id>`) 
 
 | Area / Card | Key options (default) | What it does |
 |---|---|---|
-| **Top bar** | Service status (Show details / Refresh) · `Ctrl+Shift+K` · compact title-bar Update menu | Persistent Service status dots + expandable 4-layer Connection diagnostics (Desktop service & permissions / Local extension connection / Browser extension connection / Tab status) + WSL2 diagnostics + Copy troubleshooting summary |
+| **Top bar** | Borderless collapsible Star / Issue promo line · Clean title row · Service status (Show details / Refresh) · `Ctrl+Shift+K` · compact Update menu | Persistent Service status dots + expandable 4-layer Connection diagnostics (Desktop service & permissions / Local extension connection / Browser extension connection / Tab status) + WSL2 diagnostics + Copy troubleshooting summary |
 | **Main switches** | Desktop control (On) · Browser control (On) · Show control button in chat (On) · New chat (Last used) | 2×2 illustrated layout; Browser control prefers the browser lane by default (falling back to desktop when needed) and off uses enabled Desktop control only; hideable composer button with mutually exclusive **CUWin Plugin** vs. **DSH Official** per chat (**Default engine** shown when coexisting); local `/wincu` commands |
 | **Work mode and tools** | Desktop mode (Low disruption) · Tool loading (All) | Desktop mode: Low disruption / Foreground / Virtual machine (Hyper-V, WSB, VirtualBox 7.2+, WinRM); Tool loading: All / Essentials / On demand / Custom |
 | **Web and browser** | Browser Connector `0.2.0` (On, recommended) · Remote debugging (Off) · Show dedicated browser window (On) · Keep sign-ins (Off) | Separate setup guides for Edge / Chrome / Firefox extensions; **Dedicated DSH browser** supports Chrome / Edge / Firefox (experimental) / Chrome++ custom paths and allowlist sign-ins |
@@ -448,7 +448,7 @@ wcu-settings check-update
 
 ### 2. 界面预览
 
-点击任意图片可看原图（基础界面截屏沿自 `0.6.8`；近期版本优化了设置页顶部 **服务状态** 状态条与 4 项 **连接诊断**、标题栏紧凑 **更新** 菜单，在输入框旁提供可隐藏的 **CUWin 插件 / DSH 官方** 二选一操控按钮，收紧接管胶囊与边缘光晕，在回合汇总行增加 **生成工作流草稿** 与 **导出回合报告**，并为独立模式提供本机 Web 设置页 `wcu-settings web`）。
+点击任意图片可看原图（基础界面截屏沿自 `0.6.8`；近期版本调整了设置页顶部无边框可折叠 Star / Issue 引导行与简洁标题栏、顶部 **服务状态** 状态条与 4 项 **连接诊断**、标题栏紧凑 **更新** 菜单，在输入框旁提供可隐藏的 **CUWin 插件 / DSH 官方** 二选一操控按钮，收紧接管胶囊与边缘光晕，在回合汇总行增加 **生成工作流草稿** 与 **导出回合报告**，并为独立模式提供本机 Web 设置页 `wcu-settings web`）。
 
 #### 2.1 网页与浏览器
 
@@ -474,7 +474,7 @@ wcu-settings check-update
 
 #### 2.4 设置页总览
 
-左侧打开 **电脑操控**，顶部常驻 **服务状态** 状态条（可 **展开详情** 查看 4 项 **连接诊断**）与标题栏紧凑 **更新** 菜单，设置页内支持 `Ctrl+Shift+K` 快捷命令面板：
+左侧打开 **电脑操控**，顶部包含无边框可折叠 Star / Issue 引导行、简洁标题行、常驻 **服务状态** 状态条（可 **展开详情** 查看 4 项 **连接诊断**）与标题栏紧凑 **更新** 菜单，设置页内支持 `Ctrl+Shift+K` 快捷命令面板：
 
 ![中文电脑操控设置总览](assets/desktop-settings-overview-hd.png)
 
@@ -534,7 +534,7 @@ wcu-settings check-update
 
 | 区域 / 卡片 | 核心选项（默认值） | 作用 |
 |---|---|---|
-| **顶部栏** | 服务状态（展开详情 / 刷新）· `Ctrl+Shift+K` · 标题栏紧凑更新菜单 | 常驻服务状态语义圆点 + 展开 4 项连接诊断（桌面服务与权限 / 扩展本地连接 / 浏览器扩展连接 / 标签页状态）+ WSL2 诊断 + 复制排障摘要 |
+| **顶部栏** | 无边框可折叠 Star / Issue 引导行 · 简洁标题行 · 服务状态（展开详情 / 刷新）· `Ctrl+Shift+K` · 紧凑更新菜单 | 常驻服务状态语义圆点 + 展开 4 项连接诊断（桌面服务与权限 / 扩展本地连接 / 浏览器扩展连接 / 标签页状态）+ WSL2 诊断 + 复制排障摘要 |
 | **总开关** | 桌面操控（开）· 浏览器操控（开）· 在对话中显示操控按钮（开）· 新对话默认（记住上次） | 2×2 对称排布；开启浏览器操控默认优先走浏览器通道（必要时回退桌面），关闭后仅用已开启的桌面操控；支持隐藏输入框按钮与按对话 **CUWin 插件 / DSH 官方** 二选一互斥切换（共存时显示默认操控引擎）；常驻 `/wincu` 本地命令 |
 | **工作方式与工具** | 桌面模式（少打扰）· 工具加载（全部） | 桌面模式支持少打扰 / 前台操作 / 虚拟机（Hyper-V、WSB、VirtualBox 7.2+、WinRM）；工具加载支持全部 / 常用 / 按需加载 / 自定义 |
 | **网页与浏览器** | 浏览器连接扩展 `0.2.0`（开，推荐）· 远程调试连接（关）· 显示专用浏览器窗口（开）· 保留登录（关） | 分别为 Edge / Chrome / Firefox 提供扩展连接引导；**DSH 专用浏览器**支持 Chrome / Edge / Firefox（实验）/ Chrome++ 等自定义路径及指定网站登录隔离 |

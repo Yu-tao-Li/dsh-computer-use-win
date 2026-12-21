@@ -52,17 +52,7 @@ export const SHELL_HTML = `<!doctype html>
     <div id="status-bar" class="wcu-status hidden" role="status" aria-live="polite"></div>
 
     <div id="settings-root" class="hidden">
-      <!-- 1. Scene Presets -->
-      <div id="presets-region" class="wcu-region" role="region" aria-labelledby="presets-title">
-        <div class="wcu-region-head">
-          <span id="presets-title" class="wcu-region-title">场景预设</span>
-          <span id="preset-active-tag" class="wcu-tag">自定义</span>
-        </div>
-        <div id="preset-grid" class="wcu-preset-grid"></div>
-        <div id="preset-preview" class="wcu-preset-preview hidden"></div>
-      </div>
-
-      <!-- 2. Visual Connection & Runtime Doctor -->
+      <!-- 1. Visual Connection & Runtime Doctor -->
       <div id="doctor-region" class="wcu-region" role="region" aria-labelledby="doctor-title">
         <div class="wcu-doctor-head">
           <span id="doctor-title" class="wcu-region-title">连接体检</span>
@@ -80,7 +70,7 @@ export const SHELL_HTML = `<!doctype html>
         </details>
       </div>
 
-      <!-- 3. Core Capabilities & Browser -->
+      <!-- 2. Core Capabilities & Browser -->
       <section class="wcu-section" aria-labelledby="sec-caps-title">
         <div class="wcu-section-head">
           <h2 id="sec-caps-title">总开关与网页浏览器</h2>
@@ -101,7 +91,7 @@ export const SHELL_HTML = `<!doctype html>
         </div>
       </section>
 
-      <!-- 4. Work Mode, Tools & Self-Learning -->
+      <!-- 3. Work Mode, Tools & Self-Learning -->
       <section class="wcu-section" aria-labelledby="sec-work-title">
         <div class="wcu-section-head">
           <h2 id="sec-work-title">工作方式与工具</h2>
@@ -110,7 +100,7 @@ export const SHELL_HTML = `<!doctype html>
         <div id="host-pref-work" class="wcu-host-list hidden"></div>
       </section>
 
-      <!-- 5. Takeover Indicator & Progress Overlay -->
+      <!-- 4. Takeover Indicator & Progress Overlay -->
       <section class="wcu-section" aria-labelledby="sec-takeover-title">
         <div class="wcu-section-head">
           <h2 id="sec-takeover-title">接管提示与思考浮窗</h2>
@@ -131,7 +121,7 @@ export const SHELL_HTML = `<!doctype html>
         <div id="host-pref-extra" class="wcu-host-list"></div>
       </section>
 
-      <!-- 6. Manual Resume & Recovery -->
+      <!-- 5. Manual Resume & Recovery -->
       <section class="wcu-section wcu-section-subtle" aria-labelledby="sec-recovery-title">
         <details id="recovery-wrap" class="wcu-detail">
           <summary id="sec-recovery-title">急停后人工恢复操控</summary>
@@ -276,7 +266,7 @@ body{
   margin-bottom:12px;
 }
 .wcu-section-subtle{padding:10px 16px}
-.wcu-section-head,.wcu-region-head{
+.wcu-section-head{
   display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;min-height:24px;
 }
 .wcu-section-head h2,.wcu-region-title{margin:0;font-size:15px;font-weight:600;line-height:1.4;color:var(--wcu-fg)}
@@ -314,30 +304,6 @@ body{
 .wcu-btn-ghost:hover:not(:disabled){background:var(--wcu-hover);color:var(--wcu-fg)}
 .wcu-btn-accent{background:var(--wcu-accent);border-color:transparent;color:#fff;font-weight:600}
 .wcu-btn-accent:hover:not(:disabled){background:var(--wcu-accent);opacity:.9}
-
-/* Scene Presets */
-.wcu-preset-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
-@media (max-width:580px){.wcu-preset-grid{grid-template-columns:1fr}}
-.wcu-preset-btn{
-  display:flex;flex-direction:column;align-items:flex-start;gap:3px;
-  padding:10px 12px;border-radius:12px;border:1px solid var(--wcu-line-strong);
-  background:var(--wcu-control);color:var(--wcu-fg);text-align:left;cursor:pointer;
-  transition:border-color .14s,background .14s,box-shadow .14s;
-}
-.wcu-preset-btn:hover{background:var(--wcu-hover)}
-.wcu-preset-btn[data-active="true"]{border-color:var(--wcu-accent);background:var(--wcu-accent-soft)}
-.wcu-preset-btn[data-previewing="true"]{border-color:var(--wcu-accent);box-shadow:0 0 0 1px var(--wcu-accent)}
-.wcu-preset-name{font-size:13px;font-weight:600;line-height:1.35;color:var(--wcu-fg)}
-.wcu-preset-desc{font-size:11.5px;line-height:1.4;color:var(--wcu-subtle)}
-.wcu-preset-preview{
-  margin-top:10px;padding:10px 12px;border-radius:12px;
-  background:var(--wcu-sunken);border:1px solid var(--wcu-line-strong);font-size:12.5px;color:var(--wcu-muted);
-}
-.wcu-preset-preview strong{color:var(--wcu-fg);font-size:12.5px}
-.wcu-preset-diff-list{margin:6px 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px}
-.wcu-preset-diff-item{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--wcu-fg)}
-.wcu-preset-diff-vals{color:var(--wcu-muted)}
-.wcu-preset-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}
 
 /* Doctor Panel */
 .wcu-doctor-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -497,7 +463,6 @@ export const SHELL_JS = `(() => {
   let packageVersion = '';
   let lastDoctor = null;
   let doctorExpanded = true;
-  let previewPresetId = null;
   let lang = 'zh';
   let theme = 'auto';
 
@@ -517,14 +482,6 @@ export const SHELL_JS = `(() => {
       pairTitle: '输入一次性配对码',
       pairHint: '请粘贴终端显示的一次性配对码以连接本地设置服务（仅内存令牌，不写 Cookie / 缓存）。',
       pairBtn: '连接',
-      presetsTitle: '场景预设',
-      presetCustom: '自定义',
-      presetActive: '当前：',
-      presetPreviewTitle: '预览将变更 {n} 项设置',
-      presetNoChanges: '当前配置已与该预设一致。',
-      presetRestartNote: '包含需重启项，保存后请重启对应 MCP 客户端使其生效。',
-      presetCancel: '取消',
-      presetApply: '应用并保存',
       doctorTitle: '连接体检',
       doctorOkAll: '4 项全部正常',
       doctorSummary: '{ok} 正常 · {warn} 需注意 · {err} 异常',
@@ -616,11 +573,6 @@ export const SHELL_JS = `(() => {
           custom: '自定义（拖动设定）',
         },
       },
-      presets: {
-        daily_office: { name: '日常协作（推荐）', desc: '少打扰 · 浏览器操控 · 显示浮窗' },
-        privacy_isolated: { name: '隐私隔离', desc: '少打扰 · 关备用调试 · 关闭自学习' },
-        fast_foreground: { name: '极速前台', desc: '前台直控 · 常用精简工具加速' },
-      },
       doctorNames: {
         node_runtime: '1. Node.js 运行时',
         native_helpers: '2. 原生桌面辅助模块',
@@ -639,14 +591,6 @@ export const SHELL_JS = `(() => {
       pairTitle: 'Enter one-time pairing code',
       pairHint: 'Paste the one-time pairing code shown in your terminal (in-memory token only, no cookies or storage).',
       pairBtn: 'Connect',
-      presetsTitle: 'Scene presets',
-      presetCustom: 'Custom',
-      presetActive: 'Active: ',
-      presetPreviewTitle: 'Preview {n} change(s)',
-      presetNoChanges: 'Current settings already match this preset.',
-      presetRestartNote: 'Includes restart-required settings; restart your MCP client after saving.',
-      presetCancel: 'Cancel',
-      presetApply: 'Apply & Save',
       doctorTitle: 'Connection checkup',
       doctorOkAll: 'All 4 checks healthy',
       doctorSummary: '{ok} healthy · {warn} notice · {err} error',
@@ -738,11 +682,6 @@ export const SHELL_JS = `(() => {
           custom: 'Custom (dragged)',
         },
       },
-      presets: {
-        daily_office: { name: 'Daily collaboration (recommended)', desc: 'Quiet · Browser control · Overlay' },
-        privacy_isolated: { name: 'Privacy isolated', desc: 'Quiet · No remote attach · Learning off' },
-        fast_foreground: { name: 'Fast foreground', desc: 'Foreground · Lite toolset' },
-      },
       doctorNames: {
         node_runtime: '1. Node.js runtime',
         native_helpers: '2. Native desktop helpers',
@@ -751,37 +690,6 @@ export const SHELL_JS = `(() => {
       },
     },
   };
-
-  const SCENE_PRESETS = {
-    daily_office: {
-      desktopTarget: 'quiet',
-      computerUseEnabled: true,
-      browserEnabled: true,
-      browserVisible: true,
-      browserAttachUser: false,
-      progressOverlayEnabled: true,
-      learningMode: 'explicit',
-      toolPreset: 'full',
-    },
-    privacy_isolated: {
-      desktopTarget: 'quiet',
-      computerUseEnabled: true,
-      browserEnabled: true,
-      browserAttachUser: false,
-      progressOverlayEnabled: true,
-      learningMode: 'off',
-      toolPreset: 'full',
-    },
-    fast_foreground: {
-      desktopTarget: 'fast',
-      computerUseEnabled: true,
-      browserEnabled: true,
-      browserVisible: true,
-      progressOverlayEnabled: true,
-      toolPreset: 'lite',
-    },
-  };
-  const PRESET_ORDER = ['daily_office', 'fast_foreground', 'privacy_isolated'];
 
   const ICON_PATHS = {
     computerUseEnabled: ['M3 5h18v12H3z', 'M8 21h8', 'M12 17v4'],
@@ -836,13 +744,6 @@ export const SHELL_JS = `(() => {
   function enumLabel(key, val) {
     const raw = val === null || val === undefined ? '' : String(val);
     return tr().enums[key]?.[raw] || (raw === '' ? (lang === 'en' ? 'Default' : '默认（独立直连）') : raw);
-  }
-  function formatDisplayValue(key, val) {
-    const meta = fieldMeta[key];
-    if (!meta) return String(val ?? '');
-    if (meta.type === 'boolean') return val ? (lang === 'en' ? 'On' : '开') : (lang === 'en' ? 'Off' : '关');
-    if (meta.type === 'enum') return enumLabel(key, val);
-    return String(val ?? '');
   }
 
   async function api(method, url, body) {
@@ -936,12 +837,10 @@ export const SHELL_JS = `(() => {
     ctrl.dataset.key = key;
     ctrl.addEventListener('change', () => {
       updateDirtyBar();
-      renderPresets();
     });
     if (meta.type === 'string' || meta.type === 'shortcut' || meta.type === 'integer') {
       ctrl.addEventListener('input', () => {
         updateDirtyBar();
-        renderPresets();
       });
     }
     return ctrl;
@@ -1366,146 +1265,6 @@ export const SHELL_JS = `(() => {
     }
   }
 
-  function detectActivePreset(vals) {
-    for (const id of PRESET_ORDER) {
-      const spec = SCENE_PRESETS[id];
-      const matches = Object.entries(spec).every(([k, v]) => (vals[k] ?? null) === v);
-      if (matches) return id;
-    }
-    return null;
-  }
-
-  function computePresetChanges(presetId, vals) {
-    const spec = SCENE_PRESETS[presetId];
-    if (!spec) return [];
-    const changes = [];
-    for (const [k, after] of Object.entries(spec)) {
-      if (!fieldMeta[k]) continue;
-      const before = vals[k] === undefined ? null : vals[k];
-      if (before !== after) changes.push({ key: k, before, after, restart: restartKeys.includes(k) });
-    }
-    return changes;
-  }
-
-  function renderPresets() {
-    const grid = $('preset-grid');
-    const activeTag = $('preset-active-tag');
-    const preview = $('preset-preview');
-    if (!grid) return;
-    const curVals = readCurrentValues();
-    const activeId = detectActivePreset(curVals);
-
-    if (activeTag) {
-      if (activeId) {
-        activeTag.className = 'wcu-tag wcu-tag-accent';
-        activeTag.textContent = tr().presetActive + tr().presets[activeId].name;
-      } else {
-        activeTag.className = 'wcu-tag';
-        activeTag.textContent = tr().presetCustom;
-      }
-    }
-
-    grid.textContent = '';
-    for (const id of PRESET_ORDER) {
-      const info = tr().presets[id];
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'wcu-preset-btn';
-      btn.dataset.active = activeId === id ? 'true' : 'false';
-      btn.dataset.previewing = previewPresetId === id ? 'true' : 'false';
-      const name = document.createElement('span');
-      name.className = 'wcu-preset-name';
-      name.textContent = info.name;
-      const desc = document.createElement('span');
-      desc.className = 'wcu-preset-desc';
-      desc.textContent = info.desc;
-      btn.appendChild(name);
-      btn.appendChild(desc);
-      btn.addEventListener('click', () => {
-        previewPresetId = previewPresetId === id ? null : id;
-        renderPresets();
-      });
-      grid.appendChild(btn);
-    }
-
-    if (!preview) return;
-    if (!previewPresetId) {
-      preview.classList.add('hidden');
-      preview.textContent = '';
-      return;
-    }
-    preview.classList.remove('hidden');
-    preview.textContent = '';
-    const changes = computePresetChanges(previewPresetId, curVals);
-    if (changes.length === 0) {
-      const row = document.createElement('div');
-      row.className = 'wcu-preset-actions';
-      const txt = document.createElement('span');
-      txt.textContent = tr().presetNoChanges;
-      const cancel = document.createElement('button');
-      cancel.type = 'button';
-      cancel.className = 'wcu-btn wcu-btn-sm';
-      cancel.textContent = tr().presetCancel;
-      cancel.addEventListener('click', () => { previewPresetId = null; renderPresets(); });
-      row.appendChild(txt);
-      row.appendChild(cancel);
-      preview.appendChild(row);
-      return;
-    }
-    const title = document.createElement('strong');
-    title.textContent = fmt(tr().presetPreviewTitle, { n: changes.length });
-    preview.appendChild(title);
-    const ul = document.createElement('ul');
-    ul.className = 'wcu-preset-diff-list';
-    for (const ch of changes) {
-      const li = document.createElement('li');
-      li.className = 'wcu-preset-diff-item';
-      const kSpan = document.createElement('span');
-      kSpan.textContent = fieldLabel(ch.key);
-      const vSpan = document.createElement('span');
-      vSpan.className = 'wcu-preset-diff-vals';
-      vSpan.textContent = formatDisplayValue(ch.key, ch.before) + ' → ' + formatDisplayValue(ch.key, ch.after);
-      li.appendChild(kSpan);
-      li.appendChild(vSpan);
-      ul.appendChild(li);
-    }
-    preview.appendChild(ul);
-    if (changes.some(c => c.restart)) {
-      const note = document.createElement('p');
-      note.className = 'wcu-hint';
-      note.textContent = tr().presetRestartNote;
-      preview.appendChild(note);
-    }
-    const actions = document.createElement('div');
-    actions.className = 'wcu-preset-actions';
-    const cancelBtn = document.createElement('button');
-    cancelBtn.type = 'button';
-    cancelBtn.className = 'wcu-btn wcu-btn-sm';
-    cancelBtn.textContent = tr().presetCancel;
-    cancelBtn.addEventListener('click', () => { previewPresetId = null; renderPresets(); });
-    const applyBtn = document.createElement('button');
-    applyBtn.type = 'button';
-    applyBtn.className = 'wcu-btn wcu-btn-sm wcu-btn-primary';
-    applyBtn.textContent = tr().presetApply;
-    applyBtn.addEventListener('click', async () => {
-      const spec = SCENE_PRESETS[previewPresetId];
-      for (const [k, v] of Object.entries(spec)) {
-        const el = $('f-' + k);
-        const meta = fieldMeta[k];
-        if (!el || !meta) continue;
-        if (meta.type === 'boolean') el.checked = Boolean(v);
-        else el.value = v === null ? '' : String(v);
-      }
-      previewPresetId = null;
-      renderPresets();
-      updateDirtyBar();
-      await saveChanges();
-    });
-    actions.appendChild(cancelBtn);
-    actions.appendChild(applyBtn);
-    preview.appendChild(actions);
-  }
-
   function describeDoctorCheck(c) {
     if (c.id === 'node_runtime') {
       return lang === 'en'
@@ -1596,7 +1355,6 @@ export const SHELL_JS = `(() => {
     setText('pair-heading', c.pairTitle);
     setText('pair-hint', c.pairHint);
     setText('btn-pair', c.pairBtn);
-    setText('presets-title', c.presetsTitle);
     setText('doctor-title', c.doctorTitle);
     setText('btn-copy-doctor', c.doctorCopy);
     setText('btn-doctor', c.doctorRefresh);
@@ -1656,7 +1414,6 @@ export const SHELL_JS = `(() => {
     }
     syncHeaderMeta();
     renderAllFields(loadedValues);
-    renderPresets();
     updateDirtyBar();
   }
 
@@ -1695,7 +1452,6 @@ export const SHELL_JS = `(() => {
         for (const item of hostPrefs.items || []) hostLoadedValues[item.id] = Boolean(item.value);
         renderHostPreferences();
       }
-      renderPresets();
       updateDirtyBar();
       const parts = [];
       if (hasMain) {
@@ -1719,7 +1475,6 @@ export const SHELL_JS = `(() => {
           hostLoadedValues = {};
           for (const item of hostPrefs.items || []) hostLoadedValues[item.id] = Boolean(item.value);
         }
-        renderPresets();
         updateDirtyBar();
         const prefix = lang === 'en'
           ? ('Main settings saved (v' + d.version + '), but client preference failed: ')
@@ -1752,7 +1507,6 @@ export const SHELL_JS = `(() => {
     try {
       const res = await api('POST', '/api/reset', { expectedVersion: currentVersion });
       currentVersion = res.version;
-      previewPresetId = null;
       await loadAll();
       showStatus(fmt(tr().resetDone, { v: res.version }), 'ok');
     } catch (err) { showStatus(err.message, true); }
@@ -1843,7 +1597,6 @@ export const SHELL_JS = `(() => {
         if (card) card.dataset.checked = v ? 'true' : 'false';
       }
     }
-    renderPresets();
     if (lastDoctor) renderDoctor(lastDoctor);
     updateDirtyBar();
   });

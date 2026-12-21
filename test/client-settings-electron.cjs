@@ -86,7 +86,7 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("(b=>b&&b.textContent+'|'+b.title)(document.querySelector('[data-wincu-update-check]'))"),'检查更新|当前版本 v'+await evaluate('window.V'),'Without an update the one button checks for one; its tooltip names this version');
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-update-now]')"),false);
   assert.equal(await evaluate("document.querySelector('.wcu-title-row h2').textContent"),'电脑操控','The title is the name alone');
-  await until("(()=>{const mark=document.querySelector('.wcu-title-row h2 img');return mark?.alt===''&&mark.src.startsWith('data:image/png;base64,')&&mark.naturalWidth===48&&mark.width===20&&mark.height===20})()");
+  assert.equal(await evaluate("document.querySelector('.wcu-title-row h2 img')"),null,'Title must not render cuwinLogo');
   // Saved workflows (#114): a tile beside local icon recognition in Advanced. Its
   // link copies the example sentence, which shows on hover. The copy goes to a
   // stub, never to the real clipboard.
@@ -119,7 +119,7 @@ app.whenReady().then(async()=>{
   assert.ok(await evaluate("Math.abs(document.querySelector('[data-wincu-capabilities] select#wincu-page-desktopEngine').getBoundingClientRect().right-document.getElementById('wincu-page-browserEnabled').getBoundingClientRect().right)<=1"),'Coexistence default engine dropdown aligns with the right column of the 2x2 grid');
   await evaluate("window.snapshot={...window.snapshot,revision:window.snapshot.revision+1,value:{...window.snapshot.value,desktopEngine:'wincu'}};for(const fn of window.listeners)fn();void 0");
   await until("!document.querySelector('[data-wincu-capabilities] select#wincu-page-desktopEngine')");
-  assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-preset]')].map(b=>b.dataset.wincuPreset+':'+b.querySelector('.wcu-preset-name').textContent)"),['daily_office:日常协作（默认）','fast_foreground:极速前台','privacy_isolated:隐私隔离'],'Presets follow Daily collaboration -> Fast foreground -> Privacy isolated');
+  assert.deepEqual(await evaluate("({presets:document.querySelectorAll('[data-wincu-presets]').length,presetButtons:document.querySelectorAll('[data-wincu-preset]').length,densityControls:document.querySelectorAll('[data-wincu-density]').length,hasDensityAttr:document.querySelector('[data-wincu-settings]').hasAttribute('data-density')})"),{presets:0,presetButtons:0,densityControls:0,hasDensityAttr:false},'Removed scene presets bar and density switch must not render');
   // Every card holds two settings to a row with no half-empty row, each
   // switch shares its line with its name, and no name or caption wraps.
   const rows=await evaluate("JSON.stringify([...document.querySelectorAll('[data-wincu-settings] .wcu-grid')].filter(g=>g.offsetParent!==null).map(g=>g.children.length))");
@@ -817,7 +817,7 @@ app.whenReady().then(async()=>{
       }
       return r;
     };
-    document.querySelector('[data-wincu-density=full]').click();
+    window.dispatchEvent(new CustomEvent('wcu:run-doctor'));
   })()`);
   await until("!!document.querySelector('[data-wincu-doctor-fix=open_extension_guide]')");
   await evaluate(`(()=>{
@@ -835,7 +835,7 @@ app.whenReady().then(async()=>{
   await evaluate(`(()=>{
     window.fakeFetch=window._origFakeFetchGuideRace;
     delete window._origFakeFetchGuideRace;
-    document.querySelector('[data-wincu-density=compact]').click();
+    document.querySelector('[data-wincu-doctor-recheck]')?.click();
     window.snapshot={...window.snapshot,revision:window.snapshot.revision+1,value:{...window.snapshot.value,browserPath:'D:\\\\Portable\\\\Chrome\\\\chrome.exe'}};
     for(const fn of window.listeners)fn();
   })()`);
@@ -941,6 +941,25 @@ app.whenReady().then(async()=>{
   assert.deepEqual(community.links.map(a=>a.href),['https://github.com/Yu-tao-Li/dsh-computer-use-win','https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new']);
   assert.ok(community.first&&community.links.every(a=>a.target==='_blank'&&a.rel.includes('noopener')));
   assert.ok(await evaluate("document.querySelector('[data-wincu-community]').getBoundingClientRect().bottom<=document.querySelector('.wcu-title-row').getBoundingClientRect().top"),'Expanded Star/Issue note must be above the title');
+  const nativePromo=await evaluate(`(()=>{
+    const root=document.querySelector('[data-wincu-settings]');
+    const hadNative=root.hasAttribute('data-wincu-native');
+    root.setAttribute('data-wincu-native','true');
+    try{
+      const communityEl=document.querySelector('[data-wincu-community]');
+      const titleRow=document.querySelector('.wcu-title-row');
+      return {
+        titleOrder:getComputedStyle(titleRow).order,
+        promoAboveTitle:communityEl.getBoundingClientRect().bottom<=titleRow.getBoundingClientRect().top,
+        borderTopStyle:getComputedStyle(communityEl).borderTopStyle,
+      };
+    }finally{
+      if(!hadNative)root.removeAttribute('data-wincu-native');
+    }
+  })()`);
+  assert.notEqual(nativePromo.titleOrder,'-1','Native host mode must not reorder .wcu-title-row above .wcu-community');
+  assert.equal(nativePromo.promoAboveTitle,true,'Native host mode must keep Star/Issue promo above .wcu-title-row');
+  assert.equal(nativePromo.borderTopStyle,'none','Native host mode renders borderless .wcu-community');
   assert.equal(await evaluate("document.querySelector('[data-wincu-note-toggle]').textContent"),'折叠');
   assert.ok(await evaluate("(()=>{const box=document.querySelector('[data-wincu-community]'),button=document.querySelector('[data-wincu-note-toggle]'),a=box.getBoundingClientRect(),b=button.getBoundingClientRect(),p=box.querySelector('p'),line=parseFloat(getComputedStyle(p).lineHeight),top=p.getBoundingClientRect().top;return box.contains(button)&&!document.querySelector('.wcu-header-actions')&&a.right-b.right<8&&Math.abs((b.top+b.bottom)/2-(top+line/2))<2&&p.getBoundingClientRect().height<line*1.5&&!button.querySelector('svg')})()"),'The Chinese note fits one line, with 折叠 inside the note box at its right end');
   const externalLinks=await evaluate("[...document.querySelectorAll('[data-wincu-community] a')].map(a=>({icons:a.querySelectorAll('svg').length,label:a.getAttribute('aria-label'),border:getComputedStyle(a).borderTopStyle,background:getComputedStyle(a).backgroundColor,cursor:getComputedStyle(a).cursor}))");

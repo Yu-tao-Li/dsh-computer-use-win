@@ -1,6 +1,6 @@
 # 电脑操控设置 / Computer Use settings
 
-> 当前插件版本 `0.7.1`（浏览器连接扩展 `0.2.0`：Edge 加载项商店与 [Firefox 附加组件商店（Mozilla AMO）](https://addons.mozilla.org/firefox/addon/computer-use-win/) 均已上线、Chrome 应用商店审核中；官网 [computeruse.win](https://computeruse.win)）：顶部常驻 **服务状态** 状态条（可 **展开详情** 查看 4 项 **连接诊断**，点 **刷新** 立即更新），全局支持 `Ctrl+Shift+K` 快捷命令面板；支持独立开关「桌面操控」与「浏览器操控」，输入框旁操控按钮支持一键隐藏与恢复，「新对话默认」默认沿用「记住上次」（DSH `0.3.0-rc.3+` 下在 **CUWin 插件 / DSH 官方** 间二选一互斥切换），改动即时生效。独立 AI 客户端（Antigravity、OpenClaw、Cursor 等）请使用 `wcu-settings web --harness <id>` 打开同风格本机 Web 设置页（含本机 **环境检查**）。
+> 当前插件版本 `0.7.1`（浏览器连接扩展 `0.2.0`：Edge 加载项商店与 [Firefox 附加组件商店（Mozilla AMO）](https://addons.mozilla.org/firefox/addon/computer-use-win/) 均已上线、Chrome 应用商店审核中；官网 [computeruse.win](https://computeruse.win)）：顶部采用可折叠的无边框 Star / Issue 引导行与简洁标题行，下方常驻 **服务状态** 状态条（可 **展开详情** 查看 4 项 **连接诊断**，点 **刷新** 立即更新），全局支持 `Ctrl+Shift+K` 快捷命令面板；支持独立开关「桌面操控」与「浏览器操控」，输入框旁操控按钮支持一键隐藏与恢复，「新对话默认」默认沿用「记住上次」（DSH `0.3.0-rc.3+` 下在 **CUWin 插件 / DSH 官方** 间二选一互斥切换），改动即时生效。独立 AI 客户端（Antigravity、OpenClaw、Cursor 等）请使用 `wcu-settings web --harness <id>` 打开同风格本机 Web 设置页（含本机 **环境检查**）。
 
 ## 简体中文
 
@@ -8,12 +8,13 @@
 
 若曾为 #29 手动添加独立的 `windows-computer-use` 或 `wincu` 覆盖条目，请先备份 profile 配置，再移除该临时重复条目，使用插件 bundle 提供的入口。避免同时启动两个桌面操作服务。
 
-插件列表显示功能简介和“点击进行具体设置”，点击打开完整设置页；Star 和 Issue 链接位于完整设置页顶部；说明框右端的 **折叠** 可将这段说明折叠，标题行只留一个带 GitHub 标志的链接和展开箭头，点箭头恢复；中文说明在设置对话框里放在一行。该选择立即保存，重启和升级后保持不变，也不会保存或放弃其他未保存的更改。无法读取宿主配置时会暂停编辑并明确提示，不再将内置默认值当作已经读取的设置。0.4.3 补齐混合版本验证器的实时字段与共享引用协议，使用宿主确认的值回读保存结果。
+插件列表显示功能简介和“点击进行具体设置”，点击打开完整设置页；顶部为可折叠的无边框 Star 和 Issue 引导行（下方紧接简洁标题行），右端的 **折叠** 可将其收起，标题行只留一个带 GitHub 标志的链接和展开箭头，点箭头恢复；中文说明在设置对话框里放在一行。该选择立即保存，重启和升级后保持不变，也不会保存或放弃其他未保存的更改。无法读取宿主配置时会暂停编辑并明确提示，不再将内置默认值当作已经读取的设置。0.4.3 补齐混合版本验证器的实时字段与共享引用协议，使用宿主确认的值回读保存结果。
 
 页面右下角的 **恢复默认设置** 把你改过的设置都恢复成默认值。点一下会先问一次；确认后清掉保存的值，而不是把默认值再写一遍，所以以后版本改了默认值也会跟着变。没有改过的设置时，按钮不可点。已保存的虚拟机凭据、网站登录和各对话里的单独选择不受影响。
 
-### 服务状态、快捷命令面板与连接诊断
+### 顶部栏、服务状态、快捷命令面板与连接诊断
 
+- **顶部结构**：完整设置页顶部为可折叠的无边框 Star / Issue 引导行，紧接简洁标题行（含更新入口与反馈问题），下方常驻 **服务状态** 状态条与 4 项 **连接诊断**。
 - **快捷命令面板（`Ctrl+Shift+K`）**：全局支持按 `Ctrl+Shift+K` 唤出快捷命令面板（自动避让中文输入法 IME 合成期），可快速运行连接诊断、暂停/恢复操控、导出最近回合 HTML 报告、跳转到「查看经验与工作流」或启动已保存工作流。
 - **常驻服务状态与 4 项连接诊断**：顶部常驻 **服务状态** 状态条（语义圆点：已连接为绿、无连接为灰、读取失败为红，支持点击 **刷新** 与 **展开详情 / 收起详情**）。展开后展示 4 项连接诊断——**1. 桌面服务与权限**、**2. 扩展本地连接**、**3. 浏览器扩展连接**、**4. 标签页状态**（仅按真实标签页授权信息显示，不以已连浏览器数推断标签页授权），提供 8 类修复动作（重启桌面操控服务、修复运行状态目录、修复本地连接配置、注册自定义浏览器、查看安装/更新方法、打开扩展商店、清理失效的浏览器连接、重新检查状态）。`0.7.1` 修复管理员权限主服务与普通权限浏览器扩展宿主之间的同用户命名管道 `EACCES` 拒连（`#187`），并在连接诊断第 2 层保留布尔型提权状态，权限不一致导致 `PIPE_ACCESS_DENIED` 时输出不泄露账号/SID 的排查说明。遇到私有目录 NTFS 权限异常（`storage_untrusted`，`#180`）时，只读展示脱敏后的 `[unresolved SID]` 规则与手工核验指引（不自动修改 ACL），并在导出摘要中将账号 SID 自动脱敏为 `<sid>`。点击 **复制排障摘要** 可直接复制脱敏诊断摘要。
 - **区分四类检查入口**：DSH 设置页顶部 **服务状态 → 展开详情** 与聊天命令 `/wincu doctor` 检查运行中的 4 项连接诊断；独立客户端的 `wcu-settings web` / `wcu-settings doctor` 属于静态本机 **环境检查**（只核对 Node 版本、桌面组件文件、独立配置与扩展连接文件是否存在，不代表浏览器已连接）；`wcu-install doctor` 用于核对本机多客户端配置目录。
@@ -216,12 +217,13 @@ Esc 只停止当前这一轮及其排队操作，同一轮不会自动重试。�
 
 Upgrade and fully restart DSH Desktop, then open **Settings → Computer Use** (monochrome outline of the repository icon; 电脑操控 in the Chinese interface). A plugin-page entry and the legacy configurable card are also available. Modern DSH uses the `mcp-dsh-computer-use-win` Config namespace; the older API uses `windows-computer-use`. Back up and remove any temporary duplicate adapter/MCP override added for #29 before using the bundled entry.
 
-The plugin list shows a short introduction that opens the complete settings page. Star and Issue links stay at the top of that page; **Collapse** at the right end of that note hides it, leaving a GitHub link and an expand arrow in the title row; the arrow restores it. The Chinese note fits one line in the settings dialog. The choice saves at once, persists across restarts and upgrades, and neither saves nor discards other pending changes. An unavailable host form shows an explicit state and cannot be edited. Version 0.4.3 supplies live-field metadata and the shared reference protocol for mixed-version validators, and confirms saved values against the host response.
+The plugin list shows a short introduction that opens the complete settings page. A borderless collapsible Star and Issue promo line sits at the top above a clean title row; **Collapse** at its right end hides it, leaving a GitHub link and an expand arrow in the title row, and the arrow restores it. The Chinese note fits one line in the settings dialog. The choice saves at once, persists across restarts and upgrades, and neither saves nor discards other pending changes. An unavailable host form shows an explicit state and cannot be edited. Version 0.4.3 supplies live-field metadata and the shared reference protocol for mixed-version validators, and confirms saved values against the host response.
 
 **Restore defaults** at the bottom right returns every setting you changed to its default. It asks once, then clears the saved values instead of writing the defaults back, so later default changes reach you too. With nothing changed the button is disabled. Saved VM credentials, website sign-ins and per-chat choices are kept.
 
-### Service status, quick command palette & Connection diagnostics
+### Top bar, Service status, quick command palette & Connection diagnostics
 
+- **Top layout:** The full settings page opens with a borderless collapsible Star / Issue promo line above a clean title row (with update and report entries), followed directly by the persistent **Service status** bar and 4-layer **Connection diagnostics**.
 - **Quick command palette (`Ctrl+Shift+K`):** Available globally in DSH (IME-composition safe) to run Connection diagnostics, pause/resume control, export recent HTML turn reports, jump to **View notes and workflows**, or run saved workflows.
 - **Persistent Service status & 4-layer Connection diagnostics:** A persistent top **Service status** bar displays semantic status dots (green connected, gray idle, red read error) with **Show details / Hide details** and **Refresh** buttons. Expanding reveals 4-layer Connection diagnostics—**1. Desktop service & permissions**, **2. Local extension connection**, **3. Browser extension connection**, and **4. Tab status** (reporting real tab authorization status without inferring authorized tabs from connected browser count)—plus 8 fix actions (`restart_bridge`, `restore_control_dir`, `repair_native_host`, `register_custom_browser`, `open_extension_guide`, `open_store`, `evict_dead_browser`, `probe_target_page`) and **Copy troubleshooting summary**. `0.7.1` fixes same-user `EACCES` named-pipe denials between elevated primary servers and standard-privilege browser extension hosts (`#187`) and preserves boolean elevation status in Connection diagnostics Layer 2 to surface redacted privilege guidance on `PIPE_ACCESS_DENIED`. On private-folder ACL failures (`storage_untrusted`, `#180`), Connection diagnostics surfaces read-only sanitized `[unresolved SID]` hints and manual verification guidance without modifying NTFS ACLs, and redacts account SIDs to `<sid>` in copied summaries.
 - **Four distinct check entries:** **Service status → Show details** in DSH Settings and `/wincu doctor` in chat run live 4-layer Connection diagnostics; standalone `wcu-settings web` and `wcu-settings doctor` run a static local **Environment check** (verifying Node version, desktop helper files, standalone config, and whether extension bridge files exist—never implying a live browser connection); `wcu-install doctor` checks local multi-client configuration directories.
