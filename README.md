@@ -45,7 +45,7 @@
 <summary><b><code>v0.7.1</code> 更新</b>：新增 Firefox 142+ 扩展 <code>0.2.0</code> · 输入框按钮可隐藏 &amp; 新对话记住上次 · 修复提权管道连接（<a href="CHANGELOG.md">完整更新日志</a>）</summary>
 
 - **Firefox 142+ 扩展 `0.2.0`**（[#186](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/186)）：新增 MV3 Firefox 扩展与原生消息宿主注册，支持三档权限、30 分钟同源授权与侧栏控制（已上架 [Firefox 附加组件商店](https://addons.mozilla.org/zh-CN/firefox/addon/computer-use-win/)，离线包见 [GitHub Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases)）
-- **设置页与输入框入口**（[#190](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/190)、[#191](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/191)）：输入框旁操控按钮可一键隐藏与恢复；「新对话默认」默认改为「记住上次」并一次性迁移旧配置；顶部常驻 **服务状态** 状态条，标题栏提供紧凑 **更新** 菜单（开启自动更新 / 立即更新）
+- **设置页与输入框入口**（[#190](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/190)、[#191](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/191)）：输入框旁操控按钮可一键隐藏与恢复；「新对话默认」默认改为「记住上次」并一次性迁移旧配置；顶部常驻 **服务状态** 状态条，标题栏提供一键 **更新** 与完成重启弹窗（可顺手开启自动更新）
 - **提权管道连接修复**（[#187](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/187)、[#188](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/188)）：管理员权限启动主服务时仅为当前用户追加最小管道读写权限，修复非提权浏览器扩展宿主 `EACCES` 拒连，连接诊断第 2 层支持权限排查提示
 
 </details>
@@ -87,7 +87,7 @@
 
 #### 1.2 升级
 
-- **设置页更新**：有新版本时点击设置页标题栏淡蓝 **更新** 按钮，在弹出菜单中点击 **立即更新**（官方源不可达时自动切换国内镜像）并点 **立即重启**；也可直接点菜单内的 **开启自动更新**，或在 **更新** 卡片中开启。
+- **设置页更新**：有新版本时点击设置页标题栏中性样式的 **更新** 按钮（带蓝色箭头图标提示）一键开始安装（官方源不可达时自动切换国内镜像），安装完成后在重启提示弹窗中点 **立即重启**；也可在更新进度区、完成重启弹窗或 **更新** 卡片中开启 **自动更新**。
 - **终端升级**：重新运行 1.1 的 `add` 命令后从托盘退出重开。跨盘迁移数据见[插件数据目录](docs/computer-use-settings.md#插件数据目录)。
 
 #### 1.3 在其他 AI 客户端（多 Harness）中使用
@@ -142,7 +142,7 @@ wcu-settings check-update
 
 ### 2. 界面预览
 
-点击任意图片可看原图（基础界面截屏沿自 `0.6.8`；近期版本调整了设置页顶部无边框可折叠 Star / Issue 引导行与简洁标题栏、顶部 **服务状态** 状态条与 4 项 **连接诊断**、标题栏紧凑 **更新** 菜单，在输入框旁提供可隐藏的 **CUWin 插件 / DSH 官方** 二选一操控按钮，收紧接管胶囊与边缘光晕，在回合汇总行增加 **生成工作流草稿** 与 **导出回合报告**，并为独立模式提供本机 Web 设置页 `wcu-settings web`）。
+点击任意图片可看原图（基础界面截屏沿自 `0.6.8`；近期版本调整了设置页顶部无边框可折叠 Star / Issue 引导行与简洁标题栏、顶部 **服务状态** 状态条与 4 项 **连接诊断**、标题栏一键 **更新** 与完成重启弹窗，在输入框旁提供可隐藏的 **CUWin 插件 / DSH 官方** 二选一操控按钮，收紧接管胶囊与边缘光晕，在回合汇总行增加 **生成工作流草稿** 与 **导出回合报告**，并为独立模式提供本机 Web 设置页 `wcu-settings web`）。
 
 #### 2.1 网页与浏览器
 
@@ -168,7 +168,7 @@ wcu-settings check-update
 
 #### 2.4 设置页总览
 
-左侧打开 **电脑操控**，顶部包含无边框可折叠 Star / Issue 引导行、简洁标题行、常驻 **服务状态** 状态条（可 **展开详情** 查看 4 项 **连接诊断**）与标题栏紧凑 **更新** 菜单，设置页内支持 `Ctrl+Shift+K` 快捷命令面板：
+左侧打开 **电脑操控**，顶部包含无边框可折叠 Star / Issue 引导行、简洁标题行、常驻 **服务状态** 状态条（可 **展开详情** 查看 4 项 **连接诊断**）与标题栏一键 **更新** 入口，设置页内支持 `Ctrl+Shift+K` 快捷命令面板：
 
 ![中文电脑操控设置总览](assets/desktop-settings-overview-hd.png)
 
@@ -228,12 +228,12 @@ wcu-settings check-update
 
 | 区域 / 卡片 | 核心选项（默认值） | 作用 |
 |---|---|---|
-| **顶部栏** | 无边框可折叠 Star / Issue 引导行 · 简洁标题行 · 服务状态（展开详情 / 刷新）· `Ctrl+Shift+K` · 紧凑更新菜单 | 常驻服务状态语义圆点 + 展开 4 项连接诊断（桌面服务与权限 / 扩展本地连接 / 浏览器扩展连接 / 标签页状态）+ WSL2 诊断 + 复制排障摘要 |
+| **顶部栏** | 无边框可折叠 Star / Issue 引导行 · 简洁标题行 · 服务状态（展开详情 / 刷新）· `Ctrl+Shift+K` · 一键更新 | 常驻服务状态语义圆点 + 展开 4 项连接诊断（桌面服务与权限 / 扩展本地连接 / 浏览器扩展连接 / 标签页状态）+ WSL2 诊断 + 复制排障摘要 |
 | **总开关** | 桌面操控（开）· 浏览器操控（开）· 在对话中显示操控按钮（开）· 新对话默认（记住上次） | 2×2 对称排布；开启浏览器操控默认优先走浏览器通道（必要时回退桌面），关闭后仅用已开启的桌面操控；支持隐藏输入框按钮与按对话 **CUWin 插件 / DSH 官方** 二选一互斥切换（共存时显示默认操控引擎）；常驻 `/wincu` 本地命令 |
 | **工作方式与工具** | 桌面模式（少打扰）· 工具加载（全部） | 桌面模式支持少打扰 / 前台操作 / 虚拟机（Hyper-V、WSB、VirtualBox 7.2+、WinRM）；工具加载支持全部 / 常用 / 按需加载 / 自定义 |
 | **网页与浏览器** | 浏览器连接扩展 `0.2.0`（开，推荐）· 远程调试连接（关）· 显示专用浏览器窗口（开）· 保留登录（关） | 分别为 Edge / Chrome / Firefox 提供扩展连接引导；**DSH 专用浏览器**支持 Chrome / Edge / Firefox（实验）/ Chrome++ 等自定义路径及指定网站登录隔离 |
 | **接管提示与停止** | 边缘与提示条 / 鼠标高亮 / 缩小窗口 / 进度浮窗（均开）· 任务期间防止睡眠（关） | 支持预览、调整浮窗、锁定浮窗、自定义停止快捷键、原文 / AI 摘要与任务期间防止睡眠（仅阻止系统睡眠，允许息屏） |
-| **更新与高级** | 自动检查更新（开）· 自动更新（关）· 本机识别图标（关）· 操作经验 · 查看经验与工作流 · 配置其他 AI 客户端 | 检查 npm 更新与标题栏紧凑更新菜单（开启自动更新 / 立即更新）；按需配置 OmniParser、管理工作流/配方/操作经验，以及按需接入其他 MCP 客户端 |
+| **更新与高级** | 自动检查更新（开）· 自动更新（关）· 本机识别图标（关）· 操作经验 · 查看经验与工作流 · 配置其他 AI 客户端 | 检查 npm 更新、标题栏一键更新与完成重启弹窗（可顺手开启自动更新）；按需配置 OmniParser、管理工作流/配方/操作经验，以及按需接入其他 MCP 客户端 |
 
 #### 5.2 急停、人工交接与安全限制
 
@@ -360,7 +360,7 @@ Smooth Windows desktop & browser control — for **DeepSeek Harness**, Antigravi
 <summary><b>What’s new in <code>v0.7.1</code></b>: Firefox 142+ Connector <code>0.2.0</code> · Hideable composer button &amp; Last used default · Elevated pipe fix (<a href="CHANGELOG.md">Changelog</a>)</summary>
 
 - **Firefox 142+ Connector `0.2.0`** ([#186](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/186)): Adds the MV3 Firefox add-on and native host registration with three-tier permissions, 30-min same-origin grants, and sidebar controls (now live on [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/computer-use-win/); offline package on [GitHub Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases))
-- **Settings & composer controls** ([#190](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/190), [#191](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/191)): Hideable neutral composer button; **New chat** defaults to **Last used** with one-time migration; persistent top **Service status** bar and compact title-bar **Update** menu (**Enable Auto-update** / **Update now**)
+- **Settings & composer controls** ([#190](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/190), [#191](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/191)): Hideable neutral composer button; **New chat** defaults to **Last used** with one-time migration; persistent top **Service status** bar and one-click title-bar **Update** with a completion restart dialog (with an option to enable Auto-update)
 - **Elevated pipe access fix** ([#187](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/187), [#188](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/188)): Grants minimal current-user read/write access on elevated primary named pipes so standard-privilege browser hosts connect cleanly, with redacted privilege guidance in Connection diagnostics Layer 2
 
 </details>
@@ -398,7 +398,7 @@ Requires a Windows PC with DSH Desktop installed (uses built-in Windows PowerShe
 
 #### 1.2 Upgrade
 
-- **Update in Settings:** When a release is available, click the soft-blue **Update** button in the title bar under **Settings → Computer Use** and choose **Update now** (falls back to mirrors when the default registry is unreachable) and restart, or choose **Enable Auto-update** directly from the menu / **Updates** card.
+- **Update in Settings:** When a release is available, click the neutral **Update** button (with a blue arrow icon) in the title bar under **Settings → Computer Use** to start installing in one click (falls back to mirrors when the default registry is unreachable), then choose **Restart now** in the completion restart dialog; you can also enable **Auto-update** in the progress card, the completion restart dialog, or the **Updates** card.
 - **Terminal upgrade:** Rerun the `add` command from 1.1 and restart DSH from the tray. See [Plugin data folder](docs/computer-use-settings.md#plugin-data-folder) to relocate data.
 
 #### 1.3 Using with Other AI Harnesses (22+ Clients)
@@ -453,7 +453,7 @@ wcu-settings check-update
 
 ### 2. Interface tour
 
-Click any image for full size (base captures from `0.6.8`; recent updates streamline the top of Settings with a borderless collapsible Star / Issue promo line, clean title row with compact **Update** menu, and persistent **Service status** bar with 4-layer **Connection diagnostics**, provide the hideable per-chat **CUWin Plugin / DSH Official** mutually exclusive composer button, compact the takeover capsule and edge glow, add **Create workflow draft** and **Export Replay Report** in the turn summary, and include the standalone Web Settings UI `wcu-settings web`).
+Click any image for full size (base captures from `0.6.8`; recent updates streamline the top of Settings with a borderless collapsible Star / Issue promo line, clean title row with one-click **Update** and completion restart dialog, and persistent **Service status** bar with 4-layer **Connection diagnostics**, provide the hideable per-chat **CUWin Plugin / DSH Official** mutually exclusive composer button, compact the takeover capsule and edge glow, add **Create workflow draft** and **Export Replay Report** in the turn summary, and include the standalone Web Settings UI `wcu-settings web`).
 
 #### 2.1 Web and browser
 
@@ -479,7 +479,7 @@ Streams live steps with a concise header summary (`DSH · Step N · <brief> · T
 
 #### 2.4 Settings overview
 
-Open **Computer Use** on the left for the borderless collapsible Star / Issue promo line, clean title row with compact **Update** menu, persistent **Service status** bar (**Show details** for 4-layer **Connection diagnostics**), six settings cards, and the **`Ctrl+Shift+K`** command palette:
+Open **Computer Use** on the left for the borderless collapsible Star / Issue promo line, clean title row with one-click **Update**, persistent **Service status** bar (**Show details** for 4-layer **Connection diagnostics**), six settings cards, and the **`Ctrl+Shift+K`** command palette:
 
 ![Computer Use settings overview in English](assets/desktop-settings-overview-hd-en.png)
 
@@ -539,12 +539,12 @@ Changes in **Settings → Computer Use** (or `wcu-settings web --harness <id>`) 
 
 | Area / Card | Key options (default) | What it does |
 |---|---|---|
-| **Top bar** | Borderless collapsible Star / Issue promo line · Clean title row · Service status (Show details / Refresh) · `Ctrl+Shift+K` · compact Update menu | Persistent Service status dots + expandable 4-layer Connection diagnostics (Desktop service & permissions / Local extension connection / Browser extension connection / Tab status) + WSL2 diagnostics + Copy troubleshooting summary |
+| **Top bar** | Borderless collapsible Star / Issue promo line · Clean title row · Service status (Show details / Refresh) · `Ctrl+Shift+K` · one-click Update | Persistent Service status dots + expandable 4-layer Connection diagnostics (Desktop service & permissions / Local extension connection / Browser extension connection / Tab status) + WSL2 diagnostics + Copy troubleshooting summary |
 | **Main switches** | Desktop control (On) · Browser control (On) · Show control button in chat (On) · New chat (Last used) | 2×2 illustrated layout; Browser control prefers the browser lane by default (falling back to desktop when needed) and off uses enabled Desktop control only; hideable composer button with mutually exclusive **CUWin Plugin** vs. **DSH Official** per chat (**Default engine** shown when coexisting); local `/wincu` commands |
 | **Work mode and tools** | Desktop mode (Low disruption) · Tool loading (All) | Desktop mode: Low disruption / Foreground / Virtual machine (Hyper-V, WSB, VirtualBox 7.2+, WinRM); Tool loading: All / Essentials / On demand / Custom |
 | **Web and browser** | Browser Connector `0.2.0` (On, recommended) · Remote debugging (Off) · Show dedicated browser window (On) · Keep sign-ins (Off) | Separate setup guides for Edge / Chrome / Firefox extensions; **Dedicated DSH browser** supports Chrome / Edge / Firefox (experimental) / Chrome++ custom paths and allowlist sign-ins |
 | **Takeover & stopping** | Edges & banner / Highlight pointer / Shrink DSH / Progress overlay (All on) · Keep PC awake during tasks (Off) | Preview, Adjust overlay, Lock overlay, custom stop shortcut, Source vs. AI summary, and display-friendly Keep PC awake during tasks (`ES_SYSTEM_REQUIRED`) |
-| **Updates & Advanced** | Auto-check for updates (On) · Auto-update (Off) · Local icon detection (Off) · Task notes · View notes and workflows · Configure other AI clients | Direct npm update checks and compact title-bar Update menu (**Enable Auto-update** / **Update now**); optional local OmniParser, workflow/recipe/task-note management, and opt-in multi-client MCP guidance |
+| **Updates & Advanced** | Auto-check for updates (On) · Auto-update (Off) · Local icon detection (Off) · Task notes · View notes and workflows · Configure other AI clients | Direct npm update checks, one-click title-bar **Update**, and a completion restart dialog (with an option to enable Auto-update); optional local OmniParser, workflow/recipe/task-note management, and opt-in multi-client MCP guidance |
 
 #### 5.2 Stopping, handoffs, and safety restrictions
 
@@ -570,7 +570,7 @@ Changes in **Settings → Computer Use** (or `wcu-settings web --harness <id>`) 
 #### 6.2 Workflows, site recipes, and task notes
 
 - **Create workflow draft & save:** Click **Create workflow draft** (or `/wincu save-workflow`) after a run to generate a v2 draft without plaintext inputs (auto-linking `$artifact:` and parameter slots), then review and save it as a workflow. Replay limits self-healing to read-only navigation steps; write steps stop immediately on drift.
-- **Site recipes & task notes:** Includes 7 read-only JSON site recipes (including GitHub and arXiv, with local setup validation); Task notes default to **On request** (say "learn this" to save local sanitized notes, isolated per `WCU_HARNESS_ID` in standalone mode).
+- **Site recipes & task notes:** Includes 7 read-only JSON site recipes (including GitHub and arXiv, with local setup validation); Task notes default to **On request** (ask the AI before or after a task, e.g., say "learn this", to save local sanitized notes; isolated per `WCU_HARNESS_ID` in standalone mode).
 
 ### 7. Tools and browser lane
 

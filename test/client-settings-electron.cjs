@@ -136,7 +136,7 @@ app.whenReady().then(async()=>{
   // Self-learning: two dropdown tiles in Advanced (说了才学 by default; the
   // review frequency locked unless automatic), and under them the notes line
   // from the self-learning route: the list, a note back on, a delete, a review.
-  assert.equal(await evaluate("(s=>s.value+'|'+[...s.options].map(o=>o.textContent).join('/'))(document.getElementById('wincu-page-learningMode'))"),'explicit|关闭/按需记录/自动记录');
+  assert.equal(await evaluate("(s=>s.value+'|'+[...s.options].map(o=>o.textContent).join('/'))(document.getElementById('wincu-page-learningMode'))"),'explicit|关闭/说了才学/自动记录');
   assert.equal(await evaluate("document.getElementById('wincu-page-learningFrequency').disabled"),true,'The review frequency is locked unless learning is automatic');
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-learned]')"),false,'Without the route the notes line stays away');
   assert.deepEqual(JSON.parse(await evaluate("JSON.stringify(['learningMode','learningFrequency'].map(k=>{const s=document.getElementById('wincu-page-'+k),n=s.closest('.wcu-item-head').querySelector('.wcu-item-title');const a=s.getBoundingClientRect(),b=n.getBoundingClientRect();return Math.abs((a.top+a.bottom)/2-(b.top+b.bottom)/2)<=4}))")),[true,true],'Each dropdown sits on the line of its name');
@@ -254,7 +254,7 @@ app.whenReady().then(async()=>{
   await until("window.snapshot.value.browserAttachUser===true&&window.snapshot.value.progressOverlayLocked===false");
   assert.equal(await evaluate('window.writes.length'),1,'Changes made together are saved in one host transaction');
   assert.ok(await evaluate("document.querySelector('[data-wincu-attach-notice]').textContent.includes('允许远程调试')"));
-  await until("(document.querySelector('[data-wincu-status]')?.textContent||'').includes('DSH 专用浏览器将关闭')");
+  await until("(document.querySelector('[data-wincu-status]')?.textContent||'').includes('已打开的专用浏览器将关闭')");
   await evaluate("document.getElementById('wincu-page-browserAttachUser').click()");
   await until("window.snapshot.value.browserAttachUser===false");
   await evaluate("document.querySelector('[data-wincu-browser-fallback] summary').click()");
@@ -1273,8 +1273,8 @@ app.whenReady().then(async()=>{
     return {light,dark};
   })()`);
   assert.ok(updateVisual.light.aligned,'Highlighted Update button sits left of GitHub, centred on its line');
-  assert.equal(updateVisual.light.btnBg,'rgb(237, 244, 255)','Pale blue in light mode');
-  assert.equal(updateVisual.dark.btnBg,'rgb(48, 60, 80)','Muted blue in dark mode');
+  assert.equal(updateVisual.light.btnBg,'rgb(246, 247, 249)','Neutral bordered surface for Update in light mode (non-blue)');
+  assert.equal(updateVisual.dark.btnBg,'rgb(50, 52, 58)','Neutral bordered surface for Update in dark mode (non-blue)');
   assert.ok(updateVisual.light.btnContrast>=4.5&&updateVisual.dark.btnContrast>=4.5,'Update button contrast >= 4.5 in both themes: '+JSON.stringify(updateVisual));
   await savePicture('settings-compact-update-dark.png');
   await evaluate("document.body.removeAttribute('data-ds-dark-theme');document.body.style.background='white';document.body.style.color='#203040';void 0");
@@ -1336,11 +1336,10 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("window.fetchCalls.filter(c=>c.method==='POST'&&c.url.includes('/npm-update')).length"),1,'Double-clicking 1-click Update issues only one install POST');
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-update-menu]')"),false,'1-click Update never opens an intermediate menu');
   const progressGuide=await measureGuide('[data-wincu-update-stage=download]');
+  assert.equal(progressGuide.light.btnBg,'rgb(237, 244, 255)','Progress Auto-update CTA keeps pale blue in light mode');
+  assert.equal(progressGuide.dark.btnBg,'rgb(48, 60, 80)','Progress Auto-update CTA keeps muted blue in dark mode');
   for(const theme of ['light','dark']){
     assert.ok(progressGuide[theme].present&&progressGuide[theme].noOverflow&&progressGuide[theme].btnContrast>=4.5,JSON.stringify(progressGuide));
-    assert.equal(progressGuide[theme].btnBg,updateVisual[theme].btnBg,'Progress Auto-update CTA uses the same blue surface as Update');
-    assert.equal(progressGuide[theme].btnColor,updateVisual[theme].btnColor);
-    assert.equal(progressGuide[theme].btnBorder,updateVisual[theme].btnBorder);
   }
   await savePicture('update-progress-auto-guide.png');
   // 2) Delayed save crossing from progress card into completion dialog: shows Saving,
@@ -2772,7 +2771,7 @@ app.whenReady().then(async()=>{
       localHead:document.querySelector('[data-wincu-personal-browser] h4').textContent,
       dedicatedHead:document.querySelector('[data-wincu-dedicated-browser] h4').textContent
     })`);
-    assert.deepEqual(zhSettings,{barAria:'服务状态',barTitle:'服务状态',barExpand:'展开详情',barRefresh:'刷新',workTitle:'工作方式与工具',toolOpt:'按需加载',notesOpt:'按需记录',localHead:'本地浏览器',dedicatedHead:'DSH 专用浏览器'});
+    assert.deepEqual(zhSettings,{barAria:'服务状态',barTitle:'服务状态',barExpand:'展开详情',barRefresh:'刷新',workTitle:'工作方式与工具',toolOpt:'按需加载',notesOpt:'说了才学',localHead:'本地浏览器',dedicatedHead:'DSH 专用浏览器'});
     await evaluate("document.querySelector('[data-wincu-check-details]').click()");
     await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor]')?.getAttribute('aria-label')==='服务状态'");
     assert.deepEqual(await evaluate(`({
@@ -3269,6 +3268,98 @@ app.whenReady().then(async()=>{
       window.fakeFetch=window._i219OrigFetch;
       Object.defineProperty(navigator,'clipboard',{configurable:true,value:window._i219OrigClipboard});
       delete window._i219OrigFetch;delete window._i219DoctorReport;delete window._i219FixResp;delete window._i219ResetResp;delete window._i219PostCalls;delete window._i219Copied;delete window._i219OrigClipboard;
+      window.renderPage('zh');
+    })()`);
+    await until("!!document.querySelector('[data-wincu-settings]')");
+  }
+  // UI polish round-2 regressions:
+  // 1) PR #218 baseline alignment on title h2 + version
+  // 2) Doctor 404 unsupported state: neutral idle dot, no error tone, hidden refresh button
+  // 3) Local browsers always show Edge, Chrome, Firefox (uninstalled Firefox as non-button span)
+  // 4) Unified button border-radius (no 999px pill on wcu-compact-action) & transparent thin-border badges
+  // 5) Custom tools toolbar aligned on summary line, Takeover More options inline suffixes without duplicate collapse
+  {
+    await evaluate(`(()=>{
+      window._ui2OrigFetch=window.fakeFetch;
+      window._ui2OrigExt=JSON.parse(JSON.stringify(window.extensionState));
+      window._ui2OrigSnap=JSON.parse(JSON.stringify(window.snapshot));
+      window.extensionState={
+        ...window.extensionState,
+        ok:true,available:true,
+        browsers:[
+          {id:'edge',installed:true,registered:true,connected:true,page:'edge://extensions'},
+          {id:'chrome',installed:true,registered:true,connected:false,page:'chrome://extensions'}
+        ]
+      };
+      window.fakeFetch=call=>{
+        if(call.url.startsWith('/dsh-computer-use-win/api/doctor'))return {status:404,body:null};
+        if(call.url.startsWith('/dsh-computer-use-win/api/browser-extension'))return {status:200,body:JSON.parse(JSON.stringify(window.extensionState))};
+        return window._ui2OrigFetch(call);
+      };
+      window.snapshot={...window.snapshot,revision:window.snapshot.revision+1,value:{...window.snapshot.value,computerUseEnabled:true,browserEnabled:true,browserExtension:true,desktopTarget:'quiet',toolPreset:'custom'}};
+      for(const fn of window.listeners)fn();
+      window.root.render(React.createElement(window.page.card,{...window.page.entry.inject(),key:'ui-polish-r2',t:k=>window.dictionary.zh[k]}));
+    })()`);
+    await until("document.querySelector('[data-wincu-check-bar]')?.dataset.wincuDoctorUnsupported==='true'&&document.querySelectorAll('[data-wincu-browser-link]').length===3");
+    const ui2Check=await evaluate(`(()=>{
+      const h2=document.querySelector('.wcu-title-row h2'), ver=document.querySelector('.wcu-title-row h2+.wcu-version');
+      const bar=document.querySelector('[data-wincu-check-bar]');
+      const summary=bar.querySelector('.wcu-doctor-summary');
+      const links=[...document.querySelectorAll('[data-wincu-browser-link]')];
+      const fx=links.find(e=>e.dataset.wincuBrowserLink==='firefox');
+      const compactBtn=document.querySelector('button.wcu-compact-action');
+      const smallBtn=document.querySelector('[data-wincu-preview]');
+      const recTag=document.querySelector('[data-wincu-recommended]');
+      const toolDetail=document.querySelector('[data-wincu-tools]');
+      const toolSum=toolDetail.querySelector('summary').getBoundingClientRect();
+      const toolBar=toolDetail.querySelector('.wcu-tool-toolbar').getBoundingClientRect();
+      const takeoverSum=document.querySelector('[data-wincu-takeover-details]>summary');
+      return {
+        h2Align:getComputedStyle(h2).alignSelf,
+        verAlign:getComputedStyle(ver).alignSelf,
+        unsupportedState:bar.dataset.state,
+        unsupportedLoadErr:bar.hasAttribute('data-wincu-doctor-load-error'),
+        unsupportedTone:summary.getAttribute('data-tone'),
+        unsupportedText:summary.textContent,
+        unsupportedRefreshCount:bar.querySelectorAll('[data-wincu-doctor-recheck],[data-wincu-doctor-retry]').length,
+        browserOrder:links.map(e=>e.dataset.wincuBrowserLink),
+        fxTag:fx?.tagName,
+        fxState:fx?.dataset.state,
+        fxText:fx?.textContent,
+        compactRadius:getComputedStyle(compactBtn).borderTopLeftRadius,
+        smallRadius:getComputedStyle(smallBtn).borderTopLeftRadius,
+        recBg:getComputedStyle(recTag).backgroundColor,
+        recBorderStyle:getComputedStyle(recTag).borderTopStyle,
+        toolToolbarOnHeaderLine:Math.abs((toolBar.top+toolBar.bottom)/2-(toolSum.top+toolSum.bottom)/2)<=4&&toolBar.right<=toolSum.right+2,
+        takeoverNoDupCollapse:!takeoverSum.hasAttribute('data-wincu-collapse')
+      };
+    })()`);
+    assert.deepEqual(ui2Check,{
+      h2Align:'baseline',
+      verAlign:'baseline',
+      unsupportedState:'idle',
+      unsupportedLoadErr:false,
+      unsupportedTone:null,
+      unsupportedText:'当前版本暂不支持查看状态',
+      unsupportedRefreshCount:0,
+      browserOrder:['edge','chrome','firefox'],
+      fxTag:'SPAN',
+      fxState:'not-installed',
+      fxText:'Firefox未安装',
+      compactRadius:'8px',
+      smallRadius:'8px',
+      recBg:'rgba(0, 0, 0, 0)',
+      recBorderStyle:'solid',
+      toolToolbarOnHeaderLine:true,
+      takeoverNoDupCollapse:true
+    },'UI polish round-2 assertions: '+JSON.stringify(ui2Check));
+    // Restore cleanly
+    await evaluate(`(()=>{
+      window.fakeFetch=window._ui2OrigFetch;
+      window.extensionState=window._ui2OrigExt;
+      window.snapshot=window._ui2OrigSnap;
+      delete window._ui2OrigFetch;delete window._ui2OrigExt;delete window._ui2OrigSnap;
+      for(const fn of window.listeners)fn();
       window.renderPage('zh');
     })()`);
     await until("!!document.querySelector('[data-wincu-settings]')");

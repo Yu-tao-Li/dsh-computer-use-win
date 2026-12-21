@@ -1520,6 +1520,9 @@ export const BROWSER_EXTENSION_ROUTE = '/dsh-computer-use-win/api/browser-extens
 // Browsers open their extensions page only from the address bar, never from
 // a command line or a link, so the page shows this address to paste.
 export const EXTENSION_PAGES = { edge: 'edge://extensions', chrome: 'chrome://extensions', brave: 'brave://extensions', chromium: 'chrome://extensions', firefox: 'about:addons' };
+// Always surface these three primary browsers in a fixed order, even when not
+// installed locally; secondary browsers (brave, chromium) append only if present.
+const PINNED_EXTENSION_BROWSERS = Object.freeze(['edge', 'chrome', 'firefox']);
 
 // The page asks every few seconds while it waits for the extension; the
 // registrations change only through setup, so extensionHostState shares a 60s
@@ -1567,25 +1570,40 @@ export function createBrowserExtensionHandler({ allowed = () => false, stateFile
     const nativeHostIssue = (result ?? await getSetupResult())?.nativeHostIssue;
     const state = await extensionHostState({ localAppData, hostName, reg, fresh: request.method === 'POST' });
     let live = [];
-    try { live = JSON.parse(await readFile(stateFile, 'utf8')).browsers ?? []; } catch { }
-    const installed = browsers();
-    const launchable = launchableBrowsers();
-    const ids = [...new Set([...installed, ...Object.keys(state.seen ?? {}), ...live.map(item => item.app)])].filter(id => EXTENSION_PAGES[id]);
+    try {
+      const parsed = JSON.parse(await readFile(stateFile, 'utf8'));
+      live = Array.isArray(parsed?.browsers) ? parsed.browsers : [];
+    } catch { }
+    const rawInstalled = browsers();
+    const installed = Array.isArray(rawInstalled) ? rawInstalled : [];
+    const rawLaunchable = launchableBrowsers();
+    const launchable = Array.isArray(rawLaunchable) ? rawLaunchable : [];
+    const seenMap = state.seen && typeof state.seen === 'object' ? state.seen : {};
+    const seenIds = Object.entries(seenMap).filter(([, entry]) => Boolean(entry)).map(([id]) => id);
+    const liveIds = live.map(item => item?.app).filter(Boolean);
+    const presentIds = new Set([...installed, ...seenIds, ...liveIds]);
+    const ids = [...new Set([...PINNED_EXTENSION_BROWSERS, ...presentIds])].filter(id => EXTENSION_PAGES[id]);
     // inProfile: what the browser's own profiles say (installed, switched
     // on), so a closed browser and a switched-off extension read differently.
-    const inProfiles = Object.fromEntries(await Promise.all(ids.map(async id => [id, await profiles(id).catch(() => null)])));
+    // Skip profile disk scans for pinned browsers that are neither installed,
+    // previously seen, nor currently connected.
+    const inProfiles = Object.fromEntries(await Promise.all(ids.map(async id => [
+      id,
+      presentIds.has(id) ? await Promise.resolve().then(() => profiles(id)).catch(() => null) : null,
+    ])));
     return send(200, { ok: true, available: true, profileFolder, folder: state.extension, extensionVersion: state.extensionVersion,
       ...(state.firefoxExtension ? { firefoxFolder: state.firefoxExtension, firefoxExtensionVersion: state.firefoxExtensionVersion } : {}),
       ...(setupError ? { setupError } : {}), ...(nativeHostIssue ? { nativeHostIssue } : {}),
       browsers: ids.map(id => {
-        const connected = live.find(item => item.app === id), seen = state.seen?.[id];
+        const connected = live.find(item => item?.app === id), seen = seenMap[id] ?? null;
         const store = storeFor(id, stores, hl);
         const altStore = id === 'edge' && store?.name === 'edge' ? storeFor('chrome', stores, hl) : null;
         const isInstalled = installed.includes(id);
-        const canOpenStore = Boolean(store && launchable.includes(id));
+        const isPresent = presentIds.has(id);
+        const canOpenStore = Boolean(store && isInstalled && launchable.includes(id));
         const customPath = isInstalled && !launchable.includes(id);
-        return { id, installed: isInstalled, registered: Boolean(state.registrations[id]), connected: Boolean(connected),
-          ...(live.some(item => item.app === id && item.updatePending === true) ? { updatePending: true } : {}),
+        return { id, installed: isInstalled, registered: isPresent ? Boolean(state.registrations?.[id]) : false, connected: Boolean(connected),
+          ...(live.some(item => item?.app === id && item.updatePending === true) ? { updatePending: true } : {}),
           product: connected?.product ?? seen?.product ?? null, seenAt: seen?.at ?? null, page: EXTENSION_PAGES[id],
           ...(id === 'firefox' && state.firefoxExtension ? { folder: state.firefoxExtension } : {}),
           inProfile: inProfiles[id] ? { installed: inProfiles[id].installed, enabled: inProfiles[id].enabled } : null,

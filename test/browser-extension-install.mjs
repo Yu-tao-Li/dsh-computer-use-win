@@ -434,7 +434,11 @@ try {
   assert.deepEqual((await ask('GET')).body.browsers.filter(item => item.updatePending).map(item => item.id), ['chrome']);
   writeFileSync(stateFile, JSON.stringify(connectedProfiles));
   assert.deepEqual(listed.body.browsers.map(item => [item.id, item.installed, item.registered, item.connected, Boolean(item.seenAt), item.page]),
-    [['edge', true, true, false, true, 'edge://extensions'], ['chrome', true, true, true, false, 'chrome://extensions']]);
+    [
+      ['edge', true, true, false, true, 'edge://extensions'],
+      ['chrome', true, true, true, false, 'chrome://extensions'],
+      ['firefox', false, false, false, false, 'about:addons'],
+    ]);
   assert.equal(setups, 0, 'Reading sets nothing up');
   assert.equal((await ask('POST')).status, 200); assert.equal(setups, 1, 'Install registers the host first');
   currentSetup = denied;
@@ -511,7 +515,11 @@ try {
   const storeRoute = createBrowserExtensionHandler({ allowed: () => true, stateFile, localAppData, hostName, browsers: () => ['edge', 'chrome'], stores });
   const answer = {};
   await storeRoute({ method: 'GET', headers: { 'x-wcu-request': '1' } }, { writeHead: status => { answer.status = status; }, end: text => { answer.body = JSON.parse(text); } });
-  assert.deepEqual(answer.body.browsers.map(item => [item.id, item.store, item.inProfile]), [['edge', edgeUrl, { installed: true, enabled: true }], ['chrome', null, { installed: false, enabled: false }]]);
+  assert.deepEqual(answer.body.browsers.map(item => [item.id, item.store, item.inProfile]), [
+    ['edge', edgeUrl, { installed: true, enabled: true }],
+    ['chrome', null, { installed: false, enabled: false }],
+    ['firefox', null, null],
+  ]);
   const chromeDraft = { id: storeId, listed: false };
   const draftStores = { chrome: chromeDraft, edge: null };
   assert.deepEqual(extensionIds(draftStores), [devId, storeId], 'A private draft ID can connect');
@@ -521,10 +529,10 @@ try {
     await route({ method: 'GET', headers: { 'x-wcu-request': '1' } }, { writeHead() {}, end(body) { entries = JSON.parse(body).browsers; } });
     return entries.map(({ id, store, otherStore }) => [id, store, Boolean(otherStore)]);
   };
-  assert.deepEqual(await installInfo(draftStores), [['edge', null, false], ['chrome', null, false]]);
+  assert.deepEqual(await installInfo(draftStores), [['edge', null, false], ['chrome', null, false], ['firefox', null, false]]);
   const publicStores = { chrome: { ...chromeDraft, listed: true }, edge: null };
   const chromeUrl = 'https://chromewebstore.google.com/detail/' + storeId;
-  assert.deepEqual(await installInfo(publicStores), [['edge', chromeUrl, true], ['chrome', chromeUrl, false]]);
+  assert.deepEqual(await installInfo(publicStores), [['edge', chromeUrl, true], ['chrome', chromeUrl, false], ['firefox', null, false]]);
   assert.equal(storeFor('chrome')?.url,'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp');
   assert.equal(storeFor('edge')?.url,'https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga');
   assert.equal(storeFor('chrome',undefined,'zh-CN')?.url,'https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN');
@@ -552,13 +560,13 @@ try {
   assert.equal(await requestOpen('POST','openStore=chrome&hl=en'),200);
   assert.equal(await requestOpen('POST','openStore=edge&hl=zh-CN'),200);
   assert.deepEqual(storeActions,['setup',['chrome',chromeUrl+'?hl=en'],'setup',['edge',chromeUrl+'?hl=zh-CN']]);
-  assert.deepEqual(await installInfo({ ...publicStores, edge: stores.edge }), [['edge', edgeUrl, false], ['chrome', chromeUrl, false]]);
+  assert.deepEqual(await installInfo({ ...publicStores, edge: stores.edge }), [['edge', edgeUrl, false], ['chrome', chromeUrl, false], ['firefox', null, false]]);
   const bothStoresRoute = createBrowserExtensionHandler({ allowed: () => true, stateFile, localAppData, hostName, browsers: () => ['edge', 'chrome'], stores: { ...publicStores, edge: stores.edge } });
   let bothZh, bothEn;
   await bothStoresRoute({ method: 'GET', url: '/dsh-computer-use-win/api/browser-extension?hl=zh-CN', headers: { 'x-wcu-request': '1' } }, { writeHead() {}, end(body) { bothZh = JSON.parse(body).browsers; } });
   await bothStoresRoute({ method: 'GET', url: '/dsh-computer-use-win/api/browser-extension?hl=en', headers: { 'x-wcu-request': '1' } }, { writeHead() {}, end(body) { bothEn = JSON.parse(body).browsers; } });
-  assert.deepEqual(bothZh.map(b => [b.id, b.store, b.altStore ?? null]), [['edge', edgeUrl + '?hl=zh-CN', chromeUrl + '?hl=zh-CN'], ['chrome', chromeUrl + '?hl=zh-CN', null]]);
-  assert.deepEqual(bothEn.map(b => [b.id, b.store, b.altStore ?? null]), [['edge', edgeUrl + '?hl=en', chromeUrl + '?hl=en'], ['chrome', chromeUrl + '?hl=en', null]]);
+  assert.deepEqual(bothZh.map(b => [b.id, b.store, b.altStore ?? null]), [['edge', edgeUrl + '?hl=zh-CN', chromeUrl + '?hl=zh-CN'], ['chrome', chromeUrl + '?hl=zh-CN', null], ['firefox', null, null]]);
+  assert.deepEqual(bothEn.map(b => [b.id, b.store, b.altStore ?? null]), [['edge', edgeUrl + '?hl=en', chromeUrl + '?hl=en'], ['chrome', chromeUrl + '?hl=en', null], ['firefox', null, null]]);
   // Issue #159: settings card discovery follows extensionBrowsersFor(settings),
   // exposing official store link for custom-path Chrome while keeping openStore
   // strictly gated to standard install roots (launchableBrowsers).
@@ -591,7 +599,11 @@ try {
       assert.equal(firstOnly.status, 200);
       assert.deepEqual(
         firstOnly.body.browsers.map(b => [b.id, b.installed, b.canOpenStore, Boolean(b.customPath), b.store]),
-        [['chrome', true, false, true, chromeUrl + '?hl=zh-CN']],
+        [
+          ['edge', false, false, false, edgeUrl + '?hl=zh-CN'],
+          ['chrome', true, false, true, chromeUrl + '?hl=zh-CN'],
+          ['firefox', false, false, false, null],
+        ],
         'Custom-path-only Chrome with zero seen/live history still surfaces official store URL and customPath flag'
       );
       const blockedOpen = await ask159('POST', '/dsh-computer-use-win/api/browser-extension?openStore=chrome&hl=zh-CN');
@@ -599,9 +611,17 @@ try {
       assert.equal(customSetupCalls, 0);
       assert.deepEqual(customOpenCalls, []);
 
-      // Hot-switching to an invalid custom path removes Chrome immediately.
+      // Hot-switching to an invalid custom path marks Chrome uninstalled immediately
+      // while keeping the pinned ['edge', 'chrome', 'firefox'] order.
       currentSettings = { browserApp: 'custom', browserPath: electronFake };
-      assert.deepEqual((await ask159('GET')).body.browsers, []);
+      assert.deepEqual(
+        (await ask159('GET')).body.browsers.map(b => [b.id, b.installed, b.registered, b.connected, Boolean(b.customPath)]),
+        [
+          ['edge', false, false, false, false],
+          ['chrome', false, false, false, false],
+          ['firefox', false, false, false, false],
+        ],
+      );
 
       // Standard Edge + custom Chrome coexist: Edge can launch store, custom Chrome cannot.
       currentEnv = { ProgramFiles: programs };
@@ -612,6 +632,7 @@ try {
         [
           ['edge', true, true, false, edgeUrl + '?hl=en'],
           ['chrome', true, false, true, chromeUrl + '?hl=en'],
+          ['firefox', false, false, false, null],
         ]
       );
       assert.equal((await ask159('POST', '/dsh-computer-use-win/api/browser-extension?openStore=edge&hl=en')).status, 200);
@@ -627,6 +648,191 @@ try {
       assert.equal(connected.canOpenStore, false);
     } finally {
       rmSync(customOnlyData, { recursive: true, force: true });
+    }
+  }
+  // Settings route pinned browsers: Edge, Chrome, Firefox are always returned
+  // in fixed order ['edge', 'chrome', 'firefox'] even when none are installed
+  // (without scanning profiles for absent browsers); Brave and Chromium append
+  // only when installed, previously seen, or currently connected.
+  {
+    const pinnedData = mkdtempSync(path.join(os.tmpdir(), 'wcu-extension-pinned-'));
+    const pinnedStateFile = path.join(pinnedData, 'browser-extension.json');
+    const pinnedHostDir = path.join(pinnedData, 'dsh-computer-use-win', 'browser-host');
+    const pinnedFxExtDir = path.join(pinnedData, 'dsh-computer-use-win', 'browser-extension-firefox');
+    mkdirSync(pinnedHostDir, { recursive: true });
+    mkdirSync(pinnedFxExtDir, { recursive: true });
+    writeFileSync(path.join(pinnedFxExtDir, 'manifest.json'), JSON.stringify({ version: '0.2.0' }));
+    const pinnedHostName = `${hostName}.pinned`;
+    let currentBrowsers = [];
+    const scannedProfiles = [];
+    const mockPinnedRegMap = new Map();
+    const mockPinnedReg = async (cmd, key) => {
+      const k = key.toLowerCase();
+      if (cmd === 'query' && mockPinnedRegMap.has(k)) {
+        return { status: 0, stdout: `\r\n${key}\r\n    (Default)    REG_SZ    ${mockPinnedRegMap.get(k)}\r\n` };
+      }
+      return { status: 1, stdout: '' };
+    };
+    const pinnedRoute = createBrowserExtensionHandler({
+      allowed: () => true,
+      stateFile: pinnedStateFile,
+      localAppData: pinnedData,
+      hostName: pinnedHostName,
+      reg: mockPinnedReg,
+      browsers: () => currentBrowsers,
+      profiles: async id => {
+        scannedProfiles.push(id);
+        return { profiles: 1, installed: false, enabled: false };
+      },
+    });
+    const askPinned = async (url = '/dsh-computer-use-win/api/browser-extension?hl=zh-CN') => {
+      const reply = {};
+      await pinnedRoute(
+        { method: 'GET', url, headers: { host: '127.0.0.1:7000', 'x-wcu-request': '1' } },
+        { writeHead: status => { reply.status = status; }, end: text => { reply.body = JSON.parse(text); } },
+      );
+      return reply;
+    };
+    try {
+      // 1) No browsers installed, no seen history, no live connections.
+      const noneRes = await askPinned();
+      assert.equal(noneRes.status, 200);
+      assert.deepEqual(
+        noneRes.body.browsers.map(b => b.id),
+        ['edge', 'chrome', 'firefox'],
+        'When no browser is installed, edge/chrome/firefox stay pinned without brave/chromium',
+      );
+      assert.deepEqual(
+        scannedProfiles,
+        [],
+        'Must skip local profile disk scans for uninstalled pinned browsers with no seen/live presence',
+      );
+      assert.deepEqual(
+        noneRes.body.browsers.map(b => ({
+          id: b.id,
+          installed: b.installed,
+          registered: b.registered,
+          connected: b.connected,
+          canOpenStore: b.canOpenStore,
+          product: b.product,
+          seenAt: b.seenAt,
+          inProfile: b.inProfile,
+          page: b.page,
+          store: b.store,
+          altStore: b.altStore ?? null,
+          folder: b.folder ?? null,
+        })),
+        [
+          {
+            id: 'edge',
+            installed: false,
+            registered: false,
+            connected: false,
+            canOpenStore: false,
+            product: null,
+            seenAt: null,
+            inProfile: null,
+            page: 'edge://extensions',
+            store: storeFor('edge', undefined, 'zh-CN').url,
+            altStore: storeFor('chrome', undefined, 'zh-CN').url,
+            folder: null,
+          },
+          {
+            id: 'chrome',
+            installed: false,
+            registered: false,
+            connected: false,
+            canOpenStore: false,
+            product: null,
+            seenAt: null,
+            inProfile: null,
+            page: 'chrome://extensions',
+            store: storeFor('chrome', undefined, 'zh-CN').url,
+            altStore: null,
+            folder: null,
+          },
+          {
+            id: 'firefox',
+            installed: false,
+            registered: false,
+            connected: false,
+            canOpenStore: false,
+            product: null,
+            seenAt: null,
+            inProfile: null,
+            page: 'about:addons',
+            store: storeFor('firefox', undefined, 'zh-CN').url,
+            altStore: null,
+            folder: pinnedFxExtDir,
+          },
+        ],
+      );
+
+      // 2) Brave and Chromium installed (out of order) append after fixed edge -> chrome -> firefox.
+      scannedProfiles.length = 0;
+      currentBrowsers = ['chromium', 'chrome', 'brave'];
+      const withSecondary = await askPinned();
+      assert.deepEqual(
+        withSecondary.body.browsers.map(b => [b.id, b.installed]),
+        [
+          ['edge', false],
+          ['chrome', true],
+          ['firefox', false],
+          ['chromium', true],
+          ['brave', true],
+        ],
+        'Primary three stay in fixed edge -> chrome -> firefox order while installed brave/chromium append',
+      );
+      assert.deepEqual(
+        scannedProfiles,
+        ['chrome', 'chromium', 'brave'],
+        'Profile scan runs only for browsers with installed/seen/live presence',
+      );
+
+      // 3) Shared Chrome/Brave registry key must not mark uninstalled Chrome as registered.
+      scannedProfiles.length = 0;
+      currentBrowsers = ['brave'];
+      const manifestPath = path.join(pinnedHostDir, `${pinnedHostName}.json`);
+      mockPinnedRegMap.set(`hkcu\\software\\google\\chrome\\nativemessaginghosts\\${pinnedHostName}`.toLowerCase(), manifestPath);
+      const braveOnlyReply = {};
+      await pinnedRoute(
+        { method: 'POST', url: '/dsh-computer-use-win/api/browser-extension', headers: { host: '127.0.0.1:7000', 'x-wcu-request': '1' } },
+        { writeHead: status => { braveOnlyReply.status = status; }, end: text => { braveOnlyReply.body = JSON.parse(text); } },
+      );
+      assert.deepEqual(
+        braveOnlyReply.body.browsers.map(b => [b.id, b.installed, b.registered]),
+        [
+          ['edge', false, false],
+          ['chrome', false, false],
+          ['firefox', false, false],
+          ['brave', true, true],
+        ],
+      );
+      assert.deepEqual(scannedProfiles, ['brave']);
+
+      // 4) Uninstalled Brave (seen) and Chromium (live) also append after fixed primary three.
+      scannedProfiles.length = 0;
+      currentBrowsers = [];
+      writeFileSync(path.join(pinnedHostDir, 'seen.json'), JSON.stringify({
+        brave: { product: 'Brave/134.0.0.0', at: '2026-12-21T00:00:00.000Z' },
+      }));
+      writeFileSync(pinnedStateFile, JSON.stringify({
+        browsers: [{ id: 'cr1', app: 'chromium', product: 'Chromium/134.0.0.0' }],
+      }));
+      const seenAndLive = await askPinned();
+      assert.deepEqual(
+        seenAndLive.body.browsers.map(b => [b.id, b.installed, b.connected, Boolean(b.seenAt)]),
+        [
+          ['edge', false, false, false],
+          ['chrome', false, false, false],
+          ['firefox', false, false, false],
+          ['brave', false, false, true],
+          ['chromium', false, true, false],
+        ],
+      );
+      assert.deepEqual(scannedProfiles, ['brave', 'chromium']);
+    } finally {
+      rmSync(pinnedData, { recursive: true, force: true });
     }
   }
   const off = createBrowserExtensionHandler({ allowed: () => false, localAppData });

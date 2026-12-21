@@ -1184,7 +1184,7 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
       index: 1,
       status: 'error',
       code: 'BRIDGE_DISCONNECTED',
-      summary: isEn ? 'MCP bridge disconnected' : 'MCP 桥接未连接',
+      summary: isEn ? 'Desktop control service not connected' : '桌面操控服务未连接',
       detail: raw.error
         ? redactOneLine(raw.error, redact, 200)
         : (isEn ? 'Desktop automation backend process is not ready.' : '桌面操控后端进程未就绪'),
@@ -1266,7 +1266,7 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
       index: 1,
       status: 'error',
       code: 'BACKEND_UNHEALTHY',
-      summary: isEn ? 'Desktop UIA or screenshot channel unhealthy' : '桌面 UIA 或截图通道异常',
+      summary: isEn ? 'Desktop reading or screenshot check failed' : '桌面界面读取或截图异常',
       detail: `uiaOk=${uiaOk} · screenshotOk=${screenshotOk}`,
       facts,
       fix: { action: 'restart_bridge', labelKey: 'doctorRestartBridge' },
@@ -1279,10 +1279,10 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
       index: 1,
       status: 'warn',
       code: 'UIPI_ELEVATED_WINDOWS',
-      summary: isEn ? 'Elevated admin windows detected (UIPI isolation)' : '检测到管理员权限窗口（UIPI 隔离）',
+      summary: isEn ? 'Administrator windows detected' : '检测到管理员权限窗口',
       detail: isEn
-        ? `DSH is running with ${privilegeLabel} privileges; Windows UIPI blocks input to elevated windows and DSH does not auto-elevate.`
-        : `当前 DSH 以${privilegeLabel}权限运行，Windows UIPI 会拦截对管理员窗口的输入；不自动提权`,
+        ? `Running with ${privilegeLabel} privileges; Windows blocks input to administrator windows. Reopen the app as a standard user or handle it manually.`
+        : `当前以${privilegeLabel}权限运行，Windows 不允许向管理员窗口发送输入。如需操作该窗口，请改用普通权限打开或手动处理。`,
       facts,
       fix: null,
       askDshPromptKey: 'doctorAskDshUipi',
@@ -1295,7 +1295,7 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
       index: 1,
       status: 'warn',
       code: 'BRIDGE_RECONNECTING',
-      summary: isEn ? 'MCP bridge reconnecting' : 'MCP 桥接正在重连',
+      summary: isEn ? 'Desktop control service reconnecting' : '桌面操控服务正在重连',
       detail: isEn ? 'Wait a moment and click "Recheck".' : '稍等片刻后重新检查即可',
       facts,
       fix: null,
@@ -1316,11 +1316,11 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
     status: 'ok',
     code: 'OK',
     summary: vmMode
-      ? (isEn ? `VM desktop backend ready (${vmBackend})` : `虚拟机桌面后端就绪（${vmBackend}）`)
-      : (isEn ? 'Desktop backend ready (UIA & capture healthy)' : '桌面后端就绪（UIA 与截图正常）'),
+      ? (isEn ? `VM desktop service ready (${vmBackend})` : `虚拟机桌面服务已就绪（${vmBackend}）`)
+      : (isEn ? 'Desktop service ready' : '桌面服务已就绪'),
     detail: isEn
-      ? `bridge ${bridgeState}${registeredTools !== null ? ` · ${registeredTools} tools` : ''} · privilege ${privilegeLabel} (UIPI ${facts.integrityLevel})${vmNote}${interceptNote}`
-      : `bridge ${bridgeState}${registeredTools !== null ? ` · ${registeredTools} tools` : ''} · 权限 ${privilegeLabel} (UIPI ${facts.integrityLevel})${vmNote}${interceptNote}`,
+      ? `${registeredTools !== null ? `${registeredTools} tools loaded · ` : ''}${privilegeLabel} privileges${vmNote}${interceptNote}`
+      : `${registeredTools !== null ? `已加载 ${registeredTools} 项工具 · ` : ''}${privilegeLabel}权限${vmNote}${interceptNote}`,
     facts,
     fix: null,
   };
@@ -1585,8 +1585,8 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
         ? 'VM isolated desktop active; browser runs inside the VM'
         : '当前使用 VM 隔离桌面，浏览器运行在虚拟机内',
       detail: isEn
-        ? 'Host browser extension pipe is isolated from the VM; no host extension connection is required.'
-        : '宿主机浏览器扩展管道已由虚拟机隔离，无需连接宿主机扩展',
+        ? 'Local browser extension connection is not used in virtual machine mode.'
+        : '虚拟机模式下不使用本机浏览器扩展连接',
       facts: { ...facts, desktopTarget: 'hyperv' },
       fix: null,
     };
@@ -1599,11 +1599,11 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       status: 'ok',
       code: 'ISOLATED_IN_WSL2',
       summary: isEn
-        ? 'Windows extension named pipe is not used in WSL2'
-        : 'WSL2 环境下不使用 Windows 扩展管道',
+        ? 'Windows extension connection is not used in WSL2'
+        : 'WSL2 下不使用 Windows 扩展连接',
       detail: isEn
-        ? 'Windows browser extensions use a local Windows Named Pipe that cannot cross the WSL2 boundary. See WSL2 diagnostics below for Linux browser or mirrored-mode remote debugging.'
-        : 'Windows 浏览器扩展依赖本机命名管道，无法跨 WSL2 边界通信；请参考下方 WSL2 专项诊断配置 Linux 浏览器或镜像网络远程调试',
+        ? 'Windows browser extensions cannot connect across the WSL2 boundary. See WSL2 diagnostics below for a Linux browser or mirrored-mode remote debugging.'
+        : 'Windows 浏览器扩展无法跨 WSL2 边界连接。请参考下方 WSL2 诊断配置 Linux 浏览器或镜像网络远程调试。',
       facts,
       fix: null,
     };
@@ -1654,14 +1654,14 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       index: 2,
       status: 'error',
       code: 'PIPE_ACCESS_DENIED',
-      summary: isEn ? 'Extension named pipe access denied (Win32 error 5)' : '扩展管道权限被拒绝（Win32 错误 5）',
+      summary: isEn ? 'Local connection access denied' : '本地连接权限被拒绝',
       detail: privilegeMismatchSuspected
         ? (isEn
-          ? 'Detected a likely privilege mismatch between the client and browser extension host (elevated vs standard user), causing named pipe connection denial. Fully exit any elevated client processes, then restart both the browser and client as the same standard user (never loosen pipe ACLs to Everyone or elevate the browser).'
-          : '检测到客户端与浏览器扩展宿主可能存在权限不一致（管理员提权与标准用户混用），导致命名管道连接被拒绝。请先完全退出所有以管理员运行的客户端进程，再以同一普通用户权限重启浏览器与客户端（绝不向 Everyone 放宽管道权限，也不要提权运行浏览器）')
+          ? 'The client and browser appear to be running at different privilege levels. Quit any administrator client processes, then restart both the browser and client under the same standard user account.'
+          : '客户端与浏览器可能使用了不同的权限级别运行。请完全退出以管理员身份运行的客户端，再以同一普通用户账号重开浏览器和客户端。')
         : (isEn
-          ? 'Native host connection to the local named pipe was denied by privilege/ACL policy. Run both DSH and the browser as the same standard user and repair registration (pipe ACL is never loosened to Everyone).'
-          : '浏览器扩展宿主连接本地命名管道被权限策略拦截，请确认 DSH 与浏览器以相同普通用户权限运行并修复配置（绝不放宽管道权限给 Everyone）'),
+          ? 'Local extension connection was denied by system permission policy. Run both the browser and client under the same standard user account, then repair the local connection config.'
+          : '本地扩展连接被系统权限策略拒绝。请以同一普通用户账号运行浏览器和客户端，再点「修复本地连接配置」。'),
       facts: privilegeMismatchSuspected ? { ...facts, privilegeMismatchSuspected: true } : facts,
       fix: { action: 'repair_native_host', labelKey: 'doctorFixNativeHost' },
       askDshPromptKey: 'doctorAskDshPipe',
@@ -1700,10 +1700,10 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       index: 2,
       status: 'error',
       code: 'PIPE_SECRET_UNREADABLE',
-      summary: isEn ? 'Extension pipe authentication secret is unreadable' : '管道认证密钥不可读',
+      summary: isEn ? 'Local connection key unreadable' : '本地连接密钥不可读',
       detail: isEn
-        ? 'Local extension secret file is missing or has an ACL error; rebuild Native Host configuration.'
-        : '本地扩展密钥缺失或 ACL 异常，需重建 Native Host 配置',
+        ? 'The local connection key file is missing or unreadable; click repair to rebuild the config.'
+        : '本地连接密钥文件缺失或无权读取，请点击修复重新生成配置。',
       facts,
       fix: { action: 'repair_native_host', labelKey: 'doctorFixNativeHost' },
     };
@@ -1715,10 +1715,10 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       index: 2,
       status: 'error',
       code: 'NATIVE_HOST_CONFIG_ERROR',
-      summary: isEn ? 'Extension host config corrupted or launch failed' : '扩展宿主配置损坏或启动失败',
+      summary: isEn ? 'Local connection config invalid or failed to start' : '本地连接配置损坏或无法启动',
       detail: isEn
-        ? 'Local extension host config or manifest is unreadable. Click repair to re-register.'
-        : '本地扩展宿主配置文件或清单不可读，点击一键修复重新注册',
+        ? 'Local connection config could not be read or started; click repair to re-register.'
+        : '本地连接配置文件不可读或启动失败，请点击修复重新注册。',
       facts,
       fix: { action: 'repair_native_host', labelKey: 'doctorFixNativeHost' },
     };
@@ -1730,10 +1730,10 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       index: 2,
       status: 'error',
       code: 'PIPE_LISTENER_ERROR',
-      summary: isEn ? 'Extension named pipe listener failed' : '扩展命名管道监听失败',
+      summary: isEn ? 'Local extension connection failed to start' : '扩展本地连接服务启动失败',
       detail: listenerErrorCode
-        ? (isEn ? `Listener error: ${listenerErrorCode}` : `监听错误：${listenerErrorCode}`)
-        : (isEn ? 'Pipe listener exited unexpectedly.' : '管道服务异常退出'),
+        ? (isEn ? `Error: ${listenerErrorCode}` : `错误：${listenerErrorCode}`)
+        : (isEn ? 'The local connection service stopped unexpectedly.' : '本地连接服务异常退出。'),
       facts,
       fix: { action: 'repair_native_host', labelKey: 'doctorFixNativeHost' },
     };
@@ -1745,10 +1745,10 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       index: 2,
       status: 'warn',
       code: 'PIPE_IN_USE',
-      summary: isEn ? 'Another DSH instance holds the extension pipe' : '另一 DSH 实例正在占用扩展管道',
+      summary: isEn ? 'Another DSH instance holds the extension connection' : '另一 DSH 实例正在使用扩展连接',
       detail: isEn
-        ? 'The extension pipe is held by another DSH instance; multi-window sessions will queue or coordinate through the broker.'
-        : '检测到扩展通信管道正被另一 DSH 实例占用，多窗口会话将自动排队或通过协作代理协同',
+        ? 'Multiple windows coordinate automatically through the shared connection.'
+        : '多窗口会话会自动排队或共享连接。',
       facts,
       fix: null,
       askDshPromptKey: 'doctorAskDshPipe',
@@ -1761,8 +1761,8 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       index: 2,
       status: 'warn',
       code: 'PIPE_STARTING',
-      summary: isEn ? 'Extension named pipe starting' : '扩展命名管道正在启动',
-      detail: isEn ? `Current state: ${listenerState}` : `当前状态：${listenerState}`,
+      summary: isEn ? 'Local extension connection starting' : '扩展本地连接正在启动',
+      detail: isEn ? 'Waiting for connection' : '等待连接',
       facts,
       fix: null,
     };
@@ -1801,11 +1801,12 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
     };
   }
 
+  const isSecondaryBroker = listenerState === 'connected' && listenerRole === 'secondary';
   const brokerLabel = listenerState === 'connected'
-    ? (listenerRole === 'secondary'
-      ? (isEn ? 'broker connected (secondary)' : '协作代理已连接（secondary）')
-      : (isEn ? 'broker connected' : '协作代理已连接'))
-    : (isEn ? `listening (${listenerState})` : `监听就绪（${listenerState}）`);
+    ? (isSecondaryBroker
+      ? (isEn ? 'Joined shared connection' : '已加入共享连接')
+      : (isEn ? 'Connected' : '已连接'))
+    : (isEn ? 'Waiting for connection' : '等待连接');
   if (isNodeHostFallbackReady) {
     return {
       id: 'extension_pipe',
@@ -1815,11 +1816,11 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       healthy: true,
       code: 'NODE_HOST_FALLBACK_ACTIVE',
       summary: isEn
-        ? 'Node extension host fallback active and ready (Smart App Control handled)'
-        : '已启用 Node 备用扩展宿主并就绪（Smart App Control 已自动兜底）',
+        ? 'Using fallback local extension helper'
+        : '已切换为备用本地连接程序',
       detail: isEn
-        ? `Native host blocked by OS policy; registered Node host is active · ${brokerLabel}${connected ? ' · extension connected' : ''}`
-        : `本地宿主受系统安全策略拦截，已切换至已注册的 Node 备用宿主运行 · ${brokerLabel}${connected ? ' · 扩展已连通' : ''}`,
+        ? `Windows App Control blocked the default helper; running via the Node fallback · ${connected ? 'Connected' : brokerLabel}`
+        : `系统应用控制已阻止默认连接程序，当前通过 Node 备用程序运行 · ${connected ? '已连接' : brokerLabel}`,
       facts: {
         ...facts,
         hostKind: 'node',
@@ -1837,10 +1838,10 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
     index: 2,
     status: 'ok',
     code: 'OK',
-    summary: isEn ? 'Local extension connection healthy' : '扩展本地连接正常',
+    summary: isEn ? 'Local extension connection ready' : '扩展本地连接正常',
     detail: isEn
-      ? `ACL verified · ${brokerLabel}${connected ? ' · extension connected' : ''}`
-      : `权限校验正常 · ${brokerLabel}${connected ? ' · 扩展已连通' : ''}`,
+      ? `Folder permissions ok · ${isSecondaryBroker ? 'Joined shared connection' : (connected ? 'Connected' : 'Waiting for connection')}`
+      : `目录权限正常 · ${isSecondaryBroker ? '已加入共享连接' : (connected ? '已连接' : '等待连接')}`,
     facts,
     fix: null,
   };
@@ -1913,8 +1914,8 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
         ? 'Windows browser extension not required in WSL2'
         : 'WSL2 环境下无需连接 Windows 浏览器扩展',
       detail: isEn
-        ? 'Windows browser extensions cannot cross the WSL2 Named Pipe boundary. Run DSH Desktop natively on Windows or enable mirrored-mode remote debugging.'
-        : 'Windows 浏览器扩展无法跨 WSL2 命名管道边界；如需操作本地浏览器，请在 Windows 端运行 DSH Desktop 或启用镜像网络远程调试',
+        ? 'Windows browser extensions cannot connect across the WSL2 boundary. To control a local browser, run DSH Desktop on Windows or enable mirrored-mode remote debugging.'
+        : 'Windows 浏览器扩展无法跨 WSL2 边界连接。如需操作本地浏览器，请在 Windows 端运行 DSH Desktop 或启用镜像网络远程调试。',
       facts,
       fix: null,
     };
@@ -2753,7 +2754,7 @@ export async function runFourLayerDoctor(
 const ENGLISH_CODE_SUMMARIES = Object.freeze({
   OK: 'Healthy',
   ISOLATED_IN_VM: 'VM isolated desktop active; browser runs inside the VM',
-  ISOLATED_IN_WSL2: 'WSL2 environment active; Windows extension named pipe is not used',
+  ISOLATED_IN_WSL2: 'Windows extension connection is not used in WSL2',
   SMART_APP_CONTROL_BLOCKED: 'Windows 11 Smart App Control blocked native helper/DLL',
   CONTROL_DIR_UNWRITABLE: 'Control directory unwritable or cleaned',
   STORAGE_REPARSE_POINT_DENIED: 'Data or extension storage contains a forbidden Windows ReparsePoint (junction/symlink)',
@@ -2761,22 +2762,22 @@ const ENGLISH_CODE_SUMMARIES = Object.freeze({
   NATIVE_MANIFEST_INTEGRITY_ERROR: 'Native 4-DLL manifest integrity verification failed',
   SEGOE_ICONS_CORRUPT: 'SegoeIcons.ttf glyph font is corrupt or unreadable',
   SEGOE_ICONS_UNAVAILABLE: 'SegoeIcons.ttf glyph font is unavailable',
-  BRIDGE_DISCONNECTED: 'MCP bridge disconnected',
+  BRIDGE_DISCONNECTED: 'Desktop control service not connected',
   NO_REGISTERED_TOOLS: 'No computer-use tools registered',
-  BACKEND_UNHEALTHY: 'Desktop UIA or screenshot channel unhealthy',
-  UIPI_ELEVATED_WINDOWS: 'Elevated admin windows detected (UIPI isolation)',
-  BRIDGE_RECONNECTING: 'MCP bridge reconnecting',
+  BACKEND_UNHEALTHY: 'Desktop reading or screenshot check failed',
+  UIPI_ELEVATED_WINDOWS: 'Administrator windows detected',
+  BRIDGE_RECONNECTING: 'Desktop control service reconnecting',
   VM_NOT_CONFIGURED: 'VM isolation mode not configured (missing target or credentials)',
   WCU_HYPERV_DESKTOP_LOCKED: 'VM guest desktop is locked (cannot capture or send input)',
   EXTENSION_DISABLED: 'Browser extension disabled',
-  PIPE_ACCESS_DENIED: 'Extension named pipe access denied (Win32 error 5)',
+  PIPE_ACCESS_DENIED: 'Local connection access denied',
   NATIVE_HOST_POLICY_BLOCKED: 'Native Host blocked by OS security policy',
-  NODE_HOST_FALLBACK_ACTIVE: 'Node extension host fallback active and ready (Smart App Control handled)',
-  PIPE_SECRET_UNREADABLE: 'Extension pipe secret unreadable',
-  NATIVE_HOST_CONFIG_ERROR: 'Native Host config unreadable or launch failed',
-  PIPE_LISTENER_ERROR: 'Extension named pipe listener failed',
-  PIPE_IN_USE: 'Extension pipe held by another DSH instance (EADDRINUSE)',
-  PIPE_STARTING: 'Extension pipe starting',
+  NODE_HOST_FALLBACK_ACTIVE: 'Using fallback local extension helper',
+  PIPE_SECRET_UNREADABLE: 'Local connection key unreadable',
+  NATIVE_HOST_CONFIG_ERROR: 'Local connection config invalid or failed to start',
+  PIPE_LISTENER_ERROR: 'Local extension connection failed to start',
+  PIPE_IN_USE: 'Another DSH instance holds the extension connection',
+  PIPE_STARTING: 'Local extension connection starting',
   PIPE_HANDSHAKE_WARN: 'Recent extension handshake failed',
   CUSTOM_PROFILE_UNREGISTERED: 'Custom/portable browser Native Host unregistered',
   EXT_DISABLED: 'Browser extension disabled in browser',
@@ -2803,8 +2804,8 @@ const CODE_REMEDIATION_HINTS = Object.freeze({
     en: 'Configure VM target/credentials in settings or switch to low-disruption mode',
   }),
   UIPI_ELEVATED_WINDOWS: Object.freeze({
-    zh: '管理员窗口受 UIPI 隔离，请手动接管或用普通权限重开目标程序',
-    en: 'Admin window blocked by UIPI; take over manually or relaunch target non-elevated',
+    zh: '目标窗口为管理员权限，请手动处理或用普通权限重开该程序',
+    en: 'Target window runs as administrator; handle it manually or reopen the app as a standard user',
   }),
   PRIVACY_CURTAIN_ACTIVE: Object.freeze({
     zh: '人工接管完成后点击「我已完成，继续」解除隐私幕布',

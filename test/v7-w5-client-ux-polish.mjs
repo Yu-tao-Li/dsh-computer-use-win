@@ -353,8 +353,6 @@ function electronRunner() {
     await waitFor("document.querySelector('[data-wincu-check-bar]').textContent.includes(window.tZh('checkNoneConnected'))");
     await refreshWith(503, 200);
     await waitFor("document.querySelector('[data-wincu-check-bar]').textContent.includes(window.tZh('doctorLoadFailed'))");
-    await refreshWith(404, 200);
-    await waitFor("document.querySelector('[data-wincu-check-bar]').textContent.includes(window.tZh('checkUnsupported'))");
     await refreshWith(200, 503);
     await waitFor("document.querySelector('[data-wincu-check-bar]').textContent.includes(window.tZh('checkBrowserUnknown'))");
     assert.equal(await evalJs("document.querySelector('[data-wincu-check-bar]').dataset.state"),'error','Desktop success must not turn a failed browser read green');
@@ -369,6 +367,11 @@ function electronRunner() {
     await waitFor("document.querySelectorAll('[data-wincu-doctor-layer]').length===4");
     await evalJs("document.querySelector('[data-wincu-doctor-close]').click()");
     await waitFor("!!document.querySelector('[data-wincu-check-bar]')");
+    await refreshWith(404, 200);
+    await waitFor("document.querySelector('[data-wincu-check-bar]').textContent.includes(window.tZh('checkUnsupported'))");
+    assert.equal(await evalJs("document.querySelector('[data-wincu-check-bar]').dataset.state"),'idle','Unsupported doctor route must render neutral gray state (not error)');
+    assert.equal(await evalJs("!!document.querySelector('[data-wincu-doctor-recheck]')"),false,'Unsupported doctor route must hide refresh button');
+    await evalJs("window.__doctorStatus=200;void 0");
 
     // On-demand Quick Command event opens DoctorPanel when healthy, and Collapse hides it back
     await evalJs("window.dispatchEvent(new CustomEvent(window.__wcuTestHooks.DOCTOR_RUN_EVENT))");

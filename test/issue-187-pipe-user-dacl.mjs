@@ -1126,7 +1126,7 @@ try {
     assert.equal(docRealPosZh.layers[1].facts.hostElevated, false);
     assert.equal(docRealPosZh.layers[1].facts.pipeAclStatus, 'degraded');
     assert.equal(docRealPosZh.layers[1].facts.pipeAclCode, 'precompiled_native_unavailable');
-    assert.match(docRealPosZh.layers[1].detail, /权限不一致/);
+    assert.match(docRealPosZh.layers[1].detail, /客户端与浏览器可能使用了不同的权限级别运行/);
     assert.match(docRealPosZh.layers[1].detail, /退出.*管理员/);
     assert.doesNotMatch(docRealPosZh.layers[1].detail, /S-1-5-|deny-only/i);
 
@@ -1137,8 +1137,8 @@ try {
     });
     assert.equal(docRealPosEn.layers[1].code, 'PIPE_ACCESS_DENIED');
     assert.equal(docRealPosEn.layers[1].facts.privilegeMismatchSuspected, true);
-    assert.match(docRealPosEn.layers[1].detail, /privilege mismatch/i);
-    assert.match(docRealPosEn.layers[1].detail, /never loosen pipe ACLs to Everyone or elevate the browser/i);
+    assert.match(docRealPosEn.layers[1].detail, /running at different privilege levels/i);
+    assert.match(docRealPosEn.layers[1].detail, /Quit any administrator client processes.*restart both the browser and client/i);
 
     // Real Guard C: stale timestamp (>5 min) must NOT claim privilege mismatch
     const docStale = await runRealProbeDoctor({

@@ -343,7 +343,7 @@ try {
     assert.equal(privRep.layers[0].facts.lastInterception.code, 'WCU_POLICY_DENIED');
     assert.equal(privRep.layers[0].facts.lastInterception.channel, 'browser');
     assert.equal(privRep.layers[0].facts.lastInterception.count, 2);
-    assert.match(privRep.layers[0].detail, /权限 管理员/);
+    assert.match(privRep.layers[0].detail, /管理员权限/);
     assert.match(privRep.layers[0].detail, /WCU_POLICY_DENIED/);
     const serializedL1 = JSON.stringify(privRep.layers[0]);
     for (const secret of ['LEAK_999', 'Alice', 'TOPSECRET123', 'secret.corp']) {
