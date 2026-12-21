@@ -763,7 +763,7 @@
   "extensionEdgeAltStoreAfter": "（安装前按提示允许来自其他应用商店的扩展）。",
   "extensionStoreHl": "zh-CN",
   "browserExtension": "浏览器扩展",
-  "browserExtensionHint": "连接本地浏览器并沿用登录状态。首次操作已有标签页时，请在扩展中授权。",
+  "browserExtensionHint": "支持 Edge、Chrome、Firefox，已安装 Brave 也可连接，沿用登录状态。",
   "extensionChecking": "正在检查",
   "extensionUnavailable": "此环境不支持",
   "extensionWslNote": "本地扩展连接需要 Windows 版 DSH Desktop。在 WSL 中，可使用 DSH 专用 Linux 浏览器，或通过远程调试连接 Windows 浏览器。",

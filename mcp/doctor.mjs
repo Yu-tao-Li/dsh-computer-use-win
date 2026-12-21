@@ -2193,9 +2193,16 @@ function evaluateLayer4TargetProbe(raw, _redact, context = {}) {
       };
     }
     const isIdleNoTab =
-      context.browserChannelHealthy !== false
-      && raw.browserTaskActive !== true
+      raw.browserTaskActive !== true
       && raw.expectedActiveTab !== true;
+    const channelHealthy = context.browserChannelHealthy !== false;
+    const idleDetail = channelHealthy
+      ? (isEn
+        ? 'No active browser task right now; tabs open or request approval automatically when needed.'
+        : '当前无进行中的浏览器任务，有任务时会自动打开或请求授权标签页')
+      : (isEn
+        ? 'Waiting for a browser connection; tabs open or request approval automatically when needed.'
+        : '等待浏览器连接后，有任务时会自动打开或请求授权标签页');
     return {
       id: 'target_probe',
       label,
@@ -2206,9 +2213,7 @@ function evaluateLayer4TargetProbe(raw, _redact, context = {}) {
       code: 'NO_ACTIVE_TAB',
       summary: isEn ? 'No active task tabs' : '暂无任务标签页',
       detail: isIdleNoTab
-        ? (isEn
-          ? 'No browser task is active right now; tabs will be opened or requested when a task starts.'
-          : '当前无进行中的浏览器任务，有任务时会自动打开或请求授权标签页')
+        ? idleDetail
         : (isEn
           ? 'Open a regular web page tab in the browser or let the task open a new tab, then click "Recheck".'
           : '请在浏览器中打开普通网页标签页或由任务新建标签页后重新检查'),

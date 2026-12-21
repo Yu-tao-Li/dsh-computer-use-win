@@ -1042,6 +1042,12 @@ try {
     assert.equal(docReport.layers[1].healthy, false, 'Layer 2 status=error MUST force healthy=false');
     assert.equal(docReport.layers[1].code, 'STORAGE_REPARSE_POINT_DENIED');
     assert.equal(docReport.layers[1].facts.storageAcl.unresolvedRootReparsePoint, true);
+    assert.equal(docReport.layers[3].code, 'NO_ACTIVE_TAB');
+    assert.equal(docReport.layers[3].status, 'ok', 'Idle Layer 4 must NOT cascade warn when Layer 2 fails and no browser task is active');
+    assert.equal(docReport.layers[3].healthy, true);
+    assert.equal(docReport.layers[3].idle, true);
+    assert.equal(docReport.layers[3].fix, null);
+    assert.equal(docReport.layers[3].detail, '等待浏览器连接后，有任务时会自动打开或请求授权标签页');
     assert.equal(docReport.overall, 'error');
     assert.equal(docReport.healthy, false);
     assert.equal(docReport.storageAcl.healthy, false);
@@ -1219,6 +1225,37 @@ try {
     }
     assert.equal(spoofedReport.overall, 'error');
     assert.equal(spoofedReport.healthy, false);
+
+    // 5. Idle Layer 4 with disconnected L3 must NOT cascade into warn (3 ok · 1 warn),
+    //    while active browser task with 0 tabs still honestly warns.
+    const discIdleReport = await runFourLayerDoctor({
+      desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },
+      extensionPipe: { enabled: true, listener: { state: 'listening' }, secretReadable: true, configReadable: true },
+      extensionConnection: { enabled: true, connected: false, extensionInstalled: true },
+      targetProbe: { activeTabs: 0, browserTaskActive: false, managedBrowserAlive: true },
+    }, { deps: { fontDirs: [win11Fonts], platform: 'win32' }, locale: 'en' });
+    assert.equal(discIdleReport.layers[2].status, 'warn');
+    assert.equal(discIdleReport.layers[2].healthy, false);
+    assert.equal(discIdleReport.layers[3].code, 'NO_ACTIVE_TAB');
+    assert.equal(discIdleReport.layers[3].status, 'ok');
+    assert.equal(discIdleReport.layers[3].healthy, true);
+    assert.equal(discIdleReport.layers[3].idle, true);
+    assert.equal(discIdleReport.layers[3].fix, null);
+    assert.equal(discIdleReport.layers[3].detail, 'Waiting for a browser connection; tabs open or request approval automatically when needed.');
+    assert.deepEqual(discIdleReport.summaryCounts, { ok: 3, warn: 1, error: 0 });
+    assert.equal(discIdleReport.overall, 'warn');
+
+    const discActiveReport = await runFourLayerDoctor({
+      desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },
+      extensionPipe: { enabled: true, listener: { state: 'listening' }, secretReadable: true, configReadable: true },
+      extensionConnection: { enabled: true, connected: false, extensionInstalled: true },
+      targetProbe: { activeTabs: 0, browserTaskActive: true, managedBrowserAlive: true },
+    }, { deps: { fontDirs: [win11Fonts], platform: 'win32' }, locale: 'en' });
+    assert.equal(discActiveReport.layers[3].code, 'NO_ACTIVE_TAB');
+    assert.equal(discActiveReport.layers[3].status, 'warn');
+    assert.equal(discActiveReport.layers[3].healthy, false);
+    assert.equal(discActiveReport.layers[3].fix?.action, 'probe_target_page');
+    assert.deepEqual(discActiveReport.summaryCounts, { ok: 2, warn: 2, error: 0 });
   });
 
   console.log(JSON.stringify({ passed: true, suite: 'v7-iter4-w14-bidi-report-doctor', tests: passed }));

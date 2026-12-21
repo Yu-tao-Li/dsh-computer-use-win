@@ -763,7 +763,7 @@
   "extensionEdgeAltStoreAfter": " (allow extensions from other stores if prompted).",
   "extensionStoreHl": "en",
   "browserExtension": "Browser extension",
-  "browserExtensionHint": "Use the browser you’re signed in to through the extension. Approve access in the extension the first time DSH uses one of your tabs.",
+  "browserExtensionHint": "Supports Edge, Chrome, and Firefox, plus Brave if installed. Keeps sign-ins; approve existing tabs in the extension.",
   "extensionChecking": "Checking",
   "extensionUnavailable": "Not available here",
   "extensionWslNote": "The extension native host only attaches to Windows DSH Desktop. In WSL, use the DSH dedicated Linux browser below, or expand alternatives below to enable Remote debugging for a Windows browser.",

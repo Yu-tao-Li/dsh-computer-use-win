@@ -478,7 +478,10 @@ try {
       profilesByBrowser: { edge: { profiles: 1, installed: true, enabled: true } },
     });
     const noTabReport = await runFourLayerDoctor(noTabProbes, { deps: { platform: 'win32' } });
-    assert.equal(noTabReport.layers[3].status, 'warn', 'L4 must NOT fake green when browserEnabled and no active tabs');
+    assert.equal(noTabReport.layers[3].status, 'ok', 'L4 stays idle ok when no browser task is active even if L3 is disconnected');
+    assert.equal(noTabReport.layers[3].healthy, true);
+    assert.equal(noTabReport.layers[3].idle, true);
+    assert.equal(noTabReport.layers[3].fix, null);
     assert.equal(noTabReport.layers[3].code, 'NO_ACTIVE_TAB');
     assert.equal(noTabReport.layers[3].facts.activeTabs, 0);
 

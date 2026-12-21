@@ -1057,16 +1057,83 @@ try {
     assert.equal(activeStandbyRep.overall, 'warn');
 
     // Connected idle browser (activeTabs = 0) stays overall ok without fabricating active tabs
-    const connectedIdleRep = await runFourLayerDoctor({ ...baseProbes, targetProbe: { activeTabs: 0 } }, { locale: 'zh' });
+    const connectedIdleRep = await runFourLayerDoctor({ ...baseProbes, targetProbe: { activeTabs: 0, browserTaskActive: false } }, { locale: 'zh' });
     assert.equal(connectedIdleRep.layers[2].status, 'ok');
     assert.equal(connectedIdleRep.layers[3].code, 'NO_ACTIVE_TAB');
     assert.equal(connectedIdleRep.layers[3].status, 'ok');
     assert.equal(connectedIdleRep.layers[3].healthy, true);
     assert.equal(connectedIdleRep.layers[3].idle, true);
+    assert.equal(connectedIdleRep.layers[3].fix, null);
     assert.equal(connectedIdleRep.layers[3].facts.activeTabs, 0);
     assert.equal(connectedIdleRep.layers[3].facts.authorizedTabCount, null);
     assert.equal(connectedIdleRep.layers[3].summary, '暂无任务标签页');
+    assert.equal(connectedIdleRep.layers[3].detail, '当前无进行中的浏览器任务，有任务时会自动打开或请求授权标签页');
+    assert.deepEqual(connectedIdleRep.summaryCounts, { ok: 4, warn: 0, error: 0 });
     assert.equal(connectedIdleRep.overall, 'ok');
+
+    const connectedIdleEnRep = await runFourLayerDoctor({ ...baseProbes, targetProbe: { activeTabs: 0, browserTaskActive: false } }, { locale: 'en' });
+    assert.equal(connectedIdleEnRep.layers[3].code, 'NO_ACTIVE_TAB');
+    assert.equal(connectedIdleEnRep.layers[3].status, 'ok');
+    assert.equal(connectedIdleEnRep.layers[3].healthy, true);
+    assert.equal(connectedIdleEnRep.layers[3].idle, true);
+    assert.equal(connectedIdleEnRep.layers[3].fix, null);
+    assert.equal(connectedIdleEnRep.layers[3].summary, 'No active task tabs');
+    assert.equal(connectedIdleEnRep.layers[3].detail, 'No active browser task right now; tabs open or request approval automatically when needed.');
+    assert.deepEqual(connectedIdleEnRep.summaryCounts, { ok: 4, warn: 0, error: 0 });
+    assert.equal(connectedIdleEnRep.overall, 'ok');
+
+    // 8e. L4 must NOT cascade into warn when L3 is disconnected and no browser task is active;
+    //     L4 MUST still warn when browserTaskActive or expectedActiveTab is true with activeTabs === 0.
+    const disconnectedIdleProbes = {
+      desktopBackend: baseProbes.desktopBackend,
+      extensionPipe: baseProbes.extensionPipe,
+      extensionConnection: { enabled: true, connected: false, extensionInstalled: true },
+    };
+
+    const discIdleZh = await runFourLayerDoctor({ ...disconnectedIdleProbes, targetProbe: { activeTabs: 0, browserTaskActive: false } }, { locale: 'zh' });
+    assert.equal(discIdleZh.layers[2].status, 'warn');
+    assert.equal(discIdleZh.layers[2].healthy, false);
+    assert.equal(discIdleZh.layers[2].code, 'EXT_NOT_CONNECTED');
+    assert.equal(discIdleZh.layers[3].code, 'NO_ACTIVE_TAB');
+    assert.equal(discIdleZh.layers[3].status, 'ok');
+    assert.equal(discIdleZh.layers[3].healthy, true);
+    assert.equal(discIdleZh.layers[3].idle, true);
+    assert.equal(discIdleZh.layers[3].facts.idle, true);
+    assert.equal(discIdleZh.layers[3].fix, null);
+    assert.equal(discIdleZh.layers[3].detail, '等待浏览器连接后，有任务时会自动打开或请求授权标签页');
+    assert.deepEqual(discIdleZh.summaryCounts, { ok: 3, warn: 1, error: 0 });
+    assert.equal(discIdleZh.overall, 'warn');
+    const discIdleSummaryZh = buildQuickTroubleshootSummary(discIdleZh, { locale: 'zh' });
+    assert.match(discIdleSummaryZh, /正常 3 \/ 警告 1 \/ 异常 0/);
+    assert.match(discIdleSummaryZh, /L3.*\[WARN\]/);
+    assert.match(discIdleSummaryZh, /L4.*\[OK\]/);
+    assert.match(discIdleSummaryZh, /关键错误码：EXT_NOT_CONNECTED$/m, 'Idle L4 must not emit NO_ACTIVE_TAB as a key error code');
+    assert.equal(discIdleSummaryZh.includes('probe_target_page'), false, 'Idle L4 must not suggest probe_target_page');
+
+    const discIdleEn = await runFourLayerDoctor({ ...disconnectedIdleProbes, targetProbe: { activeTabs: 0, browserTaskActive: false } }, { locale: 'en' });
+    assert.equal(discIdleEn.layers[3].code, 'NO_ACTIVE_TAB');
+    assert.equal(discIdleEn.layers[3].status, 'ok');
+    assert.equal(discIdleEn.layers[3].healthy, true);
+    assert.equal(discIdleEn.layers[3].idle, true);
+    assert.equal(discIdleEn.layers[3].fix, null);
+    assert.equal(discIdleEn.layers[3].detail, 'Waiting for a browser connection; tabs open or request approval automatically when needed.');
+    assert.deepEqual(discIdleEn.summaryCounts, { ok: 3, warn: 1, error: 0 });
+    assert.equal(discIdleEn.overall, 'warn');
+
+    for (const [label, probes] of [
+      ['L3 disconnected + browserTaskActive:true', { ...disconnectedIdleProbes, targetProbe: { activeTabs: 0, browserTaskActive: true } }],
+      ['L3 connected + browserTaskActive:true', { ...baseProbes, targetProbe: { activeTabs: 0, browserTaskActive: true } }],
+      ['L3 disconnected + expectedActiveTab:true', { ...disconnectedIdleProbes, targetProbe: { activeTabs: 0, expectedActiveTab: true } }],
+      ['L3 connected + expectedActiveTab:true', { ...baseProbes, targetProbe: { activeTabs: 0, expectedActiveTab: true } }],
+    ]) {
+      const activeNoTabRep = await runFourLayerDoctor(probes, { locale: 'zh' });
+      assert.equal(activeNoTabRep.layers[3].code, 'NO_ACTIVE_TAB', `${label}: code must stay NO_ACTIVE_TAB`);
+      assert.equal(activeNoTabRep.layers[3].status, 'warn', `${label}: L4 must honestly warn`);
+      assert.equal(activeNoTabRep.layers[3].healthy, false, `${label}: L4 healthy must be false`);
+      assert.equal(activeNoTabRep.layers[3].idle, false, `${label}: L4 idle must be false`);
+      assert.equal(activeNoTabRep.layers[3].fix?.action, 'probe_target_page', `${label}: L4 must offer probe_target_page fix`);
+      assert.equal(activeNoTabRep.overall, 'warn', `${label}: overall must be warn`);
+    }
   }
 
   // =========================================================================
