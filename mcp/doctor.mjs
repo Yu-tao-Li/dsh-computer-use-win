@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeRedactor } from './diagnostics.mjs';
-import { formatAclRuleHintText, parseSanitizedAclRuleHint, sanitizeAclRuleHint } from './platform-env.mjs';
+import { formatAclRuleHintText, parseSanitizedAclRuleHint, sanitizeAclRuleHint } from './acl-hint.mjs';
 import { isTrustedLocalExperienceRequest } from './experience-learner.mjs';
 import { exactKeys, readJsonBody } from './shared-utils.mjs';
 import {

@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { SETTINGS_SCHEMA, STOP_SHORTCUT_PATTERN } from './settings-schema.mjs';
 import { SENSITIVE_FIELD, describeArgs, makeRedactor } from './redact-core.mjs';
-import { parseSanitizedAclRuleHint, sanitizeAclRuleHint } from './platform-env.mjs';
+import { parseSanitizedAclRuleHint, sanitizeAclRuleHint } from './acl-hint.mjs';
 
 export { describeArgs, makeRedactor, parseSanitizedAclRuleHint, sanitizeAclRuleHint };
 

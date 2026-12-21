@@ -28,7 +28,7 @@ import { inspectStorageRootAcl } from './doctor.mjs';
 import { CURATED_HARNESS_BRANDS, resolveStartupIdentity, validateHarnessId } from './harness-brand.mjs';
 import { checkStandaloneNpmUpdate } from './npm-update.mjs';
 import { indicatorText as resolveBrandedIndicatorText } from './overlay-strings.mjs';
-import { formatAclRuleHintText, parseSanitizedAclRuleHint } from './platform-env.mjs';
+import { formatAclRuleHintText, parseSanitizedAclRuleHint } from './acl-hint.mjs';
 import { makeRedactor } from './redact-core.mjs';
 import { SHELL_CSS, SHELL_HTML, SHELL_JS } from './settings-web-ui.mjs';
 import {

@@ -15,6 +15,7 @@
     "harness/templates/antigravity-plugin-rules-default.md",
     "harness/templates/antigravity-plugin-rules-prefer-external.md",
     "harness/templates/antigravity-wincu-skill.md",
+    "mcp/acl-hint.mjs",
     "mcp/activity.mjs",
     "mcp/artifact-bridge.mjs",
     "mcp/background-desktop.mjs",
