@@ -3041,8 +3041,8 @@ app.whenReady().then(async()=>{
       layers:[
         {index:1,id:'desktop_backend',status:'ok',healthy:true,code:'OK',summary:'桌面后端就绪（UIA 与截图正常）',detail:'bridge connected · 26 tools'},
         {index:2,id:'extension_pipe',status:'error',healthy:false,code:'STORAGE_ACL_DENIED',
-          summary:'数据目录权限不满足私有要求，浏览器桥接注册（com.dsh.computer_use）被阻止',
-          detail:'检测到 root 存在继承 Allow 规则：本地组 CodexSandboxUsers（权限：ReadAndExecute, Synchronize），已拒绝注册 com.dsh.computer_use。可点击「重设数据目录权限」按提示确认仅收紧 CUWin 自身数据目录权限（绝不修改 AppData 或用户目录等父目录），或按 README [WCU-ACL] 手动移除该授权/改用私有 NTFS 目录（插件未经确认不会自动修改已有目录权限）。',
+          summary:'浏览器桥接注册（com.dsh.computer_use）被拒：扩展存储目录 NTFS ACL 权限校验未通过',
+          detail:'检测到 root 存在继承 Allow 规则：本地组 CodexSandboxUsers（权限：ReadAndExecute, Synchronize）。可点击「重设数据目录权限」按提示确认收紧 CUWin 目录权限，或按 README [WCU-ACL] 手动处理（未经确认不会自动修改已有目录权限，绝不修改 AppData 等父目录）。',
           facts:{storageAcl:{code:'STORAGE_ACL_DENIED',ruleHint:{kind:'allow_rule',ruleSource:'inherited',target:'root',sid:'S-1-5-21-999-888-777-1009',principal:'local group: CodexSandboxUsers',rights:'ReadAndExecute, Synchronize',unresolvedSid:false}}},
           fix:{action:'repair_native_host',labelKey:'doctorFixNativeHost'},
           secondaryFix:{action:'reset_storage_acl',labelKey:'doctorResetStorageAcl',requiresConfirm:true,confirmKey:'doctorResetStorageAclConfirm',confirmBtnKey:'doctorResetStorageAclConfirmBtn'},
@@ -3171,6 +3171,7 @@ app.whenReady().then(async()=>{
         status:l2?.dataset.status,
         detail:l2?.querySelector('.wcu-doctor-detail')?.textContent||'',
         hasFix:!!l2?.querySelector('[data-wincu-doctor-fix=repair_native_host]'),
+        fixOrder:[...(l2?.querySelectorAll('[data-wincu-doctor-fix]')||[])].map(b=>b.dataset.wincuDoctorFix),
         hasAsk:!!l2?.querySelector('[data-wincu-doctor-ask-dsh=extension_pipe]'),
         hasClose:!!document.querySelector('[data-wincu-settings] [data-wincu-doctor-close]')
       };
@@ -3179,6 +3180,7 @@ app.whenReady().then(async()=>{
     assert.match(aclDom.detail,/CodexSandboxUsers/);
     assert.match(aclDom.detail,/com\.dsh\.computer_use/);
     assert.equal(aclDom.hasFix,true);
+    assert.deepEqual(aclDom.fixOrder,['reset_storage_acl','repair_native_host'],'STORAGE_ACL_DENIED must render reset_storage_acl before repair_native_host');
     assert.equal(aclDom.hasAsk,true);
     assert.equal(aclDom.hasClose,true);
     if(process.env.WCU_CAPTURE_DOCTOR_PREVIEW){
@@ -3237,6 +3239,9 @@ app.whenReady().then(async()=>{
       cancelBtn:zh.doctorResetStorageAclCancel,
       postCount:0
     },'First click on reset_storage_acl must open inline confirmation with zero premature POST');
+    assert.match(confirmDom.text,/SYSTEM/);
+    assert.match(confirmDom.text,/管理员/);
+    assert.match(confirmDom.text,/无法再读取该目录/);
     if(process.env.WCU_CAPTURE_DOCTOR_PREVIEW){
       await evaluate("document.body.style.colorScheme='dark';document.body.setAttribute('data-ds-dark-theme','');document.body.style.background='#1c1d20';document.documentElement.style.setProperty('--dsw-alias-bg-layer-1','#232324');document.documentElement.style.setProperty('--dsw-alias-bg-layer-2','#2c2c2e');document.documentElement.style.setProperty('--dsw-alias-label-primary','#f9fafb');document.querySelector('[data-wincu-settings] [data-wincu-doctor]')?.scrollIntoView({block:'start'});window.scrollBy(0,-16);void 0");
       await savePicture('doctor-acl-reset-confirm-dark.png');

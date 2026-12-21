@@ -1548,8 +1548,8 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
     }
     const ruleHint = storageAcl.ruleHint ?? (parsedAclRuleHint?.kind !== 'reparse_point' ? parsedAclRuleHint : null);
     const aclDetail = formatAclRuleHintText(ruleHint, { isEn }) || (isEn
-      ? 'Blocked registering com.dsh.computer_use because the DSH data folder grants access to an untrusted Windows account/group or is not owned by the current user/Administrators. See README [WCU-ACL].'
-      : '已拒绝注册 com.dsh.computer_use：DSH 数据目录对非受信任账户或用户组开放了读写权限，或所有者不是当前用户/管理员，详见 README [WCU-ACL]');
+      ? 'The CUWin data folder grants access to an untrusted Windows account/group or is not owned by your account/Administrators. Click "Reset folder permissions" to tighten it, or see README [WCU-ACL] (existing ACLs are never auto-modified without confirmation).'
+      : 'CUWin 数据目录对非受信任账户或用户组开放了访问权限，或所有者不是当前用户/管理员。可点击「重设数据目录权限」确认收紧，或详见 README [WCU-ACL]（未经确认不会自动修改已有目录权限）。');
     return {
       id: 'extension_pipe',
       label,
@@ -1558,8 +1558,8 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       healthy: false,
       code: 'STORAGE_ACL_DENIED',
       summary: isEn
-        ? 'Browser bridge registration blocked: extension storage NTFS ACL check failed'
-        : '浏览器桥接注册被拒：扩展存储目录 NTFS ACL 权限校验未通过',
+        ? 'Browser bridge registration (com.dsh.computer_use) blocked: extension storage NTFS ACL check failed'
+        : '浏览器桥接注册（com.dsh.computer_use）被拒：扩展存储目录 NTFS ACL 权限校验未通过',
       detail: aclDetail,
       facts,
       fix: { action: 'repair_native_host', labelKey: 'doctorFixNativeHost' },

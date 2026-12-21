@@ -170,24 +170,18 @@ export function formatAclRuleHintText(ruleHint, { isEn = false } = {}) {
     const srcZh = ruleHint.ruleSource === 'inherited' ? '继承' : '显式';
     if (ruleHint.unresolvedSid) {
       return isEn
-        ? `Detected ${ruleHint.ruleSource} Allow rule on ${target} for ${principalDesc}${rightsPart}; blocked registering com.dsh.computer_use. An unresolved SID may belong to a deleted account or an offline domain account; verify the principal with icacls in PowerShell/cmd before making any change per README [WCU-ACL] (existing folder ACLs are never auto-modified without confirmation).`
-        : `检测到 ${target} 存在 ${ruleHint.ruleSource} Allow 规则：${principalDesc}${rightsPart}，已拒绝注册 com.dsh.computer_use。无法解析的 SID 可能是已删除账户或离线域账户，请先在 PowerShell/cmd 运行 icacls 核验主体身份后再按 README [WCU-ACL] 处理（插件未经确认不会自动修改已有目录权限）。`;
-    }
-    const isLocalGroup = ruleHint.principal === 'local group: CodexSandboxUsers' || ruleHint.principal === 'local group SID';
-    if (isLocalGroup) {
-      return isEn
-        ? `Detected ${ruleHint.ruleSource} Allow rule on ${target} for ${principalDesc}${rightsPart}; blocked registering com.dsh.computer_use. Click "Reset folder permissions" and confirm to tighten only the CUWin data folder (never modifying parent AppData/profile folders), or remove this rule manually per README [WCU-ACL] (existing folder ACLs are never auto-modified without confirmation).`
-        : `检测到 ${target} 存在${srcZh} Allow 规则：${principalDesc}${rightsPart}，已拒绝注册 com.dsh.computer_use。可点击「重设数据目录权限」按提示确认仅收紧 CUWin 自身数据目录权限（绝不修改 AppData 或用户目录等父目录），或按 README [WCU-ACL] 手动移除该授权/改用私有 NTFS 目录（插件未经确认不会自动修改已有目录权限）。`;
+        ? `Detected ${ruleHint.ruleSource} Allow rule on ${target} for ${principalDesc}${rightsPart}. An unresolved SID may be a deleted or offline domain account; verify with icacls before changing permissions per README [WCU-ACL] (existing ACLs are never auto-modified without confirmation).`
+        : `检测到 ${target} 存在${srcZh} Allow 规则：${principalDesc}${rightsPart}。无法解析的 SID 可能是已删除或离线域账户，请先用 icacls 核验主体身份后再按 README [WCU-ACL] 处理（未经确认不会自动修改已有目录权限）。`;
     }
     return isEn
-      ? `Detected ${ruleHint.ruleSource} Allow rule on ${target} for ${principalDesc}${rightsPart}; blocked registering com.dsh.computer_use. Click "Reset folder permissions" and confirm to tighten only the CUWin data folder, or restrict/move DSH data per README [WCU-ACL] (existing folder ACLs are never auto-modified without confirmation).`
-      : `检测到 ${target} 存在${srcZh} Allow 规则：${principalDesc}${rightsPart}，已拒绝注册 com.dsh.computer_use。可点击「重设数据目录权限」按提示确认仅收紧 CUWin 自身数据目录权限，或按 README [WCU-ACL] 核对权限/使用私有 NTFS 目录（插件未经确认不会自动修改已有目录权限）。`;
+      ? `Detected ${ruleHint.ruleSource} Allow rule on ${target} for ${principalDesc}${rightsPart}. Click "Reset folder permissions" and confirm to tighten the CUWin folder, or handle manually per README [WCU-ACL] (existing ACLs are never auto-modified without confirmation, and parent AppData folders are never modified).`
+      : `检测到 ${target} 存在${srcZh} Allow 规则：${principalDesc}${rightsPart}。可点击「重设数据目录权限」按提示确认收紧 CUWin 目录权限，或按 README [WCU-ACL] 手动处理（未经确认不会自动修改已有目录权限，绝不修改 AppData 等父目录）。`;
   }
   if (ruleHint.kind === 'owner') {
     const principalDesc = formatAclPrincipalLabel(ruleHint, { isEn }) || (isEn ? 'untrusted owner' : '非受信任所有者');
     return isEn
-      ? `Untrusted owner on ${target} (${principalDesc}); blocked registering com.dsh.computer_use. The plugin data folder must be owned by your account or local Administrators. See README [WCU-ACL].`
-      : `${target} 的所有者不受信任（${principalDesc}），已拒绝注册 com.dsh.computer_use；插件数据目录须归属当前账户或本机管理员，详见 README [WCU-ACL]。`;
+      ? `Untrusted owner on ${target} (${principalDesc}). The CUWin data folder must be owned by your account or local Administrators; see README [WCU-ACL].`
+      : `${target} 的所有者不受信任（${principalDesc}）。CUWin 数据目录须归属当前账户或本机管理员，详见 README [WCU-ACL]。`;
   }
   return '';
 }

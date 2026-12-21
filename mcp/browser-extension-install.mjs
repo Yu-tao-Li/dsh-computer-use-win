@@ -912,15 +912,20 @@ export async function resetExtensionStorageAcl({ pluginRoot, localAppData, confi
   await new Promise((resolve, reject) => execFile(
     powershell,
     ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', initScript, '-Mode', 'ResetExisting', '-ConfirmExplicit', '-Root', resolvedRoot],
-    { windowsHide: true, timeout: 15000, env },
+    { windowsHide: true, timeout: 45000, env },
     (error, _stdout, stderr) => {
       if (!error) return resolve();
       const detail = String(stderr || '').trim() || error.message;
       const err = new Error(detail);
       if (detail.includes('[WCU-ACL-OWNER-DENIED]')) err.code = 'WCU_ACL_RESET_OWNER_DENIED';
-      else if (detail.includes('[WCU-ACL-REPARSE-DENIED]')) err.code = 'ELOOP';
+      else if (detail.includes('[WCU-ACL-REPARSE-DENIED]') || detail.includes('[WCU-ACL-HARDLINK-DENIED]')) err.code = 'ELOOP';
       else if (detail.includes('[WCU-ACL-UNSAFE-PATH]')) err.code = 'WCU_ACL_RESET_UNSAFE_PATH';
       else if (detail.includes('[WCU-ACL-CONFIRM-REQUIRED]')) err.code = 'WCU_ACL_RESET_CONFIRMATION_REQUIRED';
+      else if (error.killed || error.code === 'ETIMEDOUT' || error.signal === 'SIGTERM') {
+        err.code = 'ETIMEDOUT';
+        err.killed = Boolean(error.killed);
+        if (error.signal) err.signal = error.signal;
+      }
       reject(err);
     },
   ));
@@ -957,7 +962,7 @@ export async function installExtensionHost({ pluginRoot, executable = process.ex
         if (!error) return resolve();
         const detail = String(stderr || '').trim() || error.message;
         const err = new Error(detail);
-        if (detail.includes('[WCU-ACL-REPARSE-DENIED]')) err.code = 'ELOOP';
+        if (detail.includes('[WCU-ACL-REPARSE-DENIED]') || detail.includes('[WCU-ACL-HARDLINK-DENIED]')) err.code = 'ELOOP';
         else if (detail.includes('[WCU-ACL-UNSAFE-PATH]')) err.code = 'WCU_ACL_UNSAFE_PATH';
         reject(err);
       },

@@ -21,7 +21,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -1122,6 +1122,8 @@ Write-Output 'ITER4_W05_CLIPBOARD_OK'
       assert.ok(initAclSrc.includes('FileSystemAclExtensions'), 'scripts/init-extension-storage.ps1 must include PowerShell 7 FileSystemAclExtensions branch');
       assert.ok(initAclSrc.includes('[System.IO.Directory]::CreateDirectory($TargetPath, $Security)'), 'scripts/init-extension-storage.ps1 must include PowerShell 5.1 CreateDirectory(path, security) branch');
       assert.ok(initAclSrc.includes('$di.GetAccessControl($Sections)') && initAclSrc.includes('$di.SetAccessControl($dirSec)'), 'scripts/init-extension-storage.ps1 must include PowerShell 5.1 DirectoryInfo ACL branches');
+      assert.equal(initAclSrc.includes('win-computer-use'), false, 'scripts/init-extension-storage.ps1 must not allowlist unused win-computer-use\\harnesses leaf paths');
+      assert.ok(extInstallSrc.includes('timeout: 45000'), 'resetExtensionStorageAcl must use 45000 ms timeout');
       assert.ok(aclSrc.includes('browser-extension-firefox'), 'scripts/check-extension-storage.ps1 must cover browser-extension-firefox');
       const initParseCount = execFileSync(
         powershell,
@@ -1300,6 +1302,29 @@ Write-Output 'ITER4_W05_CLIPBOARD_OK'
       assert.match(String(psDesktopRes.stderr || ''), /\[WCU-ACL-UNSAFE-PATH\]/);
       assert.deepEqual(inspectDirAcl(tmpDesktopDir), desktopAclBefore, 'Refused Desktop directory DACL must remain completely unchanged');
 
+      // P3-9: Unused win-computer-use\harnesses\<id> path must be rejected with [WCU-ACL-UNSAFE-PATH] (parity with Node)
+      const harnessesDir = path.join(e2eBase, 'win-computer-use', 'harnesses', 'codex');
+      mkdirSync(harnessesDir, { recursive: true });
+      makePrivateTemp(harnessesDir);
+      execFileSync('icacls.exe', [harnessesDir, '/grant', '*S-1-5-32-545:(OI)(CI)(R)'], { windowsHide: true });
+      const harnessesAclBefore = inspectDirAcl(harnessesDir);
+      for (const modeArgs of [
+        ['-Mode', 'CreatePrivate', '-Root', path.join(e2eBase, 'win-computer-use', 'harnesses', 'fresh-harness')],
+        ['-Mode', 'ResetExisting', '-ConfirmExplicit', '-Root', harnessesDir],
+      ]) {
+        const psHarnessRes = spawnSync(
+          powershell,
+          [
+            '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass',
+            '-File', initAclScriptPath, ...modeArgs,
+          ],
+          { windowsHide: true, encoding: 'utf8' },
+        );
+        assert.notEqual(psHarnessRes.status, 0, `init-extension-storage.ps1 MUST reject win-computer-use\\harnesses path (${modeArgs.join(' ')})`);
+        assert.match(String(psHarnessRes.stderr || ''), /\[WCU-ACL-UNSAFE-PATH\]/);
+      }
+      assert.deepEqual(inspectDirAcl(harnessesDir), harnessesAclBefore, 'Refused win-computer-use\\harnesses directory DACL must remain unchanged');
+
       // Red-team P1-3: Ancestor junction rejection stderr must NOT leak username or raw drive paths
       const initAncTarget = path.join(e2eBase, 'item1-init-anc-target');
       const initAncJunc = path.join(e2eBase, 'item1-init-anc-junc');
@@ -1389,6 +1414,67 @@ Write-Output 'ITER4_W05_CLIPBOARD_OK'
       assert.match(String(psHostSubJuncRes.stderr || ''), /\[WCU-ACL-REPARSE-DENIED\]/);
       const hostSubRootAclAfter = inspectDirAcl(hostSubJuncRoot);
       assert.equal(hostSubRootAclAfter.protected, false, 'Root AreAccessRulesProtected must NOT be mutated when browser-host preflight rejects a child junction');
+
+      // P2 Hard-link escape defense: browser-host\hl.txt -> external file owned by current user
+      // MUST throw ELOOP, leave root AreAccessRulesProtected unchanged, and leave external file SDDL identical!
+      const hlOutsideDir = path.join(e2eBase, 'item1-hl-outside');
+      const hlOutsideFile = path.join(hlOutsideDir, 'outside-secret.txt');
+      mkdirSync(hlOutsideDir, { recursive: true });
+      makePrivateTemp(hlOutsideDir);
+      writeFileSync(hlOutsideFile, 'OUTSIDE_USER_FILE_DO_NOT_TOUCH\n');
+      execFileSync('icacls.exe', [hlOutsideFile, '/grant', '*S-1-1-0:(R)'], { windowsHide: true });
+      const readFileSddl = (filePath) => execFileSync(
+        powershell,
+        [
+          '-NoProfile', '-NonInteractive', '-Command',
+          '(Get-Acl -LiteralPath $env:WCU_SDDL_FILE).Sddl',
+        ],
+        { windowsHide: true, encoding: 'utf8', env: { ...process.env, WCU_SDDL_FILE: filePath } },
+      ).trim();
+      const outsideSddlBefore = readFileSddl(hlOutsideFile);
+      assert.ok(outsideSddlBefore.length > 0, 'Pre-condition: outside target file SDDL must be readable');
+
+      const hlHome = path.join(e2eBase, 'item1-hl-home');
+      const hlRoot = path.join(hlHome, 'dsh-computer-use-win');
+      const hlHostDir = path.join(hlRoot, 'browser-host');
+      mkdirSync(hlHostDir, { recursive: true });
+      makePrivateTemp(hlHome);
+      execFileSync('icacls.exe', [hlHome, '/grant', '*S-1-5-32-545:(OI)(CI)(R)'], { windowsHide: true });
+      const hlInHost = path.join(hlHostDir, 'hl.txt');
+      linkSync(hlOutsideFile, hlInHost);
+
+      const hlRootAclBefore = inspectDirAcl(hlRoot);
+      assert.equal(hlRootAclBefore.protected, false, 'Pre-condition: hard-link test root must start with AreAccessRulesProtected === false');
+
+      await assert.rejects(
+        resetExtensionStorageAcl({
+          pluginRoot: repoRoot,
+          localAppData: hlHome,
+          confirmExplicit: true,
+        }),
+        err => err.code === 'ELOOP',
+        'resetExtensionStorageAcl MUST reject hard link inside browser-host with ELOOP',
+      );
+      const psHlRes = spawnSync(
+        powershell,
+        [
+          '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass',
+          '-File', initAclScriptPath, '-Mode', 'ResetExisting', '-ConfirmExplicit', '-Root', hlRoot,
+        ],
+        { windowsHide: true, encoding: 'utf8' },
+      );
+      assert.notEqual(psHlRes.status, 0, 'init-extension-storage.ps1 MUST reject hard link inside managed subtree');
+      const psHlStderr = String(psHlRes.stderr || '');
+      assert.match(psHlStderr, /Hard link is not allowed inside managed subtree \[WCU-ACL-HARDLINK-DENIED\]\./);
+      assert.equal(/[A-Za-z]:\\/.test(psHlStderr), false, `Hard-link rejection stderr must not leak raw drive path: ${psHlStderr}`);
+      assert.equal(psHlStderr.includes('hl.txt'), false, `Hard-link rejection stderr must not leak file path/name: ${psHlStderr}`);
+      if (curUsername && curUsername.length >= 3) {
+        assert.equal(psHlStderr.toLowerCase().includes(curUsername.toLowerCase()), false, `Hard-link rejection stderr must not leak username: ${psHlStderr}`);
+      }
+      const hlRootAclAfter = inspectDirAcl(hlRoot);
+      assert.equal(hlRootAclAfter.protected, false, 'CUWin root AreAccessRulesProtected must NOT change when hard-link preflight rejects');
+      const outsideSddlAfter = readFileSddl(hlOutsideFile);
+      assert.equal(outsideSddlAfter, outsideSddlBefore, 'External hard-link target file SDDL must remain 100% identical');
 
       // Child junction inside browser-extension-firefox -> throws ELOOP
       const fxSubJuncHome = path.join(e2eBase, 'item1-fx-subjunc-home');

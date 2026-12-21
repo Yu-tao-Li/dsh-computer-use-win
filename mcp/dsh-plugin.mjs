@@ -4760,7 +4760,7 @@ function classifyExtensionSetupError(error) {
   }
   if (
     code === 'ELOOP' ||
-    /Refusing symlink or junction\b|Reparse point is not allowed\b|must not be a symlink or junction\b/i.test(msg)
+    /Refusing symlink or junction\b|Reparse point is not allowed\b|Hard link is not allowed\b|\[WCU-ACL-HARDLINK-DENIED\]|must not be a symlink or junction\b/i.test(msg)
   ) {
     return {
       nativeHostIssue: 'reparse-point',
@@ -4875,8 +4875,18 @@ function formatResetStorageAclFailure(error) {
       fixed: false,
       action: 'reset_storage_acl',
       error: code === 'ELOOP' ? 'ELOOP' : 'STORAGE_REPARSE_POINT_DENIED',
-      message: '检测到数据目录或其子项为符号链接/目录联接（重解析点），出于安全限制已拒绝重设权限；请改用真实私有 NTFS 目录，详见 README [WCU-ACL]。',
-      messageEn: 'Refused to reset permissions because the data folder or a child entry is a symlink or junction (reparse point); use a real private NTFS folder per README [WCU-ACL].',
+      message: '检测到数据目录或其子项包含符号链接、目录联接或硬链接，出于安全限制已拒绝重设权限；请改用真实私有 NTFS 目录，详见 README [WCU-ACL]。',
+      messageEn: 'Refused to reset permissions because the data folder or a child entry is a symlink, junction, or hard link; use a real private NTFS folder per README [WCU-ACL].',
+    };
+  }
+  if (error?.killed || code === 'ETIMEDOUT' || error?.signal === 'SIGTERM') {
+    return {
+      ok: false,
+      fixed: false,
+      action: 'reset_storage_acl',
+      error: 'WCU_ACL_RESET_TIMEOUT',
+      message: '重设 CUWin 数据目录权限超时（超过 45 秒）；该操作具有幂等性，不会修改父目录，可安全重试。',
+      messageEn: 'Resetting CUWin data folder permissions timed out (exceeded 45 s); this operation is idempotent and never modifies parent folders, so it is safe to retry.',
     };
   }
   if (code === 'WCU_ACL_RESET_UNSAFE_PATH') {

@@ -1382,12 +1382,18 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
   mkdirSync(aclLocalApp, { recursive: true });
   const aclWebEnv = { ...process.env, LOCALAPPDATA: aclLocalApp, USERPROFILE: scratch, WCU_HARNESS_ID: 'antigravity' };
   const resetInvocations = [];
+  let nextResetErr = null;
   const srvAcl = await startSettingsWebServer({
     env: aclWebEnv,
     idleSeconds: 60,
     checkAcl: false,
     resetStorageAcl: async (opts) => {
       resetInvocations.push(opts);
+      if (nextResetErr) {
+        const err = nextResetErr;
+        nextResetErr = null;
+        throw err;
+      }
       return { ok: true, reset: true };
     },
   });
@@ -1459,6 +1465,41 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
     assert.ok(Array.isArray(okReset.json?.doctor?.checks) && okReset.json.doctor.checks.length >= 3);
     assert.equal(resetInvocations.length, 1);
     assert.equal(resetInvocations[0]?.confirmExplicit, true);
+
+    // Timeout error returns 504 WCU_ACL_RESET_TIMEOUT with safe-to-retry bilingual guidance
+    const timeoutErr = new Error('Command timed out on C:\\Users\\SecretBob\\AppData\\Local\\dsh-computer-use-win');
+    timeoutErr.code = 'ETIMEDOUT';
+    timeoutErr.killed = true;
+    timeoutErr.signal = 'SIGTERM';
+    nextResetErr = timeoutErr;
+    const timeoutReset = await rawHttpRequest({
+      port: srvAcl.port,
+      method: 'POST',
+      reqPath: '/api/doctor/reset-storage-acl',
+      headers: authHdrs,
+      body: { confirmed: true },
+    });
+    assert.equal(timeoutReset.status, 504);
+    assert.equal(timeoutReset.json?.code, 'WCU_ACL_RESET_TIMEOUT');
+    assert.match(String(timeoutReset.json?.message || ''), /安全重试/);
+    assert.match(String(timeoutReset.json?.messageEn || ''), /safe to retry/i);
+    assert.equal(JSON.stringify(timeoutReset.json).includes('SecretBob'), false);
+
+    // Hard-link ELOOP error returns 400 ELOOP mentioning hard link in both locales
+    const hardlinkErr = new Error('Hard link is not allowed inside managed subtree [WCU-ACL-HARDLINK-DENIED].');
+    hardlinkErr.code = 'ELOOP';
+    nextResetErr = hardlinkErr;
+    const hardlinkReset = await rawHttpRequest({
+      port: srvAcl.port,
+      method: 'POST',
+      reqPath: '/api/doctor/reset-storage-acl',
+      headers: authHdrs,
+      body: { confirmed: true },
+    });
+    assert.equal(hardlinkReset.status, 400);
+    assert.equal(hardlinkReset.json?.code, 'ELOOP');
+    assert.match(String(hardlinkReset.json?.message || ''), /硬链接/);
+    assert.match(String(hardlinkReset.json?.messageEn || ''), /hard link/i);
   } finally {
     srvAcl.server.closeAllConnections?.();
     await srvAcl.close();
@@ -1649,6 +1690,8 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
     assert.equal(uiResetCalls.length, 0);
     const confirmBox = findEl(doctorList, el => el.dataset.wcuAclConfirmBox === 'true');
     assert.ok(confirmBox, 'First click on reset button must expand inline confirmation box');
+    const confirmPrompt = findEl(confirmBox, el => el.className === 'wcu-doctor-confirm-text');
+    assert.ok(confirmPrompt && /SYSTEM/.test(confirmPrompt.textContent) && /管理员/.test(confirmPrompt.textContent) && /无法再读取该目录/.test(confirmPrompt.textContent), 'Standalone ACL reset confirmation must disclose retained principals (user, SYSTEM, Administrators) and sandbox side effect');
     const cancelBtn = findEl(confirmBox, el => el.dataset.wcuAclCancelBtn === 'true');
     assert.ok(cancelBtn, 'Inline confirmation box must render cancel button');
 

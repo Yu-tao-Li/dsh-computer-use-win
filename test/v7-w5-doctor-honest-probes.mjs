@@ -1127,8 +1127,9 @@ try {
       assert.equal(l2.askDshPromptKey, 'doctorAskDshAcl');
       assert.equal(l2.facts.storageAcl?.ruleHint?.principal, 'local group: CodexSandboxUsers');
       assert.match(l2.summary, locale === 'zh' ? /桥接注册/ : /bridge registration/i);
+      assert.match(l2.summary, /com\.dsh\.computer_use/);
       assert.match(l2.detail, /CodexSandboxUsers/);
-      assert.match(l2.detail, /com\.dsh\.computer_use/);
+      assert.doesNotMatch(l2.detail, /com\.dsh\.computer_use/, 'Layer 2 detail must not repeat com.dsh.computer_use already shown in summary');
       assert.match(l2.detail, /AppData/);
       assert.match(l2.detail, /\[WCU-ACL\]/);
       assert.equal(JSON.stringify(l2).includes('S-1-5-21-101010'), false, 'Layer 2 output must never leak raw SID');
@@ -1440,7 +1441,7 @@ try {
     assert.equal(recoveredCalls.length, 1);
     assert.deepEqual(recoveredCalls[0], { registrations: { edge: 'added' } });
 
-    // Error classification & strict zero-path / zero-SID redaction for OWNER_DENIED / ELOOP / UNSAFE_PATH
+    // Error classification & strict zero-path / zero-SID redaction for OWNER_DENIED / ELOOP / UNSAFE_PATH / TIMEOUT
     const errorCases = [
       {
         code: 'WCU_ACL_RESET_OWNER_DENIED',
@@ -1449,13 +1450,24 @@ try {
       },
       {
         code: 'ELOOP',
-        rawMessage: 'Reparse point is not allowed on C:\\Users\\SecretAlice\\AppData\\Local\\dsh-computer-use-win\\browser-extension-firefox for S-1-5-21-777888999-111222333-444555666-1009 [WCU-ACL-REPARSE-DENIED].',
+        rawMessage: 'Hard link is not allowed inside managed subtree C:\\Users\\SecretAlice\\AppData\\Local\\dsh-computer-use-win\\browser-host [WCU-ACL-HARDLINK-DENIED].',
         expectedError: 'ELOOP',
+        expectZh: /硬链接/,
+        expectEn: /hard link/i,
       },
       {
         code: 'WCU_ACL_RESET_UNSAFE_PATH',
         rawMessage: 'Refusing protected system or profile root C:\\Users\\SecretAlice\\AppData\\Local for S-1-5-21-777888999-111222333-444555666-1009 [WCU-ACL-UNSAFE-PATH].',
         expectedError: 'WCU_ACL_RESET_UNSAFE_PATH',
+      },
+      {
+        code: 'ETIMEDOUT',
+        killed: true,
+        signal: 'SIGTERM',
+        rawMessage: 'Command timed out on C:\\Users\\SecretAlice\\AppData\\Local\\dsh-computer-use-win S-1-5-21-777888999-111222333-444555666-1009',
+        expectedError: 'WCU_ACL_RESET_TIMEOUT',
+        expectZh: /安全重试/,
+        expectEn: /safe to retry/i,
       },
     ];
     const prodResetHttp = createDoctorHttpHandler({
@@ -1474,6 +1486,8 @@ try {
       for (const tc of errorCases) {
         const err = new Error(tc.rawMessage);
         err.code = tc.code;
+        if (tc.killed) err.killed = true;
+        if (tc.signal) err.signal = tc.signal;
         nextResetError = err;
         const prevInvalidations = invalidateCalls.length;
         const prevRecovered = recoveredCalls.length;
@@ -1489,6 +1503,8 @@ try {
         assert.equal(body.error, tc.expectedError, `Expected ${tc.expectedError}, got ${body.error}`);
         assert.ok(typeof body.message === 'string' && body.message.length > 0);
         assert.ok(typeof body.messageEn === 'string' && body.messageEn.length > 0);
+        if (tc.expectZh) assert.match(body.message, tc.expectZh);
+        if (tc.expectEn) assert.match(body.messageEn, tc.expectEn);
         assert.equal(invalidateCalls.length, prevInvalidations + 1, `${tc.code} failure must still invalidate Doctor cache`);
         assert.equal(recoveredCalls.length, prevRecovered, `${tc.code} failure must not invoke onRecovered`);
         const serialized = JSON.stringify(body);

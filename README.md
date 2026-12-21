@@ -299,7 +299,7 @@ wcu-settings check-update
 
   **安全红线边界与处理方式**：
   1. **首次自建**：插件**首次自建** CUWin 数据目录时，直接原子设置私有受保护 DACL（仅授予当前用户、`SYSTEM`、`Administrators` 并断开继承，绝不修改父目录 `AppData` 或用户目录权限）。
-  2. **已有目录绝不静默修改**：对**已存在**的目录，插件**绝不静默自动修改** ACL。若因继承权限（如 `CodexSandboxUsers`）被阻止，你可以在 DSH **连接诊断**第 2 层或独立 Web 设置页（`wcu-settings web`）的 **环境检查**中，点击需显式二次确认的 **「重设数据目录权限」** 按钮，仅收紧 CUWin 数据目录自身权限并重试桥接注册（执行前严格校验精确预期路径、零重解析点/符号链接与所有者归属，绝不修改父目录 `AppData`、用户目录或卷根）；如检测到 `[unresolved SID]`，请先确认它不是离线域账户再确认重设。
+  2. **已有目录绝不静默修改**：对**已存在**的目录，插件**绝不静默自动修改** ACL。若因继承权限（如 `CodexSandboxUsers`）被阻止，你可以在 DSH **连接诊断**第 2 层或独立 Web 设置页（`wcu-settings web`）的 **环境检查**中，点击需显式二次确认的 **「重设数据目录权限」** 按钮，仅将 CUWin 数据目录自身权限收紧为仅当前用户、`SYSTEM` 与管理员（`Administrators`）可访问并重试桥接注册（移除 `CodexSandboxUsers` 等其他用户组的继承授权后，Codex 沙箱等被移除授权的工具将无法再读取该目录；执行前严格校验精确预期路径、零重解析点/符号链接/硬链接与所有者归属，绝不修改父目录 `AppData`、用户目录或卷根）；如检测到 `[unresolved SID]`，请先确认它不是离线域账户再确认重设。
   3. **手工核对与迁移**：你也可以继续在 **PowerShell 或 cmd**（勿用 Git Bash / MSYS，以免路径与参数被自动改写）先做只读核对，确认真实路径、所有者及继承源（切勿单凭盘符推断 ACL）：
 
   ```powershell
@@ -610,7 +610,7 @@ Pass `browserTab` to use the same tools on web pages. **Routing order:** your co
 
   **Safety boundaries & remediation options:**
   1. **First-time folder creation:** When the plugin **creates** the CUWin data folder for the first time, it atomically applies a protected private DACL granting access only to the current user, `SYSTEM`, and `Administrators` with inheritance disabled—never modifying parent `AppData` or profile folders.
-  2. **Never silently modify existing folders:** For **already-existing** folders, the plugin **never silently auto-modifies** NTFS ACLs. If blocked by inherited permissions (such as `CodexSandboxUsers`), you can use the explicitly confirmed **Reset folder permissions** button in Connection diagnostics Layer 2 or standalone `wcu-settings web` (Environment check) to tighten permissions on the CUWin data folder itself and retry bridge registration (strictly verifying the exact expected path, zero reparse points/symlinks, and trusted ownership, without ever modifying parent `AppData`, profile folders, or drive roots). If an `[unresolved SID]` is shown, verify it is not an offline domain account before confirming.
+  2. **Never silently modify existing folders:** For **already-existing** folders, the plugin **never silently auto-modifies** NTFS ACLs. If blocked by inherited permissions (such as `CodexSandboxUsers`), you can use the explicitly confirmed **Reset folder permissions** button in Connection diagnostics Layer 2 or standalone `wcu-settings web` (Environment check) to tighten the CUWin data folder itself so only your account, `SYSTEM`, and `Administrators` can access it and retry bridge registration (removing inherited access means groups such as the Codex sandbox will no longer be able to read that folder; runs only after strictly verifying the exact expected path, zero reparse points/symlinks/hard links, and trusted ownership, without ever modifying parent `AppData`, profile folders, or drive roots). If an `[unresolved SID]` is shown, verify it is not an offline domain account before confirming.
   3. **Manual audit & migration:** You can also inspect the real path, owner, and inheritance source read-only in **PowerShell or cmd** (avoid Git Bash / MSYS, which can rewrite paths and `/` flags):
 
   ```powershell

@@ -194,25 +194,10 @@ function Resolve-SafeRootPath {
     }
   }
 
-  # Strict CUWin leaf directory allowlist:
-  #   1) *\dsh-computer-use-win (case-insensitive)
-  #   2) *\win-computer-use\harnesses\<valid-harness-id>
+  # Strict CUWin leaf directory allowlist (matches Node assertSafeResetTargetPath):
+  #   *\dsh-computer-use-win (case-insensitive)
   $leafName = Split-Path -Leaf $normalized
-  $isAllowedLeaf = [string]::Equals($leafName, 'dsh-computer-use-win', [System.StringComparison]::OrdinalIgnoreCase)
-  if (-not $isAllowedLeaf) {
-    $parentDir = Split-Path -Parent $normalized
-    $grandParentDir = if (-not [string]::IsNullOrEmpty($parentDir)) { Split-Path -Parent $parentDir } else { $null }
-    $parentLeaf = if (-not [string]::IsNullOrEmpty($parentDir)) { Split-Path -Leaf $parentDir } else { '' }
-    $grandParentLeaf = if (-not [string]::IsNullOrEmpty($grandParentDir)) { Split-Path -Leaf $grandParentDir } else { '' }
-    if (
-      [string]::Equals($parentLeaf, 'harnesses', [System.StringComparison]::OrdinalIgnoreCase) -and
-      [string]::Equals($grandParentLeaf, 'win-computer-use', [System.StringComparison]::OrdinalIgnoreCase) -and
-      ($leafName -cmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
-    ) {
-      $isAllowedLeaf = $true
-    }
-  }
-  if (-not $isAllowedLeaf) {
+  if (-not [string]::Equals($leafName, 'dsh-computer-use-win', [System.StringComparison]::OrdinalIgnoreCase)) {
     Fail-InitStorage 'Refusing extension storage root outside allowed CUWin leaf directory allowlist [WCU-ACL-UNSAFE-PATH].'
   }
 
@@ -459,6 +444,16 @@ function Reset-EntryToPureInheritance {
   Fail-InitStorage "Unsupported filesystem entry type during inheritance reset [WCU-ACL-UNSAFE-PATH]."
 }
 
+function Assert-NoHardLinkFile {
+  param([System.IO.FileSystemInfo]$Entry)
+  if ($Entry -is [System.IO.FileInfo]) {
+    $itemInfo = Get-Item -LiteralPath $Entry.FullName -Force -ErrorAction Stop
+    if ($itemInfo.LinkType -eq 'HardLink') {
+      Fail-InitStorage 'Hard link is not allowed inside managed subtree [WCU-ACL-HARDLINK-DENIED].'
+    }
+  }
+}
+
 function Assert-ControlledSubtreesSafe {
   param(
     [string]$RootPath,
@@ -474,6 +469,7 @@ function Assert-ControlledSubtreesSafe {
     if (($dirEntry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
       Fail-InitStorage "Reparse point is not allowed on $subName [WCU-ACL-REPARSE-DENIED]."
     }
+    Assert-NoHardLinkFile -Entry $dirEntry
     if (-not $dirEntry.PSIsContainer) {
       Fail-InitStorage "Controlled subtree $subName must be a directory [WCU-ACL-UNSAFE-PATH]."
     }
@@ -488,6 +484,7 @@ function Assert-ControlledSubtreesSafe {
         if (($child.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
           Fail-InitStorage "Reparse point is not allowed on $childLabel [WCU-ACL-REPARSE-DENIED]."
         }
+        Assert-NoHardLinkFile -Entry $child
         Assert-ResetOwnerAllowed -Entry $child -Label $childLabel -UserSidValue $UserSidValue -TokenOwnerSidValue $TokenOwnerSidValue -DenyMatchSids $DenyMatchSids
         if ($child.PSIsContainer) {
           $queue.Enqueue(@{ path = $child.FullName; label = $childLabel })
@@ -510,6 +507,7 @@ function Reset-ControlledSubtree {
   if (($dirEntry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
     Fail-InitStorage "Reparse point is not allowed on $BaseLabel [WCU-ACL-REPARSE-DENIED]."
   }
+  Assert-NoHardLinkFile -Entry $dirEntry
   if (-not $dirEntry.PSIsContainer) {
     Fail-InitStorage "Controlled subtree $BaseLabel must be a directory [WCU-ACL-UNSAFE-PATH]."
   }
@@ -525,6 +523,7 @@ function Reset-ControlledSubtree {
       if (($child.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
         Fail-InitStorage "Reparse point is not allowed on $childLabel [WCU-ACL-REPARSE-DENIED]."
       }
+      Assert-NoHardLinkFile -Entry $child
       Assert-ResetOwnerAllowed -Entry $child -Label $childLabel -UserSidValue $UserSidValue -TokenOwnerSidValue $TokenOwnerSidValue -DenyMatchSids $DenyMatchSids
       Reset-EntryToPureInheritance -Entry $child
       if ($child.PSIsContainer) {

@@ -3045,7 +3045,7 @@ window.__ModuleLoader__.load({
         try{
           const body={op:'fix',action,layer:layer.index};
           if(confirmed)body.confirmed=true;
-          const {ok,data}=await requestJson(DOCTOR_ROUTE,{method:'POST',body,headers:{'x-wcu-request':'1'},timeoutMs:30000});
+          const {ok,data}=await requestJson(DOCTOR_ROUTE,{method:'POST',body,headers:{'x-wcu-request':'1'},timeoutMs:action==='reset_storage_acl'?55000:30000});
           if(doctorSeqRef.current!==seq)return;
           setPendingConfirmFix(null);
           const isEnUi=t('extensionStoreHl')==='en';
@@ -3148,13 +3148,15 @@ window.__ModuleLoader__.load({
             const activeConfirmFix=pendingConfirmFix&&pendingConfirmFix.layerId===layer.id
               &&[layer.fix,layer.secondaryFix].find(f=>f&&f.action===pendingConfirmFix.fix?.action&&f.requiresConfirm)
               ?pendingConfirmFix.fix:null;
+            const orderedFixes=(layer.secondaryFix?.action==='reset_storage_acl'
+              ?[layer.secondaryFix,layer.fix]
+              :[layer.fix,layer.secondaryFix]).filter(f=>f?.action);
             return h('div',{key:layer.id,className:'wcu-doctor-layer','data-wincu-doctor-layer':layer.id,'data-status':displayStatus},
               h('div',{className:'wcu-doctor-layer-row'},
                 h('span',{className:'wcu-doctor-badge','data-status':displayStatus},h('span',{'aria-hidden':true},meta.icon),' ',t(meta.key)),
                 h('span',{className:'wcu-doctor-name'},t(DOCTOR_LAYER_LABEL_KEYS[layer.id]||'doctorLayer1')),
                 h('div',{className:'wcu-doctor-layer-actions'},
-                  layer.fix?.action&&h('button',{type:'button',className:'wcu-small','data-wincu-doctor-fix':layer.fix.action,'aria-expanded':layer.fix.requiresConfirm?(activeConfirmFix?.action===layer.fix.action?'true':'false'):undefined,disabled:Boolean(fixing)||loading,onClick:()=>{requestFix(layer,layer.fix);}},fixing===layer.fix.action?t('doctorFixing'):fixLabelFor(layer.fix.labelKey)),
-                  layer.secondaryFix?.action&&h('button',{type:'button',className:'wcu-small','data-wincu-doctor-fix':layer.secondaryFix.action,'aria-expanded':layer.secondaryFix.requiresConfirm?(activeConfirmFix?.action===layer.secondaryFix.action?'true':'false'):undefined,disabled:Boolean(fixing)||loading,onClick:()=>{requestFix(layer,layer.secondaryFix);}},fixing===layer.secondaryFix.action?t('doctorFixing'):fixLabelFor(layer.secondaryFix.labelKey)),
+                  ...orderedFixes.map(fixItem=>h('button',{key:fixItem.action,type:'button',className:'wcu-small','data-wincu-doctor-fix':fixItem.action,'aria-expanded':fixItem.requiresConfirm?(activeConfirmFix?.action===fixItem.action?'true':'false'):undefined,disabled:Boolean(fixing)||loading,onClick:()=>{requestFix(layer,fixItem);}},fixing===fixItem.action?t('doctorFixing'):fixLabelFor(fixItem.labelKey))),
                   askPrompt&&h(CopyLink,{text:askPrompt,label:'doctorAskDshBtn',t,className:'wcu-small','data-wincu-doctor-ask-dsh':layer.id}))),
               h('p',{className:'wcu-doctor-detail',title:detailText||undefined},detailText),
               activeConfirmFix&&h('div',{className:'wcu-doctor-confirm-box','data-wincu-doctor-confirm-box':activeConfirmFix.action,role:'group'},
