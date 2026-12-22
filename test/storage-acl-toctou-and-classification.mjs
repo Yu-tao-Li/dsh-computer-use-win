@@ -11,8 +11,8 @@ import { classifyStorageSecurityError, STORAGE_CHECK_ERROR_CODES } from '../mcp/
 import { BrowserLane } from '../mcp/browser.mjs';
 import { assertPrivateDataRootAcl } from '../mcp/data-paths.mjs';
 import { sanitizeBrowserExtensionDiagnostics } from '../mcp/diagnostics.mjs';
-import { DOCTOR_ROUTE, createDoctorHttpHandler, runFourLayerDoctor } from '../mcp/doctor.mjs';
-import { createRepairNativeHostHandler, createResetStorageAclHandler } from '../mcp/dsh-plugin.mjs';
+import { DOCTOR_ROUTE, createDoctorHttpHandler, inspectStorageRootAcl, runFourLayerDoctor } from '../mcp/doctor.mjs';
+import { createExtensionListenerRecovery, createRepairNativeHostHandler, createResetStorageAclHandler } from '../mcp/dsh-plugin.mjs';
 import { runStandaloneDoctor } from '../mcp/settings-web.mjs';
 import { makePrivateTemp } from './private-temp.mjs';
 
@@ -277,6 +277,40 @@ try {
       assert.match(res.stderr, /\[WCU-STORAGE-CHECK:ROOT_VANISHED\]/, `${shellTag}: expected ROOT_VANISHED, got ${res.stderr}`);
     }
 
+    // 2f. Root disappears AFTER initial root check succeeds and BEFORE first subtree query
+    //     (all 3 subtrees see null -> MUST re-verify root before exiting 0 and fail with ROOT_VANISHED!)
+    //     Also verify controls: initial missing root -> exit 0, stable empty root -> exit 0.
+    {
+      const orig = readFileSync(checkScriptPath, 'utf8');
+      const afterRootNeedle = "    if ($rootStatus -eq 'missing_initial') { exit 0 }";
+      assert.ok(orig.includes(afterRootNeedle), 'Expected initial-root branch in check-extension-storage.ps1');
+      const rootVanishBeforeSubtreeScript = path.join(tmpRoot, 'barrier-root-vanish-before-subtree.ps1');
+      const injected = orig.replace(
+        afterRootNeedle,
+        () => `${afterRootNeedle}\n    if ($env:WCU_TEST_MARKER -and -not (Test-Path -LiteralPath $env:WCU_TEST_MARKER)) { Set-Content -LiteralPath $env:WCU_TEST_MARKER -Value 'removed-before-subtree'; Remove-Item -LiteralPath $rootPath -Recurse -Force }`,
+      );
+      writeFileSync(rootVanishBeforeSubtreeScript, injected.charCodeAt(0) === 0xFEFF ? injected : '\uFEFF' + injected, 'utf8');
+
+      for (const [shellTag, shellExe] of psShells) {
+        // Control A: stable empty root (root exists, no browser-* subdirs yet) -> exit 0
+        const stableEmpty = path.join(tmpRoot, `stable-empty-${shellTag}`);
+        mkdirSync(stableEmpty, { recursive: true });
+        makePrivateTemp(stableEmpty);
+        const stableRes = runPsScript(shellExe, checkScriptPath, stableEmpty);
+        assert.equal(stableRes.status, 0, `${shellTag}: stable empty private root must exit 0, got stderr=${stableRes.stderr}`);
+
+        // Barrier case: root exists at initial check, then vanishes before first subtree check -> exit 1 ROOT_VANISHED
+        const midVanish = path.join(tmpRoot, `mid-vanish-${shellTag}`);
+        mkdirSync(midVanish, { recursive: true });
+        makePrivateTemp(midVanish);
+        const marker = path.join(tmpRoot, `marker-mid-vanish-${shellTag}.txt`);
+        const vanishRes = runPsScript(shellExe, rootVanishBeforeSubtreeScript, midVanish, { WCU_TEST_MARKER: marker });
+        assert.equal(existsSync(marker), true, `${shellTag}: pre-subtree root-vanish barrier must fire`);
+        assert.equal(vanishRes.status, 1, `${shellTag}: observed root disappearing before subtree queries must NOT exit 0`);
+        assert.match(vanishRes.stderr, /\[WCU-STORAGE-CHECK:ROOT_VANISHED\]/, `${shellTag}: expected ROOT_VANISHED, got ${vanishRes.stderr}`);
+      }
+    }
+
     // =========================================================================
     // 3. End-to-End BrowserLane Verification (Real Listener + Fail-Closed + Cancel)
     // =========================================================================
@@ -427,28 +461,55 @@ try {
       }
     }
 
-    // 3f. Cancellation / close() during in-flight check MUST NOT resurrect listener!
+    // 3f. Cancellation / close() during in-flight check MUST terminate child and NEVER resurrect listener!
     {
+      const readyMarker = path.join(tmpRoot, 'cancel-check-ready.pid');
       const slowScript = path.join(tmpRoot, 'cancel-check.ps1');
-      writeFileSync(slowScript, '\uFEFFparam([string]$Root)\nStart-Sleep -Milliseconds 1200\nexit 0\n', 'utf8');
+      writeFileSync(
+        slowScript,
+        `\uFEFFparam([string]$Root)\nSet-Content -LiteralPath $env:WCU_CANCEL_READY -Value $PID -NoNewline\nStart-Sleep -Seconds 5\nexit 0\n`,
+        'utf8',
+      );
       const cancelRoot = makeCleanStorageRoot('lane-cancel');
       const secretFile = path.join(cancelRoot, 'browser-host', 'secret');
       writeFileSync(secretFile, randomBytes(32));
-      const lane = new BrowserLane({
-        env: {
-          ...process.env,
-          WCU_BROWSER_EXTENSION_PIPE: makePipePath('lane-cancel'),
-          WCU_BROWSER_EXTENSION_SECRET_FILE: secretFile,
-          WCU_BROWSER_EXTENSION_STORAGE_ROOT: cancelRoot,
-        },
-        storageCheckScript: slowScript,
-        storageCheckTimeoutMs: 5000,
-      });
-      await new Promise(r => setTimeout(r, 150));
-      lane.close();
-      await lane.extensionReady;
-      assert.equal(lane.extensionServer, undefined, 'Closed BrowserLane must never resurrect extensionServer after in-flight check');
-      assert.notEqual(lane.extensionListener?.state, 'listening', 'Closed BrowserLane must not transition to listening');
+      const prevReady = process.env.WCU_CANCEL_READY;
+      process.env.WCU_CANCEL_READY = readyMarker;
+      let lane;
+      try {
+        lane = new BrowserLane({
+          env: {
+            ...process.env,
+            WCU_BROWSER_EXTENSION_PIPE: makePipePath('lane-cancel'),
+            WCU_BROWSER_EXTENSION_SECRET_FILE: secretFile,
+            WCU_BROWSER_EXTENSION_STORAGE_ROOT: cancelRoot,
+          },
+          storageCheckScript: slowScript,
+          storageCheckTimeoutMs: 10000,
+        });
+        const started = await waitUntil(() => existsSync(readyMarker) && readFileSync(readyMarker, 'utf8').trim().length > 0, 5000);
+        assert.equal(started, true, 'In-flight storage check process must actually have started before close()');
+        const childPid = Number(readFileSync(readyMarker, 'utf8').trim());
+        assert.ok(Number.isSafeInteger(childPid) && childPid > 0, `Expected valid child PID, got ${childPid}`);
+        lane.close();
+        await lane.extensionReady;
+        const childExited = await waitUntil(() => {
+          try {
+            process.kill(childPid, 0);
+            return false;
+          } catch (err) {
+            return err?.code === 'ESRCH';
+          }
+        }, 4000);
+        assert.equal(childExited, true, `In-flight storage check child PID ${childPid} must exit on lane.close()`);
+        assert.equal(lane._storageCheckChild, null, 'lane._storageCheckChild must be cleared after close()');
+        assert.equal(lane.extensionServer, undefined, 'Closed BrowserLane must never resurrect extensionServer after in-flight check');
+        assert.notEqual(lane.extensionListener?.state, 'listening', 'Closed BrowserLane must not transition to listening');
+      } finally {
+        if (prevReady === undefined) delete process.env.WCU_CANCEL_READY;
+        else process.env.WCU_CANCEL_READY = prevReady;
+        lane?.close();
+      }
     }
   }
 
@@ -693,7 +754,241 @@ try {
       }
     }
 
-    // 4g. data-paths.mjs preserves external WCU_DATA_ROOT_ACL_FAILED contract
+    // 4g. Real createExtensionListenerRecovery wired into createRepairNativeHostHandler + Doctor HTTP
+    //     Covers: ENOENT, corrupt JSON, missing listener, stuck starting, stale historical listening
+    //     earlier than restartStartedAt, already-healthy skip, fresh post-restart listening, and restart throw.
+    {
+      const runRecoveryCase = async ({ initialRaw, onRestart }) => {
+        const stateFile = path.join(tmpRoot, `recovery-state-${randomBytes(4).toString('hex')}.json`);
+        if (initialRaw !== null) writeFileSync(stateFile, initialRaw, 'utf8');
+        let clockMs = Date.parse('2026-12-22T00:00:10.000Z');
+        let restartCalls = 0;
+        const recovery = createExtensionListenerRecovery({
+          getStateFile: () => stateFile,
+          restartBridge: async () => {
+            restartCalls += 1;
+            await onRestart?.({ stateFile, nowMs: clockMs });
+          },
+          now: () => clockMs,
+          sleep: async (ms) => { clockMs += ms; },
+          preCheckTimeoutMs: 200,
+          waitTimeoutMs: 400,
+          pollIntervalMs: 50,
+        });
+        const repairHandler = createRepairNativeHostHandler({
+          getLatestSettings: () => ({}),
+          isExtensionSetupEnabled: () => true,
+          setupExtensionHost: async () => ({ registrations: { edge: 'added' } }),
+          onRecovered: recovery,
+        });
+        const doctorHttp = createDoctorHttpHandler({
+          probes: {
+            desktopBackend: () => okDesktop,
+            extensionPipe: () => ({ enabled: true, listener: { state: 'error', reason: 'storage_check_failed', errorCode: 'WCU_STORAGE_CHECK_CONCURRENT' } }),
+            extensionConnection: () => ({ enabled: true, connected: false }),
+            targetProbe: () => ({ activeTabs: 0 }),
+          },
+          fixHandlers: { repair_native_host: repairHandler },
+        });
+        const srv = http.createServer((req, res) => doctorHttp(req, res));
+        await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+        const url = `http://127.0.0.1:${srv.address().port}${DOCTOR_ROUTE}`;
+        try {
+          const httpRes = await fetch(url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+            body: JSON.stringify({ op: 'fix', action: 'repair_native_host', layer: 2 }),
+          });
+          assert.equal(httpRes.status, 200);
+          const body = await httpRes.json();
+          return { body, restartCalls };
+        } finally {
+          await new Promise(resolve => srv.close(resolve));
+        }
+      };
+
+      // ENOENT state file -> must NOT silently skip with fixed:true
+      const rEnoent = await runRecoveryCase({ initialRaw: null, onRestart: async () => {} });
+      assert.equal(rEnoent.restartCalls, 1);
+      assert.equal(rEnoent.body.ok, false);
+      assert.equal(rEnoent.body.fixed, false);
+      assert.equal(rEnoent.body.error, 'LISTENER_NOT_RECOVERED');
+
+      // Corrupt JSON -> must NOT silently skip with fixed:true
+      const rCorrupt = await runRecoveryCase({ initialRaw: '{broken-json', onRestart: async () => {} });
+      assert.equal(rCorrupt.restartCalls, 1);
+      assert.equal(rCorrupt.body.ok, false);
+      assert.equal(rCorrupt.body.fixed, false);
+
+      // Missing listener property -> must NOT silently skip with fixed:true
+      const rNoListener = await runRecoveryCase({ initialRaw: JSON.stringify({ browsers: [] }), onRestart: async () => {} });
+      assert.equal(rNoListener.restartCalls, 1);
+      assert.equal(rNoListener.body.ok, false);
+      assert.equal(rNoListener.body.fixed, false);
+
+      // Stuck starting -> must NOT silently skip with fixed:true
+      const rStarting = await runRecoveryCase({
+        initialRaw: JSON.stringify({ listener: { state: 'starting', at: '2026-12-22T00:00:09.000Z' } }),
+        onRestart: async () => {},
+      });
+      assert.equal(rStarting.restartCalls, 1);
+      assert.equal(rStarting.body.ok, false);
+      assert.equal(rStarting.body.fixed, false);
+
+      // Old error 00:00:00 + restart at 00:00:10 + historical listening 00:00:05 (< restartStartedAt!) -> MUST NOT accept as recovered!
+      const rStaleHistory = await runRecoveryCase({
+        initialRaw: JSON.stringify({ listener: { state: 'error', reason: 'storage_check_failed', at: '2026-12-22T00:00:00.000Z' } }),
+        onRestart: async ({ stateFile }) => {
+          writeFileSync(stateFile, JSON.stringify({ listener: { state: 'listening', at: '2026-12-22T00:00:05.000Z' } }), 'utf8');
+        },
+      });
+      assert.equal(rStaleHistory.restartCalls, 1);
+      assert.equal(rStaleHistory.body.ok, false);
+      assert.equal(rStaleHistory.body.fixed, false);
+      assert.equal(rStaleHistory.body.error, 'LISTENER_NOT_RECOVERED');
+
+      // Fresh post-restart listening (>= restartStartedAt and > prevAtMs) -> recovers with fixed:true!
+      const rFreshOk = await runRecoveryCase({
+        initialRaw: JSON.stringify({ listener: { state: 'error', reason: 'storage_check_failed', at: '2026-12-22T00:00:00.000Z' } }),
+        onRestart: async ({ stateFile, nowMs }) => {
+          writeFileSync(stateFile, JSON.stringify({ listener: { state: 'listening', at: new Date(nowMs + 50).toISOString() } }), 'utf8');
+        },
+      });
+      assert.equal(rFreshOk.restartCalls, 1);
+      assert.equal(rFreshOk.body.fixed, true);
+
+      // Already healthy listening -> skips restart cleanly!
+      const rAlreadyHealthy = await runRecoveryCase({
+        initialRaw: JSON.stringify({ listener: { state: 'listening', at: '2026-12-22T00:00:01.000Z' } }),
+        onRestart: async () => { throw new Error('must not restart when already healthy'); },
+      });
+      assert.equal(rAlreadyHealthy.restartCalls, 0);
+      assert.equal(rAlreadyHealthy.body.fixed, true);
+    }
+
+    // 4h. Precheck & Doctor combination tests:
+    //     - root is a regular file (not_a_directory) & lstat EACCES (acl_unreadable) -> STORAGE_ACL_CHECK_FAILED (NO reset_storage_acl)
+    //     - probe throwing error in standalone -> STORAGE_ACL_CHECK_FAILED
+    //     - confirmed listener storage_reparse_point MUST beat non-reparse explicit storageAcl!
+    {
+      const fileAsRoot = path.join(tmpRoot, 'root-is-regular-file.txt');
+      writeFileSync(fileAsRoot, 'not-a-dir');
+      const precheckFileRoot = inspectStorageRootAcl({ root: fileAsRoot });
+      assert.equal(precheckFileRoot.ok, false);
+      assert.equal(precheckFileRoot.code, 'STORAGE_ACL_CHECK_FAILED');
+
+      const docFileRoot = await runFourLayerDoctor({
+        desktopBackend: okDesktop,
+        extensionPipe: { enabled: true, storageAcl: precheckFileRoot },
+        extensionConnection: { enabled: true, connected: false },
+        targetProbe: { activeTabs: 0 },
+      }, { locale: 'zh' });
+      assert.equal(docFileRoot.layers[1].code, 'STORAGE_ACL_CHECK_FAILED');
+      assert.equal(docFileRoot.layers[1].facts.storageCheckErrorCode, 'WCU_STORAGE_PATH_NOT_DIRECTORY');
+      assert.equal(docFileRoot.layers[1].secondaryFix, undefined);
+
+      const precheckUnreadable = inspectStorageRootAcl({
+        root: path.join(tmpRoot, 'unreadable-virtual-root'),
+        lstat: () => {
+          const err = new Error('EACCES: permission denied');
+          err.code = 'EACCES';
+          throw err;
+        },
+      });
+      assert.equal(precheckUnreadable.ok, false);
+      assert.equal(precheckUnreadable.code, 'STORAGE_ACL_CHECK_FAILED');
+
+      const docUnreadable = await runFourLayerDoctor({
+        desktopBackend: okDesktop,
+        extensionPipe: { enabled: true, storageAcl: precheckUnreadable },
+        extensionConnection: { enabled: true, connected: false },
+        targetProbe: { activeTabs: 0 },
+      }, { locale: 'en' });
+      assert.equal(docUnreadable.layers[1].code, 'STORAGE_ACL_CHECK_FAILED');
+      assert.equal(docUnreadable.layers[1].facts.storageCheckErrorCode, 'WCU_STORAGE_CHECK_ACCESS_DENIED');
+      assert.equal(docUnreadable.layers[1].secondaryFix, undefined);
+
+      // Reparse-point precedence: listener storage_reparse_point MUST NOT be overwritten by non-reparse explicit storageAcl!
+      const docReparseWins = await runFourLayerDoctor({
+        desktopBackend: okDesktop,
+        extensionPipe: {
+          enabled: true,
+          storageAcl: precheckFileRoot,
+          listener: {
+            state: 'error',
+            reason: 'storage_reparse_point',
+            errorCode: 'WCU_STORAGE_REPARSE_POINT',
+            aclRuleHint: { kind: 'reparse_point', target: 'browser-extension' },
+          },
+        },
+        extensionConnection: { enabled: true, connected: false },
+        targetProbe: { activeTabs: 0 },
+      }, { locale: 'zh' });
+      assert.equal(docReparseWins.layers[1].code, 'STORAGE_REPARSE_POINT_DENIED');
+      assert.equal(docReparseWins.layers[1].secondaryFix, undefined);
+
+      // Standalone Doctor with root-is-file precheck and throwing probe -> STORAGE_ACL_CHECK_FAILED (no ACL reset button)
+      const standaloneEnvFile = {
+        ...process.env,
+        DSH_HOME: path.join(tmpRoot, 'standalone-file-root'),
+        LOCALAPPDATA: path.join(tmpRoot, 'standalone-file-local'),
+      };
+      mkdirSync(standaloneEnvFile.DSH_HOME, { recursive: true });
+      writeFileSync(path.join(standaloneEnvFile.DSH_HOME, 'dsh-computer-use-win'), 'file-not-dir');
+      const standaloneFileDoc = runStandaloneDoctor({ env: standaloneEnvFile });
+      const standaloneFileCheck = standaloneFileDoc.checks.find(c => c.id === 'shared_extension_host');
+      assert.equal(standaloneFileCheck.ok, false);
+      assert.equal(standaloneFileCheck.code, 'STORAGE_ACL_CHECK_FAILED');
+
+      const standaloneThrowDoc = runStandaloneDoctor({
+        env: standaloneEnvFile,
+        inspectRootAcl: () => {
+          const err = new Error('EACCES: lstat blocked');
+          err.code = 'EACCES';
+          throw err;
+        },
+      });
+      const standaloneThrowCheck = standaloneThrowDoc.checks.find(c => c.id === 'shared_extension_host');
+      assert.equal(standaloneThrowCheck.ok, false);
+      assert.equal(standaloneThrowCheck.code, 'STORAGE_ACL_CHECK_FAILED');
+    }
+
+    // 4i. createResetStorageAclHandler stage separation: post-reset acl-check-failed (thrown or returned)
+    //     MUST return STORAGE_ACL_CHECK_FAILED explaining permissions were reset and follow-up check did not complete!
+    {
+      const resetThenThrowCheckFail = createResetStorageAclHandler({
+        getLatestSettings: () => ({}),
+        isExtensionSetupEnabled: () => true,
+        resetStorageAcl: async () => {},
+        setupExtensionHost: async () => {
+          const err = new Error('[WCU-STORAGE-CHECK:CONCURRENT_MODIFICATION] Storage security verification did not complete (WCU_STORAGE_CHECK_CONCURRENT).');
+          err.code = 'WCU_STORAGE_CHECK_CONCURRENT';
+          err.nativeHostIssue = 'acl-check-failed';
+          throw err;
+        },
+      });
+      const rThrow = await resetThenThrowCheckFail({ confirmed: true });
+      assert.equal(rThrow.ok, false);
+      assert.equal(rThrow.fixed, false);
+      assert.equal(rThrow.error, 'STORAGE_ACL_CHECK_FAILED');
+      assert.match(rThrow.message, /权限已重设/);
+      assert.match(rThrow.messageEn, /permissions were reset/i);
+
+      const resetThenReturnCheckFail = createResetStorageAclHandler({
+        getLatestSettings: () => ({}),
+        isExtensionSetupEnabled: () => true,
+        resetStorageAcl: async () => {},
+        setupExtensionHost: async () => ({ nativeHostIssue: 'acl-check-failed' }),
+      });
+      const rRet = await resetThenReturnCheckFail({ confirmed: true });
+      assert.equal(rRet.ok, false);
+      assert.equal(rRet.fixed, false);
+      assert.equal(rRet.error, 'STORAGE_ACL_CHECK_FAILED');
+      assert.match(rRet.message, /权限已重设/);
+      assert.match(rRet.messageEn, /permissions were reset/i);
+    }
+
+    // 4j. data-paths.mjs preserves external WCU_DATA_ROOT_ACL_FAILED contract
     {
       const dpBad = makeCleanStorageRoot('data-paths-bad');
       execFileSync('icacls.exe', [dpBad, '/grant', '*S-1-1-0:(R)'], { windowsHide: true });

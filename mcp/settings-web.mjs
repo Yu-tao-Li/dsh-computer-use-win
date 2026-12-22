@@ -89,10 +89,15 @@ function scopedEnv(baseEnv = process.env, harnessId = undefined) {
   return env;
 }
 
-function inspectStandaloneStoragePrecheck(base, { inspectRootAcl } = {}) {
-  const lstatRes = typeof inspectRootAcl === 'function'
-    ? inspectRootAcl({ root: base })
-    : inspectStorageRootAcl({ root: base });
+function inspectStandaloneStoragePrecheck(base, { inspectRootAcl, redact } = {}) {
+  let lstatRes = null;
+  try {
+    lstatRes = typeof inspectRootAcl === 'function'
+      ? inspectRootAcl({ root: base })
+      : inspectStorageRootAcl({ root: base });
+  } catch (err) {
+    return classifyStandaloneAclError(err, { redact });
+  }
   if (lstatRes && lstatRes.reparsePoint) {
     const target = lstatRes.unresolvedRootReparsePoint
       ? 'root'
@@ -105,14 +110,29 @@ function inspectStandaloneStoragePrecheck(base, { inspectRootAcl } = {}) {
     };
   }
   if (lstatRes && lstatRes.ok === false) {
-    const firstIssue = Array.isArray(lstatRes.issues) && lstatRes.issues.length ? lstatRes.issues[0] : null;
+    const issues = Array.isArray(lstatRes.issues) ? lstatRes.issues : [];
+    const firstIssue = issues.length ? issues[0] : null;
     const reason = typeof firstIssue?.reason === 'string' && firstIssue.reason.trim() ? firstIssue.reason.trim() : 'acl_unreadable';
     const target = typeof firstIssue?.target === 'string' && firstIssue.target.trim() ? firstIssue.target.trim() : 'root';
+    const hasConfirmedAclEvidence = Boolean(
+      (lstatRes.ruleHint && (lstatRes.ruleHint.kind === 'allow_rule' || lstatRes.ruleHint.kind === 'owner')) ||
+      issues.some((i) => i && (i.reason === 'acl_error' || i.reason === 'allow_rule' || i.reason === 'owner')),
+    );
+    if (hasConfirmedAclEvidence) {
+      return {
+        ok: false,
+        code: 'STORAGE_ACL_DENIED',
+        reparsePoint: false,
+        ...(lstatRes.ruleHint ? { ruleHint: lstatRes.ruleHint } : {}),
+        issue: reason,
+        detail: `${reason} on ${target}`,
+      };
+    }
     return {
       ok: false,
-      code: 'STORAGE_ACL_DENIED',
+      code: 'STORAGE_ACL_CHECK_FAILED',
       reparsePoint: false,
-      issue: reason,
+      issue: reason === 'not_a_directory' ? 'path-not-directory' : 'acl-check-failed',
       detail: `${reason} on ${target}`,
     };
   }
@@ -174,7 +194,7 @@ function resolveStandaloneAclCheckTarget(base, { aclScriptPath } = {}) {
 }
 
 function inspectStandaloneExtensionStorageAcl(base, { checkStorageAcl, inspectRootAcl, redact, aclScriptPath } = {}) {
-  const precheck = inspectStandaloneStoragePrecheck(base, { inspectRootAcl });
+  const precheck = inspectStandaloneStoragePrecheck(base, { inspectRootAcl, redact });
   if (precheck) return precheck;
   if (typeof checkStorageAcl === 'function') {
     try {
@@ -201,7 +221,7 @@ function inspectStandaloneExtensionStorageAcl(base, { checkStorageAcl, inspectRo
 }
 
 async function inspectStandaloneExtensionStorageAclAsync(base, { checkStorageAcl, inspectRootAcl, redact, aclScriptPath } = {}) {
-  const precheck = inspectStandaloneStoragePrecheck(base, { inspectRootAcl });
+  const precheck = inspectStandaloneStoragePrecheck(base, { inspectRootAcl, redact });
   if (precheck) return precheck;
   if (typeof checkStorageAcl === 'function') {
     try {

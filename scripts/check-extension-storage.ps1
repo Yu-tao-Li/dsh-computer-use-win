@@ -298,7 +298,12 @@ try {
     $passOk = (Assert-SubtreeSecurity -DirPath $hostDir -BaseLabel 'browser-host') `
       -and (Assert-SubtreeSecurity -DirPath $extDir -BaseLabel 'browser-extension') `
       -and (Assert-SubtreeSecurity -DirPath $fxExtDir -BaseLabel 'browser-extension-firefox')
-    if ($passOk) { exit 0 }
+    if ($passOk) {
+      # Re-verify ancestors and observed root before exiting 0 so a root disappearing
+      # after the initial root check and before empty/missing subtree checks cannot exit 0.
+      $null = Invoke-AncestorAndRootSecurityCheck
+      exit 0
+    }
     if ($attempt -lt $retryDelaysMs.Length) {
       Start-Sleep -Milliseconds $retryDelaysMs[$attempt]
     }

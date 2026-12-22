@@ -544,7 +544,8 @@ export function inspectStorageRootAcl({
     ok,
     status,
     healthy: status === 'error' ? false : ok,
-    code: ok ? 'OK' : (reparsePoint ? 'STORAGE_REPARSE_POINT_DENIED' : 'STORAGE_ACL_DENIED'),
+    // lstat-only precheck can confirm reparse points, never NTFS owner/Allow ACL violations.
+    code: ok ? 'OK' : (reparsePoint ? 'STORAGE_REPARSE_POINT_DENIED' : 'STORAGE_ACL_CHECK_FAILED'),
     reparsePoint,
     unresolvedRootReparsePoint,
     reparseTargets,
@@ -914,14 +915,30 @@ function normalizeStorageAclDiag(raw, redact) {
     : parseSanitizedAclRuleHint(typeof raw.aclError === 'string' ? raw.aclError : '', { includeRawSid: true });
   const hasFault = Boolean(raw.ok === false || raw.status === 'error' || reparsePoint || issues.length > 0);
   const status = hasFault ? 'error' : (raw.status === 'warn' ? 'warn' : 'ok');
+  const hasOnlyNonAclCheckIssues = issues.length > 0
+    && issues.every((i) => i.reason === 'not_a_directory' || i.reason === 'acl_unreadable' || i.reason === 'check_failed');
+  const hasConfirmedAclIssue = Boolean(
+    (parsedRule && (parsedRule.kind === 'allow_rule' || parsedRule.kind === 'owner')) ||
+    issues.some((i) => i.reason === 'acl_error' || i.reason === 'allow_rule' || i.reason === 'owner'),
+  );
+  let resolvedCode = 'OK';
+  if (hasFault) {
+    if (reparsePoint) {
+      resolvedCode = 'STORAGE_REPARSE_POINT_DENIED';
+    } else if (!hasConfirmedAclIssue && hasOnlyNonAclCheckIssues) {
+      resolvedCode = 'STORAGE_ACL_CHECK_FAILED';
+    } else if (typeof raw.code === 'string' && SAFE_CODE_RE.test(raw.code) && raw.code !== 'OK') {
+      resolvedCode = raw.code;
+    } else {
+      resolvedCode = hasConfirmedAclIssue ? 'STORAGE_ACL_DENIED' : 'STORAGE_ACL_CHECK_FAILED';
+    }
+  }
   return {
     checked: raw.checked !== false,
     ok: !hasFault,
     status,
     healthy: status === 'error' ? false : (raw.healthy !== false && !hasFault),
-    code: hasFault
-      ? (reparsePoint ? 'STORAGE_REPARSE_POINT_DENIED' : (typeof raw.code === 'string' && SAFE_CODE_RE.test(raw.code) && raw.code !== 'OK' ? raw.code : 'STORAGE_ACL_DENIED'))
-      : 'OK',
+    code: resolvedCode,
     reparsePoint,
     unresolvedRootReparsePoint,
     ...(reparseTargets.length ? { reparseTargets } : {}),
@@ -1407,20 +1424,23 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
   const parsedAclRuleHint = parseSanitizedAclRuleHint(aclErrorText, { includeRawSid: true }) ?? structuredRuleHint;
   const reparseHintFromRule = parsedAclRuleHint?.kind === 'reparse_point';
   const explicitStorageAcl = raw.storageAcl ?? raw.aclCheck ?? context.storageAcl ?? null;
-  const explicitStorageAclHasFault = Boolean(
-    explicitStorageAcl &&
-    typeof explicitStorageAcl === 'object' &&
-    (explicitStorageAcl.ok === false || explicitStorageAcl.status === 'error' || explicitStorageAcl.reparsePoint === true),
-  );
+  const explicitStorageAclNorm = explicitStorageAcl ? normalizeStorageAclDiag(explicitStorageAcl, redact) : null;
+  const explicitStorageAclHasFault = Boolean(explicitStorageAclNorm && explicitStorageAclNorm.status === 'error');
+  const explicitStorageAclIsReparse = Boolean(explicitStorageAclNorm?.reparsePoint === true);
   const explicitStorageAclIsCheckFailed = Boolean(
     explicitStorageAclHasFault &&
-    !explicitStorageAcl.reparsePoint &&
-    explicitStorageAcl.code === 'STORAGE_ACL_CHECK_FAILED',
+    !explicitStorageAclIsReparse &&
+    explicitStorageAclNorm.code === 'STORAGE_ACL_CHECK_FAILED',
+  );
+  const explicitStorageAclIsConfirmedAcl = Boolean(
+    explicitStorageAclHasFault &&
+    !explicitStorageAclIsReparse &&
+    !explicitStorageAclIsCheckFailed,
   );
   const hasConfirmedReparseSignal = Boolean(
     raw.reparsePoint === true ||
     raw.unresolvedRootReparsePoint === true ||
-    explicitStorageAcl?.reparsePoint === true ||
+    explicitStorageAclIsReparse ||
     hostReason === 'reparse_point' ||
     nativeHostIssue === 'reparse-point' ||
     listener.reason === 'storage_reparse_point' ||
@@ -1429,11 +1449,13 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
     textClassified?.kind === 'reparse_point',
   );
   const hasConfirmedAclViolationSignal = Boolean(
-    (explicitStorageAclHasFault && !explicitStorageAclIsCheckFailed && !explicitStorageAcl?.reparsePoint) ||
-    nativeHostIssue === 'acl-failed' ||
-    (parsedAclRuleHint && (parsedAclRuleHint.kind === 'allow_rule' || parsedAclRuleHint.kind === 'owner')) ||
-    textClassified?.kind === 'acl_violation' ||
-    (listener.reason === 'storage_untrusted' && listenerErrorCode === 'WCU_STORAGE_ACL_DENIED'),
+    !hasConfirmedReparseSignal && (
+      explicitStorageAclIsConfirmedAcl ||
+      nativeHostIssue === 'acl-failed' ||
+      (parsedAclRuleHint && (parsedAclRuleHint.kind === 'allow_rule' || parsedAclRuleHint.kind === 'owner')) ||
+      textClassified?.kind === 'acl_violation' ||
+      (listener.reason === 'storage_untrusted' && listenerErrorCode === 'WCU_STORAGE_ACL_DENIED')
+    ),
   );
   const hasExplicitAclFaultSignal = hasConfirmedReparseSignal || hasConfirmedAclViolationSignal;
   const hasStorageCheckFailedSignal = Boolean(
@@ -1446,18 +1468,27 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       (listenerState === 'error' && textClassified?.kind === 'check_failed' && textClassified.category !== 'unknown')
     ),
   );
+  const explicitCheckSubcode = explicitStorageAclIsCheckFailed
+    ? (explicitStorageAclNorm.issues?.some((i) => i.reason === 'not_a_directory')
+      ? 'WCU_STORAGE_PATH_NOT_DIRECTORY'
+      : (explicitStorageAclNorm.issues?.some((i) => i.reason === 'acl_unreadable')
+        ? 'WCU_STORAGE_CHECK_ACCESS_DENIED'
+        : null))
+    : null;
   const storageCheckErrorCode = hasStorageCheckFailedSignal
     ? (STORAGE_CHECK_ERROR_CODES.includes(listenerErrorCode)
       ? listenerErrorCode
       : (typeof raw.storageCheckErrorCode === 'string' && STORAGE_CHECK_ERROR_CODES.includes(raw.storageCheckErrorCode)
         ? raw.storageCheckErrorCode
-        : (textClassified?.kind === 'check_failed' && STORAGE_CHECK_ERROR_CODES.includes(textClassified.errorCode)
-          ? textClassified.errorCode
-          : 'WCU_STORAGE_CHECK_ERROR')))
+        : (explicitCheckSubcode
+          || (textClassified?.kind === 'check_failed' && STORAGE_CHECK_ERROR_CODES.includes(textClassified.errorCode)
+            ? textClassified.errorCode
+            : 'WCU_STORAGE_CHECK_ERROR'))))
     : null;
   const synthesizedReparseTarget = reparseHintFromRule && parsedAclRuleHint?.target
     ? parsedAclRuleHint.target
-    : ((raw.unresolvedRootReparsePoint === true || (hasConfirmedReparseSignal && /\bon\s+root\b/i.test(aclErrorText))) ? 'root' : null);
+    : ((explicitStorageAclNorm?.reparseTargets?.length ? explicitStorageAclNorm.reparseTargets[0] : null)
+      ?? ((raw.unresolvedRootReparsePoint === true || explicitStorageAclNorm?.unresolvedRootReparsePoint === true || (hasConfirmedReparseSignal && /\bon\s+root\b/i.test(aclErrorText))) ? 'root' : null));
   const synthesizedStorageAcl = hasExplicitAclFaultSignal
     ? {
         ok: false,
@@ -1465,23 +1496,29 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
         reparsePoint: hasConfirmedReparseSignal,
         unresolvedRootReparsePoint: Boolean(
           raw.unresolvedRootReparsePoint === true ||
+          explicitStorageAclNorm?.unresolvedRootReparsePoint === true ||
           (hasConfirmedReparseSignal && /\bon\s+root\b/i.test(aclErrorText)) ||
           (reparseHintFromRule && parsedAclRuleHint?.target === 'root'),
         ),
-        reparseTargets: Array.isArray(raw.reparseTargets)
+        reparseTargets: Array.isArray(raw.reparseTargets) && raw.reparseTargets.length > 0
           ? raw.reparseTargets
-          : (synthesizedReparseTarget ? [synthesizedReparseTarget] : []),
-        issues: [{ target: parsedAclRuleHint?.target || 'root', reason: hasConfirmedReparseSignal ? 'reparse_point' : 'acl_error' }],
-        ...(parsedAclRuleHint && parsedAclRuleHint.kind !== 'reparse_point' ? { ruleHint: parsedAclRuleHint } : {}),
+          : (explicitStorageAclNorm?.reparseTargets?.length
+            ? explicitStorageAclNorm.reparseTargets
+            : (synthesizedReparseTarget ? [synthesizedReparseTarget] : [])),
+        issues: [{ target: parsedAclRuleHint?.target || synthesizedReparseTarget || 'root', reason: hasConfirmedReparseSignal ? 'reparse_point' : 'acl_error' }],
+        ...(!hasConfirmedReparseSignal && parsedAclRuleHint && parsedAclRuleHint.kind !== 'reparse_point' ? { ruleHint: parsedAclRuleHint } : {}),
       }
     : null;
-  // Never let an lstat-only `status: 'ok'` storageAcl from context mask a real
-  // NTFS ACL / reparse-point rejection reported by setup or the listener (#219).
-  const storageAclInput = (explicitStorageAclHasFault && !explicitStorageAclIsCheckFailed)
-    ? (parsedAclRuleHint && !explicitStorageAcl.ruleHint && parsedAclRuleHint.kind !== 'reparse_point'
-      ? { ...explicitStorageAcl, ruleHint: parsedAclRuleHint }
-      : explicitStorageAcl)
-    : (synthesizedStorageAcl ?? (explicitStorageAclIsCheckFailed ? null : explicitStorageAcl));
+  // Strict priority: confirmed reparse point > confirmed ACL owner/Allow violation > lstat/check failure.
+  // Never let a non-reparse explicit storageAcl mask a listener/setup reparse-point rejection,
+  // and never let an lstat-only `status: 'ok'` mask a real rejection (#219).
+  const storageAclInput = hasConfirmedReparseSignal
+    ? (explicitStorageAclIsReparse ? explicitStorageAcl : synthesizedStorageAcl)
+    : (explicitStorageAclIsConfirmedAcl
+      ? (parsedAclRuleHint && !explicitStorageAcl.ruleHint && parsedAclRuleHint.kind !== 'reparse_point'
+        ? { ...explicitStorageAcl, ruleHint: parsedAclRuleHint }
+        : explicitStorageAcl)
+      : (synthesizedStorageAcl ?? (explicitStorageAclIsCheckFailed ? null : explicitStorageAcl)));
   const storageAcl = normalizeStorageAclDiag(storageAclInput, redact);
   const rawConnectedList = Array.isArray(raw.connectedBrowsers) && raw.connectedBrowsers.length > 0
     ? raw.connectedBrowsers
