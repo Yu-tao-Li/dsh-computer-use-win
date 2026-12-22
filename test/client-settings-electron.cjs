@@ -620,7 +620,8 @@ app.whenReady().then(async()=>{
   await evaluate("Object.assign(window.extensionState.browsers[0],{connected:true,product:'Edge/158.0.0.0',seenAt:'2026-11-30T05:00:00.000Z'});void 0");
   await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionConnected'");
   assert.ok(await evaluate("!!document.querySelector('[data-wincu-extension-guide=chrome]')"),'Edge connecting does not close Chrome setup');
-  await evaluate("document.querySelector('[data-wincu-extension-guide] input[value=edge]').click()");
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-extension-guide] input[value=edge]')"),false,'A newly connected browser leaves the setup choices');
+  await evaluate("document.querySelector('[data-wincu-extension-fold]').click()");
   await until("!document.querySelector('[data-wincu-extension-guide]')&&!!document.querySelector('[data-wincu-extension-state] [data-wincu-extension-install]')");
   assert.deepEqual(await evaluate("(e=>[(t=>{const c=t.cloneNode(true);c.querySelectorAll('.wcu-tip').forEach(x=>x.remove());return c.textContent})(e.querySelector('.wcu-item-title')),!!e.querySelector('[data-wincu-extension-install]'),!!document.querySelector('[data-wincu-extension-guide]')])(document.querySelector('[data-wincu-extension-state]'))"),['已连接 Edge',true,false]);
   assert.equal(await evaluate("document.querySelector('[data-wincu-extension-authorization]').textContent"),zh.extensionRisk1,'Existing-tab approval stays visible after connecting');
@@ -891,6 +892,7 @@ app.whenReady().then(async()=>{
   // Re-opening via "Connect another browser" while Chrome is connected still opens unconnected Edge cleanly.
   await evaluate("document.querySelector('[data-wincu-extension-install]').click()");
   await until("document.querySelector('[data-wincu-extension-guide=edge]')?.dataset.wincuExtensionWay==='store'");
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-extension-guide] input[value=chrome]')"),false,'Connected browsers must not be setup targets');
   // Hot-switching to an invalid path when only a connected browser remains closes the guide
   // rather than showing setup steps for the already-connected browser.
   await evaluate(`(()=>{
@@ -926,6 +928,9 @@ app.whenReady().then(async()=>{
   await until("window.fetchCalls.some(c=>c.url.endsWith('/api/browser-extension')&&c.method==='POST')&&!!document.querySelector('[data-wincu-extension-host-issue=launch-failed]')");
   await evaluate("window.extensionState.nativeHostIssue='acl-failed';document.querySelector('[data-wincu-extension-retry]').click()");
   await until("document.querySelector('[data-wincu-extension-host-issue=acl-failed]')?.textContent===window.dictionary.zh.extensionHostAclHint");
+  await evaluate("window.extensionState.nativeHostIssue='acl-check-failed';document.querySelector('[data-wincu-extension-retry]').click()");
+  await until("!!document.querySelector('[data-wincu-extension-host-issue=acl-check-failed]')");
+  assert.match(await evaluate("document.querySelector('[data-wincu-extension-host-issue]').textContent"),/校验未完成/);
   await evaluate("window.extensionState.nativeHostIssue='reparse-point';document.querySelector('[data-wincu-extension-retry]').click()");
   await until("document.querySelector('[data-wincu-extension-host-issue=reparse-point]')?.textContent===window.dictionary.zh.extensionHostReparseHint");
   await evaluate("delete window.extensionState.nativeHostIssue;document.querySelector('[data-wincu-extension-retry]').click()");
@@ -3802,6 +3807,18 @@ app.whenReady().then(async()=>{
       };
     })()`);
     assert.deepEqual(braveIconCheck,{order:['edge','chrome','firefox','brave','chromium'],braveImg:true,chromiumImg:true},'Brave and Chromium render valid SVG icons when detected: '+JSON.stringify(braveIconCheck));
+    const rowStart=await evaluate(`(()=>{
+      const root=document.querySelector('[data-wincu-settings]'),copy=root.cloneNode(true);
+      copy.setAttribute('data-wincu-native','true');
+      copy.removeAttribute('data-narrow');copy.removeAttribute('data-slim');
+      copy.style.cssText='width:680px;max-width:none;position:absolute;visibility:hidden';
+      document.body.append(copy);
+      try{
+        const cells=copy.querySelectorAll('[data-wincu-browser-link]'),start=cells[3],style=getComputedStyle(start);
+        return [start.offsetTop>cells[0].offsetTop,start.offsetLeft===cells[0].offsetLeft,style.borderLeftWidth,style.paddingLeft];
+      }finally{copy.remove();}
+    })()`);
+    assert.deepEqual(rowStart,[true,true,'0px','0px'],'With five browsers the next row starts flush without a stray divider');
     // 8) 960px VM Home-edition notice places action buttons on their own row below text + 320-960px zero overflow & two-tier takeover widths
     await evaluate(`(()=>{
       window.fakeFetch=call=>{

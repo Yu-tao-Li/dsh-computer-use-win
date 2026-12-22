@@ -1282,12 +1282,16 @@ window.__ModuleLoader__.load({
       [data-wincu-native] .wcu-other-desc{color:var(--wcu-muted)}
       [data-wincu-native] .wcu-client-chips{gap:7px}
       [data-wincu-native] .wcu-other-actions button.wcu-small{border-radius:8px;font-size:13px;line-height:18px}
-      [data-wincu-native] .wcu-browser-links .wcu-browser-link{padding:0 16px;gap:8px}
+      [data-wincu-native] .wcu-browser-links .wcu-browser-link{padding:0 16px;gap:3px 8px;flex-wrap:wrap}
+      [data-wincu-native]:not([data-narrow]) .wcu-browser-links:has(>:nth-child(5)){grid-template-columns:repeat(3,minmax(0,1fr))}
+      [data-wincu-native]:not([data-narrow]) .wcu-browser-links:has(>:nth-child(5)) .wcu-browser-link:nth-child(4){border-left:0;padding-left:0}
+      [data-wincu-native]:not([data-narrow]) .wcu-browser-links:has(>:nth-child(5)) .wcu-browser-link:nth-child(3){padding-right:0}
       [data-wincu-native][data-wide] .wcu-browser-links .wcu-browser-link{padding:0 22px;gap:8px}
+      [data-wincu-native]:not([data-narrow]) .wcu-browser-links:where(:has(>:nth-child(4):last-child)) .wcu-browser-link{padding-inline:6px;gap:4px}
       [data-wincu-native][data-wide] .wcu-browser-links .wcu-browser-link:first-child{padding-left:0}
       [data-wincu-native][data-wide] .wcu-browser-links .wcu-browser-link:last-child{padding-right:0}
       [data-wincu-native] button.wcu-browser-link>span{padding-inline:10px}
-      [data-wincu-native][data-narrow] .wcu-browser-links .wcu-browser-link{padding-inline:12px;gap:6px}
+      [data-wincu-native][data-narrow] .wcu-browser-links .wcu-browser-link{padding-inline:8px;gap:4px}
       [data-wincu-native][data-narrow] .wcu-browser-links .wcu-browser-link>span{padding-inline:7px}
       [data-wincu-native][data-narrow] .wcu-browser-links .wcu-browser-link img{width:16px;height:16px}
       [data-wincu-native][data-narrow] .wcu-item>.wcu-art{height:32px}
@@ -6451,11 +6455,12 @@ window.__ModuleLoader__.load({
             extensionBlocked&&h('p',{className:'wcu-lane-hint','data-wincu-extension-blocked':extensionBlocked},t(extensionBlocked)),
             !extensionBlocked&&extension?.reason==='wsl'&&(extensionStatus==='extensionUnavailable'||extensionStatus==='extensionPaused')&&h('p',{role:'status',className:'wcu-lane-hint','data-wincu-extension-wsl':true},t('extensionWslNote')),
             hostIssue&&h('p',{role:'status',className:'wcu-lane-hint','data-wincu-extension-host-issue':hostIssue},
-              t(hostIssue==='policy-blocked'?'extensionHostBlockedHint':hostIssue==='acl-failed'?'extensionHostAclHint':hostIssue==='reparse-point'?'extensionHostReparseHint':'extensionHostFailedHint')),
+              t(hostIssue==='policy-blocked'?'extensionHostBlockedHint':hostIssue==='acl-failed'?'extensionHostAclHint':
+                hostIssue==='acl-check-failed'?'extensionHostCheckFailedHint':hostIssue==='reparse-point'?'extensionHostReparseHint':'extensionHostFailedHint')),
             !extensionBlocked&&extensionOn&&connectedBrowser&&!browserReadFailed&&!extensionGuide&&h('p',{className:'wcu-lane-hint','data-wincu-extension-authorization':true},t('extensionRisk1')),
             ...(!extensionBlocked&&extensionOn?pendingExtensions:[]).map(entry=>h('p',{key:entry.id,className:'wcu-lane-hint','data-wincu-extension-update':entry.id},fill(t('extensionUpdatePending'),{browser:extensionName(entry.id)}))),
             extensionOn&&!extensionBlocked&&!hostIssue&&extensionGuide&&!guideConnected&&extension?.available&&(()=>{
-              const ids=extension.browsers.filter(entry=>entry.installed).map(entry=>entry.id);
+              const ids=extension.browsers.filter(entry=>entry.installed&&!entry.connected).map(entry=>entry.id);
               const id=ids.includes(guideBrowser)?guideBrowser:pickGuideBrowser(extension.browsers);
               if(!id)return null;
               const isFirefox=id==='firefox',chromeLike=!isFirefox&&id!=='edge',entry=extension.browsers.find(item=>item.id===id);

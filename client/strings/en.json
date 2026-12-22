@@ -772,6 +772,7 @@
   "extensionRetry": "Retry",
   "extensionHostBlockedHint": "Windows App Control blocked the connector. Use the dedicated DSH browser or ask your administrator about access.",
   "extensionHostAclHint": "Data folder failed the NTFS ACL check. See Service status → Show details → Local extension connection or [WCU-ACL].",
+  "extensionHostCheckFailedHint": "The data folder security check did not finish. Retry or see Service status for details.",
   "extensionHostReparseHint": "Data folder path has a symlink or junction. See Service status → Show details → Local extension connection or [WCU-ACL].",
   "extensionHostFailedHint": "The browser connector could not start. Retry, or use the dedicated DSH browser below.",
   "extensionMissing": "Extension not detected",

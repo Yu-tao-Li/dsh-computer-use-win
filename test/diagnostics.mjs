@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { runFourLayerDoctor } from '../mcp/doctor.mjs';
 import {
   DESKTOP_VERSION_PATTERN, ISSUE_URL, browserExtensionDiagnostics, createDiagnosticsHandler, describeArgs, diagnosticsText, environmentSummary, exportDiagnostics,
   dshCrashReports, dshLogDirs, installCallLog, makeRedactor, pluginLogLines, readInstallSpec, revealAndOpen, sanitizeBrowserExtensionDiagnostics, trustedRequest,
@@ -249,6 +250,28 @@ try {
   const extHostDir = path.join(root, 'ext-host');
   await mkdir(extHostDir, { recursive: true });
   const extStateFile = path.join(root, 'browser-extension.json');
+  // Firefox alone must reach the same connection check as Chromium browsers.
+  {
+    const hostDir = path.join(root, 'firefox-host');
+    await mkdir(hostDir);
+    const status = { browser: 'firefox', state: 'connected', stage: 'connected', host: 'exe' };
+    const connected = { app: 'firefox', extensionVersion: '0.2.0' };
+    const raw = JSON.stringify({ ...status, url: 'https://private.invalid/' });
+    await writeFile(path.join(hostDir, 'host-status-firefox.json'), raw);
+    await writeFile(path.join(hostDir, 'host-diagnostics-firefox.log'), raw + '\n');
+    await writeFile(extStateFile, JSON.stringify({ browsers: [{ ...connected, path: 'private' }, { app: 'unknown' }] }));
+    const diag = browserExtensionDiagnostics({ hostDir, stateFile: extStateFile });
+    assert.deepEqual(diag.connectedBrowsers, [connected]);
+    assert.equal(diag.connected, true);
+    assert.deepEqual(diag.hostStatusByBrowser, { firefox: status });
+    assert.deepEqual(diag.recentHostEvents, [status]);
+    const report = await runFourLayerDoctor({
+      extensionPipe: { enabled: true, listener: { state: 'listening' }, nativeHostRegistered: true },
+      extensionConnection: { ...diag, enabled: true },
+    }, { deps: { skipDefaultNativeCheck: true, platform: 'win32' }, env: {} });
+    assert.equal(report.layers[2].code, 'OK');
+    assert.equal(report.layers[2].facts.connectedBrowsers[0].app, 'firefox');
+  }
   await writeFile(path.join(extHostDir, 'host-status-chrome.json'), JSON.stringify({
     at: '2026-12-12T07:30:00.000Z', host: 'exe', pid: 4242, browser: 'chrome',
     state: 'waiting', stage: 'connect', reason: 'access_denied', errorCode: 'EACCES', win32Error: 5,
