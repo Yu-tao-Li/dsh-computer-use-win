@@ -865,7 +865,7 @@
   "doctorOpenStore": "Open extension store",
   "doctorOpenStoreFallback": "Open Settings → Computer Use → Local browser → Install guide to open the browser extension store.",
   "doctorRestoreControlDir": "Restore control dir",
-  "doctorRestartBridge": "Reconnect local connection",
+  "doctorRestartBridge": "Restart desktop service",
   "doctorFixNativeHost": "Repair local connection config",
   "doctorResetStorageAcl": "Reset folder permissions",
   "doctorResetStorageAclConfirm": "Tighten the CUWin data folder so only your account, SYSTEM, and Administrators can access it (removes inherited access for groups like the Codex sandbox, which will no longer be able to read this folder; never modifies parent AppData or profile folders), then retry bridge registration.",

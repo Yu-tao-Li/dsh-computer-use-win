@@ -2890,16 +2890,15 @@ window.__ModuleLoader__.load({
         const timer=setTimeout(()=>{void load(false);},60);
         return ()=>clearTimeout(timer);
       },[initialReport,load]);
-      // Refresh diagnostics when browser configuration changes.
+      // Changes invalidate the cached diagnosis. Never interrupt a pending repair.
       React.useEffect(()=>{
-        if(prevConfigKeyRef.current===configKey)return;
-        prevConfigKeyRef.current=configKey;
-        if(!initialReport&&configKey!==undefined){
-          const timer=setTimeout(()=>{void load(false);},60);
-          return ()=>clearTimeout(timer);
-        }
-        return undefined;
-      },[configKey,initialReport,load]);
+        if(initialReport||configKey===undefined||prevConfigKeyRef.current===configKey||fixing||pendingConfirmFix)return;
+        const timer=setTimeout(()=>{
+          prevConfigKeyRef.current=configKey;
+          void load(true,true);
+        },180);
+        return ()=>clearTimeout(timer);
+      },[configKey,initialReport,load,fixing,pendingConfirmFix]);
       // Allow Quick Command Palette to trigger a fresh Doctor health check on demand.
       React.useEffect(()=>{
         if(compact||initialReport||typeof window==='undefined'||typeof window.addEventListener!=='function')return undefined;
@@ -3250,7 +3249,7 @@ window.__ModuleLoader__.load({
       const wsl2Meta=wsl2?(DOCTOR_STATUS_META[wsl2.status]??DOCTOR_STATUS_META.ok):null;
       const wsl2NetText=t(wsl2NetMode==='mirrored'?'doctorWsl2NetMirrored':wsl2NetMode==='nat'?'doctorWsl2NetNat':'doctorWsl2NetUnknown');
       const wsl2WslgText=wsl2WslgOk?(t('doctorWsl2WslgOk')+(wsl2Facts.wslg?.kind?' ('+wsl2Facts.wslg.kind+')':'')):t('doctorWsl2WslgOff');
-      const showAllItems=compact||Boolean(initialReport)||showAll;
+      const showAllItems=compact||Boolean(initialReport)||showAll||!reportHasIssues;
       const visibleLayers=showAllItems?report.layers:(reportHasIssues?problemLayers:[]);
       const showWsl2Card=Boolean(wsl2&&(showAllItems||wsl2HasIssue));
       const hiddenHealthyCount=(report.layers.length-problemLayers.length)+(wsl2&&!wsl2HasIssue?1:0);
@@ -3267,7 +3266,6 @@ window.__ModuleLoader__.load({
             actionButton({compact:true,'data-wincu-doctor-copy-summary':true,'data-copied':summaryCopied?'true':undefined,onClick:()=>{void copySummary();}},t(summaryCopied?'copied':'doctorCopySummary')),
             actionButton({compact:true,'data-wincu-doctor-recheck':true,disabled:loading||Boolean(fixing),onClick:recheck},t(loading?'doctorChecking':settings?'recheckConnection':'doctorRecheck')),
             !compact&&!initialReport&&reportHasIssues&&hiddenHealthyCount>0&&actionButton({compact:true,'data-wincu-doctor-toggle':true,'aria-expanded':showAll,onClick:()=>{setPendingConfirmFix(null);setShowAll(v=>!v);}},t(showAll?'doctorIssuesOnly':'doctorShowAll')),
-            !compact&&!initialReport&&!reportHasIssues&&!showAll&&actionButton({compact:true,'data-wincu-doctor-toggle':true,'aria-expanded':false,onClick:()=>{setPendingConfirmFix(null);setShowAll(true);}},t('doctorShowAll')),
             !compact&&!initialReport&&actionButton({compact:true,'data-wincu-doctor-close':true,'aria-expanded':true,onClick:()=>{
               setPendingConfirmFix(null);
               if(reportHasIssues){collapsedSeverityRef.current=doctorSeverity(report);panelOpenPrefRef.current='collapsed';setPanelOpenPref('collapsed');}
@@ -6299,7 +6297,10 @@ window.__ModuleLoader__.load({
           h(UpdateNote,{t,allowReminder:available&&!recording&&view.updateCheck&&!view.autoUpdate,autoUpdateGuide}),
           !writable&&h('p',{className:'wcu-notice',role:'status','data-tone':'error','data-wincu-readonly':true},t(available?'unavailable':'notLoaded')),
           Object.keys(defaults).some(key=>!supportsSetting(key))&&h('p',{className:'wcu-notice',role:'status','data-wincu-settings-restart':true},t('settingsRestartHint'))),
-        h(DoctorPanel,{t,desktopEnabled:view.computerUseEnabled,connectionText,connectionState,browserApp:view.browserApp,onRecheck:recheckBrowsers,configKey:JSON.stringify([extensionBrowserKey,extensionOn,view.desktopTarget,view.computerUseEnabled]),onOpenExtensionGuide:layer=>openExtensionGuide(doctorGuideTarget(layer),{scroll:true}),onOpenStore:layer=>openExtensionGuide(doctorGuideTarget(layer),{scroll:true})}),
+        h(DoctorPanel,{t,desktopEnabled:view.computerUseEnabled,connectionText,connectionState,browserApp:view.browserApp,onRecheck:recheckBrowsers,
+          configKey:JSON.stringify([extensionBrowserKey,saved.browserEnabled,saved.browserExtension,saved.desktopTarget,saved.computerUseEnabled,
+            saved.vmBackend,saved.hypervVm,saved.virtualboxVm,saved.remoteHost,hostIssue,connectedBrowsers.map(entry=>entry.id).sort()]),
+          onOpenExtensionGuide:layer=>openExtensionGuide(doctorGuideTarget(layer),{scroll:true}),onOpenStore:layer=>openExtensionGuide(doctorGuideTarget(layer),{scroll:true})}),
         // 1. Main switches: symmetric 2x2 illustrated grid (Desktop, Browser,
         // Chat composer button, New chat default). Default engine row appears
         // seamlessly below only when DSH official CUA coexists or is selected.

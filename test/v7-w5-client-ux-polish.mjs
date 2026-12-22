@@ -475,8 +475,8 @@ function electronRunner() {
       };
       document.querySelector('[data-wincu-doctor-recheck]').click();
     `);
-    await waitFor("document.querySelector('[data-wincu-doctor=\"ok\"]') && document.querySelectorAll('[data-wincu-doctor-layer]').length === 0");
-    await evalJs("document.querySelector('[data-wincu-doctor-toggle]').click()");
+    await waitFor("document.querySelector('[data-wincu-doctor=\"ok\"]') && document.querySelectorAll('[data-wincu-doctor-layer]').length === 4");
+    assert.equal(await evalJs("!!document.querySelector('[data-wincu-doctor-toggle]')"),false,'All healthy checks already visible');
     await waitFor("document.querySelector('[data-wincu-wsl2-networking=\"mirrored\"]') && document.querySelector('[data-wincu-wsl2-wslg=\"ok\"]')");
     assert.match(await evalJs("document.querySelector('[data-wincu-wsl2-wslg=\"ok\"]').textContent"), /wayland/i, 'WSL2 Mirrored displays wayland WSLg status');
 

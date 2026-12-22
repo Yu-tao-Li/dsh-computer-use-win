@@ -639,9 +639,11 @@ app.whenReady().then(async()=>{
   await evaluate("document.querySelector('[data-wincu-extension-install]').click()");
   await until("!!document.querySelector('[data-wincu-extension-guide]')");
   // The user loads it: within one poll the card says so and the steps go.
+  await evaluate("window.beforeConnect=window.fetchCalls.length");
   await evaluate("Object.assign(window.extensionState.browsers[0],{connected:true,product:'Edge/158.0.0.0',seenAt:'2026-11-30T05:00:00.000Z'});void 0");
   await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionConnected'");
   assert.ok(await evaluate("!!document.querySelector('[data-wincu-extension-guide=chrome]')"),'Edge connecting does not close Chrome setup');
+  await until("window.fetchCalls.slice(window.beforeConnect).some(c=>c.url.includes('/api/doctor?fresh=1')&&c.method==='GET')");
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-extension-guide] input[value=edge]')"),false,'A newly connected browser leaves the setup choices');
   await evaluate("document.querySelector('[data-wincu-extension-fold]').click()");
   await until("!document.querySelector('[data-wincu-extension-guide]')&&!!document.querySelector('[data-wincu-extension-state] [data-wincu-extension-install]')");
@@ -3533,6 +3535,9 @@ app.whenReady().then(async()=>{
     assert.equal(await evaluate("window._g2Copied[0]"),en.doctorAskDshTab,'Step E EN L4 copies exact en.doctorAskDshTab');
 
     // 6) State Machine Step F: L2 ok + L3 connected + L4 recovered (1 authorized tab) -> all 4 ok, zero askDsh buttons
+    await evaluate(`window._g2DoctorReport=${JSON.stringify(stepFZh)};document.querySelector('[data-wincu-settings] [data-wincu-doctor-recheck]').click()`);
+    await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor]')?.dataset.wincuDoctor==='ok'");
+    assert.equal(await evaluate("document.querySelectorAll('[data-wincu-settings] [data-wincu-doctor-layer]').length"),4,'Refreshing an open report must not leave empty details after recovery');
     await setDoctorReportAndRefresh(stepFZh,'zh');
     await until("!!document.querySelector('[data-wincu-settings] [data-wincu-check-details]')");
     await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-check-details]').click()");

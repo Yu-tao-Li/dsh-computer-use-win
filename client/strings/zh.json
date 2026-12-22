@@ -865,7 +865,7 @@
   "doctorOpenStore": "打开扩展商店",
   "doctorOpenStoreFallback": "请前往「设置 → 电脑操控 → 本地浏览器 → 查看安装方法」打开浏览器扩展商店页面。",
   "doctorRestoreControlDir": "重建控制目录",
-  "doctorRestartBridge": "重连扩展本地连接",
+  "doctorRestartBridge": "重启桌面服务",
   "doctorFixNativeHost": "修复本地连接配置",
   "doctorResetStorageAcl": "重设数据目录权限",
   "doctorResetStorageAclConfirm": "仅将 CUWin 数据目录自身权限收紧为仅当前用户、SYSTEM 与管理员可访问（移除 Codex 沙箱等其他用户组的继承授权，被移除授权的工具将无法再读取该目录；绝不修改父目录 AppData 或用户目录权限），完成后自动重试桥接注册。",
