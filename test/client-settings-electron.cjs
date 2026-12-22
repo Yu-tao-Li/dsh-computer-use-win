@@ -246,8 +246,18 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("document.querySelector('[data-wincu-attach-notice]').getClientRects().length"),0,'Remote-debugging steps are hidden by default');
   await evaluate("document.querySelector('[data-wincu-browser-fallback] summary').click()");
   await until("document.querySelector('[data-wincu-attach-notice]').getClientRects().length>0");
+  const localPicker='#wincu-page-localInstallBrowser';
+  await until("!!document.querySelector('#wincu-page-localInstallBrowser')");
+  assert.deepEqual(await evaluate("[...document.querySelector('#wincu-page-localInstallBrowser').options].map(o=>o.text)"),['Edge','Chrome','Firefox']);
+  assert.ok(await evaluate("!!document.querySelector('[data-wincu-attach-notice] #wincu-page-browserAttachApp')"),'Remote debugging has its own selector');
+  await evaluate("window.writes=[];window.setSelect('localInstallBrowser','chrome')");
+  await until("document.querySelector('[data-wincu-extension-local] ol code')?.textContent==='chrome://extensions'");
+  await evaluate("window.setSelect('localInstallBrowser','edge')");
+  await until("document.querySelector('[data-wincu-extension-local] ol code')?.textContent==='edge://extensions'");
+  assert.equal(await evaluate('window.writes.length'),0,'Browsing installation help never saves settings');
   await evaluate("window.setSelect('browserAttachApp','chrome')");
   await until("window.snapshot.value.browserAttachApp==='chrome'");
+  assert.equal(await evaluate("document.querySelector('[data-wincu-extension-local] ol code').textContent"),'edge://extensions','Debugging choice does not change local installation help');
   assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-attach-notice] code')].map(x=>x.textContent)"),['chrome://inspect/#remote-debugging']);
   assert.equal(await evaluate("document.getElementById('wincu-page-browserApp').value"),'default','The fallback selects its own browser');
   await evaluate("window.setSelect('browserAttachApp','default')");
@@ -2931,6 +2941,12 @@ app.whenReady().then(async()=>{
     // Temp-load fallback in browser-fallback disclosure uses about:debugging#/runtime/this-firefox + manifest.json
     await evaluate("if(!document.querySelector('[data-wincu-browser-fallback]').open)document.querySelector('[data-wincu-browser-fallback]>summary').click();void 0");
     await until("!!document.querySelector('[data-wincu-extension-local=firefox]')");
+    assert.equal(await evaluate(`document.querySelector('${localPicker}').value`),'firefox');
+    await evaluate("window.writes=[];window.setSelect('localInstallBrowser','edge')");
+    await until("document.querySelector('[data-wincu-extension-local] ol code')?.textContent==='edge://extensions'");
+    await evaluate("window.setSelect('localInstallBrowser','firefox')");
+    await until("!!document.querySelector('[data-wincu-extension-local=firefox]')");
+    assert.equal(await evaluate('window.writes.length'),0,'Firefox temporary installation does not write browserAttachApp');
     const fxFallbackEn=await evaluate(`(()=>{
       const box=document.querySelector('[data-wincu-extension-local=firefox]');
       return {
