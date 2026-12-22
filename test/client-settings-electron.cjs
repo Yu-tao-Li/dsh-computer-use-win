@@ -2701,7 +2701,8 @@ app.whenReady().then(async()=>{
     window.beforeChatDefault=window.fakeFetch;window.fakeFetch=call=>call.url.startsWith('/dsh-computer-use-win/api/session-tools')?{status:200,body:{ok:true,sessionId:'sess-ui-1',...window.chatDefaultReply}}:window.beforeChatDefault?.(call);
     window.composerState={computerUse:true,browser:true,globalComputerUse:true,globalBrowser:true,overrideComputerUse:null,overrideBrowser:null};
     window.renderComposer();void 0`);
-  await evaluate("window.snapshot.value.chatDefaultMigrated=false;void 0");
+  // Exercise both sparse snapshots and hosts that materialize the schema default.
+  await evaluate("if(window.apiMode==='modern')delete window.snapshot.value.chatDefaultMigrated;else window.snapshot.value.chatDefaultMigrated=false;void 0");
   await chooseChat('off');
   await until("window.snapshot.value.chatDefault==='off'&&window.snapshot.value.showChatControls===true");
   assert.equal(await evaluate("window.snapshot.value.chatDefaultMigrated"),true,'An explicit new default must survive restart');

@@ -5578,7 +5578,7 @@ window.__ModuleLoader__.load({
           try{
             const sent={...patch},stored=scope.getSnapshot().value??{};
             // A new explicit opt-out must survive the next startup, even on a fresh profile.
-            if(sent.chatDefault==='off'&&stored.chatDefaultMigrated===false&&supportsSetting('chatDefaultMigrated'))sent.chatDefaultMigrated=true;
+            if(sent.chatDefault==='off'&&stored.chatDefaultMigrated!==true&&supportsSetting('chatDefaultMigrated'))sent.chatDefaultMigrated=true;
             // A host that knows only one of the two switches stores both together.
             if('computerUseEnabled' in sent&&stored.browserEnabled===undefined&&supportsSetting('browserEnabled'))sent.browserEnabled=viewRef.current.browserEnabled;
             if('browserEnabled' in sent&&stored.computerUseEnabled===undefined&&supportsSetting('computerUseEnabled'))sent.computerUseEnabled=viewRef.current.computerUseEnabled;
