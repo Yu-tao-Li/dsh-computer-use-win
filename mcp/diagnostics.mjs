@@ -43,8 +43,8 @@ const EXT_ERROR_CODES = new Set([
   ...STORAGE_CHECK_ERROR_CODES,
 ]);
 const EXT_VERSION = /^\d+(?:\.\d+){0,3}$/;
-const EXT_BROWSERS = new Set(['chrome', 'edge', 'brave', 'chromium']);
-const EXT_HOST_SLOTS = ['chrome', 'edge', 'brave', 'chromium', 'unknown'];
+const EXT_BROWSERS = new Set(['chrome', 'edge', 'brave', 'chromium', 'firefox']);
+const EXT_HOST_SLOTS = [...EXT_BROWSERS, 'unknown'];
 const EXT_HOST_KINDS = new Set(['exe', 'node']);
 const EXT_HOST_STATES = new Set(['connected', 'waiting']);
 const EXT_HOST_STAGES = new Set(['config', 'connect', 'secret', 'handshake', 'runtime', 'connected']);

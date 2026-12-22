@@ -1016,7 +1016,7 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-state-dot::after{content:'';width:6px;height:6px;border-radius:50%;corner-shape:round;background:currentColor}
       [data-wincu-settings] .wcu-state-dot[data-state=done]{color:var(--wcu-ok)}
       [data-wincu-settings] .wcu-state-dot[data-state=error]{color:var(--wcu-err)}
-      [data-wincu-settings] .wcu-state-dot[data-state=warning]{color:var(--dsw-alias-state-warn-primary,var(--wcu-warn))}
+      [data-wincu-settings] .wcu-state-dot[data-state=warning]{color:var(--wcu-warn)}
       [data-wincu-settings] .wcu-doctor-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
       [data-wincu-settings] .wcu-doctor-summary{font-size:12px;color:var(--wcu-muted)}
       [data-wincu-settings] .wcu-doctor-tools{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;margin-left:auto}
@@ -1282,12 +1282,16 @@ window.__ModuleLoader__.load({
       [data-wincu-native] .wcu-other-desc{color:var(--wcu-muted)}
       [data-wincu-native] .wcu-client-chips{gap:7px}
       [data-wincu-native] .wcu-other-actions button.wcu-small{border-radius:8px;font-size:13px;line-height:18px}
-      [data-wincu-native] .wcu-browser-links .wcu-browser-link{padding:0 16px;gap:8px}
+      [data-wincu-native] .wcu-browser-links .wcu-browser-link{padding:0 16px;gap:3px 8px;flex-wrap:wrap}
+      [data-wincu-native]:not([data-narrow]) .wcu-browser-links:has(>:nth-child(5)){grid-template-columns:repeat(3,minmax(0,1fr))}
+      [data-wincu-native]:not([data-narrow]) .wcu-browser-links:has(>:nth-child(5)) .wcu-browser-link:nth-child(4){border-left:0;padding-left:0}
+      [data-wincu-native]:not([data-narrow]) .wcu-browser-links:has(>:nth-child(5)) .wcu-browser-link:nth-child(3){padding-right:0}
       [data-wincu-native][data-wide] .wcu-browser-links .wcu-browser-link{padding:0 22px;gap:8px}
+      [data-wincu-native]:not([data-narrow]) .wcu-browser-links:where(:has(>:nth-child(4):last-child)) .wcu-browser-link{padding-inline:6px;gap:4px}
       [data-wincu-native][data-wide] .wcu-browser-links .wcu-browser-link:first-child{padding-left:0}
       [data-wincu-native][data-wide] .wcu-browser-links .wcu-browser-link:last-child{padding-right:0}
       [data-wincu-native] button.wcu-browser-link>span{padding-inline:10px}
-      [data-wincu-native][data-narrow] .wcu-browser-links .wcu-browser-link{padding-inline:12px;gap:6px}
+      [data-wincu-native][data-narrow] .wcu-browser-links .wcu-browser-link{padding-inline:8px;gap:4px}
       [data-wincu-native][data-narrow] .wcu-browser-links .wcu-browser-link>span{padding-inline:7px}
       [data-wincu-native][data-narrow] .wcu-browser-links .wcu-browser-link img{width:16px;height:16px}
       [data-wincu-native][data-narrow] .wcu-item>.wcu-art{height:32px}
@@ -1810,7 +1814,7 @@ window.__ModuleLoader__.load({
             style:clientLogos[item.id+'Dark']?{'--wcu-dark-logo':'url('+clientLogos[item.id+'Dark']+')'}:undefined,
           }),item.name)),
           h('label',{className:'wcu-client-more'},t('otherClientsMore'),
-            h('select',{id:'wcu-other-client-select','aria-label':t('otherClientsSelect'),'data-wincu-harness-kit-select':true,
+            h('select',{id:idPrefix+'-other-client-select','aria-label':t('otherClientsSelect'),'data-wincu-harness-kit-select':true,
               value:selected.id,onChange:e=>selectClient(e.target.value)},
               ...list.map(item=>h('option',{key:item.id,value:item.id},item.name+' ('+t(item.mode==='safe_auto_write'?'otherClientsModeAuto':'otherClientsModeSnippet')+')'))))),
         h('p',{className:'wcu-other-desc'},fill(t(selected.mode==='safe_auto_write'?'otherClientsAutoDesc':'otherClientsDesc'),{name:selected.name})),
@@ -1823,8 +1827,8 @@ window.__ModuleLoader__.load({
           },h('svg',{viewBox:'0 0 18 18','aria-hidden':true},h('rect',{x:6,y:6,width:10,height:10,rx:2}),h('path',{d:'M12 4V3.5A1.5 1.5 0 0 0 10.5 2h-7A1.5 1.5 0 0 0 2 3.5v7A1.5 1.5 0 0 0 3.5 12H4'})),t(copiedKind==='prompt'?'copied':'otherClientsCopyPrompt')),
           h('a',{className:'wcu-other-link',href:docsUrl,target:'_blank',rel:'noopener noreferrer'},t('otherClientsDocsLink'))),
         copyFallbackText&&h('div',{'data-wincu-harness-kit-copy-fallback':true,style:{margin:'8px 0 0'}},
-          h('label',{htmlFor:'wcu-other-client-copy-fallback',style:{display:'block',marginBottom:'4px',fontSize:'12px'}},t('otherClientsCopyFallbackLabel')),
-          h('textarea',{id:'wcu-other-client-copy-fallback',className:'wcu-control',readOnly:true,rows:3,value:copyFallbackText,style:{width:'100%',boxSizing:'border-box'},onFocus:e=>e.currentTarget.select()})),
+          h('label',{htmlFor:idPrefix+'-other-client-copy-fallback',style:{display:'block',marginBottom:'4px',fontSize:'12px'}},t('otherClientsCopyFallbackLabel')),
+          h('textarea',{id:idPrefix+'-other-client-copy-fallback',className:'wcu-control',readOnly:true,rows:3,value:copyFallbackText,style:{width:'100%',boxSizing:'border-box'},onFocus:e=>e.currentTarget.select()})),
         h('details',{className:'wcu-detail','data-wincu-harness-kit-guide':true},
           h('summary',null,t('otherClientsExpand')),
           h('div',{className:'wcu-notice'},
@@ -2806,7 +2810,7 @@ window.__ModuleLoader__.load({
       doctorAskDshTabBlockedExt:true,
       doctorAskDshProbeFailed:true
     });
-    function DoctorPanel({t,configKey,desktopEnabled,connectionText,connectionState,preferredBrowser,browserApp,onRecheck,onOpenExtensionGuide,onOpenStore,initialReport=null,compact=false,liveExtensionActions=false}){
+    function DoctorPanel({t,configKey,connectionKey,desktopEnabled,connectionText,connectionState,preferredBrowser,browserApp,onRecheck,onOpenExtensionGuide,onOpenStore,initialReport=null,compact=false,liveExtensionActions=false}){
       const [report,setReport]=React.useState(initialReport);
       const [loading,setLoading]=React.useState(false);
       const [loadError,setLoadError]=React.useState(false);
@@ -2828,7 +2832,9 @@ window.__ModuleLoader__.load({
       const panelOpenPrefRef=React.useRef(panelOpenPref);panelOpenPrefRef.current=panelOpenPref;
       const collapsedSeverityRef=React.useRef(null);
       const reportRef=React.useRef(report);reportRef.current=report;
-      const prevConfigKeyRef=React.useRef(configKey);
+      const latestInputs=React.useRef(null);
+      latestInputs.current={configKey,connectionKey};
+      const checkedInputs=React.useRef(latestInputs.current);
       const resetCopyFeedback=React.useCallback(()=>{
         copyFeedbackGenRef.current++;
         if(summaryCopyTimerRef.current){clearTimeout(summaryCopyTimerRef.current);summaryCopyTimerRef.current=null;}
@@ -2886,16 +2892,21 @@ window.__ModuleLoader__.load({
         const timer=setTimeout(()=>{void load(false);},60);
         return ()=>clearTimeout(timer);
       },[initialReport,load]);
-      // Refresh diagnostics when browser configuration changes.
+      // Changes invalidate the cached diagnosis. Never interrupt a pending repair.
       React.useEffect(()=>{
-        if(prevConfigKeyRef.current===configKey)return;
-        prevConfigKeyRef.current=configKey;
-        if(!initialReport&&configKey!==undefined){
-          const timer=setTimeout(()=>{void load(false);},60);
-          return ()=>clearTimeout(timer);
+        if(initialReport||configKey===undefined||fixing||pendingConfirmFix)return;
+        const prev=checkedInputs.current;
+        if(prev.configKey===configKey){
+          // The first extension snapshot establishes a baseline, not a reconnect.
+          if(connectionKey===undefined||prev.connectionKey===connectionKey)return;
+          if(prev.connectionKey===undefined){checkedInputs.current=latestInputs.current;return;}
         }
-        return undefined;
-      },[configKey,initialReport,load]);
+        const timer=setTimeout(()=>{
+          checkedInputs.current=latestInputs.current;
+          void load(true,true);
+        },180);
+        return ()=>clearTimeout(timer);
+      },[configKey,connectionKey,initialReport,load,fixing,pendingConfirmFix]);
       // Allow Quick Command Palette to trigger a fresh Doctor health check on demand.
       React.useEffect(()=>{
         if(compact||initialReport||typeof window==='undefined'||typeof window.addEventListener!=='function')return undefined;
@@ -3175,6 +3186,8 @@ window.__ModuleLoader__.load({
           const isEnUi=t('extensionStoreHl')==='en';
           const pickMsg=obj=>String((isEnUi?(obj?.messageEn||obj?.message):(obj?.message||obj?.messageEn))||obj?.guidance||'').trim();
           if(Array.isArray(data?.layers)&&data.layers.length){
+            // The repair response includes its own recheck, including on failure.
+            checkedInputs.current=latestInputs.current;
             setReport(data);
             resetCopyFeedback();
             if(ok&&data.ok&&!compact&&!initialReport&&!hasDoctorIssues(data)){panelOpenPrefRef.current='open';setPanelOpenPref('open');setShowAll(false);}
@@ -3246,7 +3259,7 @@ window.__ModuleLoader__.load({
       const wsl2Meta=wsl2?(DOCTOR_STATUS_META[wsl2.status]??DOCTOR_STATUS_META.ok):null;
       const wsl2NetText=t(wsl2NetMode==='mirrored'?'doctorWsl2NetMirrored':wsl2NetMode==='nat'?'doctorWsl2NetNat':'doctorWsl2NetUnknown');
       const wsl2WslgText=wsl2WslgOk?(t('doctorWsl2WslgOk')+(wsl2Facts.wslg?.kind?' ('+wsl2Facts.wslg.kind+')':'')):t('doctorWsl2WslgOff');
-      const showAllItems=compact||Boolean(initialReport)||showAll;
+      const showAllItems=compact||Boolean(initialReport)||showAll||!reportHasIssues;
       const visibleLayers=showAllItems?report.layers:(reportHasIssues?problemLayers:[]);
       const showWsl2Card=Boolean(wsl2&&(showAllItems||wsl2HasIssue));
       const hiddenHealthyCount=(report.layers.length-problemLayers.length)+(wsl2&&!wsl2HasIssue?1:0);
@@ -3263,7 +3276,6 @@ window.__ModuleLoader__.load({
             actionButton({compact:true,'data-wincu-doctor-copy-summary':true,'data-copied':summaryCopied?'true':undefined,onClick:()=>{void copySummary();}},t(summaryCopied?'copied':'doctorCopySummary')),
             actionButton({compact:true,'data-wincu-doctor-recheck':true,disabled:loading||Boolean(fixing),onClick:recheck},t(loading?'doctorChecking':settings?'recheckConnection':'doctorRecheck')),
             !compact&&!initialReport&&reportHasIssues&&hiddenHealthyCount>0&&actionButton({compact:true,'data-wincu-doctor-toggle':true,'aria-expanded':showAll,onClick:()=>{setPendingConfirmFix(null);setShowAll(v=>!v);}},t(showAll?'doctorIssuesOnly':'doctorShowAll')),
-            !compact&&!initialReport&&!reportHasIssues&&!showAll&&actionButton({compact:true,'data-wincu-doctor-toggle':true,'aria-expanded':false,onClick:()=>{setPendingConfirmFix(null);setShowAll(true);}},t('doctorShowAll')),
             !compact&&!initialReport&&actionButton({compact:true,'data-wincu-doctor-close':true,'aria-expanded':true,onClick:()=>{
               setPendingConfirmFix(null);
               if(reportHasIssues){collapsedSeverityRef.current=doctorSeverity(report);panelOpenPrefRef.current='collapsed';setPanelOpenPref('collapsed');}
@@ -5350,7 +5362,7 @@ window.__ModuleLoader__.load({
       const autoSaving=guideState==='saving'||Boolean(savingAuto&&!autoSavedOn);
       const autoConfirmed=guideState==='confirmed'&&autoSavedOn;
       const showAutoCheckbox=canEditAuto&&(autoSaving||autoConfirmed||!autoSavedOn);
-      const autoChecked=autoConfirmed||autoSaving&&autoSavedOn;
+      const autoChecked=guideState==='saving'?Boolean(state.autoUpdateRequested):autoConfirmed;
       const autoError=state.autoUpdateError||null;
       const autoDisabled=autoSaving||savingAuto||Boolean(state.restarting);
       const toggleAuto=next=>{
@@ -5358,7 +5370,7 @@ window.__ModuleLoader__.load({
         if(typeof autoUpdateGuide?.onToggle==='function')void autoUpdateGuide.onToggle(next);
         else if(next&&typeof autoUpdateGuide?.onEnable==='function')void autoUpdateGuide.onEnable();
       };
-      const body=oneClick?t(state.restarting?'updateRestarting':'updateDialogRestart')
+      const body=probing||oneClick?t(state.restarting?'updateRestarting':'updateDialogRestart')
         :state.restartRequired?(state.restartFailed?t('updateRestartFailed')+' ':'')+t(state.runtime==='web'?'updateRestartWeb':'updateRestartDesktop')
         :t(state.refreshRequired?'updateDialogRefresh':'updateDialogReady');
       const later=()=>button(t('updateLater'),{key:'later',ref:safeButton,disabled:state.restarting,onClick:dismiss});
@@ -5575,7 +5587,7 @@ window.__ModuleLoader__.load({
           try{
             const sent={...patch},stored=scope.getSnapshot().value??{};
             // A new explicit opt-out must survive the next startup, even on a fresh profile.
-            if(sent.chatDefault==='off'&&stored.chatDefaultMigrated===false&&supportsSetting('chatDefaultMigrated'))sent.chatDefaultMigrated=true;
+            if(sent.chatDefault==='off'&&stored.chatDefaultMigrated!==true&&supportsSetting('chatDefaultMigrated'))sent.chatDefaultMigrated=true;
             // A host that knows only one of the two switches stores both together.
             if('computerUseEnabled' in sent&&stored.browserEnabled===undefined&&supportsSetting('browserEnabled'))sent.browserEnabled=viewRef.current.browserEnabled;
             if('browserEnabled' in sent&&stored.computerUseEnabled===undefined&&supportsSetting('computerUseEnabled'))sent.computerUseEnabled=viewRef.current.computerUseEnabled;
@@ -6260,7 +6272,7 @@ window.__ModuleLoader__.load({
       const toggleAutoUpdate=canEnableAutoUpdate?async(nextEnabled=true)=>{
         const want=Boolean(nextEnabled);
         const seq=++autoUpdateGuideSeq;
-        updateStore.set({autoUpdateGuide:'saving',autoUpdateError:null});
+        updateStore.set({autoUpdateGuide:'saving',autoUpdateRequested:want,autoUpdateError:null});
         commit(want?{updateCheck:true,autoUpdate:true}:{autoUpdate:false},{fromGuide:true});
         const outcome=await flush();
         if(seq!==autoUpdateGuideSeq)return;
@@ -6295,7 +6307,11 @@ window.__ModuleLoader__.load({
           h(UpdateNote,{t,allowReminder:available&&!recording&&view.updateCheck&&!view.autoUpdate,autoUpdateGuide}),
           !writable&&h('p',{className:'wcu-notice',role:'status','data-tone':'error','data-wincu-readonly':true},t(available?'unavailable':'notLoaded')),
           Object.keys(defaults).some(key=>!supportsSetting(key))&&h('p',{className:'wcu-notice',role:'status','data-wincu-settings-restart':true},t('settingsRestartHint'))),
-        h(DoctorPanel,{t,desktopEnabled:view.computerUseEnabled,connectionText,connectionState,browserApp:view.browserApp,onRecheck:recheckBrowsers,configKey:JSON.stringify([extensionBrowserKey,extensionOn,view.desktopTarget,view.computerUseEnabled]),onOpenExtensionGuide:layer=>openExtensionGuide(doctorGuideTarget(layer),{scroll:true}),onOpenStore:layer=>openExtensionGuide(doctorGuideTarget(layer),{scroll:true})}),
+        h(DoctorPanel,{t,desktopEnabled:view.computerUseEnabled,connectionText,connectionState,browserApp:view.browserApp,onRecheck:recheckBrowsers,
+          configKey:JSON.stringify([extensionBrowserKey,saved.browserEnabled,saved.browserExtension,saved.desktopTarget,saved.computerUseEnabled,
+            saved.vmBackend,saved.hypervVm,saved.virtualboxVm,saved.remoteHost]),
+          connectionKey:extensionLoadedKey===extensionBrowserKey?JSON.stringify([hostIssue,connectedBrowsers.map(entry=>entry.id).sort()]):undefined,
+          onOpenExtensionGuide:layer=>openExtensionGuide(doctorGuideTarget(layer),{scroll:true}),onOpenStore:layer=>openExtensionGuide(doctorGuideTarget(layer),{scroll:true})}),
         // 1. Main switches: symmetric 2x2 illustrated grid (Desktop, Browser,
         // Chat composer button, New chat default). Default engine row appears
         // seamlessly below only when DSH official CUA coexists or is selected.
@@ -6459,11 +6475,12 @@ window.__ModuleLoader__.load({
             extensionBlocked&&h('p',{className:'wcu-lane-hint','data-wincu-extension-blocked':extensionBlocked},t(extensionBlocked)),
             !extensionBlocked&&extension?.reason==='wsl'&&(extensionStatus==='extensionUnavailable'||extensionStatus==='extensionPaused')&&h('p',{role:'status',className:'wcu-lane-hint','data-wincu-extension-wsl':true},t('extensionWslNote')),
             hostIssue&&h('p',{role:'status',className:'wcu-lane-hint','data-wincu-extension-host-issue':hostIssue},
-              t(hostIssue==='policy-blocked'?'extensionHostBlockedHint':hostIssue==='acl-failed'?'extensionHostAclHint':hostIssue==='reparse-point'?'extensionHostReparseHint':'extensionHostFailedHint')),
+              t(hostIssue==='policy-blocked'?'extensionHostBlockedHint':hostIssue==='acl-failed'?'extensionHostAclHint':
+                hostIssue==='acl-check-failed'?'extensionHostCheckFailedHint':hostIssue==='reparse-point'?'extensionHostReparseHint':'extensionHostFailedHint')),
             !extensionBlocked&&extensionOn&&connectedBrowser&&!browserReadFailed&&!extensionGuide&&h('p',{className:'wcu-lane-hint','data-wincu-extension-authorization':true},t('extensionRisk1')),
             ...(!extensionBlocked&&extensionOn?pendingExtensions:[]).map(entry=>h('p',{key:entry.id,className:'wcu-lane-hint','data-wincu-extension-update':entry.id},fill(t('extensionUpdatePending'),{browser:extensionName(entry.id)}))),
             extensionOn&&!extensionBlocked&&!hostIssue&&extensionGuide&&!guideConnected&&extension?.available&&(()=>{
-              const ids=extension.browsers.filter(entry=>entry.installed).map(entry=>entry.id);
+              const ids=extension.browsers.filter(entry=>entry.installed&&!entry.connected).map(entry=>entry.id);
               const id=ids.includes(guideBrowser)?guideBrowser:pickGuideBrowser(extension.browsers);
               if(!id)return null;
               const isFirefox=id==='firefox',chromeLike=!isFirefox&&id!=='edge',entry=extension.browsers.find(item=>item.id===id);

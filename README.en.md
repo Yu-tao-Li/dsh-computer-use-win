@@ -94,7 +94,7 @@ Requires a Windows PC with DSH Desktop installed (uses built-in Windows PowerShe
 
 Outside DSH, this package runs as a standard local `stdio` MCP server (`wcu-mcp`) for any MCP-compatible Windows AI client (Node.js 22+). Use the web config picker at [**computeruse.win/integrations ↗**](https://computeruse.win/integrations/), or run the bundled opt-in `wcu-install` CLI (shipped inside the same package but **never loaded, run, or probing other clients by default**; a copyable DSH setup prompt and manual commands are also available under DSH **Settings → Computer Use → Configure other AI clients**):
 
-- **Standalone features:** Automatically connects to local Edge / Chrome / Firefox Browser Connector `0.2.0` and displays the connected client name in the extension UI; includes a local Web Settings UI (`wcu-settings web`, with built-in **Environment check**), overlays labeled with the active client name, and per-instance stopping (`#179`).
+- **Standalone features:** To use your local Edge, Chrome, or Firefox, install Browser Connector `0.2.0` and let the DSH plugin register its native host for your Windows account. `wcu-install` configures the client only. Once connected, the extension shows the client name. Standalone mode includes a local Web Settings UI (`wcu-settings web`, with built-in **Environment check**), overlays labeled with the active client name, and per-instance stopping (`#179`).
 - **Antigravity plugin:** Run `wcu-install plugin antigravity --prefer-external-browser on` to install the native plugin and prioritize your signed-in external browser.
 
 ```powershell
@@ -299,7 +299,7 @@ Pass `browserTab` to use the same tools on web pages. **Routing order:** your co
 
   **Safety boundaries & remediation options:**
   1. **First-time folder creation:** When the plugin **creates** the CUWin data folder for the first time, it atomically applies a protected private DACL granting access only to the current user, `SYSTEM`, and `Administrators` with inheritance disabled—never modifying parent `AppData` or profile folders.
-  2. **Never silently modify existing folders:** For **already-existing** folders, the plugin **never silently auto-modifies** NTFS ACLs. If blocked by inherited permissions (such as `CodexSandboxUsers`), you can use the explicitly confirmed **Reset folder permissions** button in Connection diagnostics Layer 2 or standalone `wcu-settings web` (Environment check) to tighten the CUWin data folder itself so only your account, `SYSTEM`, and `Administrators` can access it and retry bridge registration (removing inherited access means groups such as the Codex sandbox will no longer be able to read that folder; runs only after strictly verifying the exact expected path, zero reparse points/symlinks/hard links, and trusted ownership, without ever modifying parent `AppData`, profile folders, or drive roots). If an `[unresolved SID]` is shown, verify it is not an offline domain account before confirming.
+  2. **Never silently modify existing folders:** For **already-existing** folders, the plugin **never silently auto-modifies** NTFS ACLs. If blocked by inherited permissions (such as `CodexSandboxUsers`), you can use the explicitly confirmed **Reset folder permissions** button in Connection diagnostics Layer 2 or standalone `wcu-settings web` (Environment check) to tighten the CUWin data folder itself so only your account, `SYSTEM`, and `Administrators` can access it (removing inherited access means groups such as the Codex sandbox will no longer be able to read that folder; runs only after strictly verifying the exact expected path, zero reparse points/symlinks/hard links, and trusted ownership, without ever modifying parent `AppData`, profile folders, or drive roots). If an `[unresolved SID]` is shown, verify it is not an offline domain account before confirming. DSH retries bridge registration. The standalone Web UI only repairs permissions. Restart the MCP server and check the connection again.
   3. **Manual audit & migration:** You can also inspect the real path, owner, and inheritance source read-only in **PowerShell or cmd** (avoid Git Bash / MSYS, which can rewrite paths and `/` flags):
 
   ```powershell
@@ -405,7 +405,7 @@ MIT License. Derived from [cgissing/windows-computer-use](https://github.com/cgi
 
 除 DSH 外，本包也可作为标准本地 `stdio` MCP 服务（`wcu-mcp`）接入任意支持 MCP 的 Windows AI 客户端（需 Node.js 22+）。可在官网 [**多端接入向导 ↗**](https://computeruse.win/zh/integrations/) 获取配置，或使用单包内置的按需配置命令 `wcu-install`（随本包分发但**默认不加载、不扫描也不改动其他客户端**，仅在你显式运行命令时生效；也可在 DSH **设置 → 电脑操控 → 配置其他 AI 客户端** 复制给 DSH 的配置提示词或展开命令）：
 
-- **独立模式功能**：启动后自动连接本地 Edge / Chrome / Firefox 浏览器连接扩展 `0.2.0` 并在扩展界面显示当前客户端名称；支持本机 Web 设置页（`wcu-settings web`，内置 **环境检查**）、按客户端显示名称的进度浮窗以及按实例停止（`#179`）。
+- **独立模式功能**：使用本地 Edge、Chrome 或 Firefox 前，需安装浏览器连接扩展 `0.2.0`，并由 DSH 插件在当前 Windows 账户下注册浏览器连接程序。`wcu-install` 只配置客户端，不注册连接程序。连接后，扩展会显示当前客户端名称。独立模式支持本机 Web 设置页（`wcu-settings web`，内置 **环境检查**）、按客户端显示名称的进度浮窗以及按实例停止（`#179`）。
 - **Antigravity 插件**：可通过 `wcu-install plugin antigravity --prefer-external-browser on` 安装原生插件，并设置优先操作外部已登录浏览器。
 
 ```powershell
@@ -610,7 +610,7 @@ wcu-settings check-update
 
   **安全红线边界与处理方式**：
   1. **首次自建**：插件**首次自建** CUWin 数据目录时，直接原子设置私有受保护 DACL（仅授予当前用户、`SYSTEM`、`Administrators` 并断开继承，绝不修改父目录 `AppData` 或用户目录权限）。
-  2. **已有目录绝不静默修改**：对**已存在**的目录，插件**绝不静默自动修改** ACL。若因继承权限（如 `CodexSandboxUsers`）被阻止，你可以在 DSH **连接诊断**第 2 层或独立 Web 设置页（`wcu-settings web`）的 **环境检查**中，点击需显式二次确认的 **「重设数据目录权限」** 按钮，仅将 CUWin 数据目录自身权限收紧为仅当前用户、`SYSTEM` 与管理员（`Administrators`）可访问并重试桥接注册（移除 `CodexSandboxUsers` 等其他用户组的继承授权后，Codex 沙箱等被移除授权的工具将无法再读取该目录；执行前严格校验精确预期路径、零重解析点/符号链接/硬链接与所有者归属，绝不修改父目录 `AppData`、用户目录或卷根）；如检测到 `[unresolved SID]`，请先确认它不是离线域账户再确认重设。
+  2. **已有目录绝不静默修改**：对**已存在**的目录，插件**绝不静默自动修改** ACL。若因继承权限（如 `CodexSandboxUsers`）被阻止，你可以在 DSH **连接诊断**第 2 层或独立 Web 设置页（`wcu-settings web`）的 **环境检查**中，点击需显式二次确认的 **「重设数据目录权限」** 按钮，仅将 CUWin 数据目录自身权限收紧为仅当前用户、`SYSTEM` 与管理员（`Administrators`）可访问（移除 `CodexSandboxUsers` 等其他用户组的继承授权后，Codex 沙箱等被移除授权的工具将无法再读取该目录；执行前严格校验精确预期路径、零重解析点/符号链接/硬链接与所有者归属，绝不修改父目录 `AppData`、用户目录或卷根）；如检测到 `[unresolved SID]`，请先确认它不是离线域账户再确认重设。DSH 会重试桥接注册。独立 Web 设置页只修复目录权限，之后请重启 MCP 服务再检查连接。
   3. **手工核对与迁移**：你也可以继续在 **PowerShell 或 cmd**（勿用 Git Bash / MSYS，以免路径与参数被自动改写）先做只读核对，确认真实路径、所有者及继承源（切勿单凭盘符推断 ACL）：
 
   ```powershell

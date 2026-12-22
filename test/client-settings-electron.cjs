@@ -639,10 +639,13 @@ app.whenReady().then(async()=>{
   await evaluate("document.querySelector('[data-wincu-extension-install]').click()");
   await until("!!document.querySelector('[data-wincu-extension-guide]')");
   // The user loads it: within one poll the card says so and the steps go.
+  await evaluate("window.beforeConnect=window.fetchCalls.length");
   await evaluate("Object.assign(window.extensionState.browsers[0],{connected:true,product:'Edge/158.0.0.0',seenAt:'2026-11-30T05:00:00.000Z'});void 0");
   await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionConnected'");
   assert.ok(await evaluate("!!document.querySelector('[data-wincu-extension-guide=chrome]')"),'Edge connecting does not close Chrome setup');
-  await evaluate("document.querySelector('[data-wincu-extension-guide] input[value=edge]').click()");
+  await until("window.fetchCalls.slice(window.beforeConnect).some(c=>c.url.includes('/api/doctor?fresh=1')&&c.method==='GET')");
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-extension-guide] input[value=edge]')"),false,'A newly connected browser leaves the setup choices');
+  await evaluate("document.querySelector('[data-wincu-extension-fold]').click()");
   await until("!document.querySelector('[data-wincu-extension-guide]')&&!!document.querySelector('[data-wincu-extension-state] [data-wincu-extension-install]')");
   assert.deepEqual(await evaluate("(e=>[(t=>{const c=t.cloneNode(true);c.querySelectorAll('.wcu-tip').forEach(x=>x.remove());return c.textContent})(e.querySelector('.wcu-item-title')),!!e.querySelector('[data-wincu-extension-install]'),!!document.querySelector('[data-wincu-extension-guide]')])(document.querySelector('[data-wincu-extension-state]'))"),['已连接 Edge',true,false]);
   assert.equal(await evaluate("document.querySelector('[data-wincu-extension-authorization]').textContent"),zh.extensionRisk1,'Existing-tab approval stays visible after connecting');
@@ -918,6 +921,7 @@ app.whenReady().then(async()=>{
   // Re-opening via "Connect another browser" while Chrome is connected still opens unconnected Edge cleanly.
   await evaluate("document.querySelector('[data-wincu-extension-install]').click()");
   await until("document.querySelector('[data-wincu-extension-guide=edge]')?.dataset.wincuExtensionWay==='store'");
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-extension-guide] input[value=chrome]')"),false,'Connected browsers must not be setup targets');
   // Hot-switching to an invalid path when only a connected browser remains closes the guide
   // rather than showing setup steps for the already-connected browser.
   await evaluate(`(()=>{
@@ -953,6 +957,9 @@ app.whenReady().then(async()=>{
   await until("window.fetchCalls.some(c=>c.url.endsWith('/api/browser-extension')&&c.method==='POST')&&!!document.querySelector('[data-wincu-extension-host-issue=launch-failed]')");
   await evaluate("window.extensionState.nativeHostIssue='acl-failed';document.querySelector('[data-wincu-extension-retry]').click()");
   await until("document.querySelector('[data-wincu-extension-host-issue=acl-failed]')?.textContent===window.dictionary.zh.extensionHostAclHint");
+  await evaluate("window.extensionState.nativeHostIssue='acl-check-failed';document.querySelector('[data-wincu-extension-retry]').click()");
+  await until("!!document.querySelector('[data-wincu-extension-host-issue=acl-check-failed]')");
+  assert.match(await evaluate("document.querySelector('[data-wincu-extension-host-issue]').textContent"),/校验未完成/);
   await evaluate("window.extensionState.nativeHostIssue='reparse-point';document.querySelector('[data-wincu-extension-retry]').click()");
   await until("document.querySelector('[data-wincu-extension-host-issue=reparse-point]')?.textContent===window.dictionary.zh.extensionHostReparseHint");
   await evaluate("delete window.extensionState.nativeHostIssue;document.querySelector('[data-wincu-extension-retry]').click()");
@@ -1379,6 +1386,7 @@ app.whenReady().then(async()=>{
   await evaluate("window.fakeFetch=window.fakeUpdate({pluginRestart:true,installed:window.V,latest:window.bump(window.V),operations:[{state:'succeeded',installedVersion:window.bump(window.V)}]});void 0");
   await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='restart'&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-saving]')");
   assert.equal(await evaluate("document.querySelector('[data-wincu-update-restart-now]')?.disabled"),true,'Restart now stays disabled while auto-update save is in flight');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-update-dialog] input[data-wincu-auto-update-toggle]').checked"),true,'Keep the requested checkmark while saving across the transition');
   await evaluate("document.querySelector('[data-wincu-update-restart-now]').click();void 0");
   assert.equal(await evaluate("window.fetchCalls.some(c=>c.method==='POST'&&c.url==='/dsh-computer-use-win/api/restart')"),false,'Blocked Restart now does not send restart POST');
   await evaluate("window.saveGate=null;window.releaseSave();void 0");
@@ -1437,7 +1445,10 @@ app.whenReady().then(async()=>{
   await evaluate("document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]').click()");
   await until("window.snapshot.value.updateCheck===true&&window.snapshot.value.autoUpdate===true&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-enabled]')");
   assert.equal(await evaluate("document.querySelector('[data-wincu-update-dialog]')?.open===true"),true,'Enabling auto-update leaves the completion dialog open');
-  await evaluate("document.querySelector('[data-wincu-update-dialog] input[data-wincu-auto-update-toggle]:checked').click()");
+  await evaluate("window.saveGate=new Promise(r=>{window.releaseSave=r;});document.querySelector('[data-wincu-update-dialog] input[data-wincu-auto-update-toggle]:checked').click()");
+  await until("!!document.querySelector('[data-wincu-update-dialog] input[data-wincu-auto-update-saving]:disabled')");
+  assert.equal(await evaluate("document.querySelector('[data-wincu-update-dialog] input[data-wincu-auto-update-toggle]').checked"),false,'Keep the requested uncheck while revoking');
+  await evaluate("window.saveGate=null;window.releaseSave();void 0");
   await until("window.snapshot.value.autoUpdate===false&&window.snapshot.value.updateCheck===true&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]')");
   await evaluate("document.querySelector('[data-wincu-update-dialog] button').click()");
   await until("!document.querySelector('[data-wincu-update-dialog]')");
@@ -1445,6 +1456,7 @@ app.whenReady().then(async()=>{
   await evaluate("window.__wcuUpdateTest.reset();const inner=window.fakeUpdate({installed:window.V,latest:window.bump(window.V),operations:[{state:'succeeded',installedVersion:window.bump(window.V)}]});window.restartProbeGate=new Promise(r=>{window.releaseRestartProbe=r;});window.fakeFetch=async call=>{if(call.url==='/dsh-computer-use-win/api/restart')await window.restartProbeGate;return inner(call);};window.__wcuUpdateTest.check();void 0");
   await confirmUpdate();
   await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='checking'&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]')");
+  assert.equal(await evaluate("document.querySelector('#wcu-update-dialog-body').textContent.includes('托盘')"),false,'Do not suggest a manual restart while still probing');
   await evaluate("document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]').focus();window.releaseRestartProbe();void 0");
   await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='manual'");
   assert.equal(await evaluate("document.activeElement.matches('[data-wincu-enable-auto-update]')"),true,'Transitioning checking->manual must not steal focus from the checkbox');
@@ -2689,7 +2701,8 @@ app.whenReady().then(async()=>{
     window.beforeChatDefault=window.fakeFetch;window.fakeFetch=call=>call.url.startsWith('/dsh-computer-use-win/api/session-tools')?{status:200,body:{ok:true,sessionId:'sess-ui-1',...window.chatDefaultReply}}:window.beforeChatDefault?.(call);
     window.composerState={computerUse:true,browser:true,globalComputerUse:true,globalBrowser:true,overrideComputerUse:null,overrideBrowser:null};
     window.renderComposer();void 0`);
-  await evaluate("window.snapshot.value.chatDefaultMigrated=false;void 0");
+  // Exercise both sparse snapshots and hosts that materialize the schema default.
+  await evaluate("if(window.apiMode==='modern')delete window.snapshot.value.chatDefaultMigrated;else window.snapshot.value.chatDefaultMigrated=false;void 0");
   await chooseChat('off');
   await until("window.snapshot.value.chatDefault==='off'&&window.snapshot.value.showChatControls===true");
   assert.equal(await evaluate("window.snapshot.value.chatDefaultMigrated"),true,'An explicit new default must survive restart');
@@ -3110,8 +3123,12 @@ app.whenReady().then(async()=>{
         {index:4,id:'target_probe',status:'ok',healthy:true,code:'OK',summary:'暂无任务标签页',detail:''}
       ]
     };
+    await evaluate("window.root.render(null);void 0");
+    await until("!document.querySelector('[data-wincu-settings]')");
     await evaluate(`(()=>{
       window._i219OrigFetch=window.fakeFetch;
+      window.fetchCalls=[];
+      window._i219Edge={id:'edge',installed:true,registered:true,connected:true,page:'edge://extensions'};
       window._i219DoctorReport=${JSON.stringify(warnReport)};
       window._i219PostCalls=[];
       window._i219ResetResp=${JSON.stringify(resetOkReport)};
@@ -3126,6 +3143,7 @@ app.whenReady().then(async()=>{
       window._i219OrigClipboard=navigator.clipboard;
       Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async t=>{window._i219Copied.push(String(t));}}});
       window.fakeFetch=call=>{
+        if(call.url==='/dsh-computer-use-win/api/browser-extension')return {status:200,body:{...window.extensionState,available:true,browsers:[{...window._i219Edge}]}};
         if(call.url.startsWith('/dsh-computer-use-win/api/doctor')){
           if(call.method==='POST'){
             window._i219PostCalls.push(call.body);
@@ -3133,15 +3151,18 @@ app.whenReady().then(async()=>{
               window._i219DoctorReport=window._i219ResetResp;
               return {status:200,body:window._i219ResetResp};
             }
-            return {status:200,body:window._i219FixResp};
+            return new Promise(resolve=>{window._i219Finish=()=>resolve({status:200,body:window._i219FixResp});});
           }
           return {status:200,body:window._i219DoctorReport};
         }
         return window._i219OrigFetch(call);
       };
       window.renderPage('zh');
-      document.querySelector('[data-wincu-doctor-recheck]')?.click();
     })()`);
+    await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionConnected'");
+    await until("window.fetchCalls.some(c=>c.url.endsWith('/api/doctor')&&c.done)");
+    await new Promise(resolve=>setTimeout(resolve,300));
+    assert.equal(await evaluate("window.fetchCalls.filter(c=>c.url.includes('/api/doctor')).length"),1,'A connected first snapshot must not re-run the initial diagnosis');
     await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor]')?.dataset.wincuDoctor==='warn'&&!!document.querySelector('[data-wincu-settings] [data-wincu-doctor-close]')");
     // 1) Warn report shows collapse button, collapses to single-row warning bar, stays collapsed on refresh, and re-expands cleanly
     const warnHeader=await evaluate(`(()=>{
@@ -3234,7 +3255,14 @@ app.whenReady().then(async()=>{
     await evaluate("window._i219FixResp={...window._i219FixResp,layers:window._i219FixResp.layers.map(l=>l.id==='extension_pipe'?{...l,detail:'UPDATED_AFTER_FAILED_FIX CodexSandboxUsers'}:l)};window.renderPage('en');void 0");
     await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor-close]')?.textContent==='Hide details'");
     await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-fix=repair_native_host]').click()");
+    await until("typeof window._i219Finish==='function'");
+    await evaluate("window.fetchCalls=[];window._i219Edge.connected=false;document.querySelector('[data-wincu-browser-fallback]').open=true;void 0");
+    await until("window.fetchCalls.some(c=>c.url.endsWith('/api/browser-extension')&&c.done)&&document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState!=='extensionConnected'");
+    await evaluate("window._i219Finish();void 0");
     await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor-error]')?.textContent.includes('Detected inherited Allow rule')");
+    await new Promise(resolve=>setTimeout(resolve,300));
+    assert.equal(await evaluate("window.fetchCalls.some(c=>c.url.includes('/api/doctor?fresh=1'))"),false,'A repair with updated layers already includes the connection recheck');
+    assert.ok(await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-error]')?.textContent.includes('Detected inherited Allow rule')"));
     assert.ok(await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-layer=extension_pipe] .wcu-doctor-detail').textContent.includes('UPDATED_AFTER_FAILED_FIX')"),'Failed repair_native_host must still refresh rendered report layers');
     // Collapse error card -> shows error bar state in EN, and stays collapsed on error -> error refresh
     await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-close]').click()");
@@ -3295,6 +3323,7 @@ app.whenReady().then(async()=>{
     // Restore cleanly
     await evaluate(`(()=>{
       window.fakeFetch=window._i219OrigFetch;
+      delete window._i219Finish;delete window._i219Edge;
       Object.defineProperty(navigator,'clipboard',{configurable:true,value:window._i219OrigClipboard});
       delete window._i219OrigFetch;delete window._i219DoctorReport;delete window._i219FixResp;delete window._i219ResetResp;delete window._i219PostCalls;delete window._i219Copied;delete window._i219OrigClipboard;
       window.renderPage('zh');
@@ -3528,6 +3557,9 @@ app.whenReady().then(async()=>{
     assert.equal(await evaluate("window._g2Copied[0]"),en.doctorAskDshTab,'Step E EN L4 copies exact en.doctorAskDshTab');
 
     // 6) State Machine Step F: L2 ok + L3 connected + L4 recovered (1 authorized tab) -> all 4 ok, zero askDsh buttons
+    await evaluate(`window._g2DoctorReport=${JSON.stringify(stepFZh)};document.querySelector('[data-wincu-settings] [data-wincu-doctor-recheck]').click()`);
+    await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor]')?.dataset.wincuDoctor==='ok'");
+    assert.equal(await evaluate("document.querySelectorAll('[data-wincu-settings] [data-wincu-doctor-layer]').length"),4,'Refreshing an open report must not leave empty details after recovery');
     await setDoctorReportAndRefresh(stepFZh,'zh');
     await until("!!document.querySelector('[data-wincu-settings] [data-wincu-check-details]')");
     await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-check-details]').click()");
@@ -3840,6 +3872,18 @@ app.whenReady().then(async()=>{
       };
     })()`);
     assert.deepEqual(braveIconCheck,{order:['edge','chrome','firefox','brave','chromium'],braveImg:true,chromiumImg:true},'Brave and Chromium render valid SVG icons when detected: '+JSON.stringify(braveIconCheck));
+    const rowStart=await evaluate(`(()=>{
+      const root=document.querySelector('[data-wincu-settings]'),copy=root.cloneNode(true);
+      copy.setAttribute('data-wincu-native','true');
+      copy.removeAttribute('data-narrow');copy.removeAttribute('data-slim');
+      copy.style.cssText='width:680px;max-width:none;position:absolute;visibility:hidden';
+      document.body.append(copy);
+      try{
+        const cells=copy.querySelectorAll('[data-wincu-browser-link]'),start=cells[3],style=getComputedStyle(start);
+        return [start.offsetTop>cells[0].offsetTop,start.offsetLeft===cells[0].offsetLeft,style.borderLeftWidth,style.paddingLeft];
+      }finally{copy.remove();}
+    })()`);
+    assert.deepEqual(rowStart,[true,true,'0px','0px'],'With five browsers the next row starts flush without a stray divider');
     // 8) 960px VM Home-edition notice places action buttons on their own row below text + 320-960px zero overflow & two-tier takeover widths
     await evaluate(`(()=>{
       window.fakeFetch=call=>{
