@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeRedactor } from './diagnostics.mjs';
-import { STORAGE_CHECK_ERROR_CODES, classifyStorageSecurityError, formatAclRuleHintText, parseSanitizedAclRuleHint, sanitizeAclRuleHint } from './acl-hint.mjs';
+import { STORAGE_CHECK_ERROR_CODES, classifyStorageSecurityError, formatAclPrincipalLabel, formatAclRuleHintText, parseSanitizedAclRuleHint, sanitizeAclRuleHint } from './acl-hint.mjs';
 import { isTrustedLocalExperienceRequest } from './experience-learner.mjs';
 import { exactKeys, readJsonBody } from './shared-utils.mjs';
 import {
@@ -504,7 +504,9 @@ export function inspectStorageRootAcl({
         { path: path.join(hostDir, 'host.cmd'), label: 'browser-host\\host.cmd' },
         { path: path.join(hostDir, 'host-config.json'), label: 'browser-host\\host-config.json' },
         { path: path.join(hostDir, 'com.dsh.computer_use.json'), label: 'browser-host\\com.dsh.computer_use.json' },
+        { path: path.join(hostDir, 'com.dsh.computer_use.firefox.json'), label: 'browser-host\\com.dsh.computer_use.firefox.json' },
         { path: path.join(unresolvedRoot, 'browser-extension'), label: 'browser-extension' },
+        { path: path.join(unresolvedRoot, 'browser-extension-firefox'), label: 'browser-extension-firefox' },
       ];
       const hostProbe = safeLstat(hostDir);
       if (hostProbe.ok && hostProbe.stat.isDirectory?.() && !isReparsePointStat(hostProbe.stat)) {
@@ -1116,6 +1118,29 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
       };
     }
     const isUnresolvedRoot = layer1Acl.unresolvedRootReparsePoint === true;
+    const l1RuleHint = !layer1Acl.reparsePoint && layer1Acl.ruleHint?.kind !== 'reparse_point'
+      ? layer1Acl.ruleHint
+      : null;
+    let l1AclDetail;
+    if (layer1Acl.reparsePoint) {
+      l1AclDetail = isEn
+        ? `Private NTFS folder required (no ReparsePoint/junction allowed on ${layer1Acl.reparseTargets?.join(', ') || 'root'}). See README [WCU-ACL].`
+        : `必须使用私有 NTFS 目录（禁止在 ${layer1Acl.reparseTargets?.join(', ') || 'root'} 上使用重解析点/目录联接），详见 README [WCU-ACL]`;
+    } else if (l1RuleHint?.kind === 'owner') {
+      l1AclDetail = formatAclRuleHintText(l1RuleHint, { isEn });
+    } else if (l1RuleHint?.kind === 'allow_rule') {
+      const target = l1RuleHint.target || 'root';
+      const principalDesc = formatAclPrincipalLabel(l1RuleHint, { isEn }) || (isEn ? 'untrusted principal' : '非受信任主体');
+      const rightsPart = l1RuleHint.rights ? (isEn ? ` (${l1RuleHint.rights})` : `（权限：${l1RuleHint.rights}）`) : '';
+      const srcZh = l1RuleHint.ruleSource === 'inherited' ? '继承' : '显式';
+      l1AclDetail = isEn
+        ? `Detected ${l1RuleHint.ruleSource} Allow rule on ${target} for ${principalDesc}${rightsPart}. Tighten permissions on the data directory or use a private NTFS folder per README [WCU-ACL].`
+        : `检测到 ${target} 存在${srcZh} Allow 规则：${principalDesc}${rightsPart}。请收紧数据目录权限或改用私有 NTFS 目录，详见 README [WCU-ACL]。`;
+    } else {
+      l1AclDetail = isEn
+        ? 'The data directory failed private NTFS ACL verification (must be owned by your account or local Administrators without untrusted Allow rules). Inspect permissions or move data to a private NTFS folder per README [WCU-ACL].'
+        : '数据目录未通过私有 NTFS ACL 权限校验（须归属当前账户或本机管理员，且不能对非受信任账户或用户组开放访问权限）。请核对目录权限或迁至私有 NTFS 目录，详见 README [WCU-ACL]。';
+    }
     return {
       id: 'desktop_backend',
       label,
@@ -1128,9 +1153,7 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
           ? (isUnresolvedRoot ? 'Unresolved data root is a Windows ReparsePoint (junction/symlink)' : 'Data directory contains a forbidden Windows ReparsePoint')
           : (isUnresolvedRoot ? '未解析的数据根目录本身是 Windows 重解析点（联接/符号链接）' : '数据目录包含禁止的 Windows 重解析点（联接/符号链接）'))
         : (isEn ? 'Data directory NTFS ACL check failed' : '数据目录 NTFS ACL 权限校验未通过'),
-      detail: isEn
-        ? `Private NTFS folder required (no ReparsePoint/junction allowed on ${layer1Acl.reparseTargets?.join(', ') || 'root'}). See README [WCU-ACL].`
-        : `必须使用私有 NTFS 目录（禁止在 ${layer1Acl.reparseTargets?.join(', ') || 'root'} 上使用重解析点/目录联接），详见 README [WCU-ACL]`,
+      detail: l1AclDetail,
       facts,
       fix: { action: 'restore_control_dir', labelKey: 'doctorRestoreControlDir' },
       askDshPromptKey: layer1Acl.reparsePoint ? 'doctorAskDshReparse' : 'doctorAskDshAcl',
@@ -1638,9 +1661,14 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       };
     }
     const ruleHint = storageAcl.ruleHint ?? (parsedAclRuleHint?.kind !== 'reparse_point' ? parsedAclRuleHint : null);
-    const aclDetail = formatAclRuleHintText(ruleHint, { isEn }) || (isEn
-      ? 'The CUWin data folder grants access to an untrusted Windows account/group or is not owned by your account/Administrators. Click "Reset folder permissions" to tighten it, or see README [WCU-ACL] (existing ACLs are never auto-modified without confirmation).'
-      : 'CUWin 数据目录对非受信任账户或用户组开放了访问权限，或所有者不是当前用户/管理员。可点击「重设数据目录权限」确认收紧，或详见 README [WCU-ACL]（未经确认不会自动修改已有目录权限）。');
+    const isOwnerMismatch = ruleHint?.kind === 'owner' || textClassified?.category === 'acl_owner';
+    const aclDetail = formatAclRuleHintText(ruleHint, { isEn }) || (isOwnerMismatch
+      ? (isEn
+        ? 'The CUWin data folder is not owned by your account or local Administrators. Change folder ownership manually or move DSH data to a private NTFS folder per README [WCU-ACL].'
+        : 'CUWin 数据目录的所有者不是当前账户或本机管理员。出于安全限制无法一键重设，请手动核对目录归属或迁至私有 NTFS 目录，详见 README [WCU-ACL]。')
+      : (isEn
+        ? 'The CUWin data folder grants access to an untrusted Windows account/group or is not owned by your account/Administrators. Click "Reset folder permissions" to tighten it, or see README [WCU-ACL] (existing ACLs are never auto-modified without confirmation).'
+        : 'CUWin 数据目录对非受信任账户或用户组开放了访问权限，或所有者不是当前用户/管理员。可点击「重设数据目录权限」确认收紧，或详见 README [WCU-ACL]（未经确认不会自动修改已有目录权限）。'));
     return {
       id: 'extension_pipe',
       label,
@@ -1654,13 +1682,15 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       detail: aclDetail,
       facts,
       fix: { action: 'repair_native_host', labelKey: 'doctorFixNativeHost' },
-      secondaryFix: {
-        action: 'reset_storage_acl',
-        labelKey: 'doctorResetStorageAcl',
-        requiresConfirm: true,
-        confirmKey: ruleHint?.unresolvedSid ? 'doctorResetStorageAclConfirmUnresolved' : 'doctorResetStorageAclConfirm',
-        confirmBtnKey: 'doctorResetStorageAclConfirmBtn',
-      },
+      ...(isOwnerMismatch ? {} : {
+        secondaryFix: {
+          action: 'reset_storage_acl',
+          labelKey: 'doctorResetStorageAcl',
+          requiresConfirm: true,
+          confirmKey: ruleHint?.unresolvedSid ? 'doctorResetStorageAclConfirmUnresolved' : 'doctorResetStorageAclConfirm',
+          confirmBtnKey: 'doctorResetStorageAclConfirmBtn',
+        },
+      }),
       askDshPromptKey: 'doctorAskDshAcl',
     };
   }
@@ -2110,7 +2140,8 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
       id: 'extension_connection',
       label,
       index: 3,
-      status: 'error',
+      status: 'warn',
+      healthy: false,
       code: 'EXT_NOT_INSTALLED',
       summary: isEn ? 'Browser extension not installed' : '尚未安装浏览器扩展',
       detail: isEn
@@ -2672,7 +2703,13 @@ function applyCrossLayerGuidance(layers, { isEn = false } = {}) {
   // Never let Layer 1 desktop permissions/backend derive blocking on Layers 2-4.
   // Never mutate status, code, healthy, idle, summary, facts, or independent dual faults.
   let nextLayer3 = layer3;
-  if (layer3 && layer3.code === 'EXT_NOT_CONNECTED' && layer3.idle !== true && !isDoctorLayerHealthy(layer3)) {
+  if (
+    layer3
+    && (layer3.code === 'EXT_NOT_CONNECTED' || layer3.code === 'EXT_NOT_INSTALLED')
+    && layer3.idle !== true
+    && !isDoctorLayerHealthy(layer3)
+  ) {
+    const isNotInstalled = layer3.code === 'EXT_NOT_INSTALLED';
     if (layer2 && L2_BLOCKING_CODES.has(layer2.code)) {
       const askDshPromptKey = layer2.code === 'STORAGE_ACL_DENIED'
         ? 'doctorAskDshExtBlockedAcl'
@@ -2681,21 +2718,37 @@ function applyCrossLayerGuidance(layers, { isEn = false } = {}) {
           : 'doctorAskDshExtBlockedPipe');
       let detail;
       if (layer2.code === 'STORAGE_ACL_DENIED') {
-        detail = isEn
-          ? 'Extension connection may be affected by the data folder permission issue in Step 2. Resolve Step 2 first, then refresh.'
-          : '可能受第 2 项的数据目录权限问题影响，扩展暂时无法连接。请先处理第 2 项，再刷新。';
+        detail = isNotInstalled
+          ? (isEn
+            ? 'Step 2 data folder permissions must be resolved before setting up or connecting the browser extension. Resolve Step 2 first, then refresh.'
+            : '需先处理第 2 项的数据目录权限问题，再安装并连接浏览器扩展。请先处理第 2 项，再刷新。')
+          : (isEn
+            ? 'Extension connection may be affected by the data folder permission issue in Step 2. Resolve Step 2 first, then refresh.'
+            : '可能受第 2 项的数据目录权限问题影响，扩展暂时无法连接。请先处理第 2 项，再刷新。');
       } else if (layer2.code === 'STORAGE_REPARSE_POINT_DENIED') {
-        detail = isEn
-          ? 'Extension connection may be affected by the folder reparse point (junction/symlink) restriction in Step 2. Resolve Step 2 first, then refresh.'
-          : '可能受第 2 项的目录重解析点（联接/符号链接）限制影响，扩展暂时无法连接。请先处理第 2 项，再刷新。';
+        detail = isNotInstalled
+          ? (isEn
+            ? 'Step 2 folder reparse point (junction/symlink) restriction must be resolved before setting up or connecting the browser extension. Resolve Step 2 first, then refresh.'
+            : '需先处理第 2 项的目录重解析点（联接/符号链接）限制，再安装并连接浏览器扩展。请先处理第 2 项，再刷新。')
+          : (isEn
+            ? 'Extension connection may be affected by the folder reparse point (junction/symlink) restriction in Step 2. Resolve Step 2 first, then refresh.'
+            : '可能受第 2 项的目录重解析点（联接/符号链接）限制影响，扩展暂时无法连接。请先处理第 2 项，再刷新。');
       } else if (layer2.code === 'PROBE_FAILED') {
-        detail = isEn
-          ? 'Step 2 local connection check failed, which may affect extension connection. Check Step 2 first, then refresh.'
-          : '第 2 项本地连接检查失败，扩展连接可能受影响。请先排查第 2 项，再刷新。';
+        detail = isNotInstalled
+          ? (isEn
+            ? 'Step 2 local connection check failed, which blocks browser extension setup and connection. Check Step 2 first, then refresh.'
+            : '第 2 项本地连接检查失败，暂时无法继续安装或连接浏览器扩展。请先排查第 2 项，再刷新。')
+          : (isEn
+            ? 'Step 2 local connection check failed, which may affect extension connection. Check Step 2 first, then refresh.'
+            : '第 2 项本地连接检查失败，扩展连接可能受影响。请先排查第 2 项，再刷新。');
       } else {
-        detail = isEn
-          ? 'Extension connection may be affected by the local extension connection issue in Step 2. Resolve Step 2 first, then refresh.'
-          : '可能受第 2 项的扩展本地连接异常影响，扩展暂时无法连接。请先处理第 2 项，再刷新。';
+        detail = isNotInstalled
+          ? (isEn
+            ? 'Step 2 local extension connection must be resolved before setting up or connecting the browser extension. Resolve Step 2 first, then refresh.'
+            : '需先处理第 2 项的扩展本地连接异常，再安装并连接浏览器扩展。请先处理第 2 项，再刷新。')
+          : (isEn
+            ? 'Extension connection may be affected by the local extension connection issue in Step 2. Resolve Step 2 first, then refresh.'
+            : '可能受第 2 项的扩展本地连接异常影响，扩展暂时无法连接。请先处理第 2 项，再刷新。');
       }
       nextLayer3 = {
         ...layer3,
@@ -2753,6 +2806,10 @@ function applyCrossLayerGuidance(layers, { isEn = false } = {}) {
           ? 'Waiting for Step 2 local connection recovery and a browser connection; tabs open or request approval automatically when needed.'
           : '等待第 2 项本地连接恢复并连接浏览器后，有任务时会自动打开或请求授权标签页';
       }
+    } else if (nextLayer3?.code === 'EXT_NOT_INSTALLED') {
+      idleDetail = isEn
+        ? 'Waiting for the browser extension to be installed and connected in Step 3; tabs open or request approval automatically when needed.'
+        : '等待在第 3 项安装并连接浏览器扩展后，有任务时会自动打开或请求授权标签页';
     } else {
       idleDetail = isEn
         ? 'Waiting for a browser connection; tabs open or request approval automatically when needed.'

@@ -17,7 +17,7 @@ import { atomicJson, IN_WSL } from './platform-env.mjs';
 import { PLAN_NUDGE_TEXT, buildDirtyEditReminder, buildWorkingAnchor, installActivity } from './activity.mjs';
 import { systemLocale } from './overlay-strings.mjs';
 import { DESKTOP_ONLY_TOOLS, TOOL_NAMES } from './catalog.mjs';
-import { defaultExtensionPipeName, pluginDataPath, pluginDataRoot } from './data-paths.mjs';
+import { defaultExtensionPipeName, pluginDataRoot, sharedExtensionDataPath, sharedExtensionDataRoot } from './data-paths.mjs';
 import { settingsMode,findOwnEntry,bridgeSupport,bridgeDiagnostics } from './host-compat.mjs';
 import { effectiveSignInPolicyKey, isSignInPolicyTightening } from './browser-signin-policy.mjs';
 import {
@@ -160,13 +160,16 @@ function extensionIdsLocal() {
   return [...DEFAULT_EXTENSION_IDS];
 }
 
-function extensionPathsLocal(localAppData) {
-  const base = localAppData ? path.join(localAppData, 'dsh-computer-use-win') : pluginDataRoot();
-  const installFolder = path.join(localAppData ? base : pluginDataPath(), 'browser-extension');
+function extensionPathsLocal(localAppData, env = process.env) {
+  const base = localAppData ? path.join(localAppData, 'dsh-computer-use-win') : sharedExtensionDataRoot(env);
+  const installRoot = localAppData ? base : sharedExtensionDataPath(env);
+  const installFolder = path.join(installRoot, 'browser-extension');
+  const firefoxInstallFolder = path.join(installRoot, 'browser-extension-firefox');
   const host = path.join(base, 'browser-host');
   return {
     base,
     installFolder,
+    firefoxInstallFolder,
     extension: path.join(base, 'browser-extension'),
     firefoxExtension: path.join(base, 'browser-extension-firefox'),
     host,
@@ -1908,6 +1911,44 @@ export function createHostHypervRoute({
   };
 }
 
+const ALLOWED_DOCTOR_EXT_HOST_BROWSERS = new Set(['edge', 'chrome', 'brave', 'chromium', 'firefox']);
+const ALLOWED_DOCTOR_EXT_HOST_REG_STATES = new Set(['added', 'kept', 'written', 'registered', 'ok', 'skipped', 'missing']);
+
+function sanitizeExtensionHostForDoctor(setupRes) {
+  if (!setupRes || typeof setupRes !== 'object' || Array.isArray(setupRes)) return null;
+  if (setupRes.nativeHostIssue) return null;
+  const fallbackModeRaw = typeof setupRes.fallbackMode === 'string'
+    ? setupRes.fallbackMode.trim().toLowerCase()
+    : '';
+  const fallbackReasonRaw = typeof setupRes.nativeHostFallbackReason === 'string'
+    ? setupRes.nativeHostFallbackReason.trim().toLowerCase()
+    : '';
+  const isConfirmedPolicyFallback = Boolean(
+    setupRes.fallbackToNodeHost === true &&
+    (fallbackModeRaw === 'node-policy-blocked' || (!fallbackModeRaw && fallbackReasonRaw === 'policy-blocked')),
+  );
+  if (!isConfirmedPolicyFallback) return null;
+  const rawRegs = setupRes.registrations && typeof setupRes.registrations === 'object' && !Array.isArray(setupRes.registrations)
+    ? setupRes.registrations
+    : null;
+  const registrations = {};
+  if (rawRegs) {
+    for (const [browser, state] of Object.entries(rawRegs)) {
+      if (!ALLOWED_DOCTOR_EXT_HOST_BROWSERS.has(browser)) continue;
+      if (state === true) {
+        registrations[browser] = true;
+      } else if (typeof state === 'string' && ALLOWED_DOCTOR_EXT_HOST_REG_STATES.has(state)) {
+        registrations[browser] = state;
+      }
+    }
+  }
+  return {
+    fallbackToNodeHost: true,
+    fallbackMode: 'node-policy-blocked',
+    ...(Object.keys(registrations).length > 0 ? { registrations } : {}),
+  };
+}
+
 export function createHostDoctorProbes({
   getDesired,
   getBridgeDiag,
@@ -2352,6 +2393,21 @@ export function createHostDoctorProbes({
         privacyCurtain: Boolean(handoffSnap?.privacyCurtain),
         signInPolicyPending: Boolean(runtime?.browserSignInPending?.()),
       };
+    },
+    extensionHost: async () => {
+      const desired = getDesired();
+      if (
+        !desired.browserEnabled ||
+        !desired.browserExtension ||
+        desired.desktopTarget === 'hyperv' ||
+        !runtime?.browserExtension
+      ) {
+        return null;
+      }
+      const setupRes = await Promise.resolve()
+        .then(() => getExtensionHostResult?.())
+        .catch(() => null);
+      return sanitizeExtensionHostForDoctor(setupRes);
     },
     hibernation: () => getHibernationState?.(),
   };
@@ -4723,6 +4779,9 @@ export async function installExtensionHostWithStampCache({
             extension: result.extension,
             extensionVersion: result.extensionVersion ?? null,
             program: result.program,
+            ...(result.fallbackToNodeHost === true ? { fallbackToNodeHost: true } : {}),
+            ...(typeof result.fallbackMode === 'string' && result.fallbackMode ? { fallbackMode: result.fallbackMode } : {}),
+            ...(typeof result.nativeHostFallbackReason === 'string' && result.nativeHostFallbackReason ? { nativeHostFallbackReason: result.nativeHostFallbackReason } : {}),
           },
           updatedAt: Date.now(),
         });
@@ -8268,6 +8327,7 @@ export async function apply(ctx, config) {
         }
       }
       ensureExtensionHost(desired);
+      invalidateAllDoctorCaches({ preserveWritable: true });
       syncAllAgents();
       syncWincuCommand();
     }
@@ -8305,6 +8365,7 @@ export async function apply(ctx, config) {
       runningSelection = runningDesktop = runningSignIn = runningSignInSettings = undefined;
       await replaceBridge(nextBridge);
       runningSelection = latestSelection; runningDesktop = desktopRoute(latest); runningSignIn = signInRoute(latest); runningSignInSettings = latest; selectionRetry={at:0,delay:0};
+      invalidateAllDoctorCaches({ preserveWritable: true });
       syncAllAgents();
     }catch(error){
       const delay=Math.min((selectionRetry.delay||250)*2,60000);selectionRetry={at:Date.now()+delay,delay};throw error;

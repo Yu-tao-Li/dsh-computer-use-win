@@ -300,7 +300,19 @@ export function createNpmUpdateHandler({ getProfile, agentsRunning = () => false
         continue;
       }
       if (!response.ok) throw fail('NPM_CHECK_FAILED', 'npm HTTP ' + response.status);
-      return { manifest: await response.json(), source };
+      let manifest;
+      try {
+        manifest = await response.json();
+      } catch {
+        signal.throwIfAborted();
+        failure = fail('NPM_CHECK_FAILED', 'invalid registry JSON');
+        continue;
+      }
+      if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+        failure = fail('NPM_CHECK_FAILED', 'invalid registry JSON');
+        continue;
+      }
+      return { manifest, source };
     }
     throw failure ?? fail('NPM_CHECK_FAILED', 'npm unavailable');
   }

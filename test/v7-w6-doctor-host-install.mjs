@@ -581,7 +581,8 @@ try {
         chrome: { profiles: 1, installed: false, enabled: false },
       },
     }), { deps: { platform: 'win32' } });
-    assert.equal(extMissingRep.layers[2].status, 'error');
+    assert.equal(extMissingRep.layers[2].status, 'warn');
+    assert.equal(extMissingRep.layers[2].healthy, false);
     assert.equal(extMissingRep.layers[2].code, 'EXT_NOT_INSTALLED');
     assert.equal(extMissingRep.layers[2].askDshPromptKey, 'doctorAskDshExt');
 

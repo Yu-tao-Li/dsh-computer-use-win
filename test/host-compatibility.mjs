@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';import {settingsMode,profileFiber,findOwnEntry,bridgeSupport,bridgeDiagnostics} from '../mcp/host-compat.mjs';
+import assert from 'node:assert/strict';import {settingsMode,profileFiber,findOwnEntry,bridgeSupport,bridgeDiagnostics,testedBridges,isTestedBridgeVersion} from '../mcp/host-compat.mjs';
 const fiber={},legacy={fiber},modern={fiber:{ctx:{fiber}}},other={fiber:{}};
 assert.equal(settingsMode({register(){}}),'namespace');assert.equal(settingsMode({configure(){}}),'entry');
 assert.equal(profileFiber(legacy),fiber);assert.equal(profileFiber(modern),fiber);
@@ -6,6 +6,12 @@ assert.equal(findOwnEntry([other,legacy],fiber),legacy);assert.equal(findOwnEntr
 fiber.entry=other;assert.equal(findOwnEntry([legacy,other],fiber),other);
 const support=bridgeSupport();assert.equal(typeof support.version,'string');assert.equal(typeof support.tested,'boolean');
 assert.ok(Array.isArray(support.peerMismatches));
+for(const ver of ['0.3.0-rc.2','0.3.0-rc.3','0.3.0-rc.4']){
+  assert.equal(testedBridges.has(ver),true,`testedBridges must include ${ver}`);
+  assert.equal(isTestedBridgeVersion(ver),true,`isTestedBridgeVersion(${ver}) must be true`);
+  assert.deepEqual(bridgeSupport(ver),{version:ver,tested:true,legacyApprovalUiUnverified:false,peerMismatches:[]});
+}
+assert.deepEqual(bridgeSupport('0.3.0-rc.99'),{version:'0.3.0-rc.99',tested:false,legacyApprovalUiUnverified:false,peerMismatches:[]});
 const connection={};
 const schemas={schemas:()=>[{name:'mcp__wincu__windows_computer_use_health'},{name:'mcp__other__health'}]};
 const connected={connectionStatusOf:handle=>{assert.equal(handle,connection);return {current:()=>({state:'connected',toolCount:1})}}};

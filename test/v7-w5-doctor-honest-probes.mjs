@@ -1387,6 +1387,49 @@ try {
     assert.equal(l2Reparse.secondaryFix, undefined, 'STORAGE_REPARSE_POINT_DENIED must never offer reset_storage_acl secondaryFix');
     assert.equal(l2Reparse.askDshPromptKey, 'doctorAskDshReparse', 'STORAGE_REPARSE_POINT_DENIED must use split doctorAskDshReparse prompt key');
 
+    // Owner-mismatch STORAGE_ACL_DENIED must NEVER attach reset_storage_acl (init-extension-storage.ps1 rejects it with WCU_ACL_RESET_OWNER_DENIED).
+    for (const locale of ['zh', 'en']) {
+      for (const [tag, extPipe] of [
+        ['structured_owner', {
+          enabled: true,
+          nativeHostIssue: 'acl-failed',
+          aclRuleHint: { kind: 'owner', target: 'root', principal: 'account SID', unresolvedSid: false },
+        }],
+        ['parsed_owner_sid', {
+          enabled: true,
+          listener: {
+            state: 'error',
+            reason: 'storage_untrusted',
+            errorCode: 'WCU_STORAGE_ACL_DENIED',
+            message: '[WCU-STORAGE-CHECK:ACL_OWNER] The plugin data folder must be owned by your account or local administrators. Check owner on root (S-1-5-21-100-200-300-1009 [account SID]). See README [WCU-ACL].',
+          },
+        }],
+        ['owner_text_without_sid', {
+          enabled: true,
+          listener: {
+            state: 'error',
+            reason: 'storage_untrusted',
+            errorCode: 'WCU_STORAGE_ACL_DENIED',
+            message: '[WCU-STORAGE-CHECK:ACL_OWNER] The plugin data folder must be owned by your account or local administrators. See README [WCU-ACL].',
+          },
+        }],
+      ]) {
+        const ownerRep = await runFourLayerDoctor({
+          desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },
+          extensionPipe: extPipe,
+          extensionConnection: { enabled: true, connected: false },
+          targetProbe: { activeTabs: 0 },
+        }, { locale });
+        const l2Owner = ownerRep.layers.find((l) => l.id === 'extension_pipe');
+        assert.equal(l2Owner.code, 'STORAGE_ACL_DENIED', `${tag}/${locale}: must remain STORAGE_ACL_DENIED`);
+        assert.equal(l2Owner.fix?.action, 'repair_native_host', `${tag}/${locale}: keep repair_native_host recheck action`);
+        assert.equal(l2Owner.secondaryFix, undefined, `${tag}/${locale}: owner mismatch must NEVER offer reset_storage_acl`);
+        assert.equal(l2Owner.askDshPromptKey, 'doctorAskDshAcl');
+        assert.doesNotMatch(l2Owner.detail, /Click "Reset folder permissions"|点击「重设数据目录权限」/, `${tag}/${locale}: owner mismatch detail must not instruct clicking reset button`);
+        assert.match(l2Owner.detail, locale === 'zh' ? /所有者|归属/ : /owned by|owner/i, `${tag}/${locale}: keep sanitized owner explanation`);
+      }
+    }
+
     // 10b. createDoctorHttpHandler rejects path-bearing fields (root/path/dir/target -> 400 INVALID_BODY)
     //      and forwards confirmed boolean accurately to reset_storage_acl handler.
     const receivedConfirmed = [];
@@ -2086,22 +2129,128 @@ try {
       assertCleanCopy(staleCleared, `StaleCleared-${locale}`);
     }
 
-    // 11j. Independent dual faults NEVER swallowed & L1 NEVER derives L2-L4 blocking
+    // 11j. Independent dual faults NEVER swallowed, L2 blocking guides EXT_NOT_INSTALLED, & L1 NEVER derives L2-L4 blocking
     {
-      const dualFaultRep = await runDoc({
+      // L2 STORAGE_ACL_DENIED + L3 EXT_NOT_INSTALLED + L4 TARGET_PROBE_TIMEOUT:
+      // L3 preserves its own EXT_NOT_INSTALLED code/status/summary while hiding the non-functional open_extension_guide fix under hostIssue.
+      const aclExtMissingRep = await runDoc({
         desktopBackend: okDesktop,
         extensionPipe: { enabled: true, nativeHostIssue: 'acl-failed' },
         extensionConnection: { enabled: true, connected: false, extensionInstalled: false },
         targetProbe: { activeTabs: 1, probeTimedOut: true },
       }, 'zh');
-      assert.equal(dualFaultRep.layers[1].code, 'STORAGE_ACL_DENIED');
-      assert.equal(dualFaultRep.layers[1].askDshPromptKey, 'doctorAskDshAcl');
-      assert.equal(dualFaultRep.layers[2].code, 'EXT_NOT_INSTALLED');
-      assert.equal(dualFaultRep.layers[2].fix?.action, 'open_extension_guide');
-      assert.equal(dualFaultRep.layers[2].askDshPromptKey, 'doctorAskDshExt');
-      assert.equal(dualFaultRep.layers[3].code, 'TARGET_PROBE_TIMEOUT');
-      assert.equal(dualFaultRep.layers[3].fix?.action, 'probe_target_page');
-      assert.equal(dualFaultRep.layers[3].askDshPromptKey, 'doctorAskDshTab');
+      assert.equal(aclExtMissingRep.layers[1].code, 'STORAGE_ACL_DENIED');
+      assert.equal(aclExtMissingRep.layers[1].askDshPromptKey, 'doctorAskDshAcl');
+      assert.equal(aclExtMissingRep.layers[2].code, 'EXT_NOT_INSTALLED');
+      assert.equal(aclExtMissingRep.layers[2].status, 'warn');
+      assert.equal(aclExtMissingRep.layers[2].healthy, false);
+      assert.equal(aclExtMissingRep.layers[2].summary, '尚未安装浏览器扩展');
+      assert.equal(aclExtMissingRep.layers[2].fix, null, 'L2 blocking must suppress open_extension_guide on EXT_NOT_INSTALLED');
+      assert.equal(aclExtMissingRep.layers[2].askDshPromptKey, 'doctorAskDshExtBlockedAcl');
+      assert.equal(aclExtMissingRep.layers[3].code, 'TARGET_PROBE_TIMEOUT');
+      assert.equal(aclExtMissingRep.layers[3].fix?.action, 'probe_target_page');
+      assert.equal(aclExtMissingRep.layers[3].askDshPromptKey, 'doctorAskDshTab');
+      assertCleanCopy(aclExtMissingRep, 'AclExtMissingDual');
+
+      // Independent L3 EXT_DISABLED dual fault is never swallowed by L2 ACL error
+      const disabledDualRep = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: { enabled: true, nativeHostIssue: 'acl-failed' },
+        extensionConnection: { enabled: true, connected: false, extensionDisabled: true },
+        targetProbe: { activeTabs: 1, probeTimedOut: true },
+      }, 'zh');
+      assert.equal(disabledDualRep.layers[1].code, 'STORAGE_ACL_DENIED');
+      assert.equal(disabledDualRep.layers[2].code, 'EXT_DISABLED');
+      assert.equal(disabledDualRep.layers[2].fix?.action, 'open_extension_guide');
+      assert.equal(disabledDualRep.layers[2].askDshPromptKey, 'doctorAskDshExt');
+      assert.equal(disabledDualRep.layers[3].code, 'TARGET_PROBE_TIMEOUT');
+      assertCleanCopy(disabledDualRep, 'AclExtDisabledDual');
+
+      // EXT_NOT_INSTALLED across L2 healthy / blocking / transitional and L4 idle / active (both zh & en)
+      for (const locale of ['zh', 'en']) {
+        const extMissingHealthyIdle = await runDoc({
+          desktopBackend: okDesktop,
+          extensionPipe: okPipe,
+          extensionConnection: { enabled: true, connected: false, extensionInstalled: false },
+          targetProbe: { activeTabs: 0, browserTaskActive: false },
+        }, locale);
+        assert.equal(extMissingHealthyIdle.layers[2].code, 'EXT_NOT_INSTALLED');
+        assert.equal(extMissingHealthyIdle.layers[2].status, 'warn');
+        assert.equal(extMissingHealthyIdle.layers[2].healthy, false);
+        assert.equal(extMissingHealthyIdle.layers[2].fix?.action, 'open_extension_guide');
+        assert.equal(extMissingHealthyIdle.layers[2].askDshPromptKey, 'doctorAskDshExt');
+        assert.equal(extMissingHealthyIdle.layers[3].code, 'NO_ACTIVE_TAB');
+        assert.equal(extMissingHealthyIdle.layers[3].status, 'ok');
+        assert.equal(extMissingHealthyIdle.layers[3].healthy, true);
+        assert.equal(extMissingHealthyIdle.layers[3].idle, true);
+        assert.equal(extMissingHealthyIdle.layers[3].fix, null);
+        assert.equal(extMissingHealthyIdle.layers[3].askDshPromptKey, undefined);
+        assert.match(extMissingHealthyIdle.layers[3].detail, locale === 'zh' ? /第 3 项安装并连接/ : /Step 3/);
+        assert.equal(extMissingHealthyIdle.overall, 'warn');
+        assertCleanCopy(extMissingHealthyIdle, `ExtNotInstalledIdle-${locale}`);
+
+        const extMissingActive = await runDoc({
+          desktopBackend: okDesktop,
+          extensionPipe: okPipe,
+          extensionConnection: { enabled: true, connected: false, extensionInstalled: false },
+          targetProbe: { activeTabs: 0, browserTaskActive: true },
+        }, locale);
+        assert.equal(extMissingActive.layers[3].code, 'NO_ACTIVE_TAB');
+        assert.equal(extMissingActive.layers[3].status, 'warn');
+        assert.equal(extMissingActive.layers[3].fix, null);
+        assert.equal(extMissingActive.layers[3].askDshPromptKey, 'doctorAskDshTabBlockedExt');
+        assert.match(extMissingActive.layers[3].detail, locale === 'zh' ? /第 3 项尚未安装浏览器扩展/ : /Step 3 is not installed/);
+        assertCleanCopy(extMissingActive, `ExtNotInstalledActive-${locale}`);
+
+        for (const [tag, pipeProbe, expL3Key] of [
+          ['ACL', { enabled: true, nativeHostIssue: 'acl-failed' }, 'doctorAskDshExtBlockedAcl'],
+          ['REPARSE', { enabled: true, nativeHostIssue: 'reparse-point' }, 'doctorAskDshExtBlockedReparse'],
+          ['PIPE', { enabled: true, secretReadable: false }, 'doctorAskDshExtBlockedPipe'],
+          ['STARTING', { enabled: true, listener: { state: 'starting' } }, undefined],
+        ]) {
+          const blockedMissing = await runDoc({
+            desktopBackend: okDesktop,
+            extensionPipe: pipeProbe,
+            extensionConnection: { enabled: true, connected: false, extensionInstalled: false },
+            targetProbe: { activeTabs: 0, browserTaskActive: true },
+          }, locale);
+          assert.equal(blockedMissing.layers[2].code, 'EXT_NOT_INSTALLED', `${locale}/${tag}`);
+          assert.equal(blockedMissing.layers[2].status, 'warn', `${locale}/${tag}`);
+          assert.equal(blockedMissing.layers[2].fix, null, `${locale}/${tag}: L2 blocking/starting hides open_extension_guide on EXT_NOT_INSTALLED`);
+          assert.equal(blockedMissing.layers[2].askDshPromptKey, expL3Key, `${locale}/${tag}`);
+          assertCleanCopy(blockedMissing, `ExtNotInstalled-${tag}-${locale}`);
+        }
+
+        // Layer 1 STORAGE_ACL_DENIED must never display ReparsePoint/junction copy (both zh & en)
+        for (const [aclTag, storageAcl] of [
+          ['generic_acl', { ok: false, status: 'error', code: 'STORAGE_ACL_DENIED', reparsePoint: false }],
+          ['allow_rule_acl', {
+            ok: false,
+            status: 'error',
+            code: 'STORAGE_ACL_DENIED',
+            reparsePoint: false,
+            ruleHint: { kind: 'allow_rule', ruleSource: 'inherited', target: 'root', principal: 'local group: CodexSandboxUsers', rights: 'ReadData' },
+          }],
+          ['owner_acl', {
+            ok: false,
+            status: 'error',
+            code: 'STORAGE_ACL_DENIED',
+            reparsePoint: false,
+            ruleHint: { kind: 'owner', target: 'root', principal: 'account SID' },
+          }],
+        ]) {
+          const l1AclRep = await runDoc({
+            desktopBackend: { ...okDesktop, storageAcl },
+            extensionPipe: okPipe,
+            extensionConnection: okExt,
+            targetProbe: okTab,
+          }, locale);
+          assert.equal(l1AclRep.layers[0].code, 'STORAGE_ACL_DENIED', `${aclTag}/${locale}`);
+          assert.equal(l1AclRep.layers[0].askDshPromptKey, 'doctorAskDshAcl', `${aclTag}/${locale}`);
+          assert.doesNotMatch(l1AclRep.layers[0].detail, /ReparsePoint|重解析点|目录联接|junction/i, `${aclTag}/${locale}: L1 STORAGE_ACL_DENIED must not show reparse-point copy`);
+          assertCleanCopy(l1AclRep, `L1Acl-${aclTag}-${locale}`);
+        }
+      }
 
       const l1NoCascade = await runDoc({
         desktopBackend: { ...okDesktop, bridgeState: 'disconnected' },
