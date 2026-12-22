@@ -114,14 +114,15 @@ app.whenReady().then(async()=>{
   assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-capabilities] input[role=switch]')].map(s=>s.id+':'+s.checked)"),['wincu-page-computerUseEnabled:true','wincu-page-browserEnabled:true','wincu-page-showComposerButton:true'],'Both capabilities and the independent chat button start enabled');
   assert.equal(await evaluate("!!document.getElementById('wincu-page-browserFirst')"),false,'Browser priority has no independent switch');
   assert.equal(await evaluate("document.querySelector('[data-wincu-show-composer]').getAttribute('aria-label')"),'在对话中显示操控按钮');
-  assert.deepEqual(await evaluate("(s=>[s.value,[...s.options].map(o=>o.value+':'+o.textContent)])(document.querySelector('[data-wincu-capabilities] select#wincu-page-chatControls'))"),['on',['on:记住上次','off:每次默认关']],'The per-chat switch is enabled by default');
-  assert.equal(await evaluate("!!document.querySelector('[data-wincu-capabilities] select#wincu-page-desktopEngine')"),false,'Default control engine row stays hidden until DSH Official CUA is available or selected');
-  // When desktopEngine is already 'official' (coexistence), the default control engine row appears cleanly aligned below the 2x2 grid.
+  assert.deepEqual(await evaluate("(s=>[s.value,[...s.options].map(o=>o.value+':'+o.textContent)])(document.querySelector('[data-wincu-capabilities] select#wincu-page-chatControls'))"),['on',['on:记住上次','off:始终关闭']],'The per-chat switch is enabled by default');
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-capabilities] [data-wincu-desktop-engine-row]')"),false,'Default control engine row stays hidden until DSH Official CUA is available or selected');
+  // When desktopEngine is already 'official' (coexistence), the default control engine segmented control appears cleanly aligned below the 2x2 grid.
   await evaluate("window.snapshot={...window.snapshot,revision:window.snapshot.revision+1,value:{...window.snapshot.value,desktopEngine:'official'}};for(const fn of window.listeners)fn();void 0");
-  await until("!!document.querySelector('[data-wincu-capabilities] select#wincu-page-desktopEngine')");
-  assert.ok(await evaluate("Math.abs(document.querySelector('[data-wincu-capabilities] select#wincu-page-desktopEngine').getBoundingClientRect().right-document.getElementById('wincu-page-browserEnabled').getBoundingClientRect().right)<=1"),'Coexistence default engine dropdown aligns with the right column of the 2x2 grid');
-  await evaluate("window.snapshot={...window.snapshot,revision:window.snapshot.revision+1,value:{...window.snapshot.value,desktopEngine:'wincu'}};for(const fn of window.listeners)fn();void 0");
-  await until("!document.querySelector('[data-wincu-capabilities] select#wincu-page-desktopEngine')");
+  await until("!!document.querySelector('[data-wincu-capabilities] #wincu-page-desktopEngine[role=radiogroup]')");
+  assert.deepEqual(await evaluate("([...document.querySelectorAll('#wincu-page-desktopEngine input[type=radio]')].map(r=>r.value+':'+r.checked))"),['wincu:false','official:true'],'Default control engine renders as a two-option segmented radiogroup');
+  assert.ok(await evaluate("Math.abs(document.querySelector('[data-wincu-capabilities] #wincu-page-desktopEngine').getBoundingClientRect().right-document.getElementById('wincu-page-browserEnabled').getBoundingClientRect().right)<=1"),'Coexistence default engine segment aligns with the right column of the 2x2 grid');
+  await evaluate("document.getElementById('wincu-page-desktopEngine-wincu').click()");
+  await until("window.snapshot.value.desktopEngine==='wincu' && !document.querySelector('[data-wincu-capabilities] [data-wincu-desktop-engine-row]')");
   assert.deepEqual(await evaluate("({presets:document.querySelectorAll('[data-wincu-presets]').length,presetButtons:document.querySelectorAll('[data-wincu-preset]').length,densityControls:document.querySelectorAll('[data-wincu-density]').length,hasDensityAttr:document.querySelector('[data-wincu-settings]').hasAttribute('data-density')})"),{presets:0,presetButtons:0,densityControls:0,hasDensityAttr:false},'Removed scene presets bar and density switch must not render');
   // Every card holds two settings to a row with no half-empty row, each
   // switch shares its line with its name, and no name or caption wraps.

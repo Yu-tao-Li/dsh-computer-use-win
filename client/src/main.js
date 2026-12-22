@@ -815,6 +815,7 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-nowrap{white-space:nowrap}
       [data-wincu-settings] .wcu-item-title .wcu-info{vertical-align:top;margin-left:2px}
       [data-wincu-settings] .wcu-hint{margin:6px 0 10px;font-size:12px;color:var(--wcu-subtle)}
+      [data-wincu-settings] .wcu-group-card>.wcu-hint:last-child{margin-bottom:0}
       [data-wincu-settings] .wcu-item-main .wcu-hint{margin:0}
       [data-wincu-settings] .wcu-art{flex:none;display:flex;align-items:center;justify-content:center;width:64px;height:40px;border-radius:var(--dsw-radius-sm,8px);background:color-mix(in srgb,var(--wcu-sunken) 88%,var(--wcu-control));border:.5px solid var(--wcu-art-edge);box-shadow:inset 0 1px 0 var(--wcu-art-hi);overflow:hidden;transition:border-color .18s,background .18s,opacity .15s;--wcu-desk:color-mix(in srgb,var(--wcu-accent) 13%,var(--wcu-control));--wcu-bar:color-mix(in srgb,var(--wcu-fg) 7%,var(--wcu-control));--wcu-ink:color-mix(in srgb,var(--wcu-fg) 16%,transparent);--wcu-ink-strong:color-mix(in srgb,var(--wcu-fg) 34%,transparent)}
       [data-wincu-settings] .wcu-art>svg{display:block;width:100%;height:100%}
@@ -1014,10 +1015,14 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-address button.wcu-small{height:24px;padding:0 8px;border-radius:var(--dsw-radius-sm,8px)}
       [data-wincu-settings] .wcu-region{border:.5px solid var(--wcu-card-edge);border-radius:14px;background:var(--wcu-card);box-shadow:var(--wcu-card-shadow);padding:9px 15px;margin-bottom:8px}
       [data-wincu-settings] .wcu-region-title{font-size:13.5px;font-weight:600;letter-spacing:-.01em;color:var(--wcu-fg)}
-      [data-wincu-settings] .wcu-work-extra{margin-top:10px;padding-top:9px;border-top:.5px solid var(--wcu-soft-line);display:flex;align-items:center;justify-content:space-between;gap:10px}
-      [data-wincu-settings] .wcu-work-extra>.wcu-item-title{font-size:13.5px;color:var(--wcu-fg)}
+      [data-wincu-settings] .wcu-work-extra{margin-top:10px;padding-top:9px;border-top:.5px solid var(--wcu-soft-line);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px}
+      [data-wincu-settings] .wcu-work-extra>.wcu-item-title,[data-wincu-settings] .wcu-work-extra-lead>.wcu-item-title{font-size:13.5px;color:var(--wcu-fg)}
+      [data-wincu-settings] .wcu-work-extra-lead{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 180px}
+      [data-wincu-settings] .wcu-work-extra-sub{margin:0;font-size:12px;line-height:1.45;color:var(--wcu-subtle)}
+      [data-wincu-settings] .wcu-work-extra>.wcu-segment{flex:none;margin-left:auto}
+      [data-wincu-settings] .wcu-work-extra>.wcu-segment label{padding:3px 11px;font-size:12.5px;line-height:19px}
       [data-wincu-settings] .wcu-work-extra>:is(select.wcu-control,.wcu-choice){width:auto;min-width:112px;min-height:28px;height:28px;padding:2px 8px;font-size:12.5px}
-      [data-wincu-settings] .wcu-work-extra:has(:is(input,select,.wcu-choice):disabled)>.wcu-item-title{opacity:.6}
+      [data-wincu-settings] .wcu-work-extra:has(:is(input,select,.wcu-choice):disabled)>:is(.wcu-item-title,.wcu-work-extra-lead){opacity:.6}
       [data-wincu-settings] .wcu-check-bar{padding:7px 15px;border-radius:14px}
       [data-wincu-settings] .wcu-doctor-head .wcu-doctor-summary{display:inline-flex;align-items:center;gap:6px}
       [data-wincu-settings] .wcu-state-dot{display:inline-grid;flex:none;place-items:center;width:10px;height:10px;color:var(--dsw-alias-state-idle-primary,var(--wcu-subtle))}
@@ -6797,13 +6802,20 @@ window.__ModuleLoader__.load({
                 title(t('chatDefaultLabel'),'chatDefaultHelp',{htmlFor:idPrefix+'-chatControls'}),
                 settingChoice({id:idPrefix+'-chatControls','data-wincu-chat-default':chatChoice,value:chatChoice,disabled:disabled||!supportsSetting('showChatControls'),onSelect:changeChat},
                   chatDefaultOptions.map(([value,label])=>[value,t(label),value==='hidden'||(value==='off'&&!supportsSetting('chatDefault'))]))))),
-          (officialCuaAvailable||view.desktopEngine==='official')&&h('div',{className:'wcu-field wcu-work-extra','data-wincu-desktop-engine-row':true},
-            title(t('desktopEngine'),'desktopEngineHint',{htmlFor:idPrefix+'-desktopEngine'}),
-            settingChoice({id:idPrefix+'-desktopEngine','data-wincu-desktop-engine':view.desktopEngine||'wincu',value:view.desktopEngine||'wincu',disabled:disabled||!supportsSetting('desktopEngine'),onSelect:desktopEngine=>commit({desktopEngine})},
-              [['wincu',t('composerEngineWincu')],
-              ['official',officialCuaAvailable?t('composerEngineOfficial'):`${t('composerEngineOfficial')} (${t('composerOfficialOffItem')})`]])),
+          (officialCuaAvailable||view.desktopEngine==='official')&&(()=>{
+            const engineValue=view.desktopEngine==='official'?'official':'wincu';
+            const engineDisabled=disabled||!supportsSetting('desktopEngine');
+            const officialLabel=officialCuaAvailable?t('composerEngineOfficial'):`${t('composerEngineOfficial')} (${t('composerOfficialOffItem')})`;
+            return h('div',{className:'wcu-field wcu-work-extra','data-wincu-desktop-engine-row':true},
+              h('div',{className:'wcu-work-extra-lead'},
+                title(t('desktopEngine'),'desktopEngineHint',{id:idPrefix+'-desktopEngine-label'}),
+                officialCuaAvailable&&h('p',{className:'wcu-work-extra-sub',id:idPrefix+'-desktopEngine-note','data-wincu-official-coexistence-note':true},t('desktopEngineCoexistenceNote'))),
+              h('div',{className:'wcu-segment',id:idPrefix+'-desktopEngine',role:'radiogroup','aria-labelledby':idPrefix+'-desktopEngine-label','aria-describedby':officialCuaAvailable?idPrefix+'-desktopEngine-note':undefined,'data-wincu-desktop-engine':engineValue},
+                ...[['wincu',t('composerEngineWincu')],['official',officialLabel]].map(([value,label])=>h('label',{key:value},
+                  h('input',{type:'radio',name:idPrefix+'-desktopEngine',id:idPrefix+'-desktopEngine-'+value,value,checked:engineValue===value,disabled:engineDisabled,onChange:()=>commit({desktopEngine:value})}),
+                  label))));
+          })(),
           legacyFollowGlobal&&h('p',{className:'wcu-hint','data-wincu-legacy-chat-controls-note':true},t('chatDefaultLegacyNote')),
-          officialCuaAvailable&&h('p',{className:'wcu-hint','data-wincu-official-coexistence-note':true},t('desktopEngineCoexistenceNote')),
           capabilityNote&&h('p',{className:'wcu-hint','data-wincu-both-disabled':true},t('bothDisabledNote')))),
         // 2. How DSH works, one row of two tiles: where it uses the desktop
         // (Low disruption, Foreground or a virtual machine) and which tools
