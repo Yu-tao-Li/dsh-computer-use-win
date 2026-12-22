@@ -26353,34 +26353,63 @@ export class BrowserLane {
   }
 
   // Temporarily suspend focus emulation around Page.captureScreenshot (chrome-devtools-mcp#3691)
-  // so background/offscreen tabs paint and return immediately, restoring Emulation.setFocusEmulationEnabled(true)
-  // unconditionally in finally. Bounded to at most 1 safe retry after a sensible wait (eliminates 350ms x 6 storm).
-  async capture(tab, params) {
+  // and restore Emulation.setFocusEmulationEnabled(true) unconditionally in finally.
+  // A non-painting background/offscreen tab (especially right after dialog dismissal or under
+  // software compositing on Chromium/Edge 159) can leave both the first request and a single 1s
+  // retry pending until a later overlapping capture wakes the compositor. Use bounded progressive
+  // backoff within a single 25s overall capture budget (painting tabs still finish on ask #1 in
+  // ~30-100ms; fullPage captures use a gentler schedule to avoid overlapping heavy renders).
+  async capture(tab, params, options = {}) {
     const focusSuspended = await this.send(tab, 'Emulation.setFocusEmulationEnabled', { enabled: false }, 1000)
       .then(() => true, () => false);
     try {
-      const retryWaitMs = params?.captureBeyondViewport ? 2000 : 1000;
-      const maxAsks = 2;
-      let answer = null, failure = null, inFlight = 0, wake = () => { };
+      const defaultDelays = params?.captureBeyondViewport
+        ? [2000, 3000, 4000]
+        : [500, 1000, 1500, 2000, 3000];
+      const retryDelays = Array.isArray(options?.retryDelays)
+        ? options.retryDelays.filter(ms => Number.isFinite(ms) && ms >= 0)
+        : defaultDelays;
+      const totalTimeoutMs = Number.isFinite(options?.totalTimeoutMs) && options.totalTimeoutMs > 0
+        ? options.totalTimeoutMs
+        : 25000;
+      const deadline = Date.now() + totalTimeoutMs;
+      const maxAsks = 1 + retryDelays.length;
+      let answer = null, failure = null, inFlight = 0, asksSent = 0, wake = () => { };
       const ask = () => {
+        const remainingMs = Math.max(1, Math.min(totalTimeoutMs, Math.ceil(deadline - Date.now())));
+        asksSent++;
         inFlight++;
-        void this.send(tab, 'Page.captureScreenshot', params, 25000)
-          .then(value => { answer ??= value; }, error => { failure ??= error; })
+        void this.send(tab, 'Page.captureScreenshot', params, remainingMs)
+          .then(value => { answer ??= value; }, error => {
+            if (!failure || /BROWSER_TIMEOUT/.test(String(failure?.message ?? ''))) failure = error;
+          })
           .finally(() => { inFlight--; wake(); });
       };
       ask();
-      for (let asked = 1; !answer && !(failure && !/BROWSER_TIMEOUT/.test(failure.message)); asked++) {
+      while (!answer && !(failure && !/BROWSER_TIMEOUT/.test(String(failure?.message ?? '')))) {
         const settled = new Promise(resolve => { wake = resolve; });
-        if (asked >= maxAsks || failure) {
+        const remainingBeforeWait = deadline - Date.now();
+        if (asksSent >= maxAsks || failure || remainingBeforeWait <= 0 || tab.closed || tab.browser?.cdp?.closed) {
           if (!inFlight) break;
           await settled;
           continue;
         }
-        await Promise.race([settled, sleep(retryWaitMs)]);
-        if (!answer && !failure) ask();
+        const waitMs = Math.min(retryDelays[asksSent - 1], remainingBeforeWait);
+        let timer;
+        const delayDone = new Promise(resolve => {
+          timer = setTimeout(resolve, waitMs);
+        });
+        try {
+          await Promise.race([settled, delayDone]);
+        } finally {
+          clearTimeout(timer);
+        }
+        if (!answer && !failure && Date.now() < deadline && !tab.closed && !tab.browser?.cdp?.closed) {
+          ask();
+        }
       }
       if (answer) return answer.data;
-      throw failure;
+      throw failure ?? new Error(`BROWSER_TIMEOUT: Page.captureScreenshot did not answer within ${totalTimeoutMs} ms`);
     } finally {
       if (focusSuspended && !tab.closed && !tab.browser?.cdp?.closed) {
         await this.send(tab, 'Emulation.setFocusEmulationEnabled', { enabled: true }, 1000).catch(() => { });

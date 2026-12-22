@@ -869,6 +869,152 @@ test('screenshot suspends/restores focus emulation, supports capped fullPage, sr
   assert.equal(cdpLog.some(c => c.method === 'DOM.scrollIntoViewIfNeeded'), false, 'already-visible element must skip scrollIntoViewIfNeeded');
 });
 
+test('capture progressive backoff rescues stalled background tabs within single deadline and aborts fast on non-timeout errors', async () => {
+  const lane = new BrowserLane({ env: { ...process.env, WCU_BROWSER_LANE: 'off' } });
+  const fakeB64 = Buffer.from('fake-png-data').toString('base64');
+
+  const makeMockTab = (onSend) => {
+    const browser = {
+      key: 'ext',
+      name: 'MockExt',
+      source: 'extension',
+      status: 'connected',
+      headless: false,
+      cdp: { closed: false, send: onSend },
+    };
+    const tab = lane.tabFor(browser, { targetId: `tgt-cap-${Math.random().toString(36).slice(2)}`, title: 'Bg', url: 'https://bg.test' });
+    tab.sessionId = 'sess-cap';
+    tab.mainFrameId = 'main';
+    tab.document = 'doc-cap';
+    tab.frames = new Map([['main', { id: 'main', parentId: null, sessionId: tab.sessionId, document: 'doc-cap', url: tab.url }]]);
+    return tab;
+  };
+
+  // (a) Background tab ignores asks #1-#3; ask #4 wakes the compositor and resolves ask #1
+  {
+    const emul = [];
+    const pendingResolvers = [];
+    const timeoutsSeen = [];
+    const tab = makeMockTab((method, params, _sid, timeoutMs) => {
+      if (method === 'Emulation.setFocusEmulationEnabled') {
+        emul.push(params.enabled);
+        return Promise.resolve({});
+      }
+      if (method === 'Page.captureScreenshot') {
+        timeoutsSeen.push(timeoutMs);
+        return new Promise(resolve => {
+          pendingResolvers.push(resolve);
+          if (pendingResolvers.length === 4) {
+            // Simulate Chromium answering the first queued capture when a later nudge wakes painting
+            pendingResolvers[0]({ data: fakeB64 });
+            for (let i = 1; i < pendingResolvers.length; i++) pendingResolvers[i]({ data: fakeB64 });
+          }
+        });
+      }
+      return Promise.resolve({});
+    });
+    const out = await lane.capture(tab, { format: 'png' }, { retryDelays: [15, 20, 25, 30, 35], totalTimeoutMs: 2000 });
+    assert.equal(out, fakeB64);
+    assert.equal(timeoutsSeen.length, 4, 'must reach ask #4 when asks #1-#3 stay stalled');
+    assert.ok(timeoutsSeen.every(t => t > 0 && t <= 2000), `all attempt timeouts must stay within overall budget: ${timeoutsSeen}`);
+    assert.ok(timeoutsSeen[3] <= timeoutsSeen[0], 'later retries must receive remaining budget, not a fresh full timeout');
+    assert.deepEqual(emul, [false, true], 'focus emulation must suspend once and restore once');
+  }
+
+  // (b) Permanently hung tab honors bounded overall totalTimeoutMs (never totalTimeoutMs + lastRetryOffset)
+  {
+    const emul = [];
+    const timeoutsSeen = [];
+    const tab = makeMockTab((method, params, _sid, timeoutMs) => {
+      if (method === 'Emulation.setFocusEmulationEnabled') {
+        emul.push(params.enabled);
+        return Promise.resolve({});
+      }
+      if (method === 'Page.captureScreenshot') {
+        timeoutsSeen.push(timeoutMs);
+        return new Promise((_resolve, reject) => {
+          setTimeout(() => reject(new Error(`BROWSER_TIMEOUT: Page.captureScreenshot did not answer within ${timeoutMs} ms`)), timeoutMs);
+        });
+      }
+      return Promise.resolve({});
+    });
+    const started = Date.now();
+    await assert.rejects(
+      () => lane.capture(tab, { format: 'png' }, { retryDelays: [20, 30, 40], totalTimeoutMs: 140 }),
+      /BROWSER_TIMEOUT/,
+    );
+    const elapsed = Date.now() - started;
+    assert.ok(timeoutsSeen.length >= 3, `expected progressive retries before deadline, got ${timeoutsSeen.length}`);
+    assert.ok(timeoutsSeen[timeoutsSeen.length - 1] < timeoutsSeen[0], `remaining budget must shrink on retries: ${timeoutsSeen}`);
+    assert.ok(elapsed < 400, `overall capture must stay bounded by totalTimeoutMs, took ${elapsed} ms`);
+    assert.deepEqual(emul, [false, true], 'focus emulation must restore even after timeout');
+  }
+
+  // (c) Non-timeout protocol error fails fast on ask #1 with zero retries
+  {
+    const emul = [];
+    let captureCalls = 0;
+    const tab = makeMockTab((method, params) => {
+      if (method === 'Emulation.setFocusEmulationEnabled') {
+        emul.push(params.enabled);
+        return Promise.resolve({});
+      }
+      if (method === 'Page.captureScreenshot') {
+        captureCalls++;
+        return Promise.reject(new Error('Page.captureScreenshot: Only screenshots from surface are allowed.'));
+      }
+      return Promise.resolve({});
+    });
+    await assert.rejects(
+      () => lane.capture(tab, { format: 'png' }, { retryDelays: [15, 20, 25], totalTimeoutMs: 1000 }),
+      /Only screenshots from surface are allowed/,
+    );
+    assert.equal(captureCalls, 1, 'non-timeout protocol error must not send overlapping retries');
+    assert.deepEqual(emul, [false, true], 'focus emulation must restore after protocol error');
+  }
+
+  // (d) Default captureBeyondViewport schedule uses gentler backoff than viewport capture
+  {
+    const fullPageIntervals = [];
+    let prevAt = 0;
+    const tab = makeMockTab((method) => {
+      if (method === 'Emulation.setFocusEmulationEnabled') return Promise.resolve({});
+      if (method === 'Page.captureScreenshot') {
+        const now = Date.now();
+        if (prevAt) fullPageIntervals.push(now - prevAt);
+        prevAt = now;
+        return fullPageIntervals.length >= 1
+          ? Promise.resolve({ data: fakeB64 })
+          : new Promise(() => {});
+      }
+      return Promise.resolve({});
+    });
+    const t0 = Date.now();
+    const out = await lane.capture(tab, { format: 'png', captureBeyondViewport: true }, { totalTimeoutMs: 5000 });
+    assert.equal(out, fakeB64);
+    assert.ok(Date.now() - t0 >= 1800, `fullPage default retry must wait ~2000ms before retry #1, waited ${Date.now() - t0}ms`);
+  }
+
+  // (e) Default viewport schedule nudges promptly (~500ms) rather than waiting for fullPage backoff
+  {
+    let calls = 0;
+    const tab = makeMockTab((method) => {
+      if (method === 'Emulation.setFocusEmulationEnabled') return Promise.resolve({});
+      if (method === 'Page.captureScreenshot') {
+        calls++;
+        return calls >= 2 ? Promise.resolve({ data: fakeB64 }) : new Promise(() => {});
+      }
+      return Promise.resolve({});
+    });
+    const t0 = Date.now();
+    const out = await lane.capture(tab, { format: 'png' }, { totalTimeoutMs: 5000 });
+    const elapsed = Date.now() - t0;
+    assert.equal(out, fakeB64);
+    assert.equal(calls, 2);
+    assert.ok(elapsed >= 400 && elapsed < 1500, `viewport default retry #1 must fire around ~500ms, took ${elapsed}ms`);
+  }
+});
+
 // ============================================================================
 // 11. W6A-01 BidiBrowserLane native contract integration (zero-divergence sync)
 // ============================================================================
