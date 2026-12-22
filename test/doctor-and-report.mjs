@@ -121,21 +121,25 @@ try {
   assert.equal(diagReport.layers[0].status, 'warn');
   assert.equal(diagReport.layers[0].code, 'UIPI_ELEVATED_WINDOWS');
   assert.equal(diagReport.layers[0].fix, null, 'Must never offer silent elevation fix');
+  assert.equal(diagReport.layers[0].askDshPromptKey, 'doctorAskDshUipi');
 
   assert.equal(diagReport.layers[1].status, 'error');
   assert.equal(diagReport.layers[1].code, 'PIPE_ACCESS_DENIED');
   assert.equal(diagReport.layers[1].facts.win32Error, 5);
   assert.equal(diagReport.layers[1].fix?.action, 'repair_native_host');
+  assert.equal(diagReport.layers[1].askDshPromptKey, 'doctorAskDshPipe');
 
   assert.equal(diagReport.layers[2].status, 'error');
   assert.equal(diagReport.layers[2].code, 'CUSTOM_PROFILE_UNREGISTERED');
   assert.equal(diagReport.layers[2].fix?.action, 'register_custom_browser');
+  assert.equal(diagReport.layers[2].askDshPromptKey, 'doctorAskDshExt');
   // Must not leak raw local filesystem path in facts.
   assert.equal(JSON.stringify(diagReport.layers[2].facts).includes('D:\\\\Portable'), false);
 
   assert.equal(diagReport.layers[3].status, 'error');
   assert.equal(diagReport.layers[3].code, 'MANAGED_BROWSER_STALE');
   assert.equal(diagReport.layers[3].fix?.action, 'evict_dead_browser');
+  assert.equal(diagReport.layers[3].askDshPromptKey, 'doctorAskDshTab');
 
   // 1c. Extension 0.1.2 legacy warn & protected page / privacy curtain warn.
   const warnReport = await runFourLayerDoctor({
@@ -246,6 +250,7 @@ try {
   });
   assert.equal(thrownReport.overall, 'error');
   assert.equal(thrownReport.layers[0].code, 'PROBE_FAILED');
+  assert.equal(thrownReport.layers[0].askDshPromptKey, 'doctorAskDshProbeFailed');
   assert.equal(thrownReport.layers[0].detail.includes('SecretUser'), false);
   assert.equal(thrownReport.layers[1].status, 'ok');
   assert.equal(thrownReport.layers[2].status, 'ok');
@@ -425,7 +430,9 @@ try {
       assert.equal(discActiveZh.layers[3].status, 'warn');
       assert.equal(discActiveZh.layers[3].healthy, false);
       assert.equal(discActiveZh.layers[3].idle, false);
-      assert.equal(discActiveZh.layers[3].fix?.action, 'probe_target_page');
+      assert.equal(discActiveZh.layers[3].fix, null, 'Non-idle L4 blocked by disconnected L3 hides probe_target_page');
+      assert.equal(discActiveZh.layers[3].askDshPromptKey, 'doctorAskDshTabBlockedExt');
+      assert.match(discActiveZh.layers[3].detail, /第 3 项/);
       assert.deepEqual(discActiveZh.summaryCounts, { ok: 2, warn: 2, error: 0 });
       assert.equal(discActiveZh.overall, 'warn');
 
@@ -435,6 +442,9 @@ try {
       assert.equal(connActiveEn.layers[3].healthy, false);
       assert.equal(connActiveEn.layers[3].idle, false);
       assert.equal(connActiveEn.layers[3].fix?.action, 'probe_target_page');
+      assert.equal(connActiveEn.layers[3].askDshPromptKey, 'doctorAskDshTab');
+      assert.match(connActiveEn.layers[3].detail, /Open a regular web page in the connected browser/);
+      assert.doesNotMatch(connActiveEn.layers[3].detail, /No task tab detected/i);
       assert.deepEqual(connActiveEn.summaryCounts, { ok: 3, warn: 1, error: 0 });
       assert.equal(connActiveEn.overall, 'warn');
     }

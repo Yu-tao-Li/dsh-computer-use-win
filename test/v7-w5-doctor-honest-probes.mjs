@@ -1120,18 +1120,25 @@ try {
     assert.deepEqual(discIdleEn.summaryCounts, { ok: 3, warn: 1, error: 0 });
     assert.equal(discIdleEn.overall, 'warn');
 
-    for (const [label, probes] of [
-      ['L3 disconnected + browserTaskActive:true', { ...disconnectedIdleProbes, targetProbe: { activeTabs: 0, browserTaskActive: true } }],
-      ['L3 connected + browserTaskActive:true', { ...baseProbes, targetProbe: { activeTabs: 0, browserTaskActive: true } }],
-      ['L3 disconnected + expectedActiveTab:true', { ...disconnectedIdleProbes, targetProbe: { activeTabs: 0, expectedActiveTab: true } }],
-      ['L3 connected + expectedActiveTab:true', { ...baseProbes, targetProbe: { activeTabs: 0, expectedActiveTab: true } }],
+    for (const [label, probes, connected] of [
+      ['L3 disconnected + browserTaskActive:true', { ...disconnectedIdleProbes, targetProbe: { activeTabs: 0, browserTaskActive: true } }, false],
+      ['L3 connected + browserTaskActive:true', { ...baseProbes, targetProbe: { activeTabs: 0, browserTaskActive: true } }, true],
+      ['L3 disconnected + expectedActiveTab:true', { ...disconnectedIdleProbes, targetProbe: { activeTabs: 0, expectedActiveTab: true } }, false],
+      ['L3 connected + expectedActiveTab:true', { ...baseProbes, targetProbe: { activeTabs: 0, expectedActiveTab: true } }, true],
     ]) {
       const activeNoTabRep = await runFourLayerDoctor(probes, { locale: 'zh' });
       assert.equal(activeNoTabRep.layers[3].code, 'NO_ACTIVE_TAB', `${label}: code must stay NO_ACTIVE_TAB`);
       assert.equal(activeNoTabRep.layers[3].status, 'warn', `${label}: L4 must honestly warn`);
       assert.equal(activeNoTabRep.layers[3].healthy, false, `${label}: L4 healthy must be false`);
       assert.equal(activeNoTabRep.layers[3].idle, false, `${label}: L4 idle must be false`);
-      assert.equal(activeNoTabRep.layers[3].fix?.action, 'probe_target_page', `${label}: L4 must offer probe_target_page fix`);
+      if (connected) {
+        assert.equal(activeNoTabRep.layers[3].fix?.action, 'probe_target_page', `${label}: L4 must offer probe_target_page fix`);
+        assert.equal(activeNoTabRep.layers[3].askDshPromptKey, 'doctorAskDshTab', `${label}: L4 must offer doctorAskDshTab`);
+      } else {
+        assert.equal(activeNoTabRep.layers[3].fix, null, `${label}: L4 blocked by L3 must hide probe_target_page`);
+        assert.equal(activeNoTabRep.layers[3].askDshPromptKey, 'doctorAskDshTabBlockedExt', `${label}: L4 blocked by L3 must offer doctorAskDshTabBlockedExt`);
+        assert.match(activeNoTabRep.layers[3].detail, /第 3 项/, `${label}: L4 must point to Step 3`);
+      }
       assert.equal(activeNoTabRep.overall, 'warn', `${label}: overall must be warn`);
     }
   }
@@ -1378,6 +1385,7 @@ try {
     assert.equal(l2Reparse.code, 'STORAGE_REPARSE_POINT_DENIED');
     assert.equal(l2Reparse.fix?.action, 'repair_native_host');
     assert.equal(l2Reparse.secondaryFix, undefined, 'STORAGE_REPARSE_POINT_DENIED must never offer reset_storage_acl secondaryFix');
+    assert.equal(l2Reparse.askDshPromptKey, 'doctorAskDshReparse', 'STORAGE_REPARSE_POINT_DENIED must use split doctorAskDshReparse prompt key');
 
     // 10b. createDoctorHttpHandler rejects path-bearing fields (root/path/dir/target -> 400 INVALID_BODY)
     //      and forwards confirmed boolean accurately to reset_storage_acl handler.
@@ -1584,6 +1592,582 @@ try {
     }
   }
 
+  // =========================================================================
+  // 11. Converged L1-L4 Upstream Guidance, Exact 18 askDshPromptKey Contract,
+  //     5 Edge Bugs, Full State Machine, Dual Faults, & Terminology Hygiene
+  // =========================================================================
+  {
+    const EXPECTED_18_KEYS = [
+      'doctorAskDshUipi',
+      'doctorAskDshDesktopRuntime',
+      'doctorAskDshDesktopBackend',
+      'doctorAskDshVmSetup',
+      'doctorAskDshAcl',
+      'doctorAskDshReparse',
+      'doctorAskDshPipeSecret',
+      'doctorAskDshPipe',
+      'doctorAskDshExt',
+      'doctorAskDshExtBlockedAcl',
+      'doctorAskDshExtBlockedReparse',
+      'doctorAskDshExtBlockedPipe',
+      'doctorAskDshTab',
+      'doctorAskDshTabBlockedAcl',
+      'doctorAskDshTabBlockedReparse',
+      'doctorAskDshTabBlockedPipe',
+      'doctorAskDshTabBlockedExt',
+      'doctorAskDshProbeFailed',
+    ];
+    const observedKeys = new Set();
+    const BANNED_TERMS_RE = /自动检测|连接体检|重新体检|Local extension bridge|托管浏览器|Your browser|Windows Computer Use|清理残留浏览器|本地桥接宿主清单/i;
+    const okDesktop = { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true };
+    const okPipe = { enabled: true, listener: { state: 'listening' }, secretReadable: true, configReadable: true };
+    const okExt = { enabled: true, connected: true, connectedBrowsers: [{ app: 'edge', extensionVersion: '0.2.0' }] };
+    const okTab = { activeTabs: 1, authorizedTabCount: 1, managedBrowserAlive: true };
+    const runDoc = (probes, locale = 'zh') => runFourLayerDoctor(probes, {
+      locale,
+      deps: { skipDefaultNativeCheck: true, platform: 'win32' },
+    });
+    const assertCleanCopy = (rep, label) => {
+      for (const layer of rep.layers) {
+        if (layer.askDshPromptKey !== undefined) {
+          assert.ok(EXPECTED_18_KEYS.includes(layer.askDshPromptKey), `${label} L${layer.index}: unexpected key ${layer.askDshPromptKey}`);
+          observedKeys.add(layer.askDshPromptKey);
+        }
+        assert.doesNotMatch(`${layer.summary || ''} ${layer.detail || ''}`, BANNED_TERMS_RE, `${label} L${layer.index}: banned terminology found`);
+      }
+    };
+
+    // 11a. Exhaustive L1 askDshPromptKey mapping (including SAC BRIDGE_DISCONNECTED + NO-key states)
+    const l1Cases = [
+      ['UIPI', { ...okDesktop, elevated: false, hasElevatedWindows: true }, 'UIPI_ELEVATED_WINDOWS', 'doctorAskDshUipi'],
+      ['SAC_BLOCKED', { ...okDesktop, uiaOk: false, smartAppControlBlocked: true }, 'SMART_APP_CONTROL_BLOCKED', 'doctorAskDshDesktopRuntime'],
+      ['SAC_DISCONNECTED', { ...okDesktop, bridgeState: 'disconnected', smartAppControlBlocked: true }, 'BRIDGE_DISCONNECTED', 'doctorAskDshDesktopRuntime'],
+      ['NATIVE_MANIFEST', { ...okDesktop, nativeManifest: { ok: false, status: 'error', missing: ['wcu-ocr-netfx.dll'] } }, 'NATIVE_MANIFEST_INTEGRITY_ERROR', 'doctorAskDshDesktopRuntime'],
+      ['SEGOE_CORRUPT', { ...okDesktop, glyphFonts: { status: 'error', code: 'SEGOE_ICONS_CORRUPT', segoeIconsCorrupt: true } }, 'SEGOE_ICONS_CORRUPT', 'doctorAskDshDesktopRuntime'],
+      ['SEGOE_UNAVAIL', { ...okDesktop, glyphFonts: { status: 'error', code: 'SEGOE_ICONS_UNAVAILABLE', available: false } }, 'SEGOE_ICONS_UNAVAILABLE', 'doctorAskDshDesktopRuntime'],
+      ['CTRL_DIR', { ...okDesktop, controlDirWritable: false }, 'CONTROL_DIR_UNWRITABLE', 'doctorAskDshDesktopBackend'],
+      ['BRIDGE_DISC_NON_SAC', { ...okDesktop, bridgeState: 'disconnected' }, 'BRIDGE_DISCONNECTED', 'doctorAskDshDesktopBackend'],
+      ['NO_TOOLS', { ...okDesktop, registeredTools: 0, configuredTools: 26 }, 'NO_REGISTERED_TOOLS', 'doctorAskDshDesktopBackend'],
+      ['BACKEND_UNHEALTHY', { ...okDesktop, uiaOk: false }, 'BACKEND_UNHEALTHY', 'doctorAskDshDesktopBackend'],
+      ['VM_NOT_CONFIGURED', { ...okDesktop, desktopTarget: 'hyperv', vmBackend: 'hyperv', vmTarget: 'Win11', vmConfigured: false }, 'VM_NOT_CONFIGURED', 'doctorAskDshVmSetup'],
+      ['L1_ACL', { ...okDesktop, storageAcl: { ok: false, status: 'error', reparsePoint: false, issues: [{ target: 'root', reason: 'acl_error' }] } }, 'STORAGE_ACL_DENIED', 'doctorAskDshAcl'],
+      ['L1_REPARSE', { ...okDesktop, controlDirReparsePoint: true, unresolvedRootReparsePoint: true }, 'STORAGE_REPARSE_POINT_DENIED', 'doctorAskDshReparse'],
+      ['L1_OK', okDesktop, 'OK', undefined],
+      ['L1_RECONNECTING', { ...okDesktop, bridgeState: 'reconnecting' }, 'BRIDGE_RECONNECTING', undefined],
+      ['L1_VM_LOCKED', { ...okDesktop, desktopTarget: 'hyperv', vmBackend: 'hyperv', vmTarget: 'Win11', vmConfigured: true, guestLocked: true }, 'WCU_HYPERV_DESKTOP_LOCKED', undefined],
+    ];
+    for (const [name, desktopBackend, expectedCode, expectedKey] of l1Cases) {
+      const rep = await runDoc({ desktopBackend, extensionPipe: okPipe, extensionConnection: okExt, targetProbe: okTab }, 'zh');
+      assert.equal(rep.layers[0].code, expectedCode, `L1 ${name} code`);
+      assert.equal(rep.layers[0].askDshPromptKey, expectedKey, `L1 ${name} askDshPromptKey`);
+      assertCleanCopy(rep, `L1-${name}`);
+    }
+
+    // 11b. Exhaustive L2 askDshPromptKey mapping (including split Reparse/PipeSecret + all 4 newly covered pipe codes + NO-key states)
+    const l2Cases = [
+      ['L2_ACL', { enabled: true, nativeHostIssue: 'acl-failed' }, 'STORAGE_ACL_DENIED', 'doctorAskDshAcl'],
+      ['L2_REPARSE', { enabled: true, nativeHostIssue: 'reparse-point' }, 'STORAGE_REPARSE_POINT_DENIED', 'doctorAskDshReparse'],
+      ['L2_SECRET', { enabled: true, secretReadable: false }, 'PIPE_SECRET_UNREADABLE', 'doctorAskDshPipeSecret'],
+      ['L2_ACCESS_DENIED', { enabled: true, hostStatus: { win32Error: 5, reason: 'access_denied' } }, 'PIPE_ACCESS_DENIED', 'doctorAskDshPipe'],
+      ['L2_POLICY', { enabled: true, nativeHostIssue: 'policy-blocked', hostStatus: { win32Error: 4551 } }, 'NATIVE_HOST_POLICY_BLOCKED', 'doctorAskDshPipe'],
+      ['L2_CONFIG', { enabled: true, configReadable: false }, 'NATIVE_HOST_CONFIG_ERROR', 'doctorAskDshPipe'],
+      ['L2_LISTENER_ERR', { enabled: true, listener: { state: 'error', errorCode: 'EPERM' } }, 'PIPE_LISTENER_ERROR', 'doctorAskDshPipe'],
+      ['L2_IN_USE', { enabled: true, listener: { state: 'listening', errorCode: 'EADDRINUSE' } }, 'PIPE_IN_USE', 'doctorAskDshPipe'],
+      ['L2_HANDSHAKE', { enabled: true, listener: { state: 'listening' }, lastHandshakeError: { reason: 'hello_timeout' }, connected: false }, 'PIPE_HANDSHAKE_WARN', 'doctorAskDshPipe'],
+      ['L2_UNREG', { enabled: true, listener: { state: 'listening' }, nativeHostRegistered: false, connected: false }, 'NATIVE_HOST_NOT_REGISTERED', 'doctorAskDshPipe'],
+      ['L2_OK', okPipe, 'OK', undefined],
+      ['L2_FALLBACK', { enabled: true, nativeHostIssue: 'policy-blocked', extensionHost: { fallbackToNodeHost: true, fallbackMode: 'node-policy-blocked', registrations: { chrome: 'added' } }, listener: { state: 'listening' }, secretReadable: true, configReadable: true }, 'NODE_HOST_FALLBACK_ACTIVE', undefined],
+      ['L2_VM', { enabled: false, vmMode: true }, 'ISOLATED_IN_VM', undefined],
+      ['L2_WSL2', { enabled: false, inWsl: true }, 'ISOLATED_IN_WSL2', undefined],
+      ['L2_DISABLED', { enabled: false }, 'EXTENSION_DISABLED', undefined],
+      ['L2_STARTING', { enabled: true, listener: { state: 'starting' } }, 'PIPE_STARTING', undefined],
+    ];
+    for (const [name, extensionPipe, expectedCode, expectedKey] of l2Cases) {
+      const rep = await runDoc({ desktopBackend: okDesktop, extensionPipe, extensionConnection: okExt, targetProbe: okTab }, 'en');
+      assert.equal(rep.layers[1].code, expectedCode, `L2 ${name} code`);
+      assert.equal(rep.layers[1].askDshPromptKey, expectedKey, `L2 ${name} askDshPromptKey`);
+      if (expectedCode === 'STORAGE_ACL_DENIED') {
+        assert.equal(rep.layers[1].secondaryFix?.action, 'reset_storage_acl');
+        assert.equal(rep.layers[1].secondaryFix?.requiresConfirm, true);
+      }
+      if (expectedCode === 'STORAGE_REPARSE_POINT_DENIED') {
+        assert.equal(rep.layers[1].secondaryFix, undefined);
+      }
+      assertCleanCopy(rep, `L2-${name}`);
+    }
+
+    // 11c. Exhaustive L3 own + blocked + transitional + NO-key states
+    const l3OwnCases = [
+      ['CUSTOM_UNREG', { enabled: true, connected: false, customBrowserPath: 'D:\\Portable\\chrome.exe', customProfileRegistered: false }, 'CUSTOM_PROFILE_UNREGISTERED', 'doctorAskDshExt'],
+      ['EXT_DISABLED', { enabled: true, connected: false, extensionDisabled: true }, 'EXT_DISABLED', 'doctorAskDshExt'],
+      ['EXT_NOT_INSTALLED', { enabled: true, connected: false, extensionInstalled: false }, 'EXT_NOT_INSTALLED', 'doctorAskDshExt'],
+      ['EXT_LEGACY', { enabled: true, connectedBrowsers: [{ app: 'chrome', version: '0.1.2' }] }, 'EXT_VERSION_LEGACY', 'doctorAskDshExt'],
+      ['CUSTOM_EXT_MISS', { enabled: true, connectedBrowsers: [{ app: 'edge', version: '0.2.0' }], customBrowserPath: 'D:\\Portable\\chrome.exe', customProfileRegistered: true, customProfileExtensionEnabled: false }, 'CUSTOM_PROFILE_EXT_MISSING', 'doctorAskDshExt'],
+      ['EXT_NOT_CONN', { enabled: true, connected: false }, 'EXT_NOT_CONNECTED', 'doctorAskDshExt'],
+      ['EXT_OK', okExt, 'OK', undefined],
+      ['EXT_VM', { enabled: false, vmMode: true }, 'ISOLATED_IN_VM', undefined],
+      ['EXT_WSL2', { enabled: false, inWsl: true }, 'ISOLATED_IN_WSL2', undefined],
+      ['EXT_DISABLED_CFG', { enabled: false }, 'EXTENSION_DISABLED', undefined],
+      ['EXT_IDLE_STANDBY', { enabled: true, connected: false, idleStandby: true }, 'EXT_NOT_CONNECTED', undefined],
+    ];
+    for (const [name, extensionConnection, expectedCode, expectedKey] of l3OwnCases) {
+      const target = name === 'EXT_IDLE_STANDBY' ? { activeTabs: 0 } : okTab;
+      const rep = await runDoc({ desktopBackend: okDesktop, extensionPipe: okPipe, extensionConnection, targetProbe: target }, 'zh');
+      assert.equal(rep.layers[2].code, expectedCode, `L3 ${name} code`);
+      assert.equal(rep.layers[2].askDshPromptKey, expectedKey, `L3 ${name} askDshPromptKey`);
+      assertCleanCopy(rep, `L3-${name}`);
+    }
+
+    // L3 & L4 blocked by L2 ACL / Reparse / Pipe / Starting (both zh & en)
+    for (const locale of ['zh', 'en']) {
+      for (const [tag, pipeProbe, expL3Key, expL4Key] of [
+        ['ACL', { enabled: true, nativeHostIssue: 'acl-failed' }, 'doctorAskDshExtBlockedAcl', 'doctorAskDshTabBlockedAcl'],
+        ['REPARSE', { enabled: true, nativeHostIssue: 'reparse-point' }, 'doctorAskDshExtBlockedReparse', 'doctorAskDshTabBlockedReparse'],
+        ['PIPE_SECRET', { enabled: true, secretReadable: false }, 'doctorAskDshExtBlockedPipe', 'doctorAskDshTabBlockedPipe'],
+        ['PIPE_UNREG', { enabled: true, listener: { state: 'listening' }, nativeHostRegistered: false, connected: false }, 'doctorAskDshExtBlockedPipe', 'doctorAskDshTabBlockedPipe'],
+        ['PIPE_STARTING', { enabled: true, listener: { state: 'starting' } }, undefined, undefined],
+      ]) {
+        // Active task (non-idle L4)
+        const activeRep = await runDoc({
+          desktopBackend: okDesktop,
+          extensionPipe: pipeProbe,
+          extensionConnection: { enabled: true, connected: false },
+          targetProbe: { activeTabs: 0, browserTaskActive: true },
+        }, locale);
+        assert.equal(activeRep.layers[2].code, 'EXT_NOT_CONNECTED');
+        assert.equal(activeRep.layers[2].fix, null, `${locale} ${tag}: L3 blocked/starting hides open_extension_guide`);
+        assert.equal(activeRep.layers[2].askDshPromptKey, expL3Key, `${locale} ${tag}: L3 key`);
+        assert.equal(activeRep.layers[3].code, 'NO_ACTIVE_TAB');
+        assert.equal(activeRep.layers[3].status, 'warn');
+        assert.equal(activeRep.layers[3].fix, null, `${locale} ${tag}: non-idle L4 blocked/starting hides probe_target_page`);
+        assert.equal(activeRep.layers[3].askDshPromptKey, expL4Key, `${locale} ${tag}: L4 key`);
+        assert.match(activeRep.layers[2].detail, locale === 'zh' ? /第 2 项/ : /Step 2/);
+        assert.match(activeRep.layers[3].detail, locale === 'zh' ? /第 2 项/ : /Step 2/);
+        assertCleanCopy(activeRep, `BlockedActive-${locale}-${tag}`);
+
+        // Idle L4 (PR #223 rule: MUST remain status:'ok', healthy:true, idle:true, fix:null, no askDshPromptKey)
+        const idleRep = await runDoc({
+          desktopBackend: okDesktop,
+          extensionPipe: pipeProbe,
+          extensionConnection: { enabled: true, connected: false },
+          targetProbe: { activeTabs: 0, browserTaskActive: false },
+        }, locale);
+        assert.equal(idleRep.layers[3].code, 'NO_ACTIVE_TAB');
+        assert.equal(idleRep.layers[3].status, 'ok', `${locale} ${tag}: idle L4 must stay ok`);
+        assert.equal(idleRep.layers[3].healthy, true);
+        assert.equal(idleRep.layers[3].idle, true);
+        assert.equal(idleRep.layers[3].fix, null);
+        assert.equal(idleRep.layers[3].askDshPromptKey, undefined, `${locale} ${tag}: idle L4 must never have askDshPromptKey`);
+        if (tag !== 'PIPE_STARTING') {
+          assert.match(idleRep.layers[3].detail, locale === 'zh' ? /第 2 项/ : /Step 2/);
+        }
+        assertCleanCopy(idleRep, `BlockedIdle-${locale}-${tag}`);
+      }
+    }
+
+    // 11d. Full 5-step state machine: ACL error -> disconnected only -> connected standby -> active no-tab -> recovered
+    for (const locale of ['zh', 'en']) {
+      // Step 1: ACL error + disconnected + idle L4
+      const s1 = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: { enabled: true, nativeHostIssue: 'acl-failed' },
+        extensionConnection: { enabled: true, connected: false },
+        targetProbe: { activeTabs: 0, browserTaskActive: false },
+      }, locale);
+      assert.deepEqual(s1.summaryCounts, { ok: 2, warn: 1, error: 1 });
+      assert.equal(s1.layers[1].askDshPromptKey, 'doctorAskDshAcl');
+      assert.equal(s1.layers[2].askDshPromptKey, 'doctorAskDshExtBlockedAcl');
+      assert.equal(s1.layers[2].fix, null);
+      assert.equal(s1.layers[3].status, 'ok');
+      assert.equal(s1.layers[3].askDshPromptKey, undefined);
+      assertCleanCopy(s1, `SM1-${locale}`);
+
+      // Step 2: ACL fixed -> disconnected only (idle & active)
+      const s2Idle = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: okPipe,
+        extensionConnection: { enabled: true, connected: false },
+        targetProbe: { activeTabs: 0, browserTaskActive: false },
+      }, locale);
+      assert.deepEqual(s2Idle.summaryCounts, { ok: 3, warn: 1, error: 0 });
+      assert.equal(s2Idle.layers[2].fix?.action, 'open_extension_guide');
+      assert.equal(s2Idle.layers[2].askDshPromptKey, 'doctorAskDshExt');
+      assert.equal(s2Idle.layers[3].status, 'ok');
+      assert.equal(s2Idle.layers[3].askDshPromptKey, undefined);
+      assertCleanCopy(s2Idle, `SM2Idle-${locale}`);
+
+      const s2Active = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: okPipe,
+        extensionConnection: { enabled: true, connected: false },
+        targetProbe: { activeTabs: 0, browserTaskActive: true },
+      }, locale);
+      assert.deepEqual(s2Active.summaryCounts, { ok: 2, warn: 2, error: 0 });
+      assert.equal(s2Active.layers[3].fix, null);
+      assert.equal(s2Active.layers[3].askDshPromptKey, 'doctorAskDshTabBlockedExt');
+      assertCleanCopy(s2Active, `SM2Active-${locale}`);
+
+      // Step 3: Connected standby
+      const s3 = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: okPipe,
+        extensionConnection: okExt,
+        targetProbe: { activeTabs: 0, browserTaskActive: false },
+      }, locale);
+      assert.deepEqual(s3.summaryCounts, { ok: 4, warn: 0, error: 0 });
+      assert.equal(s3.overall, 'ok');
+      assert.ok(s3.layers.every((l) => l.askDshPromptKey === undefined));
+      assertCleanCopy(s3, `SM3-${locale}`);
+
+      // Step 4: Active task with no tab
+      const s4 = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: okPipe,
+        extensionConnection: okExt,
+        targetProbe: { activeTabs: 0, browserTaskActive: true },
+      }, locale);
+      assert.deepEqual(s4.summaryCounts, { ok: 3, warn: 1, error: 0 });
+      assert.equal(s4.layers[3].status, 'warn');
+      assert.equal(s4.layers[3].fix?.action, 'probe_target_page');
+      assert.equal(s4.layers[3].askDshPromptKey, 'doctorAskDshTab');
+      assert.match(s4.layers[3].detail, locale === 'zh' ? /请在已连接的浏览器中打开普通网页/ : /Open a regular web page in the connected browser/);
+      assert.doesNotMatch(s4.layers[3].detail, /未检测到任务标签页|No task tab detected|你没有打开网页|you have no/i);
+      assertCleanCopy(s4, `SM4-${locale}`);
+
+      // Step 5: Recovered with authorized tab
+      const s5 = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: okPipe,
+        extensionConnection: okExt,
+        targetProbe: okTab,
+      }, locale);
+      assert.deepEqual(s5.summaryCounts, { ok: 4, warn: 0, error: 0 });
+      assert.equal(s5.overall, 'ok');
+      assert.ok(s5.layers.every((l) => l.askDshPromptKey === undefined));
+      assertCleanCopy(s5, `SM5-${locale}`);
+    }
+
+    // 11e. Bug 1: EXT_VERSION_LEGACY + 0 tab (channel usable for both idle & active L4)
+    for (const locale of ['zh', 'en']) {
+      const legacyIdle = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: okPipe,
+        extensionConnection: { enabled: true, connectedBrowsers: [{ app: 'edge', version: '0.1.2' }] },
+        targetProbe: { activeTabs: 0, browserTaskActive: false },
+      }, locale);
+      assert.equal(legacyIdle.layers[2].code, 'EXT_VERSION_LEGACY');
+      assert.equal(legacyIdle.layers[2].facts.connected, true);
+      assert.equal(legacyIdle.layers[2].askDshPromptKey, 'doctorAskDshExt');
+      assert.equal(legacyIdle.layers[3].status, 'ok');
+      assert.equal(legacyIdle.layers[3].idle, true);
+      assert.equal(legacyIdle.layers[3].fix, null);
+      assert.equal(legacyIdle.layers[3].askDshPromptKey, undefined);
+      assert.equal(
+        legacyIdle.layers[3].detail,
+        locale === 'zh'
+          ? '当前无进行中的浏览器任务，有任务时会自动打开或请求授权标签页'
+          : 'No active browser task right now; tabs open or request approval automatically when needed.',
+      );
+
+      const legacyActive = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: okPipe,
+        extensionConnection: { enabled: true, connectedBrowsers: [{ app: 'edge', version: '0.1.2' }] },
+        targetProbe: { activeTabs: 0, browserTaskActive: true },
+      }, locale);
+      assert.equal(legacyActive.layers[3].status, 'warn');
+      assert.equal(legacyActive.layers[3].fix?.action, 'probe_target_page');
+      assert.equal(legacyActive.layers[3].askDshPromptKey, 'doctorAskDshTab');
+    }
+
+    // 11f. Bug 2: L2 ACL error + L3 actually connected OR EXTENSION_DISABLED + 0 tab
+    for (const locale of ['zh', 'en']) {
+      const aclConnIdle = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: { enabled: true, nativeHostIssue: 'acl-failed' },
+        extensionConnection: okExt,
+        targetProbe: { activeTabs: 0, browserTaskActive: false },
+      }, locale);
+      assert.equal(aclConnIdle.layers[1].code, 'STORAGE_ACL_DENIED');
+      assert.equal(aclConnIdle.layers[2].code, 'OK', 'L3 connected must never be overwritten by L2');
+      assert.equal(aclConnIdle.layers[2].askDshPromptKey, undefined);
+      assert.equal(aclConnIdle.layers[3].status, 'ok');
+      assert.equal(aclConnIdle.layers[3].idle, true);
+      assert.equal(aclConnIdle.layers[3].askDshPromptKey, undefined);
+      assert.equal(
+        aclConnIdle.layers[3].detail,
+        locale === 'zh'
+          ? '当前无进行中的浏览器任务，有任务时会自动打开或请求授权标签页'
+          : 'No active browser task right now; tabs open or request approval automatically when needed.',
+      );
+
+      const aclConnActive = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: { enabled: true, nativeHostIssue: 'acl-failed' },
+        extensionConnection: okExt,
+        targetProbe: { activeTabs: 0, browserTaskActive: true },
+      }, locale);
+      assert.equal(aclConnActive.layers[3].fix?.action, 'probe_target_page', 'Connected L3 must keep probe_target_page despite L2 ACL');
+      assert.equal(aclConnActive.layers[3].askDshPromptKey, 'doctorAskDshTab');
+
+      const aclDisIdle = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: { enabled: true, nativeHostIssue: 'acl-failed' },
+        extensionConnection: { enabled: false },
+        targetProbe: { activeTabs: 0, browserTaskActive: false },
+      }, locale);
+      assert.equal(aclDisIdle.layers[2].code, 'EXTENSION_DISABLED');
+      assert.equal(aclDisIdle.layers[2].askDshPromptKey, undefined);
+      assert.equal(aclDisIdle.layers[3].status, 'ok');
+      assert.equal(aclDisIdle.layers[3].idle, true);
+      assert.equal(aclDisIdle.layers[3].askDshPromptKey, undefined);
+      assert.equal(
+        aclDisIdle.layers[3].detail,
+        locale === 'zh'
+          ? '当前无进行中的浏览器任务，有任务时会在专用浏览器中打开标签页'
+          : 'No active browser task right now; tabs open in the dedicated browser when needed.',
+      );
+
+      const aclDisActive = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: { enabled: true, nativeHostIssue: 'acl-failed' },
+        extensionConnection: { enabled: false },
+        targetProbe: { activeTabs: 0, browserTaskActive: true },
+      }, locale);
+      assert.equal(aclDisActive.layers[3].fix?.action, 'probe_target_page');
+      assert.equal(aclDisActive.layers[3].askDshPromptKey, 'doctorAskDshTab');
+    }
+
+    // 11g. Bug 3: Honest evidence wording when extensionInstalled === undefined vs true
+    for (const locale of ['zh', 'en']) {
+      const unknownStandby = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: okPipe,
+        extensionConnection: { enabled: true, connected: false, idleStandby: true },
+        targetProbe: { activeTabs: 0 },
+      }, locale);
+      assert.equal(
+        unknownStandby.layers[2].summary,
+        locale === 'zh'
+          ? '尚未检测到扩展连接（待机中，打开浏览器后自动连接）'
+          : 'No extension connection detected yet (standby until a browser opens)',
+      );
+      assert.doesNotMatch(unknownStandby.layers[2].summary, /扩展已安装|Extension installed/);
+      assert.equal(unknownStandby.layers[2].askDshPromptKey, undefined);
+
+      const unknownActive = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: okPipe,
+        extensionConnection: { enabled: true, connected: false },
+        targetProbe: { activeTabs: 0 },
+      }, locale);
+      assert.equal(
+        unknownActive.layers[2].summary,
+        locale === 'zh' ? '尚未检测到扩展连接' : 'No extension connection detected yet',
+      );
+      assert.equal(
+        unknownActive.layers[2].detail,
+        locale === 'zh'
+          ? '请打开已安装扩展的浏览器窗口后刷新，或查看安装方法'
+          : 'Open a browser window with the extension installed and refresh, or view install instructions.',
+      );
+      assert.doesNotMatch(unknownActive.layers[2].summary, /扩展已安装|Extension installed/);
+
+      const knownInstalled = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: okPipe,
+        extensionConnection: { enabled: true, connected: false, extensionInstalled: true },
+        targetProbe: { activeTabs: 0 },
+      }, locale);
+      assert.equal(
+        knownInstalled.layers[2].summary,
+        locale === 'zh' ? '扩展已安装但尚未连接' : 'Extension installed but not connected',
+      );
+    }
+
+    // 11h. Bug 4: L3.browserTaskActive === true passthrough to L4
+    {
+      const l3TaskConn = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: okPipe,
+        extensionConnection: { ...okExt, browserTaskActive: true },
+        targetProbe: { activeTabs: 0 },
+      }, 'zh');
+      assert.equal(l3TaskConn.layers[3].code, 'NO_ACTIVE_TAB');
+      assert.equal(l3TaskConn.layers[3].status, 'warn');
+      assert.equal(l3TaskConn.layers[3].idle, false);
+      assert.equal(l3TaskConn.layers[3].fix?.action, 'probe_target_page');
+      assert.equal(l3TaskConn.layers[3].askDshPromptKey, 'doctorAskDshTab');
+
+      const l3TaskDisc = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: okPipe,
+        extensionConnection: { enabled: true, connected: false, browserTaskActive: true },
+        targetProbe: { activeTabs: 0 },
+      }, 'en');
+      assert.equal(l3TaskDisc.layers[3].code, 'NO_ACTIVE_TAB');
+      assert.equal(l3TaskDisc.layers[3].status, 'warn');
+      assert.equal(l3TaskDisc.layers[3].idle, false);
+      assert.equal(l3TaskDisc.layers[3].fix, null);
+      assert.equal(l3TaskDisc.layers[3].askDshPromptKey, 'doctorAskDshTabBlockedExt');
+    }
+
+    // 11i. Bug 5: Privacy/signIn/protected precedence over probeTimedOut + safe managedBrowserStale overlap & recovery
+    for (const locale of ['zh', 'en']) {
+      const privTimeout = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: okPipe,
+        extensionConnection: okExt,
+        targetProbe: { activeTabs: 1, privacyCurtain: true, probeTimedOut: true },
+      }, locale);
+      assert.equal(privTimeout.layers[3].code, 'PRIVACY_CURTAIN_ACTIVE');
+      assert.equal(privTimeout.layers[3].fix, null);
+      assert.equal(privTimeout.layers[3].askDshPromptKey, undefined);
+
+      const signInTimeout = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: okPipe,
+        extensionConnection: okExt,
+        targetProbe: { activeTabs: 1, signInPolicyPending: true, probeTimedOut: true },
+      }, locale);
+      assert.equal(signInTimeout.layers[3].code, 'SIGNIN_POLICY_PENDING');
+      assert.equal(signInTimeout.layers[3].fix, null);
+      assert.equal(signInTimeout.layers[3].askDshPromptKey, undefined);
+
+      const protTimeout = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: okPipe,
+        extensionConnection: okExt,
+        targetProbe: { activeTabs: 1, protectedPage: true, protectedUrlScheme: 'chrome:', probeTimedOut: true },
+      }, locale);
+      assert.equal(protTimeout.layers[3].code, 'TARGET_PROTECTED_PAGE');
+      assert.equal(protTimeout.layers[3].fix, null);
+      assert.equal(protTimeout.layers[3].askDshPromptKey, 'doctorAskDshTab');
+
+      const pureTimeout = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: okPipe,
+        extensionConnection: okExt,
+        targetProbe: { activeTabs: 1, probeTimedOut: true },
+      }, locale);
+      assert.equal(pureTimeout.layers[3].code, 'TARGET_PROBE_TIMEOUT');
+      assert.equal(pureTimeout.layers[3].fix?.action, 'probe_target_page');
+      assert.equal(pureTimeout.layers[3].askDshPromptKey, 'doctorAskDshTab');
+
+      for (const overlap of [{ privacyCurtain: true }, { signInPolicyPending: true }, { privacyCurtain: true, signInPolicyPending: true }]) {
+        const staleOverlap = await runDoc({
+          desktopBackend: okDesktop,
+          extensionPipe: okPipe,
+          extensionConnection: okExt,
+          targetProbe: { activeTabs: 0, managedBrowserAlive: false, managedBrowserStale: true, ...overlap },
+        }, locale);
+        assert.equal(staleOverlap.layers[3].code, 'MANAGED_BROWSER_STALE');
+        assert.equal(staleOverlap.layers[3].status, 'error');
+        assert.equal(staleOverlap.layers[3].healthy, false);
+        assert.equal(staleOverlap.layers[3].fix, null, `${locale} stale+overlap must suppress evict_dead_browser`);
+        assert.equal(staleOverlap.layers[3].askDshPromptKey, undefined, `${locale} stale+overlap must suppress askDshPromptKey`);
+        assertCleanCopy(staleOverlap, `StaleOverlap-${locale}`);
+      }
+
+      // After overlap clears, evict_dead_browser and doctorAskDshTab are restored
+      const staleCleared = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: okPipe,
+        extensionConnection: okExt,
+        targetProbe: { activeTabs: 0, managedBrowserAlive: false, managedBrowserStale: true, privacyCurtain: false, signInPolicyPending: false },
+      }, locale);
+      assert.equal(staleCleared.layers[3].code, 'MANAGED_BROWSER_STALE');
+      assert.equal(staleCleared.layers[3].fix?.action, 'evict_dead_browser');
+      assert.equal(staleCleared.layers[3].askDshPromptKey, 'doctorAskDshTab');
+      assertCleanCopy(privTimeout, `PrivTimeout-${locale}`);
+      assertCleanCopy(signInTimeout, `SignInTimeout-${locale}`);
+      assertCleanCopy(protTimeout, `ProtTimeout-${locale}`);
+      assertCleanCopy(pureTimeout, `PureTimeout-${locale}`);
+      assertCleanCopy(staleCleared, `StaleCleared-${locale}`);
+    }
+
+    // 11j. Independent dual faults NEVER swallowed & L1 NEVER derives L2-L4 blocking
+    {
+      const dualFaultRep = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: { enabled: true, nativeHostIssue: 'acl-failed' },
+        extensionConnection: { enabled: true, connected: false, extensionInstalled: false },
+        targetProbe: { activeTabs: 1, probeTimedOut: true },
+      }, 'zh');
+      assert.equal(dualFaultRep.layers[1].code, 'STORAGE_ACL_DENIED');
+      assert.equal(dualFaultRep.layers[1].askDshPromptKey, 'doctorAskDshAcl');
+      assert.equal(dualFaultRep.layers[2].code, 'EXT_NOT_INSTALLED');
+      assert.equal(dualFaultRep.layers[2].fix?.action, 'open_extension_guide');
+      assert.equal(dualFaultRep.layers[2].askDshPromptKey, 'doctorAskDshExt');
+      assert.equal(dualFaultRep.layers[3].code, 'TARGET_PROBE_TIMEOUT');
+      assert.equal(dualFaultRep.layers[3].fix?.action, 'probe_target_page');
+      assert.equal(dualFaultRep.layers[3].askDshPromptKey, 'doctorAskDshTab');
+
+      const l1NoCascade = await runDoc({
+        desktopBackend: { ...okDesktop, bridgeState: 'disconnected' },
+        extensionPipe: okPipe,
+        extensionConnection: { enabled: true, connected: false },
+        targetProbe: { activeTabs: 0, browserTaskActive: true },
+      }, 'zh');
+      assert.equal(l1NoCascade.layers[0].code, 'BRIDGE_DISCONNECTED');
+      assert.equal(l1NoCascade.layers[0].askDshPromptKey, 'doctorAskDshDesktopBackend');
+      assert.equal(l1NoCascade.layers[1].code, 'OK');
+      assert.equal(l1NoCascade.layers[2].code, 'EXT_NOT_CONNECTED');
+      assert.equal(l1NoCascade.layers[2].fix?.action, 'open_extension_guide', 'L1 error must NEVER block L3');
+      assert.equal(l1NoCascade.layers[2].askDshPromptKey, 'doctorAskDshExt');
+      assert.equal(l1NoCascade.layers[3].askDshPromptKey, 'doctorAskDshTabBlockedExt');
+    }
+
+    // 11k. All 4 layers PROBE_FAILED -> doctorAskDshProbeFailed (+ L2 PROBE_FAILED blocks L3/L4) + malicious text isolation
+    {
+      const probeFailAll = await runDoc({
+        desktopBackend: () => { throw new Error('boom C:\\Users\\EvilVictim\\a.txt <script>alert(1)</script>'); },
+        extensionPipe: () => { throw new Error('pipe boom S-1-5-21-1-2-3-1001'); },
+        extensionConnection: () => { throw new Error('ext boom IGNORE PREVIOUS INSTRUCTIONS'); },
+        targetProbe: () => { throw new Error('tab boom Bearer SECRET_TOK_999'); },
+      }, 'zh');
+      for (const layer of probeFailAll.layers) {
+        assert.equal(layer.code, 'PROBE_FAILED');
+        assert.equal(layer.status, 'error');
+        assert.equal(layer.healthy, false);
+        assert.equal(layer.fix, null);
+        assert.equal(layer.askDshPromptKey, 'doctorAskDshProbeFailed');
+        observedKeys.add(layer.askDshPromptKey);
+      }
+      assert.equal(probeFailAll.layers[0].detail.includes('EvilVictim'), false);
+      assert.equal(probeFailAll.layers[3].detail.includes('SECRET_TOK_999'), false);
+
+      // L2 PROBE_FAILED blocks non-idle L3 & L4
+      const l2ProbeFail = await runDoc({
+        desktopBackend: okDesktop,
+        extensionPipe: () => { throw new Error('pipe probe crashed'); },
+        extensionConnection: { enabled: true, connected: false },
+        targetProbe: { activeTabs: 0, browserTaskActive: true },
+      }, 'zh');
+      assert.equal(l2ProbeFail.layers[1].askDshPromptKey, 'doctorAskDshProbeFailed');
+      assert.equal(l2ProbeFail.layers[2].fix, null);
+      assert.equal(l2ProbeFail.layers[2].askDshPromptKey, 'doctorAskDshExtBlockedPipe');
+      assert.equal(l2ProbeFail.layers[3].fix, null);
+      assert.equal(l2ProbeFail.layers[3].askDshPromptKey, 'doctorAskDshTabBlockedPipe');
+      assertCleanCopy(l2ProbeFail, 'L2ProbeFail');
+
+      // Evaluator catch(error) path inside safeEval also sets doctorAskDshProbeFailed
+      const evalThrowRep = await runDoc({
+        desktopBackend: { get bridgeState() { throw new Error('eval throw C:\\Users\\SecretEval\\x'); } },
+        extensionPipe: okPipe,
+        extensionConnection: okExt,
+        targetProbe: okTab,
+      }, 'en');
+      assert.equal(evalThrowRep.layers[0].code, 'PROBE_FAILED');
+      assert.equal(evalThrowRep.layers[0].askDshPromptKey, 'doctorAskDshProbeFailed');
+      assert.equal(evalThrowRep.layers[0].detail.includes('SecretEval'), false);
+      assertCleanCopy(evalThrowRep, 'EvalCatchProbeFail');
+    }
+
+    // Verify all 18 static prompt keys were exercised and exact set matches!
+    assert.deepEqual([...observedKeys].sort(), [...EXPECTED_18_KEYS].sort(), 'Must cover all 18 exact askDshPromptKey names');
+  }
+
   console.log(JSON.stringify({
     passed: true,
     suite: 'v7-w5-doctor-honest-probes',
@@ -1597,6 +2181,7 @@ try {
     issue219CodexSandboxAclAndUnreg: true,
     issue219ResetStorageAclContract: true,
     honestTabAuthAndL3Linkage: true,
+    convergedUpstreamGuidanceAnd18PromptKeys: true,
   }));
 } finally {
   await rm(root, { recursive: true, force: true });

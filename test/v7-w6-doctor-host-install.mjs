@@ -561,6 +561,7 @@ try {
     }), { deps: { platform: 'win32' } });
     assert.equal(customUnregRep.layers[2].code, 'CUSTOM_PROFILE_UNREGISTERED');
     assert.equal(customUnregRep.layers[2].fix?.action, 'register_custom_browser');
+    assert.equal(customUnregRep.layers[2].askDshPromptKey, 'doctorAskDshExt');
 
     // (2) EXT_DISABLED
     const extDisabledRep = await runFourLayerDoctor(makeHostProbes({
@@ -571,6 +572,7 @@ try {
     }), { deps: { platform: 'win32' } });
     assert.equal(extDisabledRep.layers[2].status, 'error');
     assert.equal(extDisabledRep.layers[2].code, 'EXT_DISABLED');
+    assert.equal(extDisabledRep.layers[2].askDshPromptKey, 'doctorAskDshExt');
 
     // (3) EXT_NOT_INSTALLED
     const extMissingRep = await runFourLayerDoctor(makeHostProbes({
@@ -581,6 +583,7 @@ try {
     }), { deps: { platform: 'win32' } });
     assert.equal(extMissingRep.layers[2].status, 'error');
     assert.equal(extMissingRep.layers[2].code, 'EXT_NOT_INSTALLED');
+    assert.equal(extMissingRep.layers[2].askDshPromptKey, 'doctorAskDshExt');
 
     // (4) CUSTOM_PROFILE_EXT_MISSING (connected via another browser, custom profile lacks enabled ext)
     const customExtMissRep = await runFourLayerDoctor(makeHostProbes({
@@ -596,6 +599,7 @@ try {
     }), { deps: { platform: 'win32' } });
     assert.equal(customExtMissRep.layers[2].status, 'warn');
     assert.equal(customExtMissRep.layers[2].code, 'CUSTOM_PROFILE_EXT_MISSING');
+    assert.equal(customExtMissRep.layers[2].askDshPromptKey, 'doctorAskDshExt');
 
     // 3d. Zero internal issue numbers (#92/#115/#145/#154/#159) in user-facing output + Win11 Smart App Control guidance
     const issueCheckReps = [
@@ -636,9 +640,15 @@ try {
       targetProbe: { activeTabs: 0 },
     }, { deps: { platform: 'win32' } });
     assert.equal(sacRep.layers[0].code, 'SMART_APP_CONTROL_BLOCKED');
+    assert.equal(sacRep.layers[0].askDshPromptKey, 'doctorAskDshDesktopRuntime');
     assert.match(sacRep.layers[0].summary + sacRep.layers[0].detail, /Smart App Control|智能应用控制/);
     assert.equal(sacRep.layers[1].code, 'NATIVE_HOST_POLICY_BLOCKED');
+    assert.equal(sacRep.layers[1].askDshPromptKey, 'doctorAskDshPipe');
     assert.match(sacRep.layers[1].summary + sacRep.layers[1].detail, /Smart App Control|智能应用控制/);
+    assert.equal(sacRep.layers[2].fix, null);
+    assert.equal(sacRep.layers[2].askDshPromptKey, 'doctorAskDshExtBlockedPipe');
+    assert.equal(sacRep.layers[3].status, 'ok');
+    assert.equal(sacRep.layers[3].askDshPromptKey, undefined);
 
     // 3e. WSL2: L2/L3 report ISOLATED_IN_WSL2 (never EXTENSION_DISABLED), and failed localAppData is NOT permanently cached as null!
     resetWslDoctorCacheForTest();

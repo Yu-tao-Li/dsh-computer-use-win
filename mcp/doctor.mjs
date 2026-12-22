@@ -1094,6 +1094,7 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
         : `必须使用私有 NTFS 目录（禁止在 ${layer1Acl.reparseTargets?.join(', ') || 'root'} 上使用重解析点/目录联接），详见 README [WCU-ACL]`,
       facts,
       fix: { action: 'restore_control_dir', labelKey: 'doctorRestoreControlDir' },
+      askDshPromptKey: layer1Acl.reparsePoint ? 'doctorAskDshReparse' : 'doctorAskDshAcl',
     };
   }
   if (!controlDirWritable) {
@@ -1110,6 +1111,7 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
         : '临时控制文件目录异常或权限受限，无法同步状态与隐私幕布',
       facts,
       fix: { action: 'restore_control_dir', labelKey: 'doctorRestoreControlDir' },
+      askDshPromptKey: 'doctorAskDshDesktopBackend',
     };
   }
   if (nativeManifest && nativeManifest.status === 'error') {
@@ -1137,6 +1139,7 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
         : `scripts/native/manifest.json 校验异常${problemList ? `（${problemList}）` : ''}；请重新安装或重建原生辅助 DLL`,
       facts,
       fix: { action: 'restart_bridge', labelKey: 'doctorRestartBridge' },
+      askDshPromptKey: 'doctorAskDshDesktopRuntime',
     };
   }
   if (glyphFonts && glyphFonts.status === 'error') {
@@ -1155,6 +1158,7 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
         : 'Windows 11 图标字体（SegoeIcons.ttf）损坏或不可读，且缺少 segmdl2.ttf 回退字体',
       facts,
       fix: null,
+      askDshPromptKey: 'doctorAskDshDesktopRuntime',
     };
   }
   if (smartAppControlBlocked && (bridgeState === 'disconnected' || bridgeState === 'error' || !uiaOk || !screenshotOk || raw.smartAppControlBlocked === true || raw.nativeDllBlocked === true)) {
@@ -1175,6 +1179,7 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
         : '检查 Windows 11 智能应用控制（Smart App Control）拦截记录，或使用已签名版本并在放行后重启桥接',
       facts,
       fix: { action: 'restart_bridge', labelKey: 'doctorRestartBridge' },
+      askDshPromptKey: 'doctorAskDshDesktopRuntime',
     };
   }
   if (bridgeState === 'disconnected' || bridgeState === 'error') {
@@ -1190,6 +1195,7 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
         : (isEn ? 'Desktop automation backend process is not ready.' : '桌面操控后端进程未就绪'),
       facts,
       fix: { action: 'restart_bridge', labelKey: 'doctorRestartBridge' },
+      askDshPromptKey: 'doctorAskDshDesktopBackend',
     };
   }
   if (registeredTools === 0 && (configuredTools === null || configuredTools > 0)) {
@@ -1205,6 +1211,7 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
         : '桥接已启动但工具注册数为 0，建议重连 MCP 桥接',
       facts,
       fix: { action: 'restart_bridge', labelKey: 'doctorRestartBridge' },
+      askDshPromptKey: 'doctorAskDshDesktopBackend',
     };
   }
   if (vmMode && guestLocked) {
@@ -1257,6 +1264,7 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
         : '在设置「桌面模式」中补全虚拟机目标并点击「配置连接」，或切换回少打扰模式',
       facts,
       fix: null,
+      askDshPromptKey: 'doctorAskDshVmSetup',
     };
   }
   if (!uiaOk || !screenshotOk) {
@@ -1270,6 +1278,7 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
       detail: `uiaOk=${uiaOk} · screenshotOk=${screenshotOk}`,
       facts,
       fix: { action: 'restart_bridge', labelKey: 'doctorRestartBridge' },
+      askDshPromptKey: 'doctorAskDshDesktopBackend',
     };
   }
   if (!elevated && hasElevatedWindows) {
@@ -1543,7 +1552,7 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
           : `已拒绝注册 com.dsh.computer_use。请将 DSH 数据目录置于私有 NTFS 目录中，禁止在 ${targetsLabel} 上使用目录联接或符号链接（R1 P2-4 / [WCU-ACL]）`,
         facts,
         fix: { action: 'repair_native_host', labelKey: 'doctorFixNativeHost' },
-        askDshPromptKey: 'doctorAskDshAcl',
+        askDshPromptKey: 'doctorAskDshReparse',
       };
     }
     const ruleHint = storageAcl.ruleHint ?? (parsedAclRuleHint?.kind !== 'reparse_point' ? parsedAclRuleHint : null);
@@ -1706,6 +1715,7 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
         : '本地连接密钥文件缺失或无权读取，请点击修复重新生成配置。',
       facts,
       fix: { action: 'repair_native_host', labelKey: 'doctorFixNativeHost' },
+      askDshPromptKey: 'doctorAskDshPipeSecret',
     };
   }
   if (!configReadable || hostReason === 'config_unreadable' || nativeHostIssue === 'launch-failed') {
@@ -1721,6 +1731,7 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
         : '本地连接配置文件不可读或启动失败，请点击修复重新注册。',
       facts,
       fix: { action: 'repair_native_host', labelKey: 'doctorFixNativeHost' },
+      askDshPromptKey: 'doctorAskDshPipe',
     };
   }
   if (listenerState === 'error') {
@@ -1736,6 +1747,7 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
         : (isEn ? 'The local connection service stopped unexpectedly.' : '本地连接服务异常退出。'),
       facts,
       fix: { action: 'repair_native_host', labelKey: 'doctorFixNativeHost' },
+      askDshPromptKey: 'doctorAskDshPipe',
     };
   }
   if (listenerErrorCode === 'EADDRINUSE' || hostErrorCode === 'EADDRINUSE') {
@@ -1778,6 +1790,7 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       detail: isEn ? `Handshake reason: ${lastHandshake.reason}` : `握手原因：${lastHandshake.reason}`,
       facts,
       fix: { action: 'repair_native_host', labelKey: 'doctorFixNativeHost' },
+      askDshPromptKey: 'doctorAskDshPipe',
     };
   }
 
@@ -1948,6 +1961,7 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
         : '检测到自定义浏览器路径尚未写入当前用户的 NativeMessagingHosts 注册项，点击一键注册即可修复',
       facts,
       fix: { action: 'register_custom_browser', labelKey: 'doctorRegisterCustom' },
+      askDshPromptKey: 'doctorAskDshExt',
     };
   }
   if (extensionDisabled) {
@@ -1963,6 +1977,7 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
         : '请在浏览器扩展页启用 Computer Use Win 浏览器连接扩展',
       facts,
       fix: { action: 'open_extension_guide', labelKey: 'doctorOpenExtGuide' },
+      askDshPromptKey: 'doctorAskDshExt',
     };
   }
   if (!isConnected && extensionInstalled === false) {
@@ -1978,6 +1993,7 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
         : '请按照安装方法添加 Chrome / Edge / Firefox 浏览器连接扩展',
       facts,
       fix: { action: 'open_extension_guide', labelKey: 'doctorOpenExtGuide' },
+      askDshPromptKey: 'doctorAskDshExt',
     };
   }
   if (isConnected) {
@@ -1998,6 +2014,7 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
           : `当前支持基础控制；更新至 ${minVersion} 可获得完整授权与侧栏同步，可查看更新方法`,
         facts,
         fix: { action: 'open_extension_guide', labelKey: 'doctorUpgradeExt' },
+        askDshPromptKey: 'doctorAskDshExt',
       };
     }
     if (hasCustomBrowserPath && !customProfileExtensionEnabled) {
@@ -2013,6 +2030,7 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
           : '请在自定义浏览器的扩展管理页面中启用 Computer Use Win 浏览器连接扩展',
         facts,
         fix: { action: 'open_extension_guide', labelKey: 'doctorOpenExtGuide' },
+        askDshPromptKey: 'doctorAskDshExt',
       };
     }
     const browserDesc = connectedBrowsers.length > 0
@@ -2047,6 +2065,25 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
     || context.browserEnabled === false
     || context.extensionDisabled === true;
   const isIdleStandby = (extensionChannelDisabled || raw.idleStandby === true) && noFaultFlags;
+  const hasInstallEvidence = extensionInstalled === true;
+  const summary = isIdleStandby
+    ? (hasInstallEvidence
+      ? (isEn ? 'Extension installed (standby until a browser opens)' : '扩展已安装（待机中，打开浏览器后自动连接）')
+      : (isEn ? 'No extension connection detected yet (standby until a browser opens)' : '尚未检测到扩展连接（待机中，打开浏览器后自动连接）'))
+    : (hasInstallEvidence
+      ? (isEn ? 'Extension installed but not connected' : '扩展已安装但尚未连接')
+      : (isEn ? 'No extension connection detected yet' : '尚未检测到扩展连接'));
+  const detail = isIdleStandby
+    ? (isEn
+      ? 'No browser task is active right now; open a browser window with the extension when needed.'
+      : '当前未开启浏览器任务，打开安装了扩展的浏览器窗口后将自动连接')
+    : (hasInstallEvidence
+      ? (isEn
+        ? 'Open a browser window with the extension installed and click "Recheck".'
+        : '请打开安装了扩展的浏览器窗口后重新检查')
+      : (isEn
+        ? 'Open a browser window with the extension installed and refresh, or view install instructions.'
+        : '请打开已安装扩展的浏览器窗口后刷新，或查看安装方法'));
   return {
     id: 'extension_connection',
     label,
@@ -2055,18 +2092,11 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
     healthy: isIdleStandby,
     idle: isIdleStandby,
     code: 'EXT_NOT_CONNECTED',
-    summary: isIdleStandby
-      ? (isEn ? 'Extension installed (standby until a browser opens)' : '扩展已安装（待机中，打开浏览器后自动连接）')
-      : (isEn ? 'Extension installed but not connected' : '扩展已安装但尚未连接'),
-    detail: isIdleStandby
-      ? (isEn
-        ? 'No browser task is active right now; open a browser window with the extension when needed.'
-        : '当前未开启浏览器任务，打开安装了扩展的浏览器窗口后将自动连接')
-      : (isEn
-        ? 'Open a browser window with the extension installed and click "Recheck".'
-        : '请打开安装了扩展的浏览器窗口后重新检查'),
+    summary,
+    detail,
     facts: { ...facts, idle: isIdleStandby },
     fix: { action: 'open_extension_guide', labelKey: 'doctorOpenExtGuide' },
+    ...(isIdleStandby ? {} : { askDshPromptKey: 'doctorAskDshExt' }),
   };
 }
 
@@ -2102,6 +2132,25 @@ function evaluateLayer4TargetProbe(raw, _redact, context = {}) {
   };
 
   if (managedBrowserStale || !managedBrowserAlive) {
+    const hasManualOrPolicyOverlap = privacyCurtain || signInPolicyPending;
+    let staleDetail;
+    if (privacyCurtain && signInPolicyPending) {
+      staleDetail = isEn
+        ? 'The dedicated browser connection is stale while manual takeover privacy curtain is active and sign-in settings are still applying. Finish takeover and wait for sign-in settings to finish, then refresh before clearing the stale connection.'
+        : '检测到专用浏览器连接已失效，但当前处于人工接管隐私幕布且登录隔离策略正在应用中。请先完成接管并等待登录设置生效后刷新，再清理失效的浏览器连接。';
+    } else if (privacyCurtain) {
+      staleDetail = isEn
+        ? 'The dedicated browser connection is stale while the privacy curtain is active for manual takeover. Finish manual takeover and refresh before clearing the stale connection.'
+        : '检测到专用浏览器连接已失效，但当前处于人工接管隐私幕布期间。请先完成人工接管后刷新，再清理失效的浏览器连接。';
+    } else if (signInPolicyPending) {
+      staleDetail = isEn
+        ? 'The dedicated browser connection is stale while sign-in isolation settings are still applying. Wait for sign-in settings to finish applying and refresh before clearing the stale connection.'
+        : '检测到专用浏览器连接已失效，但登录隔离策略正在应用中。请等待登录设置生效后刷新，再清理失效的浏览器连接。';
+    } else {
+      staleDetail = isEn
+        ? 'A stale connection from an exited dedicated browser remains cached. Clear stale browser connections to restore normal launches.'
+        : '检测到已退出专用浏览器的失效连接残留，清理失效的浏览器连接后即可恢复正常启动';
+    }
     return {
       id: 'target_probe',
       label,
@@ -2109,26 +2158,10 @@ function evaluateLayer4TargetProbe(raw, _redact, context = {}) {
       status: 'error',
       code: 'MANAGED_BROWSER_STALE',
       summary: isEn ? 'Dedicated browser connection is stale (browser exited)' : '专用浏览器连接已失效（进程已退出）',
-      detail: isEn
-        ? 'A stale connection from an exited dedicated browser remains cached. Clear stale browser connections to restore normal launches.'
-        : '检测到已退出专用浏览器的失效连接残留，清理失效的浏览器连接后即可恢复正常启动',
+      detail: staleDetail,
       facts,
-      fix: { action: 'evict_dead_browser', labelKey: 'doctorEvictDeadBrowser' },
-    };
-  }
-  if (probeTimedOut) {
-    return {
-      id: 'target_probe',
-      label,
-      index: 4,
-      status: 'error',
-      code: 'TARGET_PROBE_TIMEOUT',
-      summary: isEn ? 'Tab status check timed out' : '标签页状态检查超时',
-      detail: isEn
-        ? 'The active tab may be blocked by a dialog or unresponsive. Click "Recheck" after dismissing any popup.'
-        : '当前标签页可能被弹窗阻塞或失去响应，请关闭弹窗后重新检查',
-      facts,
-      fix: { action: 'probe_target_page', labelKey: 'doctorProbeTarget' },
+      fix: hasManualOrPolicyOverlap ? null : { action: 'evict_dead_browser', labelKey: 'doctorEvictDeadBrowser' },
+      ...(hasManualOrPolicyOverlap ? {} : { askDshPromptKey: 'doctorAskDshTab' }),
     };
   }
   if (privacyCurtain) {
@@ -2146,6 +2179,19 @@ function evaluateLayer4TargetProbe(raw, _redact, context = {}) {
       fix: null,
     };
   }
+  if (signInPolicyPending) {
+    return {
+      id: 'target_probe',
+      label,
+      index: 4,
+      status: 'warn',
+      code: 'SIGNIN_POLICY_PENDING',
+      summary: isEn ? 'Sign-in isolation policy applying' : '登录隔离策略正在应用中',
+      detail: isEn ? 'Normal page reads will resume once policy changes finish.' : '策略切换完成后将恢复正常读取',
+      facts,
+      fix: null,
+    };
+  }
   if (protectedPage) {
     return {
       id: 'target_probe',
@@ -2159,19 +2205,23 @@ function evaluateLayer4TargetProbe(raw, _redact, context = {}) {
         : `${protectedUrlScheme ?? '内部页'} 受浏览器安全限制无法操作，请切到普通网页标签`,
       facts,
       fix: null,
+      askDshPromptKey: 'doctorAskDshTab',
     };
   }
-  if (signInPolicyPending) {
+  if (probeTimedOut) {
     return {
       id: 'target_probe',
       label,
       index: 4,
-      status: 'warn',
-      code: 'SIGNIN_POLICY_PENDING',
-      summary: isEn ? 'Sign-in isolation policy applying' : '登录隔离策略正在应用中',
-      detail: isEn ? 'Normal page reads will resume once policy changes finish.' : '策略切换完成后将恢复正常读取',
+      status: 'error',
+      code: 'TARGET_PROBE_TIMEOUT',
+      summary: isEn ? 'Tab status check timed out' : '标签页状态检查超时',
+      detail: isEn
+        ? 'The active tab may be blocked by a dialog or unresponsive. Click "Recheck" after dismissing any popup.'
+        : '当前标签页可能被弹窗阻塞或失去响应，请关闭弹窗后重新检查',
       facts,
-      fix: null,
+      fix: { action: 'probe_target_page', labelKey: 'doctorProbeTarget' },
+      askDshPromptKey: 'doctorAskDshTab',
     };
   }
   if (activeTabs === 0) {
@@ -2194,15 +2244,11 @@ function evaluateLayer4TargetProbe(raw, _redact, context = {}) {
     }
     const isIdleNoTab =
       raw.browserTaskActive !== true
-      && raw.expectedActiveTab !== true;
-    const channelHealthy = context.browserChannelHealthy !== false;
-    const idleDetail = channelHealthy
-      ? (isEn
-        ? 'No active browser task right now; tabs open or request approval automatically when needed.'
-        : '当前无进行中的浏览器任务，有任务时会自动打开或请求授权标签页')
-      : (isEn
-        ? 'Waiting for a browser connection; tabs open or request approval automatically when needed.'
-        : '等待浏览器连接后，有任务时会自动打开或请求授权标签页');
+      && raw.expectedActiveTab !== true
+      && context.l3BrowserTaskActive !== true;
+    const idleDetail = isEn
+      ? 'No active browser task right now; tabs open or request approval automatically when needed.'
+      : '当前无进行中的浏览器任务，有任务时会自动打开或请求授权标签页';
     return {
       id: 'target_probe',
       label,
@@ -2215,10 +2261,11 @@ function evaluateLayer4TargetProbe(raw, _redact, context = {}) {
       detail: isIdleNoTab
         ? idleDetail
         : (isEn
-          ? 'Open a regular web page tab in the browser or let the task open a new tab, then click "Recheck".'
-          : '请在浏览器中打开普通网页标签页或由任务新建标签页后重新检查'),
+          ? 'Open a regular web page in the connected browser, allow the tab when prompted, and refresh.'
+          : '请在已连接的浏览器中打开普通网页，按提示允许操作该标签页，再刷新。'),
       facts: { ...facts, idle: isIdleNoTab },
       fix: isIdleNoTab ? null : { action: 'probe_target_page', labelKey: 'doctorProbeTarget' },
+      ...(isIdleNoTab ? {} : { askDshPromptKey: 'doctorAskDshTab' }),
     };
   }
 
@@ -2475,6 +2522,212 @@ export async function evaluateWsl2Doctor({
   };
 }
 
+const L2_BLOCKING_CODES = Object.freeze(new Set([
+  'STORAGE_ACL_DENIED',
+  'STORAGE_REPARSE_POINT_DENIED',
+  'PIPE_ACCESS_DENIED',
+  'NATIVE_HOST_POLICY_BLOCKED',
+  'PIPE_SECRET_UNREADABLE',
+  'NATIVE_HOST_CONFIG_ERROR',
+  'PIPE_LISTENER_ERROR',
+  'PIPE_IN_USE',
+  'PIPE_HANDSHAKE_WARN',
+  'NATIVE_HOST_NOT_REGISTERED',
+  'PROBE_FAILED',
+]));
+
+const L2_TRANSITIONAL_CODES = Object.freeze(new Set([
+  'PIPE_STARTING',
+]));
+
+function applyCrossLayerGuidance(layers, { isEn = false } = {}) {
+  const [layer1, layer2, layer3, layer4] = layers;
+
+  // Never let Layer 1 desktop permissions/backend derive blocking on Layers 2-4.
+  // Never mutate status, code, healthy, idle, summary, facts, or independent dual faults.
+  let nextLayer3 = layer3;
+  if (layer3 && layer3.code === 'EXT_NOT_CONNECTED' && layer3.idle !== true && !isDoctorLayerHealthy(layer3)) {
+    if (layer2 && L2_BLOCKING_CODES.has(layer2.code)) {
+      const askDshPromptKey = layer2.code === 'STORAGE_ACL_DENIED'
+        ? 'doctorAskDshExtBlockedAcl'
+        : (layer2.code === 'STORAGE_REPARSE_POINT_DENIED'
+          ? 'doctorAskDshExtBlockedReparse'
+          : 'doctorAskDshExtBlockedPipe');
+      let detail;
+      if (layer2.code === 'STORAGE_ACL_DENIED') {
+        detail = isEn
+          ? 'Extension connection may be affected by the data folder permission issue in Step 2. Resolve Step 2 first, then refresh.'
+          : '可能受第 2 项的数据目录权限问题影响，扩展暂时无法连接。请先处理第 2 项，再刷新。';
+      } else if (layer2.code === 'STORAGE_REPARSE_POINT_DENIED') {
+        detail = isEn
+          ? 'Extension connection may be affected by the folder reparse point (junction/symlink) restriction in Step 2. Resolve Step 2 first, then refresh.'
+          : '可能受第 2 项的目录重解析点（联接/符号链接）限制影响，扩展暂时无法连接。请先处理第 2 项，再刷新。';
+      } else if (layer2.code === 'PROBE_FAILED') {
+        detail = isEn
+          ? 'Step 2 local connection check failed, which may affect extension connection. Check Step 2 first, then refresh.'
+          : '第 2 项本地连接检查失败，扩展连接可能受影响。请先排查第 2 项，再刷新。';
+      } else {
+        detail = isEn
+          ? 'Extension connection may be affected by the local extension connection issue in Step 2. Resolve Step 2 first, then refresh.'
+          : '可能受第 2 项的扩展本地连接异常影响，扩展暂时无法连接。请先处理第 2 项，再刷新。';
+      }
+      nextLayer3 = {
+        ...layer3,
+        detail,
+        fix: null,
+        askDshPromptKey,
+      };
+    } else if (layer2 && L2_TRANSITIONAL_CODES.has(layer2.code)) {
+      const { askDshPromptKey: _dropped, ...restLayer3 } = layer3;
+      nextLayer3 = {
+        ...restLayer3,
+        detail: isEn
+          ? 'Step 2 local extension connection is still starting. Wait a moment and refresh.'
+          : '第 2 项扩展本地连接正在启动，请稍等片刻后刷新。',
+        fix: null,
+      };
+    } else {
+      nextLayer3 = {
+        ...layer3,
+        askDshPromptKey: 'doctorAskDshExt',
+      };
+    }
+  }
+
+  let nextLayer4 = layer4;
+  const l3Connected = nextLayer3?.facts?.connected === true;
+  const l3ChannelExempt =
+    nextLayer3?.code === 'EXTENSION_DISABLED'
+    || nextLayer3?.code === 'ISOLATED_IN_VM'
+    || nextLayer3?.code === 'ISOLATED_IN_WSL2';
+
+  if (layer4 && layer4.code === 'NO_ACTIVE_TAB' && layer4.idle === true) {
+    // PR #223 rule: idle Layer 4 always stays status:'ok', healthy:true, idle:true, fix:null, no askDshPromptKey.
+    const { askDshPromptKey: _dropped, ...restLayer4 } = layer4;
+    let idleDetail;
+    if (nextLayer3?.code === 'EXTENSION_DISABLED') {
+      idleDetail = isEn
+        ? 'No active browser task right now; tabs open in the dedicated browser when needed.'
+        : '当前无进行中的浏览器任务，有任务时会在专用浏览器中打开标签页';
+    } else if (l3Connected || nextLayer3?.code === 'ISOLATED_IN_VM' || nextLayer3?.code === 'ISOLATED_IN_WSL2') {
+      idleDetail = isEn
+        ? 'No active browser task right now; tabs open or request approval automatically when needed.'
+        : '当前无进行中的浏览器任务，有任务时会自动打开或请求授权标签页';
+    } else if (layer2 && L2_BLOCKING_CODES.has(layer2.code)) {
+      if (layer2.code === 'STORAGE_ACL_DENIED') {
+        idleDetail = isEn
+          ? 'Waiting for Step 2 folder permissions and a browser connection; tabs open or request approval automatically when needed.'
+          : '等待第 2 项目录权限恢复并连接浏览器后，有任务时会自动打开或请求授权标签页';
+      } else if (layer2.code === 'STORAGE_REPARSE_POINT_DENIED') {
+        idleDetail = isEn
+          ? 'Waiting for Step 2 reparse point issue recovery and a browser connection; tabs open or request approval automatically when needed.'
+          : '等待第 2 项目录重解析点问题恢复并连接浏览器后，有任务时会自动打开或请求授权标签页';
+      } else {
+        idleDetail = isEn
+          ? 'Waiting for Step 2 local connection recovery and a browser connection; tabs open or request approval automatically when needed.'
+          : '等待第 2 项本地连接恢复并连接浏览器后，有任务时会自动打开或请求授权标签页';
+      }
+    } else {
+      idleDetail = isEn
+        ? 'Waiting for a browser connection; tabs open or request approval automatically when needed.'
+        : '等待浏览器连接后，有任务时会自动打开或请求授权标签页';
+    }
+    nextLayer4 = {
+      ...restLayer4,
+      status: 'ok',
+      healthy: true,
+      idle: true,
+      detail: idleDetail,
+      fix: null,
+    };
+  } else if (layer4 && layer4.code === 'NO_ACTIVE_TAB' && layer4.idle !== true) {
+    if (!l3Connected && !l3ChannelExempt) {
+      if (layer2 && L2_BLOCKING_CODES.has(layer2.code)) {
+        const askDshPromptKey = layer2.code === 'STORAGE_ACL_DENIED'
+          ? 'doctorAskDshTabBlockedAcl'
+          : (layer2.code === 'STORAGE_REPARSE_POINT_DENIED'
+            ? 'doctorAskDshTabBlockedReparse'
+            : 'doctorAskDshTabBlockedPipe');
+        let detail;
+        if (layer2.code === 'STORAGE_ACL_DENIED') {
+          detail = isEn
+            ? 'Step 2 data folder permission check failed, so ready tabs cannot be confirmed yet. Resolve Step 2 first, then refresh.'
+            : '第 2 项的数据目录权限检查未通过，暂时无法确认可操作的标签页。请先处理第 2 项，再刷新查看。';
+        } else if (layer2.code === 'STORAGE_REPARSE_POINT_DENIED') {
+          detail = isEn
+            ? 'Step 2 reported a forbidden folder reparse point (junction/symlink), so ready tabs cannot be confirmed yet. Resolve Step 2 first, then refresh.'
+            : '第 2 项检测到禁止的目录重解析点（联接/符号链接），暂时无法确认可操作的标签页。请先处理第 2 项，再刷新查看。';
+        } else if (layer2.code === 'PROBE_FAILED') {
+          detail = isEn
+            ? 'Step 2 local connection check failed, so ready tabs cannot be confirmed yet. Check Step 2 first, then refresh.'
+            : '第 2 项本地连接检查失败，暂时无法确认可操作的标签页。请先排查第 2 项，再刷新查看。';
+        } else {
+          detail = isEn
+            ? 'Step 2 local extension connection has an issue, so ready tabs cannot be confirmed yet. Resolve Step 2 first, then refresh.'
+            : '第 2 项扩展本地连接异常，暂时无法确认可操作的标签页。请先处理第 2 项，再刷新查看。';
+        }
+        nextLayer4 = {
+          ...layer4,
+          detail,
+          fix: null,
+          askDshPromptKey,
+        };
+      } else if (layer2 && L2_TRANSITIONAL_CODES.has(layer2.code)) {
+        const { askDshPromptKey: _dropped, ...restLayer4 } = layer4;
+        nextLayer4 = {
+          ...restLayer4,
+          detail: isEn
+            ? 'Step 2 local extension connection is starting, so ready tabs cannot be confirmed yet. Wait a moment and refresh.'
+            : '第 2 项扩展本地连接正在启动，暂时无法确认可操作的标签页。请稍等片刻后刷新查看。',
+          fix: null,
+        };
+      } else {
+        let detail;
+        if (nextLayer3?.code === 'EXT_NOT_INSTALLED') {
+          detail = isEn
+            ? 'Ready tabs cannot be confirmed yet while the browser extension in Step 3 is not installed. Complete Step 3 first, then refresh.'
+            : '第 3 项尚未安装浏览器扩展，暂时无法确认可操作的标签页。请先完成第 3 项，再刷新查看。';
+        } else if (nextLayer3?.code === 'EXT_DISABLED') {
+          detail = isEn
+            ? 'Ready tabs cannot be confirmed yet while the browser extension in Step 3 is disabled. Enable the extension in Step 3 first, then refresh.'
+            : '第 3 项的浏览器扩展已停用，暂时无法确认可操作的标签页。请先在第 3 项启用扩展，再刷新查看。';
+        } else if (nextLayer3?.code === 'CUSTOM_PROFILE_UNREGISTERED') {
+          detail = isEn
+            ? 'Ready tabs cannot be confirmed yet while the custom browser host in Step 3 is not registered. Complete Step 3 first, then refresh.'
+            : '第 3 项的自定义浏览器宿主尚未注册，暂时无法确认可操作的标签页。请先完成第 3 项，再刷新查看。';
+        } else if (nextLayer3?.code === 'PROBE_FAILED') {
+          detail = isEn
+            ? 'Ready tabs cannot be confirmed yet while the Step 3 extension check failed. Check Step 3 first, then refresh.'
+            : '第 3 项扩展连接检查失败，暂时无法确认可操作的标签页。请先排查第 3 项，再刷新查看。';
+        } else {
+          detail = isEn
+            ? 'Ready tabs cannot be confirmed yet while the browser extension in Step 3 is not connected. Resolve Step 3 first, then refresh.'
+            : '第 3 项浏览器扩展尚未连接，暂时无法确认可操作的标签页。请先处理第 3 项，再刷新查看。';
+        }
+        nextLayer4 = {
+          ...layer4,
+          detail,
+          fix: null,
+          askDshPromptKey: 'doctorAskDshTabBlockedExt',
+        };
+      }
+    } else {
+      const dedicatedDetail = nextLayer3?.code === 'EXTENSION_DISABLED'
+        ? (isEn
+          ? 'Open a regular web page in the dedicated browser and refresh.'
+          : '请在专用浏览器中打开普通网页后刷新。')
+        : layer4.detail;
+      nextLayer4 = {
+        ...layer4,
+        detail: dedicatedDetail,
+        askDshPromptKey: 'doctorAskDshTab',
+      };
+    }
+  }
+
+  return [layer1, layer2, nextLayer3, nextLayer4];
+}
+
 export async function runFourLayerDoctor(
   probes = {},
   { now = Date.now, redact, env = process.env, deps = {}, fixHandlers = null, version = PLUGIN_VERSION, locale = 'zh' } = {},
@@ -2509,6 +2762,7 @@ export async function runFourLayerDoctor(
         detail: redactOneLine(resolved.error?.message ?? resolved.error, safeRedact, 200),
         facts: {},
         fix: null,
+        askDshPromptKey: 'doctorAskDshProbeFailed',
       });
     }
     try {
@@ -2525,6 +2779,7 @@ export async function runFourLayerDoctor(
         detail: redactOneLine(error?.message ?? error, safeRedact, 200),
         facts: {},
         fix: null,
+        askDshPromptKey: 'doctorAskDshProbeFailed',
       });
     }
   };
@@ -2696,7 +2951,8 @@ export async function runFourLayerDoctor(
   const hasActiveBrowserTask = Boolean(
     rawActiveTabs > 0
     || raw3?.data?.browserTaskActive === true
-    || raw4?.data?.browserTaskActive === true,
+    || raw4?.data?.browserTaskActive === true
+    || raw4?.data?.expectedActiveTab === true,
   );
   const browserEnabled =
     raw1?.data?.browserEnabled !== false
@@ -2704,7 +2960,7 @@ export async function runFourLayerDoctor(
     && raw3?.data?.browserEnabled !== false
     && raw4?.data?.browserEnabled !== false;
   const extensionDisabled = layer2?.code === 'EXTENSION_DISABLED';
-  const pipeHasIssue = Boolean(layer2 && !isDoctorLayerHealthy(layer2));
+  const pipeHasIssue = Boolean(layer2 && (L2_BLOCKING_CODES.has(layer2.code) || L2_TRANSITIONAL_CODES.has(layer2.code)));
   const layer3Context = {
     ...sharedContext,
     hasActiveBrowserTask,
@@ -2713,10 +2969,12 @@ export async function runFourLayerDoctor(
     extensionDisabled,
   };
   const layer3 = safeEval(3, 'extension_connection', raw3, evaluateLayer3ExtensionConnection, layer3Context);
-  const browserChannelHealthy = isDoctorLayerHealthy(layer2) && isDoctorLayerHealthy(layer3);
-  const layer4Context = { ...sharedContext, browserChannelHealthy };
+  const layer4Context = {
+    ...sharedContext,
+    l3BrowserTaskActive: raw3?.data?.browserTaskActive === true,
+  };
   const layer4 = safeEval(4, 'target_probe', raw4, evaluateLayer4TargetProbe, layer4Context);
-  const layers = [layer1, layer2, layer3, layer4];
+  const layers = applyCrossLayerGuidance([layer1, layer2, layer3, layer4], { isEn });
 
   const summaryCounts = { ok: 0, warn: 0, error: 0 };
   for (const layer of layers) {
@@ -2784,12 +3042,13 @@ const ENGLISH_CODE_SUMMARIES = Object.freeze({
   PIPE_IN_USE: 'Another DSH instance holds the extension connection',
   PIPE_STARTING: 'Local extension connection starting',
   PIPE_HANDSHAKE_WARN: 'Recent extension handshake failed',
+  NATIVE_HOST_NOT_REGISTERED: 'Browser bridge host not registered (com.dsh.computer_use)',
   CUSTOM_PROFILE_UNREGISTERED: 'Custom/portable browser Native Host unregistered',
   EXT_DISABLED: 'Browser extension disabled in browser',
   EXT_NOT_INSTALLED: 'Browser extension not installed',
   EXT_VERSION_LEGACY: 'Browser extension connected on legacy version',
   CUSTOM_PROFILE_EXT_MISSING: 'Extension not enabled in custom browser profile',
-  EXT_NOT_CONNECTED: 'Extension installed but not connected',
+  EXT_NOT_CONNECTED: 'Browser extension not connected',
   MANAGED_BROWSER_STALE: 'Dedicated browser connection stale (browser exited)',
   TARGET_PROBE_TIMEOUT: 'Tab status check timed out',
   PRIVACY_CURTAIN_ACTIVE: 'Privacy curtain active (awaiting manual takeover)',
