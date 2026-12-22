@@ -12,6 +12,14 @@
 
 
 
+### 每次发版同步准备
+
+- [ ] 用同一份候选包分别检查新装和升级。两位维护者按用户实际操作走一遍设置、授权、连接、故障恢复、更新与重启，核对浅色、深色、中英文和窄屏布局。记录未解决的问题与影响范围。
+- [ ] 对照上一个正式版的差异，同步准备 [官网](https://github.com/Yu-tao-Li/computeruse-win-site)、[中文 README](README.md)、[英文 README](README.en.md)、[Wiki](https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki)、相关使用文档、[更新日志](CHANGELOG.md) 和 GitHub Release 草稿。逐项核对入口名称、安装步骤、权限提示、截图和链接。无需改动的渠道也记录核对结果。
+- [ ] 分别核实主包与浏览器扩展的版本、商店状态、离线文件名和下载地址。发布前保留线上稳定版链接，候选内容留在草稿或分支。发布后从官网和 GitHub 实际打开安装入口，核对 npm 版本、标签和下载文件，再向问题报告人回复具体版本。
+
+## 插件商城上架参考
+
 调研自 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)
 （插件商城 [dshmarket](https://github.com/dsh-market/dsh-market) 的数据源）及其
 `contributing.md`，对照已上架插件（如 STARDUSTLC666/dsh-email、
