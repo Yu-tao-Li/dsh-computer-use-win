@@ -12,7 +12,7 @@ Choose **All / Essentials / On demand / Custom** in the tool-loading selector (s
 node test/measure-tool-context.mjs --write
 ```
 
-发版前 `node scripts/check-build.mjs --pack` 会强制校验 `docs/tool-context-sizes.json` 中的 `version` 与 `package.json` 一致。当前实测结果（`v0.7.0`–`v0.7.2` 保持一致，较早期基线累计缩减约 **30%+**）如下：
+发版前 `node scripts/check-build.mjs --pack` 会强制校验 `docs/tool-context-sizes.json` 中的 `version` 与 `package.json` 一致。当前实测结果（以下为 `v0.7.2` 实测值；工具数与 `tools/list` 大小与 `v0.7.0`–`v0.7.1` 一致，`desktopOnly` 初始化说明较 `v0.7.1` 增加 97 个 UTF-16 单元，较早期基线累计缩减约 **30%+**）如下：
 
 | 模式 / Mode | 工具数 / Tools | `tools/list` 字符 / UTF-16 | `instructions` 字符 / UTF-16 | 说明 / Notes |
 | --- | ---: | ---: | ---: | --- |
