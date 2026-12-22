@@ -12233,7 +12233,7 @@ export class BrowserLane {
       }
       return;
     }
-    if (method === 'Target.targetCrashed') { const tab = this.getBrowserTarget(browser, params.targetId); if (tab) tab.crashed = true; return; }
+    if (method === 'Target.targetCrashed') { const tab = this.getBrowserTarget(browser, params.targetId); if (tab) { tab.crashed = true; this.wakeCaptureWaiters(tab); } return; }
     if (method === 'Browser.downloadWillBegin') {
       const beginNow = Date.now();
       const browserTabs = [...this.tabs.values()].filter(item => item.browser === browser && !item.closed);
@@ -26081,7 +26081,6 @@ export class BrowserLane {
       (wantOverlay || Boolean(elemNode))
         ? this.collectVisiblePasswordRects(tab, { fullPage })
         : Promise.resolve([]),
-      indicator ? this.updateIndicator(tab, null, "globalThis.__dshStatus('capture');") : Promise.resolve(),
     ]);
     this.assertCaptureTarget(tab, captureTarget);
     const view = metrics.cssVisualViewport ?? metrics.visualViewport;
@@ -26143,19 +26142,15 @@ export class BrowserLane {
     let contentWidth = null;
     let contentHeight = null;
     if (fullPage && options?.clip && typeof options.clip === 'object') {
-      if (indicator) await this.updateIndicator(tab, null, "globalThis.__dshStatus('captured');").catch(() => {});
       fail('INVALID_ARGUMENTS', 'fullPage screenshot cannot be combined with clip');
     }
     if (rawGridCell && fullPage) {
-      if (indicator) await this.updateIndicator(tab, null, "globalThis.__dshStatus('captured');").catch(() => {});
       fail('INVALID_ARGUMENTS', 'fullPage screenshot cannot be combined with gridCell');
     }
     if (rawGridCell && options?.clip && typeof options.clip === 'object') {
-      if (indicator) await this.updateIndicator(tab, null, "globalThis.__dshStatus('captured');").catch(() => {});
       fail('INVALID_ARGUMENTS', 'clip cannot be combined with gridCell');
     }
     if (rawGridCell && rawGrid === 'coords') {
-      if (indicator) await this.updateIndicator(tab, null, "globalThis.__dshStatus('captured');").catch(() => {});
       fail('INVALID_ARGUMENTS', 'gridCell cannot be combined with grid "coords"; use clip with grid "coords" instead');
     }
     if (fullPage) {
@@ -26182,7 +26177,6 @@ export class BrowserLane {
         : null;
       clampedClip = cellRect ? clampClipRect(cellRect, { width: view.clientWidth, height: view.clientHeight }) : null;
       if (!clampedClip) {
-        if (indicator) await this.updateIndicator(tab, null, "globalThis.__dshStatus('captured');").catch(() => {});
         fail('INVALID_ARGUMENTS', `invalid gridCell '${rawGridCell}' for grid '${effectiveGrid}'`);
       }
       resolvedGridCell = rawGridCell;
@@ -26198,7 +26192,6 @@ export class BrowserLane {
     } else if (rawElementClip || (options?.clip && typeof options.clip === 'object')) {
       clampedClip = clampClipRect(rawElementClip ?? options.clip, { width: view.clientWidth, height: view.clientHeight });
       if (!clampedClip) {
-        if (indicator) await this.updateIndicator(tab, null, "globalThis.__dshStatus('captured');").catch(() => {});
         fail('INVALID_ARGUMENTS', 'screenshot clip must overlap the current viewport with width >= 4 and height >= 4');
       }
       cssScale = maxWidth ? Math.min(zoom, maxWidth / clampedClip.width) : zoom;
@@ -26213,8 +26206,18 @@ export class BrowserLane {
       cssScale = maxWidth ? Math.min(zoom, maxWidth / view.clientWidth) : zoom;
       captureClip = { x: view.pageX, y: view.pageY, width: view.clientWidth, height: view.clientHeight, scale: cssScale / ratio };
     }
+    this.assertCaptureTarget(tab, captureTarget);
     // DSH's pointer is hidden meanwhile: the image shows the page alone.
+    let indicatorHidden = false;
+    let nextLastCapture = null;
+    let nextPreferJpeg = null;
+    let screenshotResult;
     try {
+      if (indicator) {
+        indicatorHidden = true;
+        await this.updateIndicator(tab, null, "globalThis.__dshStatus('capture');");
+        this.assertCaptureTarget(tab, captureTarget);
+      }
       const shotOrigin = (() => {
         try { return new URL(tab.url || '').origin || String(tab.url || ''); } catch { return String(tab.url || ''); }
       })();
@@ -26283,7 +26286,7 @@ export class BrowserLane {
         );
         unchangedSinceLastCapture = exactUnchanged;
         frameHash = identity.frameHash;
-        tab.lastCapture = {
+        nextLastCapture = {
           document: tab.document ?? '',
           documentVersion: tab.documentVersion ?? null,
           url: tab.url ?? '',
@@ -26300,7 +26303,7 @@ export class BrowserLane {
         ? ` Map image pixels to page CSS coords: css = origin + img / cssScale (origin=(${originX},${originY}), cssScale=${scaleFmt}).`
         : '';
       if (options?.skipIfUnchanged === true && unchangedSinceLastCapture) {
-        return {
+        screenshotResult = {
           ok: true,
           unchangedSinceLastCapture: true,
           frameHash,
@@ -26317,63 +26320,80 @@ export class BrowserLane {
           height: pngHeight,
           note: `Frame is identical to the previous capture on this tab/document; duplicate base64 payload omitted (skipIfUnchanged).${coordHint}`,
         };
-      }
-      // W7R-12 + I5-R4: Adaptive native JPEG for high-entropy large non-cropped, non-annotated direct-CDP screenshots,
-      // memoizing tab._preferJpegCapture per (origin, fullPage) so subsequent shots skip the 2nd full capture.
-      let outBase64 = data;
-      let outMimeType = captureFormat === 'jpeg' ? 'image/jpeg' : 'image/png';
-      const jpegThreshold = fullPage ? 220 * 1024 : 260 * 1024;
-      if (captureFormat === 'png' && jpegEligible && imgBuf.length > jpegThreshold) {
-        this.assertCaptureTarget(tab, captureTarget);
-        try {
-          const jpegData = await this.capture(tab, {
-            format: 'jpeg',
-            quality: 80,
-            clip: captureClip,
-            ...(fullPage ? { captureBeyondViewport: true } : {}),
-          }, captureTarget);
+      } else {
+        // W7R-12 + I5-R4: Adaptive native JPEG for high-entropy large non-cropped, non-annotated direct-CDP screenshots,
+        // memoizing tab._preferJpegCapture per (origin, fullPage) so subsequent shots skip the 2nd full capture.
+        let outBase64 = data;
+        let outMimeType = captureFormat === 'jpeg' ? 'image/jpeg' : 'image/png';
+        const jpegThreshold = fullPage ? 220 * 1024 : 260 * 1024;
+        if (captureFormat === 'png' && jpegEligible && imgBuf.length > jpegThreshold) {
           this.assertCaptureTarget(tab, captureTarget);
-          if (typeof jpegData === 'string' && jpegData.length > 0) {
-            const jpegBytes = Math.floor(jpegData.length * 0.75);
-            if (jpegBytes < imgBuf.length * 0.72) {
-              outBase64 = jpegData;
-              outMimeType = 'image/jpeg';
-              tab._preferJpegCapture = { origin: shotOrigin, fullPage: Boolean(fullPage), preferred: true, at: Date.now() };
+          try {
+            const jpegData = await this.capture(tab, {
+              format: 'jpeg',
+              quality: 80,
+              clip: captureClip,
+              ...(fullPage ? { captureBeyondViewport: true } : {}),
+            }, captureTarget);
+            this.assertCaptureTarget(tab, captureTarget);
+            if (typeof jpegData === 'string' && jpegData.length > 0) {
+              const jpegBytes = Math.floor(jpegData.length * 0.75);
+              if (jpegBytes < imgBuf.length * 0.72) {
+                outBase64 = jpegData;
+                outMimeType = 'image/jpeg';
+                nextPreferJpeg = { origin: shotOrigin, fullPage: Boolean(fullPage), preferred: true, at: Date.now() };
+              }
+            }
+          } catch (err) {
+            if (
+              !this.matchesHoldTarget(tab, captureTarget)
+              || err?.code === BROWSER_ERROR_CODES.VIEWPORT_CHANGED
+              || err?.code === BROWSER_ERROR_CODES.DISCONNECTED
+              || err?.code === BROWSER_ERROR_CODES.TAB_CLOSED
+            ) {
+              throw err;
             }
           }
-        } catch (err) {
-          if (
-            !this.matchesHoldTarget(tab, captureTarget)
-            || err?.code === BROWSER_ERROR_CODES.VIEWPORT_CHANGED
-            || err?.code === BROWSER_ERROR_CODES.DISCONNECTED
-            || err?.code === BROWSER_ERROR_CODES.TAB_CLOSED
-          ) {
-            throw err;
-          }
         }
+        screenshotResult = {
+          base64: outBase64,
+          mimeType: outMimeType,
+          cssScale,
+          ...(frameHash ? { frameHash } : {}),
+          ...(dHash ? { dHash } : {}),
+          ...(typeof unchangedSinceLastCapture === 'boolean' ? { unchangedSinceLastCapture } : {}),
+          ...(zoom > 1 && !fullPage ? { zoom } : {}),
+          ...(clampedClip ? { clip: clampedClip, origin: { x: clampedClip.x, y: clampedClip.y } } : {}),
+          ...(resolvedElementId ? { elementId: resolvedElementId, padding: resolvedPadding } : {}),
+          ...(resolvedGridCell ? { gridCell: resolvedGridCell, grid: resolvedGrid } : {}),
+          ...(fullPage ? { fullPage: true, ...(fullPageTruncated ? { fullPageTruncated: true, contentWidth, contentHeight } : {}) } : {}),
+          ...(passwordRects.length ? { passwordRects } : {}),
+          viewportFingerprint: fp.fingerprint,
+          width: pngWidth,
+          height: pngHeight,
+          note: (fullPage
+            ? 'Full page of the tab (capped to safe pixel budget), captured inside the browser; coordinates are document CSS pixels scaled by cssScale, not screen coordinates.'
+            : 'Viewport of the tab, captured inside the browser; coordinates are page pixels, not screen coordinates.') + coordHint,
+        };
       }
-      this.assertCaptureTarget(tab, captureTarget);
-      return {
-        base64: outBase64,
-        mimeType: outMimeType,
-        cssScale,
-        ...(frameHash ? { frameHash } : {}),
-        ...(dHash ? { dHash } : {}),
-        ...(typeof unchangedSinceLastCapture === 'boolean' ? { unchangedSinceLastCapture } : {}),
-        ...(zoom > 1 && !fullPage ? { zoom } : {}),
-        ...(clampedClip ? { clip: clampedClip, origin: { x: clampedClip.x, y: clampedClip.y } } : {}),
-        ...(resolvedElementId ? { elementId: resolvedElementId, padding: resolvedPadding } : {}),
-        ...(resolvedGridCell ? { gridCell: resolvedGridCell, grid: resolvedGrid } : {}),
-        ...(fullPage ? { fullPage: true, ...(fullPageTruncated ? { fullPageTruncated: true, contentWidth, contentHeight } : {}) } : {}),
-        ...(passwordRects.length ? { passwordRects } : {}),
-        viewportFingerprint: fp.fingerprint,
-        width: pngWidth,
-        height: pngHeight,
-        note: (fullPage
-          ? 'Full page of the tab (capped to safe pixel budget), captured inside the browser; coordinates are document CSS pixels scaled by cssScale, not screen coordinates.'
-          : 'Viewport of the tab, captured inside the browser; coordinates are page pixels, not screen coordinates.') + coordHint,
-      };
-    } finally { if (indicator && this.matchesHoldTarget(tab, captureTarget)) await this.updateIndicator(tab, null, "globalThis.__dshStatus('captured');"); }
+    } finally {
+      if (indicatorHidden && this.matchesSameCaptureDocument(tab, captureTarget)) {
+        await this.updateIndicator(tab, null, "globalThis.__dshStatus('captured');").catch(() => {});
+      }
+    }
+    this.assertCaptureTarget(tab, captureTarget);
+    if (nextLastCapture) tab.lastCapture = nextLastCapture;
+    if (nextPreferJpeg) tab._preferJpegCapture = nextPreferJpeg;
+    return screenshotResult;
+  }
+
+  matchesSameCaptureDocument(tab, snap) {
+    if (!snap || !tab || tab.closed || tab.crashed) return false;
+    if (!snap.cdp || snap.cdp.closed || tab.browser?.cdp !== snap.cdp) return false;
+    if (!snap.sessionId || tab.sessionId !== snap.sessionId) return false;
+    if (tab.document !== snap.document) return false;
+    if ((tab.documentVersion ?? null) !== (snap.documentVersion ?? null)) return false;
+    return true;
   }
 
   wakeCaptureWaiters(tab) {

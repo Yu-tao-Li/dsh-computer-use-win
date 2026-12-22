@@ -1199,6 +1199,141 @@ test('capture progressive backoff, hard 25s deadline, document/session pinning, 
       assert.equal(await promise, fakeB64);
       assert.deepEqual(capTimes, [0, 2000, 5000, 9000]);
     }
+
+    // (h) P1-1: Navigation or detach during finally DSH.indicator('captured') must abort screenshot
+    // on both normal and skipIfUnchanged paths (without delivering stale doc1 result or polluting caches)
+    for (const scenario of [
+      { name: 'normal+nav', skipIfUnchanged: false, ev: 'nav', expectCode: 'BROWSER_VIEWPORT_CHANGED' },
+      { name: 'normal+detach', skipIfUnchanged: false, ev: 'detach', expectCode: 'BROWSER_DISCONNECTED' },
+      { name: 'skipIfUnchanged+nav', skipIfUnchanged: true, ev: 'nav', expectCode: 'BROWSER_VIEWPORT_CHANGED' },
+    ]) {
+      let injectOnCaptured = !scenario.skipIfUnchanged;
+      const { lane, browser, tab } = makeMockEnv((method, params) => {
+        if (method === 'Page.getLayoutMetrics') {
+          return Promise.resolve({
+            cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600, scale: 1 },
+            cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 },
+            cssContentSize: { width: 800, height: 600 },
+          });
+        }
+        if (method === 'Runtime.evaluate' || method === 'DSH.expression') return Promise.resolve({ result: { value: 1 } });
+        if (method === 'Page.captureScreenshot') return Promise.resolve({ data: fakeB64 });
+        if (method === 'DSH.indicator' && params?.status === 'captured' && injectOnCaptured) {
+          if (scenario.ev === 'nav') {
+            lane.onEvent(browser, {
+              method: 'Page.frameNavigated',
+              sessionId: 's1',
+              params: { frame: { id: 'main', loaderId: 'doc2', url: 'https://bg.test/doc2' } },
+            });
+          } else {
+            lane.onEvent(browser, {
+              method: 'Target.detachedFromTarget',
+              params: { sessionId: 's1', reason: 'target_detached' },
+            });
+          }
+        }
+        return Promise.resolve({});
+      });
+      if (scenario.skipIfUnchanged) {
+        const warmup = await lane.screenshot(tab, 800, { skipIfUnchanged: true });
+        assert.ok(warmup.base64, `${scenario.name}: warmup must return image`);
+        injectOnCaptured = true;
+      }
+      let caught = null;
+      await lane.screenshot(tab, 800, scenario.skipIfUnchanged ? { skipIfUnchanged: true } : {}).catch(err => { caught = err; });
+      assert.equal(caught?.code, scenario.expectCode, `${scenario.name}: must reject after captured-indicator race`);
+    }
+
+    // (i) P1-2: Same-document SPA navigation (Page.navigatedWithinDocument) rejects image delivery
+    // yet STILL sends DSH.indicator('captured') on the same live doc1/s1; cross-document navigation does NOT.
+    for (const phase of ['during_hide', 'during_capture', 'cross_doc_during_capture']) {
+      const indicatorStatuses = [];
+      let attachCalls = 0;
+      const { lane, browser, tab } = makeMockEnv((method, params) => {
+        if (method === 'Target.attachToTarget') { attachCalls++; return Promise.resolve({ sessionId: 's2' }); }
+        if (method === 'Page.getLayoutMetrics') {
+          return Promise.resolve({
+            cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600, scale: 1 },
+            cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 },
+            cssContentSize: { width: 800, height: 600 },
+          });
+        }
+        if (method === 'Runtime.evaluate' || method === 'DSH.expression') return Promise.resolve({ result: { value: 1 } });
+        if (method === 'DSH.indicator') {
+          indicatorStatuses.push(params?.status);
+          if (params?.status === 'capture' && phase === 'during_hide') {
+            lane.onEvent(browser, {
+              method: 'Page.navigatedWithinDocument',
+              sessionId: 's1',
+              params: { frameId: 'main', url: 'https://bg.test/doc1#spa' },
+            });
+          }
+          return Promise.resolve({});
+        }
+        if (method === 'Page.captureScreenshot') {
+          return new Promise(() => {
+            if (phase === 'during_capture') {
+              lane.onEvent(browser, {
+                method: 'Page.navigatedWithinDocument',
+                sessionId: 's1',
+                params: { frameId: 'main', url: 'https://bg.test/doc1#spa2' },
+              });
+            } else if (phase === 'cross_doc_during_capture') {
+              lane.onEvent(browser, {
+                method: 'Page.frameNavigated',
+                sessionId: 's1',
+                params: { frame: { id: 'main', loaderId: 'doc2', url: 'https://bg.test/doc2' } },
+              });
+            }
+          });
+        }
+        return Promise.resolve({});
+      });
+      let caught = null;
+      await lane.screenshot(tab, 800, {}).catch(err => { caught = err; });
+      assert.equal(caught?.code, 'BROWSER_VIEWPORT_CHANGED', `${phase}: must reject screenshot`);
+      assert.equal(attachCalls, 0, `${phase}: must never auto-reattach`);
+      if (phase === 'cross_doc_during_capture') {
+        assert.deepEqual(indicatorStatuses, ['capture'], 'cross-document nav must not send captured to doc2');
+      } else {
+        assert.deepEqual(indicatorStatuses, ['capture', 'captured'], `${phase}: same-document nav must restore indicator`);
+      }
+    }
+
+    // (j) P2: Target.targetCrashed wakes capture immediately (parity with Inspector.targetCrashed)
+    for (const crashMethod of ['Target.targetCrashed', 'Inspector.targetCrashed']) {
+      const emul = [];
+      const t0 = Date.now();
+      const { lane, browser, tab } = makeMockEnv((method, params, sid) => {
+        if (method === 'Emulation.setFocusEmulationEnabled') {
+          emul.push({ enabled: params.enabled, sid });
+          return Promise.resolve({});
+        }
+        if (method === 'Page.captureScreenshot') return new Promise(() => {});
+        return Promise.resolve({});
+      });
+      let caught = null;
+      let doneAt = -1;
+      const promise = lane.capture(tab, { format: 'png' }).catch(err => {
+        caught = err;
+        doneAt = Date.now() - t0;
+      });
+      await flushMicrotasks();
+      for (const step of [500, 1000, 1500, 2000, 3000]) {
+        mock.timers.tick(step);
+        await flushMicrotasks();
+      }
+      mock.timers.tick(1); // t = 8001ms (after ask #6, long before 25000ms deadline)
+      lane.onEvent(browser, crashMethod === 'Target.targetCrashed'
+        ? { method: 'Target.targetCrashed', params: { targetId: tab.targetId, status: 'crashed', errorCode: 1 } }
+        : { method: 'Inspector.targetCrashed', sessionId: 's1', params: {} });
+      await flushMicrotasks();
+      await promise;
+      assert.equal(caught?.code, 'BROWSER_DISCONNECTED', `${crashMethod}: must reject with DISCONNECTED`);
+      assert.equal(doneAt, 8001, `${crashMethod}: must wake immediately at t=8001ms instead of 25000ms`);
+      assert.deepEqual(emul, [{ enabled: false, sid: 's1' }], `${crashMethod}: must not restore focus on crashed tab`);
+      assert.equal(tab._captureWakes, undefined, `${crashMethod}: must clean up _captureWakes`);
+    }
   } finally {
     mock.timers.reset();
   }
