@@ -10273,6 +10273,7 @@ export class BrowserLane {
     for (const resolve of (tab.closeWaiters ?? []).splice(0)) {
       try { resolve(); } catch { }
     }
+    this.wakeCaptureWaiters(tab);
     tab.ids?.clear?.();
     tab.numbers?.clear?.();
     tab.frames?.clear?.();
@@ -12232,7 +12233,7 @@ export class BrowserLane {
       }
       return;
     }
-    if (method === 'Target.targetCrashed') { const tab = this.getBrowserTarget(browser, params.targetId); if (tab) tab.crashed = true; return; }
+    if (method === 'Target.targetCrashed') { const tab = this.getBrowserTarget(browser, params.targetId); if (tab) { tab.crashed = true; this.wakeCaptureWaiters(tab); } return; }
     if (method === 'Browser.downloadWillBegin') {
       const beginNow = Date.now();
       const browserTabs = [...this.tabs.values()].filter(item => item.browser === browser && !item.closed);
@@ -12552,6 +12553,7 @@ export class BrowserLane {
         }
         tab.sessionId = null;
         this.deleteBrowserSession(browser, params.sessionId, tab);
+        this.wakeCaptureWaiters(tab);
       }
       return;
     }
@@ -12624,6 +12626,7 @@ export class BrowserLane {
         if (tab.approvedFileUrl && (!/^file:/i.test(params.frame.url ?? '') || canonicalFileUrl(params.frame.url)!==tab.approvedFileUrl)) {
           tab.approvedFileUrl=undefined;
         }
+        this.wakeCaptureWaiters(tab);
       }
     }
     else if (method === 'Page.navigatedWithinDocument') {
@@ -12635,12 +12638,13 @@ export class BrowserLane {
         tab.requests?.markSoftNavigation?.(params.url || tab.url || '');
         tab.lastSensitiveFocus = null;
         tab.lastSensitiveSegment = null;
+        this.wakeCaptureWaiters(tab);
         // R8-01: Same-document pushState/replaceState/fragment updates keep timers and pending exports alive;
         // preserve per-document download triggers and request chains until a real document replacement (Page.frameNavigated).
       }
     }
     else if(method==='Page.frameDetached'){tab.frames?.delete(params.frameId);this.frames.markDirty(tab);}
-    else if (method === 'Inspector.targetCrashed') tab.crashed = true;
+    else if (method === 'Inspector.targetCrashed') { tab.crashed = true; this.wakeCaptureWaiters(tab); }
     // Requests an action sets off (a fetch that swaps the page, a form post) are waited for
     // via epoch-isolated RequestTracker; streaming/SSE/heartbeat/long-poll connections are exempt.
     else if (method === 'Network.requestWillBeSent') {
@@ -14129,6 +14133,7 @@ export class BrowserLane {
           tab.lastPendingKeyUpFlush = { status: 'stale', sent: 0 };
         }
         docVersionChanged = true;
+        this.wakeCaptureWaiters(tab);
       }
     }
     const baseUrlOf = u => {
@@ -25954,6 +25959,9 @@ export class BrowserLane {
 
   async screenshot(tab, maxWidth = 1600, options = {}) {
     await this.reveal(tab);
+    const pinnedSessionId = await this.session(tab);
+    const captureTarget = this.snapshotCaptureTarget(tab, pinnedSessionId);
+    this.assertCaptureTarget(tab, captureTarget);
     const indicator = this.showsIndicator(tab);
     const fullPage = options?.fullPage === true;
     const rawGrid = options?.grid == null ? '' : String(options.grid).trim().toLowerCase();
@@ -26042,6 +26050,7 @@ export class BrowserLane {
         width: geom.bounds.width + resolvedPadding * 2,
         height: geom.bounds.height + resolvedPadding * 2,
       };
+      this.assertCaptureTarget(tab, captureTarget);
     }
     const layoutCache = !elemNode && options?.layoutCache && (Date.now() - Number(options.layoutCache.at || 0)) < 500
       && options.layoutCache.metrics
@@ -26072,8 +26081,8 @@ export class BrowserLane {
       (wantOverlay || Boolean(elemNode))
         ? this.collectVisiblePasswordRects(tab, { fullPage })
         : Promise.resolve([]),
-      indicator ? this.updateIndicator(tab, null, "globalThis.__dshStatus('capture');") : Promise.resolve(),
     ]);
+    this.assertCaptureTarget(tab, captureTarget);
     const view = metrics.cssVisualViewport ?? metrics.visualViewport;
     const dprVal = (vpEval && typeof vpEval === 'object') ? (vpEval.dpr || 1) : (vpEval || 1);
     const currentSomVp = somRequested ? {
@@ -26099,6 +26108,7 @@ export class BrowserLane {
       somControls = await this.send(tab, 'Runtime.evaluate', { expression: COLLECT_SOM_CONTROLS_CDP, returnByValue: true }, 1200)
         .then(r => r?.result?.value)
         .catch(() => null);
+      this.assertCaptureTarget(tab, captureTarget);
     }
     if (somRequested && Array.isArray(somControls)) {
       if (!tab.last) {
@@ -26132,19 +26142,15 @@ export class BrowserLane {
     let contentWidth = null;
     let contentHeight = null;
     if (fullPage && options?.clip && typeof options.clip === 'object') {
-      if (indicator) await this.updateIndicator(tab, null, "globalThis.__dshStatus('captured');").catch(() => {});
       fail('INVALID_ARGUMENTS', 'fullPage screenshot cannot be combined with clip');
     }
     if (rawGridCell && fullPage) {
-      if (indicator) await this.updateIndicator(tab, null, "globalThis.__dshStatus('captured');").catch(() => {});
       fail('INVALID_ARGUMENTS', 'fullPage screenshot cannot be combined with gridCell');
     }
     if (rawGridCell && options?.clip && typeof options.clip === 'object') {
-      if (indicator) await this.updateIndicator(tab, null, "globalThis.__dshStatus('captured');").catch(() => {});
       fail('INVALID_ARGUMENTS', 'clip cannot be combined with gridCell');
     }
     if (rawGridCell && rawGrid === 'coords') {
-      if (indicator) await this.updateIndicator(tab, null, "globalThis.__dshStatus('captured');").catch(() => {});
       fail('INVALID_ARGUMENTS', 'gridCell cannot be combined with grid "coords"; use clip with grid "coords" instead');
     }
     if (fullPage) {
@@ -26171,7 +26177,6 @@ export class BrowserLane {
         : null;
       clampedClip = cellRect ? clampClipRect(cellRect, { width: view.clientWidth, height: view.clientHeight }) : null;
       if (!clampedClip) {
-        if (indicator) await this.updateIndicator(tab, null, "globalThis.__dshStatus('captured');").catch(() => {});
         fail('INVALID_ARGUMENTS', `invalid gridCell '${rawGridCell}' for grid '${effectiveGrid}'`);
       }
       resolvedGridCell = rawGridCell;
@@ -26187,7 +26192,6 @@ export class BrowserLane {
     } else if (rawElementClip || (options?.clip && typeof options.clip === 'object')) {
       clampedClip = clampClipRect(rawElementClip ?? options.clip, { width: view.clientWidth, height: view.clientHeight });
       if (!clampedClip) {
-        if (indicator) await this.updateIndicator(tab, null, "globalThis.__dshStatus('captured');").catch(() => {});
         fail('INVALID_ARGUMENTS', 'screenshot clip must overlap the current viewport with width >= 4 and height >= 4');
       }
       cssScale = maxWidth ? Math.min(zoom, maxWidth / clampedClip.width) : zoom;
@@ -26202,8 +26206,18 @@ export class BrowserLane {
       cssScale = maxWidth ? Math.min(zoom, maxWidth / view.clientWidth) : zoom;
       captureClip = { x: view.pageX, y: view.pageY, width: view.clientWidth, height: view.clientHeight, scale: cssScale / ratio };
     }
+    this.assertCaptureTarget(tab, captureTarget);
     // DSH's pointer is hidden meanwhile: the image shows the page alone.
+    let indicatorHidden = false;
+    let nextLastCapture = null;
+    let nextPreferJpeg = null;
+    let screenshotResult;
     try {
+      if (indicator) {
+        indicatorHidden = true;
+        await this.updateIndicator(tab, null, "globalThis.__dshStatus('capture');");
+        this.assertCaptureTarget(tab, captureTarget);
+      }
       const shotOrigin = (() => {
         try { return new URL(tab.url || '').origin || String(tab.url || ''); } catch { return String(tab.url || ''); }
       })();
@@ -26228,7 +26242,8 @@ export class BrowserLane {
         clip: captureClip,
         ...(fullPage ? { captureBeyondViewport: true } : {}),
       };
-      const data = await this.capture(tab, captureParams);
+      const data = await this.capture(tab, captureParams, captureTarget);
+      this.assertCaptureTarget(tab, captureTarget);
       const imgBuf = Buffer.from(data, 'base64');
       const { width: pngWidth, height: pngHeight } = readImageDimensions(
         imgBuf,
@@ -26271,7 +26286,7 @@ export class BrowserLane {
         );
         unchangedSinceLastCapture = exactUnchanged;
         frameHash = identity.frameHash;
-        tab.lastCapture = {
+        nextLastCapture = {
           document: tab.document ?? '',
           documentVersion: tab.documentVersion ?? null,
           url: tab.url ?? '',
@@ -26288,7 +26303,7 @@ export class BrowserLane {
         ? ` Map image pixels to page CSS coords: css = origin + img / cssScale (origin=(${originX},${originY}), cssScale=${scaleFmt}).`
         : '';
       if (options?.skipIfUnchanged === true && unchangedSinceLastCapture) {
-        return {
+        screenshotResult = {
           ok: true,
           unchangedSinceLastCapture: true,
           frameHash,
@@ -26305,85 +26320,233 @@ export class BrowserLane {
           height: pngHeight,
           note: `Frame is identical to the previous capture on this tab/document; duplicate base64 payload omitted (skipIfUnchanged).${coordHint}`,
         };
-      }
-      // W7R-12 + I5-R4: Adaptive native JPEG for high-entropy large non-cropped, non-annotated direct-CDP screenshots,
-      // memoizing tab._preferJpegCapture per (origin, fullPage) so subsequent shots skip the 2nd full capture.
-      let outBase64 = data;
-      let outMimeType = captureFormat === 'jpeg' ? 'image/jpeg' : 'image/png';
-      const jpegThreshold = fullPage ? 220 * 1024 : 260 * 1024;
-      if (captureFormat === 'png' && jpegEligible && imgBuf.length > jpegThreshold) {
-        try {
-          const jpegData = await this.capture(tab, {
-            format: 'jpeg',
-            quality: 80,
-            clip: captureClip,
-            ...(fullPage ? { captureBeyondViewport: true } : {}),
-          });
-          if (typeof jpegData === 'string' && jpegData.length > 0) {
-            const jpegBytes = Math.floor(jpegData.length * 0.75);
-            if (jpegBytes < imgBuf.length * 0.72) {
-              outBase64 = jpegData;
-              outMimeType = 'image/jpeg';
-              tab._preferJpegCapture = { origin: shotOrigin, fullPage: Boolean(fullPage), preferred: true, at: Date.now() };
+      } else {
+        // W7R-12 + I5-R4: Adaptive native JPEG for high-entropy large non-cropped, non-annotated direct-CDP screenshots,
+        // memoizing tab._preferJpegCapture per (origin, fullPage) so subsequent shots skip the 2nd full capture.
+        let outBase64 = data;
+        let outMimeType = captureFormat === 'jpeg' ? 'image/jpeg' : 'image/png';
+        const jpegThreshold = fullPage ? 220 * 1024 : 260 * 1024;
+        if (captureFormat === 'png' && jpegEligible && imgBuf.length > jpegThreshold) {
+          this.assertCaptureTarget(tab, captureTarget);
+          try {
+            const jpegData = await this.capture(tab, {
+              format: 'jpeg',
+              quality: 80,
+              clip: captureClip,
+              ...(fullPage ? { captureBeyondViewport: true } : {}),
+            }, captureTarget);
+            this.assertCaptureTarget(tab, captureTarget);
+            if (typeof jpegData === 'string' && jpegData.length > 0) {
+              const jpegBytes = Math.floor(jpegData.length * 0.75);
+              if (jpegBytes < imgBuf.length * 0.72) {
+                outBase64 = jpegData;
+                outMimeType = 'image/jpeg';
+                nextPreferJpeg = { origin: shotOrigin, fullPage: Boolean(fullPage), preferred: true, at: Date.now() };
+              }
+            }
+          } catch (err) {
+            if (
+              !this.matchesHoldTarget(tab, captureTarget)
+              || err?.code === BROWSER_ERROR_CODES.VIEWPORT_CHANGED
+              || err?.code === BROWSER_ERROR_CODES.DISCONNECTED
+              || err?.code === BROWSER_ERROR_CODES.TAB_CLOSED
+            ) {
+              throw err;
             }
           }
-        } catch { }
+        }
+        screenshotResult = {
+          base64: outBase64,
+          mimeType: outMimeType,
+          cssScale,
+          ...(frameHash ? { frameHash } : {}),
+          ...(dHash ? { dHash } : {}),
+          ...(typeof unchangedSinceLastCapture === 'boolean' ? { unchangedSinceLastCapture } : {}),
+          ...(zoom > 1 && !fullPage ? { zoom } : {}),
+          ...(clampedClip ? { clip: clampedClip, origin: { x: clampedClip.x, y: clampedClip.y } } : {}),
+          ...(resolvedElementId ? { elementId: resolvedElementId, padding: resolvedPadding } : {}),
+          ...(resolvedGridCell ? { gridCell: resolvedGridCell, grid: resolvedGrid } : {}),
+          ...(fullPage ? { fullPage: true, ...(fullPageTruncated ? { fullPageTruncated: true, contentWidth, contentHeight } : {}) } : {}),
+          ...(passwordRects.length ? { passwordRects } : {}),
+          viewportFingerprint: fp.fingerprint,
+          width: pngWidth,
+          height: pngHeight,
+          note: (fullPage
+            ? 'Full page of the tab (capped to safe pixel budget), captured inside the browser; coordinates are document CSS pixels scaled by cssScale, not screen coordinates.'
+            : 'Viewport of the tab, captured inside the browser; coordinates are page pixels, not screen coordinates.') + coordHint,
+        };
       }
-      return {
-        base64: outBase64,
-        mimeType: outMimeType,
-        cssScale,
-        ...(frameHash ? { frameHash } : {}),
-        ...(dHash ? { dHash } : {}),
-        ...(typeof unchangedSinceLastCapture === 'boolean' ? { unchangedSinceLastCapture } : {}),
-        ...(zoom > 1 && !fullPage ? { zoom } : {}),
-        ...(clampedClip ? { clip: clampedClip, origin: { x: clampedClip.x, y: clampedClip.y } } : {}),
-        ...(resolvedElementId ? { elementId: resolvedElementId, padding: resolvedPadding } : {}),
-        ...(resolvedGridCell ? { gridCell: resolvedGridCell, grid: resolvedGrid } : {}),
-        ...(fullPage ? { fullPage: true, ...(fullPageTruncated ? { fullPageTruncated: true, contentWidth, contentHeight } : {}) } : {}),
-        ...(passwordRects.length ? { passwordRects } : {}),
-        viewportFingerprint: fp.fingerprint,
-        width: pngWidth,
-        height: pngHeight,
-        note: (fullPage
-          ? 'Full page of the tab (capped to safe pixel budget), captured inside the browser; coordinates are document CSS pixels scaled by cssScale, not screen coordinates.'
-          : 'Viewport of the tab, captured inside the browser; coordinates are page pixels, not screen coordinates.') + coordHint,
-      };
-    } finally { if (indicator) await this.updateIndicator(tab, null, "globalThis.__dshStatus('captured');"); }
+    } finally {
+      if (indicatorHidden && this.matchesSameCaptureDocument(tab, captureTarget)) {
+        await this.updateIndicator(tab, null, "globalThis.__dshStatus('captured');").catch(() => {});
+      }
+    }
+    this.assertCaptureTarget(tab, captureTarget);
+    if (nextLastCapture) tab.lastCapture = nextLastCapture;
+    if (nextPreferJpeg) tab._preferJpegCapture = nextPreferJpeg;
+    return screenshotResult;
+  }
+
+  matchesSameCaptureDocument(tab, snap) {
+    if (!snap || !tab || tab.closed || tab.crashed) return false;
+    if (!snap.cdp || snap.cdp.closed || tab.browser?.cdp !== snap.cdp) return false;
+    if (!snap.sessionId || tab.sessionId !== snap.sessionId) return false;
+    if (tab.document !== snap.document) return false;
+    if ((tab.documentVersion ?? null) !== (snap.documentVersion ?? null)) return false;
+    return true;
+  }
+
+  wakeCaptureWaiters(tab) {
+    if (!tab?._captureWakes?.size) return;
+    for (const fn of [...tab._captureWakes]) {
+      try { fn(); } catch { }
+    }
+  }
+
+  snapshotCaptureTarget(tab, sessionId) {
+    return {
+      cdp: tab?.browser?.cdp ?? null,
+      sessionId: sessionId ?? null,
+      document: tab?.document,
+      documentVersion: tab?.documentVersion ?? null,
+      navSeq: tab?.navSeq ?? 0,
+    };
+  }
+
+  captureTargetError(tab, snap) {
+    const backend = tab?.browser ? this.backendOf(tab) : undefined;
+    if (!tab || tab.closed) {
+      return new BrowserActionError(
+        BROWSER_ERROR_CODES.TAB_CLOSED,
+        `tab ${tab?.key ?? ''} closed during screenshot`,
+        { ...(backend ? { backend } : {}), dispatch: 'unknown', outcome: 'rejected', reason: 'tab_closed_during_capture' },
+      );
+    }
+    if (tab.crashed || !snap?.cdp || snap.cdp.closed || tab.browser?.cdp !== snap.cdp || !snap.sessionId || tab.sessionId !== snap.sessionId) {
+      return new BrowserActionError(
+        BROWSER_ERROR_CODES.DISCONNECTED,
+        `tab ${tab.key} session detached or disconnected during screenshot`,
+        { ...(backend ? { backend } : {}), dispatch: 'unknown', outcome: 'rejected', reason: 'session_detached_during_capture' },
+      );
+    }
+    return new BrowserActionError(
+      BROWSER_ERROR_CODES.VIEWPORT_CHANGED,
+      `tab ${tab.key} navigated or document changed during screenshot; retry screenshot on the current page`,
+      { ...(backend ? { backend } : {}), dispatch: 'unknown', outcome: 'rejected', reason: 'document_changed_during_capture' },
+    );
+  }
+
+  assertCaptureTarget(tab, snap) {
+    if (!this.matchesHoldTarget(tab, snap)) {
+      throw this.captureTargetError(tab, snap);
+    }
   }
 
   // Temporarily suspend focus emulation around Page.captureScreenshot (chrome-devtools-mcp#3691)
-  // so background/offscreen tabs paint and return immediately, restoring Emulation.setFocusEmulationEnabled(true)
-  // unconditionally in finally. Bounded to at most 1 safe retry after a sensible wait (eliminates 350ms x 6 storm).
-  async capture(tab, params) {
-    const focusSuspended = await this.send(tab, 'Emulation.setFocusEmulationEnabled', { enabled: false }, 1000)
+  // and restore Emulation.setFocusEmulationEnabled(true) unconditionally on the same pinned session
+  // in finally. A non-painting background/offscreen tab (especially right after dialog dismissal
+  // or under software compositing on Chromium/Edge 159) can leave both the first request and a
+  // single 1s retry pending until a later overlapping capture wakes the compositor.
+  // Use bounded progressive backoff within a single hard 25s screenshot-wait budget (focus
+  // suspend/restore RPCs are accounted separately, up to 1s each), pinned strictly to the initial
+  // CDP instance, sessionId and document identity (never auto-reattaching or following navigation).
+  async capture(tab, params, targetSnap = null) {
+    const sessionId = targetSnap?.sessionId ?? await this.session(tab);
+    const snap = targetSnap ?? this.snapshotCaptureTarget(tab, sessionId);
+    const cdp = snap.cdp;
+    this.assertCaptureTarget(tab, snap);
+    const isSameSession = () => !tab.closed && !tab.crashed && !cdp.closed && tab.browser?.cdp === cdp && tab.sessionId === sessionId;
+    const isTargetStillValid = () => this.matchesHoldTarget(tab, snap);
+    const focusSuspended = await this.sendWithExactTimeout(cdp, 'Emulation.setFocusEmulationEnabled', { enabled: false }, sessionId, 1000)
       .then(() => true, () => false);
+    let deadlineTimer = null;
+    let notify = null;
     try {
-      const retryWaitMs = params?.captureBeyondViewport ? 2000 : 1000;
-      const maxAsks = 2;
-      let answer = null, failure = null, inFlight = 0, wake = () => { };
+      this.assertCaptureTarget(tab, snap);
+      const retryDelays = params?.captureBeyondViewport
+        ? [2000, 3000, 4000]
+        : [500, 1000, 1500, 2000, 3000];
+      const totalTimeoutMs = 25000;
+      const deadline = Date.now() + totalTimeoutMs;
+      const maxAsks = 1 + retryDelays.length;
+      let timedOut = false;
+      let answer = null, failure = null, inFlight = 0, asksSent = 0, wake = () => { };
+      notify = () => { wake(); };
+      if (!tab._captureWakes) tab._captureWakes = new Set();
+      tab._captureWakes.add(notify);
+      deadlineTimer = setTimeout(() => {
+        if (!answer) timedOut = true;
+        notify();
+      }, totalTimeoutMs);
       const ask = () => {
+        if (timedOut || !isTargetStillValid()) return false;
+        const remainingMs = Math.ceil(deadline - Date.now());
+        if (remainingMs <= 0) {
+          timedOut = true;
+          return false;
+        }
+        asksSent++;
         inFlight++;
-        void this.send(tab, 'Page.captureScreenshot', params, 25000)
-          .then(value => { answer ??= value; }, error => { failure ??= error; })
-          .finally(() => { inFlight--; wake(); });
+        let pending;
+        try {
+          pending = Promise.resolve(cdp.send('Page.captureScreenshot', params, sessionId, Math.min(totalTimeoutMs, remainingMs)));
+        } catch (error) {
+          pending = Promise.reject(error);
+        }
+        void pending
+          .then(value => {
+            if (timedOut || Date.now() >= deadline || !isTargetStillValid()) return;
+            answer ??= value;
+          }, error => {
+            if (timedOut || !isTargetStillValid()) return;
+            if (!failure || /BROWSER_TIMEOUT/.test(String(failure?.message ?? ''))) failure = error;
+          })
+          .finally(() => { inFlight--; notify(); });
+        return true;
       };
       ask();
-      for (let asked = 1; !answer && !(failure && !/BROWSER_TIMEOUT/.test(failure.message)); asked++) {
+      while (!answer && !timedOut && isTargetStillValid() && !(failure && !/BROWSER_TIMEOUT/.test(String(failure?.message ?? '')))) {
         const settled = new Promise(resolve => { wake = resolve; });
-        if (asked >= maxAsks || failure) {
+        const remainingBeforeWait = deadline - Date.now();
+        if (remainingBeforeWait <= 0) {
+          timedOut = true;
+          break;
+        }
+        if (asksSent >= maxAsks || failure) {
           if (!inFlight) break;
           await settled;
           continue;
         }
-        await Promise.race([settled, sleep(retryWaitMs)]);
-        if (!answer && !failure) ask();
+        const waitMs = Math.min(retryDelays[asksSent - 1], remainingBeforeWait);
+        let retryTimer;
+        const delayDone = new Promise(resolve => {
+          retryTimer = setTimeout(resolve, waitMs);
+        });
+        try {
+          await Promise.race([settled, delayDone]);
+        } finally {
+          clearTimeout(retryTimer);
+        }
+        if (!answer && !timedOut && !failure && isTargetStillValid() && Date.now() < deadline) {
+          ask();
+        }
       }
+      if (!isTargetStillValid()) throw this.captureTargetError(tab, snap);
       if (answer) return answer.data;
-      throw failure;
+      if (timedOut || Date.now() >= deadline) {
+        throw (failure && /BROWSER_TIMEOUT/.test(String(failure?.message ?? '')))
+          ? failure
+          : new Error(`BROWSER_TIMEOUT: Page.captureScreenshot did not answer within ${totalTimeoutMs} ms`);
+      }
+      throw failure ?? new Error(`BROWSER_TIMEOUT: Page.captureScreenshot did not answer within ${totalTimeoutMs} ms`);
     } finally {
-      if (focusSuspended && !tab.closed && !tab.browser?.cdp?.closed) {
-        await this.send(tab, 'Emulation.setFocusEmulationEnabled', { enabled: true }, 1000).catch(() => { });
+      clearTimeout(deadlineTimer);
+      if (notify && tab._captureWakes) {
+        tab._captureWakes.delete(notify);
+        if (!tab._captureWakes.size) delete tab._captureWakes;
+      }
+      if (focusSuspended && isSameSession()) {
+        await this.sendWithExactTimeout(cdp, 'Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId, 1000).catch(() => { });
       }
     }
   }
