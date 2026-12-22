@@ -614,6 +614,17 @@ app.whenReady().then(async()=>{
   assert.ok(guide.text.includes('开启“开发人员模式”，点击“加载解压缩的扩展”。')&&guide.text.includes(zh.extensionRisk3),'Edge\'s words, and its startup prompt');
   assert.deepEqual(guide.choices,['Edge','Chrome'],'Both installed browsers can be chosen');
   assert.equal(guide.fold,'折叠'); assert.equal(guide.install,false,'Install hides while its steps are open');
+  // A refresh can replace the recommended browser while the user reads another browser's instructions.
+  await evaluate("window.writes=[];window.setSelect('localInstallBrowser','firefox')");
+  await until("document.querySelector('[data-wincu-browser-fallback]').textContent.includes(window.dictionary.zh.extensionLocalUnavailable)");
+  await evaluate("window.extensionState.browsers[0].installed=false;void 0");
+  await until("!!document.querySelector('[data-wincu-extension-guide=chrome]')");
+  assert.equal(await evaluate(`document.querySelector('${localPicker}').value`),'firefox','Refresh preserves the explicit local choice');
+  assert.equal(await evaluate('window.writes.length'),0);
+  await evaluate("window.extensionState.browsers[0].installed=true;void 0");
+  await until("!!document.querySelector('[data-wincu-extension-guide] input[value=edge]')");
+  await evaluate("document.querySelector('[data-wincu-extension-guide] input[value=edge]').click()");
+  await until("!!document.querySelector('[data-wincu-extension-guide=edge]')");
   await evaluate("document.querySelector('[data-wincu-extension-guide] input[value=chrome]').click()");
   await until("!!document.querySelector('[data-wincu-extension-guide=chrome]')");
   assert.ok(await evaluate("(g=>g.textContent.includes('chrome://extensions')&&g.textContent.includes('开启“开发者模式”，点击“加载未打包的扩展程序”。')&&!g.textContent.includes('Edge 启动时'))(document.querySelector('[data-wincu-browser-fallback]'))"),'Chrome\'s address and words');
@@ -2958,6 +2969,11 @@ app.whenReady().then(async()=>{
     assert.deepEqual(fxFallbackEn.codes,['about:debugging#/runtime/this-firefox',fxFolder],'Firefox fallback names about:debugging#/runtime/this-firefox and firefoxFolder');
     assert.ok(fxFallbackEn.text.includes('Load Temporary Add-on…')&&fxFallbackEn.text.includes('manifest.json')&&fxFallbackEn.text.includes('Firefox Add-ons')&&!fxFallbackEn.text.includes('Developer mode'),'Firefox temp-load fallback shows Load Temporary Add-on without Developer mode');
     assert.ok(fxFallbackEn.prompt.includes('about:debugging#/runtime/this-firefox')&&fxFallbackEn.prompt.includes('manifest.json'),'Firefox local DSH prompt uses about:debugging#/runtime/this-firefox');
+    await evaluate("delete window.extensionState.browsers[1].folder;delete window.extensionState.firefoxFolder;window.extensionState.folder=window.extensionFolder;document.querySelector('[data-wincu-doctor-recheck]').click();void 0");
+    await until("document.querySelector('[data-wincu-browser-fallback]').textContent.includes(window.dictionary.en.extensionLocalFolderMissing)");
+    assert.equal(await evaluate("!!document.querySelector('[data-wincu-ask-dsh=extension-local]')"),false,'Never offer Chromium files for Firefox');
+    await evaluate("window.extensionState.firefoxFolder="+JSON.stringify(fxFolder)+";document.querySelector('[data-wincu-doctor-recheck]').click();void 0");
+    await until("!!document.querySelector('[data-wincu-extension-local=firefox]')");
     await evaluate("document.querySelector('[data-wincu-browser-fallback]>summary').click();void 0");
 
     // Unlisted/null-store fallback renders temp-load directly in the guide with [data-wincu-firefox-temp-note]

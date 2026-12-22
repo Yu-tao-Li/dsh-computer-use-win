@@ -5690,7 +5690,7 @@ window.__ModuleLoader__.load({
       const [browserFallback,setBrowserFallback]=React.useState(false);
       // Browsing unpacked installation instructions must never save a remote-debugging preference.
       const [localInstallBrowser,setLocalInstallBrowser]=React.useState('');
-      const chooseGuideBrowser=id=>{setGuideBrowser(id);setLocalInstallBrowser(id);};
+      const chooseGuideBrowser=id=>{setGuideBrowser(id);setLocalInstallBrowser('');};
       const [storeOpening,setStoreOpening]=React.useState(false),[storeError,setStoreError]=React.useState('');
       const [extensionRetrying,setExtensionRetrying]=React.useState(false);
       // #133: per-site persistent sign-in policy & local kept-profile inspector.
@@ -5860,7 +5860,7 @@ window.__ModuleLoader__.load({
         const nextId=pickGuideBrowser(extension.browsers,undefined,guideEntry?.installed?guideBrowser:undefined);
         if(!nextId){guideManualRef.current=false;setExtensionGuide(false);setBrowserFallback(false);setGuideBrowser('');return;}
         if(nextId===guideBrowser&&guideEntry?.installed)return;
-        setStoreError('');chooseGuideBrowser(nextId);
+        setStoreError('');setGuideBrowser(nextId);
         const nextEntry=extension.browsers.find(entry=>entry.id===nextId);
         const willOpenFallback=!nextEntry.store&&!nextEntry.inProfile?.installed&&!browserFallback;
         if(willOpenFallback)setBrowserFallback(true);
@@ -6173,7 +6173,7 @@ window.__ModuleLoader__.load({
       ];
       const connectedBrowsers=localBrowsers.filter(entry=>entry.connected);
       const showLocalGuide=extensionOn&&extension?.available&&Boolean(extension.folder||extension.firefoxFolder);
-      const localTarget=localBrowsers.find(entry=>entry.id===localInstallBrowser)??localBrowsers.find(entry=>entry.installed)??localBrowsers[0];
+      const localTarget=localBrowsers.find(entry=>entry.id===(localInstallBrowser||guideBrowser))??localBrowsers.find(entry=>entry.installed)??localBrowsers[0];
       const connectedBrowser=connectedBrowsers[0];
       const pendingExtensions=(extension?.browsers??[]).filter(entry=>entry.connected&&entry.updatePending);
       const enabledBrowser=extension?.browsers?.find(entry=>entry.inProfile?.enabled);
@@ -6471,7 +6471,7 @@ window.__ModuleLoader__.load({
               const canOpenStore=Boolean(store&&entry?.canOpenStore!==false);
               const otherStore=Boolean(store&&entry?.otherStore);
               const altStore=!enable&&!installed&&id==='edge'&&!otherStore&&typeof entry?.altStore==='string'?localizeStoreUrl(entry.altStore):null;
-              const folderForBrowser=isFirefox?(entry?.folder??extension.firefoxFolder??extension.folder):extension.folder;
+              const folderForBrowser=isFirefox?(entry?.folder||extension.firefoxFolder):extension.folder;
               const values={browser:extensionName(id),page:entry?.page??(isFirefox?'about:addons':chromeLike?'chrome://extensions':'edge://extensions'),
                 devmode:isFirefox?'':t(chromeLike?'extDevModeChrome':'extDevModeEdge'),load:isFirefox?'':t(chromeLike?'extLoadChrome':'extLoadEdge'),folder:folderForBrowser,
                 store:store??'',add:t(isFirefox?'extStoreAddFirefox':chromeLike||otherStore?'extStoreAddChrome':'extStoreAddEdge'),
@@ -6489,6 +6489,7 @@ window.__ModuleLoader__.load({
                   :h('li',{key:1,'data-wincu-store-manual':true},fill(t('extensionStep1'),values),address(store),
                     otherStore&&h('p',{className:'wcu-hint'},t('extensionAllowOtherStores'))),
                   h('li',{key:2},fill(t(isFirefox?'extensionFirefoxStoreStep2':'extensionStoreStep2'),values)),checkPopup,allowTab]
+                :isFirefox&&!folderForBrowser?[h('li',{key:1},t('extensionLocalFolderMissing'))]
                 :isFirefox?[
                   h('li',{key:1},t('extensionFirefoxStep1'),address('about:debugging#/runtime/this-firefox')),
                   h('li',{key:2},t('extensionFirefoxStep2')),
