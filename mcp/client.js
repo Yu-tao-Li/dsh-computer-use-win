@@ -1828,8 +1828,8 @@ window.__ModuleLoader__.load({
           },h('svg',{viewBox:'0 0 18 18','aria-hidden':true},h('rect',{x:6,y:6,width:10,height:10,rx:2}),h('path',{d:'M12 4V3.5A1.5 1.5 0 0 0 10.5 2h-7A1.5 1.5 0 0 0 2 3.5v7A1.5 1.5 0 0 0 3.5 12H4'})),t(copiedKind==='prompt'?'copied':'otherClientsCopyPrompt')),
           h('a',{className:'wcu-other-link',href:docsUrl,target:'_blank',rel:'noopener noreferrer'},t('otherClientsDocsLink'))),
         copyFallbackText&&h('div',{'data-wincu-harness-kit-copy-fallback':true,style:{margin:'8px 0 0'}},
-          h('label',{htmlFor:'wcu-other-client-copy-fallback',style:{display:'block',marginBottom:'4px',fontSize:'12px'}},t('otherClientsCopyFallbackLabel')),
-          h('textarea',{id:'wcu-other-client-copy-fallback',className:'wcu-control',readOnly:true,rows:3,value:copyFallbackText,style:{width:'100%',boxSizing:'border-box'},onFocus:e=>e.currentTarget.select()})),
+          h('label',{htmlFor:idPrefix+'-other-client-copy-fallback',style:{display:'block',marginBottom:'4px',fontSize:'12px'}},t('otherClientsCopyFallbackLabel')),
+          h('textarea',{id:idPrefix+'-other-client-copy-fallback',className:'wcu-control',readOnly:true,rows:3,value:copyFallbackText,style:{width:'100%',boxSizing:'border-box'},onFocus:e=>e.currentTarget.select()})),
         h('details',{className:'wcu-detail','data-wincu-harness-kit-guide':true},
           h('summary',null,t('otherClientsExpand')),
           h('div',{className:'wcu-notice'},
@@ -2811,7 +2811,7 @@ window.__ModuleLoader__.load({
       doctorAskDshTabBlockedExt:true,
       doctorAskDshProbeFailed:true
     });
-    function DoctorPanel({t,configKey,desktopEnabled,connectionText,connectionState,preferredBrowser,browserApp,onRecheck,onOpenExtensionGuide,onOpenStore,initialReport=null,compact=false,liveExtensionActions=false}){
+    function DoctorPanel({t,configKey,connectionKey,desktopEnabled,connectionText,connectionState,preferredBrowser,browserApp,onRecheck,onOpenExtensionGuide,onOpenStore,initialReport=null,compact=false,liveExtensionActions=false}){
       const [report,setReport]=React.useState(initialReport);
       const [loading,setLoading]=React.useState(false);
       const [loadError,setLoadError]=React.useState(false);
@@ -2833,7 +2833,9 @@ window.__ModuleLoader__.load({
       const panelOpenPrefRef=React.useRef(panelOpenPref);panelOpenPrefRef.current=panelOpenPref;
       const collapsedSeverityRef=React.useRef(null);
       const reportRef=React.useRef(report);reportRef.current=report;
-      const prevConfigKeyRef=React.useRef(configKey);
+      const latestInputs=React.useRef(null);
+      latestInputs.current={configKey,connectionKey};
+      const checkedInputs=React.useRef(latestInputs.current);
       const resetCopyFeedback=React.useCallback(()=>{
         copyFeedbackGenRef.current++;
         if(summaryCopyTimerRef.current){clearTimeout(summaryCopyTimerRef.current);summaryCopyTimerRef.current=null;}
@@ -2893,13 +2895,19 @@ window.__ModuleLoader__.load({
       },[initialReport,load]);
       // Changes invalidate the cached diagnosis. Never interrupt a pending repair.
       React.useEffect(()=>{
-        if(initialReport||configKey===undefined||prevConfigKeyRef.current===configKey||fixing||pendingConfirmFix)return;
+        if(initialReport||configKey===undefined||fixing||pendingConfirmFix)return;
+        const prev=checkedInputs.current;
+        if(prev.configKey===configKey){
+          // The first extension snapshot establishes a baseline, not a reconnect.
+          if(connectionKey===undefined||prev.connectionKey===connectionKey)return;
+          if(prev.connectionKey===undefined){checkedInputs.current=latestInputs.current;return;}
+        }
         const timer=setTimeout(()=>{
-          prevConfigKeyRef.current=configKey;
+          checkedInputs.current=latestInputs.current;
           void load(true,true);
         },180);
         return ()=>clearTimeout(timer);
-      },[configKey,initialReport,load,fixing,pendingConfirmFix]);
+      },[configKey,connectionKey,initialReport,load,fixing,pendingConfirmFix]);
       // Allow Quick Command Palette to trigger a fresh Doctor health check on demand.
       React.useEffect(()=>{
         if(compact||initialReport||typeof window==='undefined'||typeof window.addEventListener!=='function')return undefined;
@@ -3179,6 +3187,8 @@ window.__ModuleLoader__.load({
           const isEnUi=t('extensionStoreHl')==='en';
           const pickMsg=obj=>String((isEnUi?(obj?.messageEn||obj?.message):(obj?.message||obj?.messageEn))||obj?.guidance||'').trim();
           if(Array.isArray(data?.layers)&&data.layers.length){
+            // The repair response includes its own recheck, including on failure.
+            checkedInputs.current=latestInputs.current;
             setReport(data);
             resetCopyFeedback();
             if(ok&&data.ok&&!compact&&!initialReport&&!hasDoctorIssues(data)){panelOpenPrefRef.current='open';setPanelOpenPref('open');setShowAll(false);}
@@ -5353,7 +5363,7 @@ window.__ModuleLoader__.load({
       const autoSaving=guideState==='saving'||Boolean(savingAuto&&!autoSavedOn);
       const autoConfirmed=guideState==='confirmed'&&autoSavedOn;
       const showAutoCheckbox=canEditAuto&&(autoSaving||autoConfirmed||!autoSavedOn);
-      const autoChecked=guideState==='saving'?state.autoUpdateRequested:autoConfirmed;
+      const autoChecked=guideState==='saving'?Boolean(state.autoUpdateRequested):autoConfirmed;
       const autoError=state.autoUpdateError||null;
       const autoDisabled=autoSaving||savingAuto||Boolean(state.restarting);
       const toggleAuto=next=>{
@@ -6300,7 +6310,8 @@ window.__ModuleLoader__.load({
           Object.keys(defaults).some(key=>!supportsSetting(key))&&h('p',{className:'wcu-notice',role:'status','data-wincu-settings-restart':true},t('settingsRestartHint'))),
         h(DoctorPanel,{t,desktopEnabled:view.computerUseEnabled,connectionText,connectionState,browserApp:view.browserApp,onRecheck:recheckBrowsers,
           configKey:JSON.stringify([extensionBrowserKey,saved.browserEnabled,saved.browserExtension,saved.desktopTarget,saved.computerUseEnabled,
-            saved.vmBackend,saved.hypervVm,saved.virtualboxVm,saved.remoteHost,hostIssue,connectedBrowsers.map(entry=>entry.id).sort()]),
+            saved.vmBackend,saved.hypervVm,saved.virtualboxVm,saved.remoteHost]),
+          connectionKey:extensionLoadedKey===extensionBrowserKey?JSON.stringify([hostIssue,connectedBrowsers.map(entry=>entry.id).sort()]):undefined,
           onOpenExtensionGuide:layer=>openExtensionGuide(doctorGuideTarget(layer),{scroll:true}),onOpenStore:layer=>openExtensionGuide(doctorGuideTarget(layer),{scroll:true})}),
         // 1. Main switches: symmetric 2x2 illustrated grid (Desktop, Browser,
         // Chat composer button, New chat default). Default engine row appears

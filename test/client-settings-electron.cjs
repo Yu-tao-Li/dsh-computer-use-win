@@ -3123,8 +3123,12 @@ app.whenReady().then(async()=>{
         {index:4,id:'target_probe',status:'ok',healthy:true,code:'OK',summary:'暂无任务标签页',detail:''}
       ]
     };
+    await evaluate("window.root.render(null);void 0");
+    await until("!document.querySelector('[data-wincu-settings]')");
     await evaluate(`(()=>{
       window._i219OrigFetch=window.fakeFetch;
+      window.fetchCalls=[];
+      window._i219Edge={id:'edge',installed:true,registered:true,connected:true,page:'edge://extensions'};
       window._i219DoctorReport=${JSON.stringify(warnReport)};
       window._i219PostCalls=[];
       window._i219ResetResp=${JSON.stringify(resetOkReport)};
@@ -3139,6 +3143,7 @@ app.whenReady().then(async()=>{
       window._i219OrigClipboard=navigator.clipboard;
       Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async t=>{window._i219Copied.push(String(t));}}});
       window.fakeFetch=call=>{
+        if(call.url==='/dsh-computer-use-win/api/browser-extension')return {status:200,body:{...window.extensionState,available:true,browsers:[{...window._i219Edge}]}};
         if(call.url.startsWith('/dsh-computer-use-win/api/doctor')){
           if(call.method==='POST'){
             window._i219PostCalls.push(call.body);
@@ -3146,15 +3151,18 @@ app.whenReady().then(async()=>{
               window._i219DoctorReport=window._i219ResetResp;
               return {status:200,body:window._i219ResetResp};
             }
-            return {status:200,body:window._i219FixResp};
+            return new Promise(resolve=>{window._i219Finish=()=>resolve({status:200,body:window._i219FixResp});});
           }
           return {status:200,body:window._i219DoctorReport};
         }
         return window._i219OrigFetch(call);
       };
       window.renderPage('zh');
-      document.querySelector('[data-wincu-doctor-recheck]')?.click();
     })()`);
+    await until("document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState==='extensionConnected'");
+    await until("window.fetchCalls.some(c=>c.url.endsWith('/api/doctor')&&c.done)");
+    await new Promise(resolve=>setTimeout(resolve,300));
+    assert.equal(await evaluate("window.fetchCalls.filter(c=>c.url.includes('/api/doctor')).length"),1,'A connected first snapshot must not re-run the initial diagnosis');
     await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor]')?.dataset.wincuDoctor==='warn'&&!!document.querySelector('[data-wincu-settings] [data-wincu-doctor-close]')");
     // 1) Warn report shows collapse button, collapses to single-row warning bar, stays collapsed on refresh, and re-expands cleanly
     const warnHeader=await evaluate(`(()=>{
@@ -3247,7 +3255,14 @@ app.whenReady().then(async()=>{
     await evaluate("window._i219FixResp={...window._i219FixResp,layers:window._i219FixResp.layers.map(l=>l.id==='extension_pipe'?{...l,detail:'UPDATED_AFTER_FAILED_FIX CodexSandboxUsers'}:l)};window.renderPage('en');void 0");
     await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor-close]')?.textContent==='Hide details'");
     await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-fix=repair_native_host]').click()");
+    await until("typeof window._i219Finish==='function'");
+    await evaluate("window.fetchCalls=[];window._i219Edge.connected=false;document.querySelector('[data-wincu-browser-fallback]').open=true;void 0");
+    await until("window.fetchCalls.some(c=>c.url.endsWith('/api/browser-extension')&&c.done)&&document.querySelector('[data-wincu-extension-state]')?.dataset.wincuExtensionState!=='extensionConnected'");
+    await evaluate("window._i219Finish();void 0");
     await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor-error]')?.textContent.includes('Detected inherited Allow rule')");
+    await new Promise(resolve=>setTimeout(resolve,300));
+    assert.equal(await evaluate("window.fetchCalls.some(c=>c.url.includes('/api/doctor?fresh=1'))"),false,'A repair with updated layers already includes the connection recheck');
+    assert.ok(await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-error]')?.textContent.includes('Detected inherited Allow rule')"));
     assert.ok(await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-layer=extension_pipe] .wcu-doctor-detail').textContent.includes('UPDATED_AFTER_FAILED_FIX')"),'Failed repair_native_host must still refresh rendered report layers');
     // Collapse error card -> shows error bar state in EN, and stays collapsed on error -> error refresh
     await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-doctor-close]').click()");
@@ -3308,6 +3323,7 @@ app.whenReady().then(async()=>{
     // Restore cleanly
     await evaluate(`(()=>{
       window.fakeFetch=window._i219OrigFetch;
+      delete window._i219Finish;delete window._i219Edge;
       Object.defineProperty(navigator,'clipboard',{configurable:true,value:window._i219OrigClipboard});
       delete window._i219OrigFetch;delete window._i219DoctorReport;delete window._i219FixResp;delete window._i219ResetResp;delete window._i219PostCalls;delete window._i219Copied;delete window._i219OrigClipboard;
       window.renderPage('zh');
