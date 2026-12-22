@@ -5589,7 +5589,10 @@ window.__ModuleLoader__.load({
             setPending(current=>{const next={...current};for(const [key,value] of Object.entries(patch))if(equal(next[key],value))delete next[key];return next;});
             if(failure){const errText=t('failed')+': '+String(failure.message||failure);fail(errText);return {ok:false,error:errText};}
             if(!q.running&&!Object.keys(q.patch).length){
-              const keys=Object.keys(patch),hasBrowser=keys.some(key=>BROWSER_KEYS.includes(key)),later=hasBrowser||keys.some(key=>RESTART_KEYS.includes(key));
+              const keys=Object.keys(patch);
+              // Match toolSelectionKey: an inactive remote-debugging preference does not restart the service.
+              const hasBrowser=keys.some(key=>BROWSER_KEYS.includes(key)&&(key!=='browserAttachApp'||viewRef.current.browserAttachUser));
+              const later=hasBrowser||keys.some(key=>RESTART_KEYS.includes(key));
               showStatus({tone:'success',text:t(note??(hasBrowser?'savedBrowser':later?'savedLater':'saved'))},note?2000:hasBrowser?4000:later?3000:2000);
             }
             return {ok:true,error:null};
@@ -5687,6 +5690,9 @@ window.__ModuleLoader__.load({
       // every 5 s while connected, so a browser that closes shows too.
       const [extension,setExtension]=React.useState(null),[extensionGuide,setExtensionGuide]=React.useState(false),[guideBrowser,setGuideBrowser]=React.useState('');
       const [browserFallback,setBrowserFallback]=React.useState(false);
+      // Browsing unpacked installation instructions must never save a remote-debugging preference.
+      const [localInstallBrowser,setLocalInstallBrowser]=React.useState('');
+      const chooseGuideBrowser=id=>{setGuideBrowser(id);setLocalInstallBrowser('');};
       const [storeOpening,setStoreOpening]=React.useState(false),[storeError,setStoreError]=React.useState('');
       const [extensionRetrying,setExtensionRetrying]=React.useState(false);
       // #133: per-site persistent sign-in policy & local kept-profile inspector.
@@ -6168,6 +6174,8 @@ window.__ModuleLoader__.load({
         ...rawExtensionBrowsers.filter(entry=>entry&&entry.id&&!ALWAYS_SHOWN_BROWSERS.includes(entry.id)&&(entry.installed||entry.connected))
       ];
       const connectedBrowsers=localBrowsers.filter(entry=>entry.connected);
+      const showLocalGuide=extensionOn&&extension?.available&&Boolean(extension.folder||extension.firefoxFolder);
+      const localTarget=localBrowsers.find(entry=>entry.id===(localInstallBrowser||guideBrowser))??localBrowsers.find(entry=>entry.installed)??localBrowsers[0];
       const connectedBrowser=connectedBrowsers[0];
       const pendingExtensions=(extension?.browsers??[]).filter(entry=>entry.connected&&entry.updatePending);
       const enabledBrowser=extension?.browsers?.find(entry=>entry.inProfile?.enabled);
@@ -6211,7 +6219,7 @@ window.__ModuleLoader__.load({
       const applyOpenExtensionGuide=(browsers,prefer,{scroll=false}={})=>{
         const id=pickGuideBrowser(browsers,prefer,guideBrowser);
         if(id){
-          setStoreError('');setGuideBrowser(id);setExtensionGuide(true);
+          setStoreError('');chooseGuideBrowser(id);setExtensionGuide(true);
           const entry=browsers.find(item=>item.id===id);
           const willOpenFallback=!entry.store&&!entry.inProfile?.installed&&!browserFallback;
           if(willOpenFallback)setBrowserFallback(true);
@@ -6465,7 +6473,7 @@ window.__ModuleLoader__.load({
               const canOpenStore=Boolean(store&&entry?.canOpenStore!==false);
               const otherStore=Boolean(store&&entry?.otherStore);
               const altStore=!enable&&!installed&&id==='edge'&&!otherStore&&typeof entry?.altStore==='string'?localizeStoreUrl(entry.altStore):null;
-              const folderForBrowser=isFirefox?(entry?.folder??extension.firefoxFolder??extension.folder):extension.folder;
+              const folderForBrowser=isFirefox?(entry?.folder||extension.firefoxFolder):extension.folder;
               const values={browser:extensionName(id),page:entry?.page??(isFirefox?'about:addons':chromeLike?'chrome://extensions':'edge://extensions'),
                 devmode:isFirefox?'':t(chromeLike?'extDevModeChrome':'extDevModeEdge'),load:isFirefox?'':t(chromeLike?'extLoadChrome':'extLoadEdge'),folder:folderForBrowser,
                 store:store??'',add:t(isFirefox?'extStoreAddFirefox':chromeLike||otherStore?'extStoreAddChrome':'extStoreAddEdge'),
@@ -6483,6 +6491,7 @@ window.__ModuleLoader__.load({
                   :h('li',{key:1,'data-wincu-store-manual':true},fill(t('extensionStep1'),values),address(store),
                     otherStore&&h('p',{className:'wcu-hint'},t('extensionAllowOtherStores'))),
                   h('li',{key:2},fill(t(isFirefox?'extensionFirefoxStoreStep2':'extensionStoreStep2'),values)),checkPopup,allowTab]
+                :isFirefox&&!folderForBrowser?[h('li',{key:1},t('extensionLocalFolderMissing'))]
                 :isFirefox?[
                   h('li',{key:1},t('extensionFirefoxStep1'),address('about:debugging#/runtime/this-firefox')),
                   h('li',{key:2},t('extensionFirefoxStep2')),
@@ -6492,7 +6501,7 @@ window.__ModuleLoader__.load({
                 h('div',{className:'wcu-guide-head'},h('strong',null,t(enable?'extensionRepair':installed?'extensionReinstall':'extensionSetup')),
                   ids.length>1&&h('div',{className:'wcu-segment',role:'radiogroup','aria-label':t('browserApp')},...ids.map(value=>h('label',{key:value},
                     h('input',{type:'radio',name:idPrefix+'-extension-browser',value,checked:id===value,onChange:()=>{
-                      guideManualRef.current=true;setStoreError('');setGuideBrowser(value);
+                      guideManualRef.current=true;setStoreError('');chooseGuideBrowser(value);
                       const chosen=extension.browsers.find(item=>item.id===value);
                       if(chosen&&(chosen.inProfile?.installed||!chosen.registered))void loadExtension('POST',{key:extensionBrowserKey});
                     }}),extensionName(value)))),
@@ -6520,25 +6529,24 @@ window.__ModuleLoader__.load({
                 if(open&&extensionOn&&!extensionBlocked&&extension?.available)void loadExtension('POST',{key:extensionBrowserKeyRef.current});
               }},
               h('summary',{'data-wincu-collapse':t('compactNote')},t('browserFallback')),
-              view.browserEnabled&&view.desktopTarget!=='hyperv'&&h('div',{className:'wcu-notice'},
+              view.browserEnabled&&view.desktopTarget!=='hyperv'&&(extension?.reason==='wsl'||showLocalGuide)&&h('div',{className:'wcu-notice'},
                 extension?.reason==='wsl'&&h('p',{className:'wcu-hint','data-wincu-extension-wsl-fallback':true},t('extensionWslFallbackNote')),
-                supportsSetting('browserAttachApp')&&field(h('label',{htmlFor:idPrefix+'-browserAttachApp'},t('browserAttachApp')),
-                  select('browserAttachApp',[['default','browserApp_default'],['chrome','browserApp_chrome'],['edge','browserApp_edge']],{disabled:disabled||browserDisabled})),
-                extensionOn&&extension?.available&&(extension.folder||extension.firefoxFolder)&&(()=>{
-                  const choices=extension.browsers.filter(entry=>entry.installed);
-                  const chosen=view.browserAttachApp;
-                  const selection=(extensionGuide&&guideBrowser==='firefox'?choices.find(entry=>entry.id==='firefox'):null)
-                    ??(chosen&&chosen!=='default'?choices.find(entry=>entry.id===chosen):choices.find(entry=>entry.id===guideBrowser)??choices[0]);
-                  if(!selection)return h('p',{className:'wcu-hint'},t('extensionLocalUnavailable'));
+                showLocalGuide&&field(
+                  h('label',{htmlFor:idPrefix+'-localInstallBrowser'},t('extensionLocalBrowser')),
+                  settingChoice({id:idPrefix+'-localInstallBrowser',value:localTarget.id,onSelect:setLocalInstallBrowser},
+                    localBrowsers.map(entry=>[entry.id,extensionName(entry.id)]))),
+                showLocalGuide&&(()=>{
+                  const selection=localTarget;
+                  if(!selection.installed)return h('p',{className:'wcu-hint'},t('extensionLocalUnavailable'));
                   const isFirefox=selection.id==='firefox';
                   const edge=selection.id==='edge';
-                  const folderForSel=isFirefox?(selection.folder??extension.firefoxFolder??extension.folder):extension.folder;
-                  if(!folderForSel)return h('p',{className:'wcu-hint'},t('extensionLocalUnavailable'));
+                  const folderForSel=isFirefox?(selection.folder||extension.firefoxFolder):extension.folder;
+                  if(!folderForSel)return h('p',{className:'wcu-hint'},t('extensionLocalFolderMissing'));
                   const values={browser:extensionName(selection.id),page:selection.page??(isFirefox?'about:debugging#/runtime/this-firefox':edge?'edge://extensions':'chrome://extensions'),
                     devmode:isFirefox?'':t(edge?'extDevModeEdge':'extDevModeChrome'),load:isFirefox?'':t(edge?'extLoadEdge':'extLoadChrome'),folder:folderForSel};
                   const address=text=>h('span',{className:'wcu-address'},h('code',null,text),h(CopyButton,{text,t}));
                   if(isFirefox){
-                    return h('div',{'data-wincu-extension-local':'firefox'},h('strong',null,t('extensionFirefoxLocalTitle')),
+                    return h('div',{key:selection.id,'data-wincu-extension-local':'firefox'},h('strong',null,t('extensionFirefoxLocalTitle')),
                       h(AskDsh,{t,kind:'extension-local',showTitle:false,prompt:fill(t('askDshExtensionLocalFirefox'),values)}),
                       h('ol',null,
                         h('li',null,t('extensionFirefoxStep1'),address('about:debugging#/runtime/this-firefox')),
@@ -6547,7 +6555,7 @@ window.__ModuleLoader__.load({
                         h('li',null,t('extensionCheckPopup')),h('li',null,t('extensionRisk1'))),
                       h('p',{className:'wcu-hint'},t('extensionFirefoxNote')));
                   }
-                  return h('div',{'data-wincu-extension-local':true},h('strong',null,t('extensionLocalTitle')),
+                  return h('div',{key:selection.id,'data-wincu-extension-local':true},h('strong',null,t('extensionLocalTitle')),
                     h(AskDsh,{t,kind:'extension-local',showTitle:false,prompt:fill(t('askDshExtensionLocal'),values)}),
                     h('ol',null,
                       h('li',null,fill(t('extensionStep1'),values),address(values.page)),
@@ -6561,6 +6569,8 @@ window.__ModuleLoader__.load({
                   toggle('browserAttachUser','browserAttachUser',browserDisabled||view.desktopTarget==='hyperv',view.browserAttachUser)),
                 view.browserEnabled&&view.desktopTarget==='hyperv'&&h('p',{'data-wincu-attach-isolated':true},t('attachIsolatedNote')),
                 view.browserEnabled&&view.desktopTarget!=='hyperv'&&h(React.Fragment,null,
+                  supportsSetting('browserAttachApp')&&field(h('label',{htmlFor:idPrefix+'-browserAttachApp'},t('browserAttachApp')),
+                    select('browserAttachApp',[['default','browserAttachAuto'],['edge','browserApp_edge'],['chrome','browserApp_chrome']],{disabled:disabled||browserDisabled})),
                   h('ol',null,h('li',null,t('attachStep1'),...(view.browserAttachApp==='chrome'||view.browserAttachApp==='edge'?[view.browserAttachApp]:['chrome','edge']).map(app=>{
                     const url=app+'://inspect/#remote-debugging';
                     return h('span',{className:'wcu-address',key:url},h('code',null,url),h(CopyButton,{text:url,t}));
