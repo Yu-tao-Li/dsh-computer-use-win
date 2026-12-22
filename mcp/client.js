@@ -1017,7 +1017,7 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-state-dot::after{content:'';width:6px;height:6px;border-radius:50%;corner-shape:round;background:currentColor}
       [data-wincu-settings] .wcu-state-dot[data-state=done]{color:var(--wcu-ok)}
       [data-wincu-settings] .wcu-state-dot[data-state=error]{color:var(--wcu-err)}
-      [data-wincu-settings] .wcu-state-dot[data-state=warning]{color:var(--dsw-alias-state-warn-primary,var(--wcu-warn))}
+      [data-wincu-settings] .wcu-state-dot[data-state=warning]{color:var(--wcu-warn)}
       [data-wincu-settings] .wcu-doctor-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
       [data-wincu-settings] .wcu-doctor-summary{font-size:12px;color:var(--wcu-muted)}
       [data-wincu-settings] .wcu-doctor-tools{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;margin-left:auto}
@@ -1815,7 +1815,7 @@ window.__ModuleLoader__.load({
             style:clientLogos[item.id+'Dark']?{'--wcu-dark-logo':'url('+clientLogos[item.id+'Dark']+')'}:undefined,
           }),item.name)),
           h('label',{className:'wcu-client-more'},t('otherClientsMore'),
-            h('select',{id:'wcu-other-client-select','aria-label':t('otherClientsSelect'),'data-wincu-harness-kit-select':true,
+            h('select',{id:idPrefix+'-other-client-select','aria-label':t('otherClientsSelect'),'data-wincu-harness-kit-select':true,
               value:selected.id,onChange:e=>selectClient(e.target.value)},
               ...list.map(item=>h('option',{key:item.id,value:item.id},item.name+' ('+t(item.mode==='safe_auto_write'?'otherClientsModeAuto':'otherClientsModeSnippet')+')'))))),
         h('p',{className:'wcu-other-desc'},fill(t(selected.mode==='safe_auto_write'?'otherClientsAutoDesc':'otherClientsDesc'),{name:selected.name})),
@@ -5353,7 +5353,7 @@ window.__ModuleLoader__.load({
       const autoSaving=guideState==='saving'||Boolean(savingAuto&&!autoSavedOn);
       const autoConfirmed=guideState==='confirmed'&&autoSavedOn;
       const showAutoCheckbox=canEditAuto&&(autoSaving||autoConfirmed||!autoSavedOn);
-      const autoChecked=autoConfirmed||autoSaving&&autoSavedOn;
+      const autoChecked=guideState==='saving'?state.autoUpdateRequested:autoConfirmed;
       const autoError=state.autoUpdateError||null;
       const autoDisabled=autoSaving||savingAuto||Boolean(state.restarting);
       const toggleAuto=next=>{
@@ -5361,7 +5361,7 @@ window.__ModuleLoader__.load({
         if(typeof autoUpdateGuide?.onToggle==='function')void autoUpdateGuide.onToggle(next);
         else if(next&&typeof autoUpdateGuide?.onEnable==='function')void autoUpdateGuide.onEnable();
       };
-      const body=oneClick?t(state.restarting?'updateRestarting':'updateDialogRestart')
+      const body=probing||oneClick?t(state.restarting?'updateRestarting':'updateDialogRestart')
         :state.restartRequired?(state.restartFailed?t('updateRestartFailed')+' ':'')+t(state.runtime==='web'?'updateRestartWeb':'updateRestartDesktop')
         :t(state.refreshRequired?'updateDialogRefresh':'updateDialogReady');
       const later=()=>button(t('updateLater'),{key:'later',ref:safeButton,disabled:state.restarting,onClick:dismiss});
@@ -6263,7 +6263,7 @@ window.__ModuleLoader__.load({
       const toggleAutoUpdate=canEnableAutoUpdate?async(nextEnabled=true)=>{
         const want=Boolean(nextEnabled);
         const seq=++autoUpdateGuideSeq;
-        updateStore.set({autoUpdateGuide:'saving',autoUpdateError:null});
+        updateStore.set({autoUpdateGuide:'saving',autoUpdateRequested:want,autoUpdateError:null});
         commit(want?{updateCheck:true,autoUpdate:true}:{autoUpdate:false},{fromGuide:true});
         const outcome=await flush();
         if(seq!==autoUpdateGuideSeq)return;

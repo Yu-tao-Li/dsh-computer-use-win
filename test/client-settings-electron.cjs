@@ -1386,6 +1386,7 @@ app.whenReady().then(async()=>{
   await evaluate("window.fakeFetch=window.fakeUpdate({pluginRestart:true,installed:window.V,latest:window.bump(window.V),operations:[{state:'succeeded',installedVersion:window.bump(window.V)}]});void 0");
   await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='restart'&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-saving]')");
   assert.equal(await evaluate("document.querySelector('[data-wincu-update-restart-now]')?.disabled"),true,'Restart now stays disabled while auto-update save is in flight');
+  assert.equal(await evaluate("document.querySelector('[data-wincu-update-dialog] input[data-wincu-auto-update-toggle]').checked"),true,'Keep the requested checkmark while saving across the transition');
   await evaluate("document.querySelector('[data-wincu-update-restart-now]').click();void 0");
   assert.equal(await evaluate("window.fetchCalls.some(c=>c.method==='POST'&&c.url==='/dsh-computer-use-win/api/restart')"),false,'Blocked Restart now does not send restart POST');
   await evaluate("window.saveGate=null;window.releaseSave();void 0");
@@ -1444,7 +1445,10 @@ app.whenReady().then(async()=>{
   await evaluate("document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]').click()");
   await until("window.snapshot.value.updateCheck===true&&window.snapshot.value.autoUpdate===true&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-enabled]')");
   assert.equal(await evaluate("document.querySelector('[data-wincu-update-dialog]')?.open===true"),true,'Enabling auto-update leaves the completion dialog open');
-  await evaluate("document.querySelector('[data-wincu-update-dialog] input[data-wincu-auto-update-toggle]:checked').click()");
+  await evaluate("window.saveGate=new Promise(r=>{window.releaseSave=r;});document.querySelector('[data-wincu-update-dialog] input[data-wincu-auto-update-toggle]:checked').click()");
+  await until("!!document.querySelector('[data-wincu-update-dialog] input[data-wincu-auto-update-saving]:disabled')");
+  assert.equal(await evaluate("document.querySelector('[data-wincu-update-dialog] input[data-wincu-auto-update-toggle]').checked"),false,'Keep the requested uncheck while revoking');
+  await evaluate("window.saveGate=null;window.releaseSave();void 0");
   await until("window.snapshot.value.autoUpdate===false&&window.snapshot.value.updateCheck===true&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]')");
   await evaluate("document.querySelector('[data-wincu-update-dialog] button').click()");
   await until("!document.querySelector('[data-wincu-update-dialog]')");
@@ -1452,6 +1456,7 @@ app.whenReady().then(async()=>{
   await evaluate("window.__wcuUpdateTest.reset();const inner=window.fakeUpdate({installed:window.V,latest:window.bump(window.V),operations:[{state:'succeeded',installedVersion:window.bump(window.V)}]});window.restartProbeGate=new Promise(r=>{window.releaseRestartProbe=r;});window.fakeFetch=async call=>{if(call.url==='/dsh-computer-use-win/api/restart')await window.restartProbeGate;return inner(call);};window.__wcuUpdateTest.check();void 0");
   await confirmUpdate();
   await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='checking'&&!!document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]')");
+  assert.equal(await evaluate("document.querySelector('#wcu-update-dialog-body').textContent.includes('托盘')"),false,'Do not suggest a manual restart while still probing');
   await evaluate("document.querySelector('[data-wincu-update-dialog] [data-wincu-enable-auto-update]').focus();window.releaseRestartProbe();void 0");
   await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='manual'");
   assert.equal(await evaluate("document.activeElement.matches('[data-wincu-enable-auto-update]')"),true,'Transitioning checking->manual must not steal focus from the checkbox');
