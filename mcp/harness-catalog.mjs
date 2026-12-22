@@ -3,10 +3,10 @@
 // so DSH plugin startup, MCP startup, and Settings UI never import the bundled installer module.
 export const HARNESS_CATALOG = Object.freeze({
   packageName: 'dsh-computer-use-win',
-  version: '0.7.1',
+  version: '0.7.2',
   runtimeApiVersion: 1,
-  releaseUrl: 'https://github.com/Yu-tao-Li/dsh-computer-use-win/releases/tag/v0.7.1',
-  docsUrl: 'https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.1/docs/multi-harness.md',
+  releaseUrl: 'https://github.com/Yu-tao-Li/dsh-computer-use-win/releases/tag/v0.7.2',
+  docsUrl: 'https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.2/docs/multi-harness.md',
   harnesses: Object.freeze([
     Object.freeze({ id: 'antigravity', name: 'Antigravity', mode: 'snippet_only', verified: false }),
     Object.freeze({ id: 'openclaw', name: 'OpenClaw', mode: 'snippet_only', verified: false }),

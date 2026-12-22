@@ -11,7 +11,7 @@
 > **设计原则（单包随行、默认不运行、数据隔离、原地升级）**
 > - **默认不加载、不改动其他软件**：`wcu-install` 与 Antigravity 模板随 `dsh-computer-use-win` 一并分发，但在安装、启动 DSH、启动 `wcu-mcp`、打开设置页或展开多端引导卡时**不自动加载、不联网、不扫描也不修改任何外部客户端配置**；仅当你显式执行 `wcu-install`（或独立模式下显式 `wcu-settings web --harness antigravity`）时才按需运行。
 > - **单一 npm 包**：在独立 Node 22+ 终端执行一次 `npm install -g dsh-computer-use-win` 即可同时获得 `wcu-mcp`、`wcu-settings` 与 `wcu-install`，无跨包版本错配。
-> - **按客户端严格隔离数据**：每个客户端通过 `WCU_HARNESS_ID=<id>` 拥有独立目录 `%LOCALAPPDATA%\win-computer-use\harnesses\<id>`，经验、工作流、独立设置与 DSH（`~/.dsh/dsh-computer-use-win`）互不串扰；同时共享每用户浏览器扩展注册根，配对不互相覆盖。
+> - **按客户端严格隔离数据**：每个客户端通过 `WCU_HARNESS_ID=<id>` 拥有独立目录 `%LOCALAPPDATA%\win-computer-use\harnesses\<id>`，经验、工作流、独立设置与 DSH（`~/.dsh/dsh-computer-use-win`）互不串扰；同时共享由 DSH 插件在当前 Windows 账户下注册的浏览器扩展原生消息宿主（纯独立 MCP 与 `wcu-install` 不自动注册原生消息宿主），配对不互相覆盖。
 > - **全局安装、原地升级**：推荐全局执行 `npm install -g dsh-computer-use-win`，`wcu-install` 默认拦截临时 `_npx` 缓存路径与 DSH 内部 pnpm profile；升级时只需 `npm install -g dsh-computer-use-win@latest` 并重启客户端，已接入客户端**无需重新改配置**。
 
 ---
@@ -19,7 +19,7 @@
 ### 一、DSH 设置页按需引导与一键复制提示词
 
 在 DSH Desktop 打开 **设置 → 电脑操控 → 配置其他 AI 客户端**（标注 `内置 22 款 · MCP 通用`，加载与展开均不联网、不扫描、不写盘；底层基于标准 `wcu-mcp` 服务，除内置 22 款外任意支持 MCP 的客户端均可按需接入）：
-1. 在高频快捷选项（Antigravity、OpenClaw、Cursor、WorkBuddy、TRAE、Qoder）或全部 22 款下拉列表中选择目标客户端，查看单包安装命令与 `--dry-run` 预览命令。
+1. 在高频快捷选项（Antigravity、OpenClaw、Cursor、WorkBuddy、TRAE、Qoder）中选择，或点击 **更多** 打开按 A–Z 排序的可搜索客户端选择器选择全部 22 款内置配置（`#230`），查看单包安装命令与 `--dry-run` 预览命令。
 2. 复制命令在独立 Node 22+ 终端按需执行，或点击 **「复制给 DSH 的配置提示词」** 发给 DSH 对话协助完成。
 
 #### 1.1 发给 DeepSeek Harness（DSH）的引导提示词（让 DSH 帮你给其他客户端配好）
@@ -152,7 +152,7 @@ In addition to first-class **DeepSeek Harness (DSH)** integration, the single `d
 > **Core Guarantees (Single Package, Strictly Dormant by Default, Isolated State, In-Place Upgrades)**
 > - **Never runs automatically**: `wcu-install` and its Antigravity templates ship in `dsh-computer-use-win`, but installing the package, starting DSH, starting `wcu-mcp`, opening Settings, or expanding the multi-client guide card **never imports `harness/install-harness.mjs`, never makes network calls, never probes other apps, and never modifies external client configs**. It runs only when you explicitly invoke `wcu-install` (or standalone `wcu-settings web --harness antigravity`).
 > - **Single npm package**: Run `npm install -g dsh-computer-use-win` once in a Node 22+ terminal to get `wcu-mcp`, `wcu-settings`, and `wcu-install` together with zero cross-package version drift.
-> - **Strict per-harness isolation**: Each client stores experience, recipes, and standalone settings under `%LOCALAPPDATA%\win-computer-use\harnesses\<WCU_HARNESS_ID>`, completely isolated from DSH (`~/.dsh/dsh-computer-use-win`), while keeping browser extension Native Messaging registration cleanly shared per user.
+> - **Strict per-harness isolation**: Each client stores experience, recipes, and standalone settings under `%LOCALAPPDATA%\win-computer-use\harnesses\<WCU_HARNESS_ID>`, completely isolated from DSH (`~/.dsh/dsh-computer-use-win`), while sharing the per-user browser extension Native Messaging Host registered by the DSH plugin (pure standalone MCP and `wcu-install` do not auto-register the Native Messaging Host).
 > - **Upgrade once, apply everywhere**: Install globally (`npm install -g dsh-computer-use-win`)—volatile `_npx` cache paths and DSH internal pnpm profiles are refused by default. Future `npm install -g dsh-computer-use-win@latest` upgrades all configured clients in place after restart.
 
 ---
@@ -160,7 +160,7 @@ In addition to first-class **DeepSeek Harness (DSH)** integration, the single `d
 ### 1. Read-Only Guide in DSH Settings & Copy-Paste Setup Prompts
 
 In DSH Desktop, open **Settings → Computer Use → Configure other AI clients** (`22 presets · Any MCP`, zero network or disk activity on mount or expand; built on standard `wcu-mcp` so any MCP-compatible client can connect):
-- Pick from the quick picks (Antigravity, OpenClaw, Cursor, WorkBuddy, TRAE, Qoder) or all 22 presets in the dropdown to view the single-package install and `--dry-run` commands, or click **Copy setup prompt for DSH** to let DSH walk you through setup step by step.
+- Pick from the quick picks (Antigravity, OpenClaw, Cursor, WorkBuddy, TRAE, Qoder) or click **More** to open the searchable A–Z client picker across all 22 presets (`#230`) to view the single-package install and `--dry-run` commands, or click **Copy setup prompt for DSH** to let DSH walk you through setup step by step.
 
 #### 1.1 Ask DSH to Configure Another Harness for You
 

@@ -1,6 +1,6 @@
 {
   "name": "dsh-computer-use-win",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "Windows desktop & browser Computer Use MCP server for DeepSeek Harness (DSH) and 22+ Windows AI clients (Antigravity, Cursor, OpenClaw, WorkBuddy, TRAE, etc.): UIA tree, screenshots, OCR, browser extension 0.2.0, local Web settings, and opt-in wcu-install CLI.",
   "type": "module",
   "bin": {
