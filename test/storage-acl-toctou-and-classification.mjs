@@ -951,6 +951,37 @@ try {
       const standaloneThrowCheck = standaloneThrowDoc.checks.find(c => c.id === 'shared_extension_host');
       assert.equal(standaloneThrowCheck.ok, false);
       assert.equal(standaloneThrowCheck.code, 'STORAGE_ACL_CHECK_FAILED');
+
+      // Table-driven positive-evidence matrix for explicit storageAcl probe codes:
+      // unknown/check-error codes must NEVER invert into STORAGE_ACL_DENIED + reset_storage_acl,
+      // and code-only STORAGE_REPARSE_POINT_DENIED must resolve to reparse (never reset_storage_acl).
+      for (const [label, storageAcl, expectedCode, expectReset] of [
+        ['etimedout_code', { ok: false, code: 'ETIMEDOUT' }, 'STORAGE_ACL_CHECK_FAILED', false],
+        ['check_access_denied_code', { ok: false, code: 'WCU_STORAGE_CHECK_ACCESS_DENIED' }, 'STORAGE_ACL_CHECK_FAILED', false],
+        ['check_concurrent_code', { ok: false, code: 'WCU_STORAGE_CHECK_CONCURRENT' }, 'STORAGE_ACL_CHECK_FAILED', false],
+        ['unknown_io_code', { ok: false, code: 'EIO' }, 'STORAGE_ACL_CHECK_FAILED', false],
+        ['reparse_code_only', { ok: false, code: 'STORAGE_REPARSE_POINT_DENIED' }, 'STORAGE_REPARSE_POINT_DENIED', false],
+        ['reparse_wcu_code_only', { ok: false, code: 'WCU_STORAGE_REPARSE_POINT' }, 'STORAGE_REPARSE_POINT_DENIED', false],
+        ['confirmed_acl_code_only', { ok: false, code: 'STORAGE_ACL_DENIED' }, 'STORAGE_ACL_DENIED', true],
+        ['acl_code_but_only_unreadable_issue', { ok: false, code: 'STORAGE_ACL_DENIED', issues: [{ target: 'root', reason: 'acl_unreadable' }] }, 'STORAGE_ACL_CHECK_FAILED', false],
+      ]) {
+        const rep = await runFourLayerDoctor({
+          desktopBackend: okDesktop,
+          storageAcl,
+          extensionPipe: {
+            enabled: true,
+            listener: { state: 'error', reason: 'storage_check_failed', errorCode: 'WCU_STORAGE_CHECK_CONCURRENT' },
+          },
+          extensionConnection: { enabled: true, connected: false },
+          targetProbe: { activeTabs: 0 },
+        }, { locale: 'zh' });
+        assert.equal(rep.layers[1].code, expectedCode, `${label}: expected ${expectedCode}, got ${rep.layers[1].code}`);
+        assert.equal(
+          rep.layers[1].secondaryFix?.action === 'reset_storage_acl',
+          expectReset,
+          `${label}: expectReset=${expectReset}, got secondaryFix=${JSON.stringify(rep.layers[1].secondaryFix)}`,
+        );
+      }
     }
 
     // 4i. createResetStorageAclHandler stage separation: post-reset acl-check-failed (thrown or returned)

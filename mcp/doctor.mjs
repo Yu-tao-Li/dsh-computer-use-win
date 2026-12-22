@@ -900,9 +900,16 @@ function normalizeStorageAclDiag(raw, redact) {
     }
     return null;
   }).filter(Boolean);
+  const parsedRule = raw.ruleHint && typeof raw.ruleHint === 'object'
+    ? sanitizeAclRuleHint(raw.ruleHint, { includeRawSid: true })
+    : parseSanitizedAclRuleHint(typeof raw.aclError === 'string' ? raw.aclError : '', { includeRawSid: true });
+  const rawCode = typeof raw.code === 'string' && SAFE_CODE_RE.test(raw.code) ? raw.code : '';
   const reparsePoint = Boolean(
     raw.reparsePoint === true ||
     raw.unresolvedRootReparsePoint === true ||
+    rawCode === 'STORAGE_REPARSE_POINT_DENIED' ||
+    rawCode === 'WCU_STORAGE_REPARSE_POINT' ||
+    parsedRule?.kind === 'reparse_point' ||
     reparseTargets.length > 0 ||
     issues.some((i) => i.reason === 'reparse_point'),
   );
@@ -910,27 +917,25 @@ function normalizeStorageAclDiag(raw, redact) {
     raw.unresolvedRootReparsePoint === true ||
     issues.some((i) => i.reason === 'reparse_point' && (i.unresolvedRoot === true || i.target === 'root')),
   );
-  const parsedRule = raw.ruleHint && typeof raw.ruleHint === 'object'
-    ? sanitizeAclRuleHint(raw.ruleHint, { includeRawSid: true })
-    : parseSanitizedAclRuleHint(typeof raw.aclError === 'string' ? raw.aclError : '', { includeRawSid: true });
   const hasFault = Boolean(raw.ok === false || raw.status === 'error' || reparsePoint || issues.length > 0);
   const status = hasFault ? 'error' : (raw.status === 'warn' ? 'warn' : 'ok');
   const hasOnlyNonAclCheckIssues = issues.length > 0
     && issues.every((i) => i.reason === 'not_a_directory' || i.reason === 'acl_unreadable' || i.reason === 'check_failed');
   const hasConfirmedAclIssue = Boolean(
-    (parsedRule && (parsedRule.kind === 'allow_rule' || parsedRule.kind === 'owner')) ||
-    issues.some((i) => i.reason === 'acl_error' || i.reason === 'allow_rule' || i.reason === 'owner'),
+    !reparsePoint && (
+      (parsedRule && (parsedRule.kind === 'allow_rule' || parsedRule.kind === 'owner')) ||
+      issues.some((i) => i.reason === 'acl_error' || i.reason === 'allow_rule' || i.reason === 'owner') ||
+      ((rawCode === 'STORAGE_ACL_DENIED' || rawCode === 'WCU_STORAGE_ACL_DENIED') && !hasOnlyNonAclCheckIssues)
+    ),
   );
   let resolvedCode = 'OK';
   if (hasFault) {
     if (reparsePoint) {
       resolvedCode = 'STORAGE_REPARSE_POINT_DENIED';
-    } else if (!hasConfirmedAclIssue && hasOnlyNonAclCheckIssues) {
-      resolvedCode = 'STORAGE_ACL_CHECK_FAILED';
-    } else if (typeof raw.code === 'string' && SAFE_CODE_RE.test(raw.code) && raw.code !== 'OK') {
-      resolvedCode = raw.code;
+    } else if (hasConfirmedAclIssue) {
+      resolvedCode = 'STORAGE_ACL_DENIED';
     } else {
-      resolvedCode = hasConfirmedAclIssue ? 'STORAGE_ACL_DENIED' : 'STORAGE_ACL_CHECK_FAILED';
+      resolvedCode = 'STORAGE_ACL_CHECK_FAILED';
     }
   }
   return {
@@ -1426,16 +1431,19 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
   const explicitStorageAcl = raw.storageAcl ?? raw.aclCheck ?? context.storageAcl ?? null;
   const explicitStorageAclNorm = explicitStorageAcl ? normalizeStorageAclDiag(explicitStorageAcl, redact) : null;
   const explicitStorageAclHasFault = Boolean(explicitStorageAclNorm && explicitStorageAclNorm.status === 'error');
-  const explicitStorageAclIsReparse = Boolean(explicitStorageAclNorm?.reparsePoint === true);
-  const explicitStorageAclIsCheckFailed = Boolean(
-    explicitStorageAclHasFault &&
-    !explicitStorageAclIsReparse &&
-    explicitStorageAclNorm.code === 'STORAGE_ACL_CHECK_FAILED',
+  const explicitStorageAclIsReparse = Boolean(
+    explicitStorageAclNorm?.reparsePoint === true ||
+    explicitStorageAclNorm?.code === 'STORAGE_REPARSE_POINT_DENIED',
   );
   const explicitStorageAclIsConfirmedAcl = Boolean(
     explicitStorageAclHasFault &&
     !explicitStorageAclIsReparse &&
-    !explicitStorageAclIsCheckFailed,
+    explicitStorageAclNorm.code === 'STORAGE_ACL_DENIED',
+  );
+  const explicitStorageAclIsCheckFailed = Boolean(
+    explicitStorageAclHasFault &&
+    !explicitStorageAclIsReparse &&
+    !explicitStorageAclIsConfirmedAcl,
   );
   const hasConfirmedReparseSignal = Boolean(
     raw.reparsePoint === true ||
