@@ -1911,6 +1911,44 @@ export function createHostHypervRoute({
   };
 }
 
+const ALLOWED_DOCTOR_EXT_HOST_BROWSERS = new Set(['edge', 'chrome', 'brave', 'chromium', 'firefox']);
+const ALLOWED_DOCTOR_EXT_HOST_REG_STATES = new Set(['added', 'kept', 'written', 'registered', 'ok', 'skipped', 'missing']);
+
+function sanitizeExtensionHostForDoctor(setupRes) {
+  if (!setupRes || typeof setupRes !== 'object' || Array.isArray(setupRes)) return null;
+  if (setupRes.nativeHostIssue) return null;
+  const fallbackModeRaw = typeof setupRes.fallbackMode === 'string'
+    ? setupRes.fallbackMode.trim().toLowerCase()
+    : '';
+  const fallbackReasonRaw = typeof setupRes.nativeHostFallbackReason === 'string'
+    ? setupRes.nativeHostFallbackReason.trim().toLowerCase()
+    : '';
+  const isConfirmedPolicyFallback = Boolean(
+    setupRes.fallbackToNodeHost === true &&
+    (fallbackModeRaw === 'node-policy-blocked' || (!fallbackModeRaw && fallbackReasonRaw === 'policy-blocked')),
+  );
+  if (!isConfirmedPolicyFallback) return null;
+  const rawRegs = setupRes.registrations && typeof setupRes.registrations === 'object' && !Array.isArray(setupRes.registrations)
+    ? setupRes.registrations
+    : null;
+  const registrations = {};
+  if (rawRegs) {
+    for (const [browser, state] of Object.entries(rawRegs)) {
+      if (!ALLOWED_DOCTOR_EXT_HOST_BROWSERS.has(browser)) continue;
+      if (state === true) {
+        registrations[browser] = true;
+      } else if (typeof state === 'string' && ALLOWED_DOCTOR_EXT_HOST_REG_STATES.has(state)) {
+        registrations[browser] = state;
+      }
+    }
+  }
+  return {
+    fallbackToNodeHost: true,
+    fallbackMode: 'node-policy-blocked',
+    ...(Object.keys(registrations).length > 0 ? { registrations } : {}),
+  };
+}
+
 export function createHostDoctorProbes({
   getDesired,
   getBridgeDiag,
@@ -2355,6 +2393,21 @@ export function createHostDoctorProbes({
         privacyCurtain: Boolean(handoffSnap?.privacyCurtain),
         signInPolicyPending: Boolean(runtime?.browserSignInPending?.()),
       };
+    },
+    extensionHost: async () => {
+      const desired = getDesired();
+      if (
+        !desired.browserEnabled ||
+        !desired.browserExtension ||
+        desired.desktopTarget === 'hyperv' ||
+        !runtime?.browserExtension
+      ) {
+        return null;
+      }
+      const setupRes = await Promise.resolve()
+        .then(() => getExtensionHostResult?.())
+        .catch(() => null);
+      return sanitizeExtensionHostForDoctor(setupRes);
     },
     hibernation: () => getHibernationState?.(),
   };

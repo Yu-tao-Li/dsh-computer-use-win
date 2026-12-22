@@ -566,6 +566,130 @@ try {
         targetProbe: { activeTabs: 1 },
       }, { locale: 'en', deps: { skipDefaultNativeCheck: true, platform: 'win32' } });
       assert.equal(sacDoctorRep.layers[1].code, 'NODE_HOST_FALLBACK_ACTIVE');
+
+      // End-to-end real createHostDoctorProbes -> browserExtensionDiagnostics -> runFourLayerDoctor:
+      // (a) stamp cache hit with policy-blocked fallback + listening pipe -> NODE_HOST_FALLBACK_ACTIVE (sanitized, no path leak)
+      // (b) explicit/manual Node host selection (non policy-blocked) -> OK (never misreports policy fallback)
+      // (c) real listener faults (storage_untrusted / listener error) take precedence over NODE_HOST_FALLBACK_ACTIVE
+      const sacCtrlDir = path.join(root, 'sac-e2e-ctrl');
+      mkdirSync(sacCtrlDir, { recursive: true });
+      const sacCfgFile = path.join(sacCtrlDir, 'settings.json');
+      const sacStateFile = path.join(sacCtrlDir, 'state.json');
+      const sacExtStateFile = path.join(sacCtrlDir, 'browser-extension.json');
+      writeFileSync(sacCfgFile, '{}');
+      writeFileSync(sacStateFile, JSON.stringify({ active: 0 }));
+
+      const makeRealSacProbes = (setupResult, { listenerStatePayload } = {}) => {
+        writeFileSync(sacExtStateFile, JSON.stringify(listenerStatePayload));
+        return createHostDoctorProbes({
+          getDesired: () => normalizeSettings({ computerUseEnabled: true, browserEnabled: true, browserExtension: true }),
+          getBridgeDiag: () => ({ state: 'connected', configuredToolCount: 26, registeredToolCount: 26 }),
+          getConnection: () => ({}),
+          getSelectionPending: () => 0,
+          root: sacCtrlDir,
+          runtime: {
+            configFile: sacCfgFile,
+            stateFile: sacStateFile,
+            browserExtension: {
+              secretFile: sacPaths.secretFile,
+              stateFile: sacExtStateFile,
+            },
+          },
+          getExtensionHostResult: () => setupResult,
+          getExtensionHostState: async () => ({ registrations: { chrome: true, edge: true }, seen: {} }),
+          getExtensionInProfiles: async () => ({ profiles: 1, installed: true, enabled: true }),
+          getInstalledBrowsers: () => ['chrome', 'edge'],
+        });
+      };
+
+      const sacChromeCached = await sacCall({ browsers: ['chrome'] });
+      assert.equal(sacChromeCached.fromStampCache, undefined);
+      const sacChromeStampHit = await sacCall({ browsers: ['chrome'] });
+      assert.equal(sacChromeStampHit.fromStampCache, true);
+      assert.deepEqual(sacChromeStampHit.registrations, { chrome: 'kept' });
+      const probesWithLeakFields = makeRealSacProbes(
+        {
+          ...sacChromeStampHit,
+          registrations: { chrome: 'kept', 'C:\\Users\\Victim\\bad': 'added', edge: 'C:\\leak\\path' },
+          error: 'RAW_SECRET_ERROR_MUST_NOT_LEAK',
+        },
+        { listenerStatePayload: { listener: { state: 'listening' }, browsers: [] } },
+      );
+      const sanitizedHostProbe = await probesWithLeakFields.extensionHost();
+      assert.deepEqual(
+        sanitizedHostProbe,
+        { fallbackToNodeHost: true, fallbackMode: 'node-policy-blocked', registrations: { chrome: 'kept' } },
+        'probes.extensionHost must strictly allowlist policy fallback metadata and browser registrations without leaking paths or errors',
+      );
+      const realFallbackDoc = await runFourLayerDoctor(probesWithLeakFields, {
+        locale: 'en',
+        deps: { skipDefaultNativeCheck: true, platform: 'win32' },
+      });
+      assert.equal(realFallbackDoc.layers[1].code, 'NODE_HOST_FALLBACK_ACTIVE');
+      assert.equal(realFallbackDoc.layers[1].status, 'ok');
+      assert.equal(realFallbackDoc.layers[1].healthy, true);
+      assert.equal(realFallbackDoc.layers[1].facts.fallbackToNodeHost, true);
+      assert.equal(realFallbackDoc.layers[1].facts.fallbackMode, 'node-policy-blocked');
+      assert.equal(JSON.stringify(realFallbackDoc).includes('RAW_SECRET_ERROR_MUST_NOT_LEAK'), false);
+      assert.equal(JSON.stringify(realFallbackDoc).includes('Victim'), false);
+
+      // (b) Explicit/manual Node host selection (non-policy-blocked) must NEVER misreport NODE_HOST_FALLBACK_ACTIVE
+      for (const manualNodeRes of [
+        { program: 'host.cmd', registrations: { chrome: 'kept' } },
+        { program: 'host.cmd', fallbackToNodeHost: true, fallbackMode: 'explicit-node', registrations: { chrome: 'kept' } },
+        { program: 'host.cmd', fallbackToNodeHost: true, registrations: { chrome: 'kept' } },
+      ]) {
+        const manualProbes = makeRealSacProbes(manualNodeRes, {
+          listenerStatePayload: { listener: { state: 'listening' }, browsers: [] },
+        });
+        assert.equal(await manualProbes.extensionHost(), null, 'explicit/non-policy Node host must not be surfaced as policy fallback');
+        const manualDoc = await runFourLayerDoctor(manualProbes, {
+          locale: 'en',
+          deps: { skipDefaultNativeCheck: true, platform: 'win32' },
+        });
+        assert.equal(manualDoc.layers[1].code, 'OK');
+        assert.equal(manualDoc.layers[1].facts.fallbackToNodeHost, undefined);
+      }
+
+      // (c) Real listener / ACL errors take precedence over NODE_HOST_FALLBACK_ACTIVE
+      const aclOverFallbackProbes = makeRealSacProbes(sacChromeStampHit, {
+        listenerStatePayload: {
+          listener: {
+            state: 'error',
+            reason: 'storage_untrusted',
+            errorCode: 'WCU_STORAGE_ACL_DENIED',
+            aclRuleHint: {
+              kind: 'allow_rule',
+              ruleSource: 'inherited',
+              target: 'root',
+              principal: 'local group: CodexSandboxUsers',
+              rights: 'ReadData',
+            },
+          },
+          browsers: [],
+        },
+      });
+      const aclOverFallbackDoc = await runFourLayerDoctor(aclOverFallbackProbes, {
+        locale: 'zh',
+        deps: { skipDefaultNativeCheck: true, platform: 'win32' },
+      });
+      assert.equal(aclOverFallbackDoc.layers[1].code, 'STORAGE_ACL_DENIED');
+      assert.equal(aclOverFallbackDoc.layers[1].status, 'error');
+      assert.equal(aclOverFallbackDoc.layers[1].healthy, false);
+
+      const errOverFallbackProbes = makeRealSacProbes(sacChromeStampHit, {
+        listenerStatePayload: {
+          listener: { state: 'error', errorCode: 'EPERM' },
+          browsers: [],
+        },
+      });
+      const errOverFallbackDoc = await runFourLayerDoctor(errOverFallbackProbes, {
+        locale: 'en',
+        deps: { skipDefaultNativeCheck: true, platform: 'win32' },
+      });
+      assert.equal(errOverFallbackDoc.layers[1].code, 'PIPE_LISTENER_ERROR');
+      assert.equal(errOverFallbackDoc.layers[1].status, 'error');
+      assert.equal(errOverFallbackDoc.layers[1].healthy, false);
     }
 
     // Custom WCU_DATA_DIR must NOT diverge extensionPathsLocal() from extensionPaths() (shared per-user extension root).
