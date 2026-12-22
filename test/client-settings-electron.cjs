@@ -1143,15 +1143,31 @@ app.whenReady().then(async()=>{
     assert.equal(await evaluate("document.activeElement===document.querySelector('[data-wincu-harness-kit-search]')"),true,'ArrowDown keeps DOM focus in search input');
     await evaluate("(()=>{const s=document.querySelector('[data-wincu-harness-kit-search]');s.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}));})()");
     await until("document.querySelector('[data-wincu-harness-kit-search]').getAttribute('aria-activedescendant')===document.querySelector('[data-wincu-harness-kit-option=\"antigravity\"]').id");
-    await evaluate(`(()=>{
+    const imeCheck=JSON.parse(await evaluate(`JSON.stringify((()=>{
       const s=document.querySelector('[data-wincu-harness-kit-search]');
-      const imeEnter=new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true,cancelable:true});
-      s.dispatchEvent(imeEnter);
-      const imeEsc=new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});
-      Object.defineProperty(imeEsc,'keyCode',{value:229});
-      s.dispatchEvent(imeEsc);
-    })()`);
+      let docEscBubbled=0;
+      const onDocKey=e=>{if(e.key==='Escape')docEscBubbled++;};
+      document.addEventListener('keydown',onDocKey,false);
+      try{
+        const imeEnter=new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true,cancelable:true});
+        s.dispatchEvent(imeEnter);
+        const imeEsc1=new KeyboardEvent('keydown',{key:'Escape',isComposing:true,bubbles:true,cancelable:true});
+        s.dispatchEvent(imeEsc1);
+        const imeEsc2=new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});
+        Object.defineProperty(imeEsc2,'keyCode',{value:229});
+        s.dispatchEvent(imeEsc2);
+        return {
+          docEscBubbled,
+          esc1DefaultPrevented:imeEsc1.defaultPrevented,
+          esc2DefaultPrevented:imeEsc2.defaultPrevented,
+          enterDefaultPrevented:imeEnter.defaultPrevented,
+        };
+      }finally{
+        document.removeEventListener('keydown',onDocKey,false);
+      }
+    })())`));
     await new Promise(r=>setTimeout(r,50));
+    assert.deepEqual(imeCheck,{docEscBubbled:0,esc1DefaultPrevented:false,esc2DefaultPrevented:false,enterDefaultPrevented:false},'IME Escape must stop propagation before document without preventDefault so IME cancels composition safely without closing outer dialog');
     assert.equal(await evaluate("!!document.querySelector('[data-wincu-harness-kit-popover]')&&document.querySelector('.wcu-client-chip[aria-pressed=true]').dataset.wincuClientChip==='antigravity'"),true,'IME Enter/Escape during composition must not commit or close popover');
 
     // Escape closes popover, returns focus to trigger button, and does NOT bubble out to outer dialog/document.
@@ -1184,7 +1200,9 @@ app.whenReady().then(async()=>{
     await until("document.querySelectorAll('[data-wincu-harness-kit-option]').length===1&&document.querySelector('[data-wincu-harness-kit-option]').dataset.wincuHarnessKitOption==='zcode'");
     await evaluate("document.querySelector('[data-wincu-harness-kit-search]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))");
     await until("!document.querySelector('[data-wincu-harness-kit-popover]')&&document.querySelector('.wcu-client-chip[aria-pressed=true]')?.dataset.wincuClientChip==='zcode'");
-    await evaluate("window.scrollTo(0,120);window.outerScrollBefore=document.scrollingElement.scrollTop;document.querySelector('[data-wincu-harness-kit-more]').click()");
+    await evaluate("document.querySelector('[data-wincu-other-clients]').scrollIntoView({block:'center'});void 0");
+    await new Promise(r=>setTimeout(r,50));
+    await evaluate("window.outerScrollBefore=document.scrollingElement.scrollTop;document.querySelector('[data-wincu-harness-kit-more]').click()");
     await until("!!document.querySelector('[data-wincu-harness-kit-option=\"zcode\"]')&&document.querySelector('[data-wincu-harness-kit-listbox]').scrollTop>0");
     const zcodeCheck=JSON.parse(await evaluate(`JSON.stringify((()=>{
       const list=document.querySelector('[data-wincu-harness-kit-listbox]');
@@ -1233,12 +1251,120 @@ app.whenReady().then(async()=>{
     await evaluate("HTMLElement.prototype.showPopover=window.kitOrigShowPopover;document.querySelector('[data-wincu-client-chip=\"cursor\"]').click()");
     await until("document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('Cursor')");
 
-    // Stale async clipboard resolution guard: switching client while copy is pending ignores stale result.
+    // External scroll repositioning near bottom & top edges: popover flips cleanly to stay inside viewport,
+    // while typing a search filter NEVER flips placement direction.
+    {
+      const [origW,origH]=win.getContentSize();
+      win.setContentSize(620,670);
+      await new Promise(r=>setTimeout(r,120));
+      try{
+        await evaluate(`(()=>{
+          const app=document.getElementById('app');
+          window.kitOrigPadTop=app.style.paddingTop;
+          window.kitOrigPadBottom=app.style.paddingBottom;
+          app.style.paddingTop='400px';
+          app.style.paddingBottom='900px';
+          const more=document.querySelector('[data-wincu-harness-kit-more]');
+          const absTop=more.getBoundingClientRect().top+window.scrollY;
+          window.scrollTo(0,Math.max(0,Math.round(absTop-140)));
+        })()`);
+        await new Promise(r=>setTimeout(r,60));
+        await evaluate("document.querySelector('[data-wincu-harness-kit-more]').click()");
+        await until("!!document.querySelector('[data-wincu-harness-kit-popover]')");
+        const openDown=JSON.parse(await evaluate(`JSON.stringify((()=>{
+          const pop=document.querySelector('[data-wincu-harness-kit-popover]');
+          const list=document.querySelector('[data-wincu-harness-kit-listbox]');
+          const pr=pop.getBoundingClientRect(),lr=list.getBoundingClientRect();
+          return {side:pop.dataset.side,top:pr.top,bottom:pr.bottom,listTop:lr.top,listBottom:lr.bottom,vh:window.innerHeight};
+        })())`));
+        assert.equal(openDown.side,'bottom','Opens downward when ample room exists below trigger');
+        assert.ok(openDown.top>=0&&openDown.bottom<=openDown.vh&&openDown.listTop>=0&&openDown.listBottom<=openDown.vh,'Downward popover and listbox sit completely inside viewport');
+
+        // Filtering must keep placement direction locked
+        await evaluate("window.setKitSearch('claude')");
+        await until("document.querySelectorAll('[data-wincu-harness-kit-option]').length===2");
+        assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-popover]').dataset.side"),'bottom','Typing search filter must not flip placement direction');
+        await evaluate("document.querySelector('[data-wincu-harness-kit-search-clear]').click()");
+        await until("document.querySelectorAll('[data-wincu-harness-kit-option]').length===22");
+
+        // Scroll outer viewport so trigger is near bottom edge (top ~601, still visible) -> flips upward inside viewport
+        await evaluate(`(()=>{
+          const more=document.querySelector('[data-wincu-harness-kit-more]');
+          const absTop=more.getBoundingClientRect().top+window.scrollY;
+          window.scrollTo(0,Math.max(0,Math.round(absTop-601)));
+          window.dispatchEvent(new Event('scroll'));
+        })()`);
+        await until("document.querySelector('[data-wincu-harness-kit-popover]')?.dataset.side==='top'");
+        const nearBottom=JSON.parse(await evaluate(`JSON.stringify((()=>{
+          const pop=document.querySelector('[data-wincu-harness-kit-popover]');
+          const list=document.querySelector('[data-wincu-harness-kit-listbox]');
+          const pr=pop.getBoundingClientRect(),lr=list.getBoundingClientRect();
+          return {side:pop.dataset.side,top:pr.top,bottom:pr.bottom,listTop:lr.top,listBottom:lr.bottom,vh:window.innerHeight};
+        })())`));
+        assert.equal(nearBottom.side,'top','External scroll near bottom edge flips popover upward');
+        assert.ok(nearBottom.top>=0&&nearBottom.bottom<=nearBottom.vh&&nearBottom.listTop>=0&&nearBottom.listBottom<=nearBottom.vh,'Upward flipped popover and listbox stay completely inside viewport');
+
+        // Scroll outer viewport so trigger is near top edge (top ~24, still visible) -> flips back downward inside viewport
+        await evaluate(`(()=>{
+          const more=document.querySelector('[data-wincu-harness-kit-more]');
+          const absTop=more.getBoundingClientRect().top+window.scrollY;
+          window.scrollTo(0,Math.max(0,Math.round(absTop-24)));
+          window.dispatchEvent(new Event('scroll'));
+        })()`);
+        await until("document.querySelector('[data-wincu-harness-kit-popover]')?.dataset.side==='bottom'");
+        const nearTop=JSON.parse(await evaluate(`JSON.stringify((()=>{
+          const pop=document.querySelector('[data-wincu-harness-kit-popover]');
+          const list=document.querySelector('[data-wincu-harness-kit-listbox]');
+          const pr=pop.getBoundingClientRect(),lr=list.getBoundingClientRect();
+          return {side:pop.dataset.side,top:pr.top,bottom:pr.bottom,listTop:lr.top,listBottom:lr.bottom,vh:window.innerHeight};
+        })())`));
+        assert.equal(nearTop.side,'bottom','External scroll near top edge flips popover downward');
+        assert.ok(nearTop.top>=0&&nearTop.bottom<=nearTop.vh&&nearTop.listTop>=0&&nearTop.listBottom<=nearTop.vh,'Downward flipped popover and listbox stay completely inside viewport');
+
+        // Filtering after reposition still keeps direction locked
+        await evaluate("window.setKitSearch('vscode')");
+        await until("document.querySelectorAll('[data-wincu-harness-kit-option]').length===1");
+        assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-popover]').dataset.side"),'bottom','Filtering after external scroll keeps placement direction locked');
+        await evaluate("document.querySelector('[data-wincu-harness-kit-search]').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))");
+        await until("!document.querySelector('[data-wincu-harness-kit-popover]')");
+      }finally{
+        await evaluate("const app=document.getElementById('app');app.style.paddingTop=window.kitOrigPadTop||'';app.style.paddingBottom=window.kitOrigPadBottom||'';window.scrollTo(0,0);void 0");
+        win.setContentSize(origW,origH);
+        await new Promise(r=>setTimeout(r,120));
+      }
+    }
+
+    // Stale async clipboard guard (resolve AND late reject):
+    // 1) Switching client while copy is pending ignores stale resolve.
+    // 2) If old Cursor writeText rejects AFTER Antigravity copied cleanly, copyPlainText MUST NOT fall back to
+    //    document.execCommand('copy') or overwrite the real clipboard with stale Cursor text.
     await evaluate(`(()=>{
       window.kitRealClip=navigator.clipboard;
       window.kitRealExec=document.execCommand;
-      document.execCommand=()=>false;
-      Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:()=>new Promise(resolve=>{window.kitResolveStaleCopy=resolve;})}});
+      window.kitCopyLog=[];
+      window.kitClipboardText='';
+      document.execCommand=cmd=>{
+        if(cmd==='copy'){
+          const val=document.activeElement?.value||'';
+          window.kitCopyLog.push({via:'execCommand',text:val});
+          window.kitClipboardText=val;
+          return true;
+        }
+        return false;
+      };
+      Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:text=>new Promise((resolve,reject)=>{
+        window.kitCopyLog.push({via:'writeText',text});
+        if(text.includes('Cursor')&&!window.kitResolveStaleCopy){
+          window.kitResolveStaleCopy=resolve;
+          return;
+        }
+        if(text.includes('Cursor')&&!window.kitRejectStaleCopy){
+          window.kitRejectStaleCopy=reject;
+          return;
+        }
+        window.kitClipboardText=text;
+        resolve();
+      })}});
       document.querySelector('[data-wincu-harness-kit-copy-prompt]').click();
       document.querySelector('[data-wincu-client-chip="antigravity"]').click();
     })()`);
@@ -1246,6 +1372,24 @@ app.whenReady().then(async()=>{
     await evaluate("window.kitResolveStaleCopy();void 0");
     await new Promise(r=>setTimeout(r,60));
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-copy-prompt]').textContent.includes('已复制')"),false,'Stale async copy completion after switching client must be ignored');
+
+    // Late reject after newer copy succeeded: must NEVER run execCommand fallback or clobber clipboard
+    await evaluate("document.querySelector('[data-wincu-client-chip=\"cursor\"]').click()");
+    await until("document.querySelector('[data-wincu-client-chip=\"cursor\"]').getAttribute('aria-pressed')==='true'");
+    await evaluate("document.querySelector('[data-wincu-harness-kit-copy-prompt]').click();document.querySelector('[data-wincu-client-chip=\"antigravity\"]').click()");
+    await until("document.querySelector('[data-wincu-client-chip=\"antigravity\"]').getAttribute('aria-pressed')==='true'&&typeof window.kitRejectStaleCopy==='function'");
+    await evaluate("document.querySelector('[data-wincu-harness-kit-copy-prompt]').click()");
+    await until("document.querySelector('[data-wincu-harness-kit-copy-prompt]').textContent.includes('已复制')&&window.kitClipboardText.includes('Antigravity')");
+    await evaluate("window.kitRejectStaleCopy(new Error('late clipboard failure'));void 0");
+    await new Promise(r=>setTimeout(r,80));
+    const staleRejectCheck=JSON.parse(await evaluate(`JSON.stringify({
+      execCalls:window.kitCopyLog.filter(x=>x.via==='execCommand').length,
+      clipboardHasAntigravity:window.kitClipboardText.includes('Antigravity'),
+      clipboardHasCursor:window.kitClipboardText.includes('Cursor'),
+      buttonShowsCopied:document.querySelector('[data-wincu-harness-kit-copy-prompt]').textContent.includes('已复制'),
+      fallbackShown:!!document.querySelector('[data-wincu-harness-kit-copy-fallback]'),
+    })`));
+    assert.deepEqual(staleRejectCheck,{execCalls:0,clipboardHasAntigravity:true,clipboardHasCursor:false,buttonShowsCopied:true,fallbackShown:false},'Late stale clipboard reject must never invoke execCommand fallback or clobber newer clipboard text');
 
     // Clipboard unavailable -> fallback selectable textarea appears with exact prompt
     await evaluate("document.querySelector('[data-wincu-client-chip=\"cursor\"]').click()");

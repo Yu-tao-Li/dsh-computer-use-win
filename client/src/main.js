@@ -227,8 +227,16 @@ window.__ModuleLoader__.load({
       };
     }
     const useComposerHidden=()=>React.useSyncExternalStore(subscribeComposerHidden,readComposerHidden,readComposerHidden);
-    async function copyPlainText(text){
-      try{if(navigator?.clipboard?.writeText){await navigator.clipboard.writeText(text);return true;}}catch{}
+    async function copyPlainText(text,opts){
+      const isCurrent=typeof opts?.isCurrent==='function'?opts.isCurrent:null;
+      try{
+        if(navigator?.clipboard?.writeText){
+          if(isCurrent&&!isCurrent())return false;
+          await navigator.clipboard.writeText(text);
+          return true;
+        }
+      }catch{}
+      if(isCurrent&&!isCurrent())return false;
       try{if(typeof document!=='undefined'&&document.body){const area=document.createElement('textarea');area.value=text;area.setAttribute('readonly','');area.style.position='fixed';area.style.opacity='0';document.body.appendChild(area);area.select();const ok=document.execCommand('copy');area.remove();return Boolean(ok);}}catch{}
       return false;
     }
@@ -1812,8 +1820,8 @@ window.__ModuleLoader__.load({
     }
     function getVisiblePickerBounds(anchorEl){
       const docEl=document.documentElement;
-      const viewW=docEl.clientWidth||window.innerWidth||800;
-      const viewH=docEl.clientHeight||window.innerHeight||600;
+      const viewW=(window.innerWidth&&docEl.clientWidth)?Math.min(window.innerWidth,docEl.clientWidth):(window.innerWidth||docEl.clientWidth||800);
+      const viewH=(window.innerHeight&&docEl.clientHeight)?Math.min(window.innerHeight,docEl.clientHeight):(window.innerHeight||docEl.clientHeight||600);
       let left=0,top=0,right=viewW,bottom=viewH;
       let node=anchorEl?anchorEl.parentElement:null;
       while(node&&node!==document.body&&node!==docEl){
@@ -1894,7 +1902,7 @@ window.__ModuleLoader__.load({
 
       const copyWithFallback=async(text,kind)=>{
         const seq=++copySeqRef.current;
-        const ok=await copyPlainText(text);
+        const ok=await copyPlainText(text,{isCurrent:()=>mountedRef.current&&copySeqRef.current===seq});
         if(!mountedRef.current||seq!==copySeqRef.current)return;
         if(ok){setCopyFallbackText('');setCopiedKind(kind);}
         else{setCopiedKind('');setCopyFallbackText(text);}
@@ -1951,21 +1959,28 @@ window.__ModuleLoader__.load({
             return;
           }
         }
-        const positionPopover=allowFlip=>{
+        const positionPopover=mode=>{
           const r=triggerEl.getBoundingClientRect();
           const bounds=getVisiblePickerBounds(triggerEl);
-          const edge=8,gap=6;
+          const edge=8,gap=6,minUsableH=96;
+          const visibleTop=Math.max(0,bounds.top)+edge;
+          const visibleBottom=Math.min(bounds.viewH,bounds.bottom)-edge;
           const maxAllowedW=Math.max(200,Math.floor(bounds.right-bounds.left-edge*2));
           popEl.style.maxWidth=maxAllowedW+'px';
           popEl.style.maxHeight='';
           const popW=popEl.offsetWidth||Math.min(312,maxAllowedW);
           const popH=popEl.offsetHeight||296;
-          const availBelow=bounds.bottom-edge-(r.bottom+gap);
-          const availAbove=(r.top-gap)-(bounds.top+edge);
+          const availBelow=visibleBottom-(r.bottom+gap);
+          const availAbove=(r.top-gap)-visibleTop;
           let side=sideRef.current;
-          if(allowFlip){
+          if(mode==='initial'){
             const needed=Math.min(Math.max(popH,280),304);
             side=(availBelow>=needed||availBelow>=availAbove)?'bottom':'top';
+            sideRef.current=side;
+          }else if(mode==='reposition'){
+            const needed=Math.min(Math.max(popH,280),304);
+            if(side==='bottom'&&availBelow<needed&&availAbove>availBelow)side='top';
+            else if(side==='top'&&availAbove<needed&&availBelow>availAbove)side='bottom';
             sideRef.current=side;
           }
           let desiredLeft=r.right-popW;
@@ -1973,21 +1988,38 @@ window.__ModuleLoader__.load({
           const clampedLeft=Math.max(bounds.left+edge,Math.min(desiredLeft,bounds.right-edge-popW));
           popEl.style.left=Math.round(clampedLeft)+'px';
           popEl.dataset.side=side;
+          const bestAvail=Math.max(availBelow,availAbove);
           if(side==='bottom'){
-            const maxH=Math.max(120,Math.floor(Math.min(availBelow,bounds.viewH-edge*2)));
-            popEl.style.top=Math.round(Math.max(bounds.top+edge,r.bottom+gap))+'px';
-            popEl.style.bottom='auto';
-            popEl.style.maxHeight=maxH+'px';
+            const topPos=Math.round(Math.max(visibleTop,r.bottom+gap));
+            const availH=Math.floor(visibleBottom-topPos);
+            if(availH>=minUsableH){
+              popEl.style.top=topPos+'px';
+              popEl.style.bottom='auto';
+              popEl.style.maxHeight=availH+'px';
+            }else{
+              const fallbackMaxH=Math.max(48,Math.floor(visibleBottom-visibleTop));
+              popEl.style.top=Math.round(visibleTop)+'px';
+              popEl.style.bottom='auto';
+              popEl.style.maxHeight=fallbackMaxH+'px';
+            }
           }else{
-            const maxH=Math.max(120,Math.floor(Math.min(availAbove,bounds.viewH-edge*2)));
-            popEl.style.top='auto';
-            popEl.style.bottom=Math.round(Math.max(edge,bounds.viewH-(r.top-gap)))+'px';
-            popEl.style.maxHeight=maxH+'px';
+            const bottomEdge=Math.round(Math.min(visibleBottom,r.top-gap));
+            const availH=Math.floor(bottomEdge-visibleTop);
+            if(availH>=minUsableH){
+              popEl.style.top='auto';
+              popEl.style.bottom=Math.round(bounds.viewH-bottomEdge)+'px';
+              popEl.style.maxHeight=availH+'px';
+            }else{
+              const fallbackMaxH=Math.max(48,Math.floor(visibleBottom-visibleTop));
+              popEl.style.top=Math.round(visibleTop)+'px';
+              popEl.style.bottom='auto';
+              popEl.style.maxHeight=fallbackMaxH+'px';
+            }
           }
-          return {r,bounds};
+          return {r,bounds,bestAvail,minUsableH};
         };
         if(!fallbackMode){
-          positionPopover(true);
+          positionPopover('initial');
         }else{
           popEl.style.left='';
           popEl.style.top='';
@@ -1997,12 +2029,18 @@ window.__ModuleLoader__.load({
           delete popEl.dataset.side;
         }
         searchInputRef.current?.focus({preventScroll:true});
-        const onResize=()=>{if(!fallbackMode)positionPopover(true);};
+        const isInsideNode=(container,target)=>Boolean(container&&(target===container||(target instanceof Node&&container.contains(target))));
+        const onResize=()=>{if(!fallbackMode)positionPopover('reposition');};
         const onScroll=event=>{
-          if(popEl&&(event.target===popEl||popEl.contains(event.target)))return;
+          if(isInsideNode(popEl,event.target))return;
           if(fallbackMode)return;
-          const {r,bounds}=positionPopover(false);
-          if(r.bottom<=bounds.top||r.top>=bounds.bottom)closePopover({restoreFocus:false});
+          const {r,bounds,bestAvail,minUsableH}=positionPopover('reposition');
+          if(r.bottom<=bounds.top||r.top>=bounds.bottom||bestAvail<minUsableH)closePopover({restoreFocus:false});
+        };
+        const onPopoverKeyDown=event=>{
+          if((composingRef.current||isImeKeyEvent(event))&&event.key==='Escape'){
+            event.stopPropagation();
+          }
         };
         const onWindowKeyDown=event=>{
           if(composingRef.current||isImeKeyEvent(event))return;
@@ -2014,16 +2052,18 @@ window.__ModuleLoader__.load({
         };
         const onOutsidePointer=event=>{
           const target=event.target;
-          if(triggerEl&&(target===triggerEl||triggerEl.contains(target)))return;
-          if(popEl&&(target===popEl||popEl.contains(target)))return;
+          if(isInsideNode(triggerEl,target))return;
+          if(isInsideNode(popEl,target))return;
           closePopover({restoreFocus:false});
         };
+        popEl.addEventListener('keydown',onPopoverKeyDown);
         window.addEventListener('resize',onResize);
         window.addEventListener('scroll',onScroll,true);
         window.addEventListener('keydown',onWindowKeyDown,true);
         window.addEventListener('pointerdown',onOutsidePointer,true);
         window.addEventListener('mousedown',onOutsidePointer,true);
         return ()=>{
+          popEl.removeEventListener('keydown',onPopoverKeyDown);
           window.removeEventListener('resize',onResize);
           window.removeEventListener('scroll',onScroll,true);
           window.removeEventListener('keydown',onWindowKeyDown,true);
@@ -2069,7 +2109,10 @@ window.__ModuleLoader__.load({
       };
 
       const onSearchKeyDown=e=>{
-        if(composingRef.current||isImeKeyEvent(e))return;
+        if(composingRef.current||isImeKeyEvent(e)){
+          if(e.key==='Escape')e.stopPropagation();
+          return;
+        }
         if(e.key==='ArrowDown'){
           e.preventDefault();
           if(!filteredList.length)return;
