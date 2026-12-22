@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { mock } from 'node:test';
 
 import { BrowserLane, redactSensitiveUrlSecrets } from '../mcp/browser.mjs';
 import { BidiBrowserLane, createBidiSensitiveBlockError } from '../mcp/browser-bidi.mjs';
@@ -869,149 +870,337 @@ test('screenshot suspends/restores focus emulation, supports capped fullPage, sr
   assert.equal(cdpLog.some(c => c.method === 'DOM.scrollIntoViewIfNeeded'), false, 'already-visible element must skip scrollIntoViewIfNeeded');
 });
 
-test('capture progressive backoff rescues stalled background tabs within single deadline and aborts fast on non-timeout errors', async () => {
-  const lane = new BrowserLane({ env: { ...process.env, WCU_BROWSER_LANE: 'off' } });
-  const fakeB64 = Buffer.from('fake-png-data').toString('base64');
+test('capture progressive backoff, hard 25s deadline, document/session pinning, and fail-fast error handling (virtual clock)', async () => {
+  const flushMicrotasks = async (rounds = 8) => {
+    for (let i = 0; i < rounds; i++) await Promise.resolve();
+  };
+  const fakePng = Buffer.alloc(32);
+  Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(fakePng, 0);
+  fakePng.writeUInt32BE(800, 16);
+  fakePng.writeUInt32BE(600, 20);
+  const fakeB64 = fakePng.toString('base64');
 
-  const makeMockTab = (onSend) => {
+  const makeMockEnv = (onSend, { source = 'extension' } = {}) => {
+    const lane = new BrowserLane({ env: { ...process.env, WCU_BROWSER_LANE: 'off' } });
     const browser = {
-      key: 'ext',
-      name: 'MockExt',
-      source: 'extension',
+      key: source === 'extension' ? 'ext' : 'agent',
+      name: 'MockBrowser',
+      source,
       status: 'connected',
       headless: false,
       cdp: { closed: false, send: onSend },
     };
-    const tab = lane.tabFor(browser, { targetId: `tgt-cap-${Math.random().toString(36).slice(2)}`, title: 'Bg', url: 'https://bg.test' });
-    tab.sessionId = 'sess-cap';
+    const tab = lane.tabFor(browser, { targetId: `tgt-cap-${Math.random().toString(36).slice(2)}`, title: 'Bg', url: 'https://bg.test/doc1' });
+    tab.sessionId = 's1';
+    lane.setBrowserSession(browser, 's1', tab);
     tab.mainFrameId = 'main';
-    tab.document = 'doc-cap';
-    tab.frames = new Map([['main', { id: 'main', parentId: null, sessionId: tab.sessionId, document: 'doc-cap', url: tab.url }]]);
-    return tab;
+    tab.document = 'doc1';
+    tab.documentVersion = 1;
+    tab.navSeq = 0;
+    tab.frames = new Map([['main', { id: 'main', parentId: null, sessionId: 's1', document: 'doc1', url: tab.url }]]);
+    return { lane, browser, tab };
   };
 
-  // (a) Background tab ignores asks #1-#3; ask #4 wakes the compositor and resolves ask #1
-  {
-    const emul = [];
-    const pendingResolvers = [];
-    const timeoutsSeen = [];
-    const tab = makeMockTab((method, params, _sid, timeoutMs) => {
-      if (method === 'Emulation.setFocusEmulationEnabled') {
-        emul.push(params.enabled);
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  try {
+    // (a) Real default viewport schedule [500, 1000, 1500, 2000, 3000]: asks #1-#3 stay stalled,
+    // ask #4 at t=3000ms wakes compositor and resolves ask #1; focus emulation suspends & restores once.
+    {
+      const emul = [];
+      const capEvents = [];
+      const resolvers = [];
+      const t0 = Date.now();
+      const { lane, tab } = makeMockEnv((method, params, sid, timeoutMs) => {
+        if (method === 'Emulation.setFocusEmulationEnabled') {
+          emul.push({ enabled: params.enabled, sid });
+          return Promise.resolve({});
+        }
+        if (method === 'Page.captureScreenshot') {
+          capEvents.push({ at: Date.now() - t0, sid, timeoutMs });
+          return new Promise(resolve => {
+            resolvers.push(resolve);
+            if (resolvers.length === 4) {
+              resolvers[0]({ data: fakeB64 });
+            }
+          });
+        }
         return Promise.resolve({});
-      }
-      if (method === 'Page.captureScreenshot') {
-        timeoutsSeen.push(timeoutMs);
-        return new Promise(resolve => {
-          pendingResolvers.push(resolve);
-          if (pendingResolvers.length === 4) {
-            // Simulate Chromium answering the first queued capture when a later nudge wakes painting
-            pendingResolvers[0]({ data: fakeB64 });
-            for (let i = 1; i < pendingResolvers.length; i++) pendingResolvers[i]({ data: fakeB64 });
+      });
+      const promise = lane.capture(tab, { format: 'png' });
+      await flushMicrotasks();
+      assert.equal(capEvents.length, 1);
+      assert.deepEqual(capEvents[0], { at: 0, sid: 's1', timeoutMs: 25000 });
+
+      mock.timers.tick(500);
+      await flushMicrotasks();
+      assert.equal(capEvents.length, 2);
+      assert.deepEqual(capEvents[1], { at: 500, sid: 's1', timeoutMs: 24500 });
+
+      mock.timers.tick(1000);
+      await flushMicrotasks();
+      assert.equal(capEvents.length, 3);
+      assert.deepEqual(capEvents[2], { at: 1500, sid: 's1', timeoutMs: 23500 });
+
+      mock.timers.tick(1500);
+      await flushMicrotasks();
+      const out = await promise;
+      assert.equal(out, fakeB64);
+      assert.equal(capEvents.length, 4);
+      assert.deepEqual(capEvents[3], { at: 3000, sid: 's1', timeoutMs: 22000 });
+      assert.deepEqual(emul, [{ enabled: false, sid: 's1' }, { enabled: true, sid: 's1' }]);
+    }
+
+    // (b) Never-settling CDP requests hit the hard 25000ms screenshot-wait deadline (separate from
+    // focus-emulation suspend latency), ignore late answers arriving after deadline, and restore focus on s1.
+    {
+      const emul = [];
+      const capEvents = [];
+      const lateResolvers = [];
+      const t0 = Date.now();
+      const { lane, tab } = makeMockEnv((method, params, sid, timeoutMs) => {
+        if (method === 'Emulation.setFocusEmulationEnabled') {
+          emul.push({ enabled: params.enabled, sid, at: Date.now() - t0 });
+          if (params.enabled === false) {
+            return new Promise(resolve => setTimeout(() => resolve({}), 400));
           }
-        });
-      }
-      return Promise.resolve({});
-    });
-    const out = await lane.capture(tab, { format: 'png' }, { retryDelays: [15, 20, 25, 30, 35], totalTimeoutMs: 2000 });
-    assert.equal(out, fakeB64);
-    assert.equal(timeoutsSeen.length, 4, 'must reach ask #4 when asks #1-#3 stay stalled');
-    assert.ok(timeoutsSeen.every(t => t > 0 && t <= 2000), `all attempt timeouts must stay within overall budget: ${timeoutsSeen}`);
-    assert.ok(timeoutsSeen[3] <= timeoutsSeen[0], 'later retries must receive remaining budget, not a fresh full timeout');
-    assert.deepEqual(emul, [false, true], 'focus emulation must suspend once and restore once');
-  }
-
-  // (b) Permanently hung tab honors bounded overall totalTimeoutMs (never totalTimeoutMs + lastRetryOffset)
-  {
-    const emul = [];
-    const timeoutsSeen = [];
-    const tab = makeMockTab((method, params, _sid, timeoutMs) => {
-      if (method === 'Emulation.setFocusEmulationEnabled') {
-        emul.push(params.enabled);
+          return Promise.resolve({});
+        }
+        if (method === 'Page.captureScreenshot') {
+          capEvents.push({ at: Date.now() - t0, sid, timeoutMs });
+          return new Promise(resolve => { lateResolvers.push(resolve); });
+        }
         return Promise.resolve({});
-      }
-      if (method === 'Page.captureScreenshot') {
-        timeoutsSeen.push(timeoutMs);
-        return new Promise((_resolve, reject) => {
-          setTimeout(() => reject(new Error(`BROWSER_TIMEOUT: Page.captureScreenshot did not answer within ${timeoutMs} ms`)), timeoutMs);
-        });
-      }
-      return Promise.resolve({});
-    });
-    const started = Date.now();
-    await assert.rejects(
-      () => lane.capture(tab, { format: 'png' }, { retryDelays: [20, 30, 40], totalTimeoutMs: 140 }),
-      /BROWSER_TIMEOUT/,
-    );
-    const elapsed = Date.now() - started;
-    assert.ok(timeoutsSeen.length >= 3, `expected progressive retries before deadline, got ${timeoutsSeen.length}`);
-    assert.ok(timeoutsSeen[timeoutsSeen.length - 1] < timeoutsSeen[0], `remaining budget must shrink on retries: ${timeoutsSeen}`);
-    assert.ok(elapsed < 400, `overall capture must stay bounded by totalTimeoutMs, took ${elapsed} ms`);
-    assert.deepEqual(emul, [false, true], 'focus emulation must restore even after timeout');
-  }
+      });
+      let settled = false;
+      let caught = null;
+      const promise = lane.capture(tab, { format: 'png' }).then(
+        () => { settled = true; },
+        err => { settled = true; caught = err; },
+      );
+      await flushMicrotasks();
+      // Focus suspend takes 400ms; screenshot budget starts AFTER focus suspend.
+      mock.timers.tick(400);
+      await flushMicrotasks();
+      assert.equal(capEvents.length, 1);
+      assert.deepEqual(capEvents[0], { at: 400, sid: 's1', timeoutMs: 25000 });
 
-  // (c) Non-timeout protocol error fails fast on ask #1 with zero retries
-  {
-    const emul = [];
-    let captureCalls = 0;
-    const tab = makeMockTab((method, params) => {
-      if (method === 'Emulation.setFocusEmulationEnabled') {
-        emul.push(params.enabled);
+      // Advance through all 5 retries (total 6 asks at +0, +500, +1500, +3000, +5000, +8000).
+      for (const step of [500, 1000, 1500, 2000, 3000]) {
+        mock.timers.tick(step);
+        await flushMicrotasks();
+      }
+      assert.deepEqual(capEvents.map(e => e.at - 400), [0, 500, 1500, 3000, 5000, 8000]);
+      assert.deepEqual(capEvents.map(e => e.timeoutMs), [25000, 24500, 23500, 22000, 20000, 17000]);
+
+      // Still waiting at 24999ms into screenshot budget (t = 400 + 24999).
+      mock.timers.tick(16999);
+      await flushMicrotasks();
+      assert.equal(settled, false, 'must not time out before the 25000ms screenshot wait budget');
+
+      // Exact hard deadline at +25000ms fires even though every CDP promise never settled.
+      mock.timers.tick(1);
+      await flushMicrotasks();
+      await promise;
+      assert.equal(settled, true);
+      assert.match(String(caught?.message ?? ''), /BROWSER_TIMEOUT: Page\.captureScreenshot did not answer within 25000 ms/);
+      assert.equal(capEvents.length, 6, 'must not send extra asks after maxAsks');
+      assert.deepEqual(emul.map(e => [e.enabled, e.sid]), [[false, 's1'], [true, 's1']]);
+
+      // Late resolution after deadline must be harmlessly ignored.
+      for (const r of lateResolvers) r({ data: fakeB64 });
+      await flushMicrotasks();
+    }
+
+    // (c) Navigation mid-capture (P1-1 forward + reverse):
+    //   - Page.frameNavigated doc1->doc2 at 1180ms aborts immediately (no 1500ms retry sent to doc2)
+    //   - Late doc1 response resolving after navigation is rejected, not delivered
+    //   - Still-live session s1 restores focus emulation
+    {
+      const emul = [];
+      const capEvents = [];
+      const resolvers = [];
+      const { lane, browser, tab } = makeMockEnv((method, params, sid) => {
+        if (method === 'Emulation.setFocusEmulationEnabled') {
+          emul.push({ enabled: params.enabled, sid });
+          return Promise.resolve({});
+        }
+        if (method === 'Page.captureScreenshot') {
+          capEvents.push({ doc: tab.document, sid });
+          return new Promise(resolve => { resolvers.push(resolve); });
+        }
         return Promise.resolve({});
-      }
-      if (method === 'Page.captureScreenshot') {
-        captureCalls++;
-        return Promise.reject(new Error('Page.captureScreenshot: Only screenshots from surface are allowed.'));
-      }
-      return Promise.resolve({});
-    });
-    await assert.rejects(
-      () => lane.capture(tab, { format: 'png' }, { retryDelays: [15, 20, 25], totalTimeoutMs: 1000 }),
-      /Only screenshots from surface are allowed/,
-    );
-    assert.equal(captureCalls, 1, 'non-timeout protocol error must not send overlapping retries');
-    assert.deepEqual(emul, [false, true], 'focus emulation must restore after protocol error');
-  }
+      });
+      let caught = null;
+      const promise = lane.capture(tab, { format: 'png' }).catch(err => { caught = err; });
+      await flushMicrotasks();
+      mock.timers.tick(500);
+      await flushMicrotasks();
+      assert.equal(capEvents.length, 2);
 
-  // (d) Default captureBeyondViewport schedule uses gentler backoff than viewport capture
-  {
-    const fullPageIntervals = [];
-    let prevAt = 0;
-    const tab = makeMockTab((method) => {
-      if (method === 'Emulation.setFocusEmulationEnabled') return Promise.resolve({});
-      if (method === 'Page.captureScreenshot') {
-        const now = Date.now();
-        if (prevAt) fullPageIntervals.push(now - prevAt);
-        prevAt = now;
-        return fullPageIntervals.length >= 1
-          ? Promise.resolve({ data: fakeB64 })
-          : new Promise(() => {});
-      }
-      return Promise.resolve({});
-    });
-    const t0 = Date.now();
-    const out = await lane.capture(tab, { format: 'png', captureBeyondViewport: true }, { totalTimeoutMs: 5000 });
-    assert.equal(out, fakeB64);
-    assert.ok(Date.now() - t0 >= 1800, `fullPage default retry must wait ~2000ms before retry #1, waited ${Date.now() - t0}ms`);
-  }
+      mock.timers.tick(680); // t = 1180ms
+      lane.onEvent(browser, {
+        method: 'Page.frameNavigated',
+        sessionId: 's1',
+        params: { frame: { id: 'main', loaderId: 'doc2', url: 'https://bg.test/doc2' } },
+      });
+      // Even if ask #1 resolves immediately after navigation, it must be rejected.
+      resolvers[0]({ data: fakeB64 });
+      await flushMicrotasks();
+      await promise;
+      assert.equal(caught?.code, 'BROWSER_VIEWPORT_CHANGED', 'navigation mid-capture must abort with VIEWPORT_CHANGED');
+      assert.equal(capEvents.length, 2, 'must never dispatch retry #3 onto doc2');
+      assert.deepEqual(emul, [{ enabled: false, sid: 's1' }, { enabled: true, sid: 's1' }]);
 
-  // (e) Default viewport schedule nudges promptly (~500ms) rather than waiting for fullPage backoff
-  {
-    let calls = 0;
-    const tab = makeMockTab((method) => {
-      if (method === 'Emulation.setFocusEmulationEnabled') return Promise.resolve({});
-      if (method === 'Page.captureScreenshot') {
-        calls++;
-        return calls >= 2 ? Promise.resolve({ data: fakeB64 }) : new Promise(() => {});
-      }
-      return Promise.resolve({});
-    });
-    const t0 = Date.now();
-    const out = await lane.capture(tab, { format: 'png' }, { totalTimeoutMs: 5000 });
-    const elapsed = Date.now() - t0;
-    assert.equal(out, fakeB64);
-    assert.equal(calls, 2);
-    assert.ok(elapsed >= 400 && elapsed < 1500, `viewport default retry #1 must fire around ~500ms, took ${elapsed}ms`);
+      // Advance past old retry & deadline windows to prove no stray retries fire.
+      mock.timers.tick(30000);
+      await flushMicrotasks();
+      assert.equal(capEvents.length, 2);
+    }
+
+    // (d) Full screenshot() + adaptive JPEG recapture must NOT swallow navigation in JPEG catch
+    {
+      const largePng = Buffer.alloc(280 * 1024);
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(largePng, 0);
+      largePng.writeUInt32BE(1280, 16);
+      largePng.writeUInt32BE(720, 20);
+      const largePngB64 = largePng.toString('base64');
+      let capCalls = 0;
+      let markJpegStarted;
+      const jpegStarted = new Promise(resolve => { markJpegStarted = resolve; });
+      const { lane, browser, tab } = makeMockEnv((method, params) => {
+        if (method === 'Page.getLayoutMetrics') {
+          return Promise.resolve({
+            cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 1280, clientHeight: 720, scale: 1 },
+            cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 1280, clientHeight: 720 },
+            cssContentSize: { width: 1280, height: 720 },
+          });
+        }
+        if (method === 'Runtime.evaluate') return Promise.resolve({ result: { value: 1 } });
+        if (method === 'Page.captureScreenshot') {
+          capCalls++;
+          if (params.format === 'png') return Promise.resolve({ data: largePngB64 });
+          markJpegStarted();
+          return new Promise(() => {});
+        }
+        return Promise.resolve({});
+      }, { source: 'agent' });
+      let caught = null;
+      const promise = lane.screenshot(tab, 1280, {}).catch(err => { caught = err; });
+      await jpegStarted;
+      await flushMicrotasks();
+      mock.timers.tick(200);
+      lane.onEvent(browser, {
+        method: 'Page.frameNavigated',
+        sessionId: 's1',
+        params: { frame: { id: 'main', loaderId: 'doc2', url: 'https://bg.test/doc2' } },
+      });
+      await flushMicrotasks();
+      await promise;
+      assert.equal(capCalls, 2, 'PNG capture + JPEG recapture both attempted on doc1');
+      assert.equal(caught?.code, 'BROWSER_VIEWPORT_CHANGED', 'navigation during JPEG recapture must abort screenshot instead of returning stale PNG');
+    }
+
+    // (e) Session detach mid-capture (P1-2): Target.detachedFromTarget at 1180ms aborts immediately,
+    // triggers 0 Target.attachToTarget calls, 0 captures on any new session, and 0 focus-restore RPCs.
+    {
+      const emul = [];
+      const capEvents = [];
+      let attachCalls = 0;
+      const { lane, browser, tab } = makeMockEnv((method, params, sid) => {
+        if (method === 'Target.attachToTarget') {
+          attachCalls++;
+          return Promise.resolve({ sessionId: 's2' });
+        }
+        if (method === 'Emulation.setFocusEmulationEnabled') {
+          emul.push({ enabled: params.enabled, sid });
+          return Promise.resolve({});
+        }
+        if (method === 'Page.captureScreenshot') {
+          capEvents.push({ sid });
+          return new Promise(() => {});
+        }
+        return Promise.resolve({});
+      });
+      let caught = null;
+      const promise = lane.capture(tab, { format: 'png' }).catch(err => { caught = err; });
+      await flushMicrotasks();
+      mock.timers.tick(500);
+      await flushMicrotasks();
+      assert.equal(capEvents.length, 2);
+
+      mock.timers.tick(680); // t = 1180ms: detach s1 while tab.closed and cdp.closed stay false
+      lane.onEvent(browser, {
+        method: 'Target.detachedFromTarget',
+        params: { sessionId: 's1', reason: 'target_detached' },
+      });
+      await flushMicrotasks();
+      await promise;
+      assert.equal(caught?.code, 'BROWSER_DISCONNECTED', 'detached session must abort capture with DISCONNECTED');
+      assert.equal(attachCalls, 0, 'capture must NEVER auto-reattach via Target.attachToTarget');
+      assert.equal(capEvents.length, 2, 'must not send retry #3 after detach');
+      assert.deepEqual(emul, [{ enabled: false, sid: 's1' }], 'must not restore focus emulation after session detached');
+
+      mock.timers.tick(30000);
+      await flushMicrotasks();
+      assert.equal(attachCalls, 0);
+      assert.equal(capEvents.length, 2);
+      assert.equal(emul.length, 1);
+    }
+
+    // (f) Non-timeout protocol error fails fast on ask #1 with zero retries and restores focus on s1
+    {
+      const emul = [];
+      let captureCalls = 0;
+      const { lane, tab } = makeMockEnv((method, params, sid) => {
+        if (method === 'Emulation.setFocusEmulationEnabled') {
+          emul.push({ enabled: params.enabled, sid });
+          return Promise.resolve({});
+        }
+        if (method === 'Page.captureScreenshot') {
+          captureCalls++;
+          return Promise.reject(new Error('Page.captureScreenshot: Only screenshots from surface are allowed.'));
+        }
+        return Promise.resolve({});
+      });
+      await assert.rejects(
+        () => lane.capture(tab, { format: 'png' }),
+        /Only screenshots from surface are allowed/,
+      );
+      assert.equal(captureCalls, 1, 'non-timeout protocol error must not send overlapping retries');
+      assert.deepEqual(emul, [{ enabled: false, sid: 's1' }, { enabled: true, sid: 's1' }]);
+    }
+
+    // (g) captureBeyondViewport uses gentler [2000, 3000, 4000] schedule (4 asks at 0, 2000, 5000, 9000ms)
+    {
+      const capTimes = [];
+      const t0 = Date.now();
+      const { lane, tab } = makeMockEnv((method) => {
+        if (method === 'Emulation.setFocusEmulationEnabled') return Promise.resolve({});
+        if (method === 'Page.captureScreenshot') {
+          capTimes.push(Date.now() - t0);
+          return capTimes.length === 4 ? Promise.resolve({ data: fakeB64 }) : new Promise(() => {});
+        }
+        return Promise.resolve({});
+      });
+      const promise = lane.capture(tab, { format: 'png', captureBeyondViewport: true });
+      await flushMicrotasks();
+      assert.deepEqual(capTimes, [0]);
+      mock.timers.tick(1999);
+      await flushMicrotasks();
+      assert.deepEqual(capTimes, [0], 'fullPage must not fire retry #1 before 2000ms');
+      mock.timers.tick(1);
+      await flushMicrotasks();
+      assert.deepEqual(capTimes, [0, 2000]);
+      mock.timers.tick(3000);
+      await flushMicrotasks();
+      assert.deepEqual(capTimes, [0, 2000, 5000]);
+      mock.timers.tick(4000);
+      await flushMicrotasks();
+      assert.equal(await promise, fakeB64);
+      assert.deepEqual(capTimes, [0, 2000, 5000, 9000]);
+    }
+  } finally {
+    mock.timers.reset();
   }
 });
 
