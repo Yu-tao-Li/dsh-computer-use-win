@@ -126,10 +126,61 @@ function renderSplitPng(width, height, leftColor, rightColor, splitX = Math.floo
           timeout: 30000,
         }).trim();
         assert.equal(okOut, '', 'PowerShell probe command must launch valid host hidden with no Win32Exception output');
+
+        const failStubCs = path.join(scratch, 'probe-fail-stub.cs');
+        const failStubExe = path.join(scratch, 'probe-fail-stub.exe');
+        writeFileSync(failStubCs, 'class ProbeFailStub { static int Main(string[] args) { return 7; } }\n');
+        await compileWithCsc(failStubCs, failStubExe);
+        assert.throws(
+          () => execFileSync(ps, ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', probeCmd], {
+            env: { ...process.env, WCU_BROWSER_HOST_PROBE: failStubExe },
+            encoding: 'utf8',
+            windowsHide: true,
+            timeout: 30000,
+          }),
+          'PowerShell probe command must exit non-zero when probed host exits non-zero'
+        );
       }
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
+  }
+
+  // Deterministic probeNativeHost PowerShell fallback classification tests:
+  // When direct execFile fails with a non-numeric spawn error and PowerShell fallback succeeds
+  // cleanly (exit 0, empty stdout), probeNativeHost MUST return null (healthy), not 'launch-failed'.
+  {
+    const mkMockExecFile = (psOutcome) => (file, _args, _opts, cb) => {
+      if (file === 'C:\\fake\\browser-host.exe') {
+        const err = new Error('spawn UNKNOWN');
+        err.code = 'UNKNOWN';
+        cb(err, '');
+        return;
+      }
+      cb(psOutcome.error ?? null, psOutcome.stdout ?? '');
+    };
+    assert.equal(
+      await probeNativeHost('C:\\fake\\browser-host.exe', { execFile: mkMockExecFile({ error: null, stdout: '' }) }),
+      null,
+      'probeNativeHost must return null when PowerShell fallback succeeds cleanly'
+    );
+    for (const policyCode of ['577', '1260', '4551']) {
+      assert.equal(
+        await probeNativeHost('C:\\fake\\browser-host.exe', { execFile: mkMockExecFile({ error: null, stdout: `${policyCode}\r\n` }) }),
+        'policy-blocked',
+        `probeNativeHost must classify Win32 ${policyCode} as policy-blocked`
+      );
+    }
+    assert.equal(
+      await probeNativeHost('C:\\fake\\browser-host.exe', { execFile: mkMockExecFile({ error: null, stdout: '193\r\n' }) }),
+      'launch-failed',
+      'probeNativeHost must classify non-policy Win32 errors as launch-failed'
+    );
+    assert.equal(
+      await probeNativeHost('C:\\fake\\browser-host.exe', { execFile: mkMockExecFile({ error: new Error('ps exit 1'), stdout: '' }) }),
+      'launch-failed',
+      'probeNativeHost must classify non-zero PowerShell fallback exit (non-zero target exit / timeout) as launch-failed'
+    );
   }
 }
 

@@ -1029,6 +1029,73 @@ try {
         'data-paths.mjs must preserve WCU_DATA_ROOT_ACL_FAILED external contract',
       );
     }
+
+    // 4k. inspectStorageRootAcl checks Firefox manifest and browser-extension-firefox subdir
+    {
+      const fxVirtualRoot = path.join(tmpRoot, 'virtual-firefox-root');
+      const dirStat = () => ({ isDirectory: () => true, isSymbolicLink: () => false });
+      const fileStat = () => ({ isDirectory: () => false, isSymbolicLink: () => false });
+      const symlinkStat = () => ({ isDirectory: () => false, isSymbolicLink: () => true });
+      const fxManifestPath = path.join(fxVirtualRoot, 'browser-host', 'com.dsh.computer_use.firefox.json').toLowerCase();
+      const fxExtDirPath = path.join(fxVirtualRoot, 'browser-extension-firefox').toLowerCase();
+      const rootPathLower = fxVirtualRoot.toLowerCase();
+      const hostDirLower = path.join(fxVirtualRoot, 'browser-host').toLowerCase();
+
+      const fxManifestReparse = inspectStorageRootAcl({
+        root: fxVirtualRoot,
+        readdir: () => [],
+        lstat: (p) => {
+          const norm = path.resolve(p).toLowerCase();
+          if (norm === rootPathLower || norm === hostDirLower) return dirStat();
+          if (norm === fxManifestPath) return symlinkStat();
+          const err = new Error('ENOENT');
+          err.code = 'ENOENT';
+          throw err;
+        },
+      });
+      assert.equal(fxManifestReparse.ok, false);
+      assert.equal(fxManifestReparse.code, 'STORAGE_REPARSE_POINT_DENIED');
+      assert.equal(fxManifestReparse.reparsePoint, true);
+      assert.ok(fxManifestReparse.reparseTargets.includes('browser-host\\com.dsh.computer_use.firefox.json'));
+
+      const fxExtDirReparse = inspectStorageRootAcl({
+        root: fxVirtualRoot,
+        readdir: () => [],
+        lstat: (p) => {
+          const norm = path.resolve(p).toLowerCase();
+          if (norm === rootPathLower || norm === hostDirLower) return dirStat();
+          if (norm === fxExtDirPath) return symlinkStat();
+          if (norm === fxManifestPath) return fileStat();
+          const err = new Error('ENOENT');
+          err.code = 'ENOENT';
+          throw err;
+        },
+      });
+      assert.equal(fxExtDirReparse.ok, false);
+      assert.equal(fxExtDirReparse.code, 'STORAGE_REPARSE_POINT_DENIED');
+      assert.equal(fxExtDirReparse.reparsePoint, true);
+      assert.ok(fxExtDirReparse.reparseTargets.includes('browser-extension-firefox'));
+
+      const fxExtUnreadable = inspectStorageRootAcl({
+        root: fxVirtualRoot,
+        readdir: () => [],
+        lstat: (p) => {
+          const norm = path.resolve(p).toLowerCase();
+          if (norm === rootPathLower || norm === hostDirLower) return dirStat();
+          if (norm === fxExtDirPath) {
+            const err = new Error('EACCES');
+            err.code = 'EACCES';
+            throw err;
+          }
+          const err = new Error('ENOENT');
+          err.code = 'ENOENT';
+          throw err;
+        },
+      });
+      assert.equal(fxExtUnreadable.ok, false);
+      assert.equal(fxExtUnreadable.code, 'STORAGE_ACL_CHECK_FAILED');
+      assert.ok(fxExtUnreadable.issues.some((i) => i.target === 'browser-extension-firefox' && i.reason === 'acl_unreadable'));
+    }
   }
 
   console.log(JSON.stringify({

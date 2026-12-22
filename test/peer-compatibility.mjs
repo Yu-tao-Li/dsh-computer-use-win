@@ -20,7 +20,7 @@ for(const peer of ['@deepseek-ai/dsh-mcp-client','@deepseek-ai/schemastery']){
   assert.equal(pkg.dependencies?.[peer],undefined,peer);
 }
 const supported=['0.1.0-rc.2','0.1.0-rc.6','0.1.0-rc.7','0.1.5','0.1.7','0.2.0-rc.2','0.2.1-rc.2',
-  '0.2.2-rc.1','0.2.2-rc.3','0.2.2-rc.5','0.2.2','0.3.0-alpha.1','0.3.0-rc.2','0.3.0-rc.3','0.3.0','0.4.0-alpha.1','1.0.0-rc.1','1.0.0'];
+  '0.2.2-rc.1','0.2.2-rc.3','0.2.2-rc.5','0.2.2','0.3.0-alpha.1','0.3.0-rc.2','0.3.0-rc.3','0.3.0-rc.4','0.3.0','0.4.0-alpha.1','1.0.0-rc.1','1.0.0'];
 const rejected=['0.0.9','0.0.99-rc.1'];
 const modules=process.argv[2];
 let evaluate,host;

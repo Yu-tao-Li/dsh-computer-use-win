@@ -34,6 +34,8 @@ const server = createServer((req, res) => {
   if (req.url.startsWith(NPM_UPDATE_ROUTE)) return void handler(req, res);
   if (req.url.endsWith('/latest')) registryReads.push(req.url);
   if (req.url.startsWith('/rate-limited/')) { res.writeHead(429); return res.end(); }
+  if (req.url.startsWith('/html-200/')) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<html><body>Proxy Error</body></html>'); }
+  if (req.url.startsWith('/bad-json-200/')) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('null'); }
   const archive = [...releases.values()].find(release=>req.url===new URL(release.metadata.dist.tarball).pathname);
   if (archive) return res.end(archive.bytes);
   const published = releases.get(manifest.version)?.metadata ?? manifest;
@@ -160,7 +162,13 @@ try {
   const absent=await (await start()).json();
   assert.equal((await done(absent.operation.operationId)).failure.code,'NPM_CHECK_FAILED');
   assert.deepEqual(registryReads,['/not-found/'+name+'/latest']);
-  const mirrors=[address+'/rate-limited',address];
+  // HTTP 200 non-JSON / non-object responses (e.g. corporate proxy HTML error page) must fall through to subsequent mirrors.
+  handler=make({registries:[address+'/html-200',address+'/bad-json-200']});
+  registryReads.length=0;
+  const nonJsonAll=await (await start()).json();
+  assert.equal((await done(nonJsonAll.operation.operationId)).failure.code,'NPM_CHECK_FAILED');
+  assert.deepEqual(registryReads,['/html-200/'+name+'/latest','/bad-json-200/'+name+'/latest']);
+  const mirrors=[address+'/rate-limited',address+'/html-200',address];
   if(pnpm){
     publishFixture(target);
     handler=make({registries:mirrors,run:undefined,loadHost:undefined});
@@ -170,7 +178,7 @@ try {
   assert.equal(started.status,202);
   const result=await done((await started.json()).operation.operationId);
   assert.equal(result.state,'succeeded',JSON.stringify(result));
-  assert.deepEqual(registryReads.slice(0,2),['/rate-limited/'+name+'/latest','/'+name+'/latest']);
+  assert.deepEqual(registryReads.slice(0,3),['/rate-limited/'+name+'/latest','/html-200/'+name+'/latest','/'+name+'/latest']);
   if(!pnpm)assert.ok(calls.slice(-2).every(args=>args.includes('--registry='+address)));
   assert.equal(handler.busy(),false,'A succeeded update no longer counts as running');
   assert.equal(result.installedVersion,target);

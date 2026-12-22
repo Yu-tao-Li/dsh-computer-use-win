@@ -10,13 +10,13 @@
 //    registerRoute 500 error boundary on lazy routes, learned-index subdir recipe quick-sig & omitted-turn
 //    cooldown recovery, and workflow-healing multi-layer same-controlType ancestor className matching.
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createDirtyEditLedger } from '../mcp/cross-lane-guard.mjs';
-import { runFourLayerDoctor } from '../mcp/doctor.mjs';
+import { createDoctorHttpHandler, runFourLayerDoctor } from '../mcp/doctor.mjs';
 import * as dshPlugin from '../mcp/dsh-plugin.mjs';
 import {
   attachWorkingAnchorToDecision,
@@ -498,6 +498,164 @@ try {
       assert.equal(deleteCallsOnStampErr, 0, 'stamp removal failure must abort before deleting registry keys');
     } finally {
       rmSync(fp1.stampFile, { recursive: true, force: true });
+    }
+
+    // Preserve Smart App Control fallback metadata (`fallbackToNodeHost`, `fallbackMode`) across stamp cache hits
+    // so Doctor Layer 2 continues reporting NODE_HOST_FALLBACK_ACTIVE after restart.
+    {
+      const sacLocalAppData = path.join(root, 'fake-sac-localappdata');
+      const sacPaths = extensionPaths(sacLocalAppData);
+      let sacInstallCalls = 0;
+      const sacInstall = async ({ browsers }) => {
+        sacInstallCalls++;
+        mkdirSync(sacPaths.host, { recursive: true });
+        mkdirSync(sacPaths.extension, { recursive: true });
+        writeFileSync(sacPaths.secretFile, Buffer.alloc(32, 9));
+        writeFileSync(sacPaths.config, JSON.stringify({ pipe, secretFile: sacPaths.secretFile, extensionDir: sacPaths.installFolder }) + '\n');
+        writeFileSync(path.join(sacPaths.host, 'host.mjs'), '// copied');
+        writeFileSync(path.join(sacPaths.host, 'host.cmd'), '@echo off\r\n');
+        const manifest = path.join(sacPaths.host, `${hostName}.json`);
+        writeFileSync(manifest, JSON.stringify({ name: hostName, path: 'host.cmd' }));
+        writeFileSync(path.join(sacPaths.extension, 'manifest.json'), JSON.stringify({ version: '0.2.0' }));
+        return {
+          pipe,
+          secretFile: sacPaths.secretFile,
+          manifest,
+          extension: sacPaths.installFolder,
+          extensionVersion: '0.2.0',
+          extensionUpdated: sacInstallCalls === 1,
+          program: 'host.cmd',
+          fallbackMode: 'node-policy-blocked',
+          fallbackToNodeHost: true,
+          nativeHostFallbackReason: 'policy-blocked',
+          registrations: Object.fromEntries(browsers.map(b => [b, 'added'])),
+        };
+      };
+      const sacCall = (overrides = {}) => installExtensionHostWithStampCache({
+        pluginRoot: fakePluginRoot,
+        executable: 'C:\\DSH\\DSH.exe',
+        localAppData: sacLocalAppData,
+        hostName,
+        ids: ['pjibdllmlcihclpkkdagglpoghdnhdoi'],
+        browsers: ['edge'],
+        pipe,
+        native: true,
+        install: sacInstall,
+        ...overrides,
+      });
+      const sacFirst = await sacCall();
+      assert.equal(sacInstallCalls, 1);
+      assert.equal(sacFirst.fallbackToNodeHost, true);
+      assert.equal(sacFirst.fallbackMode, 'node-policy-blocked');
+      const savedSacStamp = JSON.parse(readFileSync(path.join(sacPaths.host, 'host-install-stamp.json'), 'utf8'));
+      assert.equal(savedSacStamp.result.fallbackToNodeHost, true);
+      assert.equal(savedSacStamp.result.fallbackMode, 'node-policy-blocked');
+      assert.equal(savedSacStamp.result.nativeHostFallbackReason, 'policy-blocked');
+
+      const sacCached = await sacCall();
+      assert.equal(sacInstallCalls, 1, 'second SAC startup must hit stamp cache');
+      assert.equal(sacCached.fromStampCache, true);
+      assert.equal(sacCached.fallbackToNodeHost, true);
+      assert.equal(sacCached.fallbackMode, 'node-policy-blocked');
+      assert.equal(sacCached.nativeHostFallbackReason, 'policy-blocked');
+
+      const sacDoctorRep = await runFourLayerDoctor({
+        desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },
+        extensionPipe: { enabled: true, listener: { state: 'listening' }, secretReadable: true, configReadable: true, extensionHost: sacCached },
+        extensionConnection: { enabled: true, connected: true, connectedBrowsers: [{ app: 'edge', version: '0.2.0' }] },
+        targetProbe: { activeTabs: 1 },
+      }, { locale: 'en', deps: { skipDefaultNativeCheck: true, platform: 'win32' } });
+      assert.equal(sacDoctorRep.layers[1].code, 'NODE_HOST_FALLBACK_ACTIVE');
+    }
+
+    // Custom WCU_DATA_DIR must NOT diverge extensionPathsLocal() from extensionPaths() (shared per-user extension root).
+    {
+      const isoDshHome = path.join(root, 'wcu-data-dir-dsh-home');
+      const isoCustomDataDir = path.join(root, 'wcu-data-dir-custom');
+      const isoLocalAppData = path.join(root, 'wcu-data-dir-local');
+      mkdirSync(isoDshHome, { recursive: true });
+      mkdirSync(isoCustomDataDir, { recursive: true });
+      mkdirSync(isoLocalAppData, { recursive: true });
+      const prevDshHome = process.env.DSH_HOME;
+      const prevWcuDataDir = process.env.WCU_DATA_DIR;
+      const prevLocalAppData = process.env.LOCALAPPDATA;
+      try {
+        process.env.DSH_HOME = isoDshHome;
+        process.env.WCU_DATA_DIR = isoCustomDataDir;
+        process.env.LOCALAPPDATA = isoLocalAppData;
+
+        const sharedPaths = extensionPaths();
+        const realIsoDshHome = realpathSync.native(isoDshHome);
+        const realIsoCustomDataDir = realpathSync.native(isoCustomDataDir);
+        assert.ok(sharedPaths.base.startsWith(realIsoDshHome), 'extensionPaths() resolves under shared DSH_HOME root');
+        let envInstallCalls = 0;
+        const envInstall = async ({ browsers }) => {
+          envInstallCalls++;
+          mkdirSync(sharedPaths.host, { recursive: true });
+          mkdirSync(sharedPaths.extension, { recursive: true });
+          writeFileSync(sharedPaths.secretFile, Buffer.alloc(32, 5));
+          writeFileSync(sharedPaths.config, JSON.stringify({ pipe, secretFile: sharedPaths.secretFile, extensionDir: sharedPaths.installFolder }) + '\n');
+          writeFileSync(path.join(sharedPaths.host, 'host.mjs'), '// copied');
+          writeFileSync(path.join(sharedPaths.host, 'host.cmd'), '@echo off\r\n');
+          const manifest = path.join(sharedPaths.host, `${hostName}.json`);
+          writeFileSync(manifest, JSON.stringify({ name: hostName, path: programName }));
+          writeFileSync(path.join(sharedPaths.host, programName), 'MZ-fake');
+          writeFileSync(path.join(sharedPaths.extension, 'manifest.json'), JSON.stringify({ version: '0.2.0' }));
+          return {
+            pipe,
+            secretFile: sharedPaths.secretFile,
+            manifest,
+            extension: sharedPaths.installFolder,
+            extensionVersion: '0.2.0',
+            program: programName,
+            registrations: Object.fromEntries(browsers.map(b => [b, 'added'])),
+          };
+        };
+
+        const fpAligned = computeExtensionHostFingerprint({
+          pluginRoot: fakePluginRoot,
+          executable: 'C:\\DSH\\DSH.exe',
+          hostName,
+          ids: ['pjibdllmlcihclpkkdagglpoghdnhdoi'],
+          pipe,
+          program: programName,
+        });
+        assert.equal(
+          fpAligned.stampFile,
+          path.join(sharedPaths.host, 'host-install-stamp.json'),
+          'computeExtensionHostFingerprint must align with extensionPaths() under custom WCU_DATA_DIR',
+        );
+        assert.equal(fpAligned.stampFile.startsWith(realIsoCustomDataDir), false);
+
+        await installExtensionHostWithStampCache({
+          pluginRoot: fakePluginRoot,
+          executable: 'C:\\DSH\\DSH.exe',
+          hostName,
+          ids: ['pjibdllmlcihclpkkdagglpoghdnhdoi'],
+          browsers: ['edge'],
+          pipe,
+          install: envInstall,
+        });
+        assert.equal(envInstallCalls, 1);
+        const secondEnvRes = await installExtensionHostWithStampCache({
+          pluginRoot: fakePluginRoot,
+          executable: 'C:\\DSH\\DSH.exe',
+          hostName,
+          ids: ['pjibdllmlcihclpkkdagglpoghdnhdoi'],
+          browsers: ['edge'],
+          pipe,
+          install: envInstall,
+        });
+        assert.equal(envInstallCalls, 1, 'stamp cache must hit when WCU_DATA_DIR is set');
+        assert.equal(secondEnvRes.fromStampCache, true);
+      } finally {
+        if (prevDshHome === undefined) delete process.env.DSH_HOME;
+        else process.env.DSH_HOME = prevDshHome;
+        if (prevWcuDataDir === undefined) delete process.env.WCU_DATA_DIR;
+        else process.env.WCU_DATA_DIR = prevWcuDataDir;
+        if (prevLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+        else process.env.LOCALAPPDATA = prevLocalAppData;
+      }
     }
 
     results.b06StampCache = { passed: true, totalRealInstallCalls: installCalls };
@@ -1915,6 +2073,83 @@ try {
     );
 
     results.r2WorkflowHealingMultiLayerAncestors = { passed: true };
+  }
+
+  // =========================================================================
+  // 12. applySettings() Doctor cache invalidation wiring & non-stale GET /api/doctor
+  // =========================================================================
+  {
+    const pluginSrc = readFileSync(path.join(REPO_ROOT, 'mcp', 'dsh-plugin.mjs'), 'utf8');
+    const applySettingsIdx = pluginSrc.indexOf('const applySettings = (next, nextJson, reconnectOptions) => {');
+    const restoreIdx = pluginSrc.indexOf('const restoreControlFiles =', applySettingsIdx);
+    assert.ok(applySettingsIdx > 0 && restoreIdx > applySettingsIdx, 'must locate applySettings block');
+    const applySettingsBody = pluginSrc.slice(applySettingsIdx, restoreIdx);
+    const invalidateMatches = [...applySettingsBody.matchAll(/invalidateAllDoctorCaches\(\s*\{\s*preserveWritable:\s*true\s*\}\s*\)/g)];
+    assert.ok(
+      invalidateMatches.length >= 2,
+      `applySettings() must invalidate doctor caches on settings change and after bridge replacement, found ${invalidateMatches.length}`,
+    );
+
+    const cacheCtrlDir = path.join(root, 'doctor-cache-invalidation');
+    mkdirSync(cacheCtrlDir, { recursive: true });
+    const cacheCfgFile = path.join(cacheCtrlDir, 'settings.json');
+    const cacheStateFile = path.join(cacheCtrlDir, 'state.json');
+    const cacheExtHostDir = path.join(cacheCtrlDir, 'ext-host');
+    mkdirSync(cacheExtHostDir, { recursive: true });
+    const cacheSecretFile = path.join(cacheExtHostDir, 'secret');
+    writeFileSync(cacheSecretFile, Buffer.alloc(32, 3));
+    writeFileSync(cacheCfgFile, '{}');
+    writeFileSync(cacheStateFile, JSON.stringify({ active: 0 }));
+
+    let desiredState = normalizeSettings({ computerUseEnabled: true, browserEnabled: true, browserExtension: true });
+    const probes = createHostDoctorProbes({
+      getDesired: () => desiredState,
+      getBridgeDiag: () => ({ state: 'connected', configuredToolCount: 26, registeredToolCount: 26 }),
+      getConnection: () => ({}),
+      getSelectionPending: () => 0,
+      root: cacheCtrlDir,
+      runtime: {
+        configFile: cacheCfgFile,
+        stateFile: cacheStateFile,
+        browserExtension: { secretFile: cacheSecretFile, stateFile: path.join(cacheCtrlDir, 'browser-extension.json') },
+      },
+      getExtensionDiagnostics: async () => ({ listener: { state: 'listening' }, connected: false, connectedBrowsers: [] }),
+      getExtensionHostState: async () => ({ registrations: { edge: true }, seen: {} }),
+      getExtensionInProfiles: async () => ({ profiles: 1, installed: true, enabled: true }),
+      getInstalledBrowsers: () => ['edge'],
+    });
+    const doctorHandler = createDoctorHttpHandler({
+      probes,
+      trustedRequest: () => true,
+      cacheTtlMs: 15000,
+    });
+    const callDoctorGet = async () => {
+      let status = 0;
+      let body = '';
+      await doctorHandler(
+        { method: 'GET', url: '/dsh-computer-use-win/api/doctor?locale=en', headers: { 'x-wcu-request': '1' } },
+        { writeHead: (s) => { status = s; }, end: (d) => { body = String(d ?? ''); } },
+      );
+      assert.equal(status, 200);
+      return JSON.parse(body);
+    };
+    const beforeChange = await callDoctorGet();
+    assert.equal(beforeChange.layers[1].code, 'OK');
+    assert.equal(beforeChange.layers[2].code, 'EXT_NOT_CONNECTED');
+    const cachedBefore = await callDoctorGet();
+    assert.equal(cachedBefore.cached, true);
+
+    // Simulate applySettings(): update desired settings and invalidate both probe + HTTP caches
+    desiredState = normalizeSettings({ computerUseEnabled: true, browserEnabled: true, browserExtension: false });
+    probes.invalidateCache({ preserveWritable: true });
+    doctorHandler.invalidateCache();
+
+    const afterChange = await callDoctorGet();
+    assert.notEqual(afterChange.cached, true, 'GET /api/doctor after settings change must not serve stale cached report');
+    assert.equal(afterChange.layers[1].code, 'EXTENSION_DISABLED');
+    assert.equal(afterChange.layers[2].code, 'EXTENSION_DISABLED');
+
+    results.applySettingsDoctorCacheInvalidation = { passed: true };
   }
 
   console.log(JSON.stringify({ passed: true, suite: 'v7-iter3-w08-dsh-plugin', results }));

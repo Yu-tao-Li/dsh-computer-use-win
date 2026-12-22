@@ -1220,7 +1220,7 @@ try {
     const spoofedReport = await runFourLayerDoctor({
       desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },
       extensionPipe: { enabled: true, hostStatus: { win32Error: 5 }, healthy: true },
-      extensionConnection: { enabled: true, connected: false, extensionInstalled: false, healthy: true },
+      extensionConnection: { enabled: true, connected: false, extensionDisabled: true, healthy: true },
       targetProbe: { activeTabs: 0, managedBrowserStale: true, healthy: true },
     }, { deps: { fontDirs: [win11Fonts], platform: 'win32' } });
     for (const idx of [1, 2, 3]) {
@@ -1229,6 +1229,17 @@ try {
     }
     assert.equal(spoofedReport.overall, 'error');
     assert.equal(spoofedReport.healthy, false);
+
+    // EXT_NOT_INSTALLED (warn) also overrides healthy: true spoofing to healthy: false
+    const spoofedExtMissing = await runFourLayerDoctor({
+      desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },
+      extensionPipe: { enabled: true, listener: { state: 'listening' }, secretReadable: true, configReadable: true },
+      extensionConnection: { enabled: true, connected: false, extensionInstalled: false, healthy: true },
+      targetProbe: { activeTabs: 0, managedBrowserAlive: true },
+    }, { deps: { fontDirs: [win11Fonts], platform: 'win32' } });
+    assert.equal(spoofedExtMissing.layers[2].code, 'EXT_NOT_INSTALLED');
+    assert.equal(spoofedExtMissing.layers[2].status, 'warn');
+    assert.equal(spoofedExtMissing.layers[2].healthy, false);
 
     // 5. Idle Layer 4 with disconnected L3 must NOT cascade into warn (3 ok · 1 warn),
     //    while active browser task with 0 tabs still honestly warns.

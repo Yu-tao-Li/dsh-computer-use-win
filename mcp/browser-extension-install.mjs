@@ -1228,18 +1228,23 @@ export async function installExtensionHost({ pluginRoot, executable = process.ex
   };
 }
 
+const defaultExecFile = execFile;
+
 export function buildNativeHostProbeCommand() {
   return [
     'try { $start = New-Object System.Diagnostics.ProcessStartInfo',
     "$start.FileName = $env:WCU_BROWSER_HOST_PROBE; $start.Arguments = '--probe'; $start.UseShellExecute = $false; $start.CreateNoWindow = $true; $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden;",
     '$process = [Diagnostics.Process]::Start($start)',
-    'if (-not $process.WaitForExit(3000)) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue } }',
-    'catch { for ($err = $_.Exception; $null -ne $err; $err = $err.InnerException) {',
-    'if ($err -is [ComponentModel.Win32Exception]) { Write-Output $err.NativeErrorCode; break } } }',
+    'if ($null -eq $process) { exit 1 }',
+    'if (-not $process.WaitForExit(3000)) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue; exit 1 }',
+    'if ($process.ExitCode -ne 0) { exit 1 } }',
+    'catch { $wrote = $false; for ($err = $_.Exception; $null -ne $err; $err = $err.InnerException) {',
+    'if ($err -is [ComponentModel.Win32Exception]) { Write-Output $err.NativeErrorCode; $wrote = $true; break } }',
+    'if (-not $wrote) { exit 1 } }',
   ].join('\n');
 }
 
-export async function probeNativeHost(target) {
+export async function probeNativeHost(target, { execFile = defaultExecFile } = {}) {
   let failure = null;
   for (const waitMs of [0, 150, 300]) {
     if (waitMs > 0) await new Promise(resolve => setTimeout(resolve, waitMs));
@@ -1253,9 +1258,12 @@ export async function probeNativeHost(target) {
   if (failure.killed || typeof failure.code === 'number') return 'launch-failed';
   const powershell = powershellExe();
   const command = buildNativeHostProbeCommand();
-  const code = await new Promise(resolve => execFile(powershell, ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', command], {
+  const result = await new Promise(resolve => execFile(powershell, ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', command], {
     env: { ...process.env, WCU_BROWSER_HOST_PROBE: target }, windowsHide: true, timeout: 5000,
-  }, (error, stdout) => resolve(error ? null : Number(stdout.trim()))));
+  }, (error, stdout) => resolve({ error, stdout: typeof stdout === 'string' ? stdout.trim() : '' })));
+  if (result.error) return 'launch-failed';
+  if (result.stdout === '') return null;
+  const code = Number(result.stdout);
   return [577, 1260, 4551].includes(code) ? 'policy-blocked' : 'launch-failed';
 }
 

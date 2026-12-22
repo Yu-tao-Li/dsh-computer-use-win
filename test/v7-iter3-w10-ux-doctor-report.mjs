@@ -242,7 +242,7 @@ try {
     assert.equal(pipeWarnReport.layers[2].healthy, false, 'EXT_NOT_CONNECTED must NOT be marked idle when pipe has an issue');
     assert.equal(pipeWarnReport.overall, 'warn');
 
-    // 1f. Real faults: PIPE_ACCESS_DENIED (error), EXT_NOT_INSTALLED (error), MANAGED_BROWSER_STALE (error), active NO_ACTIVE_TAB (warn)
+    // 1f. Real faults & setup warnings: PIPE_ACCESS_DENIED (error), EXT_NOT_INSTALLED (warn), MANAGED_BROWSER_STALE (error), active NO_ACTIVE_TAB (warn)
     const pipeAclReport = await runFourLayerDoctor(
       {
         ...baseOkProbes(),
@@ -261,9 +261,10 @@ try {
       },
       { locale: 'zh' },
     );
-    assert.equal(extMissingReport.layers[2].status, 'error');
+    assert.equal(extMissingReport.layers[2].status, 'warn');
+    assert.equal(extMissingReport.layers[2].healthy, false);
     assert.equal(extMissingReport.layers[2].code, 'EXT_NOT_INSTALLED');
-    assert.equal(extMissingReport.overall, 'error');
+    assert.equal(extMissingReport.overall, 'warn');
 
     const staleBrowserReport = await runFourLayerDoctor(
       {
