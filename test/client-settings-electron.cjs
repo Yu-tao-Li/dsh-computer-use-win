@@ -257,6 +257,7 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate('window.writes.length'),0,'Browsing installation help never saves settings');
   await evaluate("window.setSelect('browserAttachApp','chrome')");
   await until("window.snapshot.value.browserAttachApp==='chrome'");
+  await until("document.querySelector('[data-wincu-status]')?.textContent==='已保存'");
   assert.equal(await evaluate("document.querySelector('[data-wincu-extension-local] ol code').textContent"),'edge://extensions','Debugging choice does not change local installation help');
   assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-wincu-attach-notice] code')].map(x=>x.textContent)"),['chrome://inspect/#remote-debugging']);
   assert.equal(await evaluate("document.getElementById('wincu-page-browserApp').value"),'default','The fallback selects its own browser');
@@ -736,6 +737,11 @@ app.whenReady().then(async()=>{
   assert.ok(localPrompt.includes('edge://extensions')&&localPrompt.includes(folder)&&localPrompt.includes('加载解压缩的扩展')&&localPrompt.includes('允许操作此标签页')&&!localPrompt.includes('chromewebstore.google.com'));
   await evaluate("document.querySelector('[data-wincu-ask-dsh=extension-local] button').click()");
   assert.equal(await evaluate('window.copiedText'),localPrompt,'The local button copies the local prompt');
+  await until("document.querySelector('[data-wincu-ask-dsh=extension-local] button').textContent===window.dictionary.zh.copied");
+  await evaluate("window.setSelect('localInstallBrowser','chrome')");
+  await until("document.querySelector('[data-wincu-extension-local] ol code')?.textContent==='chrome://extensions'");
+  assert.equal(await evaluate("document.querySelector('[data-wincu-ask-dsh=extension-local] button').textContent"),zh.copy,'Switching browsers must not say the new instructions were copied');
+  await evaluate("window.setSelect('localInstallBrowser','edge')");
   await evaluate("delete navigator.clipboard;document.querySelector('[data-wincu-browser-fallback] > summary').click();void 0");
   // Issue #159 + v0.7.0 stale-config race guard:
   // 1) While GET /api/browser-extension is still in flight after browserApp/browserPath changes,

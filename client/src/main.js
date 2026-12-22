@@ -5589,7 +5589,10 @@ window.__ModuleLoader__.load({
             setPending(current=>{const next={...current};for(const [key,value] of Object.entries(patch))if(equal(next[key],value))delete next[key];return next;});
             if(failure){const errText=t('failed')+': '+String(failure.message||failure);fail(errText);return {ok:false,error:errText};}
             if(!q.running&&!Object.keys(q.patch).length){
-              const keys=Object.keys(patch),hasBrowser=keys.some(key=>BROWSER_KEYS.includes(key)),later=hasBrowser||keys.some(key=>RESTART_KEYS.includes(key));
+              const keys=Object.keys(patch);
+              // Match toolSelectionKey: an inactive remote-debugging preference does not restart the service.
+              const hasBrowser=keys.some(key=>BROWSER_KEYS.includes(key)&&(key!=='browserAttachApp'||viewRef.current.browserAttachUser));
+              const later=hasBrowser||keys.some(key=>RESTART_KEYS.includes(key));
               showStatus({tone:'success',text:t(note??(hasBrowser?'savedBrowser':later?'savedLater':'saved'))},note?2000:hasBrowser?4000:later?3000:2000);
             }
             return {ok:true,error:null};
@@ -6543,7 +6546,7 @@ window.__ModuleLoader__.load({
                     devmode:isFirefox?'':t(edge?'extDevModeEdge':'extDevModeChrome'),load:isFirefox?'':t(edge?'extLoadEdge':'extLoadChrome'),folder:folderForSel};
                   const address=text=>h('span',{className:'wcu-address'},h('code',null,text),h(CopyButton,{text,t}));
                   if(isFirefox){
-                    return h('div',{'data-wincu-extension-local':'firefox'},h('strong',null,t('extensionFirefoxLocalTitle')),
+                    return h('div',{key:selection.id,'data-wincu-extension-local':'firefox'},h('strong',null,t('extensionFirefoxLocalTitle')),
                       h(AskDsh,{t,kind:'extension-local',showTitle:false,prompt:fill(t('askDshExtensionLocalFirefox'),values)}),
                       h('ol',null,
                         h('li',null,t('extensionFirefoxStep1'),address('about:debugging#/runtime/this-firefox')),
@@ -6552,7 +6555,7 @@ window.__ModuleLoader__.load({
                         h('li',null,t('extensionCheckPopup')),h('li',null,t('extensionRisk1'))),
                       h('p',{className:'wcu-hint'},t('extensionFirefoxNote')));
                   }
-                  return h('div',{'data-wincu-extension-local':true},h('strong',null,t('extensionLocalTitle')),
+                  return h('div',{key:selection.id,'data-wincu-extension-local':true},h('strong',null,t('extensionLocalTitle')),
                     h(AskDsh,{t,kind:'extension-local',showTitle:false,prompt:fill(t('askDshExtensionLocal'),values)}),
                     h('ol',null,
                       h('li',null,fill(t('extensionStep1'),values),address(values.page)),
