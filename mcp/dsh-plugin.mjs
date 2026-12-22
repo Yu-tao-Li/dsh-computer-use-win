@@ -12,7 +12,7 @@ import { Readable } from 'node:stream';
 import { DEFAULT_SETTINGS, normalizeSettings, enabledToolsForSettings, toolSelectionKey, repairStaleSettings, vmTargetOf } from './settings.mjs';
 import {createSettingsFields} from './settings-schema.mjs';
 import { chromiumApplication, chromePlusUserDataDir, isGeckoExecutable } from './browser-detection.mjs';
-import { formatAclRuleHintText, parseSanitizedAclRuleHint, sanitizeAclRuleHint } from './acl-hint.mjs';
+import { classifyStorageSecurityError, formatAclRuleHintText, parseSanitizedAclRuleHint, sanitizeAclRuleHint } from './acl-hint.mjs';
 import { atomicJson, IN_WSL } from './platform-env.mjs';
 import { PLAN_NUDGE_TEXT, buildDirtyEditReminder, buildWorkingAnchor, installActivity } from './activity.mjs';
 import { systemLocale } from './overlay-strings.mjs';
@@ -2143,7 +2143,7 @@ export function createHostDoctorProbes({
         !inWsl &&
         !connected &&
         !extDiag?.nativeHostIssue &&
-        extDiag?.listener?.reason !== 'storage_untrusted' &&
+        !['storage_untrusted', 'storage_reparse_point', 'storage_check_failed'].includes(extDiag?.listener?.reason) &&
         (runtime.browserExtension.storageRoot || (typeof getExtensionHostState === 'function' && typeof getInstalledBrowsers === 'function')),
       );
       if (shouldVerifyRegistration) {
@@ -4737,7 +4737,7 @@ export async function installExtensionHostWithStampCache({
 // Eliminates shared mutable `force` flags: every `forceSetup()` waits for any
 // in-flight job to settle and then invokes `install(browsers, { force: true })`
 // explicitly, never coalescing with or being downgraded by concurrent `ensure()`.
-const CLASSIFIED_NATIVE_HOST_ISSUES = new Set(['policy-blocked', 'launch-failed', 'acl-failed', 'reparse-point']);
+const CLASSIFIED_NATIVE_HOST_ISSUES = new Set(['policy-blocked', 'launch-failed', 'acl-failed', 'reparse-point', 'acl-check-failed']);
 
 function classifyExtensionSetupError(error) {
   const code = typeof error?.code === 'string' ? error.code : '';
@@ -4752,26 +4752,39 @@ function classifyExtensionSetupError(error) {
       ? (aclRuleHint?.kind === 'reparse_point' ? aclRuleHint : null)
       : (explicit === 'acl-failed'
         ? (aclRuleHint && aclRuleHint.kind !== 'reparse_point' ? aclRuleHint : null)
-        : aclRuleHint);
+        : (explicit === 'acl-check-failed' ? null : aclRuleHint));
     return {
       nativeHostIssue: explicit,
       ...(keepHint ? { aclRuleHint: keepHint } : {}),
     };
   }
-  if (
-    code === 'ELOOP' ||
-    /Refusing symlink or junction\b|Reparse point is not allowed\b|Hard link is not allowed\b|\[WCU-ACL-HARDLINK-DENIED\]|must not be a symlink or junction\b/i.test(msg)
-  ) {
+  const classified = classifyStorageSecurityError({
+    stderr: typeof error?.stderr === 'string' ? error.stderr : '',
+    message: msg,
+    code,
+    killed: error?.killed,
+    signal: error?.signal,
+    aclRuleHint: error?.aclRuleHint,
+  }, { includeRawSid: false });
+  if (classified.kind === 'reparse_point') {
     return {
       nativeHostIssue: 'reparse-point',
-      ...(aclRuleHint?.kind === 'reparse_point' ? { aclRuleHint } : {}),
+      ...(classified.ruleHint?.kind === 'reparse_point' ? { aclRuleHint: classified.ruleHint } : {}),
     };
   }
-  if (/\[WCU-ACL\]|Use a private NTFS folder for DSH data\.|The plugin data folder must be owned by your account or local administrators\./i.test(msg)) {
+  if (classified.kind === 'acl_violation') {
     return {
       nativeHostIssue: 'acl-failed',
-      ...(aclRuleHint && aclRuleHint.kind !== 'reparse_point' ? { aclRuleHint } : {}),
+      ...(classified.ruleHint && classified.ruleHint.kind !== 'reparse_point' ? { aclRuleHint: classified.ruleHint } : {}),
     };
+  }
+  if (
+    /\[WCU-STORAGE-CHECK:/i.test(msg) ||
+    classified.category === 'path_not_directory' ||
+    classified.category === 'concurrent_modification' ||
+    classified.category === 'root_vanished'
+  ) {
+    return { nativeHostIssue: 'acl-check-failed' };
   }
   return null;
 }
@@ -4819,6 +4832,18 @@ export function createRepairNativeHostHandler({
           result: null,
         };
       }
+      if (classified?.nativeHostIssue === 'acl-check-failed') {
+        return {
+          ok: false,
+          fixed: false,
+          action: 'repair_native_host',
+          error: 'STORAGE_ACL_CHECK_FAILED',
+          nativeHostIssue: 'acl-check-failed',
+          message: '扩展存储目录安全检查未完成（可能受到并发文件写入或环境异常打断），尚未确认目录权限异常；请勿急于重设目录权限，可稍后重试修复或重启客户端。',
+          messageEn: 'Extension storage security verification did not complete (possibly interrupted by concurrent file writes); folder permissions were not confirmed invalid. Do not reset folder ACLs yet—retry repair or reopen the client.',
+          result: null,
+        };
+      }
       if (classified?.nativeHostIssue) {
         return {
           ok: false,
@@ -4833,7 +4858,35 @@ export function createRepairNativeHostHandler({
       invalidateDoctorCache?.({ preserveWritable: true });
     }
     if (!res?.nativeHostIssue && typeof onRecovered === 'function') {
-      try { await onRecovered(res); } catch {}
+      let rec = null;
+      try {
+        rec = await onRecovered(res);
+      } catch {
+        return {
+          ok: false,
+          fixed: false,
+          action: 'repair_native_host',
+          error: 'BRIDGE_RECOVERY_FAILED',
+          message: '本地连接配置已更新，但重启扩展监听失败；请重试或重新打开客户端并核对第 2 项状态。',
+          messageEn: 'Local connection config was updated, but restarting the extension listener failed; retry or reopen the client and verify Step 2.',
+          result: res ?? null,
+        };
+      }
+      if (rec && typeof rec === 'object' && rec.ok === false) {
+        return {
+          ok: false,
+          fixed: false,
+          action: 'repair_native_host',
+          error: typeof rec.error === 'string' && rec.error ? rec.error : 'BRIDGE_RECOVERY_FAILED',
+          message: typeof rec.message === 'string' && rec.message
+            ? rec.message
+            : '本地连接配置已更新，但扩展监听尚未恢复就绪；请点「刷新」确认第 2 项状态。',
+          messageEn: typeof rec.messageEn === 'string' && rec.messageEn
+            ? rec.messageEn
+            : 'Local connection config was updated, but the extension listener is not ready yet; refresh and confirm Step 2.',
+          result: res ?? null,
+        };
+      }
     }
     const fallbackToNodeHost = Boolean(res?.fallbackToNodeHost);
     return {
@@ -5009,7 +5062,33 @@ export function createResetStorageAclHandler({
       };
     }
     if (typeof onRecovered === 'function') {
-      try { await onRecovered(setupRes); } catch {}
+      let rec = null;
+      try {
+        rec = await onRecovered(setupRes);
+      } catch {
+        return {
+          ok: false,
+          fixed: false,
+          action: 'reset_storage_acl',
+          error: 'BRIDGE_RECOVERY_FAILED',
+          message: '数据目录权限已重设并重新注册，但重启扩展监听失败；请点「刷新」或重新打开客户端并核对第 2 项状态。',
+          messageEn: 'Data folder permissions were reset and re-registered, but restarting the extension listener failed; refresh or reopen the client and verify Step 2.',
+        };
+      }
+      if (rec && typeof rec === 'object' && rec.ok === false) {
+        return {
+          ok: false,
+          fixed: false,
+          action: 'reset_storage_acl',
+          error: typeof rec.error === 'string' && rec.error ? rec.error : 'BRIDGE_RECOVERY_FAILED',
+          message: typeof rec.message === 'string' && rec.message
+            ? rec.message
+            : '数据目录权限已重设并重新注册，但扩展监听尚未恢复就绪；请点「刷新」确认第 2 项状态。',
+          messageEn: typeof rec.messageEn === 'string' && rec.messageEn
+            ? rec.messageEn
+            : 'Data folder permissions were reset and re-registered, but the extension listener is not ready yet; refresh and confirm Step 2.',
+        };
+      }
     }
     return {
       ok: true,
@@ -6971,14 +7050,48 @@ export async function apply(ctx, config) {
   };
   const restartBridgeIfStorageUntrusted = async () => {
     const sf = runtime.browserExtension?.stateFile;
-    if (!sf) return;
+    if (!sf) return { ok: true, skipped: true };
+    let prev = null;
+    try { prev = JSON.parse(readFileSync(sf, 'utf8')); } catch { return { ok: true, skipped: true }; }
+    const needsRestart = Boolean(
+      prev?.listener?.state === 'error' ||
+      ['storage_untrusted', 'storage_reparse_point', 'storage_check_failed'].includes(prev?.listener?.reason),
+    );
+    if (!needsRestart) return { ok: true, skipped: true };
+    const prevAtMs = typeof prev?.listener?.at === 'string' ? Date.parse(prev.listener.at) : NaN;
+    const restartStartedAt = Date.now();
     try {
-      const parsed = JSON.parse(readFileSync(sf, 'utf8'));
-      if (parsed?.listener?.reason === 'storage_untrusted' || parsed?.listener?.state === 'error') {
-        await applySettings(desired, desiredJson, { forceRestart: true });
-        invalidateAllDoctorCaches({ preserveWritable: true });
-      }
-    } catch {}
+      await applySettings(desired, desiredJson, { forceRestart: true });
+      invalidateAllDoctorCaches({ preserveWritable: true });
+    } catch (error) {
+      logError(error);
+      return { ok: false, error: 'BRIDGE_RESTART_FAILED' };
+    }
+    const deadline = Date.now() + 1500;
+    let latestListener = null;
+    while (Date.now() < deadline) {
+      try {
+        const cur = JSON.parse(readFileSync(sf, 'utf8'));
+        const curAtMs = typeof cur?.listener?.at === 'string' ? Date.parse(cur.listener.at) : NaN;
+        const isFresh = Number.isFinite(curAtMs)
+          ? (Number.isFinite(prevAtMs) ? curAtMs > prevAtMs : curAtMs >= restartStartedAt - 1000)
+          : false;
+        if (isFresh && cur?.listener) {
+          latestListener = cur.listener;
+          if (latestListener.state === 'listening' || latestListener.state === 'connected') {
+            invalidateAllDoctorCaches({ preserveWritable: true });
+            return { ok: true, listenerState: latestListener.state };
+          }
+          if (latestListener.state === 'error') {
+            invalidateAllDoctorCaches({ preserveWritable: true });
+            return { ok: false, error: 'LISTENER_NOT_RECOVERED', listenerState: 'error' };
+          }
+        }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    invalidateAllDoctorCaches({ preserveWritable: true });
+    return { ok: false, error: 'LISTENER_NOT_RECOVERED', listenerState: latestListener?.state || 'unknown' };
   };
   const getLatestSettings = () => { try { return readSavedConfig() ?? desired; } catch { return desired; } };
   const doctorFixHandlers = {

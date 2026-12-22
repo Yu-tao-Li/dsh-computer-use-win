@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeRedactor } from './diagnostics.mjs';
-import { formatAclRuleHintText, parseSanitizedAclRuleHint, sanitizeAclRuleHint } from './acl-hint.mjs';
+import { STORAGE_CHECK_ERROR_CODES, classifyStorageSecurityError, formatAclRuleHintText, parseSanitizedAclRuleHint, sanitizeAclRuleHint } from './acl-hint.mjs';
 import { isTrustedLocalExperienceRequest } from './experience-learner.mjs';
 import { exactKeys, readJsonBody } from './shared-utils.mjs';
 import {
@@ -1076,6 +1076,23 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
   };
 
   if (layer1Acl && layer1Acl.status === 'error') {
+    if (!layer1Acl.reparsePoint && layer1Acl.code === 'STORAGE_ACL_CHECK_FAILED') {
+      return {
+        id: 'desktop_backend',
+        label,
+        index: 1,
+        status: 'error',
+        healthy: false,
+        code: 'STORAGE_ACL_CHECK_FAILED',
+        summary: isEn ? 'Data directory security check did not complete' : '数据目录安全检查未完成',
+        detail: isEn
+          ? 'The private NTFS folder check did not complete (for example due to concurrent writes or a check timeout). Folder permissions were not confirmed invalid; retry or reopen the client.'
+          : '私有 NTFS 目录安全检查未完成（可能受并发写入或校验超时影响），尚未确认目录权限异常；请稍后重试或重启客户端。',
+        facts,
+        fix: { action: 'restore_control_dir', labelKey: 'doctorRestoreControlDir' },
+        askDshPromptKey: 'doctorAskDshDesktopBackend',
+      };
+    }
     const isUnresolvedRoot = layer1Acl.unresolvedRootReparsePoint === true;
     return {
       id: 'desktop_backend',
@@ -1385,67 +1402,86 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       : (typeof hostStatus.message === 'string'
         ? hostStatus.message
         : (typeof listener.message === 'string' ? listener.message : '')));
-  const listenerStorageUntrusted = listener.reason === 'storage_untrusted';
-  const textIndicatesReparse = /reparse\s*point/i.test(aclErrorText);
-  const textIndicatesAcl = /\[WCU-ACL\]|private\s+NTFS\s+folder|owned\s+by\s+your\s+account/i.test(aclErrorText);
+  const textClassified = aclErrorText ? classifyStorageSecurityError(aclErrorText, { includeRawSid: true }) : null;
   const structuredRuleHint = sanitizeAclRuleHint(raw.aclRuleHint ?? extHost.aclRuleHint ?? listener.aclRuleHint, { includeRawSid: true });
   const parsedAclRuleHint = parseSanitizedAclRuleHint(aclErrorText, { includeRawSid: true }) ?? structuredRuleHint;
   const reparseHintFromRule = parsedAclRuleHint?.kind === 'reparse_point';
-  const hasExplicitAclFaultSignal = Boolean(
-    raw.reparsePoint === true ||
-    raw.unresolvedRootReparsePoint === true ||
-    hostReason === 'reparse_point' ||
-    listenerStorageUntrusted ||
-    nativeHostIssue === 'reparse-point' ||
-    nativeHostIssue === 'acl-failed' ||
-    textIndicatesReparse ||
-    textIndicatesAcl ||
-    parsedAclRuleHint,
-  );
   const explicitStorageAcl = raw.storageAcl ?? raw.aclCheck ?? context.storageAcl ?? null;
   const explicitStorageAclHasFault = Boolean(
     explicitStorageAcl &&
     typeof explicitStorageAcl === 'object' &&
     (explicitStorageAcl.ok === false || explicitStorageAcl.status === 'error' || explicitStorageAcl.reparsePoint === true),
   );
+  const explicitStorageAclIsCheckFailed = Boolean(
+    explicitStorageAclHasFault &&
+    !explicitStorageAcl.reparsePoint &&
+    explicitStorageAcl.code === 'STORAGE_ACL_CHECK_FAILED',
+  );
+  const hasConfirmedReparseSignal = Boolean(
+    raw.reparsePoint === true ||
+    raw.unresolvedRootReparsePoint === true ||
+    explicitStorageAcl?.reparsePoint === true ||
+    hostReason === 'reparse_point' ||
+    nativeHostIssue === 'reparse-point' ||
+    listener.reason === 'storage_reparse_point' ||
+    listenerErrorCode === 'WCU_STORAGE_REPARSE_POINT' ||
+    reparseHintFromRule ||
+    textClassified?.kind === 'reparse_point',
+  );
+  const hasConfirmedAclViolationSignal = Boolean(
+    (explicitStorageAclHasFault && !explicitStorageAclIsCheckFailed && !explicitStorageAcl?.reparsePoint) ||
+    nativeHostIssue === 'acl-failed' ||
+    (parsedAclRuleHint && (parsedAclRuleHint.kind === 'allow_rule' || parsedAclRuleHint.kind === 'owner')) ||
+    textClassified?.kind === 'acl_violation' ||
+    (listener.reason === 'storage_untrusted' && listenerErrorCode === 'WCU_STORAGE_ACL_DENIED'),
+  );
+  const hasExplicitAclFaultSignal = hasConfirmedReparseSignal || hasConfirmedAclViolationSignal;
+  const hasStorageCheckFailedSignal = Boolean(
+    !hasExplicitAclFaultSignal && (
+      explicitStorageAclIsCheckFailed ||
+      nativeHostIssue === 'acl-check-failed' ||
+      listener.reason === 'storage_check_failed' ||
+      listener.reason === 'storage_untrusted' ||
+      (aclErrorText && /\[WCU-STORAGE-CHECK:/i.test(aclErrorText) && textClassified?.kind === 'check_failed') ||
+      (listenerState === 'error' && textClassified?.kind === 'check_failed' && textClassified.category !== 'unknown')
+    ),
+  );
+  const storageCheckErrorCode = hasStorageCheckFailedSignal
+    ? (STORAGE_CHECK_ERROR_CODES.includes(listenerErrorCode)
+      ? listenerErrorCode
+      : (typeof raw.storageCheckErrorCode === 'string' && STORAGE_CHECK_ERROR_CODES.includes(raw.storageCheckErrorCode)
+        ? raw.storageCheckErrorCode
+        : (textClassified?.kind === 'check_failed' && STORAGE_CHECK_ERROR_CODES.includes(textClassified.errorCode)
+          ? textClassified.errorCode
+          : 'WCU_STORAGE_CHECK_ERROR')))
+    : null;
   const synthesizedReparseTarget = reparseHintFromRule && parsedAclRuleHint?.target
     ? parsedAclRuleHint.target
-    : ((raw.unresolvedRootReparsePoint === true || (textIndicatesReparse && /\bon\s+root\b/i.test(aclErrorText))) ? 'root' : null);
+    : ((raw.unresolvedRootReparsePoint === true || (hasConfirmedReparseSignal && /\bon\s+root\b/i.test(aclErrorText))) ? 'root' : null);
   const synthesizedStorageAcl = hasExplicitAclFaultSignal
     ? {
         ok: false,
         status: 'error',
-        reparsePoint: Boolean(
-          raw.reparsePoint === true ||
-          raw.unresolvedRootReparsePoint === true ||
-          hostReason === 'reparse_point' ||
-          nativeHostIssue === 'reparse-point' ||
-          textIndicatesReparse ||
-          reparseHintFromRule,
-        ),
+        reparsePoint: hasConfirmedReparseSignal,
         unresolvedRootReparsePoint: Boolean(
           raw.unresolvedRootReparsePoint === true ||
-          (textIndicatesReparse && /\bon\s+root\b/i.test(aclErrorText)) ||
+          (hasConfirmedReparseSignal && /\bon\s+root\b/i.test(aclErrorText)) ||
           (reparseHintFromRule && parsedAclRuleHint?.target === 'root'),
         ),
         reparseTargets: Array.isArray(raw.reparseTargets)
           ? raw.reparseTargets
           : (synthesizedReparseTarget ? [synthesizedReparseTarget] : []),
-        issues: aclErrorText
-          ? [{ target: parsedAclRuleHint?.target || 'root', reason: textIndicatesReparse || reparseHintFromRule ? 'reparse_point' : 'acl_error' }]
-          : (listenerStorageUntrusted || nativeHostIssue === 'acl-failed' || nativeHostIssue === 'reparse-point'
-            ? [{ target: parsedAclRuleHint?.target || 'root', reason: nativeHostIssue === 'reparse-point' || reparseHintFromRule ? 'reparse_point' : 'acl_error' }]
-            : []),
+        issues: [{ target: parsedAclRuleHint?.target || 'root', reason: hasConfirmedReparseSignal ? 'reparse_point' : 'acl_error' }],
         ...(parsedAclRuleHint && parsedAclRuleHint.kind !== 'reparse_point' ? { ruleHint: parsedAclRuleHint } : {}),
       }
     : null;
   // Never let an lstat-only `status: 'ok'` storageAcl from context mask a real
   // NTFS ACL / reparse-point rejection reported by setup or the listener (#219).
-  const storageAclInput = explicitStorageAclHasFault
+  const storageAclInput = (explicitStorageAclHasFault && !explicitStorageAclIsCheckFailed)
     ? (parsedAclRuleHint && !explicitStorageAcl.ruleHint && parsedAclRuleHint.kind !== 'reparse_point'
       ? { ...explicitStorageAcl, ruleHint: parsedAclRuleHint }
       : explicitStorageAcl)
-    : (synthesizedStorageAcl ?? explicitStorageAcl);
+    : (synthesizedStorageAcl ?? (explicitStorageAclIsCheckFailed ? null : explicitStorageAcl));
   const storageAcl = normalizeStorageAclDiag(storageAclInput, redact);
   const rawConnectedList = Array.isArray(raw.connectedBrowsers) && raw.connectedBrowsers.length > 0
     ? raw.connectedBrowsers
@@ -1526,6 +1562,7 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
     ...(fallbackToNodeHost ? { fallbackToNodeHost: true } : {}),
     ...(fallbackModeRaw ? { fallbackMode: fallbackModeRaw } : {}),
     ...(storageAcl ? { storageAcl } : {}),
+    ...(storageCheckErrorCode ? { storageCheckErrorCode } : {}),
     secretReadable,
     configReadable,
   };
@@ -1632,6 +1669,49 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
         : '当前配置已关闭浏览器扩展连接，网页将使用 DSH 专用浏览器',
       facts: { ...facts, idle: true },
       fix: null,
+    };
+  }
+  if (hasStorageCheckFailedSignal) {
+    let checkFailedDetail;
+    if (storageCheckErrorCode === 'WCU_STORAGE_CHECK_CONCURRENT') {
+      checkFailedDetail = isEn
+        ? 'The extension storage folder was being updated concurrently while security verification ran, so the local connection service did not start. Folder permissions were not confirmed invalid—do not reset permissions; click "Repair local connection config" or reopen the client, then refresh.'
+        : '安全校验期间扩展存储目录正在并发更新，导致本地连接服务未启动。尚未确认目录权限异常，请勿急于重设目录权限；可点击「修复本地连接配置」或重新打开客户端后再刷新。';
+    } else if (storageCheckErrorCode === 'WCU_STORAGE_CHECK_TIMEOUT') {
+      checkFailedDetail = isEn
+        ? 'Extension storage security verification timed out, so the local connection service did not start. Folder permissions were not confirmed invalid; click "Repair local connection config" or reopen the client, then refresh.'
+        : '扩展存储目录安全校验超时，导致本地连接服务未启动。尚未确认目录权限异常；可点击「修复本地连接配置」或重新打开客户端后再刷新。';
+    } else if (storageCheckErrorCode === 'WCU_STORAGE_PATH_NOT_DIRECTORY') {
+      checkFailedDetail = isEn
+        ? 'Expected a directory along the extension storage path, but found a non-directory entry. Inspect the data folder layout before retrying "Repair local connection config".'
+        : '扩展存储路径中存在应为目录但实际为文件的条目，已停止启动本地连接服务。请先检查数据目录结构后再重试「修复本地连接配置」。';
+    } else if (storageCheckErrorCode === 'WCU_STORAGE_ROOT_VANISHED') {
+      checkFailedDetail = isEn
+        ? 'The extension storage root disappeared during security verification, so the local connection service did not start. Click "Repair local connection config" or reopen the client, then refresh.'
+        : '安全校验期间扩展存储根目录突然消失，本地连接服务未启动。请点击「修复本地连接配置」或重新打开客户端后再刷新。';
+    } else if (storageCheckErrorCode === 'WCU_STORAGE_CHECK_ACCESS_DENIED') {
+      checkFailedDetail = isEn
+        ? 'Could not read folder metadata or permissions during security verification, so the local connection service did not start. Verify account access to the data folder, then click "Repair local connection config" or reopen the client.'
+        : '安全校验无法读取数据目录的元数据或权限信息，本地连接服务未启动。请确认当前账户可访问数据目录后，再点击「修复本地连接配置」或重新打开客户端。';
+    } else {
+      checkFailedDetail = isEn
+        ? 'Extension storage security verification did not complete, so the local connection service did not start. Folder permissions were not confirmed invalid; click "Repair local connection config" or reopen the client, then refresh.'
+        : '扩展存储目录安全校验未完成，本地连接服务未启动。尚未确认目录权限异常，请勿急于重设目录权限；可点击「修复本地连接配置」或重新打开客户端后再刷新。';
+    }
+    return {
+      id: 'extension_pipe',
+      label,
+      index: 2,
+      status: 'error',
+      healthy: false,
+      code: 'STORAGE_ACL_CHECK_FAILED',
+      summary: isEn
+        ? 'Local extension connection paused: storage security verification did not complete'
+        : '扩展本地连接未启动：数据目录安全校验未完成',
+      detail: checkFailedDetail,
+      facts,
+      fix: { action: 'repair_native_host', labelKey: 'doctorFixNativeHost' },
+      askDshPromptKey: 'doctorAskDshPipe',
     };
   }
   if (win32Error === 5 || hostReason === 'access_denied' || hostErrorCode === 'EACCES' || listenerErrorCode === 'EACCES') {
@@ -2525,6 +2605,7 @@ export async function evaluateWsl2Doctor({
 const L2_BLOCKING_CODES = Object.freeze(new Set([
   'STORAGE_ACL_DENIED',
   'STORAGE_REPARSE_POINT_DENIED',
+  'STORAGE_ACL_CHECK_FAILED',
   'PIPE_ACCESS_DENIED',
   'NATIVE_HOST_POLICY_BLOCKED',
   'PIPE_SECRET_UNREADABLE',
@@ -3022,6 +3103,7 @@ const ENGLISH_CODE_SUMMARIES = Object.freeze({
   CONTROL_DIR_UNWRITABLE: 'Control directory unwritable or cleaned',
   STORAGE_REPARSE_POINT_DENIED: 'Data or extension storage contains a forbidden Windows ReparsePoint (junction/symlink)',
   STORAGE_ACL_DENIED: 'Data or extension storage failed NTFS private-folder ACL verification',
+  STORAGE_ACL_CHECK_FAILED: 'Data or extension storage security verification did not complete',
   NATIVE_MANIFEST_INTEGRITY_ERROR: 'Native 4-DLL manifest integrity verification failed',
   SEGOE_ICONS_CORRUPT: 'SegoeIcons.ttf glyph font is corrupt or unreadable',
   SEGOE_ICONS_UNAVAILABLE: 'SegoeIcons.ttf glyph font is unavailable',
@@ -3098,6 +3180,10 @@ const CODE_REMEDIATION_HINTS = Object.freeze({
   STORAGE_ACL_DENIED: Object.freeze({
     zh: '收紧数据目录 NTFS 权限为仅当前用户与管理员可读写（见 [WCU-ACL]）',
     en: 'Restrict DSH data folder NTFS ACLs to current user and Administrators only (see [WCU-ACL])',
+  }),
+  STORAGE_ACL_CHECK_FAILED: Object.freeze({
+    zh: '存储安全校验未完成（未确认权限违规），请点击「修复本地连接配置」或重新打开客户端后刷新',
+    en: 'Storage security verification did not complete (ACL violation not confirmed); repair local connection config or reopen client and refresh',
   }),
   NATIVE_MANIFEST_INTEGRITY_ERROR: Object.freeze({
     zh: '重新安装插件或重建 scripts/native 4-DLL 清单后重启桥接',

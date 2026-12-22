@@ -98,53 +98,156 @@ export function sanitizeAclRuleHint(raw, { includeRawSid = false } = {}) {
   };
 }
 
+export const STORAGE_CHECK_ERROR_CODES = Object.freeze([
+  'WCU_STORAGE_ACL_DENIED',
+  'WCU_STORAGE_REPARSE_POINT',
+  'WCU_STORAGE_PATH_NOT_DIRECTORY',
+  'WCU_STORAGE_CHECK_CONCURRENT',
+  'WCU_STORAGE_ROOT_VANISHED',
+  'WCU_STORAGE_CHECK_ACCESS_DENIED',
+  'WCU_STORAGE_CHECK_TIMEOUT',
+  'WCU_STORAGE_CHECK_ERROR',
+]);
+
+const STORAGE_CHECK_TAG_RE = /\[WCU-STORAGE-CHECK:([A-Z_]+)\]/;
+
 export function parseSanitizedAclRuleHint(text, { includeRawSid = false } = {}) {
   if (typeof text !== 'string' || !text.trim()) return null;
-  const line = text.replace(ACL_CTRL_RE, '').split(/\r?\n/)[0]?.trim() || '';
-  if (!line) return null;
-  const allowMatch = /Check\s+(explicit|inherited)\s+Allow\s+rule\s+on\s+([^\s]+)\s+for\s+(S-1-[0-9-]+)(?:\s+\(([^)]+)\)|\s+\[([^\]]+)\])?(?:\s*\(([^)]+)\))?/i.exec(line);
-  if (allowMatch) {
-    const [, rawSource, rawTarget, sid, wellKnownName, bracketTag, rawRights] = allowMatch;
-    let tag = matchAllowlistedAclTag(wellKnownName, bracketTag);
-    let effectiveRights = rawRights || '';
-    if (!effectiveRights && !bracketTag && wellKnownName && !tag.principal) {
-      effectiveRights = wellKnownName;
-      tag = { sidMarker: '', principal: '', unresolvedSid: false };
+  const lines = text.replace(ACL_CTRL_RE, '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  for (const line of lines) {
+    const allowMatch = /Check\s+(explicit|inherited)\s+Allow\s+rule\s+on\s+([^\s]+)\s+for\s+(S-1-[0-9-]+)(?:\s+\(([^)]+)\)|\s+\[([^\]]+)\])?(?:\s*\(([^)]+)\))?/i.exec(line);
+    if (allowMatch) {
+      const [, rawSource, rawTarget, sid, wellKnownName, bracketTag, rawRights] = allowMatch;
+      let tag = matchAllowlistedAclTag(wellKnownName, bracketTag);
+      let effectiveRights = rawRights || '';
+      if (!effectiveRights && !bracketTag && wellKnownName && !tag.principal) {
+        effectiveRights = wellKnownName;
+        tag = { sidMarker: '', principal: '', unresolvedSid: false };
+      }
+      const effectivePrincipal = tag.principal || (tag.unresolvedSid ? 'unresolved SID' : (includeRawSid ? '' : 'account SID'));
+      return sanitizeAclRuleHint({
+        kind: 'allow_rule',
+        ruleSource: rawSource.toLowerCase(),
+        target: sanitizeAclTarget(rawTarget) || 'root',
+        ...(includeRawSid ? { sid } : {}),
+        ...(tag.sidMarker ? { sidMarker: tag.sidMarker } : {}),
+        ...(effectivePrincipal ? { principal: effectivePrincipal } : {}),
+        rights: sanitizeAclRights(effectiveRights),
+        unresolvedSid: tag.unresolvedSid || /unresolved\s+sid/i.test(bracketTag || ''),
+      }, { includeRawSid });
     }
-    const effectivePrincipal = tag.principal || (tag.unresolvedSid ? 'unresolved SID' : (includeRawSid ? '' : 'account SID'));
-    return sanitizeAclRuleHint({
-      kind: 'allow_rule',
-      ruleSource: rawSource.toLowerCase(),
-      target: sanitizeAclTarget(rawTarget) || 'root',
-      ...(includeRawSid ? { sid } : {}),
-      ...(tag.sidMarker ? { sidMarker: tag.sidMarker } : {}),
-      ...(effectivePrincipal ? { principal: effectivePrincipal } : {}),
-      rights: sanitizeAclRights(effectiveRights),
-      unresolvedSid: tag.unresolvedSid || /unresolved\s+sid/i.test(bracketTag || ''),
-    }, { includeRawSid });
-  }
-  const ownerMatch = /Check\s+owner\s+on\s+([^\s]+)\s+\((S-1-[0-9-]+)(?:\s+\(([^)]+)\)|\s+\[([^\]]+)\])?\)/i.exec(line);
-  if (ownerMatch) {
-    const [, rawTarget, sid, wellKnownName, bracketTag] = ownerMatch;
-    const tag = matchAllowlistedAclTag(wellKnownName, bracketTag);
-    const effectivePrincipal = tag.principal || (includeRawSid ? '' : 'account SID');
-    return sanitizeAclRuleHint({
-      kind: 'owner',
-      target: sanitizeAclTarget(rawTarget) || 'root',
-      ...(includeRawSid ? { sid } : {}),
-      ...(tag.sidMarker ? { sidMarker: tag.sidMarker } : {}),
-      ...(effectivePrincipal ? { principal: effectivePrincipal } : {}),
-      unresolvedSid: tag.unresolvedSid || /unresolved\s+sid/i.test(bracketTag || ''),
-    }, { includeRawSid });
-  }
-  const reparseMatch = /Reparse\s+point\s+is\s+not\s+allowed\s+on\s+(ancestor|root|browser-host(?:\\[^\s.]+)?|browser-extension(?:-firefox)?(?:\\[^\s.]+)?)/i.exec(line);
-  if (reparseMatch) {
-    return sanitizeAclRuleHint({
-      kind: 'reparse_point',
-      target: sanitizeAclTarget(reparseMatch[1]) || 'root',
-    }, { includeRawSid: false });
+    const ownerMatch = /Check\s+owner\s+on\s+([^\s]+)\s+\((S-1-[0-9-]+)(?:\s+\(([^)]+)\)|\s+\[([^\]]+)\])?\)/i.exec(line);
+    if (ownerMatch) {
+      const [, rawTarget, sid, wellKnownName, bracketTag] = ownerMatch;
+      const tag = matchAllowlistedAclTag(wellKnownName, bracketTag);
+      const effectivePrincipal = tag.principal || (includeRawSid ? '' : 'account SID');
+      return sanitizeAclRuleHint({
+        kind: 'owner',
+        target: sanitizeAclTarget(rawTarget) || 'root',
+        ...(includeRawSid ? { sid } : {}),
+        ...(tag.sidMarker ? { sidMarker: tag.sidMarker } : {}),
+        ...(effectivePrincipal ? { principal: effectivePrincipal } : {}),
+        unresolvedSid: tag.unresolvedSid || /unresolved\s+sid/i.test(bracketTag || ''),
+      }, { includeRawSid });
+    }
+    const reparseMatch = /Reparse\s+point\s+is\s+not\s+allowed\s+on\s+(ancestor|root|browser-host(?:\\[^\s.]+)?|browser-extension(?:-firefox)?(?:\\[^\s.]+)?)/i.exec(line);
+    if (reparseMatch) {
+      return sanitizeAclRuleHint({
+        kind: 'reparse_point',
+        target: sanitizeAclTarget(reparseMatch[1]) || 'root',
+      }, { includeRawSid: false });
+    }
   }
   return null;
+}
+
+export function classifyStorageSecurityError(input, { includeRawSid = false } = {}) {
+  const isObj = Boolean(input && typeof input === 'object');
+  const stderr = isObj && typeof input.stderr === 'string' ? input.stderr : '';
+  const message = typeof input === 'string'
+    ? input
+    : (isObj && typeof input.message === 'string' ? input.message : '');
+  const code = isObj && typeof input.code === 'string' ? input.code.trim() : '';
+  const killed = Boolean(isObj && input.killed === true);
+  const signal = isObj && typeof input.signal === 'string' ? input.signal.trim() : '';
+  const combined = `${stderr}\n${message}`.replace(ACL_CTRL_RE, '').trim();
+  const explicitHint = isObj ? sanitizeAclRuleHint(input.aclRuleHint, { includeRawSid }) : null;
+  const parsedHint = parseSanitizedAclRuleHint(combined, { includeRawSid }) ?? explicitHint;
+
+  const tagMatch = STORAGE_CHECK_TAG_RE.exec(combined);
+  if (tagMatch) {
+    const tag = tagMatch[1];
+    if (tag === 'REPARSE_POINT') {
+      return {
+        kind: 'reparse_point',
+        category: 'reparse_point',
+        errorCode: 'WCU_STORAGE_REPARSE_POINT',
+        ruleHint: parsedHint?.kind === 'reparse_point' ? parsedHint : null,
+      };
+    }
+    if (tag === 'ACL_ALLOW_RULE' || tag === 'ACL_OWNER') {
+      return {
+        kind: 'acl_violation',
+        category: tag === 'ACL_OWNER' ? 'acl_owner' : 'acl_allow_rule',
+        errorCode: 'WCU_STORAGE_ACL_DENIED',
+        ruleHint: parsedHint && parsedHint.kind !== 'reparse_point' ? parsedHint : null,
+      };
+    }
+    if (tag === 'PATH_NOT_DIRECTORY') {
+      return { kind: 'check_failed', category: 'path_not_directory', errorCode: 'WCU_STORAGE_PATH_NOT_DIRECTORY', ruleHint: null };
+    }
+    if (tag === 'CONCURRENT_MODIFICATION') {
+      return { kind: 'check_failed', category: 'concurrent_modification', errorCode: 'WCU_STORAGE_CHECK_CONCURRENT', ruleHint: null };
+    }
+    if (tag === 'ROOT_VANISHED') {
+      return { kind: 'check_failed', category: 'root_vanished', errorCode: 'WCU_STORAGE_ROOT_VANISHED', ruleHint: null };
+    }
+    if (tag === 'ACCESS_DENIED') {
+      return { kind: 'check_failed', category: 'access_denied', errorCode: 'WCU_STORAGE_CHECK_ACCESS_DENIED', ruleHint: null };
+    }
+    return { kind: 'check_failed', category: 'script_error', errorCode: 'WCU_STORAGE_CHECK_ERROR', ruleHint: null };
+  }
+
+  if (killed || code === 'ETIMEDOUT' || signal === 'SIGTERM') {
+    return { kind: 'check_failed', category: 'timeout', errorCode: 'WCU_STORAGE_CHECK_TIMEOUT', ruleHint: null };
+  }
+
+  if (
+    code === 'ELOOP' ||
+    parsedHint?.kind === 'reparse_point' ||
+    /Reparse\s+point\s+is\s+not\s+allowed\b|Refusing\s+symlink\s+or\s+junction\b|Hard\s+link\s+is\s+not\s+allowed\b|\[WCU-ACL-(?:REPARSE|HARDLINK)-DENIED\]|must\s+not\s+be\s+a\s+symlink\s+or\s+junction\b|reparse\s*point/i.test(combined)
+  ) {
+    return {
+      kind: 'reparse_point',
+      category: 'reparse_point',
+      errorCode: 'WCU_STORAGE_REPARSE_POINT',
+      ruleHint: parsedHint?.kind === 'reparse_point' ? parsedHint : null,
+    };
+  }
+
+  // Non-directory path errors also carry the README [WCU-ACL] suffix, so classify them
+  // BEFORE legacy ACL phrasing and never route them to ACL reset flows.
+  if (/Ancestor\s+path\s+must\s+be\s+a\s+directory|Root\s+path\s+must\s+be\s+a\s+directory|Expected\s+directory\s+at\b/i.test(combined)) {
+    return { kind: 'check_failed', category: 'path_not_directory', errorCode: 'WCU_STORAGE_PATH_NOT_DIRECTORY', ruleHint: null };
+  }
+
+  if (parsedHint && (parsedHint.kind === 'allow_rule' || parsedHint.kind === 'owner')) {
+    return {
+      kind: 'acl_violation',
+      category: parsedHint.kind === 'owner' ? 'acl_owner' : 'acl_allow_rule',
+      errorCode: 'WCU_STORAGE_ACL_DENIED',
+      ruleHint: parsedHint,
+    };
+  }
+
+  if (/Check\s+(?:explicit|inherited)\s+Allow\s+rule\s+on\b/i.test(combined)) {
+    return { kind: 'acl_violation', category: 'acl_allow_rule', errorCode: 'WCU_STORAGE_ACL_DENIED', ruleHint: null };
+  }
+  if (/Check\s+owner\s+on\b|The\s+plugin\s+data\s+folder\s+must\s+be\s+owned\s+by\s+your\s+account/i.test(combined)) {
+    return { kind: 'acl_violation', category: 'acl_owner', errorCode: 'WCU_STORAGE_ACL_DENIED', ruleHint: null };
+  }
+
+  return { kind: 'check_failed', category: 'unknown', errorCode: 'WCU_STORAGE_CHECK_ERROR', ruleHint: null };
 }
 
 export function formatAclPrincipalLabel(ruleHint, { isEn = false } = {}) {
