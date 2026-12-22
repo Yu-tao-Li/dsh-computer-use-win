@@ -8,9 +8,11 @@
 //   * One-time pairing secret exchange for in-memory X-WCU-Token; replay & brute-force lockout rejected
 //   * Allowlisted reads/writes, 409 optimistic concurrency conflict, explicit human resume signal, clean shutdown
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +21,10 @@ import {
   loadStandaloneStartupSettings,
   readStandaloneResumeSignal,
   readStandaloneSettingsRecord,
+  recoverCorruptStandaloneSettings,
+  resetStandaloneSettings,
   standaloneResumePath,
+  writeStandaloneSettingsPatch,
 } from '../mcp/standalone-settings.mjs';
 import { standaloneSettingsPath } from '../mcp/data-paths.mjs';
 import { loadOptionalSiblingHostPreferences, runCli, runStandaloneDoctor, runStandaloneDoctorAsync, startSettingsWebServer } from '../mcp/settings-web.mjs';
@@ -1794,6 +1799,1014 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
       assert.equal(leafExt?.code, 'STORAGE_REPARSE_POINT_DENIED');
       assert.deepEqual(leafExt?.ruleHint, { kind: 'reparse_point', target: 'root' });
     }
+  }
+}
+
+// ============================================================================
+// 9. Standalone Web UI recovery, DOM normalization sync, numeric validation,
+//    and owner-mismatch ACL button suppression
+// ============================================================================
+{
+  const sha256Hex = buf => createHash('sha256').update(buf).digest('hex');
+
+  const pairServer = async srv => {
+    const pairRes = await rawHttpRequest({
+      port: srv.port,
+      method: 'POST',
+      reqPath: '/api/pair',
+      headers: { Host: srv.host, Origin: srv.origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json' },
+      body: { pairCode: srv.pairCode },
+    });
+    assert.equal(pairRes.status, 200);
+    const token = pairRes.json?.token;
+    assert.ok(token);
+    return {
+      token,
+      getHeaders: { Host: srv.host, 'X-WCU-Token': token },
+      postHeaders: {
+        Host: srv.host,
+        Origin: srv.origin,
+        'Sec-Fetch-Site': 'same-origin',
+        'Content-Type': 'application/json',
+        'X-WCU-Token': token,
+      },
+    };
+  };
+
+  // 9A. Confirmed corrupt settings.json -> GET exposes STANDALONE_SETTINGS_CORRUPT + hash,
+  //     POST /api/settings/recover enforces auth/origin/confirmed/allowlist/concurrency,
+  //     preserves exact corrupt bytes in unique sibling backup, and writes clean defaults.
+  {
+    const recLocal = path.join(scratch, 'LocalAppData-corrupt-recover');
+    mkdirSync(recLocal, { recursive: true });
+    const recEnv = { ...process.env, LOCALAPPDATA: recLocal, USERPROFILE: scratch, WCU_HARNESS_ID: 'antigravity' };
+    const recFile = standaloneSettingsPath(recEnv);
+    const recDir = path.dirname(recFile);
+    mkdirSync(recDir, { recursive: true });
+    const corruptBytes1 = Buffer.from('{"schemaVersion":1,"settings":{"broken":', 'utf8');
+    const corruptBytes2 = Buffer.from('not-json-at-all-second-edit', 'utf8');
+    writeFileSync(recFile, corruptBytes1);
+
+    const srvRec = await startSettingsWebServer({ env: recEnv, idleSeconds: 60, checkAcl: false });
+    try {
+      const noAuth = await rawHttpRequest({
+        port: srvRec.port,
+        method: 'POST',
+        reqPath: '/api/settings/recover',
+        headers: { Host: srvRec.host, Origin: srvRec.origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json' },
+        body: { confirmed: true },
+      });
+      assert.equal(noAuth.status, 401, 'POST /api/settings/recover without token must return 401');
+
+      const { getHeaders, postHeaders } = await pairServer(srvRec);
+
+      const badOrigin = await rawHttpRequest({
+        port: srvRec.port,
+        method: 'POST',
+        reqPath: '/api/settings/recover',
+        headers: { ...postHeaders, Origin: 'http://evil.example' },
+        body: { confirmed: true },
+      });
+      assert.equal(badOrigin.status, 403);
+      assert.equal(badOrigin.json?.error, 'FORBIDDEN_ORIGIN');
+
+      const stateRes = await rawHttpRequest({ port: srvRec.port, reqPath: '/api/state', headers: getHeaders });
+      assert.equal(stateRes.status, 422);
+      assert.equal(stateRes.json?.ok, false);
+      assert.equal(stateRes.json?.code, 'STANDALONE_SETTINGS_CORRUPT');
+      assert.equal(stateRes.json?.corrupt, true);
+      assert.equal(stateRes.json?.recoverable, true);
+      assert.equal(stateRes.json?.corruptHash, sha256Hex(corruptBytes1));
+
+      for (const badBody of [{}, { confirmed: false }, { confirmed: 'true' }]) {
+        const unconf = await rawHttpRequest({
+          port: srvRec.port,
+          method: 'POST',
+          reqPath: '/api/settings/recover',
+          headers: postHeaders,
+          body: badBody,
+        });
+        assert.equal(unconf.status, 400, `Missing/non-true confirmed (${JSON.stringify(badBody)}) must return 400`);
+        assert.equal(unconf.json?.code, 'CONFIRMATION_REQUIRED');
+      }
+
+      const extraField = await rawHttpRequest({
+        port: srvRec.port,
+        method: 'POST',
+        reqPath: '/api/settings/recover',
+        headers: postHeaders,
+        body: { confirmed: true, path: 'C:\\Windows\\System32' },
+      });
+      assert.equal(extraField.status, 400);
+      assert.equal(extraField.json?.code, 'UNSUPPORTED_FIELD');
+
+      for (const badHashBody of [
+        { confirmed: true },
+        { confirmed: true, expectedCorruptHash: '' },
+        { confirmed: true, expectedCorruptHash: 'not-a-valid-sha256' },
+      ]) {
+        const badHash = await rawHttpRequest({
+          port: srvRec.port,
+          method: 'POST',
+          reqPath: '/api/settings/recover',
+          headers: postHeaders,
+          body: badHashBody,
+        });
+        assert.equal(badHash.status, 400, `Missing/invalid expectedCorruptHash (${JSON.stringify(badHashBody)}) must return 400`);
+        assert.equal(badHash.json?.code, 'INVALID_EXPECTED_CORRUPT_HASH');
+      }
+
+      // Concurrent edit to DIFFERENT corrupt bytes while holding stale corruptHash -> 409, no backup, no overwrite
+      writeFileSync(recFile, corruptBytes2);
+      const staleHashRes = await rawHttpRequest({
+        port: srvRec.port,
+        method: 'POST',
+        reqPath: '/api/settings/recover',
+        headers: postHeaders,
+        body: { confirmed: true, expectedCorruptHash: sha256Hex(corruptBytes1) },
+      });
+      assert.equal(staleHashRes.status, 409);
+      assert.equal(staleHashRes.json?.code, 'STANDALONE_SETTINGS_CONCURRENT_MODIFICATION');
+      assert.deepEqual(readFileSync(recFile), corruptBytes2, 'Stale corruptHash must not overwrite newer disk content');
+      assert.deepEqual(readdirSync(recDir).filter(f => f.startsWith('settings.corrupt-')), [], 'Rejected recovery must not create backups');
+
+      // Confirmed recovery with matching hash succeeds, creates sibling backup with exact bytes, writes clean defaults
+      const okRec = await rawHttpRequest({
+        port: srvRec.port,
+        method: 'POST',
+        reqPath: '/api/settings/recover',
+        headers: postHeaders,
+        body: { confirmed: true, expectedCorruptHash: sha256Hex(corruptBytes2) },
+      });
+      assert.equal(okRec.status, 200);
+      assert.equal(okRec.json?.ok, true);
+      assert.equal(okRec.json?.recovered, true);
+      assert.equal(Number.isSafeInteger(okRec.json?.version) && okRec.json.version > 1, true, 'Recovered version must jump past low pre-corruption versions (> 1)');
+      assert.deepEqual(okRec.json?.settings, {});
+      assert.equal(okRec.json?.restartRequired, true);
+      assert.match(String(okRec.json?.backupFile || ''), /^settings\.corrupt-[A-Za-z0-9_-]+\.json$/);
+      assert.equal(String(okRec.json?.backupFile).includes('\\') || String(okRec.json?.backupFile).includes('/'), false, 'backupFile must be basename-only');
+
+      const backupPath1 = path.join(recDir, okRec.json.backupFile);
+      assert.equal(existsSync(backupPath1), true, 'Sibling backup file must exist on disk');
+      assert.deepEqual(readFileSync(backupPath1), corruptBytes2, 'Backup file must preserve exact original corrupt bytes');
+
+      const afterState = await rawHttpRequest({ port: srvRec.port, reqPath: '/api/state', headers: getHeaders });
+      assert.equal(afterState.status, 200);
+      assert.equal(afterState.json?.version, okRec.json.version);
+      assert.deepEqual(afterState.json?.settings, {});
+
+      // Stale tab carrying pre-corruption expectedVersion: 1 MUST be rejected with 409 conflict!
+      const staleSaveAfterRec = await rawHttpRequest({
+        port: srvRec.port,
+        method: 'POST',
+        reqPath: '/api/settings',
+        headers: postHeaders,
+        body: { expectedVersion: 1, patch: { indicatorEnabled: false } },
+      });
+      assert.equal(staleSaveAfterRec.status, 409, 'Stale expectedVersion: 1 after recovery must fail with 409 conflict');
+      assert.equal(staleSaveAfterRec.json?.code, 'STANDALONE_SETTINGS_VERSION_CONFLICT');
+      assert.equal(staleSaveAfterRec.json?.currentVersion, okRec.json.version);
+
+      // Fresh save using the recovered version succeeds and increments monotonically (+1)
+      const freshSaveAfterRec = await rawHttpRequest({
+        port: srvRec.port,
+        method: 'POST',
+        reqPath: '/api/settings',
+        headers: postHeaders,
+        body: { expectedVersion: okRec.json.version, patch: { indicatorEnabled: false } },
+      });
+      assert.equal(freshSaveAfterRec.status, 200);
+      assert.equal(freshSaveAfterRec.json?.version, okRec.json.version + 1);
+
+      // Non-UTF-8 raw binary bytes preserved bit-for-bit & existing backups never clobbered
+      const rawNonUtf8 = Buffer.from([0xff, 0xfe, 0x00, 0x7b, 0x80]);
+      writeFileSync(recFile, rawNonUtf8);
+      const binRec = await recoverCorruptStandaloneSettings({ env: recEnv, filePath: recFile, checkAcl: false });
+      assert.equal(binRec.version > okRec.json.version, true, 'Subsequent recovery version must be strictly monotonic');
+      assert.notEqual(binRec.backupFile, okRec.json.backupFile, 'Second backup must use a distinct filename');
+      assert.deepEqual(readFileSync(backupPath1), corruptBytes2, 'Earlier backup must never be clobbered');
+      assert.deepEqual(readFileSync(path.join(recDir, binRec.backupFile)), rawNonUtf8, 'Binary/invalid-UTF-8 bytes must be preserved bit-for-bit');
+
+      // Non-object JSON (e.g. "null" and "[1,2]") is confirmed STANDALONE_SETTINGS_CORRUPT and recoverable
+      const arrayBytes = Buffer.from('[1, 2, 3]', 'utf8');
+      writeFileSync(recFile, arrayBytes);
+      const stArr = await rawHttpRequest({ port: srvRec.port, reqPath: '/api/state', headers: getHeaders });
+      assert.equal(stArr.status, 422);
+      assert.equal(stArr.json?.code, 'STANDALONE_SETTINGS_CORRUPT');
+      assert.equal(stArr.json?.corrupt, true);
+      assert.equal(stArr.json?.recoverable, true);
+      assert.equal(stArr.json?.corruptHash, sha256Hex(arrayBytes));
+      const arrRec = await rawHttpRequest({
+        port: srvRec.port,
+        method: 'POST',
+        reqPath: '/api/settings/recover',
+        headers: postHeaders,
+        body: { confirmed: true, expectedCorruptHash: stArr.json.corruptHash },
+      });
+      assert.equal(arrRec.status, 200);
+      assert.equal(arrRec.json?.version > binRec.version, true);
+      assert.deepEqual(readFileSync(path.join(recDir, arrRec.json.backupFile)), arrayBytes);
+    } finally {
+      srvRec.server.closeAllConnections?.();
+      await srvRec.close();
+    }
+  }
+
+  // 9B. Concurrently repaired or deleted settings.json -> 409 STANDALONE_SETTINGS_ALREADY_VALID, zero overwrite
+  {
+    const repLocal = path.join(scratch, 'LocalAppData-corrupt-repaired');
+    mkdirSync(repLocal, { recursive: true });
+    const repEnv = { ...process.env, LOCALAPPDATA: repLocal, USERPROFILE: scratch, WCU_HARNESS_ID: 'antigravity' };
+    const repFile = standaloneSettingsPath(repEnv);
+    const repDir = path.dirname(repFile);
+    mkdirSync(repDir, { recursive: true });
+    const initialCorrupt = Buffer.from('{corrupt', 'utf8');
+    writeFileSync(repFile, initialCorrupt);
+
+    const srvRep = await startSettingsWebServer({ env: repEnv, idleSeconds: 60, checkAcl: false });
+    try {
+      const { getHeaders, postHeaders } = await pairServer(srvRep);
+      const stCorrupt = await rawHttpRequest({ port: srvRep.port, reqPath: '/api/state', headers: getHeaders });
+      assert.equal(stCorrupt.status, 422);
+      assert.equal(stCorrupt.json?.code, 'STANDALONE_SETTINGS_CORRUPT');
+
+      // Another process repairs settings.json into valid JSON before POST /api/settings/recover
+      const validPayload = JSON.stringify({
+        schemaVersion: 1,
+        version: 7,
+        updatedAt: '2026-12-22T00:00:00.000Z',
+        settings: { toolPreset: 'lite', progressOverlayOpacity: 77 },
+      }, null, 2) + '\n';
+      writeFileSync(repFile, validPayload, 'utf8');
+
+      const conflictRes = await rawHttpRequest({
+        port: srvRep.port,
+        method: 'POST',
+        reqPath: '/api/settings/recover',
+        headers: postHeaders,
+        body: { confirmed: true, expectedCorruptHash: stCorrupt.json.corruptHash },
+      });
+      assert.equal(conflictRes.status, 409, 'Concurrently repaired settings.json must return 409');
+      assert.equal(conflictRes.json?.code, 'STANDALONE_SETTINGS_ALREADY_VALID');
+      assert.equal(readFileSync(repFile, 'utf8'), validPayload, 'Concurrently repaired valid settings.json must NEVER be overwritten');
+      assert.deepEqual(readdirSync(repDir).filter(f => f.startsWith('settings.corrupt-')), [], 'Valid file must not spawn backup');
+
+      // Deleted settings.json -> 409 STANDALONE_SETTINGS_ALREADY_VALID, does not recreate file
+      rmSync(repFile, { force: true });
+      const deletedRes = await rawHttpRequest({
+        port: srvRep.port,
+        method: 'POST',
+        reqPath: '/api/settings/recover',
+        headers: postHeaders,
+        body: { confirmed: true, expectedCorruptHash: stCorrupt.json.corruptHash },
+      });
+      assert.equal(deletedRes.status, 409);
+      assert.equal(deletedRes.json?.code, 'STANDALONE_SETTINGS_ALREADY_VALID');
+      assert.equal(existsSync(repFile), false, 'Recovery on deleted settings.json must not recreate file');
+    } finally {
+      srvRep.server.closeAllConnections?.();
+      await srvRep.close();
+    }
+  }
+
+  // 9C. Permission-denied / unreadable / non-file / oversized -> NEVER STANDALONE_SETTINGS_CORRUPT,
+  //     and recovery refuses without overwriting.
+  {
+    const unreadLocal = path.join(scratch, 'LocalAppData-unreadable');
+    mkdirSync(unreadLocal, { recursive: true });
+    const unreadEnv = { ...process.env, LOCALAPPDATA: unreadLocal, USERPROFILE: scratch, WCU_HARNESS_ID: 'antigravity' };
+    const unreadFile = standaloneSettingsPath(unreadEnv);
+    const unreadDir = path.dirname(unreadFile);
+    mkdirSync(unreadDir, { recursive: true });
+
+    // (1) Real NTFS Deny ReadData permission error on Windows
+    if (process.platform === 'win32') {
+      const protectedBytes = Buffer.from(JSON.stringify({
+        schemaVersion: 1,
+        version: 3,
+        settings: { toolPreset: 'lazy' },
+      }), 'utf8');
+      writeFileSync(unreadFile, protectedBytes);
+      const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const setDenyRead = file => {
+        execFileSync(psExe, [
+          '-NoProfile', '-NonInteractive', '-Command',
+          '$ErrorActionPreference="Stop"; $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User; $acl=[Security.AccessControl.FileSecurity]::new(); $acl.SetAccessRuleProtection($true,$false); $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,"FullControl","Allow")); $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,"ReadData","Deny")); [IO.File]::SetAccessControl($env:WCU_TEST_F,$acl)',
+        ], { windowsHide: true, env: { ...process.env, WCU_TEST_F: file } });
+      };
+      const restoreFullControl = file => {
+        execFileSync(psExe, [
+          '-NoProfile', '-NonInteractive', '-Command',
+          '$ErrorActionPreference="Stop"; $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User; $acl=[Security.AccessControl.FileSecurity]::new(); $acl.SetAccessRuleProtection($true,$false); $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,"FullControl","Allow")); [IO.File]::SetAccessControl($env:WCU_TEST_F,$acl)',
+        ], { windowsHide: true, env: { ...process.env, WCU_TEST_F: file } });
+      };
+      const srvPerm = await startSettingsWebServer({ env: unreadEnv, idleSeconds: 60, checkAcl: false });
+      try {
+        setDenyRead(unreadFile);
+        assert.throws(
+          () => readStandaloneSettingsRecord(unreadFile),
+          err => err.code === 'STANDALONE_SETTINGS_UNREADABLE',
+          'Permission-denied settings.json must throw STANDALONE_SETTINGS_UNREADABLE, never STANDALONE_SETTINGS_CORRUPT',
+        );
+        await assert.rejects(
+          () => resetStandaloneSettings({ filePath: unreadFile, checkAcl: false }),
+          err => err.code === 'STANDALONE_SETTINGS_UNREADABLE',
+          'resetStandaloneSettings must never swallow permission-denied errors',
+        );
+        const { getHeaders, postHeaders } = await pairServer(srvPerm);
+        const stPerm = await rawHttpRequest({ port: srvPerm.port, reqPath: '/api/state', headers: getHeaders });
+        assert.equal(stPerm.status, 403);
+        assert.equal(stPerm.json?.code, 'STANDALONE_SETTINGS_UNREADABLE');
+        assert.equal(stPerm.json?.corrupt, false);
+        assert.equal(stPerm.json?.recoverable, false);
+        assert.equal(stPerm.json?.corruptHash, undefined);
+
+        const recPerm = await rawHttpRequest({
+          port: srvPerm.port,
+          method: 'POST',
+          reqPath: '/api/settings/recover',
+          headers: postHeaders,
+          body: { confirmed: true, expectedCorruptHash: 'a'.repeat(64) },
+        });
+        assert.equal(recPerm.status, 403);
+        assert.equal(recPerm.json?.code, 'STANDALONE_SETTINGS_UNREADABLE');
+        assert.equal(recPerm.json?.recovered, false);
+      } finally {
+        restoreFullControl(unreadFile);
+        srvPerm.server.closeAllConnections?.();
+        await srvPerm.close();
+      }
+      assert.deepEqual(readFileSync(unreadFile), protectedBytes, 'Unreadable settings.json must remain byte-for-byte untouched');
+      assert.deepEqual(readdirSync(unreadDir).filter(f => f.startsWith('settings.corrupt-')), []);
+      rmSync(unreadFile, { force: true });
+    }
+
+    // (2) Directory at settings.json path (EISDIR / non-regular file) -> STANDALONE_SETTINGS_UNSAFE_PATH
+    mkdirSync(unreadFile, { recursive: true });
+    const srvDirTarget = await startSettingsWebServer({ env: unreadEnv, idleSeconds: 60, checkAcl: false });
+    try {
+      const { getHeaders, postHeaders } = await pairServer(srvDirTarget);
+      const stDir = await rawHttpRequest({ port: srvDirTarget.port, reqPath: '/api/state', headers: getHeaders });
+      assert.equal(stDir.status, 403);
+      assert.equal(stDir.json?.code, 'STANDALONE_SETTINGS_UNSAFE_PATH');
+      assert.equal(stDir.json?.corrupt, false);
+      assert.equal(stDir.json?.recoverable, false);
+      const recDirRes = await rawHttpRequest({
+        port: srvDirTarget.port,
+        method: 'POST',
+        reqPath: '/api/settings/recover',
+        headers: postHeaders,
+        body: { confirmed: true, expectedCorruptHash: 'b'.repeat(64) },
+      });
+      assert.equal(recDirRes.status, 403);
+      assert.equal(recDirRes.json?.code, 'STANDALONE_SETTINGS_UNSAFE_PATH');
+    } finally {
+      srvDirTarget.server.closeAllConnections?.();
+      await srvDirTarget.close();
+      rmSync(unreadFile, { recursive: true, force: true });
+    }
+
+    // (3) Oversized settings.json (> 64 KiB) -> STANDALONE_SETTINGS_TOO_LARGE, never corrupt, recovery refuses
+    const hugeBuf = Buffer.alloc(70 * 1024, 0x20);
+    writeFileSync(unreadFile, hugeBuf);
+    const srvHuge = await startSettingsWebServer({ env: unreadEnv, idleSeconds: 60, checkAcl: false });
+    try {
+      const { getHeaders, postHeaders } = await pairServer(srvHuge);
+      const stHuge = await rawHttpRequest({ port: srvHuge.port, reqPath: '/api/state', headers: getHeaders });
+      assert.equal(stHuge.status, 422);
+      assert.equal(stHuge.json?.code, 'STANDALONE_SETTINGS_TOO_LARGE');
+      assert.equal(stHuge.json?.corrupt, false);
+      assert.equal(stHuge.json?.recoverable, false);
+      const recHuge = await rawHttpRequest({
+        port: srvHuge.port,
+        method: 'POST',
+        reqPath: '/api/settings/recover',
+        headers: postHeaders,
+        body: { confirmed: true, expectedCorruptHash: 'c'.repeat(64) },
+      });
+      assert.equal(recHuge.status, 422);
+      assert.equal(recHuge.json?.code, 'STANDALONE_SETTINGS_TOO_LARGE');
+      assert.equal(readFileSync(unreadFile).length, hugeBuf.length, 'Oversized file must remain untouched');
+    } finally {
+      srvHuge.server.closeAllConnections?.();
+      await srvHuge.close();
+    }
+
+    // (4) Junction on ancestor directory -> INVALID_WCU_DATA_DIR, never corrupt, recovery refuses without overwriting target
+    if (process.platform === 'win32') {
+      const juncTargetDir = path.join(scratch, 'recover-junc-target');
+      const juncLinkDir = path.join(scratch, 'recover-junc-link');
+      mkdirSync(juncTargetDir, { recursive: true });
+      const juncTargetFile = path.join(juncTargetDir, 'settings.json');
+      writeFileSync(juncTargetFile, '{corrupt', 'utf8');
+      symlinkSync(juncTargetDir, juncLinkDir, 'junction');
+      await assert.rejects(
+        () => recoverCorruptStandaloneSettings({ filePath: path.join(juncLinkDir, 'settings.json'), checkAcl: false }),
+        err => err.code === 'INVALID_WCU_DATA_DIR' || err.code === 'STANDALONE_SETTINGS_UNSAFE_PATH',
+        'Junction ancestor must be rejected by recoverCorruptStandaloneSettings without touching target',
+      );
+      assert.equal(readFileSync(juncTargetFile, 'utf8'), '{corrupt', 'Junction target file must stay untouched');
+      assert.deepEqual(readdirSync(juncTargetDir).filter(f => f.startsWith('settings.corrupt-')), []);
+    }
+  }
+
+  // 9D. Web UI VM contract tests for ALL 4 fixes:
+  //     (1) Recovery UI shown ONLY for confirmed STANDALONE_SETTINGS_CORRUPT (2-step confirm, never on unreadable errors)
+  //     (2) Normalized res.effective written back to form DOM on save (zero false dirty state)
+  //     (3) Empty / non-integer / out-of-range numeric input blocked with bilingual inline validation
+  //     (4) reset_storage_acl button hidden when ruleHint?.kind === 'owner' (manual icacls guidance preserved)
+  {
+    const buildRichUiHarness = async (srv, { doctorOverrideRef, interceptFetch } = {}) => {
+      const shellRes = await rawHttpRequest({ port: srv.port, reqPath: '/', headers: { Host: srv.host } });
+      assert.equal(shellRes.status, 200);
+      const appJs = await rawHttpRequest({ port: srv.port, reqPath: '/app.js', headers: { Host: srv.host } });
+      assert.equal(appJs.status, 200);
+
+      const els = new Map();
+      const mkEl = (tag = 'div', id = '') => {
+        const el = {
+          tagName: tag.toUpperCase(),
+          id,
+          className: '',
+          value: '',
+          placeholder: '',
+          checked: false,
+          disabled: false,
+          focused: false,
+          dataset: {},
+          attrs: new Map(),
+          children: [],
+          listeners: new Map(),
+          classList: {
+            add(cls) { this._set = this._set || new Set(); this._set.add(cls); },
+            remove(cls) { this._set = this._set || new Set(); this._set.delete(cls); },
+            contains(cls) { return Boolean(this._set?.has(cls)); },
+          },
+          setAttribute(k, v) { this.attrs.set(k, String(v)); },
+          getAttribute(k) { return this.attrs.get(k) ?? null; },
+          removeAttribute(k) { this.attrs.delete(k); },
+          focus() { this.focused = true; },
+          appendChild(child) {
+            this.children.push(child);
+            if (child.id) els.set(child.id, child);
+            if (this.tagName === 'SELECT' && child.tagName === 'OPTION') {
+              if (child.selected || this.children.length === 1) this.value = child.value;
+            }
+            return child;
+          },
+          addEventListener(ev, fn) {
+            const list = this.listeners.get(ev) || [];
+            list.push(fn);
+            this.listeners.set(ev, list);
+          },
+          dispatch(ev) {
+            const list = this.listeners.get(ev) || [];
+            let last;
+            for (const fn of list) last = fn({ target: this });
+            return last;
+          },
+          click() { return this.dispatch('click'); },
+        };
+        Object.defineProperty(el, 'textContent', {
+          get() { return this._tc || ''; },
+          set(v) { this._tc = String(v); if (v === '') this.children = []; },
+        });
+        if (id) els.set(id, el);
+        return el;
+      };
+
+      for (const id of [
+        'page-title', 'page-subtitle', 'harness-badge', 'version-badge',
+        'btn-check-update', 'btn-theme', 'btn-lang', 'btn-shutdown',
+        'pair-box', 'pair-heading', 'pair-hint', 'pair-input', 'btn-pair',
+        'status-bar', 'settings-root',
+        'corrupt-recovery-box', 'corrupt-recovery-title', 'corrupt-recovery-desc',
+        'corrupt-recovery-actions', 'btn-corrupt-recover', 'btn-corrupt-reload',
+        'corrupt-confirm-box', 'corrupt-confirm-text', 'btn-corrupt-confirm', 'btn-corrupt-cancel',
+        'doctor-title', 'doctor-summary', 'btn-copy-doctor', 'btn-doctor', 'btn-toggle-doctor',
+        'doctor-list', 'doctor-raw-wrap', 'doctor-raw-summary', 'doctor-out',
+        'sec-caps-title', 'sec-caps-tag', 'sec-caps-grid',
+        'browser-lane-title', 'browser-lane-rec', 'browser-lane-note', 'browser-fallback-summary', 'sec-browser-fallback',
+        'sec-work-title', 'sec-work-grid',
+        'sec-takeover-title', 'sec-takeover-tag', 'sec-takeover-main', 'takeover-more-summary', 'sec-takeover-more',
+        'sec-host-extra', 'sec-host-extra-title', 'host-pref-browser', 'host-pref-work', 'host-pref-extra',
+        'sec-recovery-title', 'recovery-hint', 'resume-pid', 'btn-resume-pid', 'btn-resume-all',
+        'save-bar', 'dirty-summary', 'dirty-restart-pill', 'btn-reset', 'btn-save',
+      ]) mkEl('div', id);
+
+      for (const hid of ['pair-box', 'status-bar', 'corrupt-recovery-box', 'corrupt-confirm-box', 'settings-root']) {
+        els.get(hid).classList.add('hidden');
+      }
+
+      const fetchLog = [];
+      const sandbox = {
+        location: { hash: `#pair=${srv.pairCode}` },
+        history: { replaceState() {} },
+        document: {
+          title: 'Computer Use Win — 设置',
+          documentElement: {
+            lang: 'zh-CN',
+            setAttribute() {},
+            removeAttribute() {},
+          },
+          getElementById: id => els.get(id) || null,
+          createElement: tag => mkEl(tag),
+          createElementNS: (_ns, tag) => mkEl(tag),
+        },
+        fetch: async (url, opts = {}) => {
+          fetchLog.push({ url, method: opts.method || 'GET', headers: opts.headers || {}, body: opts.body });
+          if (typeof interceptFetch === 'function') {
+            const intercepted = await interceptFetch(url, opts);
+            if (intercepted) return intercepted;
+          }
+          if (url === '/api/doctor' && doctorOverrideRef?.current) {
+            return { ok: true, status: 200, json: async () => doctorOverrideRef.current };
+          }
+          const res = await rawHttpRequest({
+            port: srv.port,
+            method: opts.method || 'GET',
+            reqPath: url,
+            headers: { Host: srv.host, Origin: srv.origin, 'Sec-Fetch-Site': 'same-origin', ...(opts.headers || {}) },
+            body: opts.body,
+          });
+          return { ok: res.status >= 200 && res.status < 300, status: res.status, json: async () => res.json };
+        },
+        console,
+      };
+      vm.runInNewContext(appJs.text, sandbox);
+      await new Promise(r => setTimeout(r, 150));
+      return { els, fetchLog, shellText: shellRes.text };
+    };
+
+    const findEl = (node, pred) => {
+      if (!node) return null;
+      if (pred(node)) return node;
+      for (const ch of node.children || []) {
+        const hit = findEl(ch, pred);
+        if (hit) return hit;
+      }
+      return null;
+    };
+
+    // 9D-1a: Non-corrupt unreadable /api/state error MUST NOT show recovery UI
+    {
+      const uiUnreadLocal = path.join(scratch, 'LocalAppData-ui-unread');
+      mkdirSync(uiUnreadLocal, { recursive: true });
+      const uiUnreadEnv = { ...process.env, LOCALAPPDATA: uiUnreadLocal, USERPROFILE: scratch, WCU_HARNESS_ID: 'antigravity' };
+      const srvUiUnread = await startSettingsWebServer({ env: uiUnreadEnv, idleSeconds: 60, checkAcl: false });
+      try {
+        const { els } = await buildRichUiHarness(srvUiUnread, {
+          interceptFetch: async url => {
+            if (url === '/api/state') {
+              return {
+                ok: false,
+                status: 403,
+                json: async () => ({
+                  ok: false,
+                  code: 'STANDALONE_SETTINGS_UNREADABLE',
+                  corrupt: false,
+                  recoverable: false,
+                  error: 'Permission denied',
+                }),
+              };
+            }
+            return null;
+          },
+        });
+        assert.equal(els.get('corrupt-recovery-box').classList.contains('hidden'), true, 'Recovery box MUST remain hidden for STANDALONE_SETTINGS_UNREADABLE');
+        assert.equal(els.get('corrupt-confirm-box').classList.contains('hidden'), true);
+        assert.equal(els.get('settings-root').classList.contains('hidden'), true);
+        assert.equal(els.get('pair-box').classList.contains('hidden'), true, 'Already-authenticated session must not re-show pair-box');
+        assert.match(els.get('status-bar').textContent, /权限不足|无法读取/);
+      } finally {
+        srvUiUnread.server.closeAllConnections?.();
+        await srvUiUnread.close();
+      }
+    }
+
+    // 9D-1c: UI recovery when settings.json is concurrently repaired before clicking Confirm ->
+    //        receives 409 STANDALONE_SETTINGS_ALREADY_VALID, reloads valid settings without overwriting!
+    {
+      const uiRaceLocal = path.join(scratch, 'LocalAppData-ui-race');
+      mkdirSync(uiRaceLocal, { recursive: true });
+      const uiRaceEnv = { ...process.env, LOCALAPPDATA: uiRaceLocal, USERPROFILE: scratch, WCU_HARNESS_ID: 'antigravity' };
+      const uiRaceFile = standaloneSettingsPath(uiRaceEnv);
+      mkdirSync(path.dirname(uiRaceFile), { recursive: true });
+      writeFileSync(uiRaceFile, '{broken-before-race', 'utf8');
+      const srvRace = await startSettingsWebServer({ env: uiRaceEnv, idleSeconds: 60, checkAcl: false });
+      try {
+        const { els } = await buildRichUiHarness(srvRace);
+        assert.equal(els.get('corrupt-recovery-box').classList.contains('hidden'), false);
+        els.get('btn-corrupt-recover').click();
+        assert.equal(els.get('corrupt-confirm-box').classList.contains('hidden'), false);
+
+        // External process repairs settings.json right before user clicks Confirm
+        writeFileSync(uiRaceFile, JSON.stringify({
+          schemaVersion: 1,
+          version: 9,
+          updatedAt: '2026-12-22T00:00:00.000Z',
+          settings: { toolPreset: 'lazy', progressOverlayOpacity: 91 },
+        }, null, 2) + '\n', 'utf8');
+
+        els.get('btn-corrupt-confirm').click();
+        await new Promise(r => setTimeout(r, 180));
+
+        assert.equal(els.get('corrupt-recovery-box').classList.contains('hidden'), true, 'Recovery box must hide after reloading repaired file');
+        assert.equal(els.get('settings-root').classList.contains('hidden'), false, 'Repaired settings must load into UI');
+        assert.equal(els.get('f-toolPreset').value, 'lazy');
+        assert.equal(els.get('f-progressOverlayOpacity').value, '91');
+        assert.equal(readStandaloneSettingsRecord(uiRaceEnv).version, 9, 'Repaired settings file must NOT be overwritten');
+        assert.match(els.get('status-bar').textContent, /未执行覆盖|已有效/);
+      } finally {
+        srvRace.server.closeAllConnections?.();
+        await srvRace.close();
+      }
+    }
+
+    // 9D-1b: Confirmed corrupt settings.json -> recovery card with 2-step inline confirmation -> unlocks settings cleanly
+    //        AND subsequently verifies Fixes 2, 3, and 4 on the live recovered session!
+    {
+      const uiFlowLocal = path.join(scratch, 'LocalAppData-ui-flow');
+      mkdirSync(uiFlowLocal, { recursive: true });
+      const uiFlowEnv = { ...process.env, LOCALAPPDATA: uiFlowLocal, USERPROFILE: scratch, WCU_HARNESS_ID: 'antigravity' };
+      const uiFlowFile = standaloneSettingsPath(uiFlowEnv);
+      const uiFlowDir = path.dirname(uiFlowFile);
+      mkdirSync(uiFlowDir, { recursive: true });
+      const corruptUiBytes = Buffer.from('{"broken_ui_json":', 'utf8');
+      writeFileSync(uiFlowFile, corruptUiBytes);
+
+      const doctorOverrideRef = { current: null };
+      const srvFlow = await startSettingsWebServer({ env: uiFlowEnv, idleSeconds: 60, checkAcl: false });
+      try {
+        const { els, fetchLog, shellText } = await buildRichUiHarness(srvFlow, { doctorOverrideRef });
+        assert.match(shellText, /id="corrupt-recovery-box"/);
+        assert.match(shellText, /id="btn-corrupt-recover"/);
+
+        // Initially corrupt: recovery box visible, confirm box hidden, settings hidden, pair box hidden
+        assert.equal(els.get('corrupt-recovery-box').classList.contains('hidden'), false, 'Recovery box must be shown on confirmed STANDALONE_SETTINGS_CORRUPT');
+        assert.equal(els.get('corrupt-confirm-box').classList.contains('hidden'), true, 'Confirm box must stay closed before first click');
+        assert.equal(els.get('settings-root').classList.contains('hidden'), true);
+        assert.equal(els.get('pair-box').classList.contains('hidden'), true);
+
+        // First click opens inline confirm box WITHOUT calling POST /api/settings/recover
+        els.get('btn-corrupt-recover').click();
+        assert.equal(els.get('corrupt-confirm-box').classList.contains('hidden'), false);
+        assert.equal(els.get('btn-corrupt-recover').getAttribute('aria-expanded'), 'true');
+        assert.equal(fetchLog.filter(r => r.url === '/api/settings/recover').length, 0, 'First click must NOT send recovery POST');
+
+        // Cancel closes confirm box WITHOUT calling POST
+        els.get('btn-corrupt-cancel').click();
+        assert.equal(els.get('corrupt-confirm-box').classList.contains('hidden'), true);
+        assert.equal(fetchLog.filter(r => r.url === '/api/settings/recover').length, 0);
+
+        // Re-open and confirm -> sends POST /api/settings/recover with confirmed:true + expectedCorruptHash
+        els.get('btn-corrupt-recover').click();
+        els.get('btn-corrupt-confirm').click();
+        await new Promise(r => setTimeout(r, 150));
+
+        const recoverCalls = fetchLog.filter(r => r.url === '/api/settings/recover');
+        assert.equal(recoverCalls.length, 1, 'Confirm click must send exactly one POST /api/settings/recover');
+        assert.deepEqual(JSON.parse(recoverCalls[0].body), {
+          confirmed: true,
+          expectedCorruptHash: sha256Hex(corruptUiBytes),
+        });
+        assert.equal(els.get('corrupt-recovery-box').classList.contains('hidden'), true, 'Recovery box must hide after recovery');
+        assert.equal(els.get('settings-root').classList.contains('hidden'), false, 'Settings root must become visible after recovery');
+        assert.match(els.get('status-bar').textContent, /settings\.corrupt-[A-Za-z0-9_-]+\.json/);
+        const backups = readdirSync(uiFlowDir).filter(f => f.startsWith('settings.corrupt-'));
+        assert.equal(backups.length, 1);
+        assert.deepEqual(readFileSync(path.join(uiFlowDir, backups[0])), corruptUiBytes);
+
+        // 9D-2: Normalized res.effective written back to DOM on save (zero false dirty state!)
+        // (a) Shortcut canonicalization: Shift+Ctrl+A -> Ctrl+Shift+A
+        const stopInput = els.get('f-stopShortcut');
+        stopInput.value = 'Shift+Ctrl+A';
+        stopInput.dispatch('input');
+        assert.equal(els.get('dirty-summary').dataset.dirty, 'true');
+        await els.get('btn-save').click();
+        assert.equal(stopInput.value, 'Ctrl+Shift+A', 'Normalized shortcut must be written back to DOM input');
+        assert.equal(els.get('dirty-summary').dataset.dirty, 'false', 'Normalized shortcut save must immediately clear dirty state');
+
+        // (b) indicatorText stripped & trimmed: '  Custom\u200bBanner  ' -> 'CustomBanner'
+        const textInput = els.get('f-indicatorText');
+        textInput.value = '  Custom\u200bBanner  ';
+        textInput.dispatch('input');
+        assert.equal(els.get('dirty-summary').dataset.dirty, 'true');
+        await els.get('btn-save').click();
+        assert.equal(textInput.value, 'CustomBanner', 'Normalized indicatorText must be written back to DOM input');
+        assert.equal(els.get('dirty-summary').dataset.dirty, 'false', 'Normalized indicatorText save must immediately clear dirty state');
+
+        // (c) Clearing indicatorText to whitespace restores branded default in DOM without dirty state
+        textInput.value = '   ';
+        textInput.dispatch('input');
+        assert.equal(els.get('dirty-summary').dataset.dirty, 'true');
+        await els.get('btn-save').click();
+        assert.equal(textInput.value, 'Antigravity 正在使用你的电脑', 'Cleared indicatorText must show effective branded default');
+        assert.equal(els.get('dirty-summary').dataset.dirty, 'false');
+
+        // (d) Opacity whitespace/leading zero normalized to canonical integer & range slider synced
+        const opacityInput = els.get('f-progressOverlayOpacity');
+        const opacityRange = els.get('f-progressOverlayOpacity-range');
+        opacityInput.value = ' 085 ';
+        opacityInput.dispatch('input');
+        await els.get('btn-save').click();
+        assert.equal(opacityInput.value, '85');
+        assert.equal(opacityRange.value, '85');
+        assert.equal(els.get('dirty-summary').dataset.dirty, 'false');
+        assert.equal(readStandaloneSettingsRecord(uiFlowEnv).effective.progressOverlayOpacity, 85);
+
+        // 9D-3: Empty / invalid numeric input on progressOverlayOpacity blocked before submit!
+        const settingsPostsBefore = fetchLog.filter(r => r.url === '/api/settings').length;
+        for (const badVal of ['', '   ', '60.5', 'abc', '20', '150']) {
+          opacityInput.value = badVal;
+          opacityInput.dispatch('input');
+          assert.equal(opacityInput.getAttribute('aria-invalid'), 'true', `Invalid opacity "${badVal}" must set aria-invalid`);
+          assert.equal(els.get('err-progressOverlayOpacity').classList.contains('hidden'), false, `Invalid opacity "${badVal}" must show inline error`);
+          await els.get('btn-save').click();
+          assert.equal(
+            fetchLog.filter(r => r.url === '/api/settings').length,
+            settingsPostsBefore,
+            `Invalid opacity "${badVal}" MUST NOT submit POST /api/settings`,
+          );
+          assert.match(els.get('status-bar').className, /\berr\b/);
+        }
+        assert.equal(
+          readStandaloneSettingsRecord(uiFlowEnv).effective.progressOverlayOpacity,
+          85,
+          'Empty/invalid opacity must NEVER silently reset disk setting back to default 60',
+        );
+
+        // Verify EN validation message too when empty
+        opacityInput.value = '';
+        els.get('btn-lang').click();
+        await els.get('btn-save').click();
+        assert.equal(fetchLog.filter(r => r.url === '/api/settings').length, settingsPostsBefore);
+        assert.match(els.get('status-bar').textContent, /cannot be empty/i);
+        assert.match(els.get('err-progressOverlayOpacity').textContent, /40.*100/);
+
+        // Fixing value clears inline error and saves cleanly
+        const enOpacityInput = els.get('f-progressOverlayOpacity');
+        enOpacityInput.value = '72';
+        enOpacityInput.dispatch('input');
+        assert.equal(enOpacityInput.getAttribute('aria-invalid'), null);
+        assert.equal(els.get('err-progressOverlayOpacity').classList.contains('hidden'), true);
+        await els.get('btn-save').click();
+        assert.equal(fetchLog.filter(r => r.url === '/api/settings').length, settingsPostsBefore + 1);
+        assert.equal(readStandaloneSettingsRecord(uiFlowEnv).effective.progressOverlayOpacity, 72);
+        assert.equal(els.get('dirty-summary').dataset.dirty, 'false');
+
+        // 9D-4: Hide/suppress reset_storage_acl button when ruleHint?.kind === 'owner'
+        const baseDoctorChecks = [
+          { id: 'node_runtime', ok: true, version: '24.15.0', required: '>=22' },
+          { id: 'native_helpers', ok: true, presentCount: 4, expectedCount: 4 },
+          { id: 'standalone_settings', ok: true, exists: true, version: 5 },
+        ];
+        // First open confirm box on allow_rule to prove switching to owner also closes confirm box
+        doctorOverrideRef.current = {
+          ok: false,
+          packageVersion: '0.7.1',
+          platform: 'win32',
+          harnessNamespace: 'antigravity',
+          checks: [
+            ...baseDoctorChecks,
+            {
+              id: 'shared_extension_host',
+              ok: false,
+              status: 'acl_denied',
+              code: 'STORAGE_ACL_DENIED',
+              ruleHint: {
+                kind: 'allow_rule',
+                ruleSource: 'inherited',
+                target: 'root',
+                principal: 'local group: CodexSandboxUsers',
+                rights: 'ReadAndExecute',
+                unresolvedSid: false,
+              },
+              error: 'acl denied',
+            },
+          ],
+        };
+        await els.get('btn-doctor').click();
+        const allowResetBtn = findEl(els.get('doctor-list'), el => el.dataset.wcuAclReset === 'true');
+        assert.ok(allowResetBtn, 'allow_rule STORAGE_ACL_DENIED must still render reset button');
+        allowResetBtn.click();
+        assert.ok(findEl(els.get('doctor-list'), el => el.dataset.wcuAclConfirmBox === 'true'));
+
+        // Now render owner mismatch STORAGE_ACL_DENIED -> button and confirm box MUST NOT render, manual icacls guidance preserved
+        doctorOverrideRef.current = {
+          ok: false,
+          packageVersion: '0.7.1',
+          platform: 'win32',
+          harnessNamespace: 'antigravity',
+          checks: [
+            ...baseDoctorChecks,
+            {
+              id: 'shared_extension_host',
+              ok: false,
+              status: 'acl_denied',
+              code: 'STORAGE_ACL_DENIED',
+              ruleHint: { kind: 'owner', target: 'root', principal: 'account SID', unresolvedSid: false },
+              error: 'untrusted owner',
+            },
+          ],
+        };
+        await els.get('btn-doctor').click();
+        assert.equal(findEl(els.get('doctor-list'), el => el.dataset.wcuAclReset === 'true'), null, 'owner-mismatch STORAGE_ACL_DENIED must NOT render reset_storage_acl button');
+        assert.equal(findEl(els.get('doctor-list'), el => el.dataset.wcuAclConfirmBox === 'true'), null, 'owner-mismatch STORAGE_ACL_DENIED must NOT render ACL confirm box');
+        const ownerCardEn = els.get('doctor-list').children[3];
+        assert.match(ownerCardEn.children[1].textContent, /untrusted owner/i);
+        assert.match(ownerCardEn.children[1].textContent, /icacls/i);
+
+        // Verify ZH owner guidance also hides reset button & mentions icacls
+        els.get('btn-lang').click();
+        assert.equal(findEl(els.get('doctor-list'), el => el.dataset.wcuAclReset === 'true'), null, 'ZH owner-mismatch STORAGE_ACL_DENIED must NOT render reset_storage_acl button');
+        const ownerCardZh = els.get('doctor-list').children[3];
+        assert.match(ownerCardZh.children[1].textContent, /所有者不受信任/);
+        assert.match(ownerCardZh.children[1].textContent, /icacls/);
+      } finally {
+        srvFlow.server.closeAllConnections?.();
+        await srvFlow.close();
+      }
+    }
+
+    // 9D-5: In-flight user edits during delayed POST /api/settings MUST NOT be clobbered by save response
+    //       (covers main fields, host toggles, and partialSuccess && mainSaved).
+    {
+      const inflightLocal = path.join(scratch, 'LocalAppData-ui-inflight');
+      mkdirSync(inflightLocal, { recursive: true });
+      const inflightEnv = { ...process.env, LOCALAPPDATA: inflightLocal, USERPROFILE: scratch, WCU_HARNESS_ID: 'antigravity' };
+      let hostToggle = false;
+      let hostVer = 0;
+      let forceHostFail = false;
+      const srvInflight = await startSettingsWebServer({
+        env: inflightEnv,
+        idleSeconds: 60,
+        checkAcl: false,
+        hostPreferences: {
+          title: 'Test Host',
+          version: () => hostVer,
+          items: () => [{
+            id: 'preferExternalBrowser',
+            section: 'browser',
+            type: 'boolean',
+            label: '优先使用外部本地浏览器',
+            description: '测试描述',
+            value: hostToggle,
+          }],
+          apply: async patch => {
+            if (forceHostFail) {
+              throw Object.assign(new Error('HOST_PREFERENCE_VERSION_CONFLICT'), {
+                code: 'HOST_PREFERENCE_VERSION_CONFLICT',
+                currentHostVersion: hostVer + 1,
+              });
+            }
+            if (Object.hasOwn(patch, 'preferExternalBrowser')) hostToggle = Boolean(patch.preferExternalBrowser);
+            hostVer += 1;
+            return { applied: Object.keys(patch), hostVersion: hostVer, message: 'host-ok' };
+          },
+        },
+      });
+      try {
+        let releasePost = null;
+        let delayNextSettingsPost = false;
+        const { els } = await buildRichUiHarness(srvInflight, {
+          interceptFetch: async (url, opts) => {
+            if (url === '/api/settings' && opts?.method === 'POST' && delayNextSettingsPost) {
+              delayNextSettingsPost = false;
+              const gate = new Promise(resolve => { releasePost = resolve; });
+              await gate;
+            }
+            return null;
+          },
+        });
+
+        // (a) While saving Shift+Ctrl+A, user edits f-indicatorText & toggles host pref in flight
+        const stopEl = els.get('f-stopShortcut');
+        const draftEl = els.get('f-indicatorText');
+        const hostEl = els.get('hp-preferExternalBrowser');
+        assert.ok(stopEl && draftEl && hostEl);
+        stopEl.value = 'Shift+Ctrl+A';
+        stopEl.dispatch('input');
+        delayNextSettingsPost = true;
+        const savePromise = els.get('btn-save').click();
+        await new Promise(r => setTimeout(r, 20));
+        assert.ok(typeof releasePost === 'function', 'Expected delayed POST /api/settings in flight');
+
+        draftEl.value = 'draft in flight';
+        draftEl.dispatch('input');
+        hostEl.checked = true;
+        hostEl.dispatch('change');
+
+        releasePost();
+        releasePost = null;
+        await savePromise;
+
+        assert.equal(stopEl.value, 'Ctrl+Shift+A', 'Submitted unchanged field must still sync normalized server value');
+        assert.equal(draftEl.value, 'draft in flight', 'In-flight edit to another main field MUST be preserved');
+        assert.equal(els.get('hp-preferExternalBrowser').checked, true, 'In-flight host toggle edit MUST be preserved');
+        assert.equal(els.get('dirty-summary').dataset.dirty, 'true', 'In-flight unsaved edits must keep dirty state true');
+
+        // Subsequent save persists both preserved in-flight edits cleanly using updated version
+        await els.get('btn-save').click();
+        assert.equal(els.get('f-indicatorText').value, 'draft in flight');
+        assert.equal(els.get('hp-preferExternalBrowser').checked, true);
+        assert.equal(els.get('dirty-summary').dataset.dirty, 'false');
+        assert.equal(readStandaloneSettingsRecord(inflightEnv).settings.indicatorText, 'draft in flight');
+        assert.equal(hostToggle, true);
+
+        // (b) Same protection on partialSuccess && mainSaved branch
+        stopEl.value = 'Alt+Ctrl+K';
+        stopEl.dispatch('input');
+        els.get('hp-preferExternalBrowser').checked = false;
+        els.get('hp-preferExternalBrowser').dispatch('change');
+        forceHostFail = true;
+        delayNextSettingsPost = true;
+        const partialSavePromise = els.get('btn-save').click();
+        await new Promise(r => setTimeout(r, 20));
+        assert.ok(typeof releasePost === 'function');
+        draftEl.value = 'draft during partial';
+        draftEl.dispatch('input');
+        releasePost();
+        releasePost = null;
+        await partialSavePromise;
+        forceHostFail = false;
+
+        assert.equal(stopEl.value, 'Ctrl+Alt+K', 'Submitted shortcut must sync normalized value on partialSuccess');
+        assert.equal(draftEl.value, 'draft during partial', 'In-flight edit MUST be preserved on partialSuccess');
+        assert.equal(els.get('hp-preferExternalBrowser').checked, false, 'Unsaved host toggle must remain preserved on partialSuccess');
+        assert.equal(els.get('dirty-summary').dataset.dirty, 'true');
+      } finally {
+        srvInflight.server.closeAllConnections?.();
+        await srvInflight.close();
+      }
+    }
+  }
+
+  // 9E. Backup-to-rename TOCTOU guard + monotonic post-recovery version against stale expectedVersion
+  {
+    // (1) External editor repairs settings.json between tmp write and renameSync ->
+    //     recoverCorruptStandaloneSettings aborts with STANDALONE_SETTINGS_ALREADY_VALID,
+    //     cleans up .tmp, and leaves the repaired valid file untouched!
+    for (const raceKind of ['repaired_valid', 'changed_corrupt']) {
+      const raceDir = mkdtempSync(path.join(scratch, `recover-toctou-${raceKind}-`));
+      const raceFile = path.join(raceDir, 'settings.json');
+      const v1 = await writeStandaloneSettingsPatch({ indicatorEnabled: false }, { filePath: raceFile, checkAcl: false });
+      assert.equal(v1.version, 1);
+      const validBytes = readFileSync(raceFile);
+      const newerCorruptBytes = Buffer.from('{different-corrupt-after-tmp', 'utf8');
+      writeFileSync(raceFile, '{broken-before-race', 'utf8');
+      let corruptDigest = null;
+      try { readStandaloneSettingsRecord(raceFile); } catch (err) { corruptDigest = err.contentHash; }
+      assert.match(String(corruptDigest || ''), /^[a-f0-9]{64}$/);
+
+      const origWriteFileSync = fs.writeFileSync;
+      let injected = false;
+      fs.writeFileSync = (targetArg, ...rest) => {
+        const ret = origWriteFileSync(targetArg, ...rest);
+        if (typeof targetArg === 'string' && targetArg.startsWith(`${raceFile}.`) && targetArg.endsWith('.tmp')) {
+          origWriteFileSync(raceFile, raceKind === 'repaired_valid' ? validBytes : newerCorruptBytes);
+          injected = true;
+        }
+        return ret;
+      };
+      syncBuiltinESMExports();
+      try {
+        await assert.rejects(
+          () => recoverCorruptStandaloneSettings({ filePath: raceFile, expectedCorruptHash: corruptDigest, checkAcl: false }),
+          err => err.code === (raceKind === 'repaired_valid' ? 'STANDALONE_SETTINGS_ALREADY_VALID' : 'STANDALONE_SETTINGS_CONCURRENT_MODIFICATION'),
+          `Backup-to-rename race (${raceKind}) must abort before renameSync`,
+        );
+      } finally {
+        fs.writeFileSync = origWriteFileSync;
+        syncBuiltinESMExports();
+      }
+      assert.equal(injected, true, 'Test hook must have triggered right after tmp write');
+      assert.deepEqual(
+        readFileSync(raceFile),
+        raceKind === 'repaired_valid' ? validBytes : newerCorruptBytes,
+        `Disk file modified before renameSync (${raceKind}) must NOT be overwritten`,
+      );
+      assert.deepEqual(readdirSync(raceDir).filter(f => f.endsWith('.tmp')), [], 'Aborted recovery must clean up temporary files');
+    }
+
+    // (2) Non-race recovery produces monotonic version > 1 so stale tab holding expectedVersion: 1 gets conflict
+    const verDir = mkdtempSync(path.join(scratch, 'recover-version-'));
+    const verFile = path.join(verDir, 'settings.json');
+    const pre = await writeStandaloneSettingsPatch({ indicatorEnabled: false }, { filePath: verFile, checkAcl: false });
+    assert.equal(pre.version, 1);
+    writeFileSync(verFile, '{broken-version-check', 'utf8');
+    let verDigest = null;
+    try { readStandaloneSettingsRecord(verFile); } catch (err) { verDigest = err.contentHash; }
+    const rec = await recoverCorruptStandaloneSettings({ filePath: verFile, expectedCorruptHash: verDigest, checkAcl: false });
+    assert.equal(Number.isSafeInteger(rec.version) && rec.version > pre.version, true, 'Recovered version must exceed pre-corruption version');
+    await assert.rejects(
+      () => writeStandaloneSettingsPatch({ indicatorEnabled: false }, { filePath: verFile, expectedVersion: pre.version, checkAcl: false }),
+      err => err.code === 'STANDALONE_SETTINGS_VERSION_CONFLICT' && err.currentVersion === rec.version,
+      'Stale expectedVersion: 1 must be rejected after recovery',
+    );
+    const post = await writeStandaloneSettingsPatch({ indicatorEnabled: false }, { filePath: verFile, expectedVersion: rec.version, checkAcl: false });
+    assert.equal(post.version, rec.version + 1);
   }
 }
 

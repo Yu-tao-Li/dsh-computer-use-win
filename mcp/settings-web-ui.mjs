@@ -51,6 +51,24 @@ export const SHELL_HTML = `<!doctype html>
 
     <div id="status-bar" class="wcu-status hidden" role="status" aria-live="polite"></div>
 
+    <section id="corrupt-recovery-box" class="wcu-section wcu-recovery-card hidden" aria-labelledby="corrupt-recovery-title">
+      <div class="wcu-section-head">
+        <h2 id="corrupt-recovery-title">配置文件已损坏</h2>
+      </div>
+      <p id="corrupt-recovery-desc" class="wcu-hint">检测到本机配置文件格式损坏，无法加载。可先备份原始损坏文件再恢复默认设置，或手工修复后重新读取。</p>
+      <div id="corrupt-recovery-actions" class="wcu-inline-row">
+        <button id="btn-corrupt-recover" type="button" class="wcu-btn wcu-btn-primary" data-wcu-corrupt-recover="true" aria-expanded="false">恢复默认并备份损坏配置</button>
+        <button id="btn-corrupt-reload" type="button" class="wcu-btn">重新读取</button>
+      </div>
+      <div id="corrupt-confirm-box" class="wcu-doctor-confirm-box hidden" data-wcu-corrupt-confirm-box="true" role="group">
+        <p id="corrupt-confirm-text" class="wcu-doctor-confirm-text"></p>
+        <div class="wcu-doctor-confirm-actions">
+          <button id="btn-corrupt-confirm" type="button" class="wcu-btn wcu-btn-sm wcu-btn-primary" data-wcu-corrupt-confirm-btn="true">确认备份并恢复默认</button>
+          <button id="btn-corrupt-cancel" type="button" class="wcu-btn wcu-btn-sm" data-wcu-corrupt-cancel-btn="true">取消</button>
+        </div>
+      </div>
+    </section>
+
     <div id="settings-root" class="hidden">
       <!-- 1. Visual Environment Check -->
       <div id="doctor-region" class="wcu-region" role="region" aria-labelledby="doctor-title">
@@ -286,6 +304,9 @@ body{
 }
 .wcu-status.err{background:var(--wcu-err-soft);border-color:color-mix(in srgb,var(--wcu-err) 50%,transparent);color:var(--wcu-err)}
 .wcu-status.ok{background:var(--wcu-ok-soft);border-color:color-mix(in srgb,var(--wcu-ok) 45%,transparent);color:var(--wcu-ok)}
+.wcu-recovery-card{border-color:color-mix(in srgb,var(--wcu-err) 45%,transparent)}
+.wcu-field-error{margin:4px 0 0;font-size:12px;line-height:1.45;color:var(--wcu-err)}
+.wcu-input[aria-invalid="true"]{border-color:var(--wcu-err)}
 
 /* Buttons */
 .wcu-btn{
@@ -492,6 +513,9 @@ export const SHELL_JS = `(() => {
   let doctorExpanded = true;
   let aclConfirmOpen = false;
   let aclResetBusy = false;
+  let corruptRecoveryState = null;
+  let corruptConfirmOpen = false;
+  let corruptRecoverBusy = false;
   let lang = 'zh';
   let theme = 'auto';
 
@@ -556,6 +580,19 @@ export const SHELL_JS = `(() => {
       dirtyText: '有 {n} 项未保存更改',
       dirtyRestartPill: '含 {n} 项需重启 MCP',
       dirtyHotPill: '保存后生效',
+      invalidInputSummary: '请先修正无效输入',
+      fieldEmptyInt: '「{label}」不能为空，请输入 {min}–{max} 之间的整数。',
+      fieldInvalidInt: '「{label}」必须是 {min}–{max} 之间的整数。',
+      corruptRecoveryTitle: '配置文件已损坏',
+      corruptRecoveryDesc: '检测到本机 settings.json 格式损坏，无法正常加载。您可以先保留原始损坏文件备份再恢复默认设置，或手工修复后重新读取。',
+      corruptRecoverBtn: '恢复默认并备份损坏配置',
+      corruptRecovering: '正在备份并恢复…',
+      corruptReloadBtn: '重新读取',
+      corruptConfirmText: '确认后将先把当前损坏的 settings.json 原始字节备份为同目录的 settings.corrupt-<时间戳>.json（不会覆盖已有备份），再写入干净的默认设置。若配置文件已被其他程序修复，本次操作会自动取消且不覆盖。',
+      corruptConfirmBtn: '确认备份并恢复默认',
+      corruptCancelBtn: '取消',
+      corruptRecoverDone: '已将损坏配置备份为 {backup} 并恢复默认设置；请重启对应 MCP 客户端以重新启用工具。',
+      corruptReloaded: '已重新读取配置文件。',
       recordKey: '录制',
       recordingKey: '请按组合键…',
       clearKey: '清空',
@@ -599,7 +636,15 @@ export const SHELL_JS = `(() => {
         STANDALONE_SETTINGS_LOCK_TIMEOUT: '配置文件正被其他进程占用，请稍后重试。',
         INSTALLER_LOCK_TIMEOUT: '客户端配置正被其他进程占用，请稍后重试。',
         EXPERIENCE_BUSY: '配置文件正忙，请稍后重试。',
-        STANDALONE_SETTINGS_CORRUPT: '本机配置文件损坏或格式无效，可点击“恢复操控默认设置”重新生成。',
+        STANDALONE_SETTINGS_CORRUPT: '本机配置文件已损坏或格式无效，请使用下方“恢复默认并备份损坏配置”重新生成，或手工修复后重新读取。',
+        STANDALONE_SETTINGS_UNREADABLE: '无法读取本机配置文件（可能是权限不足、文件被占用或磁盘 I/O 错误），请检查文件权限或占用情况后重试。',
+        STANDALONE_SETTINGS_ALREADY_VALID: '本机配置文件当前已有效或不存在，未执行覆盖；已重新读取最新状态。',
+        STANDALONE_SETTINGS_CONCURRENT_MODIFICATION: '本机配置文件在读取后发生了变化，为避免数据丢失已取消恢复；已刷新当前状态，请核对后再操作。',
+        STANDALONE_SETTINGS_BACKUP_FAILED: '创建损坏配置文件备份失败，已中止恢复且未修改原文件，请检查磁盘空间和目录权限。',
+        INVALID_EXPECTED_CORRUPT_HASH: '配置文件校验摘要无效，请刷新页面后重试。',
+        RECOVERY_ERROR: '恢复配置文件失败，请重试。',
+        INVALID_WCU_DATA_DIR: '数据目录路径未通过安全检查（不支持符号链接或目录联接），已拒绝访问。',
+        WCU_DATA_ROOT_ACL_FAILED: '数据目录未通过私有 NTFS 权限校验，已拒绝写入。',
         STANDALONE_SETTINGS_UNKNOWN_KEY: '包含不支持在此处修改的设置项。',
         STANDALONE_SETTINGS_INVALID_VALUE: '部分设置项的值无效，请检查后重试。',
         STANDALONE_SETTINGS_INVALID_PAYLOAD: '提交的设置数据格式无效。',
@@ -729,6 +774,19 @@ export const SHELL_JS = `(() => {
       dirtyText: '{n} unsaved change(s)',
       dirtyRestartPill: '{n} require MCP restart',
       dirtyHotPill: 'Applies on save',
+      invalidInputSummary: 'Fix invalid input before saving',
+      fieldEmptyInt: '"{label}" cannot be empty. Enter an integer between {min} and {max}.',
+      fieldInvalidInt: '"{label}" must be an integer between {min} and {max}.',
+      corruptRecoveryTitle: 'Settings file is corrupt',
+      corruptRecoveryDesc: 'The local settings.json file is corrupt and cannot be loaded. You can back up the original corrupt file and reset to defaults, or repair it manually and reload.',
+      corruptRecoverBtn: 'Back up corrupt file and reset to defaults',
+      corruptRecovering: 'Backing up and resetting…',
+      corruptReloadBtn: 'Reload',
+      corruptConfirmText: 'Confirming will copy the exact bytes of the corrupt settings.json to a sibling settings.corrupt-<timestamp>.json backup (never overwriting existing backups), then write clean default settings. If the file was already repaired externally, recovery is aborted without overwriting.',
+      corruptConfirmBtn: 'Confirm backup and reset',
+      corruptCancelBtn: 'Cancel',
+      corruptRecoverDone: 'Backed up corrupt settings to {backup} and reset to defaults. Restart your MCP client to re-enable tools.',
+      corruptReloaded: 'Reloaded settings file.',
       recordKey: 'Record',
       recordingKey: 'Press shortcut…',
       clearKey: 'Clear',
@@ -772,7 +830,15 @@ export const SHELL_JS = `(() => {
         STANDALONE_SETTINGS_LOCK_TIMEOUT: 'Settings file is busy in another process. Try again shortly.',
         INSTALLER_LOCK_TIMEOUT: 'Client configuration is busy in another process. Try again shortly.',
         EXPERIENCE_BUSY: 'Configuration is busy. Try again shortly.',
-        STANDALONE_SETTINGS_CORRUPT: 'Local settings file is corrupt or invalid. Click "Reset control settings" to recreate it.',
+        STANDALONE_SETTINGS_CORRUPT: 'Local settings file is corrupt or invalid. Use "Back up corrupt file and reset to defaults" below, or repair the file manually and reload.',
+        STANDALONE_SETTINGS_UNREADABLE: 'Could not read the local settings file (permission denied, file in use, or I/O error). Check file permissions or locks and try again.',
+        STANDALONE_SETTINGS_ALREADY_VALID: 'The local settings file is already valid or no longer exists; nothing was overwritten.',
+        STANDALONE_SETTINGS_CONCURRENT_MODIFICATION: 'The local settings file changed on disk since it was read; recovery was aborted to prevent data loss. Review the refreshed state before trying again.',
+        STANDALONE_SETTINGS_BACKUP_FAILED: 'Failed to back up the corrupt settings file. Recovery was aborted without modifying the original file.',
+        INVALID_EXPECTED_CORRUPT_HASH: 'Invalid settings file digest parameter. Refresh and try again.',
+        RECOVERY_ERROR: 'Failed to recover the corrupt settings file. Try again.',
+        INVALID_WCU_DATA_DIR: 'Data folder path failed safety checks (symlinks and junctions are not allowed).',
+        WCU_DATA_ROOT_ACL_FAILED: 'Data folder failed private NTFS permission verification; write was blocked.',
         STANDALONE_SETTINGS_UNKNOWN_KEY: 'Contains a setting that cannot be changed here.',
         STANDALONE_SETTINGS_INVALID_VALUE: 'One or more setting values are invalid. Check your inputs and try again.',
         STANDALONE_SETTINGS_INVALID_PAYLOAD: 'Submitted settings data is invalid.',
@@ -911,6 +977,10 @@ export const SHELL_JS = `(() => {
       ? data.code
       : (typeof data?.error === 'string' && /^[A-Z][A-Z0-9_]+$/.test(data.error) ? data.error : '');
     const map = tr().errors || {};
+    if (rawCode === 'CONFIRMATION_REQUIRED') {
+      const serverMsg = lang === 'en' ? (data?.messageEn || data?.message) : (data?.message || data?.messageEn);
+      if (typeof serverMsg === 'string' && serverMsg.trim()) return serverMsg.trim();
+    }
     if (rawCode && map[rawCode]) {
       if (rawCode === 'STANDALONE_SETTINGS_INVALID_VALUE' && String(data?.error || '').includes('progressLockShortcut must differ from stopShortcut')) {
         return tr().keyConflict;
@@ -965,13 +1035,93 @@ export const SHELL_JS = `(() => {
     return [...mods, main].join('+');
   }
 
+  function parseStrictIntegerField(rawValue, meta) {
+    const trimmed = String(rawValue ?? '').trim();
+    if (!trimmed) return { ok: false, reason: 'empty' };
+    if (!/^[+-]?\\d+$/.test(trimmed)) return { ok: false, reason: 'not_integer' };
+    const num = Number(trimmed);
+    if (!Number.isSafeInteger(num)) return { ok: false, reason: 'not_integer' };
+    if ((typeof meta?.min === 'number' && num < meta.min) || (typeof meta?.max === 'number' && num > meta.max)) {
+      return { ok: false, reason: 'out_of_range' };
+    }
+    return { ok: true, value: num };
+  }
+
+  function applyControlValue(ctrl, key, meta, val) {
+    if (!ctrl || !meta) return;
+    if (meta.type === 'boolean') {
+      ctrl.checked = Boolean(val);
+    } else if (meta.type === 'enum') {
+      const targetVal = (val === null || val === undefined) ? '' : String(val);
+      ctrl.value = targetVal;
+      if (Array.isArray(ctrl.children)) {
+        for (const child of ctrl.children) {
+          if (child?.tagName === 'OPTION') child.selected = child.value === targetVal;
+        }
+      }
+    } else if (meta.type === 'integer') {
+      const strVal = (val === undefined || val === null) ? String(meta.default) : String(val);
+      ctrl.value = strVal;
+      const rangeEl = $('f-' + key + '-range');
+      if (rangeEl) {
+        const parsed = parseStrictIntegerField(strVal, meta);
+        if (parsed.ok) rangeEl.value = String(parsed.value);
+      }
+    } else if (key === 'indicatorText') {
+      const brandedDef = defaultIndicatorTexts?.[lang] || '';
+      const hasCustom = Object.hasOwn(savedSettings, 'indicatorText') && String(savedSettings.indicatorText || '').trim().length > 0;
+      ctrl.placeholder = brandedDef || String(val ?? '');
+      ctrl.value = hasCustom ? String(val ?? '') : (brandedDef || String(val ?? ''));
+    } else {
+      ctrl.value = String(val ?? '');
+    }
+  }
+
+  function readControlDomSnapshotValue(el, meta) {
+    if (!el || !meta) return undefined;
+    if (meta.type === 'boolean') return Boolean(el.checked);
+    return String(el.value ?? '');
+  }
+
+  function captureFormDomSnapshot() {
+    const main = {};
+    for (const key of [...hotKeys, ...restartKeys]) {
+      const el = $('f-' + key);
+      const meta = fieldMeta[key];
+      if (!el || !meta) continue;
+      main[key] = readControlDomSnapshotValue(el, meta);
+    }
+    const host = {};
+    if (hostPrefs && Array.isArray(hostPrefs.items)) {
+      for (const item of hostPrefs.items) {
+        const el = $('hp-' + item.id);
+        if (!el) continue;
+        host[item.id] = Boolean(el.checked);
+      }
+    }
+    return { main, host };
+  }
+
+  function syncFormFromEffective(values, submitSnapshot = null) {
+    if (!values || typeof values !== 'object') return;
+    for (const key of [...hotKeys, ...restartKeys]) {
+      const el = $('f-' + key);
+      const meta = fieldMeta[key];
+      if (!el || !meta) continue;
+      if (submitSnapshot && Object.hasOwn(submitSnapshot.main, key)) {
+        const currentDomVal = readControlDomSnapshotValue(el, meta);
+        if (currentDomVal !== submitSnapshot.main[key]) continue;
+      }
+      applyControlValue(el, key, meta, values[key]);
+    }
+  }
+
   function buildControl(key, meta, val) {
     let ctrl;
     if (meta.type === 'boolean') {
       ctrl = document.createElement('input');
       ctrl.type = 'checkbox';
       ctrl.setAttribute('role', 'switch');
-      ctrl.checked = Boolean(val);
     } else if (meta.type === 'enum') {
       ctrl = document.createElement('select');
       ctrl.className = 'wcu-select';
@@ -995,21 +1145,13 @@ export const SHELL_JS = `(() => {
       ctrl.className = 'wcu-input';
       ctrl.min = String(meta.min);
       ctrl.max = String(meta.max);
-      ctrl.value = String(val ?? meta.default);
     } else {
       ctrl = document.createElement('input');
       ctrl.type = 'text';
       ctrl.className = 'wcu-input';
-      if (key === 'indicatorText') {
-        const brandedDef = defaultIndicatorTexts?.[lang] || '';
-        const hasCustom = Object.hasOwn(savedSettings, 'indicatorText') && String(savedSettings.indicatorText || '').trim().length > 0;
-        ctrl.placeholder = brandedDef || String(val ?? '');
-        ctrl.value = hasCustom ? String(val ?? '') : (brandedDef || String(val ?? ''));
-      } else {
-        ctrl.value = String(val ?? '');
-      }
       if (meta.maxLength) ctrl.maxLength = meta.maxLength;
     }
+    applyControlValue(ctrl, key, meta, val);
     ctrl.id = 'f-' + key;
     ctrl.dataset.key = key;
     ctrl.addEventListener('change', () => {
@@ -1021,6 +1163,14 @@ export const SHELL_JS = `(() => {
       });
     }
     return ctrl;
+  }
+
+  function buildFieldErrorEl(key) {
+    const errEl = document.createElement('p');
+    errEl.id = 'err-' + key;
+    errEl.className = 'wcu-field-error hidden';
+    errEl.setAttribute('role', 'alert');
+    return errEl;
   }
 
   function buildShortcutRow(key, ctrl) {
@@ -1119,6 +1269,9 @@ export const SHELL_JS = `(() => {
       main.appendChild(head);
       main.appendChild(ctrl);
     }
+    if (meta.type === 'integer') {
+      main.appendChild(buildFieldErrorEl(key));
+    }
 
     const descText = fieldDesc(key);
     if (descText) {
@@ -1167,15 +1320,18 @@ export const SHELL_JS = `(() => {
       row.className = 'wcu-opacity-row';
       const range = document.createElement('input');
       range.type = 'range';
+      range.id = 'f-' + key + '-range';
       range.min = String(meta.min);
       range.max = String(meta.max);
-      range.value = ctrl.value;
+      const initialParsed = parseStrictIntegerField(ctrl.value, meta);
+      range.value = initialParsed.ok ? String(initialParsed.value) : String(meta.default);
       range.addEventListener('input', () => {
         ctrl.value = range.value;
         updateDirtyBar();
       });
       ctrl.addEventListener('input', () => {
-        range.value = ctrl.value;
+        const parsed = parseStrictIntegerField(ctrl.value, meta);
+        if (parsed.ok) range.value = String(parsed.value);
       });
       row.appendChild(range);
       row.appendChild(ctrl);
@@ -1184,6 +1340,9 @@ export const SHELL_JS = `(() => {
       wrap.appendChild(buildShortcutRow(key, ctrl));
     } else {
       wrap.appendChild(ctrl);
+    }
+    if (meta.type === 'integer') {
+      wrap.appendChild(buildFieldErrorEl(key));
     }
 
     const descText = fieldDesc(key);
@@ -1196,7 +1355,7 @@ export const SHELL_JS = `(() => {
     return wrap;
   }
 
-  function renderHostPreferences() {
+  function renderHostPreferences(overrideValues = null) {
     const slots = {
       browser: $('host-pref-browser'),
       work: $('host-pref-work'),
@@ -1217,7 +1376,9 @@ export const SHELL_JS = `(() => {
 
       const card = document.createElement('div');
       card.className = 'wcu-host-card';
-      const checked = Boolean(hostLoadedValues[item.id]);
+      const checked = overrideValues && Object.hasOwn(overrideValues, item.id)
+        ? Boolean(overrideValues[item.id])
+        : Boolean(hostLoadedValues[item.id]);
       card.dataset.checked = checked ? 'true' : 'false';
 
       const art = document.createElement('div');
@@ -1289,6 +1450,7 @@ export const SHELL_JS = `(() => {
       const ctrl = buildControl(key, meta, values[key]);
       wrap.appendChild(label);
       wrap.appendChild(ctrl);
+      if (meta.type === 'integer') wrap.appendChild(buildFieldErrorEl(key));
       container.appendChild(wrap);
     }
   }
@@ -1354,6 +1516,48 @@ export const SHELL_JS = `(() => {
     renderHostPreferences();
   }
 
+  function validateFormInputs() {
+    const errors = [];
+    for (const key of [...hotKeys, ...restartKeys]) {
+      const el = $('f-' + key);
+      const meta = fieldMeta[key];
+      if (!el || !meta) continue;
+      if (meta.type === 'integer') {
+        const parsed = parseStrictIntegerField(el.value, meta);
+        if (!parsed.ok) {
+          const tpl = parsed.reason === 'empty' ? tr().fieldEmptyInt : tr().fieldInvalidInt;
+          const message = fmt(tpl, { label: fieldLabel(key), min: meta.min, max: meta.max });
+          errors.push({ key, reason: parsed.reason, message, el });
+        }
+      }
+    }
+    return errors;
+  }
+
+  function syncFieldValidationUi(errors) {
+    const byKey = new Map((errors || []).map(e => [e.key, e]));
+    for (const key of [...hotKeys, ...restartKeys]) {
+      const meta = fieldMeta[key];
+      if (!meta || meta.type !== 'integer') continue;
+      const el = $('f-' + key);
+      const errEl = $('err-' + key);
+      const err = byKey.get(key);
+      if (err) {
+        el?.setAttribute?.('aria-invalid', 'true');
+        if (errEl) {
+          errEl.textContent = err.message;
+          errEl.classList?.remove('hidden');
+        }
+      } else {
+        el?.removeAttribute?.('aria-invalid');
+        if (errEl) {
+          errEl.textContent = '';
+          errEl.classList?.add('hidden');
+        }
+      }
+    }
+  }
+
   function readCurrentValues() {
     const out = { ...loadedValues };
     for (const key of [...hotKeys, ...restartKeys]) {
@@ -1361,8 +1565,10 @@ export const SHELL_JS = `(() => {
       const meta = fieldMeta[key];
       if (!el || !meta) continue;
       if (meta.type === 'boolean') out[key] = Boolean(el.checked);
-      else if (meta.type === 'integer') out[key] = Number.parseInt(el.value, 10);
-      else if (meta.type === 'enum' && meta.nullable && el.value === '') out[key] = null;
+      else if (meta.type === 'integer') {
+        const parsed = parseStrictIntegerField(el.value, meta);
+        out[key] = parsed.ok ? parsed.value : el.value;
+      } else if (meta.type === 'enum' && meta.nullable && el.value === '') out[key] = null;
       else out[key] = el.value;
     }
     return out;
@@ -1376,8 +1582,11 @@ export const SHELL_JS = `(() => {
       if (!el || !meta) continue;
       let nextVal;
       if (meta.type === 'boolean') nextVal = Boolean(el.checked);
-      else if (meta.type === 'integer') nextVal = Number.parseInt(el.value, 10);
-      else if (meta.type === 'enum' && meta.nullable && el.value === '') nextVal = null;
+      else if (meta.type === 'integer') {
+        const parsed = parseStrictIntegerField(el.value, meta);
+        if (!parsed.ok) continue;
+        nextVal = parsed.value;
+      } else if (meta.type === 'enum' && meta.nullable && el.value === '') nextVal = null;
       else nextVal = el.value;
       if (key === 'indicatorText') {
         const trimmed = String(nextVal ?? '').trim();
@@ -1410,10 +1619,19 @@ export const SHELL_JS = `(() => {
   }
 
   function updateDirtyBar() {
+    const validationErrors = validateFormInputs();
+    syncFieldValidationUi(validationErrors);
     const summary = $('dirty-summary');
     const pill = $('dirty-restart-pill');
     const saveBtn = $('btn-save');
     if (!summary) return;
+    if (validationErrors.length > 0) {
+      summary.textContent = tr().invalidInputSummary;
+      summary.dataset.dirty = 'true';
+      if (pill) pill.classList.add('hidden');
+      if (saveBtn) saveBtn.className = 'wcu-btn wcu-btn-accent';
+      return;
+    }
     const patch = collectPatch();
     const hostPatch = collectHostPatch();
     const keys = Object.keys(patch);
@@ -1536,11 +1754,11 @@ export const SHELL_JS = `(() => {
             return 'Browser bridge registration (com.dsh.computer_use) blocked: untrusted owner'
               + (ownerText ? (' (' + ownerText + ')') : '')
               + ' on ' + target
-              + '. The CUWin data folder must be owned by your account or local Administrators (existing folder permissions are never auto-modified without confirmation, and parent AppData or profile folders are never modified; see README [WCU-ACL]).';
+              + '. The CUWin data folder must be owned by your account or local Administrators; inspect ownership with icacls or move to a private NTFS folder (existing folder permissions are never auto-modified without confirmation, and parent AppData or profile folders are never modified; see README [WCU-ACL]).';
           }
           return '浏览器桥接注册（com.dsh.computer_use）被阻止：' + target + ' 的所有者不受信任'
             + (ownerText ? ('（' + ownerText + '）') : '')
-            + '，CUWin 数据目录须归属当前账户或本机管理员（未经确认不会自动修改已有目录权限，绝不修改父目录 AppData 或用户目录权限；详见 README [WCU-ACL]）。';
+            + '，CUWin 数据目录须归属当前账户或本机管理员；请在 PowerShell/cmd 中使用 icacls 核对归属或改用私有 NTFS 目录（未经确认不会自动修改已有目录权限，绝不修改父目录 AppData 或用户目录权限；详见 README [WCU-ACL]）。';
         }
         return lang === 'en'
           ? ('Browser bridge registration (com.dsh.computer_use) blocked by private NTFS ACL check: ' + (c.error || 'see README [WCU-ACL]') + ' (existing folder permissions are never auto-modified without confirmation, and parent AppData or profile folders are never modified).')
@@ -1614,6 +1832,15 @@ export const SHELL_JS = `(() => {
     }
   }
 
+  function isResettableStorageAclCheck(c) {
+    return Boolean(
+      c
+      && c.id === 'shared_extension_host'
+      && c.code === 'STORAGE_ACL_DENIED'
+      && c.ruleHint?.kind !== 'owner'
+    );
+  }
+
   function renderDoctor(doc) {
     lastDoctor = doc;
     const rawOut = $('doctor-out');
@@ -1622,7 +1849,7 @@ export const SHELL_JS = `(() => {
     const summaryEl = $('doctor-summary');
     if (!list || !doc || !Array.isArray(doc.checks)) return;
 
-    const hasResettableAcl = doc.checks.some(c => c && c.id === 'shared_extension_host' && c.code === 'STORAGE_ACL_DENIED');
+    const hasResettableAcl = doc.checks.some(isResettableStorageAclCheck);
     if (!hasResettableAcl) aclConfirmOpen = false;
 
     let okCount = 0, warnCount = 0, errCount = 0;
@@ -1636,7 +1863,7 @@ export const SHELL_JS = `(() => {
       else if (status === 'warn') warnCount += 1;
       else errCount += 1;
 
-      const canResetAcl = isOptionalExt && c.code === 'STORAGE_ACL_DENIED';
+      const canResetAcl = isResettableStorageAclCheck(c);
 
       const card = document.createElement('div');
       card.className = 'wcu-doctor-layer';
@@ -1793,6 +2020,7 @@ export const SHELL_JS = `(() => {
     $('save-bar')?.setAttribute?.('aria-label', c.saveBarAria);
     setText('btn-save', c.saveBtn);
     setText('btn-reset', c.resetBtn);
+    syncCorruptRecoveryUi();
     const themeBtn = $('btn-theme');
     if (themeBtn) {
       const prefersDark = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -1835,17 +2063,134 @@ export const SHELL_JS = `(() => {
     updateDirtyBar();
   }
 
+  function syncCorruptRecoveryUi() {
+    const box = $('corrupt-recovery-box');
+    const titleEl = $('corrupt-recovery-title');
+    const descEl = $('corrupt-recovery-desc');
+    const recoverBtn = $('btn-corrupt-recover');
+    const reloadBtn = $('btn-corrupt-reload');
+    const confirmBox = $('corrupt-confirm-box');
+    const confirmText = $('corrupt-confirm-text');
+    const confirmBtn = $('btn-corrupt-confirm');
+    const cancelBtn = $('btn-corrupt-cancel');
+    const c = tr();
+    if (titleEl) titleEl.textContent = c.corruptRecoveryTitle;
+    if (descEl) descEl.textContent = c.corruptRecoveryDesc;
+    if (recoverBtn) {
+      recoverBtn.textContent = corruptRecoverBusy ? c.corruptRecovering : c.corruptRecoverBtn;
+      recoverBtn.disabled = corruptRecoverBusy;
+      recoverBtn.setAttribute?.('aria-expanded', corruptConfirmOpen ? 'true' : 'false');
+    }
+    if (reloadBtn) {
+      reloadBtn.textContent = c.corruptReloadBtn;
+      reloadBtn.disabled = corruptRecoverBusy;
+    }
+    if (confirmText) confirmText.textContent = c.corruptConfirmText;
+    if (confirmBtn) {
+      confirmBtn.textContent = corruptRecoverBusy ? c.corruptRecovering : c.corruptConfirmBtn;
+      confirmBtn.disabled = corruptRecoverBusy;
+    }
+    if (cancelBtn) {
+      cancelBtn.textContent = c.corruptCancelBtn;
+      cancelBtn.disabled = corruptRecoverBusy;
+    }
+    if (!corruptRecoveryState) {
+      box?.classList?.add('hidden');
+      confirmBox?.classList?.add('hidden');
+      return;
+    }
+    box?.classList?.remove('hidden');
+    if (corruptConfirmOpen) confirmBox?.classList?.remove('hidden');
+    else confirmBox?.classList?.add('hidden');
+  }
+
   async function loadAll() {
-    const state = await api('GET', '/api/state');
+    let state;
+    try {
+      state = await api('GET', '/api/state');
+    } catch (err) {
+      const d = err?.data || {};
+      if (d.harnessNamespace) harnessNamespace = d.harnessNamespace;
+      if (d.harnessDisplayName) harnessDisplayName = d.harnessDisplayName;
+      if (d.packageVersion) packageVersion = d.packageVersion;
+      if (d.harnessNamespace || d.harnessDisplayName || d.packageVersion) syncHeaderMeta();
+      $('settings-root')?.classList.add('hidden');
+      $('pair-box')?.classList.add('hidden');
+      const isConfirmedCorrupt = err?.code === 'STANDALONE_SETTINGS_CORRUPT'
+        && d.corrupt === true
+        && d.recoverable !== false
+        && typeof d.corruptHash === 'string'
+        && /^[a-f0-9]{64}$/i.test(d.corruptHash);
+      corruptRecoveryState = isConfirmedCorrupt
+        ? { hash: d.corruptHash.toLowerCase() }
+        : null;
+      corruptConfirmOpen = false;
+      syncCorruptRecoveryUi();
+      showStatus(err.message, true);
+      return false;
+    }
+    corruptRecoveryState = null;
+    corruptConfirmOpen = false;
+    syncCorruptRecoveryUi();
     applyStatePayload(state);
     $('settings-root')?.classList.remove('hidden');
     $('pair-box')?.classList.add('hidden');
     const doc = await api('GET', '/api/doctor');
     renderDoctor(doc);
+    return true;
+  }
+
+  async function recoverCorruptSettings() {
+    if (corruptRecoverBusy || !corruptRecoveryState?.hash) return;
+    corruptRecoverBusy = true;
+    syncCorruptRecoveryUi();
+    try {
+      const payload = { confirmed: true, expectedCorruptHash: corruptRecoveryState.hash };
+      const res = await api('POST', '/api/settings/recover', payload);
+      corruptRecoverBusy = false;
+      corruptRecoveryState = null;
+      corruptConfirmOpen = false;
+      syncCorruptRecoveryUi();
+      applyStatePayload(res);
+      $('settings-root')?.classList.remove('hidden');
+      $('pair-box')?.classList.add('hidden');
+      try {
+        const doc = await api('GET', '/api/doctor');
+        renderDoctor(doc);
+      } catch {}
+      showStatus(fmt(tr().corruptRecoverDone, { backup: res.backupFile || 'settings.corrupt.json' }), 'ok');
+    } catch (err) {
+      corruptRecoverBusy = false;
+      corruptConfirmOpen = false;
+      if (err?.code === 'STANDALONE_SETTINGS_ALREADY_VALID') {
+        const loaded = await loadAll();
+        if (loaded) showStatus(tr().errors.STANDALONE_SETTINGS_ALREADY_VALID, false);
+        return;
+      }
+      if (err?.code === 'STANDALONE_SETTINGS_CONCURRENT_MODIFICATION') {
+        await loadAll();
+        showStatus(tr().errors.STANDALONE_SETTINGS_CONCURRENT_MODIFICATION, true);
+        return;
+      }
+      if (err?.code !== 'STANDALONE_SETTINGS_CORRUPT' && err?.code !== 'STANDALONE_SETTINGS_LOCK_TIMEOUT' && err?.code !== 'STANDALONE_SETTINGS_BACKUP_FAILED') {
+        corruptRecoveryState = null;
+      }
+      syncCorruptRecoveryUi();
+      showStatus(err.message, true);
+    }
   }
 
   async function saveChanges() {
+    let submitSnapshot = null;
     try {
+      const validationErrors = validateFormInputs();
+      syncFieldValidationUi(validationErrors);
+      if (validationErrors.length > 0) {
+        updateDirtyBar();
+        showStatus(validationErrors[0].message, true);
+        validationErrors[0].el?.focus?.();
+        return;
+      }
       const patch = collectPatch();
       const hostPatch = collectHostPatch();
       const hasMain = Object.keys(patch).length > 0;
@@ -1859,16 +2204,28 @@ export const SHELL_JS = `(() => {
         payload.hostPatch = hostPatch;
         payload.expectedHostVersion = currentHostVersion;
       }
+      submitSnapshot = captureFormDomSnapshot();
       const res = await api('POST', '/api/settings', payload);
       currentVersion = res.version;
       loadedValues = { ...res.effective };
       if (res.settings) savedSettings = { ...res.settings };
+      syncFormFromEffective(loadedValues, submitSnapshot);
       if (res.hostPreferences) {
+        const preservedHostValues = {};
+        for (const item of res.hostPreferences.items || []) {
+          const el = $('hp-' + item.id);
+          if (el && Object.hasOwn(submitSnapshot.host, item.id)) {
+            const curChecked = Boolean(el.checked);
+            if (curChecked !== submitSnapshot.host[item.id]) {
+              preservedHostValues[item.id] = curChecked;
+            }
+          }
+        }
         hostPrefs = res.hostPreferences;
         currentHostVersion = Number.isSafeInteger(hostPrefs.version) ? hostPrefs.version : currentHostVersion;
         hostLoadedValues = {};
         for (const item of hostPrefs.items || []) hostLoadedValues[item.id] = Boolean(item.value);
-        renderHostPreferences();
+        renderHostPreferences(preservedHostValues);
       }
       updateDirtyBar();
       const parts = [];
@@ -1887,6 +2244,7 @@ export const SHELL_JS = `(() => {
         currentVersion = d.version;
         loadedValues = { ...d.effective };
         if (d.settings) savedSettings = { ...d.settings };
+        syncFormFromEffective(loadedValues, submitSnapshot);
         if (d.hostPreferences) {
           hostPrefs = d.hostPreferences;
           currentHostVersion = Number.isSafeInteger(hostPrefs.version) ? hostPrefs.version : currentHostVersion;
@@ -1905,8 +2263,9 @@ export const SHELL_JS = `(() => {
   async function pairWith(code) {
     const res = await api('POST', '/api/pair', { pairCode: code });
     sessionToken = res.token;
-    await loadAll();
-    showStatus(tr().connected, 'ok');
+    $('pair-box')?.classList.add('hidden');
+    const loaded = await loadAll();
+    if (loaded) showStatus(tr().connected, 'ok');
   }
 
   $('btn-pair')?.addEventListener('click', () => {
@@ -1917,6 +2276,24 @@ export const SHELL_JS = `(() => {
   });
   $('pair-input')?.addEventListener('keydown', ev => {
     if (ev.key === 'Enter') $('btn-pair')?.click?.();
+  });
+  $('btn-corrupt-recover')?.addEventListener('click', () => {
+    if (corruptRecoverBusy || !corruptRecoveryState) return;
+    corruptConfirmOpen = true;
+    syncCorruptRecoveryUi();
+  });
+  $('btn-corrupt-cancel')?.addEventListener('click', () => {
+    if (corruptRecoverBusy) return;
+    corruptConfirmOpen = false;
+    syncCorruptRecoveryUi();
+  });
+  $('btn-corrupt-confirm')?.addEventListener('click', () => {
+    void recoverCorruptSettings();
+  });
+  $('btn-corrupt-reload')?.addEventListener('click', async () => {
+    if (corruptRecoverBusy) return;
+    const loaded = await loadAll();
+    if (loaded) showStatus(tr().corruptReloaded, 'ok');
   });
   $('btn-save')?.addEventListener('click', () => saveChanges());
   $('btn-reset')?.addEventListener('click', async () => {
@@ -2013,17 +2390,19 @@ export const SHELL_JS = `(() => {
     lang = lang === 'zh' ? 'en' : 'zh';
     applyStaticCopy();
     if (sessionToken) syncHeaderMeta();
-    renderAllFields(curVals);
-    for (const [id, v] of Object.entries(curHost)) {
-      const el = $('hp-' + id);
-      if (el) {
-        el.checked = v;
-        const card = el.closest?.('.wcu-host-card');
-        if (card) card.dataset.checked = v ? 'true' : 'false';
+    if (hotKeys.length > 0 || restartKeys.length > 0) {
+      renderAllFields(curVals);
+      for (const [id, v] of Object.entries(curHost)) {
+        const el = $('hp-' + id);
+        if (el) {
+          el.checked = v;
+          const card = el.closest?.('.wcu-host-card');
+          if (card) card.dataset.checked = v ? 'true' : 'false';
+        }
       }
+      updateDirtyBar();
     }
     if (lastDoctor) renderDoctor(lastDoctor);
-    updateDirtyBar();
   });
 
   applyStaticCopy();
@@ -2034,7 +2413,7 @@ export const SHELL_JS = `(() => {
   if (hash) history.replaceState(null, '', '/');
   if (m && m[1]) {
     pairWith(m[1]).catch(err => {
-      $('pair-box')?.classList.remove('hidden');
+      if (!sessionToken) $('pair-box')?.classList.remove('hidden');
       showStatus(err.message, true);
     });
   } else {

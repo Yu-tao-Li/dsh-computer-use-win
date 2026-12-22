@@ -11,14 +11,16 @@
 //     concurrent writers with the same expectedVersion never lose updates.
 //   - Clearly separates live-reloadable (hot) fields from restart-required fields.
 
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
+  closeSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
-  readFileSync,
+  openSync,
+  readSync,
   renameSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
@@ -234,11 +236,38 @@ export function validateStandalonePatch(patch, existingSettings = {}) {
   return { merged, hotChanged, restartChanged };
 }
 
+function makeFsUnreadableError(err) {
+  const fsCode = typeof err?.code === 'string' && err.code ? err.code : 'EIO';
+  const out = makeError(
+    'STANDALONE_SETTINGS_UNREADABLE',
+    `Could not read standalone settings file (${fsCode}): ${err?.message || 'filesystem error'}`,
+  );
+  out.fsCode = fsCode;
+  return out;
+}
+
 function assertSafeStandaloneFile(filePath) {
   if (!filePath) return;
   const dir = path.dirname(filePath);
-  assertNoReparsePointsOnPrefix(dir);
-  const st = lstatSync(filePath, { throwIfNoEntry: false });
+  try {
+    assertNoReparsePointsOnPrefix(dir);
+  } catch (err) {
+    if (err?.code === 'INVALID_WCU_DATA_DIR') throw err;
+    if (err?.code === 'ELOOP') {
+      throw makeError('STANDALONE_SETTINGS_UNSAFE_PATH', `Refusing symlink in "${dir}".`);
+    }
+    throw makeFsUnreadableError(err);
+  }
+  let st;
+  try {
+    st = lstatSync(filePath, { throwIfNoEntry: false });
+  } catch (err) {
+    if (err?.code === 'ENOENT') return;
+    if (err?.code === 'ELOOP') {
+      throw makeError('STANDALONE_SETTINGS_UNSAFE_PATH', `Refusing symlink at "${filePath}".`);
+    }
+    throw makeFsUnreadableError(err);
+  }
   if (st?.isSymbolicLink()) {
     throw makeError('STANDALONE_SETTINGS_UNSAFE_PATH', `Refusing symlink at "${filePath}".`);
   }
@@ -247,27 +276,155 @@ function assertSafeStandaloneFile(filePath) {
   }
 }
 
-function readJsonFileStrict(filePath) {
+function readRegularFileBytesStrict(filePath) {
   assertSafeStandaloneFile(filePath);
-  let st;
-  try { st = statSync(filePath); } catch (err) {
-    if (err?.code === 'ENOENT') return undefined;
+  let fd;
+  try {
+    try {
+      fd = openSync(filePath, 'r');
+    } catch (err) {
+      if (err?.code === 'ENOENT') return undefined;
+      if (err?.code === 'ELOOP') {
+        throw makeError('STANDALONE_SETTINGS_UNSAFE_PATH', `Refusing symlink at "${filePath}".`);
+      }
+      if (err?.code === 'EISDIR') {
+        throw makeError('STANDALONE_SETTINGS_UNSAFE_PATH', `Path "${filePath}" is not a regular file.`);
+      }
+      throw makeFsUnreadableError(err);
+    }
+    let st;
+    try {
+      st = fstatSync(fd);
+    } catch (err) {
+      throw makeFsUnreadableError(err);
+    }
+    if (!st.isFile()) {
+      throw makeError('STANDALONE_SETTINGS_UNSAFE_PATH', `Path "${filePath}" is not a regular file.`);
+    }
+    if (st.size > MAX_SETTINGS_FILE_BYTES) {
+      throw makeError('STANDALONE_SETTINGS_TOO_LARGE', `Settings file exceeds ${MAX_SETTINGS_FILE_BYTES} bytes.`);
+    }
+    const chunks = [];
+    let total = 0;
+    const chunkBuf = Buffer.allocUnsafe(Math.min(Math.max(st.size || 1, 1), 8192));
+    for (;;) {
+      let bytesRead;
+      try {
+        bytesRead = readSync(fd, chunkBuf, 0, chunkBuf.length, null);
+      } catch (err) {
+        throw makeFsUnreadableError(err);
+      }
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > MAX_SETTINGS_FILE_BYTES) {
+        throw makeError('STANDALONE_SETTINGS_TOO_LARGE', `Settings file exceeds ${MAX_SETTINGS_FILE_BYTES} bytes.`);
+      }
+      chunks.push(Buffer.from(chunkBuf.subarray(0, bytesRead)));
+    }
+    const buf = Buffer.concat(chunks, total);
+    const contentHash = createHash('sha256').update(buf).digest('hex');
+    return { buf, contentHash };
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch {}
+    }
+  }
+}
+
+function readJsonFileStrict(filePath) {
+  const rawFile = readRegularFileBytesStrict(filePath);
+  if (rawFile === undefined) return undefined;
+  let raw;
+  try {
+    raw = STRICT_UTF8_DECODER.decode(rawFile.buf);
+  } catch {
+    const err = makeError('STANDALONE_SETTINGS_CORRUPT', 'Standalone settings file is not valid UTF-8.');
+    err.contentHash = rawFile.contentHash;
     throw err;
   }
-  if (st.size > MAX_SETTINGS_FILE_BYTES) {
-    throw makeError('STANDALONE_SETTINGS_TOO_LARGE', `Settings file exceeds ${MAX_SETTINGS_FILE_BYTES} bytes.`);
+  try {
+    return JSON.parse(raw);
+  } catch (parseErr) {
+    const err = makeError('STANDALONE_SETTINGS_CORRUPT', `Standalone settings file contains invalid JSON: ${parseErr.message}`);
+    err.contentHash = rawFile.contentHash;
+    throw err;
   }
-  const buf = readFileSync(filePath);
+}
+
+function parseStandaloneSettingsBuffer(buf, contentHash, filePath, effectiveEnv) {
+  const makeCorrupt = message => {
+    const err = makeError('STANDALONE_SETTINGS_CORRUPT', message);
+    err.contentHash = contentHash;
+    return err;
+  };
   let raw;
   try {
     raw = STRICT_UTF8_DECODER.decode(buf);
   } catch {
-    throw makeError('STANDALONE_SETTINGS_CORRUPT', 'Standalone settings file is not valid UTF-8.');
+    throw makeCorrupt('Standalone settings file is not valid UTF-8.');
   }
-  return JSON.parse(raw);
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (parseErr) {
+    throw makeCorrupt(`Standalone settings file contains invalid JSON: ${parseErr.message}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw makeCorrupt('Standalone settings root must be a JSON object.');
+  }
+  for (const topKey of Object.keys(parsed)) {
+    if (!ALLOWED_RECORD_KEYS.has(topKey)) {
+      throw makeCorrupt(`Unexpected top-level key "${topKey}" in standalone settings record.`);
+    }
+  }
+  if (
+    parsed.schemaVersion !== STANDALONE_SETTINGS_SCHEMA_VERSION
+    || !Number.isSafeInteger(parsed.version)
+    || parsed.version < 0
+    || !parsed.settings
+    || typeof parsed.settings !== 'object'
+    || Array.isArray(parsed.settings)
+  ) {
+    throw makeCorrupt('Invalid standalone settings record structure or unsupported schemaVersion.');
+  }
+  if (parsed.updatedAt !== undefined && parsed.updatedAt !== null && typeof parsed.updatedAt !== 'string') {
+    throw makeCorrupt('Standalone settings "updatedAt" must be a string or null.');
+  }
+  const rawSettings = parsed.settings;
+  const clean = {};
+  for (const [key, val] of Object.entries(rawSettings)) {
+    if (LEGACY_IGNORED_BOOLEAN_FIELDS.has(key)) {
+      if (typeof val !== 'boolean') {
+        throw makeCorrupt(`Invalid value for legacy "${key}" in standalone settings file: Setting "${key}" must be a boolean.`);
+      }
+      continue;
+    }
+    if (FORBIDDEN_KEYS.has(key) || !ALLOWED_FIELD_SET.has(key)) {
+      throw makeCorrupt(`Disallowed or unknown key "${key}" found in standalone settings file.`);
+    }
+    try {
+      clean[key] = validateStandaloneSettingValue(key, val);
+    } catch (valErr) {
+      throw makeCorrupt(`Invalid value for "${key}" in standalone settings file: ${valErr.message}`);
+    }
+  }
+  const effStop = clean.stopShortcut ?? DEFAULT_SETTINGS.stopShortcut;
+  const effLock = clean.progressLockShortcut ?? DEFAULT_SETTINGS.progressLockShortcut;
+  if (effLock && effLock === effStop) {
+    throw makeCorrupt('Standalone settings file has colliding stopShortcut and progressLockShortcut.');
+  }
+  const version = parsed.version;
+  return {
+    path: filePath,
+    exists: true,
+    version,
+    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+    settings: clean,
+    effective: buildEffectiveDefaults(clean, effectiveEnv),
+  };
 }
 
-function atomicWritePrivateJson(filePath, payload, { checkAcl = true } = {}) {
+function atomicWritePrivateJson(filePath, payload, { checkAcl = true, preRenameCheck = null } = {}) {
   const dir = path.dirname(filePath);
   assertNoReparsePointsOnPrefix(dir);
   mkdirSync(dir, { recursive: true });
@@ -280,6 +437,9 @@ function atomicWritePrivateJson(filePath, payload, { checkAcl = true } = {}) {
   try {
     writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     assertSafeStandaloneFile(filePath);
+    if (typeof preRenameCheck === 'function') {
+      preRenameCheck();
+    }
     renameSync(tmp, filePath);
   } finally {
     try { rmSync(tmp, { force: true }); } catch { }
@@ -313,71 +473,11 @@ export function readStandaloneSettingsRecord(envOrFile = process.env, { env } = 
   if (!filePath) {
     return { path: null, exists: false, version: 0, updatedAt: null, settings: {}, effective: buildEffectiveDefaults({}, effectiveEnv) };
   }
-  let parsed;
-  try {
-    parsed = readJsonFileStrict(filePath);
-  } catch (err) {
-    if (err?.code && (String(err.code).startsWith('STANDALONE_SETTINGS_') || err.code === 'INVALID_WCU_DATA_DIR')) {
-      throw err;
-    }
-    throw makeError('STANDALONE_SETTINGS_CORRUPT', `Could not read standalone settings: ${err.message}`);
-  }
-  if (parsed === undefined) {
+  const rawFile = readRegularFileBytesStrict(filePath);
+  if (rawFile === undefined) {
     return { path: filePath, exists: false, version: 0, updatedAt: null, settings: {}, effective: buildEffectiveDefaults({}, effectiveEnv) };
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw makeError('STANDALONE_SETTINGS_CORRUPT', 'Standalone settings root must be a JSON object.');
-  }
-  for (const topKey of Object.keys(parsed)) {
-    if (!ALLOWED_RECORD_KEYS.has(topKey)) {
-      throw makeError('STANDALONE_SETTINGS_CORRUPT', `Unexpected top-level key "${topKey}" in standalone settings record.`);
-    }
-  }
-  if (
-    parsed.schemaVersion !== STANDALONE_SETTINGS_SCHEMA_VERSION
-    || !Number.isSafeInteger(parsed.version)
-    || parsed.version < 0
-    || !parsed.settings
-    || typeof parsed.settings !== 'object'
-    || Array.isArray(parsed.settings)
-  ) {
-    throw makeError('STANDALONE_SETTINGS_CORRUPT', 'Invalid standalone settings record structure or unsupported schemaVersion.');
-  }
-  if (parsed.updatedAt !== undefined && parsed.updatedAt !== null && typeof parsed.updatedAt !== 'string') {
-    throw makeError('STANDALONE_SETTINGS_CORRUPT', 'Standalone settings "updatedAt" must be a string or null.');
-  }
-  const rawSettings = parsed.settings;
-  const clean = {};
-  for (const [key, val] of Object.entries(rawSettings)) {
-    if (LEGACY_IGNORED_BOOLEAN_FIELDS.has(key)) {
-      if (typeof val !== 'boolean') {
-        throw makeError('STANDALONE_SETTINGS_CORRUPT', `Invalid value for legacy "${key}" in standalone settings file: Setting "${key}" must be a boolean.`);
-      }
-      continue;
-    }
-    if (FORBIDDEN_KEYS.has(key) || !ALLOWED_FIELD_SET.has(key)) {
-      throw makeError('STANDALONE_SETTINGS_CORRUPT', `Disallowed or unknown key "${key}" found in standalone settings file.`);
-    }
-    try {
-      clean[key] = validateStandaloneSettingValue(key, val);
-    } catch (valErr) {
-      throw makeError('STANDALONE_SETTINGS_CORRUPT', `Invalid value for "${key}" in standalone settings file: ${valErr.message}`);
-    }
-  }
-  const effStop = clean.stopShortcut ?? DEFAULT_SETTINGS.stopShortcut;
-  const effLock = clean.progressLockShortcut ?? DEFAULT_SETTINGS.progressLockShortcut;
-  if (effLock && effLock === effStop) {
-    throw makeError('STANDALONE_SETTINGS_CORRUPT', 'Standalone settings file has colliding stopShortcut and progressLockShortcut.');
-  }
-  const version = parsed.version;
-  return {
-    path: filePath,
-    exists: true,
-    version,
-    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
-    settings: clean,
-    effective: buildEffectiveDefaults(clean, effectiveEnv),
-  };
+  return parseStandaloneSettingsBuffer(rawFile.buf, rawFile.contentHash, filePath, effectiveEnv);
 }
 
 export function extractHotStandaloneSettings(recordOrSettings) {
@@ -436,13 +536,15 @@ export async function resetStandaloneSettings({ env = process.env, filePath, exp
   }
   return withSafeSettingsLock(target, () => {
     let current;
+    let recoveredFromCorrupt = false;
     try {
       current = readStandaloneSettingsRecord(target);
     } catch (err) {
-      // Never swallow symlink/reparse or invalid data-dir security errors.
-      if (err?.code === 'STANDALONE_SETTINGS_UNSAFE_PATH' || err?.code === 'INVALID_WCU_DATA_DIR') throw err;
+      // Never swallow non-corrupt errors (unreadable, permission denied, symlink/reparse, too large, invalid dir).
+      if (err?.code !== 'STANDALONE_SETTINGS_CORRUPT') throw err;
       // Explicit user reset is allowed to recover a corrupt file when expectedVersion is not pinned.
       if (expectedVersion !== undefined) throw err;
+      recoveredFromCorrupt = true;
       current = { version: 0, settings: {} };
     }
     if (expectedVersion !== undefined && current.version !== expectedVersion) {
@@ -453,7 +555,7 @@ export async function resetStandaloneSettings({ env = process.env, filePath, exp
       err.currentVersion = current.version;
       throw err;
     }
-    const nextVersion = current.version + 1;
+    const nextVersion = recoveredFromCorrupt ? nextRecoverySettingsVersion() : current.version + 1;
     const restartChanged = Object.keys(current.settings).filter(k => RESTART_FIELD_SET.has(k));
     const hotChanged = Object.keys(current.settings).filter(k => HOT_FIELD_SET.has(k));
     const record = {
@@ -473,6 +575,147 @@ export async function resetStandaloneSettings({ env = process.env, filePath, exp
       hotChanged,
       restartChanged,
       restartRequired: restartChanged.length > 0,
+    };
+  }, { checkAcl, waitMs: lockWaitMs });
+}
+
+function writeCorruptBackupExclusive(targetFilePath, rawBuf) {
+  const dir = path.dirname(targetFilePath);
+  const stamp = new Date().toISOString().replace(/[-:.]/g, '');
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    const suffix = attempt === 0 ? stamp : `${stamp}-${randomBytes(4).toString('hex')}`;
+    const backupFile = `settings.corrupt-${suffix}.json`;
+    const backupPath = path.join(dir, backupFile);
+    assertNoReparsePointsOnPrefix(dir);
+    let existing;
+    try {
+      existing = lstatSync(backupPath, { throwIfNoEntry: false });
+    } catch (err) {
+      const out = makeError(
+        'STANDALONE_SETTINGS_BACKUP_FAILED',
+        `Failed to inspect backup target for corrupt standalone settings: ${err?.message || 'filesystem error'}`,
+      );
+      if (err?.code) out.fsCode = err.code;
+      throw out;
+    }
+    if (existing) continue;
+    try {
+      writeFileSync(backupPath, rawBuf, { mode: 0o600, flag: 'wx' });
+      return { backupFile, backupPath };
+    } catch (err) {
+      if (err?.code === 'EEXIST') continue;
+      const out = makeError(
+        'STANDALONE_SETTINGS_BACKUP_FAILED',
+        `Failed to create backup of corrupt standalone settings file: ${err?.message || 'write error'}`,
+      );
+      if (err?.code) out.fsCode = err.code;
+      throw out;
+    }
+  }
+  throw makeError('STANDALONE_SETTINGS_BACKUP_FAILED', 'Could not allocate a unique backup filename for corrupt standalone settings.');
+}
+
+let lastRecoveryVersion = 0;
+
+function nextRecoverySettingsVersion(corruptBuf = null) {
+  let floor = Math.max(2, Date.now(), lastRecoveryVersion + 1);
+  if (corruptBuf) {
+    try {
+      const text = STRICT_UTF8_DECODER.decode(corruptBuf);
+      const parsed = JSON.parse(text);
+      if (
+        parsed
+        && typeof parsed === 'object'
+        && !Array.isArray(parsed)
+        && Number.isSafeInteger(parsed.version)
+        && parsed.version >= 0
+        && parsed.version < Number.MAX_SAFE_INTEGER
+      ) {
+        floor = Math.max(floor, parsed.version + 1);
+      }
+    } catch {}
+  }
+  lastRecoveryVersion = floor;
+  return floor;
+}
+
+function inspectCorruptStandaloneCandidate(target, env, normalizedExpectedHash) {
+  const rawFile = readRegularFileBytesStrict(target);
+  if (rawFile === undefined) {
+    throw makeError('STANDALONE_SETTINGS_ALREADY_VALID', 'Standalone settings file no longer exists; recovery is no longer needed.');
+  }
+  let confirmedCorrupt = false;
+  try {
+    parseStandaloneSettingsBuffer(rawFile.buf, rawFile.contentHash, target, env);
+  } catch (err) {
+    if (err?.code !== 'STANDALONE_SETTINGS_CORRUPT') throw err;
+    confirmedCorrupt = true;
+  }
+  if (!confirmedCorrupt) {
+    throw makeError('STANDALONE_SETTINGS_ALREADY_VALID', 'Standalone settings file is now valid on disk; refusing to overwrite.');
+  }
+  if (normalizedExpectedHash !== undefined && rawFile.contentHash !== normalizedExpectedHash) {
+    throw makeError(
+      'STANDALONE_SETTINGS_CONCURRENT_MODIFICATION',
+      'Standalone settings file changed on disk since it was last read; reload and verify before recovering.',
+    );
+  }
+  return rawFile;
+}
+
+// Safe backup-then-reset recovery for confirmed corrupt standalone settings.json.
+// Never overwrites valid, missing, unreadable, permission-denied, symlinked, or concurrently modified files.
+export async function recoverCorruptStandaloneSettings({
+  env = process.env,
+  filePath,
+  expectedCorruptHash,
+  checkAcl = true,
+  lockWaitMs = LOCK_TIMEOUT_MS,
+} = {}) {
+  const target = filePath ?? standaloneSettingsPath(env);
+  if (!target) {
+    throw makeError('STANDALONE_SETTINGS_UNAVAILABLE', 'Standalone settings are disabled in DSH host mode.');
+  }
+  let normalizedExpectedHash;
+  if (expectedCorruptHash !== undefined) {
+    if (typeof expectedCorruptHash !== 'string' || !/^[a-f0-9]{64}$/i.test(expectedCorruptHash)) {
+      throw makeError('INVALID_EXPECTED_CORRUPT_HASH', 'expectedCorruptHash must be a 64-character SHA-256 hex digest.');
+    }
+    normalizedExpectedHash = expectedCorruptHash.toLowerCase();
+  }
+  // Fast precheck before acquiring the lock so missing, valid, unreadable, or symlinked targets
+  // fail closed without touching the directory; authoritative checks re-run under the exclusive lock.
+  inspectCorruptStandaloneCandidate(target, env, normalizedExpectedHash);
+  return withSafeSettingsLock(target, () => {
+    const rawFile = inspectCorruptStandaloneCandidate(target, env, normalizedExpectedHash);
+    const { backupFile, backupPath } = writeCorruptBackupExclusive(target, rawFile.buf);
+    const nextVersion = nextRecoverySettingsVersion(rawFile.buf);
+    const record = {
+      schemaVersion: STANDALONE_SETTINGS_SCHEMA_VERSION,
+      version: nextVersion,
+      updatedAt: new Date().toISOString(),
+      settings: {},
+    };
+    atomicWritePrivateJson(target, record, {
+      checkAcl,
+      preRenameCheck: () => {
+        // Re-verify immediately before renameSync that the disk file is STILL the exact same
+        // corrupt content that was backed up (defends against external editors that bypass the lock).
+        inspectCorruptStandaloneCandidate(target, env, rawFile.contentHash);
+      },
+    });
+    return {
+      path: target,
+      exists: true,
+      version: record.version,
+      updatedAt: record.updatedAt,
+      settings: {},
+      effective: buildEffectiveDefaults({}, env),
+      backupFile,
+      backupPath,
+      hotChanged: [],
+      restartChanged: [...STANDALONE_RESTART_FIELDS],
+      restartRequired: true,
     };
   }, { checkAcl, waitMs: lockWaitMs });
 }

@@ -38,6 +38,7 @@ import {
   STANDALONE_RESTART_FIELDS,
   parseStrictPositivePid,
   readStandaloneSettingsRecord,
+  recoverCorruptStandaloneSettings,
   resetStandaloneSettings,
   standaloneResumePath,
   validateStandalonePatch,
@@ -261,14 +262,16 @@ function collectStandaloneDoctorPrefix({ effEnv, redact }) {
   let settingsExists = false;
   let settingsVersion = 0;
   let settingsError = null;
+  let settingsErrorCode = null;
   try {
     const rec = readStandaloneSettingsRecord(effEnv);
     settingsExists = rec.exists;
     settingsVersion = rec.version;
   } catch (err) {
     settingsError = redact(err.message);
+    settingsErrorCode = err?.code || 'STANDALONE_SETTINGS_UNREADABLE';
   }
-  return { pkgVersion, nodeMajor, presentDlls, settingsExists, settingsVersion, settingsError };
+  return { pkgVersion, nodeMajor, presentDlls, settingsExists, settingsVersion, settingsError, settingsErrorCode };
 }
 
 function finalizeStandaloneDoctorReport({ effEnv, prefix, extensionPresent, aclCheck, extensionCaughtError }) {
@@ -306,7 +309,7 @@ function finalizeStandaloneDoctorReport({ effEnv, prefix, extensionPresent, aclC
   const checks = [
     { id: 'node_runtime', ok: prefix.nodeMajor >= 22, version: process.versions.node, required: '>=22' },
     { id: 'native_helpers', ok: prefix.presentDlls.length === EXPECTED_NATIVE_DLLS.length, presentCount: prefix.presentDlls.length, expectedCount: EXPECTED_NATIVE_DLLS.length },
-    { id: 'standalone_settings', ok: prefix.settingsError === null, exists: prefix.settingsExists, version: prefix.settingsVersion, ...(prefix.settingsError ? { error: prefix.settingsError } : {}) },
+    { id: 'standalone_settings', ok: prefix.settingsError === null, exists: prefix.settingsExists, version: prefix.settingsVersion, ...(prefix.settingsErrorCode ? { code: prefix.settingsErrorCode } : {}), ...(prefix.settingsError ? { error: prefix.settingsError } : {}) },
     {
       id: 'shared_extension_host',
       ok: extensionOk,
@@ -683,6 +686,7 @@ export async function startSettingsWebServer({
     en: resolveBrandedIndicatorText('', 'en', startupBrand),
   };
   const packageVersion = getPackageVersion();
+  const redact = makeRedactor();
   const settingsFile = standaloneSettingsPath(effEnv);
   const resumeFile = standaloneResumePath(effEnv);
   if (!settingsFile) {
@@ -799,7 +803,103 @@ export async function startSettingsWebServer({
             hostPreferences: serializeHostPreferences(hostPreferences),
           });
         } catch (err) {
-          sendJson(res, 422, { error: err.message, code: err.code || 'STANDALONE_SETTINGS_CORRUPT', corrupt: true });
+          const code = err?.code || 'STANDALONE_SETTINGS_UNREADABLE';
+          const isConfirmedCorrupt = code === 'STANDALONE_SETTINGS_CORRUPT';
+          const status = isConfirmedCorrupt ? 422
+            : code === 'STANDALONE_SETTINGS_TOO_LARGE' ? 422
+            : (code === 'STANDALONE_SETTINGS_UNSAFE_PATH' || code === 'INVALID_WCU_DATA_DIR' || err?.fsCode === 'EACCES' || err?.fsCode === 'EPERM') ? 403
+            : (err?.fsCode === 'EBUSY' ? 503 : 500);
+          sendJson(res, status, {
+            ok: false,
+            error: redact(err.message),
+            code,
+            corrupt: isConfirmedCorrupt,
+            recoverable: isConfirmedCorrupt,
+            ...(isConfirmedCorrupt && typeof err.contentHash === 'string' ? { corruptHash: err.contentHash } : {}),
+            harnessNamespace,
+            harnessDisplayName,
+            packageVersion,
+          });
+        }
+        return;
+      }
+
+      if (method === 'POST' && rawUrl === '/api/settings/recover') {
+        const body = await readLimitedJson(req);
+        const allowedKeys = new Set(['confirmed', 'expectedCorruptHash']);
+        const unsupportedKeys = Object.keys(body).filter(k => !allowedKeys.has(k));
+        if (unsupportedKeys.length > 0) {
+          sendJson(res, 400, {
+            ok: false,
+            recovered: false,
+            error: 'UNSUPPORTED_FIELD',
+            code: 'UNSUPPORTED_FIELD',
+          });
+          return;
+        }
+        if (body.confirmed !== true) {
+          sendJson(res, 400, {
+            ok: false,
+            recovered: false,
+            error: 'CONFIRMATION_REQUIRED',
+            code: 'CONFIRMATION_REQUIRED',
+            message: '请先明确确认后，再备份损坏配置并恢复默认设置。',
+            messageEn: 'Explicit confirmation is required before backing up the corrupt file and resetting to defaults.',
+          });
+          return;
+        }
+        if (typeof body.expectedCorruptHash !== 'string' || !/^[a-f0-9]{64}$/i.test(body.expectedCorruptHash)) {
+          sendJson(res, 400, {
+            ok: false,
+            recovered: false,
+            error: 'INVALID_EXPECTED_CORRUPT_HASH',
+            code: 'INVALID_EXPECTED_CORRUPT_HASH',
+            message: '缺少或无效的损坏配置文件校验摘要，请刷新页面后重新确认恢复。',
+            messageEn: 'A valid corrupt settings digest (expectedCorruptHash) is required; reload and confirm recovery again.',
+          });
+          return;
+        }
+        const expectedCorruptHash = body.expectedCorruptHash.toLowerCase();
+        try {
+          const recovered = await recoverCorruptStandaloneSettings({
+            env: effEnv,
+            filePath: settingsFile,
+            expectedCorruptHash,
+            checkAcl,
+          });
+          sendJson(res, 200, {
+            ok: true,
+            recovered: true,
+            backupFile: recovered.backupFile,
+            version: recovered.version,
+            updatedAt: recovered.updatedAt,
+            settings: recovered.settings,
+            effective: recovered.effective,
+            hotFields: STANDALONE_HOT_FIELDS,
+            restartFields: STANDALONE_RESTART_FIELDS,
+            meta: STANDALONE_FIELD_META,
+            harnessNamespace,
+            harnessDisplayName,
+            defaultIndicatorTexts,
+            packageVersion,
+            hostPreferences: serializeHostPreferences(hostPreferences),
+            restartRequired: recovered.restartRequired,
+          });
+        } catch (err) {
+          const code = err?.code || 'RECOVERY_ERROR';
+          const status = (code === 'STANDALONE_SETTINGS_ALREADY_VALID' || code === 'STANDALONE_SETTINGS_CONCURRENT_MODIFICATION') ? 409
+            : code === 'STANDALONE_SETTINGS_LOCK_TIMEOUT' ? 503
+            : code === 'STANDALONE_SETTINGS_TOO_LARGE' ? 422
+            : (code === 'STANDALONE_SETTINGS_UNSAFE_PATH' || code === 'INVALID_WCU_DATA_DIR' || code === 'WCU_DATA_ROOT_ACL_FAILED' || err?.fsCode === 'EACCES' || err?.fsCode === 'EPERM') ? 403
+            : (code === 'STANDALONE_SETTINGS_UNREADABLE' && err?.fsCode === 'EBUSY') ? 503
+            : (code === 'STANDALONE_SETTINGS_UNREADABLE' || code === 'STANDALONE_SETTINGS_BACKUP_FAILED') ? 500
+            : 400;
+          sendJson(res, status, {
+            ok: false,
+            recovered: false,
+            error: redact(err.message),
+            code,
+          });
         }
         return;
       }
@@ -1020,9 +1120,14 @@ export async function startSettingsWebServer({
             restartRequired: saved.restartRequired,
           });
         } catch (err) {
-          const status = err.code === 'STANDALONE_SETTINGS_VERSION_CONFLICT' ? 409
-            : (err.code === 'STANDALONE_SETTINGS_LOCK_TIMEOUT' ? 503 : 400);
-          sendJson(res, status, { error: err.message, code: err.code || 'RESET_ERROR' });
+          const code = err?.code || 'RESET_ERROR';
+          const status = code === 'STANDALONE_SETTINGS_VERSION_CONFLICT' ? 409
+            : code === 'STANDALONE_SETTINGS_LOCK_TIMEOUT' ? 503
+            : (code === 'STANDALONE_SETTINGS_UNSAFE_PATH' || code === 'INVALID_WCU_DATA_DIR' || code === 'WCU_DATA_ROOT_ACL_FAILED' || err?.fsCode === 'EACCES' || err?.fsCode === 'EPERM') ? 403
+            : (code === 'STANDALONE_SETTINGS_UNREADABLE' && err?.fsCode === 'EBUSY') ? 503
+            : code === 'STANDALONE_SETTINGS_UNREADABLE' ? 500
+            : 400;
+          sendJson(res, status, { error: redact(err.message), code });
         }
         return;
       }
