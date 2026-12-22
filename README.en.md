@@ -42,11 +42,12 @@
 </div>
 
 <details>
-<summary><b>What’s new in <code>v0.7.1</code></b>: Firefox 142+ Connector <code>0.2.0</code> · Hideable composer button &amp; Last used default · Elevated pipe fix (<a href="CHANGELOG.md">Changelog</a>)</summary>
+<summary><b>What’s new in <code>v0.7.2</code></b>: DSH <code>0.3.0-rc.4</code> &amp; native controls · NTFS ACL diagnostics &amp; repair · A–Z client search &amp; Web settings hardening (<a href="CHANGELOG.md">Changelog</a>)</summary>
 
-- **Firefox 142+ Connector `0.2.0`** ([#186](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/186)): Adds the MV3 Firefox add-on and native host registration with three-tier permissions, 30-min same-origin grants, and sidebar controls (now live on [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/computer-use-win/); offline package on [GitHub Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases))
-- **Settings & composer controls** ([#190](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/190), [#191](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/191)): Hideable neutral composer button; **New chat** defaults to **Last used** with one-time migration; persistent top **Service status** bar and one-click title-bar **Update** with a completion restart dialog (with an option to enable Auto-update)
-- **Elevated pipe access fix** ([#187](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/187), [#188](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/188)): Grants minimal current-user read/write access on elevated primary named pipes so standard-privilege browser hosts connect cleanly, with redacted privilege guidance in Connection diagnostics Layer 2
+- **DSH `0.3.0-rc.4` & native Settings polish** ([#199](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/199), [#205](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/205), [#229](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/229), [#233](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/233)): Adds DSH `0.3.0-rc.4` support, DSH-native controls with a segmented **Default control engine** switch, one-click title-bar **Update**, live Doctor cache invalidation with `EXT_NOT_INSTALLED` warnings, and opt-in **Ignore injected Esc** ([#201](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/201))
+- **NTFS ACL diagnostics & confirmed repair** ([#208](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/208), [#219](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/219)): Atomically applies a protected private DACL when first creating the CUWin data folder; never silently edits existing folders, surfacing redacted details in Doctor Layer 2 / `wcu-settings web` with an explicitly confirmed **Reset folder permissions** action (CUWin folder only)
+- **Browser fixes, searchable A–Z client picker & standalone Web recovery** ([#195](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/195), [#197](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/197), [#228](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/228), [#230](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/230)): Fixes Chrome++ `version-<arch>.dll` detection and Brave native host registration; adds a searchable A–Z picker across all 22 presets in **Configure other AI clients**; adds safe corrupt-config recovery, DOM effective sync, integer validation, and owner ACL gating to `wcu-settings web`
+- **Bundled Chromium extension Activity dashboard** ([#189](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/189)): Adds the opt-in local Activity dashboard with content & behavior redaction to the bundled Chromium (Chrome / Edge) extension (store extensions remain `0.2.0` and update separately through store review)
 
 </details>
 
@@ -83,7 +84,7 @@ Requires a Windows PC with DSH Desktop installed (uses built-in Windows PowerShe
 3. **Install Browser Connector `0.2.0` (recommended):** Add **Computer Use Win Browser Connector** from [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en), the [Chrome Web Store](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en), or [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/computer-use-win/) (Firefox 142+). When no local browser is connected, it falls back automatically to the **Dedicated DSH browser**.
 4. **Check Service status:** Open **Settings → Computer Use** and check the top **Service status** bar (click **Show details** for the 4-layer Connection diagnostics, or run `/wincu doctor` in chat).
 
-> **DSH `0.3.0-rc.3+` engine choice (choose one per chat):** DSH `0.3.0-rc.3` enables its built-in Computer Use by default. In each chat, **CUWin Plugin** and **DSH Official** are **mutually exclusive (choose one)** and do not run simultaneously. The composer button beside the message box switches between **CUWin Plugin** (with separate Desktop / Browser toggles) and **DSH Official**, can be hidden via **Hide composer button…** (restorable under **Settings → Computer Use → Main switches → Show control button in chat**), and **New chat** defaults to **Last used**. The inactive engine's tools and prompts are hidden automatically without modifying official settings.
+> **DSH `0.3.0-rc.3+` (tested through `0.3.0-rc.4`) engine choice (choose one per chat):** DSH `0.3.0-rc.3` enables its built-in Computer Use by default. In each chat, **CUWin Plugin** and **DSH Official** are **mutually exclusive (choose one)** and do not run simultaneously. The composer button beside the message box switches between **CUWin Plugin** (with separate Desktop / Browser toggles) and **DSH Official**, can be hidden via **Hide composer button…** (restorable under **Settings → Computer Use → Main switches → Show control button in chat**), and **New chat** defaults to **Last used**. The inactive engine's tools and prompts are hidden automatically without modifying official settings.
 
 #### 1.2 Upgrade
 
@@ -136,7 +137,7 @@ wcu-settings check-update
 ```
 
 - **Standalone stop & resume ([#179](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/179)):** The overlay displays only allowlisted action names and active call counts. **Stop this instance** / `Pause` stops only that instance (physical `Esc` remains global). Resume via `wcu-settings resume --harness <id> --pid <PID>` or restart the instance.
-- **Mutually exclusive with DSH `0.3.0-rc.3` built-in Computer Use ([#168](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/168), [#190](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/190)):** Each chat uses **one engine only**—either **CUWin Plugin** or **DSH Official** (never both active together). The neutral composer menu button can be hidden across chats (**Hide composer button…**, restorable under **Settings → Computer Use → Main switches → Show control button in chat**), and **New chat** defaults to **Last used**. Selecting **CUWin Plugin** hides official `cua_run_code`/`cua` tools and the ~16.5 KB official prompt; switching to **DSH Official** pauses and hides all CUWin tools, prompts, and recall while remembering your CUWin desktop/browser combination across reloads (never escalating disabled controls or silently falling back to CUWin when Official is off). `tools.guard` and an in-flight engine lock (`WCU_ENGINE_BUSY`) prevent cross-engine races without modifying official config.
+- **Mutually exclusive with DSH `0.3.0-rc.3+` / `0.3.0-rc.4` built-in Computer Use ([#168](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/168), [#190](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/190), [#229](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/229), [#233](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/233)):** Each chat uses **one engine only**—either **CUWin Plugin** or **DSH Official** (never both active together). The neutral composer menu button can be hidden across chats (**Hide composer button…**, restorable under **Settings → Computer Use → Main switches → Show control button in chat**), and **New chat** defaults to **Last used**. Selecting **CUWin Plugin** hides official `cua_run_code`/`cua` tools and the ~16.5 KB official prompt; switching to **DSH Official** pauses and hides all CUWin tools, prompts, and recall while remembering your CUWin desktop/browser combination across reloads (never escalating disabled controls or silently falling back to CUWin when Official is off). `tools.guard` and an in-flight engine lock (`WCU_ENGINE_BUSY`) prevent cross-engine races without modifying official config.
 
 </details>
 
@@ -191,9 +192,9 @@ Activity history is off by default and must be enabled explicitly from the side 
 
 ### 3. Capabilities at a Glance
 
-| Area | How `v0.7.1` handles it |
+| Area | How `v0.7.2` handles it |
 |---|---|
-| Multi-harness & DSH `0.3.0` | Native DSH plugin (**mutually exclusive CUWin Plugin vs. DSH Official choice per chat**, hideable composer button, **Last used** default, `#168`/`#190`) + bundled opt-in `wcu-install` (`22 presets · Any MCP`, idle by default), local `wcu-settings web`, and extension auto-connect |
+| Multi-harness & DSH `0.3.0` | Native DSH plugin (tested on DSH `0.3.0-rc.4`, **mutually exclusive CUWin Plugin vs. DSH Official choice per chat**, segmented default engine, hideable composer button, **Last used** default, `#168`/`#190`/`#229`/`#233`) + bundled opt-in `wcu-install` (`22 presets · Any MCP`, searchable A–Z picker, idle by default, `#230`), local `wcu-settings web` (`#228`), and extension auto-connect |
 | Cross-lane synergy | `$artifact:` verified file bridge (SHA-256 / TOCTOU, blocking 45 executable/macro extensions), bidirectional `$snippet:` data handoffs, `print_to_pdf`, OS dialog focus mutex, and ping-pong breaker |
 | Browser & Connector `0.2.0` | Edge / Chrome / Firefox 142+ Browser Connector `0.2.0`: 3-tier access + same-origin session grants, sidebar controls, rich-text/SaaS interactions, `batch.collectObservations` multi-step collection, multi-conversation tab concurrency, up to 20 borrowed tabs; automatic fallback to **Dedicated DSH browser** (incl. experimental Firefox WebDriver BiDi) |
 | Desktop, vision & efficiency | Compact UIA outlines + static-chrome/`@repeat(N)` folding, Raw BGRA WinRT OCR, Set-of-Mark `[1]..[60]`, **pixel coordinate grid `grid: "coords"` (`#165`)**, WPS / Office / Explorer excerpts, and optional local OmniParser |
@@ -229,11 +230,11 @@ Changes in **Settings → Computer Use** (or `wcu-settings web --harness <id>`) 
 | Area / Card | Key options (default) | What it does |
 |---|---|---|
 | **Top bar** | Borderless collapsible Star / Issue promo line · Clean title row · Service status (Show details / Refresh) · `Ctrl+Shift+K` · one-click Update | Persistent Service status dots + expandable 4-layer Connection diagnostics (Desktop service & permissions / Local extension connection / Browser extension connection / Tab status) + WSL2 diagnostics + Copy troubleshooting summary |
-| **Main switches** | Desktop control (On) · Browser control (On) · Show control button in chat (On) · New chat (Last used) | 2×2 illustrated layout; Browser control prefers the browser lane by default (falling back to desktop when needed) and off uses enabled Desktop control only; hideable composer button with mutually exclusive **CUWin Plugin** vs. **DSH Official** per chat (**Default engine** shown when coexisting); local `/wincu` commands |
+| **Main switches** | Desktop control (On) · Browser control (On) · Show control button in chat (On) · New chat (Last used) | 2×2 illustrated layout; Browser control prefers the browser lane by default (falling back to desktop when needed) and off uses enabled Desktop control only; hideable composer button with mutually exclusive **CUWin Plugin** vs. **DSH Official** per chat (segmented **Default control engine** shown when coexisting, `#233`); local `/wincu` commands |
 | **Work mode and tools** | Desktop mode (Low disruption) · Tool loading (All) | Desktop mode: Low disruption / Foreground / Virtual machine (Hyper-V, WSB, VirtualBox 7.2+, WinRM); Tool loading: All / Essentials / On demand / Custom |
 | **Web and browser** | Browser Connector `0.2.0` (On, recommended) · Remote debugging (Off) · Show dedicated browser window (On) · Keep sign-ins (Off) | Separate setup guides for Edge / Chrome / Firefox extensions; **Dedicated DSH browser** supports Chrome / Edge / Firefox (experimental) / Chrome++ custom paths and allowlist sign-ins |
 | **Takeover & stopping** | Edges & banner / Highlight pointer / Shrink DSH / Progress overlay (All on) · Keep PC awake during tasks (Off) | Preview, Adjust overlay, Lock overlay, custom stop shortcut, Source vs. AI summary, and display-friendly Keep PC awake during tasks (`ES_SYSTEM_REQUIRED`) |
-| **Updates & Advanced** | Auto-check for updates (On) · Auto-update (Off) · Local icon detection (Off) · Task notes · View notes and workflows · Configure other AI clients | Direct npm update checks, one-click title-bar **Update**, and a completion restart dialog (with an option to enable Auto-update); optional local OmniParser, workflow/recipe/task-note management, and opt-in multi-client MCP guidance |
+| **Updates & Advanced** | Auto-check for updates (On) · Auto-update (Off) · Local icon detection (Off) · Task notes · View notes and workflows · Configure other AI clients | Direct npm update checks, one-click title-bar **Update**, and a completion restart dialog (with an option to enable Auto-update); optional local OmniParser, workflow/recipe/task-note management, and searchable A–Z multi-client MCP guidance across 22+ clients (`#230`) |
 
 #### 5.2 Stopping, handoffs, and safety restrictions
 
@@ -288,7 +289,7 @@ Pass `browserTab` to use the same tools on web pages. **Routing order:** your co
 #### 8.1 Troubleshooting
 
 - **Plugin or update not taking effect?** Right-click the tray icon → **Quit**, then reopen DSH Desktop. For standalone clients, run `npm install -g dsh-computer-use-win@latest` and restart your client(s).
-- **How does this work with DSH `0.3.0-rc.3+` built-in Computer Use? Why are tools missing in Chat mode?** Each chat uses **either** **CUWin Plugin** or **DSH Official** (mutually exclusive—choose one). Click the composer switch beside the message box to switch at any time; the inactive engine's tools and prompts are hidden automatically without editing official settings. Also note that DSH `0.3.0-rc.3`'s built-in **Chat** preset allows web search only—switch to a standard/agent mode to use Computer Use.
+- **How does this work with DSH `0.3.0-rc.3+` / `0.3.0-rc.4` built-in Computer Use? Why are tools missing in Chat mode?** Each chat uses **either** **CUWin Plugin** or **DSH Official** (mutually exclusive—choose one). Click the composer switch beside the message box to switch at any time; the inactive engine's tools and prompts are hidden automatically without editing official settings. Also note that DSH `0.3.0`'s (`0.3.0-rc.3` / `0.3.0-rc.4`) built-in **Chat** preset allows web search only—switch to a standard/agent mode to use Computer Use.
 - **Extension not connecting?** Click **Service status → Show details** in Settings, run `/wincu doctor` (Connection diagnostics) in chat, or run `wcu-settings doctor` (local Environment check) / `wcu-install doctor` (client config check) in a terminal: `v0.7.1` fixes same-user `EACCES` pipe denials when an elevated primary server meets a standard-privilege browser extension host (`#187`); if `PIPE_ACCESS_DENIED` persists, follow Layer 2 guidance and restart the browser and client under the same standard user account. Unlock a locked connection from the extension popup; click **Reconnect now** if disconnected; register custom/portable browser paths in Settings.
 - **Data folder not a "private NTFS folder" (`[WCU-ACL]`, [#180](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/180) / [#208](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/208) / [#219](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/219)) or WSL2 setup?** Expand for commands:
 
@@ -357,11 +358,12 @@ MIT License. Derived from [cgissing/windows-computer-use](https://github.com/cgi
 </table>
 
 <details>
-<summary><b><code>v0.7.1</code> 更新</b>：新增 Firefox 142+ 扩展 <code>0.2.0</code> · 输入框按钮可隐藏 &amp; 新对话记住上次 · 修复提权管道连接（<a href="CHANGELOG.md">完整更新日志</a>）</summary>
+<summary><b><code>v0.7.2</code> 更新</b>：适配 DSH <code>0.3.0-rc.4</code> 与原生控件 · NTFS ACL 诊断与受控修复 · A–Z 客户端搜索与设置加固（<a href="CHANGELOG.md">完整更新日志</a>）</summary>
 
-- **Firefox 142+ 扩展 `0.2.0`**（[#186](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/186)）：新增 MV3 Firefox 扩展与原生消息宿主注册，支持三档权限、30 分钟同源授权与侧栏控制（已上架 [Firefox 附加组件商店](https://addons.mozilla.org/zh-CN/firefox/addon/computer-use-win/)，离线包见 [GitHub Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases)）
-- **设置页与输入框入口**（[#190](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/190)、[#191](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/191)）：输入框旁操控按钮可一键隐藏与恢复；「新对话默认」默认改为「记住上次」并一次性迁移旧配置；顶部常驻 **服务状态** 状态条，标题栏提供一键 **更新** 与完成重启弹窗（可顺手开启自动更新）
-- **提权管道连接修复**（[#187](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/187)、[#188](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/188)）：管理员权限启动主服务时仅为当前用户追加最小管道读写权限，修复非提权浏览器扩展宿主 `EACCES` 拒连，连接诊断第 2 层支持权限排查提示
+- **DSH `0.3.0-rc.4` 与原生设置体验**（[#199](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/199)、[#205](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/205)、[#229](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/229)、[#233](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/233)）：适配 DSH `0.3.0-rc.4`，采用 DSH 原生控件与分段式「默认操控引擎」切换、统一「始终关闭」文案，支持标题栏一键 **更新**、连接诊断缓存即时刷新与 `EXT_NOT_INSTALLED` 预警，并新增可选「忽略模拟 Esc」（[#201](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/201)）
+- **NTFS ACL 诊断与受控修复**（[#208](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/208)、[#219](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/219)）：首次自建数据目录原子设置私有受保护 DACL；已有目录绝不静默修改，连接诊断第 2 层与 `wcu-settings web` 展示脱敏详情并提供需二次确认的 **重设数据目录权限**（仅收紧 CUWin 自身目录）
+- **浏览器修复、A–Z 客户端搜索与独立 Web 设置加固**（[#195](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/195)、[#197](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/197)、[#228](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/228)、[#230](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/230)）：修复 Chrome++ `version-<arch>.dll` 检测与 Brave 原生宿主注册；「配置其他 AI 客户端」新增可搜索 A–Z 全部 22 款客户端选择器；独立 `wcu-settings web` 新增损坏配置安全恢复、DOM 有效值同步、整数校验与所有者 ACL 门禁
+- **随包 Chromium 扩展操作记录仪表盘**（[#189](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/189)）：随包 Chromium（Chrome / Edge）扩展新增默认关闭的本地操作记录与双脱敏仪表盘（注：商店版扩展仍为 `0.2.0`，随各商店审核独立更新）
 
 </details>
 
@@ -394,7 +396,7 @@ MIT License. Derived from [cgissing/windows-computer-use](https://github.com/cgi
 3. **安装浏览器连接扩展 `0.2.0`（推荐）**：从 [Edge 加载项商店](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN)、[Chrome 应用商店](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN) 或 [Firefox 附加组件商店](https://addons.mozilla.org/zh-CN/firefox/addon/computer-use-win/)（Firefox 142+）安装 **Computer Use Win 浏览器连接扩展**。未连接本地浏览器时自动使用 **DSH 专用浏览器**。
 4. **确认服务状态**：打开 **设置 → 电脑操控**，查看顶部 **服务状态**（可点 **展开详情** 查看 4 项连接诊断，或在对话输入 `/wincu doctor` 运行连接诊断）。
 
-> **DSH `0.3.0-rc.3+` 引擎二选一说明**：DSH `0.3.0-rc.3` 起默认启用官方内置电脑操控。单次对话中 **CUWin 插件** 与 **DSH 官方** **二选一互斥**，不同时运行。输入框旁按钮支持一键切换 **CUWin 插件**（含桌面/浏览器独立开关）与 **DSH 官方**，并支持隐藏按钮（**隐藏输入框按钮…**，可在 **设置 → 电脑操控 → 总开关 → 在对话中显示操控按钮** 恢复）；**新对话默认** 为 **记住上次**（自动延续上次的操控状态和引擎），切至任一引擎时自动隐藏另一引擎的工具与提示词，不修改官方配置。
+> **DSH `0.3.0-rc.3+`（已适配 `0.3.0-rc.4`）引擎二选一说明**：DSH `0.3.0-rc.3` 起默认启用官方内置电脑操控。单次对话中 **CUWin 插件** 与 **DSH 官方** **二选一互斥**，不同时运行。输入框旁按钮支持一键切换 **CUWin 插件**（含桌面/浏览器独立开关）与 **DSH 官方**，并支持隐藏按钮（**隐藏输入框按钮…**，可在 **设置 → 电脑操控 → 总开关 → 在对话中显示操控按钮** 恢复）；**新对话默认** 为 **记住上次**（自动延续上次的操控状态和引擎），切至任一引擎时自动隐藏另一引擎的工具与提示词，不修改官方配置。
 
 #### 1.2 升级
 
@@ -447,7 +449,7 @@ wcu-settings check-update
 ```
 
 - **独立模式停止与恢复（[#179](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/179)）**：浮窗仅显示白名单动作名与活跃调用数；点击「停止本实例」或按 `Pause` 仅停止当前实例（物理 `Esc` 仍作用于全局），停止后需执行 `wcu-settings resume --harness <id> --pid <PID>` 或重启该实例。
-- **与 DSH `0.3.0-rc.3` 官方内置 Computer Use 二选一互斥（[#168](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/168)、[#190](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/190)）**：单次对话中 **CUWin 插件** 与 **DSH 官方** **二选一互斥**，不同时生效。输入框旁为单按钮操控菜单（可在菜单内点击「隐藏输入框按钮…」隐藏，在 **设置 → 电脑操控 → 总开关 → 在对话中显示操控按钮** 恢复），**新对话默认** 沿用 **记住上次** 的操控状态和引擎：选 **CUWin 插件** 时自动隐藏官方 `cua_run_code`/`cua` 与约 16.5 KB 提示词并支持独立开关桌面/浏览器；切至 **DSH 官方** 时暂停并隐藏全部 CUWin 工具、提示词与经验召回，记住原 CUWin 组合并在切回时恢复（不静默提权，官方服务未开时明确提示「未生效」而不回落至 CUWin）。底层通过 `tools.guard` 与在途任务锁（`WCU_ENGINE_BUSY`）防跨引擎并发冲突，不修改官方配置。
+- **与 DSH `0.3.0-rc.3+` / `0.3.0-rc.4` 官方内置 Computer Use 二选一互斥（[#168](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/168)、[#190](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/190)、[#229](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/229)、[#233](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/233)）**：单次对话中 **CUWin 插件** 与 **DSH 官方** **二选一互斥**，不同时生效。输入框旁为单按钮操控菜单（可在菜单内点击「隐藏输入框按钮…」隐藏，在 **设置 → 电脑操控 → 总开关 → 在对话中显示操控按钮** 恢复），**新对话默认** 沿用 **记住上次** 的操控状态和引擎：选 **CUWin 插件** 时自动隐藏官方 `cua_run_code`/`cua` 与约 16.5 KB 提示词并支持独立开关桌面/浏览器；切至 **DSH 官方** 时暂停并隐藏全部 CUWin 工具、提示词与经验召回，记住原 CUWin 组合并在切回时恢复（不静默提权，官方服务未开时明确提示「未生效」而不回落至 CUWin）。底层通过 `tools.guard` 与在途任务锁（`WCU_ENGINE_BUSY`）防跨引擎并发冲突，不修改官方配置。
 
 </details>
 
@@ -502,9 +504,9 @@ wcu-settings check-update
 
 ### 3. 核心能力一览
 
-| 类别 | 说明（`v0.7.1`） |
+| 类别 | 说明（`v0.7.2`） |
 |---|---|
-| 多客户端与 DSH `0.3.0` | 原生 DSH 插件（支持与 DSH `0.3.0-rc.3` 官方内置操控按对话**二选一互斥切换**，按钮可隐藏，默认记住上次，`#168`/`#190`）+ 单包内置按需 `wcu-install`（内置 22 款配置，支持任意 MCP 客户端）、本机 Web 设置页与扩展自动连接 |
+| 多客户端与 DSH `0.3.0` | 原生 DSH 插件（已适配 DSH `0.3.0-rc.4`，支持与官方内置操控按对话**二选一互斥切换**、分段式默认操控引擎，按钮可隐藏，默认记住上次，`#168`/`#190`/`#229`/`#233`）+ 单包内置按需 `wcu-install`（内置 22 款可搜索 A–Z 配置，支持任意 MCP 客户端，`#230`）、本机 Web 设置页（`#228`）与扩展自动连接 |
 | 桌面与浏览器协同 | `$artifact:` 文件桥（SHA-256 / TOCTOU 校验，拒绝 45 类可执行/宏后缀）、双向 `$snippet:` 数据传递、`print_to_pdf`、原生系统弹窗焦点互斥锁与跨端乒乓熔断 |
 | 浏览器与扩展 `0.2.0` | 支持 Edge / Chrome / Firefox 142+ 扩展 `0.2.0`：三档权限与同源会话授权、侧栏管控、富文本与现代组件操作、`batch.collectObservations` 只读多步采集、多对话标签页并发与任务级借用最多 20 个标签；未连扩展时回退 **DSH 专用浏览器**（含实验性 Firefox WebDriver BiDi） |
 | 桌面、视觉与压缩 | UIA 紧凑大纲 + 静态外框/`@repeat(N)` 折叠、Raw BGRA WinRT OCR、Set-of-Mark `[1]..[60]`、**像素坐标标尺网格 `grid: "coords"`（`#165`）**、WPS / Office / 资源管理器结构化摘录与可选本机 OmniParser |
@@ -540,11 +542,11 @@ wcu-settings check-update
 | 区域 / 卡片 | 核心选项（默认值） | 作用 |
 |---|---|---|
 | **顶部栏** | 无边框可折叠 Star / Issue 引导行 · 简洁标题行 · 服务状态（展开详情 / 刷新）· `Ctrl+Shift+K` · 一键更新 | 常驻服务状态语义圆点 + 展开 4 项连接诊断（桌面服务与权限 / 扩展本地连接 / 浏览器扩展连接 / 标签页状态）+ WSL2 诊断 + 复制排障摘要 |
-| **总开关** | 桌面操控（开）· 浏览器操控（开）· 在对话中显示操控按钮（开）· 新对话默认（记住上次） | 2×2 对称排布；开启浏览器操控默认优先走浏览器通道（必要时回退桌面），关闭后仅用已开启的桌面操控；支持隐藏输入框按钮与按对话 **CUWin 插件 / DSH 官方** 二选一互斥切换（共存时显示默认操控引擎）；常驻 `/wincu` 本地命令 |
+| **总开关** | 桌面操控（开）· 浏览器操控（开）· 在对话中显示操控按钮（开）· 新对话默认（记住上次） | 2×2 对称排布；开启浏览器操控默认优先走浏览器通道（必要时回退桌面），关闭后仅用已开启的桌面操控；支持隐藏输入框按钮与按对话 **CUWin 插件 / DSH 官方** 二选一互斥切换（共存时显示分段式 **默认操控引擎** 切换，`#233`）；常驻 `/wincu` 本地命令 |
 | **工作方式与工具** | 桌面模式（少打扰）· 工具加载（全部） | 桌面模式支持少打扰 / 前台操作 / 虚拟机（Hyper-V、WSB、VirtualBox 7.2+、WinRM）；工具加载支持全部 / 常用 / 按需加载 / 自定义 |
 | **网页与浏览器** | 浏览器连接扩展 `0.2.0`（开，推荐）· 远程调试连接（关）· 显示专用浏览器窗口（开）· 保留登录（关） | 分别为 Edge / Chrome / Firefox 提供扩展连接引导；**DSH 专用浏览器**支持 Chrome / Edge / Firefox（实验）/ Chrome++ 等自定义路径及指定网站登录隔离 |
 | **接管提示与停止** | 边缘与提示条 / 鼠标高亮 / 缩小窗口 / 进度浮窗（均开）· 任务期间防止睡眠（关） | 支持预览、调整浮窗、锁定浮窗、自定义停止快捷键、原文 / AI 摘要与任务期间防止睡眠（仅阻止系统睡眠，允许息屏） |
-| **更新与高级** | 自动检查更新（开）· 自动更新（关）· 本机识别图标（关）· 操作经验 · 查看经验与工作流 · 配置其他 AI 客户端 | 检查 npm 更新、标题栏一键更新与完成重启弹窗（可顺手开启自动更新）；按需配置 OmniParser、管理工作流/配方/操作经验，以及按需接入其他 MCP 客户端 |
+| **更新与高级** | 自动检查更新（开）· 自动更新（关）· 本机识别图标（关）· 操作经验 · 查看经验与工作流 · 配置其他 AI 客户端 | 检查 npm 更新、标题栏一键更新与完成重启弹窗（可顺手开启自动更新）；按需配置 OmniParser、管理工作流/配方/操作经验，以及按需通过可搜索 A–Z 选择器接入 22+ 款 MCP 客户端（`#230`） |
 
 #### 5.2 急停、人工交接与安全限制
 
@@ -599,7 +601,7 @@ wcu-settings check-update
 #### 8.1 常见排查
 
 - **安装或升级后未生效？** 右键托盘选 **退出** 后重开 DSH Desktop；独立客户端运行 `npm install -g dsh-computer-use-win@latest` 后重启对应客户端。
-- **DSH `0.3.0-rc.3+` 下和官方内置电脑操控如何选择？聊天模式（Chat）为什么看不到操控工具？** 单次对话中 **CUWin 插件** 与 **DSH 官方** 需**二选一**，不可同时启用；点击输入框旁的对话操控开关即可一键切换（自动隐藏未选引擎的工具与提示词，不修改官方配置）。另请注意，DSH `0.3.0-rc.3` 内置的「聊天（Chat）」预设仅开放联网搜索工具，使用电脑操控请切换到标准 / 创造等 Agent 模式。
+- **DSH `0.3.0-rc.3+` / `0.3.0-rc.4` 下和官方内置电脑操控如何选择？聊天模式（Chat）为什么看不到操控工具？** 单次对话中 **CUWin 插件** 与 **DSH 官方** 需**二选一**，不可同时启用；点击输入框旁的对话操控开关即可一键切换（自动隐藏未选引擎的工具与提示词，不修改官方配置）。另请注意，DSH `0.3.0`（含 `0.3.0-rc.3` / `0.3.0-rc.4`）内置的「聊天（Chat）」预设仅开放联网搜索工具，使用电脑操控请切换到标准 / 创造等 Agent 模式。
 - **扩展无法连接？** 点设置页顶部 **服务状态 → 展开详情**、在对话运行 `/wincu doctor`（连接诊断），或在终端运行 `wcu-settings doctor`（本机环境检查）/ `wcu-install doctor`（客户端配置检查）：`v0.7.1` 已修复管理员权限主服务与普通权限浏览器扩展宿主的同用户命名管道 `EACCES` 拒连（`#187`），若仍报 `PIPE_ACCESS_DENIED` 可按连接诊断第 2 层提示用同一普通用户账号重开浏览器和客户端；连接已锁定时在扩展弹窗解除锁定；断连点「立即重连」；便携版浏览器需在设置页注册自定义路径。
 - **提示数据目录不是「私有 NTFS 目录」（`[WCU-ACL]`，[#180](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/180) / [#208](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/208) / [#219](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/219)）或 WSL2 配置？** 展开查看命令：
 
