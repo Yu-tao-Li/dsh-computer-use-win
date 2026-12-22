@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { chromiumApplication, chromePlusUserDataDir, isGeckoExecutable } from './browser-detection.mjs';
 import { defaultExtensionPipeName, sharedExtensionDataPath, sharedExtensionDataRoot } from './data-paths.mjs';
 import { makeRedactor } from './redact-core.mjs';
+import { classifyStorageSecurityError } from './acl-hint.mjs';
 import { IN_WSL } from './takeover.mjs';
 
 export const HOST_NAME = 'com.dsh.computer_use';
@@ -976,7 +977,34 @@ export async function installExtensionHost({ pluginRoot, executable = process.ex
     // Pass the unresolved path so check-extension-storage.ps1 inspects the root's own
     // ReparsePoint attribute instead of dereferencing a symlink/junction at paths.base.
     await new Promise((resolve, reject) => execFile(powershell, ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', check, '-Root', path.resolve(paths.base)],
-      { windowsHide: true, timeout: 15000 }, (error, _stdout, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve()));
+      { windowsHide: true, timeout: 15000 }, (error, _stdout, stderr) => {
+        if (!error) return resolve();
+        const rawDetail = String(stderr || '').trim() || error.message;
+        const classified = classifyStorageSecurityError({
+          stderr: String(stderr || ''),
+          message: String(error?.message || ''),
+          code: error?.code,
+          killed: error?.killed,
+          signal: error?.signal,
+        }, { includeRawSid: false });
+        const safeDetail = classified.kind === 'check_failed'
+          ? `[WCU-STORAGE-CHECK:${classified.category.toUpperCase()}] Storage security verification did not complete (${classified.errorCode}).`
+          : rawDetail;
+        const err = new Error(safeDetail);
+        if (classified.kind === 'reparse_point') {
+          err.code = 'ELOOP';
+          err.nativeHostIssue = 'reparse-point';
+          if (classified.ruleHint) err.aclRuleHint = classified.ruleHint;
+        } else if (classified.kind === 'acl_violation') {
+          err.code = 'STORAGE_ACL_DENIED';
+          err.nativeHostIssue = 'acl-failed';
+          if (classified.ruleHint) err.aclRuleHint = classified.ruleHint;
+        } else {
+          err.code = classified.errorCode;
+          err.nativeHostIssue = 'acl-check-failed';
+        }
+        reject(err);
+      }));
   }
   assertNoAncestorReparsePoints(paths.host, 'browser host directory');
   await mkdir(paths.host, { recursive: true });

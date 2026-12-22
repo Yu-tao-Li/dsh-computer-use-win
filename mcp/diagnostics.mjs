@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { SETTINGS_SCHEMA, STOP_SHORTCUT_PATTERN } from './settings-schema.mjs';
 import { SENSITIVE_FIELD, describeArgs, makeRedactor } from './redact-core.mjs';
-import { parseSanitizedAclRuleHint, sanitizeAclRuleHint } from './acl-hint.mjs';
+import { STORAGE_CHECK_ERROR_CODES, parseSanitizedAclRuleHint, sanitizeAclRuleHint } from './acl-hint.mjs';
 
 export { describeArgs, makeRedactor, parseSanitizedAclRuleHint, sanitizeAclRuleHint };
 
@@ -40,6 +40,7 @@ const EXT_ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
 const EXT_ERROR_CODES = new Set([
   'EACCES', 'EPERM', 'ENOENT', 'EISDIR', 'EBUSY', 'EPIPE',
   'ECONNRESET', 'ETIMEDOUT', 'EADDRINUSE', 'EINVAL', 'EIO', 'EOF',
+  ...STORAGE_CHECK_ERROR_CODES,
 ]);
 const EXT_VERSION = /^\d+(?:\.\d+){0,3}$/;
 const EXT_BROWSERS = new Set(['chrome', 'edge', 'brave', 'chromium']);
@@ -54,11 +55,11 @@ const EXT_HOST_REASONS = new Set([
 ]);
 const EXT_LISTENER_STATES = new Set(['starting', 'listening', 'connected', 'retrying', 'error']);
 const EXT_LISTENER_ROLES = new Set(['primary', 'secondary']);
-const EXT_LISTENER_REASONS = new Set(['storage_untrusted']);
+const EXT_LISTENER_REASONS = new Set(['storage_untrusted', 'storage_reparse_point', 'storage_check_failed']);
 const EXT_PIPE_ACL_STATUSES = new Set(['updated', 'already_allowed', 'already_standard', 'degraded']);
 const EXT_PIPE_ACL_CODE_RE = /^[a-z_]+(?::\d{1,5})?$/;
 const EXT_HANDSHAKE_REASONS = new Set(['hello_timeout', 'hello_invalid', 'secret_unreadable', 'auth_denied', 'policy_unsupported']);
-const EXT_NATIVE_HOST_ISSUES = new Set(['policy-blocked', 'launch-failed', 'acl-failed', 'reparse-point']);
+const EXT_NATIVE_HOST_ISSUES = new Set(['policy-blocked', 'launch-failed', 'acl-failed', 'reparse-point', 'acl-check-failed']);
 export const DESKTOP_VERSION_PATTERN = /^\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const stripControl = text => String(text ?? '').replace(/\x1b(?:\[[0-9;?]*[ -/]*[@-~])?/g, '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
 
@@ -361,7 +362,7 @@ export function sanitizeBrowserExtensionDiagnostics(raw) {
     if (typeof raw.listener.pipeAclCode === 'string' && EXT_PIPE_ACL_CODE_RE.test(raw.listener.pipeAclCode)) listener.pipeAclCode = raw.listener.pipeAclCode;
     if (typeof raw.listener.serverElevated === 'boolean') listener.serverElevated = raw.listener.serverElevated;
     if (typeof raw.listener.at === 'string' && EXT_ISO_TIME.test(raw.listener.at)) listener.at = raw.listener.at;
-    if (listener.reason === 'storage_untrusted') {
+    if (listener.reason === 'storage_untrusted' || listener.reason === 'storage_reparse_point') {
       const listenerHint = sanitizeAclRuleHint(raw.listener.aclRuleHint, { includeRawSid: false })
         ?? parseSanitizedAclRuleHint(raw.listener.message, { includeRawSid: false });
       if (listenerHint) listener.aclRuleHint = listenerHint;

@@ -1256,9 +1256,9 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
       assert.equal(toggleBtn.getAttribute('aria-expanded'), 'true');
     }
 
-    // 7E. Issue #219 red-team fixes:
+    // 7E. Issue #219 red-team fixes + PR #225 precheck separation:
     //   - checkStorageAcl timeout/generic error -> STORAGE_ACL_CHECK_FAILED (never fake-green ok:true), rendered as warn
-    //   - non-reparse inspectRootAcl failure -> STORAGE_ACL_DENIED (never STORAGE_REPARSE_POINT_DENIED)
+    //   - non-reparse lstat-only inspectRootAcl failure (acl_unreadable) -> STORAGE_ACL_CHECK_FAILED (never STORAGE_REPARSE_POINT_DENIED, never false STORAGE_ACL_DENIED)
     //   - owner principal & unresolvedSid note in describeDoctorCheck
     const timeoutDoc = runStandaloneDoctor({
       env: testEnv,
@@ -1283,7 +1283,7 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
         ok: false,
         status: 'error',
         healthy: false,
-        code: 'STORAGE_ACL_DENIED',
+        code: 'STORAGE_ACL_CHECK_FAILED',
         reparsePoint: false,
         unresolvedRootReparsePoint: false,
         reparseTargets: [],
@@ -1292,7 +1292,7 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
     });
     const nonReparseCheck = nonReparseDoc.checks.find(c => c.id === 'shared_extension_host');
     assert.equal(nonReparseCheck.ok, false);
-    assert.equal(nonReparseCheck.code, 'STORAGE_ACL_DENIED', 'Non-reparse lstat error must NOT report STORAGE_REPARSE_POINT_DENIED');
+    assert.equal(nonReparseCheck.code, 'STORAGE_ACL_CHECK_FAILED', 'Non-reparse lstat unreadable error must report STORAGE_ACL_CHECK_FAILED (never STORAGE_REPARSE_POINT_DENIED or unconfirmed STORAGE_ACL_DENIED)');
     assert.equal(nonReparseCheck.ruleHint, undefined, 'Non-reparse lstat error must NOT fabricate reparse_point ruleHint');
 
     // Render timeout (warn), owner principal, and unresolvedSid hint in UI

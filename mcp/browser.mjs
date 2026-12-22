@@ -17,6 +17,7 @@ import {chromePlusLaunchArgs, isGeckoExecutable} from './browser-detection.mjs';
 export {isGeckoExecutable} from './browser-detection.mjs';
 import {profileLock} from './browser-profile-lock.mjs';
 import {pluginDataRoot} from './data-paths.mjs';
+import {classifyStorageSecurityError} from './acl-hint.mjs';
 import { linuxPath } from './takeover.mjs';
 import { assertBrowserUrl, assertUpload, canonicalizeBrowserUrl, canonicalFileUrl, isBlockedRuntimeRequestUrl, sanitizePublicDownloadUrl, browserChildEnv as browserEnv } from './policy.mjs';
 // Browser lane: Chromium pages over the Chrome DevTools Protocol (CDP).
@@ -9636,10 +9637,13 @@ function parseExtensionCaps(extension = {}) {
 }
 
 export class BrowserLane {
-  constructor({ env = process.env, wsl, enableBrokerMux, hostIdentity } = {}) {
+  constructor({ env = process.env, wsl, enableBrokerMux, hostIdentity, storageCheckScript, storageCheckTimeoutMs } = {}) {
     this.frames=new BrowserFrames(this);
     this.env = env;
     this.hostIdentity = hostIdentity ?? null;
+    this._storageCheckScript = typeof storageCheckScript === 'string' && storageCheckScript ? storageCheckScript : null;
+    this._storageCheckTimeoutMs = Number.isFinite(storageCheckTimeoutMs) && storageCheckTimeoutMs > 0 ? storageCheckTimeoutMs : 10000;
+    this._storageCheckChild = null;
     this.wslOpts = { env, ...(wsl && typeof wsl === 'object' ? wsl : {}) };
     this.enableBrokerMux = enableBrokerMux !== undefined ? Boolean(enableBrokerMux) : env.WCU_EXTENSION_BROKER_MUX !== '0';
     this.inWsl = fastIsWslEnv(this.wslOpts);
@@ -10701,22 +10705,38 @@ export class BrowserLane {
     this.extensionStateChanged();
     const storageRootToVerify = this.env.WCU_BROWSER_EXTENSION_STORAGE_ROOT;
     if (storageRootToVerify && process.platform === 'win32') {
-      const checkScript = fileURLToPath(new URL('../scripts/check-extension-storage.ps1', import.meta.url));
+      const checkScript = this._storageCheckScript || fileURLToPath(new URL('../scripts/check-extension-storage.ps1', import.meta.url));
       const psExe = path.win32.join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
       const aclCheck = await new Promise(resolve => {
-        execFile(psExe, ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', checkScript, '-Root', path.resolve(storageRootToVerify)],
-          { windowsHide: true, timeout: 10000 }, (error, _stdout, stderr) => {
-            if (!error) return resolve({ ok: true, message: '' });
-            const rawErr = String(stderr || '').trim().split(/\r?\n/)[0]?.trim() || '';
-            resolve({ ok: false, message: rawErr.slice(0, 280) });
+        if (this._closing) return resolve({ ok: false, cancelled: true });
+        let child = null;
+        child = execFile(psExe, ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', checkScript, '-Root', path.resolve(storageRootToVerify)],
+          { windowsHide: true, timeout: this._storageCheckTimeoutMs }, (error, _stdout, stderr) => {
+            if (this._storageCheckChild === child) this._storageCheckChild = null;
+            if (this._closing) return resolve({ ok: false, cancelled: true });
+            if (!error) return resolve({ ok: true });
+            const classified = classifyStorageSecurityError({
+              stderr: String(stderr || ''),
+              message: String(error?.message || ''),
+              code: error?.code,
+              killed: error?.killed,
+              signal: error?.signal,
+            }, { includeRawSid: true });
+            resolve({ ok: false, classified });
           });
+        this._storageCheckChild = child;
       });
-      if (this._closing) return;
+      if (this._closing || aclCheck.cancelled) return;
       if (!aclCheck.ok) {
+        const classified = aclCheck.classified || { kind: 'check_failed', errorCode: 'WCU_STORAGE_CHECK_ERROR', ruleHint: null };
+        const reason = classified.kind === 'acl_violation'
+          ? 'storage_untrusted'
+          : (classified.kind === 'reparse_point' ? 'storage_reparse_point' : 'storage_check_failed');
         this.extensionListener = {
           state: 'error',
-          reason: 'storage_untrusted',
-          ...(aclCheck.message ? { message: aclCheck.message } : {}),
+          reason,
+          errorCode: classified.errorCode,
+          ...(classified.ruleHint ? { aclRuleHint: classified.ruleHint } : {}),
           at: new Date().toISOString(),
         };
         this.extensionStateChanged();
@@ -12026,6 +12046,10 @@ export class BrowserLane {
 
   close() {
     this._closing = true;
+    if (this._storageCheckChild && this._storageCheckChild.exitCode === null && !this._storageCheckChild.killed) {
+      try { this._storageCheckChild.kill(); } catch { }
+    }
+    this._storageCheckChild = null;
     for (const tabKey of [...this.recordingCleanups.keys()]) void this.runRecordingCleanups(tabKey);
     for (const request of this.attachRequests) request.cancelled = true;
     this.extensionServer?.close();

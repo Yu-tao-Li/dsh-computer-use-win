@@ -318,6 +318,7 @@ const suites = [
   ['v7-tierA-single-pkg-isolation', process.execPath, ['test/v7-tierA-single-pkg-isolation.mjs']],
   ['v7-tierA-settings-cli-web', process.execPath, ['test/v7-tierA-settings-cli-web.mjs']],
   ['v7-tierA-multi-harness-extension', process.execPath, ['test/v7-tierA-multi-harness-extension.mjs']],
+  ['storage-acl-toctou-and-classification', process.execPath, ['test/storage-acl-toctou-and-classification.mjs']],
   ['usage-history', process.execPath, ['test/usage-history.mjs']]
 ];
 const results = [];

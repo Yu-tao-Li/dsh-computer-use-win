@@ -2,6 +2,7 @@
 # Verify the folder before writing executable host files or a native pipe secret.
 param([Parameter(Mandatory)][string]$Root)
 $ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 try { $trusted = @($identity.User.Value, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-3-4') }
 finally { $identity.Dispose() }
@@ -17,6 +18,34 @@ function Fail-StorageCheck {
   # Write directly to stderr so PowerShell 5.1 does not hard-wrap long SIDs at 120 columns.
   [Console]::Error.WriteLine($Message)
   exit 1
+}
+
+function Test-VanishedEntryException {
+  param([System.Exception]$Exception)
+  $cur = $Exception
+  while ($null -ne $cur) {
+    if (
+      ($cur -is [System.IO.FileNotFoundException]) -or
+      ($cur -is [System.IO.DirectoryNotFoundException]) -or
+      ($cur -is [System.Management.Automation.ItemNotFoundException])
+    ) {
+      return $true
+    }
+    $cur = $cur.InnerException
+  }
+  return $false
+}
+
+function Test-AccessDeniedException {
+  param([System.Exception]$Exception)
+  $cur = $Exception
+  while ($null -ne $cur) {
+    if ($cur -is [System.UnauthorizedAccessException]) {
+      return $true
+    }
+    $cur = $cur.InnerException
+  }
+  return $false
 }
 
 function Get-ItemNoFollow {
@@ -105,16 +134,57 @@ function Format-UntrustedSid {
   }
 }
 
-function Assert-EntryAclAndReparse {
-  param([IO.FileSystemInfo]$Entry, [string]$Label)
-  if (($Entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-    Fail-StorageCheck "Use a private NTFS folder for DSH data. Reparse point is not allowed on $Label. See README [WCU-ACL]."
+function Test-InvalidOperationException {
+  param([System.Exception]$Exception)
+  $cur = $Exception
+  while ($null -ne $cur) {
+    if ($cur -is [System.InvalidOperationException]) {
+      return $true
+    }
+    $cur = $cur.InnerException
   }
-  $acl = if ($PSVersionTable.PSEdition -eq 'Core') { [IO.FileSystemAclExtensions]::GetAccessControl($Entry) } else { $Entry.GetAccessControl() }
+  return $false
+}
+
+function Assert-EntryAclAndReparse {
+  param(
+    [IO.FileSystemInfo]$Entry,
+    [string]$Label,
+    [switch]$AllowVanishedRetry
+  )
+  if (($Entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+    Fail-StorageCheck "[WCU-STORAGE-CHECK:REPARSE_POINT] Use a private NTFS folder for DSH data. Reparse point is not allowed on $Label. See README [WCU-ACL]."
+  }
+  try {
+    $acl = if ($PSVersionTable.PSEdition -eq 'Core') { [IO.FileSystemAclExtensions]::GetAccessControl($Entry) } else { $Entry.GetAccessControl() }
+  } catch {
+    if (Test-VanishedEntryException -Exception $_.Exception) {
+      if ($AllowVanishedRetry) { return $false }
+      Fail-StorageCheck '[WCU-STORAGE-CHECK:ROOT_VANISHED] Storage root disappeared during security verification.'
+    }
+    if (Test-AccessDeniedException -Exception $_.Exception) {
+      Fail-StorageCheck '[WCU-STORAGE-CHECK:ACCESS_DENIED] Storage security verification could not read folder permissions.'
+    }
+    # .NET Framework 4.8 (Windows PowerShell 5.1) surfaces Win32 ERROR_PATH_NOT_FOUND (3)
+    # from GetNamedSecurityInfoW as InvalidOperationException when an entry's parent folder
+    # disappears between Get-ChildItem and GetAccessControl().
+    if (Test-InvalidOperationException -Exception $_.Exception) {
+      if ($script:rootObserved -and ($null -eq (Get-ItemNoFollow -LiteralPath $rootPath))) {
+        Fail-StorageCheck '[WCU-STORAGE-CHECK:ROOT_VANISHED] Storage root disappeared during security verification.'
+      }
+      if ($AllowVanishedRetry) {
+        $entryParent = Split-Path -Parent $Entry.FullName
+        if (($null -eq (Get-ItemNoFollow -LiteralPath $Entry.FullName)) -and ($null -eq (Get-ItemNoFollow -LiteralPath $entryParent))) {
+          return $false
+        }
+      }
+    }
+    throw
+  }
   $ownerSid = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
   if ($ownerSid -notin $trusted) {
     $ownerDesc = Format-UntrustedSid -SidValue $ownerSid
-    Fail-StorageCheck "The plugin data folder must be owned by your account or local administrators. Check owner on $Label ($ownerDesc). See README [WCU-ACL]."
+    Fail-StorageCheck "[WCU-STORAGE-CHECK:ACL_OWNER] The plugin data folder must be owned by your account or local administrators. Check owner on $Label ($ownerDesc). See README [WCU-ACL]."
   }
   foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
     $ruleMask = [uint32]([int64][int]$rule.FileSystemRights -band 0xFFFFFFFFL)
@@ -122,9 +192,10 @@ function Assert-EntryAclAndReparse {
     if ($rule.AccessControlType -eq 'Allow' -and (($ruleMask -band $rightsMask) -ne 0) -and $sidValue -notin $trusted) {
       $source = if ($rule.IsInherited) { 'inherited' } else { 'explicit' }
       $sidDesc = Format-UntrustedSid -SidValue $sidValue
-      Fail-StorageCheck "Use a private NTFS folder for DSH data. Check $source Allow rule on $Label for $sidDesc ($($rule.FileSystemRights)). See README [WCU-ACL]."
+      Fail-StorageCheck "[WCU-STORAGE-CHECK:ACL_ALLOW_RULE] Use a private NTFS folder for DSH data. Check $source Allow rule on $Label for $sidDesc ($($rule.FileSystemRights)). See README [WCU-ACL]."
     }
   }
+  return $true
 }
 
 # Walk EVERY existing ancestor of $rootPath top-down from volume root BEFORE
@@ -139,56 +210,108 @@ while ($true) {
   $cursor = $parent
 }
 $ancestors.Reverse()
-foreach ($ancestor in $ancestors) {
-  $ancEntry = Get-ItemNoFollow -LiteralPath $ancestor
-  if ($null -eq $ancEntry) { break }
-  if (($ancEntry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-    Fail-StorageCheck "Use a private NTFS folder for DSH data. Reparse point is not allowed on ancestor ($ancestor). See README [WCU-ACL]."
-  }
-  if (-not $ancEntry.PSIsContainer) {
-    Fail-StorageCheck "Use a private NTFS folder for DSH data. Ancestor path must be a directory ($ancestor). See README [WCU-ACL]."
-  }
-}
 
-# Inspect the root directory's own attributes BEFORE traversing any descendants
-# so a symlink/junction at -Root is rejected immediately without dereferencing it.
-$rootEntry = Get-ItemNoFollow -LiteralPath $rootPath
-if ($null -eq $rootEntry) { exit 0 }
-if (($rootEntry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-  Fail-StorageCheck "Use a private NTFS folder for DSH data. Reparse point is not allowed on root. See README [WCU-ACL]."
+function Invoke-AncestorAndRootSecurityCheck {
+  foreach ($ancestor in $ancestors) {
+    $ancEntry = Get-ItemNoFollow -LiteralPath $ancestor
+    if ($null -eq $ancEntry) { break }
+    if (($ancEntry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+      Fail-StorageCheck "[WCU-STORAGE-CHECK:REPARSE_POINT] Use a private NTFS folder for DSH data. Reparse point is not allowed on ancestor ($ancestor). See README [WCU-ACL]."
+    }
+    if (-not $ancEntry.PSIsContainer) {
+      Fail-StorageCheck "[WCU-STORAGE-CHECK:PATH_NOT_DIRECTORY] Use a private NTFS folder for DSH data. Ancestor path must be a directory ($ancestor). See README [WCU-ACL]."
+    }
+  }
+
+  # Inspect the root directory's own attributes BEFORE traversing any descendants
+  # so a symlink/junction at -Root is rejected immediately without dereferencing it.
+  $rootEntry = Get-ItemNoFollow -LiteralPath $rootPath
+  if ($null -eq $rootEntry) {
+    if ($script:rootObserved) {
+      Fail-StorageCheck '[WCU-STORAGE-CHECK:ROOT_VANISHED] Storage root disappeared during security verification.'
+    }
+    return 'missing_initial'
+  }
+  $script:rootObserved = $true
+  if (($rootEntry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+    Fail-StorageCheck '[WCU-STORAGE-CHECK:REPARSE_POINT] Use a private NTFS folder for DSH data. Reparse point is not allowed on root. See README [WCU-ACL].'
+  }
+  if (-not $rootEntry.PSIsContainer) {
+    Fail-StorageCheck '[WCU-STORAGE-CHECK:PATH_NOT_DIRECTORY] Use a private NTFS folder for DSH data. Root path must be a directory. See README [WCU-ACL].'
+  }
+  $null = Assert-EntryAclAndReparse -Entry $rootEntry -Label 'root'
+  return 'ok'
 }
-if (-not $rootEntry.PSIsContainer) {
-  Fail-StorageCheck "Use a private NTFS folder for DSH data. Root path must be a directory. See README [WCU-ACL]."
-}
-Assert-EntryAclAndReparse -Entry $rootEntry -Label 'root'
 
 function Assert-SubtreeSecurity {
   param([string]$DirPath, [string]$BaseLabel)
   $dirEntry = Get-ItemNoFollow -LiteralPath $DirPath
-  if ($null -eq $dirEntry) { return }
-  Assert-EntryAclAndReparse -Entry $dirEntry -Label $BaseLabel
+  if ($null -eq $dirEntry) { return $true }
+  if (-not (Assert-EntryAclAndReparse -Entry $dirEntry -Label $BaseLabel -AllowVanishedRetry)) {
+    return $false
+  }
   if (-not $dirEntry.PSIsContainer) {
-    Fail-StorageCheck "Use a private NTFS folder for DSH data. Expected directory at $BaseLabel. See README [WCU-ACL]."
+    Fail-StorageCheck "[WCU-STORAGE-CHECK:PATH_NOT_DIRECTORY] Use a private NTFS folder for DSH data. Expected directory at $BaseLabel. See README [WCU-ACL]."
   }
   $queue = New-Object 'System.Collections.Generic.Queue[hashtable]'
   $queue.Enqueue(@{ path = $dirEntry.FullName; label = $BaseLabel })
   while ($queue.Count -gt 0) {
     $curr = $queue.Dequeue()
-    foreach ($child in @(Get-ChildItem -LiteralPath $curr.path -Force -ErrorAction Stop)) {
+    try {
+      $children = @(Get-ChildItem -LiteralPath $curr.path -Force -ErrorAction Stop)
+    } catch {
+      if (Test-VanishedEntryException -Exception $_.Exception) {
+        return $false
+      }
+      if (Test-AccessDeniedException -Exception $_.Exception) {
+        Fail-StorageCheck '[WCU-STORAGE-CHECK:ACCESS_DENIED] Storage security verification could not enumerate folder contents.'
+      }
+      throw
+    }
+    foreach ($child in $children) {
       $childLabel = $curr.label + '\' + $child.Name
-      Assert-EntryAclAndReparse -Entry $child -Label $childLabel
+      if (-not (Assert-EntryAclAndReparse -Entry $child -Label $childLabel -AllowVanishedRetry)) {
+        return $false
+      }
       if ($child.PSIsContainer) {
         $queue.Enqueue(@{ path = $child.FullName; label = $childLabel })
       }
     }
   }
+  return $true
 }
 
 # Recursively validate ALL existing files and subdirectories under browser-host,
 # browser-extension, and browser-extension-firefox (never following reparse points).
-$hostDir = Join-Path $rootPath 'browser-host'
-$extDir = Join-Path $rootPath 'browser-extension'
-$fxExtDir = Join-Path $rootPath 'browser-extension-firefox'
-Assert-SubtreeSecurity -DirPath $hostDir -BaseLabel 'browser-host'
-Assert-SubtreeSecurity -DirPath $extDir -BaseLabel 'browser-extension'
-Assert-SubtreeSecurity -DirPath $fxExtDir -BaseLabel 'browser-extension-firefox'
+# If a descendant vanishes between enumeration and ACL read (for example during an
+# atomic temp-file rename), restart a bounded full-pass scan from ancestors -> root
+# -> all three subtrees rather than skipping the entry or trusting partial state.
+$retryDelaysMs = @(50, 150, 300)
+$script:rootObserved = $false
+try {
+  $hostDir = Join-Path $rootPath 'browser-host'
+  $extDir = Join-Path $rootPath 'browser-extension'
+  $fxExtDir = Join-Path $rootPath 'browser-extension-firefox'
+  for ($attempt = 0; $attempt -le $retryDelaysMs.Length; $attempt++) {
+    $rootStatus = Invoke-AncestorAndRootSecurityCheck
+    if ($rootStatus -eq 'missing_initial') { exit 0 }
+    $passOk = (Assert-SubtreeSecurity -DirPath $hostDir -BaseLabel 'browser-host') `
+      -and (Assert-SubtreeSecurity -DirPath $extDir -BaseLabel 'browser-extension') `
+      -and (Assert-SubtreeSecurity -DirPath $fxExtDir -BaseLabel 'browser-extension-firefox')
+    if ($passOk) {
+      # Re-verify ancestors and observed root before exiting 0 so a root disappearing
+      # after the initial root check and before empty/missing subtree checks cannot exit 0.
+      $null = Invoke-AncestorAndRootSecurityCheck
+      exit 0
+    }
+    if ($attempt -lt $retryDelaysMs.Length) {
+      Start-Sleep -Milliseconds $retryDelaysMs[$attempt]
+    }
+  }
+  Fail-StorageCheck '[WCU-STORAGE-CHECK:CONCURRENT_MODIFICATION] Storage folder changed concurrently during security verification.'
+} catch {
+  if (Test-AccessDeniedException -Exception $_.Exception) {
+    Fail-StorageCheck '[WCU-STORAGE-CHECK:ACCESS_DENIED] Storage security verification could not read folder metadata or permissions.'
+  }
+  Fail-StorageCheck '[WCU-STORAGE-CHECK:SCRIPT_ERROR] Storage security verification did not complete.'
+}

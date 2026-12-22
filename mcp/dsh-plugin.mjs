@@ -12,7 +12,7 @@ import { Readable } from 'node:stream';
 import { DEFAULT_SETTINGS, normalizeSettings, enabledToolsForSettings, toolSelectionKey, repairStaleSettings, vmTargetOf } from './settings.mjs';
 import {createSettingsFields} from './settings-schema.mjs';
 import { chromiumApplication, chromePlusUserDataDir, isGeckoExecutable } from './browser-detection.mjs';
-import { formatAclRuleHintText, parseSanitizedAclRuleHint, sanitizeAclRuleHint } from './acl-hint.mjs';
+import { STORAGE_CHECK_ERROR_CODES, classifyStorageSecurityError, formatAclRuleHintText, parseSanitizedAclRuleHint, sanitizeAclRuleHint } from './acl-hint.mjs';
 import { atomicJson, IN_WSL } from './platform-env.mjs';
 import { PLAN_NUDGE_TEXT, buildDirtyEditReminder, buildWorkingAnchor, installActivity } from './activity.mjs';
 import { systemLocale } from './overlay-strings.mjs';
@@ -2143,7 +2143,7 @@ export function createHostDoctorProbes({
         !inWsl &&
         !connected &&
         !extDiag?.nativeHostIssue &&
-        extDiag?.listener?.reason !== 'storage_untrusted' &&
+        !['storage_untrusted', 'storage_reparse_point', 'storage_check_failed'].includes(extDiag?.listener?.reason) &&
         (runtime.browserExtension.storageRoot || (typeof getExtensionHostState === 'function' && typeof getInstalledBrowsers === 'function')),
       );
       if (shouldVerifyRegistration) {
@@ -4737,7 +4737,7 @@ export async function installExtensionHostWithStampCache({
 // Eliminates shared mutable `force` flags: every `forceSetup()` waits for any
 // in-flight job to settle and then invokes `install(browsers, { force: true })`
 // explicitly, never coalescing with or being downgraded by concurrent `ensure()`.
-const CLASSIFIED_NATIVE_HOST_ISSUES = new Set(['policy-blocked', 'launch-failed', 'acl-failed', 'reparse-point']);
+const CLASSIFIED_NATIVE_HOST_ISSUES = new Set(['policy-blocked', 'launch-failed', 'acl-failed', 'reparse-point', 'acl-check-failed']);
 
 function classifyExtensionSetupError(error) {
   const code = typeof error?.code === 'string' ? error.code : '';
@@ -4752,25 +4752,172 @@ function classifyExtensionSetupError(error) {
       ? (aclRuleHint?.kind === 'reparse_point' ? aclRuleHint : null)
       : (explicit === 'acl-failed'
         ? (aclRuleHint && aclRuleHint.kind !== 'reparse_point' ? aclRuleHint : null)
-        : aclRuleHint);
+        : (explicit === 'acl-check-failed' ? null : aclRuleHint));
     return {
       nativeHostIssue: explicit,
       ...(keepHint ? { aclRuleHint: keepHint } : {}),
     };
   }
-  if (
-    code === 'ELOOP' ||
-    /Refusing symlink or junction\b|Reparse point is not allowed\b|Hard link is not allowed\b|\[WCU-ACL-HARDLINK-DENIED\]|must not be a symlink or junction\b/i.test(msg)
-  ) {
+  const classified = classifyStorageSecurityError({
+    stderr: typeof error?.stderr === 'string' ? error.stderr : '',
+    message: msg,
+    code,
+    killed: error?.killed,
+    signal: error?.signal,
+    aclRuleHint: error?.aclRuleHint,
+  }, { includeRawSid: false });
+  if (classified.kind === 'reparse_point') {
     return {
       nativeHostIssue: 'reparse-point',
-      ...(aclRuleHint?.kind === 'reparse_point' ? { aclRuleHint } : {}),
+      ...(classified.ruleHint?.kind === 'reparse_point' ? { aclRuleHint: classified.ruleHint } : {}),
     };
   }
-  if (/\[WCU-ACL\]|Use a private NTFS folder for DSH data\.|The plugin data folder must be owned by your account or local administrators\./i.test(msg)) {
+  if (classified.kind === 'acl_violation') {
     return {
       nativeHostIssue: 'acl-failed',
-      ...(aclRuleHint && aclRuleHint.kind !== 'reparse_point' ? { aclRuleHint } : {}),
+      ...(classified.ruleHint && classified.ruleHint.kind !== 'reparse_point' ? { aclRuleHint: classified.ruleHint } : {}),
+    };
+  }
+  if (
+    /\[WCU-STORAGE-CHECK:/i.test(msg) ||
+    classified.category === 'path_not_directory' ||
+    classified.category === 'concurrent_modification' ||
+    classified.category === 'root_vanished'
+  ) {
+    return { nativeHostIssue: 'acl-check-failed' };
+  }
+  return null;
+}
+
+function isHealthyExtensionListener(listener) {
+  return Boolean(listener && (listener.state === 'listening' || listener.state === 'connected'));
+}
+
+export function createExtensionListenerRecovery({
+  getStateFile,
+  readState,
+  restartBridge,
+  invalidateCaches,
+  logError: logErr,
+  now = () => Date.now(),
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  preCheckTimeoutMs = 400,
+  waitTimeoutMs = 1500,
+  pollIntervalMs = 100,
+} = {}) {
+  const readSnapshot = () => {
+    const sf = typeof getStateFile === 'function' ? getStateFile() : getStateFile;
+    if (!sf) return { disabled: true };
+    try {
+      const parsed = typeof readState === 'function'
+        ? readState(sf)
+        : JSON.parse(readFileSync(sf, 'utf8'));
+      if (!parsed || typeof parsed !== 'object' || !parsed.listener || typeof parsed.listener !== 'object' || typeof parsed.listener.state !== 'string') {
+        return { disabled: false, ok: false, reason: 'missing_listener', listener: null };
+      }
+      return { disabled: false, ok: true, listener: parsed.listener };
+    } catch (error) {
+      return {
+        disabled: false,
+        ok: false,
+        reason: error?.code === 'ENOENT' ? 'missing' : 'corrupt',
+        listener: null,
+      };
+    }
+  };
+
+  return async () => {
+    let snap = readSnapshot();
+    if (snap.disabled) return { ok: true, skipped: true };
+    if (snap.ok && isHealthyExtensionListener(snap.listener)) {
+      return { ok: true, skipped: true, listenerState: snap.listener.state };
+    }
+
+    const isKnownErrorState = (s) => Boolean(
+      s.ok && (
+        s.listener.state === 'error' ||
+        ['storage_untrusted', 'storage_reparse_point', 'storage_check_failed'].includes(s.listener.reason)
+      ),
+    );
+
+    // Unknown/starting/missing/corrupt listener state is NEVER silently treated as healthy:
+    // recheck briefly in case startup is finishing, then restart and verify a fresh healthy state.
+    if (!isKnownErrorState(snap) && preCheckTimeoutMs > 0) {
+      const preDeadline = now() + preCheckTimeoutMs;
+      while (now() < preDeadline) {
+        await sleep(Math.min(pollIntervalMs, Math.max(1, preDeadline - now())));
+        snap = readSnapshot();
+        if (snap.disabled) return { ok: true, skipped: true };
+        if (snap.ok && isHealthyExtensionListener(snap.listener)) {
+          return { ok: true, skipped: true, listenerState: snap.listener.state };
+        }
+        if (isKnownErrorState(snap)) break;
+      }
+    }
+
+    const prevAtMs = snap.ok && typeof snap.listener?.at === 'string' ? Date.parse(snap.listener.at) : NaN;
+    const restartStartedAt = now();
+    const minFreshAtMs = Number.isFinite(prevAtMs) ? Math.max(restartStartedAt, prevAtMs + 1) : restartStartedAt;
+    try {
+      await restartBridge?.();
+      invalidateCaches?.({ preserveWritable: true });
+    } catch (error) {
+      logErr?.(error);
+      return { ok: false, error: 'BRIDGE_RESTART_FAILED' };
+    }
+
+    const deadline = now() + Math.max(0, waitTimeoutMs);
+    let latestFreshState = null;
+    for (;;) {
+      const cur = readSnapshot();
+      if (cur.disabled) return { ok: true, skipped: true };
+      if (cur.ok && cur.listener) {
+        const curAtMs = typeof cur.listener.at === 'string' ? Date.parse(cur.listener.at) : NaN;
+        if (Number.isFinite(curAtMs) && curAtMs >= minFreshAtMs) {
+          latestFreshState = cur.listener.state;
+          if (isHealthyExtensionListener(cur.listener)) {
+            invalidateCaches?.({ preserveWritable: true });
+            return { ok: true, listenerState: cur.listener.state };
+          }
+          if (cur.listener.state === 'error') {
+            invalidateCaches?.({ preserveWritable: true });
+            return { ok: false, error: 'LISTENER_NOT_RECOVERED', listenerState: 'error' };
+          }
+        }
+      }
+      if (now() >= deadline) break;
+      await sleep(Math.min(pollIntervalMs, Math.max(1, deadline - now())));
+    }
+    invalidateCaches?.({ preserveWritable: true });
+    return { ok: false, error: 'LISTENER_NOT_RECOVERED', listenerState: latestFreshState || 'pending' };
+  };
+}
+
+async function verifyRecoveredListener({ action, onRecovered, setupRes, extraResult, throwMsg, notReadyMsg }) {
+  if (typeof onRecovered !== 'function') return null;
+  let rec = null;
+  try {
+    rec = await onRecovered(setupRes);
+  } catch {
+    return {
+      ok: false,
+      fixed: false,
+      action,
+      error: 'BRIDGE_RECOVERY_FAILED',
+      message: throwMsg.zh,
+      messageEn: throwMsg.en,
+      ...(extraResult !== undefined ? { result: extraResult } : {}),
+    };
+  }
+  if (rec && typeof rec === 'object' && rec.ok === false) {
+    return {
+      ok: false,
+      fixed: false,
+      action,
+      error: typeof rec.error === 'string' && rec.error ? rec.error : 'BRIDGE_RECOVERY_FAILED',
+      message: typeof rec.message === 'string' && rec.message ? rec.message : notReadyMsg.zh,
+      messageEn: typeof rec.messageEn === 'string' && rec.messageEn ? rec.messageEn : notReadyMsg.en,
+      ...(extraResult !== undefined ? { result: extraResult } : {}),
     };
   }
   return null;
@@ -4819,6 +4966,18 @@ export function createRepairNativeHostHandler({
           result: null,
         };
       }
+      if (classified?.nativeHostIssue === 'acl-check-failed') {
+        return {
+          ok: false,
+          fixed: false,
+          action: 'repair_native_host',
+          error: 'STORAGE_ACL_CHECK_FAILED',
+          nativeHostIssue: 'acl-check-failed',
+          message: '扩展存储目录安全检查未完成（可能受到并发文件写入或环境异常打断），尚未确认目录权限异常；请勿急于重设目录权限，可稍后重试修复或重启客户端。',
+          messageEn: 'Extension storage security verification did not complete (possibly interrupted by concurrent file writes); folder permissions were not confirmed invalid. Do not reset folder ACLs yet—retry repair or reopen the client.',
+          result: null,
+        };
+      }
       if (classified?.nativeHostIssue) {
         return {
           ok: false,
@@ -4832,8 +4991,22 @@ export function createRepairNativeHostHandler({
     } finally {
       invalidateDoctorCache?.({ preserveWritable: true });
     }
-    if (!res?.nativeHostIssue && typeof onRecovered === 'function') {
-      try { await onRecovered(res); } catch {}
+    if (!res?.nativeHostIssue) {
+      const recoveryFailure = await verifyRecoveredListener({
+        action: 'repair_native_host',
+        onRecovered,
+        setupRes: res,
+        extraResult: res ?? null,
+        throwMsg: {
+          zh: '本地连接配置已更新，但重启扩展监听失败；请重试或重新打开客户端并核对第 2 项状态。',
+          en: 'Local connection config was updated, but restarting the extension listener failed; retry or reopen the client and verify Step 2.',
+        },
+        notReadyMsg: {
+          zh: '本地连接配置已更新，但扩展监听尚未恢复就绪；请点「刷新」确认第 2 项状态。',
+          en: 'Local connection config was updated, but the extension listener is not ready yet; refresh and confirm Step 2.',
+        },
+      });
+      if (recoveryFailure) return recoveryFailure;
     }
     const fallbackToNodeHost = Boolean(res?.fallbackToNodeHost);
     return {
@@ -4846,7 +5019,7 @@ export function createRepairNativeHostHandler({
   };
 }
 
-function formatResetStorageAclFailure(error) {
+function formatResetStorageAclFailure(error, { resetCompleted = false } = {}) {
   const code = typeof error?.code === 'string' ? error.code : '';
   const classified = classifyExtensionSetupError(error);
   if (code === 'WCU_ACL_RESET_CONFIRMATION_REQUIRED' || code === 'CONFIRMATION_REQUIRED') {
@@ -4877,6 +5050,23 @@ function formatResetStorageAclFailure(error) {
       error: code === 'ELOOP' ? 'ELOOP' : 'STORAGE_REPARSE_POINT_DENIED',
       message: '检测到数据目录或其子项包含符号链接、目录联接或硬链接，出于安全限制已拒绝重设权限；请改用真实私有 NTFS 目录，详见 README [WCU-ACL]。',
       messageEn: 'Refused to reset permissions because the data folder or a child entry is a symlink, junction, or hard link; use a real private NTFS folder per README [WCU-ACL].',
+    };
+  }
+  if (
+    classified?.nativeHostIssue === 'acl-check-failed' ||
+    (STORAGE_CHECK_ERROR_CODES.includes(code) && code !== 'WCU_STORAGE_ACL_DENIED' && code !== 'WCU_STORAGE_REPARSE_POINT')
+  ) {
+    return {
+      ok: false,
+      fixed: false,
+      action: 'reset_storage_acl',
+      error: 'STORAGE_ACL_CHECK_FAILED',
+      message: resetCompleted
+        ? 'CUWin 数据目录权限已重设，但随后的安全复检未完成（可能受到并发文件写入或校验中断影响）；请稍后点击「修复本地连接配置」或点「刷新」确认第 2 项状态。'
+        : '数据目录安全校验未完成，暂未完成权限重设；请稍后重试或检查数据目录状态。',
+      messageEn: resetCompleted
+        ? 'CUWin data folder permissions were reset, but the follow-up security verification did not complete (possibly interrupted by concurrent file writes); retry "Repair local connection config" or refresh to verify Step 2.'
+        : 'Data folder security verification did not complete, so permissions were not reset; retry later or inspect the folder.',
     };
   }
   if (error?.killed || code === 'ETIMEDOUT' || error?.signal === 'SIGTERM') {
@@ -4918,9 +5108,13 @@ function formatResetStorageAclFailure(error) {
     ok: false,
     fixed: false,
     action: 'reset_storage_acl',
-    error: 'ACL_RESET_FAILED',
-    message: '重设 CUWin 数据目录权限失败，未完成桥接注册；请确认当前账户具备权限后按 README [WCU-ACL] 手动核对目录权限。',
-    messageEn: 'Failed to reset CUWin data folder permissions and register the bridge host; verify account permissions and inspect folder ACLs per README [WCU-ACL].',
+    error: resetCompleted ? 'NATIVE_HOST_REPAIR_FAILED' : 'ACL_RESET_FAILED',
+    message: resetCompleted
+      ? '数据目录权限已重设，但重新注册浏览器桥接宿主失败；请重试「修复本地连接配置」或查看诊断详情。'
+      : '重设 CUWin 数据目录权限失败，未完成桥接注册；请确认当前账户具备权限后按 README [WCU-ACL] 手动核对目录权限。',
+    messageEn: resetCompleted
+      ? 'Data folder permissions were reset, but re-registering the browser bridge host failed; retry "Repair local connection config" or inspect diagnostics.'
+      : 'Failed to reset CUWin data folder permissions and register the bridge host; verify account permissions and inspect folder ACLs per README [WCU-ACL].',
   };
 }
 
@@ -4965,13 +5159,15 @@ export function createResetStorageAclHandler({
     }
     const latest = typeof getLatestSettings === 'function' ? getLatestSettings() : {};
     let setupRes = null;
+    let resetCompleted = false;
     try {
       await resetStorageAcl();
+      resetCompleted = true;
       if (typeof setupExtensionHost === 'function') {
         setupRes = await setupExtensionHost(latest, { force: true });
       }
     } catch (error) {
-      return formatResetStorageAclFailure(error);
+      return formatResetStorageAclFailure(error, { resetCompleted });
     } finally {
       invalidateDoctorCache?.({ preserveWritable: true });
     }
@@ -4999,6 +5195,16 @@ export function createResetStorageAclHandler({
           messageEn: hintEn || 'Data folder still failed private NTFS ACL verification after reset; inspect with icacls or use a private NTFS folder per README [WCU-ACL].',
         };
       }
+      if (setupRes.nativeHostIssue === 'acl-check-failed') {
+        return {
+          ok: false,
+          fixed: false,
+          action: 'reset_storage_acl',
+          error: 'STORAGE_ACL_CHECK_FAILED',
+          message: 'CUWin 数据目录权限已重设，但随后的安全复检未完成（可能受到并发文件写入或校验中断影响）；请稍后点击「修复本地连接配置」或点「刷新」确认第 2 项状态。',
+          messageEn: 'CUWin data folder permissions were reset, but the follow-up security verification did not complete (possibly interrupted by concurrent file writes); retry "Repair local connection config" or refresh to verify Step 2.',
+        };
+      }
       return {
         ok: false,
         fixed: false,
@@ -5008,9 +5214,20 @@ export function createResetStorageAclHandler({
         messageEn: 'Data folder permissions were reset, but re-registering the browser bridge host failed; retry repair or inspect diagnostics.',
       };
     }
-    if (typeof onRecovered === 'function') {
-      try { await onRecovered(setupRes); } catch {}
-    }
+    const recoveryFailure = await verifyRecoveredListener({
+      action: 'reset_storage_acl',
+      onRecovered,
+      setupRes,
+      throwMsg: {
+        zh: '数据目录权限已重设并重新注册，但重启扩展监听失败；请点「刷新」或重新打开客户端并核对第 2 项状态。',
+        en: 'Data folder permissions were reset and re-registered, but restarting the extension listener failed; refresh or reopen the client and verify Step 2.',
+      },
+      notReadyMsg: {
+        zh: '数据目录权限已重设并重新注册，但扩展监听尚未恢复就绪；请点「刷新」确认第 2 项状态。',
+        en: 'Data folder permissions were reset and re-registered, but the extension listener is not ready yet; refresh and confirm Step 2.',
+      },
+    });
+    if (recoveryFailure) return recoveryFailure;
     return {
       ok: true,
       fixed: true,
@@ -6969,17 +7186,12 @@ export async function apply(ctx, config) {
     doctorProbes.invalidateCache?.(opts);
     doctorHttpInvalidate?.();
   };
-  const restartBridgeIfStorageUntrusted = async () => {
-    const sf = runtime.browserExtension?.stateFile;
-    if (!sf) return;
-    try {
-      const parsed = JSON.parse(readFileSync(sf, 'utf8'));
-      if (parsed?.listener?.reason === 'storage_untrusted' || parsed?.listener?.state === 'error') {
-        await applySettings(desired, desiredJson, { forceRestart: true });
-        invalidateAllDoctorCaches({ preserveWritable: true });
-      }
-    } catch {}
-  };
+  const restartBridgeIfStorageUntrusted = createExtensionListenerRecovery({
+    getStateFile: () => runtime.browserExtension?.stateFile,
+    restartBridge: () => applySettings(desired, desiredJson, { forceRestart: true }),
+    invalidateCaches: invalidateAllDoctorCaches,
+    logError,
+  });
   const getLatestSettings = () => { try { return readSavedConfig() ?? desired; } catch { return desired; } };
   const doctorFixHandlers = {
     restart_bridge: async () => {

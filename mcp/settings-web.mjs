@@ -28,7 +28,7 @@ import { inspectStorageRootAcl } from './doctor.mjs';
 import { CURATED_HARNESS_BRANDS, resolveStartupIdentity, validateHarnessId } from './harness-brand.mjs';
 import { checkStandaloneNpmUpdate } from './npm-update.mjs';
 import { indicatorText as resolveBrandedIndicatorText } from './overlay-strings.mjs';
-import { formatAclRuleHintText, parseSanitizedAclRuleHint } from './acl-hint.mjs';
+import { classifyStorageSecurityError, formatAclRuleHintText, parseSanitizedAclRuleHint } from './acl-hint.mjs';
 import { makeRedactor } from './redact-core.mjs';
 import { SHELL_CSS, SHELL_HTML, SHELL_JS } from './settings-web-ui.mjs';
 import {
@@ -89,10 +89,15 @@ function scopedEnv(baseEnv = process.env, harnessId = undefined) {
   return env;
 }
 
-function inspectStandaloneStoragePrecheck(base, { inspectRootAcl } = {}) {
-  const lstatRes = typeof inspectRootAcl === 'function'
-    ? inspectRootAcl({ root: base })
-    : inspectStorageRootAcl({ root: base });
+function inspectStandaloneStoragePrecheck(base, { inspectRootAcl, redact } = {}) {
+  let lstatRes = null;
+  try {
+    lstatRes = typeof inspectRootAcl === 'function'
+      ? inspectRootAcl({ root: base })
+      : inspectStorageRootAcl({ root: base });
+  } catch (err) {
+    return classifyStandaloneAclError(err, { redact });
+  }
   if (lstatRes && lstatRes.reparsePoint) {
     const target = lstatRes.unresolvedRootReparsePoint
       ? 'root'
@@ -105,14 +110,29 @@ function inspectStandaloneStoragePrecheck(base, { inspectRootAcl } = {}) {
     };
   }
   if (lstatRes && lstatRes.ok === false) {
-    const firstIssue = Array.isArray(lstatRes.issues) && lstatRes.issues.length ? lstatRes.issues[0] : null;
+    const issues = Array.isArray(lstatRes.issues) ? lstatRes.issues : [];
+    const firstIssue = issues.length ? issues[0] : null;
     const reason = typeof firstIssue?.reason === 'string' && firstIssue.reason.trim() ? firstIssue.reason.trim() : 'acl_unreadable';
     const target = typeof firstIssue?.target === 'string' && firstIssue.target.trim() ? firstIssue.target.trim() : 'root';
+    const hasConfirmedAclEvidence = Boolean(
+      (lstatRes.ruleHint && (lstatRes.ruleHint.kind === 'allow_rule' || lstatRes.ruleHint.kind === 'owner')) ||
+      issues.some((i) => i && (i.reason === 'acl_error' || i.reason === 'allow_rule' || i.reason === 'owner')),
+    );
+    if (hasConfirmedAclEvidence) {
+      return {
+        ok: false,
+        code: 'STORAGE_ACL_DENIED',
+        reparsePoint: false,
+        ...(lstatRes.ruleHint ? { ruleHint: lstatRes.ruleHint } : {}),
+        issue: reason,
+        detail: `${reason} on ${target}`,
+      };
+    }
     return {
       ok: false,
-      code: 'STORAGE_ACL_DENIED',
+      code: 'STORAGE_ACL_CHECK_FAILED',
       reparsePoint: false,
-      issue: reason,
+      issue: reason === 'not_a_directory' ? 'path-not-directory' : 'acl-check-failed',
       detail: `${reason} on ${target}`,
     };
   }
@@ -120,28 +140,33 @@ function inspectStandaloneStoragePrecheck(base, { inspectRootAcl } = {}) {
 }
 
 function classifyStandaloneAclError(err, { redact } = {}) {
-  const errText = `${String(err?.stderr || '')}\n${String(err?.message || err || '')}`;
-  const isReparse = /reparse\s+point\s+is\s+not\s+allowed|symlink\s+or\s+junction|reparse\s*point|\bELOOP\b/i.test(errText);
-  const isAcl = /\[WCU-ACL\]|private\s+NTFS\s+folder|Check\s+(?:explicit|inherited)\s+Allow\s+rule|Check\s+owner\s+on/i.test(errText);
-  if (!isReparse && !isAcl) {
-    const timedOut = Boolean(err?.killed || err?.code === 'ETIMEDOUT' || err?.signal === 'SIGTERM');
-    const safeRedact = typeof redact === 'function' ? redact : makeRedactor();
-    const firstLine = errText.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ' ').trim().split(/\r?\n/)[0] || '';
-    const detail = safeRedact(timedOut ? 'ACL check timed out' : (firstLine || 'ACL check failed')).slice(0, 240);
+  const classified = classifyStorageSecurityError(err, { includeRawSid: false });
+  if (classified.kind === 'reparse_point') {
     return {
       ok: false,
-      code: 'STORAGE_ACL_CHECK_FAILED',
-      issue: 'acl-check-failed',
-      reparsePoint: false,
-      detail,
+      code: 'STORAGE_REPARSE_POINT_DENIED',
+      reparsePoint: true,
+      ...(classified.ruleHint ? { ruleHint: classified.ruleHint } : {}),
     };
   }
-  const ruleHint = parseSanitizedAclRuleHint(errText, { includeRawSid: false });
+  if (classified.kind === 'acl_violation') {
+    return {
+      ok: false,
+      code: 'STORAGE_ACL_DENIED',
+      reparsePoint: false,
+      ...(classified.ruleHint ? { ruleHint: classified.ruleHint } : {}),
+    };
+  }
+  const safeRedact = typeof redact === 'function' ? redact : makeRedactor();
+  const detail = classified.category === 'timeout'
+    ? 'ACL check timed out'
+    : safeRedact(classified.errorCode || 'ACL check failed').slice(0, 240);
   return {
     ok: false,
-    code: isReparse ? 'STORAGE_REPARSE_POINT_DENIED' : 'STORAGE_ACL_DENIED',
-    reparsePoint: isReparse,
-    ...(ruleHint ? { ruleHint } : {}),
+    code: 'STORAGE_ACL_CHECK_FAILED',
+    issue: 'acl-check-failed',
+    reparsePoint: false,
+    detail,
   };
 }
 
@@ -169,7 +194,7 @@ function resolveStandaloneAclCheckTarget(base, { aclScriptPath } = {}) {
 }
 
 function inspectStandaloneExtensionStorageAcl(base, { checkStorageAcl, inspectRootAcl, redact, aclScriptPath } = {}) {
-  const precheck = inspectStandaloneStoragePrecheck(base, { inspectRootAcl });
+  const precheck = inspectStandaloneStoragePrecheck(base, { inspectRootAcl, redact });
   if (precheck) return precheck;
   if (typeof checkStorageAcl === 'function') {
     try {
@@ -196,7 +221,7 @@ function inspectStandaloneExtensionStorageAcl(base, { checkStorageAcl, inspectRo
 }
 
 async function inspectStandaloneExtensionStorageAclAsync(base, { checkStorageAcl, inspectRootAcl, redact, aclScriptPath } = {}) {
-  const precheck = inspectStandaloneStoragePrecheck(base, { inspectRootAcl });
+  const precheck = inspectStandaloneStoragePrecheck(base, { inspectRootAcl, redact });
   if (precheck) return precheck;
   if (typeof checkStorageAcl === 'function') {
     try {
