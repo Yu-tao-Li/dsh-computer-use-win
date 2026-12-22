@@ -1320,6 +1320,9 @@
   "otherClientsPromptTitle": "配置提示词（需手动发送给 DSH）",
   "otherClientsPromptTemplate": "请先确认我要配置的客户端是 {name}，核对本机 Node.js 22+ 与全局安装的 dsh-computer-use-win 版本（单包已自带 wcu-mcp、wcu-settings、wcu-install）。如尚未全局安装，先列出安装命令（npm install -g dsh-computer-use-win）等我确认。只为 {id} 预览配置变更（wcu-install install {id} --dry-run --json），仅展示脱敏后的目标文件路径和将改动的键，不展示密钥。仅片段模式请给导入步骤，安全合并模式等我确认后再写入。如需运行客户端配置检查，须先说明 wcu-install doctor 会只读检查本机支持的客户端目录是否存在，经我确认后再运行，并分别说明配置与真实连接的验证结果。不要自动批准权限、恢复已停止实例或改动其他客户端。",
   "otherClientsMore": "更多",
+  "otherClientsSearchPlaceholder": "搜索客户端",
+  "otherClientsSearchClear": "清空搜索",
+  "otherClientsSearchEmpty": "未找到匹配的客户端",
   "browserOnlyHint": "桌面操控已关闭。开启浏览器操控后，仅可操作网页。",
   "otherClientsAutoDesc": "将提示词发给 DSH，按提示配置 {name}。此处不会扫描或修改其他软件。"
 }

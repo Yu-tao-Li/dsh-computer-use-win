@@ -1320,6 +1320,9 @@
   "otherClientsPromptTitle": "Prompt to paste into DSH chat (never sent automatically)",
   "otherClientsPromptTemplate": "First confirm the client I want to configure is {name}, and check local Node.js 22+ and the globally installed dsh-computer-use-win version (single package providing wcu-mcp, wcu-settings, and wcu-install). If not installed globally yet, list the command (npm install -g dsh-computer-use-win) and wait for my confirmation. Preview changes for {id} only (wcu-install install {id} --dry-run --json), showing only the redacted target file path and changed keys without printing secrets. For snippet-only clients give import steps; for safe-merge clients wait for my confirmation before writing. Running wcu-install doctor is optional—note first that it checks whether supported client directories exist on this PC, run it only if I confirm, and report configuration status separately from live connection verification. Do not auto-approve permissions, resume stopped instances, or modify any other client.",
   "otherClientsMore": "More",
+  "otherClientsSearchPlaceholder": "Search clients",
+  "otherClientsSearchClear": "Clear search",
+  "otherClientsSearchEmpty": "No matching clients",
   "browserOnlyHint": "Desktop control is off. Enable browser control to work with web pages only.",
   "otherClientsAutoDesc": "Send the prompt to DSH and follow the steps to configure {name}. This page does not scan or modify other apps."
 }

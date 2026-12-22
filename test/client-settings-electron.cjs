@@ -1044,6 +1044,11 @@ app.whenReady().then(async()=>{
         window.kitCalls.push({url:call.url,method:call.method});
         return window.beforeKitFetch(call);
       };
+      window.setKitSearch=value=>{
+        const input=document.querySelector('[data-wincu-harness-kit-search]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,value);
+        input.dispatchEvent(new Event('input',{bubbles:true}));
+      };
       document.querySelector('[data-wincu-harness-kit-guide]>summary').click();
     })()`);
     await until("document.querySelector('[data-wincu-harness-kit-guide]').open");
@@ -1053,27 +1058,204 @@ app.whenReady().then(async()=>{
     assert.equal(await evaluate("document.querySelector('[data-wincu-other-principle]')?.textContent?.includes('MCP')"),true,'Other AI clients card explains standard MCP universality beyond 22 presets');
     assert.deepEqual(JSON.parse(await evaluate("JSON.stringify([...document.querySelectorAll('[data-wincu-client-chip]')].map(b=>b.dataset.wincuClientChip+':'+b.getAttribute('aria-pressed')))")),['antigravity:true','openclaw:false','cursor:false','workbuddy:false'],'Quick client chips lead with Antigravity selected by default');
     await until("[...document.querySelectorAll('[data-wincu-client-chip]')].every(b=>{const logo=b.querySelector('img');return logo?.alt===''&&logo.src.startsWith('data:image/png;base64,')&&logo.naturalWidth>0&&logo.width===14})");
-    assert.ok(await evaluate("!!document.querySelector('.wcu-client-chips .wcu-client-more select')"),'More is part of the same chooser');
-    assert.equal(await evaluate("document.querySelectorAll('[data-wincu-harness-kit-select] option').length"),22,'Selector lists all 22 curated harnesses');
-    assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-select]').value"),'antigravity','Antigravity is selected first by default');
+    assert.ok(await evaluate("(()=>{const more=document.querySelector('.wcu-client-chips button.wcu-client-more[data-wincu-harness-kit-more=\"true\"]');return !!more&&more.getAttribute('aria-haspopup')==='listbox'&&more.getAttribute('aria-expanded')==='false'&&!!more.getAttribute('aria-controls')&&!more.querySelector('select')})()"),'More trigger is an accessible listbox button without legacy select');
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-manual]').textContent.includes('npm install -g dsh-computer-use-win')&&!document.querySelector('[data-wincu-harness-kit-manual]').textContent.includes('dsh-computer-use-win-harnesses')"),true,'Manual guide shows single-package install command only');
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('Antigravity')&&document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('wcu-install install antigravity --dry-run --json')&&!document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('dsh-computer-use-win-harnesses')"),true,'Default prompt targets Antigravity with --dry-run --json and single package');
+
+    // Open searchable picker popover -> inside [data-wincu-settings] top layer, auto-focuses search input,
+    // lists all 22 built-in clients uniquely in exact A-Z order starting at top (Antigravity).
+    await evaluate("document.querySelector('[data-wincu-harness-kit-more]').click()");
+    await until("!!document.querySelector('[data-wincu-harness-kit-popover]')&&document.activeElement===document.querySelector('[data-wincu-harness-kit-search]')");
+    const initialPicker=JSON.parse(await evaluate(`JSON.stringify((()=>{
+      const root=document.querySelector('[data-wincu-settings]');
+      const more=document.querySelector('[data-wincu-harness-kit-more]');
+      const pop=document.querySelector('[data-wincu-harness-kit-popover]');
+      const search=document.querySelector('[data-wincu-harness-kit-search]');
+      const list=document.querySelector('[data-wincu-harness-kit-listbox]');
+      const opts=[...document.querySelectorAll('[data-wincu-harness-kit-option]')];
+      return {
+        insideSettings:root.contains(pop),
+        popoverOpen:pop.matches(':popover-open'),
+        expanded:more.getAttribute('aria-expanded'),
+        controlsMatch:more.getAttribute('aria-controls')===list.id&&search.getAttribute('aria-controls')===list.id,
+        focused:document.activeElement===search,
+        side:pop.dataset.side,
+        scrollTop:list.scrollTop,
+        count:opts.length,
+        uniqueCount:new Set(opts.map(o=>o.dataset.wincuHarnessKitOption)).size,
+        names:opts.map(o=>o.querySelector('.wcu-client-option-name').textContent),
+        ids:opts.map(o=>o.dataset.wincuHarnessKitOption),
+        modesOk:opts.every(o=>{const m=o.querySelector('.wcu-client-option-mode')?.textContent;return m==='安全合并 JSON'||m==='仅配置片段'}),
+        selectedIds:opts.filter(o=>o.getAttribute('aria-selected')==='true').map(o=>o.dataset.wincuHarnessKitOption),
+        activeDesc:search.getAttribute('aria-activedescendant'),
+        firstOptId:opts[0]?.id,
+      };
+    })())`));
+    assert.equal(initialPicker.insideSettings,true,'Popover mounts inside [data-wincu-settings] (never appended to document.body)');
+    assert.equal(initialPicker.popoverOpen,true,'Popover opens via native top-layer popover="manual"');
+    assert.equal(initialPicker.expanded,'true','Trigger aria-expanded reflects open state');
+    assert.equal(initialPicker.controlsMatch,true,'Trigger and combobox aria-controls match listbox id');
+    assert.equal(initialPicker.focused,true,'Opening popover auto-focuses the search input');
+    assert.equal(initialPicker.count,22,'Popover lists all 22 curated harnesses');
+    assert.equal(initialPicker.uniqueCount,22,'Every client appears once with no duplicates');
+    assert.equal(initialPicker.scrollTop,0,'Opening with Antigravity selected starts scrolled at top (A)');
+    assert.equal(initialPicker.modesOk,true,'Every option shows its localized mode tag');
+    assert.deepEqual(initialPicker.selectedIds,['antigravity'],'Antigravity is selected by default');
+    assert.equal(initialPicker.activeDesc,initialPicker.firstOptId,'Initial active option points to Antigravity');
+    const expectedAzNames=[...initialPicker.names].sort((a,b)=>new Intl.Collator('en',{sensitivity:'base',numeric:true}).compare(a,b));
+    assert.deepEqual(initialPicker.names,expectedAzNames,'All 22 clients are sorted strictly A-Z');
+    assert.equal(initialPicker.names[0],'Antigravity','First item is Antigravity');
+    assert.equal(initialPicker.names[1],'AutoClaw','Second item is AutoClaw');
+    assert.equal(initialPicker.names.at(-1),'ZCode','Last item is ZCode');
+
+    // Search normalization: "vscode", "geminicli", "codex", "claude" (A-Z), no side flip while filtering,
+    // and empty state "zzznomatch" without mutating selected client or prompt.
+    await evaluate("window.setKitSearch('vscode')");
+    await until("document.querySelectorAll('[data-wincu-harness-kit-option]').length===1&&document.querySelector('[data-wincu-harness-kit-option]').dataset.wincuHarnessKitOption==='vscode'");
+    assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-popover]').dataset.side"),initialPicker.side,'Popover placement direction must not flip while typing/filtering');
+    assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-search]').getAttribute('aria-activedescendant')===document.querySelector('[data-wincu-harness-kit-option=\"vscode\"]').id"),true,'Typing search sets activeIndex=0 on first match');
+    await evaluate("window.setKitSearch('geminicli')");
+    await until("document.querySelectorAll('[data-wincu-harness-kit-option]').length===1&&document.querySelector('[data-wincu-harness-kit-option]').dataset.wincuHarnessKitOption==='gemini-cli'");
+    await evaluate("window.setKitSearch('codex')");
+    await until("document.querySelectorAll('[data-wincu-harness-kit-option]').length===1&&document.querySelector('[data-wincu-harness-kit-option]').dataset.wincuHarnessKitOption==='codex'");
+    await evaluate("window.setKitSearch('claude')");
+    await until("document.querySelectorAll('[data-wincu-harness-kit-option]').length===2");
+    assert.deepEqual(JSON.parse(await evaluate("JSON.stringify([...document.querySelectorAll('[data-wincu-harness-kit-option]')].map(o=>o.querySelector('.wcu-client-option-name').textContent))")),['Claude Code','Claude Desktop'],'Searching "claude" returns Claude Code then Claude Desktop in A-Z order');
+    assert.equal(await evaluate("!!document.querySelector('[data-wincu-harness-kit-search-clear]')"),true,'Compact clear button appears when search query is non-empty');
+    await evaluate("window.setKitSearch('zzznomatch')");
+    await until("!!document.querySelector('[data-wincu-harness-kit-empty]')");
+    assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-empty]').textContent.includes('未找到匹配的客户端')"),true,'Empty state renders concise Chinese message');
+    await evaluate("document.querySelector('[data-wincu-harness-kit-search]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))");
+    await new Promise(r=>setTimeout(r,50));
+    assert.equal(await evaluate("!!document.querySelector('[data-wincu-harness-kit-popover]')&&document.querySelector('.wcu-client-chip[aria-pressed=true]').dataset.wincuClientChip==='antigravity'&&document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('Antigravity')"),true,'Enter on 0 matches does not select, close, or alter current client/prompt');
+    await evaluate("document.querySelector('[data-wincu-harness-kit-empty-clear]').click()");
+    await until("document.querySelectorAll('[data-wincu-harness-kit-option]').length===22&&document.querySelector('[data-wincu-harness-kit-search]').value===''&&document.activeElement===document.querySelector('[data-wincu-harness-kit-search]')");
+
+    // Internal listbox scroll MUST NOT close popover.
+    await evaluate("(()=>{const list=document.querySelector('[data-wincu-harness-kit-listbox]');list.scrollTop=80;list.dispatchEvent(new Event('scroll'));})()");
+    await new Promise(r=>setTimeout(r,50));
+    assert.equal(await evaluate("!!document.querySelector('[data-wincu-harness-kit-popover]')&&document.querySelector('[data-wincu-harness-kit-listbox]').scrollTop>0"),true,'Scrolling inside popover listbox must never close popover');
+
+    // Keyboard navigation (ArrowDown / ArrowUp) updates aria-activedescendant while keeping focus on search input,
+    // and IME composition events (isComposing / keyCode 229) must NOT select or close.
+    await evaluate("(()=>{const s=document.querySelector('[data-wincu-harness-kit-search]');s.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));})()");
+    await until("document.querySelector('[data-wincu-harness-kit-search]').getAttribute('aria-activedescendant')===document.querySelector('[data-wincu-harness-kit-option=\"autoclaw\"]').id");
+    assert.equal(await evaluate("document.activeElement===document.querySelector('[data-wincu-harness-kit-search]')"),true,'ArrowDown keeps DOM focus in search input');
+    await evaluate("(()=>{const s=document.querySelector('[data-wincu-harness-kit-search]');s.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}));})()");
+    await until("document.querySelector('[data-wincu-harness-kit-search]').getAttribute('aria-activedescendant')===document.querySelector('[data-wincu-harness-kit-option=\"antigravity\"]').id");
+    await evaluate(`(()=>{
+      const s=document.querySelector('[data-wincu-harness-kit-search]');
+      const imeEnter=new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true,cancelable:true});
+      s.dispatchEvent(imeEnter);
+      const imeEsc=new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});
+      Object.defineProperty(imeEsc,'keyCode',{value:229});
+      s.dispatchEvent(imeEsc);
+    })()`);
+    await new Promise(r=>setTimeout(r,50));
+    assert.equal(await evaluate("!!document.querySelector('[data-wincu-harness-kit-popover]')&&document.querySelector('.wcu-client-chip[aria-pressed=true]').dataset.wincuClientChip==='antigravity'"),true,'IME Enter/Escape during composition must not commit or close popover');
+
+    // Escape closes popover, returns focus to trigger button, and does NOT bubble out to outer dialog/document.
+    await evaluate(`(()=>{
+      window.kitEscBubbled=0;
+      window.kitEscListener=e=>{if(e.key==='Escape')window.kitEscBubbled++;};
+      document.addEventListener('keydown',window.kitEscListener,false);
+      document.querySelector('[data-wincu-harness-kit-search]').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+    })()`);
+    await until("!document.querySelector('[data-wincu-harness-kit-popover]')&&document.activeElement===document.querySelector('[data-wincu-harness-kit-more]')");
+    assert.equal(await evaluate("(()=>{document.removeEventListener('keydown',window.kitEscListener,false);return window.kitEscBubbled})()"),0,'Escape inside popover stops propagation so outer Settings dialog never closes');
+
+    // Clicking a featured quick chip still works identically.
     await evaluate("document.querySelector('[data-wincu-client-chip=\"workbuddy\"]').click()");
-    await until("document.querySelector('[data-wincu-harness-kit-select]').value==='workbuddy'&&document.querySelector('[data-wincu-client-chip=\"workbuddy\"]').getAttribute('aria-pressed')==='true'");
-    await evaluate("(()=>{const sel=document.querySelector('[data-wincu-harness-kit-select]');sel.value='qoder';sel.dispatchEvent(new Event('change',{bubbles:true}));})()");
-    await until("document.querySelector('.wcu-client-chip[aria-pressed=true]')?.dataset.wincuClientChip==='qoder'&&document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('Qoder')");
-    await evaluate("(()=>{const sel=document.querySelector('[data-wincu-harness-kit-select]');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(sel,'cursor');sel.dispatchEvent(new Event('change',{bubbles:true}));})()");
-    await until("document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('Cursor')&&document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('wcu-install install cursor --dry-run --json')");
+    await until("document.querySelector('[data-wincu-client-chip=\"workbuddy\"]').getAttribute('aria-pressed')==='true'");
+
+    // Keyboard select via search + Enter (Qoder -> enters last chip slot as active).
+    await evaluate("document.querySelector('[data-wincu-harness-kit-more]').click()");
+    await until("!!document.querySelector('[data-wincu-harness-kit-search]')");
+    await evaluate("window.setKitSearch('qoder')");
+    await until("document.querySelectorAll('[data-wincu-harness-kit-option]').length===1&&document.querySelector('[data-wincu-harness-kit-option]').dataset.wincuHarnessKitOption==='qoder'");
+    await evaluate("document.querySelector('[data-wincu-harness-kit-search]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))");
+    await until("!document.querySelector('[data-wincu-harness-kit-popover]')&&document.querySelector('.wcu-client-chip[aria-pressed=true]')?.dataset.wincuClientChip==='qoder'&&document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('Qoder')&&document.activeElement===document.querySelector('[data-wincu-harness-kit-more]')");
+
+    // Select ZCode -> reopen More -> verify ZCode is visible inside listbox AND outer scroll container scrollTop did not change ->
+    // type "Claude" -> verify Claude Code then Claude Desktop in A-Z order and listbox resets scrollTop to 0!
+    await evaluate("document.querySelector('[data-wincu-harness-kit-more]').click()");
+    await until("!!document.querySelector('[data-wincu-harness-kit-search]')");
+    await evaluate("window.setKitSearch('zcode')");
+    await until("document.querySelectorAll('[data-wincu-harness-kit-option]').length===1&&document.querySelector('[data-wincu-harness-kit-option]').dataset.wincuHarnessKitOption==='zcode'");
+    await evaluate("document.querySelector('[data-wincu-harness-kit-search]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))");
+    await until("!document.querySelector('[data-wincu-harness-kit-popover]')&&document.querySelector('.wcu-client-chip[aria-pressed=true]')?.dataset.wincuClientChip==='zcode'");
+    await evaluate("window.scrollTo(0,120);window.outerScrollBefore=document.scrollingElement.scrollTop;document.querySelector('[data-wincu-harness-kit-more]').click()");
+    await until("!!document.querySelector('[data-wincu-harness-kit-option=\"zcode\"]')&&document.querySelector('[data-wincu-harness-kit-listbox]').scrollTop>0");
+    const zcodeCheck=JSON.parse(await evaluate(`JSON.stringify((()=>{
+      const list=document.querySelector('[data-wincu-harness-kit-listbox]');
+      const opt=document.querySelector('[data-wincu-harness-kit-option="zcode"]');
+      const lr=list.getBoundingClientRect(),or=opt.getBoundingClientRect();
+      return {
+        outerBefore:window.outerScrollBefore,
+        outerAfter:document.scrollingElement.scrollTop,
+        listScrollTop:list.scrollTop,
+        visibleInsideList:or.top>=lr.top-1&&or.bottom<=lr.bottom+1,
+        selected:opt.getAttribute('aria-selected'),
+      };
+    })())`));
+    assert.equal(zcodeCheck.visibleInsideList,true,'Reopening More with ZCode selected scrolls ZCode into view inside the listbox');
+    assert.equal(zcodeCheck.outerAfter,zcodeCheck.outerBefore,'Locally scrolling listbox to ZCode must never move outer scroll container');
+    assert.equal(zcodeCheck.selected,'true','ZCode option is marked aria-selected="true"');
+    await evaluate("window.setKitSearch('Claude')");
+    await until("document.querySelectorAll('[data-wincu-harness-kit-option]').length===2");
+    assert.deepEqual(JSON.parse(await evaluate("JSON.stringify({names:[...document.querySelectorAll('[data-wincu-harness-kit-option]')].map(o=>o.querySelector('.wcu-client-option-name').textContent),scrollTop:document.querySelector('[data-wincu-harness-kit-listbox]').scrollTop})")),{names:['Claude Code','Claude Desktop'],scrollTop:0},'Typing "Claude" filters to Claude Code then Claude Desktop in A-Z order and resets listbox scrollTop to 0');
+
+    // Clicking outside closes popover without stealing focus back to trigger.
+    await evaluate("document.querySelector('[data-wincu-other-clients] h3').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))");
+    await until("!document.querySelector('[data-wincu-harness-kit-popover]')");
+    assert.notEqual(await evaluate("document.activeElement===document.querySelector('[data-wincu-harness-kit-more]')"),true,'Outside click closes popover without stealing focus');
+
+    // Clicking an option with mouse (Cursor) selects it and updates prompt + manual commands.
+    await evaluate("document.querySelector('[data-wincu-harness-kit-more]').click()");
+    await until("!!document.querySelector('[data-wincu-harness-kit-option=\"cursor\"]')");
+    await evaluate("(()=>{const opt=document.querySelector('[data-wincu-harness-kit-option=\"cursor\"]');opt.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,cancelable:true}));opt.click();})()");
+    await until("!document.querySelector('[data-wincu-harness-kit-popover]')&&document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('Cursor')&&document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('wcu-install install cursor --dry-run --json')");
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-manual]').textContent.includes('wcu-install install cursor --dry-run --json')"),true,'Manual dry-run command updates with selected client');
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-cmd=\"settings\"] code').textContent"),'wcu-settings web --harness cursor','Settings command block copies only wcu-settings web without doctor');
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-cmd=\"doctor\"] code').textContent"),'wcu-install doctor','Doctor command block is isolated in its own copy block');
+
+    // Legacy host fallback: when showPopover throws, bounded inline fallback panel renders and works 100%.
+    await evaluate(`(()=>{
+      window.kitOrigShowPopover=HTMLElement.prototype.showPopover;
+      HTMLElement.prototype.showPopover=function(){throw new Error('unsupported');};
+      document.querySelector('[data-wincu-harness-kit-more]').click();
+    })()`);
+    await until("document.querySelector('[data-wincu-harness-kit-popover]')?.dataset.fallback==='true'&&document.querySelector('[data-wincu-harness-kit-popover]').getBoundingClientRect().height>100");
+    await evaluate("window.setKitSearch('vscode')");
+    await until("document.querySelectorAll('[data-wincu-harness-kit-option]').length===1&&document.querySelector('[data-wincu-harness-kit-option]').dataset.wincuHarnessKitOption==='vscode'");
+    await evaluate("document.querySelector('[data-wincu-harness-kit-option=\"vscode\"]').click()");
+    await until("!document.querySelector('[data-wincu-harness-kit-popover]')&&document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('VS Code')");
+    await evaluate("HTMLElement.prototype.showPopover=window.kitOrigShowPopover;document.querySelector('[data-wincu-client-chip=\"cursor\"]').click()");
+    await until("document.querySelector('[data-wincu-harness-kit-prompt-preview]').textContent.includes('Cursor')");
+
+    // Stale async clipboard resolution guard: switching client while copy is pending ignores stale result.
+    await evaluate(`(()=>{
+      window.kitRealClip=navigator.clipboard;
+      window.kitRealExec=document.execCommand;
+      document.execCommand=()=>false;
+      Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:()=>new Promise(resolve=>{window.kitResolveStaleCopy=resolve;})}});
+      document.querySelector('[data-wincu-harness-kit-copy-prompt]').click();
+      document.querySelector('[data-wincu-client-chip="antigravity"]').click();
+    })()`);
+    await until("document.querySelector('[data-wincu-client-chip=\"antigravity\"]').getAttribute('aria-pressed')==='true'&&typeof window.kitResolveStaleCopy==='function'");
+    await evaluate("window.kitResolveStaleCopy();void 0");
+    await new Promise(r=>setTimeout(r,60));
+    assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-copy-prompt]').textContent.includes('已复制')"),false,'Stale async copy completion after switching client must be ignored');
+
     // Clipboard unavailable -> fallback selectable textarea appears with exact prompt
-    await evaluate("window.kitRealClip=navigator.clipboard;Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw new Error('denied');}}});window.kitRealExec=document.execCommand;document.execCommand=()=>false;document.querySelector('[data-wincu-harness-kit-copy-prompt]').click();void 0");
+    await evaluate("document.querySelector('[data-wincu-client-chip=\"cursor\"]').click()");
+    await until("document.querySelector('[data-wincu-client-chip=\"cursor\"]').getAttribute('aria-pressed')==='true'");
+    await evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw new Error('denied');}}});document.execCommand=()=>false;document.querySelector('[data-wincu-harness-kit-copy-prompt]').click();void 0");
     await until("!!document.querySelector('[data-wincu-harness-kit-copy-fallback] textarea')");
     assert.equal(await evaluate("document.querySelector('[data-wincu-harness-kit-copy-fallback] textarea').value.includes('Cursor')"),true,'Clipboard fallback shows selectable prompt');
     assert.equal(await evaluate("window.writes.length"),0,'Multi-harness guide never mutates host settings');
     assert.deepEqual(JSON.parse(await evaluate("JSON.stringify(window.kitCalls)")),[],'Interacting with guide fires ZERO network requests');
-    await evaluate("if(window.kitRealClip!==undefined)Object.defineProperty(navigator,'clipboard',{configurable:true,value:window.kitRealClip});else delete navigator.clipboard;document.execCommand=window.kitRealExec;window.fakeFetch=window.beforeKitFetch;document.querySelector('[data-wincu-harness-kit-guide]').open=false;void 0");
+    await evaluate("if(window.kitRealClip!==undefined)Object.defineProperty(navigator,'clipboard',{configurable:true,value:window.kitRealClip});else delete navigator.clipboard;document.execCommand=window.kitRealExec;window.fakeFetch=window.beforeKitFetch;document.querySelector('[data-wincu-client-chip=\"antigravity\"]').click();document.querySelector('[data-wincu-harness-kit-guide]').open=false;window.scrollTo(0,0);void 0");
   }
   assert.equal(await evaluate('window.namespace'),process.env.WCU_SETTINGS_TEST_API==='legacy'?'windows-computer-use':'mcp-dsh-computer-use-win');
   assert.equal(await evaluate('window.page.entry.id'),'computer-use');
