@@ -10,8 +10,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +24,7 @@ import {
   recoverCorruptStandaloneSettings,
   resetStandaloneSettings,
   standaloneResumePath,
+  writeStandaloneSettingsPatch,
 } from '../mcp/standalone-settings.mjs';
 import { standaloneSettingsPath } from '../mcp/data-paths.mjs';
 import { loadOptionalSiblingHostPreferences, runCli, runStandaloneDoctor, runStandaloneDoctorAsync, startSettingsWebServer } from '../mcp/settings-web.mjs';
@@ -1898,15 +1900,21 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
       assert.equal(extraField.status, 400);
       assert.equal(extraField.json?.code, 'UNSUPPORTED_FIELD');
 
-      const badHash = await rawHttpRequest({
-        port: srvRec.port,
-        method: 'POST',
-        reqPath: '/api/settings/recover',
-        headers: postHeaders,
-        body: { confirmed: true, expectedCorruptHash: 'not-a-valid-sha256' },
-      });
-      assert.equal(badHash.status, 400);
-      assert.equal(badHash.json?.code, 'INVALID_EXPECTED_CORRUPT_HASH');
+      for (const badHashBody of [
+        { confirmed: true },
+        { confirmed: true, expectedCorruptHash: '' },
+        { confirmed: true, expectedCorruptHash: 'not-a-valid-sha256' },
+      ]) {
+        const badHash = await rawHttpRequest({
+          port: srvRec.port,
+          method: 'POST',
+          reqPath: '/api/settings/recover',
+          headers: postHeaders,
+          body: badHashBody,
+        });
+        assert.equal(badHash.status, 400, `Missing/invalid expectedCorruptHash (${JSON.stringify(badHashBody)}) must return 400`);
+        assert.equal(badHash.json?.code, 'INVALID_EXPECTED_CORRUPT_HASH');
+      }
 
       // Concurrent edit to DIFFERENT corrupt bytes while holding stale corruptHash -> 409, no backup, no overwrite
       writeFileSync(recFile, corruptBytes2);
@@ -1933,7 +1941,7 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
       assert.equal(okRec.status, 200);
       assert.equal(okRec.json?.ok, true);
       assert.equal(okRec.json?.recovered, true);
-      assert.equal(okRec.json?.version, 1);
+      assert.equal(Number.isSafeInteger(okRec.json?.version) && okRec.json.version > 1, true, 'Recovered version must jump past low pre-corruption versions (> 1)');
       assert.deepEqual(okRec.json?.settings, {});
       assert.equal(okRec.json?.restartRequired, true);
       assert.match(String(okRec.json?.backupFile || ''), /^settings\.corrupt-[A-Za-z0-9_-]+\.json$/);
@@ -1945,13 +1953,37 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
 
       const afterState = await rawHttpRequest({ port: srvRec.port, reqPath: '/api/state', headers: getHeaders });
       assert.equal(afterState.status, 200);
-      assert.equal(afterState.json?.version, 1);
+      assert.equal(afterState.json?.version, okRec.json.version);
       assert.deepEqual(afterState.json?.settings, {});
+
+      // Stale tab carrying pre-corruption expectedVersion: 1 MUST be rejected with 409 conflict!
+      const staleSaveAfterRec = await rawHttpRequest({
+        port: srvRec.port,
+        method: 'POST',
+        reqPath: '/api/settings',
+        headers: postHeaders,
+        body: { expectedVersion: 1, patch: { indicatorEnabled: false } },
+      });
+      assert.equal(staleSaveAfterRec.status, 409, 'Stale expectedVersion: 1 after recovery must fail with 409 conflict');
+      assert.equal(staleSaveAfterRec.json?.code, 'STANDALONE_SETTINGS_VERSION_CONFLICT');
+      assert.equal(staleSaveAfterRec.json?.currentVersion, okRec.json.version);
+
+      // Fresh save using the recovered version succeeds and increments monotonically (+1)
+      const freshSaveAfterRec = await rawHttpRequest({
+        port: srvRec.port,
+        method: 'POST',
+        reqPath: '/api/settings',
+        headers: postHeaders,
+        body: { expectedVersion: okRec.json.version, patch: { indicatorEnabled: false } },
+      });
+      assert.equal(freshSaveAfterRec.status, 200);
+      assert.equal(freshSaveAfterRec.json?.version, okRec.json.version + 1);
 
       // Non-UTF-8 raw binary bytes preserved bit-for-bit & existing backups never clobbered
       const rawNonUtf8 = Buffer.from([0xff, 0xfe, 0x00, 0x7b, 0x80]);
       writeFileSync(recFile, rawNonUtf8);
       const binRec = await recoverCorruptStandaloneSettings({ env: recEnv, filePath: recFile, checkAcl: false });
+      assert.equal(binRec.version > okRec.json.version, true, 'Subsequent recovery version must be strictly monotonic');
       assert.notEqual(binRec.backupFile, okRec.json.backupFile, 'Second backup must use a distinct filename');
       assert.deepEqual(readFileSync(backupPath1), corruptBytes2, 'Earlier backup must never be clobbered');
       assert.deepEqual(readFileSync(path.join(recDir, binRec.backupFile)), rawNonUtf8, 'Binary/invalid-UTF-8 bytes must be preserved bit-for-bit');
@@ -1973,6 +2005,7 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
         body: { confirmed: true, expectedCorruptHash: stArr.json.corruptHash },
       });
       assert.equal(arrRec.status, 200);
+      assert.equal(arrRec.json?.version > binRec.version, true);
       assert.deepEqual(readFileSync(path.join(recDir, arrRec.json.backupFile)), arrayBytes);
     } finally {
       srvRec.server.closeAllConnections?.();
@@ -2007,20 +2040,15 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
       }, null, 2) + '\n';
       writeFileSync(repFile, validPayload, 'utf8');
 
-      for (const reqBody of [
-        { confirmed: true },
-        { confirmed: true, expectedCorruptHash: stCorrupt.json.corruptHash },
-      ]) {
-        const conflictRes = await rawHttpRequest({
-          port: srvRep.port,
-          method: 'POST',
-          reqPath: '/api/settings/recover',
-          headers: postHeaders,
-          body: reqBody,
-        });
-        assert.equal(conflictRes.status, 409, 'Concurrently repaired settings.json must return 409');
-        assert.equal(conflictRes.json?.code, 'STANDALONE_SETTINGS_ALREADY_VALID');
-      }
+      const conflictRes = await rawHttpRequest({
+        port: srvRep.port,
+        method: 'POST',
+        reqPath: '/api/settings/recover',
+        headers: postHeaders,
+        body: { confirmed: true, expectedCorruptHash: stCorrupt.json.corruptHash },
+      });
+      assert.equal(conflictRes.status, 409, 'Concurrently repaired settings.json must return 409');
+      assert.equal(conflictRes.json?.code, 'STANDALONE_SETTINGS_ALREADY_VALID');
       assert.equal(readFileSync(repFile, 'utf8'), validPayload, 'Concurrently repaired valid settings.json must NEVER be overwritten');
       assert.deepEqual(readdirSync(repDir).filter(f => f.startsWith('settings.corrupt-')), [], 'Valid file must not spawn backup');
 
@@ -2031,7 +2059,7 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
         method: 'POST',
         reqPath: '/api/settings/recover',
         headers: postHeaders,
-        body: { confirmed: true },
+        body: { confirmed: true, expectedCorruptHash: stCorrupt.json.corruptHash },
       });
       assert.equal(deletedRes.status, 409);
       assert.equal(deletedRes.json?.code, 'STANDALONE_SETTINGS_ALREADY_VALID');
@@ -2099,7 +2127,7 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
           method: 'POST',
           reqPath: '/api/settings/recover',
           headers: postHeaders,
-          body: { confirmed: true },
+          body: { confirmed: true, expectedCorruptHash: 'a'.repeat(64) },
         });
         assert.equal(recPerm.status, 403);
         assert.equal(recPerm.json?.code, 'STANDALONE_SETTINGS_UNREADABLE');
@@ -2129,7 +2157,7 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
         method: 'POST',
         reqPath: '/api/settings/recover',
         headers: postHeaders,
-        body: { confirmed: true },
+        body: { confirmed: true, expectedCorruptHash: 'b'.repeat(64) },
       });
       assert.equal(recDirRes.status, 403);
       assert.equal(recDirRes.json?.code, 'STANDALONE_SETTINGS_UNSAFE_PATH');
@@ -2155,7 +2183,7 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
         method: 'POST',
         reqPath: '/api/settings/recover',
         headers: postHeaders,
-        body: { confirmed: true },
+        body: { confirmed: true, expectedCorruptHash: 'c'.repeat(64) },
       });
       assert.equal(recHuge.status, 422);
       assert.equal(recHuge.json?.code, 'STANDALONE_SETTINGS_TOO_LARGE');
@@ -2601,6 +2629,184 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
         await srvFlow.close();
       }
     }
+
+    // 9D-5: In-flight user edits during delayed POST /api/settings MUST NOT be clobbered by save response
+    //       (covers main fields, host toggles, and partialSuccess && mainSaved).
+    {
+      const inflightLocal = path.join(scratch, 'LocalAppData-ui-inflight');
+      mkdirSync(inflightLocal, { recursive: true });
+      const inflightEnv = { ...process.env, LOCALAPPDATA: inflightLocal, USERPROFILE: scratch, WCU_HARNESS_ID: 'antigravity' };
+      let hostToggle = false;
+      let hostVer = 0;
+      let forceHostFail = false;
+      const srvInflight = await startSettingsWebServer({
+        env: inflightEnv,
+        idleSeconds: 60,
+        checkAcl: false,
+        hostPreferences: {
+          title: 'Test Host',
+          version: () => hostVer,
+          items: () => [{
+            id: 'preferExternalBrowser',
+            section: 'browser',
+            type: 'boolean',
+            label: '优先使用外部本地浏览器',
+            description: '测试描述',
+            value: hostToggle,
+          }],
+          apply: async patch => {
+            if (forceHostFail) {
+              throw Object.assign(new Error('HOST_PREFERENCE_VERSION_CONFLICT'), {
+                code: 'HOST_PREFERENCE_VERSION_CONFLICT',
+                currentHostVersion: hostVer + 1,
+              });
+            }
+            if (Object.hasOwn(patch, 'preferExternalBrowser')) hostToggle = Boolean(patch.preferExternalBrowser);
+            hostVer += 1;
+            return { applied: Object.keys(patch), hostVersion: hostVer, message: 'host-ok' };
+          },
+        },
+      });
+      try {
+        let releasePost = null;
+        let delayNextSettingsPost = false;
+        const { els } = await buildRichUiHarness(srvInflight, {
+          interceptFetch: async (url, opts) => {
+            if (url === '/api/settings' && opts?.method === 'POST' && delayNextSettingsPost) {
+              delayNextSettingsPost = false;
+              const gate = new Promise(resolve => { releasePost = resolve; });
+              await gate;
+            }
+            return null;
+          },
+        });
+
+        // (a) While saving Shift+Ctrl+A, user edits f-indicatorText & toggles host pref in flight
+        const stopEl = els.get('f-stopShortcut');
+        const draftEl = els.get('f-indicatorText');
+        const hostEl = els.get('hp-preferExternalBrowser');
+        assert.ok(stopEl && draftEl && hostEl);
+        stopEl.value = 'Shift+Ctrl+A';
+        stopEl.dispatch('input');
+        delayNextSettingsPost = true;
+        const savePromise = els.get('btn-save').click();
+        await new Promise(r => setTimeout(r, 20));
+        assert.ok(typeof releasePost === 'function', 'Expected delayed POST /api/settings in flight');
+
+        draftEl.value = 'draft in flight';
+        draftEl.dispatch('input');
+        hostEl.checked = true;
+        hostEl.dispatch('change');
+
+        releasePost();
+        releasePost = null;
+        await savePromise;
+
+        assert.equal(stopEl.value, 'Ctrl+Shift+A', 'Submitted unchanged field must still sync normalized server value');
+        assert.equal(draftEl.value, 'draft in flight', 'In-flight edit to another main field MUST be preserved');
+        assert.equal(els.get('hp-preferExternalBrowser').checked, true, 'In-flight host toggle edit MUST be preserved');
+        assert.equal(els.get('dirty-summary').dataset.dirty, 'true', 'In-flight unsaved edits must keep dirty state true');
+
+        // Subsequent save persists both preserved in-flight edits cleanly using updated version
+        await els.get('btn-save').click();
+        assert.equal(els.get('f-indicatorText').value, 'draft in flight');
+        assert.equal(els.get('hp-preferExternalBrowser').checked, true);
+        assert.equal(els.get('dirty-summary').dataset.dirty, 'false');
+        assert.equal(readStandaloneSettingsRecord(inflightEnv).settings.indicatorText, 'draft in flight');
+        assert.equal(hostToggle, true);
+
+        // (b) Same protection on partialSuccess && mainSaved branch
+        stopEl.value = 'Alt+Ctrl+K';
+        stopEl.dispatch('input');
+        els.get('hp-preferExternalBrowser').checked = false;
+        els.get('hp-preferExternalBrowser').dispatch('change');
+        forceHostFail = true;
+        delayNextSettingsPost = true;
+        const partialSavePromise = els.get('btn-save').click();
+        await new Promise(r => setTimeout(r, 20));
+        assert.ok(typeof releasePost === 'function');
+        draftEl.value = 'draft during partial';
+        draftEl.dispatch('input');
+        releasePost();
+        releasePost = null;
+        await partialSavePromise;
+        forceHostFail = false;
+
+        assert.equal(stopEl.value, 'Ctrl+Alt+K', 'Submitted shortcut must sync normalized value on partialSuccess');
+        assert.equal(draftEl.value, 'draft during partial', 'In-flight edit MUST be preserved on partialSuccess');
+        assert.equal(els.get('hp-preferExternalBrowser').checked, false, 'Unsaved host toggle must remain preserved on partialSuccess');
+        assert.equal(els.get('dirty-summary').dataset.dirty, 'true');
+      } finally {
+        srvInflight.server.closeAllConnections?.();
+        await srvInflight.close();
+      }
+    }
+  }
+
+  // 9E. Backup-to-rename TOCTOU guard + monotonic post-recovery version against stale expectedVersion
+  {
+    // (1) External editor repairs settings.json between tmp write and renameSync ->
+    //     recoverCorruptStandaloneSettings aborts with STANDALONE_SETTINGS_ALREADY_VALID,
+    //     cleans up .tmp, and leaves the repaired valid file untouched!
+    for (const raceKind of ['repaired_valid', 'changed_corrupt']) {
+      const raceDir = mkdtempSync(path.join(scratch, `recover-toctou-${raceKind}-`));
+      const raceFile = path.join(raceDir, 'settings.json');
+      const v1 = await writeStandaloneSettingsPatch({ indicatorEnabled: false }, { filePath: raceFile, checkAcl: false });
+      assert.equal(v1.version, 1);
+      const validBytes = readFileSync(raceFile);
+      const newerCorruptBytes = Buffer.from('{different-corrupt-after-tmp', 'utf8');
+      writeFileSync(raceFile, '{broken-before-race', 'utf8');
+      let corruptDigest = null;
+      try { readStandaloneSettingsRecord(raceFile); } catch (err) { corruptDigest = err.contentHash; }
+      assert.match(String(corruptDigest || ''), /^[a-f0-9]{64}$/);
+
+      const origWriteFileSync = fs.writeFileSync;
+      let injected = false;
+      fs.writeFileSync = (targetArg, ...rest) => {
+        const ret = origWriteFileSync(targetArg, ...rest);
+        if (typeof targetArg === 'string' && targetArg.startsWith(`${raceFile}.`) && targetArg.endsWith('.tmp')) {
+          origWriteFileSync(raceFile, raceKind === 'repaired_valid' ? validBytes : newerCorruptBytes);
+          injected = true;
+        }
+        return ret;
+      };
+      syncBuiltinESMExports();
+      try {
+        await assert.rejects(
+          () => recoverCorruptStandaloneSettings({ filePath: raceFile, expectedCorruptHash: corruptDigest, checkAcl: false }),
+          err => err.code === (raceKind === 'repaired_valid' ? 'STANDALONE_SETTINGS_ALREADY_VALID' : 'STANDALONE_SETTINGS_CONCURRENT_MODIFICATION'),
+          `Backup-to-rename race (${raceKind}) must abort before renameSync`,
+        );
+      } finally {
+        fs.writeFileSync = origWriteFileSync;
+        syncBuiltinESMExports();
+      }
+      assert.equal(injected, true, 'Test hook must have triggered right after tmp write');
+      assert.deepEqual(
+        readFileSync(raceFile),
+        raceKind === 'repaired_valid' ? validBytes : newerCorruptBytes,
+        `Disk file modified before renameSync (${raceKind}) must NOT be overwritten`,
+      );
+      assert.deepEqual(readdirSync(raceDir).filter(f => f.endsWith('.tmp')), [], 'Aborted recovery must clean up temporary files');
+    }
+
+    // (2) Non-race recovery produces monotonic version > 1 so stale tab holding expectedVersion: 1 gets conflict
+    const verDir = mkdtempSync(path.join(scratch, 'recover-version-'));
+    const verFile = path.join(verDir, 'settings.json');
+    const pre = await writeStandaloneSettingsPatch({ indicatorEnabled: false }, { filePath: verFile, checkAcl: false });
+    assert.equal(pre.version, 1);
+    writeFileSync(verFile, '{broken-version-check', 'utf8');
+    let verDigest = null;
+    try { readStandaloneSettingsRecord(verFile); } catch (err) { verDigest = err.contentHash; }
+    const rec = await recoverCorruptStandaloneSettings({ filePath: verFile, expectedCorruptHash: verDigest, checkAcl: false });
+    assert.equal(Number.isSafeInteger(rec.version) && rec.version > pre.version, true, 'Recovered version must exceed pre-corruption version');
+    await assert.rejects(
+      () => writeStandaloneSettingsPatch({ indicatorEnabled: false }, { filePath: verFile, expectedVersion: pre.version, checkAcl: false }),
+      err => err.code === 'STANDALONE_SETTINGS_VERSION_CONFLICT' && err.currentVersion === rec.version,
+      'Stale expectedVersion: 1 must be rejected after recovery',
+    );
+    const post = await writeStandaloneSettingsPatch({ indicatorEnabled: false }, { filePath: verFile, expectedVersion: rec.version, checkAcl: false });
+    assert.equal(post.version, rec.version + 1);
   }
 }
 

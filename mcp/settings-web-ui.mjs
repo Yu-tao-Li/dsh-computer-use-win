@@ -1077,12 +1077,41 @@ export const SHELL_JS = `(() => {
     }
   }
 
-  function syncFormFromEffective(values) {
+  function readControlDomSnapshotValue(el, meta) {
+    if (!el || !meta) return undefined;
+    if (meta.type === 'boolean') return Boolean(el.checked);
+    return String(el.value ?? '');
+  }
+
+  function captureFormDomSnapshot() {
+    const main = {};
+    for (const key of [...hotKeys, ...restartKeys]) {
+      const el = $('f-' + key);
+      const meta = fieldMeta[key];
+      if (!el || !meta) continue;
+      main[key] = readControlDomSnapshotValue(el, meta);
+    }
+    const host = {};
+    if (hostPrefs && Array.isArray(hostPrefs.items)) {
+      for (const item of hostPrefs.items) {
+        const el = $('hp-' + item.id);
+        if (!el) continue;
+        host[item.id] = Boolean(el.checked);
+      }
+    }
+    return { main, host };
+  }
+
+  function syncFormFromEffective(values, submitSnapshot = null) {
     if (!values || typeof values !== 'object') return;
     for (const key of [...hotKeys, ...restartKeys]) {
       const el = $('f-' + key);
       const meta = fieldMeta[key];
       if (!el || !meta) continue;
+      if (submitSnapshot && Object.hasOwn(submitSnapshot.main, key)) {
+        const currentDomVal = readControlDomSnapshotValue(el, meta);
+        if (currentDomVal !== submitSnapshot.main[key]) continue;
+      }
       applyControlValue(el, key, meta, values[key]);
     }
   }
@@ -1326,7 +1355,7 @@ export const SHELL_JS = `(() => {
     return wrap;
   }
 
-  function renderHostPreferences() {
+  function renderHostPreferences(overrideValues = null) {
     const slots = {
       browser: $('host-pref-browser'),
       work: $('host-pref-work'),
@@ -1347,7 +1376,9 @@ export const SHELL_JS = `(() => {
 
       const card = document.createElement('div');
       card.className = 'wcu-host-card';
-      const checked = Boolean(hostLoadedValues[item.id]);
+      const checked = overrideValues && Object.hasOwn(overrideValues, item.id)
+        ? Boolean(overrideValues[item.id])
+        : Boolean(hostLoadedValues[item.id]);
       card.dataset.checked = checked ? 'true' : 'false';
 
       const art = document.createElement('div');
@@ -2087,9 +2118,11 @@ export const SHELL_JS = `(() => {
       $('pair-box')?.classList.add('hidden');
       const isConfirmedCorrupt = err?.code === 'STANDALONE_SETTINGS_CORRUPT'
         && d.corrupt === true
-        && d.recoverable !== false;
+        && d.recoverable !== false
+        && typeof d.corruptHash === 'string'
+        && /^[a-f0-9]{64}$/i.test(d.corruptHash);
       corruptRecoveryState = isConfirmedCorrupt
-        ? { hash: typeof d.corruptHash === 'string' ? d.corruptHash : null }
+        ? { hash: d.corruptHash.toLowerCase() }
         : null;
       corruptConfirmOpen = false;
       syncCorruptRecoveryUi();
@@ -2108,12 +2141,11 @@ export const SHELL_JS = `(() => {
   }
 
   async function recoverCorruptSettings() {
-    if (corruptRecoverBusy || !corruptRecoveryState) return;
+    if (corruptRecoverBusy || !corruptRecoveryState?.hash) return;
     corruptRecoverBusy = true;
     syncCorruptRecoveryUi();
     try {
-      const payload = { confirmed: true };
-      if (corruptRecoveryState.hash) payload.expectedCorruptHash = corruptRecoveryState.hash;
+      const payload = { confirmed: true, expectedCorruptHash: corruptRecoveryState.hash };
       const res = await api('POST', '/api/settings/recover', payload);
       corruptRecoverBusy = false;
       corruptRecoveryState = null;
@@ -2149,6 +2181,7 @@ export const SHELL_JS = `(() => {
   }
 
   async function saveChanges() {
+    let submitSnapshot = null;
     try {
       const validationErrors = validateFormInputs();
       syncFieldValidationUi(validationErrors);
@@ -2171,17 +2204,28 @@ export const SHELL_JS = `(() => {
         payload.hostPatch = hostPatch;
         payload.expectedHostVersion = currentHostVersion;
       }
+      submitSnapshot = captureFormDomSnapshot();
       const res = await api('POST', '/api/settings', payload);
       currentVersion = res.version;
       loadedValues = { ...res.effective };
       if (res.settings) savedSettings = { ...res.settings };
-      syncFormFromEffective(loadedValues);
+      syncFormFromEffective(loadedValues, submitSnapshot);
       if (res.hostPreferences) {
+        const preservedHostValues = {};
+        for (const item of res.hostPreferences.items || []) {
+          const el = $('hp-' + item.id);
+          if (el && Object.hasOwn(submitSnapshot.host, item.id)) {
+            const curChecked = Boolean(el.checked);
+            if (curChecked !== submitSnapshot.host[item.id]) {
+              preservedHostValues[item.id] = curChecked;
+            }
+          }
+        }
         hostPrefs = res.hostPreferences;
         currentHostVersion = Number.isSafeInteger(hostPrefs.version) ? hostPrefs.version : currentHostVersion;
         hostLoadedValues = {};
         for (const item of hostPrefs.items || []) hostLoadedValues[item.id] = Boolean(item.value);
-        renderHostPreferences();
+        renderHostPreferences(preservedHostValues);
       }
       updateDirtyBar();
       const parts = [];
@@ -2200,7 +2244,7 @@ export const SHELL_JS = `(() => {
         currentVersion = d.version;
         loadedValues = { ...d.effective };
         if (d.settings) savedSettings = { ...d.settings };
-        syncFormFromEffective(loadedValues);
+        syncFormFromEffective(loadedValues, submitSnapshot);
         if (d.hostPreferences) {
           hostPrefs = d.hostPreferences;
           currentHostVersion = Number.isSafeInteger(hostPrefs.version) ? hostPrefs.version : currentHostVersion;

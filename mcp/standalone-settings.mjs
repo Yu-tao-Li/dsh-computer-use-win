@@ -424,7 +424,7 @@ function parseStandaloneSettingsBuffer(buf, contentHash, filePath, effectiveEnv)
   };
 }
 
-function atomicWritePrivateJson(filePath, payload, { checkAcl = true } = {}) {
+function atomicWritePrivateJson(filePath, payload, { checkAcl = true, preRenameCheck = null } = {}) {
   const dir = path.dirname(filePath);
   assertNoReparsePointsOnPrefix(dir);
   mkdirSync(dir, { recursive: true });
@@ -437,6 +437,9 @@ function atomicWritePrivateJson(filePath, payload, { checkAcl = true } = {}) {
   try {
     writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     assertSafeStandaloneFile(filePath);
+    if (typeof preRenameCheck === 'function') {
+      preRenameCheck();
+    }
     renameSync(tmp, filePath);
   } finally {
     try { rmSync(tmp, { force: true }); } catch { }
@@ -533,6 +536,7 @@ export async function resetStandaloneSettings({ env = process.env, filePath, exp
   }
   return withSafeSettingsLock(target, () => {
     let current;
+    let recoveredFromCorrupt = false;
     try {
       current = readStandaloneSettingsRecord(target);
     } catch (err) {
@@ -540,6 +544,7 @@ export async function resetStandaloneSettings({ env = process.env, filePath, exp
       if (err?.code !== 'STANDALONE_SETTINGS_CORRUPT') throw err;
       // Explicit user reset is allowed to recover a corrupt file when expectedVersion is not pinned.
       if (expectedVersion !== undefined) throw err;
+      recoveredFromCorrupt = true;
       current = { version: 0, settings: {} };
     }
     if (expectedVersion !== undefined && current.version !== expectedVersion) {
@@ -550,7 +555,7 @@ export async function resetStandaloneSettings({ env = process.env, filePath, exp
       err.currentVersion = current.version;
       throw err;
     }
-    const nextVersion = current.version + 1;
+    const nextVersion = recoveredFromCorrupt ? nextRecoverySettingsVersion() : current.version + 1;
     const restartChanged = Object.keys(current.settings).filter(k => RESTART_FIELD_SET.has(k));
     const hotChanged = Object.keys(current.settings).filter(k => HOT_FIELD_SET.has(k));
     const record = {
@@ -610,6 +615,30 @@ function writeCorruptBackupExclusive(targetFilePath, rawBuf) {
   throw makeError('STANDALONE_SETTINGS_BACKUP_FAILED', 'Could not allocate a unique backup filename for corrupt standalone settings.');
 }
 
+let lastRecoveryVersion = 0;
+
+function nextRecoverySettingsVersion(corruptBuf = null) {
+  let floor = Math.max(2, Date.now(), lastRecoveryVersion + 1);
+  if (corruptBuf) {
+    try {
+      const text = STRICT_UTF8_DECODER.decode(corruptBuf);
+      const parsed = JSON.parse(text);
+      if (
+        parsed
+        && typeof parsed === 'object'
+        && !Array.isArray(parsed)
+        && Number.isSafeInteger(parsed.version)
+        && parsed.version >= 0
+        && parsed.version < Number.MAX_SAFE_INTEGER
+      ) {
+        floor = Math.max(floor, parsed.version + 1);
+      }
+    } catch {}
+  }
+  lastRecoveryVersion = floor;
+  return floor;
+}
+
 function inspectCorruptStandaloneCandidate(target, env, normalizedExpectedHash) {
   const rawFile = readRegularFileBytesStrict(target);
   if (rawFile === undefined) {
@@ -660,13 +689,21 @@ export async function recoverCorruptStandaloneSettings({
   return withSafeSettingsLock(target, () => {
     const rawFile = inspectCorruptStandaloneCandidate(target, env, normalizedExpectedHash);
     const { backupFile, backupPath } = writeCorruptBackupExclusive(target, rawFile.buf);
+    const nextVersion = nextRecoverySettingsVersion(rawFile.buf);
     const record = {
       schemaVersion: STANDALONE_SETTINGS_SCHEMA_VERSION,
-      version: 1,
+      version: nextVersion,
       updatedAt: new Date().toISOString(),
       settings: {},
     };
-    atomicWritePrivateJson(target, record, { checkAcl });
+    atomicWritePrivateJson(target, record, {
+      checkAcl,
+      preRenameCheck: () => {
+        // Re-verify immediately before renameSync that the disk file is STILL the exact same
+        // corrupt content that was backed up (defends against external editors that bypass the lock).
+        inspectCorruptStandaloneCandidate(target, env, rawFile.contentHash);
+      },
+    });
     return {
       path: target,
       exists: true,

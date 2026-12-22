@@ -848,19 +848,18 @@ export async function startSettingsWebServer({
           });
           return;
         }
-        let expectedCorruptHash;
-        if (body.expectedCorruptHash !== undefined) {
-          if (typeof body.expectedCorruptHash !== 'string' || !/^[a-f0-9]{64}$/i.test(body.expectedCorruptHash)) {
-            sendJson(res, 400, {
-              ok: false,
-              recovered: false,
-              error: 'INVALID_EXPECTED_CORRUPT_HASH',
-              code: 'INVALID_EXPECTED_CORRUPT_HASH',
-            });
-            return;
-          }
-          expectedCorruptHash = body.expectedCorruptHash.toLowerCase();
+        if (typeof body.expectedCorruptHash !== 'string' || !/^[a-f0-9]{64}$/i.test(body.expectedCorruptHash)) {
+          sendJson(res, 400, {
+            ok: false,
+            recovered: false,
+            error: 'INVALID_EXPECTED_CORRUPT_HASH',
+            code: 'INVALID_EXPECTED_CORRUPT_HASH',
+            message: '缺少或无效的损坏配置文件校验摘要，请刷新页面后重新确认恢复。',
+            messageEn: 'A valid corrupt settings digest (expectedCorruptHash) is required; reload and confirm recovery again.',
+          });
+          return;
         }
+        const expectedCorruptHash = body.expectedCorruptHash.toLowerCase();
         try {
           const recovered = await recoverCorruptStandaloneSettings({
             env: effEnv,
