@@ -39,10 +39,10 @@
   .btn {
     display: inline-flex;
     align-items: center;
-    gap: 11px;
-    height: 46px;
-    padding: 0 18px 0 15px;
-    border-radius: 11px;
+    gap: 8px;
+    height: 36px;
+    padding: 0 13px 0 11px;
+    border-radius: 9px;
     background: var(--btn-bg);
     border: 1px solid var(--btn-border);
     box-shadow: var(--btn-shadow);
@@ -51,12 +51,12 @@
   }
   .icon {
     flex: none;
-    width: 24px;
-    height: 24px;
+    width: 19px;
+    height: 19px;
     display: block;
   }
   .label {
-    font-size: 16.5px;
+    font-size: 13.5px;
     font-weight: 600;
     line-height: 1.2;
     letter-spacing: -0.005em;
@@ -78,10 +78,10 @@
   .badge:empty { display: none; }
   .arrow {
     flex: none;
-    width: 15px;
-    height: 15px;
+    width: 13px;
+    height: 13px;
     display: block;
-    margin-left: 1px;
+    margin-left: 0;
     color: var(--btn-arrow);
   }
 </style>
@@ -107,9 +107,9 @@ const FIREFOX_SVG = `<svg class="icon" xmlns="http://www.w3.org/2000/svg" viewBo
 const ICONS = { edge: EDGE_SVG, chrome: CHROME_SVG, firefox: FIREFOX_SVG };
 
 const LABELS = {
-  edge: { zh: 'Edge 加载项商店', en: 'Edge Add-ons' },
-  chrome: { zh: 'Chrome 应用商店', en: 'Chrome Web Store' },
-  firefox: { zh: 'Firefox 附加组件', en: 'Firefox Add-ons' }
+  edge: { zh: 'Edge 扩展商店', en: 'Edge Add-ons' },
+  chrome: { zh: 'Chrome 扩展商店', en: 'Chrome Web Store' },
+  firefox: { zh: 'Firefox 扩展商店', en: 'Firefox Add-ons' }
 };
 
 const params = new URLSearchParams(location.search);
