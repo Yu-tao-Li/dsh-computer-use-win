@@ -547,7 +547,6 @@ $guardCallsH = 0
 $hCaught = $false
 try {
   $null = Capture-ScreenRectWithHdrSupport -X 0 -Y 0 -Width 32 -Height 24 -GuardCheck {
-    param([bool]$Force = $false)
     $script:guardCallsH++
     if ($script:curtainMidDxgi) { throw 'WCU_PRIVACY_CURTAIN_ACTIVE: privacy curtain activated during DXGI wait' }
   }
@@ -610,25 +609,32 @@ try {
 }
 Assert-True $j2Caught 'output_not_found aborts cleanly instead of falling back to stale GDI coords'
 
-# Case J3 (P1-2): Multi-monitor guard runs before 2nd DXGI slice -> 2nd slice never called when curtain activates after 1st
+# Case J3 (P1-2): True inter-slice timing — curtain activates during slice 1 compositing (after slice 1 post-guard), before slice 2 DXGI read -> slice 2 never runs
 Reset-Mocks
 [WindowsComputerUseNative]::MockRegions = @(
   (New-Region '\\.\DISPLAY1' 0 0 20 100 0 0 20 24 $true 3000),
   (New-Region '\\.\DISPLAY2' 20 0 100 100 20 0 20 24 $true 3000)
 )
-$curtainAfterFirst = $false
-[WindowsComputerUseNative]::OnDxgiCall = { $script:curtainAfterFirst = $true }
+$curtainBetweenSlices = $false
+$origConvertSb = (Get-Item function:Convert-BgraBytesToBitmap).ScriptBlock
+function script:Convert-BgraBytesToBitmap {
+  param([byte[]]$BgraBytes, [int]$Width, [int]$Height)
+  $bmpTmp = & $origConvertSb -BgraBytes $BgraBytes -Width $Width -Height $Height
+  $script:curtainBetweenSlices = $true
+  return $bmpTmp
+}
 $j3Caught = $false
 try {
   $null = Capture-ScreenRectWithHdrSupport -X 0 -Y 0 -Width 40 -Height 24 -GuardCheck {
-    param([bool]$Force = $false)
-    if ($script:curtainAfterFirst) { throw 'WCU_PRIVACY_CURTAIN_ACTIVE: curtain activated between multi-monitor slices' }
+    if ($script:curtainBetweenSlices) { throw 'WCU_PRIVACY_CURTAIN_ACTIVE: curtain activated during slice 1 compositing before slice 2' }
   }
 } catch {
   if ($_.Exception.Message -match '^WCU_PRIVACY_CURTAIN_ACTIVE:') { $j3Caught = $true } else { throw }
+} finally {
+  Set-Item function:Convert-BgraBytesToBitmap $origConvertSb
 }
-Assert-True $j3Caught 'Multi-monitor guard aborts between slice 1 and slice 2'
-Assert-Eq ([WindowsComputerUseNative]::DxgiCallCount) 1 '2nd DXGI slice never executes after curtain activates'
+Assert-True $j3Caught 'Multi-monitor guard aborts between slice 1 compositing and slice 2 DXGI read'
+Assert-Eq ([WindowsComputerUseNative]::DxgiCallCount) 1 '2nd DXGI slice never executes after inter-slice curtain activation'
 
 @{ passed = $true; routingCases = 18 } | ConvertTo-Json -Compress
 `, 'utf8');
@@ -701,6 +707,7 @@ public static class WindowsComputerUseNative {
   public static int RegionsQueryCount = 0;
   public static MonitorHdrRegion[] MockRegions = new MonitorHdrRegion[0];
   public static MonitorHdrRegion[] MockPostRegions = null;
+  public static Action<int> OnRegionsQuery = null;
   public static Action OnDxgiCall = null;
 
   public static int[] GetVirtualScreen() { return new int[] { 0, 0, 1920, 1080 }; }
@@ -716,6 +723,7 @@ public static class WindowsComputerUseNative {
   }
   public static MonitorHdrRegion[] GetMonitorHdrRegionsForRect(int x, int y, int w, int h) {
     RegionsQueryCount++;
+    if (OnRegionsQuery != null) OnRegionsQuery(RegionsQueryCount);
     if (RegionsQueryCount >= 2 && MockPostRegions != null) return MockPostRegions;
     return MockRegions;
   }
@@ -765,6 +773,7 @@ $script:CurtainOn = $false
 $script:CredHwnds = @{ 200 = $true }
 $script:OccluderAppeared = $false
 $script:TestWinScreenCalls = 0
+$script:OnTestWinScreen = $null
 $script:PrintWindowCalls = 0
 $script:PrintWindowReturnsBitmap = $true
 $script:CredCheckCalls = 0
@@ -788,6 +797,7 @@ function script:Test-InputWindow {
 function script:Test-WindowScreenCapture {
   param([long]$Hwnd, [object]$Bounds, [object]$VirtualScreen)
   $script:TestWinScreenCalls++
+  if ($null -ne $script:OnTestWinScreen) { & $script:OnTestWinScreen $script:TestWinScreenCalls }
   return (-not $script:OccluderAppeared)
 }
 function script:Try-PrintWindowCapture {
@@ -811,6 +821,7 @@ function Reset-Toctou {
   $script:CurtainOn = $false
   $script:OccluderAppeared = $false
   $script:TestWinScreenCalls = 0
+  $script:OnTestWinScreen = $null
   $script:PrintWindowCalls = 0
   $script:PrintWindowReturnsBitmap = $true
   $script:CredCheckCalls = 0
@@ -825,6 +836,7 @@ function Reset-Toctou {
   [WindowsComputerUseNative]::RegionsQueryCount = 0
   [WindowsComputerUseNative]::MockRegions = @(New-HdrRegion 10 20 32 32)
   [WindowsComputerUseNative]::MockPostRegions = $null
+  [WindowsComputerUseNative]::OnRegionsQuery = $null
   [WindowsComputerUseNative]::OnDxgiCall = $null
 }
 
@@ -1025,7 +1037,7 @@ Assert-Eq ([ToctouGdiTracker]::CopyFromScreenCalls) 0 'T10b: GDI call count MUST
 Assert-Eq $script:PrintWindowCalls 0 'T10b: PrintWindow call count MUST be 0'
 Assert-True (-not [IO.File]::Exists($out10b)) 'T10b: zero disk write'
 
-# T11 (Control + Deduplication): Stable HDR timeout falls back cleanly to GDI with bounded guard checks; plain SDR fullscreen runs only 2 guard passes
+# T11 (Control): Stable HDR timeout falls back cleanly to GDI; plain SDR fullscreen skips DXGI
 Reset-Toctou
 [WindowsComputerUseNative]::MockDxgiSucceed = $false
 [WindowsComputerUseNative]::MockDxgiFailReason = 'timeout'
@@ -1035,7 +1047,6 @@ Assert-Eq $res11Hdr.method 'screen' 'T11a: stable HDR timeout cleanly falls back
 Assert-True ([bool]$res11Hdr.hdrActive) 'T11a: stable timeout retains hdrActive=true'
 Assert-True (-not [bool]$res11Hdr.hdrToneMapped) 'T11a: stable timeout keeps hdrToneMapped=false'
 Assert-Eq ([ToctouGdiTracker]::CopyFromScreenCalls) 1 'T11a: single GDI fallback read'
-Assert-Eq $script:CurtainCheckCalls 3 "T11a: single-HDR timeout runs exactly 3 guard passes (entry + pre-GDI + post-GDI), got $($script:CurtainCheckCalls)"
 
 Reset-Toctou
 [WindowsComputerUseNative]::MockRegions = @(New-HdrRegion 0 0 1920 1080 '\\.\DISPLAY1' $false 1000)
@@ -1043,9 +1054,87 @@ $res11Sdr = Capture-Screenshot -WindowElement $null -InMemory -IncludeImageData:
 Assert-Eq $res11Sdr.method 'screen' 'T11b: plain SDR fullscreen succeeds'
 Assert-Eq ([WindowsComputerUseNative]::DxgiCallCount) 0 'T11b: SDR skips DXGI'
 Assert-Eq ([ToctouGdiTracker]::CopyFromScreenCalls) 1 'T11b: SDR single GDI read'
-Assert-Eq $script:CurtainCheckCalls 2 "T11b: plain SDR fullscreen runs exactly 2 guard passes (entry + post-GDI), got $($script:CurtainCheckCalls)"
 
-@{ passed = $true; toctouCases = 14 } | ConvertTo-Json -Compress
+# T12 (R3 P1): Curtain / foreground credential during postRegions (RegionsQueryCount==2) blocks InMemory+ReturnBitmap delivery
+Reset-Toctou
+[WindowsComputerUseNative]::MockRegions = @(New-HdrRegion 0 0 1920 1080 '\\.\DISPLAY1' $true 3000)
+[WindowsComputerUseNative]::OnRegionsQuery = { param($n) if ($n -eq 2) { $script:CurtainOn = $true } }
+$t12aCaught = $false
+try {
+  $null = Capture-Screenshot -WindowElement $null -InMemory -ReturnBitmap -IncludeImageData:$false
+} catch {
+  if ($_.Exception.Message -match '^WCU_PRIVACY_CURTAIN_ACTIVE:') { $t12aCaught = $true } else { throw }
+}
+Assert-True $t12aCaught 'T12a: curtain activated during postRegions blocks ReturnBitmap delivery'
+
+Reset-Toctou
+[WindowsComputerUseNative]::MockRegions = @(New-HdrRegion 0 0 1920 1080 '\\.\DISPLAY1' $true 3000)
+[WindowsComputerUseNative]::OnRegionsQuery = { param($n) if ($n -eq 2) { [WindowsComputerUseNative]::ForegroundHwnd = 200 } }
+$t12bCaught = $false
+try {
+  $null = Capture-Screenshot -WindowElement $null -InMemory -ReturnBitmap -IncludeImageData:$false
+} catch {
+  if ($_.Exception.Message -match '^WCU_CREDENTIAL_WINDOW_BLOCKED') { $t12bCaught = $true } else { throw }
+}
+Assert-True $t12bCaught 'T12b: foreground credential activated during postRegions blocks ReturnBitmap delivery'
+
+# T13 (R3 P1): Curtain activated during 2nd Test-WindowScreenCapture (both clear=true and clear=false) -> zero delivery & PW=0
+Reset-Toctou
+$out13a = Join-Path $ScratchDir 't13a-2nd-testwin-true.png'
+$script:OnTestWinScreen = { param($n) if ($n -eq 2) { $script:CurtainOn = $true } }
+$t13aCaught = $false
+try {
+  $null = Capture-Screenshot -WindowElement $winEl -OutputPath $out13a -IncludeImageData:$false
+} catch {
+  if ($_.Exception.Message -match '^WCU_PRIVACY_CURTAIN_ACTIVE:') { $t13aCaught = $true } else { throw }
+}
+Assert-True $t13aCaught 'T13a: curtain during 2nd Test-WindowScreenCapture (clear=true) blocked by non-reusable final guard'
+Assert-Eq $script:PrintWindowCalls 0 'T13a: zero PrintWindow calls'
+Assert-True (-not [IO.File]::Exists($out13a)) 'T13a: zero disk write'
+
+Reset-Toctou
+$out13b = Join-Path $ScratchDir 't13b-2nd-testwin-false.png'
+$script:OnTestWinScreen = { param($n) if ($n -eq 2) { $script:CurtainOn = $true; $script:OccluderAppeared = $true } }
+$t13bCaught = $false
+try {
+  $null = Capture-Screenshot -WindowElement $winEl -OutputPath $out13b -IncludeImageData:$false
+} catch {
+  if ($_.Exception.Message -match '^WCU_PRIVACY_CURTAIN_ACTIVE:') { $t13bCaught = $true } else { throw }
+}
+Assert-True $t13bCaught 'T13b: curtain during 2nd Test-WindowScreenCapture (clear=false) blocks before PrintWindow'
+Assert-Eq $script:PrintWindowCalls 0 'T13b: PrintWindow call count MUST be 0'
+Assert-True (-not [IO.File]::Exists($out13b)) 'T13b: zero disk write'
+
+# T14 (R3 P1): Curtain during initial GetMonitorHdrRegionsForRect -> DXGI=0; curtain during midRegions after timeout -> GDI=0
+Reset-Toctou
+[WindowsComputerUseNative]::MockRegions = @(New-HdrRegion 0 0 1920 1080 '\\.\DISPLAY1' $true 3000)
+[WindowsComputerUseNative]::OnRegionsQuery = { param($n) if ($n -eq 1) { $script:CurtainOn = $true } }
+$t14aCaught = $false
+try {
+  $null = Capture-Screenshot -WindowElement $null -InMemory -ReturnBitmap -IncludeImageData:$false
+} catch {
+  if ($_.Exception.Message -match '^WCU_PRIVACY_CURTAIN_ACTIVE:') { $t14aCaught = $true } else { throw }
+}
+Assert-True $t14aCaught 'T14a: curtain during initial regions query blocks before DXGI read'
+Assert-Eq ([WindowsComputerUseNative]::DxgiCallCount) 0 'T14a: DXGI call count MUST be 0'
+Assert-Eq ([ToctouGdiTracker]::CopyFromScreenCalls) 0 'T14a: GDI call count MUST be 0'
+
+Reset-Toctou
+[WindowsComputerUseNative]::MockDxgiSucceed = $false
+[WindowsComputerUseNative]::MockDxgiFailReason = 'timeout'
+[WindowsComputerUseNative]::MockRegions = @(New-HdrRegion 0 0 1920 1080 '\\.\DISPLAY1' $true 3000)
+[WindowsComputerUseNative]::OnRegionsQuery = { param($n) if ($n -eq 2) { $script:CurtainOn = $true } }
+$t14bCaught = $false
+try {
+  $null = Capture-Screenshot -WindowElement $null -InMemory -ReturnBitmap -IncludeImageData:$false
+} catch {
+  if ($_.Exception.Message -match '^WCU_PRIVACY_CURTAIN_ACTIVE:') { $t14bCaught = $true } else { throw }
+}
+Assert-True $t14bCaught 'T14b: curtain during midRegions query after DXGI timeout blocks before GDI read'
+Assert-Eq ([WindowsComputerUseNative]::DxgiCallCount) 1 'T14b: only the initial timed-out DXGI ran'
+Assert-Eq ([ToctouGdiTracker]::CopyFromScreenCalls) 0 'T14b: GDI CopyFromScreen call count MUST be 0'
+
+@{ passed = $true; toctouCases = 20 } | ConvertTo-Json -Compress
 `, 'utf8');
 
   const r3 = spawnSync(powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', toctouTestPs, '-UiaPath', uiaPath, '-ScratchDir', scratch], {

@@ -16347,7 +16347,6 @@ function Capture-ScreenRectWithHdrSupport {
     $GuardCheck
   } else {
     {
-      param([bool]$Force = $false)
       if (Test-Path function:Assert-NoPrivacyCurtain) { Assert-NoPrivacyCurtain 'screenshot' }
       if (Test-Path function:Assert-NotCredentialWindow) { Assert-NotCredentialWindow -WindowElement $null -Context 'screenshot' }
     }
@@ -16383,8 +16382,8 @@ function Capture-ScreenRectWithHdrSupport {
   # Fast path: entire capture lies on a single confirmed+calibrated HDR monitor -> direct GPU ROI readback + tone map.
   if ($allowDxgi -and $regions.Count -eq 1 -and $hdrRegions.Count -eq 1 -and $mappableHdrRegions.Count -eq 1) {
     $singleDxgiAttempted = $true
-    # Guard before reading any native DXGI pixels (covers -SkipGuardCheck callers).
-    & $effectiveGuard $false
+    # Always verify security guards directly before reading native DXGI pixels.
+    & $effectiveGuard
     $r = $mappableHdrRegions[0]
     $dx = Invoke-Safe {
       [WindowsComputerUseNative]::CaptureDxgiOutputRegion(
@@ -16403,20 +16402,20 @@ function Capture-ScreenRectWithHdrSupport {
     if ($null -ne $dx -and ($dx.Reason -eq 'topology_changed' -or $dx.Reason -eq 'output_not_found')) {
       throw 'WCU_DISPLAY_TOPOLOGY_CHANGED: display topology changed during HDR capture; retry screenshot.'
     }
-    # Force security re-check immediately after DXGI wait/capture (also protects any GDI fallback below without duplicate scan).
-    & $effectiveGuard $true
     if ($null -ne $dx -and $dx.Ok -and $dx.IsToneMapped -and $null -ne $dx.BgraPixels -and
         $r.InterLeft -eq $X -and $r.InterTop -eq $Y -and $r.InterWidth -eq $Width -and $r.InterHeight -eq $Height) {
       $postRegions = @(Invoke-Safe { [WindowsComputerUseNative]::GetMonitorHdrRegionsForRect($X, $Y, $Width, $Height) } @())
       if (-not (Test-MonitorRegionsTopologyMatch -Before $regions -After $postRegions)) {
         throw 'WCU_DISPLAY_TOPOLOGY_CHANGED: display topology or HDR calibration changed during capture; retry screenshot.'
       }
+      & $effectiveGuard
       $hdrBmp = Convert-BgraBytesToBitmap -BgraBytes $dx.BgraPixels -Width $dx.Width -Height $dx.Height
       if ($null -ne $hdrBmp) {
         return @{ bitmap = $hdrBmp; hdrActive = $true; hdrToneMapped = $true; hdrSdrWhiteNits = [double]$r.SdrWhiteNits }
       }
     }
-    # Verify display topology and outputs are unchanged before falling back to a GDI read at the original coordinates.
+    # Verify display topology and outputs are unchanged before falling back to GDI at the original coordinates.
+    # (Security guard is checked directly below before CopyFromScreen, covering both DXGI wait and midRegions query.)
     $midRegions = @(Invoke-Safe { [WindowsComputerUseNative]::GetMonitorHdrRegionsForRect($X, $Y, $Width, $Height) } @())
     if (-not (Test-MonitorRegionsTopologyMatch -Before $regions -After $midRegions)) {
       throw 'WCU_DISPLAY_TOPOLOGY_CHANGED: display topology changed before GDI fallback; retry screenshot.'
@@ -16424,16 +16423,16 @@ function Capture-ScreenRectWithHdrSupport {
   }
 
   # Standard GDI capture (SDR monitors, single-HDR fallback, or SDR base layer for mixed HDR+SDR multi-monitor capture).
-  & $effectiveGuard $false
+  & $effectiveGuard
   $baseBmp = New-Object System.Drawing.Bitmap $Width, $Height, ([System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
   $g = [System.Drawing.Graphics]::FromImage($baseBmp)
   try {
     $g.CopyFromScreen($X, $Y, 0, 0, $baseBmp.Size)
-    & $effectiveGuard $true
     if ($allowDxgi -and $regions.Count -gt 1) {
       $allMapped = ($mappableHdrRegions.Count -eq $hdrRegions.Count)
       foreach ($r in $mappableHdrRegions) {
-        & $effectiveGuard $false
+        # Always verify guards directly before each HDR slice read (also covers GDI read and prior slice compositing).
+        & $effectiveGuard
         $dx = Invoke-Safe {
           [WindowsComputerUseNative]::CaptureDxgiOutputRegion(
             [string]$r.DeviceName,
@@ -16451,7 +16450,7 @@ function Capture-ScreenRectWithHdrSupport {
         if ($null -ne $dx -and ($dx.Reason -eq 'topology_changed' -or $dx.Reason -eq 'output_not_found')) {
           throw 'WCU_DISPLAY_TOPOLOGY_CHANGED: display topology changed during multi-monitor HDR capture; retry screenshot.'
         }
-        & $effectiveGuard $true
+        & $effectiveGuard
         if ($null -ne $dx -and $dx.Ok -and $dx.IsToneMapped -and $null -ne $dx.BgraPixels) {
           $subBmp = Convert-BgraBytesToBitmap -BgraBytes $dx.BgraPixels -Width $dx.Width -Height $dx.Height
           if ($null -ne $subBmp) {
@@ -16468,12 +16467,16 @@ function Capture-ScreenRectWithHdrSupport {
       if (-not (Test-MonitorRegionsTopologyMatch -Before $regions -After $postRegions)) {
         throw 'WCU_DISPLAY_TOPOLOGY_CHANGED: display topology or HDR calibration changed during multi-monitor capture; retry screenshot.'
       }
+      & $effectiveGuard
       if ($allMapped) { $hdrToneMapped = $true }
     } elseif ($singleDxgiAttempted -and $regions.Count -gt 0) {
       $postRegions = @(Invoke-Safe { [WindowsComputerUseNative]::GetMonitorHdrRegionsForRect($X, $Y, $Width, $Height) } @())
       if (-not (Test-MonitorRegionsTopologyMatch -Before $regions -After $postRegions)) {
         throw 'WCU_DISPLAY_TOPOLOGY_CHANGED: display topology changed during GDI fallback; retry screenshot.'
       }
+      & $effectiveGuard
+    } else {
+      & $effectiveGuard
     }
   } catch {
     $baseBmp.Dispose()
@@ -16515,12 +16518,8 @@ function Capture-Screenshot {
     param([string]$Msg)
     return ($Msg -match '^WCU_(PRIVACY_CURTAIN_ACTIVE|CREDENTIAL_WINDOW_BLOCKED)')
   }
-  $guardState = @{ rank = 0 }
   $invokeCaptureGuard = {
-    param([bool]$ScreenWide = $false, [bool]$IncludeForeground = $false, [bool]$Force = $false)
-    $needRank = if ($ScreenWide -or $null -eq $WindowElement) { 3 } elseif ($IncludeForeground) { 2 } else { 1 }
-    if (-not $Force -and $guardState['rank'] -ge $needRank) { return }
-    $guardState['rank'] = 0
+    param([bool]$ScreenWide = $false, [bool]$IncludeForeground = $false)
     if (Test-Path function:Assert-NoPrivacyCurtain) {
       Assert-NoPrivacyCurtain 'screenshot'
     }
@@ -16542,10 +16541,9 @@ function Capture-Screenshot {
         Assert-NotCredentialWindow -WindowElement $WindowElement -Context 'screenshot'
       }
     }
-    $guardState['rank'] = $needRank
   }
   if (-not $SkipGuardCheck) {
-    & $invokeCaptureGuard ($null -eq $WindowElement) $false $true
+    & $invokeCaptureGuard ($null -eq $WindowElement) $false
   }
   $background = $env:WCU_BACKGROUND_DESKTOP -eq '1'
   if ($WindowOnly -and $null -eq $WindowElement) { throw 'WCU_VISUAL_CAPTURE: target window unavailable.' }
@@ -16686,15 +16684,15 @@ function Capture-Screenshot {
   $capturedHdrSdrWhiteNits = $null
   $captureScreenRect = {
     param([int]$CapX, [int]$CapY, [int]$CapW, [int]$CapH, [bool]$ScreenWide = $false)
-    $guardCb = { param([bool]$Force = $false) & $invokeCaptureGuard $ScreenWide $true $Force }
+    $guardCb = { & $invokeCaptureGuard $ScreenWide $true }
     if (Test-Path function:Capture-ScreenRectWithHdrSupport) {
       $hdrCmd = Get-Command Capture-ScreenRectWithHdrSupport -ErrorAction SilentlyContinue
       if ($null -ne $hdrCmd -and $hdrCmd.Parameters.ContainsKey('GuardCheck')) {
         $r = Capture-ScreenRectWithHdrSupport -X $CapX -Y $CapY -Width $CapW -Height $CapH -GuardCheck $guardCb
       } else {
-        & $guardCb $false
+        & $guardCb
         $r = Capture-ScreenRectWithHdrSupport -X $CapX -Y $CapY -Width $CapW -Height $CapH
-        try { & $guardCb $true } catch {
+        try { & $guardCb } catch {
           if ($null -ne $r -and $null -ne $r.bitmap) { try { $r.bitmap.Dispose() } catch {} }
           throw
         }
@@ -16702,12 +16700,12 @@ function Capture-Screenshot {
       $r['checked'] = $true
       return $r
     }
-    & $guardCb $false
+    & $guardCb
     $fallbackBmp = New-Object System.Drawing.Bitmap $CapW, $CapH, ([System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
     $fg = [System.Drawing.Graphics]::FromImage($fallbackBmp)
     try {
       $fg.CopyFromScreen($CapX, $CapY, 0, 0, $fallbackBmp.Size)
-      & $guardCb $true
+      & $guardCb
     } catch {
       $fallbackBmp.Dispose()
       throw
@@ -16793,8 +16791,7 @@ function Capture-Screenshot {
         }
       }
       if ($null -eq $bmp) {
-        & $invokeCaptureGuard $false $false $false
-        $guardState['rank'] = 0
+        & $invokeCaptureGuard $false $false
         $bmp = Invoke-Safe { Try-PrintWindowCapture -Hwnd $hwnd -Width $rect.width -Height $rect.height } $null
       }
       if ($null -ne $bmp) {
@@ -16866,11 +16863,11 @@ function Capture-Screenshot {
     $capturedHdrSdrWhiteNits = $capRes.hdrSdrWhiteNits
   }
 
-  # Final mandatory security re-check (including -SkipGuardCheck callers) before
-  # any cropping, scaling, encoding, disk write, or bitmap handoff (e.g. OCR).
+  # Final mandatory security re-check (never cached/skipped, including -SkipGuardCheck callers)
+  # before any cropping, scaling, encoding, disk write, or bitmap handoff (e.g. OCR).
   $finalScreenWide = ($null -eq $WindowElement) -or ($method -eq 'screen') -or $occludedPossible
   $finalIncludeFg = ($method -ne 'printwindow')
-  & $invokeCaptureGuard $finalScreenWide $finalIncludeFg $false
+  & $invokeCaptureGuard $finalScreenWide $finalIncludeFg
 
   if ($hasClip -and -not $clipAlreadyApplied) {
     $reqL = if ($effectiveClipSpace -eq 'window') { $sourceBounds.x + $clipReq.x } else { $clipReq.x }
