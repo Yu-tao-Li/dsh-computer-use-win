@@ -26,15 +26,29 @@ for(const dependency of meta.meta.inject){
 // Service getters enforce declared inject dependencies in the real browser.
 // Plain object fixtures cannot catch an accidental read of legacy connection.
 const {Context,Service}=await import(pathToFileURL(require.resolve('@deepseek-ai/cordis')));
-let client;
-vm.runInNewContext(await readFile(new URL('../mcp/client.js',import.meta.url),'utf8'),{
-  window:{__ModuleLoader__:{load:entry=>client=entry.factory(name=>require(name))}}
-});
-const {SlotCore}=await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-client-ui-slots')));
+// Desktop supplies React in the renderer, not necessarily in the host's node_modules.
+const testRequire=createRequire(import.meta.url);
+async function clientBundle(file){
+  let exports;
+  vm.runInNewContext(await readFile(file,'utf8'),{
+    queueMicrotask,
+    window:{__ModuleLoader__:{load:entry=>exports=entry.factory(name=>
+      /^(react|react-dom)(\/|$)/.test(name)?testRequire(name):require(name))}}
+  });
+  return exports;
+}
+const client=await clientBundle(new URL('../mcp/client.js',import.meta.url));
+const slotsPackage='@deepseek-ai/dsh-client-ui-slots';
+const slotHost=await import(pathToFileURL(require.resolve(slotsPackage)));
+// New hosts expose an empty apply() at the package root and SlotCore in /client.
+const {SlotCore}=slotHost.SlotCore?slotHost:await clientBundle(require.resolve(slotsPackage+'/client'));
 const core=new SlotCore();
 // Slot kinds as the hosts declare them; settings.plugin.item is keyed on DSH 0.1.x (#76).
-const keyedSlots=['settings.plugin.item','tool.call.toolview','conversation.chat.node'];
-core.register({name:'root',children:Object.fromEntries(['settings.section','plugins.item','settings.plugin.item','tool.call.toolview','conversation.chat.node'].map(name=>[name,{kind:keyedSlots.includes(name)?'keyed':'list',scope:'root'}]))},()=>null);
+const keyedSlots=['settings.plugin.item','tool.call.toolview','conversation.chat.node','conversation.chat.commandview'];
+const listSlots=['settings.section','settings.section.icon','plugins.item','conversation.input.left','shell.overlay'];
+core.register({name:'root',children:Object.fromEntries([...keyedSlots,...listSlots].map(name=>[
+  name,{kind:keyedSlots.includes(name)?'keyed':'list',scope:name==='conversation.input.left'?'session':'root'}
+]))},()=>null);
 const ctx=new Context(),slots=[];
 ctx.provide('locale',{register:()=>()=>{},bind:()=>key=>key});
 ctx.provide('slots',{inject:(_name,register)=>{const result=register();if(result&&typeof result.next==='function')for(const _item of result){};return result;},register:(entry,component)=>{slots.push(entry.name);return core.register(entry,component);}});
@@ -48,6 +62,7 @@ try{
  assert.ok(children.some(f=>'configForms' in f.inject));
  for(const child of children)assert.notEqual(child.state,3,child._error?.message);
  assert.ok(slots.includes('settings.section'),'Modern settings must mount with real service access checks');
+ assert.ok(slots.includes('conversation.input.left'),'The session engine switch must mount');
  assert.ok(slots.includes('conversation.chat.node'),'Activity summary must mount with real service access checks');
  assert.equal(slots.filter(name=>name==='tool.call.toolview').length,52,'All 26 tools must register both public name prefixes without duplicate child-slot declarations');
 }finally{await ctx.fiber.dispose();}

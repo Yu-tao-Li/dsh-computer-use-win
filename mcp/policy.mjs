@@ -6345,6 +6345,9 @@ export function installHostPolicy(ctx, runtime) {
     if (pendingSignIn && isBrowserSignInGatedCall(exec.name, args, currentEnv)) {
       throw Error('WCU_BROWSER_SIGNIN_APPLYING: updated browser sign-in isolation settings are still being applied; wait a moment and try again.');
     }
+    // An approval may have finished after the idle check. Do not dispatch
+    // against a retiring bridge, or replay the action on a different desktop.
+    if (runtime.desktopRoutePending?.()) throw Error('WCU_DESKTOP_SWITCHING: wait for the chosen desktop to connect before running Computer Use again.');
     const targetWindow = resolveTargetWindow(exec, args);
     if (!isGated) {
       // RT-01 / M7-A: Close pre-execute -> execute TOCTOU taint & unconditional secret-egress race.

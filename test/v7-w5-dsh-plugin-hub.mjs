@@ -1234,7 +1234,8 @@ try {
         results.liveTurnReportLoadTurnData = true;
 
         // Release desktop ownership from sessRecall before sessPolicyA takes over
-        ctx2.emit('session/event', sessRecall.sess, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+        // Let the host assign seq and update its session log before notifying projections.
+        await sessRecall.sess.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
 
         // --- 3.2 Live runtime.targetWindowFor -> installHostPolicy tools/pre-execute under Full Access ---
         // (a) Terminal destructive input (PowerShell)

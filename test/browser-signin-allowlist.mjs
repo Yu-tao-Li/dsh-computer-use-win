@@ -336,6 +336,7 @@ import { McpTestClient } from './mcp-test-client.mjs';
       assert.match(blockedPre.reason, /WCU_BROWSER_SIGNIN_APPLYING/);
       assert.equal((await runPre('windows_computer_use_list_windows', {})).kind, 'deny');
       await assert.rejects(() => runExec('windows_computer_use_list_windows', {}), /WCU_BROWSER_SIGNIN_APPLYING/);
+      await assert.rejects(() => runExec('windows_computer_use_health', {}), /WCU_DESKTOP_SWITCHING/);
 
       // Bridge failure stays fail-closed until a subsequent restart succeeds
       failCtrl.reject(new Error('Simulated bridge failure'));
