@@ -44,13 +44,7 @@ if ([IntPtr]::Size -eq 8) {
   Assert-Eq $desc1Size 144 'x86 DXGI_OUTPUT_DESC1 size must be 144 bytes'
 }
 
-# 1.1 ClassifyAdvancedColorState & ClassifyHdrStateWithOutput6 (v2 HDR vs Win11 ACM WCG-SDR vs v1+Output6 disambiguation)
-Assert-Eq ([WindowsComputerUseNative]::ClassifyAdvancedColorState($true, 2, [uint32]0x0)) 2 'v2 mode 2 -> HDR'
-Assert-Eq ([WindowsComputerUseNative]::ClassifyAdvancedColorState($true, 1, [uint32]0x3)) 1 'v2 mode 1 (Win11 ACM WCG-SDR) must NOT be misclassified as HDR even if v1 bit=0x3'
-Assert-Eq ([WindowsComputerUseNative]::ClassifyAdvancedColorState($true, 0, [uint32]0x3)) 0 'v2 mode 0 -> SDR'
-Assert-Eq ([WindowsComputerUseNative]::ClassifyAdvancedColorState($false, 0, [uint32]0x2)) 2 'v1 fallback bit 0x2 -> legacy HDR'
-Assert-Eq ([WindowsComputerUseNative]::ClassifyAdvancedColorState($false, 0, [uint32]0x1)) 0 'v1 fallback supported-but-disabled -> SDR'
-
+# 1.1 ClassifyHdrStateWithOutput6 (v2 HDR vs Win11 ACM WCG-SDR vs v1+Output6 disambiguation)
 Assert-Eq ([WindowsComputerUseNative]::ClassifyHdrStateWithOutput6($true, 2, [uint32]0x0, $false, -1)) 2 'v2 mode 2 -> confirmed HDR (2)'
 Assert-Eq ([WindowsComputerUseNative]::ClassifyHdrStateWithOutput6($true, 1, [uint32]0x3, $true, 12)) 1 'v2 mode 1 (ACM) stays ACM (1)'
 Assert-Eq ([WindowsComputerUseNative]::ClassifyHdrStateWithOutput6($true, 0, [uint32]0x3, $true, 12)) 0 'v2 mode 0 stays SDR (0)'
@@ -59,6 +53,7 @@ Assert-Eq ([WindowsComputerUseNative]::ClassifyHdrStateWithOutput6($false, 0, [u
 Assert-Eq ([WindowsComputerUseNative]::ClassifyHdrStateWithOutput6($false, 0, [uint32]0x2, $false, -1)) 3 'v1 bit1 without Output6 -> ambiguous (3, warning only)'
 Assert-Eq ([WindowsComputerUseNative]::ClassifyHdrStateWithOutput6($false, 0, [uint32]0x2, $true, 1)) 3 'v1 bit1 with non-G2084/non-G22 colorspace -> ambiguous (3)'
 Assert-Eq ([WindowsComputerUseNative]::ClassifyHdrStateWithOutput6($false, 0, [uint32]0x1, $true, 12)) 0 'v1 disabled -> SDR (0)'
+Assert-True ($null -eq [WindowsComputerUseNative].GetMethod('ClassifyAdvancedColorState')) 'Duplicate legacy ClassifyAdvancedColorState removed'
 
 # 1.2 SDR white level clamp and nits conversion
 Assert-Eq ([WindowsComputerUseNative]::ClampSdrWhiteLevelRaw([uint32]0)) ([uint32]1000) 'Clamp low 0 -> 1000'
@@ -552,6 +547,7 @@ $guardCallsH = 0
 $hCaught = $false
 try {
   $null = Capture-ScreenRectWithHdrSupport -X 0 -Y 0 -Width 32 -Height 24 -GuardCheck {
+    param([bool]$Force = $false)
     $script:guardCallsH++
     if ($script:curtainMidDxgi) { throw 'WCU_PRIVACY_CURTAIN_ACTIVE: privacy curtain activated during DXGI wait' }
   }
@@ -559,9 +555,82 @@ try {
   if ($_.Exception.Message -match '^WCU_PRIVACY_CURTAIN_ACTIVE:') { $hCaught = $true } else { throw }
 }
 Assert-True $hCaught 'Guard re-check after DXGI failure aborts before GDI fallback'
-Assert-True ($guardCallsH -ge 1) "GuardCheck invoked before GDI fallback (calls=$guardCallsH)"
+Assert-True ($guardCallsH -ge 2) "GuardCheck invoked before DXGI and before GDI fallback (calls=$guardCallsH)"
 
-@{ passed = $true; routingCases = 13 } | ConvertTo-Json -Compress
+# Case I1 (P2): Same monitor turns HDR OFF mid-capture -> rejects stale tone-mapped frame
+Reset-Mocks
+[WindowsComputerUseNative]::MockRegions = @(New-Region '\\.\DISPLAY1' 0 0 1920 1080 0 0 32 24 $true 3000)
+[WindowsComputerUseNative]::MockPostRegions = @(New-Region '\\.\DISPLAY1' 0 0 1920 1080 0 0 32 24 $false 1000)
+$i1Caught = $false
+try {
+  $null = Capture-ScreenRectWithHdrSupport -X 0 -Y 0 -Width 32 -Height 24
+} catch {
+  if ($_.Exception.Message -match '^WCU_DISPLAY_TOPOLOGY_CHANGED:') { $i1Caught = $true } else { throw }
+}
+Assert-True $i1Caught 'Mid-capture HDR toggled OFF discards stale frame and throws WCU_DISPLAY_TOPOLOGY_CHANGED'
+
+# Case I2 (P2): Same monitor changes SdrWhiteLevelRaw (3000 -> 5000) mid-capture -> rejects stale calibration
+Reset-Mocks
+[WindowsComputerUseNative]::MockRegions = @(New-Region '\\.\DISPLAY1' 0 0 1920 1080 0 0 32 24 $true 3000)
+[WindowsComputerUseNative]::MockPostRegions = @(New-Region '\\.\DISPLAY1' 0 0 1920 1080 0 0 32 24 $true 5000)
+$i2Caught = $false
+try {
+  $null = Capture-ScreenRectWithHdrSupport -X 0 -Y 0 -Width 32 -Height 24
+} catch {
+  if ($_.Exception.Message -match '^WCU_DISPLAY_TOPOLOGY_CHANGED:') { $i2Caught = $true } else { throw }
+}
+Assert-True $i2Caught 'Mid-capture SDR white level change (3000->5000) discards stale tone-map'
+
+# Case J1 (P1-1): Single-monitor DXGI timeout + display swapped to DISPLAY2 at identical coords -> aborts before GDI
+Reset-Mocks
+[WindowsComputerUseNative]::MockDxgiSucceed = $false
+[WindowsComputerUseNative]::MockDxgiFailReason = 'timeout'
+[WindowsComputerUseNative]::MockRegions = @(New-Region '\\.\DISPLAY1' 0 0 1920 1080 0 0 32 24 $true 3000)
+[WindowsComputerUseNative]::OnDxgiCall = {
+  [WindowsComputerUseNative]::MockPostRegions = @(New-Region '\\.\DISPLAY2' 0 0 1920 1080 0 0 32 24 $true 3000)
+}
+$j1Caught = $false
+try {
+  $null = Capture-ScreenRectWithHdrSupport -X 0 -Y 0 -Width 32 -Height 24
+} catch {
+  if ($_.Exception.Message -match '^WCU_DISPLAY_TOPOLOGY_CHANGED:') { $j1Caught = $true } else { throw }
+}
+Assert-True $j1Caught 'Timeout + swapped same-coords output aborts before GDI fallback'
+
+# Case J2 (P1-1): Single-monitor DXGI output_not_found -> aborts cleanly instead of falling back to GDI
+Reset-Mocks
+[WindowsComputerUseNative]::MockDxgiSucceed = $false
+[WindowsComputerUseNative]::MockDxgiFailReason = 'output_not_found'
+[WindowsComputerUseNative]::MockRegions = @(New-Region '\\.\DISPLAY1' 0 0 1920 1080 0 0 32 24 $true 3000)
+$j2Caught = $false
+try {
+  $null = Capture-ScreenRectWithHdrSupport -X 0 -Y 0 -Width 32 -Height 24
+} catch {
+  if ($_.Exception.Message -match '^WCU_DISPLAY_TOPOLOGY_CHANGED:') { $j2Caught = $true } else { throw }
+}
+Assert-True $j2Caught 'output_not_found aborts cleanly instead of falling back to stale GDI coords'
+
+# Case J3 (P1-2): Multi-monitor guard runs before 2nd DXGI slice -> 2nd slice never called when curtain activates after 1st
+Reset-Mocks
+[WindowsComputerUseNative]::MockRegions = @(
+  (New-Region '\\.\DISPLAY1' 0 0 20 100 0 0 20 24 $true 3000),
+  (New-Region '\\.\DISPLAY2' 20 0 100 100 20 0 20 24 $true 3000)
+)
+$curtainAfterFirst = $false
+[WindowsComputerUseNative]::OnDxgiCall = { $script:curtainAfterFirst = $true }
+$j3Caught = $false
+try {
+  $null = Capture-ScreenRectWithHdrSupport -X 0 -Y 0 -Width 40 -Height 24 -GuardCheck {
+    param([bool]$Force = $false)
+    if ($script:curtainAfterFirst) { throw 'WCU_PRIVACY_CURTAIN_ACTIVE: curtain activated between multi-monitor slices' }
+  }
+} catch {
+  if ($_.Exception.Message -match '^WCU_PRIVACY_CURTAIN_ACTIVE:') { $j3Caught = $true } else { throw }
+}
+Assert-True $j3Caught 'Multi-monitor guard aborts between slice 1 and slice 2'
+Assert-Eq ([WindowsComputerUseNative]::DxgiCallCount) 1 '2nd DXGI slice never executes after curtain activates'
+
+@{ passed = $true; routingCases = 18 } | ConvertTo-Json -Compress
 `, 'utf8');
 
   const r2 = spawnSync(powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', routingTestPs, '-UiaPath', uiaPath], {
@@ -628,7 +697,10 @@ public static class WindowsComputerUseNative {
   public static long[] TopWins = new long[] { 100 };
   public static bool MockDxgiSucceed = true;
   public static string MockDxgiFailReason = "timeout";
+  public static int DxgiCallCount = 0;
+  public static int RegionsQueryCount = 0;
   public static MonitorHdrRegion[] MockRegions = new MonitorHdrRegion[0];
+  public static MonitorHdrRegion[] MockPostRegions = null;
   public static Action OnDxgiCall = null;
 
   public static int[] GetVirtualScreen() { return new int[] { 0, 0, 1920, 1080 }; }
@@ -642,10 +714,15 @@ public static class WindowsComputerUseNative {
     for (int i = 0; i < TopWins.Length; i++) arr[i] = new IntPtr(TopWins[i]);
     return arr;
   }
-  public static MonitorHdrRegion[] GetMonitorHdrRegionsForRect(int x, int y, int w, int h) { return MockRegions; }
+  public static MonitorHdrRegion[] GetMonitorHdrRegionsForRect(int x, int y, int w, int h) {
+    RegionsQueryCount++;
+    if (RegionsQueryCount >= 2 && MockPostRegions != null) return MockPostRegions;
+    return MockRegions;
+  }
   public static DxgiHdrCaptureResult CaptureDxgiOutputRegion(
     string dev, int expL, int expT, int expR, int expB,
     int rx, int ry, int w, int h, uint sdrRaw, int attempts, int timeoutMs) {
+    DxgiCallCount++;
     if (OnDxgiCall != null) OnDxgiCall();
     var r = new DxgiHdrCaptureResult();
     r.Ok = MockDxgiSucceed;
@@ -690,11 +767,17 @@ $script:OccluderAppeared = $false
 $script:TestWinScreenCalls = 0
 $script:PrintWindowCalls = 0
 $script:PrintWindowReturnsBitmap = $true
+$script:CredCheckCalls = 0
+$script:CurtainCheckCalls = 0
 $script:WinRect = @{ x = 10; y = 20; width = 32; height = 32 }
 
-function script:Test-PrivacyCurtainActive { return [bool]$script:CurtainOn }
+function script:Test-PrivacyCurtainActive {
+  $script:CurtainCheckCalls++
+  return [bool]$script:CurtainOn
+}
 function script:Test-IsCredentialWindow {
   param([long]$Hwnd = 0, [int]$ProcessId = 0, [string]$WindowTitle = '')
+  $script:CredCheckCalls++
   return $script:CredHwnds.ContainsKey([int]$Hwnd)
 }
 function script:Get-ExtendedFrameBounds { param([long]$Hwnd) return $script:WinRect }
@@ -715,12 +798,12 @@ function script:Try-PrintWindowCapture {
 }
 function script:Remove-OldScreenshots { }
 
-function New-HdrRegion([int]$X, [int]$Y, [int]$W, [int]$H) {
+function New-HdrRegion([int]$X, [int]$Y, [int]$W, [int]$H, [string]$Dev = '\\.\DISPLAY1', [bool]$Hdr = $true, [uint32]$Raw = 3000) {
   $r = New-Object WindowsComputerUseNative+MonitorHdrRegion
-  $r.DeviceName = '\\.\DISPLAY1'; $r.MonitorLeft = 0; $r.MonitorTop = 0; $r.MonitorWidth = 1920; $r.MonitorHeight = 1080
+  $r.DeviceName = $Dev; $r.MonitorLeft = 0; $r.MonitorTop = 0; $r.MonitorWidth = 1920; $r.MonitorHeight = 1080
   $r.InterLeft = $X; $r.InterTop = $Y; $r.InterWidth = $W; $r.InterHeight = $H
-  $r.IsHdrActive = $true; $r.IsHdrConfirmed = $true; $r.IsAcmWcgSdr = $false
-  $r.SdrWhiteLevelValid = $true; $r.SdrWhiteLevelRaw = 3000; $r.SdrWhiteNits = 240.0
+  $r.IsHdrActive = $Hdr; $r.IsHdrConfirmed = $Hdr; $r.IsAcmWcgSdr = $false
+  $r.SdrWhiteLevelValid = $true; $r.SdrWhiteLevelRaw = $Raw; $r.SdrWhiteNits = ($Raw / 1000.0) * 80.0
   return $r
 }
 
@@ -730,13 +813,18 @@ function Reset-Toctou {
   $script:TestWinScreenCalls = 0
   $script:PrintWindowCalls = 0
   $script:PrintWindowReturnsBitmap = $true
+  $script:CredCheckCalls = 0
+  $script:CurtainCheckCalls = 0
   [ToctouGdiTracker]::CopyFromScreenCalls = 0
   [ToctouGdiTracker]::OnCopyFromScreen = $null
   [WindowsComputerUseNative]::ForegroundHwnd = 100
   [WindowsComputerUseNative]::TopWins = @(100)
   [WindowsComputerUseNative]::MockDxgiSucceed = $true
   [WindowsComputerUseNative]::MockDxgiFailReason = 'timeout'
+  [WindowsComputerUseNative]::DxgiCallCount = 0
+  [WindowsComputerUseNative]::RegionsQueryCount = 0
   [WindowsComputerUseNative]::MockRegions = @(New-HdrRegion 10 20 32 32)
+  [WindowsComputerUseNative]::MockPostRegions = $null
   [WindowsComputerUseNative]::OnDxgiCall = $null
 }
 
@@ -850,9 +938,114 @@ try {
   if ($_.Exception.Message -match '^WCU_DISPLAY_TOPOLOGY_CHANGED:') { $t6Caught = $true } else { throw }
 }
 Assert-True $t6Caught 'T6: desktop capture aborts on topology_changed'
+Assert-Eq ([ToctouGdiTracker]::CopyFromScreenCalls) 0 'T6: zero GDI fallback'
 Assert-True (-not [IO.File]::Exists($out6)) 'T6: zero disk write'
 
-@{ passed = $true; toctouCases = 7 } | ConvertTo-Json -Compress
+# T7 (P1-1): Desktop capture timeout + monitor swapped (DISPLAY1->DISPLAY2 same coords) -> aborts before GDI, zero disk write
+Reset-Toctou
+$out7 = Join-Path $ScratchDir 't7-timeout-swap.png'
+[WindowsComputerUseNative]::MockDxgiSucceed = $false
+[WindowsComputerUseNative]::MockDxgiFailReason = 'timeout'
+[WindowsComputerUseNative]::MockRegions = @(New-HdrRegion 0 0 1920 1080 '\\.\DISPLAY1')
+[WindowsComputerUseNative]::OnDxgiCall = {
+  [WindowsComputerUseNative]::MockPostRegions = @(New-HdrRegion 0 0 1920 1080 '\\.\DISPLAY2')
+}
+$t7Caught = $false
+try {
+  $null = Capture-Screenshot -WindowElement $null -OutputPath $out7 -IncludeImageData:$false
+} catch {
+  if ($_.Exception.Message -match '^WCU_DISPLAY_TOPOLOGY_CHANGED:') { $t7Caught = $true } else { throw }
+}
+Assert-True $t7Caught 'T7: timeout + monitor swap aborts with WCU_DISPLAY_TOPOLOGY_CHANGED'
+Assert-Eq ([ToctouGdiTracker]::CopyFromScreenCalls) 0 'T7: GDI CopyFromScreen MUST NOT execute after monitor swap'
+Assert-True (-not [IO.File]::Exists($out7)) 'T7: zero disk write'
+
+# T8 (P1-1): Desktop capture output_not_found (monitor disconnected) -> aborts before GDI, zero disk write
+Reset-Toctou
+$out8 = Join-Path $ScratchDir 't8-output-lost.png'
+[WindowsComputerUseNative]::MockDxgiSucceed = $false
+[WindowsComputerUseNative]::MockDxgiFailReason = 'output_not_found'
+[WindowsComputerUseNative]::MockRegions = @(New-HdrRegion 0 0 1920 1080 '\\.\DISPLAY1')
+$t8Caught = $false
+try {
+  $null = Capture-Screenshot -WindowElement $null -OutputPath $out8 -IncludeImageData:$false
+} catch {
+  if ($_.Exception.Message -match '^WCU_DISPLAY_TOPOLOGY_CHANGED:') { $t8Caught = $true } else { throw }
+}
+Assert-True $t8Caught 'T8: output_not_found aborts with WCU_DISPLAY_TOPOLOGY_CHANGED'
+Assert-Eq ([ToctouGdiTracker]::CopyFromScreenCalls) 0 'T8: GDI CopyFromScreen MUST NOT execute on lost output'
+Assert-True (-not [IO.File]::Exists($out8)) 'T8: zero disk write'
+
+# T9 (P1-1): Window capture topology_changed + PrintWindow unavailable + non-WindowOnly -> propagates WCU_DISPLAY_TOPOLOGY_CHANGED, NEVER falls back to stale-rect GDI
+Reset-Toctou
+$out9 = Join-Path $ScratchDir 't9-win-topo-nopw.png'
+$script:PrintWindowReturnsBitmap = $false
+[WindowsComputerUseNative]::MockDxgiSucceed = $false
+[WindowsComputerUseNative]::MockDxgiFailReason = 'topology_changed'
+$t9Caught = $false
+try {
+  $null = Capture-Screenshot -WindowElement $winEl -OutputPath $out9 -IncludeImageData:$false
+} catch {
+  if ($_.Exception.Message -match '^WCU_DISPLAY_TOPOLOGY_CHANGED:') { $t9Caught = $true } else { throw }
+}
+Assert-True $t9Caught 'T9: window topology_changed propagates out of broad catch'
+Assert-Eq $script:PrintWindowCalls 0 'T9: does not mask topology error via PrintWindow fallback'
+Assert-Eq ([ToctouGdiTracker]::CopyFromScreenCalls) 0 'T9: NEVER falls back to GDI at stale window rect'
+Assert-True (-not [IO.File]::Exists($out9)) 'T9: zero disk write'
+
+# T10 (P1-2): -SkipGuardCheck with privacy curtain ALREADY active before pixel read -> DXGI=0, GDI=0, PW=0, zero disk write
+Reset-Toctou
+$out10a = Join-Path $ScratchDir 't10a-pre-curtain.png'
+$script:CurtainOn = $true
+$t10aCaught = $false
+try {
+  $null = Capture-Screenshot -WindowElement $winEl -OutputPath $out10a -IncludeImageData:$false -SkipGuardCheck
+} catch {
+  if ($_.Exception.Message -match '^WCU_PRIVACY_CURTAIN_ACTIVE:') { $t10aCaught = $true } else { throw }
+}
+Assert-True $t10aCaught 'T10a: -SkipGuardCheck blocks pre-existing privacy curtain BEFORE pixel read'
+Assert-Eq ([WindowsComputerUseNative]::DxgiCallCount) 0 'T10a: DXGI call count MUST be 0'
+Assert-Eq ([ToctouGdiTracker]::CopyFromScreenCalls) 0 'T10a: GDI call count MUST be 0'
+Assert-Eq $script:PrintWindowCalls 0 'T10a: PrintWindow call count MUST be 0'
+Assert-True (-not [IO.File]::Exists($out10a)) 'T10a: zero disk write'
+
+# T10b (P1-2): -SkipGuardCheck with credential window ALREADY foreground before pixel read -> DXGI=0, GDI=0, PW=0, zero disk write
+Reset-Toctou
+$out10b = Join-Path $ScratchDir 't10b-pre-cred.png'
+[WindowsComputerUseNative]::ForegroundHwnd = 200
+$t10bCaught = $false
+try {
+  $null = Capture-Screenshot -WindowElement $null -OutputPath $out10b -IncludeImageData:$false -SkipGuardCheck
+} catch {
+  if ($_.Exception.Message -match '^WCU_CREDENTIAL_WINDOW_BLOCKED') { $t10bCaught = $true } else { throw }
+}
+Assert-True $t10bCaught 'T10b: -SkipGuardCheck blocks pre-existing foreground credential window BEFORE pixel read'
+Assert-Eq ([WindowsComputerUseNative]::DxgiCallCount) 0 'T10b: DXGI call count MUST be 0'
+Assert-Eq ([ToctouGdiTracker]::CopyFromScreenCalls) 0 'T10b: GDI call count MUST be 0'
+Assert-Eq $script:PrintWindowCalls 0 'T10b: PrintWindow call count MUST be 0'
+Assert-True (-not [IO.File]::Exists($out10b)) 'T10b: zero disk write'
+
+# T11 (Control + Deduplication): Stable HDR timeout falls back cleanly to GDI with bounded guard checks; plain SDR fullscreen runs only 2 guard passes
+Reset-Toctou
+[WindowsComputerUseNative]::MockDxgiSucceed = $false
+[WindowsComputerUseNative]::MockDxgiFailReason = 'timeout'
+[WindowsComputerUseNative]::MockRegions = @(New-HdrRegion 0 0 1920 1080 '\\.\DISPLAY1' $true 3000)
+$res11Hdr = Capture-Screenshot -WindowElement $null -InMemory -IncludeImageData:$false
+Assert-Eq $res11Hdr.method 'screen' 'T11a: stable HDR timeout cleanly falls back to GDI screen'
+Assert-True ([bool]$res11Hdr.hdrActive) 'T11a: stable timeout retains hdrActive=true'
+Assert-True (-not [bool]$res11Hdr.hdrToneMapped) 'T11a: stable timeout keeps hdrToneMapped=false'
+Assert-Eq ([ToctouGdiTracker]::CopyFromScreenCalls) 1 'T11a: single GDI fallback read'
+Assert-Eq $script:CurtainCheckCalls 3 "T11a: single-HDR timeout runs exactly 3 guard passes (entry + pre-GDI + post-GDI), got $($script:CurtainCheckCalls)"
+
+Reset-Toctou
+[WindowsComputerUseNative]::MockRegions = @(New-HdrRegion 0 0 1920 1080 '\\.\DISPLAY1' $false 1000)
+$res11Sdr = Capture-Screenshot -WindowElement $null -InMemory -IncludeImageData:$false
+Assert-Eq $res11Sdr.method 'screen' 'T11b: plain SDR fullscreen succeeds'
+Assert-Eq ([WindowsComputerUseNative]::DxgiCallCount) 0 'T11b: SDR skips DXGI'
+Assert-Eq ([ToctouGdiTracker]::CopyFromScreenCalls) 1 'T11b: SDR single GDI read'
+Assert-Eq $script:CurtainCheckCalls 2 "T11b: plain SDR fullscreen runs exactly 2 guard passes (entry + post-GDI), got $($script:CurtainCheckCalls)"
+
+@{ passed = $true; toctouCases = 14 } | ConvertTo-Json -Compress
 `, 'utf8');
 
   const r3 = spawnSync(powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', toctouTestPs, '-UiaPath', uiaPath, '-ScratchDir', scratch], {
