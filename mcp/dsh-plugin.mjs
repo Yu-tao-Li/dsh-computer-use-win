@@ -6389,6 +6389,7 @@ export async function apply(ctx, config) {
   ctx.effect(() => () => { handoffStateListeners.clear(); handoffStore.close(); });
   // Detach human handoff/pause waits from DSH's 90s MCP toolCallTimeoutMs.
   let activeToolCalls = 0;
+  let lastToolFinishedAt = -Infinity;
   let replacingBridge = false;
   let hibernateRequestedAt = null;
   const rawIdleHibernateMs = process.env.WCU_IDLE_HIBERNATE_MS;
@@ -6525,6 +6526,7 @@ export async function apply(ctx, config) {
         return result;
       } finally {
         activeToolCalls = Math.max(0, activeToolCalls - 1);
+        lastToolFinishedAt = performance.now();
         idleController.noteActivity();
       }
     }, { global: true });
@@ -8341,6 +8343,8 @@ export async function apply(ctx, config) {
       while (!reconnectVm && !forceRestart && !isSignInPolicyTightening(runningSignInSettings, desired) && !stopped && Date.now() - settingsChangedAt < SETTINGS_SETTLE_MS) await new Promise(resolve => setTimeout(resolve, 100));
       if (stopped || (!reconnectVm && !forceRestart && runningSelection === desiredKey)) return;
       const deadline = Date.now() + 65000;
+      const pollMs = 100;
+      let settleUntil;
       while (runningDesktop !== undefined) {
         let active = false;
         try {
@@ -8353,9 +8357,17 @@ export async function apply(ctx, config) {
         }
         // The first cold call can spend longer than the debounce in the host
         // or starting the worker, before state.json reports any activity.
-        if ((!active && activeToolCalls === 0) || stopped) break;
+        if (stopped) break;
+        if (!active && activeToolCalls === 0) {
+          // A host can issue the next call as soon as it receives the result.
+          // Allow one quiet poll between calls, bounded by the existing debounce.
+          const now = performance.now();
+          settleUntil ??= now + SETTINGS_SETTLE_MS;
+          if (now - lastToolFinishedAt >= pollMs || now >= settleUntil ||
+              reconnectVm || forceRestart || isSignInPolicyTightening(runningSignInSettings, desired)) break;
+        }
         if (Date.now() > deadline) throw new Error('Tool selection change is waiting for the current desktop action to finish');
-        await new Promise(resolve => setTimeout(resolve,100));
+        await new Promise(resolve => setTimeout(resolve,pollMs));
       }
       if (stopped || (reconnectVm && !isSelectedVm(reconnectVm))) return;
       if (!reconnectVm && !forceRestart && runningSelection === desiredKey) return;

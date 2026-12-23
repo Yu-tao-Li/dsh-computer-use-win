@@ -161,6 +161,8 @@ try {
   const coldResult=await inflight;
   assert.ok(!coldResult.isError,JSON.stringify(coldResult.error));
   assert.doesNotMatch(JSON.stringify(coldResult),/hostBridgeUnverified/);
+  const followUp=await executeNative(tools,'cold-follow-up',healthName,{});
+  assert.ok(!followUp.isError,JSON.stringify(followUp.error));
   await until(()=>hostTools(tools).length===26&&setValueHasBrowserTab()===false);
   const desktopResult=await executeNative(tools,'after-toggle',healthName,{});
   assert.ok(!desktopResult.isError,JSON.stringify(desktopResult.error));
