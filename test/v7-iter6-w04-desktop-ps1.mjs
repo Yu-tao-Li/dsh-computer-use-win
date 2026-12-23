@@ -1690,11 +1690,14 @@ Assert-Eq $clipClamp.height 80 'Bottom edge clamped to container height=80'
 # Invoke-Action 'screenshot' with elementId + zoom + padding + HDR warning end-to-end
 $script:CapturedShotClip = $null
 $script:CapturedShotZoom = 0.0
+$script:MockShotToneMapped = $false
 function Capture-Screenshot {
   param($WindowElement, $MaxWidth, $WindowOnly, $Clip, $ClipSpace, $Zoom, $Monitor, $Annotate, $SomBoxes, $HistoryPoints, $Grid, $GridCell, $GridStep, $GridMajorStep, $GridLabels, $PasswordRects)
   $script:CapturedShotClip = $Clip
   $script:CapturedShotZoom = $Zoom
-  return [ordered]@{ ok = $true; width = $Clip.width; height = $Clip.height; zoom = $Zoom; minimized = $false; hdrActive = ([WindowsComputerUseNative]::IsMonitorHdrActive()) }
+  $out = [ordered]@{ ok = $true; width = $Clip.width; height = $Clip.height; zoom = $Zoom; minimized = $false; hdrActive = ([WindowsComputerUseNative]::IsMonitorHdrActive()) }
+  if ($script:MockShotToneMapped) { $out['hdrToneMapped'] = $true }
+  return $out
 }
 function Get-ObservationWindow { param($In, $Scope) return [ordered]@{ nativeWindowHandle = [int64]8000; processId = 950; className = 'AppWin'; name = 'App' } }
 function Update-WindowCache { param($w) }
@@ -1714,6 +1717,14 @@ Assert-Eq $script:CapturedShotClip.height 72 'Clip height padded by 40'
 Assert-Eq $script:CapturedShotZoom 2.0 'Zoom passed through to Capture-Screenshot'
 Assert-True $shotActRes.hdrActive 'HDR active surfaced on screenshot result'
 Assert-True ($shotActRes.warning -match 'HDR') "HDR warning emitted (got '$($shotActRes.warning)')"
+# When HDR->SDR tone mapping succeeded, hdrToneMapped=true is surfaced and washed-out warning is suppressed
+$script:MockShotToneMapped = $true
+$shotToneRes = Invoke-Action 'screenshot' ([pscustomobject]@{ nativeWindowHandle = 8000; elementId = 'uia:rt:80-99'; zoom = 2.0; padding = 20 })
+Assert-True $shotToneRes.ok 'tone-mapped screenshot ok'
+Assert-True $shotToneRes.hdrActive 'tone-mapped screenshot keeps hdrActive=true'
+Assert-True $shotToneRes.hdrToneMapped 'tone-mapped screenshot surfaces hdrToneMapped=true'
+Assert-True (-not $shotToneRes.Contains('warning')) "tone-mapped screenshot suppresses washed-out HDR warning (got '$($shotToneRes['warning'])')"
+$script:MockShotToneMapped = $false
 [WindowsComputerUseNative]::HdrFlag = $false
 
 # 2. element_info(x, y): cursorKind + 3-level containmentChain

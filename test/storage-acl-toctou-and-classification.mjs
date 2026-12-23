@@ -467,7 +467,7 @@ try {
       const slowScript = path.join(tmpRoot, 'cancel-check.ps1');
       writeFileSync(
         slowScript,
-        `\uFEFFparam([string]$Root)\nSet-Content -LiteralPath $env:WCU_CANCEL_READY -Value $PID -NoNewline\nStart-Sleep -Seconds 5\nexit 0\n`,
+        `\uFEFFparam([string]$Root)\n$tmp = "$env:WCU_CANCEL_READY.tmp"\n[IO.File]::WriteAllText($tmp, "$PID")\n[IO.File]::Move($tmp, $env:WCU_CANCEL_READY)\nStart-Sleep -Seconds 5\nexit 0\n`,
         'utf8',
       );
       const cancelRoot = makeCleanStorageRoot('lane-cancel');
@@ -487,9 +487,22 @@ try {
           storageCheckScript: slowScript,
           storageCheckTimeoutMs: 10000,
         });
-        const started = await waitUntil(() => existsSync(readyMarker) && readFileSync(readyMarker, 'utf8').trim().length > 0, 5000);
+        let childPid = 0;
+        const started = await waitUntil(() => {
+          if (!existsSync(readyMarker)) return false;
+          try {
+            const parsed = Number(readFileSync(readyMarker, 'utf8').trim());
+            if (Number.isSafeInteger(parsed) && parsed > 0) {
+              childPid = parsed;
+              return true;
+            }
+          } catch (err) {
+            if (err?.code === 'EBUSY' || err?.code === 'EPERM' || err?.code === 'ENOENT') return false;
+            throw err;
+          }
+          return false;
+        }, 5000);
         assert.equal(started, true, 'In-flight storage check process must actually have started before close()');
-        const childPid = Number(readFileSync(readyMarker, 'utf8').trim());
         assert.ok(Number.isSafeInteger(childPid) && childPid > 0, `Expected valid child PID, got ${childPid}`);
         lane.close();
         await lane.extensionReady;
