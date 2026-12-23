@@ -3111,7 +3111,9 @@ public static class WindowsComputerUseNative {
     public int InterWidth;
     public int InterHeight;
     public bool IsHdrActive;
+    public bool IsHdrConfirmed;
     public bool IsAcmWcgSdr;
+    public bool SdrWhiteLevelValid;
     public uint SdrWhiteLevelRaw;
     public double SdrWhiteNits;
   }
@@ -3120,6 +3122,7 @@ public static class WindowsComputerUseNative {
     public bool Ok;
     public bool IsToneMapped;
     public int TextureFormat;
+    public int OutputColorSpace;
     public int Rotation;
     public int Width;
     public int Height;
@@ -3169,10 +3172,71 @@ public static class WindowsComputerUseNative {
     return ParseAdvancedColorEnabled(valueBitfieldV1) ? 2 : 0;
   }
 
+  // Returns: 2 = confirmed HDR, 3 = ambiguous v1 advanced color (retain warning only), 1 = ACM/WCG-SDR, 0 = SDR.
+  public static int ClassifyHdrStateWithOutput6(bool hasV2, int activeColorModeV2, uint valueBitfieldV1, bool hasOutput6, int output6ColorSpace) {
+    if (hasV2) {
+      if (activeColorModeV2 == 2) return 2;
+      if (activeColorModeV2 == 1) return 1;
+      return 0;
+    }
+    if (!ParseAdvancedColorEnabled(valueBitfieldV1)) return 0;
+    if (hasOutput6) {
+      if (output6ColorSpace == DxgiColorSpaceRgbFullG2084NoneP2020) return 2;
+      if (output6ColorSpace == DxgiColorSpaceRgbFullG22NoneP709) return 1;
+    }
+    return 3;
+  }
+
   private struct DisplayColorEntry {
     public bool IsHdrActive;
+    public bool IsHdrConfirmed;
     public bool IsAcmWcgSdr;
+    public bool SdrWhiteLevelValid;
     public uint SdrWhiteLevelRaw;
+  }
+
+  private static System.Collections.Generic.Dictionary<string, int> QueryDxgiOutput6ColorSpaceMap() {
+    var csMap = new System.Collections.Generic.Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+    IntPtr factory = IntPtr.Zero;
+    try {
+      Guid factoryIid = IidDxgiFactory1;
+      int hr = CreateDXGIFactory1(ref factoryIid, out factory);
+      if (hr < 0 || factory == IntPtr.Zero) return csMap;
+      var enumAdapters = GetComVtbl<DxgiEnumAdapters1Fn>(factory, 12);
+      for (uint ai = 0u; ; ai++) {
+        IntPtr adapter = IntPtr.Zero;
+        try {
+          hr = enumAdapters(factory, ai, out adapter);
+          if (hr == DxgiErrorNotFound || hr < 0 || adapter == IntPtr.Zero) break;
+          var enumOutputs = GetComVtbl<DxgiEnumOutputsFn>(adapter, 7);
+          for (uint oi = 0u; ; oi++) {
+            IntPtr output = IntPtr.Zero;
+            IntPtr output6 = IntPtr.Zero;
+            try {
+              int ohr = enumOutputs(adapter, oi, out output);
+              if (ohr == DxgiErrorNotFound || ohr < 0 || output == IntPtr.Zero) break;
+              Guid out6Iid = IidDxgiOutput6;
+              int qhr = GetComVtbl<ComQueryInterfaceFn>(output, 0)(output, ref out6Iid, out output6);
+              if (qhr < 0 || output6 == IntPtr.Zero) continue;
+              DXGI_OUTPUT_DESC1 d1;
+              int dhr = GetComVtbl<DxgiOutput6GetDesc1Fn>(output6, 27)(output6, out d1);
+              if (dhr >= 0 && d1.AttachedToDesktop != 0 && !String.IsNullOrEmpty(d1.DeviceName)) {
+                csMap[d1.DeviceName] = d1.ColorSpace;
+              }
+            } finally {
+              SafeReleaseCom(ref output6);
+              SafeReleaseCom(ref output);
+            }
+          }
+        } finally {
+          SafeReleaseCom(ref adapter);
+        }
+      }
+    } catch { }
+    finally {
+      SafeReleaseCom(ref factory);
+    }
+    return csMap;
   }
 
   private static System.Collections.Generic.Dictionary<string, DisplayColorEntry> QueryPerMonitorColorMap() {
@@ -3186,6 +3250,7 @@ public static class WindowsComputerUseNative {
     int c1Size = Marshal.SizeOf(typeof(DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO));
     int c2Size = Marshal.SizeOf(typeof(DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2));
     int sdrSize = Marshal.SizeOf(typeof(DISPLAYCONFIG_SDR_WHITE_LEVEL));
+    System.Collections.Generic.Dictionary<string, int> output6Map = null;
     for (int i = 0; i < (int)pathCount; i++) {
       var srcReq = new DISPLAYCONFIG_SOURCE_DEVICE_NAME();
       srcReq.header.type = DisplayConfigDeviceInfoGetSourceName;
@@ -3215,27 +3280,45 @@ public static class WindowsComputerUseNative {
           valV1 = c1.value;
         }
       }
-      int cls = ClassifyAdvancedColorState(hasV2, modeV2, valV1);
-      uint sdrRaw = 1000u;
+      bool hasOut6 = false;
+      int out6Cs = -1;
+      if (!hasV2 && ParseAdvancedColorEnabled(valV1) && !String.IsNullOrEmpty(devName)) {
+        if (output6Map == null) output6Map = QueryDxgiOutput6ColorSpaceMap();
+        hasOut6 = output6Map.TryGetValue(devName, out out6Cs);
+      }
+      int cls = ClassifyHdrStateWithOutput6(hasV2, modeV2, valV1, hasOut6, out6Cs);
+      bool isHdrPath = (cls == 2 || cls == 3);
+      bool isConfirmedPath = (cls == 2);
+      bool isAcmPath = (cls == 1);
+
+      bool sdrValid = false;
+      uint sdrRaw = 0u;
       var sdrReq = new DISPLAYCONFIG_SDR_WHITE_LEVEL();
       sdrReq.header.type = DisplayConfigDeviceInfoGetSdrWhiteLevel;
       sdrReq.header.size = (uint)sdrSize;
       sdrReq.header.adapterId = paths[i].targetInfo.adapterId;
       sdrReq.header.id = paths[i].targetInfo.id;
-      if (DisplayConfigGetSdrWhiteLevel(ref sdrReq) == 0 && sdrReq.SDRWhiteLevel >= 1000u) {
-        sdrRaw = ClampSdrWhiteLevelRaw(sdrReq.SDRWhiteLevel);
+      if (DisplayConfigGetSdrWhiteLevel(ref sdrReq) == 0 && sdrReq.SDRWhiteLevel >= 1000u && sdrReq.SDRWhiteLevel <= 12500u) {
+        sdrValid = true;
+        sdrRaw = sdrReq.SDRWhiteLevel;
       }
 
       string key = String.IsNullOrEmpty(devName) ? ("__path_" + i) : devName;
       DisplayColorEntry entry;
       if (map.TryGetValue(key, out entry)) {
-        entry.IsHdrActive = entry.IsHdrActive || (cls == 2);
-        entry.IsAcmWcgSdr = entry.IsAcmWcgSdr || (cls == 1);
-        if (cls == 2) entry.SdrWhiteLevelRaw = sdrRaw;
+        entry.IsHdrActive = entry.IsHdrActive || isHdrPath;
+        entry.IsHdrConfirmed = entry.IsHdrConfirmed || isConfirmedPath;
+        entry.IsAcmWcgSdr = entry.IsAcmWcgSdr || isAcmPath;
+        if (isConfirmedPath && sdrValid) {
+          entry.SdrWhiteLevelValid = true;
+          entry.SdrWhiteLevelRaw = sdrRaw;
+        }
         map[key] = entry;
       } else {
-        entry.IsHdrActive = (cls == 2);
-        entry.IsAcmWcgSdr = (cls == 1);
+        entry.IsHdrActive = isHdrPath;
+        entry.IsHdrConfirmed = isConfirmedPath;
+        entry.IsAcmWcgSdr = isAcmPath;
+        entry.SdrWhiteLevelValid = sdrValid;
         entry.SdrWhiteLevelRaw = sdrRaw;
         map[key] = entry;
       }
@@ -3255,59 +3338,103 @@ public static class WindowsComputerUseNative {
     }
   }
 
+  // Returns: 0 = matched exact physical rect, 1 = same device with changed rect, 2 = device not found.
+  private static int CheckMonitorRectState(string deviceName, int expL, int expT, int expR, int expB) {
+    if (String.IsNullOrEmpty(deviceName)) return 2;
+    int state = 2;
+    EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate(IntPtr hMon, IntPtr hdc, ref RECT rc, IntPtr data) {
+      var mi = new MONITORINFOEXW();
+      mi.cbSize = Marshal.SizeOf(typeof(MONITORINFOEXW));
+      if (!GetMonitorInfoExW(hMon, ref mi)) return true;
+      if (String.Equals(mi.szDevice, deviceName, StringComparison.OrdinalIgnoreCase)) {
+        if (mi.rcMonitor.left == expL && mi.rcMonitor.top == expT &&
+            mi.rcMonitor.right == expR && mi.rcMonitor.bottom == expB) {
+          state = 0;
+        } else {
+          state = 1;
+        }
+        return false;
+      }
+      return true;
+    }, IntPtr.Zero);
+    return state;
+  }
+
   public static MonitorHdrRegion[] GetMonitorHdrRegionsForRect(int x, int y, int width, int height) {
     var list = new System.Collections.Generic.List<MonitorHdrRegion>();
     if (width <= 0 || height <= 0) return list.ToArray();
+    IntPtr prevDpiCtx = IntPtr.Zero;
     try {
+      try { prevDpiCtx = SetThreadDpiAwarenessContext(new IntPtr(-4)); } catch { prevDpiCtx = IntPtr.Zero; }
       var colorMap = QueryPerMonitorColorMap();
-      int reqR = x + width;
-      int reqB = y + height;
+      long reqL = (long)x;
+      long reqT = (long)y;
+      long reqR = reqL + (long)width;
+      long reqB = reqT + (long)height;
       EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate(IntPtr hMon, IntPtr hdc, ref RECT rc, IntPtr data) {
         var mi = new MONITORINFOEXW();
         mi.cbSize = Marshal.SizeOf(typeof(MONITORINFOEXW));
         if (!GetMonitorInfoExW(hMon, ref mi)) return true;
-        int mL = mi.rcMonitor.left;
-        int mT = mi.rcMonitor.top;
-        int mR = mi.rcMonitor.right;
-        int mB = mi.rcMonitor.bottom;
-        int iL = Math.Max(x, mL);
-        int iT = Math.Max(y, mT);
-        int iR = Math.Min(reqR, mR);
-        int iB = Math.Min(reqB, mB);
+        long mL = (long)mi.rcMonitor.left;
+        long mT = (long)mi.rcMonitor.top;
+        long mR = (long)mi.rcMonitor.right;
+        long mB = (long)mi.rcMonitor.bottom;
+        long iL = Math.Max(reqL, mL);
+        long iT = Math.Max(reqT, mT);
+        long iR = Math.Min(reqR, mR);
+        long iB = Math.Min(reqB, mB);
         if (iR <= iL || iB <= iT) return true;
+        long mW = mR - mL;
+        long mH = mB - mT;
+        long iW = iR - iL;
+        long iH = iB - iT;
+        if (mW <= 0L || mH <= 0L || mW > int.MaxValue || mH > int.MaxValue ||
+            iW <= 0L || iH <= 0L || iW > int.MaxValue || iH > int.MaxValue) return true;
 
         DisplayColorEntry ce = new DisplayColorEntry();
         bool found = !String.IsNullOrEmpty(mi.szDevice) && colorMap.TryGetValue(mi.szDevice, out ce);
-        uint sdrRaw = found ? ClampSdrWhiteLevelRaw(ce.SdrWhiteLevelRaw) : 1000u;
+        bool sdrValid = found && ce.SdrWhiteLevelValid && ce.SdrWhiteLevelRaw >= 1000u && ce.SdrWhiteLevelRaw <= 12500u;
+        uint sdrRaw = sdrValid ? ce.SdrWhiteLevelRaw : 0u;
         var reg = new MonitorHdrRegion();
         reg.DeviceName = mi.szDevice ?? String.Empty;
-        reg.MonitorLeft = mL;
-        reg.MonitorTop = mT;
-        reg.MonitorWidth = mR - mL;
-        reg.MonitorHeight = mB - mT;
-        reg.InterLeft = iL;
-        reg.InterTop = iT;
-        reg.InterWidth = iR - iL;
-        reg.InterHeight = iB - iT;
+        reg.MonitorLeft = (int)mL;
+        reg.MonitorTop = (int)mT;
+        reg.MonitorWidth = (int)mW;
+        reg.MonitorHeight = (int)mH;
+        reg.InterLeft = (int)iL;
+        reg.InterTop = (int)iT;
+        reg.InterWidth = (int)iW;
+        reg.InterHeight = (int)iH;
         reg.IsHdrActive = found && ce.IsHdrActive;
+        reg.IsHdrConfirmed = found && ce.IsHdrConfirmed;
         reg.IsAcmWcgSdr = found && ce.IsAcmWcgSdr;
+        reg.SdrWhiteLevelValid = sdrValid;
         reg.SdrWhiteLevelRaw = sdrRaw;
-        reg.SdrWhiteNits = SdrWhiteLevelToNits(sdrRaw);
+        reg.SdrWhiteNits = sdrValid ? SdrWhiteLevelToNits(sdrRaw) : 0.0;
         list.Add(reg);
         return true;
       }, IntPtr.Zero);
     } catch { }
+    finally {
+      if (prevDpiCtx != IntPtr.Zero) {
+        try { SetThreadDpiAwarenessContext(prevDpiCtx); } catch { }
+      }
+    }
     return list.ToArray();
   }
 
-  // ---- Pure COM vtable DXGI DuplicateOutput1 + D3D11 + FP16 scRGB -> sRGB tone mapper ----
+  // ---- Pure COM vtable DXGI DuplicateOutput1 + Output6 + D3D11 + FP16 scRGB -> sRGB tone mapper ----
   private static readonly Guid IidDxgiFactory1 = new Guid("770aae78-f26f-4dba-a829-253c83d1b387");
   private static readonly Guid IidDxgiOutput5 = new Guid("80A07424-AB52-42EB-833C-0C42FD282D98");
+  private static readonly Guid IidDxgiOutput6 = new Guid("068346e8-aaec-4b84-add7-137f513f77a1");
   private static readonly Guid IidD3d11Texture2D = new Guid("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
   private const int DxgiErrorNotFound = unchecked((int)0x887A0002);
   private const int DxgiErrorWaitTimeout = unchecked((int)0x887A0027);
   private const int DxgiFormatR16G16B16A16Float = 10;
   private const int DxgiFormatB8G8R8A8Unorm = 87;
+  private const int DxgiColorSpaceRgbFullG22NoneP709 = 0;
+  private const int DxgiColorSpaceRgbFullG2084NoneP2020 = 12;
+  private const long MaxToneMapPixels = 33554432L;
 
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
   public struct DXGI_OUTPUT_DESC {
@@ -3317,6 +3444,29 @@ public static class WindowsComputerUseNative {
     public int AttachedToDesktop;
     public int Rotation;
     public IntPtr Monitor;
+  }
+
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct DXGI_OUTPUT_DESC1 {
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+    public string DeviceName;
+    public RECT DesktopCoordinates;
+    public int AttachedToDesktop;
+    public int Rotation;
+    public IntPtr Monitor;
+    public uint BitsPerColor;
+    public int ColorSpace;
+    public float RedPrimaryX;
+    public float RedPrimaryY;
+    public float GreenPrimaryX;
+    public float GreenPrimaryY;
+    public float BluePrimaryX;
+    public float BluePrimaryY;
+    public float WhitePointX;
+    public float WhitePointY;
+    public float MinLuminance;
+    public float MaxLuminance;
+    public float MaxFullFrameLuminance;
   }
 
   [StructLayout(LayoutKind.Sequential)]
@@ -3394,6 +3544,8 @@ public static class WindowsComputerUseNative {
   [UnmanagedFunctionPointer(CallingConvention.StdCall)]
   private delegate int DxgiOutputGetDescFn(IntPtr self, out DXGI_OUTPUT_DESC pDesc);
   [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+  private delegate int DxgiOutput6GetDesc1Fn(IntPtr self, out DXGI_OUTPUT_DESC1 pDesc1);
+  [UnmanagedFunctionPointer(CallingConvention.StdCall)]
   private delegate int DxgiDuplicateOutput1Fn(IntPtr self, IntPtr pDevice, uint flags, uint formatCount, [In] int[] pFormats, out IntPtr ppDupl);
   [UnmanagedFunctionPointer(CallingConvention.StdCall)]
   private delegate int DxgiAcquireNextFrameFn(IntPtr self, uint timeoutMs, out DXGI_OUTDUPL_FRAME_INFO pFrameInfo, out IntPtr ppResource);
@@ -3421,6 +3573,60 @@ public static class WindowsComputerUseNative {
       try { GetComVtbl<ComReleaseFn>(ptr, 2)(ptr); } catch { }
       ptr = IntPtr.Zero;
     }
+  }
+
+  public static bool ValidateDxgiOutputBounds(
+    int expMonL, int expMonT, int expMonR, int expMonB,
+    int descL, int descT, int descR, int descB,
+    uint texW, uint texH,
+    int relX, int relY, int width, int height,
+    out string failReason) {
+    failReason = null;
+    if (width <= 0 || height <= 0 || relX < 0 || relY < 0) {
+      failReason = "invalid_bounds";
+      return false;
+    }
+    long expW = (long)expMonR - (long)expMonL;
+    long expH = (long)expMonB - (long)expMonT;
+    if (expW <= 0L || expH <= 0L || expW > int.MaxValue || expH > int.MaxValue) {
+      failReason = "invalid_bounds";
+      return false;
+    }
+    long pixelCount = (long)width * (long)height;
+    if (pixelCount <= 0L || pixelCount > MaxToneMapPixels) {
+      failReason = "bounds_exceed_limit";
+      return false;
+    }
+    if (descL != expMonL || descT != expMonT || descR != expMonR || descB != expMonB) {
+      failReason = "topology_changed";
+      return false;
+    }
+    if ((long)texW != expW || (long)texH != expH) {
+      failReason = "bounds_mismatch";
+      return false;
+    }
+    if ((long)relX + (long)width > (long)texW || (long)relY + (long)height > (long)texH) {
+      failReason = "bounds_mismatch";
+      return false;
+    }
+    return true;
+  }
+
+  public static bool ValidateMappedRowPitch(int width, int height, uint rowPitch, uint depthPitch, int bytesPerPixel) {
+    if (width <= 0 || height <= 0 || bytesPerPixel <= 0) return false;
+    long pixelCount = (long)width * (long)height;
+    if (pixelCount <= 0L || pixelCount > MaxToneMapPixels) return false;
+    long rowBytes = (long)width * (long)bytesPerPixel;
+    long pitch = (long)rowPitch;
+    if (rowBytes <= 0L || pitch < rowBytes) return false;
+    long totalPacked = rowBytes * (long)height;
+    if (totalPacked <= 0L || totalPacked > int.MaxValue) return false;
+    long lastRowOffset = (long)(height - 1) * pitch;
+    long lastRowEnd = lastRowOffset + rowBytes;
+    if (lastRowOffset < 0L || lastRowEnd <= 0L) return false;
+    if (IntPtr.Size == 4 && lastRowEnd > int.MaxValue) return false;
+    if (depthPitch != 0u && (long)depthPitch < lastRowEnd) return false;
+    return true;
   }
 
   private static readonly object ToneMapLutLock = new object();
@@ -3482,7 +3688,7 @@ public static class WindowsComputerUseNative {
   public static byte[] ToneMapFp16RgbaToBgra(byte[] fp16Rgba, int width, int height, uint sdrWhiteLevelRaw) {
     if (fp16Rgba == null || width <= 0 || height <= 0) return null;
     long pixelCountLong = (long)width * (long)height;
-    if (pixelCountLong <= 0 || pixelCountLong > 33554432L || fp16Rgba.Length < pixelCountLong * 8L) return null;
+    if (pixelCountLong <= 0L || pixelCountLong > MaxToneMapPixels || fp16Rgba.LongLength < pixelCountLong * 8L) return null;
     int pixelCount = (int)pixelCountLong;
     float[] halfLut;
     byte[] srgbLut;
@@ -3546,11 +3752,33 @@ public static class WindowsComputerUseNative {
   }
 
   public static DxgiHdrCaptureResult CaptureDxgiOutputRegion(
-    string deviceName, int relX, int relY, int width, int height,
-    uint sdrWhiteLevelRaw, bool requireFp16, int maxAttempts, int perAttemptTimeoutMs) {
+    string deviceName,
+    int expectedMonLeft, int expectedMonTop, int expectedMonRight, int expectedMonBottom,
+    int relX, int relY, int width, int height,
+    uint sdrWhiteLevelRaw, int maxAttempts, int perAttemptTimeoutMs) {
     var res = new DxgiHdrCaptureResult();
+    res.OutputColorSpace = -1;
     if (String.IsNullOrEmpty(deviceName) || width <= 0 || height <= 0 || relX < 0 || relY < 0) {
       res.Reason = "invalid_bounds";
+      return res;
+    }
+    long expW = (long)expectedMonRight - (long)expectedMonLeft;
+    long expH = (long)expectedMonBottom - (long)expectedMonTop;
+    if (expW <= 0L || expH <= 0L || expW > int.MaxValue || expH > int.MaxValue) {
+      res.Reason = "invalid_bounds";
+      return res;
+    }
+    long pixelCount = (long)width * (long)height;
+    if (pixelCount <= 0L || pixelCount > MaxToneMapPixels) {
+      res.Reason = "bounds_exceed_limit";
+      return res;
+    }
+    if ((long)relX + (long)width > expW || (long)relY + (long)height > expH) {
+      res.Reason = "invalid_bounds";
+      return res;
+    }
+    if (sdrWhiteLevelRaw < 1000u || sdrWhiteLevelRaw > 12500u) {
+      res.Reason = "invalid_sdr_white_level";
       return res;
     }
 
@@ -3558,6 +3786,7 @@ public static class WindowsComputerUseNative {
     IntPtr factory = IntPtr.Zero;
     IntPtr matchedAdapter = IntPtr.Zero;
     IntPtr matchedOutput = IntPtr.Zero;
+    IntPtr output6 = IntPtr.Zero;
     IntPtr output5 = IntPtr.Zero;
     IntPtr device = IntPtr.Zero;
     IntPtr context = IntPtr.Zero;
@@ -3570,6 +3799,16 @@ public static class WindowsComputerUseNative {
     try {
       try { prevDpiCtx = SetThreadDpiAwarenessContext(new IntPtr(-4)); } catch { prevDpiCtx = IntPtr.Zero; }
 
+      int preMonState = CheckMonitorRectState(deviceName, expectedMonLeft, expectedMonTop, expectedMonRight, expectedMonBottom);
+      if (preMonState == 1) {
+        res.Reason = "topology_changed";
+        return res;
+      }
+      if (preMonState == 2) {
+        res.Reason = "output_not_found";
+        return res;
+      }
+
       Guid factoryIid = IidDxgiFactory1;
       int hr = CreateDXGIFactory1(ref factoryIid, out factory);
       if (hr < 0 || factory == IntPtr.Zero) { res.HResult = hr; res.Reason = "factory_failed"; return res; }
@@ -3578,33 +3817,66 @@ public static class WindowsComputerUseNative {
       DXGI_OUTPUT_DESC matchedDesc = new DXGI_OUTPUT_DESC();
       for (uint ai = 0u; ; ai++) {
         IntPtr adapter = IntPtr.Zero;
-        hr = enumAdapters(factory, ai, out adapter);
-        if (hr == DxgiErrorNotFound || hr < 0 || adapter == IntPtr.Zero) break;
+        try {
+          hr = enumAdapters(factory, ai, out adapter);
+          if (hr == DxgiErrorNotFound || hr < 0 || adapter == IntPtr.Zero) break;
 
-        var enumOutputs = GetComVtbl<DxgiEnumOutputsFn>(adapter, 7);
-        bool foundOnAdapter = false;
-        for (uint oi = 0u; ; oi++) {
-          IntPtr output = IntPtr.Zero;
-          int ohr = enumOutputs(adapter, oi, out output);
-          if (ohr == DxgiErrorNotFound || ohr < 0 || output == IntPtr.Zero) break;
-          DXGI_OUTPUT_DESC desc;
-          GetComVtbl<DxgiOutputGetDescFn>(output, 7)(output, out desc);
-          if (desc.AttachedToDesktop != 0 && String.Equals(desc.DeviceName, deviceName, StringComparison.OrdinalIgnoreCase)) {
-            matchedAdapter = adapter;
-            matchedOutput = output;
-            matchedDesc = desc;
-            foundOnAdapter = true;
-            break;
+          var enumOutputs = GetComVtbl<DxgiEnumOutputsFn>(adapter, 7);
+          bool foundOnAdapter = false;
+          for (uint oi = 0u; ; oi++) {
+            IntPtr output = IntPtr.Zero;
+            try {
+              int ohr = enumOutputs(adapter, oi, out output);
+              if (ohr == DxgiErrorNotFound || ohr < 0 || output == IntPtr.Zero) break;
+              DXGI_OUTPUT_DESC desc;
+              int dhr = GetComVtbl<DxgiOutputGetDescFn>(output, 7)(output, out desc);
+              if (dhr < 0) continue;
+              if (desc.AttachedToDesktop != 0 && String.Equals(desc.DeviceName, deviceName, StringComparison.OrdinalIgnoreCase)) {
+                if (desc.DesktopCoordinates.left != expectedMonLeft ||
+                    desc.DesktopCoordinates.top != expectedMonTop ||
+                    desc.DesktopCoordinates.right != expectedMonRight ||
+                    desc.DesktopCoordinates.bottom != expectedMonBottom) {
+                  res.Reason = "topology_changed";
+                  return res;
+                }
+                matchedAdapter = adapter; adapter = IntPtr.Zero;
+                matchedOutput = output; output = IntPtr.Zero;
+                matchedDesc = desc;
+                foundOnAdapter = true;
+                break;
+              }
+            } finally {
+              SafeReleaseCom(ref output);
+            }
           }
-          SafeReleaseCom(ref output);
+          if (foundOnAdapter) break;
+        } finally {
+          SafeReleaseCom(ref adapter);
         }
-        if (foundOnAdapter) break;
-        SafeReleaseCom(ref adapter);
       }
 
       if (matchedOutput == IntPtr.Zero) { res.Reason = "output_not_found"; return res; }
       res.Rotation = matchedDesc.Rotation;
       if (matchedDesc.Rotation != 1) { res.Reason = "unsupported_rotation"; return res; }
+
+      Guid out6Iid = IidDxgiOutput6;
+      hr = GetComVtbl<ComQueryInterfaceFn>(matchedOutput, 0)(matchedOutput, ref out6Iid, out output6);
+      if (hr < 0 || output6 == IntPtr.Zero) { res.HResult = hr; res.Reason = "output6_unsupported"; return res; }
+      DXGI_OUTPUT_DESC1 desc1;
+      hr = GetComVtbl<DxgiOutput6GetDesc1Fn>(output6, 27)(output6, out desc1);
+      if (hr < 0) { res.HResult = hr; res.Reason = "output6_desc_failed"; return res; }
+      res.OutputColorSpace = desc1.ColorSpace;
+      if (desc1.DesktopCoordinates.left != expectedMonLeft ||
+          desc1.DesktopCoordinates.top != expectedMonTop ||
+          desc1.DesktopCoordinates.right != expectedMonRight ||
+          desc1.DesktopCoordinates.bottom != expectedMonBottom) {
+        res.Reason = "topology_changed";
+        return res;
+      }
+      if (desc1.ColorSpace != DxgiColorSpaceRgbFullG2084NoneP2020) {
+        res.Reason = "non_hdr_colorspace";
+        return res;
+      }
 
       uint[] levels = new uint[] { 0xb100u, 0xb000u, 0xa100u, 0xa000u };
       uint chosenLevel;
@@ -3654,19 +3926,19 @@ public static class WindowsComputerUseNative {
       D3D11_TEXTURE2D_DESC srcDesc;
       GetComVtbl<D3dTexture2DGetDescFn>(srcTex, 10)(srcTex, out srcDesc);
       res.TextureFormat = srcDesc.Format;
-      int outW = matchedDesc.DesktopCoordinates.right - matchedDesc.DesktopCoordinates.left;
-      int outH = matchedDesc.DesktopCoordinates.bottom - matchedDesc.DesktopCoordinates.top;
-      if ((int)srcDesc.Width != outW || (int)srcDesc.Height != outH ||
-          relX + width > (int)srcDesc.Width || relY + height > (int)srcDesc.Height) {
-        res.Reason = "bounds_mismatch";
+      string boundsFail;
+      if (!ValidateDxgiOutputBounds(
+            expectedMonLeft, expectedMonTop, expectedMonRight, expectedMonBottom,
+            matchedDesc.DesktopCoordinates.left, matchedDesc.DesktopCoordinates.top,
+            matchedDesc.DesktopCoordinates.right, matchedDesc.DesktopCoordinates.bottom,
+            srcDesc.Width, srcDesc.Height, relX, relY, width, height, out boundsFail)) {
+        res.Reason = boundsFail ?? "bounds_mismatch";
         return res;
       }
 
       if (srcDesc.Format != DxgiFormatR16G16B16A16Float) {
-        if (requireFp16 || srcDesc.Format != DxgiFormatB8G8R8A8Unorm) {
-          res.Reason = "non_fp16_format";
-          return res;
-        }
+        res.Reason = "non_fp16_format";
+        return res;
       }
 
       var stagingDesc = new D3D11_TEXTURE2D_DESC();
@@ -3674,7 +3946,7 @@ public static class WindowsComputerUseNative {
       stagingDesc.Height = (uint)height;
       stagingDesc.MipLevels = 1u;
       stagingDesc.ArraySize = 1u;
-      stagingDesc.Format = srcDesc.Format;
+      stagingDesc.Format = DxgiFormatR16G16B16A16Float;
       stagingDesc.SampleDesc.Count = 1u;
       stagingDesc.SampleDesc.Quality = 0u;
       stagingDesc.Usage = 3u;          // D3D11_USAGE_STAGING
@@ -3689,8 +3961,8 @@ public static class WindowsComputerUseNative {
       box.left = (uint)relX;
       box.top = (uint)relY;
       box.front = 0u;
-      box.right = (uint)(relX + width);
-      box.bottom = (uint)(relY + height);
+      box.right = (uint)((long)relX + (long)width);
+      box.bottom = (uint)((long)relY + (long)height);
       box.back = 1u;
       GetComVtbl<D3dCopySubresourceRegionFn>(context, 46)(context, stagingTex, 0u, 0u, 0u, 0u, srcTex, 0u, ref box);
 
@@ -3698,31 +3970,40 @@ public static class WindowsComputerUseNative {
       hr = GetComVtbl<D3dMapFn>(context, 14)(context, stagingTex, 0u, 1u, 0u, out mapped);
       if (hr < 0 || mapped.pData == IntPtr.Zero) { res.HResult = hr; res.Reason = "map_failed"; return res; }
 
-      byte[] bgra;
+      byte[] rawFp16 = null;
       try {
-        if (srcDesc.Format == DxgiFormatR16G16B16A16Float) {
-          int srcRowBytes = width * 8;
-          byte[] rawFp16 = new byte[height * srcRowBytes];
-          for (int row = 0; row < height; row++) {
-            IntPtr rowPtr = IntPtr.Add(mapped.pData, row * (int)mapped.RowPitch);
-            Marshal.Copy(rowPtr, rawFp16, row * srcRowBytes, srcRowBytes);
-          }
-          bgra = ToneMapFp16RgbaToBgra(rawFp16, width, height, sdrWhiteLevelRaw);
-          res.IsToneMapped = (bgra != null);
-        } else {
-          int dstRowBytes = width * 4;
-          bgra = new byte[height * dstRowBytes];
-          for (int row = 0; row < height; row++) {
-            IntPtr rowPtr = IntPtr.Add(mapped.pData, row * (int)mapped.RowPitch);
-            Marshal.Copy(rowPtr, bgra, row * dstRowBytes, dstRowBytes);
-          }
-          res.IsToneMapped = false;
+        if (!ValidateMappedRowPitch(width, height, mapped.RowPitch, mapped.DepthPitch, 8)) {
+          res.Reason = "invalid_row_pitch";
+          return res;
+        }
+        int srcRowBytes = width * 8;
+        long pitchLong = (long)mapped.RowPitch;
+        long baseAddr = mapped.pData.ToInt64();
+        rawFp16 = new byte[height * srcRowBytes];
+        for (int row = 0; row < height; row++) {
+          IntPtr rowPtr = new IntPtr(baseAddr + (long)row * pitchLong);
+          Marshal.Copy(rowPtr, rawFp16, row * srcRowBytes, srcRowBytes);
         }
       } finally {
         GetComVtbl<D3dUnmapFn>(context, 15)(context, stagingTex, 0u);
       }
 
+      // Post-capture topology verification: reject frame if display origin, size, rotation, or attachment changed.
+      DXGI_OUTPUT_DESC postDesc;
+      int postHr = GetComVtbl<DxgiOutputGetDescFn>(matchedOutput, 7)(matchedOutput, out postDesc);
+      if (postHr < 0 || postDesc.AttachedToDesktop == 0 || postDesc.Rotation != 1 ||
+          postDesc.DesktopCoordinates.left != expectedMonLeft ||
+          postDesc.DesktopCoordinates.top != expectedMonTop ||
+          postDesc.DesktopCoordinates.right != expectedMonRight ||
+          postDesc.DesktopCoordinates.bottom != expectedMonBottom ||
+          CheckMonitorRectState(deviceName, expectedMonLeft, expectedMonTop, expectedMonRight, expectedMonBottom) != 0) {
+        res.Reason = "topology_changed";
+        return res;
+      }
+
+      byte[] bgra = ToneMapFp16RgbaToBgra(rawFp16, width, height, sdrWhiteLevelRaw);
       if (bgra == null) { res.Reason = "tonemap_failed"; return res; }
+      res.IsToneMapped = true;
       res.BgraPixels = bgra;
       res.Width = width;
       res.Height = height;
@@ -3741,6 +4022,7 @@ public static class WindowsComputerUseNative {
       }
       SafeReleaseCom(ref dupl);
       SafeReleaseCom(ref output5);
+      SafeReleaseCom(ref output6);
       SafeReleaseCom(ref matchedOutput);
       SafeReleaseCom(ref context);
       SafeReleaseCom(ref device);
@@ -15996,90 +16278,171 @@ function Resolve-ScreenshotMaxWidth {
 function Convert-BgraBytesToBitmap {
   param([byte[]]$BgraBytes, [int]$Width, [int]$Height)
   if ($null -eq $BgraBytes -or $Width -le 0 -or $Height -le 0) { return $null }
-  $rowBytes = $Width * 4
-  if ($BgraBytes.Length -lt ($rowBytes * $Height)) { return $null }
+  $pixelCount = [int64]$Width * [int64]$Height
+  if ($pixelCount -le 0 -or $pixelCount -gt 33554432L) { return $null }
+  $rowBytesLong = [int64]$Width * 4L
+  $totalBytesLong = $rowBytesLong * [int64]$Height
+  if ($totalBytesLong -le 0 -or $totalBytesLong -gt [int]::MaxValue -or $BgraBytes.LongLength -lt $totalBytesLong) { return $null }
   $out = New-Object System.Drawing.Bitmap $Width, $Height, ([System.Drawing.Imaging.PixelFormat]::Format32bppRgb)
-  $rect = New-Object System.Drawing.Rectangle 0, 0, $Width, $Height
-  $bd = $out.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::WriteOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppRgb)
+  $bd = $null
+  $succeeded = $false
   try {
+    $rect = New-Object System.Drawing.Rectangle 0, 0, $Width, $Height
+    $bd = $out.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::WriteOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppRgb)
+    $rowBytes = [int]$rowBytesLong
     if ($bd.Stride -eq $rowBytes) {
-      [System.Runtime.InteropServices.Marshal]::Copy($BgraBytes, 0, $bd.Scan0, $rowBytes * $Height)
+      [System.Runtime.InteropServices.Marshal]::Copy($BgraBytes, 0, $bd.Scan0, [int]$totalBytesLong)
     } else {
       for ($row = 0; $row -lt $Height; $row++) {
         $dstPtr = [IntPtr]::Add($bd.Scan0, $row * $bd.Stride)
         [System.Runtime.InteropServices.Marshal]::Copy($BgraBytes, $row * $rowBytes, $dstPtr, $rowBytes)
       }
     }
+    $succeeded = $true
     return $out
-  } catch {
-    $out.Dispose()
-    throw
   } finally {
-    try { $out.UnlockBits($bd) } catch {}
+    if ($null -ne $bd) {
+      try { $out.UnlockBits($bd) } catch {}
+    }
+    if (-not $succeeded -and $null -ne $out) {
+      try { $out.Dispose() } catch {}
+    }
   }
 }
 
+function Test-MonitorRegionsTopologyMatch {
+  param([object[]]$Before, [object[]]$After)
+  if ($null -eq $Before -or $null -eq $After) { return $false }
+  if ($Before.Count -ne $After.Count) { return $false }
+  $byDev = @{}
+  foreach ($r in $Before) {
+    if ($null -eq $r) { return $false }
+    $k = ([string]$r.DeviceName).ToUpperInvariant()
+    if ($byDev.ContainsKey($k)) { return $false }
+    $byDev[$k] = $r
+  }
+  foreach ($a in $After) {
+    if ($null -eq $a) { return $false }
+    $k = ([string]$a.DeviceName).ToUpperInvariant()
+    if (-not $byDev.ContainsKey($k)) { return $false }
+    $b = $byDev[$k]
+    if ($a.MonitorLeft -ne $b.MonitorLeft -or $a.MonitorTop -ne $b.MonitorTop -or
+        $a.MonitorWidth -ne $b.MonitorWidth -or $a.MonitorHeight -ne $b.MonitorHeight -or
+        $a.InterLeft -ne $b.InterLeft -or $a.InterTop -ne $b.InterTop -or
+        $a.InterWidth -ne $b.InterWidth -or $a.InterHeight -ne $b.InterHeight) {
+      return $false
+    }
+  }
+  return $true
+}
+
 function Capture-ScreenRectWithHdrSupport {
-  param([int]$X, [int]$Y, [int]$Width, [int]$Height)
+  param(
+    [int]$X,
+    [int]$Y,
+    [int]$Width,
+    [int]$Height,
+    [scriptblock]$GuardCheck = $null
+  )
+  $effectiveGuard = if ($null -ne $GuardCheck) {
+    $GuardCheck
+  } else {
+    {
+      if (Test-Path function:Assert-NoPrivacyCurtain) { Assert-NoPrivacyCurtain 'screenshot' }
+      if (Test-Path function:Assert-NotCredentialWindow) { Assert-NotCredentialWindow -WindowElement $null -Context 'screenshot' }
+    }
+  }
+  $hasNativeHdr = ('WindowsComputerUseNative' -as [type]) -and
+    ([WindowsComputerUseNative].GetMethod('GetMonitorHdrRegionsForRect') -ne $null) -and
+    ([WindowsComputerUseNative].GetMethod('CaptureDxgiOutputRegion') -ne $null)
+
   $hdrActive = $false
   $hdrToneMapped = $false
   $hdrSdrWhiteNits = $null
   $regions = @()
-  $hasNativeHdr = ('WindowsComputerUseNative' -as [type]) -and
-    ([WindowsComputerUseNative].GetMethod('GetMonitorHdrRegionsForRect') -ne $null) -and
-    ([WindowsComputerUseNative].GetMethod('CaptureDxgiOutputRegion') -ne $null)
 
   if ($hasNativeHdr) {
     $regions = @(Invoke-Safe { [WindowsComputerUseNative]::GetMonitorHdrRegionsForRect($X, $Y, $Width, $Height) } @())
   }
   $hdrRegions = @($regions | Where-Object { $null -ne $_ -and $_.IsHdrActive })
+  $mappableHdrRegions = @($hdrRegions | Where-Object {
+    $confirmed = if ($null -ne $_.PSObject.Properties['IsHdrConfirmed']) { [bool]$_.IsHdrConfirmed } else { $true }
+    $sdrValid = if ($null -ne $_.PSObject.Properties['SdrWhiteLevelValid']) { [bool]$_.SdrWhiteLevelValid } else { ([uint32]$_.SdrWhiteLevelRaw -ge 1000) }
+    $confirmed -and $sdrValid -and ([uint32]$_.SdrWhiteLevelRaw -ge 1000) -and ([uint32]$_.SdrWhiteLevelRaw -le 12500)
+  })
   if ($hdrRegions.Count -gt 0) {
     $hdrActive = $true
-    $hdrSdrWhiteNits = [double]$hdrRegions[0].SdrWhiteNits
+    if ($mappableHdrRegions.Count -gt 0) {
+      $hdrSdrWhiteNits = [double]$mappableHdrRegions[0].SdrWhiteNits
+    }
   }
 
-  $allowDxgi = ($env:WCU_DISABLE_HDR_DXGI -ne '1') -and $hasNativeHdr -and ($hdrRegions.Count -gt 0)
+  $allowDxgi = ($env:WCU_DISABLE_HDR_DXGI -ne '1') -and $hasNativeHdr -and ($mappableHdrRegions.Count -gt 0)
 
-  # Fast path: entire capture lies on a single HDR monitor -> direct GPU ROI readback + tone map.
-  if ($allowDxgi -and $regions.Count -eq 1 -and $hdrRegions.Count -eq 1) {
-    $r = $hdrRegions[0]
+  # Fast path: entire capture lies on a single confirmed+calibrated HDR monitor -> direct GPU ROI readback + tone map.
+  if ($allowDxgi -and $regions.Count -eq 1 -and $hdrRegions.Count -eq 1 -and $mappableHdrRegions.Count -eq 1) {
+    $r = $mappableHdrRegions[0]
     $dx = Invoke-Safe {
       [WindowsComputerUseNative]::CaptureDxgiOutputRegion(
         [string]$r.DeviceName,
+        [int]$r.MonitorLeft,
+        [int]$r.MonitorTop,
+        [int]($r.MonitorLeft + $r.MonitorWidth),
+        [int]($r.MonitorTop + $r.MonitorHeight),
         [int]($r.InterLeft - $r.MonitorLeft),
         [int]($r.InterTop - $r.MonitorTop),
         [int]$r.InterWidth,
         [int]$r.InterHeight,
         [uint32]$r.SdrWhiteLevelRaw,
-        $true, 4, 80)
+        4, 80)
     } $null
+    if ($null -ne $dx -and $dx.Reason -eq 'topology_changed') {
+      throw 'WCU_DISPLAY_TOPOLOGY_CHANGED: display topology changed during HDR capture; retry screenshot.'
+    }
     if ($null -ne $dx -and $dx.Ok -and $dx.IsToneMapped -and $null -ne $dx.BgraPixels -and
         $r.InterLeft -eq $X -and $r.InterTop -eq $Y -and $r.InterWidth -eq $Width -and $r.InterHeight -eq $Height) {
+      & $effectiveGuard
+      $postRegions = @(Invoke-Safe { [WindowsComputerUseNative]::GetMonitorHdrRegionsForRect($X, $Y, $Width, $Height) } @())
+      if (-not (Test-MonitorRegionsTopologyMatch -Before $regions -After $postRegions)) {
+        throw 'WCU_DISPLAY_TOPOLOGY_CHANGED: display topology changed during HDR capture; retry screenshot.'
+      }
       $hdrBmp = Convert-BgraBytesToBitmap -BgraBytes $dx.BgraPixels -Width $dx.Width -Height $dx.Height
       if ($null -ne $hdrBmp) {
         return @{ bitmap = $hdrBmp; hdrActive = $true; hdrToneMapped = $true; hdrSdrWhiteNits = [double]$r.SdrWhiteNits }
       }
     }
+    # Re-verify privacy curtain and credential scope before falling back to a fresh GDI screen read.
+    & $effectiveGuard
   }
 
   # Standard GDI capture (SDR monitors, single-HDR fallback, or SDR base layer for mixed HDR+SDR multi-monitor capture).
+  & $effectiveGuard
   $baseBmp = New-Object System.Drawing.Bitmap $Width, $Height, ([System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
   $g = [System.Drawing.Graphics]::FromImage($baseBmp)
   try {
     $g.CopyFromScreen($X, $Y, 0, 0, $baseBmp.Size)
+    & $effectiveGuard
     if ($allowDxgi -and $regions.Count -gt 1) {
-      $allMapped = $true
-      foreach ($r in $hdrRegions) {
+      $allMapped = ($mappableHdrRegions.Count -eq $hdrRegions.Count)
+      foreach ($r in $mappableHdrRegions) {
         $dx = Invoke-Safe {
           [WindowsComputerUseNative]::CaptureDxgiOutputRegion(
             [string]$r.DeviceName,
+            [int]$r.MonitorLeft,
+            [int]$r.MonitorTop,
+            [int]($r.MonitorLeft + $r.MonitorWidth),
+            [int]($r.MonitorTop + $r.MonitorHeight),
             [int]($r.InterLeft - $r.MonitorLeft),
             [int]($r.InterTop - $r.MonitorTop),
             [int]$r.InterWidth,
             [int]$r.InterHeight,
             [uint32]$r.SdrWhiteLevelRaw,
-            $true, 4, 80)
+            4, 80)
         } $null
+        if ($null -ne $dx -and $dx.Reason -eq 'topology_changed') {
+          throw 'WCU_DISPLAY_TOPOLOGY_CHANGED: display topology changed during multi-monitor HDR capture; retry screenshot.'
+        }
+        & $effectiveGuard
         if ($null -ne $dx -and $dx.Ok -and $dx.IsToneMapped -and $null -ne $dx.BgraPixels) {
           $subBmp = Convert-BgraBytesToBitmap -BgraBytes $dx.BgraPixels -Width $dx.Width -Height $dx.Height
           if ($null -ne $subBmp) {
@@ -16092,8 +16455,13 @@ function Capture-ScreenRectWithHdrSupport {
           $allMapped = $false
         }
       }
+      $postRegions = @(Invoke-Safe { [WindowsComputerUseNative]::GetMonitorHdrRegionsForRect($X, $Y, $Width, $Height) } @())
+      if (-not (Test-MonitorRegionsTopologyMatch -Before $regions -After $postRegions)) {
+        throw 'WCU_DISPLAY_TOPOLOGY_CHANGED: display topology changed during multi-monitor HDR capture; retry screenshot.'
+      }
       if ($allMapped) { $hdrToneMapped = $true }
     }
+    & $effectiveGuard
   } catch {
     $baseBmp.Dispose()
     throw
@@ -16130,9 +16498,36 @@ function Capture-Screenshot {
     [string]$OutputPath = '',
     [switch]$SkipGuardCheck
   )
+  $isSecurityBlockMessage = {
+    param([string]$Msg)
+    return ($Msg -match '^WCU_(PRIVACY_CURTAIN_ACTIVE|CREDENTIAL_WINDOW_BLOCKED)')
+  }
+  $invokeCaptureGuard = {
+    param([bool]$ScreenWide = $false, [bool]$IncludeForeground = $false)
+    if (Test-Path function:Assert-NoPrivacyCurtain) {
+      Assert-NoPrivacyCurtain 'screenshot'
+    }
+    if (Test-Path function:Assert-NotCredentialWindow) {
+      $credCmd = Get-Command Assert-NotCredentialWindow -ErrorAction SilentlyContinue
+      $hasIncFg = ($null -ne $credCmd -and $credCmd.Parameters.ContainsKey('IncludeForeground'))
+      if ($ScreenWide -or $null -eq $WindowElement) {
+        if ($null -ne $WindowElement) {
+          if ($hasIncFg) {
+            Assert-NotCredentialWindow -WindowElement $WindowElement -Context 'screenshot' -IncludeForeground
+          } else {
+            Assert-NotCredentialWindow -WindowElement $WindowElement -Context 'screenshot'
+          }
+        }
+        Assert-NotCredentialWindow -WindowElement $null -Context 'screenshot'
+      } elseif ($IncludeForeground -and $hasIncFg) {
+        Assert-NotCredentialWindow -WindowElement $WindowElement -Context 'screenshot' -IncludeForeground
+      } else {
+        Assert-NotCredentialWindow -WindowElement $WindowElement -Context 'screenshot'
+      }
+    }
+  }
   if (-not $SkipGuardCheck) {
-    if (Test-Path function:Assert-NoPrivacyCurtain) { Assert-NoPrivacyCurtain 'screenshot' }
-    if (Test-Path function:Assert-NotCredentialWindow) { Assert-NotCredentialWindow -WindowElement $WindowElement -Context 'screenshot' }
+    & $invokeCaptureGuard ($null -eq $WindowElement) $false
   }
   $background = $env:WCU_BACKGROUND_DESKTOP -eq '1'
   if ($WindowOnly -and $null -eq $WindowElement) { throw 'WCU_VISUAL_CAPTURE: target window unavailable.' }
@@ -16272,15 +16667,33 @@ function Capture-Screenshot {
   $capturedHdrToneMapped = $false
   $capturedHdrSdrWhiteNits = $null
   $captureScreenRect = {
-    param([int]$CapX, [int]$CapY, [int]$CapW, [int]$CapH)
+    param([int]$CapX, [int]$CapY, [int]$CapW, [int]$CapH, [bool]$ScreenWide = $false)
+    $guardCb = { & $invokeCaptureGuard $ScreenWide $true }
     if (Test-Path function:Capture-ScreenRectWithHdrSupport) {
-      $r = Capture-ScreenRectWithHdrSupport -X $CapX -Y $CapY -Width $CapW -Height $CapH
+      $hdrCmd = Get-Command Capture-ScreenRectWithHdrSupport -ErrorAction SilentlyContinue
+      if ($null -ne $hdrCmd -and $hdrCmd.Parameters.ContainsKey('GuardCheck')) {
+        $r = Capture-ScreenRectWithHdrSupport -X $CapX -Y $CapY -Width $CapW -Height $CapH -GuardCheck $guardCb
+      } else {
+        & $guardCb
+        $r = Capture-ScreenRectWithHdrSupport -X $CapX -Y $CapY -Width $CapW -Height $CapH
+        try { & $guardCb } catch {
+          if ($null -ne $r -and $null -ne $r.bitmap) { try { $r.bitmap.Dispose() } catch {} }
+          throw
+        }
+      }
       $r['checked'] = $true
       return $r
     }
+    & $guardCb
     $fallbackBmp = New-Object System.Drawing.Bitmap $CapW, $CapH, ([System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
     $fg = [System.Drawing.Graphics]::FromImage($fallbackBmp)
-    try { $fg.CopyFromScreen($CapX, $CapY, 0, 0, $fallbackBmp.Size) } finally { $fg.Dispose() }
+    try {
+      $fg.CopyFromScreen($CapX, $CapY, 0, 0, $fallbackBmp.Size)
+      & $guardCb
+    } catch {
+      $fallbackBmp.Dispose()
+      throw
+    } finally { $fg.Dispose() }
     return @{ bitmap = $fallbackBmp; checked = $false; hdrActive = $false; hdrToneMapped = $false; hdrSdrWhiteNits = $null }
   }
 
@@ -16336,12 +16749,17 @@ function Capture-Screenshot {
           $capY = if ($null -ne $directCrop) { $directCrop.y } else { $rect.y }
           $capW = if ($null -ne $directCrop) { $directCrop.width } else { $rect.width }
           $capH = if ($null -ne $directCrop) { $directCrop.height } else { $rect.height }
-          $capRes = & $captureScreenRect $capX $capY $capW $capH
+          $capRes = & $captureScreenRect $capX $capY $capW $capH $false
           $screen = $capRes.bitmap
+          # Re-check privacy curtain and foreground/target credential guards before accepting screen pixels.
+          & $invokeCaptureGuard $false $true
           $after = Get-ExtendedFrameBounds -Hwnd $hwnd
           $stillFront = Test-InputWindow ([WindowsComputerUseNative]::GetForegroundWindow().ToInt64()) $hwnd -AllowModalOwner
-          if ($stillFront -and $null -ne $after -and $after.x -eq $rect.x -and $after.y -eq $rect.y -and
-              $after.width -eq $rect.width -and $after.height -eq $rect.height) {
+          $stillClear = $stillFront -and $null -ne $after -and
+            $after.x -eq $rect.x -and $after.y -eq $rect.y -and
+            $after.width -eq $rect.width -and $after.height -eq $rect.height -and
+            (Invoke-Safe { Test-WindowScreenCapture -Hwnd $hwnd -Bounds $after -VirtualScreen $vs } $false)
+          if ($stillClear) {
             $bmp = $screen; $screen = $null; $method = "screen-region"
             $bx = $capX; $by = $capY; $bw = $capW; $bh = $capH
             $capturedHdrChecked = [bool]$capRes.checked
@@ -16351,13 +16769,17 @@ function Capture-Screenshot {
             if ($null -ne $directCrop) { $clipAlreadyApplied = $true; $appliedClipRect = $directCrop }
           }
         } catch {
+          if (& $isSecurityBlockMessage $_.Exception.Message) { throw }
           # The native window capture chain remains available after a race or
           # an unavailable desktop surface; no focus change is requested here.
         } finally {
           if ($null -ne $screen) { $screen.Dispose() }
         }
       }
-      if ($null -eq $bmp) { $bmp = Invoke-Safe { Try-PrintWindowCapture -Hwnd $hwnd -Width $rect.width -Height $rect.height } $null }
+      if ($null -eq $bmp) {
+        & $invokeCaptureGuard $false $false
+        $bmp = Invoke-Safe { Try-PrintWindowCapture -Hwnd $hwnd -Width $rect.width -Height $rect.height } $null
+      }
       if ($null -ne $bmp) {
         if ($method -ne "screen-region") {
           $method = "printwindow"
@@ -16373,7 +16795,7 @@ function Capture-Screenshot {
           $cx2 = [Math]::Min($rect.x + $rect.width, $vs.Left + $vs.Width)
           $cy2 = [Math]::Min($rect.y + $rect.height, $vs.Top + $vs.Height)
           if ($cx2 -gt $cx -and $cy2 -gt $cy) {
-            $capRes = & $captureScreenRect $cx $cy ($cx2 - $cx) ($cy2 - $cy)
+            $capRes = & $captureScreenRect $cx $cy ($cx2 - $cx) ($cy2 - $cy) $true
             $bmp = $capRes.bitmap
             $method = "screen-region"
             $occludedPossible = $true
@@ -16419,13 +16841,19 @@ function Capture-Screenshot {
       $clipAlreadyApplied = $true
       $appliedClipRect = @{ x = $bx; y = $by; width = $bw; height = $bh }
     }
-    $capRes = & $captureScreenRect $bx $by $bw $bh
+    $capRes = & $captureScreenRect $bx $by $bw $bh $true
     $bmp = $capRes.bitmap
     $capturedHdrChecked = [bool]$capRes.checked
     $capturedHdrActive = [bool]$capRes.hdrActive
     $capturedHdrToneMapped = [bool]$capRes.hdrToneMapped
     $capturedHdrSdrWhiteNits = $capRes.hdrSdrWhiteNits
   }
+
+  # Final mandatory security re-check (including -SkipGuardCheck callers) before
+  # any cropping, scaling, encoding, disk write, or bitmap handoff (e.g. OCR).
+  $finalScreenWide = ($null -eq $WindowElement) -or ($method -eq 'screen') -or $occludedPossible
+  $finalIncludeFg = ($method -ne 'printwindow')
+  & $invokeCaptureGuard $finalScreenWide $finalIncludeFg
 
   if ($hasClip -and -not $clipAlreadyApplied) {
     $reqL = if ($effectiveClipSpace -eq 'window') { $sourceBounds.x + $clipReq.x } else { $clipReq.x }
@@ -16875,7 +17303,10 @@ function Confirm-VisualPoint {
     } else {
       $shot = Capture-Screenshot -WindowElement $target -MaxWidth 1280 -InMemory -WindowOnly -Grid 'none' -Annotate 'none'
     }
-  } catch { throw $stale }
+  } catch {
+    if ($_.Exception.Message -match '^WCU_(PRIVACY_CURTAIN_ACTIVE|CREDENTIAL_WINDOW_BLOCKED)') { throw }
+    throw $stale
+  }
 
   $shotScale = Get-Prop $shot 'imageScale' $null
   $guardScale = Get-Prop $guard 'imageScale' $null
@@ -22064,7 +22495,10 @@ function Invoke-Action {
         }
         if ($windowOnly) {
           try { $treeResult.screenshot = Capture-Screenshot @capParams -WindowOnly }
-          catch { $treeResult['captureError'] = $_.Exception.Message; return $treeResult }
+          catch {
+            if ($_.Exception.Message -match '^WCU_(PRIVACY_CURTAIN_ACTIVE|CREDENTIAL_WINDOW_BLOCKED)') { throw }
+            $treeResult['captureError'] = $_.Exception.Message; return $treeResult
+          }
         } else {
           $treeResult.screenshot = Capture-Screenshot @capParams
         }
