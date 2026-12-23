@@ -97,6 +97,7 @@ const suites = [
   ['launch-app', process.execPath, ['test/launch-app.mjs']],
   ['observation-contract', process.execPath, ['test/observation-contract.mjs']],
   ['screenshot-output', process.execPath, ['test/screenshot-output.mjs']],
+  ['hdr-tonemap-capture', process.execPath, ['test/hdr-tonemap-capture.mjs']],
   ['batch-actions', process.execPath, ['test/batch-actions.mjs']],
   ['batch-browser', process.execPath, ['test/batch-browser.mjs']],
   ['batch-page-targets', process.execPath, ['test/batch-page-targets.mjs']],
