@@ -40,6 +40,10 @@ const PFX = 'windows_computer_use_';
   const positives = [
     '打开QQ，往测试群里发送123',
     '打开 QQ',
+    '打开QQ后找到测试群',
+    '用QQ来搜索测试群',
+    'Open QQ.',
+    'Open QQ. Then send 123',
     '用 QQNT 搜索测试群',
     '在 QQ 里找测试群',
     '切到QQ窗口回复一下',
@@ -92,6 +96,11 @@ const PFX = 'windows_computer_use_';
     '运行 qqkit-helper',
     '不要打开QQ',
     '不要打开腾讯QQ',
+    '只操作记事本，不要关闭QQ。',
+    '请勿登录 QQ，只用微信。',
+    'Do not launch QQ, use Notepad only',
+    'Please do not open the QQ app.',
+    '打开 QQ 的官网',
     '别用QQ',
     'do not open QQ',
     "don't use QQ",
@@ -301,6 +310,43 @@ const PFX = 'windows_computer_use_';
       assert.equal(pre.hardGate, true);
     } finally {
       h.restore();
+    }
+  }
+
+  // P2-2: Host never-policy with verified qq.exe declared, but target window lacks processName (title-only):
+  //       MUST return targeted unverified-process deny (re-observe/manual), NOT undeclared-app blame or raw title!
+  {
+    const lUnv = createTaintLedger();
+    lUnv.setUserScope('s-host', '打开 qq.exe', { turnId: 2 });
+    lUnv.recordDesktopObservation('s-host', { processName: 'qq.exe', windowTitle: 'QQ' }, { turnId: 2 });
+    const titleOnlyWin = { title: 'QQ: SYNTHETIC_HOST_242' };
+    for (const [loc, pat, forbidPat] of [
+      ['zh-CN', /无法核实目标窗口的进程身份.*重新观察/, /指定目标应用/],
+      ['en-US', /process identity could not be verified.*Re-observe/i, /Name the target app/i],
+    ]) {
+      const h = mkHost('never', loc, lUnv, titleOnlyWin);
+      try {
+        const pre = await h.hooks['tools/pre-execute'](execCall, async () => ({ kind: 'allow' }));
+        assert.equal(pre.kind, 'deny', `${loc} unverified-title under never must deny`);
+        assert.equal(pre.code, TAINT_ESCALATION_CODE);
+        assert.equal(pre.hardGate, true);
+        assert.match(pre.reason, pat);
+        assert.doesNotMatch(pre.reason, forbidPat);
+        assert.equal(pre.reason.includes('SYNTHETIC_HOST_242'), false, 'Host never deny must not leak window title');
+        await assert.rejects(
+          () => h.hooks['tools/execute'](execCall, async () => ({ ok: true })),
+          /WCU_TAINT_ESCALATION_APPROVAL/,
+        );
+      } finally {
+        h.restore();
+      }
+    }
+    const hAsk = mkHost('ask', 'zh-CN', lUnv, titleOnlyWin);
+    try {
+      const preAsk = await hAsk.hooks['tools/pre-execute'](execCall, async () => ({ kind: 'allow' }));
+      assert.equal(preAsk.kind, 'ask', 'unverified-title under interactive ask must remain ask');
+    } finally {
+      hAsk.restore();
     }
   }
 

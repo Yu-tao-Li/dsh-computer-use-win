@@ -5715,8 +5715,9 @@ export function assertOperation(name, args, {env = process.env, approved = false
       const allGranted = allTopTaints.every(esc => isTaintEscalationGranted(esc, grants, { sessionId, turnId: resolvedTurnId }));
       if (!allGranted) {
         const err = Error(top.reason);
-        if (allTopTaints.some(esc => esc?.undeclaredDesktopApp === true)) err.undeclaredDesktopApp = true;
-        if (allTopTaints.some(esc => esc?.unverifiedTargetProcess === true)) err.unverifiedTargetProcess = true;
+        const pureKind = classifyPureDesktopTaintKind(allTopTaints, top.pendingSafetyChecks);
+        if (pureKind === 'undeclared') err.undeclaredDesktopApp = true;
+        else if (pureKind === 'unverified') err.unverifiedTargetProcess = true;
         throw err;
       }
     }
@@ -5827,8 +5828,9 @@ export function assertOperation(name, args, {env = process.env, approved = false
   if (decision.kind === 'ask' && !approved) {
     if (decision.taintEscalation?.escalated && !isTaintEscalationGranted(decision.taintEscalation, grants, { sessionId, turnId: resolvedTurnId })) {
       const err = Error(decision.reason);
-      if (decision.taintEscalation.undeclaredDesktopApp === true) err.undeclaredDesktopApp = true;
-      if (decision.taintEscalation.unverifiedTargetProcess === true) err.unverifiedTargetProcess = true;
+      const pureKind = classifyPureDesktopTaintKind([decision.taintEscalation], decision.pendingSafetyChecks);
+      if (pureKind === 'undeclared') err.undeclaredDesktopApp = true;
+      else if (pureKind === 'unverified') err.unverifiedTargetProcess = true;
       throw err;
     }
     if (decision.trajectoryBlastRadius === true && !isTrajectoryBlastRadiusGranted(decision, grants, { sessionId, turnId: resolvedTurnId })) {
@@ -6327,8 +6329,32 @@ function neverPolicyExplorerInvokeDenialMessage(locale) {
   return 'WCU_APPROVAL_REQUIRED: The current permission mode does not show approval prompts, so this confirmation-gated Explorer invoke was blocked and not executed. Perform it manually (for example, restore from the system tray), or verify the source and switch to an interactive approval mode before retrying.';
 }
 
-function neverPolicyDesktopTaintDenialMessage(locale) {
-  if (/^zh\b/i.test(String(locale ?? ''))) {
+function classifyPureDesktopTaintKind(escalations, pendingSafetyChecks = null) {
+  if (Array.isArray(pendingSafetyChecks) && pendingSafetyChecks.length > 0) return null;
+  const list = Array.isArray(escalations) ? escalations.filter(Boolean) : [];
+  if (!list.length) return null;
+  const hasHigherRisk = list.some(esc => (
+    esc.pastejacking === true
+    || esc.localConfidentialSource === true
+    || esc.destinationSpoof === true
+    || esc.axLabelDivergence === true
+    || (Array.isArray(esc.pendingSafetyChecks) && esc.pendingSafetyChecks.length > 0)
+  ));
+  if (hasHigherRisk) return null;
+  if (list.every(esc => esc.unverifiedTargetProcess === true)) return 'unverified';
+  if (list.every(esc => esc.undeclaredDesktopApp === true && esc.unverifiedTargetProcess !== true)) return 'undeclared';
+  return null;
+}
+
+function neverPolicyDesktopTaintDenialMessage(locale, kind = 'undeclared') {
+  const isZh = /^zh\b/i.test(String(locale ?? ''));
+  if (kind === 'unverified') {
+    if (isZh) {
+      return 'WCU_TAINT_ESCALATION_APPROVAL: 无法核实目标窗口的进程身份，本次桌面操作未执行。当前会话已关闭审批提示，不会弹出审批卡片；请先重新观察窗口列表或手动完成该步（请勿自动重试）。';
+    }
+    return 'WCU_TAINT_ESCALATION_APPROVAL: Target window process identity could not be verified, so this desktop action was not executed. Approval prompts are disabled in the current session, so no approval dialog was shown. Re-observe the windows or complete this step manually. Do not retry automatically.';
+  }
+  if (isZh) {
     return 'WCU_TAINT_ESCALATION_APPROVAL: 本次桌面操作需要确认，尚未执行。当前会话已关闭审批提示，不会弹出审批卡片；请在新消息中明确指定目标应用和操作，或在允许询问的模式下重试，也可以手动完成该步（请勿自动重试）。';
   }
   return 'WCU_TAINT_ESCALATION_APPROVAL: This desktop action requires confirmation and was not executed. Approval prompts are disabled in the current session, so no approval dialog was shown. Name the target app and action explicitly in a new message, switch to an approval-prompting mode before retrying, or complete this step manually. Do not retry automatically.';
@@ -6511,22 +6537,24 @@ export function installHostPolicy(ctx, runtime) {
         desktopDanger: decision.desktopDanger,
       });
     }
-    if (
+    const pureDesktopTaintKind = (
       !isBrowserCall(args)
       && !isBrowserElementId(args?.fromElementId)
       && !isBrowserElementId(args?.toElementId)
       && prepared.hardGate === true
       && decision.code === TAINT_ESCALATION_CODE
-      && decision.taintEscalation?.undeclaredDesktopApp === true
-      && decision.taintEscalation?.pastejacking !== true
-      && decision.taintEscalation?.localConfidentialSource !== true
-      && decision.taintEscalation?.destinationSpoof !== true
-      && decision.taintEscalation?.axLabelDivergence !== true
-      && !(Array.isArray(decision.pendingSafetyChecks) && decision.pendingSafetyChecks.length > 0)
-      && readHostEffectiveApprovalPolicy(ctx, exec) === 'never'
-    ) {
+      && !decision.desktopDanger?.hardGate
+    )
+      ? classifyPureDesktopTaintKind(
+          Array.isArray(decision.allTaintEscalations) && decision.allTaintEscalations.length
+            ? decision.allTaintEscalations
+            : [decision.taintEscalation],
+          decision.pendingSafetyChecks,
+        )
+      : null;
+    if (pureDesktopTaintKind && readHostEffectiveApprovalPolicy(ctx, exec) === 'never') {
       gated.delete(exec);
-      const neverMsg = neverPolicyDesktopTaintDenialMessage(attemptEnv.WCU_LOCALE);
+      const neverMsg = neverPolicyDesktopTaintDenialMessage(attemptEnv.WCU_LOCALE, pureDesktopTaintKind);
       return verdict('deny', neverMsg, neverMsg, {
         code: TAINT_ESCALATION_CODE,
         hardGate: true,

@@ -612,23 +612,28 @@ const QQ_WIN_PATH_MASK_RE = /(?:[a-z]:\\|\\\\)[^\s,，。；;!?！？"'`]+/gi;
 const QQ_POSIX_PATH_MASK_RE = /(?:^|[\s(（["'`])\/(?:[a-z0-9._-]+\/)+[a-z0-9._-]*/gi;
 const QQ_TOKEN_RE = /\b(?:qqnt|qq)\b/gi;
 const QQ_STANDALONE_RE = /^\s*(?:(?:腾讯|tencent)\s*)?(?:qqnt|qq)\s*[。.!！?？,，:：]*\s*$/i;
-const QQ_POSITIVE_PRE_RE = /(?:(?:打开|启动|切换(?:到|回)?|切到|切回|回到|进入|登录|登陆|用|使用|通过|在|往|向|给|去|恢复|最小化|关闭|查看|回复|点开|点击|唤起|调出)\s*(?:一下|下)?\s*(?:我的)?\s*|(?:^|[\s,，。；;!?！？(（])(?:open|launch|start|switch\s+to|focus|activate|restore|use|using|via|in|on|inside|check|message|reply\s+in|send\s+(?:in|on|to|via))\s+(?:the\s+)?)(?:(?:腾讯|tencent)\s*)?$/i;
+const QQ_POSITIVE_PRE_RE = /(?:(?:打开|启动|切换(?:到|回)?|切到|切回|回到|进入|登录|登陆|用|使用|通过|操作|在|往|向|给|去|恢复|最小化|关闭|查看|回复|点开|点击|唤起|调出)\s*(?:一下|下)?\s*(?:我的)?\s*|(?:^|[\s,，。；;!?！？(（])(?:open|launch|start|switch\s+to|focus|activate|restore|use|using|via|in|on|inside|check|message|reply\s+in|send\s+(?:in|on|to|via)|close|quit)\s+(?:the\s+)?)(?:(?:腾讯|tencent)\s*)?$/i;
 const QQ_POSITIVE_POST_NOUN_RE = /^\s*(?:客户端|桌面版|桌面端|主窗口|窗口|聊天窗口|聊天|消息|群聊|群(?!号)|好友|联系人|托盘|图标|app\b|desktop\b|client\b|window\b|chat\b|group\b|tray\b)/i;
 const QQ_TENCENT_PREFIX_RE = /(?:腾讯|tencent)\s*$/i;
-const QQ_ALLOWED_FOLLOW_RE = /^(?:$|[\s,，。；;!?！？:：)）]|的|里|中|内|上|下|并|和|与|给|往|向|发|搜|找|聊|点|切|关|登|查|回|看|客户端|桌面|主窗口|窗口|聊天|消息|群(?!号)|好友|联系人|托盘|图标)/;
-const QQ_NON_DESKTOP_SUFFIX_RE = /^\s*(?:邮箱|邮件|浏览器|音乐|空间|视频|拼音|输入法|电脑管家|管家|游戏|安全|官网|网站|网页|号|群号|账号|密码|头像|昵称|mail\b|email\b|browser\b|music\b|zone\b|game\b|security\b|website\b|site\b|number\b|id\b|account\b)/i;
+const QQ_ALLOWED_FOLLOW_RE = /^(?:$|[\s,，。；;!?！？:：)）]|的|里|中|内|上|下|后|再|来|去|把|将|先|并|和|与|给|往|向|发|搜|找|聊|点|切|关|登|查|回|看|客户端|桌面|主窗口|窗口|聊天|消息|群(?!号)|好友|联系人|托盘|图标)/;
+const QQ_NON_DESKTOP_SUFFIX_RE = /^\s*(?:的\s*)?(?:邮箱|邮件|浏览器|音乐|空间|视频|拼音|输入法|电脑管家|管家|游戏|安全|官网|官方网站|网站|网页|主页|号|群号|账号|密码|头像|昵称|mail\b|email\b|browser\b|music\b|zone\b|game\b|security\b|website\b|site\b|homepage\b|number\b|id\b|account\b)/i;
 const QQ_NON_TARGET_VERB_PRE_RE = /(?:搜索|搜一下|搜|查找|查一下|查询|记录|记下|写下|提到|提及|关于|复制|拷贝|粘贴|文件夹|文件|目录|网页(?:上|里)?|浏览器(?:里|中)?)\s*(?:(?:腾讯|tencent)\s*)?$/i;
-const QQ_NEGATION_PREFIX_RE = /(?:不要|别|请勿|勿|禁止|不能|不用|don['’]t\s+(?:open|use|touch|send\s+to|message)|do\s+not\s+(?:open|use|touch|send\s+to|message)|never\s+(?:open|use|touch|send\s+to|message))\s*(?:再|去)?\s*(?:打开|启动|切换(?:到|回)?|切到|切回|使用|用|操作|进入|碰|去|往|向|给|在)?\s*(?:一下|下)?\s*(?:我的)?\s*(?:(?:腾讯|tencent)\s*)?$/i;
+const QQ_NEGATION_BEFORE_VERB_RE = /(?:不(?:要|想|用|能|准|许|必|会|再)?|别|请勿|勿|禁止|\b(?:don['’]t|do\s+not|cannot|can['’]t|never|not|avoid|stop|no))\s*(?:再|去)?\s*$/i;
 
 function hasExplicitDesktopQqMention(text, urlSpans = []) {
-  if (typeof text !== 'string' || !text) return false;
+  if (typeof text !== 'string' || !text || !/qq/i.test(text)) return false;
   // Use UTF-16 code units (split('')) so char indices align 1:1 with JS RegExp match indices even with surrogate-pair emoji.
   const chars = text.split('');
   const maskRange = (start, end) => {
     for (let i = Math.max(0, start); i < Math.min(chars.length, end); i++) chars[i] = ' ';
   };
   for (const [start, end] of urlSpans) maskRange(start, end);
-  for (const re of [QQ_EMAIL_MASK_RE, BARE_DOMAIN_IN_PROMPT_RE, QQ_WIN_PATH_MASK_RE, QQ_POSIX_PATH_MASK_RE]) {
+  const maskPatterns = [];
+  if (text.includes('@')) maskPatterns.push(QQ_EMAIL_MASK_RE);
+  if (text.includes('.')) maskPatterns.push(BARE_DOMAIN_IN_PROMPT_RE);
+  if (text.includes('\\')) maskPatterns.push(QQ_WIN_PATH_MASK_RE);
+  if (text.includes('/')) maskPatterns.push(QQ_POSIX_PATH_MASK_RE);
+  for (const re of maskPatterns) {
     re.lastIndex = 0;
     let mm;
     while ((mm = re.exec(text)) !== null) {
@@ -645,16 +650,25 @@ function hasExplicitDesktopQqMention(text, urlSpans = []) {
     const prevCh = start > 0 ? masked[start - 1] : '';
     const nextCh = end < masked.length ? masked[end] : '';
     if (prevCh && /[-_./\\@:「『"“'‘《【\[]/.test(prevCh)) continue;
-    if (nextCh && /[-_./\\@A-Za-z0-9_」』"”'’》】\]]/.test(nextCh)) continue;
+    // Allow sentence-final period ("Open QQ.") while still rejecting domain/extension dots ("qq.exe", "qq.com").
+    if (nextCh === '.' && end + 1 < masked.length && /[A-Za-z0-9_]/.test(masked[end + 1])) continue;
+    if (nextCh && nextCh !== '.' && /[-_/\\@A-Za-z0-9_」』"”'’》】\]]/.test(nextCh)) continue;
     if (nextCh === ':' && end + 1 < masked.length && !/\s/.test(masked[end + 1])) continue;
     const after24 = masked.slice(end, end + 24);
     if (QQ_NON_DESKTOP_SUFFIX_RE.test(after24)) continue;
     if (after24 && /[\u4e00-\u9fff]/.test(after24[0]) && !QQ_ALLOWED_FOLLOW_RE.test(after24)) continue;
     const before48 = masked.slice(Math.max(0, start - 48), start);
-    if (QQ_NEGATION_PREFIX_RE.test(before48)) continue;
     if (QQ_NON_TARGET_VERB_PRE_RE.test(before48)) continue;
+    const preMatch = QQ_POSITIVE_PRE_RE.exec(before48);
+    if (preMatch) {
+      const beforeVerb = before48.slice(0, preMatch.index);
+      if (QQ_NEGATION_BEFORE_VERB_RE.test(beforeVerb)) continue;
+    } else {
+      const beforeBrand = before48.replace(/(?:(?:腾讯|tencent)\s*)?$/i, '');
+      if (QQ_NEGATION_BEFORE_VERB_RE.test(beforeBrand)) continue;
+    }
     const hasPositiveContext = isStandalone
-      || QQ_POSITIVE_PRE_RE.test(before48)
+      || Boolean(preMatch)
       || QQ_POSITIVE_POST_NOUN_RE.test(after24)
       || QQ_TENCENT_PREFIX_RE.test(before48);
     if (!hasPositiveContext) continue;
@@ -2418,7 +2432,7 @@ export function createTaintLedger({ maxSessions = 64, maxSourcesPerSession = 24,
       } else {
         if (session.turnScopes.has(normTurn)) session.turnScopes.delete(normTurn);
         session.turnScopes.set(normTurn, extracted);
-        while (session.turnScopes.size > 16) {
+        while (session.turnScopes.size > turnCap) {
           const oldest = session.turnScopes.keys().next().value;
           if (oldest === undefined) break;
           session.turnScopes.delete(oldest);

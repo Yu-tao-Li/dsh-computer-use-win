@@ -3898,6 +3898,29 @@ function isWithinSharedSignInAllowlistTaintScope(liveTab, targetUrl, taintState)
   );
 }
 
+function formatDesktopTaintEscalationGuidance({
+  unverifiedTargetProcess = false,
+  undeclaredDesktopApp = false,
+  hasHigherRisk = false,
+} = {}) {
+  if (unverifiedTargetProcess && !hasHigherRisk) {
+    return {
+      recoveryHint: 'Target window process unverified; action not executed. Re-observe windows or complete manually. Do not auto-retry.',
+      detailSuffix: 'Target window process identity could not be verified, so this action was not executed. Re-observe the window (for example, via list_windows) or complete this step manually. Do not retry automatically.',
+    };
+  }
+  if (undeclaredDesktopApp && !hasHigherRisk) {
+    return {
+      recoveryHint: 'Confirmation required; action not executed. Name the target app in a new message, enable prompts, or act manually. Do not auto-retry.',
+      detailSuffix: 'Confirmation is required and this action was not executed. Name the target app and action explicitly in a new message, switch to an approval-prompting mode if confirmation is still needed, or complete this step manually. Do not retry automatically.',
+    };
+  }
+  return {
+    recoveryHint: 'Confirmation required; action not executed. Switch to an approval-prompting mode or complete this step manually. Do not auto-retry.',
+    detailSuffix: 'Confirmation is required and this action was not executed. Switch to an approval-prompting mode or complete this step manually. Do not retry automatically.',
+  };
+}
+
 function enforceTaintGateBeforeDispatch(action, args = {}, request = null, overrides = {}) {
   if (request?.approvalGrants?.taintApproved === true) return;
   const sid = String(overrides.sessionId ?? resolveActiveSessionId(request) ?? 'default').trim() || 'default';
@@ -4080,28 +4103,23 @@ function enforceTaintGateBeforeDispatch(action, args = {}, request = null, overr
   if (res?.escalated === true) {
     const escCode = res.code || TAINT_ESCALATION_CODE;
     const isDesktopTaint = !isBrowser && escCode === TAINT_ESCALATION_CODE;
-    const isUnverifiedDesktopTarget = Boolean(isDesktopTaint && res.unverifiedTargetProcess === true);
-    const isUndeclaredDesktopApp = Boolean(
-      isDesktopTaint
-      && !isUnverifiedDesktopTarget
-      && res.undeclaredDesktopApp === true
-      && res.pastejacking !== true
-      && res.localConfidentialSource !== true
-      && res.destinationSpoof !== true
-      && res.axLabelDivergence !== true
-      && !(Array.isArray(res.pendingSafetyChecks) && res.pendingSafetyChecks.length > 0),
+    const hasHigherRisk = Boolean(
+      res.pastejacking === true
+      || res.localConfidentialSource === true
+      || res.destinationSpoof === true
+      || res.axLabelDivergence === true
+      || (Array.isArray(res.pendingSafetyChecks) && res.pendingSafetyChecks.length > 0),
     );
-    const desktopTaintHint = isUnverifiedDesktopTarget
-      ? 'Target window process unverified; action not executed. Re-observe windows or complete manually. Do not auto-retry.'
-      : (isUndeclaredDesktopApp
-        ? 'Confirmation required; action not executed. Name the target app in a new message, enable prompts, or act manually. Do not auto-retry.'
-        : 'Confirmation required; action not executed. Switch to an approval-prompting mode or complete this step manually. Do not auto-retry.');
+    const isUnverifiedDesktopTarget = Boolean(isDesktopTaint && res.unverifiedTargetProcess === true && !hasHigherRisk);
+    const desktopGuidance = isDesktopTaint
+      ? formatDesktopTaintEscalationGuidance({
+          unverifiedTargetProcess: res.unverifiedTargetProcess === true,
+          undeclaredDesktopApp: res.undeclaredDesktopApp === true,
+          hasHigherRisk,
+        })
+      : null;
     const baseMsg = `${escCode}: ${res.reason || (isDesktopTaint ? 'tainted desktop action requires explicit confirmation.' : 'cross-origin tainted write requires explicit human approval.')}`;
-    const fullMsg = isDesktopTaint
-      ? (isUnverifiedDesktopTarget
-        ? `${baseMsg} Target window process identity could not be verified, so this action was not executed. Re-observe the window (for example, via list_windows) or complete this step manually. Do not retry automatically.`
-        : `${baseMsg} Confirmation is required and this action was not executed. ${isUndeclaredDesktopApp ? 'Name the target app and action explicitly in a new message, switch to an approval-prompting mode if confirmation is still needed, or complete this step manually. Do not retry automatically.' : 'Switch to an approval-prompting mode or complete this step manually. Do not retry automatically.'}`)
-      : baseMsg;
+    const fullMsg = desktopGuidance ? `${baseMsg} ${desktopGuidance.detailSuffix}` : baseMsg;
     const publicTarget = isUnverifiedDesktopTarget && res.target && typeof res.target === 'object'
       ? { ...res.target, targetApp: 'unverified_window' }
       : (res.target ?? null);
@@ -4116,7 +4134,7 @@ function enforceTaintGateBeforeDispatch(action, args = {}, request = null, overr
         hardGate: true,
         retryable: false,
         suggestedAction: isDesktopTaint ? 'request_user_approval_before_retry' : 'human_approval_required',
-        ...(isDesktopTaint ? { recoveryHint: desktopTaintHint } : {}),
+        ...(desktopGuidance ? { recoveryHint: desktopGuidance.recoveryHint } : {}),
         details: {
           hardGate: true,
           taintSources: res.taintSources ?? [],
@@ -13482,19 +13500,14 @@ async function callToolInner(name, args, request) {
     if (/^WCU_TAINT_ESCALATION_APPROVAL\b/.test(msg)) {
       opErr.desktopChannel = true;
       opErr.desktopSuggestedAction = 'request_user_approval_before_retry';
-      const isUnverifiedTarget = opErr.unverifiedTargetProcess === true;
-      const isUndeclared = !isUnverifiedTarget
-        && opErr.undeclaredDesktopApp === true
-        && !(Array.isArray(opErr.pendingSafetyChecks) && opErr.pendingSafetyChecks.length > 0);
-      opErr.desktopRecoveryHint = isUnverifiedTarget
-        ? 'Target window process unverified; action not executed. Re-observe windows or complete manually. Do not auto-retry.'
-        : (isUndeclared
-          ? 'Confirmation required; action not executed. Name the target app in a new message, enable prompts, or act manually. Do not auto-retry.'
-          : 'Confirmation required; action not executed. Switch to an approval-prompting mode or complete this step manually. Do not auto-retry.');
+      const desktopGuidance = formatDesktopTaintEscalationGuidance({
+        unverifiedTargetProcess: opErr.unverifiedTargetProcess === true,
+        undeclaredDesktopApp: opErr.undeclaredDesktopApp === true,
+        hasHigherRisk: Array.isArray(opErr.pendingSafetyChecks) && opErr.pendingSafetyChecks.length > 0,
+      });
+      opErr.desktopRecoveryHint = desktopGuidance.recoveryHint;
       if (!/not executed/i.test(msg)) {
-        opErr.message = isUnverifiedTarget
-          ? `${msg} Target window process identity could not be verified, so this action was not executed. Re-observe the window (for example, via list_windows) or complete this step manually. Do not retry automatically.`
-          : `${msg} Confirmation is required and this action was not executed. ${isUndeclared ? 'Name the target app and action explicitly in a new message, switch to an approval-prompting mode if confirmation is still needed, or complete this step manually. Do not retry automatically.' : 'Switch to an approval-prompting mode or complete this step manually. Do not retry automatically.'}`;
+        opErr.message = `${msg} ${desktopGuidance.detailSuffix}`;
       }
       return;
     }
