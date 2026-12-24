@@ -290,6 +290,11 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       foreach ($h in @($st.findResults)) { [void]$hitList.Add($h) }
     }
     $findTitle = if ($st -and $st.windowTitle) { [string]$st.windowTitle } else { 'MockApp - Untitled' }
+    $findPid = if ($st -and $st.windowPid) { [int]$st.windowPid } else { 4100 }
+    if ($st -and $null -ne $st.windows) {
+      $matchedWin = @($st.windows | Where-Object { [int64]$_.nativeWindowHandle -eq [int64]$qHwnd } | Select-Object -First 1)
+      if ($matchedWin.Count -gt 0 -and $matchedWin[0].processId) { $findPid = [int]$matchedWin[0].processId }
+    }
     if ($st -and $st.mutateOn -eq 'find') {
       $script:sentOnce = $true
     }
@@ -298,7 +303,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       ok = $true
       action = 'find'
       results = $hitList
-      windowObservation = @{ hwnd = $qHwnd; title = $findTitle; processId = 4100 }
+      windowObservation = @{ hwnd = $qHwnd; title = $findTitle; processId = $findPid }
     } | ConvertTo-Json -Depth 20 -Compress))
     continue
   }

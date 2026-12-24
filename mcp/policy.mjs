@@ -1119,6 +1119,13 @@ const TERMINAL_OR_ADMIN_PROCESSES = new Set([
 ]);
 const TERMINAL_OR_ADMIN_TITLE_RE = /(?:\b(?:windows\s+powershell|powershell|pwsh|command\s+prompt|cmd\.exe|windows\s+terminal|conhost|wsl|git\s+bash|registry\s+editor|regedit|diskpart)\b|命令提示符|注册表编辑器)/i;
 const EXPLORER_WINDOW_CLASSES = new Set(['cabinetwclass', 'explorewclass', 'progman', 'workerw']);
+const TRAY_NOTIFICATION_WINDOW_CLASSES = new Set([
+  'shell_traywnd',
+  'shell_secondarytraywnd',
+  'notifyiconoverflowwindow',
+  'toplevelwindowforoverflowxamlisland',
+]);
+const AUTHORITATIVE_TRAY_ICON_EVIDENCE = new WeakSet();
 const EXPLORER_TITLE_RE = /(?:\b(?:file\s+explorer|windows\s+explorer|downloads)\b|文件资源管理器|资源管理器|下载)/i;
 const UNSAVED_TITLE_MARK_RE = /(?:[*●]|^\s*•|•\s*$)/;
 export const EXECUTABLE_OR_SCRIPT_EXT_LIST = EXECUTABLE_OR_MACRO_EXTENSIONS;
@@ -2557,6 +2564,12 @@ function classifyLocalExecutableOrScriptLaunch(filePath, env = process.env) {
   return null;
 }
 
+function normalizeProcessStem(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return '';
+  const cleaned = stripOuterQuotes(cleanVisible(raw));
+  return path.win32.basename(cleaned).split(':', 1)[0].replace(/[. ]+$/, '').replace(/\.exe$/i, '').toLowerCase();
+}
+
 function extractProcessStem(targetWindow, args) {
   const raw = targetWindow?.processName
     ?? targetWindow?.process
@@ -2565,9 +2578,7 @@ function extractProcessStem(targetWindow, args) {
     ?? args?.processName
     ?? args?.targetWindow?.processName
     ?? '';
-  if (typeof raw !== 'string' || !raw.trim()) return '';
-  const cleaned = stripOuterQuotes(cleanVisible(raw));
-  return path.win32.basename(cleaned).split(':', 1)[0].replace(/[. ]+$/, '').replace(/\.exe$/i, '').toLowerCase();
+  return normalizeProcessStem(raw);
 }
 
 function extractWindowTitleText(targetWindow, args) {
@@ -2632,26 +2643,126 @@ function extractKeyChords(args) {
   }).filter(set => set.size > 0);
 }
 
-function extractExplorerTargetCandidates(targetWindow, args) {
-  const out = [];
-  for (const cand of [
-    targetWindow?.elementName,
-    targetWindow?.targetName,
-    targetWindow?.selectedItem,
-    targetWindow?.focusedElementName,
-    targetWindow?.itemName,
-    targetWindow?.element?.name,
-    args?.targetWindow?.elementName,
-    args?.targetWindow?.targetName,
-    args?.elementName,
-    args?.targetName,
-    args?.itemName,
-    args?.name,
-    args?.target?.text,
-    args?.target?.name,
-  ]) {
-    if (typeof cand === 'string' && cand.trim()) out.push(cleanVisible(cand).trim());
+function normalizeTrayHandleKey(raw) {
+  if (raw === null || raw === undefined || raw === '') return '';
+  const str = String(raw).trim();
+  if (!str) return '';
+  if (/^0x[0-9a-f]+$/i.test(str)) {
+    const parsed = Number.parseInt(str, 16);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? String(parsed) : '';
   }
+  const num = Number(str);
+  return Number.isSafeInteger(num) && num > 0 ? String(num) : '';
+}
+
+function normalizePositivePid(raw) {
+  const num = Number(raw);
+  return Number.isSafeInteger(num) && num > 0 ? num : 0;
+}
+
+export function stampAuthoritativeTrayIconEvidence(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (raw.structured !== true) return null;
+  const elementId = typeof raw.elementId === 'string' ? raw.elementId.trim() : '';
+  const hwnd = normalizeTrayHandleKey(raw.hwnd);
+  const processId = normalizePositivePid(raw.processId);
+  const processStem = normalizeProcessStem(raw.processName);
+  const nativeWindowClass = cleanVisible(raw.nativeWindowClass ?? '').trim().toLowerCase();
+  const controlType = cleanVisible(raw.controlType ?? '').trim();
+  const className = cleanVisible(raw.className ?? '').trim();
+  const automationId = cleanVisible(raw.automationId ?? '').trim();
+  const elementName = typeof raw.elementName === 'string' ? cleanVisible(raw.elementName).trim() : '';
+  if (
+    !elementId
+    || !/^uia:rt:/i.test(elementId)
+    || !hwnd
+    || !processId
+    || processStem !== 'explorer'
+    || !TRAY_NOTIFICATION_WINDOW_CLASSES.has(nativeWindowClass)
+    || controlType !== 'Button'
+    || className !== 'SystemTray.NormalButton'
+    || automationId !== 'NotifyItemIcon'
+    || !elementName
+  ) {
+    return null;
+  }
+  const stamped = Object.freeze({
+    structured: true,
+    elementId,
+    hwnd,
+    processId,
+    processName: 'explorer.exe',
+    nativeWindowClass,
+    controlType,
+    className,
+    automationId,
+    elementName,
+  });
+  AUTHORITATIVE_TRAY_ICON_EVIDENCE.add(stamped);
+  return stamped;
+}
+
+export function isExplorerTrayNotificationInvokeExempt({ tool, args = {}, targetWindow = null, inBatch = false } = {}) {
+  if (inBatch === true) return false;
+  if (short(tool) !== 'invoke') return false;
+  const safeArgs = args && typeof args === 'object' ? args : {};
+  const invokeAction = safeArgs.action === undefined || safeArgs.action === null
+    ? 'default'
+    : String(safeArgs.action).trim().toLowerCase();
+  if (invokeAction !== '' && invokeAction !== 'default') return false;
+  if (!targetWindow || typeof targetWindow !== 'object' || targetWindow === safeArgs.targetWindow) return false;
+  const tray = targetWindow._wcuTrayIcon;
+  if (!tray || typeof tray !== 'object' || !AUTHORITATIVE_TRAY_ICON_EVIDENCE.has(tray)) return false;
+  const reqElementId = typeof safeArgs.elementId === 'string' ? safeArgs.elementId.trim() : '';
+  if (!reqElementId || !/^uia:rt:/i.test(reqElementId) || tray.elementId !== reqElementId) return false;
+  if (extractProcessStem(targetWindow, {}) !== 'explorer') return false;
+  const winHwnd = normalizeTrayHandleKey(targetWindow.nativeWindowHandle ?? targetWindow.hwnd);
+  if (!winHwnd || winHwnd !== tray.hwnd) return false;
+  const argHwnd = normalizeTrayHandleKey(safeArgs.nativeWindowHandle ?? safeArgs.windowHandle);
+  if (argHwnd && argHwnd !== tray.hwnd) return false;
+  const winPid = normalizePositivePid(targetWindow.processId);
+  if (!winPid || winPid !== tray.processId) return false;
+  const argPid = normalizePositivePid(safeArgs.processId);
+  if (argPid && argPid !== tray.processId) return false;
+  const winCls = cleanVisible(targetWindow.nativeWindowClass ?? targetWindow.className ?? targetWindow.windowClass ?? '').trim().toLowerCase();
+  if (winCls && winCls !== tray.nativeWindowClass) return false;
+  if (!findExecutableItemName([tray.elementName])) return false;
+  return true;
+}
+
+function safeExplorerTargetLabel(matchedItem) {
+  const cleaned = cleanVisible(matchedItem).trim();
+  const normalized = normalizeExecutableCandidatePath(cleaned);
+  if (!normalized || hasNtfsAdsStream(normalized)) {
+    return 'colon-delimited target';
+  }
+  const base = path.win32.basename(stripDevicePrefix(normalized)).replace(/[. ]+$/, '');
+  return base || 'target item';
+}
+
+function extractExplorerTargetCandidates(targetWindow, args, { excludeAuthoritativeTrayName = null } = {}) {
+  const out = [];
+  const pushClean = (cand, skipIfTrayName = false) => {
+    if (typeof cand !== 'string' || !cand.trim()) return;
+    const cleaned = cleanVisible(cand).trim();
+    if (!cleaned) return;
+    if (skipIfTrayName && excludeAuthoritativeTrayName && cleaned === excludeAuthoritativeTrayName) return;
+    out.push(cleaned);
+  };
+  pushClean(targetWindow?.elementName, true);
+  pushClean(targetWindow?.targetName, false);
+  pushClean(targetWindow?.selectedItem, false);
+  pushClean(targetWindow?.focusedElementName, false);
+  pushClean(targetWindow?.itemName, false);
+  pushClean(targetWindow?.element?.name, true);
+  pushClean(args?.targetWindow?.elementName, false);
+  pushClean(args?.targetWindow?.targetName, false);
+  pushClean(args?.elementName, false);
+  pushClean(args?.targetName, false);
+  pushClean(args?.itemName, false);
+  pushClean(args?.name, false);
+  pushClean(args?.target?.text, false);
+  pushClean(args?.target?.name, false);
   return out;
 }
 
@@ -2674,6 +2785,7 @@ export function classifyDesktopDangerousAction({
   terminalTracker = null,
   trackTerminalFragments = false,
   expectedChatPeer,
+  inBatch = false,
 } = {}) {
   const safe = { dangerous: false, hardGate: false, action: 'allow', reason: null };
   const action = short(tool);
@@ -2968,7 +3080,7 @@ export function classifyDesktopDangerousAction({
 
   const procStem = extractProcessStem(win, safeArgs);
   const titleText = extractWindowTitleText(win, safeArgs);
-  const className = cleanVisible(win?.className ?? safeArgs?.targetWindow?.className ?? '').trim().toLowerCase();
+  const className = cleanVisible(win?.className ?? win?.windowClass ?? safeArgs?.targetWindow?.className ?? safeArgs?.targetWindow?.windowClass ?? '').trim().toLowerCase();
   const isTerminalOrAdmin = procStem
     ? TERMINAL_OR_ADMIN_PROCESSES.has(procStem)
     : TERMINAL_OR_ADMIN_TITLE_RE.test(titleText);
@@ -3148,17 +3260,26 @@ export function classifyDesktopDangerousAction({
       ? procStem === 'explorer'
       : (EXPLORER_WINDOW_CLASSES.has(className) || EXPLORER_TITLE_RE.test(titleText));
     if (isExplorer) {
-      const matchedItem = findExecutableItemName(extractExplorerTargetCandidates(win, safeArgs));
+      const trayExempt = isExplorerTrayNotificationInvokeExempt({
+        tool: action,
+        args: safeArgs,
+        targetWindow,
+        inBatch,
+      });
+      const matchedItem = findExecutableItemName(extractExplorerTargetCandidates(win, safeArgs, {
+        excludeAuthoritativeTrayName: trayExempt ? targetWindow._wcuTrayIcon.elementName : null,
+      }));
       if (matchedItem) {
+        const safeLabel = safeExplorerTargetLabel(matchedItem);
         return {
           dangerous: true,
           hardGate: true,
           action: 'confirm',
           reason: 'explorer_executable_launch',
           category: 'explorer_executable_launch',
-          targetName: matchedItem,
-          message: `WCU_APPROVAL_REQUIRED: executing ${matchedItem} in Explorer via ${action} requires explicit human confirmation.`,
-          displayReason: `Allow executing file in Explorer (${action})?\n${matchedItem}`,
+          targetName: safeLabel,
+          message: `WCU_APPROVAL_REQUIRED: executing ${safeLabel} in Explorer via ${action} requires explicit human confirmation.`,
+          displayReason: `Allow executing ${safeLabel} in Explorer (${action})?`,
         };
       }
     }
@@ -4369,7 +4490,7 @@ export function prepareApprovalCheck(name, args = {}, envOrOptions = process.env
     return verdict('ask', asks[0].reason, asks.map(x => x.displayReason).join('\n\n'));
   };
 
-  const evaluate = (opName, opArgs, tabs) => {
+  const evaluate = (opName, opArgs, tabs, inBatch = false) => {
     const safeArgs = opArgs && typeof opArgs === 'object' ? opArgs : {};
     const action = short(opName);
     if (action === 'batch') {
@@ -4678,7 +4799,7 @@ export function prepareApprovalCheck(name, args = {}, envOrOptions = process.env
       for (const step of Array.isArray(safeArgs.steps) ? safeArgs.steps : []) {
         if (!step || typeof step !== 'object') continue;
         const stepArgs = locatorStepArgs({...safeArgs, ...(step.arguments && typeof step.arguments === 'object' ? step.arguments : {}), steps: undefined}, step);
-        const next = evaluate(step.action, stepArgs, localTabs);
+        const next = evaluate(step.action, stepArgs, localTabs, true);
         if (next.hardGate === true) hardGate = true;
         if (next.kind === 'deny') return next;
         if (next.kind === 'ask') asks.push(next);
@@ -5117,6 +5238,7 @@ export function prepareApprovalCheck(name, args = {}, envOrOptions = process.env
         sessionId: options.sessionId,
         terminalTracker: options.terminalTracker,
         trackTerminalFragments: options.trackTerminalFragments === true,
+        inBatch,
       });
       if (desktopDanger.dangerous) {
         const stepHardGate = recordDesktopDanger(desktopDanger);
@@ -5133,7 +5255,7 @@ export function prepareApprovalCheck(name, args = {}, envOrOptions = process.env
     return userTabNeed ?? verdict('allow');
   };
 
-  let decision = evaluate(name, args, seenTabs);
+  let decision = evaluate(name, args, seenTabs, options.inBatch === true);
   const explicitSnippetFormulaApproval = Boolean(
     options.snippetFormulaApproval === true
     || options.snippetFormulaApproved === true
@@ -5549,7 +5671,7 @@ function assertTabApproved(tabKey, userTabs, approved, grants) {
   }
 }
 
-export function assertOperation(name, args, {env = process.env, approved = false, grants, _userTabs, browserFs, inWsl, realpath, stat, windowsPath: winFn, linuxPath: linFn, convert, distro, mountsText, targetWindow, strictDesktopHardGate, taintLedger, taintContext, trajectoryLedger, trajectoryContext, scopeEnvelope, allowedRoots, sessionId, turnId, memoryWriteApproval, memoryWriteApproved, requireMemoryWriteApproval, memoryWriteContext, snippetFormulaApproval, snippetFormulaApproved, requireSnippetFormulaApproval, snippetFormulaRisk, approvalRetryCode, approvalRetryReason, hostPolicy, hasLearningIntent} = {}) {
+export function assertOperation(name, args, {env = process.env, approved = false, grants, _userTabs, browserFs, inWsl, realpath, stat, windowsPath: winFn, linuxPath: linFn, convert, distro, mountsText, targetWindow, strictDesktopHardGate, inBatch, taintLedger, taintContext, trajectoryLedger, trajectoryContext, scopeEnvelope, allowedRoots, sessionId, turnId, memoryWriteApproval, memoryWriteApproved, requireMemoryWriteApproval, memoryWriteContext, snippetFormulaApproval, snippetFormulaApproved, requireSnippetFormulaApproval, snippetFormulaRisk, approvalRetryCode, approvalRetryReason, hostPolicy, hasLearningIntent} = {}) {
   const action = short(name);
   const getUserTabs = () => _userTabs ?? (_userTabs = readUserTabs(env));
   const resolvedTurnId = turnId ?? taintContext?.turnId ?? trajectoryContext?.turnId;
@@ -5557,6 +5679,7 @@ export function assertOperation(name, args, {env = process.env, approved = false
     env, browserFs, inWsl, realpath, stat, windowsPath: winFn, linuxPath: linFn, convert, distro, mountsText,
     ...(targetWindow ? { targetWindow } : {}),
     ...(strictDesktopHardGate !== undefined ? { strictDesktopHardGate } : {}),
+    ...(inBatch !== undefined ? { inBatch } : {}),
     ...(taintLedger ? { taintLedger } : {}),
     ...(taintContext ? { taintContext } : {}),
     ...(trajectoryLedger ? { trajectoryLedger } : {}),
@@ -6173,6 +6296,44 @@ function isHostPolicyStartingError(error) {
   return message.includes('WCU_POLICY_UNAVAILABLE') && message.includes('host address policy is starting');
 }
 
+function readHostEffectiveApprovalPolicy(ctx, exec) {
+  const session = exec?.agent?.session;
+  if (!session) return '';
+  try {
+    const approval = ctx.get('approval');
+    if (typeof approval?.effectivePolicy !== 'function') return '';
+    return String(approval.effectivePolicy(session) ?? '').trim().toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function neverPolicyExplorerInvokeDenialMessage(locale) {
+  if (/^zh\b/i.test(String(locale ?? ''))) {
+    return 'WCU_APPROVAL_REQUIRED: 当前模式不显示审批请求，此操作需要确认，未执行。请手动操作（例如从系统托盘恢复），或核对来源后切换到允许询问的模式再试。';
+  }
+  return 'WCU_APPROVAL_REQUIRED: The current permission mode does not show approval prompts, so this confirmation-gated Explorer invoke was blocked and not executed. Perform it manually (for example, restore from the system tray), or verify the source and switch to an interactive approval mode before retrying.';
+}
+
+function hasCallerSpoofedInternalKeys(args) {
+  if (!args || typeof args !== 'object') return false;
+  if (
+    Object.hasOwn(args, '_wcuApproval')
+    || Object.hasOwn(args, '_wcuSessionTools')
+    || Object.hasOwn(args, '_wcuTraceScope')
+    || Object.hasOwn(args, '_wcuTrayIcon')
+    || Object.hasOwn(args, '_wcuVerifyTrayIcon')
+    || Object.hasOwn(args, '_wcuExpectedTrayHwnd')
+    || Object.hasOwn(args, '_wcuExpectedTrayPid')
+  ) {
+    return true;
+  }
+  if (args.targetWindow && typeof args.targetWindow === 'object' && Object.hasOwn(args.targetWindow, '_wcuTrayIcon')) {
+    return true;
+  }
+  return false;
+}
+
 export function installHostPolicy(ctx, runtime) {
   const gated = new WeakMap();
   const sessionScoped = new WeakMap();
@@ -6193,13 +6354,17 @@ export function installHostPolicy(ctx, runtime) {
     ...(process.env.WCU_DOWNLOADS_DIR ? { WCU_DOWNLOADS_DIR: process.env.WCU_DOWNLOADS_DIR } : {}),
     WCU_LOCALE: runtime.getLocale?.() ?? runtime.locale ?? systemLocale()
   });
-  const resolveTargetWindow = (exec, args) => (
-    runtime.targetWindowFor?.(exec, args)
-    ?? runtime.getTargetWindow?.(exec, args)
-    ?? exec?.targetWindow
-    ?? args?.targetWindow
-    ?? undefined
-  );
+  const resolveTargetWindow = (exec, args) => {
+    const trusted = runtime.targetWindowFor?.(exec, args)
+      ?? runtime.getTargetWindow?.(exec, args)
+      ?? exec?.targetWindow;
+    if (trusted !== undefined) return trusted;
+    if (args?.targetWindow && typeof args.targetWindow === 'object') {
+      const { _wcuTrayIcon: _dropTray, ...safeWin } = args.targetWindow;
+      return safeWin;
+    }
+    return undefined;
+  };
   const resolveTaintArgs = (exec, args) => {
     const taintContext = runtime.taintContextFor?.(exec, args) ?? exec?.taintContext ?? undefined;
     const taintLedger = runtime.taintLedger ?? runtime.getTaintLedger?.(exec, args) ?? taintContext?.taintLedger ?? taintContext?.ledger ?? undefined;
@@ -6216,7 +6381,7 @@ export function installHostPolicy(ctx, runtime) {
   const disposePreExecute = ctx.on('tools/pre-execute', async (exec, next) => {
     if (!isWincuTool(exec.name)) return next();
     const args = parseArguments(exec.arguments);
-    if (Object.hasOwn(args, '_wcuApproval') || Object.hasOwn(args, '_wcuSessionTools') || Object.hasOwn(args, '_wcuTraceScope')) {
+    if (hasCallerSpoofedInternalKeys(args)) {
       return verdict('deny', 'WCU_POLICY_DENIED: approval credentials cannot be supplied by a tool caller.');
     }
     const currentEnv = env();
@@ -6296,7 +6461,7 @@ export function installHostPolicy(ctx, runtime) {
     const downstream = await next();
     if (decision.kind !== 'ask' || downstream.kind !== 'allow') return downstream;
     // The grant is still minted in tools/execute, bound to these arguments.
-    return (
+    const canSkip = (
       !prepared.isWorkflowGate
       && !prepared.hardGate
       && decision.code !== TAINT_ESCALATION_CODE
@@ -6309,7 +6474,22 @@ export function installHostPolicy(ctx, runtime) {
       && !decision.trajectoryBlastRadius
       && !(Array.isArray(decision.pendingSafetyChecks) && decision.pendingSafetyChecks.length > 0)
       && sessionSkipsApproval(ctx, exec, { hardGate: prepared.hardGate, decision })
-    ) ? downstream : decision;
+    );
+    if (canSkip) return downstream;
+    if (
+      short(exec.name) === 'invoke'
+      && prepared.hardGate === true
+      && decision.desktopDanger?.reason === 'explorer_executable_launch'
+      && readHostEffectiveApprovalPolicy(ctx, exec) === 'never'
+    ) {
+      gated.delete(exec);
+      const neverMsg = neverPolicyExplorerInvokeDenialMessage(attemptEnv.WCU_LOCALE);
+      return verdict('deny', neverMsg, neverMsg, {
+        hardGate: true,
+        desktopDanger: decision.desktopDanger,
+      });
+    }
+    return decision;
   }, {global: true});
   ctx.on('tools/execute', async (exec, next) => {
     if (!isWincuTool(exec?.name)) return next();

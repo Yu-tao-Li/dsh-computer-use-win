@@ -9564,7 +9564,7 @@ function Get-RootWindowAt {
 # of their own, so the nearest ancestor that has one decides. Up to 160 hops
 # cover deep Edge/Electron DOM trees, falling back to ElementRegistry[$id].hwnd.
 function Get-ElementWindow {
-  param([object]$Element, [string]$ElementId = '')
+  param([object]$Element, [string]$ElementId = '', [switch]$LiveOnly)
   $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
   $node = $Element
   for ($depth = 0; $null -ne $node -and $depth -lt 160; $depth++) {
@@ -9572,6 +9572,7 @@ function Get-ElementWindow {
     if ($hwnd) { return (Get-RootWindow $hwnd) }
     $node = Invoke-Safe { $walker.GetParent($node) } $null
   }
+  if ($LiveOnly) { return [int64]0 }
   if ($null -ne $script:ElementRegistry -and $script:ElementRegistry.Count -gt 0) {
     $regId = $ElementId
     if ([string]::IsNullOrWhiteSpace($regId) -and $null -ne $Element) {
@@ -9591,6 +9592,76 @@ function Get-ElementWindow {
     }
   }
   return [int64]0
+}
+
+function Get-AuthoritativeRootWindowInfo {
+  param([long]$Hwnd)
+  if (-not $Hwnd -or $Hwnd -le 0) { return $null }
+  $rootHwnd = $Hwnd
+  if (('WindowsComputerUseNative' -as [type]) -and [WindowsComputerUseNative].GetMethod('GetAncestor') -ne $null) {
+    $anc = Invoke-Safe { [WindowsComputerUseNative]::GetAncestor([IntPtr]$Hwnd, 2).ToInt64() } 0
+    if ($anc -gt 0) { $rootHwnd = [int64]$anc }
+  }
+  $winCls = ''
+  if (('WindowsComputerUseNative' -as [type]) -and [WindowsComputerUseNative].GetMethod('GetClassName') -ne $null) {
+    $clsSb = New-Object System.Text.StringBuilder 256
+    if ([WindowsComputerUseNative]::GetClassName([IntPtr]$rootHwnd, $clsSb, $clsSb.Capacity) -gt 0) {
+      $winCls = $clsSb.ToString()
+    }
+  }
+  $ownerPid = [uint32]0
+  if (('WindowsComputerUseNative' -as [type]) -and [WindowsComputerUseNative].GetMethod('GetWindowThreadProcessId') -ne $null) {
+    [void][WindowsComputerUseNative]::GetWindowThreadProcessId([IntPtr]$rootHwnd, [ref]$ownerPid)
+  }
+  $procName = if ($ownerPid -gt 0 -and (Test-Path function:Get-ProcessImageBaseName)) { Get-ProcessImageBaseName -ProcessId ([int]$ownerPid) } else { '' }
+  $titleText = ''
+  if (('WindowsComputerUseNative' -as [type]) -and [WindowsComputerUseNative].GetMethod('GetWindowText') -ne $null) {
+    $wtSb = New-Object System.Text.StringBuilder 512
+    if ([WindowsComputerUseNative]::GetWindowText([IntPtr]$rootHwnd, $wtSb, $wtSb.Capacity) -gt 0) {
+      $titleText = $wtSb.ToString()
+    }
+  }
+  return [ordered]@{
+    hwnd = [int64]$rootHwnd
+    processId = [int]$ownerPid
+    processName = [string]$procName
+    className = [string]$winCls
+    title = [string]$titleText
+  }
+}
+
+function Assert-TrayIconLiveInvoke {
+  param(
+    [object]$Element,
+    [long]$ElementHwnd,
+    [string]$Kind,
+    [long]$ExpectedHwnd,
+    [int]$ExpectedPid,
+    [string]$ExpectedElementId = ''
+  )
+  $trayVerifyFail = 'WCU_APPROVAL_REQUIRED: tray notification icon verification failed before invoke; action was not executed. Re-observe the window before retrying.'
+  if ($Kind -ne 'default') { throw $trayVerifyFail }
+  if (-not [string]::IsNullOrWhiteSpace($ExpectedElementId)) {
+    if ($ExpectedElementId -notmatch '^uia:rt:') { throw $trayVerifyFail }
+    if ($null -ne $Element -and $null -ne $Element.PSObject.Methods['GetRuntimeId']) {
+      $liveRt = Invoke-Safe { @($Element.GetRuntimeId()) -join '-' } ''
+      if ([string]::IsNullOrWhiteSpace($liveRt) -or ("uia:rt:$liveRt" -ne $ExpectedElementId)) { throw $trayVerifyFail }
+    }
+  }
+  $liveElPid = [int](Invoke-Safe { $Element.Current.ProcessId } 0)
+  if ($ExpectedPid -le 0 -or $liveElPid -le 0 -or $liveElPid -ne $ExpectedPid) { throw $trayVerifyFail }
+  $rootInfo = if ($ElementHwnd -gt 0 -and (Test-Path function:Get-AuthoritativeRootWindowInfo)) { Get-AuthoritativeRootWindowInfo -Hwnd $ElementHwnd } else { $null }
+  if ($null -eq $rootInfo -or [int64]$rootInfo.hwnd -le 0) { throw $trayVerifyFail }
+  if ($ExpectedHwnd -le 0 -or [int64]$rootInfo.hwnd -ne $ExpectedHwnd) { throw $trayVerifyFail }
+  if ([int]$rootInfo.processId -ne $ExpectedPid) { throw $trayVerifyFail }
+  $liveProcStem = ([IO.Path]::GetFileNameWithoutExtension([string]$rootInfo.processName)).Trim().ToLowerInvariant()
+  $liveRootCls = ([string]$rootInfo.className).Trim().ToLowerInvariant()
+  $allowedTrayWinCls = @('shell_traywnd', 'shell_secondarytraywnd', 'notifyiconoverflowwindow', 'toplevelwindowforoverflowxamlisland')
+  if ($liveProcStem -ne 'explorer' -or ($liveRootCls -notin $allowedTrayWinCls)) { throw $trayVerifyFail }
+  $liveCt = Get-ControlTypeName (Invoke-Safe { $Element.Current.ControlType } $null)
+  $liveElCls = [string](Invoke-Safe { $Element.Current.ClassName } '')
+  $liveAid = [string](Invoke-Safe { $Element.Current.AutomationId } '')
+  if ($liveCt -ne 'Button' -or $liveElCls -ne 'SystemTray.NormalButton' -or $liveAid -ne 'NotifyItemIcon') { throw $trayVerifyFail }
 }
 
 function Test-IsShellChromeWindow {
@@ -10813,7 +10884,17 @@ function Update-WindowCache {
     }
   }
   if ([string]::IsNullOrEmpty($titleText)) { $titleText = [string](Invoke-Safe { $Element.Current.Name } '') }
+  $winCls = ''
+  if (('WindowsComputerUseNative' -as [type]) -and [WindowsComputerUseNative].GetMethod('GetClassName') -ne $null) {
+    $clsSb = New-Object System.Text.StringBuilder 256
+    if ([WindowsComputerUseNative]::GetClassName([IntPtr]$hwnd, $clsSb, $clsSb.Capacity) -gt 0) {
+      $winCls = $clsSb.ToString()
+    }
+  }
+  $procName = if ($owner -gt 0 -and (Test-Path function:Get-ProcessImageBaseName)) { Get-ProcessImageBaseName -ProcessId ([int]$owner) } else { [string](Get-Prop $Element 'processName' '') }
   $entry=@{token=$token;x=$rect.x;y=$rect.y;hwnd=$hwnd;processId=$owner;title=$titleText;ts=[DateTimeOffset]::Now.ToUnixTimeMilliseconds()}
+  if (-not [string]::IsNullOrWhiteSpace($winCls)) { $entry['className'] = $winCls }
+  if (-not [string]::IsNullOrWhiteSpace($procName)) { $entry['processName'] = $procName }
   $script:WindowCache[[string]$hwnd]=$entry
   $script:WindowObservations[$token]=$entry
   if ($Element -is [System.Collections.IDictionary]) { $Element['observationToken']=$token }
@@ -22800,6 +22881,11 @@ function Invoke-Action {
           }
         }
         $elRes = [ordered]@{ ok = $true; element = $elInfo }
+        $elOwnerHwnd = if (Test-Path function:Get-ElementWindow) { Get-ElementWindow $el } else { [int64]0 }
+        if ($elOwnerHwnd -gt 0 -and (Test-Path function:Get-AuthoritativeRootWindowInfo)) {
+          $elRootObs = Get-AuthoritativeRootWindowInfo -Hwnd $elOwnerHwnd
+          if ($null -ne $elRootObs) { $elRes['windowObservation'] = $elRootObs }
+        }
         if ($reqElStructured -and (Test-Path function:Get-ElementStructuredExcerpt)) {
           $elExcerpt = Invoke-Safe { Get-ElementStructuredExcerpt -Element $el -ElementInfo $elInfo } $null
           if ($null -ne $elExcerpt) { $elRes['structuredExcerpt'] = $elExcerpt }
@@ -22855,6 +22941,10 @@ function Invoke-Action {
             element = $elInfo
             cursorKind = $cursorKindVal
             containmentChain = $containmentChainVal
+          }
+          if ($pointHwnd -gt 0 -and (Test-Path function:Get-AuthoritativeRootWindowInfo)) {
+            $ptRootObs = Get-AuthoritativeRootWindowInfo -Hwnd $pointHwnd
+            if ($null -ne $ptRootObs) { $result['windowObservation'] = $ptRootObs }
           }
           if ($null -ne $pages) { $result["webContent"] = $pages }
           if ($reqElStructured -and (Test-Path function:Get-ElementStructuredExcerpt)) {
@@ -24253,8 +24343,15 @@ function Invoke-Action {
       $elementId = [string](Get-Prop $inputObject "elementId" "")
       $fallback = [bool](Get-Prop $inputObject "fallbackClick" $true)
       $kind = [string](Get-Prop $inputObject "action" "default")
+      $verifyTrayIcon = [bool](Get-Prop $inputObject '_wcuVerifyTrayIcon' $false)
+      $expTrayHwnd = [int64](Get-Prop $inputObject '_wcuExpectedTrayHwnd' 0)
+      $expTrayPid = [int](Get-Prop $inputObject '_wcuExpectedTrayPid' 0)
+      if ($verifyTrayIcon) { $fallback = $false }
       $el = Resolve-Element $elementId $inputObject
-      $elHwnd = Get-ElementWindow $el
+      $elHwnd = if ($verifyTrayIcon) { Get-ElementWindow $el -LiveOnly } else { Get-ElementWindow $el }
+      if ($verifyTrayIcon) {
+        Assert-TrayIconLiveInvoke -Element $el -ElementHwnd $elHwnd -Kind $kind -ExpectedHwnd $expTrayHwnd -ExpectedPid $expTrayPid -ExpectedElementId $elementId
+      }
       if ($elHwnd -gt 0 -and (Test-Path function:Assert-NativeInputTarget)) { Assert-NativeInputTarget $elHwnd }
       $probeBase = if (Test-Path function:Capture-ActionBaseline) { Capture-ActionBaseline -Hwnd $elHwnd -Element $el } else { $null }
       if ($kind -ne 'default') {
@@ -24263,6 +24360,11 @@ function Invoke-Action {
         Set-WorkWindow $elHwnd
         if (Test-Path function:Add-ActionMicroProbe) { Add-ActionMicroProbe -Baseline $probeBase -Result $result -Hwnd $elHwnd -Element $el }
         return $result
+      }
+      if ($verifyTrayIcon) {
+        $liveDispatchHwnd = Get-ElementWindow $el -LiveOnly
+        Assert-TrayIconLiveInvoke -Element $el -ElementHwnd $liveDispatchHwnd -Kind $kind -ExpectedHwnd $expTrayHwnd -ExpectedPid $expTrayPid -ExpectedElementId $elementId
+        $elHwnd = $liveDispatchHwnd
       }
       $invokeFallbackReason = $null
       $invCtName = Get-ControlTypeName (Invoke-Safe { $el.Current.ControlType } $null)

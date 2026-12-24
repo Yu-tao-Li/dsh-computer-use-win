@@ -1445,7 +1445,7 @@ function argsSpecifyExplicitElementName(args) {
   return false;
 }
 
-export function extractTargetWindowFromTimeline(timeline, args = {}) {
+export function extractTargetWindowFromTimeline(timeline, args = {}, options = {}) {
   if (isBrowserOnlyToolArgs(args)) return undefined;
   const steps = Array.isArray(timeline?.steps) ? timeline.steps : null;
   if (!steps || !steps.length) return undefined;
@@ -1454,24 +1454,61 @@ export function extractTargetWindowFromTimeline(timeline, args = {}) {
   const requestedTitle = typeof args?.windowTitle === 'string' && args.windowTitle.trim()
     ? args.windowTitle.trim().toLowerCase()
     : '';
+  const requestedElementId = typeof args?.elementId === 'string' && args.elementId.trim()
+    ? args.elementId.trim()
+    : '';
   const hasExplicitElementName = argsSpecifyExplicitElementName(args);
+  const stampTrayIcon = typeof options?.stampTrayIcon === 'function'
+    ? options.stampTrayIcon
+    : null;
 
   let matchedStep = null;
   let processName = '';
+  let processId = 0;
   let title = '';
   let handle = '';
   let className = '';
+  let nativeWindowClass = '';
   let elementName = '';
+  let sameObsTrayCandidate = null;
 
   const readStepDesktop = (step) => {
     const win = step?.desktopWindow && typeof step.desktopWindow === 'object' ? step.desktopWindow : null;
     const proc = String(win?.processName || step?.processName || '').trim();
+    const rawPid = Number(win?.processId ?? step?.processId ?? 0);
+    const pid = Number.isSafeInteger(rawPid) && rawPid > 0 ? rawPid : 0;
     const winTitle = String(win?.title || step?.windowTitle || (step?.lane === 'desktop' ? (step?.pageTitle || '') : '')).trim();
     const winHandle = String(win?.handle || step?.nativeWindowHandle || '').trim();
     const winClass = String(win?.className || win?.windowClass || step?.windowClass || step?.className || '').trim();
+    const nativeWinClass = String(win?.nativeWindowClass || step?.nativeWindowClass || '').trim();
     const isLaunchStep = shortWincuName(step?.tool || step?.action || '') === 'launch_app';
     const elName = !isLaunchStep && typeof step?.elementName === 'string' && step.elementName.trim() ? step.elementName.trim() : '';
-    return { proc, winTitle, winHandle, winClass, elName };
+    const stepElId = !isLaunchStep
+      ? String(step?.elementId || step?.args?.elementId || '').trim()
+      : '';
+    const rawElPid = Number(step?.elementProcessId ?? 0);
+    const elPid = Number.isSafeInteger(rawElPid) && rawElPid > 0 ? rawElPid : 0;
+    const elPidConflict = Boolean(step?.elementPidConflict === true || (elPid > 0 && pid > 0 && elPid !== pid));
+    const elStructured = !isLaunchStep && !elPidConflict && step?.elementStructured === true && Boolean(stepElId);
+    const elClassName = elStructured && typeof step?.elementClassName === 'string' ? step.elementClassName.trim() : '';
+    const elAutomationId = elStructured && typeof step?.elementAutomationId === 'string' ? step.elementAutomationId.trim() : '';
+    const elControlType = elStructured && typeof step?.elementControlType === 'string' ? step.elementControlType.trim() : '';
+    return {
+      proc,
+      pid,
+      winTitle,
+      winHandle,
+      winClass,
+      nativeWinClass,
+      elName,
+      stepElId,
+      elPid,
+      elPidConflict,
+      elStructured,
+      elClassName,
+      elAutomationId,
+      elControlType,
+    };
   };
 
   for (let i = steps.length - 1; i >= 0; i--) {
@@ -1495,32 +1532,64 @@ export function extractTargetWindowFromTimeline(timeline, args = {}) {
     if (!matchedStep) {
       matchedStep = step;
       processName = info.proc;
+      processId = info.pid;
       title = info.winTitle;
       handle = info.winHandle;
       className = info.winClass;
-      if (!hasExplicitElementName && info.elName) elementName = info.elName;
+      nativeWindowClass = info.nativeWinClass;
+      if (!hasExplicitElementName && info.elName) {
+        if (!requestedElementId || info.stepElId === requestedElementId) {
+          elementName = info.elName;
+          // Tray exemption requires complete, conflict-free authoritative metadata
+          // from THIS SAME observation step (never backfilled from older steps).
+          if (requestedElementId && info.elStructured && !info.elPidConflict && info.winHandle && info.pid > 0 && info.proc && info.nativeWinClass) {
+            sameObsTrayCandidate = {
+              structured: true,
+              elementId: info.stepElId,
+              hwnd: info.winHandle,
+              processId: info.pid,
+              processName: info.proc,
+              nativeWindowClass: info.nativeWinClass,
+              controlType: info.elControlType,
+              className: info.elClassName,
+              automationId: info.elAutomationId,
+              elementName: info.elName,
+            };
+          }
+        }
+      }
       if (processName && title) break;
       continue;
     }
 
-    // Backfill missing processName or title from an earlier step for the same window handle.
+    // Backfill missing processName/title/className from an earlier step for the same window handle
+    // (for general display & conservative blocking ONLY; never used to stitch tray exemptions).
     const matchedNorm = normalizeWindowHandle(handle);
     const stepNorm = normalizeWindowHandle(info.winHandle);
     if (matchedNorm && stepNorm && matchedNorm === stepNorm) {
-      if (!processName && info.proc) processName = info.proc;
-      if (!title && info.winTitle) title = info.winTitle;
-      if (!className && info.winClass) className = info.winClass;
+      const pidConflicts = Boolean(processId && info.pid && processId !== info.pid);
+      if (!pidConflicts) {
+        if (!processName && info.proc) processName = info.proc;
+        if (!title && info.winTitle) title = info.winTitle;
+        if (!className && info.winClass) className = info.winClass;
+      }
       if (processName && title) break;
     }
   }
 
   if (!matchedStep) return undefined;
+  const trayEvidence = (sameObsTrayCandidate && typeof stampTrayIcon === 'function')
+    ? stampTrayIcon(sameObsTrayCandidate)
+    : null;
   return {
     ...(processName ? { processName } : {}),
+    ...(processId ? { processId } : {}),
     ...(title ? { title, windowTitle: title } : {}),
     ...(handle ? { nativeWindowHandle: handle } : {}),
     ...(className ? { className } : {}),
+    ...(nativeWindowClass ? { nativeWindowClass } : {}),
     ...(elementName ? { elementName } : {}),
+    ...(trayEvidence ? { _wcuTrayIcon: trayEvidence } : {}),
   };
 }
 
@@ -8130,7 +8199,7 @@ export async function apply(ctx, config) {
         : undefined;
       const tl = (turn !== undefined ? activity.getTurnTimeline(sid, turn) : null)
         ?? activity.getTurnTimeline(sid);
-      return extractTargetWindowFromTimeline(tl, args);
+      return extractTargetWindowFromTimeline(tl, args, { stampTrayIcon: policyMod.stampAuthoritativeTrayIconEvidence });
     } catch {
       return undefined;
     }
