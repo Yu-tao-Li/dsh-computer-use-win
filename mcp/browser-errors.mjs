@@ -550,7 +550,7 @@ const STRUCTURED_ERROR_TABLE = Object.freeze({
     requiresApproval: true,
     requiresHumanHandoff: true,
     suggestedAction: 'human_handoff_required',
-    recoveryHint: 'Pre-execution safety check did not receive required approval, so the action was not executed. Do not auto-retry; ask the user to perform it manually or confirm the target before retrying.',
+    recoveryHint: 'This action requires explicit user approval before running.',
   }),
   WCU_PRIVACY_CURTAIN_ACTIVE: Object.freeze({
     category: 'human_handoff',

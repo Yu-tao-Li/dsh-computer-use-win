@@ -9564,7 +9564,7 @@ function Get-RootWindowAt {
 # of their own, so the nearest ancestor that has one decides. Up to 160 hops
 # cover deep Edge/Electron DOM trees, falling back to ElementRegistry[$id].hwnd.
 function Get-ElementWindow {
-  param([object]$Element, [string]$ElementId = '')
+  param([object]$Element, [string]$ElementId = '', [switch]$LiveOnly)
   $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
   $node = $Element
   for ($depth = 0; $null -ne $node -and $depth -lt 160; $depth++) {
@@ -9572,6 +9572,7 @@ function Get-ElementWindow {
     if ($hwnd) { return (Get-RootWindow $hwnd) }
     $node = Invoke-Safe { $walker.GetParent($node) } $null
   }
+  if ($LiveOnly) { return [int64]0 }
   if ($null -ne $script:ElementRegistry -and $script:ElementRegistry.Count -gt 0) {
     $regId = $ElementId
     if ([string]::IsNullOrWhiteSpace($regId) -and $null -ne $Element) {
@@ -9635,14 +9636,24 @@ function Assert-TrayIconLiveInvoke {
     [long]$ElementHwnd,
     [string]$Kind,
     [long]$ExpectedHwnd,
-    [int]$ExpectedPid
+    [int]$ExpectedPid,
+    [string]$ExpectedElementId = ''
   )
-  $trayVerifyFail = 'WCU_APPROVAL_REQUIRED: tray notification icon verification failed before invoke; action was not executed and requires explicit human confirmation.'
+  $trayVerifyFail = 'WCU_APPROVAL_REQUIRED: tray notification icon verification failed before invoke; action was not executed. Re-observe the window before retrying.'
   if ($Kind -ne 'default') { throw $trayVerifyFail }
+  if (-not [string]::IsNullOrWhiteSpace($ExpectedElementId)) {
+    if ($ExpectedElementId -notmatch '^uia:rt:') { throw $trayVerifyFail }
+    if ($null -ne $Element -and $null -ne $Element.PSObject.Methods['GetRuntimeId']) {
+      $liveRt = Invoke-Safe { @($Element.GetRuntimeId()) -join '-' } ''
+      if ([string]::IsNullOrWhiteSpace($liveRt) -or ("uia:rt:$liveRt" -ne $ExpectedElementId)) { throw $trayVerifyFail }
+    }
+  }
+  $liveElPid = [int](Invoke-Safe { $Element.Current.ProcessId } 0)
+  if ($ExpectedPid -le 0 -or $liveElPid -le 0 -or $liveElPid -ne $ExpectedPid) { throw $trayVerifyFail }
   $rootInfo = if ($ElementHwnd -gt 0 -and (Test-Path function:Get-AuthoritativeRootWindowInfo)) { Get-AuthoritativeRootWindowInfo -Hwnd $ElementHwnd } else { $null }
   if ($null -eq $rootInfo -or [int64]$rootInfo.hwnd -le 0) { throw $trayVerifyFail }
   if ($ExpectedHwnd -le 0 -or [int64]$rootInfo.hwnd -ne $ExpectedHwnd) { throw $trayVerifyFail }
-  if ($ExpectedPid -le 0 -or [int]$rootInfo.processId -ne $ExpectedPid) { throw $trayVerifyFail }
+  if ([int]$rootInfo.processId -ne $ExpectedPid) { throw $trayVerifyFail }
   $liveProcStem = ([IO.Path]::GetFileNameWithoutExtension([string]$rootInfo.processName)).Trim().ToLowerInvariant()
   $liveRootCls = ([string]$rootInfo.className).Trim().ToLowerInvariant()
   $allowedTrayWinCls = @('shell_traywnd', 'shell_secondarytraywnd', 'notifyiconoverflowwindow', 'toplevelwindowforoverflowxamlisland')
@@ -24332,10 +24343,14 @@ function Invoke-Action {
       $elementId = [string](Get-Prop $inputObject "elementId" "")
       $fallback = [bool](Get-Prop $inputObject "fallbackClick" $true)
       $kind = [string](Get-Prop $inputObject "action" "default")
+      $verifyTrayIcon = [bool](Get-Prop $inputObject '_wcuVerifyTrayIcon' $false)
+      $expTrayHwnd = [int64](Get-Prop $inputObject '_wcuExpectedTrayHwnd' 0)
+      $expTrayPid = [int](Get-Prop $inputObject '_wcuExpectedTrayPid' 0)
+      if ($verifyTrayIcon) { $fallback = $false }
       $el = Resolve-Element $elementId $inputObject
-      $elHwnd = Get-ElementWindow $el
-      if ([bool](Get-Prop $inputObject '_wcuVerifyTrayIcon' $false)) {
-        Assert-TrayIconLiveInvoke -Element $el -ElementHwnd $elHwnd -Kind $kind -ExpectedHwnd ([int64](Get-Prop $inputObject '_wcuExpectedTrayHwnd' 0)) -ExpectedPid ([int](Get-Prop $inputObject '_wcuExpectedTrayPid' 0))
+      $elHwnd = if ($verifyTrayIcon) { Get-ElementWindow $el -LiveOnly } else { Get-ElementWindow $el }
+      if ($verifyTrayIcon) {
+        Assert-TrayIconLiveInvoke -Element $el -ElementHwnd $elHwnd -Kind $kind -ExpectedHwnd $expTrayHwnd -ExpectedPid $expTrayPid -ExpectedElementId $elementId
       }
       if ($elHwnd -gt 0 -and (Test-Path function:Assert-NativeInputTarget)) { Assert-NativeInputTarget $elHwnd }
       $probeBase = if (Test-Path function:Capture-ActionBaseline) { Capture-ActionBaseline -Hwnd $elHwnd -Element $el } else { $null }
@@ -24345,6 +24360,11 @@ function Invoke-Action {
         Set-WorkWindow $elHwnd
         if (Test-Path function:Add-ActionMicroProbe) { Add-ActionMicroProbe -Baseline $probeBase -Result $result -Hwnd $elHwnd -Element $el }
         return $result
+      }
+      if ($verifyTrayIcon) {
+        $liveDispatchHwnd = Get-ElementWindow $el -LiveOnly
+        Assert-TrayIconLiveInvoke -Element $el -ElementHwnd $liveDispatchHwnd -Kind $kind -ExpectedHwnd $expTrayHwnd -ExpectedPid $expTrayPid -ExpectedElementId $elementId
+        $elHwnd = $liveDispatchHwnd
       }
       $invokeFallbackReason = $null
       $invCtName = Get-ControlTypeName (Invoke-Safe { $el.Current.ControlType } $null)

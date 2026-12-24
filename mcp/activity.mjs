@@ -830,17 +830,25 @@ export function parseToolResultMetadata(result, args = null, tool = '') {
     const structElId = rawStructEl
       ? String(rawStructEl.id ?? rawStructEl.elementId ?? '').trim()
       : '';
+    const rawElPid = Number(rawStructEl?.processId ?? 0);
+    const elPid = Number.isSafeInteger(rawElPid) && rawElPid > 0 ? rawElPid : 0;
+    const elPidConflict = Boolean(elPid > 0 && processId > 0 && elPid !== processId);
     if (structElId) {
       meta.elementId = structElId.slice(0, 120);
-      meta.elementStructured = true;
-      if (typeof rawStructEl.className === 'string' && rawStructEl.className.trim()) {
-        meta.elementClassName = rawStructEl.className.trim().slice(0, 120);
-      }
-      if (typeof rawStructEl.automationId === 'string' && rawStructEl.automationId.trim()) {
-        meta.elementAutomationId = rawStructEl.automationId.trim().slice(0, 120);
-      }
-      if (typeof rawStructEl.controlType === 'string' && rawStructEl.controlType.trim()) {
-        meta.elementControlType = rawStructEl.controlType.trim().slice(0, 64);
+      if (elPidConflict) {
+        meta.elementPidConflict = true;
+      } else {
+        meta.elementStructured = true;
+        if (elPid > 0) meta.elementProcessId = elPid;
+        if (typeof rawStructEl.className === 'string' && rawStructEl.className.trim()) {
+          meta.elementClassName = rawStructEl.className.trim().slice(0, 120);
+        }
+        if (typeof rawStructEl.automationId === 'string' && rawStructEl.automationId.trim()) {
+          meta.elementAutomationId = rawStructEl.automationId.trim().slice(0, 120);
+        }
+        if (typeof rawStructEl.controlType === 'string' && rawStructEl.controlType.trim()) {
+          meta.elementControlType = rawStructEl.controlType.trim().slice(0, 64);
+        }
       }
     }
     const elName =

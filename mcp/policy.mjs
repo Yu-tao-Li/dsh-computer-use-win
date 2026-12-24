@@ -2564,6 +2564,12 @@ function classifyLocalExecutableOrScriptLaunch(filePath, env = process.env) {
   return null;
 }
 
+function normalizeProcessStem(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return '';
+  const cleaned = stripOuterQuotes(cleanVisible(raw));
+  return path.win32.basename(cleaned).split(':', 1)[0].replace(/[. ]+$/, '').replace(/\.exe$/i, '').toLowerCase();
+}
+
 function extractProcessStem(targetWindow, args) {
   const raw = targetWindow?.processName
     ?? targetWindow?.process
@@ -2572,9 +2578,7 @@ function extractProcessStem(targetWindow, args) {
     ?? args?.processName
     ?? args?.targetWindow?.processName
     ?? '';
-  if (typeof raw !== 'string' || !raw.trim()) return '';
-  const cleaned = stripOuterQuotes(cleanVisible(raw));
-  return path.win32.basename(cleaned).split(':', 1)[0].replace(/[. ]+$/, '').replace(/\.exe$/i, '').toLowerCase();
+  return normalizeProcessStem(raw);
 }
 
 function extractWindowTitleText(targetWindow, args) {
@@ -2656,19 +2660,13 @@ function normalizePositivePid(raw) {
   return Number.isSafeInteger(num) && num > 0 ? num : 0;
 }
 
-function normalizeProcessStemOnly(raw) {
-  if (typeof raw !== 'string' || !raw.trim()) return '';
-  const cleaned = stripOuterQuotes(cleanVisible(raw));
-  return path.win32.basename(cleaned).split(':', 1)[0].replace(/[. ]+$/, '').replace(/\.exe$/i, '').toLowerCase();
-}
-
 export function stampAuthoritativeTrayIconEvidence(raw) {
   if (!raw || typeof raw !== 'object') return null;
   if (raw.structured !== true) return null;
   const elementId = typeof raw.elementId === 'string' ? raw.elementId.trim() : '';
   const hwnd = normalizeTrayHandleKey(raw.hwnd);
   const processId = normalizePositivePid(raw.processId);
-  const processStem = normalizeProcessStemOnly(raw.processName);
+  const processStem = normalizeProcessStem(raw.processName);
   const nativeWindowClass = cleanVisible(raw.nativeWindowClass ?? '').trim().toLowerCase();
   const controlType = cleanVisible(raw.controlType ?? '').trim();
   const className = cleanVisible(raw.className ?? '').trim();
@@ -2676,6 +2674,7 @@ export function stampAuthoritativeTrayIconEvidence(raw) {
   const elementName = typeof raw.elementName === 'string' ? cleanVisible(raw.elementName).trim() : '';
   if (
     !elementId
+    || !/^uia:rt:/i.test(elementId)
     || !hwnd
     || !processId
     || processStem !== 'explorer'
@@ -2715,7 +2714,7 @@ export function isExplorerTrayNotificationInvokeExempt({ tool, args = {}, target
   const tray = targetWindow._wcuTrayIcon;
   if (!tray || typeof tray !== 'object' || !AUTHORITATIVE_TRAY_ICON_EVIDENCE.has(tray)) return false;
   const reqElementId = typeof safeArgs.elementId === 'string' ? safeArgs.elementId.trim() : '';
-  if (!reqElementId || tray.elementId !== reqElementId) return false;
+  if (!reqElementId || !/^uia:rt:/i.test(reqElementId) || tray.elementId !== reqElementId) return false;
   if (extractProcessStem(targetWindow, {}) !== 'explorer') return false;
   const winHwnd = normalizeTrayHandleKey(targetWindow.nativeWindowHandle ?? targetWindow.hwnd);
   if (!winHwnd || winHwnd !== tray.hwnd) return false;
@@ -2727,6 +2726,7 @@ export function isExplorerTrayNotificationInvokeExempt({ tool, args = {}, target
   if (argPid && argPid !== tray.processId) return false;
   const winCls = cleanVisible(targetWindow.nativeWindowClass ?? targetWindow.className ?? targetWindow.windowClass ?? '').trim().toLowerCase();
   if (winCls && winCls !== tray.nativeWindowClass) return false;
+  if (!findExecutableItemName([tray.elementName])) return false;
   return true;
 }
 
@@ -2736,12 +2736,7 @@ function safeExplorerTargetLabel(matchedItem) {
   if (!normalized || hasNtfsAdsStream(normalized)) {
     return 'colon-delimited target';
   }
-  const head = cleaned.split(/[,\r\n]/, 1)[0]?.trim() || cleaned;
-  const headNorm = normalizeExecutableCandidatePath(head);
-  if (!headNorm || hasNtfsAdsStream(headNorm)) {
-    return 'colon-delimited target';
-  }
-  const base = path.win32.basename(stripDevicePrefix(headNorm)).replace(/[. ]+$/, '');
+  const base = path.win32.basename(stripDevicePrefix(normalized)).replace(/[. ]+$/, '');
   return base || 'target item';
 }
 
@@ -5260,7 +5255,7 @@ export function prepareApprovalCheck(name, args = {}, envOrOptions = process.env
     return userTabNeed ?? verdict('allow');
   };
 
-  let decision = evaluate(name, args, seenTabs);
+  let decision = evaluate(name, args, seenTabs, options.inBatch === true);
   const explicitSnippetFormulaApproval = Boolean(
     options.snippetFormulaApproval === true
     || options.snippetFormulaApproved === true
@@ -5676,7 +5671,7 @@ function assertTabApproved(tabKey, userTabs, approved, grants) {
   }
 }
 
-export function assertOperation(name, args, {env = process.env, approved = false, grants, _userTabs, browserFs, inWsl, realpath, stat, windowsPath: winFn, linuxPath: linFn, convert, distro, mountsText, targetWindow, strictDesktopHardGate, taintLedger, taintContext, trajectoryLedger, trajectoryContext, scopeEnvelope, allowedRoots, sessionId, turnId, memoryWriteApproval, memoryWriteApproved, requireMemoryWriteApproval, memoryWriteContext, snippetFormulaApproval, snippetFormulaApproved, requireSnippetFormulaApproval, snippetFormulaRisk, approvalRetryCode, approvalRetryReason, hostPolicy, hasLearningIntent} = {}) {
+export function assertOperation(name, args, {env = process.env, approved = false, grants, _userTabs, browserFs, inWsl, realpath, stat, windowsPath: winFn, linuxPath: linFn, convert, distro, mountsText, targetWindow, strictDesktopHardGate, inBatch, taintLedger, taintContext, trajectoryLedger, trajectoryContext, scopeEnvelope, allowedRoots, sessionId, turnId, memoryWriteApproval, memoryWriteApproved, requireMemoryWriteApproval, memoryWriteContext, snippetFormulaApproval, snippetFormulaApproved, requireSnippetFormulaApproval, snippetFormulaRisk, approvalRetryCode, approvalRetryReason, hostPolicy, hasLearningIntent} = {}) {
   const action = short(name);
   const getUserTabs = () => _userTabs ?? (_userTabs = readUserTabs(env));
   const resolvedTurnId = turnId ?? taintContext?.turnId ?? trajectoryContext?.turnId;
@@ -5684,6 +5679,7 @@ export function assertOperation(name, args, {env = process.env, approved = false
     env, browserFs, inWsl, realpath, stat, windowsPath: winFn, linuxPath: linFn, convert, distro, mountsText,
     ...(targetWindow ? { targetWindow } : {}),
     ...(strictDesktopHardGate !== undefined ? { strictDesktopHardGate } : {}),
+    ...(inBatch !== undefined ? { inBatch } : {}),
     ...(taintLedger ? { taintLedger } : {}),
     ...(taintContext ? { taintContext } : {}),
     ...(trajectoryLedger ? { trajectoryLedger } : {}),

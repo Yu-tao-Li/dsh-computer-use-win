@@ -111,12 +111,7 @@ const loadLearnedIndexModule = createCachedModuleLoader(() => import('./learned-
 const loadDiagnosticsModule = createCachedModuleLoader(() => import('./diagnostics.mjs'));
 const loadBackgroundDesktopModule = createCachedModuleLoader(() => import('./background-desktop.mjs'));
 const loadHandoffStoreModule = createCachedModuleLoader(() => import('./handoff-store.mjs'));
-let cachedPolicyModule = null;
-const loadPolicyModule = createCachedModuleLoader(async () => {
-  const mod = await import('./policy.mjs');
-  cachedPolicyModule = mod;
-  return mod;
-});
+const loadPolicyModule = createCachedModuleLoader(() => import('./policy.mjs'));
 const loadSessionToolsModule = createCachedModuleLoader(() => import('./session-tools.mjs'));
 const loadUsageHistoryModule = createCachedModuleLoader(() => import('./usage-history.mjs'));
 let cachedCamelTaintModule = null;
@@ -1465,7 +1460,7 @@ export function extractTargetWindowFromTimeline(timeline, args = {}, options = {
   const hasExplicitElementName = argsSpecifyExplicitElementName(args);
   const stampTrayIcon = typeof options?.stampTrayIcon === 'function'
     ? options.stampTrayIcon
-    : cachedPolicyModule?.stampAuthoritativeTrayIconEvidence;
+    : null;
 
   let matchedStep = null;
   let processName = '';
@@ -1475,7 +1470,7 @@ export function extractTargetWindowFromTimeline(timeline, args = {}, options = {
   let className = '';
   let nativeWindowClass = '';
   let elementName = '';
-  let matchedElementMeta = null;
+  let sameObsTrayCandidate = null;
 
   const readStepDesktop = (step) => {
     const win = step?.desktopWindow && typeof step.desktopWindow === 'object' ? step.desktopWindow : null;
@@ -1491,7 +1486,10 @@ export function extractTargetWindowFromTimeline(timeline, args = {}, options = {
     const stepElId = !isLaunchStep
       ? String(step?.elementId || step?.args?.elementId || '').trim()
       : '';
-    const elStructured = !isLaunchStep && step?.elementStructured === true && Boolean(stepElId);
+    const rawElPid = Number(step?.elementProcessId ?? 0);
+    const elPid = Number.isSafeInteger(rawElPid) && rawElPid > 0 ? rawElPid : 0;
+    const elPidConflict = Boolean(step?.elementPidConflict === true || (elPid > 0 && pid > 0 && elPid !== pid));
+    const elStructured = !isLaunchStep && !elPidConflict && step?.elementStructured === true && Boolean(stepElId);
     const elClassName = elStructured && typeof step?.elementClassName === 'string' ? step.elementClassName.trim() : '';
     const elAutomationId = elStructured && typeof step?.elementAutomationId === 'string' ? step.elementAutomationId.trim() : '';
     const elControlType = elStructured && typeof step?.elementControlType === 'string' ? step.elementControlType.trim() : '';
@@ -1504,6 +1502,8 @@ export function extractTargetWindowFromTimeline(timeline, args = {}, options = {
       nativeWinClass,
       elName,
       stepElId,
+      elPid,
+      elPidConflict,
       elStructured,
       elClassName,
       elAutomationId,
@@ -1540,51 +1540,46 @@ export function extractTargetWindowFromTimeline(timeline, args = {}, options = {
       if (!hasExplicitElementName && info.elName) {
         if (!requestedElementId || info.stepElId === requestedElementId) {
           elementName = info.elName;
-          if (requestedElementId && info.elStructured) {
-            matchedElementMeta = {
+          // Tray exemption requires complete, conflict-free authoritative metadata
+          // from THIS SAME observation step (never backfilled from older steps).
+          if (requestedElementId && info.elStructured && !info.elPidConflict && info.winHandle && info.pid > 0 && info.proc && info.nativeWinClass) {
+            sameObsTrayCandidate = {
+              structured: true,
               elementId: info.stepElId,
+              hwnd: info.winHandle,
+              processId: info.pid,
+              processName: info.proc,
+              nativeWindowClass: info.nativeWinClass,
+              controlType: info.elControlType,
               className: info.elClassName,
               automationId: info.elAutomationId,
-              controlType: info.elControlType,
               elementName: info.elName,
             };
           }
         }
       }
-      if (processName && title && nativeWindowClass && processId) break;
+      if (processName && title) break;
       continue;
     }
 
-    // Backfill missing processName/title/nativeWindowClass/processId from an earlier step for the same window handle.
+    // Backfill missing processName/title/className from an earlier step for the same window handle
+    // (for general display & conservative blocking ONLY; never used to stitch tray exemptions).
     const matchedNorm = normalizeWindowHandle(handle);
     const stepNorm = normalizeWindowHandle(info.winHandle);
     if (matchedNorm && stepNorm && matchedNorm === stepNorm) {
       const pidConflicts = Boolean(processId && info.pid && processId !== info.pid);
       if (!pidConflicts) {
         if (!processName && info.proc) processName = info.proc;
-        if (!processId && info.pid) processId = info.pid;
         if (!title && info.winTitle) title = info.winTitle;
         if (!className && info.winClass) className = info.winClass;
-        if (!nativeWindowClass && info.nativeWinClass) nativeWindowClass = info.nativeWinClass;
       }
-      if (processName && title && nativeWindowClass && processId) break;
+      if (processName && title) break;
     }
   }
 
   if (!matchedStep) return undefined;
-  const trayEvidence = (matchedElementMeta && typeof stampTrayIcon === 'function')
-    ? stampTrayIcon({
-        structured: true,
-        elementId: matchedElementMeta.elementId,
-        hwnd: handle,
-        processId,
-        processName,
-        nativeWindowClass,
-        controlType: matchedElementMeta.controlType,
-        className: matchedElementMeta.className,
-        automationId: matchedElementMeta.automationId,
-        elementName: matchedElementMeta.elementName,
-      })
+  const trayEvidence = (sameObsTrayCandidate && typeof stampTrayIcon === 'function')
+    ? stampTrayIcon(sameObsTrayCandidate)
     : null;
   return {
     ...(processName ? { processName } : {}),
@@ -8204,7 +8199,7 @@ export async function apply(ctx, config) {
         : undefined;
       const tl = (turn !== undefined ? activity.getTurnTimeline(sid, turn) : null)
         ?? activity.getTurnTimeline(sid);
-      return extractTargetWindowFromTimeline(tl, args);
+      return extractTargetWindowFromTimeline(tl, args, { stampTrayIcon: policyMod.stampAuthoritativeTrayIconEvidence });
     } catch {
       return undefined;
     }

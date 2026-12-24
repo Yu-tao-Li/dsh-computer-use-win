@@ -2744,28 +2744,45 @@ function rememberDesktopElement(id, name = '', hwnd = null, stateMeta = null, el
   // An omitted or indeterminate field invalidates earlier evidence for the same runtime ID.
   const mergedState = hasState ? { ...stateMeta } : undefined;
   const isStructured = elementMeta?.structured === true;
-  const elPidRaw = Number(elementMeta?.processId ?? 0);
-  const elPid = Number.isSafeInteger(elPidRaw) && elPidRaw > 0 ? elPidRaw : 0;
+  const winPidRaw = Number(elementMeta?.windowProcessId ?? elementMeta?.processId ?? 0);
+  const winPid = Number.isSafeInteger(winPidRaw) && winPidRaw > 0 ? winPidRaw : 0;
   const elProcName = typeof elementMeta?.processName === 'string' && elementMeta.processName.trim()
     ? elementMeta.processName.trim()
     : '';
-  const structuredFields = isStructured
+  const sameObsNativeClass = typeof elementMeta?.sameObsNativeClass === 'string' && elementMeta.sameObsNativeClass.trim()
+    ? elementMeta.sameObsNativeClass.trim()
+    : '';
+  const elClassName = typeof elementMeta?.className === 'string' && elementMeta.className.trim() ? elementMeta.className.trim() : '';
+  const elAutomationId = typeof elementMeta?.automationId === 'string' && elementMeta.automationId.trim() ? elementMeta.automationId.trim() : '';
+  const elControlType = typeof elementMeta?.controlType === 'string' && elementMeta.controlType.trim() ? elementMeta.controlType.trim() : '';
+  // Tray exemption evidence must be complete and conflict-free within THIS SINGLE observation
+  // (never stitched from prev.name, prev.nativeClassName, or an earlier step).
+  const trayObserved = (
+    isStructured
+    && elementMeta?.pidConflict !== true
+    && Boolean(cleanName)
+    && Boolean(normHwnd)
+    && winPid > 0
+    && Boolean(elProcName)
+    && Boolean(sameObsNativeClass)
+  )
     ? {
-        structured: true,
-        ...(typeof elementMeta.className === 'string' && elementMeta.className.trim() ? { className: elementMeta.className.trim() } : {}),
-        ...(typeof elementMeta.automationId === 'string' && elementMeta.automationId.trim() ? { automationId: elementMeta.automationId.trim() } : {}),
-        ...(typeof elementMeta.controlType === 'string' && elementMeta.controlType.trim() ? { controlType: elementMeta.controlType.trim() } : {}),
-        ...(elPid > 0 ? { processId: elPid } : {}),
-        ...(elProcName ? { processName: elProcName } : {}),
+        elementName: cleanName,
+        hwnd: normHwnd,
+        processId: winPid,
+        processName: elProcName,
+        nativeWindowClass: sameObsNativeClass,
+        className: elClassName,
+        automationId: elAutomationId,
+        controlType: elControlType,
       }
-    : {
-        structured: false,
-        ...(elProcName ? { processName: elProcName } : {}),
-      };
+    : null;
   knownDesktopElements.set(key, {
     name: cleanName || (sameHwnd ? (prev?.name || '') : ''),
     hwnd: normHwnd || prev?.hwnd || '',
-    ...structuredFields,
+    ...(winPid > 0 ? { processId: winPid, windowProcessId: winPid } : {}),
+    ...(elProcName ? { processName: elProcName } : {}),
+    ...(trayObserved ? { trayObserved } : {}),
     ...(mergedState ? { state: mergedState } : {}),
   });
   if (knownDesktopElements.size > 1024) {
@@ -2808,14 +2825,32 @@ function indexDesktopOutlineTextElements(outlineText, hostHwndKey = '', skipIds 
 function indexDesktopObservationElements(result, hwnd = null) {
   if (!result || typeof result !== 'object') return;
   const hostHwndKey = normalizeHwndKey(hwnd ?? result.windowObservation?.hwnd ?? result.window?.hwnd ?? result.tree?.nativeWindowHandle);
-  const hostPidRaw = Number(result.windowObservation?.processId ?? result.tree?.processId ?? 0);
+  const hostObs = result.windowObservation && typeof result.windowObservation === 'object' ? result.windowObservation : null;
+  const obsHwndKey = normalizeHwndKey(hostObs?.hwnd ?? hostObs?.nativeWindowHandle);
+  const hostObsPidRaw = Number(hostObs?.processId ?? 0);
+  const hostObsPid = Number.isSafeInteger(hostObsPidRaw) && hostObsPidRaw > 0 ? hostObsPidRaw : 0;
+  const hostPidRaw = Number(hostObsPid || result.tree?.processId || 0);
   const hostPid = Number.isSafeInteger(hostPidRaw) && hostPidRaw > 0 ? hostPidRaw : 0;
+  const sameObsNativeClass = (
+    hostObs
+    && obsHwndKey
+    && (!hostHwndKey || obsHwndKey === hostHwndKey)
+  )
+    ? String(hostObs.className ?? hostObs.windowClass ?? '').trim()
+    : '';
+  const sameObsProcName = (
+    hostObs
+    && obsHwndKey
+    && (!hostHwndKey || obsHwndKey === hostHwndKey)
+  )
+    ? String(hostObs.processName ?? '').trim()
+    : '';
   const hostProcessName = String(
-    result.windowObservation?.processName
-    ?? result.window?.processName
-    ?? result.tree?.processName
-    ?? (hostHwndKey ? knownDesktopWindows.get(hostHwndKey)?.processName : '')
-    ?? '',
+    sameObsProcName
+    || result.window?.processName
+    || result.tree?.processName
+    || (hostHwndKey ? knownDesktopWindows.get(hostHwndKey)?.processName : '')
+    || '',
   ).trim();
   const hostClassName = String(
     result.tree?.className
@@ -2843,20 +2878,32 @@ function indexDesktopObservationElements(result, hwnd = null) {
     const stateMeta = id ? extractDesktopNodeBooleanState(node) : null;
     if (id) {
       structuredIds.add(id);
-      const nodePidRaw = Number(node.processId ?? hostPid ?? 0);
-      const nodePid = Number.isSafeInteger(nodePidRaw) && nodePidRaw > 0 ? nodePidRaw : 0;
+      const rawNodePid = Number(node.processId ?? 0);
+      const explicitNodePid = Number.isSafeInteger(rawNodePid) && rawNodePid > 0 ? rawNodePid : 0;
+      const pidConflict = Boolean(explicitNodePid > 0 && hostObsPid > 0 && explicitNodePid !== hostObsPid);
+      const ownerWinPid = hostPid || explicitNodePid;
+      const nodeElHwnd = hostHwndKey || node.nativeWindowHandle || extractHwndFromUiaRuntimeId(id);
+      const sameObsMatches = Boolean(
+        sameObsNativeClass
+        && sameObsProcName
+        && hostObsPid > 0
+        && !pidConflict
+        && normalizeHwndKey(nodeElHwnd) === obsHwndKey,
+      );
       rememberDesktopElement(
         id,
         name,
-        hostHwndKey || node.nativeWindowHandle || extractHwndFromUiaRuntimeId(id),
+        nodeElHwnd,
         stateMeta,
         {
           structured: true,
+          pidConflict,
           className: typeof node.className === 'string' ? node.className : '',
           automationId: typeof node.automationId === 'string' ? node.automationId : '',
           controlType: typeof node.controlType === 'string' ? node.controlType : '',
-          ...(nodePid > 0 ? { processId: nodePid } : {}),
+          ...(ownerWinPid > 0 ? { windowProcessId: ownerWinPid } : {}),
           ...(hostProcessName ? { processName: hostProcessName } : {}),
+          ...(sameObsMatches ? { sameObsNativeClass } : {}),
         },
       );
     }
@@ -7406,7 +7453,39 @@ function reconcileDesktopWindowsState(windows, request, { skipReconcileRemoval =
   return detectedDialogs;
 }
 
-function resolveKnownTargetWindow(args) {
+function upsertAuthoritativeWindowObservation(obs, { fallbackHwnd = null, tree = null } = {}) {
+  if (!obs || typeof obs !== 'object') return '';
+  const rawHwnd = obs.hwnd ?? obs.nativeWindowHandle ?? fallbackHwnd;
+  const hwndKey = normalizeHwndKey(rawHwnd);
+  if (!hwndKey) return '';
+  const obsPidRaw = Number(obs.processId ?? 0);
+  const obsPid = Number.isSafeInteger(obsPidRaw) && obsPidRaw > 0 ? obsPidRaw : 0;
+  const rawPrev = knownDesktopWindows.get(hwndKey);
+  const prev = rawPrev && (!obsPid || !rawPrev.processId || Number(rawPrev.processId) === obsPid) ? rawPrev : {};
+  const obsBounds = obs.visibleBounds ?? obs.bounds ?? tree?.boundingBox ?? prev.bounds ?? null;
+  const winNativeClass = typeof obs.className === 'string' && obs.className.trim()
+    ? obs.className.trim()
+    : (typeof obs.windowClass === 'string' && obs.windowClass.trim() ? obs.windowClass.trim() : '');
+  const treeIsRootWindow = Boolean(
+    tree?.className
+    && (tree.depth === undefined || tree.depth === 0)
+    && (!tree.nativeWindowHandle || normalizeHwndKey(tree.nativeWindowHandle) === hwndKey),
+  );
+  setBoundedMap(knownDesktopWindows, hwndKey, {
+    ...prev,
+    nativeWindowHandle: Number(rawHwnd),
+    ...(obsPid > 0 ? { processId: obsPid } : {}),
+    ...(obs.processName || tree?.processName ? { processName: obs.processName || tree?.processName } : {}),
+    ...(obs.title ? { title: obs.title } : {}),
+    ...(winNativeClass
+      ? { className: winNativeClass, nativeClassName: winNativeClass }
+      : (!prev.className && treeIsRootWindow ? { className: tree.className } : {})),
+    ...(obsBounds && typeof obsBounds === 'object' ? { bounds: obsBounds } : {}),
+  }, MAX_KNOWN_DESKTOP_WINDOWS);
+  return hwndKey;
+}
+
+function resolveKnownTargetWindow(args, { allowTrayExemption = true } = {}) {
   if (!args || typeof args !== 'object') return null;
   const hasExplicitPid = args.processId !== undefined;
   const trimmedTitle = typeof args.windowTitle === 'string' ? args.windowTitle.trim() : '';
@@ -7415,10 +7494,22 @@ function resolveKnownTargetWindow(args) {
   const knownEl = trimmedElId ? knownDesktopElements.get(trimmedElId) : null;
   const knownElHwndKey = normalizeHwndKey(knownEl?.hwnd);
   let cached = null;
+  let cachedFromLiveMap = false;
   let uniqueHwndMatch = false;
   if (args.nativeWindowHandle != null) {
     const hwndKey = normalizeHwndKey(args.nativeWindowHandle);
     cached = hwndKey ? knownDesktopWindows.get(hwndKey) : null;
+    cachedFromLiveMap = Boolean(cached);
+    // Unify evicted-window handling: when the same owning window was evicted from
+    // knownDesktopWindows, keep conservative risk identity (process/name) for blocking
+    // while withholding tray exemption (cachedFromLiveMap stays false).
+    if (!cached && hwndKey && knownEl && knownElHwndKey === hwndKey) {
+      cached = {
+        nativeWindowHandle: Number(hwndKey) || hwndKey,
+        ...(knownEl.processId ? { processId: knownEl.processId } : {}),
+        ...(knownEl.processName ? { processName: knownEl.processName } : {}),
+      };
+    }
     uniqueHwndMatch = Number.isSafeInteger(Number(args.nativeWindowHandle)) && Number(args.nativeWindowHandle) > 0;
   } else if (hasExplicitPid || hasExplicitTitle) {
     let matches = [...knownDesktopWindows.values()].filter(item => {
@@ -7435,18 +7526,30 @@ function resolveKnownTargetWindow(args) {
     }
     if (matches.length === 1) {
       cached = matches[0];
+      cachedFromLiveMap = true;
       uniqueHwndMatch = Number.isSafeInteger(Number(cached.nativeWindowHandle)) && Number(cached.nativeWindowHandle) > 0;
     } else if (matches.length > 1) {
       const { nativeWindowHandle: _ambiguousHwnd, ...firstMeta } = matches[0];
       cached = firstMeta;
       uniqueHwndMatch = false;
+    } else if (knownEl) {
+      // Unify evicted-window handling across hasExplicitPid / hasExplicitTitle too:
+      // when live knownDesktopWindows has no match, retain conservative risk identity
+      // from knownEl for blocking while never granting tray exemption.
+      cached = {
+        ...(knownElHwndKey ? { nativeWindowHandle: Number(knownElHwndKey) || knownElHwndKey } : {}),
+        ...(knownEl.processId ? { processId: knownEl.processId } : {}),
+        ...(knownEl.processName ? { processName: knownEl.processName } : {}),
+      };
+      uniqueHwndMatch = false;
     }
   } else if (knownElHwndKey && knownDesktopWindows.has(knownElHwndKey)) {
     cached = knownDesktopWindows.get(knownElHwndKey);
+    cachedFromLiveMap = true;
     uniqueHwndMatch = Number.isSafeInteger(Number(cached?.nativeWindowHandle)) && Number(cached?.nativeWindowHandle) > 0;
   } else if (knownElHwndKey && knownEl) {
-    // Element belongs to a window no longer in knownDesktopWindows (stale/reconciled):
-    // never silently fall back to an unrelated lastWindow or drop its elementName.
+    // Element belongs to a window no longer in knownDesktopWindows (evicted/unlisted):
+    // keep conservative risk identity for blocking; never fall back to an unrelated lastWindow.
     cached = {
       nativeWindowHandle: Number(knownElHwndKey) || knownElHwndKey,
       ...(knownEl.processId ? { processId: knownEl.processId } : {}),
@@ -7456,44 +7559,64 @@ function resolveKnownTargetWindow(args) {
   } else {
     const hwndKey = normalizeHwndKey(lastWindow?.handle);
     cached = hwndKey ? knownDesktopWindows.get(hwndKey) : null;
+    cachedFromLiveMap = Boolean(cached);
     uniqueHwndMatch = Number.isSafeInteger(Number(cached?.nativeWindowHandle)) && Number(cached?.nativeWindowHandle) > 0;
   }
   if (!cached && !hasExplicitTitle && !hasExplicitPid && args.nativeWindowHandle == null) return null;
-  const resolvedHwndKey = normalizeHwndKey(args.nativeWindowHandle ?? cached?.nativeWindowHandle);
-  const hwndMismatch = Boolean(resolvedHwndKey && knownElHwndKey && resolvedHwndKey !== knownElHwndKey);
-  const resolvedPidRaw = Number(args.processId ?? cached?.processId ?? 0);
-  const resolvedPid = Number.isSafeInteger(resolvedPidRaw) && resolvedPidRaw > 0 ? resolvedPidRaw : 0;
-  const elPidRaw = Number(knownEl?.processId ?? 0);
+  const cachedHwndKey = normalizeHwndKey(cached?.nativeWindowHandle);
+  const explicitHwndKey = normalizeHwndKey(args.nativeWindowHandle);
+  const resolvedHwndKey = explicitHwndKey || cachedHwndKey;
+  const hwndMismatch = Boolean(
+    (resolvedHwndKey && knownElHwndKey && resolvedHwndKey !== knownElHwndKey)
+    || (explicitHwndKey && cachedHwndKey && explicitHwndKey !== cachedHwndKey),
+  );
+  const cachedPidRaw = Number(cached?.processId ?? 0);
+  const cachedPid = Number.isSafeInteger(cachedPidRaw) && cachedPidRaw > 0 ? cachedPidRaw : 0;
+  const explicitPidRaw = Number(args.processId ?? 0);
+  const explicitPid = Number.isSafeInteger(explicitPidRaw) && explicitPidRaw > 0 ? explicitPidRaw : 0;
+  const resolvedPid = cachedPid || explicitPid;
+  const elPidRaw = Number(knownEl?.windowProcessId ?? knownEl?.processId ?? 0);
   const elPid = Number.isSafeInteger(elPidRaw) && elPidRaw > 0 ? elPidRaw : 0;
-  const pidMismatch = Boolean(resolvedPid > 0 && elPid > 0 && resolvedPid !== elPid);
-  const allowTrayProof = Boolean(knownEl && !hwndMismatch && !pidMismatch);
-  const trayEvidence = (
-    allowTrayProof
-    && knownEl.structured === true
+  const pidMismatch = Boolean(
+    (explicitPid > 0 && cachedPid > 0 && explicitPid !== cachedPid)
+    || (explicitPid > 0 && elPid > 0 && explicitPid !== elPid)
+    || (!resolvedHwndKey && cachedPid > 0 && elPid > 0 && cachedPid !== elPid),
+  );
+  const ownershipConflict = Boolean(knownEl && (hwndMismatch || pidMismatch));
+  const obsTray = knownEl?.trayObserved ?? null;
+  const liveWindowStillMatchesTray = Boolean(
+    allowTrayExemption
+    && !ownershipConflict
+    && cachedFromLiveMap
+    && obsTray
     && knownElHwndKey
     && resolvedHwndKey === knownElHwndKey
+    && resolvedPid === obsTray.processId
     && cached?.nativeClassName
-  )
+    && String(cached.nativeClassName).trim().toLowerCase() === obsTray.nativeWindowClass.toLowerCase(),
+  );
+  const trayEvidence = liveWindowStillMatchesTray
     ? stampAuthoritativeTrayIconEvidence({
         structured: true,
         elementId: trimmedElId,
-        hwnd: knownElHwndKey,
-        processId: resolvedPid || elPid,
-        processName: cached?.processName ?? '',
-        nativeWindowClass: cached.nativeClassName,
-        controlType: knownEl.controlType ?? '',
-        className: knownEl.className ?? '',
-        automationId: knownEl.automationId ?? '',
-        elementName: knownEl.name ?? '',
+        hwnd: obsTray.hwnd,
+        processId: obsTray.processId,
+        processName: obsTray.processName,
+        nativeWindowClass: obsTray.nativeWindowClass,
+        controlType: obsTray.controlType,
+        className: obsTray.className,
+        automationId: obsTray.automationId,
+        elementName: obsTray.elementName,
       })
     : null;
   const merged = {
     ...(cached ?? {}),
     ...(hasExplicitTitle ? { title: cached?.title || args.windowTitle } : {}),
-    ...(hasExplicitPid ? { processId: args.processId } : {}),
-    ...(args.nativeWindowHandle !== undefined ? { nativeWindowHandle: args.nativeWindowHandle } : {}),
+    ...(hasExplicitPid && !cachedPid ? { processId: args.processId } : {}),
+    ...(args.nativeWindowHandle !== undefined && !cachedHwndKey ? { nativeWindowHandle: args.nativeWindowHandle } : {}),
     ...(cached?.nativeClassName ? { nativeWindowClass: cached.nativeClassName } : {}),
-    ...(knownEl?.name ? { elementName: knownEl.name } : {}),
+    ...(!ownershipConflict && knownEl?.name ? { elementName: knownEl.name } : {}),
+    ...(ownershipConflict ? { _elementOwnershipConflict: true } : {}),
     ...(trayEvidence ? { _wcuTrayIcon: trayEvidence } : {}),
     ...(uniqueHwndMatch ? { _uniqueHwndMatch: true } : {}),
   };
@@ -13155,7 +13278,27 @@ async function callToolInner(name, args, request) {
     }
     validateActionArguments(actionName, args);
   }
-  const knownTargetWindow = resolveKnownTargetWindow(args);
+  const isBatchSubstep = Boolean(request?._wcuBatchStep);
+  const knownTargetWindow = resolveKnownTargetWindow(args, { allowTrayExemption: !isBatchSubstep });
+  if (
+    !browser
+    && knownTargetWindow?._elementOwnershipConflict === true
+    && typeof args.elementId === 'string'
+    && args.elementId.trim()
+    && ['invoke', 'double_click', 'click', 'focus', 'set_value', 'scroll', 'drag', 'move'].includes(actionName)
+  ) {
+    throw new BrowserActionError(
+      'ELEMENT_STALE',
+      'ELEMENT_STALE: Element belongs to a different target window or process; re-observe before acting.',
+      {
+        backend: backgroundDesktop ? 'uia_background' : 'uia',
+        dispatch: 'not_sent',
+        outcome: 'rejected',
+        retryable: true,
+        suggestedAction: 'reobserve_target',
+      },
+    );
+  }
   const isNavCall = actionName === 'set_value' && (NEW_TAB.test(args?.elementId ?? '') || /(?:^|:)address$/.test(String(args?.elementId ?? '')));
   const resolvedTaintTarget = browser ? resolveBrowserTargetOriginForArgs(args) : { targetOrigin: '', url: '' };
   const liveBrowserInspect = (browser && !isNavCall && name !== 'windows_computer_use_batch')
@@ -13269,6 +13412,14 @@ async function callToolInner(name, args, request) {
     const msg = String(opErr.message ?? '');
     if (!/^WCU_APPROVAL_REQUIRED\b/.test(msg)) return;
     opErr.desktopChannel = true;
+    const isLiveTrayVerifyFail = /tray notification icon verification failed/i.test(msg);
+    if (isLiveTrayVerifyFail) {
+      opErr.desktopSuggestedAction = 'reobserve_target';
+      opErr.desktopRecoveryHint = 'Tray icon target changed before invoke; action was not executed. Re-observe the window before retrying.';
+      return;
+    }
+    opErr.desktopSuggestedAction = 'human_handoff_required';
+    opErr.desktopRecoveryHint = 'No approval received; action was not executed. Perform it manually or verify the target before retrying.';
     if (!/not executed/i.test(msg)) {
       const manualHint = actionName === 'invoke'
         ? 'Perform this step manually (for example, restore from the system tray) or verify the target before retrying.'
@@ -13281,6 +13432,7 @@ async function callToolInner(name, args, request) {
     assertOperation(name, args, {
       env: process.env,
       grants: request?.approvalGrants,
+      ...(isBatchSubstep ? { inBatch: true } : {}),
       ...(includeTaintInTopAssert ? {
         taintLedger: camelTaintLedgerInstance,
         taintContext: callTaintContext,
@@ -13315,12 +13467,13 @@ async function callToolInner(name, args, request) {
   if (browser && actionName !== 'ocr' && actionName !== 'wait') return finish(runBrowser(actionName === "accessibility_tree" ? "tree" : actionName, args, request));
   // Standalone desktop hardGate check (covers expanded $artifact targets & cached targetWindow context).
   if (['launch_app', 'click', 'keypress', 'type_text', 'set_value', 'double_click', 'invoke'].includes(actionName)) {
-    const liveTargetWindow = resolveKnownTargetWindow(args);
+    const liveTargetWindow = resolveKnownTargetWindow(args, { allowTrayExemption: !isBatchSubstep });
     const danger = classifyDesktopDangerousAction({
       tool: actionName,
       args,
       targetWindow: liveTargetWindow,
       env: process.env,
+      inBatch: isBatchSubstep,
     });
     if (danger.dangerous && danger.hardGate) {
       if (danger.action === 'deny') {
@@ -13340,6 +13493,7 @@ async function callToolInner(name, args, request) {
             env: process.env,
             grants: request?.approvalGrants,
             strictDesktopHardGate: true,
+            ...(isBatchSubstep ? { inBatch: true } : {}),
             ...(!safeModalEscapeExempt ? {
               taintLedger: camelTaintLedgerInstance,
               taintContext: callTaintContext,
@@ -13587,8 +13741,8 @@ async function callToolInner(name, args, request) {
     case "windows_computer_use_focus":
       return backendText("focus", args, undefined, request);
     case "windows_computer_use_invoke": {
-      const invokeTargetWin = resolveKnownTargetWindow(args);
-      const needsLiveTrayCheck = isExplorerTrayNotificationInvokeExempt({
+      const invokeTargetWin = resolveKnownTargetWindow(args, { allowTrayExemption: !isBatchSubstep });
+      const needsLiveTrayCheck = !isBatchSubstep && isExplorerTrayNotificationInvokeExempt({
         tool: 'invoke',
         args,
         targetWindow: invokeTargetWin,
@@ -13602,7 +13756,12 @@ async function callToolInner(name, args, request) {
             _wcuExpectedTrayPid: Number(invokeTargetWin._wcuTrayIcon.processId),
           }
         : args;
-      return backendText("invoke", invokeArgs, undefined, request);
+      try {
+        return await backendText("invoke", invokeArgs, undefined, request);
+      } catch (err) {
+        annotateDesktopApprovalError(err);
+        throw err;
+      }
     }
     case "windows_computer_use_set_value":
       return backendText("set_value", args, undefined, request);
@@ -14698,35 +14857,11 @@ async function observationText(action, args, request, { explicitMaxWidth = false
     });
   }
   if (window?.hwnd) {
-    const hwndKey = normalizeHwndKey(window.hwnd);
     const obsHwndNum = Number(window.hwnd);
     if (Number.isSafeInteger(obsHwndNum) && obsHwndNum > 0 && !backgroundDesktop && args.scope !== 'desktop' && lastWindow?.desk !== 'background') {
       rememberWindow('current', obsHwndNum);
     }
-    if (hwndKey) {
-      const rawPrev = knownDesktopWindows.get(hwndKey);
-      const prev = rawPrev && (!window.processId || !rawPrev.processId || Number(rawPrev.processId) === Number(window.processId)) ? rawPrev : {};
-      const obsBounds = window.visibleBounds ?? window.bounds ?? result.tree?.boundingBox ?? prev.bounds ?? null;
-      const winNativeClass = typeof window.className === 'string' && window.className.trim()
-        ? window.className.trim()
-        : (typeof window.windowClass === 'string' && window.windowClass.trim() ? window.windowClass.trim() : '');
-      const treeIsRootWindow = Boolean(
-        result.tree?.className
-        && (result.tree.depth === undefined || result.tree.depth === 0)
-        && (!result.tree.nativeWindowHandle || normalizeHwndKey(result.tree.nativeWindowHandle) === hwndKey),
-      );
-      setBoundedMap(knownDesktopWindows, hwndKey, {
-        ...prev,
-        nativeWindowHandle: Number(window.hwnd),
-        ...(window.processId ? { processId: Number(window.processId) } : {}),
-        ...(window.processName || result.tree?.processName ? { processName: window.processName || result.tree?.processName } : {}),
-        ...(window.title ? { title: window.title } : {}),
-        ...(winNativeClass
-          ? { className: winNativeClass, nativeClassName: winNativeClass }
-          : (!prev.className && treeIsRootWindow ? { className: result.tree.className } : {})),
-        ...(obsBounds && typeof obsBounds === 'object' ? { bounds: obsBounds } : {}),
-      }, MAX_KNOWN_DESKTOP_WINDOWS);
-    }
+    upsertAuthoritativeWindowObservation(window, { tree: result.tree });
   }
   indexDesktopObservationElements(result, window?.hwnd ?? args.nativeWindowHandle);
   const obsProcName = String(window?.processName || result.tree?.processName || '').toLowerCase();
@@ -19731,7 +19866,12 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         stepSentToPs = Boolean(request._wcuBatchStepSentToPs);
         stepIntermediateSentToPs = Boolean(request._wcuBatchIntermediateSentToPs);
         if (isDesktopRealStep && stepIntermediateSentToPs) batchForegroundHeldInPs = true;
-        const errV7 = error?.v7 ?? (shouldAttachErrorV7(error, error?.message) ? serializeErrorPayloadWithV7(error).v7 : undefined);
+        const errV7 = error?.v7 ?? (shouldAttachErrorV7(error, error?.message)
+          ? serializeErrorPayloadWithV7(error, {
+              action: step.action,
+              ...(!isBrowserBatch && error?.desktopChannel === true ? { channel: 'desktop', backend: backgroundDesktop ? 'uia_background' : 'uia' } : {}),
+            }).v7
+          : undefined);
         steps.push({ index: index + 1, action: step.action, ...extra, ok: false, error: sanitizeStepError(index + 1, error.message), ...(errV7 ? { v7: errV7 } : {}) });
         return request.cancelled ? 'cancelled' : 'error';
       } finally {
@@ -23591,23 +23731,7 @@ async function backendText(action, args, timeoutMs, request, desk) {
   }
 
   if (action === 'element_info' && result?.ok !== false) {
-    const elWinObs = result.windowObservation && typeof result.windowObservation === 'object' ? result.windowObservation : null;
-    const elWinHwndKey = normalizeHwndKey(elWinObs?.hwnd ?? elWinObs?.nativeWindowHandle ?? resolvedHwnd);
-    if (elWinObs && elWinHwndKey) {
-      const rawPrev = knownDesktopWindows.get(elWinHwndKey);
-      const prev = rawPrev && (!elWinObs.processId || !rawPrev.processId || Number(rawPrev.processId) === Number(elWinObs.processId)) ? rawPrev : {};
-      const obsNativeCls = typeof elWinObs.className === 'string' && elWinObs.className.trim()
-        ? elWinObs.className.trim()
-        : (typeof elWinObs.windowClass === 'string' && elWinObs.windowClass.trim() ? elWinObs.windowClass.trim() : '');
-      setBoundedMap(knownDesktopWindows, elWinHwndKey, {
-        ...prev,
-        nativeWindowHandle: Number(elWinObs.hwnd ?? elWinObs.nativeWindowHandle ?? resolvedHwnd),
-        ...(elWinObs.processId ? { processId: Number(elWinObs.processId) } : {}),
-        ...(elWinObs.processName ? { processName: elWinObs.processName } : {}),
-        ...(elWinObs.title ? { title: elWinObs.title } : {}),
-        ...(obsNativeCls ? { className: obsNativeCls, nativeClassName: obsNativeCls } : {}),
-      }, MAX_KNOWN_DESKTOP_WINDOWS);
-    }
+    const elWinHwndKey = upsertAuthoritativeWindowObservation(result.windowObservation, { fallbackHwnd: resolvedHwnd });
     indexDesktopObservationElements(result, elWinHwndKey || resolvedHwnd);
     maybeRegisterStructuredSnippet(result, {
       args,
@@ -24698,7 +24822,10 @@ function shouldAttachErrorV7(error, errText) {
 function serializeErrorPayloadWithV7(error, options = {}) {
   const errCode = extractStructuredErrorCode(error, options.cleanText ?? error?.message);
   const isBrowserChannel = options.channel === 'browser';
-  const isDesktopCode = !isBrowserChannel && (options.channel === 'desktop' || DESKTOP_ERROR_CODES.has(errCode));
+  const isDesktopApproval = !isBrowserChannel
+    && errCode === 'WCU_APPROVAL_REQUIRED'
+    && (options.channel === 'desktop' || error?.desktopChannel === true);
+  const isDesktopCode = !isBrowserChannel && (isDesktopApproval || DESKTOP_ERROR_CODES.has(errCode));
   const effectiveBackend = options.backend ?? error?.v7?.backend ?? (isBrowserChannel ? 'cdp' : (isDesktopCode ? (backgroundDesktop ? 'uia_background' : 'uia') : undefined));
   const normalizedErr = (error instanceof BrowserActionError || !errCode || /^([A-Z][A-Z0-9_]+):/.test(String(options.cleanText ?? error?.message ?? '')))
     ? (options.cleanText !== undefined && !(error instanceof BrowserActionError) ? Object.assign(new Error(options.cleanText), { code: errCode, v7: error?.v7 }) : error)
@@ -24712,11 +24839,18 @@ function serializeErrorPayloadWithV7(error, options = {}) {
     payload.code = errCode;
   }
   if (isDesktopCode && !error?.v7) {
+    const desktopApprovalRecovery = isDesktopApproval
+      ? {
+          retryable: false,
+          suggestedAction: error?.desktopSuggestedAction || 'human_handoff_required',
+          recoveryHint: error?.desktopRecoveryHint || 'No approval received; action was not executed. Perform it manually or verify the target before retrying.',
+        }
+      : undefined;
     payload.v7 = buildDesktopV7({
       backend: effectiveBackend || 'uia',
       action: options.action || '',
       errorCode: errCode,
-      ...(payload.v7?.recovery ? { recovery: payload.v7.recovery } : {}),
+      ...(desktopApprovalRecovery ? { recovery: desktopApprovalRecovery } : {}),
       ...(options.security ? { security: options.security } : {}),
     });
   }
