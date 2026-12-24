@@ -111,7 +111,12 @@ const loadLearnedIndexModule = createCachedModuleLoader(() => import('./learned-
 const loadDiagnosticsModule = createCachedModuleLoader(() => import('./diagnostics.mjs'));
 const loadBackgroundDesktopModule = createCachedModuleLoader(() => import('./background-desktop.mjs'));
 const loadHandoffStoreModule = createCachedModuleLoader(() => import('./handoff-store.mjs'));
-const loadPolicyModule = createCachedModuleLoader(() => import('./policy.mjs'));
+let cachedPolicyModule = null;
+const loadPolicyModule = createCachedModuleLoader(async () => {
+  const mod = await import('./policy.mjs');
+  cachedPolicyModule = mod;
+  return mod;
+});
 const loadSessionToolsModule = createCachedModuleLoader(() => import('./session-tools.mjs'));
 const loadUsageHistoryModule = createCachedModuleLoader(() => import('./usage-history.mjs'));
 let cachedCamelTaintModule = null;
@@ -1445,7 +1450,7 @@ function argsSpecifyExplicitElementName(args) {
   return false;
 }
 
-export function extractTargetWindowFromTimeline(timeline, args = {}) {
+export function extractTargetWindowFromTimeline(timeline, args = {}, options = {}) {
   if (isBrowserOnlyToolArgs(args)) return undefined;
   const steps = Array.isArray(timeline?.steps) ? timeline.steps : null;
   if (!steps || !steps.length) return undefined;
@@ -1454,24 +1459,56 @@ export function extractTargetWindowFromTimeline(timeline, args = {}) {
   const requestedTitle = typeof args?.windowTitle === 'string' && args.windowTitle.trim()
     ? args.windowTitle.trim().toLowerCase()
     : '';
+  const requestedElementId = typeof args?.elementId === 'string' && args.elementId.trim()
+    ? args.elementId.trim()
+    : '';
   const hasExplicitElementName = argsSpecifyExplicitElementName(args);
+  const stampTrayIcon = typeof options?.stampTrayIcon === 'function'
+    ? options.stampTrayIcon
+    : cachedPolicyModule?.stampAuthoritativeTrayIconEvidence;
 
   let matchedStep = null;
   let processName = '';
+  let processId = 0;
   let title = '';
   let handle = '';
   let className = '';
+  let nativeWindowClass = '';
   let elementName = '';
+  let matchedElementMeta = null;
 
   const readStepDesktop = (step) => {
     const win = step?.desktopWindow && typeof step.desktopWindow === 'object' ? step.desktopWindow : null;
     const proc = String(win?.processName || step?.processName || '').trim();
+    const rawPid = Number(win?.processId ?? step?.processId ?? 0);
+    const pid = Number.isSafeInteger(rawPid) && rawPid > 0 ? rawPid : 0;
     const winTitle = String(win?.title || step?.windowTitle || (step?.lane === 'desktop' ? (step?.pageTitle || '') : '')).trim();
     const winHandle = String(win?.handle || step?.nativeWindowHandle || '').trim();
     const winClass = String(win?.className || win?.windowClass || step?.windowClass || step?.className || '').trim();
+    const nativeWinClass = String(win?.nativeWindowClass || step?.nativeWindowClass || '').trim();
     const isLaunchStep = shortWincuName(step?.tool || step?.action || '') === 'launch_app';
     const elName = !isLaunchStep && typeof step?.elementName === 'string' && step.elementName.trim() ? step.elementName.trim() : '';
-    return { proc, winTitle, winHandle, winClass, elName };
+    const stepElId = !isLaunchStep
+      ? String(step?.elementId || step?.args?.elementId || '').trim()
+      : '';
+    const elStructured = !isLaunchStep && step?.elementStructured === true && Boolean(stepElId);
+    const elClassName = elStructured && typeof step?.elementClassName === 'string' ? step.elementClassName.trim() : '';
+    const elAutomationId = elStructured && typeof step?.elementAutomationId === 'string' ? step.elementAutomationId.trim() : '';
+    const elControlType = elStructured && typeof step?.elementControlType === 'string' ? step.elementControlType.trim() : '';
+    return {
+      proc,
+      pid,
+      winTitle,
+      winHandle,
+      winClass,
+      nativeWinClass,
+      elName,
+      stepElId,
+      elStructured,
+      elClassName,
+      elAutomationId,
+      elControlType,
+    };
   };
 
   for (let i = steps.length - 1; i >= 0; i--) {
@@ -1495,32 +1532,69 @@ export function extractTargetWindowFromTimeline(timeline, args = {}) {
     if (!matchedStep) {
       matchedStep = step;
       processName = info.proc;
+      processId = info.pid;
       title = info.winTitle;
       handle = info.winHandle;
       className = info.winClass;
-      if (!hasExplicitElementName && info.elName) elementName = info.elName;
-      if (processName && title) break;
+      nativeWindowClass = info.nativeWinClass;
+      if (!hasExplicitElementName && info.elName) {
+        if (!requestedElementId || info.stepElId === requestedElementId) {
+          elementName = info.elName;
+          if (requestedElementId && info.elStructured) {
+            matchedElementMeta = {
+              elementId: info.stepElId,
+              className: info.elClassName,
+              automationId: info.elAutomationId,
+              controlType: info.elControlType,
+              elementName: info.elName,
+            };
+          }
+        }
+      }
+      if (processName && title && nativeWindowClass && processId) break;
       continue;
     }
 
-    // Backfill missing processName or title from an earlier step for the same window handle.
+    // Backfill missing processName/title/nativeWindowClass/processId from an earlier step for the same window handle.
     const matchedNorm = normalizeWindowHandle(handle);
     const stepNorm = normalizeWindowHandle(info.winHandle);
     if (matchedNorm && stepNorm && matchedNorm === stepNorm) {
-      if (!processName && info.proc) processName = info.proc;
-      if (!title && info.winTitle) title = info.winTitle;
-      if (!className && info.winClass) className = info.winClass;
-      if (processName && title) break;
+      const pidConflicts = Boolean(processId && info.pid && processId !== info.pid);
+      if (!pidConflicts) {
+        if (!processName && info.proc) processName = info.proc;
+        if (!processId && info.pid) processId = info.pid;
+        if (!title && info.winTitle) title = info.winTitle;
+        if (!className && info.winClass) className = info.winClass;
+        if (!nativeWindowClass && info.nativeWinClass) nativeWindowClass = info.nativeWinClass;
+      }
+      if (processName && title && nativeWindowClass && processId) break;
     }
   }
 
   if (!matchedStep) return undefined;
+  const trayEvidence = (matchedElementMeta && typeof stampTrayIcon === 'function')
+    ? stampTrayIcon({
+        structured: true,
+        elementId: matchedElementMeta.elementId,
+        hwnd: handle,
+        processId,
+        processName,
+        nativeWindowClass,
+        controlType: matchedElementMeta.controlType,
+        className: matchedElementMeta.className,
+        automationId: matchedElementMeta.automationId,
+        elementName: matchedElementMeta.elementName,
+      })
+    : null;
   return {
     ...(processName ? { processName } : {}),
+    ...(processId ? { processId } : {}),
     ...(title ? { title, windowTitle: title } : {}),
     ...(handle ? { nativeWindowHandle: handle } : {}),
     ...(className ? { className } : {}),
+    ...(nativeWindowClass ? { nativeWindowClass } : {}),
     ...(elementName ? { elementName } : {}),
+    ...(trayEvidence ? { _wcuTrayIcon: trayEvidence } : {}),
   };
 }
 

@@ -981,7 +981,11 @@ try {
           elementName: ec.item,
         };
         const res = await preExecute({ name: ec.tool, arguments: ec.args, agent }, allowNext);
-        assert.equal(res.kind, 'ask', `Explorer ${ec.tool} on ${ec.item} must NOT be bypassed under Full Access`);
+        const expectedKind = ec.tool === 'mcp__wincu__windows_computer_use_invoke' ? 'deny' : 'ask';
+        assert.equal(res.kind, expectedKind, `Explorer ${ec.tool} on ${ec.item} must NOT be bypassed under Full Access`);
+        if (expectedKind === 'deny') {
+          assert.match(res.reason, /^WCU_APPROVAL_REQUIRED:/);
+        }
         assert.equal(res.hardGate, true);
         assert.equal(res.desktopDanger?.reason, 'explorer_executable_launch');
         summary.fullAccessHardGateCases += 1;
