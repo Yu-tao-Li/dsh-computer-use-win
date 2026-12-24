@@ -8356,7 +8356,7 @@ function classifyDialogKeypressChord(keys) {
   };
 }
 
-function checkDesktopDialogPathFence(actionName, args, request = null) {
+function checkDesktopDialogPathFence(actionName, args, request = null, { dryRun = false } = {}) {
   if (actionName !== 'set_value' && actionName !== 'type_text' && actionName !== 'keypress') return;
   const modal = resolveTargetModalEntry(args, { allowActiveHighRiskFallback: true });
   if (!modal) return;
@@ -8428,7 +8428,7 @@ function checkDesktopDialogPathFence(actionName, args, request = null) {
       },
     );
   }
-  if (mode === 'save' && modal.hwndKey) {
+  if (!dryRun && mode === 'save' && modal.hwndKey) {
     const savePath = checked.realPath || checked.normalizedPath;
     const modalOwner = resolveModalOwnerContext(modal);
     const fileTypeComboText = String(
@@ -13287,6 +13287,9 @@ async function callToolInner(name, args, request) {
     && args.elementId.trim()
     && ['invoke', 'double_click', 'click', 'focus', 'set_value', 'scroll', 'drag', 'move'].includes(actionName)
   ) {
+    if (actionName === 'set_value') {
+      checkDesktopDialogPathFence(actionName, args, request, { dryRun: true });
+    }
     throw new BrowserActionError(
       'ELEMENT_STALE',
       'ELEMENT_STALE: Element belongs to a different target window or process; re-observe before acting.',

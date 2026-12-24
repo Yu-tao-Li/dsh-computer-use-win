@@ -22881,7 +22881,7 @@ function Invoke-Action {
           }
         }
         $elRes = [ordered]@{ ok = $true; element = $elInfo }
-        $elOwnerHwnd = Get-ElementWindow $el
+        $elOwnerHwnd = if (Test-Path function:Get-ElementWindow) { Get-ElementWindow $el } else { [int64]0 }
         if ($elOwnerHwnd -gt 0 -and (Test-Path function:Get-AuthoritativeRootWindowInfo)) {
           $elRootObs = Get-AuthoritativeRootWindowInfo -Hwnd $elOwnerHwnd
           if ($null -ne $elRootObs) { $elRes['windowObservation'] = $elRootObs }
