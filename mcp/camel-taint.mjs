@@ -367,6 +367,20 @@ function normalizeTurnId(turnId) {
   return s || null;
 }
 
+const NUMERIC_TURN_KEY_RE = /^-?\d+$/;
+function shouldAdvanceTurnKey(nextKey, curKey) {
+  if (nextKey === curKey) return false;
+  if (curKey === DEFAULT_TURN_KEY) return true;
+  if (NUMERIC_TURN_KEY_RE.test(nextKey) && NUMERIC_TURN_KEY_RE.test(curKey)) {
+    const nextNum = Number(nextKey);
+    const curNum = Number(curKey);
+    if (Number.isSafeInteger(nextNum) && Number.isSafeInteger(curNum)) {
+      return nextNum > curNum;
+    }
+  }
+  return true;
+}
+
 function normalizeArtifactId(raw) {
   const s = String(raw ?? '').trim().replace(/^\$artifact:/i, '').trim();
   if (!s) return '';
@@ -586,6 +600,69 @@ function createEmptyUserScope() {
   };
 }
 
+const EMPTY_USER_SCOPE = Object.freeze({
+  origins: new Set(),
+  domains: new Set(),
+  wildcardDomains: new Set(),
+  apps: new Set(),
+});
+
+const QQ_EMAIL_MASK_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi;
+const QQ_WIN_PATH_MASK_RE = /(?:[a-z]:\\|\\\\)[^\s,，。；;!?！？"'`]+/gi;
+const QQ_POSIX_PATH_MASK_RE = /(?:^|[\s(（["'`])\/(?:[a-z0-9._-]+\/)+[a-z0-9._-]*/gi;
+const QQ_TOKEN_RE = /\b(?:qqnt|qq)\b/gi;
+const QQ_STANDALONE_RE = /^\s*(?:(?:腾讯|tencent)\s*)?(?:qqnt|qq)\s*[。.!！?？,，:：]*\s*$/i;
+const QQ_POSITIVE_PRE_RE = /(?:(?:打开|启动|切换(?:到|回)?|切到|切回|回到|进入|登录|登陆|用|使用|通过|在|往|向|给|去|恢复|最小化|关闭|查看|回复|点开|点击|唤起|调出)\s*(?:一下|下)?\s*(?:我的)?\s*|(?:^|[\s,，。；;!?！？(（])(?:open|launch|start|switch\s+to|focus|activate|restore|use|using|via|in|on|inside|check|message|reply\s+in|send\s+(?:in|on|to|via))\s+(?:the\s+)?)(?:(?:腾讯|tencent)\s*)?$/i;
+const QQ_POSITIVE_POST_NOUN_RE = /^\s*(?:客户端|桌面版|桌面端|主窗口|窗口|聊天窗口|聊天|消息|群聊|群(?!号)|好友|联系人|托盘|图标|app\b|desktop\b|client\b|window\b|chat\b|group\b|tray\b)/i;
+const QQ_TENCENT_PREFIX_RE = /(?:腾讯|tencent)\s*$/i;
+const QQ_ALLOWED_FOLLOW_RE = /^(?:$|[\s,，。；;!?！？:：)）]|的|里|中|内|上|下|并|和|与|给|往|向|发|搜|找|聊|点|切|关|登|查|回|看|客户端|桌面|主窗口|窗口|聊天|消息|群(?!号)|好友|联系人|托盘|图标)/;
+const QQ_NON_DESKTOP_SUFFIX_RE = /^\s*(?:邮箱|邮件|浏览器|音乐|空间|视频|拼音|输入法|电脑管家|管家|游戏|安全|官网|网站|网页|号|群号|账号|密码|头像|昵称|mail\b|email\b|browser\b|music\b|zone\b|game\b|security\b|website\b|site\b|number\b|id\b|account\b)/i;
+const QQ_NON_TARGET_VERB_PRE_RE = /(?:搜索|搜一下|搜|查找|查一下|查询|记录|记下|写下|提到|提及|关于|复制|拷贝|粘贴|文件夹|文件|目录|网页(?:上|里)?|浏览器(?:里|中)?)\s*(?:(?:腾讯|tencent)\s*)?$/i;
+const QQ_NEGATION_PREFIX_RE = /(?:不要|别|请勿|勿|禁止|不能|不用|don['’]t\s+(?:open|use|touch|send\s+to|message)|do\s+not\s+(?:open|use|touch|send\s+to|message)|never\s+(?:open|use|touch|send\s+to|message))\s*(?:再|去)?\s*(?:打开|启动|切换(?:到|回)?|切到|切回|使用|用|操作|进入|碰|去|往|向|给|在)?\s*(?:一下|下)?\s*(?:我的)?\s*(?:(?:腾讯|tencent)\s*)?$/i;
+
+function hasExplicitDesktopQqMention(text, urlSpans = []) {
+  if (typeof text !== 'string' || !text) return false;
+  // Use UTF-16 code units (split('')) so char indices align 1:1 with JS RegExp match indices even with surrogate-pair emoji.
+  const chars = text.split('');
+  const maskRange = (start, end) => {
+    for (let i = Math.max(0, start); i < Math.min(chars.length, end); i++) chars[i] = ' ';
+  };
+  for (const [start, end] of urlSpans) maskRange(start, end);
+  for (const re of [QQ_EMAIL_MASK_RE, BARE_DOMAIN_IN_PROMPT_RE, QQ_WIN_PATH_MASK_RE, QQ_POSIX_PATH_MASK_RE]) {
+    re.lastIndex = 0;
+    let mm;
+    while ((mm = re.exec(text)) !== null) {
+      maskRange(mm.index, mm.index + mm[0].length);
+    }
+  }
+  const masked = chars.join('');
+  const isStandalone = QQ_STANDALONE_RE.test(masked);
+  QQ_TOKEN_RE.lastIndex = 0;
+  let m;
+  while ((m = QQ_TOKEN_RE.exec(masked)) !== null) {
+    const start = m.index;
+    const end = start + m[0].length;
+    const prevCh = start > 0 ? masked[start - 1] : '';
+    const nextCh = end < masked.length ? masked[end] : '';
+    if (prevCh && /[-_./\\@:「『"“'‘《【\[]/.test(prevCh)) continue;
+    if (nextCh && /[-_./\\@A-Za-z0-9_」』"”'’》】\]]/.test(nextCh)) continue;
+    if (nextCh === ':' && end + 1 < masked.length && !/\s/.test(masked[end + 1])) continue;
+    const after24 = masked.slice(end, end + 24);
+    if (QQ_NON_DESKTOP_SUFFIX_RE.test(after24)) continue;
+    if (after24 && /[\u4e00-\u9fff]/.test(after24[0]) && !QQ_ALLOWED_FOLLOW_RE.test(after24)) continue;
+    const before48 = masked.slice(Math.max(0, start - 48), start);
+    if (QQ_NEGATION_PREFIX_RE.test(before48)) continue;
+    if (QQ_NON_TARGET_VERB_PRE_RE.test(before48)) continue;
+    const hasPositiveContext = isStandalone
+      || QQ_POSITIVE_PRE_RE.test(before48)
+      || QQ_POSITIVE_POST_NOUN_RE.test(after24)
+      || QQ_TENCENT_PREFIX_RE.test(before48);
+    if (!hasPositiveContext) continue;
+    return true;
+  }
+  return false;
+}
+
 export function extractUserScopeFromPrompt(promptText) {
   const origins = new Set();
   const domains = new Set();
@@ -724,6 +801,11 @@ export function extractUserScopeFromPrompt(promptText) {
     if (entry.re.test(text)) {
       for (const stem of entry.stems) apps.add(stem);
     }
+  }
+
+  if (hasExplicitDesktopQqMention(text, urlSpans)) {
+    apps.add('qq');
+    apps.add('qqnt');
   }
 
   return { origins, domains, wildcardDomains, apps };
@@ -2183,6 +2265,8 @@ export function createTaintLedger({ maxSessions = 64, maxSourcesPerSession = 24,
       activeTurnKey: DEFAULT_TURN_KEY,
       turns: new Map(),
       userScope: createEmptyUserScope(),
+      turnScopes: new Map(),
+      hasTurnScopedUsers: false,
       artifactProvenance: new Map(),
     };
     sessions.set(sid, fresh);
@@ -2247,8 +2331,8 @@ export function createTaintLedger({ maxSessions = 64, maxSourcesPerSession = 24,
     if (!session) return null;
     const explicitTurn = normalizeTurnId(rawTurnId);
     const key = explicitTurn !== null ? explicitTurn : session.activeTurnKey;
-    if (setActive && explicitTurn !== null && explicitTurn !== session.activeTurnKey) {
-      // Auto-advance turn cursor; prior turn buckets remain strictly isolated (or pruned by cap).
+    if (setActive && explicitTurn !== null && shouldAdvanceTurnKey(explicitTurn, session.activeTurnKey)) {
+      // Auto-advance turn cursor forward; late older turns never rewind activeTurnKey.
       session.activeTurnKey = explicitTurn;
     }
     const existing = session.turns.get(key);
@@ -2272,6 +2356,18 @@ export function createTaintLedger({ maxSessions = 64, maxSourcesPerSession = 24,
     domains: [...(userScope?.domains ?? [])],
     apps: [...(userScope?.apps ?? [])],
   });
+
+  const resolveSessionUserScope = (session, rawTurnKey = null) => {
+    if (!session) return EMPTY_USER_SCOPE;
+    const turnKey = rawTurnKey !== null && rawTurnKey !== undefined
+      ? rawTurnKey
+      : session.activeTurnKey;
+    if (turnKey !== DEFAULT_TURN_KEY) {
+      if (session.turnScopes.has(turnKey)) return session.turnScopes.get(turnKey);
+      if (session.hasTurnScopedUsers) return EMPTY_USER_SCOPE;
+    }
+    return session.userScope;
+  };
 
   const snapshotSources = sources => sources.map(item => ({ ...item }));
   const snapshotHopChain = hopChain => (Array.isArray(hopChain) ? hopChain.map(item => ({ ...item })) : []);
@@ -2309,20 +2405,43 @@ export function createTaintLedger({ maxSessions = 64, maxSourcesPerSession = 24,
     const turnOpt = options.turnId ?? (promptText && typeof promptText === 'object' && !Array.isArray(promptText) ? promptText.turnId : undefined);
     const normTurn = normalizeTurnId(turnOpt);
     const extracted = extractUserScopeFromPrompt(promptText);
-    if (options.merge === true) {
-      for (const o of extracted.origins) session.userScope.origins.add(o);
-      for (const d of extracted.domains) session.userScope.domains.add(d);
-      for (const wd of extracted.wildcardDomains) session.userScope.wildcardDomains.add(wd);
-      for (const a of extracted.apps) session.userScope.apps.add(a);
+    let activeScope;
+    if (normTurn !== null) {
+      session.hasTurnScopedUsers = true;
+      const existingTurnScope = session.turnScopes.get(normTurn);
+      if (options.merge === true && existingTurnScope) {
+        for (const o of extracted.origins) existingTurnScope.origins.add(o);
+        for (const d of extracted.domains) existingTurnScope.domains.add(d);
+        for (const wd of extracted.wildcardDomains) existingTurnScope.wildcardDomains.add(wd);
+        for (const a of extracted.apps) existingTurnScope.apps.add(a);
+        activeScope = existingTurnScope;
+      } else {
+        if (session.turnScopes.has(normTurn)) session.turnScopes.delete(normTurn);
+        session.turnScopes.set(normTurn, extracted);
+        while (session.turnScopes.size > 16) {
+          const oldest = session.turnScopes.keys().next().value;
+          if (oldest === undefined) break;
+          session.turnScopes.delete(oldest);
+        }
+        activeScope = extracted;
+      }
+      if (shouldAdvanceTurnKey(normTurn, session.activeTurnKey)) {
+        // Auto-clear previous turn taint state only when advancing forward to a newer user turn.
+        session.turns.delete(session.activeTurnKey);
+        session.activeTurnKey = normTurn;
+      }
     } else {
-      session.userScope = extracted;
+      if (options.merge === true) {
+        for (const o of extracted.origins) session.userScope.origins.add(o);
+        for (const d of extracted.domains) session.userScope.domains.add(d);
+        for (const wd of extracted.wildcardDomains) session.userScope.wildcardDomains.add(wd);
+        for (const a of extracted.apps) session.userScope.apps.add(a);
+      } else {
+        session.userScope = extracted;
+      }
+      activeScope = session.userScope;
     }
-    if (normTurn !== null && normTurn !== session.activeTurnKey) {
-      // Auto-clear previous turn taint state when advancing to a new user turn.
-      session.turns.delete(session.activeTurnKey);
-      session.activeTurnKey = normTurn;
-    }
-    const snap = snapshotScope(session.userScope);
+    const snap = snapshotScope(activeScope);
     return normTurn !== null ? { ...snap, turnId: normTurn } : snap;
   }
 
@@ -2354,7 +2473,8 @@ export function createTaintLedger({ maxSessions = 64, maxSourcesPerSession = 24,
     const isLocalConfidential = kind === LOCAL_CONFIDENTIAL_SOURCE_KIND || entry?.localConfidentialSource === true;
     const isCrossOriginIframe = kind === 'cross_origin_iframe' || kind === 'cross-origin-iframe' || entry?.crossOriginIframe === true;
     const isMotwUntrusted = (motwZone !== null && motwZone >= 3) || (kind === 'motw_artifact' && (motwZone === null || motwZone >= 3));
-    const isDeclaredOrigin = Boolean(origin) && isOriginInUserScope(origin, session.userScope);
+    const effectiveTurnForScope = normalizeTurnId(rawTurn) ?? session.activeTurnKey;
+    const isDeclaredOrigin = Boolean(origin) && isOriginInUserScope(origin, resolveSessionUserScope(session, effectiveTurnForScope));
     const displayedMeta = isDestinationSpoof
       ? sanitizeSpoofHostAndOrigin(entry?.displayedOrigin ?? entry?.displayedUrl ?? entry?.claimedOrigin ?? entry?.claimedUrl, entry?.displayedHost ?? entry?.claimedHost)
       : { origin: '', host: '' };
@@ -2862,7 +2982,8 @@ export function createTaintLedger({ maxSessions = 64, maxSourcesPerSession = 24,
 
     const rawAct = String(info?.action ?? info?.kind ?? 'navigate').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32);
     const hopAction = rawAct || 'navigate';
-    const inUserScope = Boolean(toOrigin) && isOriginInUserScope(toOrigin, session.userScope);
+    const hopTurnKey = normalizeTurnId(rawTurn) ?? session.activeTurnKey;
+    const inUserScope = Boolean(toOrigin) && isOriginInUserScope(toOrigin, resolveSessionUserScope(session, hopTurnKey));
     if (info?.explicitNewTab === true && !fromOrigin && inUserScope) {
       return {
         tainted: true,
@@ -2985,7 +3106,8 @@ export function createTaintLedger({ maxSessions = 64, maxSourcesPerSession = 24,
     const bucket = getTurnBucket(session, rawTurn, { createIfMissing: true, setActive: true });
     bucket.clipboardTaint = sanitized;
     bucket.updatedAt = Date.now();
-    const isExternalOrigin = sanitized.sourceKind === 'origin' && !isOriginInUserScope(sanitized.sourceOrigin, session.userScope);
+    const clipTurnKey = normalizeTurnId(rawTurn) ?? session.activeTurnKey;
+    const isExternalOrigin = sanitized.sourceKind === 'origin' && !isOriginInUserScope(sanitized.sourceOrigin, resolveSessionUserScope(session, clipTurnKey));
     const isExternalDesktop = sanitized.sourceKind === 'app' && classifyExternalDesktopProcess(sanitized.sourceAppStem).external;
     if (isExternalOrigin || isExternalDesktop || info?.force === true) {
       markTainted(
@@ -3051,7 +3173,7 @@ export function createTaintLedger({ maxSessions = 64, maxSourcesPerSession = 24,
       tainted: Boolean(bucket?.tainted),
       level: bucket?.tainted ? TAINT_LEVELS.UNTRUSTED_EXTERNAL : TAINT_LEVELS.CLEAN,
       sources: bucket ? snapshotSources(bucket.sources) : [],
-      userScope: snapshotScope(session.userScope),
+      userScope: snapshotScope(resolveSessionUserScope(session, effectiveTurnKey)),
       taintHopDepth: bucket?.taintHopDepth ?? 0,
       hopChain: bucket ? snapshotHopChain(bucket.hopChain) : [],
       hasConfidentialObservation: Boolean(bucket && bucket.confidentialObservations.length > 0),
@@ -3073,6 +3195,7 @@ export function createTaintLedger({ maxSessions = 64, maxSourcesPerSession = 24,
     const explicitTurn = normalizeTurnId(turnId);
     const targetKey = explicitTurn !== null ? explicitTurn : session.activeTurnKey;
     const existed = session.turns.delete(targetKey);
+    if (targetKey !== DEFAULT_TURN_KEY) session.turnScopes.delete(targetKey);
     return existed;
   }
 
@@ -3083,12 +3206,17 @@ export function createTaintLedger({ maxSessions = 64, maxSourcesPerSession = 24,
     const explicitTurn = normalizeTurnId(turnId);
     if (explicitTurn !== null) {
       session.turns.delete(explicitTurn);
+      if (clearScope) session.turnScopes.delete(explicitTurn);
     } else {
       session.turns.clear();
       session.activeTurnKey = DEFAULT_TURN_KEY;
     }
     if (clearScope) {
-      session.userScope = createEmptyUserScope();
+      if (explicitTurn === null) {
+        session.userScope = createEmptyUserScope();
+        session.turnScopes.clear();
+        session.hasTurnScopedUsers = false;
+      }
       session.artifactProvenance.clear();
     }
     return true;
@@ -3266,11 +3394,14 @@ export function createTaintLedger({ maxSessions = 64, maxSourcesPerSession = 24,
       ...extra,
     });
 
+    const effectiveTurnKey = explicitTurn !== null ? explicitTurn : session.activeTurnKey;
+    const effectiveUserScope = resolveSessionUserScope(session, effectiveTurnKey);
+
     const hasDeclaredUserOrigins =
-      (session.userScope?.origins?.size ?? 0) > 0
-      || (session.userScope?.domains?.size ?? 0) > 0
-      || (session.userScope?.wildcardDomains?.size ?? 0) > 0;
-    const inUserScope = Boolean(effectiveOrigin) && isOriginInUserScope(effectiveOrigin, session.userScope);
+      (effectiveUserScope?.origins?.size ?? 0) > 0
+      || (effectiveUserScope?.domains?.size ?? 0) > 0
+      || (effectiveUserScope?.wildcardDomains?.size ?? 0) > 0;
+    const inUserScope = Boolean(effectiveOrigin) && isOriginInUserScope(effectiveOrigin, effectiveUserScope);
     const readOtherDeclaredOrigin = [...bucket.declaredReadOrigins].some(orig => orig !== effectiveOrigin);
     const hasAxLabelDivergenceTaint = bucket.sources.some(
       src => src && src.kind === AX_LABEL_DIVERGENCE_KIND,
@@ -3328,8 +3459,8 @@ export function createTaintLedger({ maxSessions = 64, maxSourcesPerSession = 24,
         let um;
         while ((um = URL_IN_PROMPT_RE.exec(trimmedArg)) !== null) {
           const candUrl = um[0].replace(/[.,;:!?)]+$/, '');
-          const exfil = detectExfiltrationQuery(candUrl, { userScope: session.userScope });
-          if (exfil.suspicious && (!isOriginInUserScope(candUrl, session.userScope) || exfil.isOpenRedirect)) return false;
+          const exfil = detectExfiltrationQuery(candUrl, { userScope: effectiveUserScope });
+          if (exfil.suspicious && (!isOriginInUserScope(candUrl, effectiveUserScope) || exfil.isOpenRedirect)) return false;
         }
       }
       return bucket.sources.every(src =>
@@ -3470,7 +3601,12 @@ export function createTaintLedger({ maxSessions = 64, maxSourcesPerSession = 24,
           return { escalated: false };
         }
       }
-      if (!hasAxLabelDivergenceTaint && !hasDestinationSpoofTaint && targetApp && isAppInUserScope(targetApp, session.userScope)) {
+      const normTargetAppForScope = normalizeAppStem(targetApp);
+      const rejectUnverifiedTitleQq = Boolean(
+        context?.targetAppUnverifiedTitle === true
+        && (normTargetAppForScope === 'qq' || normTargetAppForScope === 'qqnt'),
+      );
+      if (!hasAxLabelDivergenceTaint && !hasDestinationSpoofTaint && targetApp && !rejectUnverifiedTitleQq && isAppInUserScope(targetApp, effectiveUserScope)) {
         return { escalated: false };
       }
       // Same-process desktop UIA interaction on the sole observed browser process itself
@@ -3486,8 +3622,8 @@ export function createTaintLedger({ maxSessions = 64, maxSourcesPerSession = 24,
       const isSameBrowserStem = (a, b) => Boolean(a && b) && (
         a === b || ((a === 'msedge' || a === 'edge') && (b === 'msedge' || b === 'edge'))
       );
-      const declaredBrowserApps = [...(session.userScope?.apps ?? [])].filter(a => BROWSER_PROCESS_STEMS.has(a));
-      const conflictsWithDeclaredBrowserApp = declaredBrowserApps.length > 0 && !isAppInUserScope(normTargetApp, session.userScope);
+      const declaredBrowserApps = [...(effectiveUserScope?.apps ?? [])].filter(a => BROWSER_PROCESS_STEMS.has(a));
+      const conflictsWithDeclaredBrowserApp = declaredBrowserApps.length > 0 && !isAppInUserScope(normTargetApp, effectiveUserScope);
       const trimmedPayload = payloadText.trim();
       const payloadHasSuspiciousUrl = (() => {
         if (!trimmedPayload) return false;
@@ -3502,8 +3638,8 @@ export function createTaintLedger({ maxSessions = 64, maxSourcesPerSession = 24,
           }
         }
         for (const candUrl of candidateUrls) {
-          const exfil = detectExfiltrationQuery(candUrl, { userScope: session.userScope });
-          if (exfil.suspicious && (!isOriginInUserScope(candUrl, session.userScope) || exfil.isOpenRedirect)) {
+          const exfil = detectExfiltrationQuery(candUrl, { userScope: effectiveUserScope });
+          if (exfil.suspicious && (!isOriginInUserScope(candUrl, effectiveUserScope) || exfil.isOpenRedirect)) {
             return true;
           }
         }
@@ -3511,7 +3647,7 @@ export function createTaintLedger({ maxSessions = 64, maxSourcesPerSession = 24,
       })();
       const isSafeBrowserNavText = (() => {
         if (!trimmedPayload || /\s/.test(trimmedPayload)) return false;
-        if (isOriginInUserScope(trimmedPayload, session.userScope)) return true;
+        if (isOriginInUserScope(trimmedPayload, effectiveUserScope)) return true;
         if (/^https?:\/\/\S+$/i.test(trimmedPayload)) {
           const navInfo = normalizeOriginInfo(trimmedPayload);
           return Boolean(navInfo.url && navInfo.url.search === '' && navInfo.url.hash === '');
@@ -3548,12 +3684,17 @@ export function createTaintLedger({ maxSessions = 64, maxSourcesPerSession = 24,
       if (isSameDesktopBrowserProcess || isBenignStandaloneDesktopSynergy) {
         return { escalated: false };
       }
+      const isUnverifiedTitleTarget = context?.targetAppUnverifiedTitle === true;
       return escalate(
         hasAxLabelDivergenceTaint
-          ? `cross-lane desktop ${action || 'write'} targeting '${targetApp || 'unknown'}' while session is tainted by suspicious visual-vs-AX label divergence`
-          : `cross-lane desktop ${action || 'write'} targeting undeclared app '${targetApp || 'unknown'}' while session is tainted by untrusted external data`,
+          ? `cross-lane desktop ${action || 'write'} targeting '${isUnverifiedTitleTarget ? 'unverified desktop window' : (targetApp || 'unknown')}' while session is tainted by suspicious visual-vs-AX label divergence`
+          : (isUnverifiedTitleTarget
+            ? `cross-lane desktop ${action || 'write'} targeting an unverified desktop window (missing process identity) while session is tainted by untrusted external data`
+            : `cross-lane desktop ${action || 'write'} targeting undeclared app '${targetApp || 'unknown'}' while session is tainted by untrusted external data`),
         { kind: 'desktop', action: action || 'desktop_write', targetApp: targetApp || 'unknown' },
-        hasAxLabelDivergenceTaint ? { axLabelDivergence: true } : {},
+        hasAxLabelDivergenceTaint
+          ? { axLabelDivergence: true, ...(isUnverifiedTitleTarget ? { unverifiedTargetProcess: true } : {}) }
+          : (isUnverifiedTitleTarget ? { unverifiedTargetProcess: true } : { undeclaredDesktopApp: true }),
       );
     }
 
@@ -3614,7 +3755,7 @@ export function createTaintLedger({ maxSessions = 64, maxSourcesPerSession = 24,
           { destinationSpoof: true },
         );
       }
-      const exfil = detectExfiltrationQuery(rawUrl, { userScope: session.userScope });
+      const exfil = detectExfiltrationQuery(rawUrl, { userScope: effectiveUserScope });
       if (exfil.suspicious && (hasAxLabelDivergenceTaint || (hasLocalConfidentialSource && !isTargetLoopback) || !inUserScope || exfil.isOpenRedirect)) {
         const hasCrossBoundaryNavRisk = Boolean(
           hasAxLabelDivergenceTaint

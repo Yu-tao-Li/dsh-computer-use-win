@@ -5770,7 +5770,11 @@ export function createHostTaintBridge({
     if (!sid) return null;
     const turnId = Number.isInteger(turn) && turn >= 1 ? turn : undefined;
     const prevTurn = sessionTurns.get(sid);
-    if (turnId !== undefined && prevTurn !== undefined && prevTurn !== turnId) {
+    if (turnId !== undefined && prevTurn !== undefined && turnId < prevTurn) {
+      // Late older turn must never clear a newer turn's taint or rewind persisted taint-scope.json.
+      return null;
+    }
+    if (turnId !== undefined && prevTurn !== undefined && turnId > prevTurn) {
       if (typeof ledger.clearTurn === 'function') ledger.clearTurn(sid, prevTurn);
       else ledger.clearTaint?.(sid, { clearScope: false, turnId: prevTurn });
     }
@@ -5788,6 +5792,17 @@ export function createHostTaintBridge({
       }, 32);
       persistScopes();
       return scope;
+    }
+    if (turnId !== undefined && prevTurn !== undefined && prevTurn !== turnId) {
+      const emptyScope = ledger.setUserScope(sid, { origins: [], domains: [], apps: [] }, { turnId });
+      rememberBounded(persistedScopes, sid, {
+        origins: [],
+        domains: [],
+        apps: [],
+        turnId,
+      }, 32);
+      persistScopes();
+      return emptyScope;
     }
     return null;
   };

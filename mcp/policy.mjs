@@ -4233,8 +4233,10 @@ export function evaluateTaintGate(nameOrOpts, argsArg = {}, ctxArg = {}) {
       'click', 'double_click', 'invoke', 'set_value', 'type_text', 'keypress', 'drag',
       'bridge_wait_dialog', 'close_window', 'move_window', 'backtrack',
     ].includes(action);
-    const appHint = taintContext.targetApp
-      ?? (extractProcessStem(targetWindow, safeArgs) || extractWindowTitleText(targetWindow, safeArgs));
+    const verifiedProcStem = extractProcessStem(targetWindow, safeArgs);
+    const fallbackTitleHint = extractWindowTitleText(targetWindow, safeArgs);
+    const appHint = taintContext.targetApp ?? (verifiedProcStem || fallbackTitleHint);
+    const targetAppUnverifiedTitle = !taintContext.targetApp && !verifiedProcStem && Boolean(fallbackTitleHint);
     const desktopPayloadText = action === 'set_value'
       ? String(safeArgs.value ?? '')
       : (action === 'type_text'
@@ -4246,6 +4248,7 @@ export function evaluateTaintGate(nameOrOpts, argsArg = {}, ctxArg = {}) {
       action,
       isDesktopWrite: taintContext.isDesktopWrite ?? isDesktopMutating,
       targetApp: appHint,
+      ...(targetAppUnverifiedTitle ? { targetAppUnverifiedTitle: true } : {}),
       ...(targetWindow ? { targetWindow } : {}),
       ...(desktopTargetLabel ? { targetLabel: desktopTargetLabel } : {}),
       ...pasteFields,
@@ -4277,7 +4280,8 @@ export function evaluateTaintGate(nameOrOpts, argsArg = {}, ctxArg = {}) {
         && src.origin
         && wfScope.origins.has(httpOriginOf(src.origin))
       );
-      if (allOwn && normApp && wfScope.apps.has(normApp)) {
+      const rejectUnverifiedTitleQqWf = targetAppUnverifiedTitle && (normApp === 'qq' || normApp === 'qqnt');
+      if (allOwn && normApp && !rejectUnverifiedTitleQqWf && wfScope.apps.has(normApp)) {
         return { kind: 'allow', escalated: false };
       }
     }
@@ -5709,7 +5713,12 @@ export function assertOperation(name, args, {env = process.env, approved = false
       : (top.taintEscalation?.escalated ? [top.taintEscalation] : []);
     if (allTopTaints.length && !approved) {
       const allGranted = allTopTaints.every(esc => isTaintEscalationGranted(esc, grants, { sessionId, turnId: resolvedTurnId }));
-      if (!allGranted) throw Error(top.reason);
+      if (!allGranted) {
+        const err = Error(top.reason);
+        if (allTopTaints.some(esc => esc?.undeclaredDesktopApp === true)) err.undeclaredDesktopApp = true;
+        if (allTopTaints.some(esc => esc?.unverifiedTargetProcess === true)) err.unverifiedTargetProcess = true;
+        throw err;
+      }
     }
     if (top.trajectoryBlastRadius === true && !approved && !isTrajectoryBlastRadiusGranted(top, grants, { sessionId, turnId: resolvedTurnId })) {
       throw Error(top.reason);
@@ -5817,7 +5826,10 @@ export function assertOperation(name, args, {env = process.env, approved = false
   if (decision.kind === 'deny') throw Error(decision.reason);
   if (decision.kind === 'ask' && !approved) {
     if (decision.taintEscalation?.escalated && !isTaintEscalationGranted(decision.taintEscalation, grants, { sessionId, turnId: resolvedTurnId })) {
-      throw Error(decision.reason);
+      const err = Error(decision.reason);
+      if (decision.taintEscalation.undeclaredDesktopApp === true) err.undeclaredDesktopApp = true;
+      if (decision.taintEscalation.unverifiedTargetProcess === true) err.unverifiedTargetProcess = true;
+      throw err;
     }
     if (decision.trajectoryBlastRadius === true && !isTrajectoryBlastRadiusGranted(decision, grants, { sessionId, turnId: resolvedTurnId })) {
       throw Error(decision.reason);
@@ -6315,6 +6327,13 @@ function neverPolicyExplorerInvokeDenialMessage(locale) {
   return 'WCU_APPROVAL_REQUIRED: The current permission mode does not show approval prompts, so this confirmation-gated Explorer invoke was blocked and not executed. Perform it manually (for example, restore from the system tray), or verify the source and switch to an interactive approval mode before retrying.';
 }
 
+function neverPolicyDesktopTaintDenialMessage(locale) {
+  if (/^zh\b/i.test(String(locale ?? ''))) {
+    return 'WCU_TAINT_ESCALATION_APPROVAL: 本次桌面操作需要确认，尚未执行。当前会话已关闭审批提示，不会弹出审批卡片；请在新消息中明确指定目标应用和操作，或在允许询问的模式下重试，也可以手动完成该步（请勿自动重试）。';
+  }
+  return 'WCU_TAINT_ESCALATION_APPROVAL: This desktop action requires confirmation and was not executed. Approval prompts are disabled in the current session, so no approval dialog was shown. Name the target app and action explicitly in a new message, switch to an approval-prompting mode before retrying, or complete this step manually. Do not retry automatically.';
+}
+
 function hasCallerSpoofedInternalKeys(args) {
   if (!args || typeof args !== 'object') return false;
   if (
@@ -6459,7 +6478,10 @@ export function installHostPolicy(ctx, runtime) {
     const scope = wincuSessionScope(sessionState);
     if (scope) sessionScoped.set(exec, scope);
     const downstream = await next();
-    if (decision.kind !== 'ask' || downstream.kind !== 'allow') return downstream;
+    if (decision.kind !== 'ask' || downstream.kind !== 'allow') {
+      if (downstream.kind === 'deny') gated.delete(exec);
+      return downstream;
+    }
     // The grant is still minted in tools/execute, bound to these arguments.
     const canSkip = (
       !prepared.isWorkflowGate
@@ -6487,6 +6509,28 @@ export function installHostPolicy(ctx, runtime) {
       return verdict('deny', neverMsg, neverMsg, {
         hardGate: true,
         desktopDanger: decision.desktopDanger,
+      });
+    }
+    if (
+      !isBrowserCall(args)
+      && !isBrowserElementId(args?.fromElementId)
+      && !isBrowserElementId(args?.toElementId)
+      && prepared.hardGate === true
+      && decision.code === TAINT_ESCALATION_CODE
+      && decision.taintEscalation?.undeclaredDesktopApp === true
+      && decision.taintEscalation?.pastejacking !== true
+      && decision.taintEscalation?.localConfidentialSource !== true
+      && decision.taintEscalation?.destinationSpoof !== true
+      && decision.taintEscalation?.axLabelDivergence !== true
+      && !(Array.isArray(decision.pendingSafetyChecks) && decision.pendingSafetyChecks.length > 0)
+      && readHostEffectiveApprovalPolicy(ctx, exec) === 'never'
+    ) {
+      gated.delete(exec);
+      const neverMsg = neverPolicyDesktopTaintDenialMessage(attemptEnv.WCU_LOCALE);
+      return verdict('deny', neverMsg, neverMsg, {
+        code: TAINT_ESCALATION_CODE,
+        hardGate: true,
+        taintEscalation: decision.taintEscalation,
       });
     }
     return decision;
