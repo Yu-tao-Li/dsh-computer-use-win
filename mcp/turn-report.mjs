@@ -331,8 +331,8 @@ const REPORT_ERROR_HINTS = Object.freeze({
   },
   WCU_TAINT_ESCALATION_APPROVAL: {
     tag: 'approval_required',
-    zh: '检测到跨源网页数据流入敏感写入操作，已拦截并等待人工确认。',
-    en: 'Cross-origin page data reached a sensitive write action; explicit user approval is required.',
+    zh: '检测到外部网页或应用内容影响敏感写入操作，本次操作未执行，需要明确确认后继续。',
+    en: 'External web or app content reached a sensitive write action; it was not executed and requires explicit confirmation.',
   },
   BACKTRACK_IRREVERSIBLE_BARRIER: {
     tag: 'safety_barrier',

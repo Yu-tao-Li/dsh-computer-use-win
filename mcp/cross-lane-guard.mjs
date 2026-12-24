@@ -196,6 +196,12 @@ function defaultPreDispatchRecovery(errorCode) {
       suggestedAction: 'human_handoff_required',
     };
   }
+  if (code === 'WCU_TAINT_ESCALATION_APPROVAL') {
+    return {
+      retryable: false,
+      suggestedAction: 'request_user_approval_before_retry',
+    };
+  }
   if (code === 'BROWSER_OS_DIALOG_OPEN') {
     return {
       retryable: false,

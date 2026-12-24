@@ -3298,7 +3298,8 @@ let camelTaintLedgerInstance = createTaintLedger();
 // Authoritative M7-B Trajectory Invariant Ledger (tracks delete bursts, multi-origin writes,
 // and ambiguous directory script execution across turns).
 let trajectoryInvariantLedger = createTrajectoryInvariantLedger();
-const taintTurnBySession = new Map(); // sessionId -> turnId
+const taintTurnBySession = new Map(); // sessionId -> highest observed turnId
+const appliedExternalScopeTurnBySession = new Map(); // sessionId -> highest applied external taint-scope turnId
 
 // Epoch and scope files are small. Equal-size updates can share a timestamp
 // on Windows, so check the current contents before using session state.
@@ -3692,8 +3693,14 @@ function resolveTaintTurnId(request) {
 function syncTaintTurnBoundary(sessionId, turnId) {
   const sid = String(sessionId || 'default').trim() || 'default';
   if (turnId === null || turnId === undefined) return;
+  const numTurn = Number(turnId);
+  if (!Number.isInteger(numTurn) || numTurn < 0) return;
   const prevTurn = taintTurnBySession.get(sid);
-  if (prevTurn !== undefined && prevTurn !== turnId) {
+  if (prevTurn !== undefined && numTurn < prevTurn) {
+    // Late request from an older turn must never rewind or clear a newer turn's ledger state.
+    return;
+  }
+  if (prevTurn !== undefined && numTurn > prevTurn) {
     try {
       if (typeof camelTaintLedgerInstance.clearTurn === 'function') {
         camelTaintLedgerInstance.clearTurn(sid, prevTurn);
@@ -3705,11 +3712,12 @@ function syncTaintTurnBoundary(sessionId, turnId) {
       trajectoryInvariantLedger?.clearTurn?.(sid, prevTurn);
     } catch {}
   }
-  setBoundedMap(taintTurnBySession, sid, turnId, 128);
+  setBoundedMap(taintTurnBySession, sid, numTurn, 128);
 }
 
-function syncExternalTaintUserScope(sessionId) {
+function syncExternalTaintUserScope(sessionId, requestTurnId = null) {
   const sid = String(sessionId || 'default').trim() || 'default';
+  const reqTurn = Number.isInteger(requestTurnId) && requestTurnId >= 1 ? requestTurnId : null;
   const envScope = process.env.WCU_TAINT_USER_SCOPE;
   if (typeof envScope === 'string' && envScope.trim()) {
     try { camelTaintLedgerInstance.setUserScope?.(sid, envScope.trim()); } catch {}
@@ -3722,23 +3730,44 @@ function syncExternalTaintUserScope(sessionId) {
     const map = readControlJson(scopeFile);
     if (map && typeof map === 'object') {
       const sessionsMap = map.sessions && typeof map.sessions === 'object' ? map.sessions : map;
-      const entry = sessionsMap[sid] ?? sessionsMap.default ?? null;
-      if (typeof entry === 'string' && entry.trim()) {
-        camelTaintLedgerInstance.setUserScope?.(sid, entry.trim());
+      const entry = Object.hasOwn(sessionsMap, sid)
+        ? sessionsMap[sid]
+        : (reqTurn === null ? (sessionsMap.default ?? null) : null);
+      if (typeof entry === 'string') {
+        if (entry.trim()) {
+          camelTaintLedgerInstance.setUserScope?.(sid, entry.trim(), reqTurn !== null ? { turnId: reqTurn } : undefined);
+        }
       } else if (entry && typeof entry === 'object') {
-        const scopeOpts = Number.isInteger(entry.turnId) ? { turnId: entry.turnId } : undefined;
-        if (typeof entry.prompt === 'string' && entry.prompt.trim()) {
-          camelTaintLedgerInstance.setUserScope?.(sid, entry.prompt.trim(), scopeOpts);
-        } else if (
-          (Array.isArray(entry.origins) && entry.origins.length)
-          || (Array.isArray(entry.domains) && entry.domains.length)
-          || (Array.isArray(entry.apps) && entry.apps.length)
-        ) {
+        const entryTurn = Number.isInteger(entry.turnId) && entry.turnId >= 1 ? entry.turnId : null;
+        if (reqTurn !== null && entryTurn !== null && entryTurn !== reqTurn) {
+          // Never grant a stale or future turn's scope to this request, and never pass a
+          // mismatched turnId to setUserScope (which would mutate another turn's state).
+          return;
+        }
+        const highestTurn = taintTurnBySession.get(sid);
+        if (reqTurn !== null && highestTurn !== undefined && reqTurn < highestTurn) {
+          // Late request from an older turn must not overwrite a newer turn's ledger.
+          return;
+        }
+        const prevAppliedTurn = appliedExternalScopeTurnBySession.get(sid);
+        if (reqTurn === null && entryTurn !== null && prevAppliedTurn !== undefined && entryTurn < prevAppliedTurn) {
+          return;
+        }
+        const effectiveScopeTurn = reqTurn !== null ? reqTurn : entryTurn;
+        const scopeOpts = effectiveScopeTurn !== null ? { turnId: effectiveScopeTurn } : undefined;
+        const hasExplicitScopeArrays = Array.isArray(entry.origins) || Array.isArray(entry.domains) || Array.isArray(entry.apps);
+        if (typeof entry.prompt === 'string') {
+          if (entry.prompt.trim() || effectiveScopeTurn !== null) {
+            camelTaintLedgerInstance.setUserScope?.(sid, entry.prompt.trim(), scopeOpts);
+            if (effectiveScopeTurn !== null) setBoundedMap(appliedExternalScopeTurnBySession, sid, effectiveScopeTurn, 128);
+          }
+        } else if (hasExplicitScopeArrays) {
           camelTaintLedgerInstance.setUserScope?.(sid, {
             origins: Array.isArray(entry.origins) ? entry.origins : [],
             domains: Array.isArray(entry.domains) ? entry.domains : [],
             apps: Array.isArray(entry.apps) ? entry.apps : [],
           }, scopeOpts);
+          if (effectiveScopeTurn !== null) setBoundedMap(appliedExternalScopeTurnBySession, sid, effectiveScopeTurn, 128);
         }
       }
     }
@@ -3787,7 +3816,7 @@ function markOptionalTaint(sessionId, payload) {
     if (payload.turnId !== undefined && payload.turnId !== null) {
       syncTaintTurnBoundary(sid, payload.turnId);
     }
-    syncExternalTaintUserScope(sid);
+    syncExternalTaintUserScope(sid, payload.turnId ?? null);
     camelTaintLedgerInstance?.markTainted?.(sid, payload);
   } catch {}
 }
@@ -3798,7 +3827,7 @@ function checkOptionalTaintEscalation(sessionId, payload) {
     if (payload?.turnId !== undefined && payload?.turnId !== null) {
       syncTaintTurnBoundary(sid, payload.turnId);
     }
-    syncExternalTaintUserScope(sid);
+    syncExternalTaintUserScope(sid, payload?.turnId ?? null);
     if (typeof camelTaintLedgerInstance?.checkEscalation !== 'function') return null;
     return camelTaintLedgerInstance.checkEscalation(sid, payload);
   } catch {
@@ -3869,12 +3898,35 @@ function isWithinSharedSignInAllowlistTaintScope(liveTab, targetUrl, taintState)
   );
 }
 
+function formatDesktopTaintEscalationGuidance({
+  unverifiedTargetProcess = false,
+  undeclaredDesktopApp = false,
+  hasHigherRisk = false,
+} = {}) {
+  if (unverifiedTargetProcess && !hasHigherRisk) {
+    return {
+      recoveryHint: 'Target window process unverified; action not executed. Re-observe windows or complete manually. Do not auto-retry.',
+      detailSuffix: 'Target window process identity could not be verified, so this action was not executed. Re-observe the window (for example, via list_windows) or complete this step manually. Do not retry automatically.',
+    };
+  }
+  if (undeclaredDesktopApp && !hasHigherRisk) {
+    return {
+      recoveryHint: 'Confirmation required; action not executed. Name the target app in a new message, enable prompts, or act manually. Do not auto-retry.',
+      detailSuffix: 'Confirmation is required and this action was not executed. Name the target app and action explicitly in a new message, switch to an approval-prompting mode if confirmation is still needed, or complete this step manually. Do not retry automatically.',
+    };
+  }
+  return {
+    recoveryHint: 'Confirmation required; action not executed. Switch to an approval-prompting mode or complete this step manually. Do not auto-retry.',
+    detailSuffix: 'Confirmation is required and this action was not executed. Switch to an approval-prompting mode or complete this step manually. Do not retry automatically.',
+  };
+}
+
 function enforceTaintGateBeforeDispatch(action, args = {}, request = null, overrides = {}) {
   if (request?.approvalGrants?.taintApproved === true) return;
   const sid = String(overrides.sessionId ?? resolveActiveSessionId(request) ?? 'default').trim() || 'default';
   const turnId = overrides.turnId !== undefined ? overrides.turnId : resolveTaintTurnId(request);
   syncTaintTurnBoundary(sid, turnId);
-  syncExternalTaintUserScope(sid);
+  syncExternalTaintUserScope(sid, turnId);
   const state = camelTaintLedgerInstance?.getTaintState?.(sid, { turnId });
 
   const isBrowser = overrides.isBrowser !== undefined ? overrides.isBrowser : isBrowserCall(args);
@@ -3899,7 +3951,14 @@ function enforceTaintGateBeforeDispatch(action, args = {}, request = null, overr
     : (!isBrowser && ['launch_app', 'click', 'double_click', 'invoke', 'set_value', 'type_text', 'keypress', 'drag', 'close_window'].includes(action));
   const isWrite = overrides.isWrite ?? (isBrowser ? BROWSER_WRITE_ACTIONS.has(action) && !isNav : isDesktopWrite);
   const targetWindow = overrides.targetWindow ?? (!isBrowser ? resolveKnownTargetWindow(args) : null);
-  const targetApp = overrides.targetApp ?? (action === 'launch_app' ? String(args?.target ?? '').trim() : (targetWindow?.processName ?? targetWindow?.title ?? ''));
+  const verifiedTargetProc = action === 'launch_app'
+    ? String(args?.target ?? '').trim()
+    : String(targetWindow?.processName ?? targetWindow?.appName ?? '').trim();
+  const fallbackTitleApp = action === 'launch_app'
+    ? ''
+    : String(targetWindow?.title ?? '').trim();
+  const targetApp = overrides.targetApp ?? (verifiedTargetProc || fallbackTitleApp);
+  const targetAppUnverifiedTitle = !overrides.targetApp && action !== 'launch_app' && !verifiedTargetProc && Boolean(fallbackTitleApp);
   const rawWindowTitle = !isBrowser && typeof args?.windowTitle === 'string' && args.windowTitle.trim() ? args.windowTitle.trim() : '';
   const payloadValue = overrides.value !== undefined ? overrides.value : (typeof args?.value === 'string' ? args.value : '');
   const payloadTextVal = overrides.text !== undefined ? overrides.text : (typeof args?.text === 'string' ? args.text : '');
@@ -4007,7 +4066,8 @@ function enforceTaintGateBeforeDispatch(action, args = {}, request = null, overr
       && src.origin
       && wfScope.origins.has(normalizeHttpOriginForTaint(src.origin))
     );
-    if (allOwnOrigins && normApp && wfScope.apps.has(normApp)) {
+    const rejectUnverifiedTitleQqWf = targetAppUnverifiedTitle && (normApp === 'qq' || normApp === 'qqnt');
+    if (allOwnOrigins && normApp && !rejectUnverifiedTitleQqWf && wfScope.apps.has(normApp)) {
       return;
     }
   }
@@ -4027,6 +4087,7 @@ function enforceTaintGateBeforeDispatch(action, args = {}, request = null, overr
     isUpload,
     ...(overrides.unknownOriginFailClosed !== undefined ? { unknownOriginFailClosed: overrides.unknownOriginFailClosed } : {}),
     ...(targetApp ? { targetApp } : {}),
+    ...(targetAppUnverifiedTitle ? { targetAppUnverifiedTitle: true } : {}),
     ...(targetWindow ? { targetWindow } : {}),
     ...(rawWindowTitle ? { windowTitle: rawWindowTitle } : {}),
     ...(args?.keys !== undefined ? { keys: args.keys } : {}),
@@ -4041,9 +4102,30 @@ function enforceTaintGateBeforeDispatch(action, args = {}, request = null, overr
   });
   if (res?.escalated === true) {
     const escCode = res.code || TAINT_ESCALATION_CODE;
+    const isDesktopTaint = !isBrowser && escCode === TAINT_ESCALATION_CODE;
+    const hasHigherRisk = Boolean(
+      res.pastejacking === true
+      || res.localConfidentialSource === true
+      || res.destinationSpoof === true
+      || res.axLabelDivergence === true
+      || (Array.isArray(res.pendingSafetyChecks) && res.pendingSafetyChecks.length > 0),
+    );
+    const isUnverifiedDesktopTarget = Boolean(isDesktopTaint && res.unverifiedTargetProcess === true && !hasHigherRisk);
+    const desktopGuidance = isDesktopTaint
+      ? formatDesktopTaintEscalationGuidance({
+          unverifiedTargetProcess: res.unverifiedTargetProcess === true,
+          undeclaredDesktopApp: res.undeclaredDesktopApp === true,
+          hasHigherRisk,
+        })
+      : null;
+    const baseMsg = `${escCode}: ${res.reason || (isDesktopTaint ? 'tainted desktop action requires explicit confirmation.' : 'cross-origin tainted write requires explicit human approval.')}`;
+    const fullMsg = desktopGuidance ? `${baseMsg} ${desktopGuidance.detailSuffix}` : baseMsg;
+    const publicTarget = isUnverifiedDesktopTarget && res.target && typeof res.target === 'object'
+      ? { ...res.target, targetApp: 'unverified_window' }
+      : (res.target ?? null);
     const escErr = new BrowserActionError(
       escCode,
-      `${escCode}: ${res.reason || 'cross-origin tainted write requires explicit human approval.'}`,
+      fullMsg,
       {
         backend: isBrowser ? 'cdp' : 'uia',
         dispatch: 'not_sent',
@@ -4051,17 +4133,19 @@ function enforceTaintGateBeforeDispatch(action, args = {}, request = null, overr
         reason: 'taint_escalation_approval',
         hardGate: true,
         retryable: false,
-        suggestedAction: 'human_approval_required',
+        suggestedAction: isDesktopTaint ? 'request_user_approval_before_retry' : 'human_approval_required',
+        ...(desktopGuidance ? { recoveryHint: desktopGuidance.recoveryHint } : {}),
         details: {
           hardGate: true,
           taintSources: res.taintSources ?? [],
-          target: res.target ?? null,
+          target: publicTarget,
           ...(Array.isArray(res.pendingSafetyChecks) && res.pendingSafetyChecks.length
             ? { pendingSafetyChecks: res.pendingSafetyChecks }
             : {}),
         },
       },
     );
+    if (isDesktopTaint) escErr.desktopChannel = true;
     if (Array.isArray(res.pendingSafetyChecks) && res.pendingSafetyChecks.length) {
       escErr.pendingSafetyChecks = res.pendingSafetyChecks;
     }
@@ -12710,7 +12794,7 @@ async function callToolInner(name, args, request) {
   maybeResetIdleStandaloneTaint(effectiveTaintSid);
   syncTaintTurnBoundary(effectiveTaintSid, activeCallTurn);
   syncCompactionEpochForSession(effectiveTaintSid);
-  syncExternalTaintUserScope(effectiveTaintSid);
+  syncExternalTaintUserScope(effectiveTaintSid, activeCallTurn);
   const suppliedApproval = args._wcuApproval;
   if (
     suppliedApproval !== undefined
@@ -13413,6 +13497,20 @@ async function callToolInner(name, args, request) {
   const annotateDesktopApprovalError = (opErr) => {
     if (browser || !opErr || typeof opErr !== 'object') return;
     const msg = String(opErr.message ?? '');
+    if (/^WCU_TAINT_ESCALATION_APPROVAL\b/.test(msg)) {
+      opErr.desktopChannel = true;
+      opErr.desktopSuggestedAction = 'request_user_approval_before_retry';
+      const desktopGuidance = formatDesktopTaintEscalationGuidance({
+        unverifiedTargetProcess: opErr.unverifiedTargetProcess === true,
+        undeclaredDesktopApp: opErr.undeclaredDesktopApp === true,
+        hasHigherRisk: Array.isArray(opErr.pendingSafetyChecks) && opErr.pendingSafetyChecks.length > 0,
+      });
+      opErr.desktopRecoveryHint = desktopGuidance.recoveryHint;
+      if (!/not executed/i.test(msg)) {
+        opErr.message = `${msg} ${desktopGuidance.detailSuffix}`;
+      }
+      return;
+    }
     if (!/^WCU_APPROVAL_REQUIRED\b/.test(msg)) return;
     opErr.desktopChannel = true;
     const isLiveTrayVerifyFail = /tray notification icon verification failed/i.test(msg);
@@ -24828,6 +24926,9 @@ function serializeErrorPayloadWithV7(error, options = {}) {
   const isDesktopApproval = !isBrowserChannel
     && errCode === 'WCU_APPROVAL_REQUIRED'
     && (options.channel === 'desktop' || error?.desktopChannel === true);
+  const isDesktopTaintApproval = !isBrowserChannel
+    && errCode === 'WCU_TAINT_ESCALATION_APPROVAL'
+    && (options.channel === 'desktop' || error?.desktopChannel === true);
   const isDesktopCode = !isBrowserChannel && (isDesktopApproval || DESKTOP_ERROR_CODES.has(errCode));
   const effectiveBackend = options.backend ?? error?.v7?.backend ?? (isBrowserChannel ? 'cdp' : (isDesktopCode ? (backgroundDesktop ? 'uia_background' : 'uia') : undefined));
   const normalizedErr = (error instanceof BrowserActionError || !errCode || /^([A-Z][A-Z0-9_]+):/.test(String(options.cleanText ?? error?.message ?? '')))
@@ -24848,7 +24949,13 @@ function serializeErrorPayloadWithV7(error, options = {}) {
           suggestedAction: error?.desktopSuggestedAction || 'human_handoff_required',
           recoveryHint: error?.desktopRecoveryHint || 'No approval received; action was not executed. Perform it manually or verify the target before retrying.',
         }
-      : undefined;
+      : (isDesktopTaintApproval
+        ? {
+            retryable: false,
+            suggestedAction: error?.desktopSuggestedAction || 'request_user_approval_before_retry',
+            recoveryHint: error?.desktopRecoveryHint || 'Confirmation required; action not executed. Switch to an approval-prompting mode or complete this step manually. Do not auto-retry.',
+          }
+        : undefined);
     payload.v7 = buildDesktopV7({
       backend: effectiveBackend || 'uia',
       action: options.action || '',
@@ -24856,6 +24963,10 @@ function serializeErrorPayloadWithV7(error, options = {}) {
       ...(desktopApprovalRecovery ? { recovery: desktopApprovalRecovery } : {}),
       ...(options.security ? { security: options.security } : {}),
     });
+    if (isDesktopTaintApproval && desktopApprovalRecovery) {
+      payload.suggestedAction = desktopApprovalRecovery.suggestedAction;
+      payload.recoveryHint = desktopApprovalRecovery.recoveryHint;
+    }
   }
   const srcV7 = error?.v7;
   if (srcV7 && typeof srcV7 === 'object' && payload?.v7) {
@@ -25433,7 +25544,7 @@ export async function handleRequest(message, notify = send) {
         const errIsDesktopApproval = Boolean(
           !errIsBrowser
           && !error?.v7?.backend
-          && errCodeForChannel === 'WCU_APPROVAL_REQUIRED'
+          && (errCodeForChannel === 'WCU_APPROVAL_REQUIRED' || errCodeForChannel === 'WCU_TAINT_ESCALATION_APPROVAL')
           && (
             error?.desktopChannel === true
             || ['launch_app', 'click', 'double_click', 'invoke', 'keypress', 'type_text', 'set_value', 'focus', 'scroll', 'drag', 'move', 'close_window', 'move_window', 'activate_window'].includes(errAction)

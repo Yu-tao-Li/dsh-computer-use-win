@@ -279,14 +279,16 @@ test('policy.mjs evaluateTaintGate, classifyOperation, assertOperation, and inst
     assert.equal(preDecision.hardGate, true);
 
     // Cross-lane desktop launch to undeclared app is also gated under Full Access
+    // (under never-policy, returns targeted hardGate deny with WCU_TAINT_ESCALATION_APPROVAL instead of host-overwritten ask)
     const desktopExec = {
       name: 'mcp__wincu__windows_computer_use_launch_app',
       arguments: { target: 'calc.exe' },
       agent: { id: sid, session: { id: sid } },
     };
     const desktopDecision = await hooks['tools/pre-execute'](desktopExec, async () => ({ kind: 'allow' }));
-    assert.equal(desktopDecision.kind, 'ask');
+    assert.equal(desktopDecision.kind, 'deny');
     assert.equal(desktopDecision.code, TAINT_ESCALATION_CODE);
+    assert.equal(desktopDecision.hardGate, true);
 
     // Same-origin / user-declared origin passes cleanly with 0 friction
     currentOrigin = 'https://portal.company.example';
