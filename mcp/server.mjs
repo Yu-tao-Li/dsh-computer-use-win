@@ -7580,7 +7580,7 @@ function resolveKnownTargetWindow(args, { allowTrayExemption = true } = {}) {
   const pidMismatch = Boolean(
     (explicitPid > 0 && cachedPid > 0 && explicitPid !== cachedPid)
     || (explicitPid > 0 && elPid > 0 && explicitPid !== elPid)
-    || (!resolvedHwndKey && cachedPid > 0 && elPid > 0 && cachedPid !== elPid),
+    || (cachedPid > 0 && elPid > 0 && cachedPid !== elPid),
   );
   const ownershipConflict = Boolean(knownEl && (hwndMismatch || pidMismatch));
   const obsTray = knownEl?.trayObserved ?? null;

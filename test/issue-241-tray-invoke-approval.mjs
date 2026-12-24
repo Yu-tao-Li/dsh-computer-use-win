@@ -453,7 +453,11 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     $result.disarmed = $true
   }
   elseif ($action -eq 'list_windows') {
-    $result.windows = if ($state -and $null -ne $state.windows) { @($state.windows) } else { @() }
+    $winList = New-Object System.Collections.ArrayList
+    if ($state -and $null -ne $state.windows) {
+      foreach ($w in @($state.windows)) { if ($null -ne $w) { [void]$winList.Add($w) } }
+    }
+    $result.windows = $winList
   }
   elseif ($action -eq 'batch_window_probe') {
     $result.probe = $true
@@ -808,18 +812,34 @@ try {
     const uwpInvoke = await client.call(`${PFX}invoke`, { elementId: 'uia:rt:42-271408-7', nativeWindowHandle: 12264102 });
     assert.notEqual(uwpInvoke.isError, true, `UWP cross-process invoke must not false-block: ${uwpInvoke.content?.[0]?.text}`);
 
-    // 3m. Same-HWND PID shift on tray window (e.g. Explorer restarted & reused HWND): tray exemption MUST fail closed.
-    await setState({
-      windows: [{ name: 'Taskbar', className: 'Shell_TrayWnd', processId: 4100, processName: 'explorer.exe', nativeWindowHandle: 9100, source: 'win32' }],
-      windowObservation: { hwnd: 9100, processId: 4100, processName: 'explorer.exe', className: 'Shell_TrayWnd', title: 'Taskbar' },
-      findResults: [{ id: 'uia:rt:42-9100-1', processId: 4100, name: 'QQ: 123456', className: 'SystemTray.NormalButton', automationId: 'NotifyItemIcon', controlType: 'Button' }],
-    });
-    await client.call(`${PFX}find`, { query: 'QQ', nativeWindowHandle: 9100 });
-    await setState({
-      windows: [{ name: 'Taskbar', className: 'Shell_TrayWnd', processId: 4999, processName: 'explorer.exe', nativeWindowHandle: 9100, source: 'win32' }],
-    });
-    await client.call(`${PFX}list_windows`, {});
-    await assertBlockedDesktopInvoke({ elementId: 'uia:rt:42-9100-1', nativeWindowHandle: 9100 }, 'Same-HWND recycled tray PID must fail closed');
+    // 3m. Same-HWND PID change (Explorer restarted OR HWND recycled to Notepad / unnamed process):
+    //     MUST reject with ELEMENT_STALE and ZERO PS invoke dispatch for both elementId-only and explicit same HWND.
+    for (const [label, nextWin] of [
+      ['restarted explorer PID', { name: 'Taskbar', className: 'Shell_TrayWnd', processId: 4999, processName: 'explorer.exe', nativeWindowHandle: 9100, source: 'win32' }],
+      ['recycled HWND to notepad.exe', { name: 'Notepad', className: 'Notepad', processId: 4999, processName: 'notepad.exe', nativeWindowHandle: 9100, source: 'win32' }],
+      ['recycled HWND with unknown processName', { name: 'Window', className: 'OtherWnd', processId: 4999, nativeWindowHandle: 9100, source: 'win32' }],
+    ]) {
+      await setState({
+        windows: [{ name: 'Taskbar', className: 'Shell_TrayWnd', processId: 4100, processName: 'explorer.exe', nativeWindowHandle: 9100, source: 'win32' }],
+        windowObservation: { hwnd: 9100, processId: 4100, processName: 'explorer.exe', className: 'Shell_TrayWnd', title: 'Taskbar' },
+        findResults: [{ id: 'uia:rt:42-9100-1', processId: 4100, name: 'QQ: 123456', className: 'SystemTray.NormalButton', automationId: 'NotifyItemIcon', controlType: 'Button' }],
+      });
+      await client.call(`${PFX}find`, { query: 'QQ', nativeWindowHandle: 9100 });
+      await setState({ windows: [nextWin] });
+      await client.call(`${PFX}list_windows`, {});
+      for (const reqArgs of [
+        { elementId: 'uia:rt:42-9100-1' },
+        { elementId: 'uia:rt:42-9100-1', nativeWindowHandle: 9100 },
+      ]) {
+        const before = (await readMockLog(logPath)).filter(e => e.action === 'invoke').length;
+        const res = await client.call(`${PFX}invoke`, reqArgs);
+        const after = (await readMockLog(logPath)).filter(e => e.action === 'invoke').length;
+        assert.equal(res.isError, true, `${label} (${JSON.stringify(reqArgs)}): must fail`);
+        assert.equal(after, before, `${label} (${JSON.stringify(reqArgs)}): must NOT dispatch invoke to PS`);
+        assert.match(res.content[0].text, /^ELEMENT_STALE:/, `${label} (${JSON.stringify(reqArgs)}): must require re-observation`);
+        assertNoSensitiveLeak(res);
+      }
+    }
   } finally {
     await stopClient(client);
   }
