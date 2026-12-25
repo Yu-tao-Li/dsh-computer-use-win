@@ -3,11 +3,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { EXTENSION_IDS, FIREFOX_EXTENSION_ID, REGISTRY_ROOTS, createBrowserExtensionHandler, createExtensionHostSetup, cscPath, extensionBrowserForPath, extensionBrowsersFor, extensionHostState, extensionIds, extensionInProfiles, extensionPipe, extensionSetupAllowed, installExtensionHost, installedBrowsers, storeFor, uninstallExtensionHost } from '../mcp/browser-extension-install.mjs';
+import { EXTENSION_IDS, FIREFOX_EXTENSION_ID, REGISTRY_ROOTS, createBrowserExtensionHandler, createExtensionHostSetup, cscPath, detectRegisteredFirefox, extensionBrowserForPath, extensionBrowsersFor, extensionHostState, extensionIds, extensionInProfiles, extensionPipe, extensionSetupAllowed, installExtensionHost, installedBrowsers, invalidateInstalledBrowsersCache, invalidateRegisteredFirefoxCache, resolveInstalledBrowsersWithRegisteredFirefox, storeFor, uninstallExtensionHost, verifyRegisteredFirefoxExecutable } from '../mcp/browser-extension-install.mjs';
 
 const pluginRoot = fileURLToPath(new URL('..', import.meta.url));
 const localAppData = mkdtempSync(path.join(os.tmpdir(), 'wcu-extension-install-'));
@@ -833,6 +833,418 @@ try {
       assert.deepEqual(scannedProfiles, ['brave', 'chromium']);
     } finally {
       rmSync(pinnedData, { recursive: true, force: true });
+    }
+  }
+  // Issue #246: official Firefox installed in a non-default fixed-drive folder
+  // (e.g. D:\Firefox) is detected via bounded read-only registry metadata for
+  // extension UI + native-host registration without mutating installedBrowsers()
+  // or expanding openBrowserStore() / launchableBrowsers.
+  {
+    const realTmp = realpathSync.native(os.tmpdir());
+    const fx246Root = mkdtempSync(path.join(realTmp, 'wcu-fx246-'));
+    const fxDrive = fx246Root[0].toUpperCase();
+    const otherDrive = fxDrive === 'Z' ? 'Y' : 'Z';
+    const makeFxInstall = (subDir, { iniSubdir = false, iniContent = '[App]\nVendor=Mozilla\nName=Firefox\nID={ec8030f7-c20a-464f-9b0e-13a3a9e97384}\n' } = {}) => {
+      const dir = path.join(fx246Root, subDir);
+      mkdirSync(iniSubdir ? path.join(dir, 'browser') : dir, { recursive: true });
+      const exe = path.join(dir, 'firefox.exe');
+      writeFileSync(exe, 'fx-fixture');
+      if (iniContent !== null) {
+        writeFileSync(path.join(iniSubdir ? path.join(dir, 'browser') : dir, 'application.ini'), iniContent, 'utf8');
+      }
+      return { dir, exe };
+    };
+    try {
+      invalidateInstalledBrowsersCache();
+      // 1) installedBrowsers({}) stays pure and never hits real OS registry.
+      assert.deepEqual(installedBrowsers({}), []);
+      assert.deepEqual(installedBrowsers({ ProgramFiles: programs }), ['edge']);
+
+      // 2) Positive detection: standard custom drive folder, Chinese folder name,
+      //    browser/application.ini layout, and Uninstall-only (InstallLocation + firefox.exe,
+      //    no App Paths & no Mozilla\Main) plus stale-entry fallback.
+      const fxMain = makeFxInstall('Firefox');
+      const fxZh = makeFxInstall('测试火狐');
+      const fxApostrophe = makeFxInstall("O'Brien\\Firefox");
+      const fxSubIni = makeFxInstall('FirefoxSubIni', { iniSubdir: true });
+      const fxUninstallOnly = makeFxInstall('UninstallOnlyFx');
+      assert.equal(verifyRegisteredFirefoxExecutable(fxMain.exe, { fixedDrives: [fxDrive] }), true);
+      assert.equal(verifyRegisteredFirefoxExecutable(fxZh.exe, { fixedDrives: [fxDrive] }), true, 'Chinese folder path must pass');
+      assert.equal(verifyRegisteredFirefoxExecutable(fxApostrophe.exe, { fixedDrives: [fxDrive] }), true, 'Legal Windows folder name with apostrophe (O\'Brien) must pass');
+      assert.equal(verifyRegisteredFirefoxExecutable(fxSubIni.exe, { fixedDrives: [fxDrive] }), true, 'browser/application.ini layout must pass');
+      assert.equal(
+        await detectRegisteredFirefox({
+          env: {},
+          query: async () => ({
+            candidates: [path.join(fx246Root, 'DeletedOld', 'firefox.exe'), path.join(fxUninstallOnly.dir, 'firefox.exe')],
+            fixedDrives: [fxDrive],
+          }),
+        }),
+        true,
+        'Uninstall InstallLocation-only candidate (without App Paths) must be detected even after a stale entry',
+      );
+      // Confirm fixed PowerShell script queries Mozilla Firefox Main\PathToExe & Uninstall\Mozilla Firefox* InstallLocation only,
+      // and isolate exceptions per-branch so an unreadable Mozilla Firefox key still reads Uninstall Chinese paths cleanly.
+      const extInstallSrc = readFileSync(path.join(pluginRoot, 'mcp', 'browser-extension-install.mjs'), 'utf8');
+      assert.match(extInstallSrc, /Software\\\\Mozilla\\\\Mozilla Firefox/);
+      assert.match(extInstallSrc, /PathToExe/);
+      assert.match(extInstallSrc, /Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall/);
+      assert.match(extInstallSrc, /InstallLocation/);
+      assert.match(extInstallSrc, /Registry64.*Registry32/);
+      assert.doesNotMatch(extInstallSrc, /FirefoxURL-|DisplayIcon|UninstallString/);
+      {
+        const scriptMatch = /const REGISTERED_FIREFOX_QUERY_SCRIPT = (\[[\s\S]*?\]\.join\('\\n'\));/.exec(extInstallSrc);
+        assert.ok(scriptMatch, 'REGISTERED_FIREFOX_QUERY_SCRIPT literal must exist');
+        // Execute the exact shipped PowerShell query script with an in-memory stubbed RegistryKey
+        // where Software\Mozilla\Mozilla Firefox throws UnauthorizedAccessException while Uninstall
+        // holds a Chinese InstallLocation (zero real Windows registry reads or writes).
+        const rawScript = Function(`return (${scriptMatch[1]});`)();
+        const stubbedScript = rawScript.replaceAll('[Microsoft.Win32.RegistryKey]', '[WcuTestFakeRegKey]');
+        const psHarness = [
+          'Add-Type -TypeDefinition @"',
+          'using System;',
+          'using Microsoft.Win32;',
+          'public class WcuTestFakeRegKey : IDisposable {',
+          '  private readonly string _path;',
+          '  public static string UninstallDir = "";',
+          '  public WcuTestFakeRegKey(string p) { _path = p; }',
+          '  public static WcuTestFakeRegKey OpenBaseKey(RegistryHive h, RegistryView v) {',
+          '    return new WcuTestFakeRegKey(h.ToString() + ":" + v.ToString());',
+          '  }',
+          '  public WcuTestFakeRegKey OpenSubKey(string name, bool writable) {',
+          '    if (name == @"Software\\Mozilla\\Mozilla Firefox") throw new UnauthorizedAccessException("blocked");',
+          '    if (name == @"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall") return new WcuTestFakeRegKey("UNINST");',
+          '    if (_path == "UNINST" && name == "Mozilla Firefox Bad (x64)") throw new UnauthorizedAccessException("subkey blocked");',
+          '    if (_path == "UNINST" && name == "Mozilla Firefox 162.0.2 (x64 zh-CN)") return new WcuTestFakeRegKey("FX_OK");',
+          '    return null;',
+          '  }',
+          '  public string[] GetSubKeyNames() {',
+          '    if (_path == "UNINST") return new[] { "OtherApp", "Mozilla Firefox Bad (x64)", "Mozilla Firefox 162.0.2 (x64 zh-CN)" };',
+          '    return new string[0];',
+          '  }',
+          '  public RegistryValueKind GetValueKind(string n) { return RegistryValueKind.String; }',
+          '  public object GetValue(string n, object d, RegistryValueOptions o) {',
+          '    if (_path == "FX_OK" && n == "InstallLocation") return UninstallDir;',
+          '    return d;',
+          '  }',
+          '  public void Dispose() {}',
+          '}',
+          '"@',
+          '[WcuTestFakeRegKey]::UninstallDir = $env:WCU_TEST_FX_ZH_DIR',
+          stubbedScript,
+        ].join('\n');
+        const psRun = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psHarness], {
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 15000,
+          env: { ...process.env, WCU_TEST_FX_ZH_DIR: fxZh.dir },
+        });
+        assert.equal(psRun.status, 0, `Fault-injected query script must exit 0: ${psRun.stderr}`);
+        const parsedStub = JSON.parse(psRun.stdout.replace(/^\uFEFF/, '').trim());
+        assert.ok(
+          Array.isArray(parsedStub.candidates) && parsedStub.candidates.includes(fxZh.exe),
+          `Uninstall Chinese path must still be returned when Mozilla Firefox key & sibling Uninstall subkey throw: ${JSON.stringify(parsedStub)}`,
+        );
+        assert.equal(verifyRegisteredFirefoxExecutable(parsedStub.candidates[0], { fixedDrives: parsedStub.fixedDrives }), true);
+
+        // Single-element subkey array regression (PS 5.1/7 try-expression unwrap):
+        // no CurrentVersion, no Uninstall, only ONE version subkey under Mozilla Firefox.
+        const singleSubkeyHarness = [
+          'Add-Type -TypeDefinition @"',
+          'using System;',
+          'using Microsoft.Win32;',
+          'public class WcuTestFakeRegKey : IDisposable {',
+          '  private readonly string _path;',
+          '  public static string SingleExe = "";',
+          '  public WcuTestFakeRegKey(string p) { _path = p; }',
+          '  public static WcuTestFakeRegKey OpenBaseKey(RegistryHive h, RegistryView v) {',
+          '    return new WcuTestFakeRegKey(h.ToString() + ":" + v.ToString());',
+          '  }',
+          '  public WcuTestFakeRegKey OpenSubKey(string name, bool writable) {',
+          '    if (name == @"Software\\Mozilla\\Mozilla Firefox") return new WcuTestFakeRegKey("MOZ");',
+          '    if (_path == "MOZ" && name == @"162.0.2 (x64 zh-CN)\\Main") return new WcuTestFakeRegKey("MAIN");',
+          '    return null;',
+          '  }',
+          '  public string[] GetSubKeyNames() {',
+          '    if (_path == "MOZ") return new[] { "162.0.2 (x64 zh-CN)" };',
+          '    return new string[0];',
+          '  }',
+          '  public RegistryValueKind GetValueKind(string n) { return RegistryValueKind.String; }',
+          '  public object GetValue(string n, object d, RegistryValueOptions o) {',
+          '    if (_path == "MAIN" && n == "PathToExe") return SingleExe;',
+          '    return d;',
+          '  }',
+          '  public void Dispose() {}',
+          '}',
+          '"@',
+          '[WcuTestFakeRegKey]::SingleExe = $env:WCU_TEST_FX_SINGLE_EXE',
+          stubbedScript,
+        ].join('\n');
+        const singleRun = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', singleSubkeyHarness], {
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 15000,
+          env: { ...process.env, WCU_TEST_FX_SINGLE_EXE: fxMain.exe },
+        });
+        assert.equal(singleRun.status, 0, `Single-subkey query script must exit 0: ${singleRun.stderr}`);
+        const parsedSingle = JSON.parse(singleRun.stdout.replace(/^\uFEFF/, '').trim());
+        assert.ok(
+          Array.isArray(parsedSingle.candidates) && parsedSingle.candidates.includes(fxMain.exe),
+          `Single version subkey without CurrentVersion must not unwrap into chars: ${JSON.stringify(parsedSingle)}`,
+        );
+      }
+
+      // 3) Strict security rejections: UNC, device paths, mapped network drive,
+      //    NTFS ADS, CLI args/quotes, traversal, wrong basename, directory named exe,
+      //    junction/symlink reparse jump, bad/missing/oversized application.ini, timeout/error.
+      const fxNoIni = makeFxInstall('NoIniFx', { iniContent: null });
+      const fxWrongId = makeFxInstall('WrongIdFx', { iniContent: '[App]\nID={00000000-0000-0000-0000-000000000000}\n' });
+      const fxHugeIni = makeFxInstall('HugeIniFx', { iniContent: '[App]\nID={ec8030f7-c20a-464f-9b0e-13a3a9e97384}\n' + 'A'.repeat(70000) });
+      const fxWrongExeDir = path.join(fx246Root, 'WrongNameFx');
+      mkdirSync(fxWrongExeDir, { recursive: true });
+      const fxWrongExe = path.join(fxWrongExeDir, 'notfirefox.exe');
+      writeFileSync(fxWrongExe, 'x');
+      writeFileSync(path.join(fxWrongExeDir, 'application.ini'), '[App]\nID={ec8030f7-c20a-464f-9b0e-13a3a9e97384}\n');
+      const fxDirAsExe = path.join(fx246Root, 'DirAsExe', 'firefox.exe');
+      mkdirSync(fxDirAsExe, { recursive: true });
+      const fxJunction = path.join(fx246Root, 'FxJunction');
+      symlinkSync(fxMain.dir, fxJunction, 'junction');
+      const badCandidates = [
+        '\\\\server\\share\\Firefox\\firefox.exe',
+        `\\\\?\\${fxMain.exe}`,
+        `\\\\.\\${fxMain.exe}`,
+        `${fxMain.exe}:stream`,
+        `"${fxMain.exe}"`,
+        `"${fxApostrophe.exe}"`,
+        `${fxMain.exe} -osint -url https://example.com`,
+        `${fxApostrophe.exe} -osint`,
+        `${fx246Root}\\Firefox\\..\\Firefox\\firefox.exe`,
+        fxMain.exe.replaceAll('\\', '/'),
+        fxWrongExe,
+        fxDirAsExe,
+        path.join(fxJunction, 'firefox.exe'),
+        fxNoIni.exe,
+        fxWrongId.exe,
+        fxHugeIni.exe,
+        path.join(fx246Root, 'DoesNotExist', 'firefox.exe'),
+        'firefox.exe',
+        '',
+      ];
+      for (const bad of badCandidates) {
+        assert.equal(verifyRegisteredFirefoxExecutable(bad, { fixedDrives: [fxDrive] }), false, `must reject: ${bad}`);
+      }
+      // Mapped network / non-fixed drive rejected before disk touch
+      assert.equal(verifyRegisteredFirefoxExecutable(fxMain.exe, { fixedDrives: [otherDrive] }), false, 'non-fixed drive letter must be rejected');
+      assert.equal(verifyRegisteredFirefoxExecutable(fxMain.exe, { fixedDrives: [] }), false, 'empty fixedDrives must fail closed');
+      // Timeout / thrown error fails closed to boolean false without throwing or leaking error text
+      assert.equal(
+        await detectRegisteredFirefox({ env: {}, query: async () => { throw new Error('SECRET_PATH_LEAK'); } }),
+        false,
+      );
+
+      // 4) Zero-subprocess fast paths (standard Firefox present, WSL, non-win32),
+      //    short TTL negative cache, concurrent coalescing, and fresh refresh superseding stale in-flight.
+      const stdFxPrograms = mkdtempSync(path.join(realTmp, 'wcu-fx246-std-'));
+      mkdirSync(path.join(stdFxPrograms, 'Mozilla Firefox'), { recursive: true });
+      writeFileSync(path.join(stdFxPrograms, 'Mozilla Firefox', 'firefox.exe'), '');
+      let queryCalls = 0;
+      const countingQuery = async () => { queryCalls++; return { candidates: [], fixedDrives: [fxDrive] }; };
+      assert.equal(await detectRegisteredFirefox({ env: { ProgramFiles: stdFxPrograms }, query: countingQuery }), true);
+      assert.equal(queryCalls, 0, 'Standard Firefox root must short-circuit with zero registry queries');
+      assert.equal(await detectRegisteredFirefox({ env: {}, inWsl: true, query: countingQuery }), false);
+      assert.equal(await detectRegisteredFirefox({ env: {}, platform: 'linux', query: countingQuery }), false);
+      assert.equal(queryCalls, 0, 'WSL and non-win32 must short-circuit with zero registry queries');
+      rmSync(stdFxPrograms, { recursive: true, force: true });
+
+      invalidateRegisteredFirefoxCache();
+      let missCalls = 0;
+      const missQuery = async () => { missCalls++; return { candidates: [], fixedDrives: [fxDrive] }; };
+      assert.equal(await detectRegisteredFirefox({ env: {}, query: missQuery, useCache: true, ttlMs: 10000 }), false);
+      assert.equal(await detectRegisteredFirefox({ env: {}, query: missQuery, useCache: true, ttlMs: 10000 }), false);
+      assert.equal(missCalls, 1, 'Negative cache must avoid repeated probes within TTL');
+
+      invalidateRegisteredFirefoxCache();
+      let resolveSlow;
+      let coalesceCalls = 0;
+      const slowMissQuery = () => {
+        coalesceCalls++;
+        return new Promise(resolve => { resolveSlow = resolve; });
+      };
+      const p1 = detectRegisteredFirefox({ env: {}, query: slowMissQuery, useCache: true, ttlMs: 10000 });
+      const p2 = detectRegisteredFirefox({ env: {}, query: slowMissQuery, useCache: true, ttlMs: 10000 });
+      assert.equal(coalesceCalls, 1, 'Concurrent probes must coalesce into one in-flight call');
+      // Trigger explicit fresh refresh while older slow probe is still pending
+      const freshHit = await detectRegisteredFirefox({
+        env: {},
+        fresh: true,
+        useCache: true,
+        ttlMs: 10000,
+        query: async () => ({ candidates: [fxMain.exe], fixedDrives: [fxDrive] }),
+      });
+      assert.equal(freshHit, true);
+      // Now settle the older stale in-flight probe with false; it must NOT overwrite
+      // the newer true cache AND returns the newer authoritative truth instead of stale false.
+      resolveSlow({ candidates: [], fixedDrives: [fxDrive] });
+      assert.equal(await p1, true, 'Superseded stale probe must resolve to newer fresh cache truth');
+      assert.equal(await p2, true);
+      let afterRefreshCalls = 0;
+      assert.equal(
+        await detectRegisteredFirefox({ env: {}, useCache: true, ttlMs: 10000, query: async () => { afterRefreshCalls++; return { candidates: [], fixedDrives: [fxDrive] }; } }),
+        true,
+        'Stale in-flight probe must not overwrite newer fresh cache',
+      );
+      assert.equal(afterRefreshCalls, 0);
+
+      // Reverse stale-true vs fresh-false race: an older hanging probe returning true
+      // must neither overwrite a newer fresh=false cache nor return stale true.
+      invalidateRegisteredFirefoxCache();
+      let resolveOldTrue;
+      const oldTruePromise = detectRegisteredFirefox({
+        env: {},
+        useCache: true,
+        ttlMs: 10000,
+        query: () => new Promise(resolve => { resolveOldTrue = resolve; }),
+      });
+      const freshFalse = await detectRegisteredFirefox({
+        env: {},
+        fresh: true,
+        useCache: true,
+        ttlMs: 10000,
+        query: async () => ({ candidates: [], fixedDrives: [fxDrive] }),
+      });
+      assert.equal(freshFalse, false);
+      resolveOldTrue({ candidates: [fxMain.exe], fixedDrives: [fxDrive] });
+      assert.equal(await oldTruePromise, false, 'Superseded old-true probe must yield newer fresh-false truth');
+      let afterFalseCalls = 0;
+      assert.equal(
+        await detectRegisteredFirefox({ env: {}, useCache: true, ttlMs: 10000, query: async () => { afterFalseCalls++; return { candidates: [fxMain.exe], fixedDrives: [fxDrive] }; } }),
+        false,
+        'Superseded old-true probe must not poison fresh-false cache',
+      );
+      assert.equal(afterFalseCalls, 0);
+      invalidateRegisteredFirefoxCache();
+
+      // 5) Settings route integration:
+      //    a) Edge standard + registry-only Firefox: GET has 0 setup calls, Firefox installed=true,
+      //       canOpenStore=false, customPath omitted, valid AMO URL, POST ?openStore=firefox -> 404 (0 setup, 0 spawn),
+      //       POST ?openStore=edge -> 200 (Edge default unchanged).
+      //    b) Firefox-only non-default: installed=true, canOpenStore=false, POST ?openStore=firefox -> 404.
+      //    c) Mixed registry Firefox + real custom Brave/Chrome: real custom browser gets customPath=true
+      //       and registry Firefox does NOT steal customPath priority (client/src/main.js:6396).
+      const route246Data = mkdtempSync(path.join(realTmp, 'wcu-fx246-route-'));
+      const route246State = path.join(route246Data, 'browser-extension.json');
+      const customBrave246Dir = path.join(fx246Root, 'CustomBrave');
+      mkdirSync(path.join(customBrave246Dir, '134.0.0.1'), { recursive: true });
+      const customBrave246 = path.join(customBrave246Dir, 'brave.exe');
+      writeFileSync(customBrave246, 'brave');
+      writeFileSync(path.join(customBrave246Dir, '134.0.0.1', 'chrome.dll'), 'dll');
+      assert.equal(extensionBrowserForPath(customBrave246), 'brave');
+
+      let routeEnv = { ProgramFiles: programs };
+      let routeCustom = [];
+      let registryHasFx = true;
+      let routeSetupCalls = 0;
+      const routeOpenCalls = [];
+      const route246 = createBrowserExtensionHandler({
+        allowed: () => true,
+        stateFile: route246State,
+        localAppData: route246Data,
+        hostName: `${hostName}.246`,
+        browsers: async () => {
+          const base = await resolveInstalledBrowsersWithRegisteredFirefox({
+            env: routeEnv,
+            query: async () => ({ candidates: registryHasFx ? [fxMain.exe] : [], fixedDrives: [fxDrive] }),
+          });
+          return [...new Set([...base, ...routeCustom])];
+        },
+        launchableBrowsers: () => installedBrowsers(routeEnv),
+        customBrowsers: () => routeCustom,
+        setup: async () => {
+          routeSetupCalls++;
+          return { registrations: { edge: 'kept', firefox: 'added', brave: 'added' } };
+        },
+        openStore: async (browser, url) => { routeOpenCalls.push([browser, url]); },
+      });
+      const ask246 = async (method, url = '/dsh-computer-use-win/api/browser-extension?hl=zh-CN') => {
+        const reply = {};
+        await route246({ method, url, headers: { host: '127.0.0.1:7000', 'x-wcu-request': '1' } },
+          { writeHead: status => { reply.status = status; }, end: text => { reply.body = JSON.parse(text); } });
+        return reply;
+      };
+      try {
+        const getEdgeFx = await ask246('GET');
+        assert.equal(getEdgeFx.status, 200);
+        assert.equal(routeSetupCalls, 0, 'GET must have zero setup/registration side effects');
+        const edgeEntry = getEdgeFx.body.browsers.find(b => b.id === 'edge');
+        const fxEntry = getEdgeFx.body.browsers.find(b => b.id === 'firefox');
+        assert.equal(edgeEntry.installed, true);
+        assert.equal(edgeEntry.canOpenStore, true);
+        assert.equal(Boolean(edgeEntry.customPath), false);
+        assert.equal(fxEntry.installed, true);
+        assert.equal(fxEntry.canOpenStore, false, 'Registry-only Firefox must never gain openStore launch permission');
+        assert.equal(Boolean(fxEntry.customPath), false, 'Registry-only Firefox must not set customPath');
+        assert.equal(fxEntry.store, 'https://addons.mozilla.org/zh-CN/firefox/addon/computer-use-win/');
+
+        const forgedFxOpen = await ask246('POST', '/dsh-computer-use-win/api/browser-extension?openStore=firefox&hl=zh-CN');
+        assert.equal(forgedFxOpen.status, 404, 'Forged openStore=firefox must return 404');
+        assert.equal(routeSetupCalls, 0, 'Rejected openStore=firefox must not call setup');
+        assert.deepEqual(routeOpenCalls, [], 'Rejected openStore=firefox must not spawn browser');
+
+        const edgeOpen = await ask246('POST', '/dsh-computer-use-win/api/browser-extension?openStore=edge&hl=zh-CN');
+        assert.equal(edgeOpen.status, 200, 'Standard Edge openStore stays unaffected');
+        assert.equal(routeSetupCalls, 1);
+        assert.equal(routeOpenCalls.length, 1);
+        assert.equal(routeOpenCalls[0][0], 'edge');
+
+        // Firefox-only non-default
+        routeEnv = {};
+        routeCustom = [];
+        const getFxOnly = await ask246('GET');
+        assert.deepEqual(
+          getFxOnly.body.browsers.map(b => [b.id, b.installed, b.canOpenStore, Boolean(b.customPath)]),
+          [
+            ['edge', false, false, false],
+            ['chrome', false, false, false],
+            ['firefox', true, false, false],
+          ],
+        );
+        const blockedFxOnly = await ask246('POST', '/dsh-computer-use-win/api/browser-extension?openStore=firefox&hl=zh-CN');
+        assert.equal(blockedFxOnly.status, 404);
+        assert.equal(routeSetupCalls, 1);
+        assert.equal(routeOpenCalls.length, 1);
+
+        // Mixed: registry-detected Firefox (pinned earlier) + real custom Brave (appended later)
+        routeEnv = {};
+        routeCustom = ['brave'];
+        const getMixedCustom = await ask246('GET');
+        assert.deepEqual(
+          getMixedCustom.body.browsers.map(b => [b.id, b.installed, b.canOpenStore, Boolean(b.customPath)]),
+          [
+            ['edge', false, false, false],
+            ['chrome', false, false, false],
+            ['firefox', true, false, false],
+            ['brave', true, false, true],
+          ],
+        );
+        // Mirrors client/src/main.js:6396 custom browser priority selection
+        const pickedCustomId = getMixedCustom.body.browsers.find(entry => entry.installed && !entry.connected && entry.customPath)?.id;
+        assert.equal(pickedCustomId, 'brave', 'Real custom browser must not be hijacked by registry-detected Firefox');
+
+        // Explicit POST refreshes detection after Firefox appears
+        registryHasFx = false;
+        routeCustom = [];
+        assert.equal((await ask246('GET')).body.browsers.find(b => b.id === 'firefox').installed, false);
+        registryHasFx = true;
+        const postRefreshed = await ask246('POST');
+        assert.equal(postRefreshed.status, 200);
+        assert.equal(routeSetupCalls, 2);
+        assert.equal(postRefreshed.body.browsers.find(b => b.id === 'firefox').installed, true);
+      } finally {
+        rmSync(route246Data, { recursive: true, force: true });
+      }
+    } finally {
+      invalidateInstalledBrowsersCache();
+      rmSync(fx246Root, { recursive: true, force: true });
     }
   }
   const off = createBrowserExtensionHandler({ allowed: () => false, localAppData });

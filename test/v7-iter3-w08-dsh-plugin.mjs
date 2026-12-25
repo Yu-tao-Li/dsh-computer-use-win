@@ -28,11 +28,13 @@ import {
   createHostWorkflowRoute,
   createLiveReference,
   createRegisterCustomBrowserHandler,
+  createRepairNativeHostHandler,
   createSerializedExtensionHostController,
   createSettingsPollGuard,
   installExtensionHostWithStampCache,
   recordDirtyLedgerToolResult,
   resolveCustomExtensionBrowser,
+  resolveExtensionBrowsersAsync,
   resolveExtensionBrowsersFor,
 } from '../mcp/dsh-plugin.mjs';
 import { extensionPaths, uninstallExtensionHost } from '../mcp/browser-extension-install.mjs';
@@ -2274,6 +2276,389 @@ try {
     assert.equal(afterChange.layers[2].code, 'EXTENSION_DISABLED');
 
     results.applySettingsDoctorCacheInvalidation = { passed: true };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 13. Issue #246: non-default registered Firefox discovery wiring in dsh-plugin
+  //     (resolveExtensionBrowsersAsync, controller + stamp cache, Doctor L2/L3)
+  // ---------------------------------------------------------------------------
+  {
+    // Sync resolveExtensionBrowsersFor stays pure for synthetic empty env while
+    // resolveExtensionBrowsersAsync merges deduplicated registered Firefox.
+    assert.deepEqual(
+      resolveExtensionBrowsersFor({ browserApp: 'edge' }, { env: {} }),
+      [],
+      'Sync resolveExtensionBrowsersFor with empty env must not touch real OS registry',
+    );
+    let detectCalls = 0;
+    assert.deepEqual(
+      await resolveExtensionBrowsersAsync({ browserApp: 'edge' }, {
+        env: {},
+        inWsl: false,
+        platform: 'win32',
+        detectFirefox: async () => { detectCalls++; return true; },
+      }),
+      ['firefox'],
+    );
+    assert.equal(detectCalls, 1);
+
+    // Mixed standard Edge + registered Firefox
+    const stdEdgeRoot = path.join(root, 'issue246-std-edge');
+    mkdirSync(path.join(stdEdgeRoot, 'Microsoft', 'Edge', 'Application'), { recursive: true });
+    writeFileSync(path.join(stdEdgeRoot, 'Microsoft', 'Edge', 'Application', 'msedge.exe'), '');
+    assert.deepEqual(
+      await resolveExtensionBrowsersAsync({ browserApp: 'auto' }, {
+        env: { ProgramFiles: stdEdgeRoot },
+        inWsl: false,
+        platform: 'win32',
+        detectFirefox: async () => true,
+      }),
+      ['edge', 'firefox'],
+    );
+
+    // Fast-path skips: standard Firefox present, custom Firefox configured, WSL, or non-win32
+    const stdFxRoot = path.join(root, 'issue246-std-fx');
+    mkdirSync(path.join(stdFxRoot, 'Mozilla Firefox'), { recursive: true });
+    writeFileSync(path.join(stdFxRoot, 'Mozilla Firefox', 'firefox.exe'), '');
+    let skippedCalls = 0;
+    const mustNotCall = async () => { skippedCalls++; return true; };
+    assert.deepEqual(
+      await resolveExtensionBrowsersAsync({ browserApp: 'auto' }, {
+        env: { ProgramFiles: stdFxRoot },
+        inWsl: false,
+        platform: 'win32',
+        detectFirefox: mustNotCall,
+      }),
+      ['firefox'],
+    );
+    assert.deepEqual(
+      await resolveExtensionBrowsersAsync({ browserApp: 'auto' }, {
+        env: {},
+        inWsl: true,
+        platform: 'win32',
+        detectFirefox: mustNotCall,
+      }),
+      [],
+    );
+    assert.equal(skippedCalls, 0, 'Standard Firefox and WSL must skip registered Firefox probe');
+
+    // Controller ensure/forceSetup accepts pre-resolved browsers array while preserving
+    // sync browsersFor contract, attemptedBrowsers dedup, and stamp cache completeness.
+    const stampPluginRoot = path.join(root, 'issue246-stamp-plugin');
+    mkdirSync(path.join(stampPluginRoot, 'extension'), { recursive: true });
+    mkdirSync(path.join(stampPluginRoot, 'extension-host'), { recursive: true });
+    writeFileSync(path.join(stampPluginRoot, 'extension', 'manifest.json'), JSON.stringify({ version: '0.2.0' }));
+    writeFileSync(path.join(stampPluginRoot, 'extension-host', 'host.mjs'), '// host\n');
+    const stampLocalAppData = path.join(root, 'issue246-stamp-localappdata');
+    const stampPaths = extensionPaths(stampLocalAppData);
+    mkdirSync(stampPaths.host, { recursive: true });
+    mkdirSync(stampPaths.extension, { recursive: true });
+    writeFileSync(path.join(stampPaths.host, 'host.mjs'), '// host\n');
+    writeFileSync(path.join(stampPaths.host, 'host.cmd'), '@echo off\r\n');
+    writeFileSync(path.join(stampPaths.host, 'host-config.json'), JSON.stringify({ pipe: '\\\\.\\pipe\\test246' }));
+    writeFileSync(path.join(stampPaths.host, 'secret'), Buffer.alloc(32, 7));
+    writeFileSync(path.join(stampPaths.extension, 'manifest.json'), JSON.stringify({ version: '0.2.0' }));
+
+    const installedBatches = [];
+    const ctrl246 = createSerializedExtensionHostController({
+      browsersFor: () => ['edge'],
+      install: async (browsers, { force }) => {
+        installedBatches.push({ browsers: [...browsers], force });
+        return installExtensionHostWithStampCache({
+          pluginRoot: stampPluginRoot,
+          localAppData: stampLocalAppData,
+          browsers,
+          native: false,
+          force,
+          install: async ({ browsers: targetBrowsers }) => ({
+            program: 'host.cmd',
+            registrations: Object.fromEntries(targetBrowsers.map(b => [b, 'added'])),
+          }),
+        });
+      },
+    });
+    const resEdgeOnly = await ctrl246.ensure({ browserApp: 'auto' }, { browsers: ['edge'] });
+    assert.deepEqual(resEdgeOnly.registrations, { edge: 'added' });
+    // Now non-default Firefox is discovered: ensure must register full ['edge', 'firefox'] list and update stamp.
+    const resWithFx = await ctrl246.ensure({ browserApp: 'auto' }, { browsers: ['edge', 'firefox'] });
+    assert.deepEqual(resWithFx.registrations, { edge: 'added', firefox: 'added' });
+    // Repeat ensure with same resolved list must hit attemptedBrowsers without re-running install.
+    await ctrl246.ensure({ browserApp: 'auto' }, { browsers: ['edge', 'firefox'] });
+    assert.equal(installedBatches.length, 2);
+    assert.deepEqual(installedBatches[1].browsers, ['edge', 'firefox']);
+    // forceSetup with resolved list passes full list including firefox and force=true.
+    const resForced = await ctrl246.forceSetup({ browserApp: 'auto' }, { browsers: ['edge', 'firefox'] });
+    assert.deepEqual(resForced.registrations, { edge: 'added', firefox: 'added' });
+    assert.equal(installedBatches.length, 3);
+    assert.equal(installedBatches[2].force, true);
+
+    // R1-P1 sequencing & stale-probe guards inside createSerializedExtensionHostController:
+    // a) Old ensure probe hangs and eventually resolves true (['edge','firefox']) AFTER a newer
+    //    forceSetup(fresh=true) resolves false (['edge']) -> ONLY force['edge'] runs; latest stays edge-only.
+    {
+      let releaseOldEnsure;
+      const seqInstalls = [];
+      const seqCtrl = createSerializedExtensionHostController({
+        browsersFor: () => ['edge'],
+        discoverBrowsers: ({ fresh }) => {
+          if (!fresh) {
+            return new Promise((resolve) => { releaseOldEnsure = () => resolve(['edge', 'firefox']); });
+          }
+          return Promise.resolve(['edge']);
+        },
+        install: async (browsers, { force }) => {
+          seqInstalls.push({ browsers: [...browsers], force });
+          return { registrations: Object.fromEntries(browsers.map(b => [b, 'added'])) };
+        },
+      });
+      const ensureP = seqCtrl.ensure({ browserApp: 'default' });
+      const forceRes = await seqCtrl.forceSetup({ browserApp: 'default' });
+      assert.deepEqual(forceRes.registrations, { edge: 'added' });
+      releaseOldEnsure();
+      await ensureP;
+      assert.deepEqual(seqInstalls, [{ browsers: ['edge'], force: true }], 'Superseded slow ensure(true) must never install after force(false)');
+      const latestAfter = await seqCtrl.getResult();
+      assert.deepEqual(latestAfter.registrations, { edge: 'added' }, 'latest must reflect newer force(false), not stale Firefox');
+    }
+
+    // b) Dual forceSetup resolving out of order: slow force #1 (['edge','firefox']) superseded by
+    //    fast force #2 (['edge']) must NOT run install #1 and must resolve to force #2's outcome
+    //    (including propagating force #2's nativeHostIssue/error without empty success).
+    {
+      let releaseForce1;
+      let forceCall = 0;
+      const dualInstalls = [];
+      const dualCtrl = createSerializedExtensionHostController({
+        browsersFor: () => ['edge'],
+        discoverBrowsers: () => {
+          forceCall++;
+          if (forceCall === 1) {
+            return new Promise((resolve) => { releaseForce1 = () => resolve(['edge', 'firefox']); });
+          }
+          return Promise.resolve(['edge']);
+        },
+        install: async (browsers, { force }) => {
+          dualInstalls.push({ browsers: [...browsers], force });
+          return { registrations: Object.fromEntries(browsers.map(b => [b, 'added'])), nativeHostIssue: 'acl-failed' };
+        },
+      });
+      const f1 = dualCtrl.forceSetup({ browserApp: 'default' });
+      const f2Res = await dualCtrl.forceSetup({ browserApp: 'default' });
+      assert.equal(f2Res.nativeHostIssue, 'acl-failed');
+      releaseForce1();
+      const f1Res = await f1;
+      assert.deepEqual(dualInstalls, [{ browsers: ['edge'], force: true }], 'Superseded force #1 must never invoke install');
+      assert.equal(f1Res.nativeHostIssue, 'acl-failed', 'Superseded force #1 must inherit newer force #2 outcome instead of empty success');
+    }
+
+    // c) Ordinary ensure arriving while explicit forceSetup is in flight must coalesce
+    //    and MUST NOT cancel the running explicit repair.
+    {
+      let releaseForce;
+      let discoverCount = 0;
+      const coalescedInstalls = [];
+      const coalescedCtrl = createSerializedExtensionHostController({
+        browsersFor: () => ['edge'],
+        discoverBrowsers: () => {
+          discoverCount++;
+          return new Promise((resolve) => { releaseForce = () => resolve(['edge', 'firefox']); });
+        },
+        install: async (browsers, { force }) => {
+          coalescedInstalls.push({ browsers: [...browsers], force });
+          return { registrations: Object.fromEntries(browsers.map(b => [b, 'added'])) };
+        },
+      });
+      const runningForce = coalescedCtrl.forceSetup({ browserApp: 'default' });
+      const concurrentEnsure = coalescedCtrl.ensure({ browserApp: 'default' });
+      assert.equal(discoverCount, 1, 'Ordinary ensure during active force must not spawn a second probe');
+      releaseForce();
+      const [rf, ce] = await Promise.all([runningForce, concurrentEnsure]);
+      assert.deepEqual(coalescedInstalls, [{ browsers: ['edge', 'firefox'], force: true }], 'Ordinary ensure must never cancel running force repair');
+      assert.deepEqual(rf.registrations, { edge: 'added', firefox: 'added' });
+      assert.deepEqual(ce.registrations, { edge: 'added', firefox: 'added' });
+    }
+
+    // d) Disable / config switch / stopped unload while ensure & force await discovery:
+    //    zero late installs, force rejects explicitly (never empty success triggering reconnect).
+    {
+      let enabled = true;
+      let releaseEnsureWait;
+      let releaseForceWait;
+      let probeIdx = 0;
+      let lateInstalls = 0;
+      let reconnectTriggered = 0;
+      const abortCtrl = createSerializedExtensionHostController({
+        browsersFor: () => ['edge'],
+        canRun: () => enabled,
+        discoverBrowsers: () => {
+          probeIdx++;
+          return new Promise((resolve) => {
+            if (probeIdx === 1) releaseEnsureWait = () => resolve(['edge', 'firefox']);
+            else releaseForceWait = () => resolve(['edge', 'firefox']);
+          });
+        },
+        install: async () => { lateInstalls++; return { registrations: { edge: 'added', firefox: 'added' } }; },
+      });
+      const pendingEnsure = abortCtrl.ensure({ browserApp: 'default' });
+      const pendingForce = abortCtrl.forceSetup({ browserApp: 'default' });
+      enabled = false;
+      abortCtrl.invalidate();
+      releaseEnsureWait();
+      releaseForceWait();
+      assert.equal(await pendingEnsure, null, 'Disabled/unloaded ensure must return null without installing');
+      let forceThrew = false;
+      try {
+        const res = await pendingForce;
+        if (!res?.nativeHostIssue) reconnectTriggered++;
+      } catch (err) {
+        forceThrew = /WCU_EXTENSION_SETUP_ABORTED/.test(String(err?.message ?? err));
+      }
+      assert.equal(forceThrew, true, 'Disabled/unloaded force must reject explicitly instead of returning empty success');
+      assert.equal(reconnectTriggered, 0, 'Aborted force must never trigger bridge reconnect');
+      assert.equal(lateInstalls, 0, 'Disabled/unloaded probes must trigger zero late installs');
+    }
+
+    // e) Delayed install() + config switch (invalidate + ensure with switches still true):
+    //    old repair must NOT return ok:true or invoke onRecovered when new config fails with acl-failed.
+    {
+      let releaseOldInstall;
+      let installStep = 0;
+      let recoveredCalls = 0;
+      let currentCfg = normalizeSettings({ computerUseEnabled: true, browserEnabled: true, browserExtension: true, browserApp: 'default' });
+      const repairCtrl = createSerializedExtensionHostController({
+        browsersFor: () => ['edge'],
+        canRun: () => Boolean(currentCfg.browserEnabled && currentCfg.browserExtension),
+        install: async () => {
+          installStep++;
+          if (installStep === 1) {
+            return await new Promise((resolve) => {
+              releaseOldInstall = () => resolve({ registrations: { edge: 'added' } });
+            });
+          }
+          return { registrations: { edge: 'failed' }, nativeHostIssue: 'acl-failed' };
+        },
+      });
+      const repairHandler = createRepairNativeHostHandler({
+        getLatestSettings: () => currentCfg,
+        isExtensionSetupEnabled: () => true,
+        setupExtensionHost: (latest, opts) => repairCtrl.forceSetup(latest, opts),
+        onRecovered: () => { recoveredCalls++; },
+      });
+      const oldRepairP = repairHandler();
+      for (let i = 0; i < 8 && typeof releaseOldInstall !== 'function'; i++) await Promise.resolve();
+      assert.equal(typeof releaseOldInstall, 'function', 'first force install must be in flight');
+      // Switch browser config while both switches remain enabled: invalidate() + ensure(newCfg)
+      currentCfg = normalizeSettings({ computerUseEnabled: true, browserEnabled: true, browserExtension: true, browserApp: 'firefox' });
+      repairCtrl.invalidate();
+      const newEnsureP = repairCtrl.ensure(currentCfg);
+      releaseOldInstall();
+      await assert.rejects(oldRepairP, /WCU_EXTENSION_SETUP_ABORTED/, 'Superseded repair after config switch must reject with WCU_EXTENSION_SETUP_ABORTED');
+      const newEnsureRes = await newEnsureP;
+      assert.equal(recoveredCalls, 0, 'Superseded repair must not call onRecovered');
+      assert.equal(newEnsureRes.nativeHostIssue, 'acl-failed');
+      assert.equal((await repairCtrl.getResult()).nativeHostIssue, 'acl-failed');
+    }
+
+    // f) Delayed install() rejects during dual forceSetup: superseded force #1 must inherit
+    //    newer force #2's result instead of surfacing the stale rejection.
+    {
+      let rejectOldInstall;
+      let callIdx = 0;
+      const dualErrCtrl = createSerializedExtensionHostController({
+        browsersFor: () => ['edge'],
+        install: async () => {
+          callIdx++;
+          if (callIdx === 1) {
+            return await new Promise((_, reject) => {
+              rejectOldInstall = () => reject(new Error('stale transient install error'));
+            });
+          }
+          return { registrations: { edge: 'added' } };
+        },
+      });
+      const f1 = dualErrCtrl.forceSetup({ browserApp: 'default' });
+      for (let i = 0; i < 8 && typeof rejectOldInstall !== 'function'; i++) await Promise.resolve();
+      assert.equal(typeof rejectOldInstall, 'function', 'first force install must be in flight before second force arrives');
+      const f2 = dualErrCtrl.forceSetup({ browserApp: 'default' });
+      rejectOldInstall();
+      const [r1, r2] = await Promise.all([f1, f2]);
+      assert.deepEqual(r2.registrations, { edge: 'added' });
+      assert.deepEqual(r1.registrations, { edge: 'added' }, 'Superseded rejecting force #1 must inherit newer force #2 result');
+    }
+
+    // g) Node policy-blocked fallback during invalidate(): stale fallback must NOT commit
+    //    preferNodeHost=true into the new configuration (native sequence must be [true, false, true]).
+    {
+      let releaseFallbackInstall;
+      const nativeFlags = [];
+      const fbCtrl = createSerializedExtensionHostController({
+        browsersFor: () => ['edge'],
+        install: async (_browsers, { native }) => {
+          nativeFlags.push(native);
+          if (nativeFlags.length === 1) return { registrations: {}, nativeHostIssue: 'policy-blocked' };
+          if (nativeFlags.length === 2) {
+            return await new Promise((resolve) => {
+              releaseFallbackInstall = () => resolve({ registrations: { edge: 'added' } });
+            });
+          }
+          return { registrations: { edge: 'added' } };
+        },
+      });
+      const oldFbForce = fbCtrl.forceSetup({ browserApp: 'default' });
+      for (let i = 0; i < 6 && typeof releaseFallbackInstall !== 'function'; i++) await Promise.resolve();
+      assert.equal(typeof releaseFallbackInstall, 'function', 'Node fallback install must be in flight');
+      fbCtrl.invalidate();
+      const nextEnsure = fbCtrl.ensure({ browserApp: 'firefox' });
+      releaseFallbackInstall();
+      await assert.rejects(oldFbForce, /WCU_EXTENSION_SETUP_ABORTED/);
+      const nextRes = await nextEnsure;
+      assert.deepEqual(nextRes.registrations, { edge: 'added' });
+      assert.deepEqual(nativeFlags, [true, false, true], 'Invalidated Node fallback must not leak preferNodeHost into new config');
+    }
+
+    // Doctor L2 & L3 probes honor async getInstalledBrowsers returning non-default Firefox
+    const doc246Ctrl = path.join(root, 'issue246-doctor');
+    mkdirSync(path.join(doc246Ctrl, 'ext-host'), { recursive: true });
+    writeFileSync(path.join(doc246Ctrl, 'settings.json'), '{}');
+    writeFileSync(path.join(doc246Ctrl, 'ext-host', 'secret'), Buffer.alloc(32, 9));
+    writeFileSync(path.join(doc246Ctrl, 'browser-extension.json'), JSON.stringify({ browsers: [], listener: { state: 'listening' } }));
+    const scannedByDoctor = [];
+    const makeDoc246 = (fxRegistered) => createHostDoctorProbes({
+      getDesired: () => normalizeSettings({ computerUseEnabled: true, browserEnabled: true, browserExtension: true, browserApp: 'default' }),
+      getBridgeDiag: (_s, configured) => ({ registeredToolCount: configured }),
+      getConnection: () => ({}),
+      getSelectionPending: () => 0,
+      root: doc246Ctrl,
+      runtime: {
+        configFile: path.join(doc246Ctrl, 'settings.json'),
+        stateFile: path.join(doc246Ctrl, 'state.json'),
+        browserExtension: {
+          storageRoot: path.join(doc246Ctrl, 'ext-host'),
+          secretFile: path.join(doc246Ctrl, 'ext-host', 'secret'),
+          stateFile: path.join(doc246Ctrl, 'browser-extension.json'),
+        },
+        browserSignInPending: () => false,
+      },
+      getExtensionHostResult: () => null,
+      getExtensionDiagnostics: async () => ({ listener: { state: 'listening' }, connected: false, connectedBrowsers: [] }),
+      getExtensionHostState: async () => ({ registrations: { firefox: fxRegistered }, seen: {} }),
+      getExtensionInProfiles: async (b) => {
+        scannedByDoctor.push(b);
+        return b === 'firefox' ? { profiles: 1, installed: true, enabled: true } : { profiles: 0, installed: false, enabled: false };
+      },
+      getInstalledBrowsers: async () => ['firefox'],
+      getHandoffSnapshot: () => ({ privacyCurtain: false, state: 'idle' }),
+      getHibernationState: () => ({ hibernated: false, hibernationCount: 0 }),
+      platform: 'win32',
+      inWsl: false,
+    });
+    const docUnreg = await runFourLayerDoctor(makeDoc246(false), { locale: 'en' });
+    assert.equal(docUnreg.layers[1].code, 'NATIVE_HOST_NOT_REGISTERED', 'Doctor L2 must flag unregistered non-default Firefox');
+    const docReg = await runFourLayerDoctor(makeDoc246(true), { locale: 'en' });
+    assert.equal(docReg.layers[1].code, 'OK', 'Doctor L2 must pass once non-default Firefox is registered');
+    assert.ok(scannedByDoctor.includes('firefox'), 'Doctor L3 must scan Firefox profiles for non-default Firefox');
+
+    results.issue246RegisteredFirefoxWiring = { passed: true };
   }
 
   console.log(JSON.stringify({ passed: true, suite: 'v7-iter3-w08-dsh-plugin', results }));

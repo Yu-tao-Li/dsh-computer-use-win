@@ -6,7 +6,7 @@
 // that host for our extension ids only. Nothing here touches a browser profile.
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { constants as fsConstants, existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs';
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -158,10 +158,24 @@ function browserExecutable(browser, env) {
 }
 
 const INSTALLED_BROWSERS_TTL_MS = 30000;
+const REGISTERED_FIREFOX_TTL_MS = 30000;
+const REGISTERED_FIREFOX_MAX_CANDIDATES = 16;
+const REGISTERED_FIREFOX_INI_MAX_BYTES = 65536;
+const GECKO_APP_ID = '{ec8030f7-c20a-464f-9b0e-13a3a9e97384}';
 let installedBrowsersCache = null;
+let registeredFirefoxCache = null;
+let registeredFirefoxInFlight = null;
+let registeredFirefoxGeneration = 0;
+
+export function invalidateRegisteredFirefoxCache() {
+  registeredFirefoxGeneration++;
+  registeredFirefoxCache = null;
+  registeredFirefoxInFlight = null;
+}
 
 export function invalidateInstalledBrowsersCache() {
   installedBrowsersCache = null;
+  invalidateRegisteredFirefoxCache();
 }
 
 export function installedBrowsers(env = process.env) {
@@ -176,6 +190,274 @@ export function installedBrowsers(env = process.env) {
     return [...found];
   }
   return Object.keys(BROWSER_EXES).filter(browser => browserExecutable(browser, env));
+}
+
+// Single bounded read-only probe for official Mozilla Firefox installer registry
+// entries (Version\Main\PathToExe and Uninstall\Mozilla Firefox*\InstallLocation)
+// across HKLM/HKCU and 64/32-bit views. Never parses shell commands or touches disk.
+const REGISTERED_FIREFOX_QUERY_SCRIPT = [
+  "$ProgressPreference='SilentlyContinue'",
+  '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)',
+  '$fixed=@([IO.DriveInfo]::GetDrives()|Where-Object{$_.DriveType -eq [IO.DriveType]::Fixed}|ForEach-Object{$_.Name.Substring(0,1).ToUpperInvariant()})',
+  '$fixedSet=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)',
+  'foreach($d in $fixed){[void]$fixedSet.Add($d)}',
+  '$seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)',
+  '$cands=[Collections.Generic.List[string]]::new()',
+  '$add={param($p) if($cands.Count -ge 16 -or -not ($p -is [string])){return}; $t=$p.Trim(); if($t.Length -lt 4 -or $t.Length -gt 260 -or $t[1] -ne ":" -or $t[2] -ne "\\"){return}; if(-not $fixedSet.Contains($t.Substring(0,1))){return}; if($seen.Add($t)){$cands.Add($t)}}',
+  '$readStr={param($k,$n) try{if($k.GetValueKind($n) -eq [Microsoft.Win32.RegistryValueKind]::String){return $k.GetValue($n,$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)}}catch{}; return $null}',
+  'foreach($hive in @([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryHive]::CurrentUser)){',
+  '  foreach($view in @([Microsoft.Win32.RegistryView]::Registry64,[Microsoft.Win32.RegistryView]::Registry32)){',
+  '    if($cands.Count -ge 16){break}',
+  '    $base=$null',
+  '    try{',
+  '      $base=[Microsoft.Win32.RegistryKey]::OpenBaseKey($hive,$view)',
+  '      try{',
+  '        $moz=$base.OpenSubKey("Software\\Mozilla\\Mozilla Firefox",$false)',
+  '        if($null -ne $moz){',
+  '          try{',
+  '            $vers=[Collections.Generic.List[string]]::new()',
+  '            $cv=& $readStr $moz "CurrentVersion"; if($cv){$vers.Add($cv)}',
+  '            $subs=@(try{$moz.GetSubKeyNames()}catch{})',
+  '            $lim=[Math]::Min($subs.Length,8)',
+  '            for($i=0;$i -lt $lim;$i++){if(-not $vers.Contains($subs[$i])){$vers.Add($subs[$i])}}',
+  '            foreach($v in $vers){',
+  '              if($cands.Count -ge 16){break}',
+  '              $main=$null',
+  '              try{',
+  '                $main=$moz.OpenSubKey($v+"\\Main",$false)',
+  '                if($null -ne $main){& $add (& $readStr $main "PathToExe")}',
+  '              }catch{}finally{if($null -ne $main){$main.Dispose()}}',
+  '            }',
+  '          }finally{$moz.Dispose()}',
+  '        }',
+  '      }catch{}',
+  '      if($cands.Count -lt 16){',
+  '        try{',
+  '          $uninst=$base.OpenSubKey("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall",$false)',
+  '          if($null -ne $uninst){',
+  '            try{',
+  '              $matched=0',
+  '              $uSubs=@(try{$uninst.GetSubKeyNames()}catch{})',
+  '              foreach($name in $uSubs){',
+  '                if($cands.Count -ge 16 -or $matched -ge 8){break}',
+  '                if(-not $name.StartsWith("Mozilla Firefox",[StringComparison]::OrdinalIgnoreCase)){continue}',
+  '                $matched++',
+  '                $sub=$null',
+  '                try{',
+  '                  $sub=$uninst.OpenSubKey($name,$false)',
+  '                  if($null -ne $sub){',
+  '                    $loc=& $readStr $sub "InstallLocation"',
+  '                    if($loc -is [string] -and $loc.Trim()){& $add ($loc.Trim().TrimEnd("\\")+"\\firefox.exe")}',
+  '                  }',
+  '                }catch{}finally{if($null -ne $sub){$sub.Dispose()}}',
+  '              }',
+  '            }finally{$uninst.Dispose()}',
+  '          }',
+  '        }catch{}',
+  '      }',
+  '    }catch{}finally{if($null -ne $base){$base.Dispose()}}',
+  '  }',
+  '}',
+  '[Console]::Write((@{candidates=@($cands);fixedDrives=@($fixed)}|ConvertTo-Json -Compress))',
+].join('\n');
+
+function readBoundedGeckoIni(iniPath) {
+  let lst;
+  try { lst = lstatSync(iniPath); } catch { return false; }
+  if (lst.isSymbolicLink() || !lst.isFile() || lst.size <= 0 || lst.size > REGISTERED_FIREFOX_INI_MAX_BYTES) {
+    return false;
+  }
+  let fd = null;
+  try {
+    fd = openSync(iniPath, 'r');
+    const fst = fstatSync(fd);
+    if (!fst.isFile() || fst.size <= 0 || fst.size > REGISTERED_FIREFOX_INI_MAX_BYTES) return false;
+    const buf = Buffer.allocUnsafe(fst.size);
+    let total = 0;
+    while (total < buf.length) {
+      const n = readSync(fd, buf, total, buf.length - total, total);
+      if (n <= 0) break;
+      total += n;
+    }
+    const text = buf.subarray(0, total).toString('utf8');
+    const app = /(?:^|\r?\n)\[App\]\s*\r?\n([\s\S]*?)(?=\r?\n\[|$)/i.exec(text)?.[1] ?? '';
+    return new RegExp(`^ID=${GECKO_APP_ID.replace(/[{}]/g, '\\$&')}\\s*$`, 'mi').test(app);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try { closeSync(fd); } catch {}
+    }
+  }
+}
+
+export function verifyRegisteredFirefoxExecutable(candidate, { fixedDrives } = {}) {
+  if (typeof candidate !== 'string') return false;
+  const trimmed = candidate.trim();
+  if (!trimmed || trimmed.length > 260) return false;
+  // Strictly local drive-letter absolute path: reject UNC, device paths,
+  // quotes/CLI arguments, ADS colons, forward slashes, control chars, and traversal.
+  if (!/^[a-z]:\\/i.test(trimmed)) return false;
+  if (trimmed.indexOf(':', 2) !== -1 || /[/"<>|?*\x00-\x1f]/.test(trimmed)) return false;
+  const driveLetter = trimmed[0].toUpperCase();
+  if (fixedDrives !== undefined && fixedDrives !== null) {
+    const allowedDrives = fixedDrives instanceof Set
+      ? fixedDrives
+      : new Set(Array.isArray(fixedDrives) ? fixedDrives.map(d => String(d ?? '').trim().toUpperCase()) : []);
+    if (!allowedDrives.has(driveLetter)) return false;
+  }
+  const segments = trimmed.slice(3).split('\\');
+  if (segments.length < 1) return false;
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..' || /[. ]$/.test(seg)) return false;
+  }
+  if (segments[segments.length - 1].toLowerCase() !== 'firefox.exe') return false;
+
+  // Reject symlinks, junctions, and subst redirections along the entire path.
+  let current = `${trimmed.slice(0, 2)}`;
+  for (let i = 0; i < segments.length; i++) {
+    current = `${current}\\${segments[i]}`;
+    let st;
+    try { st = lstatSync(current); } catch { return false; }
+    if (st.isSymbolicLink()) return false;
+    if (i < segments.length - 1) {
+      if (!st.isDirectory()) return false;
+    } else if (!st.isFile()) {
+      return false;
+    }
+  }
+  try {
+    const resolved = realpathSync.native(trimmed);
+    if (resolved.toLowerCase() !== trimmed.toLowerCase()) return false;
+  } catch {
+    return false;
+  }
+
+  const dir = path.win32.dirname(trimmed);
+  if (readBoundedGeckoIni(path.win32.join(dir, 'application.ini'))) return true;
+  const browserSubdir = path.win32.join(dir, 'browser');
+  try {
+    const subStat = lstatSync(browserSubdir);
+    if (!subStat.isSymbolicLink() && subStat.isDirectory()) {
+      return readBoundedGeckoIni(path.win32.join(browserSubdir, 'application.ini'));
+    }
+  } catch {}
+  return false;
+}
+
+function queryRegisteredFirefoxCandidates(env = process.env) {
+  return new Promise(resolve => {
+    execFile(
+      powershellExe(env),
+      ['-NoProfile', '-NonInteractive', '-Command', REGISTERED_FIREFOX_QUERY_SCRIPT],
+      { windowsHide: true, encoding: 'utf8', timeout: 4000, maxBuffer: 16384 },
+      (error, stdout) => {
+        if (error || typeof stdout !== 'string' || !stdout.trim()) {
+          resolve({ candidates: [], fixedDrives: [] });
+          return;
+        }
+        try {
+          const parsed = JSON.parse(stdout.replace(/^\uFEFF/, '').trim());
+          const candidates = Array.isArray(parsed?.candidates)
+            ? parsed.candidates.filter(item => typeof item === 'string').slice(0, REGISTERED_FIREFOX_MAX_CANDIDATES)
+            : [];
+          const fixedDrives = Array.isArray(parsed?.fixedDrives)
+            ? parsed.fixedDrives.filter(item => typeof item === 'string' && /^[a-z]$/i.test(item)).map(item => item.toUpperCase())
+            : [];
+          resolve({ candidates, fixedDrives });
+        } catch {
+          resolve({ candidates: [], fixedDrives: [] });
+        }
+      },
+    );
+  });
+}
+
+export async function detectRegisteredFirefox({
+  env = process.env,
+  query,
+  platform = process.platform,
+  inWsl = IN_WSL,
+  fresh = false,
+  useCache,
+  ttlMs = REGISTERED_FIREFOX_TTL_MS,
+} = {}) {
+  if (platform !== 'win32' || inWsl) return false;
+  if (browserExecutable('firefox', env)) return true;
+  const hasCustomQuery = typeof query === 'function';
+  if (env !== process.env && !hasCustomQuery) return false;
+  const cacheActive = useCache !== undefined ? Boolean(useCache) : (env === process.env && !hasCustomQuery);
+  const envKey = `${env.ProgramFiles ?? ''}\0${env['ProgramFiles(x86)'] ?? ''}\0${env.LOCALAPPDATA ?? ''}`;
+  if (cacheActive) {
+    if (fresh) {
+      invalidateRegisteredFirefoxCache();
+    } else {
+      const now = Date.now();
+      if (registeredFirefoxCache && registeredFirefoxCache.envKey === envKey && registeredFirefoxCache.expiresAt > now) {
+        return registeredFirefoxCache.value;
+      }
+      if (registeredFirefoxInFlight && registeredFirefoxInFlight.envKey === envKey) {
+        return registeredFirefoxInFlight.promise;
+      }
+    }
+  }
+  const probeGen = registeredFirefoxGeneration;
+  const runProbe = async () => {
+    try {
+      const result = await (hasCustomQuery ? query(env) : queryRegisteredFirefoxCandidates(env));
+      const rawCandidates = Array.isArray(result)
+        ? result
+        : (Array.isArray(result?.candidates) ? result.candidates : []);
+      const fixedDrives = Array.isArray(result?.fixedDrives)
+        ? new Set(result.fixedDrives.map(d => String(d ?? '').trim().toUpperCase()).filter(d => /^[A-Z]$/.test(d)))
+        : (result?.fixedDrives instanceof Set ? result.fixedDrives : undefined);
+      const bounded = rawCandidates.slice(0, REGISTERED_FIREFOX_MAX_CANDIDATES);
+      for (const candidate of bounded) {
+        if (verifyRegisteredFirefoxExecutable(candidate, { fixedDrives })) return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  };
+  const promise = runProbe().then(found => {
+    if (cacheActive) {
+      if (probeGen === registeredFirefoxGeneration) {
+        registeredFirefoxCache = { envKey, value: found, expiresAt: Date.now() + Math.max(0, Number(ttlMs) || 0) };
+        return found;
+      }
+      if (registeredFirefoxCache && registeredFirefoxCache.envKey === envKey && registeredFirefoxCache.expiresAt > Date.now()) {
+        return registeredFirefoxCache.value;
+      }
+      if (registeredFirefoxInFlight && registeredFirefoxInFlight.envKey === envKey && registeredFirefoxInFlight.promise !== promise) {
+        return registeredFirefoxInFlight.promise;
+      }
+    }
+    return found;
+  }).finally(() => {
+    if (cacheActive && registeredFirefoxInFlight && registeredFirefoxInFlight.promise === promise) {
+      registeredFirefoxInFlight = null;
+    }
+  });
+  if (cacheActive) {
+    registeredFirefoxInFlight = { envKey, promise };
+  }
+  return promise;
+}
+
+export async function resolveInstalledBrowsersWithRegisteredFirefox({
+  env = process.env,
+  fresh = false,
+  inWsl = IN_WSL,
+  platform = process.platform,
+  query,
+  useCache,
+  ttlMs,
+} = {}) {
+  const base = installedBrowsers(env);
+  if (base.includes('firefox') || inWsl || platform !== 'win32') return base;
+  const hasRegistered = await detectRegisteredFirefox({ env, fresh, inWsl, platform, query, useCache, ttlMs });
+  return hasRegistered ? [...base, 'firefox'] : base;
 }
 
 const CUSTOM_BROWSER_EXES = Object.freeze({
@@ -1565,6 +1847,7 @@ const PINNED_EXTENSION_BROWSERS = Object.freeze(['edge', 'chrome', 'firefox']);
 // TTL + in-flight coalesced registry cache across callers and bypasses it on POST.
 export function createBrowserExtensionHandler({ allowed = () => false, stateFile, setup = async () => { }, localAppData, appData, hostName = HOST_NAME, reg = runReg, browsers = () => installedBrowsers(),
   launchableBrowsers = browsers,
+  customBrowsers = null,
   extraUserDataDirs = () => [],
   stores = EXTENSION_STORES, openStore = openBrowserStore, profiles = browser => extensionInProfiles(browser, { localAppData, ...(appData !== undefined ? { appData } : {}), ids: extensionIds(stores), extraUserDataDirs: extraUserDataDirs(browser) }),
   getSetupResult = () => null, inWsl = IN_WSL } = {}) {
@@ -1586,7 +1869,9 @@ export function createBrowserExtensionHandler({ allowed = () => false, stateFile
       if (request.method !== 'POST') return send(405, { ok: false });
       // Never spawn user-configured arbitrary browserPath executables; only
       // standard install roots reported by launchableBrowsers may open the store.
-      const store = launchableBrowsers().includes(openIn) ? storeFor(openIn, stores, hl) : null;
+      const rawOpenLaunchable = await Promise.resolve(launchableBrowsers());
+      const openLaunchable = Array.isArray(rawOpenLaunchable) ? rawOpenLaunchable : [];
+      const store = openLaunchable.includes(openIn) ? storeFor(openIn, stores, hl) : null;
       if (!store) return send(404, { ok: false });
       try {
         const ready = await setup();
@@ -1610,10 +1895,12 @@ export function createBrowserExtensionHandler({ allowed = () => false, stateFile
       const parsed = JSON.parse(await readFile(stateFile, 'utf8'));
       live = Array.isArray(parsed?.browsers) ? parsed.browsers : [];
     } catch { }
-    const rawInstalled = browsers();
+    const rawInstalled = await Promise.resolve(browsers());
     const installed = Array.isArray(rawInstalled) ? rawInstalled : [];
-    const rawLaunchable = launchableBrowsers();
+    const rawLaunchable = await Promise.resolve(launchableBrowsers());
     const launchable = Array.isArray(rawLaunchable) ? rawLaunchable : [];
+    const rawCustom = typeof customBrowsers === 'function' ? await Promise.resolve(customBrowsers()) : customBrowsers;
+    const customSet = Array.isArray(rawCustom) ? new Set(rawCustom) : null;
     const seenMap = state.seen && typeof state.seen === 'object' ? state.seen : {};
     const seenIds = Object.entries(seenMap).filter(([, entry]) => Boolean(entry)).map(([id]) => id);
     const liveIds = live.map(item => item?.app).filter(Boolean);
@@ -1637,7 +1924,7 @@ export function createBrowserExtensionHandler({ allowed = () => false, stateFile
         const isInstalled = installed.includes(id);
         const isPresent = presentIds.has(id);
         const canOpenStore = Boolean(store && isInstalled && launchable.includes(id));
-        const customPath = isInstalled && !launchable.includes(id);
+        const customPath = isInstalled && !launchable.includes(id) && (customSet ? customSet.has(id) : true);
         return { id, installed: isInstalled, registered: isPresent ? Boolean(state.registrations?.[id]) : false, connected: Boolean(connected),
           ...(live.some(item => item?.app === id && item.updatePending === true) ? { updatePending: true } : {}),
           product: connected?.product ?? seen?.product ?? null, seenAt: seen?.at ?? null, page: EXTENSION_PAGES[id],
