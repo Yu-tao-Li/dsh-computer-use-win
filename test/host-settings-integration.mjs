@@ -24,6 +24,11 @@ await mkdir(peerRoot,{recursive:true});
 for(const entry of ['mcp','scripts','extension','extension-host','package.json','docs'])await cp(new URL('../'+entry,import.meta.url),path.join(packageRoot,entry),{recursive:true});
 for(const name of ['schemastery','cosmokit','dsh-mcp-client'])await symlink(path.dirname(require.resolve('@deepseek-ai/'+name+'/package.json')),path.join(peerRoot,name),'junction');
 const adapter=await import(pathToFileURL(path.join(packageRoot,'mcp/dsh-plugin.mjs')).href);
+// Simulate a future release in this isolated copy, keeping the real bridge.
+const compat=await import(pathToFileURL(path.join(packageRoot,'mcp/host-compat.mjs')).href);
+const bridgeVersion=require('@deepseek-ai/dsh-mcp-client/package.json').version;
+compat.testedBridges.delete(bridgeVersion);
+assert.equal(compat.bridgeSupport().tested,false);
 const previousTemp=process.env.TEMP, previousTmp=process.env.TMP;process.env.TEMP=root;process.env.TMP=root;
 let raw={mode:'lite',indicatorEnabled:false,chatDefault:'off',chatDefaultSince:1234,showChatControls:false},entry,localeEntry;
 // DSH's own locale plugin is listed beside this one for the #74 language check.
@@ -52,6 +57,7 @@ const fiber=ctx.plugin(adapter,raw);entry={id:1,options:{id:'mcp-dsh-computer-us
 const until=async test=>{const deadline=Date.now()+30000;while(!await test()){if(Date.now()>deadline)throw Error('Host integration condition timed out; fixture='+root);await new Promise(r=>setTimeout(r,40))}};
 try {
   await fiber;
+  assert.ok(!logged.some(text=>text.includes('unverified for this release')));
   await until(()=>hostTools(tools).length===26);
   const idleSoakMs = Number(process.env.WCU_HOST_IDLE_SOAK_MS ?? 0);
   if (idleSoakMs > 0) {
@@ -131,6 +137,37 @@ try {
   assert.ok(controlRoot);
   const liveFile=path.join(root,controlRoot,'settings.json');
   await until(async()=>JSON.parse(await readFile(liveFile,'utf8')).indicatorPosition==='bottom');
+  // During cold start a desktop call may already belong to the host, before the
+  // worker has published state.active. Hold it there past the settings debounce.
+  const setValueHasBrowserTab=()=>{
+    const properties=hostTools(tools).find(t=>t.name.endsWith('set_value'))?.parameters?.properties;
+    return properties && Object.hasOwn(properties,'browserTab');
+  };
+  const healthName='mcp__wincu__windows_computer_use_health';
+  let release,entered=false;
+  const blocked=new Promise(resolve=>{release=resolve;});
+  const stopBlocking=ctx.on('tools/execute',async(exec,next)=>{
+    if(exec.name===healthName){entered=true;await blocked;}
+    return next();
+  },{global:true});
+  const inflight=executeNative(tools,'cold-start',healthName,{});
+  try {
+    await until(()=>entered);
+    await settings.update(entry.options.id,{browserEnabled:false});
+    await until(async()=>JSON.parse(await readFile(liveFile,'utf8')).browserEnabled===false);
+    await new Promise(resolve=>setTimeout(resolve,1200));
+    assert.equal(setValueHasBrowserTab(),true,'Do not dispose the bridge under an admitted tool call');
+  } finally { release(); stopBlocking(); }
+  const coldResult=await inflight;
+  assert.ok(!coldResult.isError,JSON.stringify(coldResult.error));
+  assert.doesNotMatch(JSON.stringify(coldResult),/hostBridgeUnverified/);
+  const followUp=await executeNative(tools,'cold-follow-up',healthName,{});
+  assert.ok(!followUp.isError,JSON.stringify(followUp.error));
+  await until(()=>hostTools(tools).length===26&&setValueHasBrowserTab()===false);
+  const desktopResult=await executeNative(tools,'after-toggle',healthName,{});
+  assert.ok(!desktopResult.isError,JSON.stringify(desktopResult.error));
+  await settings.update(entry.options.id,{browserEnabled:true});
+  await until(()=>setValueHasBrowserTab()===true);
   await settings.update(entry.options.id,{cursorIndicatorEnabled:false});
   await until(async()=>JSON.parse(await readFile(liveFile,'utf8')).cursorIndicatorEnabled===false);
   assert.equal(JSON.parse(await readFile(editor.documentPath,'utf8')).cursorIndicatorEnabled,false);
@@ -309,10 +346,6 @@ try {
   assert.equal(hostTools(tools).some(t=>t.name.endsWith('launch_app')),false);
   assert.equal(JSON.parse(await readFile(liveFile,'utf8')).computerUseEnabled,false);
   await settings.update(entry.options.id,{computerUseEnabled:true,browserEnabled:false});
-  const setValueHasBrowserTab=()=>{
-    const properties=hostTools(tools).find(t=>t.name.endsWith('set_value'))?.parameters?.properties;
-    return properties && Object.hasOwn(properties,'browserTab');
-  };
   await until(()=>hostTools(tools).length===26&&setValueHasBrowserTab()===false);
   assert.equal(JSON.parse(await readFile(liveFile,'utf8')).browserEnabled,false);
   await settings.update(entry.options.id,{computerUseEnabled:true,browserEnabled:true});

@@ -6473,6 +6473,8 @@ export async function apply(ctx, config) {
   ctx.effect(() => () => { handoffStateListeners.clear(); handoffStore.close(); });
   // Detach human handoff/pause waits from DSH's 90s MCP toolCallTimeoutMs.
   let activeToolCalls = 0;
+  let lastToolFinishedAt = -Infinity;
+  let replacingBridge = false;
   let hibernateRequestedAt = null;
   const rawIdleHibernateMs = process.env.WCU_IDLE_HIBERNATE_MS;
   const idleHibernateMs = rawIdleHibernateMs !== undefined && rawIdleHibernateMs !== ''
@@ -6608,6 +6610,7 @@ export async function apply(ctx, config) {
         return result;
       } finally {
         activeToolCalls = Math.max(0, activeToolCalls - 1);
+        lastToolFinishedAt = performance.now();
         idleController.noteActivity();
       }
     }, { global: true });
@@ -7504,6 +7507,7 @@ export async function apply(ctx, config) {
     }
     if (typeof owner.webServer.register === 'function') {
       const isSignInClearBusy = () => {
+        if (activeToolCalls > 0) return true;
         if (owner.get('agents')?.list().some(agent => agent?.status === 'running')) return true;
         try {
           const saved = JSON.parse(readFileSync(runtime.stateFile, 'utf8'));
@@ -8228,7 +8232,8 @@ export async function apply(ctx, config) {
   const sweepTimer = setTimeout(() => { void sweepControlDirs({ keep: root }).catch(logError); }, 3000);
   sweepTimer.unref();
   ctx.effect(() => () => clearTimeout(sweepTimer));
-  if(!support.tested){runtime.notices={hostBridgeUnverified:support.version};ctx.logger.warn('dsh-computer-use-win: bridge %s is unverified for this release; actions requiring approval fail closed if approval is unavailable.',support.version);}
+  // A new version alone is not a compatibility failure. Keep actionable
+  // diagnostics for mismatched dependencies and known approval limitations.
   if(support.peerMismatches.length)ctx.logger.warn('dsh-computer-use-win: bridge %s resolved DSH peer versions outside its declared requirements: %s. Use the bridge supplied with this DSH Host.',support.version,support.peerMismatches.map(({name,expected,actual})=>name+' '+actual+' (expected '+expected+')').join(', '));
   if(support.legacyApprovalUiUnverified){runtime.notices={...runtime.notices,legacyApprovalUiUnverified:support.version};ctx.logger.warn('dsh-computer-use-win: legacy bridge %s does not support interactive web approval prompts; actions requiring approval will be blocked.',support.version);}
   // Reset settings go to the DSH log and, through the server, into the health
@@ -8243,7 +8248,7 @@ export async function apply(ctx, config) {
   if (liveAdapters.size > 1) ctx.logger.warn('dsh-computer-use-win: %d entries of this plugin run in one profile, and DSH keeps only one set of mcp__wincu tools. Remove the extra entry from dsh.profile.bundles in the profile package.json or from its cordis.patch.yml.', liveAdapters.size);
   const desktopRoute = settings => JSON.stringify(!settings.computerUseEnabled ? ['disabled', ''] : settings.desktopTarget === 'hyperv' ? ['hyperv', settings.vmBackend, vmTargetOf(settings)] : ['local', '']);
   const signInRoute = effectiveSignInPolicyKey;
-  runtime.desktopRoutePending = () => runningDesktop !== desktopRoute(desired);
+  runtime.desktopRoutePending = () => replacingBridge || runningDesktop !== desktopRoute(desired);
   runtime.browserSignInPending = () => runningSignIn !== signInRoute(desired);
   runtime.usesGuestLoopback = () => desired.computerUseEnabled && desired.desktopTarget === 'hyperv';
   const writeConfigIfChanged = (settings, json = JSON.stringify(settings)) => {
@@ -8422,6 +8427,8 @@ export async function apply(ctx, config) {
       while (!reconnectVm && !forceRestart && !isSignInPolicyTightening(runningSignInSettings, desired) && !stopped && Date.now() - settingsChangedAt < SETTINGS_SETTLE_MS) await new Promise(resolve => setTimeout(resolve, 100));
       if (stopped || (!reconnectVm && !forceRestart && runningSelection === desiredKey)) return;
       const deadline = Date.now() + 65000;
+      const pollMs = 100;
+      let settleUntil;
       while (runningDesktop !== undefined) {
         let active = false;
         try {
@@ -8432,11 +8439,24 @@ export async function apply(ctx, config) {
           if (['EACCES','EBUSY','EPERM'].includes(error.code)) active = true;
           else if (error.code !== 'ENOENT') throw error;
         }
-        if (!active || stopped) break;
+        // The first cold call can spend longer than the debounce in the host
+        // or starting the worker, before state.json reports any activity.
+        if (stopped) break;
+        if (!active && activeToolCalls === 0) {
+          // A host can issue the next call as soon as it receives the result.
+          // Allow one quiet poll between calls, bounded by the existing debounce.
+          const now = performance.now();
+          settleUntil ??= now + SETTINGS_SETTLE_MS;
+          if (now - lastToolFinishedAt >= pollMs || now >= settleUntil ||
+              reconnectVm || forceRestart || isSignInPolicyTightening(runningSignInSettings, desired)) break;
+        }
         if (Date.now() > deadline) throw new Error('Tool selection change is waiting for the current desktop action to finish');
-        await new Promise(resolve => setTimeout(resolve,100));
+        await new Promise(resolve => setTimeout(resolve,pollMs));
       }
       if (stopped || (reconnectVm && !isSelectedVm(reconnectVm))) return;
+      if (!reconnectVm && !forceRestart && runningSelection === desiredKey) return;
+      // Claim the idle bridge synchronously, before prepareBridge can yield.
+      replacingBridge = true;
       const latest={...desired},latestSelection=desiredKey;
       const required = runningDesktop !== desktopRoute(latest) || Boolean(reconnectVm);
       const nextConfig = { ...config, ...latest };
@@ -8453,7 +8473,7 @@ export async function apply(ctx, config) {
       syncAllAgents();
     }catch(error){
       const delay=Math.min((selectionRetry.delay||250)*2,60000);selectionRetry={at:Date.now()+delay,delay};throw error;
-    }finally{selectionPending--;}
+    }finally{replacingBridge=false;selectionPending--;}
     });
     updates = pending.catch(() => {});
     return pending;
