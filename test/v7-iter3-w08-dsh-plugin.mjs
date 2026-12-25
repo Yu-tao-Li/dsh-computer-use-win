@@ -2391,6 +2391,132 @@ try {
     assert.equal(installedBatches.length, 3);
     assert.equal(installedBatches[2].force, true);
 
+    // R1-P1 sequencing & stale-probe guards inside createSerializedExtensionHostController:
+    // a) Old ensure probe hangs and eventually resolves true (['edge','firefox']) AFTER a newer
+    //    forceSetup(fresh=true) resolves false (['edge']) -> ONLY force['edge'] runs; latest stays edge-only.
+    {
+      let releaseOldEnsure;
+      const seqInstalls = [];
+      const seqCtrl = createSerializedExtensionHostController({
+        browsersFor: () => ['edge'],
+        discoverBrowsers: ({ fresh }) => {
+          if (!fresh) {
+            return new Promise((resolve) => { releaseOldEnsure = () => resolve(['edge', 'firefox']); });
+          }
+          return Promise.resolve(['edge']);
+        },
+        install: async (browsers, { force }) => {
+          seqInstalls.push({ browsers: [...browsers], force });
+          return { registrations: Object.fromEntries(browsers.map(b => [b, 'added'])) };
+        },
+      });
+      const ensureP = seqCtrl.ensure({ browserApp: 'default' });
+      const forceRes = await seqCtrl.forceSetup({ browserApp: 'default' });
+      assert.deepEqual(forceRes.registrations, { edge: 'added' });
+      releaseOldEnsure();
+      await ensureP;
+      assert.deepEqual(seqInstalls, [{ browsers: ['edge'], force: true }], 'Superseded slow ensure(true) must never install after force(false)');
+      const latestAfter = await seqCtrl.getResult();
+      assert.deepEqual(latestAfter.registrations, { edge: 'added' }, 'latest must reflect newer force(false), not stale Firefox');
+    }
+
+    // b) Dual forceSetup resolving out of order: slow force #1 (['edge','firefox']) superseded by
+    //    fast force #2 (['edge']) must NOT run install #1 and must resolve to force #2's outcome
+    //    (including propagating force #2's nativeHostIssue/error without empty success).
+    {
+      let releaseForce1;
+      let forceCall = 0;
+      const dualInstalls = [];
+      const dualCtrl = createSerializedExtensionHostController({
+        browsersFor: () => ['edge'],
+        discoverBrowsers: () => {
+          forceCall++;
+          if (forceCall === 1) {
+            return new Promise((resolve) => { releaseForce1 = () => resolve(['edge', 'firefox']); });
+          }
+          return Promise.resolve(['edge']);
+        },
+        install: async (browsers, { force }) => {
+          dualInstalls.push({ browsers: [...browsers], force });
+          return { registrations: Object.fromEntries(browsers.map(b => [b, 'added'])), nativeHostIssue: 'acl-failed' };
+        },
+      });
+      const f1 = dualCtrl.forceSetup({ browserApp: 'default' });
+      const f2Res = await dualCtrl.forceSetup({ browserApp: 'default' });
+      assert.equal(f2Res.nativeHostIssue, 'acl-failed');
+      releaseForce1();
+      const f1Res = await f1;
+      assert.deepEqual(dualInstalls, [{ browsers: ['edge'], force: true }], 'Superseded force #1 must never invoke install');
+      assert.equal(f1Res.nativeHostIssue, 'acl-failed', 'Superseded force #1 must inherit newer force #2 outcome instead of empty success');
+    }
+
+    // c) Ordinary ensure arriving while explicit forceSetup is in flight must coalesce
+    //    and MUST NOT cancel the running explicit repair.
+    {
+      let releaseForce;
+      let discoverCount = 0;
+      const coalescedInstalls = [];
+      const coalescedCtrl = createSerializedExtensionHostController({
+        browsersFor: () => ['edge'],
+        discoverBrowsers: () => {
+          discoverCount++;
+          return new Promise((resolve) => { releaseForce = () => resolve(['edge', 'firefox']); });
+        },
+        install: async (browsers, { force }) => {
+          coalescedInstalls.push({ browsers: [...browsers], force });
+          return { registrations: Object.fromEntries(browsers.map(b => [b, 'added'])) };
+        },
+      });
+      const runningForce = coalescedCtrl.forceSetup({ browserApp: 'default' });
+      const concurrentEnsure = coalescedCtrl.ensure({ browserApp: 'default' });
+      assert.equal(discoverCount, 1, 'Ordinary ensure during active force must not spawn a second probe');
+      releaseForce();
+      const [rf, ce] = await Promise.all([runningForce, concurrentEnsure]);
+      assert.deepEqual(coalescedInstalls, [{ browsers: ['edge', 'firefox'], force: true }], 'Ordinary ensure must never cancel running force repair');
+      assert.deepEqual(rf.registrations, { edge: 'added', firefox: 'added' });
+      assert.deepEqual(ce.registrations, { edge: 'added', firefox: 'added' });
+    }
+
+    // d) Disable / config switch / stopped unload while ensure & force await discovery:
+    //    zero late installs, force rejects explicitly (never empty success triggering reconnect).
+    {
+      let enabled = true;
+      let releaseEnsureWait;
+      let releaseForceWait;
+      let probeIdx = 0;
+      let lateInstalls = 0;
+      let reconnectTriggered = 0;
+      const abortCtrl = createSerializedExtensionHostController({
+        browsersFor: () => ['edge'],
+        canRun: () => enabled,
+        discoverBrowsers: () => {
+          probeIdx++;
+          return new Promise((resolve) => {
+            if (probeIdx === 1) releaseEnsureWait = () => resolve(['edge', 'firefox']);
+            else releaseForceWait = () => resolve(['edge', 'firefox']);
+          });
+        },
+        install: async () => { lateInstalls++; return { registrations: { edge: 'added', firefox: 'added' } }; },
+      });
+      const pendingEnsure = abortCtrl.ensure({ browserApp: 'default' });
+      const pendingForce = abortCtrl.forceSetup({ browserApp: 'default' });
+      enabled = false;
+      abortCtrl.invalidate();
+      releaseEnsureWait();
+      releaseForceWait();
+      assert.equal(await pendingEnsure, null, 'Disabled/unloaded ensure must return null without installing');
+      let forceThrew = false;
+      try {
+        const res = await pendingForce;
+        if (!res?.nativeHostIssue) reconnectTriggered++;
+      } catch (err) {
+        forceThrew = /WCU_EXTENSION_SETUP_ABORTED/.test(String(err?.message ?? err));
+      }
+      assert.equal(forceThrew, true, 'Disabled/unloaded force must reject explicitly instead of returning empty success');
+      assert.equal(reconnectTriggered, 0, 'Aborted force must never trigger bridge reconnect');
+      assert.equal(lateInstalls, 0, 'Disabled/unloaded probes must trigger zero late installs');
+    }
+
     // Doctor L2 & L3 probes honor async getInstalledBrowsers returning non-default Firefox
     const doc246Ctrl = path.join(root, 'issue246-doctor');
     mkdirSync(path.join(doc246Ctrl, 'ext-host'), { recursive: true });

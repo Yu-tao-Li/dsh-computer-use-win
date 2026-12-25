@@ -5438,6 +5438,8 @@ export function createResetStorageAclHandler({
 export function createSerializedExtensionHostController({
   install,
   browsersFor = resolveExtensionBrowsersFor,
+  discoverBrowsers = null,
+  canRun = null,
   logger,
   allowNodeFallback = true,
 } = {}) {
@@ -5446,51 +5448,137 @@ export function createSerializedExtensionHostController({
   let generation = 0;
   let activeJob = null;
   let activeJobGen = 0;
+  let activeJobForce = false;
   let activeBrowsers = new Set();
+  let latestForceJob = null;
+  let installChain = Promise.resolve();
   let lastIssueTransient = false;
   let preferNodeHost = false;
   const attemptedBrowsers = new Set();
 
+  const invalidate = () => {
+    generation++;
+    activeJob = null;
+    activeJobGen = 0;
+    activeJobForce = false;
+    activeBrowsers = new Set();
+    latestForceJob = null;
+    latest = null;
+    attemptedBrowsers.clear();
+  };
+
   const run = (settings, { force = false, allowNodeFallback: runAllowNodeFallback = allowNodeFallback, browsers: explicitBrowsers } = {}) => {
-    const browsers = Array.isArray(explicitBrowsers) ? explicitBrowsers : browsersFor(settings);
-    if (!force && activeJob && browsers.every((browser) => activeBrowsers.has(browser))) {
-      return { job: activeJob, gen: activeJobGen };
+    const allowedNow = () => (typeof canRun === 'function' ? Boolean(canRun({ settings, force })) : true);
+    if (!allowedNow()) {
+      if (force) {
+        return {
+          job: Promise.reject(new Error('WCU_EXTENSION_SETUP_ABORTED: browser extension setup is disabled or stopped.')),
+          gen: generation,
+          aborted: true,
+        };
+      }
+      return { job: Promise.resolve(null), gen: generation, aborted: true };
     }
-    const previous = activeJob;
+    const syncBrowsers = Array.isArray(explicitBrowsers) ? explicitBrowsers : browsersFor(settings);
+    if (!force && activeJob) {
+      if (syncBrowsers.every((browser) => activeBrowsers.has(browser))) {
+        return { job: activeJob, gen: activeJobGen, reused: true };
+      }
+      if (activeJobForce) {
+        // An ordinary ensure must never cancel an in-flight explicit repair.
+        // Wait for the active repair to settle, then re-check if any browser still needs setup.
+        const waitGen = generation;
+        const followJob = activeJob.catch(() => null).then(() => {
+          if (waitGen !== generation || !allowedNow()) return null;
+          if (syncBrowsers.every((browser) => attemptedBrowsers.has(browser))) return latest ?? null;
+          return api.ensure(settings, {
+            ...(explicitBrowsers ? { browsers: explicitBrowsers } : {}),
+            ...(runAllowNodeFallback !== allowNodeFallback ? { allowNodeFallback: runAllowNodeFallback } : {}),
+          });
+        });
+        return { job: followJob, gen: waitGen, deferred: true };
+      }
+    }
+    // Claim generation synchronously before any async browser discovery so a
+    // newer force/invalidation immediately supersedes an in-flight probe.
     const gen = ++generation;
-    const merged = force ? [...new Set(browsers)] : [...new Set([...activeBrowsers, ...browsers])];
-    const runBrowsers = new Set(merged);
-    const job = (previous ? previous.catch(() => {}) : Promise.resolve())
-      .then(async () => {
+    const initialMerged = force ? [...new Set(syncBrowsers)] : [...new Set([...activeBrowsers, ...syncBrowsers])];
+    const runBrowsers = new Set(initialMerged);
+    let discoveryPromise;
+    if (typeof discoverBrowsers === 'function' && !explicitBrowsers) {
+      try {
+        discoveryPromise = Promise.resolve(discoverBrowsers({ settings, syncBrowsers: initialMerged, fresh: force }))
+          .catch(() => initialMerged);
+      } catch {
+        discoveryPromise = Promise.resolve(initialMerged);
+      }
+    } else {
+      discoveryPromise = Promise.resolve(initialMerged);
+    }
+
+    let job;
+    job = (async () => {
+      const discovered = await discoveryPromise;
+      const merged = [...new Set(Array.isArray(discovered) ? discovered : initialMerged)];
+      if (gen !== generation || !allowedNow()) {
+        if (force) {
+          if (latestForceJob && latestForceJob !== job && allowedNow()) return await latestForceJob;
+          throw new Error('WCU_EXTENSION_SETUP_ABORTED: browser extension setup was superseded or disabled.');
+        }
+        return activeJob && activeJob !== job ? await activeJob.catch(() => null) : null;
+      }
+
+      let skippedInstall = false;
+      const execInstall = installChain.catch(() => {}).then(async () => {
+        if (gen !== generation || !allowedNow()) {
+          skippedInstall = true;
+          return null;
+        }
         const wantNative = !preferNodeHost;
-        let result = await install(merged, { force, native: wantNative });
-        if (result?.nativeHostIssue === 'policy-blocked' && wantNative && runAllowNodeFallback !== false) {
+        let res = await install(merged, { force, native: wantNative });
+        if (res?.nativeHostIssue === 'policy-blocked' && wantNative && runAllowNodeFallback !== false) {
+          if (gen !== generation || !allowedNow()) {
+            skippedInstall = true;
+            return null;
+          }
           logger?.warn?.('dsh-computer-use-win: browser extension native host policy-blocked; retrying with Node native host fallback');
           const nodeFallback = await Promise.resolve()
             .then(() => install(merged, { force: true, native: false }))
             .catch(() => null);
           if (nodeFallback && !nodeFallback.nativeHostIssue) {
             preferNodeHost = true;
-            result = {
+            res = {
               ...nodeFallback,
               fallbackToNodeHost: true,
               nativeHostFallbackReason: 'policy-blocked',
             };
           }
-        } else if (!wantNative && result && !result.nativeHostIssue && result.fallbackToNodeHost !== true) {
-          result = {
-            ...result,
+        } else if (!wantNative && res && !res.nativeHostIssue && res.fallbackToNodeHost !== true) {
+          res = {
+            ...res,
             fallbackToNodeHost: true,
             nativeHostFallbackReason: 'policy-blocked',
           };
         }
-        return result;
-      })
-      .then((result) => {
-        if (gen === generation) {
-          lastFailure = null;
-          lastIssueTransient = Boolean(result?.nativeHostIssue);
+        return res;
+      });
+      installChain = execInstall;
+      const result = await execInstall;
+
+      if (skippedInstall || gen !== generation || !allowedNow()) {
+        if (force) {
+          if (latestForceJob && latestForceJob !== job && allowedNow()) return await latestForceJob;
+          if (skippedInstall || !allowedNow()) {
+            throw new Error('WCU_EXTENSION_SETUP_ABORTED: browser extension setup was superseded or disabled.');
+          }
+        } else if (skippedInstall || !allowedNow()) {
+          return activeJob && activeJob !== job ? await activeJob.catch(() => null) : null;
         }
+      }
+
+      if (gen === generation) {
+        lastFailure = null;
+        lastIssueTransient = Boolean(result?.nativeHostIssue);
         if (result?.nativeHostIssue) {
           logger?.warn?.('dsh-computer-use-win: browser extension host %s', result.nativeHostIssue);
         } else {
@@ -5500,26 +5588,30 @@ export function createSerializedExtensionHostController({
             if (status === 'added' || status === 'kept') attemptedBrowsers.add(browser);
           }
         }
-        return result;
-      }, (error) => {
-        // Keep only the allowlisted redacted failure code for the current generation
-        // while leaving `latest` retryable for subsequent ensure()/forceSetup() calls (#208).
-        if (gen === generation) {
-          lastIssueTransient = true;
-          lastFailure = classifyExtensionSetupError(error);
-        }
-        throw error;
-      })
-      .finally(() => {
-        if (activeJob === job) {
-          activeJob = null;
-          activeJobGen = 0;
-          activeBrowsers = new Set();
-        }
-      });
+      }
+      return result;
+    })().catch((error) => {
+      // Keep only the allowlisted redacted failure code for the current generation
+      // while leaving `latest` retryable for subsequent ensure()/forceSetup() calls (#208).
+      if (gen === generation) {
+        lastIssueTransient = true;
+        lastFailure = classifyExtensionSetupError(error);
+      }
+      throw error;
+    }).finally(() => {
+      if (activeJob === job) {
+        activeJob = null;
+        activeJobGen = 0;
+        activeJobForce = false;
+        activeBrowsers = new Set();
+      }
+    });
+
     activeJob = job;
     activeJobGen = gen;
+    activeJobForce = force;
     activeBrowsers = runBrowsers;
+    if (force) latestForceJob = job;
     return { job, gen };
   };
 
@@ -5533,11 +5625,12 @@ export function createSerializedExtensionHostController({
       if (latest === tracked) latest = null;
       return gen === generation ? lastFailure : null;
     });
-    latest = tracked;
+    if (gen === generation) latest = tracked;
     return tracked;
   };
 
-  return {
+  const api = {
+    invalidate,
     getResult: () => latest ?? lastFailure,
     ensure(settings, opts = {}) {
       const explicitBrowsers = Array.isArray(opts?.browsers) ? opts.browsers : undefined;
@@ -5545,26 +5638,30 @@ export function createSerializedExtensionHostController({
       if (latest && !lastIssueTransient && browsers.every((browser) => attemptedBrowsers.has(browser) || activeBrowsers.has(browser))) {
         return latest;
       }
-      const { job, gen } = run(settings, {
+      const { job, gen, aborted, reused, deferred } = run(settings, {
         force: false,
         ...(explicitBrowsers ? { browsers: explicitBrowsers } : {}),
         ...(opts && typeof opts === 'object' && opts.allowNodeFallback !== undefined ? { allowNodeFallback: opts.allowNodeFallback } : {}),
       });
+      if (aborted || deferred) return job;
+      if (reused && latest) return latest;
       return trackJob(job, gen, (error) => {
         logger?.warn?.('dsh-computer-use-win: browser extension host setup failed: %s', error?.message ?? error);
       });
     },
     forceSetup(settings, opts = {}) {
       const explicitBrowsers = Array.isArray(opts?.browsers) ? opts.browsers : undefined;
-      const { job, gen } = run(settings, {
+      const { job, gen, aborted } = run(settings, {
         force: true,
         ...(explicitBrowsers ? { browsers: explicitBrowsers } : {}),
         ...(opts && typeof opts === 'object' && opts.allowNodeFallback !== undefined ? { allowNodeFallback: opts.allowNodeFallback } : {}),
       });
+      if (aborted) return job;
       trackJob(job, gen);
       return job;
     },
   };
+  return api;
 }
 
 function shallowSettingEqual(a, b, depth = 0) {
@@ -6774,6 +6871,24 @@ export async function apply(ctx, config) {
     const paths = extInstallMod.extensionPaths();
     runtime.browserExtension = { pipe: extInstallMod.extensionPipe(), storageRoot: paths.base, secretFile: paths.secretFile, seenFile: paths.seenFile, stateFile: path.join(root, 'browser-extension.json') };
   }
+  const resolveLiveExtensionBrowsers = (settings, { fresh = false } = {}) => {
+    if (stopped || !runtime.browserExtension || !settings?.browserEnabled || !settings?.browserExtension || !desired?.browserEnabled || !desired?.browserExtension || settings?.desktopTarget === 'hyperv' || desired?.desktopTarget === 'hyperv') {
+      return Promise.resolve(resolveExtensionBrowsersFor(settings));
+    }
+    return resolveExtensionBrowsersAsync(settings, {
+      fresh,
+      inWsl: IN_WSL,
+      detectFirefox: extInstallMod.detectRegisteredFirefox,
+    });
+  };
+  const isExtensionHostActive = (settings) => Boolean(
+    !stopped
+    && runtime.browserExtension
+    && settings?.browserEnabled
+    && settings?.browserExtension
+    && desired?.browserEnabled
+    && desired?.browserExtension,
+  );
   const extensionHost = createSerializedExtensionHostController({
     install: (browsers, { force = false, native = true } = {}) => installExtensionHostWithStampCache({
       pluginRoot,
@@ -6784,37 +6899,16 @@ export async function apply(ctx, config) {
       install: extInstallMod.installExtensionHost,
     }),
     browsersFor: settings => resolveExtensionBrowsersFor(settings),
+    discoverBrowsers: ({ settings, fresh }) => resolveLiveExtensionBrowsers(settings, { fresh }),
+    canRun: ({ settings }) => isExtensionHostActive(settings),
     logger: ctx.logger,
     allowNodeFallback: true,
   });
-  const resolveLiveExtensionBrowsers = (settings, { fresh = false } = {}) => {
-    if (!runtime.browserExtension || !settings?.browserEnabled || !settings?.browserExtension || settings?.desktopTarget === 'hyperv') {
-      return Promise.resolve(resolveExtensionBrowsersFor(settings));
-    }
-    return resolveExtensionBrowsersAsync(settings, {
-      fresh,
-      inWsl: IN_WSL,
-      detectFirefox: extInstallMod.detectRegisteredFirefox,
-    });
-  };
   const ensureExtensionHost = settings => {
-    if (!runtime.browserExtension || !settings.browserEnabled || !settings.browserExtension) return null;
-    const syncBrowsers = resolveExtensionBrowsersFor(settings);
-    if (syncBrowsers.includes('firefox') || IN_WSL || process.platform !== 'win32' || settings.desktopTarget === 'hyperv') {
-      return extensionHost.ensure(settings, { browsers: syncBrowsers });
-    }
-    return resolveLiveExtensionBrowsers(settings)
-      .catch(() => syncBrowsers)
-      .then((browsers) => {
-        if (!runtime.browserExtension || !desired.browserEnabled || !desired.browserExtension) return null;
-        return extensionHost.ensure(settings, { browsers });
-      });
+    if (!isExtensionHostActive(settings)) return null;
+    return extensionHost.ensure(settings);
   };
-  const forceExtensionHostSetup = async (settings, opts = {}) => {
-    const browsers = await resolveLiveExtensionBrowsers(settings, { fresh: true })
-      .catch(() => resolveExtensionBrowsersFor(settings));
-    return extensionHost.forceSetup(settings, { ...opts, browsers });
-  };
+  const forceExtensionHostSetup = (settings, opts) => extensionHost.forceSetup(settings, opts);
   let firstBridgeStartupMs;
   const collectDiagnostics = async () => {
     const profiles = ctx.get?.('desktopProfiles');
@@ -8506,7 +8600,7 @@ export async function apply(ctx, config) {
   const SETTINGS_SETTLE_MS = 700;
   let settingsChangedAt = 0;
   atomicJson(runtime.configFile, desired);
-  ctx.effect(() => () => { stopped = true; void closeBackground().catch(logError); });
+  ctx.effect(() => () => { stopped = true; extensionHost.invalidate(); void closeBackground().catch(logError); });
   const isSelectedVm = ({ target, backend }) => desired.computerUseEnabled && desired.desktopTarget === 'hyperv' && desired.vmBackend === backend && vmTargetOf(desired) === target;
   const applySettings = (next, nextJson, reconnectOptions) => {
     const forceRestart = Boolean(reconnectOptions && typeof reconnectOptions === 'object' && reconnectOptions.forceRestart === true);
@@ -8546,6 +8640,15 @@ export async function apply(ctx, config) {
         } else if (prevDesired.chatDefault !== desired.chatDefault) {
           persistChatChoiceState();
         }
+      }
+      const extBrowserConfigChanged = prevDesired.browserEnabled !== nextSettings.browserEnabled
+        || prevDesired.browserExtension !== nextSettings.browserExtension
+        || prevDesired.desktopTarget !== nextSettings.desktopTarget
+        || prevDesired.browserApp !== nextSettings.browserApp
+        || prevDesired.browserPath !== nextSettings.browserPath;
+      if (extBrowserConfigChanged) {
+        extInstallMod.invalidateInstalledBrowsersCache();
+        extensionHost.invalidate();
       }
       ensureExtensionHost(desired);
       invalidateAllDoctorCaches({ preserveWritable: true });

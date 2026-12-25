@@ -211,37 +211,49 @@ const REGISTERED_FIREFOX_QUERY_SCRIPT = [
   '    $base=$null',
   '    try{',
   '      $base=[Microsoft.Win32.RegistryKey]::OpenBaseKey($hive,$view)',
-  '      $moz=$base.OpenSubKey("Software\\Mozilla\\Mozilla Firefox",$false)',
-  '      if($null -ne $moz){',
-  '        try{',
-  '          $vers=[Collections.Generic.List[string]]::new()',
-  '          $cv=& $readStr $moz "CurrentVersion"; if($cv){$vers.Add($cv)}',
-  '          $subs=$moz.GetSubKeyNames(); $lim=[Math]::Min($subs.Length,8)',
-  '          for($i=0;$i -lt $lim;$i++){if(-not $vers.Contains($subs[$i])){$vers.Add($subs[$i])}}',
-  '          foreach($v in $vers){',
-  '            if($cands.Count -ge 16){break}',
-  '            $main=$moz.OpenSubKey($v+"\\Main",$false)',
-  '            if($null -ne $main){try{& $add (& $readStr $main "PathToExe")}finally{$main.Dispose()}}',
-  '          }',
-  '        }finally{$moz.Dispose()}',
-  '      }',
-  '      $uninst=$base.OpenSubKey("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall",$false)',
-  '      if($null -ne $uninst){',
-  '        try{',
-  '          $matched=0',
-  '          foreach($name in $uninst.GetSubKeyNames()){',
-  '            if($cands.Count -ge 16 -or $matched -ge 8){break}',
-  '            if(-not $name.StartsWith("Mozilla Firefox",[StringComparison]::OrdinalIgnoreCase)){continue}',
-  '            $matched++',
-  '            $sub=$uninst.OpenSubKey($name,$false)',
-  '            if($null -ne $sub){',
+  '      try{',
+  '        $moz=$base.OpenSubKey("Software\\Mozilla\\Mozilla Firefox",$false)',
+  '        if($null -ne $moz){',
+  '          try{',
+  '            $vers=[Collections.Generic.List[string]]::new()',
+  '            $cv=& $readStr $moz "CurrentVersion"; if($cv){$vers.Add($cv)}',
+  '            $subs=try{$moz.GetSubKeyNames()}catch{@()}',
+  '            $lim=[Math]::Min($subs.Length,8)',
+  '            for($i=0;$i -lt $lim;$i++){if(-not $vers.Contains($subs[$i])){$vers.Add($subs[$i])}}',
+  '            foreach($v in $vers){',
+  '              if($cands.Count -ge 16){break}',
+  '              $main=$null',
   '              try{',
-  '                $loc=& $readStr $sub "InstallLocation"',
-  '                if($loc -is [string] -and $loc.Trim()){& $add ($loc.Trim().TrimEnd("\\")+"\\firefox.exe")}',
-  '              }finally{$sub.Dispose()}',
+  '                $main=$moz.OpenSubKey($v+"\\Main",$false)',
+  '                if($null -ne $main){& $add (& $readStr $main "PathToExe")}',
+  '              }catch{}finally{if($null -ne $main){$main.Dispose()}}',
   '            }',
+  '          }finally{$moz.Dispose()}',
+  '        }',
+  '      }catch{}',
+  '      if($cands.Count -lt 16){',
+  '        try{',
+  '          $uninst=$base.OpenSubKey("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall",$false)',
+  '          if($null -ne $uninst){',
+  '            try{',
+  '              $matched=0',
+  '              $uSubs=try{$uninst.GetSubKeyNames()}catch{@()}',
+  '              foreach($name in $uSubs){',
+  '                if($cands.Count -ge 16 -or $matched -ge 8){break}',
+  '                if(-not $name.StartsWith("Mozilla Firefox",[StringComparison]::OrdinalIgnoreCase)){continue}',
+  '                $matched++',
+  '                $sub=$null',
+  '                try{',
+  '                  $sub=$uninst.OpenSubKey($name,$false)',
+  '                  if($null -ne $sub){',
+  '                    $loc=& $readStr $sub "InstallLocation"',
+  '                    if($loc -is [string] -and $loc.Trim()){& $add ($loc.Trim().TrimEnd("\\")+"\\firefox.exe")}',
+  '                  }',
+  '                }catch{}finally{if($null -ne $sub){$sub.Dispose()}}',
+  '              }',
+  '            }finally{$uninst.Dispose()}',
   '          }',
-  '        }finally{$uninst.Dispose()}',
+  '        }catch{}',
   '      }',
   '    }catch{}finally{if($null -ne $base){$base.Dispose()}}',
   '  }',
@@ -286,7 +298,7 @@ export function verifyRegisteredFirefoxExecutable(candidate, { fixedDrives } = {
   // Strictly local drive-letter absolute path: reject UNC, device paths,
   // quotes/CLI arguments, ADS colons, forward slashes, control chars, and traversal.
   if (!/^[a-z]:\\/i.test(trimmed)) return false;
-  if (trimmed.indexOf(':', 2) !== -1 || /[/"'<>|?*\x00-\x1f]/.test(trimmed)) return false;
+  if (trimmed.indexOf(':', 2) !== -1 || /[/"<>|?*\x00-\x1f]/.test(trimmed)) return false;
   const driveLetter = trimmed[0].toUpperCase();
   if (fixedDrives !== undefined && fixedDrives !== null) {
     const allowedDrives = fixedDrives instanceof Set
@@ -409,8 +421,17 @@ export async function detectRegisteredFirefox({
     }
   };
   const promise = runProbe().then(found => {
-    if (cacheActive && probeGen === registeredFirefoxGeneration) {
-      registeredFirefoxCache = { envKey, value: found, expiresAt: Date.now() + Math.max(0, Number(ttlMs) || 0) };
+    if (cacheActive) {
+      if (probeGen === registeredFirefoxGeneration) {
+        registeredFirefoxCache = { envKey, value: found, expiresAt: Date.now() + Math.max(0, Number(ttlMs) || 0) };
+        return found;
+      }
+      if (registeredFirefoxCache && registeredFirefoxCache.envKey === envKey && registeredFirefoxCache.expiresAt > Date.now()) {
+        return registeredFirefoxCache.value;
+      }
+      if (registeredFirefoxInFlight && registeredFirefoxInFlight.envKey === envKey && registeredFirefoxInFlight.promise !== promise) {
+        return registeredFirefoxInFlight.promise;
+      }
     }
     return found;
   }).finally(() => {

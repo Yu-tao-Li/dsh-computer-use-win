@@ -865,10 +865,12 @@ try {
       //    no App Paths & no Mozilla\Main) plus stale-entry fallback.
       const fxMain = makeFxInstall('Firefox');
       const fxZh = makeFxInstall('测试火狐');
+      const fxApostrophe = makeFxInstall("O'Brien\\Firefox");
       const fxSubIni = makeFxInstall('FirefoxSubIni', { iniSubdir: true });
       const fxUninstallOnly = makeFxInstall('UninstallOnlyFx');
       assert.equal(verifyRegisteredFirefoxExecutable(fxMain.exe, { fixedDrives: [fxDrive] }), true);
       assert.equal(verifyRegisteredFirefoxExecutable(fxZh.exe, { fixedDrives: [fxDrive] }), true, 'Chinese folder path must pass');
+      assert.equal(verifyRegisteredFirefoxExecutable(fxApostrophe.exe, { fixedDrives: [fxDrive] }), true, 'Legal Windows folder name with apostrophe (O\'Brien) must pass');
       assert.equal(verifyRegisteredFirefoxExecutable(fxSubIni.exe, { fixedDrives: [fxDrive] }), true, 'browser/application.ini layout must pass');
       assert.equal(
         await detectRegisteredFirefox({
@@ -881,7 +883,8 @@ try {
         true,
         'Uninstall InstallLocation-only candidate (without App Paths) must be detected even after a stale entry',
       );
-      // Confirm fixed PowerShell script queries Mozilla Firefox Main\PathToExe & Uninstall\Mozilla Firefox* InstallLocation only.
+      // Confirm fixed PowerShell script queries Mozilla Firefox Main\PathToExe & Uninstall\Mozilla Firefox* InstallLocation only,
+      // and isolate exceptions per-branch so an unreadable Mozilla Firefox key still reads Uninstall Chinese paths cleanly.
       const extInstallSrc = readFileSync(path.join(pluginRoot, 'mcp', 'browser-extension-install.mjs'), 'utf8');
       assert.match(extInstallSrc, /Software\\\\Mozilla\\\\Mozilla Firefox/);
       assert.match(extInstallSrc, /PathToExe/);
@@ -889,6 +892,61 @@ try {
       assert.match(extInstallSrc, /InstallLocation/);
       assert.match(extInstallSrc, /Registry64.*Registry32/);
       assert.doesNotMatch(extInstallSrc, /FirefoxURL-|DisplayIcon|UninstallString/);
+      {
+        const scriptMatch = /const REGISTERED_FIREFOX_QUERY_SCRIPT = (\[[\s\S]*?\]\.join\('\\n'\));/.exec(extInstallSrc);
+        assert.ok(scriptMatch, 'REGISTERED_FIREFOX_QUERY_SCRIPT literal must exist');
+        // Execute the exact shipped PowerShell query script with an in-memory stubbed RegistryKey
+        // where Software\Mozilla\Mozilla Firefox throws UnauthorizedAccessException while Uninstall
+        // holds a Chinese InstallLocation (zero real Windows registry reads or writes).
+        const rawScript = Function(`return (${scriptMatch[1]});`)();
+        const stubbedScript = rawScript.replaceAll('[Microsoft.Win32.RegistryKey]', '[WcuTestFakeRegKey]');
+        const psHarness = [
+          'Add-Type -TypeDefinition @"',
+          'using System;',
+          'using Microsoft.Win32;',
+          'public class WcuTestFakeRegKey : IDisposable {',
+          '  private readonly string _path;',
+          '  public static string UninstallDir = "";',
+          '  public WcuTestFakeRegKey(string p) { _path = p; }',
+          '  public static WcuTestFakeRegKey OpenBaseKey(RegistryHive h, RegistryView v) {',
+          '    return new WcuTestFakeRegKey(h.ToString() + ":" + v.ToString());',
+          '  }',
+          '  public WcuTestFakeRegKey OpenSubKey(string name, bool writable) {',
+          '    if (name == @"Software\\Mozilla\\Mozilla Firefox") throw new UnauthorizedAccessException("blocked");',
+          '    if (name == @"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall") return new WcuTestFakeRegKey("UNINST");',
+          '    if (_path == "UNINST" && name == "Mozilla Firefox Bad (x64)") throw new UnauthorizedAccessException("subkey blocked");',
+          '    if (_path == "UNINST" && name == "Mozilla Firefox 162.0.2 (x64 zh-CN)") return new WcuTestFakeRegKey("FX_OK");',
+          '    return null;',
+          '  }',
+          '  public string[] GetSubKeyNames() {',
+          '    if (_path == "UNINST") return new[] { "OtherApp", "Mozilla Firefox Bad (x64)", "Mozilla Firefox 162.0.2 (x64 zh-CN)" };',
+          '    return new string[0];',
+          '  }',
+          '  public RegistryValueKind GetValueKind(string n) { return RegistryValueKind.String; }',
+          '  public object GetValue(string n, object d, RegistryValueOptions o) {',
+          '    if (_path == "FX_OK" && n == "InstallLocation") return UninstallDir;',
+          '    return d;',
+          '  }',
+          '  public void Dispose() {}',
+          '}',
+          '"@',
+          '[WcuTestFakeRegKey]::UninstallDir = $env:WCU_TEST_FX_ZH_DIR',
+          stubbedScript,
+        ].join('\n');
+        const psRun = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psHarness], {
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 15000,
+          env: { ...process.env, WCU_TEST_FX_ZH_DIR: fxZh.dir },
+        });
+        assert.equal(psRun.status, 0, `Fault-injected query script must exit 0: ${psRun.stderr}`);
+        const parsedStub = JSON.parse(psRun.stdout.replace(/^\uFEFF/, '').trim());
+        assert.ok(
+          Array.isArray(parsedStub.candidates) && parsedStub.candidates.includes(fxZh.exe),
+          `Uninstall Chinese path must still be returned when Mozilla Firefox key & sibling Uninstall subkey throw: ${JSON.stringify(parsedStub)}`,
+        );
+        assert.equal(verifyRegisteredFirefoxExecutable(parsedStub.candidates[0], { fixedDrives: parsedStub.fixedDrives }), true);
+      }
 
       // 3) Strict security rejections: UNC, device paths, mapped network drive,
       //    NTFS ADS, CLI args/quotes, traversal, wrong basename, directory named exe,
@@ -911,7 +969,9 @@ try {
         `\\\\.\\${fxMain.exe}`,
         `${fxMain.exe}:stream`,
         `"${fxMain.exe}"`,
+        `"${fxApostrophe.exe}"`,
         `${fxMain.exe} -osint -url https://example.com`,
+        `${fxApostrophe.exe} -osint`,
         `${fx246Root}\\Firefox\\..\\Firefox\\firefox.exe`,
         fxMain.exe.replaceAll('\\', '/'),
         fxWrongExe,
@@ -976,10 +1036,11 @@ try {
         query: async () => ({ candidates: [fxMain.exe], fixedDrives: [fxDrive] }),
       });
       assert.equal(freshHit, true);
-      // Now settle the older stale in-flight probe with false; it must NOT overwrite the newer true cache!
+      // Now settle the older stale in-flight probe with false; it must NOT overwrite
+      // the newer true cache AND returns the newer authoritative truth instead of stale false.
       resolveSlow({ candidates: [], fixedDrives: [fxDrive] });
-      assert.equal(await p1, false);
-      assert.equal(await p2, false);
+      assert.equal(await p1, true, 'Superseded stale probe must resolve to newer fresh cache truth');
+      assert.equal(await p2, true);
       let afterRefreshCalls = 0;
       assert.equal(
         await detectRegisteredFirefox({ env: {}, useCache: true, ttlMs: 10000, query: async () => { afterRefreshCalls++; return { candidates: [], fixedDrives: [fxDrive] }; } }),
@@ -987,6 +1048,34 @@ try {
         'Stale in-flight probe must not overwrite newer fresh cache',
       );
       assert.equal(afterRefreshCalls, 0);
+
+      // Reverse stale-true vs fresh-false race: an older hanging probe returning true
+      // must neither overwrite a newer fresh=false cache nor return stale true.
+      invalidateRegisteredFirefoxCache();
+      let resolveOldTrue;
+      const oldTruePromise = detectRegisteredFirefox({
+        env: {},
+        useCache: true,
+        ttlMs: 10000,
+        query: () => new Promise(resolve => { resolveOldTrue = resolve; }),
+      });
+      const freshFalse = await detectRegisteredFirefox({
+        env: {},
+        fresh: true,
+        useCache: true,
+        ttlMs: 10000,
+        query: async () => ({ candidates: [], fixedDrives: [fxDrive] }),
+      });
+      assert.equal(freshFalse, false);
+      resolveOldTrue({ candidates: [fxMain.exe], fixedDrives: [fxDrive] });
+      assert.equal(await oldTruePromise, false, 'Superseded old-true probe must yield newer fresh-false truth');
+      let afterFalseCalls = 0;
+      assert.equal(
+        await detectRegisteredFirefox({ env: {}, useCache: true, ttlMs: 10000, query: async () => { afterFalseCalls++; return { candidates: [fxMain.exe], fixedDrives: [fxDrive] }; } }),
+        false,
+        'Superseded old-true probe must not poison fresh-false cache',
+      );
+      assert.equal(afterFalseCalls, 0);
       invalidateRegisteredFirefoxCache();
 
       // 5) Settings route integration:
