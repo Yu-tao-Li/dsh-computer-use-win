@@ -440,6 +440,31 @@ export function resolveExtensionBrowsersFor(settings, { env = process.env, looku
   return custom && !base.includes(custom) ? [...base, custom] : [...base];
 }
 
+export async function resolveExtensionBrowsersAsync(
+  settings,
+  {
+    env = process.env,
+    lookup = extensionBrowserForPathLocal,
+    fresh = false,
+    inWsl = IN_WSL,
+    platform = process.platform,
+    detectFirefox,
+  } = {},
+) {
+  const base = resolveExtensionBrowsersFor(settings, { env, lookup });
+  if (base.includes('firefox') || inWsl) return base;
+  const hasCustomDetect = typeof detectFirefox === 'function';
+  if (!hasCustomDetect && (platform !== 'win32' || env !== process.env)) return base;
+  try {
+    const found = hasCustomDetect
+      ? await detectFirefox({ env, fresh, inWsl, platform })
+      : await (await loadBrowserExtensionInstallModule()).detectRegisteredFirefox({ env, fresh, inWsl, platform });
+    return found === true ? [...base, 'firefox'] : base;
+  } catch {
+    return base;
+  }
+}
+
 function resolvePortableProfileDirs(
   browser,
   { settings, env = process.env, includeStandard = true, lookup = extensionBrowserForPathLocal, portableDirsFor } = {},
@@ -2302,8 +2327,9 @@ export function createHostDoctorProbes({
             ? null
             : await loadBrowserExtensionInstallModule();
           const effHostState = typeof getExtensionHostState === 'function' ? getExtensionHostState : extInstallMod.extensionHostState;
-          const effInstalled = typeof getInstalledBrowsers === 'function' ? getInstalledBrowsers : extInstallMod.installedBrowsers;
-          const installed = effInstalled();
+          const installed = typeof getInstalledBrowsers === 'function'
+            ? await Promise.resolve(getInstalledBrowsers())
+            : await extInstallMod.resolveInstalledBrowsersWithRegisteredFirefox({ inWsl: Boolean(inWsl) });
           const hostState = await effHostState(localAppData !== undefined ? { localAppData } : {});
           const regs = hostState?.registrations && typeof hostState.registrations === 'object' ? hostState.registrations : null;
           let anyReg = null;
@@ -2361,9 +2387,6 @@ export function createHostDoctorProbes({
       const effExtensionInProfiles = typeof getExtensionInProfiles === 'function'
         ? getExtensionInProfiles
         : extInstallMod.extensionInProfiles;
-      const effInstalledBrowsers = typeof getInstalledBrowsers === 'function'
-        ? getInstalledBrowsers
-        : extInstallMod.installedBrowsers;
       const customBrowserPath = desired.browserApp === 'custom' ? String(desired.browserPath ?? '').trim() : '';
       const customBrowserId = customBrowserPath
         ? resolveCustomExtensionBrowser(customBrowserPath, { lookup: effExtensionBrowserForPath })
@@ -2376,7 +2399,11 @@ export function createHostDoctorProbes({
 
       let installedList = [];
       try {
-        const found = effInstalledBrowsers();
+        const found = typeof getInstalledBrowsers === 'function'
+          ? await Promise.resolve(getInstalledBrowsers())
+          : (vmMode || inWsl
+            ? extInstallMod.installedBrowsers()
+            : await extInstallMod.resolveInstalledBrowsersWithRegisteredFirefox({ inWsl: Boolean(inWsl) }));
         if (Array.isArray(found)) installedList = found;
       } catch {}
       const browsersToCheck = [...new Set([...installedList, ...(customBrowserId ? [customBrowserId] : [])])];
@@ -5424,8 +5451,8 @@ export function createSerializedExtensionHostController({
   let preferNodeHost = false;
   const attemptedBrowsers = new Set();
 
-  const run = (settings, { force = false, allowNodeFallback: runAllowNodeFallback = allowNodeFallback } = {}) => {
-    const browsers = browsersFor(settings);
+  const run = (settings, { force = false, allowNodeFallback: runAllowNodeFallback = allowNodeFallback, browsers: explicitBrowsers } = {}) => {
+    const browsers = Array.isArray(explicitBrowsers) ? explicitBrowsers : browsersFor(settings);
     if (!force && activeJob && browsers.every((browser) => activeBrowsers.has(browser))) {
       return { job: activeJob, gen: activeJobGen };
     }
@@ -5513,12 +5540,14 @@ export function createSerializedExtensionHostController({
   return {
     getResult: () => latest ?? lastFailure,
     ensure(settings, opts = {}) {
-      const browsers = browsersFor(settings);
+      const explicitBrowsers = Array.isArray(opts?.browsers) ? opts.browsers : undefined;
+      const browsers = explicitBrowsers ?? browsersFor(settings);
       if (latest && !lastIssueTransient && browsers.every((browser) => attemptedBrowsers.has(browser) || activeBrowsers.has(browser))) {
         return latest;
       }
       const { job, gen } = run(settings, {
         force: false,
+        ...(explicitBrowsers ? { browsers: explicitBrowsers } : {}),
         ...(opts && typeof opts === 'object' && opts.allowNodeFallback !== undefined ? { allowNodeFallback: opts.allowNodeFallback } : {}),
       });
       return trackJob(job, gen, (error) => {
@@ -5526,8 +5555,10 @@ export function createSerializedExtensionHostController({
       });
     },
     forceSetup(settings, opts = {}) {
+      const explicitBrowsers = Array.isArray(opts?.browsers) ? opts.browsers : undefined;
       const { job, gen } = run(settings, {
         force: true,
+        ...(explicitBrowsers ? { browsers: explicitBrowsers } : {}),
         ...(opts && typeof opts === 'object' && opts.allowNodeFallback !== undefined ? { allowNodeFallback: opts.allowNodeFallback } : {}),
       });
       trackJob(job, gen);
@@ -6756,11 +6787,34 @@ export async function apply(ctx, config) {
     logger: ctx.logger,
     allowNodeFallback: true,
   });
+  const resolveLiveExtensionBrowsers = (settings, { fresh = false } = {}) => {
+    if (!runtime.browserExtension || !settings?.browserEnabled || !settings?.browserExtension || settings?.desktopTarget === 'hyperv') {
+      return Promise.resolve(resolveExtensionBrowsersFor(settings));
+    }
+    return resolveExtensionBrowsersAsync(settings, {
+      fresh,
+      inWsl: IN_WSL,
+      detectFirefox: extInstallMod.detectRegisteredFirefox,
+    });
+  };
   const ensureExtensionHost = settings => {
     if (!runtime.browserExtension || !settings.browserEnabled || !settings.browserExtension) return null;
-    return extensionHost.ensure(settings);
+    const syncBrowsers = resolveExtensionBrowsersFor(settings);
+    if (syncBrowsers.includes('firefox') || IN_WSL || process.platform !== 'win32' || settings.desktopTarget === 'hyperv') {
+      return extensionHost.ensure(settings, { browsers: syncBrowsers });
+    }
+    return resolveLiveExtensionBrowsers(settings)
+      .catch(() => syncBrowsers)
+      .then((browsers) => {
+        if (!runtime.browserExtension || !desired.browserEnabled || !desired.browserExtension) return null;
+        return extensionHost.ensure(settings, { browsers });
+      });
   };
-  const forceExtensionHostSetup = (settings, opts) => extensionHost.forceSetup(settings, opts);
+  const forceExtensionHostSetup = async (settings, opts = {}) => {
+    const browsers = await resolveLiveExtensionBrowsers(settings, { fresh: true })
+      .catch(() => resolveExtensionBrowsersFor(settings));
+    return extensionHost.forceSetup(settings, { ...opts, browsers });
+  };
   let firstBridgeStartupMs;
   const collectDiagnostics = async () => {
     const profiles = ctx.get?.('desktopProfiles');
@@ -7660,8 +7714,13 @@ export async function apply(ctx, config) {
         const mod = await loadBrowserExtensionInstallModule();
         return mod.createBrowserExtensionHandler({
           allowed: () => Boolean(runtime.browserExtension), stateFile: runtime.browserExtension?.stateFile,
-          browsers: () => resolveExtensionBrowsersFor(latestSettings()),
+          browsers: () => resolveLiveExtensionBrowsers(latestSettings()),
           launchableBrowsers: () => mod.installedBrowsers(),
+          customBrowsers: () => {
+            const s = latestSettings();
+            const custom = s?.browserApp === 'custom' ? resolveCustomExtensionBrowser(s.browserPath) : null;
+            return custom ? [custom] : [];
+          },
           extraUserDataDirs: browser => resolvePortableProfileDirs(browser, { settings: latestSettings(), portableDirsFor: mod.portableProfileDirsFor }),
           getSetupResult: () => extensionHost.getResult(),
           setup: async () => {

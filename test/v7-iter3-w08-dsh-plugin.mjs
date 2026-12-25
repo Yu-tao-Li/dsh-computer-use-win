@@ -33,6 +33,7 @@ import {
   installExtensionHostWithStampCache,
   recordDirtyLedgerToolResult,
   resolveCustomExtensionBrowser,
+  resolveExtensionBrowsersAsync,
   resolveExtensionBrowsersFor,
 } from '../mcp/dsh-plugin.mjs';
 import { extensionPaths, uninstallExtensionHost } from '../mcp/browser-extension-install.mjs';
@@ -2274,6 +2275,165 @@ try {
     assert.equal(afterChange.layers[2].code, 'EXTENSION_DISABLED');
 
     results.applySettingsDoctorCacheInvalidation = { passed: true };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 13. Issue #246: non-default registered Firefox discovery wiring in dsh-plugin
+  //     (resolveExtensionBrowsersAsync, controller + stamp cache, Doctor L2/L3)
+  // ---------------------------------------------------------------------------
+  {
+    // Sync resolveExtensionBrowsersFor stays pure for synthetic empty env while
+    // resolveExtensionBrowsersAsync merges deduplicated registered Firefox.
+    assert.deepEqual(
+      resolveExtensionBrowsersFor({ browserApp: 'edge' }, { env: {} }),
+      [],
+      'Sync resolveExtensionBrowsersFor with empty env must not touch real OS registry',
+    );
+    let detectCalls = 0;
+    assert.deepEqual(
+      await resolveExtensionBrowsersAsync({ browserApp: 'edge' }, {
+        env: {},
+        inWsl: false,
+        platform: 'win32',
+        detectFirefox: async () => { detectCalls++; return true; },
+      }),
+      ['firefox'],
+    );
+    assert.equal(detectCalls, 1);
+
+    // Mixed standard Edge + registered Firefox
+    const stdEdgeRoot = path.join(root, 'issue246-std-edge');
+    mkdirSync(path.join(stdEdgeRoot, 'Microsoft', 'Edge', 'Application'), { recursive: true });
+    writeFileSync(path.join(stdEdgeRoot, 'Microsoft', 'Edge', 'Application', 'msedge.exe'), '');
+    assert.deepEqual(
+      await resolveExtensionBrowsersAsync({ browserApp: 'auto' }, {
+        env: { ProgramFiles: stdEdgeRoot },
+        inWsl: false,
+        platform: 'win32',
+        detectFirefox: async () => true,
+      }),
+      ['edge', 'firefox'],
+    );
+
+    // Fast-path skips: standard Firefox present, custom Firefox configured, WSL, or non-win32
+    const stdFxRoot = path.join(root, 'issue246-std-fx');
+    mkdirSync(path.join(stdFxRoot, 'Mozilla Firefox'), { recursive: true });
+    writeFileSync(path.join(stdFxRoot, 'Mozilla Firefox', 'firefox.exe'), '');
+    let skippedCalls = 0;
+    const mustNotCall = async () => { skippedCalls++; return true; };
+    assert.deepEqual(
+      await resolveExtensionBrowsersAsync({ browserApp: 'auto' }, {
+        env: { ProgramFiles: stdFxRoot },
+        inWsl: false,
+        platform: 'win32',
+        detectFirefox: mustNotCall,
+      }),
+      ['firefox'],
+    );
+    assert.deepEqual(
+      await resolveExtensionBrowsersAsync({ browserApp: 'auto' }, {
+        env: {},
+        inWsl: true,
+        platform: 'win32',
+        detectFirefox: mustNotCall,
+      }),
+      [],
+    );
+    assert.equal(skippedCalls, 0, 'Standard Firefox and WSL must skip registered Firefox probe');
+
+    // Controller ensure/forceSetup accepts pre-resolved browsers array while preserving
+    // sync browsersFor contract, attemptedBrowsers dedup, and stamp cache completeness.
+    const stampPluginRoot = path.join(root, 'issue246-stamp-plugin');
+    mkdirSync(path.join(stampPluginRoot, 'extension'), { recursive: true });
+    mkdirSync(path.join(stampPluginRoot, 'extension-host'), { recursive: true });
+    writeFileSync(path.join(stampPluginRoot, 'extension', 'manifest.json'), JSON.stringify({ version: '0.2.0' }));
+    writeFileSync(path.join(stampPluginRoot, 'extension-host', 'host.mjs'), '// host\n');
+    const stampLocalAppData = path.join(root, 'issue246-stamp-localappdata');
+    const stampPaths = extensionPaths(stampLocalAppData);
+    mkdirSync(stampPaths.host, { recursive: true });
+    mkdirSync(stampPaths.extension, { recursive: true });
+    writeFileSync(path.join(stampPaths.host, 'host.mjs'), '// host\n');
+    writeFileSync(path.join(stampPaths.host, 'host.cmd'), '@echo off\r\n');
+    writeFileSync(path.join(stampPaths.host, 'host-config.json'), JSON.stringify({ pipe: '\\\\.\\pipe\\test246' }));
+    writeFileSync(path.join(stampPaths.host, 'secret'), Buffer.alloc(32, 7));
+    writeFileSync(path.join(stampPaths.extension, 'manifest.json'), JSON.stringify({ version: '0.2.0' }));
+
+    const installedBatches = [];
+    const ctrl246 = createSerializedExtensionHostController({
+      browsersFor: () => ['edge'],
+      install: async (browsers, { force }) => {
+        installedBatches.push({ browsers: [...browsers], force });
+        return installExtensionHostWithStampCache({
+          pluginRoot: stampPluginRoot,
+          localAppData: stampLocalAppData,
+          browsers,
+          native: false,
+          force,
+          install: async ({ browsers: targetBrowsers }) => ({
+            program: 'host.cmd',
+            registrations: Object.fromEntries(targetBrowsers.map(b => [b, 'added'])),
+          }),
+        });
+      },
+    });
+    const resEdgeOnly = await ctrl246.ensure({ browserApp: 'auto' }, { browsers: ['edge'] });
+    assert.deepEqual(resEdgeOnly.registrations, { edge: 'added' });
+    // Now non-default Firefox is discovered: ensure must register full ['edge', 'firefox'] list and update stamp.
+    const resWithFx = await ctrl246.ensure({ browserApp: 'auto' }, { browsers: ['edge', 'firefox'] });
+    assert.deepEqual(resWithFx.registrations, { edge: 'added', firefox: 'added' });
+    // Repeat ensure with same resolved list must hit attemptedBrowsers without re-running install.
+    await ctrl246.ensure({ browserApp: 'auto' }, { browsers: ['edge', 'firefox'] });
+    assert.equal(installedBatches.length, 2);
+    assert.deepEqual(installedBatches[1].browsers, ['edge', 'firefox']);
+    // forceSetup with resolved list passes full list including firefox and force=true.
+    const resForced = await ctrl246.forceSetup({ browserApp: 'auto' }, { browsers: ['edge', 'firefox'] });
+    assert.deepEqual(resForced.registrations, { edge: 'added', firefox: 'added' });
+    assert.equal(installedBatches.length, 3);
+    assert.equal(installedBatches[2].force, true);
+
+    // Doctor L2 & L3 probes honor async getInstalledBrowsers returning non-default Firefox
+    const doc246Ctrl = path.join(root, 'issue246-doctor');
+    mkdirSync(path.join(doc246Ctrl, 'ext-host'), { recursive: true });
+    writeFileSync(path.join(doc246Ctrl, 'settings.json'), '{}');
+    writeFileSync(path.join(doc246Ctrl, 'ext-host', 'secret'), Buffer.alloc(32, 9));
+    writeFileSync(path.join(doc246Ctrl, 'browser-extension.json'), JSON.stringify({ browsers: [], listener: { state: 'listening' } }));
+    const scannedByDoctor = [];
+    const makeDoc246 = (fxRegistered) => createHostDoctorProbes({
+      getDesired: () => normalizeSettings({ computerUseEnabled: true, browserEnabled: true, browserExtension: true, browserApp: 'default' }),
+      getBridgeDiag: (_s, configured) => ({ registeredToolCount: configured }),
+      getConnection: () => ({}),
+      getSelectionPending: () => 0,
+      root: doc246Ctrl,
+      runtime: {
+        configFile: path.join(doc246Ctrl, 'settings.json'),
+        stateFile: path.join(doc246Ctrl, 'state.json'),
+        browserExtension: {
+          storageRoot: path.join(doc246Ctrl, 'ext-host'),
+          secretFile: path.join(doc246Ctrl, 'ext-host', 'secret'),
+          stateFile: path.join(doc246Ctrl, 'browser-extension.json'),
+        },
+        browserSignInPending: () => false,
+      },
+      getExtensionHostResult: () => null,
+      getExtensionDiagnostics: async () => ({ listener: { state: 'listening' }, connected: false, connectedBrowsers: [] }),
+      getExtensionHostState: async () => ({ registrations: { firefox: fxRegistered }, seen: {} }),
+      getExtensionInProfiles: async (b) => {
+        scannedByDoctor.push(b);
+        return b === 'firefox' ? { profiles: 1, installed: true, enabled: true } : { profiles: 0, installed: false, enabled: false };
+      },
+      getInstalledBrowsers: async () => ['firefox'],
+      getHandoffSnapshot: () => ({ privacyCurtain: false, state: 'idle' }),
+      getHibernationState: () => ({ hibernated: false, hibernationCount: 0 }),
+      platform: 'win32',
+      inWsl: false,
+    });
+    const docUnreg = await runFourLayerDoctor(makeDoc246(false), { locale: 'en' });
+    assert.equal(docUnreg.layers[1].code, 'NATIVE_HOST_NOT_REGISTERED', 'Doctor L2 must flag unregistered non-default Firefox');
+    const docReg = await runFourLayerDoctor(makeDoc246(true), { locale: 'en' });
+    assert.equal(docReg.layers[1].code, 'OK', 'Doctor L2 must pass once non-default Firefox is registered');
+    assert.ok(scannedByDoctor.includes('firefox'), 'Doctor L3 must scan Firefox profiles for non-default Firefox');
+
+    results.issue246RegisteredFirefoxWiring = { passed: true };
   }
 
   console.log(JSON.stringify({ passed: true, suite: 'v7-iter3-w08-dsh-plugin', results }));
