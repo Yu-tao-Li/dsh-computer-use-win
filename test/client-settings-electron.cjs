@@ -1080,6 +1080,9 @@ app.whenReady().then(async()=>{
     // presence of a grant is needed for Reset, not any private folder path.
     await evaluate("window.root.render(null);void 0");
     await until("!document.querySelector('[data-wincu-reset]')");
+    // The remounted page schedules its own initial Doctor GET. Observe it before
+    // attributing requests to the guide, without excluding any requests there.
+    const beforeRemount = await evaluate("window.fetchCalls.length");
     await evaluate(`window.buildReads=[];
       window.fakeFetch=c=>{
         if(!c.url.endsWith('/api/build-trust'))return window.preResetFetch(c);
@@ -1091,6 +1094,7 @@ app.whenReady().then(async()=>{
         return {status:200,body:{rules:[]}};
       };window.renderPage('zh');void 0`);
     await until("document.querySelector('[data-wincu-reset]')?.disabled===false");
+    await until("window.fetchCalls.slice("+beforeRemount+").some(c=>c.method==='GET'&&c.url.endsWith('/api/doctor'))");
     assert.deepEqual(await evaluate("window.buildReads"),['status']);
     assert.equal(await evaluate("document.querySelector('[data-wincu-build-folders]').open"),false);
     await evaluate("document.querySelector('[data-wincu-reset]').click()");
