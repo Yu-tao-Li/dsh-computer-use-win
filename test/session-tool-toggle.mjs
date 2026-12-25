@@ -1251,8 +1251,10 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     const mix3Post1Gate = new Promise(r => { releaseMix3Post1 = r; });
     mix3Sess.append = async (type, data) => {
       if (type === 'command/run' && String(data?.commandId || '').startsWith('wcu-http-')) {
+        const saved = await origMix3Append(type, data);
         mix3HttpAppends += 1;
         if (mix3HttpAppends === 1) await mix3Post1Gate;
+        return saved;
       }
       return origMix3Append(type, data);
     };
