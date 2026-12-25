@@ -1078,9 +1078,11 @@ public static class WindowsComputerUseNative {
     }
     var command = new System.Text.StringBuilder("\"" + executable + "\" " + arguments);
     LaunchProcess process;
+    const uint CREATE_NO_WINDOW = 0x08000000, CREATE_UNICODE_ENVIRONMENT = 0x00000400;
     // Inherit the desktop, never the MCP stdio handles.
     if (!CreateProcess(executable, command, IntPtr.Zero, IntPtr.Zero, false,
-        block == IntPtr.Zero ? 0x08000000u : 0x08000400u, block, directory, ref startup, out process))
+        CREATE_NO_WINDOW | (block == IntPtr.Zero ? 0u : CREATE_UNICODE_ENVIRONMENT),
+        block, directory, ref startup, out process))
       throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
     CloseHandle(process.Thread);
     CloseHandle(process.Process);

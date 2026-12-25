@@ -665,6 +665,7 @@ try {
                 controlType: 'Group',
                 name: '',
                 children: [
+                  { id: 'preview-1', controlType: 'Button', name: 'Preview' },
                   { id: 'btn-1', controlType: 'Button', name: `确认提交${ZERO_WIDTH_CLUSTER}${SMUGGLED_TAGS}` },
                   { id: 'edit-1', controlType: 'Edit', name: '备注', value: `普通文本${SMUGGLED_TAGS}` },
                 ],
@@ -701,10 +702,18 @@ try {
       assert.equal(typeof snapOutline.outline, 'string');
       assert.equal(snapOutline.tree, undefined);
 
+      // A sanitized submit control still requires a separate action.
+      const submit = await sb.call('batch', {
+        nativeWindowHandle: 101,
+        steps: [{ action: 'click', arguments: { elementId: 'btn-1' } }],
+      });
+      assert.equal(submit.isError, true);
+      assert.match(submit.content[0].text, /BATCH_SEPARATE_ACTION_REQUIRED/);
+
       // Desktop batch final observation applies pruneDesktopTreeSemantic (hoists empty wrapper shells).
       const batchRes = await sb.call('batch', {
         nativeWindowHandle: 101,
-        steps: [{ action: 'click', arguments: { elementId: 'btn-1' } }],
+        steps: [{ action: 'click', arguments: { elementId: 'preview-1' } }],
       });
       assert.equal(batchRes.isError, undefined);
       const finalObsIdx = batchRes.content.findIndex(c => c.text === 'Final observation:');
