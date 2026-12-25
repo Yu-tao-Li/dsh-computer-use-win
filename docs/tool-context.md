@@ -12,16 +12,16 @@ Choose **All / Essentials / On demand / Custom** in the tool-loading selector (s
 node test/measure-tool-context.mjs --write
 ```
 
-发版前 `node scripts/check-build.mjs --pack` 会强制校验 `docs/tool-context-sizes.json` 中的 `version` 与 `package.json` 一致。当前实测结果（以下为 `v0.7.2` 实测值；工具数与 `tools/list` 大小与 `v0.7.0`–`v0.7.1` 一致，`desktopOnly` 初始化说明较 `v0.7.1` 增加 97 个 UTF-16 单元，较早期基线累计缩减约 **30%+**）如下：
+发版前 `node scripts/check-build.mjs --pack` 会校验 `docs/tool-context-sizes.json` 与 `package.json` 版本一致。下表按 DSH 宿主环境（`WCU_DSH_HOST=1`）实测。相较 `v0.7.2`，完整模式仍为 26 个工具，`tools/list` 增加 6 个 UTF-16 单元，初始化说明增加 20 个单元。
 
 | 模式 / Mode | 工具数 / Tools | `tools/list` 字符 / UTF-16 | `instructions` 字符 / UTF-16 | 说明 / Notes |
 | --- | ---: | ---: | ---: | --- |
-| `full`（全部） | 26 | 43,281 | 1,968 | 完整桌面 + 浏览器工具集；关闭操作经验可进一步省去 `experience` 说明 |
-| `lite`（常用） | 12 | 24,247 | 1,968 | 常用 11 项工具 + 管理入口（不含树、快照与控件详情） |
-| `lazy`（按需加载） | 1 | 1,785 | 2,166 | 仅注册管理入口，首次操作前需调用 `tools` 加载 |
+| `full`（全部） | 26 | 43,287 | 1,988 | 完整桌面 + 浏览器工具集；关闭操作经验可进一步省去 `experience` 说明 |
+| `lite`（常用） | 12 | 24,253 | 1,988 | 常用 11 项工具 + 管理入口（不含树、快照与控件详情） |
+| `lazy`（按需加载） | 1 | 1,785 | 2,186 | 仅注册管理入口，首次操作前需调用 `tools` 加载 |
 | `browserOnly` | 23 | 31,944 | 1,339 | 关闭桌面操控时隐藏 `launch_app`/`ocr`/`move_window` 并裁剪桌面参数 |
 | `browserOnlyLazy` | 1 | 1,493 | 1,533 | 仅浏览器 + 按需加载 |
-| `desktopOnly` | 26 | 38,585 | 1,135 | 关闭浏览器操控时裁剪 `browserTab` 与网页参数 |
+| `desktopOnly` | 26 | 38,651 | 1,155 | 关闭浏览器操控时裁剪 `browserTab` 与网页参数 |
 | `disabled` | 1 | 666 | 0 | 两项均关闭时仅留管理入口，无初始化说明 |
 
 Exact serialized character and UTF-8 byte counts for `tools/list` and `initialize.instructions` are recorded in [tool-context-sizes.json](tool-context-sizes.json) via `node test/measure-tool-context.mjs --write`. Release gating (`node scripts/check-build.mjs --pack`) verifies that `docs/tool-context-sizes.json` matches `package.json` `version`.

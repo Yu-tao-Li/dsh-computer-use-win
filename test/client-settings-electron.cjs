@@ -96,6 +96,43 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("!!document.querySelector('[data-wincu-advanced-section] .wcu-grid>[data-wincu-test-cases]')&&!document.querySelector('[data-wincu-test-cases] details')"),true,'Saved workflows are a tile in Advanced, not a fold');
   assert.equal(await evaluate("(b=>b.textContent+'|'+b.title)(document.querySelector('[data-wincu-case-copy]'))"),'复制示例|把刚才完成的步骤存成工作流“保存设置”，最后应出现“已保存”。');
   assert.equal(await evaluate("document.getElementById('wincu-page-tip-caseInstructions').textContent"),'完成操作后，在同一对话中发送示例提示词保存步骤。下次可按名称运行。');
+  // The UI requests a native picker, never posts a path or writes the rule into settings.
+  await evaluate(`window.buildBox=document.querySelector('[data-wincu-advanced-section] [data-wincu-build-folders]');
+    window.beforeBuild=window.fakeFetch; window.buildOps=[];
+    window.fakeFetch=c=>{
+      if(!c.url.endsWith('/api/build-trust'))return window.beforeBuild(c);
+      const op=c.headers['x-wcu-build'];
+      window.buildOps.push([c.method,op||'',c.headers['x-wcu-request'],!!c.body]);
+      return {status:200,body:{rules:op==='tree'?[{id:'id1',root:'Project build',recursive:true}]:[]}};
+    };
+    window.buildBox.open=true;void 0`);
+  await until("buildOps.length===1 && !buildBox.querySelector('button').disabled");
+  await evaluate("buildBox.querySelector('input').click()");
+  await until("buildBox.querySelector('input').checked");
+  await evaluate("buildBox.querySelector('button').click()");
+  await until("buildBox.textContent.includes('Project build')");
+  await evaluate("buildBox.querySelector('button[aria-label]').click()");
+  await until("!buildBox.textContent.includes('Project build')");
+  assert.deepEqual(await evaluate('buildOps'),[['GET','','1',false],['POST','tree','1',false],['POST','id1','1',false]]);
+  // Loading and revoking are not native picker confirmations. A failed revoke
+  // must keep the visible grant until a fresh response confirms its removal.
+  await evaluate(`window.fakeFetch=c=>{
+    if(!c.url.endsWith('/api/build-trust'))return beforeBuild(c);
+    if(c.method==='GET')return {status:200,body:{rules:[{id:'id2',root:'D:/'+ 'Project'.repeat(29),recursive:false}]}};
+    return new Promise(resolve=>{window.finishRevoke=()=>resolve({status:503,body:{}})});
+  };new Promise(resolve=>{buildBox.addEventListener('toggle',()=>resolve(true),{once:true});buildBox.open=false})`);
+  await evaluate("buildBox.open=true;void 0");
+  await until("!!buildBox.querySelector('button[aria-label]')");
+  assert.ok(await evaluate("buildBox.scrollWidth<=buildBox.clientWidth+1"));
+  await evaluate("buildBox.querySelector('button[aria-label]').click()");
+  await until("!!window.finishRevoke&&buildBox.querySelector('button').disabled");
+  assert.doesNotMatch(await evaluate("buildBox.textContent"),/等待 Windows/);
+  await evaluate("window.finishRevoke();void 0");
+  await until("buildBox.textContent.includes('未能确认目录授权状态')&&!buildBox.querySelector('button').disabled");
+  assert.ok(await evaluate("!!buildBox.querySelector('button[aria-label]')"));
+  await evaluate("window.fakeFetch=c=>c.url.endsWith('/api/build-trust')?{status:200,body:{rules:[]}}:beforeBuild(c);buildBox.querySelector('button[aria-label]').click()");
+  await until("!buildBox.querySelector('button[aria-label]')");
+  await evaluate("window.fakeFetch=window.beforeBuild;buildBox.open=false;void 0");
   // A data: page has no navigator.clipboard, so both it and the execCommand
   // fallback are replaced before the click.
   assert.equal(await evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.copiedText=text}}});window.realExecCommand=document.execCommand;document.execCommand=()=>{window.execCopies=(window.execCopies||0)+1;return true};navigator.clipboard.writeText.toString().includes('copiedText')"),true,'The clipboard is stubbed before the link is clicked');
@@ -1025,12 +1062,42 @@ app.whenReady().then(async()=>{
     assert.equal(await evaluate("window.writes.length"),0,'Cancel clears nothing');
     await evaluate("document.querySelector('[data-wincu-reset]').click()");
     await until("!!document.querySelector('[data-wincu-reset-confirm]')");
-    await evaluate("document.querySelector('[data-wincu-reset-confirm]').click()");
+    await evaluate(`window.preResetFetch=window.fakeFetch;window.clearedFolders=0;
+      window.fakeFetch=c=>{
+        if(!c.url.endsWith('/api/build-trust'))return window.preResetFetch(c);
+        if(c.method==='POST'&&c.headers['x-wcu-build']==='clear')window.clearedFolders++;
+        return {status:200,body:{rules:[]}};
+      };document.querySelector('[data-wincu-reset-confirm]').click()`);
     await until("!('browserVisible' in window.snapshot.value)&&window.snapshot.value.previewToken===7&&document.querySelector('[data-wincu-status]')?.textContent==='已恢复默认设置'");
     const resetOps=await evaluate("window.writes.flat()");
+    assert.equal(await evaluate("window.fakeFetch=window.preResetFetch;window.clearedFolders"),1);
     assert.ok(resetOps.length>0&&resetOps.every(op=>op.op==='unset')&&resetOps.some(op=>op.path[0]==='browserVisible')&&!resetOps.some(op=>op.path[0]==='previewToken'),'Restore defaults clears the changed fields instead of writing defaults back, and leaves the preview token alone');
     if(modern)assert.ok(await evaluate("Object.keys(window.snapshot.value).every(key=>['resumeToken','previewToken','progressPreviewToken'].includes(key))"),'With a layered host every changed field is cleared; only the action tokens stay');
     assert.ok(await evaluate("document.querySelector('[data-wincu-reset]').disabled&&document.querySelector('[data-wincu-reset]').title==='现在都是默认设置'&&document.getElementById('wincu-page-browserVisible').checked"),'After restoring, the page shows the defaults and the button rests');
+    // The only non-default state can be a session folder. Restoring must revoke
+    // that permission without writing defaults or clearing application tokens.
+    // Return to the page with the advanced panel still collapsed. Only the
+    // presence of a grant is needed for Reset, not any private folder path.
+    await evaluate("window.root.render(null);void 0");
+    await until("!document.querySelector('[data-wincu-reset]')");
+    await evaluate(`window.buildReads=[];
+      window.fakeFetch=c=>{
+        if(!c.url.endsWith('/api/build-trust'))return window.preResetFetch(c);
+        if(c.method==='GET'){
+          window.buildReads.push(c.headers['x-wcu-build']||'list');
+          return {status:200,body:{active:window.clearedFolders===1}};
+        }
+        if(c.headers['x-wcu-build']==='clear')window.clearedFolders++;
+        return {status:200,body:{rules:[]}};
+      };window.renderPage('zh');void 0`);
+    await until("document.querySelector('[data-wincu-reset]')?.disabled===false");
+    assert.deepEqual(await evaluate("window.buildReads"),['status']);
+    assert.equal(await evaluate("document.querySelector('[data-wincu-build-folders]').open"),false);
+    await evaluate("document.querySelector('[data-wincu-reset]').click()");
+    await until("document.querySelector('[data-wincu-reset-row]').textContent.includes('撤销所有可信构建目录授权')");
+    await evaluate("document.querySelector('[data-wincu-reset-confirm]').click()");
+    await until("window.clearedFolders===2&&document.querySelector('[data-wincu-reset]')?.disabled");
+    assert.deepEqual(await evaluate("window.fakeFetch=window.preResetFetch;window.writes.flat()"),resetOps);
     await evaluate((modern?"window.ctx.configForms.describe=window.describeBeforeReset;":"")+"window.snapshot={...window.beforeReset,revision:window.snapshot.revision+1};window.writes=[];for(const fn of window.listeners)fn()");
     await until("document.getElementById('wincu-page-browserVisible').checked===(window.snapshot.value.browserVisible!==false)");
   }

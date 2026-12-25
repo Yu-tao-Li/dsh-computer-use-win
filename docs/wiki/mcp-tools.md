@@ -10,6 +10,8 @@ Gecko desktop trees now apply the same depth accounting to unnamed Gecko layout 
 
 ## Launch an application
 
+For repeated local builds, see [Trusted build folders](../computer-use-settings.md#trusted-build-folders). In non-elevated DSH with Full Access, use `{"target":"D:\\Dev\\Demo\\build\\windows\\run-1\\Demo.exe"}` after choosing the output folder. This exception starts the verified executable directly on the selected desktop with the Windows profile environment. It uses the EXE's folder as its working directory and can share the worker's job lifetime. Other launches retain the routing described below.
+
 `windows_computer_use_launch_app` accepts `target` (absolute `.exe`/`.com`/`.lnk`, executable name from PATH/App Paths, exact installed application name or AppUserModelID), optional `arguments`, `workingDirectory`, `activate`, `desktop` and `waitMs` (0–10000, default 1500). Arguments are a Windows command-line string passed directly to the target, not interpreted by a command shell. Command interpreters and script hosts (cmd, PowerShell, pwsh, Windows Terminal, WSL, bash, conhost, wscript, cscript, mshta, rundll32, regsvr32, msiexec, forfiles, schtasks), and shortcuts that start one, take no arguments: such a call fails with `LAUNCH_COMMAND_REFUSED` before anything starts, so launch_app is never a command channel the user cannot see. Installed-app identifiers do not accept arguments or a working directory. URLs and scripts are not launch targets.
 
 `desktop` chooses where the app opens. `background` is DSH's hidden desktop in the same Windows session (CreateDesktop): the app keeps the user's account, files, installed apps and DSH's environment but never shows on the user's screen, and its windows take UI Automation and window-message actions only; the result says `desktop:"background"`, and `list_windows` marks those windows the same way. It starts executables only, inside the desktop's job, so the apps end when DSH quits or the virtual machine work mode is chosen. `current` is the user's desktop. Without `desktop`, the Low disruption work mode opens an executable on the hidden desktop and anything else (a shortcut, an installed or Store app) on the user's desktop, where an app that comes forward by itself does not get the user's typing; Foreground, and a server started without DSH settings, open everything on the user's desktop. Calls that name a hidden window (by `nativeWindowHandle`, `processId` or title) go to a second backend on the hidden desktop; real pointer or keyboard input to such a window fails with `WCU_BACKGROUND_DESKTOP_LIMIT`, which says to open the app again with `desktop:"current"`. Without a window target, a call follows the hidden window the series last worked in.
@@ -673,6 +675,107 @@ Intermediate Chromium outlines are suppressed. At the end the server returns com
 ```json
 {"browserTab":"t<current-tab>","steps":[{"action":"set_value","arguments":{"elementId":"t<current-tab>:<observed-input>","value":"text"}},{"action":"click","arguments":{"elementId":"t<current-tab>:<observed-button>"}}]}
 ```
+
+### Desktop batch examples
+
+Choose one open window with `list_windows` and inspect it with `find` or `snapshot`. Substitute its handle and the actual UI Automation names or IDs below. Launch programs separately. Use a batch when the next action is already known. If the choice depends on what you read, finish the batch at that point.
+
+**Wait for a calculation, then view the result.** The two checks wait for the progress bar to reach 100 and for the button to become enabled. Waiting repeats the check only. It never runs the calculation again.
+
+```json
+{
+  "nativeWindowHandle": 101,
+  "steps": [
+    {"action":"invoke","target":{"controlType":"Button","name":"Analyze","exact":true},"arguments":{"fallbackClick":false}},
+    {"action":"expect","target":{"controlType":"ProgressBar","name":"Analysis progress"},"arguments":{"value":100,"read":true,"timeoutMs":10000}},
+    {"action":"expect","target":{"controlType":"Button","name":"Show trace"},"arguments":{"state":"enabled","timeoutMs":3000}},
+    {"action":"invoke","target":{"controlType":"Button","name":"Show trace"},"arguments":{"fallbackClick":false}}
+  ],
+  "finalObservation": "none"
+}
+```
+
+**Compare two reports.** Capture the label now with `read:true`, advance the report and ask for the same control again with `$step:1`. Compare `steps[0].items[0].name` with `readBack[0].name`. If the app replaces the control, use another `expect` step with its locator instead of reusing the old ID.
+
+```json
+{
+  "nativeWindowHandle": 101,
+  "steps": [
+    {"action":"expect","target":{"controlType":"Text","automationId":"Report"},"arguments":{"count":1,"read":true}},
+    {"action":"invoke","target":{"controlType":"Button","name":"Next run","exact":true},"arguments":{"fallbackClick":false}}
+  ],
+  "readBackIds": ["$step:1"],
+  "finalObservation": "none"
+}
+```
+
+**Find a row in a long list.** `within` limits the search to one named container. Here only the Documents pane may scroll. The second step locates the button again in that pane. The same pattern distinguishes two sections that each have a “Refresh” button.
+
+```json
+{
+  "nativeWindowHandle": 101,
+  "steps": [
+    {"action":"scroll_until","target":{"controlType":"Button","name":"Report 19","exact":true,"within":{"controlType":"Pane","name":"Documents"}},"arguments":{"maxScrolls":6}},
+    {"action":"invoke","target":{"controlType":"Button","name":"Report 19","exact":true,"within":{"controlType":"Pane","name":"Documents"}},"arguments":{"fallbackClick":false}}
+  ],
+  "timeoutMs": 45000,
+  "finalObservation": "none"
+}
+```
+
+| Desktop `expect` argument | Behavior |
+| --- | --- |
+| `count` | Integer 0–50 or `{"min":1,"max":5}`. The default requires at least one match. A partial scan cannot prove an exact count or an upper bound. |
+| `state` | `enabled`/`disabled`, `checked`/`unchecked`, `selected`/`unselected`, `expanded`/`collapsed`, `visible`/`offscreen`, `focused`/`unfocused`. These are UI Automation states. Visibility does not establish that a window is unobstructed. |
+| `value` | Exact text (up to 200 characters) in an Edit or ComboBox, or a numeric range value such as progress. Use the actual scale of the control. |
+| `read` | `true` includes `items` in the step result. Check `itemsTruncated`, `truncated` and `sensitive` before using the result. Up to 8 items per step and 20 per batch. |
+| `timeoutMs` | 0–15000 ms to wait for that condition, within the batch budget. Defaults to one check. |
+
+Enable `find` for locators and `expect`, plus `element_info` for `read`, `value` or `readBackIds`. A state or value check requires one unambiguous result. With a timeout it can wait for a filtered list to settle to one match. Unknown states never satisfy a check. A mismatch stops later steps. If a job changes its title, use a fresh locator for the next action. Scoped actions and state, value or item checks need UI Automation. Use a fresh observation for custom-drawn controls or menus that close on their own.
+
+**Read one table row.** For a grid that exposes rows as `DataItem` and cells as `Text`, use `{"action":"expect","target":{"controlType":"Text","within":{"controlType":"DataItem","name":"B-202","exact":true}},"arguments":{"count":4,"read":true}}`. Inspect the four labels in `items`. Use the column headers to interpret those labels. `within` takes one container locator and cannot be nested. If a label appears twice, specify the control type. A button and its child text can share a name.
+
+### File Explorer example
+
+**Check a file without opening it.** Run `list_windows` and inspect the folder's UI Automation tree first. In Details view, take the list name, file name and column ID from that tree. Replace `101` and the labels below with what Windows actually shows. Names depend on the display language and file extension settings. Check the size within the matching row. When a folder opens in the same window, find the next row by name again. If the app switches to another window, list windows and start a new batch there.
+
+```json
+{
+  "nativeWindowHandle": 101,
+  "steps": [
+    {"action":"scroll_until","target":{"controlType":"ListItem","name":"weekly-48.txt","exact":true,"within":{"controlType":"List","name":"Items View","exact":true}},"arguments":{"maxScrolls":8}},
+    {"action":"expect","target":{"controlType":"ListItem","name":"weekly-48.txt","exact":true},"arguments":{"state":"visible","timeoutMs":1500}},
+    {"action":"expect","target":{"controlType":"Edit","automationId":"System.Size","within":{"controlType":"ListItem","name":"weekly-48.txt","exact":true}},"arguments":{"read":true,"count":1}}
+  ],
+  "finalObservation": "none"
+}
+```
+
+Read `steps[2].items[0].value` for the displayed size. Explorer may round sizes. If a column is hidden or the provider does not expose it, inspect the view again. Do not infer a size from the next row. Use a unique `within` or a fresh `containerElementId` to keep scrolling in one list.
+
+**Navigate by keyboard.** On the current desktop, check the focused control before a navigation key and verify the selection or value afterwards. When targeting a named Edit, use `fallbackType:false` to avoid typing if direct editing fails. A fresh window listing can identify the app for the next Edit navigation batch in the same turn. Check the results list separately. Reading the search text back confirms only what was entered. If the handle now points to a different process or window class, get a new listing. On a hidden desktop, use named controls. A plan requiring foreground focus, a foreground click, Tab or a dialog on the current desktop stops before editing.
+
+### Desktop form example
+
+Use `windows_computer_use_batch` once the window is known. Replace `101` and the two automation IDs with the observed values. Enable `find`, `set_value` and `element_info` alongside `batch`. Launch a new app separately and verify its window first.
+
+```json
+{
+  "nativeWindowHandle": 101,
+  "steps": [
+    {"action":"set_value","target":{"automationId":"subject","controlType":"Edit"},"arguments":{"value":"heading"}},
+    {"action":"set_value","target":{"automationId":"body","controlType":"Edit"},"arguments":{"value":"body text"}}
+  ],
+  "readBackIds": ["$step:1", "$step:2"],
+  "finalObservation": "none"
+}
+```
+
+`$step:N` refers to the control resolved at desktop step N, counting all steps from 1. It works with a targeted action or a unique, complete `expect` or `scroll_until` match. Readback runs at the end, so two writes to one field both refer to its final state. Inspect each `readBack` entry for `ok`, `value`, `truncated` or `error`. Password values are redacted. A stopped plan or window transition can make the reference unavailable. A failed readback does not undo a write. Never replay a completed prefix blindly.
+
+Keep submission, payment, deletion and sending separate. A recognized button such as **Send** blocks an ad hoc desktop plan during preflight if its name is already known. A label discovered during lookup or on the live control stops the plan at that step. Custom labels, coordinates and shortcuts can have effects that are impossible to infer in advance.
+
+If the second action stops, check `steps`, `stopReason` and `batchContinuation.doNotReplayIndices`. The first edit may already be in the application. Inspect the field with `element_info` if the step reference is unavailable. In a series of verified field writes the final step carries the cumulative unsaved-changes warning. Reading back the field verifies the text in the control, not a save to disk.
 
 ### Page targets and expect (browser)
 

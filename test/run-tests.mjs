@@ -95,6 +95,7 @@ const suites = [
   ['helper-assembly-load', powershell, ['-NoProfile', '-File', 'test/helper-assembly-load.ps1']],
   ['helper-assembly-concurrency', process.execPath, ['test/helper-assembly-concurrency.mjs']],
   ['launch-app', process.execPath, ['test/launch-app.mjs']],
+  ['build-trust', process.execPath, ['test/build-trust.mjs']],
   ['observation-contract', process.execPath, ['test/observation-contract.mjs']],
   ['screenshot-output', process.execPath, ['test/screenshot-output.mjs']],
   ['hdr-tonemap-capture', process.execPath, ['test/hdr-tonemap-capture.mjs']],

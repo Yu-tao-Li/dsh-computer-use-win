@@ -487,6 +487,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         }
       )
     }
+    if ($state -and $state.treeClass) { $result.tree.className = $state.treeClass }
     $result.receivedArgs = $a
   }
   elseif ($action -eq 'element_info') {
@@ -705,6 +706,23 @@ try {
     assert.ok(Array.isArray(t4.shortcuts) && t4.shortcuts.length === 2, 'window recreation (new PID) must resend full shortcuts');
 
     // A2: batch finalObservation:'none' & readBackIds (with password redaction & >200-char truncation)
+    await setState({});
+    await clearLog();
+    // The probe goes back to PID 7701 after the synthetic recreation above.
+    // Neither the requested write nor a trailing read may follow a recycled HWND.
+    const stale = await client.call(`${PFX}batch`, {
+      nativeWindowHandle: 101, readBackIds: ['uia:rt:status'],
+      steps: [{ action: 'click', arguments: { elementId: 'uia:rt:btn-save' } }],
+    });
+    assert.equal(stale.isError, true);
+    assert.match(parsePrimary(stale).message, /BATCH_TARGET_CHANGED/);
+    assert.equal(parsePrimary(stale).readBack, undefined);
+    assert.equal((await readMockLog(logFile)).some(e => ['click', 'element_info', 'tree'].includes(e.action)), false);
+    await client.call(`${PFX}list_windows`, {});
+    // A UIA root can be a different class from its Win32 host.
+    await setState({treeClass: 'TextEditorRoot'});
+    const fresh = await client.call(`${PFX}accessibility_tree`, {nativeWindowHandle: 101});
+    assert.notEqual(fresh.isError, true);
     await setState({});
     await clearLog();
     const bNone = await client.call(`${PFX}batch`, {

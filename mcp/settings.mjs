@@ -210,8 +210,8 @@ export function buildServerInstructions(settings = {}, allowed = enabledToolsFor
     officeParts.push('for Office edits needing real keys open a copy via launch_app desktop:"current" and verify the saved file');
   }
   const officeInstructions = officeParts.length ? `Office/Excel: ${officeParts.join('; ')}.` : '';
-  const desktopEfficiencyInstructions = computerUseEnabled && (allowedSet.has('batch') || allowedSet.has('keypress'))
-    ? 'Desktop: merge via batch (target; bridge_wait_dialog for Save As/Open dialogs; finalObservation:"delta"|"auto"|"none"); waits 150-250ms; observeAfter:"delta"|"outline". Explorer: Ctrl+L; select 1 item to rename.'
+  const desktopEfficiencyInstructions = computerUseEnabled && allowedSet.has('batch')
+    ? 'Desktop batch: step.target (within), expect{state' + (allowedSet.has('element_info') ? ',value,read}, readBackIds:["$step:1"]' : '}') + '; bridge_wait_dialog for Save As/Open; finalObservation:"delta"|"auto"|"none"; observeAfter:"delta"|"outline". Explorer: Ctrl+L; rename one item.'
     : '';
   const argGuardParts = [];
   if (allowedSet.has('batch')) {

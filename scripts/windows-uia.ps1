@@ -1004,13 +1004,83 @@ public static class WindowsComputerUseNative {
   static extern bool CreateProcess(string application, System.Text.StringBuilder command,
     IntPtr processAttrs, IntPtr threadAttrs, bool inheritHandles, uint flags,
     IntPtr environment, string directory, ref LaunchStartup startup, out LaunchProcess process);
+  [StructLayout(LayoutKind.Sequential)]
+  struct BuildFileInfo {
+    public uint Attributes, CreatedLow, CreatedHigh, AccessLow, AccessHigh, WriteLow, WriteHigh;
+    public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    public string Identity { get { return Volume.ToString() + ":" + (((ulong)IndexHigh << 32) | IndexLow).ToString(); } }
+  }
+  [DllImport("kernel32.dll", SetLastError=true)]
+  static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file, out BuildFileInfo info);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+  static extern uint GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle file, System.Text.StringBuilder name, uint size, uint flags);
+  [DllImport("userenv.dll", SetLastError=true)]
+  static extern bool CreateEnvironmentBlock(out IntPtr block, IntPtr token, bool inherit);
+  [DllImport("userenv.dll")]
+  static extern bool DestroyEnvironmentBlock(IntPtr block);
+
+  // A user can trust successive builds, never an alias for a different folder.
+  // Hold the path components without delete sharing through CreateProcess.
+  public static uint StartTrustedBuild(string exe, string root, string rootId, string fileId, bool recursive, long expires, bool activate) {
+    var denied = new InvalidOperationException("WCU_APPROVAL_REQUIRED: trusted build path, file or permission changed.");
+    var self = ReadSelfPrivilege();
+    if (self.IsElevated != false || self.UiAccess != false || !self.Integrity.HasValue || self.Integrity.Value >= 0x3000)
+      throw new InvalidOperationException("WCU_APPROVAL_REQUIRED: build folder trust requires non-elevated DSH.");
+    if (!exe.StartsWith(root + "\\", StringComparison.Ordinal) || !exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+        || exe.Length > 250 || root.Length < 4 || root[1] != ':' || root[2] != '\\' || exe.IndexOf(':',2) >= 0
+        || System.IO.Path.GetFullPath(exe) != exe || (!recursive && System.IO.Path.GetDirectoryName(exe) != root)) throw denied;
+    var disk = new System.IO.DriveInfo(exe.Substring(0,3));
+    if (disk.DriveType != System.IO.DriveType.Fixed || disk.DriveFormat != "NTFS") throw denied;
+    var held = new System.Collections.Generic.List<Microsoft.Win32.SafeHandles.SafeFileHandle>();
+    try {
+      string part = exe.Substring(0,2);
+      bool matched = false;
+      foreach (string segment in exe.Substring(3).Split('\\')) {
+        part += "\\" + segment;
+        bool leaf = part == exe;
+        // OPEN_REPARSE_POINT | BACKUP_SEMANTICS. No write sharing on the EXE.
+        var h = CreateFileW(part, leaf ? 0x80000000u : 128u, leaf ? 1u : 3u, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        held.Add(h);
+        BuildFileInfo info;
+        if (h.IsInvalid || !GetFileInformationByHandle(h, out info) || (info.Attributes & 0x400) != 0
+            || ((info.Attributes & 16) != 0) == leaf) throw denied;
+        if (part == root) matched = info.Identity == rootId;
+        if (!leaf) continue;
+        var name = new System.Text.StringBuilder(512);
+        if (!matched || info.Identity != fileId || info.Links != 1 ||
+            GetFinalPathNameByHandleW(h, name, 512, 0) == 0 || name.ToString() != @"\\?\" + exe) throw denied;
+      }
+      using (var zone = CreateFileW(exe + ":Zone.Identifier", 0, 7, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+        int error = Marshal.GetLastWin32Error();
+        if (!zone.IsInvalid || error != 2) throw denied;
+      }
+      // Use the Windows profile environment, not DSH's process-only variables.
+      IntPtr token, block;
+      if (!OpenProcessToken(GetCurrentProcess(), TokenQuery | 2u, out token)) throw denied;
+      try {
+        if (!CreateEnvironmentBlock(out block, token, false)) throw denied;
+        try {
+          if (!matched || DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= expires) throw denied;
+          return StartProgramOnDesktop(exe, "", System.IO.Path.GetDirectoryName(exe), block, activate);
+        } finally { DestroyEnvironmentBlock(block); }
+      } finally { CloseHandle(token); }
+    } finally { foreach (var h in held) h.Dispose(); }
+  }
+
   public static uint StartBackgroundProgram(string executable, string arguments, string directory) {
+    return StartProgramOnDesktop(executable, arguments, directory, IntPtr.Zero, false);
+  }
+  static uint StartProgramOnDesktop(string executable, string arguments, string directory, IntPtr block, bool activate) {
     var startup = new LaunchStartup { Size=Marshal.SizeOf(typeof(LaunchStartup)) };
+    if (block != IntPtr.Zero) {
+      startup.Flags = 1; // STARTF_USESHOWWINDOW
+      startup.Show = (ushort)(activate ? 1 : 4); // SW_SHOWNORMAL / SW_SHOWNOACTIVATE
+    }
     var command = new System.Text.StringBuilder("\"" + executable + "\" " + arguments);
     LaunchProcess process;
-    // Inherit the desktop and environment, but never the MCP stdio handles.
+    // Inherit the desktop, never the MCP stdio handles.
     if (!CreateProcess(executable, command, IntPtr.Zero, IntPtr.Zero, false,
-        0x08000000, IntPtr.Zero, directory, ref startup, out process))
+        block == IntPtr.Zero ? 0x08000000u : 0x08000400u, block, directory, ref startup, out process))
       throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
     CloseHandle(process.Thread);
     CloseHandle(process.Process);
@@ -5979,6 +6049,12 @@ function Get-BoundedTextPatternExcerpt {
   return $null
 }
 
+# UIA permits NaN for unavailable range increments (e.g. WPF ProgressBar).
+# Keep non-finite values out of the JSON transport, even on Windows PowerShell.
+function Test-FiniteRangeNumber($Number) {
+  return ($null -ne $Number -and -not [double]::IsNaN($Number) -and -not [double]::IsInfinity($Number))
+}
+
 function Convert-ElementInfo {
   param(
     [System.Windows.Automation.AutomationElement]$Element,
@@ -6151,12 +6227,12 @@ function Convert-ElementInfo {
       $rVal = try { [double]$rangePattern.Cached.Value } catch { $null }
       $rMin = try { [double]$rangePattern.Cached.Minimum } catch { $null }
       $rMax = try { [double]$rangePattern.Cached.Maximum } catch { $null }
-      if ($null -ne $rVal -and $null -ne $rMin -and $null -ne $rMax) {
+      if ((Test-FiniteRangeNumber $rVal) -and (Test-FiniteRangeNumber $rMin) -and (Test-FiniteRangeNumber $rMax)) {
         $rangeObj = [ordered]@{ value = $rVal; min = $rMin; max = $rMax }
         $rSmall = try { [double]$rangePattern.Cached.SmallChange } catch { $null }
-        if ($null -ne $rSmall) { $rangeObj["smallChange"] = $rSmall }
+        if (Test-FiniteRangeNumber $rSmall) { $rangeObj["smallChange"] = $rSmall }
         $rLarge = try { [double]$rangePattern.Cached.LargeChange } catch { $null }
-        if ($null -ne $rLarge) { $rangeObj["largeChange"] = $rLarge }
+        if (Test-FiniteRangeNumber $rLarge) { $rangeObj["largeChange"] = $rLarge }
         $rRo = try { [bool]$rangePattern.Cached.IsReadOnly } catch { $null }
         if ($null -ne $rRo) { $rangeObj["isReadOnly"] = $rRo }
         $info["range"] = $rangeObj
@@ -9285,6 +9361,12 @@ function Assert-InputProcess {
     throw 'HOST_INPUT_DENIED: desktop input cannot target the DSH host or computer-use helper.'
   }
   $checkImage = [bool]$env:WCU_HOST_EXECUTABLE
+  # Other CUWin instances must also leave the native permission dialog to the user.
+  $pickerGuard = $null
+  if ([Threading.Mutex]::TryOpenExisting(('Local\CUWinBuildPicker-' + $ProcessId), [ref]$pickerGuard)) {
+    $pickerGuard.Dispose()
+    throw 'HOST_INPUT_DENIED: only the user can approve a trusted build folder.'
+  }
   $target = [WindowsComputerUseNative]::ReadInputProcess([uint32]$ProcessId, $true)
   if ($target.Gone) { throw 'INPUT_TARGET_UNAVAILABLE: the target process has exited. No input was sent.' }
   if ($target.ImagePath -and (Test-Path function:Test-IsCredentialProcess) -and (Test-IsCredentialProcess -ImagePath $target.ImagePath)) {
@@ -10517,15 +10599,66 @@ function Get-KeyDestination {
   return $info
 }
 
+# Some UIA providers report PID 0 even for live controls. Limit this proof
+# to WinUI edits and named toolbar buttons, or an exact shell list.
+# Never substitute the foreground window or a cached HWND for a live chain.
+function Get-WindowBoundPatternProcess {
+  param([object]$Element, [string]$Pattern)
+  try {
+    $cur = $Element.Current
+    if ($cur.ProcessId -ne 0 -or $cur.IsPassword -ne $false -or $cur.IsEnabled -ne $true) { return 0 }
+    $toolbarButton = $Pattern -eq 'Invoke' -and $cur.ControlType.ProgrammaticName -ceq 'ControlType.Button' -and
+      $cur.ClassName -ceq 'AppBarButton' -and $cur.IsOffscreen -eq $false -and
+      -not [string]::IsNullOrWhiteSpace($cur.Name) -and -not [string]::IsNullOrWhiteSpace($cur.AutomationId)
+    if ($cur.NativeWindowHandle -eq 0 -and ($toolbarButton -or ($Pattern -eq 'Value' -and $cur.ControlType.ProgrammaticName -ceq 'ControlType.Edit'))) {
+      $classes = 'InputSiteWindowClass', 'Microsoft.UI.Content.DesktopChildSiteBridge'
+    } elseif ($Pattern -eq 'Scroll' -and $cur.ControlType.ProgrammaticName -ceq 'ControlType.List' -and $cur.NativeWindowHandle) {
+      $classes = 'DirectUIHWND', 'SHELLDLL_DefView'
+    } else { return 0 }
+    $key = 'uia:rt:' + (@($Element.GetRuntimeId()) -join '-')
+    $reg = $script:ElementRegistry[$key]
+    if (-not $reg -or -not [object]::ReferenceEquals($Element, $reg.element) -or
+        $reg.isPassword -or $reg.processId -le 0 -or $reg.hwnd -le 0 -or
+        [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - [long]$reg.ts -gt 300000) { return 0 }
+    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+    $node = $Element
+    $site = [long]$cur.NativeWindowHandle
+    for ($i = 0; -not $site -and $i -lt 16; $i++) {
+      $node = $walker.GetParent($node)
+      if ($null -eq $node -or $node.Current.ProcessId -ne 0) { return 0 }
+      $site = [long]$node.Current.NativeWindowHandle
+    }
+    if (-not $site) { return 0 }
+    $bridge = $walker.GetParent($node).Current
+    $parent = [WindowsComputerUseNative]::GetParent([IntPtr]$site).ToInt64()
+    if (-not $parent -or $bridge.NativeWindowHandle -ne $parent) { return 0 }
+    if ($bridge.ProcessId -ne $reg.processId -and -not ($Pattern -eq 'Scroll' -and $bridge.ProcessId -eq 0)) { return 0 }
+    $class = New-Object System.Text.StringBuilder 128
+    foreach ($hw in @($site, $parent)) {
+      $expected = if ($hw -eq $site) { $classes[0] } else { $classes[1] }
+      if ([WindowsComputerUseNative]::GetClassName([IntPtr]$hw, $class, $class.Capacity) -le 0 -or
+          $class.ToString() -cne $expected -or (Get-RootWindow $hw) -ne $reg.hwnd -or
+          (Get-WindowProcessId $hw) -ne $reg.processId) { return 0 }
+      [void]$class.Clear()
+    }
+    if ((Get-WindowProcessId $reg.hwnd) -ne $reg.processId) { return 0 }
+  } catch { return 0 }
+  Assert-NativeInputTarget $reg.hwnd
+  return [uint32]$reg.processId
+}
+
 # A background element action whose UIA provider may take the foreground or
 # the pointer on its own: whatever it took is given back, except while a menu
 # or list the call opened is showing. The report goes to $script:BackgroundReport.
 function Invoke-Guarded {
-  param([scriptblock]$Call, [object]$Element, [long]$Hwnd = 0)
+  param([scriptblock]$Call, [object]$Element, [long]$Hwnd = 0, [string]$BoundPattern = '')
   $front = [WindowsComputerUseNative]::GetForegroundWindow().ToInt64()
   $cursor = New-Object WindowsComputerUseNative+POINT
   [void][WindowsComputerUseNative]::GetCursorPos([ref]$cursor)
-  $procId = [uint32](Invoke-Safe { $Element.Current.ProcessId } 0)
+  $procId = Invoke-Safe { $Element.Current.ProcessId } -1
+  if ($BoundPattern -in 'Value','Invoke' -or ($BoundPattern -eq 'Scroll' -and $procId -eq 0)) {
+    $procId = Get-WindowBoundPatternProcess $Element $BoundPattern
+  }
   Assert-InputProcess $procId
   $elHwnd = $Hwnd
   if (-not $elHwnd) {
@@ -13469,13 +13602,15 @@ function Convert-Tree {
   $nodeCls = ''
   if ($useMinFind) {
     $cachedNode = $cachedElProps
-    $nodeCt = Get-ControlTypeName $(try { $cachedNode.ControlType } catch { $null })
+    # Some WinUI containers (e.g. Explorer's ApplicationBar) have no .NET
+    # ControlType. They cannot match a type filter, but their children can.
+    $nodeCt = [string](Get-ControlTypeName $(try { $cachedNode.ControlType } catch { $null }))
     $nodeName = try { [string]$cachedNode.Name } catch { '' }
     $nodeAid = try { [string]$cachedNode.AutomationId } catch { '' }
     $nodeCls = try { [string]$cachedNode.ClassName } catch { '' }
     $Count.Value++
     $fs = $Traversal['findSpec']
-    $matched = $true
+    $matched = $Depth -gt 0 -or -not $Traversal['excludeFindRoot']
     if (-not [string]::IsNullOrWhiteSpace($fs.controlType)) {
       if ($nodeCt.IndexOf($fs.controlType, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { $matched = $false }
     }
@@ -13542,7 +13677,7 @@ function Convert-Tree {
     $nodeCt = [string]$info.controlType
     $nodeCls = [string]$info.className
     $Count.Value++
-    if ($isFindScan) {
+    if ($isFindScan -and ($Depth -gt 0 -or -not $Traversal['excludeFindRoot'])) {
       $fs = $Traversal['findSpec']
       if (Element-Matches -Info $info -Query $fs.query -ControlType $fs.controlType) {
         if ($Traversal['findHits'].Count -ge [int]$fs.maxResults) {
@@ -13947,6 +14082,32 @@ function Get-ElementClickableRect {
   return $rect
 }
 
+# Match the active UIA subtree, not just the screen rectangle (two panes may overlap).
+function Test-BatchDescendant {
+  param($Element, $Container)
+  $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+  for ($depth = 0; $depth -lt 48; $depth++) {
+    $Element = $walker.GetParent($Element)
+    if ($null -eq $Element) { return $false }
+    if ([System.Windows.Automation.Automation]::Compare($Element, $Container)) { return $true }
+    if ($Element.Current.ControlType -eq [System.Windows.Automation.ControlType]::Window) { return $false }
+  }
+  throw 'BATCH_CONTAINER_UNCONFIRMED: UI Automation ancestor limit reached.'
+}
+
+function Assert-BatchButton {
+  param($Element)
+  if ($null -eq $Element) { return }
+  # Resolve the live label even when the caller supplied a previously observed ID.
+  # A stale element must fail here rather than falling back to a coordinate click.
+  $current = $Element.Current
+  if ((Get-ControlTypeName $current.ControlType) -notin @('Button','MenuItem','SplitButton','Hyperlink')) { return }
+  $label = ([string]$current.Name).Trim().Replace('&','')
+  if ($label -match '^(?:(?:delete|remove|submit|send|publish|pay|purchase|checkout|place\s+order|confirm\s+order|buy\s+now|transfer|approve)(?:$|[\s.:(…])|删除|彻底删除|永久删除|清空|提交|确认提交|发送|立即发送|发布|支付|立即支付|付款|立即付款|下单|确认下单|转账|批准)') {
+    throw 'BATCH_SEPARATE_ACTION_REQUIRED: check the form and run this action separately.'
+  }
+}
+
 function Get-PointFromArgs {
   param([object]$InputObject, [switch]$AllowEmptyRect)
   $elementId = Get-Prop $InputObject "elementId" $null
@@ -14020,7 +14181,9 @@ function Invoke-FastNativeFind {
     [string]$ControlType = '',
     [int]$MaxResults = 25,
     [string]$ScanDetail = 'compact',
-    [long]$OwnerOverrideHwnd = 0
+    [long]$OwnerOverrideHwnd = 0,
+    [switch]$UniqueEdit,
+    $FindWithin = $null
   )
   if ($Scope -eq 'desktop' -or $Scope -eq 'web_content') { return $null }
   if ([string]::IsNullOrWhiteSpace($ControlType) -and [string]::IsNullOrWhiteSpace($Query)) { return $null }
@@ -14059,6 +14222,8 @@ function Invoke-FastNativeFind {
   if ($null -ne $responsive -and -not $responsive) { return $null }
 
   $hasCt = -not [string]::IsNullOrWhiteSpace($ControlType)
+  # A name-only native scan sees literal matches only. Use the bounded subtree walk.
+  if ($null -ne $FindWithin -and -not $hasCt) { return $null }
   $hasQuery = -not [string]::IsNullOrWhiteSpace($Query)
   $matchedTypes = [System.Windows.Automation.ControlType[]]@()
   if ($hasCt) {
@@ -14101,6 +14266,8 @@ function Invoke-FastNativeFind {
       $blockedModal = Get-ModalBlockingDialog ([int64]$window.nativeWindowHandle)
     }
 
+    # Scope the query before applying maxResults. Other panes cannot exhaust the result budget.
+    if ($null -ne $FindWithin) { $searchRoot = $FindWithin }
     $viewCond = Get-ViewCondition $viewMode $includeOffscreen
     $exactCtObj = $null
     if ($hasCt -and $null -ne $script:UiaControlTypeMap) {
@@ -14187,7 +14354,7 @@ function Invoke-FastNativeFind {
     $runFindAllPass = {
       param([System.Windows.Automation.Condition]$SearchCond, [string]$DetailMode, [bool]$CheckRoot)
       $cacheReq = New-ElementCacheRequest $DetailMode
-      if ($CheckRoot) {
+      if ($CheckRoot -and $null -eq $FindWithin) {
         $cachedRoot = Invoke-Safe { $searchRoot.GetUpdatedCache($cacheReq) } $null
         if ($null -ne $cachedRoot) { & $addCandidate $cachedRoot 0 $DetailMode }
       }
@@ -14229,7 +14396,9 @@ function Invoke-FastNativeFind {
       # If exact ControlType already found exact-name matches (or hit overflow), skip wider SplitButton/RadioButton sweep.
       if ($hits.Count -eq 0 -or ($null -eq $exactCtObj -and -not $script:_fastFindTruncatedByMax)) {
         $baseCond = New-Object System.Windows.Automation.AndCondition $viewCond, $ctCond
-        if ($hasQuery) {
+        # Exact, unique batch edits don't use literal-first ordering. Keep the
+        # full pass below to catch duplicates, including names with bidi marks.
+        if ($hasQuery -and -not $UniqueEdit) {
           $exactCtCond = New-Object System.Windows.Automation.AndCondition $baseCond, $exactCond
           & $runFindAllPass $exactCtCond 'compact' $false
         }
@@ -14260,7 +14429,7 @@ function Invoke-FastNativeFind {
     $script:ObservationOwner = $previousOwner
   }
 
-  if ($hits.Count -eq 0) { return $null }
+  if ($hits.Count -eq 0 -and ($null -eq $FindWithin -or $stopwatch.ElapsedMilliseconds -ge $budgetMs)) { return $null }
   $stopwatch.Stop()
   $ffTruncMax = [bool]$script:_fastFindTruncatedByMax
   $ffTruncBudget = [bool]$script:_fastFindTruncatedByBudget
@@ -15240,12 +15409,15 @@ function Invoke-UiaPattern {
 
 function Set-ElementValue {
   param([System.Windows.Automation.AutomationElement]$Element, [string]$Value)
-  Assert-InputProcess ([int](Invoke-Safe { $Element.Current.ProcessId } 0))
+  $procId = Invoke-Safe { $Element.Current.ProcessId } -1
+  $winUiEdit = $procId -eq 0
+  if ($winUiEdit) { $procId = Get-WindowBoundPatternProcess $Element 'Value' }
+  Assert-InputProcess $procId
   if (Test-Path function:Assert-NotPasswordOrCredentialTarget) {
     Assert-NotPasswordOrCredentialTarget -Element $Element
   }
   $script:BackgroundReport = $null
-  $native = Set-NativeEditText $Element $Value
+  $native = if (-not $winUiEdit) { Set-NativeEditText $Element $Value }
   if ($null -ne $native) { return $native }
   $pattern = $null
   if (Invoke-Safe { $Element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern) } $false) {
@@ -15254,7 +15426,8 @@ function Set-ElementValue {
     }
     [void](Test-Failsafe)
     try {
-      return (Invoke-Guarded { $pattern.SetValue($Value); 'ValuePattern' } $Element)
+      $proof = if ($winUiEdit) { 'Value' } else { '' }
+      return (Invoke-Guarded { $pattern.SetValue($Value); 'ValuePattern' } $Element -BoundPattern $proof)
     } catch {
       $errMsg = $_.Exception.Message
       $innerEx = $_.Exception.InnerException
@@ -15269,12 +15442,13 @@ function Set-ElementValue {
       throw
     }
   }
+  if ($winUiEdit) { throw 'INPUT_TARGET_UNAVAILABLE: the WinUI editor does not expose a writable value. No input was sent.' }
   $rangePat = $null
   $rvPatId = Invoke-Safe { [System.Windows.Automation.RangeValuePattern]::Pattern } $null
   if ($null -ne $rvPatId -and (Invoke-Safe { $Element.TryGetCurrentPattern($rvPatId, [ref]$rangePat) } $false)) {
     $parsedNum = [double]0
-    if (-not [double]::TryParse($Value, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedNum)) {
-      throw "INVALID_ARGUMENTS: slider/range control requires a numeric value (got '$Value')."
+    if (-not [double]::TryParse($Value, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedNum) -or -not (Test-FiniteRangeNumber $parsedNum)) {
+      throw "INVALID_ARGUMENTS: slider/range control requires a finite numeric value (got '$Value')."
     }
     if (Invoke-Safe { [bool]$rangePat.Current.IsReadOnly } $false) {
       throw 'ELEMENT_READ_ONLY: target range control is read-only.'
@@ -15336,13 +15510,16 @@ function Invoke-ElementAction {
 # or a page when the wheel is set to a screen at a time. $null when nothing
 # scrolls; else the method and the scroll positions before and after.
 function Invoke-ElementScroll {
-  param([object]$Element, [int]$DeltaX, [int]$DeltaY)
+  param([object]$Element, [int]$DeltaX, [int]$DeltaY, [switch]$ExactContainer)
   $script:BackgroundReport = $null
   $lines = [System.Windows.Forms.SystemInformation]::MouseWheelScrollLines
   $byPage = $lines -lt 0
   $steps = { param([int]$Delta) if ($Delta -eq 0) { 0 } elseif ($byPage) { [int][math]::Max(1, [math]::Round([math]::Abs($Delta) / 120)) } else { [int][math]::Min(100, [math]::Max(1, [math]::Round([math]::Abs($Delta) * $lines / 120))) } }
   $countY = & $steps $DeltaY
   $countX = & $steps $DeltaX
+  # A named scroll_until panel advances at most one page before looking again.
+  # Repeating a dozen line scrolls can both skip rows and stall a WPF provider.
+  if ($ExactContainer -and ($byPage -or [math]::Abs($DeltaY) -ge 360)) { $byPage = $true; $countY = 1 }
   $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
   $node = $Element; $scroller = $null; $pattern = $null
   for ($depth = 0; $null -ne $node -and $depth -lt 12; $depth++) {
@@ -15352,6 +15529,7 @@ function Invoke-ElementScroll {
       $horizontal = [bool](Invoke-Safe { $candidate.Current.HorizontallyScrollable } $false)
       if (($countY -eq 0 -or $vertical) -and ($countX -eq 0 -or $horizontal)) { $scroller = $node; $pattern = $candidate; break }
     }
+    if ($ExactContainer) { break }
     $node = Invoke-Safe { $walker.GetParent($node) } $null
   }
   $hwnd = if ($null -ne $scroller) { Invoke-Safe { [int64]$scroller.Current.NativeWindowHandle } 0 } else { Invoke-Safe { [int64]$Element.Current.NativeWindowHandle } 0 }
@@ -15389,7 +15567,7 @@ function Invoke-ElementScroll {
         for ($i = 0; $i -lt $countY; $i++) { $pattern.Scroll($none, $amountY) }
         for ($i = 0; $i -lt $countX; $i++) { $pattern.Scroll($amountX, $none) }
         'ScrollPattern'
-      } $Element
+      } $Element -BoundPattern $(if ($ExactContainer) { 'Scroll' } else { '' })
     } catch {
       if (-not ((Test-Path function:Test-IsRecoverableUiaPatternError) -and (Test-IsRecoverableUiaPatternError -ErrorRecord $_ -Element $Element))) { throw }
       $script:LastUiaPatternFallbackError = "ScrollPattern.Scroll failed: $($_.Exception.Message)"
@@ -20872,7 +21050,7 @@ function Select-ActiveNotepadDocumentNode {
 
 $script:LastTreeWindow = $null
 function Get-TreeResult {
-  param([string]$Scope, [int]$MaxDepth, [int]$MaxNodes, [object]$InputObject = $null, [hashtable]$FindSpec = $null)
+  param([string]$Scope, [int]$MaxDepth, [int]$MaxNodes, [object]$InputObject = $null, [hashtable]$FindSpec = $null, $FindWithin = $null)
   if (Test-Path function:Assert-NoPrivacyCurtain) { Assert-NoPrivacyCurtain 'tree' }
   if ($null -eq $FindSpec) {
     $script:ElementGeneration++
@@ -20906,6 +21084,7 @@ function Get-TreeResult {
   $traversal = @{watch=$stopwatch; budgetMs=$budgetMs; cache=$cache; walker=$walker; reason=$null; error=$null; providerErrors=0; maxProviderErrors=16; cycleSkipped=0; browserLayout=($Scope -ne 'desktop'); pruneGeckoOffscreen=($isGecko -and -not $includeOffscreen); countedDepth=0; structuralDepth=0}
   if ($null -ne $FindSpec) {
     $traversal['findSpec'] = $FindSpec
+    $traversal['excludeFindRoot'] = $null -ne $FindWithin
     $traversal['findHits'] = (New-Object System.Collections.Generic.List[object])
     if ($useMinFindCache) {
       $traversal['minFindCache'] = $true
@@ -20975,12 +21154,18 @@ function Get-TreeResult {
           }
         }
       }
-      if (-not $modalRedirected) {
+      if (-not $modalRedirected -and $null -eq $FindWithin) {
         $pages = Initialize-ChromiumPages $window $traversal
         if ($null -eq $pages -and $isGecko) { [void](Initialize-GeckoPages $window $traversal) }
       }
     }
-    $root = if ($Scope -eq 'web_content' -and -not $modalRedirected) {
+    $root = if ($null -ne $FindWithin) {
+      # XAML and the fallback walker must spend the same budget inside the requested pane.
+      if ($blockedModal -or $modalRedirected -or -not ([System.Windows.Automation.Automation]::Compare($FindWithin, $windowRoot) -or (Test-BatchDescendant $FindWithin $windowRoot))) {
+        throw 'BATCH_CONTAINER_UNCONFIRMED: cannot verify the container in the target window.'
+      }
+      $FindWithin
+    } elseif ($Scope -eq 'web_content' -and -not $modalRedirected) {
       $wcMeta = @{ fallback = $false }
       $resolvedWebRoot = Get-ScopeRoot -Scope $Scope -InputObject $InputObject -Window $window -WindowElement $windowRoot -WebContentFallback $wcMeta
       $webContentFallback = [bool]$wcMeta['fallback']
@@ -20995,7 +21180,7 @@ function Get-TreeResult {
         $treeOwner = if ($modalRedirected -and $null -ne $modalOwner) { $modalOwner } else { $window }
         $tree = Convert-Tree -Element $root -Path $prefix -Depth 0 -MaxDepth $MaxDepth -Count ([ref]$count) -MaxNodes $MaxNodes -ViewMode $viewMode -IncludeOffscreen $includeOffscreen -DetailLevel $detailLevel -Traversal $traversal -Owner $treeOwner
         # WeChat 4.0 (Weixin.exe / mmui::*) & Qt6 cold accessibility wake when initial tree exposes <= 5 nodes.
-        if ($Scope -ne 'desktop' -and -not $modalRedirected -and $count -le 5 -and $null -ne $window -and
+        if ($null -eq $FindWithin -and $Scope -ne 'desktop' -and -not $modalRedirected -and $count -le 5 -and $null -ne $window -and
             (Test-Path function:Initialize-QtAccessibility) -and (Test-TreeBudget $traversal)) {
           $qtWake = Initialize-QtAccessibility -Window $window -Traversal $traversal -NodeCount $count
           if ($null -ne $qtWake -and $qtWake.woken -and (Test-TreeBudget $traversal)) {
@@ -21066,7 +21251,7 @@ function Get-TreeResult {
     ($null -ne $window -and ($window.className -eq 'CabinetWClass' -or $window.className -eq 'CASCADIA_HOSTING_WINDOW_CLASS')) -or
     ((Test-Path function:Test-TreeHasTableControl) -and (Test-TreeHasTableControl $tree))
   )
-  if (($reqStructured -or $autoStructured) -and $responsive -ne $false -and (Test-Path function:Get-StructuredDesktopExcerpt)) {
+  if ($null -eq $FindWithin -and ($reqStructured -or $autoStructured) -and $responsive -ne $false -and (Test-Path function:Get-StructuredDesktopExcerpt)) {
     $structuredExcerpt = Invoke-Safe { Get-StructuredDesktopExcerpt -Window $window -RootElement $windowRoot -BudgetMs 500 } $null
   }
   $derivedSignals = if ($null -ne $tree -and (Test-Path function:Get-TreeDerivedSignals)) { Get-TreeDerivedSignals $tree } else { $null }
@@ -21469,6 +21654,14 @@ function Invoke-LaunchApp {
   }
 
   $initialTopHandles = @([WindowsComputerUseNative]::TopLevelWindows())
+  $buildGrant = Get-Prop $InputObject '_wcuBuildGrant' $null
+  $startBuild = {
+    if (-not $approved -or $arguments -or $directory -or $resolved.kind -ne 'file' -or $rawTarget -cne $resolved.target) {
+      throw 'WCU_APPROVAL_REQUIRED: invalid build launch.'
+    }
+    $activateBuild = -not $background -and [bool](Get-Prop $InputObject 'activate' $false)
+    [WindowsComputerUseNative]::StartTrustedBuild($resolved.target,$buildGrant.root,$buildGrant.rootId,$buildGrant.fileId,$buildGrant.recursive,$buildGrant.expires,$activateBuild)
+  }
   $beforeAllHwnds = @{}
   foreach ($ih in $initialTopHandles) { $beforeAllHwnds[$ih.ToInt64()] = $true }
   $beforeSet = & $snapshotVisibleHwnds $initialTopHandles
@@ -21479,14 +21672,14 @@ function Invoke-LaunchApp {
     # never in this plugin's: an app whose working folder is inside the plugin
     # keeps the plugin market from replacing it (mcp/update-guard.mjs).
     $working = if ($directory) { $directory } else { [Environment]::GetFolderPath('UserProfile') }
-    $appPid = [WindowsComputerUseNative]::StartBackgroundProgram($resolved.target,$arguments,$working)
+    $appPid = if ($buildGrant) { & $startBuild } else { [WindowsComputerUseNative]::StartBackgroundProgram($resolved.target,$arguments,$working) }
     $pollSw = [System.Diagnostics.Stopwatch]::StartNew()
     $newBgHwnds = [long[]]@()
     $newCurrentHwnds = [long[]]@()
     while ($waitMs -gt 0) {
       $bgTopNow = [WindowsComputerUseNative]::TopLevelWindows()
       $newBgHwnds = & $findNewVisibleHwnds $bgTopNow $beforeSet ([uint32]$appPid)
-      if ($newBgHwnds.Count -eq 0 -and $pollSw.ElapsedMilliseconds -ge 150) {
+      if (-not $buildGrant -and $newBgHwnds.Count -eq 0 -and $pollSw.ElapsedMilliseconds -ge 150) {
         # Multi-process / Win11 MSIX AppExecutionAlias launchers (e.g. notepad.exe) spawn a child PID
         # on the hidden desktop; accept any genuinely new visible window not present in $beforeSet.
         $newBgHwnds = & $findNewVisibleHwnds $bgTopNow $beforeSet 0
@@ -21496,10 +21689,10 @@ function Invoke-LaunchApp {
         if ($settleMs -gt 0) { Start-Sleep -Milliseconds $settleMs }
         $bgTopSettled = [WindowsComputerUseNative]::TopLevelWindows()
         $settledPidHwnds = & $findNewVisibleHwnds $bgTopSettled $beforeSet ([uint32]$appPid)
-        $newBgHwnds = if ($settledPidHwnds.Count -gt 0) { $settledPidHwnds } else { & $findNewVisibleHwnds $bgTopSettled $beforeSet 0 }
+        $newBgHwnds = if ($buildGrant -or $settledPidHwnds.Count -gt 0) { $settledPidHwnds } else { & $findNewVisibleHwnds $bgTopSettled $beforeSet 0 }
         break
       }
-      if ($hasInputDeskEnum -and $pollSw.ElapsedMilliseconds -ge 300) {
+      if (-not $buildGrant -and $hasInputDeskEnum -and $pollSw.ElapsedMilliseconds -ge 300) {
         $candCurrent = & $findNewVisibleHwnds ([WindowsComputerUseNative]::TopLevelWindowsOnInputDesktop()) $beforeInputSet 0
         if ($candCurrent.Count -gt 0) {
           $newCurrentHwnds = $candCurrent
@@ -21524,14 +21717,16 @@ function Invoke-LaunchApp {
     if ($newBgHwnds.Count -eq 0) {
       $bgTopFinal = [WindowsComputerUseNative]::TopLevelWindows()
       $newBgHwnds = & $findNewVisibleHwnds $bgTopFinal $beforeSet ([uint32]$appPid)
-      if ($newBgHwnds.Count -eq 0) {
+      if ($waitMs -gt 0 -and -not $buildGrant -and $newBgHwnds.Count -eq 0) {
         $newBgHwnds = & $findNewVisibleHwnds $bgTopFinal $beforeSet 0
       }
     }
     $observed = & $materializeWindowInfos $newBgHwnds ''
-    if ($observed.Count -eq 0 -and $hasInputDeskEnum) {
+    if (-not $buildGrant -and $observed.Count -eq 0 -and $hasInputDeskEnum) {
       if ($newCurrentHwnds.Count -eq 0) {
-        $newCurrentHwnds = & $findNewVisibleHwnds ([WindowsComputerUseNative]::TopLevelWindowsOnInputDesktop()) $beforeInputSet 0
+        # With zero wait, only attribute windows belonging to the PID just launched.
+        $inputPid = if ($waitMs -eq 0) { [uint32]$appPid } else { 0 }
+        $newCurrentHwnds = & $findNewVisibleHwnds ([WindowsComputerUseNative]::TopLevelWindowsOnInputDesktop()) $beforeInputSet $inputPid
       }
       if ($newCurrentHwnds.Count -gt 0) {
         $observedCurrent = & $materializeWindowInfos $newCurrentHwnds 'current'
@@ -21563,9 +21758,10 @@ function Invoke-LaunchApp {
       processId=$appPid; observedNewWindows=[object[]]@($observed)
       note='Use list_windows to check whether the app opened a window here. Some apps reuse an existing instance.'
     }
+    if ($buildGrant) { $bgOut['launchMethod'] = 'trusted-build' }
     if ($observed.Count -gt 0) {
       $bgOut['nativeWindowHandle'] = [int64]$observed[0].nativeWindowHandle
-    } else {
+    } elseif (-not $buildGrant) {
       $existingBgMatches = & $findExistingMatchingWindows $beforeAllHwnds
       if ($existingBgMatches.Count -gt 0) {
         $bgOut['existingMatchingWindows'] = [object[]]@($existingBgMatches)
@@ -21585,36 +21781,43 @@ function Invoke-LaunchApp {
     }
     return $bgOut
   }
-  $shellWindows = $null; $desktop = $null; $document = $null; $application = $null
-  try {
-    # The desktop folder view belongs to Explorer. Its ShellExecute starts the
-    # application with the desktop environment/lifetime, outside the short-lived
-    # tool's kill-on-close Job (#55). No elevation or breakaway flag is requested.
-    $shellWindows = [Activator]::CreateInstance([Type]::GetTypeFromCLSID([Guid]'9BA05972-F6A8-11CF-A442-00A0C90A8F39'))
-    $location = 0; $root = $null; $desktopHwnd = 0
-    $desktop = $shellWindows.FindWindowSW([ref]$location, [ref]$root, 8, [ref]$desktopHwnd, 1)
-    if ($null -eq $desktop) { throw 'The interactive Explorer desktop is unavailable.' }
-    $document = $desktop.Document
-    $application = $document.Application
+  if ($buildGrant) {
     [void](Test-Failsafe)
-    $show = if ([bool](Get-Prop $InputObject 'activate' $false)) { 1 } else { 4 }
     if ($script:WcuLowDisruption) { [WcuInputHold]::Snapshot() }
-    $application.ShellExecute($resolved.target, $arguments, $directory, 'open', $show)
-  } catch {
-    throw ('LAUNCH_SHELL_FAILED: ' + $_.Exception.Message + ' An interactive Explorer desktop is required; the request is not retried as a tool child process.')
-  } finally {
-    foreach ($com in @($application, $document, $desktop, $shellWindows)) {
-      if ($null -ne $com -and [Runtime.InteropServices.Marshal]::IsComObject($com)) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($com) }
+    $buildPid = & $startBuild
+  } else {
+    $shellWindows = $null; $desktop = $null; $document = $null; $application = $null
+    try {
+      # The desktop folder view belongs to Explorer. Its ShellExecute starts the
+      # application with the desktop environment/lifetime, outside the short-lived
+      # tool's kill-on-close Job (#55). No elevation or breakaway flag is requested.
+      $shellWindows = [Activator]::CreateInstance([Type]::GetTypeFromCLSID([Guid]'9BA05972-F6A8-11CF-A442-00A0C90A8F39'))
+      $location = 0; $root = $null; $desktopHwnd = 0
+      $desktop = $shellWindows.FindWindowSW([ref]$location, [ref]$root, 8, [ref]$desktopHwnd, 1)
+      if ($null -eq $desktop) { throw 'The interactive Explorer desktop is unavailable.' }
+      $document = $desktop.Document
+      $application = $document.Application
+      [void](Test-Failsafe)
+      $show = if ([bool](Get-Prop $InputObject 'activate' $false)) { 1 } else { 4 }
+      if ($script:WcuLowDisruption) { [WcuInputHold]::Snapshot() }
+      $application.ShellExecute($resolved.target, $arguments, $directory, 'open', $show)
+    } catch {
+      throw ('LAUNCH_SHELL_FAILED: ' + $_.Exception.Message + ' An interactive Explorer desktop is required; the request is not retried as a tool child process.')
+    } finally {
+      foreach ($com in @($application, $document, $desktop, $shellWindows)) {
+        if ($null -ne $com -and [Runtime.InteropServices.Marshal]::IsComObject($com)) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($com) }
+      }
     }
   }
   $pollSw = [System.Diagnostics.Stopwatch]::StartNew()
+  $launchFilter = if ($buildGrant) { [uint32]$buildPid } else { 0 }
   $newHwnds = [long[]]@()
   while ($waitMs -gt 0) {
-    $newHwnds = & $findNewVisibleHwnds ([WindowsComputerUseNative]::TopLevelWindows()) $beforeSet 0
+    $newHwnds = & $findNewVisibleHwnds ([WindowsComputerUseNative]::TopLevelWindows()) $beforeSet $launchFilter
     if ($newHwnds.Count -gt 0) {
       $settleMs = [Math]::Min(180, [Math]::Max(0, $waitMs - [int]$pollSw.ElapsedMilliseconds))
       if ($settleMs -gt 0) { Start-Sleep -Milliseconds $settleMs }
-      $newHwnds = & $findNewVisibleHwnds ([WindowsComputerUseNative]::TopLevelWindows()) $beforeSet 0
+      $newHwnds = & $findNewVisibleHwnds ([WindowsComputerUseNative]::TopLevelWindows()) $beforeSet $launchFilter
       break
     }
     $rem = $waitMs - [int]$pollSw.ElapsedMilliseconds
@@ -21622,8 +21825,10 @@ function Invoke-LaunchApp {
     $pollStep = if ($pollSw.ElapsedMilliseconds -lt 500) { 50 } else { 150 }
     Start-Sleep -Milliseconds ([Math]::Min($pollStep, $rem))
   }
-  if ($newHwnds.Count -eq 0) {
-    $newHwnds = & $findNewVisibleHwnds ([WindowsComputerUseNative]::TopLevelWindows()) $beforeSet 0
+  # ShellExecute supplies no PID. With no observation budget an unrelated
+  # window opening during dispatch must not become the next input target.
+  if ($newHwnds.Count -eq 0 -and ($waitMs -gt 0 -or $launchFilter -gt 0)) {
+    $newHwnds = & $findNewVisibleHwnds ([WindowsComputerUseNative]::TopLevelWindows()) $beforeSet $launchFilter
   }
   $observed = & $materializeWindowInfos $newHwnds ''
   $result = [ordered]@{
@@ -21631,9 +21836,14 @@ function Invoke-LaunchApp {
     observedNewWindows=[object[]]@($observed)
     note='The shell accepted the request. New windows are observations, not confirmed matches; an app may reuse an existing window or show none. Verify with list_windows/wait_for. activate=false requests no activation, but applications may activate themselves.'
   }
+  if ($buildGrant) {
+    $result['launchMethod'] = 'trusted-build'
+    $result['processId'] = $buildPid
+    $result['note'] = 'Started the user-authorized build. Verify its window before sending input.'
+  }
   if ($observed.Count -gt 0) {
     $result['nativeWindowHandle'] = [int64]$observed[0].nativeWindowHandle
-  } else {
+  } elseif (-not $buildGrant) {
     $existingShellMatches = & $findExistingMatchingWindows $beforeAllHwnds
     if ($existingShellMatches.Count -gt 0) {
       $result['existingMatchingWindows'] = [object[]]@($existingShellMatches)
@@ -22406,6 +22616,15 @@ function Invoke-Action {
     }
   }
 
+  $within = $null
+  $withinId = [string](Get-Prop $inputObject '_wcuWithinId' '')
+  if ($withinId) {
+    $within = Resolve-Element $withinId $inputObject
+    if ($Action -ne 'find') {
+      $member = Resolve-Element ([string](Get-Prop $inputObject 'elementId' '')) $inputObject
+      if (-not (Test-BatchDescendant $member $within)) { throw 'BATCH_CONTAINER_CHANGED: control is no longer in the requested container.' }
+    }
+  }
   switch ($Action) {
     "launch_app" { return (Invoke-LaunchApp $inputObject) }
     "input_state" {
@@ -22687,7 +22906,7 @@ function Invoke-Action {
       $truncatedByBudget = $false
       $truncatedByDepth = $false
       $targetWinForFind = if ($scope -ne "desktop") { Invoke-Safe { Get-ObservationWindow $findInput $scope } $null } else { $null }
-      if ($null -ne $targetWinForFind -and $targetWinForFind.nativeWindowHandle) {
+      if (-not $withinId -and $null -ne $targetWinForFind -and $targetWinForFind.nativeWindowHandle) {
         $primaryHwnd = [int64]$targetWinForFind.nativeWindowHandle
         $priorityHwnds = New-Object System.Collections.Generic.List[long]
         if (Test-Path function:Get-ModalBlockingDialog) {
@@ -22764,11 +22983,12 @@ function Invoke-Action {
         $remForPrimary = $maxResults - $results.Count
         $primaryTree = $null
         if ($scope -ne 'desktop' -and $scope -ne 'web_content' -and (Test-Path function:Invoke-FastNativeFind)) {
-          $primaryTree = Invoke-FastNativeFind -InputObject $findInput -Scope $scope -Query $query -ControlType $controlType -MaxResults $remForPrimary -ScanDetail $scanDetail
+          $uniqueEdit = $controlType -eq 'Edit' -and (Get-Prop $inputObject '_wcuUniqueEdit' $false)
+          $primaryTree = Invoke-FastNativeFind -InputObject $findInput -Scope $scope -Query $query -ControlType $controlType -MaxResults $remForPrimary -ScanDetail $scanDetail -UniqueEdit:$uniqueEdit -FindWithin $within
         }
         if ($null -eq $primaryTree) {
           $primarySpec = @{ query = $query; controlType = $controlType; maxResults = $remForPrimary }
-          $primaryTree = Get-TreeResult -Scope $scope -MaxDepth $maxDepth -MaxNodes $maxNodes -InputObject $findInput -FindSpec $primarySpec
+          $primaryTree = Get-TreeResult -Scope $scope -MaxDepth $maxDepth -MaxNodes $maxNodes -InputObject $findInput -FindSpec $primarySpec -FindWithin $within
         }
         $totalScanned += [int]$primaryTree.nodeCount
         $treeResult = $primaryTree
@@ -22804,7 +23024,7 @@ function Invoke-Action {
       }
       # I5-R1: Virtualized List/DataGrid fast-path realization via ItemContainerPattern -> VirtualizedItemPattern.Realize() -> ScrollItemPattern.ScrollIntoView().
       $containerElIdForFind = [string](Get-Prop $inputObject 'containerElementId' '')
-      if ($results.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($query) -and $scope -ne 'desktop' -and (Test-Path function:Find-VirtualizedItemsInWindow)) {
+      if ($results.Count -eq 0 -and -not (Get-Prop $inputObject '_wcuPassiveFind' $false) -and -not [string]::IsNullOrWhiteSpace($query) -and $scope -ne 'desktop' -and (Test-Path function:Find-VirtualizedItemsInWindow)) {
         $virtContainerEl = if (-not [string]::IsNullOrWhiteSpace($containerElIdForFind) -and (Test-Path function:Resolve-Element)) {
           Invoke-Safe { Resolve-Element $containerElIdForFind $inputObject } $null
         } else { $null }
@@ -22820,8 +23040,25 @@ function Invoke-Action {
         }
       }
       $enriched = New-Object System.Collections.Generic.List[object]
+      $viewport = $null
+      if ($withinId -and (Get-Prop $inputObject '_wcuViewport' $false)) {
+        $viewport = Convert-Rect $within.Current.BoundingRectangle
+        if ($null -eq $viewport) { throw 'BATCH_CONTAINER_UNCONFIRMED: scroll area has no visible bounds.' }
+      }
       foreach ($hit in $results) {
         $finalHit = $hit
+        if ($withinId) {
+          if ($hit.id -notlike 'uia:rt:*') { throw 'BATCH_CONTAINER_UNCONFIRMED: child has no UI Automation runtime ID.' }
+          $member = Resolve-Element $hit.id $inputObject
+          if (-not (Test-BatchDescendant $member $within)) { continue }
+          if ($null -ne $viewport) {
+            # WPF may report IsOffscreen=false even below the clipped edge of a ScrollViewer.
+            $box = Convert-Rect $member.Current.BoundingRectangle
+            if ($null -eq $box -or $member.Current.IsOffscreen -or
+              $box.centerX -lt $viewport.x -or $box.centerX -ge ($viewport.x + $viewport.width) -or
+              $box.centerY -lt $viewport.y -or $box.centerY -ge ($viewport.y + $viewport.height)) { continue }
+          }
+        }
         if ($null -ne $script:ElementRegistry -and $hit.Contains('id') -and $script:ElementRegistry.ContainsKey([string]$hit.id) -and (Test-Path function:Convert-ElementInfo)) {
           $reg = $script:ElementRegistry[[string]$hit.id]
           if ($null -ne $reg -and $null -ne $reg.element) {
@@ -22853,6 +23090,7 @@ function Invoke-Action {
       foreach ($key in @('durationMs','treeTimeoutMs','targetResponsive','truncationReason','warning','providerError','webContent','webContentFallback','windowObservation','nativeDialog','blockedByModalDialog','uipiBlocked','windowTitleMismatchNote')) {
         if ($treeResult.Contains($key)) { $out[$key] = $treeResult[$key] }
       }
+      if ($withinId) { $out['withinElementId'] = $withinId }
       if ($findTruncated -and -not $out.Contains('truncationReason')) {
         $out['truncationReason'] = if ($truncatedByDepth) { 'maxDepth' } elseif ($truncatedByBudget) { 'budget' } elseif ($truncatedByMaxResults) { 'maxResults' } else { 'budget' }
       }
@@ -22885,6 +23123,14 @@ function Invoke-Action {
         if ($elOwnerHwnd -gt 0 -and (Test-Path function:Get-AuthoritativeRootWindowInfo)) {
           $elRootObs = Get-AuthoritativeRootWindowInfo -Hwnd $elOwnerHwnd
           if ($null -ne $elRootObs) { $elRes['windowObservation'] = $elRootObs }
+        }
+        # A Win32 edit control has its own HWND. Report its actual GA_ROOT
+        # separately, never infer ownership from the requested window or PID.
+        $controlHwnd = [int64](Get-Prop $elInfo 'nativeWindowHandle' 0)
+        if ($controlHwnd -and (Get-Prop $inputObject 'nativeWindowHandle' 0)) {
+          $rootHwnd = Get-RootWindow $controlHwnd
+          if (-not $rootHwnd) { throw 'STALE_REF: element window is no longer available.' }
+          if ($rootHwnd -ne $controlHwnd) { $elRes['elementRootHwnd'] = $rootHwnd }
         }
         if ($reqElStructured -and (Test-Path function:Get-ElementStructuredExcerpt)) {
           $elExcerpt = Invoke-Safe { Get-ElementStructuredExcerpt -Element $el -ElementInfo $elInfo } $null
@@ -22972,6 +23218,7 @@ function Invoke-Action {
       # Resolve element without requiring a non-empty BoundingRectangle when a direct UIA pattern
       # can execute in the background (avoids false errors on UWP/XAML buttons with empty rects).
       $point = Get-PointFromArgs $inputObject -AllowEmptyRect:$canTryPatternFirst
+      if (Get-Prop $inputObject '_wcuGuardBatchButton' $false) { Assert-BatchButton $point.element }
       $result = [ordered]@{ ok = $true; action = "click"; x = $point.x; y = $point.y; button = $button; elementId = $point.elementId }
       if ($clickCount -gt 1) { $result["clickCount"] = $clickCount }
       if ($modifiers.Count -gt 0) { $result["modifiers"] = $modifiers }
@@ -23114,6 +23361,7 @@ function Invoke-Action {
     "double_click" {
       [void](Test-Failsafe)
       $point = Get-PointFromArgs $inputObject
+      if (Get-Prop $inputObject '_wcuGuardBatchButton' $false) { Assert-BatchButton $point.element }
       $button = Get-Prop $inputObject "button" "left"
       [void](Get-ButtonFlags $button)
       $dispatch = [string](Get-Prop $inputObject "dispatch" "auto")
@@ -23533,7 +23781,14 @@ function Invoke-Action {
     }
     "scroll" {
       [void](Test-Failsafe)
-      $point = Get-PointFromArgs $inputObject
+      $strictContainer = [bool](Get-Prop $inputObject '_wcuScrollContainer' $false)
+      if ((Get-Prop $inputObject '_wcuScrollWindow' $false) -and (Has-WindowTarget $inputObject)) {
+        $rect = Get-FreshWindowRect (Get-ObservationWindow $inputObject)
+        if ($null -eq $rect -or $rect.width -le 0 -or $rect.height -le 0) { throw 'BATCH_TARGET_CHANGED: window has no visible bounds.' }
+        $point = @{ x = [int]($rect.x + $rect.width / 2); y = [int]($rect.y + $rect.height / 2); element = $null; elementId = $null }
+      } else {
+        $point = Get-PointFromArgs $inputObject
+      }
       $deltaY = [int](Get-Prop $inputObject "deltaY" 480)
       $deltaX = [int](Get-Prop $inputObject "deltaX" 0)
       if ((Has-WindowTarget $inputObject) -and ($null -eq $point.elementId)) {
@@ -23553,7 +23808,7 @@ function Invoke-Action {
         $scrolled = $null
         $script:LastUiaPatternFallbackError = $null
         try {
-          $scrolled = Invoke-ElementScroll $point.element $deltaX $deltaY
+          $scrolled = Invoke-ElementScroll $point.element $deltaX $deltaY -ExactContainer:$strictContainer
         } catch {
           if (-not ((Test-Path function:Test-IsRecoverableUiaPatternError) -and (Test-IsRecoverableUiaPatternError -ErrorRecord $_ -Element $point.element))) { throw }
           $scrolled = $null
@@ -23569,6 +23824,7 @@ function Invoke-Action {
         if (-not $scrollFallbackReason -and -not [string]::IsNullOrWhiteSpace([string]$script:LastUiaPatternFallbackError)) {
           $scrollFallbackReason = "pattern_error_fallback: $script:LastUiaPatternFallbackError"
         }
+        if ($strictContainer) { throw 'BATCH_SCROLL_UNAVAILABLE: the named container cannot scroll in the requested direction using UI Automation.' }
         Assert-InputAllowed 'Scrolling this element'
       }
       if ($deltaY -ne 0 -or $deltaX -ne 0) {
@@ -24348,6 +24604,7 @@ function Invoke-Action {
       $expTrayPid = [int](Get-Prop $inputObject '_wcuExpectedTrayPid' 0)
       if ($verifyTrayIcon) { $fallback = $false }
       $el = Resolve-Element $elementId $inputObject
+      if (Get-Prop $inputObject '_wcuGuardBatchButton' $false) { Assert-BatchButton $el }
       $elHwnd = if ($verifyTrayIcon) { Get-ElementWindow $el -LiveOnly } else { Get-ElementWindow $el }
       if ($verifyTrayIcon) {
         Assert-TrayIconLiveInvoke -Element $el -ElementHwnd $elHwnd -Kind $kind -ExpectedHwnd $expTrayHwnd -ExpectedPid $expTrayPid -ExpectedElementId $elementId
@@ -24371,7 +24628,17 @@ function Invoke-Action {
       $method = $null
       $script:LastUiaPatternFallbackError = $null
       $script:LastUiaPatternException = $null
-      if ($fallback -and $invCtName -in @('Edit', 'Document')) {
+      if ($invCtName -eq 'Button' -and $el.Current.ProcessId -eq 0) {
+        # Only InvokePattern on a verified WinUI toolbar. Neither coordinate
+        # fallback nor a second invocation is safe after a provider error.
+        $method = Invoke-Guarded {
+          $invokePattern = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+          if (Get-Prop $inputObject '_wcuGuardBatchButton' $false) { Assert-BatchButton $el }
+          [void](Test-Failsafe)
+          Invoke-BoundedUiaPatternCall -Pattern $invokePattern -MethodName 'Invoke' -Hwnd $elHwnd -TimeoutMs 4000
+          'Invoke'
+        } $el -Hwnd $elHwnd -BoundPattern 'Invoke'
+      } elseif ($fallback -and $invCtName -in @('Edit', 'Document')) {
         $invokeFallbackReason = "skipped_pattern_for_$($invCtName.ToLowerInvariant())"
       } else {
         try {
@@ -24455,6 +24722,12 @@ function Invoke-Action {
           if ($null -ne $rvPatId -and (Invoke-Safe { $el.TryGetCurrentPattern($rvPatId, [ref]$rvRead) } $false)) {
             $evalRangeReadback = {
               param([double]$ActualRange)
+              if (-not (Test-FiniteRangeNumber $ActualRange)) {
+                $result.Remove('rangeValue')
+                $result['verified'] = $false
+                $result['verification'] = 'unconfirmed'
+                return
+              }
               $result['rangeValue'] = $ActualRange
               $wantNum = [double]0
               $parsedWant = [double]::TryParse($value, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$wantNum)
@@ -24524,7 +24797,7 @@ function Invoke-Action {
             $trimWant = $normWant.Trim()
             $isNormalizedFormat = $false
             if ($result.Contains('valueNormalized')) { $result.Remove('valueNormalized') }
-            if ($normRead -ceq $normWant) {
+            if ([string]::Equals($normRead, $normWant, [StringComparison]::Ordinal)) {
               $result['verified'] = $true
               $result['verification'] = 'observed'
             } else {

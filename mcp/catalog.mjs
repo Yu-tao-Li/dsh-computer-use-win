@@ -188,7 +188,7 @@ export const BATCH_READ_BACK_IDS_PROP = Object.freeze({
   type: 'array',
   items: Object.freeze({ type: 'string', minLength: 1, maxLength: 200 }),
   maxItems: 8,
-  description: 'Up to 8 element IDs read back after batch alongside finalObservation.',
+  description: 'Up to 8 IDs. Desktop: $step:1 reads step 1’s target after batch.',
 });
 export const BATCH_SCOPE_ENVELOPE_PROP = Object.freeze({
   type: 'object',
@@ -1081,10 +1081,10 @@ export function isQuietCall(action,args={}) {
   if(kind==='read')return true;
   if((['click','double_click','keypress'].includes(action)&&args.dispatch==='background')||(action==='type_text'&&args.method==='background'))return true;
   if(action==='type_text')return (args.method??'auto')==='auto'&&args.focusMode!=='main';
-  if(action==='set_value'&&args.commit&&args.commit!=='none')return false;
+  if(action==='set_value'&&(args.format==='html'||(args.commit&&args.commit!=='none')))return false;
   if(args.elementId===undefined||args.elementId===null)return false;
   if(BACKGROUND_FIRST.has(action))return true;
-  return action==='click'&&(args.dispatch??'auto')==='auto'&&(args.button??'left')==='left'&&!(Array.isArray(args.modifiers)&&args.modifiers.length);
+  return action==='click'&&(args.clickCount??1)===1&&(args.dispatch??'auto')==='auto'&&(args.button??'left')==='left'&&!(Array.isArray(args.modifiers)&&args.modifiers.length);
 }
 export function toolAnnotations(name) {
   const tool=byAction.get(String(name).replace(/^windows_computer_use_/,''));

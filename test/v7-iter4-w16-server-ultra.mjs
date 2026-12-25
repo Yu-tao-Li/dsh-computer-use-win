@@ -878,6 +878,25 @@ try {
           await sb.close();
         }
       }
+      // Two top-level windows can share a process. Reversing the activation
+      // may succeed, but the next key and readback belong to the original HWND.
+      if (branch.trackActivate) {
+        const sb = await createSandbox('g1d-new-top-window', { appRoot: btAppRoot });
+        try {
+          await sb.setMockState({ ...uwpState([a], [c]), trackActivateAsDispatch: true });
+          const body = parsePrimary(await sb.call('batch', {
+            nativeWindowHandle: 12264102, finalObservation: 'none', readBackIds: [a.id],
+            steps: [
+              { action: 'backtrack', backtrack: { steps: 2 } },
+              { action: 'keypress', arguments: { keys: ['1'] } },
+            ],
+          }));
+          assert.equal(body.stopReason, 'navigation', JSON.stringify(body));
+          assert.equal(body.completed, 1);
+          assert.equal(body.readBack, undefined);
+          assert.deepEqual((await sb.readLog()).filter(e => e.action === 'dispatch').map(e => e.args.dest), [12264102, 12264999]);
+        } finally { await sb.close(); }
+      }
     }
 
     // 1D-extra: reactivate_window leaving original UWP host on step 1 -> step 2 blocked immediately by curHwndKey guard!

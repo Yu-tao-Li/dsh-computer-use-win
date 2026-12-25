@@ -66,6 +66,16 @@
 
 后台桌面上的程序只接受 UI 自动化和窗口消息，按坐标点击、拖拽、系统组合键和整屏截图到不了那里；如果 Word、Excel 等应用必须用真实输入才能编辑或保存，先保留后台窗口的未保存内容。允许短暂借用前台时，可通过 `desktop:"current"` 在你的桌面打开单独的副本，再核对实际保存的文件。快捷方式、商店应用和已安装应用的名称只能在你的桌面上打开。已在你的桌面上运行的单实例程序会把窗口开在你的桌面上。普通设置保存和 MCP 重连会保留后台桌面上的程序；选 **虚拟机** 或退出 DSH 会关闭它们，没保存的内容会丢失。
 
+### 可信构建目录
+
+连续测试本地编译的程序时，等 DSH 任务结束，打开 **电脑操控 → 高级 → 可信构建目录**。如果每次构建都会生成新子目录，先勾选 **包含子目录**，再点 **选择目录**。例如，程序位于 `D:\Dev\Demo\build\windows\run-1\Demo.exe`，只选 `windows` 这个输出目录。在 Windows 确认框里核对路径和范围。任何能写入目录的程序都能替换 EXE，请勿选择整个项目或共用文件夹。
+
+默认不授权任何目录，最多可添加 8 个。本次 DSH 运行中的所有完全权限对话共享授权。点 **撤销** 后不能再凭此授权启动程序，已启动的程序不会退出。退出 DSH、恢复默认设置、关闭桌面操控或切换到虚拟机时，授权会清空。重新编译可以更换 EXE，但如果删除并重建了授权目录本身，请重新选择。
+
+如果看到 `WCU_APPROVAL_REQUIRED` 并提示 `never`，说明这次启动由策略自动拒绝。先看原因。若提示参数不符，只传 `target`。若提示路径超出范围，检查路径和子目录选项。若文件检查未通过，请核实程序来源，不要扩大授权目录。
+
+仅适用于普通权限运行的 DSH、本机固定 NTFS 磁盘和无参数、未指定工作目录的 `launch_app`。使用与磁盘大小写一致的 EXE 完整路径和反斜杠。程序以所在目录为工作目录，使用 Windows 用户环境，不新建控制台窗口。AppData、DSH 数据目录、下载和临时目录、带网络来源标记的文件、命令解释器、脚本、快捷方式、目录联接和虚拟机不适用。其他审批与安全检查仍然生效。若审批策略为 `never`，需要确认时 DSH 无法弹窗，可改用交互审批。
+
 ### 虚拟机（Hyper-V）
 
 选 **虚拟机** 时，设置页先按所选后端只读检查本机环境，并展示各后端的能力说明：Windows 家庭版或还没打开 Hyper-V 时会直接说明，并可一键改用 **Windows 沙盒（WSB）**（非家庭版且已开启时）、**远程 Windows（WinRM）** 或 **少打扰**。每个后端的配置步骤最前面是“推荐给 DSH 做”：一句可以直接发给 DSH 的话（带复制按钮）：在新对话里发出去，这句话会请 DSH 逐项检查、补上缺的步骤，并在需要管理员权限或重启前先问你。
@@ -267,6 +277,16 @@ Choose by whether you are using the PC right now. You can switch at any time; th
 - **Virtual machine** supports local Hyper-V, Windows Sandbox (WSB), local VirtualBox, and Windows over WinRM. DSH uses the selected system’s desktop, files and apps. Follow the setup steps below for your connection.
 
 Apps on the hidden desktop take UI Automation and window messages only: clicks at screen positions, drags, system key combinations and full-screen screenshots cannot reach them. If an app such as Word or Excel needs real input to edit or save, leave any unsaved work open. When borrowing the foreground is allowed, open a separate copy with `desktop:"current"` and verify the saved file. Shortcuts, Store apps and installed-app names open on your desktop only. A single-instance app already running on your desktop opens its window there. Ordinary settings changes and MCP reconnects keep the apps on the hidden desktop; choosing **Virtual machine** or quitting DSH closes them, and anything unsaved there is lost.
+
+### Trusted build folders
+
+Once DSH is idle, open **Computer Use → Advanced → Trusted build folders**. If each build creates a new subfolder, check **Include subfolders** before selecting the folder. For `D:\Dev\Demo\build\windows\run-1\Demo.exe`, select only the `windows` output folder. Check the path and scope in the Windows dialog. Anyone who can write to this folder can replace the executable. Avoid project roots and shared folders.
+
+The list starts empty and holds up to eight folders, shared across all Full Access chats in this DSH instance. Revoke a folder to stop future approvals. Running programs keep running. Exiting DSH, restoring defaults, disabling desktop control or switching to a VM clears all grants. Rebuilding the executable is fine. If the selected folder itself is deleted and recreated, select it again.
+
+An error mentioning `WCU_APPROVAL_REQUIRED` and `never` indicates an automatic policy denial. If the message mentions arguments, specify only `target`. If the path is outside the grant, check the exact path and subfolder option. For a failed file check, verify the build source before proceeding. Keep the grant narrow.
+
+Use non-elevated DSH, a local fixed NTFS drive and the exact absolute EXE path with `launch_app`, matching path case and using backslashes. Omit arguments and the working directory. Builds start in their own folder with the Windows user environment and no new console window. AppData, DSH data, download and temporary folders, files marked as downloaded, command hosts, scripts, shortcuts, junctions and VMs are excluded. All other approval and safety rules still apply. If approval is required, the `never` policy cannot show a prompt. Switch to interactive review.
 
 ### Virtual machine (Hyper-V)
 
