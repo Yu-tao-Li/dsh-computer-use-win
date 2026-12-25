@@ -5446,6 +5446,7 @@ export function createSerializedExtensionHostController({
   let latest = null;
   let lastFailure = null;
   let generation = 0;
+  let invalidationEpoch = 0;
   let activeJob = null;
   let activeJobGen = 0;
   let activeJobForce = false;
@@ -5457,6 +5458,7 @@ export function createSerializedExtensionHostController({
   const attemptedBrowsers = new Set();
 
   const invalidate = () => {
+    invalidationEpoch++;
     generation++;
     activeJob = null;
     activeJobGen = 0;
@@ -5464,6 +5466,7 @@ export function createSerializedExtensionHostController({
     activeBrowsers = new Set();
     latestForceJob = null;
     latest = null;
+    preferNodeHost = false;
     attemptedBrowsers.clear();
   };
 
@@ -5488,8 +5491,9 @@ export function createSerializedExtensionHostController({
         // An ordinary ensure must never cancel an in-flight explicit repair.
         // Wait for the active repair to settle, then re-check if any browser still needs setup.
         const waitGen = generation;
+        const waitEpoch = invalidationEpoch;
         const followJob = activeJob.catch(() => null).then(() => {
-          if (waitGen !== generation || !allowedNow()) return null;
+          if (waitGen !== generation || waitEpoch !== invalidationEpoch || !allowedNow()) return null;
           if (syncBrowsers.every((browser) => attemptedBrowsers.has(browser))) return latest ?? null;
           return api.ensure(settings, {
             ...(explicitBrowsers ? { browsers: explicitBrowsers } : {}),
@@ -5500,8 +5504,10 @@ export function createSerializedExtensionHostController({
       }
     }
     // Claim generation synchronously before any async browser discovery so a
-    // newer force/invalidation immediately supersedes an in-flight probe.
+    // newer force/invalidation immediately supersedes an in-flight probe or install.
+    const epoch = invalidationEpoch;
     const gen = ++generation;
+    const isCurrent = () => gen === generation && epoch === invalidationEpoch && allowedNow();
     const initialMerged = force ? [...new Set(syncBrowsers)] : [...new Set([...activeBrowsers, ...syncBrowsers])];
     const runBrowsers = new Set(initialMerged);
     let discoveryPromise;
@@ -5517,27 +5523,34 @@ export function createSerializedExtensionHostController({
     }
 
     let job;
+    const settleStale = async () => {
+      if (force) {
+        if (epoch === invalidationEpoch && latestForceJob && latestForceJob !== job && allowedNow()) {
+          return await latestForceJob;
+        }
+        throw new Error('WCU_EXTENSION_SETUP_ABORTED: browser extension setup was superseded or disabled.');
+      }
+      return (epoch === invalidationEpoch && activeJob && activeJob !== job && allowedNow())
+        ? await activeJob.catch(() => null)
+        : null;
+    };
+
     job = (async () => {
       const discovered = await discoveryPromise;
       const merged = [...new Set(Array.isArray(discovered) ? discovered : initialMerged)];
-      if (gen !== generation || !allowedNow()) {
-        if (force) {
-          if (latestForceJob && latestForceJob !== job && allowedNow()) return await latestForceJob;
-          throw new Error('WCU_EXTENSION_SETUP_ABORTED: browser extension setup was superseded or disabled.');
-        }
-        return activeJob && activeJob !== job ? await activeJob.catch(() => null) : null;
-      }
+      if (!isCurrent()) return await settleStale();
 
       let skippedInstall = false;
+      let usedNodeFallback = false;
       const execInstall = installChain.catch(() => {}).then(async () => {
-        if (gen !== generation || !allowedNow()) {
+        if (!isCurrent()) {
           skippedInstall = true;
           return null;
         }
         const wantNative = !preferNodeHost;
         let res = await install(merged, { force, native: wantNative });
         if (res?.nativeHostIssue === 'policy-blocked' && wantNative && runAllowNodeFallback !== false) {
-          if (gen !== generation || !allowedNow()) {
+          if (!isCurrent()) {
             skippedInstall = true;
             return null;
           }
@@ -5546,7 +5559,7 @@ export function createSerializedExtensionHostController({
             .then(() => install(merged, { force: true, native: false }))
             .catch(() => null);
           if (nodeFallback && !nodeFallback.nativeHostIssue) {
-            preferNodeHost = true;
+            usedNodeFallback = true;
             res = {
               ...nodeFallback,
               fallbackToNodeHost: true,
@@ -5563,37 +5576,38 @@ export function createSerializedExtensionHostController({
         return res;
       });
       installChain = execInstall;
-      const result = await execInstall;
-
-      if (skippedInstall || gen !== generation || !allowedNow()) {
-        if (force) {
-          if (latestForceJob && latestForceJob !== job && allowedNow()) return await latestForceJob;
-          if (skippedInstall || !allowedNow()) {
-            throw new Error('WCU_EXTENSION_SETUP_ABORTED: browser extension setup was superseded or disabled.');
-          }
-        } else if (skippedInstall || !allowedNow()) {
-          return activeJob && activeJob !== job ? await activeJob.catch(() => null) : null;
+      let result;
+      try {
+        result = await execInstall;
+      } catch (error) {
+        if (!isCurrent()) {
+          if (!force && epoch === invalidationEpoch && allowedNow()) throw error;
+          return await settleStale();
         }
+        throw error;
+      }
+      if (skippedInstall || !isCurrent()) {
+        if (!force && !skippedInstall && epoch === invalidationEpoch && allowedNow()) return result;
+        return await settleStale();
       }
 
-      if (gen === generation) {
-        lastFailure = null;
-        lastIssueTransient = Boolean(result?.nativeHostIssue);
-        if (result?.nativeHostIssue) {
-          logger?.warn?.('dsh-computer-use-win: browser extension host %s', result.nativeHostIssue);
-        } else {
-          logger?.info?.('dsh-computer-use-win: browser extension host %o', result?.registrations);
-          for (const browser of merged) {
-            const status = result?.registrations?.[browser];
-            if (status === 'added' || status === 'kept') attemptedBrowsers.add(browser);
-          }
+      if (usedNodeFallback) preferNodeHost = true;
+      lastFailure = null;
+      lastIssueTransient = Boolean(result?.nativeHostIssue);
+      if (result?.nativeHostIssue) {
+        logger?.warn?.('dsh-computer-use-win: browser extension host %s', result.nativeHostIssue);
+      } else {
+        logger?.info?.('dsh-computer-use-win: browser extension host %o', result?.registrations);
+        for (const browser of merged) {
+          const status = result?.registrations?.[browser];
+          if (status === 'added' || status === 'kept') attemptedBrowsers.add(browser);
         }
       }
       return result;
     })().catch((error) => {
       // Keep only the allowlisted redacted failure code for the current generation
       // while leaving `latest` retryable for subsequent ensure()/forceSetup() calls (#208).
-      if (gen === generation) {
+      if (isCurrent()) {
         lastIssueTransient = true;
         lastFailure = classifyExtensionSetupError(error);
       }

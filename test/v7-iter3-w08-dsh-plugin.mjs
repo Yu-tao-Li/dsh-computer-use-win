@@ -28,6 +28,7 @@ import {
   createHostWorkflowRoute,
   createLiveReference,
   createRegisterCustomBrowserHandler,
+  createRepairNativeHostHandler,
   createSerializedExtensionHostController,
   createSettingsPollGuard,
   installExtensionHostWithStampCache,
@@ -2515,6 +2516,104 @@ try {
       assert.equal(forceThrew, true, 'Disabled/unloaded force must reject explicitly instead of returning empty success');
       assert.equal(reconnectTriggered, 0, 'Aborted force must never trigger bridge reconnect');
       assert.equal(lateInstalls, 0, 'Disabled/unloaded probes must trigger zero late installs');
+    }
+
+    // e) Delayed install() + config switch (invalidate + ensure with switches still true):
+    //    old repair must NOT return ok:true or invoke onRecovered when new config fails with acl-failed.
+    {
+      let releaseOldInstall;
+      let installStep = 0;
+      let recoveredCalls = 0;
+      let currentCfg = normalizeSettings({ computerUseEnabled: true, browserEnabled: true, browserExtension: true, browserApp: 'default' });
+      const repairCtrl = createSerializedExtensionHostController({
+        browsersFor: () => ['edge'],
+        canRun: () => Boolean(currentCfg.browserEnabled && currentCfg.browserExtension),
+        install: async () => {
+          installStep++;
+          if (installStep === 1) {
+            return await new Promise((resolve) => {
+              releaseOldInstall = () => resolve({ registrations: { edge: 'added' } });
+            });
+          }
+          return { registrations: { edge: 'failed' }, nativeHostIssue: 'acl-failed' };
+        },
+      });
+      const repairHandler = createRepairNativeHostHandler({
+        getLatestSettings: () => currentCfg,
+        isExtensionSetupEnabled: () => true,
+        setupExtensionHost: (latest, opts) => repairCtrl.forceSetup(latest, opts),
+        onRecovered: () => { recoveredCalls++; },
+      });
+      const oldRepairP = repairHandler();
+      for (let i = 0; i < 8 && typeof releaseOldInstall !== 'function'; i++) await Promise.resolve();
+      assert.equal(typeof releaseOldInstall, 'function', 'first force install must be in flight');
+      // Switch browser config while both switches remain enabled: invalidate() + ensure(newCfg)
+      currentCfg = normalizeSettings({ computerUseEnabled: true, browserEnabled: true, browserExtension: true, browserApp: 'firefox' });
+      repairCtrl.invalidate();
+      const newEnsureP = repairCtrl.ensure(currentCfg);
+      releaseOldInstall();
+      await assert.rejects(oldRepairP, /WCU_EXTENSION_SETUP_ABORTED/, 'Superseded repair after config switch must reject with WCU_EXTENSION_SETUP_ABORTED');
+      const newEnsureRes = await newEnsureP;
+      assert.equal(recoveredCalls, 0, 'Superseded repair must not call onRecovered');
+      assert.equal(newEnsureRes.nativeHostIssue, 'acl-failed');
+      assert.equal((await repairCtrl.getResult()).nativeHostIssue, 'acl-failed');
+    }
+
+    // f) Delayed install() rejects during dual forceSetup: superseded force #1 must inherit
+    //    newer force #2's result instead of surfacing the stale rejection.
+    {
+      let rejectOldInstall;
+      let callIdx = 0;
+      const dualErrCtrl = createSerializedExtensionHostController({
+        browsersFor: () => ['edge'],
+        install: async () => {
+          callIdx++;
+          if (callIdx === 1) {
+            return await new Promise((_, reject) => {
+              rejectOldInstall = () => reject(new Error('stale transient install error'));
+            });
+          }
+          return { registrations: { edge: 'added' } };
+        },
+      });
+      const f1 = dualErrCtrl.forceSetup({ browserApp: 'default' });
+      for (let i = 0; i < 8 && typeof rejectOldInstall !== 'function'; i++) await Promise.resolve();
+      assert.equal(typeof rejectOldInstall, 'function', 'first force install must be in flight before second force arrives');
+      const f2 = dualErrCtrl.forceSetup({ browserApp: 'default' });
+      rejectOldInstall();
+      const [r1, r2] = await Promise.all([f1, f2]);
+      assert.deepEqual(r2.registrations, { edge: 'added' });
+      assert.deepEqual(r1.registrations, { edge: 'added' }, 'Superseded rejecting force #1 must inherit newer force #2 result');
+    }
+
+    // g) Node policy-blocked fallback during invalidate(): stale fallback must NOT commit
+    //    preferNodeHost=true into the new configuration (native sequence must be [true, false, true]).
+    {
+      let releaseFallbackInstall;
+      const nativeFlags = [];
+      const fbCtrl = createSerializedExtensionHostController({
+        browsersFor: () => ['edge'],
+        install: async (_browsers, { native }) => {
+          nativeFlags.push(native);
+          if (nativeFlags.length === 1) return { registrations: {}, nativeHostIssue: 'policy-blocked' };
+          if (nativeFlags.length === 2) {
+            return await new Promise((resolve) => {
+              releaseFallbackInstall = () => resolve({ registrations: { edge: 'added' } });
+            });
+          }
+          return { registrations: { edge: 'added' } };
+        },
+      });
+      const oldFbForce = fbCtrl.forceSetup({ browserApp: 'default' });
+      for (let i = 0; i < 6 && typeof releaseFallbackInstall !== 'function'; i++) await Promise.resolve();
+      assert.equal(typeof releaseFallbackInstall, 'function', 'Node fallback install must be in flight');
+      fbCtrl.invalidate();
+      const nextEnsure = fbCtrl.ensure({ browserApp: 'firefox' });
+      releaseFallbackInstall();
+      await assert.rejects(oldFbForce, /WCU_EXTENSION_SETUP_ABORTED/);
+      const nextRes = await nextEnsure;
+      assert.deepEqual(nextRes.registrations, { edge: 'added' });
+      assert.deepEqual(nativeFlags, [true, false, true], 'Invalidated Node fallback must not leak preferNodeHost into new config');
     }
 
     // Doctor L2 & L3 probes honor async getInstalledBrowsers returning non-default Firefox

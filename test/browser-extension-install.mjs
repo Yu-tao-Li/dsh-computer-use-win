@@ -946,6 +946,52 @@ try {
           `Uninstall Chinese path must still be returned when Mozilla Firefox key & sibling Uninstall subkey throw: ${JSON.stringify(parsedStub)}`,
         );
         assert.equal(verifyRegisteredFirefoxExecutable(parsedStub.candidates[0], { fixedDrives: parsedStub.fixedDrives }), true);
+
+        // Single-element subkey array regression (PS 5.1/7 try-expression unwrap):
+        // no CurrentVersion, no Uninstall, only ONE version subkey under Mozilla Firefox.
+        const singleSubkeyHarness = [
+          'Add-Type -TypeDefinition @"',
+          'using System;',
+          'using Microsoft.Win32;',
+          'public class WcuTestFakeRegKey : IDisposable {',
+          '  private readonly string _path;',
+          '  public static string SingleExe = "";',
+          '  public WcuTestFakeRegKey(string p) { _path = p; }',
+          '  public static WcuTestFakeRegKey OpenBaseKey(RegistryHive h, RegistryView v) {',
+          '    return new WcuTestFakeRegKey(h.ToString() + ":" + v.ToString());',
+          '  }',
+          '  public WcuTestFakeRegKey OpenSubKey(string name, bool writable) {',
+          '    if (name == @"Software\\Mozilla\\Mozilla Firefox") return new WcuTestFakeRegKey("MOZ");',
+          '    if (_path == "MOZ" && name == @"162.0.2 (x64 zh-CN)\\Main") return new WcuTestFakeRegKey("MAIN");',
+          '    return null;',
+          '  }',
+          '  public string[] GetSubKeyNames() {',
+          '    if (_path == "MOZ") return new[] { "162.0.2 (x64 zh-CN)" };',
+          '    return new string[0];',
+          '  }',
+          '  public RegistryValueKind GetValueKind(string n) { return RegistryValueKind.String; }',
+          '  public object GetValue(string n, object d, RegistryValueOptions o) {',
+          '    if (_path == "MAIN" && n == "PathToExe") return SingleExe;',
+          '    return d;',
+          '  }',
+          '  public void Dispose() {}',
+          '}',
+          '"@',
+          '[WcuTestFakeRegKey]::SingleExe = $env:WCU_TEST_FX_SINGLE_EXE',
+          stubbedScript,
+        ].join('\n');
+        const singleRun = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', singleSubkeyHarness], {
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 15000,
+          env: { ...process.env, WCU_TEST_FX_SINGLE_EXE: fxMain.exe },
+        });
+        assert.equal(singleRun.status, 0, `Single-subkey query script must exit 0: ${singleRun.stderr}`);
+        const parsedSingle = JSON.parse(singleRun.stdout.replace(/^\uFEFF/, '').trim());
+        assert.ok(
+          Array.isArray(parsedSingle.candidates) && parsedSingle.candidates.includes(fxMain.exe),
+          `Single version subkey without CurrentVersion must not unwrap into chars: ${JSON.stringify(parsedSingle)}`,
+        );
       }
 
       // 3) Strict security rejections: UNC, device paths, mapped network drive,
