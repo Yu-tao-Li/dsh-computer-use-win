@@ -874,7 +874,11 @@ $swNode = $ast.Find({
 }, $true)
 if ($null -eq $swNode) { throw 'invoke switch clause not found' }
 $body = ($swNode.Clauses | Where-Object { $_.Item1.Value -eq 'invoke' }).Item2.Extent.Text
-if ($body -notmatch 'Assert-TrayIconLiveInvoke' -or $body -match 'WindowsComputerUseNative|System\\.Windows|\\.Invoke\\(') {
+# Only the PID-zero WinUI toolbar path references this pattern constant.
+# Tray buttons must never dispatch through that path in this fixture.
+function Invoke-Guarded { throw 'Unexpected PID-zero toolbar dispatch in tray fixture' }
+$auditBody = $body.Replace('[System.Windows.Automation.InvokePattern]::Pattern', '')
+if ($body -notmatch 'Assert-TrayIconLiveInvoke' -or $auditBody -match 'WindowsComputerUseNative|System\\.Windows|\\.Invoke\\(') {
   throw 'Unexpected invoke body'
 }
 $invokeCmd = [scriptblock]::Create($body.Substring(1, $body.Length - 2))

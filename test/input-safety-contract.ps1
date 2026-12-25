@@ -8,9 +8,9 @@ $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../scripts/windows-ui
 $tokens=$null; $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'Backend does not parse'}
-foreach($name in @('Get-Prop','Invoke-Safe','Get-RootWindow','Test-TargetMatch','Select-TargetWindow','Assert-InputProcess','Assert-NativeInputTarget','Test-InputWindow','Assert-InFront','Step-AsideHostWindow','Get-InputWindowAt','Assert-PointOnTarget','Assert-ElementFocus','Assert-ElementPoint','Confirm-ElementPoint','Register-ObservedElement','Resolve-Element','Get-SendInputEdit','Wait-SendInputEdit','Invoke-Action')) {
+foreach($name in @('Get-Prop','Invoke-Safe','Get-RootWindow','Test-TargetMatch','Select-TargetWindow','Assert-InputProcess','Get-WindowBoundPatternProcess','Assert-NativeInputTarget','Test-InputWindow','Assert-InFront','Step-AsideHostWindow','Get-InputWindowAt','Assert-PointOnTarget','Assert-ElementFocus','Assert-ElementPoint','Confirm-ElementPoint','Register-ObservedElement','Resolve-Element','Get-SendInputEdit','Wait-SendInputEdit','Invoke-Action')) {
   $f=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
-  $body=$f.Extent.Text.Replace('System.Windows.Automation.AutomationElement','Fixture.Element').Replace('System.Windows.Automation.TreeWalker','Fixture.Walker').Replace('System.Windows.Point','Fixture.Point').Replace('System.Windows.Forms','Fixture.Forms')
+  $body=$f.Extent.Text.Replace('System.Windows.Automation.AutomationElement','Fixture.Element').Replace('System.Windows.Automation.TreeWalker','Fixture.Walker').Replace('System.Windows.Point','Fixture.Point').Replace('System.Windows.Forms','Fixture.Forms').Replace('System.Windows.Automation.InvokePattern','Fixture.Element')
   . ([scriptblock]::Create($body))
 }
 Add-Type -TypeDefinition @'
@@ -35,10 +35,19 @@ public static class WindowsComputerUseNative {
  public static bool IsWindow(IntPtr h){return h.ToInt64()==200;}
  public static uint GetWindowThreadProcessId(IntPtr h,out uint pid){pid=2;return 1;}
  public static IntPtr GetWindow(IntPtr h,uint command){long owner;return new IntPtr(Owners.TryGetValue(h.ToInt64(),out owner)?owner:0);}
- public static IntPtr GetAncestor(IntPtr h,uint flags){return h;}
+ public static IntPtr GetParent(IntPtr h){return new IntPtr(h.ToInt64()==411?412:402);}
+ public static IntPtr GetAncestor(IntPtr h,uint flags){return h.ToInt64()>=400 && h.ToInt64()<=412?new IntPtr(200):h;}
  public static long[] VisiblePopups(uint pid){return Popups.ToArray();}
  public static int GetWindowText(IntPtr h,StringBuilder b,int n){return 0;}
- public static int GetClassName(IntPtr h,StringBuilder b,int n){if(h.ToInt64()!=190)return 0;b.Append("Edit");return 4;}
+ public static int GetClassName(IntPtr h,StringBuilder b,int n){
+  long id=h.ToInt64();
+  if(id==401 || id==400)b.Append("InputSiteWindowClass");
+  else if(id==402)b.Append("Microsoft.UI.Content.DesktopChildSiteBridge");
+  else if(id==411)b.Append("DirectUIHWND");
+  else if(id==412)b.Append("SHELLDLL_DefView");
+  else if(id==190)b.Append("Edit");
+  return b.Length;
+ }
  public static int GetWindowLong(IntPtr h,int index){return EditPassword?0x20:0;}
  public static IntPtr FocusedWindow(IntPtr h){return new IntPtr(Focus);}
  public static string ReadEditText(IntPtr h,int capacity){return EditReads.Count!=0?EditReads.Dequeue():EditBefore;}
@@ -54,14 +63,20 @@ public static class WindowsComputerUseNative {
 }
 namespace Fixture {
  public struct Point {public double X,Y;public Point(double x,double y){X=x;Y=y;}}
+ public class Control {public string ProgrammaticName="ControlType.Edit";}
  public class Properties {
+  public int ProcessId; public bool IsPassword; public Control ControlType=new Control();
   public bool HasKeyboardFocus,IsOffscreen;public bool IsEnabled=true;
+  public string Name,AutomationId,ClassName;
   public object BoundingRectangle;public long NativeWindowHandle=200;
  }
  public class Element {
   public static Element Hit;public Element Parent;public Properties Current=new Properties();
   public int Id;public bool FocusSucceeds,HasPoint=true;public double X=17,Y=25;
   public Element(int id){Id=id;}
+  public static readonly object Pattern=new object();
+  public Element GetCurrentPattern(object pattern){return this;}
+  public void Invoke(){throw new Exception("Unbounded provider call");}
   public int[] GetRuntimeId(){return new[]{1,Id};}
   public void SetFocus(){Current.HasKeyboardFocus=FocusSucceeds;}
   public bool TryGetClickablePoint(out Point point){point=new Point(X,Y);return HasPoint;}
@@ -92,6 +107,10 @@ $env:WCU_HOST_PID=''
 $env:WCU_HOST_EXECUTABLE='C:\fixture\dsh.exe'
 $identity=[WindowsComputerUseNative]::Target
 Assert-InputProcess 2
+$picker=[Threading.Mutex]::new($false,'Local\CUWinBuildPicker-2')
+try { Expect-Error {Assert-InputProcess 2} 'HOST_INPUT_DENIED:.+trusted build folder' }
+finally { $picker.Dispose() }
+Assert-InputProcess 2
 $identity.Integrity=12288
 Expect-Error {Assert-InputProcess 2} 'ELEVATED_TARGET_DENIED:.+higher Windows integrity.+No input was sent'
 [WindowsComputerUseNative]::CurrentIntegrity=12288
@@ -119,6 +138,70 @@ $env:WCU_HOST_EXECUTABLE=''
 $identity.Integrity=12288
 Expect-Error {Assert-InputProcess 2} 'ELEVATED_TARGET_DENIED'
 $identity.Integrity=8192
+# A PID-zero Edit is only addressable through its own live WinUI island.
+$box = New-Object Fixture.Element(8501)
+$box.Current.NativeWindowHandle = 0
+$site = New-Object Fixture.Element(8502)
+$site.Current.NativeWindowHandle = 401
+$bridge = New-Object Fixture.Element(8503)
+$bridge.Current.NativeWindowHandle = 402
+$bridge.Current.ProcessId = 2
+$box.Parent = $site
+$site.Parent = $bridge
+$rule = @{element=$box; hwnd=200; processId=2; ts=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
+$script:ElementRegistry = @{'uia:rt:1-8501'=$rule}
+Assert-Equal (Get-WindowBoundPatternProcess $box 'Value') 2
+function Deny-Island { Expect-Error { Assert-InputProcess (Get-WindowBoundPatternProcess $box 'Value') } 'INPUT_TARGET_UNAVAILABLE' }
+$box.Current.IsPassword=$true; Deny-Island; $box.Current.IsPassword=$false
+$box.Current.IsEnabled=$false; Deny-Island; $box.Current.IsEnabled=$true
+$box.Current.ControlType.ProgrammaticName='ControlType.Button'; Deny-Island
+$box.Current.Name='Back'; $box.Current.AutomationId='navPrevious'
+Assert-Equal (Get-WindowBoundPatternProcess $box 'Invoke') 0
+$box.Current.ClassName='AppBarButton'
+Assert-Equal (Get-WindowBoundPatternProcess $box 'Invoke') 2
+Deny-Island # A verified button still cannot be used for ValuePattern.
+$box.Current.IsOffscreen=$true
+Assert-Equal (Get-WindowBoundPatternProcess $box 'Invoke') 0
+$box.Current.IsOffscreen=$false; $box.Current.Name=''
+Assert-Equal (Get-WindowBoundPatternProcess $box 'Invoke') 0
+$box.Current.Name='Back'; $box.Current.AutomationId=''
+Assert-Equal (Get-WindowBoundPatternProcess $box 'Invoke') 0
+$box.Current.AutomationId='navPrevious'; $bridge.Current.ProcessId=3
+Assert-Equal (Get-WindowBoundPatternProcess $box 'Invoke') 0
+$bridge.Current.ProcessId=2; $box.Current.ClassName=''; $box.Current.ControlType.ProgrammaticName='ControlType.Edit'
+Assert-Equal (Get-WindowBoundPatternProcess $box 'Invoke') 0
+$rule.element=New-Object Fixture.Element(8501); Deny-Island; $rule.element=$box
+$rule.ts-=310000; Deny-Island; $rule.ts+=310000
+$rule.hwnd=201; Deny-Island; $rule.hwnd=200
+$site.Current.NativeWindowHandle=400; Deny-Island # foreign input site PID
+$site.Current.NativeWindowHandle=403; Deny-Island # different window class
+$site.Current.NativeWindowHandle=401
+$bridge.Current.ProcessId=3; Deny-Island; $bridge.Current.ProcessId=2
+$bridge.Current.NativeWindowHandle=404; Deny-Island; $bridge.Current.NativeWindowHandle=402
+$identity.Integrity=12288
+Expect-Error { Get-WindowBoundPatternProcess $box 'Value' } 'ELEVATED_TARGET_DENIED'
+$identity.Integrity=8192
+$env:WCU_HOST_PID='2'
+Expect-Error { Get-WindowBoundPatternProcess $box 'Value' } 'HOST_INPUT_DENIED'
+$env:WCU_HOST_PID=''
+Assert-Equal (Get-WindowBoundPatternProcess $box 'Value') 2
+$box.Parent=$null; Deny-Island
+# DirectUI reports zero on both the list and its parent. Win32 still
+# verifies both HWNDs and the root. The proof cannot be used for edits.
+$view = New-Object Fixture.Element(8504)
+$view.Current.NativeWindowHandle = 411
+$view.Current.ControlType.ProgrammaticName='ControlType.List'
+$view.Parent=New-Object Fixture.Element(8505)
+$view.Parent.Current.NativeWindowHandle=412
+$script:ElementRegistry['uia:rt:1-8504']=@{element=$view; hwnd=200; processId=2; ts=$rule.ts}
+Assert-Equal (Get-WindowBoundPatternProcess $view 'Scroll') 2
+Assert-Equal (Get-WindowBoundPatternProcess $view 'Value') 0
+$view.Parent.Current.ProcessId=19
+Assert-Equal (Get-WindowBoundPatternProcess $view 'Scroll') 0
+$view.Parent.Current.ProcessId=0
+$view.Parent.Current.NativeWindowHandle=413
+Assert-Equal (Get-WindowBoundPatternProcess $view 'Scroll') 0
+$script:ElementRegistry=@{}
 Assert-Equal (Test-InputWindow 200 200 $state) $true
 Assert-Equal (Test-InputWindow 201 200 $state) $false
 [WindowsComputerUseNative]::Owners[202]=200
@@ -272,4 +355,33 @@ Assert-Equal ([Fixture.Forms.SendKeys]::Calls) 1;Assert-Equal $script:Pastes 0
 $result=Invoke-Action 'set_value' $inputArgs
 Assert-Equal $result.method 'FocusSelectAllTypeFallback';Assert-Equal $script:Pastes 1
 Assert-Equal $script:Cleanups 3
+# WinUI toolbar buttons with provider PID 0 use the same last-moment
+# cancellation check and bounded dispatch as ordinary UIA Invoke.
+function Get-ControlTypeName { return 'Button' }
+function Invoke-Guarded { param($Body,$Element,$Hwnd,$BoundPattern)
+  Assert-Equal $BoundPattern 'Invoke'
+  & $Body
+}
+function Set-WorkWindow { param($Hwnd) }
+function Test-Failsafe { if($script:cancelInvoke){throw 'WCU_CANCELLED'} }
+function Invoke-BoundedUiaPatternCall { param($Pattern,$MethodName,$Hwnd,$TimeoutMs)
+  Assert-Equal $Pattern $script:Element
+  Assert-Equal $MethodName 'Invoke'
+  Assert-Equal $Hwnd 200
+  Assert-Equal $TimeoutMs 4000
+  $script:boundCalls++
+  if($script:providerHung){throw 'WCU_TARGET_UNRESPONSIVE'}
+}
+$script:Element.Current.ProcessId=0
+$script:boundCalls=0
+$script:cancelInvoke=$true
+Expect-Error {Invoke-Action 'invoke' $inputArgs} 'WCU_CANCELLED'
+Assert-Equal $script:boundCalls 0
+$script:cancelInvoke=$false
+$script:providerHung=$true
+Expect-Error {Invoke-Action 'invoke' $inputArgs} 'WCU_TARGET_UNRESPONSIVE'
+Assert-Equal $script:boundCalls 1
+$script:providerHung=$false
+Assert-Equal (Invoke-Action 'invoke' $inputArgs).method 'Invoke'
+Assert-Equal $script:boundCalls 2
 Write-Output 'PASS same-process siblings denied, owned/new popup scope, target ambiguity, element hit/visibility, and focus confirmation before select-all and paste; no physical input'

@@ -597,7 +597,7 @@ const BATCH_READ_BACK_IDS_PROP = {
   minItems: 1,
   maxItems: 8,
   items: { type: "string", minLength: 1, maxLength: 200 },
-  description: "Optional list of up to 8 element IDs from the same target window/tab to read back via lightweight element_info after the batch (requires element_info to be enabled; password values are redacted)."
+  description: "Read up to 8 same-window/tab IDs via element_info (passwords redacted). Desktop: $step:1 reads the control resolved by step 1's target after the batch."
 };
 
 const tools = [
@@ -1112,7 +1112,7 @@ const PARALLEL_READ_ONLY_BATCH_ACTION_SET = new Set(PARALLEL_READ_ONLY_BATCH_ACT
 const batchActions = [...BATCH_ACTIONS, ...PARALLEL_READ_ONLY_BATCH_ACTIONS.filter(a => !BATCH_ACTIONS.includes(a))];
 // Self-learning: only when the user asks, never on the model's own initiative.
 const experienceText = learningMode === 'off' ? '' : ' experience: when the user asks you to learn or remember how this was done (学一下/记住这次的做法), save one or two short sentences on what worked (kind avoid: what failed) in this window\'s program or tab\'s site, such as which control or method; never typed text or personal data. Later observations of that app return its notes; list and forget manage them.';
-tools.push({ name: 'windows_computer_use_batch', description: (learningMode === 'off' ? 'Pass ONLY ONE of steps, testCase, or recipe per call (mutually exclusive).' : 'Pass ONLY ONE of steps, testCase, experience, or recipe per call (mutually exclusive).') + ' Run 1–20 already-planned actions on one explicit desktop nativeWindowHandle/window or browserTab, in order, then observe once (finalObservation: auto|delta|none|tree|screenshot|ocr, optional focusQuery and readBackIds, or collectObservations: content|outline on browserTab to traverse multiple same-origin items/emails in one read-only batch and return bounded per-step excerpts). Each action retains its normal validation, enabled-tool checks, stop and input guards. Stops before the next action on error, uncertain dispatch, navigation, a dialog or new window; such a change after the last action completes the plan and is reported as afterLastStep. Do not batch a decision that depends on unseen output, except one stated with target or expect. Never send scripts; steps are action names and their usual arguments. Both browserTab and desktop nativeWindowHandle batches support dynamic step.target instead of elementId ({name|text|rowText, controlType, automationId, exact, checked|selected|expanded|disabled, match:one|first|last|all, max, nth}), resolved live just before the action like find. Use step.expectEffect for post-action transition checks on an action step, or a standalone { action: "expect", arguments: { target, count, timeoutMs<=15000 } } step to wait for matching controls (only trailing wait or expect may follow a navigation). scroll_until declaratively scrolls a page or container until find {name|text|rowText|rowKey|controlType} matches (maxScrolls 1..15, default 8). saveTabAs binds a newly opened tab to an alias ($alias:<name>) for subsequent steps in the same batch. Alternatively use testCase for saved workflows (固定工作流): list/show local Markdown cases, save a completed flow without repeating its actions (verifies the final expectation), or run one by name on a fresh explicit target. Save steps by exact name/controlType, ending in expect. Native expectText explicitly uses OCR. Supply set_value parameters only at run time.' + experienceText,
+tools.push({ name: 'windows_computer_use_batch', description: (learningMode === 'off' ? 'Pass ONLY ONE of steps, testCase, or recipe per call (mutually exclusive).' : 'Pass ONLY ONE of steps, testCase, experience, or recipe per call (mutually exclusive).') + ' Run 1–20 already-planned actions on one explicit desktop nativeWindowHandle/window or browserTab, in order, then observe once (finalObservation: auto|delta|none|tree|screenshot|ocr, optional focusQuery and readBackIds, or collectObservations: content|outline on browserTab to traverse multiple same-origin items/emails in one read-only batch and return bounded per-step excerpts). Each action retains its normal validation, enabled-tool checks, stop and input guards. Stops before the next action on error, uncertain dispatch, navigation, a dialog or new window; such a change after the last action completes the plan and is reported as afterLastStep. Do not batch a decision that depends on unseen output, except one stated with target or expect. Never send scripts; steps are action names and their usual arguments. Use dynamic step.target instead of elementId to resolve live like find. Browser targets accept {name|text|rowText, controlType, automationId, exact, checked|selected|expanded|disabled, match:one|first|last|all, max, nth}. On desktop, step.target {name|text, controlType, automationId, exact, match:one|first|last, nth} can include within:{controlType,name|automationId} for one UIA container. Example: {action:"expect",target:{controlType:"ProgressBar",name:"Analysis"},arguments:{value:100,timeoutMs:5000,read:true}}. Desktop expect can wait for count or one control with state or value. read:true includes up to 8 details in that step (20 total). readBackIds:["$step:1"] checks a uniquely resolved control at the end. Keep submit, send, pay and delete actions separate. Use step.expectEffect for post-action transition checks on an action step, or a standalone { action: "expect", arguments: { target, count, timeoutMs<=15000 } } step to wait for matching controls (only trailing wait or expect may follow a navigation). scroll_until declaratively scrolls a page or container until find {name|text|rowText|rowKey|controlType} matches (maxScrolls 1..15, default 8). Desktop scroll_until accepts step.target.within for a scrollable pane. Browser saveTabAs binds a newly opened tab to an alias ($alias:<name>) for subsequent steps in the same batch. Alternatively use testCase for saved workflows (固定工作流): list/show local Markdown cases, save a completed flow without repeating its actions (verifies the final expectation), or run one by name on a fresh explicit target. Save steps by exact name/controlType, ending in expect. Native expectText explicitly uses OCR. Supply set_value parameters only at run time.' + experienceText,
   inputSchema: { type: 'object', additionalProperties: false, properties: {
     testCase: TEST_CASE_SCHEMA,
     recipe: {
@@ -1151,11 +1151,11 @@ tools.push({ name: 'windows_computer_use_batch', description: (learningMode === 
     timeoutMs: { type: 'integer', minimum: 100, maximum: 60000, default: 30000 },
     steps: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', additionalProperties: false, required: ['action'], properties: {
       action: { type: 'string', enum: batchActions },
-      arguments: { type: 'object', additionalProperties: true, description: 'Action arguments (elementId, keys, text, value, x, y, modifiers, etc.).' },
+      arguments: { type: 'object', additionalProperties: true, description: 'Action arguments (elementId, keys, text, value, x, y, modifiers, etc.). Desktop expect: count (0..50 or {min,max}), timeoutMs (0..15000), read (boolean), state (enabled/disabled, visible/offscreen, checked/unchecked, expanded/collapsed, selected/unselected, focused/unfocused), value (exact Edit/ComboBox text or range number). State or value requires one UIA match. Example: {action:"expect",target:{controlType:"ListItem"},arguments:{count:3,read:true}}.' },
       target: {
         type: 'object',
         additionalProperties: true,
-        description: 'Semantic locator {name|text|rowText, controlType, automationId, exact, match, nth}; put elementId/keys/text/x/y inside step.arguments.'
+        description: 'Locator {name|text, controlType, automationId, exact, match, nth}. Browser: rowText. Desktop: within:{controlType,name|automationId} scopes to one UIA container. Put elementId/keys/text/x/y inside step.arguments.'
       },
       onMismatch: BATCH_ON_MISMATCH_PROP,
       precondition: {
@@ -1184,7 +1184,7 @@ for (const tool of tools) tool.annotations = toolAnnotations(tool.name);
 // Keep execution/validation schemas intact; only the model-facing prose is
 // shortened. The discovery tool returns the original definition on demand.
 const conciseDescriptions = {
-  batch: (learningMode === 'off' ? 'steps/testCase/recipe' : 'steps/testCase/experience/recipe') + ' on browserTab/nativeWindowHandle (step.arguments, step.target, step.expectEffect, finalObservation, collectObservations:"content"|"outline").',
+  batch: (learningMode === 'off' ? 'steps/testCase/recipe' : 'steps/testCase/experience/recipe') + ' on browserTab/nativeWindowHandle. step.target, step.expectEffect, collectObservations. UIA within, expect{state,value,read}, readBackIds:["$step:1"].',
   launch_app: 'Launch exe/.lnk/app.',
   health: 'Physical px, dpiScale, monitors. Skip on routine tasks.',
   snapshot: 'Screenshot + UIA/browserTab outline.',
@@ -1254,13 +1254,14 @@ const desktopOnlyDescriptions = {
   screenshot: ['Capture a window or desktop without querying UIA. Returns an image plus physical origin/bounds and imageScale for mapping image pixels to physical SCREEN coordinates: screen = origin + image / imageScale (downscaled captures have imageScale < 1).', 'Capture window/screen; physical SCREEN = origin + px / imageScale.'],
   wait_for: ['Wait for a window, a UIA element, or literal visible OCR text to appear/disappear. condition:\'window\' uses native window enumeration; \'element\' uses a bounded UIA query; \'text\' uses OCR without UIA.', 'Wait for window, UIA element, or literal OCR text.'],
   close_window: ['Close a window gracefully by posting WM_CLOSE (returns modalButtons if an unsaved prompt vetoes close).', 'Post WM_CLOSE in background (returns modalButtons if vetoed).'],
-  batch: ['Run 1–20 already-planned actions on one explicit desktop nativeWindowHandle/window, in order, then observe once (finalObservation: auto|delta|outline|none|tree|screenshot|ocr, optional focusQuery/readBackIds). Steps support dynamic step.target {name|text, controlType, automationId, exact, match, nth}, step.expectEffect for post-action checks, and standalone action:"expect" steps.', 'Run guarded actions on one nativeWindowHandle (dynamic step.target supported; step.expectEffect vs standalone action:"expect"; finalObservation auto|delta|outline|none) or testCase workflows.' + (learningMode === 'off' ? '' : ' When the user asks to learn (学一下), save app notes with experience.')]
+  batch: ['Run 1–20 already-planned actions on one explicit desktop nativeWindowHandle/window, in order, then observe once (finalObservation: auto|delta|outline|none|tree|screenshot|ocr, optional focusQuery/readBackIds). Use step.expectEffect for post-action checks or standalone action:"expect". On desktop, step.target {name|text, controlType, automationId, exact, match:one|first|last, nth} can include within:{controlType,name|automationId} for one UIA container. Example: {action:"expect",target:{controlType:"ProgressBar",name:"Analysis"},arguments:{value:100,timeoutMs:5000,read:true}}. Desktop expect can wait for count or one control with state or value. read:true includes up to 8 details in that step (20 total). readBackIds:["$step:1"] checks a uniquely resolved control at the end. Keep submit, send, pay and delete actions separate.', 'Run guarded actions on one nativeWindowHandle (dynamic step.target with optional within; step.expectEffect vs standalone action:"expect" with count/state/value/read; finalObservation auto|delta|outline|none) or testCase workflows.' + (learningMode === 'off' ? '' : ' When the user asks to learn (学一下), save app notes with experience.')]
 };
 const scopedConciseDescriptions = { ...conciseDescriptions };
 if (!computerUseEnabled && browserEnabled) {
   for (const [key, [, shortDesc]] of Object.entries(browserOnlyDescriptions)) scopedConciseDescriptions[key] = shortDesc;
 } else if (computerUseEnabled && !browserEnabled) {
   for (const [key, [, shortDesc]] of Object.entries(desktopOnlyDescriptions)) scopedConciseDescriptions[key] = shortDesc;
+  scopedConciseDescriptions.batch += ' readBackIds:["$step:1"].';
 }
 function scopeToolDefinitionFor(tool, { computerUseEnabled: cu = computerUseEnabled, browserEnabled: br = browserEnabled } = {}) {
   if (cu && br) return tool;
@@ -2706,6 +2707,54 @@ function extractDesktopNodeBooleanState(node) {
   else if (typeof node.focused === 'boolean') st.focused = node.focused;
   else if (typeof node.isFocused === 'boolean') st.focused = node.isFocused;
   return Object.keys(st).length > 0 ? st : null;
+}
+
+// Both final readbacks and per-step reads must withhold protected or partial values.
+function compactControlReadback(el, rbData, resolvedId, sensitiveHint = false) {
+  const rawVal = el.value !== undefined ? el.value : (rbData?.value !== undefined ? rbData.value : rbData?.verifyValue);
+  const isSensitive = Boolean(
+    sensitiveHint
+    || el.isPassword === true
+    || el.sensitive === true
+    || rbData?.isPassword === true
+    || rbData?.sensitive === true
+    || rbData?.redacted === true
+    || isSensitivePasswordNode(el)
+    || (typeof rawVal === 'string' && /^\[redacted(?:;.*)?\]$/i.test(rawVal.trim()))
+  );
+  let safeValue;
+  let truncated = Boolean(rbData?.truncated === true || el.valueTruncated === true || el.truncated === true);
+  if (isSensitive) {
+    safeValue = '[redacted]';
+    truncated = false;
+  } else if (rawVal !== undefined && rawVal !== null) {
+    const s = String(rawVal);
+    if (s.length > 200) {
+      safeValue = s.slice(0, 200);
+      truncated = true;
+    } else {
+      safeValue = s;
+    }
+  }
+  const expanded = el.expanded ?? extractDesktopNodeBooleanState(el)?.expanded;
+  return {
+    elementId: resolvedId,
+    ok: true,
+    ...(!isSensitive && el.name !== undefined && el.name !== '' ? { name: String(el.name).slice(0, 120) } : {}),
+    ...(el.controlType || el.role || el.tag ? { controlType: el.controlType ?? el.role ?? el.tag } : {}),
+    ...(el.isEnabled !== undefined ? { isEnabled: Boolean(el.isEnabled) } : {}),
+    ...(el.disabled !== undefined ? { disabled: Boolean(el.disabled) } : {}),
+    ...(el.hasKeyboardFocus !== undefined ? { hasKeyboardFocus: Boolean(el.hasKeyboardFocus) } : {}),
+    ...(el.focused !== undefined ? { focused: Boolean(el.focused) } : {}),
+    ...(el.isOffscreen !== undefined ? { isOffscreen: Boolean(el.isOffscreen) } : {}),
+    ...(el.checked !== undefined ? { checked: el.checked } : {}),
+    ...(el.toggleState !== undefined ? { toggleState: el.toggleState } : {}),
+    ...(el.selected !== undefined || typeof el.isSelected === 'boolean' ? { selected: el.selected ?? el.isSelected } : {}),
+    ...(expanded !== undefined ? { expanded } : {}),
+    ...(safeValue !== undefined ? { value: safeValue } : {}),
+    ...(isSensitive ? { sensitive: true } : {}),
+    truncated,
+  };
 }
 
 function parseDesktopOutlineStateTokens(parenText) {
@@ -7441,6 +7490,7 @@ function reconcileDesktopWindowsState(windows, request, { skipReconcileRemoval =
         title: win.name ?? win.title ?? '',
         className: win.className ?? '',
         ...(typeof win.className === 'string' && win.className.trim() ? { nativeClassName: win.className.trim() } : {}),
+        listedClassName: win.className ?? '',
         dialogMeta: win.dialogMeta ?? null,
         ...(isWinMinimized ? { minimized: true, isMinimized: true } : {}),
         ...(childHandles.length ? { childWindowHandles: childHandles } : {}),
@@ -11796,8 +11846,12 @@ async function runBackendOn(desk, action, args = {}, timeoutMs = 30000, request)
     try {
       const result = await runBackendOnce(action, { ...backgroundArgs, _wcuQuiet: true }, timeoutMs, request, true, desk);
       if (!backgroundDesktop && args.nativeWindowHandle != null) rememberWindow('background', args.nativeWindowHandle);
+      // A ValuePattern write alone proves nothing. Keep an exact read of the
+      // same control (not a formatted approximation). This never verifies Save.
       if ((action === 'type_text' && result.verified === false) ||
-          (action === 'set_value' && result.method === 'ValuePattern')) {
+          (action === 'set_value' && result.method === 'ValuePattern' &&
+            !(result.verified === true && result.verification === 'observed' && !result.valueNormalized &&
+              typeof result.verifyValue === 'string' && args.elementId && result.elementId === args.elementId))) {
         return { ...result, verified: false, verification: 'unconfirmed', note: HIDDEN_TEXT_UNCONFIRMED };
       }
       return result;
@@ -11911,7 +11965,8 @@ async function runBackendOnce(action, args, timeoutMs, request, quiet, desk = 'c
       request._wcuBatchStepSentToPs = true;
       if (request._wcuBatchIntermediate) request._wcuBatchIntermediateSentToPs = true;
     }
-    const result = await dispatchBackend(action, { ...args, _wcuImageData: args._wcuImageData ?? (process.env.WCU_IMAGE_MODE !== 'file'), _wcuCornerFailsafe: cornerFailsafe, _wcuTakeoverPid: takeover.helperProcessId, _wcuSeries: takeover.seriesKey ?? null, ...(lowDisruption ? { _wcuLowDisruption: true } : {}), ...(desk === 'current' && takeover.compactWindowWanted ? { _wcuHostCompact: true } : {}), ...(request?._wcuBatchIntermediate && inputActions.has(action) ? { _wcuBatchIntermediate: true } : {}), ...(request?._wcuBatchStep && inputActions.has(action) ? { _wcuBatchStep: true } : {}) }, timeoutMs, request, desk);
+    const within = request?._batchWithin;
+    const result = await dispatchBackend(action, { ...args, ...(within?.action === action ? { _wcuWithinId: within.id } : {}), ...(request?._guardBatchButton && ['click','double_click','invoke'].includes(action) ? { _wcuGuardBatchButton:true } : {}), _wcuImageData: args._wcuImageData ?? (process.env.WCU_IMAGE_MODE !== 'file'), _wcuCornerFailsafe: cornerFailsafe, _wcuTakeoverPid: takeover.helperProcessId, _wcuSeries: takeover.seriesKey ?? null, ...(lowDisruption ? { _wcuLowDisruption: true } : {}), ...(desk === 'current' && takeover.compactWindowWanted ? { _wcuHostCompact: true } : {}), ...(request?._wcuBatchIntermediate && inputActions.has(action) ? { _wcuBatchIntermediate: true } : {}), ...(request?._wcuBatchStep && inputActions.has(action) ? { _wcuBatchStep: true } : {}) }, timeoutMs, request, desk);
     if (waitedForUser >= 500 && result && typeof result === 'object') result.waitedForUserMs = waitedForUser;
     return result;
   } finally {
@@ -13622,7 +13677,7 @@ async function callToolInner(name, args, request) {
     case "windows_computer_use_launch_app": {
       const launchKey = `${String(args.target ?? '').trim().toLowerCase()}\0${String(args.arguments ?? '').trim()}`;
       const launchApproved = request?.approvalGrants?.launches?.has(launchKey) === true || process.env.WCU_ALLOW_LAUNCH_ARGUMENTS === '1' || String(process.env.WCU_ALLOWED_LAUNCH_PROGRAMS??'').split('|').some(target=>target.trim().toLowerCase()===args.target.toLowerCase());
-      return launchApp({...args, _wcuLaunchApproved: launchApproved}, request);
+      return launchApp({...args, _wcuLaunchApproved: launchApproved, _wcuBuildGrant: request?.approvalGrants?.buildGrant}, request);
     }
     case "windows_computer_use_health": {
       const desktopHealthPromise = callComputerUse
@@ -14881,6 +14936,32 @@ async function shapeTree(result, args) {
   }
   return result;
 }
+function markDesktopWebObservation(action, args, result, window, request) {
+  const obsProcName = String(window?.processName || result.tree?.processName || '').toLowerCase();
+  if (/^(?:chrome|msedge|firefox|brave|opera|vivaldi|arc)(?:\.exe)?$/i.test(obsProcName) && (result.webContent?.contentState === 'content' || (result.nodeCount ?? 0) > 10 || action === 'find')) {
+    const isChromeOnlyFind = action === 'find' && isPureBrowserChromeFind(args, result);
+    if (!isChromeOnlyFind) {
+      const obsSid = resolveActiveSessionId(request) || 'default';
+      const obsTurnId = resolveTaintTurnId(request);
+      const obsPid = window?.processId ?? result.tree?.processId;
+      const matchedTab = findBrowserTabForPid(obsPid);
+      const managedAgentBrowser = isManagedAgentBrowserPid(obsPid);
+      const tabUrl = matchedTab
+        ? (browserLane?.tabs?.get?.(matchedTab)?.url ?? browserLane?.bidi?.tabs?.get?.(matchedTab)?.url ?? lastBrowserBusinessState.get(matchedTab)?.url ?? '')
+        : '';
+      const httpOrigin = normalizeHttpOriginForTaint(tabUrl);
+      const realOrigin = httpOrigin || (managedAgentBrowser ? '' : `desktop-browser:${obsProcName.replace(/\.exe$/i, '')}`);
+      if (realOrigin) {
+        markOptionalTaint(obsSid, {
+          source: `desktop:${action}`,
+          kind: 'web_observation',
+          origin: realOrigin,
+          ...(obsTurnId !== null ? { turnId: obsTurnId } : {}),
+        });
+      }
+    }
+  }
+}
 async function observationText(action, args, request, { explicitMaxWidth = false, explicitMaxNodes = false } = {}) {
   const autoBudget = action !== 'find' && args.detailLevel !== 'full' ? lazyObservationBudget : undefined;
   const maxBytes = args.maxBytes ?? autoBudget;
@@ -14965,30 +15046,7 @@ async function observationText(action, args, request, { explicitMaxWidth = false
     upsertAuthoritativeWindowObservation(window, { tree: result.tree });
   }
   indexDesktopObservationElements(result, window?.hwnd ?? args.nativeWindowHandle);
-  const obsProcName = String(window?.processName || result.tree?.processName || '').toLowerCase();
-  if (/^(?:chrome|msedge|firefox|brave|opera|vivaldi|arc)(?:\.exe)?$/i.test(obsProcName) && (result.webContent?.contentState === 'content' || (result.nodeCount ?? 0) > 10 || action === 'find')) {
-    const isChromeOnlyFind = action === 'find' && isPureBrowserChromeFind(args, result);
-    if (!isChromeOnlyFind) {
-      const obsSid = resolveActiveSessionId(request) || 'default';
-      const obsTurnId = resolveTaintTurnId(request);
-      const obsPid = window?.processId ?? result.tree?.processId;
-      const matchedTab = findBrowserTabForPid(obsPid);
-      const managedAgentBrowser = isManagedAgentBrowserPid(obsPid);
-      const tabUrl = matchedTab
-        ? (browserLane?.tabs?.get?.(matchedTab)?.url ?? browserLane?.bidi?.tabs?.get?.(matchedTab)?.url ?? lastBrowserBusinessState.get(matchedTab)?.url ?? '')
-        : '';
-      const httpOrigin = normalizeHttpOriginForTaint(tabUrl);
-      const realOrigin = httpOrigin || (managedAgentBrowser ? '' : `desktop-browser:${obsProcName.replace(/\.exe$/i, '')}`);
-      if (realOrigin) {
-        markOptionalTaint(obsSid, {
-          source: `desktop:${action}`,
-          kind: 'web_observation',
-          origin: realOrigin,
-          ...(obsTurnId !== null ? { turnId: obsTurnId } : {}),
-        });
-      }
-    }
-  }
+  markDesktopWebObservation(action, args, result, window, request);
   if (result.tree && typeof result.tree === 'object') {
     const rootHwnd = result.tree.nativeWindowHandle ?? window?.hwnd ?? args.nativeWindowHandle;
     const rootKey = normalizeHwndKey(rootHwnd);
@@ -18297,7 +18355,7 @@ async function runBatch(args, request, deferredBatchTaint = null) {
   if (args.expectDialog !== undefined && !isBrowserBatch) {
     throw new Error('INVALID_ARGUMENTS: batch expectDialog is supported in browserTab batches only.');
   }
-  const batchDesktopTarget = (rawTarget, stepNum, allowMatch = true) => {
+  const batchDesktopTarget = (rawTarget, stepNum, allowMatch = true, allowWithin = true) => {
     const bad = detail => new Error(`INVALID_ARGUMENTS: batch step ${stepNum}: target ${detail}`);
     if (!rawTarget || typeof rawTarget !== 'object' || Array.isArray(rawTarget)) {
       throw bad('must be an object such as {"name":"Save","controlType":"Button"}.');
@@ -18306,6 +18364,7 @@ async function runBatch(args, request, deferredBatchTaint = null) {
       'name', 'text', 'automationId', 'controlType', 'role', 'exact',
       'maxDepth', 'maxNodes', 'ocrFallback',
       ...(allowMatch ? ['match', 'nth'] : []),
+      ...(allowWithin ? ['within'] : []),
     ]);
     for (const key of Object.keys(rawTarget)) {
       if (!allowedKeys.has(key)) {
@@ -18346,6 +18405,13 @@ async function runBatch(args, request, deferredBatchTaint = null) {
     }
     if (!out.name && !out.text && !out.automationId && !out.controlType && !out.role) {
       throw bad('requires at least one of name, text, automationId, controlType, or role.');
+    }
+    if (out.name && out.text && out.name !== out.text) throw bad('name and text cannot conflict.');
+    if (out.controlType && out.role && normalizeDesktopRole(out.controlType) !== normalizeDesktopRole(out.role)) throw bad('controlType and role cannot conflict.');
+    if (rawTarget.within !== undefined) {
+      const parent = batchDesktopTarget(rawTarget.within, stepNum, false, false);
+      if (parent.ocrFallback || out.ocrFallback) throw bad('within requires UI Automation without OCR.');
+      out.within = { ...parent, match: 'all' };
     }
     if (allowMatch) {
       if (rawTarget.nth !== undefined) {
@@ -18469,6 +18535,7 @@ async function runBatch(args, request, deferredBatchTaint = null) {
       if (isBrowserElementId(merged.containerElementId.trim())) {
         throw bad('desktop scroll_until cannot use a browser element ID.');
       }
+      if (find?.within) throw bad('use either find.within or containerElementId.');
       containerElementId = merged.containerElementId.trim();
     }
     return {
@@ -18486,7 +18553,7 @@ async function runBatch(args, request, deferredBatchTaint = null) {
     const bad = detail => new Error(`INVALID_ARGUMENTS: batch step ${stepNum}: expect ${detail}`);
     if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) throw bad('takes {target, count, timeoutMs} (e.g. arguments:{target:{name|text}}).');
     for (const key of Object.keys(rawArgs)) {
-      if (!['target', 'query', 'count', 'timeoutMs'].includes(key)) throw bad(`has no argument ${key} (expected arguments:{target:{name|text}, count?, timeoutMs?}).`);
+      if (!['target', 'query', 'count', 'timeoutMs', 'state', 'value', 'read'].includes(key)) throw bad(`has no argument ${key} (expected arguments:{target:{name|text}, count?, timeoutMs?, state?, value?, read?}).`);
     }
     if (rawArgs.target !== undefined && rawArgs.query !== undefined) {
       throw bad('specify target or query, not both (e.g. arguments:{target:{name|text}}).');
@@ -18510,7 +18577,25 @@ async function runBatch(args, request, deferredBatchTaint = null) {
     } else if (count !== undefined) throw bad('count is a whole number from 0 to 50, or {min, max}.');
     const timeoutMs = rawArgs.timeoutMs ?? 0;
     if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 15000) throw bad('timeoutMs is a whole number from 0 to 15000.');
-    return { locator, min, max, timeoutMs };
+    const { state, value, read = false } = rawArgs;
+    if (typeof read !== 'boolean') throw bad('read must be boolean.');
+    if (state !== undefined && !['enabled','disabled','visible','offscreen','checked','unchecked','expanded','collapsed','selected','unselected','focused','unfocused'].includes(state)) {
+      throw bad('state must be enabled/disabled, visible/offscreen, checked/unchecked, expanded/collapsed, selected/unselected or focused/unfocused.');
+    }
+    if (value !== undefined && !Number.isFinite(value) && !(typeof value === 'string' && value.length <= 200)) {
+      throw bad('value must be a finite number or a string of up to 200 characters.');
+    }
+    const unique = state !== undefined || value !== undefined;
+    if (unique) {
+      if (count !== undefined && (min !== 1 || max !== 1)) throw bad('state/value requires exactly one matching control.');
+      min = max = 1;
+    }
+    if (read || unique) {
+      if (locator.ocrFallback) throw bad('state/value/read requires UI Automation without OCR.');
+      // Never reduce a group to one literal name hit when counting or checking its state.
+      locator.match = 'all';
+    }
+    return { locator, min, max, timeoutMs, state, value, read, unique };
   };
   const batchBridgeWaitDialog = (step, stepNum) => {
     const bad = detail => new Error(`INVALID_ARGUMENTS: batch step ${stepNum}: bridge_wait_dialog ${detail}`);
@@ -18780,7 +18865,11 @@ async function runBatch(args, request, deferredBatchTaint = null) {
     if (step.action === 'expect') {
       if (!allowedTools.has(prefix + 'find')) throw new Error(`TOOL_DISABLED_IN_SETTINGS: batch step ${stepNum} (expect reads the ${isBrowserBatch ? 'page' : 'window'} like find).`);
       if (!isBrowserBatch) {
-        return { action: 'expect', desktopExpect: batchDesktopExpect(step.arguments, stepNum), onMismatch };
+        const desktopExpect = batchDesktopExpect(step.arguments, stepNum);
+        if (desktopExpect.unique && onMismatch === 'skip') {
+          throw new Error(`INVALID_ARGUMENTS: batch step ${stepNum}: cannot skip a state/value check.`);
+        }
+        return { action: 'expect', desktopExpect, onMismatch };
       }
       const expectArgs = { ...step.arguments };
       let targetAlias = null;
@@ -18927,6 +19016,20 @@ async function runBatch(args, request, deferredBatchTaint = null) {
     };
   });
   const COLLECT_ALLOWED_ACTIONS = new Set(['click', 'scroll', 'scroll_until', 'wait', 'expect', 'keypress']);
+  // Keep recognizable commit buttons out of ad-hoc form batches. This is
+  // deliberately narrower than the navigation/collection filter (e.g. Save As).
+  // The native worker applies the same label rule on the actual UIA object
+  // right before dispatch. A cached name alone cannot authorize an invocation.
+  const guardButton = step => !isBrowserBatch && !testCase && ['click','double_click','invoke'].includes(step.action);
+  const needsSeparateAction = (step, control) => guardButton(step)
+    && control && /^(?:button|menuitem|splitbutton|hyperlink)?$/i.test(control.controlType ?? control.role ?? '')
+    && /^(?:(?:delete|remove|submit|send|publish|pay|purchase|checkout|place\s+order|confirm\s+order|buy\s+now|transfer|approve)(?:$|[\s.:(…])|删除|彻底删除|永久删除|清空|提交|确认提交|发送|立即发送|发布|支付|立即支付|付款|立即付款|下单|确认下单|转账|批准)/i.test(String(control.name || control.text || '').trim().replaceAll('&',''));
+  for (const [index, step] of plan.entries()) {
+    const known = step.args?.elementId && knownDesktopElements.get(step.args.elementId);
+    if (needsSeparateAction(step, step.desktopLocator) || needsSeparateAction(step, known)) {
+      throw new Error('BATCH_SEPARATE_ACTION_REQUIRED: run step ' + (index + 1) + ' separately after checking the form.');
+    }
+  }
   const COLLECT_DESTRUCTIVE_TEXT_RE = /^(?:delete|remove|trash|spam|archive|unsubscribe|logout|log\s+out|sign\s+out|pay|pay\s+now|purchase|buy\s+now|checkout|submit|send|confirm|approve|transfer|删除|彻底删除|清空|举报|退订|退出|退出登录|注销|支付|立即支付|提交|发送|确认|确认提交)$/i;
   const normalizeCollectKeyChord = rawKeys => {
     if (!Array.isArray(rawKeys) || rawKeys.length === 0 || rawKeys.length > 2) return null;
@@ -18984,17 +19087,38 @@ async function runBatch(args, request, deferredBatchTaint = null) {
     }
   }
   const readBackIds = Array.isArray(args.readBackIds) ? args.readBackIds : [];
-  if (readBackIds.length > 0) {
+  const readBackSteps = new Map();
+  const readControl = async (args, withinId) => {
+    if (!withinId) return callTool(prefix + 'element_info', args, request);
+    const prev = request._batchWithin;
+    request._batchWithin = { action: 'element_info', id: withinId };
+    try { return await callTool(prefix + 'element_info', args, request); }
+    finally { request._batchWithin = prev; }
+  };
+  const readsControls = plan.some(st => st.desktopExpect?.read || st.desktopExpect?.value !== undefined);
+  if (readBackIds.length || readsControls) {
     const canReadElem = allowedTools.has(prefix + 'element_info') && isToolAvailableForComponents('element_info', {
       computerUseEnabled: request?.sessionScope ? request.sessionScope.computerUse : computerUseEnabled,
       browserEnabled: request?.sessionScope ? request.sessionScope.browser : browserEnabled,
     });
     if (!canReadElem) {
-      throw new Error('TOOL_DISABLED_IN_SETTINGS: batch readBackIds requires element_info.');
+      throw new Error('TOOL_DISABLED_IN_SETTINGS: batch ' + (readsControls ? 'expect read/value' : 'readBackIds') + ' requires element_info.');
     }
+  }
+  if (readBackIds.length > 0) {
     for (const rawId of readBackIds) {
       const id = String(rawId ?? '').trim();
       if (!id) throw new Error('INVALID_ARGUMENTS: batch readBackIds entries must be non-empty strings.');
+      if (id.startsWith('$step:')) {
+        const number = Number(id.slice(6));
+        const source = plan[number - 1];
+        if (isBrowserBatch || testCase || !/^\$step:[1-9]\d?$/.test(id)
+          || !(source?.desktopLocator || source?.desktopExpect || source?.desktopScrollUntil?.find)) {
+          throw new Error('INVALID_ARGUMENTS: readBackIds $step:N requires a desktop action with a dynamic step.target (1-based).');
+        }
+        readBackSteps.set(id, {number});
+        continue;
+      }
       if (isBrowserBatch) {
         const elemAlias = parseElementAliasRef(id, 'readBackIds');
         if (elemAlias) {
@@ -19038,6 +19162,7 @@ async function runBatch(args, request, deferredBatchTaint = null) {
   const envBudget = Number(process.env.WCU_BATCH_BUDGET_MS);
   const totalBudgetMs = Math.min(args.timeoutMs + 15000, Number.isFinite(envBudget) && envBudget > 0 ? envBudget : 75000);
   const steps = [], content = [], targetTextLines = [], deadline = Date.now() + args.timeoutMs, batchDeadline = Date.now() + totalBudgetMs;
+  let lastFormWrite;
   if (request) request.deadlineMs = batchDeadline;
   let stopReason = 'completed', afterLastStep, newWindowDetails = null, message, before, nativeHandle, nativePid, caseResult, lease = false, batchLeaseQuiet = true, completedSteps = 0;
   let pendingTrailingNavigation = false, pendingNavTabKey = null, pendingNavFromUrl = '';
@@ -19116,13 +19241,58 @@ async function runBatch(args, request, deferredBatchTaint = null) {
     const ol = await lane.outline(tab, 2000, request);
     return ol.allLines ?? ol.lines ?? [];
   };
+  const listedTarget = !isBrowserBatch && target.nativeWindowHandle
+    ? knownDesktopWindows.get(normalizeHwndKey(target.nativeWindowHandle)) : null;
   const targetDesk = isBrowserBatch ? 'current' : await deskFor('batch', target);
+  // Match runBackendOn before a draft edit can be followed by a step that
+  // statically requires the foreground. Only current-desktop actions have
+  // their activation adjusted by the user's quiet/fast mode.
+  const hiddenBatch = backgroundDesktop || targetDesk === 'background';
+  const needsForeground = step => {
+    if (!step || step.action === 'wait' || step.action === 'expect') return false;
+    if (step.desktopScrollUntil) return !step.desktopScrollUntil.containerElementId && !step.desktopScrollUntil.find?.within;
+    if (step.action === 'backtrack' || step.action === 'bridge_wait_dialog') return true;
+    if (!step.args && !step.target) return false;
+    const effectiveArgs = hiddenBatch ? step.args ?? {} : modeArgs(step.action, step.args ?? {}, workMode());
+    const quietProbeArgs = (step.target && effectiveArgs.elementId === undefined && effectiveArgs.x === undefined && effectiveArgs.y === undefined)
+      ? { ...effectiveArgs, elementId: '__target__' }
+      : effectiveArgs;
+    return !isQuietCall(step.action, quietProbeArgs);
+  };
+  if (!isBrowserBatch) {
+    for (const [i, step] of plan.entries()) {
+      const a = step.args;
+      if (hiddenBatch && needsForeground(step)) {
+        const why = step.desktopScrollUntil ? 'scroll_until without within or containerElementId'
+          : step.action === 'set_value' && a?.commit && a.commit !== 'none' ? 'foreground commit' : step.action;
+        throw new Error('WCU_BACKGROUND_DESKTOP_LIMIT: batch step ' + (i+1) + ' (' + why + ') requires the current desktop. No steps ran.');
+      }
+      if (step.action === 'keypress' && a.dispatch === 'background'
+          && (a.holdMs || a.keys.length !== 1 || a.keys[0].length !== 1)) {
+        throw new Error('background_unavailable: batch step ' + (i+1) + ' requires a foreground key. Use a named UI Automation control on a hidden desktop. No steps ran.');
+      }
+    }
+  }
   batchOwner = request; request.batchSuppressObservation = true;
   const stateForTab = async (tabKey, timeoutMs) => {
     assertPrivacyCurtainClear('batch_state');
     return (await loadBrowserLane()).batchState(timeoutMs !== undefined ? { browserTab: tabKey, timeoutMs } : { browserTab: tabKey }, request);
   };
-  let batchWindowProbeUnsupported = false;
+  let batchWindowProbeUnsupported = false, desktopOwnerLost = false;
+  // Verify the same owner in both probe formats. An observation can update
+  // the PID, but the UIA tree's root class is not the Win32 window class.
+  const pinBatchWindow = win => {
+    const hwnd = String(win.nativeWindowHandle ?? win.hwnd);
+    nativeHandle ??= hwnd;
+    nativePid ??= win.processId;
+    if (hwnd !== nativeHandle || (nativePid && win.processId !== nativePid)
+        || (listedTarget && (String(listedTarget.nativeWindowHandle) !== hwnd
+          || (listedTarget.processId > 0 && Number(win.processId) !== Number(listedTarget.processId))
+          || (listedTarget.listedClassName && win.className !== listedTarget.listedClassName)))) {
+      desktopOwnerLost = true;
+      throw new Error('BATCH_TARGET_CHANGED: the listed window changed. Run list_windows and check the target again.');
+    }
+  };
   const state = async (timeoutMs, verifyChild = false) => {
     assertPrivacyCurtainClear('batch_state');
     if (isBrowserBatch) {
@@ -19144,6 +19314,9 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         return true;
       }
       const winTitle = String(window.name ?? window.title ?? '').trim();
+      // batch_window_probe omits titles for known HWNDs. Dropping one here
+      // would make it look like a new window when the next poll includes its title.
+      if (window.knownUnchanged === true && before?.windows?.includes(String(window.nativeWindowHandle))) return false;
       if (!hasFocus && !winTitle) return true;
       if (!hasFocus && window.boundingBox && (Number(window.boundingBox.width) <= 2 || Number(window.boundingBox.height) <= 2)) {
         return true;
@@ -19180,12 +19353,7 @@ async function runBatch(args, request, deferredBatchTaint = null) {
           ? probeRes.targetWindow
           : (probeRes.target && typeof probeRes.target === 'object' ? probeRes.target : null);
         if (tw && (tw.nativeWindowHandle || tw.hwnd)) {
-          const twHwnd = String(tw.nativeWindowHandle ?? tw.hwnd);
-          nativeHandle ??= twHwnd;
-          nativePid ??= tw.processId;
-          if (nativePid && tw.processId && tw.processId !== nativePid) {
-            throw new Error('BATCH_TARGET_CHANGED: target process changed.');
-          }
+          pinBatchWindow(tw);
           const extraWins = Array.isArray(probeRes.newWindows) ? probeRes.newWindows : [];
           const trackedExtra = extraWins.filter(w => !isIgnoredBatchNewWindow(w));
           const prevWinIds = Array.isArray(before?.windows) ? before.windows : [nativeHandle];
@@ -19340,6 +19508,7 @@ async function runBatch(args, request, deferredBatchTaint = null) {
       };
       const resolvedHost = await resolveUwpOrChildTarget();
       if (verifyChild && (!resolvedHost || String(resolvedHost.nativeWindowHandle) !== nativeHandle || resolvedHost.processId !== nativePid)) {
+        desktopOwnerLost = true;
         throw new Error('BATCH_TARGET_CHANGED: original child window is gone, moved or ambiguous. Locate the target again.');
       }
       if (resolvedHost) {
@@ -19350,8 +19519,8 @@ async function runBatch(args, request, deferredBatchTaint = null) {
     // Once resolved the target is pinned to its HWND, so no match means it closed.
     if (nativeHandle && matches.length === 0) return { closed: true };
     if (matches.length !== 1) throw new Error('BATCH_TARGET_UNAVAILABLE: target is missing or ambiguous; specify its nativeWindowHandle.');
-    const found = matches[0]; nativeHandle ??= String(found.nativeWindowHandle); nativePid ??= found.processId;
-    if (found.processId !== nativePid) throw new Error('BATCH_TARGET_CHANGED: target process changed.');
+    const found = matches[0];
+    pinBatchWindow(found);
     const trackedWindows = windows.filter(window => !isIgnoredBatchNewWindow(window));
     const windowDetails = new Map(trackedWindows.map(window => [
       String(window.nativeWindowHandle),
@@ -19385,21 +19554,7 @@ async function runBatch(args, request, deferredBatchTaint = null) {
       ),
     };
   };
-  const batchNeedsForegroundLease = Boolean(
-    !isBrowserBatch
-    && !backgroundDesktop
-    && targetDesk === 'current'
-    && plan.some(step => {
-      if (!step || step.action === 'wait' || step.action === 'expect' || step.action === 'scroll_until') return false;
-      if (step.action === 'backtrack' || step.action === 'bridge_wait_dialog') return true;
-      if (!step.args && !step.target) return false;
-      const effectiveArgs = modeArgs(step.action, step.args ?? {}, workMode());
-      const quietProbeArgs = (step.target && effectiveArgs.elementId === undefined && effectiveArgs.x === undefined && effectiveArgs.y === undefined)
-        ? { ...effectiveArgs, elementId: '__target__' }
-        : effectiveArgs;
-      return !isQuietCall(step.action, quietProbeArgs);
-    })
-  );
+  const batchNeedsForegroundLease = !isBrowserBatch && !hiddenBatch && targetDesk === 'current' && plan.some(needsForeground);
   batchLeaseQuiet = !batchNeedsForegroundLease;
   const isWindowOrDialogKeypress = (stepAction, stepArgs) => {
     if (stepAction !== 'keypress' || !Array.isArray(stepArgs?.keys)) return false;
@@ -19899,6 +20054,8 @@ async function runBatch(args, request, deferredBatchTaint = null) {
       }
       const prevBatchIntermediate = request._wcuBatchIntermediate;
       const prevBatchStep = request._wcuBatchStep;
+      const prevGuardButton = request._guardBatchButton;
+      const prevWithin = request._batchWithin;
       const prevStepSentToPs = request._wcuBatchStepSentToPs;
       const prevIntermediateSentToPs = request._wcuBatchIntermediateSentToPs;
       const prevBatchFastFormFill = request._batchFastFormFill;
@@ -19953,6 +20110,8 @@ async function runBatch(args, request, deferredBatchTaint = null) {
       const isIntermediateDesktopStep = Boolean(isDesktopRealStep && hasNextNonWaitStep && hasNextBatchInputStep);
       if (isDesktopRealStep) {
         request._wcuBatchStep = true;
+        request._guardBatchButton = guardButton(step);
+        request._batchWithin = step.withinId ? { id: step.withinId, action: step.action } : null;
         request._wcuBatchIntermediate = isIntermediateDesktopStep;
         request._wcuBatchStepSentToPs = false;
         request._wcuBatchIntermediateSentToPs = false;
@@ -19981,6 +20140,8 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         request._wcuCollectStepSettle = prevCollectSettle;
         request._wcuBatchIntermediate = prevBatchIntermediate;
         request._wcuBatchStep = prevBatchStep;
+        request._guardBatchButton = prevGuardButton;
+        request._batchWithin = prevWithin;
         request._wcuBatchStepSentToPs = prevStepSentToPs;
         request._wcuBatchIntermediateSentToPs = prevIntermediateSentToPs;
         request._batchFastFormFill = prevBatchFastFormFill;
@@ -20053,6 +20214,7 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         && (data?.verification === 'sent' || data?.v7?.outcome === 'confirmed')
       );
       if (!desktopTypeTextAllowed && (data?.verification === 'unconfirmed' || data?.verified === false)) {
+        summary.ok = false;
         attachUnconfirmedDiagnostics();
         return 'unconfirmed';
       }
@@ -20071,14 +20233,27 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         && !summary.v7.recovery
         && !summary.v7.security
         && !summary.v7.expectEffect
-        && !summary.v7.pendingCommit
         && !summary.v7.visualEvidence
         && !summary.v7.noVisibleEffect
         && !summary.v7.transitionVerified
         && !summary.v7.fallback
         && !summary.v7.artifacts
       ) {
-        delete summary.v7;
+        const pending = summary.v7.pendingCommit;
+        if (!pending) {
+          delete summary.v7;
+        } else if (readBackSteps.size && step.action === 'set_value' && summary.verification === 'observed'
+            && Array.isArray(pending.unsavedWindows) && pending.unsavedWindows.length
+            && (!summary.v7.evidence || summary.v7.evidence.every(item => item === 'state_after_changed'))) {
+          // Keep the last cumulative unsaved warning for consecutive verified writes to the same form.
+          const prior = lastFormWrite?.v7?.pendingCommit;
+          if (prior && lastFormWrite === steps.at(-2) && lastFormWrite.index + 1 === summary.index
+              && pending.uncommittedCount >= prior.uncommittedCount
+              && JSON.stringify(prior.unsavedWindows) === JSON.stringify(pending.unsavedWindows)) {
+            delete lastFormWrite.v7;
+          }
+          lastFormWrite = summary;
+        }
       }
       if (countsStep) completedSteps++;
       if (stepTabKey) lastActedBrowserTab = stepTabKey;
@@ -20920,7 +21095,18 @@ async function runBatch(args, request, deferredBatchTaint = null) {
     // Wave 6B: Desktop live declarative target find helper (bounded UIA find).
     const DESKTOP_LAST_MAX_RESULTS = 200;
     const DESKTOP_FIND_SENTINEL_MAX_RESULTS = DESKTOP_LAST_MAX_RESULTS + 1;
-    const queryDesktopMatches = async (spec, { minMaxResults = 0, targetHwndOverride = null } = {}) => {
+    const queryDesktopMatches = async (spec, { minMaxResults = 0, targetHwndOverride = null, observing = false, inViewport = false, includeOffscreen = false, withinId } = {}) => {
+      if (spec.within) {
+        const parent = await queryDesktopMatches(spec.within, { targetHwndOverride, observing: true });
+        if (parent.incomplete || parent.matches.length !== 1) {
+          throw new Error('BATCH_CONTAINER_UNCONFIRMED: within must match one container in the target window.');
+        }
+        const group = parent.matches[0];
+        withinId = group.id ?? group.elementId;
+        if (!/^uia:rt:/i.test(withinId) || group.isOffscreen === true || isSensitivePasswordNode(group)) {
+          throw new Error('BATCH_CONTAINER_UNCONFIRMED: the container needs a visible UI Automation runtime ID.');
+        }
+      }
       const rawQueryText = String(spec.name ?? spec.text ?? spec.automationId ?? spec.controlType ?? spec.role ?? '').trim();
       const strippedQueryText = stripBenignBidiMarks(rawQueryText).trim();
       const queryText = strippedQueryText || rawQueryText;
@@ -20934,9 +21120,17 @@ async function runBatch(args, request, deferredBatchTaint = null) {
       const effectiveFindHwnd = Number.isSafeInteger(Number(targetHwndOverride)) && Number(targetHwndOverride) > 0
         ? Number(targetHwndOverride)
         : Number(nativeHandle);
+      // A unique, exact Edit target needs the full type scan even after a
+      // literal name hit. Let UIA omit the extra order-prioritizing pass.
+      const uniqueEdit = spec.controlType === 'Edit' && spec.match === 'one' && spec.nth === undefined &&
+        !minMaxResults && (spec.exact === true || (spec.automationId && !spec.name && !spec.text));
       const findRes = await runBackendOn(targetDesk, 'find', {
         nativeWindowHandle: effectiveFindHwnd,
         query: queryText,
+        ...(uniqueEdit ? { _wcuUniqueEdit: true } : {}),
+        ...(includeOffscreen ? { includeOffscreen: true } : {}),
+        ...(withinId ? { _wcuWithinId: withinId, _wcuViewport: inViewport } : {}),
+        ...(observing || withinId ? { _wcuPassiveFind: true } : {}),
         ...(spec.controlType ? { controlType: spec.controlType } : {}),
         maxDepth: spec.maxDepth ?? 8,
         maxNodes: spec.maxNodes ?? 800,
@@ -20944,6 +21138,18 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         ocrFallback: spec.ocrFallback === true,
         activate: false,
       }, 10000, request);
+      if (withinId && findRes?.withinElementId !== withinId) throw new Error('BATCH_CONTAINER_UNCONFIRMED: backend did not verify within.');
+      if (observing || withinId) {
+        const win = findRes?.windowObservation;
+        if (win?.hwnd && normalizeHwndKey(win.hwnd) !== normalizeHwndKey(effectiveFindHwnd)) {
+          throw new Error('BATCH_TARGET_CHANGED: find returned a different window.');
+        }
+        if (!Array.isArray(findRes?.results) || findRes.ok === false || findRes.blockedByModalDialog || win?.blockedByModalDialog) {
+          throw new Error('BATCH_EXPECT_UNAVAILABLE: the target window could not be inspected.');
+        }
+        markDesktopWebObservation('find', { nativeWindowHandle: effectiveFindHwnd, query: queryText, controlType: spec.controlType },
+          findRes, win ?? knownDesktopWindows.get(normalizeHwndKey(effectiveFindHwnd)), request);
+      }
       const san = sanitizeDesktopObservation(findRes).sanitized;
       indexDesktopObservationElements(san, effectiveFindHwnd);
       const sanList = Array.isArray(san.results) ? san.results : [];
@@ -20985,7 +21191,7 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         )
       );
       return {
-        matches,
+        matches, withinId,
         rawCount: rawList.length,
         requestedMaxResults,
         incomplete,
@@ -20994,7 +21200,14 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         truncationReason,
       };
     };
-    const findDesktopMatches = async (spec) => (await queryDesktopMatches(spec)).matches;
+    const rememberReadStep = (index, hit, withinId) => {
+      const ref = readBackSteps.get('$step:' + (index + 1));
+      const id = hit?.id ?? hit?.elementId;
+      if (!ref || !id || isBrowserElementId(String(id))) return;
+      ref.id = String(id);
+      ref.withinId = withinId;
+      ref.sensitive = hit.isPassword === true || hit.sensitive === true || hit.redacted === true || isSensitivePasswordNode(hit);
+    };
 
     const performOnDesktop = async (step, index, position) => {
       if (remappedUwpTarget && index > 0) {
@@ -21013,13 +21226,13 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         ? rawDesktopClassFallback
         : '';
       const desktopAppKeyForCache = String(desktopWinMetaForCache?.processName || before?.processName || safeDesktopClassFallback || '').trim();
-      const deskCacheKeyInput = (desktopAppKeyForCache && spec.nth === undefined && (spec.match === 'one' || spec.match === 'first'))
+      const deskCacheKeyInput = (!spec.within && desktopAppKeyForCache && spec.nth === undefined && (spec.match === 'one' || spec.match === 'first'))
         ? { lane: 'desktop', appKey: desktopAppKeyForCache, target: spec }
         : null;
       let deskLocCache = null;
       let deskCachedHitUsed = false;
       const probeOnce = async (overrideSpec = spec) => {
-        if (followHwnd) {
+        if (followHwnd && !spec.within) {
           const popOutcome = await queryDesktopMatches(overrideSpec, { targetHwndOverride: followHwnd }).catch(() => null);
           if (popOutcome && (popOutcome.matches.length > 0 || popOutcome.incomplete)) {
             resolvedTargetHwnd = followHwnd;
@@ -21210,14 +21423,21 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         steps.push({ index: index + 1, action: step.action, ok: false, error: 'BATCH_TARGET_NOT_FOUND: matched desktop control lacks elementId and coordinates.' });
         return 'notFound';
       }
-      const perfDeskReason = await perform(step, index, nextArgs, position, {
+      if (needsSeparateAction(step, hit)) {
+        steps.push({index:index+1, action:step.action, ok:false, error:'BATCH_SEPARATE_ACTION_REQUIRED: check the form and run this action separately.'});
+        return 'policyDenied';
+      }
+      const sensitiveHit = hit.isPassword === true || hit.sensitive === true || isSensitivePasswordNode(hit);
+      const liveStep = queryOutcome.withinId ? { ...step, withinId: queryOutcome.withinId } : step;
+      const perfDeskReason = await perform(liveStep, index, nextArgs, position, {
         resolvedTarget: {
           ...(hitId ? { id: String(hitId) } : {}),
           ...(hit.controlType ? { controlType: hit.controlType } : {}),
-          ...(hit.name ? { name: String(hit.name).slice(0, 80) } : {}),
+          ...(!sensitiveHit && hit.name ? { name: String(hit.name).slice(0, 80) } : {}),
         },
         ...(deskCachedHitUsed ? { locatorCacheHit: true } : {}),
       }, hit);
+      if ((!perfDeskReason || perfDeskReason === 'last') && normalizeHwndKey(resolvedTargetHwnd) === normalizeHwndKey(nativeHandle)) rememberReadStep(index, hit, queryOutcome.withinId);
       if (deskCacheKeyInput && deskLocCache) {
         try {
           if ((perfDeskReason === null || perfDeskReason === 'last') && matches.length === 1 && !incomplete) {
@@ -21246,6 +21466,9 @@ async function runBatch(args, request, deferredBatchTaint = null) {
     const runDesktopScrollUntilStep = async (step, index) => {
       const spec = step.desktopScrollUntil;
       const startState = before;
+      let containerId = spec.containerElementId;
+      // A pinned UIA container and a freshly located one use the same clipping rect.
+      const scopedId = /^uia:rt:/i.test(containerId) && !spec.find?.ocrFallback ? containerId : undefined;
       let scrollsPerformed = 0;
       let atBottom = false;
       for (let attempt = 0; attempt <= spec.maxScrolls; attempt++) {
@@ -21272,9 +21495,17 @@ async function runBatch(args, request, deferredBatchTaint = null) {
           return 'windowChanged';
         }
         if (spec.find !== null) {
-          const matches = await findDesktopMatches(spec.find);
-          if (matches.length > 0) {
-            const hit = matches[0];
+          const outcome = await queryDesktopMatches(spec.find, { inViewport: true, withinId: scopedId });
+          if (spec.find.within) {
+            if (containerId && containerId !== outcome.withinId) {
+              steps.push({ index: index + 1, action: 'scroll_until', ok: false, scrollsPerformed, error: 'BATCH_CONTAINER_CHANGED: scroll area changed.' });
+              return 'windowChanged';
+            }
+            containerId = outcome.withinId;
+          }
+          if (outcome.matches.length > 0) {
+            const hit = outcome.matches[0];
+            if (!outcome.incomplete && outcome.matches.length === 1) rememberReadStep(index, hit, outcome.withinId);
             completedSteps++;
             steps.push({
               index: index + 1,
@@ -21288,13 +21519,16 @@ async function runBatch(args, request, deferredBatchTaint = null) {
             return null;
           }
         }
-        if (attempt >= spec.maxScrolls) break;
+        if (attempt >= spec.maxScrolls || atBottom) break;
+        if (request.cancelled || userStopped()) return 'cancelled';
+        if (Date.now() >= Math.min(deadline, batchDeadline)) return 'deadline';
         const scrollArgs = {
           nativeWindowHandle: Number(nativeHandle),
           deltaY: spec.deltaY,
           deltaX: 0,
           activate: false,
-          ...(spec.containerElementId ? { elementId: spec.containerElementId } : { x: 0, y: 0 }),
+          ...(containerId ? { elementId: containerId, ...(spec.find?.within || scopedId ? { _wcuScrollContainer: true } : {}) }
+            : { _wcuScrollWindow: true }),
         };
         const scrollRes = await runBackendOn(targetDesk, 'scroll', scrollArgs, 10000, request).catch(err => ({ ok: false, error: err.message }));
         scrollsPerformed += 1;
@@ -21306,10 +21540,8 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         if (spec.stopAtBottom && pctAfter !== null) {
           const hitEnd = (spec.deltaY > 0 && pctAfter >= 99) || (spec.deltaY < 0 && pctAfter <= 1);
           const stalled = pctBefore !== null && pctBefore === pctAfter;
-          if (hitEnd || (spec.find === null && stalled)) {
-            atBottom = true;
-            break;
-          }
+          // One final probe is needed: the target can first appear on the last page.
+          if (hitEnd || (spec.find === null && stalled)) atBottom = true;
         }
       }
       if (spec.find === null) {
@@ -21336,35 +21568,137 @@ async function runBatch(args, request, deferredBatchTaint = null) {
       return 'notFound';
     };
 
+    // Capture UIA details before the next page/filter replaces the controls. Never
+    // run OCR, type into a field, or repeat a preceding action while polling.
+    let readBudget = 20;
+    const readDesktopMatch = async (hit, withinId, polling) => {
+      const id = hit.id ?? hit.elementId;
+      const role = normalizeDesktopRole(hit.controlType);
+      const protectedControl = hit.sensitive === true || hit.redacted === true || isSensitivePasswordNode(hit);
+      if (!id || isBrowserElementId(id)) throw new Error('BATCH_EXPECT_UNAVAILABLE: a UI Automation ID is required.');
+      let el = hit, data = {};
+      if (['edit', 'combobox'].includes(role) && !protectedControl) {
+        // FindScan omits the legacy Win32 password checks. Inspect the very same
+        // control via the normal guarded element_info path before quoting its text.
+        const result = await readControl({
+          nativeWindowHandle: Number(nativeHandle), elementId: id, detailLevel: 'compact', activate: false,
+        }, withinId);
+        data = textData(result);
+        el = data?.element ?? data;
+        const root = data?.elementRootHwnd ?? el?.nativeWindowHandle;
+        if (result?.isError || !el || data.ok === false || (el.id ?? el.elementId) !== id
+          || [root, data.windowObservation?.hwnd].some(h => h && normalizeHwndKey(h) !== normalizeHwndKey(nativeHandle))
+          || normalizeDesktopRole(el.controlType) !== role) {
+          throw new Error('BATCH_TARGET_CHANGED: control changed or became unavailable during read.');
+        }
+        if (hit.name && el.name !== hit.name) {
+          // A data-bound label can change between find and element_info. Repeat only
+          // the observation, never retry identity changes or protected reads.
+          if (polling && !el.sensitive && !el.redacted && !isSensitivePasswordNode(el)) return null;
+          throw new Error('BATCH_TARGET_CHANGED: control label changed during read.');
+        }
+      } else {
+        // Keep only UI labels and states; do not pass raw FindScan value strings through.
+        el = { ...hit, value: undefined };
+      }
+      const item = compactControlReadback(el, data, id, protectedControl);
+      if (!item.sensitive && Number.isFinite(el.range?.value)) {
+        item.range = { value: el.range.value, min: el.range.min, max: el.range.max };
+      }
+      if (typeof el.name === 'string' && el.name.length > 120 && !item.sensitive) item.nameTruncated = true;
+      if (!item.truncated) delete item.truncated;
+      if (item.hasKeyboardFocus === false) delete item.hasKeyboardFocus;
+      if (item.isOffscreen === false) delete item.isOffscreen;
+      if (item.isEnabled === true) delete item.isEnabled;
+      delete item.ok;
+      return { item, el, textChanged: data?.v7?.security?.sanitizedInvisibleCount > 0 };
+    };
     const checkDesktopExpect = async (step, index) => {
-      const { locator, min, max, timeoutMs } = step.desktopExpect;
+      const { locator, min, max, timeoutMs, read, state: desired, value, unique } = step.desktopExpect;
+      const observing = read || unique;
+      const matchesState = el => !desired || evaluateActionPrecondition({ targetState: desired }, {
+        elementState: extractDesktopNodeBooleanState(el),
+      }).satisfied;
       const waitEnd = Math.min(deadline, batchDeadline, Date.now() + timeoutMs);
       const expectMinResults = Number.isFinite(max) ? max + 1 : Math.max(min, 25);
+      const fail = (reason, error) => {
+        steps.push({ index: index + 1, action: 'expect', ok: false, error });
+        return reason;
+      };
+      const interrupted = () => request.cancelled || userStopped() ? 'cancelled'
+        : Date.now() >= Math.min(deadline, batchDeadline) ? 'deadline' : null;
+      let observedWindow;
+      const windowChange = async () => {
+        const cur = await state(undefined, remappedUwpTarget);
+        if (cur?.closed) return fail('targetClosed', 'BATCH_TARGET_CLOSED: target window closed during expect.');
+        if (cur?.dialog) return fail('dialog', 'BATCH_MODAL_POPUP: modal dialog opened during desktop expect.');
+        if (before?.windows && cur?.windows?.some(id => !before.windows.includes(id))) {
+          return fail('newWindow', 'BATCH_NEW_WINDOW: window opened during desktop expect.');
+        }
+        if (before?.className && cur?.className && before.className !== cur.className) {
+          return fail('windowChanged', 'BATCH_WINDOW_CHANGED: window class changed during expect.');
+        }
+        observedWindow = cur;
+        return interrupted();
+      };
       let matches = [];
       let lastIncomplete = false;
       for (;;) {
-        if (request.cancelled || userStopped()) return 'cancelled';
-        const curState = await state(undefined, remappedUwpTarget);
-        if (curState?.closed) {
-          steps.push({ index: index + 1, action: 'expect', ok: false, error: 'BATCH_TARGET_CLOSED: target window closed during expect.' });
-          return 'targetClosed';
-        }
-        if (curState?.dialog) {
-          steps.push({ index: index + 1, action: 'expect', ok: false, error: 'BATCH_MODAL_POPUP: modal dialog opened during desktop expect.' });
-          return 'dialog';
-        }
-        const outcome = await queryDesktopMatches(locator, { minMaxResults: expectMinResults });
+        const change = interrupted() || await windowChange();
+        if (change) return change;
+        const outcome = await queryDesktopMatches(locator, {
+          minMaxResults: expectMinResults, observing, inViewport: desired === 'visible', includeOffscreen: desired === 'offscreen',
+        });
         matches = outcome.matches;
         lastIncomplete = outcome.incomplete;
         const upperBoundReliable = !Number.isFinite(max) || !outcome.incomplete;
-        if (matches.length >= min && matches.length <= max && upperBoundReliable) {
+        let passed = matches.length >= min && matches.length <= max && upperBoundReliable && matchesState(matches[0]);
+        const items = [];
+        if (passed && (read || value !== undefined)) {
+          // Keep room for later checkpoints, even if the first list is long.
+          const reserve = plan.slice(index + 1).filter(s => s.desktopExpect?.read).length;
+          const limit = read ? Math.min(8, readBudget - reserve) : 1;
+          for (const hit of matches.slice(0, limit)) {
+            const stop = interrupted();
+            if (stop) return stop;
+            const sample = await readDesktopMatch(hit, outcome.withinId, value !== undefined && timeoutMs > 0);
+            if (!sample) { passed = false; break; }
+            const { item, el, textChanged } = sample;
+            // If inspection needed a second UIA read, both predicates must hold together.
+            if (!matchesState(el)) { passed = false; break; }
+            if (value !== undefined) {
+              if (item.sensitive) return fail('policyDenied', 'BATCH_SENSITIVE: cannot check a protected value.');
+              const actual = typeof value === 'number' ? item.range?.value : item.value;
+              passed = !item.truncated && !(typeof value === 'string' && textChanged) && actual === value;
+            }
+            if (read) items.push(item);
+          }
+        }
+        if (passed) {
+          if (observing || timeoutMs > 0) {
+            const stop = await windowChange();
+            if (stop) return stop;
+          }
+          // A finished job can update its own title. Rebase live queries only;
+          // never let this make a previously captured coordinate or ID safe.
+          if (observedWindow && before && observedWindow.title !== before.title) {
+            const next = plan.slice(index + 1).find(s => s.action !== 'wait');
+            if (next && !next.desktopLocator && !next.desktopExpect && !next.desktopScrollUntil) {
+              return fail('navigation', 'BATCH_WINDOW_CHANGED: refresh targets after the window title changed.');
+            }
+            desktopTransitionOccurred = true;
+          }
+          if (observedWindow) before = observedWindow;
+          if (matches.length === 1 && !lastIncomplete) rememberReadStep(index, matches[0], outcome.withinId);
+          readBudget -= items.length;
           completedSteps++;
           steps.push({
-            index: index + 1,
-            action: 'expect',
-            ok: true,
-            count: matches.length,
-            matchIds: matches.slice(0, 5).map(m => m.id ?? m.elementId).filter(Boolean),
+            index: index + 1, action: 'expect', ok: true, count: matches.length,
+            ...(desired ? { state: desired } : {}),
+            ...(value !== undefined ? { valueMatched: true } : {}),
+            ...(read ? { items, ...(matches.length > items.length ? { itemsTruncated: true } : {}) }
+              : { matchIds: matches.slice(0, 5).map(m => m.id ?? m.elementId).filter(Boolean) }),
+            ...(observing && lastIncomplete ? { truncated: true } : {}),
           });
           return null;
         }
@@ -21372,14 +21706,13 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         if (!await waitInterruptible(Math.min(120, Math.max(20, waitEnd - Date.now())))) return 'cancelled';
       }
       steps.push({
-        index: index + 1,
-        action: 'expect',
-        ok: false,
-        count: matches.length,
+        index: index + 1, action: 'expect', ok: false, count: matches.length,
         ...(lastIncomplete ? { truncated: true } : {}),
         error: lastIncomplete && Number.isFinite(max)
           ? `BATCH_EXPECTATION_FAILED: desktop find was truncated after ${matches.length} matching control(s); cannot verify upper bound.`
-          : `BATCH_EXPECTATION_FAILED: desktop window shows ${matches.length} matching control(s).`,
+          : unique && matches.length === 1
+            ? 'BATCH_EXPECTATION_FAILED: control state or value was not confirmed.'
+            : `BATCH_EXPECTATION_FAILED: desktop window shows ${matches.length} matching control(s).`,
       });
       return 'expectation';
     };
@@ -22267,11 +22600,12 @@ async function runBatch(args, request, deferredBatchTaint = null) {
       let actualStepsCompleted = 0;
       let lastStrategy = 'escape';
       for (let i = 0; i < desktopStepQueue.length; i++) {
-        if (remappedUwpTarget) {
+        if (remappedUwpTarget || curHwndKey !== normalizeHwndKey(nativeHandle)) {
           let stop, reason;
           try {
             if (curHwndKey !== normalizeHwndKey(nativeHandle)) {
-              throw new Error('BATCH_TARGET_CHANGED: backtrack left the original UWP host. Locate the next target again.');
+              desktopOwnerLost = true;
+              throw new Error('BATCH_TARGET_CHANGED: backtrack left the original ' + (remappedUwpTarget ? 'UWP host' : 'window') + '. Locate the next target again.');
             }
             stop = await ensureRemappedUwpChildAlive();
           } catch (error) {
@@ -22338,13 +22672,20 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         const stepStateId = pStep?.stateId ?? (i === desktopStepQueue.length - 1 ? planRes?.targetState?.stateId : null);
         commitCursor(stepStateId);
       }
-      if (!remappedUwpTarget && curHwndKey && Number.isSafeInteger(Number(curHwndKey)) && Number(curHwndKey) > 0) {
-        nativeHandle = curHwndKey;
-      }
-      const afterDesk = await state().catch(() => null);
-      if (afterDesk && !afterDesk.closed) before = afterDesk;
+      // Restoring another window doesn't authorize the remaining steps or
+      // readback on it, even if both HWNDs are owned by the same process.
+      if (curHwndKey !== normalizeHwndKey(nativeHandle)) desktopOwnerLost = true;
+      const afterDesk = desktopOwnerLost ? null : await state(undefined, remappedUwpTarget).catch(() => null);
       completedSteps++;
       steps.push({ index: index + 1, action: 'backtrack', ok: true, lane: 'desktop', strategy: lastStrategy, stepsReversed: actualStepsCompleted, plannedSteps: authoritativeSteps });
+      if (!afterDesk || afterDesk.closed) {
+        const reason = afterDesk?.closed ? 'targetClosed' : 'navigation';
+        desktopOwnerLost = true;
+        if (index + 1 < plan.length) return reason;
+        afterLastStep = reason;
+        return 'last';
+      }
+      before = afterDesk;
       return null;
     };
 
@@ -22401,15 +22742,18 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         reason = await runBridgeWaitDialogStep(step, index);
       } else if (step.backtrackSpec) {
         reason = await runBacktrackStep(step, index);
-      } else if (step.desktopScrollUntil) {
-        reason = await runDesktopScrollUntilStep(step, index);
+      } else if (step.desktopScrollUntil || step.desktopExpect) {
+        try {
+          reason = await (step.desktopExpect ? checkDesktopExpect : runDesktopScrollUntilStep)(step, index);
+        } catch (error) {
+          reason = request.cancelled ? 'cancelled' : 'error';
+          steps.push({ index: index + 1, action: step.action, ok: false, error: sanitizeStepError(index + 1, error.message) });
+        }
       } else if (step.scrollUntil) {
         reason = await runScrollUntilStep(step, index);
         if (reason === null && collectMode !== 'none' && isBrowserBatch) {
           await captureCollectedStepObservation(step, index, resolveStepTabKey(step), steps.at(-1), step.args);
         }
-      } else if (step.desktopExpect) {
-        reason = await checkDesktopExpect(step, index);
       } else if (step.expect) {
         reason = await check(step, index);
       } else if (step.desktopLocator) {
@@ -22498,7 +22842,8 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         continue;
       }
       const lastStepEntry = steps.at(-1);
-      const lastStepNotSent = Boolean(lastStepEntry && lastStepEntry.index === index + 1 && lastStepEntry.v7?.dispatch === 'not_sent');
+      const lastStepNotSent = reason === 'policyDenied' || Boolean(lastStepEntry && lastStepEntry.index === index + 1 &&
+        (lastStepEntry.skipped || lastStepEntry.v7?.dispatch === 'not_sent'));
       const stepCommitted = !lastStepNotSent && (
         reason === null
         || reason === 'last'
@@ -22549,18 +22894,28 @@ async function runBatch(args, request, deferredBatchTaint = null) {
     const batchSessionId = resolveActiveSessionId(request) || 'default';
     let finalObservationFallback = null;
     let readBackResults = null;
-    if (readBackIds.length > 0 && !closed && !request.cancelled && !userStopped() && (before || finalBrowserTab)) {
+    if (readBackIds.length > 0 && !desktopOwnerLost && !closed && !request.cancelled && !userStopped() && (before || finalBrowserTab)) {
       readBackResults = [];
       const uniqueReadBack = [...new Set(readBackIds.map(id => String(id).trim()).filter(Boolean))].slice(0, 8);
       const prevRbDeadline = request.deadlineMs;
       request.deadlineMs = batchDeadline;
       try {
         for (const rawId of uniqueReadBack) {
+          const readStep = readBackSteps.get(rawId);
+          const stepRef = readStep ? {step:readStep.number} : {};
           if (request.cancelled || userStopped() || Date.now() >= batchDeadline - 500) {
-            readBackResults.push({ elementId: rawId, ok: false, truncated: false, error: 'READBACK_BUDGET_REACHED' });
+            readBackResults.push({ ...stepRef, elementId: readStep ? readStep.id ?? null : rawId, ok: false, truncated: false, error: 'READBACK_BUDGET_REACHED' });
             continue;
           }
           let resolvedId = rawId;
+          if (readStep) {
+            // Never re-find a replacement control or send a placeholder ID to UIA.
+            if (!readStep.id || stopReason !== 'completed' || afterLastStep) {
+              readBackResults.push({step:readStep.number, ok:false, truncated:false, error:'READBACK_STEP_UNAVAILABLE'});
+              continue;
+            }
+            resolvedId = readStep.id;
+          }
           let rbArgs;
           if (isBrowserBatch) {
             const elemAlias = parseElementAliasRef(rawId, 'readBackIds');
@@ -22578,72 +22933,35 @@ async function runBatch(args, request, deferredBatchTaint = null) {
           } else {
             const knownEl = knownDesktopElements.get(resolvedId);
             if (knownEl?.hwnd && nativeHandle && normalizeHwndKey(knownEl.hwnd) !== normalizeHwndKey(nativeHandle)) {
-              readBackResults.push({ elementId: resolvedId, ok: false, truncated: false, error: 'READBACK_WINDOW_MISMATCH' });
+              readBackResults.push({ ...stepRef, elementId: resolvedId, ok: false, truncated: false, error: 'READBACK_WINDOW_MISMATCH' });
               continue;
             }
             rbArgs = { nativeWindowHandle: Number(nativeHandle), elementId: resolvedId, detailLevel: 'compact', activate: false };
           }
           try {
-            const rbRes = await callTool(prefix + 'element_info', rbArgs, request);
+            const rbRes = await readControl(rbArgs, readStep?.withinId);
             const rbData = textData(rbRes);
             if (rbRes?.isError || rbData?.ok === false) {
               const errMsg = sanitizeDesktopErrorText(rbData?.error || rbRes?.content?.[0]?.text || 'READBACK_FAILED').text.slice(0, 200);
-              readBackResults.push({ elementId: resolvedId, ok: false, truncated: false, error: errMsg });
+              readBackResults.push({ ...stepRef, elementId: resolvedId, ok: false, truncated: false, error: errMsg });
               continue;
             }
             const el = (rbData?.element && typeof rbData.element === 'object') ? rbData.element : (rbData ?? {});
+            if (readStep && (el.id ?? el.elementId) !== resolvedId) {
+              readBackResults.push({step:readStep.number, ok:false, truncated:false, error:'READBACK_TARGET_CHANGED'});
+              continue;
+            }
             if (!isBrowserBatch && nativeHandle) {
-              const retHwnd = rbData?.windowObservation?.hwnd ?? el.nativeWindowHandle;
-              if (retHwnd && normalizeHwndKey(retHwnd) !== normalizeHwndKey(nativeHandle)) {
-                readBackResults.push({ elementId: resolvedId, ok: false, truncated: false, error: 'READBACK_WINDOW_MISMATCH' });
+              const rootHwnd = rbData?.elementRootHwnd ?? el.nativeWindowHandle;
+              if ([rbData?.windowObservation?.hwnd, rootHwnd].some(h => h && normalizeHwndKey(h) !== normalizeHwndKey(nativeHandle))) {
+                readBackResults.push({ ...stepRef, elementId: resolvedId, ok: false, truncated: false, error: 'READBACK_WINDOW_MISMATCH' });
                 continue;
               }
             }
-            const rawVal = el.value !== undefined ? el.value : (rbData?.value !== undefined ? rbData.value : rbData?.verifyValue);
-            const isSensitive = Boolean(
-              el.isPassword === true
-              || el.sensitive === true
-              || rbData?.isPassword === true
-              || rbData?.sensitive === true
-              || rbData?.redacted === true
-              || isSensitivePasswordNode(el)
-              || (typeof rawVal === 'string' && /^\[redacted(?:;.*)?\]$/i.test(rawVal.trim()))
-            );
-            let safeValue;
-            let truncated = Boolean(rbData?.truncated === true || el.valueTruncated === true || el.truncated === true);
-            if (isSensitive) {
-              safeValue = '[redacted]';
-              truncated = false;
-            } else if (rawVal !== undefined && rawVal !== null) {
-              const s = String(rawVal);
-              if (s.length > 200) {
-                safeValue = s.slice(0, 200);
-                truncated = true;
-              } else {
-                safeValue = s;
-              }
-            }
-            const item = {
-              elementId: resolvedId,
-              ok: true,
-              ...(el.name !== undefined && el.name !== '' ? { name: String(el.name).slice(0, 120) } : {}),
-              ...(el.controlType || el.role || el.tag ? { controlType: el.controlType ?? el.role ?? el.tag } : {}),
-              ...(el.isEnabled !== undefined ? { isEnabled: Boolean(el.isEnabled) } : {}),
-              ...(el.disabled !== undefined ? { disabled: Boolean(el.disabled) } : {}),
-              ...(el.hasKeyboardFocus !== undefined ? { hasKeyboardFocus: Boolean(el.hasKeyboardFocus) } : {}),
-              ...(el.focused !== undefined ? { focused: Boolean(el.focused) } : {}),
-              ...(el.isOffscreen !== undefined ? { isOffscreen: Boolean(el.isOffscreen) } : {}),
-              ...(el.checked !== undefined ? { checked: el.checked } : {}),
-              ...(el.toggleState !== undefined ? { toggleState: el.toggleState } : {}),
-              ...(el.selected !== undefined ? { selected: el.selected } : {}),
-              ...(el.expanded !== undefined ? { expanded: el.expanded } : {}),
-              ...(safeValue !== undefined ? { value: safeValue } : {}),
-              ...(isSensitive ? { sensitive: true } : {}),
-              truncated,
-            };
-            readBackResults.push(item);
+            readBackResults.push({ ...stepRef, ...compactControlReadback(el, rbData, resolvedId, readStep?.sensitive === true) });
           } catch (rbErr) {
             readBackResults.push({
+              ...stepRef,
               elementId: resolvedId,
               ok: false,
               truncated: false,
@@ -22658,7 +22976,8 @@ async function runBatch(args, request, deferredBatchTaint = null) {
     if (finalObsMode === 'none') {
       // A2: finalObservation:'none' skips only the extra full-tree/screenshot/OCR observation,
       // while strictly preserving every step outcome, block, dialog, verification, recovery, and readBack.
-    } else if (closed) content.push({ type: 'text', text: 'Final observation skipped: the target closed.' });
+    } else if (desktopOwnerLost) content.push({ type: 'text', text: 'Final observation skipped: the window changed.' });
+    else if (closed) content.push({ type: 'text', text: 'Final observation skipped: the target closed.' });
     else if (completedSteps === 0 && stopReason === 'error') content.push({ type: 'text', text: 'Final observation skipped: no steps completed before error.' });
     else if (batchDeadline - Date.now() < 8000) content.push({ type: 'text', text: 'Final observation skipped: batch wall-clock budget reached.' });
     else if ((before || finalBrowserTab) && !request.cancelled && !userStopped()) {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFile, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,6 +14,10 @@ const root = await mkdtemp(path.join(os.tmpdir(), 'wcu-background-desktop-'));
 const executable = path.join(root, 'fixture.exe');
 const expected = 'Local workspace file 中文';
 await writeFile(path.join(root, 'project.txt'), expected, 'utf8');
+// Track this fixture's lifetime, not a PID that Windows may reuse after close_window.
+const lifetime = `using (var marker = new FileStream(System.Diagnostics.Process.GetCurrentProcess().Id + ".alive",
+      FileMode.CreateNew, FileAccess.Write, FileShare.Read | FileShare.Delete, 1, FileOptions.DeleteOnClose))`;
+const liveFixtures = async () => (await readdir(root)).filter(f => f.endsWith('.alive')).sort();
 const source = String.raw`
 using System;
 using System.Drawing;
@@ -24,6 +28,10 @@ static class Fixture {
     var window = new Form { Text="Wincu background desktop fixture", Width=550, Height=320, BackColor=Color.Magenta };
     var field = new TextBox { AccessibleName="Background text field", Left=20, Top=22, Width=380 };
     var button = new Button { Text="Background action", Left=20, Top=64, Width=180 };
+    var changed = new Button { Text="Review draft", Left=215, Top=64, Width=185 };
+    changed.Click += (sender, args) => File.AppendAllText("unexpected.txt","1");
+    field.TextChanged += (sender, args) => { changed.Text="Send message"; };
+    window.Controls.Add(changed);
     var status = new Label { Text="Ready", Name="saveStatus", Top=95, Left=20, Width=250 };
     window.Controls.Add(status);
     // Like most apps: editing clears an old "saved" message.
@@ -49,7 +57,8 @@ static class Fixture {
     window.Controls.Add(field);
     window.Controls.Add(button);
     window.ActiveControl = field;
-    Application.Run(window);
+    ${lifetime}
+      Application.Run(window);
   }
 }
 `;
@@ -106,6 +115,32 @@ try {
   }
   assert.ok(fixture,'The launched app belongs to the background desktop');
   const target={nativeWindowHandle:fixture.nativeWindowHandle};
+  const review=(await call('find',{...target,query:'Review draft',ocrFallback:false})).meta.results[0];
+  assert.ok(review?.id);
+  // A later foreground-only dialog step must reject the whole hidden plan.
+  // A write would change this very same button's label to "Send message".
+  const draft = {action:'set_value',target:{name:'Background text field',controlType:'Edit'},arguments:{value:'not sent'}};
+  for (const [last,why] of [
+    [{action:'bridge_wait_dialog',arguments:{expectedKind:'file_open',timeoutMs:250}},/WCU_BACKGROUND_DESKTOP_LIMIT.*bridge_wait_dialog/],
+    [{action:'keypress',arguments:{keys:['Home'],dispatch:'background'}},/background_unavailable.*step 2/],
+    [{action:'keypress',arguments:{keys:['a'],thenKeys:[['Home']],dispatch:'background'}},/thenKeys.*foreground/],
+    [{...draft,arguments:{value:'<b>draft</b>',format:'html'}},/WCU_BACKGROUND_DESKTOP_LIMIT.*step 2.*set_value/],
+    [{action:'click',target:draft.target,arguments:{clickCount:2}},/WCU_BACKGROUND_DESKTOP_LIMIT.*step 2.*click/],
+    [{action:'keypress',arguments:{keys:['Tab'],dispatch:'foreground'}},/WCU_BACKGROUND_DESKTOP_LIMIT/],
+    [{action:'focus',target:draft.target,arguments:{}},/WCU_BACKGROUND_DESKTOP_LIMIT.*step 2.*focus/],
+    [{action:'scroll_until',target:draft.target,arguments:{}},/WCU_BACKGROUND_DESKTOP_LIMIT.*step 2.*within/],
+    [{action:'click',target:draft.target,arguments:{dispatch:'foreground'}},/WCU_BACKGROUND_DESKTOP_LIMIT.*step 2.*click/],
+    [{...draft,arguments:{value:'unchanged',commit:'blur'}},/WCU_BACKGROUND_DESKTOP_LIMIT.*foreground commit/]
+  ]) await call('batch',{...target,steps:[draft,last],finalObservation:'none'},why);
+  assert.equal((await call('find',{...target,query:'Review draft',ocrFallback:false})).meta.results[0]?.id,review.id);
+  const {meta:filled}=await call('batch',{...target,steps:[
+    {action:'set_value',target:{name:'Background text field',controlType:'Edit'},arguments:{value:'UIA 回读'}}
+  ],readBackIds:['$step:1'],finalObservation:'none'});
+  assert.equal(filled.readBack[0].value,'UIA 回读',JSON.stringify(filled.readBack));
+  // The same UIA element changed from a preview to a commit action after the edit.
+  await call('batch',{...target,steps:[{action:'invoke',arguments:{elementId:review.id,fallbackClick:false}}],finalObservation:'none'},/BATCH_SEPARATE_ACTION_REQUIRED/);
+  await assert.rejects(readFile(path.join(root,'unexpected.txt')),{code:'ENOENT'});
+  await call('set_value',{...target,elementId:filled.readBack[0].elementId,value:''});
   await call('type_text',{...target,text:'background edit',method:'background'});
   const {meta:button}=await call('find',{...target,query:'Background action',ocrFallback:false});
   await call('invoke',{...target,elementId:button.results[0].id,fallbackClick:false});
@@ -193,10 +228,150 @@ try {
   const fresh=await call('batch',{nativeWindowHandle:newWindow.nativeWindowHandle,testCase:{operation:'run',name:'Native save',values:{message:'after restarting app'}}});
   assert.equal(fresh.meta.completed,3);
   assert.equal(await readFile(path.join(root,'result.txt'),'utf8'),expected+'|after restarting app|inherited|app');
-  console.log(JSON.stringify({nativeReads:replay.meta.observations,visualReads:drawn.meta.observations,restartedAppReads:fresh.meta.observations,preexistingCheckpointStopped:true,staleStatusStopped:true,wrongApplicationStopped:true}));
+  // WPF Edit peers have no child HWND. Accept exact ValuePattern readback only,
+  // and prove an application-side rewrite stops the plan before the next field.
+  const wpf = path.join(root,'fields.exe');
+  const framework = path.join(process.env.SystemRoot,'Microsoft.NET','Framework64','v4.0.30319');
+  await writeFile(wpf+'.cs', `
+using System;
+using System.IO;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+static class Fields {
+  [STAThread] static void Main() {
+    var panel = new StackPanel();
+    foreach (var label in new[]{"Heading", "Details"}) {
+      var box = new TextBox();
+      AutomationProperties.SetName(box,label);
+      box.TextChanged += (s,e) => {
+        if (box.Text == "duplicate") {
+          var extra = new TextBox();
+          AutomationProperties.SetName(extra,"Det\\u200Eails");
+          extra.TextChanged += (sender,args) => File.AppendAllText("fields.txt",extra.Text + Environment.NewLine);
+          panel.Children.Add(extra);
+        }
+        if (box.Text == "rewrite") box.Text = "different";
+        File.AppendAllText("fields.txt",box.Text + Environment.NewLine);
+      };
+      panel.Children.Add(box);
+    }
+    Action<string> log = line => File.AppendAllText("flow.log",line+Environment.NewLine);
+    var compact = new CheckBox {Content="Compact labels"};
+    compact.Checked += (s,e) => log("on");
+    compact.Unchecked += (s,e) => log("off");
+    panel.Children.Add(compact);
+    var summary = new TextBlock {Text="Run A: 48 samples"};
+    AutomationProperties.SetAutomationId(summary,"Summary");
+    panel.Children.Add(summary);
+    var progress = new ProgressBar {Minimum=0,Maximum=100,Height=15};
+    AutomationProperties.SetName(progress,"Analysis progress");
+    var trace = new Button {Content="View trace",IsEnabled=false};
+    trace.Click += (s,e) => log("trace");
+    var timer = new System.Windows.Threading.DispatcherTimer {Interval=TimeSpan.FromMilliseconds(1600)};
+    timer.Tick += (s,e) => {timer.Stop();progress.Value=100;trace.IsEnabled=true;log("ready");};
+    foreach (var area in new[]{"North","South"}) {
+      var run = new Button {Content="Analyze"};
+      run.Click += (s,e) => {log(area);summary.Text="Run B: 72 samples";progress.Value=25;timer.Start();};
+      panel.Children.Add(new GroupBox {Header=area, Content=run});
+    }
+    panel.Children.Add(progress);
+    panel.Children.Add(trace);
+    var rows = new StackPanel();
+    for (int i=1; i<=30; i++) {
+      var row = new Button {Content="Report "+i};
+      row.Click += (s,e) => log(((Button)s).Content.ToString());
+      rows.Children.Add(row);
+    }
+    var viewer = new ScrollViewer {Height=112,Content=rows};
+    AutomationProperties.SetName(viewer,"Documents");
+    panel.Children.Add(viewer);
+    ${lifetime}
+      new Application().Run(new Window {Title="WPF form",Content=panel,Width=380,Height=510});
+  }
+}`);
+  const refs = ['PresentationCore','WindowsBase','PresentationFramework','UIAutomationTypes']
+    .map(n=>'/reference:'+path.join(framework,'WPF',n+'.dll'));
+  execFileSync(path.join(framework,'csc.exe'),['/nologo','/target:winexe','/out:'+wpf,...refs,'/reference:System.Xaml.dll',wpf+'.cs'],{windowsHide:true});
+  const launched = await call('launch_app',{target:wpf,workingDirectory:root,waitMs:2000});
+  let form;
+  for (let i=0; i<20 && !form; i++) {
+    form=(await call('list_windows')).meta.windows.find(w=>w.processId===launched.meta.processId && w.name==='WPF form');
+    if (!form) await delay(100);
+  }
+  assert.ok(form);
+  const fill = (heading,details)=>({nativeWindowHandle:form.nativeWindowHandle,finalObservation:'none',
+    steps:['Heading','Details'].map((name,i)=>({action:'set_value',target:{controlType:'Edit',name,exact:true},
+      arguments:{value:i ? details : heading, fallbackType:false}})),readBackIds:['$step:1','$step:2']});
+  const pair = (await call('batch',fill('Title','正文'))).meta;
+  assert.deepEqual(pair.readBack.map(f=>[f.step,f.value]),[[1,'Title'],[2,'正文']]);
+  assert.equal(pair.steps[0].v7,undefined);
+  assert.ok(pair.steps[1].v7.pendingCommit.uncommittedCount>=2);
+  const failed=await client.call('windows_computer_use_batch',fill('rewrite','MUST_NOT_RUN'));
+  const err=JSON.parse(failed.content[0].text);
+  assert.equal(failed.isError,true);
+  assert.equal(err.stopReason,'unconfirmed');
+  assert.equal(err.completed,0);
+  assert.equal(err.steps[0].ok,false);
+  // A field added by the first edit has a visually identical name. A literal
+  // hit alone cannot prove uniqueness, even after earlier successful lookups.
+  const duplicate=await client.call('windows_computer_use_batch',fill('duplicate','MUST_NOT_RUN'));
+  const ambiguous=JSON.parse(duplicate.content[0].text);
+  assert.equal(duplicate.isError,true);
+  assert.equal(ambiguous.stopReason,'ambiguous');
+  assert.equal(ambiguous.completed,1);
+  assert.equal(ambiguous.steps[1].candidateCount,2);
+  const events=await readFile(path.join(root,'fields.txt'),'utf8');
+  assert.match(events,/different/);
+  assert.doesNotMatch(events,/MUST_NOT_RUN/);
+  // Do not use the tool's own status as the sole oracle. The app writes each
+  // toggle, panel invocation, asynchronous completion and opened row to disk.
+  const run = async (steps,readBackIds=[]) => (await call('batch',{
+    nativeWindowHandle:form.nativeWindowHandle,steps,finalObservation:'none',timeoutMs:45000,
+    ...(readBackIds.length ? {readBackIds} : {}),
+  })).meta;
+  const by = (controlType,name,within) => ({controlType,name,exact:true,...(within?{within}:{})});
+  const invoke = target => ({action:'invoke',target,arguments:{fallbackClick:false}});
+  const check = (target,options={}) => ({action:'expect',target,arguments:{read:true,...options}});
+  const box=by('CheckBox','Compact labels');
+  const onceOnly=[{...invoke(box),precondition:{targetState:'unchecked',onViolation:'skip_if_satisfied'}},check(box,{state:'checked'})];
+  assert.equal((await run(onceOnly)).steps[1].items[0].toggleState,'On');
+  assert.equal((await run(onceOnly)).steps[0].skipped,true);
+  const trace=by('Button','View trace');
+  const summary={controlType:'Text',automationId:'Summary'};
+  const report=await run([
+    check(summary,{count:1}),check(trace,{state:'disabled'}),
+    invoke(by('Button','Analyze',by('Group','South'))),
+    check(by('ProgressBar','Analysis progress'),{value:100,timeoutMs:8000}),
+    check(trace,{state:'enabled',timeoutMs:3000}),invoke(trace),
+  ],['$step:1']);
+  assert.equal(report.steps[0].items[0].name,'Run A: 48 samples');
+  assert.equal(report.steps[3].items[0].range.value,100);
+  assert.equal(report.readBack[0].name,'Run B: 72 samples');
+  // More than 25 matches outside the group must not consume its find budget.
+  const south=by('Group','South');
+  const absent=await run([
+    check({name:'Report',controlType:'Button',within:south},{count:0}),
+    check({name:'Report',within:south},{count:0}),
+    check({name:'Analyze',within:south}),
+    check(by('Pane','Documents'),{count:1}),
+  ]);
+  // WPF can expose both the button and a child Text with the same label.
+  assert.equal(absent.steps[2].items.filter(x=>x.name==='Analyze' && x.controlType==='Button').length,1);
+  const containerElementId=absent.steps[3].items[0].elementId;
+  // UIA can enumerate clipped rows. A pinned pane must scroll before reporting a hit.
+  const explicit=await run([{action:'scroll_until',target:by('Button','Report 8'),arguments:{containerElementId,maxScrolls:4}}]);
+  assert.ok(explicit.steps[0].scrollsPerformed>0,JSON.stringify(explicit));
+  const row=by('Button','Report 19',by('Pane','Documents'));
+  const paged=await run([{action:'scroll_until',target:row,arguments:{maxScrolls:6}},invoke(row)]);
+  assert.ok(paged.steps[0].scrollsPerformed>0 && paged.steps[0].scrollsPerformed<=6);
+  assert.deepEqual((await readFile(path.join(root,'flow.log'),'utf8')).trim().split(/\r?\n/),['on','South','ready','trace','Report 19']);
+  assert.deepEqual(await liveFixtures(), [other, reopened, launched].map(r => r.meta.processId+'.alive').sort());
+  console.log(JSON.stringify({desktopBatchScenarios:true,nativeReads:replay.meta.observations,visualReads:drawn.meta.observations,restartedAppReads:fresh.meta.observations,preexistingCheckpointStopped:true,staleStatusStopped:true,wrongApplicationStopped:true}));
 } finally {
   try { await closeWorker(); }
   finally { await owner.dispose(); }
 }
-assert.throws(()=>process.kill(fixturePid,0),/ESRCH/,'Closing the desktop releases its application processes');
+for (let i=0; i<40 && (await liveFixtures()).length; i++) await delay(50);
+assert.deepEqual(await liveFixtures(), [], 'Closing the desktop releases all three live application processes');
 console.log(JSON.stringify({passed:true,launchOnPrivateDesktop:true,workspaceAndEnvironment:true,electronAppEnvironment:true,windowScreenshot:true,noPhysicalInput:true,reconnectPreservesDraft:true,processCleanup:true}));

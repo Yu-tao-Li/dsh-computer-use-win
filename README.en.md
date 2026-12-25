@@ -275,6 +275,8 @@ Changes in **Settings → Computer Use** (or `wcu-settings web --harness <id>`) 
 | Mouse & input | `click` · `double_click` · `move` · `drag` · `scroll` · `type_text` · `keypress` · `focus` · `invoke` · `set_value` |
 | Wait, batch & manage | `wait_for` · `wait` · `batch` · `tools` |
 
+**Run several steps in one window.** Use `batch` for 1–20 steps. Filter a list and select a result, compare two tabs, or wait for an analysis to finish before opening its results. Use `expect` to wait for a control and read its value, and `target.within` to distinguish identically named buttons in different panes. Check completed steps before retrying. Submit, send, delete and pay separately. [Examples](docs/wiki/mcp-tools.md#desktop-batch-examples) · [Check a file size](docs/wiki/mcp-tools.md#file-explorer-example) · [Fill and verify a form](docs/wiki/mcp-tools.md#desktop-form-example)
+
 Supports **All / Essentials / On demand / Custom** (defaults to All 26 tools; Essentials loads 12; On demand starts with 1 management tool). Full schemas in [Tool parameters](docs/wiki/mcp-tools.md), [Tool loading](docs/tool-context.md), and [How apps differ](docs/wiki/app-technology-matrix.md).
 
 #### 7.2 Browser lane
@@ -586,6 +588,8 @@ wcu-settings check-update
 | 控件与识别 | `snapshot` · `accessibility_tree` · `find` · `element_info` · `screenshot` · `ocr` |
 | 鼠标与输入 | `click` · `double_click` · `move` · `drag` · `scroll` · `type_text` · `keypress` · `focus` · `invoke` · `set_value` |
 | 等待、批处理与管理 | `wait_for` · `wait` · `batch` · `tools` |
+
+**在一个窗口里连续操作**。用 `batch` 一次执行 1–20 步，例如筛选任务再选中一项、切换页签对比数据、等分析完成再查看结果。`expect` 可以等控件就绪并读取当前值，`target.within` 用来区分不同区域的同名按钮。中断后先看哪些步骤已完成。提交、发送、删除和支付请单独执行。[操作示例](docs/wiki/mcp-tools.md#desktop-batch-examples) · [查文件大小](docs/wiki/mcp-tools.md#file-explorer-example) · [填写并核对表单](docs/wiki/mcp-tools.md#desktop-form-example)
 
 支持 **全部 / 常用 / 按需加载 / 自定义**（默认全部 26 项；常用 12 项；按需加载先载 1 项管理入口）。完整参数见 [MCP 工具参数](docs/wiki/mcp-tools.md)、[工具加载](docs/tool-context.md) 和 [应用差异矩阵](docs/wiki/app-technology-matrix.md)。
 

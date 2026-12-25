@@ -5985,7 +5985,8 @@ export function mintGrant(name, args, secret, now = Date.now(), options) {
     ...(memoryWriteApproved ? { memoryWriteApproved: true } : {}),
     ...(snippetFormulaApproved ? { snippetFormulaApproved: true } : {}),
     nonce: randomUUID(),
-    expires: now + 120000,
+    ...(options?.buildGrant ? {buildGrant:options.buildGrant} : {}),
+    expires: now + (options?.buildGrant ? 15000 : 120000),
   };
   const payload = Buffer.from(stable(body)).toString('base64url');
   return payload + '.' + createHmac('sha256', secret).update(payload).digest('base64url');
@@ -6023,6 +6024,14 @@ export function consumeGrantSnapshot(token, name, args, secret, used, now = Date
     for (const [nonce, expires] of used) if (expires < now) used.delete(nonce);
     if (used.has(body.nonce) || stable(body.args) !== stable(redactGrantArgs(name, args))) return { ok: false };
     const reqs = collectApprovalRequirements(name, args, options?.env ?? process.env, options);
+    if (body.buildGrant) {
+      const grantEnv = options?.env ?? process.env;
+      const live = classifyDesktopDangerousAction({tool:name,args,env:grantEnv});
+      if (short(name) !== 'launch_app' || live.locationKind !== 'untrusted_local_exe' ||
+          live.reason !== 'local_script_or_executable_launch' || commandHostName(args.target,grantEnv) ||
+          args.arguments || args.workingDirectory || !args.target?.toLowerCase().endsWith('.exe')) return {ok:false};
+      reqs.buildGrant = {...body.buildGrant,expires:body.expires};
+    }
     if (body.uploads !== undefined && stable(body.uploads) !== stable(reqs.uploadEntries)) return { ok: false };
     if (body.workflows !== undefined && stable(body.workflows) !== stable(reqs.workflowRunEntries)) return { ok: false };
     if (body.workflowActions !== undefined && stable(body.workflowActions) !== stable(reqs.workflowActionEntries)) return { ok: false };
@@ -6364,6 +6373,7 @@ function hasCallerSpoofedInternalKeys(args) {
   if (!args || typeof args !== 'object') return false;
   if (
     Object.hasOwn(args, '_wcuApproval')
+    || Object.hasOwn(args, '_wcuBuildGrant')
     || Object.hasOwn(args, '_wcuSessionTools')
     || Object.hasOwn(args, '_wcuTraceScope')
     || Object.hasOwn(args, '_wcuTrayIcon')
@@ -6381,6 +6391,19 @@ function hasCallerSpoofedInternalKeys(args) {
 
 export function installHostPolicy(ctx, runtime) {
   const gated = new WeakMap();
+  // Only the ordinary EXE location gate may be satisfied by a local folder choice.
+  // Leave the original decision intact so every other gate still sees it.
+  const isBuildLocationGate = (exec,args,prepared,currentEnv) => {
+    const d = prepared.decision;
+    return short(exec.name) === 'launch_app' && d.kind === 'ask' &&
+      d.desktopDanger?.reason === 'local_script_or_executable_launch' &&
+      d.desktopDanger.locationKind === 'untrusted_local_exe' && d.desktopDanger.extension === '.exe' &&
+      !commandHostName(args.target,currentEnv) &&
+      (!d.code || d.code === 'WCU_APPROVAL_REQUIRED') && !d.taintEscalation && !prepared.taintEscalation &&
+      !d.trajectoryBlastRadius && !d.pendingSafetyChecks?.length && !prepared.pendingSafetyChecks?.length &&
+      !prepared.reqs.taintApprovals?.length && !prepared.isWorkflowGate && sessionSkipsApproval(ctx,exec) &&
+      !runtime.usesGuestLoopback?.() && !runtime.desktopRoutePending?.();
+  };
   const sessionScoped = new WeakMap();
   const env = () => ({
     ...(runtime.usesGuestLoopback?.() ? {} : {
@@ -6425,6 +6448,7 @@ export function installHostPolicy(ctx, runtime) {
   };
   const disposePreExecute = ctx.on('tools/pre-execute', async (exec, next) => {
     if (!isWincuTool(exec.name)) return next();
+    if (runtime.buildTrust?.choosing) return verdict('deny','WCU_BUSY: finish selecting the build folder first.');
     const args = parseArguments(exec.arguments);
     if (hasCallerSpoofedInternalKeys(args)) {
       return verdict('deny', 'WCU_POLICY_DENIED: approval credentials cannot be supplied by a tool caller.');
@@ -6489,8 +6513,11 @@ export function installHostPolicy(ctx, runtime) {
       }
     }
     const decision = prepared.decision;
+    const buildRequest = isBuildLocationGate(exec,args,prepared,attemptEnv);
+    const customLaunch = buildRequest && Boolean(args.arguments || args.workingDirectory);
     if (decision.kind === 'ask') {
       gated.set(exec, {
+        buildGrant: buildRequest && !customLaunch && runtime.approvalSecret && runtime.buildTrust?.match(args),
         args: stable(args),
         uploads: stable(prepared.reqs.uploadEntries),
         workflows: stable(prepared.reqs.workflowRunEntries),
@@ -6507,6 +6534,22 @@ export function installHostPolicy(ctx, runtime) {
     if (decision.kind !== 'ask' || downstream.kind !== 'allow') {
       if (downstream.kind === 'deny') gated.delete(exec);
       return downstream;
+    }
+    if (gated.get(exec)?.buildGrant) return downstream;
+    if (buildRequest) {
+      gated.delete(exec);
+      const why = customLaunch ? 'options' : runtime.buildTrust?.missReason?.(args.target) ?? 'empty';
+      const zh = currentEnv.WCU_LOCALE?.startsWith('zh');
+      const detail = {
+        options:['可信目录仅支持直接启动，不能指定 arguments 或 workingDirectory。','Trusted builds require a direct launch without arguments or workingDirectory.'],
+        empty:['本次运行尚未授权构建目录。','No trusted build folder has been selected for this run.'],
+        outside:['路径不在授权范围内。请检查目录、子目录范围、路径大小写和反斜杠。','Path outside the grant. Check subfolder scope, path case and backslashes.'],
+        check:['目录身份或 EXE 安全检查未通过。','The folder identity or EXE safety check failed.'],
+        unavailable:['当前桌面模式无法使用本机构建目录。','Local build folders are unavailable in this desktop mode.'],
+      }[why];
+      return verdict('deny', zh
+        ? 'WCU_APPROVAL_REQUIRED: DSH 的 never 策略不弹窗，已自动拒绝。'+detail[0]+'请检查「电脑操控 → 高级 → 可信构建目录」，或改用交互审批。'
+        : 'WCU_APPROVAL_REQUIRED: DSH automatically denied this request without a prompt because the approval policy is "never". '+detail[1]+' Check Computer Use > Advanced > Trusted build folders or use interactive review.');
     }
     // The grant is still minted in tools/execute, bound to these arguments.
     const canSkip = (
@@ -6565,6 +6608,7 @@ export function installHostPolicy(ctx, runtime) {
   }, {global: true});
   ctx.on('tools/execute', async (exec, next) => {
     if (!isWincuTool(exec?.name)) return next();
+    if (runtime.buildTrust?.choosing) throw Error('WCU_BUSY: finish selecting the build folder first.');
     const isGated = gated.has(exec);
     const initialScope = sessionScoped.get(exec);
     if (initialScope) sessionScoped.delete(exec);
@@ -6638,6 +6682,7 @@ export function installHostPolicy(ctx, runtime) {
     }
     if (!isGated && !initialScope && !liveState && !traceScope) return next();
     let liveReqs;
+    let buildGrant;
     if (isGated) {
       const approved = gated.get(exec);
       gated.delete(exec);
@@ -6652,9 +6697,11 @@ export function installHostPolicy(ctx, runtime) {
         || exec?.snippetFormulaApproval === true
         || exec?.approvalRetryReason === 'spreadsheet_formula_injection'
       );
-      liveReqs = collectApprovalRequirements(exec.name, args, currentEnv, {
+      const liveEnvelope = approved.buildGrant ? (runtime.scopeEnvelopeFor?.(exec,args) ?? exec?.scopeEnvelope) : undefined;
+      const liveOptions = {
         strictDesktopHardGate: true,
         hostPolicy: true,
+        ...(liveEnvelope !== undefined ? {scopeEnvelope:liveEnvelope} : {}),
         ...(recentAllowed ? { hasLearningIntent: true } : {}),
         ...(execMemoryWriteApproval ? { memoryWriteApproval: true } : {}),
         ...(execSnippetFormulaApproval ? { snippetFormulaApproval: true } : {}),
@@ -6665,7 +6712,16 @@ export function installHostPolicy(ctx, runtime) {
         ...(trajectoryContext ? { trajectoryContext } : {}),
         ...(taintSessionId ? { sessionId: taintSessionId } : {}),
         ...(taintTurnId !== undefined ? { turnId: taintTurnId } : {}),
-      });
+      };
+      if (approved.buildGrant) {
+        const now = prepareApprovalCheck(exec.name,args,currentEnv,currentEnv.WCU_LOCALE,undefined,liveOptions);
+        buildGrant = isBuildLocationGate(exec,args,now,currentEnv) && !args.arguments && !args.workingDirectory
+          && runtime.approvalSecret && runtime.buildTrust?.match(args);
+        if (!buildGrant || stable(buildGrant) !== stable(approved.buildGrant)) {
+          throw Error('WCU_APPROVAL_REQUIRED: trusted build permission or target changed. Check Advanced > Trusted build folders.');
+        }
+        liveReqs = now.reqs;
+      } else liveReqs = collectApprovalRequirements(exec.name,args,currentEnv,liveOptions);
       if (stable(liveReqs.uploadEntries) !== approved.uploads) throw Error('WCU_APPROVAL_REQUIRED: upload target changed after the approval request.');
       if (stable(liveReqs.workflowRunEntries) !== approved.workflows) throw Error('WCU_APPROVAL_REQUIRED: workflow definition changed after the approval request.');
       if (stable(liveReqs.workflowActionEntries) !== approved.workflowActions) throw Error('WCU_APPROVAL_REQUIRED: workflow action target changed after the approval request.');
@@ -6686,7 +6742,7 @@ export function installHostPolicy(ctx, runtime) {
     const scopedTools = liveState ? wincuSessionScope(liveState) : initialScope;
     if (!isGated && !scopedTools && !traceScope) return next();
     const nextArgs = { ...args };
-    if (isGated) nextArgs._wcuApproval = mintGrant(exec.name, args, runtime.approvalSecret, Date.now(), { env: currentEnv, reqs: liveReqs });
+    if (isGated) nextArgs._wcuApproval = mintGrant(exec.name, args, runtime.approvalSecret, Date.now(), { env: currentEnv, reqs: liveReqs, buildGrant });
     if (scopedTools) nextArgs._wcuSessionTools = scopedTools;
     if (traceScope) nextArgs._wcuTraceScope = traceScope;
     exec.arguments = nextArgs;

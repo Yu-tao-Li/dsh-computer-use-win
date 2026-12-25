@@ -256,11 +256,12 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       $res | Add-Member -NotePropertyName 'structuredExcerpt' -NotePropertyValue $st.structuredExcerpt
     }
   } elseif ($act -eq 'element_info') {
+    $owner = $st.windows | Where-Object { $_.nativeWindowHandle -eq $a.nativeWindowHandle } | Select-Object -First 1
     $res = [pscustomobject]@{
       ok = $true
       action = 'element_info'
       element = [pscustomobject]@{ elementId = $a.elementId; name = 'Sheet1'; controlType = 'Table' }
-      windowObservation = [pscustomobject]@{ hwnd = [int64]($a.nativeWindowHandle); processId = 3003; processName = 'EXCEL.EXE'; title = 'Report.xlsx - Excel' }
+      windowObservation = [pscustomobject]@{ hwnd = [int64]($a.nativeWindowHandle); processId = $(if ($owner.processId) { $owner.processId } else { 3003 }); processName = 'EXCEL.EXE'; title = 'Report.xlsx - Excel' }
     }
     if ($st.PSObject.Properties['elementInfoStructuredExcerpt'] -and $st.elementInfoStructuredExcerpt) {
       $res | Add-Member -NotePropertyName 'structuredExcerpt' -NotePropertyValue $st.elementInfoStructuredExcerpt

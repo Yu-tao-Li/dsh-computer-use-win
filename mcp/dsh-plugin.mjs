@@ -1445,6 +1445,46 @@ function argsSpecifyExplicitElementName(args) {
   return false;
 }
 
+// list_windows describes many windows. Keep only machine identity for the next
+// form-navigation batch, never the titles, and never publish it in the timeline.
+function listedFormWindows(result) {
+  const data = parseToolResultJson(result);
+  const windows = new Map();
+  if (data?.ok === false || data?.error || !Array.isArray(data?.windows) || data.windows.length > 256) return windows;
+  for (const win of data.windows) {
+    const {nativeWindowHandle: hwnd, processId, processName, className} = win ?? {};
+    if (!Number.isSafeInteger(hwnd) || hwnd < 1) continue;
+    const known = !windows.has(hwnd) && Number.isSafeInteger(processId) && processId > 0
+      && typeof processName === 'string' && /^[^\\/:<>"|?*\x00-\x1f]{1,255}\.exe$/i.test(processName)
+      && typeof className === 'string' && className.trim() && className.length <= 256
+      && !/^(?:#32770|ConsoleWindowClass|CASCADIA_HOSTING_WINDOW_CLASS)$/i.test(className)
+      && !win.elevated && !win.isElevated && !win.dialogMeta && !win.isModal
+      && win.isEnabled !== false && !win.blockedByModalDialog && !win.modalBlockedBy;
+    windows.set(hwnd, known ? {nativeWindowHandle:hwnd, processId, processName, className} : null);
+  }
+  return windows;
+}
+
+function isFormNavigationBatch(args) {
+  if (!Number.isSafeInteger(args?.nativeWindowHandle) || args.windowTitle || args.browserTab
+      || !Array.isArray(args.steps) || !args.steps.some(step => step?.action === 'keypress')) return false;
+  return args.steps.every(step => {
+    const a = step?.arguments ?? {};
+    if (step?.action === 'expect' || step?.action === 'wait') return true;
+    if (step?.action === 'set_value' || step?.action === 'focus') {
+      const target = step.target ?? a.target;
+      // set_value defaults to typing on unsupported providers. A fresh
+      // list can only vouch for direct, plain UI Automation edits here.
+      return target?.controlType === 'Edit' && !a.elementId && !a.activate
+        && (step.action === 'focus' || (a.fallbackType === false && (a.format ?? 'plain') === 'plain'))
+        && (!a.commit || a.commit === 'none');
+    }
+    return step?.action === 'keypress' && !a.thenKeys && !a.holdMs && Array.isArray(a.keys)
+      && a.keys.length === 1 && typeof a.keys[0] === 'string'
+      && /^(?:Tab|Home|End|PageUp|PageDown|(?:Arrow)?(?:Up|Down|Left|Right))$/i.test(a.keys[0]);
+  });
+}
+
 export function extractTargetWindowFromTimeline(timeline, args = {}, options = {}) {
   if (isBrowserOnlyToolArgs(args)) return undefined;
   const steps = Array.isArray(timeline?.steps) ? timeline.steps : null;
@@ -6581,6 +6621,7 @@ export async function apply(ctx, config) {
     },
   });
   ctx.effect(() => () => { idleController.stop(); });
+  let lastWindowList;
   const hasInteractiveHandoffSurface = () => (
     webServerSeen === true ||
     desired.progressOverlayEnabled !== false ||
@@ -6591,11 +6632,20 @@ export async function apply(ctx, config) {
       if (!isWincuTool(exec?.name)) return next();
       activeToolCalls += 1;
       idleController.noteActivity();
+      const phase = exec.agent?.phase;
+      const listing = /^(?:mcp__wincu__)?windows_computer_use_list_windows$/.test(exec.name)
+        && phase?.kind === 'running' && Number.isInteger(phase.turn) && !runtime.usesGuestLoopback?.()
+        ? {sid:exec.agent.session?.id ?? exec.agent.id, turn:phase.turn, connection, at:Date.now(), name:exec.name}
+        : undefined;
+      if (!lastWindowList?.consumer?.has(exec)) lastWindowList = listing;
       try {
         const result = await next();
         try {
           const parsedArgs = parseExecArguments(exec?.arguments);
           taintBridge.recordToolResult(exec, parsedArgs, result);
+          if (listing && listing === lastWindowList && !result?.isError && !exec.signal?.aborted) {
+            listing.windows = listedFormWindows(result);
+          }
           if (dirtyLedger) {
             const sid = exec?.agent?.session?.id ?? exec?.agent?.id ?? '';
             const short = shortWincuName(exec.name);
@@ -6609,6 +6659,7 @@ export async function apply(ctx, config) {
         } catch {}
         return result;
       } finally {
+        if (lastWindowList?.consumer?.has(exec)) lastWindowList = undefined;
         activeToolCalls = Math.max(0, activeToolCalls - 1);
         lastToolFinishedAt = performance.now();
         idleController.noteActivity();
@@ -6621,6 +6672,7 @@ export async function apply(ctx, config) {
     }), { global: true });
     ctx.on?.('session/event', (session, event) => {
       if (event?.type !== 'turn/end') return;
+      if (lastWindowList?.sid === session?.id) lastWindowList = undefined;
       try { taintBridge.onTurnEnd(session?.id, event?.data?.turn); } catch {}
       try { if (session?.id) compactionAnchors.delete(session.id); } catch {}
       try {
@@ -7518,6 +7570,15 @@ export async function apply(ctx, config) {
         }
         return false;
       };
+      if (process.platform === 'win32') registerRoute('/dsh-computer-use-win/api/build-trust', createLazyRouteHandler(async () => {
+        const {createBuildTrust} = await import('./build-trust.mjs');
+        runtime.buildTrust ??= createBuildTrust({
+          available: () => desired.computerUseEnabled && desired.desktopTarget !== 'hyperv' && !runtime.desktopRoutePending?.(),
+          busy: isSignInClearBusy,
+          english: () => !String(getLocale()).startsWith('zh'),
+        });
+        return runtime.buildTrust.handle;
+      }));
       registerRoute(BROWSER_SIGNIN_ROUTE, createLazyRouteHandler(async () => {
         const { createBrowserSignInHandler } = await import('./browser-signin-store.mjs');
         return createBrowserSignInHandler({
@@ -8216,6 +8277,17 @@ export async function apply(ctx, config) {
       const turn = exec?.agent?.phase?.kind === 'running' && Number.isInteger(exec.agent.phase.turn)
         ? exec.agent.phase.turn
         : undefined;
+      const list = lastWindowList;
+      if (list && list.sid === sid && exec.name === list.name.replace(/list_windows$/, 'batch') && isFormNavigationBatch(args)) {
+        // Pre-execute and execute consult the same result. A failed lookup must
+        // not fall through to an older timeline entry for a recycled HWND.
+        list.consumer ??= new WeakSet([exec]);
+        const age = Date.now() - list.at;
+        const win = list.windows?.get(args.nativeWindowHandle);
+        if (list.consumer.has(exec) && list.turn === turn && list.connection === connection && age >= 0 && age < 30000
+            && !runtime.usesGuestLoopback?.() && win && (args.processId == null || args.processId === win.processId)) return win;
+        return {};
+      }
       const tl = (turn !== undefined ? activity.getTurnTimeline(sid, turn) : null)
         ?? activity.getTurnTimeline(sid);
       return extractTargetWindowFromTimeline(tl, args, { stampTrayIcon: policyMod.stampAuthoritativeTrayIconEvidence });
@@ -8397,6 +8469,7 @@ export async function apply(ctx, config) {
         || prevDesired.desktopEngine !== nextSettings.desktopEngine;
       if (chatModeChanged) pinLiveTopLevelSessions();
       desired = nextSettings;
+      if (!desired.computerUseEnabled || desired.desktopTarget === 'hyperv') runtime.buildTrust?.clear();
       desiredJson = json;
       desiredKey = toolSelectionKey(desired);
       settingsChangedAt = Date.now();

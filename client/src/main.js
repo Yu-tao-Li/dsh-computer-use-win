@@ -1766,6 +1766,57 @@ window.__ModuleLoader__.load({
       }
       return {sites,invalid};
     }
+    function BuildFolders({t,disabled,local,onRules}){
+      const [rules,setRules]=React.useState(null);
+      const [recursive,setRecursive]=React.useState(false);
+      const [busy,setBusy]=React.useState('');
+      const [error,setError]=React.useState(false);
+      const mounted=React.useRef(true);
+      React.useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;};},[]);
+      // Reset also covers grants from a previous visit. Keep paths out of the
+      // initial view, and let an explicit list or revoke supersede this probe.
+      React.useEffect(()=>{
+        if(!local){onRules(false);return;}
+        if(rules!==null){onRules(rules.length>0);return;}
+        let current=true;
+        requestJson('/dsh-computer-use-win/api/build-trust',{
+          timeoutMs:5000,headers:{'x-wcu-request':'1','x-wcu-build':'status'}
+        }).then(({ok,data})=>{
+          if(current&&ok&&typeof data?.active==='boolean')onRules(data.active);
+        }).catch(()=>{});
+        return ()=>{current=false;};
+      },[local,rules,onRules]);
+      const list=rules??[];
+      const run=async op=>{
+        if(busy)return;
+        const pick=op==='pick'||op==='tree';
+        setBusy(pick?'pick':op?'revoke':'load');setError(false);
+        try{
+          const {ok,data}=await requestJson('/dsh-computer-use-win/api/build-trust',{
+            method:op?'POST':'GET',timeoutMs:pick?125000:5000,
+            headers:{'x-wcu-request':'1',...(op?{'x-wcu-build':op}:{})}
+          });
+          if(!mounted.current)return;
+          if(ok&&Array.isArray(data?.rules))setRules(data.rules);
+          else setError(data?.error==='BUSY'?'buildBusy':data?.error==='ELEVATED'?'buildElevated':pick?'buildFailed':'buildRefreshFailed');
+        }catch{setError('buildRefreshFailed');}
+        finally{setBusy('');}
+      };
+      return h('details',{className:'wcu-detail','data-wincu-build-folders':true,onToggle:e=>{if(e.currentTarget.open)void run();}},
+        h('summary',null,t('buildFolders')),
+        h('div',{className:'wcu-notice'},
+          h('p',null,t(local?'buildFoldersHint':'buildLocalOnly')),
+          local&&h('p',null,t('buildRisk')),
+          ...list.map(rule=>h('div',{className:'wcu-address',key:rule.id},
+            h('span',{style:{overflowWrap:'anywhere',minWidth:0,flex:'1 1 12em'}},
+              h('bdi',{dir:'ltr',style:{color:'var(--wcu-fg)'}},rule.root),' ',
+              h('span',{style:{whiteSpace:'nowrap'}},'(',t(rule.recursive?'buildRecursive':'buildOnly'),')')),
+            h('button',{type:'button',className:'wcu-small',disabled:!!busy,'aria-label':t('buildRevoke')+' '+rule.root,onClick:()=>run(rule.id)},t('buildRevoke')))),
+          h('div',{className:'wcu-address'},
+            h('label',{style:{display:'inline-flex',alignItems:'center',gap:4}},h('input',{type:'checkbox',disabled:!!busy||disabled,checked:recursive,onChange:e=>setRecursive(e.target.checked)}),t('buildRecursive')),
+            h('button',{type:'button',className:'wcu-small',disabled:!!busy||disabled||list.length>=8,onClick:()=>run(recursive?'tree':'pick')},t('buildChoose'))),
+          h('span',{role:'status'},error?t(error):busy==='pick'?t('buildWaiting'):list.length>=8?t('buildLimit'):'')));
+    }
     // Copyable PowerShell steps. When Hugging Face cannot be reached, the last
     // part prepares the models through a mirror into the folder the plugin
     // uses by itself; the worker checks each file's SHA-256 before loading it.
@@ -6105,13 +6156,16 @@ window.__ModuleLoader__.load({
       // compares the stored values with the defaults. The three tokens only
       // trigger a preview or a resume, so they are left alone.
       const [confirmReset,setConfirmReset]=React.useState(false);
+      const [buildReset,setBuildReset]=React.useState(0);
+      const [hasBuildFolders,setHasBuildFolders]=React.useState(false);
       const layeredKeys=userKeys?.();
       const changedKeys=(layeredKeys??Object.keys(defaults).filter(key=>Object.hasOwn(state.value,key)&&!equal(state.value[key],defaults[key]))).filter(key=>!RESET_SKIP.includes(key));
+      const canReset=changedKeys.length>0||hasBuildFolders;
       const hostReset=React.useRef(resetSettings);hostReset.current=resetSettings;
       const restoreDefaults=async()=>{
         setConfirmReset(false);
         const keys=changedKeys.slice(),q=queue.current;
-        if(!keys.length||!hostReset.current)return;
+        if(!canReset||(keys.length&&!hostReset.current))return;
         const resetAuto=keys.includes('updateCheck')||keys.includes('autoUpdate');
         if(resetAuto){bumpAutoUpdateTx(1);autoUpdateGuideSeq++;updateStore.set({autoUpdateGuide:'idle',autoUpdateError:null});}
         clearTimeout(q.timer);q.timer=0;q.patch={};q.note=undefined;
@@ -6120,7 +6174,13 @@ window.__ModuleLoader__.load({
           await q.chain.catch(()=>{});
           setPending({});setTyped({});setHeld({});setRecording(false);
           showStatus({tone:'saving',text:t('saving')});
-          await hostReset.current(keys);
+          const clear=await requestJson('/dsh-computer-use-win/api/build-trust',{
+            method:'POST',timeoutMs:5000,headers:{'x-wcu-request':'1','x-wcu-build':'clear'}
+          });
+          if(!clear.ok&&(hasBuildFolders||clear.status!==404))throw Error(t('buildRefreshFailed'));
+          setHasBuildFolders(false);
+          setBuildReset(n=>n+1);
+          if(keys.length)await hostReset.current(keys);
           showStatus({tone:'success',text:t('resetDone')},3000);
         }catch(error){
           fail(t('failed')+': '+String(error?.message||error));
@@ -6644,6 +6704,7 @@ window.__ModuleLoader__.load({
       const visionResult=vision.phase==='done'?visionLines(vision.result):null;
       const browserResult=browserCheck.phase==='done'?browserLines(browserCheck.result):null;
       const visionInVm=view.desktopTarget==='hyperv';
+      const buildLocal=view.computerUseEnabled&&!visionInVm;
       const onPluginPage=idPrefix==='wincu-plugin';
       // #112: the extension serves the local browser lane only (bridgeConfig).
       const extensionBlocked=view.desktopTarget==='hyperv'?'extensionInVm':null;
@@ -7478,16 +7539,17 @@ window.__ModuleLoader__.load({
                   :vision.phase==='failed'?h('span',{role:'status','data-tone':'error','data-wincu-vision-result':'failed'},t('visionCheckFailed'))
                   :visionResult&&visionResult.every(line=>line.tone==='success')?h('span',{role:'status','data-tone':'success','data-wincu-vision-result':'ready'},t('visionReady')):null,
               visionResult&&!visionInVm&&h('ul',{className:'wcu-check','data-wincu-vision-lines':true},...visionResult.map((line,i)=>h('li',{key:i,'data-check':line.tone,title:line.title||undefined},line.text)))),
-            h(VisionSetup,{t})))),
+            h(VisionSetup,{t})),
+          h(BuildFolders,{key:buildReset+'-'+buildLocal,t,disabled:desktopDisabled||visionInVm,local:buildLocal,onRules:setHasBuildFolders}))),
         // Standalone opt-in card at the bottom for configuring other AI clients.
         h(OtherHarnessesSetup,{t,narrow,idPrefix}),
         // 7. Restore defaults, at the bottom right; it asks once before it clears.
         h('div',{className:'wcu-reset-row','data-wincu-reset-row':true,...(confirmReset?inlineConfirmContainerProps(()=>setConfirmReset(false)):{})},
           confirmReset?[
-            h('span',{key:'question'},t('resetConfirm')),
+            h('span',{key:'question'},t(hasBuildFolders?'buildResetConfirm':'resetConfirm')),
             h('button',{key:'yes',type:'button','data-wincu-reset-confirm':true,disabled:!writable,onClick:()=>{void restoreDefaults();}},t('resetConfirmYes')),
             h('button',{key:'no',type:'button','data-wincu-reset-cancel':true,autoFocus:true,onClick:()=>setConfirmReset(false)},t('resetCancel'))]
-          :h('button',{type:'button','data-wincu-reset':true,disabled:!writable||!changedKeys.length,title:t(changedKeys.length?'resetDefaultsTitle':'resetNothing'),onClick:()=>setConfirmReset(true)},t('resetDefaults'))),
+          :h('button',{type:'button','data-wincu-reset':true,disabled:!writable||!canReset,title:t(canReset?'resetDefaultsTitle':'resetNothing'),onClick:()=>setConfirmReset(true)},t('resetDefaults'))),
         status&&h('div',{className:'wcu-toast',role:'status','aria-live':'polite','data-tone':status.tone==='saving'?undefined:status.tone,'data-leaving':status.leaving?'true':undefined,'data-wincu-status':status.tone,onClick:()=>{if(status.tone!=='saving')showStatus(null);}},
           status.tone==='saving'&&h('span',{className:'wcu-spinner','aria-hidden':true}),h('span',null,status.text)),
         globalPaletteHostCount===0&&h(QuickCommandPalette,{t,onToast:showStatus,onLaunchWorkflow:wf=>setPaletteRunWf(wf),recording}),

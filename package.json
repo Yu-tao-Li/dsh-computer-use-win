@@ -22,6 +22,7 @@
     "mcp/browser-bidi-dom.mjs",
     "mcp/browser-bidi.mjs",
     "mcp/browser-check.mjs",
+    "mcp/build-trust.mjs",
     "mcp/browser-detection.mjs",
     "mcp/browser-diagnostics.mjs",
     "mcp/browser-errors.mjs",

@@ -190,6 +190,21 @@ $owner.isOffscreen=$true
 $nodes=0
 $gecko=Convert-Tree -Element $script:Root -Path active -Depth 0 -MaxDepth 3 -Count ([ref]$nodes) -MaxNodes 10 -Traversal $traversal -Owner $owner
 Assert-Equal $gecko.children.Count 0 'Do not recover controls from a hidden window'
+# A WinUI provider can expose an unmapped ControlType on a container.
+# The typed control underneath must still be found by name or automation id.
+foreach ($query in @('Back','navPrevious')) {
+  Reset-Fixture
+  $bar=New-Object Fixture.Automation.AutomationElement 2
+  $bar.Cached.ClassName='ApplicationBar'
+  $bar.Cached.ControlType=$null
+  $button=New-Object Fixture.Automation.AutomationElement 3
+  $button.Cached.Name='Back'
+  $button.Cached.AutomationId='navPrevious'
+  $bar.Add($button); $script:Root.Add($bar)
+  $result=Get-TreeResult active_window 4 100 ([pscustomobject]@{}) -FindSpec @{query=$query; controlType='Button'; maxResults=5}
+  Assert-Equal $result.findHits.Count 1 "Find below an untyped WinUI bar by $query"
+  Assert-Equal $result.findHits[0].automationId 'navPrevious' 'Only return the named button'
+}
 Reset-Fixture
 $script:Root.Add((New-Object Fixture.Automation.AutomationElement 2))
 [Fixture.Automation.AutomationElement]::DelayMs=150
