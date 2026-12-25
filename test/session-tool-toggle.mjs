@@ -179,6 +179,43 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     const commandRuntime = ctx.get('commands');
     const agents = ctx.get('agents');
     const webServer = ctx.get('webServer');
+    let sessionToolsPostBodyDone = 0;
+    let wincuSlashEnqueued = 0;
+    const origWebRegister = webServer.register.bind(webServer);
+    webServer.register = (route) => {
+      if (route?.path === '/dsh-computer-use-win/api/session-tools' && typeof route.handler === 'function') {
+        const origHandler = route.handler;
+        return origWebRegister({
+          ...route,
+          handler: (req, res, ...rest) => {
+            if (String(req?.method || '').toUpperCase() === 'POST' && typeof req?.[Symbol.asyncIterator] === 'function') {
+              const origIter = req[Symbol.asyncIterator].bind(req);
+              req[Symbol.asyncIterator] = async function* () {
+                yield* origIter();
+                sessionToolsPostBodyDone += 1;
+              };
+            }
+            return origHandler(req, res, ...rest);
+          },
+        });
+      }
+      return origWebRegister(route);
+    };
+    const origCommandRegister = commandRuntime.register.bind(commandRuntime);
+    commandRuntime.register = (cmd) => {
+      if (cmd?.name === 'wincu' && typeof cmd.handler === 'function') {
+        const origHandler = cmd.handler;
+        return origCommandRegister({
+          ...cmd,
+          handler: (...args) => {
+            const out = origHandler(...args);
+            wincuSlashEnqueued += 1;
+            return out;
+          },
+        });
+      }
+      return origCommandRegister(cmd);
+    };
 
     // Synthetic mcp:wincu section simulating DSH 0.2.x MCP instructions registration
     const { buildServerInstructions } = await import(pathToFileURL(path.join(pluginRoot, 'mcp/settings.mjs')));
@@ -325,6 +362,8 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       agents,
       webServer,
       baseUrl: `http://127.0.0.1:${webServer.port}`,
+      sessionToolsPostBodyDone: () => sessionToolsPostBodyDone,
+      wincuSlashEnqueued: () => wincuSlashEnqueued,
       makeAgent,
       executeTool,
       dispose,
@@ -1162,21 +1201,35 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     assert.equal(eventsOf(fastSess).filter(e => e.type === 'command/run' && e.data?.name === 'wincu').length, 1, 'Fast /wincu toggle appends only 1 command/run');
     assert.equal(eventsOf(fastSess).some(e => String(e.data?.commandId || '').startsWith('wcu-http-')), false, 'Fast /wincu toggle must not append reconciliation wcu-http-* event');
 
+    const yieldToMicrotasks = () => new Promise(r => setImmediate(r));
+
     // 15a: 2-way race: slow POST #1 (F, F) + concurrent /wincu toggle -> (T, T)
     const origMix2Append = mix2Sess.append.bind(mix2Sess);
+    let mix2Post1Entered = false;
+    let releaseMix2Post1;
+    const mix2Post1Gate = new Promise(r => { releaseMix2Post1 = r; });
     mix2Sess.append = async (type, data) => {
-      if (type === 'command/run' && String(data?.commandId || '').startsWith('wcu-http-')) {
-        await new Promise(r => setTimeout(r, 60));
+      if (type === 'command/run' && String(data?.commandId || '').startsWith('wcu-http-') && !mix2Post1Entered) {
+        mix2Post1Entered = true;
+        await mix2Post1Gate;
       }
       return origMix2Append(type, data);
     };
-    const mix2Post = fetch(`${advHost.baseUrl}/dsh-computer-use-win/api/session-tools`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
-      body: JSON.stringify({ sessionId: mix2Sess.id, computerUse: false, browser: false }),
-    });
-    await new Promise(r => setTimeout(r, 15));
-    const mix2CmdPromise = executeCommand(advHost.commandRuntime, mix2Agent, '/wincu toggle');
+    let mix2Post, mix2CmdPromise;
+    try {
+      mix2Post = fetch(`${advHost.baseUrl}/dsh-computer-use-win/api/session-tools`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+        body: JSON.stringify({ sessionId: mix2Sess.id, computerUse: false, browser: false }),
+      });
+      await until(() => mix2Post1Entered, 5000, '15a POST #1 entered append');
+      const slashBefore15a = advHost.wincuSlashEnqueued();
+      mix2CmdPromise = executeCommand(advHost.commandRuntime, mix2Agent, '/wincu toggle');
+      await until(() => advHost.wincuSlashEnqueued() > slashBefore15a, 5000, '15a /wincu toggle enqueued');
+    } finally {
+      releaseMix2Post1();
+      mix2Sess.append = origMix2Append;
+    }
     const [mix2PostRes, mix2CmdRes] = await Promise.all([mix2Post, mix2CmdPromise]);
     assert.equal(mix2PostRes.status, 200);
     const mix2PostBody = await mix2PostRes.json();
@@ -1194,26 +1247,38 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     // 15b: 3-way race: slow POST #1 (F) + POST #2 (browser: false -> F,F matching open /wincu toggle!) + /wincu toggle
     const origMix3Append = mix3Sess.append.bind(mix3Sess);
     let mix3HttpAppends = 0;
+    let releaseMix3Post1;
+    const mix3Post1Gate = new Promise(r => { releaseMix3Post1 = r; });
     mix3Sess.append = async (type, data) => {
       if (type === 'command/run' && String(data?.commandId || '').startsWith('wcu-http-')) {
         mix3HttpAppends += 1;
-        if (mix3HttpAppends === 1) await new Promise(r => setTimeout(r, 80));
+        if (mix3HttpAppends === 1) await mix3Post1Gate;
       }
       return origMix3Append(type, data);
     };
-    const mix3Post1 = fetch(`${advHost.baseUrl}/dsh-computer-use-win/api/session-tools`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
-      body: JSON.stringify({ sessionId: mix3Sess.id, computerUse: false }),
-    });
-    await new Promise(r => setTimeout(r, 10));
-    const mix3Post2 = fetch(`${advHost.baseUrl}/dsh-computer-use-win/api/session-tools`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
-      body: JSON.stringify({ sessionId: mix3Sess.id, browser: false }),
-    });
-    await new Promise(r => setTimeout(r, 10));
-    const mix3CmdPromise = executeCommand(advHost.commandRuntime, mix3Agent, '/wincu toggle');
+    let mix3Post1, mix3Post2, mix3CmdPromise;
+    try {
+      mix3Post1 = fetch(`${advHost.baseUrl}/dsh-computer-use-win/api/session-tools`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+        body: JSON.stringify({ sessionId: mix3Sess.id, computerUse: false }),
+      });
+      await until(() => mix3HttpAppends >= 1, 5000, '15b POST #1 entered append');
+      const postBodiesBefore15b = advHost.sessionToolsPostBodyDone();
+      mix3Post2 = fetch(`${advHost.baseUrl}/dsh-computer-use-win/api/session-tools`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+        body: JSON.stringify({ sessionId: mix3Sess.id, browser: false }),
+      });
+      await until(() => advHost.sessionToolsPostBodyDone() > postBodiesBefore15b, 5000, '15b POST #2 body received');
+      await yieldToMicrotasks();
+      const slashBefore15b = advHost.wincuSlashEnqueued();
+      mix3CmdPromise = executeCommand(advHost.commandRuntime, mix3Agent, '/wincu toggle');
+      await until(() => advHost.wincuSlashEnqueued() > slashBefore15b, 5000, '15b /wincu toggle enqueued');
+    } finally {
+      releaseMix3Post1();
+      mix3Sess.append = origMix3Append;
+    }
     const [mix3P1Res, mix3P2Res, mix3CmdRes] = await Promise.all([mix3Post1, mix3Post2, mix3CmdPromise]);
     assert.equal(mix3P1Res.status, 200);
     assert.equal(mix3P2Res.status, 200);
@@ -1233,26 +1298,38 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     // 15c: 3-way partial race: POST #1 (cu:false) + /wincu desktop toggle + POST #2 (browser:false)
     const origMix3bAppend = mix3bSess.append.bind(mix3bSess);
     let mix3bHttpAppends = 0;
+    let releaseMix3bPost1;
+    const mix3bPost1Gate = new Promise(r => { releaseMix3bPost1 = r; });
     mix3bSess.append = async (type, data) => {
       if (type === 'command/run' && String(data?.commandId || '').startsWith('wcu-http-')) {
         mix3bHttpAppends += 1;
-        if (mix3bHttpAppends === 1) await new Promise(r => setTimeout(r, 80));
+        if (mix3bHttpAppends === 1) await mix3bPost1Gate;
       }
       return origMix3bAppend(type, data);
     };
-    const m3bP1 = fetch(`${advHost.baseUrl}/dsh-computer-use-win/api/session-tools`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
-      body: JSON.stringify({ sessionId: mix3bSess.id, computerUse: false }),
-    });
-    await new Promise(r => setTimeout(r, 10));
-    const m3bCmd = executeCommand(advHost.commandRuntime, mix3bAgent, '/wincu desktop toggle');
-    await new Promise(r => setTimeout(r, 10));
-    const m3bP2 = fetch(`${advHost.baseUrl}/dsh-computer-use-win/api/session-tools`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
-      body: JSON.stringify({ sessionId: mix3bSess.id, browser: false }),
-    });
+    let m3bP1, m3bCmd, m3bP2;
+    try {
+      m3bP1 = fetch(`${advHost.baseUrl}/dsh-computer-use-win/api/session-tools`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+        body: JSON.stringify({ sessionId: mix3bSess.id, computerUse: false }),
+      });
+      await until(() => mix3bHttpAppends >= 1, 5000, '15c POST #1 entered append');
+      const slashBefore15c = advHost.wincuSlashEnqueued();
+      m3bCmd = executeCommand(advHost.commandRuntime, mix3bAgent, '/wincu desktop toggle');
+      await until(() => advHost.wincuSlashEnqueued() > slashBefore15c, 5000, '15c /wincu desktop toggle enqueued');
+      const postBodiesBefore15c = advHost.sessionToolsPostBodyDone();
+      m3bP2 = fetch(`${advHost.baseUrl}/dsh-computer-use-win/api/session-tools`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+        body: JSON.stringify({ sessionId: mix3bSess.id, browser: false }),
+      });
+      await until(() => advHost.sessionToolsPostBodyDone() > postBodiesBefore15c, 5000, '15c POST #2 body received');
+      await yieldToMicrotasks();
+    } finally {
+      releaseMix3bPost1();
+      mix3bSess.append = origMix3bAppend;
+    }
     const [m3bP1Res, m3bCmdRes, m3bP2Res] = await Promise.all([m3bP1, m3bCmd, m3bP2]);
     assert.equal(m3bP1Res.status, 200);
     assert.equal(m3bP2Res.status, 200);

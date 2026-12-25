@@ -177,14 +177,28 @@ try {
   const controlDir=path.join(root,controlRoot),liveSettings=await readFile(liveFile,'utf8');
   const hostFiles=['settings.json','host-ports.json','activity.json','.pipe-owner'];
   for(const name of hostFiles)assert.ok((await readdir(controlDir)).includes(name),name+' exists before the cleanup');
-  await rm(controlDir,{recursive:true,force:true});
-  const deletedAt=Date.now();
+  // Recursive rm() on a live control folder can race with DSH's 2 s
+  // restoreControlFiles() or the MCP server's restoreState() recreating a
+  // file before rmdir(), failing with ENOTEMPTY. Retry boundedly so the
+  // next attempt completes cleanly inside the quiet window.
+  const removeControlDirForCleanup=async()=>{
+    for(let attempt=0;;attempt++){
+      try{
+        await rm(controlDir,{recursive:true,force:true,maxRetries:5,retryDelay:50});
+        return Date.now();
+      }catch(error){
+        if(!['ENOTEMPTY','EBUSY','EPERM','EACCES'].includes(error?.code)||attempt>=6)throw error;
+        await new Promise(resolve=>setTimeout(resolve,40));
+      }
+    }
+  };
+  const deletedAt=await removeControlDirForCleanup();
   await until(async()=>{try{const present=await readdir(controlDir);return hostFiles.every(name=>present.includes(name));}catch{return false;}});
   const restoredMs=Date.now()-deletedAt;
   assert.ok(restoredMs<5000,'control files are back within 5 s, took '+restoredMs+' ms');
   assert.equal(await readFile(liveFile,'utf8'),liveSettings,'the live settings are written again unchanged');
   assert.ok(Array.isArray(JSON.parse(await readFile(path.join(controlDir,'host-ports.json'),'utf8')).ports));
-  await rm(controlDir,{recursive:true,force:true});
+  await removeControlDirForCleanup();
   await settings.update(entry.options.id,{cursorIndicatorEnabled:true});
   await until(async()=>{try{return JSON.parse(await readFile(liveFile,'utf8')).cursorIndicatorEnabled===true;}catch{return false;}});
   await settings.update(entry.options.id,{cursorIndicatorEnabled:false});
