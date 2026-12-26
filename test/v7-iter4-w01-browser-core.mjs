@@ -565,8 +565,9 @@ await test('3a. I4-R2: normal outline() skips COLLECT_SOM_CONTROLS_CDP & collect
   // Zero collectViewportIds / DOM.describeNode calls on small page within maxBytes!
   assert.equal(evalExprs.some(e => e.includes('Phase 2: regular viewport elements')), false, 'Small page within maxBytes must skip COLLECT_VIEWPORT_ELEMENTS_CDP');
   assert.equal(describeNodeCalls, 0, 'Small page within maxBytes must issue 0 DOM.describeNode calls');
-  // Single pass: only 1 Runtime.evaluate for page meta + hints (no duplicate scanOutlineDomHints!)
+  // Single pass: only 1 Runtime.evaluate for page meta + hints (no duplicate scanOutlineDomHints, no fallback meta eval!)
   assert.equal(evalExprs.filter(e => e.includes('scanOutlineDomHints')).length, 1, 'outline() must run scanOutlineDomHints at most once');
+  assert.equal(evalExprs.filter(e => e.includes('document.contentType')).length, 1, 'Happy-path outline() must not run fallback metadata Runtime.evaluate');
 
   // Now test over-budget page: collectViewportIds MUST run when bytes > maxBytes
   evalExprs.length = 0;
@@ -719,10 +720,12 @@ await test('3c. R1 P2-5b: DSH.outlinePageMeta fast path negotiated via pageOpsLe
   const makeExtTab = ({ pageOpsLevel, failOutlineMeta = false }) => {
     const lane = new BrowserLane({ env: { ...process.env } });
     const calls = [];
+    const evalExprs = [];
     const cdp = {
       closed: false,
       send: async (method, params) => {
         calls.push(method);
+        if (method === 'Runtime.evaluate') evalExprs.push(String(params?.expression ?? ''));
         if (method === 'Page.getFrameTree') {
           return { frameTree: { frame: { id: 'f1', url: 'https://ext.example/app' }, childFrames: [] } };
         }
@@ -772,7 +775,7 @@ await test('3c. R1 P2-5b: DSH.outlinePageMeta fast path negotiated via pageOpsLe
       reverseNodes: new Map(),
       nodeSeq: 0,
     };
-    return { lane, tab, calls };
+    return { lane, tab, calls, evalExprs };
   };
 
   // Level 3: uses DSH.outlinePageMeta fast path
@@ -795,11 +798,231 @@ await test('3c. R1 P2-5b: DSH.outlinePageMeta fast path negotiated via pageOpsLe
 
   // Level 3 rejection: cleanly falls back without error
   {
-    const { lane, tab, calls } = makeExtTab({ pageOpsLevel: 3, failOutlineMeta: true });
+    const { lane, tab, calls, evalExprs } = makeExtTab({ pageOpsLevel: 3, failOutlineMeta: true });
     const out = await lane.outline(tab, 200, {});
     assert.ok(calls.includes('DSH.outlinePageMeta'));
+    assert.equal(evalExprs.some(e => e !== 'location.href'), false, `Extension fallback must not execute non-static Runtime.evaluate: ${JSON.stringify(evalExprs)}`);
     assert.ok(out.lines.some(l => l.text.includes('Save')), 'Rejected DSH.outlinePageMeta must degrade cleanly');
   }
+
+  // Extension direct PDF: recovers application/pdf from main-frame CDP documentMimeType without dynamic Runtime.evaluate
+  for (const failOutlineMeta of [false, true]) {
+    const { lane, tab, evalExprs } = makeExtTab({ pageOpsLevel: 3, failOutlineMeta });
+    tab.documentMimeType = 'application/pdf';
+    const out = await lane.outline(tab, 200, {});
+    assert.equal(evalExprs.some(e => e !== 'location.href'), false, `Extension PDF tab (failOutlineMeta=${failOutlineMeta}) must not execute dynamic Runtime.evaluate: ${JSON.stringify(evalExprs)}`);
+    assert.equal(out.isPdf, true, `Extension PDF tab (failOutlineMeta=${failOutlineMeta}) must report isPdf: true`);
+    assert.equal(out.contentType, 'application/pdf', `Extension PDF tab (failOutlineMeta=${failOutlineMeta}) must report contentType: application/pdf`);
+  }
+});
+
+await test('3d. P2 attachSession concurrent nav guard, active releaseExtensionTab MIME cleanup, and clean post-detach re-attach outline', async () => {
+  const lane = new BrowserLane({ env: { ...process.env, WCU_INDICATOR: '0', NODE_ENV: 'test' } });
+  const url = 'https://example.com/app';
+  let resolvePageEnable;
+  let treeFrame = { id: 'x', loaderId: 'before', url, mimeType: 'application/pdf' };
+  let attachCount = 0;
+  const browser = {
+    key: 'ext-p2',
+    source: 'extension',
+    extCaps: { pageOpsLevel: 3 },
+    cdp: {
+      closed: false,
+      send: async (method) => {
+        if (method === 'Target.attachToTarget') {
+          attachCount++;
+          return { sessionId: `sid-${attachCount}` };
+        }
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: treeFrame } };
+        if (method === 'Page.enable') return new Promise(resolve => { resolvePageEnable = resolve; });
+        if (method === 'DSH.outlinePageMeta') return { result: { value: { href: url } } };
+        if (method === 'Page.getLayoutMetrics') return { cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 400, clientHeight: 300 } };
+        return {};
+      },
+    },
+  };
+  const tab = lane.tabFor(browser, { targetId: 'x', title: 'PDF', url, documentVersion: 1 });
+  lane.frames.readAX = async () => ({ nodes: [] });
+  lane.showsIndicator = () => false;
+
+  // 1) Page.getFrameTree resolves with stale PDF while Page.enable is still pending, then Page.frameNavigated advances to HTML
+  const attachJob = lane.session(tab);
+  await new Promise(resolve => setImmediate(resolve));
+  lane.onEvent(browser, {
+    sessionId: 'sid-1',
+    method: 'Page.frameNavigated',
+    params: { frame: { id: 'x', loaderId: 'after', url, mimeType: 'text/html' } },
+  });
+  assert.equal(tab.document, 'after');
+  assert.equal(tab.documentMimeType, 'text/html');
+  assert.equal(tab.navSeq, 1);
+
+  resolvePageEnable({});
+  await attachJob;
+  assert.equal(tab.document, 'after', 'Stale attach frameTree must not overwrite newer navigated document');
+  assert.equal(tab.documentMimeType, 'text/html', 'Stale attach PDF frameTree must not overwrite newer HTML documentMimeType');
+
+  const htmlOut = await lane.outline(tab, 200, {});
+  assert.equal(htmlOut.isPdf, undefined, 'Extension tab navigated to HTML during attach must not falsely report isPdf');
+  assert.equal(htmlOut.contentType, 'text/html');
+  assert.equal(tab.contentType, 'text/html');
+
+  // 2) Active releaseExtensionTab detaches before Target.detachedFromTarget arrives -> MUST proactively clear both MIME fields
+  await lane.releaseExtensionTab(tab);
+  assert.equal(tab.sessionId, null);
+  assert.equal(tab.documentMimeType, null, 'releaseExtensionTab must proactively clear tab.documentMimeType');
+  assert.equal(tab.contentType, null, 'releaseExtensionTab must proactively clear tab.contentType');
+
+  // 3) First outline() on a detached tab re-attaches cleanly (no false document/session mismatch) and picks up new PDF MIME
+  treeFrame = { id: 'x', loaderId: 'pdf-doc', url, mimeType: 'application/pdf' };
+  const origSend = browser.cdp.send;
+  browser.cdp.send = async (method, ...rest) => {
+    if (method === 'Page.enable') return {};
+    return origSend(method, ...rest);
+  };
+  const pdfOut = await lane.outline(tab, 200, {});
+  assert.equal(attachCount, 2);
+  assert.equal(tab.documentMimeType, 'application/pdf');
+  assert.equal(pdfOut.isPdf, true);
+  assert.equal(pdfOut.contentType, 'application/pdf');
+
+  // 4) Detached session mid-outline MUST reject with BROWSER_DISCONNECTED without re-attaching via this.send or finally release
+  const detLane = new BrowserLane({ env: { ...process.env, WCU_INDICATOR: '0', NODE_ENV: 'test' } });
+  let detAttachCalls = 0;
+  let fallbackCalls = 0;
+  let releaseCalls = 0;
+  let detTab;
+  const detCdp = {
+    closed: false,
+    send: async (method, params) => {
+      if (method === 'Target.attachToTarget') { detAttachCalls++; return { sessionId: 'reattach-forbidden' }; }
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'root', url: 'https://det.example/' }, childFrames: [] } };
+      if (method === 'Accessibility.getFullAXTree') {
+        return { nodes: [{ nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Det' }, backendDOMNodeId: 1 }] };
+      }
+      if (method === 'Page.getLayoutMetrics') return { cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 } };
+      if (method === 'Runtime.evaluate') {
+        const expr = String(params?.expression ?? '');
+        if (expr.includes('metaJson')) {
+          // Simulate session detach right as primary meta fails
+          detLane.onEvent(detTab.browser, { method: 'Target.detachedFromTarget', params: { sessionId: 'sess-det' } });
+          throw new Error('primary meta dropped');
+        }
+        fallbackCalls++;
+        return { result: { value: { href: 'https://det.example/', contentType: 'application/pdf', isPdf: true } } };
+      }
+      if (method === 'Runtime.releaseObject') { releaseCalls++; return {}; }
+      if (method === 'Target.getTargets') return { targetInfos: [] };
+      return {};
+    },
+  };
+  const detBrowser = { key: 'det-b', source: 'agent', cdp: detCdp };
+  detTab = detLane.tabFor(detBrowser, { targetId: 'det-t', title: 'Det', url: 'https://det.example/' });
+  detTab.sessionId = 'sess-det';
+  detTab.document = 'doc-det';
+  detLane.setBrowserSession(detBrowser, 'sess-det', detTab);
+
+  await assert.rejects(
+    () => detLane.outline(detTab, 200, {}),
+    err => err?.code === 'BROWSER_DISCONNECTED',
+    'Mid-outline detach must reject with BROWSER_DISCONNECTED',
+  );
+  assert.equal(detAttachCalls, 0, 'Mid-outline detach must NEVER re-attach via this.send');
+  assert.equal(fallbackCalls, 0, 'Mid-outline detach must NEVER dispatch fallback Runtime.evaluate');
+  assert.equal(releaseCalls, 0, 'Detached session must NEVER send Runtime.releaseObject via re-attach');
+
+  // 5) Same-session navigation after metaRootObjId acquisition MUST reject with BROWSER_VIEWPORT_CHANGED and STILL release objectId in finally
+  const navLane = new BrowserLane({ env: { ...process.env, WCU_INDICATOR: '0', NODE_ENV: 'test' } });
+  let navReleaseCalls = 0;
+  let navFallbackCalls = 0;
+  let navTab;
+  const navCdp = {
+    closed: false,
+    send: async (method, params) => {
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'root', url: 'https://nav.example/a' }, childFrames: [] } };
+      if (method === 'Accessibility.getFullAXTree') {
+        return { nodes: [{ nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'A' }, backendDOMNodeId: 1 }] };
+      }
+      if (method === 'Page.getLayoutMetrics') return { cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 } };
+      if (method === 'Runtime.evaluate') {
+        const expr = String(params?.expression ?? '');
+        if (expr.includes('metaJson')) return { result: { objectId: 'raw-meta-root-1' } };
+        navFallbackCalls++;
+        return { result: { value: { href: 'https://nav.example/a', contentType: 'application/pdf', isPdf: true } } };
+      }
+      if (method === 'Runtime.getProperties') {
+        navLane.onEvent(navTab.browser, {
+          sessionId: 'sess-nav',
+          method: 'Page.frameNavigated',
+          params: { frame: { id: 'root', loaderId: 'doc-b', url: 'https://nav.example/b', mimeType: 'text/html' } },
+        });
+        throw new Error('context destroyed during getProperties');
+      }
+      if (method === 'Runtime.releaseObject') { navReleaseCalls++; return {}; }
+      if (method === 'Target.getTargets') return { targetInfos: [] };
+      return {};
+    },
+  };
+  const navBrowser = { key: 'nav-b', source: 'agent', cdp: navCdp };
+  navTab = navLane.tabFor(navBrowser, { targetId: 'nav-t', title: 'A', url: 'https://nav.example/a' });
+  navTab.sessionId = 'sess-nav';
+  navTab.document = 'doc-a';
+  navLane.setBrowserSession(navBrowser, 'sess-nav', navTab);
+
+  await assert.rejects(
+    () => navLane.outline(navTab, 200, {}),
+    err => err?.code === 'BROWSER_VIEWPORT_CHANGED',
+    'Same-session navigation during getProperties must reject with BROWSER_VIEWPORT_CHANGED',
+  );
+  assert.equal(navFallbackCalls, 0, 'Navigated tab must skip fallback after getProperties failure');
+  assert.equal(navReleaseCalls, 1, 'Same-session rejection must still release acquired metaRootObjId in finally');
+
+  // 6) Detach between the two Runtime.releaseObject awaits in releaseMetaObjects() must re-check session per object and NEVER re-attach
+  const clnLane = new BrowserLane({ env: { ...process.env, WCU_INDICATOR: '0', NODE_ENV: 'test' } });
+  let clnAttached = 0;
+  const clnReleased = [];
+  const clnUrl = 'https://cln.example/app';
+  const clnBrowser = {
+    key: 'cln-b',
+    source: 'configured',
+    cdp: {
+      closed: false,
+      send: async (method, params, sessionId) => {
+        if (method === 'Target.attachToTarget') return { sessionId: `sid-${++clnAttached}` };
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'x', loaderId: 'doc-cln', url: clnUrl, mimeType: 'application/pdf' } } };
+        if (method === 'Runtime.evaluate' && String(params?.expression ?? '').includes('metaJson')) return { result: { objectId: 'root' } };
+        if (method === 'Runtime.getProperties' && params?.objectId === 'root') {
+          return {
+            result: [
+              { name: 'metaJson', value: { value: JSON.stringify({ href: clnUrl, isPdf: true, contentType: 'application/pdf' }) } },
+              { name: 'items', value: { objectId: 'items' } },
+            ],
+          };
+        }
+        if (method === 'Runtime.releaseObject') {
+          clnReleased.push([params?.objectId, sessionId]);
+          if (clnReleased.length === 1) {
+            clnLane.onEvent(clnBrowser, { method: 'Target.detachedFromTarget', params: { sessionId } });
+          }
+          return {};
+        }
+        if (method === 'Page.getLayoutMetrics') return { cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 400, clientHeight: 300 } };
+        return {};
+      },
+    },
+  };
+  const clnTab = clnLane.tabFor(clnBrowser, { targetId: 'cln-t', title: 'PDF', url: clnUrl, documentVersion: 1 });
+  clnLane.frames.readAX = async () => ({ nodes: [] });
+  clnLane.showsIndicator = () => false;
+  await clnLane.session(clnTab);
+  await assert.rejects(
+    () => clnLane.outline(clnTab, 200, {}),
+    err => err?.code === 'BROWSER_DISCONNECTED',
+    'Detach between releaseMetaObjects awaits must reject with BROWSER_DISCONNECTED',
+  );
+  assert.equal(clnAttached, 1, 'Detach during releaseMetaObjects must NEVER re-attach a second session');
+  assert.deepEqual(clnReleased, [['items', 'sid-1']], 'Second releaseObject must be skipped once session detached');
+  assert.equal(clnTab.sessionId, null);
 });
 
 // ============================================================================
@@ -1138,6 +1361,18 @@ const e2ePages = {
     <embed type="application/pdf" src="/sample.pdf" width="600" height="400">
   `,
 
+  '/embed-pdf-challenge-title': `<!doctype html><meta charset="utf-8"><title>Just a moment...</title>
+    <embed type="application/pdf" src="/sample.pdf" width="600" height="400">
+  `,
+
+  '/fake.pdf': `<!doctype html><meta charset="utf-8"><title>Not a PDF</title>
+    <p>Plain HTML document served at a .pdf URL path without any PDF embed.</p>
+  `,
+
+  '/plain-html': `<!doctype html><meta charset="utf-8"><title>Plain HTML</title>
+    <p>${'Regular HTML article body text after navigating away from a PDF. '.repeat(8)}</p>
+  `,
+
   '/hit-audit': `<!doctype html><meta charset="utf-8"><title>On-Miss Hit Audit</title>
     <style>
       body { margin: 0; padding: 0; position: relative; width: 1000px; height: 700px; }
@@ -1397,24 +1632,258 @@ try {
     await lane.run('close_window', { browserTab: queryAuthOpen.meta.opened.id }, {});
   });
 
-  await test('5b. Headless E2E: PDF detection (application/pdf & <embed>) skips 3.5s challenge-shell wait & reports contentType', async () => {
-    // 1) Embedded PDF page
-    const t0 = performance.now();
-    const embOpen = await lane.run('set_value', { elementId: 'new-tab', value: `${baseUrl}/embed-pdf` }, {});
-    const embMs = performance.now() - t0;
-    assert.equal(embOpen.meta.contentType, 'application/pdf', 'Embedded PDF must report contentType: application/pdf');
-    assert.ok(embMs < 2800, `Embedded PDF must skip 3.5s challenge-shell wait, took ${Math.round(embMs)}ms`);
-    assert.equal(lane.isChallengeShellOutline(lane.tabs.get(embOpen.meta.opened.id), { isPdf: true, contentType: 'application/pdf', lines: [] }), false);
+  await test('5b. Headless E2E: PDF detection (application/pdf & <embed>) skips challenge-shell polling & reports contentType', async () => {
+    const origPoll = lane.pollChallengeShellOutline.bind(lane);
+    let pollCalls = 0;
+    lane.pollChallengeShellOutline = async (...args) => {
+      pollCalls++;
+      return origPoll(...args);
+    };
+    const openedIds = [];
+    try {
+      // 1) Embedded PDF page
+      const embOpen = await lane.run('set_value', { elementId: 'new-tab', value: `${baseUrl}/embed-pdf` }, {});
+      openedIds.push(embOpen.meta.opened.id);
+      assert.equal(embOpen.meta.isPdf, true, 'Embedded PDF must report isPdf: true');
+      assert.equal(embOpen.meta.contentType, 'application/pdf', 'Embedded PDF must report contentType: application/pdf');
+      assert.equal(pollCalls, 0, 'Embedded PDF must skip challenge-shell polling');
+      assert.equal(lane.isChallengeShellOutline(lane.tabs.get(embOpen.meta.opened.id), { isPdf: true, contentType: 'application/pdf', lines: [] }), false);
 
-    // 2) Direct application/pdf response
-    const t1 = performance.now();
-    const rawPdfOpen = await lane.run('set_value', { elementId: 'new-tab', value: `${baseUrl}/sample.pdf` }, {});
-    const rawPdfMs = performance.now() - t1;
-    assert.equal(rawPdfOpen.meta.contentType, 'application/pdf', 'Direct PDF response must report contentType: application/pdf');
-    assert.ok(rawPdfMs < 2800, `Direct PDF must skip 3.5s challenge-shell wait, took ${Math.round(rawPdfMs)}ms`);
+      // 2) Embedded PDF with challenge-like <title> ("Just a moment...") must still skip challenge-shell wait
+      const embChallengeOpen = await lane.run('set_value', { elementId: 'new-tab', value: `${baseUrl}/embed-pdf-challenge-title` }, {});
+      openedIds.push(embChallengeOpen.meta.opened.id);
+      assert.equal(embChallengeOpen.meta.isPdf, true, 'Challenge-titled embedded PDF must report isPdf: true');
+      assert.equal(embChallengeOpen.meta.contentType, 'application/pdf', 'Challenge-titled embedded PDF must report contentType: application/pdf');
+      assert.equal(pollCalls, 0, 'Challenge-titled embedded PDF must skip 3.5s challenge-shell wait');
 
-    await lane.run('close_window', { browserTab: embOpen.meta.opened.id }, {});
-    await lane.run('close_window', { browserTab: rawPdfOpen.meta.opened.id }, {});
+      // 3) Direct application/pdf response
+      const rawPdfOpen = await lane.run('set_value', { elementId: 'new-tab', value: `${baseUrl}/sample.pdf` }, {});
+      openedIds.push(rawPdfOpen.meta.opened.id);
+      assert.equal(rawPdfOpen.meta.isPdf, true, 'Direct PDF response must report isPdf: true');
+      assert.equal(rawPdfOpen.meta.contentType, 'application/pdf', 'Direct PDF response must report contentType: application/pdf');
+      assert.equal(pollCalls, 0, 'Direct PDF response must skip challenge-shell polling');
+    } finally {
+      lane.pollChallengeShellOutline = origPoll;
+      for (const id of openedIds) {
+        await lane.run('close_window', { browserTab: id }, {}).catch(() => {});
+      }
+    }
+  });
+
+  await test('5b2. Headless E2E: PDF metadata recovers when OUTLINE_PAGE_META_CDP or Runtime.getProperties fails (zero URL guessing, zero stale bleed)', async () => {
+    const origPoll = lane.pollChallengeShellOutline.bind(lane);
+    const agentBrowser = [...lane.browsers.values()].find(b => b.source === 'agent');
+    assert.ok(agentBrowser?.cdp, 'Expected live headless agent browser CDP connection');
+    const origCdpSend = agentBrowser.cdp.send.bind(agentBrowser.cdp);
+    let pollCalls = 0;
+    let faultMode = 'none';
+    let injectedDrops = 0;
+    lane.pollChallengeShellOutline = async (...args) => {
+      pollCalls++;
+      return origPoll(...args);
+    };
+    agentBrowser.cdp.send = async (method, params, sessionId, timeoutMs) => {
+      const expr = method === 'Runtime.evaluate' ? String(params?.expression ?? '') : '';
+      if (faultMode === 'drop-primary-meta' && method === 'Runtime.evaluate' && expr.includes('scanOutlineDomHints')) {
+        injectedDrops++;
+        throw new Error('injected OUTLINE_PAGE_META_CDP timeout');
+      }
+      if (faultMode === 'drop-get-properties' && method === 'Runtime.getProperties') {
+        injectedDrops++;
+        throw new Error('injected Runtime.getProperties timeout');
+      }
+      if (faultMode === 'drop-all-doc-meta' && method === 'Runtime.evaluate' && expr.includes('document.contentType')) {
+        injectedDrops++;
+        throw new Error('injected all doc-meta Runtime.evaluate timeout');
+      }
+      return origCdpSend(method, params, sessionId, timeoutMs);
+    };
+    const openedIds = [];
+    try {
+      // 1) Dropping primary OUTLINE_PAGE_META_CDP recovers both challenge-titled embedded PDF and direct PDF via minimal fallback
+      faultMode = 'drop-primary-meta';
+      injectedDrops = 0;
+      const embRec = await lane.run('set_value', { elementId: 'new-tab', value: `${baseUrl}/embed-pdf-challenge-title` }, {});
+      openedIds.push(embRec.meta.opened.id);
+      assert.ok(injectedDrops >= 1, 'Expected injected primary meta drop on /embed-pdf-challenge-title');
+      assert.equal(embRec.meta.isPdf, true, 'Embedded PDF must recover isPdf: true after primary meta failure');
+      assert.equal(embRec.meta.contentType, 'application/pdf', 'Embedded PDF must recover contentType: application/pdf after primary meta failure');
+      assert.equal(pollCalls, 0, 'Recovered challenge-titled embedded PDF must skip challenge-shell polling');
+
+      injectedDrops = 0;
+      const rawRec = await lane.run('set_value', { elementId: 'new-tab', value: `${baseUrl}/sample.pdf` }, {});
+      openedIds.push(rawRec.meta.opened.id);
+      assert.ok(injectedDrops >= 1, 'Expected injected primary meta drop on /sample.pdf');
+      assert.equal(rawRec.meta.isPdf, true, 'Direct PDF must recover isPdf: true after primary meta failure');
+      assert.equal(rawRec.meta.contentType, 'application/pdf', 'Direct PDF must recover contentType: application/pdf after primary meta failure');
+      assert.equal(pollCalls, 0, 'Recovered direct PDF must skip challenge-shell polling');
+
+      // 2) Dropping Runtime.getProperties recovers both embedded PDF and direct PDF
+      faultMode = 'drop-get-properties';
+      injectedDrops = 0;
+      const embGetProps = await lane.run('set_value', { elementId: 'new-tab', value: `${baseUrl}/embed-pdf` }, {});
+      openedIds.push(embGetProps.meta.opened.id);
+      assert.ok(injectedDrops >= 1, 'Expected injected Runtime.getProperties drop on /embed-pdf');
+      assert.equal(embGetProps.meta.isPdf, true, 'Embedded PDF must recover isPdf: true after Runtime.getProperties failure');
+      assert.equal(embGetProps.meta.contentType, 'application/pdf', 'Embedded PDF must recover contentType: application/pdf after Runtime.getProperties failure');
+
+      injectedDrops = 0;
+      const rawGetProps = await lane.run('set_value', { elementId: 'new-tab', value: `${baseUrl}/sample.pdf` }, {});
+      openedIds.push(rawGetProps.meta.opened.id);
+      assert.ok(injectedDrops >= 1, 'Expected injected Runtime.getProperties drop on /sample.pdf');
+      assert.equal(rawGetProps.meta.isPdf, true, 'Direct PDF must recover isPdf: true after Runtime.getProperties failure');
+      assert.equal(rawGetProps.meta.contentType, 'application/pdf', 'Direct PDF must recover contentType: application/pdf after Runtime.getProperties failure');
+
+      // 3) Direct PDF recovers from real CDP main-frame mimeType even when BOTH primary & fallback Runtime.evaluate fail
+      faultMode = 'drop-all-doc-meta';
+      injectedDrops = 0;
+      const rawFrameMime = await lane.run('set_value', { elementId: 'new-tab', value: `${baseUrl}/sample.pdf` }, {});
+      openedIds.push(rawFrameMime.meta.opened.id);
+      const rawFrameTab = lane.tabs.get(rawFrameMime.meta.opened.id);
+      assert.ok(injectedDrops >= 2, `Expected both primary and fallback doc-meta evals to be dropped, got ${injectedDrops}`);
+      assert.equal(rawFrameTab.documentMimeType, 'application/pdf', 'Main-frame CDP navigation must record documentMimeType: application/pdf');
+      assert.equal(rawFrameMime.meta.isPdf, true, 'Direct PDF must recover isPdf: true from CDP frame.mimeType');
+      assert.equal(rawFrameMime.meta.contentType, 'application/pdf', 'Direct PDF must recover contentType: application/pdf from CDP frame.mimeType');
+      assert.equal(pollCalls, 0, 'Frame-MIME recovered direct PDF must skip challenge-shell polling');
+
+      // 4) Zero URL guessing: /fake.pdf serving text/html must NOT report PDF even when meta evals fail
+      for (const mode of ['drop-primary-meta', 'drop-all-doc-meta']) {
+        faultMode = mode;
+        const fakePdf = await lane.run('set_value', { elementId: 'new-tab', value: `${baseUrl}/fake.pdf` }, {});
+        openedIds.push(fakePdf.meta.opened.id);
+        const fakeTab = lane.tabs.get(fakePdf.meta.opened.id);
+        assert.equal(fakePdf.meta.isPdf, undefined, `mode=${mode}: /fake.pdf serving text/html must never report isPdf`);
+        assert.notEqual(fakePdf.meta.contentType, 'application/pdf', `mode=${mode}: /fake.pdf serving text/html must never report application/pdf`);
+        assert.equal(fakeTab.documentMimeType, 'text/html', `mode=${mode}: /fake.pdf main-frame mimeType must be text/html`);
+      }
+
+      // 5) Zero stale PDF bleed: navigating a PDF tab to plain HTML clears documentMimeType and contentType
+      faultMode = 'none';
+      const navRes = await lane.run('set_value', { elementId: `${rawFrameTab.key}:address`, value: `${baseUrl}/plain-html` }, {});
+      assert.equal(navRes.meta.isPdf, undefined, 'Navigating from PDF to plain HTML must clear isPdf');
+      assert.notEqual(navRes.meta.contentType, 'application/pdf', 'Navigating from PDF to plain HTML must not leak application/pdf');
+      assert.equal(rawFrameTab.documentMimeType, 'text/html', 'Main-frame navigation to plain HTML must overwrite documentMimeType');
+      assert.equal(rawFrameTab.contentType, 'text/html', 'Navigating to plain HTML must update tab.contentType');
+    } finally {
+      agentBrowser.cdp.send = origCdpSend;
+      lane.pollChallengeShellOutline = origPoll;
+      for (const id of openedIds) {
+        await lane.run('close_window', { browserTab: id }, {}).catch(() => {});
+      }
+    }
+  });
+
+  await test('5b3. Headless E2E (P1): bidirectional navigation during fallback rejects stale outline without contaminating new document', async () => {
+    const agentBrowser = [...lane.browsers.values()].find(b => b.source === 'agent');
+    assert.ok(agentBrowser?.cdp, 'Expected live headless agent browser CDP connection');
+    const origCdpSend = agentBrowser.cdp.send.bind(agentBrowser.cdp);
+    const delayFor = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const directions = [
+      { from: '/embed-pdf', to: '/plain-html', expectedMime: 'text/html', expectedIsPdf: undefined },
+      { from: '/plain-html', to: '/sample.pdf', expectedMime: 'application/pdf', expectedIsPdf: true },
+    ];
+    try {
+      for (const { from, to, expectedMime, expectedIsPdf } of directions) {
+        const opened = await lane.run('set_value', { elementId: 'new-tab', value: `${baseUrl}${from}`, observeAfter: 'none' }, {});
+        const tab = lane.tabs.get(opened.meta.opened.id);
+        const beforeDoc = tab.document;
+        let droppedPrimary = false;
+        let racedFallback = false;
+        agentBrowser.cdp.send = async (method, params, sessionId, timeoutMs) => {
+          if (sessionId === tab.sessionId && method === 'Runtime.evaluate') {
+            const expr = String(params?.expression ?? '');
+            if (expr.includes('document.contentType')) {
+              if (!droppedPrimary && expr.includes('metaJson')) {
+                droppedPrimary = true;
+                throw new Error('injected primary meta drop for race');
+              }
+              if (droppedPrimary && !racedFallback) {
+                const staleReply = await origCdpSend(method, params, sessionId, timeoutMs);
+                racedFallback = true;
+                await origCdpSend('Page.navigate', { url: `${baseUrl}${to}` }, sessionId, 3000);
+                for (let i = 0; i < 150 && (tab.document === beforeDoc || tab.loading); i++) {
+                  await delayFor(10);
+                }
+                assert.notEqual(tab.document, beforeDoc, `${from}->${to}: expected navigation to commit before stale reply returns`);
+                return staleReply;
+              }
+            }
+          }
+          return origCdpSend(method, params, sessionId, timeoutMs);
+        };
+        try {
+          await assert.rejects(
+            () => lane.outline(tab, 200, {}),
+            err => err?.code === 'BROWSER_VIEWPORT_CHANGED',
+            `${from}->${to}: stale fallback reply after navigation MUST reject with BROWSER_VIEWPORT_CHANGED`,
+          );
+          assert.equal(racedFallback, true, `${from}->${to}: expected fallback race hook to execute`);
+          assert.equal(tab.documentMimeType, expectedMime, `${from}->${to}: new documentMimeType must stay intact`);
+          assert.equal(tab.contentType, null, `${from}->${to}: stale fallback must never write old contentType onto new document`);
+          assert.equal(tab.url.endsWith(from), false, `${from}->${to}: stale fallback must never overwrite tab.url with old ${from}`);
+        } finally {
+          agentBrowser.cdp.send = origCdpSend;
+        }
+        // Fresh outline on the new document B must cleanly report B's true metadata
+        const fresh = await lane.outline(tab, 200, {});
+        assert.equal(fresh.contentType, expectedMime, `${from}->${to}: fresh outline must report ${expectedMime}`);
+        assert.equal(fresh.isPdf, expectedIsPdf, `${from}->${to}: fresh outline isPdf mismatch`);
+        assert.equal(tab.contentType, expectedMime);
+        await lane.run('close_window', { browserTab: tab.key }, {});
+      }
+
+      // viewMode: 'content' races across fast DOM path, normal DOM extract path, and fallback-meta content path
+      for (const mode of ['fast', 'normal', 'fallback']) {
+        const from = mode === 'fast' ? '/plain-html' : '/embed-pdf';
+        const to = '/sample.pdf';
+        const opened = await lane.run('set_value', { elementId: 'new-tab', value: `${baseUrl}${from}`, observeAfter: 'none' }, {});
+        const tab = lane.tabs.get(opened.meta.opened.id);
+        const beforeDoc = tab.document;
+        let droppedPrimary = false;
+        let raced = false;
+        agentBrowser.cdp.send = async (method, params, sessionId, timeoutMs) => {
+          if (sessionId === tab.sessionId && mode === 'fallback' && method === 'Runtime.evaluate') {
+            const expr = String(params?.expression ?? '');
+            if (expr.includes('metaJson') && expr.includes('document.contentType')) {
+              droppedPrimary = true;
+              throw new Error('injected primary meta drop for content fallback race');
+            }
+          }
+          const res = await origCdpSend(method, params, sessionId, timeoutMs);
+          const hitHook = sessionId === tab.sessionId && !raced && (
+            mode === 'fast'
+              ? (method === 'Runtime.evaluate' && String(params?.expression ?? '').includes('hasVisibleIframe'))
+              : (method === 'Runtime.callFunctionOn' && String(params?.functionDeclaration ?? '').includes('innerText'))
+          );
+          if (hitHook) {
+            raced = true;
+            await origCdpSend('Page.navigate', { url: `${baseUrl}${to}` }, sessionId, 3000);
+            for (let i = 0; i < 150 && (tab.document === beforeDoc || tab.loading); i++) {
+              await delayFor(10);
+            }
+            assert.notEqual(tab.document, beforeDoc, `content(${mode}): expected navigation to commit`);
+          }
+          return res;
+        };
+        try {
+          await assert.rejects(
+            () => lane.outline(tab, 200, {}, { viewMode: 'content' }),
+            err => err?.code === 'BROWSER_VIEWPORT_CHANGED',
+            `content(${mode}): navigation during content extraction MUST reject with BROWSER_VIEWPORT_CHANGED`,
+          );
+          assert.equal(raced, true, `content(${mode}): expected race hook to trigger`);
+          if (mode === 'fallback') assert.equal(droppedPrimary, true, 'content(fallback): expected primary meta drop');
+          assert.equal(tab.documentMimeType, 'application/pdf', `content(${mode}): new PDF documentMimeType must remain intact`);
+          assert.notEqual(tab.contentType, 'text/html', `content(${mode}): stale HTML contentType must never contaminate new PDF`);
+          assert.equal(tab.url.endsWith(from), false, `content(${mode}): stale URL ${from} must never overwrite new PDF tab.url`);
+        } finally {
+          agentBrowser.cdp.send = origCdpSend;
+        }
+        await lane.run('close_window', { browserTab: tab.key }, {});
+      }
+    } finally {
+      agentBrowser.cdp.send = origCdpSend;
+    }
   });
 
   await test('5c. Headless E2E (R1 P1-5): lazy SoM runs ONLY on annotate=som AND refreshes stale coordinates after scroll/resize', async () => {
