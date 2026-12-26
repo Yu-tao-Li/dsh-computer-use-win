@@ -27,7 +27,7 @@
   </p>
 
   <p>
-    🧩 <b>Browser Connector <code>0.2.1</code> (Recommended):</b> Control signed-in web pages directly (Firefox <code>0.2.1</code> live; Edge / Chrome supports <code>0.2.0</code> and <code>0.2.1</code>)
+    🧩 <b>Browser Connector <code>0.2.1</code> (Recommended)</b>
   </p>
 
   <p>
@@ -347,7 +347,7 @@ MIT License. Derived from [cgissing/windows-computer-use](https://github.com/cgi
 
 🌐 **官方网站：[computeruse.win](https://computeruse.win)** — [快速开始](https://computeruse.win/zh/start/) · [多端接入向导](https://computeruse.win/zh/integrations/) · [在线文档](https://computeruse.win/zh/docs/)
 
-🧩 **配套浏览器扩展 `0.2.1`（推荐）**：直接操作已登录网页（Firefox 已上线 `0.2.1`；Edge / Chrome 兼容 `0.2.0` 和 `0.2.1`）
+🧩 **配套浏览器扩展 `0.2.1`（推荐）**
 
 <p>
   <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-zh-light.png"><img alt="Edge 扩展商店 — 安装 Computer Use Win 浏览器连接扩展" src="assets/diagrams/store-edge-zh-light.png" width="170" height="44"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=zh-CN"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-zh-light.png"><img alt="Chrome 扩展商店 — 安装 Computer Use Win 浏览器连接扩展" src="assets/diagrams/store-chrome-zh-light.png" width="188" height="44"></picture></a>&nbsp;&nbsp;<a href="https://addons.mozilla.org/zh-CN/firefox/addon/computer-use-win/"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-firefox-zh-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-firefox-zh-light.png"><img alt="Firefox 扩展商店 — 安装 Computer Use Win 浏览器连接扩展" src="assets/diagrams/store-firefox-zh-light.png" width="181" height="44"></picture></a>

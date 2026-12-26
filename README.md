@@ -27,7 +27,7 @@
   </p>
 
   <p>
-    🧩 <b>配套浏览器扩展 <code>0.2.1</code>（推荐）</b>：直接操作已登录网页（Firefox 已上线 <code>0.2.1</code>；Edge / Chrome 兼容 <code>0.2.0</code> 和 <code>0.2.1</code>）
+    🧩 <b>配套浏览器扩展 <code>0.2.1</code>（推荐）</b>
   </p>
 
   <p>
@@ -347,7 +347,7 @@ Smooth Windows desktop & browser control — for **DeepSeek Harness**, Antigravi
 
 🌐 **Official Website: [computeruse.win](https://computeruse.win/)** — [Quick Start](https://computeruse.win/start/) · [Integrations](https://computeruse.win/integrations/) · [Online Docs](https://computeruse.win/docs/)
 
-🧩 **Browser Connector `0.2.1` (Recommended):** Control signed-in web pages directly (Firefox `0.2.1` live; Edge / Chrome support both `0.2.1` and `0.2.0`)
+🧩 **Browser Connector `0.2.1` (Recommended)**
 
 <p>
   <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-en-light.png"><img alt="Microsoft Edge Add-ons — Computer Use Win Browser Connector" src="assets/diagrams/store-edge-en-light.png" width="168" height="44"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-en-light.png"><img alt="Chrome Web Store — Computer Use Win Browser Connector" src="assets/diagrams/store-chrome-en-light.png" width="197" height="44"></picture></a>&nbsp;&nbsp;<a href="https://addons.mozilla.org/en-US/firefox/addon/computer-use-win/"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-firefox-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-firefox-en-light.png"><img alt="Firefox Add-ons — Computer Use Win Browser Connector" src="assets/diagrams/store-firefox-en-light.png" width="179" height="44"></picture></a>
