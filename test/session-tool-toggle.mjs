@@ -2,6 +2,7 @@
 // system-prompt/assemble filtering, agent.ctx.tools.restrict + Code Mode, tools/pre-execute,
 // HTTP /api/session-tools, SessionPersistence round-trip, and 0.1.x legacy compatibility).
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -140,7 +141,15 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
   const psRequestCount = async () => (await readFile(psReqLog, 'utf8').catch(() => '')).split(/\r?\n/).filter(Boolean).length;
   const psSpawnCount = async () => (await readFile(psSpawnLog, 'utf8').catch(() => '')).split(/\r?\n/).filter(Boolean).length;
 
-  const createFullHost = async (pluginConfig = {}, { toolMode = 'native' } = {}) => {
+  const createFullHost = async (pluginConfig = {}, {
+    toolMode = 'native',
+    ptcRuntime,
+    pluginPackages,
+    profileContextOverride,
+    customPluginRoot,
+    waitForTools = true,
+    beforePlugin,
+  } = {}) => {
     // The scenarios switch tools per conversation, which needs the chat switch
     // on in settings (it is off by default; Scenario 16 covers it off).
     const config = { showChatControls: true, ...pluginConfig };
@@ -154,8 +163,8 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     await ctx.plugin(SystemPrompt);
     await ctx.plugin(ToolRuntime, NativeToolExecutor ? {} : { mode: toolMode });
     if (ptc && toolMode === 'code') {
-      // Only the real executor/registry's rendered SDK is under test. No code is executed.
-      ctx.provide('ptcRuntime', { language: 'typescript', programFormat: 'function-body' });
+      // Only the real executor/registry's rendered SDK is under test unless a custom runtime is supplied.
+      ctx.provide('ptcRuntime', ptcRuntime ?? { language: 'typescript', programFormat: 'function-body' });
       await ctx.plugin(ptc);
     } else if (NativeToolExecutor) {
       await ctx.plugin(NativeToolExecutor);
@@ -170,7 +179,8 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     }
     if (commandsInvariant) await ctx.plugin(commandsInvariant);
     if (WorkerThreadCodeRuntime) await ctx.plugin(WorkerThreadCodeRuntime);
-    ctx.provide('profileContext', { home: root, dir: root, name: 'm3-test-profile' });
+    if (pluginPackages) ctx.provide('pluginPackages', pluginPackages);
+    ctx.provide('profileContext', profileContextOverride ?? { home: root, dir: root, name: 'm3-test-profile' });
 
     const sessions = ctx.get('sessions');
     const systemPrompt = ctx.get('systemPrompt');
@@ -226,16 +236,21 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       systemPrompt.section({ name: 'mcp:wincu', order: 60, text: globalInstructions });
     }
 
-    const adapter = await import(pathToFileURL(path.join(pluginRoot, 'mcp/dsh-plugin.mjs')));
+    const activePluginRoot = customPluginRoot ?? pluginRoot;
+    const adapter = await import(pathToFileURL(path.join(activePluginRoot, 'mcp/dsh-plugin.mjs')));
+    if (typeof beforePlugin === 'function') await beforePlugin({ ctx, tools, systemPrompt });
     const originalDefinitions = Object.getOwnPropertyDescriptor(tools, 'definitions');
     const originalAssemble = Object.getOwnPropertyDescriptor(systemPrompt, 'assemble');
+    const originalVisible = Object.getOwnPropertyDescriptor(tools, 'visible');
+    const regMethod = typeof tools.getRegistration === 'function' ? 'getRegistration' : 'registered';
+    const originalReg = Object.getOwnPropertyDescriptor(tools, regMethod);
     const adapterFork = ctx.plugin(adapter, { indicatorEnabled: false, progressOverlayEnabled: false, ...config });
     await adapterFork;
     await until(() => Boolean(webServer.port), 15000, 'WebServer port');
     const hasRegisteredWincuTool = () => typeof tools.names === 'function'
       ? [...tools.names().known].some(n => n.startsWith('mcp__wincu__'))
       : hostTools(tools).some(t => t.name.startsWith('mcp__wincu__'));
-    await until(hasRegisteredWincuTool, 30000, 'MCP tools registered');
+    if (waitForTools) await until(hasRegisteredWincuTool, 30000, 'MCP tools registered');
 
     const created = [];
     const sessionHandles = new WeakMap();
@@ -306,6 +321,10 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
           'Unloading Wincu must restore the host prompt assembler');
         assert.deepEqual(Object.getOwnPropertyDescriptor(tools, 'definitions'), originalDefinitions,
           'Unloading Wincu must restore the host definitions accessor');
+        assert.deepEqual(Object.getOwnPropertyDescriptor(tools, 'visible'), originalVisible,
+          'Unloading Wincu must restore the host tools.visible accessor');
+        assert.deepEqual(Object.getOwnPropertyDescriptor(tools, regMethod), originalReg,
+          `Unloading Wincu must restore the host tools.${regMethod} accessor`);
       } finally {
         await ctx.fiber.dispose();
       }
@@ -348,6 +367,8 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       } finally { await handle.close(); }
     };
     return {
+      adapter,
+      adapterFork,
       ctx,
       createSession,
       forkSession,
@@ -1632,6 +1653,332 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     }
   }
 
+  // === Scenario 19: Issue #254 (DSH 0.3 PTC/Native same-layer + inherited CUA isolation & host-runtime bridge resolution) ===
+  let issue254Verified = false;
+  {
+    await clearRememberedChoice();
+    const probeHost = await createFullHost({ toolPreset: 'lazy' });
+    const isModern03 = typeof probeHost.tools.setRoot === 'function' && typeof probeHost.tools.names === 'function';
+    const isLegacy02 = !isModern03 && typeof probeHost.tools.schemas === 'function';
+    await probeHost.dispose();
+
+    if (isModern03 && ptc) {
+      let lastPtcBindingKeys = [];
+      const livePtcRuntime = {
+        language: 'typescript',
+        programFormat: 'function-body',
+        resolve(spec) { return { ...spec, timeoutMs: 30000 }; },
+        async run(spec) {
+          const functions = spec.bindings?.[0]?.functions ?? {};
+          lastPtcBindingKeys = Object.keys(functions);
+          const req = JSON.parse(spec.program);
+          if (req.inspectKeys) {
+            return { output: [{ type: 'text', text: JSON.stringify(lastPtcBindingKeys.sort()) }] };
+          }
+          if (!Object.hasOwn(functions, req.call)) {
+            return { output: [], error: { kind: 'runtime', message: `BINDING_MISSING:${req.call}` } };
+          }
+          const value = await functions[req.call](req.args ?? {});
+          return { output: [{ type: 'text', text: JSON.stringify(value) }] };
+        },
+      };
+      const makeSyntheticCua = (name, onCall) => ({
+        name,
+        description: `Synthetic official ${name}`,
+        parameters: { type: 'object', properties: { method: { type: 'string' } } },
+        output: { schema: { type: 'object', additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: JSON.stringify(v) }] },
+        async execute(args) { onCall?.(name, args); return { ok: true, tool: name }; },
+      });
+
+      // 19a. PTC mode (lazy preset): same-layer cua + inherited cua_get_api_reference + dual sessions + reverse switch + stale step + real run_code
+      const ptcHost = await createFullHost({ toolPreset: 'lazy' }, { toolMode: 'code', ptcRuntime: livePtcRuntime });
+      const cuaCalls = [];
+      const cuaToolA = makeSyntheticCua('cua', (n, a) => cuaCalls.push({ agent: 'A', n, a }));
+      const cuaToolB = makeSyntheticCua('cua', (n, a) => cuaCalls.push({ agent: 'B', n, a }));
+      const inheritedCuaTool = makeSyntheticCua('cua_get_api_reference', (n, a) => cuaCalls.push({ agent: 'global', n, a }));
+      const sameLayerScopes = [];
+      try {
+        ptcHost.ctx.provide('cuaEnabled', true);
+        ptcHost.ctx.provide('workingDirectory', { ensure: async () => root });
+        const regMethod = typeof ptcHost.tools.getRegistration === 'function' ? 'getRegistration' : 'registered';
+        assert.notEqual(Object.getPrototypeOf(ptcHost.tools).visible, ptcHost.tools.visible, 'Wrapper must be instance-level, never mutating prototype');
+        const removeInheritedCua = ptcHost.tools.register(inheritedCuaTool);
+        const { agent: agentA } = await ptcHost.makeAgent('ptc-254-a');
+        const { agent: agentB } = await ptcHost.makeAgent('ptc-254-b');
+        const { agent: agentPlain } = await ptcHost.makeAgent('ptc-254-plain');
+        await ptcHost.ctx.inject(['tools', 'systemPrompt'], base => {
+          for (const [ag, tool] of [[agentA, cuaToolA], [agentB, cuaToolB]]) {
+            const sc = createScope(base, ag);
+            sc.ctx.tools.register(tool);
+            sc.ctx.systemPrompt.section({ name: 'computer-use:dsh-cua', order: 3000, text: 'Official DSH CUA guidance.' });
+            sameLayerScopes.push(sc);
+          }
+        });
+        await executeCommand(ptcHost.commandRuntime, agentB, '/wincu engine official');
+
+        // Doctor in PTC mode must report real registeredTools (1 in lazy preset), not 0 from getAll()=[run_code].
+        const docRes = await fetch(`${ptcHost.baseUrl}/dsh-computer-use-win/api/doctor?force=1`, { headers: { 'x-wcu-request': '1' } });
+        assert.equal(docRes.status, 200);
+        const docBody = await docRes.json();
+        const docL1 = docBody.layers.find(l => l.id === 'desktop_backend');
+        assert.equal(docL1.facts.bridgeState, 'connected');
+        assert.equal(docL1.facts.registeredTools, 1);
+        assert.equal(docL1.facts.bridgeStartupErrorCode, undefined);
+
+        const runPtcCode = async (agent, toolStep, id, payload) => (await ptcHost.tools.execute({
+          calls: [{ id, name: 'run_code', arguments: JSON.stringify({ code: JSON.stringify(payload), description: id }) }],
+          agent, toolStep, signal: new AbortController().signal,
+        })).results[0].result;
+
+        // Session A (wincu): same-layer cua & inherited cua_get_api_reference hidden from SDK/registered/visible/run_code; lazy CUWin entry present.
+        const stepA1 = ToolStep.capture(ptcHost.tools, agentA);
+        const asmA1 = await ptcHost.systemPrompt.assemble({ agent: agentA, scope: agentA, toolStep: stepA1 });
+        const sdkA1 = asmA1.sections.find(s => s.name === 'tools:sdk')?.text ?? '';
+        assert.match(sdkA1, /mcp__wincu__windows_computer_use_tools:/, 'CUWin lazy entry must appear in PTC tools:sdk');
+        assert.doesNotMatch(sdkA1, /^\s*cua:/m, 'Same-layer official cua must be hidden from PTC tools:sdk when CUWin is active');
+        assert.doesNotMatch(sdkA1, /cua_get_api_reference:/, 'Inherited official CUA must be hidden from PTC tools:sdk when CUWin is active');
+        assert.equal(ptcHost.tools[regMethod]('cua', agentA), undefined);
+        assert.equal(ptcHost.tools.visible(agentA).has('cua'), false);
+        assert.equal(ptcHost.tools.names(agentA).known.has('cua'), true, 'names().known must remain intact for toolOrder');
+        assert.equal(asmA1.sections.some(s => s.name === 'computer-use:dsh-cua'), false, 'Official CUA prompt section must be stripped');
+        assert.equal(asmA1.sections.some(s => s.name === 'mcp:wincu'), true);
+
+        const runAKeys = await runPtcCode(agentA, stepA1, 'rc-a-keys', { inspectKeys: true });
+        assert.notEqual(runAKeys.isError, true, JSON.stringify(runAKeys));
+        const keysA = JSON.parse(runAKeys.content.map(b => b.text ?? '').join(''));
+        assert.equal(keysA.includes('cua'), false, 'run_code bindings for CUWin session must not bind cua');
+        assert.equal(keysA.includes('cua_get_api_reference'), false);
+        assert.equal(keysA.includes('mcp__wincu__windows_computer_use_tools'), true);
+
+        const runAWincu = await runPtcCode(agentA, stepA1, 'rc-a-wincu', { call: 'mcp__wincu__windows_computer_use_tools', args: { operation: 'list' } });
+        assert.notEqual(runAWincu.isError, true, JSON.stringify(runAWincu));
+
+        // Session B (official): same-layer cua & inherited cua_get_api_reference visible, CUWin hidden, exact definition identity preserved.
+        const stepB1 = ToolStep.capture(ptcHost.tools, agentB);
+        const asmB1 = await ptcHost.systemPrompt.assemble({ agent: agentB, scope: agentB, toolStep: stepB1 });
+        const sdkB1 = asmB1.sections.find(s => s.name === 'tools:sdk')?.text ?? '';
+        assert.match(sdkB1, /^\s*cua:/m, 'Official session must expose cua in PTC tools:sdk');
+        assert.match(sdkB1, /cua_get_api_reference:/);
+        assert.doesNotMatch(sdkB1, /mcp__wincu__/);
+        assert.equal(ptcHost.tools[regMethod]('cua', agentB), cuaToolB, 'Official session must preserve exact tool definition identity');
+        assert.equal(asmB1.sections.some(s => s.name === 'computer-use:dsh-cua'), true, 'Official CUA prompt section must be kept');
+        assert.equal(asmB1.sections.some(s => s.name === 'mcp:wincu'), false);
+
+        const runBCua = await runPtcCode(agentB, stepB1, 'rc-b-cua', { call: 'cua', args: { method: 'getCapabilities' } });
+        assert.notEqual(runBCua.isError, true, JSON.stringify(runBCua));
+        assert.equal(cuaCalls.length, 1);
+
+        // Stale stepB1 after switching Session B to CUWin: old step SDK stays pinned, registered('cua') is undefined, and executing cua on stale step is blocked!
+        await executeCommand(ptcHost.commandRuntime, agentB, '/wincu engine wincu');
+        const staleAsmB = await ptcHost.systemPrompt.assemble({ agent: agentB, scope: agentB, toolStep: stepB1 });
+        const staleSdkB = staleAsmB.sections.find(s => s.name === 'tools:sdk')?.text ?? '';
+        assert.match(staleSdkB, /^\s*cua:/m, 'Old pinned ToolStep cache must not be mutated retroactively');
+        assert.equal(ptcHost.tools[regMethod]('cua', agentB), undefined);
+        assert.equal(ptcHost.tools.names(agentB).known.has('cua'), true);
+        const staleExecB = await runPtcCode(agentB, stepB1, 'rc-b-stale', { call: 'cua', args: { method: 'getCapabilities' } });
+        assert.equal(staleExecB.isError, true, 'Stale step cua call after switch to CUWin must fail');
+        assert.equal(cuaCalls.length, 1, 'Synthetic cua must not have executed after switch to CUWin');
+
+        // Fresh step on Session B immediately reflects CUWin!
+        const stepB2 = ToolStep.capture(ptcHost.tools, agentB);
+        const asmB2 = await ptcHost.systemPrompt.assemble({ agent: agentB, scope: agentB, toolStep: stepB2 });
+        const sdkB2 = asmB2.sections.find(s => s.name === 'tools:sdk')?.text ?? '';
+        assert.doesNotMatch(sdkB2, /^\s*cua:/m);
+        assert.match(sdkB2, /mcp__wincu__windows_computer_use_tools:/);
+
+        // Reverse switch Session A: wincu -> official -> off -> wincu
+        await executeCommand(ptcHost.commandRuntime, agentA, '/wincu engine official');
+        const asmAOffl = await ptcHost.assemblePrompt(agentA);
+        assert.match(asmAOffl.sections.find(s => s.name === 'tools:sdk')?.text ?? '', /^\s*cua:/m);
+        assert.equal(asmAOffl.sections.some(s => s.name === 'computer-use:dsh-cua'), true);
+
+        await executeCommand(ptcHost.commandRuntime, agentA, '/wincu off');
+        const asmAOff = await ptcHost.assemblePrompt(agentA);
+        const sdkAOff = asmAOff.sections.find(s => s.name === 'tools:sdk')?.text ?? '';
+        assert.doesNotMatch(sdkAOff, /^\s*cua:/m);
+        assert.doesNotMatch(sdkAOff, /mcp__wincu__/);
+        assert.equal(asmAOff.sections.some(s => s.name === 'computer-use:dsh-cua'), false);
+        assert.equal(asmAOff.sections.some(s => s.name === 'mcp:wincu'), false);
+
+        // Non-agent scopes (undefined, preset {}), non-CUA agent map identity preserved without copying
+        const rawUnscoped = Object.getPrototypeOf(ptcHost.tools).visible.call(ptcHost.tools, undefined);
+        assert.equal(ptcHost.tools.visible(undefined).has('cua_get_api_reference'), rawUnscoped.has('cua_get_api_reference'));
+        assert.equal(ptcHost.tools.visible({}).has('cua_get_api_reference'), true, 'Non-agent preset {} scope must never be filtered');
+        // Agent without cua (only inherited denied via restrict) hits no-CUA fast path; verify non-CUA lookup returns exact tool.
+        assert.ok(ptcHost.tools.visible(agentPlain) instanceof Map);
+
+        removeInheritedCua();
+      } finally {
+        for (const sc of sameLayerScopes) { try { await sc.dispose(); } catch {} }
+        await ptcHost.dispose();
+      }
+
+      // 19b. Native mode same-layer cua_run_code + repeated load/unload + outer wrapper stale-closure neutralization + non-configurable atomic rollback
+      await clearRememberedChoice();
+      const native254Host = await createFullHost({ toolPreset: 'lazy' }, { toolMode: 'native' });
+      const nativeScopes = [];
+      try {
+        native254Host.ctx.provide('cuaEnabled', true);
+        const regMethod = typeof native254Host.tools.getRegistration === 'function' ? 'getRegistration' : 'registered';
+        const { agent: natA } = await native254Host.makeAgent('nat-254-a');
+        const { agent: natB } = await native254Host.makeAgent('nat-254-b');
+        const cuaRunA = makeSyntheticCua('cua_run_code');
+        const cuaRunB = makeSyntheticCua('cua_run_code');
+        await native254Host.ctx.inject(['tools', 'systemPrompt'], base => {
+          for (const [ag, tool] of [[natA, cuaRunA], [natB, cuaRunB]]) {
+            const sc = createScope(base, ag);
+            sc.ctx.tools.register(tool);
+            sc.ctx.systemPrompt.section({ name: 'computer-use:dsh-cua', order: 3000, text: 'Program CUA guidance.' });
+            nativeScopes.push(sc);
+          }
+        });
+        await executeCommand(native254Host.commandRuntime, natB, '/wincu engine official');
+        const stepNatA = ToolStep.capture(native254Host.tools, natA);
+        const asmNatA = await native254Host.systemPrompt.assemble({ agent: natA, scope: natA, toolStep: stepNatA });
+        assert.equal(asmNatA.tools.some(t => t.name === 'cua_run_code'), false, 'Native mode CUWin session must hide same-layer cua_run_code');
+        assert.equal(asmNatA.tools.some(t => t.name === 'mcp__wincu__windows_computer_use_tools'), true);
+        assert.equal(stepNatA.declares(native254Host.tools.get('mcp__wincu__windows_computer_use_tools', natA)), true);
+        assert.equal(asmNatA.sections.some(s => s.name === 'computer-use:dsh-cua'), false);
+
+        const stepNatB = ToolStep.capture(native254Host.tools, natB);
+        const asmNatB = await native254Host.systemPrompt.assemble({ agent: natB, scope: natB, toolStep: stepNatB });
+        assert.equal(asmNatB.tools.some(t => t.name === 'cua_run_code'), true, 'Native mode official session must expose cua_run_code');
+        assert.equal(stepNatB.declares(cuaRunB), true, 'ToolStep must preserve exact cua_run_code definition identity');
+        assert.equal(asmNatB.sections.some(s => s.name === 'computer-use:dsh-cua'), true);
+
+        // Repeated load/unload + outer wrapper stale-closure neutralization
+        await native254Host.adapterFork.dispose();
+        assert.equal(Object.getOwnPropertyDescriptor(native254Host.tools, 'visible'), undefined);
+        assert.equal(Object.getOwnPropertyDescriptor(native254Host.tools, regMethod), undefined);
+        const secondFork = native254Host.ctx.plugin(native254Host.adapter, { indicatorEnabled: false, progressOverlayEnabled: false, toolPreset: 'lazy', showChatControls: true });
+        await secondFork;
+        const innerWrappedVisible = Object.getOwnPropertyDescriptor(native254Host.tools, 'visible')?.value;
+        assert.equal(typeof innerWrappedVisible, 'function');
+        const outerWrapper = function outerVisible(scope) { return innerWrappedVisible.call(this, scope); };
+        Object.defineProperty(native254Host.tools, 'visible', { configurable: true, writable: true, value: outerWrapper });
+        try {
+          await secondFork.dispose();
+          assert.equal(Object.getOwnPropertyDescriptor(native254Host.tools, 'visible')?.value, outerWrapper, 'Unloading must not clobber an outer wrapper');
+          assert.equal(native254Host.tools.visible(natA).has('cua_run_code'), true, 'Stale inner closure held by outer wrapper must pass through after unload');
+        } finally {
+          delete native254Host.tools.visible;
+        }
+      } finally {
+        for (const sc of nativeScopes) { try { await sc.dispose(); } catch {} }
+        await native254Host.dispose();
+      }
+
+      // Atomic rollback: non-configurable second property prevents half-install of visible.
+      const lockedHost = await createFullHost({ toolPreset: 'lazy' }, {
+        toolMode: 'native',
+        beforePlugin: ({ tools: t }) => {
+          const regMethod = typeof t.getRegistration === 'function' ? 'getRegistration' : 'registered';
+          Object.defineProperty(t, regMethod, {
+            configurable: false,
+            writable: false,
+            value: t[regMethod],
+          });
+        },
+      });
+      try {
+        assert.equal(Object.getOwnPropertyDescriptor(lockedHost.tools, 'visible'), undefined,
+          'Non-configurable second property must leave visible unwrapped (zero half-install)');
+      } finally {
+        await lockedHost.dispose();
+      }
+
+      // 19c. Mixed profile shadow (stale 0.2.2-rc.5 throwing cordis 4.2 error) vs trusted host installation bridge
+      await clearRememberedChoice();
+      const shadowRoot = await mkdtemp(path.join(root, 'shadow-plugin-longdir-'));
+      try {
+        for (const entry of ['mcp', 'scripts', 'extension', 'extension-host', 'package.json', 'docs']) {
+          await cp(path.join(pluginRoot, entry), path.join(shadowRoot, entry), { recursive: true });
+        }
+        const shadowPeers = path.join(shadowRoot, 'node_modules', '@deepseek-ai');
+        await mkdir(shadowPeers, { recursive: true });
+        for (const name of ['schemastery', 'cosmokit']) {
+          await symlink(path.dirname(require.resolve('@deepseek-ai/' + name + '/package.json')), path.join(shadowPeers, name), 'junction');
+        }
+        const staleBridgeDir = path.join(shadowPeers, 'dsh-mcp-client');
+        await mkdir(path.join(staleBridgeDir, 'lib'), { recursive: true });
+        await writeFile(path.join(staleBridgeDir, 'package.json'), JSON.stringify({
+          name: '@deepseek-ai/dsh-mcp-client', version: '0.2.2-rc.5', type: 'module', main: 'lib/index.js',
+          exports: { '.': './lib/index.js', './package.json': './package.json' },
+          peerDependencies: { '@deepseek-ai/dsh-tools': '0.2.2-rc.5' },
+        }));
+        await writeFile(path.join(staleBridgeDir, 'lib', 'index.js'),
+          `export const name='mcp-client'; export const inject=['tools']; export async function apply(){ throw new Error('cannot get property "root" without inject'); }\n`);
+
+        const realHostBridgePkg = require.resolve('@deepseek-ai/dsh-mcp-client/package.json');
+        const realHostBridgeDir = path.dirname(realHostBridgePkg);
+        const realHostBridgeVer = JSON.parse(await readFile(realHostBridgePkg, 'utf8')).version;
+        const realHostDeclarer = require.resolve('@deepseek-ai/dsh/package.json');
+        let declarerInput = realHostDeclarer;
+        if (process.platform === 'win32') {
+          const shortDec = execFileSync('cmd.exe', ['/d', '/c', `for %I in ("${realHostDeclarer}") do @echo %~sI`], { encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true }).trim();
+          if (shortDec && !shortDec.includes('"')) declarerInput = shortDec;
+        }
+
+        // Recovery with trusted host installation entry (including 8.3 declarer path): bypasses stale 0.2.2-rc.5 shadow and starts real bridge!
+        const recoveredHost = await createFullHost({ toolPreset: 'lazy' }, {
+          toolMode: 'code',
+          customPluginRoot: shadowRoot,
+          pluginPackages: {
+            resolution: {
+              entries: [{
+                name: '@deepseek-ai/dsh-mcp-client',
+                scope: 'installation',
+                version: realHostBridgeVer,
+                declarer: declarerInput,
+                packageDir: realHostBridgeDir,
+              }],
+            },
+          },
+        });
+        try {
+          const docOk = await (await fetch(`${recoveredHost.baseUrl}/dsh-computer-use-win/api/doctor?force=1`, { headers: { 'x-wcu-request': '1' } })).json();
+          const l1Ok = docOk.layers.find(l => l.id === 'desktop_backend');
+          assert.equal(l1Ok.facts.bridgeState, 'connected');
+          assert.equal(l1Ok.facts.registeredTools, 1);
+          assert.equal(l1Ok.facts.bridgeStartupErrorCode, undefined);
+        } finally {
+          await recoveredHost.dispose();
+        }
+
+        // Failure without trusted host entry: stays on selected bridge (no silent second bridge), reports controlled BRIDGE_HOST_ABI_MISMATCH!
+        const brokenHost = await createFullHost({ toolPreset: 'lazy' }, {
+          toolMode: 'code',
+          customPluginRoot: shadowRoot,
+          waitForTools: false,
+        });
+        try {
+          const docFail = await (await fetch(`${brokenHost.baseUrl}/dsh-computer-use-win/api/doctor?force=1`, { headers: { 'x-wcu-request': '1' } })).json();
+          const l1Fail = docFail.layers.find(l => l.id === 'desktop_backend');
+          assert.equal(l1Fail.status, 'error');
+          assert.equal(l1Fail.facts.registeredTools, 0);
+          assert.equal(l1Fail.facts.bridgeStartupErrorCode, 'BRIDGE_HOST_ABI_MISMATCH');
+          assert.match(l1Fail.detail, /BRIDGE_HOST_ABI_MISMATCH/);
+          assert.equal(l1Fail.detail.includes(shadowRoot), false, 'Diagnostic detail must never leak local paths');
+        } finally {
+          await brokenHost.dispose();
+        }
+      } finally {
+        await rm(shadowRoot, { recursive: true, force: true });
+      }
+      issue254Verified = true;
+    } else if (isLegacy02) {
+      // 19d. DSH 0.1/0.2: restrict only denies existing official CUA names without throwing on unknown names.
+      const legacy254Host = await createFullHost({ toolPreset: 'lazy' });
+      try {
+        const { agent: legA } = await legacy254Host.makeAgent('leg-254-a');
+        assert.equal(hostTools(legacy254Host.tools, legA).some(t => t.name.startsWith('mcp__wincu__')), true);
+      } finally {
+        await legacy254Host.dispose();
+      }
+      issue254Verified = true;
+    }
+  }
+
   console.log(JSON.stringify({
     passed: true,
     defaultInheritance: true,
@@ -1651,6 +1998,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     mixedPostAndSlashCommandSerialized: true,
     newChatsOff: true,
     rememberLastChoice: true,
+    issue254PtcCuaAndHostBridge: issue254Verified,
   }));
 } finally {
   await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});

@@ -18,7 +18,7 @@ import { PLAN_NUDGE_TEXT, buildDirtyEditReminder, buildWorkingAnchor, installAct
 import { systemLocale } from './overlay-strings.mjs';
 import { DESKTOP_ONLY_TOOLS, TOOL_NAMES } from './catalog.mjs';
 import { defaultExtensionPipeName, pluginDataRoot, sharedExtensionDataPath, sharedExtensionDataRoot } from './data-paths.mjs';
-import { settingsMode,findOwnEntry,bridgeSupport,bridgeDiagnostics } from './host-compat.mjs';
+import { settingsMode,findOwnEntry,bridgeSupport,bridgeDiagnostics,resolveHostBridge,classifyBridgeStartupError } from './host-compat.mjs';
 import { effectiveSignInPolicyKey, isSignInPolicyTightening } from './browser-signin-policy.mjs';
 import {
   EVIDENCE_DIGEST_MAX_CHARS,
@@ -2231,6 +2231,7 @@ export function createHostDoctorProbes({
         ...(stateInfo?.lastInterception ? { lastInterception: stateInfo.lastInterception } : {}),
         ...(stateInfo?.smartAppControlBlocked === true ? { smartAppControlBlocked: true } : {}),
         ...(typeof stateInfo?.lastErrorCode === 'string' && stateInfo.lastErrorCode ? { lastErrorCode: stateInfo.lastErrorCode } : {}),
+        ...(typeof diag?.startupErrorCode === 'string' && diag.startupErrorCode ? { bridgeStartupErrorCode: diag.startupErrorCode } : {}),
         ...(stateLastError ? { lastError: stateLastError } : {}),
       };
 
@@ -6511,8 +6512,10 @@ export async function apply(ctx, config) {
     ctx.logger?.warn?.('dsh-computer-use-win: only Windows and WSL2 are supported; plugin tools are disabled on %s.', process.platform);
     return;
   }
-  const bridge = await import('@deepseek-ai/dsh-mcp-client');
-  const support = bridgeSupport();
+  const bridgeRef = resolveHostBridge(ctx);
+  const bridge = await import(bridgeRef.entryUrl);
+  const support = bridgeSupport(undefined, bridgeRef.manifestPath);
+  let lastBridgeErrorCode;
   const logError = limitedErrorLog(ctx.logger);
   const root = mkdtempSync(path.join(os.tmpdir(), `${CONTROL_PREFIX}${process.pid}-`));
   // Without the pipe the directory falls back to the PID rule; never block loading.
@@ -6945,7 +6948,7 @@ export async function apply(ctx, config) {
       aclRuleHint: setupResult?.aclRuleHint ?? undefined,
     }) : undefined;
     return diagnosticsMod.exportDiagnostics({ version, settings: desired, calls: callLog.list(), host: desktop ? 'DSH Desktop' : 'DSH',
-      mcpClient: support.version, bridge: { ...bridgeDiagnostics(bridge, connection, ctx.tools, enabledToolsForSettings(desired).length, support.peerMismatches),
+      mcpClient: support.version, bridge: { ...bridgeDiagnostics(bridge, connection, ctx.tools, enabledToolsForSettings(desired).length, support.peerMismatches, lastBridgeErrorCode),
         liveAdapterCount: liveAdapters.size, firstBridgeStartupMs },
       browserExtension,
       dshLocale: getLocale(), installSpec: diagnosticsMod.readInstallSpec(pluginRoot, current?.dir ?? profile?.dir),
@@ -7204,6 +7207,14 @@ export async function apply(ctx, config) {
       if (typeof ctx.tools?.schemas === 'function') {
         return ctx.tools.schemas().some(t => isOfficialCuaTool(t?.name));
       }
+      if (typeof ctx.tools?.names === 'function') {
+        const known = ctx.tools.names()?.known;
+        if (known && typeof known[Symbol.iterator] === 'function') {
+          for (const name of known) {
+            if (isOfficialCuaTool(name)) return true;
+          }
+        }
+      }
     } catch {}
     return false;
   };
@@ -7240,15 +7251,15 @@ export async function apply(ctx, config) {
   // Any other chat remembers the user's last top-level choice by default
   // (starting on before any choice is recorded), or starts off when settings
   // explicitly choose Always off (#116) for chats created from chatDefaultSince on.
-  const chatFallback = (session, depth = 0, sessionId) => {
+  const chatFallback = (session, depth = 0, sessionId, officialAvailOverride) => {
     const header = session?.header;
     const parentId = typeof header?.parentSession === 'string' && header.parentSession ? header.parentSession : undefined;
     const parent = parentId && depth < 8 ? findSession(parentId) : undefined;
     if (parent) {
-      const parentFallback = chatFallback(parent, depth + 1, parent.id ?? parentId);
+      const parentFallback = chatFallback(parent, depth + 1, parent.id ?? parentId, officialAvailOverride);
       const own = ownOverride({ resolvedSession: parent, resolvedId: parent.id ?? parentId, fallback: parentFallback });
       const parentView = effectiveSessionView(own, { ...desired, showChatControls: true }, parentFallback, {
-        officialCuaAvailable: isOfficialCuaAvailable(),
+        officialCuaAvailable: officialAvailOverride ?? isOfficialCuaAvailable(),
       });
       return {
         computerUse: own?.computerUse ?? parentFallback.computerUse,
@@ -7299,19 +7310,37 @@ export async function apply(ctx, config) {
     if (!canInject && typeof agent.ctx.tools?.restrict !== 'function') return unchanged();
     syncingAgents.add(agent);
     try {
-      const { wincuDesktop, browser } = resolveSessionState({ agent, session: agent.session, sessionId: agent.session?.id ?? agent.id });
+      const { wincuDesktop, browser, officialDesktop } = resolveSessionState({ agent, session: agent.session, sessionId: agent.session?.id ?? agent.id });
       // DSH 0.3 permits denying names before registration. Its PTC root only
       // lists run_code, so enumerating getAll() would miss program bindings.
-      const registeredWincu = typeof ctx.tools.schemas === 'function'
+      const hasLegacySchemas = typeof ctx.tools.schemas === 'function';
+      const registeredWincu = hasLegacySchemas
         ? ctx.tools.schemas().map(t => t.name).filter(isWincuTool)
         : TOOL_NAMES.map(name => 'mcp__wincu__windows_computer_use_' + name);
       let denyList = [];
       if (!wincuDesktop && !browser) {
-        denyList = registeredWincu;
+        denyList = [...registeredWincu];
       } else if (!wincuDesktop && browser) {
         denyList = registeredWincu.filter(name => DESKTOP_ONLY_TOOLS.has(shortWincuName(name)));
       }
-      denyList.sort();
+      if (!officialDesktop) {
+        if (hasLegacySchemas) {
+          for (const tool of ctx.tools.schemas()) {
+            if (isOfficialCuaTool(tool?.name)) denyList.push(tool.name);
+          }
+        } else {
+          denyList.push('cua', 'cua_run_code', 'cua_get_api_reference', 'cua_reset');
+          try {
+            const restrictable = ctx.tools.names?.(agent)?.restrictable;
+            if (restrictable && typeof restrictable[Symbol.iterator] === 'function') {
+              for (const name of restrictable) {
+                if (isOfficialCuaTool(name)) denyList.push(name);
+              }
+            }
+          } catch {}
+        }
+      }
+      denyList = [...new Set(denyList)].sort();
       const denyKey = denyList.join(',');
       const prev = agentRestrictions.get(agent);
       if (prev ? prev.denyKey === denyKey : denyList.length === 0) return unchanged();
@@ -7495,6 +7524,93 @@ export async function apply(ctx, config) {
     }, { global: true });
     return owner.tools.guard(checkEngine);
   });
+  // DSH 0.3/0.4 dsh-cua registers cua / cua_run_code directly on the Agent's own
+  // scope, which tools.restrict() exempts. Wrap the verified instance-level lookup
+  // pair atomically so non-official sessions hide same-layer CUA from both PTC
+  // tools:sdk / run_code bindings and native ToolStep capture without mutating
+  // prototypes, names(), or PTC stepBindings caches.
+  ctx.inject(['tools'], owner => {
+    const registry = owner.tools;
+    if (typeof registry?.setRoot !== 'function'
+      || typeof registry?.visible !== 'function'
+      || typeof registry?.names !== 'function') return;
+    const regMethod = typeof registry.getRegistration === 'function'
+      ? 'getRegistration'
+      : (typeof registry.registered === 'function' ? 'registered' : null);
+    if (!regMethod || !/^0\.[34]\./.test(support.version)) return;
+    const prevVisible = Object.getOwnPropertyDescriptor(registry, 'visible');
+    const prevReg = Object.getOwnPropertyDescriptor(registry, regMethod);
+    if ((prevVisible && prevVisible.configurable === false)
+      || (prevReg && prevReg.configurable === false)) return;
+    if ((!prevVisible || !prevReg) && !Object.isExtensible(registry)) return;
+    const origVisible = registry.visible;
+    const origReg = registry[regMethod];
+    let active = true;
+    let checking = false;
+    const isLiveAgent = scope => Boolean(
+      scope && typeof scope === 'object'
+      && scope.session && typeof scope.session === 'object'
+      && !disposedAgents.has(scope)
+    );
+    const shouldHideOfficialCua = scope => {
+      const session = scope.session;
+      const sessionId = session?.id ?? scope.id;
+      if (typeof sessionId !== 'string' || !sessionId) return false;
+      checking = true;
+      try {
+        const fallback = chatFallback(session, 0, sessionId, true);
+        const override = ownOverride({ resolvedSession: session, resolvedId: sessionId, fallback });
+        const view = effectiveSessionView(override, desired, fallback, {
+          officialCuaAvailable: true,
+          priorCuwinUsage: getPriorCuwinUsage(),
+        });
+        return !view.officialDesktop;
+      } catch {
+        return false;
+      } finally {
+        checking = false;
+      }
+    };
+    function visible(scope) {
+      const result = origVisible.call(this, scope);
+      if (!active || checking || !isLiveAgent(scope) || !(result instanceof Map)) return result;
+      let hasOfficial = false;
+      for (const name of result.keys()) {
+        if (isOfficialCuaTool(name)) { hasOfficial = true; break; }
+      }
+      if (!hasOfficial || !shouldHideOfficialCua(scope)) return result;
+      const filtered = new Map();
+      for (const [name, candidate] of result.entries()) {
+        if (!isOfficialCuaTool(name)) filtered.set(name, candidate);
+      }
+      return filtered;
+    }
+    function registered(name, scope) {
+      if (active && !checking && isOfficialCuaTool(name) && isLiveAgent(scope) && shouldHideOfficialCua(scope)) {
+        return undefined;
+      }
+      return origReg.call(this, name, scope);
+    }
+    const restoreProp = (key, wrapped, prev) => {
+      if (Object.getOwnPropertyDescriptor(registry, key)?.value !== wrapped) return;
+      if (prev) Object.defineProperty(registry, key, prev);
+      else delete registry[key];
+    };
+    try {
+      Object.defineProperty(registry, 'visible', { configurable: true, writable: true, value: visible });
+      Object.defineProperty(registry, regMethod, { configurable: true, writable: true, value: registered });
+    } catch {
+      active = false;
+      try { restoreProp('visible', visible, prevVisible); } catch {}
+      try { restoreProp(regMethod, registered, prevReg); } catch {}
+      return;
+    }
+    return () => {
+      active = false;
+      try { restoreProp('visible', visible, prevVisible); } catch {}
+      try { restoreProp(regMethod, registered, prevReg); } catch {}
+    };
+  });
   ctx.inject(['tools'], owner => {
     const registry = owner.tools;
     // 0.2.2 executors read declarations from definitions(scope, toolSet) outside
@@ -7532,7 +7648,7 @@ export async function apply(ctx, config) {
 
   const doctorProbes = createHostDoctorProbes({
     getDesired: () => desired,
-    getBridgeDiag: (_settings, configuredTools) => bridgeDiagnostics(bridge, connection, ctx.tools, configuredTools, support.peerMismatches),
+    getBridgeDiag: (_settings, configuredTools) => bridgeDiagnostics(bridge, connection, ctx.tools, configuredTools, support.peerMismatches, lastBridgeErrorCode),
     getConnection: () => connection,
     getSelectionPending: () => selectionPending,
     root,
@@ -8590,8 +8706,14 @@ export async function apply(ctx, config) {
       try { await previous.await(); } catch {}
     }
     if (stopped) return;
-    connection = ctx.plugin(bridge, options);
-    await connection;
+    try {
+      connection = ctx.plugin(bridge, options);
+      await connection;
+      lastBridgeErrorCode = undefined;
+    } catch (error) {
+      lastBridgeErrorCode = classifyBridgeStartupError(error, support.peerMismatches);
+      throw error;
+    }
   }
   let saveOverlayPatch, configDocumentPath = '', settingsSource = 'entry', namespaceScope, layoutId, layoutStatKey = '', layoutSaving = false, layoutRetry = { id: undefined, at: 0, delay: 0 };
   // A path can be saved and checked between two polls of the desktop backend.

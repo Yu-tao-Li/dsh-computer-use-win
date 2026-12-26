@@ -1070,10 +1070,17 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
     redact,
   );
 
+  const bridgeStartupErrorCode = typeof raw.bridgeStartupErrorCode === 'string'
+    && (raw.bridgeStartupErrorCode === 'BRIDGE_HOST_ABI_MISMATCH'
+      || raw.bridgeStartupErrorCode === 'BRIDGE_IMPORT_FAILED'
+      || raw.bridgeStartupErrorCode === 'BRIDGE_STARTUP_FAILED')
+    ? raw.bridgeStartupErrorCode
+    : '';
   const facts = {
     bridgeState,
     ...(registeredTools !== null ? { registeredTools } : {}),
     ...(configuredTools !== null ? { configuredTools } : {}),
+    ...(bridgeStartupErrorCode ? { bridgeStartupErrorCode } : {}),
     uiaOk,
     screenshotOk,
     controlDirWritable,
@@ -1245,6 +1252,11 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
     };
   }
   if (bridgeState === 'disconnected' || bridgeState === 'error') {
+    const abiMismatchDetail = bridgeStartupErrorCode === 'BRIDGE_HOST_ABI_MISMATCH'
+      ? (isEn
+        ? 'The MCP bridge resolved by this profile does not match the running DSH Host ABI (BRIDGE_HOST_ABI_MISMATCH). Remove the stale profile copy of @deepseek-ai/dsh-mcp-client or reinstall the plugin so it uses the DSH Host bridge.'
+        : '当前 profile 解析到的 MCP 桥接与正在运行的 DSH 宿主版本不兼容（BRIDGE_HOST_ABI_MISMATCH）。请清理 profile 内残留的旧版 @deepseek-ai/dsh-mcp-client 或重新安装插件以对齐 DSH 宿主桥接。')
+      : '';
     return {
       id: 'desktop_backend',
       label,
@@ -1252,9 +1264,10 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
       status: 'error',
       code: 'BRIDGE_DISCONNECTED',
       summary: isEn ? 'Desktop control service not connected' : '桌面操控服务未连接',
-      detail: raw.error
-        ? redactOneLine(raw.error, redact, 200)
-        : (isEn ? 'Desktop automation backend process is not ready.' : '桌面操控后端进程未就绪'),
+      detail: abiMismatchDetail
+        || (raw.error
+          ? redactOneLine(raw.error, redact, 200)
+          : (isEn ? 'Desktop automation backend process is not ready.' : '桌面操控后端进程未就绪')),
       facts,
       fix: { action: 'restart_bridge', labelKey: 'doctorRestartBridge' },
       askDshPromptKey: 'doctorAskDshDesktopBackend',
