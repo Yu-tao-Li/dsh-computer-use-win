@@ -668,12 +668,13 @@
     return tab;
   }
 
-  async function listAccessibleTargets(_sid) {
+  async function listAccessibleTargets(sid) {
     const allTabs = await api.tabs.query({}).catch(() => []);
     const targetInfos = [];
     for (const tab of allTabs) {
       if (!tab || tab.incognito || !Number.isInteger(tab.id)) continue;
       if (!isPermittedUrl(tab.url, false)) continue;
+      const owner = workingTabs.get(tab.id)?.hostSessionId;
       targetInfos.push({
         targetId: targetIdFor(tab.id),
         tabId: tab.id,
@@ -683,6 +684,7 @@
         url: String(tab.url || ''),
         active: Boolean(tab.active),
         attached: workingTabs.has(tab.id),
+        leasedElsewhere: Boolean(owner && owner !== sid) || dshTabAccess.leasedElsewhere(tab.id, sid, tab.pendingUrl || tab.url),
         documentVersion: getDocVersion(tab.id),
       });
     }

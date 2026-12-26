@@ -17,6 +17,7 @@ import {
   BROKER_ERROR_CODES,
   BROKER_VERSION,
   brokerHandshakeMac,
+  brokerFailure,
   createExtensionBroker,
   extractBorrowedTabIds,
   extractReturnedTabIds,
@@ -288,6 +289,8 @@ export class LineSocket {
       ? `,"hostSessionId":${JSON.stringify(this.hostSessionId)}}\n`
       : null;
     this._onBeforeBorrow = typeof options.onBeforeBorrow === 'function' ? options.onBeforeBorrow : null;
+    this._onListTargets = options.onListTargets;
+    this.attachedTargets = new Map(); // primary CDP session -> target, scoped to this pipe
     this._onTabBorrowed = typeof options.onTabBorrowed === 'function' ? options.onTabBorrowed : null;
     this._onTabReturned = typeof options.onTabReturned === 'function' ? options.onTabReturned : null;
     this._onTabBorrowChanged = typeof options.onTabBorrowChanged === 'function' ? options.onTabBorrowChanged : null;
@@ -299,6 +302,7 @@ export class LineSocket {
     stream.on('data', chunk => this.receive(chunk));
     stream.on('close', () => {
       this._trackedRequests.clear();
+      this.attachedTargets.clear();
       this._failBrokerPending();
       this.onclose?.();
     });
@@ -333,14 +337,15 @@ export class LineSocket {
   }
   _trackOutbound(message) {
     const method = message?.method;
-    if (method !== 'DSH.requestTabBorrow' && method !== 'DSH.returnTaskTabs') return;
+    if (method !== 'DSH.requestTabBorrow' && method !== 'DSH.returnTaskTabs' &&
+        method !== 'Target.getTargets' && method !== 'Target.attachToTarget' && method !== 'Target.detachFromTarget') return;
     const effectiveSid = (typeof message.hostSessionId === 'string' && message.hostSessionId.trim())
       ? message.hostSessionId.trim().slice(0, 128)
       : (this.hostSessionId || 'default');
     if (method === 'DSH.requestTabBorrow' && this._onBeforeBorrow) {
       this._onBeforeBorrow(message.params, effectiveSid);
     }
-    if (message.id !== undefined && (this._onTabBorrowed || this._onTabReturned)) {
+    if (message.id !== undefined && (this._onTabBorrowed || this._onTabReturned || this._onListTargets)) {
       this._trackedRequests.set(message.id, {
         method,
         hostSessionId: effectiveSid,
@@ -367,12 +372,14 @@ export class LineSocket {
       if (
         this._brokerPending.size > 0
         || this._trackedRequests.size > 0
+        || (this.attachedTargets.size > 0 && line.includes('Target.detachedFromTarget'))
         || inspectEvents
         || (this._onTabBorrowChanged && line.includes('DSH.tabBorrowChanged'))
       ) {
         let parsed = null;
         try { parsed = JSON.parse(line); } catch { parsed = null; }
         if (parsed && typeof parsed === 'object' && parsed.id === undefined) {
+          if (parsed.method === 'Target.detachedFromTarget') this.attachedTargets.delete(parsed.params?.sessionId);
           if (parsed.method === 'DSH.tabBorrowChanged' && this._onTabBorrowChanged) {
             try { this._onTabBorrowChanged(parsed.params); } catch { }
           }
@@ -403,6 +410,16 @@ export class LineSocket {
             const tracked = this._trackedRequests.get(parsed.id);
             this._trackedRequests.delete(parsed.id);
             if (!parsed.error) {
+              if (tracked.method === 'Target.attachToTarget' && parsed.result?.sessionId && tracked.params?.targetId) {
+                this.attachedTargets.set(parsed.result.sessionId, tracked.params.targetId);
+              } else if (tracked.method === 'Target.detachFromTarget') {
+                this.attachedTargets.delete(tracked.params?.sessionId);
+              }
+              if (tracked.method === 'Target.getTargets' && this._onListTargets) {
+                parsed.result = this._onListTargets(parsed.result, tracked.hostSessionId);
+                this.onmessage?.(JSON.stringify(parsed));
+                continue;
+              }
               if (tracked.method === 'DSH.requestTabBorrow' && this._onTabBorrowed) {
                 const borrowedIds = extractBorrowedTabIds(parsed.result);
                 if (borrowedIds.length) {
@@ -1023,9 +1040,8 @@ export function serveExtension({
     for (const candidateId of candidateIds) {
       const conflict = otherSessionBorrowedTab(sid, candidateId, connId);
       if (conflict) {
-        const err = new Error(`${BROKER_ERROR_CODES.TAB_LEASED_BY_OTHER_SESSION}: Tab ${candidateId} is borrowed by ${conflict}`);
+        const err = new Error(`${BROKER_ERROR_CODES.TAB_LEASED_BY_OTHER_SESSION}: Tab ${candidateId} is in use by another session`);
         err.code = BROKER_ERROR_CODES.TAB_LEASED_BY_OTHER_SESSION;
-        err.owner = conflict;
         throw err;
       }
     }
@@ -1086,6 +1102,25 @@ export function serveExtension({
     return { result, target: resolvedTarget };
   };
 
+  // Older extensions do not report leases. Add only positive broker evidence
+  // for this connection, never an owner id or an inference from "attached".
+  const markForeignLeases = (result, sid, connId) => {
+    if (!Array.isArray(result?.targetInfos)) return result;
+    pruneExpiredLocks();
+    const foreign = new Set(sid !== ownSessionId ? connectedBrowsers.get(connId)?.socket.attachedTargets.values() : []);
+    for (const entry of secondarySessions.values()) {
+      if (entry.connId === connId && entry.peerSessionId !== sid && entry.targetId) foreign.add(entry.targetId);
+    }
+    return { ...result, targetInfos: result.targetInfos.map(info => {
+      if (!info || info.leasedElsewhere) return info;
+      const id = extractBrokerTabId(info);
+      const lock = id && (tabLocks.get(lockKeyOf(id, connId)) ?? tabLocks.get(id));
+      if (foreign.has(info.targetId) || (lock && lock.hostSessionId !== sid) ||
+          (id && otherSessionBorrowedTab(sid, id, connId))) return { ...info, leasedElsewhere: true };
+      return info;
+    }) };
+  };
+
   const executePrimaryBrokerCommand = async (sid, cmd, callerStream = null) => {
     const isSecondaryCaller = sid !== ownSessionId;
     if (isSecondaryCaller && PRIMARY_ONLY_EXTENSION_METHODS.has(cmd?.method)) {
@@ -1105,9 +1140,8 @@ export function serveExtension({
     if (isSecondaryCaller && typeof cmd?.sessionId === 'string' && cmd.sessionId) {
       const owner = expectedConnId !== null ? secondarySessions.get(sessionKey(expectedConnId, cmd.sessionId)) : null;
       if (!owner || owner.peerSessionId !== sid) {
-        const err = new Error(`${BROKER_ERROR_CODES.TAB_LEASED_BY_OTHER_SESSION}: Session ${cmd.sessionId} is not owned by this host session on the target browser.`);
+        const err = new Error(`${BROKER_ERROR_CODES.TAB_LEASED_BY_OTHER_SESSION}: Session is not owned by this host session on the target browser.`);
         err.code = BROKER_ERROR_CODES.TAB_LEASED_BY_OTHER_SESSION;
-        if (owner?.peerSessionId) err.owner = owner.peerSessionId;
         throw err;
       }
     }
@@ -1124,9 +1158,8 @@ export function serveExtension({
     if (Number.isInteger(effectiveTabId)) {
       const lock = acquireTabLock(sid, effectiveTabId, tabLockTtlMs, expectedConnId);
       if (!lock.ok) {
-        const err = new Error(`${BROKER_ERROR_CODES.TAB_LEASED_BY_OTHER_SESSION}: Tab ${effectiveTabId} is held by ${lock.owner}`);
+        const err = new Error(`${BROKER_ERROR_CODES.TAB_LEASED_BY_OTHER_SESSION}: Tab ${effectiveTabId} is in use by another session`);
         err.code = BROKER_ERROR_CODES.TAB_LEASED_BY_OTHER_SESSION;
-        err.owner = lock.owner;
         throw err;
       }
     }
@@ -1186,6 +1219,7 @@ export function serveExtension({
           connId: expectedConnId,
           browserId: target.browserId,
           extSessionId: result.sessionId,
+          targetId: cleanParams?.targetId,
         });
         if (!hadActive && secondaryClients.size >= MAX_REPORTED_HOSTS) pushHostIdentityToBrowsers();
       } else if (cmd?.method === 'Target.detachFromTarget' && typeof cleanParams?.sessionId === 'string') {
@@ -1207,7 +1241,7 @@ export function serveExtension({
         }
       }
     }
-    return result;
+    return cmd.method === 'Target.getTargets' ? markForeignLeases(result, sid, expectedConnId) : result;
   };
 
   const attachSecondaryStream = (stream, peerSessionId, initialRemainder, peerIdentity = null) => {
@@ -1289,8 +1323,7 @@ export function serveExtension({
             type: 'broker-response',
             id: msg.id,
             ok: false,
-            errorCode: err?.code || 'COMMAND_FAILED',
-            error: err?.message || String(err),
+            ...brokerFailure(err),
           }) + '\n');
         }
       }
@@ -1544,6 +1577,7 @@ export function serveExtension({
       };
       socket = new LineSocket(stream, buffer.slice(at + 1), {
         hostSessionId: ownSessionId,
+        onListTargets: (result, sid) => markForeignLeases(result, sid || ownSessionId, connId),
         onBeforeBorrow: (params, sid) => assertNoBorrowConflict(sid || ownSessionId, params, connId),
         onTabBorrowed,
         onTabReturned,

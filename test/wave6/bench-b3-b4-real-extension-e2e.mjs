@@ -1,4 +1,4 @@
-// Wave 6 Benchmark B3-B4: Real Chromium/Edge `--load-extension=` Extension 0.2.0
+// Wave 6 Benchmark B3-B4: Real Chromium/Edge `--load-extension=` Extension 0.2.1
 // + Native Messaging Host + Multi-Session Broker Live E2E Benchmark.
 //
 // Hygiene & Isolation:
@@ -14,8 +14,8 @@
 //     `finally` with a 0-orphan assertion.
 //
 // Scenarios:
-//   B3 — Extension 0.2.0 Core Capabilities Live:
-//     1. Real Edge/Chrome loads unpacked `extension/` v0.2.0 and connects to real
+//   B3 — Extension 0.2.1 Core Capabilities Live:
+//     1. Real Edge/Chrome loads unpacked `extension/` v0.2.1 and connects to real
 //        `extension-host/host.mjs` + `BrowserLane`.
 //     2. `SystemInfo.getProcessInfo` returns real non-zero `browser.pid` (closing W6R-07 G3-1).
 //     3. Opens local `127.0.0.1:0` pages: ordinary form, high-noise CSS/SVG/ARIA spinner,
@@ -29,7 +29,7 @@
 //        and `#allow` inside viewport — regression guard for the `100vw` collapse bug).
 //   B4 — Multi-Session Broker Concurrency + Failover Live:
 //     1. Primary (`BrowserLane`) + Secondary (`createExtensionBroker`) connect over the
-//        real Named Pipe to the SAME live loaded extension v0.2.0 (plus wrong-secret rejection).
+//        real Named Pipe to the SAME live loaded extension v0.2.1 (plus wrong-secret rejection).
 //     2. Both operate separate tabs concurrently with 0 cross-talk.
 //     3. `TAB_LEASED_BY_OTHER_SESSION` enforced at both Extension SW and Broker layers when
 //        Secondary attempts to steal Primary's active tab or CDP session.
@@ -694,7 +694,7 @@ await writeFile(
   'utf8',
 );
 
-// Copy real extension/ v0.2.0 and bind it to an ephemeral test Native Messaging Host name.
+// Copy real extension/ v0.2.1 and bind it to an ephemeral test Native Messaging Host name.
 const hostName = `com.dsh.computer_use.w6b3b4_${randomBytes(4).toString('hex')}`;
 const regKeys = detectedBrowser.regRoots.map(rootKey => `${rootKey}\\${hostName}`);
 const registeredKeys = [];
@@ -707,7 +707,7 @@ await writeFile(swPath, swOrig.replace("const HOST = 'com.dsh.computer_use';", `
 
 const manifestPath = path.join(extCopyDir, 'manifest.json');
 const manifestJson = JSON.parse(await readFile(manifestPath, 'utf8'));
-assert.equal(manifestJson.version, '0.2.0', `Expected extension version 0.2.0, got ${manifestJson.version}`);
+assert.equal(manifestJson.version, '0.2.1', `Expected extension version 0.2.1, got ${manifestJson.version}`);
 assert.ok(typeof manifestJson.key === 'string' && manifestJson.key.length > 0, 'manifest.json must include development key');
 const extId = [...createHash('sha256').update(Buffer.from(manifestJson.key, 'base64')).digest('hex').slice(0, 32)]
   .map(ch => String.fromCharCode(97 + parseInt(ch, 16)))
@@ -831,7 +831,7 @@ try {
     await telemetry.sampleGroup('runner_self', [process.pid], { ops: opCounter });
   };
 
-  // Launch real Chromium/Edge with unpacked extension/ v0.2.0 in an isolated profile.
+  // Launch real Chromium/Edge with unpacked extension/ v0.2.1 in an isolated profile.
   browserProcess = spawn(
     detectedBrowser.path,
     [
@@ -950,7 +950,7 @@ try {
 
   if (
     swIdentity.extensionId !== extId
-    || swIdentity.extensionVersion !== '0.2.0'
+    || swIdentity.extensionVersion !== '0.2.1'
     || swIdentity.hostName !== hostName
     || !isAllowedBrandForDetected(detectedBrowser.app, expectedSlotApp)
   ) {
@@ -962,7 +962,7 @@ try {
       {
         detectedApp: detectedBrowser.app,
         expectedExtensionId: extId,
-        expectedVersion: '0.2.0',
+        expectedVersion: '0.2.1',
         expectedHostName: hostName,
         swIdentity,
         browserVersionInfo,
@@ -982,7 +982,7 @@ try {
   };
 
   // ==========================================================================
-  // B3.1 — Connect Real Extension 0.2.0 + Real Native Host + BrowserLane
+  // B3.1 — Connect Real Extension 0.2.1 + Real Native Host + BrowserLane
   // ==========================================================================
   const connectStart = performance.now();
   checks.preflight_host_connected.executed = true;
@@ -994,7 +994,7 @@ try {
         const found = await listExtensionBrowser();
         return found?.status === 'connected' && found.tabs.some(t => t.title === 'W6 B3B4 Landing') ? found : null;
       },
-      { timeoutMs: scaleTimeout(25000), intervalMs: 150, label: 'real extension 0.2.0 connected to BrowserLane' },
+      { timeoutMs: scaleTimeout(25000), intervalMs: 150, label: 'real extension 0.2.1 connected to BrowserLane' },
     ));
   } catch (err) {
     const swDiagNow = await readSwState().catch(e => ({ readError: e?.message || String(e) }));
@@ -1042,7 +1042,7 @@ try {
   const identityMismatches = [];
   if (!extBrowser) identityMismatches.push('Connected extension browser record missing from BrowserLane');
   if (entry.id !== expectedBrowserKey) identityMismatches.push(`entry.id=${entry.id} !== expectedBrowserKey=${expectedBrowserKey}`);
-  if (extBrowser?.extensionVersion !== '0.2.0') identityMismatches.push(`extBrowser.extensionVersion=${extBrowser?.extensionVersion} !== 0.2.0`);
+  if (extBrowser?.extensionVersion !== '0.2.1') identityMismatches.push(`extBrowser.extensionVersion=${extBrowser?.extensionVersion} !== 0.2.1`);
   if (extBrowser?.app !== expectedSlotApp) identityMismatches.push(`extBrowser.app=${extBrowser?.app} !== expectedSlotApp=${expectedSlotApp}`);
   if (!isAllowedBrandForDetected(detectedBrowser.app, extBrowser?.app)) {
     identityMismatches.push(`extBrowser.app=${extBrowser?.app} not allowed for detectedBrowser.app=${detectedBrowser.app}`);
@@ -1054,7 +1054,7 @@ try {
     identityMismatches.push(`stateFile expected single browser matching ${expectedBrowserKey}, got ${JSON.stringify(stateBrowsers)}`);
   } else {
     if (stateEntry.app !== expectedSlotApp) identityMismatches.push(`stateFile.app=${stateEntry.app} !== ${expectedSlotApp}`);
-    if (stateEntry.extensionVersion !== '0.2.0') identityMismatches.push(`stateFile.extensionVersion=${stateEntry.extensionVersion} !== 0.2.0`);
+    if (stateEntry.extensionVersion !== '0.2.1') identityMismatches.push(`stateFile.extensionVersion=${stateEntry.extensionVersion} !== 0.2.1`);
     if (swIdentity.swProduct && stateEntry.product !== swIdentity.swProduct) {
       identityMismatches.push(`stateFile.product=${stateEntry.product} !== ${swIdentity.swProduct}`);
     }
@@ -1062,7 +1062,7 @@ try {
   if (seenKeys.length !== 1 || seenKeys[0] !== expectedSlotApp || !seenSlot) {
     identityMismatches.push(`seenFile expected sole key "${expectedSlotApp}", got keys=${JSON.stringify(seenKeys)}`);
   } else {
-    if (seenSlot.extensionVersion !== '0.2.0') identityMismatches.push(`seenFile[${expectedSlotApp}].extensionVersion=${seenSlot.extensionVersion} !== 0.2.0`);
+    if (seenSlot.extensionVersion !== '0.2.1') identityMismatches.push(`seenFile[${expectedSlotApp}].extensionVersion=${seenSlot.extensionVersion} !== 0.2.1`);
     if (swIdentity.swProduct && seenSlot.product !== swIdentity.swProduct) {
       identityMismatches.push(`seenFile[${expectedSlotApp}].product=${seenSlot.product} !== ${swIdentity.swProduct}`);
     }
@@ -1293,7 +1293,7 @@ try {
     const shadowBtnId = idOf(shadowSnap0, /button "Shadow Trigger"/);
     const ariaSwitchId = idOf(shadowSnap0, /switch "Enable Sync"/);
 
-    // Verify extension 0.2.0 pierce/ Shadow DOM selector resolution live through chrome.debugger.
+    // Verify extension 0.2.1 pierce/ Shadow DOM selector resolution live through chrome.debugger.
     const pierceRes = await telemetry.latencies.measure('b3_shadow_pierce_resolve', () =>
       lane.send(shadowLaneTab, 'DSH.workflowResolveSelector', { selector: 'pierce/metrics-card >>> #shadow-action' }, scaleTimeout(5000)),
     );
@@ -1712,7 +1712,7 @@ try {
     assert.ok(primaryLaneTab?.sessionId, 'Primary tab must be attached while seriesActive=true');
     primaryChromeTabId = await findChromeTabIdByUrlPrefix(`${siteOrigin}/broker-primary`);
 
-    // Secondary creates & attaches its own tab over the REAL Named Pipe -> Primary -> host.mjs -> Extension 0.2.0!
+    // Secondary creates & attaches its own tab over the REAL Named Pipe -> Primary -> host.mjs -> Extension 0.2.1!
     const sCreated = await telemetry.latencies.measure('b4_secondary_create_tab', () =>
       secondary.sendCommand({
         method: 'Target.createTarget',

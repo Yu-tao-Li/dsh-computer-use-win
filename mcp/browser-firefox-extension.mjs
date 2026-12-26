@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ELEMENT_ID, NEW_TAB } from './catalog.mjs';
-import { BrowserActionError } from './browser-errors.mjs';
+import { BrowserActionError, isTabLeaseConflict, tabLeaseError } from './browser-errors.mjs';
 import { assertBrowserUrl, canonicalizeBrowserUrl } from './policy.mjs';
 
 const DEFAULT_RPC_TIMEOUT_MS = 15000;
@@ -322,6 +322,7 @@ export class FirefoxExtensionBrowser {
       const tab = this._upsertTarget(info);
       if (!tab) continue;
       seen.add(tab.key);
+      tab.leasedElsewhere = info.leasedElsewhere === true;
       list.push(tab);
     }
     for (const [key, tab] of [...this.tabs.entries()]) {
@@ -402,6 +403,7 @@ export class FirefoxExtensionBrowser {
       return await this.send(method, params, timeoutMs);
     } catch (err) {
       const code = extractErrorCode(err);
+      if (code === 'TAB_LEASED_BY_OTHER_SESSION' || isTabLeaseConflict(err)) throw tabLeaseError('firefox_webext');
       const mapped = code === 'STALE_REF' ? 'BROWSER_ELEMENT_STALE'
         : code === 'NO_TARGET' ? 'BROWSER_ELEMENT_NOT_FOUND'
         : code === 'HIGH_RISK_CREDENTIAL_FIELD' ? 'HIGH_RISK_CLASS_A'
@@ -547,6 +549,7 @@ export class FirefoxExtensionBrowser {
     }
     const selected = filtered.slice(0, MAX_TABS_LISTED).map(t => ({
       id: t.key,
+      ...(t.leasedElsewhere ? { leasedElsewhere: true } : {}),
       title: clip(t.title || '', 120),
       url: clip(redactUrl(t.url || ''), 200),
     }));

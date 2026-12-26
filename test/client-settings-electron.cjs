@@ -33,7 +33,7 @@ app.whenReady().then(async()=>{
     "{const store=new Map();Object.defineProperty(window,'sessionStorage',{value:{getItem:key=>store.get(key)??null,setItem:(key,value)=>store.set(key,value),removeItem:key=>store.delete(key)}});}"+
     "window.__wcuUpdateDelayMs=0;window.fetchCalls=[];window.fakeFetch=null;"+
     "window.fetch=async(url,init={})=>{const call={url:String(url),method:init.method||'GET',headers:init.headers||{},body:init.body?JSON.parse(init.body):undefined,done:false};window.fetchCalls.push(call);if(!window.fakeFetch)throw new TypeError('offline');const r=await window.fakeFetch(call);return {status:r.status,ok:r.status>=200&&r.status<300,json:async()=>{const out=r.body;call.done=true;return out;}};};"+
-    "window.bump=v=>v.replace(/(\\d+)$/,n=>String(+n+1));"+
+    "window.bump=v=>v.includes('-rc.')?v.split('-')[0]:v.replace(/(\\d+)$/,n=>String(+n+1));"+
     // The plugin's own npm update route (mcp/npm-update.mjs); `latest` is npm's.
     "window.fakeUpdate=o=>{let n=0;const route='/dsh-computer-use-win/api/npm-update';const fake=call=>{const u=call.url;"+
       "if(u==='/dsh-computer-use-win/api/update-ready'&&call.method==='POST'){o.readyCalls=(o.readyCalls||0)+1;o.readyHeader=call.headers['x-wcu-request'];return o.ready===undefined?{status:404,body:null}:{status:200,body:o.ready==='locked'?{ok:true,checked:true,ready:false,code:'EPERM'}:o.ready==='busy'?{ok:true,checked:false,ready:false,code:'OPERATION_BUSY'}:{ok:true,checked:true,ready:true}};}"+

@@ -58,9 +58,10 @@ try{
   for(let attempt=0;;attempt++){
     assert.equal(outline.includes('frame-secret'),false);
     assert.equal(outline.replaceAll(tab.key,' ').includes('123456'),false,'OTP must be absent from the outline text');
-    if(attempt===10 || ['Frame input','Same input','Nested click'].every(label=>outline.includes(label)))break;
+    // Exercise the refresh path even when the first observation already has all frames.
+    if(attempt===10 || (attempt>0 && ['Frame input','Same input','Nested click'].every(label=>outline.includes(label))))break;
     await delay(100);
-    outline=(await lane.run('accessibility_tree',{browserTab:tab.key},{})).text;
+    outline=(await lane.run('tree',{browserTab:tab.key},{})).text;
   }
   assert.match(outline,/Frame input/);assert.match(outline,/Same input/);assert.match(outline,/Nested click/);
   assert.equal([...tab.frames.values()].some(frame=>frame.sessionId!==tab.sessionId),true,'The cross-site frame must use a separate CDP renderer session');checks.push('oopif-and-nested-outline');

@@ -3,6 +3,7 @@
 // zero-retry failover (EXTENSION_BROKER_FAILOVER), and legacy pipe detection
 // (EXTENSION_PIPE_HELD_BY_OTHER_SESSION).
 import net from 'node:net';
+import { isTabLeaseConflict } from './browser-errors.mjs';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -136,6 +137,12 @@ export function extractReturnedTabIds(result, params) {
     if (Number.isInteger(params.tabId) && params.tabId > 0) ids.add(params.tabId);
   }
   return [...ids];
+}
+
+export function brokerFailure(err) {
+  return isTabLeaseConflict(err)
+    ? { errorCode: BROKER_ERROR_CODES.TAB_LEASED_BY_OTHER_SESSION, error: 'Tab in use by another session.' }
+    : { errorCode: err?.code || 'COMMAND_FAILED', error: err?.message || String(err) };
 }
 
 function makeBrokerError(code, message, extra = {}) {
@@ -346,8 +353,8 @@ export function createExtensionBroker({
       if (!lockRes.ok) {
         throw makeBrokerError(
           BROKER_ERROR_CODES.TAB_LEASED_BY_OTHER_SESSION,
-          `Tab ${tabId} is locked or borrowed by another hostSessionId (${lockRes.owner}).`,
-          { owner: lockRes.owner, reason: lockRes.reason },
+          `Tab ${tabId} is locked or borrowed by another session.`,
+          { reason: lockRes.reason },
         );
       }
     }
@@ -372,8 +379,8 @@ export function createExtensionBroker({
         if (conflict) {
           throw makeBrokerError(
             BROKER_ERROR_CODES.TAB_LEASED_BY_OTHER_SESSION,
-            `Tab ${candidateId} is already borrowed by another hostSessionId (${conflict}).`,
-            { owner: conflict, reason: 'borrowed_by_other_session' },
+            `Tab ${candidateId} is already borrowed by another session.`,
+            { reason: 'borrowed_by_other_session' },
           );
         }
       }
@@ -444,8 +451,7 @@ export function createExtensionBroker({
             type: 'broker-response',
             id: cmdId,
             ok: false,
-            errorCode: err?.code || 'COMMAND_FAILED',
-            error: err?.message || String(err),
+            ...brokerFailure(err),
           }) + '\n');
         }
       }

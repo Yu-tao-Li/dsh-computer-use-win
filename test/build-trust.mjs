@@ -1,6 +1,7 @@
 // Only a generated, windowless marker executable is launched. No host configuration.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
+import {once} from 'node:events';
 import {copyFileSync,existsSync,linkSync,mkdirSync,mkdtempSync,realpathSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {createBuildTrust} from '../mcp/build-trust.mjs';
@@ -216,10 +217,24 @@ try {
       for(let i=0;i<60 && !existsSync(marker);i++)await wait(50);
       assert.ok(existsSync(marker));
       assert.equal((await client.call('windows_computer_use_launch_app',{...exec.arguments,_wcuApproval:token})).isError,true);
-    } finally {client.child.stdin.end();}
+    } finally {
+      // A marker proves the write, not that the worker released the fixture.
+      if (client.child.exitCode === null && client.child.signalCode === null) {
+        const closed = once(client.child, 'close', {signal:AbortSignal.timeout(10000)});
+        client.child.stdin.end();
+        await closed;
+      }
+    }
     console.log('Native and MCP build launches verified.');
   }
-  renameSync(root,root+'.old');
+  // On Windows a just-launched image can still hold its working directory.
+  for (let attempt=0;;attempt++) {
+    try { renameSync(root,root+'.old'); break; }
+    catch (err) {
+      if (attempt >= 40 || !['EPERM','EBUSY','EACCES'].includes(err.code)) throw err;
+      await wait(50);
+    }
+  }
   mkdirSync(root);
   copyFileSync(second.replace(root,root+'.old'),direct);
   assert.equal(trust.match({target:direct}),null);

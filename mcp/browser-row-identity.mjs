@@ -3,6 +3,53 @@
 // Zero third-party runtime dependencies; Node.js >= 22 ESM.
 import { createHash } from 'node:crypto';
 
+// Only describe direct row clicks between two observed positions in the same
+// ordered group. Never retain row text or infer progress from a stale outline.
+export function recordRowClick(tab, {sessionId, turn}, lines, id) {
+  const previous = tab.rowClicks;
+  tab.rowClicks = null;
+  const current = lines?.get(id);
+  if (!sessionId || !Number.isInteger(turn) || !tab.document || !current) return;
+  if (current.role !== 'row') {
+    // A return button in a separate detail pane can preserve the group.
+    // Mixing child/link clicks with row clicks makes gaps ambiguous.
+    if (![...lines.values()].some(line => line?.role === 'row')) tab.rowClicks = previous;
+    return;
+  }
+  if (!Number.isInteger(current.parentIndex) || current.parentIndex < 0) return;
+  const rows = [];
+  const ancestry = [];
+  for (const line of lines.values()) {
+    if (!line) return;
+    let row = ancestry[line.parentIndex];
+    if (line.role === 'row' && line.parentIndex === current.parentIndex) {
+      if (!line.id || rows.length >= 100) return;
+      row = {id:line.id, labels:[], header:false};
+      rows.push(row);
+    }
+    ancestry.push(row);
+    if (!row) continue;
+    if (line.role === 'columnheader') row.header = true;
+    const text = String(line.plain ?? line.name ?? line.text ?? '').trim();
+    if (text && text !== line.role) row.labels.push(text);
+  }
+  const data = rows.filter(r => !r.header);
+  const index = data.findIndex(r => r.id === id);
+  if (index < 0 || data.length < 2 || data.some(r => !r.labels.length)) return;
+  const signature = createHash('sha256').update(JSON.stringify(data)).digest('hex');
+  const urlHash = createHash('sha256').update(tab.url ?? '').digest('hex');
+  const group = tab.rowClicks = previous?.signature === signature &&
+    previous.sessionId === sessionId && previous.turn === turn &&
+    previous.document === tab.document && previous.version === tab.documentVersion && previous.urlHash === urlHash
+    ? previous : {sessionId, turn, document:tab.document, version:tab.documentVersion, urlHash, signature, clicked:new Set()};
+  group.clicked.add(index + 1);
+  const positions = [...group.clicked].sort((a,b) => a-b);
+  const gaps = [];
+  for (let n=positions[0]+1; n<positions.at(-1); n++) if (!group.clicked.has(n)) gaps.push(n);
+  return {positions, gaps,
+    note:'1-based direct row clicks in the last observed group, not proof of reading. Verify any gaps before acting.'};
+}
+
 const SPINNER_AND_BAR_RE = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷⏳⌛█▓▒░▰▱]+|\[\s*[=#>-]{3,}\s*\]/g;
 const PROGRESS_STEP_RE = /\b(?:progress|loading|uploading|downloading|processing|syncing|step)\s*[:：]?\s*\d+(?:\s*\/\s*\d+)?\b|进度\s*[:：]?\s*\d+(?:\s*\/\s*\d+)?/gi;
 const PERCENT_RE = /(?<![A-Za-z0-9_.-])\d+(?:\.\d+)?%/g;

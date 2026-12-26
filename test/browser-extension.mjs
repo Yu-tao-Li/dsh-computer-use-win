@@ -383,6 +383,12 @@ try {
   const lanes = (await lane.annotateWindows({ windows: [] })).browserLane;
   assert.deepEqual(lanes.browsers.filter(item => item.source === 'user'), [], 'The same Edge is not offered again for remote debugging');
   assert.match(lanes.attachUser.instruction, /DSH browser extension/);
+  const ours = lanes.browsers.find(b => b.id === entry.id).tabs.find(t => t.id === tab.id);
+  assert.equal(ours.leasedElsewhere, undefined);
+  const foreignView = await tools.worker("browserCommand('Target.getTargets', {}, 'other-test-host').then(r => r.targetInfos)");
+  const otherView = foreignView.find(t => t.targetId === lane.tabs.get(tab.id).targetId);
+  assert.equal(otherView?.leasedElsewhere, true, 'listing identifies a tab owned by a different host');
+  assert.equal(otherView.hostSessionId, undefined);
   const candidate = await lane.userCandidate();
   assert.equal(candidate?.app, 'edge');
   await assert.rejects(lane.run('set_value', { elementId: `${candidate.key}:connect`, value: 'connect' }, {}), /already connected through the DSH browser extension/, 'No Allow prompt for a browser the extension serves');
@@ -541,6 +547,9 @@ try {
     const opened = await server.call('windows_computer_use_set_value', { elementId: browser.id + ':new-tab', value: address });
     assert.ok(!opened.isError, toolText(opened));
     const browserTab = JSON.parse(toolText(opened).split('\n')[0]).opened.id;
+    const tree = await server.call('windows_computer_use_accessibility_tree', {browserTab, viewMode:'outline', detailLevel:'outline', maxNodes:400});
+    assert.ok(!tree.isError, toolText(tree));
+    assert.match(toolText(tree), /Second fixture/);
     let finished = false;
     const waiting = server.call('windows_computer_use_wait_for', {
       browserTab, condition: 'text', query: 'A marker absent from this fixture', timeoutMs: 30000, intervalMs: 100,

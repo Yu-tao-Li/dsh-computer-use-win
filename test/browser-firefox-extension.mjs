@@ -82,7 +82,7 @@ async function runOfflineTests() {
     rmSync(auditDir, { recursive: true, force: true });
   }
   assert.equal(audit.ok, true, `Firefox AMO audit failed: ${audit.errors.join('; ')}`);
-  assert.equal(audit.version, '0.2.0');
+  assert.equal(audit.version, '0.2.1');
   assert.equal(audit.id, 'computer-use-win@computeruse.win');
 
   // 1a. Verify Firefox generic stop-lock copy across UI sources (zero debugger-bar wording)
@@ -444,7 +444,7 @@ async function runOfflineTests() {
       case 'Target.getTargets':
         return ok({
           targetInfos: [
-            { targetId: 'fx-tab-10', tabId: 10, title: 'Mock Dashboard', url: 'https://example.com/dash?token=topsecret999&page=2', active: true },
+            { targetId: 'fx-tab-10', tabId: 10, title: 'Mock Dashboard', url: 'https://example.com/dash?token=topsecret999&page=2', active: true, leasedElsewhere: true },
           ],
         });
       case 'Target.createTarget':
@@ -454,6 +454,7 @@ async function runOfflineTests() {
         }
         return ok({ targetId: `fx-tab-${100 + createdCount}`, tabId: 100 + createdCount, url: msg.params.url, title: 'Created Page' });
       case 'FX.outline':
+        if (msg.params.targetId === 'fixture-foreign') return err('TAB_LEASED_BY_OTHER_SESSION', 'owner-private-id');
         return ok({
           url: 'https://example.com/dash?token=topsecret999&page=2',
           title: 'Mock Dashboard',
@@ -520,6 +521,9 @@ async function runOfflineTests() {
   assert.equal(desc.transport, 'webext');
   assert.equal(desc.trustedClick, false);
   assert.equal(desc.tabs.length, 1);
+  assert.equal(desc.tabs[0].leasedElsewhere, true);
+  await assert.rejects(fx._invokeRpc('FX.outline', {targetId:'fixture-foreign'}), e =>
+    e.code === 'TAB_LEASED_BY_OTHER_SESSION' && !e.retryable && e.message.includes('new-tab') && !e.message.includes('owner-private-id'));
   const tabKey = desc.tabs[0].id;
   assert.match(tabKey, /^t[0-9a-f]{12}$/);
 
@@ -1396,12 +1400,12 @@ async function runLiveFirefoxTest(firefoxExe) {
     // Wait for real native handshake -> BrowserLane.firefoxExtBrowsers populated!
     const fxBrowser = await poll(() => lane.liveFirefoxExtBrowsers()[0] || null, 'Firefox 0.2.0 extension handshake', 150, 100);
     assert.equal(fxBrowser.app, 'firefox');
-    assert.equal(fxBrowser.extensionVersion, '0.2.0');
+    assert.equal(fxBrowser.extensionVersion, '0.2.1');
     assert.equal(fxBrowser.transport, 'webext');
 
     // Verify browser-extension.json & seen.json reflect Firefox 0.2.0!
     const stateJson = JSON.parse(readFileSync(stateFile, 'utf8'));
-    assert.ok(stateJson.browsers.some(b => b.app === 'firefox' && b.extensionVersion === '0.2.0'), 'extension-state.json must list connected Firefox 0.2.0');
+    assert.ok(stateJson.browsers.some(b => b.app === 'firefox' && b.extensionVersion === '0.2.1'), 'extension-state.json must list connected Firefox 0.2.1');
 
     // Verify annotateWindows exposes Firefox (extension) and its existing tab.
     const listed = await lane.annotateWindows({ windows: [] });

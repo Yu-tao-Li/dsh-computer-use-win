@@ -2624,7 +2624,15 @@ async function browserCommand(method, params = {}, hostSessionId = 'default') {
     case 'Target.setDiscoverTargets': discover = Boolean(params.discover); return {};
     case 'Target.getTargets': {
       const open = new Map((await chrome.tabs.query({})).map(tab => [tab.id, tab]));
-      return { targetInfos: [...(await pageTargets()).map(target => targetInfo(target, open.get(target.tabId))),
+      return { targetInfos: [...(await pageTargets()).map(target => {
+        const tab = open.get(target.tabId);
+        const info = targetInfo(target, tab);
+        if (tab) {
+          const owner = tabs.get(tab.id)?.hostSessionId ?? attaching.get(tab.id)?.hostSessionId;
+          info.leasedElsewhere = Boolean(owner && owner !== sid) || dshTabAccess.leasedElsewhere(tab.id, sid, tab.pendingUrl || tab.url);
+        }
+        return info;
+      }),
         ...[...frames].filter(([, frame]) => visibleFrame(frame.info)).map(([targetId, frame]) => frameInfo(targetId, frame))] };
     }
     case 'Target.getTargetInfo': {

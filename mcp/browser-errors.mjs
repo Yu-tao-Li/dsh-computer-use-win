@@ -1170,6 +1170,19 @@ function hasNonEmptyDiagnostics(diag) {
   );
 }
 
+// Includes older connectors which can only report the conflict when attaching.
+// Do not forward a broker's raw error, which may contain the other host's id.
+export function isTabLeaseConflict(error) {
+  return error?.code === 'TAB_LEASED_BY_OTHER_SESSION' ||
+    /^(?:\w+\.\w+:\s*)*TAB_LEASED_BY_OTHER_SESSION(?:\s*:|$)/.test(String(error?.message ?? error));
+}
+
+export function tabLeaseError(backend) {
+  return new BrowserActionError('TAB_LEASED_BY_OTHER_SESSION',
+    'Another session controls this tab. Do not retry it. For a site task, use set_value with elementId "new-tab" and the requested site URL. If this exact tab is required, wait for its release.',
+    { backend, dispatch: 'not_sent', retryable: false });
+}
+
 export class BrowserActionError extends Error {
   constructor(code, message, options = {}) {
     const normalizedCode = String(code || 'BROWSER_ACTION_FAILED').trim();

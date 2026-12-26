@@ -87,7 +87,7 @@ const rows=node=>{
   for(const id of ['c3','c4','c5'])s.call(id,'scroll',{x:1,y:2,deltaY:-600,task:3});
   assert.deepEqual(rows(s.node()),[['completed','打开 Edge 新窗口'],['failed','用必应搜索“晴天”'],['working','滚动到页面最底部','step_scroll ×3']],'Failed tasks remain failed after advancing and repeats are counted');
   s.call('c6','wait_for',{query:'相关搜索',task:2,plan:['打开 Edge 新窗口','用必应搜索“晴天”','滚动到页面最底部','确认结果']});
-  assert.deepEqual(rows(s.node()).map(row=>row[0]),['completed','working','completed','todo'],'A new plan replaces the old one and a completed task stays done');
+  assert.deepEqual(rows(s.node()).map(row=>row[0]),['completed','working','completed','todo'],'Appending a task keeps the earlier tasks and their status');
   s.call('c7','snapshot',{task:4});
   assert.deepEqual(rows(s.node()).map(row=>row[0]),['completed','completed','completed','working'],'A successful retry completes a formerly failed task');
   s.feed('turn/end',{reason:{kind:'completed'}});
@@ -95,6 +95,21 @@ const rows=node=>{
   assert.equal(ended?.key,'wincu-tasks:1','Completed turn keeps the materialized key instead of withdrawing it');
   assert.equal(ended?.visibility,'hidden','Completed turn hides the task card');
   assert.equal(renderToStaticMarkup(React.createElement(TaskCard,{node:ended,t})),'','Hidden task card renders nothing');
+}
+{
+  // A model can send a rolling checklist on every call, even task 4 of 2.
+  const s=session();
+  s.feed('turn/start',{});
+  const plan=['Check status','Read items','Summarize'];
+  s.call('a','snapshot',{plan,task:1});
+  s.call('b','click',JSON.stringify({plan:['Open item','Read','Next'],task:2}));
+  s.call('c','find',{plan:['Read','Next'],task:3});
+  s.call('d','click',{plan:['A','B','C','D'],task:4},failed,true);
+  assert.deepEqual(rows(s.node()),[['completed',plan[0]],['completed',plan[1]],['working',plan[2],'step_click','stepFailed']]);
+  s.call('e','snapshot',{plan:['Check  status','Read items','Summarize','Check totals']});
+  assert.deepEqual(rows(s.node()).map(row=>row[0]),['completed','completed','working','todo'],'An earlier invalid index cannot pre-complete a newly appended task');
+  s.call('f','snapshot',{task:4});
+  assert.deepEqual(rows(s.node()).at(-1),['working','Check totals','step_see']);
 }
 {
   // No plan: calls of one kind share a row; finished waits are left out.

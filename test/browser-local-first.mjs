@@ -51,6 +51,29 @@ try {
   assert.match(listed.use, /"dsh:new-tab" opens the separate DSH browser/);
   assert.match(listed.extension.instruction, /a plain "new-tab" opens there/);
 
+  // Only an explicit flag from the extension identifies a foreign lease. Attached alone does not.
+  const emptyPages = lane.pages;
+  const listedTarget = { type: 'page', targetId: 'test-lease', title: 'Example', url: 'https://example.org/', attached: true };
+  for (const flag of [true, false, true, undefined]) {
+    edge.cdp.send = async () => ({ targetInfos: [{ ...listedTarget, ...(flag === undefined ? {} : { leasedElsewhere: flag }) }] });
+    lane.pages = async b => b === edge ? BrowserLane.prototype.pages.call(lane, b) : [];
+    const view = (await lane.annotateWindows({ windows: [] })).browserLane;
+    assert.equal(view.browsers[0].tabs[0].leasedElsewhere, flag || undefined);
+    assert.match(view.extension.instruction, /leasedElsewhere/);
+  }
+  const held = lane.getBrowserTarget(edge, listedTarget.targetId);
+  edge.cdp.send = async () => { throw Error('Target.attachToTarget: TAB_LEASED_BY_OTHER_SESSION: owner-private-id'); };
+  await assert.rejects(lane.session(held), e => e.code === 'TAB_LEASED_BY_OTHER_SESSION' && e.message.includes('new-tab') && !e.message.includes('owner-private-id'));
+  assert.equal(held.sessionId, null);
+  held.sessionId = 'mock-held';
+  edge.cdp.send = async method => { throw new Error(method + ': TAB_LEASED_BY_OTHER_SESSION: owner-private-id'); };
+  for (const action of ['activate_window','close_window','send']) {
+    const attempt = action === 'send' ? lane.send(held,'Page.navigate',{}) : lane.run(action,{browserTab:held.key},{});
+    await assert.rejects(attempt, e => e.code === 'TAB_LEASED_BY_OTHER_SESSION' && e.message.includes('new-tab') && !e.message.includes('owner-private-id'),action);
+  }
+  held.sessionId = null;
+  lane.pages = emptyPages;
+
   // With a Firefox DSH browser, a plain new-tab still goes to the user's
   // browser; dsh:new-tab goes to Firefox as its own new-tab.
   const calls = [];

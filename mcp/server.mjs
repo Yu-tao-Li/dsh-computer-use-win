@@ -12337,6 +12337,13 @@ function normalizeToleratedToolArgs(shortName, rawArgs, schema, warnings, { allo
   };
   const prefixLabel = isBatchStep && stepNum > 0 ? `batch step ${stepNum}: ` : '';
 
+  // Browser outlines have no Windows UIA view. Only repair the unambiguous read-only typo.
+  if (shortName === 'accessibility_tree' && isBrowserCall(rawArgs) && rawArgs.viewMode === 'outline'
+      && (!Object.hasOwn(rawArgs, 'detailLevel') || rawArgs.detailLevel === 'outline')) {
+    delete ensureMutable().viewMode;
+    next.detailLevel = 'outline';
+  }
+
   // 1) Standalone wait: softly strip echoed native window target keys (wait is global).
   if (allowWaitTargets && shortName === 'wait') {
     let strippedWaitTarget = false;
@@ -20173,6 +20180,7 @@ async function runBatch(args, request, deferredBatchTaint = null) {
       }
       const summary = { index: index + 1, action: step.action, ...extra, ok: result.isError !== true, verification: data?.verification ?? 'sent', ...(data?.v7 ? { v7: data.v7 } : {}) };
       for (const key of ['fileChooser','stillLoading','tabClosed','warning','modalDialogDetected','modalButtons','modalButtonIds']) if (data?.[key] !== undefined) summary[key] = data[key];
+      if (isBrowserBatch && step.action === 'click' && summary.ok && data?.rowClicks) summary.rowClicks = data.rowClicks;
       if (data?.openedTabs !== undefined) summary.openedTabs = sanitizeOpenedTabs(index + 1, data.openedTabs);
       if (Array.isArray(data?.downloads) && data.downloads.length) summary.downloads = sanitizeStepDownloads(index + 1, data.downloads);
       if (data?.dialog !== undefined) summary.dialog = sanitizeDialog(index + 1, data.dialog);
