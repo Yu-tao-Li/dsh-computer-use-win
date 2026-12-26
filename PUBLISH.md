@@ -1,138 +1,115 @@
-# 发布流程：GitHub + 插件商城（dshmarket）
+# Computer Use Win 发布流程
 
-## 发版前检查清单
+每版用一份[发版核对单](publish/release-checklist.md)。主包、浏览器扩展和商店各有版本与状态，分别记录。**只有 npm 发布由标签自动触发**，GitHub Release、官网、Wiki、三家商店和 Issue 都需要逐项核实。
 
-推送 `vX.Y.Z` 标签会启动发布工作流。工作流对标签对应的提交运行完整 CI，通过后才发布到 npm。推送前先完成下面的检查，任何外部发布都由维护者确认后执行。
+把核对单复制到发版 PR 正文。合并后在同一 PR 继续更新，直到最后一项有结论。未公开的复现材料和账号信息只放在私有验收记录中。每项写明负责人、证据和结果，无需改动也要写明核对依据。
 
-验证入口：`node scripts/check-build.mjs --pack`；`node test/run-tests.mjs`；`node test/browser-bidi.mjs --live`；向宿主 `node_modules` 目录运行 `test/host-policy.mjs`、`test/host-settings-integration.mjs`、`test/host-settings-legacy.mjs`；`WCU_SETTINGS_TEST_API=legacy` 运行 `test/client-settings-contract.mjs`。
+## 1. 定范围与分工
 
-运行 `node test/measure-tool-context.mjs --write` 更新工具大小，核对 package / lock / 设置页版本一致；`npm pack --dry-run --json --ignore-scripts` 确认仅包含显式白名单内的运行时文件、策略与剪贴板模块，无测试产物、调试文档、凭据或本地路径泄露。
+- 先查现有 PR、上次正式标签以来的合并记录、所有未结 Issue 和已留言待发布的 Issue。逐项列出对应 PR、实际进入主干的提交及验收场景。排除未合入的实验功能。用 `Refs #编号` 关联，避免合并时提前关单。
+- 指定一人负责发布和回帖，另一人从干净检出和实际安装包独立复核。双方先各自记录结果，再对照差异。一个改动批次尽量合用一个 PR，修正续推原分支。官网和 Wiki 独立维护，记录配套提交和上线顺序。
+- 区分本地试装、公开预发布和正式版。明确仓库负责人已批准的版本、渠道、自动发布与关单范围。**准备材料、PR 获准合并均不代表可以对外发布。** 未获准的操作停在草稿，已获准且范围没变的操作直接推进。
 
-用实际打包的 TGZ 在隔离 DSH 配置中从 npm 稳定版升级并重启，检查工具注册、已保存的设置和项目说明的折叠态。复核反馈 TXT 的文件名、保存路径、另存为和 GitHub 反馈入口。
+## 2. 生成候选包
 
+1. 对照 `npm view @deepseek-ai/dsh dist-tags --json`、`npm view @deepseek-ai/dsh versions --json` 和相关宿主包，核对最新稳定版及候选版。检查 peer 依赖、加载与卸载、设置、会话工具、审批和桥接；与 [host-compat](mcp/host-compat.mjs) 和 [CI 矩阵](.github/workflows/ci.yml) 对照。新增受支持版本要有真实宿主夹具及集成结果。
+2. 在隔离副本中用 `X.Y.Z-rc.N` 试装，每次换包递增编号。正式版用 `X.Y.Z`。同步 `package.json`、`package-lock.json`（含根包）、`mcp/harness-catalog.mjs`、`scripts/native/manifest.json`。重建客户端和工具统计，核对设置页、诊断和包内版本。浏览器扩展独立编号。
+3. 在干净的 Windows 环境中逐条运行，失败即停。原生源码变化时，先用 `npm run build:native` 重建并审查对应 DLL 和清单。将产出的 TGZ 移至本版独立的验收目录，记录源提交、文件列表与 SHA-256。
 
+```powershell
+npm ci --no-audit --no-fund
+npm run build:client
+node test/measure-tool-context.mjs --write
+npm run check:firefox-extension
+npm run check:pack
+npm pack --dry-run --json --ignore-scripts
+npm pack --json
+```
 
-### 每次发版同步准备
+检查白名单、命令行入口、原生校验值，不得夹带调试文件、本地路径、目录日志或凭据。正式包需与已验收候选包逐文件比对，逐项解释版本、文档与构建差异。任何功能差异都要复测。
 
-- [ ] 用同一份候选包分别检查新装和升级。两位维护者按用户实际操作走一遍设置、授权、连接、故障恢复、更新与重启，核对浅色、深色、中英文和窄屏布局。记录未解决的问题与影响范围。
-- [ ] 对照上一个正式版的差异，同步准备 [官网](https://github.com/Yu-tao-Li/computeruse-win-site)、[中文 README](README.md)、[英文 README](README.en.md)、[Wiki](https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki)、相关使用文档、[更新日志](CHANGELOG.md) 和 GitHub Release 草稿。逐项核对入口名称、安装步骤、权限提示、截图和链接。无需改动的渠道也记录核对结果。
-- [ ] 分别核实主包与浏览器扩展的版本、商店状态、离线文件名和下载地址。发布前保留线上稳定版链接，候选内容留在草稿或分支。发布后从官网和 GitHub 实际打开安装入口，核对 npm 版本、标签和下载文件，再向问题报告人回复具体版本。
+## 3. 用实际安装包验收
 
-## 插件商城上架参考
-
-调研自 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)
-（插件商城 [dshmarket](https://github.com/dsh-market/dsh-market) 的数据源）及其
-`contributing.md`，对照已上架插件（如 STARDUSTLC666/dsh-email、
-01Virex/dsh-status-rotator）的仓库结构仿建。
-
-## 别人是怎么做的（调研结论）
-
-1. **仓库要求**（CI 自动检查）：
-   - `package.json` 声明 `dsh.bundle` manifest（只有 `dsh.client` 不可安装，会被拒）；
-   - 仓库**创建满 1 天**且**提交数 ≥ 10**；
-   - 仓库带 [`dsh-plugin`](https://github.com/topics/dsh-plugin) topic；
-   - 真实可用代码，非占位仓库。
-2. **上架 = 一个 PR**：往 `awesome-dsh-plugin` 仓库的
-   `data/plugins/<owner>__<repo>.yml` 加一个文件（一插件一文件，永不冲突），
-   再跑 `node scripts/generate-readme.mjs` 重新生成 README，一起提交。
-3. **合并后网站/商城自动重建**，插件出现在 dshmarket 里，
-   安装命令形如 `dsh plugin --profile web add github:<owner>/<repo>`。
-4. **推荐**：发布 npm 包（预构建安装免 `allowBuilds` 构建授权）；
-   或把预构建 tarball 挂 GitHub Release + 条目里加 `tarball:` 字段。
-5. **可选**：在插件仓库根目录放 `screenshots.json`，列出 1-8 张仓库里的截图（列表仓库的 `data/screenshots.json` 只留给旧条目，不再接受新键）
-   （商城详情页 AppStore 风格展示）。
-
-## 我们的流程
-
-### 第 0 步（已完成）：仓库文件齐备
-本仓库已按社区惯例备齐：
-
-| 文件 | 作用 |
+| 检查 | 最低验收证据 |
 |---|---|
-| `package.json` | `dsh.bundle` manifest + `files` + `os: win32` + metadata |
-| `cordis.patch.yml` | bundle 补丁（`!!js` 相对路径解析 server.mjs，任何 profile 可装） |
-| `mcp/server.mjs` / `scripts/windows-uia.ps1` | 本体（23 工具 + PowerShell UIA 引擎） |
-| `test/` | 测试套件（CI 里跑 self-test + 协议测试） |
-| `LICENSE` | MIT |
-| `.github/workflows/ci.yml` | windows-latest 上跑 self-test + 协议测试 |
-| `assets/market/` | 商城配图：market-1…6.png（1500×1000）、icon-180.png 卡片图标，源码和来源说明在同一目录（raw.githubusercontent 可直链） |
-| `publish/awesome-list-entry.yml` | 收录条目（PR 里直接用） |
-| `screenshots.json` | 商城截图清单（仓库根目录，路径相对于它本身；插件市场从这里读取） |
+| 安装与升级 | 用隔离 DSH 配置分别新装、从上一稳定版升级、从已分发的候选版升级。重启后核对加载版本、工具、保存的设置、折叠状态、更新提示、反馈文件与另存为。勿替换日用配置。 |
+| 用户操作 | 完成连接、授权、读写、撤权、暂停或停止、断线恢复。中英文、明暗主题、宽窄布局各检查入口、按钮、错误提示、键盘操作和截图。核对每个修复的原始复现步骤与反例。 |
+| 多任务 | 用真实 DSH 宿主和浏览器，在两个会话同时操作不同测试页，分别写入并回读。验证跨会话访问被拦截、取消 A 后 B 可继续、任务清单互不覆盖、结束后标签页可重新授权。保留断言和版本，隐藏用户数据。 |
+| 浏览器 | Chrome、Edge、Firefox 分开记录，测试旧版与新版扩展连接、授权、输入、截图、重连及停止。区分模拟、开发者加载、商店安装与自动更新。合成测试与实机结果分别记录。 |
+| 回归 | 以 `ci.yml` 为准，核对双 PowerShell 分片、Firefox BiDi、真实输入、Electron 新旧设置协议、全部宿主集成。专项入口含 `node test/run-tests.mjs`、`node test/browser-bidi.mjs --live`，宿主用例按 CI 传入夹具的 `node_modules`。 |
 
-### 第 1 步：推 GitHub（✅ 已完成 2026-08-16）
+使用测试账号和合成数据。在隔离桌面执行会移动焦点或发送输入的测试。硬件、账号或商店未覆盖的部分注明限制，脚本通过不能写成真实模型任务已验证。阻断性缺陷、权限或隐私回归、安装失败、未解释的产物差异均暂停发布。
 
-- 仓库：<https://github.com/Yu-tao-Li/dsh-computer-use-win>（public，11 个提交）
-- topic `dsh-plugin` 已添加
-- CI（windows-latest：self-test + MCP 协议测试）已绿
-- 创建/推送命令（留档）：
+## 4. 同步准备公开材料
 
-```powershell
-gh repo create dsh-computer-use-win --public --source . --push
-gh repo edit Yu-tao-Li/dsh-computer-use-win --add-topic dsh-plugin
-```
+- 对照上次正式版的 [CHANGELOG](CHANGELOG.md) 和 [GitHub Release](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases)，保留中英文体例。标题写 `vX.Y.Z` 和英文重点，正文先中文后英文，写清用户能做什么、更新与限制、配套扩展、附件、升级命令、相关 PR、Issue 和致谢。核实贡献者账号。可选使用建议保留用户选择。
+- [中文 README](README.md)、[英文 README](README.en.md)、[使用指南](docs/)、[官网源码](https://github.com/Yu-tao-Li/computeruse-win-site)、[Wiki](https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki) 逐项比对版本、支持范围、安装升级、排障、截图、隐私政策和下载链接。分别检查 `docs/wiki/` 与独立 Wiki 仓库。候选材料留在分支或草稿，正式包可用前保留线上稳定版入口。
+- **三店分别核对。** 查 [Chrome](https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp)、[Edge](https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga)、[Firefox](https://addons.mozilla.org/firefox/addon/computer-use-win/) 的公开版本和后台状态。逐店核对产品 ID、清单、权限差异、[隐私说明](docs/browser-extension-privacy.md)、中英文标题、包内摘要、长描述、截图和宣传图。用操作场景描述功能，避免罗列客户端名称。README 顶部只放配套版本与入口，不写瞬时审核状态。
+- **扩展变更时**，按浏览器分别验包，Chrome、Edge 送审 ZIP 的根目录应有 `manifest.json`，去掉开发用 `key`。Firefox 核对扩展 ID、数据收集声明和签名渠道。经授权可先送审，逐语言保存后重新加载核对，确认自动或手动发布选项，保留回执。新扩展可能先上线，也要测旧主包配新扩展。
+- **审核不同步时**，逐店实测新主包配线上旧扩展。兼容且不影响本版承诺时，主包可独立发布，列明可用功能与最低版本。关键功能依赖未上线版本且无可用升级路径时暂停。商店拒审时按通知核对具体字段，包内摘要要从源文件修复。仅改详情时保留包体，重新核对后再送审。
 
-### 第 2 步：给仓库加 topic
+## 5. 放行与打标
+
+两人核对最终 PR 的作者、目标、变更、提交和测试结果。换提交要重新审阅。PR 全部检查通过后合入，等 `main` 的同一提交完整 CI 通过。检查合并结果与验收包的来源一致，基线变动须复核。记录最终主干 SHA，禁止在有新提交时直接给移动中的分支打标。
+
+**试装到此为止。** 公开预发布需单独获准，使用带后缀的标签并勾选 Pre-release，核实正式版 `latest` 未变，测试后续升级。只有经批准的正式版才执行下列示例。先查 `npm view dsh-computer-use-win versions --json`确认目标版本未被占用，将变量换成已复核的值，每行成功后再继续。
 
 ```powershell
-gh repo edit Yu-tao-Li/dsh-computer-use-win --add-topic dsh-plugin
+$version = 'X.Y.Z'
+$sha = '已验收的完整主干提交 SHA'
+$tag = "v$version"
+git fetch origin refs/heads/main:refs/remotes/origin/main --tags
+if ($LASTEXITCODE -ne 0 -or (git rev-parse origin/main) -ne $sha) { throw 'Recheck main' }
+if ($version -cnotmatch '^\d+\.\d+\.\d+$' -or (git show "${sha}:package.json" | ConvertFrom-Json).version -cne $version) { throw 'Check version' }
+git ls-remote --exit-code --tags origin "refs/tags/$tag"
+if ($LASTEXITCODE -ne 2) { throw 'Tag exists or lookup failed' }
+git tag $tag $sha
+if ($LASTEXITCODE -ne 0) { throw 'Local tag failed' }
+git push origin "refs/tags/$tag"
+if ($LASTEXITCODE -ne 0) { throw 'Check remote tag and Release run before retrying' }
 ```
 
-### 第 3 步：等够"仓库年龄"
+推送 `vX.Y.Z` 会触发 [Release](.github/workflows/release.yml)，在标签提交上重新执行完整 CI，核对版本和包内容，再通过 OIDC 发布。**失败时先查下文异常处置。**
 
-CI 要求仓库**创建满 1 天**。今天推、明天（或更晚）再提收录 PR，避免白跑 CI。
+## 6. 验证线上安装包并逐单通知
 
-### 第 4 步：提收录 PR（满 1 天后）
+1. **npm**。确认 `verify` 与 `release` 成功。核实 `npm config get registry` 指向 `https://registry.npmjs.org/`。在同一 PowerShell 会话中切换到新的空目录查询并下载，避免覆盖本地候选包。核实 `latest`、`dist.integrity` 与下载结果，检查文件数、解包大小和内容差异。记录 SHA-256，隔离复测实际新装、升级和多任务，确认重启后加载的是该版。
 
-```bash
-git clone https://github.com/awesome-dsh-plugin/awesome-dsh-plugin
-cd awesome-dsh-plugin
-# 1) 收录条目（内容见本仓库 publish/awesome-list-entry.yml）
-mkdir -p data/plugins
-cp <本仓库>/publish/awesome-list-entry.yml data/plugins/Yu-tao-Li__dsh-computer-use-win.yml
-# 2) 截图不用改列表仓库：本仓库根目录的 screenshots.json 会被直接读取
-# 3)（可选）本地预览生成的 README；不提交也行，合并后会在 main 上自动重新生成
-npm ci
-node scripts/generate-readme.mjs
-# 4) 提交 + 推送 + 开 PR
-git add data/plugins/Yu-tao-Li__dsh-computer-use-win.yml
-git commit -m "Add Yu-tao-Li/dsh-computer-use-win"
-git push origin HEAD
-gh pr create --repo awesome-dsh-plugin/awesome-dsh-plugin \
-  --title "Add Yu-tao-Li/dsh-computer-use-win" \
-  --body "Windows computer use for DSH: MCP stdio server + PowerShell UIA backend, 23 desktop tools."
-```
+   ```powershell
+   npm view dsh-computer-use-win dist-tags.latest
+   npm view "dsh-computer-use-win@$version" dist.integrity
+   npm pack "dsh-computer-use-win@$version" --json
+   Get-FileHash "dsh-computer-use-win-$version.tgz" -Algorithm SHA256
+   ```
 
-### 第 5 步：CI 会检查什么（失败就在同一分支推修复）
+2. **GitHub Release**。选择已核对的标签，上传 npm 原件 `dsh-computer-use-win-X.Y.Z.tgz`。按[上版实例](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases/tag/v0.7.3)提供 Chromium 开发者模式包 `dsh-computer-use-win-extension-<版本>.zip`（保留 `key`）和 Firefox 调试包 `computer-use-win-<版本>-amo.zip`（仅临时加载）。同版同内容复用已核实的归档，沿用旧链接时直接写明出处，不重复打同名异包。Firefox 日常安装指向 AMO 或已验证的签名 XPI。发布后重新下载比对摘要，检查正文、附件及安装命令。
+3. **官网与 Wiki**。正式下载可用后再部署。实访[官网](https://computeruse.win/)中英文入口、安装页、下载按钮、[Wiki 首页](https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki)、页脚、兼容性和排障页。核对 dshmarket 条目与独立 MCP 安装。逐店区分“已提交”“待审核”“已获批”和“公开可安装”，以实际下载版本为准。未上线的店单独留待办，不拖延已可用修复的通知。
+4. **Issue 对账**。再次取并集，逐一核对上个标签至本版的合入 PR 及正文引用、CHANGELOG 与 Release 提及的编号、全部开放 Issue 及待发布提醒。新功能单即使没有待发布标记也要查。用 `git merge-base --is-ancestor <主干合入提交> <正式标签>` 核实包含关系，并检查后续回退和实际包行为。
+   - 修复合入且主干全绿后，告知验证范围和“随下一个版本发布”，附 `<!-- wcu:pending-release -->`。正式包已上线时直接发正式通知。
+   - 确认对应功能可用后，先重读原帖和最新评论。由唯一负责人按授权回复实际版本、升级方式、链接与生效边界，附 `<!-- wcu:released -->`。已通知的不重复，回读评论并记录永久链接。未公开的安全细节走私密渠道。
+   - **回复与关闭分开核验。** 已解决、评论可见、无新反例且获准关闭的逐项关闭并回读状态。待硬件验证、部分解决、功能建议未确认或未获关单授权的保留打开，写清原因和下一步。未纳入本版的事项不发结案通知。不得让空行代表“处理过了”。
 
-1. `dsh.bundle` —— 从我们仓库的 `package.json` 拉取校验 ✅（已声明）；
-2. 仓库年龄 / 提交数 —— 1 天 / 10 次 ✅（第 3 步等够即可）；
-3. `awesome-lint` + 站点构建 —— 双语一致、分隔符、日期、截图 URL 合法性。
+## 7. 异常与交接
 
-### 第 6 步（合并后，自动）
+| 情形 | 处置 |
+|---|---|
+| PR 或主干 CI 失败 | 保存失败任务链接、日志与复现结果。代码或测试竞态修根因并补确定性回归。仅有证据表明纯基础设施瞬断时，重跑失败任务至多一次。 |
+| 标签工作流失败或发布结果不明 | 先核对失败阶段、npm 指定版本、可下载性和标签指向，暂停并报负责人决定。不得自动重跑发布、改推标签或本地补发。若 npm 已上线，只补后续渠道。发布后发现缺陷则标注受影响版本、可行退路和修复安排，用新版本交付修正。 |
+| 渠道异常或交接 | 先回读目标端，确认哪些操作已生效。记录最后成功步骤、阻断证据、下一步、负责人和复查时间，避免重复提交或评论。 |
 
-网站与 dshmarket 自动重建，插件即上架。用户侧：
+**结案前**，复核人按核对单逐行打开证据，核对 Issue 总数与各类处置数量。分别汇报主包版本、各店公开版本、已回复与已关闭编号、未结项及复查安排。仍有渠道在审时明确标成跟进中。
 
-```powershell
-dsh plugin --profile web add github:Yu-tao-Li/dsh-computer-use-win
-# 或在 DSH 设置里的插件市场（dshmarket）搜索 "dsh-computer-use-win" 一键安装
-```
+---
 
-### 可选加分项
+## 附录：首次接入与凭据
 
-- **npm 发布**：已启用，由 Release 工作流自动发布，见下文“npm 发布”；
-  条目中的 `npm:` 字段会自动使用最新版本，安装免构建授权。
-- **GitHub Release tarball**：不发布 npm 也可 `npm pack` 出 tgz 挂到 Release，
-  条目里加 `tarball: https://github.com/Yu-tao-Li/dsh-computer-use-win/releases/latest/download/dsh-computer-use-win-<ver>.tgz`。
-- **徽章**：上架后 README 加
-  `[![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)`。
+### dshmarket
 
-## npm 发布（受信任发布，不用 token）
+首次收录才需处理 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 数据源。先查已有条目及上游贡献规范，再核对 `dsh-plugin` topic、`dsh.bundle`、[收录样例](publish/awesome-list-entry.yml)、[截图清单](screenshots.json)与 [商城配图](assets/market/)。样例中的旧版文案须按实际功能更新。日常发版无需重建仓库或重复申请收录。
 
-推送 `vX.Y.Z` 标签后，`.github/workflows/release.yml` 先对标签所在的提交跑完整 CI（`verify` 任务调用 `ci.yml`），再核对标签与 `package.json` 版本、检查构建和包内文件，都通过才执行单一主包 `dsh-computer-use-win` 的 `npm publish`。npm 通过受信任发布（OIDC）确认上传来自本仓库的这个工作流，仓库和本机都不保存 npm token，也就没有 token 过期的问题。npm 会自动附上来源证明（provenance），包页面能看到构建它的提交和运行记录。
+### npm 受信任发布（首次配置时核对）
 
-### 一次性设置（npmjs.com）
-
-打开 npmjs.com 上 `dsh-computer-use-win` 的 Settings → Trusted Publisher，选 GitHub Actions：
+按 [npm 官方指引](https://docs.npmjs.com/trusted-publishers/)核实当前要求。打开 npmjs.com 上 `dsh-computer-use-win` 的 Settings → Trusted Publisher，选 GitHub Actions：
 
 | 字段 | 填写 |
 |---|---|
@@ -140,34 +117,10 @@ dsh plugin --profile web add github:Yu-tao-Li/dsh-computer-use-win
 | Repository | `dsh-computer-use-win` |
 | Workflow filename | `release.yml`（只填文件名） |
 | Environment name | 留空 |
-| Allowed actions | 勾选 `npm publish`。2026-09-03 之后新建的配置默认只允许 `npm stage publish`，不勾的话工作流无法直接发布 |
+| Allowed actions | 核对 `npm publish` 与工作流一致 |
 
-- 新配置必须在 2 天内完成第一次发布，否则失效且不能再编辑，只能删掉重建。所以在发版当天配置。
-- 受信任发布需要 npm 11.5.1 或更高，工作流会先检查。`package.json` 的 `repository.url` 必须与本仓库完全一致。
+- 首次发布前检查配置生效期限和仓库身份。
+- 当前工作流要求 npm 11.5.1 或更高。`package.json` 的 `repository.url` 必须与本仓库完全一致。
 - 第一次发布成功后，在包的 Settings → Publishing access 选 “Require two-factor authentication and disallow tokens”，点 Update Package Settings 保存。受信任发布照常可用，token 不能再用来发布。旧 token 可在账号的 Access Tokens 页面撤销。
 
-### 每次发版（单一 npm 包自动发布）
-
-1. 同步更新根 `package.json`、`package-lock.json`、`mcp/harness-catalog.mjs` 版本和 `CHANGELOG.md`，运行 `npm run build:client` 与 `npm run check:pack`，经 PR 合入 `main`，等 CI 通过。
-2. 给 `main` 打标签并推送（以 0.7.0 为例）。推送标签会自动触发 `.github/workflows/release.yml` 跑完完整 CI 并通过 Trusted Publishing 发布 `dsh-computer-use-win` 到 npm：
-
-   ```powershell
-   git fetch origin main
-   git tag v0.7.0 origin/main
-   git push origin v0.7.0
-   ```
-
-3. 在 Actions 的 Release 运行里确认成功。npm 会先扫描新版本，通常几分钟，之后 `npm view dsh-computer-use-win version` 即显示新版本。
-4. 创建 GitHub Release，附件复用线上制品：
-   - 主包：`npm pack dsh-computer-use-win@0.7.0` 获取 `dsh-computer-use-win-0.7.0.tgz`（已自带 `wcu-mcp`、`wcu-settings`、`wcu-install`）；
-   - 配套浏览器扩展安装包 `.zip`（商店归档包，开发模式加载请使用包内保留 `key` 的 `extension/` 目录）。
-
-发布失败时（例如 npmjs.com 还没配好），修好后在 Actions 里重跑失败的任务，不要在本机再发布同一版本。只有 `v1.2.3` 这种正式版本标签会触发发布，`v1.2.3-rc.1` 之类的预发布标签不会。
-
-## 安全提醒
-
-- 上架 ≠ 安全审查（列表官方免责声明）。插件在用户机器上以用户权限运行，
-  README 里已写明风险边界与 failsafe。
-- GitHub token 只存在维护者本机的私密目录与 git 凭据管理器，
-  **不在仓库内**（`.gitignore` 已排除 `.secrets/`）。
-- npm 发布不用 token，只走 Release 工作流的受信任发布；仓库和 Actions secrets 里都不要放 npm token。
+发布凭据、访问令牌和本机日志不得进入仓库、Actions 日志或发布物。npm 发布仅使用受信任发布，无需保存 npm token。

@@ -104,10 +104,10 @@ npm test
 
 #### CI 检查矩阵
 
-推送到 `main` 或发起 Pull Request 时，GitHub Actions 在 `windows-latest` 上运行共 **25 个任务**（见 [.github/workflows/ci.yml](.github/workflows/ci.yml)）：
+推送到 `main` 或发起 Pull Request 时，GitHub Actions 在 `windows-latest` 上运行两组检查，任务数以当前矩阵为准（见 [.github/workflows/ci.yml](.github/workflows/ci.yml)）：
 
 - **16 个桌面回归分片**：分别在 `powershell.exe`（Windows PowerShell 5.1）与 `pwsh.exe`（PowerShell 7）上运行 `1/8`–`8/8` 分片，并附带 `check:pack`、Firefox BiDi 实机、真实输入保持与旧版设置协议检查；
-- **9 个宿主集成测试**：在 9 个历史与当前 DeepSeek Harness 宿主版本夹具上验证兼容性元数据、MCP 桥接审批、设置页矩阵、会话回放与引擎互斥切换。
+- **宿主集成测试**：按 `host-integration` 矩阵，在各版 DeepSeek Harness 宿主夹具上验证兼容性元数据、MCP 桥接审批、设置页矩阵、会话回放与引擎互斥切换。
 
 ### 3. 如何提交 PR
 
@@ -167,11 +167,13 @@ npm test
 
 一个 PR 合并到 `main` 前须满足以下全部条件：
 
-1. **CI 全绿**：GitHub Actions 全部 25 项任务（16 个桌面回归分片 + 9 个宿主集成矩阵）通过，无跳过或带病合入。
+1. **CI 全绿**：当前提交的桌面回归与宿主集成矩阵全部通过，不跳过失败项。
 2. **打包与产物校验通过**：`npm run check:pack` 通过，客户端构建产物、原生组件校验值、Firefox 扩展与 `package.json` 白名单均无漂移。
 3. **测试覆盖**：新功能与缺陷修复需附带对应的隔离回归测试，并证明修复在无人工干预下稳定通过。
 4. **向后兼容**：不破坏既有 26 个 MCP 工具名称、CLI 入口（`wcu-mcp`、`wcu-settings`、`wcu-install`）及已支持宿主版本。
 5. **安全与合规**：通过安全边界审查，无本机路径/凭据泄露；新增代码符合 [MIT 协议](LICENSE)，引用外部成果须在 [THIRD_PARTY.md](THIRD_PARTY.md) 规范注明。
+
+维护者准备发版时，按[发布流程](PUBLISH.md)填写[发版核对单](publish/release-checklist.md)，合并后继续记录发布和 Issue 处理结果。
 
 ### 6. 如何寻求技术支持
 
@@ -288,10 +290,10 @@ Testing notes:
 
 #### CI matrix
 
-Every push to `main` and every pull request runs **25 jobs** on `windows-latest` (see [.github/workflows/ci.yml](.github/workflows/ci.yml)):
+Every push to `main` and every pull request runs two groups of checks on `windows-latest`. The matrix determines the job count (see [.github/workflows/ci.yml](.github/workflows/ci.yml)):
 
 - **16 desktop regression shards:** Shards `1/8`–`8/8` on both `powershell.exe` (Windows PowerShell 5.1) and `pwsh.exe` (PowerShell 7), plus `check:pack`, live Firefox BiDi, live input hold, and legacy settings transport checks;
-- **9 host integration jobs:** Real host fixtures across 9 historical and current DeepSeek Harness versions testing compatibility metadata, MCP bridge approvals, settings matrices, conversation replay, and per-chat engine switching.
+- **Host integration:** Real DeepSeek Harness fixtures for each version in the `host-integration` matrix testing compatibility metadata, MCP bridge approvals, settings matrices, conversation replay, and per-chat engine switching.
 
 ### 3. Submitting a pull request
 
@@ -351,11 +353,13 @@ See the [Wiki Reporting Issues guide](https://github.com/Yu-tao-Li/dsh-computer-
 
 Before a PR is merged into `main`, it must satisfy all of the following:
 
-1. **All CI checks green:** All 25 GitHub Actions jobs (16 desktop regression shards + 9 host integration jobs) pass.
+1. **All CI checks green:** Every desktop regression shard and host integration job must pass on the latest revision.
 2. **Clean package verification:** `npm run check:pack` passes with zero drift across client builds, native helper checksums, Firefox extension checks, and the `package.json` whitelist.
 3. **Test coverage:** New behavior and bug fixes include isolated regression tests verifying the fix reliably.
 4. **Backward compatibility:** Existing 26 MCP tool names, CLI entry points (`wcu-mcp`, `wcu-settings`, `wcu-install`), and supported host versions remain compatible.
 5. **Security and licensing:** Safety boundaries are preserved with zero local-path or credential leaks; contributions conform to the [MIT License](LICENSE) and credit third-party material in [THIRD_PARTY.md](THIRD_PARTY.md).
+
+Maintainers follow the [release procedure](PUBLISH.md) and use the [release checklist](publish/release-checklist.md) to track publication and issue follow-up after merging.
 
 ### 6. Getting support
 
