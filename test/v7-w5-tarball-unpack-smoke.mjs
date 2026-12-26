@@ -1,6 +1,6 @@
 // Real npm tarball unpack, per-module dynamic import, and live MCP stdio boot smoke test.
 // Verifies that the published artifact is completely self-contained, free of dev/log clutter,
-// ships all Wave 5 production modules, precompiled native DLLs, extension 0.2.0 files,
+// ships all Wave 5 production modules, precompiled native DLLs, extension 0.2.1 files,
 // and built-in recipes, and boots a working 26-tool MCP server straight from the unpacked tree.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -368,13 +368,13 @@ try {
     );
   }
 
-  // 2e. Extension 0.2.0 complete file parity + manifest/locales/icons validity
+  // 2e. Extension 0.2.1 complete file parity + manifest/locales/icons validity
   const repoExtensionFiles = listRepoAssets('extension');
   const missingExtension = repoExtensionFiles.filter((rel) => !unpackedSet.has(rel));
   assert.deepEqual(missingExtension, [], `Extension files missing from tarball: ${missingExtension.join(', ')}`);
   const extManifest = JSON.parse(readFileSync(path.join(unpackedPkg, 'extension/manifest.json'), 'utf8'));
   assert.equal(extManifest.manifest_version, 3, 'Extension must be MV3');
-  assert.equal(extManifest.version, '0.2.0', `Expected extension version 0.2.0, got ${extManifest.version}`);
+  assert.equal(extManifest.version, '0.2.1', `Expected extension version 0.2.1, got ${extManifest.version}`);
   for (const localeFile of ['extension/_locales/en/messages.json', 'extension/_locales/zh_CN/messages.json']) {
     const parsedLocale = JSON.parse(readFileSync(path.join(unpackedPkg, localeFile), 'utf8'));
     assert.ok(parsedLocale.name?.message, `${localeFile} missing extension name`);

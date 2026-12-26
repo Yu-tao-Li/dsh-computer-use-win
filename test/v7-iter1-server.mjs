@@ -1568,8 +1568,16 @@ try {
       assert.ok(Array.isArray(batchStepObs.warnings) && batchStepObs.warnings.some(w => w.includes('observeAfter')));
       assert.ok(batchStepObs.warnings.some(w => w.includes('detailLevel')));
 
+      // A browser outline is a presentation detail, not a UIA tree walking mode.
+      for (const extra of [{}, { detailLevel: 'outline' }]) {
+        const result = await sb2.call('accessibility_tree', { browserTab: 't1abc', viewMode: 'outline', ...extra });
+        assert.doesNotMatch(result.content[0].text, /INVALID_ARGUMENTS.*viewMode/);
+      }
       // 4D-4 & 4D-5: STRICT SECURITY BOUNDARY — non-observation/action/envelope/conflict params MUST throw INVALID_ARGUMENTS WITH Example:!
       const mustFailWithExample = [
+        ['accessibility_tree', { nativeWindowHandle: 101, viewMode: 'outline' }, /viewMode/],
+        ['accessibility_tree', { browserTab: 't1abc', viewMode: 'outline', detailLevel: 'full' }, /viewMode/],
+        ['accessibility_tree', { browserTab: 't1abc', viewMode: 'bogus' }, /viewMode/],
         ['click', { nativeWindowHandle: 101, elementId: 'uia:rt:101:btn1', fooBar: 123 }, /unknown property 'fooBar'/],
         ['batch', { nativeWindowHandle: 101, containerElementId: 'uia:rt:101:list', steps: [{ action: 'scroll_until', find: 'X' }] }, /containerElementId.*steps\[i\]/],
         ['batch', { nativeWindowHandle: 101, steps: [{ action: 'click', arguments: { elementId: 'uia:1' }, backtrack: { steps: 1 } }] }, /backtrack/],

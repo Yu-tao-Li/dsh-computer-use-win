@@ -7692,32 +7692,39 @@ window.__ModuleLoader__.load({
     // Groups for a turn without a plan: calls in a row of the same kind.
     const stepGroups={snapshot:'look',screenshot:'look',accessibility_tree:'look',list_windows:'look',find:'look',element_info:'look',ocr:'look',activate_window:'window',close_window:'window',move_window:'window',launch_app:'window',click:'input',double_click:'input',move:'input',drag:'input',type_text:'input',keypress:'input',focus:'input',invoke:'input',set_value:'input',scroll:'scroll',wait:'check',wait_for:'check',batch:'batch'};
     const groupVerbs={click:'step_click',double_click:'step_doubleClick',move:'step_move',drag:'step_drag',type_text:'step_type',keypress:'step_keys',focus:'step_focus',invoke:'step_invoke',set_value:'step_value'};
-    // The plan DeepSeek gave (the latest one wins) and each call's task: its
-    // own task argument, or else the one before it.
+    // Task numbers refer to the first plan in this turn. Keep their labels
+    // stable even if the model sends a rolling checklist on every call.
     function taskPlan(calls){
       let plan=null,task=1;
       const tasks=calls.map(call=>{
         const args=objectArgs(call.args);
-        if(Array.isArray(args.plan)){const items=args.plan.map(item=>String(item??'').replace(/\s+/g,' ').trim()).filter(Boolean).slice(0,8);if(items.length)plan=items;}
-        if(Number.isInteger(args.task)&&args.task>=1)task=args.task;
+        if(Array.isArray(args.plan)){
+          const items=args.plan.filter(item=>typeof item==='string').map(item=>item.replace(/\s+/g,' ').trim()).filter(Boolean).slice(0,8);
+          if(items.length&&(!plan||(items.length>plan.length&&plan.every((item,i)=>item===items[i]))))plan=items;
+        }
+        if(!plan)return null;
+        if(Number.isInteger(args.task)&&args.task>=1&&args.task<=plan.length)task=args.task;
         return task;
       });
       return plan&&{plan,tasks};
     }
     // The last call's name under the running task: repeats are counted, a
     // failed call is marked.
-    function currentStep(calls,t){
+    function currentStep(calls,t,tasks){
       const last=calls[calls.length-1];
       if(!last)return null;
       const label=stepLabel(last,t);let count=1;
-      for(let i=calls.length-2;i>=0&&calls[i].status==='completed'&&stepLabel(calls[i],t)===label;i--)count++;
+      for(let i=calls.length-2;i>=0&&calls[i].status==='completed';i--){
+        if((tasks&&tasks[i]!==tasks.at(-1))||stepLabel(calls[i],t)!==label)break;
+        count++;
+      }
       const status=taskStatus(last);
       const errorInfo=status==='failed'?humanizeError(last,t):null;
       return {label:label+(count>1?' ×'+count:''),failed:status==='failed',unconfirmed:status==='unconfirmed',errorInfo};
     }
     const taskStatus=call=>!call?'todo':call.status==='stopped'?'failed':call.status;
     function taskRows(state,t){
-      const calls=state.calls,step=currentStep(calls,t),planned=taskPlan(calls);
+      const calls=state.calls,planned=taskPlan(calls),step=currentStep(calls,t,planned?.tasks);
       if(planned){
         const {plan,tasks}=planned,current=tasks.at(-1),lastCallByTask=new Map();
         calls.forEach((call,index)=>lastCallByTask.set(tasks[index],call));

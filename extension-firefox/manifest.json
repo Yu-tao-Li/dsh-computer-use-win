@@ -3,7 +3,7 @@
   "name": "__MSG_name__",
   "description": "__MSG_description__",
   "default_locale": "zh_CN",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "incognito": "not_allowed",
   "browser_specific_settings": {
     "gecko": {

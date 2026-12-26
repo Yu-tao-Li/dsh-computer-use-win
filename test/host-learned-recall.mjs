@@ -3,6 +3,7 @@
 // (real host-signed explicit learning-intent binding for batch experience.recent).
 // Supports both DSH 0.1.0-rc.6 and DSH 0.2.2-rc.5 via argv[2] or WCU_HOST_MODULES.
 import assert from 'node:assert/strict';
+import { request } from 'node:http';
 import { createRequire } from 'node:module';
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -321,14 +322,19 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     // 5. Session capability restriction via real HTTP /api/session-tools:
     //    Disable browser for sess-cap-no-browser -> browser workflow hidden on turn-1, desktop note STILL recalled!
     //    Disable BOTH desktop & browser for sess-cap-all-off -> ZERO recall AND ZERO static system hint!
-    const baseUrl = `http://127.0.0.1:${webServer.port}`;
-    const agentNoBrowser = await agentLoop.create('sess-cap-no-browser', { provider: 'test', model: 'test-model' });
-    const setNoBrowser = await fetch(`${baseUrl}/dsh-computer-use-win/api/session-tools`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
-      body: JSON.stringify({ sessionId: 'sess-cap-no-browser', computerUse: true, browser: false })
+    // Windows can assign port 0 a number on Fetch's forbidden-port list.
+    const setCapabilities = (sessionId, computerUse, browser) => new Promise((resolve, reject) => {
+      const req = request({
+        host: '127.0.0.1', port: webServer.port, path: '/dsh-computer-use-win/api/session-tools',
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
+      }, res => {
+        res.once('error', reject).once('end', () => resolve(res.statusCode)).resume();
+      });
+      req.on('error', reject).setTimeout(15000, () => req.destroy(new Error('session-tools timeout')));
+      req.end(JSON.stringify({ sessionId, computerUse, browser }));
     });
-    assert.equal(setNoBrowser.status, 200);
+    const agentNoBrowser = await agentLoop.create('sess-cap-no-browser', { provider: 'test', model: 'test-model' });
+    assert.equal(await setCapabilities('sess-cap-no-browser', true, false), 200);
     agentNoBrowser.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '帮我报销差旅费，或者打开微信发消息' }] }));
     await waitIdle(agentNoBrowser, reqCountBeforeReject + 1);
     const reqNoBrowser = capturedRequests.at(-1);
@@ -338,12 +344,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     assert.match(recallNoBrowser[0].content[0].text, /WeChat/, 'Desktop on still recalls desktop note');
 
     const agentAllOff = await agentLoop.create('sess-cap-all-off', { provider: 'test', model: 'test-model' });
-    const setAllOff = await fetch(`${baseUrl}/dsh-computer-use-win/api/session-tools`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
-      body: JSON.stringify({ sessionId: 'sess-cap-all-off', computerUse: false, browser: false })
-    });
-    assert.equal(setAllOff.status, 200);
+    assert.equal(await setCapabilities('sess-cap-all-off', false, false), 200);
     agentAllOff.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '帮我报销并打开微信' }] }));
     await waitIdle(agentAllOff, reqCountBeforeReject + 2);
     const reqAllOff = capturedRequests.at(-1);
@@ -351,12 +352,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     assert.equal(reqAllOff.messages.some((m) => m.source?.form === 'recall'), false, 'All capabilities off must inject zero recall messages');
 
     // New chats remember the last top-level choice by default; restore both lanes before Step 6 creates a fresh session.
-    const restoreAllOn = await fetch(`${baseUrl}/dsh-computer-use-win/api/session-tools`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-wcu-request': '1' },
-      body: JSON.stringify({ sessionId: 'sess-cap-all-off', computerUse: true, browser: true })
-    });
-    assert.equal(restoreAllOn.status, 200);
+    assert.equal(await setCapabilities('sess-cap-all-off', true, true), 200);
 
     // 6. Real host-signed learning-intent binding inside REAL running turns via AgentLoop tool-calls:
     //    - Turn 1 (normal): run testCase.list + experience.recent -> recent denied (LEARNING_INTENT_REQUIRED)

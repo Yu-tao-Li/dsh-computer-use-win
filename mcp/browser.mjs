@@ -3,11 +3,11 @@ export {isBrowserElementId,isBrowserCall,isQuietCall,BACKGROUND_FIRST} from './c
 import '../extension/page-operations.js';
 import '../extension/download-tracker.js';
 import {BrowserFrames,sameFrameNode} from './browser-frames.mjs';
-import {BROWSER_ERROR_CODES,BrowserActionError,buildMetaV7} from './browser-errors.mjs';
+import {BROWSER_ERROR_CODES,BrowserActionError,buildMetaV7,isTabLeaseConflict,tabLeaseError} from './browser-errors.mjs';
 import {RequestTracker,SETTLE_CONSTANTS,QUIET_SCRIPT_V2,QUIET_SCRIPT_L1,QUIET_SCRIPT_V2_NOTICES,QUIET_SCRIPT_L1_NOTICES,QUIET_SCRIPT_BATCH_FAST_L1,QUIET_SCRIPT_BATCH_FAST_L1_NOTICES,settleTierForAction,verifyNetworkResponseEffect,matchNetworkStatusSpec,statusToClass} from './browser-settle.mjs';
 import {MAX_HIT_PROBES,HOVER_SETTLE_MS,quadArea,visibleQuadPoint,sampleQuadPoints,isQuadComfortablyInViewport,computeCenterScrollDelta,verifyPostHoverHit,clampClipRect,pointInQuadBounds,quadsSubstantiallyOverlap,quadsUnionBounds,areVerticalIntervalsSameRow,filterCoveredCandidateEntries,computeEdgeMarginPx,directionBetweenPoints,evaluateMicroTargetAmbiguity} from './browser-hit.mjs';
 export {filterCoveredCandidateEntries,computeEdgeMarginPx,directionBetweenPoints,evaluateMicroTargetAmbiguity} from './browser-hit.mjs';
-import {verifyRowIdentity,resolveSelectOptions} from './browser-row-identity.mjs';
+import {recordRowClick,verifyRowIdentity,resolveSelectOptions} from './browser-row-identity.mjs';
 import {buildOutline as buildOutlineV7,budgetBrowserOutline,computeScrollMetrics,buildCoverageMeta,shouldSkipSecondRedaction,formatLegacyRedactedPlaceholder,isIconFontOnlyName,isBenignIconOrBadgeAxLabel,renderOutline,diffOutlineLines} from './browser-outline.mjs';
 import {bytesOf} from './observation-budget.mjs';
 import {createLoopGuard,computeOutlineHash} from './browser-loop-guard.mjs';
@@ -2146,7 +2146,7 @@ const ATTACHED_HINT = 'The user\'s browser is already connected, also when an ea
 // Shown only while the extension has a browser connected, so the system
 // prompt does not grow for users without it.
 const formatExtensionHint = (label = 'DSH', extLabel = 'the DSH browser extension') =>
-  `Browsers with source "extension" are the user's own, connected through ${extLabel}; a plain "new-tab" opens there. An existing tab needs the user to allow that site in the extension popup. Only operate tabs the user mentioned or ${label} opened. Before sending, posting, buying, deleting or changing account settings, ask the user unless they asked for exactly that step. USER_STOPPED means the user stopped ${label}: do not retry until they ask again.`;
+  `Browsers with source "extension" are the user's own, connected through ${extLabel}; a plain "new-tab" opens there. Listing does not grant access. Skip leasedElsewhere tabs. For site tasks without a usable tab, open new-tab unless the user needs that exact tab. Existing user tabs need permission in the extension popup. Only operate tabs the user mentioned or ${label} opened. Before sending, posting, buying, deleting or changing account settings, ask the user unless they asked for exactly that step. USER_STOPPED means the user stopped ${label}: do not retry until they ask again.`;
 const EXTENSION_HINT = formatExtensionHint();
 
 export const NEW_TAB_ID = 'new-tab';
@@ -9974,27 +9974,28 @@ export class BrowserLane {
       const tryFocusTab = tab.browser.extCaps?.focusTab !== 0;
       if (tryFocusTab) {
         try {
-          await tab.browser.cdp.send(
-            'DSH.focusTab',
+          await this.sendCdp(tab, 'DSH.focusTab',
             { targetId: tab.targetId, ...(localTabId !== null ? { tabId: localTabId } : {}) },
             undefined,
             timeoutMs,
           );
           return { ok: true, focused: true, suppressed: false, method: 'DSH.focusTab', tabKey: tab.key, browserId: tab.browser.key };
-        } catch {
+        } catch (err) {
+          if (isTabLeaseConflict(err)) throw err;
           // Fall through to Target.activateTarget / Page.bringToFront when extension does not implement DSH.focusTab.
         }
       }
       try {
-        await tab.browser.cdp.send('Target.activateTarget', { targetId: tab.targetId }, undefined, timeoutMs);
+        await this.sendCdp(tab, 'Target.activateTarget', { targetId: tab.targetId }, undefined, timeoutMs);
         tab.browser.activeTargetId = tab.targetId;
         return { ok: true, focused: true, suppressed: false, method: 'Target.activateTarget', tabKey: tab.key, browserId: tab.browser.key };
       } catch (activateErr) {
+        if (isTabLeaseConflict(activateErr)) throw activateErr;
         if (tab.sessionId) {
           try {
             await this.send(tab, 'Page.bringToFront', {}, timeoutMs);
             return { ok: true, focused: true, suppressed: false, method: 'Page.bringToFront', tabKey: tab.key, browserId: tab.browser.key };
-          } catch { }
+          } catch (err) { if (isTabLeaseConflict(err)) throw err; }
         }
         return {
           ok: false,
@@ -10016,7 +10017,7 @@ export class BrowserLane {
       }
     }
     try {
-      await tab.browser.cdp.send('Target.activateTarget', { targetId: tab.targetId }, undefined, timeoutMs);
+      await this.sendCdp(tab, 'Target.activateTarget', { targetId: tab.targetId }, undefined, timeoutMs);
       tab.browser.activeTargetId = tab.targetId;
       return { ok: true, focused: true, suppressed: false, method: 'Target.activateTarget', tabKey: tab.key, browserId: tab.browser.key };
     } catch (error) {
@@ -10279,6 +10280,7 @@ export class BrowserLane {
     tab.frames?.clear?.();
     tab.autoAttachedIframes?.clear?.();
     tab.last = null;
+    tab.rowClicks = null;
     tab.lastCapture = null;
     tab._lastAxCache = null;
     tab._batchNetworkDepth = 0;
@@ -12993,7 +12995,11 @@ export class BrowserLane {
   async pages(browser, timeoutMs = 15000) {
     const { targetInfos } = await browser.cdp.send('Target.getTargets', {}, undefined, timeoutMs);
     const listed = targetInfos.filter(info => info.type === 'page' && (browser.contextId ? info.browserContextId === browser.contextId : !INTERNAL_PAGE.test(info.url) || BLANK_PAGE.test(info.url)))
-      .map(info => this.tabFor(browser, info));
+      .map(info => {
+        const tab = this.tabFor(browser, info);
+        if (browser.source === 'extension') tab.leasedElsewhere = info.leasedElsewhere === true;
+        return tab;
+      });
     if (personal(browser) || this.inWsl) await this.syncUserTabsAsync();
     return listed;
   }
@@ -14208,7 +14214,7 @@ export class BrowserLane {
         const selected = described.slice(0, MAX_LISTED_TABS);
         tabs = await Promise.all(selected.map(async ({ tab, shown }) => {
           const webMcp = await this.probeTabWebMcp(tab, { cacheOnly: true });
-          return { id: tab.key, title: clip(shown.title || '', 120), url: clip(shown.url || '', 200), ...(webMcp?.detected ? { webMcp } : {}) };
+          return { id: tab.key, title: clip(shown.title || '', 120), url: clip(shown.url || '', 200), ...(tab.leasedElsewhere ? { leasedElsewhere: true } : {}), ...(webMcp?.detected ? { webMcp } : {}) };
         }));
       }
       catch (err) { this.reclassifyIfBrowserDead(browser, err, { throwOnAlive: false }); continue; }
@@ -14438,7 +14444,7 @@ export class BrowserLane {
 
   async attachSession(tab) {
     const { cdp } = tab.browser;
-    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: tab.targetId, flatten: true });
+    const { sessionId } = await this.sendCdp(tab, 'Target.attachToTarget', { targetId: tab.targetId, flatten: true });
     tab.sessionId = sessionId; this.setBrowserSession(tab.browser, sessionId, tab);
     this.frames.markDirty(tab);
     // A tab attached again (an extension tab lets go between turns) starts
@@ -14981,10 +14987,19 @@ export class BrowserLane {
     return tab.idDocument === tab.document ? tab.ids.get(number) : undefined;
   }
 
+  async sendCdp(tab, method, params, sessionId, timeoutMs) {
+    try {
+      return await tab.browser.cdp.send(method, params, sessionId, timeoutMs);
+    } catch (err) {
+      if (tab.browser.source === 'extension' && isTabLeaseConflict(err)) throw tabLeaseError(this.backendOf(tab));
+      throw err;
+    }
+  }
+
   async send(tab, method, params = {}, timeoutMs) {
     await this.session(tab);
     const route=this.frames.prepare(tab,method,params);
-    return this.frames.wrap(tab,method,await tab.browser.cdp.send(method,route.params,route.sessionId,timeoutMs),route.frame);
+    return this.frames.wrap(tab,method,await this.sendCdp(tab, method,route.params,route.sessionId,timeoutMs),route.frame);
   }
 
   guardPage(tab, request) {
@@ -16041,6 +16056,7 @@ export class BrowserLane {
         ...(viewportIds ? { viewportIds } : {}),
         ...(scrollableContainers.size > 0 ? { scrollableContainers } : {}),
       });
+      outline.focusFiltered = Boolean(options.focusQuery);
       outline.lines = budgeted.lines;
       outline.truncated = budgeted.truncated;
       outline.budget = budgeted.budget;
@@ -16195,6 +16211,9 @@ export class BrowserLane {
     tab.last = {
       url: tab.url,
       lines: storedLines,
+      rowSnapshot: !outline.focusFiltered && !outline._budgetInputs?.focusQuery && !outline.truncated &&
+        (outline.budget?.omittedLines === 0 || outline.lines?.length === allLines.length),
+      rowVersion: tab.documentVersion,
       outlineHash,
       focused: outline.focused ?? null,
       controls,
@@ -16822,7 +16841,7 @@ export class BrowserLane {
     if (this.isBringToFrontSuppressed(tab)) return;
     if (tab.browser.activeTargetId === tab.targetId) return;
     try {
-      await tab.browser.cdp.send('Target.activateTarget', { targetId: tab.targetId });
+      await this.sendCdp(tab, 'Target.activateTarget', { targetId: tab.targetId });
       tab.browser.activeTargetId = tab.targetId;
     } catch {
       tab.browser.activeTargetId = null;
@@ -18209,7 +18228,7 @@ export class BrowserLane {
       // is confirmed by Target.targetDestroyed or Target.getTargets.
       if (tab.browser.source === 'agent' && /^BROWSER_SITE_ISOLATION_DENIED\b/.test(String(error?.message ?? ''))) {
         let closeRes = null;
-        try { closeRes = await tab.browser.cdp.send('Target.closeTarget', { targetId: tab.targetId }, undefined, 3000); } catch { }
+        try { closeRes = await this.sendCdp(tab, 'Target.closeTarget', { targetId: tab.targetId }, undefined, 3000); } catch { }
         let confirmedClosed = false;
         if (closeRes?.success === true) {
           for (let i = 0; i < 16 && !tab.closed; i++) await sleep(25);
@@ -19443,7 +19462,7 @@ export class BrowserLane {
             },
           };
         }
-        await tab.browser.cdp.send('Target.activateTarget', { targetId: tab.targetId });
+        await this.sendCdp(tab, 'Target.activateTarget', { targetId: tab.targetId });
         tab.browser.activeTargetId = tab.targetId;
         const v7 = buildMetaV7({ backend: this.backendOf(tab), dispatch: 'sent', outcome: 'confirmed' });
         return { meta: { ok: true, action, channel: 'browser', tab: this.describeTab(tab), activated: true, verification: 'sent', v7 } };
@@ -19484,7 +19503,7 @@ export class BrowserLane {
         await this.untilDialog(tab, this.send(tab, 'Page.close').catch(rethrowCloseFailure));
         await waitCloseOrDialog(300);
         if (!tab.closed && !tab.dialog && tab.browser.source === 'agent' && (/^chrome-error:/i.test(tab.url || '') || tab.lastBlockedReason)) {
-          await tab.browser.cdp.send('Target.closeTarget', { targetId: tab.targetId }, undefined, 3000).catch(rethrowCloseFailure);
+          await this.sendCdp(tab, 'Target.closeTarget', { targetId: tab.targetId }, undefined, 3000).catch(rethrowCloseFailure);
         }
         await waitCloseOrDialog(700);
         if (tab.dialog) {
@@ -19597,6 +19616,18 @@ export class BrowserLane {
         }
       }
       if (!tab.dialog) await this.reveal(tab);
+    }
+    // A post-click outline may have replaced the list with a detail pane.
+    let beforeClick = action === 'click' && node != null ? tab.last : null;
+    // A second direct row click after observeAfter:none needs a fresh order.
+    // Never promote a filtered list or change the user's diff baseline.
+    if (beforeClick?.rowConsumed && beforeClick.rowSnapshot && !tab.dialog &&
+        beforeClick.lines.get(args.elementId)?.role === 'row' && beforeClick.rowVersion === tab.documentVersion &&
+        beforeClick.url === tab.url && tab.rowClicks) {
+      const observed = await this.outline(tab, undefined, request);
+      const lines = observed.allLines ?? observed.lines;
+      beforeClick = { ...beforeClick, lines: new Map(lines.map(line => [line.key, line])),
+        rowSnapshot: !observed.truncated && !observed.budget?.omittedLines, rowConsumed: false };
     }
     const detail = {};
     const notes = [];
@@ -22086,6 +22117,12 @@ export class BrowserLane {
       detail.traceMeta = publicTraceMeta;
     }
     const attachCompatPreActionMeta = metaObj => {
+      if (beforeClick && metaObj?.ok && metaObj.v7?.dispatch === 'sent' && !tab.closed && tab.document === document) {
+        const fresh = beforeClick.rowSnapshot && !beforeClick.rowConsumed && beforeClick.rowVersion === tab.documentVersion && beforeClick.url === tab.url;
+        beforeClick.rowConsumed = true;
+        const clicks = recordRowClick(tab, frozenTrace, fresh ? beforeClick.lines : null, args.elementId);
+        if (clicks) metaObj.rowClicks = clicks;
+      }
       if (metaObj && publicTraceMeta) {
         Object.defineProperty(metaObj, 'preActionMeta', {
           value: publicTraceMeta,

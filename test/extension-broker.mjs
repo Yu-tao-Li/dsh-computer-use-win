@@ -31,6 +31,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
     hostSessionId: 'primary-sess',
     onSecondaryAttach: info => secondaryAttachments.push(info),
     onCommand: async cmd => {
+      if (cmd.method === 'Target.activateTarget') throw new Error('Target.activateTarget: TAB_LEASED_BY_OTHER_SESSION: primary-secret');
       dispatchedCommands.push(cmd);
       return { ok: true, echoedTabId: cmd.tabId, seenSession: cmd.hostSessionId, method: cmd.method };
     },
@@ -102,6 +103,8 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   assert.equal(pSteal202.errorCode, BROKER_ERROR_CODES.TAB_LEASED_BY_OTHER_SESSION);
 
   // Closing Secondary releases its locks so Primary can acquire tab 202
+  await assert.rejects(secondary.sendCommand({tabId:202, method:'Target.activateTarget',params:{},isWrite:false}),
+    e => e.code === BROKER_ERROR_CODES.TAB_LEASED_BY_OTHER_SESSION && !e.message.includes('primary-secret'));
   await secondary.close();
   await sleep(50);
   const pAfterClose = primary.acquireTabLock('primary-sess', 202);
@@ -395,7 +398,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
           continue;
         }
         if (msg.method === 'Target.attachToTarget') {
-          extClient.write(JSON.stringify({ id: msg.id, result: { sessionId: 'ext-202' } }) + '\n');
+          extClient.write(JSON.stringify({ id: msg.id, result: { sessionId: msg.params?.targetId === 'uuid-102' ? 'ext-102' : 'ext-202' } }) + '\n');
           continue;
         }
         extClient.write(JSON.stringify({
@@ -403,6 +406,9 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
           result: {
             ok: true,
             echoMethod: msg.method,
+            ...(msg.method === 'Target.getTargets' ? { targetInfos: [
+              {targetId:'ext-tab-101'}, {targetId:'ext-tab-202'}, {tabId:303,leasedElsewhere:true}, {tabId:404,attached:true}, {targetId:'uuid-102',tabId:102,attached:true},
+            ] } : {}),
             echoSession: msg.hostSessionId ?? 'MISSING',
             echoTabSession: msg.sessionId ?? null,
             echoParams: msg.params ?? {},
@@ -422,6 +428,11 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   for (let i = 0; i < 40 && !primaryReplies.length; i++) await sleep(20);
   assert.equal(primaryReplies.length, 1);
   assert.equal(primaryReplies[0].result.echoSession, 'proc-primary-sess', 'P1-3: LineSocket must propagate real hostSessionId');
+
+  primarySocket.sendObject({id:2, method:'Target.attachToTarget',params:{targetId:'uuid-102',flatten:true}});
+  for (let i=0;i<40 && primaryReplies.length<2;i++) await sleep(20);
+  assert.equal(primaryReplies[1]?.result.sessionId,'ext-102');
+  primaryReplies.pop();
 
   // Primary borrows tab 101
   primary.broker.registerBorrowedTab('proc-primary-sess', 101);
@@ -484,12 +495,29 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   assert.equal(parsed.blockedErr?.code, BROKER_ERROR_CODES.TAB_LEASED_BY_OTHER_SESSION, 'Secondary child must be blocked from Primary borrowed tab 101');
   assert.equal(parsed.okRes?.ok, true, 'Secondary child command must route through Primary default onBrokerCommand to extension');
   assert.equal(parsed.okRes?.echoMethod, 'Target.getTargets');
+  assert.doesNotMatch(parsed.blockedErr.message, /proc-primary/);
+  assert.deepEqual(parsed.okRes.targetInfos.map(x => !!x.leasedElsewhere), [true,false,true,false,true]);
   assert.equal(parsed.okRes?.echoSession, 'proc-secondary-sess', 'Primary must bind authenticated secondary hostSessionId and ignore spoofed params.hostSessionId');
   assert.equal(parsed.okRes?.echoTabSession, 'ext-202');
   // Primary's own Cdp onmessage must NOT have received the secondary broker response!
   assert.equal(primaryReplies.length, 1, 'Primary LineSocket.onmessage must not receive secondary broker responses');
   // Extension must NEVER have seen the blocked tab 101 command
   assert.equal(extSeenCommands.some(c => c.method === 'Page.getFrameTree'), false);
+  primarySocket.sendObject({id:3, method:'Target.detachFromTarget',params:{sessionId:'ext-102'}});
+  primarySocket.sendObject({id:4, method:'Target.getTargets',params:{}});
+  for (let i=0;i<40 && primaryReplies.length<3;i++) await sleep(20);
+  assert.deepEqual(primaryReplies[2].result.targetInfos.map(x=>!!x.leasedElsewhere),[false,false,true,false,false]);
+  assert.equal(primarySocket.attachedTargets.size,0);
+  // The primary uses LineSocket, not executePrimaryBrokerCommand.
+  for (const borrowed of [true,false]) {
+    if (borrowed) assert.ok(primary.broker.registerBorrowedTab('another-client',404).ok);
+    else assert.ok(primary.broker.unregisterBorrowedTab('another-client',404));
+    const id = borrowed ? 5 : 6;
+    primarySocket.sendObject({id, method:'Target.getTargets',params:{}});
+    for (let i=0;i<40 && primaryReplies.at(-1)?.id!==id;i++) await sleep(20);
+    assert.equal(primaryReplies.at(-1).id,id);
+    assert.equal(Boolean(primaryReplies.at(-1).result.targetInfos[3].leasedElsewhere),borrowed);
+  }
 
   extClient.destroy();
   primary.close();

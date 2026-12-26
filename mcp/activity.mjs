@@ -1365,7 +1365,7 @@ function collectTrustedOpenedTabIds(parsed){
   return ids;
 }
 export const PLAN_NUDGE_TEXT='Note: include plan and task once on your next Windows Computer Use call.';
-export const REDUNDANT_PLAN_ANCHOR_TAG='plan=recorded(omit plan, pass task only)';
+export const REDUNDANT_PLAN_ANCHOR_TAG='plan=recorded(keep original steps, omit plan, pass task only)';
 const isHealthTool=name=>/^(?:mcp__wincu__)?windows_computer_use_health$/.test(String(name??''));
 const isTodoWriteTool=name=>/(?:^|__)(?:todo_write|todowrite)$/i.test(String(name??''));
 function normalizePlanItems(raw){
@@ -1377,10 +1377,6 @@ function normalizePlanItems(raw){
     if(compact)out.push(compact);
   }
   return out;
-}
-function normalizePlanKey(raw){
-  const items=normalizePlanItems(raw);
-  return items.length>0?JSON.stringify(items):'';
 }
 function extractTodoPlan(args){
   if(!args||typeof args!=='object')return [];
@@ -1606,7 +1602,7 @@ export function installActivity(ctx,file,{idleMs=ACTIVITY_IDLE_MS,lingerMs=PROGR
     const key=planKeyOf(sessionId,turn);
     let state=turnPlanStates.get(key);
     if(!state){
-      state={lastPlanKey:'',planItems:[],activeTask:0,redundantPlanSeen:false,redundantPlanDelivered:false,needsPlanNudge:false,planNudgeSent:false};
+      state={desktopPlan:false,planItems:[],activeTask:0,redundantPlanSeen:false,redundantPlanDelivered:false,needsPlanNudge:false,planNudgeSent:false};
       turnPlanStates.set(key,state);
       while(turnPlanStates.size>MAX_PLANNED)turnPlanStates.delete(turnPlanStates.keys().next().value);
     }
@@ -1624,21 +1620,22 @@ export function installActivity(ctx,file,{idleMs=ACTIVITY_IDLE_MS,lingerMs=PROGR
     const state=turnPlanStates.get(planKeyOf(sessionId,turn));
     if(state)state.needsPlanNudge=false;
   };
-  const recordPlanForTurn=(sessionId,turn,rawPlan)=>{
-    const normalized=normalizePlanKey(rawPlan);
-    if(!normalized)return false;
+  const recordPlanForTurn=(sessionId,turn,rawPlan,desktop=false)=>{
+    const items=normalizePlanItems(rawPlan);
+    if(desktop&&items.length>8)items.length=8;
+    if(!items.length)return false;
     markPlanned(sessionId,turn);
     const state=getOrCreatePlanState(sessionId,turn);
-    state.needsPlanNudge=false;
-    const items=normalizePlanItems(rawPlan);
-    if(items.length)state.planItems=items;
-    if(state.lastPlanKey&&state.lastPlanKey===normalized){
-      state.redundantPlanSeen=true;
-      state.redundantPlanDelivered=false;
-    }else{
-      state.lastPlanKey=normalized;
-      state.redundantPlanSeen=false;
-      state.redundantPlanDelivered=false;
+    // Todo/health can seed the overlay until the first actual task card.
+    // After that, only append tasks without renumbering any existing step.
+    const prior=state.planItems;
+    const append=desktop&&items.length>prior.length&&prior.every((item,i)=>item===items[i]);
+    state.redundantPlanSeen=state.desktopPlan&&!append;
+    state.redundantPlanDelivered=false;
+    if(!state.redundantPlanSeen){
+      if(!state.desktopPlan)state.activeTask=0;
+      state.planItems=items;
+      state.desktopPlan=desktop;
     }
     syncTimelinePlanFlag(sessionId,turn,state.redundantPlanSeen);
     return true;
@@ -1656,7 +1653,7 @@ export function installActivity(ctx,file,{idleMs=ACTIVITY_IDLE_MS,lingerMs=PROGR
     const state=sessionId&&turn!==undefined?turnPlanStates.get(planKeyOf(sessionId,turn)):null;
     const planItems=Array.isArray(state?.planItems)&&state.planItems.length?state.planItems:[];
     if(planItems.length){
-      const rawTask=Number(args?.task);
+      const rawTask=args?.task;
       if(Number.isInteger(rawTask)&&rawTask>=1&&rawTask<=planItems.length){
         state.activeTask=rawTask;
       }else if(!(Number.isInteger(state.activeTask)&&state.activeTask>=1&&state.activeTask<=planItems.length)){
@@ -1802,13 +1799,11 @@ export function installActivity(ctx,file,{idleMs=ACTIVITY_IDLE_MS,lingerMs=PROGR
         }
       }
       const healthProbe=isHealthTool(exec.name);
-      const healthHasPlan=healthProbe&&hasPlan(nonDesktopArgs);
       if(session&&turn!==undefined&&healthProbe){
-        if(healthHasPlan)recordPlanForTurn(session.id,turn,nonDesktopArgs.plan);
-        else notePlanlessCallForTurn(session.id,turn);
+        notePlanlessCallForTurn(session.id,turn);
       }
       const noteHealthProbeResult=result=>{
-        if(session&&turn!==undefined&&healthProbe&&!healthHasPlan&&!result?.isError){
+        if(session&&turn!==undefined&&healthProbe&&!result?.isError){
           flagPlanProbeNudge(session.id,turn);
         }
         return result;
@@ -1818,7 +1813,9 @@ export function installActivity(ctx,file,{idleMs=ACTIVITY_IDLE_MS,lingerMs=PROGR
       const label=owner&&session?.id===owner.id&&turn===owner.turn?actionLabel(exec.name,nonDesktopArgs,locale()):'';
       if(!label)return noteHealthProbeResult(await next());
       const current=owner,progress=current.progress,action=addAction(progress,label);
-      applyProgressBrief(current,resolveProgressBrief(session?.id,turn,nonDesktopArgs,exec.name,nonDesktopArgs));
+      // An unrelated tool's task number must not advance the desktop card.
+      const taskArgs=turnPlanStates.get(planKeyOf(session.id,turn))?.desktopPlan?null:nonDesktopArgs;
+      applyProgressBrief(current,resolveProgressBrief(session.id,turn,taskArgs,exec.name,nonDesktopArgs));
       current.otherPending=(current.otherPending??0)+1;
       progress.status='acting';markDirty();if(getSettings().progressOverlayEnabled!==false)publish();
       try{const result=await next();action.state=result?.isError?'error':'done';return noteHealthProbeResult(result);}
@@ -1900,7 +1897,7 @@ export function installActivity(ctx,file,{idleMs=ACTIVITY_IDLE_MS,lingerMs=PROGR
           :`finishing its turn; auto-releases on completion or within ~${idleLeftSec}s`;
         throw Error(`COMPUTER_USE_BUSY: Another conversation is using the desktop (${stateText}). Call wait({ milliseconds: ${suggestMs} }) and retry once it finishes, or ask the user whether to stop it. Do not inspect processes, temp files, or plugin source code.`);
       }
-      if(hasValidPlan)recordPlanForTurn(session.id,turn,args.plan);
+      if(hasValidPlan)recordPlanForTurn(session.id,turn,args.plan,true);
       else notePlanlessCallForTurn(session.id,turn);
       if(stateFile)consumeStop(owner);
       if(!turnFor(session.id,turn)&&[...turns.values()].some(item=>item.stopped))throw Error('COMPUTER_USE_CANCELLED: stop in progress');

@@ -58,7 +58,7 @@ function createMemoryStorageArea(initial = {}) {
 // ============================================================================
 {
   const manifest = JSON.parse(await readExt('manifest.json'));
-  assert.equal(manifest.version, '0.2.0');
+  assert.equal(manifest.version, '0.2.1');
   assert.deepEqual(
     [...manifest.permissions].sort(),
     ['alarms', 'debugger', 'nativeMessaging', 'sidePanel', 'storage', 'tabGroups', 'tabs'],
@@ -420,7 +420,7 @@ async function bootSwHarness({
   const h = await bootSwHarness();
   const hello = h.portSent.find(m => m.type === 'extension-hello');
   assert.ok(hello, 'SW must emit extension-hello');
-  assert.equal(hello.version, '0.2.0');
+  assert.equal(hello.version, '0.2.1');
   for (const [key, expected] of Object.entries({
     tabPolicy: 1,
     librarySearch: 1,

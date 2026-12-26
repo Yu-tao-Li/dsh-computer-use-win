@@ -5,20 +5,18 @@ globalThis.dshPopupUpdate = (() => {
   const required = [...original, 'alarms', 'sidePanel', 'tabGroups'];
   const optionalLegacy = ['bookmarks', 'contextMenus', 'downloads', 'history', 'sessions', 'topSites'];
   const optional = [...optionalLegacy, 'notifications'];
-  const supportedVersions = ['0.1.1', '0.1.2', '0.2.0'];
+  const supportedVersions = ['0.1.1', '0.1.2', '0.2.0', '0.2.1'];
   const sameSet = (list = [], wanted) => Array.isArray(list) && list.length === wanted.length && wanted.every(name => list.includes(name));
   function oldManifest(manifest) {
     return manifest?.version === '0.1.1' && manifest.manifest_version === 3 && sameSet(manifest.permissions, original) &&
       !manifest.side_panel && !manifest.optional_permissions?.length && !manifest.host_permissions?.length && !manifest.optional_host_permissions?.length;
   }
   function compatibleStagedVersion(beforeVersion, afterVersion) {
-    if (afterVersion === beforeVersion) return supportedVersions.includes(afterVersion);
-    if (beforeVersion === '0.1.1' && (afterVersion === '0.1.2' || afterVersion === '0.2.0')) return true;
-    if (beforeVersion === '0.1.2' && afterVersion === '0.2.0') return true;
-    return false;
+    const before = supportedVersions.indexOf(beforeVersion);
+    return before >= 0 && supportedVersions.indexOf(afterVersion) >= before;
   }
   function compatibleOptionalPermissions(version, list) {
-    if (version === '0.2.0') return sameSet(list, optional);
+    if (version === '0.2.0' || version === '0.2.1') return sameSet(list, optional);
     return sameSet(list, optionalLegacy) || sameSet(list, optional);
   }
   function stagedManifest(before, after) {
@@ -31,8 +29,8 @@ globalThis.dshPopupUpdate = (() => {
   // Include the disclosure in the popup script. The running extension still
   // has the old i18n catalogue, where these strings do not exist.
   const labels = {
-    en: ['Extension update ready', 'Applying the update enables tab groups, the browser side panel and background reconnection. Bookmarks, history, recently closed tabs, top sites, downloads and notifications still need separate permission when used.', 'Apply extension update', 'Later', 'DSH is using this browser. Apply the update when the task finishes.', 'Open the extension menu again to check the update.', 'Applying the update reloads the extension to enable 0.2.0 companion panel, tiered access and workflow features with no new required permissions (notifications remain optional).'],
-    zh: ['扩展更新已就绪', '应用后将启用标签分组、浏览器侧栏和后台重连。书签、历史记录、最近关闭的标签页、常用网站、下载记录和系统通知，仍在使用时单独请求权限。', '应用扩展更新', '稍后', 'DSH 正在使用浏览器。请等当前任务结束后再应用更新。', '请重新打开扩展菜单，再检查更新。', '应用后将重新加载扩展以启用 0.2.0 伴侣侧栏、三档授权与工作流功能，不新增必需权限（系统通知仅在使用时单独申请）。'],
+    en: ['Extension update ready', 'Applying the update enables tab groups, the browser side panel and background reconnection. Bookmarks, history, recently closed tabs, top sites, downloads and notifications still need separate permission when used.', 'Apply extension update', 'Later', 'DSH is using this browser. Apply the update when the task finishes.', 'Open the extension menu again to check the update.', 'Applying the update reloads the extension. No new permissions are required. Notifications remain optional.'],
+    zh: ['扩展更新已就绪', '应用后将启用标签分组、浏览器侧栏和后台重连。书签、历史记录、最近关闭的标签页、常用网站、下载记录和系统通知，仍在使用时单独请求权限。', '应用扩展更新', '稍后', 'DSH 正在使用浏览器。请等当前任务结束后再应用更新。', '请重新打开扩展菜单，再检查更新。', '应用后将重新加载扩展，不新增必需权限。系统通知仍仅在使用时单独申请。'],
   };
   async function check(api, view, readManifest) {
     const loaded = api.runtime.getManifest();

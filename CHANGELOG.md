@@ -1,5 +1,67 @@
 # Changelog
 
+## 0.7.3 — 2026-12-26
+
+### 中文说明
+
+`0.7.3` 新增同窗口桌面批处理（[#238](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/238)）与会话级可信构建目录（[#240](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/240)），为开启 Windows HDR 的显示器增加按显示器检测与 DXGI FP16 色调映射截屏（[#235](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/235)），修复系统托盘冒号图标误判与桌面 QQ 别名及跨轮污点隔离问题（[#241](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/241)、[#242](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/242)），支持识别安装到非默认盘符的官方 Firefox（[#246](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/246)），适配 DeepSeek Harness `0.3.0-rc.5`（[#239](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/239)），并同步推出 **浏览器连接扩展 `0.2.1`**，完善多会话标签页占用提示、报错脱敏与列表逐行点击进度。
+
+- **桌面同窗口批处理与可信构建目录（[#238](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/238)、[#240](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/240)、[#245](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/245)）**
+  - `batch` 支持在同一桌面窗口内一次串联 1–20 步操作（查找、点击、输入、切换页签、等待与回读核对），新增 `target.within` 作用域定位与 `expect` 状态校验；遇目标不唯一、条件不满足或新模态对话框时立即停止并返回已完成步骤，不自动回滚已完成动作。提交、发送、删除、支付与外部应用启动仍单独执行。
+  - 在非提权 DSH 的 **设置 → 电脑操控 → 高级 → 可信构建目录** 中，可由用户手动授权最多 8 个专用构建输出目录（可选包含子目录）。本次 DSH 运行内的本机「完全权限」对话可直接用无参数 `launch_app` 启动该目录内通过校验的 EXE；授权可随时撤销，退出 DSH、恢复默认设置、关闭桌面操控或切换至虚拟机后自动清空。
+- **按显示器 HDR 检测与 DXGI FP16 色调映射截屏（[#235](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/235)、[#237](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/237)）**
+  - 按显示器独立识别 Windows HDR 状态（通过 `IDXGIOutput6::GetDesc1` 色彩空间区分真正的 HDR 与 Win11 ACM 广色域 SDR）及系统 SDR 内容亮度校准值。仅在命中已确证的 HDR 显示器时按需走 DXGI `DuplicateOutput1` 读取 FP16 线性帧并映射到标准 sRGB；多屏混合截图仅替换 HDR 区域，不影响普通 SDR 显示器。
+  - 映射成功时自动消除原有的 HDR 过曝告警，回退 `PrintWindow` / GDI 时保留原回退逻辑与告警提示。在采集前、分片间与交付前均执行最新的隐私幕布、凭据窗及显示器拓扑变化检查（`WCU_DISPLAY_TOPOLOGY_CHANGED`），并用 64 位边界校验约束 ROI 与缓冲区拷贝。目前基于合成 FP16 向量与沙盒测试，欢迎物理 HDR 显示器用户升级反馈。
+- **系统托盘图标误判、桌面 QQ 别名与跨轮污点隔离（[#241](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/241)、[#242](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/242)、[#243](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/243)、[#244](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/244)）**
+  - 对经同次结构化观测核验的 Windows 系统托盘通知图标（`explorer.exe` 托盘容器内的 `Button` / `SystemTray.NormalButton` / `NotifyItemIcon` 且使用实时 `uia:rt:` ID）放行单次默认 `invoke`，派发前复核实时句柄/PID/元素身份并禁用坐标回退，避免名称含冒号时误触资源管理器可执行文件审批；文件资源管理器中的可执行程序、NTFS ADS、`launch_app`、双击与右键防护保持不变。
+  - 在不弹审批框的完全权限模式（`effectivePolicy: 'never'`）下，审批拦截不再返回容易被宿主改写为「用户拒绝」的 `ask`，改为明确说明当前模式不显示审批弹窗、操作未执行，并给出可行指引。
+  - 在 `mcp/camel-taint.mjs` 补充受语境与边界约束的桌面 QQ / QQNT 自然语言点名识别（仅授予 `qq` / `qqnt`、排除 QQ 邮箱/浏览器/音乐/域名/否定句等），并按数值轮次逐轮隔离 `userScope`，阻止迟到或跨轮污点范围外泄。
+- **非默认盘符官方 Firefox 检测（[#246](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/246)、[#247](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/247)）**
+  - 在保持标准安装目录直启权限边界不变的前提下，新增对 64/32 位 `HKLM`/`HKCU` 注册表中官方 Mozilla Firefox（`Main\PathToExe` 与 `Uninstall\Mozilla Firefox*\InstallLocation`）的只读探测及本地固定盘符、防穿越与 `application.ini` 校验，并接入设置页、Native Messaging Host 注册与 L2/L3 连接诊断。
+- **DSH `0.3.0-rc.5` 兼容与冷启动稳定性（[#239](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/239)）**
+  - 将 `@deepseek-ai/dsh@0.3.0-rc.5` 纳入 11 个宿主版本的 CI 兼容矩阵；冷启动切换浏览器设置时延迟桥接替换至当前在途 MCP 调用完成，避免中断执行中的工具调用，并移除仅因宿主版本未知触发的警告。同步修复对话中任务卡片标签抖动问题，并使 `health` 调用不再污染当轮计划状态。
+- **浏览器连接扩展 `0.2.1`、跨会话标签页占用提示与列表进度（[#249](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/249)）**
+  - 随主包与浏览器商店更新 **Browser Connector `0.2.1`**（不新增任何浏览器权限）：Chrome、Edge 与 Firefox 在列出标签页时可返回布尔型占用状态（`leasedElsewhere`），仅标明是否由其他会话使用，不包含另一会话 ID 或任务内容，也不授予页面访问权；同步更新中英文扩展隐私说明（[docs/browser-extension-privacy.md](docs/browser-extension-privacy.md)）。
+  - 主包 `0.7.3` 的 Broker 双向兼容旧版 `0.2.0` 扩展（覆盖主副端借用、直连与断开/关闭释放）；跨会话租约冲突在 CDP、Firefox 扩展与 Broker 两端出口统一脱敏为 `TAB_LEASED_BY_OTHER_SESSION` 并给出 `new-tab` 引导，零 `hostSessionId` 泄露。解包版扩展弹窗支持显式确认 `0.2.0 → 0.2.1` 重载。
+  - 改进浏览器列表逐行点击进度（排除表头行、按内容签名识别回收 DOM、仅在已点首尾间报告漏点、支持 `observeAfter: "none"` 连续点行重采样），修复 `outline` 参数兼容，并修复跨帧回归测试 `test/browser-frames.mjs` 刷新路径与临时目录 DACL 校验。
+  - **浏览器商店状态**：Firefox 附加组件商店已上线 `0.2.1`（含 Mozilla 签名 `.xpi`）；Chrome 应用商店与 Edge 加载项商店已提交 `0.2.1` 审核（线上当前仍为 `0.2.0`，审核通过后自动更新；旧版 `0.2.0` 可继续搭配 `v0.7.3` 使用）。
+
+> 💡 **温馨提示**　用 DeepSeek Flash 浏览邮件、整理列表时，可以试试 `Low` 推理强度，可能会更快。需要核对邮件细节时，记得在指令中写明“逐封打开，核对正文”。CUWin 不会自动调整你选择的推理强度。
+
+#### 致谢
+
+感谢 [@Skystmyr](https://github.com/Skystmyr)（[#235](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/235)）、[@winfeng99](https://github.com/winfeng99)（[#238](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/238)）、[@spartawhy117](https://github.com/spartawhy117)（[#240](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/240)）、[@0047ol](https://github.com/0047ol)（[#241](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/241)、[#242](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/242)）与 [@xfanzzz](https://github.com/xfanzzz)（[#246](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/246)）提供详尽的复现线索、根因定位与功能建议。
+
+### English Notes
+
+`0.7.3` adds same-window desktop batch actions ([#238](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/238)), session-scoped trusted build folders ([#240](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/240)), per-monitor Windows HDR detection with DXGI FP16 tone-mapped capture ([#235](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/235)), fixes for system tray colon icons and desktop QQ taint isolation ([#241](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/241), [#242](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/242)), official Firefox detection in non-default folders ([#246](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/246)), and DeepSeek Harness `0.3.0-rc.5` compatibility ([#239](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/239)), alongside **Browser Connector `0.2.1`** for cross-session tab status, sanitized lease errors and safer row-click tracking.
+
+- **Same-Window Desktop Batch & Trusted Build Folders ([#238](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/238), [#240](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/240), [#245](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/245))**
+  - `batch` now chains 1–20 steps inside one desktop window (find, click, input, tab switches, waits and value readbacks), adding `target.within` scoped lookups and `expect` checks. Stops on ambiguous targets, unmet checks or interrupting modal dialogs and reports completed steps without rolling them back. Submissions, sends, deletions, payments and app launches remain separate calls.
+  - Non-elevated DSH users can authorize up to 8 dedicated local output folders (optionally including subfolders) under **Settings → Computer Use → Advanced → Trusted build folders**. Local Full Access chats sharing the current DSH run can launch verified argument-free EXEs inside those folders directly. Grants are revocable anytime and clear automatically on DSH exit, settings reset, disabling desktop control or switching to Virtual Machine mode.
+- **Per-Monitor HDR Detection & DXGI FP16 Tone Mapping ([#235](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/235), [#237](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/237))**
+  - Detects true Windows HDR monitors individually (using `IDXGIOutput6::GetDesc1` color space to separate HDR from Win11 ACM wide-color SDR) along with system SDR content white-level calibration. Captures FP16 linear frames on demand via DXGI `DuplicateOutput1` only on confirmed HDR displays and tone-maps them to standard sRGB (multi-monitor captures replace only the HDR regions).
+  - Suppresses the HDR washed-out warning when tone mapping succeeds and preserves existing `PrintWindow` / GDI fallbacks and warnings otherwise. Runs fresh privacy-curtain, credential-window and display-topology checks (`WCU_DISPLAY_TOPOLOGY_CHANGED`) across capture stages with 64-bit ROI/stride bounds checks. Verified with synthetic FP16 vectors and sandbox tests; feedback on physical HDR monitors is welcome.
+- **System Tray Icons, Desktop QQ Aliases & Per-Turn Taint Isolation ([#241](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/241), [#242](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/242), [#243](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/243), [#244](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/244))**
+  - Exempts single default `invoke` on freshly observed, identity-verified Windows system tray notification icons (`Button` / `SystemTray.NormalButton` / `NotifyItemIcon` inside `explorer.exe`'s tray container using live `uia:rt:` IDs), re-verifying HWND/PID/element identity pre-dispatch with coordinate fallback disabled so colon-containing labels no longer trigger Explorer executable approvals. File Explorer executables, NTFS ADS, `launch_app`, double-click and right-click guards remain unchanged.
+  - Under Full Access without approval popups (`effectivePolicy: 'never'`), policy denials now explain clearly that no approval prompt is shown and the action did not run instead of returning an `ask` outcome rewritten by the host as a user rejection.
+  - Adds context-guarded desktop QQ/QQNT alias recognition in `mcp/camel-taint.mjs` (granting only `qq` / `qqnt` while excluding QQ Mail, QQ Browser, QQ Music, domains and negated prompts) and isolates per-turn `userScope` numerically so prior-turn grants never bleed across turns.
+- **Official Firefox Detection in Non-Default Folders ([#246](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/246), [#247](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/247))**
+  - Adds read-only 64/32-bit `HKLM`/`HKCU` registry discovery (`Main\PathToExe` and `Uninstall\Mozilla Firefox*\InstallLocation`) with fixed-drive, symlink/traversal and `application.ini` validation while preserving standard-root direct-launch trust boundaries, wired through Settings, Native Messaging Host setup and L2/L3 diagnostics.
+- **DSH `0.3.0-rc.5` Compatibility & Cold-Start Stability ([#239](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/239))**
+  - Adds `@deepseek-ai/dsh@0.3.0-rc.5` to the 11-host CI compatibility matrix, defers MCP bridge replacement until in-flight calls complete during cold-start browser switches, and removes warnings triggered solely by unknown host versions. Also stabilizes task labels in chat task cards and prevents `health` calls from mutating turn plan tracking.
+- **Browser Connector `0.2.1`, Cross-Session Tab Status & Row-Click Progress ([#249](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/249))**
+  - Ships **Browser Connector `0.2.1`** (no new browser permissions): tab listings in Chrome, Edge and Firefox return a boolean `leasedElsewhere` flag without exposing another session's ID, revealing its task or granting page access, documented in [docs/browser-extension-privacy.md](docs/browser-extension-privacy.md).
+  - The `0.7.3` broker supports legacy `0.2.0` extensions bidirectionally across borrowing, direct attachment and detach/close release. Lease conflicts across CDP, Firefox extension and both broker exits sanitize consistently to `TAB_LEASED_BY_OTHER_SESSION` with `new-tab` guidance and zero `hostSessionId` leakage. Unpacked extension popups support explicit `0.2.0 → 0.2.1` worker reloads.
+  - Hardens browser row-click progress tracking (excluding header rows, hashing row content to handle recycled DOM, reporting gaps strictly between clicked endpoints and re-sampling on consecutive `observeAfter: "none"` row clicks), fixes `outline` argument handling, and fixes the `test/browser-frames.mjs` refresh path and temp-directory DACL check.
+  - **Browser store status:** `0.2.1` is live on Firefox Add-ons (including the Mozilla-signed `.xpi`); Chrome Web Store and Microsoft Edge Add-ons `0.2.1` have been submitted for review (`0.2.0` remains compatible with `v0.7.3`, updating automatically as store updates roll out).
+
+> 💡 **Tip** For a quick inbox overview or a simple list, try `Low` reasoning effort with DeepSeek Flash. It may be faster. If details matter, ask it to open each email and check the full text. CUWin leaves your reasoning setting unchanged.
+
+#### Acknowledgments
+
+Thanks to [@Skystmyr](https://github.com/Skystmyr) ([#235](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/235)), [@winfeng99](https://github.com/winfeng99) ([#238](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/238)), [@spartawhy117](https://github.com/spartawhy117) ([#240](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/240)), [@0047ol](https://github.com/0047ol) ([#241](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/241), [#242](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/242)) and [@xfanzzz](https://github.com/xfanzzz) ([#246](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/246)) for detailed reports, root-cause traces and feature proposals.
+
 ## 0.7.2 — 2026-12-22
 
 ### 中文说明
@@ -94,7 +156,7 @@ Thanks to [@EastCoastRoachKing](https://github.com/EastCoastRoachKing), [@jackle
 
 ### 中文说明
 
-`0.7.0` 同步发布配套**浏览器连接扩展 `0.2.0`** 与官方网站 [computeruse.win](https://computeruse.win)。本版新增对 22+ 款 Windows AI 客户端（Harness）的独立 `stdio` MCP 接入与本机 Web 设置页，适配 DSH `0.3.0-rc.3` 并默认开启输入框旁对话开关（单次对话在 **CUWin 插件** 与 **DSH 官方** 间**二选一互斥切换**），新增只读多步采集与多对话浏览器标签页并发，改进网页与 Windows 11 桌面执行稳定性，增加桌面与浏览器文件和数据交接，扩展在「完全权限（Full Access）」下仍生效的安全门禁，将人工交接与 90 秒工具超时解耦，并缩减约 30%+ 工具上下文体积。原有 26 个 MCP 工具名保持向后兼容，浏览器通道继续兼容扩展 `0.1.2`。
+`0.7.0` 同步发布配套**浏览器连接扩展 `0.2.0`** 与官方网站 [computeruse.win](https://computeruse.win)。本版新增对 多款 Windows AI 客户端（Harness）的独立 `stdio` MCP 接入与本机 Web 设置页，适配 DSH `0.3.0-rc.3` 并默认开启输入框旁对话开关（单次对话在 **CUWin 插件** 与 **DSH 官方** 间**二选一互斥切换**），新增只读多步采集与多对话浏览器标签页并发，改进网页与 Windows 11 桌面执行稳定性，增加桌面与浏览器文件和数据交接，扩展在「完全权限（Full Access）」下仍生效的安全门禁，将人工交接与 90 秒工具超时解耦，并缩减约 30%+ 工具上下文体积。原有 26 个 MCP 工具名保持向后兼容，浏览器通道继续兼容扩展 `0.1.2`。
 
 #### 一、浏览器执行与兼容性
 
@@ -174,7 +236,7 @@ Thanks to [@EastCoastRoachKing](https://github.com/EastCoastRoachKing), [@jackle
 
 ### English Release Notes
 
-`0.7.0` ships alongside **Browser Connector `0.2.0`** and the official website [computeruse.win](https://computeruse.win/). It adds standalone `stdio` MCP support and a local Web Settings UI for 22+ Windows AI Harnesses, adapts to DSH `0.3.0-rc.3` with the per-chat composer switch enabled by default (**mutually exclusive CUWin Plugin vs. DSH Official choice—one per chat**), adds read-only multi-step browser collection and multi-conversation tab concurrency, improves browser and Windows 11 desktop reliability, adds Desktop ↔ Browser file and data handoffs, enforces core safety gates even under Full Access, detaches human handoffs from 90-second tool timeouts, and cuts fixed tool context size by ~30%+. All 26 MCP tool names stay backward-compatible, and the browser lane remains compatible with Browser Connector `0.1.2`.
+`0.7.0` ships alongside **Browser Connector `0.2.0`** and the official website [computeruse.win](https://computeruse.win/). It adds standalone `stdio` MCP support and a local Web Settings UI for multiple Windows AI clients, adapts to DSH `0.3.0-rc.3` with the per-chat composer switch enabled by default (**mutually exclusive CUWin Plugin vs. DSH Official choice—one per chat**), adds read-only multi-step browser collection and multi-conversation tab concurrency, improves browser and Windows 11 desktop reliability, adds Desktop ↔ Browser file and data handoffs, enforces core safety gates even under Full Access, detaches human handoffs from 90-second tool timeouts, and cuts fixed tool context size by ~30%+. All 26 MCP tool names stay backward-compatible, and the browser lane remains compatible with Browser Connector `0.1.2`.
 
 #### 1. Browser Execution and Compatibility
 

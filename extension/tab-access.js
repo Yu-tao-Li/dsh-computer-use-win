@@ -1282,6 +1282,8 @@ globalThis.dshTabAccess = (() => {
     MAX_BORROW_TABS,
     MAX_ORIGIN_GRANTS,
     MAX_ORIGIN_ATTACHED,
+    // Advisory only. Never request or transfer a grant while listing targets.
+    leasedElsewhere: (tabId, sid, url) => Boolean(findForeignSessionConflict(tabId, normalizeSessionId(sid), site(url))),
     requireTab, requireRecordTab, hasRecordGrant, revokeRecord, ownedTabReady, isOwnedTab, isClosableOwnedTab, closed, site,
     listOriginGrants, revokeOriginGrant, prune: pruneExpiredOriginGrants,
     detached: tabId => { originAttached.delete(tabId); },

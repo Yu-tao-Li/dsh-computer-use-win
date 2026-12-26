@@ -203,7 +203,8 @@ try{
 // plugin's own grouping), nothing is asked for, and the switch applies at once.
 {
  const handlers={},disposers=[];let ask=true,ran=0;
- installActivity({on:(name,fn)=>{handlers[name]=fn;},effect:fn=>disposers.push(fn()),logger:{error:error=>{throw error;}}},path.join(root,'plan-activity.json'),{requirePlan:()=>ask});
+ const planFile=path.join(root,'plan-activity.json');
+ const activity=installActivity({on:(name,fn)=>{handlers[name]=fn;},effect:fn=>disposers.push(fn()),logger:{error:error=>{throw error;}}},planFile,{requirePlan:()=>ask});
  const call=(turn,args)=>handlers['tools/execute']({name:'mcp__wincu__windows_computer_use_wait',arguments:args,agent:{session:{id:'plan'},phase:{kind:'running',turn}},signal:new AbortController().signal},async()=>{ran++;return {content:[]};});
  const health=await handlers['tools/execute']({name:'mcp__wincu__windows_computer_use_tools',arguments:{},agent:{session:{id:'plan'},phase:{kind:'running',turn:1}},signal:new AbortController().signal},async()=>'next');
  assert.equal(health,'next','The tool loader takes no plan and is never refused');
@@ -213,6 +214,24 @@ try{
  assert.equal(ran,2,'After the plan, the turn goes on without repeating it');
  assert.equal((await call(2,{milliseconds:1})).isError,true,'Each turn asks again');
  ask=false;await call(2,{milliseconds:1});assert.equal(ran,3,'Grouping by the plugin asks for nothing');
+ const brief=async()=>JSON.parse(await readFile(planFile,'utf8')).progress.brief;
+ await call(2,{milliseconds:1,plan:['Read items','Summarize'],task:1});
+ await call(2,{milliseconds:1,plan:['Next','Finish'],task:2});
+ assert.equal(await brief(),'Summarize');
+ assert.equal(activity.consumePlanStepContext('plan',2).redundantPlanSeen,true);
+ await call(2,{milliseconds:1,plan:['Another item'],task:4});
+ assert.equal(await brief(),'Summarize');
+ await call(2,{milliseconds:1,plan:['Read items','Summarize','Review'],task:3});
+ assert.equal(await brief(),'Review');
+ assert.equal(activity.getPlanState('plan',2).redundantPlanSeen,false);
+ const other=(name,args)=>handlers['tools/execute']({name,arguments:args,agent:{session:{id:'plan'},phase:{kind:'running',turn:3}},signal:new AbortController().signal},async()=>({content:[]}));
+ await other('todo_write',{todos:[{content:'Host list'}]});
+ await call(3,{milliseconds:1,plan:['Check status','Open item'],task:2});
+ assert.equal(await brief(),'Open item','The first CUWin plan supersedes a host todo seed');
+ await other('mcp__wincu__windows_computer_use_health',{plan:['Health'],task:1});
+ assert.equal(activity.getPlanState('plan',3).redundantPlanSeen,false);
+ await call(3,{milliseconds:1});
+ assert.equal(await brief(),'Open item','A health probe cannot change the card or its current task');
  assert.ok(PLAN_REQUIRED.startsWith('PLAN_REQUIRED:'));
  for(const dispose of disposers)dispose?.();
  console.log(JSON.stringify({planRequiredOnFirstCall:true}));

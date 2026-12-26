@@ -822,10 +822,11 @@ async function waitUntil(pred, timeoutMs = 4000, stepMs = 20) {
     const psExe = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     execFileSync(psExe, ['-NoProfile', '-NonInteractive', '-Command', `
       $ErrorActionPreference = 'Stop'
-      $acl = Get-Acl -LiteralPath $env:WCU_ACL_TEST
+      # Change just the test directory's DACL, without requiring audit privileges.
+      $acl = [IO.Directory]::GetAccessControl($env:WCU_ACL_TEST, [Security.AccessControl.AccessControlSections]::Access)
       $users = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
       $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($users, 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
-      Set-Acl -LiteralPath $env:WCU_ACL_TEST -AclObject $acl
+      [IO.Directory]::SetAccessControl($env:WCU_ACL_TEST, $acl)
     `], { windowsHide: true, env: { ...process.env, WCU_ACL_TEST: aclRoot } });
     const aclSecret = path.join(aclHostDir, 'secret');
     await writeFile(aclSecret, randomBytes(32));
