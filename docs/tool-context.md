@@ -12,7 +12,7 @@ Choose **All / Essentials / On demand / Custom** in the tool-loading selector (s
 node test/measure-tool-context.mjs --write
 ```
 
-发版前 `node scripts/check-build.mjs --pack` 会校验 `docs/tool-context-sizes.json` 与 `package.json` 版本一致。下表按 DSH 宿主环境（`WCU_DSH_HOST=1`）实测。相较 `v0.7.2`，完整模式仍为 26 个工具，`tools/list` 增加 6 个 UTF-16 单元，初始化说明增加 20 个单元。
+发版前 `node scripts/check-build.mjs --pack` 会校验 `docs/tool-context-sizes.json` 与 `package.json` 版本一致。下表按 DSH 宿主环境（`WCU_DSH_HOST=1`）实测，对应 `v0.7.3`（较 `v0.7.2` 完整模式仍为 26 个工具，`tools/list` 增加 6 个 UTF-16 单元，初始化说明增加 20 个单元）。
 
 | 模式 / Mode | 工具数 / Tools | `tools/list` 字符 / UTF-16 | `instructions` 字符 / UTF-16 | 说明 / Notes |
 | --- | ---: | ---: | ---: | --- |
@@ -26,8 +26,8 @@ node test/measure-tool-context.mjs --write
 
 Exact serialized character and UTF-8 byte counts for `tools/list` and `initialize.instructions` are recorded in [tool-context-sizes.json](tool-context-sizes.json) via `node test/measure-tool-context.mjs --write`. Release gating (`node scripts/check-build.mjs --pack`) verifies that `docs/tool-context-sizes.json` matches `package.json` `version`.
 
-- **DSH `0.3.0-rc.3+` / `0.3.0-rc.4` 引擎二选一节省提示词**：在单次对话选择 **CUWin 插件** 时，适配器自动隐藏官方 `cua_run_code`/`cua` 工具并剥离约 `16.5 KB` 的官方 `computer-use:dsh-cua` 系统提示词；切至 **DSH 官方** 时则暂停并隐藏全部 CUWin 工具、提示词与经验召回，避免两套上下文叠加。
-- **DSH `0.3.0-rc.3+` / `0.3.0-rc.4` mutual-exclusion context savings:** Selecting **CUWin Plugin** in a chat hides official `cua_run_code`/`cua` tools and strips the ~16.5 KB `computer-use:dsh-cua` system prompt section; switching to **DSH Official** hides all CUWin tools, prompts, and recall so the two context footprints never stack.
+- **DSH `0.3.0-rc.3+` / `0.3.0-rc.5` 引擎二选一节省提示词**：在单次对话选择 **CUWin 插件** 时，适配器自动隐藏官方 `cua_run_code`/`cua` 工具并剥离约 `16.5 KB` 的官方 `computer-use:dsh-cua` 系统提示词；切至 **DSH 官方** 时则暂停并隐藏全部 CUWin 工具、提示词与经验召回，避免两套上下文叠加。
+- **DSH `0.3.0-rc.3+` / `0.3.0-rc.5` mutual-exclusion context savings:** Selecting **CUWin Plugin** in a chat hides official `cua_run_code`/`cua` tools and strips the ~16.5 KB `computer-use:dsh-cua` system prompt section; switching to **DSH Official** hides all CUWin tools, prompts, and recall so the two context footprints never stack.
 
 ## 运行时上下文压缩（`0.7.0`） / Runtime observation compaction (`0.7.0`)
 
