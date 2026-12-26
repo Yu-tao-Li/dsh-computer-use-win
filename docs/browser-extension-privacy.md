@@ -1,12 +1,18 @@
 # Privacy notice for Computer Use Win Browser Connector
 
-This notice covers **Computer Use Win Browser Connector** 0.2.0 (**Computer Use Win 浏览器连接扩展**, package `dsh-computer-use-win`). Updated December 17, 2026.
+This notice covers **Computer Use Win Browser Connector** 0.2.0–0.2.1 (**Computer Use Win 浏览器连接扩展**, package `dsh-computer-use-win`). Updated December 26, 2026.
+
+## 0.2.1 · 标签页占用提示 / Tab status
+
+扩展 0.2.1 搭配 Computer Use Win 0.7.3 或更高版本使用时，客户端可以在 Chrome、Edge 和 Firefox 的标签页列表中看到某个页面是否正由其他会话使用。这个标记只表示是否占用，不包含另一会话的标识或任务内容，也不会授予读取或操作页面的权限。0.2.1 没有新增浏览器权限。
+
+With Computer Use Win 0.7.3 or later, clients listing tabs in Chrome, Edge or Firefox can see whether another session is using a tab. This indicator does not identify the other session, reveal its task or grant access to the page. Version 0.2.1 adds no browser permissions.
 
 ## Firefox · 简体中文
 
 Firefox 版通过原生消息将获准的标签页接入本机的 Computer Use Win。使用前请先安装支持 Firefox 扩展的 Windows 端，确认你信任连接的 AI 客户端和所选模型服务商。不同客户端分别申请标签页权限，但共用同一份 Firefox 配置及网站登录状态。扩展不在隐私窗口中运行。
 
-- Firefox 安装时会提示浏览活动（`browsingActivity`）和网站内容（`websiteContent`）。查找标签页和执行任务时，扩展会把所需的标签页信息、网址、标题、网页文字、控件信息或截图交给本机服务。截图可能包含私人信息。客户端可能转发给你选择的模型服务商，保存期限取决于该客户端和服务商。
+- Firefox 安装时会提示浏览活动（`browsingActivity`）和网站内容（`websiteContent`）。查找标签页和执行任务时，扩展会把所需的标签页信息、网址、标题、网页文字、控件信息或截图交给本机服务。例如，你让 AI 整理网页邮箱时，网页文字和截图可能包含姓名、邮箱地址和邮件正文。客户端可能转发给你选择的模型服务商，保存期限取决于该客户端和服务商。
 - 网站访问权限用于在获准页面上读取内容和操作控件。你可以只允许读取，也可以允许读写。处理密码或验证码时请亲自操作。开启隐私幕布会暂停网页读取和截图。可随时停止任务、收回标签页或关闭连接。
 - 资料库按需申请书签、历史记录、最近关闭的页面、常用网站或下载权限。分享书签还需允许书签数据（`bookmarksInfo`）。搜索结果先在本机预览，确认分享后才把选中项目发给客户端。开启下载权限后，服务还可收到与任务匹配的下载状态。
 - 浏览器在本机保存连接开关、配置标识、权限模式及受信网站。临时网站授权仅在内存中有效，最长 30 分钟。可在 Firefox 的附加组件管理器里撤销权限或移除扩展。已经发给客户端的内容需在相应客户端或服务中管理。
@@ -15,7 +21,7 @@ Firefox 版通过原生消息将获准的标签页接入本机的 Computer Use W
 
 The Firefox add-on connects approved tabs to Computer Use Win through native messaging on Windows. Use a companion build that supports the Firefox add-on. Check which AI clients and model providers you trust before connecting. Clients get separate tab approvals but share the Firefox profile and its signed-in accounts. The add-on is disabled in private windows.
 
-- Firefox asks about browsing activity (`browsingActivity`) and website content (`websiteContent`) at installation. To find tabs and carry out tasks, the add-on sends relevant tab details, URLs, titles, page text, control information or screenshots to the local service. Screenshots may contain private information. Your client may forward this data to your selected model provider. Their retention settings and policies apply.
+- Firefox asks about browsing activity (`browsingActivity`) and website content (`websiteContent`) at installation. To find tabs and carry out tasks, the add-on sends relevant tab details, URLs, titles, page text, control information or screenshots to the local service. For example, if you ask your AI to summarize webmail, the page text and screenshots may include names, email addresses and messages. Your client may forward this data to your selected model provider. Their retention settings and policies apply.
 - Website access lets the add-on read and interact with approved pages. Choose read-only or read-write access. Enter passwords and verification codes yourself. Privacy Curtain pauses page reading and screenshots. You can stop tasks, return tabs or turn off the connection at any time.
 - Library requests optional access to bookmarks, history, recently closed pages, top sites or downloads as needed. Sharing bookmarks also requires bookmark data consent (`bookmarksInfo`). Preview results locally and confirm which items to share. With download access, the service can also receive status updates for downloads associated with a task.
 - The browser stores the connection switch, profile identifier, permission mode and trusted sites locally. Temporary site grants stay in memory for up to 30 minutes. Revoke permissions or remove the add-on in Firefox Add-ons Manager. Manage data already sent to a client or provider with that service.
@@ -30,9 +36,9 @@ The Firefox add-on connects approved tabs to Computer Use Win through native mes
 
 Computer Use Win Browser Connector connects Chrome or Edge to local Windows Computer Use services powered by Computer Use Win (`dsh-computer-use-win`), including **DeepSeek Harness** Desktop and standalone MCP AI clients (such as Antigravity, OpenClaw, Cursor, WorkBuddy, TRAE, and Qoder), and supports connecting multiple local AI clients to the same browser concurrently with per-client session and tab isolation. Chrome Web Store and developer-mode installations remain compatible with plugin `0.6.6+` (and Microsoft Edge Add-ons with `0.6.7+`) for core connectivity; the full `0.2.0` feature set (concurrent multi-client brokering, 3-tier access modes, same-origin session grants, task-scoped tab borrowing, 4-tab side panel, Class A/B risk gating, Privacy Curtain, and trusted-UI workflow recording) requires **`dsh-computer-use-win` `0.7.0` or later**. Install the plugin in DeepSeek Harness Desktop or configure your standalone MCP client, turn on **Browser extension** in Computer Use settings, and open the extension toolbar menu to verify the active local connection(s). [Windows desktop download](https://github.com/anywhere-labs/dsh-desktop/releases) · [Plugin installation and versions](https://github.com/Yu-tao-Li/dsh-computer-use-win)
 
-Browser extension `0.2.0` connects exclusively to the local Windows native messaging companion (`extension-host`) over a current-user authenticated Windows named pipe (HMAC challenge-response). It runs no remote code, performs zero dynamic JavaScript execution (`eval` / `new Function`), and keeps `incognito: "not_allowed"` (private/incognito windows are never accessed). For a store installation, the store-assigned extension ID must be listed in the companion's allowed origins.
+The extension connects exclusively to the local Windows native messaging companion (`extension-host`) over a current-user authenticated Windows named pipe (HMAC challenge-response). It runs no remote code, performs zero dynamic JavaScript execution (`eval` / `new Function`), and keeps `incognito: "not_allowed"` (private/incognito windows are never accessed). For a store installation, the store-assigned extension ID must be listed in the companion's allowed origins.
 
-### Permissions disclosure (Extension `0.2.0`)
+### Permissions disclosure
 
 - **Required permissions (7):**
   - `debugger`: attaches to explicitly authorized or DSH-opened tabs to inspect page structure, capture visible viewports, and execute packaged actions while DSH works on a task; detaches when idle or stopped.
@@ -57,7 +63,7 @@ Browser extension `0.2.0` connects exclusively to the local Windows native messa
 
 ### What data is used
 
-- **Connection and open tabs:** The extension sends browser type/version, extension version, and a randomly generated profile ID to the local companion. During tab discovery, it sends titles, origins, and URL paths of eligible non-incognito tabs after stripping query strings, fragments, and embedded usernames/passwords.
+- **Connection and open tabs:** The extension sends browser type/version, extension version, and a randomly generated profile ID to the local companion. During tab discovery, it sends titles, origins, tab status, and URL paths of eligible non-incognito tabs after stripping query strings, fragments, and embedded usernames/passwords.
 - **Page tasks:** When authorized on a tab, the local companion sends a packaged action name and parameters. The extension executes only bundled static actions through `chrome.debugger` and returns results (which may include URLs, page accessibility outlines/text, visible screenshots, and interaction outcomes). Forwarded network metadata includes request IDs and resource types only — never cookies, authorization headers, or request/response bodies. For uploads, you choose the file yourself in the browser file picker; the store extension refuses path-based local file upload requests.
 - **Companion side panel, right-click preview, and demonstration recording (`0.2.0`):**
   - The 4-tab side panel (**Live Tasks**, **Recording**, **Library**, **Access & Diagnostics**) stays local to your browser and local DSH companion. The read-only **WebMCP Tools** discovery card in **Access & Diagnostics** inspects site-declared tool metadata without executing arbitrary page code.
@@ -69,6 +75,8 @@ Browser extension `0.2.0` connects exclusively to the local Windows native messa
 - **Activity recording (Chrome and Edge, off by default)** saves steps and screenshots locally in IndexedDB. Masking and action redaction default to on. Disabling them may store unmasked screenshots, full URLs, titles and key names. Even masked screenshots may show private page text. Recording and live previews pause during handoff, privacy mode or a workflow demonstration. The dashboard lets you delete individual records or clear history. The oldest records expire first at 1,024 entries, 30 days or about 512 MB.
 
 ### Where the data goes
+
+When you ask your AI to summarize webmail or a chat in an approved tab, page text and screenshots sent to the local client may include names, email addresses and personal messages. The client may forward this information to the model provider you selected. Check which account is signed in before you authorize a tab.
 
 - **Optional browser searches:** Local searches across bookmarks, history, recently closed sessions, top sites, or downloads stay inside your browser unless you preview and select up to 10 entries and click **Share selected**. Web entries share only the reviewed title and stripped origin/path (no query string or fragment); download entries share only the displayed filename and state. Pending share requests expire after 3 minutes and clear on collection, stop, pause, or disconnect.
 - **Download status correlation:** For supported downloads started by DSH in an authorized `read_write` tab, the extension reports suggested filename, byte count, transfer state, and originating tab metadata (`targetId`/`tabId`) to the local companion so DSH can verify the final file on disk. Download destinations remain under your browser's control.
@@ -92,11 +100,11 @@ For questions about this notice, use the project's public issue tracker. Share n
 
 ### 扩展用途
 
-「Computer Use Win 浏览器连接扩展」（`0.2.0`）将 Chrome 或 Edge 连接到本机 Windows 上的 Computer Use Win（`dsh-computer-use-win`）电脑操控服务，既支持 **DeepSeek Harness** Desktop，也支持 **Antigravity、OpenClaw、Cursor、WorkBuddy、TRAE、Qoder** 等独立 MCP AI 客户端，并允许多个本机客户端同时连接同一个浏览器（按客户端与会话隔离标签页）。基础连接继续兼容桌面插件 `0.6.6+`（Chrome 应用商店 / 开发者模式）与 `0.6.7+`（Edge 加载项商店）；完整的 `0.2.0` 能力（多客户端同时连接与管道复用、三档权限模式、同源会话授权、任务级多标签借还、4 页签侧栏、A/B 类高危分级与隐私幕布、受信 UI 示教录制）需要搭配 **`dsh-computer-use-win` `0.7.0` 及以上版本**。在 DeepSeek Harness Desktop 安装插件或配置你的独立 MCP 客户端后，开启「浏览器扩展」并在浏览器工具栏点击扩展图标即可查看已连接的客户端状态。[Windows 桌面版下载](https://github.com/anywhere-labs/dsh-desktop/releases) · [插件安装和版本说明](https://github.com/Yu-tao-Li/dsh-computer-use-win)
+「Computer Use Win 浏览器连接扩展」将 Chrome 或 Edge 连接到本机 Windows 上的 Computer Use Win（`dsh-computer-use-win`）电脑操控服务，既支持 **DeepSeek Harness** Desktop，也支持 **Antigravity、OpenClaw、Cursor、WorkBuddy、TRAE、Qoder** 等独立 MCP AI 客户端，并允许多个本机客户端同时连接同一个浏览器（按客户端与会话隔离标签页）。基础连接继续兼容桌面插件 `0.6.6+`（Chrome 应用商店 / 开发者模式）与 `0.6.7+`（Edge 加载项商店）；完整的 `0.2.0` 能力（多客户端同时连接与管道复用、三档权限模式、同源会话授权、任务级多标签借还、4 页签侧栏、A/B 类高危分级与隐私幕布、受信 UI 示教录制）需要搭配 **`dsh-computer-use-win` `0.7.0` 及以上版本**。在 DeepSeek Harness Desktop 安装插件或配置你的独立 MCP 客户端后，开启「浏览器扩展」并在浏览器工具栏点击扩展图标即可查看已连接的客户端状态。[Windows 桌面版下载](https://github.com/anywhere-labs/dsh-desktop/releases) · [插件安装和版本说明](https://github.com/Yu-tao-Li/dsh-computer-use-win)
 
-浏览器扩展 `0.2.0` 仅通过当前 Windows 用户的原生消息宿主（`extension-host`）与本机命名管道建立双向 HMAC 鉴权连接。扩展不含任何远程代码，**零动态 JS 执行**（不使用 `eval` 或 `new Function`），且保持 `incognito: "not_allowed"`（绝不访问无痕 / InPrivate 窗口）。商店版本安装时，对应商店分配的扩展 ID 须列在本机通信组件的允许来源白名单中。
+浏览器扩展仅通过当前 Windows 用户的原生消息宿主（`extension-host`）与本机命名管道建立双向 HMAC 鉴权连接。扩展不含任何远程代码，**零动态 JS 执行**（不使用 `eval` 或 `new Function`），且保持 `incognito: "not_allowed"`（绝不访问无痕 / InPrivate 窗口）。商店版本安装时，对应商店分配的扩展 ID 须列在本机通信组件的允许来源白名单中。
 
-### 权限清单披露（扩展 `0.2.0`）
+### 权限清单披露
 
 - **7 项必填权限：**
   - `debugger`：仅在 DSH 执行任务时附着到你已授权或 DSH 新开的标签页，用于读取页面结构、可见区域截图与执行包内预置动作；空闲或停止后自动释放。
@@ -121,7 +129,7 @@ For questions about this notice, use the project's public issue tracker. Share n
 
 ### 使用的数据
 
-- **连接与标签页列表**：扩展向本机通信组件提供浏览器类型、扩展版本及随机生成的配置标识。执行标签发现时，仅上报普通非无痕标签页的标题、来源与路径，并提前剔除查询参数、URL 片段和内嵌用户名/密码。
+- **连接与标签页列表**：扩展向本机通信组件提供浏览器类型、扩展版本及随机生成的配置标识。列出符合条件的普通标签页时，会提供标题、网站来源、网址路径和标签页状态，并提前剔除查询参数、URL 片段和内嵌用户名/密码。
 - **网页任务执行**：获准操作某标签页后，本机组件发送动作名与参数，扩展通过 `chrome.debugger` 仅执行包内预置的静态动作并返回结果（可能含网址、页面结构文字、可见区域截图与交互回执）。转发的网络事件仅含请求 ID 与资源类型，不含 Cookie、认证头或请求/响应正文。需要上传文件时须由你在浏览器文件选择器中亲选，商店版扩展拒绝按本地路径直接上传。
 - **侧栏、右键预览与示教录制（`0.2.0`）**：
   - 4 页签侧栏（**实时任务 / 示教录制 / 资料库 / 权限与诊断**）全部在本地浏览器与本地服务间运行；「权限与诊断」页签中的只读 `webMcpTools` 发现卡片仅展示站点声明的工具元数据，不执行页面任意脚本。
@@ -133,6 +141,8 @@ For questions about this notice, use the project's public issue tracker. Share n
 - **操作记录（Chrome 和 Edge，默认关闭）** 将步骤和截图保存在本机 IndexedDB。内容和行为脱敏默认开启，关闭后可能保存未遮挡截图、完整网址、页面标题和按键名。脱敏后的截图仍可能包含私人网页正文。人工接管、隐私幕布或示教期间，操作记录和实时预览均暂停。可在仪表盘单条删除或清空历史。达 1024 条、30 天或约 512 MB 时优先清理最早的记录。
 
 ### 数据去向
+
+例如，你授权 AI 在网页中整理邮件或聊天记录时，传给本机客户端的网页文字和截图可能包含姓名、邮箱地址、邮件正文或聊天内容。客户端可能将这些信息发送给你选择的模型服务商。授权前请确认标签页中登录的是你要使用的账号。
 
 - **可选本地查找**：在「资料库」中对书签、历史、最近关闭、常用站点和下载记录的检索默认只在浏览器本地完成。仅当你预览并主动勾选最多 10 项点击「分享所选结果」时，才会把已去除查询参数与片段的标题/来源路径（或下载的显示文件名与状态）发往 DSH 对话；待分享请求 3 分钟后过期，领取、停止、暂停或断连后立即清除。
 - **下载状态关联**：DSH 在已授权的可写标签页发起受支持下载时，扩展仅将建议文件名、字节数、传输状态与所属标签页标识（`targetId`/`tabId`）同步给本机组件，用于本地磁盘二次验真；文件保存目录始终由你的浏览器设置控制。
