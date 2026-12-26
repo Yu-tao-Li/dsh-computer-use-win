@@ -1073,6 +1073,52 @@ await test('3d. P2 attachSession concurrent nav guard, active releaseExtensionTa
     err => err?.code === 'BROWSER_VIEWPORT_CHANGED',
     'Authoritative documentVersion change after reconciliation must reject with BROWSER_VIEWPORT_CHANGED',
   );
+
+  // Negative 1 (differentTargetURL): Target.getTargetInfo returning a different origin/path must reject instead of reconciling
+  const diffUrlTab = specLane.tabFor(specBrowser, { targetId: 'spec-t', title: 'Spec', url: specUrl, documentVersion: 2 });
+  diffUrlTab.sessionId = 'sid-spec';
+  diffUrlTab.document = 'doc-spec-1';
+  diffUrlTab._docVersionSpeculative = true;
+  diffUrlTab._webMcpCacheKey = null;
+  bumpAfterReconcile = false;
+  const origSpecSend = specBrowser.cdp.send;
+  specBrowser.cdp.send = async (method, ...rest) => {
+    if (method === 'Target.getTargetInfo') {
+      return { targetInfo: { targetId: 'spec-t', url: 'https://second.example/other', documentVersion: 1 } };
+    }
+    return origSpecSend(method, ...rest);
+  };
+  await assert.rejects(
+    () => specLane.outline(diffUrlTab, 200, {}),
+    err => err?.code === 'BROWSER_VIEWPORT_CHANGED',
+    'Target.getTargetInfo returning a different target URL must reject with BROWSER_VIEWPORT_CHANGED',
+  );
+  assert.equal(diffUrlTab.documentVersion, 2, 'Mismatched Target.getTargetInfo URL must not overwrite documentVersion');
+
+  // Negative 2 (twoReadbacks): concurrent lane.pages() changing 2(spec)->1(auth)->3(auth) during readAX without probe proof must reject
+  let currentTargetInfo = null;
+  specBrowser.cdp.send = async (method, ...rest) => {
+    if (method === 'Target.getTargets') return { targetInfos: currentTargetInfo ? [currentTargetInfo] : [] };
+    return origSpecSend(method, ...rest);
+  };
+  diffUrlTab.url = specUrl;
+  diffUrlTab.document = 'doc-spec-1';
+  diffUrlTab.documentVersion = 2;
+  diffUrlTab._docVersionSpeculative = true;
+  diffUrlTab._webMcpCacheKey = null;
+  const origSpecReadAx = specLane.frames.readAX;
+  specLane.frames.readAX = async () => {
+    currentTargetInfo = { targetId: 'spec-t', type: 'page', title: 'Spec', url: specUrl, documentVersion: 1 };
+    await specLane.pages(specBrowser);
+    currentTargetInfo = { targetId: 'spec-t', type: 'page', title: 'Spec', url: specUrl, documentVersion: 3 };
+    await specLane.pages(specBrowser);
+    return origSpecReadAx();
+  };
+  await assert.rejects(
+    () => specLane.outline(diffUrlTab, 200, {}),
+    err => err?.code === 'BROWSER_VIEWPORT_CHANGED',
+    'Concurrent lane.pages() speculative->1->3 transitions without probe proof must reject with BROWSER_VIEWPORT_CHANGED',
+  );
 });
 
 // ============================================================================

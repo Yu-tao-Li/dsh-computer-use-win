@@ -8026,6 +8026,21 @@ function normalizeDocumentMimeType(raw) {
   return normalized || null;
 }
 
+function comparableDiscoveryHttpUrl(raw) {
+  if (typeof raw !== 'string' || !raw) return '';
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    parsed.search = '';
+    parsed.hash = '';
+    parsed.username = '';
+    parsed.password = '';
+    return parsed.href;
+  } catch {
+    return '';
+  }
+}
+
 // Single-pass consolidated CDP page metadata + DOM hint element refs (ZERO duplicate scanOutlineDomHints,
 // ZERO eager COLLECT_SOM_CONTROLS_CDP — SoM controls are collected lazily ONLY when annotated screenshots run).
 const OUTLINE_PAGE_META_CDP = `(() => {
@@ -14054,7 +14069,7 @@ export class BrowserLane {
     return `${this.webMcpUrlKey(tab?.url)}|${tab?.documentVersion ?? ''}|${tab?.document ?? ''}`;
   }
 
-  async probeTabWebMcp(tab, { rootBackendNodeId = null, cacheOnly = false, force = false } = {}) {
+  async probeTabWebMcp(tab, { rootBackendNodeId = null, cacheOnly = false, force = false, onSpeculativeVersionProbe = null } = {}) {
     if (!tab || tab.closed || tab.crashed || tab.dialog || this.privacyCurtain) return null;
     if (/^(?:chrome|edge|brave|about|chrome-extension|extension|moz-extension|devtools|view-source|chrome-error):/i.test(tab.url || '')) return null;
     const cacheKey = this.webMcpCacheKey(tab);
@@ -14074,17 +14089,37 @@ export class BrowserLane {
     if (!startSessionId) return tab.webMcp?.detected ? tab.webMcp : null;
     const startUrlKey = this.webMcpUrlKey(tab.url);
     const startDoc = tab.document;
-    const isStillCurrent = () => !tab.closed && !tab.crashed && tab.sessionId === startSessionId && this.webMcpUrlKey(tab.url) === startUrlKey && tab.document === startDoc;
+    const startNavSeq = tab.navSeq ?? 0;
+    const startDocVersion = tab.documentVersion;
+    const isStillCurrent = () => !tab.closed && !tab.crashed && tab.sessionId === startSessionId && this.webMcpUrlKey(tab.url) === startUrlKey && tab.document === startDoc && (tab.navSeq ?? 0) === startNavSeq;
     const commitResult = async val => {
       if (!isStillCurrent()) return null;
       if (!val || typeof val !== 'object' || typeof val.detected !== 'boolean') return null;
       if (tab.browser.source === 'extension' && tab._docVersionSpeculative && !tab.browser.cdp?.closed) {
+        const expectedSpecVersion = tab.documentVersion;
         const refreshed = await tab.browser.cdp.send('Target.getTargetInfo', { targetId: tab.targetId }, undefined, 400).catch(() => null);
         if (!isStillCurrent()) return null;
-        if (Number.isInteger(refreshed?.targetInfo?.documentVersion)) {
-          tab.documentVersion = refreshed.targetInfo.documentVersion;
-          tab._docVersionSpeculative = false;
-          if (personal(tab.browser)) this.syncUserTabs();
+        const info = refreshed?.targetInfo;
+        if (info && typeof info === 'object') {
+          const expectedUrl = comparableDiscoveryHttpUrl(tab.url);
+          const returnedUrl = comparableDiscoveryHttpUrl(info.url);
+          const sameTarget = info.targetId === tab.targetId;
+          const sameUrl = Boolean(expectedUrl && returnedUrl && returnedUrl === expectedUrl);
+          const stillSameSpeculative = tab._docVersionSpeculative === true
+            && tab.documentVersion === expectedSpecVersion
+            && expectedSpecVersion === startDocVersion;
+          if (Number.isInteger(info.documentVersion) && sameTarget && sameUrl && stillSameSpeculative) {
+            tab.documentVersion = info.documentVersion;
+            tab._docVersionSpeculative = false;
+            if (typeof onSpeculativeVersionProbe === 'function') {
+              onSpeculativeVersionProbe({ ok: true, fromVersion: expectedSpecVersion, toVersion: info.documentVersion });
+            }
+            if (personal(tab.browser)) this.syncUserTabs();
+          } else if (!sameTarget || !sameUrl || !stillSameSpeculative) {
+            if (typeof onSpeculativeVersionProbe === 'function') {
+              onSpeculativeVersionProbe({ ok: false, reason: 'target_info_mismatch' });
+            }
+          }
         }
       }
       tab._webMcpCacheKey = this.webMcpCacheKey(tab);
@@ -15681,36 +15716,33 @@ export class BrowserLane {
     // then pin the observation to the current (cdp, sessionId, document, documentVersion, navSeq).
     const pinnedSessionId = await this.session(tab);
     const outlineTarget = this.snapshotCaptureTarget(tab, pinnedSessionId);
-    let outlineDocVersionSpeculative = tab._docVersionSpeculative === true;
-    const baseUrlOf = raw => {
-      const s = String(raw ?? '');
-      if (!s) return '';
-      try { const p = new URL(s); p.search = ''; p.hash = ''; return p.href; } catch { return s.split(/[?#]/, 1)[0]; }
-    };
-    let outlineBaseUrl = baseUrlOf(tab.url);
+    let reconciledSpeculativeOnce = false;
+    let outlineVersionConflict = false;
     const isSameOutlineSession = () => Boolean(
       tab && !tab.closed && !tab.crashed && !tab.sessionReady
       && outlineTarget.cdp && !outlineTarget.cdp.closed && tab.browser?.cdp === outlineTarget.cdp
       && outlineTarget.sessionId && tab.sessionId === outlineTarget.sessionId
     );
-    const isOutlineTargetCurrent = () => {
-      if (tab.sessionReady) return false;
+    const onSpeculativeVersionProbe = ev => {
       if (
-        outlineDocVersionSpeculative
+        !reconciledSpeculativeOnce
+        && ev?.ok === true
+        && Number.isInteger(ev.toVersion)
+        && ev.fromVersion === outlineTarget.documentVersion
+        && tab.documentVersion === ev.toVersion
         && tab._docVersionSpeculative === false
-        && Number.isInteger(tab.documentVersion)
         && isSameOutlineSession()
         && tab.document === outlineTarget.document
         && (tab.navSeq ?? 0) === (outlineTarget.navSeq ?? 0)
-        && (!outlineBaseUrl || baseUrlOf(tab.url) === outlineBaseUrl)
       ) {
-        outlineTarget.documentVersion = tab.documentVersion;
-        outlineDocVersionSpeculative = false;
+        outlineTarget.documentVersion = ev.toVersion;
+        reconciledSpeculativeOnce = true;
+      } else {
+        outlineVersionConflict = true;
       }
-      return this.matchesHoldTarget(tab, outlineTarget);
     };
     const assertOutlineCurrent = () => {
-      if (!isOutlineTargetCurrent()) {
+      if (outlineVersionConflict || tab.sessionReady || !this.matchesHoldTarget(tab, outlineTarget)) {
         throw this.captureTargetError(tab, outlineTarget, 'outline', 'outline');
       }
     };
@@ -15779,7 +15811,7 @@ export class BrowserLane {
           const rootProps = await this.send(tab, 'Runtime.getProperties', { objectId: metaRootObjId, ownProperties: true }, 500);
           const byName = new Map((rootProps?.result ?? []).map(p => [p.name, p.value]));
           metaItemsObjId = byName.get('items')?.objectId ?? null;
-          if (isOutlineTargetCurrent()) {
+          if (!outlineVersionConflict && !tab.sessionReady && this.matchesHoldTarget(tab, outlineTarget)) {
             const rawJson = byName.get('metaJson')?.value;
             if (typeof rawJson === 'string' && rawJson) {
               pageMeta = JSON.parse(rawJson);
@@ -15824,7 +15856,6 @@ export class BrowserLane {
       if (pageMeta?.href) {
         assertOutlineCurrent();
         tab.url = pageMeta.href;
-        outlineBaseUrl = baseUrlOf(tab.url);
         this.guardPage(tab, request);
         for (const [frameId, frame] of [...(tab.frames?.entries() ?? [])]) {
           if (frame.parentId && !/^about:(?:blank|srcdoc)$/i.test(frame.url ?? '')) {
@@ -15841,7 +15872,6 @@ export class BrowserLane {
       } else {
         await this.checkLocation(tab, request);
         assertOutlineCurrent();
-        outlineBaseUrl = baseUrlOf(tab.url);
       }
       // Notify caller (e.g. snapshot) as soon as readAX + guardPage + layoutCache are ready so screenshot can overlap post-processing.
       if (typeof options.onLayoutReady === 'function') {
@@ -15856,7 +15886,7 @@ export class BrowserLane {
         tab._webMcpRootCacheKey = webMcpKey;
       }
       const webMcpProbePromise = tab._webMcpCacheKey !== webMcpKey
-        ? this.probeTabWebMcp(tab, { rootBackendNodeId: rootAxNode?.backendDOMNodeId ?? null }).catch(() => null)
+        ? this.probeTabWebMcp(tab, { rootBackendNodeId: rootAxNode?.backendDOMNodeId ?? null, onSpeculativeVersionProbe }).catch(() => null)
         : null;
       const domHintsMeta = pageMeta?.domHints && typeof pageMeta.domHints === 'object' ? pageMeta.domHints : null;
       const pageContentType = normalizeDocumentMimeType(pageMeta?.contentType);
