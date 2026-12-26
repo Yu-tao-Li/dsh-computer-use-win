@@ -1023,6 +1023,56 @@ await test('3d. P2 attachSession concurrent nav guard, active releaseExtensionTa
   assert.equal(clnAttached, 1, 'Detach during releaseMetaObjects must NEVER re-attach a second session');
   assert.deepEqual(clnReleased, [['items', 'sid-1']], 'Second releaseObject must be skipped once session detached');
   assert.equal(clnTab.sessionId, null);
+
+  // 7) Extension speculative documentVersion reconciliation (e.g. probeTabWebMcp Target.getTargetInfo) on the same document
+  //    MUST NOT false-reject outline(), while a subsequent authoritative documentVersion bump or cross-doc nav MUST still reject
+  const specLane = new BrowserLane({ env: { ...process.env, WCU_INDICATOR: '0', NODE_ENV: 'test' } });
+  const specUrl = 'https://spec.example/page';
+  let specAuthVersion = 1;
+  let bumpAfterReconcile = false;
+  const specBrowser = {
+    key: 'spec-b',
+    source: 'extension',
+    extCaps: { pageOpsLevel: 3, webMcpProbe: 1 },
+    cdp: {
+      closed: false,
+      send: async (method) => {
+        if (method === 'DSH.outlinePageMeta') return { result: { value: { href: `${specUrl}?token=abc` } } };
+        if (method === 'Page.getLayoutMetrics') return { cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 } };
+        if (method === 'DOM.resolveNode') return { object: { objectId: 'spec-root-obj' } };
+        if (method === 'Runtime.callFunctionOn' || method === 'DSH.elementFunction') return { result: { value: { detected: false } } };
+        if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'spec-t', url: specUrl, documentVersion: specAuthVersion } };
+        return {};
+      },
+    },
+  };
+  const specTab = specLane.tabFor(specBrowser, { targetId: 'spec-t', title: 'Spec', url: specUrl, documentVersion: 2 });
+  specTab.sessionId = 'sid-spec';
+  specTab.document = 'doc-spec-1';
+  specTab._docVersionSpeculative = true;
+  specLane.setBrowserSession(specBrowser, 'sid-spec', specTab);
+  specLane.frames.readAX = async () => ({ nodes: [{ nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Spec' }, backendDOMNodeId: 1 }] });
+  specLane.call = async () => {
+    if (bumpAfterReconcile) {
+      // Simulate a real authoritative documentVersion change after already reconciled
+      specTab.documentVersion = 3;
+      specTab._docVersionSpeculative = false;
+    }
+    return { detected: false };
+  };
+  const specOut = await specLane.outline(specTab, 200, {});
+  assert.equal(specTab._docVersionSpeculative, false, 'Speculative documentVersion should be reconciled during outline');
+  assert.equal(specTab.documentVersion, 1, 'Authoritative documentVersion should be recorded on tab');
+  assert.equal(specOut.title, 'Spec');
+
+  // Now that _docVersionSpeculative is false, an authoritative documentVersion change mid-outline MUST reject!
+  specTab._webMcpCacheKey = null;
+  bumpAfterReconcile = true;
+  await assert.rejects(
+    () => specLane.outline(specTab, 200, {}),
+    err => err?.code === 'BROWSER_VIEWPORT_CHANGED',
+    'Authoritative documentVersion change after reconciliation must reject with BROWSER_VIEWPORT_CHANGED',
+  );
 });
 
 // ============================================================================

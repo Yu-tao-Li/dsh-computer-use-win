@@ -15681,13 +15681,36 @@ export class BrowserLane {
     // then pin the observation to the current (cdp, sessionId, document, documentVersion, navSeq).
     const pinnedSessionId = await this.session(tab);
     const outlineTarget = this.snapshotCaptureTarget(tab, pinnedSessionId);
+    let outlineDocVersionSpeculative = tab._docVersionSpeculative === true;
+    const baseUrlOf = raw => {
+      const s = String(raw ?? '');
+      if (!s) return '';
+      try { const p = new URL(s); p.search = ''; p.hash = ''; return p.href; } catch { return s.split(/[?#]/, 1)[0]; }
+    };
+    let outlineBaseUrl = baseUrlOf(tab.url);
     const isSameOutlineSession = () => Boolean(
       tab && !tab.closed && !tab.crashed && !tab.sessionReady
       && outlineTarget.cdp && !outlineTarget.cdp.closed && tab.browser?.cdp === outlineTarget.cdp
       && outlineTarget.sessionId && tab.sessionId === outlineTarget.sessionId
     );
+    const isOutlineTargetCurrent = () => {
+      if (tab.sessionReady) return false;
+      if (
+        outlineDocVersionSpeculative
+        && tab._docVersionSpeculative === false
+        && Number.isInteger(tab.documentVersion)
+        && isSameOutlineSession()
+        && tab.document === outlineTarget.document
+        && (tab.navSeq ?? 0) === (outlineTarget.navSeq ?? 0)
+        && (!outlineBaseUrl || baseUrlOf(tab.url) === outlineBaseUrl)
+      ) {
+        outlineTarget.documentVersion = tab.documentVersion;
+        outlineDocVersionSpeculative = false;
+      }
+      return this.matchesHoldTarget(tab, outlineTarget);
+    };
     const assertOutlineCurrent = () => {
-      if (tab.sessionReady || !this.matchesHoldTarget(tab, outlineTarget)) {
+      if (!isOutlineTargetCurrent()) {
         throw this.captureTargetError(tab, outlineTarget, 'outline', 'outline');
       }
     };
@@ -15756,7 +15779,7 @@ export class BrowserLane {
           const rootProps = await this.send(tab, 'Runtime.getProperties', { objectId: metaRootObjId, ownProperties: true }, 500);
           const byName = new Map((rootProps?.result ?? []).map(p => [p.name, p.value]));
           metaItemsObjId = byName.get('items')?.objectId ?? null;
-          if (!tab.sessionReady && this.matchesHoldTarget(tab, outlineTarget)) {
+          if (isOutlineTargetCurrent()) {
             const rawJson = byName.get('metaJson')?.value;
             if (typeof rawJson === 'string' && rawJson) {
               pageMeta = JSON.parse(rawJson);
@@ -15801,6 +15824,7 @@ export class BrowserLane {
       if (pageMeta?.href) {
         assertOutlineCurrent();
         tab.url = pageMeta.href;
+        outlineBaseUrl = baseUrlOf(tab.url);
         this.guardPage(tab, request);
         for (const [frameId, frame] of [...(tab.frames?.entries() ?? [])]) {
           if (frame.parentId && !/^about:(?:blank|srcdoc)$/i.test(frame.url ?? '')) {
@@ -15817,6 +15841,7 @@ export class BrowserLane {
       } else {
         await this.checkLocation(tab, request);
         assertOutlineCurrent();
+        outlineBaseUrl = baseUrlOf(tab.url);
       }
       // Notify caller (e.g. snapshot) as soon as readAX + guardPage + layoutCache are ready so screenshot can overlap post-processing.
       if (typeof options.onLayoutReady === 'function') {
