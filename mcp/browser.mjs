@@ -8006,21 +8006,47 @@ const COLLECT_OUTLINE_DOM_REFS_CDP = `(() => {
   };
 })()`;
 
-// Single-pass consolidated CDP page metadata + DOM hint element refs (ZERO duplicate scanOutlineDomHints,
-// ZERO eager COLLECT_SOM_CONTROLS_CDP — SoM controls are collected lazily ONLY when annotated screenshots run).
-const OUTLINE_PAGE_META_CDP = `(() => {
-  ${FOR_EACH_SHADOW_ROOT_SNIPPET}
+const PDF_EMBED_SELECTOR = 'embed[type="application/pdf" i],embed[type="application/x-google-chrome-pdf" i],object[type="application/pdf" i],pdf-viewer';
+const OUTLINE_DOC_META_PRELUDE_SNIPPET = `
   const href = typeof location !== 'undefined' ? String(location.href || '') : '';
-  const dpr = typeof devicePixelRatio === 'number' && Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
-  const docContentType = typeof document !== 'undefined' ? String(document.contentType || '').trim().toLowerCase() : '';
+  const docContentType = typeof document !== 'undefined' ? String(document.contentType || '').split(';')[0].trim().toLowerCase() : '';
   let hasPdfEmbed = false;
   try {
     if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
-      hasPdfEmbed = Boolean(document.querySelector('embed[type="application/pdf"],embed[type="application/x-google-chrome-pdf"],object[type="application/pdf"],pdf-viewer'));
+      hasPdfEmbed = Boolean(document.querySelector('${PDF_EMBED_SELECTOR}'));
     }
   } catch {}
   const isPdf = docContentType === 'application/pdf' || hasPdfEmbed;
   const contentType = isPdf ? 'application/pdf' : (docContentType || '');
+`;
+
+function normalizeDocumentMimeType(raw) {
+  if (typeof raw !== 'string') return null;
+  const normalized = raw.split(';', 1)[0].trim().toLowerCase();
+  return normalized || null;
+}
+
+function comparableDiscoveryHttpUrl(raw) {
+  if (typeof raw !== 'string' || !raw) return '';
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    parsed.search = '';
+    parsed.hash = '';
+    parsed.username = '';
+    parsed.password = '';
+    return parsed.href;
+  } catch {
+    return '';
+  }
+}
+
+// Single-pass consolidated CDP page metadata + DOM hint element refs (ZERO duplicate scanOutlineDomHints,
+// ZERO eager COLLECT_SOM_CONTROLS_CDP — SoM controls are collected lazily ONLY when annotated screenshots run).
+const OUTLINE_PAGE_META_CDP = `(() => {
+  ${FOR_EACH_SHADOW_ROOT_SNIPPET}
+  ${OUTLINE_DOC_META_PRELUDE_SNIPPET}
+  const dpr = typeof devicePixelRatio === 'number' && Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
   let hidden = null;
   if (!isPdf) {
     try { hidden = ${COLLECT_HIDDEN_PLAIN_TEXT_CDP}; } catch { hidden = null; }
@@ -8099,6 +8125,17 @@ const OUTLINE_PAGE_META_CDP = `(() => {
     hiddenAriaCount: dh.hiddenAriaEls.length,
     axDivergenceCount: dh.axDivergenceEls.length,
     visualConflictCount: dh.visualConflictEls.length,
+  };
+})()`;
+
+// Minimal zero-ref read-only fallback used only when OUTLINE_PAGE_META_CDP or Runtime.getProperties fails.
+// Inspects live document.contentType and PDF plugin/viewer elements without URL guessing or navigation replay.
+const OUTLINE_DOC_META_FALLBACK_CDP = `(() => {
+  ${OUTLINE_DOC_META_PRELUDE_SNIPPET}
+  return {
+    href,
+    ...(contentType ? { contentType } : {}),
+    ...(isPdf ? { isPdf: true } : {}),
   };
 })()`;
 
@@ -10320,6 +10357,8 @@ export class BrowserLane {
     if (tab.targetId) this.deleteBrowserTarget(tab.browser, tab.targetId, tab);
     if (tab.sessionId) this.deleteBrowserSession(tab.browser, tab.sessionId, tab);
     tab.sessionId = null;
+    tab.documentMimeType = null;
+    tab.contentType = null;
     this.loopGuard.resetTab(tab.key);
   }
 
@@ -10972,7 +11011,11 @@ export class BrowserLane {
     // of using the session on its way out.
     const { sessionId } = tab;
     endDownloadTracking(tab);
-    tab.sessionId = null; this.deleteBrowserSession(tab.browser, sessionId, tab);
+    tab.sessionId = null;
+    tab.documentMimeType = null;
+    tab.contentType = null;
+    this.deleteBrowserSession(tab.browser, sessionId, tab);
+    this.wakeCaptureWaiters(tab);
     await tab.browser.cdp.send('Target.detachFromTarget', { sessionId }, undefined, 3000).catch(() => { });
   }
 
@@ -12554,6 +12597,8 @@ export class BrowserLane {
           else endDownloadTracking(tab);
         }
         tab.sessionId = null;
+        tab.documentMimeType = null;
+        tab.contentType = null;
         this.deleteBrowserSession(browser, params.sessionId, tab);
         this.wakeCaptureWaiters(tab);
       }
@@ -12600,6 +12645,8 @@ export class BrowserLane {
           else tab.downloads = [];
         }
         tab.document = params.frame.loaderId; tab.navigatingTo = null; tab.crashed = false; tab.statusContextId = null;
+        tab.documentMimeType = normalizeDocumentMimeType(params.frame?.mimeType);
+        tab.contentType = null;
         tab._cspScriptBlockedAt = 0;
         tab._cspScriptBlockedDoc = null;
         tab._challengeShellPolledDoc = null;
@@ -14022,7 +14069,7 @@ export class BrowserLane {
     return `${this.webMcpUrlKey(tab?.url)}|${tab?.documentVersion ?? ''}|${tab?.document ?? ''}`;
   }
 
-  async probeTabWebMcp(tab, { rootBackendNodeId = null, cacheOnly = false, force = false } = {}) {
+  async probeTabWebMcp(tab, { rootBackendNodeId = null, cacheOnly = false, force = false, onSpeculativeVersionProbe = null } = {}) {
     if (!tab || tab.closed || tab.crashed || tab.dialog || this.privacyCurtain) return null;
     if (/^(?:chrome|edge|brave|about|chrome-extension|extension|moz-extension|devtools|view-source|chrome-error):/i.test(tab.url || '')) return null;
     const cacheKey = this.webMcpCacheKey(tab);
@@ -14042,17 +14089,38 @@ export class BrowserLane {
     if (!startSessionId) return tab.webMcp?.detected ? tab.webMcp : null;
     const startUrlKey = this.webMcpUrlKey(tab.url);
     const startDoc = tab.document;
-    const isStillCurrent = () => !tab.closed && !tab.crashed && tab.sessionId === startSessionId && this.webMcpUrlKey(tab.url) === startUrlKey && tab.document === startDoc;
+    const startNavSeq = tab.navSeq ?? 0;
+    const startDocVersion = tab.documentVersion;
+    const isStillCurrent = () => !tab.closed && !tab.crashed && tab.sessionId === startSessionId && this.webMcpUrlKey(tab.url) === startUrlKey && tab.document === startDoc && (tab.navSeq ?? 0) === startNavSeq;
     const commitResult = async val => {
       if (!isStillCurrent()) return null;
       if (!val || typeof val !== 'object' || typeof val.detected !== 'boolean') return null;
       if (tab.browser.source === 'extension' && tab._docVersionSpeculative && !tab.browser.cdp?.closed) {
+        const expectedSpecVersion = tab.documentVersion;
         const refreshed = await tab.browser.cdp.send('Target.getTargetInfo', { targetId: tab.targetId }, undefined, 400).catch(() => null);
         if (!isStillCurrent()) return null;
-        if (Number.isInteger(refreshed?.targetInfo?.documentVersion)) {
-          tab.documentVersion = refreshed.targetInfo.documentVersion;
-          tab._docVersionSpeculative = false;
-          if (personal(tab.browser)) this.syncUserTabs();
+        const info = refreshed?.targetInfo;
+        if (info && typeof info === 'object') {
+          const expectedUrl = comparableDiscoveryHttpUrl(tab.url);
+          const returnedUrl = comparableDiscoveryHttpUrl(info.url);
+          const sameTarget = info.targetId === tab.targetId;
+          const sameUrl = Boolean(expectedUrl && returnedUrl && returnedUrl === expectedUrl);
+          const stillSameSpeculative = tab._docVersionSpeculative === true
+            && tab.documentVersion === expectedSpecVersion
+            && expectedSpecVersion === startDocVersion;
+          if (Number.isInteger(info.documentVersion) && sameTarget && sameUrl && stillSameSpeculative) {
+            tab.documentVersion = info.documentVersion;
+            tab._docVersionSpeculative = false;
+            if (typeof onSpeculativeVersionProbe === 'function') {
+              onSpeculativeVersionProbe({ ok: true, fromVersion: expectedSpecVersion, toVersion: info.documentVersion });
+            }
+            if (personal(tab.browser)) this.syncUserTabs();
+          } else if (!sameTarget || !sameUrl || !stillSameSpeculative) {
+            if (typeof onSpeculativeVersionProbe === 'function') {
+              onSpeculativeVersionProbe({ ok: false, reason: 'target_info_mismatch' });
+            }
+            return null;
+          }
         }
       }
       tab._webMcpCacheKey = this.webMcpCacheKey(tab);
@@ -14446,11 +14514,14 @@ export class BrowserLane {
     const { cdp } = tab.browser;
     const { sessionId } = await this.sendCdp(tab, 'Target.attachToTarget', { targetId: tab.targetId, flatten: true });
     tab.sessionId = sessionId; this.setBrowserSession(tab.browser, sessionId, tab);
+    const attachNavSeq = tab.navSeq ?? 0;
+    const attachDoc = tab.document;
     this.frames.markDirty(tab);
     // A tab attached again (an extension tab lets go between turns) starts
     // from what the new session reports: the user may have answered a dialog
     // meanwhile, and the old session's script world is gone.
     tab.dialog = null; tab.statusContextId = null;
+    tab.documentMimeType = null; tab.contentType = null;
     const send = (method, params, timeout) => cdp.send(method, params, sessionId, timeout);
     try {
       // 1500ms pending native dialog soft probe: wake immediately on real Page.javascriptDialogOpening
@@ -14524,8 +14595,16 @@ export class BrowserLane {
         if (dialogWake) tab.dialogWaiters = tab.dialogWaiters.filter(fn => fn !== dialogWake);
       }
       const { frameTree } = frameTreeRes;
-      tab.mainFrameId = frameTree.frame.id; tab.document ??= frameTree.frame.loaderId;
-      if (!tab.url && frameTree.frame.url) tab.url = frameTree.frame.url;
+      tab.mainFrameId = frameTree.frame.id;
+      const attachTreeCurrent = tab.sessionId === sessionId
+        && tab.browser?.cdp === cdp
+        && (tab.navSeq ?? 0) === attachNavSeq
+        && tab.document === attachDoc;
+      if (attachTreeCurrent) {
+        tab.document ??= frameTree.frame.loaderId;
+        tab.documentMimeType = normalizeDocumentMimeType(frameTree.frame?.mimeType);
+        if (!tab.url && frameTree.frame.url) tab.url = frameTree.frame.url;
+      }
       // Stage 2: parallelize all remaining session setup RPCs (Fetch, DOM, focus emulation,
       // Runtime/Log/autoAttach, file-chooser intercept, UA override, docVersion, indicator script).
       let fetchError = null;
@@ -14568,6 +14647,8 @@ export class BrowserLane {
       return sessionId;
     } catch (error) {
       tab.sessionId = null;
+      tab.documentMimeType = null;
+      tab.contentType = null;
       this.deleteBrowserSession(tab.browser, sessionId, tab);
       await cdp.send('Target.detachFromTarget', { sessionId }).catch(() => { });
       throw error;
@@ -15097,7 +15178,15 @@ export class BrowserLane {
       && options.piggybackedHref === (tab.url ?? '')
     );
     if (!canSkipEval) {
-      try { tab.url = (await this.send(tab, 'Runtime.evaluate', { expression: 'location.href', returnByValue: true }, timeoutMs)).result.value ?? tab.url; } catch { }
+      const locDoc = tab.document;
+      const locNavSeq = tab.navSeq ?? 0;
+      const locSessionId = tab.sessionId;
+      try {
+        const href = (await this.send(tab, 'Runtime.evaluate', { expression: 'location.href', returnByValue: true }, timeoutMs)).result.value;
+        if (href && tab.document === locDoc && (tab.navSeq ?? 0) === locNavSeq && (!locSessionId || tab.sessionId === locSessionId)) {
+          tab.url = href;
+        }
+      } catch { }
     }
     this.guardPage(tab, request);
     for (const [frameId, frame] of [...(tab.frames?.entries() ?? [])]) {
@@ -15489,17 +15578,10 @@ export class BrowserLane {
 
   async tryDirectDomContentFastPath(tab, maxLines = 500, request, options = {}) {
     if (!tab || tab.closed || tab.dialog || tab.crashed || tab.browser?.source === 'extension') return null;
+    const checkCurrent = typeof options.assertOutlineCurrent === 'function' ? options.assertOutlineCurrent : null;
+    if (checkCurrent) checkCurrent();
     const expr = `(() => {
-      const href = typeof location !== 'undefined' ? String(location.href || '') : '';
-      const docCt = typeof document !== 'undefined' ? String(document.contentType || '').trim().toLowerCase() : '';
-      let hasPdfEmbed = false;
-      try {
-        if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
-          hasPdfEmbed = Boolean(document.querySelector('embed[type="application/pdf"],embed[type="application/x-google-chrome-pdf"],object[type="application/pdf"],pdf-viewer'));
-        }
-      } catch {}
-      const isPdf = docCt === 'application/pdf' || hasPdfEmbed;
-      const contentType = isPdf ? 'application/pdf' : (docCt || '');
+      ${OUTLINE_DOC_META_PRELUDE_SNIPPET}
       if (isPdf) return { href, isPdf: true, contentType, extracted: null };
       let hasVisibleIframe = false;
       try {
@@ -15526,9 +15608,11 @@ export class BrowserLane {
       this.send(tab, 'Runtime.evaluate', { expression: expr, returnByValue: true }, 2000).catch(() => null),
       this.send(tab, 'Page.getLayoutMetrics', {}, 1500).catch(() => null),
     ]);
+    if (checkCurrent) checkCurrent();
     const val = evalRes?.result?.value;
     if (!val || typeof val !== 'object') return null;
     if (val.href) {
+      if (checkCurrent) checkCurrent();
       tab.url = val.href;
       this.guardPage(tab, request);
       for (const [frameId, frame] of [...(tab.frames?.entries() ?? [])]) {
@@ -15545,6 +15629,7 @@ export class BrowserLane {
       }
     } else {
       await this.checkLocation(tab, request);
+      if (checkCurrent) checkCurrent();
     }
     if (val.isPdf === true || val.hasVisibleIframe === true) return null;
     const extracted = val.extracted;
@@ -15610,6 +15695,7 @@ export class BrowserLane {
       ...(val.contentType ? { contentType: val.contentType } : {}),
       ...(sanitizedCount > 0 ? { sanitizedInvisibleCount: sanitizedCount, sanitizedInvisibleCategories: sanitizedCats } : {}),
     };
+    if (checkCurrent) checkCurrent();
     if (val.contentType) tab.contentType = val.contentType;
     outline.coverage = buildCoverageMeta({
       scope: 'content',
@@ -15627,10 +15713,46 @@ export class BrowserLane {
   async outline(tab, maxLines = 500, request, options = {}) {
     this.guardPage(tab, request);
     const isExt = tab.browser.source === 'extension';
+    // Establish session first so initial attach does not false-trigger a document/session mismatch,
+    // then pin the observation to the current (cdp, sessionId, document, documentVersion, navSeq).
+    const pinnedSessionId = await this.session(tab);
+    const outlineTarget = this.snapshotCaptureTarget(tab, pinnedSessionId);
+    let reconciledSpeculativeOnce = false;
+    let outlineVersionConflict = false;
+    const isSameOutlineSession = () => Boolean(
+      tab && !tab.closed && !tab.crashed && !tab.sessionReady
+      && outlineTarget.cdp && !outlineTarget.cdp.closed && tab.browser?.cdp === outlineTarget.cdp
+      && outlineTarget.sessionId && tab.sessionId === outlineTarget.sessionId
+    );
+    const onSpeculativeVersionProbe = ev => {
+      if (
+        !reconciledSpeculativeOnce
+        && ev?.ok === true
+        && Number.isInteger(ev.toVersion)
+        && ev.fromVersion === outlineTarget.documentVersion
+        && tab.documentVersion === ev.toVersion
+        && tab._docVersionSpeculative === false
+        && isSameOutlineSession()
+        && tab.document === outlineTarget.document
+        && (tab.navSeq ?? 0) === (outlineTarget.navSeq ?? 0)
+      ) {
+        outlineTarget.documentVersion = ev.toVersion;
+        reconciledSpeculativeOnce = true;
+      } else {
+        outlineVersionConflict = true;
+      }
+    };
+    const assertOutlineCurrent = () => {
+      if (outlineVersionConflict || tab.sessionReady || !this.matchesHoldTarget(tab, outlineTarget)) {
+        throw this.captureTargetError(tab, outlineTarget, 'outline', 'outline');
+      }
+    };
+    assertOutlineCurrent();
     const canDomExtractFast = !isExt || (tab.browser.extCaps?.pageOpsLevel ?? 0) >= 2;
     if (options.viewMode === 'content' && canDomExtractFast && !isExt) {
-      const fastContent = await this.tryDirectDomContentFastPath(tab, maxLines, request, options);
+      const fastContent = await this.tryDirectDomContentFastPath(tab, maxLines, request, { ...options, assertOutlineCurrent });
       if (fastContent) return fastContent;
+      assertOutlineCurrent();
     }
     // R1 P2-5b: Negotiate DSH.outlinePageMeta fast path via negotiateExtensionCapabilities when pageOpsLevel >= 3.
     let useExtOutlinePageMeta = false;
@@ -15659,59 +15781,81 @@ export class BrowserLane {
         : this.send(tab, 'Runtime.evaluate', { expression: OUTLINE_PAGE_META_CDP, returnByValue: false }, 900).catch(() => null),
     ]);
     const { nodes, coverage: frameCoverage } = axRes;
-    this.cacheAxTree(tab, nodes);
     let pageMeta = null;
-    let metaRootObjId = null;
+    let metaRootObjId = (!isExt && pageMetaRes?.result?.objectId) ? pageMetaRes.result.objectId : null;
     let metaItemsObjId = null;
     let metaRefCounts = null;
     let usedSinglePassRefs = false;
-    if (pageMetaRes?.result?.value && typeof pageMetaRes.result.value === 'object') {
-      pageMeta = pageMetaRes.result.value;
-    } else if (!isExt && pageMetaRes?.result?.objectId) {
-      metaRootObjId = pageMetaRes.result.objectId;
-      try {
-        const rootProps = await this.send(tab, 'Runtime.getProperties', { objectId: metaRootObjId, ownProperties: true }, 500);
-        const byName = new Map((rootProps?.result ?? []).map(p => [p.name, p.value]));
-        const rawJson = byName.get('metaJson')?.value;
-        if (typeof rawJson === 'string' && rawJson) {
-          pageMeta = JSON.parse(rawJson);
-          usedSinglePassRefs = true;
-        }
-        metaItemsObjId = byName.get('items')?.objectId ?? null;
-        metaRefCounts = {
-          scrollCount: byName.get('scrollCount')?.value,
-          dragCount: byName.get('dragCount')?.value,
-          dropCount: byName.get('dropCount')?.value,
-          clickableCount: byName.get('clickableCount')?.value,
-          hiddenAriaCount: byName.get('hiddenAriaCount')?.value,
-          axDivergenceCount: byName.get('axDivergenceCount')?.value,
-          visualConflictCount: byName.get('visualConflictCount')?.value,
-        };
-      } catch {
-        pageMeta = null;
-      }
-    }
     const releaseMetaObjects = async () => {
       if (metaItemsObjId) {
         const id = metaItemsObjId;
         metaItemsObjId = null;
-        await this.releaseObjectIfUnscoped(tab, id, 400);
+        if (isSameOutlineSession()) await this.releaseObjectIfUnscoped(tab, id, 400);
+        else this.frames?.objects?.delete?.(id);
       }
       if (metaRootObjId) {
         const id = metaRootObjId;
         metaRootObjId = null;
-        await this.releaseObjectIfUnscoped(tab, id, 400);
+        if (isSameOutlineSession()) await this.releaseObjectIfUnscoped(tab, id, 400);
+        else this.frames?.objects?.delete?.(id);
       }
     };
     let hiddenFilter = null;
     let domHints = null;
-    const layoutCache = {
-      metrics: metricsRes ?? null,
-      dpr: Number.isFinite(pageMeta?.dpr) && pageMeta.dpr > 0 ? pageMeta.dpr : null,
-      at: Date.now(),
-    };
     try {
+      assertOutlineCurrent();
+      this.cacheAxTree(tab, nodes);
+      if (pageMetaRes?.result?.value && typeof pageMetaRes.result.value === 'object') {
+        pageMeta = pageMetaRes.result.value;
+      } else if (!isExt && metaRootObjId) {
+        try {
+          const rootProps = await this.send(tab, 'Runtime.getProperties', { objectId: metaRootObjId, ownProperties: true }, 500);
+          const byName = new Map((rootProps?.result ?? []).map(p => [p.name, p.value]));
+          metaItemsObjId = byName.get('items')?.objectId ?? null;
+          if (!outlineVersionConflict && !tab.sessionReady && this.matchesHoldTarget(tab, outlineTarget)) {
+            const rawJson = byName.get('metaJson')?.value;
+            if (typeof rawJson === 'string' && rawJson) {
+              pageMeta = JSON.parse(rawJson);
+              usedSinglePassRefs = true;
+            }
+            metaRefCounts = {
+              scrollCount: byName.get('scrollCount')?.value,
+              dragCount: byName.get('dragCount')?.value,
+              dropCount: byName.get('dropCount')?.value,
+              clickableCount: byName.get('clickableCount')?.value,
+              hiddenAriaCount: byName.get('hiddenAriaCount')?.value,
+              axDivergenceCount: byName.get('axDivergenceCount')?.value,
+              visualConflictCount: byName.get('visualConflictCount')?.value,
+            };
+          }
+        } catch {
+          pageMeta = null;
+        }
+      }
+      assertOutlineCurrent();
+      if (!pageMeta && !isExt && !tab.dialog && !request?.cancelled) {
+        const remainingMs = Number.isFinite(request?.deadlineMs) ? (request.deadlineMs - Date.now()) : 1500;
+        const fallbackTimeoutMs = Math.min(1500, remainingMs);
+        if (fallbackTimeoutMs >= 100) {
+          const fallbackRes = await outlineTarget.cdp.send(
+            'Runtime.evaluate',
+            { expression: OUTLINE_DOC_META_FALLBACK_CDP, returnByValue: true },
+            outlineTarget.sessionId,
+            fallbackTimeoutMs,
+          ).catch(() => null);
+          assertOutlineCurrent();
+          if (fallbackRes?.result?.value && typeof fallbackRes.result.value === 'object') {
+            pageMeta = fallbackRes.result.value;
+          }
+        }
+      }
+      const layoutCache = {
+        metrics: metricsRes ?? null,
+        dpr: Number.isFinite(pageMeta?.dpr) && pageMeta.dpr > 0 ? pageMeta.dpr : null,
+        at: Date.now(),
+      };
       if (pageMeta?.href) {
+        assertOutlineCurrent();
         tab.url = pageMeta.href;
         this.guardPage(tab, request);
         for (const [frameId, frame] of [...(tab.frames?.entries() ?? [])]) {
@@ -15728,12 +15872,14 @@ export class BrowserLane {
         }
       } else {
         await this.checkLocation(tab, request);
+        assertOutlineCurrent();
       }
       // Notify caller (e.g. snapshot) as soon as readAX + guardPage + layoutCache are ready so screenshot can overlap post-processing.
       if (typeof options.onLayoutReady === 'function') {
         try { options.onLayoutReady(layoutCache); } catch { }
       }
       await this.redactNodes(tab, nodes);
+      assertOutlineCurrent();
       const rootAxNode = nodes.find(n => n.role?.value === 'RootWebArea' && n.backendDOMNodeId) ?? nodes.find(n => n.backendDOMNodeId);
       const webMcpKey = this.webMcpCacheKey(tab);
       if (rootAxNode?.backendDOMNodeId) {
@@ -15741,10 +15887,14 @@ export class BrowserLane {
         tab._webMcpRootCacheKey = webMcpKey;
       }
       const webMcpProbePromise = tab._webMcpCacheKey !== webMcpKey
-        ? this.probeTabWebMcp(tab, { rootBackendNodeId: rootAxNode?.backendDOMNodeId ?? null }).catch(() => null)
+        ? this.probeTabWebMcp(tab, { rootBackendNodeId: rootAxNode?.backendDOMNodeId ?? null, onSpeculativeVersionProbe }).catch(() => null)
         : null;
       const domHintsMeta = pageMeta?.domHints && typeof pageMeta.domHints === 'object' ? pageMeta.domHints : null;
-      const isPdfPage = Boolean(pageMeta?.isPdf === true || pageMeta?.contentType === 'application/pdf');
+      const pageContentType = normalizeDocumentMimeType(pageMeta?.contentType);
+      const frameMimeType = !pageContentType && pageMeta?.isPdf !== false
+        ? normalizeDocumentMimeType(tab.documentMimeType)
+        : null;
+      const isPdfPage = Boolean(pageMeta?.isPdf === true || pageContentType === 'application/pdf' || frameMimeType === 'application/pdf');
       const needsFallbackDomHints = !isExt && !isPdfPage && !usedSinglePassRefs && (
         !domHintsMeta
         || domHintsMeta.scrollableCount > 0
@@ -15786,6 +15936,7 @@ export class BrowserLane {
         (!isExt || (tab.browser.extCaps?.pageOpsLevel ?? 0) >= 4) && !isPdfPage ? this.probeAutofilledPasswordNodes(tab, nodes) : Promise.resolve(),
       ]);
       await releaseMetaObjects();
+      assertOutlineCurrent();
       if (domHints?.hiddenAriaCapsByBackendId?.size > 0) {
         capHiddenAriaContribution(nodes, domHints.hiddenAriaCapsByBackendId, 48);
       }
@@ -15840,7 +15991,7 @@ export class BrowserLane {
         outline.pdfHint = 'This tab displays a PDF document whose text is rendered by the PDF plugin rather than the DOM accessibility tree; use screenshot (or fullPage/scroll + screenshot) or download/read the PDF file directly.';
         tab.contentType = 'application/pdf';
       } else {
-        const ct = typeof pageMeta?.contentType === 'string' && pageMeta.contentType ? pageMeta.contentType : null;
+        const ct = pageContentType ?? frameMimeType;
         if (ct) outline.contentType = ct;
         tab.contentType = ct;
       }
@@ -15918,6 +16069,7 @@ export class BrowserLane {
           if (vc?.result?.value && typeof vc.result.value === 'object') viewportCounts = vc.result.value;
         } catch { }
       }
+      assertOutlineCurrent();
 
       const downgraded = [];
       if (options.viewMode === 'content') {
@@ -15946,6 +16098,7 @@ export class BrowserLane {
         } else {
           downgraded.push('article_extract');
         }
+        assertOutlineCurrent();
         if (!usedDomExtract) {
           const { extractArticleFromOutline } = await lazyBrowserDiagnostics.load();
           const fromOutline = extractArticleFromOutline(outline.allLines, { title: outline.title });
@@ -16004,6 +16157,7 @@ export class BrowserLane {
           hasScrollableContainers,
           ...(scrollableContainers.size > 0 ? { scrollableContainers } : {}),
         });
+        assertOutlineCurrent();
         return outline;
       }
 
@@ -16041,11 +16195,13 @@ export class BrowserLane {
           hasScrollableContainers,
           ...(scrollableContainers.size > 0 ? { scrollableContainers } : {}),
         });
+        assertOutlineCurrent();
         return outline;
       }
       const viewportIds = isUnchangedScroll
         ? null
         : await this.collectViewportIds(tab, outline, maxLines, options.maxBytes);
+      assertOutlineCurrent();
       const budgeted = await budgetBrowserOutline(outline, {
         header: this.header(tab),
         url: this.describeTab(tab).url,
@@ -16074,6 +16230,7 @@ export class BrowserLane {
         hasScrollableContainers,
         ...(scrollableContainers.size > 0 ? { scrollableContainers } : {}),
       });
+      assertOutlineCurrent();
       return outline;
     } finally {
       await releaseMetaObjects();
@@ -26450,26 +26607,26 @@ export class BrowserLane {
     };
   }
 
-  captureTargetError(tab, snap) {
+  captureTargetError(tab, snap, op = 'screenshot', reasonSuffix = 'capture') {
     const backend = tab?.browser ? this.backendOf(tab) : undefined;
     if (!tab || tab.closed) {
       return new BrowserActionError(
         BROWSER_ERROR_CODES.TAB_CLOSED,
-        `tab ${tab?.key ?? ''} closed during screenshot`,
-        { ...(backend ? { backend } : {}), dispatch: 'unknown', outcome: 'rejected', reason: 'tab_closed_during_capture' },
+        `tab ${tab?.key ?? ''} closed during ${op}`,
+        { ...(backend ? { backend } : {}), dispatch: 'unknown', outcome: 'rejected', reason: `tab_closed_during_${reasonSuffix}` },
       );
     }
-    if (tab.crashed || !snap?.cdp || snap.cdp.closed || tab.browser?.cdp !== snap.cdp || !snap.sessionId || tab.sessionId !== snap.sessionId) {
+    if (tab.crashed || tab.sessionReady || !snap?.cdp || snap.cdp.closed || tab.browser?.cdp !== snap.cdp || !snap.sessionId || tab.sessionId !== snap.sessionId) {
       return new BrowserActionError(
         BROWSER_ERROR_CODES.DISCONNECTED,
-        `tab ${tab.key} session detached or disconnected during screenshot`,
-        { ...(backend ? { backend } : {}), dispatch: 'unknown', outcome: 'rejected', reason: 'session_detached_during_capture' },
+        `tab ${tab.key} session detached or disconnected during ${op}`,
+        { ...(backend ? { backend } : {}), dispatch: 'unknown', outcome: 'rejected', reason: `session_detached_during_${reasonSuffix}` },
       );
     }
     return new BrowserActionError(
       BROWSER_ERROR_CODES.VIEWPORT_CHANGED,
-      `tab ${tab.key} navigated or document changed during screenshot; retry screenshot on the current page`,
-      { ...(backend ? { backend } : {}), dispatch: 'unknown', outcome: 'rejected', reason: 'document_changed_during_capture' },
+      `tab ${tab.key} navigated or document changed during ${op}; retry ${op} on the current page`,
+      { ...(backend ? { backend } : {}), dispatch: 'unknown', outcome: 'rejected', reason: `document_changed_during_${reasonSuffix}` },
     );
   }
 

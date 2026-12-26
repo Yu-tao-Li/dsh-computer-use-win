@@ -408,22 +408,27 @@ const SANDBOX_BROWSER_HOOK = `
           writeFileSync(mockLogPath, JSON.stringify({ method, params }) + '\\n', { flag: 'a' });
         } catch {}
       };
+      const syncMockTab = () => {
+        const stNow = readMockBrowser();
+        const nextSite = stNow.allowedSite || null;
+        if (mockBrowser.allowedSite !== nextSite) {
+          mockBrowser.allowedSite = nextSite;
+          mockTab.frames.clear();
+          this.frames.markDirty(mockTab);
+        }
+        if (stNow.url) mockTab.url = stNow.url;
+        if (stNow.title) mockTab.title = stNow.title;
+        if (stNow.docVersion !== undefined) {
+          mockTab.documentVersion = stNow.docVersion;
+          mockTab.document = 'doc-' + stNow.docVersion;
+        }
+        mockTab.dialog = stNow.dialog || null;
+        return stNow;
+      };
       const mockCdp = {
         closed: false,
         send: async (method, params = {}, sessionId) => {
-          const st = readMockBrowser();
-          const nextSite = st.allowedSite || null;
-          if (mockBrowser.allowedSite !== nextSite) {
-            mockBrowser.allowedSite = nextSite;
-            mockTab.frames.clear();
-            this.frames.markDirty(mockTab);
-          }
-          if (st.url) mockTab.url = st.url;
-          if (st.title) mockTab.title = st.title;
-          if (st.docVersion !== undefined) {
-            mockTab.documentVersion = st.docVersion;
-            mockTab.document = 'doc-' + st.docVersion;
-          }
+          const st = syncMockTab();
           logBrowser(method, params);
           if (method === 'Page.getNavigationHistory') {
             const hid = Number.isInteger(st.historyEntryId) ? st.historyEntryId : 1;
@@ -539,18 +544,15 @@ const SANDBOX_BROWSER_HOOK = `
       this.tabs.set('t1', mockTab);
       this.byTarget.set('mock-target-1', mockTab);
       this.bySession.set('sess-mock-1', mockTab);
+      const origSession = this.session.bind(this);
+      this.session = async (tab) => {
+        if (tab === mockTab) syncMockTab();
+        return origSession(tab);
+      };
       const origPages = this.pages.bind(this);
       this.pages = async (browser, timeoutMs) => {
         if (browser === mockBrowser) {
-          const stNow = readMockBrowser();
-          mockTab.url = stNow.url || mockTab.url;
-          mockTab.title = stNow.title || mockTab.title;
-          if (stNow.docVersion !== undefined) {
-            mockTab.documentVersion = stNow.docVersion;
-            mockTab.document = 'doc-' + stNow.docVersion;
-          }
-          mockTab.dialog = stNow.dialog || null;
-          mockBrowser.allowedSite = stNow.allowedSite || null;
+          syncMockTab();
           return [mockTab];
         }
         return origPages(browser, timeoutMs);
