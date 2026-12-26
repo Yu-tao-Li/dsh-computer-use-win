@@ -931,11 +931,18 @@ Assert-Eq ([WindowsComputerUseNative]::VisiblePopupsCalls) 1 'VisiblePopups call
 Assert-Eq $drainRes['inputQueue'] 'unconfirmed' 'Timed-out paint drain always marks inputQueue=unconfirmed even when WM_NULL responded'
 
 [WindowsComputerUseNative]::Reset()
-$swFg = [Diagnostics.Stopwatch]::StartNew()
-$fgOk = Set-WindowForeground -Element ([pscustomobject]@{ nativeWindowHandle = [int64]2000 })
-$swFg.Stop()
-Assert-True $fgOk 'Set-WindowForeground succeeds'
-Assert-True ($swFg.ElapsedMilliseconds -lt 35) "Synchronous GiveForeground skips 60ms blind sleep (elapsed=$($swFg.ElapsedMilliseconds)ms)"
+# Observe waits directly. A cold PowerShell call on a busy runner can take
+# longer than the old timing threshold even when it never sleeps.
+& {
+  $waits = [System.Collections.Generic.List[int]]::new()
+  function Start-Sleep { param([int]$Milliseconds, [int]$Seconds) $waits.Add($Milliseconds + 1000 * $Seconds) }
+  [WindowsComputerUseNative]::Front = 1000
+  $fgOk = Set-WindowForeground -Element ([pscustomobject]@{ nativeWindowHandle = [int64]2000 })
+  Assert-True $fgOk 'Set-WindowForeground succeeds'
+  Assert-Eq ([WindowsComputerUseNative]::GiveForegroundCalls) 1 'GiveForeground is called exactly once'
+  Assert-Eq ([WindowsComputerUseNative]::Front) 2000 'The requested window is now in front'
+  Assert-Eq $waits.Count 0 'Synchronous GiveForeground must not sleep'
+}
 $res.paintSpinAndForegroundFastPath = $true
 
 # ============================================================================
