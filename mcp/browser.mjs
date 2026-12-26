@@ -14119,6 +14119,7 @@ export class BrowserLane {
             if (typeof onSpeculativeVersionProbe === 'function') {
               onSpeculativeVersionProbe({ ok: false, reason: 'target_info_mismatch' });
             }
+            return null;
           }
         }
       }

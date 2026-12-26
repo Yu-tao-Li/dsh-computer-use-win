@@ -1074,17 +1074,27 @@ await test('3d. P2 attachSession concurrent nav guard, active releaseExtensionTa
     'Authoritative documentVersion change after reconciliation must reject with BROWSER_VIEWPORT_CHANGED',
   );
 
-  // Negative 1 (differentTargetURL): Target.getTargetInfo returning a different origin/path must reject instead of reconciling
+  // Negative 1 (differentTargetURL): Target.getTargetInfo returning a different origin/path must reject instead of reconciling,
+  // must NOT poison _webMcpCacheKey across retries, and must recover once Target.getTargetInfo matches again
   const diffUrlTab = specLane.tabFor(specBrowser, { targetId: 'spec-t', title: 'Spec', url: specUrl, documentVersion: 2 });
   diffUrlTab.sessionId = 'sid-spec';
   diffUrlTab.document = 'doc-spec-1';
   diffUrlTab._docVersionSpeculative = true;
   diffUrlTab._webMcpCacheKey = null;
   bumpAfterReconcile = false;
+  let targetInfoProbes = 0;
+  let returnMatchingTargetUrl = false;
   const origSpecSend = specBrowser.cdp.send;
   specBrowser.cdp.send = async (method, ...rest) => {
     if (method === 'Target.getTargetInfo') {
-      return { targetInfo: { targetId: 'spec-t', url: 'https://second.example/other', documentVersion: 1 } };
+      targetInfoProbes++;
+      return {
+        targetInfo: {
+          targetId: 'spec-t',
+          url: returnMatchingTargetUrl ? specUrl : 'https://second.example/other',
+          documentVersion: 1,
+        },
+      };
     }
     return origSpecSend(method, ...rest);
   };
@@ -1093,7 +1103,22 @@ await test('3d. P2 attachSession concurrent nav guard, active releaseExtensionTa
     err => err?.code === 'BROWSER_VIEWPORT_CHANGED',
     'Target.getTargetInfo returning a different target URL must reject with BROWSER_VIEWPORT_CHANGED',
   );
+  // Immediately retry without clearing _webMcpCacheKey: persistent mismatch must still re-probe and reject
+  await assert.rejects(
+    () => specLane.outline(diffUrlTab, 200, {}),
+    err => err?.code === 'BROWSER_VIEWPORT_CHANGED',
+    'Retried outline after target_info_mismatch must not skip Target.getTargetInfo via poisoned _webMcpCacheKey',
+  );
+  assert.equal(targetInfoProbes, 2, 'Retry after target_info_mismatch must re-query Target.getTargetInfo');
   assert.equal(diffUrlTab.documentVersion, 2, 'Mismatched Target.getTargetInfo URL must not overwrite documentVersion');
+  assert.equal(diffUrlTab._docVersionSpeculative, true);
+  // Once Target.getTargetInfo returns the matching URL, the next outline recovers cleanly without manual cache clearing
+  returnMatchingTargetUrl = true;
+  const recoveredSpecOut = await specLane.outline(diffUrlTab, 200, {});
+  assert.equal(recoveredSpecOut.title, 'Spec');
+  assert.equal(targetInfoProbes, 3);
+  assert.equal(diffUrlTab.documentVersion, 1);
+  assert.equal(diffUrlTab._docVersionSpeculative, false);
 
   // Negative 2 (twoReadbacks): concurrent lane.pages() changing 2(spec)->1(auth)->3(auth) during readAX without probe proof must reject
   let currentTargetInfo = null;
