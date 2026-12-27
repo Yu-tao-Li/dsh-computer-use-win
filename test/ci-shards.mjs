@@ -1,20 +1,24 @@
 // Rounded seconds from successful Windows Actions tasks in run 49902392197,
 // with earlier runs 49887224463 / 49887241072 and local Windows timings as
-// fallback. Small or new tests use two seconds. These are weights, not a test list.
+// fallback. Refresh large discrepancies and post-tests using Windows medians
+// from runs 51959062613, 51970777581, 51991113057, 52123820248 and 52125192446.
+// Small or new tests use two seconds. These are weights, not a test list.
 const seconds = {
-  'client-settings-contract': 109,
+  'client-settings-contract': 130,
   'batch-page-targets': 59,
+  'background-desktop': 56,
   'v7-issue136-nas-locators': 52,
   'experience': 50,
   'browser-signin-allowlist': 48,
   'v7-issue165-coord-grid': 48,
-  'v7-w7-zero-adapter-ux-e2e': 48,
   'browser-extension': 45,
+  'v7-iter4-w05-native-acl': 42,
   'v7-iter4-w16-server-ultra': 40,
   'backend-lifecycle': 37,
   'browser-extension-pipe': 37,
+  'v7-w7-zero-adapter-ux-e2e': 33,
   'browser-visible': 32,
-  'v7-w5-server-hub-integration': 31,
+  'storage-acl-toctou-and-classification': 31,
   'v7-tierA-installer': 31,
   'v7-w5-browser-synergy': 30,
   'v7-w35-browser-wiring': 28,
@@ -27,6 +31,7 @@ const seconds = {
   'browser-lane': 24,
   'browser-keypress-hold': 24,
   'work-modes-live': 23,
+  'v7-w5-server-hub-integration': 22,
   'v7-iter3-w02-browser-core': 22,
   'precompiled-native': 22,
   'browser-attach-user': 22,
@@ -38,18 +43,21 @@ const seconds = {
   'uia-gecko-smoke': 20,
   'v7-w8-browser-ultra': 20,
   'v7-iter4-w01-browser-core': 20,
-  'background-desktop': 19,
   'batch-browser': 19,
   'v7-w6b-mcp-workflow-run-e2e': 19,
   'v7-iter5-w04-desktop-ps1': 19,
   'v7-iter6-w07-workflow-replay': 19,
   'v7-iter6-w12-client-host-ux': 19,
   'takeover-native': 18,
+  'batch-actions': 17,
+  'v7-iter4-w04-desktop-ps1': 16,
   'browser-observation': 16,
   'wsl-browser-lane': 16,
   'v7-w6-vm-wsb-hardening': 16,
   'v7-w6b-camel-drag-perf': 16,
   'v7-w8-uia-ultra': 16,
+  'issue-187-pipe-user-dacl': 15,
+  'extension-dashboard-recorder': 15,
   'v7-browser-integration': 15,
   'uia-chromium-smoke': 15,
   'v7-w5-qa-dialog-and-ime': 15,
@@ -66,7 +74,6 @@ const seconds = {
   'input-safety-contract': 12,
   'activity-series': 12,
   'workflow-recording': 12,
-  'v7-iter4-w05-native-acl': 12,
   'v7-iter6-w15-server-ultra': 12,
   'visual-controls': 11,
   'uia-native-smoke': 11,
@@ -81,6 +88,8 @@ const seconds = {
   'v7-w5-qa-multimon-acl-noflash': 10,
   'v7-w6-extension-hardening': 10,
   'v7-iter1-server': 10,
+  'build-trust': 10,
+  'hdr-tonemap-capture': 9,
   'ocr-memory-live': 9,
   'mcp-roundtrip': 9,
   'helper-assembly-concurrency': 9,
@@ -94,7 +103,6 @@ const seconds = {
   'screenshot-output': 8,
   'v7-native-handoff-awake': 8,
   'native-host-guard': 7,
-  'batch-actions': 7,
   'quiet-native-mcp': 7,
   'v7-uia-web-content': 7,
   'v7-iter3-w04-bidi-lifecycle': 7,
@@ -143,7 +151,7 @@ const parts = {
 export function planShards(suites, count) {
   if (!Number.isSafeInteger(count) || count < 1 || count > suites.length)
     throw new Error('Invalid CI shard count: ' + count);
-  const tails = [110, 20, 10, 10];
+  const tails = [127, 20, 19, 5];
   const bins = Array.from({length:count}, (_, i) => ({seconds: tails[i] ?? 0, tasks: []}));
   const tasks = suites.flatMap(([suite, command, args, timeout]) => {
     const split = parts[suite];

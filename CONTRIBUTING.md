@@ -109,6 +109,8 @@ npm test
 - **16 个桌面回归分片**：分别在 `powershell.exe`（Windows PowerShell 5.1）与 `pwsh.exe`（PowerShell 7）上运行 `1/8`–`8/8` 分片，并附带 `check:pack`、Firefox BiDi 实机、真实输入保持与旧版设置协议检查；
 - **宿主集成测试**：按 `host-integration` 矩阵，在各版 DeepSeek Harness 宿主夹具上验证兼容性元数据、MCP 桥接审批、设置页矩阵、会话回放与引擎互斥切换。
 
+新增测试或调整矩阵时，按近期多次成功运行的中位耗时分配任务，尽量让各组同时完成。排队、首次安装和缓存命中要分开看。按需调整 [桌面分片权重](test/ci-shards.mjs) 或宿主版本分组，保留每个版本的[独立检查](.github/actions/test-host/action.yml)。在 PR 中核对覆盖范围、最慢任务和整轮用时。
+
 ### 3. 如何提交 PR
 
 1. **大改动先沟通**：涉及架构调整、新增 MCP 工具、更改权限边界或扩展协议时，请先在 [Issues](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new) 或 [Ideas 讨论区](https://github.com/Yu-tao-Li/dsh-computer-use-win/discussions/categories/ideas) 说明方案，避免重复开发。
@@ -294,6 +296,8 @@ Every push to `main` and every pull request runs two groups of checks on `window
 
 - **16 desktop regression shards:** Shards `1/8`–`8/8` on both `powershell.exe` (Windows PowerShell 5.1) and `pwsh.exe` (PowerShell 7), plus `check:pack`, live Firefox BiDi, live input hold, and legacy settings transport checks;
 - **Host integration:** Real DeepSeek Harness fixtures for each version in the `host-integration` matrix testing compatibility metadata, MCP bridge approvals, settings matrices, conversation replay, and per-chat engine switching.
+
+When adding tests or changing the matrix, use median durations from recent successful runs to balance job finish times. Separate queue time, cold installs and cache hits. Adjust [desktop shard weights](test/ci-shards.mjs) or host groups as needed, preserving [each version’s checks](.github/actions/test-host/action.yml). Compare coverage, the slowest job and total elapsed time in the PR.
 
 ### 3. Submitting a pull request
 
