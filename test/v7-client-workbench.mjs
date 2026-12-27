@@ -921,7 +921,7 @@ function electronRunner() {
     })`);
     assert.equal(composerPre.firstBtnIsToggle, true, 'ComposerToggle keeps toggle button first');
     assert.equal(composerPre.labelText, 'CUWin', 'Use a short label for the default pair');
-    assert.equal(await evalJs("document.querySelector('[data-wincu-composer-toggle]').getAttribute('aria-label')"), 'CUWin · 桌面与浏览器');
+    assert.equal(await evalJs("document.querySelector('[data-wincu-composer-toggle]').getAttribute('aria-label')"), 'CUWin · 桌面与浏览器 · 等待接管');
 
     await evalJs("document.querySelector('[data-wincu-composer-toggle]').click()");
     await waitFor("document.querySelectorAll('[data-wincu-composer-action]').length === 2");

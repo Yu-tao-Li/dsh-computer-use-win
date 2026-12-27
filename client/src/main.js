@@ -13,6 +13,16 @@ window.__ModuleLoader__.load({
       const primitives = require('@deepseek-ai/dsh-client-ui-primitives/client');
       if (primitives && typeof primitives.__wcuStubProbe === 'undefined') ui = primitives;
     } catch {}
+    function composerTrigger({title, ...props}, status, ...children) {
+      // Keep the trigger mounted when the status changes, including during keyboard navigation.
+      if (status) {
+        props['aria-label'] += ' · ' + status;
+        title += ' · ' + status;
+      }
+      if (!ui.Tooltip) return h('button', {...props, title}, ...children);
+      return h(ui.Tooltip, {label:title, side:'bottom', delayMs:500, portal:true, disabled:props['aria-expanded']},
+        h('button', props, ...children));
+    }
     const NS = 'windowsComputerUse.settings';
     const PLUGIN_VERSION = __WCU_BUILD_PLUGIN_VERSION__;
     const allToolNames = __WCU_BUILD_allToolNames__;
@@ -8921,7 +8931,7 @@ window.__ModuleLoader__.load({
         return h('div',{ref:rootRef,className:'wcu-composer','data-wincu-composer':true},
           h('style',null,composerCss),
           h('div',{className:'wcu-composer-pill','data-active':anyOn?'true':'false'},
-            h('button',{
+            composerTrigger({
               type:'button',
               className:'wcu-composer-toggle',
               'data-wincu-composer-toggle':anyOn?'on':'off',
@@ -8932,7 +8942,8 @@ window.__ModuleLoader__.load({
               title:menuTitle,
               onClick:()=>{setErrorText('');setMenuOpen(open=>!open);},
               onKeyDown:e=>{if(!menuOpen&&(e.key==='ArrowDown'||e.key==='ArrowUp')){e.preventDefault();setErrorText('');setMenuOpen(true);}}
-            },(hasActiveHandoff||isRecording)&&h('span',{className:'wcu-composer-dot','data-state':isRecording?'recording':'handoff','data-wincu-composer-dot':isRecording?'recording':'handoff',title:tr(isRecording?'composerStatusRecording':'composerStatusHandoff'),'aria-hidden':true}),mouseIcon(),h('span',{className:'wcu-composer-label'},labelKey==='composerOn'?'CUWin':tr(labelKey)),
+            },isRecording?tr('composerStatusRecording'):hasActiveHandoff?tr('composerStatusHandoff'):null,
+              (hasActiveHandoff||isRecording)&&h('span',{className:'wcu-composer-dot','data-state':isRecording?'recording':'handoff','data-wincu-composer-dot':isRecording?'recording':'handoff','aria-hidden':true}),mouseIcon(),h('span',{className:'wcu-composer-label'},labelKey==='composerOn'?'CUWin':tr(labelKey)),
               h('svg',{className:'wcu-composer-chevron',viewBox:'0 0 16 16','aria-hidden':true,focusable:false},h('path',{d:'M4 6l4 4 4-4'})))),
           menuOpen&&h('div',{ref:menuRef,className:'wcu-composer-menu',role:'group','aria-label':tr('composerMenuLabel')},
             h('header',{className:'wcu-composer-head'},

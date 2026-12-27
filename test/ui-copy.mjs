@@ -1,11 +1,29 @@
 import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';
 const source=fs.readFileSync(new URL('../mcp/client.js',import.meta.url),'utf8');
-let definition;vm.runInNewContext(source.replace('return {apply,inject:', 'return {apply,dictionaries,inject:'),{window:{__ModuleLoader__:{load:d=>definition=d}}});
+let definition;vm.runInNewContext(source.replace('return {apply,inject:', 'return {apply,dictionaries,composerTrigger,inject:'),{window:{__ModuleLoader__:{load:d=>definition=d}}});
 const dict=definition.factory(()=>({})).dictionaries;
 assert.deepEqual(Object.keys(dict.zh).sort(),Object.keys(dict.en).sort());
 for(const locale of ['zh','en']){
   const { signInStepHidden, browserVisible }=dict[locale];
   assert.ok(signInStepHidden.includes(browserVisible),`${locale} sign-in guide must use the window toggle label`);
+  const {composerOn,composerMenuLabel,composerStatusRecording,composerStatusHandoff}=dict[locale];
+  for(const Tooltip of [undefined,'Tooltip']){
+    const {composerTrigger}=definition.factory(id=>id==='react'?{createElement:(type,props,child)=>({type,props,child})}:{Tooltip});
+    for(const status of [null,composerStatusRecording,composerStatusHandoff]){
+      const title=composerOn+' · '+composerMenuLabel;
+      const suffix=status?' · '+status:'';
+      const ref={},onKeyDown=()=>{};
+      const tree=composerTrigger({title,'aria-label':composerOn,ref,onKeyDown},status,'CUWin');
+      const button=Tooltip?tree.child:tree;
+      assert.equal(tree.type,Tooltip||'button');
+      assert.equal(button.type,'button');
+      assert.equal(button.props['aria-label'],composerOn+suffix);
+      assert.equal(button.props.title,Tooltip?undefined:title+suffix);
+      if(Tooltip)assert.equal(tree.props.label,title+suffix);
+      assert.equal(button.props.ref,ref);
+      assert.equal(button.props.onKeyDown,onKeyDown);
+    }
+  }
 }
 const errors=[];
 for(const [locale,entries] of Object.entries(dict))for(const [key,value] of Object.entries(entries)){
