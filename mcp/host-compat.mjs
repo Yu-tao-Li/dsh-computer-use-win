@@ -7,7 +7,7 @@ import {pathToFileURL} from 'node:url';
 const require=createRequire(import.meta.url);
 const BRIDGE_PACKAGE_NAME='@deepseek-ai/dsh-mcp-client';
 const bridgePackage=`${BRIDGE_PACKAGE_NAME}/package.json`;
-export const testedBridges=new Set(['0.1.0-rc.6','0.1.0-rc.7','0.2.1-rc.2','0.2.2-rc.1','0.2.2-rc.3','0.2.2-rc.5','0.2.2','0.3.0-alpha.1','0.3.0-rc.2','0.3.0-rc.3','0.3.0-rc.4','0.3.0-rc.5','0.3.0']);
+export const testedBridges=new Set(['0.1.0-rc.6','0.1.0-rc.7','0.2.1-rc.2','0.2.2-rc.1','0.2.2-rc.3','0.2.2-rc.5','0.2.2','0.3.0-alpha.1','0.3.0-rc.2','0.3.0-rc.3','0.3.0-rc.4','0.3.0-rc.5','0.3.0','0.4.0-rc.1']);
 export const isTestedBridgeVersion=version=>typeof version==='string'&&testedBridges.has(version);
 export const settingsMode=service=>typeof service?.register==='function'?'namespace':'entry';
 export const profileFiber=entry=>entry?.fiber?.ctx?.fiber??entry?.fiber;

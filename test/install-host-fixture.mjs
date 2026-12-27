@@ -4,7 +4,7 @@ import {spawnSync} from 'node:child_process';
 import {createRequire} from 'node:module';
 import path from 'node:path';
 const [version,directory]=process.argv.slice(2);
-if(!['0.1.0-rc.6','0.1.0-rc.7','0.2.1-rc.2','0.2.2-rc.1','0.2.2-rc.3','0.2.2-rc.5','0.3.0-alpha.1','0.3.0-rc.2','0.3.0-rc.3','0.3.0-rc.4','0.3.0-rc.5'].includes(version)||!directory||!path.isAbsolute(directory))throw new Error('Pass a supported exact host version and an absolute empty fixture directory');
+if(!['0.1.0-rc.6','0.1.0-rc.7','0.2.1-rc.2','0.2.2-rc.1','0.2.2-rc.3','0.2.2-rc.5','0.3.0-alpha.1','0.3.0-rc.2','0.3.0-rc.3','0.3.0-rc.4','0.3.0-rc.5','0.4.0-rc.1'].includes(version)||!directory||!path.isAbsolute(directory))throw new Error('Pass a supported exact host version and an absolute empty fixture directory');
 const existing=await readdir(directory).catch(error=>{if(error.code!=='ENOENT')throw error;return [];});
 if(existing.length)throw new Error('Refusing to overwrite an existing host fixture');
 const response=await fetch(`https://registry.npmjs.org/@deepseek-ai%2Fdsh/${version}`);
@@ -19,7 +19,10 @@ const overrides=Object.fromEntries(Object.entries(meta.dependencies??{})
 if(version.startsWith('0.1.')&&!overrides['@deepseek-ai/schemastery'])overrides['@deepseek-ai/schemastery']='~3.18.1';
 for(const name of ['dsh-tools','dsh-settings','dsh-mcp-client'])overrides['@deepseek-ai/'+name]=version;
 await mkdir(directory,{recursive:true});
-await writeFile(path.join(directory,'package.json'),JSON.stringify({private:true,description:'Isolated fixed-version host test fixture',dependencies:{'@deepseek-ai/dsh':version},overrides},null,2)+'\n');
+const dependencies={'@deepseek-ai/dsh':version};
+// DSH 0.4 moved registration of synthetic agents out of the runtime.
+if(version.startsWith('0.4.'))dependencies['@deepseek-ai/dsh-agent-loop-testkit']=version;
+await writeFile(path.join(directory,'package.json'),JSON.stringify({private:true,description:'Isolated fixed-version host test fixture',dependencies,overrides},null,2)+'\n');
 const npm=process.env.npm_execpath||path.join(path.dirname(process.execPath),'node_modules/npm/bin/npm-cli.js');
 // Cache package-lock only, never node_modules or a user's profile. An invalid
 // cached graph must fail npm ci rather than silently re-resolving dependencies.

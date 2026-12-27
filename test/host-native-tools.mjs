@@ -1,3 +1,11 @@
+// Keep the disposer returned by the host: callers await registration, then call it on teardown.
+export async function testAgentRegistrar(ctx, load) {
+  const agents = ctx.get('agents');
+  if (typeof agents.register === 'function') return agent => agents.register(agent);
+  const { registerTestAgent } = await load('@deepseek-ai/dsh-agent-loop-testkit');
+  return agent => registerTestAgent(ctx, agent);
+}
+
 // DSH 0.1 and 0.2.1 dispatch directly, 0.2.2 uses an executor, and 0.3 needs a root registry.
 export async function mountNativeTools(ctx,tools,load){
   if(typeof tools.setRoot==='function')await ctx.plugin(await load('@deepseek-ai/dsh-tool-registry-native'));

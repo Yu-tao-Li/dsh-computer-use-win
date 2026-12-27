@@ -18,6 +18,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { testAgentRegistrar } from './host-native-tools.mjs';
 
 import { TOOL_NAMES } from '../mcp/catalog.mjs';
 import { browserExtensionDiagnostics } from '../mcp/diagnostics.mjs';
@@ -604,6 +605,7 @@ try {
     await ctx.plugin(SessionProjectionRegistry);
     await ctx.plugin(CommandRuntime);
     await ctx.plugin(AgentRegistry);
+    const registerAgent = await testAgentRegistrar(ctx, load);
     await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 });
     ctx.on('webserver/authorize', () => ({ kind: 'allow', peer: { signal: new AbortController().signal } }), { global: true });
     if (legacyPersistence) await ctx.plugin(persistencePlugin.JsonlSessionPersistence, { root: persistRoot, compression: 'none' });
@@ -659,7 +661,7 @@ try {
       const agent = { id, session: sess, phase: { kind: 'running', turn: 1 } };
       const scope = createScope(ctx, agent);
       agent.ctx = scope.ctx;
-      const unreg = ctx.get('agents').register(agent);
+      const unreg = registerAgent(agent);
       await unreg;
       return {
         sess,
@@ -1054,6 +1056,7 @@ try {
       await ctx2.plugin(SessionProjectionRegistry);
       await ctx2.plugin(CommandRuntime);
       await ctx2.plugin(AgentRegistry);
+      const registerAgent2 = await testAgentRegistrar(ctx2, load);
       await ctx2.plugin(WebServer, { host: '127.0.0.1', port: 0 });
       ctx2.on('webserver/authorize', () => ({ kind: 'allow', peer: { signal: new AbortController().signal } }), { global: true });
       if (legacyPersistence) await ctx2.plugin(persistencePlugin.JsonlSessionPersistence, { root: activePersistRoot, compression: 'none' });
@@ -1094,7 +1097,7 @@ try {
         const agent = { id, session: sess, phase: { kind: 'running', turn } };
         const scope = createScope(ctx2, agent);
         agent.ctx = scope.ctx;
-        const unreg = ctx2.get('agents').register(agent);
+        const unreg = registerAgent2(agent);
         await unreg;
         return {
           sess,
