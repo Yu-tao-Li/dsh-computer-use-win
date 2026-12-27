@@ -12,7 +12,7 @@
 
 ## 2. 生成候选包
 
-1. 对照 `npm view @deepseek-ai/dsh dist-tags --json`、`npm view @deepseek-ai/dsh versions --json` 和相关宿主包，核对最新稳定版及候选版。检查 peer 依赖、加载与卸载、设置、会话工具、审批和桥接；与 [host-compat](mcp/host-compat.mjs) 和 [CI 矩阵](.github/workflows/ci.yml) 对照。新增受支持版本要有真实宿主夹具及集成结果。
+1. 每次发版都运行 `npm view @deepseek-ai/dsh dist-tags --json` 和 `npm view @deepseek-ai/dsh versions --json`，核对最新稳定版、候选版及相关宿主包。对照 [已测桥接版本](mcp/host-compat.mjs) 和 [CI 矩阵](.github/workflows/ci.yml)，逐版记录本次适配、已覆盖或暂缓的理由。没有新版本也记录查询日期和结果。决定适配时，用真实宿主夹具验证 peer 依赖、加载与卸载、设置、会话工具、审批和桥接，同步更新已测版本和 CI 矩阵。
 2. 在隔离副本中用 `X.Y.Z-rc.N` 试装，每次换包递增编号。正式版用 `X.Y.Z`。同步 `package.json`、`package-lock.json`（含根包）、`mcp/harness-catalog.mjs`、`scripts/native/manifest.json`。重建客户端和工具统计，核对设置页、诊断和包内版本。浏览器扩展独立编号。
 3. 在干净的 Windows 环境中逐条运行，失败即停。原生源码变化时，先用 `npm run build:native` 重建并审查对应 DLL 和清单。将产出的 TGZ 移至本版独立的验收目录，记录源提交、文件列表与 SHA-256。
 
@@ -37,6 +37,7 @@ npm pack --json
 | 多任务 | 用真实 DSH 宿主和浏览器，在两个会话同时操作不同测试页，分别写入并回读。验证跨会话访问被拦截、取消 A 后 B 可继续、任务清单互不覆盖、结束后标签页可重新授权。保留断言和版本，隐藏用户数据。 |
 | 浏览器 | Chrome、Edge、Firefox 分开记录，测试旧版与新版扩展连接、授权、输入、截图、重连及停止。区分模拟、开发者加载、商店安装与自动更新。合成测试与实机结果分别记录。 |
 | 回归 | 以 `ci.yml` 为准，核对双 PowerShell 分片、Firefox BiDi、真实输入、Electron 新旧设置协议、全部宿主集成。专项入口含 `node test/run-tests.mjs`、`node test/browser-bidi.mjs --live`，宿主用例按 CI 传入夹具的 `node_modules`。 |
+| CI 耗时 | 每版对比近期多次成功运行中各任务的耗时中位数，单列排队时间，区分首次安装和缓存命中。适配新宿主或新增测试时，按 [CI 分组规则](CONTRIBUTING.md#ci-检查矩阵) 分配任务，尽量让各组同时完成。差距持续偏大时调整宿主分组或桌面分片权重，实跑对比调整前后的最快、最慢任务和整轮用时，核实各版本及用例覆盖未减少。 |
 
 使用测试账号和合成数据。在隔离桌面执行会移动焦点或发送输入的测试。硬件、账号或商店未覆盖的部分注明限制，脚本通过不能写成真实模型任务已验证。阻断性缺陷、权限或隐私回归、安装失败、未解释的产物差异均暂停发布。
 
@@ -50,7 +51,7 @@ npm pack --json
 
 ## 5. 放行与打标
 
-两人核对最终 PR 的作者、目标、变更、提交和测试结果。换提交要重新审阅。PR 全部检查通过后合入，等 `main` 的同一提交完整 CI 通过。检查合并结果与验收包的来源一致，基线变动须复核。记录最终主干 SHA，禁止在有新提交时直接给移动中的分支打标。
+两人核对最终 PR 的作者、目标、变更、提交和测试结果，确认核对单已记录 DSH 适配决定和 CI 耗时复核结果。换提交要重新审阅。PR 全部检查通过后合入，等 `main` 的同一提交完整 CI 通过。检查合并结果与验收包的来源一致，基线变动须复核。记录最终主干 SHA，禁止在有新提交时直接给移动中的分支打标。
 
 **试装到此为止。** 公开预发布需单独获准，使用带后缀的标签并勾选 Pre-release，核实正式版 `latest` 未变，测试后续升级。只有经批准的正式版才执行下列示例。先查 `npm view dsh-computer-use-win versions --json`确认目标版本未被占用，将变量换成已复核的值，每行成功后再继续。
 
