@@ -405,6 +405,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     $res.posted = $true
     if ($st -and $null -ne $st.closeWindowClosed) { $res.closed = [bool]$st.closeWindowClosed }
     if ($st -and $st.closeWindowModalDetected -eq $true) { $res.modalDialogDetected = $true }
+    if ($st -and $null -ne $st.closeWindowObservedHwnd) { $res.windowObservation.hwnd = [int]$st.closeWindowObservedHwnd }
   }
   if ($st -and $st.microProbeClean -eq $true) { $res.microProbeClean = $true }
   if ($st -and $st.noEffectMode -eq $true) { $res.noVisibleEffect = $true }
@@ -2995,9 +2996,24 @@ try {
         '8A direct Save As resolves to original document owner 101',
       );
       assert.equal(
-        resolveModalDocumentOwnerKey(activeModals.get('401'), pendingSaves.get('301'), { hwndKey: '401', pendingKey: '301', activeModals, pendingSaves, knownWindows }),
+        resolveModalDocumentOwnerKey(activeModals.get('401'), { ownerWindowHandle: 101, ownerProcessId: 42 }, { hwndKey: '401', pendingKey: '301', activeModals, pendingSaves, knownWindows }),
         '101',
-        '8A nested Confirm Save As (401 -> 301 -> 101) resolves to original document 101, not Save As 301',
+        '8A nested Confirm Save As (401 -> 301 -> 101) with matching ownerProcessId resolves to original document 101',
+      );
+      assert.equal(
+        resolveModalDocumentOwnerKey(
+          activeModals.get('401'),
+          { ownerWindowHandle: 101, ownerProcessId: 42 },
+          {
+            hwndKey: '401',
+            pendingKey: '301',
+            activeModals: new Map([...activeModals, ['301', { hwndKey: '301', ownerWindowHandle: 102, classification: { kind: 'file_save' } }]]),
+            pendingSaves,
+            knownWindows,
+          },
+        ),
+        null,
+        '8A nested Confirm Save As fails closed when intermediate Save As (301) drifted from 101 to 102',
       );
       assert.equal(
         resolveModalDocumentOwnerKey(activeModals.get('401'), null, { hwndKey: '401', activeModals, pendingSaves: new Map(), knownWindows }),
@@ -3023,6 +3039,39 @@ try {
         resolveModalDocumentOwnerKey(activeModals.get('403'), pendingSaves.get('303'), { hwndKey: '403', pendingKey: '303', activeModals, pendingSaves, knownWindows }),
         null,
         '8A cyclic modal owner chain terminates and fails closed as null',
+      );
+      assert.equal(
+        resolveModalDocumentOwnerKey(
+          { hwndKey: '301', ownerWindowHandle: 102, classification: { kind: 'file_save' } },
+          { ownerWindowHandle: 101, ownerProcessId: 42 },
+          { hwndKey: '301', pendingKey: '301', activeModals: new Map(), pendingSaves: new Map(), knownWindows },
+        ),
+        null,
+        '8A pending owner (101) conflicting with drifted live modal owner (102) fails closed as null',
+      );
+      assert.equal(
+        resolveModalDocumentOwnerKey(
+          activeModals.get('301'),
+          { ownerWindowHandle: 101, ownerProcessId: 42 },
+          {
+            hwndKey: '301',
+            pendingKey: '301',
+            activeModals,
+            pendingSaves,
+            knownWindows: new Map([...knownWindows, ['101', { nativeWindowHandle: 101, className: 'Notepad', processId: 9999 }]]),
+          },
+        ),
+        null,
+        '8A recycled owner document HWND (PID 42 -> 9999) fails closed as null',
+      );
+      assert.equal(
+        resolveModalDocumentOwnerKey(
+          activeModals.get('301'),
+          { ownerWindowHandle: 101, ownerProcessId: 42, processId: 7777 },
+          { hwndKey: '301', pendingKey: '301', activeModals, pendingSaves, knownWindows },
+        ),
+        '101',
+        '8A cross-process dialog PID (7777) still resolves when document ownerProcessId (42) matches',
       );
 
       // Cross-session DirtyEditLedger isolation on same HWND
@@ -3078,8 +3127,9 @@ try {
         await assertDirtyState(8802, true, '8B initial docB');
 
         // 8B-1: close_window(closed:true) on Save As modal MUST NOT clear parent docA dirty state
+        // (even if post-close windowObservation.hwnd falls back to parent docA 8801)
         const cancelPath = path.join(sbSave.allowedDir, 'doc-a-cancelled.txt');
-        await sbSave.setMockState({ windows: [docA, docB, saveDlgA], treeByHwnd: { '8810': saveTreeA }, closeWindowClosed: true });
+        await sbSave.setMockState({ windows: [docA, docB, saveDlgA], treeByHwnd: { '8810': saveTreeA }, closeWindowClosed: true, closeWindowObservedHwnd: 8801 });
         await sbSave.call('list_windows', {});
         await sbSave.call('set_value', { nativeWindowHandle: 8810, elementId: 'uia:rt:42-8810-edit', value: cancelPath });
         const closeModalRes = await sbSave.call('close_window', { nativeWindowHandle: 8810 });
@@ -3135,6 +3185,102 @@ try {
         await sbSave.setMockState({ windows: [docA, docB] });
         await assertDirtyState(8801, false, '8B-3 confirmed Save As must clear owner docA');
         await assertDirtyState(8802, true, '8B-3 confirmed Save As must NOT sweep same-PID sibling docB');
+
+        // 8B-3b (Codex P1): Save As owner drifting from docA (8801) to docB (8802) between fill & confirm
+        // must fail closed and keep BOTH docA and docB dirty (never clear both or misattribute).
+        assert.notEqual((await sbSave.call('type_text', { nativeWindowHandle: 8801, text: 'draft-a-2' })).isError, true);
+        await assertDirtyState(8801, true, '8B-3b re-dirtied docA');
+        const driftPath = path.join(sbSave.allowedDir, 'doc-drift-saved.txt');
+        await sbSave.setMockState({
+          windows: [docA, docB, saveDlgA],
+          treeByHwnd: { '8810': saveTreeA },
+          writeSaveFileOnConfirm: driftPath,
+          checkHwndsAnyAlive: false,
+        });
+        await sbSave.call('list_windows', {});
+        await sbSave.call('accessibility_tree', { nativeWindowHandle: 8810 });
+        await sbSave.call('set_value', { nativeWindowHandle: 8810, elementId: 'uia:rt:42-8810-edit', value: driftPath });
+        const driftedDlg = { ...saveDlgA, ownerWindowHandle: 8802, dialogMeta: { ...saveDlgA.dialogMeta, ownerHwnd: 8802 } };
+        await sbSave.setMockState({
+          windows: [docA, docB, driftedDlg],
+          treeByHwnd: { '8810': saveTreeA },
+          writeSaveFileOnConfirm: driftPath,
+          checkHwndsAnyAlive: false,
+        });
+        await sbSave.call('list_windows', {});
+        const driftConfirm = await sbSave.call('click', { nativeWindowHandle: 8810, elementId: 'uia:rt:42-8810-save' });
+        assert.notEqual(driftConfirm.isError, true, JSON.stringify(driftConfirm));
+        assert.equal(parsePrimary(driftConfirm).saved, true);
+        await sbSave.setMockState({ windows: [docA, docB] });
+        await assertDirtyState(8801, true, '8B-3b drifted Save As owner must keep original docA dirty');
+        await assertDirtyState(8802, true, '8B-3b drifted Save As owner must keep drifted docB dirty');
+
+        // 8B-3c (Codex P2): Owner document HWND 8801 recycled to PID 5555 between fill & confirm
+        // (while dialog 8810 stays PID 4200) must fail closed and keep BOTH 8801 and 8802 dirty.
+        const recycledPath = path.join(sbSave.allowedDir, 'doc-recycled-saved.txt');
+        await sbSave.setMockState({
+          windows: [docA, docB, saveDlgA],
+          treeByHwnd: { '8810': saveTreeA },
+          writeSaveFileOnConfirm: recycledPath,
+          checkHwndsAnyAlive: false,
+        });
+        await sbSave.call('list_windows', {});
+        await sbSave.call('accessibility_tree', { nativeWindowHandle: 8810 });
+        await sbSave.call('set_value', { nativeWindowHandle: 8810, elementId: 'uia:rt:42-8810-edit', value: recycledPath });
+        const docARecycled = { ...docA, processId: 5555, name: 'Other document' };
+        await sbSave.setMockState({
+          windows: [docARecycled, docB, saveDlgA],
+          treeByHwnd: { '8810': saveTreeA },
+          writeSaveFileOnConfirm: recycledPath,
+          checkHwndsAnyAlive: false,
+        });
+        await sbSave.call('list_windows', {});
+        const recycledConfirm = await sbSave.call('click', { nativeWindowHandle: 8810, elementId: 'uia:rt:42-8810-save' });
+        assert.notEqual(recycledConfirm.isError, true, JSON.stringify(recycledConfirm));
+        assert.equal(parsePrimary(recycledConfirm).saved, true);
+        await sbSave.setMockState({ windows: [docARecycled, docB] });
+        await assertDirtyState(8801, true, '8B-3c recycled owner HWND 8801 (PID 4200 -> 5555) must remain dirty');
+        await assertDirtyState(8802, true, '8B-3c sibling docB must remain dirty');
+
+        // 8B-3d: Nested Confirm Save As (8811 -> 8810 -> 8801) blocks automatic Yes click via Class-A handoff
+        // and keeps both docA and docB dirty (no premature dirty clear).
+        const overwritePath = path.join(sbSave.allowedDir, 'doc-a-overwrite.txt');
+        const confirmDlg = { name: 'Confirm Save As', className: '#32770', processId: 4200, processName: 'notepad.exe', nativeWindowHandle: 8811, ownerWindowHandle: 8810, dialogMeta: { kind: 'confirm_overwrite', ownerHwnd: 8810 }, boundingBox: { x: 140, y: 140, width: 380, height: 180 } };
+        const confirmTree = {
+          id: 'uia:rt:42-8811-root',
+          controlType: 'Window',
+          className: '#32770',
+          name: 'Confirm Save As',
+          nativeWindowHandle: 8811,
+          processId: 4200,
+          children: [
+            { id: 'uia:rt:42-8811-yes', controlType: 'Button', name: 'Yes', isEnabled: true },
+            { id: 'uia:rt:42-8811-no', controlType: 'Button', name: 'No', isEnabled: true },
+          ],
+        };
+        await sbSave.setMockState({
+          windows: [docA, docB, saveDlgA],
+          treeByHwnd: { '8810': saveTreeA },
+          checkHwndsAnyAlive: false,
+        });
+        await sbSave.call('list_windows', {});
+        await sbSave.call('accessibility_tree', { nativeWindowHandle: 8810 });
+        await sbSave.call('set_value', { nativeWindowHandle: 8810, elementId: 'uia:rt:42-8810-edit', value: overwritePath });
+        await sbSave.setMockState({
+          windows: [docA, docB, saveDlgA, confirmDlg],
+          treeByHwnd: { '8810': saveTreeA, '8811': confirmTree },
+          writeSaveFileOnConfirm: overwritePath,
+          checkHwndsAnyAlive: false,
+        });
+        await sbSave.call('list_windows', {});
+        await sbSave.call('accessibility_tree', { nativeWindowHandle: 8811 });
+        const nestedYes = await sbSave.call('click', { nativeWindowHandle: 8811, elementId: 'uia:rt:42-8811-yes' });
+        assert.equal(nestedYes.isError, true, '8B-3d automatic Confirm Save As Yes must require human handoff');
+        assert.match(nestedYes.content[0].text, /WORKFLOW_HANDOFF_REQUIRED/);
+        await sbSave.setMockState({ windows: [docA, docB] });
+        await sbSave.call('list_windows', {});
+        await assertDirtyState(8801, true, '8B-3d blocked Confirm Save As must keep docA dirty');
+        await assertDirtyState(8802, true, '8B-3d blocked Confirm Save As must keep docB dirty');
 
         // 8B-4: Unknown-owner Save As (ownerHwnd: null) MUST NOT fall back to lastWindow (docB=8802) or sweep by PID!
         await sbSave.call('accessibility_tree', { nativeWindowHandle: 8802 }); // ensure lastWindow points to dirty docB

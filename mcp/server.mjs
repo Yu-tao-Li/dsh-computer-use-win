@@ -6979,6 +6979,8 @@ async function maybeReverifyInPlaceSavedArtifact(action, args, result, request) 
   }
 }
 
+const desktopSaveConfirmedOwnerKey = new WeakMap();
+
 export function resolveModalDocumentOwnerKey(modal, pending = null, opts = {}) {
   const {
     hwndKey = '',
@@ -6997,28 +6999,17 @@ export function resolveModalDocumentOwnerKey(modal, pending = null, opts = {}) {
   const isTrackedDialogKey = (key) => Boolean(
     key && (dialogKeys.has(key) || activeModals.has(key) || pendingSaves.has(key) || isDialogWindowMeta(knownWindows.get(key))),
   );
-  const pendingModal = pendingKey && pendingKey !== modal?.hwndKey
-    ? activeModals.get(pendingKey) ?? null
-    : null;
   const startDialogKey = normalizeHwndKey(hwndKey || modal?.hwndKey);
-  const pendingWin = pendingKey ? knownWindows.get(normalizeHwndKey(pendingKey)) : null;
-  const startWin = startDialogKey ? knownWindows.get(startDialogKey) : null;
-  const seeds = [
-    normalizeHwndKey(pending?.ownerWindowHandle),
-    pendingModal ? normalizeHwndKey(resolveModalOwnerContext(pendingModal).ownerWindowHandle) : '',
-    modal ? normalizeHwndKey(resolveModalOwnerContext(modal).ownerWindowHandle) : '',
-    normalizeHwndKey(pendingWin?.dialogMeta?.ownerHwnd ?? pendingWin?.ownerWindowHandle),
-    normalizeHwndKey(startWin?.dialogMeta?.ownerHwnd ?? startWin?.ownerWindowHandle),
-  ].filter(Boolean);
-  for (const seed of seeds) {
-    let cur = seed;
+  const walkToDocumentKey = (seed, { allowPendingHop = false } = {}) => {
+    let cur = normalizeHwndKey(seed);
+    if (!cur) return null;
     const visited = new Set(startDialogKey ? [startDialogKey] : []);
     for (let depth = 0; depth < 4 && cur; depth++) {
       if (!isTrackedDialogKey(cur)) return cur;
-      if (visited.has(cur)) { cur = ''; break; }
+      if (visited.has(cur)) return null;
       visited.add(cur);
       const nextModal = activeModals.get(cur);
-      const nextPending = pendingSaves.get(cur);
+      const nextPending = allowPendingHop ? pendingSaves.get(cur) : null;
       const nextWin = knownWindows.get(cur);
       cur = normalizeHwndKey(
         nextPending?.ownerWindowHandle
@@ -7027,8 +7018,42 @@ export function resolveModalDocumentOwnerKey(modal, pending = null, opts = {}) {
         ?? nextWin?.ownerWindowHandle,
       );
     }
+    return null;
+  };
+
+  const pendingOwnerKey = walkToDocumentKey(pending?.ownerWindowHandle, { allowPendingHop: true });
+  const pendingModal = pendingKey && pendingKey !== modal?.hwndKey
+    ? activeModals.get(pendingKey) ?? null
+    : null;
+  const pendingWin = pendingKey ? knownWindows.get(normalizeHwndKey(pendingKey)) : null;
+  const startWin = startDialogKey ? knownWindows.get(startDialogKey) : null;
+  const liveSeeds = [
+    pendingModal ? resolveModalOwnerContext(pendingModal).ownerWindowHandle : null,
+    modal ? resolveModalOwnerContext(modal).ownerWindowHandle : null,
+    pendingWin?.dialogMeta?.ownerHwnd ?? pendingWin?.ownerWindowHandle ?? null,
+    startWin?.dialogMeta?.ownerHwnd ?? startWin?.ownerWindowHandle ?? null,
+  ];
+  const liveOwners = new Set();
+  for (const seed of liveSeeds) {
+    const resolved = walkToDocumentKey(seed, { allowPendingHop: false });
+    if (resolved) liveOwners.add(resolved);
   }
-  return null;
+  if (liveOwners.size > 1) return null;
+  const liveOwnerKey = liveOwners.size === 1 ? [...liveOwners][0] : null;
+  if (pendingOwnerKey && liveOwnerKey && pendingOwnerKey !== liveOwnerKey) return null;
+  const ownerKey = liveOwnerKey || pendingOwnerKey || null;
+  if (!ownerKey) return null;
+
+  const expectedOwnerPid = Number(pending?.ownerProcessId ?? 0);
+  const liveOwnerPid = Number(knownWindows.get(ownerKey)?.processId ?? 0);
+  if (
+    Number.isSafeInteger(expectedOwnerPid) && expectedOwnerPid > 0
+    && Number.isSafeInteger(liveOwnerPid) && liveOwnerPid > 0
+    && expectedOwnerPid !== liveOwnerPid
+  ) {
+    return null;
+  }
+  return ownerKey;
 }
 
 async function maybeRegisterDesktopSavedArtifact(action, args, result, request) {
@@ -7156,6 +7181,7 @@ async function maybeRegisterDesktopSavedArtifact(action, args, result, request) 
   if (ownerKey) dirtyEditLedger.markSaved(dirtySid, ownerKey);
   if (pendingKey && pendingKey !== ownerKey) dirtyEditLedger.markSaved(dirtySid, pendingKey);
   if (hwndKey && hwndKey !== ownerKey && hwndKey !== pendingKey) dirtyEditLedger.markSaved(dirtySid, hwndKey);
+  desktopSaveConfirmedOwnerKey.set(result, ownerKey);
   result.saved = true;
 
   try {
@@ -8604,6 +8630,9 @@ function checkDesktopDialogPathFence(actionName, args, request = null, { dryRun 
   if (!dryRun && mode === 'save' && modal.hwndKey) {
     const savePath = checked.realPath || checked.normalizedPath;
     const modalOwner = resolveModalOwnerContext(modal);
+    const resolvedDocOwnerKey = resolveModalDocumentOwnerKey(modal, null, { hwndKey: modal.hwndKey });
+    const ownerPidNum = Number(resolvedDocOwnerKey ? knownDesktopWindows.get(resolvedDocOwnerKey)?.processId : 0);
+    const ownerProcessId = Number.isSafeInteger(ownerPidNum) && ownerPidNum > 0 ? ownerPidNum : null;
     const fileTypeComboText = String(
       modal?.nativeDialogControls?.fileTypeCombo?.value
       ?? modal?.nativeDialogControls?.fileTypeCombo?.name
@@ -8628,7 +8657,8 @@ function checkDesktopDialogPathFence(actionName, args, request = null, { dryRun 
       sessionId: resolveArtifactSessionId(request),
       before: candidateSnapshots[savePath] ?? captureDesktopSaveFileSnapshot(savePath),
       dialogKind: kind,
-      ownerWindowHandle: modalOwner.ownerWindowHandle ?? null,
+      ownerWindowHandle: resolvedDocOwnerKey ? (Number(resolvedDocOwnerKey) || resolvedDocOwnerKey) : (modalOwner.ownerWindowHandle ?? null),
+      ownerProcessId,
       processId: modal.window?.processId ?? null,
       confirmButtonId: modal.classification?.recommendedControls?.confirmButtonId ?? null,
       cancelButtonId: modal.classification?.recommendedControls?.cancelButtonId ?? null,
@@ -22124,6 +22154,9 @@ async function runBatch(args, request, deferredBatchTaint = null) {
               const beforeMap = {};
               for (const cp of candidatePaths) beforeMap[cp] = captureDesktopSaveFileSnapshot(cp);
               const modalOwner = resolveModalOwnerContext(modalCache);
+              const resolvedDocOwnerKey = resolveModalDocumentOwnerKey(modalCache, null, { hwndKey: dialogHwndKey });
+              const ownerPidNum = Number(resolvedDocOwnerKey ? knownDesktopWindows.get(resolvedDocOwnerKey)?.processId : 0);
+              const ownerProcessId = Number.isSafeInteger(ownerPidNum) && ownerPidNum > 0 ? ownerPidNum : null;
               setBoundedMap(pendingDesktopSavePaths, dialogHwndKey, {
                 path: effectiveValidatedDialogPath,
                 candidatePaths,
@@ -22132,7 +22165,8 @@ async function runBatch(args, request, deferredBatchTaint = null) {
                 sessionId: resolveArtifactSessionId(request),
                 ts: Date.now(),
                 dialogKind,
-                ownerWindowHandle: modalOwner.ownerWindowHandle ?? null,
+                ownerWindowHandle: resolvedDocOwnerKey ? (Number(resolvedDocOwnerKey) || resolvedDocOwnerKey) : (modalOwner.ownerWindowHandle ?? null),
+                ownerProcessId,
                 processId: modalCache.window?.processId ?? null,
                 confirmButtonId: modalCache.classification?.recommendedControls?.confirmButtonId ?? null,
                 cancelButtonId: modalCache.classification?.recommendedControls?.cancelButtonId ?? null,
@@ -24386,13 +24420,27 @@ async function backendText(action, args, timeoutMs, request, desk) {
         && isCtrlSKeypress(action, args)
         && !ctrlSOpenedSaveDialog
         && !deferOfficeCtrlSDirtyClear;
-      if (closedWindow || directCtrlSSave || confirmedSave) {
-        dirtyEditLedger.markSaved(sessionId, resolvedWinKey);
-        // Closing or cancelling a modal dialog (e.g. Save As / Confirm Save As) does NOT save
-        // its parent document; only a confirmed on-disk save clears the verified owner document.
-        if (targetModalEntry && confirmedSave) {
-          const ownerKey = resolveModalDocumentOwnerKey(targetModalEntry, null, { hwndKey: resolvedWinKey });
-          if (ownerKey) dirtyEditLedger.markSaved(sessionId, ownerKey);
+      if (closedWindow) {
+        // Clear strictly the closed target window key, not a post-close foreground fallback.
+        const closedWinKey = normalizeHwndKey(args?.nativeWindowHandle) || resolvedWinKey;
+        if (closedWinKey && closedWinKey !== 'default') {
+          dirtyEditLedger.markSaved(sessionId, closedWinKey);
+        }
+      } else if (desktopSaveConfirmedOwnerKey.has(result)) {
+        // maybeRegisterDesktopSavedArtifact already reconciled dialog and verified document owner state;
+        // never re-resolve or fall back to resolvedWinKey after pending was cleared.
+      } else if (directCtrlSSave || confirmedSave) {
+        if (!targetModalEntry) {
+          dirtyEditLedger.markSaved(sessionId, resolvedWinKey);
+        } else {
+          const modalClearKey = normalizeHwndKey(args?.nativeWindowHandle) || resolvedWinKey;
+          if (modalClearKey && modalClearKey !== 'default') {
+            dirtyEditLedger.markSaved(sessionId, modalClearKey);
+          }
+          if (confirmedSave) {
+            const ownerKey = resolveModalDocumentOwnerKey(targetModalEntry, null, { hwndKey: modalClearKey || resolvedWinKey });
+            if (ownerKey) dirtyEditLedger.markSaved(sessionId, ownerKey);
+          }
         }
       }
     }
