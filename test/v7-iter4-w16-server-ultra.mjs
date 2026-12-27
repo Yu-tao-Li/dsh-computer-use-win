@@ -3067,11 +3067,53 @@ try {
       assert.equal(
         resolveModalDocumentOwnerKey(
           activeModals.get('301'),
-          { ownerWindowHandle: 101, ownerProcessId: 42, processId: 7777 },
+          { ownerWindowHandle: 101, resolvedOwnerDocumentKey: '101', ownerProcessId: 42, processId: 7777 },
           { hwndKey: '301', pendingKey: '301', activeModals, pendingSaves, knownWindows },
         ),
         '101',
         '8A cross-process dialog PID (7777) still resolves when document ownerProcessId (42) matches',
+      );
+      assert.equal(
+        resolveModalDocumentOwnerKey(
+          { hwndKey: '301', ownerWindowHandle: 101, classification: { kind: 'file_save' } },
+          { ownerWindowHandle: 101, resolvedOwnerDocumentKey: '101', ownerProcessId: 42 },
+          {
+            hwndKey: '301',
+            pendingKey: '301',
+            activeModals: new Map(),
+            pendingSaves: new Map(),
+            knownWindows: new Map([
+              ...knownWindows,
+              ['101', { nativeWindowHandle: 101, className: '#32770', processId: 42, dialogMeta: { kind: 'file_save', ownerHwnd: 102 } }],
+            ]),
+          },
+        ),
+        null,
+        '8A pinned document HWND 101 recycled into a #32770 dialog owned by 102 must fail closed instead of clearing 102',
+      );
+      assert.equal(
+        resolveModalDocumentOwnerKey(
+          { hwndKey: '301', ownerWindowHandle: 301, classification: { kind: 'file_save' } },
+          { ownerWindowHandle: 101, resolvedOwnerDocumentKey: '101', ownerProcessId: 42 },
+          { hwndKey: '301', pendingKey: '301', activeModals: new Map(), pendingSaves: new Map(), knownWindows },
+        ),
+        null,
+        '8A live self-cycle (301 -> 301) must fail closed instead of falling back to historical pending 101',
+      );
+      assert.equal(
+        resolveModalDocumentOwnerKey(
+          { hwndKey: '301', ownerWindowHandle: 315, classification: { kind: 'file_save' } },
+          { ownerWindowHandle: 101, resolvedOwnerDocumentKey: '101', ownerProcessId: 42 },
+          {
+            hwndKey: '301',
+            pendingKey: '301',
+            activeModals: new Map([['315', { hwndKey: '315', ownerWindowHandle: 301, classification: { kind: 'file_save' } }]]),
+            pendingSaves: new Map(),
+            knownWindows,
+          },
+        ),
+        null,
+        '8A live nested cycle (301 -> 315 -> 301) must fail closed instead of falling back to historical pending 101',
       );
 
       // Cross-session DirtyEditLedger isolation on same HWND
@@ -3241,6 +3283,62 @@ try {
         await sbSave.setMockState({ windows: [docARecycled, docB] });
         await assertDirtyState(8801, true, '8B-3c recycled owner HWND 8801 (PID 4200 -> 5555) must remain dirty');
         await assertDirtyState(8802, true, '8B-3c sibling docB must remain dirty');
+
+        // 8B-3c2 (Codex R2 P1): Owner HWND 8801 recycled into a same-PID #32770 dialog owned by docB (8802)
+        // must fail closed and keep BOTH docA and docB dirty (never walk pinned 8801 -> 8802 and clear docB).
+        const reusedDlgPath = path.join(sbSave.allowedDir, 'doc-reused-dlg-saved.txt');
+        await sbSave.setMockState({
+          windows: [docA, docB, saveDlgA],
+          treeByHwnd: { '8810': saveTreeA },
+          writeSaveFileOnConfirm: reusedDlgPath,
+          checkHwndsAnyAlive: false,
+        });
+        await sbSave.call('list_windows', {});
+        await sbSave.call('accessibility_tree', { nativeWindowHandle: 8810 });
+        await sbSave.call('set_value', { nativeWindowHandle: 8810, elementId: 'uia:rt:42-8810-edit', value: reusedDlgPath });
+        const docAReusedAsDlg = { ...saveDlgA, nativeWindowHandle: 8801, processId: 4200, ownerWindowHandle: 8802, dialogMeta: { ...saveDlgA.dialogMeta, ownerHwnd: 8802 } };
+        await sbSave.setMockState({
+          windows: [docAReusedAsDlg, docB, saveDlgA],
+          treeByHwnd: { '8810': saveTreeA },
+          writeSaveFileOnConfirm: reusedDlgPath,
+          checkHwndsAnyAlive: false,
+        });
+        await sbSave.call('list_windows', {});
+        const reusedDlgConfirm = await sbSave.call('click', { nativeWindowHandle: 8810, elementId: 'uia:rt:42-8810-save' });
+        assert.notEqual(reusedDlgConfirm.isError, true, JSON.stringify(reusedDlgConfirm));
+        assert.equal(parsePrimary(reusedDlgConfirm).saved, true);
+        await sbSave.setMockState({ windows: [docA, docB] });
+        await sbSave.call('list_windows', {});
+        await assertDirtyState(8801, true, '8B-3c2 HWND 8801 recycled as #32770 must keep 8801 dirty');
+        await assertDirtyState(8802, true, '8B-3c2 HWND 8801 recycled as #32770 owned by 8802 must NOT clear 8802');
+
+        // 8B-3c3 (Codex R2 P2): Explicit live owner cycle (self-cycle 8810 -> 8810) after pending bound to 8801
+        // must fail closed instead of falling back to historical pending 8801.
+        const cyclePath = path.join(sbSave.allowedDir, 'doc-cycle-saved.txt');
+        await sbSave.setMockState({
+          windows: [docA, docB, saveDlgA],
+          treeByHwnd: { '8810': saveTreeA },
+          writeSaveFileOnConfirm: cyclePath,
+          checkHwndsAnyAlive: false,
+        });
+        await sbSave.call('list_windows', {});
+        await sbSave.call('accessibility_tree', { nativeWindowHandle: 8810 });
+        await sbSave.call('set_value', { nativeWindowHandle: 8810, elementId: 'uia:rt:42-8810-edit', value: cyclePath });
+        const selfCycleDlg = { ...saveDlgA, ownerWindowHandle: 8810, dialogMeta: { ...saveDlgA.dialogMeta, ownerHwnd: 8810 } };
+        await sbSave.setMockState({
+          windows: [docA, docB, selfCycleDlg],
+          treeByHwnd: { '8810': saveTreeA },
+          writeSaveFileOnConfirm: cyclePath,
+          checkHwndsAnyAlive: false,
+        });
+        await sbSave.call('list_windows', {});
+        const cycleConfirm = await sbSave.call('click', { nativeWindowHandle: 8810, elementId: 'uia:rt:42-8810-save' });
+        assert.notEqual(cycleConfirm.isError, true, JSON.stringify(cycleConfirm));
+        assert.equal(parsePrimary(cycleConfirm).saved, true);
+        await sbSave.setMockState({ windows: [docA, docB] });
+        await sbSave.call('list_windows', {});
+        await assertDirtyState(8801, true, '8B-3c3 live self-cycle must NOT fall back to historical pending 8801');
+        await assertDirtyState(8802, true, '8B-3c3 live self-cycle must keep 8802 dirty');
 
         // 8B-3d: Nested Confirm Save As (8811 -> 8810 -> 8801) blocks automatic Yes click via Class-A handoff
         // and keeps both docA and docB dirty (no premature dirty clear).
