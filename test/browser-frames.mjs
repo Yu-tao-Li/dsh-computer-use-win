@@ -110,15 +110,19 @@ try{
     if(!current||current.document!==oldNode.document)break;
     await delay(50);
   }
+  const navigatedFrame=tab.frames.get(oldNode.frameId);
+  assert.ok(!navigatedFrame||navigatedFrame.document!==oldNode.document,'Timed out waiting for child frame navigation to invalidate old document');
   await assert.rejects(lane.run('set_value',{elementId:oldInput,value:'must not write'},{}),/STALE/);checks.push('child-navigation-invalidates-id');
   const fresh=(await waitForFrameItem(
     async()=>(await lane.find(tab,{query:'Frame input',maxResults:20})).meta.results,
-    item=>item.role!=='text',
+    item=>item.role==='textbox',
     'reloaded Frame input',
   )).id;
-  const freshFrameId=lane.nodeFor(tab,Number(fresh.split(':')[1])).frameId;
+  const freshNode=lane.nodeFor(tab,Number(fresh.split(':')[1]));
+  assert.match(lane.frames.frame(tab,freshNode)?.url??'',/\/changed$/,'Reloaded Frame input must belong to /changed');
   await lane.send(tab,'Runtime.evaluate',{expression:"document.getElementById('remote').remove()"});
-  for(const deadline=Date.now()+FRAME_READY_MS;Date.now()<deadline&&tab.frames.has(freshFrameId);)await delay(50);
+  for(const deadline=Date.now()+FRAME_READY_MS;Date.now()<deadline&&tab.frames.has(freshNode.frameId);)await delay(50);
+  assert.equal(tab.frames.has(freshNode.frameId),false,'Timed out waiting for removed child frame to detach');
   await assert.rejects(lane.run('set_value',{elementId:fresh,value:'must not write'},{}),/STALE/);checks.push('frame-removal-invalidates-id');
   // The public MCP path must keep frame output untrusted and use page pixels.
   const client=new McpTestClient(process.execPath,[path.resolve(import.meta.dirname,'../mcp/server.mjs')],{env:{...process.env,NODE_ENV:'test',WCU_TEST_NO_TAKEOVER:'1',WCU_BROWSER_PROFILE:path.join(root,'mcp'),WCU_BROWSER_HEADLESS:'1',WCU_BROWSER_SIGNIN:'0',WCU_BROWSER_APP:'edge'}});
